@@ -277,9 +277,10 @@ issuer and consumer.
 
 ## Audience and issuer validation
 
-By default no `aud` or `iss` validation is performed. To restrict
-acceptance to tokens issued by, or destined for, specific systems, set
-the respective config field:
+By default Tuwunel does not check `iss`, and it refuses any token that
+carries an `aud` claim, because with no `audience` configured no audience
+is acceptable. To accept only tokens issued by, or destined for, specific
+systems, set the respective config field:
 
 ```toml
 audience = ["https://matrix.example.org"]
@@ -289,3 +290,9 @@ issuer   = ["https://idp.example.org"]
 When set, the corresponding claim becomes **required** in addition to
 being checked against the allowed list. Multiple values are treated as
 "any of these is acceptable."
+
+Tuwunel also refuses a token whose `aud` is neither a string nor a list of
+strings, whether or not `audience` is set. It refuses a token whose `iss`
+is neither only when `issuer` is set. A claim set to `null` counts as
+absent, and a claim given as a list passes when any of its entries is in
+the allowed list.
