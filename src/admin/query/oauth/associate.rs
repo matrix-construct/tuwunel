@@ -5,6 +5,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{BoolExt, stream::ReadyExt},
 };
+use tuwunel_service::oauth::sessions::association::PENDING_TTL_HOURS;
 
 use crate::admin_command;
 
@@ -94,5 +95,11 @@ pub(super) async fn oauth_associate(
 		),
 	};
 
-	writeln!(self, "{lead} for {user_id} on provider {}.", provider.id()).await
+	writeln!(
+		self,
+		"{lead} for {user_id} on provider {}. An unused approval expires after \
+		 {PENDING_TTL_HOURS} hours.",
+		provider.id()
+	)
+	.await
 }

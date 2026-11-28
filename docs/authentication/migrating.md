@@ -126,8 +126,8 @@ original account:
 2. Pass that session ID to the destructive `!admin query oauth delete` command
    with its required `force` option. Deleting only the relevant session
    preserves any unrelated provider sessions on the account.
-3. Ensure that the affected identity does not begin another provider login
-   before adoption completes. A concurrent login can recreate the conflicting
+3. Keep the affected identity from beginning another provider login before
+   adoption completes. A concurrent login can recreate the conflicting
    association.
 4. Rerun adoption for the confirmed provider:
 
@@ -148,8 +148,8 @@ remain active until they are revoked separately.
 If bulk adoption cannot be used safely, remove the conflicting OAuth state and
 follow the
 [per-user association procedure](providers.md#admin-approved-association-for-untrusted-providers).
-The pending per-user association must be consumed by a login before Tuwunel is
-restarted.
+The pending per-user association must be consumed by a login within 24 hours
+of the command and before Tuwunel is restarted.
 
 ## Why this procedure is necessary
 

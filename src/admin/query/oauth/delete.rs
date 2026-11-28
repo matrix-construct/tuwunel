@@ -50,6 +50,13 @@ async fn oauth_delete_user(&self, user_id: &UserId) -> Result {
 		.delete_user_sessions(user_id)
 		.await?;
 
+	// Withdrawn only once the deletion succeeds, so a failed one leaves them for a retry.
+	let withdrawn = self
+		.services
+		.oauth
+		.sessions
+		.remove_user_association_pending(user_id, None);
+
 	let deleted = deletions.deleted();
 	let Deletions { unresolved, absent, unreadable, .. } = deletions;
 
@@ -71,6 +78,10 @@ async fn oauth_delete_user(&self, user_id: &UserId) -> Result {
 	if unreadable > 0 {
 		writeln!(self, "{unreadable} session(s) could not be read and were kept; see the log.")
 			.await?;
+	}
+
+	if withdrawn > 0 {
+		writeln!(self, "Withdrew {withdrawn} pending association(s) for {user_id}.").await?;
 	}
 
 	Ok(())

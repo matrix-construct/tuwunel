@@ -43,10 +43,13 @@ use tracing_subscriber::fmt::{MakeWriter, fmt, format::FmtSpan};
 use tuwunel_core::{
 	Err, Result,
 	result::NotFound,
-	ruma::api::{
-		appservice::{Namespace, Namespaces, Registration, RegistrationInit},
-		client::uiaa::{AuthType, UiaaInfo},
-		error::ErrorKind,
+	ruma::{
+		OwnedUserId, UserId,
+		api::{
+			appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+			client::uiaa::{AuthType, UiaaInfo},
+			error::ErrorKind,
+		},
 	},
 	utils::time::now_secs,
 };
@@ -97,8 +100,9 @@ static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// server no `well_known.client`, so the legacy callback stays mounted beside
 /// the new one, and Carol's last sign-in returns through the new one. Then a
 /// UIAA session's SSO stage is completed only by its own account's sign-in, and
-/// last, sign-in skips the usernames an appservice reserves, local policy
-/// forbids, strict syntax rejects or another server owns.
+/// sign-in skips the usernames an appservice reserves, local policy forbids,
+/// strict syntax rejects or another server owns. Last, an admin's approval links
+/// only the first identity it matches.
 #[test]
 fn sso_fallback_account() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -139,11 +143,17 @@ fn sso_fallback_account() -> Result {
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
+		// One link for two steps: in debug builds each link adds a chain-sized frame.
+		let last_steps = || {
+			skipped_usernames(services, base, &client)
+				.and_then(|()| associations(services, base, &client))
+		};
+
 		let serve = serve_provider(listener, issuer);
 		let exercise = exercise(services, base, &client)
 			.and_then(|()| reauthenticate(services, base, &client))
 			.and_then(|()| reserved_usernames(services, base, &client))
-			.and_then(|()| skipped_usernames(services, base, &client));
+			.and_then(|()| last_steps());
 
 		select(pin!(serve), pin!(exercise))
 			.await
@@ -651,6 +661,87 @@ async fn skipped_usernames(services: &Services, base: &str, client: &Client) -> 
 	assert!(!exists(services, &fallback).await?, "the disabled fallback creates no account");
 
 	Ok(())
+}
+
+/// An approval links one identity, once, and an ambiguous one links none.
+///
+/// Harriet's approval on her username links her first sign-in, so a later
+/// identity claiming the same username gets an account of its own. Lena's
+/// approval for that username stays hers: Harriet's next sign-in follows her
+/// link and spends none of it, and unlinking Lena withdraws it. Approvals for
+/// Lena and Mona on one username refuse the sign-in presenting it, which spends
+/// neither, until Mona's is withdrawn and the next one reaches Lena.
+async fn associations(services: &Services, base: &str, client: &Client) -> Result {
+	let harriet = local_account(services, "harriet").await?;
+	let lena = local_account(services, "lena").await?;
+	let mona = local_account(services, "mona").await?;
+
+	let associate = |user_id: &UserId, username: &str| {
+		format!("query oauth associate {IDP} {user_id} --claim preferred_username={username}")
+	};
+
+	let unlink = |user_id: &UserId| format!("query oauth delete {user_id} --force");
+
+	let pending = |user_id: &UserId| {
+		services
+			.oauth
+			.sessions
+			.is_user_association_pending(user_id)
+	};
+
+	accepted(services, &associate(&harriet, "hattie")).await?;
+
+	let response = sign_in(client, base, CALLBACK, "harriet", "hattie").await?;
+	let linked = signed_in(services, &response).await?;
+
+	accepted(services, &associate(&lena, "hattie")).await?;
+
+	let response = sign_in(client, base, CALLBACK, "harriet", "hattie").await?;
+	let relinked = signed_in(services, &response).await?;
+	let shadowed = pending(&lena);
+
+	accepted(services, &unlink(&lena)).await?;
+
+	let withdrawn = !pending(&lena);
+	let response = sign_in(client, base, CALLBACK, "hattie", "hattie").await?;
+	let later = signed_in(services, &response).await?;
+
+	assert_eq!(linked, harriet, "the approval links harriet's identity");
+	assert_eq!(relinked, harriet, "her link decides her next sign-in");
+	assert!(shadowed, "a sign-in its link decides spends no approval");
+	assert!(withdrawn, "unlinking lena withdraws her approval");
+	assert_eq!(later.localpart(), "hattie", "a later identity gets its own account");
+
+	accepted(services, &associate(&lena, "twin")).await?;
+	accepted(services, &associate(&mona, "twin")).await?;
+
+	let refused = sign_in(client, base, CALLBACK, "twin", "twin").await?;
+	let status = refused.status();
+	let error: Value = refused.json().await?;
+	let kept = pending(&lena) && pending(&mona);
+
+	accepted(services, &unlink(&mona)).await?;
+
+	let response = sign_in(client, base, CALLBACK, "twin", "twin").await?;
+	let resolved = signed_in(services, &response).await?;
+
+	assert_eq!(status, StatusCode::FORBIDDEN);
+	assert_eq!(error["errcode"], "M_FORBIDDEN");
+	assert!(kept, "the refused sign-in spends neither approval");
+	assert_eq!(resolved, lena, "with mona's withdrawn, lena's approval links");
+
+	Ok(())
+}
+
+async fn local_account(services: &Services, localpart: &str) -> Result<OwnedUserId> {
+	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
+
+	services
+		.users
+		.create(&user_id, Some("test-password"), None)
+		.await?;
+
+	Ok(user_id)
 }
 
 async fn register_shared(services: &Services) -> Result {

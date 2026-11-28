@@ -297,8 +297,8 @@ such as GitHub and Google must never be trusted.
 
 #### Admin-approved association for untrusted providers
 
-When the provider is not trusted — a public service such as GitHub or Google
-where `trusted = true` would be unsafe — you can still link an existing
+When the provider is not trusted, such as a public service like GitHub or
+Google where `trusted = true` would be unsafe, you can still link an existing
 Matrix account to a specific provider identity by having an admin pre-approve
 the connection before the user's next login.
 
@@ -306,7 +306,7 @@ The admin command registers a set of claims to watch for from that provider.
 When the user next authenticates, Tuwunel checks the claims returned by the
 provider against any pending approvals. If every claim in the approval matches
 what the provider returns, the accounts are linked and the approval is
-consumed.
+consumed, unless that provider identity is already linked to an account.
 
 ```
 !admin query oauth associate <provider_id> @alice:example.com \
@@ -317,9 +317,25 @@ Specify whichever claims uniquely identify the user on that provider. `sub`
 is the most reliable because every OIDC provider guarantees it is stable and
 unique per user.
 
-**Pending approvals are held in memory, not the database.** The affected user
-must complete their login before the server is restarted, or the command must
-be run again.
+An approval links one sign-in only. Once it is used, a later sign-in with the
+same claims is treated like any other unlinked identity.
+
+Three cases leave pending approvals in place. A sign-in by an identity that
+is already linked keeps its account. When providers authorize in sequence
+(several `default = true` providers, or every provider under
+`single_sso = true`), each provider after the first keeps the account chosen
+before it. A sign-in that matches approvals for more than one account is
+refused with `M_FORBIDDEN`.
+
+To withdraw a wrong approval, run
+`!admin query oauth delete @user:example.com --force` for that account. This
+also deletes all of that user's OAuth sessions and withdraws their pending
+approvals at every provider.
+
+**Pending approvals are held in memory, not the database.** An approval lapses
+24 hours after the command is run, and a restart clears every approval. The
+affected user must complete their login within that window, or the command
+must be run again.
 
 After a supported database migration, stored provider mappings can be adopted
 in bulk from the source database. This one-time procedure has additional safety
@@ -461,7 +477,7 @@ These admin room commands help manage OAuth state:
 | `!admin query oauth associate <provider_id> @user:example.com --claim key=value` | Associate an existing Matrix account with future OAuth claims from a provider. Useful for onboarding existing users to SSO. |
 | `!admin query oauth adopt <provider_id>` | Adopt stored provider mappings in bulk after a supported database migration. See [Migrating Databases](migrating.md). |
 | `!admin query oauth revoke <session_id\|@user:example.com>` | Revoke tokens for a session or all sessions of a user. |
-| `!admin query oauth delete <session_id\|@user:example.com>` | Remove OAuth state entirely (destructive). Requires the `force` option. |
+| `!admin query oauth delete <session_id\|@user:example.com>` | Remove OAuth state entirely (destructive). Given a user, it also withdraws their pending approvals. Requires the `force` option. |
 
 ## Protocol flow reference
 
