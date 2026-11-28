@@ -22,9 +22,9 @@ use ruma::{
 };
 use serde_json::{json, value::to_raw_value};
 use tuwunel_core::{
-	Err, Result, err, is_false,
+	Err, Result, err,
 	result::NotFound,
-	utils::{BoolExt, json::serialized_len, stream::BroadbandExt},
+	utils::{json::serialized_len, stream::BroadbandExt},
 };
 use tuwunel_matrix::{
 	Event,
@@ -611,44 +611,18 @@ async fn validate_member(
 		return Err!(Request(InviteBlocked("{target_user} has blocked this invite.")));
 	}
 
-	let Some(authorising_user) = membership_content.join_authorized_via_users_server else {
-		return Ok(());
-	};
-
-	if membership_content.membership != MembershipState::Join {
+	// A remote invite is built without the timeline's member checks, so refuse it here.
+	if membership_content
+		.join_authorized_via_users_server
+		.is_some()
+		&& membership_content.membership != MembershipState::Join
+	{
 		return Err!(Request(BadJson(
 			"join_authorised_via_users_server is only for member joins"
 		)));
 	}
 
-	// Already joined or invited: no restricted-join authorisation needed.
-	if services
-		.state_cache
-		.user_membership(&target_user, room_id)
-		.await
-		.is_some_and(|m| matches!(m, MembershipState::Join | MembershipState::Invite))
-	{
-		return Ok(());
-	}
-
-	if !services.globals.user_is_local(&authorising_user) {
-		return Err!(Request(InvalidParam(
-			"Authorising user {authorising_user} does not belong to this homeserver"
-		)));
-	}
-
-	services
-		.state_cache
-		.is_joined(&authorising_user, room_id)
-		.map(is_false!())
-		.map(BoolExt::into_result)
-		.map_err(|()| {
-			err!(Request(InvalidParam(
-				"Authorising user {authorising_user} is not in the room. They cannot authorise \
-				 the join."
-			)))
-		})
-		.await
+	Ok(())
 }
 
 #[cfg(test)]

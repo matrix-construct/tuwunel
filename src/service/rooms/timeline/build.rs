@@ -229,8 +229,13 @@ pub async fn build_and_append_message(
 		.await
 }
 
+/// Builds and signs a locally authored event under the room's state guard
+/// without storing it.
+///
+/// Member content is held to the same rules a stored build applies, so a dry
+/// run and a stored build agree for the same room state.
 #[implement(super::Service)]
-async fn build_pdu(
+pub async fn build_pdu(
 	&self,
 	pdu_builder: PduBuilder,
 	sender: &UserId,
@@ -579,26 +584,12 @@ async fn sanitize_member_authorisation(
 		)));
 	}
 
-	// Already joined or invited: strip the inapplicable authorising user.
-	if let Some(target) = pdu_builder
-		.state_key
-		.as_deref()
-		.and_then(|key| UserId::parse(key).ok())
-		&& self
-			.services
-			.state_cache
-			.user_membership(&target, room_id)
-			.await
-			.is_some_and(|m| matches!(m, MembershipState::Join | MembershipState::Invite))
+	if !self
+		.admits_restricted_join(pdu_builder.state_key.as_deref(), room_id)
+		.await
 	{
-		let object: CanonicalJsonObject = pdu_builder
-			.content
-			.deserialize()?
-			.into_iter()
-			.filter(|(key, _)| key != "join_authorised_via_users_server")
-			.collect();
-
-		let content = Raw::new(&object)?;
+		let content = without_authorising_user(pdu_builder.content.deserialize()?);
+		let content = Raw::new(&content)?;
 
 		return Ok(PduBuilder { content, ..pdu_builder });
 	}
@@ -614,6 +605,46 @@ async fn sanitize_member_authorisation(
 	}
 
 	Ok(pdu_builder)
+}
+
+/// Whether the state key's user joins by the allow rule, which needs an authorising user.
+///
+/// A user already joined or invited joins without one. Anyone else qualifies
+/// only through membership of a room the current join rule allows, and a rule
+/// that is not restricted allows none.
+#[implement(super::Service)]
+#[tracing::instrument(skip_all, level = "trace")]
+async fn admits_restricted_join(&self, state_key: Option<&str>, room_id: &RoomId) -> bool {
+	let Some(user_id) = state_key.and_then(|key| <&UserId>::try_from(key).ok()) else {
+		return false;
+	};
+
+	let joined_or_invited = self
+		.services
+		.state_cache
+		.user_membership(user_id, room_id)
+		.map(|state| matches!(state, Some(MembershipState::Join | MembershipState::Invite)))
+		.await;
+
+	if joined_or_invited {
+		return false;
+	}
+
+	let rule = self
+		.services
+		.state_accessor
+		.get_join_rules(room_id)
+		.await;
+
+	self.services
+		.state_cache
+		.is_joined_any(user_id, rule.allowed_room_ids())
+		.await
+}
+
+fn without_authorising_user(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
+	content.remove("join_authorised_via_users_server");
+	content
 }
 
 #[implement(super::Service)]

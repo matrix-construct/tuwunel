@@ -245,8 +245,8 @@ fn json(self) -> &'a RawJsonValue {
 	}
 }
 
-/// Builds and signs the event against the room's current state without
-/// storing it, refusing one room auth would reject now.
+/// Builds and signs the event without storing it, under the checks a stored
+/// build applies to the room's current state.
 ///
 /// A change to the sender's own membership skips the check when the server
 /// configuration says so.
@@ -280,7 +280,7 @@ async fn check_room_auth(
 
 	services
 		.timeline
-		.create_hash_and_sign_event(pdu, &event.user_id, &event.room_id, state_lock)
+		.build_pdu(pdu, &event.user_id, &event.room_id, state_lock)
 		.await
 		.map(|_| ())
 }
