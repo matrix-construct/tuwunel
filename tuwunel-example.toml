@@ -4229,17 +4229,25 @@
 # Wrong-password limit
 #
 # Throttles password guessing against one account from one client address.
-# Only wrong passwords, including names that match no account, use up the
-# allowance: `burst_count` at once, then one more every 1/`per_second`
-# seconds. Other addresses keep their own allowance for the same account.
+# The allowance is `burst_count` attempts at once, then one more every
+# 1/`per_second` seconds. A public sign-in that reaches local password
+# checking uses one attempt unless its password verifies, including one for a
+# name that matches no account, for an account with no password to sign in
+# with, or for an LDAP sign-in that falls back after the directory finds no
+# account. A sign-in for a user of another server, or one checked by an LDAP
+# bind, uses none. Other addresses keep their own allowance for the same
+# account.
 #
 #[global.rate_limiting.login.failed]
 
 # Token-bucket refill rate for wrong passwords per account and client
 # address.
 #
-# Every attempt reserves a token before verification; a correct password
-# returns it, while a wrong password keeps it.
+# Every attempt that reaches local password checking reserves a token
+# before verification; a correct password returns it, while a wrong
+# password keeps it. A public sign-in keeps it for any password that does
+# not verify, including one for a name that matches no account or for an
+# account with no password. A direct LDAP bind reserves none.
 # An empty bucket refuses even a correct password from that address,
 # without blocking the account from other addresses.
 # IPv6 addresses share a bucket within each /64, and authenticated
