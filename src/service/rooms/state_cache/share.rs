@@ -3,8 +3,17 @@
 //! Only the invitee's own member event is read, the one entry of the invite
 //! state the invite's origin check authenticated.
 
+use std::borrow::Cow;
+
 use ruma::{OwnedUserId, UserId, events::AnyStrippedStateEvent, serde::Raw};
-use tuwunel_core::is_equal_to;
+use serde::Deserialize;
+
+/// The state key of a stripped event, borrowed unless its JSON escapes it.
+#[derive(Deserialize)]
+struct StateKey<'a> {
+	#[serde(borrow)]
+	state_key: Cow<'a, str>,
+}
 
 /// Returns the sender of the stripped membership event inviting `user_id`.
 ///
@@ -25,8 +34,8 @@ pub fn invite_sender(
 		.rev()
 		.filter(|event| {
 			event
-				.get_field::<&str>("state_key")
-				.is_ok_and(|state_key| state_key.is_some_and(is_equal_to!(user_id.as_str())))
+				.deserialize_as_unchecked()
+				.is_ok_and(|StateKey { state_key }: StateKey<'_>| state_key == user_id.as_str())
 		})
 		.filter_map(|event| event.deserialize().ok())
 		.find_map(|event| match event {

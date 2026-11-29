@@ -394,6 +394,22 @@ fn invite_sender_tolerates_undeserializable_events() {
 	assert_eq!(invite_sender(user_id!("@invitee:here.example"), &invite_state), None);
 }
 
+#[test]
+fn invite_sender_reads_an_escaped_state_key() -> Result {
+	// Raw JSON keeps the escape that a serializer would drop.
+	let escaped = concat!(
+		r#"{"type":"m.room.member","state_key":"\u0040invitee:here.example","#,
+		r#""sender":"@inviter:there.example","content":{"membership":"invite"}}"#,
+	);
+
+	let invite_state = [Raw::from_json_string(escaped.to_owned())?];
+	let sender = invite_sender(user_id!("@invitee:here.example"), &invite_state);
+
+	assert_eq!(sender.as_deref(), Some(user_id!("@inviter:there.example")));
+
+	Ok(())
+}
+
 fn invite_event(invitee: &str, sender: &str) -> JsonValue {
 	json!({
 		"type": "m.room.member",
