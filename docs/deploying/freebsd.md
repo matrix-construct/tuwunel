@@ -2,9 +2,10 @@
 
 Tuwunel builds and runs on FreeBSD, but FreeBSD is not a supported platform.
 Nothing in the CI matrix builds it and no release artifact is published for it.
-For installation through the FreeBSD ports tree, see [Port](#port). The rest
-of this page records a build from source that was verified end to end, and the
-handful of things that differ from the platforms we do ship.
+For installation through the FreeBSD ports tree, see [Port](#port); for a
+container image, see [FreeBSD-native OCI image](#freebsd-native-oci-image). The
+rest of this page records a build from source that was verified end to end, and
+the handful of things that differ from the platforms we do ship.
 
 Verified against `1.8.3` on FreeBSD `15.1-RELEASE`, `aarch64` and `amd64`. The
 resulting server opens its database, answers the client and federation version
@@ -33,6 +34,15 @@ Or build the port:
 ```sh
 cd /usr/ports/net-im/tuwunel && make install clean
 ```
+
+
+## FreeBSD-native OCI image
+
+The [daemonless](https://daemonless.io) project publishes a FreeBSD-native OCI
+image of Tuwunel for running it in a jail with Podman. Like the port, it is
+maintained outside this project. Its
+[catalog page](https://daemonless.io/images/tuwunel/) covers the available
+tags, configuration and setup.
 
 
 ## Toolchain
