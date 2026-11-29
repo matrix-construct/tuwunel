@@ -71,6 +71,29 @@ pub struct Encryption {
 	/// legacy: device_key_update_encrypted_rooms_only
 	#[serde(default)]
 	pub device_key_update_encrypted_rooms_only: bool,
+
+	/// Answers other servers' device and key requests only for local users
+	/// who share a room with the requesting server.
+	///
+	/// It applies to the federation device list, key query and one-time key
+	/// claim endpoints. A user shares a room with a server when one of that
+	/// server's users is joined or invited to a room the user is joined or
+	/// invited to, or invited the user; in a room the user is only invited to,
+	/// other servers' members count only while a local user is joined there.
+	/// Any other user is answered exactly as an account that does not exist
+	/// is; a server can still reach a user's keys by inviting the user first.
+	///
+	/// It is off by default because it also withholds keys clients ask for
+	/// before any room is shared: some clients query them when starting an
+	/// encrypted direct chat, or when sharing room history with a user they
+	/// are about to invite. A server whose users have all left the rooms it
+	/// shared with a user can no longer refresh that user's devices either.
+	/// It has no effect while `federation.enable` is off.
+	///
+	/// reloadable: yes
+	/// default: false
+	#[serde(default)]
+	pub limit_inbound_federation_key_queries_to_shared_rooms: bool,
 }
 
 impl Default for Encryption {
@@ -80,6 +103,7 @@ impl Default for Encryption {
 			enabled_by_default_for_room_type: Default::default(),
 			one_time_key_limit: default_one_time_key_limit(),
 			device_key_update_encrypted_rooms_only: Default::default(),
+			limit_inbound_federation_key_queries_to_shared_rooms: Default::default(),
 		}
 	}
 }

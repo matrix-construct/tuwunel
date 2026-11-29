@@ -5,7 +5,7 @@ use ruma::{
 	server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, utils::stream::IterStream};
 use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
 
@@ -357,6 +357,137 @@ async fn a_profile_change_keeps_the_join_position() -> Result {
 	Ok(())
 }
 
+/// A server shares a room with a user through each joined or invited pairing
+/// and through an invite one of its users sent.
+///
+/// Knocks, departures, bans and a rejected invite share nothing, on either
+/// side, and neither does a server named only by another entry of the invite
+/// state, or seen only in an invited room every local user has left.
+#[tokio::test]
+async fn a_server_shares_a_room_only_through_joins_and_invites() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let state_cache = &fixture.services.state_cache;
+	let alice = user_id!("@alice:localhost");
+	let joined = room_id!("!joined:example.test");
+	let invitee = room_id!("!invitee:example.test");
+	let inviter = room_id!("!inviter:example.test");
+	let present = room_id!("!present:example.test");
+	let coinvited = room_id!("!coinvited:example.test");
+	let departed = room_id!("!departed:example.test");
+	let rejected = room_id!("!rejected:example.test");
+	let knocking = room_id!("!knocking:example.test");
+	let banned = room_id!("!banned:example.test");
+	let lapsed = room_id!("!lapsed:example.test");
+	let frozen = room_id!("!frozen:example.test");
+	let carol = user_id!("@carol:localhost");
+	let invite = |sender: &str| {
+		Some(stripped(&[
+			json!({
+				"type": "m.room.create",
+				"state_key": "",
+				"sender": "@founder:forged.test",
+				"content": {"room_version": "11"},
+			}),
+			invite_event(alice.as_str(), sender),
+		]))
+	};
+
+	let updates = [
+		(joined, alice, MembershipState::Join, None),
+		(joined, user_id!("@bob:joined.test"), MembershipState::Join, None),
+		(invitee, alice, MembershipState::Join, None),
+		(invitee, user_id!("@bob:invitee.test"), MembershipState::Invite, None),
+		(inviter, alice, MembershipState::Invite, invite("@bob:inviter.test")),
+		(present, carol, MembershipState::Join, None),
+		(present, alice, MembershipState::Invite, invite(carol.as_str())),
+		(present, user_id!("@bob:present.test"), MembershipState::Join, None),
+		(coinvited, carol, MembershipState::Join, None),
+		(coinvited, alice, MembershipState::Invite, invite(carol.as_str())),
+		(coinvited, user_id!("@bob:coinvited.test"), MembershipState::Invite, None),
+		(frozen, carol, MembershipState::Join, None),
+		(frozen, user_id!("@dan:frozen.test"), MembershipState::Join, None),
+		(frozen, user_id!("@eve:stale.test"), MembershipState::Invite, None),
+		(frozen, carol, MembershipState::Leave, None),
+		(frozen, alice, MembershipState::Invite, invite("@fay:sender.test")),
+		(departed, alice, MembershipState::Join, None),
+		(departed, user_id!("@bob:lapsed.test"), MembershipState::Join, None),
+		(departed, alice, MembershipState::Leave, None),
+		(rejected, alice, MembershipState::Invite, invite("@bob:lapsed.test")),
+		(rejected, alice, MembershipState::Leave, None),
+		(knocking, user_id!("@bob:lapsed.test"), MembershipState::Join, None),
+		(knocking, alice, MembershipState::Knock, None),
+		(banned, user_id!("@bob:lapsed.test"), MembershipState::Join, None),
+		(banned, alice, MembershipState::Ban, None),
+		(lapsed, alice, MembershipState::Join, None),
+		(lapsed, user_id!("@carl:lapsed.test"), MembershipState::Knock, None),
+		(lapsed, user_id!("@dan:lapsed.test"), MembershipState::Join, None),
+		(lapsed, user_id!("@dan:lapsed.test"), MembershipState::Leave, None),
+		(lapsed, user_id!("@eve:lapsed.test"), MembershipState::Ban, None),
+	];
+
+	for (count, (room_id, user_id, membership, last_state)) in (1..).zip(updates) {
+		state_cache
+			.update_membership(MembershipUpdate {
+				last_state,
+				..membership_update(room_id, user_id, membership, count)
+			})
+			.await?;
+	}
+
+	let expected = [
+		(server_name!("joined.test"), true),
+		(server_name!("invitee.test"), true),
+		(server_name!("inviter.test"), true),
+		(server_name!("present.test"), true),
+		(server_name!("coinvited.test"), true),
+		(server_name!("lapsed.test"), false),
+		(server_name!("forged.test"), false),
+		(server_name!("frozen.test"), false),
+		(server_name!("stale.test"), false),
+		(server_name!("sender.test"), true),
+	];
+
+	let wrong: Vec<_> = expected
+		.into_iter()
+		.stream()
+		.filter_map(async |(server, shares)| {
+			let answer = state_cache
+				.server_shares_room_with(server, alice)
+				.await;
+
+			answer.ne(&shares).then_some(server.as_str())
+		})
+		.collect()
+		.await;
+
+	assert!(wrong.is_empty(), "wrong answers for {wrong:?}");
+
+	Ok(())
+}
+
+fn invite_event(invitee: &str, sender: &str) -> JsonValue {
+	json!({
+		"type": "m.room.member",
+		"state_key": invitee,
+		"sender": sender,
+		"content": {"membership": "invite"},
+	})
+}
+
+fn stripped(events: &[JsonValue]) -> StrippedState {
+	events
+		.iter()
+		.map(|event| {
+			Raw::new(event)
+				.expect("valid json")
+				.cast_unchecked()
+		})
+		.collect()
+}
+
 #[test]
 fn invite_sender_from_stripped_state() {
 	let invite_state = stripped(&[
@@ -408,24 +539,4 @@ fn invite_sender_reads_an_escaped_state_key() -> Result {
 	assert_eq!(sender.as_deref(), Some(user_id!("@inviter:there.example")));
 
 	Ok(())
-}
-
-fn invite_event(invitee: &str, sender: &str) -> JsonValue {
-	json!({
-		"type": "m.room.member",
-		"state_key": invitee,
-		"sender": sender,
-		"content": {"membership": "invite"},
-	})
-}
-
-fn stripped(events: &[JsonValue]) -> StrippedState {
-	events
-		.iter()
-		.map(|event| {
-			Raw::new(event)
-				.expect("valid json")
-				.cast_unchecked()
-		})
-		.collect()
 }
