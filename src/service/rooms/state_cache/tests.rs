@@ -9,7 +9,7 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
 
-use super::{FORGOTTEN_STATE, MembershipUpdate};
+use super::{FORGOTTEN_STATE, MembershipUpdate, StrippedState, invite_sender};
 use crate::test_utils::{fixture, json_events, membership_update};
 
 #[test]
@@ -355,4 +355,61 @@ async fn a_profile_change_keeps_the_join_position() -> Result {
 	);
 
 	Ok(())
+}
+
+#[test]
+fn invite_sender_from_stripped_state() {
+	let invite_state = stripped(&[
+		json!({
+			"type": "m.room.create",
+			"state_key": "",
+			"sender": "@founder:example.org",
+			"content": {"room_version": "11", "creator": "@founder:example.org"},
+		}),
+		invite_event("@invitee:here.example", "@inviter:there.example"),
+	]);
+
+	let sender = invite_sender(user_id!("@invitee:here.example"), &invite_state);
+
+	assert_eq!(sender.as_deref(), Some(user_id!("@inviter:there.example")));
+	assert_eq!(invite_sender(user_id!("@other:here.example"), &invite_state), None);
+}
+
+#[test]
+fn invite_sender_prefers_the_appended_genuine_event() {
+	let invite_state = stripped(&[
+		invite_event("@invitee:here.example", "@forged:there.example"),
+		invite_event("@invitee:here.example", "@inviter:there.example"),
+	]);
+
+	let sender = invite_sender(user_id!("@invitee:here.example"), &invite_state);
+
+	assert_eq!(sender.as_deref(), Some(user_id!("@inviter:there.example")));
+}
+
+#[test]
+fn invite_sender_tolerates_undeserializable_events() {
+	let invite_state = stripped(&[json!({"type": "m.room.member"})]);
+
+	assert_eq!(invite_sender(user_id!("@invitee:here.example"), &invite_state), None);
+}
+
+fn invite_event(invitee: &str, sender: &str) -> JsonValue {
+	json!({
+		"type": "m.room.member",
+		"state_key": invitee,
+		"sender": sender,
+		"content": {"membership": "invite"},
+	})
+}
+
+fn stripped(events: &[JsonValue]) -> StrippedState {
+	events
+		.iter()
+		.map(|event| {
+			Raw::new(event)
+				.expect("valid json")
+				.cast_unchecked()
+		})
+		.collect()
 }

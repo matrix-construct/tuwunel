@@ -5,6 +5,7 @@
 //! Read helpers expose point queries and cursor-backed streams over those
 //! derived indexes.
 
+mod share;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -49,6 +50,8 @@ use update::EMPTY_INVITE_STATE;
 /// transitions.
 pub use update::{MembershipUpdate, StrippedRoomState};
 
+/// Reads the sender of a stored invite from the invitee's own member event.
+pub use self::share::invite_sender;
 use crate::appservice::RegistrationInfo;
 
 /// Persistent room-membership cache and derived-index service.

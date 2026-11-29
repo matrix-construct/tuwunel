@@ -1,6 +1,4 @@
 mod profiles;
-#[cfg(test)]
-mod tests;
 mod v3;
 mod v5;
 
@@ -8,7 +6,7 @@ use std::collections::VecDeque;
 
 use futures::{StreamExt, pin_mut, stream::iter};
 use ruma::{
-	EventId, OwnedUserId, RoomId, UserId,
+	EventId, RoomId, UserId,
 	events::{
 		AnyStrippedStateEvent, AnySyncStateEvent, StateEventType,
 		TimelineEventType::{RoomCreate, RoomMember},
@@ -18,7 +16,7 @@ use ruma::{
 	uint,
 };
 use tuwunel_core::{
-	Error, Result, async_noinline, at, debug_warn, implement, is_equal_to,
+	Error, Result, async_noinline, at, debug_warn, implement,
 	utils::{
 		BoolExt,
 		result::{LogErr, NotFound},
@@ -31,7 +29,7 @@ use tuwunel_matrix::{
 	Event, PduCount,
 	pdu::{EventHash, PduEvent},
 };
-use tuwunel_service::{Services, users::InviteFilter};
+use tuwunel_service::{Services, rooms::state_cache::invite_sender, users::InviteFilter};
 
 pub use self::v3::calculate_heroes;
 pub(crate) use self::{v3::sync_events_route, v5::sync_events_v5_route};
@@ -496,35 +494,6 @@ fn invite_permitted(
 	}
 
 	filter.permits(sender.as_deref())
-}
-
-/// The sender of the stripped membership event inviting `user_id`.
-///
-/// The last matching entry wins. An invite this server recorded after the
-/// federation route began sanitising stripped state holds one entry for this
-/// cell, our own copy of the signed membership PDU, whose sender the origin
-/// check authenticated. An invite stored before that still carries whatever
-/// the inviting server sent ahead of our copy, and the array has no ordering
-/// semantics in the spec, so reading the last entry is what keeps those
-/// answering with the authenticated sender too.
-fn invite_sender(
-	user_id: &UserId,
-	invite_state: &[Raw<AnyStrippedStateEvent>],
-) -> Option<OwnedUserId> {
-	invite_state
-		.iter()
-		.rev()
-		.filter(|event| {
-			event
-				.get_field::<&str>("state_key")
-				.is_ok_and(|state_key| state_key.is_some_and(is_equal_to!(user_id.as_str())))
-		})
-		.filter_map(|event| event.deserialize().ok())
-		.find_map(|event| match event {
-			| AnyStrippedStateEvent::RoomMember(member) if member.state_key == user_id =>
-				Some(member.sender),
-			| _ => None,
-		})
 }
 
 /// Strips the unsigned fields a state section does not serve.
