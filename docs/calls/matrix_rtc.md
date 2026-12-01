@@ -166,7 +166,8 @@ transport belongs in `tuwunel.toml`.
 Otherwise follow Step 3.2.*
 
 1. Open your `tuwunel.toml` file, e.g. `nano /etc/tuwunel/tuwunel.toml`.
-2. Find the line reading `#livekit_url = ""` and replace it with:
+2. Uncomment `livekit_url` and set it to the full `https://` URL of your
+   lk-jwt-service:
 
 ```toml
 livekit_url = "https://matrix-rtc.yourdomain.com"

@@ -806,6 +806,9 @@ pub struct WellKnownConfig {
 	/// `[global.livekit]` issues tokens without it, though clients that cannot
 	/// ask this server for a token still need lk-jwt-service.
 	///
+	/// Use an absolute `https://` URL with a host. Leave this option unset
+	/// if you do not use lk-jwt-service.
+	///
 	/// Note: You must also set `client` above to your homeserver URL.
 	///
 	/// Clients receive it as a `livekit` transport, listed last: after any
@@ -814,7 +817,7 @@ pub struct WellKnownConfig {
 	/// preference.
 	///
 	/// reloadable: yes
-	/// default: ""
+	/// config-example: "https://matrix-rtc.example.com"
 	#[serde(default)]
 	pub livekit_url: Option<String>,
 

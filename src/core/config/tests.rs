@@ -1250,6 +1250,36 @@ fn pgp_key_rejects_raw_material_and_bare_fingerprints() {
 }
 
 #[test]
+fn livekit_url_accepts_https_or_an_unset_option() {
+	let unset = default_config();
+	let https = config_from_toml(
+		"[global.well_known]\nlivekit_url = \"https://livekit.example.org/jwt\"\n",
+	)
+	.expect("LiveKit URL config should parse");
+
+	check(&unset).expect("the LiveKit URL is optional");
+	check(&https).expect("a full HTTPS URL should pass config validation");
+	reload(&unset, &https).expect("a full HTTPS URL should also pass reload validation");
+}
+
+#[test]
+fn livekit_url_rejects_invalid_addresses_on_startup_and_reload() {
+	let unset = default_config();
+	for value in ["livekit.example.org", "http://livekit.example.org", "https://", ""] {
+		let toml = format!("[global.well_known]\nlivekit_url = \"{value}\"\n");
+		let config = config_from_toml(&toml).expect("LiveKit URL config should parse");
+
+		for result in [check(&config), reload(&unset, &config)] {
+			let error = result
+				.expect_err("an invalid LiveKit URL must be refused")
+				.to_string();
+
+			assert!(error.contains("well_known.livekit_url"), "{value:?}: {error}");
+		}
+	}
+}
+
+#[test]
 fn rtc_transports_accept_a_livekit_entry() {
 	check_rtc_transport(
 		r#"{ type = "livekit", livekit_service_url = "https://lk.example.org" }"#,
