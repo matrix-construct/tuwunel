@@ -51,10 +51,14 @@ tags, configuration and setup.
 pkg install rust cmake git llvm21 pkgconf gmake curl
 ```
 
-`rust` supplies `cargo` and `rustc`; FreeBSD 15.1 carries 1.96.1, which is at or
-above the `rust-version` the workspace declares. `llvm21` is needed for
-`libclang.so`, which `rust-librocksdb-sys` runs bindgen against; the base system
-clang does not ship it. Point the build at it with `LIBCLANG_PATH`.
+`rust` supplies `cargo` and `rustc`. A packaged toolchain ignores
+`rust-toolchain.toml`, so the release your package set carries must be at or
+above the `rust-version` the workspace declares in the `Cargo.toml` at the root
+of the source tree. Run `rustc --version` to see which release you have.
+
+`llvm21` provides `libclang.so`, which `rust-librocksdb-sys` runs bindgen
+against. The base system clang does not ship it, so point the build at it with
+`LIBCLANG_PATH`. The [Building](#building) section sets it.
 
 This is the set that was verified rather than a minimal one. `curl` is only used
 by the checks further down this page.
