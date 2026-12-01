@@ -64,7 +64,7 @@ use tuwunel_service::{
 	threepid::canonicalize_email,
 	users::{PASSWORD_SENTINEL, Register},
 };
-use url::Url;
+use url::{Url, form_urlencoded::parse as parse_query};
 
 pub(crate) use self::uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route};
 use super::TOKEN_LENGTH;
@@ -695,16 +695,46 @@ fn finalize_login_redirect(
 			.users
 			.create_login_token_with_provider(user_id, &login_token, provider_id);
 
-	append_login_token(redirect_url, &login_token)
+	with_login_token(redirect_url, &login_token)
 }
 
-fn append_login_token(mut redirect_url: Url, login_token: &str) -> String {
+/// Returns the destination with `login_token` as its one `loginToken`.
+///
+/// Any `loginToken` it already carries is removed first, as step 4 of the
+/// spec's SSO flow asks; the other parameters keep their encoding.
+fn with_login_token(mut redirect_url: Url, login_token: &str) -> String {
+	if let Some(kept) = redirect_url.query().and_then(without_login_token) {
+		redirect_url.set_query(Some(&kept));
+	}
+
 	redirect_url
 		.query_pairs_mut()
 		.append_pair("loginToken", login_token)
 		.finish();
 
 	redirect_url.into()
+}
+
+/// Returns the query without its `loginToken` parameters, if it has any.
+///
+/// A parameter is matched by its form-decoded key. The pairs kept retain
+/// their encoding and order.
+fn without_login_token(query: &str) -> Option<String> {
+	let names_token = |pair: &str| {
+		let key = pair.split_once('=').map_or(pair, at!(0));
+
+		parse_query(key.as_bytes()).any(|(key, _)| key == "loginToken")
+	};
+
+	let first = query.split('&').position(names_token)?;
+	let kept = query
+		.split('&')
+		.enumerate()
+		.filter(|&(index, pair)| index < first || (index > first && !names_token(pair)))
+		.map(at!(1))
+		.join("&");
+
+	Some(kept)
 }
 
 fn validate_redirect_url(redirect_url: &Url) -> Result {

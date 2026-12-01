@@ -155,3 +155,51 @@ fn grant_session_cookie_survives_a_redirect_url_repeating_its_keys() {
 
 	validate_session_cookie(&cookies, &provider, &session, STATE).expect("cookie validates");
 }
+
+#[test]
+fn login_token_replaces_any_already_on_the_destination() {
+	let cases = [
+		("https://client.example/cb", "https://client.example/cb?loginToken=new"),
+		(
+			"https://client.example/cb?state=s",
+			"https://client.example/cb?state=s&loginToken=new",
+		),
+		(
+			"https://client.example/cb?loginToken=old&state=s",
+			"https://client.example/cb?state=s&loginToken=new",
+		),
+		(
+			"https://client.example/cb?state=s&loginToken=old",
+			"https://client.example/cb?state=s&loginToken=new",
+		),
+		(
+			"https://client.example/cb?loginToken=a&state=s&loginToken=b",
+			"https://client.example/cb?state=s&loginToken=new",
+		),
+		(
+			"https://client.example/cb?q=a%20b&flag",
+			"https://client.example/cb?q=a%20b&flag&loginToken=new",
+		),
+		(
+			"https://client.example/cb?login%54oken=old&q=a%20b&flag",
+			"https://client.example/cb?q=a%20b&flag&loginToken=new",
+		),
+		(
+			"https://client.example/cb?loginToken=old#top",
+			"https://client.example/cb?loginToken=new#top",
+		),
+	];
+
+	// Every row is checked before failing, so one run reports each wrong row.
+	let wrong: Vec<_> = cases
+		.into_iter()
+		.map(|(destination, expected)| {
+			let url = Url::parse(destination).expect("destination URL");
+
+			(with_login_token(url, "new"), expected)
+		})
+		.filter(|(actual, expected)| actual != expected)
+		.collect();
+
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
