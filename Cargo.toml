@@ -977,6 +977,7 @@ unexpected_cfgs.check-cfg = [
 	'cfg(tuwunel_always_prove_syncness)',
 	'cfg(tuwunel_debug_logging)',
 	'cfg(tuwunel_mods)',
+	'cfg(tuwunel_strict_depth)',
 	'cfg(unabridged)',
 ]
 

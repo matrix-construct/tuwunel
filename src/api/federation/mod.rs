@@ -1,3 +1,6 @@
+// Headroom outside CI's Cargo builds, which keep rustc's default as the alarm.
+#![cfg_attr(not(tuwunel_strict_depth), recursion_limit = "256")]
+
 use log as _;
 use tuwunel_api::router::{self, ClientIp, Ruma, State};
 

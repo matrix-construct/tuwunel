@@ -245,6 +245,9 @@ variable "mono_stats_dir" {
 
 rustflags = [
     "-C link-arg=--verbose",
+    # Keeps rustc's default recursion limit in these Cargo builds, which the crate
+    # roots raise otherwise; the Nix builds supply their own flags and stay raised.
+    "--cfg tuwunel_strict_depth",
 ]
 
 static_rustflags = [
