@@ -863,8 +863,9 @@
 # never matches. A URI of any other scheme, such as the private-use
 # `io.element.android:/` of [RFC
 # 8252](https://www.rfc-editor.org/rfc/rfc8252), matches an entry naming
-# its scheme. Matching ignores case. For example, `["element.io",
-# "io.element.android"]` covers web and mobile clients.
+# its scheme, written with a trailing colon: `["element.io",
+# "io.element.android:"]` covers web and mobile clients. Matching ignores
+# case.
 #
 # The empty default imposes no registration restriction and vouches for
 # no client, so every sign-in remains subject to
@@ -872,9 +873,10 @@
 # for any responding client: a scheme covers any device app claiming it
 # under [RFC 8252 section
 # 8.6](https://www.rfc-editor.org/rfc/rfc8252#section-8.6), and a host
-# covers every path. Entries are bare names, so one written for a host
-# also names a URI scheme of the same spelling. A legacy SSO sign-in
-# bound for a matching destination also returns there without a
+# covers every path. An entry without the colon names a host and a scheme
+# alike, so `io.element.android` alone also trusts an `https` site of that
+# name, and `element.io` a URI scheme of that spelling. A legacy SSO
+# sign-in bound for a matching destination also returns there without a
 # confirmation page.
 #
 # reloadable: yes

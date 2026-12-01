@@ -37,25 +37,32 @@ pub fn url_encode(s: &str) -> String {
 /// any other `http` URI is never named. A URI of any other scheme is named by
 /// its scheme, such as the RFC 8252 §7.1 private-use
 /// `io.element.android:/callback`, or `element://connect`, which carries an
-/// authority. The comparison ignores case, and an unparsable URI never matches.
+/// authority. An entry ending in a colon (`io.element.android:`) names only a
+/// scheme, while a bare entry names a host and a scheme alike. The comparison
+/// ignores case, and an unparsable URI never matches.
 #[must_use]
 pub fn redirect_allowlisted(allowed: &[String], uri: &str) -> bool {
 	let Ok(url) = Url::parse(uri) else {
 		return false;
 	};
 
-	let name = match url.scheme() {
-		| "https" => url.host_str(),
-		| "http" if is_loopback(&url) => url.host_str(),
-		| "http" => None,
-		| scheme => Some(scheme),
+	let (name, by_scheme) = match url.scheme() {
+		| "https" => (url.host_str(), false),
+		| "http" if is_loopback(&url) => (url.host_str(), false),
+		| "http" => (None, false),
+		| scheme => (Some(scheme), true),
 	};
 
-	name.is_some_and(|name| {
-		allowed
-			.iter()
-			.any(|entry| entry.eq_ignore_ascii_case(name))
-	})
+	let Some(name) = name else {
+		return false;
+	};
+
+	allowed
+		.iter()
+		.any(|entry| match entry.strip_suffix(':') {
+			| Some(scheme) => by_scheme && scheme.eq_ignore_ascii_case(name),
+			| None => entry.eq_ignore_ascii_case(name),
+		})
 }
 
 /// Reports whether a hostname is equal to or beneath a domain name.
@@ -229,10 +236,13 @@ mod tests {
 			"[::1]",
 			"element",
 			"io.element.android",
+			"Com.Example.Client:",
 		]
 		.map(ToOwned::to_owned);
 
 		let connect = ["connect".to_owned()];
+		let https = ["https:".to_owned()];
+		let localhost = ["localhost:".to_owned()];
 		let cases = [
 			"https://listed.example/x",
 			"https://listed.example:8443/x",
@@ -243,6 +253,12 @@ mod tests {
 			"element://connect",
 			"ELEMENT://connect",
 			"io.element.android:/callback",
+			// A bare entry names a host and a scheme alike.
+			"listed.example:/x",
+			"https://io.element.android/x",
+			"com.example.client:/callback",
+			"COM.example.client:/callback",
+			"com.example.client://callback",
 		]
 		.into_iter()
 		.map(|uri| (&allowed[..], uri, true))
@@ -251,6 +267,8 @@ mod tests {
 				"http://listed.example/x",
 				"evil://listed.example/x",
 				"https://other.example/x",
+				"https://com.example.client/x",
+				"com.example.client.extra:/callback",
 				"not a uri",
 			]
 			.into_iter()
@@ -258,6 +276,8 @@ mod tests {
 		)
 		.chain([
 			(&connect[..], "element://connect", false),
+			(&https[..], "https://listed.example/x", false),
+			(&localhost[..], "http://localhost:1234/x", false),
 			(&[][..], "https://listed.example/x", false),
 		]);
 

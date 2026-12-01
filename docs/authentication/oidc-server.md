@@ -247,7 +247,7 @@ on the next restart.
 | Option | Default | Description |
 |---|---|---|
 | `oidc_registration_access_token` | (unset) | When set, the registration endpoint requires callers to present this value as an `Authorization: Bearer` credential. Matrix clients have no way to supply one, so any value here blocks next-gen auth for every ordinary client. Leave it unset unless the only callers are ones you register yourself. |
-| `oidc_registration_allowed_redirect_hosts` | `[]` | When non-empty, every `redirect_uri` presented at registration must match this list and the [accepted redirect URI rules](#accepted-redirect-uris), or the registration is rejected. An `https` URI matches an entry naming its host. An `http` URI to a loopback host matches an entry naming its host; any other `http` URI never matches. A URI of any other scheme matches an entry naming that scheme, such as a private-use scheme (RFC 8252, as in `io.element.android:/`). Matching ignores case. Empty imposes no restriction at registration and vouches for no client. A legacy SSO sign-in (one made through an identity provider, without next-gen auth) bound for a matching destination also returns there without a confirmation page. |
+| `oidc_registration_allowed_redirect_hosts` | `[]` | When non-empty, every `redirect_uri` presented at registration must match this list and the [accepted redirect URI rules](#accepted-redirect-uris), or the registration is rejected. An `https` URI matches an entry naming its host. An `http` URI to a loopback host matches an entry naming its host; any other `http` URI never matches. A URI of any other scheme, such as a private-use scheme (RFC 8252), matches an entry naming that scheme with a trailing colon: `io.element.android:` matches `io.element.android:/callback`. An entry without the colon names a host and a scheme alike. Matching ignores case. Empty imposes no restriction at registration and vouches for no client. A legacy SSO sign-in (one made through an identity provider, without next-gen auth) bound for a matching destination also returns there without a confirmation page. |
 | `oidc_registration_require_client_uri` | `false` | Refuse a registration that carries no `client_uri`, so every client is held to the host rules in [Accepted redirect URIs](#accepted-redirect-uris). When false, a client may omit it, and one that supplies it is still held to those rules. |
 | `oidc_require_client_approval` | `true` | Show the user an approve/deny page naming the client before an authorization code is issued to a client the operator has not vetted. A client is vetted when its redirect URI matches `oidc_registration_allowed_redirect_hosts`, by the rule that option describes. |
 
@@ -276,16 +276,24 @@ To bound which clients may register, use
 `oidc_registration_allowed_redirect_hosts`. It restricts registration to clients
 whose `redirect_uri` you list, and ordinary Matrix clients keep working so long
 as they appear in it. List a web client by host and a mobile client by its
-private-use scheme, so a deployment serving Element X on both platforms reads:
+private-use scheme with a trailing colon, so a deployment serving Element X on
+both platforms reads:
 
 ```toml
-oidc_registration_allowed_redirect_hosts = ["element.io", "io.element.android"]
+oidc_registration_allowed_redirect_hosts = ["element.io", "io.element.android:"]
 ```
 
-An entry is a bare name, so one written for a web host also matches a URI
-scheme of the same spelling. A scheme entry matches its scheme with or without
-an authority, so `element` covers both `element:/callback` and
-`element://connect`.
+An entry that ends in a colon names a URI scheme and nothing else. It matches
+that scheme with or without an authority, so an `element:` entry covers a
+legacy SSO destination such as `element://connect`. Registration still applies
+the [accepted redirect URI rules](#accepted-redirect-uris), so
+`io.element.android:` admits a client registering
+`io.element.android:/callback`.
+
+An entry without the colon names a host and a scheme alike. `io.element.android`
+alone also trusts an `https` site of that name, which belongs to whoever owns
+that domain, and `element.io` also names a URI scheme of that spelling. Add the
+colon to every scheme entry.
 
 ### Accepted redirect URIs
 

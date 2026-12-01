@@ -55,6 +55,7 @@ const SUB: &str = "trustee";
 const CALLBACK: &str = "_tuwunel/sso/callback";
 const LISTED: &str = "client.example";
 const LISTED_SCHEME: &str = "element";
+const SCHEME_ONLY: &str = "com.example.client";
 
 const PURPOSES: [LoginTokenPurpose; 4] = [
 	LoginTokenPurpose::Login,
@@ -84,8 +85,10 @@ const OWN_PAGES: bool = cfg!(feature = "oidc");
 /// scheme returns there directly with its login token. Any other destination,
 /// another address on the server's own origin or the listed non-loopback host
 /// over `http` or another scheme included, gets the page asking the user to
-/// continue. A token bound for one of the pages works at that page alone, and
-/// one bound for a client only at `/login`.
+/// continue. A scheme listed with a trailing colon names no host, so the
+/// `https` host of that spelling gets the page too. A token bound for one of
+/// the pages works at that page alone, and one bound for a client only at
+/// `/login`.
 #[test]
 fn sso_redirect_trust() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -96,7 +99,7 @@ fn sso_redirect_trust() -> Result {
 			"logging.enable=false".to_owned(),
 			format!(
 				"authentication.oidc.registration_allowed_redirect_hosts=[\"{LISTED}\", \
-				 \"{LISTED_SCHEME}\"]"
+				 \"{LISTED_SCHEME}\", \"{SCHEME_ONLY}:\"]"
 			),
 		])
 		.chain(OWN_PAGES.then(|| format!("well_known.client=\"{ORIGIN}\"")))
@@ -174,6 +177,8 @@ async fn exercise(site: Site<'_>) -> Result {
 	confirmed(site, &format!("http://{LISTED}/callback")).await?;
 	confirmed(site, &format!("{LISTED_SCHEME}x://{LISTED}/callback")).await?;
 	direct(site, &format!("{LISTED_SCHEME}://connect"), LoginTokenPurpose::Login).await?;
+	direct(site, &format!("{SCHEME_ONLY}:/callback"), LoginTokenPurpose::Login).await?;
+	confirmed(site, &format!("https://{SCHEME_ONLY}/callback")).await?;
 	confirmed(site, &format!("{ORIGIN}/reports/authored.html")).await?;
 	confirmed(site, "https://elsewhere.example/callback").await
 }

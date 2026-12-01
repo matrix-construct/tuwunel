@@ -409,7 +409,7 @@ mod tests {
 
 	#[test]
 	fn allowlist_covers_hosts_and_private_use_schemes() {
-		let allowed = ["element.io".to_owned(), "io.element.android".to_owned()];
+		let allowed = ["element.io".to_owned(), "io.element.android:".to_owned()];
 
 		assert!(redirect_allowlisted(&allowed, "https://element.io/oauth/ios/x"));
 		// A private-use scheme has no host, so the scheme stands in for one.
@@ -419,6 +419,7 @@ mod tests {
 		assert!(!redirect_allowlisted(&allowed, "http://element.io/cb"));
 		assert!(!redirect_allowlisted(&allowed, "attacker://element.io/cb"));
 		assert!(redirect_allowlisted(&allowed, "io.element.android://callback"));
+		assert!(!redirect_allowlisted(&allowed, "https://io.element.android/cb"));
 
 		assert!(!redirect_allowlisted(&allowed, "https://attacker.example/callback"));
 		assert!(!redirect_allowlisted(&allowed, "com.attacker.app:/callback"));
