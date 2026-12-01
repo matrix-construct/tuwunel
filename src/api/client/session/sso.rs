@@ -109,6 +109,18 @@ enum Candidate {
 	Fallback,
 }
 
+/// The account a sign-in selected, and whether the sign-in creates it.
+///
+/// A name selected for creation is never linked as an existing account: if
+/// registration finds it taken since, the sign-in fails.
+#[derive(Debug)]
+struct Selected {
+	user_id: OwnedUserId,
+
+	/// The sign-in registers the account.
+	create: bool,
+}
+
 static GRANT_SESSION_COOKIE: &str = "tuwunel_grant_session";
 
 static CONFIRM_HTML: &str = const_format!(
@@ -505,8 +517,11 @@ pub(crate) async fn sso_callback_route(
 			..session
 		};
 
-		let user_id = match (session.user_id, old_user_id) {
-			| (Some(user_id), ..) | (None, Some(user_id)) => user_id,
+		let Selected { user_id, create } = match (session.user_id, old_user_id) {
+			| (Some(user_id), ..) | (None, Some(user_id)) => Selected {
+				create: !services.users.exists(&user_id).await,
+				user_id,
+			},
 			| (None, None) => decide_user_id(&services, &provider, &userinfo, &unique_id).await?,
 		};
 
@@ -515,7 +530,7 @@ pub(crate) async fn sso_callback_route(
 			..session
 		};
 
-		if !services.users.exists(&user_id).await {
+		if create {
 			let origin = match provider.registration {
 				| true => "sso",
 				// Present in LDAP is an existing user to provision, not a new registration.
@@ -959,7 +974,7 @@ async fn decide_user_id(
 	provider: &Provider,
 	userinfo: &UserInfo,
 	unique_id: &str,
-) -> Result<OwnedUserId> {
+) -> Result<Selected> {
 	if let Some(user_id) = services
 		.oauth
 		.sessions
@@ -972,7 +987,7 @@ async fn decide_user_id(
 			"Matched pending association"
 		);
 
-		return Ok(user_id);
+		return Ok(Selected { user_id, create: false });
 	}
 
 	let explicit = |claim: &str| provider.userid_claims.contains(claim);
@@ -1029,8 +1044,8 @@ async fn decide_user_id(
 	for (choice, candidate) in choices {
 		let choice = lowercase(choice);
 
-		if let Some(user_id) = try_user_id(services, provider, &choice, candidate).await {
-			return Ok(user_id);
+		if let Some(selected) = try_user_id(services, provider, &choice, candidate).await {
+			return Ok(selected);
 		}
 	}
 
@@ -1047,7 +1062,7 @@ async fn try_user_id(
 	provider: &Provider,
 	username: &str,
 	candidate: Candidate,
-) -> Option<OwnedUserId> {
+) -> Option<Selected> {
 	let user_id = services
 		.oauth
 		.candidate_user_id(username)
@@ -1055,7 +1070,9 @@ async fn try_user_id(
 		.inspect_err(|e| debug_warn!(?username, error = %e, "Unavailable username."))
 		.ok()?;
 
-	if services.users.exists(&user_id).await {
+	let exists = services.users.exists(&user_id).await;
+
+	if exists {
 		if provider.trusted && candidate != Candidate::Unvouched {
 			info!(
 				?username,
@@ -1063,7 +1080,7 @@ async fn try_user_id(
 				"Authorizing trusted provider access to existing account."
 			);
 
-			return Some(user_id);
+			return Some(Selected { user_id, create: false });
 		}
 
 		if services
@@ -1123,7 +1140,7 @@ async fn try_user_id(
 		}
 	}
 
-	Some(user_id)
+	Some(Selected { user_id, create: !exists })
 }
 
 #[cfg(test)]
