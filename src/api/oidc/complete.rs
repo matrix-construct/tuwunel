@@ -7,7 +7,10 @@ use ruma::UserId;
 use serde::Deserialize;
 use tuwunel_api::router::ACCOUNT_HEAD;
 use tuwunel_core::{Err, Result, err, utils::html::escape as html_escape};
-use tuwunel_service::{Services, oauth::server::AuthRequest};
+use tuwunel_service::{
+	Services,
+	oauth::server::{AuthRequest, ReturnPage},
+};
 use url::{Url, form_urlencoded::Serializer};
 
 use super::{
@@ -76,7 +79,9 @@ pub(crate) async fn complete_route(
 		return release_code(&services, &auth_req, &params).await;
 	}
 
-	let user_id = peek_login_token(&services, Some(&params.login_token)).await?;
+	let user_id =
+		peek_login_token(&services, Some(&params.login_token), ReturnPage::Complete).await?;
+
 	let client = oidc.get_client(&auth_req.client_id).await.ok();
 
 	let name = client
@@ -257,7 +262,8 @@ async fn release_code(
 		.take_auth_request(&params.oidc_req_id, auth_req)
 		.await?;
 
-	let user_id = consume_login_token(services, Some(&params.login_token)).await?;
+	let user_id =
+		consume_login_token(services, Some(&params.login_token), ReturnPage::Complete).await?;
 
 	// Account-state refusal also retires the request and spends the login token.
 	require_account_usable(services, &user_id).await?;
@@ -310,7 +316,7 @@ async fn refuse_code(services: &Services, params: &CompleteParams) -> Result<Res
 		.retire_auth_request(&params.oidc_req_id)
 		.await;
 
-	consume_login_token(services, Some(&params.login_token))
+	consume_login_token(services, Some(&params.login_token), ReturnPage::Complete)
 		.await
 		.ok();
 

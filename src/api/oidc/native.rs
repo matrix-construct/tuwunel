@@ -33,8 +33,8 @@ use super::{
 	},
 	authorization_sso_url,
 	browser_session::{session_cookie, session_token},
-	device::{device_callback_url, device_sso_redirect},
-	mint_login_token, require_account_usable, url_encode,
+	device::device_sso_redirect,
+	login_token_url, require_account_usable, url_encode,
 };
 use crate::{ClientIp, RateLimitIp};
 
@@ -250,8 +250,7 @@ async fn native_submit(
 			.map(|(user_id, hash)| (user_id, Some(hash)))?,
 	};
 
-	let token = mint_login_token(services, &user_id);
-	let redirect = complete_redirect(services, context, &token)?;
+	let redirect = complete_redirect(services, context, &user_id)?;
 	let session = services
 		.users
 		.create_browser_session(&user_id, hash.as_deref(), replaces)
@@ -511,21 +510,19 @@ async fn record_accepted_terms(services: &Services, user_id: &UserId) -> Result 
 
 /// Redirects with 303 so the browser cannot replay the password form into the
 /// completion or callback route.
-fn complete_redirect(services: &Services, flow: Flow<'_>, login_token: &str) -> Result<Redirect> {
+///
+/// The login token it carries is issued for the page the flow returns to.
+fn complete_redirect(services: &Services, flow: Flow<'_>, user_id: &UserId) -> Result<Redirect> {
 	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
+	let (page, params): (_, &[_]) = match flow {
+		| Flow::Device(user_code) => (ReturnPage::Device, &[("user_code", user_code)]),
+		| Flow::Authorization(req_id) => (ReturnPage::Complete, &[("oidc_req_id", req_id)]),
+		| Flow::Account { action, device_id } =>
+			(ReturnPage::Account, &[("action", action), ("device_id", device_id)]),
+	};
 
-	let url = match flow {
-		| Flow::Device(user_code) => device_callback_url(base, user_code, login_token),
-		| Flow::Authorization(req_id) =>
-			ReturnPage::Complete.url(base, [("oidc_req_id", req_id), ("loginToken", login_token)]),
-		| Flow::Account { action, device_id } => ReturnPage::Account.url(base, [
-			("action", action),
-			("device_id", device_id),
-			("loginToken", login_token),
-		]),
-	}
-	.map_err(|_| err!(error!("Failed to build completion URL")))?;
+	let url = login_token_url(services, user_id, &issuer, page, params)
+		.map_err(|_| err!(error!("Failed to build completion URL")))?;
 
 	Ok(Redirect::to(url.as_str()))
 }

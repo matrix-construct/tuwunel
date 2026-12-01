@@ -13,7 +13,10 @@ use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::IterStream};
-use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
+use tuwunel_service::{
+	Services,
+	users::{LoginTokenPurpose, PASSWORD_SENTINEL},
+};
 
 use self::{
 	appservice::{Bridge, register_appservice},
@@ -156,7 +159,7 @@ async fn token_login_refuses_deactivated(
 ) -> Result {
 	_ = services
 		.users
-		.create_login_token(deactivated, LOGIN_TOKEN);
+		.create_login_token(deactivated, LOGIN_TOKEN, LoginTokenPurpose::Login);
 
 	let token_login = json!({"type": "m.login.token", "token": LOGIN_TOKEN});
 	let (status, body) = login(services, base, &token_login).await?;

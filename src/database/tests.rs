@@ -540,6 +540,40 @@ fn serde_tuple_additive_evolution_u64_option() {
 }
 
 #[test]
+fn login_token_purpose_tail_bytes() -> Result {
+	let user: &UserId = "@u:x".try_into()?;
+	let before_provider = b"\x00\x00\x00\x00\x00\x00\x00\x01\xff@u:x";
+	let with_provider = b"\x00\x00\x00\x00\x00\x00\x00\x01\xff@u:x\xffidp";
+	let without_provider = b"\x00\x00\x00\x00\x00\x00\x00\x01\xff@u:x\xff";
+	let purpose_without_provider = b"\x00\x00\x00\x00\x00\x00\x00\x01\xff@u:x\xff\xfflogin";
+	let purpose_with_provider = b"\x00\x00\x00\x00\x00\x00\x00\x01\xff@u:x\xffidp\xfflogin";
+
+	assert_eq!(
+		serialize_to_vec(&(1_u64, user, None::<&str>, "login"))?.as_slice(),
+		purpose_without_provider
+	);
+
+	assert_eq!(
+		serialize_to_vec(&(1_u64, user, Some("idp"), "login"))?.as_slice(),
+		purpose_with_provider
+	);
+
+	for (bytes, provider, purpose) in [
+		(before_provider.as_slice(), None, None),
+		(with_provider.as_slice(), Some("idp"), None),
+		(without_provider.as_slice(), None, None),
+		(purpose_without_provider.as_slice(), None, Some("login")),
+		(purpose_with_provider.as_slice(), Some("idp"), Some("login")),
+	] {
+		let decoded: (u64, &UserId, Option<&str>, Option<&str>) = from_slice(bytes)?;
+
+		assert_eq!(decoded, (1, user, provider, purpose), "login token row did not decode");
+	}
+
+	Ok(())
+}
+
+#[test]
 fn invite_count_event_tail_bytes() -> Result {
 	let id: &EventId = "$i".try_into()?;
 	let present = b"\x00\x00\x00\x00\x00\x00\x00\xff\xff$i";

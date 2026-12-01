@@ -33,11 +33,14 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::{Deserialized, Json, Map};
+use tuwunel_database::{Deserialized, Json, Map, deserialize_from_slice};
 use tuwunel_matrix::pdu::PduCount;
 
 pub type LoginProviderId = SmallString<[u8; 32]>;
 type LoginTokenId = SmallString<[u8; 48]>;
+
+/// A stored login token: its expiry, owner, provider and purpose.
+type LoginTokenRow<'a> = (u64, OwnedUserId, Option<LoginProviderId>, Option<&'a str>);
 
 pub use self::{
 	browser_session::BrowserSession,
@@ -69,6 +72,25 @@ pub struct LoginToken {
 	pub user_id: OwnedUserId,
 	/// The SSO provider that authenticated the user, if any.
 	pub idp_id: Option<LoginProviderId>,
+}
+
+/// The page a login token is issued for, and the only one that accepts it.
+///
+/// A token handed to a client signs in at `/login` and nowhere else, and each
+/// of the server's own pages accepts only the tokens issued for it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoginTokenPurpose {
+	/// Signing in with `m.login.token`.
+	Login,
+
+	/// Completing an authorization request.
+	Complete,
+
+	/// Carrying out an action of the account page.
+	Account,
+
+	/// Approving a device grant.
+	Device,
 }
 
 pub struct Service {
@@ -639,23 +661,32 @@ impl Service {
 			.map_err(|e| err!(Database("User ID in openid_userid is invalid. {e}")))
 	}
 
-	/// Creates a short-lived login token, which can be used to log in using the
-	/// `m.login.token` mechanism.
+	/// Creates a short-lived login token accepted only by the page `purpose`
+	/// names.
+	///
+	/// Returns the token's lifetime in milliseconds.
 	#[must_use]
-	pub fn create_login_token(&self, user_id: &UserId, token: &str) -> u64 {
-		self.create_login_token_with_provider(user_id, token, None)
+	pub fn create_login_token(
+		&self,
+		user_id: &UserId,
+		token: &str,
+		purpose: LoginTokenPurpose,
+	) -> u64 {
+		self.create_login_token_with_provider(user_id, token, None, purpose)
 	}
 
 	/// Creates a short-lived login token carrying authenticated SSO provenance.
 	///
 	/// Native authentication passes no provider. SSO callers preserve the
-	/// provider selected in the server-side SSO session.
+	/// provider selected in the server-side SSO session. Only the page
+	/// `purpose` names accepts the token.
 	#[must_use]
 	pub fn create_login_token_with_provider(
 		&self,
 		user_id: &UserId,
 		token: &str,
 		idp_id: Option<&str>,
+		purpose: LoginTokenPurpose,
 	) -> u64 {
 		use std::num::Saturating as Sat;
 
@@ -669,8 +700,8 @@ impl Service {
 
 		let expires_at = Sat(utils::millis_since_unix_epoch()) + Sat(expires_in);
 
-		// A trailing Option is additive under the workspace KV codec evolution rule.
-		let value = (expires_at.0, user_id, idp_id);
+		// Additive under the KV codec evolution rule: older rows read no purpose.
+		let value = (expires_at.0, user_id, idp_id, purpose.as_str());
 		self.db
 			.logintoken_expiresatuserid
 			.raw_put(token, value);
@@ -678,19 +709,32 @@ impl Service {
 		expires_in
 	}
 
-	/// Verify a login token is valid and return its owner without consuming it.
-	/// Unlike `find_from_login_token`, the token remains in the database
-	/// after this call and can still be consumed later.
-	pub async fn peek_login_token(&self, token: &str) -> Result<OwnedUserId> {
-		self.peek_login_token_with_provider(token)
+	/// Verifies a login token issued for `purpose` and returns its owner.
+	///
+	/// Unlike `find_from_login_token`, a valid token remains in the database
+	/// and can still be consumed later. Refusals are those of
+	/// [`Self::peek_login_token_with_provider`].
+	pub async fn peek_login_token(
+		&self,
+		token: &str,
+		purpose: LoginTokenPurpose,
+	) -> Result<OwnedUserId> {
+		self.peek_login_token_with_provider(token, purpose)
 			.map_ok(|login| login.user_id)
 			.await
 	}
 
 	/// Verify a login token and its provider without consuming it.
 	///
-	/// The token remains available for the later consent submission.
-	pub async fn peek_login_token_with_provider(&self, token: &str) -> Result<LoginToken> {
+	/// A valid token remains available for the later consent submission. A
+	/// token issued for another page than `purpose`, or stored before tokens
+	/// named their page, is refused as an unknown token is and left untouched.
+	/// An expired token issued for `purpose` is refused and removed.
+	pub async fn peek_login_token_with_provider(
+		&self,
+		token: &str,
+		purpose: LoginTokenPurpose,
+	) -> Result<LoginToken> {
 		let Ok(value) = self
 			.db
 			.logintoken_expiresatuserid
@@ -700,8 +744,12 @@ impl Service {
 			return Err!(Request(Forbidden("Login token is unrecognised")));
 		};
 
-		let (expires_at, user_id, idp_id): (u64, OwnedUserId, Option<LoginProviderId>) =
-			value.deserialized()?;
+		let (expires_at, user_id, idp_id, issued_for): LoginTokenRow<'_> =
+			deserialize_from_slice(&value)?;
+
+		if issued_for != Some(purpose.as_str()) {
+			return Err!(Request(Forbidden("Login token is unrecognised")));
+		}
 
 		if expires_at < utils::millis_since_unix_epoch() {
 			trace!(?user_id, ?token, "Removing expired login token");
@@ -712,10 +760,17 @@ impl Service {
 		Ok(LoginToken { user_id, idp_id })
 	}
 
-	/// Find out which user a login token belongs to.
-	/// Removes the token to prevent double-use attacks.
-	pub async fn find_from_login_token(&self, token: &str) -> Result<OwnedUserId> {
-		self.find_login_token_with_provider(token)
+	/// Consumes a login token issued for `purpose` and returns its owner.
+	///
+	/// On success it removes the token before returning its owner, under a
+	/// per-token lock, so a token is consumed once. Refusals are those of
+	/// [`Self::peek_login_token_with_provider`].
+	pub async fn find_from_login_token(
+		&self,
+		token: &str,
+		purpose: LoginTokenPurpose,
+	) -> Result<OwnedUserId> {
+		self.find_login_token_with_provider(token, purpose)
 			.map_ok(|login| login.user_id)
 			.await
 	}
@@ -723,33 +778,18 @@ impl Service {
 	/// Consume a login token and return its owner and authenticated provider.
 	///
 	/// The token is removed before its authenticated identity is returned.
-	pub async fn find_login_token_with_provider(&self, token: &str) -> Result<LoginToken> {
+	/// Refusals are those of [`Self::peek_login_token_with_provider`].
+	pub async fn find_login_token_with_provider(
+		&self,
+		token: &str,
+		purpose: LoginTokenPurpose,
+	) -> Result<LoginToken> {
 		let token_id: LoginTokenId = token.into();
 		let _lock = self.login_token_mutex.lock(&token_id).await;
 
-		let Ok(value) = self
-			.db
-			.logintoken_expiresatuserid
-			.get(token)
+		self.peek_login_token_with_provider(token, purpose)
+			.inspect_ok(|_| self.db.logintoken_expiresatuserid.remove(token))
 			.await
-		else {
-			return Err!(Request(Forbidden("Login token is unrecognised")));
-		};
-
-		let (expires_at, user_id, idp_id): (u64, OwnedUserId, Option<LoginProviderId>) =
-			value.deserialized()?;
-
-		if expires_at < utils::millis_since_unix_epoch() {
-			trace!(?user_id, ?token, "Removing expired login token");
-
-			self.db.logintoken_expiresatuserid.remove(token);
-
-			return Err!(Request(Forbidden("Login token is expired")));
-		}
-
-		self.db.logintoken_expiresatuserid.remove(token);
-
-		Ok(LoginToken { user_id, idp_id })
 	}
 
 	#[cfg(not(feature = "ldap"))]
@@ -767,6 +807,19 @@ impl Service {
 	#[cfg(not(feature = "ldap"))]
 	#[must_use]
 	pub fn ldap_bind_dn(&self, _localpart: &str) -> Option<String> { None }
+}
+
+impl LoginTokenPurpose {
+	/// The name stored with a token, never empty: an empty one reads back as
+	/// none.
+	const fn as_str(self) -> &'static str {
+		match self {
+			| Self::Login => "login",
+			| Self::Complete => "complete",
+			| Self::Account => "account",
+			| Self::Device => "device",
+		}
+	}
 }
 
 #[implement(Service)]

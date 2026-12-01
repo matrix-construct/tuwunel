@@ -6,7 +6,7 @@ use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedUserId, UserId},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
 	appservice::{Bridge, register_appservice},
@@ -216,7 +216,11 @@ async fn assert_capability(client: &Client<'_>, field: &Field, expected: bool) -
 async fn assert_page(services: &Services, base: &str, user_id: &UserId, status: u16) -> Result {
 	let editable = status == 200;
 	let token = format!("profile-field-policy-page-token-{}", user_id.localpart());
-	let _expires_in = services.users.create_login_token(user_id, &token);
+	let _expires_in =
+		services
+			.users
+			.create_login_token(user_id, &token, LoginTokenPurpose::Account);
+
 	let http = &services.client.clients.default;
 	let url = format!("{base}/_tuwunel/oidc/account_callback");
 	let open = [("action", "org.matrix.profile"), ("loginToken", token.as_str())];

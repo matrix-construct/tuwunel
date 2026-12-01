@@ -30,7 +30,7 @@ use self::{
 	jwk::init_jwk,
 	signing_key::{SigningKey, init_signing_key},
 };
-use crate::services::OnceServices;
+use crate::{services::OnceServices, users::LoginTokenPurpose};
 
 pub struct Server {
 	services: Arc<OnceServices>,
@@ -211,6 +211,16 @@ impl ReturnPage {
 			| Self::Complete => "_tuwunel/oidc/_complete",
 			| Self::Account => "_tuwunel/oidc/account_callback",
 			| Self::Device => "_tuwunel/oidc/device_callback",
+		}
+	}
+}
+
+impl From<ReturnPage> for LoginTokenPurpose {
+	fn from(page: ReturnPage) -> Self {
+		match page {
+			| ReturnPage::Complete => Self::Complete,
+			| ReturnPage::Account => Self::Account,
+			| ReturnPage::Device => Self::Device,
 		}
 	}
 }

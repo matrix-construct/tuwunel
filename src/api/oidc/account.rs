@@ -264,8 +264,9 @@ async fn handle_account_callback(
 	// consumes only once its selection resolves, so a refused one keeps the token.
 	let user_id = match method {
 		| Method::POST if action != "org.matrix.session_end" =>
-			consume_login_token(services, login_token).await?,
-		| Method::GET | Method::POST => peek_login_token(services, login_token).await?,
+			consume_login_token(services, login_token, ReturnPage::Account).await?,
+		| Method::GET | Method::POST =>
+			peek_login_token(services, login_token, ReturnPage::Account).await?,
 		| _ =>
 			return Err!(HttpJson(METHOD_NOT_ALLOWED, {
 				"errcode": "M_UNRECOGNIZED",

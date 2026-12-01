@@ -24,12 +24,12 @@ use tuwunel_service::{
 	},
 	users::LoginProviderId,
 };
-use url::{ParseError, Url};
+use url::Url;
 
 use self::{consent::consent_html, entry::entry_html, error::error_html, result::result_html};
 use super::{
 	browser_session::{removal_cookie, session_token, session_user},
-	consume_login_token_with_provider, mint_login_token, oauth_error,
+	consume_login_token_with_provider, login_token_url, oauth_error,
 	peek_login_token_with_provider, refresh_html, require_account_usable, sso_redirect_url,
 	url_encode,
 };
@@ -201,23 +201,12 @@ fn device_session_redirect(
 	user_id: &UserId,
 ) -> Result<Response> {
 	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-	let login_token = mint_login_token(services, user_id);
-	let callback_url = device_callback_url(base, user_code, &login_token)
-		.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
+	let params = [("user_code", user_code)];
+	let callback_url =
+		login_token_url(services, user_id, &issuer, ReturnPage::Device, &params)
+			.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
 
 	Ok(device_redirect_response(Redirect::to(callback_url.as_str())))
-}
-
-/// The consent page for a user code, authenticated by a login token.
-///
-/// The password page and a signed-in browser both hand the user over here.
-pub(super) fn device_callback_url(
-	base: &str,
-	user_code: &str,
-	login_token: &str,
-) -> Result<Url, ParseError> {
-	ReturnPage::Device.url(base, [("user_code", user_code), ("loginToken", login_token)])
 }
 
 fn device_native_redirect(services: &Services, user_code: &str) -> Result<Response> {
@@ -313,7 +302,7 @@ async fn handle_device_callback_get(
 	params: DeviceCallbackParams,
 ) -> Result<String> {
 	let token = params.login_token.as_deref();
-	let login = peek_login_token_with_provider(services, token).await?;
+	let login = peek_login_token_with_provider(services, token, ReturnPage::Device).await?;
 	let user_id = login.user_id;
 
 	let user_code = params.user_code.as_deref().unwrap_or_default();
@@ -327,7 +316,7 @@ async fn handle_device_callback_get(
 	{
 		| Ok(grant) => grant,
 		| Err(e) => {
-			consume_login_token_with_provider(services, token)
+			consume_login_token_with_provider(services, token, ReturnPage::Device)
 				.await
 				.ok();
 
@@ -383,7 +372,8 @@ async fn handle_device_callback_post(
 ) -> Result<Response> {
 	let user_code = body.user_code.as_deref().unwrap_or_default();
 	let action = body.action.as_deref().unwrap_or_default();
-	let login = consume_login_token_with_provider(services, body.login_token.as_deref()).await?;
+	let token = body.login_token.as_deref();
+	let login = consume_login_token_with_provider(services, token, ReturnPage::Device).await?;
 	let user_id = login.user_id;
 	let idp_id = login.idp_id.map(LoginProviderId::into_string);
 	let server = services.oauth.get_server()?;

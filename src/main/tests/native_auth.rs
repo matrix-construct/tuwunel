@@ -4,7 +4,10 @@ use std::fs::remove_dir_all;
 
 use tuwunel::{Args, Runtime, Server};
 use tuwunel_core::{Err, Result, ruma::UserId};
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{LoginTokenPurpose, Register},
+};
 
 /// The OIDC server (next-gen auth) constructs in native mode with no
 /// third-party `identity_provider`, and the login-token tail the native handler
@@ -65,10 +68,14 @@ async fn native_round_trip(services: &Services) -> Result {
 	// The native submit handler authenticates, mints a login token, and lets
 	// _complete consume it; exercise that token tail directly.
 	let token = "native-auth-test-login-token";
-	let _expires_in = services.users.create_login_token(&user_id, token);
+	let _expires_in =
+		services
+			.users
+			.create_login_token(&user_id, token, LoginTokenPurpose::Complete);
+
 	let resolved = services
 		.users
-		.find_from_login_token(token)
+		.find_from_login_token(token, LoginTokenPurpose::Complete)
 		.await?;
 
 	if resolved != user_id {

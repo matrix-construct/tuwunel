@@ -36,7 +36,7 @@ use tuwunel_core::{Config, Result, itertools::Itertools, ruma::UserId, utils::It
 use tuwunel_service::{
 	Services,
 	oauth::server::AuthRequest,
-	users::{PASSWORD_SENTINEL, Register},
+	users::{LoginTokenPurpose, PASSWORD_SENTINEL, Register},
 };
 
 use self::{
@@ -205,7 +205,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 		services
 			.users
-			.find_from_login_token(&parameter(&completion, "loginToken"))
+			.find_from_login_token(
+				&parameter(&completion, "loginToken"),
+				LoginTokenPurpose::Complete,
+			)
 			.await
 			.expect_err("refused login token was consumed");
 	}
@@ -246,13 +249,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			.await
 			.expect("request survives failed completion");
 
-		assert_eq!(
-			services
-				.users
-				.find_from_login_token(&parameter(&completion, "loginToken"))
-				.await?,
-			user
-		);
+		let resolved = services
+			.users
+			.find_from_login_token(
+				&parameter(&completion, "loginToken"),
+				LoginTokenPurpose::Complete,
+			)
+			.await?;
+
+		assert_eq!(resolved, user);
 	}
 
 	check_password_disabled(services, &client, base).await
@@ -656,7 +661,9 @@ async fn device_account_state(
 		("action", "approve"),
 	];
 
-	let _expires_in = services.users.create_login_token(user, token);
+	let _expires_in = services
+		.users
+		.create_login_token(user, token, LoginTokenPurpose::Device);
 
 	services.users.set_locked(user, user);
 
@@ -1038,12 +1045,14 @@ async fn stale_refusal_burns_token(services: &Services, client: &Client, base: &
 	let token = "oidc-stale-refusal-token";
 	let fields = [("oidc_req_id", "stale"), ("loginToken", token), ("action", "deny")];
 
-	_ = services.users.create_login_token(&user, token);
+	_ = services
+		.users
+		.create_login_token(&user, token, LoginTokenPurpose::Complete);
 
 	let refused = post_form(client, base, "_complete", &fields).await?;
 	let burned = services
 		.users
-		.peek_login_token(token)
+		.peek_login_token(token, LoginTokenPurpose::Complete)
 		.await
 		.is_err();
 
@@ -1189,7 +1198,7 @@ async fn complete(
 
 	services
 		.users
-		.find_from_login_token(&parameter(&completion, "loginToken"))
+		.find_from_login_token(&parameter(&completion, "loginToken"), LoginTokenPurpose::Complete)
 		.await
 		.expect_err("completed login token was consumed");
 

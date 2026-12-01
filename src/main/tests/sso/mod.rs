@@ -14,7 +14,7 @@ use tuwunel_core::{
 	Err, Result, err,
 	ruma::{OwnedUserId, UserId},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 /// Where a finished sign-in returns its login token.
 pub(crate) const CLIENT: &str = "https://client.example/callback";
@@ -110,7 +110,7 @@ pub(crate) async fn signed_in(services: &Services, response: &Response) -> Resul
 
 	services
 		.users
-		.find_from_login_token(&parameter(&destination, "loginToken"))
+		.find_from_login_token(&parameter(&destination, "loginToken"), LoginTokenPurpose::Login)
 		.await
 }
 

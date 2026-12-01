@@ -20,6 +20,8 @@ pub(crate) mod userinfo;
 /// It groups discovery, authorization and callback endpoints.
 pub mod routes;
 
+use std::iter::once;
+
 use axum::{Json, body::Body, response::IntoResponse};
 use http::{Response, StatusCode};
 use log as _;
@@ -32,7 +34,7 @@ use tuwunel_core::{
 	utils::{html::escape as html_escape, random_string},
 };
 use tuwunel_service::{Services, oauth::server::ReturnPage, users::LoginToken};
-use url::Url;
+use url::{ParseError, Url};
 
 pub(crate) use self::{
 	account::{
@@ -74,22 +76,42 @@ async fn require_account_usable(services: &Services, user_id: &UserId) -> Result
 	services.users.locked_check(user_id).await
 }
 
-/// Mints the single-use login token our own pages hand to their callbacks.
+/// Builds the address of one of our own pages, carrying a fresh login token
+/// for it.
 ///
-/// It carries no provider, as for a user authenticated by password.
-fn mint_login_token(services: &Services, user_id: &UserId) -> String {
+/// The token is single-use and accepted by that page alone, so the address and
+/// the token cannot disagree. It carries no provider, as for a user
+/// authenticated by password.
+fn login_token_url(
+	services: &Services,
+	user_id: &UserId,
+	issuer: &str,
+	page: ReturnPage,
+	params: &[(&str, &str)],
+) -> Result<Url, ParseError> {
 	let token = random_string(LOGIN_TOKEN_LENGTH);
-	let _expires_in = services.users.create_login_token(user_id, &token);
+	let _expires_in = services
+		.users
+		.create_login_token(user_id, &token, page.into());
 
-	token
+	let params = params
+		.iter()
+		.copied()
+		.chain(once(("loginToken", token.as_str())));
+
+	page.url(issuer, params)
 }
 
-async fn consume_login_token(services: &Services, token: Option<&str>) -> Result<OwnedUserId> {
+async fn consume_login_token(
+	services: &Services,
+	token: Option<&str>,
+	page: ReturnPage,
+) -> Result<OwnedUserId> {
 	let token = token.ok_or_else(|| err!(Request(Forbidden("Missing login token"))))?;
 
 	services
 		.users
-		.find_from_login_token(token)
+		.find_from_login_token(token, page.into())
 		.await
 		.map_err(|_| err!(Request(Forbidden("Invalid or expired login token"))))
 }
@@ -97,24 +119,29 @@ async fn consume_login_token(services: &Services, token: Option<&str>) -> Result
 async fn consume_login_token_with_provider(
 	services: &Services,
 	token: Option<&str>,
+	page: ReturnPage,
 ) -> Result<LoginToken> {
 	let token = token.ok_or_else(|| err!(Request(Forbidden("Missing login token"))))?;
 
 	services
 		.users
-		.find_login_token_with_provider(token)
+		.find_login_token_with_provider(token, page.into())
 		.await
 		.map_err(|_| err!(Request(Forbidden("Invalid or expired login token"))))
 }
 
 /// Verify a login token without consuming it; it is consumed later when the
 /// confirmation form is submitted.
-async fn peek_login_token(services: &Services, token: Option<&str>) -> Result<OwnedUserId> {
+async fn peek_login_token(
+	services: &Services,
+	token: Option<&str>,
+	page: ReturnPage,
+) -> Result<OwnedUserId> {
 	let token = token.ok_or_else(|| err!(Request(Forbidden("Missing login token"))))?;
 
 	services
 		.users
-		.peek_login_token(token)
+		.peek_login_token(token, page.into())
 		.await
 		.map_err(|_| err!(Request(Forbidden("Invalid or expired login token"))))
 }
@@ -122,12 +149,13 @@ async fn peek_login_token(services: &Services, token: Option<&str>) -> Result<Ow
 async fn peek_login_token_with_provider(
 	services: &Services,
 	token: Option<&str>,
+	page: ReturnPage,
 ) -> Result<LoginToken> {
 	let token = token.ok_or_else(|| err!(Request(Forbidden("Missing login token"))))?;
 
 	services
 		.users
-		.peek_login_token_with_provider(token)
+		.peek_login_token_with_provider(token, page.into())
 		.await
 		.map_err(|_| err!(Request(Forbidden("Invalid or expired login token"))))
 }

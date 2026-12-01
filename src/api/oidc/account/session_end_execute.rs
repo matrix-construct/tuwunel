@@ -10,7 +10,7 @@ use tuwunel_core::{
 		stream::{IterStream, automatic_width},
 	},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, oauth::server::ReturnPage};
 
 use super::{ACCOUNT_HEAD, consume_login_token, selected_sessions, session_items};
 
@@ -28,7 +28,7 @@ pub(super) async fn session_end_execute_html(
 ) -> Result<String> {
 	let sessions = selected_sessions(services, user_id, device_ids).await?;
 
-	consume_login_token(services, Some(login_token)).await?;
+	consume_login_token(services, Some(login_token), ReturnPage::Account).await?;
 
 	sessions
 		.iter()

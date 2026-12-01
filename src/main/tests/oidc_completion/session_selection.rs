@@ -3,7 +3,7 @@ use tuwunel_core::{
 	Result,
 	ruma::{DeviceId, UserId, device_id},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use super::{account_error, post_form};
 
@@ -31,9 +31,10 @@ pub(super) async fn session_selection(
 		create_session(services, user, device_id).await?;
 	}
 
-	let _expires_in = services
-		.users
-		.create_login_token(user, LOGIN_TOKEN);
+	let _expires_in =
+		services
+			.users
+			.create_login_token(user, LOGIN_TOKEN, LoginTokenPurpose::Account);
 
 	// Every sign-in leg reaches the list carrying an empty `device_id`.
 	let list = [("action", SESSIONS_LIST), ("device_id", ""), ("loginToken", LOGIN_TOKEN)];
@@ -99,9 +100,10 @@ pub(super) async fn session_selection(
 
 	account_error(response, StatusCode::BAD_REQUEST, "Invalid account management").await?;
 
-	let _expires_in = services
-		.users
-		.create_login_token(user, REFUSED_TOKEN);
+	let _expires_in =
+		services
+			.users
+			.create_login_token(user, REFUSED_TOKEN, LoginTokenPurpose::Account);
 
 	// A refused sign-out leaves the token for another try.
 	let empty = [("action", SESSION_END), ("loginToken", REFUSED_TOKEN)];

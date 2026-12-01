@@ -9,7 +9,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{Err, Result, utils::random_string};
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, router::auth_uiaa};
@@ -25,7 +25,10 @@ pub(super) async fn handle_login(
 		return Err!(Request(Unknown("Token login is not enabled.")));
 	}
 
-	services.users.find_from_login_token(token).await
+	services
+		.users
+		.find_from_login_token(token, LoginTokenPurpose::Login)
+		.await
 }
 
 /// # `POST /_matrix/client/v1/login/get_token`
@@ -56,9 +59,10 @@ pub(crate) async fn login_token_route(
 	}
 
 	let login_token = random_string(TOKEN_LENGTH);
-	let expires_in = services
-		.users
-		.create_login_token(&sender_user, &login_token);
+	let expires_in =
+		services
+			.users
+			.create_login_token(&sender_user, &login_token, LoginTokenPurpose::Login);
 
 	Ok(get_login_token::v1::Response {
 		expires_in: Duration::from_millis(expires_in),

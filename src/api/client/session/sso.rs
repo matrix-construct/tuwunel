@@ -62,7 +62,7 @@ use tuwunel_service::{
 		fallback_localpart, unique_id_sub,
 	},
 	threepid::canonicalize_email,
-	users::{PASSWORD_SENTINEL, Register},
+	users::{LoginTokenPurpose, PASSWORD_SENTINEL, Register},
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
@@ -683,17 +683,30 @@ fn chain_next_idp_id(services: &Services, idp_id: &str) -> Option<String> {
 		.map(ToOwned::to_owned)
 }
 
+/// Returns the destination carrying a fresh login token for it.
+///
+/// A token sent to one of the server's own sign-in pages is accepted by that
+/// page alone; one sent anywhere else is accepted only by `m.login.token`.
 fn finalize_login_redirect(
 	services: &Services,
 	redirect_url: Url,
 	user_id: &UserId,
 	provider_id: Option<&str>,
 ) -> String {
+	let purpose = services
+		.oauth
+		.get_server()
+		.ok()
+		.and_then(|server| server.return_page(&redirect_url))
+		.map_or(LoginTokenPurpose::Login, Into::into);
+
 	let login_token = utils::random_string(TOKEN_LENGTH);
-	let _login_token_expires_in =
-		services
-			.users
-			.create_login_token_with_provider(user_id, &login_token, provider_id);
+	let _login_token_expires_in = services.users.create_login_token_with_provider(
+		user_id,
+		&login_token,
+		provider_id,
+		purpose,
+	);
 
 	with_login_token(redirect_url, &login_token)
 }
