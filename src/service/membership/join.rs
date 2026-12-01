@@ -838,6 +838,7 @@ async fn ingest_send_join_events(
 		Ok((shortstatekey, event_id))
 	})
 	.ready_try_fold(HashMap::new(), insert_state)
+	.boxed() // query-depth firewall
 	.await
 }
 
