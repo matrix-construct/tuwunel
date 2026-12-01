@@ -48,6 +48,23 @@ pub struct UserInfo {
 }
 
 impl UserInfo {
+	/// The claims serialized as strings, the only ones an approval can match.
+	///
+	/// `login` is just an alias read into `sub`, and `email_verified` is no
+	/// string, so an approval naming either could never match a sign-in.
+	pub const STRING_CLAIMS: [&'static str; 10] = [
+		"sub",
+		"preferred_username",
+		"username",
+		"nickname",
+		"name",
+		"given_name",
+		"family_name",
+		"email",
+		"avatar_url",
+		"picture",
+	];
+
 	/// The email address the provider vouches for.
 	///
 	/// An `email_verified` claim decides when present. Without one, only a

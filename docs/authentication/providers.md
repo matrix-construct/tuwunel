@@ -316,7 +316,10 @@ unless that provider identity is already linked to an account.
 
 Specify whichever claims uniquely identify the user on that provider. `sub`
 is the most reliable because every OIDC provider guarantees it is stable and
-unique per user.
+unique per user. An approval can name `sub`, `preferred_username`, `username`,
+`nickname`, `name`, `given_name`, `family_name`, `email`, `avatar_url` and
+`picture`. The command refuses any other claim, such as `email_verified` or
+`login`, which no sign-in can match, before `--force` deletes any session.
 
 An approval that names an `email` claim works only when the provider vouches
 for the address, by the same rule that decides whether a [new account takes
@@ -491,7 +494,7 @@ These admin room commands help manage OAuth state:
 | `!admin query oauth list-sessions [--user @user:example.com]` | List `session_id`, optionally filtered by user. |
 | `!admin query oauth show-provider <provider_id>` | Show the active configuration for a provider. |
 | `!admin query oauth show-user @user:example.com` | Show OAuth sessions for a user. |
-| `!admin query oauth associate <provider_id> @user:example.com --claim key=value` | Associate an existing Matrix account with future OAuth claims from a provider. Useful for onboarding existing users to SSO. |
+| `!admin query oauth associate <provider_id> @user:example.com --claim key=value` | Associate an existing Matrix account with future OAuth claims from a provider. Useful for onboarding existing users to SSO. A key is one of `sub`, `preferred_username`, `username`, `nickname`, `name`, `given_name`, `family_name`, `email`, `avatar_url` or `picture` ([details](#admin-approved-association-for-untrusted-providers)). |
 | `!admin query oauth adopt <provider_id>` | Adopt stored provider mappings in bulk after a supported database migration. See [Migrating Databases](migrating.md). |
 | `!admin query oauth revoke <session_id\|@user:example.com>` | Revoke tokens for a session or all sessions of a user. |
 | `!admin query oauth delete <session_id\|@user:example.com>` | Remove OAuth state entirely (destructive). Given a user, it also withdraws their pending approvals. Requires the `force` option. |

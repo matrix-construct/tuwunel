@@ -9,7 +9,7 @@ use tuwunel_service::{Services, oauth::unique_id_sub};
 
 use super::{
 	CALLBACK, IDP, SignIn, TRUSTED,
-	admin::accepted,
+	admin::{accepted, refused},
 	sign_in, sign_in_to,
 	sso::{CLIENT, signed_in},
 };
@@ -88,9 +88,11 @@ pub(super) async fn associations(services: &Services, base: &str, client: &Clien
 ///
 /// Mallory presents Ruth's approved address unverified, then with no flag, at
 /// the untrusted provider: both sign-ins are refused, link nothing and keep the
-/// approval, which Ruth's verified sign-in then spends. At the trusted provider
-/// Sybil's unverified address is refused alike, and Sara's unflagged one spends
-/// her approval under a username that would otherwise name a new account.
+/// approval, which Ruth's verified sign-in then spends. An approval on a claim
+/// that is no string is refused, and a forced one keeps Ruth's link. At the
+/// trusted provider Sybil's unverified address is refused alike, and Sara's
+/// unflagged one spends her approval under a username that would otherwise
+/// name a new account.
 pub(super) async fn vouched_addresses(
 	services: &Services,
 	base: &str,
@@ -146,6 +148,22 @@ pub(super) async fn vouched_addresses(
 	assert!(kept, "the refused sign-ins spend no approval");
 	assert_eq!(owner, ruth, "ruth's verified address links her");
 	assert!(spent, "ruth's sign-in spends her approval");
+
+	for claim in ["email_verified=true", "login=ruth"] {
+		let associate = format!("query oauth associate {IDP} {ruth} --claim {claim} --force");
+
+		refused(services, &associate, "accepted claims").await?;
+	}
+
+	let ruth_identity = unique_id_sub((&provider, "ruth"))?;
+	let kept = services
+		.oauth
+		.sessions
+		.get_by_unique_id(&ruth_identity)
+		.await;
+
+	assert!(kept.is_ok(), "the refused commands keep ruth's link");
+	assert!(!pending(&ruth), "the refused commands add no approval");
 
 	let sybil = SignIn {
 		idp: TRUSTED,

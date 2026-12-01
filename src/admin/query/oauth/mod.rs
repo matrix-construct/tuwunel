@@ -43,7 +43,9 @@ pub(crate) enum OauthCommand {
 		/// MXID of local user to associate.
 		user_id: OwnedUserId,
 
-		/// List of claims to match in key=value format.
+		/// Claims to match, each as key=value, where the key is one of `sub`,
+		/// `preferred_username`, `username`, `nickname`, `name`, `given_name`,
+		/// `family_name`, `email`, `avatar_url` or `picture`.
 		#[arg(long, required = true)]
 		claim: Vec<String>,
 

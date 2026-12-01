@@ -1,11 +1,12 @@
 use std::{
+	collections::BTreeSet,
 	net::{IpAddr, Ipv4Addr},
 	time::{Duration, Instant},
 };
 
 use futures::TryStreamExt;
 use ruma::user_id;
-use serde_json::{Value as JsonValue, from_value, json};
+use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 
@@ -240,6 +241,39 @@ fn verified_email_follows_the_claim_then_trust() {
 	assert_eq!(user_info(None).verified_email(true), Some("alice@example.org"));
 	assert_eq!(user_info(None).verified_email(false), None);
 	assert_eq!(UserInfo::default().verified_email(true), None);
+}
+
+/// The claims an approval can match are the ones serialized as strings.
+///
+/// The literal names every field, so a new field fails to compile here until
+/// it is weighed for the list.
+#[test]
+fn string_claims_are_the_serialized_string_fields() {
+	let text = || Some("x".to_owned());
+	let user_info = UserInfo {
+		sub: "x".to_owned(),
+		preferred_username: text(),
+		username: text(),
+		nickname: text(),
+		name: text(),
+		given_name: text(),
+		family_name: text(),
+		email: text(),
+		email_verified: Some(true),
+		avatar_url: text(),
+		picture: text(),
+	};
+
+	let serialized = to_value(&user_info).expect("userinfo serializes");
+	let strings: BTreeSet<_> = serialized
+		.as_object()
+		.expect("userinfo serializes as an object")
+		.iter()
+		.filter(|(_, value)| value.is_string())
+		.map(|(claim, _)| claim.as_str())
+		.collect();
+
+	assert_eq!(strings, UserInfo::STRING_CLAIMS.into_iter().collect());
 }
 
 /// A session stored before `email_verified` existed still decodes.

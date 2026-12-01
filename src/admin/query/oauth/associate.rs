@@ -5,7 +5,10 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{BoolExt, stream::ReadyExt},
 };
-use tuwunel_service::oauth::sessions::association::{Claims, PENDING_TTL_HOURS};
+use tuwunel_service::oauth::{
+	UserInfo,
+	sessions::association::{Claims, PENDING_TTL_HOURS},
+};
 
 use crate::admin_command;
 
@@ -39,10 +42,14 @@ pub(super) async fn oauth_associate(
 				.split_once('=')
 				.ok_or_else(|| err!("Missing '=' in --claim {kv}=???"))?;
 
-			if !key.is_empty() && !val.is_empty() {
-				Ok((key, val))
-			} else {
-				Err!("Missing key or value in --claim=key=value argument")
+			match (key, val) {
+				| ("", _) | (_, "") => Err!("Missing key or value in --claim=key=value argument"),
+				| _ if !UserInfo::STRING_CLAIMS.contains(&key) => Err!(
+					"An approval matches only string claims, so {key:?} could never match; the \
+					 accepted claims are {}.",
+					UserInfo::STRING_CLAIMS.join(", ")
+				),
+				| _ => Ok((key, val)),
 			}
 		})
 		.map_ok(apply!(2, ToOwned::to_owned))
