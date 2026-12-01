@@ -31,7 +31,7 @@ use tuwunel_core::{
 	Result, err, mod_ctor, mod_dtor,
 	utils::{html::escape as html_escape, random_string},
 };
-use tuwunel_service::{Services, users::LoginToken};
+use tuwunel_service::{Services, oauth::server::ReturnPage, users::LoginToken};
 use url::Url;
 
 pub(crate) use self::{
@@ -139,8 +139,8 @@ async fn peek_login_token_with_provider(
 /// issuer is ignored.
 fn authorization_sso_url(issuer: &str, idp_id: &str, req_id: &str) -> Result<Url> {
 	let base = issuer.trim_end_matches('/');
-	let complete = format!("{base}/_tuwunel/oidc/_complete");
-	let callback = Url::parse_with_params(&complete, [("oidc_req_id", req_id)])
+	let callback = ReturnPage::Complete
+		.url(base, [("oidc_req_id", req_id)])
 		.map_err(|_| err!(error!("Failed to build complete URL")))?;
 
 	sso_redirect_url(base, idp_id, &callback)

@@ -24,8 +24,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_service::{Services, users::Register};
-use url::Url;
+use tuwunel_service::{Services, oauth::server::ReturnPage, users::Register};
 
 use super::{
 	account::{
@@ -519,16 +518,12 @@ fn complete_redirect(services: &Services, flow: Flow<'_>, login_token: &str) -> 
 	let url = match flow {
 		| Flow::Device(user_code) => device_callback_url(base, user_code, login_token),
 		| Flow::Authorization(req_id) =>
-			Url::parse_with_params(&format!("{base}/_tuwunel/oidc/_complete"), [
-				("oidc_req_id", req_id),
-				("loginToken", login_token),
-			]),
-		| Flow::Account { action, device_id } =>
-			Url::parse_with_params(&format!("{base}/_tuwunel/oidc/account_callback"), [
-				("action", action),
-				("device_id", device_id),
-				("loginToken", login_token),
-			]),
+			ReturnPage::Complete.url(base, [("oidc_req_id", req_id), ("loginToken", login_token)]),
+		| Flow::Account { action, device_id } => ReturnPage::Account.url(base, [
+			("action", action),
+			("device_id", device_id),
+			("loginToken", login_token),
+		]),
 	}
 	.map_err(|_| err!(error!("Failed to build completion URL")))?;
 

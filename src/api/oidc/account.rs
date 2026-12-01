@@ -34,7 +34,7 @@ use tuwunel_core::{
 		stream::{IterStream, WidebandExt},
 	},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, oauth::server::ReturnPage};
 use url::Url;
 
 use self::{
@@ -168,11 +168,8 @@ pub(super) fn account_sso_redirect(
 	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let base = issuer.trim_end_matches('/');
 
-	let callback_url =
-		Url::parse_with_params(&format!("{base}/_tuwunel/oidc/account_callback"), [
-			("action", action),
-			("device_id", device_id),
-		])
+	let callback_url = ReturnPage::Account
+		.url(base, [("action", action), ("device_id", device_id)])
 		.map_err(|_| err!(error!("Failed to build account callback URL")))?;
 
 	let sso_url = sso_redirect_url(base, idp_id, &callback_url)?;

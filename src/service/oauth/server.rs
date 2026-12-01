@@ -15,6 +15,7 @@ use std::{
 use serde_json::Value as JsonValue;
 use tuwunel_core::{Err, Result, debug_info, debug_warn, err, implement, utils::MutexMap, warn};
 use tuwunel_database::Map;
+use url::{ParseError, Url};
 
 pub use self::{
 	auth::{AUTH_REQUEST_LIFETIME, AuthCodeSession, AuthRequest},
@@ -47,6 +48,22 @@ pub struct Server {
 
 	/// Serializes code consumption, retaining one entry per code with active contenders.
 	auth_code_locks: MutexMap<AuthCode, ()>,
+}
+
+/// One of the server's own pages that a provider sign-in returns to.
+///
+/// The OIDC URL builders and the legacy SSO callback's decision to skip its
+/// confirmation page both take the pages' paths from here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReturnPage {
+	/// Completes an authorization request.
+	Complete,
+
+	/// Carries out an action of the account page.
+	Account,
+
+	/// Approves a device grant.
+	Device,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -122,6 +139,22 @@ fn can_build(args: &crate::Args<'_>) -> bool {
 	true
 }
 
+/// Names the server's own return page that `url` addresses, if any.
+///
+/// The redirect must share the http(s) issuer's origin, and its parsed path
+/// must be the issuer's path followed by the page's. Query and fragment take
+/// no part: each page reads its own parameters.
+#[implement(Server)]
+#[must_use]
+pub fn return_page(&self, url: &Url) -> Option<ReturnPage> {
+	self.services
+		.config
+		.well_known
+		.client
+		.as_ref()
+		.and_then(|issuer| ReturnPage::matching(issuer, url))
+}
+
 #[implement(Server)]
 pub fn issuer_url(&self) -> Result<String> {
 	self.services
@@ -137,6 +170,49 @@ pub fn issuer_url(&self) -> Result<String> {
 		.ok_or_else(|| {
 			err!(Config("well_known.client", "well_known.client must be set for OIDC server"))
 		})
+}
+
+impl ReturnPage {
+	const ALL: [Self; 3] = [Self::Complete, Self::Account, Self::Device];
+
+	fn matching(issuer: &Url, url: &Url) -> Option<Self> {
+		let base = issuer.path().trim_end_matches('/');
+		let path = url.path().strip_prefix(base)?.strip_prefix('/')?;
+		let page = Self::ALL
+			.into_iter()
+			.find(|page| page.path() == path)?;
+
+		let same_origin = matches!(issuer.scheme(), "http" | "https")
+			&& issuer.scheme() == url.scheme()
+			&& issuer.host_str() == url.host_str()
+			&& issuer.port_or_known_default() == url.port_or_known_default();
+
+		same_origin.then_some(page)
+	}
+
+	/// The page's address under `issuer`, carrying `params` as its query.
+	///
+	/// A trailing slash on the issuer is ignored.
+	pub fn url<'a, Params>(self, issuer: &str, params: Params) -> Result<Url, ParseError>
+	where
+		Params: IntoIterator<Item = (&'a str, &'a str)>,
+	{
+		let base = issuer.trim_end_matches('/');
+
+		Url::parse_with_params(&format!("{base}/{}", self.path()), params)
+	}
+
+	/// The page's path under the issuer.
+	///
+	/// It has no leading slash, and goes beneath any path the issuer carries.
+	#[must_use]
+	pub const fn path(self) -> &'static str {
+		match self {
+			| Self::Complete => "_tuwunel/oidc/_complete",
+			| Self::Account => "_tuwunel/oidc/account_callback",
+			| Self::Device => "_tuwunel/oidc/device_callback",
+		}
+	}
 }
 
 /// MSC2967 device-scope prefixes, stable spelling first.

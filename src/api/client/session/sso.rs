@@ -727,15 +727,12 @@ fn redirect_trusted(services: &Services, redirect_url: &Url) -> bool {
 		.oidc
 		.registration_allowed_redirect_hosts;
 
-	let own_origin = services
-		.config
-		.well_known
-		.client
-		.as_ref()
-		.filter(|client| matches!(client.scheme(), "http" | "https"))
-		.is_some_and(|client| client.origin() == redirect_url.origin());
+	let own_page = services
+		.oauth
+		.get_server()
+		.is_ok_and(|server| server.return_page(redirect_url).is_some());
 
-	own_origin || redirect_allowlisted(allowed, redirect_url.as_str())
+	own_page || redirect_allowlisted(allowed, redirect_url.as_str())
 }
 
 fn confirm_login_redirect(

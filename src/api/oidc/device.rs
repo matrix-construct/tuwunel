@@ -19,7 +19,9 @@ use serde_json::json;
 use tuwunel_core::{Err, Error, Result, err};
 use tuwunel_service::{
 	Services,
-	oauth::server::{DEVICE_GRANT_INTERVAL_SECS, DEVICE_GRANT_LIFETIME, format_user_code},
+	oauth::server::{
+		DEVICE_GRANT_INTERVAL_SECS, DEVICE_GRANT_LIFETIME, ReturnPage, format_user_code,
+	},
 	users::LoginProviderId,
 };
 use url::{ParseError, Url};
@@ -215,10 +217,7 @@ pub(super) fn device_callback_url(
 	user_code: &str,
 	login_token: &str,
 ) -> Result<Url, ParseError> {
-	Url::parse_with_params(&format!("{base}/_tuwunel/oidc/device_callback"), [
-		("user_code", user_code),
-		("loginToken", login_token),
-	])
+	ReturnPage::Device.url(base, [("user_code", user_code), ("loginToken", login_token)])
 }
 
 fn device_native_redirect(services: &Services, user_code: &str) -> Result<Response> {
@@ -272,8 +271,8 @@ fn device_sso_url(services: &Services, user_code: &str, idp_id: Option<&str>) ->
 
 	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let base = issuer.trim_end_matches('/');
-	let callback = format!("{base}/_tuwunel/oidc/device_callback");
-	let callback_url = Url::parse_with_params(&callback, [("user_code", user_code)])
+	let callback_url = ReturnPage::Device
+		.url(base, [("user_code", user_code)])
 		.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
 
 	sso_redirect_url(base, idp_id, &callback_url)

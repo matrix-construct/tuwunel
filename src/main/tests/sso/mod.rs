@@ -121,7 +121,10 @@ pub(crate) async fn exists(services: &Services, localpart: &str) -> Result<bool>
 	Ok(services.users.exists(&user_id).await)
 }
 
-fn location(response: &Response) -> Result<Url> {
+/// Reads the URL a response redirects the browser to.
+///
+/// Fails when the response has no `Location` header or its value is no URL.
+pub(crate) fn location(response: &Response) -> Result<Url> {
 	response
 		.headers()
 		.get(LOCATION)
@@ -132,7 +135,14 @@ fn location(response: &Response) -> Result<Url> {
 		.map_err(Into::into)
 }
 
-fn parameter(url: &Url, name: &str) -> String {
+/// Returns the first value of query parameter `name`.
+///
+/// The value comes back percent-decoded.
+///
+/// # Panics
+///
+/// Panics when `url` does not carry the parameter.
+pub(crate) fn parameter(url: &Url, name: &str) -> String {
 	url.query_pairs()
 		.find(|(key, _)| key == name)
 		.expect("query parameter")
