@@ -401,6 +401,19 @@ pub fn single_line(value: &str) -> Cow<'_, str> {
 		.map_or(Cow::Borrowed(value), Cow::Owned)
 }
 
+/// Converts the value to lowercase.
+///
+/// A value already in lowercase ASCII is borrowed without allocation; any other
+/// takes the full Unicode mapping of `str::to_lowercase`.
+#[must_use]
+pub fn lowercase(value: &str) -> Cow<'_, str> {
+	value
+		.bytes()
+		.any(|byte| !byte.is_ascii() || byte.is_ascii_uppercase())
+		.then(|| value.to_lowercase())
+		.map_or(Cow::Borrowed(value), Cow::Owned)
+}
+
 /// Picks the singular or plural form of a noun for a count.
 ///
 /// Only a count of exactly one takes the singular, so zero reads as plural.

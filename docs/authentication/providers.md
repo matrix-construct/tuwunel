@@ -121,7 +121,7 @@ it uses the first matching provider in configuration order.
 | Field | Default | Description |
 |---|---|---|
 | `userid_claims` | all | Claims Tuwunel may use to compute the Matrix localpart. It tries them in a [fixed order](#how-tuwunel-derives-matrix-user-ids-from-claims), whatever their order in this list. When empty, Tuwunel avoids generated IDs where possible. The special value `"unique"` forces generated IDs exclusively. The claim `"sub"` takes precedence over all others when listed. |
-| `trusted` | `false` | Lets a claim name an existing account: where Tuwunel otherwise skips a claim naming an existing user, a trusted provider grants access to that account. Claims are still tried in their fixed order, so an earlier claim naming an available username registers a new account instead. It never matches a username that `registration.forbidden_usernames` matches or that an appservice reserves as its sender user or within its exclusive user namespace. **Only set this for providers you self-host and fully control. Never use with public providers (GitHub, GitLab, Google, etc.); it enables account takeover.** For migrated databases, prefer durable bulk adoption or individual association to temporarily enabling this option. A trusted provider's `email` claim is also bound to a new account when it sends no `email_verified` claim. |
+| `trusted` | `false` | Lets a claim name an existing account: where Tuwunel otherwise skips a claim naming an existing user, a trusted provider grants access to that account. Claims are still tried in their fixed order, so an earlier claim naming an available username registers a new account instead. It never matches a username that `registration.forbidden_usernames` matches or that an appservice reserves as its sender user or within its exclusive user namespace. **Only set this for providers you self-host and fully control. Never use with public providers (GitHub, GitLab, Google, etc.); it enables account takeover.** For migrated databases, prefer durable bulk adoption or individual association to temporarily enabling this option. A trusted provider's `email` claim is also bound to a new account when it sends no `email_verified` claim, and it names an existing account only when the provider does not report the address unverified. |
 | `unique_id_fallbacks` | `true` | When no claim is accepted, create the account at a localpart derived from the provider identity, the same one on every sign-in. Set to `false` on private servers where such usernames are undesirable; a misconfiguration then produces an error instead. |
 | `registration` | `true` | Whether this provider can create new Matrix accounts. Set to `false` to restrict the provider to existing users only. |
 
@@ -387,7 +387,19 @@ valid localpart nor a user ID on this server, when
 appservice reserves it: the appservice's own sender user, or any user in its
 exclusive user namespace. Otherwise a candidate naming no account is accepted
 for a new account, and one naming an existing account is accepted only by a
-trusted provider, which grants that account.
+trusted provider, which grants that account. The `email` candidate names an
+existing account only when that provider does not report the address
+unverified (`email_verified` false); otherwise it is skipped. It uses only the
+part before the `@`, so an address at any domain names the same localpart:
+unless the provider restricts which addresses its users can hold, set
+`userid_claims` to a list that leaves out `email` (an empty list allows every
+claim).
+
+A provider of brand `appleoidc` reads its claims from the ID token, which
+carries no names, so Tuwunel copies the address's localpart into
+`preferred_username` and `username`, and those two name an existing account
+only as `email` would. To keep the address out of such a provider's account
+names, set a list that leaves out all three, such as `["sub"]`.
 
 When no claim is accepted, Tuwunel falls back to a localpart derived from the
 provider identity, the same one on every sign-in. That last candidate is

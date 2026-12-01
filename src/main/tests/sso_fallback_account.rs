@@ -563,7 +563,9 @@ async fn reserved_usernames(services: &Services, base: &str, client: &Client) ->
 /// reserves nothing, while an appservice's own sender stays reserved outside its
 /// namespace, so the trusted provider does not adopt it for Kate. Olivia's
 /// username and mailbox are reserved at a provider whose fallback is disabled,
-/// so her sign-in fails creating no account.
+/// so her sign-in fails creating no account. When an address names Vera's
+/// localpart, the trusted provider gives a sign-in reporting it unverified a
+/// fallback account of its own, and one sending no flag Vera's account.
 async fn skipped_usernames(services: &Services, base: &str, client: &Client) -> Result {
 	register_shared(services).await?;
 
@@ -673,6 +675,37 @@ async fn skipped_usernames(services: &Services, base: &str, client: &Client) -> 
 	assert!(linked.is_not_found(), "olivia's identity is linked to no account");
 	assert!(!exists(services, "reserved_olivia").await?, "no reserved account is created");
 	assert!(!exists(services, &fallback).await?, "the disabled fallback creates no account");
+
+	let response = sign_in(client, base, CALLBACK, "vera", "vera").await?;
+	let vera = signed_in(services, &response).await?;
+	let forger = SignIn {
+		idp: TRUSTED,
+		sub: "forger",
+		username: "forbidden_forger",
+		mailbox: "vera.unverified",
+		..mia
+	};
+
+	let response = sign_in_to(client, base, forger).await?;
+	let forged = signed_in(services, &response).await?;
+	let vouched = SignIn {
+		sub: "vera_trusted",
+		username: "forbidden_vera",
+		mailbox: "vera.unflagged",
+		..forger
+	};
+
+	let response = sign_in_to(client, base, vouched).await?;
+	let adopted = signed_in(services, &response).await?;
+	let forger_identity = unique_id_sub((&trusted, "forger"))?;
+
+	assert_eq!(
+		fallback_localpart(&forger_identity),
+		forged.localpart(),
+		"an unverified address names no existing account"
+	);
+
+	assert_eq!(adopted, vera, "the trusted provider vouches for an unflagged address");
 
 	Ok(())
 }

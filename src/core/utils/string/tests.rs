@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::{
 	contains_any, equals_any, is_namespaced_id, is_opaque_id, is_unreserved, is_unreserved_byte,
-	markdown_cell, plural, single_line, truncate_chars,
+	lowercase, markdown_cell, plural, single_line, truncate_chars,
 };
 use crate::{arrayvec::ArrayString, smallstr::SmallString};
 
@@ -29,6 +29,16 @@ fn single_line_borrows_literal_text() {
 	let text = "**bold** <text> [link](url) | \\";
 
 	assert!(matches!(single_line(text), Cow::Borrowed(value) if value == text));
+}
+
+#[test]
+fn lowercase_borrows_lowercase_ascii() {
+	let text = "alice_01";
+
+	assert!(matches!(lowercase(text), Cow::Borrowed(value) if value == text));
+	assert_eq!(lowercase("Alice"), "alice");
+	assert_eq!(lowercase("ÅSA"), "åsa");
+	assert_eq!(lowercase("åsa"), "åsa");
 }
 
 #[test]

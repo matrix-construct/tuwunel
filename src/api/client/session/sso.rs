@@ -45,7 +45,7 @@ use tuwunel_core::{
 		html::escape_template_value,
 		result::{FlatOk, LogErr},
 		stream::ReadyExt,
-		string::EMPTY,
+		string::{EMPTY, lowercase},
 		timepoint_from_now,
 		url::redirect_allowlisted,
 	},
@@ -90,6 +90,23 @@ struct GrantCookie<'a> {
 	state: Cow<'a, str>,
 	nonce: Cow<'a, str>,
 	redirect_uri: Cow<'a, str>,
+}
+
+/// Where a candidate localpart came from, which decides what it may name.
+///
+/// Any kind may name a new account. An `Unvouched` one never names an existing
+/// account, so a taken localpart sends selection on toward the fallback.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Candidate {
+	/// A claim; at a trusted provider it may name an existing account.
+	Claim,
+
+	/// An `email` the provider does not vouch for, or a name copied from one; it
+	/// names no existing account.
+	Unvouched,
+
+	/// The localpart derived from the provider identity.
+	Fallback,
 }
 
 static GRANT_SESSION_COOKIE: &str = "tuwunel_grant_session";
@@ -177,6 +194,7 @@ fn decode_apple_userinfo_from_id_token(session: &Session) -> Result<UserInfo> {
 		email_verified,
 		avatar_url: None,
 		picture: None,
+		names_from_email: true,
 	})
 }
 
@@ -961,52 +979,66 @@ async fn decide_user_id(
 
 	let allowed = |claim: &str| provider.userid_claims.is_empty() || explicit(claim);
 
-	let choices = [
-		explicit("sub")
-			.then_some(userinfo.sub.as_str())
-			.map(str::to_lowercase),
+	let email_candidate = match userinfo.verified_email(provider.trusted) {
+		| Some(_) => Candidate::Claim,
+		| None => Candidate::Unvouched,
+	};
+
+	let name_candidate = if userinfo.names_from_email {
+		email_candidate
+	} else {
+		Candidate::Claim
+	};
+
+	let claims = [
+		explicit("sub").then_some((userinfo.sub.as_str(), Candidate::Claim)),
 		userinfo
 			.preferred_username
 			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|_| allowed("preferred_username")),
+			.filter(|_| allowed("preferred_username"))
+			.map(|name| (name, name_candidate)),
 		userinfo
 			.username
 			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|_| allowed("username")),
+			.filter(|_| allowed("username"))
+			.map(|name| (name, name_candidate)),
 		userinfo
 			.nickname
 			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|_| allowed("nickname")),
+			.filter(|_| allowed("nickname"))
+			.map(|nickname| (nickname, Candidate::Claim)),
 		provider
 			.brand
 			.eq(&"github")
-			.then_some(userinfo.sub.as_str())
-			.map(str::to_lowercase)
+			.then_some((userinfo.sub.as_str(), Candidate::Claim))
 			.filter(|_| allowed("login")),
-		userinfo
-			.email
-			.as_deref()
-			.and_then(|email| email.split_once('@'))
-			.map(at!(0))
-			.map(str::to_lowercase)
-			.filter(|_| allowed("email")),
 	];
 
-	for choice in choices.into_iter().flatten() {
-		if let Some(user_id) = try_user_id(services, provider, &choice, false).await {
+	let email = userinfo
+		.email
+		.as_deref()
+		.and_then(|email| email.split_once('@'))
+		.map(at!(0))
+		.filter(|_| allowed("email"));
+
+	let choices = claims
+		.into_iter()
+		.flatten()
+		.chain(email.map(|email| (email, email_candidate)));
+
+	for (choice, candidate) in choices {
+		let choice = lowercase(choice);
+
+		if let Some(user_id) = try_user_id(services, provider, &choice, candidate).await {
 			return Ok(user_id);
 		}
 	}
 
 	let localpart = fallback_localpart(unique_id);
-	if let Some(user_id) = try_user_id(services, provider, &localpart, true).await {
-		return Ok(user_id);
-	}
 
-	Err!(Request(UserInUse("User ID is not available.")))
+	try_user_id(services, provider, &localpart, Candidate::Fallback)
+		.await
+		.ok_or_else(|| err!(Request(UserInUse("User ID is not available."))))
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(username))]
@@ -1014,7 +1046,7 @@ async fn try_user_id(
 	services: &Services,
 	provider: &Provider,
 	username: &str,
-	unique_id: bool,
+	candidate: Candidate,
 ) -> Option<OwnedUserId> {
 	let user_id = services
 		.oauth
@@ -1024,7 +1056,7 @@ async fn try_user_id(
 		.ok()?;
 
 	if services.users.exists(&user_id).await {
-		if provider.trusted {
+		if provider.trusted && candidate != Candidate::Unvouched {
 			info!(
 				?username,
 				provider = ?provider.brand,
@@ -1045,7 +1077,7 @@ async fn try_user_id(
 			return None;
 		}
 
-		if !unique_id {
+		if candidate != Candidate::Fallback {
 			debug_warn!(?username, "Username exists.");
 			return None;
 		}
@@ -1070,7 +1102,7 @@ async fn try_user_id(
 			return None;
 		}
 	} else {
-		if unique_id && !provider.unique_id_fallbacks {
+		if candidate == Candidate::Fallback && !provider.unique_id_fallbacks {
 			debug_warn!(
 				?username,
 				provider = ?provider.brand,
@@ -1130,6 +1162,7 @@ mod tests {
 		assert_eq!(userinfo.email.as_deref(), Some("alice@example.com"));
 		assert_eq!(userinfo.preferred_username.as_deref(), Some("alice"));
 		assert_eq!(userinfo.username.as_deref(), Some("alice"));
+		assert!(userinfo.names_from_email, "both names are the email localpart");
 		assert_eq!(userinfo.name.as_deref(), Some("Alice Example"));
 		assert_eq!(userinfo.given_name.as_deref(), Some("Alice"));
 		assert_eq!(userinfo.family_name.as_deref(), Some("Example"));

@@ -45,6 +45,14 @@ pub struct UserInfo {
 
 	/// URL to pfp (google)
 	pub picture: Option<String>,
+
+	/// Whether `preferred_username` and `username` are copies of the `email`
+	/// localpart rather than claims the provider sent.
+	///
+	/// They are then vouched for exactly as the address is. Never serialized, so
+	/// no approval can name it.
+	#[serde(skip)]
+	pub names_from_email: bool,
 }
 
 impl UserInfo {

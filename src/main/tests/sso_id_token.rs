@@ -33,7 +33,10 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use tuwunel_core::{Err, Result, utils::time::now_secs};
-use tuwunel_service::Services;
+use tuwunel_service::{
+	Services,
+	oauth::{fallback_localpart, unique_id_sub},
+};
 
 use self::{
 	fixture::boot,
@@ -54,6 +57,7 @@ struct Site<'a> {
 const CHECKED: &str = "checked-idp";
 const UNCHECKED: &str = "unchecked-idp";
 const APPLE: &str = "apple-idp";
+const TRUSTED_APPLE: &str = "trusted-apple-idp";
 const MANUAL: &str = "manual-idp";
 const CALLBACK: &str = "_tuwunel/sso/callback";
 
@@ -64,7 +68,8 @@ const CALLBACK: &str = "_tuwunel/sso/callback";
 /// no JWT, or misses on any of those four claims, is refused and leaves no
 /// account, unless the provider has `check_id_token` turned off. The Apple
 /// brand, whose identity comes from the token itself, is held to the same
-/// checks. A provider with discovery turned off signs in on its default
+/// checks, and a trusted one adopts no account by an email its token reports
+/// unverified. A provider with discovery turned off signs in on its default
 /// endpoints, with no discovery document to fetch.
 #[test]
 fn sso_id_token() -> Result {
@@ -74,6 +79,7 @@ fn sso_id_token() -> Result {
 		provider(CHECKED, "checked", &issuer),
 		provider(UNCHECKED, "unchecked", &issuer),
 		provider(APPLE, "appleoidc", &format!("{issuer}/apple")),
+		provider(TRUSTED_APPLE, "appleoidc", &format!("{issuer}/apple")),
 		provider(MANUAL, "manual", &format!("{issuer}/manual")),
 	]
 	.into_iter()
@@ -81,6 +87,8 @@ fn sso_id_token() -> Result {
 	.chain([
 		flag(UNCHECKED, "check_id_token", false),
 		flag(MANUAL, "discovery", false),
+		flag(TRUSTED_APPLE, "trusted", true),
+		format!("identity_provider.{TRUSTED_APPLE}.userid_claims=[\"preferred_username\"]"),
 		"logging.enable=false".to_owned(),
 		"authentication.oidc.registration_allowed_redirect_hosts=[\"client.example\"]".to_owned(),
 	])
@@ -188,6 +196,7 @@ fn spoiled(mut claims: Value, mode: &str) -> Value {
 		| "aud" => json!("another-client"),
 		| "exp" => json!(1),
 		| "nonce" => json!("another-nonce"),
+		| "email_verified" => json!(false),
 		| _ => return claims,
 	};
 
@@ -215,7 +224,39 @@ async fn exercise(site: Site<'_>) -> Result {
 	refused(site, CHECKED, "aud").await?;
 	refused(site, CHECKED, "exp").await?;
 	refused(site, CHECKED, "nonce").await?;
-	refused(site, APPLE, "aud").await
+	refused(site, APPLE, "aud").await?;
+	unvouched_names(site).await
+}
+
+/// A trusted Apple provider names a free account from an email its token
+/// reports unverified, but adopts no existing account by it.
+///
+/// Its names are the email localpart, and `preferred_username` is the one claim
+/// it may use. A token with no `email_verified` claim still adopts.
+async fn unvouched_names(site: Site<'_>) -> Result {
+	accepted(site, CHECKED, "valid", "aria").await?;
+	accepted(site, CHECKED, "valid", "cleo").await?;
+	accepted(site, TRUSTED_APPLE, "email_verified", "bram").await?;
+	accepted(site, TRUSTED_APPLE, "valid", "cleo").await?;
+
+	let response = sign_in(site, TRUSTED_APPLE, "email_verified", "aria").await?;
+	let user_id = signed_in(site.services, &response).await?;
+	let provider = site
+		.services
+		.oauth
+		.providers
+		.get(TRUSTED_APPLE)
+		.await?;
+
+	let identity = unique_id_sub((&provider, "aria"))?;
+
+	assert_eq!(
+		fallback_localpart(&identity),
+		user_id.localpart(),
+		"an unverified address adopts no existing account"
+	);
+
+	Ok(())
 }
 
 /// A sign-in the provider answers in `mode` lands in the account named `sub`.

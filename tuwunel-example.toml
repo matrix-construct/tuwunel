@@ -2384,7 +2384,10 @@
 # `forbidden_usernames` matches or that an appservice reserves, as its
 # sender user or within its exclusive user namespace. A trusted provider's
 # `email` claim is also bound to a new account when it sends no
-# `email_verified` claim, where an untrusted one must mark it verified.
+# `email_verified` claim, where an untrusted one must mark it verified. An
+# `email` a trusted provider marks unverified never names an existing
+# account.
+#
 # Only set this option to true for providers you self-host and control,
 # never for public providers such as GitHub or GitLab. To associate an
 # existing user with an untrusted provider, use the command

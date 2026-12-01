@@ -262,18 +262,22 @@ fn string_claims_are_the_serialized_string_fields() {
 		email_verified: Some(true),
 		avatar_url: text(),
 		picture: text(),
+		names_from_email: true,
 	};
 
 	let serialized = to_value(&user_info).expect("userinfo serializes");
-	let strings: BTreeSet<_> = serialized
+	let claims = serialized
 		.as_object()
-		.expect("userinfo serializes as an object")
+		.expect("userinfo serializes as an object");
+
+	let strings: BTreeSet<_> = claims
 		.iter()
 		.filter(|(_, value)| value.is_string())
 		.map(|(claim, _)| claim.as_str())
 		.collect();
 
 	assert_eq!(strings, UserInfo::STRING_CLAIMS.into_iter().collect());
+	assert!(!claims.contains_key("names_from_email"), "the marker is no claim");
 }
 
 /// A session stored before `email_verified` existed still decodes.
