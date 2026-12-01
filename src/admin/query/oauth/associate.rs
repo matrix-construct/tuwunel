@@ -5,7 +5,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{BoolExt, stream::ReadyExt},
 };
-use tuwunel_service::oauth::sessions::association::PENDING_TTL_HOURS;
+use tuwunel_service::oauth::sessions::association::{Claims, PENDING_TTL_HOURS};
 
 use crate::admin_command;
 
@@ -46,7 +46,7 @@ pub(super) async fn oauth_associate(
 			}
 		})
 		.map_ok(apply!(2, ToOwned::to_owned))
-		.collect::<Result<_>>()?;
+		.collect::<Result<Claims>>()?;
 
 	let committed = self
 		.services
@@ -81,6 +81,21 @@ pub(super) async fn oauth_associate(
 		);
 	}
 
+	let vouching = match (claim.contains_key("email"), provider.trusted) {
+		| (false, _) => "",
+		| (true, true) =>
+			" The approval can be used unless the provider reports the email address unverified.",
+		| (true, false) =>
+			" The approval can be used only when the provider reports the email address verified.",
+	};
+
+	let identity = match claim.contains_key("sub") {
+		| true => "",
+		| false =>
+			" Without a sub claim, any identity at that provider presenting these claims can use \
+			 the approval.",
+	};
+
 	let replaced = self
 		.services
 		.oauth
@@ -98,7 +113,7 @@ pub(super) async fn oauth_associate(
 	writeln!(
 		self,
 		"{lead} for {user_id} on provider {}. An unused approval expires after \
-		 {PENDING_TTL_HOURS} hours.",
+		 {PENDING_TTL_HOURS} hours.{vouching}{identity}",
 		provider.id()
 	)
 	.await

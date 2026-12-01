@@ -1,12 +1,18 @@
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Response, StatusCode, header::LOCATION};
 use serde_json::Value;
 use tuwunel_core::{
-	Result,
+	Err, Result,
+	result::NotFound,
 	ruma::{OwnedUserId, UserId},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, oauth::unique_id_sub};
 
-use super::{CALLBACK, IDP, admin::accepted, sign_in, sso::signed_in};
+use super::{
+	CALLBACK, IDP, SignIn, TRUSTED,
+	admin::accepted,
+	sign_in, sign_in_to,
+	sso::{CLIENT, signed_in},
+};
 
 /// An approval links one identity, once, and an ambiguous one links none.
 ///
@@ -78,6 +84,97 @@ pub(super) async fn associations(services: &Services, base: &str, client: &Clien
 	Ok(())
 }
 
+/// An approval on an address links only a sign-in whose provider vouches for it.
+///
+/// Mallory presents Ruth's approved address unverified, then with no flag, at
+/// the untrusted provider: both sign-ins are refused, link nothing and keep the
+/// approval, which Ruth's verified sign-in then spends. At the trusted provider
+/// Sybil's unverified address is refused alike, and Sara's unflagged one spends
+/// her approval under a username that would otherwise name a new account.
+pub(super) async fn vouched_addresses(
+	services: &Services,
+	base: &str,
+	client: &Client,
+) -> Result {
+	let ruth = local_account(services, "ruth").await?;
+	let sara = local_account(services, "sara").await?;
+	let associate = |idp: &str, user_id: &UserId| {
+		let mailbox = user_id.localpart();
+
+		format!("query oauth associate {idp} {user_id} --claim email={mailbox}@Example.ORG")
+	};
+
+	let pending = |user_id: &UserId| {
+		services
+			.oauth
+			.sessions
+			.is_user_association_pending(user_id)
+	};
+
+	accepted(services, &associate(IDP, &ruth)).await?;
+	accepted(services, &associate(TRUSTED, &sara)).await?;
+
+	let mallory = SignIn {
+		idp: IDP,
+		callback: CALLBACK,
+		destination: CLIENT,
+		sub: "mallory",
+		username: "mallory",
+		mailbox: "ruth.unverified",
+	};
+
+	assert_forbidden(services, sign_in_to(client, base, mallory).await?).await?;
+
+	let unflagged = SignIn { mailbox: "ruth.unflagged", ..mallory };
+
+	assert_forbidden(services, sign_in_to(client, base, unflagged).await?).await?;
+
+	let provider = services.oauth.providers.get(IDP).await?;
+	let mallory_identity = unique_id_sub((&provider, "mallory"))?;
+	let linked = services
+		.oauth
+		.sessions
+		.get_by_unique_id(&mallory_identity)
+		.await;
+
+	let kept = pending(&ruth);
+	let response = sign_in(client, base, CALLBACK, "ruth", "ruth").await?;
+	let owner = signed_in(services, &response).await?;
+	let spent = !pending(&ruth);
+
+	assert!(linked.is_not_found(), "mallory's identity is linked to no account");
+	assert!(kept, "the refused sign-ins spend no approval");
+	assert_eq!(owner, ruth, "ruth's verified address links her");
+	assert!(spent, "ruth's sign-in spends her approval");
+
+	let sybil = SignIn {
+		idp: TRUSTED,
+		sub: "sybil",
+		username: "sybil",
+		mailbox: "sara.unverified",
+		..mallory
+	};
+
+	assert_forbidden(services, sign_in_to(client, base, sybil).await?).await?;
+
+	let kept = pending(&sara);
+	let vouched = SignIn {
+		sub: "sara",
+		username: "sarah",
+		mailbox: "sara.unflagged",
+		..sybil
+	};
+
+	let response = sign_in_to(client, base, vouched).await?;
+	let owner = signed_in(services, &response).await?;
+
+	assert!(kept, "the trusted refusal spends no approval");
+	assert_eq!(owner, sara, "the trusted provider vouches for an unflagged address");
+	assert!(!pending(&sara), "sara's sign-in spends her approval");
+
+	Ok(())
+}
+
 async fn local_account(services: &Services, localpart: &str) -> Result<OwnedUserId> {
 	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
 
@@ -87,4 +184,20 @@ async fn local_account(services: &Services, localpart: &str) -> Result<OwnedUser
 		.await?;
 
 	Ok(user_id)
+}
+
+async fn assert_forbidden(services: &Services, response: Response) -> Result {
+	if response.status() != StatusCode::FORBIDDEN {
+		let account = signed_in(services, &response).await?;
+
+		return Err!("the sign-in was not refused; it signed in as {account}");
+	}
+
+	let redirected = response.headers().contains_key(LOCATION);
+	let error: Value = response.json().await?;
+
+	assert!(!redirected, "a refused sign-in carries no login token");
+	assert_eq!(error["errcode"], "M_FORBIDDEN");
+
+	Ok(())
 }

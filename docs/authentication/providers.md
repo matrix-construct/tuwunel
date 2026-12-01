@@ -128,9 +128,9 @@ it uses the first matching provider in configuration order.
 A new account takes its display name from the `name` claim and its avatar from
 `avatar_url` or `picture`. The `email` claim becomes the account's email address
 when the provider sends a true `email_verified` claim (a boolean, or the string
-`"true"`), or when the provider is `trusted` and sends no `email_verified` claim.
-Any other `email_verified` value counts as unverified. An address another
-account already holds stays with that account.
+`"true"`), or when the provider is `trusted` and sends no `email_verified` claim
+or a `null` one. Any other `email_verified` value counts as unverified. An
+address another account already holds stays with that account.
 
 ### URL overrides
 
@@ -304,9 +304,10 @@ the connection before the user's next login.
 
 The admin command registers a set of claims to watch for from that provider.
 When the user next authenticates, Tuwunel checks the claims returned by the
-provider against any pending approvals. If every claim in the approval matches
-what the provider returns, the accounts are linked and the approval is
-consumed, unless that provider identity is already linked to an account.
+provider against any pending approvals. An approval matches when every claim
+in it equals what the provider returns. If exactly one approval matches and
+the sign-in can use it, the accounts are linked and the approval is consumed,
+unless that provider identity is already linked to an account.
 
 ```
 !admin query oauth associate <provider_id> @alice:example.com \
@@ -317,15 +318,31 @@ Specify whichever claims uniquely identify the user on that provider. `sub`
 is the most reliable because every OIDC provider guarantees it is stable and
 unique per user.
 
+An approval that names an `email` claim works only when the provider vouches
+for the address, by the same rule that decides whether a [new account takes
+the address](#user-id-mapping). Without that, the sign-in is refused and the
+approval stays. The value must equal what the provider sends, letter case
+included. If your provider does not vouch for addresses, approve on `sub`
+instead.
+
+Running the command again for the same user and provider replaces the earlier
+approval.
+
+A user can change some claims at the provider, such as `preferred_username`,
+`username`, `nickname` and `name`. Do not use them as an approval's only
+claims, because anyone who sets the same value at that provider can present
+them.
+
 An approval links one sign-in only. Once it is used, a later sign-in with the
 same claims is treated like any other unlinked identity.
 
-Three cases leave pending approvals in place. A sign-in by an identity that
+Four cases leave pending approvals in place. A sign-in by an identity that
 is already linked keeps its account. When providers authorize in sequence
 (several `default = true` providers, or every provider under
 `single_sso = true`), each provider after the first keeps the account chosen
 before it. A sign-in that matches approvals for more than one account is
-refused with `M_FORBIDDEN`.
+refused with `M_FORBIDDEN`, and so is one matching a single approval that
+names an `email` claim the provider does not vouch for.
 
 To withdraw a wrong approval, run
 `!admin query oauth delete @user:example.com --force` for that account. This

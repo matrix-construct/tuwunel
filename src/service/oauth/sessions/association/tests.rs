@@ -7,6 +7,12 @@ use super::{Claiming, Claims, PENDING_TTL, Pending};
 
 const IDP: &str = "test-idp";
 
+/// The provider vouches for the sign-in's `email`.
+const VOUCHED: bool = true;
+
+/// The provider does not vouch for the sign-in's `email`.
+const UNVOUCHED: bool = false;
+
 /// An approval links the first sign-in presenting all of its claims, once.
 ///
 /// A sign-in presenting only some of them is no match and spends nothing.
@@ -17,9 +23,10 @@ fn an_approval_links_one_sign_in() {
 	let mut pending = approvals([(IDP, alice, claims(&[("sub", "a1"), ("email", "a@x")]))], now);
 
 	let presented = claiming(json!({ "sub": "a1", "email": "a@x" }));
-	let partial = pending.take(IDP, &claiming(json!({ "sub": "b1", "email": "a@x" })), now);
-	let linked = pending.take(IDP, &presented, now);
-	let again = pending.take(IDP, &presented, now);
+	let stranger = claiming(json!({ "sub": "b1", "email": "a@x" }));
+	let partial = pending.take(IDP, &stranger, VOUCHED, now);
+	let linked = pending.take(IDP, &presented, VOUCHED, now);
+	let again = pending.take(IDP, &presented, VOUCHED, now);
 
 	assert_eq!(partial.ok(), Some(None), "a partial match links no one");
 	assert_eq!(linked.ok(), Some(Some(alice.to_owned())));
@@ -45,8 +52,10 @@ fn a_lapsed_approval_matches_nothing() {
 		now,
 	);
 
-	let live = pending.take(IDP, &claiming(json!({ "email": "a@x" })), last);
-	let lapsed = pending.take(IDP, &claiming(json!({ "email": "b@x" })), now + PENDING_TTL);
+	let for_alice = claiming(json!({ "email": "a@x" }));
+	let for_bob = claiming(json!({ "email": "b@x" }));
+	let live = pending.take(IDP, &for_alice, VOUCHED, last);
+	let lapsed = pending.take(IDP, &for_bob, VOUCHED, now + PENDING_TTL);
 
 	assert_eq!(live.ok(), Some(Some(alice.to_owned())), "live until the window ends");
 	assert_eq!(lapsed.ok(), Some(None), "lapsed when the window ends");
@@ -67,13 +76,82 @@ fn overlapping_approvals_refuse_and_stay() {
 	let mut pending = approvals([(IDP, alice, shared()), (IDP, bob, shared())], now);
 
 	let error = pending
-		.take(IDP, &claiming(json!({ "sub": "c1", "email": "shared@x" })), now)
+		.take(IDP, &claiming(json!({ "sub": "c1", "email": "shared@x" })), VOUCHED, now)
 		.expect_err("an ambiguous sign-in is refused");
 
 	let message = error.message();
 
 	assert!(matches!(error.kind(), ErrorKind::Forbidden), "{error:?}");
 	assert!(!message.contains("alice") && !message.contains("bob"), "{message}");
+	assert!(pending.contains(alice, now) && pending.contains(bob, now));
+}
+
+/// An approval naming `email` refuses a sign-in whose provider does not vouch
+/// for the address, and stays for one that does.
+///
+/// The refusal names neither the user nor the address. Naming `sub` or another
+/// claim beside `email` earns the approval no exemption.
+#[test]
+fn an_unvouched_address_refuses_and_stays() {
+	let now = Instant::now();
+	let alice = user_id!("@alice:example.com");
+	let presented = claiming(json!({ "sub": "a1", "email": "a@x", "preferred_username": "al" }));
+
+	for approved in [
+		claims(&[("email", "a@x")]),
+		claims(&[("email", "a@x"), ("preferred_username", "al")]),
+		claims(&[("sub", "a1"), ("email", "a@x")]),
+	] {
+		let mut pending = approvals([(IDP, alice, approved)], now);
+		let error = pending
+			.take(IDP, &presented, UNVOUCHED, now)
+			.expect_err("an unvouched address is refused");
+
+		let message = error.message();
+		let kept = pending.contains(alice, now);
+		let linked = pending.take(IDP, &presented, VOUCHED, now);
+		let again = pending.take(IDP, &presented, VOUCHED, now);
+
+		assert!(matches!(error.kind(), ErrorKind::Forbidden), "{error:?}");
+		assert!(!message.contains("alice") && !message.contains("a@x"), "{message}");
+		assert!(kept, "the refusal keeps the approval");
+		assert_eq!(linked.ok(), Some(Some(alice.to_owned())), "a vouched address links");
+		assert_eq!(again.ok(), Some(None), "the approval is spent");
+	}
+}
+
+#[test]
+fn an_approval_without_email_ignores_vouching() {
+	let now = Instant::now();
+	let alice = user_id!("@alice:example.com");
+	let mut pending = approvals([(IDP, alice, claims(&[("sub", "a1")]))], now);
+	let presented = claiming(json!({ "sub": "a1", "email": "a@x" }));
+	let linked = pending.take(IDP, &presented, UNVOUCHED, now);
+
+	assert_eq!(linked.ok(), Some(Some(alice.to_owned())));
+}
+
+/// A sign-in presenting two approvals is refused as ambiguous before vouching
+/// is considered.
+///
+/// One approval names an unvouched address, and both stay.
+#[test]
+fn overlap_is_refused_before_vouching() {
+	let now = Instant::now();
+	let alice = user_id!("@alice:example.com");
+	let bob = user_id!("@bob:example.com");
+	let mut pending = approvals(
+		[(IDP, alice, claims(&[("email", "a@x")])), (IDP, bob, claims(&[("sub", "a1")]))],
+		now,
+	);
+
+	let error = pending
+		.take(IDP, &claiming(json!({ "sub": "a1", "email": "a@x" })), UNVOUCHED, now)
+		.expect_err("an ambiguous sign-in is refused");
+
+	let message = error.message();
+
+	assert!(message.contains("more than one"), "{message}");
 	assert!(pending.contains(alice, now) && pending.contains(bob, now));
 }
 

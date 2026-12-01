@@ -16,7 +16,7 @@ use tuwunel_core::{
 	trace, warn,
 };
 
-use super::{Sessions, UserInfo};
+use super::{Provider, Sessions, UserInfo};
 
 /// Approvals awaiting the sign-in each links, by provider.
 ///
@@ -61,16 +61,23 @@ pub fn set_user_association_pending(
 		.insert(idp_id, user_id, claims, Instant::now())
 }
 
-/// Take the approval at `idp_id` whose claims `userinfo` presents.
+/// Take the approval at `provider` whose claims `userinfo` presents.
 ///
-/// A match is removed, so each approval links one sign-in. A sign-in matching
-/// approvals for more than one user is refused and leaves them in place.
+/// The approval a sign-in uses is removed, so each one links a single sign-in.
+/// A sign-in matching approvals for more than one user is refused, as is one
+/// whose sole match names an `email` the provider does not vouch for, and a
+/// refusal leaves every live approval in place.
 #[implement(Sessions)]
 pub fn take_user_association_pending(
 	&self,
-	idp_id: &str,
+	provider: &Provider,
 	userinfo: &UserInfo,
 ) -> Result<Option<OwnedUserId>> {
+	let idp_id = provider.id();
+	let vouched = userinfo
+		.verified_email(provider.trusted)
+		.is_some();
+
 	let claiming = serde_json::to_value(userinfo)
 		.expect("Failed to transform user_info into serde_json::Value");
 
@@ -83,11 +90,11 @@ pub fn take_user_association_pending(
 		"Expecting at least one claim from user_info such as `sub`"
 	);
 
-	debug!(?idp_id, ?claiming, "taking pending association");
+	debug!(?idp_id, ?claiming, vouched, "taking pending association");
 	self.association_pending
 		.lock()
 		.expect("locked")
-		.take(idp_id, claiming, Instant::now())
+		.take(idp_id, claiming, vouched, Instant::now())
 }
 
 #[implement(Sessions)]
@@ -137,11 +144,16 @@ fn insert(
 		.map(|replaced| replaced.claims)
 }
 
+/// Take the one live approval at `idp_id` that `claiming` presents.
+///
+/// `vouched` says whether the provider vouches for the sign-in's `email`. A
+/// refusal leaves every live approval in place.
 #[implement(Pending)]
 fn take(
 	&mut self,
 	idp_id: &str,
 	claiming: &Claiming,
+	vouched: bool,
 	now: Instant,
 ) -> Result<Option<OwnedUserId>> {
 	let Some(claimants) = self.0.get_mut(idp_id) else {
@@ -150,20 +162,27 @@ fn take(
 
 	claimants.retain(|_, approval| approval.is_live(now));
 
-	let matched = claimants
+	let Some((user_id, approval)) = claimants
 		.iter()
 		.filter(|(user_id, approval)| {
 			trace!(?user_id, claims = ?approval.claims, "checking against pending association");
 			approval.matches(claiming)
 		})
-		.map(at!(0))
 		.at_most_one()
-		.map_err(|candidates| overlapping(idp_id, candidates))?
-		.cloned();
+		.map_err(|candidates| overlapping(idp_id, candidates.map(at!(0))))?
+	else {
+		return Ok(None);
+	};
 
-	Ok(matched.inspect(|user_id| {
-		claimants.remove(user_id);
-	}))
+	if !approval.usable(vouched) {
+		return Err(unvouched(idp_id, user_id));
+	}
+
+	let user_id = user_id.clone();
+
+	claimants.remove(&user_id);
+
+	Ok(Some(user_id))
 }
 
 #[implement(Pending)]
@@ -208,6 +227,12 @@ fn matches(&self, claiming: &Claiming) -> bool {
 	})
 }
 
+/// Whether a sign-in presenting this approval may use it.
+///
+/// An approval naming `email` needs the provider to vouch for the address.
+#[implement(Approval)]
+fn usable(&self, vouched: bool) -> bool { vouched || !self.claims.contains_key("email") }
+
 fn overlapping<'a, Candidates>(idp_id: &str, candidates: Candidates) -> Error
 where
 	Candidates: IntoIterator<Item = &'a OwnedUserId>,
@@ -221,5 +246,19 @@ where
 	err!(Request(Forbidden(
 		"This sign-in matches more than one pending association; ask an administrator to \
 		 resolve it."
+	)))
+}
+
+fn unvouched(idp_id: &str, user_id: &UserId) -> Error {
+	warn!(
+		%idp_id,
+		%user_id,
+		"Refused a sign-in matching a pending association by an email address its provider \
+		 does not vouch for."
+	);
+
+	err!(Request(Forbidden(
+		"This sign-in matches a pending association by an email address the provider has not \
+		 verified; verify it with the provider and try again."
 	)))
 }

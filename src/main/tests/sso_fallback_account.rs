@@ -59,7 +59,7 @@ use tuwunel_service::{
 
 use self::{
 	admin::{accepted, refused},
-	approvals::associations,
+	approvals::{associations, vouched_addresses},
 	appservice::{Bridge, register_appservice},
 	fixture::boot,
 	jwt::sign,
@@ -102,7 +102,8 @@ static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// UIAA session's SSO stage is completed only by its own account's sign-in, and
 /// sign-in skips the usernames an appservice reserves, local policy forbids,
 /// strict syntax rejects or another server owns. Last, an admin's approval links
-/// only the first identity it matches.
+/// only the first identity it matches. One naming an email address also needs
+/// the provider to vouch for that address.
 #[test]
 fn sso_fallback_account() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -143,10 +144,11 @@ fn sso_fallback_account() -> Result {
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
-		// One link for two steps: in debug builds each link adds a chain-sized frame.
+		// One link for three steps: in debug builds each link adds a chain-sized frame.
 		let last_steps = || {
 			skipped_usernames(services, base, &client)
 				.and_then(|()| associations(services, base, &client))
+				.and_then(|()| vouched_addresses(services, base, &client))
 		};
 
 		let serve = serve_provider(listener, issuer);
@@ -168,8 +170,9 @@ fn sso_fallback_account() -> Result {
 /// it less the nonce as the access token, with an ID token for `sub` answering
 /// that nonce. Userinfo splits the access token into `sub`, `preferred_username`
 /// and the mailbox of an address at the mixed-case domain `Example.ORG`, sent
-/// with `email_verified` as the string `"true"`. So each callback names the
-/// identity it signs in as. Serving stops only on failure.
+/// with `email_verified` as the string `"true"`, or as false for a mailbox ending
+/// in `.unverified`, or left out for one ending in `.unflagged`. So each callback
+/// names the identity it signs in as. Serving stops only on failure.
 async fn serve_provider(listener: TcpListener, issuer: String) -> Result {
 	let app = Router::new()
 		.route("/.well-known/openid-configuration", get(discover))
@@ -232,12 +235,23 @@ async fn userinfo(headers: HeaderMap) -> Json<Value> {
 		.split_once('.')
 		.expect("username and mailbox");
 
-	Json(json!({
-		"sub": sub,
-		"preferred_username": username,
-		"email": format_args!("{mailbox}@Example.ORG"),
-		"email_verified": "true",
-	}))
+	let (mailbox, verified) = match mailbox.rsplit_once('.') {
+		| Some((mailbox, "unflagged")) => (mailbox, None),
+		| Some((mailbox, "unverified")) => (mailbox, Some(json!(false))),
+		| _ => (mailbox, Some(json!("true"))),
+	};
+
+	let claims = [
+		("sub", json!(sub)),
+		("preferred_username", json!(username)),
+		("email", json!(format!("{mailbox}@Example.ORG"))),
+	]
+	.into_iter()
+	.chain(verified.map(|verified| ("email_verified", verified)))
+	.map(|(claim, value)| (claim.to_owned(), value))
+	.collect();
+
+	Json(Value::Object(claims))
 }
 
 async fn exercise(services: &Services, base: &str, client: &Client) -> Result {

@@ -945,7 +945,7 @@ async fn decide_user_id(
 	if let Some(user_id) = services
 		.oauth
 		.sessions
-		.take_user_association_pending(provider.id(), userinfo)?
+		.take_user_association_pending(provider, userinfo)?
 	{
 		debug_info!(
 			provider = ?provider.id(),
