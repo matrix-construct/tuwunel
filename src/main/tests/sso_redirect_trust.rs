@@ -54,6 +54,7 @@ const IDP: &str = "trust-idp";
 const SUB: &str = "trustee";
 const CALLBACK: &str = "_tuwunel/sso/callback";
 const LISTED: &str = "client.example";
+const LISTED_SCHEME: &str = "element";
 
 /// The server's own public base URL, which is also the OIDC issuer.
 ///
@@ -72,9 +73,11 @@ const OWN_PAGES: bool = cfg!(feature = "oidc");
 /// sign-in pages and the redirect allowlist.
 ///
 /// With `well_known.client` set, a sign-in bound for one of the three pages the
-/// OIDC flows send through SSO, or for a listed host, returns there directly
-/// with its login token. Any other destination, another address on the server's
-/// own origin included, gets the page asking the user to continue.
+/// OIDC flows send through SSO, for a listed host over `https`, or for a listed
+/// scheme returns there directly with its login token. Any other destination,
+/// another address on the server's own origin or the listed non-loopback host
+/// over `http` or another scheme included, gets the page asking the user to
+/// continue.
 #[test]
 fn sso_redirect_trust() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -83,7 +86,10 @@ fn sso_redirect_trust() -> Result {
 		.into_iter()
 		.chain([
 			"logging.enable=false".to_owned(),
-			format!("authentication.oidc.registration_allowed_redirect_hosts=[\"{LISTED}\"]"),
+			format!(
+				"authentication.oidc.registration_allowed_redirect_hosts=[\"{LISTED}\", \
+				 \"{LISTED_SCHEME}\"]"
+			),
 		])
 		.chain(OWN_PAGES.then(|| format!("well_known.client=\"{ORIGIN}\"")))
 		.collect();
@@ -155,6 +161,9 @@ async fn exercise(site: Site<'_>) -> Result {
 	own_page(&format!("{ORIGIN}/_tuwunel/oidc/account_callback?action=profile")).await?;
 	own_page(&format!("{ORIGIN}/_tuwunel/oidc/device_callback?user_code=BCDF-GHJK")).await?;
 	direct(site, &format!("https://{LISTED}/callback")).await?;
+	confirmed(site, &format!("http://{LISTED}/callback")).await?;
+	confirmed(site, &format!("{LISTED_SCHEME}x://{LISTED}/callback")).await?;
+	direct(site, &format!("{LISTED_SCHEME}://connect")).await?;
 	confirmed(site, &format!("{ORIGIN}/reports/authored.html")).await?;
 	confirmed(site, "https://elsewhere.example/callback").await
 }

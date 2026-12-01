@@ -416,6 +416,10 @@ mod tests {
 		assert!(redirect_allowlisted(&allowed, "io.element.android:/callback"));
 		assert!(redirect_allowlisted(&["Element.IO".to_owned()], "https://element.io/cb"));
 
+		assert!(!redirect_allowlisted(&allowed, "http://element.io/cb"));
+		assert!(!redirect_allowlisted(&allowed, "attacker://element.io/cb"));
+		assert!(redirect_allowlisted(&allowed, "io.element.android://callback"));
+
 		assert!(!redirect_allowlisted(&allowed, "https://attacker.example/callback"));
 		assert!(!redirect_allowlisted(&allowed, "com.attacker.app:/callback"));
 		assert!(!redirect_allowlisted(&allowed, "https://app.element.io/cb"));

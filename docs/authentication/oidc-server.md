@@ -247,9 +247,9 @@ on the next restart.
 | Option | Default | Description |
 |---|---|---|
 | `oidc_registration_access_token` | (unset) | When set, the registration endpoint requires callers to present this value as an `Authorization: Bearer` credential. Matrix clients have no way to supply one, so any value here blocks next-gen auth for every ordinary client. Leave it unset unless the only callers are ones you register yourself. |
-| `oidc_registration_allowed_redirect_hosts` | `[]` | When non-empty, every `redirect_uri` presented at registration must match this list, otherwise the registration is rejected. A `redirect_uri` with a host matches an entry naming that host; a private-use scheme carries no host (RFC 8252, as in `io.element.android:/`) and matches an entry naming the scheme. Matching ignores case. Empty imposes no restriction at registration, and vouches for no client. |
+| `oidc_registration_allowed_redirect_hosts` | `[]` | When non-empty, every `redirect_uri` presented at registration must match this list and the [accepted redirect URI rules](#accepted-redirect-uris), or the registration is rejected. An `https` URI matches an entry naming its host. An `http` URI to a loopback host matches an entry naming its host; any other `http` URI never matches. A URI of any other scheme matches an entry naming that scheme, such as a private-use scheme (RFC 8252, as in `io.element.android:/`). Matching ignores case. Empty imposes no restriction at registration and vouches for no client. A legacy SSO sign-in (one made through an identity provider, without next-gen auth) bound for a matching destination also returns there without a confirmation page. |
 | `oidc_registration_require_client_uri` | `false` | Refuse a registration that carries no `client_uri`, so every client is held to the host rules in [Accepted redirect URIs](#accepted-redirect-uris). When false, a client may omit it, and one that supplies it is still held to those rules. |
-| `oidc_require_client_approval` | `true` | Show the user an approve/deny page naming the client before an authorization code is issued to a client the operator has not vetted. A client is vetted when its redirect host or private-use scheme appears in `oidc_registration_allowed_redirect_hosts`. |
+| `oidc_require_client_approval` | `true` | Show the user an approve/deny page naming the client before an authorization code is issued to a client the operator has not vetted. A client is vetted when its redirect URI matches `oidc_registration_allowed_redirect_hosts`, by the rule that option describes. |
 
 ### Rate limiting
 
@@ -281,6 +281,11 @@ private-use scheme, so a deployment serving Element X on both platforms reads:
 ```toml
 oidc_registration_allowed_redirect_hosts = ["element.io", "io.element.android"]
 ```
+
+An entry is a bare name, so one written for a web host also matches a URI
+scheme of the same spelling. A scheme entry matches its scheme with or without
+an authority, so `element` covers both `element:/callback` and
+`element://connect`.
 
 ### Accepted redirect URIs
 
@@ -327,17 +332,16 @@ attacker's metadata describes an attacker's domain consistently.
 So by default Tuwunel asks. When the redirect target of a sign-in is not vetted,
 the user is shown a page naming the client, its website, and where the sign-in
 is about to be handed, with Approve and Deny buttons; the authorization code is
-minted only on Approve. A client counts as vetted when its redirect host or
-private-use scheme appears in `oidc_registration_allowed_redirect_hosts`. An
-initial access token deliberately does not vet anything, because closing
-registration says nothing about the clients that were already registered when
-you closed it.
+minted only on Approve. A client counts as vetted when its redirect URI
+matches `oidc_registration_allowed_redirect_hosts`. An initial access token
+deliberately does not vet anything, because closing registration says nothing
+about the clients that were already registered when you closed it.
 
 Listing the clients you serve therefore restores a sign-in with no extra step,
 and is the recommended configuration. Understand what an entry vouches for: a
 scheme entry covers any app on the device that claims that scheme (RFC 8252
-§8.6), and a host entry covers every path on that host, an open redirector or
-user-content subdomain included.
+§8.6), and a host entry covers every path and port on that exact host, an open
+redirector or a page of user content included, but none of its subdomains.
 
 The prompt is a step a person takes, inside a window sized for a machine:
 `login_token_ttl` defaults to two minutes, and a user who leaves the page

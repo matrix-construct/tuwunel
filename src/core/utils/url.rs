@@ -31,16 +31,27 @@ pub fn url_encode(s: &str) -> String {
 		})
 }
 
-/// Whether a URI's host, or its scheme when it has no host, appears in `allowed`.
+/// Whether a redirect URI is named by an entry in `allowed`.
 ///
-/// A URI with no host is the RFC 8252 §7.1 private-use form, as in
-/// `io.element.android:/callback`. The comparison ignores case, and an
-/// unparsable URI never matches.
+/// An `https` URI is named by its host, as is an `http` one to a loopback host;
+/// any other `http` URI is never named. A URI of any other scheme is named by
+/// its scheme, such as the RFC 8252 §7.1 private-use
+/// `io.element.android:/callback`, or `element://connect`, which carries an
+/// authority. The comparison ignores case, and an unparsable URI never matches.
 #[must_use]
 pub fn redirect_allowlisted(allowed: &[String], uri: &str) -> bool {
-	Url::parse(uri).is_ok_and(|url| {
-		let name = url.host_str().unwrap_or_else(|| url.scheme());
+	let Ok(url) = Url::parse(uri) else {
+		return false;
+	};
 
+	let name = match url.scheme() {
+		| "https" => url.host_str(),
+		| "http" if is_loopback(&url) => url.host_str(),
+		| "http" => None,
+		| scheme => Some(scheme),
+	};
+
+	name.is_some_and(|name| {
 		allowed
 			.iter()
 			.any(|entry| entry.eq_ignore_ascii_case(name))
@@ -208,6 +219,56 @@ impl Display for SanitizedUri<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn allowlist_names_http_by_host_and_other_uris_by_scheme() {
+		let allowed = [
+			"listed.example",
+			"localhost",
+			"127.0.0.1",
+			"[::1]",
+			"element",
+			"io.element.android",
+		]
+		.map(ToOwned::to_owned);
+
+		let connect = ["connect".to_owned()];
+		let cases = [
+			"https://listed.example/x",
+			"https://listed.example:8443/x",
+			"https://LISTED.example/x",
+			"http://localhost:1234/x",
+			"http://127.0.0.1/x",
+			"http://[::1]/x",
+			"element://connect",
+			"ELEMENT://connect",
+			"io.element.android:/callback",
+		]
+		.into_iter()
+		.map(|uri| (&allowed[..], uri, true))
+		.chain(
+			[
+				"http://listed.example/x",
+				"evil://listed.example/x",
+				"https://other.example/x",
+				"not a uri",
+			]
+			.into_iter()
+			.map(|uri| (&allowed[..], uri, false)),
+		)
+		.chain([
+			(&connect[..], "element://connect", false),
+			(&[][..], "https://listed.example/x", false),
+		]);
+
+		// Every row is checked before failing, so one run reports each wrong row.
+		let wrong: Vec<_> = cases
+			.filter(|&(allowed, uri, named)| redirect_allowlisted(allowed, uri) != named)
+			.map(|(_, uri, named)| (uri, named))
+			.collect();
+
+		assert!(wrong.is_empty(), "{wrong:?}");
+	}
 
 	#[test]
 	fn dot_segments_are_found_through_one_encoding() {

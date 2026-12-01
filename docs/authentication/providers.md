@@ -521,10 +521,16 @@ These admin room commands help manage OAuth state:
 4. The provider authenticates the user and redirects back to
    `/_tuwunel/sso/callback/<client_id>`.
 5. Tuwunel exchanges the code for tokens, fetches user claims, maps them to a
-   Matrix user ID, and issues a login token back to the client. Redirects on
-   the configured client origin or the OIDC redirect allowlist continue
-   directly. Other web and native clients require the user to confirm the
-   destination first.
+   Matrix user ID, and issues a login token back to the client. Tuwunel's own
+   sign-in pages and destinations matching the
+   [OIDC redirect allowlist](oidc-server.md#dynamic-registration-controls)
+   continue directly. Every other destination, including other addresses on the
+   server's own origin, asks the user to confirm it first.
+
+> [!WARNING]
+> Never serve content that untrusted users can script from the homeserver's own
+> origin. The confirmation page cannot protect a sign-in from script running
+> there.
 
 The public SSO redirect endpoint ignores `loginToken`. Provider chains carry
 the authenticated account internally and require the browser grant cookie at

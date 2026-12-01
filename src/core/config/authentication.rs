@@ -435,14 +435,17 @@ pub struct Oidc {
 	#[serde(default)]
 	pub registration_access_token: String,
 
-	/// Lists permitted hosts and private-use schemes for dynamically
-	/// registered OIDC redirect URIs.
+	/// Lists the hosts and schemes trusted as OIDC client and legacy SSO
+	/// redirect targets.
 	///
-	/// When nonempty, every redirect URI must match or registration is
-	/// rejected: hosts match case-insensitively, while hostless private-use
-	/// URIs such as `io.element.android:/` match their scheme under [RFC
-	/// 8252](https://www.rfc-editor.org/rfc/rfc8252). For example,
-	/// `["element.io", "io.element.android"]` covers web and mobile clients.
+	/// When nonempty, every dynamically registered redirect URI must match or
+	/// registration is rejected. An `https` URI matches an entry naming its
+	/// host, as does an `http` URI to a loopback host; any other `http` URI
+	/// never matches. A URI of any other scheme, such as the private-use
+	/// `io.element.android:/` of [RFC
+	/// 8252](https://www.rfc-editor.org/rfc/rfc8252), matches an entry naming
+	/// its scheme. Matching ignores case. For example, `["element.io",
+	/// "io.element.android"]` covers web and mobile clients.
 	///
 	/// The empty default imposes no registration restriction and vouches for
 	/// no client, so every sign-in remains subject to
@@ -450,7 +453,10 @@ pub struct Oidc {
 	/// for any responding client: a scheme covers any device app claiming it
 	/// under [RFC 8252 section
 	/// 8.6](https://www.rfc-editor.org/rfc/rfc8252#section-8.6), and a host
-	/// covers every path.
+	/// covers every path. Entries are bare names, so one written for a host
+	/// also names a URI scheme of the same spelling. A legacy SSO sign-in
+	/// bound for a matching destination also returns there without a
+	/// confirmation page.
 	///
 	/// reloadable: yes
 	/// default: []
@@ -465,8 +471,7 @@ pub struct Oidc {
 	/// controlled redirect target and send users an authorization link;
 	/// without confirmation, one click gives that client an account
 	/// authorization code. When true, as by default, unvetted sign-ins first
-	/// show an approve/deny page naming the client. A host or private-use
-	/// scheme listed in
+	/// show an approve/deny page naming the client. A redirect URI matching
 	/// `authentication.oidc.registration_allowed_redirect_hosts` vets its
 	/// client and restores prompt-free sign-in. When showing this prompt,
 	/// allow enough `authentication.login.token_ttl` for users to read it.
