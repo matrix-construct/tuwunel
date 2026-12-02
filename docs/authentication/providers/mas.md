@@ -135,11 +135,12 @@ incorrect secret receives `403 Forbidden`.
 
 Treat `mas_secret` as an administrator credential. It authorizes MAS to create,
 update, lock, unlock, deactivate, reactivate, and erase users; replace verified
-email bindings; change profiles; create, rename, delete, and reconcile devices;
-and grant bounded authorization for cross-signing key replacement. Keep the API
-on a restricted network path where possible and replace the secret if it is
-disclosed. The routes remain registered when `mas_secret` is unset, but every
-request to them receives `403 Forbidden`.
+email bindings; change profiles; create and rename devices; delete devices
+that hold no session Tuwunel issued; and grant bounded authorization for
+cross-signing key replacement. Keep the API on a restricted network path where
+possible and replace the secret if it is disclosed. The routes remain
+registered when `mas_secret` is unset, but every request to them receives
+`403 Forbidden`.
 
 Provisioning jobs also require a MAS worker. The normal `mas-cli server` command
 starts one. Deployments that run the MAS HTTP service without its bundled worker
@@ -162,8 +163,8 @@ Tuwunel implements all twelve routes used by MAS's modern homeserver client:
 | Profiles | `POST` | `/_synapse/mas/unset_displayname` | Remove an account's display name. |
 | Devices | `POST` | `/_synapse/mas/upsert_device` | Create a device, or update its display name when supplied. |
 | Devices | `POST` | `/_synapse/mas/update_device_display_name` | Replace an existing device's display name. |
-| Devices | `POST` | `/_synapse/mas/delete_device` | Remove a device from the account. |
-| Devices | `POST` | `/_synapse/mas/sync_devices` | Reconcile the local device inventory to the set supplied by MAS. |
+| Devices | `POST` | `/_synapse/mas/delete_device` | Remove a device from the account, unless it holds a session Tuwunel issued or is the dehydrated device. |
+| Devices | `POST` | `/_synapse/mas/sync_devices` | Reconcile the local device inventory to the set supplied by MAS, keeping devices that hold a session Tuwunel issued and the dehydrated device. |
 | Cross-signing | `POST` | `/_synapse/mas/allow_cross_signing_reset` | Grant bounded authorization for cross-signing key replacement. |
 
 These are unversioned implementation endpoints intended only for MAS. Setting
@@ -255,6 +256,19 @@ according to the account-matching policy described above.
   `trusted = true`, `userid_claims = ["username"]`, and that MAS returns the
   provisioned localpart as `username`.
 - If MAS never sends provisioning calls, verify that a MAS worker is running.
+- If every client of a user signs out when one of that user's sessions ends in
+  MAS, upgrade Tuwunel. After each session ends, MAS reconciles the user's
+  devices. Earlier releases removed every device MAS did not list, including
+  the devices of sessions Tuwunel issued. Current releases keep those devices
+  and the dehydrated device. If you cannot upgrade, either of these stops the
+  removal:
+  - Set MAS's `matrix.kind` to `synapse_read_only`. This also stops every MAS
+    provisioning write, user provisioning included, and MAS describes the mode
+    as meant for testing a rollout. It refuses device creation too, which fails
+    any MAS grant whose scope carries a device. Requesting only `openid`, as
+    this guide does, avoids that.
+  - Unset `mas_secret`. MAS's username availability check then fails, and
+    registration through MAS stops.
 - If a client fails at registration with an `M_FORBIDDEN` error naming
   `oidc_registration_access_token`, unset that option. The gate belongs to
   Tuwunel's own OIDC server rather than to MAS, it applies to every client
