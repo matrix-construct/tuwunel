@@ -1,20 +1,91 @@
-use std::{io::ErrorKind as IoErrorKind, mem::discriminant};
+use std::{io::ErrorKind as IoErrorKind, mem::discriminant, sync::Arc};
 
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use http::StatusCode;
 use ruma::{
-	OwnedRoomAliasId, RoomAliasId, RoomId, UserId,
+	OwnedEventId, OwnedRoomAliasId, RoomAliasId, RoomId, UserId,
 	api::error::{ErrorBody, ErrorKind, StandardErrorBody},
+	events::{StateEventType, room::member::MembershipState},
 	owned_server_name, room_alias_id, room_id, server_name, user_id,
 };
+use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
-	Error, Result, config::Figment, err, smallvec::SmallVec, utils::result::NotFound,
+	Error, Result,
+	config::Figment,
+	err,
+	smallvec::SmallVec,
+	utils::{IterStream, random_string, result::NotFound, stream::WidebandExt},
 };
 
 use super::{Service, gateway_error};
-use crate::test_utils::fixture;
+use crate::{
+	Services,
+	test_utils::{
+		fixture, membership_update, pdu_json, save_room_state, store_outlier, with_state_key,
+	},
+};
 
 type Aliases = SmallVec<[OwnedRoomAliasId; 2]>;
+
+/// A moderator removes the room's aliases only while joined.
+///
+/// Their power entry outlasts their membership, a moderator who never joined is
+/// refused as well, and the alias owner removes the alias without ever joining.
+#[tokio::test]
+async fn room_authority_requires_membership_but_alias_ownership_does_not() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+	let alias = room_alias_id!("#local:localhost");
+	let owner = user_id!("@owner:localhost");
+	let creator = user_id!("@creator:localhost");
+	let moderator = user_id!("@moderator:localhost");
+	let absent = user_id!("@absent:localhost");
+	let power_levels = json!({
+		"users": { creator.as_str(): 100, moderator.as_str(): 50, absent.as_str(): 50 },
+		"events": { "m.room.canonical_alias": 50 },
+	});
+
+	let events = [
+		(StateEventType::RoomCreate, json!({ "room_version": "11" })),
+		(StateEventType::RoomPowerLevels, power_levels),
+	];
+
+	seed_room(services, room, creator, events).await?;
+
+	services.alias.set_alias_by(alias, room, owner)?;
+
+	let can_remove = async |user: &UserId| {
+		services
+			.alias
+			.user_can_remove_alias(alias, user)
+			.await
+	};
+
+	transition(services, room, moderator, MembershipState::Join).await?;
+	assert!(can_remove(moderator).await?, "a joined moderator could not remove the alias");
+
+	transition(services, room, moderator, MembershipState::Leave).await?;
+	assert!(!can_remove(moderator).await?, "a moderator who left removed the alias");
+
+	let power_levels = services
+		.state_accessor
+		.get_power_levels(room)
+		.await?;
+
+	assert!(
+		power_levels.user_can_send_state(moderator, StateEventType::RoomCanonicalAlias),
+		"the moderator who left lost their power entry",
+	);
+
+	assert!(!can_remove(absent).await?, "a moderator who never joined removed the alias");
+	assert!(can_remove(owner).await?, "the alias owner could not remove the alias");
+
+	Ok(())
+}
 
 #[tokio::test]
 async fn selective_deletion_preserves_other_aliases() -> Result {
@@ -171,6 +242,52 @@ fn gateway_error_reports_a_resolver_failure() {
 
 	assert!(matches!(error, Error::Request(ErrorKind::ConnectionFailed, ..)), "{error:?}");
 	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY);
+}
+
+/// Saves a room's state from its state events.
+///
+/// Each event takes an empty state key and `sender` as its sender.
+async fn seed_room<Events>(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	events: Events,
+) -> Result
+where
+	Events: IntoIterator<Item = (StateEventType, JsonValue)> + Send,
+	Events::IntoIter: Send,
+{
+	let state = events
+		.stream()
+		.wide_then(async |(kind, content)| -> Result<_> {
+			let id: OwnedEventId = format!("${}", random_string(16)).try_into()?;
+			let event = pdu_json(&id, room, sender, &kind, &content);
+
+			store_outlier(services, &kind, "", &id, with_state_key(event, "")).await
+		})
+		.try_collect()
+		.await?;
+
+	save_room_state(services, room, Arc::new(state))
+		.await
+		.map(drop)
+}
+
+/// Records a membership transition in the membership indexes.
+///
+/// The transition takes a fresh count, so it is the room's newest.
+async fn transition(
+	services: &Services,
+	room: &RoomId,
+	user: &UserId,
+	membership: MembershipState,
+) -> Result {
+	let count = services.globals.next_count();
+
+	services
+		.state_cache
+		.update_membership(membership_update(room, user, membership, *count))
+		.await
 }
 
 async fn listing(service: &Service, room: &RoomId, expected: &[&RoomAliasId]) {
