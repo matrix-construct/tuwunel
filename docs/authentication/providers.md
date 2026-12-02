@@ -128,9 +128,10 @@ it uses the first matching provider in configuration order.
 A new account takes its display name from the `name` claim and its avatar from
 `avatar_url` or `picture`. The `email` claim becomes the account's email address
 when the provider sends a true `email_verified` claim (a boolean, or the string
-`"true"`), or when the provider is `trusted` and sends no `email_verified` claim
-or a `null` one. Any other `email_verified` value counts as unverified. An
-address another account already holds stays with that account.
+`"true"` in any letter case), or when the provider is `trusted` and sends no
+`email_verified` claim or a `null` one. Any other `email_verified` value counts
+as unverified. An address another account already holds stays with that
+account.
 
 ### URL overrides
 
