@@ -1,9 +1,10 @@
 //! Issues LiveKit access tokens for MatrixRTC calls, follows delegated leave
 //! events, removes departed users and receives LiveKit's webhooks (MSC4195).
 //!
-//! A token admits one call member to the LiveKit room of one call slot. Room
-//! names and participant identities are hashes, so the SFU learns neither the
-//! Matrix room, the slot nor the user. The room is created through LiveKit's
+//! A token admits one call member to the LiveKit room of one call slot, and
+//! lets another server's user publish only when a configured pattern matches
+//! that user's server name (MSC4595). Room names and participant identities are hashes, so the
+//! SFU learns neither the Matrix room, the slot nor the user. The room is created through LiveKit's
 //! RoomService before a token is signed, so a failing SFU yields no token. A
 //! member may also hand this server its delayed leave event, which is kept
 //! alive while LiveKit reports the member connected and sent once it leaves.
@@ -90,6 +91,20 @@ pub struct Service {
 	conf: Option<Conf>,
 }
 
+/// A call member to admit to the LiveKit room of its call slot.
+///
+/// The caller sets `can_publish` from the user's server: always for this
+/// server's own users, and for another server's by `remote_publish_servers`.
+struct Admission<'a> {
+	user_id: &'a UserId,
+	room_id: &'a RoomId,
+	slot_id: &'a str,
+	member_id: &'a str,
+
+	/// Whether the token grants the participant permission to publish media.
+	can_publish: bool,
+}
+
 struct Data {
 	lkparticipant_delegation: Arc<Map>,
 	lkparticipant_roomuserid: Arc<Map>,
@@ -98,8 +113,8 @@ struct Data {
 
 /// Connection details of the configured SFU, fixed for the server's lifetime.
 ///
-/// A reload that changes `[global.livekit]` is refused, so these never go
-/// stale.
+/// A reload that changes the SFU's `url` or key pair is refused, so these
+/// never go stale.
 struct Conf {
 	/// WebSocket URL clients connect to, exactly as configured.
 	url: String,
@@ -191,10 +206,13 @@ impl crate::Service for Service {
 #[tracing::instrument(level = "debug", skip(self))]
 async fn issue_token(
 	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-	slot_id: &str,
-	member_id: &str,
+	Admission {
+		user_id,
+		room_id,
+		slot_id,
+		member_id,
+		can_publish,
+	}: Admission<'_>,
 ) -> Result<String> {
 	let conf = self.conf()?;
 	let room = room_name(room_id, slot_id);
@@ -202,7 +220,7 @@ async fn issue_token(
 	self.create_room(conf, &room).await?;
 
 	let identity = identity(user_id, member_id);
-	let token = conf.join_token(&identity, &room)?;
+	let token = conf.join_token(&identity, &room, can_publish)?;
 	let generation: Generation = string_array();
 	let key = (room_id, user_id, room.as_str(), identity.as_str(), generation.as_str());
 

@@ -1,4 +1,4 @@
-use ruma::api::client::rtc::RtcTransport;
+use ruma::{ServerName, api::client::rtc::RtcTransport};
 use serde_json::{from_value, json};
 
 use super::{assert_masked, assert_verdict, config_from_toml, default_config};
@@ -6,6 +6,10 @@ use crate::config::{Config, Livekit, check, check::reload};
 
 const COMPLETE_SECTION: &str = "[global.livekit]\nurl = \"wss://livekit.example.com\"\napi_key \
                                 = \"key\"\napi_secret = \"secret\"\n";
+
+// A publish list alone configures the section; an empty one does not.
+const LISTED_ONLY: &str = "[global.livekit]\nremote_publish_servers = ['.*']\n";
+const UNLISTED_ONLY: &str = "[global.livekit]\nremote_publish_servers = []\n";
 
 #[test]
 fn debug_masks_the_secret() {
@@ -21,9 +25,10 @@ fn debug_masks_the_secret() {
 
 /// A LiveKit section with only some of its three settings fails the check.
 ///
-/// The refusal names every unset setting, an empty value counting as unset.
-/// An absent or empty section passes and leaves the transport off; all three
-/// together pass and turn it on.
+/// The refusal names every unset setting, an empty value counting as unset,
+/// and a nonempty `remote_publish_servers` alone is such a section. An absent
+/// or empty section passes and leaves the transport off; all three together
+/// pass and turn it on.
 #[cfg(feature = "livekit")]
 #[test]
 fn needs_all_three_fields() {
@@ -45,6 +50,8 @@ fn needs_all_three_fields() {
 		(section(URL, "key", ""), Some("api_secret")),
 		(section("", "key", ""), Some("url, api_secret")),
 		(section("", "", "secret"), Some("url, api_key")),
+		(LISTED_ONLY.to_owned(), Some("url, api_key, api_secret")),
+		(UNLISTED_ONLY.to_owned(), None),
 	] {
 		let config = parse(&toml);
 
@@ -123,6 +130,20 @@ fn change_needs_a_restart() {
 	}
 }
 
+/// A reload that changes only `remote_publish_servers` is accepted.
+///
+/// A reload may add a pattern and may clear the list again; token issuance
+/// reads the list on every request, so either takes effect without a restart.
+#[cfg(feature = "livekit")]
+#[test]
+fn publish_list_reloads_without_a_restart() {
+	let enabled = parse(COMPLETE_SECTION);
+	let listed = parse(&format!("{COMPLETE_SECTION}remote_publish_servers = ['.*']\n"));
+
+	reload(&enabled, &listed).expect("a changed publish list should reload");
+	reload(&listed, &enabled).expect("a cleared publish list should reload");
+}
+
 #[test]
 fn misdirects_only_for_another_sfu_without_a_service_url() {
 	const OWN: &str = "wss://livekit.example.com";
@@ -152,6 +173,33 @@ fn misdirects_only_for_another_sfu_without_a_service_url() {
 	}
 }
 
+/// Only users of a server `remote_publish_servers` matches may publish.
+///
+/// The list is empty by default, so no other server's users may, and `'.*'`
+/// admits every server.
+#[test]
+fn remote_publishing_needs_a_listed_server() {
+	let listing = |pattern: &str| {
+		parse(&format!("{COMPLETE_SECTION}remote_publish_servers = ['{pattern}']\n")).livekit
+	};
+
+	let unlisted = parse(COMPLETE_SECTION).livekit;
+	let anchored = listing(r"^example\.com$");
+	let every = listing(".*");
+
+	for (server_name, listed) in [
+		("example.com", true),
+		("other.example.com", false),
+		("example.community", false),
+	] {
+		let server_name = ServerName::parse(server_name).expect("a server name parses");
+
+		assert!(!unlisted.remote_can_publish(&server_name), "default: {server_name}");
+		assert_eq!(anchored.remote_can_publish(&server_name), listed, "{server_name}");
+		assert!(every.remote_can_publish(&server_name), "every: {server_name}");
+	}
+}
+
 /// A configured LiveKit section fails the check in a build without LiveKit
 /// support.
 ///
@@ -163,7 +211,9 @@ fn needs_the_build_feature() {
 	for (toml, valid) in [
 		("[global]\n", true),
 		("[global.livekit]\nurl = \"\"\n", true),
+		(UNLISTED_ONLY, true),
 		("[global.livekit]\napi_key = \"key\"\n", false),
+		(LISTED_ONLY, false),
 		(COMPLETE_SECTION, false),
 	] {
 		let config = parse(toml);

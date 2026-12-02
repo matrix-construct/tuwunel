@@ -84,16 +84,18 @@ pub(super) fn room_admin(room: &'a str) -> Self {
 
 /// Signs a token admitting one participant to one room.
 ///
-/// The participant may publish and subscribe, which
+/// The participant may subscribe. It may publish when `can_publish` is set:
 /// [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195)
-/// requires for local users and asks for remote ones, and may neither create
-/// rooms nor hide or change its own metadata.
+/// requires publishing for local users, and
+/// [MSC4595](https://github.com/matrix-org/matrix-spec-proposals/pull/4595)
+/// leaves it to the server for remote ones. It may neither create rooms nor
+/// hide or change its own metadata.
 #[implement(Conf)]
-pub(super) fn join_token(&self, identity: &str, room: &str) -> Result<String> {
+pub(super) fn join_token(&self, identity: &str, room: &str, can_publish: bool) -> Result<String> {
 	let grant = Grant {
 		room,
 		room_join: true,
-		can_publish: true,
+		can_publish,
 		can_subscribe: true,
 		..Default::default()
 	};

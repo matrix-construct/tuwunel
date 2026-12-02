@@ -1,11 +1,13 @@
 //! Configures the native LiveKit transport for MatrixRTC calls.
 //!
-//! The section holds what the server needs to reach a LiveKit SFU: its
-//! WebSocket URL and an API key pair. The transport is active only when all
-//! three are set.
+//! The section holds what the server needs to reach a LiveKit SFU, its
+//! WebSocket URL and an API key pair, and which other servers' users may
+//! publish on it. The transport is active only when the URL and both keys are
+//! set.
 
 use derive_more::Debug;
-use ruma::api::client::rtc::RtcTransport;
+use regex::RegexSet;
+use ruma::{ServerName, api::client::rtc::RtcTransport};
 use serde::Deserialize;
 use smallstr::SmallString;
 use tuwunel_macros::config_example_generator;
@@ -54,9 +56,13 @@ type ApiSecret = SmallString<[u8; 48]>;
 /// ```
 ///
 /// Tips:
-/// - Startup refuses a section with only some of the three set, or a `url`
-///   that is not `ws://` or `wss://` or that carries a user name or password.
-/// - Changes take a restart; a reload that changes this section is refused.
+/// - Startup refuses a section that sets anything, `remote_publish_servers`
+///   included, without all three, or a `url` that is not `ws://` or `wss://`
+///   or that carries a user name or password.
+/// - Users of other servers can join calls on this SFU but cannot send audio
+///   or video through it unless `remote_publish_servers` matches their server.
+/// - Changes to `url`, `api_key` and `api_secret` take a restart; a reload
+///   that changes any of them is refused.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -93,12 +99,35 @@ pub struct Livekit {
 	/// reloadable: no
 	#[debug("{}", redacted_debug!(api_secret))]
 	pub api_secret: Option<ApiSecret>,
+
+	/// Servers whose users may publish audio and video on this SFU, as regular
+	/// expressions matched against server names.
+	///
+	/// This server's own users can always publish. Other servers' users can
+	/// receive media, but can publish only when their server name matches one
+	/// of these expressions (MSC4595). The list is empty by default because
+	/// another server can create users at will, and any of them joined to a
+	/// room this server is in could otherwise send media through the SFU at
+	/// this server's expense. `'.*'` matches every server.
+	///
+	/// Callers from a server with no SFU of its own then see and hear calls
+	/// here without being seen or heard. The list governs the tokens this
+	/// server issues, from the next request on: a token issued earlier keeps
+	/// its grant, and another token service on the same SFU applies its own
+	/// policy.
+	///
+	/// reloadable: yes
+	/// example: ['^example\.com$', '^([^.]+\.)+example\.org$']
+	///
+	/// default: []
+	#[serde(default, with = "serde_regex")]
+	pub remote_publish_servers: RegexSet,
 }
 
-/// Whether all three settings are set and not empty.
+/// Whether the URL, API key and API secret are all set and not empty.
 ///
 /// Every site that serves or advertises the native transport asks this one
-/// predicate. A build without LiveKit support refuses any of the settings at
+/// predicate. A build without LiveKit support refuses any of the three at
 /// startup, so once the configuration has passed that check, a true answer
 /// also means the support is compiled in.
 #[implement(Livekit)]
@@ -115,6 +144,18 @@ pub fn is_enabled(&self) -> bool { self.enabled().is_some() }
 pub fn transport(&self) -> Option<RtcTransport> {
 	self.enabled()
 		.map(|(url, ..)| RtcTransport::livekit(url.to_owned()))
+}
+
+/// Whether users of another server may publish audio and video on this SFU.
+///
+/// MSC4595 leaves the choice to this server, which grants it only to users of
+/// a server `remote_publish_servers` matches.
+#[implement(Livekit)]
+#[inline]
+#[must_use]
+pub fn remote_can_publish(&self, server_name: &ServerName) -> bool {
+	self.remote_publish_servers
+		.is_match(server_name.as_str())
 }
 
 /// Whether a configured transport sends clients here for another SFU's token.

@@ -21,7 +21,7 @@ use tuwunel_core::{
 	utils::{BoolExt, FutureBoolExt, future::TryExtExt},
 };
 
-use super::{Service, names::unstable_slot};
+use super::{Admission, Service, names::unstable_slot};
 
 /// Answers a local user's `get_token` request.
 ///
@@ -52,8 +52,14 @@ pub async fn token_for(&self, sender_user: &UserId, request: &Request) -> Result
 		| _ => {
 			BoolExt::ok_or_else(self.is_own_url(&request.url), foreign_url)?;
 
-			self.issue_token(sender_user, &request.room_id, &request.slot_id, &request.member_id)
-				.await
+			self.issue_token(Admission {
+				user_id: sender_user,
+				room_id: &request.room_id,
+				slot_id: &request.slot_id,
+				member_id: &request.member_id,
+				can_publish: self.may_publish(sender_user.server_name()),
+			})
+			.await
 		},
 	}
 }
@@ -62,7 +68,9 @@ pub async fn token_for(&self, sender_user: &UserId, request: &Request) -> Result
 ///
 /// The user must belong to the origin and be joined, this server must be in
 /// the room, and the origin must pass the room's ACL. A refusal by any of
-/// these reads alike, so the origin learns nothing of which one failed.
+/// these reads alike, so the origin learns nothing of which one failed. A
+/// user of another server may publish only when `remote_publish_servers`
+/// matches that server; this server's own users always may.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -95,8 +103,14 @@ pub async fn token_for_remote(
 	BoolExt::ok_or_else(permitted, forbidden)?;
 	BoolExt::ok_or_else(self.is_own_url(&request.url), foreign_url)?;
 
-	self.issue_token(user_id, room_id, &request.slot_id, &request.member_id)
-		.await
+	self.issue_token(Admission {
+		user_id,
+		room_id,
+		slot_id: &request.slot_id,
+		member_id: &request.member_id,
+		can_publish: self.may_publish(user_id.server_name()),
+	})
+	.await
 }
 
 /// Fetches a token from the server whose SFU hosts the call.
@@ -137,6 +151,22 @@ async fn remote_token(
 	};
 
 	jwt.map_err(|error| relay_error(&error))
+}
+
+/// Whether a user of the named server may publish on this server's SFU.
+///
+/// MSC4195 requires it for this server's own users, whichever path asks.
+/// MSC4595 leaves it to this server for another server's users, who may
+/// publish only when `livekit.remote_publish_servers` matches their server.
+#[implement(Service)]
+fn may_publish(&self, server_name: &ServerName) -> bool {
+	self.services.globals.server_is_ours(server_name)
+		|| self
+			.services
+			.server
+			.config
+			.livekit
+			.remote_can_publish(server_name)
 }
 
 /// Builds the federation request for the room's server.

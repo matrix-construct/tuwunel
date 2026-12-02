@@ -1,16 +1,13 @@
 #![cfg(test)]
 
-use std::{net::TcpListener, sync::Arc};
-
-use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Map, Value, from_str, from_value, json};
 use tuwunel_core::{
 	Err, Result,
 	config::Config,
 	implement,
 	ruma::{
-		CanonicalJsonObject, DeviceId, OneTimeKeyAlgorithm, OwnedDeviceId, OwnedServerName,
-		OwnedUserId, RoomId, ServerName, UserId,
+		DeviceId, OneTimeKeyAlgorithm, OwnedDeviceId, OwnedServerName, OwnedUserId, RoomId,
+		UserId,
 		api::{
 			OutgoingRequest,
 			federation::{
@@ -38,9 +35,9 @@ use self::{
 	client::{Client, register},
 	federation::send_as,
 	fixture::boot,
-	server_keys::{key_document, key_pair},
+	origin::{Origin, origin},
 	state_cache::membership_update,
-	stub::{Stub, serve},
+	stub::Stub,
 };
 
 #[expect(
@@ -51,7 +48,9 @@ mod client;
 #[expect(dead_code)] // Only `send_as` is used here.
 mod federation;
 mod fixture;
-#[expect(dead_code)] // Only the key helpers are used here.
+#[path = "fixture/origin.rs"]
+mod origin;
+#[expect(dead_code)] // Only the origin's key helpers are used here.
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
 #[path = "fixture/state_cache.rs"]
@@ -62,13 +61,6 @@ mod stub;
 const ALICE_TOKEN: &str = "federation-key-queries-alice-access-token";
 const ALGORITHM: &str = "curve25519";
 const ONE_TIME_KEYS: u8 = 6;
-
-// Each loopback stub serves its own signing key under the test certificate.
-const STUB_OPTIONS: [&str; 3] = [
-	"network.http.allow_invalid_tls_certificates=true",
-	"network.http.ip_range_denylist=[]",
-	"federation.keys.trusted_servers=[]",
-];
 
 /// Each peer is a server the test plays.
 ///
@@ -112,7 +104,7 @@ struct Observations {
 /// with the user still gets the user's devices and keys.
 #[test]
 fn key_queries_answer_only_servers_sharing_a_room() -> Result {
-	boot("federation-key-queries", STUB_OPTIONS, exercise)
+	boot("federation-key-queries", origin::OPTIONS, exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -304,29 +296,11 @@ async fn upload_keys(services: &Services, base: &str, alice: &UserId) -> Result<
 	Ok(device)
 }
 
-/// Serves a new peer's signing key from a stub.
-///
-/// The peer's server name is the stub's loopback address, where this server
-/// fetches the key to check the peer's requests.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn peer<'a>(services: &'a Services, base: &'a str) -> Result<Peer<'a>> {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let name = ServerName::parse(listener.local_addr()?.to_string())?;
-	let key = key_pair("peer")?;
-	let document = Arc::new(key_document(&name, &key)?);
-	let app = Router::new()
-		.route("/_matrix/key/v2/server", get(server_keys))
-		.with_state(document);
-
-	let stub = serve(services, listener, app).await?;
+	let Origin { name, key, stub } = origin(services).await?;
 
 	Ok(Peer { services, base, name, key, _stub: stub })
-}
-
-async fn server_keys(
-	State(document): State<Arc<CanonicalJsonObject>>,
-) -> Json<CanonicalJsonObject> {
-	Json(CanonicalJsonObject::clone(&document))
 }
 
 #[implement(Peer, params = "<'_>")]

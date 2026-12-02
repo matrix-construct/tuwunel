@@ -626,7 +626,8 @@ fn check_livekit(config: &Config) -> Result {
 	let livekit = &config.livekit;
 	let settings = livekit.settings();
 
-	if settings.iter().all(Option::is_none) {
+	// A nonempty publish list configures the section too, inert without the rest.
+	if settings.iter().all(Option::is_none) && livekit.remote_publish_servers.is_empty() {
 		return Ok(());
 	}
 
@@ -1367,6 +1368,7 @@ fn warn_literal_patterns(config: &Config) {
 		("rooms.forbidden_alias_names", &config.rooms.forbidden_alias_names),
 		("registration.forbidden_usernames", &config.registration.forbidden_usernames),
 		("rooms.joins.deprioritize_servers", &config.rooms.joins.deprioritize_servers),
+		("livekit.remote_publish_servers", &config.livekit.remote_publish_servers),
 	];
 
 	options

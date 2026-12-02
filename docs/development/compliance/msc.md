@@ -29,14 +29,14 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 299 | 58 | 441 | 312 | 1110 |
+| 300 | 58 | 441 | 312 | 1111 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 195 | 18 | 11 | 57 | 281 |
-| open | 68 | 25 | 344 | 181 | 618 |
+| open | 69 | 25 | 344 | 181 | 619 |
 | closed | 36 | 15 | 86 | 74 | 211 |
 
 ## Merged
@@ -316,6 +316,7 @@ in the [Out of scope](#out-of-scope) section.
 
 | MSC | Status | Impl | Title | Note |
 |---|---|---:|---|---|
+| MSC4595 | ✅ ● | 100/100 | Don't recommend allowing remote users to publish on a server's own SFU | Remote canPublish only for listed servers; empty by default |
 | MSC4578 | ✅ ◐ | 100/100 | Cross-client Shared Search Indexes of encrypted messages | Account-data passthrough; client indexing and encryption excluded. |
 | MSC4577 | ✅ ◐ | 100/100 | Soundboards for MatrixRTC calls | Account-data passthrough works; client playback and SFU grants excluded. |
 | MSC4576 | 🟥 ● | 0/0 | Only allow data publishing when also allowing audio/video publishing on LiveK... | Native LiveKit tokens omit canPublishData; equal only by LiveKit's default |

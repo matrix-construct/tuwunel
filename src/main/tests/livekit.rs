@@ -4,9 +4,12 @@
 //! Native LiveKit token issuance (MSC4195) on a booted server.
 //!
 //! A stand-in LiveKit records each RoomService call and answers as each case
-//! sets it. Tokens go to joined users on both client paths and to this
-//! server's own users over federation, every refusal carries its status alone,
-//! and an SFU failure answers 502 without a token.
+//! sets it. Tokens go to joined users on both client paths, and over
+//! federation to this server's own users and to the users of an origin the
+//! test plays. Local users can always publish; remote users can publish only
+//! while `remote_publish_servers` matches their server name (MSC4595). Every
+//! refusal carries its status alone, and an SFU failure answers 502 without a
+//! token.
 
 use std::{collections::BTreeMap, net::TcpListener};
 
@@ -29,17 +32,21 @@ use tokio::{
 	task::JoinSet,
 };
 use tuwunel_core::{
-	Result, err,
+	Config, Result,
+	config::livekit::Livekit,
+	err,
 	http::{HeaderValue, Request as HttpRequest, header::AUTHORIZATION},
 	implement,
 	ruma::{
-		OwnedUserId, RoomId, UserId,
+		OwnedUserId, RoomId, ServerName, UserId,
 		api::{
 			appservice::{Namespace, Namespaces, Registration, RegistrationInit},
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
 		events::room::member::MembershipState,
+		signatures::Ed25519KeyPair,
 	},
+	toml::from_str as from_toml,
 };
 use tuwunel_service::Services;
 
@@ -47,6 +54,7 @@ use self::{
 	client::{Client, accepted, field, register},
 	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with},
 	fixture::boot,
+	origin::{Origin, origin},
 	state_cache::membership_update,
 };
 
@@ -56,8 +64,18 @@ mod fixture;
 #[path = "livekit/common.rs"]
 mod common;
 
+#[path = "fixture/origin.rs"]
+mod origin;
+
+#[expect(dead_code)] // Only the origin's key helpers are used here.
+#[path = "fixture/server_keys.rs"]
+mod server_keys;
+
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
+
+#[path = "fixture/stub.rs"]
+mod stub;
 
 #[expect(
 	dead_code,
@@ -112,6 +130,12 @@ struct Federation<'a> {
 	base: &'a str,
 	room_id: &'a RoomId,
 	url: &'a str,
+
+	/// The server the requests come from.
+	origin: &'a ServerName,
+
+	/// Signs the requests, so it must be a key of `origin`.
+	key: &'a Ed25519KeyPair,
 }
 
 struct Seen {
@@ -143,7 +167,10 @@ fn livekit() -> Result {
 
 	boot(
 		"livekit",
-		options.iter().map(String::as_str),
+		options
+			.iter()
+			.map(String::as_str)
+			.chain(origin::OPTIONS),
 		async |services: &Services, base: &str| exercise(services, base, listener, &url).await,
 	)
 }
@@ -198,9 +225,20 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &
 	refuses(services, &callers, &request, &mut seen).await?;
 	reports_sfu_failures(&callers.member, &request, &answer, &mut seen).await?;
 
-	let federation = Federation { services, base, room_id: &room_id, url };
+	let federation = Federation {
+		services,
+		base,
+		room_id: &room_id,
+		url,
+		origin: services.globals.server_name(),
+		key: services.server_keys.keypair(),
+	};
+
+	let Origin { name, key, stub: _stub } = origin(services).await?;
+	let played = Federation { origin: &name, key: &key, ..federation };
 
 	federation_issues(&federation, &member_user_id, &outsider_user_id, &mut seen).await?;
+	federation_publishes_when_listed(&played, &mut seen).await?;
 	federation_refuses_alike(&federation, &callers.member, &member_user_id, &outsider_user_id)
 		.await?;
 
@@ -211,8 +249,8 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &
 ///
 /// The stand-in sees one CreateRoom per token, for the derived room and with
 /// a Bearer token allowed to create rooms. The token verifies with the API
-/// secret and admits the user's derived identity to that room; the unstable
-/// call slot shares the room of MSC4196's spelling.
+/// secret and admits the user's derived identity to that room to publish; the
+/// unstable call slot shares the room of MSC4196's spelling.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn issues_for_a_joined_user(
 	member: &Client<'_>,
@@ -225,7 +263,7 @@ async fn issues_for_a_joined_user(
 	for prefix in CLIENT_PREFIXES {
 		let body = accepted(get_token(member, prefix, request).await?).await?;
 
-		admits(field(&body, "jwt")?, member_user_id, room_id)?;
+		admits(field(&body, "jwt")?, member_user_id, room_id, true)?;
 		created_the_room(seen, room_id)?;
 		assert!(seen.try_recv().is_err(), "{prefix}: more than one RoomService call");
 	}
@@ -315,9 +353,11 @@ async fn reports_sfu_failures(
 
 /// This server's own user gets a token over federation on both paths.
 ///
-/// A joined user of another server, a user not joined to the room and a
-/// `url` other than this server's SFU are refused. The other server's user is
-/// joined, so only the check that the user belongs to the origin refuses it.
+/// The token may publish, its user belonging to this server, though no server
+/// is listed. A joined user of another server, a user not joined to the room
+/// and a `url` other than this server's SFU are refused. The other server's
+/// user is joined, so only the check that the user belongs to the origin
+/// refuses it.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn federation_issues(
 	federation: &Federation<'_>,
@@ -335,22 +375,13 @@ async fn federation_issues(
 
 		let body = accepted(response).await?;
 
-		admits(field(&body, "jwt")?, member_user_id, room_id)?;
+		admits(field(&body, "jwt")?, member_user_id, room_id, true)?;
 		created_the_room(seen, room_id)?;
 	}
 
 	let foreign = UserId::parse("@lkremote:joined.invalid")?;
 
-	let count = services.globals.next_count();
-	let update = membership_update(federation.room_id, &foreign, MembershipState::Join, *count);
-
-	// The count's permit is held until the row lands, as the fixture requires.
-	services
-		.state_cache
-		.update_membership(update)
-		.await?;
-
-	drop(count);
+	join(services, federation.room_id, &foreign).await?;
 
 	let elsewhere = Some("ws://elsewhere.invalid");
 
@@ -368,6 +399,48 @@ async fn federation_issues(
 
 		assert_eq!((status, errcode.as_str()), expected, "{user_id} {url:?}");
 		assert!(seen.try_recv().is_err(), "{user_id} {url:?}: LiveKit was asked");
+	}
+
+	Ok(())
+}
+
+/// Another server's joined user gets a token that publishes only while the
+/// configuration lists that server.
+///
+/// Each request reads the current configuration, so a reload that lists the
+/// origin grants publishing to the next token, and one that clears the list
+/// revokes it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn federation_publishes_when_listed(
+	played: &Federation<'_>,
+	seen: &mut UnboundedReceiver<Seen>,
+) -> Result {
+	let services = played.services;
+	let room_id = played.room_id.as_str();
+	let user_id = UserId::parse_with_server_name("lkplayed", played.origin)?;
+	let original = services.server.config.clone();
+	let listed = format!("'^{}$'", played.origin.as_str().replace('.', r"\."));
+
+	join(services, played.room_id, &user_id).await?;
+
+	for (patterns, publishes) in [
+		("", false),
+		(r"'^remote\.invalid$'", false),
+		(listed.as_str(), true),
+		("", false),
+	] {
+		services
+			.config
+			.replace(listing((*original).clone(), patterns)?)?;
+
+		let response = played
+			.post(FEDERATION_PATHS[0], &user_id, room_id, None)
+			.await?;
+
+		let body = accepted(response).await?;
+
+		admits(field(&body, "jwt")?, &user_id, room_id, publishes)?;
+		created_the_room(seen, room_id)?;
 	}
 
 	Ok(())
@@ -532,20 +605,47 @@ fn created_the_room(seen: &mut UnboundedReceiver<Seen>, room_id: &str) -> Result
 	Ok(())
 }
 
-/// Checks a token admits the user's member to the call's room.
+/// Checks a token admits the user's member to the call's room, publishing or
+/// not as expected.
 ///
 /// The identity and room are derived here by MSC4195's construction, apart
 /// from the server's own code, so a token naming the wrong member or room
 /// fails.
-fn admits(jwt: &str, user_id: &UserId, room_id: &str) -> Result {
+fn admits(jwt: &str, user_id: &UserId, room_id: &str, publishes: bool) -> Result {
 	let claims = claims(jwt)?;
 
 	assert_eq!(claims["iss"], API_KEY);
 	assert_eq!(claims["sub"], derive(user_id.as_str(), MEMBER_ID));
 	assert_eq!(claims["video"]["room"], derive(room_id, FOLDED_SLOT));
 	assert_eq!(claims["video"]["roomJoin"], true);
+	assert_eq!(claims["video"]["canPublish"], publishes);
 
 	Ok(())
+}
+
+/// Sets `remote_publish_servers` from `patterns`, a TOML array's items.
+///
+/// Each pattern is quoted as a TOML string, and an empty `patterns` clears
+/// the list.
+fn listing(mut config: Config, patterns: &str) -> Result<Config> {
+	let listed: Livekit = from_toml(&format!("remote_publish_servers = [{patterns}]"))?;
+
+	config.livekit.remote_publish_servers = listed.remote_publish_servers;
+
+	Ok(config)
+}
+
+/// Joins a user of another server to the room in the state cache alone.
+///
+/// No event backs the membership. Its count's permit is held until the row
+/// lands, as the fixture requires.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn join(services: &Services, room_id: &RoomId, user_id: &UserId) -> Result {
+	let count = services.globals.next_count();
+	let update = membership_update(room_id, user_id, MembershipState::Join, *count);
+
+	// size firewall: the membership chain overflows the 1.95.0 pin's query depth here
+	Box::pin(services.state_cache.update_membership(update)).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -555,10 +655,11 @@ async fn get_token(client: &Client<'_>, prefix: &str, body: &Value) -> Result<Re
 		.await
 }
 
-/// Posts a federation `get_token` request signed as this server.
+/// Posts a federation `get_token` request to this server, signed as the
+/// federation's origin.
 ///
-/// The test holds no other server's key, so this server is both origin and
-/// destination; the routes treat it as any other origin.
+/// The origin is this server itself, which the routes treat as any other, or
+/// one the test plays.
 #[implement(Federation, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn post(
@@ -586,11 +687,7 @@ async fn post(
 		.uri(&uri)
 		.body(body.as_str())?;
 
-	let input = XMatrixSigningInput::new(
-		ours.to_owned(),
-		ours.to_owned(),
-		self.services.server_keys.keypair(),
-	);
+	let input = XMatrixSigningInput::new(self.origin.to_owned(), ours.to_owned(), self.key);
 
 	let signature = XMatrix::sign_http_request(&request, input)
 		.map_err(|e| err!("signing the request failed: {e}"))?;

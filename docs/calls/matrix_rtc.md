@@ -509,6 +509,26 @@ Tuwunel creates each call's Livekit room and gives a token only to a user
 joined to the call's Matrix room. It answers token requests from other
 Matrix servers for their users, and asks other servers for tokens for yours.
 
+Users from other servers who get their token from Tuwunel can join calls
+on your Livekit server and receive audio and video, but they cannot send
+any unless `remote_publish_servers` lists their server. Your own users can
+always send. A caller whose own server runs no Livekit server can be seen
+and heard only through a server that lists theirs. Servers
+are regular expressions matched against server names. `'.*'` lists every
+server, which lets any user in a room your server is in send media
+through your Livekit server at your expense.
+
+Put `remote_publish_servers` in the same `[global.livekit]` section as
+the settings in step 2 below. Tuwunel refuses to start if the section
+sets it without `url`, `api_key` and `api_secret`. A configuration reload
+applies a change to tokens requested afterward. Tokens already issued
+keep what they allowed.
+
+```toml
+[global.livekit]
+remote_publish_servers = ['^example\.com$', '^friends\.example\.org$']
+```
+
 Tuwunel records which call participant each token admits. When someone
 leaves a Matrix room or is banned from it, Tuwunel uses those records
 to remove them from calls they joined in that room with its tokens.
@@ -525,8 +545,8 @@ If you also need lk-jwt-service for older clients, read
 [Running both token services](#running-both-token-services) before you start.
 
 Default builds include the `livekit` feature. If your build omits it,
-Tuwunel refuses to start with any of the three `[global.livekit]`
-settings set. Leave that section unset to use lk-jwt-service alone.
+Tuwunel refuses to start with any `[global.livekit]` setting set. Leave
+that section unset to use lk-jwt-service alone.
 
 To run native mode alone, follow sections 1 through 6 with these changes.
 
@@ -592,7 +612,7 @@ To run native mode alone, follow sections 1 through 6 with these changes.
    > a leave on a caller's behalf.
 
 4. Restart Livekit and Tuwunel. Tuwunel refuses a configuration reload
-   that changes `[global.livekit]`. Run the
+   that changes `url`, `api_key` or `api_secret`. Run the
    [transport check](#clients-report-that-the-server-has-no-matrixrtc-transport)
    and look for an `m.livekit` entry with your `url` in `transports`.
 
@@ -624,6 +644,10 @@ restart both servers, and check the result.
 Tuwunel lists custom `rtc_transports` entries first,
 then its own `m.livekit` transport, then `livekit_url`. Newer clients
 can still use native mode.
+
+`remote_publish_servers` applies only to tokens Tuwunel issues.
+lk-jwt-service decides for its own tokens, by its
+`LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS` setting.
 
 ### Application service mode
 

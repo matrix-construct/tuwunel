@@ -74,27 +74,27 @@ fn room_name_folds_nothing_else() {
 
 #[test]
 fn join_token_carries_the_msc_grants() {
-	let token = conf()
-		.join_token("participant-identity", "livekit-room")
-		.expect("a join token signs");
+	for can_publish in [true, false] {
+		let token = conf()
+			.join_token("participant-identity", "livekit-room", can_publish)
+			.expect("a join token signs");
 
-	let claims = claims(&token);
-
-	assert_eq!(claims["iss"], "livekit-test-key");
-	assert_eq!(claims["sub"], "participant-identity");
-	assert_eq!(lifetime(&claims), 3600);
-	assert_eq!(
-		claims["video"],
-		json!({
+		let claims = claims(&token);
+		let expected = json!({
 			"room": "livekit-room",
 			"roomCreate": false,
 			"roomJoin": true,
-			"canPublish": true,
+			"canPublish": can_publish,
 			"canSubscribe": true,
 			"canUpdateOwnMetadata": false,
 			"hidden": false,
-		})
-	);
+		});
+
+		assert_eq!(claims["iss"], "livekit-test-key");
+		assert_eq!(claims["sub"], "participant-identity");
+		assert_eq!(lifetime(&claims), 3600);
+		assert_eq!(claims["video"], expected);
+	}
 }
 
 /// CreateRoom's token may create rooms and GetParticipant's may administer
@@ -440,7 +440,7 @@ fn webhook_verification() {
 	let unpadded = digest.trim_end_matches('=');
 	let valid = webhook_token(SECRET, "livekit-test-key", exp, &digest);
 	let join_token = conf
-		.join_token("participant-identity", "livekit-room")
+		.join_token("participant-identity", "livekit-room", true)
 		.expect("a join token signs");
 
 	// Python's hashlib and base64 over the same bytes.

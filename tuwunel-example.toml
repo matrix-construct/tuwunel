@@ -2819,9 +2819,13 @@
 #         - https://matrix.example.com/_tuwunel/livekit/webhook
 #
 # Tips:
-# - Startup refuses a section with only some of the three set, or a `url`
-#   that is not `ws://` or `wss://` or that carries a user name or password.
-# - Changes take a restart; a reload that changes this section is refused.
+# - Startup refuses a section that sets anything, `remote_publish_servers`
+#   included, without all three, or a `url` that is not `ws://` or `wss://`
+#   or that carries a user name or password.
+# - Users of other servers can join calls on this SFU but cannot send audio
+#   or video through it unless `remote_publish_servers` matches their server.
+# - Changes to `url`, `api_key` and `api_secret` take a restart; a reload
+#   that changes any of them is refused.
 #
 #[global.livekit]
 
@@ -2856,6 +2860,27 @@
 # reloadable: no
 #
 #api_secret =
+
+# Servers whose users may publish audio and video on this SFU, as regular
+# expressions matched against server names.
+#
+# This server's own users can always publish. Other servers' users can
+# receive media, but can publish only when their server name matches one
+# of these expressions (MSC4595). The list is empty by default because
+# another server can create users at will, and any of them joined to a
+# room this server is in could otherwise send media through the SFU at
+# this server's expense. `'.*'` matches every server.
+#
+# Callers from a server with no SFU of its own then see and hear calls
+# here without being seen or heard. The list governs the tokens this
+# server issues, from the next request on: a token issued earlier keeps
+# its grant, and another token service on the same SFU applies its own
+# policy.
+#
+# reloadable: yes
+# example: ['^example\.com$', '^([^.]+\.)+example\.org$']
+#
+#remote_publish_servers = []
 
 
 ################################################################################
