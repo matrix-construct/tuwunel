@@ -13,6 +13,7 @@ Each page collects known problems in one area, titled by the symptom you see.
   room, and rooms created with federation disabled.
 - [DNS](troubleshooting/dns.md): DNS problems under Docker, and "DNS No
   connections available" errors.
-- [RocksDB](troubleshooting/rocksdb.md): disk space and database corruption.
+- [RocksDB](troubleshooting/rocksdb.md): disk space, a server that will not
+  start after the disk filled or on an older CPU, and database corruption.
 - [Debugging](troubleshooting/debugging.md): log levels, pinging other
   servers, allocator statistics and the Matrix RTC test tool.
