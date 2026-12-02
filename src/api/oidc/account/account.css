@@ -211,6 +211,23 @@ body.auth-page {
 	line-height: 1.5;
 }
 
+.auth-details {
+	margin: 0 0 12px;
+	font-size: 14px;
+	line-height: 1.4;
+}
+
+.auth-details dt {
+	color: var(--auth-muted);
+	font-weight: 400;
+}
+
+.auth-details dd {
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
 .auth-form {
 	display: grid;
 	gap: 8px;
@@ -285,6 +302,18 @@ body.auth-page {
 .auth-form button:disabled {
 	opacity: .55;
 	cursor: not-allowed;
+}
+
+.auth-form button.auth-secondary {
+	margin-top: 0;
+	border-color: var(--auth-border);
+	background: var(--auth-input);
+	color: var(--auth-text);
+}
+
+.auth-form button.auth-secondary:hover:not(:disabled) {
+	border-color: var(--auth-accent);
+	background: var(--auth-input);
 }
 
 .auth-continue-link {

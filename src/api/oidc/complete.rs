@@ -6,7 +6,10 @@ use http::StatusCode;
 use ruma::UserId;
 use serde::Deserialize;
 use tuwunel_api::router::ACCOUNT_HEAD;
-use tuwunel_core::{Err, Result, err, utils::html::escape as html_escape};
+use tuwunel_core::{
+	Err, Result, err,
+	utils::html::{escape as html_escape, escape_template_value},
+};
 use tuwunel_service::{
 	Services,
 	oauth::server::{AuthRequest, ReturnPage},
@@ -50,11 +53,13 @@ static DENIED_HTML: &str = const_format!(
 <html lang="en">
 	<head>
 		{ACCOUNT_HEAD}
-		<title>Sign-in refused</title>
+		<title>Sign-in cancelled · Tuwunel</title>
 	</head>
-	<body>
-		<h1>Sign-in refused</h1>
-		<p>Nothing was shared with the application. You can close this page.</p>
+	<body class="auth-page">
+		<main class="auth-card auth-complete" aria-labelledby="auth-title">
+			<h1 id="auth-title">Sign-in cancelled</h1>
+			<p class="auth-description">Nothing was shared with the application. You can close this page.</p>
+		</main>
 	</body>
 </html>"#
 );
@@ -109,7 +114,7 @@ pub(crate) async fn complete_route(
 /// The approval form's target.
 ///
 /// Approving mints the authorization code and hands it to the client; anything
-/// else, the Deny button included, refuses and burns both single-use
+/// else, the Cancel button included, refuses and burns both single-use
 /// credentials. An unrecognized action therefore fails closed.
 pub(crate) async fn post_complete_route(
 	State(services): State<crate::State>,
@@ -140,60 +145,64 @@ async fn handle_approval(
 
 /// Whether the submitted form approved the sign-in.
 ///
-/// Only the exact `approve` action does. The Deny button, an unknown action and
-/// a submission carrying no action at all are all refusals, so a form this
+/// Only the exact `approve` action does. The Cancel button, an unknown action
+/// and a submission carrying no action at all are all refusals, so a form this
 /// server did not write cannot talk its way into a code.
 fn approved(action: Option<&str>) -> bool { action == Some("approve") }
 
 impl Approval<'_> {
 	/// Render the approval prompt.
 	///
-	/// Every field is HTML-escaped on the way in, the client-supplied ones
+	/// Every field is escaped with its braces encoded, the client-supplied ones
 	/// included, since a client names itself at registration and nothing there
-	/// constrains the text. One `format!` substitutes them all, so no value can
-	/// land in another's slot.
+	/// constrains the text. No value can therefore carry a placeholder into a
+	/// later replacement; the token-bearing fields still go last.
 	fn render(&self) -> String {
-		let user = html_escape(self.user_id.as_str());
-		let client = html_escape(self.client_name);
-		let website = html_escape(self.client_uri);
-		let redirect = html_escape(self.redirect_uri);
-		let scope = html_escape(self.scope);
-		let req_id = html_escape(self.req_id);
-		let token = html_escape(self.login_token);
-
-		format!(
-			r#"<!DOCTYPE html>
-		<html lang="en">
-			<head>
-				{ACCOUNT_HEAD}
-				<title>Authorize application</title>
-			</head>
-			<body>
-				<h1>Authorize application</h1>
-				<p>An application is asking to sign in as <strong>{user}</strong>.</p>
-				<p>Application: <strong>{client}</strong></p>
-				<p>Website: <code>{website}</code></p>
-				<p>Sign-in is handed back to: <code>{redirect}</code></p>
-				<p>Requested access: <code>{scope}</code></p>
-				<p class="warn">
-					Approve only if you started this sign-in yourself. Approving gives
-					this application access to your account.
-				</p>
-				<form method="POST" action="/_tuwunel/oidc/_complete">
-					<input type="hidden" name="oidc_req_id" value="{req_id}">
-					<input type="hidden" name="loginToken" value="{token}">
-					<button type="submit" name="action" value="approve" class="primary">
-						Approve
-					</button>
-					<button type="submit" name="action" value="deny" class="danger">
-						Deny
-					</button>
-				</form>
-			</body>
-		</html>"#
-		)
+		APPROVAL_HTML
+			.replace("{user}", &escape_template_value(self.user_id.as_str()))
+			.replace("{client}", &escape_template_value(self.client_name))
+			.replace("{redirect}", &escape_template_value(self.redirect_uri))
+			.replace("{website}", &escape_template_value(self.client_uri))
+			.replace("{scope}", &escape_template_value(self.scope))
+			.replace("{req_id}", &escape_template_value(self.req_id))
+			.replace("{token}", &escape_template_value(self.login_token))
 	}
 }
+
+static APPROVAL_HTML: &str = const_format!(
+	r#"
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		{ACCOUNT_HEAD}
+		<title>Continue sign-in · Tuwunel</title>
+	</head>
+	<body class="auth-page">
+		<main class="auth-card" aria-labelledby="auth-title">
+			<h1 id="auth-title">Continue sign-in</h1>
+			<p class="auth-description">
+				You are signing in as <strong>{{user}}</strong> to <strong>{{client}}</strong>.
+				Continuing gives it access to your account.
+			</p>
+			<p class="auth-description">Continue only if you started this sign-in.</p>
+			<dl class="auth-details">
+				<dt>Returns to</dt>
+				<dd>{{redirect}}</dd>
+				<dt>Website</dt>
+				<dd>{{website}}</dd>
+				<dt>Access</dt>
+				<dd><code>{{scope}}</code></dd>
+			</dl>
+			<form class="auth-form" method="POST" action="/_tuwunel/oidc/_complete">
+				<input type="hidden" name="oidc_req_id" value="{{req_id}}">
+				<input type="hidden" name="loginToken" value="{{token}}">
+				<button type="submit" name="action" value="approve">Continue</button>
+				<button type="submit" name="action" value="deny" class="auth-secondary">Cancel</button>
+			</form>
+		</main>
+	</body>
+</html>"#
+);
 
 /// Whether the authorization code goes out without asking the user first.
 ///
@@ -428,6 +437,7 @@ mod tests {
 	fn approval_names_the_client_and_carries_the_token() {
 		let html = approval("Test client", "tok");
 
+		assert!(html.contains("auth-card"));
 		assert!(html.contains("@alice:example.com"));
 		assert!(html.contains("Test client"));
 		assert!(html.contains("https://attacker.example/callback"));
@@ -451,6 +461,6 @@ mod tests {
 		let html = approval("{token}{req_id}{user}", "supersecret");
 
 		assert_eq!(html.matches("supersecret").count(), 1);
-		assert!(html.contains("{token}{req_id}{user}"));
+		assert!(html.contains("&#123;token&#125;&#123;req_id&#125;&#123;user&#125;"));
 	}
 }
