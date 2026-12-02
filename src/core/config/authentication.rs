@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tuwunel_macros::config_example_generator;
 
 use super::true_fn;
+use crate::utils::url::redirect_allowlisted;
 
 /// Authentication and sessions
 ///
@@ -466,6 +467,28 @@ pub struct Oidc {
 	#[serde(default)]
 	pub registration_allowed_redirect_hosts: Vec<String>,
 
+	/// Lists redirect hosts and private-use schemes the operator vouches for,
+	/// without restricting registration.
+	///
+	/// An entry matches a redirect URI by the rules of
+	/// `authentication.oidc.registration_allowed_redirect_hosts`. A sign-in
+	/// bound for a match skips the approval page that
+	/// `authentication.oidc.require_client_approval` shows, and a legacy SSO
+	/// sign-in skips its confirmation page. Unlike the registration allowlist,
+	/// this list leaves dynamic registration open: a client it does not name
+	/// still registers, and its users still see the approval page.
+	///
+	/// It suits a server that serves a web client of its own, such as Element
+	/// Web on the server's own host, and must stay open to every other
+	/// client. An entry vouches for whatever responds there, so list only a
+	/// host whose every path you control, and only a scheme no other app on a
+	/// user's device can claim.
+	///
+	/// reloadable: yes
+	/// default: []
+	#[serde(default)]
+	pub approved_redirect_hosts: Vec<String>,
+
 	/// Asks users to approve unvetted OIDC clients before issuing
 	/// authorization codes.
 	///
@@ -474,8 +497,9 @@ pub struct Oidc {
 	/// without confirmation, one click gives that client an account
 	/// authorization code. When true, as by default, unvetted sign-ins first
 	/// show an approve/deny page naming the client. A redirect URI matching
-	/// `authentication.oidc.registration_allowed_redirect_hosts` vets its
-	/// client and restores prompt-free sign-in. When showing this prompt,
+	/// `authentication.oidc.registration_allowed_redirect_hosts` or
+	/// `authentication.oidc.approved_redirect_hosts` vets its client and
+	/// restores prompt-free sign-in. When showing this prompt,
 	/// allow enough `authentication.login.token_ttl` for users to read it.
 	///
 	/// reloadable: yes
@@ -681,6 +705,7 @@ impl Default for Oidc {
 			strict_scope: Default::default(),
 			registration_access_token: Default::default(),
 			registration_allowed_redirect_hosts: Default::default(),
+			approved_redirect_hosts: Default::default(),
 			require_client_approval: true_fn(),
 			registration_require_client_uri: Default::default(),
 			rc_per_second: Default::default(),
@@ -716,3 +741,95 @@ fn default_p_cost() -> u32 { 1 }
 fn default_token_ttl() -> u64 { 2 * 60 * 1000 }
 
 fn default_reuse_grace() -> u64 { 15 }
+
+impl Oidc {
+	/// Whether the operator vouches for a sign-in bound for `redirect_uri`.
+	///
+	/// A match in `approved_redirect_hosts` or in
+	/// `registration_allowed_redirect_hosts` vouches for it.
+	#[must_use]
+	pub fn vouches_for(&self, redirect_uri: &str) -> bool {
+		[&self.approved_redirect_hosts, &self.registration_allowed_redirect_hosts]
+			.into_iter()
+			.any(|allowed| redirect_allowlisted(allowed, redirect_uri))
+	}
+
+	/// Whether dynamic registration admits a client with these redirect URIs.
+	///
+	/// Only a nonempty `registration_allowed_redirect_hosts` restricts it, to
+	/// clients whose every redirect URI it names.
+	#[must_use]
+	pub fn registration_admits<'a, I>(&self, redirect_uris: I) -> bool
+	where
+		I: IntoIterator<Item = &'a String>,
+	{
+		let allowed = &self.registration_allowed_redirect_hosts;
+
+		allowed.is_empty()
+			|| redirect_uris
+				.into_iter()
+				.all(|uri| redirect_allowlisted(allowed, uri))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::Oidc;
+
+	fn oidc(approved: &[&str], registration: &[&str]) -> Oidc {
+		let list = |hosts: &[&str]| {
+			hosts
+				.iter()
+				.copied()
+				.map(ToOwned::to_owned)
+				.collect()
+		};
+
+		Oidc {
+			approved_redirect_hosts: list(approved),
+			registration_allowed_redirect_hosts: list(registration),
+			..Default::default()
+		}
+	}
+
+	fn uris(uris: &[&str]) -> Vec<String> {
+		uris.iter()
+			.copied()
+			.map(ToOwned::to_owned)
+			.collect()
+	}
+
+	#[test]
+	fn approved_hosts_vouch_without_restricting_registration() {
+		let config = oidc(&["chat.example", "org.example.app:"], &[]);
+
+		assert!(config.vouches_for("https://chat.example/?no_universal_links=true"));
+		assert!(config.vouches_for("org.example.app:/callback"));
+		assert!(!config.vouches_for("https://other.example/callback"));
+		assert!(!config.vouches_for("http://chat.example/callback"));
+		assert!(config.registration_admits(&uris(&["https://other.example/callback"])));
+		assert!(config.registration_admits(&uris(&["io.example.unlisted:/callback"])));
+	}
+
+	#[test]
+	fn approved_hosts_do_not_widen_a_registration_allowlist() {
+		let config = oidc(&["chat.example"], &["client.example"]);
+
+		assert!(config.vouches_for("https://chat.example/"));
+		assert!(config.vouches_for("https://client.example/callback"));
+		assert!(config.registration_admits(&uris(&["https://client.example/callback"])));
+		assert!(!config.registration_admits(&uris(&["https://chat.example/"])));
+		assert!(!config.registration_admits(&uris(&[
+			"https://client.example/callback",
+			"https://chat.example/",
+		])));
+	}
+
+	#[test]
+	fn nothing_is_vouched_for_by_default() {
+		let config = Oidc::default();
+
+		assert!(!config.vouches_for("https://chat.example/"));
+		assert!(config.registration_admits(&uris(&["https://chat.example/"])));
+	}
+}

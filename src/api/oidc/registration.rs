@@ -5,7 +5,7 @@ use tuwunel_core::{Err, Result, info, utils::url::is_loopback};
 use tuwunel_service::oauth::server::DcrRequest;
 use url::Url;
 
-use super::{oauth_error, redirect_allowlisted};
+use super::oauth_error;
 use crate::ClientIp;
 
 /// RFC 7591 §3.2.2 client-registration error response.
@@ -68,16 +68,10 @@ pub(crate) async fn registration_route(
 
 	// Redirect allowlist (RFC 7591): every redirect_uri must name a listed host,
 	// or a listed private-use scheme when it carries no host.
-	let allowed = &config
+	if !config
 		.authentication
 		.oidc
-		.registration_allowed_redirect_hosts;
-
-	if !allowed.is_empty()
-		&& !body
-			.redirect_uris
-			.iter()
-			.all(|uri| redirect_allowlisted(allowed, uri))
+		.registration_admits(&body.redirect_uris)
 	{
 		return Err!(Request(Forbidden(
 			"A redirect_uri host or scheme is not in the registration allowlist"
@@ -235,6 +229,8 @@ fn is_reverse_dns(scheme: &str, base: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
+	use tuwunel_core::utils::url::redirect_allowlisted;
+
 	use super::*;
 
 	fn request(client_uri: Option<&str>, redirect_uris: &[&str]) -> DcrRequest {

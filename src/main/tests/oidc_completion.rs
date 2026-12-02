@@ -82,7 +82,8 @@ fn native_completion_ends_form_navigation() -> Result {
 		.with_option(
 			"authentication.oidc.registration_allowed_redirect_hosts=[\"trusted.example\",\"127.\
 			 0.0.1\"]",
-		);
+		)
+		.with_option("authentication.oidc.approved_redirect_hosts=[\"approved.example\"]");
 
 	let args = [("first", "First SSO"), ("second", "Second SSO")]
 		.into_iter()
@@ -165,6 +166,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	for (redirect, native, waived, automatic) in [
 		("https://trusted.example/callback?existing=a%26b", false, true, true),
 		("https://untrusted.example/callback?existing=a%26b", false, false, true),
+		("https://approved.example/callback?existing=a%26b", false, true, true),
 		("http://127.0.0.1:49152/callback?existing=a%26b", true, true, true),
 		("https://untrusted.example/universal", true, false, false),
 		("io.example.app:/callback", true, false, false),

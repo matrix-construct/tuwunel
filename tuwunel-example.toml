@@ -883,6 +883,27 @@
 #
 #registration_allowed_redirect_hosts = []
 
+# Lists redirect hosts and private-use schemes the operator vouches for,
+# without restricting registration.
+#
+# An entry matches a redirect URI by the rules of
+# `authentication.oidc.registration_allowed_redirect_hosts`. A sign-in
+# bound for a match skips the approval page that
+# `authentication.oidc.require_client_approval` shows, and a legacy SSO
+# sign-in skips its confirmation page. Unlike the registration allowlist,
+# this list leaves dynamic registration open: a client it does not name
+# still registers, and its users still see the approval page.
+#
+# It suits a server that serves a web client of its own, such as Element
+# Web on the server's own host, and must stay open to every other
+# client. An entry vouches for whatever responds there, so list only a
+# host whose every path you control, and only a scheme no other app on a
+# user's device can claim.
+#
+# reloadable: yes
+#
+#approved_redirect_hosts = []
+
 # Asks users to approve unvetted OIDC clients before issuing
 # authorization codes.
 #
@@ -891,8 +912,9 @@
 # without confirmation, one click gives that client an account
 # authorization code. When true, as by default, unvetted sign-ins first
 # show an approve/deny page naming the client. A redirect URI matching
-# `authentication.oidc.registration_allowed_redirect_hosts` vets its
-# client and restores prompt-free sign-in. When showing this prompt,
+# `authentication.oidc.registration_allowed_redirect_hosts` or
+# `authentication.oidc.approved_redirect_hosts` vets its client and
+# restores prompt-free sign-in. When showing this prompt,
 # allow enough `authentication.login.token_ttl` for users to read it.
 #
 # reloadable: yes
