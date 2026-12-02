@@ -10,7 +10,7 @@ use ruma::{
 use tuwunel_core::{Err, Error, Result, at, debug_warn};
 use tuwunel_matrix::{pdu::PduBuilder, room_version};
 
-use super::utils::require_known_room;
+use super::utils::{lock_known_room, require_known_room};
 use crate::Ruma;
 
 /// # `GET /_matrix/federation/v1/make_knock/{roomId}/{userId}`
@@ -59,7 +59,7 @@ pub(crate) async fn create_knock_event_template_route(
 		));
 	}
 
-	let state_lock = services.state.mutex.lock(&body.room_id).await;
+	let state_lock = lock_known_room(&services, &body.room_id).await?;
 
 	if services
 		.state_accessor

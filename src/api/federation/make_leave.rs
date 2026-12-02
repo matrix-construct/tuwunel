@@ -7,7 +7,7 @@ use ruma::{
 use tuwunel_core::{Err, Result, at};
 use tuwunel_matrix::pdu::PduBuilder;
 
-use super::utils::require_known_room;
+use super::utils::{lock_known_room, require_known_room};
 use crate::Ruma;
 
 /// # `GET /_matrix/federation/v1/make_leave/{roomId}/{eventId}`
@@ -31,7 +31,7 @@ pub(crate) async fn create_leave_event_template_route(
 		.map_ok(Some)
 		.await?;
 
-	let state_lock = services.state.mutex.lock(&body.room_id).await;
+	let state_lock = lock_known_room(&services, &body.room_id).await?;
 
 	let pdu_json = services
 		.timeline

@@ -9,12 +9,17 @@ use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, ServerName
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Result, at, err, implement, is_false,
+	Err, Error, Result, at, err, implement, is_false,
 	result::NotFound,
-	utils::{FutureBoolExt, IterStream, ReadyExt, future::ReadyBoolExt, option::OptionExt},
+	utils::{
+		BoolExt, FutureBoolExt, IterStream, ReadyExt, future::ReadyBoolExt, option::OptionExt,
+	},
 	warn,
 };
-use tuwunel_service::{Services, rooms::short::ShortEventId};
+use tuwunel_service::{
+	Services,
+	rooms::{short::ShortEventId, state::RoomMutexGuard},
+};
 
 type StateAtEvent = (RoomVersionId, Vec<OwnedEventId>);
 
@@ -77,15 +82,42 @@ pub(super) async fn require_known_room(
 	room_id: &RoomId,
 	origin: &ServerName,
 ) -> Result {
-	if !services.metadata.exists(room_id).await {
-		return Err!(Request(NotFound("Room is unknown to this server.")));
-	}
+	services
+		.metadata
+		.exists(room_id)
+		.map(|exists| BoolExt::ok_or_else(exists, unknown_room))
+		.await?;
 
 	services
 		.event_handler
 		.acl_check(origin, room_id)
 		.await
 }
+
+/// Takes a room's state lock, refusing the room as unknown if it was purged
+/// while this waited.
+///
+/// A purge holds the lock throughout, so the rows the unlocked check read are
+/// checked again under it, and a failed read is returned rather than taken for
+/// an absence. The caller's unlocked check still answers an unknown room at
+/// once, never waiting behind an outbound request that holds the lock.
+#[tracing::instrument(level = "debug", skip(services))]
+pub(super) async fn lock_known_room(
+	services: &Services,
+	room_id: &RoomId,
+) -> Result<RoomMutexGuard> {
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let exists = services
+		.timeline
+		.has_stored_events(room_id)
+		.await?;
+
+	exists
+		.then_some(state_lock)
+		.ok_or_else(unknown_room)
+}
+
+fn unknown_room() -> Error { err!(Request(NotFound("Room is unknown to this server."))) }
 
 /// Reads the state of a room at an event for a federation response.
 ///

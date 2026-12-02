@@ -18,7 +18,7 @@ use tuwunel_core::{Err, Error, Result, at, debug_info, utils::IterStream};
 use tuwunel_matrix::{RoomVersionRules, pdu::PduBuilder, room_version};
 use tuwunel_service::Services;
 
-use super::utils::require_known_room;
+use super::utils::{lock_known_room, require_known_room};
 use crate::Ruma;
 
 /// # `GET /_matrix/federation/v1/make_join/{roomId}/{userId}`
@@ -60,7 +60,7 @@ pub(crate) async fn create_join_event_template_route(
 
 	let room_version_rules = room_version::rules(&room_version_id)?;
 
-	let state_lock = services.state.mutex.lock(&body.room_id).await;
+	let state_lock = lock_known_room(&services, &body.room_id).await?;
 
 	let join_authorized_via_users_server: Option<OwnedUserId> =
 		if user_can_perform_restricted_join(

@@ -4,11 +4,16 @@
 //! supports timestamp lookup. Decoded streams apply requester-specific event
 //! presentation without changing which rows are selected.
 
+use std::pin::pin;
+
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{MilliSecondsSinceUnixEpoch, RoomId, UInt, UserId, api::Direction};
 use tuwunel_core::{
 	Result, at, err, implement, trace,
-	utils::stream::{TryIgnore, TryReadyExt, TryWidebandExt},
+	utils::{
+		result::NotFound,
+		stream::{TryIgnore, TryReadyExt, TryWidebandExt},
+	},
 	warn,
 };
 use tuwunel_database::{KeyVal, keyval::Val};
@@ -139,6 +144,32 @@ pub fn pdu_ids_near_ts(
 			})
 		})
 		.try_flatten_stream()
+}
+
+/// Reports whether a room has an accepted event under its short room ID.
+///
+/// Checks the same rows as the metadata service's `exists`. A missing short
+/// room ID or no row under it is `false`; any other failed read is returned as
+/// the error.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn has_stored_events(&self, room_id: &RoomId) -> Result<bool> {
+	let Some(shortroomid) = self
+		.services
+		.short
+		.get_shortroomid(room_id)
+		.await
+		.present()?
+	else {
+		return Ok(false);
+	};
+
+	let keys = self.db.pduid_pdu.keys_prefix_raw(&shortroomid);
+
+	pin!(keys)
+		.try_next()
+		.map_ok(|key| key.is_some())
+		.await
 }
 
 /// Streams all accepted PDUs in a room in forward order.
