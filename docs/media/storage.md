@@ -45,7 +45,7 @@ startup_check = true
 | `base_path` | required | Absolute path to the storage directory. |
 | `create_if_missing` | `false` | Create the directory if it does not exist. Disabled by default to surface misconfiguration rather than silently creating a wrong path. |
 | `delete_empty_directories` | `true` | Remove directories that become empty after a file is deleted. |
-| `startup_check` | `true` | Verify the directory is accessible at startup. Failure aborts startup. |
+| `startup_check` | `true` | Verify the directory is accessible at startup. Failure aborts startup. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
 ### S3 and S3-compatible storage
 
@@ -85,7 +85,7 @@ secret    = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 | `use_bucket_key` | none | Enable S3 Bucket Keys for KMS encryption. Should match the bucket setting. |
 | `use_vhost_request` | none | Turn virtual-hosted-style requests on or off. A virtual-hosted AWS `url` (`https://<bucket>.s3.<region>.amazonaws.com`) turns them on regardless. |
 | `use_https` | `true` | Require HTTPS. Set `false` only for local development with HTTP-only test endpoints. |
-| `startup_check` | `true` | Ping the bucket at startup to confirm connectivity. Failure aborts startup. Set `false` if the provider may be unavailable during startup. |
+| `startup_check` | `true` | Ping the bucket at startup to confirm connectivity. Failure aborts startup. Set `false` if the provider may be unavailable during startup. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
 ### Google Cloud Storage
 
@@ -130,7 +130,7 @@ not be applied as a prefix.
 | `application_credentials_path` | None | Path to an application default credentials file. Only service-account and authorized-user documents are recognised. |
 | `multipart_threshold` | 100 MiB | Upload size above which multipart upload is used. |
 | `multipart_part_size` | 10 MiB | Size of each part within a multipart upload. |
-| `startup_check` | true | Ping the provider at startup; failures abort startup. The probe is a listing operation, so it requires `storage.objects.list`, passes on an empty bucket, and proves neither write nor delete. |
+| `startup_check` | true | Ping the provider at startup; failures abort startup. The probe is a listing operation, so it requires `storage.objects.list`, passes on an empty bucket, and proves neither write nor delete. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
 Credential file settings are applied to the environment-derived builder. Do not
 combine `service_account_path` with `GOOGLE_SERVICE_ACCOUNT_KEY`; the underlying

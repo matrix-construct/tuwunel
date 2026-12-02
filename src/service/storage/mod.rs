@@ -101,6 +101,10 @@ fn build_providers(args: &crate::Args<'_>) -> Result<Providers> {
 
 #[implement(Service)]
 async fn start_providers(&self) -> Result {
+	if self.services.config.maintenance {
+		return Ok(());
+	}
+
 	self.providers
 		.iter()
 		.map(at!(1))

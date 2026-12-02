@@ -2183,7 +2183,10 @@ pub struct StorageProviderLocal {
 	pub delete_empty_directories: bool,
 
 	/// Enables checks performed at startup determining the usability of the
-	/// local directory. Failures will abort the server's startup.
+	/// local directory.
+	///
+	/// Failures will abort the server's startup. Checks are skipped in
+	/// maintenance mode (`--maintenance` or `--read-only`).
 	///
 	/// default: true
 	#[serde(default = "true_fn")]
@@ -2348,13 +2351,15 @@ pub struct StorageProviderS3 {
 	pub use_payload_signatures: Option<bool>,
 
 	/// (developer use) Enables checks performed at startup such as pinging the
-	/// provider. Failures are considered critical startup errors which abort
-	/// startup. When set to false, faulty providers are only discovered with
-	/// first use and will not be fatal errors.
+	/// provider.
+	///
+	/// Failures are considered critical startup errors which abort startup.
+	/// When set to false, faulty providers are only discovered with first use
+	/// and will not be fatal errors.
 	///
 	/// Only set this to false if you expect a provider to be down at startup or
-	/// for development/testing purposes; checks are disabled when the server
-	/// is started in '--maintenance' mode.
+	/// for development/testing purposes. Checks are skipped in maintenance mode
+	/// (`--maintenance` or `--read-only`).
 	///
 	/// default: true
 	#[serde(default = "true_fn")]
@@ -2451,9 +2456,12 @@ pub struct StorageProviderGcs {
 	pub use_signatures: Option<bool>,
 
 	/// (developer use) Enables checks performed at startup, such as probing the
-	/// provider. Failures are considered critical startup errors and abort
-	/// startup. When set to false, faulty providers are only discovered on first
-	/// use and will not be fatal errors.
+	/// provider.
+	///
+	/// Failures are considered critical startup errors and abort startup. When
+	/// set to false, faulty providers are only discovered on first use and will
+	/// not be fatal errors. Checks are skipped in maintenance mode
+	/// (`--maintenance` or `--read-only`).
 	///
 	/// The check is a listing probe: it requires `storage.objects.list`, proves
 	/// neither write nor delete permission, and passes on an empty bucket.

@@ -132,9 +132,10 @@ end. The details and implications will be explained within each step.
 
 > [!TIP]
 > All command-line `-O` options can be expressed as environment variables or in
-> the config file based on your deployment's requirements. Note that
-> `--maintenance` is equivalent to configuring `startup_netburst = false` and
-> `listening = false`.
+> the config file based on your deployment's requirements. `--maintenance`
+> turns off `listening` and `startup_netburst` unless the configuration sets
+> them. Storage providers skip their startup checks when maintenance mode is
+> active.
 
 > [!IMPORTANT]
 > Always create a backup of the database before running any operation. This is
