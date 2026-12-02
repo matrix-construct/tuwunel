@@ -5734,13 +5734,17 @@
 #[global.smtp]
 
 # Connection URL for the outbound SMTP relay used to send email
-# verification messages. Setting this enables the email subsystem;
-# without it no mail is sent.
+# verification messages.
 #
-# Use a `smtp://` URL for an unencrypted or STARTTLS connection and a
-# `smtps://` URL for implicit TLS. Credentials and the host go inline:
-# `smtps://user:pass@host:port`. The port defaults per scheme when
-# omitted.
+# Setting this enables the email subsystem; without it no mail is sent.
+#
+# Credentials and the host go inline: `smtps://user:pass@host:port`.
+# `smtps://` uses implicit TLS (default port 465). For STARTTLS, use
+# `smtp://` with `?tls=required` (default port 587), as in
+# `smtp://user:pass@host:587?tls=required`. A bare `smtp://` URL never
+# encrypts (default port 25): relays that require TLS refuse to log in
+# over it and others may receive the password in the clear, so keep it
+# for a relay on the same host.
 #
 # The userinfo component is URL-encoded, so an `@` inside the username
 # must be written as `%40` (for example a login of `bot@example.com`

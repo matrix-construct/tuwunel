@@ -99,6 +99,41 @@ fn smtp_display_redacts_userinfo() {
 	}
 }
 
+/// A password over bare `smtp://` is warned, whatever host the relay has.
+///
+/// STARTTLS, implicit TLS and a URL with no password stay quiet, and the
+/// warning never repeats the password.
+#[test]
+fn smtp_password_over_bare_smtp_is_warned() {
+	const SECRET: &str = "smtp-secret-sentinel";
+
+	let relay =
+		|scheme: &str, tail: &str| format!("{scheme}://bot%40example.com:{SECRET}@{tail}");
+
+	for (uri, warned) in [
+		(relay("smtp", "mail.example.com:587"), true),
+		(relay("smtp", "mail.example.com"), true),
+		(relay("smtp", "mail.example.com:587?tls=required"), false),
+		(relay("smtp", "mail.example.com:587?tls=opportunistic"), false),
+		(relay("smtps", "mail.example.com:465"), false),
+		(relay("smtp", "127.0.0.1:25"), true),
+		(relay("smtp", "localhost:25"), true),
+		(relay("smtp", "[::1]:25"), true),
+		("smtp://mail.example.com:25".to_owned(), false),
+	] {
+		let toml = format!(
+			"[global.well_known]\nclient = \"https://matrix.example.com\"\n\
+			 [global.smtp]\nconnection_uri = \"{uri}\"\n"
+		);
+
+		let (result, logs) = check_toml(&toml);
+
+		result.expect("a warning rather than a refusal");
+		assert_eq!(logs.contains("tls=required"), warned, "{uri}: {logs}");
+		assert!(!logs.contains(SECRET), "{uri} leaked the password: {logs}");
+	}
+}
+
 fn config_from_toml(toml: &str) -> Result<Config> {
 	Config::new(&Figment::new().merge(Config::normalize(Data::nested(Toml::string(toml)))?))
 }

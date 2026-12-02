@@ -20,7 +20,7 @@ use ruma::api::client::rtc::RtcTransport;
 use url::Url;
 
 use super::{
-	DEPRECATED_KEYS, IdentityProvider, KNOWN_KEYS,
+	DEPRECATED_KEYS, IdentityProvider, KNOWN_KEYS, SmtpConfig,
 	turn::{Provider, Turn},
 };
 use crate::{
@@ -1307,7 +1307,37 @@ fn check_email(config: &Config) -> Result {
 		));
 	}
 
+	warn_unencrypted_smtp_login(smtp);
+
 	Ok(())
+}
+
+/// Warns when the SMTP login would go over an unencrypted connection.
+///
+/// A bare `smtp://` URL never negotiates TLS, so a relay that requires it
+/// refuses the login and any other relay may receive the password in the
+/// clear. A `tls` parameter or `smtps://` keeps it quiet.
+fn warn_unencrypted_smtp_login(smtp: &SmtpConfig) {
+	let unencrypted = smtp
+		.connection_uri
+		.as_deref()
+		.map(Url::parse)
+		.and_then(Result::ok)
+		.is_some_and(|uri| {
+			uri.scheme() == "smtp"
+				&& uri.password().is_some()
+				&& !uri.query_pairs().any(|(key, _)| key == "tls")
+		});
+
+	if unencrypted {
+		warn!(
+			"smtp.connection_uri carries a password but plain smtp:// never encrypts the \
+			 connection, so relays that require TLS refuse the login and any other relay may \
+			 receive the password in the clear. Add the query parameter tls=required for \
+			 STARTTLS (usually port 587), or use smtps:// for implicit TLS (usually port 465), \
+			 then restart the server."
+		);
+	}
 }
 
 /// Validates an MSC4439 `pgp_key`: a URI, never inline key material.

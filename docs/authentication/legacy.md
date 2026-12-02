@@ -90,7 +90,7 @@ client = "https://matrix.example.com"
 
 | Option | Default | Description |
 |---|---|---|
-| `connection_uri` | (unset) | Connection URL for the outbound SMTP relay. Setting it enables the email subsystem; without it, no mail is sent. Use `smtp://` for an unencrypted or STARTTLS connection and `smtps://` for implicit TLS. Credentials and host go inline (`smtps://user:pass@host:port`). The userinfo is URL-encoded, so an `@` in the username must be written as `%40`. |
+| `connection_uri` | (unset) | Connection URL for the outbound SMTP relay. Setting it enables the email subsystem; without it, no mail is sent. Credentials and host go inline (`smtps://user:pass@host:port`). Use `smtps://` for implicit TLS (default port 465), or `smtp://` with `?tls=required` for STARTTLS (default port 587), as in `smtp://user:pass@host:587?tls=required`. A bare `smtp://` URL (default port 25) is never encrypted. Relays that require TLS refuse to log in over it, and others may receive the password in the clear, so use it only for a relay on the same host. Tuwunel warns at startup when a bare `smtp://` URL carries a password. The userinfo is URL-encoded, so an `@` in the username must be written as `%40`. Restart Tuwunel after you change `connection_uri`, because a configuration reload does not reconnect the relay. |
 | `sender` | (unset) | The mailbox verification messages are sent from. Accepts a bare address or a display-name form (`Example <noreply@example.com>`). Required whenever `connection_uri` is set. |
 
 The subsystem is disabled by default and stays inert until `connection_uri` is
