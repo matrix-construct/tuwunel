@@ -39,6 +39,31 @@ ERROR Failed to reload config: ...
 
 Set `config_reload_signal = false` to make the server ignore `SIGUSR1`.
 
+## Check that a reload worked
+
+A reload that succeeds logs nothing of its own. The server logs
+`Received SIGUSR1` when the signal arrives, but that line does not show that a
+reload ran. Under systemd, the unit's status line reports the outcome (see
+below). In a container, or with the binary run directly, a reload that ran and
+a signal that was lost can leave the same log.
+
+To see the result, send this command in the admin room instead:
+
+```
+!admin server reload-config
+```
+
+It rebuilds the configuration the same way. It replies
+`Successfully reconfigured.`, or with the reason the configuration was
+rejected. It works even with `config_reload_signal = false`.
+
+### Signals sent during startup
+
+A signal sent while the server is still starting is lost. The server logs
+`Received SIGUSR1` and never reloads. Startup includes opening the database and
+running any migrations, which can take a while after an upgrade. Wait until the
+log shows `Listening on` before you send the signal.
+
 ## How each package delivers the reload
 
 The Arch unit uses `Type=notify-reload`, so `systemctl reload` waits for the
