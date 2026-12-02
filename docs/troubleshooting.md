@@ -288,4 +288,4 @@ allocator's configuration but no usage counters.
 [testmatrix](https://pypi.org/project/testmatrix/) is a command line tool for testing
 various aspects of a matrix server and guiding debugging. Details for troubleshooting
 Matrix RTC can be found in the Matrix RTC
-[chapter on troubleshooting](./calls/matrix_rtc.md#troubleshooting).
+[chapter on troubleshooting](./calls/matrix_rtc/troubleshooting.md).

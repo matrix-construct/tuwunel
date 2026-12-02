@@ -29,7 +29,7 @@ See the [callback setup steps](../providers.md#callback).
 > [!IMPORTANT]
 > Check that your Matrix `.well-known` values are being served correctly before
 > starting. You can verify them with
-> [matrixtest](../../calls/matrix_rtc.md#troubleshooting).
+> [testmatrix](../../calls/matrix_rtc/troubleshooting.md#testing-your-setup).
 
 > [!WARNING]
 > Only use `trusted = true` for identity providers you self-host and fully

@@ -9,13 +9,13 @@ of running your own TURN server, see
 
 > [!NOTE]
 > If you are setting up MatrixRTC and only need a TURN server to improve
-> Livekit call reliability (not legacy calling), Livekit ships its own
+> LiveKit call reliability (not legacy calling), LiveKit ships its own
 > built-in TURN server. See
-> [Using the Livekit Built-In TURN Server](matrix_rtc.md#using-the-livekit-built-in-turn-server)
+> [Using the LiveKit Built-In TURN Server](matrix_rtc/turn.md#using-the-livekit-built-in-turn-server)
 > in the MatrixRTC documentation. This page covers standalone Coturn and
 > hosted TURN providers for legacy Matrix calls. If you run both Coturn and
-> Livekit, review
-> [External TURN Integration](matrix_rtc.md#external-turn-integration) for
+> LiveKit, review
+> [External TURN Integration](matrix_rtc/turn.md#external-turn-integration) for
 > the port allocation considerations.
 
 ### Configuration
