@@ -56,9 +56,11 @@ type ApiSecret = SmallString<[u8; 48]>;
 /// ```
 ///
 /// Tips:
-/// - Startup refuses a section that sets anything, `remote_publish_servers`
-///   included, without all three, or a `url` that is not `ws://` or `wss://`
-///   or that carries a user name or password.
+/// - Startup refuses a section that sets anything, a nonempty
+///   `remote_publish_servers` included, without all three of `url`, `api_key`
+///   and `api_secret`.
+/// - Startup also refuses a `url` that is not `ws://` or `wss://` or that
+///   carries a user name or password.
 /// - Users of other servers can join calls on this SFU but cannot send audio
 ///   or video through it unless `remote_publish_servers` matches their server.
 /// - Changes to `url`, `api_key` and `api_secret` take a restart; a reload

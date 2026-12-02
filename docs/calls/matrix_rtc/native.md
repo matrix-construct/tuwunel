@@ -21,8 +21,9 @@ other Matrix servers for their users, and asks other servers for tokens
 for yours.
 
 Default builds include the `livekit` feature. If your build omits it,
-Tuwunel refuses to start with any `[global.livekit]` setting set. Leave
-that section unset to use lk-jwt-service alone.
+Tuwunel refuses to start with any nonempty value in the
+`[global.livekit]` section. Leave that section unset to use
+lk-jwt-service alone.
 
 If you also need lk-jwt-service for older clients, read
 [Running both token services](#running-both-token-services) before you
@@ -145,10 +146,11 @@ written as `\.`. Tuwunel warns at startup about a pattern written as a
 plain name, such as `example.com`.
 
 Put `remote_publish_servers` in the same `[global.livekit]` section as
-the settings in step 2 above. Tuwunel refuses to start if the section
-sets it without `url`, `api_key` and `api_secret`. A configuration reload
-applies a change to tokens requested afterward. Tokens already issued
-keep what they allowed.
+the settings in step 2 above. Tuwunel refuses to start if the list holds
+any pattern and the section lacks `url`, `api_key` or `api_secret`. An
+empty list needs none of them. A configuration reload applies a change
+to tokens requested afterward. Tokens already issued keep what they
+allowed.
 
 ```toml
 [global.livekit]
