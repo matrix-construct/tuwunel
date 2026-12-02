@@ -35,28 +35,28 @@ each object being newline delimited. An example of doing this is:
 
 ## Database (RocksDB)
 
-Generally there is very little you need to do. [Compaction][rocksdb-compaction]
-is ran automatically based on various defined thresholds tuned for Tuwunel to
-be high performance with the least I/O amplifcation or overhead. Manually
-running compaction is not recommended, or compaction via a timer, due to
-creating unnecessary I/O amplification. RocksDB is built with io_uring support
-via liburing for improved read performance.
+Tuwunel stores its data in RocksDB, and you need to do very little to look
+after it. [Compaction][rocksdb-compaction], the background work that merges
+and cleans up data files, runs automatically on thresholds tuned for Tuwunel to
+keep I/O overhead low. Do not run compaction by hand or on a timer. It adds
+unnecessary I/O. RocksDB is built with io_uring support via liburing for
+improved read performance.
 
 RocksDB troubleshooting can be found
-[in the RocksDB section of troubleshooting](troubleshooting.md#rocksdb--database-issues).
+[on the RocksDB troubleshooting page](troubleshooting/rocksdb.md).
 
 ### Compression
 
-Some RocksDB settings can be adjusted such as the compression method chosen. See
-the RocksDB section in the [example config](configuration/examples.md).
+You can change some RocksDB settings, such as the compression method. See the
+RocksDB section in the [example config](configuration/examples.md).
 
 btrfs users have reported that database compression does not need to be disabled
-on Tuwunel as the filesystem already does not attempt to compress. This can be
-validated by using `filefrag -v` on a `.SST` file in your database, and ensure
-the `physical_offset` matches (no filesystem compression). It is very important
-to ensure no additional filesystem compression takes place as this can render
-unbuffered Direct IO inoperable, significantly slowing down read and write
-performance. See <https://btrfs.readthedocs.io/en/latest/Compression.html#compatibility>
+on Tuwunel, because the filesystem does not compress these files. To check, run
+`filefrag -v` on a `.SST` file in your database and confirm the
+`physical_offset` values match (no filesystem compression). Filesystem
+compression on the database is very important to avoid. It can render unbuffered
+Direct IO inoperable and significantly slow down reads and writes. See
+<https://btrfs.readthedocs.io/en/latest/Compression.html#compatibility>
 
 > [!IMPORTANT]
 > Compression is done using the COW mechanism so it’s incompatible with
@@ -133,17 +133,14 @@ crash may discard the WAL tail; Tuwunel recovers cleanly from this via
 
 ### Files in database
 
-Do not touch any of the files in the database directory. This must be said due
-to users being mislead by the `.log` files in the RocksDB directory, thinking
-they're server logs or database logs, however they are critical RocksDB files
-related to WAL tracking.
+Do not touch any of the files in the database directory. The `.log` files in
+it look like server logs or database logs, but they are RocksDB files that track
+the write-ahead log (WAL). Deleting them can damage your database.
 
-The only safe files that can be deleted are the `LOG` files (all caps). These
-are the real RocksDB telemetry/log files, however Tuwunel has already
-configured to only store up to 3 RocksDB `LOG` files due to generally being
-useless for average users unless troubleshooting something low-level. If you
-would like to store nearly none at all, see the `rocksdb_max_log_files`
-config option.
+The only files you can safely delete are the `LOG` files (all caps). These are
+the RocksDB telemetry files. Tuwunel already keeps only up to 3 of them, because
+they are rarely useful unless you are troubleshooting something low-level. To
+keep nearly none, see the `rocksdb_max_log_files` config option.
 
 ### Integrity checks
 

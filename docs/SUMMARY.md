@@ -68,6 +68,10 @@
 - [Backup and Recovery](backups.md)
 - [Maintenance](maintenance.md)
 - [Troubleshooting](troubleshooting.md)
+  - [Tuwunel and Matrix](troubleshooting/matrix.md)
+  - [DNS](troubleshooting/dns.md)
+  - [RocksDB](troubleshooting/rocksdb.md)
+  - [Debugging](troubleshooting/debugging.md)
 
 # Engineering
 

@@ -30,3 +30,22 @@ additional-css = ["docs/override.css"]
 
 [output.html.search]
 limit-results = 15
+
+# Sections that moved when the troubleshooting page became a chapter; the
+# config documentation links some of these anchors.
+[output.html.redirect]
+"/troubleshooting.html#tuwunel-and-matrix-issues" = "troubleshooting/matrix.html"
+"/troubleshooting.html#lost-access-to-admin-room" = "troubleshooting/matrix.html#lost-access-to-admin-room"
+"/troubleshooting.html#a-room-created-with-federation-disabled-cannot-federate-later" = "troubleshooting/matrix.html#a-room-created-with-federation-disabled-cannot-federate-later"
+"/troubleshooting.html#general-potential-issues" = "troubleshooting/dns.html"
+"/troubleshooting.html#potential-dns-issues-when-using-docker" = "troubleshooting/dns.html#potential-dns-issues-when-using-docker"
+"/troubleshooting.html#dns-no-connections-available-error-message" = "troubleshooting/dns.html#dns-no-connections-available-error-message"
+"/troubleshooting.html#rocksdb--database-issues" = "troubleshooting/rocksdb.html"
+"/troubleshooting.html#disk-fills-up-but-the-database-does-not-appear-to-grow" = "troubleshooting/rocksdb.html#disk-fills-up-but-the-database-does-not-appear-to-grow"
+"/troubleshooting.html#database-corruption" = "troubleshooting/rocksdb.html#database-corruption"
+"/troubleshooting.html#debugging" = "troubleshooting/debugging.html"
+"/troubleshooting.html#debugtrace-log-level" = "troubleshooting/debugging.html#debugtrace-log-level"
+"/troubleshooting.html#changing-log-level-dynamically" = "troubleshooting/debugging.html#changing-log-level-dynamically"
+"/troubleshooting.html#pinging-servers" = "troubleshooting/debugging.html#pinging-servers"
+"/troubleshooting.html#allocator-memory-stats" = "troubleshooting/debugging.html#allocator-memory-stats"
+"/troubleshooting.html#matrix-rtc-test-tool" = "troubleshooting/debugging.html#matrix-rtc-test-tool"
