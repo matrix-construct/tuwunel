@@ -1232,6 +1232,21 @@ fn check_well_known_support_contact_validity(config: &Config) -> Result {
 }
 
 fn check_well_known_rtc_transports(config: &Config) -> Result {
+	if let Some(value) = config.well_known.livekit_url.as_deref() {
+		// Clients get the url as written, and a browser resolves a bare host or a
+		// slashless `https:host` against the client's page, sending the token there.
+		let has_https_prefix = value
+			.split_once("://")
+			.is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
+
+		if !has_https_prefix || !Url::parse(value).is_ok_and(|url| url.has_host()) {
+			return Err!(Config(
+				"well_known.livekit_url",
+				"LiveKit JWT service URL must be an absolute https:// URL with a host."
+			));
+		}
+	}
+
 	let transports = config.rtc_transports()?;
 
 	// MSC4143 requires each type to follow the Common Namespaced Identifier Grammar.

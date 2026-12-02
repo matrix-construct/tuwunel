@@ -166,14 +166,16 @@ transport belongs in `tuwunel.toml`.
 Otherwise follow Step 3.2.*
 
 1. Open your `tuwunel.toml` file, e.g. `nano /etc/tuwunel/tuwunel.toml`.
-2. Find the line reading `#livekit_url = ""` and replace it with:
+2. Find the commented-out `#livekit_url` line, remove the `#`, and set it
+   to the full `https://` URL of your lk-jwt-service:
 
 ```toml
 livekit_url = "https://matrix-rtc.yourdomain.com"
 ```
 
-3. Check that `[global.well_known]` is uncommented above this line.
-   `.well-known` will not be served correctly otherwise.
+3. Check that the `[global.well_known]` heading above this line is
+   uncommented and that `client` is set in that table to your homeserver
+   URL. `.well-known` will not be served correctly otherwise.
 
 ### 3.2. .well-known served independently
 
