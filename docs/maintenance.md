@@ -174,10 +174,17 @@ read-only for the check.
 > read-only open beside a running server as undefined behavior, and Tuwunel
 > does not refuse one.
 
-Before running the commands below, check your Tuwunel configuration file.
-An explicit setting takes precedence over `--read-only`. For example,
-`read_only = false` under `[global.rocksdb]` keeps the database writable.
-In that case, the read-only open checks are reported as skipped.
+Before you run the commands below, check your Tuwunel configuration file and
+any `TUWUNEL_` environment variables. An explicit setting takes precedence over
+`--read-only`, and two settings matter here:
+
+- `read_only = false` under `[global.rocksdb]` keeps the database writable. The
+  read-only open checks are then reported as skipped.
+- `database_migrations = true` keeps startup migrations on, and they cannot run
+  on a read-only database.
+
+For the offline run, remove such a setting, or override it by adding
+`-O rocksdb.read_only=true` or `-O database_migrations=false` to the command.
 
 For a systemd installation, run the following commands on the server host.
 The example uses the `tuwunel` service and user, and the configuration file
@@ -186,20 +193,19 @@ The example uses the `tuwunel` service and user, and the configuration file
 ```bash
 systemctl stop tuwunel
 sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml --read-only \
-	-O database_migrations=false --execute "integrity check" \
-	--execute "server shutdown"
+	--execute "integrity check" --execute "server shutdown"
 systemctl start tuwunel
 ```
 
 The temporary process prints the findings, then
 `--execute "server shutdown"` shuts it down. The last command starts the
-normal service again. The `--read-only` option opens the database read-only,
-subject to the configuration override above. The
-`-O database_migrations=false` option skips startup migrations, which write
-to the database.
+normal service again. The `--read-only` option opens the database read-only
+and skips startup migrations, which write to the database. The settings above
+can override both.
 
 If startup reports that the required local state memo invalidation has not
-run, start once with `database_migrations` enabled before trying again.
+run, start once normally, with a writable database and `database_migrations`
+enabled, before trying again.
 
 #### Scheduling a repair
 

@@ -46,11 +46,9 @@ const READ_ONLY: [&str; 2] = ["rocksdb_read_only=true", "database_migrations=fal
 const REPAIR: &str = "integrity repair relation-index --yes-i-know-what-im-doing";
 
 // The offline run as the maintenance guide gives it, less the configuration.
-const OFFLINE_RUN: [&str; 8] = [
+const OFFLINE_RUN: [&str; 6] = [
 	"tuwunel",
 	"--read-only",
-	"-O",
-	"database_migrations=false",
 	"--execute",
 	"integrity check",
 	"--execute",

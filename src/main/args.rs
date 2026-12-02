@@ -41,7 +41,8 @@ pub struct Args {
 	#[arg(long, short('O'))]
 	pub option: Vec<String>,
 
-	/// Run in a stricter read-only --maintenance mode.
+	/// Run in a stricter read-only --maintenance mode that skips startup
+	/// migrations by default.
 	#[arg(long)]
 	pub read_only: bool,
 
@@ -469,6 +470,7 @@ pub fn update(mut config: Figment, args: &Args) -> Result<Figment> {
 
 	if args.read_only {
 		config = config.join(("rocksdb.read_only", true));
+		config = config.join(("database_migrations", false));
 	}
 
 	if args.maintenance || args.read_only {
@@ -648,6 +650,29 @@ mod tests {
 
 		assert!(raw.extract_inner::<bool>("maintenance").unwrap());
 		assert!(!raw.extract_inner::<bool>("listening").unwrap());
+	}
+
+	#[test]
+	fn read_only_flag_skips_migrations_unless_configured() {
+		let raw = updated(&["tuwunel", "--read-only"], Figment::new()).unwrap();
+
+		assert!(
+			!raw.extract_inner::<bool>("database_migrations")
+				.unwrap()
+		);
+
+		let configured = Config::normalize(("database_migrations", true)).unwrap();
+		let raw = updated(&["tuwunel", "--read-only"], Figment::from(configured)).unwrap();
+
+		assert!(
+			raw.extract_inner::<bool>("database_migrations")
+				.unwrap()
+		);
+
+		let raw = updated(&["tuwunel", "--maintenance"], Figment::new()).unwrap();
+
+		raw.find_value("database_migrations")
+			.expect_err("maintenance mode alone leaves database_migrations unset");
 	}
 
 	#[test]
