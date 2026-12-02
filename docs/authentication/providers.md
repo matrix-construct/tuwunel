@@ -196,7 +196,7 @@ Every field listed in the tables above has a matching environment variable. For
 example, `trusted = true` in TOML becomes
 `TUWUNEL_IDENTITY_PROVIDER__0__TRUSTED="true"`.
 
-## Example configurartions
+## Example configurations
 
 ### GitHub
 

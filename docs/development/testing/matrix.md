@@ -1,9 +1,10 @@
 # Build Matrix
 
 Tuwunel's CI tests a large combinatorial space of build configurations. The
-matrix has six independent dimensions. Not all combinations are valid or useful,
-so the bake configuration and workflow files apply exclusions to keep the total
-job count tractable.
+matrix has six independent dimensions, plus a linking mode that follows from the
+profile and the toolchain. Not all combinations are valid or useful, so the bake
+configuration and workflow files apply exclusions to keep the total job count
+tractable.
 
 
 ## Cargo Profiles
@@ -29,7 +30,8 @@ that nothing in the default code path accidentally depends on an optional featur
 
 #### `default`
 
-The feature set shipped to users in standard packages:
+The feature set of every published package. The release binaries and
+containers are also published as `logging` builds. It contains:
 
 `brotli_compression`, `bzip2_compression`, `console`, `cpu_affinity`, `direct_tls`,
 `element_hacks`, `email`, `gcs_storage`, `gzip_compression`, `io_uring`,
