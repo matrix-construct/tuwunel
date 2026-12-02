@@ -1,20 +1,23 @@
-//! Tests the invite and knock room summaries against seeded room state.
+//! Tests the state service against seeded rows.
 //!
-//! A state entry whose event is missing from storage, one whose short event ID
+//! For the invite and knock room summaries, a state entry whose event is missing from storage, one whose short event ID
 //! no longer maps back, and one naming a stored stripped event each warn and
 //! are omitted, from the federation summary and the stripped one alike. A key
 //! absent from the state is skipped quietly. A room with no snapshot warns once
 //! for the federation summary and stays quiet for the stripped one, which a
-//! reset can reach before the room's first snapshot.
+//! reset can reach before the room's first snapshot. A forward extremity row
+//! that does not decode reads back as an error beside the rows that do.
 
-use std::sync::Arc;
+use std::{iter::once, sync::Arc};
 
+use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, EventId, RoomId, RoomVersionId, UserId, event_id,
 	events::StateEventType, room_id, user_id,
 };
 use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::SEP;
 use tuwunel_matrix::PduEvent;
 
 use crate::{
@@ -62,6 +65,36 @@ async fn stripped_summary_stays_quiet_for_a_room_without_a_snapshot() -> Result 
 
 	assert_eq!(summary.len(), 1, "only the invite is served");
 	assert_eq!(warnings.count(), 0, "a room yet to gain a snapshot is no fault");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_undecodable_forward_extremity_row_reads_back_as_an_error() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let state = &fixture.services.state;
+	let room = room_id!("!extremities:localhost");
+	let readable = event_id!("$readable");
+	let state_lock = state.mutex.lock(room).await;
+
+	state
+		.set_forward_extremities(room, once(readable), &state_lock)
+		.await;
+
+	let undecodable = [room.as_bytes(), &[SEP], b"\xC3\x28"].concat();
+
+	fixture.services.db["roomid_pduleaves"].insert(&undecodable, b"");
+
+	let rows: Vec<_> = state
+		.forward_extremities_checked(room)
+		.map(|row| row.map(ToOwned::to_owned).ok())
+		.collect()
+		.await;
+
+	assert_eq!(rows, [Some(readable.to_owned()), None], "only the undecodable row errs");
 
 	Ok(())
 }

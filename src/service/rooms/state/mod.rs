@@ -470,6 +470,43 @@ pub async fn shortstatehash_after_event<Pdu: Event>(&self, pdu: &Pdu) -> Result<
 	.await
 }
 
+/// Returns a compressed state with an event applied.
+///
+/// A state event replaces any entry with the same event type and state key,
+/// allocating its short IDs as needed. Any other event leaves the state
+/// unchanged.
+#[implement(Service)]
+pub(crate) async fn compressed_state_after<Pdu: Event>(
+	&self,
+	pdu: &Pdu,
+	state: &Arc<CompressedState>,
+) -> Arc<CompressedState> {
+	let Some(state_key) = pdu.state_key() else {
+		return state.clone();
+	};
+
+	let (applied, replaced) = self
+		.state_entry_change(pdu, state_key, Some(state.as_ref()))
+		.await;
+
+	let state_after = replace_entry(CompressedState::clone(state), applied, replaced);
+
+	Arc::new(state_after)
+}
+
+fn replace_entry(
+	mut state: CompressedState,
+	applied: CompressedStateEvent,
+	replaced: Option<CompressedStateEvent>,
+) -> CompressedState {
+	if let Some(replaced) = replaced {
+		state.remove(&replaced);
+	}
+
+	state.insert(applied);
+	state
+}
+
 /// Compresses a state event and finds the entry under its key in a snapshot.
 ///
 /// The event's short IDs are allocated when absent, so the compressed entry is
@@ -1150,13 +1187,26 @@ pub fn get_forward_extremities<'a>(
 	&'a self,
 	room_id: &'a RoomId,
 ) -> impl Stream<Item = &EventId> + Send + '_ {
+	self.forward_extremities_checked(room_id)
+		.ignore_err()
+}
+
+/// Streams the event IDs stored as a room's forward extremities, yielding an
+/// error for each row that does not decode and each failed cursor read.
+///
+/// Returned references borrow the database cursor and must be owned before
+/// they are retained across another poll.
+#[implement(Service)]
+pub(crate) fn forward_extremities_checked<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+) -> impl Stream<Item = Result<&EventId>> + Send + '_ {
 	let prefix = (room_id, Interfix);
 
 	self.db
 		.roomid_pduleaves
 		.keys_prefix(&prefix)
 		.map_ok(|(_, event_id): (Ignore, &EventId)| event_id)
-		.ignore_err()
 }
 
 #[implement(Service)]

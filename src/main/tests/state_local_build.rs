@@ -22,6 +22,7 @@ use self::{
 	missing_rows::{
 		missing_event_reverse, missing_named_pdu, missing_state_diff, missing_state_key_reverse,
 	},
+	resolution_gate::in_order_state,
 	state_miss::{degree_one_state_miss, sibling_state_miss},
 };
 
@@ -57,6 +58,8 @@ mod prev_walk;
 mod redelivery;
 #[path = "sliding_sync/required_state.rs"]
 mod required_state;
+#[path = "state_local_build/resolution_gate.rs"]
+mod resolution_gate;
 #[path = "sliding_sync/resume.rs"]
 mod resume;
 #[path = "fixture/sign.rs"]
@@ -89,9 +92,10 @@ enum Case {
 	InteriorForkSentinel,
 	V12ResolverFailure,
 	CurrentStateAuthFailure,
+	InOrderState,
 }
 
-const CASES: [Case; 18] = [
+const CASES: [Case; 19] = [
 	Case::Disabled,
 	Case::MaxDisabled,
 	Case::LegacyDisabled,
@@ -110,6 +114,7 @@ const CASES: [Case; 18] = [
 	Case::InteriorForkSentinel,
 	Case::V12ResolverFailure,
 	Case::CurrentStateAuthFailure,
+	Case::InOrderState,
 ];
 
 #[test]
@@ -194,6 +199,7 @@ fn case_name(case: Case) -> &'static str {
 		| Case::InteriorForkSentinel => "interior-fork-sentinel",
 		| Case::V12ResolverFailure => "v12-resolver-failure",
 		| Case::CurrentStateAuthFailure => "current-state-auth-failure",
+		| Case::InOrderState => "in-order-state",
 	}
 }
 
@@ -274,6 +280,7 @@ fn exercise_case<'a>(
 		)),
 		| Case::CurrentStateAuthFailure =>
 			Box::pin(current_state_auth_failure(services, base, token, user_id)),
+		| Case::InOrderState => Box::pin(in_order_state(services, base, token, user_id)),
 		| Case::Disabled | Case::MaxDisabled | Case::LegacyDisabled => Box::pin(async move {
 			let room_id = create_room(services, base, token).await?;
 

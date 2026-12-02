@@ -1,14 +1,24 @@
-use std::{borrow::Borrow, collections::HashMap, iter::once, sync::Arc, time::Instant};
+use std::{
+	borrow::Borrow,
+	collections::HashMap,
+	iter::once,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Instant,
+};
 
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, Stream, StreamExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, ServerName,
-	events::room::member::MembershipState, room_version_rules::RoomVersionRules,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
+	events::{StateEventType, room::member::MembershipState},
+	room_version_rules::RoomVersionRules,
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
 	utils::{
-		BoolExt, IterStream,
+		BoolExt, IterStream, OptionExt,
 		future::ExtExt,
 		stream::{BroadbandExt, ReadyExt},
 	},
@@ -54,6 +64,30 @@ enum Standing {
 
 	/// The standing verdict holds; leave the event withheld.
 	Withheld,
+}
+
+/// An event that passed auth against the state before it, about to be appended.
+///
+/// It may still be soft-failed against the room's current state, and then it
+/// does not move that state.
+struct Accepted<'a> {
+	room_id: &'a RoomId,
+	room_version: &'a RoomVersionId,
+	pdu: &'a PduEvent,
+
+	/// The state before the event, by short state key.
+	state_before: HashMap<u64, OwnedEventId>,
+
+	/// The same state, compressed.
+	compressed: &'a Arc<CompressedState>,
+
+	/// No other forward extremity survives the event's append, as counted
+	/// under the room's state lock before the extremity cap prunes any, and
+	/// every stored one read back.
+	sole_extremity: bool,
+
+	/// The event is soft-failed, so it never moves the room's state.
+	soft_fail: bool,
 }
 
 #[implement(super::Service)]
@@ -143,9 +177,12 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.joining_server(room_id, &incoming_pdu, soft_fail)
 		.await;
 
-	let extremities = self
-		.compute_remaining_extremities(room_id, &incoming_pdu)
+	let (extremities, complete) = self
+		.surviving_extremities(room_id, &incoming_pdu)
 		.await;
+
+	// Before pruning: the cap can hide a branch, and a partial read rules none out.
+	let sole_extremity = complete && extremities.is_empty();
 
 	let extremities = self
 		.prune_extremities_over_cap(room_id, extremities, soft_fail)
@@ -171,17 +208,20 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 			.await;
 	}
 
+	let accepted = Accepted {
+		room_id,
+		room_version,
+		pdu: &incoming_pdu,
+		state_before: state_at_incoming_event,
+		compressed: &state_ids_compressed,
+		sole_extremity,
+		soft_fail,
+	};
+
 	// A soft-failed event is not a forward extremity, so it never drives the
 	// room's current state; an accepted state event or soft-failed branch does.
 	let shortstatehash = self
-		.prepare_accepted_state_after(
-			room_id,
-			room_version,
-			&incoming_pdu,
-			&state_at_incoming_event,
-			soft_fail,
-			&state_lock,
-		)
+		.prepare_accepted_state_after(accepted, &state_lock)
 		.await?;
 
 	// We use the `state_at_event` instead of `state_after` so we accurately
@@ -625,6 +665,35 @@ async fn compute_soft_fail(
 	Ok(soft_fail)
 }
 
+/// The room's forward extremities that stay beside an event received now, and
+/// whether every stored one read back.
+///
+/// A row that does not decode, or a failed cursor read, is left out of the
+/// survivors as `compute_remaining_extremities` leaves it, and answers `false`.
+#[implement(super::Service)]
+async fn surviving_extremities(
+	&self,
+	room_id: &RoomId,
+	incoming_pdu: &PduEvent,
+) -> (Vec<OwnedEventId>, bool) {
+	let complete = AtomicBool::new(true);
+	let candidates = self
+		.services
+		.state
+		.forward_extremities_checked(room_id)
+		.inspect_err(|error| {
+			complete.store(false, Ordering::Relaxed);
+			warn!(%room_id, %error, "Unreadable forward extremity.");
+		})
+		.ready_filter_map(Result::ok);
+
+	let extremities = self
+		.remaining_extremities(room_id, incoming_pdu, candidates)
+		.await;
+
+	(extremities, complete.into_inner())
+}
+
 /// The room's forward extremities that stay beside an event appended now: those
 /// it does not cite and no stored event references.
 ///
@@ -636,13 +705,31 @@ pub(crate) async fn compute_remaining_extremities(
 	room_id: &RoomId,
 	incoming_pdu: &PduEvent,
 ) -> Vec<OwnedEventId> {
+	let candidates = self
+		.services
+		.state
+		.get_forward_extremities(room_id);
+
+	self.remaining_extremities(room_id, incoming_pdu, candidates)
+		.await
+}
+
+/// The candidates that stay beside an event appended now: those it does not
+/// cite and no stored event references.
+#[implement(super::Service)]
+async fn remaining_extremities<'a, Candidates>(
+	&self,
+	room_id: &RoomId,
+	incoming_pdu: &PduEvent,
+	candidates: Candidates,
+) -> Vec<OwnedEventId>
+where
+	Candidates: Stream<Item = &'a EventId> + Send,
+{
 	// Now we calculate the set of extremities this room has after the incoming
 	// event has been applied. We start with the previous extremities (aka leaves)
 	trace!("Calculating extremities");
-	let extremities: Vec<_> = self
-		.services
-		.state
-		.get_forward_extremities(room_id)
+	let extremities: Vec<_> = candidates
 		.ready_filter(|&event_id| {
 			// Remove any that are referenced by this incoming event's prev_events
 			!incoming_pdu
@@ -671,7 +758,7 @@ pub(crate) async fn compute_remaining_extremities(
 	extremities
 }
 
-/// Resolves the room's next current state when an accepted event moves it.
+/// Prepares the room's next current state when an accepted event moves it.
 ///
 /// A state event always moves it. So does an event naming a soft-failed prev,
 /// whose branch state may hold the soft-failed event and now meets current
@@ -679,26 +766,16 @@ pub(crate) async fn compute_remaining_extremities(
 #[implement(super::Service)]
 async fn prepare_accepted_state_after(
 	&self,
-	room_id: &RoomId,
-	room_version: &RoomVersionId,
-	incoming_pdu: &PduEvent,
-	state_at_incoming_event: &HashMap<u64, OwnedEventId>,
-	soft_fail: bool,
+	accepted: Accepted<'_>,
 	state_lock: &RoomMutexGuard,
 ) -> Result<Option<u64>> {
-	let moves_state = !soft_fail
-		&& (incoming_pdu.state_key().is_some() || self.adopts_soft_failed(incoming_pdu).await);
+	let moves_state = !accepted.soft_fail
+		&& (accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await);
 
 	moves_state
 		.then_async(|| {
-			self.resolve_and_prepare_state_after(
-				room_id,
-				room_version,
-				incoming_pdu,
-				state_at_incoming_event,
-				state_lock,
-			)
-			.boxed() // cold arm: state event or adopted branch
+			self.resolve_and_prepare_state_after(accepted, state_lock)
+				.boxed() // cold arm: state event or adopted branch
 		})
 		.map(Option::transpose)
 		.await
@@ -716,45 +793,48 @@ async fn adopts_soft_failed(&self, pdu: &PduEvent) -> bool {
 		.await
 }
 
+/// Prepares the state after an accepted event as the room's current state.
+///
+/// A state event that extends the room's state as its sole forward extremity
+/// meets no other branch, so its state after is installed as it is: resolving
+/// it against the state it extends can hand its cell back to the event it
+/// replaced. The state after any other event is resolved against the room's.
 #[implement(super::Service)]
 async fn resolve_and_prepare_state_after(
 	&self,
-	room_id: &RoomId,
-	room_version: &RoomVersionId,
-	incoming_pdu: &PduEvent,
-	state_at_incoming_event: &HashMap<u64, OwnedEventId>,
+	Accepted {
+		room_id,
+		room_version,
+		pdu: incoming_pdu,
+		state_before,
+		compressed,
+		sole_extremity,
+		..
+	}: Accepted<'_>,
 	state_lock: &RoomMutexGuard,
 ) -> Result<u64> {
-	// We also add state after incoming event to the fork states
-	let mut state_after = state_at_incoming_event.clone();
-	if let Some(state_key) = incoming_pdu.state_key() {
-		let event_id = incoming_pdu.event_id();
-		let event_type = incoming_pdu.kind();
-		let shortstatekey = self
-			.services
-			.short
-			.get_or_create_shortstatekey(&event_type.to_string().into(), state_key)
+	let extends_room_state = sole_extremity
+		&& incoming_pdu.state_key().is_some()
+		&& self.is_room_state(room_id, compressed).await;
+
+	let new_room_state = if extends_room_state {
+		trace!("Extending room state.");
+		self.services
+			.state
+			.compressed_state_after(incoming_pdu, compressed)
+			.await
+	} else {
+		let incoming_state = self
+			.incoming_state(incoming_pdu, state_before)
 			.await;
 
-		state_after.insert(shortstatekey, event_id.to_owned());
-		// Now it's the state after the event.
-		debug!(
-			?event_id,
-			?event_type,
-			?state_key,
-			?shortstatekey,
-			state_after = state_after.len(),
-			"Adding event to state."
-		);
-	}
+		trace!("Resolving new room state.");
+		self.resolve_state(room_id, room_version, incoming_state)
+			.debug_boxed() // size firewall
+			.await?
+	};
 
-	trace!("Resolving new room state.");
-	let new_room_state = self
-		.resolve_state(room_id, room_version, state_after)
-		.debug_boxed() // size firewall
-		.await?;
-
-	trace!("Saving resolved state.");
+	trace!("Saving new room state.");
 	let HashSetCompressStateEvent { shortstatehash, added, removed } = self
 		.services
 		.state_compressor
@@ -773,4 +853,78 @@ async fn resolve_and_prepare_state_after(
 		.await?;
 
 	Ok(shortstatehash)
+}
+
+/// Checks whether a compressed state is the room's current state.
+///
+/// The caller holds the room's state lock, so the answer holds until it
+/// installs the next state. A failed read answers no, so the caller falls back
+/// to state resolution.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn is_room_state(&self, room_id: &RoomId, state: &CompressedState) -> bool {
+	let Ok(shortstatehash) = self
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await
+	else {
+		return false;
+	};
+
+	self.services
+		.state_compressor
+		.load_shortstatehash_info(shortstatehash)
+		.await
+		.is_ok_and(|layers| {
+			layers
+				.last()
+				.is_some_and(|current| *current.full_state == *state)
+		})
+}
+
+/// Returns the state after an event, the incoming fork its resolution takes.
+///
+/// A state event takes the cell under its state key; any other event leaves
+/// the state as it was.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn incoming_state(
+	&self,
+	incoming_pdu: &PduEvent,
+	state_before: HashMap<u64, OwnedEventId>,
+) -> HashMap<u64, OwnedEventId> {
+	let entry = incoming_pdu
+		.state_key()
+		.map_async(async |state_key| {
+			let event_type: StateEventType = incoming_pdu.event_type().to_cow_str().into();
+			let shortstatekey = self
+				.services
+				.short
+				.get_or_create_shortstatekey(&event_type, state_key)
+				.await;
+
+			(shortstatekey, incoming_pdu.event_id().to_owned())
+		})
+		.await;
+
+	debug!(
+		event_id = ?incoming_pdu.event_id(),
+		shortstatekey = ?entry.as_ref().map(|(shortstatekey, _)| shortstatekey),
+		state_before = state_before.len(),
+		"Adding event to state."
+	);
+
+	with_entry(state_before, entry)
+}
+
+fn with_entry(
+	mut state: HashMap<u64, OwnedEventId>,
+	entry: Option<(u64, OwnedEventId)>,
+) -> HashMap<u64, OwnedEventId> {
+	if let Some((shortstatekey, event_id)) = entry {
+		state.insert(shortstatekey, event_id);
+	}
+
+	state
 }
