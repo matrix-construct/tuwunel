@@ -2185,8 +2185,10 @@ pub struct StorageProviderLocal {
 	/// Enables checks performed at startup determining the usability of the
 	/// local directory.
 	///
-	/// Failures will abort the server's startup. Checks are skipped in
-	/// maintenance mode (`--maintenance` or `--read-only`).
+	/// The check runs in the background while the server starts. If it fails,
+	/// the server logs an error and keeps running, then exits with status 1
+	/// when stopped, unless the failure coincides with shutdown. Checks are
+	/// skipped in maintenance mode (`--maintenance` or `--read-only`).
 	///
 	/// default: true
 	#[serde(default = "true_fn")]
@@ -2353,9 +2355,10 @@ pub struct StorageProviderS3 {
 	/// (developer use) Enables checks performed at startup such as pinging the
 	/// provider.
 	///
-	/// Failures are considered critical startup errors which abort startup.
-	/// When set to false, faulty providers are only discovered with first use
-	/// and will not be fatal errors.
+	/// The check runs in the background while the server starts. If it fails,
+	/// the server logs an error and keeps running, then exits with status 1
+	/// when stopped, unless the failure coincides with shutdown. With the check
+	/// disabled, a provider error surfaces only when an operation hits it.
 	///
 	/// Only set this to false if you expect a provider to be down at startup or
 	/// for development/testing purposes. Checks are skipped in maintenance mode
@@ -2458,10 +2461,12 @@ pub struct StorageProviderGcs {
 	/// (developer use) Enables checks performed at startup, such as probing the
 	/// provider.
 	///
-	/// Failures are considered critical startup errors and abort startup. When
-	/// set to false, faulty providers are only discovered on first use and will
-	/// not be fatal errors. Checks are skipped in maintenance mode
-	/// (`--maintenance` or `--read-only`).
+	/// The check runs in the background while the server starts. If it fails,
+	/// the server logs an error and keeps running, then exits with status 1
+	/// when stopped, unless the failure coincides with shutdown. With the check
+	/// disabled, a provider error surfaces only when an operation hits it.
+	/// Checks are skipped in maintenance mode (`--maintenance` or
+	/// `--read-only`).
 	///
 	/// The check is a listing probe: it requires `storage.objects.list`, proves
 	/// neither write nor delete permission, and passes on an empty bucket.
