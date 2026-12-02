@@ -1,9 +1,14 @@
 use tokio::task::yield_now;
 use tuwunel_core::{Err, Result, debug, debug_info, error, implement, info};
 #[cfg(feature = "console")]
-use tuwunel_core::{log::is_terminal_mode, warn};
+use tuwunel_core::{
+	log::{is_systemd_mode, is_terminal_mode},
+	warn,
+};
 
 use super::CommandOutput;
+#[cfg(feature = "console")]
+use super::console::{print, print_err};
 
 pub(super) const SIGNAL: &str = "SIGUSR2";
 
@@ -129,30 +134,31 @@ async fn execute_command(&self, i: usize, command: String) -> Result {
 	}
 }
 
-#[cfg(feature = "console")]
 #[implement(super::Service)]
 fn execute_command_output(i: usize, content: &CommandOutput) -> Result {
-	debug_info!("Execute command #{i} completed:");
-	super::console::print(content.as_str());
-	Ok(())
-}
+	#[cfg(feature = "console")]
+	if interactive() {
+		print(content.as_str());
+		return Ok(());
+	}
 
-#[cfg(feature = "console")]
-#[implement(super::Service)]
-fn execute_command_error(i: usize, content: &CommandOutput) -> Result {
-	super::console::print_err(content.as_str());
-	Err!(debug_error!("Execute command #{i} failed."))
-}
-
-#[cfg(not(feature = "console"))]
-#[implement(super::Service)]
-fn execute_command_output(i: usize, content: &CommandOutput) -> Result {
 	info!("Execute command #{i} completed:\n{:#}", content.as_str());
 	Ok(())
 }
 
-#[cfg(not(feature = "console"))]
 #[implement(super::Service)]
 fn execute_command_error(i: usize, content: &CommandOutput) -> Result {
+	#[cfg(feature = "console")]
+	if interactive() {
+		print_err(content.as_str());
+		return Err!("Execute command #{i} failed.");
+	}
+
 	Err!(error!("Execute command #{i} failed:\n{:#}", content.as_str()))
 }
+
+/// Reports whether a command's result is printed rather than logged.
+///
+/// A service's result is logged so the journal records it at its own priority.
+#[cfg(feature = "console")]
+fn interactive() -> bool { is_terminal_mode() && !is_systemd_mode() }

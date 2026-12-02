@@ -29,8 +29,7 @@ fn admin_backup_disabled() -> Result {
 	drop(runtime);
 	remove_dir_all(&dir).ok();
 
-	// Under the console feature the command output is reported separately, leaving
-	// the error itself without the config option named in it.
+	// When the console prints the output, the error omits the option name.
 	result.expect_err("backup-database must fail when no backup can be created");
 
 	Ok(())

@@ -209,9 +209,18 @@ server, test it once with systemd:
 systemctl kill --kill-whom=main --signal=USR2 tuwunel.service
 ```
 
-The command result is written to the server log. Successful signal delivery
-only confirms that systemd sent the signal, so monitor the log and confirm that
-the new checkpoint directory exists.
+Tuwunel logs each command's result with its output: an INFO entry when the
+command succeeds and an ERROR entry when it fails. A build with the admin
+console prints the result instead when its standard input is a terminal and
+systemd did not start it. Successful signal delivery only confirms that systemd
+sent the signal, so check the log and confirm that the new checkpoint directory
+exists.
+
+In 2.1.0 and earlier, the release packages and container images print the
+result on standard output instead of logging it, and log no ERROR entry of
+their own when a command fails. Under systemd, read that output with
+`journalctl -a -u tuwunel.service`. With Docker, it appears in `docker logs`.
+The Arch package's unit sends standard output to `/dev/tty25`.
 
 A root-owned cron file can request a checkpoint every day at 03:00 in the cron
 daemon's local timezone:
@@ -227,6 +236,56 @@ PATH=/usr/bin:/bin
 Adjust the unit name for the installation. Cron only triggers creation; it does
 not copy, verify, or expire checkpoints. Add a separate retention process after
 the checkpoints have reached their independent backup destination.
+
+#### Waiting for a scheduled checkpoint
+
+Once a checkpoint's directory exists, every file of the checkpoint is in place.
+RocksDB writes the files into a temporary `<path>.tmp` directory beside the
+destination and renames it to the destination when they are all written. It
+then syncs the directory, and if that fails, the command still logs an ERROR
+entry. A script can wait for the directory before copying the checkpoint. To
+confirm that the command succeeded, check the log.
+
+Give the command a fixed destination so the script knows which directory to
+wait for:
+
+```toml
+admin_signal_execute = ["server checkpoint-database --path /var/lib/tuwunel/checkpoint-scheduled"]
+```
+
+Because the destination must be new, each finished checkpoint has to be moved
+or removed before the next signal. Run one copy of this script at a time, and
+let it finish copying and removing the checkpoint before the next run starts.
+It refuses to run while the previous checkpoint is still there, requests a new
+one, and waits up to an hour for it:
+
+```sh
+#!/bin/sh
+set -eu
+
+checkpoint=/var/lib/tuwunel/checkpoint-scheduled
+
+if [ -e "$checkpoint" ]; then
+	echo "$checkpoint still exists; move or remove it first." >&2
+	exit 1
+fi
+
+systemctl kill --kill-whom=main --signal=USR2 tuwunel.service
+
+waited=0
+until [ -d "$checkpoint" ]; do
+	if [ "$waited" -ge 3600 ]; then
+		echo "No checkpoint after an hour; check the Tuwunel log." >&2
+		exit 1
+	fi
+	sleep 10
+	waited=$((waited + 10))
+done
+
+# Copy "$checkpoint" to independent storage here, then remove it.
+```
+
+Run the script from cron in place of the `systemctl kill` line above.
 
 ## Offline backups
 
