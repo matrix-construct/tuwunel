@@ -44,8 +44,13 @@ debug and trace log levels.
 
 #### `all`
 
-Everything, including `release_max_log_level`. The most exhaustive compilation
-target; used for clippy, doc tests, and integration tests.
+Every Cargo feature: all of `default`, including `release_max_log_level`, plus
+`jemalloc_prof`, `jemalloc_stats`, `perf_measurements`, `tokio_console` and
+`tuwunel_mods`. This is the most exhaustive compilation target. CI uses it for
+clippy, doc tests and integration tests.
+
+The release binaries, containers and Debian and RPM packages include none of
+those five extra features. To use one, build Tuwunel yourself.
 
 > [!NOTE]
 > The feature `direct_tls` is always added to every build regardless of the
@@ -157,13 +162,22 @@ selected matrix and excludes combinations. For example, Clippy skips the
 
 | Job | Profiles | Feature sets | Toolchains | CPU targets |
 |---|---|---|---|---|
-| `clippy` | `test`, `release` | `none`, `default`, `all` | `nightly`, `msrv`, `stable` | `v1` |
+| `clippy` | `test`, `release`, `release-native` | `none`, `default`, `logging`, `all` | `nightly`, `msrv`, `stable` | `v1`, `aarch64-v8` |
 | `unit` | `test` | `all` | `nightly`, `msrv`, `stable` | `v1` |
 | `bench` | `bench` | `all` | `nightly` | `v3` |
 | `memcheck` | `bench` | `all` | `nightly` | `v3` |
-| `smoke` | `test`, `release` | `default`, `all` | `nightly`, `msrv`, `stable` | `v1`, `v3` |
+| `smoke` | `test`, `release`, `release-debuginfo`, `release-native` | `none`, `default`, `logging`, `all` | `nightly`, `msrv`, `stable` | `v1`, `v2`, `v3`, `aarch64-v8` |
 | `rust-sdk-integ` | `test`, `bench` | `all` | `nightly` | `v1`, `v3` |
 | `complement` | `test`, `bench` | `logging` | `nightly` | `v1`, `v3` |
-| `binary` (package) | `release` | `default` | `stable` | `v1`, `v2`, `v3`, `v4`, `aarch64-v8` |
-| `container` (package) | `release` | `default` | `stable` | `v3` |
-| `distro` (package) | `release` | `default` | `stable` | `v1` |
+| `binary` (package) | `release`, `release-debuginfo` | `default`, `logging` | `stable` | `v1`, `v2`, `v3`, `aarch64-v8` |
+| `container` (package) | `release`, `release-debuginfo` | `default`, `logging` | `stable` | `v1`, `v2`, `v3`, `aarch64-v8` |
+| `distro` (package) | `release` | `default` | `stable` | `v1`, `v2`, `v3`, `aarch64-v8` |
+
+Some jobs run only on some branches. `smoke` runs only on `main` and `test`.
+The package jobs run on `main`, `test` and version tags, and `binary` also
+runs for pull requests. `aarch64-v8` builds need an ARM64 runner, which only
+`main`, `test` and version tags get.
+
+The package rows also leave some combinations out. Only `v1` and `aarch64-v8`
+get `logging` builds. Only `v1` gets a `release-debuginfo` build, as a
+binary and a Docker image but not an OCI image. The Nix package is built for `v1` only.
