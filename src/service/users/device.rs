@@ -19,6 +19,7 @@ use tuwunel_core::{
 		future::OptionFutureExt,
 		rand::string_array,
 		random_string,
+		result::NotFound,
 		stream::{BroadbandExt, IterStream, TryIgnore, automatic_width},
 		string::to_small_string,
 		time::{
@@ -204,6 +205,47 @@ pub async fn remove_device(&self, user_id: &UserId, device_id: &DeviceId) {
 
 	self.remove_device_locked(&lock, user_id, device_id)
 		.await;
+}
+
+/// Removes a device for an external provisioner unless it holds an access
+/// token issued here or is the user's dehydrated device.
+///
+/// A provisioner such as MAS never learns of a session issued here, so its
+/// device list omits those devices. Both checks run under the device lock with
+/// the removal, so a concurrent login either shows its token or finds the
+/// device gone.
+///
+/// # Errors
+///
+/// Returns a failed read of either check and removes nothing.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn remove_unissued_device(&self, user_id: &UserId, device_id: &DeviceId) -> Result {
+	let lock = self.lock_device(user_id, device_id).await;
+
+	let issued = self
+		.db
+		.userdeviceid_token
+		.try_contains(&(user_id, device_id))
+		.await?;
+
+	if issued {
+		return Ok(());
+	}
+
+	let dehydrated = self
+		.get_dehydrated_device_id(user_id)
+		.await
+		.present()?;
+
+	if dehydrated.as_deref() == Some(device_id) {
+		return Ok(());
+	}
+
+	self.remove_device_locked(&lock, user_id, device_id)
+		.await;
+
+	Ok(())
 }
 
 #[implement(super::Service)]
@@ -1331,7 +1373,7 @@ pub fn all_devices_metadata<'a>(
 #[cfg(test)]
 mod tests {
 	use ruma::{device_id, user_id};
-	use tuwunel_core::{config::Figment, result::NotFound};
+	use tuwunel_core::config::Figment;
 
 	use super::*;
 	use crate::test_utils::fixture;

@@ -15,8 +15,8 @@ pub(crate) async fn delete_device_route(
 
 	services
 		.users
-		.remove_device(&user_id, &body.device_id)
-		.await;
+		.remove_unissued_device(&user_id, &body.device_id)
+		.await?;
 
 	Ok(Response::new())
 }

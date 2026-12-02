@@ -4,7 +4,7 @@ use ruma::OwnedDeviceId;
 use synapse_admin_api::mas::sync_devices::{Request, Response};
 use tuwunel_core::{
 	Result,
-	utils::stream::{IterStream, TryBroadbandExt, automatic_width},
+	utils::stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt},
 };
 
 use super::{Mas, existing_user};
@@ -43,17 +43,19 @@ pub(crate) async fn sync_devices_route(
 		.try_collect::<()>()
 		.await?;
 
+	// Every removal runs to its end; the first error then fails the sync.
 	current
 		.iter()
 		.filter(|device_id| !body.devices.contains(*device_id))
 		.stream()
-		.for_each_concurrent(automatic_width(), async |device_id| {
+		.broad_then(async |device_id| {
 			services
 				.users
-				.remove_device(&user_id, device_id)
-				.await;
+				.remove_unissued_device(&user_id, device_id)
+				.await
 		})
-		.await;
+		.ready_fold(Ok(()), Result::and)
+		.await?;
 
 	added()
 		.try_stream()
