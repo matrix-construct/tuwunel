@@ -15,8 +15,7 @@ use url::{Url, form_urlencoded::Serializer};
 
 use super::{
 	account::{account_error_response, account_html_response},
-	consume_login_token, peek_login_token, redirect_allowlisted, refresh_html,
-	require_account_usable,
+	consume_login_token, peek_login_token, refresh_html, require_account_usable,
 };
 use crate::ClientIp;
 
@@ -199,9 +198,9 @@ impl Approval<'_> {
 /// Whether the authorization code goes out without asking the user first.
 ///
 /// Two conditions waive the prompt: the operator turned it off with
-/// `authentication.oidc.require_client_approval`, or listed this redirect target in
-/// the
-/// registration allowlist. Neither holds on a server running open dynamic
+/// `authentication.oidc.require_client_approval`, or vouched for this redirect
+/// target in `authentication.oidc.approved_redirect_hosts` or the registration
+/// allowlist. Neither holds by default on a server running open dynamic
 /// registration, where an attacker can register a client of their own and phish
 /// an authorization link. An initial access token deliberately does not waive
 /// it, since closing registration says nothing about the clients that were
@@ -209,8 +208,7 @@ impl Approval<'_> {
 fn approval_waived(services: &Services, redirect_uri: &str) -> bool {
 	let config = &services.config.authentication.oidc;
 
-	!config.require_client_approval
-		|| redirect_allowlisted(&config.registration_allowed_redirect_hosts, redirect_uri)
+	!config.require_client_approval || config.vouches_for(redirect_uri)
 }
 
 /// Mint the authorization code for an approved sign-in.

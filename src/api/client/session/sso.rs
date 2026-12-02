@@ -49,7 +49,6 @@ use tuwunel_core::{
 		stream::ReadyExt,
 		string::{EMPTY, lowercase},
 		timepoint_from_now,
-		url::redirect_allowlisted,
 	},
 	warn,
 };
@@ -766,18 +765,17 @@ fn validate_redirect_url(redirect_url: &Url) -> Result {
 }
 
 fn redirect_trusted(services: &Services, redirect_url: &Url) -> bool {
-	let allowed = &services
-		.config
-		.authentication
-		.oidc
-		.registration_allowed_redirect_hosts;
-
 	let own_page = services
 		.oauth
 		.get_server()
 		.is_ok_and(|server| server.return_page(redirect_url).is_some());
 
-	own_page || redirect_allowlisted(allowed, redirect_url.as_str())
+	own_page
+		|| services
+			.config
+			.authentication
+			.oidc
+			.vouches_for(redirect_url.as_str())
 }
 
 fn confirm_login_redirect(

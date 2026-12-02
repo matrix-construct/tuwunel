@@ -248,8 +248,9 @@ on the next restart.
 |---|---|---|
 | `oidc_registration_access_token` | (unset) | When set, the registration endpoint requires callers to present this value as an `Authorization: Bearer` credential. Matrix clients have no way to supply one, so any value here blocks next-gen auth for every ordinary client. Leave it unset unless the only callers are ones you register yourself. |
 | `oidc_registration_allowed_redirect_hosts` | `[]` | When non-empty, every `redirect_uri` presented at registration must match this list and the [accepted redirect URI rules](#accepted-redirect-uris), or the registration is rejected. An `https` URI matches an entry naming its host. An `http` URI to a loopback host matches an entry naming its host; any other `http` URI never matches. A URI of any other scheme, such as a private-use scheme (RFC 8252), matches an entry naming that scheme with a trailing colon: `io.element.android:` matches `io.element.android:/callback`. An entry without the colon names a host and a scheme alike. Matching ignores case. Empty imposes no restriction at registration and vouches for no client. A legacy SSO sign-in (one made through an identity provider, without next-gen auth) bound for a matching destination also returns there without a confirmation page. |
+| `authentication.oidc.approved_redirect_hosts` | `[]` | Redirect targets the operator vouches for, matched by the rules of `oidc_registration_allowed_redirect_hosts`. A sign-in bound for a match skips the approval page, and a legacy SSO sign-in its confirmation page. Unlike `oidc_registration_allowed_redirect_hosts`, it places no limit on registration: clients it does not name still register, and their users still see the approval page. |
 | `oidc_registration_require_client_uri` | `false` | Refuse a registration that carries no `client_uri`, so every client is held to the host rules in [Accepted redirect URIs](#accepted-redirect-uris). When false, a client may omit it, and one that supplies it is still held to those rules. |
-| `oidc_require_client_approval` | `true` | Show the user an approve/deny page naming the client before an authorization code is issued to a client the operator has not vetted. A client is vetted when its redirect URI matches `oidc_registration_allowed_redirect_hosts`, by the rule that option describes. |
+| `oidc_require_client_approval` | `true` | Show the user an approve/deny page naming the client before an authorization code is issued to a client the operator has not vetted. A client is vetted when its redirect URI matches `oidc_registration_allowed_redirect_hosts` or `authentication.oidc.approved_redirect_hosts`, by the rule the former describes. |
 
 ### Rate limiting
 
@@ -341,7 +342,8 @@ So by default Tuwunel asks. When the redirect target of a sign-in is not vetted,
 the user is shown a page naming the client, its website, and where the sign-in
 is about to be handed, with Approve and Deny buttons; the authorization code is
 minted only on Approve. A client counts as vetted when its redirect URI
-matches `oidc_registration_allowed_redirect_hosts`. An initial access token
+matches `oidc_registration_allowed_redirect_hosts` or
+`authentication.oidc.approved_redirect_hosts`. An initial access token
 deliberately does not vet anything, because closing registration says nothing
 about the clients that were already registered when you closed it.
 
@@ -350,6 +352,22 @@ and is the recommended configuration. Understand what an entry vouches for: a
 scheme entry covers any app on the device that claims that scheme (RFC 8252
 §8.6), and a host entry covers every path and port on that exact host, an open
 redirector or a page of user content included, but none of its subdomains.
+
+The registration allowlist also turns away every client it does not name. To
+skip the prompt for the clients you serve while leaving registration open to
+every other client, list them in `authentication.oidc.approved_redirect_hosts`
+instead. A server that serves Element Web on its own host, say
+`matrix.example.com`, and wants any Matrix client to keep working reads:
+
+```toml
+[global.authentication.oidc]
+approved_redirect_hosts = ["matrix.example.com"]
+```
+
+Users of Element Web on that host then sign in with no extra step, and every
+other client registers as before and shows the prompt. The same caution
+applies: that entry vouches for every path on `matrix.example.com`, so list a
+host only when you control everything served there.
 
 The prompt is a step a person takes, inside a window sized for a machine:
 `login_token_ttl` defaults to two minutes, and a user who leaves the page

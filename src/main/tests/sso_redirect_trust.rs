@@ -56,6 +56,7 @@ const CALLBACK: &str = "_tuwunel/sso/callback";
 const LISTED: &str = "client.example";
 const LISTED_SCHEME: &str = "element";
 const SCHEME_ONLY: &str = "com.example.client";
+const APPROVED: &str = "approved.example";
 
 const PURPOSES: [LoginTokenPurpose; 4] = [
 	LoginTokenPurpose::Login,
@@ -78,11 +79,11 @@ const ORIGIN: &str = "https://matrix.example";
 const OWN_PAGES: bool = cfg!(feature = "oidc");
 
 /// A finished sign-in skips the confirmation page only for the server's own
-/// sign-in pages and the redirect allowlist.
+/// sign-in pages, the redirect allowlist and the approved redirect hosts.
 ///
 /// With `well_known.client` set, a sign-in bound for one of the three pages the
-/// OIDC flows send through SSO, for a listed host over `https`, or for a listed
-/// scheme returns there directly with its login token. Any other destination,
+/// OIDC flows send through SSO, for a host listed in either list over `https`,
+/// or for a listed scheme returns there directly with its login token. Any other destination,
 /// another address on the server's own origin or the listed non-loopback host
 /// over `http` or another scheme included, gets the page asking the user to
 /// continue. A scheme listed with a trailing colon names no host, so the
@@ -101,6 +102,7 @@ fn sso_redirect_trust() -> Result {
 				"authentication.oidc.registration_allowed_redirect_hosts=[\"{LISTED}\", \
 				 \"{LISTED_SCHEME}\", \"{SCHEME_ONLY}:\"]"
 			),
+			format!("authentication.oidc.approved_redirect_hosts=[\"{APPROVED}\"]"),
 		])
 		.chain(OWN_PAGES.then(|| format!("well_known.client=\"{ORIGIN}\"")))
 		.collect();
@@ -179,6 +181,8 @@ async fn exercise(site: Site<'_>) -> Result {
 	direct(site, &format!("{LISTED_SCHEME}://connect"), LoginTokenPurpose::Login).await?;
 	direct(site, &format!("{SCHEME_ONLY}:/callback"), LoginTokenPurpose::Login).await?;
 	confirmed(site, &format!("https://{SCHEME_ONLY}/callback")).await?;
+	direct(site, &format!("https://{APPROVED}/callback"), LoginTokenPurpose::Login).await?;
+	confirmed(site, &format!("http://{APPROVED}/callback")).await?;
 	confirmed(site, &format!("{ORIGIN}/reports/authored.html")).await?;
 	confirmed(site, "https://elsewhere.example/callback").await
 }

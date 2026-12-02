@@ -1083,8 +1083,8 @@ fn warn_oidc_client_approval(config: &Config) {
 			 is issued without asking the user, whichever client requested it. Anyone who can \
 			 reach dynamic client registration can then register a client with a redirect \
 			 target they control and phish a sign-in link. Prefer listing the clients you serve \
-			 in authentication.oidc.registration_allowed_redirect_hosts, which waives the \
-			 prompt for them alone."
+			 in authentication.oidc.approved_redirect_hosts, which waives the prompt for them \
+			 alone."
 		);
 	}
 }
