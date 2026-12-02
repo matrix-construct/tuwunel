@@ -32,6 +32,8 @@ to it:
   in application service mode, token requests fail with `502`.
 - [Element Call says the homeserver does not support Matrix 2.0 calls](#element-call-says-the-homeserver-does-not-support-matrix-20-calls):
   Element Call's Matrix 2.0 mode refuses to start.
+- [Cinny cannot make calls on a server in native mode](#cinny-cannot-make-calls-on-a-server-in-native-mode):
+  Cinny says your homeserver does not support calling, or its calls fail.
 
 ## Testing your setup
 
@@ -435,3 +437,61 @@ there and the error survives a page reload, check that your reverse proxy
 does not rewrite or cache `/versions`, and that the client uses your
 homeserver. Element Call's default mode, compatibility mode, does not need
 sticky events.
+
+## Cinny cannot make calls on a server in native mode
+
+**Symptom.** On a server in [native mode](native.md), Cinny shows "Your
+homeserver does not support calling." and offers no call button. If
+lk-jwt-service also runs, Cinny may start a call that then fails when it
+asks for a token.
+
+**Cause.** Cinny `4.12.8` and earlier have two limits.
+
+- Cinny decides whether your server supports calls from the
+  `org.matrix.msc4143.rtc_foci` list in `.well-known/matrix/client` alone.
+  It counts only an entry with a `livekit_service_url`, which means an
+  lk-jwt-service. Native mode's entries have none, so Cinny turns calling
+  off.
+- Cinny `4.12.0` to `4.12.8` embed Element Call `0.19.1` or `0.20.1`,
+  which cannot use native mode. These versions read only `.well-known` and
+  use its first entry, whatever it is. Tuwunel lists your `rtc_transports`
+  entries and native mode's transport before the lk-jwt-service entry from
+  `livekit_url`, so the token request goes to an entry with no
+  lk-jwt-service behind it.
+
+**Check.** Read the `org.matrix.msc4143.rtc_foci` list your server
+publishes:
+
+```bash
+curl -s https://yourdomain.com/.well-known/matrix/client
+```
+
+Cinny needs an entry with a `livekit_service_url`, and Cinny `4.12.0` to
+`4.12.8` need it to be the first entry.
+
+**Fix.** Run lk-jwt-service beside native mode, as in
+[Running both token services](native.md#running-both-token-services).
+Then put its entry first in `.well-known`:
+
+- If you serve `.well-known` yourself
+  ([step 3.2](installation.md#32-well-known-served-independently)), list
+  only the lk-jwt-service entry in `rtc_foci`. Clients that read Tuwunel's
+  `rtc/transports` endpoint instead, such as Element X `26.11` and later,
+  still use native mode.
+- If Tuwunel serves `.well-known`, add an entry for lk-jwt-service as the
+  first `[[global.well_known.rtc_transports]]` entry, ahead of the
+  `livekit` entry from [native mode step 2](native.md#set-up-native-mode):
+
+  ```toml
+  [[global.well_known.rtc_transports]]
+  type = "livekit"
+  livekit_service_url = "https://matrix-rtc.yourdomain.com"
+  ```
+
+  Element Call `0.28.1` and `0.28.2`, including the one built into
+  Element X `26.11`, use the first `livekit` entry, so they then get their
+  tokens from lk-jwt-service as well.
+
+Cinny tracks this in
+[cinnyapp/cinny#3187](https://github.com/cinnyapp/cinny/issues/3187). Check
+there whether a newer Cinny release has fixed it.
