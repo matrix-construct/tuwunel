@@ -37,7 +37,8 @@ const BRIDGE: Bridge<'static> = Bridge {
 /// With alias creation closed to ordinary users, an admin and an appservice
 /// still create aliases, and an admin removes one in a room they never joined.
 ///
-/// A moderator's power over a room's aliases lasts only while they are joined.
+/// A moderator's power over a room's aliases and its directory listing lasts
+/// only while they are joined.
 #[test]
 fn alias_authority_keeps_admin_access_and_requires_membership() -> Result {
 	boot("room-alias-creation-policy", ["rooms.allow_alias_creation=false"], exercise)
@@ -101,10 +102,10 @@ async fn removal_by_an_unjoined_admin(
 	assert_accepted(&delete_alias(admin, &name).await?)
 }
 
-/// A moderator removes the room's alias only while joined.
+/// A moderator acts on the room's alias and directory listing only while joined.
 ///
 /// Their power entry outlasts their membership, so leaving alone refuses them
-/// and rejoining restores the removal.
+/// and rejoining restores both.
 async fn authority_of_a_departed_moderator(
 	services: &Services,
 	admin: &Client<'_>,
@@ -113,7 +114,7 @@ async fn authority_of_a_departed_moderator(
 ) -> Result {
 	let power_levels = json!({
 		"users": { user_id.as_str(): 50 },
-		"events": { "m.room.canonical_alias": 50 },
+		"events": { "m.room.canonical_alias": 50, "m.room.history_visibility": 50 },
 	});
 
 	let body = json!({ "preset": "public_chat", "power_level_content_override": power_levels });
@@ -125,6 +126,7 @@ async fn authority_of_a_departed_moderator(
 	user.act(&room_id, "leave").await?;
 	assert_status(create_alias(admin, &name, &room_id).await?, 200)?;
 	assert_forbidden(delete_alias(user, &name).await?).await?;
+	assert_forbidden(publish(user, &room_id).await?).await?;
 
 	assert_eq!(
 		services.alias.resolve_local_alias(&alias).await?,
@@ -133,6 +135,7 @@ async fn authority_of_a_departed_moderator(
 	);
 
 	user.act(&room_id, "join").await?;
+	assert_accepted(&publish(user, &room_id).await?)?;
 	assert_accepted(&delete_alias(user, &name).await?)
 }
 
@@ -156,6 +159,14 @@ async fn delete_alias(client: &Client<'_>, alias: &str) -> Result<Response> {
 
 	client
 		.request(Method::DELETE, &url, &json!({}))
+		.await
+}
+
+async fn publish(client: &Client<'_>, room_id: &RoomId) -> Result<Response> {
+	let url = client.url(&format!("directory/list/room/{room_id}"));
+
+	client
+		.request(Method::PUT, &url, &json!({ "visibility": "public" }))
 		.await
 }
 

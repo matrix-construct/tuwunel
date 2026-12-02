@@ -375,13 +375,24 @@ pub async fn get_public_rooms_filtered_helper(
 	})
 }
 
-/// Check whether the user can publish to the room directory via power levels of
-/// room history visibility event or room creator
+/// Checks whether a user may change the room's listing in the room directory.
+///
+/// The user must be joined to the room and hold the power to send its history
+/// visibility event; where the power levels cannot be read, only the room's
+/// creator may.
 async fn user_can_publish_room(
 	services: &Services,
 	user_id: &UserId,
 	room_id: &RoomId,
 ) -> Result<bool> {
+	if !services
+		.state_cache
+		.try_is_joined(user_id, room_id)
+		.await?
+	{
+		return Ok(false);
+	}
+
 	match services
 		.state_accessor
 		.get_power_levels(room_id)
