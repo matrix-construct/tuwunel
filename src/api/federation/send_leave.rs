@@ -7,7 +7,7 @@ use ruma::{
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
 };
-use tuwunel_core::{Err, Result, at, err};
+use tuwunel_core::{Err, Result, at, debug_warn, err};
 use tuwunel_matrix::event::gen_event_id_canonical_json;
 
 use super::utils::require_known_room;
@@ -30,10 +30,17 @@ pub(crate) async fn create_leave_event_v2_route(
 	// We do not add the event_id field to the pdu here because of signature and
 	// hashes checks
 	let room_version_id = services.state.get_room_version(room_id).await?;
-	let Ok((event_id, value)) = gen_event_id_canonical_json(&body.pdu, &room_version_id) else {
-		// Event could not be converted to canonical json
-		return Err!(Request(BadJson("Could not convert event to canonical json.")));
-	};
+	let (event_id, value) = gen_event_id_canonical_json(&body.pdu, &room_version_id)
+		.inspect_err(|error| {
+			debug_warn!(
+				%origin,
+				%room_id,
+				requested_event_id = %body.event_id,
+				%error,
+				"Could not read the remote leave event"
+			);
+		})
+		.map_err(|_| err!(Request(BadJson("Could not convert event to canonical json."))))?;
 
 	let event_room_id: OwnedRoomId = serde_json::from_value(
 		serde_json::to_value(

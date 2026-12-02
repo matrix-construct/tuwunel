@@ -1,6 +1,12 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener, path::PathBuf, time::Duration};
+use std::{
+	fs::remove_dir_all,
+	net::TcpListener,
+	path::PathBuf,
+	sync::{Arc, Mutex},
+	time::Duration,
+};
 
 use futures::future::join;
 use reqwest::StatusCode;
@@ -11,7 +17,10 @@ use serde_json::{
 use tokio::time::{sleep, timeout};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Result, err,
+	Result,
+	debug::logging,
+	err,
+	log::{Capture, Level, capture::Data},
 	ruma::{
 		OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
 		api::federation::membership::{
@@ -116,6 +125,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	join_room(services, &leaving, &room_id).await?;
 	let leave_event = prepare(services, &leaving, &room_id, MembershipState::Leave).await?;
 
+	assert_invalid_leave_is_logged(services, base, &room_id, &leave_event).await?;
 	assert_malformed(services, base, Route::Leave, &room_id, &leave_event).await?;
 	ban(services, &admin, &leaving, &room_id).await?;
 	assert_refused(services, base, Route::Leave, &room_id, &leave_event).await?;
@@ -283,6 +293,68 @@ async fn assert_refused(
 		!timelined(services, &event.event_id).await?,
 		"{route:?}: refused event entered the timeline",
 	);
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_invalid_leave_is_logged(
+	services: &Services,
+	base: &str,
+	room_id: &RoomId,
+	event: &MembershipPdu,
+) -> Result {
+	// Removing the type keeps the body valid JSON and makes event ID derivation fail.
+	let mut pdu: Value = serde_json::from_str(event.pdu.get())?;
+
+	pdu.as_object_mut()
+		.expect("leave event is an object")
+		.remove("type");
+
+	// The server may log from another thread while this test awaits the response.
+	let recorded = Arc::new(Mutex::new(None));
+	let sink = recorded.clone();
+	let capture = Capture::new(
+		&services.server.log.capture,
+		Some(|data: Data<'_>| data.level() == Level::WARN),
+		move |data: Data<'_>| {
+			if data.message() == "Could not read the remote leave event" {
+				*sink.lock().expect("log capture lock") = Some(data.values.to_vec());
+			}
+		},
+	);
+
+	let guard = capture.start();
+	let (status, response) = Route::Leave
+		.send(services, base, room_id, &event.event_id, to_raw_value(&pdu)?)
+		.await?;
+
+	drop(guard);
+
+	assert_eq!(status, 400, "{response}");
+	assert_eq!(response["errcode"], "M_BAD_JSON", "{response}");
+	assert_eq!(response["error"], "M_BAD_JSON: Could not convert event to canonical json.");
+
+	let fields = recorded.lock().expect("log capture lock");
+
+	// `debug_warn!` compiles out of builds without extra debug logging.
+	assert_eq!(fields.is_some(), logging(), "{fields:?}");
+
+	let Some(fields) = fields.as_ref() else {
+		return Ok(());
+	};
+
+	let field = |key| {
+		fields
+			.iter()
+			.find(|(name, _)| *name == key)
+			.map(|(_, v)| v.as_str())
+	};
+
+	assert_eq!(field("origin"), Some(services.globals.server_name().as_str()));
+	assert_eq!(field("room_id"), Some(room_id.as_str()));
+	assert_eq!(field("requested_event_id"), Some(event.event_id.as_str()));
+	assert!(field("error").is_some_and(|error| error.contains("type")), "{fields:?}");
 
 	Ok(())
 }
