@@ -340,34 +340,39 @@ attacker's metadata describes an attacker's domain consistently.
 
 So by default Tuwunel asks. When the redirect target of a sign-in is not vetted,
 the user is shown a page naming the client, its website, and where the sign-in
-is about to be handed, with Approve and Deny buttons; the authorization code is
-minted only on Approve. A client counts as vetted when its redirect URI
+is about to be handed, with Continue and Cancel buttons; the authorization code
+is minted only on Continue. A client counts as vetted when its redirect URI
 matches `oidc_registration_allowed_redirect_hosts` or
 `authentication.oidc.approved_redirect_hosts`. An initial access token
 deliberately does not vet anything, because closing registration says nothing
 about the clients that were already registered when you closed it.
 
-Listing the clients you serve therefore restores a sign-in with no extra step,
-and is the recommended configuration. Understand what an entry vouches for: a
-scheme entry covers any app on the device that claims that scheme (RFC 8252
-§8.6), and a host entry covers every path and port on that exact host, an open
-redirector or a page of user content included, but none of its subdomains.
-
-The registration allowlist also turns away every client it does not name. To
-skip the prompt for the clients you serve while leaving registration open to
-every other client, list them in `authentication.oidc.approved_redirect_hosts`
-instead. A server that serves Element Web on its own host, say
-`matrix.example.com`, and wants any Matrix client to keep working reads:
+List the clients you serve to restore a sign-in with no extra step. Which list
+to use depends on whether registration stays open. The registration allowlist
+turns away every client it does not name, so use it only on a server that
+serves just the clients it lists. A server that stays open to every Matrix
+client lists the clients it serves in `authentication.oidc.approved_redirect_hosts`
+instead, which places no limit on registration. For example, a server that
+serves Element Web on its own host, `matrix.example.com`, sets:
 
 ```toml
 [global.authentication.oidc]
 approved_redirect_hosts = ["matrix.example.com"]
 ```
 
-Users of Element Web on that host then sign in with no extra step, and every
-other client registers as before and shows the prompt. The same caution
-applies: that entry vouches for every path on `matrix.example.com`, so list a
-host only when you control everything served there.
+Users of Element Web on that host then sign in with no extra step. Registration
+stays open, and every sign-in whose redirect URI matches neither list shows the
+prompt, each time, as Matrix Authentication Service does for every
+authorization-code sign-in.
+
+An entry in either list vouches for more than it may appear to. A scheme entry
+covers any app on the device that claims that scheme (RFC 8252 §8.6). A host
+entry covers every path and port on that exact host, an open redirector or a
+page of user content included, but none of its subdomains. Listing the server's
+own host vouches for everything served there, so list it only when no path on
+it serves content that untrusted users can script or redirects to an address
+taken from the request. See the warning under
+[Protocol flow reference](providers.md#protocol-flow-reference).
 
 The prompt is a step a person takes, inside a window sized for a machine:
 `login_token_ttl` defaults to two minutes, and a user who leaves the page

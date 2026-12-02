@@ -538,8 +538,8 @@ These admin room commands help manage OAuth state:
    `/_tuwunel/sso/callback/<client_id>`.
 5. Tuwunel exchanges the code for tokens, fetches user claims, maps them to a
    Matrix user ID, and issues a login token back to the client. Tuwunel's own
-   sign-in pages and destinations matching the
-   [OIDC redirect allowlist](oidc-server.md#dynamic-registration-controls)
+   sign-in pages, and destinations matching
+   [`oidc_registration_allowed_redirect_hosts` or `authentication.oidc.approved_redirect_hosts`](oidc-server.md#dynamic-registration-controls),
    continue directly. Every other destination, including other addresses on the
    server's own origin, asks the user to confirm it first.
 
