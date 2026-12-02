@@ -114,7 +114,7 @@ links only if it finds no `client_id` match, and a brand matches only if
 exactly one configured provider uses it.
 
 If the default provider is among the matches, Tuwunel uses it. Otherwise,
-it uses the first matching provider in configuration order.
+it uses the first matching provider in [provider order](#multiple-providers).
 
 ### User ID mapping
 
@@ -340,13 +340,22 @@ them.
 An approval links one sign-in only. Once it is used, a later sign-in with the
 same claims is treated like any other unlinked identity.
 
-Four cases leave pending approvals in place. A sign-in by an identity that
-is already linked keeps its account. When providers authorize in sequence
-(several `default = true` providers, or every provider under
-`single_sso = true`), each provider after the first keeps the account chosen
-before it. A sign-in that matches approvals for more than one account is
-refused with `M_FORBIDDEN`, and so is one matching a single approval that
-names an `email` claim the provider does not vouch for.
+Tuwunel picks the account for a sign-in from the first of these that applies:
+
+1. When providers authorize in sequence (several `default = true` providers,
+   or `single_sso = true`), each provider after the first takes the account
+   chosen before it. Its identity is then linked to that account, even if it
+   was linked to another one. The sequence moves forward from the provider it
+   started at, in [provider order](#multiple-providers).
+2. An identity that is already linked keeps its account.
+3. A pending approval that matches the sign-in.
+4. Otherwise, the provider's claims, as described in
+   [How Tuwunel derives Matrix user IDs from claims](#how-tuwunel-derives-matrix-user-ids-from-claims).
+
+Pending approvals stay in place in the first two cases. They also stay when a
+sign-in matches approvals for more than one account, or matches a single
+approval that names an `email` claim the provider does not vouch for. Tuwunel
+refuses both of those sign-ins with `M_FORBIDDEN`.
 
 To withdraw a wrong approval, run
 `!admin query oauth delete @user:example.com --force` for that account. This
@@ -483,8 +492,14 @@ client_id = "google_client_id"
 # ...
 ```
 
-If no provider is explicitly `default` and exactly one is configured, it
-becomes the implicit default.
+If no provider is marked `default`, the first provider handles that redirect.
+
+Providers are ordered by key, compared as text rather than as numbers. In the
+configuration file, an entry's key is its position among the
+`[[global.identity_provider]]` entries, counted from `0`. With
+[environment variables](#configuring-via-environment-variables), it is the
+`<index>`. So with eleven or more entries, the eleventh (`10`) comes before
+the third (`2`).
 
 ## Global SSO options
 
@@ -492,7 +507,7 @@ These top-level options control how SSO providers are presented to clients.
 
 | Option | Default | Description |
 |---|---|---|
-| `single_sso` | `false` | **(Experimental)** Replace the provider list with a single "Sign in with single sign-on" button at `/_matrix/client/v3/login/sso/redirect`. All providers are attempted in sequence and all must succeed. |
+| `single_sso` | `false` | **(Experimental)** Replace the provider list with a single "Sign in with single sign-on" button at `/_matrix/client/v3/login/sso/redirect`. Providers are attempted in sequence, starting at the default provider and moving forward in [provider order](#multiple-providers), and all must succeed. Providers that come before the default in that order are not attempted. |
 | `sso_custom_providers_page` | `false` | Replace the provider list with a single button and expect a reverse proxy to intercept `/_matrix/client/v3/login/sso/redirect` and serve a custom provider-selection page. Each entry on that page should link to `/_matrix/client/v3/login/sso/redirect/<client_id>`. |
 | `oidc_aware_preferred` | `false` | Advertise OIDC as the preferred login method (MSC3824). Clients that support next-gen auth will present it as the only option. |
 

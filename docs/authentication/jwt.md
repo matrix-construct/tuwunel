@@ -35,8 +35,12 @@ enable = true
 key = "yJKn0!E2g$5Hs!rUv9NQwL@ZmpQ3xVT"
 ```
 
-With these defaults, Tuwunel will accept any HS256-signed token whose
-`sub` claim is the localpart of an MXID on this server.
+With these defaults, Tuwunel will accept an HS256-signed token whose
+`sub` claim is the localpart of an MXID on this server, as long as the
+token carries no `aud` claim (see
+[Audience and issuer validation](#audience-and-issuer-validation)) and is
+currently valid, meaning it has not expired and its start time has passed (see
+[Time-bounded tokens](#time-bounded-tokens)).
 
 `POST /_matrix/client/v3/login` then accepts:
 
