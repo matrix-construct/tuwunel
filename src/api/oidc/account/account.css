@@ -78,7 +78,7 @@ button.danger {
 	background: #c62828
 }
 
-button.danger: hover {
+button.danger:hover {
 	background: #b71c1c
 }
 
@@ -88,7 +88,7 @@ button.danger: hover {
 	text-decoration: none
 }
 
-. actions,
+.actions,
 .nav {
 	margin: 2em 0
 }
@@ -114,7 +114,7 @@ button.danger: hover {
 }
 
 .warn {
-	color: # b71c1c
+	color: #b71c1c
 }
 
 .meta {
