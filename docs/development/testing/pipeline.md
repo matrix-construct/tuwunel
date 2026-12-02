@@ -188,6 +188,80 @@ A file named `tests/complement/tuwunel.log` contains the server logs from the
 last run extracted from the testee container and is also uploaded as an
 artifact.
 
+#### MAS (`mas`/`authentication`)
+
+The `authentication` job checks that the
+[Matrix Authentication Service](https://github.com/element-hq/matrix-authentication-service)
+(MAS) can provision users on Tuwunel. The `mas` job builds the testee image,
+and `authentication` then runs `docker/mas.sh` through `compliance.yml`, the
+workflow the Complement job uses.
+
+The script starts three containers on a private Docker network: Postgres, the
+Tuwunel testee, and a MAS 1.19.0 container that runs `mas-cli` commands. The
+testee serves plain HTTP on port 8008, because MAS does not accept a
+self-signed certificate. In order, the script:
+
+1. runs `mas-cli doctor` against Tuwunel;
+2. registers a user with `mas-cli manage register-user`, starts the MAS
+   worker, and waits until Tuwunel's `/_synapse/mas/query_user` endpoint
+   returns that user;
+3. issues a compatibility token for a device, which creates the device on
+   Tuwunel;
+4. checks that Tuwunel refuses a wrong shared secret, both through
+   `mas-cli doctor` and with a direct `query_user` request that must return
+   403.
+
+The first failing step fails the job. On success the script writes one row to
+`tests/mas/results.jsonl`, which the job summary shows. There is no stored
+baseline, so the script's exit status decides the job. The results and the
+Tuwunel and MAS container logs are uploaded as artifacts (`mas_results-*`,
+`mas_output-*` and `mas_worker_log-*`).
+
+- Switch: `enable_test_mas` in `main.yml`, on by default
+- Bake target: `mas-testee` (`bench` profile, `logging` feature set,
+  `nightly`, `x86_64-v3-linux-gnu`)
+- Dockerfile: `docker/Dockerfile.mas`
+- Scripts: `docker/mas.sh`, `docker/lib/mas-runner.sh`; summary:
+  `.github/workflows/summarise/mas.sh`
+
+#### Policy server (`policyserv`/`moderation`)
+
+The `moderation` job tests Tuwunel against a real
+[policyserv](https://github.com/matrix-org/policyserv) policy server
+(MSC4284). The `policyserv` job builds the testee image, and `moderation` runs
+`docker/policyserv.sh` through `compliance.yml`.
+
+The script starts policyserv v1.8.1 with Postgres behind an nginx TLS front,
+plus the Tuwunel testee. All of them run on an internal Docker network with no
+outside access. A throwaway certificate authority signs a certificate for each
+server, and each server verifies the other's. The testee keeps Tuwunel's
+default policy server settings. The script runs checks A to H in order:
+
+- A: both servers answer federation requests over verified TLS.
+- B: a user creates a public room, and policyserv joins it.
+- C: the room's `m.room.policy` state names policyserv.
+- D: an ordinary message is sent.
+- E: a message policyserv refuses is refused with `M_FORBIDDEN` and
+  policyserv's message.
+- F: a message after that refusal is sent.
+- G: with the TLS front stopped, a message fails with 503 within 60 seconds.
+- H: leaving the room during that outage still succeeds.
+
+Each check writes a row to `tests/policyserv/results.jsonl`, and the first
+failure stops the run. The file is committed with every check passing, so a
+change in any row fails the job, as a Complement regression does. The job
+summary shows a grid of the checks and any difference from the committed
+results. The results and the Tuwunel and policyserv logs are uploaded as
+artifacts (`policyserv_results-*`, `policyserv_output-*` and
+`policyserv_worker_log-*`).
+
+- Switch: `enable_test_policyserv` in `main.yml`, on by default
+- Bake target: `policyserv-testee` (`bench` profile, `logging` feature set,
+  `nightly`, `x86_64-v3-linux-gnu`)
+- Dockerfile: `docker/Dockerfile.policyserv`
+- Scripts: `docker/policyserv.sh`, `docker/lib/policyserv-runner.sh`;
+  summary: `.github/workflows/summarise/policyserv.sh`
+
 
 ## 3. Package Phase
 
