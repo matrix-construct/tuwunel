@@ -6,7 +6,7 @@ use ruma::{
 	serde::Raw,
 };
 use serde::{Deserialize, Serialize};
-use tuwunel_core::{Err, Result, implement, trace};
+use tuwunel_core::{Err, Result, err, implement, trace};
 use tuwunel_database::{Deserialized, Json};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -153,7 +153,10 @@ pub async fn get_dehydrated_device_id(&self, user_id: &UserId) -> Result<OwnedDe
 		.map(|device| device.device_id)
 }
 
-/// Get the dehydrated device private data
+/// Get the dehydrated device private data.
+///
+/// A stored record that does not decode is a database error, so a request
+/// that reads it never fails as though its own body were malformed.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -166,6 +169,9 @@ pub async fn get_dehydrated_device(&self, user_id: &UserId) -> Result<Dehydrated
 		.userid_dehydrateddevice
 		.get(user_id)
 		.await
-		.deserialized::<String>()
-		.and_then(|raw| serde_json::from_str(&raw).map_err(Into::into))
+		.deserialized()
+		.and_then(|raw: String| {
+			serde_json::from_str(&raw)
+				.map_err(|error| err!(Database("Unreadable dehydrated device: {error}")))
+		})
 }
