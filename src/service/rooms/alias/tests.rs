@@ -87,6 +87,146 @@ async fn room_authority_requires_membership_but_alias_ownership_does_not() -> Re
 	Ok(())
 }
 
+/// A joined member removes an alias only at the room's canonical alias level.
+///
+/// The room raises that level to 75, so a joined moderator at 50, enough for the
+/// default level, is refused. A stranger who never joined is refused as well.
+#[tokio::test]
+async fn joined_members_need_the_canonical_alias_level() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+	let alias = room_alias_id!("#local:localhost");
+	let owner = user_id!("@owner:localhost");
+	let creator = user_id!("@creator:localhost");
+	let member = user_id!("@member:localhost");
+	let moderator = user_id!("@moderator:localhost");
+	let senior = user_id!("@senior:localhost");
+	let stranger = user_id!("@stranger:localhost");
+	let power_levels = json!({
+		"users": { creator.as_str(): 100, moderator.as_str(): 50, senior.as_str(): 75 },
+		"events": { "m.room.canonical_alias": 75 },
+	});
+
+	let events = [
+		(StateEventType::RoomCreate, json!({ "room_version": "11" })),
+		(StateEventType::RoomPowerLevels, power_levels),
+	];
+
+	seed_room(services, room, creator, events).await?;
+
+	services.alias.set_alias_by(alias, room, owner)?;
+
+	for user in [member, moderator, senior] {
+		transition(services, room, user, MembershipState::Join).await?;
+	}
+
+	let can_remove = async |user: &UserId| {
+		services
+			.alias
+			.user_can_remove_alias(alias, user)
+			.await
+	};
+
+	assert!(!can_remove(member).await?, "a joined member with no power removed the alias");
+	assert!(
+		!can_remove(moderator).await?,
+		"a joined member below the level removed the alias"
+	);
+	assert!(
+		can_remove(senior).await?,
+		"a joined member at the level could not remove the alias"
+	);
+	assert!(!can_remove(stranger).await?, "a stranger removed the alias");
+
+	Ok(())
+}
+
+/// The alias owner removes the alias whatever their membership.
+///
+/// Ownership does not rest on membership, so neither a leave nor a ban takes
+/// the owner's removal away.
+#[tokio::test]
+async fn alias_owner_removes_after_leaving_and_after_a_ban() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+	let alias = room_alias_id!("#local:localhost");
+	let owner = user_id!("@owner:localhost");
+	let creator = user_id!("@creator:localhost");
+
+	let events = [(StateEventType::RoomCreate, json!({ "room_version": "11" }))];
+
+	seed_room(services, room, creator, events).await?;
+
+	services.alias.set_alias_by(alias, room, owner)?;
+
+	for membership in [MembershipState::Join, MembershipState::Leave, MembershipState::Ban] {
+		transition(services, room, owner, membership.clone()).await?;
+
+		let allowed = services
+			.alias
+			.user_can_remove_alias(alias, owner)
+			.await?;
+
+		assert!(allowed, "the owner could not remove the alias after a {membership:?}");
+	}
+
+	Ok(())
+}
+
+/// A room creator removes the room's aliases only while joined.
+///
+/// Version 11 grants the create event's sender power by default, and version 12
+/// makes every listed creator's power permanent, so its case acts as an
+/// additional creator; in both, leaving ends the creator's use of that power.
+#[tokio::test]
+async fn creator_power_over_aliases_requires_membership() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let owner = user_id!("@owner:localhost");
+	let creator = user_id!("@creator:localhost");
+	let cocreator = user_id!("@cocreator:localhost");
+	let v12 = json!({ "room_version": "12", "additional_creators": [cocreator] });
+	let rooms = [("11", creator, json!({ "room_version": "11" })), ("12", cocreator, v12)];
+
+	for (version, actor, create) in rooms {
+		let room = RoomId::parse(format!("!v{version}:localhost"))?;
+		let alias = RoomAliasId::parse(format!("#v{version}:localhost"))?;
+		let events = [(StateEventType::RoomCreate, create)];
+
+		seed_room(services, &room, creator, events).await?;
+
+		services
+			.alias
+			.set_alias_by(&alias, &room, owner)?;
+
+		let can_remove = async || {
+			services
+				.alias
+				.user_can_remove_alias(&alias, actor)
+				.await
+		};
+
+		transition(services, &room, actor, MembershipState::Join).await?;
+		assert!(can_remove().await?, "a joined v{version} creator could not remove the alias");
+
+		transition(services, &room, actor, MembershipState::Leave).await?;
+		assert!(!can_remove().await?, "a v{version} creator who left removed the alias");
+	}
+
+	Ok(())
+}
+
 #[tokio::test]
 async fn selective_deletion_preserves_other_aliases() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
