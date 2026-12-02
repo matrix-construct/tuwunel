@@ -16,7 +16,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::{KeyVal, keyval::Val};
+use tuwunel_database::{Interfix, KeyVal, keyval::Val};
 use tuwunel_matrix::pdu::{PduCount, PduEvent};
 
 use super::{PduId, RawPduId};
@@ -144,6 +144,33 @@ pub fn pdu_ids_near_ts(
 			})
 		})
 		.try_flatten_stream()
+}
+
+/// Reports whether a room has an accepted timeline event.
+///
+/// The room-keyed timestamp index is read, then the rows under the room's short
+/// ID, so neither a lost short ID mapping nor an index missing rows written by
+/// an older release hides the room's events. A failed read is returned as the
+/// error rather than taken for an absence.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn has_timeline_events(&self, room_id: &RoomId) -> Result<bool> {
+	Ok(self.has_indexed_events(room_id).await? || self.has_stored_events(room_id).await?)
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn has_indexed_events(&self, room_id: &RoomId) -> Result<bool> {
+	let prefix = (room_id, Interfix);
+	let keys = self
+		.db
+		.roomid_tscount_pducount
+		.keys_prefix_raw(&prefix);
+
+	pin!(keys)
+		.try_next()
+		.map_ok(|key| key.is_some())
+		.await
 }
 
 /// Reports whether a room has an accepted event under its short room ID.

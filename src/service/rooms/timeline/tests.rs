@@ -4,6 +4,7 @@
 //! storage. Forward scans preserve the lowest valid backfilled count.
 
 use std::{
+	iter::empty,
 	pin::pin,
 	sync::{
 		Arc,
@@ -12,8 +13,11 @@ use std::{
 	task::{Wake, Waker},
 };
 
+use http::StatusCode;
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id,
+	EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
+	api::error::ErrorKind,
+	event_id,
 	events::{
 		StateEventType, TimelineEventType,
 		room::{
@@ -28,9 +32,10 @@ use ruma::{
 };
 use serde_json::{Value, from_value, json, to_value};
 use tuwunel_core::{Error, Result, config::Figment, utils::result::NotFound};
+use tuwunel_database::SEP;
 use tuwunel_matrix::pdu::PduBuilder;
 
-use super::{Direction, PduCount, RoomMutexGuard, Service};
+use super::{Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service};
 use crate::{
 	Services,
 	test_utils::{fixture, pdu_id, poll_once},
@@ -209,6 +214,243 @@ async fn redacting_an_edit_records_the_thread_replies_it_has() -> Result {
 	);
 
 	Ok(())
+}
+
+/// An event for a room this server holds no state for is forbidden, not a
+/// server error.
+///
+/// The room has no frontier to build on because it does not exist here, the
+/// case of a client sending to a room this server was never in.
+#[tokio::test]
+async fn an_event_in_an_unknown_room_is_forbidden() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unknown:localhost");
+	let state_lock = services.state.mutex.lock(room).await;
+	let error = refused(services, room, user_id!("@sender:localhost"), &state_lock).await;
+
+	assert_eq!(
+		(error.status_code(), error.kind()),
+		(StatusCode::FORBIDDEN, ErrorKind::Forbidden),
+		"{error}"
+	);
+
+	Ok(())
+}
+
+/// An event for a held room whose frontier is gone reports the room's state as
+/// inconsistent.
+///
+/// Its state snapshot shows that the room is held here, so the empty frontier
+/// is damage rather than an unknown room. After the snapshot mapping is
+/// removed, the surviving timeline must still produce that error, and so it
+/// must once the short room ID mapping is gone too, as an interrupted purge
+/// can leave it.
+#[tokio::test]
+async fn an_event_in_a_held_room_with_no_frontier_is_inconsistent() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!frontierless:localhost");
+	let creator = user_id!("@creator:localhost");
+	let state_lock = frontierless(services, room, creator).await?;
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert!(empty_frontier(&error), "{error}");
+
+	services
+		.state
+		.delete_room_shortstatehash(room, &state_lock)?;
+
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert!(empty_frontier(&error), "{error}");
+
+	services.short.delete_shortroomid(room).await?;
+
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert!(empty_frontier(&error), "{error}");
+
+	Ok(())
+}
+
+fn empty_frontier(error: &Error) -> bool {
+	matches!(
+		error,
+		Error::InconsistentRoomState(message, _) if message.contains("no forward extremities")
+	)
+}
+
+/// An event for a room holding only its state snapshot reports the room's
+/// state as inconsistent, and is forbidden once the snapshot is gone too.
+///
+/// The snapshot alone shows that the room is held here, and a snapshot mapping
+/// that cannot be read returns the read's error. With its timeline and its
+/// snapshot mapping both removed, as a purge leaves it, the room is unknown.
+#[tokio::test]
+async fn an_event_in_a_room_holding_only_its_state_is_inconsistent() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!timelineless:localhost");
+	let creator = user_id!("@creator:localhost");
+	let state_lock = frontierless(services, room, creator).await?;
+
+	services.timeline.delete_pdus(room).await?;
+
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert!(empty_frontier(&error), "{error}");
+
+	services.db["roomid_shortstatehash"].insert(room, b"bad");
+
+	let unreadable = services
+		.state
+		.get_room_shortstatehash(room)
+		.await
+		.expect_err("the snapshot mapping must be unreadable");
+
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert_eq!(error.to_string(), unreadable.to_string());
+
+	services
+		.state
+		.delete_room_shortstatehash(room, &state_lock)?;
+
+	let error = refused(services, room, creator, &state_lock).await;
+
+	assert_eq!(
+		(error.status_code(), error.kind()),
+		(StatusCode::FORBIDDEN, ErrorKind::Forbidden),
+		"{error}"
+	);
+
+	Ok(())
+}
+
+/// An event for a room whose only trace is an accepted event missing from the
+/// timestamp index reports the room's state as inconsistent.
+///
+/// An older release wrote events without that index, so the room's rows under
+/// its short ID still show that it is held here.
+#[tokio::test]
+async fn an_event_in_a_room_held_only_by_unindexed_events_is_inconsistent() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unindexed:localhost");
+	let shortroomid = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await;
+
+	let row: RawPduId = PduId { shortroomid, count: PduCount::Normal(1) }.into();
+
+	services.db["pduid_pdu"].insert(&row, b"{}");
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let error = refused(services, room, user_id!("@sender:localhost"), &state_lock).await;
+
+	assert!(empty_frontier(&error), "{error}");
+
+	Ok(())
+}
+
+/// A room whose only trace is a frontier row that cannot be decoded is held.
+///
+/// A release build's predecessor scan skips such a row and finds no frontier,
+/// so the refusal must still see the row and report damage rather than an
+/// unknown room. A debug build's scan panics on the row first, so the
+/// classifier is called directly.
+#[tokio::test]
+async fn a_room_whose_only_trace_is_an_unreadable_frontier_row_is_held() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unreadable:localhost");
+	let leaf = [room.as_bytes(), &[SEP], b"\xC3\x28"].concat();
+
+	services.db["roomid_pduleaves"].insert(&leaf, b"");
+
+	assert!(services.timeline.holds_room(room).await?);
+
+	Ok(())
+}
+
+/// An event for a room whose short room ID mapping cannot be read returns the
+/// read's error.
+///
+/// The room has no other trace, so taking the failed read for an absence would
+/// answer that the room does not exist.
+#[tokio::test]
+async fn an_event_in_a_room_with_an_unreadable_short_id_returns_the_read_error() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unmapped:localhost");
+
+	services.db["roomid_shortroomid"].insert(room, b"bad");
+
+	let unreadable = services
+		.short
+		.get_shortroomid(room)
+		.await
+		.expect_err("the short room ID must be unreadable");
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let error = refused(services, room, user_id!("@sender:localhost"), &state_lock).await;
+
+	assert_eq!(error.to_string(), unreadable.to_string());
+
+	Ok(())
+}
+
+/// Builds a room its creator has joined, then empties its frontier.
+///
+/// The returned guard holds the room's state lock.
+async fn frontierless(
+	services: &Services,
+	room: &RoomId,
+	creator: &UserId,
+) -> Result<RoomMutexGuard> {
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+
+	services
+		.state
+		.set_forward_extremities(room, empty(), &state_lock)
+		.await;
+
+	Ok(state_lock)
+}
+
+async fn refused(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	state_lock: &RoomMutexGuard,
+) -> Error {
+	let text = json!({ "msgtype": "m.text", "body": "text" });
+
+	send(services, room, sender, text, state_lock)
+		.await
+		.expect_err("the message must be refused")
 }
 
 async fn invite(services: &Services, room: &RoomId, creator: &UserId, member: &UserId) -> Result {

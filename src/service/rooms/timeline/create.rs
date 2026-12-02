@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde_json::value::to_raw_value;
 use tuwunel_core::{
-	Err, Error, Result, err, implement,
+	Error, Result, err, implement,
 	utils::{
 		IterStream, ReadyExt, TryReadyExt, millis_since_unix_epoch, stream::TryIgnore,
 		to_canonical_object,
@@ -215,11 +215,60 @@ async fn compute_prev_events(
 	// An empty frontier would sign a detached event, which is valid only for a
 	// room's create event; anything else would silently fork the room.
 	if prev_events.is_empty() && *event_type != TimelineEventType::RoomCreate {
-		let message = "cannot create a non-create event in a room with no forward extremities";
-		let room_id = room_id.to_owned();
-
-		return Err!(InconsistentRoomState(message, room_id));
+		return Err(self.frontierless_refusal(room_id).await);
 	}
 
 	Ok(prev_events)
+}
+
+/// Returns the error for a non-create event in a room with an empty frontier.
+///
+/// A room this server holds nothing of is unknown here, so the event is refused
+/// as forbidden. Anything held of the room makes the empty frontier damage
+/// rather than an unknown room, and a failed read is returned as it is.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn frontierless_refusal(&self, room_id: &RoomId) -> Error {
+	match self.holds_room(room_id).await {
+		| Err(error) => error,
+		| Ok(false) => err!(Request(Forbidden("Room does not exist to this server"))),
+		| Ok(true) => {
+			let message =
+				"cannot create a non-create event in a room with no forward extremities";
+
+			let room_id = room_id.to_owned();
+
+			err!(InconsistentRoomState(message, room_id))
+		},
+	}
+}
+
+/// Reports whether this server holds a frontier row, a state snapshot or a
+/// timeline event of a room.
+///
+/// A failed read of any of the three is returned as the error rather than
+/// taken for an absence.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn holds_room(&self, room_id: &RoomId) -> Result<bool> {
+	// A release build's predecessor scan skips rows it cannot decode.
+	if self
+		.services
+		.state
+		.has_forward_extremities(room_id)
+		.await?
+	{
+		return Ok(true);
+	}
+
+	match self
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await
+	{
+		| Err(error) if !error.is_missing() => Err(error),
+		| Err(_) => self.has_timeline_events(room_id).await,
+		| Ok(_) => Ok(true),
+	}
 }
