@@ -192,9 +192,9 @@ Tuwunel discards the records after about seven days, or sooner if a flood
 of token requests fills the space for them. If the record for either check
 is gone, the participant can stay in the call.
 
-Tuwunel asks LiveKit to remove a participant only once. If LiveKit cannot
-be reached at that moment, Tuwunel logs the failure and the participant
-can stay in the call.
+Each check asks LiveKit to remove the participant once and never retries.
+If that request fails, for example because LiveKit cannot be reached,
+Tuwunel logs the failure and the participant can stay in the call.
 
 ## Running both token services
 
