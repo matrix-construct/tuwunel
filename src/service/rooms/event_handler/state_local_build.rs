@@ -735,7 +735,7 @@ async fn committed_state_after(
 		.try_collect::<StateIds>();
 
 	let (pdu, state) = join(pdu, state).await;
-	let Ok(mut state) = state.inspect_err(|e| {
+	let Ok(state) = state.inspect_err(|e| {
 		debug_warn!(%event_id, %e, "Failed loading complete committed state.");
 	}) else {
 		walk.fallback = Some(Fallback::Unevaluable);
@@ -751,18 +751,13 @@ async fn committed_state_after(
 
 	walk.in_room(&pdu)?;
 
-	if let Some(state_key) = pdu.state_key() {
-		let event_type = pdu.event_type().to_cow_str().into();
-		let shortstatekey = self
-			.services
-			.short
-			.get_or_create_shortstatekey(&event_type, state_key)
-			.await;
-
-		state.insert(shortstatekey, event_id.to_owned());
-	}
-
-	Some(Arc::new(state))
+	self.services
+		.state_accessor
+		.state_after_event_interned(shortstatehash, &pdu)
+		.map(|view| view.apply_to_short_state(state))
+		.map(Arc::new)
+		.map(Some)
+		.await
 }
 
 /// State after a memoized frontier event: the memo row is its complete

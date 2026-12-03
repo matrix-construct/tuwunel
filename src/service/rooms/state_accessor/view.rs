@@ -104,6 +104,37 @@ pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> 
 	Ok(StateView { base, cell: Some(cell) })
 }
 
+/// Returns the state after an event, from the snapshot the caller read for it.
+///
+/// The write path's form of [`Self::state_after_event`]: what it derives is
+/// saved, so the cell's key is interned rather than looked up.
+#[implement(super::Service)]
+pub async fn state_after_event_interned<E: Event>(
+	&self,
+	base: ShortStateHash,
+	event: &E,
+) -> StateView {
+	let Some(state_key) = event.state_key() else {
+		return base.into();
+	};
+
+	let key = event.kind().with_state_key(state_key);
+	let shortstatekey = self
+		.services
+		.short
+		.get_or_create_shortstatekey(&key.0, &key.1)
+		.await;
+
+	let event_id = event.event_id().to_owned();
+	let cell = Cell {
+		key,
+		event_id,
+		shortstatekey: Some(shortstatekey),
+	};
+
+	StateView { base, cell: Some(cell) }
+}
+
 /// The stored snapshot the view starts from.
 ///
 /// Two views can share a base and still select different states, by their
@@ -112,6 +143,26 @@ pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> 
 #[inline]
 #[must_use]
 pub fn base(&self) -> ShortStateHash { self.base }
+
+/// Sets the view's cell in its base's short entries.
+///
+/// The caller passes the entries of the view's base. A map replaces the base's
+/// holder of the cell's key; a list gets the cell last, after that holder. A
+/// cell whose key was never interned, which only a read's view holds, adds
+/// nothing.
+#[implement(StateView)]
+#[must_use]
+pub fn apply_to_short_state<State>(self, mut state: State) -> State
+where
+	State: Extend<(ShortStateKey, OwnedEventId)>,
+{
+	state.extend(
+		self.cell
+			.and_then(|cell| Some((cell.shortstatekey?, cell.event_id))),
+	);
+
+	state
+}
 
 /// Checks that a view's base is a state of the room.
 ///

@@ -20,7 +20,8 @@ use self::{
 	helpers::{create_room, walks_in_flight},
 	memo::{direct_memo_failure_is_miss, walk_memo_failure_is_unevaluable},
 	missing_rows::{
-		missing_event_reverse, missing_named_pdu, missing_state_diff, missing_state_key_reverse,
+		missing_event_reverse, missing_frontier_pdu, missing_named_pdu, missing_state_diff,
+		missing_state_key_reverse,
 	},
 	resolution_gate::in_order_state,
 	state_miss::{degree_one_state_miss, sibling_state_miss},
@@ -82,6 +83,7 @@ enum Case {
 	MissingEventReverse,
 	MissingStateKeyReverse,
 	MissingNamedPdu,
+	MissingFrontierPdu,
 	MissingAuthAncestor,
 	CorruptChainCache,
 	DirectMemoFailure,
@@ -95,7 +97,7 @@ enum Case {
 	InOrderState,
 }
 
-const CASES: [Case; 19] = [
+const CASES: [Case; 20] = [
 	Case::Disabled,
 	Case::MaxDisabled,
 	Case::LegacyDisabled,
@@ -104,6 +106,7 @@ const CASES: [Case; 19] = [
 	Case::MissingEventReverse,
 	Case::MissingStateKeyReverse,
 	Case::MissingNamedPdu,
+	Case::MissingFrontierPdu,
 	Case::MissingAuthAncestor,
 	Case::CorruptChainCache,
 	Case::DirectMemoFailure,
@@ -189,6 +192,7 @@ fn case_name(case: Case) -> &'static str {
 		| Case::MissingEventReverse => "missing-event-reverse",
 		| Case::MissingStateKeyReverse => "missing-state-key-reverse",
 		| Case::MissingNamedPdu => "missing-named-pdu",
+		| Case::MissingFrontierPdu => "missing-frontier-pdu",
 		| Case::MissingAuthAncestor => "missing-auth-ancestor",
 		| Case::CorruptChainCache => "corrupt-chain-cache",
 		| Case::DirectMemoFailure => "direct-memo-failure",
@@ -251,6 +255,8 @@ fn exercise_case<'a>(
 		| Case::MissingStateKeyReverse =>
 			Box::pin(missing_state_key_reverse(services, base, token, user_id)),
 		| Case::MissingNamedPdu => Box::pin(missing_named_pdu(services, base, token, user_id)),
+		| Case::MissingFrontierPdu =>
+			Box::pin(missing_frontier_pdu(services, base, token, user_id)),
 		| Case::MissingAuthAncestor =>
 			Box::pin(ancestor_failure(services, base, token, user_id, AncestorFailure::Missing)),
 		| Case::CorruptChainCache =>

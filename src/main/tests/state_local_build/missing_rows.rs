@@ -129,6 +129,34 @@ pub(super) async fn missing_state_key_reverse(
 	.await
 }
 
+/// A committed frontier event whose PDU is gone ends the local walk in error.
+///
+/// The state row marks the frontier as committed. The walk then fails to load
+/// its PDU before it can derive the state after it.
+pub(super) async fn missing_frontier_pdu(
+	services: &Services,
+	base: &str,
+	token: &str,
+	user_id: &UserId,
+) -> Result {
+	let room_id = create_room(services, base, token).await?;
+	let boundary = append_message(services, user_id, &room_id, "frontier pdu boundary").await?;
+	let (held, top, top_json) =
+		held_message_chain(services, user_id, &room_id, &boundary).await?;
+
+	corrupt_timeline_pdu(services, &boundary, PduFailure::Missing, CacheHandling::Clear).await?;
+	suppress_upgrade(services, held.event_id.as_ref())?;
+	assert_fetches(
+		services,
+		&room_id,
+		&top,
+		top_json,
+		ExpectedWalkOutcome::Error,
+		"missing frontier pdu",
+	)
+	.await
+}
+
 pub(super) async fn missing_named_pdu(
 	services: &Services,
 	base: &str,

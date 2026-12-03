@@ -9,10 +9,7 @@ use tuwunel_core::{
 	Error, Result, debug, debug_warn, err, implement,
 	itertools::Itertools,
 	ref_at, trace,
-	utils::{
-		option::OptionExt,
-		stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, WidebandExt},
-	},
+	utils::stream::{BroadbandExt, IterStream, TryBroadbandExt, WidebandExt},
 };
 use tuwunel_matrix::{
 	Event,
@@ -21,6 +18,9 @@ use tuwunel_matrix::{
 };
 
 use crate::rooms::short::{ShortStateHash, ShortStateKey};
+
+#[cfg(test)]
+mod tests;
 
 enum ForkError {
 	State(Error),
@@ -89,7 +89,7 @@ where
 
 	check_room_id(&prev_event, incoming_pdu.room_id())?;
 
-	let Some(mut state) = state else {
+	let Some(state) = state else {
 		return Ok(None);
 	};
 
@@ -104,26 +104,12 @@ where
 	// (auth against the state at its own position) as a hard reject; soft failure
 	// (spec check 6) still writes the row, so soft-failed events are valid fold
 	// inputs while positionally rejected events never gain a row.
-	if let Some(state_key) = prev_event.state_key() {
-		let prev_event_type = prev_event.event_type().to_cow_str().into();
-
-		let shortstatekey = self
-			.services
-			.short
-			.get_or_create_shortstatekey(&prev_event_type, state_key)
-			.await;
-
-		state.insert(shortstatekey, prev_event.event_id().into());
-		// Now it's the state after the pdu
-		debug!(
-			?prev_event_id,
-			?prev_event_type,
-			?prev_event_sstatehash,
-			?shortstatekey,
-			state_ids = state.len(),
-			"Added prev_event to state.",
-		);
-	}
+	let state = self
+		.services
+		.state_accessor
+		.state_after_event_interned(prev_event_sstatehash, &prev_event)
+		.map(|view| view.apply_to_short_state(state))
+		.await;
 
 	debug_assert!(!state.is_empty(), "should be returning None for empty HashMap result");
 
@@ -268,20 +254,6 @@ where
 	// (auth against the state at its own position) as a hard reject; soft failure
 	// (spec check 6) still writes the row, so soft-failed events are valid fold
 	// inputs while positionally rejected events never gain a row.
-	let leaf = prev_event
-		.state_key()
-		.map_stream(async |state_key| {
-			let event_id = prev_event.event_id();
-			let event_type = prev_event.kind().to_cow_str().into();
-			let shortstatekey = self
-				.services
-				.short
-				.get_or_create_shortstatekey(&event_type, state_key)
-				.await;
-
-			(shortstatekey, event_id.to_owned())
-		});
-
 	let snapshot = self
 		.services
 		.state_accessor
@@ -289,12 +261,13 @@ where
 		.map_err(ForkError::State)
 		.await?;
 
-	// The leaf goes last so `fork_state` lets it replace the snapshot's entry.
-	let leaf_state_after_event = leaf
-		.ready_fold(snapshot, |mut state, entry| {
-			state.push(entry);
-			state
-		})
+	// The prev goes last, so `fork_state` lets it replace the snapshot's entry
+	// while `fork_chain` still starts from the entry it replaces.
+	let leaf_state_after_event = self
+		.services
+		.state_accessor
+		.state_after_event_interned(sstatehash, &prev_event)
+		.map(|view| view.apply_to_short_state(snapshot))
 		.await;
 
 	trace!(
