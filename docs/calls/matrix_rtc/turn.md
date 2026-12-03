@@ -2,8 +2,9 @@
 
 Some callers sit behind firewalls or networks that block the direct UDP
 traffic LiveKit prefers. A TURN server relays their audio and video so they
-can still join a call. When two devices cannot reach each other directly,
-both talk to the TURN server and it passes the media between them.
+can still join a call. Every device in a call sends its media to LiveKit, not
+to the other devices. A device that cannot reach LiveKit directly talks to the
+TURN server instead, and the TURN server passes its media to and from LiveKit.
 
 LiveKit can use an external TURN server such as Coturn, or run its own
 built-in one. Pick one:
