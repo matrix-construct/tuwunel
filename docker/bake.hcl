@@ -2333,6 +2333,10 @@ cargo_installs = [
     "cargo-valgrind",
     "lychee",
     "mdbook",
+]
+
+# Their current releases need a newer rustc than the msrv.
+nonmsrv_cargo_installs = [
     "typos-cli",
 ]
 
@@ -2374,7 +2378,11 @@ target "rust" {
                 join(" ", nightly_rustup_components): "",
         ])
 
-        cargo_installs = join(" ", cargo_installs)
+        cargo_installs = join(" ", [
+            join(" ", cargo_installs),
+            rust_toolchain != "msrv"?
+                join(" ", nonmsrv_cargo_installs): "",
+        ])
 
         CARGO_TERM_VERBOSE = CARGO_TERM_VERBOSE
         RUSTUP_HOME = "/opt/rust/rustup/${sys_name}/${sys_target_triple(sys_target)}"

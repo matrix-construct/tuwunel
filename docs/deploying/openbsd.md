@@ -3,8 +3,9 @@
 Tuwunel builds and runs on OpenBSD, but OpenBSD is not a supported platform.
 Nothing in the CI matrix builds it, no release artifact is published for it, and
 there is no port or package. Of the three BSDs this takes the most setup, and
-one requirement is not optional: **the Rust in 7.9-release is too old**, so the
-compiler has to come from `-current`.
+for 1.8.1 through 2.1.0 one requirement is not optional: **the Rust in
+7.9-release is too old** for those versions, so the compiler has to come from
+`-current`.
 
 Verified against 1.8.3 on OpenBSD 7.9, `arm64` and `amd64`. The resulting server
 opens its database, answers the client and federation version endpoints,
@@ -17,10 +18,28 @@ tree after 1.9.1.
 Contributions for getting Tuwunel into ports are welcome.
 
 
-## The compiler has to come from -current
+## The compiler
 
-7.9-release packages Rust 1.94.1. The workspace declares `rust-version =
-"1.95.0"` and means it:
+7.9-release packages Rust 1.94.1 on both `arm64` and `amd64`. Install it from
+the release packages:
+
+```sh
+pkg_add rust
+```
+
+Versions after 2.1.0 declare `rust-version = "1.91.1"` in the workspace, which
+that package meets. We have not yet verified a build of those versions with the
+packaged compiler on OpenBSD.
+
+If you build 1.8.1 through 2.1.0, that package is too old. Follow the next
+subsection instead. Releases before 1.8.1 declare an older `rust-version`:
+1.8.0 declares 1.94.0, which the packaged compiler meets. To check any other
+tag, read `rust-version` in its `Cargo.toml`.
+
+### 1.8.1 through 2.1.0: from -current
+
+From 1.8.1 through 2.1.0 the workspace declares `rust-version = "1.95.0"` and
+means it:
 
 ```
 error[E0658]: `if let` guards are experimental
@@ -29,12 +48,9 @@ error[E0658]: `if let` guards are experimental
 116 |         | None if let Some(pos) = dest.as_str().find(':') =>
 ```
 
-`if let` match guards were stabilised in 1.95.0. `cargo build
+`if let` match guards were stabilized in 1.95.0. `cargo build
 --ignore-rust-version` skips the manifest check but not the compiler, so it does
 not help here.
-
-This is the same on both architectures: 7.9-release packages 1.94.1 for `arm64`
-and for `amd64`.
 
 The `-current` snapshots carry 1.97.1, which installs and runs on a 7.9 system.
 The last path element is the package architecture, `aarch64` or `amd64`:
