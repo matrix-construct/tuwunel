@@ -321,11 +321,15 @@ arrives.
 
 **Cause.** Audio and video travel between the callers' devices and
 LiveKit directly, never through Tuwunel. A call that starts shows that
-Tuwunel and the token service did their part, so the media path between
-the callers and LiveKit is blocked.
+Tuwunel and the token service let the callers in, so the media path between
+the callers and LiveKit is usually blocked.
 
-**Check.** Run the tests in [Testing your setup](#testing-your-setup),
-including the LiveKit Connection Tester.
+**Check.** In native mode, when every caller is from another server, first
+check that `remote_publish_servers` lists their servers. Without that,
+Tuwunel's tokens let those callers receive but not send
+([Users from other servers](native.md#users-from-other-servers)). Otherwise,
+run the tests in [Testing your setup](#testing-your-setup), including the
+LiveKit Connection Tester.
 
 **Fix.** Work through the media path:
 
@@ -354,6 +358,12 @@ no server can pass, so the other server refuses your user a token. Common
 sources are Cloudflare's Bot Fight Mode, its Under Attack mode, and
 firewall rules with a challenge action. The other direction still works,
 because your token service checks the remote users with their own server.
+
+In native mode, a different cause produces only the first half of this. If
+your users can still join calls on the other server's LiveKit, but their
+users cannot send audio or video to yours, check `remote_publish_servers`.
+Tuwunel lets users from another server send only when that setting lists
+their server ([Users from other servers](native.md#users-from-other-servers)).
 
 **Check.** Find your federation address in
 `https://yourdomain.com/.well-known/matrix/server`. Then, from a server in
