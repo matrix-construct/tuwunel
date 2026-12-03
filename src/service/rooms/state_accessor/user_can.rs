@@ -24,6 +24,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount, StateKey, pdu::PduBuilder};
 
+use super::StateView;
 use crate::rooms::{short::ShortStateHash, state::RoomMutexGuard};
 
 /// The state an event's visibility is judged against.
@@ -482,8 +483,8 @@ where
 /// Reports whether a user may read the room's state events.
 ///
 /// Whoever may read the current state (see `user_can_see_current_state`) is
-/// admitted, as is a departed member, who reads their departure snapshot.
-/// `user_visible_shortstatehash` makes the same decision when selecting a snapshot.
+/// admitted, as is a departed member, who reads the state after their departure.
+/// `user_visible_state` makes the same decision when selecting the state.
 #[implement(super::Service)]
 #[tracing::instrument(skip_all, level = "trace")]
 pub async fn user_can_see_state_events(&self, user_id: &UserId, room_id: &RoomId) -> bool {
@@ -535,7 +536,7 @@ async fn is_departed_member(&self, user_id: &UserId, room_id: &RoomId) -> bool {
 		.await
 }
 
-/// Selects the state snapshot a user may read.
+/// Selects the state a user may read.
 ///
 /// A departed member reads the state after their departure, or after an earlier
 /// `at`; a user allowed the current state reads it, or the state after `at`.
@@ -543,17 +544,17 @@ async fn is_departed_member(&self, user_id: &UserId, room_id: &RoomId) -> bool {
 /// Callers check access first; selection rechecks it so lapsed admission cannot widen reads.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
-pub async fn user_visible_shortstatehash(
+pub async fn user_visible_state(
 	&self,
 	user_id: &UserId,
 	room_id: &RoomId,
 	at: Option<PduCount>,
-) -> Result<Option<ShortStateHash>> {
+) -> Result<Option<StateView>> {
 	let departure = self.departure_count(user_id, room_id).await?;
 
 	match (departure, at) {
 		| (Some(departure), _) if at.is_none_or(|at| departure <= at) =>
-			self.departure_shortstatehash(room_id, departure)
+			self.departure_state(room_id, departure)
 				.map_ok(Some)
 				.await,
 
@@ -567,6 +568,7 @@ pub async fn user_visible_shortstatehash(
 			self.services
 				.timeline
 				.shortstatehash_after(room_id, at)
+				.map_ok(StateView::from)
 				.map_ok(Some)
 				.await,
 
@@ -574,6 +576,7 @@ pub async fn user_visible_shortstatehash(
 			self.services
 				.state
 				.get_room_shortstatehash(room_id)
+				.map_ok(StateView::from)
 				.map_ok(Some)
 				.map_err(|e| err!(Database("Missing state for {room_id:?}: {e:?}")))
 				.await,
@@ -649,53 +652,65 @@ async fn departure_event_count(
 		.optional()
 }
 
-/// Returns the snapshot after a departed member's departure.
+/// Returns the state after a departed member's departure.
 ///
-/// The departure is the member event at the count, and the snapshot after it
-/// is the state at that event with the event applied, rather than the next
+/// The departure is the member event at the count, and the state after it is
+/// the event's own snapshot with the event applied, rather than the next
 /// timeline event's snapshot: a remote event's snapshot follows its position
 /// in the event graph, not in this timeline, so it can miss the departure or
-/// include later state. A count holding no event, such as a departure
-/// recorded by a state reset, an event without a snapshot, or a read-only
-/// database, which cannot store the derived snapshot, falls back to the
-/// snapshot preceding the next timeline event.
+/// include later state. Nothing is stored, so a read-only database answers the
+/// same. A count holding no event, such as a departure recorded by a state
+/// reset, or an event without a snapshot, falls back to the snapshot preceding
+/// the next timeline event. Only the event's own view is checked against the
+/// room, and any other failed read is an error.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
-pub async fn departure_shortstatehash(
+pub async fn departure_state(&self, room_id: &RoomId, departure: PduCount) -> Result<StateView> {
+	let view = self
+		.departure_event_view(room_id, departure)
+		.await?;
+
+	if let Some(view) = view {
+		self.check_view_room(&view, room_id)
+			.map_err(|e| err!(Database("Departure {departure:?} from {room_id}: {e}")))
+			.await?;
+
+		return Ok(view);
+	}
+
+	self.services
+		.timeline
+		.shortstatehash_after(room_id, departure)
+		.map_ok(StateView::from)
+		.await
+}
+
+/// Returns the view of the departure event at the count, if it has a snapshot.
+///
+/// A count holding no event, or an event without a snapshot, has none. An
+/// event of another room is an error.
+#[implement(super::Service)]
+async fn departure_event_view(
 	&self,
 	room_id: &RoomId,
 	departure: PduCount,
-) -> Result<ShortStateHash> {
-	let after_event = self
+) -> Result<Option<StateView>> {
+	let pdu = self
 		.services
-		.db
-		.is_read_only()
-		.is_false()
-		.then_async(|| {
-			self.services
-				.timeline
-				.get_pdu_at(room_id, departure)
-				.and_then(async |pdu| {
-					self.services
-						.state
-						.shortstatehash_after_event(&pdu)
-						.await
-				})
-		})
+		.timeline
+		.get_pdu_at(room_id, departure)
 		.await
-		.transpose()
-		.optional()?
-		.flatten();
+		.present()?;
 
-	let Some(shortstatehash) = after_event else {
-		return self
-			.services
-			.timeline
-			.shortstatehash_after(room_id, departure)
-			.await;
+	let Some(pdu) = pdu else {
+		return Ok(None);
 	};
 
-	Ok(shortstatehash)
+	if pdu.room_id() != room_id {
+		return Err!(Database("Departure {departure:?} is not an event of {room_id}"));
+	}
+
+	self.state_after_event(&pdu).await.present()
 }
 
 /// Reports whether a user may discover or inspect a room.

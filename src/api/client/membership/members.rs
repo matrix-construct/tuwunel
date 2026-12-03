@@ -45,9 +45,9 @@ pub(crate) async fn get_member_events_route(
 		.transpose()
 		.map_err(|_| err!(Request(InvalidParam("Invalid `at` token."))))?;
 
-	let shortstatehash = services
+	let state = services
 		.state_accessor
-		.user_visible_shortstatehash(body.sender_user(), &body.room_id, at)
+		.user_visible_state(body.sender_user(), &body.room_id, at)
 		.map(|result| result?.ok_or_else(|| err!(Request(Forbidden("{denied}")))))
 		.await?;
 
@@ -61,7 +61,7 @@ pub(crate) async fn get_member_events_route(
 	Ok(get_member_events::v3::Response {
 		chunk: services
 			.state_accessor
-			.state_full(shortstatehash)
+			.view_full(state)
 			.ready_filter(|((ty, _), _)| *ty == StateEventType::RoomMember)
 			.map(at!(1))
 			.ready_filter(|pdu| {

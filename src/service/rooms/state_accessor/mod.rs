@@ -9,6 +9,7 @@ mod room_state;
 mod server_can;
 mod state;
 mod user_can;
+mod view;
 
 use std::sync::Arc;
 
@@ -42,6 +43,7 @@ use tuwunel_matrix::{
 	Event, Pdu, room::state::resolution::events::RoomCreateEvent, room_version,
 };
 
+pub use self::view::StateView;
 use crate::rooms::{state_compressor::CompressedState, timeline::Mapped};
 
 /// Resolves room state and answers state-based authorization questions.

@@ -1,6 +1,6 @@
 use axum::extract::State;
 use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt,
+	FutureExt, Stream, StreamExt, TryFutureExt,
 	future::{OptionFuture, join, join3, try_join},
 };
 use ruma::{
@@ -27,7 +27,8 @@ use tuwunel_service::{
 	rooms::{
 		lazy_loading,
 		lazy_loading::{Options, Witness},
-		short::{ShortRoomId, ShortStateHash, ShortStateKey},
+		short::ShortRoomId,
+		state_accessor::StateView,
 		timeline::PdusIterItem,
 	},
 };
@@ -195,13 +196,13 @@ pub async fn event_context(
 		.map(ref_at!(1))
 		.map_or(event_id, Event::event_id);
 
-	let state_ids = load_state_ids(services, room_id, state_at, sender_user, bypass_visibility);
+	let state = select_state(services, room_id, state_at, sender_user, bypass_visibility);
 
-	let (lazy_loading_witnessed, state_ids) = join(lazy_loading_witnessed, state_ids).await;
+	let (lazy_loading_witnessed, state) = join(lazy_loading_witnessed, state).await;
 
 	let state = build_state_response(
 		services,
-		state_ids?,
+		state?,
 		lazy_loading_witnessed.unwrap_or_default(),
 		filter,
 		sender_user,
@@ -370,54 +371,39 @@ where
 		.await
 }
 
-/// Loads the room state at the event that anchors the response's state.
+/// Selects the room state at the event that anchors the response's state.
 ///
 /// An anchor without recorded state, such as a room's create event or a
-/// backfilled event, falls back to the state `fallback_shortstatehash` selects
-/// for the requester, which may be none.
-async fn load_state_ids(
+/// backfilled event, falls back to the state `fallback_state` selects for the
+/// requester, which may be none.
+async fn select_state(
 	services: &Services,
 	room_id: &RoomId,
 	state_at: &EventId,
 	sender_user: &UserId,
 	bypass_visibility: bool,
-) -> Result<Vec<(ShortStateKey, OwnedEventId)>> {
-	let state_full_ids = |shortstatehash| {
-		services
-			.state_accessor
-			.state_full_ids(shortstatehash)
-	};
-
+) -> Result<Option<StateView>> {
 	services
 		.state
 		.pdu_shortstatehash(state_at)
+		.map_ok(StateView::from)
 		.map_ok(Some)
-		.or_else(|_| fallback_shortstatehash(services, room_id, sender_user, bypass_visibility))
-		.map_ok(|shortstatehash| {
-			shortstatehash
-				.into_iter()
-				.stream()
-				.flat_map(state_full_ids)
-				.map(Ok)
-		})
+		.or_else(|_| fallback_state(services, room_id, sender_user, bypass_visibility))
 		.map_err(|e| err!(Database("State not found: {e}")))
-		.try_flatten_stream()
-		.try_collect()
-		.boxed() // Send generality
 		.await
 }
 
 /// Selects the state a requester reads in place of an event's missing state.
 ///
 /// Admitted requesters reach the selection, which checks access again; departed
-/// members read their departure snapshot, admins included. Only an admin may
-/// read current state when the selection admits none.
-async fn fallback_shortstatehash(
+/// members read the state after their departure, admins included. Only an
+/// admin may read current state when the selection admits none.
+async fn fallback_state(
 	services: &Services,
 	room_id: &RoomId,
 	sender_user: &UserId,
 	bypass_visibility: bool,
-) -> Result<Option<ShortStateHash>> {
+) -> Result<Option<StateView>> {
 	let admitted = bypass_visibility
 		|| services
 			.state_accessor
@@ -428,7 +414,7 @@ async fn fallback_shortstatehash(
 		.then_async(|| {
 			services
 				.state_accessor
-				.user_visible_shortstatehash(sender_user, room_id, None)
+				.user_visible_state(sender_user, room_id, None)
 		})
 		.await
 		.transpose()?
@@ -438,28 +424,31 @@ async fn fallback_shortstatehash(
 			services
 				.state
 				.get_room_shortstatehash(room_id)
+				.map_ok(StateView::from)
 				.map_ok(Some)
 				.await,
-		| shortstatehash => Ok(shortstatehash),
+		| state => Ok(state),
 	}
 }
 
+/// Builds the response's state after applying the lazy-loading filter.
+///
+/// Keys are logical, since a departed member's state can hold a key with no
+/// short ID, and the filter applies to that key like any other.
 async fn build_state_response(
 	services: &Services,
-	state_ids: Vec<(ShortStateKey, OwnedEventId)>,
+	state: Option<StateView>,
 	lazy_loading_witnessed: Witness,
 	filter: &RoomEventFilter,
 	sender_user: &UserId,
 	encrypted: bool,
 ) -> Vec<Raw<AnyStateEvent>> {
-	let shortstatekeys = state_ids.iter().map(at!(0)).stream();
-	let shorteventids = state_ids.iter().map(ref_at!(1)).stream();
+	let keyed_ids = |state| services.state_accessor.view_full_keyed_ids(state);
 
-	services
-		.short
-		.multi_get_statekey_from_short(shortstatekeys)
-		.zip(shorteventids)
-		.ready_filter_map(|item| Some((item.0.ok()?, item.1)))
+	state
+		.into_iter()
+		.stream()
+		.flat_map(keyed_ids)
 		.ready_filter_map(|((event_type, state_key), event_id)| {
 			if filter.lazy_load_options.is_enabled()
 				&& event_type == StateEventType::RoomMember
@@ -473,8 +462,8 @@ async fn build_state_response(
 
 			Some(event_id)
 		})
-		.broad_filter_map(|event_id: &OwnedEventId| {
-			services.timeline.get_pdu(event_id.as_ref()).ok()
+		.broad_filter_map(async |event_id: OwnedEventId| {
+			services.timeline.get_pdu(&event_id).ok().await
 		})
 		.map(|pdu| pdu.served_unfolded_to(Some(sender_user)))
 		.broad_then(|pdu| with_membership(services, pdu, sender_user, encrypted))

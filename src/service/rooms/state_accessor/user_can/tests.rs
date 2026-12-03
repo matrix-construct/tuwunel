@@ -12,11 +12,7 @@ use ruma::{
 	room_id, user_id,
 };
 use serde_json::{Value, json};
-use tuwunel_core::{
-	Result,
-	config::Figment,
-	utils::{IterStream, result::NotFound},
-};
+use tuwunel_core::{Result, config::Figment, utils::IterStream};
 use tuwunel_database::Json;
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
@@ -31,6 +27,7 @@ use crate::{
 	},
 };
 
+mod departure_view;
 mod unreadable_state;
 
 type StateEvent<'a> = (u64, &'a EventId, &'a str, &'a str, Value);
@@ -120,145 +117,6 @@ async fn equal_hash_state_delta_is_empty() -> Result {
 		.await;
 
 	assert_eq!(added, []);
-
-	Ok(())
-}
-
-/// A departed member's snapshot is the state after their own leave event.
-///
-/// The message accepted after the kick carries a snapshot resolved from its
-/// own ancestors, as a remote event's would, so it still holds the member as
-/// joined plus a later topic, and the room is renamed afterwards. The member
-/// reads the kick itself, the earlier topic and no name, and a token from
-/// before the kick still reads the state at that position.
-///
-/// Once the member forgets the room after being admitted, they read neither
-/// the current state nor the state after a later token.
-#[tokio::test]
-async fn departed_member_reads_the_state_after_their_leave_event() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let room = room_id!("!departed:localhost");
-	let owner = user_id!("@owner:localhost");
-	let member = user_id!("@member:localhost");
-	let create = event_id!("$create:localhost");
-	let topic = event_id!("$topic:localhost");
-	let join = event_id!("$join:localhost");
-	let kick = event_id!("$kick:localhost");
-	let retopic = event_id!("$retopic:localhost");
-	let next = event_id!("$next:localhost");
-	let name = event_id!("$name:localhost");
-	let shortroomid = services
-		.short
-		.get_or_create_shortroomid(room)
-		.await;
-
-	let member_key = member.as_str();
-	let create_content = json!({ "creator": owner, "room_version": "10" });
-	let state_events = [
-		(1, create, "m.room.create", "", create_content),
-		(2, topic, "m.room.topic", "", json!({ "topic": "before" })),
-		(3, join, "m.room.member", member_key, json!({ "membership": "join" })),
-		(4, kick, "m.room.member", member_key, json!({ "membership": "leave" })),
-		(6, name, "m.room.name", "", json!({ "name": "after" })),
-	];
-
-	store_state(services, shortroomid, room, owner, &state_events);
-
-	let content = json!({ "msgtype": "m.text", "body": "later" });
-
-	store_messages(services, owner, &content, &[(shortroomid, room, 5, next)]);
-
-	let content = json!({ "topic": "after" });
-	let pdu = with_state_key(pdu_json(retopic, room, owner, "m.room.topic", &content), "");
-
-	outlier(services, retopic, &pdu);
-
-	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
-	let topic_before = compress_state(services, &StateEventType::RoomTopic, "", topic).await;
-	let topic_after = compress_state(services, &StateEventType::RoomTopic, "", retopic).await;
-	let joined = compress_state(services, &StateEventType::RoomMember, member_key, join).await;
-	let kicked = compress_state(services, &StateEventType::RoomMember, member_key, kick).await;
-	let named = compress_state(services, &StateEventType::RoomName, "", name).await;
-
-	let at_kick = services
-		.state
-		.set_event_state(kick, room, Arc::new([created, topic_before, joined].into()))
-		.await?;
-
-	services
-		.state
-		.set_event_state(next, room, Arc::new([created, topic_after, joined].into()))
-		.await?;
-
-	let state = Arc::new([created, topic_before, kicked, named].into());
-	let current = save_room_state(services, room, state).await?;
-
-	let memberships = [
-		(room, member, MembershipState::Join, 3),
-		(room, member, MembershipState::Leave, 4),
-	];
-
-	set_memberships(services, owner, memberships).await?;
-
-	let accessor = &services.state_accessor;
-	let visible = accessor
-		.user_visible_shortstatehash(member, room, None)
-		.await?
-		.expect("departed member may read state");
-
-	let membership = accessor
-		.state_get_id(visible, &StateEventType::RoomMember, member_key)
-		.await?;
-
-	let visible_topic = accessor
-		.state_get_id(visible, &StateEventType::RoomTopic, "")
-		.await?;
-
-	let visible_name = accessor
-		.state_get_id(visible, &StateEventType::RoomName, "")
-		.await
-		.optional()?;
-
-	assert_eq!(membership, kick);
-	assert_eq!(visible_topic, topic);
-	assert_eq!(visible_name, None, "a departed member reads a later name");
-	assert_ne!(visible, current);
-
-	let later = accessor
-		.user_visible_shortstatehash(member, room, Some(PduCount::Normal(6)))
-		.await?
-		.expect("departed member may read state");
-
-	let earlier = accessor
-		.user_visible_shortstatehash(member, room, Some(PduCount::Normal(3)))
-		.await?
-		.expect("departed member may read state");
-
-	assert_eq!(later, visible, "a later token reads past the kick");
-	assert_eq!(earlier, at_kick, "an earlier token reads past its position");
-
-	assert!(
-		accessor
-			.user_can_see_state_events(member, room)
-			.await
-	);
-
-	services.state_cache.forget(room, member).await?;
-
-	let forgotten = accessor
-		.user_visible_shortstatehash(member, room, None)
-		.await?;
-
-	let later = accessor
-		.user_visible_shortstatehash(member, room, Some(PduCount::Normal(6)))
-		.await?;
-
-	assert_eq!(forgotten, None, "a forgotten member reads current state");
-	assert_eq!(later, None, "a forgotten member reads state after a later token");
 
 	Ok(())
 }

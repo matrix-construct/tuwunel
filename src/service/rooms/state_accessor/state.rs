@@ -31,7 +31,7 @@ use tuwunel_core::{
 		},
 	},
 };
-use tuwunel_matrix::{Event, Pdu, StateKey};
+use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
 
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash, ShortStateKey},
@@ -529,11 +529,18 @@ pub fn state_added(
 pub fn state_full(
 	&self,
 	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = ((StateEventType, StateKey), impl Event)> + Send + '_ {
+) -> impl Stream<Item = (TypeStateKey, impl Event)> + Send + '_ {
 	self.state_full_pdus(shortstatehash)
-		.ready_filter_map(|pdu| {
-			Some(((pdu.kind().to_cow_str().into(), pdu.state_key()?.into()), pdu))
-		})
+		.ready_filter_map(keyed)
+}
+
+/// Pairs a state event with its type and state key.
+///
+/// An event without a state key yields `None`.
+pub(super) fn keyed<E: Event>(pdu: E) -> Option<(TypeStateKey, E)> {
+	let key = pdu.kind().with_state_key(pdu.state_key()?);
+
+	Some((key, pdu))
 }
 
 /// Streams every resolvable PDU from a state snapshot.
@@ -545,10 +552,19 @@ pub fn state_full_pdus(
 	&self,
 	shortstatehash: ShortStateHash,
 ) -> impl Stream<Item = impl Event> + Send + '_ {
-	let short_ids = self
-		.state_full_shortids(shortstatehash)
-		.ignore_err()
-		.map(at!(1));
+	self.full_pdus(self.state_full_shortids(shortstatehash))
+}
+
+/// Resolves a snapshot's pairs to their PDUs.
+///
+/// A pair that fails to load, or whose event ID or PDU cannot be read,
+/// contributes nothing and the stream goes on.
+#[implement(super::Service)]
+pub(super) fn full_pdus<'a, Pairs>(&'a self, pairs: Pairs) -> impl Stream<Item = Pdu> + Send + 'a
+where
+	Pairs: Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send + 'a,
+{
+	let short_ids = pairs.ignore_err().map(at!(1));
 
 	self.services
 		.short
@@ -607,7 +623,7 @@ pub fn state_full_ids_strict(
 	&self,
 	shortstatehash: ShortStateHash,
 ) -> impl Stream<Item = Result<(ShortStateKey, OwnedEventId)>> + Send + '_ {
-	self.state_full_ids_complete(shortstatehash)
+	self.full_ids_complete(self.state_full_shortids(shortstatehash))
 		.map_ok(Vec::into_iter)
 		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
@@ -623,7 +639,23 @@ pub async fn state_full_ids_complete(
 	&self,
 	shortstatehash: ShortStateHash,
 ) -> Result<Vec<(ShortStateKey, OwnedEventId)>> {
-	self.state_full_shortids(shortstatehash)
+	self.full_ids_complete(self.state_full_shortids(shortstatehash))
+		.await
+}
+
+/// Resolves a snapshot's pairs to a complete short-state-key to event-ID map.
+///
+/// The first failure is returned instead of a partial map. Pairs keep their
+/// input order.
+#[implement(super::Service)]
+pub(super) async fn full_ids_complete<Pairs>(
+	&self,
+	pairs: Pairs,
+) -> Result<Vec<(ShortStateKey, OwnedEventId)>>
+where
+	Pairs: Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send,
+{
+	pairs
 		.try_unzip()
 		.and_then(async move |(shortstatekeys, shorteventids): (Vec<_>, Vec<_>)| {
 			self.services

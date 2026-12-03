@@ -57,9 +57,9 @@ pub(crate) async fn room_initial_sync_route(
 
 	let next_batch = services.globals.current_count();
 	let timeline_end = departure.unwrap_or(PduCount::Normal(next_batch));
-	let shortstatehash = services
+	let visible = services
 		.state_accessor
-		.user_visible_shortstatehash(sender_user, room_id, None)
+		.user_visible_state(sender_user, room_id, None)
 		.map(|result| {
 			result?.ok_or_else(|| err!(Request(Forbidden("No room preview available."))))
 		})
@@ -69,7 +69,7 @@ pub(crate) async fn room_initial_sync_route(
 	let limit = body.limit.unwrap_or(LIMIT_MAX).min(LIMIT_MAX);
 	let state = services
 		.state_accessor
-		.state_full_pdus_strict(shortstatehash)
+		.view_full_pdus_strict(visible)
 		.map_ok(Event::into_pdu)
 		.map_ok(|pdu| pdu.served_unfolded_to(Some(sender_user)))
 		.map_ok(Event::into_format)

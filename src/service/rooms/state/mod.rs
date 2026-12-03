@@ -9,14 +9,7 @@ mod prune;
 #[cfg(test)]
 mod tests;
 
-use std::{
-	collections::HashMap,
-	fmt::Write,
-	iter::once,
-	ops::Bound::{Excluded, Unbounded},
-	pin::pin,
-	sync::Arc,
-};
+use std::{collections::HashMap, fmt::Write, iter::once, pin::pin, sync::Arc};
 
 use async_trait::async_trait;
 /// Fetches state events through a held map of short state keys.
@@ -416,58 +409,6 @@ pub async fn set_event_state(
 		.aput::<KEY_LEN, VAL_LEN, _, _>(shorteventid, shortstatehash);
 
 	Ok(shortstatehash)
-}
-
-/// Returns the snapshot after an event: its own snapshot with the event applied.
-///
-/// An event's recorded snapshot precedes it. A state event replaces the entry
-/// under its state key, and the result is stored by hash as a delta from that
-/// snapshot, so a repeated call reuses it. Any other event returns its snapshot
-/// unchanged.
-#[implement(Service)]
-#[tracing::instrument(level = "debug", skip_all)]
-pub async fn shortstatehash_after_event<Pdu: Event>(&self, pdu: &Pdu) -> Result<ShortStateHash> {
-	let before = self.pdu_shortstatehash(pdu.event_id()).await?;
-	let Some(state_key) = pdu.state_key() else {
-		return Ok(before);
-	};
-
-	let layers = self
-		.services
-		.state_compressor
-		.load_shortstatehash_info(before)
-		.await?;
-
-	let parent = layers
-		.last()
-		.ok_or_else(|| err!(Database("Snapshot {before} has no layers")))?;
-
-	let (applied, replaced) = self
-		.state_entry_change(pdu, state_key, Some(parent.full_state.as_ref()))
-		.await;
-
-	if replaced == Some(applied) {
-		return Ok(before);
-	}
-
-	// Hashed in the set's sorted order, with the event's entry in place of the one it replaces.
-	let state = parent
-		.full_state
-		.range(..applied)
-		.chain(once(&applied))
-		.chain(
-			parent
-				.full_state
-				.range((Excluded(applied), Unbounded)),
-		)
-		.filter(|event| replaced.as_ref() != Some(*event));
-
-	let state_hash = calculate_hash(state.map(|event| &event[..]));
-
-	self.store_snapshot(&state_hash, layers, || {
-		(Arc::new([applied].into()), Arc::new(replaced.into_iter().collect()))
-	})
-	.await
 }
 
 /// Returns a compressed state with an event applied.

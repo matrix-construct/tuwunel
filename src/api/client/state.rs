@@ -86,9 +86,9 @@ pub(crate) async fn get_state_events_route(
 		.is_encrypted_room(&body.room_id)
 		.await;
 
-	let shortstatehash = services
+	let state = services
 		.state_accessor
-		.user_visible_shortstatehash(sender_user, &body.room_id, None)
+		.user_visible_state(sender_user, &body.room_id, None)
 		.map(|result| {
 			result?.ok_or_else(|| {
 				err!(Request(Forbidden("You don't have permission to view the room state.")))
@@ -98,7 +98,7 @@ pub(crate) async fn get_state_events_route(
 
 	let room_state = services
 		.state_accessor
-		.state_full_pdus(shortstatehash)
+		.view_full_pdus(state)
 		.map(Event::into_pdu)
 		.map(|pdu| pdu.served_unfolded_to(Some(sender_user)))
 		.broad_then(async |pdu| with_membership(&services, pdu, sender_user, encrypted).await)
@@ -141,9 +141,9 @@ pub(crate) async fn get_state_events_for_key_route(
 		))))
 	};
 
-	let shortstatehash = services
+	let state = services
 		.state_accessor
-		.user_visible_shortstatehash(sender_user, &body.room_id, None)
+		.user_visible_state(sender_user, &body.room_id, None)
 		.map_err(failed)
 		.map(|result| {
 			result?.ok_or_else(|| {
@@ -156,7 +156,7 @@ pub(crate) async fn get_state_events_for_key_route(
 
 	let event = services
 		.state_accessor
-		.state_get(shortstatehash, &body.event_type, &body.state_key)
+		.view_get(&state, &body.event_type, &body.state_key)
 		.map_err(failed)
 		.map_ok(|event| event.served_unfolded_to(Some(sender_user)))
 		.await?;

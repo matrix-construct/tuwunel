@@ -1,16 +1,16 @@
 use std::{
-	env::{current_exe, temp_dir, var_os},
+	env::{current_exe, temp_dir, var, var_os},
 	fs::remove_dir_all,
 	path::{Path, PathBuf},
 	pin::{Pin, pin},
-	process::Command as StdCommand,
+	process::{Command as StdCommand, ExitStatus},
 	slice::from_ref,
 	sync::{Arc, Mutex},
 	task::{Context, Poll, Waker},
 	thread::current as current_thread,
 };
 
-use futures::future::ready;
+use futures::{TryStreamExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
@@ -31,7 +31,7 @@ use tracing::{
 };
 use tracing_subscriber::{layer::SubscriberExt, registry};
 use tuwunel_core::{
-	Err, Result, Server,
+	Err, Result, Server, at,
 	config::{Config, Figment, Sources},
 	err, implement,
 	log::{
@@ -39,7 +39,7 @@ use tuwunel_core::{
 		capture::{Capture, Data, Guard, Layer, State, Value},
 	},
 	metrics::Metrics,
-	utils::{random_string, sys::command_without_env_prefixes},
+	utils::{BoolExt, IterStream, random_string, sys::command_without_env_prefixes},
 };
 use tuwunel_matrix::{
 	PduCount, PduId, RawPduId, event::gen_event_id, room_version::rules as room_version_rules,
@@ -87,49 +87,79 @@ pub(crate) struct StateEvent<'a> {
 
 const CHILD_TEST_ENV: &str = "SERVICE_TEST_CHILD";
 const CHILD_DATABASE_ENV: &str = "SERVICE_TEST_DATABASE";
+const CHILD_PHASE_ENV: &str = "SERVICE_TEST_PHASE";
 
 /// Runs the calling test in a child process and builds its services there.
 ///
 /// The parent returns `None` after checking the child's result. Service references
 /// form cycles, so only process exit releases their database handles.
 pub(crate) async fn fixture(config: Figment) -> Result<Option<Fixture>> {
+	phased_fixture(1, |_| config)
+		.await
+		.map(|phase| phase.map(at!(1)))
+}
+
+/// Runs the calling test once per phase, each in its own child process, on one
+/// database.
+///
+/// Phases run in order, so a later phase can reopen what an earlier one wrote,
+/// read-only for instance; a phase that writes for a later one syncs the WAL
+/// first, since the child exits without closing the database. Each child
+/// builds its services from the configuration `config` gives its phase, and
+/// learns its index.
+pub(crate) async fn phased_fixture<Config>(
+	phases: usize,
+	config: Config,
+) -> Result<Option<(usize, Fixture)>>
+where
+	Config: FnOnce(usize) -> Figment,
+{
 	let thread = current_thread();
 	let name = thread
 		.name()
 		.ok_or_else(|| err!("service fixture requires a named test thread"))?;
 
-	match (var_os(CHILD_TEST_ENV), var_os(CHILD_DATABASE_ENV)) {
-		| (None, None) => {
-			run_test(name).await?;
+	match (var_os(CHILD_TEST_ENV), var_os(CHILD_DATABASE_ENV), var(CHILD_PHASE_ENV)) {
+		| (None, None, _) => {
+			run_test(name, phases).await?;
 			Ok(None)
 		},
-		| (Some(child), Some(path)) if child == name => {
-			let fixture = build(config, Path::new(&path)).await?;
+		| (Some(child), Some(path), Ok(phase)) if child == name => {
+			let phase: usize = phase.parse()?;
 
-			Ok(Some(fixture))
+			if phase >= phases {
+				return Err!("service fixture has no phase {phase}");
+			}
+
+			let fixture = build(config(phase), Path::new(&path)).await?;
+
+			Ok(Some((phase, fixture)))
 		},
 		| _ => Err!("service fixture child markers do not match {name}"),
 	}
 }
 
-async fn run_test(name: &str) -> Result {
+async fn run_test(name: &str, phases: usize) -> Result {
 	let path = temp_dir().join("tuwunel").join(random_string(32));
-	let command = StdCommand::new(current_exe()?);
-	let command = command_without_env_prefixes(command, &["CONDUIT_", "CONDUWUIT_", "TUWUNEL_"]);
-	let status = Command::from(command)
-		.arg(concat!("-", "-exact"))
-		.arg(name)
-		.env(CHILD_TEST_ENV, name)
-		.env(CHILD_DATABASE_ENV, &path)
-		.kill_on_drop(true)
-		.status()
-		.await?;
+	let failed = (0..phases)
+		.try_stream()
+		.try_filter_map(async |phase| {
+			let status = run_phase(name, &path, phase).await?;
+			let failed = status
+				.success()
+				.is_false()
+				.then_some((phase, status));
+
+			Ok(failed)
+		});
+
+	let failed = pin!(failed).try_next().await?;
 
 	// Arm cleanup only after reaping; cancellation must not remove an open database.
 	let path = DatabasePath(path);
 
-	if !status.success() {
-		return Err!("isolated service test {name} failed with {status}");
+	if let Some((phase, status)) = failed {
+		return Err!("isolated service test {name} phase {phase} failed with {status}");
 	}
 
 	if !path.0.is_dir() {
@@ -137,6 +167,22 @@ async fn run_test(name: &str) -> Result {
 	}
 
 	Ok(())
+}
+
+async fn run_phase(name: &str, path: &Path, phase: usize) -> Result<ExitStatus> {
+	let command = StdCommand::new(current_exe()?);
+	let command = command_without_env_prefixes(command, &["CONDUIT_", "CONDUWUIT_", "TUWUNEL_"]);
+	let status = Command::from(command)
+		.arg(concat!("-", "-exact"))
+		.arg(name)
+		.env(CHILD_TEST_ENV, name)
+		.env(CHILD_DATABASE_ENV, path)
+		.env(CHILD_PHASE_ENV, phase.to_string())
+		.kill_on_drop(true)
+		.status()
+		.await?;
+
+	Ok(status)
 }
 
 async fn build(config: Figment, path: &Path) -> Result<Fixture> {
