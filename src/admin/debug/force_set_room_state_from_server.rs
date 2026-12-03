@@ -11,7 +11,6 @@ use tuwunel_core::{
 		IterStream, ReadyExt,
 		stream::{BroadbandExt, WidebandExt},
 	},
-	warn,
 };
 use tuwunel_matrix::{
 	Event, RoomVersionRules,
@@ -63,21 +62,6 @@ pub(super) async fn force_set_room_state_from_server(
 			event_id: first_pdu.event_id().to_owned(),
 		})
 		.await?;
-
-	for pdu in remote_state_response.pdus.clone() {
-		match self
-			.services
-			.event_handler
-			.parse_incoming_pdu(&pdu)
-			.await
-		{
-			| Ok(t) => t,
-			| Err(e) => {
-				warn!("Could not parse PDU, ignoring: {e}");
-				continue;
-			},
-		};
-	}
 
 	info!("Acquiring server signing keys for response events");
 	self.services
