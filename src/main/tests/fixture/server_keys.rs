@@ -5,17 +5,18 @@
 
 use std::time::Duration;
 
-use serde_json::{from_value, json};
+use serde_json::{Value, from_value, json};
 use tuwunel_core::{
 	Result, err,
 	ruma::{
-		CanonicalJsonObject, MilliSecondsSinceUnixEpoch, ServerName,
+		CanonicalJsonObject, MilliSecondsSinceUnixEpoch, RoomVersionId, ServerName,
 		room_version_rules::RedactionRules,
 		serde::Base64,
 		signatures::{Ed25519KeyPair, sign_event, sign_json},
 	},
 	utils::time::timepoint_from_now,
 };
+use tuwunel_matrix::room_version::rules;
 
 /// Generate a fresh Ed25519 key pair under the given key version.
 ///
@@ -47,6 +48,24 @@ pub(crate) fn key_document(
 	});
 
 	signed(from_value(document)?, name, key)
+}
+
+/// Returns an invite's event with the server's signature added under each key,
+/// as an invitee's server signs an invite it accepts.
+///
+/// Each signature covers the event's redacted form under the rules of the room
+/// version the invite names.
+pub(crate) fn countersigned_invite(
+	invite: &Value,
+	name: &ServerName,
+	keys: &[&Ed25519KeyPair],
+) -> Result<CanonicalJsonObject> {
+	let room_version: RoomVersionId = from_value(invite["room_version"].clone())?;
+	let rules = rules(&room_version)?;
+	let event = from_value(invite["event"].clone())?;
+
+	keys.iter()
+		.try_fold(event, |event, key| signed_event(event, name, key, &rules.redaction))
 }
 
 /// Signs an event as the given server, under the given redaction rules.

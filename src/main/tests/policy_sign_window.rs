@@ -19,7 +19,7 @@ use axum::{
 	body::Bytes,
 	extract::State,
 	http::{HeaderMap, Request, StatusCode, Uri, header::AUTHORIZATION},
-	routing::{get, post},
+	routing::{get, post, put},
 };
 use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::{
@@ -28,7 +28,7 @@ use futures::{
 };
 use reqwest::Method;
 use serde_json::{
-	Value, from_str, from_value, json,
+	Value, from_slice, from_str, from_value, json,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
 use tokio::{sync::Notify, task::JoinSet, time::timeout};
@@ -72,7 +72,12 @@ use self::{
 	client::{Client, register},
 	federation::send_as,
 	fixture::boot,
-	server_keys::{key_document, key_pair},
+	placement::{
+		a_message_backfilled_meanwhile_is_refused, a_relayed_copy_waits_for_the_append,
+		a_send_backfilled_first_is_refused, a_send_backfilled_first_was_not_stored,
+		an_invite_backfilled_first_is_refused, backfill_skips_an_event_being_appended,
+	},
+	server_keys::{countersigned_invite, key_document, key_pair},
 	state_cache::membership_update,
 	sticky::a_refused_withheld_event_loses_its_visibility,
 	wait::{WAIT, waiting},
@@ -82,7 +87,8 @@ mod client;
 #[expect(dead_code)] // Membership routes are not driven here.
 mod federation;
 mod fixture;
-#[expect(dead_code)] // Only the key helpers are used here.
+#[path = "policy_sign_window/placement.rs"]
+mod placement;
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
 #[path = "fixture/sign.rs"]
@@ -127,7 +133,8 @@ const HANG: Duration = Duration::from_mins(1);
 /// It signs every event it is asked about, except that it parks the next request
 /// about one room until the test releases it and refuses every request about
 /// another. It records each event it is asked about, and counts the requests
-/// that carry this server's X-Matrix signature.
+/// that carry this server's X-Matrix signature. It also countersigns an invite
+/// to one of its users, as the invitee's server.
 struct Policy {
 	name: OwnedServerName,
 	key: Ed25519KeyPair,
@@ -183,11 +190,13 @@ type Stub = JoinSet<io::Result<()>>;
 ///
 /// Others may append meanwhile; a state change rebuilds the message and signs
 /// it again under the lock. Messages in one room still take turns, a retried
-/// transaction waits for the first, a redaction keeps the room held, a refusal
-/// stores nothing and a copy relayed back during the window is not stored
-/// twice, nor is one of a redaction, which waits for the room. A sticky event
-/// withheld by the room's state loses its visibility once the policy server
-/// refuses it.
+/// transaction waits for the first, a redaction keeps the room held and a
+/// refusal stores nothing. A copy relayed back is stored once, whether it
+/// arrives during the window, waits for a redaction's room or arrives while the
+/// send appends. Backfill and a send of one event store it once, and a send or
+/// a remote invite whose event backfill stored first fails with a conflict. A
+/// sticky event withheld by the room's state loses its visibility once the
+/// policy server refuses it.
 #[test]
 fn policy_signing_leaves_the_room_unlocked() -> Result {
 	let options = STUB_OPTIONS
@@ -241,6 +250,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_refusal_stores_nothing(&h, &h.room(7).await?).await?;
 	a_relayed_copy_is_stored_once(&h, &h.room(8).await?).await?;
 	a_relayed_redaction_waits_for_its_signer(&h, &h.room(11).await?).await?;
+	a_relayed_copy_waits_for_the_append(&h, &h.room(12).await?).await?;
+	a_send_backfilled_first_is_refused(&h, &h.room(13).await?).await?;
+	backfill_skips_an_event_being_appended(&h, &h.room(14).await?).await?;
+	a_message_backfilled_meanwhile_is_refused(&h, &h.room(15).await?).await?;
+	a_send_backfilled_first_was_not_stored(&h, &h.room(16).await?).await?;
+	an_invite_backfilled_first_is_refused(&h, &h.room(17).await?).await?;
 	a_refused_withheld_event_loses_its_visibility(&h, &h.room(10).await?).await?;
 
 	policy.all_authorized()
@@ -296,9 +311,9 @@ fn loopback_name(listener: &TcpListener) -> Result<OwnedServerName> {
 
 /// Serves a policy server on the listener, answering as `name`.
 ///
-/// It holds each signing request to this server's X-Matrix signature, and
-/// serves its own key document so that it can relay events here. Dropping the
-/// returned set stops it.
+/// It holds each signing request to this server's X-Matrix signature, serves
+/// its own key document so that it can relay events here, and countersigns
+/// invites. Dropping the returned set stops it.
 async fn policy_server(
 	services: &Services,
 	listener: TcpListener,
@@ -347,6 +362,7 @@ async fn policy_server(
 	let app = Router::new()
 		.route("/_matrix/policy/v1/sign", post(sign))
 		.route("/_matrix/key/v2/server", get(server_keys))
+		.route("/_matrix/federation/v2/invite/{*rest}", put(countersign))
 		.fallback(accept)
 		.with_state(policy.clone());
 
@@ -596,8 +612,16 @@ async fn a_refusal_stores_nothing(h: &Harness<'_>, room_id: &RoomId) -> Result {
 ///
 /// The policy server relays the copy in a transaction, which this server
 /// stores while the room is unlocked, and the send answers it rather than
-/// storing the message again.
+/// storing the message again. The copy keeps the state it was accepted on.
 async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Result {
+	let state = h
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	let state = h.state_ids(state).await?;
+	let members = h.members(room_id).await;
 	let content = text("relayed");
 	let sent = h.park_and_send(&h.alice, room_id, MESSAGE, "t8", &content);
 	let sent = pin!(sent);
@@ -620,12 +644,23 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 
 	let results: Value = from_str(&body)?;
 	let rows = h.timeline_row_count(room_id, &event_id).await;
+	let state_before = h
+		.services
+		.state
+		.pdu_shortstatehash(&event_id)
+		.await?;
+
+	let state_before = h.state_ids(state_before).await?;
 
 	assert_eq!(status, 200, "the transaction was refused: {body}");
 	assert_eq!(results["pdus"][event_id.as_str()], json!({}), "the copy was refused: {body}");
 	assert!(stored_meanwhile, "the relayed copy was not stored while the send waited");
 	assert_eq!(answered, event_id);
 	assert_eq!(rows, 1, "the relayed message has more than one timeline row");
+	assert!(!h.outlier(&event_id).await?, "the accepted copy kept its outlier row");
+	assert_eq!(state_before, state, "the copy's state before is not the room's");
+	assert_eq!(h.extremities(room_id).await, from_ref(&event_id));
+	assert_eq!(h.members(room_id).await, members);
 
 	Ok(())
 }
@@ -888,6 +923,18 @@ async fn outlier(&self, event_id: &EventId) -> Result<bool> {
 		.map(|row| row.is_some())
 }
 
+/// Reads a snapshot's state, to compare by content rather than by snapshot ID.
+///
+/// A local state event's snapshot takes a fresh ID, so the federation path can
+/// store the same state again under another.
+#[implement(Harness, params = "<'_>")]
+async fn state_ids(&self, shortstatehash: u64) -> Result<Vec<(u64, OwnedEventId)>> {
+	self.services
+		.state_accessor
+		.state_full_ids_complete(shortstatehash)
+		.await
+}
+
 #[implement(Harness, params = "<'_>")]
 async fn members(&self, room_id: &RoomId) -> Vec<OwnedUserId> {
 	self.services
@@ -973,8 +1020,7 @@ async fn sign(
 	headers: HeaderMap,
 	body: Bytes,
 ) -> (StatusCode, Json<Value>) {
-	let event: CanonicalJsonObject =
-		serde_json::from_slice(&body).expect("the request body is an event");
+	let event: CanonicalJsonObject = from_slice(&body).expect("the request body is an event");
 
 	let room_id = field(&event, "room_id").map(ToOwned::to_owned);
 	let in_room = |room: &OwnedRoomId| Some(room.as_str()) == room_id.as_deref();
@@ -1082,6 +1128,19 @@ fn all_authorized(&self) -> Result {
 /// This server fetches it to check the transactions the policy server relays.
 async fn server_keys(State(policy): State<Arc<Policy>>) -> Json<CanonicalJsonObject> {
 	Json(policy.keys.clone())
+}
+
+async fn countersign(
+	State(policy): State<Arc<Policy>>,
+	body: Bytes,
+) -> (StatusCode, Json<Value>) {
+	let invite: Value = from_slice(&body).unwrap_or_default();
+
+	match countersigned_invite(&invite, &policy.name, &[&policy.server_key]) {
+		| Ok(event) => (StatusCode::OK, Json(json!({ "event": event }))),
+		| Err(error) =>
+			(StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error.to_string() }))),
+	}
 }
 
 /// Accepts every other federation request.

@@ -22,7 +22,7 @@ use axum::{
 	routing::{get, post},
 };
 use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
-use serde_json::{Value, from_slice, from_value, json};
+use serde_json::{Value, from_slice, json};
 use tokio::{
 	sync::Barrier,
 	task::JoinSet,
@@ -40,7 +40,7 @@ use tuwunel_service::Services;
 
 use super::{
 	DECOY, FORGED, POLICY, POLICY_KEY_ID, REFUSED, RETRIED, STALLED, UNSIGNED,
-	server_keys::{key_document, key_pair, signed_event},
+	server_keys::{countersigned_invite, key_document, key_pair, signed_event},
 };
 
 pub(super) type Stub = JoinSet<io::Result<()>>;
@@ -247,23 +247,9 @@ async fn answer(
 /// case then reports.
 #[implement(Peer)]
 fn countersign(&self, invite: &Value, keys: &[&Ed25519KeyPair]) -> (StatusCode, Json<Value>) {
-	match self.countersigned(invite, keys) {
+	match countersigned_invite(invite, &self.name, keys) {
 		| Ok(event) => (StatusCode::OK, Json(json!({ "event": event }))),
 		| Err(error) =>
 			(StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error.to_string() }))),
 	}
-}
-
-/// Returns the invite's event with the stub's signature added under each key.
-///
-/// Each signature covers the event's redacted form under the rules of the room
-/// version the invite names, as an invitee's server signs an invite it accepts.
-#[implement(Peer)]
-fn countersigned(&self, invite: &Value, keys: &[&Ed25519KeyPair]) -> Result<CanonicalJsonObject> {
-	let room_version: RoomVersionId = from_value(invite["room_version"].clone())?;
-	let rules = rules(&room_version)?;
-	let event = from_value(invite["event"].clone())?;
-
-	keys.iter()
-		.try_fold(event, |event, key| signed_event(event, &self.name, key, &rules.redaction))
 }

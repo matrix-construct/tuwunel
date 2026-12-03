@@ -194,6 +194,22 @@ pub async fn lock_send(&self, room_id: &RoomId) -> SendGuard {
 	}
 }
 
+/// Takes an event's evaluation guard for a path that must place the event
+/// itself.
+///
+/// A placement another holder made first, normal or backfilled, is refused as
+/// a conflict before the caller writes anything.
+#[implement(Service)]
+pub async fn claim_event(&self, event_id: &EventId) -> Result<EventMutexGuard> {
+	let (guard, placed) = self.lock_event(event_id).await?;
+
+	if placed.is_some() {
+		return Err!(Conflict("The event is already in the room."));
+	}
+
+	Ok(guard)
+}
+
 /// Takes an event's evaluation guard, then reads whether the event is already
 /// in the timeline.
 ///
@@ -321,6 +337,27 @@ pub async fn add_verified_outlier(
 	if !kept {
 		self.add_pdu_outlier(event_id, pdu);
 	}
+}
+
+/// Stores a federation event as an outlier unless the timeline already holds
+/// it.
+///
+/// The lookup and the write run under the event's evaluation guard, released
+/// on return, so a copy another path accepted first gains no outlier row after
+/// its promotion deleted the last one. A failed lookup writes nothing.
+#[implement(Service)]
+pub async fn add_outlier_unless_accepted(
+	&self,
+	event_id: &EventId,
+	pdu: &CanonicalJsonObject,
+) -> Result {
+	let (_event, placed) = self.lock_event(event_id).await?;
+
+	if placed.is_none() {
+		self.add_pdu_outlier(event_id, pdu);
+	}
+
+	Ok(())
 }
 
 /// Stores an event as an outlier outside the accepted room timeline.
@@ -981,6 +1018,26 @@ pub async fn non_outlier_pdu_exists(&self, event_id: &EventId) -> Result {
 	let pduid = self.get_pdu_id(event_id).await?;
 
 	self.db.pduid_pdu.exists(&pduid).await
+}
+
+/// Returns the timeline ID of an event appended to the live timeline.
+///
+/// A backfilled placement is history no live append made, so it reads as none,
+/// as do a mapping whose row is missing and a failed read.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+pub async fn live_pdu_id(&self, event_id: &EventId) -> Option<RawPduId> {
+	let pdu_id = self
+		.get_pdu_id(event_id)
+		.await
+		.ok()
+		.filter(|pdu_id| matches!(pdu_id, RawPduId::Normal(_)))?;
+
+	self.db
+		.pduid_pdu
+		.exists(&pdu_id)
+		.map(|row| row.is_ok().then_some(pdu_id))
+		.await
 }
 
 /// Checks whether an event has an outlier row.

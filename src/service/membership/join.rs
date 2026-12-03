@@ -473,6 +473,12 @@ async fn join_remote(
 	.boxed() // cold arm: remote-join auth check
 	.await?;
 
+	let _event = self
+		.services
+		.timeline
+		.claim_event(&event_id)
+		.await?;
+
 	self.apply_send_join_state(room_id, &state, &state_lock)
 		.await?;
 

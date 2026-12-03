@@ -79,10 +79,11 @@ pub fn build_and_append_pdu<'a>(
 /// Builds and persists a locally authored room event, telling a failure after
 /// storage apart from one before it.
 ///
-/// An outer error means no timeline row for the event could be found after the
-/// failure. An inner error comes from work done after the event entered the
-/// timeline, such as its side effects or federation enqueue, so the event
-/// exists under the returned ID.
+/// An outer error means the event has no live timeline row after the failure;
+/// a backfilled copy is history this send never appended, so it counts as none.
+/// An inner error comes from work done after the event entered the timeline,
+/// such as its side effects or federation enqueue, so the event exists under
+/// the returned ID.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "build_and_append"
@@ -111,9 +112,10 @@ pub async fn build_and_store_pdu(
 		return Ok((event_id, Ok(())));
 	};
 
-	match self.non_outlier_pdu_exists(&event_id).await {
-		| Ok(()) => Ok((event_id, Err(error))),
-		| Err(_) => Err(error),
+	if self.live_pdu_id(&event_id).await.is_some() {
+		Ok((event_id, Err(error)))
+	} else {
+		Err(error)
 	}
 }
 
@@ -184,10 +186,8 @@ pub async fn build_and_append_message(
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 
 	// A server holding the event, its policy server among them, relayed it back.
-	if let Some(pdu_id) = self.get_pdu_id(pdu.event_id()).await.optional()? {
-		self.enqueue_federation(&pdu, &pdu_id).await?;
-
-		return Ok(pdu.event_id().to_owned());
+	if let Some(pdu_id) = self.get_pdu_id(pdu.event_id()).await.present()? {
+		return self.already_placed(&pdu, &pdu_id).await;
 	}
 
 	let current = self
@@ -440,11 +440,14 @@ async fn check_signed_pdu(&self, pdu: &PduEvent, sender: &UserId) -> Result {
 	Ok(())
 }
 
-/// Stores a checked and signed event under the room's state guard, then queues
-/// it for federation.
+/// Stores a checked and signed event under the room's state guard and its
+/// evaluation guard, then queues it for federation.
 ///
-/// `leaves` replace the room's forward extremities. A queueing failure is
-/// returned for an event already in the room.
+/// `leaves` replace the room's forward extremities. A create event naming a
+/// room already held is refused as in use. An event another path placed first
+/// in the live timeline is queued for federation and its ID returned; one
+/// placed as backfilled history is a conflict. None of these stores the event or
+/// its state. A queueing failure is returned for an event already in the room.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn store_signed_pdu<'a, Leaves>(
@@ -457,9 +460,18 @@ async fn store_signed_pdu<'a, Leaves>(
 where
 	Leaves: Iterator<Item = &'a EventId> + Send + 'a,
 {
+	// A hashed room ID names its create event, so the reservation refuses a
+	// repeated create before the claim would answer it as relayed.
 	//TODO: Use proper room version here
 	if *pdu.kind() == TimelineEventType::RoomCreate && pdu.room_id().server_name().is_none() {
 		self.reserve_room_id(pdu.room_id()).await?;
+	}
+
+	// A server the event was disclosed to may have relayed it back meanwhile.
+	let (_event, placed) = self.lock_event(pdu.event_id()).await?;
+
+	if let Some(pdu_id) = placed {
+		return self.already_placed(pdu, &pdu_id).await;
 	}
 
 	// Store the event snapshot first; append_pdu installs current state after
@@ -472,6 +484,22 @@ where
 		.await?;
 
 	self.enqueue_federation(pdu, &pdu_id).await?;
+
+	Ok(pdu.event_id().to_owned())
+}
+
+/// Answers a local send whose event another path placed in the timeline first.
+///
+/// A copy relayed into the live timeline is the event sent, so it is queued for
+/// federation as a stored send is. A backfilled copy is history whose live
+/// append never happened here, so the send fails without writing anything.
+#[implement(super::Service)]
+async fn already_placed(&self, pdu: &PduEvent, pdu_id: &RawPduId) -> Result<OwnedEventId> {
+	if matches!(pdu_id, RawPduId::Backfilled(_)) {
+		return Err!(Conflict("The event is already in the room's history."));
+	}
+
+	self.enqueue_federation(pdu, pdu_id).await?;
 
 	Ok(pdu.event_id().to_owned())
 }

@@ -31,7 +31,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	event::gen_event_id_canonical_json,
 	pdu::{
-		Content, PduBuilder, Unsigned, into_outgoing_federation, server_signatures,
+		Content, PduBuilder, RawPduId, Unsigned, into_outgoing_federation, server_signatures,
 		with_only_server_signatures, with_server_signatures,
 	},
 	room_version::rules as room_version_rules,
@@ -402,9 +402,10 @@ async fn countersigned(
 /// The event enters through the receive path's entry for events this server
 /// built, so the gates that path applies to peers do not refuse it after the
 /// invitee has accepted, and it keeps its unsigned data. An outer error means
-/// the invite was not stored. Once it is, the event is sent to the room's
-/// servers; a failure there, or one the receive path reported after storing
-/// it, is the inner error.
+/// the invite is not in the live timeline, even if backfill stored it first as
+/// history. Once it is, the event is sent to the room's servers; a failure
+/// there, or one the receive path reported after storing it, is the inner
+/// error.
 #[implement(Service)]
 async fn accept_invite(
 	&self,
@@ -420,14 +421,16 @@ async fn accept_invite(
 		.await;
 
 	let (pdu_id, accepted) = match accepted {
+		| Ok(Some((RawPduId::Backfilled(_), _))) =>
+			return Err!(Conflict("The invite is already in the room's history.")),
 		| Ok(Some((pdu_id, _))) => (pdu_id, Ok(())),
 		| Ok(None) =>
 			return Err!(Request(InvalidParam(
 				"Could not accept incoming PDU as timeline event."
 			))),
-		| Err(error) => match self.services.timeline.get_pdu_id(event_id).await {
-			| Ok(pdu_id) => (pdu_id, Err(error)),
-			| Err(_) => return Err(error),
+		| Err(error) => match self.services.timeline.live_pdu_id(event_id).await {
+			| Some(pdu_id) => (pdu_id, Err(error)),
+			| None => return Err(error),
 		},
 	};
 

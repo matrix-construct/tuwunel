@@ -207,8 +207,17 @@ async fn knock_room_local_federation_fallback(
 	servers: &[OwnedServerName],
 	state_lock: &RoomMutexGuard,
 ) -> Result {
-	let (pdu, event) = self
+	let (pdu, event, summary) = self
 		.knock_over_federation(sender_user, room_id, reason, servers)
+		.await?;
+
+	let _claim = self
+		.services
+		.timeline
+		.claim_event(pdu.event_id())
+		.await?;
+
+	self.record_knock(room_id, sender_user, &pdu, summary)
 		.await?;
 
 	info!("Appending room knock event locally");
@@ -235,18 +244,20 @@ async fn knock_room_helper_remote(
 ) -> Result {
 	info!("Knocking over federation.");
 
-	self.knock_over_federation(sender_user, room_id, reason, servers)
+	let (pdu, _, summary) = self
+		.knock_over_federation(sender_user, room_id, reason, servers)
 		.await?;
 
-	Ok(())
+	self.record_knock(room_id, sender_user, &pdu, summary)
+		.await
 }
 
-/// Knocks through a server in the room and records the user's knock.
+/// Knocks through a server in the room, leaving the caller to record the
+/// user's knock.
 ///
-/// Fails when this server does not support the remote room version. The
-/// membership is recorded with the room summary from the accepting server's
-/// response, as checked by [`Self::knock_summary`]. Returns the knock both
-/// parsed and as the JSON this server signed.
+/// Fails when this server does not support the remote room version. Returns the
+/// knock both parsed and as the JSON this server signed, with the room summary
+/// from the accepting server's response, as checked by [`Self::knock_summary`].
 #[implement(Service)]
 async fn knock_over_federation(
 	&self,
@@ -254,7 +265,7 @@ async fn knock_over_federation(
 	room_id: &RoomId,
 	reason: Option<String>,
 	servers: &[OwnedServerName],
-) -> Result<(PduEvent, CanonicalJsonObject)> {
+) -> Result<(PduEvent, CanonicalJsonObject, Summary)> {
 	let (make_knock_response, remote_server) = self
 		.make_knock_request(sender_user, room_id, servers)
 		.await?;
@@ -288,10 +299,7 @@ async fn knock_over_federation(
 		.knock_summary(room_id, &room_version_id, &pdu, send_knock_response.knock_room_state)
 		.await?;
 
-	self.record_knock(room_id, sender_user, &pdu, summary)
-		.await?;
-
-	Ok((pdu, knock_event))
+	Ok((pdu, knock_event, summary))
 }
 
 #[implement(Service)]

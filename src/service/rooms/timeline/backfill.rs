@@ -902,6 +902,14 @@ pub async fn backfill_pdu(
 		return Ok(withheld);
 	}
 
+	// A local send holds no federation mutex, so it may have appended the event.
+	let (event, placed) = self.lock_event(&event_id).await?;
+
+	if placed.is_some() {
+		debug!(%event_id, "Accepted while backfill checked it");
+		return Ok(Backfilled::Skipped);
+	}
+
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
 	// A pdu_id is not returned from handle_incoming_pdu() when accepting a new
@@ -923,6 +931,7 @@ pub async fn backfill_pdu(
 		&value,
 	);
 	drop(insert_lock);
+	drop(event);
 
 	match pdu.kind {
 		| TimelineEventType::RoomMessage => {
