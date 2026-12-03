@@ -70,11 +70,13 @@ not move or delete the file. The database directory is often readable only by
 root, so open a root shell there first (`sudo -i`, then `cd` to the directory
 from step 1). Then run these commands, with `f=` set to the file name from
 step 1. If the copy or the size lookup fails, they stop before the file is
-changed:
+changed. Each run names its copy with the time it ran, so running them again
+never replaces an earlier copy:
 
 ```
 f=821827.log
-cp "$f" ~/"$f".bak &&
+b=~/"$f".$(date +%Y%m%d-%H%M%S).bak
+cp "$f" "$b" &&
 size=$(stat -c %s "$f") &&
 truncate -s 0 "$f" &&
 truncate -s "$size" "$f"
