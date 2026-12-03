@@ -57,8 +57,11 @@ sudo ls -l /proc/$(systemctl show -P MainPID tuwunel)/fd | grep '\.log'
 The output ends with an arrow and the file's path, for example
 `-> /var/lib/tuwunel/821827.log`. That folder is the database directory. Under
 Docker the path is inside the container. To find the same folder on the host,
-run `docker inspect -f '{{json .Mounts}}' <container>` and use the `Source` of
-the mount whose `Destination` begins that path.
+run `docker inspect -f '{{json .Mounts}}' <container>` and pick the mount whose
+`Destination` begins that path (the longest one, if several do). On the host,
+the folder is that mount's `Source` followed by the rest of the path. For
+example, with `Destination` `/data` and `Source` `/srv/matrix`, the folder
+`/data/tuwunel` is `/srv/matrix/tuwunel` on the host.
 
 **2. Stop the server.** It writes nothing while it is stuck, so stopping it
 without waiting is safe: `docker stop -t 0 <container>`. With systemd,
