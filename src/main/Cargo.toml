@@ -355,3 +355,8 @@ harness = false
 [[bench]]
 name = "federation"
 harness = false
+
+[[bench]]
+name = "append"
+path = "benches/append/main.rs"
+harness = false

@@ -1,0 +1,361 @@
+//! Times what runs beside a workload's load: client requests, delivery sinks
+//! and effect checks, each from outside the server.
+
+use std::{
+	collections::{HashMap, HashSet},
+	panic::resume_unwind,
+	sync::{Arc, Mutex},
+	time::{Duration, Instant},
+};
+
+use futures::{
+	FutureExt, Stream, StreamExt, TryStreamExt,
+	stream::{try_unfold, unfold},
+};
+use serde_json::{Value, json};
+use tokio::{
+	net::TcpListener,
+	runtime::Handle,
+	sync::{
+		mpsc::{UnboundedReceiver, unbounded_channel},
+		watch::Receiver,
+	},
+	task::JoinSet,
+	time::{sleep, timeout},
+};
+use tuwunel_core::{
+	Err, Result, err, implement,
+	itertools::Itertools,
+	ruma::{EventId, OwnedEventId, RoomId},
+	utils::stream::TryReadyExt,
+};
+use tuwunel_service::Services;
+
+use crate::{client::Client, stub::serve as serve_stub};
+
+/// How often an effect observer looks again for an effect not yet there.
+const POLL: Duration = Duration::from_micros(200);
+
+/// How often a sink is counted while its deliveries drain.
+const SETTLE_POLL: Duration = Duration::from_millis(10);
+
+/// How long an observer waits for one thing before failing the run.
+const DEADLINE: Duration = Duration::from_mins(2);
+
+/// Receipts pause this long between posts, so the poster does not saturate
+/// the room.
+const RECEIPT_PAUSE: Duration = Duration::from_millis(10);
+
+/// Delivered event ids accumulate here with their arrival times, in arrival
+/// order.
+type Arrivals = Arc<Mutex<Vec<(Instant, OwnedEventId)>>>;
+
+/// A sink settles on the arrivals of these events, borrowed from the workload's
+/// own record of what it sent.
+pub(crate) type EventIds<'a> = HashSet<&'a EventId>;
+
+/// Each settled event maps to the arrival of its last expected copy.
+pub(crate) type Completions<'a> = HashMap<&'a EventId, Instant>;
+
+/// A tally maps each sent event to its arrivals so far and the latest of them.
+type Tally<'a> = HashMap<&'a EventId, (usize, Instant)>;
+
+/// A loopback HTTP endpoint records which events were delivered to it, and
+/// when.
+pub(crate) struct Sink {
+	/// The endpoint's base URL.
+	pub(crate) url: String,
+
+	arrivals: Arrivals,
+
+	/// The server loop and the recorder; dropping the sink aborts both.
+	tasks: JoinSet<Result>,
+}
+
+/// Takes the `since` token for a client's first incremental `/sync`.
+///
+/// A workload takes it before its clock starts, so every sync in the window is
+/// timed.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn opening_since(client: &Client<'_>) -> Result<String> {
+	client
+		.get("sync?timeout=0")
+		.map(|opening| opening.and_then(next_batch))
+		.await
+}
+
+/// Times incremental `/sync` requests from `since`, back to back, until
+/// `finished` turns true.
+///
+/// A run that ends before one is timed fails rather than report no latency.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn sync_latencies(
+	client: &Client<'_>,
+	since: String,
+	finished: &Receiver<bool>,
+) -> Result<Vec<Duration>> {
+	try_unfold(since, async |since| {
+		if *finished.borrow() {
+			return Ok(None);
+		}
+
+		let started = Instant::now();
+		let response = client
+			.get(&format!("sync?timeout=0&since={since}"))
+			.await?;
+
+		let latency = started.elapsed();
+
+		Ok(Some((latency, next_batch(response)?)))
+	})
+	.try_collect()
+	.map(|latencies| latencies.and_then(sampled))
+	.await
+}
+
+/// Times `m.read` receipts for the room's latest event, until `finished` turns
+/// true.
+///
+/// Each sample covers one request; the pause before it is not counted. A run
+/// that ends before one is timed fails rather than report no latency.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn receipt_latencies(
+	client: &Client<'_>,
+	room_id: &RoomId,
+	latest: &Receiver<OwnedEventId>,
+	finished: &Receiver<bool>,
+) -> Result<Vec<Duration>> {
+	try_unfold((), async |()| {
+		if *finished.borrow() {
+			return Ok(None);
+		}
+
+		sleep(RECEIPT_PAUSE).await;
+
+		let started = Instant::now();
+		let path = format!("rooms/{room_id}/receipt/m.read/{}", *latest.borrow());
+
+		client.post(&path, &json!({})).await?;
+
+		Ok(Some((started.elapsed(), ())))
+	})
+	.try_collect()
+	.map(|latencies| latencies.and_then(sampled))
+	.await
+}
+
+/// Fails an observer that timed no request, whose percentiles would read as
+/// zeros.
+fn sampled(latencies: Vec<Duration>) -> Result<Vec<Duration>> {
+	if latencies.is_empty() {
+		return Err!("An observer timed no request before the load finished.");
+	}
+
+	Ok(latencies)
+}
+
+/// Returns when each item's effect was first seen, oldest first.
+///
+/// One item is checked at a time, every `POLL`, so an effect that completes
+/// out of order is seen when the items before it are. An effect still absent
+/// after `DEADLINE` fails the run, as does a check that fails.
+// AsyncFn cannot express a Send bound on its call future without an unstable
+// associated type, and every caller drives this on the bench's own task.
+#[expect(clippy::future_not_send)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn completions<Items, Item, Check>(
+	items: Items,
+	check: Check,
+) -> Result<Vec<(Item, Instant)>>
+where
+	Items: Stream<Item = Item>,
+	Check: AsyncFn(&Item) -> Result<bool>,
+{
+	items
+		.then(async |item| {
+			let seen = timeout(DEADLINE, first_seen(&item, &check))
+				.await
+				.map_err(|_| err!("An effect never completed."))??;
+
+			Ok((item, seen))
+		})
+		.try_collect()
+		.await
+}
+
+/// Checks `item` every `POLL` until `check` holds, returning when it did.
+#[expect(clippy::future_not_send)]
+async fn first_seen<Item, Check>(item: &Item, check: &Check) -> Result<Instant>
+where
+	Check: AsyncFn(&Item) -> Result<bool>,
+{
+	while !check(item).await? {
+		sleep(POLL).await;
+	}
+
+	Ok(Instant::now())
+}
+
+/// Serves a sink on a loopback port.
+///
+/// The sink owns the tasks serving and recording it.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn serve_sink(services: &Services) -> Result<Sink> {
+	let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	let (sent, received) = unbounded_channel();
+	let arrivals = Arrivals::default();
+	let tasks = sink_tasks(
+		services.server.runtime(),
+		serve_stub(listener, sent).map(Ok),
+		record(received, arrivals.clone()),
+	);
+
+	Ok(Sink { url, arrivals, tasks })
+}
+
+fn sink_tasks<Serve, Record>(runtime: &Handle, serve: Serve, record: Record) -> JoinSet<Result>
+where
+	Serve: Future<Output = Result> + Send + 'static,
+	Record: Future<Output = Result> + Send + 'static,
+{
+	let mut tasks = JoinSet::new();
+
+	tasks.spawn_on(serve, runtime);
+	tasks.spawn_on(record, runtime);
+	tasks
+}
+
+/// Records when each request arrived, then the events it carried.
+///
+/// The arrival is the instant the recorder takes the request off its queue;
+/// the recorder waits on that queue, so only a backlog of requests delays it.
+/// A body that is not JSON, or that names an invalid event id, stops the
+/// recorder with that error.
+async fn record(received: UnboundedReceiver<(String, Vec<u8>)>, arrivals: Arrivals) -> Result {
+	unfold(received, async |mut received| {
+		received
+			.recv()
+			.await
+			.map(|request| (request, received))
+	})
+	.map(Ok)
+	.ready_try_for_each(|(_, body)| {
+		let arrived = Instant::now();
+		let body: Value = serde_json::from_slice(&body)?;
+
+		event_ids(&body).process_results(|delivered| {
+			let delivered = delivered.map(|event_id| (arrived, event_id));
+
+			arrivals.lock().expect("locked").extend(delivered);
+		})
+	})
+	.await
+}
+
+/// Returns the event ids an appservice transaction or a push notification
+/// carries.
+///
+/// A body that is neither, such as a ping, carries none.
+fn event_ids(body: &Value) -> impl Iterator<Item = Result<OwnedEventId>> + '_ {
+	let pushed = body["notification"]["event_id"].as_str();
+	let transacted = body["events"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|event| event["event_id"].as_str());
+
+	pushed
+		.into_iter()
+		.chain(transacted)
+		.map(|event_id| EventId::parse(event_id).map_err(Into::into))
+}
+
+/// Takes the `since` token for the next request out of a sync response.
+fn next_batch(mut response: Value) -> Result<String> {
+	match response["next_batch"].take() {
+		| Value::String(since) => Ok(since),
+		| _ => Err!("A sync response lacks a next_batch token."),
+	}
+}
+
+/// Waits until each of `sent`'s events has arrived `copies` times or more, and
+/// returns the latest arrival seen for each.
+///
+/// Arrivals of other events, such as the fixture's, are left out. Falling short
+/// after `DEADLINE` fails the run, as does the sink's server or recorder
+/// stopping; a panic in either is raised again here.
+#[implement(Sink)]
+pub(crate) async fn settle<'a>(
+	self,
+	sent: &EventIds<'a>,
+	copies: usize,
+) -> Result<Completions<'a>> {
+	let Self { arrivals, tasks, .. } = self;
+
+	timeout(DEADLINE, deliveries(&arrivals, tasks, sent, copies))
+		.await
+		.map_err(|_| err!("Deliveries to a sink fell short of {copies} per event."))?
+}
+
+/// Polls `arrivals` every `SETTLE_POLL` until `sent`'s events have their
+/// copies, failing as soon as either task stops.
+async fn deliveries<'a>(
+	arrivals: &Arrivals,
+	mut tasks: JoinSet<Result>,
+	sent: &EventIds<'a>,
+	copies: usize,
+) -> Result<Completions<'a>> {
+	loop {
+		check_tasks(&mut tasks)?;
+
+		let tally = tally(&arrivals.lock().expect("locked"), sent);
+
+		if let Some(completions) = settled(tally, sent.len(), copies) {
+			return Ok(completions);
+		}
+
+		sleep(SETTLE_POLL).await;
+	}
+}
+
+fn check_tasks(tasks: &mut JoinSet<Result>) -> Result {
+	match tasks.try_join_next() {
+		| None => Ok(()),
+		| Some(Err(error)) if error.is_panic() => resume_unwind(error.into_panic()),
+		| Some(Ok(Err(error))) => Err(error),
+		| Some(_) => Err!("A sink's server or recorder stopped."),
+	}
+}
+
+/// Counts the arrivals of `sent`'s events, keeping the latest of each.
+fn tally<'a>(arrivals: &[(Instant, OwnedEventId)], sent: &EventIds<'a>) -> Tally<'a> {
+	arrivals
+		.iter()
+		.filter_map(|(arrived, event_id)| {
+			let event_id: &EventId = event_id;
+			let event_id = sent.get(event_id)?;
+
+			Some((*event_id, *arrived))
+		})
+		.into_grouping_map()
+		.fold_with(
+			|_, &arrived| (0, arrived),
+			|(count, last): (usize, Instant), _, arrived| {
+				(count.saturating_add(1), last.max(arrived))
+			},
+		)
+}
+
+/// Returns each event's latest arrival once all `expected` events have
+/// arrived `copies` times or more.
+fn settled(tally: Tally<'_>, expected: usize, copies: usize) -> Option<Completions<'_>> {
+	let settled = tally.len() == expected && tally.values().all(|&(count, _)| count >= copies);
+
+	settled.then(|| {
+		tally
+			.into_iter()
+			.map(|(event_id, (_, last))| (event_id, last))
+			.collect()
+	})
+}

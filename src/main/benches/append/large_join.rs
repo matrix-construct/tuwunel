@@ -1,0 +1,260 @@
+//! Times the state install of a remote join that brings thousands of members.
+//!
+//! A public room's state grows by five thousand remote members and a thousand
+//! other state events, all signed and stored as outliers before the clock
+//! starts. The clock covers the install a remote join performs under the
+//! room's state lock, where each member forced takes a permit of its own; the
+//! members' permits are told from the install's others by the join positions
+//! they recorded. Beside it, a user alone in an unrelated room runs incremental
+//! syncs.
+
+use std::{borrow::Borrow, collections::BTreeSet, iter::once, sync::Arc, time::Instant};
+
+use futures::{StreamExt, TryStreamExt, future::join};
+use tokio::sync::watch::channel;
+use tuwunel_core::{
+	Err, Result,
+	ruma::{
+		CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+		events::{
+			StateEventType,
+			room::member::{MembershipState, RoomMemberEventContent},
+		},
+		serde::Raw,
+	},
+	smallstr::SmallString,
+	utils::{
+		stream::{IterStream, TryBroadbandExt},
+		string::{format_small_string, to_small_string},
+	},
+};
+use tuwunel_matrix::{StateKey, pdu::PduBuilder};
+use tuwunel_service::{
+	Services,
+	rooms::{
+		short::ShortStateKey,
+		state_compressor::{CompressedState, HashSetCompressStateEvent},
+	},
+};
+
+use crate::{
+	measure::{
+		Hold, growth_fields, hold_span, holds_within, latency_fields, observe_holds,
+		peak_rss_field, read_counts,
+	},
+	observe::{opening_since, sync_latencies},
+	room::{create_room, create_user, quiet_client},
+	spawn_all,
+};
+
+const MEMBERS: usize = 5000;
+
+const SEEDS: usize = 1000;
+
+/// Every forced member belongs to this server.
+const REMOTE: &str = "remote.invalid";
+
+const SEED_TYPE: &str = "org.tuwunel.bench.seed";
+
+/// Each held event names its sender, the state cell it will occupy (its type
+/// and state key) and its content.
+type Held = (OwnedUserId, StateEventType, StateKey, PduBuilder);
+
+/// The room's full state after the join holds one event per state cell.
+type State = Vec<(ShortStateKey, OwnedEventId)>;
+
+/// A forced member's user id, `@m0000:remote.invalid`, fits inline.
+type UserIdBuf = SmallString<[u8; 32]>;
+
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn large_join(services: &Arc<Services>, base: &str) -> Result<String> {
+	let creator = create_user(services, "creator").await?;
+	let room_id = create_room(services, &creator).await?;
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(&room_id)
+		.await?;
+
+	let current = services
+		.state_accessor
+		.state_full_ids_strict(shortstatehash);
+
+	let held = held(&creator)?
+		.stream()
+		.and_then(|held| hold(services, &room_id, held));
+
+	let state: State = current.chain(held).try_collect().await?;
+	let state_events = state.len();
+	let quiet = quiet_client(services, base).await?;
+	let since = opening_since(&quiet).await?;
+	let (finish, finished) = channel(false);
+	let holds = observe_holds(services);
+	let before = read_counts(services)?;
+	let installing = install(Arc::clone(services), room_id.clone(), state);
+	let installs = spawn_all(services, once(installing));
+	let timed = async {
+		let installed = installs.join_all().await.into_iter().next();
+
+		finish.send_replace(true);
+		installed.expect("one install was spawned")
+	};
+
+	let (installed, syncs) = join(timed, sync_latencies(&quiet, since, &finished)).await;
+	let ((started, ended), syncs) = (installed?, syncs?);
+	let after = read_counts(services)?;
+	let joined = services
+		.state_cache
+		.room_joined_count(&room_id)
+		.await?;
+
+	if joined != u64::try_from(MEMBERS.saturating_add(1))? {
+		return Err!("The install left {joined} members joined, not {MEMBERS} and the creator.");
+	}
+
+	let positions = member_positions(services, &room_id).await?;
+	let (members, others): (Vec<Hold>, Vec<Hold>) = holds_within(&holds, started, ended)
+		.into_iter()
+		.partition(|hold| positions.contains(&hold.id));
+
+	if members.len() != MEMBERS {
+		return Err!("The install timed {} member permits, not {MEMBERS}.", members.len());
+	}
+
+	let install_us = ended
+		.saturating_duration_since(started)
+		.as_micros();
+
+	let report = [
+		format!("state_events={state_events} install_us={install_us}"),
+		latency_fields("permit", members.iter().map(|hold| hold.held)),
+		format!("permit_span_us={}", hold_span(&members)),
+		latency_fields("other_permit", others.iter().map(|hold| hold.held)),
+		latency_fields("sync", syncs),
+		growth_fields(&before, &after, MEMBERS.saturating_add(SEEDS)),
+		peak_rss_field()?,
+	]
+	.join(" ");
+
+	Ok(report)
+}
+
+fn held(creator: &UserId) -> Result<impl Iterator<Item = Result<Held>> + '_> {
+	let members = (0..MEMBERS).map(|index| {
+		let user = member(index)?;
+		let state_key: StateKey = user.as_str().into();
+		let content = RoomMemberEventContent::new(MembershipState::Join);
+		let builder = PduBuilder::state(user.as_str(), &content);
+
+		Ok((user, StateEventType::RoomMember, state_key, builder))
+	});
+
+	let content = Raw::new(&CanonicalJsonObject::new())?;
+	let seeds = (0..SEEDS).map(move |index| {
+		let state_key: StateKey = to_small_string(index);
+		let builder = PduBuilder {
+			event_type: SEED_TYPE.into(),
+			content: content.clone(),
+			state_key: Some(state_key.clone()),
+			..PduBuilder::default()
+		};
+
+		Ok((creator.to_owned(), SEED_TYPE.into(), state_key, builder))
+	});
+
+	Ok(members.chain(seeds))
+}
+
+/// Returns the forced member numbered `index`, `@m0000:remote.invalid` for the
+/// first.
+fn member(index: usize) -> Result<OwnedUserId> {
+	let user: UserIdBuf = format_small_string(format_args!("@m{index:04}:{REMOTE}"));
+
+	Ok(UserId::parse(user.as_str())?)
+}
+
+/// Signs one event on the room's head and stores it as an outlier.
+///
+/// The head does not move, since nothing is appended, so every held event
+/// shares it.
+async fn hold(
+	services: &Services,
+	room_id: &RoomId,
+	(sender, event_type, state_key, builder): Held,
+) -> Result<(ShortStateKey, OwnedEventId)> {
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let (event, json) = services
+		.timeline
+		.create_hash_and_sign_event(builder, &sender, room_id, &state_lock)
+		.await?;
+
+	services
+		.timeline
+		.add_pdu_outlier(&event.event_id, &json);
+
+	let shortstatekey = services
+		.short
+		.get_or_create_shortstatekey(&event_type, &state_key)
+		.await;
+
+	Ok((shortstatekey, event.event_id))
+}
+
+/// Installs `state` as a remote join does, holding the room's state lock, and
+/// returns when the install started and ended.
+///
+/// It runs as a task of its own: it seldom yields, so beside the syncs on one
+/// task it would run to its end before the first sync.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn install(
+	services: Arc<Services>,
+	room_id: OwnedRoomId,
+	state: State,
+) -> Result<(Instant, Instant)> {
+	let started = Instant::now();
+	let state_lock = services.state.mutex.lock(&room_id).await;
+	let events = state
+		.iter()
+		.map(|(key, event_id)| (key, event_id.borrow()));
+
+	let compressed: CompressedState = services
+		.state_compressor
+		.compress_state_events(events)
+		.collect()
+		.await;
+
+	drop(state);
+
+	let HashSetCompressStateEvent { shortstatehash, added, removed } = services
+		.state_compressor
+		.save_state(&room_id, Arc::new(compressed))
+		.await?;
+
+	services
+		.state
+		.force_state(&room_id, shortstatehash, added, removed, &state_lock)
+		.await?;
+
+	services
+		.state_cache
+		.update_joined_count(&room_id)
+		.await;
+
+	Ok((started, Instant::now()))
+}
+
+/// Returns the join position the install recorded for each forced member.
+///
+/// A forced join records its permit's id as its position, so these are the
+/// ids of the members' permits.
+async fn member_positions(services: &Services, room_id: &RoomId) -> Result<BTreeSet<u64>> {
+	(0..MEMBERS)
+		.try_stream()
+		.broad_and_then(async |index| {
+			services
+				.state_cache
+				.get_joined_count(room_id, &member(index)?)
+				.await
+		})
+		.try_collect()
+		.await
+}

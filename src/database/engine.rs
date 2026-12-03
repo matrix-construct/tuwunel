@@ -221,6 +221,15 @@ impl Engine {
 			.and_then(|val| val.map_or_else(|| Err!("Property {name:?} not found."), Ok))
 	}
 
+	/// Reads a database-wide property by name.
+	///
+	/// RocksDB keeps the database's own statistics (`rocksdb.dbstats`) with the
+	/// default column family, so a map's family reads them as zeros.
+	pub fn db_property(&self, name: &str) -> Result<String> {
+		result(self.db.property_value(name))
+			.and_then(|val| val.map_or_else(|| Err!("Property {name:?} not found."), Ok))
+	}
+
 	/// Look up a column-family handle by name.
 	///
 	/// The handle refers to a family opened with this database and remains tied
