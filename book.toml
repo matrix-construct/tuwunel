@@ -67,6 +67,7 @@ limit-results = 15
 "/calls/matrix_rtc.html#6-start-docker-containers" = "matrix_rtc/installation.html#6-start-docker-containers"
 "/calls/matrix_rtc.html#61-using-docker-compose" = "matrix_rtc/installation.html#61-using-docker-compose"
 "/calls/matrix_rtc.html#62-using-docker-run" = "matrix_rtc/installation.html#62-using-docker-run"
+"/calls/matrix_rtc.html#additional-configuration" = "matrix_rtc.html#in-this-chapter"
 "/calls/matrix_rtc.html#delayed-events" = "matrix_rtc/events.html#delayed-events"
 "/calls/matrix_rtc.html#sticky-events" = "matrix_rtc/events.html#sticky-events"
 "/calls/matrix_rtc.html#running-both-token-services" = "matrix_rtc/native.html#running-both-token-services"
