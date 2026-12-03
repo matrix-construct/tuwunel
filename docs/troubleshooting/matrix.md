@@ -11,8 +11,9 @@ any one of these methods. Replace `<username>` with your own account name.
 - Open the Tuwunel console (the command line you get by running the server in a
   terminal) and run `users make_user_admin <username>`.
 - Set the `emergency_password` config option, then log in from a web client as
-  the server account (`@conduit`) and invite yourself. Unsetting the password
-  afterward logs out all sessions.
+  the server account (`@conduit`) and invite yourself. Afterward, remove the
+  option and restart the server. The restart logs out every session of the
+  server account. A configuration reload does not.
 
 ## A room created with federation disabled cannot federate later
 
