@@ -16,7 +16,7 @@ pub use data::Data;
 use ruma::{OwnedUserId, RoomAliasId, ServerName, UserId};
 use tuwunel_core::{
 	Result, Server, err, implement,
-	utils::{Secret, resolve_secret},
+	utils::{Secret, resolve_secret, two_phase_counter::HoldObserver},
 };
 
 use crate::service;
@@ -121,6 +121,15 @@ impl Service {
 	/// dispatched to a writer.
 	#[must_use]
 	pub fn pending_count(&self) -> Range<u64> { self.db.pending_count() }
+
+	/// Reports how long each sequence number dispatched from now on is held.
+	///
+	/// The observer receives each number and the time from its dispatch to its
+	/// permit's drop. It runs under the counter's lock, so it must not take a
+	/// count itself. It replaces any observer set before.
+	pub fn observe_count_holds(&self, observer: HoldObserver) {
+		self.db.observe_count_holds(observer);
+	}
 
 	/// Returns the configured local server name.
 	///

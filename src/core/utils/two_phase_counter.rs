@@ -4,9 +4,16 @@ use std::{
 	collections::VecDeque,
 	ops::{Deref, Range},
 	sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
+	time::{Duration, Instant},
 };
 
 use crate::{Result, checked, error, is_equal_to};
+
+/// Receives each timed permit's sequence number and how long it was held.
+///
+/// It runs as the permit drops, under the counter's write lock, so it must not
+/// call back into the counter, and a panic in it panics the drop.
+pub type HoldObserver = Box<dyn Fn(u64, Duration) + Send + Sync>; // type-erasure boundary
 
 /// Two-Phase Counter.
 ///
@@ -45,6 +52,10 @@ pub struct State<F: Fn(u64) -> Result + Send + Sync> {
 	/// Callback to notify updates of the retirement value. This is likely
 	/// called from the destructor of a permit/guard; try not to panic.
 	release: F,
+
+	/// Receives each permit's hold at retirement; permits are timed only
+	/// while one is set.
+	observer: Option<HoldObserver>,
 }
 
 #[clippy::has_significant_drop]
@@ -63,6 +74,9 @@ pub struct Permit<F: Fn(u64) -> Result + Send + Sync> {
 
 	/// Sequence number of this permit.
 	id: u64,
+
+	/// When this permit was dispatched, recorded only under an observer.
+	dispatched_at: Option<Instant>,
 }
 
 impl<F: Fn(u64) -> Result + Send + Sync> Counter<F> {
@@ -77,10 +91,23 @@ impl<F: Fn(u64) -> Result + Send + Sync> Counter<F> {
 
 	/// Obtain a sequence number to conduct write operations for the scope.
 	pub fn next(self: &Arc<Self>) -> Result<Permit<F>> {
-		let (retired, id) = self.write().dispatch()?;
+		let (retired, id, dispatched_at) = self.write().dispatch()?;
 
-		Ok(Permit::<F> { state: self.clone(), retired, id })
+		Ok(Permit::<F> {
+			state: self.clone(),
+			retired,
+			id,
+			dispatched_at,
+		})
 	}
+
+	/// Report how long each permit dispatched from now on is held.
+	///
+	/// The observer runs under the counter's lock as each timed permit
+	/// retires, with its sequence number and the time from dispatch to its
+	/// drop. It replaces any observer set before; a permit timed under the old
+	/// one reports to the new one when it retires.
+	pub fn observe(&self, observer: HoldObserver) { self.write().observer = Some(observer); }
 
 	/// Load the current and dispatched values simultaneously
 	#[inline]
@@ -136,12 +163,14 @@ impl<F: Fn(u64) -> Result + Send + Sync> State<F> {
 			commit,
 			pending: VecDeque::new(),
 			release,
+			observer: None,
 		}
 	}
 
 	/// Dispatch the next sequence number as pending. The retired value is
-	/// calculated as a courtesy while the state is under lock.
-	fn dispatch(&mut self) -> Result<(u64, u64)> {
+	/// calculated as a courtesy while the state is under lock, and the
+	/// dispatch time is taken when an observer is set.
+	fn dispatch(&mut self) -> Result<(u64, u64, Option<Instant>)> {
 		let prev = self.dispatched;
 		let retired = self.retired();
 		let dispatched = checked!(prev + 1)?;
@@ -154,15 +183,18 @@ impl<F: Fn(u64) -> Result + Send + Sync> State<F> {
 		self.pending.push_back(dispatched);
 		self.dispatched = dispatched;
 
-		Ok((retired, dispatched))
+		let dispatched_at = self.observer.as_ref().map(|_| Instant::now());
+
+		Ok((retired, dispatched, dispatched_at))
 	}
 
-	/// Retire the sequence number `id`.
+	/// Retire the sequence number `id`, reporting how long it was `held` when
+	/// the permit was timed.
 	///
 	/// This runs from a destructor, so outside debug assertions a
 	/// desynchronized pending list or a failing release callback is logged
 	/// rather than raised as a panic.
-	fn retire(&mut self, id: u64) {
+	fn retire(&mut self, id: u64, held: Option<Duration>) {
 		debug_assert!(self.check_pending(id), "sequence number must be currently pending");
 
 		let Some(index) = self.pending_index(id) else {
@@ -173,6 +205,10 @@ impl<F: Fn(u64) -> Result + Send + Sync> State<F> {
 		let removed = self.pending.remove(index);
 
 		debug_assert_eq!(removed, Some(id), "sequence number removed must match id");
+
+		if let Some((observe, held)) = self.observer.as_ref().zip(held) {
+			observe(id, held);
+		}
 
 		// release only occurs when the oldest value retires
 		if index != 0 {
@@ -240,5 +276,9 @@ impl<F: Fn(u64) -> Result + Send + Sync> Deref for Permit<F> {
 }
 
 impl<F: Fn(u64) -> Result + Send + Sync> Drop for Permit<F> {
-	fn drop(&mut self) { self.state.write().retire(self.id); }
+	fn drop(&mut self) {
+		let held = self.dispatched_at.as_ref().map(Instant::elapsed);
+
+		self.state.write().retire(self.id, held);
+	}
 }

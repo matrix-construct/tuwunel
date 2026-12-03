@@ -4,10 +4,11 @@ use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
 	pin::Pin,
 	sync::{
-		Arc,
+		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
 	task::{Context, Waker},
+	thread::sleep,
 	time::Duration,
 };
 
@@ -21,7 +22,7 @@ use tokio::{spawn, sync::Barrier};
 use url::Url;
 
 use crate::{
-	Error, Result, checked,
+	Error, Result, at, checked,
 	utils::{
 		IterStream, MutexMap, budget,
 		debug::str_truncated,
@@ -43,6 +44,8 @@ use crate::{
 };
 
 type CounterCallback = Box<dyn Fn(u64) -> Result + Send + Sync>;
+
+type Observations<T> = Arc<Mutex<Vec<T>>>;
 
 #[test]
 fn increment_none() {
@@ -529,6 +532,57 @@ fn two_phase_counter_recovers_from_panicking_commit() {
 
 	assert_eq!(*second, 2, "the failed dispatch consumed no sequence number");
 	assert_eq!(counter.current(), 1, "the retirement value trails the pending permit");
+}
+
+#[test]
+fn two_phase_counter_reports_timed_holds() {
+	let holds: Observations<(u64, Duration)> = Arc::default();
+	let releases: Observations<u64> = Arc::default();
+	let released = releases.clone();
+	let commit: CounterCallback = Box::new(|_| Ok(()));
+	let release: CounterCallback = Box::new(move |count| {
+		released.lock().expect("locked").push(count);
+		Ok(())
+	});
+
+	let counter = Counter::new(0, commit, release);
+	let untimed = counter.next().expect("untimed sequence number");
+	let held = holds.clone();
+
+	counter.observe(Box::new(move |id, hold| held.lock().expect("locked").push((id, hold))));
+
+	let first = counter
+		.next()
+		.expect("first timed sequence number");
+
+	let second = counter
+		.next()
+		.expect("second timed sequence number");
+
+	sleep(Duration::from_millis(1));
+	drop(second);
+	drop(untimed);
+	drop(first);
+
+	let holds = holds.lock().expect("locked");
+
+	assert!(
+		holds.iter().map(at!(0)).eq([3, 2]),
+		"each timed permit is reported once, as it retires, and the untimed one never"
+	);
+
+	assert!(
+		holds
+			.iter()
+			.all(|(_, hold)| *hold >= Duration::from_millis(1)),
+		"a hold spans dispatch to drop"
+	);
+
+	assert_eq!(
+		*releases.lock().expect("locked"),
+		[1, 3],
+		"observing leaves retirement and release unchanged"
+	);
 }
 
 #[test]

@@ -9,7 +9,9 @@ use futures::TryFutureExt;
 use tokio::sync::watch::Sender;
 use tuwunel_core::{
 	Result, err, implement, utils,
-	utils::two_phase_counter::{Counter as TwoPhaseCounter, Permit as TwoPhasePermit},
+	utils::two_phase_counter::{
+		Counter as TwoPhaseCounter, HoldObserver, Permit as TwoPhasePermit,
+	},
 };
 use tuwunel_database::{Database, Deserialized, Handle, Map};
 
@@ -113,6 +115,11 @@ impl Data {
 	/// The start is the reader-visible frontier and the end is the latest dispatched value.
 	#[inline]
 	pub(super) fn pending_count(&self) -> Range<u64> { self.counter.range() }
+
+	#[inline]
+	pub(super) fn observe_count_holds(&self, observer: HoldObserver) {
+		self.counter.observe(observer);
+	}
 
 	#[tracing::instrument(name = "retire", level = "debug", skip(sender))]
 	fn handle_retire(sender: &Sender<u64>, count: u64) -> Result {
