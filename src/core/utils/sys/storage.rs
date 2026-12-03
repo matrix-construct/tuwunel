@@ -27,7 +27,7 @@ use crate::Result;
 #[cfg(unix)]
 use crate::{
 	result::FlatOk,
-	utils::{result::LogDebugErr, string::SplitInfallible},
+	utils::{math::try_into, result::LogDebugErr, string::SplitInfallible},
 };
 
 /// Multi-Device (md) i.e. software raid properties.
@@ -430,30 +430,11 @@ fn dev_from_path(path: &Path) -> Result<(dev_t, dev_t)> {
 
 	let stat = fs::metadata(path)?;
 
-	// Metadata::dev() is u64 on every unix; dev_t itself is not, so the
-	// conversions below differ per platform.
-	#[cfg(target_os = "linux")]
-	let dev_id = stat.dev();
-
-	#[cfg(not(target_os = "linux"))]
-	let dev_id = stat.dev().try_into()?;
-
+	// dev_t and major/minor vary by target; some conversions are identities.
+	let dev_id = try_into(stat.dev())?;
 	let (major, minor) = (libc::major(dev_id), libc::minor(dev_id));
 
-	#[cfg(target_os = "linux")]
-	let (major, minor) = (major.into(), minor.into());
-
-	#[cfg(target_os = "android")]
-	let (major, minor) = (major.try_into()?, minor.try_into()?);
-
-	#[cfg(not(any(
-		target_os = "linux",
-		target_os = "android",
-		target_vendor = "apple"
-	)))]
-	let (major, minor) = (major.try_into()?, minor.try_into()?);
-
-	Ok((major, minor))
+	Ok((try_into(major)?, try_into(minor)?))
 }
 
 #[cfg(unix)]
