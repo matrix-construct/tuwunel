@@ -672,14 +672,11 @@ async fn append_message_effects(
 		.is_admin_command(pdu, &body)
 		.await
 	{
-		self.services
-			.admin
-			.command(CommandInput {
-				command: body,
-				reply_id: Some(pdu.event_id().into()),
-				sender: Some(pdu.sender().into()),
-			})
-			.await?;
+		self.services.admin.command(CommandInput {
+			command: body,
+			reply_id: Some(pdu.event_id().into()),
+			sender: Some(pdu.sender().into()),
+		})?;
 	}
 
 	Ok(())

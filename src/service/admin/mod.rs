@@ -24,7 +24,7 @@ use futures::TryFutureExt;
 use ruma::{
 	OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
 };
-use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
 use tuwunel_core::{
 	Err, Result, debug, err, error::default_log, implement, utils::ReadyExt, warn,
 };
@@ -196,12 +196,14 @@ fn open(&mut self) -> Option<Receiver<CommandInput>> {
 }
 
 impl Service {
-	/// Queues a command for the service worker and returns once it is queued.
+	/// Queues a command for the service worker without waiting.
 	///
 	/// The worker processes it later and replies to the `reply_id` event in its
-	/// room, posting nothing without one. Queueing waits while the queue is
-	/// full, and errors when the queue is unavailable or closed.
-	pub async fn command(&self, input: CommandInput) -> Result {
+	/// room, posting nothing without one. A full queue refuses the command with
+	/// a warning and returns `Ok`: the caller holds the room lock the worker
+	/// takes to reply, and has already stored the event carrying the command.
+	/// Errors when the queue is unavailable or closed.
+	pub fn command(&self, input: CommandInput) -> Result {
 		let Some(queue) = self
 			.queue
 			.read()
@@ -211,10 +213,19 @@ impl Service {
 			return Err!("Admin command queue unavailable.");
 		};
 
-		queue
-			.send(input)
-			.map_err(|e| err!("Failed to enqueue admin command: {e:?}"))
-			.await
+		match queue.try_send(input) {
+			| Ok(()) => Ok(()),
+			| Err(e @ TrySendError::Closed(_)) => Err!("Failed to enqueue admin command: {e:?}"),
+			| Err(TrySendError::Full(input)) => {
+				warn!(
+					reply_id = ?input.reply_id,
+					sender = ?input.sender,
+					"Admin command queue full; command refused."
+				);
+
+				Ok(())
+			},
+		}
 	}
 
 	/// Dispatches a command to the processor on the current task and waits for
