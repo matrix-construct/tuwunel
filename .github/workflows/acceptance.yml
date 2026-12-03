@@ -30,6 +30,34 @@ on:
         type: string
         default: '[1]'
         description: Enumeration of [1..shards] identifiers.
+      script:
+        type: string
+        default: 'docker/playwright.sh'
+        description: Driver script
+      summariser:
+        type: string
+        default: '.github/workflows/summarise/playwright.sh'
+        description: Summariser script; its `gate` argument checks one shard
+      results_path:
+        type: string
+        default: 'tests/playwright/results.json'
+        description: Results path; the shard merge reads Playwright JSON reports
+      output_path:
+        type: string
+        default: 'tests/playwright/output.log'
+        description: Log output path
+      artifacts_path:
+        type: string
+        default: 'tests/playwright/test-results'
+        description: Failure artifacts path (traces, videos, screenshots)
+      artifact_prefix:
+        type: string
+        default: 'playwright'
+        description: Prefix of the uploaded artifacts' names
+      concurrency_group:
+        type: string
+        default: 'playwright-cant-walk-and-chew-bubblegum'
+        description: Concurrency group prefix, one group per shard id
       cargo_profiles:
         type: string
       feat_sets:
@@ -74,7 +102,7 @@ jobs:
     concurrency:
       queue: max
       cancel-in-progress: false
-      group: playwright-cant-walk-and-chew-bubblegum-${{matrix.shard}}
+      group: ${{inputs.concurrency_group}}-${{matrix.shard}}
 
     strategy:
       fail-fast: false
@@ -114,15 +142,15 @@ jobs:
         machine: ${{matrix.machine}}
 
       run: |
-        docker/playwright.sh
+        ${{inputs.script}}
 
     - if: success() || (failure() && steps.execute.outcome == 'failure')
       name: Upload Results
       id: upload-result
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: playwright_results-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}.json
-        path: ./tests/playwright/results.json
+        name: ${{inputs.artifact_prefix}}_results-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}.json
+        path: ./${{inputs.results_path}}
         if-no-files-found: ignore
         overwrite: true
 
@@ -131,8 +159,8 @@ jobs:
       id: upload-output
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: playwright_output-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}.log
-        path: ./tests/playwright/output.log
+        name: ${{inputs.artifact_prefix}}_output-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}.log
+        path: ./${{inputs.output_path}}
         if-no-files-found: ignore
         overwrite: true
 
@@ -141,8 +169,8 @@ jobs:
       id: upload-artifacts
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: playwright_artifacts-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}
-        path: ./tests/playwright/test-results
+        name: ${{inputs.artifact_prefix}}_artifacts-${{matrix.feat_set}}-${{matrix.sys_name}}-${{matrix.sys_target}}-shard-${{matrix.shard}}
+        path: ./${{inputs.artifacts_path}}
         if-no-files-found: ignore
         overwrite: true
 
@@ -151,14 +179,16 @@ jobs:
         && inputs.shards > 1
       name: Gate
       run: |
-        .github/workflows/summarise/playwright.sh gate
+        ${{inputs.summariser}} gate
 
     - if: >
         (success() || (failure() && steps.execute.outcome == 'failure'))
         && inputs.shards <= 1
       name: Summarise
+      env:
+        execute_outcome: ${{steps.execute.outcome}}
       run: |
-        .github/workflows/summarise/playwright.sh
+        ${{inputs.summariser}}
 
   fini:
     if: >
@@ -178,7 +208,7 @@ jobs:
     - name: Collect Shard Results
       uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
       with:
-        pattern: playwright_results-*
+        pattern: ${{inputs.artifact_prefix}}_results-*
         path: ./shard-results
         merge-multiple: false
 
@@ -186,13 +216,14 @@ jobs:
       shell: bash
       env:
         shards: ${{inputs.shards}}
+        results_path: ${{inputs.results_path}}
       run: |
-        mkdir -p tests/playwright
-        mapfile -t files < <(find ./shard-results -name results.json | sort)
+        mkdir -p "$(dirname "${results_path}")"
+        mapfile -t files < <(find ./shard-results -name "$(basename "${results_path}")" | sort)
         echo "Merging ${#files[@]} shard result files (expected ${shards})."
         if test "${#files[@]}" -ne "${shards}"; then
           echo "expected ${shards} shard results, found ${#files[@]}" >&2
           exit 1
         fi
-        jq -s '.' "${files[@]}" > tests/playwright/results.json
-        .github/workflows/summarise/playwright.sh
+        jq -s '.' "${files[@]}" > "${results_path}"
+        ${{inputs.summariser}}
