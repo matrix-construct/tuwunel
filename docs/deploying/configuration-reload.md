@@ -59,10 +59,11 @@ rejected. It works even with `config_reload_signal = false`.
 
 ### Signals sent during startup
 
-A signal sent while the server is still starting is lost. The server logs
-`Received SIGUSR1` and never reloads. Startup includes opening the database and
-running any migrations, which can take a while after an upgrade. Wait until the
-log shows `Listening on` before you send the signal.
+A signal sent before the server has opened the database and run any migrations
+is lost. The server logs `Received SIGUSR1` and never reloads. That part of
+startup can take a while after an upgrade. A signal sent later in startup
+reloads as usual. To be safe, wait until the log shows `Listening on` before
+you send the signal.
 
 ## How each package delivers the reload
 
