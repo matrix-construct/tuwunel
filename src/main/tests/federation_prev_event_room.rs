@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+use std::pin::pin;
+
 use serde_json::{json, value::to_raw_value};
 use tuwunel_core::{
-	Err, Result,
+	Err, Result, err,
 	ruma::{
 		CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch,
 		OwnedEventId, RoomId, UInt, UserId,
@@ -20,6 +22,7 @@ use self::{
 	fixture::boot,
 	sign::sign,
 	timeline::timelined,
+	wait::waiting,
 };
 
 mod client;
@@ -31,6 +34,9 @@ mod sign;
 #[path = "fixture/timeline.rs"]
 mod timeline;
 
+#[path = "fixture/wait.rs"]
+mod wait;
+
 const TOKEN: &str = "federation-prev-event-room-access-token";
 
 /// An incoming event cannot name another room's event as a prev event.
@@ -40,7 +46,8 @@ const TOKEN: &str = "federation-prev-event-room-access-token";
 /// Otherwise the state before the incoming event would be the other room's.
 /// The same holds when a stored prev event as old as the room's first event
 /// names the other room's event. A backfilled event dated in the future must
-/// not then make a later live event look old.
+/// not then make a later live event look old. A stored prev event is inserted
+/// under its own claim, never under the incoming event's.
 #[test]
 fn prev_event_in_another_room_is_rejected() -> Result {
 	boot("federation-prev-event-room", [], exercise)
@@ -128,8 +135,63 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		"the same-room predecessor has no state association"
 	);
 
+	assert_prev_insert_claims_the_prev(services, &user_id, &room_id, &local_event_id).await?;
 	assert_backdated_event_kept(services, &user_id, &room_id, &local_event_id).await?;
 	assert_backfill_keeps_cutoff(services, &user_id, &room_id, &local_event_id).await
+}
+
+/// A stored prev event is inserted under its own claim alone.
+///
+/// The incoming event is claimed only at its own upgrade, after its prev
+/// events are in the timeline, so a prev insert held at the insert lock holds
+/// the prev's claim and leaves the incoming event's free.
+async fn assert_prev_insert_claims_the_prev(
+	services: &Services,
+	user_id: &UserId,
+	room_id: &RoomId,
+	prev_id: &EventId,
+) -> Result {
+	let outlier_id = store_outlier(services, user_id, room_id, prev_id, None).await?;
+	let (event_id, pdu) = sign_message(services, user_id, room_id, &[&outlier_id], None).await?;
+	let insert = services.timeline.mutex_insert.lock(room_id).await;
+	let handled = services.event_handler.handle_incoming_pdu(
+		services.globals.server_name(),
+		room_id,
+		&event_id,
+		pdu,
+		true,
+	);
+
+	let handled = pin!(handled);
+	let handled = waiting(handled)
+		.await
+		.ok_or_else(|| err!("the prev event was inserted while the room was held"))?;
+
+	let claimed = services.timeline.mutex_event.contains(&event_id);
+	let prev_claimed = services
+		.timeline
+		.mutex_event
+		.contains(&outlier_id);
+
+	assert!(!claimed, "the incoming event was claimed before its own upgrade");
+	assert!(prev_claimed, "the prev event was inserted without its claim");
+
+	drop(insert);
+
+	let accepted = handled.await?;
+
+	assert!(accepted.is_some(), "the incoming event was not accepted");
+	assert!(
+		timelined(services, &outlier_id).await?,
+		"the prev event did not reach the timeline"
+	);
+
+	assert!(
+		timelined(services, &event_id).await?,
+		"the incoming event did not reach the timeline"
+	);
+
+	Ok(())
 }
 
 /// An event extending our timeline is kept whatever date it claims.

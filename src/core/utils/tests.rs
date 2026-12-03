@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures::{
-	StreamExt,
+	FutureExt, StreamExt,
 	future::{OptionFuture, ready, try_join},
 };
 use itertools::Itertools;
@@ -266,18 +266,32 @@ async fn mutex_map_lock_all_locks_each_key_once() {
 }
 
 #[tokio::test]
+async fn mutex_map_lock_all_takes_a_self_target_once() {
+	let map = MutexMap::<String, ()>::new();
+	let target = map
+		.lock_all(["foo", "foo"].map(str::to_owned))
+		.now_or_never()
+		.map(|guards: Vec<_>| guards.len());
+
+	assert_eq!(target, Some(1), "a self-target must take one guard without waiting");
+	assert!(map.is_empty(), "map must be empty");
+}
+
+#[tokio::test]
 async fn mutex_map_lock_all_takes_keys_in_order() {
 	let map = MutexMap::<String, ()>::new();
 
-	let foo = map.lock("foo").await;
-	let all = poll_pending(map.lock_all::<_, Vec<_>>(["foo", "bar"].map(str::to_owned)))
-		.expect("must wait for foo");
+	for keys in [["foo", "bar"], ["bar", "foo"]] {
+		let foo = map.lock("foo").await;
+		let all = poll_pending(map.lock_all::<_, Vec<_>>(keys.map(str::to_owned)))
+			.expect("must wait for foo");
 
-	assert!(map.try_lock("bar").is_err(), "bar must be taken before foo");
+		assert!(map.try_lock("bar").is_err(), "bar must be taken before foo from {keys:?}");
 
-	drop(foo);
-	assert_eq!(all.await.len(), 2, "both keys must be locked");
-	assert!(map.is_empty(), "map must be empty");
+		drop(foo);
+		assert_eq!(all.await.len(), 2, "both keys must be locked");
+		assert!(map.is_empty(), "map must be empty");
+	}
 }
 
 #[tokio::test]

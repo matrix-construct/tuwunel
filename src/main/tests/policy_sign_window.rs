@@ -6,6 +6,7 @@ use std::{
 	net::TcpListener,
 	path::PathBuf,
 	pin::pin,
+	slice::from_ref,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -30,14 +31,11 @@ use serde_json::{
 	Value, from_str, from_value, json,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
-use tokio::{
-	sync::Notify,
-	task::JoinSet,
-	time::{sleep, timeout},
-};
+use tokio::{sync::Notify, task::JoinSet, time::timeout};
 use tuwunel_core::{
 	Err, Result, err, implement,
 	itertools::Itertools,
+	result::NotFound,
 	ruma::{
 		CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch,
 		OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, RoomVersionId,
@@ -77,6 +75,7 @@ use self::{
 	server_keys::{key_document, key_pair},
 	state_cache::membership_update,
 	sticky::a_refused_withheld_event_loses_its_visibility,
+	wait::{WAIT, waiting},
 };
 
 mod client;
@@ -92,6 +91,8 @@ mod sign;
 mod state_cache;
 #[path = "policy_sign_window/sticky.rs"]
 mod sticky;
+#[path = "fixture/wait.rs"]
+mod wait;
 
 const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
 const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
@@ -109,9 +110,6 @@ const STUB_OPTIONS: [&str; 4] = [
 	"federation.keys.trusted_servers=[]",
 	"database.pool.max_workers=64",
 ];
-
-// How long a request must stay pending to count as waiting.
-const WAIT: Duration = Duration::from_secs(2);
 
 // The policy server request timeout of the boot whose policy server stalls.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -187,8 +185,9 @@ type Stub = JoinSet<io::Result<()>>;
 /// it again under the lock. Messages in one room still take turns, a retried
 /// transaction waits for the first, a redaction keeps the room held, a refusal
 /// stores nothing and a copy relayed back during the window is not stored
-/// twice. A sticky event withheld by the room's state loses its visibility
-/// once the policy server refuses it.
+/// twice, nor is one of a redaction, which waits for the room. A sticky event
+/// withheld by the room's state loses its visibility once the policy server
+/// refuses it.
 #[test]
 fn policy_signing_leaves_the_room_unlocked() -> Result {
 	let options = STUB_OPTIONS
@@ -241,6 +240,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_redaction_keeps_the_room_held(&h, &h.room(6).await?).await?;
 	a_refusal_stores_nothing(&h, &h.room(7).await?).await?;
 	a_relayed_copy_is_stored_once(&h, &h.room(8).await?).await?;
+	a_relayed_redaction_waits_for_its_signer(&h, &h.room(11).await?).await?;
 	a_refused_withheld_event_loses_its_visibility(&h, &h.room(10).await?).await?;
 
 	policy.all_authorized()
@@ -619,20 +619,74 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 		delivered.map_err(|_| err!("the room stayed locked in the window"))??;
 
 	let results: Value = from_str(&body)?;
-
-	let rows = h
-		.services
-		.timeline
-		.pdus(None, room_id, None)
-		.try_filter(|(_, pdu)| ready(pdu.event_id == event_id))
-		.count()
-		.await;
+	let rows = h.timeline_row_count(room_id, &event_id).await;
 
 	assert_eq!(status, 200, "the transaction was refused: {body}");
 	assert_eq!(results["pdus"][event_id.as_str()], json!({}), "the copy was refused: {body}");
 	assert!(stored_meanwhile, "the relayed copy was not stored while the send waited");
 	assert_eq!(answered, event_id);
 	assert_eq!(rows, 1, "the relayed message has more than one timeline row");
+
+	Ok(())
+}
+
+/// A copy of a redaction relayed back while it is signed is stored only once.
+///
+/// The redaction keeps the room held while it is signed, so the copy waits for
+/// the room without claiming the event. Once the signer stores the redaction,
+/// the copy is accepted at its timeline position rather than appended again.
+async fn a_relayed_redaction_waits_for_its_signer(h: &Harness<'_>, room_id: &RoomId) -> Result {
+	let target = send(&h.alice, room_id, MESSAGE, "t12", &text("gone")).await?;
+	let redaction = json!({ "redacts": sent_event(target)? });
+	let state = h
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	let members = h.members(room_id).await;
+	let sent = h.park_and_send(&h.alice, room_id, "m.room.redaction", "t12b", &redaction);
+	let sent = pin!(sent);
+	let sent = parked(h.policy, sent).await?;
+	let relayed = h
+		.asked(room_id, &h.alice_id)
+		.pop()
+		.ok_or_else(|| err!("the policy server was not asked about the redaction"))?;
+
+	let event_id = h.event_id(&relayed)?;
+	let relay = h.relay(&relayed);
+	let relay = pin!(relay);
+	let relay = waiting(relay).await;
+	let outlier_meanwhile = h.outlier(&event_id).await?;
+	let claimed_meanwhile = h
+		.services
+		.timeline
+		.mutex_event
+		.contains(&event_id);
+
+	h.policy.release.notify_one();
+
+	let answered = sent_event(sent.await?)?;
+	let relay = relay.ok_or_else(|| err!("the copy was handled while the room was held"))?;
+	let (status, body) = relay.await?;
+	let results: Value = from_str(&body)?;
+	let rows = h.timeline_row_count(room_id, &event_id).await;
+	let state_before = h
+		.services
+		.state
+		.pdu_shortstatehash(&event_id)
+		.await?;
+
+	assert_eq!(status, 200, "the transaction was refused: {body}");
+	assert_eq!(results["pdus"][event_id.as_str()], json!({}), "the copy was refused: {body}");
+	assert!(outlier_meanwhile, "the copy was not an outlier while it waited");
+	assert!(!claimed_meanwhile, "the copy claimed the event while it waited for the room");
+	assert_eq!(answered, event_id);
+	assert_eq!(rows, 1, "the relayed redaction has more than one timeline row");
+	assert!(!h.outlier(&event_id).await?, "the stored redaction kept its outlier row");
+	assert_eq!(state_before, state, "the redaction's state before is not its signer's");
+	assert_eq!(h.extremities(room_id).await, from_ref(&event_id));
+	assert_eq!(h.members(room_id).await, members);
 
 	Ok(())
 }
@@ -809,6 +863,39 @@ async fn extremities(&self, room_id: &RoomId) -> Vec<OwnedEventId> {
 		.await;
 
 	sorted(extremities)
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn timeline_row_count(&self, room_id: &RoomId, event_id: &EventId) -> usize {
+	self.services
+		.timeline
+		.pdus(None, room_id, None)
+		.try_filter(|(_, pdu)| ready(pdu.event_id == event_id))
+		.count()
+		.await
+}
+
+/// Whether the event has an outlier row.
+///
+/// Only a missing row reads as absent; any other read error is returned.
+#[implement(Harness, params = "<'_>")]
+async fn outlier(&self, event_id: &EventId) -> Result<bool> {
+	self.services
+		.timeline
+		.outlier_pdu_exists(event_id)
+		.await
+		.present()
+		.map(|row| row.is_some())
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn members(&self, room_id: &RoomId) -> Vec<OwnedUserId> {
+	self.services
+		.state_cache
+		.room_members(room_id)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await
 }
 
 #[implement(Harness, params = "<'_>")]
@@ -1014,19 +1101,6 @@ where
 	match select(request, pin!(policy.arrived.notified())).await {
 		| Either::Left(_) => Err!("the request finished before its policy server answered"),
 		| Either::Right(((), request)) => Ok(request),
-	}
-}
-
-/// Polls a request for a while.
-///
-/// It is handed back when still pending, as a request waiting on a lock is.
-async fn waiting<F>(request: F) -> Option<F>
-where
-	F: Future + Unpin,
-{
-	match select(request, pin!(sleep(WAIT))).await {
-		| Either::Left(_) => None,
-		| Either::Right(((), request)) => Some(request),
 	}
 }
 

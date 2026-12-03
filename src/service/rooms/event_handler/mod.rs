@@ -55,8 +55,9 @@ use crate::service::make_name;
 pub struct Service {
 	/// Serializes room federation as the outermost per-room operation.
 	///
-	/// Acquire it before the state or timeline insertion mutex for the same
-	/// room. The canonical order is federation, state, then insertion.
+	/// Acquire it before the state, event or timeline insertion mutex for the
+	/// same room. The canonical order is federation, state, the event's
+	/// evaluation mutex, then insertion.
 	pub mutex_federation: RoomMutexMap,
 	services: Arc<crate::services::OnceServices>,
 	db: Data,
@@ -66,9 +67,8 @@ pub struct Service {
 	/// Gapped incoming events whose passes are in flight.
 	///
 	/// An entry lives exactly as long as its pass. Top-level timeline passes run
-	/// under the room's `mutex_federation`, so a room holding that mutex has at
-	/// most one entry. A local join's federation fallback runs outside it and
-	/// adds whatever passes it has in flight.
+	/// under the room's `mutex_federation`, a local join's federation fallback
+	/// included, so a room holding that mutex has at most one entry.
 	prev_walks_in_flight: InFlightWalks,
 
 	backoff: BackoffCounters,

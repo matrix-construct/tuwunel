@@ -256,10 +256,11 @@ pub(crate) async fn handle_local_pdu<'a>(
 
 /// The timeline row of an event this server already accepted.
 ///
-/// Such an event needs no handling, so each receive entry returns this row
-/// before it writes anything.
+/// Such an event needs no handling, so a caller returns this row before it
+/// writes anything. Any read error reads as absent, leaving the event to be
+/// handled.
 #[implement(super::Service)]
-async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
+pub(super) async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
 	self.services
 		.timeline
 		.get_pdu_id(event_id)

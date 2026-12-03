@@ -83,9 +83,18 @@ pub struct Service {
 
 	/// Serializes timeline insertion as the leaf per-room operation.
 	///
-	/// Acquire it after any federation or state mutex held for the same room.
-	/// Never acquire either outer mutex while holding this guard.
+	/// Acquire it after any federation, state or event mutex held for the same
+	/// room. Never acquire an outer mutex while holding this guard.
 	pub mutex_insert: RoomMutexMap,
+
+	/// Serializes the evaluation of one event, whichever path it arrives by.
+	///
+	/// Acquire it through `lock_event`, after any federation or state mutex
+	/// held for the event's room and before the insertion mutex, and never
+	/// wait for the state mutex while holding it. Every holder or contender
+	/// also holds its room's federation or state mutex, so the map holds at
+	/// most one entry per room mutex held.
+	pub mutex_event: EventMutexMap,
 }
 
 struct Data {
@@ -124,9 +133,11 @@ struct ExtractBody {
 type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
 /// Guard proving exclusive access to a room's timeline insertion path.
 ///
-/// Acquire it after any federation or state guard held for the same room, and
-/// never acquire either outer guard while retaining it.
+/// Acquire it after any federation, state or event guard held for the same
+/// room, and never acquire an outer guard while retaining it.
 pub type RoomMutexGuard = MutexMapGuard<OwnedRoomId, ()>;
+type EventMutexMap = MutexMap<OwnedEventId, ()>;
+type EventMutexGuard = MutexMapGuard<OwnedEventId, ()>;
 
 /// Proof that a client message send holds its room's send order.
 ///
@@ -149,6 +160,7 @@ impl crate::Service for Service {
 			},
 			mutex_send: RoomMutexMap::new(),
 			mutex_insert: RoomMutexMap::new(),
+			mutex_event: EventMutexMap::new(),
 		}))
 	}
 
@@ -159,6 +171,10 @@ impl crate::Service for Service {
 
 		let mutex_insert = self.mutex_insert.len();
 		writeln!(out, "- insert_mutex: {mutex_insert}")?;
+
+		let mutex_event = self.mutex_event.len();
+
+		writeln!(out, "- event_mutex: {mutex_event}")?;
 
 		Ok(())
 	}
@@ -176,6 +192,30 @@ pub async fn lock_send(&self, room_id: &RoomId) -> SendGuard {
 	SendGuard {
 		_guard: self.mutex_send.lock(room_id).await,
 	}
+}
+
+/// Takes an event's evaluation guard, then reads whether the event is already
+/// in the timeline.
+///
+/// The read runs under the guard, so it sees a placement, normal or
+/// backfilled, that another holder made first. A missing row reads as no
+/// placement; any other read error is returned.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%event_id,
+	),
+)]
+pub async fn lock_event(
+	&self,
+	event_id: &EventId,
+) -> Result<(EventMutexGuard, Option<RawPduId>)> {
+	let guard = self.mutex_event.lock(event_id).await;
+	let placed = self.get_pdu_id(event_id).await.present()?;
+
+	Ok((guard, placed))
 }
 
 /// Replaces the stored JSON of an accepted PDU without changing its ID.

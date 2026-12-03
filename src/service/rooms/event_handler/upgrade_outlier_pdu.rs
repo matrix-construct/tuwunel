@@ -116,13 +116,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	debug_assert_eq!(event_id, incoming_pdu.event_id(), "the evaluation names the event");
 
 	// Skip the PDU if we already have it as a timeline event
-	if let Ok(pdu_id) = self
-		.services
-		.timeline
-		.get_pdu_id(incoming_pdu.event_id())
-		.await
-	{
-		debug!(?pdu_id, "Exists.");
+	if let Some(pdu_id) = self.accepted(event_id).await {
 		return Ok(Some((pdu_id, false)));
 	}
 
@@ -158,6 +152,18 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	// We start looking at current room state now, so lets lock the room
 	trace!("Locking the room");
 	let state_lock = self.services.state.mutex.lock(room_id).await;
+
+	// A local signer holding the state lock may have appended it meanwhile.
+	let (_event, placed) = self
+		.services
+		.timeline
+		.lock_event(event_id)
+		.await?;
+
+	if let Some(pdu_id) = placed {
+		debug!(?pdu_id, "Appended while this waited for state.");
+		return Ok(Some((pdu_id, false)));
+	}
 
 	// 14. Check if the event passes auth based on the current room state.
 	let soft_fail_current_state = !self

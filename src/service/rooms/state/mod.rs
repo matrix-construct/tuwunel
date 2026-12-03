@@ -86,9 +86,9 @@ use crate::{
 pub struct Service {
 	/// Serializes room state as the middle per-room operation.
 	///
-	/// Acquire it after federation and before timeline insertion when those
-	/// mutexes share a room. Never acquire the federation mutex while holding
-	/// this guard. A client message send acquires it after the room's send
+	/// Acquire it after the room's federation mutex and before an event's
+	/// evaluation mutex or the room's timeline insertion mutex, never the other
+	/// way round. A client message send acquires it after the room's send
 	/// mutex.
 	pub mutex: RoomMutexMap,
 	services: Arc<OnceServices>,
