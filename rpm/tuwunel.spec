@@ -1,5 +1,5 @@
-# The binary is built with the toolchain pinned by rust-toolchain.toml and
-# stripped by the release profile, so no usable debuginfo is produced.
+# The binary is built with the current stable Rust toolchain and stripped
+# by the release profile, so no usable debuginfo is produced.
 %global debug_package %{nil}
 
 # Pass --without selinux for chroots lacking selinux-policy-devel.
@@ -72,19 +72,18 @@ bzip2 -9 rpm/selinux/tuwunel.pp
 # rpmbuild exports distribution build flags which break the build scripts
 # of vendored C dependencies; the cargo release profile governs instead.
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS
-# The distribution toolchain is generally older than the pin in
-# rust-toolchain.toml, so the pinned toolchain is installed with rustup.
-# This requires the COPR project setting "Enable internet access during
-# builds" to be on.
+# Packages ship on the current stable release, installed with rustup;
+# rust-toolchain.toml pins only the minimum supported version, which is
+# what CI tests against. This requires the COPR project setting "Enable
+# internet access during builds" to be on.
 export RUSTUP_HOME="%{_builddir}/rustup"
 export CARGO_HOME="%{_builddir}/cargo"
-channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal --default-toolchain "$channel"
+    | sh -s -- -y --profile minimal --default-toolchain stable
 export PATH="$CARGO_HOME/bin:$PATH"
-# Overriding via the environment skips the extra components and cross
-# targets listed in rust-toolchain.toml.
-export RUSTUP_TOOLCHAIN="$channel"
+# Overriding via the environment bypasses rust-toolchain.toml, and with it
+# the extra components and cross targets it lists.
+export RUSTUP_TOOLCHAIN=stable
 cargo build --release --locked
 
 %install
