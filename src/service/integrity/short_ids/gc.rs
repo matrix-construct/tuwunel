@@ -2,13 +2,14 @@ use std::collections::BTreeSet;
 
 use futures::TryStreamExt;
 use tuwunel_core::{Result, utils::IterStream};
+use tuwunel_database::{Cbor, deserialize_from_slice};
 
 use super::{
 	short_of,
 	state::{Parents, ancestors, decode, depth},
 	sweep,
 };
-use crate::Services;
+use crate::{Services, sync::Connection};
 
 pub(crate) struct Collected {
 	pub(crate) deleted: u64,
@@ -31,6 +32,12 @@ pub(crate) const ROOTS: [&str; 4] = [
 	"statehash_shortstatehash",
 ];
 
+/// The column where sliding sync connections are stored.
+///
+/// Each names the state it last delivered for every room, which may be the only
+/// reference to that state.
+pub(crate) const CONNECTIONS: &str = "userdeviceconnid_conn";
+
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn inspect(services: &Services) -> Result<Collected> {
 	Ok(pending(&census(services).await?))
@@ -40,12 +47,17 @@ pub(crate) async fn inspect(services: &Services) -> Result<Collected> {
 pub(crate) async fn census(services: &Services) -> Result<Graph> {
 	let graph = sweep(services, "shortstatehash_statediff", Graph::default(), index).await?;
 
-	ROOTS
+	let graph = ROOTS
 		.try_stream()
 		.try_fold(graph, async |graph, column| {
 			sweep(services, column, graph, |graph, _, value| root(graph, value)).await
 		})
-		.await
+		.await?;
+
+	sweep(services, CONNECTIONS, graph, |graph, _, value| {
+		connection(graph, deserialize_from_slice(value))
+	})
+	.await
 }
 
 fn index(graph: Graph, key: &[u8], value: &[u8]) -> Graph {
@@ -82,6 +94,26 @@ fn root(mut graph: Graph, value: &[u8]) -> Graph {
 		},
 	}
 
+	graph
+}
+
+/// Holds every state a stored sliding sync connection names as a room's delta
+/// base.
+///
+/// A handle of 0 names no state. A row that does not decode may hold any state,
+/// so it stops collection.
+fn connection(mut graph: Graph, row: Result<Cbor<Connection>>) -> Graph {
+	let Ok(Cbor(connection)) = row else {
+		graph.unknown = true;
+		return graph;
+	};
+
+	let handles = connection
+		.rooms
+		.into_values()
+		.map(|room| room.shortstatehash);
+
+	graph.held.extend(handles.filter(|id| *id != 0));
 	graph
 }
 

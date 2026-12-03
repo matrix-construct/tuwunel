@@ -1,9 +1,11 @@
+use ruma::{OwnedRoomId, owned_room_id};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::Database;
+use tuwunel_database::{Cbor, Database, serialize_to_vec};
 
 use super::{collect, row};
 use crate::{
-	integrity::short_ids::gc::{ROOTS, inspect},
+	integrity::short_ids::gc::{CONNECTIONS, ROOTS, inspect},
+	sync::{Connection, Room},
 	test_utils::fixture,
 };
 
@@ -80,6 +82,50 @@ async fn fresh_roots_protect_ancestors_and_unreachable_children_are_collected() 
 	assert_eq!(collected.deleted, 0);
 	assert!(row(db, 30).await?.is_some());
 	Ok(())
+}
+
+#[tokio::test]
+async fn sync_connection_handles_protect_their_states() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let statediff = &db["shortstatehash_statediff"];
+	let held = connection([(owned_room_id!("!held:example.org"), 51)])?;
+	let unresolved = connection([(owned_room_id!("!unresolved:example.org"), 0)])?;
+
+	statediff.insert(&50_u64.to_be_bytes(), 0_u64.to_be_bytes());
+	statediff.insert(&51_u64.to_be_bytes(), 50_u64.to_be_bytes());
+	db[CONNECTIONS].insert(b"held", held);
+	db[CONNECTIONS].insert(b"unresolved", unresolved);
+	unreachable_chain(db);
+
+	let collected = collect(services).await?;
+
+	assert!(!collected.unknown, "a handle of 0 names no state");
+	assert_eq!(collected.deleted, 3);
+	assert_retained(db, [50, 51]).await?;
+	assert_collected(db, [10, 20, 30]).await?;
+
+	db[CONNECTIONS].insert(b"undecodable", b"\xFF");
+	unreachable_chain(db);
+
+	let collected = collect(services).await?;
+
+	assert!(collected.unknown, "an undecodable connection stops collection");
+	assert_eq!(collected.deleted, 0);
+	assert_retained(db, [10, 20, 30, 50, 51]).await
+}
+
+fn connection(handles: impl IntoIterator<Item = (OwnedRoomId, u64)>) -> Result<Vec<u8>> {
+	let rooms = handles
+		.into_iter()
+		.map(|(room_id, shortstatehash)| (room_id, Room { shortstatehash, ..Default::default() }))
+		.collect();
+
+	serialize_to_vec(Cbor(Connection { rooms, ..Default::default() }))
 }
 
 fn unreachable_chain(db: &Database) {
