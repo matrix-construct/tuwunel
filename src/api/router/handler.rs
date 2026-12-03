@@ -138,10 +138,10 @@ macro_rules! ruma_handler {
 					}
 				};
 
-				cfg_select! {
-					debug_assertions => response.boxed(), // compile-time firewall per route
-					_ => response,
-				}
+				#[cfg(debug_assertions)]
+				let response = response.boxed(); // compile-time firewall per route
+
+				response
 			}
 		}
 	}

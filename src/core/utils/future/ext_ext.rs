@@ -79,9 +79,11 @@ where
 		Self: Sized + 'a,
 		T: 'a,
 	{
-		cfg_select! {
-			debug_assertions => self.boxed(), // size firewall, type-erasure boundary
-			_ => self,
-		}
+		let fut = self;
+
+		#[cfg(debug_assertions)]
+		let fut = fut.boxed(); // size firewall, type-erasure boundary
+
+		fut
 	}
 }
