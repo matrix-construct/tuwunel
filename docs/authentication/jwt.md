@@ -39,8 +39,8 @@ With these defaults, Tuwunel will accept an HS256-signed token whose
 `sub` claim is the localpart of an MXID on this server, as long as the
 token carries no `aud` claim (see
 [Audience and issuer validation](#audience-and-issuer-validation)) and is
-currently valid, meaning it has not expired and its start time has passed (see
-[Time-bounded tokens](#time-bounded-tokens)).
+currently valid, meaning it has not expired and its start time has passed,
+give or take 60 seconds (see [Time-bounded tokens](#time-bounded-tokens)).
 
 `POST /_matrix/client/v3/login` then accepts:
 
@@ -276,6 +276,10 @@ seconds since the Unix epoch. Configure based on the issuer's behavior:
 
 `nbf` is symmetric with `exp` and most deployments leave it unset on both
 issuer and consumer.
+
+Both checks allow 60 seconds for clocks that disagree. Tuwunel accepts a
+token until 60 seconds after its `exp`, and from 60 seconds before its
+`nbf`.
 
 
 ## Audience and issuer validation
