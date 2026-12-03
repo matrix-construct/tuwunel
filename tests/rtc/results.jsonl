@@ -1,0 +1,2 @@
+{"check":"cinny","name":"a member answers a video call another member starts","outcome":"pass"}
+{"check":"cinny","name":"a member joins a video call already in progress","outcome":"pass"}

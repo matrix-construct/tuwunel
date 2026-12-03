@@ -1,0 +1,49 @@
+# syntax = docker/dockerfile:1.11-labs
+
+# MatrixRTC tester: Playwright, the specs under tests/rtc, and a static
+# build of the client under test. The client comes in through the `client`
+# build context, which bake.hcl points at the client's own repository and
+# Dockerfile (rtc-cinny); its static build is at /src/dist there. The
+# homeserver and LiveKit run beside it as siblings (docker/lib/rtc-runner.sh).
+#
+# The Microsoft image supplies the browsers and their system dependencies, and
+# its tag must match the @playwright/test version in tests/rtc/package.json,
+# whose launcher expects that exact Chromium build.
+FROM mcr.microsoft.com/playwright:v1.61.0-noble AS rtc-tester
+
+WORKDIR /rtc/tests
+
+COPY --link --from=source \
+     /usr/src/tuwunel/tests/rtc/package.json \
+     /usr/src/tuwunel/tests/rtc/package-lock.json \
+     ./
+
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund
+
+COPY --link --from=source /usr/src/tuwunel/tests/rtc/playwright.config.ts ./
+COPY --link --from=source /usr/src/tuwunel/tests/rtc/support support
+COPY --link --from=source /usr/src/tuwunel/tests/rtc/specs specs
+
+COPY --link --from=client /src/dist /rtc/cinny
+
+# The static server (playwright.config.ts webServer) routes unknown paths to the
+# single-page app and leaves file URLs alone. Its default clean URLs would
+# redirect the embedded call widget's index.html into the app's own fallback.
+COPY <<EOF /rtc/cinny/serve.json
+{
+    "cleanUrls": false,
+    "rewrites": [{ "source": "**", "destination": "/index.html" }]
+}
+EOF
+
+ENV CI=true
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV CLIENT_DIR=/rtc/cinny
+ENV RTC_OUT=/rtc/out
+# The network is internal; serve's check for a newer release of itself only
+# fails there.
+ENV NO_UPDATE_CHECK=1
+RUN mkdir -p /rtc/out
+
+ENTRYPOINT ["npx", "playwright", "test"]

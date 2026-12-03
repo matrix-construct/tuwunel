@@ -1,5 +1,6 @@
 # Local build and dev artifacts
 target/
+**/node_modules/
 #tests
 
 # Docker files

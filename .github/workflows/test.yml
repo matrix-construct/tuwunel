@@ -110,6 +110,9 @@ on:
       policyserv_verbose:
         type: string
         default: 'false'
+      enable_rtc:
+        type: string
+        default: 'false'
       enable_playwright:
         type: string
         default: 'false'
@@ -385,6 +388,32 @@ jobs:
       sys_targets: '["x86_64-v3-linux-gnu"]'
       machines: ${{inputs.machines}}
       runner: ${{inputs.complement_runner}}
+      excludes: ${{inputs.excludes}}
+      includes: ${{inputs.includes}}
+      checkout: ${{inputs.checkout}}
+
+  rtc:
+    if: >
+      !failure() && !cancelled()
+      && fromJSON(inputs.enable_rtc)
+      && !contains(inputs.pipeline, '[ci no build]')
+      && contains(fromJSON(inputs.cargo_profiles), fromJSON('["bench"]')[0])
+      && contains(fromJSON(inputs.rust_toolchains), fromJSON('["nightly"]')[0])
+      && contains(fromJSON(inputs.sys_targets), fromJSON('["x86_64-v3-linux-gnu"]')[0])
+
+    name: MatrixRTC
+    uses: ./.github/workflows/bake.yml
+    with:
+      bake_targets: '["rtc-tester", "rtc-testee"]'
+      cargo_profiles: '["bench"]'
+      feat_sets: '["logging"]'
+      rust_toolchains: '["nightly"]'
+      sys_names: ${{inputs.sys_names}}
+      sys_versions: ${{inputs.sys_versions}}
+      rust_targets: ${{inputs.rust_targets}}
+      sys_targets: '["x86_64-v3-linux-gnu"]'
+      machines: ${{inputs.machines}}
+      runner: ${{inputs.playwright_runner}}
       excludes: ${{inputs.excludes}}
       includes: ${{inputs.includes}}
       checkout: ${{inputs.checkout}}
@@ -681,6 +710,43 @@ jobs:
       output_artifact_prefix: policyserv_output
       metrics_artifact_prefix: policyserv_worker_log
       runtime_history: false
+      cargo_profiles: '["bench"]'
+      feat_sets: '["logging"]'
+      rust_toolchains: '["nightly"]'
+      sys_names: ${{inputs.sys_names}}
+      sys_versions: ${{inputs.sys_versions}}
+      rust_targets: ${{inputs.rust_targets}}
+      sys_targets: '["x86_64-v3-linux-gnu"]'
+      machines: ${{inputs.machines}}
+      excludes: ${{inputs.excludes}}
+      includes: ${{inputs.includes}}
+      checkout: ${{inputs.checkout}}
+
+  conferencing:
+    if: >
+      !failure() && !cancelled()
+      && fromJSON(inputs.enable_rtc)
+      && !contains(inputs.pipeline, '[ci no build]')
+      && inputs.machines
+      && contains(fromJSON(inputs.cargo_profiles), fromJSON('["bench"]')[0])
+      && contains(fromJSON(inputs.rust_toolchains), fromJSON('["nightly"]')[0])
+      && contains(fromJSON(inputs.sys_targets), fromJSON('["x86_64-v3-linux-gnu"]')[0])
+
+    name: MatrixRTC (cinny)
+    needs: [rtc]
+    uses: ./.github/workflows/acceptance.yml
+    with:
+      regime: rtc
+      counterparty: cinny
+      runner: ${{inputs.playwright_runner}}
+      retries: ${{inputs.playwright_retries}}
+      script: docker/rtc.sh
+      summariser: .github/workflows/summarise/rtc.sh
+      results_path: tests/rtc/results.jsonl
+      output_path: tests/rtc/logs
+      artifacts_path: tests/rtc/logs/test-results
+      artifact_prefix: rtc
+      concurrency_group: rtc-cinny
       cargo_profiles: '["bench"]'
       feat_sets: '["logging"]'
       rust_toolchains: '["nightly"]'

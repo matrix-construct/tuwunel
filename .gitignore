@@ -112,6 +112,11 @@ tests/playwright/output.log
 # server logs captured by docker/policyserv.sh beside its tracked baseline
 tests/policyserv/*.log
 
+# logs, Playwright's report and failure traces captured by docker/rtc.sh
+# beside its tracked baseline, and the specs' local npm install
+tests/rtc/logs/
+tests/rtc/node_modules/
+
 # cargo profiles from -Z self-profile
 *.mm_profdata
 

@@ -262,6 +262,62 @@ artifacts (`policyserv_results-*`, `policyserv_output-*` and
 - Scripts: `docker/policyserv.sh`, `docker/lib/policyserv-runner.sh`;
   summary: `.github/workflows/summarise/policyserv.sh`
 
+#### MatrixRTC (`rtc`/`conferencing`)
+
+The `conferencing` job makes real video calls in a real client, using the
+LiveKit tokens Tuwunel issues itself (MSC4195). The `rtc` job builds two
+images. The tester image holds Playwright, the specs in `tests/rtc/` and a
+build of [Cinny](https://github.com/cinnyapp/cinny) with its embedded Element
+Call. The other is the Playwright testee image. The `conferencing` job then runs
+`docker/rtc.sh` through `acceptance.yml`, the workflow that also runs the
+Element Web Playwright suite, on the same browser runners.
+
+The script starts LiveKit 1.13.11 and the Tuwunel testee on an internal Docker
+network, then runs the tester beside them. No lk-jwt-service runs. LiveKit knows
+only Tuwunel's key pair, so every participant joins with a token Tuwunel issued,
+and LiveKit sends its webhooks to Tuwunel. Tuwunel's server name is `hs1`. It
+serves TLS on port 443 with the Complement test certificate, because a client
+discovers its homeserver over HTTPS from the user ID. The browser does not
+verify that certificate.
+
+Each test logs two users in to Cinny in separate browser contexts, with fake
+camera and microphone devices, and has them share a room. The two tests differ
+in how the second user joins:
+
+- One user starts a video call and the other answers it. LiveKit lists two
+  participants, each publishing a camera and a microphone track.
+- One user starts a video call and the other joins it while it is in progress.
+  LiveKit lists two participants, each publishing a microphone track. The
+  second joins with its camera off, as Cinny's call view does by default, so the
+  test does not ask either of them for a camera track.
+
+A test passes when both clients count two call members and Element Call shows
+its one-on-one layout in both, and LiveKit's own API lists one room holding
+exactly the expected number of participants, each publishing the expected
+tracks.
+
+A failing test fails the script, and with it the job. A failed test is retried
+as often as the Element Web suite's tests are, and one that passes on a retry
+counts as flaky. The script reduces Playwright's report to one row per test in
+`tests/rtc/results.jsonl`, which is committed with every test passing. The job
+summary shows a grid of the tests and any change from that file. The job uploads
+the results, the Tuwunel, LiveKit and Playwright logs, and Playwright's traces
+of any failed test as artifacts (`rtc_results-*`, `rtc_output-*` and
+`rtc_artifacts-*`).
+
+The Cinny revision is the `cinny_ref` variable in `docker/bake.hcl`. It is
+pinned to a commit of the Cinny change that makes calls use a homeserver's own
+LiveKit tokens (cinnyapp/cinny#3188), until a Cinny release carries it.
+
+- Switch: `enable_test_rtc` in `main.yml`, on by default
+- Bake targets: `rtc-tester`, which builds Cinny with Cinny's own Dockerfile
+  through `rtc-cinny`, and `rtc-testee` (`bench` profile, `logging`
+  feature set, `nightly`, `x86_64-v3-linux-gnu`)
+- Dockerfile: `docker/Dockerfile.rtc`
+- Specs: `tests/rtc/`
+- Scripts: `docker/rtc.sh`, `docker/lib/rtc-runner.sh`; summary:
+  `.github/workflows/summarise/rtc.sh`
+
 
 ## 3. Package Phase
 

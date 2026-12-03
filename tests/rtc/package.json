@@ -1,0 +1,13 @@
+{
+  "name": "tuwunel-rtc-e2e",
+  "private": true,
+  "description": "MatrixRTC calls through LiveKit, driven in a real client against tuwunel",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "serve": "14.2.5"
+  }
+}

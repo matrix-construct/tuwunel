@@ -722,6 +722,65 @@ target "complement-crypto-deps" {
 }
 
 #
+# MatrixRTC (Element Call embedded in Cinny calling through Tuwunel and Livekit)
+#
+
+group "rtc" {
+    targets = [
+        "rtc-testee",
+        "rtc-tester",
+    ]
+}
+
+# Cinny revision under test. Pinned to a commit: the PR that makes Cinny call
+# through a homeserver's own LiveKit tokens (cinnyapp/cinny#3188) until a
+# release carries it.
+variable "cinny_ref" {
+    default = "b822c94cb53da91e4031e6c143bea6d73198bc56"
+}
+
+# Cinny's static build, from Cinny's own repository and Dockerfile; its
+# builder stage leaves the build at /src/dist.
+target "rtc-cinny" {
+    context = "https://github.com/cinnyapp/cinny.git#${cinny_ref}"
+    target = "builder"
+}
+
+# Alias to playwright-testee
+target "rtc-testee" {
+    name = elem("rtc-testee", [cargo_profile, rust_toolchain, rust_target, feat_set, sys_name, sys_version, sys_target])
+    tags = [
+        elem_tag("rtc-testee", [cargo_profile, rust_toolchain, rust_target, feat_set, sys_name, sys_version, sys_target], "latest"),
+        "tuwunel-rtc-testee:latest",
+    ]
+    output = ["type=docker,compression=zstd,mode=min,compression-level=${cache_compress_level}"]
+    matrix = cargo_rust_feat_sys
+    inherits = [
+        elem("playwright-testee", [cargo_profile, rust_toolchain, rust_target, feat_set, sys_name, sys_version, sys_target])
+    ]
+}
+
+# Spec runner with the client baked in. No tuwunel matrix; only sys. The testee
+# is playwright-testee.
+target "rtc-tester" {
+    name = elem("rtc-tester", [sys_name, sys_version, sys_target])
+    tags = [
+        elem_tag("rtc-tester", [sys_name, sys_version, sys_target], "latest"),
+    ]
+    target = "rtc-tester"
+    output = ["type=docker,compression=zstd,mode=min,compression-level=${cache_compress_level}"]
+    dockerfile = "${docker_dir}/Dockerfile.rtc"
+    matrix = sys
+    inherits = [
+        elem("source", [sys_name, sys_version, sys_target]),
+    ]
+    contexts = {
+        source = elem("target:source", [sys_name, sys_version, sys_target])
+        client = "target:rtc-cinny"
+    }
+}
+
+#
 # Playwright tests (element-web suite driven against tuwunel)
 #
 
