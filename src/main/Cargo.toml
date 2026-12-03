@@ -351,3 +351,7 @@ bench = false
 [[bench]]
 name = "main"
 harness = false
+
+[[bench]]
+name = "federation"
+harness = false
