@@ -233,6 +233,11 @@ fn a_policy_server_may_share_the_server_name() -> Result {
 	boot("policy-sign-self", options, shared_name)
 }
 
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;

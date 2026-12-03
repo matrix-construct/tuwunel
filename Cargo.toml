@@ -452,6 +452,9 @@ features = [
 	"zstd-static-linking-only",
 ]
 
+[workspace.dependencies.rustversion]
+version = "1.0"
+
 [workspace.dependencies.sanitize-filename]
 version = "0.6"
 

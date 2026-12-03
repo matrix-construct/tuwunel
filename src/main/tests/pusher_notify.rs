@@ -567,6 +567,11 @@ async fn wait_for_queue_cleanup(services: &Services, destination: &Destination) 
 		.map_err(|_| err!("timed out waiting for sender queue cleanup"))
 }
 
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 async fn run_cases(services: &Services) -> Result {
 	let server_name = services.globals.server_name();
 	let user = UserId::parse_with_server_name("pushtest", server_name)?;

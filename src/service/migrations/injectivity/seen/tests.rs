@@ -841,6 +841,11 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 }
 
 #[tokio::test]
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn check_findings_agree_with_verification_on_seeded_damage() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -1229,14 +1234,14 @@ fn uncertain(findings: &[Finding], shape: Shape) -> bool {
 async fn contents(db: &Database) -> Result<Contents> {
 	db.iter()
 		.try_stream()
-		.and_then(async |(name, map)| {
+		.and_then(async |(&name, map)| {
 			let rows = map
 				.raw_stream()
 				.map_ok(|(key, value)| (key.to_vec(), value.to_vec()))
 				.try_collect()
 				.await?;
 
-			Ok((name.to_string(), rows))
+			Ok((name.to_owned(), rows))
 		})
 		.try_collect()
 		.await

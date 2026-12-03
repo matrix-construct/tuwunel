@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 mod baseline;
 mod hierarchy;
 mod livekit;

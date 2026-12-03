@@ -69,6 +69,11 @@ fn keeps_the_authoriser_only_for_an_admitted_joiner() -> Result {
 	boot("restricted-join-state-put", [], exercise)
 }
 
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let owner_id = register(services, "owner", OWNER).await?;

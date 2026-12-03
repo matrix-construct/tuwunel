@@ -54,8 +54,15 @@ struct Event {
 
 #[derive(Default)]
 pub(super) struct BlockingGate {
-	open: Mutex<bool>,
+	state: Mutex<Gate>,
 	notify: Condvar,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Gate {
+	#[default]
+	Closed,
+	Open,
 }
 
 struct AsyncGate(Semaphore);
@@ -139,16 +146,16 @@ fn count(&self) -> usize { self.count.load(SeqCst) }
 
 #[implement(BlockingGate)]
 pub(super) fn wait(&self) {
-	let open = self.open.lock().expect("gate lock is available");
-	let _open = self
+	let state = self.state.lock().expect("gate lock is available");
+	let _state = self
 		.notify
-		.wait_while(open, |open| !*open)
+		.wait_while(state, |state| *state == Gate::Closed)
 		.expect("gate lock remains available");
 }
 
 #[implement(BlockingGate)]
 fn open(&self) {
-	*self.open.lock().expect("gate lock is available") = true;
+	*self.state.lock().expect("gate lock is available") = Gate::Open;
 	self.notify.notify_all();
 }
 

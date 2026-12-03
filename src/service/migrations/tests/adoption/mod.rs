@@ -189,6 +189,11 @@ async fn stored_expiry(services: &Services, token: &str) -> Result<Option<u64>> 
 }
 
 #[tokio::test]
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 async fn account_status_adoption_clears_the_finding() -> Result {
 	let config = Figment::new().merge(("admin.room.create", false));
 	let Some(fixture) = fixture(config).await? else {

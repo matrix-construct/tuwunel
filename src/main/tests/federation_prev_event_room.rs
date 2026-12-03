@@ -53,6 +53,11 @@ fn prev_event_in_another_room_is_rejected() -> Result {
 	boot("federation-prev-event-room", [], exercise)
 }
 
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let user_id = register(services, "prevevents", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };

@@ -20,7 +20,7 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, json, value::to_raw_value};
 use tuwunel_core::{
-	Err, Result, debug_info, err, error, implement, info, is_equal_to, is_less_than,
+	Err, Result, debug_info, err, error, implement, info, is_less_than,
 	itertools::Itertools,
 	utils::{
 		ReadyExt,
@@ -531,60 +531,22 @@ async fn move_keyed_state(&self, event_types: &[StateEventType]) -> Result {
 async fn rebuild_state_event<Pdu: Event>(&self, event: &Pdu) -> Result<PduBuilder> {
 	let content = match event.kind() {
 		| TimelineEventType::RoomPowerLevels => {
-			let mut content = event.get_content_as_value();
-
-			if self
+			let new_privileges_creators = self
 				.new_version_rules
 				.authorization
-				.explicitly_privilege_room_creators
-			{
-				if let Some(users) = content
-					.get_mut("users")
-					.and_then(JsonValue::as_object_mut)
-				{
-					users.retain(|user_id, _pl| {
-						!self
-							.additional_creators
-							.iter()
-							.map(AsRef::as_ref)
-							.chain(once(self.creator))
-							.map(UserId::as_str)
-							.any(is_equal_to!(user_id.as_str()))
-					});
-				}
+				.explicitly_privilege_room_creators;
 
-				if self.creator == self.sender_user
-					&& content["events"]["m.room.tombstone"]
-						.as_i64()
-						.is_none_or(is_less_than!(150))
-				{
-					content["events"]["m.room.tombstone"] = json!(150);
-				}
-			} else if self
+			let old_privileges_creators = self
 				.old_version_rules
 				.authorization
-				.explicitly_privilege_room_creators
-			{
-				#[expect(clippy::collapsible_if)]
-				if let Some(users) = content
-					.as_object_mut()
-					.expect("power levels event content must be an object")
-					.entry("users")
-					.or_insert(json!({}))
-					.as_object_mut()
-				{
-					let level = json!(1000);
+				.explicitly_privilege_room_creators;
 
-					self.services
-						.state_accessor
-						.get_create(self.old_room_id)
-						.await?
-						.creators(&self.old_version_rules.authorization)?
-						.for_each(|user_id| {
-							users.insert(user_id.to_string(), level.clone());
-						});
-				}
-			}
+			let content = match event.get_content_as_value() {
+				| content if new_privileges_creators => self.strip_creators(content),
+				| content if old_privileges_creators =>
+					self.promote_old_creators(content).await?,
+				| content => content,
+			};
 
 			to_raw_value(&content)?
 		},
@@ -608,6 +570,76 @@ async fn rebuild_state_event<Pdu: Event>(&self, event: &Pdu) -> Result<PduBuilde
 		state_key: event.state_key().map(Into::into),
 		..Default::default()
 	})
+}
+
+// MSC4289: creators need no users entry, and only they may tombstone by default.
+#[implement(RoomUpgradeContext, params = "<'_>")]
+fn strip_creators(&self, mut content: JsonValue) -> JsonValue {
+	if let Some(users) = content
+		.get_mut("users")
+		.and_then(JsonValue::as_object_mut)
+	{
+		self.additional_creators
+			.iter()
+			.map(AsRef::as_ref)
+			.chain(once(self.creator))
+			.map(UserId::as_str)
+			.for_each(|user_id| {
+				users.remove(user_id);
+			});
+	}
+
+	if self.creator == self.sender_user
+		&& content["events"]["m.room.tombstone"]
+			.as_i64()
+			.is_none_or(is_less_than!(150))
+	{
+		content["events"]["m.room.tombstone"] = json!(150);
+	}
+
+	content
+}
+
+// The new room version gives creators no implicit power.
+#[implement(RoomUpgradeContext, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn promote_old_creators(&self, content: JsonValue) -> Result<JsonValue> {
+	let promotable = content
+		.as_object()
+		.expect("power levels event content must be an object")
+		.get("users")
+		.is_none_or(JsonValue::is_object);
+
+	if !promotable {
+		return Ok(content);
+	}
+
+	let create = self
+		.services
+		.state_accessor
+		.get_create(self.old_room_id)
+		.await?;
+
+	let creators = create.creators(&self.old_version_rules.authorization)?;
+
+	Ok(promote_creators(content, creators))
+}
+
+fn promote_creators(
+	mut content: JsonValue,
+	creators: impl Iterator<Item = OwnedUserId>,
+) -> JsonValue {
+	if let Some(users) = content
+		.as_object_mut()
+		.expect("power levels event content must be an object")
+		.entry("users")
+		.or_insert(json!({}))
+		.as_object_mut()
+	{
+		users.extend(creators.map(|user_id| (user_id.to_string(), json!(1000))));
+	}
+
+	content
 }
 
 // Moves any local aliases to the new room

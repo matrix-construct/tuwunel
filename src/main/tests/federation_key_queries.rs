@@ -163,6 +163,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 ///
 /// It only gathers the answers; the caller judges them once the option is off
 /// again.
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn observe_while_limited(
 	services: &Services,

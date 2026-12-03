@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use axum::Extension;
 use http::{
 	HeaderMap, Request, Response,

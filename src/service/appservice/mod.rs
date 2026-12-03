@@ -108,7 +108,7 @@ impl Service {
 	async fn load(&self) -> Result {
 		for (id, mut appservice) in self.services.config.appservice.clone() {
 			if appservice.id.is_empty() {
-				appservice.id = id.clone();
+				appservice.id.clone_from(&id);
 			}
 
 			if *id != appservice.id {

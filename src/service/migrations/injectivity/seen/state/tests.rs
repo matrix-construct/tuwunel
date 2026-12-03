@@ -462,6 +462,11 @@ fn authorization_evidence_errors_preserve_operational_failures() -> Result {
 }
 
 #[tokio::test]
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn historical_intersections_require_accepted_agreeing_anchors_and_preserve_intact_writers()
 -> Result {

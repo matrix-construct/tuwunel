@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use ruma::{EventId, RoomId, UserId};
 use serde_json::{from_value, json};
 use tuwunel_database::{

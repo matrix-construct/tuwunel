@@ -152,6 +152,7 @@ sd-notify.optional = true
 
 [dev-dependencies]
 minicbor-serde.workspace = true
+rustversion.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 

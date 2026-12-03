@@ -134,6 +134,11 @@ fn rescinded_invite_carries_leave_member() -> Result {
 	boot("sync-v5-rescinded-invite", [], exercise)
 }
 
+// clippy before 1.94 counts awaited futures as stack
+#[rustversion::attr(
+	before(1.94),
+	allow(clippy::allow_attributes, clippy::large_stack_frames)
+)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let inviter = register(services, "rescinder", INVITER_TOKEN).await?;
 	let invitee = register(services, "rescindee", INVITEE_TOKEN).await?;

@@ -1,6 +1,11 @@
 // Headroom outside CI's Cargo builds, which keep rustc's default as the alarm.
 #![cfg_attr(not(tuwunel_strict_depth), recursion_limit = "256")]
 #![expect(refining_impl_trait)]
+// clippy before 1.94 flags libtest's generated test array as a large stack array
+#![cfg_attr(
+	test,
+	allow(clippy::allow_attributes, clippy::large_stack_arrays)
+)]
 
 mod manager;
 mod once_services;

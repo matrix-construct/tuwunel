@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 //! Tests for transaction-key compatibility and room scoping.
 //!
 //! The cases preserve the original legacy key bytes. They also prove that the
