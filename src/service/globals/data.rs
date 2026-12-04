@@ -31,7 +31,7 @@ pub struct Data {
 ///
 /// The permit exposes the allocated number and retires it on drop. Retirement advances in dispatch
 /// order even when later permits finish first.
-pub(super) type Permit = TwoPhasePermit<Callback>;
+pub type Permit = TwoPhasePermit<Callback>;
 type Counter = TwoPhaseCounter<Callback>;
 type Callback = Box<dyn Fn(u64) -> Result + Send + Sync>;
 
