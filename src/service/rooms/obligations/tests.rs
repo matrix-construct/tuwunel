@@ -1,3 +1,4 @@
+mod failures;
 mod table;
 mod worker;
 
@@ -14,7 +15,7 @@ use loole::Receiver;
 use ruma::{EventId, RoomId, event_id, room_id, user_id};
 use serde_json::{json, to_vec};
 use tokio::sync::{Mutex, Notify, watch};
-use tuwunel_core::{Result, config::Figment, implement};
+use tuwunel_core::{Err, Result, config::Figment, err, implement, utils::BoolExt};
 use tuwunel_database::Map;
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
@@ -27,12 +28,14 @@ use crate::{
 	test_utils::{fixture, pdu_id, pdu_json, released_after},
 };
 
-/// Hooks the runs and the hints call, which a test sets to park, stop or follow
-/// the worker.
+/// Hooks the runs, the reads and the hints call, which a test sets to park,
+/// fail, stop or follow the worker.
 ///
-/// Each does nothing until a test sets it. A run calls them before its locks
-/// and around its commit; a hint calls them as its guard sends it, and when it
-/// finds the channel full, before the rescan flag is set.
+/// Each changes nothing until a test sets it; the counters only count. A run
+/// calls its hooks before its locks, where its effect would run, and around its
+/// commit. A read of a lane or of a rescan calls its hooks as it begins and for
+/// each key it yields. A hint calls its hook as its guard sends it, and when the
+/// channel is full, before the rescan flag is set.
 #[derive(Default)]
 pub(super) struct Hooks {
 	/// Held by a test to park runs before they lock their events.
@@ -52,6 +55,27 @@ pub(super) struct Hooks {
 
 	/// Set by a test to empty the channel as a hint finds it full.
 	empty_when_full: AtomicBool,
+
+	/// Runs still to fail where their effects would run, one taken by each.
+	failing: AtomicUsize,
+
+	/// Set by a test to fail the reads of lanes and rescans.
+	unreadable: AtomicBool,
+
+	/// Reads of lanes and rescans begun, failed or not.
+	reads: watch::Sender<usize>,
+
+	/// Keys the reads of lanes and rescans have yielded.
+	visits: AtomicUsize,
+
+	/// Given by a test as a tick of the worker.
+	tick: Notify,
+
+	/// Failed runs that parked their records or put off their retries.
+	parks: watch::Sender<usize>,
+
+	/// Sweeps of the parked records finished.
+	sweeps: watch::Sender<usize>,
 }
 
 /// Where a run exits the process.
@@ -399,6 +423,56 @@ pub(super) fn overflowed(&self, receiver: &Receiver<Key>) {
 	if self.empty_when_full.load(Ordering::Relaxed) {
 		receiver.drain().for_each(drop);
 	}
+}
+
+/// Fails a run where its effect would run, when a test asked for failures,
+/// taking one.
+///
+/// Every run is on the worker's one task, so the check and the take never race.
+#[implement(Hooks)]
+pub(super) fn fail(&self) -> Result {
+	if self.failing.load(Ordering::Relaxed) == 0 {
+		return Ok(());
+	}
+
+	self.failing.fetch_sub(1, Ordering::Relaxed);
+
+	Err!("the test failed the run")
+}
+
+/// Waits for a test to give the worker a tick.
+///
+/// A tick given before the worker waits is kept, so the worker takes it as soon
+/// as it next waits.
+#[implement(Hooks)]
+pub(super) async fn given_tick(&self) { self.tick.notified().await; }
+
+/// Counts a read of a lane or a rescan, failing it when a test asked for it.
+///
+/// A failed read is counted too, so a test sees every read the worker begins.
+#[implement(Hooks)]
+pub(super) fn read(&self) -> Result {
+	self.reads
+		.send_modify(|reads| *reads = reads.saturating_add(1));
+
+	BoolExt::ok_or_else(self.unreadable.load(Ordering::Relaxed).is_false(), || {
+		err!(Database("the test failed the read"))
+	})
+}
+
+#[implement(Hooks)]
+pub(super) fn visit(&self) { self.visits.fetch_add(1, Ordering::Relaxed); }
+
+#[implement(Hooks)]
+pub(super) fn parked_record(&self) {
+	self.parks
+		.send_modify(|parks| *parks = parks.saturating_add(1));
+}
+
+#[implement(Hooks)]
+pub(super) fn swept(&self) {
+	self.sweeps
+		.send_modify(|sweeps| *sweeps = sweeps.saturating_add(1));
 }
 
 /// Records a committed run, then exits when a test asked for it.
