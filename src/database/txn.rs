@@ -407,10 +407,10 @@ pub fn try_execute(self) -> Result<(), TxnError> {
 		return Ok(());
 	}
 
-	self.write().map_err(TxnError::Write)?;
-	let synced = self.sync().map_err(TxnError::Sync);
+	let txn = self.write().map_err(TxnError::Write)?;
+	let synced = txn.sync().map_err(TxnError::Sync);
 
-	self.notify();
+	txn.notify();
 	synced
 }
 
@@ -427,16 +427,17 @@ pub fn try_write(self) -> Result {
 		return Ok(());
 	}
 
-	self.write().inspect(|()| self.notify())
+	self.write().map(|txn| txn.notify())
 }
 
 #[implement(Txn)]
 #[tracing::instrument(level = "trace", skip_all)]
-fn write(&self) -> Result {
+fn write(mut self) -> Result<Self> {
 	self.engine
 		.db
-		.write_opt(&self.batch, &self.engine.write_options)
+		.write_opt(&mut self.batch, &self.engine.write_options)
 		.or_else(or_else)
+		.map(|()| self)
 }
 
 #[implement(Txn)]
@@ -463,17 +464,18 @@ fn sync(&self) -> Result { self.engine.sync() }
 fn commit(self) {
 	debug_assert!(!self.is_empty(), "Txn must not be empty.");
 
-	self.write()
+	let txn = self
+		.write()
 		.expect("database transaction execute error");
 
-	if !self.engine.corked() {
-		self.engine
+	if !txn.engine.corked() {
+		txn.engine
 			.flush()
 			.inspect_err(|e| error!(?e, "database flush error"))
 			.ok();
 	}
 
-	self.notify();
+	txn.notify();
 }
 
 /// Notifies watchers after a successful commit for queued keys that resolve to
