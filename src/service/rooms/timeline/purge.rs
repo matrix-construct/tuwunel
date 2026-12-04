@@ -7,7 +7,10 @@
 
 use futures::TryStreamExt;
 use ruma::{RoomId, api::Direction, events::TimelineEventType};
-use tuwunel_core::{Result, implement, trace, utils::stream::TryReadyExt};
+use tuwunel_core::{
+	Result, implement, trace,
+	utils::{result::NotFound, stream::TryReadyExt},
+};
 use tuwunel_matrix::{
 	Event,
 	pdu::{PduCount, PduEvent},
@@ -20,7 +23,8 @@ use super::{ExtractBody, RawPduId, bias_count};
 /// State events are preserved, and locally sent events remain unless
 /// `delete_local_events` is set. Forward extremities are untouched, while
 /// search, relation, and retained-original data are removed for each deleted
-/// event; an error can stop the operation after partial progress.
+/// event; an error can stop the operation after partial progress. Each event
+/// goes under its evaluation lock, with the obligations it left outstanding.
 #[implement(super::Service)]
 pub async fn purge_history(
 	&self,
@@ -56,19 +60,34 @@ pub async fn purge_history(
 				return Ok(purged);
 			}
 
-			let mut txn = self.db.db.txn();
-
 			let raw_id = RawPduId::from(key);
 			let count = raw_id.pdu_count();
 			let event_id = pdu.event_id.clone();
 			let ts: u64 = pdu.origin_server_ts.into();
+			let _event = self.mutex_event.lock(&event_id).await;
 
-			txn.del_raw(&self.db.pduid_pdu, key);
+			// Another purge may have taken the row while this one waited.
+			if self
+				.db
+				.pduid_pdu
+				.exists(&raw_id)
+				.await
+				.present()?
+				.is_none()
+			{
+				return Ok(purged);
+			}
+
+			let mut txn = self.db.db.txn();
+
+			txn.del_raw(&self.db.pduid_pdu, raw_id);
 			txn.del_raw(&self.db.eventid_pduid, &event_id);
 			txn.del_raw(&self.db.eventid_outlierpdu, &event_id);
 
 			let room_id_ts_id = (room_id, ts, bias_count(raw_id.count()));
 			txn.del(&self.db.roomid_tscount_pducount, room_id_ts_id);
+
+			self.services.obligations.purge(&mut txn, &raw_id);
 
 			txn.execute();
 

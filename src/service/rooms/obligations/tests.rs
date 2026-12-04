@@ -1,0 +1,335 @@
+use std::sync::Arc;
+
+use futures::TryStreamExt;
+use ruma::{EventId, RoomId, event_id, room_id, user_id};
+use serde_json::{json, to_vec};
+use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::Map;
+use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
+
+use super::key::{Effect, Lane, adoption_gate, decode, encode, gate, lane, park, tag, unpark};
+use crate::{
+	Services,
+	test_utils::{fixture, pdu_id, pdu_json, released_after},
+};
+
+const UNKNOWN: u8 = 0x7E;
+
+#[test]
+fn key_bytes() {
+	let normal = pdu_id(0x0102);
+	let key = encode(&normal, tag::PROBE);
+	let probe = Lane { shortroomid: 1, tag: tag::PROBE };
+
+	assert_eq!(key.as_slice(), [0, 0, 0, 0, 0, 0, 0, 1, 0xFF, 0, 0, 0, 0, 0, 0, 1, 2]);
+	assert_eq!(decode(&key), (probe, normal), "a normal key splits back");
+	assert_eq!(lane(&key), probe);
+	assert_eq!(&key[..9], probe.prefix(), "the lane's prefix leads its keys");
+	assert_eq!(gate(&normal), 0x0102, "a normal record waits for its own count");
+
+	let backfilled = backfilled(1, -3);
+	let backfilled_key = encode(&backfilled, tag::PROBE);
+
+	assert_eq!(backfilled_key.as_slice(), [
+		0, 0, 0, 0, 0, 0, 0, 1, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFD
+	]);
+
+	assert_eq!(decode(&backfilled_key), (probe, backfilled), "a backfilled key splits back");
+	assert!(backfilled_key < key, "a backfilled record sorts before every normal one");
+	assert_eq!(gate(&backfilled), 3, "a backfilled record waits for its allocation");
+}
+
+#[test]
+fn lane_order() {
+	let adopt = Lane { shortroomid: 1, tag: tag::ADOPT_REPLIES };
+	let last = Lane { shortroomid: 1, tag: 0xFF };
+
+	assert_eq!(adopt.successor(), Some(Lane { shortroomid: 1, tag: 5 }.prefix()));
+	assert_eq!(last.successor(), Some(Lane { shortroomid: 2, tag: 0 }.prefix()));
+	assert_eq!(Lane { shortroomid: u64::MAX, tag: 0xFF }.successor(), None);
+	assert_eq!(last.effect(), Some(Effect::Probe));
+	assert_eq!(Lane { shortroomid: 1, tag: UNKNOWN }.effect(), None, "an unknown tag");
+	assert_eq!(u8::from(Effect::Probe), tag::PROBE);
+}
+
+#[test]
+fn purge_covers_every_known_effect() {
+	let known = (0..=u8::MAX).filter_map(Effect::from_tag);
+
+	assert!(
+		known.eq(Effect::ALL.iter().copied()),
+		"an effect this build runs is one a purge deletes"
+	);
+}
+
+#[test]
+fn value_bytes() {
+	let redaction = 9_u64.to_be_bytes();
+	let parked = park(0x0A0B, 3, &redaction);
+
+	assert_eq!(adoption_gate(&redaction), 9);
+	assert_eq!(parked.as_slice(), [
+		0, 0, 0, 0, 0, 0, 0x0A, 0x0B, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 9
+	]);
+
+	assert_eq!(unpark(&parked), (0x0A0B, 3, redaction.as_slice()));
+	assert_eq!(unpark(&park(1, 0, &[])), (1, 0, [].as_slice()));
+}
+
+#[test]
+#[should_panic(expected = "unrecognized RawId length")]
+fn short_key_panics() {
+	assert_eq!(decode(&[0; 16]).0, Lane::default(), "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "capacity exceeded")]
+fn long_key_panics() {
+	assert_eq!(decode(&[0; 26]).0, Lane::default(), "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "an obligation key carries its effect")]
+fn tagless_key_panics() {
+	assert_eq!(lane(&[0; 8]), Lane::default(), "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "an adopt-replies value is eight bytes")]
+fn narrow_adoption_value_panics() {
+	assert_eq!(adoption_gate(&[0; 7]), 0, "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "an adopt-replies value is eight bytes")]
+fn wide_adoption_value_panics() {
+	assert_eq!(adoption_gate(&[0; 9]), 0, "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "a parked value carries its attempts")]
+fn short_parked_value_panics() {
+	assert_eq!(unpark(&[0; 11]).0, 0, "never decodes");
+}
+
+#[tokio::test]
+async fn lanes_seek_past_each_lane() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let outstanding = &services.db["roomeffectpdu_obligation"];
+	let parked = &services.db["roomeffectpdu_parked"];
+
+	for (id, tag) in [
+		(normal(1, 7), tag::PROBE),
+		(backfilled(1, -2), tag::PROBE),
+		(normal(1, 5), tag::PROBE),
+		(normal(1, 6), UNKNOWN),
+		(normal(2, 3), tag::PROBE),
+	] {
+		outstanding.insert(&encode(&id, tag), b"");
+	}
+
+	parked.insert(&encode(&normal(4, 1), tag::PROBE), park(0, 1, &[]));
+
+	let lanes: Vec<_> = services.obligations.lanes().try_collect().await?;
+
+	assert_eq!(
+		lanes,
+		[Lane { shortroomid: 1, tag: tag::PROBE }, Lane {
+			shortroomid: 2,
+			tag: tag::PROBE
+		},],
+		"each runnable lane once, in key order; no unknown or parked one"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn purge_takes_the_events_records() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let outstanding = &services.db["roomeffectpdu_obligation"];
+	let parked = &services.db["roomeffectpdu_parked"];
+	let room = room_id!("!purged:localhost");
+	let purged = event_id!("$purged:localhost");
+	let kept = event_id!("$kept:localhost");
+
+	seed_event(services, room, purged, pdu_id(1))?;
+	seed_event(services, room, kept, pdu_id(2))?;
+
+	let records = [
+		encode(&pdu_id(1), tag::PROBE),
+		encode(&pdu_id(1), UNKNOWN),
+		encode(&pdu_id(2), tag::PROBE),
+	];
+
+	for record in &records {
+		outstanding.insert(record, b"");
+		parked.insert(record, park(0, 1, &[]));
+	}
+
+	let lock = services.timeline.mutex_event.lock(purged).await;
+	let meanwhile = async {
+		assert!(present(outstanding, &records[0]).await, "the purge waits for the event");
+	};
+
+	let purge = services
+		.timeline
+		.purge_history(room, PduCount::Normal(2), true);
+
+	let count = released_after(lock, meanwhile, purge).await?;
+
+	assert_eq!(count, 1, "one event is purged");
+	assert!(!services.timeline.pdu_exists(purged).await, "the event is gone");
+
+	for map in [outstanding, parked] {
+		assert!(!present(map, &records[0]).await, "the event's record goes with it");
+		assert!(present(map, &records[1]).await, "an unknown tag waits for its room");
+		assert!(present(map, &records[2]).await, "a later event's record stays");
+	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn purge_skips_a_row_taken_while_it_waited() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!raced:localhost");
+	let event = event_id!("$raced:localhost");
+	let placed_again = pdu_id(5);
+
+	seed_event(services, room, event, pdu_id(1))?;
+
+	let lock = services.timeline.mutex_event.lock(event).await;
+	let meanwhile = async {
+		services.db["pduid_pdu"].remove(&pdu_id(1));
+		services.db["eventid_pduid"].insert(event, placed_again.as_bytes());
+	};
+
+	let purge = services
+		.timeline
+		.purge_history(room, PduCount::Normal(2), true);
+
+	let count = released_after(lock, meanwhile, purge).await?;
+
+	assert_eq!(count, 0, "a row another purge took is not counted again");
+	assert_eq!(
+		services.timeline.get_pdu_id(event).await?,
+		placed_again,
+		"the event's new placement keeps its mapping"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn room_deletion_sweeps_records_first() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let outstanding = &services.db["roomeffectpdu_obligation"];
+	let parked = &services.db["roomeffectpdu_parked"];
+	let room = room_id!("!deleted:localhost");
+	let event = event_id!("$held:localhost");
+	let foreign = encode(&normal(2, 1), tag::PROBE);
+
+	seed_event(services, room, event, pdu_id(1))?;
+
+	let running = encode(&pdu_id(1), tag::PROBE);
+	let gone = encode(&pdu_id(2), tag::PROBE);
+	let unknown = encode(&pdu_id(1), UNKNOWN);
+	let undecodable = [0, 0, 0, 0, 0, 0, 0, 1, UNKNOWN, 0, 0, 1];
+
+	outstanding.insert(&running, b"");
+	outstanding.insert(&unknown, b"");
+	outstanding.insert(&undecodable, b"");
+	outstanding.insert(&foreign, b"");
+	parked.insert(&gone, park(0, 1, &[]));
+
+	let lock = services.timeline.mutex_event.lock(event).await;
+	let meanwhile = async {
+		assert!(present(outstanding, &running).await, "the sweep waits for the runner");
+		outstanding.remove(&running);
+	};
+
+	let sweep = services.obligations.delete_room(room);
+
+	released_after(lock, meanwhile, sweep).await?;
+
+	let swept: [&[u8]; 3] = [&running, &unknown, &undecodable];
+
+	for record in swept {
+		assert!(!present(outstanding, record).await, "the room's records are gone");
+	}
+
+	assert!(!present(parked, &gone).await, "a parked record goes, its event gone too");
+	assert!(present(outstanding, &foreign).await, "another room's record stays");
+
+	outstanding.insert(&running, b"");
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let lock = services.timeline.mutex_event.lock(event).await;
+	let meanwhile = async {
+		let timeline = services.timeline.pdu_exists(event).await;
+
+		assert!(timeline, "the sweep waits before the room's timeline goes");
+	};
+
+	let delete = services
+		.delete
+		.delete_room(room, false, state_lock);
+
+	released_after(lock, meanwhile, delete).await?;
+
+	assert!(!present(outstanding, &running).await, "deleting the room sweeps its records");
+	assert!(present(outstanding, &foreign).await, "and only its own");
+
+	Ok(())
+}
+
+fn backfilled(shortroomid: u64, count: i64) -> RawPduId {
+	PduId {
+		shortroomid,
+		count: PduCount::Backfilled(count),
+	}
+	.into()
+}
+
+fn normal(shortroomid: u64, count: u64) -> RawPduId {
+	PduId {
+		shortroomid,
+		count: PduCount::Normal(count),
+	}
+	.into()
+}
+
+/// Stores an accepted message in a room whose short id is 1.
+///
+/// `id` names that room too, as the fixture's `pdu_id` does.
+fn seed_event(services: &Services, room: &RoomId, event: &EventId, id: RawPduId) -> Result {
+	let sender = user_id!("@sender:localhost");
+	let content = json!({"msgtype": "m.text", "body": "obligated"});
+	let pdu = pdu_json(event, room, sender, "m.room.message", &content);
+
+	services.db["roomid_shortroomid"].insert(room, 1_u64.to_be_bytes());
+	services.db["pduid_pdu"].insert(&id, to_vec(&pdu)?);
+	services.db["eventid_pduid"].insert(event, id.as_bytes());
+
+	Ok(())
+}
+
+async fn present(map: &Arc<Map>, key: &[u8]) -> bool { map.exists(key).await.is_ok() }
