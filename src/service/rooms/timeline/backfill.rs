@@ -36,18 +36,18 @@ use tuwunel_core::{
 	},
 	validated, warn,
 };
-use tuwunel_database::Json;
+use tuwunel_database::{Json, Txn};
 use tuwunel_matrix::{
 	PduEvent,
 	event::Event,
 	pdu::{PduCount, PduId, PrevEvents, RawPduId},
 };
 
-use super::{ExtractBody, bias_count};
+use super::bias_count;
 use crate::{
 	federation::Candidates,
 	fetcher::{Op, Opts},
-	rooms::{event_handler::PolicyCheck, state_accessor::plain_text_topic},
+	rooms::{event_handler::PolicyCheck, search::stored_indexed_text},
 };
 
 #[cfg(test)]
@@ -835,7 +835,8 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// room's policy server refuses, which is marked soft-failed. One it gives no
 /// verdict on is deferred. Any other new event or stored outlier receives a
 /// negative backfill count, moves to accepted storage, updates its timestamp
-/// and ID indexes, and adds searchable message or topic content.
+/// and ID indexes, and adds searchable message or topic content, in one write.
+/// One whose room was deleted while it was checked is skipped.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -912,6 +913,20 @@ pub async fn backfill_pdu(
 
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
+	// Room deletion holds this lock through its sweeps and short id removal;
+	// recheck the id so a stale prepend cannot outlive the deleted room.
+	let current_shortroomid = self
+		.services
+		.short
+		.get_shortroomid(room_id)
+		.await
+		.present()?;
+
+	if current_shortroomid != Some(shortroomid) {
+		debug!(%event_id, "Room deleted while backfill checked it");
+		return Ok(Backfilled::Skipped);
+	}
+
 	// A pdu_id is not returned from handle_incoming_pdu() when accepting a new
 	// event on this codepath. The pdu_id is instead created here in ℤ−
 	let count = self.services.globals.next_count();
@@ -923,33 +938,9 @@ pub async fn backfill_pdu(
 	.into();
 
 	// Insert pdu
-	self.prepend_backfill_pdu(
-		&pdu_id,
-		room_id,
-		&event_id,
-		u64::from(pdu.origin_server_ts),
-		&value,
-	);
+	self.backfill_txn(&pdu_id, &pdu, &value).execute();
 	drop(insert_lock);
 	drop(event);
-
-	match pdu.kind {
-		| TimelineEventType::RoomMessage => {
-			if let Ok(ExtractBody { body: Some(body) }) = pdu.get_content() {
-				self.services
-					.search
-					.index_pdu(shortroomid, &pdu_id, &body);
-			}
-		},
-		| TimelineEventType::RoomTopic =>
-			if let Some(topic) = pdu.get_content().ok().and_then(plain_text_topic) {
-				self.services
-					.search
-					.index_pdu(shortroomid, &pdu_id, &topic);
-			},
-		| _ => {},
-	}
-
 	drop(mutex_lock);
 
 	debug!("Prepended backfill pdu");
@@ -1019,24 +1010,34 @@ async fn mark_refused(&self, room_id: &RoomId, event_id: &EventId) {
 	}
 }
 
+/// Builds the write that places a backfilled event and its search rows.
+///
+/// A crash cannot leave an accepted backfilled event with only part of its
+/// search index, and backfill stages no record for a run to finish later.
 #[implement(super::Service)]
-fn prepend_backfill_pdu(
+pub(super) fn backfill_txn(
 	&self,
 	pdu_id: &RawPduId,
-	room_id: &RoomId,
-	event_id: &EventId,
-	origin_server_ts: u64,
+	pdu: &PduEvent,
 	json: &CanonicalJsonObject,
-) {
+) -> Txn {
 	let mut txn = self.db.db.txn();
+	let event_id = pdu.event_id();
 
 	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(json));
 	txn.insert_raw(&self.db.eventid_pduid, event_id, pdu_id);
 	txn.del_raw(&self.db.eventid_outlierpdu, event_id);
 
 	let count_key = bias_count(pdu_id.count());
-	let key = (room_id, origin_server_ts, count_key);
+	let key = (pdu.room_id(), u64::from(pdu.origin_server_ts), count_key);
+
 	txn.put_raw(&self.db.roomid_tscount_pducount, key, pdu_id.count());
 
-	txn.execute();
+	if let Some(text) = stored_indexed_text(json) {
+		self.services
+			.search
+			.stage_index(&mut txn, pdu_id, &text);
+	}
+
+	txn
 }

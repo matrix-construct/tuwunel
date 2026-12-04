@@ -15,8 +15,12 @@ use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
 	events::{
-		AnyStrippedStateEvent, StateEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
+		AnyStrippedStateEvent, StateEventType, TimelineEventType,
+		room::{
+			create::RoomCreateEventContent,
+			join_rules::{JoinRule, RoomJoinRulesEventContent},
+			member::{MembershipState, RoomMemberEventContent},
+		},
 	},
 	serde::{Base64, Raw},
 	signatures::{Ed25519KeyPair, hash_and_sign_event},
@@ -42,7 +46,8 @@ use tuwunel_core::{
 	utils::{BoolExt, IterStream, random_string, sys::command_without_env_prefixes},
 };
 use tuwunel_matrix::{
-	PduCount, PduId, RawPduId, event::gen_event_id, room_version::rules as room_version_rules,
+	PduCount, PduId, RawPduId, event::gen_event_id, pdu::PduBuilder,
+	room_version::rules as room_version_rules,
 };
 
 use crate::{
@@ -51,6 +56,7 @@ use crate::{
 		short::ShortStateHash,
 		state_cache::MembershipUpdate,
 		state_compressor::{CompressedState, CompressedStateEvent},
+		timeline::RoomMutexGuard,
 	},
 	users,
 };
@@ -83,6 +89,18 @@ pub(crate) struct StateEvent<'a> {
 	pub(crate) state_key: &'a str,
 	pub(crate) content: &'a JsonValue,
 	pub(crate) auth_events: &'a [&'a OwnedEventId],
+}
+
+/// A redaction for [`redact`] to send.
+///
+/// `target` goes in the event's top-level `redacts`; `content` is sent as it
+/// is, so a test chooses whether it names the target too and what else it
+/// holds.
+pub(crate) struct Redaction<'a> {
+	pub(crate) room: &'a RoomId,
+	pub(crate) sender: &'a UserId,
+	pub(crate) target: &'a EventId,
+	pub(crate) content: JsonValue,
 }
 
 const CHILD_TEST_ENV: &str = "SERVICE_TEST_CHILD";
@@ -590,6 +608,90 @@ pub(crate) fn membership_update<'a>(
 	let content = RoomMemberEventContent::new(membership);
 
 	MembershipUpdate::self_sent(room_id, user_id, content, PduCount::Normal(count))
+}
+
+/// Creates a v11 invite-only room `creator` joined, with `member` invited.
+///
+/// It takes the room's state lock itself, for the four events it appends.
+pub(crate) async fn invite(
+	services: &Services,
+	room: &RoomId,
+	creator: &UserId,
+	member: &UserId,
+) -> Result {
+	let _short_id = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let create = RoomCreateEventContent {
+		room_version: RoomVersionId::V11,
+		..RoomCreateEventContent::new_v11()
+	};
+
+	let join =
+		PduBuilder::state(creator.as_str(), &RoomMemberEventContent::new(MembershipState::Join));
+
+	let rules = PduBuilder::state("", &RoomJoinRulesEventContent::new(JoinRule::Invite));
+	let invite =
+		PduBuilder::state(member.as_str(), &RoomMemberEventContent::new(MembershipState::Invite));
+
+	for (sender, builder) in [
+		(creator, PduBuilder::state("", &create)),
+		(creator, join),
+		(creator, rules),
+		(creator, invite),
+	] {
+		services
+			.timeline
+			.build_and_append_pdu(builder, sender, room, &state_lock)
+			.await?;
+	}
+
+	Ok(())
+}
+
+/// Sends an `m.room.message` with `content` as `sender`.
+///
+/// The guard must belong to `room`.
+pub(crate) async fn send(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	content: JsonValue,
+	state_lock: &RoomMutexGuard,
+) -> Result<OwnedEventId> {
+	let builder = PduBuilder {
+		content: Raw::new(&from_value(content)?)?,
+		..PduBuilder::default()
+	};
+
+	services
+		.timeline
+		.build_and_append_pdu(builder, sender, room, state_lock)
+		.await
+}
+
+/// Sends a redaction and returns the redaction event's ID.
+///
+/// The guard must belong to the redaction's room.
+pub(crate) async fn redact(
+	services: &Services,
+	Redaction { room, sender, target, content }: Redaction<'_>,
+	state_lock: &RoomMutexGuard,
+) -> Result<OwnedEventId> {
+	let builder = PduBuilder {
+		event_type: TimelineEventType::RoomRedaction,
+		content: Raw::new(&from_value(content)?)?,
+		redacts: Some(target.to_owned()),
+		..PduBuilder::default()
+	};
+
+	services
+		.timeline
+		.build_and_append_pdu(builder, sender, room, state_lock)
+		.await
 }
 
 /// Polls a pinned future once with `waker`, outside tokio's cooperative budget.

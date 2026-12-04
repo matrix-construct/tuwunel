@@ -53,6 +53,9 @@ pub struct Lane {
 /// records are left in place, and go with their room.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
+	/// Indexes the event's words for search, from its row as the run reads it.
+	Search,
+
 	/// Asks for nothing: running it commits its own delete alone.
 	///
 	/// Nothing in the server stages one; it exercises the runner end to end.
@@ -64,7 +67,9 @@ pub enum Effect {
 /// Zero is never assigned, so no record's tag is zero. A tag is reserved here
 /// before its effect runs, and [`Effect`] gains the effect when it does.
 pub mod tag {
-	/// Reserved for indexing an event's words for search.
+	/// Identifies a pending search-index update for an event.
+	///
+	/// Keep this value fixed while stored search records may still exist.
 	pub const SEARCH: u8 = 1;
 
 	/// Reserved for queueing an event to the room's servers.
@@ -92,12 +97,13 @@ impl Effect {
 	///
 	/// A purge deletes an event's records for each, as only their keys can be
 	/// computed.
-	pub const ALL: &'static [Self] = &[Self::Probe];
+	pub const ALL: &'static [Self] = &[Self::Search, Self::Probe];
 }
 
 impl From<Effect> for u8 {
 	fn from(effect: Effect) -> Self {
 		match effect {
+			| Effect::Search => tag::SEARCH,
 			| Effect::Probe => tag::PROBE,
 		}
 	}
@@ -117,6 +123,7 @@ impl TryFrom<u8> for Effect {
 #[must_use]
 pub fn from_tag(tag: u8) -> Option<Self> {
 	match tag {
+		| tag::SEARCH => Some(Self::Search),
 		| tag::PROBE => Some(Self::Probe),
 		| _ => None,
 	}

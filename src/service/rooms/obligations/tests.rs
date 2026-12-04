@@ -1,4 +1,5 @@
 mod failures;
+mod search;
 mod table;
 mod worker;
 
@@ -13,7 +14,7 @@ use std::{
 use futures::TryStreamExt;
 use loole::Receiver;
 use ruma::{EventId, RoomId, event_id, room_id, user_id};
-use serde_json::{json, to_vec};
+use serde_json::{Value as JsonValue, json, to_vec};
 use tokio::sync::{Mutex, Notify, watch};
 use tuwunel_core::{Err, Result, config::Figment, err, implement, utils::BoolExt};
 use tuwunel_database::Map;
@@ -38,11 +39,17 @@ use crate::{
 /// channel is full, before the rescan flag is set.
 #[derive(Default)]
 pub(super) struct Hooks {
-	/// Held by a test to park runs before they lock their events.
+	/// A test holds this to pause runs before they lock their events.
 	park: Mutex<()>,
 
-	/// Woken as a run reaches the park.
+	/// A run notifies the test as it reaches `park`.
 	parked: Notify,
+
+	/// A test holds this to pause runs under their locks, before their commits.
+	commit: Mutex<()>,
+
+	/// A run notifies the test immediately before waiting on `commit`.
+	committing: Notify,
 
 	/// Where a run exits the process, as a crash would stop it.
 	exit: OnceLock<Exit>,
@@ -386,15 +393,20 @@ pub(super) async fn park(&self) {
 	drop(self.park.lock().await);
 }
 
-/// Exits the process before the commit when a test asked for it.
+/// Exits the process when a test requests a pre-commit crash, or waits on the
+/// commit mutex while holding the run's locks.
 ///
-/// The next phase then finds the record as a crash before its commit leaves
-/// it.
+/// After restart, the runner can retry the uncommitted record. A parked run
+/// has built its transition from the row it read, so a test can show what
+/// waits for its locks.
 #[implement(Hooks)]
-pub(super) fn before_commit(&self) {
+pub(super) async fn before_commit(&self) {
 	if self.exit.get() == Some(&Exit::Before) {
 		exit(0);
 	}
+
+	self.committing.notify_one();
+	drop(self.commit.lock().await);
 }
 
 /// Counts the hints a staging is about to send whose records' counts have
@@ -511,8 +523,23 @@ fn seed_event(services: &Services, room: &RoomId, event: &EventId, id: RawPduId)
 	let content = json!({"msgtype": "m.text", "body": "obligated"});
 	let pdu = pdu_json(event, room, sender, "m.room.message", &content);
 
+	store_pdu(services, room, event, id, &pdu)
+}
+
+/// Stores `pdu` as the accepted event `event` at `id`, mapping `room` to the
+/// short id `id` leads with.
+///
+/// A run resolves its record's event through these rows, and a purge finds the
+/// room's history through the mapping.
+fn store_pdu(
+	services: &Services,
+	room: &RoomId,
+	event: &EventId,
+	id: RawPduId,
+	pdu: &JsonValue,
+) -> Result {
 	services.db["roomid_shortroomid"].insert(room, id.shortroomid());
-	services.db["pduid_pdu"].insert(&id, to_vec(&pdu)?);
+	services.db["pduid_pdu"].insert(&id, to_vec(pdu)?);
 	services.db["eventid_pduid"].insert(event, id.as_bytes());
 
 	Ok(())

@@ -58,6 +58,16 @@ struct CreateInputs<'a> {
 	state_lock: &'a RoomMutexGuard,
 }
 
+/// An event checked and signed for storing.
+///
+/// `redacts` is the redaction target the check resolved, so the store locks
+/// the target its authorization was decided on.
+struct Signed<'a> {
+	pdu: &'a PduEvent,
+	json: CanonicalJsonObject,
+	redacts: Option<&'a EventId>,
+}
+
 /// Builds, signs, validates, and persists a locally authored room event.
 ///
 /// The caller's state guard serializes state derivation and advancement while
@@ -166,7 +176,7 @@ pub async fn build_and_append_message(
 		.build_pdu(pdu_builder, sender, room_id, &state_lock)
 		.await?;
 
-	self.check_signed_pdu(&pdu, sender).await?;
+	let redacts = self.check_signed_pdu(&pdu, sender).await?;
 
 	let built = self
 		.services
@@ -224,7 +234,13 @@ pub async fn build_and_append_message(
 		.map(Borrow::borrow)
 		.chain(once(pdu.event_id()));
 
-	self.store_signed_pdu(&pdu, pdu_json, leaves, &state_lock)
+	let signed = Signed {
+		pdu: &pdu,
+		json: pdu_json,
+		redacts: redacts.as_deref(),
+	};
+
+	self.store_signed_pdu(signed, leaves, &state_lock)
 		.boxed() // size firewall
 		.await
 }
@@ -403,12 +419,18 @@ async fn append_signed_pdu(
 	sender: &UserId,
 	state_lock: &RoomMutexGuard,
 ) -> Result<OwnedEventId> {
-	self.check_signed_pdu(&pdu, sender).await?;
+	let redacts = self.check_signed_pdu(&pdu, sender).await?;
 
 	let pdu_json = self.with_policy_signature(pdu_json, &pdu).await?;
 
+	let signed = Signed {
+		pdu: &pdu,
+		json: pdu_json,
+		redacts: redacts.as_deref(),
+	};
+
 	// The event cites the room's forward extremities and takes their place.
-	self.store_signed_pdu(&pdu, pdu_json, once(pdu.event_id()), state_lock)
+	self.store_signed_pdu(signed, once(pdu.event_id()), state_lock)
 		.await
 }
 
@@ -416,10 +438,15 @@ async fn append_signed_pdu(
 /// the admins room, or a redaction its sender may not make.
 ///
 /// Both checks read room state, so they run under the state guard the event
-/// was built under.
+/// was built under. Returns a redaction's target, resolved once for the check
+/// and the store.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn check_signed_pdu(&self, pdu: &PduEvent, sender: &UserId) -> Result {
+async fn check_signed_pdu(
+	&self,
+	pdu: &PduEvent,
+	sender: &UserId,
+) -> Result<Option<OwnedEventId>> {
 	if self
 		.services
 		.admin
@@ -431,17 +458,20 @@ async fn check_signed_pdu(&self, pdu: &PduEvent, sender: &UserId) -> Result {
 			.await?;
 	}
 
-	if *pdu.kind() == TimelineEventType::RoomRedaction {
-		self.check_redaction_authorized(pdu)
+	let redacts = self.redaction_target(pdu).await?;
+
+	if let Some(redacts) = redacts.as_deref() {
+		self.check_redaction_authorized(pdu, redacts)
 			.boxed() // query-depth firewall
 			.await?;
 	}
 
-	Ok(())
+	Ok(redacts)
 }
 
-/// Stores a checked and signed event under the room's state guard and its
-/// evaluation guard, then queues it for federation.
+/// Stores a checked and signed event under the room's state guard and the
+/// evaluation guards for the event and any redaction target, then queues it
+/// for federation.
 ///
 /// `leaves` replace the room's forward extremities. A create event naming a
 /// room already held is refused as in use. An event another path placed first
@@ -452,8 +482,7 @@ async fn check_signed_pdu(&self, pdu: &PduEvent, sender: &UserId) -> Result {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn store_signed_pdu<'a, Leaves>(
 	&'a self,
-	pdu: &'a PduEvent,
-	pdu_json: CanonicalJsonObject,
+	Signed { pdu, json: pdu_json, redacts }: Signed<'a>,
 	leaves: Leaves,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result<OwnedEventId>
@@ -468,7 +497,9 @@ where
 	}
 
 	// A server the event was disclosed to may have relayed it back meanwhile.
-	let (_event, placed) = self.lock_event(pdu.event_id()).await?;
+	let (_events, placed) = self
+		.lock_event_and_target(pdu.event_id(), redacts)
+		.await?;
 
 	if let Some(pdu_id) = placed {
 		return self.already_placed(pdu, &pdu_id).await;
@@ -486,6 +517,28 @@ where
 	self.enqueue_federation(pdu, &pdu_id).await?;
 
 	Ok(pdu.event_id().to_owned())
+}
+
+/// Resolves a redaction's target under its room's rules.
+///
+/// Other event kinds return `None` without reading the room's rules.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn redaction_target<Pdu>(&self, pdu: &Pdu) -> Result<Option<OwnedEventId>>
+where
+	Pdu: Event,
+{
+	if *pdu.kind() != TimelineEventType::RoomRedaction {
+		return Ok(None);
+	}
+
+	let room_rules = self
+		.services
+		.state
+		.get_room_version_rules(pdu.room_id())
+		.await?;
+
+	Ok(pdu.redacts_id(&room_rules))
 }
 
 /// Answers a local send whose event another path placed in the timeline first.
@@ -746,23 +799,13 @@ where
 
 #[implement(super::Service)]
 #[tracing::instrument(skip_all, level = "debug")]
-async fn check_redaction_authorized<Pdu>(&self, pdu: &Pdu) -> Result
+async fn check_redaction_authorized<Pdu>(&self, pdu: &Pdu, redacts_id: &EventId) -> Result
 where
 	Pdu: Event,
 {
-	let room_rules = self
-		.services
-		.state
-		.get_room_version_rules(pdu.room_id())
-		.await?;
-
-	let Some(redacts_id) = pdu.redacts_id(&room_rules) else {
-		return Ok(());
-	};
-
 	self.services
 		.state_accessor
-		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), false)
+		.user_can_redact(redacts_id, pdu.sender(), pdu.room_id(), false)
 		.await?
 		.into_option()
 		.ok_or_else(|| err!(Request(Forbidden("User cannot redact this event."))))

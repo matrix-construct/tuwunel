@@ -4,7 +4,7 @@
 //! or relational content before overwriting the accepted row. These side
 //! effects are coordinated under the caller's room timeline guard.
 
-use std::mem::take;
+use std::{borrow::Cow, mem::take};
 
 use futures::future::join;
 use ruma::{
@@ -23,6 +23,7 @@ use super::Position;
 use crate::{
 	integrity::leading_json,
 	rooms::{
+		search::stored_indexed_text,
 		short::ShortRoomId,
 		threads::{roots_once_redacted, thread_bundle_mut, thread_root},
 		timeline::RoomMutexGuard,
@@ -51,16 +52,19 @@ pub(crate) enum Restoration {
 
 /// Replaces an accepted PDU with its room-version redacted form.
 ///
-/// Failure to resolve the event's accepted PDU ID is treated as a successful
-/// no-op. Original retention, search removal, relation deletion, and removal
-/// from unread counts occur before the accepted row is replaced, so the
-/// operation is not atomic if a later step fails. A redacted thread reply is
-/// removed from its root's `m.thread` summary (the count, and the latest event
-/// when it was the latest) in the same write as the accepted row, which also
-/// takes a thread left with no replies off the thread list; a redacted thread
-/// root keeps its summary. Returns whether redaction let a relation's child
-/// root a thread, for the caller to record its standing replies with
-/// `adopt_replies` once it holds no sequence permit.
+/// An event with no accepted PDU ID gets only the withheld sticky redaction
+/// marker, and the call succeeds; a failed read of the ID is returned before
+/// anything is written. Original retention, relation deletion, and removal from
+/// unread counts occur before the accepted row is replaced, so the operation is
+/// not atomic if a later step fails. The rewrite deletes the event's search
+/// rows in the same write. Redaction and indexing both lock the target event,
+/// so the indexer either commits before the rewrite or reads the redacted row.
+/// A redacted thread reply is removed from its root's `m.thread` summary (the
+/// count, and the latest event when it was the latest) in the same write as the
+/// accepted row, which also takes a thread left with no replies off the thread
+/// list; a redacted thread root keeps its summary. Returns whether redaction
+/// let a relation's child root a thread, for the caller to record its standing
+/// replies with `adopt_replies` once it holds no sequence permit.
 #[implement(super::Service)]
 #[tracing::instrument(name = "redact", level = "debug", skip(self))]
 pub async fn redact_pdu<Pdu: Event + Send + Sync>(
@@ -70,7 +74,7 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 	shortroomid: ShortRoomId,
 	state_lock: &RoomMutexGuard,
 ) -> Result<bool> {
-	let Ok(pdu_id) = self.get_pdu_id(event_id).await else {
+	let Some(pdu_id) = self.get_pdu_id(event_id).await.present()? else {
 		// If event does not exist, just noop
 		// TODO this is actually wrong!
 		self.services
@@ -91,17 +95,6 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 		.retention
 		.save_original_pdu(event_id, &pdu, state_lock)
 		.await;
-
-	let body = pdu["content"]
-		.as_object()
-		.and_then(|obj| obj.get("body"))
-		.and_then(|body| body.as_str());
-
-	if let Some(body) = body {
-		self.services
-			.search
-			.deindex_pdu(shortroomid, &pdu_id, body);
-	}
 
 	let room_id: &RoomId = pdu.get("room_id").try_into()?;
 
@@ -129,7 +122,8 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 
 	self.services.sticky.unindex(&pdu_id);
 
-	// Read before redaction strips `m.relates_to`.
+	// Read before redaction strips `m.relates_to` and the indexed words.
+	let indexed = stored_indexed_text(&pdu).map(Cow::into_owned);
 	let root_event_id = pdu.get("content").and_then(thread_root);
 	let adopts = roots_once_redacted(&pdu);
 	let keep_thread = root_event_id.as_deref() != Some(event_id);
@@ -150,7 +144,7 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 		.await
 		.flatten();
 
-	self.replace_redacted_pdu(&pdu_id, &pdu, root)
+	self.replace_redacted_pdu(&pdu_id, &pdu, root, indexed.as_deref())
 		.await
 		.map(|()| adopts)
 }
@@ -196,7 +190,7 @@ pub async fn restore_redaction<Pdu: Event + Send + Sync>(
 		return Ok(false);
 	};
 
-	self.replace_redacted_pdu(&pdu_id, &pdu, None)
+	self.replace_redacted_pdu(&pdu_id, &pdu, None, None)
 		.await
 		.map(|()| true)
 }
@@ -315,6 +309,12 @@ async fn precedes_checked(
 	Ok(precedes)
 }
 
+fn event_type(pdu: &CanonicalJsonObject) -> Option<TimelineEventType> {
+	pdu.get("type")
+		.and_then(CanonicalJsonValue::as_str)
+		.map(TimelineEventType::from)
+}
+
 /// Whether a stored event in the room is of a type a redaction can apply to.
 ///
 /// This server and the implementations it migrates from refuse to redact a
@@ -326,13 +326,9 @@ fn restorable(pdu: &CanonicalJsonObject, room_id: &RoomId) -> bool {
 		.and_then(CanonicalJsonValue::as_str)
 		.is_some_and(|id| id == room_id.as_str());
 
-	let redactable = pdu
-		.get("type")
-		.and_then(CanonicalJsonValue::as_str)
-		.map(TimelineEventType::from)
-		.is_none_or(|kind| {
-			!matches!(kind, TimelineEventType::RoomCreate | TimelineEventType::RoomServerAcl)
-		});
+	let redactable = event_type(pdu).is_none_or(|kind| {
+		!matches!(kind, TimelineEventType::RoomCreate | TimelineEventType::RoomServerAcl)
+	});
 
 	in_room && redactable
 }

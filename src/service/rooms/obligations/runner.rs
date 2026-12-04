@@ -24,12 +24,10 @@ use futures::{
 	},
 	stream::{FuturesUnordered, unfold},
 };
-use ruma::OwnedEventId;
 use tokio::time::{Instant, sleep_until};
 use tuwunel_core::{
 	Result, error, implement,
-	smallvec::SmallVec,
-	utils::{ReadyExt, mutex_map::Guard, result::NotFound},
+	utils::{ReadyExt, result::NotFound},
 };
 use tuwunel_database::{Map, Txn};
 use tuwunel_matrix::{
@@ -42,6 +40,7 @@ use super::{
 	key::{Key, Prefix, decode, gate, lane},
 	parked::due,
 };
+use crate::rooms::{search::indexed_text, timeline::EventGuards};
 
 /// Drains running at once, each on its own lane.
 pub(super) const DRAINS: usize = 16;
@@ -59,8 +58,16 @@ const FLOORS: usize = 4096;
 /// after the worker starts, so a stalled worker never takes a burst of them.
 const TICK: Duration = Duration::from_secs(60);
 
-/// The locks a run holds through its commit, usually its event's alone.
-type EventGuards = SmallVec<[Guard<OwnedEventId, ()>; 1]>;
+/// A record a run holds.
+///
+/// `key` identifies the obligation in `records`, and `pdu_id` identifies its
+/// event.
+#[derive(Clone, Copy)]
+pub(super) struct Record<'a> {
+	pub(super) records: &'a Map,
+	pub(super) pdu_id: &'a RawPduId,
+	pub(super) key: &'a [u8],
+}
 
 /// The runner's table of lanes, owned by its loop.
 ///
@@ -558,14 +565,14 @@ async fn run_record(&self, key: Key) -> Outcome {
 /// Returns the lane's effect when this build knows its tag and the count
 /// gating the record has retired.
 ///
-/// The probe's gate is its event's own count. An effect whose gate lies in its
-/// record's value would need that value here, and the value read again under
-/// its locks tested once more.
+/// A search's gate and the probe's are their event's own count. An effect whose
+/// gate lies in its record's value would need that value here, and the value
+/// read again under its locks tested once more.
 #[implement(Service)]
 pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 	let effect = lane.effect()?;
 	let gate = match effect {
-		| Effect::Probe => gate(pdu_id),
+		| Effect::Search | Effect::Probe => gate(pdu_id),
 	};
 
 	self.services
@@ -611,7 +618,7 @@ pub(super) async fn try_run(
 		return Ok(());
 	};
 
-	self.attempt(records, pdu_id, key)
+	self.attempt(effect, records, pdu_id, key)
 		.await
 		.unwrap_or_else(|error| self.park(held, key, &value, &error));
 
@@ -641,37 +648,30 @@ async fn lock_events(&self, effect: Effect, pdu: &PduEvent) -> EventGuards {
 	let mutex_event = &self.services.timeline.mutex_event;
 
 	match effect {
-		| Effect::Probe => [mutex_event.lock(pdu.event_id()).await].into(),
+		| Effect::Search | Effect::Probe => [mutex_event.lock(pdu.event_id()).await].into(),
 	}
 }
 
-/// Runs a record's effect once its event's row is found again, committing the
-/// effect's results with the record's delete.
+/// Runs a record's effect on its event's row as read under its locks,
+/// committing the effect's results with the record's delete.
 ///
 /// The commit is flushed whatever corks are held, so it survives a crash
 /// before anything acts on it.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn attempt(&self, records: &Map, pdu_id: &RawPduId, key: &[u8]) -> Result {
-	if self
-		.services
-		.timeline
-		.pdu_id_exists(pdu_id)
-		.await
-		.present()?
-		.is_none()
-	{
+async fn attempt(&self, effect: Effect, records: &Map, pdu_id: &RawPduId, key: &[u8]) -> Result {
+	let Some(pdu) = self.event(pdu_id).await? else {
 		self.gone(records, key);
 		return Ok(());
-	}
+	};
 
 	#[cfg(test)]
 	self.hooks.fail()?;
 
-	let txn = self.transition(records, key);
+	let txn = self.transition(effect, &pdu, Record { records, pdu_id, key });
 
 	#[cfg(test)]
-	self.hooks.before_commit();
+	self.hooks.before_commit().await;
 
 	txn.try_write().expect("database write error");
 	self.services
@@ -691,11 +691,23 @@ async fn attempt(&self, records: &Map, pdu_id: &RawPduId, key: &[u8]) -> Result 
 /// Builds a record's transition: its effect's results and its delete, one
 /// batch.
 ///
-/// The probe asks for nothing, so its batch holds the delete alone.
+/// A search stages the event's words as its row now reads, so none once a
+/// redaction has rewritten it; the probe asks for nothing, so its batch holds
+/// the delete alone.
 #[implement(Service)]
-fn transition(&self, records: &Map, key: &[u8]) -> Txn {
+pub(super) fn transition(&self, effect: Effect, pdu: &PduEvent, record: Record<'_>) -> Txn {
 	let mut txn = self.services.db.txn();
 
-	txn.del_raw(records, key);
+	match effect {
+		| Effect::Probe => {},
+		| Effect::Search =>
+			if let Some(text) = indexed_text(pdu.kind(), pdu.content()) {
+				self.services
+					.search
+					.stage_index(&mut txn, record.pdu_id, &text);
+			},
+	}
+
+	txn.del_raw(record.records, record.key);
 	txn
 }

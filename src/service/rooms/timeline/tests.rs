@@ -15,31 +15,32 @@ use std::{
 
 use http::StatusCode;
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId,
 	api::error::ErrorKind,
 	event_id,
 	events::{
-		StateEventType, TimelineEventType,
-		room::{
-			create::RoomCreateEventContent,
-			join_rules::{JoinRule, RoomJoinRulesEventContent},
-			member::{MembershipState, RoomMemberEventContent},
-		},
+		StateEventType,
+		room::member::{MembershipState, RoomMemberEventContent},
 	},
-	room_id,
-	serde::Raw,
-	user_id,
+	room_id, user_id,
 };
 use serde_json::{Value, from_value, json, to_value};
 use tuwunel_core::{Error, Result, config::Figment, utils::result::NotFound};
-use tuwunel_database::SEP;
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_database::{SEP, Txn};
+use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
 
-use super::{Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service};
+use super::{Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service, purge::Purge};
 use crate::{
 	Services,
-	test_utils::{fixture, pdu_id, poll_once},
+	rooms::obligations::key::{encode, tag},
+	test_utils::{Redaction, fixture, invite, pdu_id, pdu_json, poll_once, redact, send},
 };
+
+/// The body each batch test stages.
+const MESSAGE_BODY: &str = "Batched words";
+
+/// A staged key, with its map's name.
+type StagedKey = (String, Vec<u8>);
 
 struct RetiredAtStateWrite {
 	services: Arc<Services>,
@@ -197,15 +198,28 @@ async fn redacting_an_edit_records_the_thread_replies_it_has() -> Result {
 	// Redacting the edit lets it root a thread, and the reply it has counts.
 	let edit = edit_with_reply(services, room, creator, &state_lock).await?;
 	let content = json!({ "redacts": edit });
+	let redaction = Redaction {
+		room,
+		sender: creator,
+		target: &edit,
+		content,
+	};
 
-	redact(services, room, creator, &edit, content, &state_lock).await?;
+	redact(services, redaction, &state_lock).await?;
 	assert_eq!(thread_summary(services, &edit).await?["count"], json!(1));
 
 	// A redaction that also replies in the thread counts once, as its latest.
 	let edit = edit_with_reply(services, room, creator, &state_lock).await?;
 	let thread = json!({ "rel_type": "m.thread", "event_id": edit });
 	let content = json!({ "redacts": edit, "m.relates_to": thread });
-	let redaction = redact(services, room, creator, &edit, content, &state_lock).await?;
+	let redaction = Redaction {
+		room,
+		sender: creator,
+		target: &edit,
+		content,
+	};
+
+	let redaction = redact(services, redaction, &state_lock).await?;
 	let summary = thread_summary(services, &edit).await?;
 
 	assert_eq!(
@@ -420,6 +434,97 @@ async fn an_event_in_a_room_with_an_unreadable_short_id_returns_the_read_error()
 	Ok(())
 }
 
+#[tokio::test]
+async fn an_append_stages_its_search_record_in_the_events_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(7);
+	let (pdu, json) = batched(event_id!("$message:localhost"))?;
+	let staging = services
+		.obligations
+		.staging(Some(services.globals.next_count()));
+
+	let (txn, staging) = services
+		.timeline
+		.append_txn(&id, &pdu, &json, staging);
+
+	drop(staging);
+
+	let keys = staged(&txn);
+
+	assert!(keys.contains(&key("pduid_pdu", id.as_bytes())), "the event's row");
+	assert!(
+		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::SEARCH))),
+		"and its search record"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_redaction_stages_its_targets_deindex_in_the_rewrite() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(8);
+	let (_, json) = batched(event_id!("$redacted:localhost"))?;
+	let txn = services
+		.timeline
+		.redaction_txn(&id, &json, None, Some(MESSAGE_BODY));
+
+	assert_words_beside_row(&staged(&txn), &id);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_purge_stages_its_deindex_and_records_in_the_row_delete() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(9);
+	let purge = Purge {
+		room_id: room_id!("!batch:localhost"),
+		pdu_id: &id,
+		event_id: event_id!("$purged:localhost"),
+		ts: 1,
+		text: Some(MESSAGE_BODY),
+	};
+
+	let keys = staged(&services.timeline.purge_txn(purge));
+
+	assert_words_beside_row(&keys, &id);
+	assert!(
+		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::SEARCH))),
+		"with its search record's delete"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_backfill_stages_its_words_in_the_prepend() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(10);
+	let (pdu, json) = batched(event_id!("$backfilled:localhost"))?;
+	let txn = services.timeline.backfill_txn(&id, &pdu, &json);
+
+	assert_words_beside_row(&staged(&txn), &id);
+
+	Ok(())
+}
+
 /// Builds a room its creator has joined, then empties its frontier.
 ///
 /// The returned guard holds the room's state lock.
@@ -453,58 +558,6 @@ async fn refused(
 		.expect_err("the message must be refused")
 }
 
-async fn invite(services: &Services, room: &RoomId, creator: &UserId, member: &UserId) -> Result {
-	let _short_id = services
-		.short
-		.get_or_create_shortroomid(room)
-		.await;
-
-	let state_lock = services.state.mutex.lock(room).await;
-	let create = RoomCreateEventContent {
-		room_version: RoomVersionId::V11,
-		..RoomCreateEventContent::new_v11()
-	};
-
-	let join =
-		PduBuilder::state(creator.as_str(), &RoomMemberEventContent::new(MembershipState::Join));
-
-	let rules = PduBuilder::state("", &RoomJoinRulesEventContent::new(JoinRule::Invite));
-	let invite =
-		PduBuilder::state(member.as_str(), &RoomMemberEventContent::new(MembershipState::Invite));
-
-	for (sender, builder) in [
-		(creator, PduBuilder::state("", &create)),
-		(creator, join),
-		(creator, rules),
-		(creator, invite),
-	] {
-		services
-			.timeline
-			.build_and_append_pdu(builder, sender, room, &state_lock)
-			.await?;
-	}
-
-	Ok(())
-}
-
-async fn send(
-	services: &Services,
-	room: &RoomId,
-	sender: &UserId,
-	content: Value,
-	state_lock: &RoomMutexGuard,
-) -> Result<OwnedEventId> {
-	let builder = PduBuilder {
-		content: Raw::new(&from_value(content)?)?,
-		..PduBuilder::default()
-	};
-
-	services
-		.timeline
-		.build_and_append_pdu(builder, sender, room, state_lock)
-		.await
-}
-
 /// Sends a message, an edit of it, and a thread reply to the edit.
 ///
 /// The edit is a relation's child, so the reply is accepted but not counted.
@@ -527,27 +580,6 @@ async fn edit_with_reply(
 	Ok(edit)
 }
 
-async fn redact(
-	services: &Services,
-	room: &RoomId,
-	sender: &UserId,
-	target: &EventId,
-	content: Value,
-	state_lock: &RoomMutexGuard,
-) -> Result<OwnedEventId> {
-	let builder = PduBuilder {
-		event_type: TimelineEventType::RoomRedaction,
-		content: Raw::new(&from_value(content)?)?,
-		redacts: Some(target.to_owned()),
-		..PduBuilder::default()
-	};
-
-	services
-		.timeline
-		.build_and_append_pdu(builder, sender, room, state_lock)
-		.await
-}
-
 async fn thread_summary(services: &Services, event_id: &EventId) -> Result<Value> {
 	let pdu_id = services.timeline.get_pdu_id(event_id).await?;
 	let pdu = services
@@ -559,6 +591,47 @@ async fn thread_summary(services: &Services, event_id: &EventId) -> Result<Value
 
 	Ok(summary)
 }
+
+/// Builds a message holding [`MESSAGE_BODY`], as an event and its JSON.
+fn batched(event_id: &EventId) -> Result<(PduEvent, CanonicalJsonObject)> {
+	let content = json!({"msgtype": "m.text", "body": MESSAGE_BODY});
+	let event = pdu_json(
+		event_id,
+		room_id!("!batch:localhost"),
+		user_id!("@sender:localhost"),
+		"m.room.message",
+		&content,
+	);
+
+	Ok((from_value(event.clone())?, from_value(event)?))
+}
+
+/// Each key `txn` stages, with its map's name, in staging order.
+fn staged(txn: &Txn) -> Vec<StagedKey> {
+	txn.keys()
+		.map(|(map, key)| (map.name().to_owned(), key.to_vec()))
+		.collect()
+}
+
+/// Asserts that a batch stages the event's row with the rows of
+/// [`MESSAGE_BODY`]'s words.
+fn assert_words_beside_row(keys: &[StagedKey], id: &RawPduId) {
+	assert!(keys.contains(&key("pduid_pdu", id.as_bytes())), "the event's row");
+
+	for word in ["batched", "words"] {
+		let token: Vec<_> = id
+			.shortroomid()
+			.into_iter()
+			.chain(word.bytes())
+			.chain([SEP])
+			.chain(id.as_bytes().iter().copied())
+			.collect();
+
+		assert!(keys.contains(&key("tokenids", &token)), "in one batch with {word:?}");
+	}
+}
+
+fn key(map: &str, key: &[u8]) -> StagedKey { (map.to_owned(), key.to_vec()) }
 
 impl Wake for RetiredAtStateWrite {
 	fn wake(self: Arc<Self>) { self.wake_by_ref(); }

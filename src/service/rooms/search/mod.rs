@@ -1,7 +1,14 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use futures::{Stream, StreamExt};
-use ruma::{RoomId, UserId, api::client::search::search_events::v3::Criteria};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, RoomId, UserId,
+	api::client::search::search_events::v3::Criteria,
+	events::{TimelineEventType, room::topic::RoomTopicEventContent},
+	serde::Raw,
+};
+use serde::Deserialize;
+use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Result, implement,
 	smallvec::SmallVec,
@@ -19,6 +26,7 @@ use tuwunel_matrix::{
 
 use crate::rooms::{
 	short::ShortRoomId,
+	state_accessor::plain_text_topic,
 	timeline::{PduId, RawPduId},
 };
 
@@ -32,6 +40,17 @@ pub struct Service {
 
 struct Data {
 	tokenids: Arc<Map>,
+}
+
+/// A message's `body`, as the index reads it.
+///
+/// The text is borrowed from the event's JSON unless it holds an escape. A
+/// missing `body` reads as empty, so a redacted message decodes and gives no
+/// text instead of failing.
+#[derive(Deserialize)]
+struct Body<'a> {
+	#[serde(borrow, default)]
+	body: Cow<'a, str>,
 }
 
 #[derive(Clone, Debug)]
@@ -62,33 +81,98 @@ impl crate::Service for Service {
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
 }
 
+/// Stages the index rows the words of `text` give the event at `pdu_id`.
+///
+/// The rows commit with the transaction they join; `text` is the event's
+/// [`indexed_text`].
 #[implement(Service)]
-pub fn index_pdu(&self, shortroomid: ShortRoomId, pdu_id: &RawPduId, message_body: &str) {
-	let items = tokenize(message_body).map(|word| {
-		let mut key = shortroomid.to_be_bytes().to_vec();
-		key.extend_from_slice(word.as_bytes());
-		key.push(0xFF);
-		key.extend_from_slice(pdu_id.as_ref()); // TODO: currently we save the room id a second time here
-
-		(key, [])
-	});
-
-	Txn::insert(&self.db.tokenids, items).execute();
+pub fn stage_index(&self, txn: &mut Txn, pdu_id: &RawPduId, text: &str) {
+	tokenids(pdu_id, text).for_each(|tokenid| txn.insert_raw(&self.db.tokenids, tokenid, []));
 }
 
+/// Stages the deletes of the index rows the words of `text` gave the event at
+/// `pdu_id`.
+///
+/// The deletes are blind, so the rows need not exist; `text` must be the one
+/// the event was indexed by, or some rows survive.
 #[implement(Service)]
-pub fn deindex_pdu(&self, shortroomid: ShortRoomId, pdu_id: &RawPduId, message_body: &str) {
-	let batch = tokenize(message_body).map(|word| {
-		let mut key = shortroomid.to_be_bytes().to_vec();
-		key.extend_from_slice(word.as_bytes());
-		key.push(0xFF);
-		key.extend_from_slice(pdu_id.as_ref()); // TODO: currently we save the room id a second time here
-		key
-	});
+pub fn stage_deindex(&self, txn: &mut Txn, pdu_id: &RawPduId, text: &str) {
+	tokenids(pdu_id, text).for_each(|tokenid| txn.del_raw(&self.db.tokenids, tokenid));
+}
 
-	for token in batch {
-		self.db.tokenids.remove(&token);
+/// Returns whether events of `kind` have indexed text: messages and topics.
+///
+/// The kind alone decides, so a writer stages an event's index work without
+/// decoding its content; the run that indexes it decodes the content and finds
+/// whether there is any text.
+#[must_use]
+pub(crate) fn indexes(kind: &TimelineEventType) -> bool {
+	matches!(kind, TimelineEventType::RoomMessage | TimelineEventType::RoomTopic)
+}
+
+/// Returns the text an event is indexed by, decoded from its `content`.
+///
+/// Messages give their `body`, borrowed unless it holds an escape, and topics
+/// their plain-text rendering. Unsupported kinds, malformed content, and
+/// messages with missing or empty bodies yield no text. The index and every
+/// deindex take an event's words from here or from [`stored_indexed_text`];
+/// the two must give the same text for an event, so a deindex deletes exactly
+/// the keys its index wrote.
+pub(crate) fn indexed_text<'a>(
+	kind: &TimelineEventType,
+	content: &'a RawJsonValue,
+) -> Option<Cow<'a, str>> {
+	match kind {
+		| TimelineEventType::RoomMessage => Body::deserialize(content)
+			.ok()
+			.map(|Body { body }| body)
+			.filter(|body| !body.is_empty()),
+		| TimelineEventType::RoomTopic => RoomTopicEventContent::deserialize(content)
+			.ok()
+			.and_then(plain_text_topic)
+			.map(Cow::Owned),
+		| _ => None,
 	}
+}
+
+/// Returns the text an event is indexed by, read from its stored JSON.
+///
+/// It gives what [`indexed_text`] gives for the event's kind and content.
+/// Object-shaped messages borrow `body` in place; other message shapes and
+/// topics use [`indexed_text`].
+pub(crate) fn stored_indexed_text(event: &CanonicalJsonObject) -> Option<Cow<'_, str>> {
+	let kind = event
+		.get("type")
+		.and_then(CanonicalJsonValue::as_str)?;
+
+	let content = event.get("content")?;
+
+	match kind {
+		| "m.room.message" => {
+			let Some(object) = content.as_object() else {
+				return decoded_text(&TimelineEventType::RoomMessage, content);
+			};
+
+			object
+				.get("body")?
+				.as_str()
+				.filter(|body| !body.is_empty())
+				.map(Cow::Borrowed)
+		},
+		| "m.room.topic" => decoded_text(&TimelineEventType::RoomTopic, content),
+		| _ => None,
+	}
+}
+
+fn decoded_text(
+	kind: &TimelineEventType,
+	content: &CanonicalJsonValue,
+) -> Option<Cow<'static, str>> {
+	let content = Raw::<CanonicalJsonValue>::new(content).ok()?;
+
+	indexed_text(kind, content.json())
+		.map(Cow::into_owned)
+		.map(Cow::Owned)
 }
 
 /// Searches a room and returns its total hit count and a page of counted events.
@@ -229,6 +313,12 @@ pub async fn delete_all_search_tokenids_for_room(&self, room_id: &RoomId) -> Res
 	txn.execute();
 
 	Ok(())
+}
+
+fn tokenids<'a>(pdu_id: &'a RawPduId, text: &'a str) -> impl Iterator<Item = TokenId> + 'a {
+	let shortroomid = ShortRoomId::from_be_bytes(pdu_id.shortroomid());
+
+	tokenize(text).map(move |word| make_tokenid(shortroomid, &word, pdu_id))
 }
 
 /// Splits a string into tokens used as keys in the search inverted index

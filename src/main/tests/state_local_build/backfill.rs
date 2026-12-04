@@ -862,7 +862,7 @@ async fn backfill(
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn ingest(
+pub(super) async fn ingest(
 	services: &Services,
 	room_id: &RoomId,
 	json: CanonicalJsonObject,

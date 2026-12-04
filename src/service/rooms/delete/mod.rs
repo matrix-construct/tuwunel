@@ -159,6 +159,15 @@ impl Service {
 			.log_err()
 			.ok();
 
+		// Backfill stages no obligation. Held to the end, this lock makes one
+		// in flight place its event first or find the short id gone.
+		let _insert = self
+			.services
+			.timeline
+			.mutex_insert
+			.lock(room_id)
+			.await;
+
 		debug!("Deleting room's threads from database");
 		self.services
 			.threads
