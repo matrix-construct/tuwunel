@@ -4,33 +4,34 @@
 //! One task owns the table of lanes, so a hint, a drain's step and a rescan
 //! never race. A drain takes one record per step, seeking afresh from where the
 //! last step left its lane, so no cursor is held across an effect and every
-//! step sees the latest commit.
+//! step sees the latest commit. A tick once a minute retries parked records and
+//! rescans the map after a failed read.
 
 use std::{
 	collections::{BTreeMap, VecDeque},
-	future::ready,
 	iter::{from_fn, once},
+	mem::{replace, take},
 	pin::pin,
-	sync::atomic::Ordering,
+	sync::{Arc, atomic::Ordering},
+	time::Duration,
 };
 
 use futures::{
-	StreamExt, TryStreamExt,
+	FutureExt, StreamExt, TryStreamExt,
 	future::{
 		Either::{Left, Right},
 		select,
 	},
 	stream::{FuturesUnordered, unfold},
 };
-use loole::Receiver;
 use ruma::OwnedEventId;
+use tokio::time::{Instant, sleep_until};
 use tuwunel_core::{
 	Result, error, implement,
 	smallvec::SmallVec,
-	utils::{mutex_map::Guard, result::NotFound},
-	warn,
+	utils::{ReadyExt, mutex_map::Guard, result::NotFound},
 };
-use tuwunel_database::Txn;
+use tuwunel_database::{Map, Txn};
 use tuwunel_matrix::{
 	Event,
 	pdu::{PduEvent, RawPduId},
@@ -39,6 +40,7 @@ use tuwunel_matrix::{
 use super::{
 	Effect, Lane, Service,
 	key::{Key, Prefix, decode, gate, lane},
+	parked::due,
 };
 
 /// Drains running at once, each on its own lane.
@@ -49,6 +51,13 @@ pub(super) const QUEUED: usize = 4096;
 
 /// Recently drained lanes whose floors are kept.
 const FLOORS: usize = 4096;
+
+/// The worker ticks this often, retrying parked records and running a rescan a
+/// failed read put off.
+///
+/// Each tick is due a whole tick after the last was taken, the first a tick
+/// after the worker starts, so a stalled worker never takes a burst of them.
+const TICK: Duration = Duration::from_secs(60);
 
 /// The locks a run holds through its commit, usually its event's alone.
 type EventGuards = SmallVec<[Guard<OwnedEventId, ()>; 1]>;
@@ -76,6 +85,13 @@ pub(super) struct Table {
 
 	/// Where the rescan goes on, while one runs.
 	rescan: Option<Prefix>,
+
+	/// Set by a failed read, so the next tick rescans the map.
+	deferred: bool,
+
+	/// Set while a sweep of the parked records runs, so a tick skips starting
+	/// another.
+	sweeping: bool,
 }
 
 /// What one step of a drain found.
@@ -84,12 +100,30 @@ pub(super) struct Table {
 /// handled record, and an ended lane keeps it as its floor.
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Outcome {
-	/// The record at the key ran, was already done, or its event was gone.
+	/// The record at the key ran, was already done, had its event gone, or
+	/// failed and was parked.
 	Handled(Key),
 
 	/// Nothing at or after the key runs now: the lane is empty from there, or
-	/// its record there waits for its count or failed.
+	/// its record there waits for its count.
 	Ended(Key),
+
+	/// Reading the lane, or the record or its event before the run's locks,
+	/// failed at the key, so the pass ends there until the next tick's rescan.
+	Failed(Key),
+}
+
+/// A run finds its record in one of two maps.
+///
+/// A record keeps its key in either, so the map it is held in decides which row
+/// a run deletes, and whether a failure parks it or puts off its next retry.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Held {
+	/// In its lane, outstanding.
+	Outstanding,
+
+	/// Parked after a failure, retried by the sweep.
+	Parked,
 }
 
 enum Signal {
@@ -98,39 +132,62 @@ enum Signal {
 
 	/// A drain took a step on its lane.
 	Stepped(Lane, Outcome),
+
+	/// The worker's minute passed.
+	Tick,
+
+	/// A sweep of the parked records finished.
+	Swept,
+}
+
+impl From<(Lane, Outcome)> for Signal {
+	fn from((lane, outcome): (Lane, Outcome)) -> Self { Self::Stepped(lane, outcome) }
 }
 
 /// Runs every lane's records, beginning with a scan of the whole map.
 ///
 /// It returns once the hint channel closes. Up to [`DRAINS`] drains run at
 /// once, one per lane, so a lane's records run in key order, and memory is
-/// bounded by the table's limits, never by the backlog.
+/// bounded by the table's limits, never by the backlog. A sweep of the parked
+/// records runs beside the drains, polled on the same task.
 #[implement(Service)]
 #[tracing::instrument(name = "obligations", level = "debug", skip_all)]
 pub(super) async fn run_lanes(&self) {
 	let (_, receiver) = &self.hints;
-	let worker = (Table::scanning(), FuturesUnordered::new());
+	let step = |(lane, from): (Lane, Key)| Left(self.step(lane, from).map(Signal::from));
+	let sweep = || Right(self.retry_parked().map(|()| Signal::Swept));
+	let worker = (Table::scanning(), FuturesUnordered::new(), next_tick());
 
-	unfold(worker, async |(mut table, mut drains)| {
+	unfold(worker, async |(mut table, mut work, tick)| {
 		if receiver.is_closed() {
 			return None;
 		}
 
-		drains.extend(
-			table
-				.start()
-				.map(|(lane, from)| self.step(lane, from)),
-		);
+		work.extend(table.start().map(step));
 
 		if let Some(from) = table.rescan_from() {
 			table.rescanned(self.rescan_lane(&from).await);
-			return Some(((), (table, drains)));
+			return Some((table.size(), (table, work, tick)));
 		}
 
-		match next_signal(receiver, &mut drains).await? {
+		let signal = self.next_signal(&mut work, tick).await?;
+		let tick = matches!(signal, Signal::Tick)
+			.then(next_tick)
+			.unwrap_or(tick);
+
+		match signal {
+			| Signal::Tick => work.extend(table.ticked().then(sweep)),
+
 			| Signal::Hint(key) => once(key)
 				.chain(receiver.drain())
 				.for_each(|key| table.hint(key)),
+
+			| Signal::Swept => {
+				table.swept();
+
+				#[cfg(test)]
+				self.hooks.swept();
+			},
 
 			| Signal::Stepped(lane, outcome) => {
 				// Hints waiting behind the step decide where its drain goes on.
@@ -138,7 +195,7 @@ pub(super) async fn run_lanes(&self) {
 
 				let next = table.stepped(lane, outcome);
 
-				drains.extend(next.map(|(lane, from)| self.step(lane, from)));
+				work.extend(next.map(step));
 			},
 		}
 
@@ -146,48 +203,90 @@ pub(super) async fn run_lanes(&self) {
 			table.rescan();
 		}
 
-		Some(((), (table, drains)))
+		Some((table.size(), (table, work, tick)))
 	})
-	.for_each(ready)
+	.ready_for_each(|lanes| {
+		self.counters
+			.lanes
+			.store(lanes, Ordering::Relaxed);
+	})
 	.await;
+}
+
+fn next_tick() -> Instant {
+	Instant::now()
+		.checked_add(TICK)
+		.expect("a tick from now is a valid time")
 }
 
 /// Finds the next lane holding a record at or after `from`, for the rescan.
 ///
-/// A failed read is logged and ends the rescan, so a failing cursor is never
-/// read again in a loop.
+/// A lane whose tag this build does not know is counted as it is passed over.
+/// A failed read is logged and returned, so the rescan ends and the next tick
+/// runs it again, never re-reading a failing cursor in a loop.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn rescan_lane(&self, from: &[u8]) -> Option<Lane> {
-	self.first_lane(from)
+async fn rescan_lane(&self, from: &[u8]) -> Result<Option<Lane>> {
+	let lane = self
+		.first_lane(from)
 		.await
-		.inspect_err(|error| error!(%error, "Rescanning obligations failed."))
-		.ok()
-		.flatten()
+		.inspect_err(|error| error!(%error, "Rescanning obligations failed."))?;
+
+	if lane.is_some_and(|lane| lane.effect().is_none()) {
+		self.counters
+			.unknown
+			.fetch_add(1, Ordering::Relaxed);
+	}
+
+	Ok(lane)
 }
 
-/// Waits for a drain's step, or else for a hint.
+/// Waits for the worker's tick, a drain's step or the sweep's end, or else a
+/// hint, in that order.
 ///
-/// Steps come first, so a flood of hints cannot stall the drains; the worker
-/// takes the hints waiting behind a step before the step itself, so no hint
-/// waits longer than one step. `None` once the channel closes.
-async fn next_signal<Drain>(
-	receiver: &Receiver<Key>,
-	drains: &mut FuturesUnordered<Drain>,
+/// The tick, due once a minute, comes first, so a busy worker still sweeps.
+/// Steps come before hints, so a flood of hints cannot stall the drains; the
+/// worker takes the hints waiting behind a step before the step itself, so no
+/// hint waits longer than one step. `None` once the channel closes.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn next_signal<Work>(
+	&self,
+	work: &mut FuturesUnordered<Work>,
+	tick: Instant,
 ) -> Option<Signal>
 where
-	Drain: Future<Output = (Lane, Outcome)>,
+	Work: Future<Output = Signal>,
 {
-	let hint = receiver.recv_async();
+	let (_, receiver) = &self.hints;
+	let tick = pin!(self.tick(tick));
+	let hint = receiver
+		.recv_async()
+		.map(|hint| hint.ok().map(Signal::Hint));
 
-	if drains.is_empty() {
-		return hint.await.ok().map(Signal::Hint);
-	}
+	let next = if work.is_empty() {
+		Left(hint)
+	} else {
+		Right(select(work.next(), hint).map(|next| next.factor_first().0))
+	};
 
-	match select(drains.next(), hint).await {
-		| Left((stepped, _)) => stepped.map(|(lane, outcome)| Signal::Stepped(lane, outcome)),
-		| Right((hint, _)) => hint.ok().map(Signal::Hint),
+	match select(tick, next).await {
+		| Left(((), _)) => Some(Signal::Tick),
+		| Right((next, _)) => next,
 	}
+}
+
+/// Waits until the worker's tick is due.
+///
+/// A test may give it sooner through a hook, which keeps a tick given early, so
+/// the worker's next wait ends at once.
+#[implement(Service)]
+async fn tick(&self, due: Instant) {
+	#[cfg(not(test))]
+	sleep_until(due).await;
+
+	#[cfg(test)]
+	select(pin!(sleep_until(due)), pin!(self.hooks.given_tick())).await;
 }
 
 /// Creates a table that begins with a scan of the whole map, as at startup.
@@ -233,12 +332,19 @@ pub(super) fn rescan_from(&self) -> Option<Prefix> {
 	self.rescan.filter(|_| self.order.len() < DRAINS)
 }
 
-/// Takes the next lane the rescan found, or its end.
+/// Takes the next lane the rescan found, its end, or its failed read.
 ///
 /// The lane's next pass starts at its head, since the hint the rescan stands
-/// in for may lie anywhere in it.
+/// in for may lie anywhere in it. A failed read ends the rescan and puts
+/// another off to the next tick.
 #[implement(Table)]
-pub(super) fn rescanned(&mut self, lane: Option<Lane>) {
+pub(super) fn rescanned(&mut self, found: Result<Option<Lane>>) {
+	let Some(lane) = found.ok() else {
+		self.rescan = None;
+		self.deferred = true;
+		return;
+	};
+
 	self.rescan = lane.as_ref().and_then(Lane::successor);
 
 	if let Some(lane) = lane {
@@ -297,21 +403,27 @@ fn enqueue(&mut self, lane: Lane, from: Key) {
 /// A handled record lets the drain go on from it, or from a record hinted
 /// meanwhile that sorts first. An end lets it go on only when a record was
 /// hinted meanwhile, from the earlier of that record and the end; otherwise the
-/// lane idles with its floor at the end.
+/// lane idles with its floor at the end. A failed read idles the lane whatever
+/// was hinted, leaving it to the next tick's rescan, so a failing read is never
+/// retried at once.
 #[implement(Table)]
 pub(super) fn stepped(&mut self, lane: Lane, outcome: Outcome) -> Option<(Lane, Key)> {
 	let hinted = self.running.get_mut(&lane).and_then(Option::take);
-
-	match (outcome, hinted) {
+	let floor = match (outcome, hinted) {
 		| (Outcome::Handled(key), hinted) | (Outcome::Ended(key), hinted @ Some(_)) =>
-			Some((lane, earlier(hinted, key))),
+			return Some((lane, earlier(hinted, key))),
 
-		| (Outcome::Ended(floor), None) => {
-			self.running.remove(&lane);
-			self.idle(lane, floor);
-			None
+		| (Outcome::Ended(floor), None) => floor,
+
+		| (Outcome::Failed(floor), _) => {
+			self.deferred = true;
+			floor
 		},
-	}
+	};
+
+	self.running.remove(&lane);
+	self.idle(lane, floor);
+	None
 }
 
 /// Keeps an idle lane's floor; past [`FLOORS`] lanes every floor is dropped,
@@ -325,9 +437,38 @@ fn idle(&mut self, lane: Lane, floor: Key) {
 	self.floors.insert(lane, floor);
 }
 
+/// Takes the worker's tick, returning whether a sweep of the parked records
+/// starts.
+///
+/// A rescan a failed read put off starts now, and a sweep starts unless the
+/// last one still runs.
+#[implement(Table)]
+pub(super) fn ticked(&mut self) -> bool {
+	if take(&mut self.deferred) {
+		self.rescan();
+	}
+
+	!replace(&mut self.sweeping, true)
+}
+
 /// Asks for a rescan from the map's head, as some hint was lost.
 #[implement(Table)]
 pub(super) fn rescan(&mut self) { self.rescan = Some(Lane::default().prefix()); }
+
+#[implement(Table)]
+#[inline]
+pub(super) fn swept(&mut self) { self.sweeping = false; }
+
+/// Counts the lanes the table holds.
+///
+/// A lane is held while it drains, while it waits, and while it keeps a floor.
+#[implement(Table)]
+pub(super) fn size(&self) -> usize {
+	self.running
+		.len()
+		.saturating_add(self.queued.len())
+		.saturating_add(self.floors.len())
+}
 
 fn earlier(hinted: Option<Key>, key: Key) -> Key {
 	match hinted {
@@ -354,7 +495,7 @@ pub(super) async fn step(&self, lane: Lane, from: Key) -> (Lane, Outcome) {
 		| Ok(Some(key)) => self.run_record(key).await,
 		| Err(error) => {
 			error!(?lane, %error, "Reading an obligation lane failed.");
-			Outcome::Ended(from)
+			Outcome::Failed(from)
 		},
 	};
 
@@ -367,70 +508,93 @@ pub(super) async fn step(&self, lane: Lane, from: Key) -> (Lane, Outcome) {
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn next_record(&self, lane: Lane, from: &[u8]) -> Result<Option<Key>> {
+	#[cfg(test)]
+	self.hooks.read()?;
+
 	let prefix = lane.prefix();
 	let keys = self
 		.db
 		.roomeffectpdu_obligation
-		.raw_keys_from(from)
-		.map_ok(|key| {
-			key.starts_with(&prefix)
-				.then(|| key.iter().copied().collect())
-		});
+		.raw_keys_from(from);
+
+	#[cfg(test)]
+	let keys = keys.inspect_ok(|_| self.hooks.visit());
+
+	let keys = keys.map_ok(|key| {
+		key.starts_with(&prefix)
+			.then(|| key.iter().copied().collect())
+	});
 
 	pin!(keys).try_next().await.map(Option::flatten)
 }
 
-/// Runs the record at `key` once the count gating it has retired.
+/// Runs the outstanding record at `key` once the count gating it has retired.
 ///
 /// A record whose count has not retired ends its lane's pass, holding
 /// nothing; the producer hints it again once the count retires. One of a tag
-/// this build cannot run ends it too, though no such lane is started.
+/// this build cannot run ends it too, though no such lane is started. A run
+/// failing under its event's lock parks the record and lets the lane go on; a
+/// read failing before that lock ends the pass at the record.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn run_record(&self, key: Key) -> Outcome {
 	let (lane, pdu_id) = decode(&key);
-	let Some(effect) = lane
-		.effect()
-		.filter(|&effect| self.ready(effect, &pdu_id))
-	else {
+	let Some(effect) = self.runnable(lane, &pdu_id) else {
 		return Outcome::Ended(key);
 	};
 
-	match self.try_run(effect, &pdu_id, &key).await {
+	match self
+		.try_run(Held::Outstanding, effect, &pdu_id, &key)
+		.await
+	{
 		| Ok(()) => Outcome::Handled(key),
 		| Err(error) => {
-			warn!(?lane, ?pdu_id, %error, "Running an obligation failed.");
-			Outcome::Ended(key)
+			error!(?lane, ?pdu_id, %error, "Reading an obligation failed.");
+			Outcome::Failed(key)
 		},
 	}
 }
 
-/// Whether the count gating a record of `effect` has retired.
+/// Returns the lane's effect when this build knows its tag and the count
+/// gating the record has retired.
 ///
 /// The probe's gate is its event's own count. An effect whose gate lies in its
 /// record's value would need that value here, and the value read again under
 /// its locks tested once more.
 #[implement(Service)]
-fn ready(&self, effect: Effect, pdu_id: &RawPduId) -> bool {
+pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
+	let effect = lane.effect()?;
 	let gate = match effect {
 		| Effect::Probe => gate(pdu_id),
 	};
 
-	self.services.globals.count_retired(gate)
+	self.services
+		.globals
+		.count_retired(gate)
+		.then_some(effect)
 }
 
 /// Runs a record's effect under its events' locks, committing the effect's
 /// results with the record's delete.
 ///
-/// The event is read once to learn the locks, then the record and the event's
-/// row are read again under them: a record gone by then was done, and one
-/// whose event is gone at either read is deleted. The commit is flushed
-/// whatever corks are held, so it survives a crash before anything acts on it.
+/// The event is read once to learn the locks, then the record is read again
+/// under them: a record gone by then was done, a parked one rewritten since it
+/// was found due waits for its new time, and one whose event is gone is
+/// deleted. A failed read of the event or the record is returned. Once the
+/// record's value is read, a failed attempt parks the record, or puts off a
+/// parked one's retry, under the same locks.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip(self, key))]
-async fn try_run(&self, effect: Effect, pdu_id: &RawPduId, key: &[u8]) -> Result {
+pub(super) async fn try_run(
+	&self,
+	held: Held,
+	effect: Effect,
+	pdu_id: &RawPduId,
+	key: &[u8],
+) -> Result {
+	let records = self.records(held);
 	let Some(pdu) = self.event(pdu_id).await? else {
-		self.gone(key);
+		self.gone(records, key);
 		return Ok(());
 	};
 
@@ -438,51 +602,37 @@ async fn try_run(&self, effect: Effect, pdu_id: &RawPduId, key: &[u8]) -> Result
 	self.hooks.park().await;
 
 	let _events = self.lock_events(effect, &pdu).await;
-
-	if self
-		.db
-		.roomeffectpdu_obligation
-		.exists(key)
+	let Some(value) = records
+		.get(key)
 		.await
 		.present()?
-		.is_none()
-	{
+		.filter(|value| due(held, value))
+	else {
 		return Ok(());
-	}
+	};
 
-	if self
-		.services
-		.timeline
-		.pdu_id_exists(pdu_id)
+	self.attempt(records, pdu_id, key)
 		.await
-		.present()?
-		.is_none()
-	{
-		self.gone(key);
-		return Ok(());
-	}
-
-	let txn = self.transition(key);
-
-	#[cfg(test)]
-	self.hooks.before_commit();
-
-	txn.try_write().expect("database write error");
-	self.services
-		.db
-		.engine
-		.flush()
-		.expect("database flush error");
-
-	#[cfg(test)]
-	self.hooks.committed(*pdu_id);
+		.unwrap_or_else(|error| self.park(held, key, &value, &error));
 
 	Ok(())
 }
 
+#[implement(Service)]
+#[inline]
+pub(super) fn records(&self, held: Held) -> &Arc<Map> {
+	match held {
+		| Held::Outstanding => &self.db.roomeffectpdu_obligation,
+		| Held::Parked => &self.db.roomeffectpdu_parked,
+	}
+}
+
 /// Deletes a record whose event is gone, purged or with its room.
 #[implement(Service)]
-fn gone(&self, key: &[u8]) { self.db.roomeffectpdu_obligation.remove(key); }
+pub(super) fn gone(&self, records: &Map, key: &[u8]) {
+	records.remove(key);
+	self.counters.gone.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Takes the evaluation locks an effect's run holds, its record's event's
 /// among them.
@@ -495,14 +645,57 @@ async fn lock_events(&self, effect: Effect, pdu: &PduEvent) -> EventGuards {
 	}
 }
 
+/// Runs a record's effect once its event's row is found again, committing the
+/// effect's results with the record's delete.
+///
+/// The commit is flushed whatever corks are held, so it survives a crash
+/// before anything acts on it.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn attempt(&self, records: &Map, pdu_id: &RawPduId, key: &[u8]) -> Result {
+	if self
+		.services
+		.timeline
+		.pdu_id_exists(pdu_id)
+		.await
+		.present()?
+		.is_none()
+	{
+		self.gone(records, key);
+		return Ok(());
+	}
+
+	#[cfg(test)]
+	self.hooks.fail()?;
+
+	let txn = self.transition(records, key);
+
+	#[cfg(test)]
+	self.hooks.before_commit();
+
+	txn.try_write().expect("database write error");
+	self.services
+		.db
+		.engine
+		.flush()
+		.expect("database flush error");
+
+	self.counters.runs.fetch_add(1, Ordering::Relaxed);
+
+	#[cfg(test)]
+	self.hooks.committed(*pdu_id);
+
+	Ok(())
+}
+
 /// Builds a record's transition: its effect's results and its delete, one
 /// batch.
 ///
 /// The probe asks for nothing, so its batch holds the delete alone.
 #[implement(Service)]
-fn transition(&self, key: &[u8]) -> Txn {
+fn transition(&self, records: &Map, key: &[u8]) -> Txn {
 	let mut txn = self.services.db.txn();
 
-	txn.del_raw(&self.db.roomeffectpdu_obligation, key);
+	txn.del_raw(records, key);
 	txn
 }

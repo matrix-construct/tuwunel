@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// How long a test waits for the worker before failing.
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn runs_each_record_once_in_key_order() -> Result {
@@ -591,7 +591,7 @@ async fn read_only_worker_returns_at_once() -> Result {
 ///
 /// Its staging drops before the helper returns, so the record's hint is
 /// already sent.
-fn seed_record(services: &Services, room: &RoomId, id: RawPduId) {
+pub(super) fn seed_record(services: &Services, room: &RoomId, id: RawPduId) {
 	drop(commit_record(services, room, None, id));
 }
 
@@ -635,14 +635,14 @@ async fn append_then_wait(services: &Services, room: &RoomId, permit: Permit, id
 	pending::<()>().await;
 }
 
-fn event_at(id: RawPduId) -> OwnedEventId {
+pub(super) fn event_at(id: RawPduId) -> OwnedEventId {
 	let room = u64::from_be_bytes(id.shortroomid());
 	let count = id.pdu_count();
 
 	EventId::parse(format!("$r{room}c{count}:localhost")).expect("a valid event id")
 }
 
-fn retired(services: &Services) -> u64 { *services.globals.next_count() }
+pub(super) fn retired(services: &Services) -> u64 { *services.globals.next_count() }
 
 fn negated(count: u64) -> i64 {
 	i64::try_from(count)
@@ -650,7 +650,7 @@ fn negated(count: u64) -> i64 {
 		.saturating_neg()
 }
 
-async fn outstanding(services: &Services) -> Result<Vec<RawPduId>> {
+pub(super) async fn outstanding(services: &Services) -> Result<Vec<RawPduId>> {
 	services.db["roomeffectpdu_obligation"]
 		.raw_keys()
 		.map_ok(|key| decode(key).1)
@@ -663,17 +663,17 @@ async fn outstanding(services: &Services) -> Result<Vec<RawPduId>> {
 /// # Panics
 ///
 /// When none does within [`WAIT`].
-async fn reached_park(services: &Services) {
+pub(super) async fn reached_park(services: &Services) {
 	timeout(WAIT, services.obligations.hooks.parked.notified())
 		.await
 		.expect("a run reaches the park in time");
 }
 
-fn runs_now(services: &Services) -> Vec<RawPduId> {
+pub(super) fn runs_now(services: &Services) -> Vec<RawPduId> {
 	services.obligations.hooks.runs.borrow().to_vec()
 }
 
-async fn ran(services: &Services, count: usize) -> Vec<RawPduId> {
+pub(super) async fn ran(services: &Services, count: usize) -> Vec<RawPduId> {
 	ran_until(services, |runs| runs.len() >= count).await
 }
 
@@ -696,7 +696,7 @@ where
 }
 
 /// Runs `body` beside the worker, then stops the worker.
-async fn with_worker<Body: Future>(services: &Services, body: Body) -> Body::Output {
+pub(super) async fn with_worker<Body: Future>(services: &Services, body: Body) -> Body::Output {
 	let worker = services.obligations.clone().worker();
 	let body = async {
 		let output = body.await;

@@ -7,15 +7,20 @@
 //! woken by hints their producers send once they commit.
 
 pub mod key;
+mod parked;
 mod runner;
 mod staging;
 #[cfg(test)]
 mod tests;
 
 use std::{
+	fmt::Write,
 	future::ready,
 	pin::pin,
-	sync::{Arc, atomic::AtomicBool},
+	sync::{
+		Arc,
+		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+	},
 };
 
 use async_trait::async_trait;
@@ -56,6 +61,9 @@ pub struct Service {
 	/// Set when a hint found the channel full, asking the worker to rescan.
 	rescan: AtomicBool,
 
+	/// What the worker has done since it started.
+	counters: Counters,
+
 	/// Hooks a test sets on the worker's runs.
 	#[cfg(test)]
 	hooks: Hooks,
@@ -64,6 +72,31 @@ pub struct Service {
 struct Data {
 	roomeffectpdu_obligation: Arc<Map>,
 	roomeffectpdu_parked: Arc<Map>,
+}
+
+/// Counts what the worker has done, for the memory usage report.
+///
+/// Every count but `lanes` grows from the worker's start; `lanes` is the table's
+/// size as the worker last left it.
+#[derive(Default)]
+struct Counters {
+	/// Records run, each with its transition committed.
+	runs: AtomicU64,
+
+	/// Records deleted because their events were gone.
+	gone: AtomicU64,
+
+	/// Failed runs, each parking its record or putting off its next retry.
+	parked: AtomicU64,
+
+	/// Retries of parked records.
+	retried: AtomicU64,
+
+	/// Lanes of a tag this build does not know, passed over by rescans.
+	unknown: AtomicU64,
+
+	/// Lanes the worker's table holds: draining, waiting or keeping a floor.
+	lanes: AtomicUsize,
 }
 
 /// Hints the channel holds; one more finds it full and asks for a rescan.
@@ -80,6 +113,7 @@ impl crate::Service for Service {
 			services: args.services.clone(),
 			hints: bounded(HINTS),
 			rescan: AtomicBool::new(false),
+			counters: Counters::default(),
 			#[cfg(test)]
 			hooks: Hooks::default(),
 		}))
@@ -91,6 +125,27 @@ impl crate::Service for Service {
 		}
 
 		self.run_lanes().await;
+
+		Ok(())
+	}
+
+	async fn memory_usage(&self, out: &mut (dyn Write + Send)) -> Result {
+		let counters = &self.counters;
+		let lanes = counters.lanes.load(Ordering::Relaxed);
+
+		writeln!(out, "- obligation_lanes: {lanes}")?;
+
+		[
+			("runs", &counters.runs),
+			("gone", &counters.gone),
+			("parked", &counters.parked),
+			("retried", &counters.retried),
+			("unknown_lanes", &counters.unknown),
+		]
+		.into_iter()
+		.try_for_each(|(name, count)| {
+			writeln!(out, "- obligation_{name}: {}", count.load(Ordering::Relaxed))
+		})?;
 
 		Ok(())
 	}
@@ -238,11 +293,18 @@ pub fn lanes(&self) -> impl Stream<Item = Result<Lane>> + Send + '_ {
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn first_lane(&self, from: &[u8]) -> Result<Option<Lane>> {
-	let lanes = self
+	#[cfg(test)]
+	self.hooks.read()?;
+
+	let keys = self
 		.db
 		.roomeffectpdu_obligation
-		.raw_keys_from(from)
-		.map_ok(lane);
+		.raw_keys_from(from);
+
+	#[cfg(test)]
+	let keys = keys.inspect_ok(|_| self.hooks.visit());
+
+	let lanes = keys.map_ok(lane);
 
 	pin!(lanes).try_next().await
 }
