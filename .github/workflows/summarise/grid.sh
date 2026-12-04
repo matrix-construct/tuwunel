@@ -176,7 +176,7 @@ emit_header() {
 		echo "**⚠️ The test run did not finish; this board reflects only the results captured before it stopped.**"
 		echo
 	fi
-	echo "| accept | errors | flaky | skipped | advanced | regressed | passing |"
+	echo "| accept | error | flake | skip | advance | regress | passing |"
 	echo "|---|---|---|---|---|---|---|"
 	echo "| $accept | $error | $flaky | $skip | $nprog | $nreg | $passing |"
 	if test -n "$1"; then
