@@ -138,8 +138,6 @@ pub(super) async fn handle_outlier_pdu(
 		.add_outlier_unless_accepted(event.event_id(), &pdu_json)
 		.await?;
 
-	trace!("Added pdu as outlier.");
-
 	Ok((event, pdu_json))
 }
 

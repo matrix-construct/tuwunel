@@ -30,7 +30,7 @@ use ruma::{
 };
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Error, Result, at, err, implement,
+	Err, Error, Result, at, err, implement, trace,
 	utils::{
 		MutexMap, MutexMapGuard,
 		future::TryExtExt,
@@ -355,6 +355,7 @@ pub async fn add_outlier_unless_accepted(
 
 	if placed.is_none() {
 		self.add_pdu_outlier(event_id, pdu);
+		trace!("Added pdu as outlier.");
 	}
 
 	Ok(())
