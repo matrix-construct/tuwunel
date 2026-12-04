@@ -18,12 +18,13 @@ use ruma::{
 	serde::Raw,
 };
 use synapse_admin_api::server_notices::send::{
-	by_txn,
+	by_txn::{self, Request as TxnRequest},
 	v1::{self, Response},
 };
 use tuwunel_api_client::room_is_notice;
 use tuwunel_core::{
 	Err, Result, err,
+	result::NotFound,
 	utils::{
 		FutureBoolExt,
 		future::{ReadyBoolExt, TryExtExt},
@@ -33,9 +34,26 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::Services;
+use tuwunel_service::{Services, rooms::timeline::Local, transaction_ids::ClientTxn};
 
 use crate::RumaAdmin;
+
+struct Notice<'a> {
+	/// The local user the notice is for.
+	target: &'a UserId,
+
+	/// The notice's event type, `m.room.message` when absent.
+	event_type: Option<&'a str>,
+
+	/// The notice's state key, which makes it a state event.
+	state_key: Option<&'a str>,
+
+	content: Raw<RoomMessageEventContent>,
+
+	/// When present, the notice event's ID is recorded as the response to this
+	/// transaction.
+	client_txn: Option<ClientTxn<'a>>,
+}
 
 /// Sends a notice through `POST /_synapse/admin/v1/send_server_notice`.
 ///
@@ -48,22 +66,24 @@ pub(crate) async fn admin_send_server_notice_route(
 	body: RumaAdmin<v1::Request>,
 ) -> Result<Response> {
 	let request = body.body;
+	let notice = Notice {
+		target: &request.user_id,
+		event_type: request.event_type.as_deref(),
+		state_key: request.state_key.as_deref(),
+		content: request.content,
+		client_txn: None,
+	};
 
-	send_notice(
-		&services,
-		&request.user_id,
-		request.event_type.as_deref(),
-		request.state_key.as_deref(),
-		request.content,
-	)
-	.map_ok(Response::new)
-	.await
+	send_notice(&services, notice)
+		.map_ok(Response::new)
+		.await
 }
 
 /// Sends a notice through `PUT /_synapse/admin/v1/send_server_notice/{txn_id}`.
 ///
 /// Sends a server notice once for each transaction ID and returns the recorded
-/// event ID on replay.
+/// event ID on replay. The transaction ID stays locked from the lookup through
+/// the send, so a simultaneous retry waits and is answered from the record.
 pub(crate) async fn admin_send_server_notice_txn_route(
 	State(services): State<crate::State>,
 	body: RumaAdmin<by_txn::Request>,
@@ -72,57 +92,77 @@ pub(crate) async fn admin_send_server_notice_txn_route(
 		.sender_user
 		.expect("user must be authenticated for this handler");
 
-	let sender_device = body.sender_device;
+	let sender_device = body.sender_device.as_deref();
 	let request = body.body;
+	let txn_lock = services
+		.transaction_ids
+		.lock(&request.txn_id)
+		.await;
 
-	check_existing_txnid(&services, &sender_user, sender_device.as_deref(), &request.txn_id)
+	let response = check_existing_txnid(&services, &sender_user, sender_device, &request.txn_id)
+		.map(Result::transpose)
 		.await
 		.map(|response| ready(response).right_future())
 		.unwrap_or_else(|| {
-			send_notice_txn(&services, &sender_user, sender_device.as_deref(), request)
-				.left_future()
+			send_notice_txn(&services, &sender_user, sender_device, request).left_future()
 		})
-		.await
+		.await;
+
+	drop(txn_lock);
+
+	response
 }
 
-/// Sends a new transaction and records its event ID for subsequent retries.
+/// Sends a new transaction, recording its event ID for subsequent retries in
+/// the notice event's own write.
 ///
 /// The caller checks administrator authorization and existing transactions first.
 async fn send_notice_txn(
 	services: &Services,
 	sender_user: &UserId,
 	sender_device: Option<&DeviceId>,
-	request: by_txn::Request,
+	TxnRequest {
+		txn_id,
+		user_id,
+		event_type,
+		state_key,
+		content,
+		..
+	}: TxnRequest,
 ) -> Result<Response> {
-	let event_id = send_notice(
-		services,
-		&request.user_id,
-		request.event_type.as_deref(),
-		request.state_key.as_deref(),
-		request.content,
-	)
-	.await?;
+	let client_txn = ClientTxn::Legacy {
+		user_id: sender_user,
+		device_id: sender_device,
+		txn_id: &txn_id,
+	};
 
-	services.transaction_ids.add_txnid(
-		sender_user,
-		sender_device,
-		&request.txn_id,
-		event_id.as_bytes(),
-	);
+	let notice = Notice {
+		target: &user_id,
+		event_type: event_type.as_deref(),
+		state_key: state_key.as_deref(),
+		content,
+		client_txn: Some(client_txn),
+	};
 
-	Ok(Response::new(event_id))
+	send_notice(services, notice)
+		.map_ok(Response::new)
+		.await
 }
 
 /// Sends an event from the server identity into the target's notice room.
 ///
 /// Reuses prior rooms and invites recipients who are neither joined nor invited.
-/// Membership and notice events are appended under the same room lock.
+/// Membership and notice events are appended under the same room lock, and the
+/// notice event alone answers the request's client transaction, if any.
 async fn send_notice(
 	services: &Services,
-	target: &UserId,
-	event_type: Option<&str>,
-	state_key: Option<&str>,
-	content: Raw<RoomMessageEventContent>,
+	Notice {
+		target,
+		event_type,
+		state_key,
+		content,
+		client_txn,
+	}: Notice<'_>,
 ) -> Result<OwnedEventId> {
 	if !services.globals.user_is_local(target) {
 		return Err!(Request(InvalidParam("Server notices can only be sent to local users")));
@@ -169,9 +209,16 @@ async fn send_notice(
 		..Default::default()
 	};
 
+	let local = Local {
+		sender: server_user,
+		room_id: &room_id,
+		client_txn,
+		state_lock: &state_lock,
+	};
+
 	let event_id = services
 		.timeline
-		.build_and_append_pdu(pdu, server_user, &room_id, &state_lock)
+		.build_and_append_pdu_with(pdu, local)
 		.await?;
 
 	drop(state_lock);
@@ -292,19 +339,21 @@ fn notice_power_levels(server_user: &UserId) -> RoomPowerLevelsEventContent {
 
 /// Replays a stored notice response for the requesting user and device.
 ///
-/// Empty transaction data belongs to an incompatible endpoint; invalid event IDs
+/// Only a missing record is a fresh transaction: a failed read is an error, so
+/// a retry never sends a notice its transaction already recorded. Empty
+/// transaction data belongs to an incompatible endpoint; invalid event IDs
 /// indicate corrupt stored data rather than a fresh transaction.
 async fn check_existing_txnid(
 	services: &Services,
 	sender_user: &UserId,
 	sender_device: Option<&DeviceId>,
 	txn_id: &TransactionId,
-) -> Option<Result<Response>> {
+) -> Result<Option<Response>> {
 	services
 		.transaction_ids
 		.existing_txnid(sender_user, sender_device, txn_id)
 		.map_ok(|response| notice_response(&response))
-		.map(Result::ok)
+		.map(|read| read.present()?.transpose())
 		.await
 }
 

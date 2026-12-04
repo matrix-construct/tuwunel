@@ -1,12 +1,20 @@
 #![cfg(test)]
 
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use tuwunel_core::{Result, ruma::EventId};
-use tuwunel_service::Services;
+use tuwunel_core::{
+	Result,
+	ruma::{EventId, TransactionId},
+};
+use tuwunel_service::{
+	Services,
+	transaction_ids::{RoomScope, RoomTxn},
+};
 
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	latest::latest,
 	obligations::drained,
 };
 
@@ -18,6 +26,9 @@ mod event;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "fixture/latest.rs"]
+mod latest;
 
 #[expect(dead_code)] // Only the self-membership action is used from the add-on.
 #[path = "client/membership.rs"]
@@ -51,6 +62,11 @@ fn transaction_ids_reach_only_their_sender() -> Result {
 	boot("transaction-ids-sender", ["logging.enable=false"], readers)
 }
 
+#[test]
+fn send_retries_answer_their_first_event() -> Result {
+	boot("send-transaction-ids", ["logging.enable=false"], sends)
+}
+
 async fn exercise(services: &Services, base: &str) -> Result {
 	register(services, "author", TOKEN).await?;
 
@@ -61,19 +77,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	let other = client.send_text(&room, "other", "other").await?;
-	let latest = async || {
-		services
-			.timeline
-			.latest_pdu_in_room(&room)
-			.await
-			.map(|pdu| pdu.event_id)
-	};
 
 	let first = client.redact(&room, &target, TXN_ID).await?;
 	let retry = client.redact(&room, &target, TXN_ID).await?;
 
 	assert_eq!(retry, first, "the retry returned another redaction");
-	assert_eq!(latest().await?, first, "the retry appended an event");
+	assert_eq!(latest(services, &room).await?, first, "the retry appended an event");
 
 	let event = client.event(&room, &first).await?;
 
@@ -82,22 +91,22 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let retargeted = client.redact(&room, &other, TXN_ID).await?;
 
 	assert_ne!(retargeted, first, "another target reused the redaction");
-	assert_eq!(latest().await?, retargeted, "another target appended nothing");
+	assert_eq!(latest(services, &room).await?, retargeted, "another target appended nothing");
 
 	let again = client.redact(&room, &target, "again").await?;
 
 	assert_ne!(again, first, "a new transaction reused the redaction");
-	assert_eq!(latest().await?, again, "a new transaction appended nothing");
+	assert_eq!(latest(services, &room).await?, again, "a new transaction appended nothing");
 
 	let message = client.send_text(&room, TXN_ID, "message").await?;
 
 	assert_ne!(message, first, "a send reused the redaction's transaction");
-	assert_eq!(latest().await?, message, "the send appended nothing");
+	assert_eq!(latest(services, &room).await?, message, "the send appended nothing");
 
 	let resent = client.send_text(&room, TXN_ID, "message").await?;
 
 	assert_eq!(resent, message, "the send retry returned another event");
-	assert_eq!(latest().await?, message, "the send retry appended an event");
+	assert_eq!(latest(services, &room).await?, message, "the send retry appended an event");
 
 	let event = client.event(&room, &message).await?;
 
@@ -178,4 +187,122 @@ async fn readers(services: &Services, base: &str) -> Result {
 fn assert_stripped(reply: &Value, served: &Value, event_id: &EventId) {
 	assert_eq!(served["event_id"], event_id.as_str(), "{reply}");
 	assert!(!reply.to_string().contains("transaction_id"), "{reply}");
+}
+
+/// A send's retry returns the event ID recorded for its transaction.
+///
+/// A send stored with an error, a reaction now a duplicate of itself, and a
+/// response recorded under the unscoped key each answer a retry with the event
+/// first stored, and append nothing.
+async fn sends(services: &Services, base: &str) -> Result {
+	let author = register(services, "author", TOKEN).await?;
+	let (_, device, _) = services.users.find_from_token(TOKEN).await?;
+	let client = Client { services, base, token: TOKEN };
+	let room = client.create_room(&json!({})).await?;
+	let txn = |txn_id: &'static str| RoomTxn {
+		user_id: &author,
+		device_id: Some(&device),
+		txn_id: txn_id.into(),
+		room_id: &room,
+	};
+
+	// An unknown thread root passes the send's checks and fails the thread
+	// effect after the event is stored.
+	let orphan = json!({
+		"msgtype": "m.text",
+		"body": "orphan",
+		"m.relates_to": {"rel_type": "m.thread", "event_id": "$unknown:localhost"},
+	});
+
+	let path = format!("rooms/{room}/send/m.room.message/orphan");
+	let response = client
+		.request(Method::PUT, &client.url(&path), &orphan)
+		.await?;
+
+	let status = response.status();
+	let error: Value = response.json().await?;
+	let stored = latest(services, &room).await?;
+	let event = client.event(&room, &stored).await?;
+	let thread_error = error["error"]
+		.as_str()
+		.is_some_and(|text| text.contains("thread message"));
+
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+	assert_eq!(error["errcode"], "M_INVALID_PARAM", "not the thread error: {error}");
+	assert!(thread_error, "not the thread error: {error}");
+	assert_eq!(event["content"]["body"], "orphan", "the send was not stored: {event}");
+
+	let retry = client.put_event(&path, &orphan).await?;
+	let recorded = services
+		.transaction_ids
+		.existing_room_txnid(txn("orphan"), RoomScope::Send("m.room.message"))
+		.await?;
+
+	assert_eq!(retry, stored, "the retry answered another event");
+	assert_eq!(&*recorded, stored.as_bytes(), "the transaction records another event");
+	assert_eq!(latest(services, &room).await?, stored, "the retry appended an event");
+
+	let target = client
+		.send_text(&room, "target", "target")
+		.await?;
+
+	let reaction = json!({
+		"m.relates_to": {"rel_type": "m.annotation", "event_id": target, "key": "+1"},
+	});
+
+	let react = |txn_id| format!("rooms/{room}/send/m.reaction/{txn_id}");
+	let reacted = client
+		.put_event(&react("react"), &reaction)
+		.await?;
+
+	let again = client
+		.put_event(&react("react"), &reaction)
+		.await?;
+
+	let response = client
+		.request(Method::PUT, &client.url(&react("react-again")), &reaction)
+		.await?;
+
+	let status = response.status();
+	let error: Value = response.json().await?;
+
+	assert_eq!(again, reacted, "the reaction's retry was refused or resent");
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+	assert_eq!(error["errcode"], "M_DUPLICATE_ANNOTATION", "{error}");
+	assert_eq!(latest(services, &room).await?, reacted, "a refused reaction appended");
+
+	let message = client
+		.send_text(&room, "message", "message")
+		.await?;
+
+	for txn_id in ["legacy", "mismatch"] {
+		let txn_id: &TransactionId = txn_id.into();
+
+		services
+			.transaction_ids
+			.add_txnid(&author, Some(&device), txn_id, message.as_bytes());
+	}
+
+	let legacy = client
+		.send_text(&room, "legacy", "legacy")
+		.await?;
+
+	let migrated = services
+		.transaction_ids
+		.existing_room_txnid(txn("legacy"), RoomScope::Send("m.room.message"))
+		.await?;
+
+	assert_eq!(legacy, message, "the unscoped response was not answered");
+	assert_eq!(&*migrated, message.as_bytes(), "nor moved to the scoped key");
+	assert_eq!(latest(services, &room).await?, message, "the legacy hit appended");
+
+	let other_type = format!("rooms/{room}/send/org.example.other/mismatch");
+	let sent = client
+		.put_event(&other_type, &json!({"body": "other"}))
+		.await?;
+
+	assert_ne!(sent, message, "an unscoped response for another type was answered");
+	assert_eq!(latest(services, &room).await?, sent, "the mismatched send appended nothing");
+
+	Ok(())
 }

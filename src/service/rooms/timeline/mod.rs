@@ -61,7 +61,10 @@ pub(crate) use self::{
 	checked::{Mapped, Position},
 	redact::Restoration,
 };
-pub use self::{backfill::Backfilled, build::Collision};
+pub use self::{
+	backfill::Backfilled,
+	build::{Collision, Local},
+};
 use crate::rooms::{
 	short::{ShortRoomId, ShortStateHash},
 	threads::RedactedRoot,

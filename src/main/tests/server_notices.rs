@@ -1,20 +1,27 @@
 #![cfg(test)]
-use std::{fs::remove_dir_all, net::TcpListener};
+use std::{fs::remove_dir_all, net::TcpListener, pin::pin};
 
 use futures::{FutureExt, future::join};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Result,
-	ruma::{EventId, UserId},
+	Err, Result,
+	ruma::{EventId, TransactionId, UserId},
 };
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register, wait_until_ready},
+	latest::latest,
+	wait::waiting,
+};
 
 mod client;
+
+#[path = "fixture/latest.rs"]
+mod latest;
 
 #[path = "client/membership.rs"]
 #[expect(dead_code, reason = "Only the self-action is used.")]
@@ -23,11 +30,17 @@ mod membership;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "fixture/wait.rs"]
+mod wait;
+
 const ADMIN_TOKEN: &str = "server-notices-admin-access-token";
 const USER_TOKEN: &str = "server-notices-user-access-token-1";
 const SERVER_TOKEN: &str = "server-notices-server-access-token";
 const NOTICE: &str = "/_synapse/admin/v1/send_server_notice";
 const TRANSACTION: &str = "/_synapse/admin/v1/send_server_notice/replay";
+const FRESH: &str = "/_synapse/admin/v1/send_server_notice/fresh";
+const HELD: &str = "/_synapse/admin/v1/send_server_notice/held";
+const FRESH_TOKEN: &str = "server-notices-fresh-access-token-1";
 
 /// Exercise notice authorization and membership through the HTTP router.
 ///
@@ -143,7 +156,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(sent_pdu.room_id(), room);
 	assert!(services.state_cache.is_invited(&user, room).await);
 	ordinary_invite(&server_client, &user_client, &user).await?;
-	foreign_invite(&admin, &server_client, &user_client, &user).await
+	foreign_invite(&admin, &server_client, &user_client, &user).await?;
+	transactions(services, &admin).await
 }
 
 /// Check that only notice routes defer body failures until authorization.
@@ -231,6 +245,61 @@ async fn foreign_invite(
 	user_client.put(&standard_tag, &json!({})).await?;
 	user_client.act(&room, "leave").await?;
 	assert!(!services.state_cache.is_invited(user, &room).await);
+
+	Ok(())
+}
+
+/// Send notices through the transaction route.
+///
+/// A notice to a user with no notice room creates the room and invites before
+/// it sends, and its replay answers that notice alone. A request arriving while
+/// its transaction is held waits, and is answered from the response recorded
+/// meanwhile rather than sending again.
+async fn transactions(services: &Services, admin: &Client<'_>) -> Result {
+	let fresh = register(services, "notice-fresh", FRESH_TOKEN).await?;
+	let body = json!({
+		"user_id": fresh,
+		"content": {"msgtype": "m.text", "body": "fresh"},
+	})
+	.to_string();
+
+	let sent = request(admin, Method::PUT, FRESH, &body, 200).await?;
+	let notice = EventId::parse(field(&sent, "event_id")?)?;
+	let room = services.timeline.get_pdu(&notice).await?.room_id;
+	let replay = request(admin, Method::PUT, FRESH, &body, 200).await?;
+
+	let invited = services
+		.state_cache
+		.is_invited(&fresh, &room)
+		.await;
+
+	assert_eq!(replay["event_id"], sent["event_id"], "the replay answered another notice");
+	assert!(invited, "the notice invited no one");
+	assert_eq!(latest(services, &room).await?, notice, "the replay sent another notice");
+
+	let (admin_id, device, _) = services
+		.users
+		.find_from_token(ADMIN_TOKEN)
+		.await?;
+
+	let txn_id: &TransactionId = "held".into();
+	let held = services.transaction_ids.lock(txn_id).await;
+	let pending = request(admin, Method::PUT, HELD, &body, 200);
+	let pending = pin!(pending);
+	let Some(pending) = waiting(pending).await else {
+		return Err!("the request did not wait for its transaction");
+	};
+
+	services
+		.transaction_ids
+		.add_txnid(&admin_id, Some(&device), txn_id, notice.as_bytes());
+
+	drop(held);
+
+	let answered = pending.await?;
+
+	assert_eq!(answered["event_id"], notice.as_str(), "the request sent a notice of its own");
+	assert_eq!(latest(services, &room).await?, notice, "a notice was sent meanwhile");
 
 	Ok(())
 }

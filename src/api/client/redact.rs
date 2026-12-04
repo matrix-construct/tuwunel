@@ -5,7 +5,10 @@ use ruma::{
 };
 use tuwunel_core::{Err, Result, result::NotFound, warn};
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::transaction_ids::{RoomScope, RoomTxn};
+use tuwunel_service::{
+	rooms::timeline::Local,
+	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
+};
 
 use crate::{
 	Ruma,
@@ -72,14 +75,17 @@ pub(crate) async fn redact_event_route(
 		})
 	};
 
+	let local = Local {
+		sender: sender_user,
+		room_id: &body.room_id,
+		client_txn: Some(ClientTxn::Room(txn, scope)),
+		state_lock: &state_lock,
+	};
+
 	let event_id = services
 		.timeline
-		.build_and_append_pdu(pdu, sender_user, &body.room_id, &state_lock)
+		.build_and_append_pdu_with(pdu, local)
 		.await?;
-
-	services
-		.transaction_ids
-		.add_room_txnid(txn, scope, event_id.as_bytes());
 
 	drop(state_lock);
 
