@@ -157,8 +157,8 @@ pin fails on `aarch64` like this:
 contained and needs the types first, so the whole header failed to parse. That
 block has probably never compiled since it was written.
 
-The order is corrected as of `rust-rocksdb` `c6e73b5`, which is what the
-workspace pins. Building an older revision needs the types forced in ahead of
+The order is corrected as of `rust-rocksdb` `c6e73b5`, which the workspace's
+pin includes. Building an older revision needs the types forced in ahead of
 everything instead:
 
 ```sh
