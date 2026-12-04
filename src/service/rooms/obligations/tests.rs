@@ -1,17 +1,68 @@
-use std::sync::Arc;
+mod table;
+mod worker;
+
+use std::{
+	process::exit,
+	sync::{
+		Arc, OnceLock,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
+	},
+};
 
 use futures::TryStreamExt;
+use loole::Receiver;
 use ruma::{EventId, RoomId, event_id, room_id, user_id};
 use serde_json::{json, to_vec};
-use tuwunel_core::{Result, config::Figment};
+use tokio::sync::{Mutex, Notify, watch};
+use tuwunel_core::{Result, config::Figment, implement};
 use tuwunel_database::Map;
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
-use super::key::{Effect, Lane, adoption_gate, decode, encode, gate, lane, park, tag, unpark};
+use super::key::{
+	Effect, Key, Lane, adoption_gate, decode, encode, gate, lane, park, tag, unpark,
+};
 use crate::{
 	Services,
+	globals::Service as Globals,
 	test_utils::{fixture, pdu_id, pdu_json, released_after},
 };
+
+/// Hooks the runs and the hints call, which a test sets to park, stop or follow
+/// the worker.
+///
+/// Each does nothing until a test sets it. A run calls them before its locks
+/// and around its commit; a hint calls them as its guard sends it, and when it
+/// finds the channel full, before the rescan flag is set.
+#[derive(Default)]
+pub(super) struct Hooks {
+	/// Held by a test to park runs before they lock their events.
+	park: Mutex<()>,
+
+	/// Woken as a run reaches the park.
+	parked: Notify,
+
+	/// Where a run exits the process, as a crash would stop it.
+	exit: OnceLock<Exit>,
+
+	/// The events of committed runs, in commit order.
+	runs: watch::Sender<Vec<RawPduId>>,
+
+	/// Hints sent before the counts gating their records retired.
+	early: AtomicUsize,
+
+	/// Set by a test to empty the channel as a hint finds it full.
+	empty_when_full: AtomicBool,
+}
+
+/// Where a run exits the process.
+#[derive(Debug, Eq, PartialEq)]
+enum Exit {
+	/// Before the first run's commit.
+	Before,
+
+	/// Once this many runs have committed.
+	After(usize),
+}
 
 const UNKNOWN: u8 = 0x7E;
 
@@ -301,6 +352,68 @@ async fn room_deletion_sweeps_records_first() -> Result {
 	Ok(())
 }
 
+/// Parks the run while a test holds the park.
+///
+/// It wakes `parked` before it waits, so a test holding the park learns that
+/// the run has reached it.
+#[implement(Hooks)]
+pub(super) async fn park(&self) {
+	self.parked.notify_one();
+	drop(self.park.lock().await);
+}
+
+/// Exits the process before the commit when a test asked for it.
+///
+/// The next phase then finds the record as a crash before its commit leaves
+/// it.
+#[implement(Hooks)]
+pub(super) fn before_commit(&self) {
+	if self.exit.get() == Some(&Exit::Before) {
+		exit(0);
+	}
+}
+
+/// Counts the hints a staging is about to send whose records' counts have
+/// not retired.
+///
+/// Such a hint can reach the runner while the record still waits for its
+/// count, and nothing would hint it again, so a test expects none.
+#[implement(Hooks)]
+pub(super) fn hinting(&self, globals: &Globals, hints: &[Key]) {
+	let early = hints
+		.iter()
+		.map(|key| decode(key).1)
+		.filter(|pdu_id| !globals.count_retired(gate(pdu_id)))
+		.count();
+
+	self.early.fetch_add(early, Ordering::Relaxed);
+}
+
+/// Empties the channel a hint found full, before the rescan flag is set, when a
+/// test asked for it.
+///
+/// A worker taking every waiting hint just then reads the flag before it is
+/// set, so only the hint's second offer wakes it again.
+#[implement(Hooks)]
+pub(super) fn overflowed(&self, receiver: &Receiver<Key>) {
+	if self.empty_when_full.load(Ordering::Relaxed) {
+		receiver.drain().for_each(drop);
+	}
+}
+
+/// Records a committed run, then exits when a test asked for it.
+///
+/// Exiting there, after the flush and before anything else, shows whether the
+/// commit alone survives a crash.
+#[implement(Hooks)]
+pub(super) fn committed(&self, pdu_id: RawPduId) {
+	self.runs.send_modify(|runs| runs.push(pdu_id));
+
+	if self.exit.get() == Some(&Exit::After(self.runs.borrow().len())) {
+		exit(0);
+	}
+}
+
 fn backfilled(shortroomid: u64, count: i64) -> RawPduId {
 	PduId {
 		shortroomid,
@@ -317,15 +430,14 @@ fn normal(shortroomid: u64, count: u64) -> RawPduId {
 	.into()
 }
 
-/// Stores an accepted message in a room whose short id is 1.
-///
-/// `id` names that room too, as the fixture's `pdu_id` does.
+/// Stores an accepted message at `id`, mapping `room` to the short id `id`
+/// leads with.
 fn seed_event(services: &Services, room: &RoomId, event: &EventId, id: RawPduId) -> Result {
 	let sender = user_id!("@sender:localhost");
 	let content = json!({"msgtype": "m.text", "body": "obligated"});
 	let pdu = pdu_json(event, room, sender, "m.room.message", &content);
 
-	services.db["roomid_shortroomid"].insert(room, 1_u64.to_be_bytes());
+	services.db["roomid_shortroomid"].insert(room, id.shortroomid());
 	services.db["pduid_pdu"].insert(&id, to_vec(&pdu)?);
 	services.db["eventid_pduid"].insert(event, id.as_bytes());
 

@@ -3,16 +3,24 @@
 //! A producer stages a record in the transaction that owns the record's
 //! prerequisite, and the transaction committing the effect's results deletes
 //! it. A record whose effect failed waits in a map of its own, parked, so
-//! neither the lanes nor a scan of them walks it.
+//! neither the lanes nor a scan of them walks it. One worker runs the records,
+//! woken by hints their producers send once they commit.
 
 pub mod key;
+mod runner;
+mod staging;
 #[cfg(test)]
 mod tests;
 
-use std::{future::ready, pin::pin, sync::Arc};
+use std::{
+	future::ready,
+	pin::pin,
+	sync::{Arc, atomic::AtomicBool},
+};
 
 use async_trait::async_trait;
 use futures::{Stream, TryStreamExt, stream::try_unfold};
+use loole::{Receiver, Sender, bounded};
 use ruma::RoomId;
 use tuwunel_core::{
 	Result, implement,
@@ -24,23 +32,42 @@ use tuwunel_matrix::{
 	pdu::{PduEvent, RawPduId},
 };
 
-pub use self::key::{Effect, Lane};
 use self::key::{Key, decode, encode, lane};
+#[cfg(test)]
+use self::tests::Hooks;
+pub use self::{
+	key::{Effect, Lane},
+	staging::Staging,
+};
 use crate::{Args, service::make_name, services::OnceServices};
 
-/// Holds the records of the work events leave for after their commit.
+/// Holds the records of the work events leave for after their commit, and runs
+/// them.
 ///
 /// A caller stages a record in the transaction that commits the record's
 /// prerequisite, so the record exists exactly when the work is owed.
 pub struct Service {
 	db: Data,
 	services: Arc<OnceServices>,
+
+	/// Hints of committed records for the worker, each the record's key.
+	hints: (Sender<Key>, Receiver<Key>),
+
+	/// Set when a hint found the channel full, asking the worker to rescan.
+	rescan: AtomicBool,
+
+	/// Hooks a test sets on the worker's runs.
+	#[cfg(test)]
+	hooks: Hooks,
 }
 
 struct Data {
 	roomeffectpdu_obligation: Arc<Map>,
 	roomeffectpdu_parked: Arc<Map>,
 }
+
+/// Hints the channel holds; one more finds it full and asks for a rescan.
+const HINTS: usize = 4096;
 
 #[async_trait]
 impl crate::Service for Service {
@@ -51,22 +78,32 @@ impl crate::Service for Service {
 				roomeffectpdu_parked: args.db["roomeffectpdu_parked"].clone(),
 			},
 			services: args.services.clone(),
+			hints: bounded(HINTS),
+			rescan: AtomicBool::new(false),
+			#[cfg(test)]
+			hooks: Hooks::default(),
 		}))
 	}
 
+	async fn worker(self: Arc<Self>) -> Result {
+		if self.services.db.is_read_only() {
+			return Ok(()); // Running a record deletes it.
+		}
+
+		self.run_lanes().await;
+
+		Ok(())
+	}
+
+	async fn interrupt(&self) {
+		let (sender, _) = &self.hints;
+
+		if !sender.is_closed() {
+			sender.close();
+		}
+	}
+
 	fn name(&self) -> &str { make_name(module_path!()) }
-}
-
-/// Stages a record asking for `effect` on the event at `pdu_id`.
-///
-/// The record joins the transaction that owns its prerequisite, normally the
-/// event's own. One already stored for the same event and effect is
-/// overwritten with `value`.
-#[implement(Service)]
-pub fn stage(&self, txn: &mut Txn, pdu_id: &RawPduId, effect: Effect, value: &[u8]) {
-	let key = encode(pdu_id, effect.into());
-
-	txn.insert_raw(&self.db.roomeffectpdu_obligation, key, value);
 }
 
 /// Stages the deletes of an event's records, outstanding or parked, as its
@@ -166,9 +203,14 @@ async fn held_event(&self, key: &[u8]) -> Result<Option<PduEvent>> {
 
 	let (_, pdu_id) = decode(key);
 
+	self.event(&pdu_id).await
+}
+
+#[implement(Service)]
+async fn event(&self, pdu_id: &RawPduId) -> Result<Option<PduEvent>> {
 	self.services
 		.timeline
-		.get_pdu_from_id(&pdu_id)
+		.get_pdu_from_id(pdu_id)
 		.await
 		.present()
 }
