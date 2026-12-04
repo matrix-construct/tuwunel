@@ -7,13 +7,13 @@ use tuwunel_core::utils::BoolExt;
 use tuwunel_database::{Json, SEP, serialize_val};
 
 use self::Part::{Key, Value};
-use crate::pusher::Notified;
+use crate::{pusher::Notified, rooms::obligations::key::PARKED_HEAD};
 
 type Spot = Option<(Part, usize)>;
 
 type Record = (Box<[u8]>, Box<[u8]>);
 
-pub(crate) const COLUMNS: [&str; 11] = [
+pub(crate) const COLUMNS: [&str; 13] = [
 	"pduid_pdu",
 	"eventid_pduid",
 	"tokenids",
@@ -25,10 +25,12 @@ pub(crate) const COLUMNS: [&str; 11] = [
 	"servernameevent_data",
 	"servercurrentevent_data",
 	"servershortroomid_park",
+	"roomeffectpdu_obligation",
+	"roomeffectpdu_parked",
 ];
 
 // Keys in these columns lead with the short room id, so a prefix scan finds a room's rows.
-pub(super) const SCANNED: [usize; 6] = [0, 2, 3, 4, 5, 6];
+pub(super) const SCANNED: [usize; 8] = [0, 2, 3, 4, 5, 6, 11, 12];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Decoded {
@@ -122,6 +124,15 @@ pub(crate) fn decode(column: usize, key: &[u8], value: &[u8]) -> Option<Decoded>
 			valid.into_option()?;
 			[Some((Key, end.saturating_add(1))), None]
 		},
+		| 11 => {
+			obligation(key)?;
+			[Some((Key, 0)), None]
+		},
+		| 12 => {
+			obligation(key)?;
+			value.len().ge(&PARKED_HEAD).into_option()?;
+			[Some((Key, 0)), None]
+		},
 		| _ => return None,
 	};
 
@@ -183,14 +194,35 @@ impl Part {
 
 pub(super) fn raw(bytes: &[u8]) -> Option<u64> {
 	let room = short_at(bytes, 0)?;
+
+	bytes.get(8..).and_then(counted).map(|()| room)
+}
+
+/// Checks an obligation key's bytes after its room.
+///
+/// They are a tag, then the event's count as its pdu id carries it. Any tag but
+/// zero passes, one this build does not know included: a newer build's effect,
+/// whose records go with their room.
+fn obligation(key: &[u8]) -> Option<()> {
+	let (tag, count) = key.get(8..)?.split_first()?;
+
+	tag.ne(&0).into_option()?;
+	counted(count)
+}
+
+/// Checks the count bytes of a pdu id.
+///
+/// A normal count is eight bytes, positive; a backfilled one is sixteen, eight
+/// zero bytes then a count at most zero.
+fn counted(bytes: &[u8]) -> Option<()> {
 	let count = i64::from_be_bytes(*bytes.last_chunk()?);
 	let valid = match bytes.len() {
-		| 16 => count > 0,
-		| 24 => bytes[8..16] == [0; 8] && count <= 0,
+		| 8 => count > 0,
+		| 16 => bytes[..8] == [0; 8] && count <= 0,
 		| _ => false,
 	};
 
-	valid.then_some(room)
+	valid.into_option()
 }
 
 pub(super) fn word(bytes: &[u8]) -> Option<u64> { bytes.try_into().ok().map(u64::from_be_bytes) }

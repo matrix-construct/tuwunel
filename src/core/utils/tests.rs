@@ -589,6 +589,27 @@ fn two_phase_counter_recovers_from_panicking_commit() {
 }
 
 #[test]
+fn two_phase_counter_retires_each_number_on_its_own() {
+	let commit: CounterCallback = Box::new(|_| Ok(()));
+	let release: CounterCallback = Box::new(|_| Ok(()));
+	let counter = Counter::new(0, commit, release);
+	let older = counter.next().expect("older sequence number");
+	let newer = counter.next().expect("newer sequence number");
+
+	assert!(!counter.is_retired(*newer), "a pending number has not retired");
+	drop(newer);
+
+	assert!(counter.is_retired(2), "a number retires while an older one is pending");
+	assert!(!counter.is_retired(1), "the older number is still pending");
+	assert!(!counter.is_retired(3), "an undispatched number has not retired");
+	assert_eq!(counter.current(), 0, "the retired prefix still waits for the older number");
+	drop(older);
+
+	assert!(counter.is_retired(1), "the older number retires on its drop");
+	assert!(counter.is_retired(0), "the initial value counts as retired");
+}
+
+#[test]
 fn two_phase_counter_reports_timed_holds() {
 	let holds: Observations<(u64, Duration)> = Arc::default();
 	let releases: Observations<u64> = Arc::default();

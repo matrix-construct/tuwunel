@@ -110,6 +110,9 @@ impl Data {
 	#[inline]
 	pub(super) fn current_count(&self) -> u64 { self.counter.current() }
 
+	#[inline]
+	pub(super) fn count_retired(&self, count: u64) -> bool { self.counter.is_retired(count) }
+
 	/// Returns the retired-to-dispatched counter range.
 	///
 	/// The start is the reader-visible frontier and the end is the latest dispatched value.

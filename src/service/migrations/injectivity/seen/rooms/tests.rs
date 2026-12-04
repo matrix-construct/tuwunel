@@ -12,7 +12,12 @@ use tuwunel_database::{Database, KeyBuf, SEP, serialize_key, serialize_val};
 use tuwunel_matrix::{PduCount, PduEvent, PduId, RawPduId};
 
 use super::repair;
-use crate::{Services, integrity::short_ids::rooms::inspect, test_utils::fixture};
+use crate::{
+	Services,
+	integrity::short_ids::rooms::inspect,
+	rooms::obligations::key::{Key, encode, park, tag},
+	test_utils::fixture,
+};
 
 type Record = (&'static str, Vec<u8>, Vec<u8>);
 type Records = Vec<Record>;
@@ -20,7 +25,10 @@ type Records = Vec<Record>;
 const LOSER: u64 = 60_000;
 const WINNER: u64 = 70_000;
 const LEFT: [&str; 2] = ["roomuserid_leftcount", "userroomid_leftstate"];
-const COLUMNS: [&str; 11] = [
+
+// No effect of this build has this tag, as a newer build's record would carry.
+const NEWER: u8 = 0x7F;
+const COLUMNS: [&str; 13] = [
 	"pduid_pdu",
 	"eventid_pduid",
 	"tokenids",
@@ -32,6 +40,8 @@ const COLUMNS: [&str; 11] = [
 	"servernameevent_data",
 	"servercurrentevent_data",
 	"servershortroomid_park",
+	"roomeffectpdu_obligation",
+	"roomeffectpdu_parked",
 ];
 
 #[tokio::test]
@@ -321,6 +331,9 @@ async fn unsupported_ownership_and_liveness_stay_byte_identical() -> Result {
 		"purge with leaves",
 		"claimed winner",
 		"dangling mapping",
+		"untagged record",
+		"short parked head",
+		"malformed record",
 	] {
 		live(services, room).await;
 		store(db, &residences(LOSER, room)?);
@@ -471,6 +484,20 @@ fn unsupported(db: &Database, room: &RoomId, case: &str) -> Result {
 			event_id!("$dangling:localhost"),
 			packed(LOSER, PduCount::Normal(13)).as_bytes(),
 		),
+		| "untagged record" => db["roomeffectpdu_obligation"]
+			.insert(&encode(&packed(LOSER, PduCount::Normal(13)), 0), []),
+		| "short parked head" => db["roomeffectpdu_parked"].insert(
+			&encode(&packed(LOSER, PduCount::Normal(13)), tag::SEARCH),
+			123_u64.to_be_bytes(),
+		),
+		| "malformed record" => {
+			let key: Key = encode(&packed(LOSER, PduCount::Normal(13)), tag::SEARCH)
+				.into_iter()
+				.chain([0])
+				.collect();
+
+			db["roomeffectpdu_obligation"].insert(&key, []);
+		},
 		| _ => unreachable!(),
 	}
 
@@ -538,6 +565,18 @@ fn residences(short: u64, room: &RoomId) -> Result<Records> {
 			"servershortroomid_park",
 			serialize_key((server_name!("park.example"), short))?.to_vec(),
 			serialize_val((123_u64, 2_u64))?.to_vec(),
+		),
+		("roomeffectpdu_obligation", encode(&normal, tag::SEARCH).to_vec(), Vec::new()),
+		("roomeffectpdu_obligation", encode(&backfill, NEWER).to_vec(), b"newer".to_vec()),
+		(
+			"roomeffectpdu_parked",
+			encode(&backfill, tag::FEDERATION).to_vec(),
+			park(123, 2, &[0]).to_vec(),
+		),
+		(
+			"roomeffectpdu_parked",
+			encode(&backfill, tag::SEARCH).to_vec(),
+			park(123, 2, &[]).to_vec(),
 		),
 	];
 
