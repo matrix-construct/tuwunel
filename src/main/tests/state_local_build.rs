@@ -63,6 +63,8 @@ mod required_state;
 mod resolution_gate;
 #[path = "sliding_sync/resume.rs"]
 mod resume;
+#[path = "state_local_build/search.rs"]
+mod search;
 #[path = "fixture/sign.rs"]
 mod sign;
 mod sliding_sync;
@@ -72,6 +74,8 @@ mod soft_fail;
 mod state_miss;
 #[path = "client/sync.rs"]
 mod sync;
+#[path = "fixture/wait.rs"]
+mod wait;
 
 #[derive(Clone, Copy)]
 enum Case {

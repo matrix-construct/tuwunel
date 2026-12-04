@@ -26,19 +26,23 @@ use tuwunel_core::{
 		result::{LogErr, NotFound},
 	},
 };
-use tuwunel_database::Json;
+use tuwunel_database::{Json, Txn};
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-use super::{ExtractBody, ExtractRelatesTo, ExtractRelatesToEventId, RoomMutexGuard, bias_count};
+use super::{
+	BorrowedText, ExtractRelatesTo, ExtractRelatesToEventId, MessageBody, RoomMutexGuard,
+	bias_count,
+};
 use crate::{
 	admin::CommandInput,
 	rooms::{
+		obligations::{Effect, Staging},
 		read_receipt::PrivateRead,
+		search::indexes,
 		short::{ShortRoomId, ShortStateHash},
-		state_accessor::plain_text_topic,
 		state_cache::MembershipUpdate,
 		state_compressor::CompressedState,
 	},
@@ -154,11 +158,12 @@ where
 /// Persists an authenticated event and applies its timeline side effects.
 ///
 /// This method performs no authentication. The accepted row, event mapping,
-/// outlier removal, and timestamp index are committed together, but later
-/// cache, indexing, notification, and membership work is not part of that
-/// transaction, so an error can be returned after the event is stored.
-/// Any prepared current state is installed before the event's stream count
-/// retires, including when a later timeline effect returns an error.
+/// outlier removal, and timestamp index are committed together. For messages
+/// and topics, the same transaction records search work that can run after the
+/// event's count retires. Later cache, notification, and membership work is
+/// not part of that transaction, so an error can be returned after the event is
+/// stored. Any prepared current state is installed before the event's stream
+/// count retires, including when a later timeline effect returns an error.
 #[implement(super::Service)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub async fn append_pdu<'a, Leafs>(
@@ -224,9 +229,15 @@ where
 
 	let count = PduCount::Normal(*next_count);
 	let pdu_id: RawPduId = PduId { shortroomid, count }.into();
+	let staging = self
+		.services
+		.obligations
+		.staging(Some(next_count));
 
 	// Insert pdu
-	self.append_pdu_json(&pdu_id, pdu, &pdu_json);
+	let (txn, staging) = self.append_txn(&pdu_id, pdu, &pdu_json, staging);
+
+	txn.execute();
 
 	drop(insert_lock);
 
@@ -271,7 +282,8 @@ where
 		self.services.spaces.cache_evict(pdu.room_id());
 	}
 
-	drop(next_count);
+	// Retires the count, then wakes the runner for the records staged under it.
+	drop(staging);
 	let adopts = effects?;
 
 	// Its walk reads every relation row of the root, so it waits until the
@@ -478,15 +490,7 @@ async fn append_pdu_effects(
 		| TimelineEventType::RoomMember =>
 			self.append_member_effects(pdu, replaced_join, count)
 				.await?,
-		| TimelineEventType::RoomMessage =>
-			self.append_message_effects(&pdu_id, pdu, shortroomid)
-				.await?,
-		| TimelineEventType::RoomTopic =>
-			if let Some(topic) = pdu.get_content().ok().and_then(plain_text_topic) {
-				self.services
-					.search
-					.index_pdu(shortroomid, &pdu_id, &topic);
-			},
+		| TimelineEventType::RoomMessage => self.maybe_queue_admin_command(pdu).await?,
 		| _ => {},
 	}
 
@@ -645,26 +649,18 @@ async fn append_member_effects(
 	Ok(())
 }
 
-/// Index an `m.room.message` event's body, and queue it when it is an admin
-/// command.
+/// Queue an `m.room.message` event when it is an admin command.
 ///
 /// The queued command carries the event's sender, so a handler can tell who
 /// issued it, and the event's id, which its response replies to.
 #[implement(super::Service)]
-async fn append_message_effects(
-	&self,
-	pdu_id: &RawPduId,
-	pdu: &PduEvent,
-	shortroomid: ShortRoomId,
-) -> Result {
-	let content: ExtractBody = pdu.get_content()?;
-	let Some(body) = content.body else {
+async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
+	let MessageBody { body } = serde_json::from_str(pdu.content().get())
+		.map_err(|e| err!(Request(BadJson("Failed to deserialize content into type: {e}"))))?;
+
+	let Some(BorrowedText(body)) = body else {
 		return Ok(());
 	};
-
-	self.services
-		.search
-		.index_pdu(shortroomid, pdu_id, &body);
 
 	if self
 		.services
@@ -673,7 +669,7 @@ async fn append_message_effects(
 		.await
 	{
 		self.services.admin.command(CommandInput {
-			command: body,
+			command: body.into_owned(),
 			reply_id: Some(pdu.event_id().into()),
 			sender: Some(pdu.sender().into()),
 		})?;
@@ -682,8 +678,18 @@ async fn append_message_effects(
 	Ok(())
 }
 
+/// Builds the write that places an accepted event: its row, its id mappings,
+/// its timestamp index entry, its sticky entry and its search record.
+///
+/// The record rides the event's own write, so the two commit together.
 #[implement(super::Service)]
-fn append_pdu_json(&self, pdu_id: &RawPduId, pdu: &PduEvent, json: &CanonicalJsonObject) {
+pub(super) fn append_txn<'a>(
+	&self,
+	pdu_id: &RawPduId,
+	pdu: &PduEvent,
+	json: &CanonicalJsonObject,
+	staging: Staging<'a>,
+) -> (Txn, Staging<'a>) {
 	debug_assert!(matches!(pdu_id.pdu_count(), PduCount::Normal(_)), "PduCount not Normal");
 
 	let mut txn = self.db.db.txn();
@@ -699,7 +705,25 @@ fn append_pdu_json(&self, pdu_id: &RawPduId, pdu: &PduEvent, json: &CanonicalJso
 
 	self.services.sticky.stage(&mut txn, pdu_id, pdu);
 
-	txn.execute();
+	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
+
+	(txn, staging)
+}
+
+/// Stages the search record of a message or a topic; other events stage none.
+///
+/// The runner indexes the event's words once the record's count retires.
+fn stage_search<'a>(
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	pdu: &PduEvent,
+	mut staging: Staging<'a>,
+) -> Staging<'a> {
+	if indexes(pdu.kind()) {
+		staging.stage(txn, pdu_id, Effect::Search, &[]);
+	}
+
+	staging
 }
 
 #[cfg(test)]

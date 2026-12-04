@@ -716,7 +716,7 @@ pub(super) async fn with_worker<Body: Future>(services: &Services, body: Body) -
 /// # Panics
 ///
 /// When no run exits in time.
-async fn crash_at(services: &Services, at: Exit) -> Result {
+pub(super) async fn crash_at(services: &Services, at: Exit) -> Result {
 	services
 		.obligations
 		.hooks

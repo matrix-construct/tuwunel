@@ -24,6 +24,7 @@ use self::{
 	client::{Client, accepted, register},
 	federation::send,
 	fixture::boot,
+	obligations::drained,
 	room_state::state_id,
 	stub::{Stub, parse, recv_txn, register as register_stub, serve},
 	sync::joined_room,
@@ -45,6 +46,8 @@ mod get;
 #[expect(dead_code)] // Only the self-membership action is used from the add-on.
 #[path = "client/membership.rs"]
 mod membership;
+#[path = "fixture/obligations.rs"]
+mod obligations;
 #[path = "client/put.rs"]
 mod put;
 #[path = "client/room_event.rs"]
@@ -324,6 +327,9 @@ async fn state_paths_serve_no_bundle(
 		.await?;
 
 	assert_unbundled(served(entries(&initial["state"]), topic)?);
+
+	// The root's send can return before the runner commits its search rows.
+	drained(reader.services).await;
 
 	let search = json!({
 		"search_categories": {

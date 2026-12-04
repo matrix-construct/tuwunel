@@ -16,7 +16,7 @@ mod redact;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt::Write, sync::Arc};
+use std::{borrow::Cow, fmt::Write, sync::Arc};
 
 use async_trait::async_trait;
 use futures::{
@@ -30,7 +30,9 @@ use ruma::{
 };
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Error, Result, at, err, implement, trace,
+	Err, Error, Result, at, err, implement,
+	smallvec::SmallVec,
+	trace,
 	utils::{
 		MutexMap, MutexMapGuard,
 		future::TryExtExt,
@@ -84,7 +86,10 @@ pub struct Service {
 	/// Serializes timeline insertion as the leaf per-room operation.
 	///
 	/// Acquire it after any federation, state or event mutex held for the same
-	/// room. Never acquire an outer mutex while holding this guard.
+	/// room. Never acquire an outer mutex while holding this guard. Room
+	/// deletion takes it after its obligations sweep and holds it until the
+	/// room's short id is deleted, so a backfill, which holds no state mutex,
+	/// rechecks the short id under it before placing an event.
 	pub mutex_insert: RoomMutexMap,
 
 	/// Serializes the evaluation of one event, whichever path it arrives by.
@@ -126,10 +131,22 @@ struct ExtractRelatesToEventId {
 	relates_to: ExtractEventId,
 }
 
+/// A message's `body`.
+///
+/// A missing or null `body` is none: such a message can hold no command, so
+/// it is passed over rather than refused as malformed.
 #[derive(Deserialize)]
-struct ExtractBody {
-	body: Option<String>,
+struct MessageBody<'a> {
+	#[serde(borrow)]
+	body: Option<BorrowedText<'a>>,
 }
+
+/// A JSON string, borrowed from its input unless it holds an escape.
+///
+/// Serde borrows a `Cow` only for a field typed `Cow` itself, not one inside
+/// an `Option`, so the `Option` wraps this struct instead.
+#[derive(Deserialize)]
+struct BorrowedText<'a>(#[serde(borrow)] Cow<'a, str>);
 
 type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
 /// Guard proving exclusive access to a room's timeline insertion path.
@@ -139,6 +156,13 @@ type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
 pub type RoomMutexGuard = MutexMapGuard<OwnedRoomId, ()>;
 type EventMutexMap = MutexMap<OwnedEventId, ()>;
 type EventMutexGuard = MutexMapGuard<OwnedEventId, ()>;
+
+/// The evaluation guards one holder takes together, usually one event's.
+///
+/// A redaction's append holds its own and its target's together, so the
+/// target stays locked from the redaction's placement check through the
+/// rewrite of the target.
+pub(crate) type EventGuards = SmallVec<[EventMutexGuard; 1]>;
 
 /// Proof that a client message send holds its room's send order.
 ///
@@ -235,6 +259,39 @@ pub async fn lock_event(
 	Ok((guard, placed))
 }
 
+/// Takes an event's evaluation guard with that of the event it redacts, if
+/// any, then reads whether the event is already in the timeline.
+///
+/// Every holder of two event guards takes them in key order, so none deadlock.
+/// The redaction's effects read, rewrite and deindex its target under the
+/// target's guard, so the search runner, which takes that guard too, cannot
+/// index the target in between.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%event_id,
+	),
+)]
+pub async fn lock_event_and_target(
+	&self,
+	event_id: &EventId,
+	redacts: Option<&EventId>,
+) -> Result<(EventGuards, Option<RawPduId>)> {
+	let guards = match redacts {
+		| None => [self.mutex_event.lock(event_id).await].into(),
+		| Some(target) =>
+			self.mutex_event
+				.lock_all([event_id, target].map(ToOwned::to_owned))
+				.await,
+	};
+
+	let placed = self.get_pdu_id(event_id).await.present()?;
+
+	Ok((guards, placed))
+}
+
 /// Replaces the stored JSON of an accepted PDU without changing its ID.
 ///
 /// A definite missing-row result is returned as `NotFound`; otherwise the
@@ -252,17 +309,19 @@ pub async fn replace_pdu(&self, pdu_id: &RawPduId, pdu_json: &CanonicalJsonObjec
 /// Replaces a redacted event and its optional thread root in one batch.
 ///
 /// The caller retains the room guard through this write. The root's thread
-/// index changes are part of the same batch.
+/// index changes are part of the same batch, as are the deletes of the search
+/// rows of `indexed`, the text the event was indexed by before its redaction.
 #[implement(Service)]
-#[tracing::instrument(skip(self, pdu, root), level = "debug")]
+#[tracing::instrument(skip(self, pdu, root, indexed), level = "debug")]
 pub(super) async fn replace_redacted_pdu(
 	&self,
 	pdu_id: &RawPduId,
 	pdu: &CanonicalJsonObject,
 	root: Option<RedactedRoot>,
+	indexed: Option<&str>,
 ) -> Result {
 	self.require_pdu(pdu_id).await?;
-	self.redaction_txn(pdu_id, pdu, root.as_ref())
+	self.redaction_txn(pdu_id, pdu, root.as_ref(), indexed)
 		.execute();
 
 	Ok(())
@@ -277,6 +336,7 @@ fn redaction_txn(
 	pdu_id: &RawPduId,
 	pdu: &CanonicalJsonObject,
 	root: Option<&RedactedRoot>,
+	indexed: Option<&str>,
 ) -> Txn {
 	let mut txn = self.db.db.txn();
 
@@ -284,6 +344,12 @@ fn redaction_txn(
 		self.services
 			.threads
 			.stage_redacted_root(&mut txn, root);
+	}
+
+	if let Some(indexed) = indexed {
+		self.services
+			.search
+			.stage_deindex(&mut txn, pdu_id, indexed);
 	}
 
 	self.stage_replace_pdu(&mut txn, pdu_id, pdu);
@@ -1020,16 +1086,6 @@ pub async fn non_outlier_pdu_exists(&self, event_id: &EventId) -> Result {
 	let pduid = self.get_pdu_id(event_id).await?;
 
 	self.db.pduid_pdu.exists(&pduid).await
-}
-
-/// Checks whether an accepted timeline row exists at `pdu_id`.
-///
-/// The row is tested without fetching or decoding the PDU; an absent row is
-/// `NotFound`.
-#[implement(Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-pub async fn pdu_id_exists(&self, pdu_id: &RawPduId) -> Result {
-	self.db.pduid_pdu.exists(pdu_id).await
 }
 
 /// Returns the timeline ID of an event appended to the live timeline.
