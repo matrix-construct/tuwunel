@@ -131,7 +131,10 @@ pub(super) async fn select_events(
 
 	let _cork = self.db.db.cork();
 
-	if matches!(dest, Destination::Push(..)) && new_events.is_empty() {
+	// A wake brings no rows of its own, so it resumes the queue's head.
+	let local = matches!(dest, Destination::Push(..) | Destination::Appservice(_));
+
+	if local && new_events.is_empty() {
 		let events = self.resume_queued(dest, &[]).await;
 
 		return Ok(Selection::Events(events));

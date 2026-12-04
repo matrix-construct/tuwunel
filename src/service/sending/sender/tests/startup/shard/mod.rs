@@ -15,9 +15,10 @@ async fn startup_discovery_arms_each_destination_only_on_its_worker() -> Result 
 
 	let sending = &fixture.services.sending;
 	let count = 32;
-	let owns = |dest: &Destination, id: usize| {
-		matches!(dest, Destination::Federation(server)
-			if sending.federation_shard_id(server) == id && sending.shard_id(dest) == id)
+	let owns = |dest: &Destination, id: usize| match dest {
+		| Destination::Federation(server) =>
+			sending.federation_shard_id(server) == id && sending.shard_id(dest) == id,
+		| _ => sending.shard_id(dest) == id,
 	};
 
 	{
@@ -26,8 +27,10 @@ async fn startup_discovery_arms_each_destination_only_on_its_worker() -> Result 
 		for index in 0..count {
 			let name = format!("shard{index:05}.example");
 			let dest = destination(&name);
+			let bridge = Destination::Appservice(format!("bridge{index:05}"));
 
 			enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
+			enqueue(sending, &bridge, SendingEvent::Pdu(pdu_id(1)));
 		}
 	}
 
@@ -52,7 +55,7 @@ async fn startup_discovery_arms_each_destination_only_on_its_worker() -> Result 
 		})
 		.await;
 
-	assert_eq!(armed, count);
+	assert_eq!(armed, count * 2);
 
 	let mut futures = SendingFutures::new(); // startup state out-param
 	let mut statuses = TransactionStatuses::new(); // startup state out-param
