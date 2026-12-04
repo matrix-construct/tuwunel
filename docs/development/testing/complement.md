@@ -178,6 +178,16 @@ and Tuwunel answers as `hs2`, exercising the responder side. The peer name in
 both titles comes from `complement_interop_peer`, which defaults to `synapse`.
 Because the runs are report-only they never gate the pipeline; their outcome is
 the per-run step summary plus the uploaded `complement_interop_*` artifacts.
+`complement_interop_board` and `complement_interop_inverse_board` are the
+forward and inverted jobs' board artifacts. Each holds that job's board as a
+small JSON digest: the tally, the regressed and progressed tests, and the
+top-level tests scored as having deployed a peer. You can recover a run's tally
+and diff from the digest without downloading the large log artifact that the
+peer filter reads.
+
+The Synapse image is pulled by a floating tag (`latest`), so the job log
+records the image ID and repository digest that each pull resolved to. Use them
+to tell which Synapse build a run tested.
 
 **Both run by default, on every pipeline.** The `Main` workflow exposes
 `enable_test_complement_interop` and `enable_test_complement_interop_inverse` as

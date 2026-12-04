@@ -72,6 +72,9 @@ if test -n "${interop_images:-}"; then
 	while IFS='=' read -r hs image; do
 		test -n "$hs" || continue
 		docker pull -q "$image" || true
+		# A floating tag names no build, and -q hides what it resolved to.
+		echo "interop ${hs}: ${image}" \
+			"$(docker image inspect --format '{{.Id}}{{range .RepoDigests}} {{.}}{{end}}' "$image" 2>/dev/null)"
 		envs="$envs -e COMPLEMENT_BASE_IMAGE_${hs}=${image}"
 	done <<< "$interop_images"
 fi

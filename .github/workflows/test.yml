@@ -954,6 +954,7 @@ jobs:
       results_artifact_prefix: complement_interop_results
       output_artifact_prefix: complement_interop_output
       metrics_artifact_prefix: complement_interop_runtime_metrics
+      digest_artifact_prefix: complement_interop_board
       cargo_profiles: '["test"]'
       feat_sets: '["logging"]'
       rust_toolchains: '["nightly"]'
@@ -996,6 +997,7 @@ jobs:
       results_artifact_prefix: complement_interop_inverse_results
       output_artifact_prefix: complement_interop_inverse_output
       metrics_artifact_prefix: complement_interop_inverse_runtime_metrics
+      digest_artifact_prefix: complement_interop_inverse_board
       cargo_profiles: '["test"]'
       feat_sets: '["logging"]'
       rust_toolchains: '["nightly"]'
