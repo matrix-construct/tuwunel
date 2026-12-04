@@ -4,7 +4,7 @@ use std::{
 	time::Duration,
 };
 
-use futures::{StreamExt, future::ready};
+use futures::{StreamExt, TryStreamExt, future::ready};
 use tuwunel_core::{
 	implement,
 	itertools::Itertools,
@@ -101,32 +101,23 @@ pub(super) async fn startup_netburst<'a>(
 			}
 		});
 
-	if !self.server.config.maintenance {
+	let arming = self.server.config.maintenance.is_false();
+
+	if arming {
 		self.arm_inherited_destinations(id, statuses, wakes)
 			.await;
 	}
 
 	// Active transaction generations must own their queued successors before
 	// queued-only badge destinations are woken.
-	if !netburst || keep == Some(0) {
-		return;
+	if netburst && keep != Some(0) {
+		self.wake_queued_badges(id, futures, statuses, wakes)
+			.await;
 	}
 
-	let destinations: Vec<_> = self
-		.db
-		.queued_badge_refresh_destinations()
-		.ready_filter(|dest| self.shard_id(dest) == id)
-		.collect()
-		.await;
-
-	for dest in destinations.into_iter().sorted_unstable().dedup() {
-		let msg = Msg {
-			dest,
-			event: SendingEvent::BadgeRefresh,
-			queue_id: Vec::new(),
-		};
-
-		self.handle_request(msg, futures, statuses, wakes)
+	// After the badge scan, so the statuses it installed exclude its destinations.
+	if arming {
+		self.arm_inherited_local(id, statuses, wakes)
 			.await;
 	}
 }
@@ -159,11 +150,7 @@ async fn arm_inherited_destinations(
 	let queued = self
 		.db
 		.queued_federation_destinations(|server| self.federation_shard_id(server) == id)
-		.inspect(|result| {
-			if let Err(error) = result {
-				warn!(%error, "Queued federation discovery failed");
-			}
-		})
+		.inspect_err(|error| warn!(%error, "Queued federation discovery failed"))
 		.ignore_err()
 		.ready_filter(|dest| !statuses.contains_key(dest));
 
@@ -214,6 +201,70 @@ pub(super) async fn arm_startup_wake(
 	}
 }
 
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn wake_queued_badges<'a>(
+	&'a self,
+	id: usize,
+	futures: &mut SendingFutures<'a>,
+	statuses: &mut TransactionStatuses,
+	wakes: &mut WakeQueue,
+) {
+	let destinations: Vec<_> = self
+		.db
+		.queued_badge_refresh_destinations()
+		.ready_filter(|dest| self.shard_id(dest) == id)
+		.collect()
+		.await;
+
+	for dest in destinations.into_iter().sorted_unstable().dedup() {
+		let msg = Msg {
+			dest,
+			event: SendingEvent::BadgeRefresh,
+			queue_id: Vec::new(),
+		};
+
+		self.handle_request(msg, futures, statuses, wakes)
+			.await;
+	}
+}
+
+/// Arms this worker's inherited push and appservice destinations.
+///
+/// `Pending` generations come first, then queued-only destinations in key
+/// order, paced by their own index from zero; a destination already armed keeps
+/// its wake and consumes no pacing slot.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn arm_inherited_local(
+	&self,
+	id: usize,
+	statuses: &TransactionStatuses,
+	wakes: &mut WakeQueue,
+) {
+	let pending = statuses
+		.iter()
+		.filter(|(_, status)| matches!(status, TransactionStatus::Pending))
+		.filter(|(dest, _)| !matches!(dest, Destination::Federation(_)))
+		.map(|(dest, _)| dest.clone())
+		.stream();
+
+	let queued = self
+		.db
+		.queued_local_destinations(|dest| {
+			self.shard_id(dest) == id && !statuses.contains_key(dest)
+		})
+		.inspect_err(|error| warn!(%error, "Queued push and appservice discovery failed"))
+		.ignore_err();
+
+	pending
+		.chain(queued)
+		.ready_fold((0_u64, wakes), |(index, wakes), dest| {
+			(arm_local_wake(wakes, dest, index), wakes)
+		})
+		.await;
+}
+
 fn is_sticky(event: &SendingEvent, sticky: &StickyIds) -> bool {
 	matches!(event, SendingEvent::Pdu(pdu_id) if sticky.contains(pdu_id))
 }
@@ -229,7 +280,18 @@ fn boot_delay(timeout: u64, index: u64) -> Duration {
 		| _ => rand_secs(0..timeout),
 	};
 
-	let paced = Duration::from_secs(index.saturating_mul(BOOT_ARM_PACE.as_secs()));
+	offset.saturating_add(paced(index))
+}
 
-	offset.saturating_add(paced)
+fn arm_local_wake(wakes: &mut WakeQueue, dest: Destination, index: u64) -> u64 {
+	if is_armed(wakes, &dest) {
+		return index;
+	}
+
+	arm_wake_in(wakes, dest, paced(index));
+	index.saturating_add(1)
+}
+
+fn paced(index: u64) -> Duration {
+	Duration::from_secs(index.saturating_mul(BOOT_ARM_PACE.as_secs()))
 }
