@@ -27,7 +27,8 @@ use tuwunel_matrix::{
 	pdu::{PduBuilder, PduEvent, RawPduId},
 };
 
-use super::{RoomMutexGuard, SendGuard};
+use super::{RoomMutexGuard, SendGuard, append::Append};
+use crate::transaction_ids::{ClientTxn, RoomScope, RoomTxn};
 
 const NONCE_KEY: &str = "uwu.woof";
 
@@ -66,6 +67,28 @@ struct Signed<'a> {
 	pdu: &'a PduEvent,
 	json: CanonicalJsonObject,
 	redacts: Option<&'a EventId>,
+	client_txn: Option<ClientTxn<'a>>,
+}
+
+/// Names who builds a local event, where, under which guard, and which client
+/// transaction it answers.
+///
+/// The state guard is held from the build through the store; the transaction,
+/// if any, is answered with the stored event's ID.
+#[derive(Clone, Copy)]
+pub struct Local<'a> {
+	/// The event's sender.
+	pub sender: &'a UserId,
+
+	/// The room the event is built in.
+	pub room_id: &'a RoomId,
+
+	/// When present, the stored event's ID is recorded as this transaction's
+	/// response.
+	pub client_txn: Option<ClientTxn<'a>>,
+
+	/// The room's state guard.
+	pub state_lock: &'a RoomMutexGuard,
 }
 
 /// Builds, signs, validates, and persists a locally authored room event.
@@ -82,7 +105,30 @@ pub fn build_and_append_pdu<'a>(
 	room_id: &'a RoomId,
 	state_lock: &'a RoomMutexGuard,
 ) -> impl Future<Output = Result<OwnedEventId>> + Send + 'a {
-	self.build_and_store_pdu(pdu_builder, sender, room_id, state_lock)
+	let local = Local {
+		sender,
+		room_id,
+		client_txn: None,
+		state_lock,
+	};
+
+	self.build_and_append_pdu_with(pdu_builder, local)
+}
+
+/// Builds and persists a locally authored room event as `build_and_append_pdu`
+/// does, answering the request's client transaction, if any, with its ID.
+///
+/// An event this call stores carries the answer in its own write, so a retry
+/// finds the event whenever it exists, including when this returns an error
+/// from work done after storage. If another path already stored the event in
+/// the live timeline, the transaction records that event's ID.
+#[implement(super::Service)]
+pub fn build_and_append_pdu_with<'a>(
+	&'a self,
+	pdu_builder: PduBuilder,
+	local: Local<'a>,
+) -> impl Future<Output = Result<OwnedEventId>> + Send + 'a {
+	self.build_and_store_pdu(pdu_builder, local)
 		.map(|stored| stored.and_then(|(event_id, appended)| appended.map(|()| event_id)))
 }
 
@@ -98,23 +144,23 @@ pub fn build_and_append_pdu<'a>(
 #[tracing::instrument(
 	name = "build_and_append"
 	level = "debug",
-	skip(self, state_lock),
+	skip(self, client_txn, state_lock),
 	ret,
 )]
 pub async fn build_and_store_pdu(
 	&self,
 	pdu_builder: PduBuilder,
-	sender: &UserId,
-	room_id: &RoomId,
-	state_lock: &RoomMutexGuard,
+	Local { sender, room_id, client_txn, state_lock }: Local<'_>,
 ) -> Result<(OwnedEventId, Result)> {
 	let (pdu, pdu_json) = self
 		.build_pdu(pdu_builder, sender, room_id, state_lock)
 		.await?;
 
 	let event_id = pdu.event_id().to_owned();
+	let local = Local { sender, room_id, client_txn, state_lock };
+
 	let appended = self
-		.append_signed_pdu(pdu, pdu_json, sender, state_lock)
+		.append_signed_pdu(pdu, pdu_json, local)
 		.boxed() // size firewall
 		.await;
 
@@ -132,28 +178,35 @@ pub async fn build_and_store_pdu(
 /// Builds and appends a client's message event, leaving the room unlocked while
 /// its policy server signs it.
 ///
-/// Without a policy server, and for a redaction, this is `build_and_append_pdu`
-/// under one continuous hold. Otherwise the event is built under the state
-/// guard, which is released for the signing round trip and taken again to store
-/// the event beside whatever landed meanwhile. A change of room state or of its
-/// policy server in that window discards the event, which is built and signed
-/// again under the new guard; the send guard keeps the room's message sends in
-/// order across it.
+/// The event's write records its ID as the transaction's response under
+/// `scope`; if a relayed copy reached the live timeline first, finding it
+/// records the same response. Without a policy server, and for a redaction,
+/// this is `build_and_append_pdu_with` under one continuous hold. Otherwise
+/// the event is built under the state guard, which is released for the signing
+/// round trip and taken again to store the event beside whatever landed
+/// meanwhile. A change of room state or of its policy server in that window
+/// discards the event, which is built and signed again under the new guard;
+/// the send guard keeps the room's message sends in order across it.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_message",
 	level = "debug",
 	skip_all,
-	fields(%room_id),
+	fields(
+		room_id = %txn.room_id,
+	),
 )]
 pub async fn build_and_append_message(
 	&self,
 	pdu_builder: PduBuilder,
-	sender: &UserId,
-	room_id: &RoomId,
+	txn: RoomTxn<'_>,
+	scope: RoomScope<'_>,
 	state_lock: RoomMutexGuard,
 	_send_lock: &SendGuard,
 ) -> Result<OwnedEventId> {
+	let RoomTxn { user_id: sender, room_id, .. } = txn;
+	let client_txn = Some(ClientTxn::Room(txn, scope));
+
 	// Whether the sender may redact depends on the redacted event, not only on
 	// room state.
 	let outgoing = self
@@ -166,8 +219,15 @@ pub async fn build_and_append_message(
 		.await;
 
 	let Some(outgoing) = outgoing else {
+		let local = Local {
+			sender,
+			room_id,
+			client_txn,
+			state_lock: &state_lock,
+		};
+
 		return self
-			.build_and_append_pdu(pdu_builder, sender, room_id, &state_lock)
+			.build_and_append_pdu_with(pdu_builder, local)
 			.await;
 	};
 
@@ -197,7 +257,9 @@ pub async fn build_and_append_message(
 
 	// A server holding the event, its policy server among them, relayed it back.
 	if let Some(pdu_id) = self.get_pdu_id(pdu.event_id()).await.present()? {
-		return self.already_placed(&pdu, &pdu_id).await;
+		return self
+			.already_placed(&pdu, &pdu_id, client_txn)
+			.await;
 	}
 
 	let current = self
@@ -216,8 +278,15 @@ pub async fn build_and_append_message(
 			.await;
 
 	if moved {
+		let local = Local {
+			sender,
+			room_id,
+			client_txn,
+			state_lock: &state_lock,
+		};
+
 		return self
-			.build_and_append_pdu(rebuild, sender, room_id, &state_lock)
+			.build_and_append_pdu_with(rebuild, local)
 			.boxed() // size firewall
 			.await;
 	}
@@ -238,6 +307,7 @@ pub async fn build_and_append_message(
 		pdu: &pdu,
 		json: pdu_json,
 		redacts: redacts.as_deref(),
+		client_txn,
 	};
 
 	self.store_signed_pdu(signed, leaves, &state_lock)
@@ -334,7 +404,14 @@ pub async fn build_and_append_create_pdu_with(
 		.boxed() // query-depth firewall
 		.await?;
 
-	self.append_signed_pdu(pdu, pdu_json, sender, &state_lock)
+	let local = Local {
+		sender,
+		room_id,
+		client_txn: None,
+		state_lock: &state_lock,
+	};
+
+	self.append_signed_pdu(pdu, pdu_json, local)
 		.boxed() // size firewall
 		.await
 }
@@ -409,15 +486,14 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 #[tracing::instrument(
 	name = "append_signed"
 	level = "debug",
-	skip(self, pdu_json, state_lock),
+	skip(self, pdu_json, client_txn, state_lock),
 	ret,
 )]
 async fn append_signed_pdu(
 	&self,
 	pdu: PduEvent,
 	pdu_json: CanonicalJsonObject,
-	sender: &UserId,
-	state_lock: &RoomMutexGuard,
+	Local { sender, client_txn, state_lock, .. }: Local<'_>,
 ) -> Result<OwnedEventId> {
 	let redacts = self.check_signed_pdu(&pdu, sender).await?;
 
@@ -427,6 +503,7 @@ async fn append_signed_pdu(
 		pdu: &pdu,
 		json: pdu_json,
 		redacts: redacts.as_deref(),
+		client_txn,
 	};
 
 	// The event cites the room's forward extremities and takes their place.
@@ -482,7 +559,7 @@ async fn check_signed_pdu(
 #[tracing::instrument(level = "debug", skip_all)]
 async fn store_signed_pdu<'a, Leaves>(
 	&'a self,
-	Signed { pdu, json: pdu_json, redacts }: Signed<'a>,
+	Signed { pdu, json: pdu_json, redacts, client_txn }: Signed<'a>,
 	leaves: Leaves,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result<OwnedEventId>
@@ -502,15 +579,25 @@ where
 		.await?;
 
 	if let Some(pdu_id) = placed {
-		return self.already_placed(pdu, &pdu_id).await;
+		return self
+			.already_placed(pdu, &pdu_id, client_txn)
+			.await;
 	}
 
-	// Store the event snapshot first; append_pdu installs current state after
+	// Store the event snapshot first; the append installs current state after
 	// the timeline row exists and before publishing its stream count.
 	let statehashid = self.services.state.append_to_state(pdu).await?;
+	let append = Append {
+		pdu,
+		pdu_json,
+		leafs: leaves,
+		shortstatehash: Some(statehashid),
+		client_txn,
+		state_lock,
+	};
 
 	let pdu_id = self
-		.append_pdu(pdu, pdu_json, leaves, Some(statehashid), state_lock)
+		.append_pdu_with(append)
 		.boxed() // size firewall
 		.await?;
 
@@ -543,13 +630,33 @@ where
 
 /// Answers a local send whose event another path placed in the timeline first.
 ///
-/// A copy relayed into the live timeline is the event sent, so it is queued for
-/// federation as a stored send is. A backfilled copy is history whose live
-/// append never happened here, so the send fails without writing anything.
+/// A copy relayed into the live timeline is the event sent, so it answers the
+/// send's client transaction, if any, and is queued for federation as a stored
+/// send is. A backfilled copy is history whose live append never happened here,
+/// so the send fails without writing anything.
 #[implement(super::Service)]
-async fn already_placed(&self, pdu: &PduEvent, pdu_id: &RawPduId) -> Result<OwnedEventId> {
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		event_id = %pdu.event_id(),
+	),
+)]
+async fn already_placed(
+	&self,
+	pdu: &PduEvent,
+	pdu_id: &RawPduId,
+	client_txn: Option<ClientTxn<'_>>,
+) -> Result<OwnedEventId> {
 	if matches!(pdu_id, RawPduId::Backfilled(_)) {
 		return Err!(Conflict("The event is already in the room's history."));
+	}
+
+	// Ingress stored the event without the request, so its answer is a late write.
+	if let Some(client_txn) = client_txn {
+		self.services
+			.transaction_ids
+			.add_client_txnid(client_txn, pdu.event_id().as_bytes());
 	}
 
 	self.enqueue_federation(pdu, pdu_id).await?;

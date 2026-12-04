@@ -48,6 +48,7 @@ use tuwunel_matrix::{
 
 use crate::{
 	membership::RemoteInvite,
+	rooms::timeline::Local,
 	service::make_name,
 	transaction_ids::{RoomScope, RoomTxn},
 };
@@ -568,11 +569,19 @@ async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
 					answer_within: Some(INVITE_ANSWER_WITHIN),
 				})
 				.await?,
-		| None =>
+		| None => {
+			let local = Local {
+				sender: user_id,
+				room_id,
+				client_txn: None,
+				state_lock: &state_lock,
+			};
+
 			self.services
 				.timeline
-				.build_and_store_pdu(pdu, user_id, room_id, &state_lock)
-				.await?,
+				.build_and_store_pdu(pdu, local)
+				.await?
+		},
 	};
 
 	appended

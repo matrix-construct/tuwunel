@@ -46,6 +46,7 @@ use crate::{
 		state_cache::MembershipUpdate,
 		state_compressor::CompressedState,
 	},
+	transaction_ids::ClientTxn,
 };
 
 /// Inputs for admitting a federated event to the timeline.
@@ -73,6 +74,29 @@ pub(crate) struct Incoming<'a, Leafs> {
 
 	/// Guard serializing the room's state transition.
 	pub(crate) state_lock: &'a RoomMutexGuard,
+}
+
+/// Inputs for placing an accepted event in the timeline.
+///
+/// The caller has authenticated the event. A local request's client
+/// transaction, when given, is answered in the same write that places the
+/// event, so the two commit together.
+pub(super) struct Append<'a, Leafs> {
+	pub(super) pdu: &'a PduEvent,
+	pub(super) pdu_json: CanonicalJsonObject,
+
+	/// Replacement forward extremities.
+	pub(super) leafs: Leafs,
+
+	/// Prepared current state for an accepted state event.
+	pub(super) shortstatehash: Option<ShortStateHash>,
+
+	/// The local request's transaction, answered with the event's ID in the
+	/// event's own write.
+	pub(super) client_txn: Option<ClientTxn<'a>>,
+
+	/// Guard serializing the room's state transition.
+	pub(super) state_lock: &'a RoomMutexGuard,
 }
 
 type Band<'a> = SmallVec<[&'a EventId; 1]>;
@@ -165,14 +189,44 @@ where
 /// stored. Any prepared current state is installed before the event's stream
 /// count retires, including when a later timeline effect returns an error.
 #[implement(super::Service)]
-#[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
-pub async fn append_pdu<'a, Leafs>(
+pub fn append_pdu<'a, Leafs>(
 	&'a self,
 	pdu: &'a PduEvent,
 	pdu_json: CanonicalJsonObject,
 	leafs: Leafs,
 	shortstatehash: Option<ShortStateHash>,
 	state_lock: &'a RoomMutexGuard,
+) -> impl Future<Output = Result<RawPduId>> + Send + 'a
+where
+	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
+{
+	self.append_pdu_with(Append {
+		pdu,
+		pdu_json,
+		leafs,
+		shortstatehash,
+		client_txn: None,
+		state_lock,
+	})
+}
+
+/// Persists an authenticated event as `append_pdu` does, answering the local
+/// request's transaction, if any, in the event's own write.
+///
+/// A retry of that transaction then finds the event's ID whenever the event
+/// exists, including when a later timeline effect returns an error.
+#[implement(super::Service)]
+#[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
+pub(super) async fn append_pdu_with<'a, Leafs>(
+	&'a self,
+	Append {
+		pdu,
+		pdu_json,
+		leafs,
+		shortstatehash,
+		client_txn,
+		state_lock,
+	}: Append<'a, Leafs>,
 ) -> Result<RawPduId>
 where
 	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
@@ -235,7 +289,7 @@ where
 		.staging(Some(next_count));
 
 	// Insert pdu
-	let (txn, staging) = self.append_txn(&pdu_id, pdu, &pdu_json, staging);
+	let (txn, staging) = self.append_txn(&pdu_id, pdu, &pdu_json, client_txn, staging);
 
 	txn.execute();
 
@@ -679,15 +733,18 @@ async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
 }
 
 /// Builds the write that places an accepted event: its row, its id mappings,
-/// its timestamp index entry, its sticky entry and its search record.
+/// its timestamp index entry, its sticky entry, its search record and the
+/// local request's transaction response.
 ///
-/// The record rides the event's own write, so the two commit together.
+/// The record and the response ride the event's own write, so all commit
+/// together.
 #[implement(super::Service)]
 pub(super) fn append_txn<'a>(
 	&self,
 	pdu_id: &RawPduId,
 	pdu: &PduEvent,
 	json: &CanonicalJsonObject,
+	client_txn: Option<ClientTxn<'_>>,
 	staging: Staging<'a>,
 ) -> (Txn, Staging<'a>) {
 	debug_assert!(matches!(pdu_id.pdu_count(), PduCount::Normal(_)), "PduCount not Normal");
@@ -704,6 +761,12 @@ pub(super) fn append_txn<'a>(
 	txn.put_raw(&self.db.roomid_tscount_pducount, key, pdu_id.count());
 
 	self.services.sticky.stage(&mut txn, pdu_id, pdu);
+
+	if let Some(client_txn) = client_txn {
+		self.services
+			.transaction_ids
+			.add_client_txnid_batch(&mut txn, client_txn, pdu.event_id.as_bytes());
+	}
 
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
 

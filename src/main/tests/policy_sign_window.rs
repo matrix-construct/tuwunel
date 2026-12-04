@@ -410,7 +410,8 @@ async fn others_append_during_the_window(h: &Harness<'_>, room_id: &RoomId) -> R
 /// A state change while the message waits discards it.
 ///
 /// The message is built again on the new state and signed again under the
-/// lock, and the first build is never stored.
+/// lock, and the first build is never stored. A retry of the send answers the
+/// rebuilt event without another signing request.
 async fn a_state_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId) -> Result {
 	let content = text("rebuilt");
 	let sent = h.park_and_send(&h.bob, room_id, MESSAGE, "t2", &content);
@@ -437,6 +438,11 @@ async fn a_state_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId) 
 		state.pdu_shortstatehash(&event_id).await?,
 		state.get_room_shortstatehash(room_id).await?,
 	);
+
+	let retry = sent_event(send(&h.bob, room_id, MESSAGE, "t2", &content).await?)?;
+
+	assert_eq!(retry, event_id, "the retry answered another event");
+	assert_eq!(h.asked_count(room_id, &h.bob_id), 2, "the retry was signed again");
 
 	Ok(())
 }
@@ -489,7 +495,7 @@ async fn a_policy_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId)
 		"sent under the redacted policy: {body}"
 	);
 
-	assert_eq!(h.asked(room_id, &h.bob_id).len(), 2, "the message was not built again");
+	assert_eq!(h.asked_count(room_id, &h.bob_id), 2, "the message was not built again");
 
 	Ok(())
 }
@@ -537,7 +543,7 @@ async fn a_retried_transaction_waits_for_the_first(h: &Harness<'_>, room_id: &Ro
 	let retry = retry.ok_or_else(|| err!("the retry did not wait for the first request"))?;
 
 	assert_eq!(sent_event(retry.await?)?, event_id);
-	assert_eq!(h.asked(room_id, &h.alice_id).len(), 1, "the retry was signed too");
+	assert_eq!(h.asked_count(room_id, &h.alice_id), 1, "the retry was signed too");
 
 	Ok(())
 }
@@ -608,7 +614,7 @@ async fn a_refusal_stores_nothing(h: &Harness<'_>, room_id: &RoomId) -> Result {
 
 	send(&h.alice, room_id, MESSAGE, "t7", &text("no")).await?;
 
-	assert_eq!(h.asked(room_id, &h.alice_id).len(), 2, "the retry was answered from a record");
+	assert_eq!(h.asked_count(room_id, &h.alice_id), 2, "the retry was answered from a record");
 
 	Ok(())
 }
@@ -617,7 +623,9 @@ async fn a_refusal_stores_nothing(h: &Harness<'_>, room_id: &RoomId) -> Result {
 ///
 /// The policy server relays the copy in a transaction, which this server
 /// stores while the room is unlocked, and the send answers it rather than
-/// storing the message again. The copy keeps the state it was accepted on.
+/// storing the message again. A retry of the send returns the same event ID
+/// without asking the policy server to sign again. The copy keeps the state it
+/// was accepted on.
 async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Result {
 	let state = h
 		.services
@@ -666,6 +674,12 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 	assert_eq!(state_before, state, "the copy's state before is not the room's");
 	assert_eq!(h.extremities(room_id).await, from_ref(&event_id));
 	assert_eq!(h.members(room_id).await, members);
+
+	let asked = h.asked_count(room_id, &h.alice_id);
+	let retry = sent_event(send(&h.alice, room_id, MESSAGE, "t8", &content).await?)?;
+
+	assert_eq!(retry, event_id, "the retry answered another event");
+	assert_eq!(h.asked_count(room_id, &h.alice_id), asked, "the retry was signed again");
 
 	Ok(())
 }
@@ -765,7 +779,7 @@ async fn an_unanswered_request_times_out(h: &Harness<'_>, room_id: &RoomId) -> R
 		"refused after {elapsed:?}, not at the timeout"
 	);
 	assert_eq!(after, before);
-	assert_eq!(h.asked(room_id, &h.alice_id).len(), 1, "the policy server was not asked");
+	assert_eq!(h.asked_count(room_id, &h.alice_id), 1, "the policy server was not asked");
 	assert!(backoff.is_some(), "the policy server is not backed off");
 
 	Ok(())
@@ -793,7 +807,7 @@ async fn a_policy_server_may_share_its_name(h: &Harness<'_>, room_id: &RoomId) -
 		.and_then(CanonicalJsonValue::as_object)
 		.ok_or_else(|| err!("the stored message carries no signature from {name}"))?;
 
-	assert_eq!(h.asked(room_id, &h.alice_id).len(), 1, "the policy server was not asked");
+	assert_eq!(h.asked_count(room_id, &h.alice_id), 1, "the policy server was not asked");
 	assert!(signatures.contains_key(key_id.as_str()), "this server's signature is gone");
 	assert!(signatures.contains_key(KEY_ID), "the policy server's signature is missing");
 	assert_eq!(signatures.len(), 2, "unexpected signatures: {signatures:?}");
@@ -979,10 +993,22 @@ fn asked(&self, room_id: &RoomId, sender: &UserId) -> Vec<CanonicalJsonObject> {
 		.lock()
 		.expect("seen events")
 		.iter()
-		.filter(|event| field(event, "room_id").eq(&Some(room_id.as_str())))
-		.filter(|event| field(event, "sender").eq(&Some(sender.as_str())))
+		.filter(|event| sent_by(event, room_id, sender))
 		.cloned()
 		.collect()
+}
+
+/// Counts the signing requests the policy server got for the sender's events
+/// in the room.
+#[implement(Harness, params = "<'_>")]
+fn asked_count(&self, room_id: &RoomId, sender: &UserId) -> usize {
+	self.policy
+		.seen
+		.lock()
+		.expect("seen events")
+		.iter()
+		.filter(|event| sent_by(event, room_id, sender))
+		.count()
 }
 
 #[implement(Harness, params = "<'_>")]
@@ -1198,6 +1224,11 @@ fn text(body: &str) -> Value { json!({ "msgtype": "m.text", "body": body }) }
 
 fn message(body: &str) -> PduBuilder {
 	PduBuilder::timeline(&RoomMessageEventContent::text_plain(body))
+}
+
+fn sent_by(event: &CanonicalJsonObject, room_id: &RoomId, sender: &UserId) -> bool {
+	field(event, "room_id") == Some(room_id.as_str())
+		&& field(event, "sender") == Some(sender.as_str())
 }
 
 fn field<'a>(event: &'a CanonicalJsonObject, name: &str) -> Option<&'a str> {
