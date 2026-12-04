@@ -1,6 +1,6 @@
 use std::iter::from_fn;
 
-use tuwunel_core::utils::BoolExt;
+use tuwunel_core::{Err, utils::BoolExt};
 
 use super::{
 	super::{
@@ -101,7 +101,7 @@ fn table_rescan_starts_lanes_at_their_heads() {
 
 	assert_eq!(table.rescan_from(), Some(Lane::default().prefix()), "a new table scans");
 
-	table.rescanned(Some(unknown));
+	table.rescanned(Ok(Some(unknown)));
 
 	assert_eq!(table.rescan_from(), unknown.successor(), "an unknown lane is passed over");
 	assert!(started(&mut table).is_empty(), "and never drained");
@@ -109,7 +109,7 @@ fn table_rescan_starts_lanes_at_their_heads() {
 	table.hint(record.clone());
 	started(&mut table);
 	table.stepped(lane, Outcome::Ended(record));
-	table.rescanned(Some(lane));
+	table.rescanned(Ok(Some(lane)));
 
 	assert_eq!(
 		started(&mut table),
@@ -117,9 +117,47 @@ fn table_rescan_starts_lanes_at_their_heads() {
 		"a rescanned lane starts at its head"
 	);
 
-	table.rescanned(None);
+	table.rescanned(Ok(None));
 
 	assert_eq!(table.rescan_from(), None, "the rescan ends with the map");
+}
+
+#[test]
+fn failed_reads_wait_for_the_next_tick() {
+	let mut table = Table::default();
+	let lane = Lane { shortroomid: 1, tag: tag::PROBE };
+	let [first, second] = [1, 2].map(|count| encode(&pdu_id(count), tag::PROBE));
+
+	table.hint(first.clone());
+	started(&mut table);
+	table.hint(second);
+
+	assert_eq!(
+		table.stepped(lane, Outcome::Failed(first)),
+		None,
+		"a failed read ends the pass, whatever was hinted"
+	);
+
+	assert_eq!(table.rescan_from(), None, "and rescans nothing yet");
+	assert!(table.ticked(), "the tick starts a sweep");
+	assert_eq!(
+		table.rescan_from(),
+		Some(Lane::default().prefix()),
+		"and the rescan the read put off"
+	);
+
+	assert!(table.ticked().is_false(), "a sweep still running is not started again");
+
+	table.rescanned(Ok(Some(lane)));
+
+	assert_eq!(started(&mut table), [(lane, lane.head())], "the rescan finds the lane");
+
+	table.swept();
+	table.rescanned(Err!(Database("the rescan's read failed")));
+
+	assert_eq!(table.rescan_from(), None, "a failed rescan read ends the rescan");
+	assert!(table.ticked(), "the next tick sweeps again");
+	assert_eq!(table.rescan_from(), Some(Lane::default().prefix()), "and rescans from the head");
 }
 
 fn started(table: &mut Table) -> Vec<(Lane, Key)> { table.start().collect() }
