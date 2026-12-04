@@ -1,6 +1,7 @@
 use std::{
 	borrow::Cow,
 	future::Ready,
+	iter::empty,
 	panic::{AssertUnwindSafe, catch_unwind},
 	pin::Pin,
 	sync::{
@@ -33,7 +34,7 @@ use crate::{
 		math::usize_from_f64,
 		set::{
 			difference_sorted_stream2, intersection, intersection_sorted,
-			intersection_sorted_stream2,
+			intersection_sorted_stream2, union_sorted_stream2_by,
 		},
 		stream::TryTools,
 		sys::page_size,
@@ -505,6 +506,45 @@ async fn set_difference_sorted_stream2() {
 		.await;
 
 	assert_eq!(r, &["aaa", "eee", "hhh"]);
+}
+
+#[tokio::test]
+async fn set_union_sorted_stream2_by() {
+	let by_name = |a: &(&str, u8), b: &(&str, u8)| a.0.cmp(b.0);
+	let a = [("aaa", 0), ("ccc", 0), ("eee", 0), ("ggg", 0)];
+	let b = [("bbb", 1), ("ccc", 1), ("ggg", 1), ("hhh", 1)];
+	let merged = union_sorted_stream2_by(a.into_iter().stream(), b.into_iter().stream(), by_name)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(merged, &[
+		("aaa", 0),
+		("bbb", 1),
+		("ccc", 1),
+		("eee", 0),
+		("ggg", 1),
+		("hhh", 1)
+	]);
+
+	let merged = union_sorted_stream2_by(a.into_iter().stream(), empty().stream(), by_name)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(merged, &a);
+
+	let merged = union_sorted_stream2_by(empty().stream(), b.into_iter().stream(), by_name)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(merged, &b);
+
+	let a = [("aaa", 0), ("aaa", 0), ("aaa", 0)];
+	let b = [("aaa", 1)];
+	let merged = union_sorted_stream2_by(a.into_iter().stream(), b.into_iter().stream(), by_name)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(merged, &[("aaa", 1), ("aaa", 0), ("aaa", 0)]);
 }
 
 #[test]

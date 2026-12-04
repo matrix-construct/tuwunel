@@ -1,3 +1,5 @@
+mod read;
+
 use serde::{Serialize, Serializer, ser::Error as SerError};
 use tuwunel_core::Result;
 

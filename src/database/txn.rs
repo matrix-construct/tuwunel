@@ -3,6 +3,9 @@
 //! A transaction queues operations for maps owned by one database engine and
 //! commits them only when [`Txn::execute`] consumes it. Typed operations use
 //! the database codec, while raw operations preserve caller-provided bytes.
+//! Its reads see the operations it has queued, merged over the database.
+
+mod read;
 
 use std::{
 	error::Error as StdError,
@@ -13,11 +16,11 @@ use std::{
 
 use rocksdb::WriteBatch;
 use serde::Serialize;
-use tuwunel_core::{Error, Result, error, implement};
+use tuwunel_core::{Error, Result, error, implement, utils::BoolExt};
 
 use crate::{
 	Engine, Map,
-	keyval::{Key, Slice, serialize_key, serialize_val},
+	keyval::{Key, Slice, Val, serialize_key, serialize_val},
 	util::or_else,
 };
 
@@ -45,9 +48,16 @@ pub enum TxnError {
 	Sync(Error),
 }
 
-/// Record parser yielding each queued key with its resolved map.
-struct Keys<'a> {
-	engine: &'a Engine,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Record<'a> {
+	pub(crate) cf_id: u32,
+	pub(crate) key: Key<'a>,
+
+	/// The value of a put, or `None` for a delete.
+	pub(crate) val: Option<Val<'a>>,
+}
+
+struct Records<'a> {
 	data: Key<'a>,
 }
 
@@ -491,10 +501,28 @@ fn notify(&self) {
 /// or contains a varint whose fifth byte retains its continuation bit.
 #[implement(Txn)]
 pub fn keys(&self) -> impl Iterator<Item = (Arc<Map>, &Slice)> + '_ {
+	self.records()
+		.filter_map(|Record { cf_id, key, .. }| {
+			self.engine
+				.map_by_cf_id(cf_id)
+				.map(|map| (map, key))
+		})
+}
+
+/// Iterate queued operations in insertion order.
+///
+/// Each record borrows its key and value from the serialized write batch, and
+/// carries the column family identifier it was queued against.
+///
+/// # Panics
+///
+/// Iteration panics if a record has an unsupported operation tag, is truncated,
+/// or contains a varint whose fifth byte retains its continuation bit.
+#[implement(Txn)]
+pub(crate) fn records(&self) -> impl Iterator<Item = Record<'_>> + '_ {
 	let data = self.batch.data();
 
-	Keys {
-		engine: &self.engine,
+	Records {
 		data: data.get(HEADER..).unwrap_or_default(),
 	}
 }
@@ -570,20 +598,14 @@ fn assert_map(&self, map: &Map) {
 	);
 }
 
-impl<'a> Iterator for Keys<'a> {
-	type Item = (Arc<Map>, Key<'a>);
+impl<'a> Iterator for Records<'a> {
+	type Item = Record<'a>;
 
 	fn next(&mut self) -> Option<Self::Item> {
-		while !self.data.is_empty() {
-			let (cf_id, key) =
-				next_record(&mut self.data).expect("malformed write batch representation");
-
-			if let Some(map) = self.engine.map_by_cf_id(cf_id) {
-				return Some((map, key));
-			}
-		}
-
-		None
+		self.data
+			.is_empty()
+			.is_false()
+			.then(|| next_record(&mut self.data).expect("malformed write batch representation"))
 	}
 }
 
@@ -633,13 +655,13 @@ where
 	}
 }
 
-/// Decodes one record into its column family identifier and borrowed key.
+/// Decodes one record into its column family identifier, key and value.
 ///
-/// Value payloads are skipped after their lengths are consumed. Unsupported
-/// tags, truncated fields, and varints whose fifth byte retains its
-/// continuation bit return `None` and may leave the input advanced through the
-/// parsed prefix.
-pub(crate) fn next_record<'a>(data: &mut Key<'a>) -> Option<(u32, Key<'a>)> {
+/// The key and a put's value borrow the batch representation; a delete has no
+/// value. Unsupported tags, truncated fields, and varints whose fifth byte
+/// retains its continuation bit return `None` and may leave the input advanced
+/// through the parsed prefix.
+pub(crate) fn next_record<'a>(data: &mut Key<'a>) -> Option<Record<'a>> {
 	let (&tag, rest) = data.split_first()?;
 	*data = rest;
 
@@ -652,11 +674,12 @@ pub(crate) fn next_record<'a>(data: &mut Key<'a>) -> Option<(u32, Key<'a>)> {
 
 	let key = take_varstring(data)?;
 
-	if matches!(tag, Tag::Value | Tag::CfValue) {
-		take_varstring(data)?;
-	}
+	let val = match tag {
+		| Tag::Deletion | Tag::CfDeletion => None,
+		| Tag::Value | Tag::CfValue => Some(take_varstring(data)?),
+	};
 
-	Some((cf_id, key))
+	Some(Record { cf_id, key, val })
 }
 
 /// Takes one length-prefixed byte string from the front of a batch record.

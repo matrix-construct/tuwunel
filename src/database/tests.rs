@@ -35,7 +35,7 @@ use crate::{
 	maps::{MAPS, descriptor},
 	ser,
 	ser::{Json, serialize_to_vec},
-	txn::next_record,
+	txn::{Record, next_record},
 };
 
 #[tokio::test]
@@ -1246,9 +1246,9 @@ fn txn_record_golden() {
 		.get(12..)
 		.expect("batch shorter than its header");
 
-	assert_eq!(next_record(&mut records), Some((0, b"key".as_slice())));
-	assert_eq!(next_record(&mut records), Some((0, b"deleted".as_slice())));
-	assert_eq!(next_record(&mut records), Some((0, b"empty".as_slice())));
+	assert_eq!(next_record(&mut records), Some(put_record(0, b"key", b"value")));
+	assert_eq!(next_record(&mut records), Some(del_record(0, b"deleted")));
+	assert_eq!(next_record(&mut records), Some(put_record(0, b"empty", b"")));
 	assert!(records.is_empty(), "{records:?}");
 }
 
@@ -1264,7 +1264,7 @@ fn txn_record_golden_long_key() {
 		.get(12..)
 		.expect("batch shorter than its header");
 
-	assert_eq!(next_record(&mut records), Some((0, long.as_slice())));
+	assert_eq!(next_record(&mut records), Some(put_record(0, &long, b"")));
 	assert!(records.is_empty(), "{records:?}");
 }
 
@@ -1275,8 +1275,8 @@ fn txn_record_cf() {
 	let mut records: &[u8] =
 		&[0x5, 0xC8, 0x1, 0x1, b'k', 0x1, b'v', 0x4, 0x9, 0x3, b'd', b'e', b'l'];
 
-	assert_eq!(next_record(&mut records), Some((200, b"k".as_slice())));
-	assert_eq!(next_record(&mut records), Some((9, b"del".as_slice())));
+	assert_eq!(next_record(&mut records), Some(put_record(200, b"k", b"v")));
+	assert_eq!(next_record(&mut records), Some(del_record(9, b"del")));
 	assert!(records.is_empty(), "{records:?}");
 }
 
@@ -1293,6 +1293,12 @@ fn txn_record_truncated() {
 
 	assert_eq!(next_record(&mut records), None);
 }
+
+fn put_record<'a>(cf_id: u32, key: &'a [u8], val: &'a [u8]) -> Record<'a> {
+	Record { cf_id, key, val: Some(val) }
+}
+
+fn del_record(cf_id: u32, key: &[u8]) -> Record<'_> { Record { cf_id, key, val: None } }
 
 #[tokio::test]
 async fn txn_insert_raw_preserves_bytes() -> Result {
