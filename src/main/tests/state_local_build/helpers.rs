@@ -807,11 +807,13 @@ pub(super) async fn sign_old_outlier_message(
 	Ok((pdu, pdu_json))
 }
 
-pub(super) async fn sign_message(
-	services: &Services,
-	user_id: &UserId,
-	room_id: &RoomId,
-	body: &str,
+// size firewall
+#[async_noinline]
+pub(super) async fn sign_message<'a>(
+	services: &'a Services,
+	user_id: &'a UserId,
+	room_id: &'a RoomId,
+	body: &'a str,
 ) -> Result<SignedPdu> {
 	let builder = PduBuilder::timeline(&RoomMessageEventContent::text_plain(body));
 	let state_lock = services.state.mutex.lock(room_id).await;

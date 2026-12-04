@@ -15,9 +15,9 @@ use std::{
 
 use http::StatusCode;
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, TransactionId, UserId,
 	api::error::ErrorKind,
-	event_id,
+	device_id, event_id,
 	events::{
 		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -34,6 +34,7 @@ use crate::{
 	Services,
 	rooms::obligations::key::{encode, tag},
 	test_utils::{Redaction, fixture, invite, pdu_id, pdu_json, poll_once, redact, send},
+	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
 /// The body each batch test stages.
@@ -449,7 +450,7 @@ async fn an_append_stages_its_search_record_in_the_events_write() -> Result {
 
 	let (txn, staging) = services
 		.timeline
-		.append_txn(&id, &pdu, &json, staging);
+		.append_txn(&id, &pdu, &json, None, staging);
 
 	drop(staging);
 
@@ -460,6 +461,48 @@ async fn an_append_stages_its_search_record_in_the_events_write() -> Result {
 		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::SEARCH))),
 		"and its search record"
 	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_append_stages_its_client_transaction_in_the_events_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (pdu, json) = batched(event_id!("$answered:localhost"))?;
+	let room_txn = RoomTxn {
+		user_id: &pdu.sender,
+		device_id: Some(device_id!("DEVICE")),
+		txn_id: "scoped".into(),
+		room_id: &pdu.room_id,
+	};
+
+	let scope = RoomScope::Send("m.room.message");
+	let legacy_id: &TransactionId = "legacy".into();
+	let legacy = ClientTxn::Legacy {
+		user_id: &pdu.sender,
+		device_id: None,
+		txn_id: legacy_id,
+	};
+
+	answered(services, (&pdu, &json), pdu_id(8), ClientTxn::Room(room_txn, scope));
+	answered(services, (&pdu, &json), pdu_id(9), legacy);
+
+	let scoped = services
+		.transaction_ids
+		.existing_room_txnid(room_txn, scope)
+		.await?;
+
+	let unscoped = services
+		.transaction_ids
+		.existing_txnid(&pdu.sender, None, legacy_id)
+		.await?;
+
+	assert_eq!(&*scoped, pdu.event_id.as_bytes(), "the scoped key answers the event");
+	assert_eq!(&*unscoped, pdu.event_id.as_bytes(), "as does the unscoped one");
 
 	Ok(())
 }
@@ -611,6 +654,38 @@ fn staged(txn: &Txn) -> Vec<StagedKey> {
 	txn.keys()
 		.map(|(map, key)| (map.name().to_owned(), key.to_vec()))
 		.collect()
+}
+
+/// Stages the event at `id` answering `client_txn` and asserts the answer
+/// rides the event's row.
+///
+/// The batch then commits alone, so a lookup that finds the answer afterwards
+/// shows the event's own write recorded it.
+fn answered(
+	services: &Services,
+	(pdu, json): (&PduEvent, &CanonicalJsonObject),
+	id: RawPduId,
+	client_txn: ClientTxn<'_>,
+) {
+	let staging = services
+		.obligations
+		.staging(Some(services.globals.next_count()));
+
+	let (txn, staging) = services
+		.timeline
+		.append_txn(&id, pdu, json, Some(client_txn), staging);
+
+	let keys = staged(&txn);
+	let answers = keys
+		.iter()
+		.filter(|(map, _)| map == "userdevicetxnid_response")
+		.count();
+
+	assert!(keys.contains(&key("pduid_pdu", id.as_bytes())), "the event's row");
+	assert_eq!(answers, 1, "and one transaction answer in its batch");
+
+	txn.execute();
+	drop(staging);
 }
 
 /// Asserts that a batch stages the event's row with the rows of

@@ -7,18 +7,26 @@
 
 use std::sync::Arc;
 
-use ruma::{DeviceId, EventId, RoomId, TransactionId, UserId};
-use tuwunel_core::{Result, implement};
+use ruma::{DeviceId, EventId, OwnedTransactionId, RoomId, TransactionId, UserId};
+use tuwunel_core::{
+	Result, implement,
+	utils::{MutexMap, MutexMapGuard},
+};
 use tuwunel_database::{Handle, Map, Txn};
 
 /// Persistent transaction-response lookup service.
 ///
 /// Responses remain stored across process restarts and have no service-level
 /// expiry. Adding a response for an existing key replaces the stored bytes.
-/// Lookup and insertion are separate operations; the service does not reserve a
-/// transaction identifier against concurrent execution.
+/// Lookup and insertion are separate operations; a route whose lookup is not
+/// already serialized by a room lock holds [`Service::lock`] from its lookup
+/// through its response.
 pub struct Service {
 	db: Data,
+
+	/// Serializes requests under one transaction identifier; an entry lives
+	/// only while held.
+	locks: MutexMap<OwnedTransactionId, ()>,
 }
 
 /// A client transaction against one room.
@@ -55,6 +63,30 @@ pub enum RoomScope<'a> {
 	Delayed(&'a str),
 }
 
+/// The key a client transaction's response is recorded under.
+///
+/// A local append records the ID of the event the transaction sends under
+/// this key in the event's own write, so a retry finds the ID whenever that
+/// event exists. When a relay placed the event first, the sender records the
+/// response once it finds that copy.
+#[derive(Clone, Copy)]
+pub enum ClientTxn<'a> {
+	/// A room operation, under its scoped key.
+	Room(RoomTxn<'a>, RoomScope<'a>),
+
+	/// A request under the unscoped key of user, device and transaction.
+	Legacy {
+		/// The user who sent the request.
+		user_id: &'a UserId,
+
+		/// The sending device, absent for a device-less sender.
+		device_id: Option<&'a DeviceId>,
+
+		/// The request's transaction identifier.
+		txn_id: &'a TransactionId,
+	},
+}
+
 struct Data {
 	userdevicetxnid_response: Arc<Map>,
 }
@@ -79,10 +111,48 @@ impl crate::Service for Service {
 			db: Data {
 				userdevicetxnid_response: args.db["userdevicetxnid_response"].clone(),
 			},
+			locks: MutexMap::new(),
 		}))
 	}
 
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
+}
+
+#[implement(Service)]
+/// Locks one transaction identifier against a simultaneous request.
+///
+/// Held from a lookup through the response it records, so a retry arriving
+/// meanwhile finds the first request's response.
+pub async fn lock(&self, txn_id: &TransactionId) -> MutexMapGuard<OwnedTransactionId, ()> {
+	self.locks.lock(txn_id).await
+}
+
+#[implement(Service)]
+/// Records a response under a client transaction's key.
+///
+/// The key's layout and bytes are those of its scoped or unscoped writer.
+pub fn add_client_txnid(&self, client_txn: ClientTxn<'_>, data: &[u8]) {
+	match client_txn {
+		| ClientTxn::Room(txn, scope) => self.add_room_txnid(txn, scope, data),
+		| ClientTxn::Legacy { user_id, device_id, txn_id } =>
+			self.add_txnid(user_id, device_id, txn_id, data),
+	}
+}
+
+#[implement(Service)]
+/// Queues a response under a client transaction's key into a batch.
+///
+/// The response commits with the caller's other writes, so a retry never
+/// finds the operation without its response or the response without it.
+pub fn add_client_txnid_batch(&self, batch: &mut Txn, client_txn: ClientTxn<'_>, data: &[u8]) {
+	match client_txn {
+		| ClientTxn::Room(txn, scope) => self.add_room_txnid_batch(batch, txn, scope, data),
+		| ClientTxn::Legacy { user_id, device_id, txn_id } => {
+			let key = txnid_key(user_id, device_id, txn_id);
+
+			batch.put_raw(&self.db.userdevicetxnid_response, key, data);
+		},
+	}
 }
 
 #[implement(Service)]

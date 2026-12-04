@@ -18,7 +18,10 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
-use tuwunel_service::{membership::RemoteInvite, rooms::timeline::Backfilled};
+use tuwunel_service::{
+	membership::RemoteInvite,
+	rooms::timeline::{Backfilled, Local},
+};
 
 use super::{Harness, MESSAGE, message, parked, send, sent_event, text, waiting};
 
@@ -242,12 +245,17 @@ pub(super) async fn a_send_backfilled_first_was_not_stored(
 
 	h.policy.park(room_id);
 
-	let stored = h.services.timeline.build_and_store_pdu(
-		message("delayed"),
-		&h.alice_id,
+	let local = Local {
+		sender: &h.alice_id,
 		room_id,
-		&state_lock,
-	);
+		client_txn: None,
+		state_lock: &state_lock,
+	};
+
+	let stored = h
+		.services
+		.timeline
+		.build_and_store_pdu(message("delayed"), local);
 
 	let stored = pin!(stored);
 	let stored = parked(h.policy, stored).await?;

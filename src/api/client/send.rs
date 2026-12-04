@@ -1,5 +1,5 @@
 use axum::extract::State;
-use futures::future::{try_join, try_join3};
+use futures::future::{join, try_join3};
 use ruma::{
 	OwnedEventId, RoomId, UserId,
 	api::client::message::{
@@ -69,12 +69,16 @@ pub(crate) async fn send_message_event_route(
 		&body.body.body,
 	);
 
-	let (existing_txnid, ()) =
-		try_join(check_existing_txnid(&services, txn, &event_type), content_checks).await?;
+	// A verified retry is answered before a content check that its own event
+	// would now fail, such as a duplicate reaction.
+	let (existing_txnid, content_check) =
+		join(check_existing_txnid(&services, txn, &event_type), content_checks).await;
 
-	if let Some(existing_txnid) = existing_txnid {
+	if let Some(existing_txnid) = existing_txnid? {
 		return Ok(existing_txnid);
 	}
+
+	content_check?;
 
 	let sticky = requested_sticky(body.sticky_duration_ms)?;
 	let content = from_str(body.body.body.json().get())
@@ -90,16 +94,11 @@ pub(crate) async fn send_message_event_route(
 		..Default::default()
 	};
 
+	let scope = RoomScope::Send(&event_type);
 	let event_id = services
 		.timeline
-		.build_and_append_message(pdu, sender_user, &body.room_id, state_lock, &send_lock)
+		.build_and_append_message(pdu, txn, scope, state_lock, &send_lock)
 		.await?;
-
-	services.transaction_ids.add_room_txnid(
-		txn,
-		RoomScope::Send(&event_type),
-		event_id.as_bytes(),
-	);
 
 	drop(send_lock);
 
