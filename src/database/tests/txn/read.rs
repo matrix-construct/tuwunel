@@ -1,16 +1,50 @@
 use std::{path::Path, pin::pin, sync::Arc};
 
-use futures::{FutureExt, Stream, StreamExt, TryStreamExt};
+use futures::{
+	FutureExt, Stream, StreamExt, TryStreamExt,
+	future::{try_join, try_join_all},
+};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 
 use crate::{
-	Database, Handle, Interfix, Map, Txn,
+	Database, Engine, Handle, Interfix, Map, Txn,
 	tests::{database_path, new_server},
+	txn::INDEX_THRESHOLD,
 };
 
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 type Found = Result<Option<Vec<u8>>>;
+
+/// A constructor picks the form of a transaction's batch.
+type Form = fn(&Arc<Engine>) -> Txn;
+
+/// Answers hold the point reads and the entries under a prefix, as one form
+/// returns them.
+type Answers = (Vec<Option<Vec<u8>>>, Entries);
+
+/// A transcript records a form's answers at each stage, the keys its watchers
+/// see, and what it stored.
+type Transcript = (Vec<Answers>, Vec<(bool, Vec<u8>)>, [Entries; 2]);
+
+/// Each run of the switch case stages plain, plain then indexed midway, or
+/// indexed from the start.
+#[derive(Clone, Copy)]
+enum Switch {
+	Plain,
+	Promoted,
+	Indexed,
+}
+
+const FORMS: [Form; 2] = [Txn::new, Txn::indexed];
+
+/// Each form of the switch case stages into its own pair of maps, so their
+/// stored rows compare.
+const SWITCH_MAPS: [[&str; 2]; 3] = [
+	["delayid_event", "delayid_finalised"],
+	["dueat_delayid", "email_userid"],
+	["lazyloadedids", "mediaid_user"],
+];
 
 #[tokio::test]
 async fn reads_through_queued_operations() -> Result {
@@ -27,27 +61,37 @@ async fn reads_through_queued_operations() -> Result {
 	let db = open_at(&path, &["cleanup"]).await?;
 
 	before_reopen?;
-	presence_survives_commit_and_reopen(&db).await?;
-	a_dropped_read_leaves_the_transaction_whole(&db).await
+	cases_after_reopen(&db).await
 }
 
+// The forms run in turn: each case reads what its earlier run left stored.
 async fn cases_before_reopen(db: &Database) -> Result {
-	point_reads_see_the_last_queued_operation(db).await?;
-	prefix_reads_merge_in_key_order(db).await?;
-	typed_prefix_reads_decode_queued_rows(db).await?;
-	owned_keys_delete_each_distinct_row(db).await?;
-	a_writer_holding_the_transaction_across_reads_is_send(db).await?;
-	presence_is_read_from_the_batch(db).await?;
+	for form in FORMS {
+		cases_in_form(db, form).await?;
+	}
+
+	the_forms_answer_alike(db).await?;
+	indexing_waits_for_a_point_read(db).await?;
+	a_map_outside_the_catalog_stays_plain(db).await?;
 	rows_stored_for_a_cold_seek(db)
 }
 
-async fn point_reads_see_the_last_queued_operation(db: &Database) -> Result {
+async fn cases_in_form(db: &Database, form: Form) -> Result {
+	point_reads_see_the_last_queued_operation(db, form).await?;
+	prefix_reads_merge_in_key_order(db, form).await?;
+	typed_prefix_reads_decode_queued_rows(db, form).await?;
+	owned_keys_delete_each_distinct_row(db, form).await?;
+	a_writer_holding_the_transaction_across_reads_is_send(db, form).await?;
+	presence_is_read_from_the_batch(db, form).await
+}
+
+async fn point_reads_see_the_last_queued_operation(db: &Database, form: Form) -> Result {
 	let map = db.get("alias_roomid")?;
 	let other = db.get("alias_userid")?;
 
 	Txn::insert(map, [(b"stored".as_slice(), b"base".as_slice()), (b"shown", b"base")]).execute();
 
-	let mut txn = db.txn();
+	let mut txn = form(&db.engine);
 
 	txn.insert_raw(map, b"put", b"first");
 	txn.insert_raw(map, b"put", b"second");
@@ -81,7 +125,7 @@ async fn point_reads_see_the_last_queued_operation(db: &Database) -> Result {
 	Ok(())
 }
 
-async fn prefix_reads_merge_in_key_order(db: &Database) -> Result {
+async fn prefix_reads_merge_in_key_order(db: &Database, form: Form) -> Result {
 	let map = db.get("aliasid_alias")?;
 	let other = db.get("alias_userid")?;
 	let stored: [(&[u8], &[u8]); 6] = [
@@ -95,7 +139,7 @@ async fn prefix_reads_merge_in_key_order(db: &Database) -> Result {
 
 	Txn::insert(map, stored).execute();
 
-	let mut txn = db.txn();
+	let mut txn = form(&db.engine);
 
 	txn.insert_raw(map, b"a", b"staged");
 	txn.insert_raw(map, b"a0", b"queued");
@@ -149,13 +193,13 @@ async fn prefix_reads_merge_in_key_order(db: &Database) -> Result {
 	Ok(())
 }
 
-async fn typed_prefix_reads_decode_queued_rows(db: &Database) -> Result {
+async fn typed_prefix_reads_decode_queued_rows(db: &Database, form: Form) -> Result {
 	let map = db.get("bannedroomids")?;
 	let target = map.as_ref();
 
 	Txn::put_each([(target, ("room", "@a"), 1_u64), (target, ("room", "@c"), 3_u64)]).execute();
 
-	let mut txn = db.txn();
+	let mut txn = form(&db.engine);
 
 	txn.put(map, ("room", "@b"), 2_u64);
 	txn.del(map, ("room", "@c"));
@@ -183,13 +227,13 @@ async fn typed_prefix_reads_decode_queued_rows(db: &Database) -> Result {
 	Ok(())
 }
 
-async fn owned_keys_delete_each_distinct_row(db: &Database) -> Result {
+async fn owned_keys_delete_each_distinct_row(db: &Database, form: Form) -> Result {
 	let map = db.get("disabledroomids")?;
 	let stored: [(&[u8], &[u8]); 3] = [(b"k1", b""), (b"k2", b""), (b"k3", b"")];
 
 	Txn::insert(map, stored).execute();
 
-	let mut txn = db.txn();
+	let mut txn = form(&db.engine);
 
 	txn.insert_raw(map, b"k4", b"");
 
@@ -220,21 +264,402 @@ async fn owned_keys_delete_each_distinct_row(db: &Database) -> Result {
 	Ok(())
 }
 
-/// Stores rows in a table file before the database closes.
-///
-/// A flush reads its table back into the block cache, and the reopened database
-/// starts with an empty one, so the first seek over these rows goes to the pool.
-fn rows_stored_for_a_cold_seek(db: &Database) -> Result {
-	let map = db.get("backupid_algorithm")?;
-	let stored: [(&[u8], &[u8]); 2] = [(b"p1", b"1"), (b"p3", b"3")];
+async fn a_writer_holding_the_transaction_across_reads_is_send(
+	db: &Database,
+	form: Form,
+) -> Result {
+	let map = db.get("backupid_etag")?;
+	let stored: [(&[u8], &[u8]); 2] = [(b"k1", b"copied"), (b"k2", b"")];
 
 	Txn::insert(map, stored).execute();
-	map.sort()
+
+	let mut txn = form(&db.engine);
+
+	sent(copy_first_value(&mut txn, map)).await?;
+	txn.execute();
+
+	assert_eq!(map.get(b"k2").await?.as_ref(), b"copied");
+
+	Ok(())
 }
 
-async fn a_dropped_read_leaves_the_transaction_whole(db: &Database) -> Result {
-	let map = db.get("backupid_algorithm")?;
+/// Copies the first key's value to every key under the prefix.
+///
+/// The future holds the transaction by `&mut` across its reads.
+async fn copy_first_value(txn: &mut Txn, map: &Arc<Map>) -> Result {
+	let keys: Vec<Vec<u8>> = txn
+		.raw_keys_prefix(map, b"k")
+		.map_ok(<[u8]>::to_vec)
+		.try_collect()
+		.await?;
+
+	let value = txn.get(map, b"k1").await?.to_vec();
+
+	txn.extend(keys.iter().map(|key| (map.as_ref(), key, &value)));
+
+	Ok(())
+}
+
+fn sent<T: Send>(value: T) -> T { value }
+
+async fn presence_is_read_from_the_batch(db: &Database, form: Form) -> Result {
+	let map = db.get("backupkeyid_backup")?;
+	let mut txn = form(&db.engine);
+
+	txn.insert_raw(map, b"empty", b"");
+	txn.insert_raw(map, b"gone", b"value");
+	txn.del_raw(map, b"gone");
+
+	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
+	assert_eq!(read(txn.get(map, b"gone")).await?, None);
+
+	txn.execute();
+
+	Ok(())
+}
+
+/// Stages the same operations plain, plain then indexed midway, and indexed
+/// from the start, each on its own maps.
+///
+/// Every read answers alike in the three forms, before and after the midway
+/// index; the forms queue the same watcher keys, each commit wakes a watcher on
+/// the prefix, and the forms store the same rows.
+async fn the_forms_answer_alike(db: &Database) -> Result {
+	let [plain_maps, promoted_maps, indexed_maps] = SWITCH_MAPS;
+	let plain = transcript(db, Switch::Plain, plain_maps).await?;
+	let promoted = transcript(db, Switch::Promoted, promoted_maps).await?;
+	let indexed = transcript(db, Switch::Indexed, indexed_maps).await?;
+
+	assert_eq!(promoted, plain, "promotion changed an answer");
+	assert_eq!(indexed, plain, "the indexed form answered differently");
+
+	let (answers, ..) = plain;
+	let found = |val: &[u8]| Some(val.to_vec());
+
+	assert_eq!(answers[2].0, [
+		found(b"third"),
+		found(b""),
+		None,
+		found(b""),
+		found(b"base"),
+		None,
+		found(b"queued"),
+		None,
+		found(b"queued"),
+		None,
+		found(b"returned"),
+		found(b"base"),
+	]);
+
+	assert_eq!(answers[2].1, [
+		(b"r1".to_vec(), b"queued".to_vec()),
+		(b"r3".to_vec(), b"queued".to_vec())
+	]);
+
+	Ok(())
+}
+
+/// Runs the switch case's operations in one form on its own pair of maps.
+async fn transcript(
+	db: &Database,
+	switch: Switch,
+	[map, other]: [&str; 2],
+) -> Result<Transcript> {
+	let map = db.get(map)?;
+	let other = db.get(other)?;
+	let base: [(&[u8], &[u8]); 4] =
+		[(b"stored", b"base"), (b"shown", b"base"), (b"r2", b"base"), (b"r4", b"base")];
+
+	Txn::insert(map, base).execute();
+	Txn::insert(other, [(b"stored", b"base")]).execute();
+
+	let mut txn = match switch {
+		| Switch::Plain | Switch::Promoted => db.txn(),
+		| Switch::Indexed => Txn::indexed(&db.engine),
+	};
+
+	stage_first(&mut txn, map, other);
+
+	let first = answers(&txn, map, other).await?;
+
+	if matches!(switch, Switch::Promoted) {
+		assert!(!txn.is_indexed(), "a small batch was indexed");
+		txn.index();
+		assert!(txn.is_indexed(), "promotion left the batch plain");
+	}
+
+	let midway = answers(&txn, map, other).await?;
+
+	stage_second(&mut txn, map, other);
+
+	let last = answers(&txn, map, other).await?;
+	let keys = txn
+		.keys()
+		.map(|(watched, key)| (Arc::ptr_eq(&watched, other), key.to_vec()))
+		.collect();
+
+	let woken = map.watch_raw_prefix(b"r");
+
+	txn.execute();
+
+	assert!(woken.now_or_never().is_some(), "the commit did not wake a watcher");
+
+	let stored = stored(map, other).await?;
+
+	Ok((vec![first, midway, last], keys, stored))
+}
+
+fn stage_first(txn: &mut Txn, map: &Map, other: &Map) {
+	txn.insert_raw(map, b"put", b"first");
+	txn.insert_raw(map, b"put", b"second");
+	txn.del_raw(map, b"stored");
+	txn.del_raw(map, b"again");
+	txn.insert_raw(map, b"again", b"back");
+	txn.insert_raw(map, b"empty", b"");
+	txn.insert_raw(other, b"put", b"elsewhere");
+	txn.insert_raw(map, b"r1", b"queued");
+	txn.del_raw(map, b"r2");
+}
+
+fn answers<'a>(
+	txn: &'a Txn,
+	map: &'a Arc<Map>,
+	other: &'a Arc<Map>,
+) -> impl Future<Output = Result<Answers>> + Send + 'a {
+	let points: [(&Arc<Map>, &[u8]); 12] = [
+		(map, b"put"),
+		(map, b"stored"),
+		(map, b"again"),
+		(map, b"empty"),
+		(map, b"shown"),
+		(map, b"absent"),
+		(map, b"r1"),
+		(map, b"r2"),
+		(map, b"r3"),
+		(map, b"r4"),
+		(other, b"put"),
+		(other, b"stored"),
+	];
+
+	let points = try_join_all(points.map(|(map, key)| read(txn.get(map, key))));
+	let entries = txn
+		.raw_stream_prefix(map, b"r")
+		.map_ok(|(key, val)| (key.to_vec(), val.to_vec()))
+		.try_collect::<Entries>();
+
+	try_join(points, entries)
+}
+
+fn stage_second(txn: &mut Txn, map: &Map, other: &Map) {
+	txn.insert_raw(map, b"put", b"third");
+	txn.del_raw(map, b"empty");
+	txn.insert_raw(map, b"empty", b"");
+	txn.insert_raw(map, b"stored", b"");
+	txn.del_raw(other, b"put");
+	txn.insert_raw(other, b"put", b"returned");
+	txn.insert_raw(map, b"r3", b"queued");
+	txn.del_raw(map, b"r4");
+	txn.del_raw(map, b"again");
+}
+
+async fn stored(map: &Arc<Map>, other: &Arc<Map>) -> Result<[Entries; 2]> {
+	let (map, other) = try_join(rows(map), rows(other)).await?;
+
+	Ok([map, other])
+}
+
+fn rows(map: &Arc<Map>) -> impl Future<Output = Result<Entries>> + Send + '_ {
+	map.raw_stream()
+		.map_ok(|(key, val)| (key.to_vec(), val.to_vec()))
+		.try_collect()
+}
+
+/// Neither staging alone nor a prefix read indexes a batch.
+///
+/// The first staging after a point read that finds the batch holding the
+/// threshold indexes it; an empty value queued before still answers, and a
+/// delete and a reinsert staged across it take effect. Clearing keeps the
+/// indexed form and forgets the reads before it.
+async fn indexing_waits_for_a_point_read(db: &Database) -> Result {
+	let map = db.get("oauthid_session")?;
+	let fill = |count: usize| (0..count).map(move |i| (map.as_ref(), i.to_be_bytes(), b""));
+	let mut scanned = db.txn();
+
+	scanned.insert_raw(map, b"scanned", b"");
+	scanned.extend(fill(INDEX_THRESHOLD.saturating_mul(2)));
+
+	assert!(!scanned.is_indexed(), "a batch never read was indexed");
+
+	let keys: Vec<Vec<u8>> = scanned
+		.raw_keys_prefix(map, b"scanned")
+		.map_ok(<[u8]>::to_vec)
+		.try_collect()
+		.await?;
+
+	assert_eq!(keys, [b"scanned".to_vec()]);
+
+	scanned.insert_raw(map, b"after", b"");
+
+	assert!(!scanned.is_indexed(), "a prefix read armed promotion");
+
 	let mut txn = db.txn();
+
+	txn.insert_raw(map, b"empty", b"");
+	txn.insert_raw(map, b"deleted", b"value");
+	txn.insert_raw(map, b"again", b"old");
+	txn.extend(fill(INDEX_THRESHOLD.saturating_sub(4)));
+
+	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
+	assert!(!txn.is_indexed(), "a read indexed the batch");
+
+	txn.del_raw(map, b"deleted");
+
+	assert!(!txn.is_indexed(), "a batch short of the threshold was indexed");
+
+	txn.del_raw(map, b"again");
+
+	assert!(txn.is_indexed(), "a batch read through at the threshold stayed plain");
+
+	txn.insert_raw(map, b"again", b"new");
+
+	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
+	assert_eq!(read(txn.get(map, b"deleted")).await?, None);
+	assert_eq!(read(txn.get(map, b"again")).await?, Some(b"new".to_vec()));
+
+	txn.try_write()?;
+
+	assert_eq!(map.get(b"empty").await?.as_ref(), b"");
+	assert!(map.get(b"deleted").await.is_not_found());
+	assert_eq!(map.get(b"again").await?.as_ref(), b"new");
+
+	let mut cleared = Txn::indexed(&db.engine);
+
+	cleared.insert_raw(map, b"cleared", b"queued");
+	cleared.clear();
+
+	assert!(cleared.is_empty(), "clearing kept an operation");
+	assert!(cleared.is_indexed(), "clearing changed the form");
+	assert_eq!(read(cleared.get(map, b"cleared")).await?, None);
+
+	cleared.execute();
+
+	assert!(map.get(b"cleared").await.is_not_found());
+
+	let mut refilled = db.txn();
+
+	assert_eq!(read(refilled.get(map, b"cleared")).await?, None);
+
+	refilled.clear();
+	refilled.extend(fill(INDEX_THRESHOLD.saturating_add(1)));
+
+	assert!(!refilled.is_indexed(), "a read before clearing armed promotion");
+
+	Ok(())
+}
+
+/// Promotion has no handle to replay a map outside the startup catalog with.
+///
+/// The batch stays plain and still reads and commits every operation, and a
+/// transaction indexed from the start accepts the map.
+async fn a_map_outside_the_catalog_stays_plain(db: &Database) -> Result {
+	let outside = db
+		.open_cf("default")?
+		.expect("the default column family is open");
+
+	let map = db.get("openidtoken_expiresatuserid")?;
+	let fill = (0..INDEX_THRESHOLD).map(|i| (map.as_ref(), i.to_be_bytes(), b""));
+	let mut txn = db.txn();
+
+	txn.insert_raw(&outside, b"plain", b"queued");
+	txn.extend(fill);
+
+	assert_eq!(read(txn.get(&outside, b"plain")).await?, Some(b"queued".to_vec()));
+
+	txn.insert_raw(map, b"after", b"queued");
+	txn.index();
+
+	assert!(!txn.is_indexed(), "a map outside the catalog was replayed");
+	assert_eq!(read(txn.get(&outside, b"plain")).await?, Some(b"queued".to_vec()));
+	assert_eq!(read(txn.get(map, b"after")).await?, Some(b"queued".to_vec()));
+
+	txn.execute();
+
+	assert_eq!(outside.get(b"plain").await?.as_ref(), b"queued");
+	assert_eq!(map.get(b"after").await?.as_ref(), b"queued");
+
+	let mut txn = Txn::indexed(&db.engine);
+
+	txn.insert_raw(&outside, b"indexed", b"queued");
+
+	assert_eq!(read(txn.get(&outside, b"indexed")).await?, Some(b"queued".to_vec()));
+
+	txn.try_execute()?;
+
+	assert_eq!(outside.get(b"indexed").await?.as_ref(), b"queued");
+
+	Ok(())
+}
+
+/// Stores rows in table files before the database closes.
+///
+/// A flush reads its table back into the block cache, and the reopened database
+/// starts with an empty one, so the first read of these rows goes to the pool.
+/// Each map serves one cold read.
+fn rows_stored_for_a_cold_seek(db: &Database) -> Result {
+	let stored: [(&[u8], &[u8]); 2] = [(b"p1", b"1"), (b"p3", b"3")];
+
+	["backupid_algorithm", "userid_blurhash", "userid_erased"]
+		.into_iter()
+		.try_for_each(|name| {
+			let map = db.get(name)?;
+
+			Txn::insert(map, stored).execute();
+			map.sort()
+		})
+}
+
+async fn cases_after_reopen(db: &Database) -> Result {
+	for form in FORMS {
+		presence_survives_commit_and_reopen(db, form).await?;
+	}
+
+	the_forms_stored_alike(db).await?;
+	a_dropped_read_leaves_the_transaction_whole(db, Txn::new, "backupid_algorithm").await?;
+	a_dropped_read_leaves_the_transaction_whole(db, Txn::indexed, "userid_blurhash").await?;
+	an_indexed_miss_reads_through_the_pool(db).await
+}
+
+async fn presence_survives_commit_and_reopen(db: &Database, form: Form) -> Result {
+	let map = db.get("backupkeyid_backup")?;
+	let txn = form(&db.engine);
+
+	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
+	assert_eq!(read(txn.get(map, b"gone")).await?, None);
+
+	Ok(())
+}
+
+async fn the_forms_stored_alike(db: &Database) -> Result {
+	let [plain_maps, promoted_maps, indexed_maps] = SWITCH_MAPS;
+	let plain = stored_in(db, plain_maps).await?;
+
+	assert_eq!(stored_in(db, promoted_maps).await?, plain, "promotion stored differently");
+	assert_eq!(stored_in(db, indexed_maps).await?, plain, "the indexed form stored differently");
+
+	Ok(())
+}
+
+async fn stored_in(db: &Database, [map, other]: [&str; 2]) -> Result<[Entries; 2]> {
+	stored(db.get(map)?, db.get(other)?).await
+}
+
+async fn a_dropped_read_leaves_the_transaction_whole(
+	db: &Database,
+	form: Form,
+	name: &str,
+) -> Result {
+	let map = db.get(name)?;
+	let mut txn = form(&db.engine);
 
 	txn.insert_raw(map, b"p2", b"queued");
 
@@ -268,63 +693,24 @@ async fn a_dropped_read_leaves_the_transaction_whole(db: &Database) -> Result {
 	Ok(())
 }
 
-async fn a_writer_holding_the_transaction_across_reads_is_send(db: &Database) -> Result {
-	let map = db.get("backupid_etag")?;
-	let stored: [(&[u8], &[u8]); 2] = [(b"k1", b"copied"), (b"k2", b"")];
-
-	Txn::insert(map, stored).execute();
-
-	let mut txn = db.txn();
-
-	sent(copy_first_value(&mut txn, map)).await?;
-	txn.execute();
-
-	assert_eq!(map.get(b"k2").await?.as_ref(), b"copied");
-
-	Ok(())
-}
-
-/// Copies the first key's value to every key under the prefix.
+/// Reads a cold row an indexed batch lacks.
 ///
-/// The future holds the transaction by `&mut` across its reads.
-async fn copy_first_value(txn: &mut Txn, map: &Arc<Map>) -> Result {
-	let keys: Vec<Vec<u8>> = txn
-		.raw_keys_prefix(map, b"k")
-		.map_ok(<[u8]>::to_vec)
-		.try_collect()
-		.await?;
+/// The row was flushed before the reopen, so the cache-tier read misses, and a
+/// pending first poll shows the read went to the pool.
+async fn an_indexed_miss_reads_through_the_pool(db: &Database) -> Result {
+	let map = db.get("userid_erased")?;
+	let mut txn = Txn::indexed(&db.engine);
 
-	let value = txn.get(map, b"k1").await?.to_vec();
+	txn.insert_raw(map, b"p2", b"queued");
 
-	txn.extend(keys.iter().map(|key| (map.as_ref(), key, &value)));
+	let mut get = pin!(read(txn.get(map, b"p3")));
 
-	Ok(())
-}
+	assert!(
+		get.as_mut().now_or_never().is_none(),
+		"the flushed row did not send the read to the pool"
+	);
 
-fn sent<T: Send>(value: T) -> T { value }
-
-async fn presence_is_read_from_the_batch(db: &Database) -> Result {
-	let map = db.get("backupkeyid_backup")?;
-	let mut txn = db.txn();
-
-	txn.insert_raw(map, b"empty", b"");
-	txn.insert_raw(map, b"gone", b"value");
-	txn.del_raw(map, b"gone");
-
-	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
-	assert_eq!(read(txn.get(map, b"gone")).await?, None);
-
-	txn.execute();
-
-	Ok(())
-}
-
-async fn presence_survives_commit_and_reopen(db: &Database) -> Result {
-	let map = db.get("backupkeyid_backup")?;
-	let txn = db.txn();
-
-	assert_eq!(read(txn.get(map, b"empty")).await?, Some(Vec::new()));
-	assert_eq!(read(txn.get(map, b"gone")).await?, None);
+	assert_eq!(get.await?, Some(b"3".to_vec()));
 
 	Ok(())
 }

@@ -1,12 +1,13 @@
 //! Reads through a transaction's queued operations.
 //!
 //! Each read finds its queued operations on the caller before it returns, and
-//! reads the rest from the database through the map's ordinary path. The
-//! future or stream it returns captures bytes borrowed from the batch, never the
-//! transaction itself, and the borrow keeps the transaction from being written
-//! while it lives: a caller writing from what it read copies what it needs and
-//! ends the read first. The database side is not isolated, so a write another
-//! writer commits shows through.
+//! reads the rest from the database through the map's ordinary path. A point
+//! read seeks an indexed batch and scans a plain one; a prefix read scans
+//! either. The future or stream it returns captures bytes borrowed from or
+//! copied out of the batch, never the transaction itself, and the borrow keeps
+//! the transaction from being written while it lives: a caller writing from
+//! what it read copies what it needs and ends the read first. The database side
+//! is not isolated, so a write another writer commits shows through.
 
 use std::{
 	cmp::Ordering::{self, Greater, Less},
@@ -15,21 +16,21 @@ use std::{
 	sync::Arc,
 };
 
-use futures::{FutureExt, Stream, StreamExt, TryStreamExt, future::ok};
+use futures::{Stream, StreamExt, TryStreamExt, future::ok};
 use serde::{Deserialize, Serialize};
-use tokio::task::consume_budget;
 use tuwunel_core::{
-	Result, err, implement,
+	Err, Result, implement,
 	itertools::Itertools,
 	utils::{IterStream, ReadyExt, set::union_sorted_stream2_by},
 };
 
-use super::{Record, Txn};
+use super::{Batch, Record, Txn};
 use crate::{
 	Handle, Map,
 	keyval::{
 		Key, KeyVal, Slice, Val, result_deserialize, result_deserialize_key, serialize_key,
 	},
+	map::CachedRead,
 };
 
 // The last queued operation on a key: a put's value, or `None` for a delete.
@@ -61,9 +62,10 @@ where
 /// Fetches a raw key through the transaction's queued operations.
 ///
 /// The last operation queued on the key answers: a put with its value, an
-/// empty one included, and a delete as not found, like an absent row. A key
-/// with nothing queued is read as [`Map::get`] reads it, so another writer's
-/// commit before that read shows through.
+/// empty one included, and a delete as not found, like an absent row. A plain
+/// batch finds it by scanning, an indexed one by seeking. A key with nothing
+/// queued is read as [`Map::get`] reads it, so another writer's commit before
+/// that read shows through.
 ///
 /// # Panics
 ///
@@ -80,24 +82,34 @@ where
 	K: AsRef<Slice> + Debug + ?Sized,
 {
 	self.assert_map(map);
+	self.read.set(true);
 
-	let cf_id = map.cf_id();
 	let key = key.as_ref();
+	let cached = match &self.batch {
+		| Batch::Plain(_) => self.get_scanned(map, key),
+		| Batch::Indexed(batch) => map.get_cached_indexed(batch, key),
+	};
+
+	map.complete_get(cached, key)
+}
+
+/// Finds the last operation queued on a key by scanning the batch.
+///
+/// A key with nothing queued is read from block cache, a miss being `Ok(None)`
+/// for the pool to answer.
+#[implement(Txn)]
+fn get_scanned<'a>(&'a self, map: &'a Map, key: &Slice) -> CachedRead<'a> {
+	let cf_id = map.cf_id();
 	let staged = self
 		.records()
 		.filter(|record| record.cf_id == cf_id && record.key == key)
 		.last();
 
-	let Some(Record { val, .. }) = staged else {
-		return map.get(key).left_future();
-	};
-
-	consume_budget()
-		.map(move |()| {
-			val.map(Handle::from)
-				.ok_or_else(|| err!(Request(NotFound("Not found in database"))))
-		})
-		.right_future()
+	match staged {
+		| None => map.get_cached(key),
+		| Some(Record { val: Some(val), .. }) => Ok(Some(Handle::from(val))),
+		| Some(Record { val: None, .. }) => Err!(Request(NotFound("Not found in database"))),
+	}
 }
 
 /// Streams deserialized keys matching a serialized prefix, in ascending order.

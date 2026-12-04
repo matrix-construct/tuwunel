@@ -43,11 +43,14 @@ use rocksdb::{
 use tuwunel_core::Result;
 
 pub use self::id::MapId;
-pub(crate) use self::options::{
-	cache_iter_options_default, cache_read_options_default, iter_options_default,
-	read_options_default, scan_options_default, write_options_default,
-};
 use self::watch::Watch;
+pub(crate) use self::{
+	get::CachedRead,
+	options::{
+		cache_iter_options_default, cache_read_options_default, iter_options_default,
+		read_options_default, scan_options_default, write_options_default,
+	},
+};
 /// Stream extensions for batched map reads.
 ///
 /// `Get` accepts raw keys, while `Qry` serializes structured keys before
