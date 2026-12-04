@@ -155,6 +155,14 @@ pub fn prefix(&self) -> Prefix {
 	from_fn(|i| shortroomid.get(i).copied().unwrap_or(self.tag))
 }
 
+/// The key a pass over the lane starts from, before its oldest record.
+///
+/// Every key of the lane extends its prefix, so a seek to it meets the lane's
+/// oldest record first.
+#[implement(Lane)]
+#[must_use]
+pub fn head(&self) -> Key { self.prefix().into_iter().collect() }
+
 /// The key of the record asking for the effect tagged `tag` on `pdu_id`.
 ///
 /// The pdu id's count bytes follow the tag unchanged, so a lane keeps its

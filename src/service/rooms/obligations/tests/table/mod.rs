@@ -1,0 +1,148 @@
+use std::iter::from_fn;
+
+use tuwunel_core::utils::BoolExt;
+
+use super::{
+	super::{
+		key::{Key, Lane, encode, tag},
+		runner::{DRAINS, Outcome, QUEUED, Table},
+	},
+	UNKNOWN,
+};
+use crate::test_utils::pdu_id;
+
+#[test]
+fn table_starts_a_lane_at_its_head_then_its_floor() {
+	let mut table = Table::default();
+	let lane = Lane { shortroomid: 1, tag: tag::PROBE };
+	let [first, second, third] = [1, 2, 3].map(|count| encode(&pdu_id(count), tag::PROBE));
+
+	table.hint(second.clone());
+
+	assert_eq!(started(&mut table), [(lane, lane.head())], "a lane without a floor");
+	assert_eq!(
+		table.stepped(lane, Outcome::Handled(second.clone())),
+		Some((lane, second.clone())),
+		"a drain goes on from the record it ran"
+	);
+
+	assert_eq!(
+		table.stepped(lane, Outcome::Ended(second.clone())),
+		None,
+		"and idles at its end"
+	);
+
+	table.hint(third);
+
+	assert_eq!(
+		started(&mut table),
+		[(lane, second.clone())],
+		"a drained lane starts at its floor"
+	);
+	assert_eq!(table.stepped(lane, Outcome::Ended(second)), None);
+
+	table.hint(first.clone());
+
+	assert_eq!(started(&mut table), [(lane, first)], "or at a record hinted behind its floor");
+}
+
+#[test]
+fn table_sends_a_drain_back_for_a_record_hinted_behind_it() {
+	let mut table = Table::default();
+	let lane = Lane { shortroomid: 1, tag: tag::PROBE };
+	let [first, second, third] = [1, 2, 3].map(|count| encode(&pdu_id(count), tag::PROBE));
+
+	table.hint(second.clone());
+	started(&mut table);
+	table.hint(first.clone());
+
+	assert_eq!(
+		table.stepped(lane, Outcome::Handled(second)),
+		Some((lane, first.clone())),
+		"a record hinted behind a step in flight sends the drain back"
+	);
+
+	table.hint(third.clone());
+
+	assert_eq!(
+		table.stepped(lane, Outcome::Ended(first.clone())),
+		Some((lane, first)),
+		"a record hinted during a step that ended takes another pass"
+	);
+
+	assert_eq!(table.stepped(lane, Outcome::Ended(third)), None, "a quiet end idles");
+}
+
+#[test]
+fn table_bounds_its_drains_and_queue() {
+	let mut table = Table::default();
+	let lanes = (1..=DRAINS + QUEUED + 1).map(|shortroomid| Lane {
+		shortroomid: shortroomid.try_into().expect("a small room id"),
+		tag: tag::PROBE,
+	});
+
+	lanes.for_each(|lane| table.hint(lane.head()));
+
+	assert_eq!(table.rescan_from(), None, "a full queue holds the rescan back");
+	assert_eq!(drain_all(&mut table), QUEUED, "every waiting lane runs");
+	assert_eq!(
+		table.rescan_from(),
+		Some(Lane::default().prefix()),
+		"lanes past the queue are left to a rescan from the head"
+	);
+}
+
+#[test]
+fn table_rescan_starts_lanes_at_their_heads() {
+	let mut table = Table::scanning();
+	let lane = Lane { shortroomid: 1, tag: tag::PROBE };
+	let unknown = Lane { shortroomid: 1, tag: UNKNOWN };
+	let record = encode(&pdu_id(5), tag::PROBE);
+
+	assert_eq!(table.rescan_from(), Some(Lane::default().prefix()), "a new table scans");
+
+	table.rescanned(Some(unknown));
+
+	assert_eq!(table.rescan_from(), unknown.successor(), "an unknown lane is passed over");
+	assert!(started(&mut table).is_empty(), "and never drained");
+
+	table.hint(record.clone());
+	started(&mut table);
+	table.stepped(lane, Outcome::Ended(record));
+	table.rescanned(Some(lane));
+
+	assert_eq!(
+		started(&mut table),
+		[(lane, lane.head())],
+		"a rescanned lane starts at its head"
+	);
+
+	table.rescanned(None);
+
+	assert_eq!(table.rescan_from(), None, "the rescan ends with the map");
+}
+
+fn started(table: &mut Table) -> Vec<(Lane, Key)> { table.start().collect() }
+
+/// Ends every pass until no lane waits, returning how many lanes ran.
+///
+/// # Panics
+///
+/// When more drains start at once than the table's bound.
+fn drain_all(table: &mut Table) -> usize {
+	from_fn(|| {
+		let running = started(table);
+
+		assert!(running.len() <= DRAINS, "at most a drain's worth runs at once");
+
+		for (lane, from) in &running {
+			table.stepped(*lane, Outcome::Ended(from.clone()));
+		}
+
+		running
+			.is_empty()
+			.is_false()
+			.then_some(running.len())
+	})
+	.sum()
+}

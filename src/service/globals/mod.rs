@@ -13,6 +13,7 @@ use std::{ops::Range, sync::Arc};
 /// Migration and lifecycle code use this storage directly to access the database version. Request
 /// paths normally use [`Service`] instead.
 pub use data::Data;
+pub use data::Permit;
 use ruma::{OwnedUserId, RoomAliasId, ServerName, UserId};
 use tuwunel_core::{
 	Result, Server, err, implement,
@@ -107,7 +108,7 @@ impl Service {
 		fields(pending = ?self.pending_count()),
 	)]
 	#[must_use]
-	pub fn next_count(&self) -> data::Permit { self.db.next_count() }
+	pub fn next_count(&self) -> Permit { self.db.next_count() }
 
 	/// Returns the highest sequence number whose writes have retired.
 	///

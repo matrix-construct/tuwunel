@@ -1022,6 +1022,16 @@ pub async fn non_outlier_pdu_exists(&self, event_id: &EventId) -> Result {
 	self.db.pduid_pdu.exists(&pduid).await
 }
 
+/// Checks whether an accepted timeline row exists at `pdu_id`.
+///
+/// The row is tested without fetching or decoding the PDU; an absent row is
+/// `NotFound`.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn pdu_id_exists(&self, pdu_id: &RawPduId) -> Result {
+	self.db.pduid_pdu.exists(pdu_id).await
+}
+
 /// Returns the timeline ID of an event appended to the live timeline.
 ///
 /// A backfilled placement is history no live append made, so it reads as none,
