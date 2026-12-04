@@ -4017,8 +4017,8 @@ dependencies = [
 
 [[package]]
 name = "rust-librocksdb-sys"
-version = "0.48.0+11.8.1"
-source = "git+https://github.com/matrix-construct/rust-rocksdb?rev=b932d11c1f8ef99681a8c4497a3cb256b1367641#b932d11c1f8ef99681a8c4497a3cb256b1367641"
+version = "0.48.0+11.14.0"
+source = "git+https://github.com/matrix-construct/rust-rocksdb?rev=4463433c3184d9c15cccad2a70815751279f39ca#4463433c3184d9c15cccad2a70815751279f39ca"
 dependencies = [
  "bindgen",
  "bzip2-sys",
@@ -4036,7 +4036,7 @@ dependencies = [
 [[package]]
 name = "rust-rocksdb"
 version = "0.52.0"
-source = "git+https://github.com/matrix-construct/rust-rocksdb?rev=b932d11c1f8ef99681a8c4497a3cb256b1367641#b932d11c1f8ef99681a8c4497a3cb256b1367641"
+source = "git+https://github.com/matrix-construct/rust-rocksdb?rev=4463433c3184d9c15cccad2a70815751279f39ca#4463433c3184d9c15cccad2a70815751279f39ca"
 dependencies = [
  "libc",
  "parking_lot",

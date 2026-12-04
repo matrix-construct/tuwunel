@@ -439,7 +439,7 @@ default-features = false
 
 [workspace.dependencies.rust-rocksdb]
 git = "https://github.com/matrix-construct/rust-rocksdb"
-rev = "b932d11c1f8ef99681a8c4497a3cb256b1367641"
+rev = "4463433c3184d9c15cccad2a70815751279f39ca"
 default-features = false
 features = [
 	"bindgen-runtime",

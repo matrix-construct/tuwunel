@@ -553,11 +553,11 @@
     "rocksdb": {
       "flake": false,
       "locked": {
-        "lastModified": 1786811725,
-        "narHash": "sha256-rNSA2RalASKbbXNQi86eEmIUC8W5YELKUOy0vhEn6Rc=",
+        "lastModified": 1796453396,
+        "narHash": "sha256-Dvla5QdmGdt0GoBrd8GpquH+qANjrNPZAd7ouSQT71k=",
         "owner": "matrix-construct",
         "repo": "rocksdb",
-        "rev": "d8a89161c6a53e79d61694289d2b78be36e6ca12",
+        "rev": "f7f884feff406a7258f061a65572153bcdb8b76d",
         "type": "github"
       },
       "original": {
