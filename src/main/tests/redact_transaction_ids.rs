@@ -7,6 +7,7 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	obligations::drained,
 };
 
 mod client;
@@ -21,6 +22,9 @@ mod get;
 #[expect(dead_code)] // Only the self-membership action is used from the add-on.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "fixture/obligations.rs"]
+mod obligations;
 
 #[path = "client/put.rs"]
 mod put;
@@ -145,6 +149,9 @@ async fn readers(services: &Services, base: &str) -> Result {
 
 		assert_stripped(&reply, &reply["event"], event_id);
 	}
+
+	// A send can return before the runner commits its search rows.
+	drained(services).await;
 
 	let search = json!({"search_categories": {"room_events": {"search_term": "message"}}});
 	let hit =

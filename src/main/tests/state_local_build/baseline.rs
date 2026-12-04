@@ -27,6 +27,7 @@ use super::{
 	positional::{missing_create_falls_through_to_fetch, positional_rejection_stays_uncommitted},
 	prev_walk::prev_walk_ends,
 	redelivery::gapped_redelivery_backs_off,
+	search::{backfill_indexes_in_its_prepend, backfill_skips_a_replaced_room},
 	soft_fail::{soft_failed_event_keeps_state_row, soft_failed_state_reaches_sync},
 };
 
@@ -120,6 +121,28 @@ pub(super) async fn enabled_baseline(
 		.map_err(step(label))?;
 
 	backfill_ingests_newest_first(services, user_id, &order_room)
+		.await
+		.map_err(step(label))?;
+
+	let label = "backfill index";
+	let index_room = create_room(services, base, token)
+		.await
+		.map_err(step(label))?;
+
+	backfill_indexes_in_its_prepend(services, user_id, &index_room)
+		.await
+		.map_err(step(label))?;
+
+	let label = "backfill into a replaced room";
+	let replaced_room = create_room(services, base, token)
+		.await
+		.map_err(step(label))?;
+
+	let deleted_room = create_room(services, base, token)
+		.await
+		.map_err(step(label))?;
+
+	backfill_skips_a_replaced_room(services, user_id, &replaced_room, &deleted_room)
 		.await
 		.map_err(step(label))?;
 

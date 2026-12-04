@@ -8,10 +8,14 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, field, register},
 	fixture::boot,
+	obligations::drained,
 };
 
 mod client;
 mod fixture;
+
+#[path = "fixture/obligations.rs"]
+mod obligations;
 
 type Cursor = Option<(Option<String>, usize)>;
 type Page = (Vec<String>, Cursor);
@@ -66,6 +70,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.try_collect()
 		.await?;
+
+	// A send can return before the runner commits its search rows.
+	drained(services).await;
 
 	for limit in [1, 4, 7] {
 		let body = json!({"search_categories": {"room_events": {

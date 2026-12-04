@@ -282,9 +282,14 @@ async fn conflicting_destination_preserves_both_sides_then_recensus_observes_nor
 	assert!(result.unfinished.contains(&LOSER));
 	assert_eq!(snapshot(db, &COLUMNS).await?, before);
 	db[column].remove(key);
+
+	let mut txn = db.txn();
+
 	services
 		.search
-		.deindex_pdu(LOSER, &packed(LOSER, PduCount::Normal(11)), "preserve");
+		.stage_deindex(&mut txn, &packed(LOSER, PduCount::Normal(11)), "preserve");
+
+	txn.execute();
 
 	let result = repair(services).await?;
 

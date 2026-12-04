@@ -153,13 +153,14 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	trace!("Locking the room");
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 
-	// A local signer holding the state lock may have appended it meanwhile.
-	let (_event, placed) = self
+	let redacts = incoming_pdu.redacts_id(&room_rules);
+	let (_events, placed) = self
 		.services
 		.timeline
-		.lock_event(event_id)
+		.lock_event_and_target(event_id, redacts.as_deref())
 		.await?;
 
+	// A local signer holding the state lock may have appended it meanwhile.
 	if let Some(pdu_id) = placed {
 		debug!(?pdu_id, "Appended while this waited for state.");
 		return Ok(Some((pdu_id, false)));
