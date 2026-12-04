@@ -150,6 +150,15 @@ impl Service {
 	/// Wipes the room's storage. `force` widens the erasure of local users'
 	/// left-state (it is not Synapse's `force_purge`).
 	async fn purge_room(&self, room_id: &RoomId, force: bool, state_lock: &RoomMutexGuard) {
+		// First, so the sweeps below clear whatever a running obligation wrote.
+		debug!("Deleting the room's outstanding obligations");
+		self.services
+			.obligations
+			.delete_room(room_id)
+			.await
+			.log_err()
+			.ok();
+
 		debug!("Deleting room's threads from database");
 		self.services
 			.threads

@@ -130,6 +130,13 @@ impl<F: Fn(u64) -> Result + Send + Sync> Counter<F> {
 	#[inline]
 	pub fn dispatched(&self) -> u64 { self.read().dispatched }
 
+	/// Whether the sequence number `id` has retired.
+	///
+	/// Unlike [`Self::current`], an older number still pending does not hold
+	/// the answer back. A number not yet dispatched has not retired.
+	#[inline]
+	pub fn is_retired(&self, id: u64) -> bool { self.read().is_retired(id) }
+
 	/// Borrow the state for reading, tolerating a poisoned lock.
 	///
 	/// Poisoning carries no information here: `commit` runs before any mutation
@@ -238,6 +245,10 @@ impl<F: Fn(u64) -> Result + Send + Sync> State<F> {
 			.front()
 			.map(|val| val.saturating_sub(1))
 			.unwrap_or(self.dispatched)
+	}
+
+	fn is_retired(&self, id: u64) -> bool {
+		id <= self.retired() || (id <= self.dispatched && self.pending_index(id).is_none())
 	}
 
 	/// Get the position of `id` in the pending list.

@@ -89,11 +89,12 @@ pub struct Service {
 
 	/// Serializes the evaluation of one event, whichever path it arrives by.
 	///
-	/// Acquire it through `lock_event`, after any federation or state mutex
-	/// held for the event's room and before the insertion mutex, and never
-	/// wait for the state mutex while holding it. Every holder or contender
-	/// also holds its room's federation or state mutex, so the map holds at
-	/// most one entry per room mutex held.
+	/// Acquire it after any federation or state mutex held for the event's
+	/// room and before the insertion mutex, and never wait for the state mutex
+	/// while holding it; a placing path takes it through `lock_event`. The map
+	/// holds one entry per event held or waited for: by an evaluation, which
+	/// also holds its room's federation or state mutex, by a history purge's
+	/// current event, or by an obligation's runner or room deletion sweep.
 	pub mutex_event: EventMutexMap,
 }
 

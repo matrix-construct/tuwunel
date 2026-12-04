@@ -40,6 +40,9 @@ pub(crate) struct Descriptor {
 	pub(crate) block_size: usize,
 	pub(crate) index_size: usize,
 	pub(crate) write_size: usize,
+	/// A forward seek or step passing more than this many invisible entries in
+	/// the active memtable marks it for flush; zero disables the trigger.
+	pub(crate) scan_flush_thresh: u32,
 	pub(crate) cache_size: usize,
 	pub(crate) level_size: u64,
 	pub(crate) level_shape: [i32; 7],
@@ -99,6 +102,7 @@ static BASE: Descriptor = Descriptor {
 	block_size: 1024 * 4,
 	index_size: 1024 * 4,
 	write_size: 1024 * 1024 * 2,
+	scan_flush_thresh: 0,
 	cache_size: 1024 * 1024 * 4,
 	level_size: 1024 * 1024 * 8,
 	level_shape: [1, 1, 1, 3, 7, 15, 31],

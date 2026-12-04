@@ -1,0 +1,273 @@
+//! The bytes of an obligation: its key, its lane, and its values.
+//!
+//! A key is the room's short id, the effect's tag, then the event's count as
+//! its pdu id carries it, eight bytes for a normal count and sixteen for a
+//! backfilled one. So a room's records for one effect are one run of keys, a
+//! lane, in the room's timeline order, backfilled events first.
+
+use std::{array::from_fn, iter::once};
+
+use tuwunel_core::{
+	Error, Result, arrayvec::ArrayVec, err, implement, smallvec::SmallVec, utils::u64_from_bytes,
+};
+use tuwunel_matrix::pdu::{PduCount, RawPduId};
+
+use crate::rooms::short::ShortRoomId;
+
+/// A record's key; a backfilled event's is the longest.
+///
+/// Seventeen bytes for a normal event's record, twenty-five for a backfilled
+/// one's, inline either way.
+pub type Key = ArrayVec<u8, KEY_MAX>;
+
+/// The prefix every key of one lane shares.
+///
+/// The room's short id, big-endian, then the tag: seeking to it finds the
+/// lane's oldest record.
+pub type Prefix = [u8; PREFIX_LEN];
+
+/// A parked record's value: its head, then the record's own value.
+///
+/// Inline up to the widest value assigned so far, an adopt-replies count.
+pub type Parked = SmallVec<[u8; PARKED_INLINE]>;
+
+type PduIdBytes = ArrayVec<u8, PDU_ID_MAX>;
+
+/// One room's records for one effect, the run of keys sharing a prefix.
+///
+/// Records join a lane in their events' count order, so draining it from its
+/// prefix meets them oldest first.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Lane {
+	/// The room's short id, which a rejoin after deletion replaces.
+	pub shortroomid: ShortRoomId,
+
+	/// The effect's tag, kept as stored so a lane this build cannot run is
+	/// still told apart from its neighbours.
+	pub tag: u8,
+}
+
+/// The work a record asks for, carried as its key's tag.
+///
+/// A tag this build does not know belongs to a newer build's effect. Its
+/// records are left in place, and go with their room.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effect {
+	/// Asks for nothing: running it commits its own delete alone.
+	///
+	/// Nothing in the server stages one; it exercises the runner end to end.
+	Probe,
+}
+
+/// The tags assigned to effects, each kept for good once assigned.
+///
+/// Zero is never assigned, so no record's tag is zero. A tag is reserved here
+/// before its effect runs, and [`Effect`] gains the effect when it does.
+pub mod tag {
+	/// Reserved for indexing an event's words for search.
+	pub const SEARCH: u8 = 1;
+
+	/// Reserved for queueing an event to the room's servers.
+	pub const FEDERATION: u8 = 2;
+
+	/// Reserved for queueing an event to interested appservices.
+	pub const APPSERVICE: u8 = 3;
+
+	/// Reserved for adopting a redacted root's thread replies.
+	pub const ADOPT_REPLIES: u8 = 4;
+
+	/// The probe, which this build runs.
+	pub const PROBE: u8 = 0xFF;
+}
+
+const SHORTROOMID_LEN: usize = size_of::<ShortRoomId>();
+const PREFIX_LEN: usize = SHORTROOMID_LEN + 1;
+const PDU_ID_MAX: usize = 24;
+const KEY_MAX: usize = PDU_ID_MAX + 1;
+const PARKED_HEAD: usize = size_of::<u64>() + size_of::<u32>();
+const PARKED_INLINE: usize = PARKED_HEAD + size_of::<u64>();
+
+impl Effect {
+	/// Every effect this build runs.
+	///
+	/// A purge deletes an event's records for each, as only their keys can be
+	/// computed.
+	pub const ALL: &'static [Self] = &[Self::Probe];
+}
+
+impl From<Effect> for u8 {
+	fn from(effect: Effect) -> Self {
+		match effect {
+			| Effect::Probe => tag::PROBE,
+		}
+	}
+}
+
+impl TryFrom<u8> for Effect {
+	type Error = Error;
+
+	fn try_from(tag: u8) -> Result<Self> {
+		Self::from_tag(tag)
+			.ok_or_else(|| err!(Database("No effect has the obligation tag {tag}.")))
+	}
+}
+
+/// The effect tagged `tag`, when this build knows it.
+#[implement(Effect)]
+#[must_use]
+pub fn from_tag(tag: u8) -> Option<Self> {
+	match tag {
+		| tag::PROBE => Some(Self::Probe),
+		| _ => None,
+	}
+}
+
+/// The effect the lane's records ask for, when this build knows it.
+#[implement(Lane)]
+#[inline]
+#[must_use]
+pub fn effect(&self) -> Option<Effect> { Effect::from_tag(self.tag) }
+
+/// The prefix of the next lane in key order, or `None` past the last one.
+///
+/// Past tag `0xFF` it is the next room's first tag, so seeking to it skips
+/// every key of this lane however many it holds.
+#[implement(Lane)]
+#[must_use]
+pub fn successor(&self) -> Option<Prefix> {
+	let next = |tag| Self { tag, ..*self };
+	let first = |shortroomid| Self { shortroomid, tag: 0 };
+
+	self.tag
+		.checked_add(1)
+		.map(next)
+		.or_else(|| self.shortroomid.checked_add(1).map(first))
+		.as_ref()
+		.map(Self::prefix)
+}
+
+/// The prefix of the lane's keys.
+#[implement(Lane)]
+#[must_use]
+pub fn prefix(&self) -> Prefix {
+	let shortroomid = self.shortroomid.to_be_bytes();
+
+	from_fn(|i| shortroomid.get(i).copied().unwrap_or(self.tag))
+}
+
+/// The key of the record asking for the effect tagged `tag` on `pdu_id`.
+///
+/// The pdu id's count bytes follow the tag unchanged, so a lane keeps its
+/// events' timeline order.
+#[must_use]
+pub fn encode(pdu_id: &RawPduId, tag: u8) -> Key {
+	let (shortroomid, count) = pdu_id.as_bytes().split_at(SHORTROOMID_LEN);
+
+	shortroomid
+		.iter()
+		.chain(once(&tag))
+		.chain(count)
+		.copied()
+		.collect()
+}
+
+/// Splits a key into its lane and its event's pdu id.
+///
+/// # Panics
+///
+/// On a key of any length but a record's: 17 bytes for a normal event, 25 for
+/// a backfilled one.
+#[must_use]
+pub fn decode(key: &[u8]) -> (Lane, RawPduId) {
+	let lane = lane(key);
+	let (shortroomid, rest) = key.split_at(SHORTROOMID_LEN);
+	let pdu_id: PduIdBytes = shortroomid
+		.iter()
+		.chain(rest.iter().skip(1))
+		.copied()
+		.collect();
+
+	(lane, RawPduId::from(pdu_id.as_slice()))
+}
+
+/// The lane a key belongs to.
+///
+/// It reads only the key's first nine bytes, the room and the tag.
+///
+/// # Panics
+///
+/// On a key too short to hold a room and a tag.
+#[must_use]
+pub fn lane(key: &[u8]) -> Lane {
+	let (shortroomid, rest) = key
+		.split_first_chunk()
+		.expect("an obligation key leads with its room");
+
+	let tag = rest
+		.first()
+		.copied()
+		.expect("an obligation key carries its effect");
+
+	Lane {
+		shortroomid: ShortRoomId::from_be_bytes(*shortroomid),
+		tag,
+	}
+}
+
+/// The count whose retirement a record of `pdu_id` waits for.
+///
+/// It is the event's own count, or for a backfilled event the positive count
+/// allocated to it, of which its position is the negation.
+#[must_use]
+pub fn gate(pdu_id: &RawPduId) -> u64 {
+	match pdu_id.pdu_count() {
+		| PduCount::Normal(count) => count,
+		| PduCount::Backfilled(count) => count.unsigned_abs(),
+	}
+}
+
+/// The count an adopt-replies record waits for: that of the redaction whose
+/// rewrite seeded it, eight bytes big-endian.
+///
+/// A later seed for the same root overwrites the value with its own, larger
+/// count, so the one gate covers every redaction that seeded the record.
+///
+/// # Panics
+///
+/// On a value of any width but eight bytes.
+#[must_use]
+pub fn adoption_gate(value: &[u8]) -> u64 {
+	u64_from_bytes(value).expect("an adopt-replies value is eight bytes")
+}
+
+/// The value of a parked record.
+///
+/// When it is next due, in Unix milliseconds, and its failed attempts, both
+/// big-endian, then the record's own value.
+#[must_use]
+pub fn park(due: u64, attempts: u32, value: &[u8]) -> Parked {
+	due.to_be_bytes()
+		.into_iter()
+		.chain(attempts.to_be_bytes())
+		.chain(value.iter().copied())
+		.collect()
+}
+
+/// Splits a parked record's value into when it is due, its attempts, and the
+/// record's own value, borrowed from `parked`.
+///
+/// # Panics
+///
+/// On a value shorter than its twelve-byte head.
+#[must_use]
+pub fn unpark(parked: &[u8]) -> (u64, u32, &[u8]) {
+	let (due, rest) = parked
+		.split_first_chunk()
+		.expect("a parked value leads with when it is due");
+
+	let (attempts, value) = rest
+		.split_first_chunk()
+		.expect("a parked value carries its attempts");
+
+	(u64::from_be_bytes(*due), u32::from_be_bytes(*attempts), value)
+}

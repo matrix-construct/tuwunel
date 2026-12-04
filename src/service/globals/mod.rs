@@ -115,6 +115,15 @@ impl Service {
 	#[must_use]
 	pub fn current_count(&self) -> u64 { self.db.current_count() }
 
+	/// Whether the writes of sequence number `count` have retired.
+	///
+	/// Unlike [`Self::current_count`], an older count still pending does not
+	/// hold the answer back, so work gated on one event waits for that event
+	/// alone.
+	#[inline]
+	#[must_use]
+	pub fn count_retired(&self, count: u64) -> bool { self.db.count_retired(count) }
+
 	/// Returns a snapshot of the retired and dispatched counter frontiers.
 	///
 	/// The range start is the highest reader-visible number and the range end is the latest number

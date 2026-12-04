@@ -374,6 +374,20 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::RANDOM_SMALL
 	},
 	Descriptor {
+		name: "roomeffectpdu_obligation",
+		key_size_hint: Some(17),
+		val_size_hint: Some(0),
+		scan_flush_thresh: 1000,
+		..descriptor::SEQUENTIAL_SMALL
+	},
+	Descriptor {
+		name: "roomeffectpdu_parked",
+		key_size_hint: Some(17),
+		val_size_hint: Some(12),
+		scan_flush_thresh: 1000,
+		..descriptor::SEQUENTIAL_SMALL
+	},
+	Descriptor {
 		name: "roomid_knockedcount",
 		..descriptor::RANDOM_SMALL
 	},
