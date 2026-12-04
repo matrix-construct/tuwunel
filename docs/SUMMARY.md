@@ -1,10 +1,9 @@
 # Summary
 
-[👋 Help Us Help You](funding.md)
+- [Introduction](introduction.md)
 
 # Installation
 
-- [Introduction](introduction.md)
 - [Deployment](deploying.md)
   - [Migration](migrating.md)
   - [Configuration](configuration.md)
@@ -99,3 +98,4 @@
 ---
 
 [💕 Community Code of Conduct](CODE_OF_CONDUCT.md)
+[👋 Help Us Help You](funding.md)

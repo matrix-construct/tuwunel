@@ -153,7 +153,5 @@ homeserver. We publish the evidence needed for technical due diligence:
 
 For sponsorship and enterprise inquiries, contact
 [@jason:tuwunel.me](https://matrix.to/#/@jason:tuwunel.me) on Matrix or at
-<jasonzemos@gmail.com>. You can also contact
-[@june:woof.gay](https://matrix.to/#/@june:woof.gay) on Matrix or at
-<june@girlboss.ceo>. General project channels are listed on the
+<jasonzemos@gmail.com>. General project channels are listed on the
 [introduction page](introduction.md).
