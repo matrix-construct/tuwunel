@@ -164,9 +164,20 @@ baked self-signed certificate.
 A heterogeneous run does not match the homogeneous baseline in
 `tests/complement/results.jsonl`, so any interop selector switches the run to
 report-only: results land under `tests/complement/interop/` and the baseline
-gate is skipped. The run prints a pass/fail/skip summary instead. A dedicated
-interop baseline (to gate the Synapse-vs-Tuwunel matrix on regressions) is a
-natural follow-up.
+gate is skipped. The run prints a pass/fail/skip summary instead.
+
+The CI boards still diff each run against that homogeneous baseline, but with a
+list of expected differences laid over it, one file per direction:
+`tests/complement/interop/expected-forward.jsonl` and `expected-inverse.jsonl`.
+Each uses the row format of `results.jsonl`. It lists the tests whose result
+against Synapse reliably differs from Tuwunel against itself, with the result
+they reach against the peer. The board then shows a listed failure as known and
+a listed pass as stable, so its diff holds only changes from either.
+
+Add an entry only once a test differs the same way run after run. Remove it when
+the homogeneous result catches up. The job log warns about any entry that
+already matches the homogeneous baseline. Gating the interop runs on regressions
+remains a follow-up.
 
 ##### In CI
 

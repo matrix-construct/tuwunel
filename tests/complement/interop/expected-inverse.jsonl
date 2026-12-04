@@ -1,0 +1,8 @@
+{"Action":"pass","Test":"TestDeviceListUpdates/when_leaving_a_room_with_a_local_user"}
+{"Action":"pass","Test":"TestMSC3757OwnedState"}
+{"Action":"fail","Test":"TestPushRuleRoomUpgrade"}
+{"Action":"fail","Test":"TestPushRuleRoomUpgrade/parallel"}
+{"Action":"fail","Test":"TestPushRuleRoomUpgrade/parallel/manually_upgrading_a_room_carries_over_existing_push_rules_for_local_users"}
+{"Action":"pass","Test":"TestRemotePresence"}
+{"Action":"pass","Test":"TestRemotePresence/Presence_changes_are_also_reported_to_remote_room_members"}
+{"Action":"pass","Test":"TestRemotePresence/Presence_changes_to_UNAVAILABLE_are_reported_to_remote_room_members"}

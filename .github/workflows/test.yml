@@ -989,7 +989,7 @@ jobs:
       counterparty: ${{inputs.complement_interop_peer}}
       runner: ${{inputs.complement_runner}}
       script: interop_hs=hs1 interop=${{inputs.complement_interop_peer}} docker/complement.sh "${{inputs.complement_interop_run}}"
-      summariser: .github/workflows/summarise/complement_interop.sh
+      summariser: .github/workflows/summarise/complement_interop_inverse.sh
       results_path: tests/complement/interop/results.jsonl
       logs_path: tests/complement/interop/logs.jsonl
       runtime_metrics_path: tests/complement/interop/runtime_metrics.tar.zst

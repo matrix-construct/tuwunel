@@ -214,6 +214,7 @@ emit_digest() {
 		--arg sha "${GITHUB_SHA:-}" \
 		--arg ref "${GITHUB_REF_NAME:-}" \
 		--arg baseline "${baseline:-$results}" \
+		--arg expect "${interop_expect:-}" \
 		--argjson accept "$accept" --argjson error "$error" \
 		--argjson flaky "$flaky" --argjson skip "$skip" \
 		--argjson nprog "$nprog" --argjson nreg "$nreg" \
@@ -224,7 +225,7 @@ emit_digest() {
 		def lines: split("\n") | map(select(length > 0));
 		{
 			v: 1, track: $track, run_id: $run_id, run_attempt: $run_attempt,
-			sha: $sha, ref: $ref, baseline: $baseline,
+			sha: $sha, ref: $ref, baseline: $baseline, expect: $expect,
 			tally: {
 				accept: $accept, error: $error, flaky: $flaky, skip: $skip,
 				advance: $nprog, regress: $nreg, passing: $passing
