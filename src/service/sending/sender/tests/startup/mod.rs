@@ -1,3 +1,4 @@
+mod local;
 mod pacing;
 mod performance;
 mod shard;
@@ -14,7 +15,7 @@ use tuwunel_core::{Result, config::Figment};
 use super::{SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, enqueue, pdu_id};
 use crate::{
 	federation::{Classification, ShouldAttempt},
-	sending::{Destination, SendingEvent},
+	sending::{Destination, SendingEvent, sender::wake::is_armed},
 	test_utils::fixture,
 };
 
@@ -38,12 +39,12 @@ async fn boot_arms_pending_and_queued_work_without_losing_active_ownership() -> 
 
 	enqueue(sending, &blocked, SendingEvent::Pdu(pdu_id(4)));
 	enqueue(sending, &armed, SendingEvent::Pdu(pdu_id(5)));
-	enqueue(sending, &Destination::Appservice("bridge".into()), SendingEvent::Pdu(pdu_id(6)));
-	enqueue(
-		sending,
-		&Destination::Push("@user:localhost".try_into()?, "key".into()),
-		SendingEvent::BadgeRefresh,
-	);
+
+	let bridge = Destination::Appservice("bridge".into());
+	let badge = Destination::Push("@user:localhost".try_into()?, "key".into());
+
+	enqueue(sending, &bridge, SendingEvent::Pdu(pdu_id(6)));
+	enqueue(sending, &badge, SendingEvent::BadgeRefresh);
 
 	let Destination::Federation(server) = &blocked else {
 		unreachable!();
@@ -80,7 +81,9 @@ async fn boot_arms_pending_and_queued_work_without_losing_active_ownership() -> 
 	let finished = Instant::now();
 
 	assert!(futures.is_empty());
-	assert_eq!(wakes.len(), 4);
+	assert_eq!(wakes.len(), 5);
+	assert!(is_armed(&wakes, &bridge));
+	assert!(!is_armed(&wakes, &badge));
 	assert!(matches!(statuses.get(&pending), Some(TransactionStatus::Pending)));
 	assert!(!statuses.contains_key(&queued));
 	assert!(!statuses.contains_key(&blocked));

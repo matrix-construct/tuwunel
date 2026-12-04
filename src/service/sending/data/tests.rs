@@ -4,7 +4,7 @@ use futures::{StreamExt, future::ready};
 use ruma::ServerName;
 use tuwunel_core::{Error, Result, config::Figment, itertools::Itertools, utils::TryReadyExt};
 
-use super::{Data, Key, queued_destinations, replace_key};
+use super::{Data, Key, copied_key, queued_destinations};
 use crate::{sending::Destination, test_utils::fixture};
 
 #[derive(Default)]
@@ -131,11 +131,6 @@ fn count_key(counts: &Counts) {
 		counts.max_keys.is_none_or(|limit| count <= limit),
 		"key bound exceeded: {count}"
 	);
-}
-
-fn copied_key(mut lower: Key, row: &[u8]) -> Key {
-	replace_key(&mut lower, row);
-	lower
 }
 
 fn assert_counts(counts: &Counts, destinations: usize) {

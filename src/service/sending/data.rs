@@ -20,12 +20,14 @@ use futures::{
 };
 use ruma::{OwnedServerName, ServerName, UserId};
 use tuwunel_core::{
-	Error, Result, at, implement, utils,
+	Error, Result, at, implement,
+	itertools::Itertools,
 	utils::{
-		IterStream, ReadyExt, TryReadyExt,
+		BoolExt, IterStream, ReadyExt, TryReadyExt,
 		bytes::prefix_successor,
 		str_from_bytes,
 		stream::{TryIgnore, WidebandExt},
+		string_from_bytes,
 		time::now_secs,
 	},
 };
@@ -45,6 +47,12 @@ pub(super) type SendingItem = (Key, SendingEvent);
 pub(super) type QueueItem = (Key, SendingEvent);
 pub(super) type Key = Vec<u8>;
 pub(super) type Keys = Vec<Key>;
+
+/// The first queue key a push or appservice destination can have.
+///
+/// Push keys (`$`) sort before appservice keys (`+`), and both before every
+/// server name.
+const LOCAL_START: &[u8] = b"$";
 
 const PARK_BASE: Duration = Duration::from_hours(1);
 const PARK_LIMIT: Duration = Duration::from_hours(24);
@@ -489,6 +497,37 @@ where
 	queued_destinations(move |key| self.seek_queued_key(key), owns)
 }
 
+/// Streams distinct queued push and appservice destinations that `accepts`
+/// takes.
+///
+/// A push destination whose queue holds only badge refreshes is passed over:
+/// the badge scan handles it. Each destination costs one seek, reading its
+/// first row; an accepted push destination whose first row is a badge refresh
+/// needs a second seek, read up to its first other row or the end of its
+/// prefix.
+#[implement(Data)]
+pub(super) fn queued_local_destinations<'a, F>(
+	&'a self,
+	accepts: F,
+) -> impl Stream<Item = Result<Destination>> + Send + 'a
+where
+	F: Fn(&Destination) -> bool + Copy + Send + 'a,
+{
+	unfold((Some(LOCAL_START.to_vec()), accepts), async |(lower, accepts)| {
+		let lower = lower?;
+		let (item, next) = match self.seek_queued_row(lower).await {
+			| Ok(Some((key, badge))) if is_local(&key) =>
+				self.queued_local_destination(key, badge, accepts)
+					.await,
+			| Ok(_) => return None,
+			| Err(error) => (Err(error), None),
+		};
+
+		Some((item, (next, accepts)))
+	})
+	.ready_filter_map(Result::transpose)
+}
+
 fn queued_destinations<S, F, C>(
 	seek: S,
 	owns: C,
@@ -537,6 +576,71 @@ fn queued_destination(
 	(destination, prefix_successor(prefix))
 }
 
+/// Reads the push or appservice destination whose first queued key is `key`,
+/// `badge` when that row is a badge refresh.
+///
+/// Returns it when `accepts` takes it and, for push, its queue holds more than
+/// badge refreshes, with the cursor past its prefix.
+#[implement(Data)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn queued_local_destination<F>(
+	&self,
+	key: Key,
+	badge: bool,
+	accepts: F,
+) -> (Result<Option<Destination>>, Option<Key>)
+where
+	F: Fn(&Destination) -> bool,
+{
+	let push = key.starts_with(b"$");
+	let delimiter = key
+		.iter()
+		.positions(|byte| *byte == u8::MAX)
+		.nth(usize::from(push));
+
+	let Some(end) = delimiter else {
+		let error = Error::bad_database("Queued key has no destination delimiter");
+
+		return (Err(error), Some(after_key(key)));
+	};
+
+	let prefix = truncate_key(key, end.saturating_add(1));
+	let destination = match parse_destination(&prefix) {
+		| Ok((destination, _)) => destination,
+		| Err(error) => return (Err(error), prefix_successor(prefix)),
+	};
+
+	let accepted = accepts(&destination);
+	let scan = accepted && push && badge;
+	let wanted = scan
+		.then_async(|| self.queues_more_than_badges(&prefix))
+		.await
+		.unwrap_or(Ok(accepted));
+
+	(wanted.map(|wanted| wanted.then_some(destination)), prefix_successor(prefix))
+}
+
+#[implement(Data)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn queues_more_than_badges(&self, prefix: &[u8]) -> Result<bool> {
+	// A cursor error repeats on every poll, so the first one ends the scan.
+	let rows = self
+		.servernameevent_data
+		.raw_stream_from(prefix)
+		.ready_take_while(|row| {
+			row.as_ref()
+				.map_or(true, |(key, _)| key.starts_with(prefix))
+		})
+		.ready_filter_map(|row| match row {
+			| Ok((_, value)) if value == [TAG_BADGE_REFRESH] => None,
+			| row => row.map(|_| true).into(),
+		});
+
+	pin!(rows).next().await.unwrap_or(Ok(false))
+}
+
+fn is_local(key: &[u8]) -> bool { matches!(key.first(), Some(b'$' | b'+')) }
+
 fn single_key(mut key: Key, byte: u8) -> Key {
 	key.clear();
 	key.push(byte);
@@ -553,26 +657,36 @@ fn truncate_key(mut key: Key, len: usize) -> Key {
 	key
 }
 
+/// Seeks the first queued key at or after `key`, returning it in `key`'s
+/// buffer.
+///
+/// The cursor's key is copied out before the cursor drops.
 #[implement(Data)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn seek_queued_key(&self, mut key: Key) -> Result<Option<Key>> {
-	// The cursor callback copies into the owned seek buffer before its drop.
-	let found = pin!(
-		self.servernameevent_data
-			.raw_keys_from(&key)
-			.map(|item| item.map(|bytes| replace_key(&mut key, bytes)))
-	)
-	.next()
-	.await
-	.transpose()?
-	.is_some();
+async fn seek_queued_key(&self, key: Key) -> Result<Option<Key>> {
+	let mut keys = pin!(self.servernameevent_data.raw_keys_from(&key));
+	let found = keys.next().await.transpose()?;
 
-	Ok(found.then_some(key))
+	Ok(found.map(|bytes| copied_key(key, bytes)))
 }
 
-fn replace_key(key: &mut Key, bytes: &[u8]) {
+/// Seeks the first queued row at or after `key`, returning its key in `key`'s
+/// buffer and whether the row is a badge refresh.
+///
+/// The cursor's key is copied out before the cursor drops.
+#[implement(Data)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn seek_queued_row(&self, key: Key) -> Result<Option<(Key, bool)>> {
+	let mut rows = pin!(self.servernameevent_data.raw_stream_from(&key));
+	let found = rows.next().await.transpose()?;
+
+	Ok(found.map(|(bytes, value)| (copied_key(key, bytes), value == [TAG_BADGE_REFRESH])))
+}
+
+fn copied_key(mut key: Key, bytes: &[u8]) -> Key {
 	key.clear();
 	key.extend_from_slice(bytes);
+	key
 }
 
 #[implement(Data)]
@@ -612,80 +726,73 @@ pub(super) fn parse_servercurrentevent(
 	key: &[u8],
 	value: &[u8],
 ) -> Result<(Destination, SendingEvent)> {
-	// Appservices start with a plus
-	Ok::<_, Error>(if key.starts_with(b"+") {
-		let mut parts = key[1..].splitn(2, |&b| b == 0xFF);
+	let (destination, event) = parse_destination(key)?;
+	let decoded = match (&destination, value) {
+		| (_, []) => SendingEvent::Pdu(event.into()),
+		| (Destination::Appservice(_), [TAG_TO_DEVICE, ..]) =>
+			SendingEvent::ToDevice(value.into()),
+		| (Destination::Appservice(_), [TAG_DEVICE_LIST_CHANGED, ..]) =>
+			SendingEvent::DeviceListChanged(value.into()),
+		| (Destination::Push(..), [TAG_BADGE_REFRESH]) => SendingEvent::BadgeRefresh,
+		| _ => SendingEvent::Edu(value.into()),
+	};
 
-		let server = parts
-			.next()
-			.expect("splitn always returns one element");
-		let event = parts
-			.next()
-			.ok_or_else(|| Error::bad_database("Invalid bytes in servercurrentpdus."))?;
+	Ok((destination, decoded))
+}
 
-		let server = utils::string_from_bytes(server).map_err(|_| {
-			Error::bad_database("Invalid server bytes in server_currenttransaction")
-		})?;
+/// Parses the destination a queue key leads with.
+///
+/// Returns it with the rest of the key, the event's part; a destination's
+/// prefix alone leaves that part empty.
+fn parse_destination(key: &[u8]) -> Result<(Destination, &[u8])> {
+	match key.split_first() {
+		| Some((b'+', rest)) => {
+			let (id, event) = split_delimited(rest)?;
+			let id = string_from_bytes(id).map_err(|_| {
+				Error::bad_database("Invalid server bytes in server_currenttransaction")
+			})?;
 
-		let decoded = match value {
-			| [] => SendingEvent::Pdu(event.into()),
-			| [TAG_TO_DEVICE, ..] => SendingEvent::ToDevice(value.into()),
-			| [TAG_DEVICE_LIST_CHANGED, ..] => SendingEvent::DeviceListChanged(value.into()),
-			| _ => SendingEvent::Edu(value.into()),
-		};
+			Ok((Destination::Appservice(id), event))
+		},
+		| Some((b'$', rest)) => {
+			let (user, rest) = split_delimited(rest)?;
+			let user = str_from_bytes(user)
+				.map_err(|_| Error::bad_database("Invalid user string in servercurrentevent"))?;
 
-		(Destination::Appservice(server), decoded)
-	} else if key.starts_with(b"$") {
-		let mut parts = key[1..].splitn(3, |&b| b == 0xFF);
+			let user_id = UserId::parse(user)
+				.map_err(|_| Error::bad_database("Invalid user id in servercurrentevent"))?;
 
-		let user = parts
-			.next()
-			.expect("splitn always returns one element");
+			let (pushkey, event) = split_delimited(rest)?;
+			let pushkey = string_from_bytes(pushkey)
+				.map_err(|_| Error::bad_database("Invalid pushkey in servercurrentevent"))?;
 
-		let user_string = str_from_bytes(user)
-			.map_err(|_| Error::bad_database("Invalid user string in servercurrentevent"))?;
+			Ok((Destination::Push(user_id, pushkey), event))
+		},
+		| _ => {
+			let (server, event) = split_delimited(key)?;
+			let server = str_from_bytes(server).map_err(|_| {
+				Error::bad_database("Invalid server bytes in server_currenttransaction")
+			})?;
 
-		let user_id = UserId::parse(user_string)
-			.map_err(|_| Error::bad_database("Invalid user id in servercurrentevent"))?;
-
-		let pushkey = parts
-			.next()
-			.ok_or_else(|| Error::bad_database("Invalid bytes in servercurrentpdus."))?;
-		let pushkey_string = utils::string_from_bytes(pushkey)
-			.map_err(|_| Error::bad_database("Invalid pushkey in servercurrentevent"))?;
-
-		let event = parts
-			.next()
-			.ok_or_else(|| Error::bad_database("Invalid bytes in servercurrentpdus."))?;
-
-		(Destination::Push(user_id, pushkey_string), match value {
-			| [] => SendingEvent::Pdu(event.into()),
-			| [tag] if *tag == TAG_BADGE_REFRESH => SendingEvent::BadgeRefresh,
-			| _ => SendingEvent::Edu(value.into()),
-		})
-	} else {
-		let mut parts = key.splitn(2, |&b| b == 0xFF);
-
-		let server = parts
-			.next()
-			.expect("splitn always returns one element");
-		let event = parts
-			.next()
-			.ok_or_else(|| Error::bad_database("Invalid bytes in servercurrentpdus."))?;
-
-		let server = utils::string_from_bytes(server).map_err(|_| {
-			Error::bad_database("Invalid server bytes in server_currenttransaction")
-		})?;
-
-		(
-			Destination::Federation(OwnedServerName::parse(&server).map_err(|_| {
+			let server = OwnedServerName::parse(server).map_err(|_| {
 				Error::bad_database("Invalid server string in server_currenttransaction")
-			})?),
-			if value.is_empty() {
-				SendingEvent::Pdu(event.into())
-			} else {
-				SendingEvent::Edu(value.into())
-			},
-		)
-	})
+			})?;
+
+			Ok((Destination::Federation(server), event))
+		},
+	}
+}
+
+/// Splits `bytes` around its first `0xFF`.
+fn split_delimited(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
+	let mut parts = bytes.splitn(2, |&byte| byte == u8::MAX);
+	let head = parts
+		.next()
+		.expect("splitn always returns one element");
+
+	let tail = parts
+		.next()
+		.ok_or_else(|| Error::bad_database("Invalid bytes in servercurrentpdus."))?;
+
+	Ok((head, tail))
 }

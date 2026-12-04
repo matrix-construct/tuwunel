@@ -37,6 +37,11 @@ use tuwunel_service::{
 	sending::{Destination, SendingEvent},
 };
 
+use self::stub::{Stub, parse, recv_txn, register, serve};
+
+#[path = "appservice/stub.rs"]
+mod stub;
+
 type CapturedRequest = (String, Vec<u8>);
 type CaptureRx = UnboundedReceiver<CapturedRequest>;
 type CaptureTx = UnboundedSender<CapturedRequest>;
@@ -55,6 +60,8 @@ const MISSING_PUSHER_EVENT_ID: &str = "$push-missing:remote.example";
 const PERMANENT_EVENT_ID: &str = "$push-permanent:remote.example";
 const RETRY_EVENT_ID_1: &str = "$push-retry-one:remote.example";
 const RETRY_EVENT_ID_2: &str = "$push-retry-two:remote.example";
+const COLD_EVENT_ID: &str = "$push-cold:remote.example";
+const COLD_APPSERVICE: &str = "cold-drain";
 const SENDER: &str = "@alice:remote.example";
 const NOTIFY_PATH: &str = "/_matrix/push/v1/notify";
 const PUSH_FIXTURE_SHORT_ROOM_ID: u64 = 0x543;
@@ -82,10 +89,38 @@ struct Fixture<'a> {
 	room_id: &'a str,
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+
+struct BadgeRecovery {
+	destination: Destination,
+	rx: CaptureRx,
+	_stub: AbortOnDrop,
+}
+
+struct PushRetry {
+	destination: Destination,
+	first_id: RawPduId,
+	second_id: RawPduId,
+	permits: UnboundedSender<()>,
+	rx: CaptureRx,
+	_stub: AbortOnDrop,
+}
+
+struct ColdDrain {
+	push: Destination,
+	appservice: Destination,
+	bridge_url: String,
+	gateway: CaptureRx,
+	bridge: CaptureRx,
+	_gateway: AbortOnDrop,
+	_bridge: AbortOnDrop,
+}
+
 /// Exercises the homeserver's Push Gateway API client role end to end against a
-/// stub gateway: delayed-start badge recovery, URL validation, the full and
-/// event-id-only notification formats, and the pushkey removal that honoring
-/// the gateway `rejected` list requires.
+/// stub gateway: the startup drain of a push alert and an appservice event
+/// queued without a dispatch, delayed-start badge recovery, URL validation, the
+/// full and event-id-only notification formats, and the pushkey removal that
+/// honoring the gateway `rejected` list requires.
 ///
 /// One server boot runs the cases sequentially.
 #[test]
@@ -105,6 +140,7 @@ fn pusher_notify() -> Result {
 		let services = Services::build(server.server.clone()).await?;
 		let mut recovery = prepare_badge_recovery(&services).await?;
 		let mut push_retry = prepare_push_retry(&services).await?;
+		let mut cold = prepare_cold_drain(&services).await?;
 		let services = services.start().await?;
 		_ = server
 			.services
@@ -113,6 +149,7 @@ fn pusher_notify() -> Result {
 			.insert(services.clone());
 
 		let outcome = async {
+			verify_cold_drain(&services, &mut cold).await?;
 			verify_badge_recovery(&services, &mut recovery).await?;
 			verify_push_retry(&services, &mut push_retry).await?;
 			verify_badge_retry(&services).await?;
@@ -137,25 +174,8 @@ fn pusher_notify() -> Result {
 	result
 }
 
-struct AbortOnDrop(JoinHandle<()>);
-
 impl Drop for AbortOnDrop {
 	fn drop(&mut self) { self.0.abort(); }
-}
-
-struct BadgeRecovery {
-	destination: Destination,
-	rx: CaptureRx,
-	_stub: AbortOnDrop,
-}
-
-struct PushRetry {
-	destination: Destination,
-	first_id: RawPduId,
-	second_id: RawPduId,
-	permits: UnboundedSender<()>,
-	rx: CaptureRx,
-	_stub: AbortOnDrop,
 }
 
 async fn prepare_badge_recovery(services: &Services) -> Result<BadgeRecovery> {
@@ -231,6 +251,101 @@ async fn prepare_push_retry(services: &Services) -> Result<PushRetry> {
 		rx,
 		_stub: stub,
 	})
+}
+
+/// Queues a push alert and an appservice event with no dispatch.
+///
+/// Written before the start, the rows reach the sender only through its
+/// startup; the appservice registers after it (`verify_cold_drain`).
+async fn prepare_cold_drain(services: &Services) -> Result<ColdDrain> {
+	let server_name = services.globals.server_name();
+	let user = UserId::parse_with_server_name("cold-drain", server_name)?;
+	let pushkey = "pk-cold-drain";
+	let room_id = OwnedRoomId::from_parts('!', "cold-drain", Some(server_name.as_str()))?;
+
+	let gateway = TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}{NOTIFY_PATH}", gateway.local_addr()?);
+	let action = pusher_action(pushkey, url, false, true);
+
+	services
+		.pusher
+		.set_pusher(&user, device_id!("COLDDRAIN"), &action)
+		.await?;
+
+	let (tx, gateway_rx) = unbounded_channel();
+	let gateway = AbortOnDrop(spawn(stub_gateway(gateway, tx, r#"{"rejected":[]}"#.to_owned())));
+
+	let bridge = TcpListener::bind("127.0.0.1:0").await?;
+	let bridge_url = format!("http://{}", bridge.local_addr()?);
+	let (tx, bridge_rx) = unbounded_channel();
+	let bridge = AbortOnDrop(spawn(serve(bridge, tx)));
+
+	let pdu_id = persist_message_pdu(services, &room_id, COLD_EVENT_ID, 5)?;
+	let queue = services.db.get("servernameevent_data")?;
+
+	// A queued PDU row: the destination's key prefix, then the PDU's id, and no value.
+	let push_key: [&[u8]; 6] =
+		[b"$", user.as_bytes(), &[0xFF], pushkey.as_bytes(), &[0xFF], pdu_id.as_ref()];
+
+	let bridge_key: [&[u8]; 4] = [b"+", COLD_APPSERVICE.as_bytes(), &[0xFF], pdu_id.as_ref()];
+
+	queue.insert(&push_key.concat(), b"");
+	queue.insert(&bridge_key.concat(), b"");
+
+	Ok(ColdDrain {
+		push: Destination::Push(user, pushkey.to_owned()),
+		appservice: Destination::Appservice(COLD_APPSERVICE.to_owned()),
+		bridge_url,
+		gateway: gateway_rx,
+		bridge: bridge_rx,
+		_gateway: gateway,
+		_bridge: bridge,
+	})
+}
+
+/// Both cold rows reach their receivers with no traffic, and both queues empty.
+///
+/// A send that beats the appservice's registration fails and retries on the
+/// appservice timer.
+async fn verify_cold_drain(services: &Services, cold: &mut ColdDrain) -> Result {
+	let stub = Stub {
+		id: COLD_APPSERVICE,
+		url: &cold.bridge_url,
+		sender_localpart: "_cold",
+		users: "@_cold_.*",
+		msc3202: false,
+	};
+
+	register(services, &stub).await?;
+
+	let (path, body) = recv(&mut cold.gateway).await?;
+
+	if path != NOTIFY_PATH {
+		return Err!("cold push notification hit unexpected path {path}");
+	}
+
+	let event_id = captured_event_id(&body)?;
+
+	if event_id.as_str() != COLD_EVENT_ID {
+		return Err!("cold push notification carried {event_id}");
+	}
+
+	let (_, body) = recv_txn(&mut cold.bridge).await?;
+	let delivered = parse(&body)?
+		.get("events")
+		.and_then(Value::as_array)
+		.is_some_and(|events| {
+			events
+				.iter()
+				.any(|event| event.get("event_id") == Some(&json!(COLD_EVENT_ID)))
+		});
+
+	if !delivered {
+		return Err!("cold appservice transaction lacked {COLD_EVENT_ID}");
+	}
+
+	wait_for_queue_cleanup(services, &cold.push).await?;
+	wait_for_queue_cleanup(services, &cold.appservice).await
 }
 
 async fn verify_badge_recovery(services: &Services, recovery: &mut BadgeRecovery) -> Result {
