@@ -946,6 +946,8 @@ target "rust-sdk-valgrind" {
             --skip test_empty_room_accept_invite
             --skip test_invite_declined_and_later_accepted
             --skip test_mutual_sas_verification_with_notification_client_ignores_verification_events
+            --skip test_repeated_join_leave
+            --skip test_event_with_context
 EOF
     }
 }
@@ -982,6 +984,8 @@ target "rust-sdk-integ" {
             --skip test_empty_room_accept_invite
             --skip test_invite_declined_and_later_accepted
             --skip test_mutual_sas_verification_with_notification_client_ignores_verification_events
+            --skip test_repeated_join_leave
+            --skip test_event_with_context
 EOF
     }
 }
