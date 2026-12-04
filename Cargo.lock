@@ -5427,6 +5427,7 @@ name = "tuwunel_api_admin"
 version = "2.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "const-str",
  "ctor",
  "dtor",
