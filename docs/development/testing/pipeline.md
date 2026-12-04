@@ -212,10 +212,12 @@ self-signed certificate. In order, the script:
    403.
 
 The first failing step fails the job. On success the script writes one row to
-`tests/mas/results.jsonl`, which the job summary shows. There is no stored
-baseline, so the script's exit status decides the job. The results and the
-Tuwunel and MAS container logs are uploaded as artifacts (`mas_results-*`,
-`mas_output-*` and `mas_worker_log-*`).
+`tests/mas/results.jsonl`, with the target, the outcome and the provisioned user
+and device. The job summary shows only the verdict, as a one-cell board. The
+whole row is in the `mas_results-*` artifact. There is no stored baseline. The
+board expects the target to pass and lists a failed one in red below it, but the
+script's exit status decides the job. The Tuwunel and MAS container logs are
+uploaded as `mas_output-*` and `mas_worker_log-*`.
 
 - Switch: `enable_test_mas` in `main.yml`, on by default
 - Bake target: `mas-testee` (`bench` profile, `logging` feature set,
