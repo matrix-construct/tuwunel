@@ -107,6 +107,20 @@ pub(super) fn set_thread_latest(
 	root
 }
 
+/// Resets a root's `m.thread` summary to count its latest reply alone.
+///
+/// The rest of the summary goes, as when the thread emptied before that reply
+/// joined it.
+pub(super) fn restart_thread_bundle(mut root: CanonicalJsonObject) -> CanonicalJsonObject {
+	if let Some(thread) = thread_bundle_mut(&mut root) {
+		thread.retain(|field, _| field == "latest_event");
+		thread.insert("count".into(), CanonicalJsonValue::Integer(uint!(1).into()));
+		thread.insert("current_user_participated".into(), CanonicalJsonValue::Bool(true));
+	}
+
+	root
+}
+
 pub(super) fn omit_thread_latest(mut root: CanonicalJsonObject) -> CanonicalJsonObject {
 	if thread_count(&root).is_none_or(|count| count == uint!(0)) {
 		return remove_thread_bundle(root);

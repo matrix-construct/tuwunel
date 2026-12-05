@@ -38,8 +38,10 @@ pub(super) struct Purge<'a> {
 /// `delete_local_events` is set. Forward extremities are untouched, while
 /// search, relation, and retained-original data are removed for each deleted
 /// event; an error can stop the operation after partial progress. Purge holds
-/// each event's evaluation lock while it deletes the event's row, its search
-/// rows and its outstanding obligations in one write.
+/// each event's evaluation lock and the room's insert lock while it deletes the
+/// event's row, its search rows and its outstanding obligations in one write.
+/// The insert lock keeps a thread root or a relation's target in place from an
+/// append's lookup through its commit.
 #[implement(super::Service)]
 pub async fn purge_history(
 	&self,
@@ -95,7 +97,10 @@ pub async fn purge_history(
 				text: text.as_deref(),
 			};
 
+			let insert_lock = self.mutex_insert.lock(room_id).await;
+
 			self.purge_txn(purge).execute();
+			drop(insert_lock);
 
 			self.services
 				.pdu_metadata

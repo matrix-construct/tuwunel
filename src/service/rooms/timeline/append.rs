@@ -11,11 +11,7 @@ use ruma::{
 	events::{
 		TimelineEventType,
 		receipt::ReceiptThread,
-		relation::RelationType,
-		room::{
-			encrypted::Relation,
-			member::{MembershipState, RoomMemberEventContent},
-		},
+		room::member::{MembershipState, RoomMemberEventContent},
 	},
 };
 use tuwunel_core::{
@@ -32,10 +28,7 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-use super::{
-	BorrowedText, ExtractRelatesTo, ExtractRelatesToEventId, MessageBody, RoomMutexGuard,
-	bias_count,
-};
+use super::{BorrowedText, MessageBody, RoomMutexGuard, bias_count};
 use crate::{
 	admin::CommandInput,
 	pusher::{Counters, Reset},
@@ -125,7 +118,6 @@ pub(super) struct Placement<'a> {
 type Band<'a> = SmallVec<[&'a EventId; 1]>;
 
 struct Appended<'a> {
-	pdu_id: RawPduId,
 	pdu: &'a PduEvent,
 	shortroomid: ShortRoomId,
 	count: PduCount,
@@ -210,16 +202,19 @@ where
 /// This method performs no authentication. One transaction commits the
 /// accepted row, event mapping, outlier removal and timestamp index, the
 /// references to the event's predecessors, the replacement of the room's
-/// forward extremities by `leafs`, and records of the search work of a message
-/// or a topic and of the appservice handoff of an event a registration may
-/// receive. Those two run after the event's count retires. A failed read of the
-/// old extremities returns its error with none of that transaction written;
-/// what a caller wrote ahead of the append, such as the event's state, stays.
+/// forward extremities by `leafs`, the event's relations and thread recording,
+/// and records of the search work of a message or a topic and of the appservice
+/// handoff of an event a registration may receive. Those two run after the
+/// event's count retires. A failed read of the old extremities returns its
+/// error with none of that transaction written; what a caller wrote ahead of
+/// the append, such as the event's state, stays.
 ///
 /// Later cache, notification, and membership work is not part of that
-/// transaction, so an error can be returned after the event is stored. Any
-/// prepared current state is installed before the event's stream count retires,
-/// including when a later timeline effect returns an error.
+/// transaction, so an error can be returned after the event is stored. A thread
+/// root that cannot be read leaves the reply stored outside its thread, and its
+/// read error is returned when no later effect returns one. Any prepared current
+/// state is installed before the event's stream count retires, including when a
+/// later timeline effect returns an error.
 #[implement(super::Service)]
 pub fn append_pdu<'a, Leafs>(
 	&'a self,
@@ -297,6 +292,10 @@ where
 	let (room_id, user_id) = (pdu.room_id(), pdu.sender());
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
+	// Backfill and purge place and remove events under the insert lock, so the
+	// events these reads find stand until the write; no count is held yet.
+	let related = self.related(pdu, shortroomid).await;
+
 	// Before the count, so the stamps of the sender's resets reach the database in count order.
 	let counters = self
 		.services
@@ -318,6 +317,7 @@ where
 
 	let count = PduCount::Normal(*next_count);
 	let pdu_id: RawPduId = PduId { shortroomid, count }.into();
+	let (txn, threaded) = self.stage_related(txn, related, pdu_id, pdu);
 	let staging = self
 		.services
 		.obligations
@@ -359,13 +359,7 @@ where
 		.log_err()
 		.ok();
 
-	let appended = Appended {
-		pdu_id,
-		pdu,
-		shortroomid,
-		count,
-		replaced_join,
-	};
+	let appended = Appended { pdu, shortroomid, count, replaced_join };
 
 	let (effects, staging) = self
 		.append_pdu_effects_staged(appended, state_lock, staging)
@@ -386,9 +380,18 @@ where
 	// Retires the count, then wakes the runner for the records staged under it.
 	drop(staging);
 
+	// An effect's error takes precedence, so the thread's error it hides is logged.
+	let adoption_root = effects.inspect_err(|_| {
+		if let Err(error) = &threaded {
+			debug_warn!(%error, "Reply left out of its thread");
+		}
+	})?;
+
+	threaded?;
+
 	// The runner would wait for the room's state lock held here, so adopting
 	// now records the root's replies before any later reply.
-	if let Some(root) = effects? {
+	if let Some(root) = adoption_root {
 		self.services
 			.obligations
 			.run_adoption(&root)
@@ -620,13 +623,7 @@ async fn stage_sender_read(
 #[implement(super::Service)]
 async fn append_pdu_effects(
 	&self,
-	Appended {
-		pdu_id,
-		pdu,
-		shortroomid,
-		count,
-		replaced_join,
-	}: Appended<'_>,
+	Appended { pdu, shortroomid, count, replaced_join }: Appended<'_>,
 	state_lock: &RoomMutexGuard,
 	staging: &mut Staging<'_>,
 ) -> Result<Option<RawPduId>> {
@@ -640,61 +637,6 @@ async fn append_pdu_effects(
 				.await?,
 		| TimelineEventType::RoomMessage => self.maybe_queue_admin_command(pdu).await?,
 		| _ => {},
-	}
-
-	if let Ok(content) = pdu.get_content::<ExtractRelatesToEventId>()
-		&& let Ok(related_pducount) = self
-			.get_pdu_count(&content.relates_to.event_id)
-			.await
-	{
-		self.services
-			.pdu_metadata
-			.add_relation(count, related_pducount);
-	}
-
-	if let Ok(content) = pdu.get_content::<ExtractRelatesTo>() {
-		match content.relates_to {
-			| Relation::Reply(ruma::events::relation::Reply { in_reply_to }) => {
-				// We need to do it again here, because replies don't have
-				// event_id as a top level field
-				if let Ok(related_pducount) = self.get_pdu_count(&in_reply_to.event_id).await {
-					self.services
-						.pdu_metadata
-						.add_relation(count, related_pducount);
-				}
-			},
-			| Relation::Thread(thread) => {
-				self.services
-					.threads
-					.add_to_thread(&thread.event_id, pdu_id, pdu)
-					.await?;
-			},
-			| Relation::Replacement(replacement) => {
-				self.services
-					.pdu_metadata
-					.add_typed_relation(
-						shortroomid,
-						count,
-						&replacement.event_id,
-						pdu,
-						RelationType::Replacement,
-					)
-					.await;
-			},
-			| Relation::Reference(reference) => {
-				self.services
-					.pdu_metadata
-					.add_typed_relation(
-						shortroomid,
-						count,
-						&reference.event_id,
-						pdu,
-						RelationType::Reference,
-					)
-					.await;
-			},
-			| _ => {}, // TODO: Aggregate other types
-		}
 	}
 
 	Ok(adoption_root)

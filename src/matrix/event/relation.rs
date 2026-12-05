@@ -51,11 +51,16 @@ impl<E: Event> RelationTypeEqual<E> for RelationType {
 ///
 /// Any non-null `rel_type` counts unread, so one the typed relations cannot
 /// parse still counts, while a plain reply names none. Content that does not
-/// decode, or whose `m.relates_to` is neither null nor an object, counts too, so
-/// an unreadable relation never passes for none.
+/// decode, content that is no object, or an `m.relates_to` that is neither null
+/// nor an object, counts too, so an unreadable relation never passes for none.
 pub(super) fn has_rel_type<E: Event>(event: &E) -> bool {
-	from_str(event.content().get())
-		.map_or(true, |content: ChildContent<'_>| content.relates_to.is_some_and(names_rel_type))
+	let content = event.content().get();
+
+	// A derived struct also takes an array's items by position.
+	!content.starts_with('{')
+		|| from_str(content).map_or(true, |content: ChildContent<'_>| {
+			content.relates_to.is_some_and(names_rel_type)
+		})
 }
 
 /// Whether a present `m.relates_to` names a relation type.

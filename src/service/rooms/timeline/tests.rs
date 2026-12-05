@@ -54,6 +54,8 @@ use crate::{
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
+mod related;
+
 /// The body each batch test stages.
 const MESSAGE_BODY: &str = "Batched words";
 

@@ -23,13 +23,19 @@ use tuwunel_core::{
 		u64_from_u8,
 	},
 };
-use tuwunel_database::keyval::Key;
+use tuwunel_database::{Txn, keyval::Key};
 use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId, event::RelationTypeEqual};
 
 use super::{Service, is_ignored_event};
 use crate::{integrity::undecodable_as, rooms::short::ShortRoomId};
 
 type StartKey = ArrayVec<u8, 16>;
+
+/// A `tofrom_relation` row's key: the target's count, then the relating event's.
+///
+/// The target's count leads, so a scan of one target's prefix walks the events
+/// relating to it in order.
+type RelationKey = ArrayVec<u8, 16>;
 
 /// One row of a checked relation walk.
 ///
@@ -88,21 +94,44 @@ pub struct RequesterQuery<'a> {
 	pub ignored: Option<&'a IgnoredUserListEventContent>,
 }
 
+/// Records that the event at `from` relates to the event at `to`.
+///
+/// This commits before returning; to commit the record with an event's row,
+/// stage it through `stage_relation`. A relation with a backfilled event on
+/// either side is not recorded.
 #[implement(Service)]
 #[tracing::instrument(skip(self, from, to), level = "debug")]
 pub fn add_relation(&self, from: PduCount, to: PduCount) {
-	const BUFSIZE: usize = size_of::<u64>() * 2;
-
-	match (from, to) {
-		| (PduCount::Normal(from), PduCount::Normal(to)) => {
-			let key: &[u64] = &[to, from];
-
-			self.db
-				.tofrom_relation
-				.aput_raw::<BUFSIZE, _, _>(key, []);
-		},
-		| _ => {}, // TODO: Relations with backfilled pdus
+	if let Some(key) = relation_key(from, to) {
+		self.db.tofrom_relation.insert(&key, []);
 	}
+}
+
+/// Stages the record that the event at `from` relates to the event at `to`
+/// into `txn`, as `add_relation` writes it.
+///
+/// A backfilled event on either side leaves `txn` unchanged.
+#[implement(Service)]
+pub fn stage_relation(&self, txn: Txn, from: PduCount, to: PduCount) -> Txn {
+	relation_key(from, to)
+		.into_iter()
+		.fold(txn, |mut txn, key| {
+			txn.insert_raw(&self.db.tofrom_relation, key, []);
+			txn
+		})
+}
+
+fn relation_key(from: PduCount, to: PduCount) -> Option<RelationKey> {
+	// TODO: Relations with backfilled pdus
+	let (PduCount::Normal(from), PduCount::Normal(to)) = (from, to) else {
+		return None;
+	};
+
+	to.to_be_bytes()
+		.into_iter()
+		.chain(from.to_be_bytes())
+		.collect::<RelationKey>()
+		.into()
 }
 
 /// Query relations of an event to determine if matching any of the trailing
