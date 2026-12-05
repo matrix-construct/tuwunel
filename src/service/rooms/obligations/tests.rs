@@ -1,3 +1,4 @@
+mod adoption;
 mod appservice;
 mod failures;
 mod federation;
@@ -467,8 +468,7 @@ pub(super) async fn before_commit(&self) {
 pub(super) fn hinting(&self, globals: &Globals, records: &Map, hints: &[Key]) {
 	let early = hints
 		.iter()
-		.map(|key| decode(key).1)
-		.filter(|pdu_id| !globals.count_retired(gate(pdu_id)))
+		.filter(|key| !globals.count_retired(hinted_gate(records, key)))
 		.count();
 
 	let unwritten = hints
@@ -479,6 +479,22 @@ pub(super) fn hinting(&self, globals: &Globals, records: &Map, hints: &[Key]) {
 	self.early.fetch_add(early, Ordering::Relaxed);
 	self.unwritten
 		.fetch_add(unwritten, Ordering::Relaxed);
+}
+
+/// Returns the count a hinted record waits for.
+///
+/// An adoption record's count is the one stored in its value, and any other
+/// record's is its event's own. An adoption record not yet readable waits for
+/// nothing here; the hook counts it as unwritten instead.
+fn hinted_gate(records: &Map, key: &[u8]) -> u64 {
+	let (lane, pdu_id) = decode(key);
+
+	match lane.effect() {
+		| Some(Effect::AdoptReplies) => records
+			.get_blocking(key)
+			.map_or(0, |value| adoption_gate(&value)),
+		| _ => gate(&pdu_id),
+	}
 }
 
 /// Counts the hints sent so far for records not yet readable.

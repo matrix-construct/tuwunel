@@ -67,6 +67,13 @@ pub enum Effect {
 	/// The record's value is empty.
 	Appservice,
 
+	/// Under the room's state lock, records the standing replies of an event
+	/// that became eligible to root a thread when it was redacted.
+	///
+	/// The record is keyed by the root, and its value is the count of the
+	/// redaction whose rewrite seeded it ([`adoption_gate`]).
+	AdoptReplies,
+
 	/// Asks for nothing: running it commits its own delete alone.
 	///
 	/// Nothing in the server stages one; it exercises the runner end to end.
@@ -110,7 +117,9 @@ pub mod tag {
 	/// Keep this value fixed while stored appservice records may still exist.
 	pub const APPSERVICE: u8 = 3;
 
-	/// Reserved for adopting a redacted root's thread replies.
+	/// Identifies a pending adoption of a redacted root's thread replies.
+	///
+	/// Keep this value fixed while stored adoption records may still exist.
 	pub const ADOPT_REPLIES: u8 = 4;
 
 	/// The probe, which this build runs.
@@ -129,8 +138,13 @@ impl Effect {
 	///
 	/// A purge deletes an event's records for each, as only their keys can be
 	/// computed.
-	pub const ALL: &'static [Self] =
-		&[Self::Search, Self::Federation, Self::Appservice, Self::Probe];
+	pub const ALL: &'static [Self] = &[
+		Self::Search,
+		Self::Federation,
+		Self::Appservice,
+		Self::AdoptReplies,
+		Self::Probe,
+	];
 }
 
 impl From<Effect> for u8 {
@@ -139,6 +153,7 @@ impl From<Effect> for u8 {
 			| Effect::Search => tag::SEARCH,
 			| Effect::Federation => tag::FEDERATION,
 			| Effect::Appservice => tag::APPSERVICE,
+			| Effect::AdoptReplies => tag::ADOPT_REPLIES,
 			| Effect::Probe => tag::PROBE,
 		}
 	}
@@ -161,6 +176,7 @@ pub fn from_tag(tag: u8) -> Option<Self> {
 		| tag::SEARCH => Some(Self::Search),
 		| tag::FEDERATION => Some(Self::Federation),
 		| tag::APPSERVICE => Some(Self::Appservice),
+		| tag::ADOPT_REPLIES => Some(Self::AdoptReplies),
 		| tag::PROBE => Some(Self::Probe),
 		| _ => None,
 	}
@@ -278,11 +294,25 @@ pub fn gate(pdu_id: &RawPduId) -> u64 {
 	}
 }
 
+/// The value of an adopt-replies record seeded under `count`, which
+/// [`adoption_gate`] reads back.
+///
+/// `count` is the seeding redaction's, while the record's key names the root
+/// whose replies it adopts.
+#[inline]
+#[must_use]
+pub fn adoption(count: u64) -> [u8; 8] { count.to_be_bytes() }
+
 /// The count an adopt-replies record waits for: that of the redaction whose
 /// rewrite seeded it, eight bytes big-endian.
 ///
 /// A later seed for the same root overwrites the value with its own, larger
-/// count, so the one gate covers every redaction that seeded the record.
+/// count, and only the surviving count is tested. That suffices because a
+/// producer stages a root's seed under its room's state lock and retires the
+/// seed's count before releasing the lock, so an earlier seed's count has
+/// retired before a later seed is written. A root's record can also wait
+/// parked: a run then waits until each row's gate has retired, and deletes both
+/// rows together.
 ///
 /// # Panics
 ///

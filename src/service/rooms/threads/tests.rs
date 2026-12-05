@@ -1,4 +1,4 @@
-use ruma::{CanonicalJsonObject, events::AnySyncMessageLikeEvent, serde::Raw};
+use ruma::{CanonicalJsonObject, events::AnySyncMessageLikeEvent, serde::Raw, uint};
 use serde_json::json;
 use tuwunel_core::utils::u64_from_u8;
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
@@ -65,7 +65,7 @@ fn thread_bundle_update_preserves_valid_siblings() {
 	}))
 	.expect("test latest event should be valid JSON");
 
-	update_thread_bundle_raw(&mut unsigned, &latest_event);
+	update_thread_bundle_raw(&mut unsigned, &latest_event, uint!(1));
 
 	let unsigned =
 		serde_json::to_value(unsigned).expect("updated unsigned data should be valid JSON");
@@ -103,7 +103,7 @@ fn thread_bundle_update_repairs_fields_without_clearing_siblings() {
 	}))
 	.expect("test latest event should be valid JSON");
 
-	update_thread_bundle_raw(&mut unsigned, &latest_event);
+	update_thread_bundle_raw(&mut unsigned, &latest_event, uint!(1));
 
 	let unsigned =
 		serde_json::to_value(unsigned).expect("updated unsigned data should be valid JSON");
