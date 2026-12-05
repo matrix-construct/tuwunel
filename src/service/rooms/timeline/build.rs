@@ -9,7 +9,7 @@ use std::{borrow::Borrow, iter::once, time::Duration};
 use futures::{FutureExt, StreamExt};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	OwnedServerName, RoomId, ServerName, UserId,
+	OwnedServerName, RoomId, UserId,
 	events::{
 		TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -28,7 +28,10 @@ use tuwunel_matrix::{
 };
 
 use super::{RoomMutexGuard, SendGuard, append::Append};
-use crate::transaction_ids::{ClientTxn, RoomScope, RoomTxn};
+use crate::{
+	rooms::obligations::member_target_server,
+	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
+};
 
 const NONCE_KEY: &str = "uwu.woof";
 
@@ -695,13 +698,6 @@ fn sorted_unique(mut servers: Vec<OwnedServerName>) -> Vec<OwnedServerName> {
 	servers.sort_unstable();
 	servers.dedup();
 	servers
-}
-
-fn member_target_server(pdu: &PduEvent) -> Option<&ServerName> {
-	pdu.state_key()
-		.filter(|_| *pdu.kind() == TimelineEventType::RoomMember)
-		.and_then(|key| <&UserId>::try_from(key).ok())
-		.map(UserId::server_name)
 }
 
 /// Has the room's policy server, if any, sign an event before it is federated.

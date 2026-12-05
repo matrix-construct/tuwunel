@@ -251,12 +251,26 @@ pub fn room_servers<'a>(
 	&'a self,
 	room_id: &'a RoomId,
 ) -> impl Stream<Item = &ServerName> + Send + 'a {
+	self.try_room_servers(room_id).ignore_err()
+}
+
+/// Streams all servers recorded as participating in a room, yielding each
+/// failed read.
+///
+/// A caller that must reach every server, not most of them, stops at the first
+/// error instead of acting on a partial list. Each server name borrows the
+/// cursor and must be consumed or owned before the stream advances.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "debug")]
+pub fn try_room_servers<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+) -> impl Stream<Item = Result<&'a ServerName>> + Send + 'a {
 	let prefix = (room_id, Interfix);
 	self.db
 		.roomserverids
 		.keys_prefix(&prefix)
-		.ignore_err()
-		.map(|(_, server): (Ignore, &ServerName)| server)
+		.map_ok(|(_, server): (Ignore, &ServerName)| server)
 }
 
 /// Tests whether a server is recorded as participating in a room.

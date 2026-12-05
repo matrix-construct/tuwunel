@@ -669,6 +669,20 @@ pub(super) async fn reached_park(services: &Services) {
 		.expect("a run reaches the park in time");
 }
 
+/// Waits for a run to park under its locks, before its commit.
+///
+/// A test holding the commit lock can then inspect what the run has written
+/// and woken before it lets the run commit.
+///
+/// # Panics
+///
+/// When none does within [`WAIT`].
+pub(super) async fn reached_commit(services: &Services) {
+	timeout(WAIT, services.obligations.hooks.committing.notified())
+		.await
+		.expect("a run reaches its commit in time");
+}
+
 pub(super) fn runs_now(services: &Services) -> Vec<RawPduId> {
 	services.obligations.hooks.runs.borrow().to_vec()
 }

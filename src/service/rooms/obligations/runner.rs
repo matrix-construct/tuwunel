@@ -37,10 +37,14 @@ use tuwunel_matrix::{
 
 use super::{
 	Effect, Lane, Service,
-	key::{Key, Prefix, decode, gate, lane},
+	federation::Recipients,
+	key::{Key, Prefix, audience, decode, gate, lane, unpark},
 	parked::due,
 };
-use crate::rooms::{search::indexed_text, timeline::EventGuards};
+use crate::{
+	rooms::{search::indexed_text, timeline::EventGuards},
+	sending::Wakes,
+};
 
 /// Drains running at once, each on its own lane.
 pub(super) const DRAINS: usize = 16;
@@ -50,6 +54,13 @@ pub(super) const QUEUED: usize = 4096;
 
 /// Recently drained lanes whose floors are kept.
 const FLOORS: usize = 4096;
+
+/// Records a drain takes in one pass before it yields.
+///
+/// It yields only while lanes wait for a drain, its lane then waiting behind
+/// theirs, so a long backlog cannot hold a drain until it ends. With the queue
+/// full, the lane is left to the next rescan, which starts it from its head.
+pub(super) const PASS: usize = 64;
 
 /// The worker ticks this often, retrying parked records and running a rescan a
 /// failed read put off.
@@ -77,8 +88,8 @@ pub(super) struct Record<'a> {
 /// taken, then decides where the drain goes on.
 #[derive(Default)]
 pub(super) struct Table {
-	/// Lanes with a step in flight, each with the lowest key hinted since.
-	running: BTreeMap<Lane, Option<Key>>,
+	/// Lanes with a step in flight.
+	running: BTreeMap<Lane, Drain>,
 
 	/// Lanes waiting for a drain, each with the key its pass starts from.
 	queued: BTreeMap<Lane, Key>,
@@ -99,6 +110,19 @@ pub(super) struct Table {
 	/// Set while a sweep of the parked records runs, so a tick skips starting
 	/// another.
 	sweeping: bool,
+}
+
+/// A drain's pass over its lane.
+///
+/// It lives from the drain's start to its idling or its yield, so a lane that
+/// yields counts its next pass afresh.
+#[derive(Default)]
+struct Drain {
+	/// The lowest key hinted since the step in flight began.
+	hinted: Option<Key>,
+
+	/// Steps the pass has taken.
+	steps: usize,
 }
 
 /// What one step of a drain found.
@@ -323,7 +347,7 @@ pub(super) fn start(&mut self) -> impl Iterator<Item = (Lane, Key)> + '_ {
 			.remove(&lane)
 			.expect("a waiting lane has its start");
 
-		self.running.insert(lane, None);
+		self.running.insert(lane, Drain::default());
 
 		Some((lane, from))
 	})
@@ -374,8 +398,8 @@ pub(super) fn hint(&mut self, key: Key) {
 		return;
 	}
 
-	if let Some(hinted) = self.running.get_mut(&lane) {
-		*hinted = Some(earlier(hinted.take(), key));
+	if let Some(drain) = self.running.get_mut(&lane) {
+		drain.hinted = Some(earlier(drain.hinted.take(), key));
 		return;
 	}
 
@@ -412,13 +436,19 @@ fn enqueue(&mut self, lane: Lane, from: Key) {
 /// hinted meanwhile, from the earlier of that record and the end; otherwise the
 /// lane idles with its floor at the end. A failed read idles the lane whatever
 /// was hinted, leaving it to the next tick's rescan, so a failing read is never
-/// retried at once.
+/// retried at once. A drain whose pass has taken [`PASS`] steps while other
+/// lanes wait goes on later, its lane waiting behind theirs.
 #[implement(Table)]
 pub(super) fn stepped(&mut self, lane: Lane, outcome: Outcome) -> Option<(Lane, Key)> {
-	let hinted = self.running.get_mut(&lane).and_then(Option::take);
+	let (hinted, steps) = self
+		.running
+		.get_mut(&lane)
+		.map(Drain::taken)
+		.unwrap_or_default();
+
 	let floor = match (outcome, hinted) {
 		| (Outcome::Handled(key), hinted) | (Outcome::Ended(key), hinted @ Some(_)) =>
-			return Some((lane, earlier(hinted, key))),
+			return self.go_on(lane, earlier(hinted, key), steps),
 
 		| (Outcome::Ended(floor), None) => floor,
 
@@ -430,6 +460,24 @@ pub(super) fn stepped(&mut self, lane: Lane, outcome: Outcome) -> Option<(Lane, 
 
 	self.running.remove(&lane);
 	self.idle(lane, floor);
+	None
+}
+
+#[implement(Drain)]
+fn taken(&mut self) -> (Option<Key>, usize) {
+	self.steps = self.steps.saturating_add(1);
+
+	(self.hinted.take(), self.steps)
+}
+
+#[implement(Table)]
+fn go_on(&mut self, lane: Lane, from: Key, steps: usize) -> Option<(Lane, Key)> {
+	if steps < PASS || self.order.is_empty() {
+		return Some((lane, from));
+	}
+
+	self.running.remove(&lane);
+	self.enqueue(lane, from);
 	None
 }
 
@@ -572,7 +620,7 @@ async fn run_record(&self, key: Key) -> Outcome {
 pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 	let effect = lane.effect()?;
 	let gate = match effect {
-		| Effect::Search | Effect::Probe => gate(pdu_id),
+		| Effect::Search | Effect::Federation | Effect::Probe => gate(pdu_id),
 	};
 
 	self.services
@@ -618,7 +666,9 @@ pub(super) async fn try_run(
 		return Ok(());
 	};
 
-	self.attempt(effect, records, pdu_id, key)
+	let record = Record { records, pdu_id, key };
+
+	self.attempt(effect, record, own_value(held, &value))
 		.await
 		.unwrap_or_else(|error| self.park(held, key, &value, &error));
 
@@ -648,66 +698,115 @@ async fn lock_events(&self, effect: Effect, pdu: &PduEvent) -> EventGuards {
 	let mutex_event = &self.services.timeline.mutex_event;
 
 	match effect {
-		| Effect::Search | Effect::Probe => [mutex_event.lock(pdu.event_id()).await].into(),
+		| Effect::Search | Effect::Federation | Effect::Probe =>
+			[mutex_event.lock(pdu.event_id()).await].into(),
+	}
+}
+
+/// The record's own value, behind a parked record's head.
+///
+/// Parking puts the retry's due time and attempt count ahead of the value,
+/// which no effect reads.
+fn own_value(held: Held, value: &[u8]) -> &[u8] {
+	match held {
+		| Held::Outstanding => value,
+		| Held::Parked => unpark(value).2,
 	}
 }
 
 /// Runs a record's effect on its event's row as read under its locks,
 /// committing the effect's results with the record's delete.
 ///
-/// The commit is flushed whatever corks are held, so it survives a crash
-/// before anything acts on it.
+/// Every read the effect needs comes first, so one that fails stages nothing.
+/// The commit is flushed whatever corks are held, and only then are a
+/// federation handoff's senders woken. A sender may still claim a handoff's
+/// rows between their write and that flush, so the handoff flushes first as
+/// well, making the event and the record durable before any row is visible. A
+/// crash before the second flush runs the record again on restart, and peers
+/// drop the event sent twice by its ID.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn attempt(&self, effect: Effect, records: &Map, pdu_id: &RawPduId, key: &[u8]) -> Result {
-	let Some(pdu) = self.event(pdu_id).await? else {
-		self.gone(records, key);
+async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Result {
+	let Some(pdu) = self.event(record.pdu_id).await? else {
+		self.gone(record.records, record.key);
 		return Ok(());
 	};
 
 	#[cfg(test)]
 	self.hooks.fail()?;
 
-	let txn = self.transition(effect, &pdu, Record { records, pdu_id, key });
+	let recipients = match effect {
+		| Effect::Federation => self.recipients(&pdu, audience(value)).await?,
+		| Effect::Search | Effect::Probe => Recipients::new(),
+	};
+
+	let (txn, wakes) = self.transition(effect, &pdu, recipients, record);
 
 	#[cfg(test)]
 	self.hooks.before_commit().await;
 
+	match effect {
+		| Effect::Federation => self.flush(),
+		| Effect::Search | Effect::Probe => {},
+	}
+
 	txn.try_write().expect("database write error");
+
+	#[cfg(test)]
+	self.hooks.written();
+
+	self.flush();
+	self.services.sending.wake(wakes);
+	self.counters.runs.fetch_add(1, Ordering::Relaxed);
+
+	#[cfg(test)]
+	self.hooks.committed(*record.pdu_id);
+
+	Ok(())
+}
+
+#[implement(Service)]
+fn flush(&self) {
 	self.services
 		.db
 		.engine
 		.flush()
 		.expect("database flush error");
-
-	self.counters.runs.fetch_add(1, Ordering::Relaxed);
-
-	#[cfg(test)]
-	self.hooks.committed(*pdu_id);
-
-	Ok(())
 }
 
 /// Builds a record's transition: its effect's results and its delete, one
-/// batch.
+/// batch, with the sender wakes its commit owes.
 ///
 /// A search stages the event's words as its row now reads, so none once a
-/// redaction has rewritten it; the probe asks for nothing, so its batch holds
-/// the delete alone.
+/// redaction has rewritten it. A federation handoff stages a queue row for
+/// each of `recipients`, read before. The probe asks for nothing, so its batch
+/// holds the delete alone.
 #[implement(Service)]
-pub(super) fn transition(&self, effect: Effect, pdu: &PduEvent, record: Record<'_>) -> Txn {
+pub(super) fn transition(
+	&self,
+	effect: Effect,
+	pdu: &PduEvent,
+	recipients: Recipients,
+	record: Record<'_>,
+) -> (Txn, Wakes) {
 	let mut txn = self.services.db.txn();
-
-	match effect {
-		| Effect::Probe => {},
-		| Effect::Search =>
+	let wakes = match effect {
+		| Effect::Probe => Wakes::default(),
+		| Effect::Federation =>
+			self.services
+				.sending
+				.stage_pdu_servers(&mut txn, recipients, record.pdu_id),
+		| Effect::Search => {
 			if let Some(text) = indexed_text(pdu.kind(), pdu.content()) {
 				self.services
 					.search
 					.stage_index(&mut txn, record.pdu_id, &text);
-			},
-	}
+			}
+
+			Wakes::default()
+		},
+	};
 
 	txn.del_raw(record.records, record.key);
-	txn
+	(txn, wakes)
 }

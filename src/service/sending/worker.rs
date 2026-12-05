@@ -8,6 +8,7 @@ use std::{
 	sync::Arc,
 };
 
+use loole::Sender;
 use ruma::ServerName;
 use tokio::task::{JoinError, JoinSet};
 use tuwunel_core::{
@@ -83,16 +84,26 @@ pub(super) fn close(&self) {
 
 #[implement(Service)]
 pub(super) fn dispatch(&self, msg: Msg) -> Result {
-	let shard = self.shard_id(&msg.dest);
-	let sender = &self
-		.channels
-		.get(shard)
-		.expect("missing sender worker channels")
-		.0;
+	let sender = self.channel(&msg.dest);
 
 	debug_assert!(!sender.is_full(), "channel full");
 	debug_assert!(!sender.is_closed(), "channel closed");
 	sender.send(msg).map_err(|e| err!("{e}"))
+}
+
+/// The channel of the sender worker owning `dest`.
+///
+/// Every message for a destination reaches the one worker holding that
+/// destination's state, whether dispatched or woken after a commit.
+#[implement(Service)]
+pub(super) fn channel(&self, dest: &Destination) -> &Sender<Msg> {
+	let shard = self.shard_id(dest);
+
+	&self
+		.channels
+		.get(shard)
+		.expect("missing sender worker channels")
+		.0
 }
 
 #[implement(Service)]
