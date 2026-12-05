@@ -39,7 +39,7 @@ use super::{
 use crate::{
 	admin::CommandInput,
 	rooms::{
-		obligations::{Effect, Staging},
+		obligations::{Audience, Effect, Staging},
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::{ShortRoomId, ShortStateHash},
@@ -95,8 +95,30 @@ pub(super) struct Append<'a, Leafs> {
 	/// event's own write.
 	pub(super) client_txn: Option<ClientTxn<'a>>,
 
+	/// The servers a locally built event goes to, whose federation record
+	/// commits in the event's own write. An event a peer sent has none, so it
+	/// is never sent back.
+	pub(super) audience: Option<Audience>,
+
 	/// Guard serializing the room's state transition.
 	pub(super) state_lock: &'a RoomMutexGuard,
+}
+
+/// An accepted event's write: the event's own rows and records, and what a
+/// local request adds to them.
+///
+/// `client_txn` and `audience` each add a record of their own to the write:
+/// the request's answer, and the event's federation record.
+pub(super) struct Placement<'a> {
+	pub(super) pdu_id: &'a RawPduId,
+	pub(super) pdu: &'a PduEvent,
+	pub(super) json: &'a CanonicalJsonObject,
+
+	/// The local request's transaction, answered with the event's ID.
+	pub(super) client_txn: Option<ClientTxn<'a>>,
+
+	/// The servers a locally built event goes to.
+	pub(super) audience: Option<Audience>,
 }
 
 type Band<'a> = SmallVec<[&'a EventId; 1]>;
@@ -206,15 +228,18 @@ where
 		leafs,
 		shortstatehash,
 		client_txn: None,
+		audience: None,
 		state_lock,
 	})
 }
 
 /// Persists an authenticated event as `append_pdu` does, answering the local
-/// request's transaction, if any, in the event's own write.
+/// request's transaction, if any, and staging the event's federation record for
+/// its audience, if any, in the event's own write.
 ///
-/// A retry of that transaction then finds the event's ID whenever the event
-/// exists, including when a later timeline effect returns an error.
+/// A retry of that transaction then finds the event's ID, and the event reaches
+/// its audience, whenever the event exists, including when a later timeline
+/// effect returns an error.
 #[implement(super::Service)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
@@ -225,6 +250,7 @@ pub(super) async fn append_pdu_with<'a, Leafs>(
 		leafs,
 		shortstatehash,
 		client_txn,
+		audience,
 		state_lock,
 	}: Append<'a, Leafs>,
 ) -> Result<RawPduId>
@@ -288,8 +314,15 @@ where
 		.obligations
 		.staging(Some(next_count));
 
-	// Insert pdu
-	let (txn, staging) = self.append_txn(&pdu_id, pdu, &pdu_json, client_txn, staging);
+	let placement = Placement {
+		pdu_id: &pdu_id,
+		pdu,
+		json: &pdu_json,
+		client_txn,
+		audience,
+	};
+
+	let (txn, staging) = self.append_txn(placement, staging);
 
 	txn.execute();
 
@@ -733,18 +766,15 @@ async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
 }
 
 /// Builds the write that places an accepted event: its row, its id mappings,
-/// its timestamp index entry, its sticky entry, its search record and the
-/// local request's transaction response.
+/// its timestamp index entry, its sticky entry, its search and federation
+/// records and the local request's transaction response.
 ///
-/// The record and the response ride the event's own write, so all commit
+/// The records and the response ride the event's own write, so all commit
 /// together.
 #[implement(super::Service)]
 pub(super) fn append_txn<'a>(
 	&self,
-	pdu_id: &RawPduId,
-	pdu: &PduEvent,
-	json: &CanonicalJsonObject,
-	client_txn: Option<ClientTxn<'_>>,
+	Placement { pdu_id, pdu, json, client_txn, audience }: Placement<'_>,
 	staging: Staging<'a>,
 ) -> (Txn, Staging<'a>) {
 	debug_assert!(matches!(pdu_id.pdu_count(), PduCount::Normal(_)), "PduCount not Normal");
@@ -769,6 +799,7 @@ pub(super) fn append_txn<'a>(
 	}
 
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
+	let staging = stage_federation(&mut txn, pdu_id, audience, staging);
 
 	(txn, staging)
 }
@@ -784,6 +815,23 @@ fn stage_search<'a>(
 ) -> Staging<'a> {
 	if indexes(pdu.kind()) {
 		staging.stage(txn, pdu_id, Effect::Search, &[]);
+	}
+
+	staging
+}
+
+/// Stages the federation record of a locally built event; an event a peer
+/// sent has no audience and stages none.
+///
+/// The runner hands the event to its audience once the record's count retires.
+fn stage_federation<'a>(
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	audience: Option<Audience>,
+	mut staging: Staging<'a>,
+) -> Staging<'a> {
+	if let Some(audience) = audience {
+		staging.stage_federation(txn, pdu_id, audience);
 	}
 
 	staging

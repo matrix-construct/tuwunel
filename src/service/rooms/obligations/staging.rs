@@ -3,13 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use loole::TrySendError;
+use ruma::{EventId, RoomId};
 use tuwunel_core::{implement, smallvec::SmallVec};
 use tuwunel_database::Txn;
 use tuwunel_matrix::pdu::RawPduId;
 
 use super::{
 	Effect, Service,
-	key::{Key, encode},
+	key::{Audience, Key, encode},
 };
 use crate::globals::Permit;
 
@@ -31,6 +32,35 @@ pub struct Staging<'a> {
 	permit: Option<Permit>,
 }
 
+/// Schedules an event this server holds to be sent to its room's servers.
+///
+/// It serves an event a peer handed in through a membership handshake, and a
+/// countersigned invite, which no local build hands off. The record commits
+/// alone, under the room's state lock every producer of a record holds and
+/// the event's lock, which a run holds from its recheck through its commit. An
+/// event scheduled again is sent again, already sent or not, as a peer's
+/// retried handshake asks: one scheduled during a run waits for it, rather than
+/// being deleted with the record that run read.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self, pdu_id))]
+pub async fn schedule_federation(&self, room_id: &RoomId, event_id: &EventId, pdu_id: &RawPduId) {
+	let state_lock = self.services.state.mutex.lock(room_id).await;
+	let event_lock = self
+		.services
+		.timeline
+		.mutex_event
+		.lock(event_id)
+		.await;
+
+	let staging = self.staging(None);
+	let (txn, staging) = staging.federation_in(self.services.db.txn(), pdu_id, Audience::Room);
+
+	txn.execute();
+	drop(staging);
+	drop(event_lock);
+	drop(state_lock);
+}
+
 /// Starts staging records, owning `permit` when the producer has one.
 ///
 /// The producer keeps the guard until its transaction has committed, so the
@@ -44,16 +74,42 @@ pub fn staging(&self, permit: Option<Permit>) -> Staging<'_> {
 	}
 }
 
-impl Staging<'_> {
-	/// Stages a record asking for `effect` on the event at `pdu_id`.
-	///
-	/// The record joins the transaction that owns its prerequisite, normally
-	/// the event's own. One already stored for the same event and effect is
-	/// overwritten with `value`.
-	pub fn stage(&mut self, txn: &mut Txn, pdu_id: &RawPduId, effect: Effect, value: &[u8]) {
-		self.hints
-			.push(self.service.insert(txn, pdu_id, effect, value));
-	}
+/// Stages a federation record in `txn` as [`Self::stage_federation`] does,
+/// handing back the write and the guard.
+///
+/// The caller commits the write before it drops the guard, so the runner's
+/// hint follows the record's commit.
+#[implement(Staging, generics = "<'a>", params = "<'a>")]
+#[must_use]
+pub fn federation_in(
+	mut self,
+	mut txn: Txn,
+	pdu_id: &RawPduId,
+	audience: Audience,
+) -> (Txn, Self) {
+	self.stage_federation(&mut txn, pdu_id, audience);
+	(txn, self)
+}
+
+/// Stages a federation record handing the event at `pdu_id` to the servers
+/// `audience` names.
+///
+/// The record keeps the audience, not the servers, which the runner reads when
+/// it runs the record.
+#[implement(Staging, generics = "<'a>", params = "<'a>")]
+pub fn stage_federation(&mut self, txn: &mut Txn, pdu_id: &RawPduId, audience: Audience) {
+	self.stage(txn, pdu_id, Effect::Federation, &[audience.into()]);
+}
+
+/// Stages a record asking for `effect` on the event at `pdu_id`.
+///
+/// The record joins the transaction that owns its prerequisite, normally the
+/// event's own. One already stored for the same event and effect is
+/// overwritten with `value`.
+#[implement(Staging, generics = "<'a>", params = "<'a>")]
+pub fn stage(&mut self, txn: &mut Txn, pdu_id: &RawPduId, effect: Effect, value: &[u8]) {
+	self.hints
+		.push(self.service.insert(txn, pdu_id, effect, value));
 }
 
 #[implement(Service)]
@@ -69,9 +125,11 @@ impl Drop for Staging<'_> {
 		drop(self.permit.take());
 
 		#[cfg(test)]
-		self.service
-			.hooks
-			.hinting(&self.service.services.globals, &self.hints);
+		self.service.hooks.hinting(
+			&self.service.services.globals,
+			&self.service.db.roomeffectpdu_obligation,
+			&self.hints,
+		);
 
 		self.hints
 			.drain(..)
