@@ -1,16 +1,23 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use ruma::{
-	RoomId, UserId,
-	events::{AnySyncEphemeralRoomEvent, receipt::ReceiptType},
+	MilliSecondsSinceUnixEpoch, RoomId, UserId,
+	events::{
+		AnySyncEphemeralRoomEvent,
+		receipt::{ReceiptThread, ReceiptType},
+	},
 	owned_event_id,
 	serde::Raw,
 };
 use serde_json::json;
+use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Interfix, SEP, serialize_to_vec};
 use tuwunel_matrix::pdu::PduCount;
 
-use super::{data::position_advances, pack_receipts_fallible, thread_kind_to_receipt};
+use super::{
+	Marked, PrivateRead, data::position_advances, pack_receipts_fallible, thread_kind_to_receipt,
+};
+use crate::test_utils::{fixture, released_after};
 
 const ROOM: &str = "!room:example.com";
 const USER: &str = "@user:example.com";
@@ -246,4 +253,148 @@ fn packing_keeps_every_user_on_a_shared_event() {
 
 	assert_eq!(readers(ReceiptType::Read), ["@a:example.com", "@b:example.com"]);
 	assert_eq!(readers(ReceiptType::ReadPrivate), ["@c:example.com"]);
+}
+
+/// A client marker waits while an earlier writer holds the user's counters
+/// past its read, then sweeps the thread row that writer committed.
+///
+/// Its announcement is the one sync carries.
+#[tokio::test]
+async fn a_marker_waits_for_a_writer_holding_the_counters() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let receipts = &services.read_receipt;
+	let (room, user) = (room(), user());
+	let counters = services
+		.pusher
+		.lock_counters([(room.to_owned(), user.to_owned())])
+		.await;
+
+	let earlier = PrivateRead {
+		count: 10,
+		thread: &ReceiptThread::Main,
+		announce: true,
+		..marker(user, room)
+	};
+
+	let later = receipts.private_read_set(PrivateRead {
+		count: 20,
+		announce: true,
+		..marker(user, room)
+	});
+
+	let announced = OnceLock::new();
+	let meanwhile = async {
+		assert!(
+			receipts
+				.private_read_get_count(room, user)
+				.await
+				.is_err(),
+			"the later one waits"
+		);
+
+		let (txn, marked) = receipts
+			.stage_private_read(services.db.txn(), earlier, &counters)
+			.await;
+
+		txn.execute();
+
+		let Marked::Advanced(Some(version)) = marked else {
+			panic!("the earlier write announces");
+		};
+
+		announced.set(*version).ok();
+		drop(counters);
+	};
+
+	assert!(released_after((), meanwhile, later).await, "the later write advances");
+
+	let threaded = services.db["roomuserid_privateread"]
+		.qry(&(room, user, "main"))
+		.await;
+
+	let earlier_version = *announced.get().expect("announced");
+	let (position, _) = receipts
+		.private_read_get_count(room, user)
+		.await?;
+
+	let gate = receipts.last_privateread_update(user, room).await;
+	let (announced_position, _) = receipts
+		.private_read_sync_get_count(room, user)
+		.await?;
+
+	let threaded_snapshot = services.db["roomuserid_privatereadsync"]
+		.qry(&(room, user, "main"))
+		.await;
+
+	assert_eq!(position, 20, "the later marker");
+	assert!(threaded.is_err(), "the thread row is swept after it was written");
+	assert!(gate > earlier_version, "the later announcement is the one sync carries");
+	assert_eq!(announced_position, 20, "sync's snapshot holds the later marker");
+	assert!(threaded_snapshot.is_err(), "and drops the earlier thread's");
+
+	Ok(())
+}
+
+/// A client marker behind one written while it waited is refused, and stays
+/// unannounced.
+///
+/// The earlier writer is unannounced, as an append's marker is, so the sync
+/// gate stays where it was.
+#[tokio::test]
+async fn a_marker_behind_a_write_made_while_it_waited_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let receipts = &services.read_receipt;
+	let (room, user) = (room(), user());
+	let gate = receipts.last_privateread_update(user, room).await;
+	let counters = services
+		.pusher
+		.lock_counters([(room.to_owned(), user.to_owned())])
+		.await;
+
+	let earlier = PrivateRead { count: 30, ..marker(user, room) };
+	let later = receipts.private_read_set(PrivateRead {
+		count: 20,
+		announce: true,
+		..marker(user, room)
+	});
+
+	let meanwhile = async {
+		let (txn, _) = receipts
+			.stage_private_read(services.db.txn(), earlier, &counters)
+			.await;
+
+		txn.execute();
+		drop(counters);
+	};
+
+	let refused = !released_after((), meanwhile, later).await;
+	let (position, _) = receipts
+		.private_read_get_count(room, user)
+		.await?;
+
+	assert!(refused, "the later write is refused");
+	assert_eq!(position, 30, "the earlier marker");
+	assert_eq!(receipts.last_privateread_update(user, room).await, gate, "nothing announced");
+
+	Ok(())
+}
+
+/// An unannounced unthreaded marker at count zero, for a test to adjust.
+fn marker<'a>(user: &'a UserId, room: &'a RoomId) -> PrivateRead<'a> {
+	PrivateRead {
+		room_id: room,
+		user_id: user,
+		count: 0,
+		ts: MilliSecondsSinceUnixEpoch::now(),
+		thread: &ReceiptThread::Unthreaded,
+		announce: false,
+	}
 }

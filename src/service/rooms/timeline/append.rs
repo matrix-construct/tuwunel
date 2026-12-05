@@ -38,6 +38,7 @@ use super::{
 };
 use crate::{
 	admin::CommandInput,
+	pusher::{Counters, Reset},
 	rooms::{
 		obligations::{Audience, Effect, Staging},
 		read_receipt::PrivateRead,
@@ -293,32 +294,26 @@ where
 		.stage_forward_extremities(txn, pdu.room_id(), leafs, state_lock)
 		.await?;
 
-	let insert_lock = self.mutex_insert.lock(pdu.room_id()).await;
-	let next_count = self.services.globals.next_count();
+	let (room_id, user_id) = (pdu.room_id(), pdu.sender());
+	let insert_lock = self.mutex_insert.lock(room_id).await;
 
-	// Mark as read first so the sending client doesn't get a notification even if
-	// appending fails. Route through the dispatcher so per-thread counts are
-	// also cleared; the sender's own send subsumes any thread receipt.
-	self.services
-		.read_receipt
-		.private_read_set(PrivateRead {
-			room_id: pdu.room_id(),
-			user_id: pdu.sender(),
-			count: *next_count,
-			ts: pdu.origin_server_ts(),
-			thread: &ReceiptThread::Unthreaded,
-			announce: false,
-		})
+	// Before the count, so the stamps of the sender's resets reach the database in count order.
+	let counters = self
+		.services
+		.pusher
+		.lock_counters([(room_id.to_owned(), user_id.to_owned())])
 		.await;
 
-	self.services
-		.pusher
-		.reset_notification_counts_for_thread(
-			pdu.sender(),
-			pdu.room_id(),
-			None,
-			&ReceiptThread::Unthreaded,
-		)
+	let next_count = self.services.globals.next_count();
+	let reset = Reset {
+		user_id,
+		room_id,
+		thread: &ReceiptThread::Unthreaded,
+		stamp: *next_count,
+	};
+
+	let txn = self
+		.stage_sender_read(txn, pdu, reset, &counters)
 		.await;
 
 	let count = PduCount::Normal(*next_count);
@@ -339,6 +334,11 @@ where
 	let (txn, staging) = self.append_txn(txn, placement, staging);
 
 	txn.execute();
+
+	drop(counters);
+
+	// After the commit, so an event that never commits clears nothing.
+	self.services.pusher.clear_covered_pushes(reset);
 
 	drop(insert_lock);
 
@@ -579,6 +579,42 @@ async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> 
 		)
 		.ok()
 		.flatten()
+}
+
+/// Stages the sender's own read of its event: the private marker at the event,
+/// unannounced, and the reset of the sender's counts in the room, every
+/// thread's included, read through the event.
+///
+/// The sending client then gets no notification for what it sent. The caller
+/// holds the sender's counters through the commit.
+#[implement(super::Service)]
+async fn stage_sender_read(
+	&self,
+	txn: Txn,
+	pdu: &PduEvent,
+	reset: Reset<'_>,
+	counters: &Counters,
+) -> Txn {
+	let read = PrivateRead {
+		room_id: reset.room_id,
+		user_id: reset.user_id,
+		count: reset.stamp,
+		ts: pdu.origin_server_ts(),
+		thread: reset.thread,
+		announce: false,
+	};
+
+	// Unannounced, so the outcome carries no permit to keep through the commit.
+	let (txn, _) = self
+		.services
+		.read_receipt
+		.stage_private_read(txn, read, counters)
+		.await;
+
+	self.services
+		.pusher
+		.stage_reset(txn, counters, reset)
+		.await
 }
 
 #[implement(super::Service)]
