@@ -6,9 +6,11 @@
 //! locks. The root's summary, participants and listing commit with the
 //! record's deletes, in both maps when the root waits in both.
 
+mod producer;
+
 use std::{pin::pin, sync::atomic::Ordering};
 
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
 	EventId, OwnedEventId, OwnedUserId, RoomId, UserId,
 	events::{
@@ -27,7 +29,7 @@ use tuwunel_core::{
 	utils::{IterStream, OptionExt, result::NotFound},
 };
 use tuwunel_database::Deserialized;
-use tuwunel_matrix::pdu::{PduBuilder, PduCount, RawPduId};
+use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduEvent, RawPduId};
 
 use super::{
 	super::{
@@ -748,8 +750,25 @@ async fn joined_room(services: &Services, room: &RoomId) -> Result<RoomMutexGuar
 /// Sends an edit with a thread reply from each of `senders`, then rewrites the
 /// edit as its redaction does without recording the replies.
 ///
-/// While the edit is a relation's child its replies are accepted unrecorded.
+/// The rewrite seeds the edit's adoption record, which stays outstanding until
+/// the setup clears it.
 async fn unadopted(
+	services: &Services,
+	room: &RoomId,
+	senders: &[&UserId],
+	state_lock: &RoomMutexGuard,
+) -> Result<Root> {
+	let root = edited(services, room, senders, state_lock).await?;
+
+	rewrite(services, room, &root.event_id, state_lock).await?;
+
+	Ok(root)
+}
+
+/// Sends an edit with a thread reply from each of `senders`.
+///
+/// While the edit is a relation's child its replies are accepted unrecorded.
+async fn edited(
 	services: &Services,
 	room: &RoomId,
 	senders: &[&UserId],
@@ -767,8 +786,6 @@ async fn unadopted(
 		.then(|sender| reply(services, room, sender, &event_id, state_lock))
 		.try_collect()
 		.await?;
-
-	rewrite(services, room, &event_id, state_lock).await?;
 
 	let pdu_id = services.timeline.get_pdu_id(&event_id).await?;
 
@@ -790,13 +807,53 @@ async fn reply(
 
 /// Rewrites `target` as a redaction does, recording none of its replies.
 ///
-/// The redaction itself is not appended, so no adoption follows the rewrite.
+/// The redaction itself is not appended, so no adoption follows the rewrite;
+/// the record it seeds waits for the setup to clear it.
 async fn rewrite(
 	services: &Services,
 	room: &RoomId,
 	target: &EventId,
 	state_lock: &RoomMutexGuard,
 ) -> Result {
+	let staging = &mut services.obligations.staging(None);
+	let root = rewrite_with(services, room, target, state_lock, staging).await?;
+
+	assert!(root.is_some(), "the redaction lets the edit root a thread");
+
+	Ok(())
+}
+
+/// Rewrites `target` as an unappended redaction does, staging through
+/// `staging`, and returns the root whose adoption it seeded, if any.
+///
+/// The record is gated on the count `staging` owns, so a test holding that
+/// permit decides when the record may run.
+async fn rewrite_with(
+	services: &Services,
+	room: &RoomId,
+	target: &EventId,
+	state_lock: &RoomMutexGuard,
+	staging: &mut Staging<'_>,
+) -> Result<Option<RawPduId>> {
+	let reason = redaction_of(services, room, target, state_lock).await?;
+	let shortroomid = services.short.get_shortroomid(room).await?;
+
+	services
+		.timeline
+		.redact_pdu(target, &reason, shortroomid, state_lock, staging)
+		.await
+}
+
+/// Builds and signs the creator's redaction of `target` without appending it.
+///
+/// The target is named in the content and in the builder's own field, which
+/// places it where the room's version reads it.
+async fn redaction_of(
+	services: &Services,
+	room: &RoomId,
+	target: &EventId,
+	state_lock: &RoomMutexGuard,
+) -> Result<PduEvent> {
 	let builder = PduBuilder {
 		event_type: TimelineEventType::RoomRedaction,
 		content: Raw::new(&from_value(json!({ "redacts": target }))?)?,
@@ -804,20 +861,11 @@ async fn rewrite(
 		..PduBuilder::default()
 	};
 
-	let (reason, _) = services
+	services
 		.timeline
 		.create_hash_and_sign_event(builder, creator(), room, state_lock)
-		.await?;
-
-	let shortroomid = services.short.get_shortroomid(room).await?;
-	let adopts = services
-		.timeline
-		.redact_pdu(target, &reason, shortroomid, state_lock)
-		.await?;
-
-	assert!(adopts, "the redaction lets the edit root a thread");
-
-	Ok(())
+		.map_ok(|(reason, _)| reason)
+		.await
 }
 
 /// Clears the records the setup's events left.

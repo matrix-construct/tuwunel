@@ -10,7 +10,7 @@ use tuwunel_matrix::pdu::RawPduId;
 
 use super::{
 	Effect, Service,
-	key::{Audience, Key, encode},
+	key::{Audience, Key, adoption, encode},
 };
 use crate::globals::Permit;
 
@@ -99,6 +99,23 @@ pub fn federation_in(
 #[implement(Staging, generics = "<'a>", params = "<'a>")]
 pub fn stage_federation(&mut self, txn: &mut Txn, pdu_id: &RawPduId, audience: Audience) {
 	self.stage(txn, pdu_id, Effect::Federation, &[audience.into()]);
+}
+
+/// Stages a record adopting the standing replies of the root at `pdu_id`,
+/// gated on the count this guard owns, or on zero when it owns none.
+///
+/// A later seed for the root overwrites the gate, so the producer stages it
+/// under the room's state lock and drops this guard, retiring the count, before
+/// it releases that lock.
+#[implement(Staging, generics = "<'a>", params = "<'a>")]
+pub fn stage_adoption(&mut self, txn: &mut Txn, pdu_id: &RawPduId) {
+	let gate = self
+		.permit
+		.as_deref()
+		.copied()
+		.unwrap_or_default();
+
+	self.stage(txn, pdu_id, Effect::AdoptReplies, &adoption(gate));
 }
 
 /// Stages a record asking for `effect` on the event at `pdu_id`.
