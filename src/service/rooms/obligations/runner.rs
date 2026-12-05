@@ -41,7 +41,7 @@ use super::{
 	parked::due,
 };
 use crate::{
-	rooms::{search::indexed_text, timeline::EventGuards},
+	rooms::search::indexed_text,
 	sending::{Destination, Wakes},
 };
 
@@ -70,11 +70,11 @@ const TICK: Duration = Duration::from_secs(60);
 
 /// A record a run holds.
 ///
-/// `key` identifies the obligation in `records`, and `pdu_id` identifies its
-/// event.
+/// `key` identifies the obligation in the map `held` names, and `pdu_id`
+/// identifies its event.
 #[derive(Clone, Copy)]
 pub(super) struct Record<'a> {
-	pub(super) records: &'a Map,
+	pub(super) held: Held,
 	pub(super) pdu_id: &'a RawPduId,
 	pub(super) key: &'a [u8],
 }
@@ -141,6 +141,20 @@ pub(super) enum Outcome {
 	/// Reading the lane, or the record or its event before the run's locks,
 	/// failed at the key, so the pass ends there until the next tick's rescan.
 	Failed(Key),
+}
+
+/// Whether a run left its record waiting.
+///
+/// The drain moves past a record done with, a parked one included, and ends
+/// its pass at one left waiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Run {
+	/// The record is done with: run, found done or gone, or parked.
+	Done,
+
+	/// The record's gate, read under its locks, has not retired, so the record
+	/// waits as it was.
+	Waiting,
 }
 
 /// A run finds its record in one of two maps.
@@ -614,12 +628,13 @@ async fn next_record(&self, lane: Lane, from: &[u8]) -> Result<Option<Key>> {
 /// Runs the outstanding record at `key` once the count gating it has retired.
 ///
 /// A record whose count has not retired ends its lane's pass, holding
-/// nothing; the producer hints it again once the count retires. One whose
-/// effect is not ready ends it the same way; a successful registry load starts
-/// the rescan that finds it again. One of a tag this build cannot run ends it
-/// too, though no such lane is started. A run
-/// failing under its event's lock parks the record and lets the lane go on; a
-/// read failing before that lock ends the pass at the record.
+/// nothing; the producer hints it again once the count retires. An adoption's
+/// count, read from its value under its locks, ends the pass the same way. One
+/// whose effect is not ready ends it the same way; a successful registry load
+/// starts the rescan that finds it again. One of a tag this build cannot run
+/// ends it too, though no such lane is started. A run failing under its
+/// event's lock parks the record and lets the lane go on; a read failing
+/// before that lock ends the pass at the record.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn run_record(&self, key: Key) -> Outcome {
@@ -632,7 +647,8 @@ async fn run_record(&self, key: Key) -> Outcome {
 		.try_run(Held::Outstanding, effect, &pdu_id, &key)
 		.await
 	{
-		| Ok(()) => Outcome::Handled(key),
+		| Ok(Run::Done) => Outcome::Handled(key),
+		| Ok(Run::Waiting) => Outcome::Ended(key),
 		| Err(error) => {
 			error!(?lane, ?pdu_id, %error, "Reading an obligation failed.");
 			Outcome::Failed(key)
@@ -640,12 +656,13 @@ async fn run_record(&self, key: Key) -> Outcome {
 	}
 }
 
-/// Returns the lane's effect when this build knows its tag, the effect is
-/// [`ready`](Service::ready) and the count gating the record has retired.
+/// Returns the lane's effect when this build knows its tag and the record may
+/// run now.
 ///
-/// Every effect's gate is its event's own count. An effect whose gate lies in
-/// its record's value would need that value here, and the value read again
-/// under its locks tested once more.
+/// The effect must be [`ready`](Service::ready). Every effect's gate but an
+/// adoption's is its event's own count, which must have retired. An adoption's
+/// lies in its record's value, which its run reads under its locks and tests
+/// there.
 #[implement(Service)]
 pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 	let effect = lane
@@ -653,6 +670,7 @@ pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 		.filter(|&effect| self.ready(effect))?;
 
 	let gate = match effect {
+		| Effect::AdoptReplies => return Some(effect),
 		| Effect::Search | Effect::Federation | Effect::Appservice | Effect::Probe =>
 			gate(pdu_id),
 	};
@@ -672,7 +690,7 @@ pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 pub(super) fn ready(&self, effect: Effect) -> bool {
 	match effect {
 		| Effect::Appservice => self.services.appservice.ready(),
-		| Effect::Search | Effect::Federation | Effect::Probe => true,
+		| Effect::Search | Effect::Federation | Effect::AdoptReplies | Effect::Probe => true,
 	}
 }
 
@@ -684,7 +702,8 @@ pub(super) fn ready(&self, effect: Effect) -> bool {
 /// was found due waits for its new time, and one whose event is gone is
 /// deleted. A failed read of the event or the record is returned. Once the
 /// record's value is read, a failed attempt parks the record, or puts off a
-/// parked one's retry, under the same locks.
+/// parked one's retry, under the same locks. Only an adoption whose gate has
+/// yet to retire returns `Waiting`.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip(self, key))]
 pub(super) async fn try_run(
@@ -693,33 +712,36 @@ pub(super) async fn try_run(
 	effect: Effect,
 	pdu_id: &RawPduId,
 	key: &[u8],
-) -> Result {
+) -> Result<Run> {
 	let records = self.records(held);
 	let Some(pdu) = self.event(pdu_id).await? else {
 		self.gone(records, key);
-		return Ok(());
+		return Ok(Run::Done);
 	};
 
 	#[cfg(test)]
 	self.hooks.park().await;
 
-	let _events = self.lock_events(effect, &pdu).await;
+	let _locks = self.lock(effect, &pdu).await;
 	let Some(value) = records
 		.get(key)
 		.await
 		.present()?
 		.filter(|value| due(held, value))
 	else {
-		return Ok(());
+		return Ok(Run::Done);
 	};
 
-	let record = Record { records, pdu_id, key };
-
-	self.attempt(effect, record, own_value(held, &value))
+	let record = Record { held, pdu_id, key };
+	let run = self
+		.attempt(effect, record, own_value(held, &value))
 		.await
-		.unwrap_or_else(|error| self.park(held, key, &value, &error));
+		.unwrap_or_else(|error| {
+			self.park(held, key, &value, &error);
+			Run::Done
+		});
 
-	Ok(())
+	Ok(run)
 }
 
 #[implement(Service)]
@@ -738,23 +760,11 @@ pub(super) fn gone(&self, records: &Map, key: &[u8]) {
 	self.counters.gone.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Takes the evaluation locks an effect's run holds, its record's event's
-/// among them.
-#[implement(Service)]
-async fn lock_events(&self, effect: Effect, pdu: &PduEvent) -> EventGuards {
-	let mutex_event = &self.services.timeline.mutex_event;
-
-	match effect {
-		| Effect::Search | Effect::Federation | Effect::Appservice | Effect::Probe =>
-			[mutex_event.lock(pdu.event_id()).await].into(),
-	}
-}
-
 /// The record's own value, behind a parked record's head.
 ///
 /// Parking puts the retry's due time and attempt count ahead of the value,
 /// which no effect reads.
-fn own_value(held: Held, value: &[u8]) -> &[u8] {
+pub(super) fn own_value(held: Held, value: &[u8]) -> &[u8] {
 	match held {
 		| Held::Outstanding => value,
 		| Held::Parked => unpark(value).2,
@@ -775,13 +785,14 @@ fn own_value(held: Held, value: &[u8]) -> &[u8] {
 ///
 /// An appservice handoff reads its registrations and commits under the
 /// registry's read guard, held until the commit is flushed, since an
-/// unregister deletes the appservice's rows under the write guard.
+/// unregister deletes the appservice's rows under the write guard. An adoption
+/// whose gate has not retired writes nothing and waits.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Result {
+async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Result<Run> {
 	let Some(pdu) = self.event(record.pdu_id).await? else {
-		self.gone(record.records, record.key);
-		return Ok(());
+		self.gone(self.records(record.held), record.key);
+		return Ok(Run::Done);
 	};
 
 	#[cfg(test)]
@@ -816,6 +827,17 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 
 			self.transition(effect, &pdu, dests, record)
 		},
+		| Effect::AdoptReplies => {
+			let Some(txn) = self
+				.adopt(&pdu, record, value)
+				.boxed() // cold arm
+				.await?
+			else {
+				return Ok(Run::Waiting);
+			};
+
+			(txn, Wakes::default())
+		},
 	};
 
 	#[cfg(test)]
@@ -839,7 +861,7 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 	#[cfg(test)]
 	self.hooks.committed(*record.pdu_id);
 
-	Ok(())
+	Ok(Run::Done)
 }
 
 #[implement(Service)]
@@ -858,7 +880,8 @@ fn flush(&self) {
 /// redaction has rewritten it. A federation or appservice handoff stages a
 /// queue row for each of `recipients`, which the caller resolved before
 /// staging, so a failed lookup leaves no partial handoff. The probe asks for
-/// nothing, so its batch holds the delete alone.
+/// nothing, so its batch holds the delete alone, as an adoption's does until
+/// [`adoption_txn`](Service::adoption_txn) adds the root's summary.
 #[implement(Service)]
 pub(super) fn transition(
 	&self,
@@ -869,7 +892,7 @@ pub(super) fn transition(
 ) -> (Txn, Wakes) {
 	let mut txn = self.services.db.txn();
 	let wakes = match effect {
-		| Effect::Probe => Wakes::default(),
+		| Effect::AdoptReplies | Effect::Probe => Wakes::default(),
 		| Effect::Federation | Effect::Appservice =>
 			self.services
 				.sending
@@ -885,6 +908,6 @@ pub(super) fn transition(
 		},
 	};
 
-	txn.del_raw(record.records, record.key);
+	txn.del_raw(self.records(record.held), record.key);
 	(txn, wakes)
 }

@@ -430,11 +430,10 @@ async fn parked_run_finds_its_work_taken() -> Result {
 	let until = PduCount::Normal(retired(services));
 
 	let (outcome, ()) = parked_step(services, one, purged, async {
-		let count = services
-			.timeline
-			.purge_history(one, until, true)
-			.await
-			.expect("the purge runs");
+		let purge = services.timeline.purge_history(one, until, true);
+
+		// size firewall
+		let count = Box::pin(purge).await.expect("the purge runs");
 
 		assert_eq!(count, 1, "the purge takes the event");
 	})
@@ -706,10 +705,13 @@ pub(super) async fn ran(services: &Services, count: usize) -> Vec<RawPduId> {
 
 /// Waits until the committed runs satisfy `done`, returning their events.
 ///
+/// `done` sees every run the worker has committed, so runs committed before the
+/// call can satisfy it at once.
+///
 /// # Panics
 ///
 /// When they do not within [`WAIT`].
-async fn ran_until<Done>(services: &Services, done: Done) -> Vec<RawPduId>
+pub(super) async fn ran_until<Done>(services: &Services, done: Done) -> Vec<RawPduId>
 where
 	Done: FnMut(&Vec<RawPduId>) -> bool,
 {

@@ -6,9 +6,11 @@
 //! neither the lanes nor a scan of them walks it. One worker runs the records,
 //! woken by hints their producers send once they commit.
 
+mod adoption;
 mod appservice;
 mod federation;
 pub mod key;
+mod locks;
 mod parked;
 mod runner;
 mod staging;
@@ -260,6 +262,7 @@ async fn hand_off(&self, shortroomid: ShortRoomId, effect: Effect) {
 			let (_, pdu_id) = decode(&key);
 
 			self.try_run(Held::Outstanding, effect, &pdu_id, &key)
+				.map_ok(drop)
 				.await
 		})
 		.inspect_err(

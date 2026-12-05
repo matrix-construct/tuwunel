@@ -13,25 +13,31 @@ use tuwunel_matrix::{Event, Pdu};
 
 const BUNDLE_PATH: [&str; 3] = ["unsigned", "m.relations", "m.thread"];
 
-/// Records `event` as the newest reply in a root's `unsigned`.
+/// Records `replies` new replies in a root's `unsigned`, `latest` the newest.
 ///
-/// Sets the bundle's `latest_event`, counts the reply, and marks the thread as
-/// participated in only when the bundle does not say either way.
-pub(super) fn update_thread_bundle<E>(unsigned: &mut CanonicalJsonObject, event: &E)
-where
+/// Sets the bundle's `latest_event`, adds the replies to its count, and marks
+/// the thread as participated in only when the bundle does not say either way.
+pub(super) fn update_thread_bundle<E>(
+	unsigned: &mut CanonicalJsonObject,
+	latest: &E,
+	replies: UInt,
+) where
 	E: Event,
 {
-	update_thread_bundle_raw(unsigned, &event.to_sync_message_like_without_unsigned());
+	let latest_event = latest.to_sync_message_like_without_unsigned();
+
+	update_thread_bundle_raw(unsigned, &latest_event, replies);
 }
 
 pub(super) fn update_thread_bundle_raw(
 	unsigned: &mut CanonicalJsonObject,
 	latest_event: &Raw<AnySyncMessageLikeEvent>,
+	replies: UInt,
 ) {
-	add_reply(
-		unsigned,
-		canonical_json(latest_event).expect("thread latest event should be canonical JSON"),
-	);
+	let latest_event =
+		canonical_json(latest_event).expect("thread latest event should be canonical JSON");
+
+	add_replies(unsigned, latest_event, replies);
 }
 
 pub(super) fn thread_reply_json(pdu: &Pdu) -> Option<CanonicalJsonValue> {
@@ -119,7 +125,11 @@ fn canonical_json(
 	serde_json::from_str(event.json().get())
 }
 
-fn add_reply(unsigned: &mut CanonicalJsonObject, latest_event: CanonicalJsonValue) {
+fn add_replies(
+	unsigned: &mut CanonicalJsonObject,
+	latest_event: CanonicalJsonValue,
+	replies: UInt,
+) {
 	let thread = BUNDLE_PATH
 		.into_iter()
 		.skip(1)
@@ -127,7 +137,7 @@ fn add_reply(unsigned: &mut CanonicalJsonObject, latest_event: CanonicalJsonValu
 
 	let count = bundle_count(thread)
 		.unwrap_or_default()
-		.saturating_add(uint!(1));
+		.saturating_add(replies);
 
 	thread.insert("latest_event".into(), latest_event);
 	thread.insert("count".into(), CanonicalJsonValue::Integer(count.into()));

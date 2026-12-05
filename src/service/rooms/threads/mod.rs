@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, iter::once, pin::pin, sync::Arc};
+use std::{pin::pin, sync::Arc};
 
 use futures::{
 	Stream, StreamExt, TryFutureExt, TryStreamExt,
@@ -14,10 +14,7 @@ use ruma::{
 use serde::Deserialize;
 use tuwunel_core::{
 	Err, Error, Result, err, error, implement,
-	itertools::{
-		Either::{Left, Right},
-		Itertools,
-	},
+	itertools::Itertools,
 	utils::{
 		BoolExt, ReadyExt,
 		result::{LogErr, NotFound},
@@ -30,11 +27,13 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-pub(crate) use self::summary::thread_bundle_mut;
-use self::summary::{
-	counts_replies, omit_thread_latest, remove_thread_bundle, set_thread_count,
-	set_thread_latest, thread_bundle, thread_count, thread_latest, thread_reply_json,
-	update_thread_bundle,
+pub(crate) use self::{recording::Recording, summary::thread_bundle_mut};
+use self::{
+	recording::new_recording,
+	summary::{
+		counts_replies, omit_thread_latest, set_thread_count, set_thread_latest, thread_bundle,
+		thread_count, thread_latest, thread_reply_json,
+	},
 };
 use crate::{
 	integrity::undecodable_as,
@@ -44,6 +43,7 @@ use crate::{
 	},
 };
 
+mod recording;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -243,67 +243,35 @@ impl Service {
 			.services
 			.timeline
 			.get_pdu_id(root_event_id)
-			.await
-			.map_err(|e| {
-				err!(Request(InvalidParam("Invalid event_id in thread message: {e:?}")))
-			})?;
+			.map_err(|e| err!(Request(InvalidParam("Invalid event_id in thread message: {e:?}"))))
+			.await?;
 
 		let root_pdu = self
 			.services
 			.timeline
 			.get_pdu_from_id(&root_id)
-			.await
-			.map_err(|e| err!(Request(InvalidParam("Thread root not found: {e:?}"))))?;
+			.map_err(|e| err!(Request(InvalidParam("Thread root not found: {e:?}"))))
+			.await?;
 
 		if root_pdu.room_id() != event.room_id() || !may_root_thread(&root_pdu) {
 			return Ok(());
 		}
 
-		let mut root_pdu_json = self
+		let root = self
 			.services
 			.timeline
 			.get_pdu_json_from_id(&root_id)
-			.await
-			.map_err(|e| err!(Request(InvalidParam("Thread root pdu not found: {e:?}"))))?;
+			.map_err(|e| err!(Request(InvalidParam("Thread root pdu not found: {e:?}"))))
+			.await?;
 
-		let sender = event.sender();
-		let participants = self.db.threadid_userids.get(&root_id).await;
-		let participated = participants
-			.as_ref()
-			.is_ok_and(|participants| lists_participant(participants, sender));
+		let rewritten = false;
+		let recording = new_recording(root_id, root, rewritten)
+			.recorded(pdu_id.pdu_count(), event.sender())
+			.summarized(event);
 
-		let mut txn = self.services.db.txn();
+		let recording = self.with_participants(recording).await;
 
-		if !participated {
-			let stored: Result<Vec<OwnedUserId>> = participants.deserialized();
-			let users = stored
-				.as_deref()
-				.map(|users| Left(users.iter().map(AsRef::as_ref)))
-				.unwrap_or_else(|_| Right(once(root_pdu.sender())))
-				.chain(once(sender));
-
-			self.update_participants(&mut txn, &root_id, users);
-		}
-
-		let count = pdu_id.pdu_count();
-
-		if matches!(count, PduCount::Normal(_)) {
-			txn.insert_raw(&self.db.threadactivityid_rootid, pdu_id, root_id);
-			txn.insert_raw(&self.db.threadrootid_latestcount, root_id, count.to_be_bytes());
-		}
-
-		if let CanonicalJsonValue::Object(unsigned) = root_pdu_json
-			.entry("unsigned".into())
-			.or_insert_with(|| CanonicalJsonValue::Object(BTreeMap::default()))
-		{
-			update_thread_bundle(unsigned, event);
-
-			self.services
-				.timeline
-				.stage_replace_pdu(&mut txn, &root_id, &root_pdu_json);
-		}
-
-		txn.execute();
+		self.recording_txn(recording).execute();
 		Ok(())
 	}
 
@@ -368,13 +336,11 @@ impl Service {
 		Some(RedactedRoot { id: root_id, pdu, emptied, activity })
 	}
 
-	/// Records the standing replies of a root its redaction let root a thread.
+	/// Records the standing replies in one write when redacting an event lets it
+	/// root a thread.
 	///
-	/// While the root was a relation's child its replies were accepted but not
-	/// recorded, so any summary it holds is dropped and each standing reply is
-	/// recorded again as it would have been on arrival. The walk reads every
-	/// relation row of the root, so the caller holds the room lock but no sequence
-	/// permit. A failed read leaves the replies recorded before it.
+	/// The walk reads every relation row of the root, so the caller holds the
+	/// room lock but no sequence permit. A failed read writes nothing.
 	#[tracing::instrument(level = "debug", skip(self))]
 	pub(crate) async fn adopt_replies(&self, root_event_id: &EventId) -> Result {
 		let root_id = self
@@ -383,31 +349,18 @@ impl Service {
 			.get_pdu_id(root_event_id)
 			.await?;
 
-		let root = self
+		let json = self
 			.services
 			.timeline
 			.get_pdu_json_from_id(&root_id)
 			.await?;
 
-		// An earlier server's summary, or one the redaction's own thread relation
-		// started, would count its replies a second time.
-		if thread_bundle(&root).is_some() {
-			self.services
-				.timeline
-				.replace_pdu(&root_id, &remove_thread_bundle(root))
-				.await?;
-		}
+		// Redaction removed the relation, so this event can now root a thread.
+		let roots = true;
+		let recording = self.adoption(root_id, json, roots).await?;
 
-		// Oldest first and one at a time: each reply rewrites the root, so the
-		// newest must be recorded last to end up as its latest.
-		self.walk_thread_replies(root_id, Direction::Forward, usize::MAX)
-			.try_for_each(async |(count, reply)| {
-				let reply_id = activity_key(root_id, count);
-
-				self.add_to_thread(root_event_id, reply_id, &reply)
-					.await
-			})
-			.await
+		self.recording_txn(recording).execute();
+		Ok(())
 	}
 
 	pub fn threads_until<'a>(
@@ -504,12 +457,11 @@ impl Service {
 		root_id: &RawPduId,
 		participants: I,
 	) where
-		I: IntoIterator<Item = &'a UserId>,
+		I: IntoIterator<Item = &'a [u8]>,
 	{
 		let users = participants
 			.into_iter()
 			.unique()
-			.map(UserId::as_bytes)
 			.collect::<Vec<_>>()
 			.join(&[0xFF][..]);
 
@@ -672,15 +624,15 @@ pub(crate) fn stage_redacted_root(&self, txn: &mut Txn, root: &RedactedRoot) {
 	}
 }
 
-/// Reports whether a stored participant row names `user_id`.
+fn lists_participant(row: &[u8], user_id: &UserId) -> bool {
+	participants(row).any(|user| user == user_id.as_bytes())
+}
+
+/// Splits a stored participant row into its user IDs.
 ///
 /// The row separates user IDs with `0xFF` and is compared as bytes, so it
 /// needs no decoding.
-fn lists_participant(participants: &[u8], user_id: &UserId) -> bool {
-	participants
-		.split(|&byte| byte == 0xFF)
-		.any(|user| user == user_id.as_bytes())
-}
+fn participants(row: &[u8]) -> impl Iterator<Item = &[u8]> { row.split(|&byte| byte == 0xFF) }
 
 #[implement(Service)]
 async fn summary_root(&self, root_id: &RawPduId) -> Option<CanonicalJsonObject> {
