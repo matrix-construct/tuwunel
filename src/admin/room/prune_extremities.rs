@@ -48,7 +48,7 @@ pub(super) async fn room_prune_extremities(
 		self.services
 			.state
 			.set_forward_extremities(&room_id, band.iter().map(Borrow::borrow), &state_lock)
-			.await;
+			.await?;
 	}
 
 	let verb = if dry_run { "Would prune" } else { "Pruned" };

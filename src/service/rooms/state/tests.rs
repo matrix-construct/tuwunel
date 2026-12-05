@@ -82,7 +82,7 @@ async fn an_undecodable_forward_extremity_row_reads_back_as_an_error() -> Result
 
 	state
 		.set_forward_extremities(room, once(readable), &state_lock)
-		.await;
+		.await?;
 
 	let undecodable = [room.as_bytes(), &[SEP], b"\xC3\x28"].concat();
 

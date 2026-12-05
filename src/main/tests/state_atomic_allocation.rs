@@ -161,13 +161,13 @@ async fn forward_extremities_replace_exact_set(services: &Services) -> Result {
 	services
 		.state
 		.set_forward_extremities(other, [a, c].into_iter(), &other_guard)
-		.await;
+		.await?;
 
 	for expected in [&[a, b][..], &[b, c][..], &[][..]] {
 		services
 			.state
 			.set_forward_extremities(room, expected.iter().copied(), &guard)
-			.await;
+			.await?;
 
 		let actual = services
 			.state

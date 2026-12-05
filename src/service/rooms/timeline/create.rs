@@ -33,10 +33,11 @@ use super::RoomMutexGuard;
 
 /// Builds a canonical signed PDU and its structured representation.
 ///
-/// Up to twenty current forward extremities become predecessors, and a
-/// non-create event is rejected when no predecessor is available. The event is
-/// authorization-checked and formatted under the room version, including the
-/// version-specific room-ID rules, but is not persisted here.
+/// Up to twenty current forward extremities become predecessors; a failed read
+/// of one returns its error, and a non-create event is rejected when no
+/// predecessor is available. The event is authorization-checked and formatted
+/// under the room version, including the version-specific room-ID rules, but
+/// is not persisted here.
 #[implement(super::Service)]
 pub async fn create_hash_and_sign_event(
 	&self,
@@ -203,14 +204,15 @@ async fn compute_prev_events(
 	room_id: &RoomId,
 	event_type: &TimelineEventType,
 ) -> Result<PrevEvents> {
+	// Replacing the frontier would remove an unreadable leaf without referencing it.
 	let prev_events: PrevEvents = self
 		.services
 		.state
-		.get_forward_extremities(room_id)
+		.forward_extremities_checked(room_id)
 		.take(20)
-		.map(Into::into)
-		.collect()
-		.await;
+		.map_ok(Into::into)
+		.try_collect()
+		.await?;
 
 	// An empty frontier would sign a detached event, which is valid only for a
 	// room's create event; anything else would silently fork the room.
@@ -251,7 +253,7 @@ async fn frontierless_refusal(&self, room_id: &RoomId) -> Error {
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn holds_room(&self, room_id: &RoomId) -> Result<bool> {
-	// A release build's predecessor scan skips rows it cannot decode.
+	// Any frontier row holds the room, one that cannot be decoded included.
 	if self
 		.services
 		.state

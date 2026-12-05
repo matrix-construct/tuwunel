@@ -743,7 +743,8 @@ pub(super) async fn restore_room_state(
 	services
 		.state
 		.set_forward_extremities(room_id, once(event_id), &state_lock)
-		.await;
+		.await
+		.expect("the forward extremities are replaced");
 }
 
 pub(super) async fn set_forward_extremity(
@@ -756,7 +757,8 @@ pub(super) async fn set_forward_extremity(
 	services
 		.state
 		.set_forward_extremities(room_id, once(event_id), &state_lock)
-		.await;
+		.await
+		.expect("the forward extremities are replaced");
 }
 
 pub(super) async fn set_forward_extremities<const N: usize>(
@@ -769,7 +771,8 @@ pub(super) async fn set_forward_extremities<const N: usize>(
 	services
 		.state
 		.set_forward_extremities(room_id, event_ids.into_iter(), &state_lock)
-		.await;
+		.await
+		.expect("the forward extremities are replaced");
 }
 
 pub(super) async fn sign_outlier_message(

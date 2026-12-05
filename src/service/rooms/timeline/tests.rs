@@ -4,15 +4,17 @@
 //! storage. Forward scans preserve the lowest valid backfilled count.
 
 use std::{
+	collections::BTreeSet,
 	iter::empty,
 	pin::pin,
 	sync::{
-		Arc,
+		Arc, OnceLock,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	task::{Wake, Waker},
 };
 
+use futures::{StreamExt, TryStreamExt};
 use http::StatusCode;
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, TransactionId, UserId,
@@ -23,7 +25,10 @@ use ruma::{
 	device_id, event_id,
 	events::{
 		StateEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
+		room::{
+			member::{MembershipState, RoomMemberEventContent},
+			message::RoomMessageEventContent,
+		},
 	},
 	room_id, user_id,
 };
@@ -55,6 +60,9 @@ const MESSAGE_BODY: &str = "Batched words";
 /// A staged key, with its map's name.
 type StagedKey = (String, Vec<u8>);
 
+/// A key a watcher reads, with its map's name.
+type WatchedKey = (&'static str, Vec<u8>);
+
 struct RetiredAtStateWrite {
 	services: Arc<Services>,
 	retired: AtomicU64,
@@ -63,6 +71,17 @@ struct RetiredAtStateWrite {
 }
 
 struct TimelineStored(Arc<AtomicBool>);
+
+/// Records, as its watcher first notifies, whether each of its keys is
+/// readable.
+///
+/// Only the first wake counts: a later one could follow a separate write and
+/// hide an early notification.
+struct ReadableAtWrite {
+	services: Arc<Services>,
+	keys: Vec<WatchedKey>,
+	readable: OnceLock<bool>,
+}
 
 #[tokio::test]
 async fn get_preserves_unreadable_rows() -> Result {
@@ -396,10 +415,9 @@ async fn an_event_in_a_room_held_only_by_unindexed_events_is_inconsistent() -> R
 
 /// A room whose only trace is a frontier row that cannot be decoded is held.
 ///
-/// A release build's predecessor scan skips such a row and finds no frontier,
-/// so the refusal must still see the row and report damage rather than an
-/// unknown room. A debug build's scan panics on the row first, so the
-/// classifier is called directly.
+/// The classifier reads the frontier's raw keys, so the row is damage rather
+/// than an unknown room. A local event's parent scan returns the row's read
+/// error before any refusal, so the classifier is called directly.
 #[tokio::test]
 async fn a_room_whose_only_trace_is_an_unreadable_frontier_row_is_held() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -413,6 +431,78 @@ async fn a_room_whose_only_trace_is_an_unreadable_frontier_row_is_held() -> Resu
 	services.db["roomid_pduleaves"].insert(&leaf, b"");
 
 	assert!(services.timeline.holds_room(room).await?);
+
+	Ok(())
+}
+
+/// A local event in a room whose frontier holds an undecodable row is refused
+/// with the row's read error, storing nothing, and a signed message's band
+/// over that frontier fails with the same error.
+///
+/// The event replaces the whole frontier, so a parent scan skipping the row
+/// would drop that leaf unreferenced, while the replacement's own scan reads
+/// raw keys and would succeed.
+#[tokio::test]
+async fn a_local_event_over_an_unreadable_frontier_row_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!damaged:localhost");
+	let creator = user_id!("@creator:localhost");
+
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let leaves = &services.db["roomid_pduleaves"];
+	let prefix = [room.as_bytes(), &[SEP]].concat();
+	let undecodable = [prefix.as_slice(), b"\xC3\x28"].concat();
+	let latest = services.timeline.latest_pdu_in_room(room).await?;
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	leaves.insert(&undecodable, b"");
+
+	let scanned: Result<Vec<OwnedEventId>> = services
+		.state
+		.forward_extremities_checked(room)
+		.map_ok(ToOwned::to_owned)
+		.try_collect()
+		.await;
+
+	let unreadable = scanned.expect_err("the frontier scan must fail");
+	let state_lock = services.state.mutex.lock(room).await;
+	let content = json!({"msgtype": "m.text", "body": MESSAGE_BODY});
+	let error = send(services, room, creator, content, &state_lock)
+		.await
+		.expect_err("the event must be refused");
+
+	let band_error = services
+		.event_handler
+		.compute_remaining_extremities(room, &latest)
+		.await
+		.expect_err("the band must fail");
+
+	let rows: Vec<Vec<u8>> = leaves
+		.raw_keys_prefix(&prefix)
+		.map_ok(ToOwned::to_owned)
+		.try_collect()
+		.await?;
+
+	let readable = [prefix.as_slice(), latest.event_id.as_bytes()].concat();
+	let after = services.timeline.latest_pdu_in_room(room).await?;
+	let state_after = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	assert_eq!(error.to_string(), unreadable.to_string(), "the row's read error");
+	assert_eq!(band_error.to_string(), unreadable.to_string(), "and the band's");
+	assert_eq!(rows, [readable, undecodable], "both leaves stay");
+	assert_eq!(after.event_id, latest.event_id, "no event is stored");
+	assert_eq!(state_after, shortstatehash, "and the room's state is unchanged");
 
 	Ok(())
 }
@@ -443,6 +533,92 @@ async fn an_event_in_a_room_with_an_unreadable_short_id_returns_the_read_error()
 	let error = refused(services, room, user_id!("@sender:localhost"), &state_lock).await;
 
 	assert_eq!(error.to_string(), unreadable.to_string());
+
+	Ok(())
+}
+
+/// An appended event's references and frontier commit in its row's write.
+///
+/// A batch notifies its watchers only after its write. The event's id mapping,
+/// readable when either map first notifies, shows neither was written ahead of
+/// the event's row; its leaf and its parent's reference, readable when the
+/// mapping first notifies, show neither was written after it.
+/// The band keeps a sibling leaf, which the replacement deletes with the old
+/// band and puts back.
+#[tokio::test]
+async fn an_append_commits_its_references_and_frontier_with_its_row() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!frontier:localhost");
+	let creator = user_id!("@creator:localhost");
+	let sibling = event_id!("$sibling:localhost");
+
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let builder = PduBuilder::timeline(&RoomMessageEventContent::text_plain(MESSAGE_BODY));
+	let (pdu, json) = services
+		.timeline
+		.build_pdu(builder, creator, room, &state_lock)
+		.await?;
+
+	let sibling_leaf = [room.as_bytes(), &[SEP], sibling.as_bytes()].concat();
+
+	services.db["roomid_pduleaves"].insert(&sibling_leaf, sibling.as_bytes());
+
+	let parent = pdu
+		.prev_events
+		.first()
+		.expect("the event has a parent");
+
+	let leaf = [room.as_bytes(), &[SEP], pdu.event_id.as_bytes()].concat();
+	let reference = [room.as_bytes(), &[SEP], parent.as_bytes()].concat();
+	let mapping = || vec![("eventid_pduid", pdu.event_id.as_bytes().to_vec())];
+	let watch = |keys| {
+		Arc::new(ReadableAtWrite {
+			services: services.clone(),
+			keys,
+			readable: OnceLock::new(),
+		})
+	};
+
+	let (frontier, references) = (watch(mapping()), watch(mapping()));
+	let row = watch(vec![("roomid_pduleaves", leaf), ("referencedevents", reference)]);
+	let frontier_watcher = pin!(services.db["roomid_pduleaves"].watch_raw_prefix_once(room));
+	let references_watcher = pin!(services.db["referencedevents"].watch_raw_prefix_once(room));
+	let row_watcher = pin!(services.db["eventid_pduid"].watch_raw_prefix_once(&pdu.event_id));
+
+	assert!(poll_once(frontier_watcher, &Waker::from(frontier.clone())).is_pending());
+	assert!(poll_once(references_watcher, &Waker::from(references.clone())).is_pending());
+	assert!(poll_once(row_watcher, &Waker::from(row.clone())).is_pending());
+
+	let band: [&EventId; 2] = [sibling, &pdu.event_id];
+
+	services
+		.timeline
+		.append_pdu(&pdu, json, band.into_iter(), None, &state_lock)
+		.await?;
+
+	let leaves: BTreeSet<_> = services
+		.state
+		.get_forward_extremities(room)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await;
+
+	let referenced = services
+		.pdu_metadata
+		.is_event_referenced(room, parent)
+		.await;
+
+	assert_eq!(frontier.readable.get(), Some(&true), "the frontier rode the event's write");
+	assert_eq!(references.readable.get(), Some(&true), "and so did its references");
+	assert_eq!(row.readable.get(), Some(&true), "neither of them after the row");
+	assert_eq!(leaves, BTreeSet::from(band.map(ToOwned::to_owned)), "the frontier is the band");
+	assert!(referenced, "its parent is referenced");
 
 	Ok(())
 }
@@ -787,7 +963,7 @@ async fn frontierless(
 	services
 		.state
 		.set_forward_extremities(room, empty(), &state_lock)
-		.await;
+		.await?;
 
 	Ok(state_lock)
 }
@@ -873,7 +1049,9 @@ fn placed(
 	};
 
 	let staging = services.obligations.staging(None);
-	let (txn, staging) = services.timeline.append_txn(placement, staging);
+	let (txn, staging) = services
+		.timeline
+		.append_txn(services.db.txn(), placement, staging);
 
 	let keys = staged(&txn);
 
@@ -929,7 +1107,9 @@ fn answered(
 		.obligations
 		.staging(Some(services.globals.next_count()));
 
-	let (txn, staging) = services.timeline.append_txn(placement, staging);
+	let (txn, staging) = services
+		.timeline
+		.append_txn(services.db.txn(), placement, staging);
 
 	let keys = staged(&txn);
 	let answers = keys
@@ -978,4 +1158,18 @@ impl Wake for RetiredAtStateWrite {
 
 impl Wake for TimelineStored {
 	fn wake(self: Arc<Self>) { self.0.store(true, Ordering::SeqCst); }
+}
+
+impl Wake for ReadableAtWrite {
+	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+
+	fn wake_by_ref(self: &Arc<Self>) {
+		let readable = self.keys.iter().all(|(map, key)| {
+			self.services.db[*map]
+				.exists_blocking(key)
+				.is_ok()
+		});
+
+		self.readable.set(readable).ok();
+	}
 }

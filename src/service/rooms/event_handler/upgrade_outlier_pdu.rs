@@ -1,9 +1,10 @@
 use std::{
 	borrow::Borrow,
 	collections::HashMap,
+	convert::identity,
 	iter::once,
 	sync::{
-		Arc,
+		Arc, OnceLock,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::Instant,
@@ -676,7 +677,7 @@ async fn compute_soft_fail(
 /// whether every stored one read back.
 ///
 /// A row that does not decode, or a failed cursor read, is left out of the
-/// survivors as `compute_remaining_extremities` leaves it, and answers `false`.
+/// survivors and answers `false`.
 #[implement(super::Service)]
 async fn surviving_extremities(
 	&self,
@@ -701,24 +702,35 @@ async fn surviving_extremities(
 	(extremities, complete.into_inner())
 }
 
-/// The room's forward extremities that stay beside an event appended now: those
-/// it does not cite and no stored event references.
+/// The room's forward extremities that stay beside a client message signed
+/// outside the room's lock: those it does not cite and no stored event
+/// references.
 ///
-/// An event received over federation and a client message signed outside the
-/// room's lock both store their leaves this way.
+/// A stored row that does not decode, or a failed cursor read, returns its
+/// error, since the message's replacement of the frontier would drop that leaf
+/// unreferenced.
 #[implement(super::Service)]
 pub(crate) async fn compute_remaining_extremities(
 	&self,
 	room_id: &RoomId,
 	incoming_pdu: &PduEvent,
-) -> Vec<OwnedEventId> {
+) -> Result<Vec<OwnedEventId>> {
+	let first_error = OnceLock::new();
 	let candidates = self
 		.services
 		.state
-		.get_forward_extremities(room_id);
+		.forward_extremities_checked(room_id)
+		.map(|row| row.map_err(|error| first_error.set(error)).ok())
+		.ready_take_while(Option::is_some)
+		.ready_filter_map(identity);
 
-	self.remaining_extremities(room_id, incoming_pdu, candidates)
-		.await
+	let extremities = self
+		.remaining_extremities(room_id, incoming_pdu, candidates)
+		.await;
+
+	first_error
+		.into_inner()
+		.map_or(Ok(extremities), Err)
 }
 
 /// The candidates that stay beside an event appended now: those it does not
