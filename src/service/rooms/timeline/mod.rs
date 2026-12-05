@@ -103,6 +103,8 @@ pub struct Service {
 	/// holds one entry per event held or waited for: by an evaluation, which
 	/// also holds its room's federation or state mutex, by a history purge's
 	/// current event, or by an obligation's runner or room deletion sweep.
+	/// Scheduling a federation record holds it, with the room's state mutex,
+	/// through the record's commit.
 	pub mutex_event: EventMutexMap,
 }
 

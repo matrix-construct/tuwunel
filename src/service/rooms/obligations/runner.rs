@@ -745,9 +745,9 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 	#[cfg(test)]
 	self.hooks.before_commit().await;
 
-	match effect {
-		| Effect::Federation => self.flush(),
-		| Effect::Search | Effect::Probe => {},
+	// A sender may claim a queue row from its write on, so the event is durable first.
+	if !wakes.is_empty() {
+		self.flush();
 	}
 
 	txn.try_write().expect("database write error");

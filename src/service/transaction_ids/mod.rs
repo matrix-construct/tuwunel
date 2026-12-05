@@ -128,18 +128,6 @@ pub async fn lock(&self, txn_id: &TransactionId) -> MutexMapGuard<OwnedTransacti
 }
 
 #[implement(Service)]
-/// Records a response under a client transaction's key.
-///
-/// The key's layout and bytes are those of its scoped or unscoped writer.
-pub fn add_client_txnid(&self, client_txn: ClientTxn<'_>, data: &[u8]) {
-	match client_txn {
-		| ClientTxn::Room(txn, scope) => self.add_room_txnid(txn, scope, data),
-		| ClientTxn::Legacy { user_id, device_id, txn_id } =>
-			self.add_txnid(user_id, device_id, txn_id, data),
-	}
-}
-
-#[implement(Service)]
 /// Queues a response under a client transaction's key into a batch.
 ///
 /// The response commits with the caller's other writes, so a retry never

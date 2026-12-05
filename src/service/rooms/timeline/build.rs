@@ -1,15 +1,15 @@
 //! Builds and appends locally authored room events.
 //!
 //! Event construction, authorization, signing, state advancement, and timeline
-//! insertion are coordinated under the caller's room state guard. Successfully
-//! persisted events are then queued for federation to participating servers.
+//! insertion are coordinated under the caller's room state guard. Each event's
+//! write holds the federation record that hands it to the room's servers.
 
 use std::{borrow::Borrow, iter::once, time::Duration};
 
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	OwnedServerName, RoomId, UserId,
+	RoomId, UserId,
 	events::{
 		TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -19,8 +19,9 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Result, err, implement,
-	utils::{BoolExt, IterStream, ReadyExt, random_string, result::NotFound, time::now},
+	utils::{BoolExt, random_string, result::NotFound, time::now},
 };
+use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	StateKey,
 	event::Event,
@@ -29,7 +30,7 @@ use tuwunel_matrix::{
 
 use super::{RoomMutexGuard, SendGuard, append::Append};
 use crate::{
-	rooms::obligations::member_target_server,
+	rooms::obligations::Audience,
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
@@ -260,9 +261,7 @@ pub async fn build_and_append_message(
 
 	// A server holding the event, its policy server among them, relayed it back.
 	if let Some(pdu_id) = self.get_pdu_id(pdu.event_id()).await.present()? {
-		return self
-			.already_placed(&pdu, &pdu_id, client_txn)
-			.await;
+		return self.already_placed(&pdu, &pdu_id, client_txn);
 	}
 
 	let current = self
@@ -550,14 +549,14 @@ async fn check_signed_pdu(
 }
 
 /// Stores a checked and signed event under the room's state guard and the
-/// evaluation guards for the event and any redaction target, then queues it
-/// for federation.
+/// evaluation guards for the event and any redaction target, with the record
+/// handing it to the room's servers and the target member's.
 ///
 /// `leaves` replace the room's forward extremities. A create event naming a
 /// room already held is refused as in use. An event another path placed first
-/// in the live timeline is queued for federation and its ID returned; one
-/// placed as backfilled history is a conflict. None of these stores the event or
-/// its state. A queueing failure is returned for an event already in the room.
+/// in the live timeline gets that record before its ID is returned; one placed
+/// as backfilled history is a conflict. None of these stores the event or
+/// its state.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn store_signed_pdu<'a, Leaves>(
@@ -582,9 +581,7 @@ where
 		.await?;
 
 	if let Some(pdu_id) = placed {
-		return self
-			.already_placed(pdu, &pdu_id, client_txn)
-			.await;
+		return self.already_placed(pdu, &pdu_id, client_txn);
 	}
 
 	// Store the event snapshot first; the append installs current state after
@@ -596,15 +593,13 @@ where
 		leafs: leaves,
 		shortstatehash: Some(statehashid),
 		client_txn,
+		audience: Some(Audience::RoomAndTarget),
 		state_lock,
 	};
 
-	let pdu_id = self
-		.append_pdu_with(append)
+	self.append_pdu_with(append)
 		.boxed() // size firewall
 		.await?;
-
-	self.enqueue_federation(pdu, &pdu_id).await?;
 
 	Ok(pdu.event_id().to_owned())
 }
@@ -633,10 +628,11 @@ where
 
 /// Answers a local send whose event another path placed in the timeline first.
 ///
-/// A copy relayed into the live timeline is the event sent, so it answers the
-/// send's client transaction, if any, and is queued for federation as a stored
-/// send is. A backfilled copy is history whose live append never happened here,
-/// so the send fails without writing anything.
+/// A copy relayed into the live timeline is the event sent. For it, the
+/// federation record, with the audience a stored send names, and any client
+/// transaction answer commit in one write before the send returns the event
+/// ID. A backfilled copy is history whose live append never happened here, so
+/// the send fails without writing anything.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -645,7 +641,7 @@ where
 		event_id = %pdu.event_id(),
 	),
 )]
-async fn already_placed(
+pub(super) fn already_placed(
 	&self,
 	pdu: &PduEvent,
 	pdu_id: &RawPduId,
@@ -655,49 +651,35 @@ async fn already_placed(
 		return Err!(Conflict("The event is already in the room's history."));
 	}
 
-	// Ingress stored the event without the request, so its answer is a late write.
+	let event_id = pdu.event_id();
+	let answered = self.answered(self.db.db.txn(), event_id, client_txn);
+
+	// Ingress retired this count under the same room state lock.
+	let (txn, staging) = self
+		.services
+		.obligations
+		.staging(None)
+		.federation_in(answered, pdu_id, Audience::RoomAndTarget);
+
+	txn.execute();
+	drop(staging);
+
+	Ok(event_id.to_owned())
+}
+
+/// Stages the answer to a send's client transaction, if any, in `txn`.
+///
+/// Ingress stored a relayed copy without the request, so the answer is a late
+/// write.
+#[implement(super::Service)]
+fn answered(&self, mut txn: Txn, event_id: &EventId, client_txn: Option<ClientTxn<'_>>) -> Txn {
 	if let Some(client_txn) = client_txn {
 		self.services
 			.transaction_ids
-			.add_client_txnid(client_txn, pdu.event_id().as_bytes());
+			.add_client_txnid_batch(&mut txn, client_txn, event_id.as_bytes());
 	}
 
-	self.enqueue_federation(pdu, pdu_id).await?;
-
-	Ok(pdu.event_id().to_owned())
-}
-
-/// Queues a stored event for the other servers in its room.
-///
-/// A member event's target server is included, so the server of a kicked or
-/// banned member learns of it.
-#[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip_all)]
-async fn enqueue_federation(&self, pdu: &PduEvent, pdu_id: &RawPduId) -> Result {
-	let ours = self.services.globals.server_name();
-	let servers: Vec<OwnedServerName> = self
-		.services
-		.state_cache
-		.room_servers(pdu.room_id())
-		.chain(member_target_server(pdu).into_iter().stream())
-		.ready_filter(|&server| server != ours)
-		.map(ToOwned::to_owned)
-		.collect()
-		.await;
-
-	// The member's target server may also be in the room.
-	let servers = sorted_unique(servers);
-
-	self.services
-		.sending
-		.send_pdu_servers(servers.iter().map(AsRef::as_ref).stream(), pdu_id)
-		.await
-}
-
-fn sorted_unique(mut servers: Vec<OwnedServerName>) -> Vec<OwnedServerName> {
-	servers.sort_unstable();
-	servers.dedup();
-	servers
+	txn
 }
 
 /// Has the room's policy server, if any, sign an event before it is federated.

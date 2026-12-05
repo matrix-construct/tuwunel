@@ -9,8 +9,9 @@ use std::sync::atomic::Ordering;
 
 use futures::{TryStreamExt, future::join};
 use ruma::{
-	OwnedServerName, RoomId, ServerName, UserId, events::room::member::MembershipState, room_id,
-	server_name, user_id,
+	OwnedServerName, RoomId, ServerName, UserId,
+	events::room::member::{MembershipState, RoomMemberEventContent},
+	room_id, server_name, user_id,
 };
 use serde_json::json;
 use tuwunel_core::{
@@ -19,7 +20,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{TryReadyExt, str_from_bytes},
 };
-use tuwunel_matrix::pdu::RawPduId;
+use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
 
 use super::{
 	super::{
@@ -27,7 +28,7 @@ use super::{
 		key::{Audience, Key, encode, lane, park, tag, unpark},
 		runner::{Held, Outcome},
 	},
-	Exit, normal, store_pdu,
+	Exit, early, normal, store_pdu,
 	worker::{
 		crash_at, event_at, outstanding, ran, reached_commit, reached_park, retired, with_worker,
 	},
@@ -36,7 +37,8 @@ use crate::{
 	Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		fixture, membership_update, pdu_json, phased_fixture, released_after, with_state_key,
+		fixture, invite, membership_update, pdu_json, phased_fixture, released_after,
+		with_state_key,
 	},
 };
 
@@ -459,6 +461,123 @@ async fn the_event_is_durable_before_its_rows_are_visible() -> Result {
 		queued(services, records[0]).await?,
 		servers(&[server_name!("a.test")]),
 		"and queues the event"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_local_ban_reaches_the_rooms_servers_and_the_banned_users_server() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!banned:localhost");
+	let creator = user_id!("@creator:localhost");
+	let banned = user_id!("@banned:c.test");
+
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+	join_members(services, room, &[user_id!("@a:a.test"), user_id!("@b:b.test")]).await?;
+
+	let content = RoomMemberEventContent::new(MembershipState::Ban);
+	let ban = PduBuilder::state(banned.as_str(), &content);
+	let state_lock = services.state.mutex.lock(room).await;
+	let sent = services
+		.timeline
+		.build_and_append_pdu(ban, creator, room, &state_lock)
+		.await?;
+
+	drop(state_lock);
+
+	let id = services.timeline.get_pdu_id(&sent).await?;
+	let value = services.db["roomeffectpdu_obligation"]
+		.get(&record_key(id))
+		.await?;
+
+	assert_eq!(*value, [1], "the ban's write stages its record for the room and the target");
+	assert!(queued(services, id).await?.is_empty(), "and queues nothing itself");
+
+	// The room's four creating events stage records of their own, run first.
+	let runs = with_worker(services, ran(services, 5)).await;
+	let expected =
+		servers(&[server_name!("a.test"), server_name!("b.test"), server_name!("c.test")]);
+
+	assert!(runs.contains(&id), "the runner hands the ban off");
+	assert_eq!(queued(services, id).await?, expected, "to the room's servers and the target's");
+	assert_eq!(early(services), 0, "woken once the ban's count retired");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_scheduled_record_is_hinted_after_its_commit() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!federation:localhost");
+	let id = normal(SHORT_ROOM_ID, retired(services));
+
+	set_membership(services, room, user_id!("@a:a.test"), MembershipState::Join).await?;
+	seed_ban(services, room, id, user_id!("@banned:c.test"), Audience::Room)?;
+	services.db["roomeffectpdu_obligation"].remove(&record_key(id));
+	services
+		.obligations
+		.schedule_federation(room, &event_at(id), &id)
+		.await;
+
+	let value = services.db["roomeffectpdu_obligation"]
+		.get(&record_key(id))
+		.await?;
+
+	assert_eq!(*value, [0], "the schedule stages a record for the room's servers");
+	assert_eq!(services.obligations.unwritten_hints(), 0, "hinted once it committed");
+	assert_eq!(step(services, id).await, Outcome::Handled(record_key(id)), "and run");
+	assert_eq!(
+		queued(services, id).await?,
+		servers(&[server_name!("a.test")]),
+		"for them alone"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_schedule_during_a_run_waits_and_is_run_again() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!federation:localhost");
+	let id = normal(SHORT_ROOM_ID, retired(services));
+	let event = event_at(id);
+
+	set_membership(services, room, user_id!("@a:a.test"), MembershipState::Join).await?;
+	seed_ban(services, room, id, user_id!("@banned:c.test"), Audience::Room)?;
+
+	let commit = services.obligations.hooks.commit.lock().await;
+	let retry = async {
+		reached_commit(services).await;
+
+		let schedule = services
+			.obligations
+			.schedule_federation(room, &event, &id);
+
+		released_after(commit, async {}, schedule).await;
+	};
+
+	let (outcome, ()) = join(step(services, id), retry).await;
+
+	assert_eq!(outcome, Outcome::Handled(record_key(id)), "the held run commits first");
+	assert_eq!(outstanding(services).await?, [id], "the retry's record outlives its delete");
+	assert_eq!(step(services, id).await, Outcome::Handled(record_key(id)), "and runs again");
+	assert_eq!(
+		dispatched(services),
+		[(server_name!("a.test").to_owned(), id), (server_name!("a.test").to_owned(), id)],
+		"each run waking the room's server"
 	);
 
 	Ok(())

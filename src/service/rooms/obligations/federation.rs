@@ -43,7 +43,7 @@ pub(super) async fn recipients(&self, pdu: &PduEvent, audience: Audience) -> Res
 /// server would otherwise not hear of.
 ///
 /// A state key that is no user ID names no server.
-pub(crate) fn member_target_server(pdu: &PduEvent) -> Option<&ServerName> {
+fn member_target_server(pdu: &PduEvent) -> Option<&ServerName> {
 	pdu.state_key()
 		.filter(|_| *pdu.kind() == TimelineEventType::RoomMember)
 		.and_then(|key| <&UserId>::try_from(key).ok())

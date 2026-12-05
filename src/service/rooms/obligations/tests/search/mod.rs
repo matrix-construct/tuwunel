@@ -5,8 +5,6 @@
 
 mod redaction;
 
-use std::sync::atomic::Ordering;
-
 use futures::TryStreamExt;
 use ruma::{RoomId, room_id, user_id};
 use serde_json::{Value as JsonValue, json};
@@ -21,8 +19,8 @@ use super::{
 		key::{encode, tag},
 		runner::Record,
 	},
-	Exit, normal, seed_event, store_pdu,
-	worker::{crash_at, event_at, outstanding, ran, retired, with_worker},
+	Exit, early, normal, seed_event, store_pdu,
+	worker::{crash_at, event_at, outstanding, outstanding_of, ran, retired, with_worker},
 };
 use crate::{
 	Services,
@@ -138,10 +136,11 @@ async fn a_sent_message_is_indexed_once_its_count_retires() -> Result {
 	let sent = send(services, room, creator, words(), &state_lock).await?;
 	let id = services.timeline.get_pdu_id(&sent).await?;
 
-	assert_eq!(outstanding(services).await?, [id], "the send stages its record");
+	assert_eq!(outstanding_of(services, tag::SEARCH).await?, [id], "the send stages its record");
 	assert!(tokens(services).await?.is_empty(), "and indexes nothing itself");
 
-	with_worker(services, ran(services, 1)).await;
+	// The room's four creating events and the send each stage a federation record too.
+	with_worker(services, ran(services, 6)).await;
 
 	assert_eq!(tokens(services).await?, indexed(id), "the runner indexes it");
 	assert_eq!(early(services), 0, "woken once the send's count retired");
@@ -167,23 +166,23 @@ async fn a_send_failing_after_its_commit_is_indexed_without_a_restart() -> Resul
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let runs = with_worker(services, async {
-		// The startup scan is done once the other room's record has run, so
-		// only the send's hint can find the reply's record.
-		ran(services, 1).await;
+		// Five runs, this room's four creating events counted, end the startup scan.
+		// Only the send's hint can then find the reply's records.
+		ran(services, 5).await;
 
 		send(services, room, creator, reply, &state_lock)
 			.await
 			.expect_err("the reply's thread root is missing");
 
-		ran(services, 2).await
+		ran(services, 7).await
 	})
 	.await;
 
 	let tokens = tokens(services).await?;
 
-	assert_eq!(runs[0], scanned, "the scan runs the other record first");
+	assert!(runs[..5].contains(&scanned), "the scan runs the other record");
 	assert!(
-		indexed(runs[1])
+		indexed(runs[6])
 			.iter()
 			.all(|row| tokens.contains(row)),
 		"the stored reply is indexed, woken by its hint alone"
@@ -283,16 +282,4 @@ async fn tokens(services: &Services) -> Result<Vec<IndexKey>> {
 		.map_ok(<[u8]>::to_vec)
 		.try_collect()
 		.await
-}
-
-/// Counts hints sent before their records' counts retired.
-///
-/// Such a hint can reach the runner while its record still waits on the
-/// count, and nothing hints the record again until a restart.
-fn early(services: &Services) -> usize {
-	services
-		.obligations
-		.hooks
-		.early
-		.load(Ordering::Relaxed)
 }

@@ -2,49 +2,27 @@
 #![allow(clippy::expect_used)]
 
 use std::{
-	io,
 	net::TcpListener,
-	path::PathBuf,
 	pin::pin,
 	slice::from_ref,
-	sync::{
-		Arc, Mutex,
-		atomic::{AtomicUsize, Ordering},
-	},
 	time::{Duration, Instant},
 };
 
-use axum::{
-	Json, Router,
-	body::Bytes,
-	extract::State,
-	http::{HeaderMap, Request, StatusCode, Uri, header::AUTHORIZATION},
-	routing::{get, post, put},
-};
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
+use axum::http::StatusCode;
 use futures::{
 	StreamExt, TryStreamExt,
-	future::{Either, pending, ready, select},
+	future::{Either, ready, select},
 };
 use reqwest::Method;
-use serde_json::{
-	Value, from_slice, from_str, from_value, json,
-	value::{RawValue as RawJsonValue, to_raw_value},
-};
-use tokio::{sync::Notify, task::JoinSet, time::timeout};
+use serde_json::{Value, from_str, from_value, json, value::to_raw_value};
+use tokio::time::timeout;
 use tuwunel_core::{
 	Err, Result, err, implement,
 	itertools::Itertools,
 	result::NotFound,
 	ruma::{
-		CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch,
-		OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, RoomVersionId,
-		ServerName, TransactionId, UserId,
-		api::federation::{
-			authentication::XMatrix,
-			transactions::send_transaction_message::v1::Request as TransactionRequest,
-		},
-		canonical_json::redact,
+		CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId,
+		OwnedServerName, OwnedUserId, RoomId, ServerName, UserId,
 		events::{
 			StateEventType,
 			room::{
@@ -56,13 +34,10 @@ use tuwunel_core::{
 			},
 		},
 		serde::{Base64, Raw},
-		signatures::{
-			Ed25519KeyPair, KeyPair, PublicKeyMap, to_canonical_json_string_for_signing,
-		},
 	},
 	utils::time::timepoint_from_now,
 };
-use tuwunel_matrix::{Event, event::gen_event_id, pdu::PduBuilder, room_version::rules};
+use tuwunel_matrix::{Event, event::gen_event_id, pdu::PduBuilder};
 use tuwunel_service::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
@@ -70,6 +45,7 @@ use tuwunel_service::{
 
 use self::{
 	client::{Client, register},
+	exchange::transaction,
 	federation::send_as,
 	fixture::boot,
 	placement::{
@@ -77,18 +53,28 @@ use self::{
 		a_send_backfilled_first_is_refused, a_send_backfilled_first_was_not_stored,
 		an_invite_backfilled_first_is_refused, backfill_skips_an_event_being_appended,
 	},
-	server_keys::{countersigned_invite, key_document, key_pair},
+	policy::{KEY_ID, Mode, Policy, serve},
+	queue::handed_off,
+	server_keys::key_pair,
 	state_cache::membership_update,
 	sticky::a_refused_withheld_event_loses_its_visibility,
 	wait::{WAIT, waiting},
 };
 
 mod client;
+#[path = "fixture/exchange.rs"]
+mod exchange;
 #[expect(dead_code)] // Membership routes are not driven here.
 mod federation;
 mod fixture;
+#[path = "fixture/obligations.rs"]
+mod obligations;
 #[path = "policy_sign_window/placement.rs"]
 mod placement;
+#[path = "policy_sign_window/policy.rs"]
+mod policy;
+#[path = "fixture/queue.rs"]
+mod queue;
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
 #[path = "fixture/sign.rs"]
@@ -100,9 +86,6 @@ mod sticky;
 #[path = "fixture/wait.rs"]
 mod wait;
 
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
-const KEY_ID: &str = "ed25519:policy_server";
 const ALICE_TOKEN: &str = "policy-sign-window-alice-access-token";
 const BOB_TOKEN: &str = "policy-sign-window-bob-access-token";
 const MESSAGE: &str = "m.room.message";
@@ -128,41 +111,7 @@ const STALLED: Duration = Duration::from_secs(10);
 // while the server still serves it.
 const HANG: Duration = Duration::from_mins(1);
 
-/// A room policy server whose answers the test controls.
-///
-/// It signs every event it is asked about, except that it parks the next request
-/// about one room until the test releases it and refuses every request about
-/// another. It records each event it is asked about, and counts the requests
-/// that carry this server's X-Matrix signature. It also countersigns an invite
-/// to one of its users, as the invitee's server.
-struct Policy {
-	name: OwnedServerName,
-	key: Ed25519KeyPair,
-	server_key: Ed25519KeyPair,
-	keys: CanonicalJsonObject,
-	room_version: RoomVersionId,
-	origin: OwnedServerName,
-	origin_keys: PublicKeyMap,
-	mode: Mode,
-	park: Mutex<Option<OwnedRoomId>>,
-	refuse: Mutex<Option<OwnedRoomId>>,
-	arrived: Notify,
-	release: Notify,
-	seen: Mutex<Vec<CanonicalJsonObject>>,
-	authorized: AtomicUsize,
-}
-
-/// Whether the policy server answers signing requests at all.
-///
-/// One that never answers lets a boot reach its policy server request timeout.
-#[derive(Clone, Copy)]
-enum Mode {
-	/// It answers each request as the test steers it.
-	Answer,
-
-	/// It never answers.
-	Stall,
-}
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Alice, who owns each case's room, and Bob, who joins it.
 ///
@@ -178,12 +127,6 @@ struct Harness<'a> {
 }
 
 type Sent = (StatusCode, Value);
-
-/// The task serving a policy server.
-///
-/// Dropping the set aborts the task, so the stub stops with the exercise that
-/// holds it.
-type Stub = JoinSet<io::Result<()>>;
 
 /// MSC4284: a client's message leaves its room unlocked while the room's policy
 /// server signs it.
@@ -242,7 +185,7 @@ fn a_policy_server_may_share_the_server_name() -> Result {
 async fn exercise(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let name = loopback_name(&listener)?;
-	let (policy, _stub) = policy_server(services, listener, name, Mode::Answer).await?;
+	let (policy, _stub) = serve(services, listener, name, Mode::Answer).await?;
 	let h = Harness::new(services, base, &policy).await?;
 
 	others_append_during_the_window(&h, &h.room(1).await?).await?;
@@ -254,6 +197,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_redaction_keeps_the_room_held(&h, &h.room(6).await?).await?;
 	a_refusal_stores_nothing(&h, &h.room(7).await?).await?;
 	a_relayed_copy_is_stored_once(&h, &h.room(8).await?).await?;
+	a_refused_send_hands_off_no_relayed_copy(&h, &h.room(18).await?).await?;
 	a_relayed_redaction_waits_for_its_signer(&h, &h.room(11).await?).await?;
 	a_relayed_copy_waits_for_the_append(&h, &h.room(12).await?).await?;
 	a_send_backfilled_first_is_refused(&h, &h.room(13).await?).await?;
@@ -270,7 +214,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 async fn stalled(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let name = loopback_name(&listener)?;
-	let (policy, _stub) = policy_server(services, listener, name, Mode::Stall).await?;
+	let (policy, _stub) = serve(services, listener, name, Mode::Stall).await?;
 	let h = Harness::new(services, base, &policy).await?;
 
 	an_unanswered_request_times_out(&h, &h.room(1).await?).await?;
@@ -283,7 +227,7 @@ async fn shared_name(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let address = listener.local_addr()?;
 	let own = services.globals.server_name();
-	let (policy, _stub) = policy_server(services, listener, own.to_owned(), Mode::Answer).await?;
+	let (policy, _stub) = serve(services, listener, own.to_owned(), Mode::Answer).await?;
 	let route = CachedDest {
 		dest: FedDest::Literal(address),
 		host: own.as_str().into(),
@@ -312,71 +256,6 @@ fn loopback_name(listener: &TcpListener) -> Result<OwnedServerName> {
 	let address = listener.local_addr()?;
 
 	ServerName::parse(address.to_string()).map_err(|e| err!("policy server name: {e}"))
-}
-
-/// Serves a policy server on the listener, answering as `name`.
-///
-/// It holds each signing request to this server's X-Matrix signature, serves
-/// its own key document so that it can relay events here, and countersigns
-/// invites. Dropping the returned set stops it.
-async fn policy_server(
-	services: &Services,
-	listener: TcpListener,
-	name: OwnedServerName,
-	mode: Mode,
-) -> Result<(Arc<Policy>, Stub)> {
-	let key = key_pair("policy_server")?;
-	// MSC4284: the server key is apart from the policy key, so neither passes for the other.
-	let server_key = key_pair("stub")?;
-	let (key_id, verify_key) = services.server_keys.active_verify_key();
-	let origin = services.globals.server_name().to_owned();
-	let origin_keys: PublicKeyMap =
-		[(origin.to_string(), [(key_id.to_string(), verify_key.key.clone())].into())].into();
-
-	let room_version = services
-		.server
-		.config
-		.rooms
-		.default_version
-		.clone();
-
-	let policy = Arc::new(Policy {
-		keys: key_document(&name, &server_key)?,
-		name,
-		key,
-		server_key,
-		room_version,
-		origin,
-		origin_keys,
-		mode,
-		park: Mutex::default(),
-		refuse: Mutex::default(),
-		arrived: Notify::new(),
-		release: Notify::new(),
-		seen: Mutex::default(),
-		authorized: AtomicUsize::default(),
-	});
-
-	listener.set_nonblocking(true)?;
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let config =
-		RustlsConfig::from_pem_file(manifest.join(CERTIFICATE), manifest.join(PRIVATE_KEY))
-			.await?;
-
-	let app = Router::new()
-		.route("/_matrix/policy/v1/sign", post(sign))
-		.route("/_matrix/key/v2/server", get(server_keys))
-		.route("/_matrix/federation/v2/invite/{*rest}", put(countersign))
-		.fallback(accept)
-		.with_state(policy.clone());
-
-	let remote = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
-	let mut stub = Stub::new(); // The set aborts the stub when the exercise drops it.
-
-	stub.spawn_on(remote, services.server.runtime());
-
-	Ok((policy, stub))
 }
 
 /// Bob's message lands while Alice's waits for its signature.
@@ -625,7 +504,7 @@ async fn a_refusal_stores_nothing(h: &Harness<'_>, room_id: &RoomId) -> Result {
 /// stores while the room is unlocked, and the send answers it rather than
 /// storing the message again. A retry of the send returns the same event ID
 /// without asking the policy server to sign again. The copy keeps the state it
-/// was accepted on.
+/// was accepted on, and the send hands it to the room's servers once.
 async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Result {
 	let state = h
 		.services
@@ -680,6 +559,37 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 
 	assert_eq!(retry, event_id, "the retry answered another event");
 	assert_eq!(h.asked_count(room_id, &h.alice_id), asked, "the retry was signed again");
+	assert_eq!(h.delivered(&event_id).await?, 1, "the copy was not handed off once");
+
+	Ok(())
+}
+
+/// A copy relayed back before the policy server refuses its send is stored,
+/// and the failed send hands it to no server.
+///
+/// Ingress never sends an event back, and the refusal fails the send before
+/// it looks for a relayed copy, so the copy gets no fan-out from it.
+async fn a_refused_send_hands_off_no_relayed_copy(h: &Harness<'_>, room_id: &RoomId) -> Result {
+	let content = text("refused after relay");
+	let sent = h.park_and_send(&h.alice, room_id, MESSAGE, "t20", &content);
+	let sent = pin!(sent);
+	let sent = parked(h.policy, sent).await?;
+	let relayed = h.asked(room_id, &h.alice_id).remove(0);
+	let event_id = h.event_id(&relayed)?;
+	let relay_result = timeout(WAIT, h.relay(&relayed)).await;
+
+	h.policy.refuse(room_id);
+	h.policy.release.notify_one();
+
+	let (status, error) = sent.await?;
+	let (relay_status, body) =
+		relay_result.map_err(|_| err!("the room stayed locked in the window"))??;
+
+	assert_eq!(relay_status, 200, "the transaction was refused: {body}");
+	assert_eq!(status, StatusCode::BAD_REQUEST, "the policy server's answer is relayed");
+	assert_eq!(error["errcode"], "M_FORBIDDEN");
+	assert_eq!(h.timeline_row_count(room_id, &event_id).await, 1, "the copy is stored");
+	assert_eq!(h.delivered(&event_id).await?, 0, "the failed send handed the copy off");
 
 	Ok(())
 }
@@ -983,6 +893,28 @@ async fn latest(&self, room_id: &RoomId) -> Result<OwnedEventId> {
 	Ok(pdu.event_id)
 }
 
+/// Waits until the event's records have run and its queue rows are delivered,
+/// returning how many transactions to the policy server carried it.
+///
+/// Counting only after the queue has drained makes a count of zero mean the
+/// event was never handed to the policy server, not that it is still on its
+/// way.
+#[implement(Harness, params = "<'_>")]
+async fn delivered(&self, event_id: &EventId) -> Result<usize> {
+	handed_off(self.services, event_id, DELIVERY_TIMEOUT).await?;
+
+	let count = self
+		.policy
+		.delivered
+		.lock()
+		.expect("delivered events")
+		.iter()
+		.filter(|id| *id == event_id)
+		.count();
+
+	Ok(count)
+}
+
 /// The events the policy server was asked about in a room, from one sender.
 ///
 /// They come in arrival order, so the first is the sender's first build.
@@ -1028,157 +960,6 @@ async fn relay(&self, event: &CanonicalJsonObject) -> Result<(u16, String)> {
 
 	send_as(self.services, self.alice.base, origin, &self.policy.server_key, request).await
 }
-
-#[implement(Policy)]
-fn park(&self, room_id: &RoomId) {
-	*self.park.lock().expect("parked room") = Some(room_id.to_owned());
-}
-
-#[implement(Policy)]
-fn refuse(&self, room_id: &RoomId) {
-	*self.refuse.lock().expect("refused room") = Some(room_id.to_owned());
-}
-
-/// Signs the event, unless its room is the one to park or to refuse.
-///
-/// A request without this server's X-Matrix signature is refused as
-/// unauthorized, a parked request waits for the test's release before it is
-/// answered, and a stalled policy server never answers.
-async fn sign(
-	State(policy): State<Arc<Policy>>,
-	method: Method,
-	uri: Uri,
-	headers: HeaderMap,
-	body: Bytes,
-) -> (StatusCode, Json<Value>) {
-	let event: CanonicalJsonObject = from_slice(&body).expect("the request body is an event");
-
-	let room_id = field(&event, "room_id").map(ToOwned::to_owned);
-	let in_room = |room: &OwnedRoomId| Some(room.as_str()) == room_id.as_deref();
-
-	policy
-		.seen
-		.lock()
-		.expect("seen events")
-		.push(event.clone());
-
-	if !policy.authorizes(method, uri, &headers, &body) {
-		let error = json!({ "errcode": "M_UNAUTHORIZED", "error": "Bad X-Matrix signature." });
-
-		return (StatusCode::UNAUTHORIZED, Json(error));
-	}
-
-	policy.authorized.fetch_add(1, Ordering::Relaxed);
-
-	if matches!(policy.mode, Mode::Stall) {
-		return pending().await;
-	}
-
-	let parked = policy
-		.park
-		.lock()
-		.expect("parked room")
-		.take_if(|room| in_room(room))
-		.is_some();
-
-	if parked {
-		policy.arrived.notify_one();
-		policy.release.notified().await;
-	}
-
-	let refused = policy
-		.refuse
-		.lock()
-		.expect("refused room")
-		.as_ref()
-		.is_some_and(in_room);
-
-	if refused {
-		let error = json!({ "errcode": "M_FORBIDDEN", "error": "Refused by the policy." });
-
-		return (StatusCode::BAD_REQUEST, Json(error));
-	}
-
-	let rules = rules(&policy.room_version).expect("a supported room version");
-	let redacted = redact(event, &rules.redaction, None).expect("a redactable event");
-	let canonical = to_canonical_json_string_for_signing(&redacted).expect("a canonical event");
-	let signature = policy.key.sign(canonical.as_bytes()).base64();
-	let name = policy.name.as_str();
-
-	(StatusCode::OK, Json(json!({ name: { KEY_ID: signature } })))
-}
-
-/// Whether a request carries this server's X-Matrix signature, addressed to the
-/// policy server.
-///
-/// It stands in for the check a policy server makes before it answers: the
-/// origin must be this server, the destination the policy server, and the
-/// signature must verify under this server's key.
-#[implement(Policy)]
-fn authorizes(&self, method: Method, uri: Uri, headers: &HeaderMap, body: &[u8]) -> bool {
-	let Some(xmatrix) = headers
-		.get(AUTHORIZATION)
-		.and_then(|value| XMatrix::try_from(value).ok())
-	else {
-		return false;
-	};
-
-	let Ok(request) = Request::builder()
-		.method(method)
-		.uri(uri)
-		.body(body)
-	else {
-		return false;
-	};
-
-	xmatrix.origin == self.origin
-		&& xmatrix.destination.as_ref().eq(&Some(&self.name))
-		&& xmatrix
-			.verify_http_request(&request, &self.name, &self.origin_keys)
-			.is_ok()
-}
-
-/// Fails unless every signing request carried this server's X-Matrix signature.
-///
-/// A request failing the check was refused, so a case that passed anyway
-/// would otherwise hide it.
-#[implement(Policy)]
-fn all_authorized(&self) -> Result {
-	let seen = self.seen.lock().expect("seen events").len();
-	let authorized = self.authorized.load(Ordering::Relaxed);
-
-	if seen == 0 || authorized != seen {
-		return Err!("{authorized} of {seen} signing requests carried this server's signature");
-	}
-
-	Ok(())
-}
-
-/// Serves the policy server's key document.
-///
-/// This server fetches it to check the transactions the policy server relays.
-async fn server_keys(State(policy): State<Arc<Policy>>) -> Json<CanonicalJsonObject> {
-	Json(policy.keys.clone())
-}
-
-async fn countersign(
-	State(policy): State<Arc<Policy>>,
-	body: Bytes,
-) -> (StatusCode, Json<Value>) {
-	let invite: Value = from_slice(&body).unwrap_or_default();
-
-	match countersigned_invite(&invite, &policy.name, &[&policy.server_key]) {
-		| Ok(event) => (StatusCode::OK, Json(json!({ "event": event }))),
-		| Err(error) =>
-			(StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error.to_string() }))),
-	}
-}
-
-/// Accepts every other federation request.
-///
-/// A failed delivery would put the policy server in backoff, and this server
-/// would then stop asking it to sign.
-async fn accept() -> Json<Value> { Json(json!({ "pdus": {} })) }
 
 /// Polls a request until the policy server parks the signing request it makes.
 ///
@@ -1242,12 +1023,4 @@ where
 	I: IntoIterator<Item = OwnedEventId>,
 {
 	event_ids.into_iter().sorted_unstable().collect()
-}
-
-fn transaction(origin: OwnedServerName, pdu: Box<RawJsonValue>) -> TransactionRequest {
-	let now = MilliSecondsSinceUnixEpoch::now();
-	let mut request = TransactionRequest::new(TransactionId::new(), origin, now); // non_exhaustive
-
-	request.pdus = vec![pdu];
-	request
 }
