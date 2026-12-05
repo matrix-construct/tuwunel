@@ -204,9 +204,10 @@ where
 /// Persists an authenticated event and applies its timeline side effects.
 ///
 /// This method performs no authentication. The accepted row, event mapping,
-/// outlier removal, and timestamp index are committed together. For messages
-/// and topics, the same transaction records search work that can run after the
-/// event's count retires. Later cache, notification, and membership work is
+/// outlier removal, and timestamp index are committed together. The same
+/// transaction records the search work of a message or a topic and the
+/// appservice handoff of an event a registration may receive, which run after
+/// the event's count retires. Later cache, notification, and membership work is
 /// not part of that transaction, so an error can be returned after the event is
 /// stored. Any prepared current state is installed before the event's stream
 /// count retires, including when a later timeline effect returns an error.
@@ -237,9 +238,9 @@ where
 /// request's transaction, if any, and staging the event's federation record for
 /// its audience, if any, in the event's own write.
 ///
-/// A retry of that transaction then finds the event's ID, and the event reaches
-/// its audience, whenever the event exists, including when a later timeline
-/// effect returns an error.
+/// A retry of that transaction then finds the event's ID, and the event is
+/// handed to its audience and to the appservices it concerns, whenever the
+/// event exists, including when a later timeline effect returns an error.
 #[implement(super::Service)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
@@ -383,13 +384,6 @@ where
 			.log_err()
 			.ok();
 	}
-
-	self.services
-		.appservice
-		.append_pdu(pdu_id, pdu)
-		.await
-		.log_err()
-		.ok();
 
 	Ok(pdu_id)
 }
@@ -766,8 +760,8 @@ async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
 }
 
 /// Builds the write that places an accepted event: its row, its id mappings,
-/// its timestamp index entry, its sticky entry, its search and federation
-/// records and the local request's transaction response.
+/// its timestamp index entry, its sticky entry, its search, federation and
+/// appservice records and the local request's transaction response.
 ///
 /// The records and the response ride the event's own write, so all commit
 /// together.
@@ -800,6 +794,8 @@ pub(super) fn append_txn<'a>(
 
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
 	let staging = stage_federation(&mut txn, pdu_id, audience, staging);
+	let receiving = self.services.appservice.may_receive();
+	let staging = stage_appservice(&mut txn, pdu_id, receiving, staging);
 
 	(txn, staging)
 }
@@ -832,6 +828,24 @@ fn stage_federation<'a>(
 ) -> Staging<'a> {
 	if let Some(audience) = audience {
 		staging.stage_federation(txn, pdu_id, audience);
+	}
+
+	staging
+}
+
+/// Stages the appservice record of an event a registration may receive,
+/// local or sent by a peer.
+///
+/// The runner reads which registrations the event concerns once the record's
+/// count retires.
+fn stage_appservice<'a>(
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	receiving: bool,
+	mut staging: Staging<'a>,
+) -> Staging<'a> {
+	if receiving {
+		staging.stage(txn, pdu_id, Effect::Appservice, &[]);
 	}
 
 	staging

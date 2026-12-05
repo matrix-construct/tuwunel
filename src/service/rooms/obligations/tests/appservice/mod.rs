@@ -33,15 +33,16 @@ use super::{
 	},
 	Exit, idle, normal, parked, room_at, store_pdu, tick,
 	worker::{
-		crash_at, event_at, outstanding, ran, reached_commit, reached_park, retired, with_worker,
+		crash_at, event_at, outstanding, outstanding_of, ran, reached_commit, reached_park,
+		retired, with_worker,
 	},
 };
 use crate::{
 	Service as _, Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		appservice_registration, fixture, namespace, pdu_json, phased_fixture, released_after,
-		set_membership, with_state_key,
+		appservice_registration, fixture, invite, namespace, pdu_json, phased_fixture,
+		released_after, send, set_membership, with_state_key,
 	},
 };
 
@@ -117,6 +118,53 @@ async fn a_record_queues_its_event_for_each_appservice_it_concerns() -> Result {
 	);
 
 	assert!(outstanding(services).await?.is_empty(), "every record is gone");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_failing_after_its_commit_is_queued_for_its_appservice() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!sent:localhost");
+	let creator = user_id!("@creator:localhost");
+	let thread = json!({"rel_type": "m.thread", "event_id": "$missing:localhost"});
+	let reply = json!({"msgtype": "m.text", "body": "Bridged words", "m.relates_to": thread});
+
+	load(services, [appservice_registration("senders", users("@creator:localhost"))]).await?;
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+
+	send(services, room, creator, reply, &state_lock)
+		.await
+		.expect_err("the reply's thread root is missing");
+
+	let stored = services.timeline.latest_pdu_in_room(room).await?;
+	let id = services
+		.timeline
+		.get_pdu_id(&stored.event_id)
+		.await?;
+
+	let staged = outstanding_of(services, tag::APPSERVICE).await?;
+
+	assert!(staged.contains(&id), "the reply's write staged its appservice record");
+	assert!(dispatched(services).is_empty(), "and queued nothing itself");
+
+	// The room's four creating events stage federation and appservice records,
+	// and the reply a search record besides.
+	with_worker(services, ran(services, 11)).await;
+
+	assert_eq!(queued(services, id).await?, ["senders"], "the runner queues it");
+	assert!(
+		dispatched(services).contains(&("senders".to_owned(), id)),
+		"and wakes its sender"
+	);
+
+	assert!(outstanding(services).await?.is_empty(), "and deletes every record");
 
 	Ok(())
 }
