@@ -4,7 +4,7 @@
 //! assigned a normal stream count and committed to the timeline. Subsequent
 //! cache, indexing, notification, and membership effects are coordinated here.
 
-use std::{collections::btree_map::Entry, sync::Arc};
+use std::{collections::btree_map::Entry, iter::once, sync::Arc};
 
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, UserId,
@@ -31,7 +31,7 @@ use tuwunel_matrix::{
 use super::{BorrowedText, MessageBody, RoomMutexGuard, bias_count};
 use crate::{
 	admin::CommandInput,
-	pusher::{Counters, Reset},
+	pusher::{Counters, Placed, Reset},
 	rooms::{
 		obligations::{Audience, Effect, Staging},
 		read_receipt::PrivateRead,
@@ -248,6 +248,8 @@ where
 /// redaction letting its target root a thread adopts the target's replies once
 /// its count retires, or leaves that to the runner when an effect fails.
 #[implement(super::Service)]
+// Box the append future to prevent caller stack overflow in debug builds.
+#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
 	&'a self,
@@ -295,12 +297,15 @@ where
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await;
+	let push = self.services.pusher.evaluate(pdu).await;
 
-	// Before the count, so the stamps of the sender's resets reach the database in count order.
+	// Lock before taking the count, so each pair's resets and notifications
+	// commit in count order.
+	let sender = once((room_id.to_owned(), user_id.to_owned()));
 	let counters = self
 		.services
 		.pusher
-		.lock_counters([(room_id.to_owned(), user_id.to_owned())])
+		.lock_counter_classes(sender.chain(push.notified(room_id)), push.highlighted(room_id))
 		.await;
 
 	let next_count = self.services.globals.next_count();
@@ -318,6 +323,12 @@ where
 	let count = PduCount::Normal(*next_count);
 	let pdu_id: RawPduId = PduId { shortroomid, count }.into();
 	let (txn, threaded) = self.stage_related(txn, related, pdu_id, pdu);
+	let (txn, pushed) = self
+		.services
+		.pusher
+		.stage_push(txn, &counters, push, Placed { pdu, pdu_id })
+		.await;
+
 	let staging = self
 		.services
 		.obligations
@@ -335,29 +346,16 @@ where
 
 	txn.execute();
 
+	// In the commit's poll, the count unretired, so no wake precedes its row and
+	// every email wake's frontier stays below the event's notification.
+	self.services.pusher.wake(pushed);
+
 	drop(counters);
 
 	// After the commit, so an event that never commits clears nothing.
 	self.services.pusher.clear_covered_pushes(reset);
 
 	drop(insert_lock);
-
-	// Only local senders can own pushers.
-	if self.services.globals.user_is_local(pdu.sender()) {
-		self.services
-			.sending
-			.refresh_push_badge(pdu.sender())
-			.await
-			.log_err()
-			.ok();
-	}
-
-	self.services
-		.pusher
-		.append_pdu(pdu_id, pdu)
-		.await
-		.log_err()
-		.ok();
 
 	let appended = Appended { pdu, shortroomid, count, replaced_join };
 

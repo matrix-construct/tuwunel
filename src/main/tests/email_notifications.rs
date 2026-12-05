@@ -39,6 +39,8 @@ mod smtp;
 
 const ADDRESS: &str = "Recipient@Example.com";
 const HTTP_PUSHKEY: &str = "http-pushkey";
+const LEGACY_ROOM_NAME: &str = "Legacy Test Room";
+const LEGACY_SNIPPET: &str = "First wake of a legacy pusher";
 const OTHER_TOKEN: &str = "email-notifications-other-user-token";
 const ROOM_NAME: &str = "Email Test Room";
 const SENDER_TOKEN: &str = "email-notifications-sender-token";
@@ -99,7 +101,8 @@ async fn exercise(services: &Services, base: &str, smtp: TcpListener) -> Result 
 
 	sender.admit(&room, &recipient, &user).await?;
 
-	mail_sent(&sender, &user, &room, smtp).await?;
+	mail_sent(&sender, &user, &room, smtp.try_clone()?).await?;
+	legacy_mailed(&recipient, &sender, &user, smtp).await?;
 	read_not_mailed(&recipient, &sender, &user, &room).await?;
 	http_pushed(&recipient, &sender, &user, &room).await?;
 	unbound_deleted(services, &user, &email_canon).await
@@ -171,17 +174,10 @@ async fn mail_sent(
 
 	sender.send_text(room, "first", SNIPPET).await?;
 
-	let evaluation = evaluate_past_delay(services, user);
-	let (outcome, message) = join(evaluation, timeout(DEADLINE, capture_email(smtp))).await;
-	let message = message.map_err(|_| err!("SMTP capture timed out"))??;
-	let decoded = decode(&message, ParseMode::Robust)
-		.map_err(|error| err!("invalid quoted-printable email: {error}"))?;
-
-	let text = String::from_utf8(decoded)?;
+	let (message, text) = mailed(services, user, smtp).await?;
 	let subject = format!("Subject: [Tuwunel Test] New messages in {ROOM_NAME}\r\n");
 	let to = format!("To: {}\r\n", canonicalize_email(ADDRESS)?);
 
-	assert_eq!(outcome, EmailOutcome::Sent, "evaluation outcome");
 	assert!(message.contains(&to), "mailed to the verified form: {message}");
 	assert!(message.contains(&subject), "subject: {message}");
 	assert!(message.contains("Auto-Submitted: auto-generated\r\n"), "auto-submitted");
@@ -192,12 +188,81 @@ async fn mail_sent(
 	Ok(())
 }
 
+/// Evaluates the pusher past its delay while the sink takes the mail it sends,
+/// returning the message as sent and its decoded text.
+///
+/// The send waits on the sink's replies, so the capture runs beside the
+/// evaluation rather than after it.
+async fn mailed(
+	services: &Services,
+	user: &UserId,
+	smtp: TcpListener,
+) -> Result<(String, String)> {
+	let evaluation = evaluate_past_delay(services, user);
+	let (outcome, message) = join(evaluation, timeout(DEADLINE, capture_email(smtp))).await;
+	let message = message.map_err(|_| err!("SMTP capture timed out"))??;
+	let decoded = decode(&message, ParseMode::Robust)
+		.map_err(|error| err!("invalid quoted-printable email: {error}"))?;
+
+	let text = String::from_utf8(decoded)?;
+
+	assert_eq!(outcome, EmailOutcome::Sent, "evaluation outcome");
+
+	Ok((message, text))
+}
+
+/// A legacy pusher's first wake starts its cursor between the notifications
+/// before it and the event that woke it, so that event alone is mailed.
+///
+/// Dropping the cursor stands in for a pusher stored before email
+/// notifications existed, and the first message stays unread behind it. The
+/// waking event is sent to a fresh public room, which no earlier mail's
+/// throttle holds back, and the recipient joins it unasked, so no invite's
+/// wake can start the cursor first. This case takes the sink's last handle, so
+/// the port refuses any later mail.
+async fn legacy_mailed(
+	recipient: &Client<'_>,
+	sender: &Client<'_>,
+	user: &UserId,
+	smtp: TcpListener,
+) -> Result {
+	let services = sender.services;
+	let room = sender
+		.create_room(&json!({ "name": LEGACY_ROOM_NAME, "preset": "public_chat" }))
+		.await?;
+
+	recipient.act(&room, "join").await?;
+	services.db["senderkey_emailcursor"].del((user, ADDRESS));
+	sender
+		.send_text(&room, "legacy", LEGACY_SNIPPET)
+		.await?;
+
+	woken(services, user).await;
+
+	let (_, text) = mailed(services, user, smtp).await?;
+
+	assert!(text.contains(LEGACY_SNIPPET), "the waking event is mailed: {text}");
+	assert!(!text.contains(SNIPPET), "the unread message before it is not: {text}");
+
+	Ok(())
+}
+
+/// Waits for a notification's wake to start the pusher's cursor.
+///
+/// The worker starts a pusher's cursor only when it handles a wake for it, so
+/// a cursor appearing shows the wake arrived.
+async fn woken(services: &Services, user: &UserId) {
+	let woken = poll_until(DEADLINE, async || cursor(services, user).await.is_some()).await;
+
+	assert!(woken, "the notification did not wake the email worker");
+}
+
 /// A notification read before its mail is due is never mailed.
 ///
 /// The cursor moves past it all the same. Dropping the cursor stands in for a
 /// pusher stored before email notifications existed, which has no cursor until
-/// its first wake starts one. The sink took its one message, so a mail attempt
-/// here fails instead of coming back idle.
+/// its first wake starts one. The sink's last handle is closed, so a mail
+/// attempt here fails instead of coming back idle.
 async fn read_not_mailed(
 	recipient: &Client<'_>,
 	sender: &Client<'_>,
@@ -212,9 +277,7 @@ async fn read_not_mailed(
 		.send_text(room, "second", "Read before the mail")
 		.await?;
 
-	let woken = poll_until(DEADLINE, async || cursor(services, user).await.is_some()).await;
-
-	assert!(woken, "the notification did not wake the email worker");
+	woken(services, user).await;
 
 	let before = cursor(services, user).await;
 

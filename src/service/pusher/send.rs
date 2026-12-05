@@ -1,6 +1,6 @@
 use futures::{
 	FutureExt,
-	future::{join, join4},
+	future::{join3, join4},
 };
 use ruma::{
 	UInt, UserId,
@@ -32,13 +32,15 @@ pub async fn send_push_notice<E>(
 where
 	E: Event,
 {
+	let room_id = event.room_id();
 	let power_levels = self
 		.services
 		.state_accessor
-		.get_power_levels(event.room_id())
+		.get_power_levels(room_id)
 		.map(Result::ok);
 
-	let (power_levels, related_events) = join(power_levels, self.related_events(event)).await;
+	let (power_levels, related_events, room_joined_count) =
+		join3(power_levels, self.related_events(event), self.joined_count(room_id)).await;
 
 	let serialized = event.to_format();
 	let actions = self
@@ -47,8 +49,9 @@ where
 			ruleset,
 			power_levels: power_levels.as_ref(),
 			pdu: &serialized,
-			room_id: event.room_id(),
+			room_id,
 			related_events: related_events.as_ref(),
+			room_joined_count,
 		})
 		.await;
 

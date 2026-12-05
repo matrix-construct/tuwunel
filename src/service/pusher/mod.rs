@@ -21,9 +21,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{Stream, StreamExt, TryFutureExt, future::join};
+use futures::{Stream, StreamExt, TryFutureExt};
 use ruma::{
-	DeviceId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+	DeviceId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
 	api::client::push::{Pusher, PusherKind, set_pusher::v3::PusherAction},
 	events::{
 		AnySyncTimelineEvent, GlobalAccountDataEventType, push_rules::PushRulesEvent,
@@ -50,7 +50,7 @@ use url::Url;
 
 use self::badge::SentBadges;
 pub use self::{
-	append::Notified,
+	append::{Notified, Placed, Push, Pushed},
 	counters::Counters,
 	email::Outcome as EmailOutcome,
 	notification::Reset,
@@ -71,14 +71,22 @@ type CountMutex = MutexMap<(OwnedRoomId, OwnedUserId), ()>;
 pub struct Evaluate<'a, 'b> {
 	/// The user whose rules are evaluated, and who is notified.
 	pub user: &'b UserId,
+
 	/// The user's ruleset, which outlives the borrowed actions returned.
 	pub ruleset: &'a Ruleset,
+
 	/// The room's power levels, without which some conditions never match.
 	pub power_levels: Option<&'b RoomPowerLevels>,
+
 	/// The event being evaluated, in the format the conditions flatten.
 	pub pdu: &'b Raw<AnySyncTimelineEvent>,
+
 	/// The room the event was sent to.
 	pub room_id: &'b RoomId,
+
+	/// The joined member count the room member count conditions compare.
+	pub room_joined_count: UInt,
+
 	/// The events it relates to, or `None` where they are not resolved at all.
 	pub related_events: Option<&'b Arc<RelatedEvents>>,
 }
@@ -434,23 +442,15 @@ pub async fn get_actions<'a>(
 		pdu,
 		room_id,
 		related_events,
+		room_joined_count,
 	}: Evaluate<'a, '_>,
 ) -> &'a [Action] {
 	let user_display_name = self
 		.services
 		.profile
 		.displayname(user)
-		.unwrap_or_else(|_| user.localpart().to_owned());
-
-	let room_joined_count = self
-		.services
-		.state_cache
-		.room_joined_count(room_id)
-		.map_ok(TryInto::try_into)
-		.map_ok(|res| res.unwrap_or_else(|_| uint!(1)))
-		.unwrap_or_default();
-
-	let (room_joined_count, user_display_name) = join(room_joined_count, user_display_name).await;
+		.unwrap_or_else(|_| user.localpart().to_owned())
+		.await;
 
 	let power_levels = power_levels.map(|power_levels| PushConditionPowerLevelsCtx {
 		users: power_levels.users.clone(),
@@ -477,6 +477,21 @@ pub async fn get_actions<'a>(
 	};
 
 	ruleset.get_actions(pdu, &ctx).await
+}
+
+/// Reads a room's joined member count, as push rule conditions compare it.
+///
+/// An unreadable count reads as zero, and one too large for the conditions as
+/// one.
+#[implement(Service)]
+pub(crate) async fn joined_count(&self, room_id: &RoomId) -> UInt {
+	self.services
+		.state_cache
+		.room_joined_count(room_id)
+		.map_ok(TryInto::try_into)
+		.map_ok(|res| res.unwrap_or_else(|_| uint!(1)))
+		.unwrap_or_default()
+		.await
 }
 
 /// Resolve the events an event relates to, for the MSC3664 push condition.

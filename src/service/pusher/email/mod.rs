@@ -42,9 +42,9 @@ pub use self::evaluate::Outcome;
 /// One email pusher: its user, and its pushkey.
 ///
 /// An email pusher's pushkey is the address it mails.
-type PusherKey = (OwnedUserId, PushKey);
+pub(super) type PusherKey = (OwnedUserId, PushKey);
 
-type PushKey = SmallString<[u8; 48]>;
+pub(super) type PushKey = SmallString<[u8; 48]>;
 
 /// Serializes the writes to each email pusher's rows.
 ///
@@ -155,7 +155,7 @@ pub(super) async fn email_lock(
 		.await
 }
 
-fn pusher_key(user_id: &UserId, pushkey: &str) -> PusherKey {
+pub(super) fn pusher_key(user_id: &UserId, pushkey: &str) -> PusherKey {
 	(user_id.to_owned(), pushkey.into())
 }
 
@@ -199,15 +199,17 @@ fn put_cursor(&self, user_id: &UserId, pushkey: &str, cursor: u64) {
 /// later mail everything since; a wake sent after the worker has stopped is
 /// dropped.
 #[implement(super::Service)]
-pub(super) fn wake_email(&self, user_id: &UserId, pushkey: &str) {
+pub(super) fn wake_email(&self, pusher: PusherKey) {
 	if !self.services.sendmail.is_enabled() {
 		return;
 	}
 
 	let frontier = self.services.globals.current_count();
-	let wake = (pusher_key(user_id, pushkey), frontier);
 
-	self.email_wakes.sender.send(wake).ok();
+	self.email_wakes
+		.sender
+		.send((pusher, frontier))
+		.ok();
 }
 
 /// Closes the worker's channel, which ends the worker.
@@ -215,6 +217,15 @@ pub(super) fn wake_email(&self, user_id: &UserId, pushkey: &str) {
 /// The worker first handles the wakes already sent.
 #[implement(super::Service)]
 pub(super) fn close_email_wakes(&self) { self.email_wakes.sender.close(); }
+
+/// Drains the wakes waiting for the worker.
+///
+/// Tests do not start the worker, so they read its wakes here instead.
+#[cfg(test)]
+#[implement(super::Service)]
+pub(super) fn take_email_wakes(&self) -> impl Iterator<Item = Wake> + '_ {
+	self.email_wakes.receiver.drain()
+}
 
 /// Service worker: schedules woken email pushers and evaluates each when due.
 ///
@@ -332,7 +343,7 @@ async fn start_cursor(&self, key: &PusherKey, frontier: u64) -> Option<u64> {
 /// A cursor that cannot be read is logged and is an error, never taken for its
 /// absence.
 #[implement(super::Service)]
-async fn email_cursor(&self, user_id: &UserId, pushkey: &str) -> Result<Option<u64>> {
+pub(super) async fn email_cursor(&self, user_id: &UserId, pushkey: &str) -> Result<Option<u64>> {
 	self.db
 		.senderkey_emailcursor
 		.qry(&(user_id, pushkey))

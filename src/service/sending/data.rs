@@ -37,6 +37,7 @@ use tuwunel_matrix::{ShortRoomId, pdu::RawPduId};
 use super::{
 	Destination, EduBuf, SendingEvent, TAG_BADGE_REFRESH, TAG_DEVICE_LIST_CHANGED, TAG_TO_DEVICE,
 };
+use crate::globals::Permit;
 
 pub(super) type OutgoingItem = (Key, SendingEvent, Destination);
 pub(super) type SendingItem = (Key, SendingEvent);
@@ -275,6 +276,20 @@ pub(super) fn stage_pdu(&self, txn: &mut Txn, dest: &Destination, pdu_id: &RawPd
 
 	txn.insert_raw(&self.servernameevent_data, &key, SendingEvent::Pdu(*pdu_id).value_bytes());
 	key
+}
+
+/// Stages a counts-only push refresh row for `dest` in the caller's write,
+/// returning the row's key and the count it is keyed by.
+///
+/// The caller must hold the returned permit until the write has landed, as
+/// for every counted row.
+#[implement(Data)]
+pub(super) fn stage_badge(&self, txn: &mut Txn, dest: &Destination) -> (Vec<u8>, Permit) {
+	let permit = self.services.globals.next_count();
+	let key = dest.count_key(*permit);
+
+	txn.insert_raw(&self.servernameevent_data, &key, SendingEvent::BadgeRefresh.value_bytes());
+	(key, permit)
 }
 
 /// Yields only pending queue items.
