@@ -24,7 +24,7 @@ use tokio::{
 	time::{sleep, timeout},
 };
 use tuwunel_core::{Err, Result, config::Figment, err, implement, utils::BoolExt};
-use tuwunel_database::Map;
+use tuwunel_database::{Engine, Map};
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
 use self::worker::WAIT;
@@ -103,6 +103,10 @@ pub(super) struct Hooks {
 enum Exit {
 	/// Before the first run's commit.
 	Before,
+
+	/// Before the first run's commit, after flushing every earlier write to the
+	/// WAL, as a corked producer's are when a crash follows the flush.
+	Flushed,
 
 	/// Between the first run's write and its flush.
 	Written,
@@ -443,16 +447,22 @@ pub(super) async fn park(&self) {
 	drop(self.park.lock().await);
 }
 
-/// Exits the process when a test requests a pre-commit crash, or waits on the
-/// commit mutex while holding the run's locks.
+/// Exits the process when a test requests a pre-commit crash, flushing the
+/// WAL first when it asked for that, or waits on the commit mutex while holding
+/// the run's locks.
 ///
 /// After restart, the runner can retry the uncommitted record. A parked run
 /// has built its transition from the row it read, so a test can show what
 /// waits for its locks.
 #[implement(Hooks)]
-pub(super) async fn before_commit(&self) {
-	if self.exit.get() == Some(&Exit::Before) {
-		exit(0);
+pub(super) async fn before_commit(&self, engine: &Engine) {
+	match self.exit.get() {
+		| Some(Exit::Before) => exit(0),
+		| Some(Exit::Flushed) => {
+			engine.flush().expect("the WAL flushes");
+			exit(0);
+		},
+		| _ => {},
 	}
 
 	self.committing.notify_one();
@@ -520,7 +530,9 @@ pub(super) fn overflowed(&self, receiver: &Receiver<Key>) {
 /// Fails a run where its effect would run, when a test asked for failures,
 /// taking one.
 ///
-/// Every run is on the worker's one task, so the check and the take never race.
+/// The worker's runs share its one task, and a test arming it for a producer's
+/// inline run starts no worker until that run has taken its failure, so the
+/// check and the take never race.
 #[implement(Hooks)]
 pub(super) fn fail(&self) -> Result {
 	if self.failing.load(Ordering::Relaxed) == 0 {

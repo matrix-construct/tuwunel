@@ -4,20 +4,45 @@
 //! A run holds the room's state lock, which every writer of a thread's summary
 //! holds, before its root's, so no reply is recorded between its walk and its
 //! commit. Its gate, the seeding redaction's count, is read from the record's
-//! value and tested under those locks.
+//! value and tested under those locks. The redaction's producer runs the record
+//! itself under the locks it holds, so the runner runs only one it left.
 
 use std::iter::empty;
 
 use tuwunel_core::{Result, implement, utils::result::NotFound};
 use tuwunel_database::Txn;
-use tuwunel_matrix::pdu::PduEvent;
+use tuwunel_matrix::pdu::{PduEvent, RawPduId};
 
 use super::{
 	Effect, Service,
-	key::adoption_gate,
+	key::{adoption_gate, encode},
 	runner::{Held, Record, own_value},
 };
 use crate::rooms::threads::{Recording, may_root_thread};
+
+/// Runs the adoption seeded for the root at `pdu_id` under the locks its
+/// producer holds.
+///
+/// The producer holds the room's state lock and the root's, as a run would
+/// take them, and calls this once the seeding count has retired, so on success
+/// the root's replies are adopted before any later reply is recorded. With no
+/// record left it does nothing. A failure leaves the record to the runner,
+/// which parks it when its own run fails.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn run_adoption(&self, pdu_id: &RawPduId) -> Result {
+	let held = Held::Outstanding;
+	let key = encode(pdu_id, Effect::AdoptReplies.into());
+	let Some(value) = self.records(held).get(&key).await.present()? else {
+		return Ok(());
+	};
+
+	let record = Record { held, pdu_id, key: &key };
+
+	self.attempt(Effect::AdoptReplies, record, &value)
+		.await
+		.map(drop)
+}
 
 /// Prepares an adoption's transition, or `None` while its gate has not
 /// retired.

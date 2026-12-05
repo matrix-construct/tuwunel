@@ -336,33 +336,6 @@ impl Service {
 		Some(RedactedRoot { id: root_id, pdu, emptied, activity })
 	}
 
-	/// Records the standing replies in one write when redacting an event lets it
-	/// root a thread.
-	///
-	/// The walk reads every relation row of the root, so the caller holds the
-	/// room lock but no sequence permit. A failed read writes nothing.
-	#[tracing::instrument(level = "debug", skip(self))]
-	pub(crate) async fn adopt_replies(&self, root_event_id: &EventId) -> Result {
-		let root_id = self
-			.services
-			.timeline
-			.get_pdu_id(root_event_id)
-			.await?;
-
-		let json = self
-			.services
-			.timeline
-			.get_pdu_json_from_id(&root_id)
-			.await?;
-
-		// Redaction removed the relation, so this event can now root a thread.
-		let roots = true;
-		let recording = self.adoption(root_id, json, roots).await?;
-
-		self.recording_txn(recording).execute();
-		Ok(())
-	}
-
 	pub fn threads_until<'a>(
 		&'a self,
 		user_id: &'a UserId,

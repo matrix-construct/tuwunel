@@ -789,7 +789,12 @@ pub(super) fn own_value(held: Held, value: &[u8]) -> &[u8] {
 /// whose gate has not retired writes nothing and waits.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Result<Run> {
+pub(super) async fn attempt(
+	&self,
+	effect: Effect,
+	record: Record<'_>,
+	value: &[u8],
+) -> Result<Run> {
 	let Some(pdu) = self.event(record.pdu_id).await? else {
 		self.gone(self.records(record.held), record.key);
 		return Ok(Run::Done);
@@ -841,7 +846,9 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 	};
 
 	#[cfg(test)]
-	self.hooks.before_commit().await;
+	self.hooks
+		.before_commit(&self.services.db.engine)
+		.await;
 
 	// A sender may claim a queue row from its write on, so the event is durable first.
 	if !wakes.is_empty() {

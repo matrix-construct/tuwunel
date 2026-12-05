@@ -66,6 +66,7 @@ pub use self::{
 	build::{Collision, Local},
 };
 use crate::rooms::{
+	obligations::Staging,
 	short::{ShortRoomId, ShortStateHash},
 	threads::RedactedRoot,
 };
@@ -115,6 +116,22 @@ struct Data {
 	pduid_pdu: Arc<Map>,
 	roomid_tscount_pducount: Arc<Map>,
 	db: Arc<Database>,
+}
+
+/// What a redacted event's rewrite writes beside the event's row, in its batch.
+///
+/// Startup repair passes the default, rewriting the event's row alone.
+#[derive(Default)]
+pub(super) struct Rewrite<'a, 'b> {
+	/// The thread root whose summary drops the redacted reply.
+	pub(super) root: Option<RedactedRoot>,
+
+	/// The text the event was indexed by before its redaction, whose search
+	/// rows go.
+	pub(super) indexed: Option<&'a str>,
+
+	/// Stages the record adopting the replies the event now roots.
+	pub(super) adoption: Option<&'a mut Staging<'b>>,
 }
 
 /// Extracts the relation carried by event content.
@@ -317,22 +334,22 @@ pub async fn replace_pdu(&self, pdu_id: &RawPduId, pdu_json: &CanonicalJsonObjec
 	Ok(())
 }
 
-/// Replaces a redacted event and its optional thread root in one batch.
+/// Replaces a redacted event, writing what `rewrite` names in the same batch.
 ///
-/// The caller retains the room guard through this write. The root's thread
-/// index changes are part of the same batch, as are the deletes of the search
-/// rows of `indexed`, the text the event was indexed by before its redaction.
+/// The caller retains the room guard through this write. The batch holds the
+/// thread root's index changes, the deletes of the search rows of the text the
+/// event was indexed by, and the record adopting the replies the event now
+/// roots, so that record commits only if the rewrite does.
 #[implement(Service)]
-#[tracing::instrument(skip(self, pdu, root, indexed), level = "debug")]
+#[tracing::instrument(skip(self, pdu, root, indexed, adoption), level = "debug")]
 pub(super) async fn replace_redacted_pdu(
 	&self,
 	pdu_id: &RawPduId,
 	pdu: &CanonicalJsonObject,
-	root: Option<RedactedRoot>,
-	indexed: Option<&str>,
+	Rewrite { root, indexed, adoption }: Rewrite<'_, '_>,
 ) -> Result {
 	self.require_pdu(pdu_id).await?;
-	self.redaction_txn(pdu_id, pdu, root.as_ref(), indexed)
+	self.redaction_txn(pdu_id, pdu, Rewrite { root, indexed, adoption })
 		.execute();
 
 	Ok(())
@@ -346,12 +363,11 @@ fn redaction_txn(
 	&self,
 	pdu_id: &RawPduId,
 	pdu: &CanonicalJsonObject,
-	root: Option<&RedactedRoot>,
-	indexed: Option<&str>,
+	Rewrite { root, indexed, adoption }: Rewrite<'_, '_>,
 ) -> Txn {
 	let mut txn = self.db.db.txn();
 
-	if let Some(root) = root {
+	if let Some(root) = &root {
 		self.services
 			.threads
 			.stage_redacted_root(&mut txn, root);
@@ -361,6 +377,10 @@ fn redaction_txn(
 		self.services
 			.search
 			.stage_deindex(&mut txn, pdu_id, indexed);
+	}
+
+	if let Some(staging) = adoption {
+		staging.stage_adoption(&mut txn, pdu_id);
 	}
 
 	self.stage_replace_pdu(&mut txn, pdu_id, pdu);
