@@ -10,8 +10,7 @@ use std::{
 
 use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
 use tuwunel_core::{debug, implement, trace, utils};
-
-use crate::rooms::timeline::RawPduId;
+use tuwunel_matrix::pdu::{PduCount, RawPduId};
 
 const SUPPRESSED_MAX_EVENTS_PER_ROOM: usize = 512;
 const SUPPRESSED_MAX_EVENTS_PER_PUSHKEY: usize = 4096;
@@ -183,31 +182,71 @@ pub fn take_suppressed_for_user(&self, user_id: &UserId) -> SuppressedPushes {
 		.collect()
 }
 
-/// Clear suppressed PDUs for a specific room (across all pushkeys).
+/// Clear a room's suppressed PDUs older than `before`, across all pushkeys.
+///
+/// A PDU at or past the bound stays queued, so a reset clears only what it
+/// covers.
 #[implement(super::Service)]
-pub fn clear_suppressed_room(&self, user_id: &UserId, room_id: &RoomId) -> usize {
+pub fn clear_suppressed_room(
+	&self,
+	user_id: &UserId,
+	room_id: &RoomId,
+	before: PduCount,
+) -> usize {
 	let mut inner = self.suppressed.lock();
 	let Some(user_entry) = inner.get_mut(user_id) else {
 		return 0;
 	};
 
-	let mut removed: usize = 0;
-	user_entry.retain(|_, push_entry| {
-		if let Some(queue) = push_entry.rooms.remove(room_id) {
-			removed = removed.saturating_add(queue.len());
-			push_entry.total_events = push_entry
-				.total_events
-				.saturating_sub(queue.len());
-		}
-
-		!push_entry.rooms.is_empty()
-	});
+	let removed = clear_rooms_before(user_entry, room_id, before);
 
 	if user_entry.is_empty() {
 		inner.remove(user_id);
 	}
 
 	removed
+}
+
+/// Clears the room's PDUs older than `before` from every pushkey.
+///
+/// A pushkey left with no room is pruned, and the count returned is of the
+/// PDUs removed.
+fn clear_rooms_before(
+	pushkeys: &mut HashMap<String, PushkeyQueue>,
+	room_id: &RoomId,
+	before: PduCount,
+) -> usize {
+	let mut removed: usize = 0;
+
+	pushkeys.retain(|_, push_entry| {
+		removed = removed.saturating_add(push_entry.clear_room_before(room_id, before));
+		!push_entry.rooms.is_empty()
+	});
+
+	removed
+}
+
+impl PushkeyQueue {
+	/// The pushkey-wide total drops with the room's queue, since it caps every
+	/// room's queue for the pushkey together.
+	fn clear_room_before(&mut self, room_id: &RoomId, before: PduCount) -> usize {
+		let Some(queue) = self.rooms.get_mut(room_id) else {
+			return 0;
+		};
+
+		let held = queue.len();
+
+		queue.retain(|event| event.pdu_id.pdu_count() >= before);
+
+		let removed = held.saturating_sub(queue.len());
+
+		if queue.is_empty() {
+			self.rooms.remove(room_id);
+		}
+
+		self.total_events = self.total_events.saturating_sub(removed);
+		removed
+	}
 }
 
 /// Clear suppressed PDUs for a specific pushkey.
