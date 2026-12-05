@@ -8,7 +8,7 @@ use tuwunel_core::{
 		u64_from_u8,
 	},
 };
-use tuwunel_database::Interfix;
+use tuwunel_database::{Interfix, Txn};
 use tuwunel_matrix::{Event, Pdu, PduId};
 
 use super::{
@@ -71,17 +71,36 @@ fn referenced_children(&self, parent_id: PduId) -> impl Stream<Item = OwnedEvent
 		})
 }
 
+/// Records each of `event_ids` as referenced by a later event in `room_id`, in
+/// one write.
+///
+/// The records commit before it returns; an event whose row must commit with
+/// them stages them through `stage_referenced` instead.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "debug")]
 pub fn mark_as_referenced<'a, I>(&self, room_id: &RoomId, event_ids: I)
 where
 	I: Iterator<Item = &'a EventId>,
 {
-	for event_id in event_ids {
-		let key = (room_id, event_id);
+	self.stage_referenced(self.services.db.txn(), room_id, event_ids)
+		.execute();
+}
 
-		self.db.referencedevents.put_raw(key, []);
-	}
+/// Stages a reference record for each of `event_ids` in `room_id` into `txn`.
+///
+/// An accepted event stages its prev events into its own write, so the records
+/// commit with its row.
+#[implement(Service)]
+pub fn stage_referenced<'a, I>(&self, txn: Txn, room_id: &RoomId, event_ids: I) -> Txn
+where
+	I: Iterator<Item = &'a EventId>,
+{
+	let referenced = &self.db.referencedevents;
+
+	event_ids.fold(txn, |mut txn, event_id| {
+		txn.put_raw(referenced, (room_id, event_id), []);
+		txn
+	})
 }
 
 #[implement(Service)]

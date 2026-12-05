@@ -298,7 +298,7 @@ pub async fn build_and_append_message(
 		.services
 		.event_handler
 		.compute_remaining_extremities(room_id, &pdu)
-		.await;
+		.await?;
 
 	let leaves = remaining
 		.iter()

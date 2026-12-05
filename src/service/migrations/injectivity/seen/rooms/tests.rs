@@ -522,7 +522,8 @@ async fn live(services: &Services, room: &RoomId) {
 	services
 		.state
 		.set_forward_extremities(room, once(event_id!("$normal:localhost")), &lock)
-		.await;
+		.await
+		.expect("the forward extremities are replaced");
 }
 
 fn residences(short: u64, room: &RoomId) -> Result<Records> {
