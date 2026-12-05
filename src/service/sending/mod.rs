@@ -222,7 +222,7 @@ where
 		.await
 }
 
-/// Stages a PDU's queue row for each of `servers` in `txn`, a write the caller
+/// Stages a PDU's queue row for each of `dests` in `txn`, a write the caller
 /// commits.
 ///
 /// The returned wakes go to [`Self::wake`] once that write has committed and
@@ -230,19 +230,13 @@ where
 /// makes the event durable before it; a row acted on before its own flush can
 /// only be sent again after a crash.
 #[implement(Service)]
-pub fn stage_pdu_servers<Servers>(
-	&self,
-	txn: &mut Txn,
-	servers: Servers,
-	pdu_id: &RawPduId,
-) -> Wakes
+pub fn stage_pdu<Dests>(&self, txn: &mut Txn, dests: Dests, pdu_id: &RawPduId) -> Wakes
 where
-	Servers: IntoIterator<Item = OwnedServerName>,
+	Dests: IntoIterator<Item = Destination>,
 {
 	let event = SendingEvent::Pdu(*pdu_id);
-	let wakes = servers
+	let wakes = dests
 		.into_iter()
-		.map(Destination::Federation)
 		.map(|dest| {
 			let queue_id = self.db.stage_pdu(txn, &dest, pdu_id);
 

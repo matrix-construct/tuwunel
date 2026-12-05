@@ -1,3 +1,4 @@
+mod appservice;
 mod failures;
 mod federation;
 mod search;
@@ -10,20 +11,25 @@ use std::{
 		Arc, OnceLock,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
 	},
+	time::Duration,
 };
 
 use futures::TryStreamExt;
 use loole::Receiver;
-use ruma::{EventId, RoomId, event_id, room_id, user_id};
+use ruma::{EventId, OwnedRoomId, RoomId, event_id, room_id, user_id};
 use serde_json::{Value as JsonValue, json, to_vec};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::{
+	sync::{Mutex, Notify, watch},
+	time::{sleep, timeout},
+};
 use tuwunel_core::{Err, Result, config::Figment, err, implement, utils::BoolExt};
 use tuwunel_database::Map;
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
+use self::worker::WAIT;
 use super::key::{
 	Audience, Effect, Key, Lane, adoption_gate, audience, decode, encode, gate, lane, park, tag,
-	unpark,
+	unpark, unvalued,
 };
 use crate::{
 	Services,
@@ -106,6 +112,13 @@ enum Exit {
 
 const UNKNOWN: u8 = 0x7E;
 
+/// A test watches an idle worker this long for reads it should not make.
+const QUIET: Duration = Duration::from_millis(200);
+
+/// A parked row holds its record's event, when it is next due in Unix
+/// milliseconds, and how many of its runs have failed.
+type ParkedRow = (RawPduId, u64, u32);
+
 #[test]
 fn key_bytes() {
 	let normal = pdu_id(0x0102);
@@ -142,6 +155,8 @@ fn lane_order() {
 	assert_eq!(last.effect(), Some(Effect::Probe));
 	assert_eq!(Lane { shortroomid: 1, tag: UNKNOWN }.effect(), None, "an unknown tag");
 	assert_eq!(u8::from(Effect::Probe), tag::PROBE);
+	assert_eq!(u8::from(Effect::Appservice), 3, "an appservice record's tag");
+	assert_eq!(Effect::from_tag(3), Some(Effect::Appservice));
 }
 
 #[test]
@@ -172,6 +187,9 @@ fn value_bytes() {
 	assert_eq!(audience(&[0]), Audience::Room, "a federation value names its audience");
 	assert_eq!(audience(&[1]), Audience::RoomAndTarget);
 	assert_eq!(unpark(&park(2, 1, &[1])), (2, 1, [1].as_slice()), "parked behind a head");
+
+	unvalued(&[]);
+	assert_eq!(unpark(&park(3, 1, &[])), (3, 1, [].as_slice()), "an appservice value, parked");
 }
 
 #[test]
@@ -203,6 +221,10 @@ fn unknown_audience_panics() {
 fn wide_audience_panics() {
 	assert_eq!(audience(&[0, 0]), Audience::Room, "never decodes");
 }
+
+#[test]
+#[should_panic(expected = "an appservice value is empty")]
+fn full_appservice_value_panics() { unvalued(&[0]); }
 
 #[test]
 #[should_panic(expected = "an adopt-replies value is eight bytes")]
@@ -611,4 +633,75 @@ fn early(services: &Services) -> usize {
 		.hooks
 		.early
 		.load(Ordering::Relaxed)
+}
+
+/// Gives the worker a tick, then waits for the sweep it starts.
+///
+/// The sweep's retries have finished when it returns, so the caller can read
+/// their results; a rescan the tick started may still be running.
+async fn tick(services: &Services) {
+	let hooks = &services.obligations.hooks;
+	let sweeps = hooks.sweeps.borrow().saturating_add(1);
+
+	hooks.tick.notify_one();
+	reached(&hooks.sweeps, sweeps).await;
+}
+
+/// Waits for a hook's count to reach `count`.
+///
+/// # Panics
+///
+/// When it does not within [`WAIT`].
+async fn reached(counter: &watch::Sender<usize>, count: usize) {
+	let mut counter = counter.subscribe();
+	let reached = counter.wait_for(|&reached| reached >= count);
+
+	timeout(WAIT, reached)
+		.await
+		.expect("the count is reached in time")
+		.expect("the hooks outlive the wait");
+}
+
+/// Waits for a hook's count to stay still while the worker idles, returning it.
+///
+/// The count must hold for one whole [`QUIET`] wait, so reads still under way
+/// as the call begins are counted before it returns.
+///
+/// # Panics
+///
+/// When it still moves after [`WAIT`], as a worker re-reading a failing cursor
+/// would.
+async fn idle(counter: &watch::Sender<usize>) -> usize {
+	timeout(WAIT, settled(counter))
+		.await
+		.expect("the worker goes idle in time")
+}
+
+/// Waits for a hook's count to hold for one whole [`QUIET`] wait, returning it.
+async fn settled(counter: &watch::Sender<usize>) -> usize {
+	let count = *counter.borrow();
+
+	sleep(QUIET).await;
+
+	if *counter.borrow() == count {
+		return count;
+	}
+
+	Box::pin(settled(counter)).await // recursion cycle
+}
+
+async fn parked(services: &Services) -> Result<Vec<ParkedRow>> {
+	services.db["roomeffectpdu_parked"]
+		.raw_stream()
+		.map_ok(|(key, parked)| {
+			let (due, attempts, _) = unpark(parked);
+
+			(decode(key).1, due, attempts)
+		})
+		.try_collect()
+		.await
+}
+
+fn room_at(shortroomid: u64) -> OwnedRoomId {
+	RoomId::parse(format!("!r{shortroomid}:localhost")).expect("a valid room id")
 }

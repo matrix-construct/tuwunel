@@ -3,7 +3,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use ruma::{
 	OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, ServerName,
 	UserId, api::federation::query::get_room_information::v1::Request, events::StateEventType,
@@ -225,12 +225,8 @@ impl Service {
 		&'a self,
 		room_id: &'a RoomId,
 	) -> impl Stream<Item = &RoomAliasId> + Send + 'a {
-		let prefix = (room_id, Interfix);
-		self.db
-			.aliasid_alias
-			.stream_prefix(&prefix)
+		self.try_local_aliases_for_room(room_id)
 			.ignore_err()
-			.map(|(_, alias): (Ignore, &RoomAliasId)| alias)
 	}
 
 	#[tracing::instrument(skip(self), level = "debug")]
@@ -362,6 +358,25 @@ impl Service {
 
 		Ok(())
 	}
+}
+
+/// Returns a room's local aliases, each failed read in its place.
+///
+/// An alias row that does not decode yields its error where the alias would
+/// be, so a caller resolving every alias sees the failure;
+/// [`Service::local_aliases_for_room`] skips such rows.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "debug")]
+pub fn try_local_aliases_for_room<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+) -> impl Stream<Item = Result<&'a RoomAliasId>> + Send + 'a {
+	let prefix = (room_id, Interfix);
+
+	self.db
+		.aliasid_alias
+		.stream_prefix(&prefix)
+		.map_ok(|(_, alias): (Ignore, &RoomAliasId)| alias)
 }
 
 /// Reports a failure to reach an alias's server as a gateway error.

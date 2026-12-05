@@ -282,6 +282,7 @@ pub async fn update_joined_count(&self, room_id: &RoomId) {
 	self.appservice_in_room_cache
 		.write()
 		.expect("locked")
+		.invalidated()
 		.remove(room_id);
 }
 

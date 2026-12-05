@@ -5,6 +5,8 @@
 
 mod redaction;
 
+use std::iter::empty;
+
 use futures::TryStreamExt;
 use ruma::{RoomId, room_id, user_id};
 use serde_json::{Value as JsonValue, json};
@@ -15,7 +17,6 @@ use tuwunel_matrix::pdu::RawPduId;
 use super::{
 	super::{
 		Effect,
-		federation::Recipients,
 		key::{encode, tag},
 		runner::Record,
 	},
@@ -212,10 +213,9 @@ async fn a_runs_words_and_its_records_delete_share_one_batch() -> Result {
 		key: &key,
 	};
 
-	let (txn, _) =
-		services
-			.obligations
-			.transition(Effect::Search, &pdu, Recipients::new(), record);
+	let (txn, _) = services
+		.obligations
+		.transition(Effect::Search, &pdu, empty(), record);
 
 	let keys: Vec<_> = txn
 		.keys()

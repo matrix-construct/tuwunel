@@ -9,7 +9,7 @@
 
 use std::{
 	collections::{BTreeMap, VecDeque},
-	iter::{from_fn, once},
+	iter::{empty, from_fn, once},
 	mem::{replace, take},
 	pin::pin,
 	sync::{Arc, atomic::Ordering},
@@ -20,14 +20,14 @@ use futures::{
 	FutureExt, StreamExt, TryStreamExt,
 	future::{
 		Either::{Left, Right},
-		select,
+		pending, select,
 	},
 	stream::{FuturesUnordered, unfold},
 };
 use tokio::time::{Instant, sleep_until};
 use tuwunel_core::{
 	Result, error, implement,
-	utils::{ReadyExt, result::NotFound},
+	utils::{BoolExt, ReadyExt, result::NotFound},
 };
 use tuwunel_database::{Map, Txn};
 use tuwunel_matrix::{
@@ -37,13 +37,12 @@ use tuwunel_matrix::{
 
 use super::{
 	Effect, Lane, Service,
-	federation::Recipients,
 	key::{Key, Prefix, audience, decode, gate, lane, unpark},
 	parked::due,
 };
 use crate::{
 	rooms::{search::indexed_text, timeline::EventGuards},
-	sending::Wakes,
+	sending::{Destination, Wakes},
 };
 
 /// Drains running at once, each on its own lane.
@@ -169,6 +168,9 @@ enum Signal {
 
 	/// A sweep of the parked records finished.
 	Swept,
+
+	/// The appservice registry's boot-time load ended.
+	Loaded,
 }
 
 impl From<(Lane, Outcome)> for Signal {
@@ -180,16 +182,19 @@ impl From<(Lane, Outcome)> for Signal {
 /// It returns once the hint channel closes. Up to [`DRAINS`] drains run at
 /// once, one per lane, so a lane's records run in key order, and memory is
 /// bounded by the table's limits, never by the backlog. A sweep of the parked
-/// records runs beside the drains, polled on the same task.
+/// records runs beside the drains, polled on the same task. A successful end
+/// of the appservice registry's load rescans the map, since the appservice
+/// records found before it waited without a hint to come.
 #[implement(Service)]
 #[tracing::instrument(name = "obligations", level = "debug", skip_all)]
 pub(super) async fn run_lanes(&self) {
 	let (_, receiver) = &self.hints;
 	let step = |(lane, from): (Lane, Key)| Left(self.step(lane, from).map(Signal::from));
 	let sweep = || Right(self.retry_parked().map(|()| Signal::Swept));
-	let worker = (Table::scanning(), FuturesUnordered::new(), next_tick());
+	let load_seen = self.services.appservice.ready();
+	let worker = (Table::scanning(), FuturesUnordered::new(), next_tick(), load_seen);
 
-	unfold(worker, async |(mut table, mut work, tick)| {
+	unfold(worker, async |(mut table, mut work, tick, load_seen)| {
 		if receiver.is_closed() {
 			return None;
 		}
@@ -198,10 +203,14 @@ pub(super) async fn run_lanes(&self) {
 
 		if let Some(from) = table.rescan_from() {
 			table.rescanned(self.rescan_lane(&from).await);
-			return Some((table.size(), (table, work, tick)));
+			return Some((table.size(), (table, work, tick, load_seen)));
 		}
 
-		let signal = self.next_signal(&mut work, tick).await?;
+		let signal = self
+			.next_signal(&mut work, tick, load_seen)
+			.await?;
+
+		let load_seen = load_seen || matches!(signal, Signal::Loaded);
 		let tick = matches!(signal, Signal::Tick)
 			.then(next_tick)
 			.unwrap_or(tick);
@@ -212,6 +221,10 @@ pub(super) async fn run_lanes(&self) {
 			| Signal::Hint(key) => once(key)
 				.chain(receiver.drain())
 				.for_each(|key| table.hint(key)),
+
+			| Signal::Loaded if self.services.appservice.ready() => table.rescan(),
+
+			| Signal::Loaded => {},
 
 			| Signal::Swept => {
 				table.swept();
@@ -234,7 +247,7 @@ pub(super) async fn run_lanes(&self) {
 			table.rescan();
 		}
 
-		Some((table.size(), (table, work, tick)))
+		Some((table.size(), (table, work, tick, load_seen)))
 	})
 	.ready_for_each(|lanes| {
 		self.counters
@@ -272,25 +285,40 @@ async fn rescan_lane(&self, from: &[u8]) -> Result<Option<Lane>> {
 	Ok(lane)
 }
 
-/// Waits for the worker's tick, a drain's step or the sweep's end, or else a
-/// hint, in that order.
+/// Waits for the worker's tick or the registry's load, a drain's step or the
+/// sweep's end, or else a hint, in that order.
 ///
 /// The tick, due once a minute, comes first, so a busy worker still sweeps.
-/// Steps come before hints, so a flood of hints cannot stall the drains; the
-/// worker takes the hints waiting behind a step before the step itself, so no
-/// hint waits longer than one step. `None` once the channel closes.
+/// The appservice registry's load ends once, and its wait then stays ready, so
+/// it is left out once its end is `load_seen`. Steps come before hints, so a flood of hints cannot stall the
+/// drains; the worker takes the hints waiting behind a step before the step
+/// itself, so no hint waits longer than one step. `None` once the channel
+/// closes.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn next_signal<Work>(
 	&self,
 	work: &mut FuturesUnordered<Work>,
 	tick: Instant,
+	load_seen: bool,
 ) -> Option<Signal>
 where
 	Work: Future<Output = Signal>,
 {
 	let (_, receiver) = &self.hints;
 	let tick = pin!(self.tick(tick));
+	let load = if load_seen {
+		Right(pending())
+	} else {
+		Left(self.services.appservice.loaded())
+	};
+
+	let load = pin!(load);
+	let timed = select(tick, load).map(|timed| match timed {
+		| Left(_) => Signal::Tick,
+		| Right(_) => Signal::Loaded,
+	});
+
 	let hint = receiver
 		.recv_async()
 		.map(|hint| hint.ok().map(Signal::Hint));
@@ -301,8 +329,8 @@ where
 		Right(select(work.next(), hint).map(|next| next.factor_first().0))
 	};
 
-	match select(tick, next).await {
-		| Left(((), _)) => Some(Signal::Tick),
+	match select(timed, next).await {
+		| Left((signal, _)) => Some(signal),
 		| Right((next, _)) => next,
 	}
 }
@@ -586,8 +614,10 @@ async fn next_record(&self, lane: Lane, from: &[u8]) -> Result<Option<Key>> {
 /// Runs the outstanding record at `key` once the count gating it has retired.
 ///
 /// A record whose count has not retired ends its lane's pass, holding
-/// nothing; the producer hints it again once the count retires. One of a tag
-/// this build cannot run ends it too, though no such lane is started. A run
+/// nothing; the producer hints it again once the count retires. One whose
+/// effect is not ready ends it the same way; a successful registry load starts
+/// the rescan that finds it again. One of a tag this build cannot run ends it
+/// too, though no such lane is started. A run
 /// failing under its event's lock parks the record and lets the lane go on; a
 /// read failing before that lock ends the pass at the record.
 #[implement(Service)]
@@ -610,23 +640,40 @@ async fn run_record(&self, key: Key) -> Outcome {
 	}
 }
 
-/// Returns the lane's effect when this build knows its tag and the count
-/// gating the record has retired.
+/// Returns the lane's effect when this build knows its tag, the effect is
+/// [`ready`](Service::ready) and the count gating the record has retired.
 ///
-/// A search's gate and the probe's are their event's own count. An effect whose
-/// gate lies in its record's value would need that value here, and the value
-/// read again under its locks tested once more.
+/// Every effect's gate is its event's own count. An effect whose gate lies in
+/// its record's value would need that value here, and the value read again
+/// under its locks tested once more.
 #[implement(Service)]
 pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
-	let effect = lane.effect()?;
+	let effect = lane
+		.effect()
+		.filter(|&effect| self.ready(effect))?;
+
 	let gate = match effect {
-		| Effect::Search | Effect::Federation | Effect::Probe => gate(pdu_id),
+		| Effect::Search | Effect::Federation | Effect::Appservice | Effect::Probe =>
+			gate(pdu_id),
 	};
 
 	self.services
 		.globals
 		.count_retired(gate)
 		.then_some(effect)
+}
+
+/// Tests whether an effect's records can run yet.
+///
+/// An appservice handoff waits for the registry's boot-time load to succeed,
+/// since the registry may lack a registration until then; its records wait
+/// outstanding or parked, holding nothing. Readiness, once come, stays.
+#[implement(Service)]
+pub(super) fn ready(&self, effect: Effect) -> bool {
+	match effect {
+		| Effect::Appservice => self.services.appservice.ready(),
+		| Effect::Search | Effect::Federation | Effect::Probe => true,
+	}
 }
 
 /// Runs a record's effect under its events' locks, committing the effect's
@@ -698,7 +745,7 @@ async fn lock_events(&self, effect: Effect, pdu: &PduEvent) -> EventGuards {
 	let mutex_event = &self.services.timeline.mutex_event;
 
 	match effect {
-		| Effect::Search | Effect::Federation | Effect::Probe =>
+		| Effect::Search | Effect::Federation | Effect::Appservice | Effect::Probe =>
 			[mutex_event.lock(pdu.event_id()).await].into(),
 	}
 }
@@ -719,11 +766,16 @@ fn own_value(held: Held, value: &[u8]) -> &[u8] {
 ///
 /// Every read the effect needs comes first, so one that fails stages nothing.
 /// The commit is flushed whatever corks are held, and only then are a
-/// federation handoff's senders woken. A sender may still claim a handoff's
-/// rows between their write and that flush, so the handoff flushes first as
-/// well, making the event and the record durable before any row is visible. A
-/// crash before the second flush runs the record again on restart, and peers
-/// drop the event sent twice by its ID.
+/// handoff's senders woken. A sender may still claim a handoff's rows between
+/// their write and that flush, so the handoff flushes first as well, making the
+/// event and the record durable before any row is visible. A crash before the
+/// second flush runs the record again on restart: peers drop the event sent
+/// twice by its ID, while an appservice may take it twice, under two
+/// transaction IDs.
+///
+/// An appservice handoff reads its registrations and commits under the
+/// registry's read guard, held until the commit is flushed, since an
+/// unregister deletes the appservice's rows under the write guard.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Result {
@@ -735,12 +787,36 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 	#[cfg(test)]
 	self.hooks.fail()?;
 
-	let recipients = match effect {
-		| Effect::Federation => self.recipients(&pdu, audience(value)).await?,
-		| Effect::Search | Effect::Probe => Recipients::new(),
-	};
+	let registry = matches!(effect, Effect::Appservice)
+		.then_async(|| self.services.appservice.read())
+		.await;
 
-	let (txn, wakes) = self.transition(effect, &pdu, recipients, record);
+	let (txn, wakes) = match effect {
+		| Effect::Search | Effect::Probe => self.transition(effect, &pdu, empty(), record),
+
+		| Effect::Federation => {
+			let servers = self.recipients(&pdu, audience(value)).await?;
+			let dests = servers.into_iter().map(Destination::Federation);
+
+			self.transition(effect, &pdu, dests, record)
+		},
+		| Effect::Appservice => {
+			let registrations = registry
+				.as_deref()
+				.expect("an appservice run holds the registry's guard");
+
+			let ids = self
+				.interested(registrations, &pdu, value)
+				.await?;
+
+			let dests = ids
+				.into_iter()
+				.map(str::to_owned)
+				.map(Destination::Appservice);
+
+			self.transition(effect, &pdu, dests, record)
+		},
+	};
 
 	#[cfg(test)]
 	self.hooks.before_commit().await;
@@ -756,6 +832,7 @@ async fn attempt(&self, effect: Effect, record: Record<'_>, value: &[u8]) -> Res
 	self.hooks.written();
 
 	self.flush();
+	drop(registry);
 	self.services.sending.wake(wakes);
 	self.counters.runs.fetch_add(1, Ordering::Relaxed);
 
@@ -778,24 +855,25 @@ fn flush(&self) {
 /// batch, with the sender wakes its commit owes.
 ///
 /// A search stages the event's words as its row now reads, so none once a
-/// redaction has rewritten it. A federation handoff stages a queue row for
-/// each of `recipients`, read before. The probe asks for nothing, so its batch
-/// holds the delete alone.
+/// redaction has rewritten it. A federation or appservice handoff stages a
+/// queue row for each of `recipients`, which the caller resolved before
+/// staging, so a failed lookup leaves no partial handoff. The probe asks for
+/// nothing, so its batch holds the delete alone.
 #[implement(Service)]
 pub(super) fn transition(
 	&self,
 	effect: Effect,
 	pdu: &PduEvent,
-	recipients: Recipients,
+	recipients: impl IntoIterator<Item = Destination>,
 	record: Record<'_>,
 ) -> (Txn, Wakes) {
 	let mut txn = self.services.db.txn();
 	let wakes = match effect {
 		| Effect::Probe => Wakes::default(),
-		| Effect::Federation =>
+		| Effect::Federation | Effect::Appservice =>
 			self.services
 				.sending
-				.stage_pdu_servers(&mut txn, recipients, record.pdu_id),
+				.stage_pdu(&mut txn, recipients, record.pdu_id),
 		| Effect::Search => {
 			if let Some(text) = indexed_text(pdu.kind(), pdu.content()) {
 				self.services

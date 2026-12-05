@@ -12,7 +12,7 @@ mod update;
 mod via;
 
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	convert::identity,
 	sync::{Arc, RwLock},
 };
@@ -83,10 +83,23 @@ struct Data {
 	userroomid_knockedstate: Arc<Map>,
 }
 
-type AppServiceInRoomCache = RwLock<HashMap<OwnedRoomId, HashMap<String, bool>>>;
+type AppServiceInRoomCache = RwLock<AppServiceMemo>;
+type AppServiceRooms = HashMap<OwnedRoomId, BTreeMap<String, bool>>;
 type StrippedState = Vec<Raw<AnyStrippedStateEvent>>;
 type StrippedStateEventItem = (OwnedRoomId, StrippedState);
 type SyncStateEventItem = (OwnedRoomId, Vec<Raw<AnySyncStateEvent>>);
+
+/// Caches appservice participation answers by room and then registration.
+///
+/// A lookup records the generation before it reads membership, and caches its
+/// answer only if the generation still matches. Every invalidation advances
+/// the generation, so an answer read before a membership change cannot outlive
+/// that change's invalidation.
+#[derive(Default)]
+struct AppServiceMemo {
+	rooms: AppServiceRooms,
+	generation: u64,
+}
 
 // CBOR tag 10 enclosing null, reserved for forgotten membership by this codec.
 const FORGOTTEN_STATE: &[u8] = b"\xCA\xF6";
@@ -94,7 +107,7 @@ const FORGOTTEN_STATE: &[u8] = b"\xCA\xF6";
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		Ok(Arc::new(Self {
-			appservice_in_room_cache: RwLock::new(HashMap::new()),
+			appservice_in_room_cache: RwLock::default(),
 			services: args.services.clone(),
 			db: Data {
 				roomid_knockedcount: args.db["roomid_knockedcount"].clone(),
@@ -121,50 +134,32 @@ impl crate::Service for Service {
 
 /// Tests whether an appservice participates in a room.
 ///
-/// A registration participates when its sender or a namespace-matching user is
-/// joined. Results are memoized by room and registration identifier. Membership
-/// rebuilds and explicit clears remove cached entries, but do not fence an
-/// in-flight lookup from republishing an older result. Deleting a room's
-/// membership indexes does not invalidate this cache.
-///
-/// A caller that may run alongside a re-registration must hold the appservice
-/// registry's read guard across the call, since the re-registration's clear
-/// relies on it; one holding a copied registration and no guard takes
-/// `appservice_in_room_uncached` instead.
+/// As [`Service::try_appservice_in_room`], so a caller that may run alongside
+/// a re-registration holds the registry's read guard across the call. Where
+/// its read fails, the answer comes from the lenient
+/// [`Service::appservice_in_room_uncached`] and is not memoized, so the memo
+/// holds only answers read whole.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub async fn appservice_in_room(&self, room_id: &RoomId, appservice: &RegistrationInfo) -> bool {
-	let cached = self
-		.appservice_in_room_cache
-		.read()
-		.expect("locked")
-		.get(room_id)
-		.and_then(|map| map.get(&appservice.registration.id))
-		.copied();
-
-	if let Some(cached) = cached {
-		return cached;
+	match self
+		.try_appservice_in_room(room_id, appservice)
+		.await
+	{
+		| Ok(in_room) => in_room,
+		| Err(_) =>
+			self.appservice_in_room_uncached(room_id, appservice)
+				.await,
 	}
-
-	let in_room = self
-		.appservice_in_room_uncached(room_id, appservice)
-		.await;
-
-	self.appservice_in_room_cache
-		.write()
-		.expect("locked")
-		.entry(room_id.into())
-		.or_default()
-		.insert(appservice.registration.id.clone(), in_room);
-
-	in_room
 }
 
 /// Tests whether an appservice participates in a room, bypassing the memo.
 ///
 /// A registration participates when its sender or a namespace-matching user is
 /// joined, read from current membership. The memo is neither read nor filled,
-/// so the answer cannot be stale and the call needs no registry guard.
+/// so the call needs no registry guard. The read is lenient: a failed read of
+/// the sender's membership counts as not joined, and a member that cannot be
+/// read is skipped.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub async fn appservice_in_room_uncached(
@@ -179,6 +174,105 @@ pub async fn appservice_in_room_uncached(
 			.await
 }
 
+/// Tests whether an appservice participates in a room, returning a failed
+/// read.
+///
+/// A registration participates when its sender or a namespace-matching user is
+/// joined. Answers are memoized by room and registration, and a membership
+/// change's invalidation fences every lookup that read before it, so no stale
+/// answer outlives the change. Deleting a room's membership indexes does not
+/// invalidate the memo.
+///
+/// A caller that may run alongside a re-registration must hold the appservice
+/// registry's read guard across the call, since the re-registration's clear
+/// relies on it; one holding a copied registration and no guard takes
+/// `appservice_in_room_uncached` instead.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn try_appservice_in_room(
+	&self,
+	room_id: &RoomId,
+	appservice: &RegistrationInfo,
+) -> Result<bool> {
+	let id = &appservice.registration.id;
+	let (cached, generation) = self.memoized(room_id, id);
+
+	if let Some(cached) = cached {
+		return Ok(cached);
+	}
+
+	let in_room = self
+		.try_appservice_in_room_uncached(room_id, appservice)
+		.await?;
+
+	self.memoize(room_id, id, generation, in_room);
+
+	Ok(in_room)
+}
+
+/// Reads a memoized answer, with the generation a fresh one publishes under.
+///
+/// Both come from one read of the memo, so an invalidation after it, however
+/// soon, changes the generation the fresh answer must still match.
+#[implement(Service)]
+fn memoized(&self, room_id: &RoomId, id: &str) -> (Option<bool>, u64) {
+	let memo = self
+		.appservice_in_room_cache
+		.read()
+		.expect("locked");
+
+	let cached = memo
+		.rooms
+		.get(room_id)
+		.and_then(|ids| ids.get(id))
+		.copied();
+
+	(cached, memo.generation)
+}
+
+#[implement(Service)]
+async fn try_appservice_in_room_uncached(
+	&self,
+	room_id: &RoomId,
+	appservice: &RegistrationInfo,
+) -> Result<bool> {
+	if self
+		.try_is_joined(&appservice.sender, room_id)
+		.await?
+	{
+		return Ok(true);
+	}
+
+	if appservice.users.is_empty() {
+		return Ok(false);
+	}
+
+	self.room_members_checked(room_id)
+		.try_any(|user_id| ready(appservice.is_user_match(user_id)))
+		.await
+}
+
+/// Publishes a lookup's answer, unless an invalidation has passed since the
+/// lookup read `generation`.
+///
+/// Checking the generation and inserting under the one write guard every
+/// invalidation takes keeps a lookup from repopulating an entry an
+/// invalidation cleared after the lookup began.
+#[implement(Service)]
+fn memoize(&self, room_id: &RoomId, id: &str, generation: u64, in_room: bool) {
+	let mut memo = self
+		.appservice_in_room_cache
+		.write()
+		.expect("locked");
+
+	if memo.generation == generation {
+		memo.rooms
+			.entry(room_id.into())
+			.or_default()
+			.insert(id.to_owned(), in_room);
+	}
+}
+
 /// Returns the appservice membership cache's room count and capacity.
 ///
 /// The first value counts room-level map entries rather than individual
@@ -186,43 +280,57 @@ pub async fn appservice_in_room_uncached(
 /// capacity.
 #[implement(Service)]
 pub fn get_appservice_in_room_cache_usage(&self) -> (usize, usize) {
-	let cache = self
+	let memo = self
 		.appservice_in_room_cache
 		.read()
 		.expect("locked");
 
-	(cache.len(), cache.capacity())
+	(memo.rooms.len(), memo.rooms.capacity())
 }
 
 /// Clears every memoized appservice membership decision.
 ///
 /// Persistent membership indexes are not changed. Later lookups that miss the
-/// memo recompute and cache their answers from current joined membership, but
-/// a lookup already in flight can republish an older result after the clear.
+/// memo recompute and cache their answers from current joined membership, and
+/// a lookup already in flight does not publish its older one.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn clear_appservice_in_room_cache(&self) {
 	self.appservice_in_room_cache
 		.write()
 		.expect("locked")
+		.invalidated()
 		.clear();
 }
 
 /// Clears the memoized membership decisions of one appservice.
 ///
 /// Its cached answers may not hold once its registration's namespaces change;
-/// every other registration keeps its own. A lookup already in flight can
-/// republish an older result after the clear.
+/// every other registration keeps its own. A lookup already in flight does not
+/// publish its older answer.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub fn clear_appservice_in_room_cache_for(&self, appservice_id: &str) {
 	self.appservice_in_room_cache
 		.write()
 		.expect("locked")
+		.invalidated()
 		.retain(|_, appservices| {
 			appservices.remove(appservice_id);
 			!appservices.is_empty()
 		});
+}
+
+impl AppServiceMemo {
+	/// Advances the generation, then lends the answers for an invalidation to
+	/// forget some of them.
+	///
+	/// A lookup that read the old generation then publishes nothing, so what
+	/// the invalidation forgets stays forgotten until a lookup reads afresh.
+	fn invalidated(&mut self) -> &mut AppServiceRooms {
+		self.generation = self.generation.wrapping_add(1);
+		&mut self.rooms
+	}
 }
 
 /// Returns a stream of the remote servers participating in this room.
