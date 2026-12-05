@@ -18,7 +18,7 @@ use tuwunel_core::{
 use tuwunel_database::{Map, Txn};
 
 use super::{
-	Service,
+	Effect, Service,
 	key::{Key, decode, lane, park, unpark},
 	runner::Held,
 };
@@ -123,16 +123,19 @@ pub(super) fn due(held: Held, value: &[u8]) -> bool {
 /// Their keys are read first, so no cursor stays open across a retry, and the
 /// read offers to yield to the drains beside it at every row it passes, due or
 /// not. A failed read is logged and ends the sweep; the next tick sweeps again.
-/// Rows of a tag this build does not know are passed over.
+/// Rows of a tag this build does not know are passed over, as are rows whose
+/// effect is not [`ready`](Service::ready), so a backlog waiting on one takes
+/// none of the sweep's places.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn retry_parked(&self) {
 	let now = now_millis();
+	let ready = |effect| self.ready(effect);
 	let keys: Result<Vec<Key>> = self
 		.db
 		.roomeffectpdu_parked
 		.raw_stream()
-		.map_ok(|row| due_key(row, now))
+		.map_ok(|row| due_key(row, now, ready))
 		.boxed() // Send generality
 		.filter_map(yielding)
 		.take(RETRIES)
@@ -159,13 +162,16 @@ async fn yielding(row: Result<Option<Key>>) -> Option<Result<Key>> {
 	row.transpose()
 }
 
-/// Returns a parked row's key when this build knows its tag and the row is due
-/// by `now`.
+/// Returns a parked row's key when this build knows its tag, its effect is
+/// `ready` and the row is due by `now`.
 ///
 /// Only a due row's key is copied out of the cursor, owned, so it outlives the
 /// cursor's advance while the sweep gathers the rest.
-fn due_key((key, parked): (&[u8], &[u8]), now: u64) -> Option<Key> {
-	let due = lane(key).effect().is_some() && unpark(parked).0 <= now;
+fn due_key<Ready>((key, parked): (&[u8], &[u8]), now: u64, ready: Ready) -> Option<Key>
+where
+	Ready: Fn(Effect) -> bool,
+{
+	let due = lane(key).effect().is_some_and(ready) && unpark(parked).0 <= now;
 
 	due.then(|| key.iter().copied().collect())
 }

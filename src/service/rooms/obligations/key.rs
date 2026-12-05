@@ -61,6 +61,12 @@ pub enum Effect {
 	/// they are when the record runs.
 	Federation,
 
+	/// Queues the event for the appservices it concerns, as the registry, the
+	/// room's aliases and its membership are when the record runs.
+	///
+	/// The record's value is empty.
+	Appservice,
+
 	/// Asks for nothing: running it commits its own delete alone.
 	///
 	/// Nothing in the server stages one; it exercises the runner end to end.
@@ -98,7 +104,10 @@ pub mod tag {
 	/// Keep this value fixed while stored federation records may still exist.
 	pub const FEDERATION: u8 = 2;
 
-	/// Reserved for queueing an event to interested appservices.
+	/// Identifies a pending handoff of an event to the appservices it
+	/// concerns.
+	///
+	/// Keep this value fixed while stored appservice records may still exist.
 	pub const APPSERVICE: u8 = 3;
 
 	/// Reserved for adopting a redacted root's thread replies.
@@ -126,7 +135,8 @@ impl Effect {
 	///
 	/// A purge deletes an event's records for each, as only their keys can be
 	/// computed.
-	pub const ALL: &'static [Self] = &[Self::Search, Self::Federation, Self::Probe];
+	pub const ALL: &'static [Self] =
+		&[Self::Search, Self::Federation, Self::Appservice, Self::Probe];
 }
 
 impl From<Effect> for u8 {
@@ -134,6 +144,7 @@ impl From<Effect> for u8 {
 		match effect {
 			| Effect::Search => tag::SEARCH,
 			| Effect::Federation => tag::FEDERATION,
+			| Effect::Appservice => tag::APPSERVICE,
 			| Effect::Probe => tag::PROBE,
 		}
 	}
@@ -155,6 +166,7 @@ pub fn from_tag(tag: u8) -> Option<Self> {
 	match tag {
 		| tag::SEARCH => Some(Self::Search),
 		| tag::FEDERATION => Some(Self::Federation),
+		| tag::APPSERVICE => Some(Self::Appservice),
 		| tag::PROBE => Some(Self::Probe),
 		| _ => None,
 	}
@@ -322,6 +334,17 @@ impl TryFrom<u8> for Audience {
 			| _ => Err!(Database("No audience has the federation value {byte}.")),
 		}
 	}
+}
+
+/// Checks an appservice record's value, which holds nothing.
+///
+/// The value is the record's own, a parked record's head already stripped.
+///
+/// # Panics
+///
+/// On a value holding anything.
+pub fn unvalued(value: &[u8]) {
+	assert!(value.is_empty(), "an appservice value is empty");
 }
 
 /// The value of a parked record.

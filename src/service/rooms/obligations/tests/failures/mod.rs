@@ -1,39 +1,24 @@
-use std::{
-	sync::atomic::{AtomicU64, Ordering},
-	time::Duration,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use futures::TryStreamExt;
-use ruma::{OwnedRoomId, RoomId, room_id};
-use tokio::{
-	sync::watch::Sender,
-	time::{sleep, timeout},
-};
+use ruma::{RoomId, room_id};
+use tokio::{sync::watch::Sender, time::sleep};
 use tuwunel_core::{Result, config::Figment, utils::time::now_millis};
 use tuwunel_matrix::pdu::RawPduId;
 
 use super::{
 	super::{
-		key::{decode, encode, park, tag, unpark},
+		key::{encode, park, tag},
 		parked::{RETRIES, delay},
 	},
-	UNKNOWN, normal, seed_event,
+	QUIET, UNKNOWN, idle, normal, parked, reached, room_at, seed_event, tick,
 	worker::{
-		WAIT, event_at, outstanding, ran, reached_park, retired, runs_now, seed_record,
-		with_worker,
+		event_at, outstanding, ran, reached_park, retired, runs_now, seed_record, with_worker,
 	},
 };
 use crate::{
 	Service as _, Services,
 	test_utils::{fixture, pdu_id, phased_fixture},
 };
-
-/// A parked record's event, then when it is next due, in Unix milliseconds,
-/// then how many of its runs have failed.
-type ParkedRow = (RawPduId, u64, u32);
-
-/// How long a test watches an idle worker for reads it should not make.
-const QUIET: Duration = Duration::from_millis(200);
 
 /// A minute, the wait before a parked record's first retry, in milliseconds.
 const MINUTE: u64 = 60_000;
@@ -338,18 +323,6 @@ fn store_record(services: &Services, room: &RoomId, id: RawPduId) -> Result {
 	Ok(())
 }
 
-/// Gives the worker a tick, then waits for the sweep it starts.
-///
-/// The sweep's retries have finished when it returns, so the caller can read
-/// their results; a rescan the tick started may still be running.
-async fn tick(services: &Services) {
-	let hooks = &services.obligations.hooks;
-	let sweeps = hooks.sweeps.borrow().saturating_add(1);
-
-	hooks.tick.notify_one();
-	reached(&hooks.sweeps, sweeps).await;
-}
-
 /// Waits for a hook's count to reach `count`, then checks it stays there while
 /// the worker idles.
 ///
@@ -363,61 +336,6 @@ async fn quiet_after(counter: &Sender<usize>, count: usize) {
 	assert_eq!(*counter.borrow(), count, "a failed read is not retried in a loop");
 }
 
-/// Waits for a hook's count to stay still while the worker idles, returning it.
-///
-/// The count must hold for one whole [`QUIET`] wait, so reads still under way
-/// as the call begins are counted before it returns.
-///
-/// # Panics
-///
-/// When it still moves after [`WAIT`], as a worker re-reading a failing cursor
-/// would.
-async fn idle(counter: &Sender<usize>) -> usize {
-	timeout(WAIT, settled(counter))
-		.await
-		.expect("the worker goes idle in time")
-}
-
-/// Waits for a hook's count to hold for one whole [`QUIET`] wait, returning it.
-async fn settled(counter: &Sender<usize>) -> usize {
-	let count = *counter.borrow();
-
-	sleep(QUIET).await;
-
-	if *counter.borrow() == count {
-		return count;
-	}
-
-	Box::pin(settled(counter)).await // recursion cycle
-}
-
-/// Waits for a hook's count to reach `count`.
-///
-/// # Panics
-///
-/// When it does not within [`WAIT`].
-async fn reached(counter: &Sender<usize>, count: usize) {
-	let mut counter = counter.subscribe();
-	let reached = counter.wait_for(|&reached| reached >= count);
-
-	timeout(WAIT, reached)
-		.await
-		.expect("the count is reached in time")
-		.expect("the hooks outlive the wait");
-}
-
-async fn parked(services: &Services) -> Result<Vec<ParkedRow>> {
-	services.db["roomeffectpdu_parked"]
-		.raw_stream()
-		.map_ok(|(key, parked)| {
-			let (due, attempts, _) = unpark(parked);
-
-			(decode(key).1, due, attempts)
-		})
-		.try_collect()
-		.await
-}
-
 async fn memory_usage(services: &Services) -> String {
 	let mut usage = String::new();
 
@@ -428,10 +346,6 @@ async fn memory_usage(services: &Services) -> String {
 		.expect("the report is written");
 
 	usage
-}
-
-fn room_at(shortroomid: u64) -> OwnedRoomId {
-	RoomId::parse(format!("!r{shortroomid}:localhost")).expect("a valid room id")
 }
 
 fn count(counter: &AtomicU64) -> u64 { counter.load(Ordering::Relaxed) }

@@ -14,6 +14,7 @@ use futures::{TryStreamExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
+	api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
 	events::{
 		AnyStrippedStateEvent, StateEventType, TimelineEventType,
 		room::{
@@ -593,6 +594,30 @@ pub(crate) async fn set_room_state(
 		.set_room_state(room_id, shortstatehash, &lock);
 }
 
+/// Records `user`'s membership in `room` at a fresh count, rebuilding the
+/// room's joined count and servers.
+///
+/// The count is held until the update finishes, so it cannot retire before the
+/// membership it orders is written.
+pub(crate) async fn set_membership(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: MembershipState,
+) -> Result {
+	let count = services.globals.next_count();
+	let update = membership_update(room_id, user_id, membership, *count);
+
+	services
+		.state_cache
+		.update_membership(update)
+		.await?;
+
+	drop(count);
+
+	Ok(())
+}
+
 /// Builds a state-cache membership update with no event behind it.
 ///
 /// It is the user's own transition to a bare membership, with the defaults of
@@ -608,6 +633,28 @@ pub(crate) fn membership_update<'a>(
 	let content = RoomMemberEventContent::new(membership);
 
 	MembershipUpdate::self_sent(room_id, user_id, content, PduCount::Normal(count))
+}
+
+/// Builds an appservice registration sending to a URL, its tokens and sender
+/// named after `id`.
+pub(crate) fn appservice_registration(id: &str, namespaces: Namespaces) -> Registration {
+	RegistrationInit {
+		id: id.to_owned(),
+		url: Some(format!("http://{id}.test")),
+		as_token: format!("{id}_as_token"),
+		hs_token: format!("{id}_hs_token"),
+		sender_localpart: format!("{id}_bot"),
+		namespaces,
+		rate_limited: None,
+		protocols: None,
+	}
+	.into()
+}
+
+/// Returns one non-exclusive appservice namespace of the names `regex`
+/// matches.
+pub(crate) fn namespace(regex: &str) -> Vec<Namespace> {
+	vec![Namespace::new(false, regex.to_owned())]
 }
 
 /// Creates a v11 invite-only room `creator` joined, with `member` invited.

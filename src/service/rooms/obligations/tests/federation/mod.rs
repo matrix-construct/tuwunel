@@ -37,8 +37,7 @@ use crate::{
 	Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		fixture, invite, membership_update, pdu_json, phased_fixture, released_after,
-		with_state_key,
+		fixture, invite, pdu_json, phased_fixture, released_after, set_membership, with_state_key,
 	},
 };
 
@@ -617,26 +616,6 @@ async fn join_members(services: &Services, room: &RoomId, users: &[&UserId]) -> 
 	for user in users {
 		set_membership(services, room, user, MembershipState::Join).await?;
 	}
-
-	Ok(())
-}
-
-/// Records `user`'s membership in `room`, which rebuilds its servers.
-async fn set_membership(
-	services: &Services,
-	room: &RoomId,
-	user: &UserId,
-	membership: MembershipState,
-) -> Result {
-	let count = services.globals.next_count();
-	let update = membership_update(room, user, membership, *count);
-
-	services
-		.state_cache
-		.update_membership(update)
-		.await?;
-
-	drop(count);
 
 	Ok(())
 }

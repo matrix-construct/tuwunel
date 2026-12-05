@@ -48,6 +48,14 @@ impl NamespaceRegex {
 		})
 	}
 
+	/// Tests whether the namespace holds no expression.
+	///
+	/// Nothing matches an empty namespace, so a caller can skip reading what it
+	/// would have tested.
+	#[inline]
+	#[must_use]
+	pub fn is_empty(&self) -> bool { self.exclusive.is_none() && self.non_exclusive.is_none() }
+
 	/// Checks if this namespace has rights to a namespace
 	#[inline]
 	#[must_use]
