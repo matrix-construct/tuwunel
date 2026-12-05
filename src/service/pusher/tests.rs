@@ -1,10 +1,83 @@
-use ruma::{EventId, RoomId, UserId};
-use serde_json::{from_value, json};
-use tuwunel_database::{
-	Ignore, IgnoreAll, Interfix, SEP, deserialize_from_slice, serialize_to_vec,
+use std::{
+	iter::once,
+	pin::pin,
+	sync::{Arc, OnceLock},
+	task::{Wake, Waker},
+	time::Duration,
 };
 
-use super::ExtractRelatesTo;
+use ruma::{
+	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+	event_id,
+	events::{
+		GlobalAccountDataEventType,
+		push_rules::{PushRulesEvent, PushRulesEventContent},
+		receipt::ReceiptThread,
+		room::{
+			member::{MembershipState, RoomMemberEventContent},
+			message::RoomMessageEventContent,
+		},
+	},
+	push::{Action, HighlightTweakValue, RuleKind, Ruleset, Tweak},
+	room_id, user_id,
+};
+use serde_json::{from_value, json, to_value};
+use tokio::time::timeout;
+use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::{
+	Deserialized, Ignore, IgnoreAll, Interfix, Json, SEP, deserialize_from_slice,
+	serialize_to_vec,
+};
+use tuwunel_matrix::pdu::{PduBuilder, PduId, RawPduId};
+
+use super::{Data, ExtractRelatesTo, Notified};
+use crate::{
+	Services,
+	rooms::read_receipt::PrivateRead,
+	test_utils::{Redaction, fixture, invite, poll_once, redact, released_after, send},
+};
+
+/// The pushkey these tests queue suppressed pushes under.
+const PUSHKEY: &str = "pushkey";
+
+/// Long enough for an append, short enough to fail a deadlock quickly.
+const APPEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a watcher saw when the write carrying its key first notified it.
+#[derive(Debug)]
+struct Seen {
+	/// Whether the event's id mapping, written with its row, was readable.
+	mapped: bool,
+
+	/// The sender's room stamp.
+	stamp: Option<u64>,
+
+	/// The sender's room notification count.
+	count: Option<u64>,
+
+	/// The position of the sender's unthreaded private marker.
+	marker: Option<u64>,
+
+	/// Whether the sender's notification counter was held.
+	held: bool,
+
+	/// The sender's suppressed pushes in the room.
+	queued: Vec<RawPduId>,
+}
+
+/// Records, as its watcher first notifies, what the event's write carried and
+/// which counters were held.
+///
+/// It then queues a suppressed push at the event, as the sender's dispatch
+/// could once that write is visible, so the test can tell a push the reset
+/// covers from one it does not.
+struct AtCommit {
+	services: Arc<Services>,
+	room: OwnedRoomId,
+	sender: OwnedUserId,
+	event: OwnedEventId,
+	seen: OnceLock<Seen>,
+}
 
 const ROOM: &str = "!room:example.com";
 const USER: &str = "@user:example.com";
@@ -52,7 +125,7 @@ fn distinct_threads_have_distinct_keys() {
 }
 
 /// Sweeping the 3-tuple prefix removes thread rows but not the main row,
-/// per `clear_all_thread_notification_counts`.
+/// as an unthreaded `stage_reset` sweeps them.
 #[test]
 fn thread_prefix_sweep_preserves_main() {
 	let prefix = interfix_prefix();
@@ -147,4 +220,403 @@ fn unrelated_message_resolves_no_relation() {
 	let content = json!({ "body": "Dinner at 7?", "msgtype": "m.text" });
 
 	assert!(from_value::<ExtractRelatesTo>(content).is_err(), "content carries no relation");
+}
+
+/// An append stages its sender's marker and reset in the event's own write,
+/// under the sender's notification counter lock.
+///
+/// It clears the suppressed pushes the reset covers only after that write,
+/// keeping the one queued at the event itself.
+#[tokio::test]
+async fn an_append_resets_its_senders_counts_in_the_events_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (pusher, receipts) = (&services.pusher, &services.read_receipt);
+	let markers = &services.db["roomuserid_privateread"];
+	let Data {
+		userroomid_notificationcount: notifications,
+		userroomid_highlightcount: highlights,
+		roomuserid_lastnotificationread: last_reads,
+		..
+	} = &pusher.db;
+
+	let room = room_id!("!reset:localhost");
+	let sender = user_id!("@sender:localhost");
+	let root = event_id!("$root:localhost");
+
+	invite(services, room, sender, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let older = json!({ "msgtype": "m.text", "body": "Older" });
+	let older = send(services, room, sender, older, &state_lock).await?;
+	let older = services.timeline.get_pdu_id(&older).await?;
+
+	seed_counts(&pusher.db, sender, room, root);
+	pusher.queue_suppressed_push(sender, PUSHKEY, room, older);
+
+	let read = PrivateRead {
+		room_id: room,
+		user_id: sender,
+		count: 1,
+		ts: MilliSecondsSinceUnixEpoch::now(),
+		thread: &ReceiptThread::Main,
+		announce: false,
+	};
+
+	receipts.private_read_set(read).await;
+
+	let gate = receipts
+		.last_privateread_update(sender, room)
+		.await;
+
+	let builder = PduBuilder::timeline(&RoomMessageEventContent::text_plain("Read"));
+	let (pdu, json) = services
+		.timeline
+		.build_pdu(builder, sender, room, &state_lock)
+		.await?;
+
+	let probe = || {
+		Arc::new(AtCommit {
+			services: services.clone(),
+			room: room.to_owned(),
+			sender: sender.to_owned(),
+			event: pdu.event_id.clone(),
+			seen: OnceLock::new(),
+		})
+	};
+
+	let (counts, marker, row) = (probe(), probe(), probe());
+	let counts_watcher =
+		pin!(services.db["userroomid_notificationcount"].watch_raw_prefix_once(sender));
+
+	let marker_watcher = pin!(services.db["roomuserid_privateread"].watch_raw_prefix_once(room));
+	let row_watcher = pin!(services.db["eventid_pduid"].watch_raw_prefix_once(&pdu.event_id));
+
+	assert!(poll_once(counts_watcher, &Waker::from(counts.clone())).is_pending());
+	assert!(poll_once(marker_watcher, &Waker::from(marker.clone())).is_pending());
+	assert!(poll_once(row_watcher, &Waker::from(row.clone())).is_pending());
+
+	services
+		.timeline
+		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+		.await?;
+
+	let event = services
+		.timeline
+		.get_pdu_id(&pdu.event_id)
+		.await?;
+
+	let count = event.pdu_count().into_unsigned();
+
+	for (name, probe) in [("counts", &counts), ("marker", &marker), ("row", &row)] {
+		let seen = probe.seen.get().expect("notified");
+
+		assert!(seen.mapped, "{name}: rode the event's write");
+		assert_eq!(seen.stamp, Some(count), "{name}: the stamp rode it too");
+		assert_eq!(seen.count, Some(0), "{name}: and the cleared count");
+		assert_eq!(seen.marker, Some(count), "{name}: and the marker");
+		assert!(seen.held, "{name}: the counter held through the commit");
+		assert!(seen.queued.contains(&older), "{name}: the covered push cleared after it");
+	}
+
+	let ts = u64::from(pdu.origin_server_ts);
+	let thread_notifications = notifications.qry(&(sender, room, root)).await;
+	let thread_highlights = highlights.qry(&(sender, room, root)).await;
+	let thread_stamp = last_reads.qry(&(room, sender, root)).await;
+	let thread_marker = markers.qry(&(room, sender, "main")).await;
+	let thread_rows = [thread_notifications, thread_highlights, thread_stamp, thread_marker];
+	let stamp = pusher
+		.last_notification_read(sender, room)
+		.await?;
+
+	let marker = receipts
+		.private_read_get_count(room, sender)
+		.await?;
+
+	let announced = receipts
+		.last_privateread_update(sender, room)
+		.await;
+
+	assert_eq!(pusher.notification_count(sender, room).await, 0, "the count is cleared");
+	assert_eq!(pusher.highlight_count(sender, room).await, 0, "and the highlights");
+	assert!(thread_rows.iter().all(Result::is_err), "every thread row is swept");
+	assert_eq!(stamp, count, "read through it");
+	assert_eq!(marker, (count, Some(ts)), "the marker is at the event");
+	assert_eq!(announced, gate, "unannounced");
+	assert_eq!(queued(services, sender, room), [event], "the event's own push stays");
+
+	Ok(())
+}
+
+/// A reset waits for the notification counter lock, for the whole room or one
+/// thread, and stamps a count taken after it acquired the lock.
+///
+/// The count taken while the lock is held bounds the stamp from below, so a
+/// reset that took its stamp before the lock fails.
+#[tokio::test]
+async fn a_reset_waits_for_the_notification_lock() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let pusher = &services.pusher;
+	let (user, room, root) = (user(), room(), root_a());
+	let counter = (room.to_owned(), user.to_owned());
+
+	for thread in [ReceiptThread::Unthreaded, ReceiptThread::Thread(root.to_owned())] {
+		let held = pusher
+			.notification_increment_mutex
+			.lock(&counter)
+			.await;
+
+		let taken = OnceLock::new();
+		let meanwhile = async {
+			taken.set(*services.globals.next_count()).ok();
+		};
+
+		let reset = pusher.reset_notification_counts_for_thread(user, room, None, &thread);
+
+		released_after(held, meanwhile, reset).await;
+
+		let taken = *taken
+			.get()
+			.expect("taken while the lock was held");
+
+		let stamp = match &thread {
+			| ReceiptThread::Thread(root) =>
+				pusher
+					.last_thread_notification_read(user, room, root)
+					.await?,
+			| _ => pusher.last_notification_read(user, room).await?,
+		};
+
+		assert!(stamp > taken, "{thread:?}: stamped after");
+	}
+
+	Ok(())
+}
+
+/// A self-membership update resets its sender's counts through itself, and
+/// push, which targets the sender for it, counts nothing for them.
+///
+/// The sender's rules notify on membership events, yet no rule matches an
+/// event its user sent, so the append's push never takes the sender's counters.
+#[tokio::test]
+async fn a_self_membership_update_resets_its_sender_and_counts_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let pusher = &services.pusher;
+	let room = room_id!("!rename:localhost");
+	let sender = user_id!("@sender:localhost");
+
+	services
+		.users
+		.create(sender, Some("password"), None)
+		.await?;
+
+	invite(services, room, sender, user_id!("@member:localhost")).await?;
+	notify_on_member_events(services, sender).await?;
+	pusher
+		.db
+		.userroomid_notificationcount
+		.put((sender, room), 3_u64);
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let renamed = RoomMemberEventContent {
+		displayname: Some("Renamed".to_owned()),
+		..RoomMemberEventContent::new(MembershipState::Join)
+	};
+
+	let builder = PduBuilder::state(sender.as_str(), &renamed);
+	let update = services
+		.timeline
+		.build_and_append_pdu(builder, sender, room, &state_lock)
+		.await?;
+
+	let count = services
+		.timeline
+		.get_pdu_count(&update)
+		.await?
+		.into_unsigned();
+
+	assert_eq!(pusher.notification_count(sender, room).await, 0, "reset, and not counted");
+	assert_eq!(
+		pusher
+			.last_notification_read(sender, room)
+			.await?,
+		count,
+		"reset through it"
+	);
+
+	Ok(())
+}
+
+/// A redactor with a notification for its target has it refunded after its
+/// own reset, once the append released its counters.
+///
+/// The reset alone zeroes both counts, so the deleted notification record is
+/// what shows the refund ran; a refund waiting on counters the append still
+/// held would never finish.
+#[tokio::test]
+async fn a_redactors_refund_follows_its_reset() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let pusher = &services.pusher;
+	let Data {
+		userroomid_notificationcount: notifications,
+		userroomid_highlightcount: highlights,
+		useridcount_notification: records,
+		..
+	} = &pusher.db;
+
+	let room = room_id!("!refund:localhost");
+	let sender = user_id!("@redactor:localhost");
+
+	invite(services, room, sender, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let target = json!({ "msgtype": "m.text", "body": "Mention" });
+	let target = send(services, room, sender, target, &state_lock).await?;
+	let target_id = services.timeline.get_pdu_id(&target).await?;
+	let count = target_id.pdu_count().into_unsigned();
+	let highlight = Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes));
+	let actions = [Action::Notify, highlight].into_iter().collect();
+	let notified = Notified {
+		ts: 0,
+		sroomid: PduId::from(target_id).shortroomid,
+		tag: None,
+		actions,
+	};
+
+	notifications.put((sender, room), 1_u64);
+	highlights.put((sender, room), 1_u64);
+	records.put((sender, count), Json(notified));
+
+	let redaction = Redaction {
+		room,
+		sender,
+		target: &target,
+		content: json!({ "redacts": target }),
+	};
+
+	timeout(APPEND_TIMEOUT, redact(services, redaction, &state_lock))
+		.await
+		.expect("the refund ran after the append released its counters")?;
+
+	let record = records.qry(&(sender, count)).await;
+
+	assert_eq!(pusher.notification_count(sender, room).await, 0, "the count stays cleared");
+	assert_eq!(pusher.highlight_count(sender, room).await, 0, "and the highlights");
+	assert!(record.is_err(), "the notification is refunded");
+
+	Ok(())
+}
+
+impl Wake for AtCommit {
+	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+
+	fn wake_by_ref(self: &Arc<Self>) {
+		let Self { services, room, sender, event, .. } = &**self;
+		let pusher = &services.pusher;
+		let counter = (room.clone(), sender.clone());
+		let roomuser = serialize_to_vec((room, sender)).expect("a room and user key");
+		let userroom = serialize_to_vec((sender, room)).expect("a user and room key");
+		let mapping = services.db["eventid_pduid"].get_blocking(event.as_bytes());
+		let read = |map: &str, key: &[u8]| services.db[map].get_blocking(key);
+		let stamp = read("roomuserid_lastnotificationread", &roomuser)
+			.deserialized()
+			.ok();
+
+		let count = read("userroomid_notificationcount", &userroom)
+			.deserialized()
+			.ok();
+
+		let marker = read("roomuserid_privateread", &roomuser)
+			.deserialized()
+			.ok()
+			.map(|(position, _): (u64, Option<u64>)| position);
+
+		let held = pusher
+			.notification_increment_mutex
+			.try_lock(&counter)
+			.is_err();
+
+		let seen = Seen {
+			mapped: mapping.is_ok(),
+			stamp,
+			count,
+			marker,
+			held,
+			queued: queued(services, sender, room),
+		};
+
+		if let Ok(pdu_id) = mapping {
+			pusher.queue_suppressed_push(sender, PUSHKEY, room, RawPduId::from(&*pdu_id));
+		}
+
+		self.seen.set(seen).ok();
+	}
+}
+
+/// Gives the sender counts, thread counts and a thread stamp to clear.
+fn seed_counts(
+	Data {
+		userroomid_notificationcount: notifications,
+		userroomid_highlightcount: highlights,
+		roomuserid_lastnotificationread: last_reads,
+		..
+	}: &Data,
+	user: &UserId,
+	room: &RoomId,
+	root: &EventId,
+) {
+	notifications.put((user, room), 3_u64);
+	notifications.put((user, room, root), 2_u64);
+	highlights.put((user, room), 1_u64);
+	highlights.put((user, room, root), 1_u64);
+	last_reads.put((room, user, root), 1_u64);
+}
+
+fn queued(services: &Services, user: &UserId, room: &RoomId) -> Vec<RawPduId> {
+	services
+		.pusher
+		.suppressed_for_pushkey(user, PUSHKEY)
+		.filter(|(queued_room, _)| queued_room == room)
+		.map(|(_, pdu_id)| pdu_id)
+		.collect()
+}
+
+async fn notify_on_member_events(services: &Services, user: &UserId) -> Result {
+	let event = PushRulesEvent {
+		content: PushRulesEventContent {
+			global: notifying_member_events(Ruleset::server_default(user)),
+		},
+	};
+
+	let event_type = GlobalAccountDataEventType::PushRules
+		.to_string()
+		.into();
+
+	services
+		.account_data
+		.update(None, user, event_type, &to_value(event)?)
+		.await
+}
+
+fn notifying_member_events(mut ruleset: Ruleset) -> Ruleset {
+	ruleset
+		.set_actions(RuleKind::Override, ".m.rule.member_event", once(Action::Notify).collect())
+		.expect("a predefined rule");
+
+	ruleset
 }

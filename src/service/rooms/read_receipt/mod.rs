@@ -27,12 +27,14 @@ use tuwunel_core::{
 	utils::{BoolExt, IterStream},
 	warn,
 };
+use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	Event,
 	pdu::{PduCount, PduId, RawPduId},
 };
 
 use self::data::{Data, ReceiptItem};
+use crate::{globals::Permit, pusher::Counters};
 
 /// Private read receipts surfaced by `private_read_get`. One legacy
 /// unthreaded row plus zero or more per-thread rows; inline-1 catches the
@@ -59,6 +61,20 @@ pub struct PrivateRead<'a> {
 	pub ts: MilliSecondsSinceUnixEpoch,
 	pub thread: &'a ReceiptThread,
 	pub announce: bool,
+}
+
+/// What staging a private read marker did.
+///
+/// The caller keeps it through the commit, since an announced marker's sequence
+/// number retires when it drops.
+pub enum Marked {
+	/// The marker stands, and nothing was staged.
+	Unchanged,
+
+	/// The marker advances in the staged write.
+	///
+	/// An announced one carries its sync gate's sequence number.
+	Advanced(Option<Permit>),
 }
 
 pub struct Service {
@@ -393,10 +409,65 @@ impl Service {
 	///
 	/// Unthreaded writes supersede prior per-thread rows so the room-wide
 	/// receipt subsumes thread state. Returns whether the marker advanced; a
-	/// position at or behind the stored one writes nothing.
+	/// position at or behind the stored one writes nothing. The comparison and
+	/// the write run under the user's notification counter lock, which an
+	/// append holds while it stages its sender's marker, so neither writer
+	/// overwrites a marker the other wrote after its read.
 	#[tracing::instrument(skip(self), level = "debug", name = "set_private")]
-	pub async fn private_read_set(&self, private_read: PrivateRead<'_>) -> bool {
-		self.db.private_read_set(private_read).await
+	pub async fn private_read_set(
+		&self,
+		private_read @ PrivateRead { room_id, user_id, .. }: PrivateRead<'_>,
+	) -> bool {
+		let _counters = self
+			.services
+			.pusher
+			.lock_counters([(room_id.to_owned(), user_id.to_owned())])
+			.await;
+
+		let Some(advance) = self.db.private_read_advance(private_read).await else {
+			return false;
+		};
+
+		let (txn, _permit) = self
+			.db
+			.stage_private_read(self.services.db.txn(), private_read, advance)
+			.await;
+
+		txn.execute();
+
+		true
+	}
+
+	/// Stages a private read marker into a write whose caller holds the user's
+	/// notification counter lock.
+	///
+	/// Nothing is staged when the marker does not advance, or when an announced
+	/// write cannot read its sync snapshot. The caller commits the returned
+	/// transaction before releasing the counters, and keeps the outcome until
+	/// then.
+	#[tracing::instrument(
+		skip(self, txn, counters),
+		level = "debug",
+		name = "stage_private"
+	)]
+	pub async fn stage_private_read(
+		&self,
+		txn: Txn,
+		private_read @ PrivateRead { room_id, user_id, .. }: PrivateRead<'_>,
+		counters: &Counters,
+	) -> (Txn, Marked) {
+		debug_assert!(counters.covers(room_id, user_id), "the marker holds its counters");
+
+		let Some(advance) = self.db.private_read_advance(private_read).await else {
+			return (txn, Marked::Unchanged);
+		};
+
+		let (txn, permit) = self
+			.db
+			.stage_private_read(txn, private_read, advance)
+			.await;
+
+		(txn, Marked::Advanced(permit))
 	}
 
 	/// Returns the private read marker PDU count.

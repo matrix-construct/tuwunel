@@ -5,6 +5,7 @@
 
 mod append;
 mod badge;
+mod counters;
 mod email;
 mod notification;
 mod redact;
@@ -50,7 +51,9 @@ use url::Url;
 use self::badge::SentBadges;
 pub use self::{
 	append::Notified,
+	counters::Counters,
 	email::Outcome as EmailOutcome,
+	notification::Reset,
 	suppressed::{SuppressedPushes, SuppressedRooms},
 };
 
@@ -60,7 +63,8 @@ type RelatedEvents = BTreeMap<String, FlattenedJson>;
 /// Guards one user's counter in one room across a read-modify-write.
 ///
 /// It holds one entry per (room, user) with an increment (append), decrement
-/// (redaction) or reset (receipt, local send) in flight.
+/// (redaction) or reset (receipt, local send) in flight. A reset holds the
+/// notification class's entry, through [`Counters`].
 type CountMutex = MutexMap<(OwnedRoomId, OwnedUserId), ()>;
 
 /// The inputs for evaluating one user's push rules against one event.
