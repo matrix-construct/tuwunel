@@ -167,6 +167,13 @@ docker wait "$cid" 2>/dev/null
 extract_results
 extract_output
 extract_metrics
+
+# Everything the job keeps is out of the tester now, but the exited container
+# still holds a writable layer of 2 to 4 GB that would otherwise wait for the
+# daily sweep. A failed extraction never reaches this line, which leaves that
+# container in place for recovery.
+docker rm -f "$cid" >/dev/null 2>&1 || true
+
 git diff -U0 --color --shortstat "$result_dst" | (grep "$run" || true)
 
 if test "${baseline_gate:-1}" = "1"; then

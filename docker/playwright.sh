@@ -143,6 +143,13 @@ extract_results
 extract_output
 extract_artifacts
 
+# The copies above swallow their own errors, so the report on disk is what says
+# the tester is no longer needed; without it the container stays for recovery.
+if test -f "$result_dst"; then
+	docker rm -f "$cid" >/dev/null 2>&1 || true
+	docker network rm "$net" >/dev/null 2>&1 || true
+fi
+
 if test "$rc" != 0; then
 	date
 	echo -e "\033[1;41;37mERROR\033[0m"
