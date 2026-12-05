@@ -4,7 +4,7 @@
 //! nothing and the record parks whole, never reaching some servers only.
 
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{OwnedServerName, ServerName, UserId, events::TimelineEventType};
+use ruma::{OwnedServerName, ServerName, UserId};
 use tuwunel_core::{
 	Result, implement,
 	smallvec::SmallVec,
@@ -14,19 +14,23 @@ use tuwunel_matrix::{Event, pdu::PduEvent};
 
 use super::{Service, key::Audience};
 
-/// The servers a federation record's event goes to, sorted and deduplicated.
-pub(super) type Recipients = SmallVec<[OwnedServerName; 1]>;
+/// The servers that receive a federation record's event.
+///
+/// Each appears once, in sorted order.
+pub(super) type Servers = SmallVec<[OwnedServerName; 1]>;
 
 /// The servers a federation record's event goes to, as the run reads them.
 ///
 /// The room's servers come from its membership as it is now, not as it was at
 /// the event. A failed read of them is returned, so the run parks rather than
-/// hand the event to some of them only. Ours is left out.
+/// hand the event to some of them only. Ours is left out. The room-and-target
+/// audience adds the server of the user a member event targets, for a kick or
+/// a ban that server would otherwise not hear of.
 #[implement(Service)]
-pub(super) async fn recipients(&self, pdu: &PduEvent, audience: Audience) -> Result<Recipients> {
+pub(super) async fn recipients(&self, pdu: &PduEvent, audience: Audience) -> Result<Servers> {
 	let target = match audience {
 		| Audience::Room => None,
-		| Audience::RoomAndTarget => member_target_server(pdu),
+		| Audience::RoomAndTarget => pdu.member_target().map(UserId::server_name),
 	};
 
 	self.services
@@ -37,17 +41,6 @@ pub(super) async fn recipients(&self, pdu: &PduEvent, audience: Audience) -> Res
 		.try_collect()
 		.map_ok(sorted)
 		.await
-}
-
-/// The server of the user a member event targets, for a kick or a ban that
-/// server would otherwise not hear of.
-///
-/// A state key that is no user ID names no server.
-fn member_target_server(pdu: &PduEvent) -> Option<&ServerName> {
-	pdu.state_key()
-		.filter(|_| *pdu.kind() == TimelineEventType::RoomMember)
-		.and_then(|key| <&UserId>::try_from(key).ok())
-		.map(UserId::server_name)
 }
 
 /// A server other than ours, owned to outlive its read.
@@ -63,7 +56,7 @@ fn theirs(&self, server: &ServerName) -> Option<OwnedServerName> {
 		.then(|| server.to_owned())
 }
 
-fn sorted(mut servers: Recipients) -> Recipients {
+fn sorted(mut servers: Servers) -> Servers {
 	servers.sort_unstable();
 	servers.dedup();
 	servers

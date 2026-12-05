@@ -1,4 +1,5 @@
 mod append;
+mod interest;
 mod namespace_regex;
 mod ping;
 pub mod proxy;
@@ -34,6 +35,7 @@ use tuwunel_core::{
 use tuwunel_database::Map;
 
 pub use self::{
+	interest::Ids,
 	namespace_regex::NamespaceRegex,
 	registration_info::{IS_JOINED_SCOPE, PROXY_PREFIXES, RegistrationInfo, proxy_claim},
 };
@@ -50,7 +52,9 @@ pub struct Service {
 	/// Entries persist for the service lifetime, including after unregistration.
 	#[cfg(unix)]
 	unix_clients: Mutex<BTreeMap<SocketPath, Client>>,
-	loaded: SetOnce<()>,
+
+	/// Whether the boot-time load succeeded, set once it ends.
+	loaded: SetOnce<bool>,
 	services: Arc<crate::services::OnceServices>,
 	db: Data,
 }
@@ -59,7 +63,12 @@ struct Data {
 	id_appserviceregistrations: Arc<Map>,
 }
 
-type Registrations = BTreeMap<String, RegistrationInfo>;
+/// The registry: each loaded registration by its id.
+///
+/// While the boot-time load runs, or after it failed, the registry may hold
+/// only some of the registrations; [`Service::ready`] reports whether the load
+/// succeeded.
+pub type Registrations = BTreeMap<String, RegistrationInfo>;
 
 const KNOWN_SCOPES: [&str; 1] = [IS_JOINED_SCOPE];
 
@@ -91,10 +100,13 @@ impl crate::Service for Service {
 
 	async fn worker(self: Arc<Self>) -> Result {
 		defer! {{
-			self.loaded.set(()).ok();
+			self.loaded.set(false).ok();
 		}}
 
-		self.load().await
+		let loaded = self.load().await;
+
+		self.loaded.set(loaded.is_ok()).ok();
+		loaded
 	}
 
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
@@ -391,6 +403,15 @@ impl Service {
 	/// will not complete.
 	#[inline]
 	pub async fn loaded(&self) { self.loaded.wait().await; }
+
+	/// Tests whether the boot-time registration load has finished without
+	/// error.
+	///
+	/// Until it has, the registry may lack registrations this start would
+	/// load; after a failed load it lacks them until a later start.
+	#[inline]
+	#[must_use]
+	pub fn ready(&self) -> bool { self.loaded.get().is_some_and(|loaded| *loaded) }
 }
 
 /// The registrations a sender may queue traffic for.

@@ -63,6 +63,16 @@ pub trait Event: Clone + Debug + Send + Sync {
 		self.kind() == kind && self.state_key() == Some(state_key)
 	}
 
+	/// Returns the user a member event targets, named by its state key.
+	///
+	/// Any other event yields `None`, as does a state key that is no user ID.
+	#[inline]
+	fn member_target(&self) -> Option<&UserId> {
+		self.state_key()
+			.filter(|_| *self.kind() == TimelineEventType::RoomMember)
+			.and_then(|key| <&UserId>::try_from(key).ok())
+	}
+
 	/// The membership this event sets for a user, when it is that user's own
 	/// member event.
 	///

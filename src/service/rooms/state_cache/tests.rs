@@ -1,8 +1,8 @@
 use futures::StreamExt;
 use minicbor_serde::tag::Required;
 use ruma::{
-	OwnedRoomId, event_id, events::room::member::MembershipState, room_id, serde::Raw,
-	server_name, user_id,
+	OwnedRoomId, api::appservice::Namespaces, event_id, events::room::member::MembershipState,
+	room_id, serde::Raw, server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment, utils::stream::IterStream};
@@ -10,7 +10,13 @@ use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
 
 use super::{FORGOTTEN_STATE, MembershipUpdate, StrippedState, invite_sender};
-use crate::test_utils::{fixture, json_events, membership_update};
+use crate::{
+	appservice::RegistrationInfo,
+	test_utils::{
+		appservice_registration, fixture, json_events, membership_update, namespace,
+		set_membership,
+	},
+};
 
 #[test]
 fn forgotten_state_is_cbor_tag_ten_enclosing_null() -> Result {
@@ -464,6 +470,113 @@ async fn a_server_shares_a_room_only_through_joins_and_invites() -> Result {
 		.await;
 
 	assert!(wrong.is_empty(), "wrong answers for {wrong:?}");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_lookup_read_before_a_membership_change_publishes_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let room = room_id!("!bridged:localhost");
+	let user = user_id!("@bridged_a:localhost");
+	let namespaces = Namespaces {
+		users: namespace("@bridged_.*:localhost"),
+		..Namespaces::new()
+	};
+
+	let registration = appservice_registration("bridge", namespaces);
+	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+	let id = &appservice.registration.id;
+
+	set_membership(services, room, user, MembershipState::Join).await?;
+
+	let (cached, generation) = cache.memoized(room, id);
+	let stale = cache
+		.try_appservice_in_room_uncached(room, &appservice)
+		.await?;
+
+	assert_eq!((cached, stale), (None, true), "a lookup misses the memo and reads the join");
+
+	set_membership(services, room, user, MembershipState::Leave).await?;
+	cache.memoize(room, id, generation, stale);
+
+	assert_eq!(cache.memoized(room, id).0, None, "the leave's invalidation fences its answer");
+	assert!(
+		!cache
+			.try_appservice_in_room(room, &appservice)
+			.await?,
+		"a later lookup reads the leave"
+	);
+
+	assert_eq!(cache.memoized(room, id).0, Some(false), "and memoizes it");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_lenient_lookup_reads_past_a_failed_read_and_memoizes_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let room = room_id!("!bridged:localhost");
+	let user = user_id!("@bridged_a:localhost");
+	let namespaces = Namespaces {
+		users: namespace("@bridged_.*:localhost"),
+		..Namespaces::new()
+	};
+
+	let registration = appservice_registration("bridge", namespaces);
+	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+
+	set_membership(services, room, user, MembershipState::Join).await?;
+
+	// A member no read decodes, sorting before the bridged one.
+	let unreadable = [room.as_bytes(), b"\xFF\x01\xFE".as_slice()].concat();
+
+	services.db["roomuserid_joined"].insert(&unreadable, b"");
+
+	let id = &appservice.registration.id;
+
+	assert!(
+		cache
+			.try_appservice_in_room(room, &appservice)
+			.await
+			.is_err(),
+		"a checked lookup fails at the unreadable member"
+	);
+
+	assert_eq!(cache.memoized(room, id).0, None, "and memoizes nothing");
+
+	// With debug assertions a lenient read panics at the error it would skip.
+	if cfg!(debug_assertions) {
+		return Ok(());
+	}
+
+	assert!(
+		cache.appservice_in_room(room, &appservice).await,
+		"a lenient one reads past it to the bridged member"
+	);
+
+	assert!(
+		cache
+			.appservice_in_room_uncached(room, &appservice)
+			.await,
+		"as does the uncached one"
+	);
+
+	assert_eq!(
+		cache.memoized(room, id).0,
+		None,
+		"leaving the memo without an answer read past a failure"
+	);
 
 	Ok(())
 }
