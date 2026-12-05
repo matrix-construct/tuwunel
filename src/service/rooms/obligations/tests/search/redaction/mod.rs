@@ -22,7 +22,7 @@ use tuwunel_matrix::{
 use super::{
 	super::{
 		normal,
-		worker::{WAIT, outstanding, ran, reached_park, retired, with_worker},
+		worker::{outstanding, ran, reached_commit, reached_park, retired, with_worker},
 	},
 	SEEDED, indexed, seed_message, token, tokens, words,
 };
@@ -84,17 +84,6 @@ async fn room(services: &Services) -> Result<(&'static RoomId, &'static UserId, 
 	let state_lock = services.state.mutex.lock(room).await;
 
 	Ok((room, creator, state_lock))
-}
-
-/// Waits for a run to park under its locks, before its commit.
-///
-/// # Panics
-///
-/// When none does within [`WAIT`].
-async fn reached_commit(services: &Services) {
-	timeout(WAIT, services.obligations.hooks.committing.notified())
-		.await
-		.expect("a run reaches its commit in time");
 }
 
 fn redaction<'a>(room: &'a RoomId, sender: &'a UserId, target: &'a EventId) -> Redaction<'a> {

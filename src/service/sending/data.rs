@@ -32,7 +32,7 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_database::{Database, Deserialized, Interfix, Map, Txn};
-use tuwunel_matrix::ShortRoomId;
+use tuwunel_matrix::{ShortRoomId, pdu::RawPduId};
 
 use super::{
 	Destination, EduBuf, SendingEvent, TAG_BADGE_REFRESH, TAG_DEVICE_LIST_CHANGED, TAG_TO_DEVICE,
@@ -262,6 +262,19 @@ where
 	Txn::insert(&self.servernameevent_data, items).execute();
 
 	keys
+}
+
+/// Stages a PDU's queue row for `dest` in the caller's write, returning the
+/// row's key.
+///
+/// A PDU's row takes no count, unlike an EDU's, so staging it needs nothing the
+/// write does not already hold.
+#[implement(Data)]
+pub(super) fn stage_pdu(&self, txn: &mut Txn, dest: &Destination, pdu_id: &RawPduId) -> Vec<u8> {
+	let key = dest.event_key(pdu_id);
+
+	txn.insert_raw(&self.servernameevent_data, &key, SendingEvent::Pdu(*pdu_id).value_bytes());
+	key
 }
 
 /// Yields only pending queue items.
