@@ -16,7 +16,10 @@ use std::{
 use http::StatusCode;
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, TransactionId, UserId,
-	api::error::ErrorKind,
+	api::{
+		appservice::{Namespaces, Registration},
+		error::ErrorKind,
+	},
 	device_id, event_id,
 	events::{
 		StateEventType,
@@ -34,12 +37,15 @@ use super::{
 	purge::Purge,
 };
 use crate::{
-	Services,
+	Service as _, Services,
 	rooms::obligations::{
 		Audience,
 		key::{audience, encode, tag},
 	},
-	test_utils::{Redaction, fixture, invite, pdu_id, pdu_json, poll_once, redact, send},
+	test_utils::{
+		Redaction, appservice_registration, fixture, invite, pdu_id, pdu_json, poll_once, redact,
+		send,
+	},
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
@@ -536,6 +542,99 @@ async fn a_relayed_copy_commits_its_answer_and_record_in_one_late_write() -> Res
 }
 
 #[tokio::test]
+async fn an_append_stages_its_appservice_record_before_the_registry_loads() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (pdu, json) = batched(event_id!("$early:localhost"))?;
+	let local = stages_appservice(services, (&pdu, &json), pdu_id(13), Some(Audience::Room));
+	let ingress = stages_appservice(services, (&pdu, &json), pdu_id(14), None);
+
+	assert!(local, "a local event's write stages its appservice record");
+	assert!(ingress, "as does the write of an event a peer sent");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_loaded_registry_stages_appservice_records_while_a_registration_has_a_url() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let appservice = &services.appservice;
+	let (pdu, json) = batched(event_id!("$loaded:localhost"))?;
+
+	appservice.clone().worker().await?;
+
+	let empty = stages_appservice(services, (&pdu, &json), pdu_id(15), None);
+
+	appservice
+		.register_appservice(urlless("silent"))
+		.await?;
+
+	let silent = stages_appservice(services, (&pdu, &json), pdu_id(16), None);
+
+	appservice
+		.register_appservice(appservice_registration("bridge", Namespaces::new()))
+		.await?;
+
+	let receiving = stages_appservice(services, (&pdu, &json), pdu_id(17), None);
+
+	appservice.unregister_appservice("bridge").await?;
+
+	let unregistered = stages_appservice(services, (&pdu, &json), pdu_id(18), None);
+
+	appservice
+		.register_appservice(appservice_registration("bridge", Namespaces::new()))
+		.await?;
+
+	appservice
+		.register_appservice(urlless("bridge"))
+		.await?;
+
+	let replaced = stages_appservice(services, (&pdu, &json), pdu_id(20), None);
+
+	assert!(!empty, "an empty registry stages none");
+	assert!(!silent, "nor one whose only registration has no URL");
+	assert!(receiving, "a registration with a URL stages one");
+	assert!(!unregistered, "until it is unregistered");
+	assert!(!replaced, "or replaced by one without a URL");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_registration_loaded_at_boot_stages_appservice_records() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let appservice = &services.appservice;
+	let (pdu, json) = batched(event_id!("$booted:localhost"))?;
+
+	appservice
+		.load_appservice(appservice_registration("bridge", Namespaces::new()))
+		.await?;
+
+	appservice
+		.load_appservice(urlless("silent"))
+		.await?;
+
+	appservice.clone().worker().await?;
+
+	let staged = stages_appservice(services, (&pdu, &json), pdu_id(19), None);
+
+	assert!(staged, "a registration with a URL loaded before a URL-less one stages one");
+
+	Ok(())
+}
+
+#[tokio::test]
 async fn an_append_stages_its_client_transaction_in_the_events_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
@@ -746,6 +845,23 @@ fn placed(
 	txn.execute();
 	drop(staging);
 	keys
+}
+
+fn urlless(id: &str) -> Registration {
+	Registration {
+		url: None,
+		..appservice_registration(id, Namespaces::new())
+	}
+}
+
+fn stages_appservice(
+	services: &Services,
+	event: (&PduEvent, &CanonicalJsonObject),
+	id: RawPduId,
+	audience: Option<Audience>,
+) -> bool {
+	placed(services, event, id, audience)
+		.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::APPSERVICE)))
 }
 
 /// Each key `txn` stages, with its map's name, in staging order.

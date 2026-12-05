@@ -1,4 +1,3 @@
-mod append;
 mod interest;
 mod namespace_regex;
 mod ping;
@@ -16,7 +15,10 @@ use std::{
 	ffi::OsStr,
 	fs::{self, read_dir},
 	iter::Filter,
-	sync::Arc,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
 };
 
 use async_trait::async_trait;
@@ -55,6 +57,10 @@ pub struct Service {
 
 	/// Whether the boot-time load succeeded, set once it ends.
 	loaded: SetOnce<bool>,
+
+	/// Whether the registry holds a registration with a URL, stored under its
+	/// write guard.
+	receiving: AtomicBool,
 	services: Arc<crate::services::OnceServices>,
 	db: Data,
 }
@@ -91,6 +97,7 @@ impl crate::Service for Service {
 			#[cfg(unix)]
 			unix_clients: Mutex::default(),
 			loaded: SetOnce::new(),
+			receiving: AtomicBool::new(false),
 			services: args.services.clone(),
 			db: Data {
 				id_appserviceregistrations: args.db["id_appserviceregistrations"].clone(),
@@ -202,8 +209,14 @@ impl Service {
 		self.admit_registration(&registrations, &registration_info)
 			.await?;
 
+		let receiving = registration_info.has_destination();
+
 		self.warn_native_livekit(&registration_info);
 		registrations.insert(id, registration_info);
+
+		// A load only adds a registration, so it can only make the registry receive.
+		self.receiving
+			.fetch_or(receiving, Ordering::Release);
 
 		Ok(())
 	}
@@ -258,6 +271,7 @@ impl Service {
 			.clear_appservice_in_room_cache_for(&id);
 
 		registrations.insert(id, registration_info);
+		self.note_receivers(&registrations);
 
 		Ok(())
 	}
@@ -279,6 +293,8 @@ impl Service {
 		registrations
 			.remove(appservice_id)
 			.ok_or_else(|| err!("Appservice not found"))?;
+
+		self.note_receivers(&registrations);
 
 		// remove the appservice from the database
 		self.db
@@ -412,6 +428,29 @@ impl Service {
 	#[inline]
 	#[must_use]
 	pub fn ready(&self) -> bool { self.loaded.get().is_some_and(|loaded| *loaded) }
+}
+
+/// Tests whether an event appended now may concern a registration.
+///
+/// Until the boot-time load has succeeded the registry may lack one, so it may;
+/// after that, only while some registration has a URL. An event appended while
+/// this is false stages no handoff, so no later registration receives it; a
+/// staged handoff reaches whichever registrations match when the runner reads
+/// it.
+#[implement(Service)]
+#[inline]
+#[must_use]
+pub fn may_receive(&self) -> bool { !self.ready() || self.receiving.load(Ordering::Acquire) }
+
+/// Records whether `registrations` holds a registration with a URL.
+///
+/// The caller holds the registry's write guard, so the last write's answer is
+/// the one that stands.
+#[implement(Service)]
+fn note_receivers(&self, registrations: &Registrations) {
+	let receiving = receivers(registrations).next().is_some();
+
+	self.receiving.store(receiving, Ordering::Release);
 }
 
 /// The registrations a sender may queue traffic for.
