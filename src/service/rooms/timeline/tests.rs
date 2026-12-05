@@ -29,10 +29,16 @@ use tuwunel_core::{Error, Result, config::Figment, utils::result::NotFound};
 use tuwunel_database::{SEP, Txn};
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
 
-use super::{Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service, purge::Purge};
+use super::{
+	Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service, append::Placement,
+	purge::Purge,
+};
 use crate::{
 	Services,
-	rooms::obligations::key::{encode, tag},
+	rooms::obligations::{
+		Audience,
+		key::{audience, encode, tag},
+	},
 	test_utils::{Redaction, fixture, invite, pdu_id, pdu_json, poll_once, redact, send},
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
@@ -444,23 +450,87 @@ async fn an_append_stages_its_search_record_in_the_events_write() -> Result {
 	let services = &fixture.services;
 	let id = pdu_id(7);
 	let (pdu, json) = batched(event_id!("$message:localhost"))?;
-	let staging = services
-		.obligations
-		.staging(Some(services.globals.next_count()));
-
-	let (txn, staging) = services
-		.timeline
-		.append_txn(&id, &pdu, &json, None, staging);
-
-	drop(staging);
-
-	let keys = staged(&txn);
+	let keys = placed(services, (&pdu, &json), id, None);
 
 	assert!(keys.contains(&key("pduid_pdu", id.as_bytes())), "the event's row");
 	assert!(
 		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::SEARCH))),
 		"and its search record"
 	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_local_append_stages_its_federation_record_in_the_events_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (local, ingress) = (pdu_id(10), pdu_id(11));
+	let (pdu, json) = batched(event_id!("$handed:localhost"))?;
+	let local_keys = placed(services, (&pdu, &json), local, Some(Audience::RoomAndTarget));
+	let ingress_keys = placed(services, (&pdu, &json), ingress, None);
+	let record = encode(&local, tag::FEDERATION);
+	let value = services.db["roomeffectpdu_obligation"]
+		.get(&record)
+		.await?;
+
+	assert!(local_keys.contains(&key("pduid_pdu", local.as_bytes())), "the event's row");
+	assert!(
+		local_keys.contains(&key("roomeffectpdu_obligation", &record)),
+		"and its federation record"
+	);
+
+	assert_eq!(audience(&value), Audience::RoomAndTarget, "naming the audience");
+	assert!(
+		!ingress_keys
+			.contains(&key("roomeffectpdu_obligation", &encode(&ingress, tag::FEDERATION))),
+		"an event a peer sent stages none"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_relayed_copy_commits_its_answer_and_record_in_one_late_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(12);
+	let (pdu, json) = batched(event_id!("$relayed:localhost"))?;
+	let room_txn = RoomTxn {
+		user_id: &pdu.sender,
+		device_id: Some(device_id!("DEVICE")),
+		txn_id: "relayed".into(),
+		room_id: &pdu.room_id,
+	};
+
+	let scope = RoomScope::Send("m.room.message");
+
+	placed(services, (&pdu, &json), id, None);
+
+	let answered =
+		services
+			.timeline
+			.already_placed(&pdu, &id, Some(ClientTxn::Room(room_txn, scope)))?;
+
+	let record = services.db["roomeffectpdu_obligation"]
+		.get(&encode(&id, tag::FEDERATION))
+		.await?;
+
+	let response = services
+		.transaction_ids
+		.existing_room_txnid(room_txn, scope)
+		.await?;
+
+	assert_eq!(answered, pdu.event_id, "the copy answers the send");
+	assert_eq!(audience(&record), Audience::RoomAndTarget, "its record names the audience");
+	assert_eq!(&*response, pdu.event_id.as_bytes(), "the transaction records the copy");
+	assert_eq!(services.obligations.unwritten_hints(), 0, "hinted once both committed");
 
 	Ok(())
 }
@@ -649,6 +719,35 @@ fn batched(event_id: &EventId) -> Result<(PduEvent, CanonicalJsonObject)> {
 	Ok((from_value(event.clone())?, from_value(event)?))
 }
 
+/// Commits the write placing the event at `id` for `audience`, returning
+/// each key it staged.
+///
+/// The keys are read before the commit, so a test sees which writes shared
+/// the event's batch.
+fn placed(
+	services: &Services,
+	(pdu, json): (&PduEvent, &CanonicalJsonObject),
+	id: RawPduId,
+	audience: Option<Audience>,
+) -> Vec<StagedKey> {
+	let placement = Placement {
+		pdu_id: &id,
+		pdu,
+		json,
+		client_txn: None,
+		audience,
+	};
+
+	let staging = services.obligations.staging(None);
+	let (txn, staging) = services.timeline.append_txn(placement, staging);
+
+	let keys = staged(&txn);
+
+	txn.execute();
+	drop(staging);
+	keys
+}
+
 /// Each key `txn` stages, with its map's name, in staging order.
 fn staged(txn: &Txn) -> Vec<StagedKey> {
 	txn.keys()
@@ -667,13 +766,19 @@ fn answered(
 	id: RawPduId,
 	client_txn: ClientTxn<'_>,
 ) {
+	let placement = Placement {
+		pdu_id: &id,
+		pdu,
+		json,
+		client_txn: Some(client_txn),
+		audience: None,
+	};
+
 	let staging = services
 		.obligations
 		.staging(Some(services.globals.next_count()));
 
-	let (txn, staging) = services
-		.timeline
-		.append_txn(&id, pdu, json, Some(client_txn), staging);
+	let (txn, staging) = services.timeline.append_txn(placement, staging);
 
 	let keys = staged(&txn);
 	let answers = keys

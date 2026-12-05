@@ -13,7 +13,7 @@ use futures::{
 };
 use ruma::{EventId, OwnedEventId, RoomId, room_id};
 use tokio::{task::yield_now, time::timeout};
-use tuwunel_core::{Err, Result, config::Figment};
+use tuwunel_core::{Err, Result, config::Figment, utils::TryReadyExt};
 use tuwunel_matrix::pdu::{PduCount, RawPduId};
 
 use super::{
@@ -654,6 +654,19 @@ pub(super) async fn outstanding(services: &Services) -> Result<Vec<RawPduId>> {
 	services.db["roomeffectpdu_obligation"]
 		.raw_keys()
 		.map_ok(|key| decode(key).1)
+		.try_collect()
+		.await
+}
+
+/// The events whose records of the effect tagged `tag` are outstanding, in
+/// key order.
+///
+/// An event can leave records of several effects, so a test asserting one
+/// effect's records reads them apart from the rest.
+pub(super) async fn outstanding_of(services: &Services, tag: u8) -> Result<Vec<RawPduId>> {
+	services.db["roomeffectpdu_obligation"]
+		.raw_keys()
+		.ready_try_filter_map(|key| Ok((lane(key).tag == tag).then(|| decode(key).1)))
 		.try_collect()
 		.await
 }

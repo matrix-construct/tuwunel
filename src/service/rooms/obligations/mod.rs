@@ -38,11 +38,10 @@ use tuwunel_matrix::{
 	pdu::{PduEvent, RawPduId},
 };
 
-pub(crate) use self::federation::member_target_server;
 #[cfg(test)]
 use self::tests::Hooks;
 pub use self::{
-	key::{Effect, Lane},
+	key::{Audience, Effect, Lane},
 	staging::Staging,
 };
 use self::{

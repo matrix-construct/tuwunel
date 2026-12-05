@@ -1,5 +1,5 @@
 use axum::extract::State;
-use futures::{FutureExt, future::try_join};
+use futures::future::join;
 use ruma::{
 	OwnedServerName, OwnedUserId,
 	api::federation::membership::{RawStrippedState, create_knock_event},
@@ -155,15 +155,14 @@ pub(crate) async fn create_knock_event_v1_route(
 	drop(mutex_lock);
 
 	let broadcast = services
-		.sending
-		.send_pdu_room(&body.room_id, &pdu_id);
+		.obligations
+		.schedule_federation(&body.room_id, &event_id, &pdu_id);
 
 	let knock_room_state = services
 		.state
-		.summary_pdus(&pdu, &value, &room_version_id)
-		.map(Ok);
+		.summary_pdus(&pdu, &value, &room_version_id);
 
-	let (knock_room_state, ()) = try_join(knock_room_state, broadcast).await?;
+	let (knock_room_state, ()) = join(knock_room_state, broadcast).await;
 
 	Ok(create_knock_event::v1::Response {
 		knock_room_state: knock_room_state

@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use axum::extract::State;
-use futures::{FutureExt, StreamExt, future::try_join4};
+use futures::{FutureExt, StreamExt, future::join4};
 use ruma::{
 	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId,
 	ServerName, UserId,
@@ -222,29 +222,28 @@ async fn create_join_event(
 		.broad_filter_map(async |event_id| {
 			auth_chain_pdu(services, &event_id, &room_version_id).await
 		})
-		.collect()
-		.map(Ok);
+		.collect();
 
 	let state = state_ids
 		.iter()
 		.stream()
 		.broad_filter_map(|event_id| state_pdu(services, event_id, &room_version_id))
-		.collect()
-		.map(Ok);
+		.collect();
 
 	// Join event for new server.
 	let event = services
 		.federation
 		.format_pdu_into(value, Some(&room_version_id))
-		.map(Some)
-		.map(Ok);
+		.map(Some);
 
 	// Join event revealed to existing servers.
-	let broadcast = services.sending.send_pdu_room(room_id, &pdu_id);
+	let broadcast = services
+		.obligations
+		.schedule_federation(room_id, &event_id, &pdu_id);
 
-	let (auth_chain, state, event, ()) = try_join4(auth_chain, state, event, broadcast)
+	let (auth_chain, state, event, ()) = join4(auth_chain, state, event, broadcast)
 		.boxed() // size firewall
-		.await?;
+		.await;
 
 	Ok(create_join_event::v2::RoomState {
 		auth_chain,

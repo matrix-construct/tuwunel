@@ -134,9 +134,9 @@ pub(crate) async fn create_leave_event_v2_route(
 	drop(mutex_lock);
 
 	services
-		.sending
-		.send_pdu_room(room_id, &pdu_id)
-		.await?;
+		.obligations
+		.schedule_federation(room_id, &event_id, &pdu_id)
+		.await;
 
 	Ok(create_leave_event::v2::Response::new())
 }

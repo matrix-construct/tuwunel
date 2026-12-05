@@ -209,20 +209,6 @@ pub fn send_pdu_appservice(&self, appservice_id: String, pdu_id: RawPduId) -> Re
 	self.queue_and_dispatch(dest, event)
 }
 
-/// Queue a PDU for delivery to every remote server in a room.
-///
-/// The fan-out is one durable row per server, dispatched under a single cork.
-#[implement(Service)]
-#[tracing::instrument(skip(self, room_id, pdu_id), level = "debug")]
-pub async fn send_pdu_room(&self, room_id: &RoomId, pdu_id: &RawPduId) -> Result {
-	let servers = self
-		.services
-		.state_cache
-		.remote_room_servers(room_id);
-
-	self.send_pdu_servers(servers, pdu_id).await
-}
-
 /// Queue a PDU for delivery to each of the given servers.
 ///
 /// The fan-out is one durable row per server, dispatched under a single cork.
@@ -265,6 +251,16 @@ where
 		.collect();
 
 	Wakes(wakes)
+}
+
+impl Wakes {
+	/// Returns whether the handoff staged no queue row.
+	///
+	/// A sender may claim a row from its write on, so only a write staging one
+	/// needs the event flushed before it.
+	#[inline]
+	#[must_use]
+	pub fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 
 /// Wakes the senders a staged handoff owes, once its write has committed and

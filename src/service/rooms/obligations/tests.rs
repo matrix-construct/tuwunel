@@ -62,6 +62,10 @@ pub(super) struct Hooks {
 	/// Hints sent before the counts gating their records retired.
 	early: AtomicUsize,
 
+	/// Hints sent for records not yet readable, which a runner they woke at
+	/// once would find missing.
+	unwritten: AtomicUsize,
+
 	/// Set by a test to empty the channel as a hint finds it full.
 	empty_when_full: AtomicBool,
 
@@ -438,15 +442,30 @@ pub(super) async fn before_commit(&self) {
 /// Such a hint can reach the runner while the record still waits for its
 /// count, and nothing would hint it again, so a test expects none.
 #[implement(Hooks)]
-pub(super) fn hinting(&self, globals: &Globals, hints: &[Key]) {
+pub(super) fn hinting(&self, globals: &Globals, records: &Map, hints: &[Key]) {
 	let early = hints
 		.iter()
 		.map(|key| decode(key).1)
 		.filter(|pdu_id| !globals.count_retired(gate(pdu_id)))
 		.count();
 
+	let unwritten = hints
+		.iter()
+		.filter(|key| records.exists_blocking(key.as_slice()).is_err())
+		.count();
+
 	self.early.fetch_add(early, Ordering::Relaxed);
+	self.unwritten
+		.fetch_add(unwritten, Ordering::Relaxed);
 }
+
+/// Counts the hints sent so far for records not yet readable.
+///
+/// Read only with no worker running: a run between a record's commit and its
+/// hint deletes the record, and the hint then counts here too.
+#[implement(super::Service)]
+#[inline]
+pub(crate) fn unwritten_hints(&self) -> usize { self.hooks.unwritten.load(Ordering::Relaxed) }
 
 /// Empties the channel a hint found full, before the rescan flag is set, when a
 /// test asked for it.
@@ -581,3 +600,15 @@ fn store_pdu(
 }
 
 async fn present(map: &Arc<Map>, key: &[u8]) -> bool { map.exists(key).await.is_ok() }
+
+/// Counts hints sent before their records' counts retired.
+///
+/// Such a hint can reach the runner while its record still waits on the
+/// count, and nothing hints the record again until a restart.
+fn early(services: &Services) -> usize {
+	services
+		.obligations
+		.hooks
+		.early
+		.load(Ordering::Relaxed)
+}
