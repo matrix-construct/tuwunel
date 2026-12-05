@@ -35,6 +35,7 @@ pub use self::{
 use self::{queue::Control, worker::num_senders};
 use crate::{
 	appservice::{RegistrationInfo, receivers},
+	globals::Permit,
 	rooms::timeline::RawPduId,
 };
 
@@ -103,6 +104,12 @@ struct Msg {
 #[must_use]
 #[derive(Debug, Default)]
 pub struct Wakes(Vec<Msg>);
+
+/// The counts keying a write's staged badge rows; usually one.
+///
+/// The caller holds one per row until the write has landed, so no row's count
+/// retires before the row exists.
+pub type BadgeCounts = SmallVec<[Permit; 1]>;
 
 /// Inline buffer for one serialized EDU.
 ///
@@ -180,20 +187,71 @@ fn queue_and_dispatch(&self, dest: Destination, event: SendingEvent) -> Result {
 
 /// Queue a counts-only push refresh for every pusher owned by a user.
 ///
-/// Rows are durable, coalesced, and recomputed at send time.
+/// Rows are durable, coalesced, and recomputed at send time. They land in one
+/// write, opened only for a user with a pusher. After it commits, every wake is
+/// attempted, and the first dispatch error is returned.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn refresh_push_badge(&self, user_id: &UserId) -> Result {
-	self.services
+	let staged = self
+		.services
 		.pusher
 		.get_pushkeys(user_id)
-		.map(Ok)
-		.ready_try_for_each(|pushkey| {
-			let dest = Destination::Push(user_id.to_owned(), pushkey.to_owned());
+		.ready_fold(None, |staged, pushkey| {
+			let (mut txn, mut msgs, mut counts) = staged
+				.unwrap_or_else(|| (self.db.db.txn(), Vec::with_capacity(1), BadgeCounts::new()));
 
-			self.queue_and_dispatch(dest, SendingEvent::BadgeRefresh)
+			let (msg, count) = self.stage_one_badge(&mut txn, user_id, pushkey.to_owned());
+
+			msgs.push(msg);
+			counts.push(count);
+			Some((txn, msgs, counts))
 		})
-		.await
+		.await;
+
+	let Some((txn, msgs, counts)) = staged else {
+		return Ok(());
+	};
+
+	txn.execute();
+	drop(counts);
+
+	msgs.into_iter()
+		.map(|msg| self.dispatch(msg))
+		.fold(Ok(()), Result::and)
+}
+
+/// Stages a counts-only push refresh row for each of a user's `pushkeys` in
+/// `txn`, a write the caller commits.
+///
+/// Each row is keyed by a count of its own, which the caller holds until that
+/// write has landed; the wakes go to [`Self::wake`] after the commit. Delivery
+/// coalesces a pushkey's rows and computes the counts it sends then.
+#[implement(Service)]
+pub fn stage_badges<Pushkeys>(
+	&self,
+	txn: &mut Txn,
+	user_id: &UserId,
+	pushkeys: Pushkeys,
+) -> (Wakes, BadgeCounts)
+where
+	Pushkeys: IntoIterator<Item = String>,
+{
+	let (msgs, counts) = pushkeys
+		.into_iter()
+		.map(|pushkey| self.stage_one_badge(txn, user_id, pushkey))
+		.unzip();
+
+	(Wakes(msgs), counts)
+}
+
+#[implement(Service)]
+fn stage_one_badge(&self, txn: &mut Txn, user_id: &UserId, pushkey: String) -> (Msg, Permit) {
+	let dest = Destination::Push(user_id.to_owned(), pushkey);
+	let (queue_id, count) = self.db.stage_badge(txn, &dest);
+	let event = SendingEvent::BadgeRefresh;
+
+	(Msg { dest, event, queue_id }, count)
 }
 
 /// Queue a PDU for delivery to an appservice.
@@ -225,10 +283,13 @@ where
 /// Stages a PDU's queue row for each of `dests` in `txn`, a write the caller
 /// commits.
 ///
-/// The returned wakes go to [`Self::wake`] once that write has committed and
-/// been flushed. A sender may claim a row from its write on, so the caller
-/// makes the event durable before it; a row acted on before its own flush can
-/// only be sent again after a crash.
+/// The returned wakes go to [`Self::wake`] once that write has committed. A
+/// sender may claim a row from its write on, so a caller staging the rows in a
+/// write of their own makes the event durable before it and wakes after the
+/// flush; a row acted on before its own flush can only be sent again after a
+/// crash. The append stages its push rows in the event's own write and wakes
+/// their senders before the flush, so a gateway, like a sync client, can
+/// receive an event that a crash then erases.
 #[implement(Service)]
 pub fn stage_pdu<Dests>(&self, txn: &mut Txn, dests: Dests, pdu_id: &RawPduId) -> Wakes
 where
@@ -257,11 +318,13 @@ impl Wakes {
 	pub fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 
-/// Wakes the senders a staged handoff owes, once its write has committed and
-/// been flushed.
+/// Wakes the senders a staged handoff owes, once its write has committed.
 ///
-/// Each wake stands alone. A closed channel means the service is stopping, so
-/// that row stays queued and the next start arms its destination.
+/// A handoff staged in a write of its own wakes after the event's flush, as
+/// [`Self::stage_pdu`] says; the append wakes its push rows before it. Each
+/// wake stands alone. A closed channel means the service is stopping, so that
+/// row stays queued for a later start's recovery of queued rows, under that
+/// recovery's own conditions.
 #[implement(Service)]
 pub fn wake(&self, Wakes(wakes): Wakes) {
 	for msg in wakes {

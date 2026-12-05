@@ -1,11 +1,12 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{convert::identity, iter::repeat_n, pin::pin, sync::Arc};
 
 use futures::{
 	FutureExt, Stream, StreamExt,
 	future::{join, join4},
+	stream::iter,
 };
 use ruma::{
-	EventId, RoomId, UserId,
+	EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
 	api::client::push::{ProfileTag, Pusher, PusherKind},
 	events::{
 		AnySyncTimelineEvent, TimelineEventType,
@@ -16,22 +17,34 @@ use ruma::{
 	serde::Raw,
 };
 use serde::{Deserialize, Serialize};
-use tracing::Level;
 use tuwunel_core::{
-	Result, implement, trace,
+	Result, implement,
+	smallvec::SmallVec,
+	trace,
 	utils::{
-		BoolExt, ReadyExt, future::TryExtExt, option::OptionExt, result::ErrLog,
-		stream::TryIgnore, time::now_millis,
+		BoolExt, IterStream, OptionExt, ReadyExt,
+		future::{OptionFutureExt, ReadyBoolExt, TryExtExt},
+		stream::{BroadbandExt, TryIgnore},
+		time::now_millis,
 	},
 };
-use tuwunel_database::{Deserialized, Ignore, Interfix, Json, Map, deserialize_from_slice};
+use tuwunel_database::{
+	Deserialized, Handle, Ignore, Interfix, Json, KeyBuf, Map, Txn, deserialize_from_slice,
+	serialize_key,
+};
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{Count, Pdu, PduId, RawPduId},
 };
 
-use super::{Evaluate, RelatedEvents};
-use crate::rooms::short::ShortRoomId;
+use super::{
+	Counters, Evaluate, RelatedEvents,
+	email::{PusherKey, pusher_key},
+};
+use crate::{
+	rooms::short::ShortRoomId,
+	sending::{BadgeCounts, Destination, Wakes},
+};
 
 /// Compact metadata stored for each notified event.
 ///
@@ -53,84 +66,213 @@ pub struct Notified {
 	pub actions: Actions,
 }
 
-/// The values of one appended event shared by every recipient of it.
+/// What evaluating an event's push rules yields, read under the room's insert
+/// lock before the event takes its count or any counter lock.
+///
+/// Staging it needs no read but the counters', so the counter locks it names
+/// are taken just before the event's count and held through its commit.
+pub struct Push {
+	verdicts: Verdicts,
+	thread_root: Option<OwnedEventId>,
+
+	/// A local sender's pushkeys, each owed a badge for the sender's reset.
+	badges: Pushkeys,
+}
+
+/// What an event's staged push owes once its write has committed.
+///
+/// The badge rows' counts, taken after the event's, are held until then.
+#[must_use]
+pub struct Pushed {
+	alerts: Wakes,
+	badges: Wakes,
+	mails: Vec<PusherKey>,
+	_counts: BadgeCounts,
+}
+
+/// The event an evaluated push is staged for, at its position.
+///
+/// The notification records are staged at the count `pdu_id` carries, so it
+/// must be this event's position.
+#[derive(Clone, Copy)]
+pub struct Placed<'a> {
+	/// The event being appended.
+	pub pdu: &'a Pdu,
+
+	/// Its position, at the count the append took.
+	pub pdu_id: RawPduId,
+}
+
+/// Every recipient's verdict on one event: whom it counts for, and which
+/// pushers it reaches.
+#[derive(Default)]
+struct Verdicts {
+	recipients: Vec<Recipient>,
+	queued: Vec<Destination>,
+	mails: Vec<PusherKey>,
+}
+
+struct Verdict {
+	recipient: Option<Recipient>,
+	reach: Reach,
+}
+
+/// A recipient the event notifies or highlights, and the actions recorded for
+/// it.
+struct Recipient {
+	user: OwnedUserId,
+	notify: bool,
+	highlight: bool,
+	actions: Actions,
+}
+
+/// The pushers of one recipient an event reaches: those queued a push, and
+/// the email pushers it wakes, usually none.
+#[derive(Default)]
+struct Reach {
+	queued: Queued,
+	mails: Vec<PusherKey>,
+}
+
+enum Target {
+	/// A queued push: an HTTP pusher, or one that cannot be decoded.
+	Queue(Destination),
+
+	/// A wake for an email pusher, which mails the recorded notification.
+	Mail(PusherKey),
+}
+
+/// The values of one evaluated event shared by every recipient of it.
 ///
 /// Each is resolved once per event and read once per recipient, so grouping
 /// them keeps the per-recipient call from growing an argument per lookup.
 #[derive(Clone, Copy)]
-struct Appended<'a> {
-	pdu_id: &'a RawPduId,
+struct Context<'a> {
 	pdu: &'a Pdu,
 	power_levels: Option<&'a RoomPowerLevels>,
 	serialized: &'a Raw<AnySyncTimelineEvent>,
-	thread_root: Option<&'a EventId>,
 	related_events: Option<&'a Arc<RelatedEvents>>,
+	room_joined_count: UInt,
 }
 
-/// Called by timeline append_pdu.
+/// Where an event's counts land: its room, or the thread it replies in.
+#[derive(Clone, Copy)]
+struct Counted<'a> {
+	room_id: &'a RoomId,
+	thread_root: Option<&'a EventId>,
+}
+
+type Increment<'a> = (&'a Arc<Map>, KeyBuf);
+
+/// A recipient's queued pushes; usually one.
+type Queued = SmallVec<[Destination; 1]>;
+
+/// A user's pushkeys; usually one.
+type Pushkeys = SmallVec<[String; 1]>;
+
+/// Evaluates every recipient's push rules against an event about to be
+/// appended.
+///
+/// Evaluation only reads, before the append locks any counter or takes the
+/// event's count: the recipients, power levels, rules and pushers as they
+/// stand before the event's write. It also returns a local sender's pushkeys,
+/// for the badge the sender's reset owes.
 #[implement(super::Service)]
-#[tracing::instrument(name = "append", level = "debug", skip_all)]
-pub(crate) async fn append_pdu(&self, pdu_id: RawPduId, pdu: &Pdu) -> Result {
-	let push_target = self
+#[tracing::instrument(name = "evaluate", level = "debug", skip_all)]
+pub(crate) async fn evaluate(&self, pdu: &Pdu) -> Push {
+	let (room_id, sender) = (pdu.room_id(), pdu.sender());
+	let target = self.membership_target(pdu);
+
+	// Only local senders can own pushers.
+	let badges = self
+		.services
+		.globals
+		.user_is_local(sender)
+		.then_async(|| {
+			self.get_pushkeys(sender)
+				.map(ToOwned::to_owned)
+				.collect::<Pushkeys>()
+		})
+		.unwrap_or_default();
+
+	// Send generality
+	let (target, badges) = join(target, badges).boxed().await;
+
+	let recipients = self
 		.services
 		.state_cache
-		.active_local_users_in_room(pdu.room_id())
+		.active_local_users_in_room(room_id)
+		.ready_filter(|user| *user != sender && target != Some(*user))
 		.map(ToOwned::to_owned)
-		.ready_filter(|user| *user != pdu.sender())
-		.filter_map(async |recipient_user| {
+		.broad_filter_map(async |user| {
 			self.services
 				.users
-				.user_is_ignored(pdu.sender(), &recipient_user)
-				.await
+				.user_is_ignored(sender, &user)
 				.is_false()
-				.then_some(recipient_user)
+				.await
+				.then_some(user)
 		})
-		.collect::<HashSet<_>>();
+		.chain(iter(target.map(ToOwned::to_owned)));
+
+	let recipients = pin!(recipients);
+	let (first, rest) = recipients.into_future().await;
+	let Some(first) = first else {
+		let verdicts = Verdicts::default();
+
+		return Push { verdicts, thread_root: None, badges };
+	};
 
 	let power_levels = self
 		.services
 		.state_accessor
-		.get_power_levels(pdu.room_id())
+		.get_power_levels(room_id)
 		.ok();
 
-	// Send generality
-	let (mut push_target, power_levels) = join(push_target, power_levels).boxed().await;
-
-	if *pdu.kind() == TimelineEventType::RoomMember
-		&& let Some(Ok(target_user_id)) = pdu.state_key().map(UserId::parse)
-		&& self
-			.services
-			.users
-			.is_active_local(&target_user_id)
-			.await
-		&& self.invite_notifiable(pdu, &target_user_id).await
-	{
-		push_target.insert(target_user_id);
-	}
-
-	if push_target.is_empty() {
-		return Ok(());
-	}
-
 	let serialized = pdu.to_format();
-	let (thread_root, related_events) =
-		join(self.services.threads.get_thread_id(pdu), self.related_events(pdu)).await;
+	let (thread_root, related_events, room_joined_count, power_levels) = join4(
+		self.services.threads.get_thread_id(pdu),
+		self.related_events(pdu),
+		self.joined_count(room_id),
+		power_levels,
+	)
+	.await;
 
-	let appended = Appended {
-		pdu_id: &pdu_id,
+	let context = Context {
 		pdu,
 		power_levels: power_levels.as_ref(),
 		serialized: &serialized,
-		thread_root: thread_root.as_deref(),
 		related_events: related_events.as_ref(),
+		room_joined_count,
 	};
 
-	let _cork = self.db.db.cork();
-	for user in &push_target {
-		self.append_pdu_for_user(user, appended).await;
-	}
+	let verdicts = iter([first])
+		.chain(rest)
+		.broad_then(|user| self.evaluate_for_user(user, context))
+		.ready_fold(Verdicts::default(), Verdicts::merge)
+		.await;
 
-	Ok(())
+	Push { verdicts, thread_root, badges }
+}
+
+/// Returns the user an `m.room.member` event names, when it may notify them.
+///
+/// The named user is evaluated as a recipient even when not joined, so an
+/// invite can notify its invitee. It must be an active local user, and an
+/// invite it withholds under MSC4155 does not notify.
+#[implement(super::Service)]
+async fn membership_target<'a>(&self, pdu: &'a Pdu) -> Option<&'a UserId> {
+	let target = pdu
+		.kind()
+		.eq(&TimelineEventType::RoomMember)
+		.then(|| pdu.state_key())
+		.flatten()
+		.map(<&UserId>::try_from)?
+		.ok()?;
+
+	let notifiable = self.services.users.is_active_local(target).await
+		&& self.invite_notifiable(pdu, target).await;
+
+	notifiable.then_some(target)
 }
 
 /// MSC4155: whether an invite may notify the user it names.
@@ -157,29 +299,45 @@ async fn invite_notifiable(&self, pdu: &Pdu, user_id: &UserId) -> bool {
 			.eq(&InvitePermission::Allow)
 }
 
+/// Evaluates one recipient's rules against the event.
+///
+/// An event that notifies or highlights the recipient counts for it and is
+/// recorded. Under `push.everything`, one that does neither still queues a push
+/// to the recipient's HTTP and undecodable pushers, with no count or record
+/// and no email wake.
 #[implement(super::Service)]
-async fn append_pdu_for_user(
+async fn evaluate_for_user(
 	&self,
-	user: &UserId,
-	Appended {
-		pdu_id,
+	user: OwnedUserId,
+	Context {
 		pdu,
 		power_levels,
 		serialized,
-		thread_root,
 		related_events,
-	}: Appended<'_>,
-) {
-	let ruleset = self.ruleset(user).await;
-	let actions = self
-		.get_actions(Evaluate {
-			user,
-			ruleset: &ruleset,
-			power_levels,
-			pdu: serialized,
-			room_id: pdu.room_id(),
-			related_events,
+		room_joined_count,
+	}: Context<'_>,
+) -> Verdict {
+	// No rule matches an event for its own sender, so their rules go unread.
+	let own = user == pdu.sender();
+	let ruleset = own
+		.is_false()
+		.then_async(|| self.ruleset(&user))
+		.await;
+
+	let actions = ruleset
+		.as_ref()
+		.map_async(|ruleset| {
+			self.get_actions(Evaluate {
+				user: &user,
+				ruleset,
+				power_levels,
+				pdu: serialized,
+				room_id: pdu.room_id(),
+				related_events,
+				room_joined_count,
+			})
 		})
+		.unwrap_or_default()
 		.await;
 
 	let notify = actions.iter().any(Action::should_notify);
@@ -197,50 +355,46 @@ async fn append_pdu_for_user(
 		"Push rules evaluated",
 	);
 
-	// Mutually-exclusive partition: each notify (and each highlight)
-	// lands in either the room-level or thread bucket, never both.
-	let main_notify = (notify && thread_root.is_none())
-		.then_async(|| self.increment_notificationcount(pdu.room_id(), user));
+	let counted = notify || highlight;
+	let pushed = counted || self.services.config.push.everything;
+	let mailable = notify && self.services.sendmail.is_enabled();
+	let reach = pushed
+		.then_async(|| self.reach(&user, mailable))
+		.unwrap_or_default()
+		.await;
 
-	let main_highlight = (highlight && thread_root.is_none())
-		.then_async(|| self.increment_highlightcount(pdu.room_id(), user));
+	let recipient = counted.then(|| Recipient {
+		user,
+		notify,
+		highlight,
+		actions: actions.into(),
+	});
 
-	let thread_notify = thread_root
-		.filter(|_| notify)
-		.map_async(|root| self.increment_thread_notificationcount(pdu.room_id(), user, root));
+	Verdict { recipient, reach }
+}
 
-	let thread_highlight = thread_root
-		.filter(|_| highlight)
-		.map_async(|root| self.increment_thread_highlightcount(pdu.room_id(), user, root));
+/// Classifies the pushers of a user an event reaches.
+///
+/// Email is built from the recorded rows, so only a notification wakes an
+/// email pusher, and none is woken while mail is off. A pusher that cannot be decoded is queued a push under its
+/// row's pushkey, and its delivery reports the fault.
+#[implement(super::Service)]
+async fn reach(&self, user: &UserId, mailable: bool) -> Reach {
+	let target = |(pushkey, pusher): (&str, Option<Pusher>)| match pusher
+		.map(|Pusher { ids, kind, .. }| (kind, ids.pushkey))
+	{
+		| None => Some(Target::Queue(Destination::Push(user.to_owned(), pushkey.to_owned()))),
+		| Some((PusherKind::Email(_), _)) if mailable =>
+			Some(Target::Mail(pusher_key(user, pushkey))),
+		| Some((PusherKind::Http(_), pushkey)) =>
+			Some(Target::Queue(Destination::Push(user.to_owned(), pushkey))),
+		| Some(_) => None,
+	};
 
-	join4(main_notify, thread_notify, main_highlight, thread_highlight).await;
-
-	if notify || highlight {
-		let id: PduId = (*pdu_id).into();
-		let notified = Notified {
-			ts: now_millis(),
-			sroomid: id.shortroomid,
-			tag: None,
-			actions: actions.into(),
-		};
-
-		if matches!(id.count, Count::Normal(_)) {
-			self.db
-				.useridcount_notification
-				.put((user, id.count.into_unsigned()), Json(notified));
-		}
-	}
-
-	// Email is built from the recorded rows, so only a recorded notification wakes it.
-	let mailable = notify && matches!(PduId::from(*pdu_id).count, Count::Normal(_));
-
-	if notify || highlight || self.services.config.push.everything {
-		self.keyed_pushers(user)
-			.ready_for_each(|(pushkey, pusher)| {
-				self.dispatch_push(user, pdu_id, pushkey, pusher, mailable);
-			})
-			.await;
-	}
+	self.keyed_pushers(user)
+		.ready_filter_map(target)
+		.ready_fold(Reach::default(), Reach::with)
+		.await
 }
 
 /// The user's pushers by pushkey, each `None` when it cannot be decoded.
@@ -263,91 +417,245 @@ fn keyed_pushers<'a>(
 		})
 }
 
-/// Hands one appended event to one of the user's pushers, by kind.
+/// Yields the pairs whose notification counter the event's write locks: every
+/// recipient it records a notification for.
 ///
-/// An email pusher wakes the email worker when there is a recorded notification
-/// to mail, and an HTTP pusher queues a push. A pusher that cannot be decoded
-/// is queued a push too, and its delivery reports the fault.
+/// A highlight-only notification is recorded too, and its read flag is the
+/// notification class's stamp, so its pair is locked on that class as well.
+#[implement(Push)]
+pub(crate) fn notified<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + 'a {
+	self.verdicts
+		.recipients
+		.iter()
+		.map(move |recipient| (room_id.to_owned(), recipient.user.clone()))
+}
+
+/// Yields the pairs whose highlight counter the event's write locks: every
+/// recipient it highlights.
+///
+/// A reset takes only the notification lock.
+#[implement(Push)]
+pub(crate) fn highlighted<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + 'a {
+	self.verdicts
+		.recipients
+		.iter()
+		.filter(|recipient| recipient.highlight)
+		.map(move |recipient| (room_id.to_owned(), recipient.user.clone()))
+}
+
+/// Stages an evaluated event's push in its write, under the counter locks
+/// [`Push::notified`] and [`Push::highlighted`] name: each recipient's counts
+/// and notification record, a queue row per queued destination, and a local
+/// sender's badge rows.
+///
+/// A count is read through the write, so a pair the write already reset
+/// counts from zero. The caller holds what is returned through the commit,
+/// then sends its wakes, the email pushers' among them.
 #[implement(super::Service)]
-fn dispatch_push(
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn stage_push(
 	&self,
-	user: &UserId,
-	pdu_id: &RawPduId,
-	pushkey: &str,
-	pusher: Option<Pusher>,
-	mailable: bool,
-) {
-	match pusher.map(|Pusher { ids, kind, .. }| (kind, ids.pushkey)) {
-		| None => self.queue_push(user, pdu_id, pushkey.to_owned()),
-		| Some((PusherKind::Email(_), _)) if mailable => self.wake_email(user, pushkey),
-		| Some((PusherKind::Http(_), pushkey)) => self.queue_push(user, pdu_id, pushkey),
-		| Some(_) => {},
+	txn: Txn,
+	counters: &Counters,
+	Push { verdicts, thread_root, badges }: Push,
+	placed: Placed<'_>,
+) -> (Txn, Pushed) {
+	let Verdicts { recipients, queued, mails } = verdicts;
+	let Placed { pdu, pdu_id } = placed;
+	let counted = Counted {
+		room_id: pdu.room_id(),
+		thread_root: thread_root.as_deref(),
+	};
+
+	let txn = self
+		.stage_counts(txn, counters, &recipients, counted)
+		.await;
+
+	let txn = self.stage_records(txn, recipients, pdu_id);
+	let (txn, alerts, (badges, counts)) = self.stage_queues(txn, queued, placed, badges);
+
+	(txn, Pushed { alerts, badges, mails, _counts: counts })
+}
+
+/// Stages each recipient's notification and highlight increments, main or
+/// thread, each read through the write under its counter lock.
+///
+/// Every read is built before the first await, since a closure holding the
+/// write across an await would not be `Send`. The counts are collected before
+/// the first put, which ends the reads' borrow of the write.
+#[implement(super::Service)]
+async fn stage_counts(
+	&self,
+	txn: Txn,
+	counters: &Counters,
+	recipients: &[Recipient],
+	counted: Counted<'_>,
+) -> Txn {
+	if recipients.is_empty() {
+		return txn;
 	}
+
+	let reads: Vec<_> = recipients
+		.iter()
+		.flat_map(|recipient| self.increments(counters, recipient, counted))
+		.map(|(counter, key)| {
+			txn.get(counter, &key)
+				.map(counted_value)
+				.map(move |count| (counter, key, count))
+		})
+		.collect();
+
+	let counts: Vec<_> = reads
+		.into_iter()
+		.stream()
+		.broad_then(identity)
+		.collect()
+		.await;
+
+	counts
+		.into_iter()
+		.fold(txn, |mut txn, (counter, key, count)| {
+			txn.raw_put(counter, key, count.saturating_add(1));
+			txn
+		})
 }
 
+/// Yields the counters an event increments for one recipient, under the key
+/// of its room or of the event's thread.
+///
+/// Both counters take the same key, so it is encoded once and copied only for
+/// a recipient that increments both.
 #[implement(super::Service)]
-fn queue_push(&self, user: &UserId, pdu_id: &RawPduId, pushkey: String) {
-	self.services
-		.sending
-		.send_pdu_push(pdu_id, user, pushkey)
-		.log_err(Level::TRACE)
-		.ok();
+fn increments<'a>(
+	&'a self,
+	counters: &Counters,
+	recipient: &Recipient,
+	Counted { room_id, thread_root }: Counted<'_>,
+) -> impl Iterator<Item = Increment<'a>> + use<'a> {
+	let Recipient { user, notify, highlight, .. } = recipient;
+	let notification = notify.then_some(&self.db.userroomid_notificationcount);
+	let highlights = highlight.then_some(&self.db.userroomid_highlightcount);
+	let key = counter_key(user, room_id, thread_root);
+	let copies = usize::from(*notify).saturating_add(usize::from(*highlight));
+
+	debug_assert!(!notify || counters.covers(room_id, user), "{user} unlocked");
+	debug_assert!(
+		!highlight || counters.covers_highlight(room_id, user),
+		"{user}'s highlights unlocked"
+	);
+
+	notification
+		.into_iter()
+		.chain(highlights)
+		.zip(repeat_n(key, copies))
 }
 
-#[implement(super::Service)]
-async fn increment_notificationcount(&self, room_id: &RoomId, user_id: &UserId) {
-	let db = &self.db.userroomid_notificationcount;
-	let key = (room_id.to_owned(), user_id.to_owned());
-	let _lock = self.notification_increment_mutex.lock(&key).await;
-
-	increment(db, (user_id, room_id)).await;
+fn counter_key(user: &UserId, room_id: &RoomId, thread_root: Option<&EventId>) -> KeyBuf {
+	match thread_root {
+		| None => serialize_key((user, room_id)),
+		| Some(root) => serialize_key((user, room_id, root)),
+	}
+	.expect("a counter key")
 }
 
-#[implement(super::Service)]
-async fn increment_highlightcount(&self, room_id: &RoomId, user_id: &UserId) {
-	let db = &self.db.userroomid_highlightcount;
-	let key = (room_id.to_owned(), user_id.to_owned());
-	let _lock = self.highlight_increment_mutex.lock(&key).await;
+/// Decodes a counter as read, zero when absent or unreadable.
+fn counted_value(count: Result<Handle<'_>>) -> u64 { count.deserialized().unwrap_or(0) }
 
-	increment(db, (user_id, room_id)).await;
+/// Stages each recipient's notification record at the event's position.
+///
+/// The record is stamped here, under the counter locks just before the
+/// commit, so its time follows the counts as it did when each recipient
+/// committed alone.
+#[implement(super::Service)]
+fn stage_records(&self, txn: Txn, recipients: Vec<Recipient>, pdu_id: RawPduId) -> Txn {
+	let PduId { shortroomid, count } = pdu_id.into();
+
+	debug_assert!(matches!(count, Count::Normal(_)), "an appended event's count is normal");
+
+	let (ts, count) = (now_millis(), count.into_unsigned());
+
+	recipients
+		.into_iter()
+		.fold(txn, |mut txn, Recipient { user, actions, .. }| {
+			let record = Notified {
+				ts,
+				sroomid: shortroomid,
+				tag: None,
+				actions,
+			};
+
+			txn.put(&self.db.useridcount_notification, (&user, count), Json(&record));
+			txn
+		})
 }
 
+/// Stages a queue row per queued destination, and a badge row per pushkey of a
+/// local sender.
+///
+/// The caller holds the returned badge counts until the write has committed,
+/// so no badge row's count retires before the row exists.
 #[implement(super::Service)]
-async fn increment_thread_notificationcount(
+fn stage_queues<Dests, Badges>(
 	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	thread_root: &EventId,
-) {
-	let db = &self.db.userroomid_notificationcount;
-	let key = (room_id.to_owned(), user_id.to_owned());
-	let _lock = self.notification_increment_mutex.lock(&key).await;
+	mut txn: Txn,
+	queued: Dests,
+	Placed { pdu, pdu_id }: Placed<'_>,
+	badges: Badges,
+) -> (Txn, Wakes, (Wakes, BadgeCounts))
+where
+	Dests: IntoIterator<Item = Destination>,
+	Badges: IntoIterator<Item = String>,
+{
+	let sending = &self.services.sending;
+	let alerts = sending.stage_pdu(&mut txn, queued, &pdu_id);
+	let badges = sending.stage_badges(&mut txn, pdu.sender(), badges);
 
-	increment_thread(db, (user_id, room_id, thread_root)).await;
+	(txn, alerts, badges)
 }
 
+/// Sends what an event's staged push owes once its write has committed: every
+/// email wake, then the alerts' wakes and the badges'.
+///
+/// The caller still holds the event's count, so each email wake samples a
+/// frontier below the event's notification, and a pusher whose cursor starts
+/// from that frontier includes the event in its first scan. No wake precedes
+/// its row, so none is lost to a sender finding the row absent.
 #[implement(super::Service)]
-async fn increment_thread_highlightcount(
-	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	thread_root: &EventId,
-) {
-	let db = &self.db.userroomid_highlightcount;
-	let key = (room_id.to_owned(), user_id.to_owned());
-	let _lock = self.highlight_increment_mutex.lock(&key).await;
+pub(crate) fn wake(&self, Pushed { alerts, badges, mails, _counts }: Pushed) {
+	for mail in mails {
+		self.wake_email(mail);
+	}
 
-	increment_thread(db, (user_id, room_id, thread_root)).await;
+	self.services.sending.wake(alerts);
+	self.services.sending.wake(badges);
 }
 
-async fn increment(db: &Arc<Map>, key: (&UserId, &RoomId)) {
-	let old: u64 = db.qry(&key).await.deserialized().unwrap_or(0);
-	let new = old.saturating_add(1);
-	db.put(key, new);
+#[implement(Verdicts)]
+fn merge(
+	mut self,
+	Verdict {
+		recipient,
+		reach: Reach { queued, mails },
+	}: Verdict,
+) -> Self {
+	self.recipients.extend(recipient);
+	self.queued.extend(queued);
+	self.mails.extend(mails);
+	self
 }
 
-async fn increment_thread(db: &Arc<Map>, key: (&UserId, &RoomId, &EventId)) {
-	let old: u64 = db.qry(&key).await.deserialized().unwrap_or(0);
-	let new = old.saturating_add(1);
-	db.put(key, new);
+#[implement(Reach)]
+fn with(mut self, target: Target) -> Self {
+	match target {
+		| Target::Queue(dest) => self.queued.push(dest),
+		| Target::Mail(pusher) => self.mails.push(pusher),
+	}
+
+	self
 }
