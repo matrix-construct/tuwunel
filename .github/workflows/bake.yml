@@ -58,6 +58,10 @@ on:
         type: number
         default: 128
         description: Limit number of concurrent jobs.
+      timeout_minutes:
+        type: number
+        default: 180
+        description: Cancel a job still running after this many minutes.
       verbose_env:
         type: string
         default: ${{vars.CI_VERBOSE_ENV || false}}
@@ -119,6 +123,7 @@ jobs:
       ${{matrix.sys_target}}
 
     runs-on: ["${{matrix.machine}}", "${{inputs.runner}}"]
+    timeout-minutes: ${{inputs.timeout_minutes}}
     strategy:
       fail-fast: ${{inputs.fail_fast}}
       max-parallel: ${{inputs.max-parallel}}

@@ -238,6 +238,7 @@ jobs:
     with:
       #bake_targets: '["unit-valgrind", "integ-valgrind"]'
       bake_targets: '["integ-valgrind"]'
+      timeout_minutes: 360
       cargo_profiles: '["bench"]' # use bench not release for debug syms
       feat_sets: '["all"]'
       rust_toolchains: '["nightly"]'
