@@ -125,7 +125,7 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 
 	self.services
 		.pusher
-		.redact_pdu(&pdu_id, event_id, &pdu)
+		.redact_pdu(&pdu_id, event_id, &pdu, reason.event_id())
 		.await;
 
 	self.services.sticky.unindex(&pdu_id);
@@ -147,7 +147,7 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 		.map_async(|root| {
 			self.services
 				.threads
-				.redacted_reply_root(root, &pdu_id, event_id)
+				.redacted_reply_root(root, &pdu_id, event_id, reason)
 		})
 		.await
 		.flatten();

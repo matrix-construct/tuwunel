@@ -145,10 +145,11 @@ async fn index_row(&self, Row { key, child }: Row) {
 
 /// The `relatesto_typed` key an event is indexed under, if any.
 ///
-/// Only an `m.replace` or `m.reference` relation is indexed, and only as
-/// [`Service::add_typed_relation`] indexes it. Unlike that live path, the
-/// parent's mapping is decoded without trusting it, so a damaged one is reported
-/// rather than panicking. A lookup failing other than as absent is returned.
+/// Only an `m.replace` or `m.reference` relation to an event in the same room
+/// is indexed, and only as [`Service::add_typed_relation`] indexes it. Unlike
+/// that live path, the parent's mapping is decoded without trusting it, so a
+/// damaged one is reported rather than panicking. A lookup failing other than
+/// as absent is returned.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn typed_relation_key(&self, pdu_id: PduId, pdu: &Pdu) -> Result<Derived> {
@@ -180,6 +181,10 @@ pub(crate) async fn typed_relation_key(&self, pdu_id: PduId, pdu: &Pdu) -> Resul
 	let Some(parent_id) = parent_id else {
 		return Ok(Derived::UnreadableParent(parent));
 	};
+
+	if parent_id.shortroomid() != pdu_id.shortroomid.to_be_bytes() {
+		return Ok(Derived::Unindexed);
+	}
 
 	let key = indexed_key(pdu_id.shortroomid, parent_id.pdu_count(), tag, pdu, pdu_id.count);
 

@@ -6,16 +6,16 @@ use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
 	implement,
-	result::NotFound,
 	utils::{
 		stream::{ReadyExt, TryIgnore},
 		u64_from_u8,
 	},
 };
+use tuwunel_database::Txn;
 use tuwunel_matrix::{Event, PduCount, PduId, RawPduId};
 
 use super::Service;
-use crate::rooms::short::ShortRoomId;
+use crate::rooms::short::{ShortEventId, ShortRoomId};
 
 /// `relatesto_typed` key buffer, sized to the writer's fixed length.
 ///
@@ -24,6 +24,17 @@ use crate::rooms::short::ShortRoomId;
 pub(crate) type Key = ArrayVec<u8, KEY_LEN>;
 
 type Prefix = ArrayVec<u8, PREFIX_LEN>;
+
+/// An arriving event's `m.replace` or `m.reference` relation, read before the
+/// event's count is taken.
+///
+/// Staging it takes the child event and both events' positions, which the
+/// append knows by then, so nothing is read once the event's count is taken.
+#[derive(Clone, Copy)]
+pub(crate) struct Relation {
+	tag: Tag,
+	child_short: ShortEventId,
+}
 
 /// What deriving an event's `relatesto_typed` row from storage found.
 ///
@@ -44,7 +55,7 @@ pub(crate) enum Derived {
 /// parent `RawPduId` and the child's ts. Stable on-disk format; the explicit
 /// discriminants are permanent and must stay distinct.
 #[derive(Clone, Copy)]
-pub(super) enum Tag {
+pub(crate) enum Tag {
 	Replace = 0x01,
 	Reference = 0x02,
 }
@@ -68,10 +79,12 @@ pub(super) const KEY_LEN: usize = PREFIX_LEN + size_of::<u64>() * 2;
 /// `relatesto_typed` key: byte offset of the child `PduCount` (the key tail).
 pub(super) const CHILD_COUNT_OFFSET: usize = KEY_LEN - size_of::<u64>();
 
-/// Maintain the `rel_type`-aware relation index for an `m.replace` or
-/// `m.reference` child of `parent`. The row is keyed by the parent so a serve
-/// of `parent` seeks its newest edit (or its references) without loading
-/// non-matching children. Indexed unconditionally; only the read fold is gated.
+/// Commits the typed relation row of an `m.replace` or `m.reference` child.
+///
+/// An event committing it with its row reads it through `typed_relation` and
+/// stages it through `stage_typed_relation` instead. Any other relation type, a
+/// backfilled event on either side, or a parent not stored in the child's room
+/// or whose lookup fails, is not indexed.
 #[implement(Service)]
 #[tracing::instrument(skip(self, child), level = "debug")]
 pub async fn add_typed_relation<E: Event>(
@@ -82,51 +95,72 @@ pub async fn add_typed_relation<E: Event>(
 	child: &E,
 	rel_type: RelationType,
 ) {
-	let Ok(Some(key)) = self
-		.relation_key(shortroomid, child_count, parent, child, &rel_type)
-		.await
-	else {
+	let (Some(tag), PduCount::Normal(_)) = (tag(&rel_type), child_count) else {
 		return;
 	};
 
-	let child_short = self
-		.services
-		.short
-		.get_or_create_shorteventid(child.event_id())
-		.await;
-
-	self.db
-		.relatesto_typed
-		.aput_raw::<KEY_LEN, _, _>(key.as_slice(), child_short.to_be_bytes());
-}
-
-/// The key an `m.replace` or `m.reference` child of `parent` is indexed under.
-///
-/// Another relation type, a parent not stored, or a backfilled event on either
-/// side gives `None`. A parent lookup failing other than as absent is returned.
-#[implement(Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-pub(super) async fn relation_key<E: Event>(
-	&self,
-	shortroomid: ShortRoomId,
-	child_count: PduCount,
-	parent: &EventId,
-	child: &E,
-	rel_type: &RelationType,
-) -> Result<Option<Key>> {
-	let Some(tag) = tag(rel_type) else {
-		return Ok(None);
+	let Ok(parent_id) = self.services.timeline.get_pdu_id(parent).await else {
+		return;
 	};
 
-	let key = self
-		.services
-		.timeline
-		.get_pdu_count(parent)
-		.await
-		.optional()?
-		.and_then(|parent_count| indexed_key(shortroomid, parent_count, tag, child, child_count));
+	let same_room = parent_id.shortroomid() == shortroomid.to_be_bytes();
+	let (true, parent_count @ PduCount::Normal(_)) = (same_room, parent_id.pdu_count()) else {
+		return;
+	};
 
-	Ok(key)
+	let child_short = self.child_short(child).await;
+
+	if let Some(key) = indexed_key(shortroomid, parent_count, tag, child, child_count) {
+		self.db
+			.relatesto_typed
+			.insert(&key, child_short.to_be_bytes());
+	}
+}
+
+/// Reads what indexing `child` as a `rel_type` child needs, before its count is
+/// taken.
+///
+/// Only an `m.replace` or `m.reference` child is indexed; any other gives
+/// `None`. The child's short ID is allocated now, in its own write, so the
+/// caller first checks that the parent is not backfilled.
+#[implement(Service)]
+#[tracing::instrument(skip(self, child), level = "debug")]
+pub(crate) async fn typed_relation<E: Event>(
+	&self,
+	child: &E,
+	rel_type: &RelationType,
+) -> Option<Relation> {
+	let tag = tag(rel_type)?;
+	let child_short = self.child_short(child).await;
+
+	Some(Relation { tag, child_short })
+}
+
+/// Stages the row of `relation` for its child at `child_id`, under the event at
+/// `parent_count`, into `txn`.
+///
+/// The row is keyed by the parent, so a serve of the parent seeks its newest
+/// edit (or its references) without loading non-matching children. Indexed
+/// unconditionally; only the read fold is gated. A backfilled event on either
+/// side is not indexed.
+#[implement(Service)]
+pub(crate) fn stage_typed_relation<E: Event>(
+	&self,
+	txn: Txn,
+	relation: Relation,
+	parent_count: PduCount,
+	child: &E,
+	child_id: PduId,
+) -> Txn {
+	let Relation { tag, child_short } = relation;
+	let PduId { shortroomid, count } = child_id;
+
+	indexed_key(shortroomid, parent_count, tag, child, count)
+		.into_iter()
+		.fold(txn, |mut txn, key| {
+			txn.insert_raw(&self.db.relatesto_typed, key, child_short.to_be_bytes());
+			txn
+		})
 }
 
 pub(super) fn tag(rel_type: &RelationType) -> Option<Tag> {
@@ -135,6 +169,14 @@ pub(super) fn tag(rel_type: &RelationType) -> Option<Tag> {
 		| RelationType::Reference => Some(Tag::Reference),
 		| _ => None,
 	}
+}
+
+#[implement(Service)]
+async fn child_short<E: Event>(&self, child: &E) -> ShortEventId {
+	self.services
+		.short
+		.get_or_create_shorteventid(child.event_id())
+		.await
 }
 
 /// The key a relation is indexed under, once its parent's position is known.
@@ -156,7 +198,7 @@ pub(super) fn indexed_key<E: Event>(
 	Some(key(shortroomid, parent_count, tag, child_ts, child_count))
 }
 
-pub(super) fn key(
+pub(crate) fn key(
 	shortroomid: ShortRoomId,
 	parent: PduCount,
 	tag: Tag,

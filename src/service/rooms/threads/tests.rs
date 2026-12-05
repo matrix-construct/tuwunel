@@ -1,12 +1,55 @@
-use ruma::{CanonicalJsonObject, events::AnySyncMessageLikeEvent, serde::Raw, uint};
-use serde_json::json;
+use ruma::{
+	CanonicalJsonObject, event_id, events::AnySyncMessageLikeEvent, room_id, serde::Raw, uint,
+	user_id,
+};
+use serde_json::{from_value, json};
 use tuwunel_core::utils::u64_from_u8;
-use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
+use tuwunel_matrix::{
+	Pdu,
+	pdu::{PduCount, PduId, RawPduId},
+};
 
-use super::summary::update_thread_bundle_raw;
+use super::{may_root_thread, recording::may_root_in, summary::update_thread_bundle_raw};
+use crate::test_utils::{pdu_json, with_state_key};
 
 mod append;
 mod redact;
+
+#[test]
+fn stored_and_decoded_events_agree_on_thread_root_eligibility() {
+	let room = room_id!("!room:localhost");
+	let thread = json!({ "rel_type": "m.thread", "event_id": "$root:localhost" });
+	let reply = json!({ "m.in_reply_to": { "event_id": "$root:localhost" } });
+	let contents = [
+		json!({ "body": "plain" }),
+		json!({ "body": "reply", "m.relates_to": reply }),
+		json!({ "body": "threaded", "m.relates_to": thread }),
+		json!({ "body": "null", "m.relates_to": null }),
+		json!({ "body": "untyped", "m.relates_to": { "rel_type": null } }),
+		json!({ "body": "custom", "m.relates_to": { "rel_type": 5 } }),
+		json!({ "body": "string", "m.relates_to": "$root:localhost" }),
+		json!({ "body": "array", "m.relates_to": [thread] }),
+		json!("no object"),
+		json!([null]),
+	];
+
+	let (event_id, sender) = (event_id!("$row:localhost"), user_id!("@a:localhost"));
+	let rows = contents.iter().flat_map(|content| {
+		let message = pdu_json(event_id, room, sender, "m.room.message", content);
+		let state = with_state_key(message.clone(), "");
+
+		[message, state]
+	});
+
+	for row in rows {
+		let row: CanonicalJsonObject = from_value(row).expect("a canonical row");
+		let (here, elsewhere) = (may_root_in(&row, room), may_root_in(&row, room_id!("!b:x")));
+		let pdu = Pdu::from_object(row).expect("a decodable event");
+
+		assert_eq!(here, may_root_thread(&pdu), "{pdu:?}");
+		assert!(!elsewhere, "another room: {pdu:?}");
+	}
+}
 
 #[test]
 fn backfilled_activity_key_sorts_before_normal() {
@@ -42,7 +85,7 @@ fn latest_count_value_round_trips() {
 
 #[test]
 fn thread_bundle_update_preserves_valid_siblings() {
-	let mut unsigned: CanonicalJsonObject = serde_json::from_value(json!({
+	let mut unsigned: CanonicalJsonObject = from_value(json!({
 		"age": 4612,
 		"m.relations": {
 			"m.replace": { "event_id": "$edit:example.com" },
@@ -56,7 +99,7 @@ fn thread_bundle_update_preserves_valid_siblings() {
 	}))
 	.expect("test unsigned data should be canonical JSON");
 
-	let latest_event: Raw<AnySyncMessageLikeEvent> = serde_json::from_value(json!({
+	let latest_event: Raw<AnySyncMessageLikeEvent> = from_value(json!({
 		"type": "m.room.message",
 		"content": { "msgtype": "m.text", "body": "latest" },
 		"event_id": "$latest:example.com",
@@ -82,7 +125,7 @@ fn thread_bundle_update_preserves_valid_siblings() {
 
 #[test]
 fn thread_bundle_update_repairs_fields_without_clearing_siblings() {
-	let mut unsigned: CanonicalJsonObject = serde_json::from_value(json!({
+	let mut unsigned: CanonicalJsonObject = from_value(json!({
 		"m.relations": {
 			"m.thread": {
 				"count": "invalid",
@@ -94,7 +137,7 @@ fn thread_bundle_update_repairs_fields_without_clearing_siblings() {
 	}))
 	.expect("test unsigned data should be canonical JSON");
 
-	let latest_event: Raw<AnySyncMessageLikeEvent> = serde_json::from_value(json!({
+	let latest_event: Raw<AnySyncMessageLikeEvent> = from_value(json!({
 		"type": "m.room.message",
 		"content": { "msgtype": "m.text", "body": "latest" },
 		"event_id": "$latest:example.com",

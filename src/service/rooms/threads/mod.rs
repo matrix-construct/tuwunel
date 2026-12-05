@@ -1,4 +1,4 @@
-use std::{pin::pin, sync::Arc};
+use std::{iter::once, pin::pin, sync::Arc};
 
 use futures::{
 	Stream, StreamExt, TryFutureExt, TryStreamExt,
@@ -27,14 +27,11 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-pub(crate) use self::{recording::Recording, summary::thread_bundle_mut};
-use self::{
-	recording::new_recording,
-	summary::{
-		counts_replies, omit_thread_latest, set_thread_count, set_thread_latest, thread_bundle,
-		thread_count, thread_latest, thread_reply_json,
-	},
+use self::summary::{
+	counts_replies, omit_thread_latest, restart_thread_bundle, set_thread_count,
+	set_thread_latest, thread_bundle, thread_count, thread_latest, thread_reply_json,
 };
+pub(crate) use self::{recording::Recording, summary::thread_bundle_mut};
 use crate::{
 	integrity::undecodable_as,
 	rooms::{
@@ -87,6 +84,11 @@ pub(crate) struct RedactedRoot {
 
 	/// The activity row listing an emptied thread, when its pointer was read.
 	activity: Option<RawPduId>,
+
+	/// The redaction's sender, when the redaction's own reply is all the
+	/// thread has left; the participants start again from the root's sender
+	/// and it.
+	restart_sender: Option<OwnedUserId>,
 }
 
 /// A thread root's stored summary set against its replies.
@@ -223,13 +225,14 @@ impl Service {
 		self.get_thread_id(&pdu).await
 	}
 
-	/// Records a reply in the thread rooted at `root_event_id`.
+	/// Records a reply in the thread rooted at `root_event_id`, in one write.
 	///
 	/// The root's stored `m.thread` summary counts the reply as its latest, the
 	/// reply's sender joins the participants, and a timeline reply lists the
 	/// thread at its position. A root in another room, a state event or a
 	/// relation's child roots no thread, so nothing is recorded, while the reply
-	/// itself is still accepted (MSC3440).
+	/// itself is still accepted (MSC3440). The caller holds the room's state and
+	/// insert locks from the root's lookup through the write.
 	pub async fn add_to_thread<E>(
 		&self,
 		root_event_id: &EventId,
@@ -243,97 +246,16 @@ impl Service {
 			.services
 			.timeline
 			.get_pdu_id(root_event_id)
-			.map_err(|e| err!(Request(InvalidParam("Invalid event_id in thread message: {e:?}"))))
-			.await?;
+			.await;
 
-		let root_pdu = self
-			.services
-			.timeline
-			.get_pdu_from_id(&root_id)
-			.map_err(|e| err!(Request(InvalidParam("Thread root not found: {e:?}"))))
-			.await?;
-
-		if root_pdu.room_id() != event.room_id() || !may_root_thread(&root_pdu) {
+		let Some(recording) = self.thread_reply(root_id, event).await? else {
 			return Ok(());
-		}
+		};
 
-		let root = self
-			.services
-			.timeline
-			.get_pdu_json_from_id(&root_id)
-			.map_err(|e| err!(Request(InvalidParam("Thread root pdu not found: {e:?}"))))
-			.await?;
-
-		let rewritten = false;
-		let recording = new_recording(root_id, root, rewritten)
-			.recorded(pdu_id.pdu_count(), event.sender())
-			.summarized(event);
-
-		let recording = self.with_participants(recording).await;
+		let recording = recording.replied(pdu_id.pdu_count(), event);
 
 		self.recording_txn(recording).execute();
 		Ok(())
-	}
-
-	/// Returns the root row changed by redacting a counted thread reply.
-	///
-	/// The caller holds the room lock while the count decreases and the latest
-	/// reply is replaced. A bounded miss omits the latest event while preserving
-	/// the count; when no reply remains, the whole bundle is removed and the
-	/// result carries what unlisting the thread needs. Missing roots and unchanged
-	/// summaries return `None`; storage errors are logged.
-	pub(crate) async fn redacted_reply_root(
-		&self,
-		root_event_id: &EventId,
-		reply_id: &RawPduId,
-		reply_event_id: &EventId,
-	) -> Option<RedactedRoot> {
-		matches!(reply_id.pdu_count(), PduCount::Normal(_)).into_option()?;
-
-		let root_id = self
-			.services
-			.timeline
-			.get_pdu_id(root_event_id)
-			.await
-			.optional()
-			.log_err()
-			.ok()??;
-
-		root_id
-			.shortroomid()
-			.eq(&reply_id.shortroomid())
-			.into_option()?;
-
-		let root = self.summary_root(&root_id).await?;
-		let count = thread_count(&root).and_then(|count| count.checked_sub(uint!(1)));
-		let replace =
-			thread_latest(&root).is_some_and(|latest| latest == reply_event_id.as_str());
-
-		let latest = replace
-			.then_async(|| self.latest_thread_reply(root_id, reply_event_id))
-			.await;
-
-		let latest = latest.map(|latest| latest.log_err().ok().flatten());
-
-		let changed = count.is_some() || latest.is_some();
-
-		changed.into_option()?;
-
-		let root = set_thread_count(root, count);
-		let pdu = match (count, latest) {
-			| (Some(count), _) if count == uint!(0) => set_thread_latest(root, None),
-			| (_, None) => root,
-			| (_, Some(None)) => omit_thread_latest(root),
-			| (_, Some(Some(latest))) => set_thread_latest(root, Some(latest)),
-		};
-
-		let emptied = !counts_replies(&pdu);
-		let activity = emptied
-			.then_async(|| self.listed_activity(root_id))
-			.await
-			.flatten();
-
-		Some(RedactedRoot { id: root_id, pdu, emptied, activity })
 	}
 
 	pub fn threads_until<'a>(
@@ -574,14 +496,103 @@ impl Service {
 	}
 }
 
+/// Returns the root row changed by redacting a counted thread reply.
+///
+/// The caller holds the room lock while the count decreases and the latest
+/// reply is replaced. A bounded miss omits the latest event while preserving
+/// the count; when no reply remains, the whole bundle is removed and the result
+/// carries what unlisting the thread needs. When `reason` has a readable
+/// position, the search for a new latest reply starts below it, so its row
+/// spends none of the search's limit. When
+/// `reason` is the sole remaining reply, it supplies the new summary and its
+/// sender joins the root's in the participant list. Missing roots and unchanged
+/// summaries return `None`; failed reads of the root and of the latest reply
+/// are logged.
+#[implement(Service)]
+pub(crate) async fn redacted_reply_root<E: Event>(
+	&self,
+	root_event_id: &EventId,
+	reply_id: &RawPduId,
+	reply_event_id: &EventId,
+	reason: &E,
+) -> Option<RedactedRoot> {
+	matches!(reply_id.pdu_count(), PduCount::Normal(_)).into_option()?;
+
+	let root_id = self
+		.services
+		.timeline
+		.get_pdu_id(root_event_id)
+		.await
+		.optional()
+		.log_err()
+		.ok()??;
+
+	root_id
+		.shortroomid()
+		.eq(&reply_id.shortroomid())
+		.into_option()?;
+
+	let redaction_id = reason.event_id();
+	let root = self.summary_root(&root_id).await?;
+	let count = thread_count(&root).and_then(|count| count.checked_sub(uint!(1)));
+	let stored_latest = thread_latest(&root);
+	let replace = stored_latest == Some(reply_event_id.as_str());
+	let search = replace && count != Some(uint!(0));
+	let latest = search
+		.then_async(|| self.latest_thread_reply(root_id, reply_event_id, redaction_id))
+		.await;
+
+	let latest = latest.map(|latest| latest.log_err().ok().flatten());
+
+	let changed = count.is_some() || latest.is_some();
+
+	changed.into_option()?;
+
+	let restart = latest.is_none()
+		&& count == Some(uint!(1))
+		&& stored_latest == Some(redaction_id.as_str());
+
+	let pdu = match (count, latest) {
+		| (Some(count), _) if count == uint!(0) => set_thread_latest(root, None),
+		| _ if restart => restart_thread_bundle(root),
+		| (_, None) => set_thread_count(root, count),
+		| (_, Some(None)) => omit_thread_latest(set_thread_count(root, count)),
+		| (_, Some(Some(latest))) =>
+			set_thread_latest(set_thread_count(root, count), Some(latest)),
+	};
+
+	let emptied = !counts_replies(&pdu);
+	let restart_sender = restart.then(|| reason.sender().to_owned());
+	let activity = emptied
+		.then_async(|| self.listed_activity(root_id))
+		.await
+		.flatten();
+
+	Some(RedactedRoot {
+		id: root_id,
+		pdu,
+		emptied,
+		activity,
+		restart_sender,
+	})
+}
+
 /// Stages the root row a reply's redaction rewrote.
 ///
 /// An emptied thread leaves the thread list, and its participants go with it
-/// so a later reply starts the thread afresh. Older activity rows the list
-/// has not reaped yet stay behind unlisted until a later reply or a rebuild.
+/// so a later reply starts the thread afresh. When the redaction is the sole
+/// remaining reply, the participant list starts again with the root's sender
+/// and the redaction's. Older activity rows the list has not reaped yet stay
+/// behind unlisted until a later reply or a rebuild.
 #[implement(Service)]
 pub(crate) fn stage_redacted_root(&self, txn: &mut Txn, root: &RedactedRoot) {
-	let RedactedRoot { id, pdu, emptied, activity } = root;
+	let RedactedRoot {
+		id,
+		pdu,
+		emptied,
+		activity,
+		restart_sender,
+	} = root;
 
 	self.services
 		.timeline
@@ -594,6 +605,19 @@ pub(crate) fn stage_redacted_root(&self, txn: &mut Txn, root: &RedactedRoot) {
 
 	if let Some(activity) = activity {
 		txn.del_raw(&self.db.threadactivityid_rootid, activity);
+	}
+
+	if let Some(sender) = restart_sender {
+		let root_sender = pdu
+			.get("sender")
+			.and_then(CanonicalJsonValue::as_str)
+			.map(str::as_bytes);
+
+		let participants = root_sender
+			.into_iter()
+			.chain(once(sender.as_bytes()));
+
+		self.update_participants(txn, id, participants);
 	}
 }
 
@@ -624,11 +648,17 @@ async fn try_summary_root(&self, root_id: &RawPduId) -> Result<Option<CanonicalJ
 		.optional()
 }
 
+/// The newest unredacted reply but `excluding`, as a summary's latest event.
+///
+/// The walk starts below `reason`, whose relation rows commit before the
+/// rewrite reading them, so they spend none of its limit; a `reason` without a
+/// readable position starts it at the newest row.
 #[implement(Service)]
 async fn latest_thread_reply(
 	&self,
 	root_id: RawPduId,
 	excluding: &EventId,
+	reason: &EventId,
 ) -> Result<Option<CanonicalJsonValue>> {
 	let limit = self
 		.services
@@ -638,8 +668,15 @@ async fn latest_thread_reply(
 		.redaction
 		.thread_latest_reply_search_limit;
 
+	let below = self
+		.services
+		.timeline
+		.get_pdu_count(reason)
+		.await
+		.ok();
+
 	let replies = self
-		.thread_replies(root_id, limit)
+		.walk_thread_replies(root_id, Direction::Backward, below, limit)
 		.ready_try_filter(|(_, pdu)| pdu.event_id != excluding);
 
 	pin!(replies)
@@ -659,10 +696,10 @@ pub(crate) fn thread_replies(
 	root_id: RawPduId,
 	limit: usize,
 ) -> impl Stream<Item = Result<(PduCount, Pdu)>> + Send + '_ {
-	self.walk_thread_replies(root_id, Direction::Backward, limit)
+	self.walk_thread_replies(root_id, Direction::Backward, None, limit)
 }
 
-/// Walks a thread's unredacted replies in `dir` order.
+/// Walks a thread's unredacted replies in `dir` order, past `from` if given.
 ///
 /// It reads at most `limit` relation rows of the root, as
 /// [`Service::thread_replies`] does newest first.
@@ -671,6 +708,7 @@ fn walk_thread_replies(
 	&self,
 	root_id: RawPduId,
 	dir: Direction,
+	from: Option<PduCount>,
 	limit: usize,
 ) -> impl Stream<Item = Result<(PduCount, Pdu)>> + Send + '_ {
 	let PduId { shortroomid, count } = root_id.into();
@@ -680,7 +718,7 @@ fn walk_thread_replies(
 		.try_get_relations_limited(RelationQuery {
 			shortroomid,
 			target: count,
-			from: None,
+			from,
 			dir,
 			user_id: None,
 			limit,

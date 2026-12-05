@@ -13,10 +13,7 @@ use ruma::{
 use serde::Serialize;
 use tuwunel_core::{
 	debug_warn, implement,
-	utils::{
-		BoolExt,
-		stream::{TryReadyExt, automatic_width},
-	},
+	utils::{BoolExt, stream::automatic_width},
 };
 use tuwunel_database::{Deserialized, Map};
 use tuwunel_matrix::{
@@ -52,6 +49,7 @@ struct Redacted<'a> {
 	shortroomid: ShortRoomId,
 	count: u64,
 	thread_root: Option<&'a EventId>,
+	redaction: Option<Count>,
 }
 
 /// Takes a redacted event out of each local member's unread counts.
@@ -60,7 +58,8 @@ struct Redacted<'a> {
 /// notification record for the event is removed, and the counts the event
 /// raised drop by one while they still count it. Removing the record first
 /// makes a second redaction of the event a no-op. Runs before
-/// `timeline::redact_pdu` strips the relations the thread lookup reads.
+/// `timeline::redact_pdu` strips the relations the thread lookup reads, and
+/// after `redaction`, the redacting event, has committed its own relations.
 #[implement(super::Service)]
 #[tracing::instrument(name = "redact", level = "debug", skip_all)]
 pub(crate) async fn redact_pdu(
@@ -68,6 +67,7 @@ pub(crate) async fn redact_pdu(
 	pdu_id: &RawPduId,
 	event_id: &EventId,
 	pdu: &CanonicalJsonObject,
+	redaction: &EventId,
 ) {
 	let PduId { shortroomid, count: Count::Normal(count) } = (*pdu_id).into() else {
 		return;
@@ -80,11 +80,20 @@ pub(crate) async fn redact_pdu(
 	};
 
 	let thread_root = self.services.threads.get_thread_id(&pdu).await;
+
+	// Only a thread's reply walk reads the redaction's position.
+	let redaction = thread_root
+		.is_some()
+		.then_async(|| self.services.timeline.get_pdu_count(redaction))
+		.await
+		.and_then(Result::ok);
+
 	let redacted = Redacted {
 		room_id: pdu.room_id(),
 		shortroomid,
 		count,
 		thread_root: thread_root.as_deref(),
+		redaction,
 	};
 
 	self.services
@@ -234,19 +243,19 @@ async fn still_counted(
 ///
 /// The counter holds the thread's latest notifying events, so the redacted
 /// reply is among them exactly while fewer than `value` later replies raised
-/// it for the user. At most `thread_latest_reply_search_limit` relation rows
-/// are read; a walk that uses them all, or fails to read one, returns false,
-/// as does an unknown or backfilled root, which holds no relations. Only
-/// direct thread replies are seen, while the thread bucket takes any event
-/// within three relation hops of the root, so a notifying event that joins it
-/// by such a hop can leave the count one low.
+/// it for the user. Reading `thread_latest_reply_search_limit` relation rows, a
+/// failed row read, or an unknown or backfilled root yields false. When the
+/// redaction relates to the root, its own row has already committed and spends
+/// none of that budget. Only direct thread replies are seen, while the thread
+/// bucket takes any event within three relation hops of the root, so a
+/// notifying event that joins it by such a hop can leave the count one low.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn counted_by_replies(
 	&self,
 	counter: Counter<'_>,
 	user: &UserId,
-	Redacted { shortroomid, count, .. }: Redacted<'_>,
+	Redacted { shortroomid, count, redaction, .. }: Redacted<'_>,
 	root: &EventId,
 	value: u64,
 ) -> bool {
@@ -263,32 +272,38 @@ async fn counted_by_replies(
 		.redaction
 		.thread_latest_reply_search_limit;
 
-	// Err ends the walk: the limit was reached or a row failed to read.
+	let rows = budget.saturating_add(usize::from(redaction.is_some()));
+
+	// A settled negative or an inconclusive walk ends it in Err, keeping the count.
 	let walk = self
 		.services
 		.pdu_metadata
-		.relation_counts(root, Some(Count::Normal(count)), Direction::Forward, budget)
+		.relation_counts(root, Some(Count::Normal(count)), Direction::Forward, rows)
 		.inspect_err(|error| debug_warn!(%error, "Relation read failed, count kept"))
 		.map_err(drop)
-		.and_then(async |reply| {
+		.try_fold((0_usize, 0_usize), async |(seen, later), reply| {
+			let seen = seen.saturating_add(usize::from(Some(reply) != redaction));
+
+			// Reaching the budget leaves the refund undecided, so this row needs no
+			// notification lookup.
+			if seen >= budget {
+				return Err(());
+			}
+
 			let raised = self
 				.raised_by_reply(counter, user, shortroomid, reply)
 				.await;
 
-			Ok(raised)
-		})
-		.ready_try_fold((0_usize, 0_usize), |(seen, later), raised: bool| {
 			let later = later.saturating_add(usize::from(raised));
 
 			later
 				.lt(&limit)
-				.then_some((seen.saturating_add(1), later))
+				.then_some((seen, later))
 				.ok_or(())
 		})
 		.await;
 
-	// A walk the budget ended may have missed the replies that settle it.
-	walk.is_ok_and(|(seen, later)| seen < budget && later < limit)
+	walk.is_ok()
 }
 
 /// Whether a reply raised the counter for the user as a direct thread reply.
@@ -492,8 +507,11 @@ mod tests {
 	///
 	/// With a three-row budget, a highlighted reply followed by four or by
 	/// exactly three notifying but unhighlighted replies keeps its highlight,
-	/// since the rows read reach no verdict. One followed by two is settled
-	/// and comes off.
+	/// since the rows read reach no verdict. Two later replies clear the
+	/// highlight, and a redaction that also replies in the thread leaves that
+	/// outcome unchanged, because its own row spends none of the budget. A
+	/// redaction whose own reply raised the highlight is a later reply that
+	/// raised it, so the highlight it may account for stays.
 	#[tokio::test]
 	async fn redaction_keeps_a_count_the_reply_budget_cannot_settle() -> Result {
 		let config =
@@ -548,6 +566,33 @@ mod tests {
 			}
 		}
 
+		let own_root = event_id!("$own:localhost");
+
+		store_pdu(services, room_id, 110, own_root, &text);
+		highlights.put((user, room_id, own_root), 1_u64);
+
+		for (count, event_id, actions) in [
+			(120, event_id!("$reply120:localhost"), highlight.as_slice()),
+			(130, event_id!("$reply130:localhost"), notifies.as_slice()),
+			(131, event_id!("$reply131:localhost"), notifies.as_slice()),
+			(132, event_id!("$redaction132:localhost"), notifies.as_slice()),
+		] {
+			store_reply(services, (own_root, 110), (event_id, count), "m.thread", actions);
+		}
+
+		let raising_root = event_id!("$raising:localhost");
+
+		store_pdu(services, room_id, 160, raising_root, &text);
+		highlights.put((user, room_id, raising_root), 1_u64);
+
+		for (count, event_id, actions) in [
+			(170, event_id!("$reply170:localhost"), highlight.as_slice()),
+			(180, event_id!("$reply180:localhost"), notifies.as_slice()),
+			(182, event_id!("$redaction182:localhost"), highlight.as_slice()),
+		] {
+			store_reply(services, (raising_root, 160), (event_id, count), "m.thread", actions);
+		}
+
 		last_reads.put((room_id, user), 200_u64);
 
 		for (root, _, highlighted, _, expected) in threads {
@@ -559,6 +604,32 @@ mod tests {
 
 			assert_eq!(count, expected, "after {highlighted}");
 		}
+
+		let threaded_redaction = Redacted {
+			redaction: Some(Count::Normal(132)),
+			..redacted(room_id, 120, Some(own_root))
+		};
+
+		pusher
+			.redact_pdu_for_user(user, threaded_redaction)
+			.await;
+
+		let count = stored(highlights, (user, room_id, own_root)).await?;
+
+		assert_eq!(count, 0, "the redaction's own row is read without using the budget");
+
+		let raising_redaction = Redacted {
+			redaction: Some(Count::Normal(182)),
+			..redacted(room_id, 170, Some(raising_root))
+		};
+
+		pusher
+			.redact_pdu_for_user(user, raising_redaction)
+			.await;
+
+		let count = stored(highlights, (user, room_id, raising_root)).await?;
+
+		assert_eq!(count, 1, "a redaction whose reply raised the highlight keeps it");
 
 		Ok(())
 	}
@@ -592,6 +663,7 @@ mod tests {
 			shortroomid: SHORTROOMID,
 			count,
 			thread_root,
+			redaction: None,
 		}
 	}
 

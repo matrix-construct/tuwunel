@@ -12,6 +12,7 @@ mod create;
 mod pdus;
 mod purge;
 mod redact;
+mod related;
 
 #[cfg(test)]
 mod tests;
@@ -93,7 +94,10 @@ pub struct Service {
 	/// room. Never acquire an outer mutex while holding this guard. Room
 	/// deletion takes it after its obligations sweep and holds it until the
 	/// room's short id is deleted, so a backfill, which holds no state mutex,
-	/// rechecks the short id under it before placing an event.
+	/// rechecks the short id under it before placing an event. An append reads
+	/// its relations under it, and a history purge deletes each event's row
+	/// under it, so neither a backfill nor a purge changes an event the append
+	/// read before the append's write commits.
 	pub mutex_insert: RoomMutexMap,
 
 	/// Serializes the evaluation of one event, whichever path it arrives by.
@@ -147,11 +151,6 @@ pub(crate) struct ExtractRelatesTo {
 #[derive(Clone, Debug, Deserialize)]
 struct ExtractEventId {
 	event_id: OwnedEventId,
-}
-#[derive(Clone, Debug, Deserialize)]
-struct ExtractRelatesToEventId {
-	#[serde(rename = "m.relates_to")]
-	relates_to: ExtractEventId,
 }
 
 /// A message's `body`.

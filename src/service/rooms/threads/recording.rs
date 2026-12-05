@@ -10,9 +10,10 @@ use std::{
 	ops::ControlFlow::{Break, Continue},
 };
 
-use ruma::{CanonicalJsonObject, CanonicalJsonValue, UInt, UserId, api::Direction, uint};
+use futures::TryFutureExt;
+use ruma::{CanonicalJsonObject, CanonicalJsonValue, RoomId, UInt, UserId, api::Direction, uint};
 use tuwunel_core::{
-	Result, implement,
+	Result, err, implement,
 	itertools::Either::{Left, Right},
 	smallvec::{SmallVec, smallvec},
 	utils::{BoolExt, stream::TryReadyExt},
@@ -102,7 +103,7 @@ pub(crate) async fn adoption(
 	}
 
 	let (recording, latest) = self
-		.walk_thread_replies(root_id, Direction::Forward, usize::MAX)
+		.walk_thread_replies(root_id, Direction::Forward, None, usize::MAX)
 		.ready_try_fold((recording, None), |(recording, _), (count, reply)| {
 			let recording = recording.walked(count, reply.sender());
 
@@ -120,10 +121,121 @@ pub(crate) async fn adoption(
 	Ok(recording)
 }
 
+/// Reads what recording a reply needs, before the reply's count is taken.
+///
+/// `root_id` is the lookup of the thread's root. An ineligible root, as
+/// `add_to_thread` describes, gives `None`; a failed lookup, or a root whose row
+/// cannot be read, is an error. The caller holds both room locks from the
+/// lookup through the reply's commit: the state lock, as every writer of a
+/// root's summary, participants and listing does, and the insert lock, under
+/// which a backfill places a root and a purge deletes one. A reply naming
+/// itself as its root is the caller's to skip: its row is not committed yet,
+/// and replying makes it a relation's child.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn thread_reply<E: Event>(
+	&self,
+	root_id: Result<RawPduId>,
+	event: &E,
+) -> Result<Option<Recording<'_>>> {
+	let root_id = root_id
+		.map_err(|e| err!(Request(InvalidParam("Invalid event_id in thread message: {e:?}"))))?;
+
+	let root = self
+		.services
+		.timeline
+		.get_pdu_json_from_id(&root_id)
+		.map_err(|e| err!(Request(InvalidParam("Thread root not found: {e:?}"))))
+		.await?;
+
+	if !may_root_in(&root, event.room_id()) {
+		return Ok(None);
+	}
+
+	let recording = self.reply_recording(root_id, root).await;
+
+	Ok(Some(recording))
+}
+
+/// Whether the stored row `root` may root a thread in `room_id`.
+///
+/// The row's form of `may_root_thread`, for a root read to be rewritten, so the
+/// event is not decoded. To agree with `is_relation_child`, it requires object
+/// content whose `m.relates_to` is absent, null, or an object whose `rel_type`
+/// is absent or null.
+pub(super) fn may_root_in(root: &CanonicalJsonObject, room_id: &RoomId) -> bool {
+	let in_room = root
+		.get("room_id")
+		.and_then(CanonicalJsonValue::as_str)
+		.is_some_and(|room| room == room_id.as_str());
+
+	let state = root
+		.get("state_key")
+		.is_some_and(|key| !matches!(key, CanonicalJsonValue::Null));
+
+	if !in_room || state {
+		return false;
+	}
+
+	root.get("content")
+		.and_then(CanonicalJsonValue::as_object)
+		.is_some_and(|content| {
+			content
+				.get("m.relates_to")
+				.is_none_or(names_no_rel_type)
+		})
+}
+
+fn names_no_rel_type(relation: &CanonicalJsonValue) -> bool {
+	match relation {
+		| CanonicalJsonValue::Null => true,
+		| CanonicalJsonValue::Object(relation) => relation
+			.get("rel_type")
+			.is_none_or(|rel_type| matches!(rel_type, CanonicalJsonValue::Null)),
+		| _ => false,
+	}
+}
+
+/// Starts recording a reply to the root at `root_id`, its row `root`, with the
+/// participants the root has stored.
+///
+/// A reply always records its sender, so the participants are read now, before
+/// the reply's count is taken.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn reply_recording(
+	&self,
+	root_id: RawPduId,
+	root: CanonicalJsonObject,
+) -> Recording<'_> {
+	let stored = self.db.threadid_userids.get(&root_id).await.ok();
+
+	Recording {
+		stored,
+		..new_recording(root_id, root, false)
+	}
+}
+
+/// Stages the reply at `count`, using the recording `thread_reply` prepared,
+/// into `txn`.
+///
+/// The reply's append commits it with the reply's row.
+#[implement(Service)]
+pub(crate) fn stage_reply<'a, E: Event>(
+	&self,
+	mut txn: Txn,
+	recording: Recording<'a>,
+	count: PduCount,
+	reply: &'a E,
+) -> Txn {
+	self.stage_recording(&mut txn, recording.replied(count, reply));
+	txn
+}
+
 /// Starts recording replies to the root at `root_id`, its row `root`.
 ///
 /// `rewritten` says whether the row already differs from the stored one.
-pub(super) fn new_recording<'a>(
+fn new_recording<'a>(
 	root_id: RawPduId,
 	root: CanonicalJsonObject,
 	rewritten: bool,
@@ -139,6 +251,16 @@ pub(super) fn new_recording<'a>(
 	}
 }
 
+/// Records an arriving reply at `count` as its root's latest.
+///
+/// The recording borrows the reply's sender, so the reply outlives it until the
+/// caller stages it.
+#[implement(Recording, generics = "<'a>", params = "<'a>")]
+pub(super) fn replied<E: Event>(self, count: PduCount, reply: &'a E) -> Self {
+	self.recorded(count, reply.sender())
+		.summarized(reply)
+}
+
 /// Records a walked reply at `count`, owning its sender when it is new.
 ///
 /// The walk drops each reply as it moves on, so a sender kept must be owned.
@@ -152,7 +274,7 @@ fn walked(self, count: PduCount, sender: &UserId) -> Self {
 /// The arriving event outlives the recording, which its caller stages before
 /// returning.
 #[implement(Recording, generics = "<'a>", params = "<'a>")]
-pub(super) fn recorded(self, count: PduCount, sender: &'a UserId) -> Self {
+fn recorded(self, count: PduCount, sender: &'a UserId) -> Self {
 	self.noted(count, sender.as_bytes(), Cow::Borrowed)
 }
 
@@ -205,7 +327,7 @@ where
 /// The summary is built once, however many replies were recorded; a root whose
 /// `unsigned` is not an object keeps its row.
 #[implement(Recording, params = "<'_>")]
-pub(super) fn summarized<E: Event>(mut self, latest: &E) -> Self {
+fn summarized<E: Event>(mut self, latest: &E) -> Self {
 	let unsigned = self
 		.root
 		.entry("unsigned".into())
@@ -225,7 +347,7 @@ pub(super) fn summarized<E: Event>(mut self, latest: &E) -> Self {
 /// nothing.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-pub(super) async fn with_participants<'a>(&'a self, recording: Recording<'a>) -> Recording<'a> {
+async fn with_participants<'a>(&'a self, recording: Recording<'a>) -> Recording<'a> {
 	let stored = recording
 		.senders
 		.first
