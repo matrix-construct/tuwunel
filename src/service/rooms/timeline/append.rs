@@ -7,7 +7,7 @@
 use std::{collections::btree_map::Entry, sync::Arc};
 
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, RoomId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, UserId,
 	events::{
 		TimelineEventType,
 		receipt::ReceiptThread,
@@ -240,7 +240,9 @@ where
 ///
 /// A retry of that transaction then finds the event's ID, and the event is
 /// handed to its audience and to the appservices it concerns, whenever the
-/// event exists, including when a later timeline effect returns an error.
+/// event exists, including when a later timeline effect returns an error. A
+/// redaction letting its target root a thread adopts the target's replies once
+/// its count retires, or leaves that to the runner when an effect fails.
 #[implement(super::Service)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
@@ -354,8 +356,8 @@ where
 		replaced_join,
 	};
 
-	let effects = self
-		.append_pdu_effects(appended, state_lock)
+	let (effects, staging) = self
+		.append_pdu_effects_staged(appended, state_lock, staging)
 		.await;
 
 	let state_changed = shortstatehash
@@ -372,20 +374,37 @@ where
 
 	// Retires the count, then wakes the runner for the records staged under it.
 	drop(staging);
-	let adopts = effects?;
 
-	// Its walk reads every relation row of the root, so it waits until the
-	// redaction's count has retired.
-	if let Some(root_event_id) = adopts {
+	// The runner would wait for the room's state lock held here, so adopting
+	// now records the root's replies before any later reply.
+	if let Some(root) = effects? {
 		self.services
-			.threads
-			.adopt_replies(&root_event_id)
+			.obligations
+			.run_adoption(&root)
 			.await
 			.log_err()
 			.ok();
 	}
 
 	Ok(pdu_id)
+}
+
+/// Runs the event's effects, lending them its staging guard.
+///
+/// The guard comes back whatever they return, so the caller keeps the count
+/// unretired through the room state's install.
+#[implement(super::Service)]
+async fn append_pdu_effects_staged<'a>(
+	&self,
+	appended: Appended<'_>,
+	state_lock: &RoomMutexGuard,
+	mut staging: Staging<'a>,
+) -> (Result<Option<RawPduId>>, Staging<'a>) {
+	let effects = self
+		.append_pdu_effects(appended, state_lock, &mut staging)
+		.await;
+
+	(effects, staging)
 }
 
 /// Installs a prepared room state snapshot and reports whether it replaced
@@ -562,9 +581,10 @@ async fn append_pdu_effects(
 		replaced_join,
 	}: Appended<'_>,
 	state_lock: &RoomMutexGuard,
-) -> Result<Option<OwnedEventId>> {
-	let adopts = self
-		.append_redaction_effects(pdu, shortroomid, state_lock)
+	staging: &mut Staging<'_>,
+) -> Result<Option<RawPduId>> {
+	let adoption_root = self
+		.append_redaction_effects(pdu, shortroomid, state_lock, staging)
 		.await?;
 
 	match *pdu.kind() {
@@ -630,20 +650,22 @@ async fn append_pdu_effects(
 		}
 	}
 
-	Ok(adopts)
+	Ok(adoption_root)
 }
 
 /// Applies a redaction event to the event it redacts, when its sender may.
 ///
-/// Returns the redacted event when it now roots a thread, for the caller to
-/// record its standing replies once the redaction's count has retired.
+/// Returns the redacted event's ID when it now roots a thread, its adoption
+/// record staged through `staging` in the rewrite, for the caller to run once
+/// the redaction's count has retired.
 #[implement(super::Service)]
 async fn append_redaction_effects(
 	&self,
 	pdu: &PduEvent,
 	shortroomid: ShortRoomId,
 	state_lock: &RoomMutexGuard,
-) -> Result<Option<OwnedEventId>> {
+	staging: &mut Staging<'_>,
+) -> Result<Option<RawPduId>> {
 	if *pdu.kind() != TimelineEventType::RoomRedaction {
 		return Ok(None);
 	}
@@ -668,9 +690,8 @@ async fn append_redaction_effects(
 		return Ok(None);
 	}
 
-	self.redact_pdu(&redacts_id, pdu, shortroomid, state_lock)
+	self.redact_pdu(&redacts_id, pdu, shortroomid, state_lock, staging)
 		.await
-		.map(|adopts| adopts.then_some(redacts_id))
 }
 
 /// Record the membership transition an `m.room.member` event carries.

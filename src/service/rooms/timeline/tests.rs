@@ -33,7 +33,7 @@ use tuwunel_database::{SEP, Txn};
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
 
 use super::{
-	Direction, PduCount, PduId, RawPduId, RoomMutexGuard, Service, append::Placement,
+	Direction, PduCount, PduId, RawPduId, Rewrite, RoomMutexGuard, Service, append::Placement,
 	purge::Purge,
 };
 use crate::{
@@ -685,11 +685,46 @@ async fn a_redaction_stages_its_targets_deindex_in_the_rewrite() -> Result {
 	let services = &fixture.services;
 	let id = pdu_id(8);
 	let (_, json) = batched(event_id!("$redacted:localhost"))?;
+	let rewrite = Rewrite {
+		indexed: Some(MESSAGE_BODY),
+		..Rewrite::default()
+	};
+
 	let txn = services
 		.timeline
-		.redaction_txn(&id, &json, None, Some(MESSAGE_BODY));
+		.redaction_txn(&id, &json, rewrite);
 
 	assert_words_beside_row(&staged(&txn), &id);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_rewrite_stages_its_adoption_record_beside_the_row() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let id = pdu_id(8);
+	let (_, json) = batched(event_id!("$rooted:localhost"))?;
+	let staging = &mut services.obligations.staging(None);
+	let rewrite = Rewrite {
+		adoption: Some(staging),
+		..Rewrite::default()
+	};
+
+	let txn = services
+		.timeline
+		.redaction_txn(&id, &json, rewrite);
+
+	let keys = staged(&txn);
+
+	assert!(keys.contains(&key("pduid_pdu", id.as_bytes())), "the rewritten row");
+	assert!(
+		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::ADOPT_REPLIES))),
+		"and its adoption record share one write"
+	);
 
 	Ok(())
 }

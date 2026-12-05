@@ -17,12 +17,16 @@ use tuwunel_core::{
 	Result, err, implement,
 	utils::{BoolExt, OptionExt, result::NotFound, to_canonical_object},
 };
-use tuwunel_matrix::{event::Event, pdu::PRIVATE_UNSIGNED};
+use tuwunel_matrix::{
+	event::Event,
+	pdu::{PRIVATE_UNSIGNED, RawPduId},
+};
 
-use super::Position;
+use super::{Position, Rewrite};
 use crate::{
 	integrity::leading_json,
 	rooms::{
+		obligations::Staging,
 		search::stored_indexed_text,
 		short::ShortRoomId,
 		threads::{roots_once_redacted, thread_bundle_mut, thread_root},
@@ -62,18 +66,22 @@ pub(crate) enum Restoration {
 /// A redacted thread reply is removed from its root's `m.thread` summary (the
 /// count, and the latest event when it was the latest) in the same write as the
 /// accepted row, which also takes a thread left with no replies off the thread
-/// list; a redacted thread root keeps its summary. Returns whether redaction
-/// let a relation's child root a thread, for the caller to record its standing
-/// replies with `adopt_replies` once it holds no sequence permit.
+/// list; a redacted thread root keeps its summary.
+///
+/// When redaction lets a relation's child root a thread, the rewrite also
+/// stages, through `staging`, the record adopting the child's standing
+/// replies. Returns the child's PDU ID when it stages that record, or `None`
+/// otherwise; the caller can run the record once `staging` retires its count.
 #[implement(super::Service)]
-#[tracing::instrument(name = "redact", level = "debug", skip(self))]
+#[tracing::instrument(name = "redact", level = "debug", skip(self, staging))]
 pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 	&self,
 	event_id: &EventId,
 	reason: &Pdu,
 	shortroomid: ShortRoomId,
 	state_lock: &RoomMutexGuard,
-) -> Result<bool> {
+	staging: &mut Staging<'_>,
+) -> Result<Option<RawPduId>> {
 	let Some(pdu_id) = self.get_pdu_id(event_id).await.present()? else {
 		// If event does not exist, just noop
 		// TODO this is actually wrong!
@@ -81,7 +89,7 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 			.sticky
 			.mark_redacted(shortroomid, event_id);
 
-		return Ok(false);
+		return Ok(None);
 	};
 
 	let pdu = self
@@ -144,9 +152,15 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 		.await
 		.flatten();
 
-	self.replace_redacted_pdu(&pdu_id, &pdu, root, indexed.as_deref())
+	let rewrite = Rewrite {
+		root,
+		indexed: indexed.as_deref(),
+		adoption: adopts.then_some(staging),
+	};
+
+	self.replace_redacted_pdu(&pdu_id, &pdu, rewrite)
 		.await
-		.map(|()| adopts)
+		.map(|()| adopts.then_some(pdu_id))
 }
 
 /// Records an applied redaction on an accepted PDU that does not carry it.
@@ -190,7 +204,7 @@ pub async fn restore_redaction<Pdu: Event + Send + Sync>(
 		return Ok(false);
 	};
 
-	self.replace_redacted_pdu(&pdu_id, &pdu, None, None)
+	self.replace_redacted_pdu(&pdu_id, &pdu, Rewrite::default())
 		.await
 		.map(|()| true)
 }

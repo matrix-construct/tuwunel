@@ -33,9 +33,18 @@ use tuwunel_matrix::{
 
 use crate::{
 	Services,
-	rooms::{short::ShortRoomId, state_compressor::CompressedStateEvent, threads::thread_root},
+	rooms::{
+		short::ShortRoomId,
+		state_compressor::CompressedStateEvent,
+		threads::thread_root,
+		timeline::{EventMutexGuard, RoomMutexGuard},
+	},
 	test_utils::{fixture, poll_once},
 };
+
+/// The room's state lock and a redaction target's evaluation lock, as an append
+/// of the target's redaction holds them.
+type Locks = (RoomMutexGuard, EventMutexGuard);
 
 /// A room with just its create event and world-readable history.
 ///
@@ -232,13 +241,20 @@ async fn redacted_relation_child_counts_the_replies_it_roots() -> Result {
 	room.append(3, &early, thread(&root)).await?;
 	assert_eq!(room.count(&root).await?, Value::Null);
 
-	// Redaction strips the edit's relation, and its caller records the reply it has.
-	assert!(room.redact_pdu(&root).await?, "the redacted edit may root a thread");
+	// Stripping the edit's relation lets it root a thread.
+	let locks = room.lock(&root).await;
+	let root_id = room.redact_pdu(&root, &locks).await?;
+	let root_id = root_id.expect("the redacted edit may root a thread");
+
 	assert_eq!(room.count(&root).await?, Value::Null);
 
-	let threads = &fixture.services.threads;
+	fixture
+		.services
+		.obligations
+		.run_adoption(&root_id)
+		.await?;
 
-	threads.adopt_replies(&root).await?;
+	drop(locks);
 
 	assert_eq!(room.count(&root).await?, 1);
 	assert_eq!(room.listed().await?, [&*root]);
@@ -883,30 +899,45 @@ impl<'a> Room<'a> {
 
 	/// Redact an event as `append_pdu` does.
 	///
-	/// A root the redaction lets start a thread then records its replies.
+	/// If the target can now root a thread, its standing replies are adopted
+	/// under the same locks.
 	async fn redact(&self, target: &EventId) -> Result {
-		if !self.redact_pdu(target).await? {
+		let locks = self.lock(target).await;
+		let Some(root) = self.redact_pdu(target, &locks).await? else {
 			return Ok(());
-		}
+		};
 
-		self.0.threads.adopt_replies(target).await
+		self.0.obligations.run_adoption(&root).await
 	}
 
-	/// Redact an event without recording the replies it leaves to its caller.
+	/// Takes the locks an append of `target`'s redaction holds.
+	async fn lock(&self, target: &EventId) -> Locks {
+		let Self(services, _, room) = self;
+		let state_lock = services.state.mutex.lock(*room).await;
+		let event_lock = services.timeline.mutex_event.lock(target).await;
+
+		(state_lock, event_lock)
+	}
+
+	/// Redact the target under `locks` and leave reply adoption to the caller.
 	///
-	/// Returns whether the target now roots a thread with replies to record.
-	async fn redact_pdu(&self, target: &EventId) -> Result<bool> {
+	/// If redaction lets the target root a thread, its adoption record is
+	/// staged and its PDU ID returned.
+	async fn redact_pdu(
+		&self,
+		target: &EventId,
+		(state_lock, _): &Locks,
+	) -> Result<Option<RawPduId>> {
 		let Self(services, shortroomid, room) = self;
 		let content = json!({ "redacts": target });
 		let reason = event(room, event_id!("$redaction:localhost"), "m.room.redaction", content);
 		let reason: PduEvent = serde_json::from_value(reason)?;
-		let lock = services.state.mutex.lock(*room).await;
+		let staging = &mut services.obligations.staging(None);
 
-		let redacted = services
+		services
 			.timeline
-			.redact_pdu(target, &reason, *shortroomid, &lock);
-
-		redacted.await
+			.redact_pdu(target, &reason, *shortroomid, state_lock, staging)
+			.await
 	}
 
 	async fn latest(&self, root: &EventId) -> Result<Value> {

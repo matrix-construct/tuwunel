@@ -187,10 +187,11 @@ async fn move_rewrites_every_residence_and_normal_redaction_and_purge_use_the_wi
 	create_state(services, room).await?;
 	let reason: PduEvent = from_value(event(event_id!("$redaction:localhost"), room))?;
 	let lock = services.state.mutex.lock(room).await;
+	let staging = &mut services.obligations.staging(None);
 
 	services
 		.timeline
-		.redact_pdu(normal, &reason, WINNER, &lock)
+		.redact_pdu(normal, &reason, WINNER, &lock, staging)
 		.await?;
 
 	let redacted = services.timeline.get_pdu_json(normal).await?;
