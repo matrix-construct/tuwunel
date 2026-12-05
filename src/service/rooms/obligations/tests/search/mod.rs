@@ -18,7 +18,7 @@ use super::{
 	super::{
 		Effect,
 		key::{encode, tag},
-		runner::Record,
+		runner::{Held, Record},
 	},
 	Exit, early, normal, seed_event, store_pdu,
 	worker::{crash_at, event_at, outstanding, outstanding_of, ran, retired, with_worker},
@@ -208,7 +208,7 @@ async fn a_runs_words_and_its_records_delete_share_one_batch() -> Result {
 	let pdu = services.timeline.get_pdu_from_id(&id).await?;
 	let key = encode(&id, tag::SEARCH);
 	let record = Record {
-		records: &services.db["roomeffectpdu_obligation"],
+		held: Held::Outstanding,
 		pdu_id: &id,
 		key: &key,
 	};

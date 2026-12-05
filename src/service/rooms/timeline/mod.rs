@@ -104,7 +104,8 @@ pub struct Service {
 	/// also holds its room's federation or state mutex, by a history purge's
 	/// current event, or by an obligation's runner or room deletion sweep.
 	/// Scheduling a federation record holds it, with the room's state mutex,
-	/// through the record's commit.
+	/// through the record's commit. An adoption takes the room's state mutex
+	/// before its root's event mutex and holds both through its commit.
 	pub mutex_event: EventMutexMap,
 }
 
@@ -160,7 +161,12 @@ type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
 /// room, and never acquire an outer guard while retaining it.
 pub type RoomMutexGuard = MutexMapGuard<OwnedRoomId, ()>;
 type EventMutexMap = MutexMap<OwnedEventId, ()>;
-type EventMutexGuard = MutexMapGuard<OwnedEventId, ()>;
+
+/// Guard proving one event's evaluation is exclusive.
+///
+/// A holder that also needs the room's state lock acquires it before this
+/// guard.
+pub(crate) type EventMutexGuard = MutexMapGuard<OwnedEventId, ()>;
 
 /// The evaluation guards one holder takes together, usually one event's.
 ///

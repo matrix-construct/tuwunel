@@ -194,6 +194,7 @@ async fn retry(&self, key: &[u8]) {
 
 	self.try_run(Held::Parked, effect, &pdu_id, key)
 		.await
+		.map(drop)
 		.unwrap_or_else(
 			|error| error!(?lane, ?pdu_id, %error, "Reading a parked obligation failed."),
 		);
