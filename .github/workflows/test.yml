@@ -352,6 +352,7 @@ jobs:
     uses: ./.github/workflows/bake.yml
     with:
       bake_targets: '["smoke-nix"]'
+      runner: 'nix-builder'
       cargo_profiles: '["release"]'
       feat_sets: '["all"]'
       rust_toolchains: '["stable"]'
