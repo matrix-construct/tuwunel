@@ -1,4 +1,5 @@
 mod failures;
+mod federation;
 mod search;
 mod table;
 mod worker;
@@ -21,7 +22,8 @@ use tuwunel_database::Map;
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
 use super::key::{
-	Effect, Key, Lane, adoption_gate, decode, encode, gate, lane, park, tag, unpark,
+	Audience, Effect, Key, Lane, adoption_gate, audience, decode, encode, gate, lane, park, tag,
+	unpark,
 };
 use crate::{
 	Services,
@@ -91,6 +93,9 @@ enum Exit {
 	/// Before the first run's commit.
 	Before,
 
+	/// Between the first run's write and its flush.
+	Written,
+
 	/// Once this many runs have committed.
 	After(usize),
 }
@@ -157,6 +162,12 @@ fn value_bytes() {
 
 	assert_eq!(unpark(&parked), (0x0A0B, 3, redaction.as_slice()));
 	assert_eq!(unpark(&park(1, 0, &[])), (1, 0, [].as_slice()));
+
+	assert_eq!(u8::from(Audience::Room), 0);
+	assert_eq!(u8::from(Audience::RoomAndTarget), 1);
+	assert_eq!(audience(&[0]), Audience::Room, "a federation value names its audience");
+	assert_eq!(audience(&[1]), Audience::RoomAndTarget);
+	assert_eq!(unpark(&park(2, 1, &[1])), (2, 1, [1].as_slice()), "parked behind a head");
 }
 
 #[test]
@@ -175,6 +186,18 @@ fn long_key_panics() {
 #[should_panic(expected = "an obligation key carries its effect")]
 fn tagless_key_panics() {
 	assert_eq!(lane(&[0; 8]), Lane::default(), "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "a federation value names an audience")]
+fn unknown_audience_panics() {
+	assert_eq!(audience(&[2]), Audience::Room, "never decodes");
+}
+
+#[test]
+#[should_panic(expected = "a federation value is one byte")]
+fn wide_audience_panics() {
+	assert_eq!(audience(&[0, 0]), Audience::Room, "never decodes");
 }
 
 #[test]
@@ -485,6 +508,18 @@ pub(super) fn parked_record(&self) {
 pub(super) fn swept(&self) {
 	self.sweeps
 		.send_modify(|sweeps| *sweeps = sweeps.saturating_add(1));
+}
+
+/// Exits the process when a test requests a crash between a run's write and
+/// its flush.
+///
+/// What survives is only what an earlier flush made durable, so a test can show
+/// what the run flushed before its write.
+#[implement(Hooks)]
+pub(super) fn written(&self) {
+	if self.exit.get() == Some(&Exit::Written) {
+		exit(0);
+	}
 }
 
 /// Records a committed run, then exits when a test asked for it.

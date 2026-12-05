@@ -25,6 +25,7 @@ use tuwunel_core::{
 	smallvec::SmallVec,
 	utils::{IterStream, ReadyExt, TryReadyExt, result::LogErr},
 };
+use tuwunel_database::Txn;
 
 pub use self::{
 	data::{Data, Park},
@@ -93,6 +94,15 @@ struct Msg {
 	event: SendingEvent,
 	queue_id: Vec<u8>,
 }
+
+/// The sender wakes a staged handoff owes, sent once its write is committed
+/// and flushed.
+///
+/// Dropping them wakes nothing; the staged rows then wait for the next start,
+/// which arms their destinations.
+#[must_use]
+#[derive(Debug, Default)]
+pub struct Wakes(Vec<Msg>);
 
 /// Inline buffer for one serialized EDU.
 ///
@@ -224,6 +234,63 @@ where
 {
 	self.queue_and_dispatch_servers(servers, SendingEvent::Pdu(*pdu_id))
 		.await
+}
+
+/// Stages a PDU's queue row for each of `servers` in `txn`, a write the caller
+/// commits.
+///
+/// The returned wakes go to [`Self::wake`] once that write has committed and
+/// been flushed. A sender may claim a row from its write on, so the caller
+/// makes the event durable before it; a row acted on before its own flush can
+/// only be sent again after a crash.
+#[implement(Service)]
+pub fn stage_pdu_servers<Servers>(
+	&self,
+	txn: &mut Txn,
+	servers: Servers,
+	pdu_id: &RawPduId,
+) -> Wakes
+where
+	Servers: IntoIterator<Item = OwnedServerName>,
+{
+	let event = SendingEvent::Pdu(*pdu_id);
+	let wakes = servers
+		.into_iter()
+		.map(Destination::Federation)
+		.map(|dest| {
+			let queue_id = self.db.stage_pdu(txn, &dest, pdu_id);
+
+			Msg { dest, event: event.clone(), queue_id }
+		})
+		.collect();
+
+	Wakes(wakes)
+}
+
+/// Wakes the senders a staged handoff owes, once its write has committed and
+/// been flushed.
+///
+/// Each wake stands alone. A closed channel means the service is stopping, so
+/// that row stays queued and the next start arms its destination.
+#[implement(Service)]
+pub fn wake(&self, Wakes(wakes): Wakes) {
+	for msg in wakes {
+		self.channel(&msg.dest).send(msg).ok();
+	}
+}
+
+/// Takes the messages waiting for the sender workers, as their destinations
+/// and events.
+///
+/// A test's services never start their workers, so what was dispatched waits
+/// in the channels.
+#[cfg(test)]
+#[implement(Service)]
+pub(crate) fn take_dispatched(&self) -> impl Iterator<Item = (Destination, SendingEvent)> + '_ {
+	self.channels
+		.iter()
+		.flat_map(|(_, receiver)| receiver.drain())
+		.map(|Msg { dest, event, .. }| (dest, event))
 }
 
 #[implement(Service)]

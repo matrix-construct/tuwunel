@@ -5,9 +5,9 @@ use tuwunel_core::{Err, utils::BoolExt};
 use super::{
 	super::{
 		key::{Key, Lane, encode, tag},
-		runner::{DRAINS, Outcome, QUEUED, Table},
+		runner::{DRAINS, Outcome, PASS, QUEUED, Table},
 	},
-	UNKNOWN,
+	UNKNOWN, normal,
 };
 use crate::test_utils::pdu_id;
 
@@ -90,6 +90,58 @@ fn table_bounds_its_drains_and_queue() {
 		Some(Lane::default().prefix()),
 		"lanes past the queue are left to a rescan from the head"
 	);
+}
+
+#[test]
+fn long_pass_yields_to_a_waiting_lane() {
+	let mut table = Table::default();
+	let lanes: Vec<_> = (1..=DRAINS + 1)
+		.map(|shortroomid| Lane {
+			shortroomid: shortroomid.try_into().expect("a small room id"),
+			tag: tag::PROBE,
+		})
+		.collect();
+
+	for lane in &lanes {
+		table.hint(lane.head());
+	}
+
+	let running = started(&mut table);
+	let (long, _) = running[0];
+	let waiting = lanes[DRAINS];
+	let record = |count| encode(&normal(long.shortroomid, count), tag::PROBE);
+
+	assert_eq!(running.len(), DRAINS, "every drain is taken, one lane waiting");
+
+	let last: u64 = PASS.try_into().expect("a small bound");
+
+	for count in 1..last {
+		assert_eq!(
+			table.stepped(long, Outcome::Handled(record(count))),
+			Some((long, record(count))),
+			"a pass goes on short of its bound"
+		);
+	}
+
+	assert_eq!(table.stepped(long, Outcome::Handled(record(last))), None, "then yields");
+	assert_eq!(started(&mut table), [(waiting, waiting.head())], "to the lane that waited");
+
+	let (other, _) = running[1];
+
+	assert_eq!(table.stepped(other, Outcome::Ended(other.head())), None);
+	assert_eq!(
+		started(&mut table),
+		[(long, record(last))],
+		"and goes on from where it stopped once a drain is free"
+	);
+
+	for count in 1..=last.saturating_add(1) {
+		assert_eq!(
+			table.stepped(long, Outcome::Handled(record(count))),
+			Some((long, record(count))),
+			"a pass no lane waits behind is unbounded"
+		);
+	}
 }
 
 #[test]

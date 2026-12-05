@@ -8,7 +8,8 @@
 use std::{array::from_fn, iter::once};
 
 use tuwunel_core::{
-	Error, Result, arrayvec::ArrayVec, err, implement, smallvec::SmallVec, utils::u64_from_bytes,
+	Err, Error, Result, arrayvec::ArrayVec, err, implement, smallvec::SmallVec,
+	utils::u64_from_bytes,
 };
 use tuwunel_matrix::pdu::{PduCount, RawPduId};
 
@@ -56,10 +57,30 @@ pub enum Effect {
 	/// Indexes the event's words for search, from its row as the run reads it.
 	Search,
 
+	/// Queues the event for the servers its record's [`Audience`] names, as
+	/// they are when the record runs.
+	Federation,
+
 	/// Asks for nothing: running it commits its own delete alone.
 	///
 	/// Nothing in the server stages one; it exercises the runner end to end.
 	Probe,
+}
+
+/// The servers a federation record's event goes to, the record's one-byte
+/// value.
+///
+/// Ours is never among them. Each producer's choice is kept in the record, as
+/// two events alike in every field can still need different audiences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Audience {
+	/// The room's servers, as an inbound handshake's event or a countersigned
+	/// invite goes out.
+	Room,
+
+	/// The room's servers and the server of the user a member event targets,
+	/// so the server of a kicked or banned member learns of it.
+	RoomAndTarget,
 }
 
 /// The tags assigned to effects, each kept for good once assigned.
@@ -72,7 +93,9 @@ pub mod tag {
 	/// Keep this value fixed while stored search records may still exist.
 	pub const SEARCH: u8 = 1;
 
-	/// Reserved for queueing an event to the room's servers.
+	/// Identifies a pending handoff of an event to the federation queue.
+	///
+	/// Keep this value fixed while stored federation records may still exist.
 	pub const FEDERATION: u8 = 2;
 
 	/// Reserved for queueing an event to interested appservices.
@@ -97,13 +120,14 @@ impl Effect {
 	///
 	/// A purge deletes an event's records for each, as only their keys can be
 	/// computed.
-	pub const ALL: &'static [Self] = &[Self::Search, Self::Probe];
+	pub const ALL: &'static [Self] = &[Self::Search, Self::Federation, Self::Probe];
 }
 
 impl From<Effect> for u8 {
 	fn from(effect: Effect) -> Self {
 		match effect {
 			| Effect::Search => tag::SEARCH,
+			| Effect::Federation => tag::FEDERATION,
 			| Effect::Probe => tag::PROBE,
 		}
 	}
@@ -124,6 +148,7 @@ impl TryFrom<u8> for Effect {
 pub fn from_tag(tag: u8) -> Option<Self> {
 	match tag {
 		| tag::SEARCH => Some(Self::Search),
+		| tag::FEDERATION => Some(Self::Federation),
 		| tag::PROBE => Some(Self::Probe),
 		| _ => None,
 	}
@@ -253,6 +278,44 @@ pub fn gate(pdu_id: &RawPduId) -> u64 {
 #[must_use]
 pub fn adoption_gate(value: &[u8]) -> u64 {
 	u64_from_bytes(value).expect("an adopt-replies value is eight bytes")
+}
+
+impl From<Audience> for u8 {
+	fn from(audience: Audience) -> Self {
+		match audience {
+			| Audience::Room => 0,
+			| Audience::RoomAndTarget => 1,
+		}
+	}
+}
+
+/// The audience a federation record's value names.
+///
+/// The value is the record's own, a parked record's head already stripped.
+///
+/// # Panics
+///
+/// On a value of any width but one byte, or a byte naming no audience.
+#[must_use]
+pub fn audience(value: &[u8]) -> Audience {
+	let byte = value
+		.try_into()
+		.map(u8::from_be_bytes)
+		.expect("a federation value is one byte");
+
+	Audience::try_from(byte).expect("a federation value names an audience")
+}
+
+impl TryFrom<u8> for Audience {
+	type Error = Error;
+
+	fn try_from(byte: u8) -> Result<Self> {
+		match byte {
+			| 0 => Ok(Self::Room),
+			| 1 => Ok(Self::RoomAndTarget),
+			| _ => Err!(Database("No audience has the federation value {byte}.")),
+		}
+	}
 }
 
 /// The value of a parked record.

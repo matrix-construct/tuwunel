@@ -6,6 +6,7 @@
 //! neither the lanes nor a scan of them walks it. One worker runs the records,
 //! woken by hints their producers send once they commit.
 
+mod federation;
 pub mod key;
 mod parked;
 mod runner;
@@ -24,11 +25,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{Stream, TryStreamExt, stream::try_unfold};
+use futures::{Stream, TryFutureExt, TryStreamExt, stream::try_unfold};
 use loole::{Receiver, Sender, bounded};
 use ruma::RoomId;
 use tuwunel_core::{
-	Result, implement,
+	Result, error, implement,
 	utils::{OptionExt, result::NotFound, stream::automatic_width},
 };
 use tuwunel_database::{Map, Txn};
@@ -37,14 +38,18 @@ use tuwunel_matrix::{
 	pdu::{PduEvent, RawPduId},
 };
 
-use self::key::{Key, decode, encode, lane};
+pub(crate) use self::federation::member_target_server;
 #[cfg(test)]
 use self::tests::Hooks;
 pub use self::{
 	key::{Effect, Lane},
 	staging::Staging,
 };
-use crate::{Args, service::make_name, services::OnceServices};
+use self::{
+	key::{Key, decode, encode, lane},
+	runner::Held,
+};
+use crate::{Args, rooms::short::ShortRoomId, service::make_name, services::OnceServices};
 
 /// Holds the records of the work events leave for after their commit, and runs
 /// them.
@@ -183,11 +188,12 @@ pub fn purge(&self, txn: &mut Txn, pdu_id: &RawPduId) {
 /// Deletes a room's records, outstanding or parked, as the room is purged.
 ///
 /// It runs before the rest of the purge, under the room's state lock, which
-/// every producer of a record holds. Each record goes under its event's
-/// evaluation lock, so a runner past its recheck commits first and the rest of
-/// the purge clears what it wrote, while one behind it finds nothing to do. A
-/// failed read in one map still lets the other be swept; the first error is
-/// returned.
+/// every producer of a record holds. The room's outstanding federation records
+/// are handed off first, so their events' queue rows exist as the purge
+/// begins. Each record then goes under its event's evaluation lock, so a
+/// runner past its recheck commits first and the rest of the purge clears what
+/// it wrote, while one behind it finds nothing to do. A failed read in one map
+/// still lets the other be swept; the first error is returned.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn delete_room(&self, room_id: &RoomId) -> Result {
@@ -202,6 +208,8 @@ pub async fn delete_room(&self, room_id: &RoomId) -> Result {
 		return Ok(());
 	};
 
+	self.hand_off(shortroomid).await;
+
 	let prefix = shortroomid.to_be_bytes();
 	let outstanding = self
 		.sweep(&self.db.roomeffectpdu_obligation, &prefix)
@@ -212,6 +220,38 @@ pub async fn delete_room(&self, room_id: &RoomId) -> Result {
 		.await;
 
 	outstanding.and(parked)
+}
+
+/// Runs a room's outstanding federation records ahead of its purge, as the
+/// runner would, each under its event's lock after its recheck.
+///
+/// The room's final events, its last leave among them, get their queue rows
+/// before the purge begins; a sender reaching a row after the purge deleted
+/// its event drops it. Every producer has finished under the state lock the
+/// caller holds, so each record's count has retired. A run that fails parks
+/// its record, and a failed read ends the handoff; the sweep that follows
+/// deletes what is left either way.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn hand_off(&self, shortroomid: ShortRoomId) {
+	let lane = Lane {
+		shortroomid,
+		tag: Effect::Federation.into(),
+	};
+
+	self.db
+		.roomeffectpdu_obligation
+		.raw_keys_prefix(&lane.prefix())
+		.map_ok(|key| key.iter().copied().collect())
+		.try_for_each(async |key: Key| {
+			let (_, pdu_id) = decode(&key);
+
+			self.try_run(Held::Outstanding, Effect::Federation, &pdu_id, &key)
+				.await
+		})
+		.inspect_err(|error| error!(%error, "Handing off a deleted room's events failed."))
+		.await
+		.ok();
 }
 
 #[implement(Service)]
