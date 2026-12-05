@@ -16,7 +16,7 @@ pub(super) async fn delete_forward_extremities(&self, room: OwnedRoomOrAliasId) 
 		.services
 		.state
 		.collapse_forward_extremities(&room_id, &state_lock)
-		.await;
+		.await?;
 
 	let out: Cow<'_, str> = match deleted {
 		| 0 => "The room has one or no forward extremities; nothing to prune.".into(),

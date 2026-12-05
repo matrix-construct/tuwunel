@@ -1053,6 +1053,11 @@ pub(super) fn delete_room_shortstatehash(
 ///
 /// Rooms with at most one leaf, or with no leaf that resolves to a timeline
 /// count, are left unchanged. The return value is the number of leaves removed.
+///
+/// # Errors
+///
+/// Returns the error of a failed read of the stored leaves while replacing
+/// them, with nothing written.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug"
@@ -1063,7 +1068,7 @@ pub async fn collapse_forward_extremities(
 	&self,
 	room_id: &RoomId,
 	state_lock: &RoomMutexGuard,
-) -> usize {
+) -> Result<usize> {
 	let extremities: ForwardExtremities = self
 		.get_forward_extremities(room_id)
 		.map(ToOwned::to_owned)
@@ -1071,7 +1076,7 @@ pub async fn collapse_forward_extremities(
 		.await;
 
 	if extremities.len() <= 1 {
-		return 0;
+		return Ok(0);
 	}
 
 	let survivor = join_all(extremities.iter().map(async |event_id| {
@@ -1089,13 +1094,13 @@ pub async fn collapse_forward_extremities(
 	.map(|(_, event_id)| event_id);
 
 	let Some(survivor) = survivor else {
-		return 0;
+		return Ok(0);
 	};
 
 	self.set_forward_extremities(room_id, once(&**survivor), state_lock)
-		.await;
+		.await?;
 
-	extremities.len().saturating_sub(1)
+	Ok(extremities.len().saturating_sub(1))
 }
 
 /// Reports whether a room has at least one forward extremity stored.
@@ -1156,35 +1161,59 @@ pub(crate) fn forward_extremities_checked<'a>(
 	skip_all,
 	fields(%room_id),
 )]
-/// Replaces all stored forward extremities for a room.
+/// Replaces all stored forward extremities for a room in one write.
 ///
-/// Deletions and insertions commit in one write batch while the caller holds
-/// the state guard. Errors encountered while scanning old rows are ignored.
+/// The state guard keeps another frontier update from landing between the scan
+/// of the old rows and the commit. A failed read of the old rows writes nothing
+/// and returns its error.
 pub async fn set_forward_extremities<'a, I>(
 	&'a self,
 	room_id: &'a RoomId,
 	event_ids: I,
+	state_lock: &'a RoomMutexGuard,
+) -> Result
+where
+	I: Iterator<Item = &'a EventId> + Send + 'a,
+{
+	self.stage_forward_extremities(self.services.db.txn(), room_id, event_ids, state_lock)
+		.map_ok(Txn::execute)
+		.await
+}
+
+/// Stages into `txn` the replacement of all of a room's forward extremities
+/// by `event_ids`.
+///
+/// Every stored row is deleted before the new ones are put, so a surviving
+/// leaf named in `event_ids` stays. A failed read of the old rows returns its
+/// error, since the replacement would leave rows it never read beside the new
+/// band.
+#[implement(Service)]
+pub async fn stage_forward_extremities<'a, I>(
+	&'a self,
+	txn: Txn,
+	room_id: &'a RoomId,
+	event_ids: I,
 	_state_lock: &'a RoomMutexGuard,
-) where
+) -> Result<Txn>
+where
 	I: Iterator<Item = &'a EventId> + Send + 'a,
 {
 	let prefix = (room_id, Interfix);
 	let leaves = &self.db.roomid_pduleaves;
 	let txn = leaves
 		.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_fold(self.services.db.txn(), |mut txn, key| {
+		.ready_try_fold(txn, |mut txn, key| {
 			txn.del_raw(leaves, key);
-			txn
+			Ok(txn)
 		})
-		.await;
+		.await?;
 
-	event_ids
-		.fold(txn, |mut txn, event_id| {
-			txn.put_raw(leaves, (room_id, event_id), event_id);
-			txn
-		})
-		.execute();
+	let txn = event_ids.fold(txn, |mut txn, event_id| {
+		txn.put_raw(leaves, (room_id, event_id), event_id);
+		txn
+	});
+
+	Ok(txn)
 }
 
 /// Deletes every stored forward extremity for a room.

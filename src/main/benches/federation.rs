@@ -241,7 +241,8 @@ async fn set_extremities<const N: usize>(
 	services
 		.state
 		.set_forward_extremities(room_id, event_ids.into_iter(), &state_lock)
-		.await;
+		.await
+		.expect("the forward extremities are replaced");
 }
 
 /// Hands one held event to the federation handler, timing the handler alone.

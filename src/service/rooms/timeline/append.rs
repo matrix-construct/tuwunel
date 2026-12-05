@@ -138,7 +138,8 @@ struct Appended<'a> {
 /// The snapshot is recorded even when the event is soft-failed. A soft-failed
 /// event is not inserted into the accepted timeline, but its predecessors are
 /// marked referenced. Only a nonempty replacement extremity band is stored; an
-/// empty calculation preserves the prior band.
+/// empty calculation, or a failed read of the stored band, preserves the prior
+/// band.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_incoming",
@@ -173,13 +174,15 @@ where
 			.pdu_metadata
 			.mark_as_referenced(&pdu.room_id, pdu.prev_events.iter().map(AsRef::as_ref));
 
-		// Keep the previous band rather than let a soft-failed event empty it; a
-		// later accepted event self-chains and heals it.
+		// Keep the previous band rather than let a soft-failed event empty it or
+		// replace it past a failed read; a later accepted event self-chains and heals it.
 		if let Some(new_room_leafs) = nonempty_band(new_room_leafs) {
 			self.services
 				.state
 				.set_forward_extremities(&pdu.room_id, new_room_leafs.into_iter(), state_lock)
-				.await;
+				.await
+				.log_err()
+				.ok();
 		}
 
 		return Ok(None);
@@ -203,14 +206,19 @@ where
 
 /// Persists an authenticated event and applies its timeline side effects.
 ///
-/// This method performs no authentication. The accepted row, event mapping,
-/// outlier removal, and timestamp index are committed together. The same
-/// transaction records the search work of a message or a topic and the
-/// appservice handoff of an event a registration may receive, which run after
-/// the event's count retires. Later cache, notification, and membership work is
-/// not part of that transaction, so an error can be returned after the event is
-/// stored. Any prepared current state is installed before the event's stream
-/// count retires, including when a later timeline effect returns an error.
+/// This method performs no authentication. One transaction commits the
+/// accepted row, event mapping, outlier removal and timestamp index, the
+/// references to the event's predecessors, the replacement of the room's
+/// forward extremities by `leafs`, and records of the search work of a message
+/// or a topic and of the appservice handoff of an event a registration may
+/// receive. Those two run after the event's count retires. A failed read of the
+/// old extremities returns its error with none of that transaction written;
+/// what a caller wrote ahead of the append, such as the event's state, stays.
+///
+/// Later cache, notification, and membership work is not part of that
+/// transaction, so an error can be returned after the event is stored. Any
+/// prepared current state is installed before the event's stream count retires,
+/// including when a later timeline effect returns an error.
 #[implement(super::Service)]
 pub fn append_pdu<'a, Leafs>(
 	&'a self,
@@ -272,15 +280,18 @@ where
 
 	let (pdu_json, replaced_join) = self.read_replaced(pdu, pdu_json).await?;
 
-	// We must keep track of all events that have been referenced.
-	self.services
-		.pdu_metadata
-		.mark_as_referenced(pdu.room_id(), pdu.prev_events().map(AsRef::as_ref));
+	let txn = self.services.pdu_metadata.stage_referenced(
+		self.db.db.txn(),
+		pdu.room_id(),
+		pdu.prev_events().map(AsRef::as_ref),
+	);
 
-	self.services
+	// Read the leaves before the count, so a read error leaves this batch uncommitted.
+	let txn = self
+		.services
 		.state
-		.set_forward_extremities(pdu.room_id(), leafs, state_lock)
-		.await;
+		.stage_forward_extremities(txn, pdu.room_id(), leafs, state_lock)
+		.await?;
 
 	let insert_lock = self.mutex_insert.lock(pdu.room_id()).await;
 	let next_count = self.services.globals.next_count();
@@ -325,7 +336,7 @@ where
 		audience,
 	};
 
-	let (txn, staging) = self.append_txn(placement, staging);
+	let (txn, staging) = self.append_txn(txn, placement, staging);
 
 	txn.execute();
 
@@ -780,30 +791,44 @@ async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
 	Ok(())
 }
 
-/// Builds the write that places an accepted event: its row, its id mappings,
-/// its timestamp index entry, its sticky entry, its search, federation and
-/// appservice records and the local request's transaction response.
+/// Stages an accepted event and its records in the event's transaction.
 ///
-/// The records and the response ride the event's own write, so all commit
-/// together.
+/// It stages the event's row, its id mappings, its timestamp index entry, its
+/// sticky entry, its search, federation and appservice records and the local
+/// request's transaction response. All of them ride the event's own write, so
+/// they commit together.
 #[implement(super::Service)]
 pub(super) fn append_txn<'a>(
 	&self,
-	Placement { pdu_id, pdu, json, client_txn, audience }: Placement<'_>,
+	txn: Txn,
+	placement: Placement<'_>,
 	staging: Staging<'a>,
 ) -> (Txn, Staging<'a>) {
-	debug_assert!(matches!(pdu_id.pdu_count(), PduCount::Normal(_)), "PduCount not Normal");
+	debug_assert!(
+		matches!(placement.pdu_id.pdu_count(), PduCount::Normal(_)),
+		"PduCount not Normal"
+	);
 
-	let mut txn = self.db.db.txn();
+	let txn = self.stage_row(txn, &placement);
+	let receiving = self.services.appservice.may_receive();
 
+	stage_records(txn, placement, receiving, staging)
+}
+
+#[implement(super::Service)]
+fn stage_row(
+	&self,
+	mut txn: Txn,
+	&Placement { pdu_id, pdu, json, client_txn, .. }: &Placement<'_>,
+) -> Txn {
 	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(json));
 	txn.insert_raw(&self.db.eventid_pduid, pdu.event_id.as_bytes(), pdu_id);
 	txn.del_raw(&self.db.eventid_outlierpdu, pdu.event_id.as_bytes());
-
-	let count_key = bias_count(pdu_id.count());
-	let ts = u64::from(pdu.origin_server_ts);
-	let key = (pdu.room_id(), ts, count_key);
-	txn.put_raw(&self.db.roomid_tscount_pducount, key, pdu_id.count());
+	txn.put_raw(
+		&self.db.roomid_tscount_pducount,
+		(pdu.room_id(), u64::from(pdu.origin_server_ts), bias_count(pdu_id.count())),
+		pdu_id.count(),
+	);
 
 	self.services.sticky.stage(&mut txn, pdu_id, pdu);
 
@@ -813,9 +838,17 @@ pub(super) fn append_txn<'a>(
 			.add_client_txnid_batch(&mut txn, client_txn, pdu.event_id.as_bytes());
 	}
 
+	txn
+}
+
+fn stage_records<'a>(
+	mut txn: Txn,
+	Placement { pdu_id, pdu, audience, .. }: Placement<'_>,
+	receiving: bool,
+	staging: Staging<'a>,
+) -> (Txn, Staging<'a>) {
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
 	let staging = stage_federation(&mut txn, pdu_id, audience, staging);
-	let receiving = self.services.appservice.may_receive();
 	let staging = stage_appservice(&mut txn, pdu_id, receiving, staging);
 
 	(txn, staging)

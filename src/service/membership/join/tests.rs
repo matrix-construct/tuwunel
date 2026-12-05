@@ -172,7 +172,7 @@ async fn a_join_to_a_held_room_with_no_frontier_is_not_unknown() -> Result {
 	services
 		.state
 		.set_forward_extremities(room_id, empty(), &state_lock)
-		.await;
+		.await?;
 
 	drop(state_lock);
 
