@@ -26,15 +26,16 @@ async fn an_invite_queues_its_acceptance_after_its_write() -> Result {
 		.build_pdu(membership(alice, MembershipState::Invite), creator, room, &state_lock)
 		.await?;
 
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let accepting = services.membership.clone();
 	let queued = move || accepting.queue.1.len();
 	let append = Append {
 		pdu: &pdu,
 		json,
-		shortstatehash,
+		state,
 		state_lock: &state_lock,
 	};
+
 	let at_write = sampled_at_write(services, append, queued).await?;
 
 	assert_eq!(at_write, Some(0), "nothing queued by the invite's write");

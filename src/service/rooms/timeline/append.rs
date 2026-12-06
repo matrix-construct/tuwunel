@@ -4,13 +4,14 @@
 //! assigned a normal stream count and committed to the timeline. Subsequent
 //! cache, indexing, notification, and membership effects are coordinated here.
 
+mod install;
 mod member;
 
 use std::{collections::btree_map::Entry, iter::once, sync::Arc};
 
 use futures::future::join;
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, UserId,
 	events::{TimelineEventType, receipt::ReceiptThread, room::member::MembershipState},
 };
 use tuwunel_core::{
@@ -40,6 +41,7 @@ use crate::{
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::ShortStateHash,
+		state::LocalState,
 		state_compressor::CompressedState,
 	},
 	transaction_ids::ClientTxn,
@@ -84,8 +86,8 @@ pub(super) struct Append<'a, Leafs> {
 	/// Replacement forward extremities.
 	pub(super) leafs: Leafs,
 
-	/// Prepared current state for an accepted state event.
-	pub(super) shortstatehash: Option<ShortStateHash>,
+	/// The room state the event installs.
+	pub(super) install: Install,
 
 	/// The local request's transaction, answered with the event's ID in the
 	/// event's own write.
@@ -98,6 +100,18 @@ pub(super) struct Append<'a, Leafs> {
 
 	/// Guard serializing the room's state transition.
 	pub(super) state_lock: &'a RoomMutexGuard,
+}
+
+/// The room state an appended event installs.
+///
+/// `Written(None)` installs nothing, leaving the room's state pointer as it
+/// is.
+pub(super) enum Install {
+	/// A snapshot whose rows the caller wrote ahead of the append, or none.
+	Written(Option<ShortStateHash>),
+
+	/// A local event's state, staged in the event's own write.
+	Local(LocalState),
 }
 
 /// An accepted event's write: the event's own rows and records, and what a
@@ -235,7 +249,35 @@ where
 		pdu,
 		pdu_json,
 		leafs,
-		shortstatehash,
+		install: Install::Written(shortstatehash),
+		client_txn: None,
+		audience: None,
+		state_lock,
+	})
+}
+
+/// Persists a local event and its prepared state in one write.
+///
+/// The event's association with the state before it, its new snapshot's delta
+/// if any, and that snapshot as the room's current state commit with the
+/// event. `state` was prepared under the state lock `state_lock` holds.
+#[implement(super::Service)]
+pub fn append_local_pdu<'a, Leafs>(
+	&'a self,
+	pdu: &'a PduEvent,
+	pdu_json: CanonicalJsonObject,
+	leafs: Leafs,
+	state: LocalState,
+	state_lock: &'a RoomMutexGuard,
+) -> impl Future<Output = Result<RawPduId>> + Send + 'a
+where
+	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
+{
+	self.append_pdu_with(Append {
+		pdu,
+		pdu_json,
+		leafs,
+		install: Install::Local(state),
 		client_txn: None,
 		audience: None,
 		state_lock,
@@ -261,7 +303,7 @@ pub(super) async fn append_pdu_with<'a, Leafs>(
 		pdu,
 		pdu_json,
 		leafs,
-		shortstatehash,
+		install,
 		client_txn,
 		audience,
 		state_lock,
@@ -280,7 +322,9 @@ where
 		.await
 		.map_err(|_| err!(Database("Room does not exist")))?;
 
-	let (pdu_json, replaced_join) = self.read_replaced(pdu, pdu_json).await?;
+	let (pdu_json, replaced_join) = self
+		.read_replaced(pdu, pdu_json, &install)
+		.await?;
 
 	let txn = self.services.pdu_metadata.stage_referenced(
 		self.db.db.txn(),
@@ -300,7 +344,7 @@ where
 	// Before the insert lock, so no other append waits on these reads.
 	let (member, replaced) = join(
 		self.prepare_member(pdu, replaced_join),
-		self.replaces_room_state(room_id, shortstatehash),
+		self.replaces_room_state(room_id, &install),
 	)
 	.await;
 
@@ -345,6 +389,9 @@ where
 		.map_async(|member| self.read_member_copies(member))
 		.await;
 
+	// A new snapshot's count after every lock, so its permit never waits on one,
+	// and before the event's count, so the snapshot sorts first.
+	let (txn, shortstatehash, state_count) = self.stage_install(txn, install);
 	let next_count = self.services.globals.next_count();
 	let reset = Reset {
 		user_id,
@@ -425,7 +472,9 @@ where
 
 	let effects = member_prepared.and(self.maybe_queue_admin_command(pdu).await);
 
-	// Retires the count, then wakes the runner for the records staged under it.
+	// Retires the snapshot's count, the oldest, then the event's, which wakes the
+	// runner for the records staged under it.
+	drop(state_count);
 	drop(staging);
 
 	// An effect's error takes precedence, so the thread's error it hides is logged.
@@ -451,74 +500,24 @@ where
 	Ok(pdu_id)
 }
 
-/// Reads whether the room state an event installs replaces the room's current
-/// state.
-///
-/// A local message supplies the snapshot the room already holds, which changes
-/// nothing a state projection depends on. An unreadable current snapshot counts
-/// as replaced, and a replacement has the room's withheld sticky events weighed
-/// again once the event commits. The caller holds the room's state lock, so no
-/// other install lands between this read and the event's.
-#[implement(super::Service)]
-async fn replaces_room_state(
-	&self,
-	room_id: &RoomId,
-	shortstatehash: Option<ShortStateHash>,
-) -> bool {
-	let Some(shortstatehash) = shortstatehash else {
-		return false;
-	};
-
-	self.services
-		.state
-		.get_room_shortstatehash(room_id)
-		.await
-		.ok()
-		.ne(&Some(shortstatehash))
-}
-
-/// Stages a prepared redaction in the event's write, lending it the staging
-/// guard.
-///
-/// The guard comes back whatever the redaction returns, so the caller keeps
-/// the count unretired through the room state's install.
-#[implement(super::Service)]
-async fn stage_prepared_redaction<'a>(
-	&self,
-	txn: Txn,
-	redaction: Redaction,
-	counters: &Counters,
-	mut staging: Staging<'a>,
-	placed: Placed<'_>,
-) -> (Txn, Staging<'a>, Result<Option<RawPduId>>) {
-	let context = StagingContext {
-		counters,
-		staging: &mut staging,
-		reason: placed.pdu,
-		placed: Some(placed),
-	};
-
-	let (txn, redacted) = self
-		.stage_redaction(txn, redaction, context)
-		.await;
-
-	(txn, staging, redacted)
-}
-
 /// Fill a state event's `unsigned` from the event it replaced, and find the
 /// position of the same user's join that a profile change replaces.
 ///
 /// The replaced event is read once from the event's own state snapshot and is
 /// dropped on return, so it holds no place across the append's later awaits.
+/// A local event's snapshot is the one its state was prepared on, whose
+/// association with the event is staged, not yet stored.
 #[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
 async fn read_replaced(
 	&self,
 	pdu: &PduEvent,
 	pdu_json: CanonicalJsonObject,
+	install: &Install,
 ) -> Result<(CanonicalJsonObject, ReplacedJoin)> {
 	let state_key = pdu.state_key();
 	let prev_state = state_key
-		.map_async(|state_key| self.prev_state(pdu, state_key))
+		.map_async(|state_key| self.prev_state(pdu, state_key, install))
 		.await
 		.flatten();
 
@@ -534,17 +533,26 @@ async fn read_replaced(
 }
 
 #[implement(super::Service)]
-async fn prev_state(&self, pdu: &PduEvent, state_key: &str) -> Option<PduEvent> {
+#[tracing::instrument(level = "trace", skip_all)]
+async fn prev_state(
+	&self,
+	pdu: &PduEvent,
+	state_key: &str,
+	install: &Install,
+) -> Option<PduEvent> {
 	let event_id = pdu.event_id();
-	let shortstatehash = self
-		.services
-		.state
-		.pdu_shortstatehash(event_id)
-		.await
-		.optional()
-		.inspect_err(|error| debug_warn!(%event_id, %error, "State snapshot read failed."))
-		.ok()
-		.flatten()?;
+	let shortstatehash = match install {
+		| Install::Local(state) => state.before(),
+		| Install::Written(_) => self
+			.services
+			.state
+			.pdu_shortstatehash(event_id)
+			.await
+			.optional()
+			.inspect_err(|error| debug_warn!(%event_id, %error, "State snapshot read failed."))
+			.ok()
+			.flatten(),
+	}?;
 
 	let event_type = pdu.kind().to_cow_str().into();
 
@@ -670,6 +678,34 @@ async fn stage_sender_read(
 		.pusher
 		.stage_reset(txn, counters, reset)
 		.await
+}
+
+/// Stages a prepared redaction in the event's write, lending it the staging
+/// guard.
+///
+/// The guard comes back whatever the redaction returns, so the caller keeps
+/// the count unretired through the room state's install.
+#[implement(super::Service)]
+async fn stage_prepared_redaction<'a>(
+	&self,
+	txn: Txn,
+	redaction: Redaction,
+	counters: &Counters,
+	mut staging: Staging<'a>,
+	placed: Placed<'_>,
+) -> (Txn, Staging<'a>, Result<Option<RawPduId>>) {
+	let context = StagingContext {
+		counters,
+		staging: &mut staging,
+		reason: placed.pdu,
+		placed: Some(placed),
+	};
+
+	let (txn, redacted) = self
+		.stage_redaction(txn, redaction, context)
+		.await;
+
+	(txn, staging, redacted)
 }
 
 /// Whether a member event copies its user's push rule for the room's

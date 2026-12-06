@@ -422,11 +422,11 @@ where
 	for (event_id, event) in events {
 		let event = from_value(event)?;
 		let (pdu, event) = PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
-		let statehash = services.state.append_to_state(&pdu).await?;
+		let state = services.state.prepare_local_state(&pdu).await?;
 
 		services
 			.timeline
-			.append_pdu(&pdu, event, once(&*pdu.event_id), Some(statehash), &state_lock)
+			.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
 			.await?;
 	}
 

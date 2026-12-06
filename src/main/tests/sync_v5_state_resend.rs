@@ -532,11 +532,17 @@ async fn install_unreadable_state(
 		.create_hash_and_sign_event(event, user, room, &state_lock)
 		.await?;
 
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
-
-	services
+	let state = services.state.prepare_local_state(&pdu).await?;
+	let (txn, staged) = services
 		.state
-		.set_room_state(room, shortstatehash, &state_lock);
+		.stage_local_state(services.db.txn(), state);
+
+	let txn = services
+		.state
+		.stage_room_state(txn, room, staged.shortstatehash, &state_lock);
+
+	txn.execute();
+	drop(staged);
 
 	Ok((pdu.event_id, pdu_json))
 }

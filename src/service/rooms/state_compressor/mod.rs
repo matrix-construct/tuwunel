@@ -4,6 +4,9 @@
 //! fixed-width record. Reconstructed parent chains are cached to make repeated
 //! state resolution inexpensive while bounding persistent diff depth.
 
+#[cfg(test)]
+mod tests;
+
 use std::{
 	collections::{BTreeSet, HashMap},
 	fmt::{Debug, Write},
@@ -92,9 +95,24 @@ pub struct HashSetCompressStateEvent {
 	pub removed: Arc<CompressedState>,
 }
 
+/// A snapshot's change from its parent, to store as a delta.
+///
+/// The sibling estimate guides which layer the delta joins; it is not stored
+/// in the row.
+pub struct Delta {
+	/// Compressed entries the snapshot adds to its parent.
+	pub added: Arc<CompressedState>,
+
+	/// Compressed entries the snapshot removes from its parent.
+	pub removed: Arc<CompressedState>,
+
+	/// How many entries a sibling snapshot's delta is expected to differ by;
+	/// against it, the delta's size decides whether it layers on its parent.
+	pub diff_to_sibling: usize,
+}
+
 type StateInfoLruCache = LruCache<ShortStateHash, ShortStateInfoVec>;
 type ShortStateInfoVec = Vec<ShortStateInfo>;
-type ParentStatesVec = Vec<ShortStateInfo>;
 
 /// Ordered set of compressed state-key and event-ID pairs.
 ///
@@ -300,131 +318,6 @@ pub async fn compress_state_event(
 	compress_state_event(shortstatekey, shorteventid)
 }
 
-/// Stages a compressed state delta under a new short state hash.
-///
-/// The caller-owned transaction receives the row but is not executed here.
-/// Chains deeper than three parent frames, or deltas too large relative to
-/// their parent, are recursively flattened into an earlier layer.
-#[implement(Service)]
-pub fn save_state_from_diff(
-	&self,
-	txn: &mut Txn,
-	shortstatehash: ShortStateHash,
-	statediffnew: Arc<CompressedState>,
-	statediffremoved: Arc<CompressedState>,
-	diff_to_sibling: usize,
-	mut parent_states: ParentStatesVec,
-) -> Result {
-	let statediffnew_len = statediffnew.len();
-	let statediffremoved_len = statediffremoved.len();
-	let diffsum = checked!(statediffnew_len + statediffremoved_len)?;
-
-	if parent_states.len() > 3 {
-		// Number of layers
-		// To many layers, we have to go deeper
-		let parent = parent_states
-			.pop()
-			.expect("parent must have a state");
-
-		let mut parent_new = (*parent.added).clone();
-		let mut parent_removed = (*parent.removed).clone();
-
-		for removed in statediffremoved.iter() {
-			if !parent_new.remove(removed) {
-				// It was not added in the parent and we removed it
-				parent_removed.insert(*removed);
-			}
-			// Else it was added in the parent and we removed it again. We
-			// can forget this change
-		}
-
-		for new in statediffnew.iter() {
-			if !parent_removed.remove(new) {
-				// It was not touched in the parent and we added it
-				parent_new.insert(*new);
-			}
-			// Else it was removed in the parent and we added it again. We
-			// can forget this change
-		}
-
-		self.save_state_from_diff(
-			txn,
-			shortstatehash,
-			Arc::new(parent_new),
-			Arc::new(parent_removed),
-			diffsum,
-			parent_states,
-		)?;
-
-		return Ok(());
-	}
-
-	if parent_states.is_empty() {
-		// There is no parent layer, create a new state
-		self.save_statediff(txn, shortstatehash, &StateDiff {
-			parent: None,
-			added: statediffnew,
-			removed: statediffremoved,
-		});
-
-		return Ok(());
-	}
-
-	// Else we have two options.
-	// 1. We add the current diff on top of the parent layer.
-	// 2. We replace a layer above
-
-	let parent = parent_states
-		.pop()
-		.expect("parent must have a state");
-
-	let parent_added_len = parent.added.len();
-	let parent_removed_len = parent.removed.len();
-	let parent_diff = checked!(parent_added_len + parent_removed_len)?;
-
-	if checked!(diffsum * diffsum)? >= checked!(2 * diff_to_sibling * parent_diff)? {
-		// Diff too big, we replace above layer(s)
-		let mut parent_new = (*parent.added).clone();
-		let mut parent_removed = (*parent.removed).clone();
-
-		for removed in statediffremoved.iter() {
-			if !parent_new.remove(removed) {
-				// It was not added in the parent and we removed it
-				parent_removed.insert(*removed);
-			}
-			// Else it was added in the parent and we removed it again. We
-			// can forget this change
-		}
-
-		for new in statediffnew.iter() {
-			if !parent_removed.remove(new) {
-				// It was not touched in the parent and we added it
-				parent_new.insert(*new);
-			}
-			// Else it was removed in the parent and we added it again. We
-			// can forget this change
-		}
-
-		self.save_state_from_diff(
-			txn,
-			shortstatehash,
-			Arc::new(parent_new),
-			Arc::new(parent_removed),
-			diffsum,
-			parent_states,
-		)?;
-	} else {
-		// Diff small enough, we add diff as layer on top of parent
-		self.save_statediff(txn, shortstatehash, &StateDiff {
-			parent: Some(parent.shortstatehash),
-			added: statediffnew,
-			removed: statediffremoved,
-		});
-	}
-
-	Ok(())
-}
-
 /// Saves a complete compressed snapshot and reports its previous-state delta.
 ///
 /// An existing content hash is reused; otherwise the short hash and delta row
@@ -491,21 +384,22 @@ pub async fn save_state(
 		(new_state_ids_compressed, Arc::new(CompressedState::new()))
 	};
 
+	let save_statediff = |txn: &mut Txn, shortstatehash| {
+		let delta = Delta {
+			added: statediffnew.clone(),
+			removed: statediffremoved.clone(),
+			diff_to_sibling: 2, // every state change is 2 event changes on average
+		};
+
+		self.save_state_from_diff(txn, shortstatehash, delta, &states_parents)
+	};
+
 	let new_shortstatehash = if let Some(new_shortstatehash) = existing_shortstatehash {
 		new_shortstatehash
 	} else {
 		self.services
 			.short
-			.get_or_create_shortstatehash(&state_hash, |txn, shortstatehash| {
-				self.save_state_from_diff(
-					txn,
-					shortstatehash,
-					statediffnew.clone(),
-					statediffremoved.clone(),
-					2, // every state change is 2 event changes on average
-					states_parents,
-				)
-			})
+			.get_or_create_shortstatehash(&state_hash, save_statediff)
 			.await?
 			.0
 	};
@@ -515,6 +409,99 @@ pub async fn save_state(
 		added: statediffnew,
 		removed: statediffremoved,
 	})
+}
+
+/// Stages a snapshot's delta under its short state hash.
+///
+/// [`state_diff`] selects the parent layer. The caller commits the
+/// transaction.
+#[implement(Service)]
+pub fn save_state_from_diff(
+	&self,
+	txn: &mut Txn,
+	shortstatehash: ShortStateHash,
+	delta: Delta,
+	parents: &[ShortStateInfo],
+) -> Result {
+	let diff = state_diff(delta, parents)?;
+
+	self.save_statediff(txn, shortstatehash, &diff);
+
+	Ok(())
+}
+
+/// Lays out a snapshot's delta as the one row stored for it.
+///
+/// Chains deeper than three parent frames, or deltas too large relative to
+/// their parent, are recursively flattened into an earlier layer. The row does
+/// not depend on the short state hash it is stored under, so a caller can lay
+/// it out before taking that hash.
+pub(crate) fn state_diff(delta: Delta, parents: &[ShortStateInfo]) -> Result<StateDiff> {
+	let Delta { added, removed, diff_to_sibling } = delta;
+	let added_len = added.len();
+	let removed_len = removed.len();
+	let diffsum = checked!(added_len + removed_len)?;
+
+	let Some((parent, earlier)) = parents.split_last() else {
+		return Ok(StateDiff { parent: None, added, removed });
+	};
+
+	let parent_added_len = parent.added.len();
+	let parent_removed_len = parent.removed.len();
+	let parent_diff = checked!(parent_added_len + parent_removed_len)?;
+
+	if parents.len() > 3
+		|| checked!(diffsum * diffsum)? >= checked!(2 * diff_to_sibling * parent_diff)?
+	{
+		let (added, removed) = folded(parent, &added, &removed);
+		let delta = Delta { added, removed, diff_to_sibling: diffsum };
+
+		return state_diff(delta, earlier);
+	}
+
+	Ok(StateDiff {
+		parent: Some(parent.shortstatehash),
+		added,
+		removed,
+	})
+}
+
+/// Folds a delta into its parent's layer, giving the layer that replaces the
+/// parent's.
+///
+/// An entry the delta removes that the parent added is forgotten, as is one it
+/// adds that the parent removed.
+fn folded(
+	parent: &ShortStateInfo,
+	added: &CompressedState,
+	removed: &CompressedState,
+) -> (Arc<CompressedState>, Arc<CompressedState>) {
+	let parent_added = (*parent.added).clone();
+	let parent_removed = (*parent.removed).clone();
+	let (layer_removed, layer_added) = cancelled(parent_removed, parent_added, removed);
+	let (layer_added, layer_removed) = cancelled(layer_added, layer_removed, added);
+
+	(Arc::new(layer_added), Arc::new(layer_removed))
+}
+
+/// Adds to `kept` each of `entries` that cancels none in `opposite`, removing
+/// from `opposite` each that does.
+///
+/// Returns `(kept, opposite)` in that order; `folded` swaps the two roles
+/// between its calls.
+fn cancelled(
+	mut kept: CompressedState,
+	mut opposite: CompressedState,
+	entries: &CompressedState,
+) -> (CompressedState, CompressedState) {
+	kept.extend(
+		entries
+			.iter()
+			.copied()
+			.filter(|entry| !opposite.remove(entry)),
+	);
+
+	(kept, opposite)
 }
 
 /// Reads one state's delta row into its typed form.

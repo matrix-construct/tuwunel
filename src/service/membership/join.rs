@@ -456,12 +456,11 @@ async fn join_remote(
 	self.apply_send_join_state(room_id, &state, &state_lock)
 		.await?;
 
-	// Prepare the join's snapshot before appending. The append installs current
-	// state after the timeline row exists and before publishing its stream count.
-	let statehash_after_join = self
+	// The join's snapshot commits in its write, which installs it as the room's.
+	let state = self
 		.services
 		.state
-		.append_to_state(&parsed_join_pdu)
+		.prepare_local_state(&parsed_join_pdu)
 		.await?;
 
 	info!(
@@ -471,19 +470,16 @@ async fn join_remote(
 
 	self.services
 		.timeline
-		.append_pdu(
+		.append_local_pdu(
 			&parsed_join_pdu,
 			join_event,
 			once(parsed_join_pdu.event_id.borrow()),
-			Some(statehash_after_join),
+			state,
 			&state_lock,
 		)
 		.await?;
 
-	info!(
-		statehash = %statehash_after_join,
-		"Set final room state for new room."
-	);
+	info!("Set final room state for new room.");
 
 	Ok(())
 }

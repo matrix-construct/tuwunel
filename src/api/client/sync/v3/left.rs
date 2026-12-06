@@ -800,10 +800,9 @@ where
 
 /// Records a failed horizon read, quietly when the row is simply absent.
 ///
-/// `append_to_state` writes no state hash for a room's `m.room.create` event,
-/// there being no state before it, so the first window of every room misses
-/// here by design. An absent row reads the same whatever left it absent, so
-/// the loud path is what remains: a fault that is not a miss at all.
+/// A create event has no state before it, so its missing association is
+/// expected in every room's first window. The read cannot distinguish an
+/// expected create-event miss from another missing association.
 pub(super) fn log_horizon_error(error: &Error) {
 	match error.is_not_found() {
 		| true =>

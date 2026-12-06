@@ -41,15 +41,16 @@ async fn a_leave_queues_its_kick_after_its_write() -> Result {
 		.build_pdu(membership(alice, MembershipState::Leave), alice, room, &state_lock)
 		.await?;
 
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let livekit = services.livekit.clone();
 	let queued = move || livekit.departures.1.len();
 	let append = Append {
 		pdu: &pdu,
 		json,
-		shortstatehash,
+		state,
 		state_lock: &state_lock,
 	};
+
 	let at_write = sampled_at_write(services, append, queued).await?;
 
 	assert_eq!(at_write, Some(0), "nothing queued by the leave's write");

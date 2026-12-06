@@ -56,9 +56,11 @@ use crate::{
 };
 
 mod at_write;
+mod local_state;
 mod member;
 mod redaction;
 mod related;
+mod reservation;
 
 /// The body each batch test stages.
 const MESSAGE_BODY: &str = "Batched words";
