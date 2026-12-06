@@ -4,6 +4,7 @@
 //! soft-fail a remote join. When the branch's public join rules win resolution,
 //! the write accepting the rules change replays the join.
 
+mod crash;
 mod departure;
 
 use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id, user_id};

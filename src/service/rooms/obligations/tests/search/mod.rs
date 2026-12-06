@@ -3,6 +3,7 @@
 //! The runner reads the event's row under its lock and indexes the words it
 //! finds there; a redaction or a purge removes them (`redaction`).
 
+mod federated;
 mod redaction;
 
 use std::iter::empty;

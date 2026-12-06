@@ -4,18 +4,12 @@
 //! sender's badge row are all present, the record above the cursor of an email
 //! pusher that had one, and a legacy pusher that had none still has none.
 
-use std::{
-	iter::once,
-	pin::pin,
-	process::exit,
-	sync::Arc,
-	task::{Wake, Waker},
-};
+use std::{iter::once, sync::Arc};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use ruma::{RoomId, room_id};
 use tuwunel_core::Result;
-use tuwunel_database::{Deserialized, Engine, serialize_to_vec};
+use tuwunel_database::{Deserialized, serialize_to_vec};
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
 use super::{
@@ -24,17 +18,8 @@ use super::{
 };
 use crate::{
 	Services,
-	test_utils::{phased_fixture, poll_once},
+	test_utils::{Crash, crash_at_write, phased_fixture},
 };
-
-/// Flushes the WAL and exits when the event-row watcher wakes.
-///
-/// The append's write waits in the WAL buffer until its cork flushes it, so the
-/// flush comes first: the process stops once the write is durable, the point
-/// from which its push must survive.
-struct ExitAtWrite {
-	engine: Arc<Engine>,
-}
 
 const LEGACY_ADDRESS: &str = "legacy@example.org";
 
@@ -75,17 +60,20 @@ async fn crash_after_write(services: &Arc<Services>, room: &RoomId) -> Result {
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let (pdu, json) = build(services, message(mention(bob))?, alice, room, &state_lock).await?;
-	let exit = Arc::new(ExitAtWrite { engine: services.db.engine.clone() });
-	let row_watcher = pin!(services.db["eventid_pduid"].watch_raw_prefix_once(&pdu.event_id));
+	let rows = [("eventid_pduid", pdu.event_id.as_bytes())];
+	// size firewall: the crash helper holds its write twice, and the release
+	// append's future sits inline in it.
+	let appended = async {
+		services
+			.timeline
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+			.await
+			.map(drop)
+	}
+	.boxed();
 
-	assert!(poll_once(row_watcher, &Waker::from(exit)).is_pending());
-
-	services
-		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
-		.await?;
-
-	unreachable!("the process exits at the event's write");
+	// Flush the corked WAL before exit so recovery starts from a durable append.
+	crash_at_write(services, &rows, Crash::After, appended).await
 }
 
 async fn recovered(services: &Services, room: &RoomId) -> Result {
@@ -127,13 +115,4 @@ async fn recovered(services: &Services, room: &RoomId) -> Result {
 	assert!(legacy.is_none(), "the legacy pusher has no cursor");
 
 	Ok(())
-}
-
-impl Wake for ExitAtWrite {
-	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-
-	fn wake_by_ref(self: &Arc<Self>) {
-		self.engine.flush().expect("the WAL flushes");
-		exit(0);
-	}
 }

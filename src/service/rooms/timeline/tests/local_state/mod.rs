@@ -5,6 +5,8 @@
 //! event's mapping reads the rows when the event's write first notifies, so a
 //! row written after the event is missing there and fails that probe.
 
+mod crash;
+
 use std::{
 	iter::once,
 	pin::pin,

@@ -30,7 +30,7 @@ type SignedEvent = (OwnedEventId, JsonValue);
 
 /// A remote room this server follows from its create event.
 struct RemoteRoom {
-	/// The remote's signing key, which another call would replace.
+	/// Signs the events a test adds to the room as the remote.
 	key: Ed25519KeyPair,
 
 	/// The room's create event, held in this server's timeline.

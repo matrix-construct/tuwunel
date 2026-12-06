@@ -102,7 +102,7 @@ where
 ///
 /// The first poll must be pending: a watcher ready before the write cannot
 /// show that the write woke it.
-fn armed_watcher<Watcher: Future>(
+pub(super) fn armed_watcher<Watcher: Future>(
 	mut watcher: Pin<Box<Watcher>>,
 	waker: &Waker,
 ) -> Pin<Box<Watcher>> {

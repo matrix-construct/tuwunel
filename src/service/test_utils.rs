@@ -1,5 +1,6 @@
 mod account_data;
 mod at_write;
+mod crash;
 mod faults;
 mod federation;
 mod pusher;
@@ -8,6 +9,7 @@ mod watch;
 use std::{
 	env::{current_exe, temp_dir, var, var_os},
 	fs::remove_dir_all,
+	iter::once,
 	path::{Path, PathBuf},
 	pin::{Pin, pin},
 	process::{Command as StdCommand, ExitStatus},
@@ -45,7 +47,9 @@ use tracing::{
 };
 use tracing_subscriber::{layer::SubscriberExt, registry};
 use tuwunel_core::{
-	Err, Result, Server, at,
+	Err, Result, Server,
+	arrayvec::ArrayVec,
+	at,
 	config::{Config, Figment, Sources},
 	err, implement,
 	log::{
@@ -53,7 +57,9 @@ use tuwunel_core::{
 		capture::{Capture, Data, Guard, Layer, State, Value},
 	},
 	metrics::Metrics,
-	utils::{BoolExt, IterStream, random_string, sys::command_without_env_prefixes},
+	utils::{
+		BoolExt, IterStream, calculate_hash, random_string, sys::command_without_env_prefixes,
+	},
 };
 use tuwunel_matrix::{
 	PduCount, PduId, RawPduId, event::gen_event_id, pdu::PduBuilder,
@@ -66,6 +72,7 @@ pub(crate) use self::{
 		put_predecessor_data, successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
+	crash::{Crash, crash_at_write, view},
 	faults::{Fault, failed_read},
 	federation::{receive, timeline_room},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
@@ -88,6 +95,8 @@ pub(crate) struct Fixture {
 }
 
 struct DatabasePath(PathBuf);
+
+type KeyDocument = ArrayVec<u8, 48>;
 
 type Fields = Vec<Value>;
 
@@ -124,6 +133,12 @@ pub(crate) struct Redaction<'a> {
 	pub(crate) target: &'a EventId,
 	pub(crate) content: JsonValue,
 }
+
+// Appending the 32-byte seed completes the RFC 8410 Ed25519 key document.
+const ED25519_PKCS8_HEAD: [u8; 16] = [
+	0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04,
+	0x20,
+];
 
 const CHILD_TEST_ENV: &str = "SERVICE_TEST_CHILD";
 const CHILD_DATABASE_ENV: &str = "SERVICE_TEST_DATABASE";
@@ -481,12 +496,20 @@ pub(crate) fn signed_event(
 	signed(services, &RoomVersionId::V11, event)
 }
 
-/// Generates a signing key for another server and stores its verify key, as
-/// fetching that server's keys would.
+/// Derives a signing key for another server from its name and stores its
+/// verify key, as fetching that server's keys would.
 ///
-/// Events the server signs with the key then verify here without a fetch.
+/// Events the server signs with the key then verify here without a fetch. The
+/// same origin and event produce the same signature across test phases.
 pub(crate) fn remote_key(services: &Services, origin: &ServerName) -> Result<Ed25519KeyPair> {
-	let key = Ed25519KeyPair::from_der(&Ed25519KeyPair::generate(), "remote".into())
+	let seed = calculate_hash(once(origin.as_bytes()));
+	let document: KeyDocument = ED25519_PKCS8_HEAD
+		.iter()
+		.chain(&seed)
+		.copied()
+		.collect();
+
+	let key = Ed25519KeyPair::from_der(&document, "remote".into())
 		.map_err(|e| err!("{origin} key: {e}"))?;
 
 	let key_id = format!("ed25519:{}", key.version());
