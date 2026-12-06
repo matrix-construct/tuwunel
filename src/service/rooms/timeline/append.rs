@@ -28,7 +28,10 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-use super::{BorrowedText, MessageBody, RoomMutexGuard, bias_count};
+use super::{
+	BorrowedText, MessageBody, RoomMutexGuard, bias_count,
+	redact::{Redaction, StagingContext},
+};
 use crate::{
 	admin::CommandInput,
 	pusher::{Counters, Placed, Reset},
@@ -36,7 +39,7 @@ use crate::{
 		obligations::{Audience, Effect, Staging},
 		read_receipt::PrivateRead,
 		search::indexes,
-		short::{ShortRoomId, ShortStateHash},
+		short::ShortStateHash,
 		state_cache::MembershipUpdate,
 		state_compressor::CompressedState,
 	},
@@ -119,7 +122,6 @@ type Band<'a> = SmallVec<[&'a EventId; 1]>;
 
 struct Appended<'a> {
 	pdu: &'a PduEvent,
-	shortroomid: ShortRoomId,
 	count: PduCount,
 
 	/// Stream position of the same user's join a member event replaced, if any.
@@ -298,14 +300,27 @@ where
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await;
 	let push = self.services.pusher.evaluate(pdu).await;
+	let redaction = self
+		.prepare_redaction(pdu, shortroomid, push.thread_root())
+		.await;
 
-	// Lock before taking the count, so each pair's resets and notifications
-	// commit in count order.
-	let sender = once((room_id.to_owned(), user_id.to_owned()));
+	// Lock before taking the count, so each pair's resets, notifications and
+	// refunds commit in count order.
+	let prepared = redaction.as_ref().ok().and_then(Option::as_ref);
+	let notified = once((room_id.to_owned(), user_id.to_owned()))
+		.chain(push.notified(room_id))
+		.chain(prepared.into_iter().flat_map(Redaction::notified));
+
+	let highlighted = push.highlighted(room_id).chain(
+		prepared
+			.into_iter()
+			.flat_map(Redaction::highlighted),
+	);
+
 	let counters = self
 		.services
 		.pusher
-		.lock_counter_classes(sender.chain(push.notified(room_id)), push.highlighted(room_id))
+		.lock_counter_classes(notified, highlighted)
 		.await;
 
 	let next_count = self.services.globals.next_count();
@@ -343,6 +358,13 @@ where
 	};
 
 	let (txn, staging) = self.append_txn(txn, placement, staging);
+	let placed = Placed { pdu, pdu_id };
+	let (txn, staging, redacted) = match redaction {
+		| Ok(Some(redaction)) =>
+			self.stage_prepared_redaction(txn, redaction, &counters, staging, placed)
+				.await,
+		| prepared => (txn, staging, prepared.map(|_| None)),
+	};
 
 	txn.execute();
 
@@ -357,10 +379,8 @@ where
 
 	drop(insert_lock);
 
-	let appended = Appended { pdu, shortroomid, count, replaced_join };
-
-	let (effects, staging) = self
-		.append_pdu_effects_staged(appended, state_lock, staging)
+	let effects = self
+		.append_pdu_effects(Appended { pdu, count, replaced_join })
 		.await;
 
 	let state_changed = shortstatehash
@@ -379,7 +399,7 @@ where
 	drop(staging);
 
 	// An effect's error takes precedence, so the thread's error it hides is logged.
-	let adoption_root = effects.inspect_err(|_| {
+	let adoption_root = effects.and(redacted).inspect_err(|_| {
 		if let Err(error) = &threaded {
 			debug_warn!(%error, "Reply left out of its thread");
 		}
@@ -401,22 +421,32 @@ where
 	Ok(pdu_id)
 }
 
-/// Runs the event's effects, lending them its staging guard.
+/// Stages a prepared redaction in the event's write, lending it the staging
+/// guard.
 ///
-/// The guard comes back whatever they return, so the caller keeps the count
-/// unretired through the room state's install.
+/// The guard comes back whatever the redaction returns, so the caller keeps
+/// the count unretired through the room state's install.
 #[implement(super::Service)]
-async fn append_pdu_effects_staged<'a>(
+async fn stage_prepared_redaction<'a>(
 	&self,
-	appended: Appended<'_>,
-	state_lock: &RoomMutexGuard,
+	txn: Txn,
+	redaction: Redaction,
+	counters: &Counters,
 	mut staging: Staging<'a>,
-) -> (Result<Option<RawPduId>>, Staging<'a>) {
-	let effects = self
-		.append_pdu_effects(appended, state_lock, &mut staging)
+	placed: Placed<'_>,
+) -> (Txn, Staging<'a>, Result<Option<RawPduId>>) {
+	let context = StagingContext {
+		counters,
+		staging: &mut staging,
+		reason: placed.pdu,
+		placed: Some(placed),
+	};
+
+	let (txn, redacted) = self
+		.stage_redaction(txn, redaction, context)
 		.await;
 
-	(effects, staging)
+	(txn, staging, redacted)
 }
 
 /// Installs a prepared room state snapshot and reports whether it replaced
@@ -621,64 +651,15 @@ async fn stage_sender_read(
 #[implement(super::Service)]
 async fn append_pdu_effects(
 	&self,
-	Appended { pdu, shortroomid, count, replaced_join }: Appended<'_>,
-	state_lock: &RoomMutexGuard,
-	staging: &mut Staging<'_>,
-) -> Result<Option<RawPduId>> {
-	let adoption_root = self
-		.append_redaction_effects(pdu, shortroomid, state_lock, staging)
-		.await?;
-
+	Appended { pdu, count, replaced_join }: Appended<'_>,
+) -> Result {
 	match *pdu.kind() {
 		| TimelineEventType::RoomMember =>
 			self.append_member_effects(pdu, replaced_join, count)
-				.await?,
-		| TimelineEventType::RoomMessage => self.maybe_queue_admin_command(pdu).await?,
-		| _ => {},
+				.await,
+		| TimelineEventType::RoomMessage => self.maybe_queue_admin_command(pdu).await,
+		| _ => Ok(()),
 	}
-
-	Ok(adoption_root)
-}
-
-/// Applies a redaction event to the event it redacts, when its sender may.
-///
-/// Returns the redacted event's ID when it now roots a thread, its adoption
-/// record staged through `staging` in the rewrite, for the caller to run once
-/// the redaction's count has retired.
-#[implement(super::Service)]
-async fn append_redaction_effects(
-	&self,
-	pdu: &PduEvent,
-	shortroomid: ShortRoomId,
-	state_lock: &RoomMutexGuard,
-	staging: &mut Staging<'_>,
-) -> Result<Option<RawPduId>> {
-	if *pdu.kind() != TimelineEventType::RoomRedaction {
-		return Ok(None);
-	}
-
-	let room_rules = self
-		.services
-		.state
-		.get_room_version_rules(pdu.room_id())
-		.await?;
-
-	let Some(redacts_id) = pdu.redacts_id(&room_rules) else {
-		return Ok(None);
-	};
-
-	let may_redact = self
-		.services
-		.state_accessor
-		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), false)
-		.await?;
-
-	if !may_redact {
-		return Ok(None);
-	}
-
-	self.redact_pdu(&redacts_id, pdu, shortroomid, state_lock, staging)
-		.await
 }
 
 /// Record the membership transition an `m.room.member` event carries.

@@ -106,13 +106,16 @@ pub(crate) fn stage(&self, txn: &mut Txn, pdu_id: &RawPduId, pdu: &PduEvent) {
 	}
 }
 
-/// Deletes an event's index row blind, as redaction takes its sticky object.
+/// Stages the blind delete of an event's index row in its redaction's write,
+/// as redaction takes its sticky object.
 ///
 /// No read precedes the delete, since an event with no row is already the
 /// outcome it seeks.
 #[implement(Service)]
 #[inline]
-pub(crate) fn unindex(&self, pdu_id: &RawPduId) { self.db.pduid_stickyuntil.remove(pdu_id); }
+pub(crate) fn unindex(&self, txn: &mut Txn, pdu_id: &RawPduId) {
+	txn.del_raw(&self.db.pduid_stickyuntil, pdu_id);
+}
 
 /// Streams a room's events that are sticky at `now`, in timeline order, with
 /// counts after `since` and at or before `through`.

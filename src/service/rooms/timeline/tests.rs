@@ -54,6 +54,8 @@ use crate::{
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
+mod at_write;
+mod redaction;
 mod related;
 
 /// The body each batch test stages.

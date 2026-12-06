@@ -15,7 +15,7 @@ use std::{
 
 use futures::StreamExt;
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
 	api::error::ErrorKind,
 	events::{
 		GlobalAccountDataEventType, TimelineEventType,
@@ -39,7 +39,7 @@ use crate::{
 	Services,
 	rooms::timeline::RoomMutexGuard,
 	sending::{Destination, SendingEvent},
-	test_utils::{fixture, invite, poll_once, released_after, send},
+	test_utils::{Redaction, fixture, invite, poll_once, redact, released_after, send},
 };
 
 /// What a watcher saw when the write carrying its key first notified it.
@@ -368,13 +368,14 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 	Ok(())
 }
 
-/// An event's wakes are sent before its effects run.
+/// A redaction takes its refund's counter in the event's one acquisition,
+/// before its count.
 ///
-/// A redaction whose refund waits for the recipient's counter has woken its
-/// alert and its badge already; the append dropped while it waits there leaves
-/// their rows queued.
+/// Held on the recipient's counter, the redaction waits with no row written
+/// and nothing woken; released, it commits, wakes its alert and the sender's
+/// badge, and refunds the recipient's notification of its target.
 #[tokio::test]
-async fn an_events_wakes_precede_its_effects() -> Result {
+async fn a_redaction_waits_for_its_refunds_counter_before_its_count() -> Result {
 	let Some(fixture) = fixture(everything()).await? else {
 		return Ok(());
 	};
@@ -412,27 +413,30 @@ async fn an_events_wakes_precede_its_effects() -> Result {
 		&state_lock,
 	);
 
-	settle(pin!(append)).await;
+	// Pinned, so the append the settle leaves parked is the one awaited later.
+	let mut append = pin!(append);
 
-	let dispatched: Vec<_> = services.sending.take_dispatched().collect();
+	settle(append.as_mut()).await;
+
+	let waiting: Vec<_> = services.sending.take_dispatched().collect();
+	let unwritten = services
+		.timeline
+		.get_pdu_id(&redaction.event_id)
+		.await
+		.is_err();
 
 	drop(recipient_counter);
 
-	let pdu_id = services
-		.timeline
-		.get_pdu_id(&redaction.event_id)
-		.await?;
-
+	let pdu_id = append.await?;
+	let woken: Vec<_> = services.sending.take_dispatched().collect();
 	let alert = (push(bob, RECIPIENT_HTTP), SendingEvent::Pdu(pdu_id));
 	let badge = (push(alice, SENDER_HTTP), SendingEvent::BadgeRefresh);
-	let alert_row = [queue_prefix(bob, RECIPIENT_HTTP), pdu_id.as_bytes().to_vec()].concat();
-	let queued = services.db["servernameevent_data"]
-		.get(&alert_row)
-		.await;
 
-	assert!(dispatched.contains(&alert), "the alert woken before the refund: {dispatched:?}");
-	assert!(dispatched.contains(&badge), "and the badge: {dispatched:?}");
-	assert!(queued.is_ok(), "the alert's row stays queued");
+	assert!(waiting.is_empty(), "nothing woken while it waits: {waiting:?}");
+	assert!(unwritten, "nor its row written");
+	assert!(woken.contains(&alert), "then its alert: {woken:?}");
+	assert!(woken.contains(&badge), "and the badge: {woken:?}");
+	assert_eq!(pusher.notification_count(bob, room).await, 0, "and the target refunded");
 
 	Ok(())
 }
@@ -450,43 +454,11 @@ async fn a_redaction_of_a_thread_reply_counts_in_its_thread() -> Result {
 	};
 
 	let services = &fixture.services;
-	let (room, alice, bob) = (room_id!("!redacted:localhost"), alice(), bob());
-
-	room_with(services, room, alice, &[bob]).await?;
-	set_override_actions(services, bob, once(Action::Notify).collect()).await?;
-
-	let state_lock = services.state.mutex.lock(room).await;
-	let root = send(services, room, alice, text("Root"), &state_lock).await?;
-	let threaded = json!({
-		"msgtype": "m.text",
-		"body": "Reply",
-		"m.relates_to": { "rel_type": "m.thread", "event_id": root },
-	});
-
-	let reply = send(services, room, alice, threaded, &state_lock).await?;
-	let builder = PduBuilder {
-		event_type: TimelineEventType::RoomRedaction,
-		content: Raw::new(&from_value(json!({ "redacts": reply }))?)?,
-		redacts: Some(reply.clone()),
-		..PduBuilder::default()
-	};
-
-	let (redaction, json) = build(services, builder, alice, room, &state_lock).await?;
-
-	services
-		.timeline
-		.append_pdu(&redaction, json, once(redaction.event_id.as_ref()), None, &state_lock)
-		.await?;
-
-	let count = |key: Vec<u8>| {
-		services.db["userroomid_notificationcount"]
-			.get_blocking(&key)
-			.deserialized::<u64>()
-			.unwrap_or(0)
-	};
-
-	let main = count(serialize_to_vec((bob, room))?);
-	let thread = count(serialize_to_vec((bob, room, &root))?);
+	let (room, bob) = (room_id!("!redacted:localhost"), bob());
+	let (state_lock, root, reply) = notified_thread_reply(services, room).await?;
+	let redaction = redact(services, plain_redaction(room, &reply), &state_lock).await?;
+	let main = counter_at(services, &serialize_to_vec((bob, room))?);
+	let thread = counter_at(services, &serialize_to_vec((bob, room, &root))?);
 	let records: Vec<_> = services
 		.pusher
 		.get_notifications(bob, None)
@@ -502,11 +474,43 @@ async fn a_redaction_of_a_thread_reply_counts_in_its_thread() -> Result {
 			.map(|pdu_id| pdu_id.pdu_count().into_unsigned())
 	};
 
-	let (redacted_at, reply_at) = (position(&redaction.event_id).await?, position(&reply).await?);
+	let (redacted_at, reply_at) = (position(&redaction).await?, position(&reply).await?);
 
 	assert_eq!((main, thread), (1, 1), "the root in the room, the redaction in its thread");
 	assert!(records.contains(&redacted_at), "the redaction is recorded: {records:?}");
 	assert!(!records.contains(&reply_at), "the reply's record is refunded: {records:?}");
+
+	Ok(())
+}
+
+/// A plain redaction of a thread reply its member already read keeps its own
+/// notification in the thread.
+///
+/// The member's unthreaded receipt cleared the reply's thread count and left no
+/// thread stamp. Push counts the redaction in the reply's thread, so the refund
+/// weighs that notification as one of the thread's later events, and the
+/// reply, no longer counted, takes nothing off.
+#[tokio::test]
+async fn a_plain_redaction_of_a_read_thread_reply_keeps_its_notification() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, bob) = (room_id!("!read_reply:localhost"), bob());
+	let (state_lock, root, reply) = notified_thread_reply(services, room).await?;
+	let thread = serialize_to_vec((bob, room, &root))?;
+
+	services
+		.pusher
+		.reset_notification_counts_for_thread(bob, room, None, &ReceiptThread::Unthreaded)
+		.await;
+
+	assert_eq!(counter_at(services, &thread), 0, "the receipt cleared the reply's thread count");
+
+	redact(services, plain_redaction(room, &reply), &state_lock).await?;
+
+	assert_eq!(counter_at(services, &thread), 1, "the redaction's own notification kept");
 
 	Ok(())
 }
@@ -751,6 +755,53 @@ impl Wake for AtInstall {
 
 		self.unretired.set(unretired).ok();
 	}
+}
+
+/// Sets up a room where bob is notified of every event, with alice's root and
+/// her one thread reply to it.
+///
+/// Returns the room's state lock, taken once the room is set up, with the root
+/// and the reply.
+async fn notified_thread_reply(
+	services: &Services,
+	room: &RoomId,
+) -> Result<(RoomMutexGuard, OwnedEventId, OwnedEventId)> {
+	let (alice, bob) = (alice(), bob());
+
+	room_with(services, room, alice, &[bob]).await?;
+	set_override_actions(services, bob, once(Action::Notify).collect()).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let root = send(services, room, alice, text("Root"), &state_lock).await?;
+	let threaded = json!({
+		"msgtype": "m.text",
+		"body": "Reply",
+		"m.relates_to": { "rel_type": "m.thread", "event_id": root },
+	});
+
+	let reply = send(services, room, alice, threaded, &state_lock).await?;
+
+	Ok((state_lock, root, reply))
+}
+
+/// Alice's redaction of `target`, naming it alone.
+fn plain_redaction<'a>(room: &'a RoomId, target: &'a EventId) -> Redaction<'a> {
+	Redaction {
+		room,
+		sender: alice(),
+		target,
+		content: json!({ "redacts": target }),
+	}
+}
+
+/// Returns a notification counter's value.
+///
+/// An absent counter reads as zero.
+fn counter_at(services: &Services, key: &[u8]) -> u64 {
+	services.db["userroomid_notificationcount"]
+		.get_blocking(key)
+		.deserialized()
+		.unwrap_or(0)
 }
 
 fn alice() -> &'static UserId { user_id!("@alice:localhost") }

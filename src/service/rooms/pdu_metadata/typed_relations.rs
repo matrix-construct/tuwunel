@@ -7,9 +7,11 @@ use tuwunel_core::{
 	arrayvec::ArrayVec,
 	implement,
 	utils::{
+		result::NotFound,
 		stream::{ReadyExt, TryIgnore},
 		u64_from_u8,
 	},
+	warn,
 };
 use tuwunel_database::Txn;
 use tuwunel_matrix::{Event, PduCount, PduId, RawPduId};
@@ -225,13 +227,22 @@ pub(crate) fn key_child(key: &[u8]) -> Option<PduId> {
 	})
 }
 
-/// Remove the `relatesto_typed` row for a redacted `m.replace` or `m.reference`
-/// child. Storage hygiene for edits; correctness-critical for references, whose
-/// read emits from the index value without loading the child. Call before the
+/// Stages the delete of the `relatesto_typed` row for a redacted `m.replace` or
+/// `m.reference` child, in the redaction's write.
+///
+/// Storage hygiene for edits; correctness-critical for references, whose read
+/// emits from the index value without loading the child. Call before the
 /// child's content is stripped, while its relation fields are still readable.
+/// If the parent's position lookup fails, the child's index entry remains;
+/// errors other than a missing parent are logged.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "debug")]
-pub async fn delete_typed_relation(&self, child_id: &RawPduId, child: &CanonicalJsonObject) {
+pub(crate) async fn stage_typed_relation_delete(
+	&self,
+	txn: &mut Txn,
+	child_id: &RawPduId,
+	child: &CanonicalJsonObject,
+) {
 	let Some(relates_to) = child
 		.get("content")
 		.and_then(CanonicalJsonValue::as_object)
@@ -269,11 +280,13 @@ pub async fn delete_typed_relation(&self, child_id: &RawPduId, child: &Canonical
 	let child_count = child_id.pdu_count();
 	let shortroomid = u64_from_u8(&child_id.shortroomid());
 
-	let Ok(parent_count) = self
+	let Ok(Some(parent_count)) = self
 		.services
 		.timeline
 		.get_pdu_count(&parent)
 		.await
+		.present()
+		.inspect_err(|error| warn!(%parent, %error, "Typed relation parent unreadable"))
 	else {
 		return;
 	};
@@ -284,7 +297,7 @@ pub async fn delete_typed_relation(&self, child_id: &RawPduId, child: &Canonical
 
 	let key = key(shortroomid, parent_count, tag, child_ts, child_count);
 
-	self.db.relatesto_typed.remove(key.as_slice());
+	txn.del_raw(&self.db.relatesto_typed, key.as_slice());
 }
 
 #[implement(Service)]

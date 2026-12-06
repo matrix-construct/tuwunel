@@ -11,9 +11,9 @@ use futures::{Stream, TryStreamExt};
 use ruma::{CanonicalJsonObject, EventId};
 use tuwunel_core::{
 	Result, debug, debug_info, expected, implement,
-	utils::{BoolExt as _, TryReadyExt, time::now},
+	utils::{BoolExt as _, TryReadyExt, result::NotFound, time::now},
 };
-use tuwunel_database::{Deserialized, Json, Map};
+use tuwunel_database::{Deserialized, Json, Map, Txn};
 use tuwunel_matrix::pdu::PduEvent;
 
 use crate::rooms::timeline::RoomMutexGuard;
@@ -109,12 +109,13 @@ pub async fn get_original_pdu_json(&self, event_id: &EventId) -> Result<Canonica
 		.deserialized()
 }
 
-/// Retains an event's original JSON before it is redacted.
+/// Retains an event's original JSON before it is redacted, in a write of its
+/// own.
 ///
-/// Saving is skipped when saving originals is disabled or an original already
-/// exists.
-/// The primary row and its redaction-time expiry index are committed in one
-/// transaction while the caller retains the room timeline guard.
+/// Saving is skipped when saving originals is disabled, an original already
+/// exists, or reading for one fails. The primary row and its redaction-time
+/// expiry index are committed in one transaction while the caller retains the
+/// room timeline guard.
 #[implement(Service)]
 pub async fn save_original_pdu(
 	&self,
@@ -122,6 +123,18 @@ pub async fn save_original_pdu(
 	pdu: &CanonicalJsonObject,
 	_state_lock: &RoomMutexGuard,
 ) {
+	if self.retains(event_id).await.unwrap_or(false) {
+		self.commit_original(event_id, pdu);
+	}
+}
+
+/// Returns true when saving originals is enabled and the event has no saved
+/// original.
+///
+/// A failed read of a saved original is returned rather than read as none, so
+/// a repeat redaction never replaces the original with the redacted row.
+#[implement(Service)]
+pub(crate) async fn retains(&self, event_id: &EventId) -> Result<bool> {
 	if self
 		.services
 		.config
@@ -130,31 +143,36 @@ pub async fn save_original_pdu(
 		.save_unredacted_events
 		.is_false()
 	{
-		return;
+		return Ok(false);
 	}
 
-	if self
-		.eventid_originalpdu
+	self.eventid_originalpdu
 		.exists(event_id)
 		.await
-		.is_ok()
-	{
-		return;
-	}
-
-	self.insert_original(event_id, pdu, now().as_secs());
+		.present()
+		.map(|saved| saved.is_none())
 }
 
-/// Writes a retained original and its expiry index atomically.
-///
-/// The supplied timestamp is the redaction time used by the cleanup worker.
 #[implement(Service)]
-fn insert_original(&self, event_id: &EventId, pdu: &CanonicalJsonObject, time: u64) {
+fn commit_original(&self, event_id: &EventId, pdu: &CanonicalJsonObject) {
 	let mut txn = self.services.db.txn();
 
-	txn.raw_put(&self.eventid_originalpdu, event_id, Json(pdu));
-	txn.put_raw(&self.timeredacted_eventid, (time, event_id), []);
+	self.stage_original(&mut txn, event_id, pdu);
 	txn.execute();
+}
+
+/// Stages a retained original and its expiry index in the redaction's write.
+///
+/// The expiry is keyed by the redaction time, which the cleanup worker reads.
+#[implement(Service)]
+pub(crate) fn stage_original(
+	&self,
+	txn: &mut Txn,
+	event_id: &EventId,
+	pdu: &CanonicalJsonObject,
+) {
+	txn.raw_put(&self.eventid_originalpdu, event_id, Json(pdu));
+	txn.put_raw(&self.timeredacted_eventid, (now().as_secs(), event_id), []);
 }
 
 /// Streams the raw JSON values of all retained originals.

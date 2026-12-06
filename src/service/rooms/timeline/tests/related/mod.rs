@@ -4,17 +4,11 @@
 //! the mapped position. When a relation row first notifies, the test reads the
 //! mapping, which catches an early write of that row.
 
-use std::{
-	iter::once,
-	pin::{Pin, pin},
-	sync::{Arc, OnceLock},
-	task::{Wake, Waker},
-	time::Duration,
-};
+use std::pin::pin;
 
 use http::StatusCode;
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId,
+	CanonicalJsonObject, EventId, RoomId, UserId,
 	api::error::ErrorKind,
 	event_id,
 	events::{
@@ -25,53 +19,28 @@ use ruma::{
 	serde::Raw,
 	user_id,
 };
-use serde::Serialize;
 use serde_json::{Value, from_slice, from_value, json, to_vec};
 use tokio::time::timeout;
-use tuwunel_core::{Error, Result, config::Figment};
+use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::Json;
 use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduEvent, PduId, RawPduId};
 
-use super::{RoomMutexGuard, thread_summary};
+use super::{
+	RoomMutexGuard,
+	at_write::{
+		PARKED, append, arm_watcher, kind, mapped_at_write, message_with_id, readable,
+		rows_at_write, text, thread_relation, threaded,
+	},
+	thread_summary,
+};
 use crate::{
 	Services,
 	rooms::pdu_metadata::typed_relations::{Derived, Tag, key},
-	test_utils::{Redaction, fixture, invite, pdu_json, poll_once, redact, send},
+	test_utils::{Redaction, fixture, invite, redact, send},
 };
-
-/// A row probe's predicate that asks for the mapping alone.
-type Mapped = fn(&Services, RawPduId) -> bool;
-
-type Probe<Rows> = Arc<RowsAtWrite<Rows>>;
-
-/// How long a test lets an operation run before it counts it as waiting.
-///
-/// An operation still pending at the deadline is taken to wait for the lock
-/// the test holds.
-const PARKED: Duration = Duration::from_millis(200);
 
 /// A field no recording writes, which a thread's restart drops.
 const STALE_FIELD: &str = "io.tuwunel.test.stale";
-
-/// At the first notification, records whether the event's mapping is readable
-/// and the relation rows at that position satisfy the test's predicate.
-///
-/// The mapping supplies the position the row keys hold, which the test cannot
-/// know before the event's count is taken. The predicate runs while the
-/// notifying write is the newest; a read after the append returns could also
-/// see a later write.
-struct RowsAtWrite<Rows> {
-	services: Arc<Services>,
-	event: OwnedEventId,
-	rows: Rows,
-	readable: OnceLock<bool>,
-}
-
-#[derive(Serialize)]
-struct ThreadRelation<'a> {
-	rel_type: &'static str,
-	event_id: &'a EventId,
-}
 
 #[tokio::test]
 async fn a_thread_reply_commits_its_relation_and_recording_with_its_row() -> Result {
@@ -673,34 +642,7 @@ async fn a_redaction_relating_to_the_root_spends_none_of_the_latest_reply_search
 	Ok(())
 }
 
-impl<Rows> Wake for RowsAtWrite<Rows>
-where
-	Rows: Fn(&Services, RawPduId) -> bool + Send + Sync + 'static,
-{
-	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-
-	fn wake_by_ref(self: &Arc<Self>) {
-		let Self { services, event, rows, .. } = &**self;
-		let readable = services.db["eventid_pduid"]
-			.get_blocking(event.as_bytes())
-			.map(|id| RawPduId::from(&*id))
-			.is_ok_and(|id| rows(services, id));
-
-		self.readable.set(readable).ok();
-	}
-}
-
-fn text(body: &str) -> Value { json!({ "msgtype": "m.text", "body": body }) }
-
-fn threaded<Body: Serialize>(root: &EventId, body: Body) -> Value {
-	json!({ "msgtype": "m.text", "body": body, "m.relates_to": thread_relation(root) })
-}
-
-fn thread_relation(root: &EventId) -> ThreadRelation<'_> {
-	ThreadRelation { rel_type: "m.thread", event_id: root }
-}
-
-async fn build(
+pub(super) async fn build(
 	services: &Services,
 	room: &RoomId,
 	sender: &UserId,
@@ -745,55 +687,11 @@ fn names_latest(services: &Services, root_id: RawPduId, reply: &EventId) -> bool
 		.is_some_and(latest)
 }
 
-fn rows_at_write<Rows>(services: &Arc<Services>, event: &EventId, rows: Rows) -> Probe<Rows> {
-	Arc::new(RowsAtWrite {
-		services: services.clone(),
-		event: event.to_owned(),
-		rows,
-		readable: OnceLock::new(),
-	})
-}
-
-/// Builds a probe that checks the event's mapping when woken, by the first
-/// notification for a relation key.
-///
-/// A missing mapping exposes a relation written ahead of its event.
-fn mapped_at_write(services: &Arc<Services>, event: &EventId) -> Probe<Mapped> {
-	rows_at_write(services, event, |_, _| true)
-}
-
-/// Polls `watcher` once with `probe` as its waker, which must find it pending.
-///
-/// Registered before the append starts, the probe runs at the first notification
-/// of the write it watches, while that write is the newest.
-fn arm_watcher<Watch, Probe>(watcher: Pin<&mut Watch>, probe: &Arc<Probe>)
-where
-	Watch: Future,
-	Probe: Wake + Send + Sync + 'static,
-{
-	assert!(
-		poll_once(watcher, &Waker::from(probe.clone())).is_pending(),
-		"the watcher is armed"
-	);
-}
-
-async fn append(
-	services: &Services,
-	pdu: &PduEvent,
-	json: CanonicalJsonObject,
-	state_lock: &RoomMutexGuard,
-) -> Result<RawPduId> {
-	services
-		.timeline
-		.append_pdu(pdu, json, once(pdu.event_id.as_ref()), None, state_lock)
-		.await
-}
-
 fn summary_position(summary: &Value) -> (Option<u64>, Option<&str>) {
 	(summary["count"].as_u64(), summary["latest_event"]["event_id"].as_str())
 }
 
-fn reference_message(target: &EventId, body: &str) -> Value {
+pub(super) fn reference_message(target: &EventId, body: &str) -> Value {
 	json!({
 		"msgtype": "m.text",
 		"body": body,
@@ -808,27 +706,6 @@ fn edit(target: &EventId) -> Value {
 		"m.relates_to": { "rel_type": "m.replace", "event_id": target },
 	})
 }
-
-/// Builds a message whose event ID the caller supplies.
-///
-/// A hashed ID derives from the event's content, so a test choosing the ID lets
-/// the content name the event itself.
-fn message_with_id(
-	event_id: &EventId,
-	room: &RoomId,
-	sender: &UserId,
-	content: &Value,
-) -> Result<(PduEvent, CanonicalJsonObject)> {
-	let event = pdu_json(event_id, room, sender, "m.room.message", content);
-
-	Ok((from_value(event.clone())?, from_value(event)?))
-}
-
-fn readable(services: &Services, map: &str, key: &[u8]) -> bool {
-	services.db[map].exists_blocking(key).is_ok()
-}
-
-fn kind(error: &Error) -> (StatusCode, ErrorKind) { (error.status_code(), error.kind()) }
 
 fn store_stale_summary(services: &Services, root_id: RawPduId) -> Result {
 	let events = &services.db["pduid_pdu"];

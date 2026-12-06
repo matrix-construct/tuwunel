@@ -49,6 +49,7 @@ use tuwunel_matrix::Event;
 use url::Url;
 
 use self::badge::SentBadges;
+pub(crate) use self::redact::Refund;
 pub use self::{
 	append::{Notified, Placed, Push, Pushed},
 	counters::Counters,
