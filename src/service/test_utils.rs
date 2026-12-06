@@ -1,5 +1,6 @@
 mod account_data;
 mod at_write;
+mod federation;
 
 use std::{
 	env::{current_exe, temp_dir, var, var_os},
@@ -60,6 +61,7 @@ pub(crate) use self::{
 		tags_event,
 	},
 	at_write::{Append, sampled_at_write},
+	federation::{receive, timeline_room},
 };
 use crate::{
 	Services,
@@ -384,6 +386,23 @@ fn create_event(
 		state_key: "",
 		content,
 		auth_events: &[],
+	})
+}
+
+/// Builds a v11 create event for a remote room with `sender` as its creator.
+///
+/// The event is returned unsigned.
+pub(crate) fn remote_create(room_id: &RoomId, sender: &UserId) -> JsonValue {
+	json!({
+		"type": "m.room.create",
+		"state_key": "",
+		"content": { "room_version": "11" },
+		"room_id": room_id,
+		"sender": sender,
+		"origin_server_ts": 1,
+		"depth": 1,
+		"prev_events": [],
+		"auth_events": [],
 	})
 }
 

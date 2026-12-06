@@ -103,12 +103,25 @@ where
 	})
 }
 
+/// Reports whether a stored event of the room cites `event_id` among its previous events.
+///
+/// A missing index entry returns `false`.
+///
+/// # Errors
+///
+/// Propagates any other index read error, so an unreadable row never reads as an
+/// unreferenced leaf.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug", ret)]
-pub async fn is_event_referenced(&self, room_id: &RoomId, event_id: &EventId) -> bool {
+pub async fn is_event_referenced(&self, room_id: &RoomId, event_id: &EventId) -> Result<bool> {
 	let key = (room_id, event_id);
 
-	self.db.referencedevents.qry(&key).await.is_ok()
+	self.db
+		.referencedevents
+		.qry(&key)
+		.await
+		.present()
+		.map(|row| row.is_some())
 }
 
 #[implement(Service)]

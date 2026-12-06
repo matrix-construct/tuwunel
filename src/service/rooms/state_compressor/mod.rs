@@ -20,7 +20,9 @@ use ruma::{EventId, RoomId};
 use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
-	at, checked, err, expected, implement, utils,
+	at, checked, err, expected, implement,
+	result::NotFound,
+	utils,
 	utils::{bytes, math::usize_from_f64, stream::IterStream},
 };
 use tuwunel_database::{Map, Txn};
@@ -321,8 +323,16 @@ pub async fn compress_state_event(
 /// Saves a complete compressed snapshot and reports its previous-state delta.
 ///
 /// An existing content hash is reused; otherwise the short hash and delta row
-/// are created together. Failure to reconstruct the previous chain is treated
-/// as an absent parent, while an exactly unchanged snapshot returns empty sets.
+/// are created together. A room with no current snapshot has no parent, and an
+/// exactly unchanged snapshot returns empty sets.
+///
+/// # Errors
+///
+/// A missing room pointer or digest mapping is allowed. Any other lookup error
+/// returns, as does a failure to load an existing pointer's snapshot chain: a
+/// pointer or chain read as absent would store a root delta and report the whole
+/// state as added, and a mapping read as absent would store the snapshot under a
+/// second identifier.
 #[implement(Service)]
 #[tracing::instrument(skip(self, new_state_ids_compressed), level = "debug")]
 pub async fn save_state(
@@ -335,7 +345,7 @@ pub async fn save_state(
 		.state
 		.get_room_shortstatehash(room_id)
 		.await
-		.ok();
+		.present()?;
 
 	let state_hash = utils::calculate_hash(
 		new_state_ids_compressed
@@ -348,7 +358,7 @@ pub async fn save_state(
 		.short
 		.get_shortstatehash(&state_hash)
 		.await
-		.ok();
+		.present()?;
 
 	if let Some(new_shortstatehash) = existing_shortstatehash
 		.filter(|&new_shortstatehash| previous_shortstatehash.eq(&Some(new_shortstatehash)))
@@ -360,9 +370,7 @@ pub async fn save_state(
 	}
 
 	let states_parents = if let Some(p) = previous_shortstatehash {
-		self.load_shortstatehash_info(p)
-			.await
-			.unwrap_or_default()
+		self.load_shortstatehash_info(p).await?
 	} else {
 		ShortStateInfoVec::new()
 	};

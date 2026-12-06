@@ -6,7 +6,8 @@
 //! absent from the state is skipped quietly. A room with no snapshot warns once
 //! for the federation summary and stays quiet for the stripped one, which a
 //! reset can reach before the room's first snapshot. A forward extremity row
-//! that does not decode reads back as an error beside the rows that do.
+//! that does not decode reads back as an error beside the rows that do, and an
+//! event's state over a room pointer that does not decode is refused.
 
 use std::{iter::once, sync::Arc};
 
@@ -16,13 +17,17 @@ use ruma::{
 	events::StateEventType, room_id, user_id,
 };
 use serde_json::{Value, json};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{calculate_hash, result::NotFound},
+};
 use tuwunel_database::SEP;
 use tuwunel_matrix::PduEvent;
 
 use crate::{
 	Services,
-	rooms::state_compressor::CompressedStateEvent,
+	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
 		Warnings, compress_state, fixture, json_events, pdu_json, store_outlier, with_state_key,
 	},
@@ -95,6 +100,47 @@ async fn an_undecodable_forward_extremity_row_reads_back_as_an_error() -> Result
 		.await;
 
 	assert_eq!(rows, [Some(readable.to_owned()), None], "only the undecodable row errs");
+
+	Ok(())
+}
+
+/// An event's state over a room pointer that does not decode is refused, writing
+/// neither the snapshot nor the event's association.
+///
+/// Read as absent, the pointer would leave the snapshot a root delta.
+#[tokio::test]
+async fn event_state_over_an_unreadable_pointer_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!pointer:localhost");
+	let event_id = event_id!("$pointer:localhost");
+	let entry = compress_state(services, &StateEventType::RoomCreate, "", event_id).await;
+	let state: Arc<CompressedState> = Arc::new([entry].into());
+	let digest = calculate_hash(state.iter().map(CompressedStateEvent::as_slice));
+
+	services.db["roomid_shortstatehash"].insert(room.as_bytes(), b"bad");
+
+	let set = services
+		.state
+		.set_event_state(event_id, room, state)
+		.await;
+
+	let association = services.state.pdu_shortstatehash(event_id).await;
+	let mapping = services.short.get_shortstatehash(&digest).await;
+	let unreadable = services
+		.state
+		.get_room_shortstatehash(room)
+		.await
+		.expect_err("the pointer must be unreadable");
+
+	let refused = set.expect_err("the event's state must be refused");
+
+	assert_eq!(refused.to_string(), unreadable.to_string(), "the pointer's read error");
+	assert!(association.is_missing(), "with no association");
+	assert!(mapping.is_missing(), "and no snapshot");
 
 	Ok(())
 }

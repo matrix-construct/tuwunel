@@ -620,7 +620,7 @@ async fn an_append_commits_its_references_and_frontier_with_its_row() -> Result 
 	let referenced = services
 		.pdu_metadata
 		.is_event_referenced(room, parent)
-		.await;
+		.await?;
 
 	assert_eq!(frontier.readable.get(), Some(&true), "the frontier rode the event's write");
 	assert_eq!(references.readable.get(), Some(&true), "and so did its references");

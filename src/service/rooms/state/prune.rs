@@ -203,12 +203,14 @@ async fn classify_leaf(&self, room_id: &RoomId, event_id: &EventId, trigger: Tri
 		return Partial::Dangling;
 	};
 
+	// Pruning policy: an unreadable probe never condemns a leaf as referenced.
 	if matches!(trigger, Trigger::Admin)
 		&& self
 			.services
 			.pdu_metadata
 			.is_event_referenced(room_id, event_id)
 			.await
+			.unwrap_or(false)
 	{
 		return Partial::Referenced;
 	}

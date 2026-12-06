@@ -1,4 +1,4 @@
-use std::{fmt::Debug, iter::once, sync::Arc, time::Duration};
+use std::{fmt::Debug, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
@@ -18,9 +18,9 @@ use crate::{
 	Services,
 	rooms::state_compressor::CompressedStateEvent,
 	test_utils::{
-		StateEvent, creator_join, fixture, other_create, pdu_json, remote_key, remote_signed,
-		room, save_room_state, signed_state, state_event, store_outlier, with_field,
-		with_state_key,
+		StateEvent, creator_join, fixture, other_create, pdu_json, receive, remote_create,
+		remote_key, remote_signed, room, save_room_state, signed_state, state_event,
+		store_outlier, timeline_room, with_field, with_state_key,
 	},
 };
 
@@ -364,18 +364,7 @@ async fn a_forged_creator_join_is_refused_only_for_a_local_creator() -> Result {
 
 	let remote_bob = user_id!("@bob:remote.example");
 	let remote_room = room_id!("!remote:remote.example");
-	let create = json!({
-		"type": "m.room.create",
-		"state_key": "",
-		"content": { "room_version": "11" },
-		"room_id": remote_room,
-		"sender": remote_bob,
-		"origin_server_ts": 1,
-		"depth": 1,
-		"prev_events": [],
-		"auth_events": [],
-	});
-
+	let create = remote_create(remote_room, remote_bob);
 	let create = remote_signed(remote, &key, &version, create)?;
 	let create_id = create.0.clone();
 
@@ -395,40 +384,6 @@ async fn a_forged_creator_join_is_refused_only_for_a_local_creator() -> Result {
 
 	assert!(appended.is_ok(), "the remote creator's join enters the timeline");
 	assert!(joined, "the remote creator joins");
-
-	Ok(())
-}
-
-/// Appends a v11 room's events to its timeline in order, each with the state it
-/// leaves, as for a room this server has followed from its creation.
-///
-/// The timeline lacks the empty state before the create event. Recording it
-/// first lets an event whose only predecessor is the create resolve its state
-/// here instead of fetching it.
-async fn timeline_room<Events>(services: &Services, room_id: &RoomId, events: Events) -> Result
-where
-	Events: IntoIterator<Item = (OwnedEventId, Value)>,
-{
-	let rules = room_version_rules(&RoomVersionId::V11)?;
-	let _shortroomid = services
-		.short
-		.get_or_create_shortroomid(room_id)
-		.await;
-
-	save_room_state(services, room_id, Arc::default()).await?;
-
-	let state_lock = services.state.mutex.lock(room_id).await;
-
-	for (event_id, event) in events {
-		let event = from_value(event)?;
-		let (pdu, event) = PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
-		let state = services.state.prepare_local_state(&pdu).await?;
-
-		services
-			.timeline
-			.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
-			.await?;
-	}
 
 	Ok(())
 }
@@ -521,32 +476,6 @@ async fn promote(
 	timeout(Duration::from_secs(10), promotion)
 		.await
 		.map_err(|_| err!("promotion did not stop at the checks"))?
-}
-
-/// Hands a timeline event to the federation receive path as another server's
-/// push.
-///
-/// Past admission it can go on to fetch missing previous events from the
-/// network, so the call is bounded.
-async fn receive(
-	services: &Services,
-	origin: &ServerName,
-	room_id: &RoomId,
-	(event_id, event): (OwnedEventId, Value),
-) -> Result<Handled> {
-	let event = from_value(event)?;
-	let is_timeline_event = true;
-	let handled = services.event_handler.handle_incoming_pdu(
-		origin,
-		room_id,
-		&event_id,
-		event,
-		is_timeline_event,
-	);
-
-	timeout(Duration::from_secs(10), handled)
-		.await
-		.map_err(|_| err!("the receive path did not stop at the checks"))?
 }
 
 #[track_caller]
