@@ -17,7 +17,6 @@ use ruma::{
 	},
 	room_id,
 	serde::Raw,
-	user_id,
 };
 use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
 use tokio::time::timeout;
@@ -39,7 +38,7 @@ use crate::{
 		obligations::key::{encode, tag},
 		pdu_metadata::typed_relations::{Tag, key},
 	},
-	test_utils::{Redaction, fixture, invite, pdu_json, redact, send},
+	test_utils::{Redaction, alice, bob, fixture, invite, pdu_json, redact, send},
 };
 
 /// A repeated redaction must preserve the state the first one left.
@@ -732,10 +731,6 @@ async fn a_redaction_refunds_by_the_stamp_its_lock_guards() -> Result {
 
 	Ok(())
 }
-
-fn alice() -> &'static UserId { user_id!("@alice:localhost") }
-
-fn bob() -> &'static UserId { user_id!("@bob:localhost") }
 
 /// Creates a v11 room `alice` created and `bob` joined, both local accounts.
 async fn joined(services: &Services, room: &RoomId) -> Result {

@@ -5,21 +5,14 @@
 //! readable, and lock tests park a transition behind the user's account data
 //! lock while a client write lands.
 
-use std::{
-	borrow::Cow,
-	fmt::Debug,
-	pin::pin,
-	sync::{Arc, OnceLock},
-	task::{Wake, Waker},
-	time::Duration,
-};
+use std::{fmt::Debug, pin::pin, time::Duration};
 
 use futures::{StreamExt, future::join};
 use ruma::{
-	EventId, RoomId, UserId, event_id,
+	RoomId, UserId, event_id,
 	events::{
-		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
-		push_rules::PushRulesEvent, room::member::MembershipState,
+		GlobalAccountDataEventType, RoomAccountDataEventType, push_rules::PushRulesEvent,
+		room::member::MembershipState,
 	},
 	push::{AnyPushRuleRef, RuleKind},
 	room_id, server_name, user_id,
@@ -27,17 +20,16 @@ use ruma::{
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, itertools::Itertools, utils::u64_from_bytes};
+use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 
 use super::super::{FORGOTTEN_STATE, MembershipUpdate};
 use crate::{
 	Services,
-	account_data::{Revision, Updating},
 	test_utils::{
-		disabled_room_rules, fixture, membership_update, pdu_json, poll_once, put_direct,
-		put_disabled_room_rules, put_predecessor_data, save_room_state, set_membership,
-		store_outlier, tags_event, with_state_key,
+		WatchedRow, aggregate_count, alice, direct, disabled_room_rules, fixture,
+		membership_update, one_write, put_direct, put_disabled_room_rules, put_predecessor_data,
+		readable, set_membership, successor, tags_event, write_holding,
 	},
 };
 
@@ -49,35 +41,6 @@ use crate::{
 const PARKED: Duration = Duration::from_millis(500);
 
 const BOB: &str = "@bob:localhost";
-
-/// A row a probe watches: its map's name and its key.
-type WatchedRow = (&'static str, KeyBuf);
-
-/// What each probe saw, by row: `None` when its row never notified.
-type Observations = Vec<Option<bool>>;
-
-/// Records the predicate's result when the watched row first wakes the probe.
-///
-/// The predicate runs while the notifying write is the newest, so a row a
-/// later write adds is not readable to it.
-struct Probe<Predicate> {
-	services: Arc<Services>,
-	predicate: Predicate,
-	readable: OnceLock<bool>,
-}
-
-impl<Predicate> Wake for Probe<Predicate>
-where
-	Predicate: Fn(&Services) -> bool + Send + Sync + 'static,
-{
-	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-
-	fn wake_by_ref(self: &Arc<Self>) {
-		let readable = (self.predicate)(&self.services);
-
-		self.readable.set(readable).ok();
-	}
-}
 
 /// A first join into a successor room commits its membership rows, the room's
 /// counts, the once-joined marker and its three copies in one write.
@@ -104,7 +67,8 @@ async fn a_join_commits_its_rows_and_copies_in_one_write() -> Result {
 	let join_count = *count;
 	let rows = join_rows(join_count)?;
 	let join = copying_join(new(), alice(), join_count);
-	let seen = one_write(services, join, &rows, move |services| {
+	let join = services.state_cache.update_membership(join);
+	let seen = one_write(services, &rows, join, move |services| {
 		join_rows_readable(services, join_count)
 	})
 	.await?;
@@ -136,51 +100,9 @@ async fn a_join_commits_its_rows_and_copies_in_one_write() -> Result {
 	Ok(())
 }
 
-/// Makes `room_id`'s current state a lone create event naming `predecessor`.
-///
-/// No member event is stored, so a test's transitions are the room's only
-/// membership.
-async fn successor(
-	services: &Services,
-	room_id: &RoomId,
-	event_id: &EventId,
-	predecessor: &RoomId,
-) -> Result {
-	let content = json!({
-		"room_version": "11",
-		"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
-	});
-
-	let pdu = pdu_json(event_id, room_id, user_id!("@bob:localhost"), "m.room.create", &content);
-	let pdu = with_state_key(pdu, "");
-	let create = StateEventType::RoomCreate;
-	let entry = store_outlier(services, &create, "", event_id, pdu).await?;
-
-	save_room_state(services, room_id, Arc::new([entry].into())).await?;
-
-	Ok(())
-}
-
 fn new() -> &'static RoomId { room_id!("!new:localhost") }
 
 fn old() -> &'static RoomId { room_id!("!old:localhost") }
-
-fn alice() -> &'static UserId { user_id!("@alice:localhost") }
-
-fn event_type(kind: &GlobalAccountDataEventType) -> RoomAccountDataEventType {
-	kind.to_string().into()
-}
-
-fn probe<Predicate>(services: &Arc<Services>, predicate: Predicate) -> Arc<Probe<Predicate>>
-where
-	Predicate: Fn(&Services) -> bool + Send + Sync + 'static,
-{
-	Arc::new(Probe {
-		services: services.clone(),
-		predicate,
-		readable: OnceLock::new(),
-	})
-}
 
 /// Checks whether a first join into [`new`] made its membership rows, counts,
 /// server row, once-joined marker and three copy blobs readable.
@@ -238,13 +160,6 @@ where
 		.is_ok_and(|named| *named == *blob)
 }
 
-fn readable<Key>(services: &Services, map: &str, key: Key) -> bool
-where
-	Key: Serialize + Debug,
-{
-	serialize_key(key).is_ok_and(|key| services.db[map].get_blocking(&key).is_ok())
-}
-
 fn copying_join<'a>(
 	room_id: &'a RoomId,
 	user_id: &'a UserId,
@@ -254,16 +169,6 @@ fn copying_join<'a>(
 		copy_push_rule: true,
 		..membership_update(room_id, user_id, MembershipState::Join, count)
 	}
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn direct(services: &Services, user_id: &UserId) -> Result<JsonValue> {
-	let event: JsonValue = services
-		.account_data
-		.get_global(user_id, GlobalAccountDataEventType::Direct)
-		.await?;
-
-	Ok(event["content"].clone())
 }
 
 /// Two first joins into successors of the user's direct rooms, waiting on the
@@ -361,7 +266,9 @@ async fn a_join_parked_behind_a_client_write_merges_over_it() -> Result {
 	let listing = json!({ BOB: [old(), new_two], carol: ["!dm:localhost"] });
 	let client = json!({ "type": "m.direct", "content": listing });
 
-	write_holding(services, updating, &GlobalAccountDataEventType::Direct, &client).await?;
+	let kind = GlobalAccountDataEventType::Direct;
+
+	write_holding(services, updating, alice(), &kind, &client).await?;
 	joined.await?;
 	drop(count);
 
@@ -377,32 +284,6 @@ async fn a_join_parked_behind_a_client_write_merges_over_it() -> Result {
 		.await;
 
 	assert_eq!(revisions, 1, "a superseded m.direct revision is left beside the pointer's");
-
-	Ok(())
-}
-
-/// Commits a client's global account data write as the holder of the user's
-/// lock, then releases the lock.
-///
-/// The test's own guard is passed in: taking the lock again would leave the
-/// write queued behind that guard.
-async fn write_holding(
-	services: &Services,
-	updating: Updating,
-	kind: &GlobalAccountDataEventType,
-	event: &JsonValue,
-) -> Result {
-	let revision = Revision::new(None, alice(), event_type(kind), Cow::Borrowed(event))?;
-	let count = services.globals.next_count();
-
-	services
-		.account_data
-		.stage(services.db.txn(), &updating, revision, *count)
-		.await
-		.execute();
-
-	drop(count);
-	drop(updating);
 
 	Ok(())
 }
@@ -477,7 +358,9 @@ async fn a_push_rule_copy_parked_behind_a_rules_write_keeps_it() -> Result {
 
 	let client = disabled_room_rules([old(), client_room]);
 
-	write_holding(services, updating, &GlobalAccountDataEventType::PushRules, &client).await?;
+	let kind = GlobalAccountDataEventType::PushRules;
+
+	write_holding(services, updating, alice(), &kind, &client).await?;
 	joined.await?;
 	drop(count);
 
@@ -608,7 +491,8 @@ async fn an_invite_a_knock_and_a_leave_each_commit_in_one_write() -> Result {
 		..membership_update(room, bob, MembershipState::Invite, *count)
 	};
 
-	let seen = one_write(services, invite, &invited, move |services| {
+	let invite = services.state_cache.update_membership(invite);
+	let seen = one_write(services, &invited, invite, move |services| {
 		let via_matches = services.db["roomid_inviteviaservers"]
 			.get_blocking(room.as_bytes())
 			.is_ok_and(|servers| *servers == *via.as_bytes());
@@ -632,7 +516,8 @@ async fn an_invite_a_knock_and_a_leave_each_commit_in_one_write() -> Result {
 
 	let count = services.globals.next_count();
 	let knock = membership_update(room, carol, MembershipState::Knock, *count);
-	let seen = one_write(services, knock, &knocked, move |services| {
+	let knock = services.state_cache.update_membership(knock);
+	let seen = one_write(services, &knocked, knock, move |services| {
 		readable(services, "roomuserid_knockedcount", (room, carol))
 			&& readable(services, "userroomid_knockedstate", (carol, room))
 			&& aggregate_count(services, "roomid_knockedcount", room) == Some(1)
@@ -651,7 +536,8 @@ async fn an_invite_a_knock_and_a_leave_each_commit_in_one_write() -> Result {
 
 	let count = services.globals.next_count();
 	let leave = membership_update(room, alice(), MembershipState::Leave, *count);
-	let seen = one_write(services, leave, &left, move |services| {
+	let leave = services.state_cache.update_membership(leave);
+	let seen = one_write(services, &left, leave, move |services| {
 		readable(services, "roomuserid_leftcount", (room, alice()))
 			&& forgotten(services, alice(), room)
 			&& !readable(services, "userroomid_joined", (alice(), room))
@@ -668,54 +554,6 @@ async fn an_invite_a_knock_and_a_leave_each_commit_in_one_write() -> Result {
 	Ok(())
 }
 
-/// Applies a membership update while a probe watches each of `rows`, and
-/// returns what each probe saw.
-///
-/// Every probe runs `predicate` at its row's first notification and records
-/// the result. `None` means the row never notified. The caller holds the
-/// update's count until this returns.
-async fn one_write<Predicate>(
-	services: &Arc<Services>,
-	update: MembershipUpdate<'_>,
-	rows: &[WatchedRow],
-	predicate: Predicate,
-) -> Result<Observations>
-where
-	Predicate: Fn(&Services) -> bool + Clone + Send + Sync + 'static,
-{
-	let probes: Vec<_> = rows
-		.iter()
-		.map(|_| probe(services, predicate.clone()))
-		.collect();
-
-	let watchers: Vec<_> = rows
-		.iter()
-		.zip(&probes)
-		.map(|((map, key), probe)| {
-			// Unpin for poll_once
-			let mut watcher = Box::pin(services.db[*map].watch_raw_prefix_once(key));
-
-			assert!(poll_once(watcher.as_mut(), &Waker::from(probe.clone())).is_pending());
-
-			watcher
-		})
-		.collect();
-
-	services
-		.state_cache
-		.update_membership(update)
-		.await?;
-
-	drop(watchers);
-
-	let seen = probes
-		.iter()
-		.map(|probe| probe.readable.get().copied())
-		.collect();
-
-	Ok(seen)
-}
-
 fn forgotten(services: &Services, user_id: &UserId, room_id: &RoomId) -> bool {
 	serialize_key((user_id, room_id))
 		.ok()
@@ -725,13 +563,6 @@ fn forgotten(services: &Services, user_id: &UserId, room_id: &RoomId) -> bool {
 				.ok()
 		})
 		.is_some_and(|state| state.as_ref().eq(FORGOTTEN_STATE))
-}
-
-fn aggregate_count(services: &Services, map: &str, room_id: &RoomId) -> Option<u64> {
-	services.db[map]
-		.get_blocking(room_id.as_bytes())
-		.ok()
-		.and_then(|count| u64_from_bytes(&count).ok())
 }
 
 /// The room's member counts and server set reflect a membership transition in
