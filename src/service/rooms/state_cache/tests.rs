@@ -5,8 +5,8 @@ use std::{pin::pin, time::Duration};
 use futures::StreamExt;
 use minicbor_serde::tag::Required;
 use ruma::{
-	OwnedRoomId, api::appservice::Namespaces, event_id, events::room::member::MembershipState,
-	room_id, serde::Raw, server_name, user_id,
+	OwnedRoomId, event_id, events::room::member::MembershipState, room_id, serde::Raw,
+	server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
@@ -15,12 +15,8 @@ use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
 
 use super::{FORGOTTEN_STATE, MembershipUpdate, StrippedState, invite_sender};
-use crate::{
-	appservice::RegistrationInfo,
-	test_utils::{
-		appservice_registration, fixture, invite, json_events, membership, membership_update,
-		namespace, set_membership,
-	},
+use crate::test_utils::{
+	bridge, fixture, invite, json_events, membership, membership_update, set_membership,
 };
 
 /// How long a test lets an append run before it counts it as waiting for the
@@ -493,13 +489,7 @@ async fn a_lookup_read_before_a_membership_change_publishes_nothing() -> Result 
 	let cache = &services.state_cache;
 	let room = room_id!("!bridged:localhost");
 	let user = user_id!("@bridged_a:localhost");
-	let namespaces = Namespaces {
-		users: namespace("@bridged_.*:localhost"),
-		..Namespaces::new()
-	};
-
-	let registration = appservice_registration("bridge", namespaces);
-	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+	let appservice = bridge()?;
 	let id = &appservice.registration.id;
 
 	set_membership(services, room, user, MembershipState::Join).await?;
@@ -542,13 +532,7 @@ async fn a_lookup_parked_across_an_appended_leave_publishes_nothing() -> Result 
 	let cache = &services.state_cache;
 	let room = room_id!("!appended:localhost");
 	let (creator, bridged) = (user_id!("@creator:localhost"), user_id!("@bridged_b:localhost"));
-	let namespaces = Namespaces {
-		users: namespace("@bridged_.*:localhost"),
-		..Namespaces::new()
-	};
-
-	let registration = appservice_registration("bridge", namespaces);
-	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+	let appservice = bridge()?;
 	let id = &appservice.registration.id;
 
 	invite(services, room, creator, bridged).await?;
@@ -607,13 +591,7 @@ async fn a_lenient_lookup_reads_past_a_failed_read_and_memoizes_nothing() -> Res
 	let cache = &services.state_cache;
 	let room = room_id!("!bridged:localhost");
 	let user = user_id!("@bridged_a:localhost");
-	let namespaces = Namespaces {
-		users: namespace("@bridged_.*:localhost"),
-		..Namespaces::new()
-	};
-
-	let registration = appservice_registration("bridge", namespaces);
-	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+	let appservice = bridge()?;
 
 	set_membership(services, room, user, MembershipState::Join).await?;
 

@@ -6,6 +6,7 @@
 
 mod fetch_state;
 mod prune;
+mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -30,10 +31,7 @@ use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, UserId,
 	events::{
 		AnyStrippedStateEvent, StateEventType, TimelineEventType,
-		room::{
-			create::RoomCreateEventContent,
-			member::{MembershipState, RoomMemberEventContent},
-		},
+		room::create::RoomCreateEventContent,
 	},
 	room_version_rules::AuthorizationRules,
 	serde::Raw,
@@ -41,25 +39,23 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Error, Result, err,
-	error::inspect_debug_log,
-	implement,
+	Err, Error, Result, err, implement,
 	result::{AndThenRef, FlatOk, NotFound},
 	smallvec::SmallVec,
 	trace,
 	utils::{
-		BoolExt, IterStream, MutexMap, MutexMapGuard, ReadyExt, TryFutureExtExt, TryReadyExt,
+		IterStream, MutexMap, MutexMapGuard, ReadyExt, TryFutureExtExt, TryReadyExt,
 		calculate_hash,
-		future::ExtExt,
 		hash::sha256::Digest,
 		mutex_map::Guard,
-		stream::{TryBroadbandExt, TryIgnore, WidebandExt},
+		result::LogErr,
+		stream::{TryBroadbandExt, TryIgnore, WidebandExt, automatic_width},
 	},
 	warn,
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn};
 use tuwunel_matrix::{
-	Event, PduCount, PduEvent, RoomVersionRules, StateKey, TypeStateKey,
+	Event, PduEvent, RoomVersionRules, StateKey, TypeStateKey,
 	room::state::resolution::{StateMap, auth_types_for_event},
 	room_version,
 };
@@ -69,10 +65,9 @@ use crate::{
 	integrity::undecodable,
 	rooms::{
 		short::{ShortEventId, ShortStateHash, ShortStateKey},
-		state_cache::{MembershipUpdate, StrippedRoomState},
 		state_compressor::{
 			CompressedState, CompressedStateEvent, Delta, ShortStateInfo, StateDiff,
-			compress_state_event, parse_compressed_state_event, state_diff,
+			compress_state_event, state_diff,
 		},
 		timeline::Mapped,
 	},
@@ -180,11 +175,15 @@ impl crate::Service for Service {
 
 /// Forces a room to use an existing state snapshot.
 ///
-/// Resolvable membership additions replay their cache effects before the
-/// current state hash is installed. Reverse-ID and PDU lookup failures are
-/// skipped, while a membership-effect error returns before the state hash
-/// changes. Joined counts are refreshed and the cached space summary is
-/// invalidated while the caller retains the room state guard.
+/// The membership additions replay in one write before the current state hash
+/// is installed, and the cached space summary is invalidated, while the caller
+/// retains the room state guard.
+///
+/// # Errors
+///
+/// A failed read of an added cell's event or of a member's transition inputs
+/// returns with the membership rows, the room's counts and its state pointer
+/// unchanged; a remote member's stub created while preparing may remain.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "force",
@@ -211,49 +210,55 @@ pub async fn force_state(
 	Ok(())
 }
 
-/// Replays membership additions before installing a forced state snapshot.
+/// Replays a forced state's membership additions in one write, before the
+/// caller installs the state.
 ///
-/// Lookup failures are skipped; membership-effect errors propagate before
-/// joined counts are refreshed. The caller retains the room state guard
-/// through preparation and installation.
+/// Every added cell of `statediffnew` is read and each eligible member's
+/// transition prepared before the first count; the transitions then commit
+/// together with the room's rebuilt counts. After the commit, each departed local user's badge
+/// refresh is attempted, a failure logged. The caller retains the room state
+/// guard through preparation and installation.
+///
+/// # Errors
+///
+/// Returns a failed read of an added cell's event or of a member's transition
+/// inputs, with the membership rows and the room's counts unchanged; a remote
+/// member's stub created while preparing may remain.
 #[implement(Service)]
+// size firewall
+#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn prepare_force_state(
-	&self,
-	room_id: &RoomId,
-	statediffnew: &CompressedState,
-	_state_lock: &RoomMutexGuard,
+pub(crate) async fn prepare_force_state<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+	statediffnew: &'a CompressedState,
+	_state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	statediffnew
-		.iter()
+	let events = self.replay_events(statediffnew).await?;
+	let replay = self.prepare_replay(room_id, &events).await?;
+
+	if replay.is_empty() {
+		return Ok(());
+	}
+
+	let replay = self.read_replay_copies(replay).await;
+	let (txn, staged) = self
+		.stage_replay(self.services.db.txn(), replay)
+		.await;
+
+	txn.execute();
+
+	self.finish_replay(staged)
+		.await
 		.stream()
-		.map(|&new| parse_compressed_state_event(new).1)
-		.wide_filter_map(async |shorteventid| {
-			let event_id: OwnedEventId = self
-				.services
-				.short
-				.get_eventid_from_short(shorteventid)
-				.inspect_err(inspect_debug_log)
-				.await
-				.ok()?;
-
+		.for_each_concurrent(automatic_width(), async |departed| {
 			self.services
-				.timeline
-				.get_pdu(&event_id)
-				.await
-				.ok()
+				.sending
+				.refresh_push_badge(departed)
+				.map(LogErr::log_err)
+				.map(Result::ok)
+				.await;
 		})
-		.map(Ok)
-		.try_for_each(async |pdu| match pdu.kind {
-			| TimelineEventType::RoomMember => self.force_member_effects(room_id, &pdu).await,
-			| _ => Ok(()),
-		})
-		.debug_boxed() // size firewall
-		.await?;
-
-	self.services
-		.state_cache
-		.update_joined_count(room_id)
 		.await;
 
 	Ok(())
@@ -274,99 +279,6 @@ pub(crate) fn install_force_state(
 	self.set_room_state(room_id, shortstatehash, state_lock);
 	self.services.spaces.cache_evict(room_id);
 	self.services.sticky.state_changed(room_id);
-}
-
-/// Record the membership transition a replayed `m.room.member` event carries.
-///
-/// A replayed invite is judged by the sender named in its stripped state, so a
-/// local invitee's row has to carry one. A leave or ban over a recorded
-/// departure keeps that departure's position, which bounds the user's history
-/// visibility; the leave policy still applies. An event whose state key or
-/// content does not parse is skipped rather than failing the whole replay.
-#[implement(Service)]
-async fn force_member_effects(&self, room_id: &RoomId, pdu: &PduEvent) -> Result {
-	let Some(user_id) = pdu
-		.state_key
-		.as_ref()
-		.map(UserId::parse)
-		.flat_ok()
-	else {
-		return Ok(());
-	};
-
-	let Ok(membership_event): Result<RoomMemberEventContent> = pdu.get_content() else {
-		return Ok(());
-	};
-
-	// A failed read is an error, not an absence, so it cannot move the boundary.
-	let departure =
-		matches!(membership_event.membership, MembershipState::Leave | MembershipState::Ban)
-			.then_async(|| {
-				self.services
-					.state_cache
-					.get_left_count(room_id, &user_id)
-					.map(NotFound::optional)
-			})
-			.await
-			.transpose()?
-			.flatten()
-			.map(PduCount::from_unsigned);
-
-	let last_state = membership_event
-		.membership
-		.eq(&MembershipState::Invite)
-		.and_is(self.services.globals.user_is_local(&user_id))
-		.then_async(|| self.replayed_invite_state(room_id, &user_id, pdu))
-		.map(Option::transpose)
-		.map_ok(Option::flatten)
-		.await?;
-
-	let invite_event = membership_event
-		.membership
-		.eq(&MembershipState::Invite)
-		.then_some(pdu.event_id());
-
-	let count = self.services.globals.next_count();
-
-	self.services
-		.state_cache
-		.update_membership(MembershipUpdate {
-			room_id,
-			user_id: &user_id,
-			invite_event,
-			membership_event,
-			sender: &pdu.sender,
-			last_state,
-			invite_via: None,
-			update_joined_count: false,
-			replaced_join: None,
-			copy_push_rule: false,
-			count: departure.unwrap_or(PduCount::Normal(*count)),
-		})
-		.await
-}
-
-/// Computes stripped state for a replayed invite, unless the row has some.
-///
-/// A reset reaches this before the new state is installed, so the summary built
-/// here is thinner than what the invite itself stored. Returning nothing leaves
-/// the stored row for `mark_as_invited` to keep. A probe that fails to read
-/// the row is an error, not an absence.
-#[implement(Service)]
-async fn replayed_invite_state(
-	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	pdu: &PduEvent,
-) -> Result<StrippedRoomState> {
-	self.services
-		.state_cache
-		.has_invite_state(user_id, room_id)
-		.await?
-		.is_false()
-		.then_async(|| self.summary_stripped(pdu))
-		.map(Ok)
-		.await
 }
 
 /// Associates an event with a complete compressed state snapshot.

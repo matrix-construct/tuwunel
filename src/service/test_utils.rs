@@ -1,6 +1,7 @@
 mod account_data;
 mod at_write;
 mod federation;
+mod watch;
 
 use std::{
 	env::{current_exe, temp_dir, var, var_os},
@@ -28,7 +29,9 @@ use ruma::{
 		},
 	},
 	serde::{Base64, Raw},
+	server_name,
 	signatures::{Ed25519KeyPair, hash_and_sign_event},
+	user_id,
 };
 use serde::Serialize;
 use serde_json::{Value as JsonValue, from_value, json, to_value, to_vec};
@@ -57,14 +60,16 @@ use tuwunel_matrix::{
 
 pub(crate) use self::{
 	account_data::{
-		disabled_room_rules, put_direct, put_disabled_room_rules, put_predecessor_data,
-		tags_event,
+		direct, disabled_room_rules, put_direct, put_disabled_room_rules, put_predecessor_data,
+		successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
 	federation::{receive, timeline_room},
+	watch::{Row as WatchedRow, aggregate_count, one_write, readable},
 };
 use crate::{
 	Services,
+	appservice::RegistrationInfo,
 	rooms::{
 		short::ShortStateHash,
 		state_cache::MembershipUpdate,
@@ -675,6 +680,21 @@ pub(crate) fn membership_update<'a>(
 	MembershipUpdate::self_sent(room_id, user_id, content, PduCount::Normal(count))
 }
 
+/// Builds this server's `bridge` appservice, whose users are the names
+/// matching `@bridged_.*:localhost`.
+///
+/// The appservice is not registered.
+pub(crate) fn bridge() -> Result<RegistrationInfo> {
+	let namespaces = Namespaces {
+		users: namespace("@bridged_.*:localhost"),
+		..Namespaces::new()
+	};
+
+	let registration = appservice_registration("bridge", namespaces);
+
+	RegistrationInfo::new(registration, server_name!("localhost"))
+}
+
 /// Builds an appservice registration sending to a URL, its tokens and sender
 /// named after `id`.
 pub(crate) fn appservice_registration(id: &str, namespaces: Namespaces) -> Registration {
@@ -696,6 +716,16 @@ pub(crate) fn appservice_registration(id: &str, namespaces: Namespaces) -> Regis
 pub(crate) fn namespace(regex: &str) -> Vec<Namespace> {
 	vec![Namespace::new(false, regex.to_owned())]
 }
+
+/// The local user `@alice:localhost`.
+///
+/// Naming the user creates no account.
+pub(crate) fn alice() -> &'static UserId { user_id!("@alice:localhost") }
+
+/// The local user `@bob:localhost`.
+///
+/// Naming the user creates no account.
+pub(crate) fn bob() -> &'static UserId { user_id!("@bob:localhost") }
 
 /// Creates a v11 invite-only room `creator` joined, with `member` invited.
 ///

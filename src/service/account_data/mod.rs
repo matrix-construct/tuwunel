@@ -70,8 +70,9 @@ pub struct Service {
 	/// every sync. A merge holds the lock from its read of the stored event and an
 	/// erase across its scans, so no update lands between either and its commit.
 	/// An entry lives only while a writer for the user holds or awaits the lock.
-	/// It is a leaf: no holder, the membership staging included, takes another
-	/// lock while holding it.
+	/// No holder takes a lock of another kind while holding this one. Only a
+	/// forced state's replay holds several users' locks, taking them one at a
+	/// time in ascending user order.
 	updating: MutexMap<OwnedUserId, ()>,
 }
 

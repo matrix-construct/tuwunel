@@ -3,14 +3,48 @@
 //! A test gives a user this data in the predecessor, joins the successor, and
 //! reads the copies back to see which travelled and in what shape.
 
+use std::{borrow::Cow, sync::Arc};
+
+use futures::TryFutureExt;
 use ruma::{
-	RoomId, UserId,
-	events::{GlobalAccountDataEventType, RoomAccountDataEventType},
+	EventId, RoomId, UserId,
+	events::{GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType},
 };
 use serde_json::{Map, Value as JsonValue, json};
 use tuwunel_core::Result;
 
-use crate::Services;
+use super::{bob, pdu_json, save_room_state, store_outlier, with_state_key};
+use crate::{
+	Services,
+	account_data::{Revision, Updating},
+	rooms::state_compressor::CompressedStateEvent,
+};
+
+/// Makes `room_id`'s current state a lone create event naming `predecessor`,
+/// returning the create's state entry.
+///
+/// No member event is stored, so a test's transitions are the room's only
+/// membership.
+pub(crate) async fn successor(
+	services: &Services,
+	room_id: &RoomId,
+	event_id: &EventId,
+	predecessor: &RoomId,
+) -> Result<CompressedStateEvent> {
+	let content = json!({
+		"room_version": "11",
+		"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
+	});
+
+	let pdu = pdu_json(event_id, room_id, bob(), "m.room.create", &content);
+	let pdu = with_state_key(pdu, "");
+	let create = StateEventType::RoomCreate;
+	let entry = store_outlier(services, &create, "", event_id, pdu).await?;
+
+	save_room_state(services, room_id, Arc::new([entry].into())).await?;
+
+	Ok(entry)
+}
 
 /// Gives `user_id` the account data a join copies from `predecessor`.
 ///
@@ -128,4 +162,49 @@ where
 fn with_room_rules(mut event: JsonValue, rules: Vec<JsonValue>) -> JsonValue {
 	event["content"]["global"]["room"] = JsonValue::Array(rules);
 	event
+}
+
+/// Reads `user_id`'s `m.direct` listing, the event's `content`.
+///
+/// Read errors propagate; an event without a `content` key reads as JSON
+/// `null`.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn direct(services: &Services, user_id: &UserId) -> Result<JsonValue> {
+	services
+		.account_data
+		.get_global(user_id, GlobalAccountDataEventType::Direct)
+		.map_ok(|mut event: JsonValue| {
+			event
+				.get_mut("content")
+				.map_or(JsonValue::Null, JsonValue::take)
+		})
+		.await
+}
+
+/// Commits a client's global account data write for `user_id` as the holder of
+/// that user's lock, then releases the lock.
+///
+/// The test's own guard is passed in: taking the lock again would leave the
+/// write queued behind that guard.
+pub(crate) async fn write_holding(
+	services: &Services,
+	updating: Updating,
+	user_id: &UserId,
+	kind: &GlobalAccountDataEventType,
+	event: &JsonValue,
+) -> Result {
+	let event_type = kind.to_cow_str().into();
+	let revision = Revision::new(None, user_id, event_type, Cow::Borrowed(event))?;
+	let count = services.globals.next_count();
+
+	services
+		.account_data
+		.stage(services.db.txn(), &updating, revision, *count)
+		.await
+		.execute();
+
+	drop(count);
+	drop(updating);
+
+	Ok(())
 }

@@ -273,13 +273,21 @@ impl<'a> MembershipUpdate<'a> {
 	}
 }
 
-impl<'a> Prepared<'a> {
-	/// The user the transition makes leave the room or bans, if any.
-	///
-	/// The user may be remote; the caller decides whether a local badge is owed.
-	#[inline]
-	pub(crate) fn departed(&self) -> Option<&'a UserId> { self.departure.then_some(self.user_id) }
-}
+/// The user the transition makes leave the room or bans, if any.
+///
+/// The user may be remote; the caller decides whether a local badge is owed.
+#[implement(Prepared, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn departed(&self) -> Option<&'a UserId> { self.departure.then_some(self.user_id) }
+
+/// Whether the transition plans copies for [`super::Service::read_copies`] to
+/// read.
+///
+/// A transition planning none stages without taking the user's account data
+/// lock.
+#[implement(Prepared, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn plans_copies(&self) -> bool { matches!(self.copies, Copies::Planned(_)) }
 
 /// Reads the account data a prepared join copies, under the user's account data
 /// lock.
@@ -537,8 +545,13 @@ fn stage_aggregate(
 	})
 }
 
+/// Drops the room's cached appservice answers, once a write rebuilding its
+/// aggregates has committed.
+///
+/// Dropped before the commit, they could be cached again from the old
+/// membership by a reader in between.
 #[implement(super::Service)]
-fn forget_appservice_answers(&self, room_id: &RoomId) {
+pub(crate) fn forget_appservice_answers(&self, room_id: &RoomId) {
 	self.appservice_in_room_cache
 		.write()
 		.expect("locked")

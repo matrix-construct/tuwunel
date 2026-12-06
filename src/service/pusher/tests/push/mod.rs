@@ -40,7 +40,9 @@ use crate::{
 	Services,
 	rooms::timeline::RoomMutexGuard,
 	sending::{Destination, SendingEvent},
-	test_utils::{Redaction, fixture, invite, poll_once, redact, released_after, send},
+	test_utils::{
+		Redaction, alice, bob, fixture, invite, poll_once, redact, released_after, send,
+	},
 };
 
 /// What a watcher saw when the write carrying its key first notified it.
@@ -804,10 +806,6 @@ fn counter_at(services: &Services, key: &[u8]) -> u64 {
 		.deserialized()
 		.unwrap_or(0)
 }
-
-fn alice() -> &'static UserId { user_id!("@alice:localhost") }
-
-fn bob() -> &'static UserId { user_id!("@bob:localhost") }
 
 /// Creates a room `creator` joined, then invites and joins each member, every
 /// one of them a local account.

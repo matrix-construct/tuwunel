@@ -1,0 +1,586 @@
+//! A forced state's membership replay commits in one write.
+//!
+//! Each probe checks the replay's other rows as soon as its watched row becomes
+//! readable. The tests also watch the counter advance and hold a user's account
+//! data lock to park the replay behind it.
+
+use std::{pin::pin, sync::Arc, time::Duration};
+
+use ruma::{
+	EventId, OwnedEventId, RoomId, UserId, event_id,
+	events::{
+		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
+		room::member::MembershipState,
+	},
+	room_id, user_id,
+};
+use serde_json::{Value as JsonValue, json};
+use tokio::time::timeout;
+use tuwunel_core::{Result, config::Figment, utils::BoolExt};
+use tuwunel_database::{keyval::KeyBuf, serialize_key};
+
+use crate::{
+	Services,
+	rooms::state_compressor::{CompressedStateEvent, HashSetCompressStateEvent},
+	test_utils::{
+		aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
+		put_predecessor_data, readable, save_room_state, set_membership, store_outlier,
+		successor, with_state_key, write_holding,
+	},
+};
+
+/// A test holding a user's lock lets the replay run this long, then counts it
+/// as waiting for the lock.
+const PARKED: Duration = Duration::from_millis(500);
+
+/// A replay still running after this long counts as hung.
+///
+/// A replay waiting on a lock it holds itself never returns, so the test of a
+/// member named twice needs a deadline to fail rather than hang.
+const HUNG: Duration = Duration::from_secs(10);
+
+/// A member event [`stored_member`] stores: `user_id`'s, in `room_id`, under
+/// the state key `cell`.
+///
+/// `user_id` is the event's own state key, while `cell` keys its entry in the
+/// snapshot.
+struct Stored<'a> {
+	room_id: &'a RoomId,
+	user_id: &'a UserId,
+	membership: &'a str,
+	event_id: &'a EventId,
+	cell: &'a str,
+}
+
+/// A replay of a join and a leave commits both members' rows and the room's
+/// rebuilt counts in one write.
+///
+/// Each watched row has its own probe, which checks at its first notification
+/// that Alice's and Carol's joins and Bob's departure are readable, Bob's join
+/// gone and the joined count at two, so a member committed in a write of its
+/// own fails a probe. The count goes from one before the replay to two, so a
+/// count read outside the replay's write fails it too.
+#[tokio::test]
+async fn a_replay_commits_its_members_and_counts_in_one_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	set_membership(services, room(), bob(), MembershipState::Join).await?;
+
+	let joined = member(services, room(), alice(), "join").await?;
+	let left = member(services, room(), bob(), "leave").await?;
+	let also_joined = member(services, room(), carol(), "join").await?;
+	let saved = saved(services, room(), [joined, left, also_joined]).await?;
+	let rows = [
+		("roomuserid_joined", serialize_key((room(), alice()))?),
+		("roomuserid_leftcount", serialize_key((room(), bob()))?),
+		("roomid_joinedcount", KeyBuf::from_slice(room().as_bytes())),
+	];
+
+	let forced = force(services, room(), saved);
+	let seen = one_write(services, &rows, forced, |services| {
+		readable(services, "roomuserid_joined", (room(), alice()))
+			&& readable(services, "roomuserid_joined", (room(), carol()))
+			&& readable(services, "roomuserid_leftcount", (room(), bob()))
+			&& !readable(services, "roomuserid_joined", (room(), bob()))
+			&& aggregate_count(services, "roomid_joinedcount", room()) == Some(2)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true); 3], "a replayed row outside the replay's write");
+
+	Ok(())
+}
+
+/// A replay whose second member's departure cannot be read takes no count and
+/// writes neither member nor the room's pointer.
+///
+/// Alice's join comes first and prepares cleanly, so a replay that wrote each
+/// member as it went would leave her row behind.
+#[tokio::test]
+async fn a_failed_preparation_takes_no_count_and_writes_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let kept = member(services, room(), carol(), "join").await?;
+	let pointer = save_room_state(services, room(), Arc::new([kept].into())).await?;
+
+	services.db["roomuserid_leftcount"].insert(&serialize_key((room(), bob()))?, b"bad");
+
+	let saved = join_and_leave(services).await?;
+	let dispatched = services.globals.pending_count().end;
+	let forced = force(services, room(), saved).await;
+
+	assert!(forced.is_err(), "an unreadable departure refuses the replay");
+	assert_eq!(services.globals.pending_count().end, dispatched, "the replay took a count");
+	assert!(!readable(services, "roomuserid_joined", (room(), alice())), "a member written");
+	assert_eq!(aggregate_count(services, "roomid_joinedcount", room()), None, "counts written");
+
+	let current = services
+		.state
+		.get_room_shortstatehash(room())
+		.await?;
+
+	assert_eq!(current, pointer, "the pointer moved");
+
+	Ok(())
+}
+
+/// The replay's first count stays unretired until its write is visible.
+///
+/// Later members take later counts, dropped as taken. Readers that follow the
+/// retired frontier cannot pass the replay's rows while the first is held.
+#[tokio::test]
+async fn the_first_count_is_held_until_the_replay_commits() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	set_membership(services, room(), bob(), MembershipState::Join).await?;
+
+	let saved = join_and_leave(services).await?;
+	let first = services
+		.globals
+		.pending_count()
+		.end
+		.saturating_add(1);
+
+	let rows = [("roomuserid_joined", serialize_key((room(), alice()))?)];
+	let forced = force(services, room(), saved);
+	let seen = one_write(services, &rows, forced, move |services| {
+		let globals = &services.globals;
+
+		globals.pending_count().end >= first && !globals.count_retired(first)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true)], "the first count retired before the replay's write");
+	assert!(services.globals.count_retired(first), "the first count retires once it is done");
+
+	Ok(())
+}
+
+/// A leave over a recorded departure keeps the departure's position and takes
+/// no count.
+///
+/// Taking and discarding a count would advance the counter while leaving the
+/// stored departure position unchanged, so both are checked.
+#[tokio::test]
+async fn a_recorded_departure_takes_no_count() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	set_membership(services, room(), bob(), MembershipState::Join).await?;
+	set_membership(services, room(), bob(), MembershipState::Leave).await?;
+
+	let cache = &services.state_cache;
+	let departed = cache.get_departure_count(room(), bob()).await?;
+	let cells = [member(services, room(), bob(), "leave").await?];
+	let saved = saved(services, room(), cells).await?;
+	let dispatched = services.globals.pending_count().end;
+
+	force(services, room(), saved).await?;
+
+	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
+	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
+
+	Ok(())
+}
+
+/// A leave over a departure from a room the member forgot takes no count
+/// either.
+///
+/// The departure keeps its position and its forgotten marker; the replay writes
+/// nothing of it.
+#[tokio::test]
+async fn a_forgotten_departure_takes_no_count() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+
+	set_membership(services, room(), bob(), MembershipState::Join).await?;
+	set_membership(services, room(), bob(), MembershipState::Leave).await?;
+	cache.forget(room(), bob()).await?;
+
+	let departed = cache.get_departure_count(room(), bob()).await?;
+	let cells = [member(services, room(), bob(), "leave").await?];
+	let saved = saved(services, room(), cells).await?;
+	let dispatched = services.globals.pending_count().end;
+
+	force(services, room(), saved).await?;
+
+	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
+	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
+	assert!(cache.is_forgotten(bob(), room()).await?, "the forgotten marker lost");
+
+	Ok(())
+}
+
+/// Both first joins into a successor copy their predecessor account data.
+///
+/// The replay waits for Alice's lock while a client writes her `m.direct`
+/// listing, then adds the successor room to that listing, keeping the client's
+/// entry. It takes no count before the copies are read.
+#[tokio::test]
+async fn a_replay_copies_each_first_join_beside_a_client_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (new, old) = (room_id!("!new:localhost"), room_id!("!old:localhost"));
+	let create = successor(services, new, event_id!("$new-create"), old).await?;
+
+	put_predecessor_data(services, old, alice()).await?;
+	put_predecessor_data(services, old, carol()).await?;
+
+	let cells = [
+		create,
+		member(services, new, alice(), "join").await?,
+		member(services, new, carol(), "join").await?,
+	];
+
+	let saved = saved(services, new, cells).await?;
+	let dispatched = services.globals.pending_count().end;
+	let updating = services.account_data.lock(alice()).await;
+	let forced = force(services, new, saved);
+	let mut forced = pin!(forced);
+
+	assert!(timeout(PARKED, forced.as_mut()).await.is_err(), "the replay waits for the lock");
+	assert_eq!(services.globals.pending_count().end, dispatched, "a count before the copies");
+
+	let bob_key = bob().as_str();
+	let listing = json!({ bob_key: [old], "@dave:localhost": ["!dm:localhost"] });
+	let client = json!({ "type": "m.direct", "content": listing });
+	let kind = GlobalAccountDataEventType::Direct;
+
+	write_holding(services, updating, alice(), &kind, &client).await?;
+	forced.await?;
+
+	for user_id in [alice(), carol()] {
+		let tags: JsonValue = services
+			.account_data
+			.get_room(new, user_id, RoomAccountDataEventType::Tag)
+			.await?;
+
+		assert_eq!(tags["content"], json!({ "tags": { "u.work": {} } }), "{user_id}'s tags");
+		assert_eq!(
+			direct(services, user_id).await?[bob_key],
+			json!([old, new]),
+			"{user_id} listed"
+		);
+	}
+
+	let listed = direct(services, alice()).await?;
+
+	assert_eq!(listed["@dave:localhost"], json!(["!dm:localhost"]), "the client's write kept");
+
+	Ok(())
+}
+
+/// A state naming one member in two cells replays neither of them.
+///
+/// Both are first joins into a successor, so each plans copies under the
+/// member's lock; a replay applying both would wait on the lock it holds.
+/// Only damaged short IDs give a state two cells for one member.
+#[tokio::test]
+async fn a_member_named_twice_keeps_its_membership() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (new, old) = (room_id!("!new:localhost"), room_id!("!old:localhost"));
+	let create = successor(services, new, event_id!("$new-create"), old).await?;
+
+	put_predecessor_data(services, old, alice()).await?;
+
+	let again = Stored {
+		room_id: new,
+		user_id: alice(),
+		membership: "join",
+		event_id: event_id!("$alice-join-again:localhost"),
+		cell: "@alice-again:localhost",
+	};
+
+	let cells = [
+		create,
+		member(services, new, alice(), "join").await?,
+		stored_member(services, again).await?,
+	];
+
+	let saved = saved(services, new, cells).await?;
+	let forced = timeout(HUNG, force(services, new, saved)).await;
+
+	assert!(matches!(forced, Ok(Ok(()))), "the replay did not finish: {forced:?}");
+	assert!(!readable(services, "roomuserid_joined", (new, alice())), "a join applied");
+
+	Ok(())
+}
+
+/// A member event that cannot be read refuses the replay.
+///
+/// The failed read is the event's own; nothing of the replay is written, so no
+/// member's row, no rebuilt counts and no new pointer.
+#[tokio::test]
+async fn an_unreadable_member_event_refuses_the_replay() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let kept = member(services, room(), carol(), "join").await?;
+	let pointer = save_room_state(services, room(), Arc::new([kept].into())).await?;
+	let cells = [
+		member(services, room(), alice(), "join").await?,
+		member(services, room(), bob(), "join").await?,
+	];
+
+	let unreadable = member_event(alice(), "join")?;
+
+	services.db["eventid_outlierpdu"].insert(unreadable.as_bytes(), b"{");
+
+	let saved = saved(services, room(), cells).await?;
+	let dispatched = services.globals.pending_count().end;
+	let forced = force(services, room(), saved).await;
+
+	assert!(forced.is_err(), "an unreadable member event refuses the replay");
+	assert_eq!(services.globals.pending_count().end, dispatched, "the replay took a count");
+
+	for user_id in [alice(), bob()] {
+		assert!(!readable(services, "roomuserid_joined", (room(), user_id)), "{user_id} written");
+	}
+
+	assert_eq!(aggregate_count(services, "roomid_joinedcount", room()), None, "counts written");
+
+	let current = services
+		.state
+		.get_room_shortstatehash(room())
+		.await?;
+
+	assert_eq!(current, pointer, "the pointer moved");
+
+	Ok(())
+}
+
+/// A non-member event that cannot be read is skipped.
+///
+/// Its cell's state key tells it is not a member's; the member beside it is
+/// replayed and the state installs.
+#[tokio::test]
+async fn an_unreadable_non_member_event_is_skipped() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let topic_id = event_id!("$topic:localhost");
+	let content = json!({ "topic": "unread" });
+	let topic = pdu_json(topic_id, room(), alice(), "m.room.topic", &content);
+	let topic = with_state_key(topic, "");
+	let kind = StateEventType::RoomTopic;
+	let joined = member(services, room(), alice(), "join").await?;
+	let unread = store_outlier(services, &kind, "", topic_id, topic).await?;
+
+	services.db["eventid_outlierpdu"].insert(topic_id.as_bytes(), b"{");
+
+	let saved = saved(services, room(), [joined, unread]).await?;
+	let shortstatehash = saved.shortstatehash;
+
+	force(services, room(), saved).await?;
+
+	assert!(readable(services, "roomuserid_joined", (room(), alice())), "the member skipped");
+
+	let current = services
+		.state
+		.get_room_shortstatehash(room())
+		.await?;
+
+	assert_eq!(current, shortstatehash, "the state not installed");
+
+	Ok(())
+}
+
+/// A member the new state drops keeps the membership it had.
+///
+/// The new state holds no event of Bob's in place of his join, so the replay
+/// has no transition of his to apply.
+#[tokio::test]
+async fn a_removed_member_keeps_its_membership() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cells = [member(services, room(), bob(), "join").await?];
+	let joined = saved(services, room(), cells).await?;
+
+	force(services, room(), joined).await?;
+
+	assert!(readable(services, "roomuserid_joined", (room(), bob())), "the join replayed");
+
+	let cells = [member(services, room(), alice(), "join").await?];
+	let replaced = saved(services, room(), cells).await?;
+
+	force(services, room(), replaced).await?;
+
+	assert!(readable(services, "roomuserid_joined", (room(), alice())), "the join replayed");
+	assert!(
+		readable(services, "roomuserid_joined", (room(), bob())),
+		"the dropped member left"
+	);
+
+	Ok(())
+}
+
+/// A replay drops the room's cached appservice answers once it commits.
+///
+/// The bridge's answer for the room is cached as no member before the replay
+/// joins one of its users, and reads yes after.
+#[tokio::test]
+async fn a_replay_drops_the_rooms_cached_appservice_answers() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let bridged = user_id!("@bridged_a:localhost");
+	let appservice = bridge()?;
+
+	assert!(
+		cache
+			.appservice_in_room(room(), &appservice)
+			.await
+			.is_false(),
+		"a bridged member already"
+	);
+
+	let cells = [member(services, room(), bridged, "join").await?];
+	let saved = saved(services, room(), cells).await?;
+
+	force(services, room(), saved).await?;
+
+	assert!(
+		cache
+			.appservice_in_room(room(), &appservice)
+			.await,
+		"the cached answer kept"
+	);
+
+	Ok(())
+}
+
+/// Saves Alice's join and Bob's leave as a snapshot of [`room`].
+async fn join_and_leave(services: &Services) -> Result<HashSetCompressStateEvent> {
+	let cells = [
+		member(services, room(), alice(), "join").await?,
+		member(services, room(), bob(), "leave").await?,
+	];
+
+	saved(services, room(), cells).await
+}
+
+/// Stores `user_id`'s member event in `room_id` as an outlier, returning its
+/// state entry.
+async fn member(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: &str,
+) -> Result<CompressedStateEvent> {
+	let event_id = member_event(user_id, membership)?;
+	let stored = Stored {
+		room_id,
+		user_id,
+		membership,
+		event_id: &event_id,
+		cell: user_id.as_str(),
+	};
+
+	stored_member(services, stored).await
+}
+
+/// Names the member event [`member`] stores, so a test can reach the stored
+/// event itself.
+///
+/// The ID depends on the user and the membership alone, the same in any room.
+fn member_event(user_id: &UserId, membership: &str) -> Result<OwnedEventId> {
+	let localpart = user_id.localpart();
+
+	EventId::parse(format!("${localpart}-{membership}:localhost")).map_err(Into::into)
+}
+
+/// Stores a member event for its user as an outlier under the state key `cell`,
+/// returning its state entry.
+///
+/// A `cell` other than the user's own keys the entry under a mismatched state
+/// key; beside the user's ordinary entry, the state then names the user twice,
+/// as damaged short IDs would.
+async fn stored_member(
+	services: &Services,
+	Stored {
+		room_id,
+		user_id,
+		membership,
+		event_id,
+		cell,
+	}: Stored<'_>,
+) -> Result<CompressedStateEvent> {
+	let kind = StateEventType::RoomMember;
+	let content = json!({ "membership": membership });
+	let pdu = pdu_json(event_id, room_id, user_id, &kind, &content);
+	let pdu = with_state_key(pdu, user_id.as_str());
+
+	store_outlier(services, &kind, cell, event_id, pdu).await
+}
+
+/// Saves `cells` as a snapshot of `room_id`, returning what it adds to and
+/// removes from the room's current state.
+///
+/// The replay runs over what the snapshot adds, so a test forces that.
+async fn saved<Cells>(
+	services: &Services,
+	room_id: &RoomId,
+	cells: Cells,
+) -> Result<HashSetCompressStateEvent>
+where
+	Cells: IntoIterator<Item = CompressedStateEvent>,
+{
+	services
+		.state_compressor
+		.save_state(room_id, Arc::new(cells.into_iter().collect()))
+		.await
+}
+
+/// Forces `room_id` to a saved snapshot under the room's state lock, replaying
+/// its membership.
+async fn force(
+	services: &Services,
+	room_id: &RoomId,
+	HashSetCompressStateEvent { shortstatehash, added, removed }: HashSetCompressStateEvent,
+) -> Result {
+	let state_lock = services.state.mutex.lock(room_id).await;
+
+	services
+		.state
+		.force_state(room_id, shortstatehash, added, removed, &state_lock)
+		.await
+}
+
+fn room() -> &'static RoomId { room_id!("!replay:localhost") }
+
+fn carol() -> &'static UserId { user_id!("@carol:localhost") }
