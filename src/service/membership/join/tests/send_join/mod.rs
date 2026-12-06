@@ -1,4 +1,4 @@
-use std::{collections::HashMap, iter::once, slice::from_ref};
+use std::{collections::HashMap, slice::from_ref};
 
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, events::StateEventType, room_id, server_name,
@@ -7,20 +7,20 @@ use ruma::{
 use serde_json::{Value, from_value, json, to_vec, value::to_raw_value};
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
-	PduEvent,
-	room::state::resolution::{AuthCheckOutcome, auth_check},
+	PduEvent, room::state::resolution::AuthCheckOutcome,
 	room_version::rules as room_version_rules,
 };
 
 use super::super::SendJoinEvents;
 use crate::{
 	Services,
-	rooms::state::IdMapState,
 	test_utils::{
 		StateEvent, creator_join, fixture, other_create, pdu_id, remote_key, remote_signed, room,
 		signed, signed_event, signed_state, state_event, with_field,
 	},
 };
+
+mod completion;
 
 /// A send_join event is stored without its `unsigned` data, and redacted when
 /// its content no longer matches its hash.
@@ -634,138 +634,6 @@ async fn install_initial_join_state(
 		.membership
 		.apply_send_join_state(room_id, &held, &state_lock)
 		.await
-}
-
-/// A send_join response drops a forged local join and an event the rules deny,
-/// with the events citing each, and the joining user's join still completes.
-///
-/// Mallory's join for bob follows only the create event, which the rules allow,
-/// so only the provenance check refuses it; bob's join for carol, a user of
-/// another server, passes that check and the rules deny it. Bob's topic names
-/// the first as his membership and his invite of carol names the second as
-/// hers. Alice then joins the public room against the admitted state.
-#[tokio::test]
-async fn forged_and_denied_events_are_dropped_and_the_join_completes() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let room_id = room_id!("!completes:localhost");
-	let remote = server_name!("remote.example");
-	let key = remote_key(services, remote)?;
-	let version = RoomVersionId::V11;
-	let carol = "@carol:remote.example";
-	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
-	let (rules_id, rules) = state_event(services, room_id, StateEvent {
-		kind: "m.room.join_rules",
-		state_key: "",
-		content: &json!({ "join_rule": "public" }),
-		auth_events: &[&create_id, &join_id],
-	})?;
-
-	let forged = creator_join(room_id, "@bob:localhost", &create_id);
-	let (forged_id, forged) = remote_signed(remote, &key, &version, forged)?;
-	let (topic_id, topic) = state_event(services, room_id, StateEvent {
-		kind: "m.room.topic",
-		state_key: "",
-		content: &json!({ "topic": "forged" }),
-		auth_events: &[&create_id, &forged_id],
-	})?;
-
-	let (denied_id, denied) = state_event(services, room_id, StateEvent {
-		kind: "m.room.member",
-		state_key: carol,
-		content: &json!({ "membership": "join" }),
-		auth_events: &[&create_id, &join_id],
-	})?;
-
-	let (invite_id, invite) = state_event(services, room_id, StateEvent {
-		kind: "m.room.member",
-		state_key: carol,
-		content: &json!({ "membership": "invite" }),
-		auth_events: &[&create_id, &join_id, &denied_id],
-	})?;
-
-	let auth_chain = [forged, denied];
-	let response = [create, join, rules, topic, invite];
-	let state = ingest_response(services, room_id, &auth_chain, &response).await?;
-
-	for (event_id, what) in [
-		(&forged_id, "the forged join"),
-		(&topic_id, "its dependent"),
-		(&denied_id, "the denied join"),
-		(&invite_id, "its dependent"),
-	] {
-		assert!(!services.timeline.pdu_exists(event_id).await, "{what} is dropped");
-	}
-
-	let alice = user_id!("@alice:localhost");
-	let alice_join = json!({
-		"type": "m.room.member",
-		"state_key": alice,
-		"content": { "membership": "join" },
-		"room_id": room_id,
-		"sender": alice,
-		"origin_server_ts": 1,
-		"depth": 3,
-		"prev_events": [rules_id],
-		"auth_events": [create_id, rules_id],
-	});
-
-	let alice_join = signed(services, &version, alice_join)?;
-
-	complete_join(services, room_id, &state, alice_join).await?;
-
-	let joined = services
-		.state_cache
-		.is_joined(alice, room_id)
-		.await;
-
-	assert!(joined, "alice joins");
-
-	Ok(())
-}
-
-/// Completes a v11 remote join as `join_remote` does once the response is in.
-///
-/// `state` is what the response admitted, and the joining event must pass the
-/// rules against it.
-async fn complete_join(
-	services: &Services,
-	room_id: &RoomId,
-	state: &HashMap<u64, OwnedEventId>,
-	(event_id, event): (OwnedEventId, Value),
-) -> Result {
-	let rules = room_version_rules(&RoomVersionId::V11)?;
-	let event = from_value(event)?;
-	let (pdu, event) = PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
-	let ids = IdMapState { services, ids: state };
-
-	auth_check(&rules, &pdu, &*services.timeline, ids)
-		.await?
-		.into_result()?;
-
-	let _shortroomid = services
-		.short
-		.get_or_create_shortroomid(room_id)
-		.await;
-
-	let state_lock = services.state.mutex.lock(room_id).await;
-
-	services
-		.membership
-		.apply_send_join_state(room_id, state, &state_lock)
-		.await?;
-
-	let statehash = services.state.append_to_state(&pdu).await?;
-
-	services
-		.timeline
-		.append_pdu(&pdu, event, once(&*pdu.event_id), Some(statehash), &state_lock)
-		.await?;
-
-	Ok(())
 }
 
 /// A send_join response for a room this server holds drops another create

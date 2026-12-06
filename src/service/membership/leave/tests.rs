@@ -152,6 +152,100 @@ async fn withdrawing_a_knock_in_a_resident_room_stays_local() -> Result {
 	Ok(())
 }
 
+/// A knock withdrawal whose remote exchange fails clears the knock here with no
+/// event, recording the departure, its forced forget and the room's counts.
+#[tokio::test]
+async fn a_failed_remote_withdrawal_records_the_departure_and_its_forget() -> Result {
+	let config = Figment::new()
+		.merge(("network.http.ip_range_denylist", Vec::<String>::new()))
+		.merge(("rooms.forget_forced_upon_leave", true));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let state_cache = &services.state_cache;
+	let room_id = room_id!("!withdrawn:127.0.0.1:4");
+	let user_id = user_id!("@alice:localhost");
+
+	pending(services, room_id, user_id, MembershipState::Knock, "@creator:127.0.0.1:4").await?;
+	leave(services, room_id, user_id).await?;
+
+	assert!(asked(services, "127.0.0.1:4").await?, "the room was not asked");
+	departed_and_forgotten(services, room_id, user_id).await?;
+
+	assert_eq!(state_cache.room_knocked_count(room_id).await?, 0, "the knock still counted");
+
+	Ok(())
+}
+
+/// A leave of a room whose state holds no member event for the user, while the
+/// state cache still lists them as joined, clears the stale membership with no
+/// event, keeping the departure, its forced forget and the room's counts.
+#[tokio::test]
+async fn a_stale_resident_membership_clears_without_an_event() -> Result {
+	let config = Figment::new().merge(("rooms.forget_forced_upon_leave", true));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let state_cache = &services.state_cache;
+	let room_id = room_id!("!stale:localhost");
+	let user_id = user_id!("@alice:localhost");
+
+	for member in [user_id!("@bob:localhost"), user_id] {
+		let count = services.globals.next_count();
+
+		state_cache
+			.update_membership(membership_update(room_id, member, MembershipState::Join, *count))
+			.await?;
+	}
+
+	leave(services, room_id, user_id).await?;
+
+	departed_and_forgotten(services, room_id, user_id).await?;
+
+	assert_eq!(state_cache.room_joined_count(room_id).await?, 1, "the stale join still counted");
+
+	Ok(())
+}
+
+/// Asserts a local departure was recorded with no member event in the room's
+/// state and, under a forced forget, the room forgotten.
+///
+/// An eventless leave still records the departure and honours a forced forget,
+/// as a leave event's would.
+async fn departed_and_forgotten(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+) -> Result {
+	let state_cache = &services.state_cache;
+
+	assert!(state_cache.is_forgotten(user_id, room_id).await?, "the forced forget is lost");
+
+	let departed = state_cache
+		.get_departure_count(room_id, user_id)
+		.await?;
+
+	assert_ne!(departed, 0, "no departure");
+
+	let member = services
+		.state_accessor
+		.room_state_get_content::<RoomMemberEventContent>(
+			room_id,
+			&StateEventType::RoomMember,
+			user_id.as_str(),
+		)
+		.await;
+
+	assert!(member.is_err(), "the departure appended a member event");
+
+	Ok(())
+}
+
 async fn loopback_fixture() -> Result<Option<Fixture>> {
 	let config = Figment::new().merge(("network.http.ip_range_denylist", Vec::<String>::new()));
 

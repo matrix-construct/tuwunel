@@ -120,12 +120,20 @@ pub(super) struct Placement<'a> {
 
 type Band<'a> = SmallVec<[&'a EventId; 1]>;
 
+/// The same user's join a member event replaces, when the event is itself a
+/// join, as a profile change is, with that join's stream position when
+/// readable.
+///
+/// `None` means the event replaced no join; `Some(None)` means it replaced one
+/// whose position is unavailable, such as an outlier.
+pub(super) type ReplacedJoin = Option<Option<PduCount>>;
+
 struct Appended<'a> {
 	pdu: &'a PduEvent,
 	count: PduCount,
 
-	/// Stream position of the same user's join a member event replaced, if any.
-	replaced_join: Option<PduCount>,
+	/// The same user's join a member event replaced, if any.
+	replaced_join: ReplacedJoin,
 }
 
 /// Appends an incoming event with its locally resolved state snapshot.
@@ -493,7 +501,7 @@ async fn read_replaced(
 	&self,
 	pdu: &PduEvent,
 	pdu_json: CanonicalJsonObject,
-) -> Result<(CanonicalJsonObject, Option<PduCount>)> {
+) -> Result<(CanonicalJsonObject, ReplacedJoin)> {
 	let state_key = pdu.state_key();
 	let prev_state = state_key
 		.map_async(|state_key| self.prev_state(pdu, state_key))
@@ -588,28 +596,30 @@ fn prev_state_unsigned(prev_state: &PduEvent) -> Result<CanonicalJsonObject> {
 	Ok(unsigned)
 }
 
-/// Stream position of the same user's join that a member event replaces, when
-/// the event is itself a join, as a profile change is.
+/// The same user's join that a member event replaces, when the event is itself
+/// a join, as a profile change is, with its stream position.
 ///
 /// `prev_state` must come from the event's own state snapshot, never the state
 /// cache, which a forced replay may have moved ahead of this append. Any other
-/// event yields `None`, as does a replaced join without a readable position,
-/// which a failed read logs.
+/// event yields `None`. An outlier or a failed position read yields
+/// `Some(None)`; a read failure is logged.
 #[implement(super::Service)]
-async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> Option<PduCount> {
+async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> ReplacedJoin {
 	let user_id: &UserId = pdu.state_key()?.try_into().ok()?;
 	let is_join = |event: &PduEvent| event.membership_for(user_id) == Some(MembershipState::Join);
 	let replaced = prev_state.filter(|prev| is_join(prev) && is_join(pdu))?;
 	let event_id = replaced.event_id();
-
-	self.get_pdu_count(event_id)
+	let position = self
+		.get_pdu_count(event_id)
 		.await
 		.optional()
 		.inspect_err(
 			|error| debug_warn!(%event_id, %error, "Replaced join position read failed."),
 		)
 		.ok()
-		.flatten()
+		.flatten();
+
+	Some(position)
 }
 
 /// Stages the sender's own read of its event: the private marker at the event,
@@ -672,7 +682,7 @@ async fn append_pdu_effects(
 async fn append_member_effects(
 	&self,
 	pdu: &PduEvent,
-	replaced_join: Option<PduCount>,
+	replaced_join: ReplacedJoin,
 	count: PduCount,
 ) -> Result {
 	let Some(state_key) = pdu.state_key() else {
@@ -683,6 +693,7 @@ async fn append_member_effects(
 	let content: RoomMemberEventContent = pdu.get_content()?;
 	let is_invite = content.membership == MembershipState::Invite;
 	let is_direct = content.is_direct;
+	let copy_push_rule = copies_push_rule(&content.membership, replaced_join);
 
 	let stripped_state = match content.membership {
 		| MembershipState::Invite | MembershipState::Knock => self
@@ -705,7 +716,8 @@ async fn append_member_effects(
 			invite_via: None,
 			invite_event: is_invite.then_some(pdu.event_id()),
 			update_joined_count: true,
-			replaced_join,
+			replaced_join: replaced_join.flatten(),
+			copy_push_rule,
 			count,
 		})
 		.await?;
@@ -717,6 +729,18 @@ async fn append_member_effects(
 	}
 
 	Ok(())
+}
+
+/// Whether a member event copies its user's push rule for the room's
+/// predecessor: only a join that replaces none of the user's joins does.
+///
+/// The outer layer of `replaced_join` decides, so a join over an outlier join
+/// is a profile change though its replaced position is unknown.
+pub(super) fn copies_push_rule(
+	membership: &MembershipState,
+	replaced_join: ReplacedJoin,
+) -> bool {
+	*membership == MembershipState::Join && replaced_join.is_none()
 }
 
 /// Queue an `m.room.message` event when it is an admin command.

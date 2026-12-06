@@ -301,6 +301,7 @@ async fn force_member_effects(&self, room_id: &RoomId, pdu: &PduEvent) -> Result
 			invite_via: None,
 			update_joined_count: false,
 			replaced_join: None,
+			copy_push_rule: false,
 			count: departure.unwrap_or(PduCount::Normal(*count)),
 		})
 		.await

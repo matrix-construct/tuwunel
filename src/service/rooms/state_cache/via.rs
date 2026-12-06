@@ -4,7 +4,7 @@
 //! servers, while inbound invite hints are kept in a compact aggregate row.
 //! The aggregate reader exposes only the final server stored for the room.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, pin::pin};
 
 use futures::{FutureExt, Stream, StreamExt, stream::iter};
 use ruma::{
@@ -15,40 +15,51 @@ use ruma::{
 use tuwunel_core::{
 	Result, err, implement, itertools::Itertools, result::NotFound, utils::StreamTools, warn,
 };
-use tuwunel_database::{Handle, Txn, deserialize_from_slice};
+use tuwunel_database::{Handle, deserialize_from_slice};
 
 type Hints<'a> = Vec<&'a ServerName>;
 
-/// Merges invitation routing hints into the caller's membership transaction.
+/// Merges invitation routing hints with the room's stored row, for the caller's
+/// membership write.
 ///
 /// The existing reader exposes only the aggregate row's final server, so older
 /// hints before that tail are not retained by this rewrite. Concurrent callers
 /// are not serialized and can overwrite one another's read-modify-write result.
 #[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip(self, txn, servers))]
-pub(crate) async fn add_servers_invite_via(
+#[tracing::instrument(level = "debug", skip(self, servers))]
+pub(super) async fn invite_via_row(
 	&self,
-	txn: &mut Txn,
 	room_id: &RoomId,
 	servers: Vec<OwnedServerName>,
-) {
-	let servers = self
-		.servers_invite_via(room_id)
-		.chain(iter(servers.into_iter()))
-		.collect::<Vec<_>>()
-		.await
-		.into_iter()
-		.sorted_unstable()
+) -> Vec<u8> {
+	let stored = pin!(self.servers_invite_via(room_id))
+		.next()
+		.await;
+
+	sorted_with(servers, stored)
 		.dedup()
-		.collect_vec();
+		.fold(Vec::new(), |row, server| with_server(row, &server))
+}
 
-	let servers = servers
-		.iter()
-		.map(|server| server.as_bytes())
-		.collect_vec()
-		.join(&[0xFF][..]);
+fn sorted_with(
+	mut servers: Vec<OwnedServerName>,
+	stored: Option<OwnedServerName>,
+) -> impl Iterator<Item = OwnedServerName> {
+	servers.extend(stored);
+	servers.sort_unstable();
+	servers.into_iter()
+}
 
-	txn.insert_raw(&self.db.roomid_inviteviaservers, room_id.as_bytes(), &servers);
+/// Appends a server to a routing row.
+///
+/// Servers are separated by `0xFF`, a byte no UTF-8 server name holds.
+fn with_server(mut row: Vec<u8>, server: &ServerName) -> Vec<u8> {
+	if !row.is_empty() {
+		row.push(0xFF);
+	}
+
+	row.extend_from_slice(server.as_bytes());
+	row
 }
 
 /// Selects up to five servers likely to remain useful for room routing.

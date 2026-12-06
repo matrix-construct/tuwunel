@@ -38,7 +38,8 @@ use tuwunel_database::{SEP, Txn};
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
 
 use super::{
-	Direction, PduCount, PduId, RawPduId, Rewrite, RoomMutexGuard, Service, append::Placement,
+	Direction, PduCount, PduId, RawPduId, Rewrite, RoomMutexGuard, Service,
+	append::{Placement, copies_push_rule},
 	purge::Purge,
 };
 use crate::{
@@ -950,6 +951,25 @@ async fn a_backfill_stages_its_words_in_the_prepend() -> Result {
 	assert_words_beside_row(&staged(&txn), &id);
 
 	Ok(())
+}
+
+/// Only a join replacing none of the user's joins copies their push rule.
+///
+/// A join over an outlier join replaces a join whose position is unknown, so
+/// it is a profile change and copies nothing.
+#[test]
+fn only_a_join_replacing_no_join_copies_the_push_rule() {
+	let join = MembershipState::Join;
+	let replaced = Some(PduCount::Normal(7));
+
+	assert!(copies_push_rule(&join, None), "a fresh join copied no rule");
+	assert!(!copies_push_rule(&join, Some(replaced)), "a profile change copied the rule");
+	assert!(
+		!copies_push_rule(&join, Some(None)),
+		"a join over an outlier join copied the rule"
+	);
+
+	assert!(!copies_push_rule(&MembershipState::Leave, None), "a leave copied the rule");
 }
 
 /// Builds a room its creator has joined, then empties its frontier.

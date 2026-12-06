@@ -1,3 +1,5 @@
+mod membership;
+
 use futures::StreamExt;
 use minicbor_serde::tag::Required;
 use ruma::{

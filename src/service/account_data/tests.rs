@@ -1,4 +1,4 @@
-use std::{pin::pin, time::Duration};
+use std::{borrow::Cow, pin::pin, time::Duration};
 
 use futures::{StreamExt, future::join};
 use ruma::{
@@ -9,8 +9,10 @@ use ruma::{
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::serialize_key;
 
-use crate::test_utils::fixture;
+use super::Revision;
+use crate::test_utils::{fixture, put_disabled_room_rules};
 
 const WATCH_WINDOW: Duration = Duration::from_millis(500);
 
@@ -78,6 +80,77 @@ async fn concurrent_updates_keep_one_revision() -> Result {
 		.await?;
 
 	assert_eq!(stored, two);
+
+	Ok(())
+}
+
+/// A revision staged twice with one count in one write stays current.
+///
+/// The first staged pointer names the same blob key the second staging uses.
+/// The second staging must delete that key before putting its replacement.
+#[tokio::test]
+async fn a_revision_staged_twice_under_one_key_stays_current() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let user_id = user_id!("@writer:localhost");
+	let (one, two) = (revision(1), revision(2));
+	let staged = |data| Revision::new(None, user_id, KIND.into(), Cow::Borrowed(data));
+	let count = services.globals.next_count();
+	let updating = account_data.lock(user_id).await;
+	let txn = account_data
+		.stage(services.db.txn(), &updating, staged(&one)?, *count)
+		.await;
+
+	let txn = account_data
+		.stage(txn, &updating, staged(&two)?, *count)
+		.await;
+
+	txn.execute();
+	drop((updating, count));
+
+	let stored: JsonValue = account_data
+		.get_global(user_id, KIND.into())
+		.await?;
+
+	assert_eq!(stored, two, "the revision staged again lost its blob");
+
+	Ok(())
+}
+
+/// Copying a room push rule over a destination rule with the same actions
+/// writes no revision.
+///
+/// A room created from a predecessor copies its creator's rule twice, at the
+/// creator's join and again from the creation route.
+#[tokio::test]
+async fn a_push_rule_copy_over_the_same_rule_writes_no_revision() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let user_id = user_id!("@writer:localhost");
+	let (old, new) = (room_id!("!old:localhost"), room_id!("!new:localhost"));
+	let pointer = serialize_key((None::<&RoomId>, user_id, "m.push_rules"))?;
+	let current = || services.db["roomusertype_roomuserdataid"].get_blocking(&pointer);
+
+	put_disabled_room_rules(services, user_id, [old]).await?;
+	account_data
+		.copy_room_push_rule(user_id, old, new)
+		.await?;
+
+	let copied = current().map(Vec::from)?;
+
+	account_data
+		.copy_room_push_rule(user_id, old, new)
+		.await?;
+
+	assert_eq!(*current()?, *copied, "the repeated copy wrote a revision");
 
 	Ok(())
 }

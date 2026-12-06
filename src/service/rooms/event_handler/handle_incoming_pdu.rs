@@ -589,6 +589,7 @@ async fn handle_rescinded_invite<'a>(
 			invite_event: None,
 			update_joined_count: false,
 			replaced_join: None,
+			copy_push_rule: false,
 			count: PduCount::Normal(*count),
 		})
 		.await?;

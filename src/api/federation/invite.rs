@@ -371,6 +371,7 @@ async fn record_local_invite(
 			invite_event: Some(invite_event),
 			update_joined_count: true,
 			replaced_join: None,
+			copy_push_rule: false,
 			count: PduCount::Normal(*count),
 		})
 		.await?;
