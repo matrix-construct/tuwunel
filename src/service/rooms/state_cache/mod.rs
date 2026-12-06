@@ -50,6 +50,7 @@ use update::EMPTY_INVITE_STATE;
 /// room identifiers. Optional stripped state accompanies invite and knock
 /// transitions.
 pub use update::{MembershipUpdate, StrippedRoomState};
+pub(crate) use update::{Prepared, Staged};
 
 /// Reads the sender of a stored invite from the invitee's own member event.
 pub use self::share::invite_sender;

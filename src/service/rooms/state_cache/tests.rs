@@ -1,5 +1,7 @@
 mod membership;
 
+use std::{pin::pin, time::Duration};
+
 use futures::StreamExt;
 use minicbor_serde::tag::Required;
 use ruma::{
@@ -7,6 +9,7 @@ use ruma::{
 	room_id, serde::Raw, server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
+use tokio::time::timeout;
 use tuwunel_core::{Result, config::Figment, utils::stream::IterStream};
 use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
@@ -15,10 +18,14 @@ use super::{FORGOTTEN_STATE, MembershipUpdate, StrippedState, invite_sender};
 use crate::{
 	appservice::RegistrationInfo,
 	test_utils::{
-		appservice_registration, fixture, json_events, membership_update, namespace,
-		set_membership,
+		appservice_registration, fixture, invite, json_events, membership, membership_update,
+		namespace, set_membership,
 	},
 };
+
+/// How long a test lets an append run before it counts it as waiting for the
+/// lock the test holds.
+const PARKED: Duration = Duration::from_millis(500);
 
 #[test]
 fn forgotten_state_is_cbor_tag_ten_enclosing_null() -> Result {
@@ -516,6 +523,76 @@ async fn a_lookup_read_before_a_membership_change_publishes_nothing() -> Result 
 	);
 
 	assert_eq!(cache.memoized(room, id).0, Some(false), "and memoizes it");
+
+	Ok(())
+}
+
+/// A lookup that reads while an appended leave waits for the room's insert
+/// lock publishes nothing once the leave commits.
+///
+/// Committing the leave advances the room's cache generation, so the earlier
+/// lookup cannot cache its answer, and the next lookup reads the leave.
+#[tokio::test]
+async fn a_lookup_parked_across_an_appended_leave_publishes_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let room = room_id!("!appended:localhost");
+	let (creator, bridged) = (user_id!("@creator:localhost"), user_id!("@bridged_b:localhost"));
+	let namespaces = Namespaces {
+		users: namespace("@bridged_.*:localhost"),
+		..Namespaces::new()
+	};
+
+	let registration = appservice_registration("bridge", namespaces);
+	let appservice = RegistrationInfo::new(registration, server_name!("localhost"))?;
+	let id = &appservice.registration.id;
+
+	invite(services, room, creator, bridged).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+
+	services
+		.timeline
+		.build_and_append_pdu(
+			membership(bridged, MembershipState::Join),
+			bridged,
+			room,
+			&state_lock,
+		)
+		.await?;
+
+	let insert_lock = services.timeline.mutex_insert.lock(room).await;
+	let leave = membership(bridged, MembershipState::Leave);
+	let leave = services
+		.timeline
+		.build_and_append_pdu(leave, bridged, room, &state_lock);
+
+	let mut leave = pin!(leave);
+
+	assert!(timeout(PARKED, leave.as_mut()).await.is_err(), "the leave waits for the lock");
+
+	let (cached, generation) = cache.memoized(room, id);
+	let stale = cache
+		.try_appservice_in_room_uncached(room, &appservice)
+		.await?;
+
+	assert_eq!((cached, stale), (None, true), "a lookup misses the memo and reads the join");
+
+	drop(insert_lock);
+	leave.await?;
+	cache.memoize(room, id, generation, stale);
+
+	assert_eq!(cache.memoized(room, id).0, None, "the leave's clearing fences its answer");
+	assert!(
+		!cache
+			.try_appservice_in_room(room, &appservice)
+			.await?,
+		"a later lookup reads the leave"
+	);
 
 	Ok(())
 }

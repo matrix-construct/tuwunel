@@ -4,15 +4,14 @@
 //! assigned a normal stream count and committed to the timeline. Subsequent
 //! cache, indexing, notification, and membership effects are coordinated here.
 
+mod member;
+
 use std::{collections::btree_map::Entry, iter::once, sync::Arc};
 
+use futures::future::join;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, UserId,
-	events::{
-		TimelineEventType,
-		receipt::ReceiptThread,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
+	events::{TimelineEventType, receipt::ReceiptThread, room::member::MembershipState},
 };
 use tuwunel_core::{
 	Result, debug_warn, err, error, implement,
@@ -28,6 +27,7 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
+use self::member::PreparedMember;
 use super::{
 	BorrowedText, MessageBody, RoomMutexGuard, bias_count,
 	redact::{Redaction, StagingContext},
@@ -40,7 +40,6 @@ use crate::{
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::ShortStateHash,
-		state_cache::MembershipUpdate,
 		state_compressor::CompressedState,
 	},
 	transaction_ids::ClientTxn,
@@ -128,14 +127,6 @@ type Band<'a> = SmallVec<[&'a EventId; 1]>;
 /// whose position is unavailable, such as an outlier.
 pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 
-struct Appended<'a> {
-	pdu: &'a PduEvent,
-	count: PduCount,
-
-	/// The same user's join a member event replaced, if any.
-	replaced_join: ReplacedJoin,
-}
-
 /// Appends an incoming event with its locally resolved state snapshot.
 ///
 /// The snapshot is recorded even when the event is soft-failed. A soft-failed
@@ -213,18 +204,21 @@ where
 /// accepted row, event mapping, outlier removal and timestamp index, the
 /// references to the event's predecessors, the replacement of the room's
 /// forward extremities by `leafs`, the event's relations and thread recording,
-/// and records of the search work of a message or a topic and of the appservice
-/// handoff of an event a registration may receive. Those two run after the
-/// event's count retires. A failed read of the old extremities returns its
-/// error with none of that transaction written; what a caller wrote ahead of
-/// the append, such as the event's state, stays.
+/// a member event's membership transition with its account data copies, the
+/// room's current state pointer when a snapshot is given, and records of the
+/// search work of a message or a topic and of the appservice handoff of an
+/// event a registration may receive. That search and appservice work runs
+/// after the event's count retires. A failed read of the old extremities
+/// returns its error with none of that transaction written; what a caller wrote
+/// ahead of the append, such as the event's state, stays.
 ///
-/// Later cache, notification, and membership work is not part of that
-/// transaction, so an error can be returned after the event is stored. A thread
-/// root that cannot be read leaves the reply stored outside its thread, and its
-/// read error is returned when no later effect returns one. Any prepared current
-/// state is installed before the event's stream count retires, including when a
-/// later timeline effect returns an error.
+/// A member event's transition is prepared before the transaction; a failed
+/// preparation skips only the transition, and its error is returned after the
+/// event is stored. A thread root that cannot be read leaves the reply stored
+/// outside its thread, and its read error is returned when no later effect
+/// returns one. The in-memory work after the commit (clearing cached appservice
+/// answers, queueing a departure's LiveKit kick and an invite's auto-accept,
+/// cache eviction) runs before the event's stream count retires.
 #[implement(super::Service)]
 pub fn append_pdu<'a, Leafs>(
 	&'a self,
@@ -302,12 +296,27 @@ where
 		.await?;
 
 	let (room_id, user_id) = (pdu.room_id(), pdu.sender());
+
+	// Before the insert lock, so no other append waits on these reads.
+	let (member, replaced) = join(
+		self.prepare_member(pdu, replaced_join),
+		self.replaces_room_state(room_id, shortstatehash),
+	)
+	.await;
+
+	// A failed preparation skips the membership transition; its error returns
+	// after the commit.
+	let (member, member_prepared) =
+		member.map_or_else(|error| (None, Err(error)), |member| (member, Ok(())));
+
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await;
-	let push = self.services.pusher.evaluate(pdu).await;
+	let departed = member.as_ref().and_then(PreparedMember::departed);
+
+	let push = self.services.pusher.evaluate(pdu, departed).await;
 	let redaction = self
 		.prepare_redaction(pdu, shortroomid, push.thread_root())
 		.await;
@@ -329,6 +338,11 @@ where
 		.services
 		.pusher
 		.lock_counter_classes(notified, highlighted)
+		.await;
+
+	// The leaf account data lock, before the count, so no count waits on it.
+	let member = member
+		.map_async(|member| self.read_member_copies(member))
 		.await;
 
 	let next_count = self.services.globals.next_count();
@@ -374,6 +388,13 @@ where
 		| prepared => (txn, staging, prepared.map(|_| None)),
 	};
 
+	let (txn, member) = self.stage_member(txn, member, count).await;
+	let state = &self.services.state;
+	let txn = match shortstatehash {
+		| Some(hash) => state.stage_room_state(txn, room_id, hash, state_lock),
+		| None => txn,
+	};
+
 	txn.execute();
 
 	// In the commit's poll, the count unretired, so no wake precedes its row and
@@ -387,21 +408,22 @@ where
 
 	drop(insert_lock);
 
-	let effects = self
-		.append_pdu_effects(Appended { pdu, count, replaced_join })
-		.await;
-
-	let state_changed = shortstatehash
-		.map_async(|shortstatehash| {
-			self.install_room_state(pdu.room_id(), shortstatehash, state_lock)
-		})
-		.await
-		.unwrap_or(false);
-
-	// The cached hierarchy summary projects the installed room state.
-	if pdu.state_key().is_some() || state_changed {
-		self.services.spaces.cache_evict(pdu.room_id());
+	// Before any await, so a cancelled append still drops the stale summary and signals.
+	if pdu.state_key().is_some() || replaced {
+		self.services.spaces.cache_evict(room_id);
 	}
+
+	if replaced {
+		self.services.sticky.state_changed(room_id);
+	}
+
+	// Before the count retires and wakes the obligations runner, so it reads no stale
+	// appservice answer.
+	if let Some(member) = member {
+		self.finish_member(pdu, member).await;
+	}
+
+	let effects = member_prepared.and(self.maybe_queue_admin_command(pdu).await);
 
 	// Retires the count, then wakes the runner for the records staged under it.
 	drop(staging);
@@ -427,6 +449,32 @@ where
 	}
 
 	Ok(pdu_id)
+}
+
+/// Reads whether the room state an event installs replaces the room's current
+/// state.
+///
+/// A local message supplies the snapshot the room already holds, which changes
+/// nothing a state projection depends on. An unreadable current snapshot counts
+/// as replaced, and a replacement has the room's withheld sticky events weighed
+/// again once the event commits. The caller holds the room's state lock, so no
+/// other install lands between this read and the event's.
+#[implement(super::Service)]
+async fn replaces_room_state(
+	&self,
+	room_id: &RoomId,
+	shortstatehash: Option<ShortStateHash>,
+) -> bool {
+	let Some(shortstatehash) = shortstatehash else {
+		return false;
+	};
+
+	self.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await
+		.ok()
+		.ne(&Some(shortstatehash))
 }
 
 /// Stages a prepared redaction in the event's write, lending it the staging
@@ -455,40 +503,6 @@ async fn stage_prepared_redaction<'a>(
 		.await;
 
 	(txn, staging, redacted)
-}
-
-/// Installs a prepared room state snapshot and reports whether it replaced
-/// another.
-///
-/// A local message supplies the snapshot the room already holds, which changes
-/// nothing a state projection depends on. An unreadable previous snapshot
-/// counts as replaced, and a replacement queues the room's withheld sticky
-/// events to be weighed again.
-#[implement(super::Service)]
-async fn install_room_state(
-	&self,
-	room_id: &RoomId,
-	shortstatehash: ShortStateHash,
-	state_lock: &RoomMutexGuard,
-) -> bool {
-	let previous = self
-		.services
-		.state
-		.get_room_shortstatehash(room_id)
-		.await
-		.ok();
-
-	self.services
-		.state
-		.set_room_state(room_id, shortstatehash, state_lock);
-
-	let replaced = previous != Some(shortstatehash);
-
-	if replaced {
-		self.services.sticky.state_changed(room_id);
-	}
-
-	replaced
 }
 
 /// Fill a state event's `unsigned` from the event it replaced, and find the
@@ -658,79 +672,6 @@ async fn stage_sender_read(
 		.await
 }
 
-#[implement(super::Service)]
-async fn append_pdu_effects(
-	&self,
-	Appended { pdu, count, replaced_join }: Appended<'_>,
-) -> Result {
-	match *pdu.kind() {
-		| TimelineEventType::RoomMember =>
-			self.append_member_effects(pdu, replaced_join, count)
-				.await,
-		| TimelineEventType::RoomMessage => self.maybe_queue_admin_command(pdu).await,
-		| _ => Ok(()),
-	}
-}
-
-/// Record the membership transition an `m.room.member` event carries.
-///
-/// The cache is written here rather than off the resolved state so that a
-/// user who is invited or knocked and leaves immediately still leaves the
-/// earlier event on record for auth. A join that replaced the same user's join
-/// is a profile change, which keeps the user's recorded join position.
-#[implement(super::Service)]
-async fn append_member_effects(
-	&self,
-	pdu: &PduEvent,
-	replaced_join: ReplacedJoin,
-	count: PduCount,
-) -> Result {
-	let Some(state_key) = pdu.state_key() else {
-		return Ok(());
-	};
-
-	let user_id = UserId::parse(state_key).expect("This state_key was previously validated");
-	let content: RoomMemberEventContent = pdu.get_content()?;
-	let is_invite = content.membership == MembershipState::Invite;
-	let is_direct = content.is_direct;
-	let copy_push_rule = copies_push_rule(&content.membership, replaced_join);
-
-	let stripped_state = match content.membership {
-		| MembershipState::Invite | MembershipState::Knock => self
-			.services
-			.state
-			.summary_stripped(pdu)
-			.await
-			.into(),
-		| _ => None,
-	};
-
-	self.services
-		.state_cache
-		.update_membership(MembershipUpdate {
-			room_id: pdu.room_id(),
-			user_id: &user_id,
-			membership_event: content,
-			sender: pdu.sender(),
-			last_state: stripped_state,
-			invite_via: None,
-			invite_event: is_invite.then_some(pdu.event_id()),
-			update_joined_count: true,
-			replaced_join: replaced_join.flatten(),
-			copy_push_rule,
-			count,
-		})
-		.await?;
-
-	if is_invite {
-		self.services
-			.membership
-			.auto_accept(pdu.room_id(), &user_id, pdu.sender(), is_direct);
-	}
-
-	Ok(())
-}
-
 /// Whether a member event copies its user's push rule for the room's
 /// predecessor: only a join that replaces none of the user's joins does.
 ///
@@ -749,6 +690,10 @@ pub(super) fn copies_push_rule(
 /// issued it, and the event's id, which its response replies to.
 #[implement(super::Service)]
 async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
+	if *pdu.kind() != TimelineEventType::RoomMessage {
+		return Ok(());
+	}
+
 	let MessageBody { body } = serde_json::from_str(pdu.content().get())
 		.map_err(|e| err!(Request(BadJson("Failed to deserialize content into type: {e}"))))?;
 

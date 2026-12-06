@@ -18,7 +18,7 @@ use std::{
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use loole::{Receiver, Sender, unbounded};
-use ruma::{OwnedServerName, RoomId, ServerName, UserId};
+use ruma::{OwnedServerName, OwnedUserId, RoomId, ServerName, UserId};
 use tokio::task::JoinSet;
 use tuwunel_core::{
 	Result, Server, debug_warn, implement,
@@ -201,7 +201,8 @@ pub async fn refresh_push_badge(&self, user_id: &UserId) -> Result {
 			let (mut txn, mut msgs, mut counts) = staged
 				.unwrap_or_else(|| (self.db.db.txn(), Vec::with_capacity(1), BadgeCounts::new()));
 
-			let (msg, count) = self.stage_one_badge(&mut txn, user_id, pushkey.to_owned());
+			let (msg, count) =
+				self.stage_one_badge(&mut txn, user_id.to_owned(), pushkey.to_owned());
 
 			msgs.push(msg);
 			counts.push(count);
@@ -221,33 +222,28 @@ pub async fn refresh_push_badge(&self, user_id: &UserId) -> Result {
 		.fold(Ok(()), Result::and)
 }
 
-/// Stages a counts-only push refresh row for each of a user's `pushkeys` in
-/// `txn`, a write the caller commits.
+/// Stages one counts-only push refresh row per `(owner, pushkey)` pair of
+/// `badges` in `txn`, a write the caller commits.
 ///
 /// Each row is keyed by a count of its own, which the caller holds until that
 /// write has landed; the wakes go to [`Self::wake`] after the commit. Delivery
 /// coalesces a pushkey's rows and computes the counts it sends then.
 #[implement(Service)]
-pub fn stage_badges<Pushkeys>(
-	&self,
-	txn: &mut Txn,
-	user_id: &UserId,
-	pushkeys: Pushkeys,
-) -> (Wakes, BadgeCounts)
+pub fn stage_badges<Badges>(&self, txn: &mut Txn, badges: Badges) -> (Wakes, BadgeCounts)
 where
-	Pushkeys: IntoIterator<Item = String>,
+	Badges: IntoIterator<Item = (OwnedUserId, String)>,
 {
-	let (msgs, counts) = pushkeys
+	let (msgs, counts) = badges
 		.into_iter()
-		.map(|pushkey| self.stage_one_badge(txn, user_id, pushkey))
+		.map(|(user_id, pushkey)| self.stage_one_badge(txn, user_id, pushkey))
 		.unzip();
 
 	(Wakes(msgs), counts)
 }
 
 #[implement(Service)]
-fn stage_one_badge(&self, txn: &mut Txn, user_id: &UserId, pushkey: String) -> (Msg, Permit) {
-	let dest = Destination::Push(user_id.to_owned(), pushkey);
+fn stage_one_badge(&self, txn: &mut Txn, user_id: OwnedUserId, pushkey: String) -> (Msg, Permit) {
+	let dest = Destination::Push(user_id, pushkey);
 	let (queue_id, count) = self.db.stage_badge(txn, &dest);
 	let event = SendingEvent::BadgeRefresh;
 

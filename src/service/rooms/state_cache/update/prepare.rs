@@ -26,7 +26,7 @@ use super::{
 ///
 /// A remote user's stub is created here, ahead of the write. The copies are
 /// only planned; [`super::super::Service::read_copies`] reads them under the
-/// user's lock.
+/// user's lock. The update's count is not read: staging takes it.
 ///
 /// # Errors
 ///
@@ -40,11 +40,10 @@ use super::{
 			%room_id,
 			%user_id,
 			%sender,
-			%count,
 			?membership_event,
 		),
 	)]
-pub(crate) async fn prepare_membership<'a>(
+pub(crate) async fn prepare_membership<'a, Count>(
 	&self,
 	MembershipUpdate {
 		room_id,
@@ -57,8 +56,8 @@ pub(crate) async fn prepare_membership<'a>(
 		update_joined_count,
 		replaced_join,
 		copy_push_rule,
-		count,
-	}: MembershipUpdate<'a>,
+		..
+	}: MembershipUpdate<'a, Count>,
 ) -> Result<Prepared<'a>> {
 	let membership = membership_event.membership;
 
@@ -91,7 +90,6 @@ pub(crate) async fn prepare_membership<'a>(
 	Ok(Prepared {
 		room_id,
 		user_id,
-		count,
 		rows,
 		copies,
 		departure: matches!(membership, MembershipState::Leave | MembershipState::Ban),

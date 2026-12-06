@@ -1,3 +1,6 @@
+mod account_data;
+mod at_write;
+
 use std::{
 	env::{current_exe, temp_dir, var, var_os},
 	fs::remove_dir_all,
@@ -16,7 +19,7 @@ use ruma::{
 	RoomVersionId, ServerName, UserId,
 	api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
 	events::{
-		AnyStrippedStateEvent, GlobalAccountDataEventType, StateEventType, TimelineEventType,
+		AnyStrippedStateEvent, StateEventType, TimelineEventType,
 		room::{
 			create::RoomCreateEventContent,
 			join_rules::{JoinRule, RoomJoinRulesEventContent},
@@ -51,6 +54,13 @@ use tuwunel_matrix::{
 	room_version::rules as room_version_rules,
 };
 
+pub(crate) use self::{
+	account_data::{
+		disabled_room_rules, put_direct, put_disabled_room_rules, put_predecessor_data,
+		tags_event,
+	},
+	at_write::{Append, sampled_at_write},
+};
 use crate::{
 	Services,
 	rooms::{
@@ -629,72 +639,6 @@ pub(crate) async fn set_membership(
 	Ok(())
 }
 
-/// Stores a ruleset for `user_id` holding a disabled room rule for each room.
-///
-/// The write replaces the user's global push-rules event, so any rules it held
-/// before are gone.
-pub(crate) async fn put_disabled_room_rules<'a, Rooms>(
-	services: &Services,
-	user_id: &UserId,
-	rooms: Rooms,
-) -> Result
-where
-	Rooms: IntoIterator<Item = &'a RoomId>,
-{
-	let event_type = GlobalAccountDataEventType::PushRules
-		.to_cow_str()
-		.into();
-
-	services
-		.account_data
-		.update(None, user_id, event_type, &disabled_room_rules(rooms))
-		.await
-}
-
-/// Builds a push-rules event containing only disabled room rules, one per
-/// supplied room.
-///
-/// The rules are disabled so a copy shows whether its enabled state travelled.
-pub(crate) fn disabled_room_rules<'a, Rooms>(rooms: Rooms) -> JsonValue
-where
-	Rooms: IntoIterator<Item = &'a RoomId>,
-{
-	let disabled_room_rule = |room_id: &RoomId| {
-		json!({
-			"rule_id": room_id,
-			"actions": [],
-			"default": false,
-			"enabled": false,
-		})
-	};
-
-	let room_rules = rooms
-		.into_iter()
-		.map(disabled_room_rule)
-		.collect();
-
-	let event = json!({
-		"type": "m.push_rules",
-		"content": {
-			"global": {
-				"override": [],
-				"content": [],
-				"room": [],
-				"sender": [],
-				"underride": [],
-			},
-		},
-	});
-
-	with_room_rules(event, room_rules)
-}
-
-/// Moves room rules into a push-rules event rather than encoding them again.
-fn with_room_rules(mut event: JsonValue, rules: Vec<JsonValue>) -> JsonValue {
-	event["content"]["global"]["room"] = JsonValue::Array(rules);
-	event
-}
-
 /// Builds a state-cache membership update with no event behind it.
 ///
 /// It is the user's own transition to a bare membership, with the defaults of
@@ -743,37 +687,64 @@ pub(crate) async fn invite(
 	creator: &UserId,
 	member: &UserId,
 ) -> Result {
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, creator, &state_lock).await?;
+
+	services
+		.timeline
+		.build_and_append_pdu(
+			membership(member, MembershipState::Invite),
+			creator,
+			room,
+			&state_lock,
+		)
+		.await?;
+
+	Ok(())
+}
+
+/// Creates a v11 invite-only room `creator` joined.
+///
+/// The guard must belong to `room`.
+pub(crate) async fn invite_only(
+	services: &Services,
+	room: &RoomId,
+	creator: &UserId,
+	state_lock: &RoomMutexGuard,
+) -> Result {
 	let _short_id = services
 		.short
 		.get_or_create_shortroomid(room)
 		.await;
 
-	let state_lock = services.state.mutex.lock(room).await;
 	let create = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,
 		..RoomCreateEventContent::new_v11()
 	};
 
-	let join =
-		PduBuilder::state(creator.as_str(), &RoomMemberEventContent::new(MembershipState::Join));
-
 	let rules = PduBuilder::state("", &RoomJoinRulesEventContent::new(JoinRule::Invite));
-	let invite =
-		PduBuilder::state(member.as_str(), &RoomMemberEventContent::new(MembershipState::Invite));
 
-	for (sender, builder) in [
-		(creator, PduBuilder::state("", &create)),
-		(creator, join),
-		(creator, rules),
-		(creator, invite),
+	for builder in [
+		PduBuilder::state("", &create),
+		membership(creator, MembershipState::Join),
+		rules,
 	] {
 		services
 			.timeline
-			.build_and_append_pdu(builder, sender, room, &state_lock)
+			.build_and_append_pdu(builder, creator, room, state_lock)
 			.await?;
 	}
 
 	Ok(())
+}
+
+/// Builds `user_id`'s member event with bare `membership` content.
+///
+/// The event's state key is `user_id`; the caller supplies its sender, who
+/// differs for an invite or a kick.
+pub(crate) fn membership(user_id: &UserId, membership: MembershipState) -> PduBuilder {
+	PduBuilder::state(user_id.as_str(), &RoomMemberEventContent::new(membership))
 }
 
 /// Sends an `m.room.message` with `content` as `sender`.

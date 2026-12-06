@@ -11,13 +11,25 @@ use std::{io, net::TcpListener};
 use axum::Router;
 use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use tokio::{runtime::Handle, task::JoinSet};
-use tuwunel_core::Result;
+use tuwunel_core::{
+	Result,
+	ruma::{OwnedServerName, ServerName},
+};
 use tuwunel_service::Services;
 
 /// Owns the task serving one federation stub.
 ///
 /// Dropping the set aborts the listener task.
 pub(crate) type Stub = JoinSet<io::Result<()>>;
+
+/// The boot options under which the server reaches a stub.
+///
+/// A stub serves a self-signed certificate from a loopback address, so the
+/// certificate must be accepted and loopback taken off the denylist.
+pub(crate) const OPTIONS: [&str; 2] = [
+	"network.http.allow_invalid_tls_certificates=true",
+	"network.http.ip_range_denylist=[]",
+];
 
 const CERTIFICATE: &str =
 	concat!(env!("CARGO_MANIFEST_DIR"), "/../../nix/pkgs/complement/certificate.crt");
@@ -41,6 +53,13 @@ pub(crate) async fn serve(
 	let remote = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
 
 	Ok(spawned(remote, services.server.runtime()))
+}
+
+/// A stub's server name.
+///
+/// Its host is always `127.0.0.1`, with the listener's port.
+pub(crate) fn server_name(listener: &TcpListener) -> Result<OwnedServerName> {
+	Ok(ServerName::parse(format!("127.0.0.1:{}", listener.local_addr()?.port()))?)
 }
 
 fn spawned<Remote>(remote: Remote, runtime: &Handle) -> Stub

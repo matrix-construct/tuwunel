@@ -121,7 +121,7 @@ async fn recovered(services: &Services, room: &RoomId) -> Result {
 	assert!(event.is_ok(), "the event survived with it");
 	assert_eq!(counted, 1, "with the recipient's count");
 	assert!(alerted, "and its alert row");
-	assert!(badge_after(services, alice, *count), "and the sender's badge row");
+	assert!(badge_after(services, alice, SENDER_HTTP, *count), "and the sender's badge row");
 	assert!(kept.is_some_and(|kept| kept < *count), "above the kept cursor");
 	assert!(*count <= services.globals.current_count(), "within boot's scan");
 	assert!(legacy.is_none(), "the legacy pusher has no cursor");

@@ -63,7 +63,7 @@ struct Invite<'a> {
 ///
 /// Borrowed identifiers remain valid only for the duration of the update. Owned
 /// event data is consumed by the selected transition.
-pub struct MembershipUpdate<'a> {
+pub struct MembershipUpdate<'a, Count = PduCount> {
 	/// Room whose membership changed.
 	///
 	/// Membership indexes and aggregate counts are updated for this room.
@@ -125,10 +125,12 @@ pub struct MembershipUpdate<'a> {
 	/// the copy commits with the join's rows.
 	pub copy_push_rule: bool,
 
-	/// Stream position associated with the membership event.
+	/// Stream position associated with the membership event, or `()` from an
+	/// append, which prepares its transition before the event takes its count
+	/// and gives the count at staging.
 	///
 	/// Count-indexed membership rows store its unsigned representation.
-	pub count: PduCount,
+	pub count: Count,
 }
 
 /// A membership transition with its row changes selected.
@@ -139,7 +141,6 @@ pub struct MembershipUpdate<'a> {
 pub(crate) struct Prepared<'a> {
 	room_id: &'a RoomId,
 	user_id: &'a UserId,
-	count: PduCount,
 	rows: Rows<'a>,
 	copies: Copies<'a>,
 	departure: bool,
@@ -220,14 +221,24 @@ struct Aggregate {
 /// written; a remote user's stub may already exist.
 #[implement(super::Service)]
 pub async fn update_membership(&self, update: MembershipUpdate<'_>) -> Result {
+	let count = update.count;
 	let prepared = self.prepare_membership(update).await?;
 	let prepared = self.read_copies(prepared).await;
 	let (txn, staged) = self
-		.stage_membership(self.services.db.txn(), prepared)
+		.stage_membership(self.services.db.txn(), prepared, count)
 		.await;
 
 	txn.execute();
-	self.finish_membership(staged).await;
+
+	// A departure drops the room from the account-wide badge total.
+	if let Some(departed) = self.finish_membership(staged).await {
+		self.services
+			.sending
+			.refresh_push_badge(departed)
+			.await
+			.log_err()
+			.ok();
+	}
 
 	Ok(())
 }
@@ -262,6 +273,14 @@ impl<'a> MembershipUpdate<'a> {
 	}
 }
 
+impl<'a> Prepared<'a> {
+	/// The user the transition makes leave the room or bans, if any.
+	///
+	/// The user may be remote; the caller decides whether a local badge is owed.
+	#[inline]
+	pub(crate) fn departed(&self) -> Option<&'a UserId> { self.departure.then_some(self.user_id) }
+}
+
 /// Reads the account data a prepared join copies, under the user's account data
 /// lock.
 ///
@@ -283,25 +302,30 @@ pub(crate) async fn read_copies<'a>(&self, prepared: Prepared<'a>) -> Prepared<'
 	}
 }
 
-/// Stages a prepared transition into a write the caller commits.
+/// Stages a prepared transition at `count` into a write the caller commits.
 ///
 /// The aggregate scan runs after the membership rows, so the room's counts and
-/// servers include the transition. Each copied revision is keyed by the
-/// transition's count.
+/// servers include the transition. Each copied revision is keyed by `count`.
 #[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip_all)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%count,
+	),
+)]
 pub(crate) async fn stage_membership<'a>(
 	&self,
 	txn: Txn,
 	Prepared {
 		room_id,
 		user_id,
-		count,
 		rows,
 		copies,
 		departure,
 		update_joined_count,
 	}: Prepared<'a>,
+	count: PduCount,
 ) -> (Txn, Staged<'a>) {
 	debug_assert!(!matches!(copies, Copies::Planned(_)), "copies read before staging");
 
@@ -328,12 +352,13 @@ pub(crate) async fn stage_membership<'a>(
 	(txn, staged)
 }
 
-/// Finishes a transition after its write commits.
+/// Finishes a transition after its write commits, returning a departed local
+/// user, whose badge no longer counts the room.
 ///
 /// The account data lock is released and a rebuilt room drops its cached
 /// appservice decisions, right after the rebuilt aggregates became visible, as
-/// the standalone rebuild does. A departure then updates LiveKit and refreshes a
-/// local user's badge.
+/// the standalone rebuild does. A departure then updates LiveKit. The caller
+/// refreshes the departed user's badge, or has staged it in the write.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -343,7 +368,7 @@ pub(crate) async fn stage_membership<'a>(
 		%user_id,
 	),
 )]
-pub(crate) async fn finish_membership(
+pub(crate) async fn finish_membership<'a>(
 	&self,
 	Staged {
 		room_id,
@@ -351,31 +376,28 @@ pub(crate) async fn finish_membership(
 		departure,
 		update_joined_count,
 		updating,
-	}: Staged<'_>,
-) {
+	}: Staged<'a>,
+) -> Option<&'a UserId> {
 	drop(updating);
 
 	if update_joined_count {
 		self.forget_appservice_answers(room_id);
 	}
 
-	if departure {
-		#[cfg(feature = "livekit")]
-		self.services
-			.livekit
-			.on_departure(room_id, user_id)
-			.await;
-
-		// A departure drops the room from the account-wide badge total.
-		if self.services.globals.user_is_local(user_id) {
-			self.services
-				.sending
-				.refresh_push_badge(user_id)
-				.await
-				.log_err()
-				.ok();
-		}
+	if !departure {
+		return None;
 	}
+
+	#[cfg(feature = "livekit")]
+	self.services
+		.livekit
+		.on_departure(room_id, user_id)
+		.await;
+
+	self.services
+		.globals
+		.user_is_local(user_id)
+		.then_some(user_id)
 }
 
 /// Rebuilds a room's aggregate membership and server indexes.

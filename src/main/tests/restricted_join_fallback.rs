@@ -28,7 +28,7 @@ use self::{
 	client::{Client, register},
 	fixture::boot,
 	restricted::restricted,
-	stub::{Stub, serve},
+	stub::{Stub, serve, server_name},
 };
 
 mod client;
@@ -44,12 +44,6 @@ const ALICE_TOKEN: &str = "restricted-join-fallback-alice-access-token";
 const BOB_TOKEN: &str = "restricted-join-fallback-bob-access-token";
 const MAKE_JOIN: &str = "/make_join/";
 const SEND_JOIN: &str = "/send_join/";
-
-// The stubs' certificate and loopback addresses pass.
-const STUB_OPTIONS: [&str; 2] = [
-	"network.http.allow_invalid_tls_certificates=true",
-	"network.http.ip_range_denylist=[]",
-];
 
 /// A resident server whose join template names one authoriser, or none.
 ///
@@ -71,7 +65,7 @@ struct Resident {
 /// shows the stub sees one when it comes.
 #[test]
 fn local_authority_stays_out_of_remote_join_fallbacks() -> Result {
-	boot("restricted-join-fallback", STUB_OPTIONS, exercise)
+	boot("restricted-join-fallback", stub::OPTIONS, exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -138,7 +132,7 @@ where
 	Authoriser: FnOnce(&ServerName) -> Result<Option<OwnedUserId>>,
 {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let name = ServerName::parse(format!("127.0.0.1:{}", listener.local_addr()?.port()))?;
+	let name = server_name(&listener)?;
 	let content = RoomMemberEventContent {
 		join_authorized_via_users_server: authoriser(&name)?,
 		..RoomMemberEventContent::new(MembershipState::Join)

@@ -1,0 +1,131 @@
+//! Account data fixtures: the data a join copies from a room's predecessor.
+//!
+//! A test gives a user this data in the predecessor, joins the successor, and
+//! reads the copies back to see which travelled and in what shape.
+
+use ruma::{
+	RoomId, UserId,
+	events::{GlobalAccountDataEventType, RoomAccountDataEventType},
+};
+use serde_json::{Map, Value as JsonValue, json};
+use tuwunel_core::Result;
+
+use crate::Services;
+
+/// Gives `user_id` the account data a join copies from `predecessor`.
+///
+/// The user tags the predecessor, and their `m.direct` entry for
+/// `@bob:localhost` lists it. Their room push rule for it is disabled, so a
+/// copy shows whether its enabled state travelled.
+pub(crate) async fn put_predecessor_data(
+	services: &Services,
+	predecessor: &RoomId,
+	user_id: &UserId,
+) -> Result {
+	services
+		.account_data
+		.update(Some(predecessor), user_id, RoomAccountDataEventType::Tag, &tags_event("u.work"))
+		.await?;
+
+	put_direct(services, user_id, json!({ "@bob:localhost": [predecessor] })).await?;
+	put_disabled_room_rules(services, user_id, [predecessor]).await
+}
+
+/// Builds an `m.tag` event holding the one tag.
+///
+/// The tag carries no metadata: its value is an empty object.
+pub(crate) fn tags_event(tag: &str) -> JsonValue {
+	json!({ "type": "m.tag", "content": { "tags": { tag: {} } } })
+}
+
+/// Replaces `user_id`'s `m.direct` listing with `content`.
+///
+/// `content` is the listing itself, the event's `content` without its
+/// envelope.
+pub(crate) async fn put_direct(
+	services: &Services,
+	user_id: &UserId,
+	content: JsonValue,
+) -> Result {
+	let event = JsonValue::Object(Map::from_iter([
+		("type".to_owned(), "m.direct".into()),
+		("content".to_owned(), content),
+	]));
+
+	let event_type = GlobalAccountDataEventType::Direct
+		.to_cow_str()
+		.into();
+
+	services
+		.account_data
+		.update(None, user_id, event_type, &event)
+		.await
+}
+
+/// Stores a ruleset for `user_id` holding a disabled room rule for each room.
+///
+/// The write replaces the user's global push-rules event, so any rules it held
+/// before are gone.
+pub(crate) async fn put_disabled_room_rules<'a, Rooms>(
+	services: &Services,
+	user_id: &UserId,
+	rooms: Rooms,
+) -> Result
+where
+	Rooms: IntoIterator<Item = &'a RoomId>,
+{
+	let event_type = GlobalAccountDataEventType::PushRules
+		.to_cow_str()
+		.into();
+
+	services
+		.account_data
+		.update(None, user_id, event_type, &disabled_room_rules(rooms))
+		.await
+}
+
+/// Builds a push-rules event containing only disabled room rules, one per
+/// supplied room.
+///
+/// The rules are disabled so a copy shows whether its enabled state travelled.
+pub(crate) fn disabled_room_rules<'a, Rooms>(rooms: Rooms) -> JsonValue
+where
+	Rooms: IntoIterator<Item = &'a RoomId>,
+{
+	let disabled_room_rule = |room_id: &RoomId| {
+		json!({
+			"rule_id": room_id,
+			"actions": [],
+			"default": false,
+			"enabled": false,
+		})
+	};
+
+	let room_rules = rooms
+		.into_iter()
+		.map(disabled_room_rule)
+		.collect();
+
+	let event = json!({
+		"type": "m.push_rules",
+		"content": {
+			"global": {
+				"override": [],
+				"content": [],
+				"room": [],
+				"sender": [],
+				"underride": [],
+			},
+		},
+	});
+
+	with_room_rules(event, room_rules)
+}
+
+/// Sets a push-rules event's room rules.
+///
+/// The rules move in as built rather than being encoded again.
+fn with_room_rules(mut event: JsonValue, rules: Vec<JsonValue>) -> JsonValue {
+	event["content"]["global"]["room"] = JsonValue::Array(rules);
+	event
+}

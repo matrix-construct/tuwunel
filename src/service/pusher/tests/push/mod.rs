@@ -3,6 +3,7 @@
 //! the push's senders after that write.
 
 mod crash;
+mod departure;
 
 use std::{
 	iter::once,
@@ -689,7 +690,7 @@ impl Wake for AtPush {
 			read("servernameevent_data", &key).is_ok()
 		});
 
-		let badged = count.is_some_and(|count| badge_after(services, sender, count));
+		let badged = count.is_some_and(|count| badge_after(services, sender, SENDER_HTTP, count));
 		let counter = (room.clone(), recipient.clone());
 		let locked = pusher
 			.notification_increment_mutex
@@ -719,14 +720,14 @@ impl Wake for AtPush {
 	}
 }
 
-/// Whether the sender's pusher has a badge row keyed by a count taken after
-/// the event's.
+/// Whether the user's pusher has a badge row keyed by a count taken after the
+/// event's.
 ///
 /// The probe runs at the event's write, while the badge rows' counts are still
 /// held, so it searches up to the highest count handed out, not the retired
 /// frontier.
-fn badge_after(services: &Services, sender: &UserId, count: u64) -> bool {
-	let prefix = queue_prefix(sender, SENDER_HTTP);
+fn badge_after(services: &Services, user: &UserId, pushkey: &str, count: u64) -> bool {
+	let prefix = queue_prefix(user, pushkey);
 	let last = services.globals.pending_count().end;
 
 	RangeInclusive::new(count.saturating_add(1), last).any(|badge| {
