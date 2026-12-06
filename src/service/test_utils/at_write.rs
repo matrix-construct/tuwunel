@@ -16,7 +16,10 @@ use tuwunel_core::Result;
 use tuwunel_matrix::pdu::PduEvent;
 
 use super::poll_once;
-use crate::{Services, rooms::timeline::RoomMutexGuard};
+use crate::{
+	Services,
+	rooms::{state::LocalState, timeline::RoomMutexGuard},
+};
 
 /// The probe's waker runs the sample synchronously and keeps the first value.
 struct Sampled<Sample> {
@@ -24,12 +27,13 @@ struct Sampled<Sample> {
 	sampled: OnceLock<usize>,
 }
 
-/// An event to append, with its JSON, the state it installs and its room's
-/// state lock.
+/// An event prepared for a sampled append.
+///
+/// `state` was prepared for `pdu` while `state_lock` was held.
 pub(crate) struct Append<'a> {
 	pub(crate) pdu: &'a PduEvent,
 	pub(crate) json: CanonicalJsonObject,
-	pub(crate) shortstatehash: u64,
+	pub(crate) state: LocalState,
 	pub(crate) state_lock: &'a RoomMutexGuard,
 }
 
@@ -40,7 +44,7 @@ pub(crate) struct Append<'a> {
 /// successful append, `None` means the watcher never woke.
 pub(crate) async fn sampled_at_write<Sample>(
 	services: &Services,
-	Append { pdu, json, shortstatehash, state_lock }: Append<'_>,
+	Append { pdu, json, state, state_lock }: Append<'_>,
 	sample: Sample,
 ) -> Result<Option<usize>>
 where
@@ -56,7 +60,7 @@ where
 
 	services
 		.timeline
-		.append_pdu(pdu, json, once(pdu.event_id.as_ref()), Some(shortstatehash), state_lock)
+		.append_local_pdu(pdu, json, once(pdu.event_id.as_ref()), state, state_lock)
 		.await?;
 
 	Ok(probe.sampled.get().copied())

@@ -19,7 +19,7 @@ use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
 	api::error::ErrorKind,
 	events::{
-		GlobalAccountDataEventType, TimelineEventType,
+		GlobalAccountDataEventType, StateEventType, TimelineEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
 		receipt::ReceiptThread,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -337,7 +337,7 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 	};
 
 	let (pdu, json) = build(services, builder, alice, room, &state_lock).await?;
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let probe = Arc::new(AtInstall {
 		services: services.clone(),
 		event: pdu.event_id.clone(),
@@ -350,12 +350,12 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 
 	let appended = services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), Some(shortstatehash), &state_lock)
+		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, &state_lock)
 		.await;
 
 	let installed = services
-		.state
-		.get_room_shortstatehash(room)
+		.state_accessor
+		.room_state_get_id(room, &StateEventType::from("org.example.threaded"), "")
 		.await?;
 
 	assert!(
@@ -363,7 +363,7 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 		"the thread's error is returned"
 	);
 
-	assert_eq!(installed, shortstatehash, "after the install");
+	assert_eq!(installed, pdu.event_id, "after the install");
 	assert_eq!(probe.unretired.get(), Some(&true), "which ran before the count retired");
 
 	Ok(())
@@ -559,7 +559,7 @@ async fn a_self_membership_push_stages_each_kind_apart() -> Result {
 
 	let builder = PduBuilder::state(alice.as_str(), &renamed);
 	let (pdu, json) = build(services, builder, alice, room, &state_lock).await?;
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let suppressing = Arc::new(AtCommit {
 		services: services.clone(),
 		room: room.to_owned(),
@@ -578,7 +578,7 @@ async fn a_self_membership_push_stages_each_kind_apart() -> Result {
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), Some(shortstatehash), &state_lock)
+		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, &state_lock)
 		.await?;
 
 	let pdu_id = services

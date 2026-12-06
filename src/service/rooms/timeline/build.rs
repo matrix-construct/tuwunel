@@ -6,7 +6,7 @@
 
 use std::{borrow::Borrow, iter::once, time::Duration};
 
-use futures::FutureExt;
+use futures::{FutureExt, future::try_join};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	RoomId, UserId,
@@ -28,7 +28,10 @@ use tuwunel_matrix::{
 	pdu::{PduBuilder, PduEvent, RawPduId},
 };
 
-use super::{RoomMutexGuard, SendGuard, append::Append};
+use super::{
+	RoomMutexGuard, SendGuard,
+	append::{Append, Install},
+};
 use crate::{
 	rooms::obligations::Audience,
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
@@ -57,10 +60,8 @@ pub enum Collision<'a> {
 }
 
 struct CreateInputs<'a> {
-	room_id: &'a RoomId,
 	sender: &'a UserId,
 	timestamp: Option<MilliSecondsSinceUnixEpoch>,
-	state_lock: &'a RoomMutexGuard,
 }
 
 /// An event checked and signed for storing.
@@ -77,8 +78,9 @@ struct Signed<'a> {
 /// Names who builds a local event, where, under which guard, and which client
 /// transaction it answers.
 ///
-/// The state guard is held from the build through the store; the transaction,
-/// if any, is answered with the stored event's ID.
+/// The state guard is the stored room's, held through the store; an ordinary
+/// event is built under it too, a hashed create under the placeholder room's.
+/// The transaction, if any, is answered with the stored event's ID.
 #[derive(Clone, Copy)]
 pub struct Local<'a> {
 	/// The event's sender.
@@ -343,8 +345,8 @@ pub async fn build_pdu(
 		.await
 }
 
-/// Builds, signs, and persists a room's create event under the placeholder
-/// room lock every hashed-ID create takes.
+/// Builds and signs a room's create event under the placeholder room's lock,
+/// and persists it under its own room's lock.
 ///
 /// A client that fixed the timestamp or named the room ID it expects has
 /// predicted the hash, so a collision is refused. A collision on a
@@ -392,23 +394,15 @@ pub async fn build_and_append_create_pdu_with(
 		)));
 	}
 
-	let room_id = room_id!("!thiswillbereplaced");
-	let state_lock = self.services.state.mutex.lock(room_id).await;
-	let inputs = CreateInputs {
-		room_id,
-		sender,
-		timestamp,
-		state_lock: &state_lock,
-	};
-
-	let (pdu, pdu_json) = self
+	let inputs = CreateInputs { sender, timestamp };
+	let (pdu, pdu_json, state_lock) = self
 		.hash_create_unique(&inputs, content, collision)
 		.boxed() // query-depth firewall
 		.await?;
 
 	let local = Local {
 		sender,
-		room_id,
+		room_id: room_id!("!thiswillbereplaced"),
 		client_txn: None,
 		state_lock: &state_lock,
 	};
@@ -424,13 +418,19 @@ fn ahead_of_clock(timestamp: MilliSecondsSinceUnixEpoch) -> bool {
 	at > now().saturating_add(CREATE_TIMESTAMP_SKEW)
 }
 
+/// Returns the create event chosen under the collision policy, and its JSON,
+/// with its room's state lock held.
+///
+/// The lock is taken before the collision check and held through the create's
+/// write, so no join installs the room's state in between. The placeholder
+/// room's state lock is released before waiting for it.
 #[implement(super::Service)]
 async fn hash_create_unique(
 	&self,
 	inputs: &CreateInputs<'_>,
 	content: CanonicalJsonObject,
 	collision: Collision<'_>,
-) -> Result<(PduEvent, CanonicalJsonObject)> {
+) -> Result<(PduEvent, CanonicalJsonObject, RoomMutexGuard)> {
 	let (pdu, pdu_json) = self.hash_create_content(inputs, &content).await?;
 
 	if let Collision::Refuse(Some(expected)) = collision
@@ -441,24 +441,35 @@ async fn hash_create_unique(
 		)));
 	}
 
-	let collided =
-		matches!(collision, Collision::Retry) && self.room_id_taken(&pdu.room_id).await?;
+	let room_lock = self.services.state.mutex.lock(&pdu.room_id).await;
+	let collided = matches!(collision, Collision::Retry) && self.room_id_taken(&pdu).await?;
 
 	if !collided {
-		return Ok((pdu, pdu_json));
+		return Ok((pdu, pdu_json, room_lock));
 	}
 
+	drop(room_lock);
 	let content = with_nonce(content);
+	let (pdu, pdu_json) = self.hash_create_content(inputs, &content).await?;
+	let room_lock = self.services.state.mutex.lock(&pdu.room_id).await;
 
-	self.hash_create_content(inputs, &content).await
+	Ok((pdu, pdu_json, room_lock))
 }
 
+/// Builds and hashes a create event under the placeholder room's state lock,
+/// released on return.
+///
+/// An upgrade can hold the candidate room's lock while waiting for the
+/// placeholder's, so the caller must wait for the candidate without holding
+/// the placeholder.
 #[implement(super::Service)]
 async fn hash_create_content(
 	&self,
-	CreateInputs { room_id, sender, timestamp, state_lock }: &CreateInputs<'_>,
+	CreateInputs { sender, timestamp }: &CreateInputs<'_>,
 	content: &CanonicalJsonObject,
 ) -> Result<(PduEvent, CanonicalJsonObject)> {
+	let room_id = room_id!("!thiswillbereplaced");
+	let state_lock = self.services.state.mutex.lock(room_id).await;
 	let pdu_builder = PduBuilder {
 		event_type: TimelineEventType::RoomCreate,
 		content: Raw::new(content)?,
@@ -467,7 +478,7 @@ async fn hash_create_content(
 		..Default::default()
 	};
 
-	self.create_hash_and_sign_event(pdu_builder, sender, room_id, state_lock)
+	self.create_hash_and_sign_event(pdu_builder, sender, room_id, &state_lock)
 		.await
 }
 
@@ -478,8 +489,8 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 	content
 }
 
-/// Validates and persists an event built by `create_hash_and_sign_event`
-/// under the state guard it was built under.
+/// Under the event's room's state guard, validates and persists an event built
+/// by `create_hash_and_sign_event`.
 ///
 /// The event is checked, signed by the room's policy server, and stored before
 /// it is queued for federation, so a queueing failure is returned for an event
@@ -572,7 +583,7 @@ where
 	// repeated create before the claim would answer it as relayed.
 	//TODO: Use proper room version here
 	if *pdu.kind() == TimelineEventType::RoomCreate && pdu.room_id().server_name().is_none() {
-		self.reserve_room_id(pdu.room_id()).await?;
+		self.reserve_room_id(pdu).await?;
 	}
 
 	// A server the event was disclosed to may have relayed it back meanwhile.
@@ -584,14 +595,18 @@ where
 		return self.already_placed(pdu, &pdu_id, client_txn);
 	}
 
-	// Store the event snapshot first; the append installs current state after
-	// the timeline row exists and before publishing its stream count.
-	let statehashid = self.services.state.append_to_state(pdu).await?;
+	// The event's state commits in its write, which installs it as the room's.
+	let state = self
+		.services
+		.state
+		.prepare_local_state(pdu)
+		.await?;
+
 	let append = Append {
 		pdu,
 		pdu_json,
 		leafs: leaves,
-		shortstatehash: Some(statehashid),
+		install: Install::Local(state),
 		client_txn,
 		audience: Some(Audience::RoomAndTarget),
 		state_lock,
@@ -703,32 +718,59 @@ async fn with_policy_signature(
 
 /// Allocates the short ID of a room named by its create event's hash.
 ///
-/// A short ID already present belongs to an earlier create event with the
-/// same hash, so the new room is refused rather than merged into it.
+/// A room whose create is placed, or whose state a join installed, is refused
+/// rather than merged into. A short ID alone is a reservation whose create
+/// never committed, which this create takes over.
 #[implement(super::Service)]
-#[tracing::instrument(skip(self), level = "debug")]
-async fn reserve_room_id(&self, room_id: &RoomId) -> Result {
-	if self.room_id_taken(room_id).await? {
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		room_id = %create.room_id,
+	),
+)]
+async fn reserve_room_id(&self, create: &PduEvent) -> Result {
+	if self.room_id_taken(create).await? {
 		return Err!(Request(RoomInUse("A room with this create event already exists.")));
 	}
 
 	self.services
 		.short
-		.get_or_create_shortroomid(room_id)
+		.get_or_create_shortroomid(&create.room_id)
 		.await;
 
 	Ok(())
 }
 
+/// Reports whether the room the hashed create event `create` names is taken:
+/// its create placed, or its state installed, as by a join that stored the
+/// create only as an outlier.
+///
+/// The create commits in its own write, so its room's short ID alone, which
+/// commits ahead of it, does not take the room.
 #[implement(super::Service)]
-#[tracing::instrument(skip(self), level = "debug", ret)]
-async fn room_id_taken(&self, room_id: &RoomId) -> Result<bool> {
-	self.services
-		.short
-		.get_shortroomid(room_id)
-		.await
-		.optional()
-		.map(|short| short.is_some())
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		room_id = %create.room_id,
+	),
+	ret,
+)]
+async fn room_id_taken(&self, create: &PduEvent) -> Result<bool> {
+	let placed = self
+		.get_pdu_id(&create.event_id)
+		.map(NotFound::optional);
+
+	let installed = self
+		.services
+		.state
+		.get_room_shortstatehash(&create.room_id)
+		.map(NotFound::optional);
+
+	let (placed, installed) = try_join(placed, installed).await?;
+
+	Ok(placed.is_some() || installed.is_some())
 }
 
 #[implement(super::Service)]

@@ -12,7 +12,10 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::PduEvent;
-use tuwunel_service::{Services, rooms::state_compressor::CompressedState};
+use tuwunel_service::{
+	Services,
+	rooms::state_compressor::{CompressedState, Delta},
+};
 
 const SUCCESS_HASH: [u8; 32] = [0xA5; 32];
 const FAILURE_HASH: [u8; 32] = [0x5A; 32];
@@ -54,17 +57,18 @@ fn state_hash_allocation_persists_an_atomic_pair() -> Result {
 
 async fn exercise(services: &Services) -> Result {
 	let statediff = Arc::new(CompressedState::new());
+	let delta = Delta {
+		added: statediff.clone(),
+		removed: statediff,
+		diff_to_sibling: 1,
+	};
+
 	let (shortstatehash, already_existed) = services
 		.short
 		.get_or_create_shortstatehash(&SUCCESS_HASH, |txn, shortstatehash| {
-			services.state_compressor.save_state_from_diff(
-				txn,
-				shortstatehash,
-				statediff.clone(),
-				statediff.clone(),
-				1,
-				Vec::new(),
-			)
+			services
+				.state_compressor
+				.save_state_from_diff(txn, shortstatehash, delta, &[])
 		})
 		.await?;
 
@@ -127,21 +131,31 @@ async fn exercise(services: &Services) -> Result {
 		return Err!("existing state hash did not retain its allocation");
 	}
 
-	let appended = services
+	let prepared = services
 		.state
-		.append_to_state(&state_pdu()?)
+		.prepare_local_state(&state_pdu()?)
 		.await?;
+
+	let (txn, staged) = services
+		.state
+		.stage_local_state(services.db.txn(), prepared);
+
+	txn.execute();
+
+	let snapshot_hash = staged.shortstatehash;
+
+	drop(staged);
 
 	let state = services
 		.state_compressor
-		.load_shortstatehash_info(appended)
+		.load_shortstatehash_info(snapshot_hash)
 		.await?;
 
 	let Some(state) = state.last() else {
 		return Err!("appended state had no diff layer");
 	};
 
-	if state.shortstatehash != appended || state.full_state.len() != 1 {
+	if state.shortstatehash != snapshot_hash || state.full_state.len() != 1 {
 		return Err!("appended state event was not loaded");
 	}
 

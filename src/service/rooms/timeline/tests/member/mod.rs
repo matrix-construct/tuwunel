@@ -18,7 +18,7 @@ use std::{
 use ruma::{
 	CanonicalJsonObject, RoomId, RoomVersionId, UserId, event_id,
 	events::{
-		GlobalAccountDataEventType, RoomAccountDataEventType,
+		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
 		push_rules::PushRulesEvent,
 		room::{
 			create::{PreviousRoom, RoomCreateEventContent},
@@ -224,15 +224,15 @@ async fn an_undecodable_member_event_commits_without_its_transition() -> Result 
 	let event = with_state_key(event, carol.as_str());
 	let pdu: PduEvent = from_value(event.clone())?;
 	let json: CanonicalJsonObject = from_value(event)?;
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let appended = services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), Some(shortstatehash), &state_lock)
+		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, &state_lock)
 		.await;
 
 	let installed = services
-		.state
-		.get_room_shortstatehash(room)
+		.state_accessor
+		.room_state_get_id(room, &StateEventType::RoomMember, carol.as_str())
 		.await?;
 
 	let cache = &services.state_cache;
@@ -253,7 +253,7 @@ async fn an_undecodable_member_event_commits_without_its_transition() -> Result 
 		"the event committed"
 	);
 
-	assert_eq!(installed, shortstatehash, "with the room state it installs");
+	assert_eq!(installed, pdu.event_id, "with the room state it installs");
 	assert_eq!(membership, [false; 4], "and no membership row");
 
 	Ok(())
@@ -333,7 +333,7 @@ async fn in_one_write(
 		.build_pdu(builder, sender, room, state_lock)
 		.await?;
 
-	let shortstatehash = services.state.append_to_state(&pdu).await?;
+	let state = services.state.prepare_local_state(&pdu).await?;
 	let (probes, armed) = mapping_probes(services, &pdu.event_id, rows);
 	let before = rows
 		.iter()
@@ -352,7 +352,7 @@ async fn in_one_write(
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), Some(shortstatehash), state_lock)
+		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, state_lock)
 		.await?;
 
 	drop(armed);
