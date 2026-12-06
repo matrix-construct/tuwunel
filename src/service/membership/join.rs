@@ -18,7 +18,6 @@ use ruma::{
 	events::{
 		StateEventType, TimelineEventType,
 		room::{
-			create::RoomCreateEventContent,
 			join_rules::RoomJoinRulesEventContent,
 			member::{MembershipState, RoomMemberEventContent},
 		},
@@ -188,9 +187,6 @@ pub async fn join<'a>(
 		},
 	}
 
-	self.copy_predecessor_push_rules(sender_user, room_id)
-		.await;
-
 	Ok(())
 }
 
@@ -328,28 +324,6 @@ async fn lock_join_remote(&self, room_id: &RoomId) -> (RoomMutexGuard, RoomMutex
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 
 	(federation_lock, state_lock)
-}
-
-#[implement(Service)]
-async fn copy_predecessor_push_rules(&self, user_id: &UserId, room_id: &RoomId) {
-	let Ok(create): Result<RoomCreateEventContent> = self
-		.services
-		.state_accessor
-		.room_state_get_content(room_id, &StateEventType::RoomCreate, "")
-		.await
-	else {
-		return;
-	};
-
-	let Some(predecessor) = create.predecessor else {
-		return;
-	};
-
-	self.services
-		.account_data
-		.copy_room_push_rule(user_id, &predecessor.room_id, room_id)
-		.await
-		.ok();
 }
 
 #[implement(Service)]

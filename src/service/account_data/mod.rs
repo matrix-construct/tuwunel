@@ -9,7 +9,7 @@ mod room_tags;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use futures::{Stream, StreamExt, TryFutureExt, pin_mut};
 use ruma::{
@@ -22,17 +22,19 @@ use ruma::{
 	serde::Raw,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, value::RawValue as RawJsonValue};
+use serde_json::{Value as JsonValue, json, value::RawValue as RawJsonValue};
 use tuwunel_core::{
 	Err, Result, at, err, implement,
 	utils::{
-		MutexMap, ReadyExt, TryReadyExt,
+		MutexMap, MutexMapGuard, ReadyExt, TryFutureExtExt, TryReadyExt,
 		json::is_empty_object,
 		result::{LogErr, NotFound},
 		stream::TryIgnore,
 	},
 };
-use tuwunel_database::{Deserialized, Handle, Ignore, Interfix, Json, Map};
+use tuwunel_database::{
+	Deserialized, Handle, Ignore, Interfix, Json, Map, Txn, keyval::KeyBuf, serialize_key,
+};
 
 /// Maximum number of push rules one account may hold.
 ///
@@ -68,6 +70,8 @@ pub struct Service {
 	/// every sync. A merge holds the lock from its read of the stored event and an
 	/// erase across its scans, so no update lands between either and its commit.
 	/// An entry lives only while a writer for the user holds or awaits the lock.
+	/// It is a leaf: no holder, the membership staging included, takes another
+	/// lock while holding it.
 	updating: MutexMap<OwnedUserId, ()>,
 }
 
@@ -84,6 +88,46 @@ struct Data {
 struct Envelope<'a> {
 	#[serde(borrow)]
 	content: &'a RawJsonValue,
+}
+
+/// One user's account data update lock.
+///
+/// Held from the first read of the user's data to the commit of every revision
+/// staged under it.
+pub type Updating = MutexMapGuard<OwnedUserId, ()>;
+
+/// An account data event checked for storage, ready to stage as its user's
+/// current revision.
+///
+/// It carries no count: the caller staging it supplies the count that keys it.
+pub struct Revision<'a> {
+	room_id: Option<&'a RoomId>,
+	user_id: &'a UserId,
+	event_type: RoomAccountDataEventType,
+	data: Cow<'a, JsonValue>,
+}
+
+/// The outcome of merging a change into a user's stored event.
+///
+/// `Ok(None)` means the stored event stays current and nothing is staged; an
+/// error is the merge's failure.
+pub type MergedRevision<'a> = Result<Option<Revision<'a>>>;
+
+/// The key of a user's pointer to their current revision of an event type.
+///
+/// The value stored under it is that revision's encoded [`Blob`] key, so a
+/// revision staged twice with one count reuses the blob key it names.
+type Pointer<'a> = (Option<&'a RoomId>, &'a UserId, &'a RoomAccountDataEventType);
+
+/// The key of one revision's blob, ordered by the count that keys it.
+///
+/// Only the [`Pointer`] naming it marks the revision current.
+type Blob<'a> = (Option<&'a RoomId>, &'a UserId, u64, &'a RoomAccountDataEventType);
+
+/// A revision's encoded [`Pointer`] and [`Blob`] keys.
+struct RevisionKeys<'a> {
+	pointer: &'a [u8],
+	blob: &'a [u8],
 }
 
 impl crate::Service for Service {
@@ -129,13 +173,143 @@ pub async fn update(
 	room_id: Option<&RoomId>,
 	user_id: &UserId,
 	event_type: RoomAccountDataEventType,
-	data: &serde_json::Value,
+	data: &JsonValue,
 ) -> Result {
-	// Taken before the count, so an update holds no sequence number of its own while it waits.
-	let _updating = self.updating.lock(user_id).await;
+	let revision = Revision::new(room_id, user_id, event_type, Cow::Borrowed(data))?;
 
-	self.write(room_id, user_id, event_type, data)
-		.await
+	// Taken before the count, so an update holds no sequence number of its own while it waits.
+	let updating = self.lock(user_id).await;
+
+	self.write(&updating, revision).await;
+
+	Ok(())
+}
+
+impl<'a> Revision<'a> {
+	/// Checks that an event holds the fields every stored revision carries.
+	///
+	/// Only their presence is checked: the event type is taken as given, not
+	/// compared with the event's own `type`.
+	///
+	/// # Errors
+	///
+	/// Returns an invalid-parameter error when `data` lacks its `type` or
+	/// `content` field.
+	pub fn new(
+		room_id: Option<&'a RoomId>,
+		user_id: &'a UserId,
+		event_type: RoomAccountDataEventType,
+		data: Cow<'a, JsonValue>,
+	) -> Result<Self> {
+		if data.get("type").is_none() || data.get("content").is_none() {
+			return Err!(Request(InvalidParam("Account data doesn't have all required fields.")));
+		}
+
+		Ok(Self { room_id, user_id, event_type, data })
+	}
+}
+
+/// Takes a user's update lock.
+///
+/// Revisions read and staged under the returned guard commit before any other
+/// update for the user reads, so its holder keeps it until that commit.
+#[implement(Service)]
+pub async fn lock(&self, user_id: &UserId) -> Updating { self.updating.lock(user_id).await }
+
+/// Commits a revision as the user's current one, keyed by a new count.
+///
+/// The caller holds the user's update lock. The superseded revision is read
+/// before the count is taken, so the write holds no sequence number while it
+/// reads.
+///
+/// # Panics
+///
+/// Panics when dispatching the global sequence number fails.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn write(
+	&self,
+	_updating: &Updating,
+	ref revision @ Revision { ref data, .. }: Revision<'_>,
+) {
+	let txn = self.services.db.txn();
+	let pointer = pointer_key(revision);
+	let prev = self.current_blob(&txn, &pointer).await;
+	let count = self.services.globals.next_count();
+	let blob = blob_key(revision, *count);
+	let keys = RevisionKeys { pointer: &pointer, blob: &blob };
+
+	self.stage_replacing(txn, keys, data, prev)
+		.execute();
+}
+
+/// Stages an event as its user's current revision in a write the caller
+/// commits.
+///
+/// The caller holds the user's update lock until that write commits, so the
+/// pointer read here through the write names the revision this one replaces.
+/// `count` keys the new revision, and the caller keeps its sequence-number
+/// guard alive until the write commits.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn stage(
+	&self,
+	txn: Txn,
+	_updating: &Updating,
+	ref revision @ Revision { ref data, .. }: Revision<'_>,
+	count: u64,
+) -> Txn {
+	let pointer = pointer_key(revision);
+	let prev = self.current_blob(&txn, &pointer).await;
+	let blob = blob_key(revision, count);
+	let keys = RevisionKeys { pointer: &pointer, blob: &blob };
+
+	self.stage_replacing(txn, keys, data, prev)
+}
+
+/// Reads, through a write, the blob key a revision's pointer names.
+///
+/// The read's future holds no borrow of the write, which is not `Sync`, so a
+/// caller's future stays `Send`.
+#[implement(Service)]
+fn current_blob<'a>(
+	&'a self,
+	txn: &'a Txn,
+	pointer: &'a [u8],
+) -> impl Future<Output = Option<KeyBuf>> + Send + 'a {
+	txn.get(&self.db.roomusertype_roomuserdataid, pointer)
+		.map_ok(|prev| KeyBuf::from_slice(&prev))
+		.ok()
+}
+
+#[implement(Service)]
+fn stage_replacing(
+	&self,
+	mut txn: Txn,
+	RevisionKeys { pointer, blob }: RevisionKeys<'_>,
+	data: &JsonValue,
+	prev: Option<KeyBuf>,
+) -> Txn {
+	// Deleted first, so a revision staged again under the same key survives.
+	if let Some(prev) = prev {
+		txn.del_raw(&self.db.roomuserdataid_accountdata, prev);
+	}
+
+	txn.raw_put(&self.db.roomuserdataid_accountdata, blob, Json(data));
+	txn.insert_raw(&self.db.roomusertype_roomuserdataid, pointer, blob);
+	txn
+}
+
+fn pointer_key(Revision { room_id, user_id, event_type, .. }: &Revision<'_>) -> KeyBuf {
+	let pointer: Pointer<'_> = (*room_id, *user_id, event_type);
+
+	serialize_key(pointer).expect("failed to serialize the pointer key")
+}
+
+fn blob_key(Revision { room_id, user_id, event_type, .. }: &Revision<'_>, count: u64) -> KeyBuf {
+	let blob: Blob<'_> = (*room_id, *user_id, count, event_type);
+
+	serialize_key(blob).expect("failed to serialize the blob key")
 }
 
 /// Rewrites an account data event from its stored revision under the user's update lock.
@@ -171,61 +345,52 @@ where
 	T: for<'de> Deserialize<'de> + Serialize,
 	F: FnOnce(Result<Option<T>>) -> Result<Option<T>> + Send,
 {
-	let _updating = self.updating.lock(user_id).await;
+	let updating = self.lock(user_id).await;
 
+	if let Some(revision) = self
+		.merged(&updating, room_id, user_id, event_type, merge)
+		.await?
+	{
+		self.write(&updating, revision).await;
+	}
+
+	Ok(())
+}
+
+/// Builds the revision a merge makes of a user's stored event.
+///
+/// The caller holds the user's update lock, so the stored event read here
+/// stays current until the revision commits. `merge` is applied as by
+/// [`Service::modify`]; `None` from it means nothing to store.
+///
+/// # Errors
+///
+/// Returns an error if `merge` fails, its event cannot be encoded, or the
+/// encoded event lacks `type` or `content`.
+#[implement(Service)]
+pub async fn merged<'a, T, F>(
+	&self,
+	_updating: &Updating,
+	room_id: Option<&'a RoomId>,
+	user_id: &'a UserId,
+	event_type: RoomAccountDataEventType,
+	merge: F,
+) -> MergedRevision<'a>
+where
+	T: for<'de> Deserialize<'de> + Serialize,
+	F: FnOnce(Result<Option<T>>) -> Result<Option<T>> + Send,
+{
 	let stored = self
 		.stored_event(room_id, user_id, &event_type.to_cow_str())
 		.await;
 
 	let Some(event) = merge(stored)? else {
-		return Ok(());
+		return Ok(None);
 	};
 
 	let data = serde_json::to_value(event)?;
 
-	self.write(room_id, user_id, event_type, &data)
-		.await
-}
-
-/// Stores an event as the user's current revision and deletes the one it replaces.
-///
-/// The caller holds the user's update lock, so the pointer read here names the revision the last
-/// write stored.
-#[implement(Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-async fn write(
-	&self,
-	room_id: Option<&RoomId>,
-	user_id: &UserId,
-	event_type: RoomAccountDataEventType,
-	data: &serde_json::Value,
-) -> Result {
-	if data.get("type").is_none() || data.get("content").is_none() {
-		return Err!(Request(InvalidParam("Account data doesn't have all required fields.")));
-	}
-
-	let key = (room_id, user_id, &event_type);
-	let prev = self
-		.db
-		.roomusertype_roomuserdataid
-		.qry(&key)
-		.await;
-
-	let count = self.services.globals.next_count();
-	let roomuserdataid = (room_id, user_id, *count, &event_type);
-
-	let mut txn = self.services.db.txn();
-
-	txn.put(&self.db.roomuserdataid_accountdata, roomuserdataid, Json(data));
-	txn.put(&self.db.roomusertype_roomuserdataid, key, roomuserdataid);
-
-	if let Ok(prev) = prev {
-		txn.del_raw(&self.db.roomuserdataid_accountdata, prev);
-	}
-
-	txn.execute();
-
-	Ok(())
+	Revision::new(room_id, user_id, event_type, Cow::Owned(data)).map(Some)
 }
 
 /// Reads the stored revision of an event for a merge.

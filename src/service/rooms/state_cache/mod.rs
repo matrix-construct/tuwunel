@@ -5,6 +5,7 @@
 //! Read helpers expose point queries and cursor-backed streams over those
 //! derived indexes.
 
+mod copies;
 mod share;
 #[cfg(test)]
 mod tests;

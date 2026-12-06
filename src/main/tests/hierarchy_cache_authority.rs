@@ -32,7 +32,7 @@ use futures::future::join;
 use serde_json::{Value, json};
 use tokio::{spawn, sync::Notify, time::timeout};
 use tuwunel_core::{
-	Err, Result, err,
+	Err, Result, async_noinline, err,
 	ruma::{
 		OwnedRoomId, OwnedServerName, RoomId, ServerName, UInt, UserId,
 		events::room::member::MembershipState,
@@ -490,10 +490,12 @@ async fn create_room(services: &Services, base: &str, token: &str) -> Result<Own
 	Ok(room_id.try_into()?)
 }
 
-async fn transition(
-	services: &Services,
-	room_id: &RoomId,
-	user_id: &UserId,
+// size firewall
+#[async_noinline]
+async fn transition<'a>(
+	services: &'a Services,
+	room_id: &'a RoomId,
+	user_id: &'a UserId,
 	membership: MembershipState,
 ) -> Result {
 	services

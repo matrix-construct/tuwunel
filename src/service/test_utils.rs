@@ -16,7 +16,7 @@ use ruma::{
 	RoomVersionId, ServerName, UserId,
 	api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
 	events::{
-		AnyStrippedStateEvent, StateEventType, TimelineEventType,
+		AnyStrippedStateEvent, GlobalAccountDataEventType, StateEventType, TimelineEventType,
 		room::{
 			create::RoomCreateEventContent,
 			join_rules::{JoinRule, RoomJoinRulesEventContent},
@@ -332,7 +332,18 @@ pub(crate) fn room(
 	services: &Services,
 	room_id: &RoomId,
 ) -> Result<[(OwnedEventId, JsonValue); 2]> {
-	let create = create_event(services, room_id, &json!({ "room_version": "11" }))?;
+	room_created(services, room_id, &json!({ "room_version": "11" }))
+}
+
+/// Builds a room as [`room`] does, from the given create content.
+///
+/// `content` is the create event's entire content, `room_version` included.
+pub(crate) fn room_created(
+	services: &Services,
+	room_id: &RoomId,
+	content: &JsonValue,
+) -> Result<[(OwnedEventId, JsonValue); 2]> {
+	let create = create_event(services, room_id, content)?;
 	let join = state_event(services, room_id, StateEvent {
 		kind: "m.room.member",
 		state_key: "@bob:localhost",
@@ -616,6 +627,72 @@ pub(crate) async fn set_membership(
 	drop(count);
 
 	Ok(())
+}
+
+/// Stores a ruleset for `user_id` holding a disabled room rule for each room.
+///
+/// The write replaces the user's global push-rules event, so any rules it held
+/// before are gone.
+pub(crate) async fn put_disabled_room_rules<'a, Rooms>(
+	services: &Services,
+	user_id: &UserId,
+	rooms: Rooms,
+) -> Result
+where
+	Rooms: IntoIterator<Item = &'a RoomId>,
+{
+	let event_type = GlobalAccountDataEventType::PushRules
+		.to_cow_str()
+		.into();
+
+	services
+		.account_data
+		.update(None, user_id, event_type, &disabled_room_rules(rooms))
+		.await
+}
+
+/// Builds a push-rules event containing only disabled room rules, one per
+/// supplied room.
+///
+/// The rules are disabled so a copy shows whether its enabled state travelled.
+pub(crate) fn disabled_room_rules<'a, Rooms>(rooms: Rooms) -> JsonValue
+where
+	Rooms: IntoIterator<Item = &'a RoomId>,
+{
+	let disabled_room_rule = |room_id: &RoomId| {
+		json!({
+			"rule_id": room_id,
+			"actions": [],
+			"default": false,
+			"enabled": false,
+		})
+	};
+
+	let room_rules = rooms
+		.into_iter()
+		.map(disabled_room_rule)
+		.collect();
+
+	let event = json!({
+		"type": "m.push_rules",
+		"content": {
+			"global": {
+				"override": [],
+				"content": [],
+				"room": [],
+				"sender": [],
+				"underride": [],
+			},
+		},
+	});
+
+	with_room_rules(event, room_rules)
+}
+
+/// Moves room rules into a push-rules event rather than encoding them again.
+fn with_room_rules(mut event: JsonValue, rules: Vec<JsonValue>) -> JsonValue {
+	event["content"]["global"]["room"] = JsonValue::Array(rules);
+	event
 }
 
 /// Builds a state-cache membership update with no event behind it.
