@@ -72,6 +72,22 @@ pub(super) struct Data {
 	threadrootid_latestcount: Arc<Map>,
 }
 
+/// The search for a thread's newest remaining reply, a summary's latest event.
+type LatestReply = Result<Option<CanonicalJsonValue>>;
+
+/// A redacted reply's thread root, read before the redaction's write.
+///
+/// It carries the root's row key and the latest-reply search, not the row:
+/// staging reads the row through the write, where the event's own thread
+/// recording may have rewritten it.
+pub(crate) struct ReplyRoot {
+	id: RawPduId,
+
+	/// The search, made when the root's stored latest event was the redacted
+	/// one.
+	latest: Option<LatestReply>,
+}
+
 /// A thread root rewritten for the redaction of one of its replies.
 ///
 /// A root left with no replies also leaves the room's thread list.
@@ -129,6 +145,15 @@ enum Latest {
 
 	/// The reply's timeline mapping is not a PDU id, or its row does not decode.
 	Malformed,
+}
+
+impl ReplyRoot {
+	/// Returns the root's row key.
+	///
+	/// Staging uses it to read the root after the redaction's own thread
+	/// recording.
+	#[inline]
+	pub(crate) fn id(&self) -> &RawPduId { &self.id }
 }
 
 impl crate::Service for Service {
@@ -496,26 +521,25 @@ impl Service {
 	}
 }
 
-/// Returns the root row changed by redacting a counted thread reply.
+/// Reads a redacted reply's thread root before the redaction's write.
 ///
-/// The caller holds the room lock while the count decreases and the latest
-/// reply is replaced. A bounded miss omits the latest event while preserving
-/// the count; when no reply remains, the whole bundle is removed and the result
-/// carries what unlisting the thread needs. When `reason` has a readable
-/// position, the search for a new latest reply starts below it, so its row
-/// spends none of the search's limit. When
-/// `reason` is the sole remaining reply, it supplies the new summary and its
-/// sender joins the root's in the participant list. Missing roots and unchanged
-/// summaries return `None`; failed reads of the root and of the latest reply
-/// are logged.
+/// Resolves the root in the reply's room and, when its stored latest event is
+/// the reply and other replies remain, searches for the newest remaining one,
+/// which the room's insert lock keeps current until the write. For a stored
+/// reason the search starts before its position, `below`; during an append the
+/// reason is not stored yet, and the search starts at the newest row. A
+/// missing root
+/// returns `None` and a failed read of it is logged. A failed latest-reply
+/// read is kept, and logged by staging only if the root's summary as the write
+/// reads it still needs the search.
 #[implement(Service)]
-pub(crate) async fn redacted_reply_root<E: Event>(
+pub(crate) async fn reply_root(
 	&self,
 	root_event_id: &EventId,
 	reply_id: &RawPduId,
 	reply_event_id: &EventId,
-	reason: &E,
-) -> Option<RedactedRoot> {
+	below: Option<PduCount>,
+) -> Option<ReplyRoot> {
 	matches!(reply_id.pdu_count(), PduCount::Normal(_)).into_option()?;
 
 	let root_id = self
@@ -532,18 +556,42 @@ pub(crate) async fn redacted_reply_root<E: Event>(
 		.eq(&reply_id.shortroomid())
 		.into_option()?;
 
-	let redaction_id = reason.event_id();
 	let root = self.summary_root(&root_id).await?;
+	let count = thread_count(&root).and_then(|count| count.checked_sub(uint!(1)));
+	let search = thread_latest(&root) == Some(reply_event_id.as_str()) && count != Some(uint!(0));
+	let latest = search
+		.then_async(|| self.latest_thread_reply(root_id, reply_event_id, below))
+		.await;
+
+	Some(ReplyRoot { id: root_id, latest })
+}
+
+/// Returns the root row changed by redacting a counted thread reply, `root`
+/// being the row as the redaction's write reads it.
+///
+/// The caller holds the room lock while the count decreases and the latest
+/// reply is replaced. A bounded miss omits the latest event while preserving
+/// the count; when no reply remains, the whole bundle is removed and the result
+/// carries what unlisting the thread needs. When `reason` is the sole remaining
+/// reply, it supplies the new summary and its sender joins the root's in the
+/// participant list. Unchanged summaries return `None`.
+#[implement(Service)]
+pub(crate) async fn redacted_reply_root<E: Event>(
+	&self,
+	ReplyRoot { id: root_id, latest }: ReplyRoot,
+	root: CanonicalJsonObject,
+	reply_event_id: &EventId,
+	reason: &E,
+) -> Option<RedactedRoot> {
+	let redaction_id = reason.event_id();
 	let count = thread_count(&root).and_then(|count| count.checked_sub(uint!(1)));
 	let stored_latest = thread_latest(&root);
 	let replace = stored_latest == Some(reply_event_id.as_str());
 	let search = replace && count != Some(uint!(0));
-	let latest = search
-		.then_async(|| self.latest_thread_reply(root_id, reply_event_id, redaction_id))
-		.await;
 
-	let latest = latest.map(|latest| latest.log_err().ok().flatten());
-
+	// Searched before the write: only a stored summary makes the reply its
+	// latest, the redaction's own staging making only itself the latest.
+	let latest = search.then(|| latest.and_then(|latest| latest.log_err().ok().flatten()));
 	let changed = count.is_some() || latest.is_some();
 
 	changed.into_option()?;
@@ -650,16 +698,16 @@ async fn try_summary_root(&self, root_id: &RawPduId) -> Result<Option<CanonicalJ
 
 /// The newest unredacted reply but `excluding`, as a summary's latest event.
 ///
-/// The walk starts below `reason`, whose relation rows commit before the
-/// rewrite reading them, so they spend none of its limit; a `reason` without a
-/// readable position starts it at the newest row.
+/// For a stored reason, the walk starts before its position, `below`, so the
+/// reason's rows spend none of the limit. During an append, the walk starts at
+/// the newest row.
 #[implement(Service)]
 async fn latest_thread_reply(
 	&self,
 	root_id: RawPduId,
 	excluding: &EventId,
-	reason: &EventId,
-) -> Result<Option<CanonicalJsonValue>> {
+	below: Option<PduCount>,
+) -> LatestReply {
 	let limit = self
 		.services
 		.server
@@ -667,13 +715,6 @@ async fn latest_thread_reply(
 		.rooms
 		.redaction
 		.thread_latest_reply_search_limit;
-
-	let below = self
-		.services
-		.timeline
-		.get_pdu_count(reason)
-		.await
-		.ok();
 
 	let replies = self
 		.walk_thread_replies(root_id, Direction::Backward, below, limit)

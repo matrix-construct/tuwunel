@@ -4,35 +4,115 @@
 //! or relational content before overwriting the accepted row. These side
 //! effects are coordinated under the caller's room timeline guard.
 
-use std::{borrow::Cow, mem::take};
+use std::mem::take;
 
-use futures::future::join;
+use futures::{FutureExt, future::join};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+	RoomId,
 	canonical_json::{RedactedBecause, redact_in_place},
 	events::TimelineEventType,
 	room_version_rules::RedactionRules,
 };
 use tuwunel_core::{
 	Result, err, implement,
-	utils::{BoolExt, OptionExt, result::NotFound, to_canonical_object},
+	utils::{
+		BoolExt, OptionExt,
+		result::{LogErr, NotFound},
+		to_canonical_object,
+	},
 };
+use tuwunel_database::{Deserialized, Txn};
 use tuwunel_matrix::{
 	event::Event,
-	pdu::{PRIVATE_UNSIGNED, RawPduId},
+	pdu::{PRIVATE_UNSIGNED, PduCount, PduEvent, RawPduId},
 };
 
 use super::{Position, Rewrite};
 use crate::{
 	integrity::leading_json,
+	pusher::{Counters, Placed, Refund},
 	rooms::{
 		obligations::Staging,
 		search::stored_indexed_text,
 		short::ShortRoomId,
-		threads::{roots_once_redacted, thread_bundle_mut, thread_root},
+		threads::{RedactedRoot, ReplyRoot, roots_once_redacted, thread_bundle_mut, thread_root},
 		timeline::RoomMutexGuard,
 	},
 };
+
+/// A redaction event's effect on the event it redacts, read before the event
+/// takes its count.
+///
+/// Its refund names the counter pairs the append locks with its own.
+pub(super) struct Redaction {
+	target: OwnedEventId,
+	shortroomid: ShortRoomId,
+
+	/// What the redaction of an accepted target writes; `None` for a target
+	/// outside the timeline, which gets only the withheld sticky marker.
+	accepted: Option<Accepted>,
+}
+
+/// A redaction of an accepted target, read before the redaction's write.
+///
+/// Staging reuses these decisions once the counter locks are held, and reads
+/// the target's row again through the write.
+struct Accepted {
+	pdu_id: RawPduId,
+	rules: RedactionRules,
+
+	/// The target's original is due to be retained.
+	retains: bool,
+
+	/// The target's bundled thread summary is kept, unless the target names
+	/// itself as its thread root.
+	keep_thread: bool,
+
+	/// Push counted the redaction in the target's thread, where its own
+	/// notification is one of the thread's later events.
+	own_in_thread: bool,
+
+	/// The unread counts the target raised, which the redaction takes back.
+	refund: Option<Refund>,
+
+	/// The target's thread root, when the target is one of its replies.
+	root: Option<ReplyRoot>,
+}
+
+/// What a redaction of an accepted target stages, once every fallible read is
+/// done.
+///
+/// It pairs the target's row as the write read it with its redacted form.
+struct Writes<'a, 'b> {
+	target: &'a EventId,
+	pdu_id: &'a RawPduId,
+
+	/// The target's row as the write read it, unredacted.
+	pdu: &'a CanonicalJsonObject,
+	retain: bool,
+	refund: Option<&'a Refund>,
+	redacted: &'a CanonicalJsonObject,
+	rewrite: Rewrite<'a, 'b>,
+}
+
+/// What a redaction's staging takes from the write it joins.
+///
+/// The redaction's position lets the refund weigh the notification push
+/// counted for it in the target's thread.
+pub(super) struct StagingContext<'a, 'b, E> {
+	pub(super) counters: &'a Counters,
+
+	/// Lent to the adoption record, whose run waits for the count it holds.
+	pub(super) staging: &'a mut Staging<'b>,
+
+	/// The redaction event.
+	pub(super) reason: &'a E,
+
+	/// The redaction's placed row, when its append stages it; `None` for a
+	/// redaction applied without its event.
+	pub(super) placed: Option<Placed<'a>>,
+}
 
 /// What recording a redaction on the event it redacts would do.
 ///
@@ -54,103 +134,261 @@ pub(crate) enum Restoration {
 	Unreadable,
 }
 
-/// Replaces an accepted PDU with its room-version redacted form.
+/// Reads what a redaction event does to the event it redacts, before the
+/// event takes its count.
 ///
-/// An event with no accepted PDU ID gets only the withheld sticky redaction
-/// marker, and the call succeeds; a failed read of the ID is returned before
-/// anything is written. Original retention, relation deletion, and removal from
-/// unread counts occur before the accepted row is replaced, so the operation is
-/// not atomic if a later step fails. The rewrite deletes the event's search
-/// rows in the same write. Redaction and indexing both lock the target event,
-/// so the indexer either commits before the rewrite or reads the redacted row.
-/// A redacted thread reply is removed from its root's `m.thread` summary (the
-/// count, and the latest event when it was the latest) in the same write as the
-/// accepted row, which also takes a thread left with no replies off the thread
-/// list; a redacted thread root keeps its summary.
-///
-/// When redaction lets a relation's child root a thread, the rewrite also
-/// stages, through `staging`, the record adopting the child's standing
-/// replies. Returns the child's PDU ID when it stages that record, or `None`
-/// otherwise; the caller can run the record once `staging` retires its count.
+/// Returns `None` for an event that is not a redaction, names no target, or
+/// may not redact it. A redaction naming itself is `None` too: only room
+/// versions 1 and 2 let an origin choose an event ID, and the redaction's own
+/// row is not yet in the timeline for it to find. Eligibility can be checked
+/// before staging because the redaction leaves room state unchanged.
+/// `pushed_in` is the thread push counted the redaction in.
 #[implement(super::Service)]
-#[tracing::instrument(name = "redact", level = "debug", skip(self, staging))]
-pub async fn redact_pdu<Pdu: Event + Send + Sync>(
+pub(super) async fn prepare_redaction(
+	&self,
+	pdu: &PduEvent,
+	shortroomid: ShortRoomId,
+	pushed_in: Option<&EventId>,
+) -> Result<Option<Redaction>> {
+	if *pdu.kind() != TimelineEventType::RoomRedaction {
+		return Ok(None);
+	}
+
+	let room_rules = self
+		.services
+		.state
+		.get_room_version_rules(pdu.room_id())
+		.await?;
+
+	let Some(redacts_id) = pdu
+		.redacts_id(&room_rules)
+		.filter(|redacts_id| redacts_id != pdu.event_id())
+	else {
+		return Ok(None);
+	};
+
+	let may_redact = self
+		.services
+		.state_accessor
+		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), false)
+		.await?;
+
+	may_redact
+		.then_async(|| self.prepare_target(redacts_id, shortroomid, None, pushed_in))
+		.map(Option::transpose)
+		.await
+}
+
+/// Applies a redaction without appending the redaction event, in a write of
+/// its own.
+///
+/// No reply of the reason's own counts among the target's thread's later
+/// replies, and a stored reason's position bounds the latest-reply search.
+/// Returns the target's PDU ID when it stages the adoption record.
+#[cfg(test)]
+#[implement(super::Service)]
+pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 	&self,
 	event_id: &EventId,
-	reason: &Pdu,
+	reason: &E,
 	shortroomid: ShortRoomId,
-	state_lock: &RoomMutexGuard,
+	_state_lock: &RoomMutexGuard,
 	staging: &mut Staging<'_>,
 ) -> Result<Option<RawPduId>> {
-	let Some(pdu_id) = self.get_pdu_id(event_id).await.present()? else {
-		// If event does not exist, just noop
-		// TODO this is actually wrong!
-		self.services
-			.sticky
-			.mark_redacted(shortroomid, event_id);
+	let _insert = self.mutex_insert.lock(reason.room_id()).await;
+	let below = self
+		.get_pdu_count(reason.event_id())
+		.map(Result::ok)
+		.await;
 
-		return Ok(None);
+	let redaction = self
+		.prepare_target(event_id.to_owned(), shortroomid, below, None)
+		.await?;
+
+	let counters = self
+		.services
+		.pusher
+		.lock_counter_classes(redaction.notified(), redaction.highlighted())
+		.await;
+
+	let context = StagingContext {
+		counters: &counters,
+		staging,
+		reason,
+		placed: None,
+	};
+
+	let (txn, redacted) = self
+		.stage_redaction(self.db.db.txn(), redaction, context)
+		.await;
+
+	txn.execute();
+	redacted
+}
+
+/// Reads a redaction of `target` before the redaction's write.
+///
+/// A target with no accepted PDU ID gets only the withheld sticky redaction
+/// marker; a failed read of the ID, of the target's row or room version, or of
+/// whether its original is retained fails the redaction before anything is
+/// staged. For an accepted target this reads the refund of its unread counts,
+/// its thread root's row key and the root's latest-reply search; staging reads
+/// the root's row again, since the event's own thread recording may rewrite
+/// its summary. The search starts immediately before a stored reason's
+/// position, `below`. During an append the reason has no stored position yet,
+/// so the search starts at the newest row.
+#[implement(super::Service)]
+#[tracing::instrument(name = "redaction", level = "debug", skip(self))]
+async fn prepare_target(
+	&self,
+	target: OwnedEventId,
+	shortroomid: ShortRoomId,
+	below: Option<PduCount>,
+	pushed_in: Option<&EventId>,
+) -> Result<Redaction> {
+	let Some(pdu_id) = self.get_pdu_id(&target).await.present()? else {
+		return Ok(Redaction { target, shortroomid, accepted: None });
 	};
 
 	let pdu = self
 		.get_pdu_json_from_id(&pdu_id)
 		.await
 		.map_err(|e| {
-			err!(Database(error!(?pdu_id, ?event_id, ?e, "PDU ID points to invalid PDU.")))
+			err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")))
 		})?;
 
-	self.services
-		.retention
-		.save_original_pdu(event_id, &pdu, state_lock)
-		.await;
-
+	let retains = self.services.retention.retains(&target).await?;
 	let room_id: &RoomId = pdu.get("room_id").try_into()?;
-
 	let room_version_id = self
 		.services
 		.state
 		.get_room_version(room_id)
 		.await?;
 
-	let room_version_rules = room_version_id.rules().ok_or_else(|| {
+	let rules = room_version_id.rules().ok_or_else(|| {
 		err!(Request(UnsupportedRoomVersion(
 			"Cannot redact event for unknown room version {room_version_id:?}."
 		)))
 	})?;
 
-	self.services
-		.pdu_metadata
-		.delete_typed_relation(&pdu_id, &pdu)
-		.await;
-
-	self.services
-		.pusher
-		.redact_pdu(&pdu_id, event_id, &pdu, reason.event_id())
-		.await;
-
-	self.services.sticky.unindex(&pdu_id);
-
-	// Read before redaction strips `m.relates_to` and the indexed words.
-	let indexed = stored_indexed_text(&pdu).map(Cow::into_owned);
 	let root_event_id = pdu.get("content").and_then(thread_root);
-	let adopts = roots_once_redacted(&pdu);
-	let keep_thread = root_event_id.as_deref() != Some(event_id);
-	let pdu = redact_keeping_thread(
-		pdu,
-		keep_thread,
-		&room_version_rules.redaction,
-		redacted_because(reason.to_canonical_object()),
-	)?;
-
-	let root = root_event_id
-		.as_deref()
-		.map_async(|root| {
+	let root_id = root_event_id.as_deref();
+	let keep_thread = root_id != Some(&*target);
+	let (refund, root) = join(
+		self.services
+			.pusher
+			.prepare_refund(&pdu_id, &target, pdu),
+		root_id.map_async(|root| {
 			self.services
 				.threads
-				.redacted_reply_root(root, &pdu_id, event_id, reason)
-		})
-		.await
-		.flatten();
+				.reply_root(root, &pdu_id, &target, below)
+		}),
+	)
+	.await;
+
+	let own_in_thread = refund
+		.as_ref()
+		.is_some_and(|refund| refund.counted_in(pushed_in));
+
+	let accepted = Accepted {
+		pdu_id,
+		rules: rules.redaction,
+		retains,
+		keep_thread,
+		own_in_thread,
+		refund,
+		root: root.flatten(),
+	};
+
+	Ok(Redaction {
+		target,
+		shortroomid,
+		accepted: Some(accepted),
+	})
+}
+
+/// Returns the notification counter pairs the redaction's refund locks.
+///
+/// The append takes them in its one acquisition, before the event's count.
+#[implement(Redaction)]
+pub(super) fn notified(&self) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + '_ {
+	self.refund()
+		.into_iter()
+		.flat_map(Refund::notified)
+}
+
+/// Returns the highlight counter pairs the redaction's refund locks.
+///
+/// The append takes them in its one acquisition, before the event's count.
+#[implement(Redaction)]
+pub(super) fn highlighted(&self) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + '_ {
+	self.refund()
+		.into_iter()
+		.flat_map(Refund::highlighted)
+}
+
+#[implement(Redaction)]
+fn refund(&self) -> Option<&Refund> {
+	self.accepted
+		.as_ref()
+		.and_then(|accepted| accepted.refund.as_ref())
+}
+
+/// Stages a prepared redaction in the event's write, under the counter locks
+/// its refund named.
+///
+/// The target's row and its thread root's are read through the write, so they
+/// show the event's own thread recording. The target's row is staged last, so
+/// its redaction wins when it names itself as its thread root. A failed read
+/// of the target, or a target the redaction algorithm rejects, stages nothing
+/// and is returned. Returns the target's PDU ID when it stages the adoption
+/// record, for the caller to run once `staging` retires its count.
+#[implement(super::Service)]
+#[tracing::instrument(name = "redact", level = "debug", skip_all)]
+pub(super) async fn stage_redaction<E: Event + Send + Sync>(
+	&self,
+	txn: Txn,
+	Redaction { target, shortroomid, accepted }: Redaction,
+	StagingContext { counters, staging, reason, placed }: StagingContext<'_, '_, E>,
+) -> (Txn, Result<Option<RawPduId>>) {
+	let Some(accepted) = accepted else {
+		return (self.stage_unknown(txn, shortroomid, &target), Ok(None));
+	};
+
+	let Accepted {
+		pdu_id,
+		rules,
+		retains,
+		keep_thread,
+		own_in_thread,
+		refund,
+		root,
+	} = accepted;
+
+	let pdu = match self.pdu_json_in(&txn, &pdu_id).await {
+		| Ok(pdu) => pdu,
+		| Err(e) => {
+			let error =
+				err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")));
+
+			return (txn, Err(error));
+		},
+	};
+
+	// Read before redaction strips `m.relates_to` and the indexed words.
+	let indexed = stored_indexed_text(&pdu);
+	let adopts = roots_once_redacted(&pdu);
+	let because = redacted_because(reason.to_canonical_object());
+	let redacted = match redact_keeping_thread(pdu.clone(), keep_thread, &rules, because) {
+		| Ok(redacted) => redacted,
+		| Err(error) => return (txn, Err(error)),
+	};
+
+	let root = root
+		.map(|root| (self.pdu_json_in(&txn, root.id()), root))
+		.map_async(|(json, root)| self.redacted_root(json, root, &target, reason))
+		.map(Option::flatten)
+		.await;
 
 	let rewrite = Rewrite {
 		root,
@@ -158,9 +396,123 @@ pub async fn redact_pdu<Pdu: Event + Send + Sync>(
 		adoption: adopts.then_some(staging),
 	};
 
-	self.replace_redacted_pdu(&pdu_id, &pdu, rewrite)
+	let redaction_position = placed
+		.filter(|_| own_in_thread)
+		.map(|placed| placed.pdu_id);
+
+	let writes = Writes {
+		target: &target,
+		pdu_id: &pdu_id,
+		pdu: &pdu,
+		retain: retains,
+		refund: refund.as_ref(),
+		redacted: &redacted,
+		rewrite,
+	};
+
+	let txn = self
+		.stage_redacted(txn, writes, counters, redaction_position)
+		.await;
+
+	(txn, Ok(adopts.then_some(pdu_id)))
+}
+
+/// Stages the withheld sticky redaction marker of a target outside the
+/// timeline.
+///
+/// The marker refuses the target's promotion should it arrive later as a
+/// withheld sticky event.
+#[implement(super::Service)]
+fn stage_unknown(&self, mut txn: Txn, shortroomid: ShortRoomId, target: &EventId) -> Txn {
+	self.services
+		.sticky
+		.mark_redacted(&mut txn, shortroomid, target);
+
+	txn
+}
+
+/// Reads an accepted event's row through a write.
+///
+/// A row the write staged takes precedence, so the caller sees the event's own
+/// thread recording.
+#[implement(super::Service)]
+fn pdu_json_in<'a>(
+	&'a self,
+	txn: &'a Txn,
+	pdu_id: &RawPduId,
+) -> impl Future<Output = Result<CanonicalJsonObject>> + Send + use<'a> {
+	txn.get(&self.db.pduid_pdu, pdu_id)
+		.map(Deserialized::deserialized)
+}
+
+/// Rewrites the target's thread root for the redaction, from the root's row as
+/// the write reads it.
+///
+/// A missing row leaves the root as it is, and a failed read is logged and
+/// does the same.
+#[implement(super::Service)]
+async fn redacted_root<E: Event + Send + Sync>(
+	&self,
+	json: impl Future<Output = Result<CanonicalJsonObject>>,
+	root: ReplyRoot,
+	target: &EventId,
+	reason: &E,
+) -> Option<RedactedRoot> {
+	let json = json
+		.map(|row| row.present().log_err().ok().flatten())
+		.await?;
+
+	self.services
+		.threads
+		.redacted_reply_root(root, json, target, reason)
 		.await
-		.map(|()| adopts.then_some(pdu_id))
+}
+
+/// Stages a redaction's writes to an accepted target, once its redacted form
+/// is computed.
+///
+/// The retained original, the typed relation's delete, the refund and the
+/// sticky row's removal go first, then the rewrite, which stages the target's
+/// row last.
+#[implement(super::Service)]
+async fn stage_redacted(
+	&self,
+	mut txn: Txn,
+	Writes {
+		target,
+		pdu_id,
+		pdu,
+		retain,
+		refund,
+		redacted,
+		rewrite,
+	}: Writes<'_, '_>,
+	counters: &Counters,
+	redaction_position: Option<RawPduId>,
+) -> Txn {
+	if retain {
+		self.services
+			.retention
+			.stage_original(&mut txn, target, pdu);
+	}
+
+	self.services
+		.pdu_metadata
+		.stage_typed_relation_delete(&mut txn, pdu_id, pdu)
+		.await;
+
+	if let Some(refund) = refund {
+		txn = self
+			.services
+			.pusher
+			.stage_refund(txn, counters, refund, redaction_position)
+			.await;
+	}
+
+	self.services.sticky.unindex(&mut txn, pdu_id);
+	self.stage_rewrite(&mut txn, pdu_id, redacted, rewrite);
+
+	txn
 }
 
 /// Records an applied redaction on an accepted PDU that does not carry it.

@@ -3,25 +3,30 @@
 //! The counters only ever grow on append and drop to zero on a receipt, so a
 //! redacted event would otherwise stay counted until the user reads past it.
 
-use std::{fmt::Debug, sync::Arc};
+use std::sync::Arc;
 
-use futures::{StreamExt, TryStreamExt, future::join};
+use futures::{
+	FutureExt, StreamExt, TryStreamExt,
+	future::{OptionFuture, join, join4},
+};
 use ruma::{
-	CanonicalJsonObject, EventId, RoomId, UserId, api::Direction, events::relation::RelationType,
-	push::Action,
+	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+	api::Direction, events::relation::RelationType, push::Action,
 };
-use serde::Serialize;
 use tuwunel_core::{
-	debug_warn, implement,
-	utils::{BoolExt, stream::automatic_width},
+	Result, debug_warn, implement,
+	utils::{BoolExt, IterStream, OptionExt, stream::BroadbandExt},
 };
-use tuwunel_database::{Deserialized, Map};
+use tuwunel_database::{Deserialized, Handle, Map, Txn};
 use tuwunel_matrix::{
 	event::{Event, RelationTypeEqual},
 	pdu::{Count, Pdu, PduId, RawPduId},
 };
 
-use super::{CountMutex, Notified};
+use super::{
+	Counters, Notified,
+	counters::{counted_value, counter_key},
+};
 use crate::rooms::short::ShortRoomId;
 
 /// Tells whether an action raises a counter.
@@ -30,240 +35,320 @@ use crate::rooms::short::ShortRoomId;
 /// `Action::is_highlight` the highlight counter, as on append.
 type Raises = fn(&Action) -> bool;
 
-/// One of the user's two counters, with the lock that guards it.
+/// One of the user's two counters.
 ///
 /// The notification and highlight counters differ only in these fields.
 #[derive(Clone, Copy)]
 struct Counter<'a> {
 	counts: &'a Arc<Map>,
-	mutex: &'a CountMutex,
 	raises: Raises,
 }
 
-/// Where a redacted event was counted, the same for every recipient.
+/// A redacted event's refund, read before the redaction takes its counter
+/// locks.
 ///
-/// The per-member fan-out copies it into each member's task.
+/// It holds each local member with a notification record for the event, the
+/// counters its actions raised and what the thread's later replies settle for
+/// each. Staging reads the counters, the receipt stamps and the redaction's own
+/// record through the write, and walks nothing: if a receipt removed the thread
+/// stamp after preparation, staging leaves the counter unchanged, keeping any
+/// increment of the redaction itself.
+pub(crate) struct Refund {
+	room_id: OwnedRoomId,
+	shortroomid: ShortRoomId,
+	count: u64,
+	thread_root: Option<OwnedEventId>,
+	root: Option<Count>,
+	candidates: Vec<Candidate>,
+}
+
+/// A member holding a notification record for the redacted event.
+///
+/// Staging deletes the record even when neither counter falls.
+struct Candidate {
+	user: OwnedUserId,
+
+	/// What settles the notification counter, when the event raised it.
+	notifications: Option<Replies>,
+
+	/// What settles the highlight counter, when the event raised it.
+	highlights: Option<Replies>,
+}
+
+/// What a thread event's later replies settle for one of its counters.
+///
+/// Read before the lock, so staging decides a counter without walking the
+/// thread under it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Replies {
+	/// Not walked: the event is in no thread, or the user had read its thread.
+	Unwalked,
+
+	/// The walk ended within its budget and bound, this many replies having
+	/// raised the counter.
+	Raised(usize),
+
+	/// The walk reached its budget or its bound, so the counter keeps the event.
+	Undecided,
+}
+
+/// Where a redacted event was counted.
+///
+/// The same for every member, so each member's reads take it by copy.
 #[derive(Clone, Copy)]
 struct Redacted<'a> {
 	room_id: &'a RoomId,
 	shortroomid: ShortRoomId,
 	count: u64,
 	thread_root: Option<&'a EventId>,
-	redaction: Option<Count>,
+
+	/// The thread root's position, when it is a normal one.
+	root: Option<Count>,
 }
 
-/// Takes a redacted event out of each local member's unread counts.
+/// What staging shares across a refund's candidates.
 ///
-/// As Synapse deletes a redacted event's push actions, each member's
-/// notification record for the event is removed, and the counts the event
-/// raised drop by one while they still count it. Removing the record first
-/// makes a second redaction of the event a no-op. Runs before
-/// `timeline::redact_pdu` strips the relations the thread lookup reads, and
-/// after `redaction`, the redacting event, has committed its own relations.
+/// The guards prove each candidate's locks, and the redaction's own reply is
+/// located once, so each candidate's record of it is read through the write.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+	counters: &'a Counters,
+	redacted: Redacted<'a>,
+
+	/// The redaction's position, when push counted it in the redacted event's
+	/// thread.
+	redaction_count: Option<u64>,
+}
+
+/// One member's counters and receipt stamps under the locks, read through the
+/// redaction's write.
+///
+/// A counter is `None` when the event did not raise it or its row is absent.
+/// In either case staging leaves it untouched.
+struct RefundInputs {
+	notifications: Option<u64>,
+	highlights: Option<u64>,
+	thread_read: Option<u64>,
+	room_read: Option<u64>,
+
+	/// The actions of the redaction's own notification, when push counted it
+	/// in the thread for the member.
+	own: Option<Notified>,
+}
+
+/// The lowered value of each counter a candidate's refund writes.
+///
+/// `None` skips the write: an unraised or cleared counter, one no longer
+/// counting the event, or one the reply walk could not settle.
+struct Lowered {
+	notifications: Option<u64>,
+	highlights: Option<u64>,
+}
+
+/// Reads a redacted event's refund before the redaction takes its counter
+/// locks.
+///
+/// Each local member's notification record for the event goes, and the counts
+/// it raised drop by one while they still count it. Only an append and a
+/// redaction of the event write the records, under the event's guard, and the
+/// later replies change only under the room's insert lock, so what this reads
+/// stands through the redaction's write. Runs before `timeline` strips the
+/// relations the thread lookup reads. An event no member holds a record for
+/// has no refund.
 #[implement(super::Service)]
-#[tracing::instrument(name = "redact", level = "debug", skip_all)]
-pub(crate) async fn redact_pdu(
+#[tracing::instrument(name = "refund", level = "debug", skip_all)]
+pub(crate) async fn prepare_refund(
 	&self,
 	pdu_id: &RawPduId,
 	event_id: &EventId,
-	pdu: &CanonicalJsonObject,
-	redaction: &EventId,
-) {
+	pdu: CanonicalJsonObject,
+) -> Option<Refund> {
 	let PduId { shortroomid, count: Count::Normal(count) } = (*pdu_id).into() else {
-		return;
+		return None;
 	};
 
-	let Ok(pdu) = Pdu::from_object_and_eventid(event_id, pdu.clone())
+	let pdu = Pdu::from_object_and_eventid(event_id, pdu)
 		.inspect_err(|error| debug_warn!(%event_id, %error, "Redacted event kept its counts"))
-	else {
-		return;
-	};
+		.ok()?;
 
 	let thread_root = self.services.threads.get_thread_id(&pdu).await;
+	let root = self
+		.thread_root_count(thread_root.as_deref())
+		.await;
 
-	// Only a thread's reply walk reads the redaction's position.
-	let redaction = thread_root
-		.is_some()
-		.then_async(|| self.services.timeline.get_pdu_count(redaction))
-		.await
-		.and_then(Result::ok);
-
+	let room_id = pdu.room_id();
 	let redacted = Redacted {
-		room_id: pdu.room_id(),
+		room_id,
 		shortroomid,
 		count,
 		thread_root: thread_root.as_deref(),
-		redaction,
+		root,
 	};
 
-	self.services
+	let candidates: Vec<_> = self
+		.services
 		.state_cache
-		.local_users_in_room(pdu.room_id())
+		.local_users_in_room(room_id)
 		.map(ToOwned::to_owned)
-		.for_each_concurrent(automatic_width(), async |user| {
-			self.redact_pdu_for_user(&user, redacted).await;
-		})
+		.broad_filter_map(|user| self.candidate(user, redacted))
+		.collect()
 		.await;
+
+	candidates.is_empty().is_false().then(|| Refund {
+		room_id: pdu.room_id,
+		shortroomid,
+		count,
+		thread_root,
+		root,
+		candidates,
+	})
 }
 
+/// Returns the thread root's position when it is a normal one.
+///
+/// An unknown, unreadable or backfilled root has none, which leaves a walk of
+/// its replies undecided.
 #[implement(super::Service)]
-async fn redact_pdu_for_user(&self, user: &UserId, redacted: Redacted<'_>) {
-	let key = (user, redacted.count);
-	let Ok(notified) = self
+async fn thread_root_count(&self, thread_root: Option<&EventId>) -> Option<Count> {
+	thread_root
+		.map_async(|root| self.services.timeline.get_pdu_count(root))
+		.map(|root| {
+			root.and_then(Result::ok)
+				.filter(|root| matches!(root, Count::Normal(_)))
+		})
+		.await
+}
+
+/// Reads one member's notification record for the redacted event, and what
+/// settles each counter its actions raised.
+///
+/// A member whose record is unreadable is left out, keeping its counts.
+#[implement(super::Service)]
+async fn candidate(&self, user: OwnedUserId, redacted: Redacted<'_>) -> Option<Candidate> {
+	let notified: Notified = self
 		.db
 		.useridcount_notification
-		.qry(&key)
+		.qry(&(&user, redacted.count))
 		.await
-		.deserialized::<Notified>()
-	else {
-		return;
-	};
+		.deserialized()
+		.ok()?;
 
-	self.db.useridcount_notification.del(key);
-
-	let notifications = Counter {
-		counts: &self.db.userroomid_notificationcount,
-		mutex: &self.notification_increment_mutex,
-		raises: Action::should_notify,
-	};
-
-	let highlights = Counter {
-		counts: &self.db.userroomid_highlightcount,
-		mutex: &self.highlight_increment_mutex,
-		raises: Action::is_highlight,
-	};
-
-	let actions = &notified.actions;
-	join(
-		self.uncount(notifications, actions, user, redacted),
-		self.uncount(highlights, actions, user, redacted),
+	let thread_read = self.holds_thread_read(&user, redacted).await;
+	let raises = |counter: Counter<'_>| notified.actions.iter().any(counter.raises);
+	let (notifications, highlights) = (self.notifications(), self.highlights());
+	let (notifications, highlights) = join(
+		raises(notifications)
+			.then_async(|| self.later_replies(notifications, &user, redacted, thread_read)),
+		raises(highlights)
+			.then_async(|| self.later_replies(highlights, &user, redacted, thread_read)),
 	)
 	.await;
+
+	Some(Candidate { user, notifications, highlights })
 }
 
-/// Subtract the event from one of the user's counters if its actions raised
-/// that counter and it still counts the event.
+/// Checks whether the member holds a read stamp for the redacted event's
+/// thread.
 ///
-/// Runs under the counter's increment lock, which the notification reset
-/// also holds while it zeroes its counter. The highlight reset takes no lock,
-/// so a receipt racing a redaction can lose its zero, as it can racing an
-/// increment.
+/// A stamp settles both counters without walking the later replies.
+/// Preparation skips the lookup for an unknown or backfilled root, because the
+/// walk is already undecided.
 #[implement(super::Service)]
-async fn uncount(
+async fn holds_thread_read(&self, user: &UserId, redacted: Redacted<'_>) -> bool {
+	let Redacted {
+		room_id,
+		thread_root: Some(root),
+		root: Some(_),
+		..
+	} = redacted
+	else {
+		return false;
+	};
+
+	self.last_thread_notification_read(user, room_id, root)
+		.map(|read| read.is_ok())
+		.await
+}
+
+#[implement(super::Service)]
+fn notifications(&self) -> Counter<'_> {
+	Counter {
+		counts: &self.db.userroomid_notificationcount,
+		raises: Action::should_notify,
+	}
+}
+
+#[implement(super::Service)]
+fn highlights(&self) -> Counter<'_> {
+	Counter {
+		counts: &self.db.userroomid_highlightcount,
+		raises: Action::is_highlight,
+	}
+}
+
+/// Reads what the thread's later replies settle for a counter the event
+/// raised, before the lock.
+///
+/// A thread event in a thread the member holds no stamp for is walked to one
+/// past the counter's value: under the insert lock a counter only falls, by a
+/// reset, or rises by the redaction's own increment, so the value its lock
+/// guards cannot pass that bound. An unknown or backfilled root leaves it
+/// undecided without reading the counter.
+#[implement(super::Service)]
+async fn later_replies(
 	&self,
 	counter: Counter<'_>,
-	actions: &[Action],
 	user: &UserId,
 	redacted: Redacted<'_>,
-) {
-	if actions.iter().any(counter.raises).is_false() {
-		return;
+	thread_read: bool,
+) -> Replies {
+	let Redacted { room_id, thread_root: Some(root), .. } = redacted else {
+		return Replies::Unwalked;
+	};
+
+	if thread_read {
+		return Replies::Unwalked;
 	}
 
-	let Redacted { room_id, thread_root, .. } = redacted;
-	let _lock = counter
-		.mutex
-		.lock(&(room_id.to_owned(), user.to_owned()))
-		.await;
-
-	match thread_root {
-		| Some(root) =>
-			self.uncount_at(counter, (user, room_id, root), user, redacted)
-				.await,
-		| None =>
-			self.uncount_at(counter, (user, room_id), user, redacted)
-				.await,
+	if redacted.root.is_none() {
+		return Replies::Undecided;
 	}
-}
 
-#[implement(super::Service)]
-async fn uncount_at<K>(&self, counter: Counter<'_>, key: K, user: &UserId, redacted: Redacted<'_>)
-where
-	K: Serialize + Debug + Send + Sync,
-{
 	let value: u64 = counter
 		.counts
-		.qry(&key)
+		.qry(&(user, room_id, root))
 		.await
 		.deserialized()
 		.unwrap_or(0);
 
-	// An absent or zero counter stays unwritten, so a cleared row is not recreated.
-	if let Some(lowered) = value.checked_sub(1)
-		&& self
-			.still_counted(counter, user, redacted, value)
-			.await
-	{
-		counter.counts.put(key, lowered);
-	}
-}
-
-/// Whether a counter holding `value` still counts the redacted event.
-///
-/// Every reset zeroes a whole counter, so it holds just its notifying events
-/// since the last reset. A thread's own stamp dates that reset, because an
-/// unthreaded receipt deletes the thread stamps as it clears their counts. The
-/// room stamp dates it for the main timeline, but a main-timeline receipt also
-/// moves it without clearing threads, so a thread event behind it is settled
-/// by the thread's later replies.
-#[implement(super::Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-async fn still_counted(
-	&self,
-	counter: Counter<'_>,
-	user: &UserId,
-	redacted: Redacted<'_>,
-	value: u64,
-) -> bool {
-	let Redacted { room_id, count, thread_root, .. } = redacted;
-
-	if let Some(root) = thread_root
-		&& let Ok(read) = self
-			.last_thread_notification_read(user, room_id, root)
-			.await
-	{
-		return count > read;
-	}
-
-	let past_room_read = self
-		.last_notification_read(user, room_id)
-		.await
-		.ok()
-		.is_none_or(|read| count > read);
-
-	let Some(root) = thread_root.filter(|_| past_room_read.is_false()) else {
-		return past_room_read;
-	};
-
-	self.counted_by_replies(counter, user, redacted, root, value)
+	self.walk_replies(counter, user, redacted, value.saturating_add(1))
 		.await
 }
 
-/// Whether fewer than `value` of the thread's later replies raised the counter.
+/// Walks the thread's later replies until `bound` of them raised the counter.
 ///
-/// The counter holds the thread's latest notifying events, so the redacted
-/// reply is among them exactly while fewer than `value` later replies raised
-/// it for the user. Reading `thread_latest_reply_search_limit` relation rows, a
-/// failed row read, or an unknown or backfilled root yields false. When the
-/// redaction relates to the root, its own row has already committed and spends
-/// none of that budget. Only direct thread replies are seen, while the thread
+/// A counter holds the thread's latest notifying events, so the redacted reply
+/// is among them exactly while fewer later replies than its value raised it
+/// for the user. Reading `thread_latest_reply_search_limit` relation rows,
+/// reaching `bound`, a failed row read, or an unknown or backfilled root
+/// leaves it undecided. The redaction's own row is not yet committed, and its
+/// caller weighs it. Only direct thread replies are seen, while the thread
 /// bucket takes any event within three relation hops of the root, so a
 /// notifying event that joins it by such a hop can leave the count one low.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn counted_by_replies(
+async fn walk_replies(
 	&self,
 	counter: Counter<'_>,
 	user: &UserId,
-	Redacted { shortroomid, count, redaction, .. }: Redacted<'_>,
-	root: &EventId,
-	value: u64,
-) -> bool {
-	let Ok(root @ Count::Normal(_)) = self.services.timeline.get_pdu_count(root).await else {
-		return false;
+	redacted: Redacted<'_>,
+	bound: u64,
+) -> Replies {
+	let Redacted { shortroomid, count, root: Some(root), .. } = redacted else {
+		return Replies::Undecided;
 	};
 
-	let limit = usize::try_from(value).unwrap_or(usize::MAX);
+	let limit = usize::try_from(bound).unwrap_or(usize::MAX);
 	let budget = self
 		.services
 		.server
@@ -272,17 +357,14 @@ async fn counted_by_replies(
 		.redaction
 		.thread_latest_reply_search_limit;
 
-	let rows = budget.saturating_add(usize::from(redaction.is_some()));
-
-	// A settled negative or an inconclusive walk ends it in Err, keeping the count.
-	let walk = self
-		.services
+	// Reaching the budget or the bound ends it in Err, keeping the count.
+	self.services
 		.pdu_metadata
-		.relation_counts(root, Some(Count::Normal(count)), Direction::Forward, rows)
+		.relation_counts(root, Some(Count::Normal(count)), Direction::Forward, budget)
 		.inspect_err(|error| debug_warn!(%error, "Relation read failed, count kept"))
 		.map_err(drop)
-		.try_fold((0_usize, 0_usize), async |(seen, later), reply| {
-			let seen = seen.saturating_add(usize::from(Some(reply) != redaction));
+		.try_fold((0_usize, 0_usize), async |(seen, raised), reply| {
+			let seen = seen.saturating_add(1);
 
 			// Reaching the budget leaves the refund undecided, so this row needs no
 			// notification lookup.
@@ -290,20 +372,19 @@ async fn counted_by_replies(
 				return Err(());
 			}
 
-			let raised = self
+			let reply_raised = self
 				.raised_by_reply(counter, user, shortroomid, reply)
 				.await;
 
-			let later = later.saturating_add(usize::from(raised));
+			let raised = raised.saturating_add(usize::from(reply_raised));
 
-			later
+			raised
 				.lt(&limit)
-				.then_some((seen, later))
+				.then_some((seen, raised))
 				.ok_or(())
 		})
-		.await;
-
-	walk.is_ok()
+		.map(|walk| walk.map_or(Replies::Undecided, |(_, raised)| Replies::Raised(raised)))
+		.await
 }
 
 /// Whether a reply raised the counter for the user as a direct thread reply.
@@ -338,399 +419,308 @@ async fn raised_by_reply(
 			.is_ok_and(|reply| RelationType::Thread.relation_type_equal(&reply))
 }
 
-#[cfg(test)]
-mod tests {
-	use std::{fmt::Debug, iter::once, sync::Arc};
+/// Returns the notification counter pair of every candidate.
+///
+/// A refund removes every candidate's record, and a receipt resets both
+/// counters and moves their stamps under the notification lock, so even a
+/// highlight-only refund needs that lock. The caller locks these pairs before
+/// taking the event's count.
+#[implement(Refund)]
+#[inline]
+pub(crate) fn notified(&self) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + '_ {
+	self.candidates
+		.iter()
+		.map(|candidate| self.pair(candidate))
+}
 
-	use ruma::{
-		EventId, RoomId, UserId, event_id,
-		push::{Action, HighlightTweakValue, Tweak},
-		room_id, user_id,
+/// Returns the highlight counter pair of each candidate whose highlight
+/// counter the event raised.
+///
+/// The caller locks these pairs before taking the event's count.
+#[implement(Refund)]
+#[inline]
+pub(crate) fn highlighted(&self) -> impl Iterator<Item = (OwnedRoomId, OwnedUserId)> + Send + '_ {
+	self.candidates
+		.iter()
+		.filter(|candidate| candidate.highlights.is_some())
+		.map(|candidate| self.pair(candidate))
+}
+
+#[implement(Refund)]
+fn pair(&self, candidate: &Candidate) -> (OwnedRoomId, OwnedUserId) {
+	(self.room_id.clone(), candidate.user.clone())
+}
+
+/// Stages a prepared refund in the redaction's write, under the counter locks
+/// [`Refund::notified`] and [`Refund::highlighted`] name.
+///
+/// Each member's record for the event goes, so a second redaction of it
+/// refunds nothing. Each counter the event raised is read through the write,
+/// with the receipt stamps its verdict rests on, so a reset or an increment
+/// the same write staged counts, and drops by one while it still counts the
+/// event. `redaction_position` is the redaction's position when push counted
+/// it in the event's thread, where its own notification is one of the
+/// thread's later events.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn stage_refund(
+	&self,
+	txn: Txn,
+	counters: &Counters,
+	refund: &Refund,
+	redaction_position: Option<RawPduId>,
+) -> Txn {
+	let redaction_count = redaction_position.map(|pdu_id| pdu_id.pdu_count().into_unsigned());
+
+	let scope = Scope {
+		counters,
+		redacted: refund.redacted(),
+		redaction_count,
 	};
-	use serde::Serialize;
-	use serde_json::{Value, json};
-	use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
-	use tuwunel_database::{Deserialized, Json, Map};
-	use tuwunel_matrix::pdu::{Count, PduId, RawPduId};
 
-	use super::Redacted;
-	use crate::{
-		Services,
-		pusher::{Data, Notified},
-		test_utils::fixture,
-	};
-
-	const SHORTROOMID: u64 = 1;
-
-	/// Redacting an unread thread reply lowers the thread count once.
-	///
-	/// A second redaction finds no record and changes nothing. A reply behind
-	/// the thread's stamp was already cleared by the thread receipt.
-	#[tokio::test]
-	async fn redaction_uncounts_an_unread_thread_reply_once() -> Result {
-		let Some(fixture) = fixture(Figment::new()).await? else {
-			return Ok(());
-		};
-
-		let pusher = &fixture.services.pusher;
-		let Data {
-			useridcount_notification: notified,
-			userroomid_notificationcount: notifications,
-			roomuserid_lastnotificationread: last_reads,
-			..
-		} = &pusher.db;
-
-		let (user, room_id, root) = ids();
-		let thread = (user, room_id, root);
-
-		notifications.put(thread, 2_u64);
-		last_reads.put((room_id, user, root), 15_u64);
-		notify(notified, user, 10, &[Action::Notify]);
-		notify(notified, user, 20, &[Action::Notify]);
-
-		for (count, expected) in [(20, 1), (20, 1), (10, 1)] {
-			pusher
-				.redact_pdu_for_user(user, redacted(room_id, count, Some(root)))
-				.await;
-
-			assert_eq!(stored(notifications, thread).await?, expected, "after {count}");
-		}
-
-		for count in [10_u64, 20] {
-			assert!(notified.qry(&(user, count)).await.is_err(), "record {count} kept");
-		}
-
-		Ok(())
-	}
-
-	/// A room event past the room's stamp comes off both room counters.
-	///
-	/// A thread reply with no thread stamp that is past the room's stamp comes
-	/// off the thread count, since no receipt can have cleared it.
-	#[tokio::test]
-	async fn redaction_uncounts_room_counts_past_the_room_stamp() -> Result {
-		let Some(fixture) = fixture(Figment::new()).await? else {
-			return Ok(());
-		};
-
-		let pusher = &fixture.services.pusher;
-		let Data {
-			useridcount_notification: notified,
-			userroomid_notificationcount: notifications,
-			userroomid_highlightcount: highlights,
-			roomuserid_lastnotificationread: last_reads,
-			..
-		} = &pusher.db;
-
-		let (user, room_id, root) = ids();
-		let (room, thread) = ((user, room_id), (user, room_id, root));
-		let highlight = Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes));
-
-		notifications.put(room, 1_u64);
-		highlights.put(room, 1_u64);
-		notifications.put(thread, 1_u64);
-		last_reads.put((room_id, user), 15_u64);
-		notify(notified, user, 20, &[Action::Notify, highlight]);
-		notify(notified, user, 30, &[Action::Notify]);
-
-		for redaction in [redacted(room_id, 20, None), redacted(room_id, 30, Some(root))] {
-			pusher.redact_pdu_for_user(user, redaction).await;
-		}
-
-		assert_eq!(stored(notifications, room).await?, 0);
-		assert_eq!(stored(highlights, room).await?, 0);
-		assert_eq!(stored(notifications, thread).await?, 0);
-
-		Ok(())
-	}
-
-	/// A thread reply behind a main-timeline receipt is judged by later replies.
-	///
-	/// An unthreaded receipt at 25 cleared the thread and deleted its stamp,
-	/// and a main-timeline receipt at 40 then moved the room stamp past the
-	/// replies. The cleared reply at 20 stays out of the count, which the two
-	/// later notifying replies account for, and each of those comes off in
-	/// turn. A reply that only highlighted, a notifying reaction to the root,
-	/// and a notifying event outside the thread are not counted.
-	#[tokio::test]
-	async fn redaction_behind_a_main_receipt_counts_later_replies() -> Result {
-		let Some(fixture) = fixture(Figment::new()).await? else {
-			return Ok(());
-		};
-
-		let services = &fixture.services;
-		let pusher = &services.pusher;
-		let Data {
-			useridcount_notification: notified,
-			userroomid_notificationcount: notifications,
-			roomuserid_lastnotificationread: last_reads,
-			..
-		} = &pusher.db;
-
-		let (user, room_id, root) = ids();
-		let thread = (user, room_id, root);
-		let root_count = 10;
-		let (notifies, highlights) =
-			([Action::Notify], [Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes))]);
-
-		let relations = [
-			(20, event_id!("$first:localhost"), "m.thread", &notifies),
-			(30, event_id!("$second:localhost"), "m.thread", &notifies),
-			(35, event_id!("$third:localhost"), "m.thread", &notifies),
-			(36, event_id!("$reaction:localhost"), "m.annotation", &notifies),
-			(37, event_id!("$mention:localhost"), "m.thread", &highlights),
-		];
-
-		let text = json!({ "msgtype": "m.text", "body": "root" });
-		store_pdu(services, room_id, root_count, root, &text);
-
-		for (count, event_id, rel_type, actions) in relations {
-			store_reply(services, (root, root_count), (event_id, count), rel_type, actions);
-		}
-
-		notify(notified, user, 45, &[Action::Notify]);
-		notifications.put(thread, 2_u64);
-		last_reads.put((room_id, user), 40_u64);
-
-		for (count, expected) in [(20, 2), (30, 1), (35, 0)] {
-			pusher
-				.redact_pdu_for_user(user, redacted(room_id, count, Some(root)))
-				.await;
-
-			assert_eq!(stored(notifications, thread).await?, expected, "after {count}");
-		}
-
-		Ok(())
-	}
-
-	/// A reply walk cut short by the row budget keeps the count it could not settle.
-	///
-	/// With a three-row budget, a highlighted reply followed by four or by
-	/// exactly three notifying but unhighlighted replies keeps its highlight,
-	/// since the rows read reach no verdict. Two later replies clear the
-	/// highlight, and a redaction that also replies in the thread leaves that
-	/// outcome unchanged, because its own row spends none of the budget. A
-	/// redaction whose own reply raised the highlight is a later reply that
-	/// raised it, so the highlight it may account for stays.
-	#[tokio::test]
-	async fn redaction_keeps_a_count_the_reply_budget_cannot_settle() -> Result {
-		let config =
-			Figment::new().merge(("rooms.redaction.thread_latest_reply_search_limit", 3));
-
-		let Some(fixture) = fixture(config).await? else {
-			return Ok(());
-		};
-
-		let services = &fixture.services;
-		let pusher = &services.pusher;
-		let Data {
-			userroomid_highlightcount: highlights,
-			roomuserid_lastnotificationread: last_reads,
-			..
-		} = &pusher.db;
-
-		let (user, room_id, long_root) = ids();
-		let exact_root = event_id!("$exact:localhost");
-		let short_root = event_id!("$short:localhost");
-		let notifies = [Action::Notify];
-		let highlight =
-			[Action::Notify, Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes))];
-
-		// (root, root count, highlighted reply, later replies, highlights left)
-		let text = json!({ "msgtype": "m.text", "body": "root" });
-		let threads = [
-			(long_root, 10, 20, [30, 31, 32, 33].as_slice(), 1),
-			(exact_root, 50, 60, [70, 71, 72].as_slice(), 1),
-			(short_root, 80, 90, [100, 101].as_slice(), 0),
-		];
-
-		for (root, root_count, highlighted, later, _) in threads {
-			store_pdu(services, room_id, root_count, root, &text);
-			highlights.put((user, room_id, root), 1_u64);
-
-			let later = later
-				.iter()
-				.map(|&count| (count, notifies.as_slice()));
-
-			for (count, actions) in once((highlighted, highlight.as_slice())).chain(later) {
-				let event_id =
-					EventId::parse(format!("$reply{count}:localhost")).expect("reply id");
-
-				store_reply(
-					services,
-					(root, root_count),
-					(&event_id, count),
-					"m.thread",
-					actions,
-				);
-			}
-		}
-
-		let own_root = event_id!("$own:localhost");
-
-		store_pdu(services, room_id, 110, own_root, &text);
-		highlights.put((user, room_id, own_root), 1_u64);
-
-		for (count, event_id, actions) in [
-			(120, event_id!("$reply120:localhost"), highlight.as_slice()),
-			(130, event_id!("$reply130:localhost"), notifies.as_slice()),
-			(131, event_id!("$reply131:localhost"), notifies.as_slice()),
-			(132, event_id!("$redaction132:localhost"), notifies.as_slice()),
-		] {
-			store_reply(services, (own_root, 110), (event_id, count), "m.thread", actions);
-		}
-
-		let raising_root = event_id!("$raising:localhost");
-
-		store_pdu(services, room_id, 160, raising_root, &text);
-		highlights.put((user, room_id, raising_root), 1_u64);
-
-		for (count, event_id, actions) in [
-			(170, event_id!("$reply170:localhost"), highlight.as_slice()),
-			(180, event_id!("$reply180:localhost"), notifies.as_slice()),
-			(182, event_id!("$redaction182:localhost"), highlight.as_slice()),
-		] {
-			store_reply(services, (raising_root, 160), (event_id, count), "m.thread", actions);
-		}
-
-		last_reads.put((room_id, user), 200_u64);
-
-		for (root, _, highlighted, _, expected) in threads {
-			pusher
-				.redact_pdu_for_user(user, redacted(room_id, highlighted, Some(root)))
-				.await;
-
-			let count = stored(highlights, (user, room_id, root)).await?;
-
-			assert_eq!(count, expected, "after {highlighted}");
-		}
-
-		let threaded_redaction = Redacted {
-			redaction: Some(Count::Normal(132)),
-			..redacted(room_id, 120, Some(own_root))
-		};
-
-		pusher
-			.redact_pdu_for_user(user, threaded_redaction)
-			.await;
-
-		let count = stored(highlights, (user, room_id, own_root)).await?;
-
-		assert_eq!(count, 0, "the redaction's own row is read without using the budget");
-
-		let raising_redaction = Redacted {
-			redaction: Some(Count::Normal(182)),
-			..redacted(room_id, 170, Some(raising_root))
-		};
-
-		pusher
-			.redact_pdu_for_user(user, raising_redaction)
-			.await;
-
-		let count = stored(highlights, (user, room_id, raising_root)).await?;
-
-		assert_eq!(count, 1, "a redaction whose reply raised the highlight keeps it");
-
-		Ok(())
-	}
-
-	fn ids() -> (&'static UserId, &'static RoomId, &'static EventId) {
-		(
-			user_id!("@alice:localhost"),
-			room_id!("!room:localhost"),
-			event_id!("$root:localhost"),
-		)
-	}
-
-	fn notify(notified: &Arc<Map>, user: &UserId, count: u64, actions: &[Action]) {
-		let record = Notified {
-			ts: 0,
-			sroomid: SHORTROOMID,
-			tag: None,
-			actions: actions.into(),
-		};
-
-		notified.put((user, count), Json(record));
-	}
-
-	fn redacted<'a>(
-		room_id: &'a RoomId,
-		count: u64,
-		thread_root: Option<&'a EventId>,
-	) -> Redacted<'a> {
-		Redacted {
-			room_id,
-			shortroomid: SHORTROOMID,
-			count,
-			thread_root,
-			redaction: None,
-		}
-	}
-
-	/// A counter's stored value, zero when absent.
-	///
-	/// Any other read error fails the test rather than reading as zero.
-	async fn stored<K>(counter: &Arc<Map>, key: K) -> Result<u64>
-	where
-		K: Serialize + Debug,
-	{
-		counter
-			.qry(&key)
-			.await
-			.deserialized()
-			.optional()
-			.map(Option::unwrap_or_default)
-	}
-
-	/// Store a reply to a root where the relation walk reads it.
-	///
-	/// The relation row and the user's notification record are written with it.
-	fn store_reply(
-		services: &Services,
-		(root, root_count): (&EventId, u64),
-		(event_id, count): (&EventId, u64),
-		rel_type: &str,
-		actions: &[Action],
-	) {
-		let (user, room_id, _) = ids();
-		let content = json!({
-			"msgtype": "m.text", "body": "reply",
-			"m.relates_to": { "rel_type": rel_type, "event_id": root },
-		});
-
-		store_pdu(services, room_id, count, event_id, &content);
-		services
-			.pdu_metadata
-			.add_relation(Count::Normal(count), Count::Normal(root_count));
-
-		notify(&services.pusher.db.useridcount_notification, user, count, actions);
-	}
-
-	/// Store an event where the timeline and the relation walk read it.
-	///
-	/// Only the event-id and PDU rows are written, as backfill would; the
-	/// caller adds any relation.
-	fn store_pdu(
-		services: &Services,
-		room_id: &RoomId,
-		count: u64,
-		event_id: &EventId,
-		content: &Value,
-	) {
-		let pdu_id: RawPduId = PduId {
-			shortroomid: SHORTROOMID,
-			count: Count::Normal(count),
-		}
-		.into();
-
-		let pdu = json!({
-			"type": "m.room.message", "event_id": event_id, "room_id": room_id,
-			"sender": "@bob:localhost", "origin_server_ts": 1, "depth": 1,
-			"hashes": { "sha256": "hash" }, "prev_events": [], "auth_events": [],
-			"content": content,
-		});
-
-		services.db["eventid_pduid"].insert(event_id.as_bytes(), pdu_id.as_bytes());
-		services.db["pduid_pdu"].raw_put(pdu_id, Json(&pdu));
+	self.stage_candidates(txn, scope, refund).await
+}
+
+/// Reports whether the redacted event was counted in `thread`.
+///
+/// A redaction push counted in the same thread is one of its later events, as
+/// a thread reply or a plain redaction of one is.
+#[implement(Refund)]
+#[inline]
+pub(crate) fn counted_in(&self, thread: Option<&EventId>) -> bool {
+	thread.is_some() && self.thread_root.as_deref() == thread
+}
+
+#[implement(Refund)]
+fn redacted(&self) -> Redacted<'_> {
+	Redacted {
+		room_id: &self.room_id,
+		shortroomid: self.shortroomid,
+		count: self.count,
+		thread_root: self.thread_root.as_deref(),
+		root: self.root,
 	}
 }
+
+/// Stages the refund for each candidate.
+///
+/// Every read is built before the first await, since a closure holding the
+/// write across an await would not be `Send`, and the verdicts are collected
+/// before the first staged write, which ends the reads' borrow of it.
+#[implement(super::Service)]
+async fn stage_candidates(&self, txn: Txn, scope: Scope<'_>, refund: &Refund) -> Txn {
+	let reads: Vec<_> = refund
+		.candidates
+		.iter()
+		.map(|candidate| {
+			self.refund_inputs(&txn, scope, candidate)
+				.map(move |inputs| (candidate, inputs))
+		})
+		.collect();
+
+	let lowered: Vec<_> = reads
+		.into_iter()
+		.stream()
+		.broad_then(async |read| {
+			let (candidate, inputs) = read.await;
+			let lowered = self.lowered(candidate, &inputs, scope.redacted);
+
+			(candidate, lowered)
+		})
+		.collect()
+		.await;
+
+	lowered
+		.into_iter()
+		.fold(txn, |txn, (candidate, lowered)| {
+			self.stage_lowered(txn, &candidate.user, scope.redacted, lowered)
+		})
+}
+
+/// Builds the reads of one candidate's counters and stamps under the locks,
+/// through the write.
+///
+/// Every candidate needs its notification lock, even for a highlight-only
+/// refund. If the event raised the candidate's highlight counter, the refund
+/// also needs the highlight lock.
+#[implement(super::Service)]
+fn refund_inputs<'a>(
+	&'a self,
+	txn: &'a Txn,
+	scope: Scope<'a>,
+	candidate: &'a Candidate,
+) -> impl Future<Output = RefundInputs> + Send + 'a {
+	let Candidate { user, notifications, highlights } = candidate;
+	let Scope { counters, redacted, redaction_count } = scope;
+	let Redacted { room_id, thread_root, .. } = redacted;
+	let key = counter_key(user, room_id, thread_root);
+
+	debug_assert!(counters.covers(room_id, user), "{user} unlocked");
+	debug_assert!(
+		highlights.is_none() || counters.covers_highlight(room_id, user),
+		"{user}'s highlights unlocked"
+	);
+
+	let count = |raised: &Option<Replies>, counts: &'a Arc<Map>| {
+		OptionFuture::from(raised.map(|_| txn.get(counts, &key).map(counted_value)))
+	};
+
+	let counts = join(
+		count(notifications, &self.db.userroomid_notificationcount),
+		count(highlights, &self.db.userroomid_highlightcount),
+	);
+
+	let reads = &self.db.roomuserid_lastnotificationread;
+	let thread_read = thread_root.map(|root| {
+		txn.qry(reads, &(room_id, user, root))
+			.map(read_stamp)
+	});
+
+	let room_read = txn.qry(reads, &(room_id, user)).map(read_stamp);
+	let own = redaction_count.map(|count| {
+		txn.qry(&self.db.useridcount_notification, &(user, count))
+			.map(read_record)
+	});
+
+	let (thread_read, own) = (OptionFuture::from(thread_read), OptionFuture::from(own));
+
+	join4(counts, thread_read, room_read, own).map(
+		|((notifications, highlights), thread_read, room_read, own)| RefundInputs {
+			notifications,
+			highlights,
+			thread_read: thread_read.flatten(),
+			room_read,
+			own: own.flatten(),
+		},
+	)
+}
+
+fn read_stamp(read: Result<Handle<'_>>) -> Option<u64> { read.deserialized().ok() }
+
+fn read_record(record: Result<Handle<'_>>) -> Option<Notified> { record.deserialized().ok() }
+
+#[implement(super::Service)]
+fn lowered(
+	&self,
+	candidate: &Candidate,
+	inputs: &RefundInputs,
+	redacted: Redacted<'_>,
+) -> Lowered {
+	let Candidate { notifications, highlights, .. } = candidate;
+	let notifications = lowered_counter(
+		self.notifications(),
+		inputs,
+		redacted,
+		notifications.zip(inputs.notifications),
+	);
+
+	let highlights =
+		lowered_counter(self.highlights(), inputs, redacted, highlights.zip(inputs.highlights));
+
+	Lowered { notifications, highlights }
+}
+
+fn lowered_counter(
+	counter: Counter<'_>,
+	inputs: &RefundInputs,
+	redacted: Redacted<'_>,
+	raised: Option<(Replies, u64)>,
+) -> Option<u64> {
+	let (replies, value) = raised?;
+
+	// An absent or zero counter stays unwritten, so a cleared row is not recreated.
+	let lowered = value.checked_sub(1)?;
+
+	still_counted(counter, inputs, redacted, value, replies).then_some(lowered)
+}
+
+/// Whether a counter holding `value` under its lock still counts the redacted
+/// event.
+///
+/// Every reset zeroes a whole counter, so it holds just its notifying events
+/// since the last reset. A thread's own stamp dates that reset, because an
+/// unthreaded receipt deletes the thread stamps as it clears their counts. The
+/// room stamp dates it for the main timeline, but a main-timeline receipt also
+/// moves it without clearing threads, so a thread event behind it is settled
+/// by the thread's later events, the redaction's own notification among them
+/// when push counted it in the thread.
+fn still_counted(
+	counter: Counter<'_>,
+	inputs: &RefundInputs,
+	redacted: Redacted<'_>,
+	value: u64,
+	replies: Replies,
+) -> bool {
+	let Redacted { count, thread_root, .. } = redacted;
+
+	if thread_root.is_some()
+		&& let Some(read) = inputs.thread_read
+	{
+		return count > read;
+	}
+
+	let past_room_read = inputs.room_read.is_none_or(|read| count > read);
+
+	if past_room_read || thread_root.is_none() {
+		return past_room_read;
+	}
+
+	// An unwalked thread lost its stamp to a receipt that cleared this counter,
+	// which only the redaction could have raised since, so neither it nor an
+	// undecided walk takes the event off.
+	let Replies::Raised(raised) = replies else {
+		return false;
+	};
+
+	let own: usize = inputs
+		.own
+		.as_ref()
+		.is_some_and(|own| own.actions.iter().any(counter.raises))
+		.into();
+
+	let limit = usize::try_from(value).unwrap_or(usize::MAX);
+
+	raised.saturating_add(own) < limit
+}
+
+/// Stages one candidate's refund.
+///
+/// Its record always goes, so a later redaction of the event refunds nothing
+/// again; only a counter with a lowered value is written.
+#[implement(super::Service)]
+fn stage_lowered(
+	&self,
+	txn: Txn,
+	user: &UserId,
+	redacted: Redacted<'_>,
+	Lowered { notifications, highlights }: Lowered,
+) -> Txn {
+	let Redacted { room_id, count, thread_root, .. } = redacted;
+	let txn = self.delete_record(txn, user, count);
+
+	if notifications.is_none() && highlights.is_none() {
+		return txn;
+	}
+
+	let key = counter_key(user, room_id, thread_root);
+
+	[
+		(&self.db.userroomid_notificationcount, notifications),
+		(&self.db.userroomid_highlightcount, highlights),
+	]
+	.into_iter()
+	.filter_map(|(counts, lowered)| lowered.map(|lowered| (counts, lowered)))
+	.fold(txn, |mut txn, (counts, lowered)| {
+		txn.raw_put(counts, &key, lowered);
+		txn
+	})
+}
+
+#[implement(super::Service)]
+fn delete_record(&self, mut txn: Txn, user: &UserId, count: u64) -> Txn {
+	txn.del(&self.db.useridcount_notification, (user, count));
+	txn
+}
+
+#[cfg(test)]
+mod tests;

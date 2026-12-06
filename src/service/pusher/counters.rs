@@ -1,12 +1,13 @@
 use std::iter::empty;
 
 use futures::StreamExt;
-use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
+use ruma::{EventId, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use tuwunel_core::{
-	implement,
+	Result, implement,
 	smallvec::SmallVec,
 	utils::{IterStream, MutexMapGuard},
 };
+use tuwunel_database::{Deserialized, Handle, KeyBuf, serialize_key};
 
 use super::CountMutex;
 
@@ -118,4 +119,23 @@ async fn lock_each(mutex: &CountMutex, keys: &[Key]) -> Guards {
 		.then(|key| mutex.lock(key))
 		.collect()
 		.await
+}
+
+/// Encodes the key of a pair's counter: its thread's when `thread_root` names
+/// one, else the room's.
+pub(super) fn counter_key(
+	user: &UserId,
+	room_id: &RoomId,
+	thread_root: Option<&EventId>,
+) -> KeyBuf {
+	match thread_root {
+		| None => serialize_key((user, room_id)),
+		| Some(root) => serialize_key((user, room_id, root)),
+	}
+	.expect("a counter key")
+}
+
+/// Decodes a counter as read, zero when absent or unreadable.
+pub(super) fn counted_value(count: Result<Handle<'_>>) -> u64 {
+	count.deserialized().unwrap_or(0)
 }

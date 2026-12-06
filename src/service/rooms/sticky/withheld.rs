@@ -26,7 +26,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::Interfix;
+use tuwunel_database::{Interfix, Txn};
 use tuwunel_matrix::{
 	Event, PduEvent, event::STICKY_DURATION_MAX, pdu::into_outgoing_federation,
 };
@@ -118,17 +118,18 @@ pub(crate) async fn forfeit(&self, room_id: &RoomId, pdu: &PduEvent) {
 	self.db.roomid_softfailedsticky.del(candidate);
 }
 
-/// Records a redaction of an event outside the timeline, so a sticky event
-/// withheld at the time is never promoted.
+/// Stages, in the redaction's write, the record of a redaction of an event
+/// outside the timeline, so a sticky event withheld at the time is never
+/// promoted.
 ///
 /// The marker is written blind for any such target, and expires past every
 /// event still sticky when it is written.
 #[implement(Service)]
-pub(crate) fn mark_redacted(&self, shortroomid: ShortRoomId, event_id: &EventId) {
+pub(crate) fn mark_redacted(&self, txn: &mut Txn, shortroomid: ShortRoomId, event_id: &EventId) {
 	let until = now_millis().saturating_add(REDACTED_FOR);
 	let marker: Row<'_> = (shortroomid, event_id, Kind::Redacted.into());
 
-	self.db.roomid_softfailedsticky.put(marker, until);
+	txn.put(&self.db.roomid_softfailedsticky, marker, until);
 }
 
 /// Whether a sticky event leaving the soft-failed set must stay withheld.

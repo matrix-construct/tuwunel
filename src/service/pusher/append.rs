@@ -18,7 +18,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Result, implement,
+	implement,
 	smallvec::SmallVec,
 	trace,
 	utils::{
@@ -28,10 +28,7 @@ use tuwunel_core::{
 		time::now_millis,
 	},
 };
-use tuwunel_database::{
-	Deserialized, Handle, Ignore, Interfix, Json, KeyBuf, Map, Txn, deserialize_from_slice,
-	serialize_key,
-};
+use tuwunel_database::{Ignore, Interfix, Json, KeyBuf, Map, Txn, deserialize_from_slice};
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{Count, Pdu, PduId, RawPduId},
@@ -39,6 +36,7 @@ use tuwunel_matrix::{
 
 use super::{
 	Counters, Evaluate, RelatedEvents,
+	counters::{counted_value, counter_key},
 	email::{PusherKey, pusher_key},
 };
 use crate::{
@@ -433,6 +431,14 @@ pub(crate) fn notified<'a>(
 		.map(move |recipient| (room_id.to_owned(), recipient.user.clone()))
 }
 
+/// Returns the thread push counted the event in, if any.
+///
+/// A redaction counted in its target's thread is one of that thread's later
+/// events for the refund.
+#[implement(Push)]
+#[inline]
+pub(crate) fn thread_root(&self) -> Option<&EventId> { self.thread_root.as_deref() }
+
 /// Yields the pairs whose highlight counter the event's write locks: every
 /// recipient it highlights.
 ///
@@ -555,17 +561,6 @@ fn increments<'a>(
 		.chain(highlights)
 		.zip(repeat_n(key, copies))
 }
-
-fn counter_key(user: &UserId, room_id: &RoomId, thread_root: Option<&EventId>) -> KeyBuf {
-	match thread_root {
-		| None => serialize_key((user, room_id)),
-		| Some(root) => serialize_key((user, room_id, root)),
-	}
-	.expect("a counter key")
-}
-
-/// Decodes a counter as read, zero when absent or unreadable.
-fn counted_value(count: Result<Handle<'_>>) -> u64 { count.deserialized().unwrap_or(0) }
 
 /// Stages each recipient's notification record at the event's position.
 ///

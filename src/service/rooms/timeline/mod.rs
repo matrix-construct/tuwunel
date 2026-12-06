@@ -354,36 +354,48 @@ pub(super) async fn replace_redacted_pdu(
 	Ok(())
 }
 
-/// Stages a redacted event after its thread root.
-///
-/// The redacted row comes last so it wins when a reply names itself as its root.
+/// Builds the write of a redacted event's rewrite.
 #[implement(Service)]
 fn redaction_txn(
 	&self,
 	pdu_id: &RawPduId,
 	pdu: &CanonicalJsonObject,
-	Rewrite { root, indexed, adoption }: Rewrite<'_, '_>,
+	rewrite: Rewrite<'_, '_>,
 ) -> Txn {
 	let mut txn = self.db.db.txn();
 
+	self.stage_rewrite(&mut txn, pdu_id, pdu, rewrite);
+	txn
+}
+
+/// Stages a redacted event after its thread root.
+///
+/// The redacted row comes last so it wins when a reply names itself as its root.
+#[implement(Service)]
+pub(super) fn stage_rewrite(
+	&self,
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	pdu: &CanonicalJsonObject,
+	Rewrite { root, indexed, adoption }: Rewrite<'_, '_>,
+) {
 	if let Some(root) = &root {
 		self.services
 			.threads
-			.stage_redacted_root(&mut txn, root);
+			.stage_redacted_root(txn, root);
 	}
 
 	if let Some(indexed) = indexed {
 		self.services
 			.search
-			.stage_deindex(&mut txn, pdu_id, indexed);
+			.stage_deindex(txn, pdu_id, indexed);
 	}
 
 	if let Some(staging) = adoption {
-		staging.stage_adoption(&mut txn, pdu_id);
+		staging.stage_adoption(txn, pdu_id);
 	}
 
-	self.stage_replace_pdu(&mut txn, pdu_id, pdu);
-	txn
+	self.stage_replace_pdu(txn, pdu_id, pdu);
 }
 
 #[implement(Service)]
