@@ -374,6 +374,12 @@ async fn replayed_invite_state(
 /// The snapshot hash is reused when known; otherwise a short state hash and a
 /// delta from the room's current snapshot are stored together. This records the
 /// event's state without advancing the room's current state.
+///
+/// # Errors
+///
+/// A missing digest mapping or room pointer is allowed. Any other lookup error,
+/// or a failure to load an existing pointer's snapshot chain, returns before
+/// either the snapshot or the association is written.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "set",
@@ -400,11 +406,12 @@ pub async fn set_event_state(
 
 	let state_hash = calculate_hash(state_ids_compressed.iter().map(|s| &s[..]));
 
-	if let Ok(shortstatehash) = self
+	if let Some(shortstatehash) = self
 		.services
 		.short
 		.get_shortstatehash(&state_hash)
-		.await
+		.map(NotFound::present)
+		.await?
 	{
 		self.db
 			.shorteventid_shortstatehash
@@ -413,14 +420,18 @@ pub async fn set_event_state(
 		return Ok(shortstatehash);
 	}
 
-	let previous_shortstatehash = self.get_room_shortstatehash(room_id).await;
+	let previous_shortstatehash = self
+		.get_room_shortstatehash(room_id)
+		.map(NotFound::present)
+		.await?;
+
 	let states_parents = match previous_shortstatehash {
-		| Ok(p) =>
+		| Some(p) =>
 			self.services
 				.state_compressor
 				.load_shortstatehash_info(p)
 				.await?,
-		| _ => Vec::new(),
+		| None => Vec::new(),
 	};
 
 	let (statediffnew, statediffremoved) = if let Some(parent_stateinfo) = states_parents.last() {
@@ -525,8 +536,9 @@ async fn state_entry_change<Pdu: Event>(
 
 /// Stores a snapshot under its hash as a delta from its parents, unless known.
 ///
-/// The delta is built only when the snapshot is new. Nothing is based on it in
-/// turn, so it never becomes a parent itself.
+/// The delta is built only when the snapshot is new, and laid out as one no other
+/// state is based on. A room state with the same content later reuses it as laid
+/// out, which costs only compression: its full state is the same.
 #[implement(Service)]
 async fn store_snapshot(
 	&self,
@@ -539,7 +551,7 @@ async fn store_snapshot(
 		let delta = Delta {
 			added,
 			removed,
-			diff_to_sibling: 1_000_000, // high number because no state will be based on this one
+			diff_to_sibling: 1_000_000, // high number: laid out as a state no other is based on
 		};
 
 		self.services

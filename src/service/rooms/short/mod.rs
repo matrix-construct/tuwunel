@@ -4,13 +4,18 @@
 //! space. Event IDs and state keys have paired forward and reverse mappings. State hashes have a
 //! partial forward index and no reverse mapping; room IDs have only a forward mapping.
 
+#[cfg(test)]
+mod tests;
+
 use std::{borrow::Borrow, sync::Arc};
 
 use futures::{FutureExt, Stream, StreamExt, pin_mut};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::StateEventType};
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Result, err, implement, utils,
+	Err, Result, err, implement,
+	result::NotFound,
+	utils,
 	utils::{
 		IterStream, MutexMap,
 		hash::sha256::Digest,
@@ -304,7 +309,7 @@ where
 		.map(Deserialized::deserialized)
 }
 
-/// Resolves a state hash, allocating a compact identifier after an unsuccessful lookup.
+/// Resolves a state hash, allocating a compact identifier only when its mapping is missing.
 ///
 /// The returned boolean is `true` when the mapping already existed, in which case the callback is
 /// skipped. For a new identifier, `write_statediff` stages its associated state diff in the same
@@ -312,7 +317,9 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when `write_statediff` rejects the new state diff. Neither row is committed.
+/// Returns an error when a lookup fails other than by a missing mapping, so an unreadable row
+/// never mints a second identifier for its digest, or when `write_statediff` rejects the new state
+/// diff. Neither row is committed.
 ///
 /// # Panics
 ///
@@ -326,7 +333,11 @@ pub async fn get_or_create_shortstatehash<F>(
 where
 	F: FnOnce(&mut Txn, ShortStateHash) -> Result,
 {
-	if let Ok(shortstatehash) = self.get_shortstatehash(state_hash).await {
+	if let Some(shortstatehash) = self
+		.get_shortstatehash(state_hash)
+		.map(NotFound::present)
+		.await?
+	{
 		return Ok((shortstatehash, true));
 	}
 
@@ -349,7 +360,11 @@ where
 		.lock(state_hash)
 		.await;
 
-	if let Ok(shortstatehash) = self.get_shortstatehash(state_hash).await {
+	if let Some(shortstatehash) = self
+		.get_shortstatehash(state_hash)
+		.map(NotFound::present)
+		.await?
+	{
 		return Ok((shortstatehash, true));
 	}
 

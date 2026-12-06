@@ -7,7 +7,7 @@
 mod install;
 mod member;
 
-use std::{collections::btree_map::Entry, iter::once, sync::Arc};
+use std::{collections::btree_map::Entry, iter::once};
 
 use futures::future::join;
 use ruma::{
@@ -42,7 +42,6 @@ use crate::{
 		search::indexes,
 		short::ShortStateHash,
 		state::LocalState,
-		state_compressor::CompressedState,
 	},
 	transaction_ids::ClientTxn,
 };
@@ -60,9 +59,6 @@ pub(crate) struct Incoming<'a, Leafs> {
 
 	/// Replacement forward extremities.
 	pub(crate) new_room_leafs: Leafs,
-
-	/// State immediately preceding the event.
-	pub(crate) state_ids_compressed: Arc<CompressedState>,
 
 	/// Whether current-state authorization withheld acceptance.
 	pub(crate) soft_fail: bool,
@@ -141,13 +137,12 @@ type Band<'a> = SmallVec<[&'a EventId; 1]>;
 /// whose position is unavailable, such as an outlier.
 pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 
-/// Appends an incoming event with its locally resolved state snapshot.
+/// Appends an incoming event whose preceding state snapshot the caller recorded.
 ///
-/// The snapshot is recorded even when the event is soft-failed. A soft-failed
-/// event is not inserted into the accepted timeline, but its predecessors are
-/// marked referenced. Only a nonempty replacement extremity band is stored; an
-/// empty calculation, or a failed read of the stored band, preserves the prior
-/// band.
+/// A soft-failed event is not inserted into the accepted timeline, but its
+/// predecessors are marked referenced. Only a nonempty replacement extremity
+/// band is stored; an empty calculation, or a failed read of the stored band,
+/// preserves the prior band.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_incoming",
@@ -161,7 +156,6 @@ pub(crate) async fn append_incoming_pdu<'a, Leafs>(
 		pdu,
 		pdu_json,
 		new_room_leafs,
-		state_ids_compressed,
 		soft_fail,
 		shortstatehash,
 		state_lock,
@@ -170,13 +164,6 @@ pub(crate) async fn append_incoming_pdu<'a, Leafs>(
 where
 	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
 {
-	// The event's preceding snapshot is distinct from resolved current state.
-	// Store it before the timeline row; install current state before retirement.
-	self.services
-		.state
-		.set_event_state(&pdu.event_id, &pdu.room_id, state_ids_compressed)
-		.await?;
-
 	if soft_fail {
 		self.services
 			.pdu_metadata

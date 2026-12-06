@@ -1,28 +1,14 @@
-use std::{
-	borrow::Borrow,
-	collections::HashMap,
-	convert::identity,
-	iter::once,
-	sync::{
-		Arc, OnceLock,
-		atomic::{AtomicBool, Ordering},
-	},
-	time::Instant,
-};
+use std::{borrow::Borrow, collections::HashMap, iter::once, sync::Arc, time::Instant};
 
-use futures::{FutureExt, Stream, StreamExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
+	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	events::{StateEventType, room::member::MembershipState},
 	room_version_rules::RoomVersionRules,
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
-	utils::{
-		BoolExt, IterStream, OptionExt,
-		future::ExtExt,
-		stream::{BroadbandExt, ReadyExt},
-	},
+	utils::{BoolExt, IterStream, OptionExt, future::ExtExt, stream::TryReadyExt},
 	warn,
 };
 use tuwunel_matrix::{
@@ -83,8 +69,7 @@ struct Accepted<'a> {
 	compressed: &'a Arc<CompressedState>,
 
 	/// No other forward extremity survives the event's append, as counted
-	/// under the room's state lock before the extremity cap prunes any, and
-	/// every stored one read back.
+	/// under the room's state lock before the extremity cap prunes any.
 	sole_extremity: bool,
 
 	/// The event is soft-failed, so it never moves the room's state.
@@ -185,12 +170,12 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.joining_server(room_id, &incoming_pdu, soft_fail)
 		.await;
 
-	let (extremities, complete) = self
-		.surviving_extremities(room_id, &incoming_pdu)
-		.await;
+	let extremities = self
+		.compute_remaining_extremities(room_id, &incoming_pdu)
+		.await?;
 
-	// Before pruning: the cap can hide a branch, and a partial read rules none out.
-	let sole_extremity = complete && extremities.is_empty();
+	// Before pruning: the cap can hide a branch.
+	let sole_extremity = extremities.is_empty();
 
 	let extremities = self
 		.prune_extremities_over_cap(room_id, extremities, soft_fail)
@@ -209,12 +194,12 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.map(Arc::new)
 		.await;
 
-	// Memoize only complete local or fetched state after positional auth succeeds;
-	// soft-failed events cannot establish reusable state.
-	if matches!(resolved_via, ResolvedVia::Local | ResolvedVia::Fetch) && !soft_fail {
-		self.cache_resolved_state(room_id, incoming_pdu.event_id(), state_ids_compressed.clone())
-			.await;
-	}
+	// Only complete local or fetched state after positional auth succeeds is
+	// reusable; soft-failed events cannot establish it.
+	let reusable = matches!(resolved_via, ResolvedVia::Local | ResolvedVia::Fetch) && !soft_fail;
+
+	self.record_state_before(room_id, &incoming_pdu, &state_ids_compressed, reusable)
+		.await?;
 
 	let accepted = Accepted {
 		room_id,
@@ -231,6 +216,8 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	let shortstatehash = self
 		.prepare_accepted_state_after(accepted, &state_lock)
 		.await?;
+
+	drop(state_ids_compressed);
 
 	// We use the `state_at_event` instead of `state_after` so we accurately
 	// represent the state for this event.
@@ -251,7 +238,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 			pdu: &incoming_pdu,
 			pdu_json,
 			new_room_leafs: extremities,
-			state_ids_compressed,
 			soft_fail,
 			shortstatehash,
 			state_lock: &state_lock,
@@ -673,100 +659,41 @@ async fn compute_soft_fail(
 	Ok(soft_fail)
 }
 
-/// The room's forward extremities that stay beside an event received now, and
-/// whether every stored one read back.
+/// Returns the room's forward extremities that stay beside an event appended
+/// now: those it does not cite and no stored event references.
 ///
-/// A row that does not decode, or a failed cursor read, is left out of the
-/// survivors and answers `false`.
-#[implement(super::Service)]
-async fn surviving_extremities(
-	&self,
-	room_id: &RoomId,
-	incoming_pdu: &PduEvent,
-) -> (Vec<OwnedEventId>, bool) {
-	let complete = AtomicBool::new(true);
-	let candidates = self
-		.services
-		.state
-		.forward_extremities_checked(room_id)
-		.inspect_err(|error| {
-			complete.store(false, Ordering::Relaxed);
-			warn!(%room_id, %error, "Unreadable forward extremity.");
-		})
-		.ready_filter_map(Result::ok);
-
-	let extremities = self
-		.remaining_extremities(room_id, incoming_pdu, candidates)
-		.await;
-
-	(extremities, complete.into_inner())
-}
-
-/// The room's forward extremities that stay beside a client message signed
-/// outside the room's lock: those it does not cite and no stored event
-/// references.
+/// # Errors
 ///
-/// A stored row that does not decode, or a failed cursor read, returns its
-/// error, since the message's replacement of the frontier would drop that leaf
-/// unreferenced.
+/// A stored row that does not decode, a failed cursor read or a failed
+/// reference probe returns its error, since the event's replacement of the
+/// frontier would drop the unread leaf unreferenced.
 #[implement(super::Service)]
 pub(crate) async fn compute_remaining_extremities(
 	&self,
 	room_id: &RoomId,
 	incoming_pdu: &PduEvent,
 ) -> Result<Vec<OwnedEventId>> {
-	let first_error = OnceLock::new();
-	let candidates = self
+	trace!("Calculating extremities");
+	let extremities: Vec<_> = self
 		.services
 		.state
 		.forward_extremities_checked(room_id)
-		.map(|row| row.map_err(|error| first_error.set(error)).ok())
-		.ready_take_while(Option::is_some)
-		.ready_filter_map(identity);
-
-	let extremities = self
-		.remaining_extremities(room_id, incoming_pdu, candidates)
-		.await;
-
-	first_error
-		.into_inner()
-		.map_or(Ok(extremities), Err)
-}
-
-/// The candidates that stay beside an event appended now: those it does not
-/// cite and no stored event references.
-#[implement(super::Service)]
-async fn remaining_extremities<'a, Candidates>(
-	&self,
-	room_id: &RoomId,
-	incoming_pdu: &PduEvent,
-	candidates: Candidates,
-) -> Vec<OwnedEventId>
-where
-	Candidates: Stream<Item = &'a EventId> + Send,
-{
-	// Now we calculate the set of extremities this room has after the incoming
-	// event has been applied. We start with the previous extremities (aka leaves)
-	trace!("Calculating extremities");
-	let extremities: Vec<_> = candidates
-		.ready_filter(|&event_id| {
-			// Remove any that are referenced by this incoming event's prev_events
+		.ready_try_filter(|&event_id| {
 			!incoming_pdu
 				.prev_events()
 				.any(is_equal_to!(event_id))
 		})
-		.map(ToOwned::to_owned)
-		.broad_filter_map(async |event_id| {
-			// Only keep those extremities were not referenced yet
+		.map_ok(ToOwned::to_owned)
+		// Serial, so the error returned is the first unreadable entry's in scan order.
+		.try_filter_map(async |event_id| {
 			self.services
 				.pdu_metadata
 				.is_event_referenced(room_id, &event_id)
 				.await
-				.eq(&false)
-				.then_some(event_id)
+				.map(|referenced| referenced.is_false().then_some(event_id))
 		})
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	debug!(
 		retained = extremities.len(),
@@ -774,7 +701,34 @@ where
 		"Retained extremities checked against prev_events.",
 	);
 
-	extremities
+	Ok(extremities)
+}
+
+/// Records the state before an event ahead of its replay: memoized when it is
+/// reusable, and as the event's snapshot and association.
+///
+/// The event's preceding snapshot is distinct from resolved current state. A
+/// failed read of its identity refuses the event with nothing replayed; the memo
+/// is best effort.
+#[implement(super::Service)]
+async fn record_state_before(
+	&self,
+	room_id: &RoomId,
+	pdu: &PduEvent,
+	state: &Arc<CompressedState>,
+	reusable: bool,
+) -> Result {
+	if reusable {
+		self.cache_resolved_state(room_id, pdu.event_id(), state.clone())
+			.await;
+	}
+
+	self.services
+		.state
+		.set_event_state(pdu.event_id(), room_id, state.clone())
+		.await?;
+
+	Ok(())
 }
 
 /// Prepares the room's next current state when an accepted event moves it.
