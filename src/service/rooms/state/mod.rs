@@ -621,6 +621,24 @@ pub fn set_room_state(
 		.raw_aput::<BUFSIZE, _, _>(room_id, shortstatehash);
 }
 
+/// Stages into `txn` the room's current state hash, as [`Self::set_room_state`]
+/// sets it.
+///
+/// The pointer commits with the rest of the write, so an event and the state
+/// it installs become visible together. The guard is `room_id`'s state lock,
+/// held until the write commits.
+#[implement(Service)]
+pub fn stage_room_state(
+	&self,
+	mut txn: Txn,
+	room_id: &RoomId,
+	shortstatehash: u64,
+	_mutex_lock: &RoomMutexGuard,
+) -> Txn {
+	txn.insert_raw(&self.db.roomid_shortstatehash, room_id, shortstatehash.to_be_bytes());
+	txn
+}
+
 /// Fetches the auth events required from a room's current state.
 ///
 /// The required state keys are derived from the proposed event and room

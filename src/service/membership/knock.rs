@@ -49,6 +49,18 @@ use crate::{
 /// It is presentation data the user's client shows, never room state.
 type Summary = Vec<Raw<AnyStrippedStateEvent>>;
 
+/// A knock a resident server accepted: the event, parsed and as the JSON this
+/// server signed, with the room's version and the state the resident sent.
+///
+/// The state is unchecked; [`Service::knock_summary`] builds a remote knock's
+/// summary from it.
+struct Knocked {
+	pdu: PduEvent,
+	event: CanonicalJsonObject,
+	room_version_id: RoomVersionId,
+	resident_state: Vec<RawStrippedState>,
+}
+
 #[implement(Service)]
 // cross-crate codegen firewall
 #[async_noinline]
@@ -207,7 +219,8 @@ async fn knock_room_local_federation_fallback(
 	servers: &[OwnedServerName],
 	state_lock: &RoomMutexGuard,
 ) -> Result {
-	let (pdu, event, summary) = self
+	// The append records the room's own summary; the resident's goes unused.
+	let Knocked { pdu, event, .. } = self
 		.knock_over_federation(sender_user, room_id, reason, servers)
 		.await?;
 
@@ -215,9 +228,6 @@ async fn knock_room_local_federation_fallback(
 		.services
 		.timeline
 		.claim_event(pdu.event_id())
-		.await?;
-
-	self.record_knock(room_id, sender_user, &pdu, summary)
 		.await?;
 
 	info!("Appending room knock event locally");
@@ -244,8 +254,12 @@ async fn knock_room_helper_remote(
 ) -> Result {
 	info!("Knocking over federation.");
 
-	let (pdu, _, summary) = self
+	let Knocked { pdu, room_version_id, resident_state, .. } = self
 		.knock_over_federation(sender_user, room_id, reason, servers)
+		.await?;
+
+	let summary = self
+		.knock_summary(room_id, &room_version_id, &pdu, resident_state)
 		.await?;
 
 	self.record_knock(room_id, sender_user, &pdu, summary)
@@ -256,8 +270,8 @@ async fn knock_room_helper_remote(
 /// user's knock.
 ///
 /// Fails when this server does not support the remote room version. Returns the
-/// knock both parsed and as the JSON this server signed, with the room summary
-/// from the accepting server's response, as checked by [`Self::knock_summary`].
+/// knock with the accepting server's room state, unchecked: only a remote knock
+/// builds its summary from it, through [`Self::knock_summary`].
 #[implement(Service)]
 async fn knock_over_federation(
 	&self,
@@ -265,7 +279,7 @@ async fn knock_over_federation(
 	room_id: &RoomId,
 	reason: Option<String>,
 	servers: &[OwnedServerName],
-) -> Result<(PduEvent, CanonicalJsonObject, Summary)> {
+) -> Result<Knocked> {
 	let (make_knock_response, remote_server) = self
 		.make_knock_request(sender_user, room_id, servers)
 		.await?;
@@ -295,11 +309,12 @@ async fn knock_over_federation(
 	let pdu = PduEvent::from_object_and_eventid(&event_id, knock_event.clone())
 		.map_err(|e| err!(BadServerResponse("Invalid knock event PDU: {e:?}")))?;
 
-	let summary = self
-		.knock_summary(room_id, &room_version_id, &pdu, send_knock_response.knock_room_state)
-		.await?;
-
-	Ok((pdu, knock_event, summary))
+	Ok(Knocked {
+		pdu,
+		event: knock_event,
+		room_version_id,
+		resident_state: send_knock_response.knock_room_state,
+	})
 }
 
 #[implement(Service)]

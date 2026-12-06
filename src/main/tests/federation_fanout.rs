@@ -92,6 +92,7 @@ mod sign;
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
 
+#[expect(dead_code)] // Its stubs need neither the shared options nor a name.
 #[path = "fixture/stub.rs"]
 mod stub;
 

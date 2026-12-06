@@ -186,3 +186,6 @@ async fn acceptable(&self, room_id: &RoomId, user_id: &UserId, sender: &UserId) 
 
 	and5(invited, active, unsuspended, unlocked, permitted).await
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,6 @@
 use std::{fmt::Debug, iter::once, sync::Arc, time::Duration};
 
+use futures::FutureExt;
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	api::error::ErrorKind, event_id, events::StateEventType, room_id, server_name, user_id,
@@ -514,7 +515,8 @@ async fn promote(
 
 	let promotion = services
 		.event_handler
-		.upgrade_outlier_to_timeline_pdu(eval, pdu, from_value(event)?);
+		.upgrade_outlier_to_timeline_pdu(eval, pdu, from_value(event)?)
+		.boxed(); // size firewall
 
 	timeout(Duration::from_secs(10), promotion)
 		.await

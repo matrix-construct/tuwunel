@@ -1,4 +1,9 @@
-use std::{convert::identity, iter::repeat_n, pin::pin, sync::Arc};
+use std::{
+	convert::identity,
+	iter::{once, repeat_n},
+	pin::pin,
+	sync::Arc,
+};
 
 use futures::{
 	FutureExt, Stream, StreamExt,
@@ -73,8 +78,10 @@ pub struct Push {
 	verdicts: Verdicts,
 	thread_root: Option<OwnedEventId>,
 
-	/// A local sender's pushkeys, each owed a badge for the sender's reset.
-	badges: Pushkeys,
+	/// The pushkeys owed a badge, with their owners: a local sender's, for its
+	/// reset, and a local member's whom someone else removes, since that
+	/// member's badge no longer counts the room.
+	badges: Badges,
 }
 
 /// What an event's staged push owes once its write has committed.
@@ -165,33 +172,40 @@ type Increment<'a> = (&'a Arc<Map>, KeyBuf);
 /// A recipient's queued pushes; usually one.
 type Queued = SmallVec<[Destination; 1]>;
 
-/// A user's pushkeys; usually one.
-type Pushkeys = SmallVec<[String; 1]>;
+/// Pushkeys owed a badge, each with its owner; usually one.
+type Badges = SmallVec<[(OwnedUserId, String); 1]>;
+
+/// The membership a member event's content names, the rest left undecoded.
+#[derive(Deserialize)]
+struct Membership {
+	membership: MembershipState,
+}
 
 /// Evaluates every recipient's push rules against an event about to be
 /// appended.
 ///
 /// Evaluation only reads, before the append locks any counter or takes the
 /// event's count: the recipients, power levels, rules and pushers as they
-/// stand before the event's write. It also returns a local sender's pushkeys,
-/// for the badge the sender's reset owes.
+/// stand before the event's write. It also returns the pushkeys owed a badge.
+/// A local sender is owed one for its reset. When the prepared transition makes
+/// `departed`, a local user other than the sender, leave or bans it, that user
+/// is owed one too.
 #[implement(super::Service)]
 #[tracing::instrument(name = "evaluate", level = "debug", skip_all)]
-pub(crate) async fn evaluate(&self, pdu: &Pdu) -> Push {
+pub(crate) async fn evaluate(&self, pdu: &Pdu, departed: Option<&UserId>) -> Push {
 	let (room_id, sender) = (pdu.room_id(), pdu.sender());
 	let target = self.membership_target(pdu);
 
-	// Only local senders can own pushers.
-	let badges = self
-		.services
-		.globals
-		.user_is_local(sender)
-		.then_async(|| {
-			self.get_pushkeys(sender)
-				.map(ToOwned::to_owned)
-				.collect::<Pushkeys>()
+	// Only local users can own pushers; a sender's own departure owes no more.
+	let badges = once(sender)
+		.chain(departed.filter(|user| *user != sender))
+		.filter(|user| self.services.globals.user_is_local(user))
+		.stream()
+		.flat_map(|user| {
+			self.get_pushkeys(user)
+				.map(move |pushkey| (user.to_owned(), pushkey.to_owned()))
 		})
-		.unwrap_or_default();
+		.collect::<Badges>();
 
 	// Send generality
 	let (target, badges) = join(target, badges).boxed().await;
@@ -279,11 +293,6 @@ async fn membership_target<'a>(&self, pdu: &'a Pdu) -> Option<&'a UserId> {
 /// recipient ignores or blocks is withheld, matching what sync serves them.
 #[implement(super::Service)]
 async fn invite_notifiable(&self, pdu: &Pdu, user_id: &UserId) -> bool {
-	#[derive(Deserialize)]
-	struct Membership {
-		membership: MembershipState,
-	}
-
 	let is_invite = pdu
 		.get_content()
 		.is_ok_and(|content: Membership| content.membership == MembershipState::Invite);
@@ -457,8 +466,8 @@ pub(crate) fn highlighted<'a>(
 
 /// Stages an evaluated event's push in its write, under the counter locks
 /// [`Push::notified`] and [`Push::highlighted`] name: each recipient's counts
-/// and notification record, a queue row per queued destination, and a local
-/// sender's badge rows.
+/// and notification record, a queue row per queued destination, and the badge
+/// rows of a local sender and of a local member the event removes.
 ///
 /// A count is read through the write, so a pair the write already reset
 /// counts from zero. The caller holds what is returned through the commit,
@@ -590,26 +599,26 @@ fn stage_records(&self, txn: Txn, recipients: Vec<Recipient>, pdu_id: RawPduId) 
 		})
 }
 
-/// Stages a queue row per queued destination, and a badge row per pushkey of a
-/// local sender.
+/// Stages a queue row per queued destination, and a badge row per pushkey owed
+/// one.
 ///
 /// The caller holds the returned badge counts until the write has committed,
 /// so no badge row's count retires before the row exists.
 #[implement(super::Service)]
-fn stage_queues<Dests, Badges>(
+fn stage_queues<Dests, Owed>(
 	&self,
 	mut txn: Txn,
 	queued: Dests,
-	Placed { pdu, pdu_id }: Placed<'_>,
-	badges: Badges,
+	Placed { pdu_id, .. }: Placed<'_>,
+	badges: Owed,
 ) -> (Txn, Wakes, (Wakes, BadgeCounts))
 where
 	Dests: IntoIterator<Item = Destination>,
-	Badges: IntoIterator<Item = String>,
+	Owed: IntoIterator<Item = (OwnedUserId, String)>,
 {
 	let sending = &self.services.sending;
 	let alerts = sending.stage_pdu(&mut txn, queued, &pdu_id);
-	let badges = sending.stage_badges(&mut txn, pdu.sender(), badges);
+	let badges = sending.stage_badges(&mut txn, badges);
 
 	(txn, alerts, badges)
 }

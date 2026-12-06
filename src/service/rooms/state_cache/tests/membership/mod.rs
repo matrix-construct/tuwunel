@@ -35,8 +35,9 @@ use crate::{
 	Services,
 	account_data::{Revision, Updating},
 	test_utils::{
-		disabled_room_rules, fixture, membership_update, pdu_json, poll_once,
-		put_disabled_room_rules, save_room_state, set_membership, store_outlier, with_state_key,
+		disabled_room_rules, fixture, membership_update, pdu_json, poll_once, put_direct,
+		put_disabled_room_rules, put_predecessor_data, save_room_state, set_membership,
+		store_outlier, tags_event, with_state_key,
 	},
 };
 
@@ -97,7 +98,7 @@ async fn a_join_commits_its_rows_and_copies_in_one_write() -> Result {
 	let services = &fixture.services;
 
 	successor(services, new(), event_id!("$new-create"), old()).await?;
-	predecessor_data(services, alice()).await?;
+	put_predecessor_data(services, old(), alice()).await?;
 
 	let count = services.globals.next_count();
 	let join_count = *count;
@@ -164,34 +165,7 @@ fn new() -> &'static RoomId { room_id!("!new:localhost") }
 
 fn old() -> &'static RoomId { room_id!("!old:localhost") }
 
-/// Gives `user_id` tags in [`old`], an `m.direct` listing naming it and a
-/// disabled room push rule for it.
-///
-/// The rule is disabled so a copy shows whether its enabled state travelled.
-async fn predecessor_data(services: &Services, user_id: &UserId) -> Result {
-	services
-		.account_data
-		.update(Some(old()), user_id, RoomAccountDataEventType::Tag, &tags_event("u.work"))
-		.await?;
-
-	put_direct(services, user_id, &json!({ BOB: [old()] })).await?;
-	put_disabled_room_rules(services, user_id, [old()]).await
-}
-
 fn alice() -> &'static UserId { user_id!("@alice:localhost") }
-
-fn tags_event(tag: &str) -> JsonValue {
-	json!({ "type": "m.tag", "content": { "tags": { tag: {} } } })
-}
-
-async fn put_direct(services: &Services, user_id: &UserId, content: &JsonValue) -> Result {
-	let event = json!({ "type": "m.direct", "content": content });
-
-	services
-		.account_data
-		.update(None, user_id, event_type(&GlobalAccountDataEventType::Direct), &event)
-		.await
-}
 
 fn event_type(kind: &GlobalAccountDataEventType) -> RoomAccountDataEventType {
 	kind.to_string().into()
@@ -308,7 +282,7 @@ async fn concurrent_successor_joins_both_list_in_m_direct() -> Result {
 
 	successor(services, new(), event_id!("$new-create"), old()).await?;
 	successor(services, new_two, event_id!("$new-two-create"), old_two).await?;
-	put_direct(services, alice(), &json!({ BOB: [old(), old_two] })).await?;
+	put_direct(services, alice(), json!({ BOB: [old(), old_two] })).await?;
 
 	let (one, two) = (services.globals.next_count(), services.globals.next_count());
 	let updating = services.account_data.lock(alice()).await;
@@ -371,7 +345,7 @@ async fn a_join_parked_behind_a_client_write_merges_over_it() -> Result {
 
 	successor(services, new(), event_id!("$new-create"), old()).await?;
 	successor(services, new_two, event_id!("$new-two-create"), old()).await?;
-	put_direct(services, alice(), &json!({ BOB: [old()] })).await?;
+	put_direct(services, alice(), json!({ BOB: [old()] })).await?;
 	join_copying(services, new_two, alice()).await?;
 
 	let count = services.globals.next_count();
@@ -448,9 +422,9 @@ async fn a_client_replacement_after_the_join_wins() -> Result {
 	let replacement = json!({ "@dave:localhost": ["!dave:localhost"] });
 
 	successor(services, new(), event_id!("$new-create"), old()).await?;
-	put_direct(services, alice(), &json!({ BOB: [old()] })).await?;
+	put_direct(services, alice(), json!({ BOB: [old()] })).await?;
 	join_copying(services, new(), alice()).await?;
-	put_direct(services, alice(), &replacement).await?;
+	put_direct(services, alice(), replacement.clone()).await?;
 
 	assert_eq!(direct(services, alice()).await?, replacement);
 
@@ -543,7 +517,7 @@ async fn only_a_flagged_join_copies_the_push_rule_and_a_rejoin_copies_it_again()
 	let account_data = &services.account_data;
 
 	successor(services, new(), event_id!("$new-create"), old()).await?;
-	predecessor_data(services, alice()).await?;
+	put_predecessor_data(services, old(), alice()).await?;
 	set_membership(services, new(), alice(), MembershipState::Join).await?;
 
 	assert!(!has_rule(services, alice(), new()).await?, "an unflagged join copied the rule");

@@ -26,6 +26,8 @@ use super::{
 };
 use crate::delayed_events::Event;
 
+mod departure;
+
 const SECRET: &str = "livekit-test-secret";
 const URL: &str = "wss://livekit.example.com";
 
