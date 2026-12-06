@@ -27,6 +27,11 @@ pub(crate) use prune::prune_goal;
 /// Callers use these types to report pruning effects and select path-specific
 /// behavior.
 pub use prune::{PruneSummary, Trigger};
+/// Membership replay for a forced state.
+///
+/// The federation path prepares a replay with the room's next state and stages
+/// it in the accepted event's write.
+pub(crate) use replay::{Events, Joins, Replay, StagedReplay};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, UserId,
 	events::{
@@ -104,6 +109,11 @@ type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
 /// guard when the same operation needs all three.
 pub type RoomMutexGuard = MutexMapGuard<OwnedRoomId, ()>;
 type ForwardExtremities = SmallVec<[OwnedEventId; 1]>;
+
+/// Local users a forced state's replay makes leave the room or bans.
+///
+/// A replay usually departs nobody, and rarely more than one.
+type Departed<'a> = SmallVec<[&'a UserId; 1]>;
 
 /// A local event's state, prepared ahead of the event's write.
 ///
@@ -235,21 +245,31 @@ pub(crate) async fn prepare_force_state<'a>(
 	_state_lock: &'a RoomMutexGuard,
 ) -> Result {
 	let events = self.replay_events(statediffnew).await?;
-	let replay = self.prepare_replay(room_id, &events).await?;
+	let replay = self
+		.prepare_replay(room_id, &events, None)
+		.await?;
 
 	if replay.is_empty() {
 		return Ok(());
 	}
 
-	let replay = self.read_replay_copies(replay).await;
-	let (txn, staged) = self
+	let replay = self.read_replay_copies(replay, None).await;
+	let (txn, staged, count) = self
 		.stage_replay(self.services.db.txn(), replay)
 		.await;
 
 	txn.execute();
 
-	self.finish_replay(staged)
-		.await
+	// Before the count retires and wakes the obligations runner, so it reads no
+	// stale appservice answer.
+	let departed = self
+		.finish_replay(staged, Departed::new(), with_departed)
+		.await;
+
+	drop(count);
+
+	departed
+		.into_iter()
 		.stream()
 		.for_each_concurrent(automatic_width(), async |departed| {
 			self.services
@@ -262,6 +282,11 @@ pub(crate) async fn prepare_force_state<'a>(
 		.await;
 
 	Ok(())
+}
+
+fn with_departed<'a>(mut departed: Departed<'a>, user_id: &'a UserId) -> Departed<'a> {
+	departed.push(user_id);
+	departed
 }
 
 /// Installs a prepared state snapshot and invalidates its hierarchy summary.
@@ -284,8 +309,9 @@ pub(crate) fn install_force_state(
 /// Associates an event with a complete compressed state snapshot.
 ///
 /// The snapshot hash is reused when known; otherwise a short state hash and a
-/// delta from the room's current snapshot are stored together. This records the
-/// event's state without advancing the room's current state.
+/// delta from the room's current snapshot are stored together. The association
+/// then commits in its own write. This records the event's state without
+/// advancing the room's current state.
 ///
 /// # Errors
 ///
@@ -293,23 +319,63 @@ pub(crate) fn install_force_state(
 /// or a failure to load an existing pointer's snapshot chain, returns before
 /// either the snapshot or the association is written.
 #[implement(Service)]
-#[tracing::instrument(
-	name = "set",
-	level = "debug",
-	skip(self, state_ids_compressed),
-	fields(
-		count = ?self.services.globals.pending_count(),
-	)
-)]
 pub async fn set_event_state(
 	&self,
 	event_id: &EventId,
 	room_id: &RoomId,
 	state_ids_compressed: Arc<CompressedState>,
 ) -> Result<ShortStateHash> {
+	let (shorteventid, shortstatehash) = self
+		.prepare_event_state(event_id, room_id, &state_ids_compressed)
+		.await?;
+
+	self.put_event_state((shorteventid, shortstatehash));
+
+	Ok(shortstatehash)
+}
+
+/// Writes an event's association with the snapshot before it, alone.
+#[implement(Service)]
+pub(crate) fn put_event_state(
+	&self,
+	(shorteventid, shortstatehash): (ShortEventId, ShortStateHash),
+) {
 	const KEY_LEN: usize = size_of::<ShortEventId>();
 	const VAL_LEN: usize = size_of::<ShortStateHash>();
 
+	self.db
+		.shorteventid_shortstatehash
+		.aput::<KEY_LEN, VAL_LEN, _, _>(shorteventid, shortstatehash);
+}
+
+/// Prepares an event's association with a complete compressed state snapshot,
+/// ahead of the write that stages it.
+///
+/// The event's short ID is created when absent. The snapshot hash is reused
+/// when known; otherwise a short state hash and a delta from the room's current
+/// snapshot are stored together. The short ID and the snapshot each commit
+/// before the caller stages the event's association. Returns the event's short ID and the snapshot's short state hash.
+///
+/// # Errors
+///
+/// A missing digest mapping or room pointer is allowed. Any other lookup error,
+/// or a failure to load an existing pointer's snapshot chain, returns before
+/// the snapshot is written.
+#[implement(Service)]
+#[tracing::instrument(
+	name = "prepare_event",
+	level = "debug",
+	skip(self, state_ids_compressed),
+	fields(
+		count = ?self.services.globals.pending_count(),
+	)
+)]
+pub(crate) async fn prepare_event_state(
+	&self,
+	event_id: &EventId,
+	room_id: &RoomId,
+	state_ids_compressed: &Arc<CompressedState>,
+) -> Result<(ShortEventId, ShortStateHash)> {
 	let shorteventid = self
 		.services
 		.short
@@ -325,11 +391,7 @@ pub async fn set_event_state(
 		.map(NotFound::present)
 		.await?
 	{
-		self.db
-			.shorteventid_shortstatehash
-			.aput::<KEY_LEN, VAL_LEN, _, _>(shorteventid, shortstatehash);
-
-		return Ok(shortstatehash);
+		return Ok((shorteventid, shortstatehash));
 	}
 
 	let previous_shortstatehash = self
@@ -346,32 +408,49 @@ pub async fn set_event_state(
 		| None => Vec::new(),
 	};
 
-	let (statediffnew, statediffremoved) = if let Some(parent_stateinfo) = states_parents.last() {
-		let statediffnew: CompressedState = state_ids_compressed
-			.difference(&parent_stateinfo.full_state)
-			.copied()
-			.collect();
+	// Only the writer creating the snapshot computes its delta.
+	let delta = || {
+		states_parents
+			.last()
+			.map(|parent_stateinfo| {
+				let statediffnew: CompressedState = state_ids_compressed
+					.difference(&parent_stateinfo.full_state)
+					.copied()
+					.collect();
 
-		let statediffremoved: CompressedState = parent_stateinfo
-			.full_state
-			.difference(&state_ids_compressed)
-			.copied()
-			.collect();
+				let statediffremoved: CompressedState = parent_stateinfo
+					.full_state
+					.difference(state_ids_compressed)
+					.copied()
+					.collect();
 
-		(Arc::new(statediffnew), Arc::new(statediffremoved))
-	} else {
-		(state_ids_compressed, Arc::new(CompressedState::new()))
+				(Arc::new(statediffnew), Arc::new(statediffremoved))
+			})
+			.unwrap_or_else(|| (state_ids_compressed.clone(), Arc::new(CompressedState::new())))
 	};
 
 	let shortstatehash = self
-		.store_snapshot(&state_hash, &states_parents, || (statediffnew, statediffremoved))
+		.store_snapshot(&state_hash, &states_parents, delta)
 		.await?;
 
-	self.db
-		.shorteventid_shortstatehash
-		.aput::<KEY_LEN, VAL_LEN, _, _>(shorteventid, shortstatehash);
+	Ok((shorteventid, shortstatehash))
+}
 
-	Ok(shortstatehash)
+/// Stages an event's association with the snapshot before it.
+///
+/// The caller commits the returned write, so the association becomes visible
+/// together with the write's other staged rows.
+#[implement(Service)]
+pub(crate) fn stage_event_state(
+	&self,
+	mut txn: Txn,
+	shorteventid: ShortEventId,
+	shortstatehash: ShortStateHash,
+) -> Txn {
+	let association = &self.db.shorteventid_shortstatehash;
+
+	txn.insert_raw(association, shorteventid.to_be_bytes(), shortstatehash.to_be_bytes());
+	txn
 }
 
 /// Returns a compressed state with an event applied.
@@ -595,22 +674,27 @@ pub fn stage_local_state(&self, txn: Txn, state: LocalState) -> (Txn, StagedStat
 #[implement(Service)]
 fn stage_state_rows(
 	&self,
-	mut txn: Txn,
+	txn: Txn,
 	shorteventid: ShortEventId,
 	before: Option<ShortStateHash>,
 	delta: Option<(ShortStateHash, StateDiff)>,
 ) -> Txn {
-	if let Some(before) = before {
-		let association = &self.db.shorteventid_shortstatehash;
+	let txn = match before {
+		| Some(before) => self.stage_event_state(txn, shorteventid, before),
+		| None => txn,
+	};
 
-		txn.insert_raw(association, shorteventid.to_be_bytes(), before.to_be_bytes());
+	match delta {
+		| None => txn,
+		| Some((shortstatehash, diff)) => self.stage_statediff(txn, shortstatehash, &diff),
 	}
+}
 
-	if let Some((shortstatehash, diff)) = delta {
-		self.services
-			.state_compressor
-			.save_statediff(&mut txn, shortstatehash, &diff);
-	}
+#[implement(Service)]
+fn stage_statediff(&self, mut txn: Txn, shortstatehash: ShortStateHash, diff: &StateDiff) -> Txn {
+	self.services
+		.state_compressor
+		.save_statediff(&mut txn, shortstatehash, diff);
 
 	txn
 }

@@ -8,9 +8,13 @@ use std::{borrow::Cow, sync::Arc};
 use futures::TryFutureExt;
 use ruma::{
 	EventId, RoomId, UserId,
-	events::{GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType},
+	events::{
+		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
+		push_rules::{PushRulesEvent, PushRulesEventContent},
+	},
+	push::Ruleset,
 };
-use serde_json::{Map, Value as JsonValue, json};
+use serde_json::{Map, Value as JsonValue, json, to_value};
 use tuwunel_core::Result;
 
 use super::{bob, pdu_json, save_room_state, store_outlier, with_state_key};
@@ -116,6 +120,49 @@ where
 		.account_data
 		.update(None, user_id, event_type, &disabled_room_rules(rooms))
 		.await
+}
+
+/// Gives `user_id` the server's default push rules and one more override, of
+/// the highest priority, deciding any event in a room of `count` joined members
+/// with `actions`.
+///
+/// The write replaces the user's global push-rules event.
+pub(crate) async fn put_member_count_rule(
+	services: &Services,
+	user_id: &UserId,
+	count: u64,
+	actions: &JsonValue,
+) -> Result {
+	let rules = PushRulesEvent {
+		content: PushRulesEventContent { global: Ruleset::server_default(user_id) },
+	};
+
+	let rule = json!({
+		"rule_id": "member_count",
+		"default": false,
+		"enabled": true,
+		"conditions": [{ "kind": "room_member_count", "is": count.to_string() }],
+		"actions": actions,
+	});
+
+	let event = with_override(to_value(rules)?, rule);
+	let event_type = GlobalAccountDataEventType::PushRules
+		.to_cow_str()
+		.into();
+
+	services
+		.account_data
+		.update(None, user_id, event_type, &event)
+		.await
+}
+
+fn with_override(mut event: JsonValue, rule: JsonValue) -> JsonValue {
+	event["content"]["global"]["override"]
+		.as_array_mut()
+		.expect("the default rules hold overrides")
+		.insert(0, rule);
+
+	event
 }
 
 /// Builds a push-rules event containing only disabled room rules, one per

@@ -4,6 +4,7 @@
 
 mod crash;
 mod departure;
+mod replay;
 
 use std::{
 	iter::once,
@@ -32,7 +33,7 @@ use ruma::{
 use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tokio::time::sleep;
 use tuwunel_core::{Result, config::Figment, utils::stream::TryIgnore};
-use tuwunel_database::{Deserialized, Json, serialize_to_vec};
+use tuwunel_database::{Deserialized, serialize_to_vec};
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent, RawPduId};
 
 use super::{AtCommit, queued};
@@ -41,7 +42,8 @@ use crate::{
 	rooms::timeline::RoomMutexGuard,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		Redaction, alice, bob, fixture, invite, poll_once, redact, released_after, send,
+		Redaction, alice, bob, fixture, http_pusher, invite, poll_once, put_pusher, queue_prefix,
+		redact, released_after, send,
 	},
 };
 
@@ -859,32 +861,8 @@ async fn room_with(
 	Ok(())
 }
 
-fn http_pusher(services: &Services, user: &UserId, pushkey: &str) {
-	let data = json!({ "url": "https://gateway.test/_matrix/push/v1/notify" });
-
-	put_pusher(services, user, "http", pushkey, &data);
-}
-
 fn email_pusher(services: &Services, user: &UserId, address: &str) {
 	put_pusher(services, user, "email", address, &json!({}));
-}
-
-fn put_pusher(services: &Services, user: &UserId, kind: &str, pushkey: &str, data: &JsonValue) {
-	let pusher = json!({
-		"kind": kind,
-		"app_id": "org.example.app",
-		"pushkey": pushkey,
-		"app_display_name": "Tuwunel Test",
-		"device_display_name": pushkey,
-		"lang": "en",
-		"data": data,
-	});
-
-	services
-		.pusher
-		.db
-		.senderkey_pusher
-		.put((user, pushkey), Json(pusher));
 }
 
 fn mention(user: &UserId) -> JsonValue {
@@ -946,10 +924,6 @@ async fn queue_rows(services: &Services, prefix: &[u8]) -> Vec<QueueRow> {
 		.map(|(key, value)| (key.to_vec(), value.to_vec()))
 		.collect()
 		.await
-}
-
-fn queue_prefix(user: &UserId, pushkey: &str) -> Vec<u8> {
-	[b"$", user.as_bytes(), &[0xFF], pushkey.as_bytes(), &[0xFF]].concat()
 }
 
 /// Gives the user's highest-priority override rule `actions`, enabling it so

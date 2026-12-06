@@ -28,7 +28,7 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-use self::member::PreparedMember;
+use self::{install::Installed, member::PreparedMember};
 use super::{
 	BorrowedText, MessageBody, RoomMutexGuard, bias_count,
 	redact::{Redaction, StagingContext},
@@ -40,16 +40,17 @@ use crate::{
 		obligations::{Audience, Effect, Staging},
 		read_receipt::PrivateRead,
 		search::indexes,
-		short::ShortStateHash,
-		state::LocalState,
+		short::{ShortEventId, ShortStateHash},
+		state::{Joins, LocalState, Replay},
 	},
 	transaction_ids::ClientTxn,
 };
 
 /// Inputs for admitting a federated event to the timeline.
 ///
-/// Event state precedes the event, while current state is installed after its
-/// accepted row exists and before its stream position becomes visible.
+/// An accepted event commits its state in the event's write. For a soft-failed
+/// event, the caller recorded the association with its preceding snapshot
+/// before the append.
 pub(crate) struct Incoming<'a, Leafs> {
 	/// Event being admitted.
 	pub(crate) pdu: &'a PduEvent,
@@ -60,14 +61,45 @@ pub(crate) struct Incoming<'a, Leafs> {
 	/// Replacement forward extremities.
 	pub(crate) new_room_leafs: Leafs,
 
-	/// Whether current-state authorization withheld acceptance.
-	pub(crate) soft_fail: bool,
-
-	/// Prepared current state for an accepted state event.
-	pub(crate) shortstatehash: Option<ShortStateHash>,
+	/// The accepted event's state; none when current-state authorization
+	/// withheld acceptance.
+	pub(crate) state: Option<IncomingState<'a>>,
 
 	/// Guard serializing the room's state transition.
 	pub(crate) state_lock: &'a RoomMutexGuard,
+}
+
+/// An accepted federated event's state, prepared under the room's state lock
+/// and staged in the event's write.
+///
+/// The snapshots are written ahead, being addressed by their digest; the
+/// event's association with its snapshot, the replay's memberships and the
+/// room's state pointer commit with the event.
+pub(crate) struct IncomingState<'a> {
+	/// The event's short ID.
+	pub(crate) shorteventid: ShortEventId,
+
+	/// The snapshot before the event, associated with it in its write.
+	pub(crate) before: ShortStateHash,
+
+	/// The room's next snapshot, when the event moves the room's state.
+	pub(crate) after: Option<ShortStateHash>,
+
+	/// The membership transitions the next snapshot adds, to replay.
+	///
+	/// The event's own member is left out: the append applies that member's
+	/// transition at the event's position.
+	pub(crate) replay: Option<Replay<'a>>,
+
+	/// The joined-member changes push evaluates the event against.
+	///
+	/// For a member event, push includes the target's membership change even
+	/// though the replay skips that user.
+	pub(crate) joins: Joins<'a>,
+
+	/// Whether the event leaves the soft-failed set, its markers deleted in its
+	/// write.
+	pub(crate) promoted: bool,
 }
 
 /// Inputs for placing an accepted event in the timeline.
@@ -83,7 +115,7 @@ pub(super) struct Append<'a, Leafs> {
 	pub(super) leafs: Leafs,
 
 	/// The room state the event installs.
-	pub(super) install: Install,
+	pub(super) install: Install<'a>,
 
 	/// The local request's transaction, answered with the event's ID in the
 	/// event's own write.
@@ -102,12 +134,15 @@ pub(super) struct Append<'a, Leafs> {
 ///
 /// `Written(None)` installs nothing, leaving the room's state pointer as it
 /// is.
-pub(super) enum Install {
+pub(super) enum Install<'a> {
 	/// A snapshot whose rows the caller wrote ahead of the append, or none.
 	Written(Option<ShortStateHash>),
 
 	/// A local event's state, staged in the event's own write.
 	Local(LocalState),
+
+	/// An accepted federated event's state, staged in the event's own write.
+	Incoming(IncomingState<'a>),
 }
 
 /// An accepted event's write: the event's own rows and records, and what a
@@ -137,12 +172,16 @@ type Band<'a> = SmallVec<[&'a EventId; 1]>;
 /// whose position is unavailable, such as an outlier.
 pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 
-/// Appends an incoming event whose preceding state snapshot the caller recorded.
+/// Appends an incoming event whose state the caller prepared.
 ///
-/// A soft-failed event is not inserted into the accepted timeline, but its
-/// predecessors are marked referenced. Only a nonempty replacement extremity
-/// band is stored; an empty calculation, or a failed read of the stored band,
-/// preserves the prior band.
+/// The snapshots are written ahead. An accepted event's association with its
+/// preceding snapshot, its membership replay and any update of the room's state
+/// pointer commit in the event's write, as [`Self::append_pdu`] describes for
+/// the rest. A soft-failed event, whose state the caller
+/// recorded, is not inserted into the accepted timeline, but its predecessors
+/// are marked referenced. Only a nonempty replacement extremity band is stored;
+/// an empty calculation, or a failed read of the stored band, preserves the
+/// prior band.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_incoming",
@@ -156,15 +195,14 @@ pub(crate) async fn append_incoming_pdu<'a, Leafs>(
 		pdu,
 		pdu_json,
 		new_room_leafs,
-		soft_fail,
-		shortstatehash,
+		state,
 		state_lock,
 	}: Incoming<'a, Leafs>,
 ) -> Result<Option<RawPduId>>
 where
 	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
 {
-	if soft_fail {
+	let Some(state) = state else {
 		self.services
 			.pdu_metadata
 			.mark_as_referenced(&pdu.room_id, pdu.prev_events.iter().map(AsRef::as_ref));
@@ -181,10 +219,18 @@ where
 		}
 
 		return Ok(None);
-	}
+	};
 
 	let pdu_id = self
-		.append_pdu(pdu, pdu_json, new_room_leafs, shortstatehash, state_lock)
+		.append_pdu_with(Append {
+			pdu,
+			pdu_json,
+			leafs: new_room_leafs,
+			install: Install::Incoming(state),
+			client_txn: None,
+			audience: None,
+			state_lock,
+		})
 		.await?;
 
 	Ok(Some(pdu_id))
@@ -345,9 +391,20 @@ where
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await;
-	let departed = member.as_ref().and_then(PreparedMember::departed);
+	let departed = member
+		.as_ref()
+		.and_then(PreparedMember::departed)
+		.into_iter()
+		.chain(install.departed());
 
-	let push = self.services.pusher.evaluate(pdu, departed).await;
+	// Push selects the counter locks, which precede the replay's staging, so it
+	// reads the members the replay changes from its preparation.
+	let push = self
+		.services
+		.pusher
+		.evaluate(pdu, departed, install.joins())
+		.await;
+
 	let redaction = self
 		.prepare_redaction(pdu, shortroomid, push.thread_root())
 		.await;
@@ -371,14 +428,21 @@ where
 		.lock_counter_classes(notified, highlighted)
 		.await;
 
-	// The leaf account data lock, before the count, so no count waits on it.
-	let member = member
-		.map_async(|member| self.read_member_copies(member))
+	// The leaf account data locks, before any count, so no count waits on one.
+	let (install, member) = self.read_copies(install, member).await;
+
+	// A new snapshot's or the replay's counts after every lock, so their permits
+	// never wait on one, and before the event's count, so they sort first.
+	let (txn, installed) = self
+		.stage_install(txn, install, shortroomid, pdu.event_id())
 		.await;
 
-	// A new snapshot's count after every lock, so its permit never waits on one,
-	// and before the event's count, so the snapshot sorts first.
-	let (txn, shortstatehash, state_count) = self.stage_install(txn, install);
+	let Installed {
+		shortstatehash,
+		count: state_count,
+		replay,
+	} = installed;
+
 	let next_count = self.services.globals.next_count();
 	let reset = Reset {
 		user_id,
@@ -457,10 +521,18 @@ where
 		self.finish_member(pdu, member).await;
 	}
 
+	// The event's push staged the badges of the local users the replay removed.
+	if let Some(replay) = replay {
+		self.services
+			.state
+			.finish_replay(replay, (), |(), _| ())
+			.await;
+	}
+
 	let effects = member_prepared.and(self.maybe_queue_admin_command(pdu).await);
 
-	// Retires the snapshot's count, the oldest, then the event's, which wakes the
-	// runner for the records staged under it.
+	// Retires the snapshot's or the replay's oldest count, then the event's, which
+	// wakes the runner for the records staged under it.
 	drop(state_count);
 	drop(staging);
 
@@ -492,15 +564,16 @@ where
 ///
 /// The replaced event is read once from the event's own state snapshot and is
 /// dropped on return, so it holds no place across the append's later awaits.
-/// A local event's snapshot is the one its state was prepared on, whose
-/// association with the event is staged, not yet stored.
+/// For local and accepted federated events, the append has yet to store the
+/// event's association with its prepared snapshot. On a branch, that snapshot
+/// can differ from the room's current state.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn read_replaced(
 	&self,
 	pdu: &PduEvent,
 	pdu_json: CanonicalJsonObject,
-	install: &Install,
+	install: &Install<'_>,
 ) -> Result<(CanonicalJsonObject, ReplacedJoin)> {
 	let state_key = pdu.state_key();
 	let prev_state = state_key
@@ -525,11 +598,12 @@ async fn prev_state(
 	&self,
 	pdu: &PduEvent,
 	state_key: &str,
-	install: &Install,
+	install: &Install<'_>,
 ) -> Option<PduEvent> {
 	let event_id = pdu.event_id();
 	let shortstatehash = match install {
 		| Install::Local(state) => state.before(),
+		| Install::Incoming(state) => Some(state.before),
 		| Install::Written(_) => self
 			.services
 			.state

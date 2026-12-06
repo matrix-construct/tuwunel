@@ -12,7 +12,7 @@ use std::{
 };
 
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, OwnedUserId, RoomId, UserId, event_id,
+	CanonicalJsonObject, OwnedEventId, OwnedUserId, RoomId, event_id,
 	events::room::member::MembershipState, room_id,
 };
 use serde::Deserialize;
@@ -20,13 +20,12 @@ use serde_json::{from_value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::pdu::{PduEvent, RawPduId};
 
-use super::{
-	RECIPIENT_HTTP, alice, badge_after, bob, build, http_pusher, queue_prefix, queue_rows,
-	room_with,
-};
+use super::{RECIPIENT_HTTP, alice, badge_after, bob, build, http_pusher, room_with};
 use crate::{
 	Services,
-	test_utils::{fixture, membership, membership_update, pdu_json, poll_once, with_state_key},
+	test_utils::{
+		badges, fixture, membership, membership_update, pdu_json, poll_once, with_state_key,
+	},
 };
 
 /// Records whether a user's pusher has a badge queued when an event's row is
@@ -180,17 +179,6 @@ async fn bob_with_pusher(services: &Services, room: &RoomId) -> Result {
 	http_pusher(services, bob(), RECIPIENT_HTTP);
 
 	Ok(())
-}
-
-/// Counts the badge rows queued for the user's pushkey.
-///
-/// A badge row holds the single byte `0x03`.
-async fn badges(services: &Services, user: &UserId, pushkey: &str) -> usize {
-	queue_rows(services, &queue_prefix(user, pushkey))
-		.await
-		.iter()
-		.filter(|(_, value)| value.as_slice().eq(&[0x03]))
-		.count()
 }
 
 impl Wake for BadgedAtRow {

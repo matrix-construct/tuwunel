@@ -58,7 +58,7 @@ use tuwunel_matrix::{
 /// Timeline consumers use these alongside the service's directional streams.
 pub use self::pdus::{PdusIterItem, bias_count};
 pub(crate) use self::{
-	append::Incoming,
+	append::{Incoming, IncomingState},
 	checked::{Mapped, Position},
 	redact::Restoration,
 };

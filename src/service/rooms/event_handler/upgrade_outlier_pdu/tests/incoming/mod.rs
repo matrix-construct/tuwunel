@@ -1,0 +1,532 @@
+//! An accepted federated event's state commits in the event's own write.
+//!
+//! In the branch most of these tests build, the room's invite-only rules first
+//! soft-fail a remote join. When the branch's public join rules win resolution,
+//! the write accepting the rules change replays the join.
+
+mod departure;
+
+use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id, user_id};
+use serde_json::{Value as JsonValue, json, to_value};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{result::NotFound, u64_from_bytes},
+};
+use tuwunel_database::{keyval::KeyBuf, serialize_key};
+
+use super::{SignedEvent, bob, remote};
+use crate::{
+	Services,
+	test_utils::{
+		aggregate_count, alice, fixture, one_write, put_member_count_rule, put_predecessor_data,
+		readable, receive, remote_create, remote_key, remote_signed, signed, timeline_room,
+	},
+};
+
+/// A room this server follows from a remote creator, with a soft-failed join on
+/// a branch.
+///
+/// The room's join rules went invite-only while a remote user's branch kept
+/// them public, so the join that branch carries fails against the room's.
+struct Branch {
+	/// The branch's join, which this server soft-failed.
+	join: OwnedEventId,
+
+	/// The public join rules the branch kept.
+	public: OwnedEventId,
+
+	/// The creator's change of the join rules to public on the branch, signed
+	/// and not yet received.
+	change: SignedEvent,
+}
+
+/// A member event for [`member_event`] to build: `sender` sets `target`'s
+/// `membership` in `room`, following `prev`.
+struct MemberEvent<'a> {
+	room: &'a RoomId,
+	sender: &'a UserId,
+	target: &'a UserId,
+	membership: &'a str,
+	prev: &'a OwnedEventId,
+	auth: &'a [&'a OwnedEventId],
+	depth: u64,
+	ts: u64,
+}
+
+/// The join rules change on a branch commits, in one write, its own row and
+/// association, the branch's join it replays with the room's rebuilt count,
+/// the room's new state, and the deletes of its soft-fail marker and withheld
+/// candidate.
+///
+/// Every probe checks all of them at its row's first notification, so any of
+/// them committed in a write of its own fails a probe.
+#[tokio::test]
+async fn an_accepted_branch_commits_its_replay_with_the_event() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!branch:remote.example");
+	let Branch { change, .. } = branch(services, room).await?;
+	let change_id = change.0.clone();
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(&change_id)
+		.await;
+
+	let association = KeyBuf::from_slice(&shorteventid.to_be_bytes());
+	let candidate = serialize_key((shortroomid, &*change_id, 0_u8))?;
+	let before = pointer(services, room);
+
+	services
+		.pdu_metadata
+		.mark_event_soft_failed(&change_id);
+
+	services.db["roomid_softfailedsticky"].insert(&candidate, u64::MAX.to_be_bytes());
+
+	let room_bytes = room.as_bytes();
+	let event_bytes = change_id.as_bytes();
+	let rows = [
+		("eventid_pduid", KeyBuf::from_slice(event_bytes)),
+		("shorteventid_shortstatehash", association.clone()),
+		("roomuserid_joined", serialize_key((room, dave()))?),
+		("roomid_joinedcount", KeyBuf::from_slice(room_bytes)),
+		("roomid_shortstatehash", KeyBuf::from_slice(room_bytes)),
+		("softfailedeventids", KeyBuf::from_slice(event_bytes)),
+		("roomid_softfailedsticky", candidate.clone()),
+	];
+
+	let received = async {
+		receive(services, remote(), room, change)
+			.await
+			.map(drop)
+	};
+
+	let seen = one_write(services, &rows, received, move |services| {
+		let present = |map: &str, key: &[u8]| services.db[map].get_blocking(key).is_ok();
+		let event_bytes = change_id.as_bytes();
+
+		present("eventid_pduid", event_bytes)
+			&& present("shorteventid_shortstatehash", &association)
+			&& readable(services, "roomuserid_joined", (room, dave()))
+			&& aggregate_count(services, "roomid_joinedcount", room) == Some(2)
+			&& pointer(services, room) != before
+			&& !present("softfailedeventids", event_bytes)
+			&& !present("roomid_softfailedsticky", &candidate)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true); 7], "a row of the event's state outside its write");
+
+	Ok(())
+}
+
+/// The change's `unsigned` names the join rules its own state replaced.
+///
+/// On the branch, the change replaces the public rules the join followed. The
+/// room's current state holds the invite-only rules, which a read of the
+/// room's state rather than the event's would name instead.
+#[tokio::test]
+async fn an_accepted_branch_fills_unsigned_from_its_own_state() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unsigned:remote.example");
+	let Branch { public, change, .. } = branch(services, room).await?;
+	let change_id = change.0.clone();
+
+	receive(services, remote(), room, change).await?;
+
+	let stored = to_value(services.timeline.get_pdu_json(&change_id).await?)?;
+	let unsigned = &stored["unsigned"];
+
+	assert_eq!(
+		unsigned["replaces_state"],
+		json!(public),
+		"the replaced join rules are the branch's"
+	);
+
+	assert_eq!(unsigned["prev_content"], json!({ "join_rule": "public" }), "with their content");
+	assert_eq!(unsigned["prev_sender"], json!(bob()), "and their sender");
+
+	Ok(())
+}
+
+/// The replay's count stays unretired when its member's row first notifies.
+///
+/// No reader following the retired frontier then reaches the row before the
+/// event's write commits.
+#[tokio::test]
+async fn the_replays_count_is_held_until_the_events_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!held:remote.example");
+	let Branch { change, .. } = branch(services, room).await?;
+	let joined = serialize_key((room, dave()))?;
+	let rows = [("roomuserid_joined", joined.clone())];
+	let received = async {
+		receive(services, remote(), room, change)
+			.await
+			.map(drop)
+	};
+
+	let seen = one_write(services, &rows, received, move |services| {
+		services.db["roomuserid_joined"]
+			.get_blocking(&joined)
+			.ok()
+			.and_then(|count| u64_from_bytes(&count).ok())
+			.is_some_and(|count| services.globals.current_count() < count)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true)], "the replay's count retired before the event's write");
+
+	Ok(())
+}
+
+/// A replayed member whose event cannot be read refuses the change with the
+/// read's error, writing none of its state and keeping its soft-fail marker.
+///
+/// Only the replay reads the join's short ID back to its event, so the refusal
+/// comes from it, after the room's next state was resolved.
+#[tokio::test]
+async fn an_unreadable_replayed_member_refuses_the_event() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!refused:remote.example");
+	let Branch { join, change, .. } = branch(services, room).await?;
+	let change_id = change.0.clone();
+	let short = services
+		.short
+		.get_or_create_shorteventid(&join)
+		.await;
+
+	services.db["shorteventid_eventid"].insert(&short.to_be_bytes(), b"\xFF");
+	services
+		.pdu_metadata
+		.mark_event_soft_failed(&change_id);
+
+	let unreadable = services
+		.short
+		.get_eventid_from_short::<OwnedEventId>(short)
+		.await
+		.expect_err("the join's short ID must not read back");
+
+	let before = pointer(services, room);
+	let error = receive(services, remote(), room, change)
+		.await
+		.expect_err("the change must be refused");
+
+	let appended = services.timeline.get_pdu_id(&change_id).await;
+	let association = services
+		.state
+		.pdu_shortstatehash(&change_id)
+		.await;
+
+	let joined = services.state_cache.is_joined(dave(), room).await;
+	let marked = services
+		.pdu_metadata
+		.is_event_soft_failed(&change_id)
+		.await;
+
+	assert_eq!(error.to_string(), unreadable.to_string(), "the replay's read error");
+	assert!(appended.is_missing(), "the change stays off the timeline");
+	assert!(association.is_missing(), "with no state recorded");
+	assert_eq!(pointer(services, room), before, "the room's state is unchanged");
+	assert!(!joined, "the branch's join is not replayed");
+	assert!(marked, "and the change keeps its soft-fail marker");
+
+	Ok(())
+}
+
+/// A federated join counts its own member for push.
+///
+/// The replay skips Carol because the event applies her join. Alice's rule for
+/// three joined members fires only if push includes Carol in the count.
+#[tokio::test]
+async fn a_federated_join_counts_its_own_member_for_push() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!count:remote.example");
+	let key = remote_key(services, remote())?;
+	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
+	let create = sign(remote_create(room, bob()))?;
+	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let auth = [&create.0, &public.0];
+	let local_join = sign(member(room, alice(), &public.0, &auth, (4, 4)))?;
+	let remote_join = sign(member(room, carol(), &local_join.0, &auth, (5, 5)))?;
+
+	services
+		.users
+		.create(alice(), Some("password"), None)
+		.await?;
+
+	timeline_room(services, room, [create, creator_join, public, local_join]).await?;
+	put_member_count_rule(services, alice(), 3, &json!(["notify"])).await?;
+	receive(services, remote(), room, remote_join).await?;
+
+	let notified = services
+		.pusher
+		.notification_count(alice(), room)
+		.await;
+
+	assert_eq!(notified, 1, "the rule counts the joining member");
+
+	Ok(())
+}
+
+/// A replay joining a local user puts them among the event's push recipients.
+///
+/// Alice's join followed the branch's public rules and soft-failed against the
+/// room's invite-only ones. The change bringing the branch back replays it, and
+/// her rule for two joined members, Bob and herself, notifies her of the change.
+#[tokio::test]
+async fn a_replayed_local_join_is_pushed_the_event() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, joiner) = (room_id!("!pushed:remote.example"), alice());
+
+	services
+		.users
+		.create(joiner, Some("password"), None)
+		.await?;
+
+	let Branch { change, .. } = branch_of(services, room, joiner).await?;
+
+	put_member_count_rule(services, joiner, 2, &json!(["notify"])).await?;
+	receive(services, remote(), room, change).await?;
+
+	let joined = services.state_cache.is_joined(joiner, room).await;
+
+	let notified = services
+		.pusher
+		.notification_count(joiner, room)
+		.await;
+
+	assert!(joined, "the replay joins Alice");
+	assert_eq!(notified, 1, "and she is pushed the change");
+
+	Ok(())
+}
+
+/// A local user's first join, arriving over federation, copies the
+/// predecessor's account data once, keyed by the join's own count.
+///
+/// The replay leaves the joining member to the event, so the user's account
+/// data lock is taken once; a replay applying the join too would wait on it.
+#[tokio::test]
+async fn a_federated_first_join_copies_once_at_its_count() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, predecessor) = (room_id!("!successor:remote.example"), room_id!("!old:localhost"));
+	let key = remote_key(services, remote())?;
+	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
+	let create = json!({
+		"type": "m.room.create",
+		"state_key": "",
+		"content": {
+			"room_version": "11",
+			"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
+		},
+		"room_id": room,
+		"sender": bob(),
+		"origin_server_ts": 1,
+		"depth": 1,
+		"prev_events": [],
+		"auth_events": [],
+	});
+
+	let create = sign(create)?;
+	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let join = member(room, alice(), &public.0, &[&create.0, &public.0], (4, 4));
+	let join = signed(services, &RoomVersionId::V11, join)?;
+	let join_id = join.0.clone();
+
+	services
+		.users
+		.create(alice(), Some("password"), None)
+		.await?;
+
+	timeline_room(services, room, [create, creator_join, public]).await?;
+	put_predecessor_data(services, predecessor, alice()).await?;
+	receive(services, remote(), room, join).await?;
+
+	let count = services
+		.timeline
+		.get_pdu_count(&join_id)
+		.await?
+		.into_unsigned();
+
+	let joined = services
+		.state_cache
+		.is_joined(alice(), room)
+		.await;
+
+	let copied =
+		readable(services, "roomuserdataid_accountdata", (Some(room), alice(), count, "m.tag"));
+
+	assert!(joined, "the join applies");
+	assert!(copied, "the tags copy at the join's count");
+
+	Ok(())
+}
+
+async fn branch(services: &Services, room: &RoomId) -> Result<Branch> {
+	branch_of(services, room, dave()).await
+}
+
+/// Lays down a [`Branch`] room under `room`, soft-failing `joiner`'s join.
+///
+/// The creator's join rules turn public, then invite-only. The joiner's join
+/// following the public rules then fails against the invite-only ones, and the
+/// change returned, following that join, sets them public again later. A local
+/// joiner's join is signed by this server.
+async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Result<Branch> {
+	let origin = remote();
+	let key = remote_key(services, origin)?;
+	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
+	let create = sign(remote_create(room, bob()))?;
+	let create_id = create.0.clone();
+	let [creator_join, public] = opened(&sign, room, &create_id)?;
+	let creator_auth = [&create_id, &creator_join.0];
+	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 10)))?;
+	let public_id = public.0.clone();
+	let join = member(room, joiner, &public_id, &[&create_id, &public_id], (4, 11));
+	let join = match services.globals.user_is_local(joiner) {
+		| true => signed(services, &RoomVersionId::V11, join)?,
+		| false => sign(join)?,
+	};
+
+	let join_id = join.0.clone();
+	let change = sign(join_rules(room, "public", &join_id, creator_auth, (5, 30)))?;
+
+	timeline_room(services, room, [create, creator_join, public, invite]).await?;
+	receive(services, origin, room, join).await?;
+
+	let soft_failed = services
+		.pdu_metadata
+		.is_event_soft_failed(&join_id)
+		.await;
+
+	assert!(soft_failed, "the branch's join is soft-failed");
+
+	Ok(Branch { join: join_id, public: public_id, change })
+}
+
+/// Signs the creator's join of `room` following `create`, then the creator's
+/// change of its join rules to public.
+///
+/// The join rules change takes the creator's join as both its predecessor and
+/// one of its authorization events.
+fn opened<Sign>(sign: &Sign, room: &RoomId, create: &OwnedEventId) -> Result<[SignedEvent; 2]>
+where
+	Sign: Fn(JsonValue) -> Result<SignedEvent>,
+{
+	let creator_join = sign(member(room, bob(), create, &[create], (2, 2)))?;
+	let creator_auth = [create, &creator_join.0];
+	let public = sign(join_rules(room, "public", &creator_join.0, creator_auth, (3, 3)))?;
+
+	Ok([creator_join, public])
+}
+
+fn member(
+	room: &RoomId,
+	user: &UserId,
+	prev: &OwnedEventId,
+	auth: &[&OwnedEventId],
+	(depth, ts): (u64, u64),
+) -> JsonValue {
+	member_event(MemberEvent {
+		room,
+		sender: user,
+		target: user,
+		membership: "join",
+		prev,
+		auth,
+		depth,
+		ts,
+	})
+}
+
+/// Builds the member event `event` describes, setting the target's membership.
+///
+/// The event is left unsigned: the caller signs it with the key of the server
+/// it stands for.
+fn member_event(
+	MemberEvent {
+		room,
+		sender,
+		target,
+		membership,
+		prev,
+		auth,
+		depth,
+		ts,
+	}: MemberEvent<'_>,
+) -> JsonValue {
+	json!({
+		"type": "m.room.member",
+		"state_key": target,
+		"content": { "membership": membership },
+		"room_id": room,
+		"sender": sender,
+		"origin_server_ts": ts,
+		"depth": depth,
+		"prev_events": [prev],
+		"auth_events": auth,
+	})
+}
+
+fn join_rules(
+	room: &RoomId,
+	rule: &str,
+	prev: &OwnedEventId,
+	auth: [&OwnedEventId; 2],
+	(depth, ts): (u64, u64),
+) -> JsonValue {
+	json!({
+		"type": "m.room.join_rules",
+		"state_key": "",
+		"content": { "join_rule": rule },
+		"room_id": room,
+		"sender": bob(),
+		"origin_server_ts": ts,
+		"depth": depth,
+		"prev_events": [prev],
+		"auth_events": auth,
+	})
+}
+
+/// The room's current snapshot, as its state pointer stores it.
+///
+/// `None` covers both a failed lookup and a stored value that does not decode.
+fn pointer(services: &Services, room: &RoomId) -> Option<u64> {
+	services.db["roomid_shortstatehash"]
+		.get_blocking(room.as_bytes())
+		.ok()
+		.and_then(|hash| u64_from_bytes(&hash).ok())
+}
+
+fn carol() -> &'static UserId { user_id!("@carol:remote.example") }
+
+fn dave() -> &'static UserId { user_id!("@dave:remote.example") }

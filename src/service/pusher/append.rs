@@ -28,7 +28,7 @@ use tuwunel_core::{
 	trace,
 	utils::{
 		BoolExt, IterStream, OptionExt, ReadyExt,
-		future::{OptionFutureExt, ReadyBoolExt, TryExtExt},
+		future::{BoolExt as _, OptionFutureExt, ReadyBoolExt, TryExtExt},
 		stream::{BroadbandExt, TryIgnore},
 		time::now_millis,
 	},
@@ -45,7 +45,7 @@ use super::{
 	email::{PusherKey, pusher_key},
 };
 use crate::{
-	rooms::short::ShortRoomId,
+	rooms::{short::ShortRoomId, state::Joins},
 	sending::{BadgeCounts, Destination, Wakes},
 };
 
@@ -186,13 +186,22 @@ struct Membership {
 ///
 /// Evaluation only reads, before the append locks any counter or takes the
 /// event's count: the recipients, power levels, rules and pushers as they
-/// stand before the event's write. It also returns the pushkeys owed a badge.
-/// A local sender is owed one for its reset. When the prepared transition makes
-/// `departed`, a local user other than the sender, leave or bans it, that user
-/// is owed one too.
+/// stand before the event's write. A federated event's write also stages the
+/// memberships its room's next state adds. Before that replay is staged,
+/// evaluation applies its joined-member changes, `joins`, to both the
+/// recipients and the room's joined count. Evaluation also returns the pushkeys owed a badge: a local
+/// sender is owed one for its reset, and so is each local user other than the
+/// sender in `departed`, the users the prepared transitions make leave or ban.
 #[implement(super::Service)]
+// size firewall
+#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
 #[tracing::instrument(name = "evaluate", level = "debug", skip_all)]
-pub(crate) async fn evaluate(&self, pdu: &Pdu, departed: Option<&UserId>) -> Push {
+pub(crate) async fn evaluate<'a>(
+	&'a self,
+	pdu: &'a Pdu,
+	departed: impl Iterator<Item = &'a UserId> + Send + 'a,
+	joins: Option<&'a Joins<'_>>,
+) -> Push {
 	let (room_id, sender) = (pdu.room_id(), pdu.sender());
 	let target = self.membership_target(pdu);
 
@@ -210,17 +219,29 @@ pub(crate) async fn evaluate(&self, pdu: &Pdu, departed: Option<&UserId>) -> Pus
 	// Send generality
 	let (target, badges) = join(target, badges).boxed().await;
 
+	let joined = joins
+		.into_iter()
+		.flat_map(Joins::joined)
+		.filter(|user| self.services.globals.user_is_local(user))
+		.stream();
+
+	// Each changed user gets one membership decision, taken from the prepared
+	// state; the target is evaluated last.
 	let recipients = self
 		.services
 		.state_cache
-		.active_local_users_in_room(room_id)
+		.local_users_in_room(room_id)
+		.ready_filter(|user| joins.is_none_or(|joins| !joins.changes(user)))
+		.chain(joined)
 		.ready_filter(|user| *user != sender && target != Some(*user))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(async |user| {
-			self.services
-				.users
-				.user_is_ignored(sender, &user)
-				.is_false()
+			let users = &self.services.users;
+			let active = users.is_active(&user);
+			let ignored = users.user_is_ignored(sender, &user);
+
+			active
+				.and(ignored.is_false())
 				.await
 				.then_some(user)
 		})
@@ -241,10 +262,14 @@ pub(crate) async fn evaluate(&self, pdu: &Pdu, departed: Option<&UserId>) -> Pus
 		.ok();
 
 	let serialized = pdu.to_format();
+	let room_joined_count = self
+		.joined_count(room_id)
+		.map(|count| joins.map_or(count, |joins| joins.count(count)));
+
 	let (thread_root, related_events, room_joined_count, power_levels) = join4(
 		self.services.threads.get_thread_id(pdu),
 		self.related_events(pdu),
-		self.joined_count(room_id),
+		room_joined_count,
 		power_levels,
 	)
 	.await;

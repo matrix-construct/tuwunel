@@ -187,11 +187,14 @@ pub(super) async fn finish_member(
 	}
 }
 
-impl<'a> PreparedMember<'a> {
-	/// The member the event makes leave the room or bans, if any.
-	///
-	/// Push evaluation takes it before the count, since a member removed by
-	/// someone else is owed a badge that the sender's own is not.
-	#[inline]
-	pub(super) fn departed(&self) -> Option<&'a UserId> { self.transition.departed() }
-}
+/// The member the event makes leave the room or bans, if any.
+///
+/// Push evaluation takes it before the count, since a member removed by
+/// someone else is owed a badge that the sender's own is not.
+#[implement(PreparedMember, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn departed(&self) -> Option<&'a UserId> { self.transition.departed() }
+
+#[implement(PreparedMember, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn user_id(&self) -> &'a UserId { self.transition.user_id() }

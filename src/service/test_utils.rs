@@ -1,6 +1,7 @@
 mod account_data;
 mod at_write;
 mod federation;
+mod pusher;
 mod watch;
 
 use std::{
@@ -60,11 +61,12 @@ use tuwunel_matrix::{
 
 pub(crate) use self::{
 	account_data::{
-		direct, disabled_room_rules, put_direct, put_disabled_room_rules, put_predecessor_data,
-		successor, tags_event, write_holding,
+		direct, disabled_room_rules, put_direct, put_disabled_room_rules, put_member_count_rule,
+		put_predecessor_data, successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
 	federation::{receive, timeline_room},
+	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	watch::{Row as WatchedRow, aggregate_count, one_write, readable},
 };
 use crate::{

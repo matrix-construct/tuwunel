@@ -226,6 +226,15 @@ pub fn clear_event_soft_failed(&self, event_id: &EventId) {
 	self.db.softfailedeventids.remove(event_id);
 }
 
+/// Stages the clearing of a promoted event's soft-fail marker in the event's
+/// write, blind.
+///
+/// The marker then goes exactly when the event enters the timeline.
+#[implement(Service)]
+pub(crate) fn stage_soft_fail_cleared(&self, txn: &mut Txn, event_id: &EventId) {
+	txn.del_raw(&self.db.softfailedeventids, event_id.as_bytes());
+}
+
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn delete_all_referenced_for_room(&self, room_id: &RoomId) -> Result {

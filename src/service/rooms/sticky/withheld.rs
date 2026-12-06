@@ -132,6 +132,17 @@ pub(crate) fn mark_redacted(&self, txn: &mut Txn, shortroomid: ShortRoomId, even
 	txn.put(&self.db.roomid_softfailedsticky, marker, until);
 }
 
+/// Stages, in a promoted event's write, the delete of its candidate row.
+///
+/// Having entered the timeline, the event no longer waits on the room's state.
+/// The row is deleted blind, whether the event is sticky or not.
+#[implement(Service)]
+pub(crate) fn stage_promoted(&self, txn: &mut Txn, shortroomid: ShortRoomId, event_id: &EventId) {
+	let candidate: Row<'_> = (shortroomid, event_id, Kind::Candidate.into());
+
+	txn.del(&self.db.roomid_softfailedsticky, candidate);
+}
+
 /// Whether a sticky event leaving the soft-failed set must stay withheld.
 ///
 /// It must when it was redacted while outside the timeline, or when the worker

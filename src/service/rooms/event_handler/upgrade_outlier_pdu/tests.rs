@@ -1,3 +1,5 @@
+mod incoming;
+
 use std::{io::Error as IoError, iter::once, ops::Range, time::Duration};
 
 use futures::{StreamExt, TryStreamExt};

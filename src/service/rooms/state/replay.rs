@@ -3,14 +3,17 @@
 //! The state's member events are read, each member's transition is prepared and
 //! its copies read, all before the first count. The caller then commits the
 //! transitions and the room's rebuilt counts in one write, after which each
-//! transition's in-memory work runs.
+//! transition's in-memory work runs. A federated event's replay commits in the
+//! event's own write, without the member the event itself names.
 
 #[cfg(test)]
 mod tests;
 
+use std::ops::Deref;
+
 use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	OwnedEventId, RoomId, UserId,
+	OwnedEventId, RoomId, UInt, UserId,
 	events::{
 		StateEventType, TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -21,8 +24,10 @@ use tuwunel_core::{
 	result::NotFound,
 	smallvec::SmallVec,
 	utils::{
-		BoolExt, IterStream, TryReadyExt,
-		stream::{TryBroadbandExt, TryWidebandExt},
+		BoolExt, IterStream, ReadyExt, TryReadyExt,
+		math::ruma_from_usize_saturating,
+		result::LogErr,
+		stream::{BroadbandExt, TryBroadbandExt, TryWidebandExt},
 	},
 	warn,
 };
@@ -74,18 +79,24 @@ type Replayed<'a> = Option<Member<'a>>;
 
 /// A replay staged in a write, kept by the caller until that write commits.
 ///
-/// Only the oldest of the replay's counts is held, since none retires before
-/// it does.
+/// Each staged member keeps its user's account data lock, which
+/// [`Service::finish_replay`] releases once the write has committed.
 pub(crate) struct StagedReplay<'a> {
 	room_id: &'a RoomId,
-	count: Option<Permit>,
 	members: Vec<Staged<'a>>,
 }
 
-/// Local users a replay made leave the room or banned.
+/// The users whose joined standing a forced state changes, each with whether
+/// the state leaves that user joined.
 ///
-/// A replay usually departs nobody, and rarely more than one.
-type Departed<'a> = SmallVec<[&'a UserId; 1]>;
+/// Push evaluates a federated event against the room's members before its
+/// replay is staged, so it reads them with these changes applied. The changes
+/// are held sorted by user.
+#[derive(Default)]
+pub(crate) struct Joins<'a>(Changes<'a>);
+
+/// A replay usually changes joined membership for at most one user.
+type Changes<'a> = SmallVec<[(&'a UserId, bool); 1]>;
 
 /// Reads the member events among a forced state's added cells.
 ///
@@ -179,7 +190,8 @@ fn sorted_by_member(mut events: Vec<PduEvent>) -> Vec<PduEvent> {
 ///
 /// Preparation takes no count; preparing a remote member may create its stub,
 /// in its own write. The members' account data copies are read later, under
-/// their locks.
+/// their locks. The member `skip` names is left out: the event the replay goes
+/// with applies that member's transition itself, at its own count.
 ///
 /// # Errors
 ///
@@ -191,9 +203,11 @@ pub(crate) async fn prepare_replay<'a>(
 	&self,
 	room_id: &'a RoomId,
 	events: &'a Events,
+	skip: Option<&UserId>,
 ) -> Result<Replay<'a>> {
 	let members = events
 		.named_once()
+		.filter(|pdu| skip.is_none_or(|skip| pdu.state_key() != Some(skip.as_str())))
 		.try_stream()
 		.wide_and_then(|pdu| self.prepare_member(room_id, pdu))
 		.ready_try_filter_map(Ok)
@@ -203,17 +217,16 @@ pub(crate) async fn prepare_replay<'a>(
 	Ok(Replay { room_id, members })
 }
 
-impl Events {
-	/// Yields, in state key order, the events of the members the state names
-	/// exactly once.
-	///
-	/// A member named more than once yields none of its events, the first
-	/// included.
-	fn named_once(&self) -> impl Iterator<Item = &PduEvent> + Send {
-		self.0
-			.chunk_by(|a, b| a.state_key() == b.state_key())
-			.filter_map(sole_event)
-	}
+/// Yields, in state key order, the events of the members the state names
+/// exactly once.
+///
+/// A member named more than once yields none of its events, the first
+/// included.
+#[implement(Events)]
+fn named_once(&self) -> impl Iterator<Item = &PduEvent> + Send {
+	self.0
+		.chunk_by(|a, b| a.state_key() == b.state_key())
+		.filter_map(sole_event)
 }
 
 /// Keeps a member's event unless the state names that member more than once.
@@ -325,27 +338,113 @@ async fn replayed_invite_state(
 		.await
 }
 
-impl Replay<'_> {
-	/// Whether the replay has no member to stage.
-	///
-	/// An empty replay lets the caller skip opening a write.
-	#[inline]
-	pub(crate) fn is_empty(&self) -> bool { self.members.is_empty() }
+/// Reads the users whose joined standing a forced state changes.
+///
+/// A change is a join for a member not joined, or a leave, ban, invite or knock
+/// for one joined. Prepared transitions supply each replayed member's new
+/// membership. The replay omits the transition of `skip`, the member its event
+/// names, so that member's cell in `events` supplies it directly. An event
+/// whose state key or content does not parse changes nothing, as the replay
+/// skips it.
+///
+/// Only push uses this view. If a member's joined read fails, the error is
+/// logged and push uses that member's indexed membership; the event can still
+/// be accepted.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn replay_joins<'a>(
+	&self,
+	replay: &Replay<'a>,
+	events: &'a Events,
+	skip: Option<&UserId>,
+) -> Joins<'a> {
+	let skipped = skip
+		.and_then(|skip| events.named(skip))
+		.and_then(joining);
+
+	replay
+		.members
+		.iter()
+		.filter_map(|member| member.transition.joins())
+		.chain(skipped)
+		.stream()
+		.broad_filter_map(|(user_id, joins)| {
+			self.services
+				.state_cache
+				.try_is_joined(user_id, replay.room_id)
+				.map(LogErr::log_err)
+				.map(Result::ok)
+				.map(move |joined| {
+					joined.and_then(|joined| joined.ne(&joins).then_some((user_id, joins)))
+				})
+		})
+		.collect()
+		.map(sorted)
+		.await
 }
 
-/// Reads the account data each prepared join of a replay copies.
+/// The member a member event names, and whether the event leaves it joined;
+/// none for a membership the replay writes no rows for.
+fn joining(pdu: &PduEvent) -> Option<(&UserId, bool)> {
+	let user_id = pdu.state_key()?.try_into().ok()?;
+	let content: RoomMemberEventContent = pdu.get_content().ok()?;
+
+	match content.membership {
+		| MembershipState::Join => Some((user_id, true)),
+		| MembershipState::Leave
+		| MembershipState::Ban
+		| MembershipState::Invite
+		| MembershipState::Knock => Some((user_id, false)),
+		| _ => None,
+	}
+}
+
+fn sorted(mut changes: Changes<'_>) -> Joins<'_> {
+	changes.sort_unstable_by_key(|&(user_id, _)| user_id);
+	Joins(changes)
+}
+
+/// The event naming `user_id`, when the state names that member exactly once.
+///
+/// The events are sorted by the member each names, so the member's run is
+/// found by bisection.
+#[implement(Events)]
+fn named(&self, user_id: &UserId) -> Option<&PduEvent> {
+	let key = Some(user_id.as_str());
+	let start = self
+		.0
+		.partition_point(|pdu| pdu.state_key() < key);
+
+	let end = self
+		.0
+		.partition_point(|pdu| pdu.state_key() <= key);
+
+	match &self.0[start..end] {
+		| [pdu] => Some(pdu),
+		| _ => None,
+	}
+}
+
+/// Reads the account data each prepared join of a replay copies, for the
+/// members ordered before `below`, or for all of them.
 ///
 /// Each user's copies are read under that user's lock, held until the replay's
 /// write commits. The locks are taken one at a time, in the order of the
-/// replay's members, so two replays sharing users cannot deadlock. A replay
-/// planning no copies passes through.
+/// replay's members, ascending by user, so two holders sharing users cannot
+/// deadlock; a caller taking another user's lock with them splits the pass at
+/// that user. Copies already read, and a replay planning none, pass through.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn read_replay_copies<'a>(
 	&self,
 	Replay { room_id, members }: Replay<'a>,
+	below: Option<&UserId>,
 ) -> Replay<'a> {
-	if !members
+	let bound = below.map_or(members.len(), |below| {
+		members.partition_point(|member| member.transition.user_id() < below)
+	});
+
+	if !members[..bound]
 		.iter()
 		.any(|member| member.transition.plans_copies())
 	{
@@ -354,13 +453,17 @@ pub(crate) async fn read_replay_copies<'a>(
 
 	let members = members
 		.into_iter()
+		.enumerate()
 		.stream()
-		.then(async |Member { transition, departure }| {
-			let transition = self
-				.services
-				.state_cache
-				.read_copies(transition)
-				.await;
+		.then(async |(index, Member { transition, departure })| {
+			let transition = match index < bound {
+				| true =>
+					self.services
+						.state_cache
+						.read_copies(transition)
+						.await,
+				| false => transition,
+			};
 
 			Member { transition, departure }
 		})
@@ -375,23 +478,25 @@ pub(crate) async fn read_replay_copies<'a>(
 ///
 /// Each member takes a count in turn, unless a recorded departure gives its
 /// position. The counts are read through the write, after every member's rows.
+/// The oldest count is returned, for the caller to hold until the write
+/// commits: readers follow the retired frontier, which passes no count before
+/// every older one retires, so it keeps them short of all the replay's rows.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn stage_replay<'a>(
 	&self,
 	txn: Txn,
 	Replay { room_id, members }: Replay<'a>,
-) -> (Txn, StagedReplay<'a>) {
+) -> (Txn, StagedReplay<'a>, Option<Permit>) {
 	let staged = StagedReplay {
 		room_id,
-		count: None,
 		members: Vec::with_capacity(members.len()),
 	};
 
-	let (txn, staged) = members
+	let (txn, staged, count) = members
 		.into_iter()
 		.stream()
-		.fold((txn, staged), |acc, member| self.stage_member(acc, member))
+		.fold((txn, staged, None), |acc, member| self.stage_member(acc, member))
 		.await;
 
 	let state_cache = &self.services.state_cache;
@@ -400,15 +505,15 @@ pub(crate) async fn stage_replay<'a>(
 		| false => state_cache.stage_joined_count(txn, room_id).await,
 	};
 
-	(txn, staged)
+	(txn, staged, count)
 }
 
 #[implement(Service)]
 async fn stage_member<'a>(
 	&self,
-	(txn, staged): (Txn, StagedReplay<'a>),
+	(txn, staged, oldest): (Txn, StagedReplay<'a>, Option<Permit>),
 	Member { transition, departure }: Member<'a>,
-) -> (Txn, StagedReplay<'a>) {
+) -> (Txn, StagedReplay<'a>, Option<Permit>) {
 	let (permit, count) = match departure {
 		| Some(departure) => (None, departure),
 		| None => {
@@ -425,45 +530,44 @@ async fn stage_member<'a>(
 		.stage_membership(txn, transition, count)
 		.await;
 
-	(txn, staged.with(member, permit))
+	(txn, staged.with(member), oldest.or(permit))
 }
 
 impl<'a> StagedReplay<'a> {
-	/// Adds a staged member, keeping the oldest count; a later one is dropped.
-	///
-	/// Readers follow the retired frontier, which passes no count before every
-	/// older one retires, so holding the oldest keeps them short of all the
-	/// replay's rows until its write commits.
-	fn with(mut self, member: Staged<'a>, count: Option<Permit>) -> Self {
+	fn with(mut self, member: Staged<'a>) -> Self {
 		self.members.push(member);
-		self.count = self.count.or(count);
 		self
 	}
 }
 
-/// Finishes a replay once its write commits, returning the local users it made
-/// leave the room or banned, whose badges no longer count the room.
+/// Finishes a replay once its write commits, folding each local user it made
+/// leave the room or banned into `init` with `departed`.
 ///
-/// Any count the replay held retires, and a rebuilt room drops its cached
-/// appservice answers, before any member finishes. Each member's transition
-/// then finishes in order, releasing its account data lock and completing any
-/// LiveKit update before the caller's badge refreshes begin, so cancelling a
-/// refresh cannot skip a later member's finish.
+/// A rebuilt room drops its cached appservice answers before any member
+/// finishes. Each member's transition then finishes in order, releasing its
+/// account data lock and completing any LiveKit update, before this returns,
+/// so cancelling the caller's later work, such as the departed users' badge
+/// refreshes, cannot skip a member's finish. A caller owing them nothing folds
+/// into `()`.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn finish_replay<'a>(
+pub(crate) async fn finish_replay<'a, T, F>(
 	&self,
-	StagedReplay { room_id, count, members }: StagedReplay<'a>,
-) -> impl Iterator<Item = &'a UserId> + Send {
-	drop(count);
-
+	StagedReplay { room_id, members }: StagedReplay<'a>,
+	init: T,
+	departed: F,
+) -> T
+where
+	T: Send,
+	F: Fn(T, &'a UserId) -> T + Send,
+{
 	if !members.is_empty() {
 		self.services
 			.state_cache
 			.forget_appservice_answers(room_id);
 	}
 
-	let departed: Departed<'a> = members
+	members
 		.into_iter()
 		.stream()
 		.filter_map(|member| {
@@ -471,8 +575,63 @@ pub(crate) async fn finish_replay<'a>(
 				.state_cache
 				.finish_membership(member)
 		})
-		.collect()
-		.await;
+		.ready_fold(init, departed)
+		.await
+}
 
-	departed.into_iter()
+/// Reports whether the state changes `user_id`'s joined standing, either way.
+///
+/// The room's members as indexed, less every user changed, then with the users
+/// made joined, are its members under the state.
+#[implement(Joins, generics = "<'a>", params = "<'a>")]
+pub(crate) fn changes(&self, user_id: &UserId) -> bool {
+	self.0
+		.binary_search_by(|&(changed, _)| changed.cmp(user_id))
+		.is_ok()
+}
+
+/// Returns the room's joined member count with the changes applied.
+///
+/// `joined` is the count as indexed before the state: each user made joined
+/// adds one, and each made no longer joined takes one.
+#[implement(Joins, generics = "<'a>", params = "<'a>")]
+pub(crate) fn count(&self, joined: UInt) -> UInt {
+	let joins = self.joined().count();
+	let leaves = self.0.len().saturating_sub(joins);
+
+	joined
+		.saturating_add(ruma_from_usize_saturating(joins))
+		.saturating_sub(ruma_from_usize_saturating(leaves))
+}
+
+/// Yields the users made joined who were not.
+///
+/// Each is borrowed for as long as the changes are, so they chain with users
+/// borrowed for less.
+#[implement(Joins, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn joined(&self) -> impl Iterator<Item = &UserId> + Send + '_ {
+	self.0
+		.iter()
+		.filter(|(_, joins)| *joins)
+		.map(|(user_id, _)| user_id)
+		.map(Deref::deref)
+}
+
+/// Returns true when the replay has no member to stage.
+///
+/// An empty replay lets the caller skip opening a write.
+#[implement(Replay, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn is_empty(&self) -> bool { self.members.is_empty() }
+
+/// Yields the users the replay makes leave the room or bans, local or not.
+///
+/// A local one's badge no longer counts the room. Each is borrowed for as long
+/// as the replay is, so they chain with users borrowed for less.
+#[implement(Replay, generics = "<'a>", params = "<'a>")]
+pub(crate) fn departed(&self) -> impl Iterator<Item = &UserId> + Send + '_ {
+	self.members
+		.iter()
+		.filter_map(|member| member.transition.departed())
 }

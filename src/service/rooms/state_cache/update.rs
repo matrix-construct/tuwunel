@@ -280,6 +280,26 @@ impl<'a> MembershipUpdate<'a> {
 #[inline]
 pub(crate) fn departed(&self) -> Option<&'a UserId> { self.departure.then_some(self.user_id) }
 
+#[implement(Prepared, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn user_id(&self) -> &'a UserId { self.user_id }
+
+/// The user the transition names and whether it leaves them joined; none for a
+/// transition writing no membership rows.
+///
+/// A replay reads it for push, which evaluates the event the replay goes with
+/// before the transition is staged.
+#[implement(Prepared, generics = "<'a>", params = "<'a>")]
+pub(crate) fn joins(&self) -> Option<(&'a UserId, bool)> {
+	let joins = match self.rows {
+		| Rows::Unchanged => return None,
+		| Rows::Joined(_) => true,
+		| Rows::Invited(_) | Rows::Knocked(_) | Rows::Left(_) => false,
+	};
+
+	Some((self.user_id, joins))
+}
+
 /// Whether the transition plans copies for [`super::Service::read_copies`] to
 /// read.
 ///

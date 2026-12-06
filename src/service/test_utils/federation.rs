@@ -6,6 +6,7 @@
 
 use std::{iter::once, sync::Arc, time::Duration};
 
+use futures::FutureExt;
 use ruma::{OwnedEventId, RoomId, RoomVersionId, ServerName};
 use serde_json::{Value as JsonValue, from_value};
 use tokio::time::timeout;
@@ -41,6 +42,7 @@ pub(crate) async fn timeline_room<Events>(
 ) -> Result
 where
 	Events: IntoIterator<Item = (OwnedEventId, JsonValue)>,
+	Events::IntoIter: Send,
 {
 	let rules = room_version_rules(&RoomVersionId::V11)?;
 	let _shortroomid = services
@@ -51,19 +53,28 @@ where
 	save_room_state(services, room_id, Arc::default()).await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
+	let events = events.into_iter();
 
-	for (event_id, event) in events {
-		let event = from_value(event)?;
-		let (pdu, event) = PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
-		let state = services.state.prepare_local_state(&pdu).await?;
+	// size firewall: the appends sit inline in a release build, so the room's
+	// sequence is boxed once.
+	async {
+		for (event_id, event) in events {
+			let event = from_value(event)?;
+			let (pdu, event) =
+				PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
 
-		services
-			.timeline
-			.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
-			.await?;
+			let state = services.state.prepare_local_state(&pdu).await?;
+
+			services
+				.timeline
+				.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
+				.await?;
+		}
+
+		Ok(())
 	}
-
-	Ok(())
+	.boxed()
+	.await
 }
 
 /// Hands a timeline event to the federation receive path as another server's

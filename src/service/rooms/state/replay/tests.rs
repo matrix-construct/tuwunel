@@ -12,7 +12,7 @@ use ruma::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
 		room::member::MembershipState,
 	},
-	room_id, user_id,
+	room_id, uint, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
@@ -163,6 +163,85 @@ async fn the_first_count_is_held_until_the_replay_commits() -> Result {
 
 	assert_eq!(seen, [Some(true)], "the first count retired before the replay's write");
 	assert!(services.globals.count_retired(first), "the first count retires once it is done");
+
+	Ok(())
+}
+
+/// A replay leaves out the member its event names, and prepares the rest.
+///
+/// The append applies Alice's transition at the event's own count, while
+/// Carol's still needs the replay.
+#[tokio::test]
+async fn a_replay_leaves_out_the_member_its_event_names() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let joined = member(services, room(), alice(), "join").await?;
+	let also_joined = member(services, room(), carol(), "join").await?;
+	let events = services
+		.state
+		.replay_events(&[joined, also_joined].into())
+		.await?;
+
+	let replay = services
+		.state
+		.prepare_replay(room(), &events, Some(alice()))
+		.await?;
+
+	let members: Vec<_> = replay
+		.members
+		.iter()
+		.map(|member| member.transition.user_id())
+		.collect();
+
+	assert_eq!(members, [carol()], "the event's own member is replayed");
+
+	Ok(())
+}
+
+/// A replay's joins count a join of a member not joined and a departure of one
+/// joined, and nothing for a member whose standing stays.
+///
+/// Alice's join is the event's own, which the replay leaves out but the joins
+/// still count. Alice and Bob cancel in the total, so the per-user checks
+/// establish who changed.
+#[tokio::test]
+async fn a_replays_joins_count_the_members_it_changes() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	set_membership(services, room(), bob(), MembershipState::Join).await?;
+	set_membership(services, room(), carol(), MembershipState::Join).await?;
+
+	let joined = member(services, room(), alice(), "join").await?;
+	let left = member(services, room(), bob(), "leave").await?;
+	let kept = member(services, room(), carol(), "join").await?;
+	let events = services
+		.state
+		.replay_events(&[joined, left, kept].into())
+		.await?;
+
+	let state = &services.state;
+	let replay = state
+		.prepare_replay(room(), &events, Some(alice()))
+		.await?;
+
+	let joins = state
+		.replay_joins(&replay, &events, Some(alice()))
+		.await;
+
+	let made_joined: Vec<_> = joins.joined().collect();
+
+	assert_eq!(made_joined, [alice()], "only the member not joined is made joined");
+	assert!(joins.changes(alice()), "the event's own member counts");
+	assert!(joins.changes(bob()), "the joined member leaving is changed");
+	assert!(!joins.changes(carol()), "a member staying joined changes nothing");
+	assert_eq!(joins.count(uint!(2)), uint!(2), "one join and one departure");
 
 	Ok(())
 }

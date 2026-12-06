@@ -22,7 +22,7 @@ use serde_json::{
 };
 use tokio::time::sleep;
 use tuwunel_core::{
-	Result, err, implement,
+	Error, Result, err, implement,
 	ruma::{
 		EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
 		api::federation::transactions::send_transaction_message::v1::Request as TransactionRequest,
@@ -976,6 +976,21 @@ async fn waits_for_its_sender(&self, room: &RoomId) -> Result {
 	.await;
 
 	require(promoted, "a withheld event was not accepted once its sender returned")?;
+
+	let marked = services
+		.pdu_metadata
+		.is_event_soft_failed(&kept.0)
+		.await;
+
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let candidate = services.db["roomid_softfailedsticky"]
+		.qry(&(shortroomid, &kept.0, 0_u8))
+		.await;
+
+	require(
+		!marked && candidate.as_ref().is_err_and(Error::is_not_found),
+		"a promoted event kept its soft-fail marker or withheld candidate",
+	)?;
 
 	let fetched = alice
 		.get(&format!("rooms/{room}/event/{}", kept.0))
