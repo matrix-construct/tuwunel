@@ -56,6 +56,7 @@ use crate::{
 };
 
 mod at_write;
+mod frontier;
 mod local_state;
 mod member;
 mod redaction;

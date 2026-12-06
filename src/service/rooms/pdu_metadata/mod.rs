@@ -9,6 +9,8 @@ use tuwunel_core::Result;
 use tuwunel_database::Map;
 use tuwunel_matrix::Event;
 
+#[cfg(test)]
+use crate::test_utils::Fault;
 use crate::users::is_ignored;
 
 mod bundling;
@@ -24,6 +26,10 @@ mod tests;
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
 	db: Data,
+
+	/// Fails the probe of whether a stored event cites another.
+	#[cfg(test)]
+	pub(crate) reference_probe: Fault,
 }
 
 struct Data {
@@ -56,6 +62,8 @@ impl crate::Service for Service {
 				referencedevents: args.db["referencedevents"].clone(),
 				softfailedeventids: args.db["softfailedeventids"].clone(),
 			},
+			#[cfg(test)]
+			reference_probe: Fault::default(),
 		}))
 	}
 

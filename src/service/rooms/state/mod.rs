@@ -65,6 +65,8 @@ use tuwunel_matrix::{
 	room_version,
 };
 
+#[cfg(test)]
+use crate::test_utils::Fault;
 use crate::{
 	globals::Permit,
 	integrity::undecodable,
@@ -94,6 +96,10 @@ pub struct Service {
 	pub mutex: RoomMutexMap,
 	services: Arc<OnceServices>,
 	db: Data,
+
+	/// Fails the scan of the forward extremities a replacement deletes.
+	#[cfg(test)]
+	pub(crate) leaf_scan: Fault,
 }
 
 struct Data {
@@ -170,6 +176,8 @@ impl crate::Service for Service {
 				roomid_shortstatehash: args.db["roomid_shortstatehash"].clone(),
 				roomid_pduleaves: args.db["roomid_pduleaves"].clone(),
 			},
+			#[cfg(test)]
+			leaf_scan: Fault::default(),
 		}))
 	}
 
@@ -1342,8 +1350,12 @@ where
 {
 	let prefix = (room_id, Interfix);
 	let leaves = &self.db.roomid_pduleaves;
-	let txn = leaves
-		.keys_prefix_raw(&prefix)
+	let keys = leaves.keys_prefix_raw(&prefix);
+
+	#[cfg(test)]
+	let keys = self.leaf_scan.scan(keys);
+
+	let txn = keys
 		.ready_try_fold(txn, |mut txn, key| {
 			txn.del_raw(leaves, key);
 			Ok(txn)

@@ -41,6 +41,8 @@ use crate::{
 	test_utils::{Redaction, alice, bob, fixture, invite, pdu_json, redact, send},
 };
 
+mod unreadable;
+
 /// A repeated redaction must preserve the state the first one left.
 ///
 /// The state is the target's retained original body, the member's thread count

@@ -1,5 +1,6 @@
 mod account_data;
 mod at_write;
+mod faults;
 mod federation;
 mod pusher;
 mod watch;
@@ -16,7 +17,7 @@ use std::{
 	thread::current as current_thread,
 };
 
-use futures::{TryStreamExt, future::ready};
+use futures::{StreamExt, TryStreamExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
@@ -65,6 +66,7 @@ pub(crate) use self::{
 		put_predecessor_data, successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
+	faults::{Fault, failed_read},
 	federation::{receive, timeline_room},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	watch::{Row as WatchedRow, aggregate_count, one_write, readable},
@@ -639,6 +641,16 @@ pub(crate) async fn set_room_state(
 	services
 		.state
 		.set_room_state(room_id, shortstatehash, &lock);
+}
+
+/// Returns a room's forward extremities, in key order.
+pub(crate) async fn leaves(services: &Services, room_id: &RoomId) -> Vec<OwnedEventId> {
+	services
+		.state
+		.get_forward_extremities(room_id)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await
 }
 
 /// Records `user`'s membership in `room` at a fresh count, rebuilding the

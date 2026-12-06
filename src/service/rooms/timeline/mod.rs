@@ -71,6 +71,8 @@ use crate::rooms::{
 	short::{ShortRoomId, ShortStateHash},
 	threads::RedactedRoot,
 };
+#[cfg(test)]
+use crate::test_utils::Fault;
 
 /// Provides persistent event lookup, insertion, and room timeline traversal.
 ///
@@ -112,6 +114,10 @@ pub struct Service {
 	/// through the record's commit. An adoption takes the room's state mutex
 	/// before its root's event mutex and holds both through its commit.
 	pub mutex_event: EventMutexMap,
+
+	/// Fails a redaction's read of its target's PDU ID.
+	#[cfg(test)]
+	pub(crate) redaction_target: Fault,
 }
 
 struct Data {
@@ -213,6 +219,8 @@ impl crate::Service for Service {
 			mutex_send: RoomMutexMap::new(),
 			mutex_insert: RoomMutexMap::new(),
 			mutex_event: EventMutexMap::new(),
+			#[cfg(test)]
+			redaction_target: Fault::default(),
 		}))
 	}
 

@@ -246,7 +246,12 @@ async fn prepare_target(
 	below: Option<PduCount>,
 	pushed_in: Option<&EventId>,
 ) -> Result<Redaction> {
-	let Some(pdu_id) = self.get_pdu_id(&target).await.present()? else {
+	let pdu_id = self.get_pdu_id(&target).await;
+
+	#[cfg(test)]
+	let pdu_id = self.redaction_target.read(pdu_id);
+
+	let Some(pdu_id) = pdu_id.present()? else {
 		return Ok(Redaction { target, shortroomid, accepted: None });
 	};
 

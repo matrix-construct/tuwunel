@@ -115,13 +115,12 @@ where
 #[tracing::instrument(skip(self), level = "debug", ret)]
 pub async fn is_event_referenced(&self, room_id: &RoomId, event_id: &EventId) -> Result<bool> {
 	let key = (room_id, event_id);
+	let row = self.db.referencedevents.qry(&key).await;
 
-	self.db
-		.referencedevents
-		.qry(&key)
-		.await
-		.present()
-		.map(|row| row.is_some())
+	#[cfg(test)]
+	let row = self.reference_probe.read(row);
+
+	row.present().map(|row| row.is_some())
 }
 
 #[implement(Service)]

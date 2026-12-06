@@ -20,8 +20,8 @@ use super::{AuthCheckOutcome, UPGRADE_RETRY, current_state_auth_outcome};
 use crate::{
 	Services,
 	test_utils::{
-		compress_state, creator_join, fixture, receive, remote_create, remote_key, remote_signed,
-		timeline_room,
+		compress_state, creator_join, failed_read, fixture, leaves, receive, remote_create,
+		remote_key, remote_signed, timeline_room,
 	},
 };
 
@@ -131,6 +131,77 @@ async fn a_federated_event_over_an_unreadable_frontier_row_is_refused() -> Resul
 	assert!(memo.is_missing(), "with no resolved state memoized");
 	assert_eq!(mappings_after, mappings, "nor a snapshot created");
 	assert_eq!(rows, [readable, undecodable], "both leaves stay");
+
+	Ok(())
+}
+
+/// A federated event whose probe of a leaf it does not cite fails is refused
+/// with the read's error, with nothing of its write committed.
+///
+/// The room's frontier holds two sibling messages and the event cites one, so
+/// its band must probe the other. The event stays an outlier.
+#[tokio::test]
+async fn a_federated_event_over_a_failed_reference_probe_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!probe:remote.example");
+	let RemoteRoom { key, create_id, join } = remote_room(services, room).await?;
+	let join_id = join.0.clone();
+
+	receive(services, remote(), room, join).await?;
+
+	let message = |body: &str, depth: u64, parent: &OwnedEventId| {
+		let message = json!({
+			"type": "m.room.message",
+			"content": { "msgtype": "m.text", "body": body },
+			"room_id": room,
+			"sender": bob(),
+			"origin_server_ts": depth,
+			"depth": depth,
+			"prev_events": [parent],
+			"auth_events": [create_id, join_id],
+		});
+
+		remote_signed(remote(), &key, &RoomVersionId::V11, message)
+	};
+
+	let first = message("first", 3, &join_id)?;
+	let first_id = first.0.clone();
+
+	receive(services, remote(), room, first).await?;
+	receive(services, remote(), room, message("second", 3, &join_id)?).await?;
+
+	let before = leaves(services, room).await;
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let (event_id, event) = message("refused", 4, &first_id)?;
+
+	services.pdu_metadata.reference_probe.fail();
+
+	let error = receive(services, remote(), room, (event_id.clone(), event))
+		.await
+		.expect_err("the event must be refused");
+
+	let after = leaves(services, room).await;
+	let appended = services.timeline.get_pdu_id(&event_id).await;
+	let outlier = services.timeline.get_outlier_pdu(&event_id).await;
+	let state_after = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	assert_eq!(error.to_string(), failed_read().to_string(), "the probe's read error");
+	assert_eq!(before.len(), 2, "the frontier holds both siblings");
+	assert_eq!(after, before, "both stay");
+	assert!(appended.is_missing(), "the event is not accepted");
+	assert!(outlier.is_ok(), "and stays an outlier");
+	assert_eq!(state_after, shortstatehash, "the room's state is unchanged");
 
 	Ok(())
 }

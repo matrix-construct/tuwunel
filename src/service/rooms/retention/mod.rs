@@ -17,6 +17,8 @@ use tuwunel_database::{Deserialized, Json, Map, Txn};
 use tuwunel_matrix::pdu::PduEvent;
 
 use crate::rooms::timeline::RoomMutexGuard;
+#[cfg(test)]
+use crate::test_utils::Fault;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,10 @@ pub struct Service {
 	services: Arc<crate::services::OnceServices>,
 	eventid_originalpdu: Arc<Map>,
 	timeredacted_eventid: Arc<Map>,
+
+	/// Fails the probe for an event's saved original.
+	#[cfg(test)]
+	pub(crate) saved_original: Fault,
 }
 
 #[async_trait]
@@ -39,6 +45,8 @@ impl crate::Service for Service {
 			services: args.services.clone(),
 			eventid_originalpdu: args.db["eventid_originalpdu"].clone(),
 			timeredacted_eventid: args.db["timeredacted_eventid"].clone(),
+			#[cfg(test)]
+			saved_original: Fault::default(),
 		}))
 	}
 
@@ -146,11 +154,12 @@ pub(crate) async fn retains(&self, event_id: &EventId) -> Result<bool> {
 		return Ok(false);
 	}
 
-	self.eventid_originalpdu
-		.exists(event_id)
-		.await
-		.present()
-		.map(|saved| saved.is_none())
+	let saved = self.eventid_originalpdu.exists(event_id).await;
+
+	#[cfg(test)]
+	let saved = self.saved_original.read(saved);
+
+	saved.present().map(|saved| saved.is_none())
 }
 
 #[implement(Service)]
