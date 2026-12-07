@@ -18,7 +18,7 @@ use tuwunel_matrix::{
 	pdu::{PduEvent, from_incoming_federation},
 	room_version::rules as room_version_rules,
 };
-use tuwunel_service::{Services, rooms::state_compressor::HashSetCompressStateEvent};
+use tuwunel_service::Services;
 
 use crate::admin_command;
 
@@ -117,38 +117,11 @@ pub(super) async fn force_set_room_state_from_server(
 		})
 		.await;
 
-	let new_room_state = self
-		.services
-		.event_handler
-		.resolve_state(&room_id, &room_version, state)
-		.await?;
-
 	info!("Forcing new room state");
-	let HashSetCompressStateEvent {
-		shortstatehash: short_state_hash, added, ..
-	} = self
-		.services
-		.state_compressor
-		.save_state(room_id.clone().as_ref(), new_room_state)
-		.await?;
-
-	let state_lock = self.services.state.mutex.lock(&*room_id).await;
-
 	self.services
-		.state
-		.force_state(&room_id, short_state_hash, &added, &state_lock)
+		.event_handler
+		.resolve_and_force_state(&room_id, &room_version, state)
 		.await?;
-
-	drop(added);
-
-	info!(
-		"Updating joined counts for room just in case (e.g. we may have found a difference in \
-		 the room's m.room.member state"
-	);
-	self.services
-		.state_cache
-		.update_joined_count(&room_id)
-		.await;
 
 	self.write_str("Successfully forced the room state from the requested remote server.")
 		.await

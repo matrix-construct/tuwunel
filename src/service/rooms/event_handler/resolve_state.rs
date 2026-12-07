@@ -19,12 +19,56 @@ use tuwunel_matrix::{
 	room_version::rules,
 };
 
-use crate::rooms::{state_compressor::CompressedState, timeline};
+use crate::rooms::{
+	state_compressor::{CompressedState, HashSetCompressStateEvent},
+	timeline,
+};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy)]
 struct Strict<'a> {
 	timeline: &'a timeline::Service,
 	complete: Option<&'a AtomicBool>,
+}
+
+/// Resolves a room's current state with `incoming_state` and forces the room
+/// onto the result.
+///
+/// The room's state lock is taken before its current state is read and released
+/// only after the forced pointer commits, so a local state change either lands
+/// first and is resolved with the incoming state, or waits for the forced state. No
+/// other room lock is held with it; under it, the forced write takes the account
+/// data locks its members' copies need, in ascending user order, and holds them
+/// through its commit.
+///
+/// # Errors
+///
+/// A failed resolution, save or forced write returns with the room's state
+/// pointer unchanged.
+#[implement(super::Service)]
+pub async fn resolve_and_force_state(
+	&self,
+	room_id: &RoomId,
+	room_version: &RoomVersionId,
+	incoming_state: HashMap<u64, OwnedEventId>,
+) -> Result {
+	let state_lock = self.services.state.mutex.lock(room_id).await;
+	let resolved = self
+		.resolve_state(room_id, room_version, incoming_state)
+		.await?;
+
+	let HashSetCompressStateEvent { shortstatehash, added, .. } = self
+		.services
+		.state_compressor
+		.save_state(room_id, resolved)
+		.await?;
+
+	self.services
+		.state
+		.force_state(room_id, shortstatehash, &added, &state_lock)
+		.await
 }
 
 #[implement(super::Service)]
