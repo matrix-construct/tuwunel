@@ -1,9 +1,9 @@
 //! Preparing an incoming event's state for its write.
 //!
 //! The snapshot before the event and the room's next snapshot are saved ahead,
-//! being addressed by their digest. An accepted event's association with the
-//! former, and the membership replay of the latter, are prepared for the
-//! event's own write.
+//! being addressed by their digest. The event's association with the former,
+//! and an accepted event's membership replay of the latter, are prepared for
+//! the event's own write.
 
 use std::collections::HashMap;
 
@@ -37,25 +37,26 @@ pub(super) struct StateAfter {
 	added_members: Events,
 }
 
-/// An accepted event's short ID and the snapshot before it.
+/// An event's short ID and the snapshot before it.
 ///
-/// Both are stored ahead; the accepted event's write stages their association.
+/// Both are stored ahead; the event's write stages their association, whether
+/// it accepts or soft-fails the event.
 pub(super) type EventStateBefore = (ShortEventId, ShortStateHash);
 
 /// Records the state before an event ahead of its write: memoized when it is
-/// reusable, and as the event's snapshot.
+/// reusable, and saved as the event's snapshot.
 ///
-/// The event's preceding snapshot is distinct from resolved current state. A
-/// soft-failed event's association with it is written here; an accepted
-/// event's is returned with its short ID, for the event's write to stage. A
-/// failed read of the snapshot's identity refuses the event with nothing
-/// replayed; the memo is best effort.
+/// The event's preceding snapshot is distinct from resolved current state. Its
+/// association with the event is returned with the event's short ID, for the
+/// event's write to stage under either verdict. A failed read of the
+/// snapshot's identity refuses the event before its write; the memo is best
+/// effort.
 #[implement(super::super::Service)]
 pub(super) async fn record_state_before(
 	&self,
-	&Accepted { room_id, pdu, compressed, soft_fail, .. }: &Accepted<'_>,
+	&Accepted { room_id, pdu, compressed, .. }: &Accepted<'_>,
 	reusable: bool,
-) -> Result<Option<EventStateBefore>> {
+) -> Result<EventStateBefore> {
 	let event_id = pdu.event_id();
 
 	if reusable {
@@ -63,25 +64,19 @@ pub(super) async fn record_state_before(
 			.await;
 	}
 
-	let event_state = &self.services.state;
-	let before = event_state
+	self.services
+		.state
 		.prepare_event_state(event_id, room_id, compressed)
-		.await?;
-
-	match soft_fail {
-		| false => Ok(Some(before)),
-		| true => {
-			event_state.put_event_state(before);
-			Ok(None)
-		},
-	}
+		.await
 }
 
 /// Prepares the room's next current state when an accepted event moves it.
 ///
-/// A state event always moves it. So does an event naming a soft-failed prev,
-/// whose branch state may hold the soft-failed event and now meets current
-/// state at a forward extremity; resolution decides whether that event stays.
+/// Only an accepted event reaches it; a soft-failed one never moves the room's
+/// state. A state event always moves it. So does an event naming a soft-failed
+/// prev, whose branch state may hold the soft-failed event and now meets
+/// current state at a forward extremity; resolution decides whether that event
+/// stays.
 ///
 /// # Errors
 ///
@@ -93,8 +88,8 @@ pub(super) async fn prepare_accepted_state_after(
 	accepted: Accepted<'_>,
 	state_lock: &RoomMutexGuard,
 ) -> Result<Option<StateAfter>> {
-	let moves_state = !accepted.soft_fail
-		&& (accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await?);
+	let moves_state =
+		accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await?;
 
 	moves_state
 		.then_async(|| {
@@ -300,8 +295,7 @@ fn with_entry(
 /// Prepares an accepted event's state for its write.
 ///
 /// That is its association with the snapshot before it, and the membership
-/// replay of the room's next state. Soft-failed events, whose association is
-/// `None`, return `None`.
+/// replay of the room's next state.
 ///
 /// The append applies the transition of the member a member event names at the
 /// event's count, so the replay leaves that member out. Push includes that
@@ -319,14 +313,10 @@ fn with_entry(
 pub(super) async fn prepare_incoming_state<'a>(
 	&'a self,
 	pdu: &'a PduEvent,
-	before: Option<EventStateBefore>,
+	(shorteventid, before): EventStateBefore,
 	after: Option<&'a StateAfter>,
 	promoted: bool,
-) -> Result<Option<IncomingState<'a>>> {
-	let Some((shorteventid, before)) = before else {
-		return Ok(None);
-	};
-
+) -> Result<IncomingState<'a>> {
 	let room_id = pdu.room_id();
 	let state = &self.services.state;
 	let member = pdu.member_target();
@@ -342,12 +332,12 @@ pub(super) async fn prepare_incoming_state<'a>(
 		.map(Option::unwrap_or_default)
 		.await;
 
-	Ok(Some(IncomingState {
+	Ok(IncomingState {
 		shorteventid,
 		before,
 		after: after.map(|after| after.shortstatehash),
 		replay,
 		joins,
 		promoted,
-	}))
+	})
 }

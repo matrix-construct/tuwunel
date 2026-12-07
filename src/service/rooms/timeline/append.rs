@@ -16,7 +16,6 @@ use ruma::{
 };
 use tuwunel_core::{
 	Result, debug_warn, err, error, implement,
-	smallvec::SmallVec,
 	utils::{
 		OptionExt,
 		result::{LogErr, NotFound},
@@ -46,11 +45,9 @@ use crate::{
 	transaction_ids::ClientTxn,
 };
 
-/// Inputs for admitting a federated event to the timeline.
+/// Inputs for admitting an accepted federated event to the timeline.
 ///
-/// An accepted event commits its state in the event's write. For a soft-failed
-/// event, the caller recorded the association with its preceding snapshot
-/// before the append.
+/// The event commits its state in its own write.
 pub(crate) struct Incoming<'a, Leafs> {
 	/// Event being admitted.
 	pub(crate) pdu: &'a PduEvent,
@@ -61,9 +58,8 @@ pub(crate) struct Incoming<'a, Leafs> {
 	/// Replacement forward extremities.
 	pub(crate) new_room_leafs: Leafs,
 
-	/// The accepted event's state; none when current-state authorization
-	/// withheld acceptance.
-	pub(crate) state: Option<IncomingState<'a>>,
+	/// The event's prepared state, committed with its row.
+	pub(crate) state: IncomingState<'a>,
 
 	/// Guard serializing the room's state transition.
 	pub(crate) state_lock: &'a RoomMutexGuard,
@@ -162,8 +158,6 @@ pub(super) struct Placement<'a> {
 	pub(super) audience: Option<Audience>,
 }
 
-type Band<'a> = SmallVec<[&'a EventId; 1]>;
-
 /// The same user's join a member event replaces, when the event is itself a
 /// join, as a profile change is, with that join's stream position when
 /// readable.
@@ -172,16 +166,11 @@ type Band<'a> = SmallVec<[&'a EventId; 1]>;
 /// whose position is unavailable, such as an outlier.
 pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 
-/// Appends an incoming event whose state the caller prepared.
+/// Appends an accepted incoming event whose state the caller prepared.
 ///
-/// The snapshots are written ahead. An accepted event's association with its
-/// preceding snapshot, its membership replay and any update of the room's state
-/// pointer commit in the event's write, as [`Self::append_pdu`] describes for
-/// the rest. A soft-failed event, whose state the caller
-/// recorded, is not inserted into the accepted timeline, but its predecessors
-/// are marked referenced. Only a nonempty replacement extremity band is stored;
-/// an empty calculation, or a failed read of the stored band, preserves the
-/// prior band.
+/// The snapshots are written ahead. The event's association with its preceding
+/// snapshot, its membership replay and any update of the room's state pointer
+/// commit in the event's write, as [`Self::append_pdu`] describes for the rest.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_incoming",
@@ -198,51 +187,20 @@ pub(crate) async fn append_incoming_pdu<'a, Leafs>(
 		state,
 		state_lock,
 	}: Incoming<'a, Leafs>,
-) -> Result<Option<RawPduId>>
+) -> Result<RawPduId>
 where
 	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
 {
-	let Some(state) = state else {
-		self.services
-			.pdu_metadata
-			.mark_as_referenced(&pdu.room_id, pdu.prev_events.iter().map(AsRef::as_ref));
-
-		// Keep the previous band rather than let a soft-failed event empty it or
-		// replace it past a failed read; a later accepted event self-chains and heals it.
-		if let Some(new_room_leafs) = nonempty_band(new_room_leafs) {
-			self.services
-				.state
-				.set_forward_extremities(&pdu.room_id, new_room_leafs.into_iter(), state_lock)
-				.await
-				.log_err()
-				.ok();
-		}
-
-		return Ok(None);
-	};
-
-	let pdu_id = self
-		.append_pdu_with(Append {
-			pdu,
-			pdu_json,
-			leafs: new_room_leafs,
-			install: Install::Incoming(state),
-			client_txn: None,
-			audience: None,
-			state_lock,
-		})
-		.await?;
-
-	Ok(Some(pdu_id))
-}
-
-fn nonempty_band<'a, Leafs>(leafs: Leafs) -> Option<Band<'a>>
-where
-	Leafs: Iterator<Item = &'a EventId>,
-{
-	let leafs: Band<'_> = leafs.collect();
-
-	(!leafs.is_empty()).then_some(leafs)
+	self.append_pdu_with(Append {
+		pdu,
+		pdu_json,
+		leafs: new_room_leafs,
+		install: Install::Incoming(state),
+		client_txn: None,
+		audience: None,
+		state_lock,
+	})
+	.await
 }
 
 /// Persists an authenticated event and applies its timeline side effects.
@@ -926,30 +884,4 @@ fn stage_appservice<'a>(
 	}
 
 	staging
-}
-
-#[cfg(test)]
-mod tests {
-	use std::iter::empty;
-
-	use ruma::event_id;
-
-	use super::*;
-
-	#[test]
-	fn empty_band_is_skipped() {
-		assert!(nonempty_band(empty::<&EventId>()).is_none());
-	}
-
-	#[test]
-	fn nonempty_band_preserves_all_leaves() {
-		let leaves = [event_id!("$a:test.local"), event_id!("$b:test.local")];
-
-		let kept: Vec<&EventId> = nonempty_band(leaves.iter().copied())
-			.expect("non-empty band retained")
-			.into_iter()
-			.collect();
-
-		assert_eq!(kept, leaves);
-	}
 }

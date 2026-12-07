@@ -17,6 +17,7 @@ use tuwunel_matrix::{
 	room_version,
 };
 
+use self::soft_fail::Verdict;
 use super::{
 	backoff::{Context, Disposition, UPGRADE_RETRY},
 	eval::Eval,
@@ -28,6 +29,7 @@ use crate::rooms::{
 	timeline::{Incoming, RawPduId},
 };
 
+mod soft_fail;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -53,10 +55,10 @@ enum Standing {
 	Withheld,
 }
 
-/// An event that passed auth against the state before it, about to be appended.
+/// An event that passed auth against the state before it, about to be written.
 ///
-/// It may still be soft-failed against the room's current state, and then it
-/// does not move that state.
+/// Both verdicts associate the event with the snapshot before it; only an
+/// accepted event can move the room's current state.
 struct Accepted<'a> {
 	room_id: &'a RoomId,
 	room_version: &'a RoomVersionId,
@@ -71,9 +73,6 @@ struct Accepted<'a> {
 	/// No other forward extremity survives the event's append, as counted
 	/// under the room's state lock before the extremity cap prunes any.
 	sole_extremity: bool,
-
-	/// The event is soft-failed, so it never moves the room's state.
-	soft_fail: bool,
 }
 
 #[implement(super::Service)]
@@ -205,15 +204,45 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		state_before: state_at_incoming_event,
 		compressed: &state_ids_compressed,
 		sole_extremity,
-		soft_fail,
 	};
 
 	let before = self
 		.record_state_before(&accepted, reusable)
 		.await?;
 
-	// A soft-failed event is not a forward extremity, so it never drives the
-	// room's current state; an accepted state event or soft-failed branch does.
+	if soft_fail {
+		drop(accepted);
+		drop(state_ids_compressed);
+
+		let verdict = Verdict {
+			pdu: &incoming_pdu,
+			before,
+			leafs: &extremities,
+			// MSC4354: a change to the state that alone refused it weighs it again.
+			withhold: soft_fail_current_state && !soft_fail_pre,
+		};
+
+		self.record_soft_failed(verdict, &state_lock)
+			.await?;
+
+		self.record_outcome(Context::Upgrade, incoming_pdu.event_id(), Disposition::Transient);
+
+		drop(state_lock);
+
+		// Not debug_warn!, which release builds compile out: operators count soft-fails by it.
+		warn!(
+			event_id = %incoming_pdu.event_id(),
+			redact_or_policy = soft_fail_pre,
+			current_state = soft_fail_current_state,
+			elapsed = ?timer.elapsed(),
+			"Event was soft failed.",
+		);
+
+		return Ok(None);
+	}
+
+	// An accepted state event, or one adopting a soft-failed branch, moves the
+	// room's current state.
 	let after = self
 		.prepare_accepted_state_after(accepted, &state_lock)
 		.await?;
@@ -228,13 +257,10 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	// represent the state for this event.
 	trace!("Appending pdu to timeline");
 
-	// Incoming event will be referenced in prev_events unless soft-failed.
-	let incoming_extremity = once(incoming_pdu.event_id()).filter(|_| !soft_fail);
-
 	let extremities = extremities
 		.iter()
 		.map(Borrow::borrow)
-		.chain(incoming_extremity);
+		.chain(once(incoming_pdu.event_id()));
 
 	let pdu_id = self
 		.services
@@ -247,38 +273,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 			state_lock: &state_lock,
 		})
 		.await?;
-
-	debug_assert!(
-		pdu_id.is_some() || soft_fail,
-		"Ok(None) returned by timeline for soft-failed PDU's"
-	);
-
-	if soft_fail {
-		self.services
-			.pdu_metadata
-			.mark_event_soft_failed(incoming_pdu.event_id());
-
-		// MSC4354: a change to the state that alone refused it weighs it again.
-		if soft_fail_current_state && !soft_fail_pre {
-			self.services
-				.sticky
-				.withhold(room_id, &incoming_pdu)
-				.await;
-		}
-
-		self.record_outcome(Context::Upgrade, incoming_pdu.event_id(), Disposition::Transient);
-
-		drop(state_lock);
-		warn!(
-			event_id = %incoming_pdu.event_id(),
-			redact_or_policy = soft_fail_pre,
-			current_state = soft_fail_current_state,
-			elapsed = ?timer.elapsed(),
-			"Event was soft failed.",
-		);
-
-		return Ok(None);
-	}
 
 	drop(state_lock);
 
@@ -301,7 +295,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		"Accepted",
 	);
 
-	Ok(pdu_id.zip(Some(true)))
+	Ok(Some((pdu_id, true)))
 }
 
 /// Whether a sticky event leaving the soft-failed set stays withheld, having

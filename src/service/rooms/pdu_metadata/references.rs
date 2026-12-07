@@ -71,25 +71,10 @@ fn referenced_children(&self, parent_id: PduId) -> impl Stream<Item = OwnedEvent
 		})
 }
 
-/// Records each of `event_ids` as referenced by a later event in `room_id`, in
-/// one write.
-///
-/// The records commit before it returns; an event whose row must commit with
-/// them stages them through `stage_referenced` instead.
-#[implement(Service)]
-#[tracing::instrument(skip_all, level = "debug")]
-pub fn mark_as_referenced<'a, I>(&self, room_id: &RoomId, event_ids: I)
-where
-	I: Iterator<Item = &'a EventId>,
-{
-	self.stage_referenced(self.services.db.txn(), room_id, event_ids)
-		.execute();
-}
-
 /// Stages a reference record for each of `event_ids` in `room_id` into `txn`.
 ///
-/// An accepted event stages its prev events into its own write, so the records
-/// commit with its row.
+/// An event stages its prev events into its own write, so the records commit
+/// with its row, or with its soft-fail marker when it is soft-failed.
 #[implement(Service)]
 pub fn stage_referenced<'a, I>(&self, txn: Txn, room_id: &RoomId, event_ids: I) -> Txn
 where

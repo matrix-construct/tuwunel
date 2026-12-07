@@ -87,28 +87,12 @@ impl From<Kind> for u8 {
 	}
 }
 
-/// Records a sticky event that only the room's current state refused, so a
-/// change to that state weighs it again.
-///
-/// An event no longer sticky is not recorded. The row commits before it
-/// returns; an event whose row must commit with it reads it ahead through
-/// `prepare_withhold` and stages it through `stage_withhold` instead. The
-/// caller holds the room's state lock.
-#[implement(Service)]
-#[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn withhold(&self, room_id: &RoomId, pdu: &PduEvent) {
-	let Some(candidate) = self.prepare_withhold(room_id, pdu).await else {
-		return;
-	};
-
-	self.stage_withhold(self.services.db.txn(), pdu.event_id(), candidate)
-		.execute();
-}
-
-/// Reads ahead a soft-failed sticky event's candidate row.
+/// Reads ahead the candidate row of a sticky event that only the room's current
+/// state refused, so a change to that state weighs it again.
 ///
 /// None for an event no longer sticky, or in a room whose short id cannot be
-/// read, which is logged.
+/// read, which is logged. The row is staged by `stage_withhold` into the
+/// event's soft-failed write, under the room's state lock.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn prepare_withhold(
