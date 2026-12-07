@@ -123,10 +123,25 @@ pub async fn is_event_referenced(&self, room_id: &RoomId, event_id: &EventId) ->
 	row.present().map(|row| row.is_some())
 }
 
+/// Records `event_id`'s soft-fail marker.
+///
+/// The marker commits before it returns; an event whose row must commit with it
+/// stages it through `stage_soft_failed` instead.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub fn mark_event_soft_failed(&self, event_id: &EventId) {
-	self.db.softfailedeventids.insert(event_id, []);
+	self.stage_soft_failed(self.services.db.txn(), event_id)
+		.execute();
+}
+
+/// Stages `event_id`'s soft-fail marker into `txn`.
+///
+/// The marker commits when the caller executes the returned `txn`, together
+/// with any other rows staged in it.
+#[implement(Service)]
+pub(crate) fn stage_soft_failed(&self, mut txn: Txn, event_id: &EventId) -> Txn {
+	txn.insert_raw(&self.db.softfailedeventids, event_id.as_bytes(), []);
+	txn
 }
 
 /// Reports whether `event_id` carries the soft-fail marker.

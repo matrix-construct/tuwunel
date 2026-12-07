@@ -64,6 +64,20 @@ enum Kind {
 	Redacted = 1,
 }
 
+/// A soft-failed sticky event's candidate row, read ahead of the write that
+/// stages it.
+///
+/// Preparing it reads the clock and the room's short id; staging writes what
+/// was read with no further read, so it can run inside the event's write.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Candidate {
+	/// The event's room, which leads the row's key.
+	shortroomid: ShortRoomId,
+
+	/// The event's sticky expiry, the row's value.
+	until: u64,
+}
+
 impl From<Kind> for u8 {
 	fn from(kind: Kind) -> Self {
 		match kind {
@@ -76,24 +90,56 @@ impl From<Kind> for u8 {
 /// Records a sticky event that only the room's current state refused, so a
 /// change to that state weighs it again.
 ///
-/// An event no longer sticky is not recorded. The caller holds the room's
-/// state lock.
+/// An event no longer sticky is not recorded. The row commits before it
+/// returns; an event whose row must commit with it reads it ahead through
+/// `prepare_withhold` and stages it through `stage_withhold` instead. The
+/// caller holds the room's state lock.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn withhold(&self, room_id: &RoomId, pdu: &PduEvent) {
-	let Some(until) = pdu.sticky_until(now_millis()) else {
+	let Some(candidate) = self.prepare_withhold(room_id, pdu).await else {
 		return;
 	};
 
-	let Some(shortroomid) = self.shortroomid(room_id).await else {
-		return;
-	};
+	self.stage_withhold(self.services.db.txn(), pdu.event_id(), candidate)
+		.execute();
+}
 
-	let candidate: Row<'_> = (shortroomid, pdu.event_id(), Kind::Candidate.into());
+/// Reads ahead a soft-failed sticky event's candidate row.
+///
+/// None for an event no longer sticky, or in a room whose short id cannot be
+/// read, which is logged.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn prepare_withhold(
+	&self,
+	room_id: &RoomId,
+	pdu: &PduEvent,
+) -> Option<Candidate> {
+	let until = pdu.sticky_until(now_millis())?;
+	let shortroomid = self.shortroomid(room_id).await?;
 
-	self.db
-		.roomid_softfailedsticky
-		.put(candidate, until);
+	Some(Candidate { shortroomid, until })
+}
+
+/// Stages the candidate row `prepare_withhold` read ahead into `txn`.
+///
+/// The row commits when the caller executes the returned `txn`, together with
+/// any other rows staged in it.
+#[implement(Service)]
+pub(crate) fn stage_withhold(
+	&self,
+	mut txn: Txn,
+	event_id: &EventId,
+	Candidate { shortroomid, until }: Candidate,
+) -> Txn {
+	txn.put(
+		&self.db.roomid_softfailedsticky,
+		(shortroomid, event_id, u8::from(Kind::Candidate)),
+		until,
+	);
+
+	txn
 }
 
 /// Drops the candidate row of a sticky event refused before the state check,
