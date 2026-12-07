@@ -129,8 +129,8 @@ pub(super) async fn soft_failed_served_when_referenced<'a>(
 
 	let soft_failed: &EventId = message.event_id.as_ref();
 
-	assert_soft_failed(services, &earlier.event_id).await;
-	assert_soft_failed(services, soft_failed).await;
+	assert_soft_failed(services, &earlier.event_id).await?;
+	assert_soft_failed(services, soft_failed).await?;
 
 	set_forward_extremities(services, room_id, [soft_failed, &ban]).await;
 	let first = append_message(services, user_id, room_id, FIRST).await?;
@@ -248,7 +248,7 @@ async fn hidden_referencer_needs_the_request<'a>(
 
 	assert!(!handled, "the message behind the hidden event was not soft failed");
 
-	assert_soft_failed(services, &message.event_id).await;
+	assert_soft_failed(services, &message.event_id).await?;
 
 	let leave =
 		append_membership(services, &witness, room_id, &witness, MembershipState::Leave).await?;
@@ -313,13 +313,13 @@ pub(super) async fn soft_failed_stays_out_of_backfill<'a>(
 
 	let withheld: &EventId = message.event_id.as_ref();
 
-	assert_soft_failed(services, withheld).await;
+	assert_soft_failed(services, withheld).await?;
 
 	let outcome = ingest(services, room_id, message_json.clone()).await?;
 
 	assert_eq!(outcome, Backfilled::Skipped, "backfill did not skip a soft-failed event");
 
-	assert_soft_failed(services, withheld).await;
+	assert_soft_failed(services, withheld).await?;
 
 	let outcome = ingest(services, room_id, with_foreign_signature(message_json.clone())).await?;
 
@@ -496,12 +496,10 @@ async fn withheld_marked(services: &Services, event_id: &EventId) -> Result<bool
 		.get_outlier_pdu_json(event_id)
 		.await?;
 
-	let marked = services
+	services
 		.pdu_metadata
 		.is_event_soft_failed(event_id)
-		.await;
-
-	Ok(marked)
+		.await
 }
 
 /// Backfill ingests a response newest first, whatever order the origin sent.
@@ -814,11 +812,11 @@ async fn restrict_history(
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn assert_soft_failed(services: &Services, event_id: &EventId) {
+async fn assert_soft_failed(services: &Services, event_id: &EventId) -> Result {
 	let marked = services
 		.pdu_metadata
 		.is_event_soft_failed(event_id)
-		.await;
+		.await?;
 
 	assert!(marked, "the banned user's message lacks its soft-fail marker");
 
@@ -837,6 +835,8 @@ async fn assert_soft_failed(services: &Services, event_id: &EventId) {
 		.is_ok();
 
 	assert!(has_state, "the soft-failed message has no state row");
+
+	Ok(())
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

@@ -1,7 +1,7 @@
 use axum::extract::State;
 use ruma::{CanonicalJsonObject, CanonicalJsonValue, serde::Raw};
 use synapse_admin_api::events::fetch_event::v1 as fetch_event;
-use tuwunel_core::{Result, err};
+use tuwunel_core::{Result, err, warn};
 
 use crate::{Ruma, require_admin};
 
@@ -13,17 +13,23 @@ pub(crate) async fn admin_fetch_event_route(
 ) -> Result<fetch_event::Response> {
 	require_admin(&services, body.sender_user()).await?;
 
+	let event_id = &body.event_id;
 	let mut event = services
 		.timeline
-		.get_pdu_json(&body.event_id)
+		.get_pdu_json(event_id)
 		.await
 		.map_err(|_| err!(Request(NotFound("Event not found"))))?;
 
-	if services
+	let soft_failed = services
 		.pdu_metadata
-		.is_event_soft_failed(&body.event_id)
+		.is_event_soft_failed(event_id)
 		.await
-	{
+		.inspect_err(
+			|error| warn!(%event_id, %error, "Unreadable soft-fail marker; omitting it."),
+		)
+		.ok();
+
+	if soft_failed == Some(true) {
 		mark_soft_failed(&mut event);
 	}
 

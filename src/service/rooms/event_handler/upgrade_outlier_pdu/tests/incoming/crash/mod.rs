@@ -24,7 +24,9 @@ use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_database::{SEP, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::pdu::PduBuilder;
 
-use super::{SignedEvent, bob, carol, dave, join_rules, member, opened, remote};
+use super::{
+	super::candidate_key, SignedEvent, bob, carol, dave, join_rules, member, opened, remote,
+};
 use crate::{
 	Services,
 	test_utils::{
@@ -196,9 +198,9 @@ async fn recovered(services: &Services, build_template: BuildTemplate, crash: Cr
 	let marked = services
 		.pdu_metadata
 		.is_event_soft_failed(&target)
-		.await;
+		.await?;
 
-	let candidate = candidate(services, crashed(), &target).await?;
+	let candidate = candidate_key(services, crashed(), &target).await?;
 	let withheld = services.db["roomid_softfailedsticky"].get_blocking(&candidate);
 
 	let matched = match crash {
@@ -336,14 +338,14 @@ async fn lay(
 		let soft_failed = services
 			.pdu_metadata
 			.is_event_soft_failed(&join.0)
-			.await;
+			.await?;
 
 		assert!(soft_failed, "the template's join is soft-failed");
 	}
 
 	if template.promoted {
 		let target = &template.target.0;
-		let candidate = candidate(services, room, target).await?;
+		let candidate = candidate_key(services, room, target).await?;
 		let state_lock = services.state.mutex.lock(room).await;
 
 		services
@@ -395,7 +397,7 @@ async fn core_rows(
 		| false => Vec::new(),
 		| true => vec![
 			("softfailedeventids", KeyBuf::from_slice(target.as_bytes())),
-			("roomid_softfailedsticky", candidate(services, room, target).await?),
+			("roomid_softfailedsticky", candidate_key(services, room, target).await?),
 		],
 	};
 
@@ -406,13 +408,6 @@ async fn core_rows(
 		.collect();
 
 	Ok(watched)
-}
-
-/// Returns the key of `target`'s withheld sticky candidate in `room`.
-async fn candidate(services: &Services, room: &RoomId, target: &EventId) -> Result<KeyBuf> {
-	let shortroomid = services.short.get_shortroomid(room).await?;
-
-	serialize_key((shortroomid, target, 0_u8))
 }
 
 /// Builds the join template for `room`.

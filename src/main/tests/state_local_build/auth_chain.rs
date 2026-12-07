@@ -254,7 +254,7 @@ pub(super) async fn current_state_auth_failure(
 	let unmarked = services
 		.pdu_metadata
 		.is_event_soft_failed(incoming.event_id.as_ref())
-		.await
+		.await?
 		.is_false();
 
 	assert!(unmarked, "current-state dependency failure persisted a soft-fail marker");

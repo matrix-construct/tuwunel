@@ -285,7 +285,7 @@ async fn assert_refused(
 		services
 			.pdu_metadata
 			.is_event_soft_failed(&event.event_id)
-			.await,
+			.await?,
 		"{route:?}: missing soft-fail marker",
 	);
 

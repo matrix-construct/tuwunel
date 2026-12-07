@@ -118,6 +118,10 @@ pub struct Service {
 	/// Fails a redaction's read of its target's PDU ID.
 	#[cfg(test)]
 	pub(crate) redaction_target: Fault,
+
+	/// Fails the decisive read of whether an event is already accepted.
+	#[cfg(test)]
+	pub(crate) event_mapping: Fault,
 }
 
 struct Data {
@@ -221,6 +225,8 @@ impl crate::Service for Service {
 			mutex_event: EventMutexMap::new(),
 			#[cfg(test)]
 			redaction_target: Fault::default(),
+			#[cfg(test)]
+			event_mapping: Fault::default(),
 		}))
 	}
 
@@ -322,9 +328,12 @@ pub async fn lock_event_and_target(
 				.await,
 	};
 
-	let placed = self.get_pdu_id(event_id).await.present()?;
+	let placed = self.get_pdu_id(event_id).await;
 
-	Ok((guards, placed))
+	#[cfg(test)]
+	let placed = self.event_mapping.read(placed);
+
+	Ok((guards, placed.present()?))
 }
 
 /// Replaces the stored JSON of an accepted PDU without changing its ID.

@@ -7,13 +7,14 @@
 
 use std::collections::HashMap;
 
-use futures::{FutureExt, StreamExt, TryFutureExt};
-use ruma::{OwnedEventId, RoomId, events::StateEventType};
+use futures::{FutureExt, TryFutureExt, TryStreamExt, future::ready};
+use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{
 	Result, debug, implement, trace,
 	utils::{
 		BoolExt, IterStream, OptionExt,
 		future::{ExtExt, TryExtExt},
+		result::NotFound,
 	},
 };
 use tuwunel_matrix::{Event, PduEvent};
@@ -81,6 +82,11 @@ pub(super) async fn record_state_before(
 /// A state event always moves it. So does an event naming a soft-failed prev,
 /// whose branch state may hold the soft-failed event and now meets current
 /// state at a forward extremity; resolution decides whether that event stays.
+///
+/// # Errors
+///
+/// A failed read of a prev's soft-fail marker or timeline row, or a failed
+/// preparation of the next state.
 #[implement(super::super::Service)]
 pub(super) async fn prepare_accepted_state_after(
 	&self,
@@ -88,7 +94,7 @@ pub(super) async fn prepare_accepted_state_after(
 	state_lock: &RoomMutexGuard,
 ) -> Result<Option<StateAfter>> {
 	let moves_state = !accepted.soft_fail
-		&& (accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await);
+		&& (accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await?);
 
 	moves_state
 		.then_async(|| {
@@ -99,15 +105,58 @@ pub(super) async fn prepare_accepted_state_after(
 		.await
 }
 
+/// Reports whether `pdu` names a previous event withheld as soft-failed.
+///
+/// The prevs are read in order, so an error is the first unreadable prev's.
+///
+/// # Errors
+///
+/// A failed marker or mapping read of a prev.
 #[implement(super::super::Service)]
-async fn adopts_soft_failed(&self, pdu: &PduEvent) -> bool {
+pub(super) async fn adopts_soft_failed(&self, pdu: &PduEvent) -> Result<bool> {
 	pdu.prev_events()
-		.stream()
-		.any(|prev| {
-			self.services
-				.pdu_metadata
-				.is_event_soft_failed(prev)
-		})
+		.try_stream()
+		.and_then(|prev| self.withheld_prev(prev))
+		.try_any(ready)
+		.await
+}
+
+/// Reports whether `prev` is withheld as soft-failed.
+///
+/// A withheld prev carries a marker and has no timeline row. A marker beside a
+/// timeline row, left by a write that once cleared it apart from the
+/// promotion, does not count.
+///
+/// # Errors
+///
+/// A failed marker or mapping read.
+#[implement(super::super::Service)]
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%prev,
+	),
+)]
+async fn withheld_prev(&self, prev: &EventId) -> Result<bool> {
+	let marked = self
+		.services
+		.pdu_metadata
+		.is_event_soft_failed(prev)
+		.await;
+
+	#[cfg(test)]
+	let marked = self.prev_marker.read(marked);
+
+	if !marked? {
+		return Ok(false);
+	}
+
+	self.services
+		.timeline
+		.get_pdu_id(prev)
+		.map(NotFound::present)
+		.map_ok(|placed| placed.is_none())
 		.await
 }
 

@@ -925,7 +925,7 @@ async fn waits_for_its_sender(&self, room: &RoomId) -> Result {
 		let withheld = services
 			.pdu_metadata
 			.is_event_soft_failed(event_id)
-			.await;
+			.await?;
 
 		require(
 			withheld && !timelined(services, event_id).await?,
@@ -980,7 +980,7 @@ async fn waits_for_its_sender(&self, room: &RoomId) -> Result {
 	let marked = services
 		.pdu_metadata
 		.is_event_soft_failed(&kept.0)
-		.await;
+		.await?;
 
 	let shortroomid = services.short.get_shortroomid(room).await?;
 	let candidate = services.db["roomid_softfailedsticky"]

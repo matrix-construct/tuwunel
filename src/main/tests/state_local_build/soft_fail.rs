@@ -82,7 +82,7 @@ pub(super) async fn soft_failed_event_keeps_state_row<'a>(
 	let soft_failed = services
 		.pdu_metadata
 		.is_event_soft_failed(delayed_id)
-		.await;
+		.await?;
 
 	assert!(soft_failed, "delayed leave lacks its soft-fail marker");
 

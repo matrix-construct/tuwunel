@@ -46,6 +46,8 @@ pub use self::{
 	state_local_build::{LocalBuildReport, StateLocalMetrics},
 };
 use crate::service::make_name;
+#[cfg(test)]
+use crate::test_utils::Fault;
 
 /// Handles incoming events: authorization, fetching missing events, state
 /// resolution and upgrade into the timeline.
@@ -72,6 +74,18 @@ pub struct Service {
 	prev_walks_in_flight: InFlightWalks,
 
 	backoff: BackoffCounters,
+
+	/// Fails the read of a re-received event's own soft-fail marker.
+	#[cfg(test)]
+	pub(crate) standing_marker: Fault,
+
+	/// Fails the read of a previous event's soft-fail marker.
+	#[cfg(test)]
+	pub(crate) prev_marker: Fault,
+
+	/// Fails the fast check of whether an incoming event is already accepted.
+	#[cfg(test)]
+	pub(crate) accepted_mapping: Fault,
 }
 
 struct Data {
@@ -102,6 +116,12 @@ impl crate::Service for Service {
 				eventid_resolvedstate: args.db["eventid_resolvedstate"].clone(),
 				roomtseventid_prevwalk: args.db["roomtseventid_prevwalk"].clone(),
 			},
+			#[cfg(test)]
+			standing_marker: Fault::default(),
+			#[cfg(test)]
+			prev_marker: Fault::default(),
+			#[cfg(test)]
+			accepted_mapping: Fault::default(),
 		}))
 	}
 

@@ -129,14 +129,23 @@ pub fn mark_event_soft_failed(&self, event_id: &EventId) {
 	self.db.softfailedeventids.insert(event_id, []);
 }
 
+/// Reports whether `event_id` carries the soft-fail marker.
+///
+/// A missing marker returns `false`.
+///
+/// # Errors
+///
+/// Propagates any other marker read error, so an unreadable marker never reads
+/// as absent.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug", ret)]
-pub async fn is_event_soft_failed(&self, event_id: &EventId) -> bool {
+pub async fn is_event_soft_failed(&self, event_id: &EventId) -> Result<bool> {
 	self.db
 		.softfailedeventids
 		.get(event_id)
 		.await
-		.is_ok()
+		.present()
+		.map(|marker| marker.is_some())
 }
 
 /// Returns a soft-failed event of a room, which outlier storage alone holds.

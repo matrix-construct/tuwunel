@@ -1,11 +1,12 @@
 mod incoming;
+mod soft_failed;
 
 use std::{io::Error as IoError, iter::once, ops::Range, time::Duration};
 
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
-	OwnedEventId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType, room_id,
-	server_name, signatures::Ed25519KeyPair, user_id,
+	EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType,
+	room_id, server_name, signatures::Ed25519KeyPair, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
@@ -14,7 +15,7 @@ use tuwunel_core::{
 	err,
 	utils::{calculate_hash, continue_exponential_backoff, result::NotFound},
 };
-use tuwunel_database::SEP;
+use tuwunel_database::{SEP, keyval::KeyBuf, serialize_key};
 
 use super::{AuthCheckOutcome, UPGRADE_RETRY, current_state_auth_outcome};
 use crate::{
@@ -292,7 +293,7 @@ async fn a_soft_failed_federated_event_records_its_state() -> Result {
 	let soft_failed = services
 		.pdu_metadata
 		.is_event_soft_failed(&message_id)
-		.await;
+		.await?;
 
 	let appended = services.timeline.get_pdu_id(&message_id).await;
 	let association = services
@@ -321,6 +322,16 @@ async fn remote_room(services: &Services, room: &RoomId) -> Result<RemoteRoom> {
 	let join = remote_signed(server, &key, &RoomVersionId::V11, join)?;
 
 	Ok(RemoteRoom { key, create_id, join })
+}
+
+/// Returns the key of `target`'s withheld sticky candidate in `room`.
+///
+/// The key's last byte is the row's kind, zero for a candidate; one marks a
+/// redaction that arrived while the event was withheld.
+async fn candidate_key(services: &Services, room: &RoomId, target: &EventId) -> Result<KeyBuf> {
+	let shortroomid = services.short.get_shortroomid(room).await?;
+
+	serialize_key((shortroomid, target, 0_u8))
 }
 
 /// Pushes `join` from the remote and returns the error that refused it.

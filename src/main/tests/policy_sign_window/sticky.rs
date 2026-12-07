@@ -81,7 +81,7 @@ pub(super) async fn a_refused_withheld_event_loses_its_visibility(
 		h.services
 			.pdu_metadata
 			.is_event_soft_failed(&event.event_id)
-			.await,
+			.await?,
 		"the late event was not withheld",
 	);
 

@@ -7,21 +7,23 @@
 mod crash;
 mod departure;
 
-use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id, user_id};
-use serde_json::{Value as JsonValue, json, to_value};
+use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id};
+use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{
 	Result,
 	config::Figment,
 	utils::{result::NotFound, u64_from_bytes},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
+use tuwunel_matrix::PduEvent;
 
 use super::{SignedEvent, bob, remote};
 use crate::{
 	Services,
 	test_utils::{
-		aggregate_count, alice, fixture, one_write, put_member_count_rule, put_predecessor_data,
-		readable, receive, remote_create, remote_key, remote_signed, signed, timeline_room,
+		aggregate_count, alice, failed_read, fixture, leaves, one_write, pdu_json,
+		put_member_count_rule, put_predecessor_data, readable, receive, remote_create,
+		remote_key, remote_signed, signed, timeline_room, with_field,
 	},
 };
 
@@ -239,7 +241,7 @@ async fn an_unreadable_replayed_member_refuses_the_event() -> Result {
 	let marked = services
 		.pdu_metadata
 		.is_event_soft_failed(&change_id)
-		.await;
+		.await?;
 
 	assert_eq!(error.to_string(), unreadable.to_string(), "the replay's read error");
 	assert!(appended.is_missing(), "the change stays off the timeline");
@@ -392,6 +394,97 @@ async fn a_federated_first_join_copies_once_at_its_count() -> Result {
 	Ok(())
 }
 
+/// A message following a soft-failed prev whose marker cannot be read is
+/// refused with the read's error, with nothing of its write committed.
+///
+/// Read as unmarked, the prev would not send the message through resolution,
+/// so the message would be accepted without moving the room's state.
+#[tokio::test]
+async fn a_message_over_an_unreadable_prev_marker_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!prev:remote.example");
+	let Branch { join, change, .. } = branch(services, room).await?;
+	let key = remote_key(services, remote())?;
+	let message = json!({
+		"type": "m.room.message",
+		"content": { "msgtype": "m.text", "body": "after the join" },
+		"room_id": room,
+		"sender": bob(),
+		"origin_server_ts": 20,
+		"depth": 5,
+		"prev_events": [join],
+		"auth_events": change.1["auth_events"],
+	});
+
+	let message = remote_signed(remote(), &key, &RoomVersionId::V11, message)?;
+	let message_id = message.0.clone();
+	let before = leaves(services, room).await;
+	let state_before = pointer(services, room);
+
+	services.event_handler.prev_marker.fail();
+
+	let error = receive(services, remote(), room, message)
+		.await
+		.expect_err("the prev's marker read must refuse it");
+
+	let appended = services.timeline.get_pdu_id(&message_id).await;
+	let association = services
+		.state
+		.pdu_shortstatehash(&message_id)
+		.await;
+
+	assert_eq!(error.to_string(), failed_read().to_string(), "the prev marker's read error");
+	assert!(appended.is_missing(), "the message stays off the timeline");
+	assert!(association.is_missing(), "with no state recorded");
+	assert_eq!(pointer(services, room), state_before, "the room's state is unchanged");
+	assert_eq!(leaves(services, room).await, before, "and its frontier");
+
+	Ok(())
+}
+
+/// Only a prev withheld as soft-failed, marked and off the timeline, sends its
+/// child through resolution.
+///
+/// A marker beside a timeline row, which separate promotion and clearing
+/// writes could once leave, counts for nothing.
+#[tokio::test]
+async fn a_marker_beside_a_timeline_row_adopts_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!adopts:remote.example");
+	let Branch { join, public, .. } = branch(services, room).await?;
+	let child = |id: &EventId, prev: &OwnedEventId| -> Result<PduEvent> {
+		let child = pdu_json(id, room, bob(), "m.room.message", &json!({ "body": "child" }));
+
+		Ok(from_value(with_field(child, "prev_events", json!([prev])))?)
+	};
+
+	let handler = &services.event_handler;
+	let of_join = child(event_id!("$of_join:remote.example"), &join)?;
+	let of_public = child(event_id!("$of_public:remote.example"), &public)?;
+	let adopts_unmarked = handler.adopts_soft_failed(&of_public).await?;
+	let state_lock = services.state.mutex.lock(room).await;
+
+	services
+		.pdu_metadata
+		.mark_event_soft_failed(&public);
+
+	drop(state_lock);
+
+	assert!(handler.adopts_soft_failed(&of_join).await?, "a withheld prev adopts");
+	assert!(!adopts_unmarked, "an accepted prev does not");
+	assert!(!handler.adopts_soft_failed(&of_public).await?, "nor one marked beside its row");
+
+	Ok(())
+}
+
 async fn branch(services: &Services, room: &RoomId) -> Result<Branch> {
 	branch_of(services, room, dave()).await
 }
@@ -427,7 +520,7 @@ async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Resul
 	let soft_failed = services
 		.pdu_metadata
 		.is_event_soft_failed(&join_id)
-		.await;
+		.await?;
 
 	assert!(soft_failed, "the branch's join is soft-failed");
 

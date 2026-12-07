@@ -47,19 +47,19 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 
 	assert!(!timeline.pdu_exists(accepted).await, "purge deletes the accepted event");
 	assert!(
-		!metadata.is_event_soft_failed(outlier).await,
+		!metadata.is_event_soft_failed(outlier).await?,
 		"purge clears the outlier's marker"
 	);
 
 	assert!(
-		!metadata.is_event_soft_failed(accepted).await,
+		!metadata.is_event_soft_failed(accepted).await?,
 		"purge clears the accepted marker before deleting its event"
 	);
 
-	assert!(metadata.is_event_soft_failed(foreign).await, "another room's marker survives");
+	assert!(metadata.is_event_soft_failed(foreign).await?, "another room's marker survives");
 
 	assert!(
-		metadata.is_event_soft_failed(unreadable).await,
+		metadata.is_event_soft_failed(unreadable).await?,
 		"an unattributable marker survives"
 	);
 

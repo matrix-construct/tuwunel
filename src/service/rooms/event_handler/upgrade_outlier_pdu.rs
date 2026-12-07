@@ -477,7 +477,8 @@ where
 /// The marker is a standing verdict rather than a permanent rejection, so it
 /// lapses on the upgrade backoff and the event is weighed again. Asking before
 /// state resolution keeps a still-refused event cheap to decline, since a
-/// cached policy answer needs no round trip.
+/// cached policy answer needs no round trip. An unreadable marker refuses the
+/// event before the check consults its backoff or writes anything of its own.
 #[implement(super::Service)]
 async fn soft_fail_standing(
 	&self,
@@ -486,13 +487,16 @@ async fn soft_fail_standing(
 	pdu_json: &mut CanonicalJsonObject,
 ) -> Result<Standing> {
 	let event_id = incoming_pdu.event_id();
-
-	if !self
+	let marked = self
 		.services
 		.pdu_metadata
 		.is_event_soft_failed(event_id)
-		.await
-	{
+		.await;
+
+	#[cfg(test)]
+	let marked = self.standing_marker.read(marked);
+
+	if !marked? {
 		return Ok(Standing::Evaluate(false));
 	}
 

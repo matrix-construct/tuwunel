@@ -261,9 +261,12 @@ pub(crate) async fn handle_local_pdu<'a>(
 /// handled.
 #[implement(super::Service)]
 pub(super) async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
-	self.services
-		.timeline
-		.get_pdu_id(event_id)
+	let pdu_id = self.services.timeline.get_pdu_id(event_id);
+
+	#[cfg(test)]
+	let pdu_id = pdu_id.map(|pdu_id| self.accepted_mapping.read(pdu_id));
+
+	pdu_id
 		.inspect_ok(|pdu_id| debug!(?pdu_id, "Exists."))
 		.ok()
 		.await

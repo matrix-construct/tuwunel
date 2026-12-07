@@ -83,7 +83,7 @@ async fn a_replayed_ban_stages_the_members_badge() -> Result {
 	let soft_failed = services
 		.pdu_metadata
 		.is_event_soft_failed(&ban_id)
-		.await;
+		.await?;
 
 	assert!(soft_failed, "the ban is soft-failed against the demotion");
 
