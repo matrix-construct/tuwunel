@@ -270,6 +270,17 @@ pub(crate) fn state_changed(&self, room_id: &RoomId) {
 	sender.send(room_id.to_owned()).ok();
 }
 
+/// Takes the rooms queued for the worker since the last call, in queue order.
+///
+/// A test runs no workers, so queued rooms accumulate until taken.
+#[cfg(test)]
+#[implement(Service)]
+pub(crate) fn take_queued(&self) -> impl Iterator<Item = OwnedRoomId> + '_ {
+	let (_, receiver) = &self.queue;
+
+	receiver.drain()
+}
+
 /// Weighs withheld sticky events again as rooms' installed state changes.
 ///
 /// It first takes every room holding a candidate, so a signal lost to a

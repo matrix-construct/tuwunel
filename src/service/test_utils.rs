@@ -76,7 +76,7 @@ pub(crate) use self::{
 	faults::{Fault, failed_read},
 	federation::{receive, timeline_room},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
-	watch::{Row as WatchedRow, aggregate_count, one_write, readable},
+	watch::{Row as WatchedRow, aggregate_count, joined_position, one_write, readable},
 };
 use crate::{
 	Services,

@@ -4,7 +4,7 @@ use std::{collections::HashMap, iter::once};
 
 use futures::FutureExt;
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId,
 	events::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
 		push_rules::PushRulesEvent,
@@ -12,7 +12,7 @@ use ruma::{
 	push::{AnyPushRuleRef, RuleKind},
 	room_id, server_name, user_id,
 };
-use serde_json::{Value, json};
+use serde_json::{Value, json, to_value};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::PduEvent;
@@ -22,11 +22,17 @@ use crate::{
 	Services,
 	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
-		StateEvent, aggregate_count, bob, creator_join, direct, fixture, one_write,
-		put_disabled_room_rules, put_predecessor_data, remote_key, remote_signed, room,
-		room_created, signed, state_event,
+		StateEvent, aggregate_count, bob, creator_join, direct, fixture, joined_position,
+		one_write, put_disabled_room_rules, put_power_rule, put_predecessor_data, remote_key,
+		remote_signed, room_created, signed, state_event, timeline_room, with_field,
 	},
 };
+
+/// A send_join response's state: each event's ID by its short state key.
+type State = HashMap<u64, OwnedEventId>;
+
+/// A signed event beside its ID.
+type Event = (OwnedEventId, Value);
 
 /// A send_join response drops a forged local join and an event the rules deny,
 /// with the events citing each, and the joining user's join still completes.
@@ -48,8 +54,9 @@ async fn forged_and_denied_events_are_dropped_and_the_join_completes() -> Result
 	let key = remote_key(services, remote)?;
 	let version = RoomVersionId::V11;
 	let carol = "@carol:remote.example";
-	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
-	let (rules_id, rules) = public_join_rules(services, room_id, &create_id, &join_id)?;
+	let [(create_id, create), (join_id, join), (rules_id, rules)] =
+		public_room(services, room_id)?;
+
 	let forged = creator_join(room_id, "@bob:localhost", &create_id);
 	let (forged_id, forged) = remote_signed(remote, &key, &version, forged)?;
 	let (topic_id, topic) = state_event(services, room_id, StateEvent {
@@ -116,16 +123,9 @@ async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Resu
 	let services = &fixture.services;
 	let room_id = room_id!("!first:localhost");
 	let alice = user_id!("@alice:localhost");
-	let (carol, remote) = (user_id!("@carol:remote.example"), server_name!("remote.example"));
-	let key = remote_key(services, remote)?;
-	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
-	let (rules_id, rules) = public_join_rules(services, room_id, &create_id, &join_id)?;
-	let carol_join = join_event(room_id, carol, &create_id, &rules_id);
-	let (_, carol_join) = remote_signed(remote, &key, &RoomVersionId::V11, carol_join)?;
-	let response = [create, join, rules, carol_join];
-	let state = ingest_response(services, room_id, &[], &response).await?;
-	let alice_join = alice_join(services, room_id, &create_id, &rules_id)?;
+	let (state, alice_join) = first_join(services, room_id).await?;
 	let alice_join_id = alice_join.0.clone();
+	let remote = remote();
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(&alice_join_id)
@@ -138,7 +138,7 @@ async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Resu
 		("shorteventid_shortstatehash", KeyBuf::from_slice(&shorteventid.to_be_bytes())),
 		("roomid_shortstatehash", room_key()),
 		("roomuserid_joined", serialize_key((room_id, bob()))?),
-		("roomuserid_joined", serialize_key((room_id, carol))?),
+		("roomuserid_joined", serialize_key((room_id, carol()))?),
 		("roomuserid_joined", serialize_key((room_id, alice))?),
 		("roomserverids", serialize_key((room_id, local))?),
 		("roomserverids", serialize_key((room_id, remote))?),
@@ -159,18 +159,43 @@ async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Resu
 
 	assert_eq!(seen, [Some(true); 11], "a row of the join's write outside it");
 
-	let before = services
-		.state
-		.pdu_shortstatehash(&alice_join_id)
-		.await?;
+	assert_joined_over(services, room_id, state, alice, &alice_join_id).await
+}
 
+/// Ingests a public room's send_join response naming its creator and carol of
+/// `remote.example` joined, and returns its state and alice's join.
+async fn first_join(services: &Services, room_id: &RoomId) -> Result<(State, Event)> {
+	let remote = remote();
+	let key = remote_key(services, remote)?;
+	let [(create_id, create), (_, join), (rules_id, rules)] = public_room(services, room_id)?;
+	let carol_join = member_event(room_id, carol(), "join", &create_id, &rules_id);
+	let (_, carol_join) = remote_signed(remote, &key, &RoomVersionId::V11, carol_join)?;
+	let response = [create, join, rules, carol_join];
+	let state = ingest_response(services, room_id, &[], &response).await?;
+	let alice_join = alice_join(services, room_id, &create_id, &rules_id)?;
+
+	Ok((state, alice_join))
+}
+
+/// Checks that `user_id`'s join `join_id` went in over the response's `state`.
+///
+/// The join's state before it is `state`, the room's state is `state` with the
+/// join, and the user is joined at the join's count.
+async fn assert_joined_over(
+	services: &Services,
+	room_id: &RoomId,
+	state: State,
+	user_id: &UserId,
+	join_id: &EventId,
+) -> Result {
+	let before = services.state.pdu_shortstatehash(join_id).await?;
 	let before = full_state(services, before).await?;
 
 	assert_eq!(before, state, "the join's state before it is the response's");
 
 	let member_key = services
 		.short
-		.get_shortstatekey(&StateEventType::RoomMember, alice.as_str())
+		.get_shortstatekey(&StateEventType::RoomMember, user_id.as_str())
 		.await?;
 
 	let after = services
@@ -179,39 +204,51 @@ async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Resu
 		.await?;
 
 	let after = full_state(services, after).await?;
-
-	let joined: HashMap<_, _> = state
+	let joined: State = state
 		.into_iter()
-		.chain(once((member_key, alice_join_id.clone())))
+		.chain(once((member_key, join_id.to_owned())))
 		.collect();
 
 	assert_eq!(after, joined, "the room's state is the response's with the join");
 
 	let position = services
 		.state_cache
-		.get_joined_count(room_id, alice)
+		.get_joined_count(room_id, user_id)
 		.await?;
 
-	let count = services
-		.timeline
-		.get_pdu_count(&alice_join_id)
-		.await?;
+	let count = services.timeline.get_pdu_count(join_id).await?;
 
-	assert_eq!(position, count.into_unsigned(), "alice is joined at her join's count");
+	assert_eq!(position, count.into_unsigned(), "{user_id} is joined at the join's count");
 
 	Ok(())
 }
 
-async fn full_state(
-	services: &Services,
-	shortstatehash: ShortStateHash,
-) -> Result<HashMap<u64, OwnedEventId>> {
+async fn full_state(services: &Services, shortstatehash: ShortStateHash) -> Result<State> {
 	let state = services
 		.state_accessor
 		.state_full_ids_complete(shortstatehash)
 		.await?;
 
 	Ok(state.into_iter().collect())
+}
+
+/// Builds a public v11 room's first three events.
+///
+/// They are its create event, the join of its creator `@bob:localhost` and its
+/// join rules, in that order, each beside its event ID.
+fn public_room(services: &Services, room_id: &RoomId) -> Result<[Event; 3]> {
+	public_room_created(services, room_id, &json!({ "room_version": "11" }))
+}
+
+fn public_room_created(
+	services: &Services,
+	room_id: &RoomId,
+	content: &Value,
+) -> Result<[Event; 3]> {
+	let [create, join] = room_created(services, room_id, content)?;
+	let rules = public_join_rules(services, room_id, &create.0, &join.0)?;
+
+	Ok([create, join, rules])
 }
 
 /// A public room's join rules, authorized by its create event and its
@@ -221,7 +258,7 @@ fn public_join_rules(
 	room_id: &RoomId,
 	create_id: &OwnedEventId,
 	join_id: &OwnedEventId,
-) -> Result<(OwnedEventId, Value)> {
+) -> Result<Event> {
 	state_event(services, room_id, StateEvent {
 		kind: "m.room.join_rules",
 		state_key: "",
@@ -237,23 +274,25 @@ fn alice_join(
 	room_id: &RoomId,
 	create_id: &OwnedEventId,
 	rules_id: &OwnedEventId,
-) -> Result<(OwnedEventId, Value)> {
-	let join = join_event(room_id, user_id!("@alice:localhost"), create_id, rules_id);
+) -> Result<Event> {
+	let join = member_event(room_id, user_id!("@alice:localhost"), "join", create_id, rules_id);
 
 	signed(services, &RoomVersionId::V11, join)
 }
 
-/// `user_id`'s unsigned v11 join of a public room, following its join rules.
-fn join_event(
+/// `user_id`'s unsigned v11 member event of a public room, following its join
+/// rules.
+fn member_event(
 	room_id: &RoomId,
 	user_id: &UserId,
+	membership: &str,
 	create_id: &OwnedEventId,
 	rules_id: &OwnedEventId,
 ) -> Value {
 	json!({
 		"type": "m.room.member",
 		"state_key": user_id,
-		"content": { "membership": "join" },
+		"content": { "membership": membership },
 		"room_id": room_id,
 		"sender": user_id,
 		"origin_server_ts": 1,
@@ -261,6 +300,290 @@ fn join_event(
 		"prev_events": [rules_id],
 		"auth_events": [create_id, rules_id],
 	})
+}
+
+fn carol() -> &'static UserId { user_id!("@carol:remote.example") }
+
+fn remote() -> &'static ServerName { server_name!("remote.example") }
+
+/// A remote rejoin installs the response's state, not the state held here.
+///
+/// This server holds alice's and dave's leaves, under power levels that leave
+/// her without the power to notify the room. The response names her invited,
+/// gives her that power, and names dave and carol joined. Her join replaces
+/// the invite, and dave, joined again only through the replay, is highlighted
+/// by his rule for a sender with that power.
+#[tokio::test]
+async fn a_remote_rejoin_derives_its_state_from_the_response_not_the_pointer() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!rejoin:localhost");
+	let (alice, dave) = (user_id!("@alice:localhost"), user_id!("@dave:localhost"));
+	let version = RoomVersionId::V11;
+	let (remote, bob) = (remote(), bob());
+	let key = remote_key(services, remote)?;
+	let [create, join, rules] = public_room(services, room_id)?;
+	let power = |users: Value| {
+		state_event(services, room_id, StateEvent {
+			kind: "m.room.power_levels",
+			state_key: "",
+			content: &json!({ "users": users }),
+			auth_events: &[&create.0, &join.0],
+		})
+	};
+
+	let unpowered = power(json!({ "@bob:localhost": 100 }))?;
+	let powered = power(json!({ "@bob:localhost": 100, "@alice:localhost": 50 }))?;
+	let invite = state_event(services, room_id, StateEvent {
+		kind: "m.room.member",
+		state_key: alice.as_str(),
+		content: &json!({ "membership": "invite" }),
+		auth_events: &[&create.0, &join.0, &powered.0],
+	})?;
+
+	let member =
+		|user_id, membership| member_event(room_id, user_id, membership, &create.0, &rules.0);
+
+	let leave = signed(services, &version, member(alice, "leave"))?;
+	let dave_leave = signed(services, &version, member(dave, "leave"))?;
+	let dave_join = signed(services, &version, member(dave, "join"))?;
+	let carol_join = remote_signed(remote, &key, &version, member(carol(), "join"))?;
+	let (alice_join_id, alice_join) = alice_join(services, room_id, &create.0, &rules.0)?;
+	let invite_id = invite.0.clone();
+	let held = [create.clone(), join.clone(), rules.clone(), unpowered, leave, dave_leave];
+	let response = [create, join, rules, powered, invite, dave_join, carol_join];
+
+	timeline_room(services, room_id, held).await?;
+	services
+		.users
+		.create(dave, Some("password"), None)
+		.await?;
+
+	put_power_rule(services, dave).await?;
+
+	let response = response.map(|(_, event)| event);
+	let state = ingest_response(services, room_id, &[], &response).await?;
+
+	complete_join(services, room_id, &state, (alice_join_id.clone(), alice_join)).await?;
+	assert_joined_over(services, room_id, state, alice, &alice_join_id).await?;
+
+	let stored = services
+		.timeline
+		.get_pdu_json(&alice_join_id)
+		.await?;
+
+	let unsigned = to_value(&stored)?["unsigned"].clone();
+
+	assert_eq!(unsigned["replaces_state"], invite_id.as_str(), "her join replaces the invite");
+	assert_eq!(unsigned["prev_content"]["membership"], "invite", "and names its content");
+	assert_eq!(unsigned["prev_sender"], bob.as_str(), "and its sender, the creator");
+
+	for user_id in [bob, dave, carol()] {
+		let joined = services
+			.state_cache
+			.is_joined(user_id, room_id)
+			.await;
+
+		assert!(joined, "{user_id} is joined");
+	}
+
+	let invited = services
+		.state_cache
+		.is_invited(alice, room_id)
+		.await;
+
+	assert!(!invited, "her invite is recorded");
+	assert_eq!(aggregate_count(services, "roomid_joinedcount", room_id), Some(4));
+
+	let listed = services
+		.state_cache
+		.server_in_room(remote, room_id)
+		.await;
+
+	assert!(listed, "carol's server does not list the room");
+
+	let highlights = services
+		.pusher
+		.highlight_count(dave, room_id)
+		.await;
+
+	assert_eq!(highlights, 1, "dave's rule did not highlight her join once");
+
+	Ok(())
+}
+
+/// A joiner the response names invited or joined takes one membership
+/// transition, at her join's count.
+///
+/// Three rooms share a template, their responses naming alice invited by the
+/// creator, alice joined earlier, or a topic in her place. Her joins of the
+/// three take as many counts, so the replay took none for her own cell; in the
+/// first she is joined at her join's count, with no invite recorded.
+#[tokio::test]
+async fn a_joiner_the_response_names_takes_one_transition_in_her_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let alice = user_id!("@alice:localhost");
+	let (invited, joined) = (room_id!("!invited:localhost"), room_id!("!joined:localhost"));
+	let control = room_id!("!control:localhost");
+	let (invite, topic) = (json!({ "membership": "invite" }), json!({ "topic": "control" }));
+
+	// Ahead of every join, so none takes a count for her member state key.
+	services
+		.short
+		.get_or_create_shortstatekey(&StateEventType::RoomMember, alice.as_str())
+		.await;
+
+	let invite_of = |[create, join, _]: &[Event; 3]| {
+		state_event(services, invited, StateEvent {
+			kind: "m.room.member",
+			state_key: alice.as_str(),
+			content: &invite,
+			auth_events: &[&create.0, &join.0],
+		})
+	};
+
+	let earlier_join = |[create, _, rules]: &[Event; 3]| {
+		let earlier = member_event(joined, alice, "join", &create.0, &rules.0);
+		let content = json!({ "membership": "join", "displayname": "earlier" });
+
+		signed(services, &RoomVersionId::V11, with_field(earlier, "content", content))
+	};
+
+	let topic_of = |[create, join, _]: &[Event; 3]| {
+		state_event(services, control, StateEvent {
+			kind: "m.room.topic",
+			state_key: "",
+			content: &topic,
+			auth_events: &[&create.0, &join.0],
+		})
+	};
+
+	let (state, join_id, taken) = counted_join(services, invited, invite_of).await?;
+	let (joined_state, _, joined_taken) = counted_join(services, joined, earlier_join).await?;
+	let (control_state, _, control_taken) = counted_join(services, control, topic_of).await?;
+
+	let sizes = [state.len(), joined_state.len(), control_state.len()];
+
+	assert_eq!(sizes, [4; 3], "a response's fourth event was not admitted");
+	assert_eq!([taken, joined_taken], [control_taken; 2], "a join took another count");
+	assert_joined_over(services, invited, state, alice, &join_id).await?;
+
+	let invite_held = services
+		.state_cache
+		.is_invited(alice, invited)
+		.await;
+
+	assert!(!invite_held, "her invite is recorded");
+
+	Ok(())
+}
+
+/// Ingests a public room's response naming its creator joined and one more
+/// state event, which `stated` builds from the room's first three, then
+/// completes alice's join.
+///
+/// The counts are taken across the join alone, so building and ingesting the
+/// response cannot change the comparison. Returns the response's state, the
+/// join's ID and that number of counts.
+async fn counted_join<Stated>(
+	services: &Services,
+	room_id: &RoomId,
+	stated: Stated,
+) -> Result<(State, OwnedEventId, u64)>
+where
+	Stated: FnOnce(&[Event; 3]) -> Result<Event>,
+{
+	let room = public_room(services, room_id)?;
+	let (_, stated) = stated(&room)?;
+	let [(create_id, create), (_, join), (rules_id, rules)] = room;
+	let state = ingest_response(services, room_id, &[], &[create, join, rules, stated]).await?;
+	let alice_join = alice_join(services, room_id, &create_id, &rules_id)?;
+	let alice_join_id = alice_join.0.clone();
+	let start = services.globals.pending_count().end;
+
+	complete_join(services, room_id, &state, alice_join).await?;
+
+	let taken = services
+		.globals
+		.pending_count()
+		.end
+		.saturating_sub(start);
+
+	Ok((state, alice_join_id, taken))
+}
+
+/// A remote join's replay holds its first count unretired until the join's
+/// write is visible.
+///
+/// Later members take later counts, dropped as taken, so readers following the
+/// retired frontier cannot pass a replayed member's row while the first is
+/// held. The creator's replayed join, first by user ID, takes that count.
+#[tokio::test]
+async fn a_remote_joins_replay_count_is_held_until_its_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!held:localhost");
+	let (state, alice_join) = first_join(services, room_id).await?;
+
+	assert_eq!(joined_position(services, room_id, bob()), None, "joined before the write");
+
+	let rows = [("roomuserid_joined", serialize_key((room_id, bob()))?)];
+	let join = complete_join(services, room_id, &state, alice_join).boxed(); // size firewall
+	let seen = one_write(services, &rows, join, move |services| {
+		let globals = &services.globals;
+
+		joined_position(services, room_id, bob()).is_some_and(|count| {
+			count <= globals.pending_count().end && !globals.count_retired(count)
+		})
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true)], "the replay's first count retired before its write");
+
+	let position = services
+		.state_cache
+		.get_joined_count(room_id, bob())
+		.await?;
+
+	assert!(services.globals.count_retired(position), "it retires once the write is done");
+
+	Ok(())
+}
+
+/// A remote join queues its room once for its withheld sticky events to be
+/// weighed again, since it replaces the room's state.
+///
+/// The fixture runs no workers, so the queue still holds every room the join
+/// queued.
+#[tokio::test]
+async fn a_remote_join_queues_its_room_for_the_sticky_reweigh() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!reweighed:localhost");
+	let (state, alice_join) = first_join(services, room_id).await?;
+
+	assert_eq!(services.sticky.take_queued().count(), 0, "a room queued before the join");
+
+	complete_join(services, room_id, &state, alice_join).await?;
+
+	let queued: Vec<_> = services.sticky.take_queued().collect();
+
+	assert_eq!(queued, [room_id.to_owned()], "the join queued its room once");
+
+	Ok(())
 }
 
 /// The caller holds the room's state lock across the state it installed and
@@ -314,11 +637,9 @@ async fn a_remote_successor_join_copies_from_its_predecessor() -> Result {
 		.into_unsigned();
 
 	for (room, kind) in [(Some(room_id), "m.tag"), (None, "m.direct"), (None, "m.push_rules")] {
-		let pointer = serialize_key((room, alice, kind))?;
-		let blob = serialize_key((room, alice, count, kind))?;
-		let named = services.db["roomusertype_roomuserdataid"].get_blocking(&pointer)?;
+		let copied = written_at(services, room, kind, alice, count)?;
 
-		assert_eq!(*named, *blob, "{kind}: the copy is not keyed by the join's count");
+		assert!(copied, "{kind}: the copy is not keyed by the join's count");
 	}
 
 	let tags: Value = services
@@ -346,6 +667,25 @@ async fn a_remote_successor_join_copies_from_its_predecessor() -> Result {
 	Ok(())
 }
 
+/// Reads whether `user_id`'s account data of `kind`, in `room_id` or global
+/// with `None`, was last written at `count`.
+///
+/// The data's pointer must name the row keyed by `count`: a row written at an
+/// older count may still be stored beside it.
+fn written_at(
+	services: &Services,
+	room_id: Option<&RoomId>,
+	kind: &str,
+	user_id: &UserId,
+	count: u64,
+) -> Result<bool> {
+	let pointer = serialize_key((room_id, user_id, kind))?;
+	let blob = serialize_key((room_id, user_id, count, kind))?;
+	let named = services.db["roomusertype_roomuserdataid"].get_blocking(&pointer)?;
+
+	Ok(*named == *blob)
+}
+
 /// Builds a public v11 room upgraded from `predecessor`: its create event, its
 /// creator's join and its join rules, the last two following the first.
 ///
@@ -361,8 +701,8 @@ fn successor_room(
 		"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
 	});
 
-	let [(create_id, create), (join_id, join)] = room_created(services, room_id, &content)?;
-	let (rules_id, rules) = public_join_rules(services, room_id, &create_id, &join_id)?;
+	let [(create_id, create), (_, join), (rules_id, rules)] =
+		public_room_created(services, room_id, &content)?;
 
 	Ok((create_id, rules_id, [create, join, rules]))
 }
@@ -433,7 +773,7 @@ fn profile_change(
 	create_id: &OwnedEventId,
 	rules_id: &OwnedEventId,
 	join_id: &OwnedEventId,
-) -> Result<(OwnedEventId, Value)> {
+) -> Result<Event> {
 	let alice = "@alice:localhost";
 	let change = json!({
 		"type": "m.room.member",
@@ -450,13 +790,15 @@ fn profile_change(
 	signed(services, &RoomVersionId::V11, change)
 }
 
-/// A local user's profile change over a join this server holds only as an
-/// outlier copies nothing.
+/// A local user's join over a join of hers that only the response names is a
+/// first join here.
 ///
-/// The response supplies the prior join as state, so the replacement must be
-/// recognized without a timeline position.
+/// This server never recorded the earlier join, so her tags and `m.direct`
+/// entry copy from the predecessor at the new join's count, where she is
+/// joined. The new join replaces her join in the response's state, without a
+/// timeline position, so her room push rule is not copied.
 #[tokio::test]
-async fn a_profile_change_over_an_outlier_join_copies_nothing() -> Result {
+async fn a_joiner_the_response_names_joined_is_a_first_join_here() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -470,15 +812,30 @@ async fn a_profile_change_over_an_outlier_join_copies_nothing() -> Result {
 	let response = [create, join, rules, alice_join];
 	let state = ingest_response(services, room_id, &[], &response).await?;
 
-	put_disabled_room_rules(services, alice, [old]).await?;
+	put_predecessor_data(services, old, alice).await?;
 
 	let change = profile_change(services, room_id, &create_id, &rules_id, &alice_join_id)?;
+	let change_id = change.0.clone();
 
 	complete_join(services, room_id, &state, change).await?;
 
-	assert!(
-		!has_room_rule(services, alice, room_id).await?,
-		"the profile change copied the rule"
+	let count = services
+		.timeline
+		.get_pdu_count(&change_id)
+		.await?
+		.into_unsigned();
+
+	for (room, kind) in [(Some(room_id), "m.tag"), (None, "m.direct")] {
+		let copied = written_at(services, room, kind, alice, count)?;
+
+		assert!(copied, "{kind}: the copy is not keyed by the join's count");
+	}
+
+	assert!(!has_room_rule(services, alice, room_id).await?, "the join copied the rule");
+	assert_eq!(
+		joined_position(services, room_id, alice),
+		Some(count),
+		"joined at another count"
 	);
 
 	Ok(())

@@ -12,7 +12,7 @@ use std::{
 	task::{Wake, Waker},
 };
 
-use ruma::RoomId;
+use ruma::{RoomId, UserId};
 use serde::Serialize;
 use tuwunel_core::{Result, utils::u64_from_bytes};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
@@ -127,5 +127,25 @@ pub(crate) fn aggregate_count(services: &Services, map: &str, room_id: &RoomId) 
 	services.db[map]
 		.get_blocking(room_id.as_bytes())
 		.ok()
+		.and_then(|count| u64_from_bytes(&count).ok())
+}
+
+/// Reads a member's joined position in a room without awaiting, as a write's
+/// probe must.
+///
+/// A member not joined and a position that does not decode both read as
+/// `None`.
+pub(crate) fn joined_position(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+) -> Option<u64> {
+	serialize_key((room_id, user_id))
+		.ok()
+		.and_then(|key| {
+			services.db["roomuserid_joined"]
+				.get_blocking(&key)
+				.ok()
+		})
 		.and_then(|count| u64_from_bytes(&count).ok())
 }
