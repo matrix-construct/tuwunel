@@ -1,19 +1,21 @@
 use std::{collections::HashMap, slice::from_ref};
 
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, events::StateEventType, room_id, server_name,
-	user_id,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
+	events::StateEventType, room_id, server_name, user_id,
 };
 use serde_json::{Value, from_value, json, to_vec, value::to_raw_value};
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
-	PduEvent, room::state::resolution::AuthCheckOutcome,
+	PduEvent,
+	room::state::resolution::{AuthCheckOutcome, auth_check},
 	room_version::rules as room_version_rules,
 };
 
 use super::super::SendJoinEvents;
 use crate::{
 	Services,
+	rooms::state::IdMapState,
 	test_utils::{
 		StateEvent, creator_join, fixture, other_create, pdu_id, remote_key, remote_signed, room,
 		signed, signed_event, signed_state, state_event, with_field,
@@ -600,7 +602,7 @@ async fn a_forged_local_join_is_dropped_from_either_list() -> Result {
 		let [(create_id, create), (join_id, join)] = room(services, room_id)?;
 
 		if held {
-			install_initial_join_state(services, room_id, &[create.clone(), join.clone()])
+			complete_creator_join(services, room_id, &create, (join_id.clone(), join.clone()))
 				.await?;
 		}
 
@@ -622,20 +624,15 @@ async fn a_forged_local_join_is_dropped_from_either_list() -> Result {
 	Ok(())
 }
 
-async fn install_initial_join_state(
+async fn complete_creator_join(
 	services: &Services,
 	room_id: &RoomId,
-	state: &[Value],
+	create: &Value,
+	join: (OwnedEventId, Value),
 ) -> Result {
-	let held = ingest_response(services, room_id, &[], state).await?;
-	let state_lock = services.state.mutex.lock(room_id).await;
+	let held = ingest_response(services, room_id, &[], from_ref(create)).await?;
 
-	services
-		.membership
-		.apply_send_join_state(room_id, &held, &state_lock)
-		.await?;
-
-	Ok(())
+	complete_join(services, room_id, &held, join).await
 }
 
 /// A send_join response for a room this server holds drops another create
@@ -653,7 +650,7 @@ async fn a_send_join_event_must_name_the_known_create() -> Result {
 	let room_id = room_id!("!anchored:localhost");
 	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
 
-	install_initial_join_state(services, room_id, &[create.clone(), join.clone()]).await?;
+	complete_creator_join(services, room_id, &create, (join_id.clone(), join.clone())).await?;
 
 	let (other_id, other) = other_create(services, room_id)?;
 	let (renamed_id, renamed) = state_event(services, room_id, StateEvent {
@@ -694,8 +691,9 @@ async fn a_send_join_event_must_name_the_known_create() -> Result {
 /// A send_join response's member event for another local user installs as
 /// given, over the departure this server holds for that user.
 ///
-/// A first response leaves alice's own leave as her current membership; a
-/// second bans her, and the ban replaces the leave in the room's current state.
+/// After carol joins against a first response, alice's own leave is still her
+/// current membership. When dave joins against a second, its ban replaces that
+/// leave in the room's current state.
 #[tokio::test]
 async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -713,14 +711,14 @@ async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 		auth_events: &[&create_id, &join_id],
 	})?;
 
-	let membership = |content, auth: &[&OwnedEventId]| {
+	let member = |user: &UserId, membership: &str, auth: &[&OwnedEventId]| {
 		let prev_events: Vec<_> = auth.last().into_iter().collect();
 		let event = json!({
 			"type": "m.room.member",
-			"state_key": alice,
-			"content": content,
+			"state_key": user,
+			"content": { "membership": membership },
 			"room_id": room_id,
-			"sender": alice,
+			"sender": user,
 			"origin_server_ts": 1,
 			"depth": auth.len().saturating_add(1),
 			"prev_events": prev_events,
@@ -730,10 +728,11 @@ async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 		signed(services, &RoomVersionId::V11, event)
 	};
 
-	let joined = json!({ "membership": "join" });
-	let (alice_join_id, alice_join) = membership(joined, &[&create_id, &rules_id])?;
-	let left = json!({ "membership": "leave" });
-	let (leave_id, leave) = membership(left, &[&create_id, &alice_join_id])?;
+	let public = [&create_id, &rules_id];
+	let (alice_join_id, alice_join) = member(alice, "join", &public)?;
+	let (leave_id, leave) = member(alice, "leave", &[&create_id, &alice_join_id])?;
+	let carol_join = member(user_id!("@carol:localhost"), "join", &public)?;
+	let dave_join = member(user_id!("@dave:localhost"), "join", &public)?;
 	let (ban_id, ban) = state_event(services, room_id, StateEvent {
 		kind: "m.room.member",
 		state_key: alice.as_str(),
@@ -754,28 +753,64 @@ async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 			.map(|event| event.event_id)
 	};
 
-	let departed = [create.clone(), join.clone(), rules, leave];
+	let departed = [create.clone(), join.clone(), rules.clone(), leave];
 	let held = ingest_response(services, room_id, from_ref(&alice_join), &departed).await?;
-	let state_lock = services.state.mutex.lock(room_id).await;
 
-	services
-		.membership
-		.apply_send_join_state(room_id, &held, &state_lock)
-		.await?;
+	complete_join(services, room_id, &held, carol_join).await?;
 
 	assert_eq!(current().await?, leave_id, "alice's leave is her current membership");
 	assert!(services.state_cache.is_left(alice, room_id).await);
 
-	let state = ingest_response(services, room_id, &[], &[create, join, ban]).await?;
+	let state = ingest_response(services, room_id, &[], &[create, join, rules, ban]).await?;
 
-	services
-		.membership
-		.apply_send_join_state(room_id, &state, &state_lock)
-		.await?;
+	complete_join(services, room_id, &state, dave_join).await?;
 
 	assert_eq!(current().await?, ban_id, "the response's ban replaces it");
 
 	Ok(())
+}
+
+/// Completes a v11 remote join as `join_remote` does once the response is in.
+///
+/// `state` is what the response admitted, and the joining event must pass the
+/// rules against it. The response's state commits with the join, in its write.
+async fn complete_join(
+	services: &Services,
+	room_id: &RoomId,
+	state: &HashMap<u64, OwnedEventId>,
+	(event_id, event): (OwnedEventId, Value),
+) -> Result {
+	let rules = room_version_rules(&RoomVersionId::V11)?;
+	let (pdu, event) = federation_pdu(room_id, (event_id, event))?;
+	let ids = IdMapState { services, ids: state };
+
+	auth_check(&rules, &pdu, &*services.timeline, ids)
+		.await?
+		.into_result()?;
+
+	let _shortroomid = services
+		.short
+		.get_or_create_shortroomid(room_id)
+		.await;
+
+	let state_lock = services.state.mutex.lock(room_id).await;
+
+	services
+		.membership
+		.append_remote_join(&pdu, event, state.clone(), &state_lock)
+		.await?;
+
+	Ok(())
+}
+
+fn federation_pdu(
+	room_id: &RoomId,
+	(event_id, event): (OwnedEventId, Value),
+) -> Result<(PduEvent, CanonicalJsonObject)> {
+	let rules = room_version_rules(&RoomVersionId::V11)?;
+	let event = from_value(event)?;
+
+	PduEvent::from_object_federation(room_id, &event_id, event, &rules)
 }
 
 async fn ingest(services: &Services, room_id: &RoomId, events: &[Value]) -> Result {

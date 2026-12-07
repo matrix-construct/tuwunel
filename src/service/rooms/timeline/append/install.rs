@@ -1,19 +1,20 @@
 //! Installing the room state an appended event carries.
 //!
 //! A snapshot the caller wrote ahead of the append is only installed. A local
-//! event's state, and an accepted federated event's association and membership
-//! replay, are staged in the event's own write, ahead of its count.
+//! event's state, an accepted federated event's association and membership
+//! replay, and a remote join's replay and state, are staged in the event's own
+//! write, ahead of its count.
 
 use ruma::{EventId, RoomId, UserId};
 use tuwunel_core::{implement, utils::OptionExt};
-use tuwunel_database::Txn;
+use tuwunel_database::{Database, Txn};
 
-use super::{IncomingState, Install, PreparedMember};
+use super::{IncomingState, Install, JoinState, PreparedMember};
 use crate::{
 	globals::Permit,
 	rooms::{
 		short::{ShortRoomId, ShortStateHash},
-		state::{Joins, Replay, StagedReplay, StagedState},
+		state::{Joins, LocalState, Replay, StagedReplay, StagedState},
 	},
 };
 
@@ -26,7 +27,7 @@ pub(super) struct Installed<'a> {
 	pub(super) shortstatehash: Option<ShortStateHash>,
 
 	/// The oldest count the install took: a local event's new snapshot's, or
-	/// the replay's first.
+	/// the replay's first, else a remote join's new snapshot's.
 	pub(super) count: Option<Permit>,
 
 	/// The membership replay staged with the event.
@@ -38,17 +39,21 @@ pub(super) struct Installed<'a> {
 ///
 /// A local event replaces it exactly when it gives the room a new snapshot,
 /// its previous snapshot being the room's; a local message keeps the snapshot,
-/// which changes nothing a state projection depends on. For a snapshot written
-/// ahead or a federated event's next snapshot, an unreadable current snapshot
-/// counts as replaced; a local event's unreadable pointer refused it in
-/// preparation. A replacement has the room's withheld sticky events weighed
-/// again once the event commits. The caller holds the room's state lock, so no
-/// other install lands between this read and the event's.
+/// which changes nothing a state projection depends on. A remote join replaces
+/// it unless the join keeps a pre-join snapshot that is already the room's,
+/// read under the lock. For a snapshot written ahead or a federated event's
+/// next snapshot, an unreadable current snapshot counts as replaced; a local
+/// event's unreadable pointer refused it in preparation. A replacement has the
+/// room's withheld sticky events weighed again once the event commits. The
+/// caller holds the room's state lock, so no other install lands between this
+/// read and the event's.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn replaces_room_state(&self, room_id: &RoomId, install: &Install<'_>) -> bool {
 	let next = match install {
 		| Install::Local(state) => return state.changes_state(),
+		| Install::Join(join) =>
+			return join.local.changes_state() || join.committed != Some(join.before),
 		| Install::Written(next) => *next,
 		| Install::Incoming(state) => state.after,
 	};
@@ -99,30 +104,45 @@ async fn read_install_copies<'a>(
 	install: Install<'a>,
 	below: Option<&UserId>,
 ) -> Install<'a> {
-	let Install::Incoming(state) = install else {
-		return install;
-	};
+	match install {
+		| install @ (Install::Written(_) | Install::Local(_)) => install,
+		| Install::Join(join) => Install::Join(self.read_join_copies(join, below).await),
+		| Install::Incoming(incoming) => {
+			let state = &self.services.state;
+			let replay = incoming
+				.replay
+				.map_async(|replay| state.read_replay_copies(replay, below))
+				.await;
 
-	let replay = state
-		.replay
-		.map_async(|replay| {
-			self.services
-				.state
-				.read_replay_copies(replay, below)
-		})
-		.await;
-
-	Install::Incoming(IncomingState { replay, ..state })
+			Install::Incoming(IncomingState { replay, ..incoming })
+		},
+	}
 }
 
-/// Stages a local event's state, or an accepted federated event's, in the
-/// event's write; a snapshot the caller wrote ahead needs nothing staged.
+#[implement(super::super::Service)]
+async fn read_join_copies<'a>(
+	&self,
+	mut join: Box<JoinState<'a>>,
+	below: Option<&UserId>,
+) -> Box<JoinState<'a>> {
+	join.replay = self
+		.services
+		.state
+		.read_replay_copies(join.replay, below)
+		.await;
+
+	join
+}
+
+/// Stages a local event's state, an accepted federated event's, or a remote
+/// join's, in the event's write; a snapshot the caller wrote ahead needs
+/// nothing staged.
 ///
-/// A federated event's membership replay takes its counts here, its
-/// association is staged, and an event leaving the soft-failed set has its
-/// markers deleted. The replay rebuilds the room's counts unless
-/// `member_recounts`, when the event's own member transition, staged later in
-/// the write, rebuilds them over the replay's rows.
+/// A federated event's or a remote join's membership replay takes its counts
+/// here, before the event's association with its state is staged; a promoted
+/// federated event also has its soft-fail markers deleted. The replay rebuilds
+/// the room's counts unless `member_recounts`, when the event's own member
+/// transition, staged later in the write, rebuilds them over the replay's rows.
 #[implement(super::super::Service)]
 // size firewall
 #[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
@@ -143,6 +163,15 @@ pub(super) async fn stage_install<'a>(
 		| Install::Incoming(state) =>
 			self.stage_incoming(txn, state, member_recounts, shortroomid, event_id)
 				.await,
+		| Install::Join(join) => {
+			// Push's view is spent; the staging's await carries only its inputs.
+			let JoinState { local, replay, joins, .. } = *join;
+
+			drop(joins);
+
+			self.stage_join(txn, local, replay, member_recounts)
+				.await
+		},
 		| Install::Local(state) => {
 			let (txn, StagedState { shortstatehash, count }) =
 				self.services.state.stage_local_state(txn, state);
@@ -193,6 +222,38 @@ async fn stage_incoming<'a>(
 	(txn, Installed { shortstatehash: after, count, replay })
 }
 
+/// Stages a remote join's two transitions: the response's membership replay,
+/// then the join's association with the pre-join snapshot and its own
+/// snapshot's delta.
+///
+/// The replay's counts come first, then the join's snapshot's; the oldest is
+/// kept for the caller to hold through the commit, and a younger one retires
+/// at once, behind it.
+#[implement(super::super::Service)]
+async fn stage_join<'a>(
+	&'a self,
+	txn: Txn,
+	local: LocalState,
+	replay: Replay<'a>,
+	member_recounts: bool,
+) -> (Txn, Installed<'a>) {
+	debug_assert!(txn.is_indexed(), "a remote join's write reads through its replay's rows");
+
+	let state = &self.services.state;
+	let (txn, replay, replay_count) = state
+		.stage_replay(txn, replay, !member_recounts)
+		.await;
+
+	let (txn, StagedState { shortstatehash, count }) = state.stage_local_state(txn, local);
+	let installed = Installed {
+		shortstatehash: Some(shortstatehash),
+		count: replay_count.or(count),
+		replay: Some(replay),
+	};
+
+	(txn, installed)
+}
+
 /// Stages the deletes of a promoted event's soft-fail marker and withheld
 /// candidate row, both blind.
 ///
@@ -214,27 +275,59 @@ fn stage_promotion(&self, mut txn: Txn, shortroomid: ShortRoomId, event_id: &Eve
 
 /// Yields the users the install's replay makes leave the room or bans.
 ///
-/// Only an accepted federated event's install replays memberships; any other
-/// yields none.
+/// Only an accepted federated event's install and a remote join's replay
+/// memberships; any other yields none.
 #[implement(Install, generics = "<'a>", params = "<'a>")]
 pub(super) fn departed(&self) -> impl Iterator<Item = &UserId> + Send + '_ {
 	let replay = match self {
 		| Self::Incoming(state) => state.replay.as_ref(),
+		| Self::Join(join) => Some(&join.replay),
 		| _ => None,
 	};
 
 	replay.into_iter().flat_map(Replay::departed)
 }
 
-/// Returns the joined-member changes prepared for an incoming event.
+/// Returns the joined-member changes prepared for an incoming event or a
+/// remote join.
 ///
 /// `None` for a local event or a snapshot written ahead, whose push reads the
-/// members as indexed. An accepted federated event always carries a view, one
-/// with no changes when its state changes no member's joined standing.
+/// members as indexed. An accepted federated event and a remote join always
+/// carry a view, one with no changes when the state changes no member's joined
+/// standing.
 #[implement(Install, generics = "<'a>", params = "<'a>")]
 pub(super) fn joins(&self) -> Option<&Joins<'a>> {
 	match self {
 		| Self::Incoming(state) => Some(&state.joins),
+		| Self::Join(join) => Some(&join.joins),
 		| _ => None,
+	}
+}
+
+/// Returns the snapshot an event's readers see in place of the room's current
+/// state, if any.
+///
+/// Only a remote join has one: its pre-join snapshot, saved ahead, while the
+/// room's state pointer still names the room's committed state or nothing; the
+/// pointer moves only in the join's write. Every other install reads the room's
+/// current state, which its state lock holds still. `None` here means "read the
+/// room's state", never "before the create".
+#[implement(Install, generics = "<'a>", params = "<'a>")]
+pub(super) fn view(&self) -> Option<ShortStateHash> {
+	match self {
+		| Self::Join(join) => Some(join.before),
+		| _ => None,
+	}
+}
+
+/// Opens the write an event's install stages into.
+///
+/// A remote join's write is indexed from the start: its replay queues a row
+/// per member, and the join's own recount reads through them.
+#[implement(Install, generics = "<'a>", params = "<'a>")]
+pub(super) fn txn(&self, db: &Database) -> Txn {
+	match self {
+		| Self::Join(_) => db.indexed_txn(),
+		| _ => db.txn(),
 	}
 }

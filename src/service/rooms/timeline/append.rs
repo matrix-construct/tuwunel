@@ -98,6 +98,32 @@ pub(crate) struct IncomingState<'a> {
 	pub(crate) promoted: bool,
 }
 
+/// A remote join's two state transitions, prepared under the room's state lock
+/// and staged in the join's write.
+///
+/// The response's state replaces the room's committed state, then the join
+/// applies on it. The pre-join snapshot is written ahead, being addressed by
+/// its digest; its membership replay, the join's association and snapshot, and
+/// the room's state pointer commit with the join.
+pub(crate) struct JoinState<'a> {
+	/// The room's snapshot under the lock, the first transition's parent; none
+	/// for a first join.
+	pub(crate) committed: Option<ShortStateHash>,
+
+	/// The pre-join snapshot, the response's state: the join's state before it,
+	/// and the snapshot the join's readers see.
+	pub(crate) before: ShortStateHash,
+
+	/// The join's own state, laid out on `before`.
+	pub(crate) local: LocalState,
+
+	/// The membership transitions `before` adds, the joiner left out.
+	pub(crate) replay: Replay<'a>,
+
+	/// The joined-member changes push evaluates the join against.
+	pub(crate) joins: Joins<'a>,
+}
+
 /// Inputs for placing an accepted event in the timeline.
 ///
 /// The caller has authenticated the event. A local request's client
@@ -139,6 +165,9 @@ pub(super) enum Install<'a> {
 
 	/// An accepted federated event's state, staged in the event's own write.
 	Incoming(IncomingState<'a>),
+
+	/// A remote join's state, staged in the join's own write.
+	Join(Box<JoinState<'a>>), // size firewall: held across the append's awaits
 }
 
 /// An accepted event's write: the event's own rows and records, and what a
@@ -275,6 +304,38 @@ where
 	})
 }
 
+/// Persists a local user's remote join and the room state its send_join
+/// response gave, in one write.
+///
+/// The response's membership replay, the join's association with the pre-join
+/// snapshot, the join's own snapshot and that snapshot as the room's current
+/// state commit with the join, so no part of the room's state is installed
+/// without the join. The write is indexed from the start, since the replay
+/// queues a row per member and the join's recount reads through them. `join`
+/// was prepared under the state lock `state_lock` holds.
+#[implement(super::Service)]
+pub(crate) fn append_join_pdu<'a, Leafs>(
+	&'a self,
+	pdu: &'a PduEvent,
+	pdu_json: CanonicalJsonObject,
+	leafs: Leafs,
+	join: JoinState<'a>,
+	state_lock: &'a RoomMutexGuard,
+) -> impl Future<Output = Result<RawPduId>> + Send + 'a
+where
+	Leafs: Iterator<Item = &'a EventId> + Send + 'a,
+{
+	self.append_pdu_with(Append {
+		pdu,
+		pdu_json,
+		leafs,
+		install: Install::Join(Box::new(join)),
+		client_txn: None,
+		audience: None,
+		state_lock,
+	})
+}
+
 /// Persists an authenticated event as `append_pdu` does, answering the local
 /// request's transaction, if any, and staging the event's federation record for
 /// its audience, if any, in the event's own write.
@@ -318,7 +379,7 @@ where
 		.await?;
 
 	let txn = self.services.pdu_metadata.stage_referenced(
-		self.db.db.txn(),
+		install.txn(&self.db.db),
 		pdu.room_id(),
 		pdu.prev_events().map(AsRef::as_ref),
 	);
@@ -334,7 +395,7 @@ where
 
 	// Before the insert lock, so no other append waits on these reads.
 	let (member, replaced) = join(
-		self.prepare_member(pdu, replaced_join, None),
+		self.prepare_member(pdu, replaced_join, install.view()),
 		self.replaces_room_state(room_id, &install),
 	)
 	.await;
@@ -360,7 +421,7 @@ where
 	let push = self
 		.services
 		.pusher
-		.evaluate(pdu, departed, install.joins(), None)
+		.evaluate(pdu, departed, install.joins(), install.view())
 		.await;
 
 	let redaction = self
@@ -565,6 +626,7 @@ async fn prev_state(
 	let shortstatehash = match install {
 		| Install::Local(state) => state.before(),
 		| Install::Incoming(state) => Some(state.before),
+		| Install::Join(join) => Some(join.before),
 		| Install::Written(_) => self
 			.services
 			.state

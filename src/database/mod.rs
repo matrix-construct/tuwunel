@@ -31,7 +31,7 @@ pub(crate) mod util;
 use std::{ops::Index, sync::Arc};
 
 use log as _;
-use tuwunel_core::{Result, Server, err};
+use tuwunel_core::{Result, Server, err, implement};
 
 pub use self::{
 	cork::Cork,
@@ -160,6 +160,14 @@ impl Database {
 	/// primary writer. The value applies to every map owned by this database.
 	pub fn is_secondary(&self) -> bool { self.engine.is_secondary() }
 }
+
+/// Creates an empty transaction whose batch is indexed from the start.
+///
+/// Its point reads seek the index rather than scanning the queued operations,
+/// for a transaction that will queue many and read through them.
+#[implement(Database)]
+#[inline]
+pub fn indexed_txn(&self) -> Txn { Txn::indexed(&self.engine) }
 
 impl Index<MapId> for Database {
 	type Output = Arc<Map>;

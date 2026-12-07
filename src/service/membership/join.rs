@@ -28,7 +28,9 @@ use ruma::{
 use serde_json::value::{RawValue as RawJsonValue, to_raw_value};
 use tuwunel_core::{
 	Err, Error, Result, async_noinline, at, debug, debug_error, debug_info, debug_warn, err,
-	error, implement, info, trace,
+	error, implement, info,
+	result::NotFound,
+	trace,
 	utils::{
 		BoolExt, IterStream, ReadyExt,
 		future::ExtExt,
@@ -53,8 +55,9 @@ use crate::{
 	profile::check_member_content,
 	rooms::{
 		short::ShortStateHash,
-		state::{IdMapState, RoomMutexGuard},
+		state::{Events, IdMapState, RoomMutexGuard},
 		state_compressor::{CompressedState, HashSetCompressStateEvent},
+		timeline::{JoinState, RawPduId},
 	},
 };
 
@@ -454,31 +457,12 @@ async fn join_remote(
 		.claim_event(&event_id)
 		.await?;
 
-	let before = self
-		.apply_send_join_state(room_id, &state, &state_lock)
-		.await?;
-
-	// The join's snapshot commits in its write, which installs it as the room's.
-	let state = self
-		.services
-		.state
-		.prepare_local_state_on(&parsed_join_pdu, before)
-		.await?;
-
 	info!(
 		event_id = %parsed_join_pdu.event_id,
 		"Appending new room join event..."
 	);
 
-	self.services
-		.timeline
-		.append_local_pdu(
-			&parsed_join_pdu,
-			join_event,
-			once(parsed_join_pdu.event_id.borrow()),
-			state,
-			&state_lock,
-		)
+	self.append_remote_join(&parsed_join_pdu, join_event, state, &state_lock)
 		.await?;
 
 	info!("Set final room state for new room.");
@@ -982,17 +966,31 @@ fn verified_pdus<'a>(
 		.ready_filter_map(Result::ok)
 }
 
-/// Installs the room's state from a send_join response.
+/// Commits a remote join with the room state its send_join response gave.
 ///
-/// Returns the installed pre-join snapshot, on which the join's own state is
-/// prepared.
+/// The response's state is saved ahead as the pre-join snapshot, being
+/// addressed by its digest, its delta laid out on the room's snapshot read
+/// under the lock. Its membership replay, the join's own state laid out on it
+/// and the room's state pointer then commit in the join's write, so a failed
+/// append or a crash installs none of the response's state without the join.
+///
+/// # Errors
+///
+/// A failed read of the room's state pointer or of the response's events, a
+/// failed save of the pre-join snapshot, a failed preparation of a replayed
+/// member or of the join's state, or the append's own error. The saved
+/// snapshot and a remote member's stub may remain.
 #[implement(Service)]
-async fn apply_send_join_state(
-	&self,
-	room_id: &RoomId,
-	state: &HashMap<u64, OwnedEventId>,
-	state_lock: &RoomMutexGuard,
-) -> Result<ShortStateHash> {
+// size firewall: a cold path, kept out of the futures awaiting it, tests' included
+#[async_noinline]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn append_remote_join<'a>(
+	&'a self,
+	pdu: &'a Pdu,
+	pdu_json: CanonicalJsonObject,
+	state: HashMap<u64, OwnedEventId>,
+	state_lock: &'a RoomMutexGuard,
+) -> Result<RawPduId> {
 	info!(events = state.len(), "Compressing state from send_join...");
 	let compressed: CompressedState = self
 		.services
@@ -1001,32 +999,71 @@ async fn apply_send_join_state(
 		.collect()
 		.await;
 
+	// The response's event IDs, as large as the room's state, before the write.
+	drop(state);
+
+	// The first transition's parent, and the pre-join snapshot's diff base.
+	let committed = self
+		.services
+		.state
+		.get_room_shortstatehash(&pdu.room_id)
+		.map(NotFound::present)
+		.await?;
+
 	debug!("Saving compressed state...");
-	let HashSetCompressStateEvent {
-		shortstatehash: statehash_before_join,
-		added,
-		removed,
-	} = self
+	let HashSetCompressStateEvent { shortstatehash: before, added, .. } = self
 		.services
 		.state_compressor
-		.save_state(room_id, Arc::new(compressed))
+		.save_state_on(Arc::new(compressed), committed)
 		.await?;
 
-	debug!(
-		state_hash = ?statehash_before_join,
-		"Forcing state for new room..."
-	);
-	self.services
-		.state
-		.force_state(room_id, statehash_before_join, added, removed, state_lock)
+	let events = self.services.state.replay_events(&added).await?;
+
+	// On a first join the whole response's state, released before the write.
+	drop(added);
+
+	let join = self
+		.prepare_join_state(pdu, committed, before, &events)
 		.await?;
 
+	debug!(state_hash = ?before, "Appending the join over the response's state...");
 	self.services
-		.state_cache
-		.update_joined_count(room_id)
-		.await;
+		.timeline
+		.append_join_pdu(pdu, pdu_json, once(pdu.event_id.borrow()), join, state_lock)
+		.await
+}
 
-	Ok(statehash_before_join)
+/// Prepares a remote join's two transitions on the pre-join snapshot `before`.
+///
+/// The replay leaves out the joiner, whose join applies once, at its own count;
+/// push's view of the replayed members still counts the joiner's cell. Every
+/// read precedes the join's first count.
+///
+/// # Errors
+///
+/// The first failed read a replayed transition depends on, a remote member's
+/// stub not created, or a failure to lay out the join's state.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn prepare_join_state<'a>(
+	&self,
+	pdu: &'a Pdu,
+	committed: Option<ShortStateHash>,
+	before: ShortStateHash,
+	events: &'a Events,
+) -> Result<JoinState<'a>> {
+	let state = &self.services.state;
+
+	// A join's state key is its sender.
+	let joiner = Some(&*pdu.sender);
+	let replay = state
+		.prepare_replay(&pdu.room_id, events, joiner)
+		.await?;
+
+	let joins = state.replay_joins(&replay, events, joiner).await;
+	let local = state.prepare_local_state_on(pdu, before).await?;
+
+	Ok(JoinState { committed, before, local, replay, joins })
 }
 
 #[implement(Service)]

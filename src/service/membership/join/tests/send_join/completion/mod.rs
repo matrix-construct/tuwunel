@@ -2,26 +2,29 @@
 
 use std::{collections::HashMap, iter::once};
 
+use futures::FutureExt;
 use ruma::{
 	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, UserId,
-	events::{GlobalAccountDataEventType, push_rules::PushRulesEvent},
+	events::{
+		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
+		push_rules::PushRulesEvent,
+	},
 	push::{AnyPushRuleRef, RuleKind},
 	room_id, server_name, user_id,
 };
-use serde_json::{Value, from_value, json};
+use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::serialize_key;
-use tuwunel_matrix::{
-	PduEvent, room::state::resolution::auth_check, room_version::rules as room_version_rules,
-};
+use tuwunel_database::{keyval::KeyBuf, serialize_key};
+use tuwunel_matrix::PduEvent;
 
-use super::ingest_response;
+use super::{complete_join, federation_pdu, ingest_response};
 use crate::{
 	Services,
-	rooms::{state::IdMapState, timeline::RoomMutexGuard},
+	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
-		StateEvent, creator_join, fixture, put_disabled_room_rules, remote_key, remote_signed,
-		room, room_created, signed, state_event,
+		StateEvent, aggregate_count, bob, creator_join, direct, fixture, one_write,
+		put_disabled_room_rules, put_predecessor_data, remote_key, remote_signed, room,
+		room_created, signed, state_event,
 	},
 };
 
@@ -97,6 +100,120 @@ async fn forged_and_denied_events_are_dropped_and_the_join_completes() -> Result
 	Ok(())
 }
 
+/// A local user's first remote join, into a room with no state here, commits
+/// the response's state, its membership replay and the join in one write.
+///
+/// The join's association names the response's state, and the room's state is
+/// that state with the join added. The response's members, one of them remote,
+/// are joined beside alice, she at her join's count, and both servers' rows are
+/// written each way.
+#[tokio::test]
+async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!first:localhost");
+	let alice = user_id!("@alice:localhost");
+	let (carol, remote) = (user_id!("@carol:remote.example"), server_name!("remote.example"));
+	let key = remote_key(services, remote)?;
+	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
+	let (rules_id, rules) = public_join_rules(services, room_id, &create_id, &join_id)?;
+	let carol_join = join_event(room_id, carol, &create_id, &rules_id);
+	let (_, carol_join) = remote_signed(remote, &key, &RoomVersionId::V11, carol_join)?;
+	let response = [create, join, rules, carol_join];
+	let state = ingest_response(services, room_id, &[], &response).await?;
+	let alice_join = alice_join(services, room_id, &create_id, &rules_id)?;
+	let alice_join_id = alice_join.0.clone();
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(&alice_join_id)
+		.await;
+
+	let local = services.globals.server_name();
+	let room_key = || KeyBuf::from_slice(room_id.as_bytes());
+	let rows = [
+		("eventid_pduid", KeyBuf::from_slice(alice_join_id.as_bytes())),
+		("shorteventid_shortstatehash", KeyBuf::from_slice(&shorteventid.to_be_bytes())),
+		("roomid_shortstatehash", room_key()),
+		("roomuserid_joined", serialize_key((room_id, bob()))?),
+		("roomuserid_joined", serialize_key((room_id, carol))?),
+		("roomuserid_joined", serialize_key((room_id, alice))?),
+		("roomserverids", serialize_key((room_id, local))?),
+		("roomserverids", serialize_key((room_id, remote))?),
+		("serverroomids", serialize_key((local, room_id))?),
+		("serverroomids", serialize_key((remote, room_id))?),
+		("roomid_joinedcount", room_key()),
+	];
+
+	let watched = rows.clone();
+	let join = complete_join(services, room_id, &state, alice_join).boxed(); // size firewall
+	let seen = one_write(services, &rows, join, move |services| {
+		watched
+			.iter()
+			.all(|(map, key)| services.db[*map].get_blocking(key).is_ok())
+			&& aggregate_count(services, "roomid_joinedcount", room_id) == Some(3)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true); 11], "a row of the join's write outside it");
+
+	let before = services
+		.state
+		.pdu_shortstatehash(&alice_join_id)
+		.await?;
+
+	let before = full_state(services, before).await?;
+
+	assert_eq!(before, state, "the join's state before it is the response's");
+
+	let member_key = services
+		.short
+		.get_shortstatekey(&StateEventType::RoomMember, alice.as_str())
+		.await?;
+
+	let after = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	let after = full_state(services, after).await?;
+
+	let joined: HashMap<_, _> = state
+		.into_iter()
+		.chain(once((member_key, alice_join_id.clone())))
+		.collect();
+
+	assert_eq!(after, joined, "the room's state is the response's with the join");
+
+	let position = services
+		.state_cache
+		.get_joined_count(room_id, alice)
+		.await?;
+
+	let count = services
+		.timeline
+		.get_pdu_count(&alice_join_id)
+		.await?;
+
+	assert_eq!(position, count.into_unsigned(), "alice is joined at her join's count");
+
+	Ok(())
+}
+
+async fn full_state(
+	services: &Services,
+	shortstatehash: ShortStateHash,
+) -> Result<HashMap<u64, OwnedEventId>> {
+	let state = services
+		.state_accessor
+		.state_full_ids_complete(shortstatehash)
+		.await?;
+
+	Ok(state.into_iter().collect())
+}
+
 /// A public room's join rules, authorized by its create event and its
 /// creator's join.
 fn public_join_rules(
@@ -121,74 +238,29 @@ fn alice_join(
 	create_id: &OwnedEventId,
 	rules_id: &OwnedEventId,
 ) -> Result<(OwnedEventId, Value)> {
-	let alice = "@alice:localhost";
-	let join = json!({
-		"type": "m.room.member",
-		"state_key": alice,
-		"content": { "membership": "join" },
-		"room_id": room_id,
-		"sender": alice,
-		"origin_server_ts": 1,
-		"depth": 3,
-		"prev_events": [rules_id],
-		"auth_events": [create_id, rules_id],
-	});
+	let join = join_event(room_id, user_id!("@alice:localhost"), create_id, rules_id);
 
 	signed(services, &RoomVersionId::V11, join)
 }
 
-/// Completes a v11 remote join as `join_remote` does once the response is in.
-///
-/// `state` is what the response admitted, and the joining event must pass the
-/// rules against it. The join uses the installed pre-join snapshot as its
-/// base.
-async fn complete_join(
-	services: &Services,
+/// `user_id`'s unsigned v11 join of a public room, following its join rules.
+fn join_event(
 	room_id: &RoomId,
-	state: &HashMap<u64, OwnedEventId>,
-	(event_id, event): (OwnedEventId, Value),
-) -> Result {
-	let rules = room_version_rules(&RoomVersionId::V11)?;
-	let (pdu, event) = federation_pdu(room_id, (event_id, event))?;
-	let ids = IdMapState { services, ids: state };
-
-	auth_check(&rules, &pdu, &*services.timeline, ids)
-		.await?
-		.into_result()?;
-
-	let _shortroomid = services
-		.short
-		.get_or_create_shortroomid(room_id)
-		.await;
-
-	let state_lock = services.state.mutex.lock(room_id).await;
-
-	let before = services
-		.membership
-		.apply_send_join_state(room_id, state, &state_lock)
-		.await?;
-
-	let join_state = services
-		.state
-		.prepare_local_state_on(&pdu, before)
-		.await?;
-
-	services
-		.timeline
-		.append_local_pdu(&pdu, event, once(&*pdu.event_id), join_state, &state_lock)
-		.await?;
-
-	Ok(())
-}
-
-fn federation_pdu(
-	room_id: &RoomId,
-	(event_id, event): (OwnedEventId, Value),
-) -> Result<(PduEvent, CanonicalJsonObject)> {
-	let rules = room_version_rules(&RoomVersionId::V11)?;
-	let event = from_value(event)?;
-
-	PduEvent::from_object_federation(room_id, &event_id, event, &rules)
+	user_id: &UserId,
+	create_id: &OwnedEventId,
+	rules_id: &OwnedEventId,
+) -> Value {
+	json!({
+		"type": "m.room.member",
+		"state_key": user_id,
+		"content": { "membership": "join" },
+		"room_id": room_id,
+		"sender": user_id,
+		"origin_server_ts": 1,
+		"depth": 3,
+		"prev_events": [rules_id],
+		"auth_events": [create_id, rules_id],
+	})
 }
 
 /// The caller holds the room's state lock across the state it installed and
@@ -209,14 +281,14 @@ async fn append_over_state(
 	Ok(())
 }
 
-/// A local user's remote join into a room upgraded from one holding their
-/// disabled room push rule copies the rule, still disabled, keyed by the
-/// join's count.
+/// A remote successor join copies the user's tags, `m.direct` entry and
+/// disabled room push rule from the predecessor.
 ///
-/// The response's state is applied first and the user's join appended after,
-/// as the remote join does, so the copy comes from the join's append.
+/// Each copy is keyed by the join's count, and the rule stays disabled. The
+/// room has no state here before the join, so the copies read the predecessor
+/// from the response's state the join carries into its write.
 #[tokio::test]
-async fn a_remote_successor_join_copies_the_push_rule() -> Result {
+async fn a_remote_successor_join_copies_from_its_predecessor() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -228,19 +300,36 @@ async fn a_remote_successor_join_copies_the_push_rule() -> Result {
 	let (create_id, rules_id, response) = successor_room(services, room_id, old)?;
 	let state = ingest_response(services, room_id, &[], &response).await?;
 
-	put_disabled_room_rules(services, alice, [old]).await?;
+	put_predecessor_data(services, old, alice).await?;
 
 	let alice_join = alice_join(services, room_id, &create_id, &rules_id)?;
 	let join_id = alice_join.0.clone();
 
 	complete_join(services, room_id, &state, alice_join).await?;
 
-	let count = services.timeline.get_pdu_count(&join_id).await?;
-	let pointer = serialize_key((None::<&RoomId>, alice, "m.push_rules"))?;
-	let blob = serialize_key((None::<&RoomId>, alice, count.into_unsigned(), "m.push_rules"))?;
-	let named = services.db["roomusertype_roomuserdataid"].get_blocking(&pointer)?;
+	let count = services
+		.timeline
+		.get_pdu_count(&join_id)
+		.await?
+		.into_unsigned();
 
-	assert_eq!(*named, *blob, "the copy is not keyed by the join's count");
+	for (room, kind) in [(Some(room_id), "m.tag"), (None, "m.direct"), (None, "m.push_rules")] {
+		let pointer = serialize_key((room, alice, kind))?;
+		let blob = serialize_key((room, alice, count, kind))?;
+		let named = services.db["roomusertype_roomuserdataid"].get_blocking(&pointer)?;
+
+		assert_eq!(*named, *blob, "{kind}: the copy is not keyed by the join's count");
+	}
+
+	let tags: Value = services
+		.account_data
+		.get_room(room_id, alice, RoomAccountDataEventType::Tag)
+		.await?;
+
+	let listing = direct(services, alice).await?;
+
+	assert_eq!(tags["content"], json!({ "tags": { "u.work": {} } }), "the tags copied");
+	assert_eq!(listing["@bob:localhost"], json!([old, room_id]), "listed beside it");
 
 	let rules: PushRulesEvent = services
 		.account_data

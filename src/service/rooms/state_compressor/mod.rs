@@ -347,6 +347,27 @@ pub async fn save_state(
 		.await
 		.present()?;
 
+	self.save_state_on(new_state_ids_compressed, previous_shortstatehash)
+		.await
+}
+
+/// Saves a complete compressed snapshot as [`Service::save_state`] does, its
+/// delta laid out on `previous_shortstatehash`, the room's snapshot as the
+/// caller read it.
+///
+/// A caller holding the room's state lock reads the pointer once and keeps it
+/// as the parent of the room's next transition.
+///
+/// # Errors
+///
+/// As [`Service::save_state`], less the pointer read.
+#[implement(Service)]
+#[tracing::instrument(skip(self, new_state_ids_compressed), level = "debug")]
+pub async fn save_state_on(
+	&self,
+	new_state_ids_compressed: Arc<CompressedState>,
+	previous_shortstatehash: Option<ShortStateHash>,
+) -> Result<HashSetCompressStateEvent> {
 	let state_hash = utils::calculate_hash(
 		new_state_ids_compressed
 			.iter()
