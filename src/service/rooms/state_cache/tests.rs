@@ -9,8 +9,11 @@ use ruma::{
 	server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
-use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, utils::stream::IterStream};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{future::pending_after, stream::IterStream},
+};
 use tuwunel_database::{Cbor, Json, serialize_val};
 use tuwunel_matrix::PduCount;
 
@@ -557,7 +560,7 @@ async fn a_lookup_parked_across_an_appended_leave_publishes_nothing() -> Result 
 
 	let mut leave = pin!(leave);
 
-	assert!(timeout(PARKED, leave.as_mut()).await.is_err(), "the leave waits for the lock");
+	assert!(pending_after(PARKED, leave.as_mut()).await, "the leave waits for the lock");
 
 	let (cached, generation) = cache.memoized(room, id);
 	let stale = cache

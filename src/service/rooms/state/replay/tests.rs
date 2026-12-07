@@ -16,7 +16,11 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, utils::BoolExt};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{BoolExt, future::pending_after},
+};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::PduCount;
 
@@ -398,7 +402,7 @@ async fn a_replay_copies_each_first_join_beside_a_client_write() -> Result {
 	let forced = force(services, new, saved);
 	let mut forced = pin!(forced);
 
-	assert!(timeout(PARKED, forced.as_mut()).await.is_err(), "the replay waits for the lock");
+	assert!(pending_after(PARKED, forced.as_mut()).await, "the replay waits for the lock");
 	assert_eq!(services.globals.pending_count().end, dispatched, "a count before the copies");
 
 	let bob_key = bob().as_str();

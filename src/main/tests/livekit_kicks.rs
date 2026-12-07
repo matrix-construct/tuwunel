@@ -40,7 +40,7 @@ use tuwunel_core::{
 	http::header::AUTHORIZATION,
 	implement,
 	ruma::{OwnedUserId, RoomId, UserId},
-	utils::time::now_secs,
+	utils::{future::pending_after, time::now_secs},
 };
 use tuwunel_database::Interfix;
 use tuwunel_service::Services;
@@ -247,7 +247,7 @@ async fn leave_removes_issued_participants(
 
 	assert!(case.settles(user_id, slot, MEMBER_ID, left).await, "the answered row was kept");
 	assert!(
-		timeout(GRACE, seen.recv()).await.is_err(),
+		pending_after(GRACE, seen.recv()).await,
 		"a member joined again lost a participant"
 	);
 
@@ -272,7 +272,7 @@ async fn leave_removes_issued_participants(
 
 	assert!(settled, "a removed participant's row was kept");
 	assert!(
-		timeout(GRACE, seen.recv()).await.is_err(),
+		pending_after(GRACE, seen.recv()).await,
 		"a participant issued two tokens was removed twice"
 	);
 
@@ -361,7 +361,7 @@ async fn nothing_to_kick_kicks_nothing(
 
 	// The kicks queued ahead of the last one have had their time.
 	assert!(
-		timeout(GRACE, seen.recv()).await.is_err(),
+		pending_after(GRACE, seen.recv()).await,
 		"a member with nothing to kick lost a participant"
 	);
 

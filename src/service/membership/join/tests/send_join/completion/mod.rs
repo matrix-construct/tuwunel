@@ -22,9 +22,10 @@ use crate::{
 	Services,
 	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
-		StateEvent, aggregate_count, bob, creator_join, direct, fixture, joined_position,
-		one_write, put_disabled_room_rules, put_power_rule, put_predecessor_data, remote_key,
-		remote_signed, room_created, signed, state_event, timeline_room, with_field,
+		StateEvent, aggregate_count, alice_join, bob, creator_join, direct, fixture,
+		joined_position, member_event, one_write, public_room, public_room_created,
+		put_disabled_room_rules, put_power_rule, put_predecessor_data, remote_key, remote_signed,
+		signed, state_event, timeline_room, with_field,
 	},
 };
 
@@ -230,76 +231,6 @@ async fn full_state(services: &Services, shortstatehash: ShortStateHash) -> Resu
 		.await?;
 
 	Ok(state.into_iter().collect())
-}
-
-/// Builds a public v11 room's first three events.
-///
-/// They are its create event, the join of its creator `@bob:localhost` and its
-/// join rules, in that order, each beside its event ID.
-fn public_room(services: &Services, room_id: &RoomId) -> Result<[Event; 3]> {
-	public_room_created(services, room_id, &json!({ "room_version": "11" }))
-}
-
-fn public_room_created(
-	services: &Services,
-	room_id: &RoomId,
-	content: &Value,
-) -> Result<[Event; 3]> {
-	let [create, join] = room_created(services, room_id, content)?;
-	let rules = public_join_rules(services, room_id, &create.0, &join.0)?;
-
-	Ok([create, join, rules])
-}
-
-/// A public room's join rules, authorized by its create event and its
-/// creator's join.
-fn public_join_rules(
-	services: &Services,
-	room_id: &RoomId,
-	create_id: &OwnedEventId,
-	join_id: &OwnedEventId,
-) -> Result<Event> {
-	state_event(services, room_id, StateEvent {
-		kind: "m.room.join_rules",
-		state_key: "",
-		content: &json!({ "join_rule": "public" }),
-		auth_events: &[create_id, join_id],
-	})
-}
-
-/// `@alice:localhost`'s signed v11 join of a public room, following its join
-/// rules.
-fn alice_join(
-	services: &Services,
-	room_id: &RoomId,
-	create_id: &OwnedEventId,
-	rules_id: &OwnedEventId,
-) -> Result<Event> {
-	let join = member_event(room_id, user_id!("@alice:localhost"), "join", create_id, rules_id);
-
-	signed(services, &RoomVersionId::V11, join)
-}
-
-/// `user_id`'s unsigned v11 member event of a public room, following its join
-/// rules.
-fn member_event(
-	room_id: &RoomId,
-	user_id: &UserId,
-	membership: &str,
-	create_id: &OwnedEventId,
-	rules_id: &OwnedEventId,
-) -> Value {
-	json!({
-		"type": "m.room.member",
-		"state_key": user_id,
-		"content": { "membership": membership },
-		"room_id": room_id,
-		"sender": user_id,
-		"origin_server_ts": 1,
-		"depth": 3,
-		"prev_events": [rules_id],
-		"auth_events": [create_id, rules_id],
-	})
 }
 
 fn carol() -> &'static UserId { user_id!("@carol:remote.example") }

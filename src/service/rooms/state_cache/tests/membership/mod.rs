@@ -20,7 +20,7 @@ use ruma::{
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, itertools::Itertools};
+use tuwunel_core::{Result, config::Figment, itertools::Itertools, utils::future::pending_after};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 
 use super::super::{FORGOTTEN_STATE, MembershipUpdate};
@@ -342,7 +342,7 @@ async fn a_join_parked_behind_a_client_write_merges_over_it() -> Result {
 
 	let mut joined = pin!(joined);
 
-	assert!(timeout(PARKED, joined.as_mut()).await.is_err(), "the join waits for the lock");
+	assert!(pending_after(PARKED, joined.as_mut()).await, "the join waits for the lock");
 
 	let listing = json!({ BOB: [old(), new_two], carol: ["!dm:localhost"] });
 	let client = json!({ "type": "m.direct", "content": listing });
@@ -435,7 +435,7 @@ async fn a_push_rule_copy_parked_behind_a_rules_write_keeps_it() -> Result {
 
 	let mut joined = pin!(joined);
 
-	assert!(timeout(PARKED, joined.as_mut()).await.is_err(), "the join waits for the lock");
+	assert!(pending_after(PARKED, joined.as_mut()).await, "the join waits for the lock");
 
 	let client = disabled_room_rules([old(), client_room]);
 

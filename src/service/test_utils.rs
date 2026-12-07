@@ -74,7 +74,9 @@ pub(crate) use self::{
 	at_write::{Append, sampled_at_write},
 	crash::{Crash, crash_at_write, view},
 	faults::{Fault, failed_read},
-	federation::{receive, timeline_room},
+	federation::{
+		alice_join, member_event, public_room, public_room_created, receive, timeline_room,
+	},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	watch::{Row as WatchedRow, aggregate_count, joined_position, one_write, readable},
 };

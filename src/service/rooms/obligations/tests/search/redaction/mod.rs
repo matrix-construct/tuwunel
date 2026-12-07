@@ -12,8 +12,7 @@ use ruma::{
 	events::room::topic::RoomTopicEventContent, room_id, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json};
-use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, utils::future::pending_after};
 use tuwunel_matrix::{
 	Event,
 	pdu::{PduBuilder, PduEvent},
@@ -53,9 +52,7 @@ async fn a_redaction_waits_for_a_run_holding_its_target() -> Result {
 		let mut redaction = pin!(redaction);
 
 		assert!(
-			timeout(PENDING, redaction.as_mut())
-				.await
-				.is_err(),
+			pending_after(PENDING, redaction.as_mut()).await,
 			"the redaction waits for the run's lock on its target"
 		);
 

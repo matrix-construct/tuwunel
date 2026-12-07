@@ -20,8 +20,7 @@ use ruma::{
 	user_id,
 };
 use serde_json::{Value, from_slice, from_value, json, to_vec};
-use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, utils::future::pending_after};
 use tuwunel_database::Json;
 use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduEvent, PduId, RawPduId};
 
@@ -212,7 +211,7 @@ async fn a_relation_read_waits_for_the_insert_lock() -> Result {
 	let insert_lock = services.timeline.mutex_insert.lock(room).await;
 	let mut appending = pin!(append(services, &pdu, json, &state_lock));
 
-	assert!(timeout(PARKED, &mut appending).await.is_err(), "the reply waits for the lock");
+	assert!(pending_after(PARKED, &mut appending).await, "the reply waits for the lock");
 
 	let shortroomid = services.short.get_shortroomid(room).await?;
 	let count = PduCount::Backfilled(-1);
@@ -266,7 +265,7 @@ async fn a_purge_waits_for_the_insert_lock() -> Result {
 
 	let mut purging = pin!(purge);
 
-	assert!(timeout(PARKED, &mut purging).await.is_err(), "the purge waits for the lock");
+	assert!(pending_after(PARKED, &mut purging).await, "the purge waits for the lock");
 	assert!(readable(services, "pduid_pdu", message_key), "with the row in place");
 
 	drop(insert_lock);

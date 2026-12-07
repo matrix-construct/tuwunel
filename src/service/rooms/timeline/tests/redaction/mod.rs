@@ -19,8 +19,11 @@ use ruma::{
 	serde::Raw,
 };
 use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
-use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, utils::time::now};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{future::pending_after, time::now},
+};
 use tuwunel_database::{Deserialized, SEP, serialize_to_vec};
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent, RawPduId};
 
@@ -712,10 +715,10 @@ async fn a_redaction_refunds_by_the_stamp_its_lock_guards() -> Result {
 		.lock_counters(once((room.to_owned(), bob.to_owned())))
 		.await;
 
-	// Pinned, so the append the timeout leaves parked is the one awaited later.
+	// Pinned, so the append the probe leaves parked is the one awaited later.
 	let mut append = pin!(append(services, &redaction, json, &state_lock));
 
-	assert!(timeout(PARKED, append.as_mut()).await.is_err(), "it waits for the counter");
+	assert!(pending_after(PARKED, append.as_mut()).await, "it waits for the counter");
 	assert!(
 		pdu_id(services, &redaction.event_id)
 			.await

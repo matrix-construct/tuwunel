@@ -19,7 +19,7 @@ use std::{
 use futures::{StreamExt, future::join3};
 use reqwest::{Method, Response, StatusCode, header::RETRY_AFTER};
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tuwunel::Args;
 use tuwunel_core::{
 	Err, Result, err, implement, is_equal_to,
@@ -30,7 +30,7 @@ use tuwunel_core::{
 			room::{member::RoomMemberEventContent, topic::RoomTopicEventContent},
 		},
 	},
-	utils::{BoolExt, stream::ReadyExt, time::now_millis},
+	utils::{BoolExt, future::pending_after, stream::ReadyExt, time::now_millis},
 };
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
@@ -707,9 +707,7 @@ async fn deactivation_removes_scheduled(
 }
 
 async fn admission_held(services: &Services, user_id: &UserId) -> bool {
-	timeout(Duration::from_millis(50), services.delayed_events.lock_user(user_id))
-		.await
-		.is_err()
+	pending_after(Duration::from_millis(50), services.delayed_events.lock_user(user_id)).await
 }
 
 async fn limits(services: &Services, base: &str) -> Result {
