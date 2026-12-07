@@ -152,11 +152,13 @@ extract_results() {
 }
 
 metrics_archive="${results_dir}/runtime_metrics.tar.zst"
+# Metrics never decide the run. Metrics that did not reach the archive, whatever
+# the cause, keep the tester for recovery instead.
 extract_metrics() {
 	rm -f "$metrics_archive"
 	docker cp "$cid:/runtime_metrics" - 2>/dev/null \
 		| zstd > "$metrics_archive" \
-		|| rm -f "$metrics_archive"
+		|| { rm -f "$metrics_archive"; keep_tester=1; }
 }
 
 trap 'extract_output; extract_metrics; set +x; date; echo -e "\033[1;41;37mERROR\033[0m"' ERR
@@ -170,9 +172,18 @@ extract_metrics
 
 # Everything the job keeps is out of the tester now, but the exited container
 # still holds a writable layer of 2 to 4 GB that would otherwise wait for the
-# daily sweep. A failed extraction never reaches this line, which leaves that
-# container in place for recovery.
-docker rm -f "$cid" >/dev/null 2>&1 || true
+# daily sweep. A failed extraction never reaches this line, and metrics that
+# missed their archive keep the container too, in place for recovery.
+if test -z "${keep_tester:-}"; then
+	docker rm -f "$cid" >/dev/null 2>&1 || true
+else
+	echo "runtime metrics not archived; keeping tester ${cid}" >&2
+fi
+
+# Extraction is done, so the traps copy nothing more: a copy from a removed
+# tester would end the shell before a red gate prints its banner.
+trap 'set +x; date; echo -e "\033[1;41;37mERROR\033[0m"' ERR
+trap - INT TERM
 
 git diff -U0 --color --shortstat "$result_dst" | (grep "$run" || true)
 
