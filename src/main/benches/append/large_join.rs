@@ -1,12 +1,11 @@
-//! Times the state install of a remote join that brings thousands of members.
+//! Times a forced state install that brings thousands of members.
 //!
 //! A public room's state grows by five thousand remote members and a thousand
 //! other state events, all signed and stored as outliers before the clock
-//! starts. The clock covers the install a remote join performs under the
-//! room's state lock, where each member forced takes a permit of its own; the
-//! members' permits are told from the install's others by the join positions
-//! they recorded. Beside it, a user alone in an unrelated room runs incremental
-//! syncs.
+//! starts. The clock covers the forced install under the room's state lock,
+//! where each member forced takes a permit of its own; the members' permits
+//! are told from the install's others by the join positions they recorded.
+//! Beside it, a user alone in an unrelated room runs incremental syncs.
 
 use std::{borrow::Borrow, collections::BTreeSet, iter::once, sync::Arc, time::Instant};
 
@@ -199,11 +198,12 @@ async fn hold(
 	Ok((shortstatekey, event.event_id))
 }
 
-/// Installs `state` as a remote join does, holding the room's state lock, and
-/// returns when the install started and ended.
+/// Forces `state` onto the room under its state lock, and returns when the
+/// install started and ended.
 ///
-/// It runs as a task of its own: it seldom yields, so beside the syncs on one
-/// task it would run to its end before the first sync.
+/// The force rebuilds the room's member counts itself, so no recount follows
+/// it. It runs as a task of its own: it seldom yields, so beside the syncs on
+/// one task it would run to its end before the first sync.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn install(
 	services: Arc<Services>,
@@ -236,11 +236,6 @@ async fn install(
 
 	// Inside the timed span: releasing the sets is part of the install's work.
 	drop((added, removed));
-
-	services
-		.state_cache
-		.update_joined_count(&room_id)
-		.await;
 
 	Ok((started, Instant::now()))
 }
