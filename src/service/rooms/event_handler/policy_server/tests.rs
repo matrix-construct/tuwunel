@@ -18,7 +18,7 @@ use tuwunel_core::{
 	config::{Figment, rooms::PolicyServer},
 	err,
 	itertools::Itertools,
-	utils::time::now_secs,
+	utils::{result::NotFound, time::now_secs},
 };
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 use tuwunel_matrix::pdu::PduEvent;
@@ -30,8 +30,9 @@ use super::{
 	settle_signature, signature_outcome, standard_body, standardized, takes_part,
 };
 use crate::{
+	Services,
 	federation::Classification,
-	test_utils::{fixture, pdu_json, with_field, with_state_key},
+	test_utils::{alice, fixture, invite_only, pdu_json, send, with_field, with_state_key},
 };
 
 #[derive(Deserialize)]
@@ -480,6 +481,44 @@ fn settle(
 	(pdu, changed)
 }
 
+/// A settled signature is not written back for an event the timeline holds,
+/// whose own copy is served.
+///
+/// An outlier copy beside the accepted one could be served in its place.
+#[tokio::test]
+async fn a_settled_signature_skips_an_event_in_the_timeline() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!settled:localhost");
+	let content = json!({ "msgtype": "m.text", "body": "accepted" });
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, alice(), &state_lock).await?;
+
+	let event_id = send(services, room, alice(), content, &state_lock).await?;
+
+	drop(state_lock);
+
+	let accepted = services.timeline.get_pdu_json(&event_id).await?;
+	let signed = FetchOutcome::Signed("signed".into());
+	let settled = settle_and_store(services, &event_id, accepted.clone(), signed).await;
+	let outlier = services
+		.timeline
+		.outlier_pdu_exists(&event_id)
+		.await;
+
+	let served = services.timeline.get_pdu_json(&event_id).await?;
+
+	assert_ne!(settled, accepted, "the signature settles");
+	assert!(outlier.is_not_found(), "but no outlier copy is stored");
+	assert_eq!(served, accepted, "and the accepted copy is served");
+
+	Ok(())
+}
+
 #[tokio::test]
 async fn a_settled_signature_is_stored_where_it_is_served() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -487,7 +526,6 @@ async fn a_settled_signature_is_stored_where_it_is_served() -> Result {
 	};
 
 	let services = &fixture.services;
-	let via = server_name!("policy.example.org");
 	let event_id = event_id!("$stored:localhost");
 	let signatures = json!({
 		"policy.example.org": {"ed25519:policy_server": "invalid"},
@@ -495,23 +533,39 @@ async fn a_settled_signature_is_stored_where_it_is_served() -> Result {
 	});
 
 	let event = message_json(event_id, user_id!("@alice:origin.example"));
-	let mut pdu: CanonicalJsonObject =
+	let pdu: CanonicalJsonObject =
 		from_value(with_field(event, "signatures", signatures)).expect("a canonical event");
 
 	services.timeline.add_pdu_outlier(event_id, &pdu);
-	services.event_handler.settle_and_store(
-		event_id,
-		&mut pdu,
-		via,
-		FetchOutcome::NoVerdict(NoVerdict::Unavailable),
-	);
+
+	let unavailable = FetchOutcome::NoVerdict(NoVerdict::Unavailable);
+	let settled = settle_and_store(services, event_id, pdu, unavailable).await;
 
 	let served = services.timeline.get_pdu_json(event_id).await?;
 	let kept = json!({"origin.example": {"ed25519:origin": "own"}});
 
-	assert_eq!(to_value(&served)?["signatures"], kept);
+	assert_eq!(to_value(&settled)?["signatures"], kept, "the settle strips the signature");
+	assert_eq!(to_value(&served)?["signatures"], kept, "and stores what it settled");
 
 	Ok(())
+}
+
+/// Settles `pdu`'s `policy.example.org` signature through the service with
+/// `outcome`, returning the caller's settled copy.
+async fn settle_and_store(
+	services: &Services,
+	event_id: &EventId,
+	mut pdu: CanonicalJsonObject,
+	outcome: FetchOutcome,
+) -> CanonicalJsonObject {
+	let via = server_name!("policy.example.org");
+
+	services
+		.event_handler
+		.settle_and_store(event_id, &mut pdu, via, outcome)
+		.await;
+
+	pdu
 }
 
 fn message_json(event_id: &EventId, sender: &UserId) -> Value {

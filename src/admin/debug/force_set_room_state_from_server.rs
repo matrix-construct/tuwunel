@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
 	api::federation::event::get_room_state,
@@ -8,8 +8,9 @@ use ruma::{
 use tuwunel_core::{
 	Err, Result, err, info,
 	utils::{
-		IterStream, ReadyExt,
-		stream::{BroadbandExt, WidebandExt},
+		IterStream,
+		result::LogErr,
+		stream::{WidebandExt, automatic_width},
 	},
 };
 use tuwunel_matrix::{
@@ -100,14 +101,19 @@ pub(super) async fn force_set_room_state_from_server(
 		.auth_chain
 		.iter()
 		.stream()
-		.broad_then(|pdu| validate(pdu))
-		.ready_filter_map(Result::ok)
-		.ready_for_each(|(event_id, value, _)| {
+		.for_each_concurrent(automatic_width(), async |pdu| {
+			let Ok((event_id, value, _)) = validate(pdu).await else {
+				return;
+			};
+
 			let value = from_incoming_federation(&room_id, &event_id, value, &rules);
 
 			self.services
 				.timeline
-				.add_pdu_outlier(&event_id, &value);
+				.add_outlier_unless_accepted(&event_id, &value)
+				.await
+				.log_err()
+				.ok();
 		})
 		.await;
 
@@ -166,7 +172,8 @@ async fn ingest_state_pdu(
 
 	services
 		.timeline
-		.add_pdu_outlier(event_id, &value);
+		.add_outlier_unless_accepted(event_id, &value)
+		.await?;
 
 	let Some(state_key) = &pdu.state_key else {
 		return Ok(None);

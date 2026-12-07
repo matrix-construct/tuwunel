@@ -30,7 +30,7 @@ use tuwunel_core::{
 	Error, Result, at,
 	config::rooms::PolicyServer,
 	debug, err, implement, trace,
-	utils::{BoolExt as _, time::now_secs},
+	utils::{BoolExt as _, result::LogErr, time::now_secs},
 	warn,
 };
 use tuwunel_database::{Cbor, Deserialized};
@@ -881,7 +881,9 @@ where
 	let event_id = pdu.event_id();
 
 	if self.refusal_cached(event_id).await {
-		self.settle_and_store(event_id, pdu_json, &policy.via, FetchOutcome::Refused(None));
+		self.settle_and_store(event_id, pdu_json, &policy.via, FetchOutcome::Refused(None))
+			.await;
+
 		return PolicyCheck::Invalid;
 	}
 
@@ -917,17 +919,23 @@ where
 		},
 	}
 
-	self.settle_and_store(event_id, pdu_json, &policy.via, outcome);
+	self.settle_and_store(event_id, pdu_json, &policy.via, outcome)
+		.await;
 
 	check
 }
 
 /// Settles an incoming event's policy signature and stores the result.
 ///
-/// The event is already stored as an outlier, and that copy is what is served
-/// while it is soft-failed, so a changed signature is written back to it.
+/// The caller's copy keeps a changed signature. It is written to the event's
+/// outlier row, the copy served while the event is soft-failed, unless the
+/// timeline holds the event, since an outlier row beside the accepted one could
+/// be served in its place. The lookup and the write run under the event's
+/// guard, so the caller must not hold it; a failed lookup writes nothing and is
+/// logged.
 #[implement(super::Service)]
-fn settle_and_store(
+#[tracing::instrument(level = "trace", skip_all, fields(%event_id))]
+async fn settle_and_store(
 	&self,
 	event_id: &EventId,
 	pdu_json: &mut CanonicalJsonObject,
@@ -937,7 +945,10 @@ fn settle_and_store(
 	if settle_signature(pdu_json, via, outcome) {
 		self.services
 			.timeline
-			.add_pdu_outlier(event_id, pdu_json);
+			.add_outlier_unless_accepted(event_id, pdu_json)
+			.await
+			.log_err()
+			.ok();
 	}
 }
 
