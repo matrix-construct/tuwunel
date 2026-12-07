@@ -84,6 +84,10 @@ type Replayed<'a> = Option<Member<'a>>;
 pub(crate) struct StagedReplay<'a> {
 	room_id: &'a RoomId,
 	members: Vec<Staged<'a>>,
+
+	/// Whether the room's counts were staged with the replay; the caller that
+	/// recounts drops the room's cached appservice answers.
+	recounted: bool,
 }
 
 /// The users whose joined standing a forced state changes, each with whether
@@ -475,24 +479,29 @@ pub(crate) async fn read_replay_copies<'a>(
 	Replay { room_id, members }
 }
 
-/// Stages a replay's transitions into a write the caller commits, then the
-/// room's rebuilt counts once any member staged.
+/// Stages a replay's transitions into a write the caller commits, then, when
+/// `recount`, the room's rebuilt counts once any member staged.
 ///
 /// Each member takes a count in turn, unless a recorded departure gives its
 /// position. The counts are read through the write, after every member's rows.
-/// The oldest count is returned, for the caller to hold until the write
-/// commits: readers follow the retired frontier, which passes no count before
-/// every older one retires, so it keeps them short of all the replay's rows.
+/// A caller whose write stages a member transition after the replay passes
+/// `recount` false, since that transition's recount reads the replay's rows
+/// and is the write's final view. The oldest count is returned, for the caller
+/// to hold until the write commits: readers follow the retired frontier, which
+/// passes no count before every older one retires, so it keeps them short of
+/// all the replay's rows.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn stage_replay<'a>(
 	&self,
 	txn: Txn,
 	Replay { room_id, members }: Replay<'a>,
+	recount: bool,
 ) -> (Txn, StagedReplay<'a>, Option<Permit>) {
 	let staged = StagedReplay {
 		room_id,
 		members: Vec::with_capacity(members.len()),
+		recounted: false,
 	};
 
 	let (txn, staged, count) = members
@@ -501,13 +510,14 @@ pub(crate) async fn stage_replay<'a>(
 		.fold((txn, staged, None), |acc, member| self.stage_member(acc, member))
 		.await;
 
+	let recounted = recount && !staged.members.is_empty();
 	let state_cache = &self.services.state_cache;
-	let txn = match staged.members.is_empty() {
-		| true => txn,
-		| false => state_cache.stage_joined_count(txn, room_id).await,
+	let txn = match recounted {
+		| false => txn,
+		| true => state_cache.stage_joined_count(txn, room_id).await,
 	};
 
-	(txn, staged, count)
+	(txn, StagedReplay { recounted, ..staged }, count)
 }
 
 #[implement(Service)]
@@ -545,17 +555,18 @@ impl<'a> StagedReplay<'a> {
 /// Finishes a replay once its write commits, folding each local user it made
 /// leave the room or banned into `init` with `departed`.
 ///
-/// A rebuilt room drops its cached appservice answers before any member
-/// finishes. Each member's transition then finishes in order, releasing its
-/// account data lock and completing any LiveKit update, before this returns,
-/// so cancelling the caller's later work, such as the departed users' badge
-/// refreshes, cannot skip a member's finish. A caller owing them nothing folds
-/// into `()`.
+/// A replay that recounted the room drops its cached appservice answers before
+/// any member finishes; when the event's own member transition recounted
+/// instead, its finish drops them. Each member's transition then finishes in
+/// order, releasing its account data lock and completing any LiveKit update,
+/// before this returns, so cancelling the caller's later work, such as the
+/// departed users' badge refreshes, cannot skip a member's finish. A caller
+/// owing them nothing folds into `()`.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn finish_replay<'a, T, F>(
 	&self,
-	StagedReplay { room_id, members }: StagedReplay<'a>,
+	StagedReplay { room_id, members, recounted }: StagedReplay<'a>,
 	init: T,
 	departed: F,
 ) -> T
@@ -563,7 +574,7 @@ where
 	T: Send,
 	F: Fn(T, &'a UserId) -> T + Send,
 {
-	if !members.is_empty() {
+	if recounted {
 		self.services
 			.state_cache
 			.forget_appservice_answers(room_id);

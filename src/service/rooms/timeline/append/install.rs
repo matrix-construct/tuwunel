@@ -120,7 +120,9 @@ async fn read_install_copies<'a>(
 ///
 /// A federated event's membership replay takes its counts here, its
 /// association is staged, and an event leaving the soft-failed set has its
-/// markers deleted.
+/// markers deleted. The replay rebuilds the room's counts unless
+/// `member_recounts`, when the event's own member transition, staged later in
+/// the write, rebuilds them over the replay's rows.
 #[implement(super::super::Service)]
 // size firewall
 #[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
@@ -128,6 +130,7 @@ pub(super) async fn stage_install<'a>(
 	&'a self,
 	txn: Txn,
 	install: Install<'a>,
+	member_recounts: bool,
 	shortroomid: ShortRoomId,
 	event_id: &'a EventId,
 ) -> (Txn, Installed<'a>) {
@@ -138,7 +141,7 @@ pub(super) async fn stage_install<'a>(
 			replay: None,
 		}),
 		| Install::Incoming(state) =>
-			self.stage_incoming(txn, state, shortroomid, event_id)
+			self.stage_incoming(txn, state, member_recounts, shortroomid, event_id)
 				.await,
 		| Install::Local(state) => {
 			let (txn, StagedState { shortstatehash, count }) =
@@ -165,6 +168,7 @@ async fn stage_incoming<'a>(
 		promoted,
 		..
 	}: IncomingState<'a>,
+	member_recounts: bool,
 	shortroomid: ShortRoomId,
 	event_id: &'a EventId,
 ) -> (Txn, Installed<'a>) {
@@ -172,7 +176,9 @@ async fn stage_incoming<'a>(
 	let (txn, replay, count) = match replay {
 		| None => (txn, None, None),
 		| Some(replay) => {
-			let (txn, staged, count) = state.stage_replay(txn, replay).await;
+			let (txn, staged, count) = state
+				.stage_replay(txn, replay, !member_recounts)
+				.await;
 
 			(txn, Some(staged), count)
 		},

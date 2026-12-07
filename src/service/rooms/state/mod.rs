@@ -262,8 +262,11 @@ pub(crate) async fn prepare_force_state<'a>(
 	}
 
 	let replay = self.read_replay_copies(replay, None).await;
+
+	// No event's member transition follows the replay in this write.
+	let recount = true;
 	let (txn, staged, count) = self
-		.stage_replay(self.services.db.txn(), replay)
+		.stage_replay(self.services.db.txn(), replay, recount)
 		.await;
 
 	txn.execute();

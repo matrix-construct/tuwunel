@@ -389,10 +389,13 @@ where
 	// The leaf account data locks, before any count, so no count waits on one.
 	let (install, member) = self.read_copies(install, member).await;
 
+	// The member's transition, staged after the replay, recounts over its rows.
+	let member_recounts = member.is_some();
+
 	// A new snapshot's or the replay's counts after every lock, so their permits
 	// never wait on one, and before the event's count, so they sort first.
 	let (txn, installed) = self
-		.stage_install(txn, install, shortroomid, pdu.event_id())
+		.stage_install(txn, install, member_recounts, shortroomid, pdu.event_id())
 		.await;
 
 	let Installed {
