@@ -211,10 +211,11 @@ emit_digest() {
 		--arg track "$track_name" \
 		--arg run_id "${GITHUB_RUN_ID:-}" \
 		--arg run_attempt "${GITHUB_RUN_ATTEMPT:-}" \
-		--arg sha "${GITHUB_SHA:-}" \
+		--arg sha "$(git rev-parse HEAD 2>/dev/null)" \
 		--arg ref "${GITHUB_REF_NAME:-}" \
 		--arg baseline "${baseline:-$results}" \
 		--arg expect "${interop_expect:-}" \
+		--arg execute "${execute_outcome:-success}" \
 		--argjson accept "$accept" --argjson error "$error" \
 		--argjson flaky "$flaky" --argjson skip "$skip" \
 		--argjson nprog "$nprog" --argjson nreg "$nreg" \
@@ -226,6 +227,7 @@ emit_digest() {
 		{
 			v: 1, track: $track, run_id: $run_id, run_attempt: $run_attempt,
 			sha: $sha, ref: $ref, baseline: $baseline, expect: $expect,
+			execute: $execute,
 			tally: {
 				accept: $accept, error: $error, flaky: $flaky, skip: $skip,
 				advance: $nprog, regress: $nreg, passing: $passing
@@ -257,9 +259,9 @@ summarise_main() {
 			awk 'NR == FNR { a[$1] = 1; next }
 			     { t = $2; sub(/\/.*/, "", t); if (t in a) print }' \
 				"$aff" "$curr" > "$curr.eff" && mv "$curr.eff" "$curr"
+			effective=$(cut -f2 "$curr" | sed 's,/.*,,' | sort -u)
 		fi
 		rm -f "$aff"
-		effective=$(cut -f2 "$curr" | sed 's,/.*,,' | sort -u)
 	fi
 
 	regress=$( delta "accept|flaky" "error")
