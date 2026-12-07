@@ -510,6 +510,6 @@ async fn replay_state(services: &Services, room: &RoomId) -> Result {
 
 	services
 		.state
-		.force_state(room, hash, state, Arc::default(), &guard)
+		.force_state(room, hash, &state, &guard)
 		.await
 }

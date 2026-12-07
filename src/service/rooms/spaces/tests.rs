@@ -384,9 +384,8 @@ async fn install_changed_summary(services: &Services, room: &RoomId, sender: &Us
 
 	services
 		.state
-		.install_force_state(room, hash, &lock);
-
-	Ok(())
+		.force_state(room, hash, &Default::default(), &lock)
+		.await
 }
 
 #[tokio::test]

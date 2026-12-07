@@ -231,8 +231,11 @@ async fn install(
 
 	services
 		.state
-		.force_state(&room_id, shortstatehash, added, removed, &state_lock)
+		.force_state(&room_id, shortstatehash, &added, &state_lock)
 		.await?;
+
+	// Inside the timed span: releasing the sets is part of the install's work.
+	drop((added, removed));
 
 	services
 		.state_cache

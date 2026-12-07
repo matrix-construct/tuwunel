@@ -484,12 +484,12 @@ pub(crate) async fn read_replay_copies<'a>(
 ///
 /// Each member takes a count in turn, unless a recorded departure gives its
 /// position. The counts are read through the write, after every member's rows.
-/// A caller whose write stages a member transition after the replay passes
-/// `recount` false, since that transition's recount reads the replay's rows
-/// and is the write's final view. The oldest count is returned, for the caller
-/// to hold until the write commits: readers follow the retired frontier, which
-/// passes no count before every older one retires, so it keeps them short of
-/// all the replay's rows.
+/// A caller whose write recounts after the replay, through a member transition
+/// or by staging the counts itself, passes `recount` false, since that recount
+/// reads the replay's rows and is the write's final view. The oldest count is
+/// returned, for the caller to hold until the write commits: readers follow
+/// the retired frontier, which passes no count before every older one retires,
+/// so it keeps them short of all the replay's rows.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn stage_replay<'a>(
@@ -557,11 +557,13 @@ impl<'a> StagedReplay<'a> {
 ///
 /// A replay that recounted the room drops its cached appservice answers before
 /// any member finishes; when the event's own member transition recounted
-/// instead, its finish drops them. Each member's transition then finishes in
-/// order, releasing its account data lock and completing any LiveKit update,
-/// before this returns, so cancelling the caller's later work, such as the
-/// departed users' badge refreshes, cannot skip a member's finish. A caller
-/// owing them nothing folds into `()`.
+/// instead, its finish drops them. A caller that staged the counts itself
+/// drops them before calling this.
+///
+/// Each member's transition then finishes in order, releasing its account data
+/// lock and completing any LiveKit update, before this returns, so cancelling
+/// the caller's later work, such as the departed users' badge refreshes,
+/// cannot skip a member's finish. A caller owing them nothing folds into `()`.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn finish_replay<'a, T, F>(
@@ -630,13 +632,6 @@ pub(crate) fn joined(&self) -> impl Iterator<Item = &UserId> + Send + '_ {
 		.map(|(user_id, _)| user_id)
 		.map(Deref::deref)
 }
-
-/// Returns true when the replay has no member to stage.
-///
-/// An empty replay lets the caller skip opening a write.
-#[implement(Replay, generics = "<'a>", params = "<'a>")]
-#[inline]
-pub(crate) fn is_empty(&self) -> bool { self.members.is_empty() }
 
 /// Yields the users the replay makes leave the room or bans, local or not.
 ///

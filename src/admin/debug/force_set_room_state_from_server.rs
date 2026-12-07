@@ -125,9 +125,7 @@ pub(super) async fn force_set_room_state_from_server(
 
 	info!("Forcing new room state");
 	let HashSetCompressStateEvent {
-		shortstatehash: short_state_hash,
-		added,
-		removed,
+		shortstatehash: short_state_hash, added, ..
 	} = self
 		.services
 		.state_compressor
@@ -138,8 +136,10 @@ pub(super) async fn force_set_room_state_from_server(
 
 	self.services
 		.state
-		.force_state(room_id.clone().as_ref(), short_state_hash, added, removed, &state_lock)
+		.force_state(&room_id, short_state_hash, &added, &state_lock)
 		.await?;
+
+	drop(added);
 
 	info!(
 		"Updating joined counts for room just in case (e.g. we may have found a difference in \

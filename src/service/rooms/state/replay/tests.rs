@@ -18,6 +18,7 @@ use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{Result, config::Figment, utils::BoolExt};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
+use tuwunel_matrix::PduCount;
 
 use crate::{
 	Services,
@@ -52,12 +53,12 @@ struct Stored<'a> {
 	cell: &'a str,
 }
 
-/// A replay of a join and a leave commits both members' rows and the room's
-/// rebuilt counts in one write.
+/// A replay of a join and a leave commits both members' rows, the room's
+/// rebuilt counts and its state pointer in one write.
 ///
-/// Each watched row has its own probe, which checks at its first notification
-/// that Alice's and Carol's joins and Bob's departure are readable, Bob's join
-/// gone and the joined count at two, so a member committed in a write of its
+/// At its row's first notification, each probe checks Alice's and Carol's
+/// joins, Bob's departure in place of his join, the joined count at two and the
+/// pointer naming the saved snapshot, so any of them committed in a write of its
 /// own fails a probe. The count goes from one before the replay to two, so a
 /// count read outside the replay's write fails it too.
 #[tokio::test]
@@ -74,23 +75,27 @@ async fn a_replay_commits_its_members_and_counts_in_one_write() -> Result {
 	let left = member(services, room(), bob(), "leave").await?;
 	let also_joined = member(services, room(), carol(), "join").await?;
 	let saved = saved(services, room(), [joined, left, also_joined]).await?;
+	let snapshot = saved.shortstatehash;
+	let room_key = || KeyBuf::from_slice(room().as_bytes());
 	let rows = [
 		("roomuserid_joined", serialize_key((room(), alice()))?),
 		("roomuserid_leftcount", serialize_key((room(), bob()))?),
-		("roomid_joinedcount", KeyBuf::from_slice(room().as_bytes())),
+		("roomid_joinedcount", room_key()),
+		("roomid_shortstatehash", room_key()),
 	];
 
 	let forced = force(services, room(), saved);
-	let seen = one_write(services, &rows, forced, |services| {
+	let seen = one_write(services, &rows, forced, move |services| {
 		readable(services, "roomuserid_joined", (room(), alice()))
 			&& readable(services, "roomuserid_joined", (room(), carol()))
 			&& readable(services, "roomuserid_leftcount", (room(), bob()))
 			&& !readable(services, "roomuserid_joined", (room(), bob()))
 			&& aggregate_count(services, "roomid_joinedcount", room()) == Some(2)
+			&& points_at(services, room(), snapshot)
 	})
 	.await?;
 
-	assert_eq!(seen, [Some(true); 3], "a replayed row outside the replay's write");
+	assert_eq!(seen, [Some(true); 4], "a replayed row outside the replay's write");
 
 	Ok(())
 }
@@ -127,6 +132,61 @@ async fn a_failed_preparation_takes_no_count_and_writes_nothing() -> Result {
 		.await?;
 
 	assert_eq!(current, pointer, "the pointer moved");
+
+	Ok(())
+}
+
+/// A forced state whose added cells name no member still rebuilds the room's
+/// counts and moves its pointer in one write, then drops the room's cached
+/// appservice answers and queues the room for the sticky re-weigh.
+///
+/// The bridge first caches that it has no member in the room. Recording its
+/// user's join without a recount then leaves both the joined count and the
+/// cached answer stale, so only a force that recounts and forgets with no
+/// member to replay corrects both.
+#[tokio::test]
+async fn a_forced_state_without_members_rebuilds_the_aggregate() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let bridged = user_id!("@bridged_a:localhost");
+	let appservice = bridge()?;
+
+	assert!(
+		cache
+			.appservice_in_room(room(), &appservice)
+			.await
+			.is_false(),
+		"a bridged member already"
+	);
+
+	cache.mark_as_joined(bridged, room(), PduCount::Normal(1));
+
+	let saved = saved(services, room(), [topic(services).await?]).await?;
+	let snapshot = saved.shortstatehash;
+	let room_key = || KeyBuf::from_slice(room().as_bytes());
+	let rows = [("roomid_joinedcount", room_key()), ("roomid_shortstatehash", room_key())];
+	let forced = force(services, room(), saved);
+	let seen = one_write(services, &rows, forced, move |services| {
+		aggregate_count(services, "roomid_joinedcount", room()) == Some(1)
+			&& points_at(services, room(), snapshot)
+	})
+	.await?;
+
+	assert_eq!(seen, [Some(true); 2], "the counts or the pointer outside the force's write");
+	assert!(
+		cache
+			.appservice_in_room(room(), &appservice)
+			.await,
+		"the cached answer kept"
+	);
+
+	let queued: Vec<_> = services.sticky.take_queued().collect();
+
+	assert_eq!(queued, [room().to_owned()], "the room not queued once");
 
 	Ok(())
 }
@@ -573,6 +633,19 @@ async fn join_and_leave(services: &Services) -> Result<HashSetCompressStateEvent
 	saved(services, room(), cells).await
 }
 
+/// Stores a topic of [`room`] as an outlier, returning its state entry.
+///
+/// A snapshot holding it changes the room's state without naming a member, so
+/// its replay stages nothing.
+async fn topic(services: &Services) -> Result<CompressedStateEvent> {
+	let kind = StateEventType::RoomTopic;
+	let event_id = event_id!("$topic:localhost");
+	let content = json!({ "topic": "forced" });
+	let pdu = with_state_key(pdu_json(event_id, room(), alice(), &kind, &content), "");
+
+	store_outlier(services, &kind, "", event_id, pdu).await
+}
+
 /// Stores `user_id`'s member event in `room_id` as an outlier, returning its
 /// state entry.
 async fn member(
@@ -650,14 +723,21 @@ where
 async fn force(
 	services: &Services,
 	room_id: &RoomId,
-	HashSetCompressStateEvent { shortstatehash, added, removed }: HashSetCompressStateEvent,
+	HashSetCompressStateEvent { shortstatehash, added, .. }: HashSetCompressStateEvent,
 ) -> Result {
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
 		.state
-		.force_state(room_id, shortstatehash, added, removed, &state_lock)
+		.force_state(room_id, shortstatehash, &added, &state_lock)
 		.await
+}
+
+fn points_at(services: &Services, room_id: &RoomId, shortstatehash: u64) -> bool {
+	// A write's probe cannot await, so the pointer is read blocking.
+	services.db["roomid_shortstatehash"]
+		.get_blocking(room_id.as_bytes())
+		.is_ok_and(|pointer| *pointer == shortstatehash.to_be_bytes())
 }
 
 fn room() -> &'static RoomId { room_id!("!replay:localhost") }

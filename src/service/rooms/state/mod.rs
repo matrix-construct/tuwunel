@@ -193,16 +193,23 @@ impl crate::Service for Service {
 
 /// Forces a room to use an existing state snapshot.
 ///
-/// The membership additions replay in one write before the current state hash
-/// is installed, and the cached space summary is invalidated, while the caller
-/// retains the room state guard.
+/// The membership events among the snapshot's `added` cells replay, and the
+/// room's rebuilt counts and its state pointer commit with them in one write,
+/// even when no member changes. After the commit the room's cached appservice
+/// answers and space summary are dropped and withheld sticky events are queued
+/// to be weighed again. It then attempts a badge refresh for each departed
+/// local user and logs any refresh error. The caller holds the room state guard
+/// throughout.
 ///
 /// # Errors
 ///
-/// A failed read of an added cell's event or of a member's transition inputs
-/// returns with the membership rows, the room's counts and its state pointer
-/// unchanged; a remote member's stub created while preparing may remain.
+/// A failed read of a member event among the added cells, or of a member's
+/// transition inputs, returns with the membership rows, the room's counts and
+/// its state pointer unchanged; a remote member's stub created while preparing
+/// may remain.
 #[implement(Service)]
+// size firewall
+#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
 #[tracing::instrument(
 	name = "force",
 	level = "debug",
@@ -212,67 +219,37 @@ impl crate::Service for Service {
 		%shortstatehash,
 	)
 )]
-pub async fn force_state(
-	&self,
-	room_id: &RoomId,
-	shortstatehash: u64,
-	statediffnew: Arc<CompressedState>,
-	_statediffremoved: Arc<CompressedState>,
-	state_lock: &RoomMutexGuard,
-) -> Result {
-	self.prepare_force_state(room_id, &statediffnew, state_lock)
-		.await?;
-
-	self.install_force_state(room_id, shortstatehash, state_lock);
-
-	Ok(())
-}
-
-/// Replays a forced state's membership additions in one write, before the
-/// caller installs the state.
-///
-/// Every added cell of `statediffnew` is read and each eligible member's
-/// transition prepared before the first count; the transitions then commit
-/// together with the room's rebuilt counts. After the commit, each departed local user's badge
-/// refresh is attempted, a failure logged. The caller retains the room state
-/// guard through preparation and installation.
-///
-/// # Errors
-///
-/// Returns a failed read of an added cell's event or of a member's transition
-/// inputs, with the membership rows and the room's counts unchanged; a remote
-/// member's stub created while preparing may remain.
-#[implement(Service)]
-// size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
-#[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn prepare_force_state<'a>(
+pub async fn force_state<'a>(
 	&'a self,
 	room_id: &'a RoomId,
-	statediffnew: &'a CompressedState,
-	_state_lock: &'a RoomMutexGuard,
+	shortstatehash: u64,
+	added: &'a CompressedState,
+	state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	let events = self.replay_events(statediffnew).await?;
+	let events = self.replay_events(added).await?;
 	let replay = self
 		.prepare_replay(room_id, &events, None)
 		.await?;
 
-	if replay.is_empty() {
-		return Ok(());
-	}
-
 	let replay = self.read_replay_copies(replay, None).await;
 
-	// No event's member transition follows the replay in this write.
-	let recount = true;
+	// The counts are staged below even when no member is replayed.
+	let recount = false;
 	let (txn, staged, count) = self
-		.stage_replay(self.services.db.txn(), replay, recount)
+		.stage_replay(self.services.db.indexed_txn(), replay, recount)
 		.await;
 
-	txn.execute();
+	let state_cache = &self.services.state_cache;
+	let txn = state_cache.stage_joined_count(txn, room_id).await;
 
-	// Before the count retires and wakes the obligations runner, so it reads no
-	// stale appservice answer.
+	self.stage_room_state(txn, room_id, shortstatehash, state_lock)
+		.execute();
+
+	// Before any await, so a cancelled caller still drops the caches and signals.
+	state_cache.forget_appservice_answers(room_id);
+	self.services.spaces.cache_evict(room_id);
+	self.services.sticky.state_changed(room_id);
+
 	let departed = self
 		.finish_replay(staged, Departed::new(), with_departed)
 		.await;
@@ -298,23 +275,6 @@ pub(crate) async fn prepare_force_state<'a>(
 fn with_departed<'a>(mut departed: Departed<'a>, user_id: &'a UserId) -> Departed<'a> {
 	departed.push(user_id);
 	departed
-}
-
-/// Installs a prepared state snapshot and invalidates its hierarchy summary.
-///
-/// Preparation and any required timeline append must have succeeded under
-/// the same room state guard before installation. Withheld sticky events of
-/// the room are queued to be weighed again.
-#[implement(Service)]
-pub(crate) fn install_force_state(
-	&self,
-	room_id: &RoomId,
-	shortstatehash: u64,
-	state_lock: &RoomMutexGuard,
-) {
-	self.set_room_state(room_id, shortstatehash, state_lock);
-	self.services.spaces.cache_evict(room_id);
-	self.services.sticky.state_changed(room_id);
 }
 
 /// Associates an event with a complete compressed state snapshot.

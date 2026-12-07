@@ -638,6 +638,6 @@ async fn force_state(services: &Services, room_id: &RoomId, shortstatehash: u64)
 
 	services
 		.state
-		.force_state(room_id, shortstatehash, full_state, Arc::default(), &state_lock)
+		.force_state(room_id, shortstatehash, &full_state, &state_lock)
 		.await
 }
