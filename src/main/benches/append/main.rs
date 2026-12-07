@@ -7,7 +7,8 @@
 //! `many_rooms`, `large_join` or `large_thread`. The server parses the process
 //! arguments as its own, so the workload cannot be one of them. With the
 //! variable unset or empty the run is skipped, as when `cargo bench` runs
-//! every bench target.
+//! every bench target. `APPEND_BENCH_SCALE`, an integer from 1 to 64,
+//! multiplies the events `busy_room` and `many_rooms` append; unset, it is 1.
 
 mod busy_room;
 mod large_join;
@@ -30,12 +31,18 @@ mod get;
 #[path = "../../tests/appservice/stub.rs"]
 mod stub;
 
-use std::{env::var, net::TcpListener, str::FromStr, sync::Arc};
+use std::{
+	env::{VarError, var},
+	net::TcpListener,
+	ops::RangeInclusive,
+	str::FromStr,
+	sync::Arc,
+};
 
 use futures::{FutureExt, TryFutureExt, future::join};
 use tokio::task::JoinSet;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
-use tuwunel_core::{Err, Error, Result};
+use tuwunel_core::{Err, Error, Result, err};
 use tuwunel_service::Services;
 
 use self::{
@@ -45,6 +52,10 @@ use self::{
 
 /// The environment variable naming the workload to run.
 const WORKLOAD: &str = "APPEND_BENCH_WORKLOAD";
+
+const SCALE: &str = "APPEND_BENCH_SCALE";
+
+const SCALES: RangeInclusive<usize> = 1..=64;
 
 /// Settings every workload shares, after the test defaults.
 const OPTIONS: [&str; 7] = [
@@ -78,6 +89,7 @@ fn main() -> Result {
 	};
 
 	let workload: Workload = name.parse()?;
+	let scale = scale()?;
 
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let address = listener.local_addr()?;
@@ -94,7 +106,7 @@ fn main() -> Result {
 
 		drop(listener);
 
-		let session = session(&server, &services, &base, workload);
+		let session = session(&server, &services, &base, workload, scale);
 		let (running, outcome) = join(async_run(&server), session).await;
 
 		drop(services);
@@ -109,6 +121,31 @@ fn main() -> Result {
 	outcome
 }
 
+/// Reads the factor `busy_room` and `many_rooms` multiply their events by.
+///
+/// Unset, it is 1. Any value that is not an integer from 1 to 64, an empty or
+/// non-Unicode one included, fails the run before the server boots.
+fn scale() -> Result<usize> {
+	match var(SCALE) {
+		| Err(VarError::NotPresent) => Ok(1),
+		| Ok(text) => parse_scale(&text),
+		| Err(error) => Err!("{SCALE} is unreadable: {error}."),
+	}
+}
+
+fn parse_scale(text: &str) -> Result<usize> {
+	text.parse()
+		.ok()
+		.filter(|scale| SCALES.contains(scale))
+		.ok_or_else(|| {
+			err!(
+				"{SCALE} is {text:?}; expected an integer from {} to {}.",
+				SCALES.start(),
+				SCALES.end()
+			)
+		})
+}
+
 // The workloads' observers are not Send, and `main` drives this on the
 // runtime's own thread.
 #[expect(clippy::future_not_send)]
@@ -117,10 +154,11 @@ async fn session(
 	services: &Arc<Services>,
 	base: &str,
 	workload: Workload,
+	scale: usize,
 ) -> Result {
 	// Keep the outcome so a readiness or workload error still reaches shutdown.
 	let outcome = wait_until_ready(services, base)
-		.and_then(|()| bench(services, base, workload))
+		.and_then(|()| bench(services, base, workload, scale))
 		.boxed_local() // size firewall
 		.await;
 
@@ -129,10 +167,10 @@ async fn session(
 	outcome.and(shutdown)
 }
 
-async fn bench(services: &Arc<Services>, base: &str, workload: Workload) -> Result {
+async fn bench(services: &Arc<Services>, base: &str, workload: Workload, scale: usize) -> Result {
 	let line = match workload {
-		| Workload::BusyRoom => busy_room(services, base).await?,
-		| Workload::ManyRooms => many_rooms(services, base).await?,
+		| Workload::BusyRoom => busy_room(services, base, scale).await?,
+		| Workload::ManyRooms => many_rooms(services, base, scale).await?,
 		| Workload::LargeJoin => large_join(services, base).await?,
 		| Workload::LargeThread => large_thread(services).await?,
 	};

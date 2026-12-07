@@ -67,7 +67,7 @@ const SENDERS: usize = 16;
 
 const PUSHED: usize = SENDERS - 1;
 
-const PER_SENDER: usize = 128;
+const BASE_PER_SENDER: usize = 128;
 
 /// The remote member's server, which each local event is queued for.
 const REMOTE: &str = "remote.invalid";
@@ -140,7 +140,11 @@ struct Report<'a> {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn busy_room(services: &Arc<Services>, base: &str) -> Result<String> {
+pub(crate) async fn busy_room(
+	services: &Arc<Services>,
+	base: &str,
+	scale: usize,
+) -> Result<String> {
 	let Fixture {
 		room_id,
 		members,
@@ -157,6 +161,7 @@ pub(crate) async fn busy_room(services: &Arc<Services>, base: &str) -> Result<St
 	let publish = Publish { searches, queues, latest };
 	let holds = observe_holds(services);
 	let before = read_counts(services)?;
+	let per_sender = BASE_PER_SENDER.saturating_mul(scale);
 	let started = Instant::now();
 	let senders = spawn_all(
 		services,
@@ -164,7 +169,9 @@ pub(crate) async fn busy_room(services: &Arc<Services>, base: &str) -> Result<St
 			.into_iter()
 			.skip(1)
 			.take(SENDERS)
-			.map(|sender| send(Arc::clone(services), room_id.clone(), sender, publish.clone())),
+			.map(|sender| {
+				send(Arc::clone(services), room_id.clone(), sender, per_sender, publish.clone())
+			}),
 	);
 
 	drop(publish);
@@ -216,18 +223,21 @@ pub(crate) async fn busy_room(services: &Arc<Services>, base: &str) -> Result<St
 	let growth = growth_fields(&before, &after, sent.len());
 	let rss = peak_rss_field()?;
 
-	Ok(format!("{line} {growth} {rss}"))
+	Ok(format!("scale={scale} {line} {growth} {rss}"))
 }
 
-/// Appends one sender's events in turn, handing each to the observers.
+/// Appends `events` events from one sender in turn.
+///
+/// Each event goes to the observers as its append returns.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn send(
 	services: Arc<Services>,
 	room_id: OwnedRoomId,
 	sender: OwnedUserId,
+	events: usize,
 	publish: Publish,
 ) -> Result<Batch> {
-	(0..PER_SENDER)
+	(0..events)
 		.try_stream()
 		.and_then(|index| send_one(&services, &room_id, &sender, index, &publish))
 		.try_collect()

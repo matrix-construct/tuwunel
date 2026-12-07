@@ -41,7 +41,7 @@ const ROOMS_PER_SENDER: usize = 4;
 
 const LISTENERS: usize = 3;
 
-const ROUNDS: usize = 32;
+const BASE_ROUNDS: usize = 32;
 
 type Listeners = ArrayVec<OwnedUserId, LISTENERS>;
 
@@ -60,7 +60,11 @@ struct Sent {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn many_rooms(services: &Arc<Services>, base: &str) -> Result<String> {
+pub(crate) async fn many_rooms(
+	services: &Arc<Services>,
+	base: &str,
+	scale: usize,
+) -> Result<String> {
 	let listeners: Listeners = (0..LISTENERS)
 		.try_stream()
 		.and_then(async |index| create_user(services, &format!("l{index}")).await)
@@ -73,7 +77,7 @@ pub(crate) async fn many_rooms(services: &Arc<Services>, base: &str) -> Result<S
 		.try_collect()
 		.await?;
 
-	let contents: Contents = (0..ROUNDS)
+	let contents: Contents = (0..BASE_ROUNDS.saturating_mul(scale))
 		.map(|round| RoomMessageEventContent::text_plain(format!("round {round}")))
 		.collect();
 
@@ -125,7 +129,8 @@ pub(crate) async fn many_rooms(services: &Arc<Services>, base: &str) -> Result<S
 			.saturating_duration_since(sent.started)
 	});
 
-	let report = [
+	Ok(format!(
+		"scale={scale} {} {} {} {} {} {} {}",
 		throughput_fields(events, window),
 		latency_fields("append", append_latencies),
 		latency_fields("permit", own),
@@ -133,10 +138,7 @@ pub(crate) async fn many_rooms(services: &Arc<Services>, base: &str) -> Result<S
 		latency_fields("sync", syncs),
 		growth_fields(&before, &after, events),
 		peak_rss_field()?,
-	]
-	.join(" ");
-
-	Ok(report)
+	))
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
