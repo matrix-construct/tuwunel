@@ -24,8 +24,8 @@ use super::{
 	client::register,
 	federation::send,
 	helpers::{
-		append_membership, append_message, create_room, redeliver, set_forward_extremities,
-		sign_message, sign_outlier_message,
+		append_membership, append_message, create_room, forward_extremities, redeliver,
+		set_forward_extremities, sign_message, sign_outlier_message,
 	},
 };
 
@@ -395,6 +395,10 @@ pub(super) async fn backfill_follows_the_policy_verdict<'a>(
 	set_policy(services, user_id, room_id, policy).await?;
 	cache_refusal(services, refused)?;
 
+	let leaves = forward_extremities(services, room_id).await;
+
+	assert!(!leaves.is_empty(), "the room has leaves to compare");
+
 	services
 		.federation
 		.record_retry_after(via, now_secs().saturating_add(HOLD_SECS));
@@ -422,6 +426,11 @@ pub(super) async fn backfill_follows_the_policy_verdict<'a>(
 		.is_ok();
 
 	assert!(!reached, "backfill went on past the deferred event");
+	assert_eq!(
+		forward_extremities(services, room_id).await,
+		leaves,
+		"withholding moved the room's leaves"
+	);
 
 	set_policy(services, user_id, room_id, json!({})).await?;
 	services.federation.record_success(via).await;
@@ -480,7 +489,8 @@ fn cache_refusal(services: &Services, event_id: &EventId) -> Result {
 
 /// Whether an event backfill withheld carries a soft-fail marker.
 ///
-/// The event must still be an outlier, absent from the timeline.
+/// The event must still be an outlier, absent from the timeline and without a
+/// state association.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn withheld_marked(services: &Services, event_id: &EventId) -> Result<bool> {
 	let absent = services
@@ -489,7 +499,14 @@ async fn withheld_marked(services: &Services, event_id: &EventId) -> Result<bool
 		.await
 		.is_not_found();
 
+	let unassociated = services
+		.state
+		.pdu_shortstatehash(event_id)
+		.await
+		.is_not_found();
+
 	assert!(absent, "backfill prepended an event its policy server did not recommend");
+	assert!(unassociated, "backfill gave a withheld event a state association");
 
 	services
 		.timeline

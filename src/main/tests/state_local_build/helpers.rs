@@ -775,6 +775,21 @@ pub(super) async fn set_forward_extremities<const N: usize>(
 		.expect("the forward extremities are replaced");
 }
 
+/// The room's forward extremities, in key order.
+///
+/// Collected in key order, so two readings of the same leaves compare equal.
+pub(super) async fn forward_extremities(
+	services: &Services,
+	room_id: &RoomId,
+) -> Vec<OwnedEventId> {
+	services
+		.state
+		.get_forward_extremities(room_id)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await
+}
+
 pub(super) async fn sign_outlier_message(
 	services: &Services,
 	user_id: &UserId,

@@ -5,12 +5,19 @@
 //! fork is asked before the call ends while the budget allows, and a frontier
 //! seed that cannot progress hands the call back to the oldest event's
 //! candidates first. A deferred event ends both its batch and the call, and a
-//! response is ingested newest first with the create event last.
+//! response is ingested newest first with the create event last. A refusal
+//! marks only an event outside the timeline of the room generation it was
+//! checked in, and a failed read under its guards marks nothing.
 
-use ruma::{EventId, OwnedEventId, ServerName, event_id, server_name};
+use ruma::{EventId, OwnedEventId, ServerName, event_id, room_id, server_name};
 use serde_json::{Value, json, value::to_raw_value};
+use tuwunel_core::{Result, config::Figment};
 
 use super::{Attempt, Backfilled, Batch, Candidates, Seed, ingestion_order, retry, tally, walks};
+use crate::{
+	rooms::timeline::Service as Timeline,
+	test_utils::{Fault, alice, failed_read, fixture, invite_only, send},
+};
 
 #[test]
 fn the_first_move_off_the_oldest_event_is_not_counted() {
@@ -222,6 +229,118 @@ fn ingestion_stops_at_the_first_deferred_event() {
 	assert_eq!(ingested(&[prepended, skipped, prepended]), Ok(2));
 	assert_eq!(ingested(&[prepended, skipped, deferred, prepended]), Err(1));
 	assert_eq!(ingested(&[deferred, prepended]), Err(0));
+}
+
+/// A refusal marks an event outside the timeline of the room generation it was
+/// checked in, and no other.
+///
+/// A room deleted and joined again while the policy server was asked has a
+/// newer short id, and an event a local send placed meanwhile stays unmarked.
+#[tokio::test]
+async fn a_refusal_marks_only_an_unplaced_event_of_its_room_generation() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (timeline, metadata) = (&services.timeline, &services.pdu_metadata);
+	let room = room_id!("!refusal:localhost");
+	let (refused, gone) = (event_id!("$refused:localhost"), room_id!("!gone:localhost"));
+	let content = json!({ "msgtype": "m.text", "body": "placed" });
+	let creator = alice();
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, creator, &state_lock).await?;
+
+	let placed = send(services, room, creator, content, &state_lock).await?;
+
+	drop(state_lock);
+
+	let checked = services.short.get_shortroomid(room).await?;
+	let newer = checked.saturating_add(1);
+
+	timeline
+		.mark_refused(room, refused, newer)
+		.await?;
+
+	let marked_newer = metadata.is_event_soft_failed(refused).await?;
+
+	timeline
+		.mark_refused(room, refused, checked)
+		.await?;
+
+	let marked_checked = metadata.is_event_soft_failed(refused).await?;
+
+	timeline
+		.mark_refused(room, &placed, checked)
+		.await?;
+
+	let marked_placed = metadata.is_event_soft_failed(&placed).await?;
+	let deleted = event_id!("$deleted:localhost");
+
+	timeline
+		.mark_refused(gone, deleted, checked)
+		.await?;
+
+	let marked_deleted = metadata.is_event_soft_failed(deleted).await?;
+
+	assert!(!marked_newer, "a recreated room's refusal marks nothing");
+	assert!(marked_checked, "the checked room's marks the unplaced event");
+	assert!(!marked_placed, "and never a placed one");
+	assert!(!marked_deleted, "nor one whose room has no short id left");
+
+	Ok(())
+}
+
+/// A refusal whose event's placement cannot be read under its guards fails with
+/// the read's error and marks nothing.
+#[tokio::test]
+async fn a_refusal_over_an_unreadable_placement_fails_and_marks_nothing() -> Result {
+	assert_refusal_fails_over(|timeline| &timeline.backfill_placement).await
+}
+
+/// A refusal whose room's short id cannot be read under its guards fails with
+/// the read's error and marks nothing.
+///
+/// Before, the failure read as a deleted room and the refusal went unmarked
+/// without an error.
+#[tokio::test]
+async fn a_refusal_over_an_unreadable_short_id_fails_and_marks_nothing() -> Result {
+	assert_refusal_fails_over(|timeline| &timeline.backfill_generation).await
+}
+
+async fn assert_refusal_fails_over(fault: fn(&Timeline) -> &Fault) -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!unreadable:localhost");
+	let refused = event_id!("$unreadable:localhost");
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, alice(), &state_lock).await?;
+	drop(state_lock);
+
+	let checked = services.short.get_shortroomid(room).await?;
+
+	fault(&services.timeline).fail();
+
+	let error = services
+		.timeline
+		.mark_refused(room, refused, checked)
+		.await
+		.expect_err("the failed read must fail the refusal");
+
+	let marked = services
+		.pdu_metadata
+		.is_event_soft_failed(refused)
+		.await?;
+
+	assert_eq!(error.to_string(), failed_read().to_string(), "the read's error");
+	assert!(!marked, "and no marker");
+
+	Ok(())
 }
 
 #[test]

@@ -122,6 +122,14 @@ pub struct Service {
 	/// Fails the decisive read of whether an event is already accepted.
 	#[cfg(test)]
 	pub(crate) event_mapping: Fault,
+
+	/// Fails backfill's read of an event's placement under its write guards.
+	#[cfg(test)]
+	pub(crate) backfill_placement: Fault,
+
+	/// Fails backfill's read of a room's short id under its write guards.
+	#[cfg(test)]
+	pub(crate) backfill_generation: Fault,
 }
 
 struct Data {
@@ -227,6 +235,10 @@ impl crate::Service for Service {
 			redaction_target: Fault::default(),
 			#[cfg(test)]
 			event_mapping: Fault::default(),
+			#[cfg(test)]
+			backfill_placement: Fault::default(),
+			#[cfg(test)]
+			backfill_generation: Fault::default(),
 		}))
 	}
 

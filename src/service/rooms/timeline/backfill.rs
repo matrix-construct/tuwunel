@@ -47,9 +47,10 @@ use super::bias_count;
 use crate::{
 	federation::Candidates,
 	fetcher::{Op, Opts},
-	rooms::{event_handler::PolicyCheck, search::stored_indexed_text},
+	rooms::search::stored_indexed_text,
 };
 
+mod policy;
 #[cfg(test)]
 mod tests;
 
@@ -832,11 +833,13 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 ///
 /// An already accepted duplicate is skipped without insertion, as is a
 /// soft-failed event, which stays the outlier it was stored as, and one the
-/// room's policy server refuses, which is marked soft-failed. One it gives no
-/// verdict on is deferred. Any other new event or stored outlier receives a
-/// negative backfill count, moves to accepted storage, updates its timestamp
-/// and ID indexes, and adds searchable message or topic content, in one write.
-/// One whose room was deleted while it was checked is skipped.
+/// room's policy server refuses. A refusal marks the event soft-failed only
+/// while the event is still outside the timeline and its room keeps the short
+/// id read before the policy server was asked. An event the policy server
+/// gives no verdict on is deferred. Any other new event or stored outlier
+/// receives a negative backfill count, moves to accepted storage, updates its
+/// timestamp and ID indexes, and adds searchable message or topic content, in
+/// one write. One whose room was deleted while it was checked is skipped.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -899,31 +902,23 @@ pub async fn backfill_pdu(
 	// Asked before the insert lock, so no `/sign` round trip ever holds it.
 	let (check, value) = self.policy_check(&pdu, value).await;
 
-	if let Some(withheld) = self.withhold(&pdu, check).await {
+	if let Some(withheld) = self.withhold(&pdu, check, shortroomid).await? {
 		return Ok(withheld);
 	}
 
-	// A local send holds no federation mutex, so it may have appended the event.
-	let (event, placed) = self.lock_event(&event_id).await?;
-
-	if placed.is_some() {
-		debug!(%event_id, "Accepted while backfill checked it");
+	let Some(event) = self.lock_unplaced(&event_id).await? else {
 		return Ok(Backfilled::Skipped);
-	}
+	};
 
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
-	// Room deletion holds this lock through its sweeps and short id removal;
-	// recheck the id so a stale prepend cannot outlive the deleted room.
-	let current_shortroomid = self
-		.services
-		.short
-		.get_shortroomid(room_id)
-		.await
-		.present()?;
+	// Room deletion holds this lock through its sweeps and short id removal, so a
+	// stale prepend cannot outlive the deleted room.
+	let unchanged = self
+		.same_generation(room_id, &event_id, shortroomid)
+		.await?;
 
-	if current_shortroomid != Some(shortroomid) {
-		debug!(%event_id, "Room deleted while backfill checked it");
+	if !unchanged {
 		return Ok(Backfilled::Skipped);
 	}
 
@@ -945,69 +940,6 @@ pub async fn backfill_pdu(
 
 	debug!("Prepended backfill pdu");
 	Ok(Backfilled::Prepended)
-}
-
-#[implement(super::Service)]
-#[tracing::instrument(skip_all, level = "debug")]
-async fn policy_check(
-	&self,
-	pdu: &PduEvent,
-	mut json: CanonicalJsonObject,
-) -> (PolicyCheck, CanonicalJsonObject) {
-	let check = self
-		.services
-		.event_handler
-		.verify_or_fetch_inbound_policy_signature(&mut json, pdu)
-		.await;
-
-	(check, json)
-}
-
-/// Withholds a backfilled event its room's policy server does not recommend.
-///
-/// A refused event is marked soft-failed, as the live path marks one, so later
-/// offers skip it. One without a verdict stays an unmarked outlier and is asked
-/// about again when backfill offers it next.
-#[implement(super::Service)]
-async fn withhold(&self, pdu: &PduEvent, check: PolicyCheck) -> Option<Backfilled> {
-	let (event_id, room_id) = (pdu.event_id(), pdu.room_id());
-
-	match check {
-		| PolicyCheck::NotApplicable | PolicyCheck::Pass | PolicyCheck::Missing => None,
-		| PolicyCheck::Invalid => {
-			self.mark_refused(room_id, event_id).await;
-			debug_warn!(%event_id, %room_id, "Policy server refused a backfilled event");
-			Some(Backfilled::Skipped)
-		},
-		| PolicyCheck::NoVerdict => {
-			debug_warn!(%event_id, %room_id, "No policy server verdict; deferring backfill");
-			Some(Backfilled::Deferred)
-		},
-	}
-}
-
-/// Marks a refused event soft-failed while its room still exists.
-///
-/// The room's state lock orders the write against a room deletion, whose sweep
-/// clears the room's markers, as it orders the live path's marker; a room
-/// deleted while the policy server was asked gets no marker.
-#[implement(super::Service)]
-#[tracing::instrument(skip(self), level = "debug")]
-async fn mark_refused(&self, room_id: &RoomId, event_id: &EventId) {
-	let _state_lock = self.services.state.mutex.lock(room_id).await;
-
-	let exists = self
-		.services
-		.short
-		.get_shortroomid(room_id)
-		.is_ok()
-		.await;
-
-	if exists {
-		self.services
-			.pdu_metadata
-			.mark_event_soft_failed(event_id);
-	}
 }
 
 /// Builds the write that places a backfilled event and its search rows.
