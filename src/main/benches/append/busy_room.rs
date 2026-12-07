@@ -7,8 +7,10 @@
 //! other fifteen senders, and notices, which notify none. Beside the load the
 //! reader posts read receipts, and two observers wait for each event to become
 //! searchable and to be queued for the remote server; the appservice and the
-//! pushers are timed at their sinks. An append's clock starts once it holds
-//! the room's state lock; the wait for the lock is reported apart.
+//! pushers are timed at their sinks. Once the load ends, a third observer waits
+//! for the obligation backlog, if the server keeps one, to drain. An append's
+//! clock starts once it holds the room's state lock; the wait for the lock is
+//! reported apart.
 
 use std::{
 	collections::BTreeSet,
@@ -25,7 +27,7 @@ use futures::{
 use serde_json::json;
 use tokio::sync::watch::{self, channel};
 use tuwunel_core::{
-	Result, err,
+	Err, Result, err,
 	itertools::Itertools,
 	result::NotFound,
 	ruma::{
@@ -49,10 +51,13 @@ use tuwunel_service::{Services, rooms::search::RoomQuery};
 use crate::{
 	client::{Client, register},
 	measure::{
-		Holds, growth_fields, latency_fields, micros_after, observe_holds, peak_rss_field,
-		read_counts, split_holds, throughput_fields,
+		Holds, backlog_fields, growth_fields, latency_fields, micros_after, obligation_fields,
+		observe_holds, peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
-	observe::{Completions, EventIds, Sink, completions, receipt_latencies, serve_sink},
+	observe::{
+		Backlog, Completions, EventIds, Sink, completions, drain_after, receipt_latencies,
+		serve_sink,
+	},
 	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
 	spawn_all,
 	stub::{Stub, register as register_stub},
@@ -137,6 +142,8 @@ struct Report<'a> {
 	pushed: &'a Completions<'a>,
 	receipts: &'a [Duration],
 	holds: &'a Holds,
+
+	backlog: &'a Backlog,
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -185,7 +192,7 @@ pub(crate) async fn busy_room(
 			.collect::<Result<Vec<_>>>();
 
 		finish.send_replace(true);
-		sent
+		drain_after(services, sent).await
 	};
 
 	let searched = completions(searched, async |sent: &Arc<Sent>| {
@@ -196,8 +203,8 @@ pub(crate) async fn busy_room(
 		completions(queued, async |sent: &Arc<Sent>| queued_for_remote(services, sent).await);
 
 	let receipts = receipt_latencies(&reader, &room_id, &latest_seen, &finished);
-	let (sent, searched, queued, receipts) = join4(load, searched, queued, receipts).await;
-	let (sent, searched, queued, receipts) = (sent?, searched?, queued?, receipts?);
+	let (loaded, searched, queued, receipts) = join4(load, searched, queued, receipts).await;
+	let ((sent, backlog), searched, queued, receipts) = (loaded?, searched?, queued?, receipts?);
 	let all: EventIds<'_> = sent.iter().map(|sent| &*sent.event_id).collect();
 
 	let texts: EventIds<'_> = sent
@@ -218,12 +225,14 @@ pub(crate) async fn busy_room(
 		pushed: &pushed,
 		receipts: &receipts,
 		holds: &holds,
-	});
+		backlog: &backlog,
+	})?;
 
 	let growth = growth_fields(&before, &after, sent.len());
+	let obligations = obligation_fields(services).await?;
 	let rss = peak_rss_field()?;
 
-	Ok(format!("scale={scale} {line} {growth} {rss}"))
+	Ok(format!("scale={scale} {line} {growth} {obligations} {rss}"))
 }
 
 /// Appends `events` events from one sender in turn.
@@ -409,25 +418,16 @@ fn event_ids_only(notify: &str) -> HttpPusherData {
 	data
 }
 
-fn line(report: &Report<'_>) -> String {
+fn line(report: &Report<'_>) -> Result<String> {
 	let latency = |sent: &Arc<Sent>| {
 		sent.returned
 			.saturating_duration_since(sent.started)
 	};
 
 	let last_return = report.sent.iter().map(|sent| sent.returned).max();
-	let window =
-		last_return.map_or(Duration::ZERO, |last| last.saturating_duration_since(report.started));
+	let window = window(report.started, last_return);
 
-	let effects = report
-		.searched
-		.iter()
-		.chain(report.queued)
-		.map(|(_, at)| *at)
-		.chain(report.transacted.values().copied())
-		.chain(report.pushed.values().copied());
-
-	let drain = last_return.map_or(0, |last| micros_after(last, effects));
+	let drains = drain_fields(report, last_return)?;
 	let counts: BTreeSet<u64> = report
 		.sent
 		.iter()
@@ -448,7 +448,7 @@ fn line(report: &Report<'_>) -> String {
 		.iter()
 		.map(|sent| sent.started.saturating_duration_since(sent.asked));
 
-	[
+	let fields = [
 		throughput_fields(report.sent.len(), window),
 		latency_fields("text", appends(true)),
 		latency_fields("notice", appends(false)),
@@ -457,12 +457,47 @@ fn line(report: &Report<'_>) -> String {
 		latency_fields("queue", observed(report.queued)),
 		latency_fields("appservice", since_start(report.sent, report.transacted)),
 		latency_fields("push", since_start(report.sent, report.pushed)),
-		format!("drain_us={drain}"),
+		drains,
 		latency_fields("permit", own),
 		latency_fields("other_permit", other),
 		latency_fields("receipt", report.receipts.iter().copied()),
-	]
-	.join(" ")
+	];
+
+	Ok(fields.join(" "))
+}
+
+/// Formats the drain, from the last append's return to the last effect seen,
+/// beside each effect's own and the obligation backlog's.
+///
+/// The drain is the latest of the four effects' drains; a run where it is not
+/// fails.
+fn drain_fields(report: &Report<'_>, last_return: Option<Instant>) -> Result<String> {
+	let effects = observed_at(report.searched)
+		.chain(observed_at(report.queued))
+		.chain(report.transacted.values().copied())
+		.chain(report.pushed.values().copied());
+
+	let drain = micros_after(last_return, effects);
+	let search = micros_after(last_return, observed_at(report.searched));
+	let queue = micros_after(last_return, observed_at(report.queued));
+	let appservice = micros_after(last_return, report.transacted.values().copied());
+	let push = micros_after(last_return, report.pushed.values().copied());
+	let latest = [search, queue, appservice, push]
+		.into_iter()
+		.max()
+		.unwrap_or_default();
+
+	if latest != drain {
+		return Err!("The effects' drains peak at {latest} us, but the drain is {drain} us.");
+	}
+
+	let backlog = backlog_fields(last_return, report.backlog);
+	let fields = format!(
+		"drain_us={drain} drain_search_us={search} drain_queue_us={queue} \
+		 drain_appservice_us={appservice} drain_push_us={push} {backlog}"
+	);
+
+	Ok(fields)
 }
 
 /// Times each observed effect from its event's append starting, the lock held.
@@ -470,6 +505,10 @@ fn observed(completions: &[Observation]) -> impl Iterator<Item = Duration> + '_ 
 	completions
 		.iter()
 		.map(|(sent, at)| at.saturating_duration_since(sent.started))
+}
+
+fn observed_at(completions: &[Observation]) -> impl Iterator<Item = Instant> + '_ {
+	completions.iter().map(|(_, at)| *at)
 }
 
 /// Times each completed delivery from its event's append starting, the lock

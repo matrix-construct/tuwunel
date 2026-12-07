@@ -7,24 +7,44 @@
 
 use std::{
 	collections::BTreeSet,
+	ffi::CStr,
 	fs::read_to_string,
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
 
 use tuwunel_core::{
-	Result, err,
+	Err, Result, err,
 	itertools::{
 		Either::{Left, Right},
 		Itertools,
 	},
+	result::NotFound,
 	utils::two_phase_counter::HoldObserver,
 };
+use tuwunel_database::Map;
 use tuwunel_service::Services;
+
+use crate::observe::Backlog;
 
 /// Each latency field reports these nearest-rank percentiles, per mille, under
 /// their labels.
 const PERCENTILES: [(usize, &str); 4] = [(500, "50"), (950, "95"), (990, "99"), (999, "999")];
+
+/// The map of effect records an event's write leaves for the obligation
+/// runner.
+const RECORDS: &str = "roomeffectpdu_obligation";
+
+/// The map of records the runner parked.
+const PARKED: &str = "roomeffectpdu_parked";
+
+/// A map's entries in its active memtable and in its immutable ones.
+const MEMTABLE_ENTRIES: MemtableProperties =
+	[c"rocksdb.num-entries-active-mem-table", c"rocksdb.num-entries-imm-mem-tables"];
+
+/// A map's deletes in its active memtable and in its immutable ones.
+const MEMTABLE_DELETES: MemtableProperties =
+	[c"rocksdb.num-deletes-active-mem-table", c"rocksdb.num-deletes-imm-mem-tables"];
 
 /// A timed permit records its sequence number, how long it was held, and when
 /// it retired.
@@ -43,6 +63,32 @@ type Span = (Option<Instant>, Option<Instant>);
 
 /// Compaction's bytes written and read, in gigabytes.
 type Compaction = (f64, f64);
+
+/// A memtable count sums one integer property over the active memtable and the
+/// immutable ones.
+type MemtableProperties = [&'static CStr; 2];
+
+/// The map of outstanding obligation records, where the server keeps one.
+type ObligationRecords<'a> = Option<&'a Arc<Map>>;
+
+/// A forced replay's member permits: the longest held, and the staging's span.
+pub(crate) struct Staging {
+	/// The longest hold, in microseconds.
+	pub(crate) longest_us: u128,
+
+	/// From the first member's dispatch to the last retirement among the others
+	/// than the longest held, in microseconds.
+	pub(crate) staged_us: u128,
+}
+
+/// A map's deletes still held as tombstones, in its memtables and in its tables.
+///
+/// The two counts come from separate property reads, so a flush between them
+/// can move deletes from the one to the other.
+pub(crate) struct Tombstones {
+	memtable: u64,
+	tables: u64,
+}
 
 /// Holds the store's cumulative write counters at one instant.
 pub(crate) struct Counts {
@@ -136,6 +182,12 @@ fn micros(sorted: &[Duration], per_mille: usize) -> u128 {
 		.saturating_sub(1);
 
 	sorted.get(rank).map_or(0, Duration::as_micros)
+}
+
+/// Returns the time from `started` to the last append's return; no append gives
+/// zero.
+pub(crate) fn window(started: Instant, last_return: Option<Instant>) -> Duration {
+	last_return.map_or(Duration::ZERO, |last| last.saturating_duration_since(started))
 }
 
 /// Formats the event count, the window and the events per second over it.
@@ -273,18 +325,111 @@ pub(crate) fn peak_rss_field() -> Result<String> {
 	Ok(format!("peak_rss_kb={kilobytes}"))
 }
 
-/// Returns how long after `reference` the last of `instants` came, in
-/// microseconds.
+/// Formats the obligation maps' records and tombstones, then the obligation
+/// runner's counters.
 ///
-/// No instants, or none after `reference`, give zero.
-pub(crate) fn micros_after(
-	reference: Instant,
-	instants: impl IntoIterator<Item = Instant>,
-) -> u128 {
-	instants.into_iter().max().map_or(0, |last| {
-		last.saturating_duration_since(reference)
-			.as_micros()
+/// Each map reports its rows, its memtables' entries and deletes, and its
+/// tables' deletes. A server without obligations reports `obligations=absent`.
+/// A workload reads these once, after its effects settle.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn obligation_fields(services: &Services) -> Result<String> {
+	let Some(records) = obligation_records(services)? else {
+		return Ok("obligations=absent".to_owned());
+	};
+
+	let records = map_fields(records, "obligation").await?;
+	let parked = map_fields(services.db.get(PARKED)?, "parked").await?;
+	let usage = services.memory_usage().await?;
+	let counters = usage.lines().filter_map(counter);
+
+	if counters.clone().next().is_none() {
+		return Err!("The memory report lacks the obligation counters.");
+	}
+
+	let counters =
+		counters.format_with(" ", |(name, value), field| field(&format_args!("{name}={value}")));
+
+	Ok(format!("{records} {parked} {counters}"))
+}
+
+/// Returns the map of outstanding obligation records, or `None` on a server
+/// without obligations.
+pub(crate) fn obligation_records(services: &Services) -> Result<ObligationRecords<'_>> {
+	services.db.get(RECORDS).optional()
+}
+
+/// Formats one map's rows, its memtables' entries and deletes, and its tables'
+/// deletes, each field named after `label`.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn map_fields(map: &Arc<Map>, label: &str) -> Result<String> {
+	let entries = memtable_count(map, MEMTABLE_ENTRIES)?;
+	let Tombstones { memtable, tables } = tombstones(map)?;
+
+	// Counted last: a scan over tombstones can schedule the map's flush.
+	let rows = map.count().await;
+	let fields = format!(
+		"{label}_rows={rows} {label}_memtable_entries={entries} \
+		 {label}_memtable_deletes={memtable} {label}_table_deletes={tables}"
+	);
+
+	Ok(fields)
+}
+
+/// Reads a map's tombstones from its properties alone, scanning nothing.
+///
+/// The backlog observer reads them before its first poll: its emptiness check
+/// scans from the map's head over the tombstones, and a long enough scan
+/// schedules the map's flush.
+pub(crate) fn tombstones(map: &Arc<Map>) -> Result<Tombstones> {
+	let memtable = memtable_count(map, MEMTABLE_DELETES)?;
+	let summary = map.property("rocksdb.aggregated-table-properties")?;
+	let tables = table_property(&summary, "# deletions")?;
+
+	Ok(Tombstones { memtable, tables })
+}
+
+fn memtable_count(map: &Arc<Map>, names: MemtableProperties) -> Result<u64> {
+	names.into_iter().try_fold(0, |sum: u64, name| {
+		map.property_integer(name)
+			.map(|count| sum.saturating_add(count))
 	})
+}
+
+/// Parses the count `name` carries in a table properties summary, as in
+/// `# deletions=12`.
+fn table_property(summary: &str, name: &str) -> Result<u64> {
+	let printed = summary
+		.split("; ")
+		.find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+		.ok_or_else(|| err!("Table properties lack {name:?}."))?;
+
+	Ok(printed.parse()?)
+}
+
+/// Reads one `- obligation_<counter>: <value>` line of the memory report as the
+/// counter's name and value.
+fn counter(line: &str) -> Option<(&str, &str)> {
+	line.strip_prefix("- ")?
+		.split_once(": ")
+		.filter(|(name, _)| name.starts_with("obligation_"))
+}
+
+/// Formats how long after the last append's return the obligation backlog
+/// drained, then the record map's tombstones read after the load and before the
+/// first poll.
+///
+/// A server without obligations, or a run with no append, reports a zero
+/// backlog; the former reports no tombstones.
+pub(crate) fn backlog_fields(last_return: Option<Instant>, backlog: &Backlog) -> String {
+	let backlog_us = micros_after(last_return, backlog.drained);
+
+	match &backlog.load_end {
+		| None => format!("backlog_us={backlog_us}"),
+		| Some(Tombstones { memtable, tables }) => format!(
+			"backlog_us={backlog_us} obligation_load_memtable_deletes={memtable} \
+			 obligation_load_table_deletes={tables}"
+		),
+	}
 }
 
 /// Returns the holds of permits both dispatched and retired inside a window.
@@ -323,6 +468,54 @@ where
 	first
 		.zip(last)
 		.map_or(0, |(first, last)| last.saturating_duration_since(first).as_micros())
+}
+
+/// Splits a forced replay's member permits into the longest hold and the
+/// staging's span.
+///
+/// A replay holds its oldest permit to its write and drops each later one as
+/// its member stages, so the span runs from the first dispatch to the last
+/// retirement among all but the longest held. Fewer than two holds give a zero
+/// span.
+pub(crate) fn staging(holds: &[Hold]) -> Staging {
+	let longest = holds
+		.iter()
+		.enumerate()
+		.max_by_key(|(_, hold)| hold.held);
+
+	let first = holds
+		.iter()
+		.filter_map(|hold| hold.retired.checked_sub(hold.held))
+		.min();
+
+	let staged = holds
+		.iter()
+		.enumerate()
+		.filter(|&(index, _)| longest.is_none_or(|(held_longest, _)| index != held_longest))
+		.map(|(_, hold)| hold.retired);
+
+	Staging {
+		longest_us: longest.map_or(0, |(_, hold)| hold.held.as_micros()),
+		staged_us: micros_after(first, staged),
+	}
+}
+
+/// Returns how long after `reference` the last of `instants` came, in
+/// microseconds.
+///
+/// No reference, no instants, or none after `reference` give zero.
+pub(crate) fn micros_after(
+	reference: Option<Instant>,
+	instants: impl IntoIterator<Item = Instant>,
+) -> u128 {
+	let Some(reference) = reference else {
+		return 0;
+	};
+
+	instants.into_iter().max().map_or(0, |last| {
+		last.saturating_duration_since(reference)
+			.as_micros()
+	})
 }
 
 /// Converts a count to a float, saturating at `u32::MAX`.

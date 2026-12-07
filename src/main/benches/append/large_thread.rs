@@ -28,9 +28,10 @@ use tuwunel_service::Services;
 
 use crate::{
 	measure::{
-		growth_fields, latency_fields, observe_holds, peak_rss_field, read_counts, split_holds,
-		throughput_fields,
+		backlog_fields, growth_fields, latency_fields, obligation_fields, observe_holds,
+		peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
+	observe::observe_backlog,
 	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
 };
 
@@ -75,10 +76,10 @@ pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 	let before = read_counts(services)?;
 	let started = Instant::now();
 	let replies = replies(services, &room_id, author, &root).await?;
+	let backlog = observe_backlog(services).await?;
 	let after = read_counts(services)?;
-	let window = replies
-		.last()
-		.map_or(Duration::ZERO, |last| last.returned.saturating_duration_since(started));
+	let last_return = replies.last().map(|last| last.returned);
+	let window = window(started, last_return);
 
 	let counts: BTreeSet<u64> = replies.iter().map(|reply| reply.count).collect();
 	let (own, other) = split_holds(&holds, &counts);
@@ -87,6 +88,7 @@ pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 		.get(rest.len().saturating_sub(EDGE)..)
 		.unwrap_or_default();
 
+	let obligations = obligation_fields(services).await?;
 	let report = [
 		throughput_fields(replies.len(), window),
 		latency_fields("reply", latencies(&replies)),
@@ -94,7 +96,9 @@ pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 		latency_fields("last_replies", latencies(last)),
 		latency_fields("permit", own),
 		latency_fields("other_permit", other),
+		backlog_fields(last_return, &backlog),
 		growth_fields(&before, &after, replies.len()),
+		obligations,
 		peak_rss_field()?,
 	]
 	.join(" ");

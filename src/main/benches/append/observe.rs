@@ -4,6 +4,7 @@
 use std::{
 	collections::{HashMap, HashSet},
 	panic::resume_unwind,
+	pin::pin,
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
@@ -29,9 +30,14 @@ use tuwunel_core::{
 	ruma::{EventId, OwnedEventId, RoomId},
 	utils::stream::TryReadyExt,
 };
+use tuwunel_database::Map;
 use tuwunel_service::Services;
 
-use crate::{client::Client, stub::serve as serve_stub};
+use crate::{
+	client::Client,
+	measure::{Tombstones, obligation_records, tombstones},
+	stub::serve as serve_stub,
+};
 
 /// How often an effect observer looks again for an effect not yet there.
 const POLL: Duration = Duration::from_micros(200);
@@ -59,6 +65,19 @@ pub(crate) type Completions<'a> = HashMap<&'a EventId, Instant>;
 
 /// A tally maps each sent event to its arrivals so far and the latest of them.
 type Tally<'a> = HashMap<&'a EventId, (usize, Instant)>;
+
+/// The obligation backlog a load left, on a server that keeps one.
+///
+/// Both fields are present when the server keeps the record map, and both absent
+/// when it does not.
+pub(crate) struct Backlog {
+	/// The record map's tombstones as the load ended, read before the first
+	/// poll, whose scans can flush the map.
+	pub(crate) load_end: Option<Tombstones>,
+
+	/// When a poll first observed the record map empty.
+	pub(crate) drained: Option<Instant>,
+}
 
 /// A loopback HTTP endpoint records which events were delivered to it, and
 /// when.
@@ -183,6 +202,42 @@ where
 		.await
 }
 
+/// Waits for the obligation backlog once a load ends, if the load succeeded.
+///
+/// A failed load returns its error at once, without waiting.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn drain_after<Loaded>(
+	services: &Services,
+	loaded: Result<Loaded>,
+) -> Result<(Loaded, Backlog)> {
+	let loaded = loaded?;
+	let backlog = observe_backlog(services).await?;
+
+	Ok((loaded, backlog))
+}
+
+/// Reads the record map's tombstones, then looks every `POLL` for the map to
+/// hold no record, returning when a poll first observed it empty.
+///
+/// A server without obligations returns an empty backlog at once. A record
+/// still there after `DEADLINE` fails the run, as does a failed read.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn observe_backlog(services: &Services) -> Result<Backlog> {
+	let Some(records) = obligation_records(services)? else {
+		return Ok(Backlog { load_end: None, drained: None });
+	};
+
+	let load_end = tombstones(records)?;
+	let drained = timeout(DEADLINE, first_seen(records, &is_empty))
+		.await
+		.map_err(|_| err!("The obligation backlog never drained."))??;
+
+	Ok(Backlog {
+		load_end: Some(load_end),
+		drained: Some(drained),
+	})
+}
+
 /// Checks `item` every `POLL` until `check` holds, returning when it did.
 #[expect(clippy::future_not_send)]
 async fn first_seen<Item, Check>(item: &Item, check: &Check) -> Result<Instant>
@@ -194,6 +249,17 @@ where
 	}
 
 	Ok(Instant::now())
+}
+
+/// Reports whether `map` holds no key.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn is_empty(map: &Arc<Map>) -> Result<bool> {
+	let keys = map.raw_keys();
+
+	pin!(keys)
+		.try_next()
+		.map(|next| next.map(|key| key.is_none()))
+		.await
 }
 
 /// Serves a sink on a loopback port.

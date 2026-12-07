@@ -38,8 +38,8 @@ use tuwunel_service::{
 
 use crate::{
 	measure::{
-		Hold, growth_fields, hold_span, holds_within, latency_fields, observe_holds,
-		peak_rss_field, read_counts,
+		Hold, Staging, growth_fields, hold_span, holds_within, latency_fields, observe_holds,
+		peak_rss_field, read_counts, staging,
 	},
 	observe::{opening_since, sync_latencies},
 	room::{create_room, create_user, quiet_client},
@@ -123,10 +123,13 @@ pub(crate) async fn large_join(services: &Arc<Services>, base: &str) -> Result<S
 		.saturating_duration_since(started)
 		.as_micros();
 
+	let Staging { longest_us, staged_us } = staging(&members);
+
 	let report = [
 		format!("state_events={state_events} install_us={install_us}"),
 		latency_fields("permit", members.iter().map(|hold| hold.held)),
 		format!("permit_span_us={}", hold_span(&members)),
+		format!("permit_max_us={longest_us} permit_staged_us={staged_us}"),
 		latency_fields("other_permit", others.iter().map(|hold| hold.held)),
 		latency_fields("sync", syncs),
 		growth_fields(&before, &after, MEMBERS.saturating_add(SEEDS)),

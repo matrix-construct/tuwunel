@@ -5,11 +5,7 @@
 //! under distinct event ids, run at once. Beside the load, a user alone in an
 //! unrelated room runs incremental syncs.
 
-use std::{
-	collections::BTreeSet,
-	sync::Arc,
-	time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use futures::{TryStreamExt, future::join};
 use tokio::sync::{Barrier, watch::channel};
@@ -27,10 +23,10 @@ use tuwunel_service::Services;
 
 use crate::{
 	measure::{
-		growth_fields, latency_fields, observe_holds, peak_rss_field, read_counts, split_holds,
-		throughput_fields,
+		backlog_fields, growth_fields, latency_fields, obligation_fields, observe_holds,
+		peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
-	observe::{opening_since, sync_latencies},
+	observe::{drain_after, opening_since, sync_latencies},
 	room::{Appended, create_room, create_user, join_room, quiet_client, timed_append},
 	spawn_all,
 };
@@ -103,19 +99,20 @@ pub(crate) async fn many_rooms(
 			.collect::<Result<Vec<_>>>();
 
 		finish.send_replace(true);
-		sent
+		drain_after(services, sent).await
 	};
 
-	let (sent, syncs) = join(load, sync_latencies(&quiet, since, &finished)).await;
-	let (sent, syncs) = (sent?, syncs?);
+	let (loaded, syncs) = join(load, sync_latencies(&quiet, since, &finished)).await;
+	let ((sent, backlog), syncs) = (loaded?, syncs?);
 	let after = read_counts(services)?;
 	let events: usize = sent.iter().map(Vec::len).sum();
-	let window = sent
+	let last_return = sent
 		.iter()
 		.flatten()
 		.map(|sent| sent.returned)
-		.max()
-		.map_or(Duration::ZERO, |last| last.saturating_duration_since(started));
+		.max();
+
+	let window = window(started, last_return);
 
 	let counts: BTreeSet<u64> = sent
 		.iter()
@@ -129,16 +126,21 @@ pub(crate) async fn many_rooms(
 			.saturating_duration_since(sent.started)
 	});
 
-	Ok(format!(
-		"scale={scale} {} {} {} {} {} {} {}",
+	let obligations = obligation_fields(services).await?;
+	let report = format!(
+		"scale={scale} {} {} {} {} {} {} {} {} {}",
 		throughput_fields(events, window),
 		latency_fields("append", append_latencies),
 		latency_fields("permit", own),
 		latency_fields("other_permit", other),
 		latency_fields("sync", syncs),
+		backlog_fields(last_return, &backlog),
 		growth_fields(&before, &after, events),
+		obligations,
 		peak_rss_field()?,
-	))
+	);
+
+	Ok(report)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
