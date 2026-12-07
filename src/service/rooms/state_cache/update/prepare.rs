@@ -20,13 +20,16 @@ use tuwunel_matrix::PduCount;
 use super::{
 	Invite, Invited, Joined, LeftState, MembershipUpdate, Prepared, Rows, StrippedRoomState,
 };
+use crate::rooms::{short::ShortStateHash, state_cache::copies::Planning};
 
 /// Prepares a transition's membership rows and plans the predecessor account
 /// data a join copies.
 ///
 /// A remote user's stub is created here, ahead of the write. The copies are
 /// only planned; [`super::super::Service::read_copies`] reads them under the
-/// user's lock. The update's count is not read: staging takes it.
+/// user's lock. The update's count is not read: staging takes it. A join's
+/// predecessor is read from the create event in `at`, else in the room's
+/// current state.
 ///
 /// # Errors
 ///
@@ -58,6 +61,7 @@ pub(crate) async fn prepare_membership<'a, Count>(
 		copy_push_rule,
 		..
 	}: MembershipUpdate<'a, Count>,
+	at: Option<ShortStateHash>,
 ) -> Result<Prepared<'a>> {
 	let membership = membership_event.membership;
 
@@ -83,9 +87,15 @@ pub(crate) async fn prepare_membership<'a, Count>(
 		| _ => Rows::Unchanged,
 	};
 
-	let copies = self
-		.plan_copies(room_id, user_id, &rows, copy_push_rule)
-		.await;
+	let planning = Planning {
+		room_id,
+		user_id,
+		rows: &rows,
+		push_rule: copy_push_rule,
+		at,
+	};
+
+	let copies = self.plan_copies(planning).await;
 
 	Ok(Prepared {
 		room_id,

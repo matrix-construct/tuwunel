@@ -19,7 +19,10 @@ use tuwunel_matrix::{
 };
 
 use super::{ReplacedJoin, copies_push_rule};
-use crate::rooms::state_cache::{MembershipUpdate, Prepared, Staged};
+use crate::rooms::{
+	short::ShortStateHash,
+	state_cache::{MembershipUpdate, Prepared, Staged},
+};
 
 /// A member event's transition at one stage of its append.
 ///
@@ -57,7 +60,8 @@ struct Invitee<'a> {
 /// earlier event on record for auth. A join that replaced the same user's join
 /// is a profile change, which keeps the user's recorded join position. The
 /// reads see the membership before the event; a remote member's stub is
-/// created here, in its own write.
+/// created here, in its own write. A join's predecessor is read from the
+/// create event in `at`, else in the room's current state.
 ///
 /// # Errors
 ///
@@ -68,6 +72,7 @@ pub(super) async fn prepare_member<'a>(
 	&self,
 	pdu: &'a PduEvent,
 	replaced_join: ReplacedJoin,
+	at: Option<ShortStateHash>,
 ) -> Result<Option<PreparedMember<'a>>> {
 	let Some(state_key) = pdu
 		.kind()
@@ -99,22 +104,24 @@ pub(super) async fn prepare_member<'a>(
 		| _ => None,
 	};
 
+	let update = MembershipUpdate {
+		room_id: pdu.room_id(),
+		user_id,
+		membership_event: content,
+		sender: pdu.sender(),
+		last_state,
+		invite_via: None,
+		invite_event: invite.is_some().then_some(pdu.event_id()),
+		update_joined_count: true,
+		replaced_join: replaced_join.flatten(),
+		copy_push_rule,
+		count: (),
+	};
+
 	let transition = self
 		.services
 		.state_cache
-		.prepare_membership(MembershipUpdate {
-			room_id: pdu.room_id(),
-			user_id,
-			membership_event: content,
-			sender: pdu.sender(),
-			last_state,
-			invite_via: None,
-			invite_event: invite.is_some().then_some(pdu.event_id()),
-			update_joined_count: true,
-			replaced_join: replaced_join.flatten(),
-			copy_push_rule,
-			count: (),
-		})
+		.prepare_membership(update, at)
 		.await?;
 
 	Ok(Some(Member { transition, invite }))

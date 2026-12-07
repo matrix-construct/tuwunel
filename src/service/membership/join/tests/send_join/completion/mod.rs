@@ -140,7 +140,8 @@ fn alice_join(
 /// Completes a v11 remote join as `join_remote` does once the response is in.
 ///
 /// `state` is what the response admitted, and the joining event must pass the
-/// rules against it.
+/// rules against it. The join uses the installed pre-join snapshot as its
+/// base.
 async fn complete_join(
 	services: &Services,
 	room_id: &RoomId,
@@ -162,12 +163,22 @@ async fn complete_join(
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 
-	services
+	let before = services
 		.membership
 		.apply_send_join_state(room_id, state, &state_lock)
 		.await?;
 
-	append_over_state(services, &pdu, event, &state_lock).await
+	let join_state = services
+		.state
+		.prepare_local_state_on(&pdu, before)
+		.await?;
+
+	services
+		.timeline
+		.append_local_pdu(&pdu, event, once(&*pdu.event_id), join_state, &state_lock)
+		.await?;
+
+	Ok(())
 }
 
 fn federation_pdu(

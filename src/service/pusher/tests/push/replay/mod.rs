@@ -1,22 +1,32 @@
 //! Push evaluates a federated event against the members its replay changes.
 //!
 //! The replay of the room's next state is staged after push evaluates the
-//! event, so push reads what the replay changes from its preparation.
+//! event, so push reads what the replay changes from its preparation. Given a
+//! snapshot, push reads its power levels, wherever the room's pointer is.
 
 use std::iter::empty;
 
 use futures::future::try_join_all;
-use ruma::{OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
+use ruma::{
+	OwnedEventId, RoomId, UserId, event_id,
+	events::{StateEventType, room::power_levels::RoomPowerLevelsEventContent},
+	room_id, user_id,
+};
 use serde_json::{from_value, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::pdu::PduEvent;
+use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
 
 use super::{alice, bob, room_with};
 use crate::{
 	Services,
 	pusher::Push,
-	rooms::state_compressor::{CompressedState, CompressedStateEvent},
-	test_utils::{fixture, pdu_json, put_member_count_rule, store_outlier, with_state_key},
+	rooms::{
+		short::ShortStateHash,
+		state_compressor::{CompressedState, CompressedStateEvent},
+	},
+	test_utils::{
+		fixture, pdu_json, put_member_count_rule, put_power_rule, store_outlier, with_state_key,
+	},
 };
 
 /// Push notifies a local user the replay makes joined, and leaves out a joined
@@ -85,6 +95,78 @@ async fn counts_a_joining_member_for_push_rules() -> Result {
 	Ok(())
 }
 
+/// Push reads power levels from a given snapshot, which need not be the room's
+/// current state.
+///
+/// Only the snapshot's power levels let Bob notify the room, so Alice's rule
+/// for a sender with that power highlights his message only when evaluation is
+/// given the snapshot.
+#[tokio::test]
+async fn evaluation_reads_power_levels_from_the_given_snapshot() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!powered:localhost");
+
+	room_with(services, room, alice(), &[bob()]).await?;
+	put_power_rule(services, alice()).await?;
+
+	let powered = powered_snapshot(services, room).await?;
+	let message = message(room, bob())?;
+	let pusher = &services.pusher;
+	let current = pusher
+		.evaluate(&message, empty(), None, None)
+		.await;
+
+	let given = pusher
+		.evaluate(&message, empty(), None, Some(powered))
+		.await;
+
+	let highlights = |push: &Push| {
+		push.highlighted(room)
+			.any(|(_, user)| user == alice())
+	};
+
+	assert!(!highlights(&current), "the room's power levels leave Bob without the power");
+	assert!(highlights(&given), "the snapshot's give it him");
+
+	Ok(())
+}
+
+/// Returns a snapshot of the room's state whose power levels give Bob the
+/// power to notify the room.
+///
+/// The room's pointer is moved back off it, so the room's own state leaves Bob
+/// without that power and only an evaluation given the snapshot sees it.
+async fn powered_snapshot(services: &Services, room: &RoomId) -> Result<ShortStateHash> {
+	let state_lock = services.state.mutex.lock(room).await;
+	let current = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let users = [(alice().to_owned(), 100.into()), (bob().to_owned(), 50.into())].into();
+	let content = RoomPowerLevelsEventContent { users, ..Default::default() };
+
+	services
+		.timeline
+		.build_and_append_pdu(PduBuilder::state("", &content), alice(), room, &state_lock)
+		.await?;
+
+	let powered = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	services
+		.state
+		.set_room_state(room, current, &state_lock);
+
+	Ok(powered)
+}
+
 /// Evaluates push for Alice's message using the replayed membership changes.
 ///
 /// Each cell is a member event stored as an outlier, so reading them back
@@ -105,7 +187,7 @@ async fn evaluated(
 	let joins = state.replay_joins(&replay, &events, None).await;
 	let push = services
 		.pusher
-		.evaluate(&message(room, alice())?, empty(), Some(&joins))
+		.evaluate(&message(room, alice())?, empty(), Some(&joins), None)
 		.await;
 
 	Ok(push)

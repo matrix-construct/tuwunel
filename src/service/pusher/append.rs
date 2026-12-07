@@ -23,7 +23,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	implement,
+	Result, implement,
 	smallvec::SmallVec,
 	trace,
 	utils::{
@@ -45,7 +45,10 @@ use super::{
 	email::{PusherKey, pusher_key},
 };
 use crate::{
-	rooms::{short::ShortRoomId, state::Joins},
+	rooms::{
+		short::{ShortRoomId, ShortStateHash},
+		state::Joins,
+	},
 	sending::{BadgeCounts, Destination, Wakes},
 };
 
@@ -189,9 +192,11 @@ struct Membership {
 /// stand before the event's write. A federated event's write also stages the
 /// memberships its room's next state adds. Before that replay is staged,
 /// evaluation applies its joined-member changes, `joins`, to both the
-/// recipients and the room's joined count. Evaluation also returns the pushkeys owed a badge: a local
-/// sender is owed one for its reset, and so is each local user other than the
-/// sender in `departed`, the users the prepared transitions make leave or ban.
+/// recipients and the room's joined count. Power levels are read from
+/// `state`, else from the room's current state. Evaluation also returns the
+/// pushkeys owed a badge: a local sender is owed one for its reset, and so is
+/// each local user other than the sender in `departed`, the users the prepared
+/// transitions make leave or ban.
 #[implement(super::Service)]
 // size firewall
 #[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
@@ -201,6 +206,7 @@ pub(crate) async fn evaluate<'a>(
 	pdu: &'a Pdu,
 	departed: impl Iterator<Item = &'a UserId> + Send + 'a,
 	joins: Option<&'a Joins<'_>>,
+	state: Option<ShortStateHash>,
 ) -> Push {
 	let (room_id, sender) = (pdu.room_id(), pdu.sender());
 	let target = self.membership_target(pdu);
@@ -255,11 +261,7 @@ pub(crate) async fn evaluate<'a>(
 		return Push { verdicts, thread_root: None, badges };
 	};
 
-	let power_levels = self
-		.services
-		.state_accessor
-		.get_power_levels(room_id)
-		.ok();
+	let power_levels = self.power_levels(room_id, state).ok();
 
 	let serialized = pdu.to_format();
 	let room_joined_count = self
@@ -329,6 +331,24 @@ async fn invite_notifiable(&self, pdu: &Pdu, user_id: &UserId) -> bool {
 			.invite_permission(pdu.sender(), user_id)
 			.await
 			.eq(&InvitePermission::Allow)
+}
+
+#[implement(super::Service)]
+async fn power_levels(
+	&self,
+	room_id: &RoomId,
+	state: Option<ShortStateHash>,
+) -> Result<RoomPowerLevels> {
+	let state = self
+		.services
+		.state
+		.snapshot_or_current(room_id, state)
+		.await?;
+
+	self.services
+		.state_accessor
+		.get_power_levels_at(state)
+		.await
 }
 
 /// Evaluates one recipient's rules against the event.

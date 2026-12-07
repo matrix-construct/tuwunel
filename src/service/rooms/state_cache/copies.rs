@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use futures::{StreamExt, future::join3};
+use futures::{StreamExt, TryFutureExt, future::join3};
 use ruma::{
 	OwnedRoomId, RoomId, UserId,
 	events::{
@@ -27,7 +27,10 @@ use tuwunel_database::Txn;
 use tuwunel_matrix::PduCount;
 
 use super::update::{Joined, Rows};
-use crate::account_data::{MergedRevision, Revision, Updating};
+use crate::{
+	account_data::{MergedRevision, Revision, Updating},
+	rooms::short::ShortStateHash,
+};
 
 /// The account data revisions one join copies, one slot each.
 ///
@@ -56,21 +59,31 @@ pub(super) struct Copied<'a> {
 	revisions: Revisions<'a>,
 }
 
+/// What a join's copies are planned from.
+///
+/// `at` names the snapshot whose create event gives the predecessor; `None`
+/// reads the room's current state.
+pub(super) struct Planning<'a> {
+	pub(super) room_id: &'a RoomId,
+	pub(super) user_id: &'a UserId,
+	pub(super) rows: &'a Rows<'a>,
+	pub(super) push_rule: bool,
+	pub(super) at: Option<ShortStateHash>,
+}
+
 /// Plans the account data a local user's join copies from its room's
 /// predecessor.
 ///
 /// A first join copies the predecessor's tags and adds the room to each
 /// `m.direct` list naming the predecessor. A join with `copy_push_rule` set
-/// copies the user's push rule for the predecessor. A room with no readable
-/// predecessor copies nothing.
+/// copies the user's push rule for the predecessor. The predecessor is read
+/// from the create event in `at`, else in the room's current state. A room with
+/// no readable predecessor copies nothing.
 #[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip(self, rows))]
+#[tracing::instrument(level = "debug", skip_all, fields(%room_id, %user_id, push_rule, ?at))]
 pub(super) async fn plan_copies(
 	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	rows: &Rows<'_>,
-	push_rule: bool,
+	Planning { room_id, user_id, rows, push_rule, at }: Planning<'_>,
 ) -> Copies<'static> {
 	let Rows::Joined(Joined { first: first_join, .. }) = *rows else {
 		return Copies::None;
@@ -80,12 +93,14 @@ pub(super) async fn plan_copies(
 		return Copies::None;
 	}
 
+	let accessor = &self.services.state_accessor;
 	let Ok(Some(predecessor)) = self
 		.services
-		.state_accessor
-		.room_state_get_content(room_id, &StateEventType::RoomCreate, "")
+		.state
+		.snapshot_or_current(room_id, at)
+		.and_then(|at| accessor.state_get_content(at, &StateEventType::RoomCreate, ""))
+		.map_ok(|content: RoomCreateEventContent| content.predecessor)
 		.await
-		.map(|content: RoomCreateEventContent| content.predecessor)
 	else {
 		return Copies::None;
 	};

@@ -26,6 +26,7 @@ use tuwunel_database::{keyval::KeyBuf, serialize_key};
 use super::super::{FORGOTTEN_STATE, MembershipUpdate};
 use crate::{
 	Services,
+	rooms::short::ShortStateHash,
 	test_utils::{
 		WatchedRow, aggregate_count, alice, direct, disabled_room_rules, fixture,
 		membership_update, one_write, put_direct, put_disabled_room_rules, put_predecessor_data,
@@ -169,6 +170,86 @@ fn copying_join<'a>(
 		copy_push_rule: true,
 		..membership_update(room_id, user_id, MembershipState::Join, count)
 	}
+}
+
+/// A join plans its copies from the create event in a given snapshot, which
+/// need not be the room's current state.
+///
+/// The successor's lone create names its predecessor in a snapshot the room's
+/// pointer no longer reaches: Alice's join, reading the room's state, copies
+/// nothing, and Carol's, given the snapshot, copies all three, the room rule
+/// with its enabled state.
+#[tokio::test]
+async fn a_join_plans_its_copies_from_the_given_snapshot() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let carol = user_id!("@carol:localhost");
+
+	successor(services, new(), event_id!("$new-create"), old()).await?;
+	put_predecessor_data(services, old(), alice()).await?;
+	put_predecessor_data(services, old(), carol).await?;
+
+	let snapshot = services
+		.state
+		.get_room_shortstatehash(new())
+		.await?;
+
+	services.db["roomid_shortstatehash"].remove(new());
+	join_at(services, alice(), None).await?;
+	join_at(services, carol, Some(snapshot)).await?;
+
+	let account_data = &services.account_data;
+	let uncopied: Result<JsonValue> = account_data
+		.get_room(new(), alice(), RoomAccountDataEventType::Tag)
+		.await;
+
+	assert!(uncopied.is_err(), "no tags copied without a predecessor");
+	assert_eq!(direct(services, alice()).await?[BOB], json!([old()]), "nor a listing");
+	assert!(!has_rule(services, alice(), new()).await?, "nor the rule");
+
+	let copied: JsonValue = account_data
+		.get_room(new(), carol, RoomAccountDataEventType::Tag)
+		.await?;
+
+	assert_eq!(copied["content"], json!({ "tags": { "u.work": {} } }), "the tags copied");
+	assert_eq!(direct(services, carol).await?[BOB], json!([old(), new()]), "listed beside it");
+
+	let rules: PushRulesEvent = account_data
+		.get_global(carol, GlobalAccountDataEventType::PushRules)
+		.await?;
+
+	let rule = rules.content.global.get(RuleKind::Room, new());
+
+	assert!(
+		matches!(rule, Some(AnyPushRuleRef::Room(rule)) if !rule.enabled),
+		"and the rule, still disabled"
+	);
+
+	Ok(())
+}
+
+/// Records `user_id`'s first join into [`new`], flagged to copy its push rule,
+/// planning its copies against `at`, else the room's current state.
+///
+/// The steps are `update_membership`'s, with the snapshot it does not take.
+async fn join_at(services: &Services, user_id: &UserId, at: Option<ShortStateHash>) -> Result {
+	let permit = services.globals.next_count();
+	let state_cache = &services.state_cache;
+	let join = copying_join(new(), user_id, *permit);
+	let count = join.count;
+	let prepared = state_cache.prepare_membership(join, at).await?;
+	let prepared = state_cache.read_copies(prepared).await;
+	let (txn, staged) = state_cache
+		.stage_membership(services.db.txn(), prepared, count)
+		.await;
+
+	txn.execute();
+	drop((staged, permit));
+
+	Ok(())
 }
 
 /// Two first joins into successors of the user's direct rooms, waiting on the

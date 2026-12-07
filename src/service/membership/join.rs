@@ -52,6 +52,7 @@ use crate::{
 	federation::{Candidates, WhenAllBackedOff},
 	profile::check_member_content,
 	rooms::{
+		short::ShortStateHash,
 		state::{IdMapState, RoomMutexGuard},
 		state_compressor::{CompressedState, HashSetCompressStateEvent},
 	},
@@ -453,14 +454,15 @@ async fn join_remote(
 		.claim_event(&event_id)
 		.await?;
 
-	self.apply_send_join_state(room_id, &state, &state_lock)
+	let before = self
+		.apply_send_join_state(room_id, &state, &state_lock)
 		.await?;
 
 	// The join's snapshot commits in its write, which installs it as the room's.
 	let state = self
 		.services
 		.state
-		.prepare_local_state(&parsed_join_pdu)
+		.prepare_local_state_on(&parsed_join_pdu, before)
 		.await?;
 
 	info!(
@@ -980,13 +982,17 @@ fn verified_pdus<'a>(
 		.ready_filter_map(Result::ok)
 }
 
+/// Installs the room's state from a send_join response.
+///
+/// Returns the installed pre-join snapshot, on which the join's own state is
+/// prepared.
 #[implement(Service)]
 async fn apply_send_join_state(
 	&self,
 	room_id: &RoomId,
 	state: &HashMap<u64, OwnedEventId>,
 	state_lock: &RoomMutexGuard,
-) -> Result {
+) -> Result<ShortStateHash> {
 	info!(events = state.len(), "Compressing state from send_join...");
 	let compressed: CompressedState = self
 		.services
@@ -1020,7 +1026,7 @@ async fn apply_send_join_state(
 		.update_joined_count(room_id)
 		.await;
 
-	Ok(())
+	Ok(statehash_before_join)
 }
 
 #[implement(Service)]

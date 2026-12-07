@@ -633,7 +633,9 @@ async fn install_initial_join_state(
 	services
 		.membership
 		.apply_send_join_state(room_id, &held, &state_lock)
-		.await
+		.await?;
+
+	Ok(())
 }
 
 /// A send_join response for a room this server holds drops another create

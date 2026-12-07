@@ -23,6 +23,7 @@ use ruma::{
 			create::RoomCreateEventContent,
 			member::{MembershipState, RoomMemberEventContent},
 			message::RoomMessageEventContent,
+			name::RoomNameEventContent,
 			topic::RoomTopicEventContent,
 		},
 	},
@@ -396,6 +397,105 @@ async fn a_room_without_state_refuses_all_but_its_create() -> Result {
 	);
 
 	assert_eq!(snapshot_count(services).await, snapshots, "no snapshot added");
+
+	Ok(())
+}
+
+/// A local event's state prepared on a given snapshot is laid out on it, not
+/// on the room's current state.
+///
+/// The room's pointer is moved back off the snapshot holding its name, so only
+/// a topic laid out on that snapshot keeps the name. With no pointer at all, as
+/// on a first remote join, a state event prepares a new snapshot on a given one
+/// where the room's own read refuses it.
+#[tokio::test]
+async fn a_local_state_prepared_on_a_snapshot_reads_that_snapshot() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, creator) = (room_id!("!snapshot:localhost"), user_id!("@creator:localhost"));
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, creator, &state_lock).await?;
+
+	let unnamed = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let name = PduBuilder::state("", &RoomNameEventContent::new("named".into()));
+	let name_id = services
+		.timeline
+		.build_and_append_pdu(name, creator, room, &state_lock)
+		.await?;
+
+	let named = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let topic = PduBuilder::state("", &RoomTopicEventContent::new("topic".into()));
+	let (pdu, json) = services
+		.timeline
+		.build_pdu(topic, creator, room, &state_lock)
+		.await?;
+
+	services
+		.state
+		.set_room_state(room, unnamed, &state_lock);
+
+	let state = services
+		.state
+		.prepare_local_state_on(&pdu, named)
+		.await?;
+
+	services
+		.timeline
+		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, &state_lock)
+		.await?;
+
+	let accessor = &services.state_accessor;
+	let after = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let association = services
+		.state
+		.pdu_shortstatehash(&pdu.event_id)
+		.await?;
+
+	let kept_name = accessor
+		.state_get_id(after, &StateEventType::RoomName, "")
+		.await?;
+
+	let topic_id = accessor
+		.state_get_id(after, &StateEventType::RoomTopic, "")
+		.await?;
+
+	assert_eq!(association, named, "the topic with the snapshot it was prepared on");
+	assert_eq!(kept_name, name_id, "whose name the new snapshot keeps");
+	assert_eq!(topic_id, pdu.event_id, "beside the topic");
+
+	let retopic = PduBuilder::state("", &RoomTopicEventContent::new("retopic".into()));
+	let (retopic, _) = services
+		.timeline
+		.build_pdu(retopic, creator, room, &state_lock)
+		.await?;
+
+	services.db["roomid_shortstatehash"].remove(room);
+
+	let refused = services.state.prepare_local_state(&retopic).await;
+	let prepared = services
+		.state
+		.prepare_local_state_on(&retopic, after)
+		.await?;
+
+	assert!(refused.is_err(), "the room's own read refuses a stateless room");
+	assert_eq!(prepared.before(), Some(after), "the given snapshot does not");
+	assert!(prepared.changes_state(), "and lays out a new snapshot on it");
 
 	Ok(())
 }

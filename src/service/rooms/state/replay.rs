@@ -294,22 +294,24 @@ async fn prepare_member<'a>(
 		.map_ok(Option::flatten)
 		.await?;
 
+	let update = MembershipUpdate {
+		room_id,
+		user_id,
+		invite_event: invited.then_some(pdu.event_id()),
+		membership_event,
+		sender: pdu.sender(),
+		last_state,
+		invite_via: None,
+		update_joined_count: false,
+		replaced_join: None,
+		copy_push_rule: false,
+		count: (),
+	};
+
 	let transition = self
 		.services
 		.state_cache
-		.prepare_membership(MembershipUpdate {
-			room_id,
-			user_id,
-			invite_event: invited.then_some(pdu.event_id()),
-			membership_event,
-			sender: pdu.sender(),
-			last_state,
-			invite_via: None,
-			update_joined_count: false,
-			replaced_join: None,
-			copy_push_rule: false,
-			count: (),
-		})
+		.prepare_membership(update, None)
 		.await?;
 
 	Ok(Some(Member { transition, departure }))

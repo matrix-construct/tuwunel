@@ -222,7 +222,7 @@ struct Aggregate {
 #[implement(super::Service)]
 pub async fn update_membership(&self, update: MembershipUpdate<'_>) -> Result {
 	let count = update.count;
-	let prepared = self.prepare_membership(update).await?;
+	let prepared = self.prepare_membership(update, None).await?;
 	let prepared = self.read_copies(prepared).await;
 	let (txn, staged) = self
 		.stage_membership(self.services.db.txn(), prepared, count)

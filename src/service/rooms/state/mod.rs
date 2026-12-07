@@ -580,16 +580,44 @@ async fn store_snapshot(
 #[implement(Service)]
 #[tracing::instrument(name = "prepare", level = "debug", skip_all)]
 pub async fn prepare_local_state(&self, pdu: &PduEvent) -> Result<LocalState> {
+	let before = self
+		.get_room_shortstatehash(&pdu.room_id)
+		.map(NotFound::optional)
+		.await?;
+
+	self.prepare_state_on(pdu, before).await
+}
+
+/// Prepares a local event's state on a given snapshot.
+///
+/// As [`Service::prepare_local_state`], laid out on `before`, which need not be
+/// the room's current snapshot (a remote join's pre-join snapshot). The caller
+/// holds the room's state lock.
+///
+/// # Errors
+///
+/// A failed read of the snapshot's chain, or a delta that cannot be laid out.
+#[implement(Service)]
+pub async fn prepare_local_state_on(
+	&self,
+	pdu: &PduEvent,
+	before: ShortStateHash,
+) -> Result<LocalState> {
+	self.prepare_state_on(pdu, Some(before)).await
+}
+
+/// `None` is a room without state, which only its create event may start.
+#[implement(Service)]
+async fn prepare_state_on(
+	&self,
+	pdu: &PduEvent,
+	before: Option<ShortStateHash>,
+) -> Result<LocalState> {
 	let shorteventid = self
 		.services
 		.short
 		.get_or_create_shorteventid(&pdu.event_id)
 		.await;
-
-	let before = self
-		.get_room_shortstatehash(&pdu.room_id)
-		.map(NotFound::optional)
-		.await?;
 
 	let change = match (before, pdu.state_key()) {
 		| (Some(before), None) => Change::Kept(before),
@@ -1150,6 +1178,22 @@ pub async fn get_room_shortstatehash(&self, room_id: &RoomId) -> Result<ShortSta
 		.get(room_id)
 		.await
 		.deserialized()
+}
+
+/// Returns the given state snapshot, else the room's current one.
+///
+/// A reader that may be handed a snapshot not yet installed, such as a remote
+/// join's pre-join state, resolves it here; `None` reads the room's mapping.
+#[implement(Service)]
+pub async fn snapshot_or_current(
+	&self,
+	room_id: &RoomId,
+	snapshot: Option<ShortStateHash>,
+) -> Result<ShortStateHash> {
+	match snapshot {
+		| Some(snapshot) => Ok(snapshot),
+		| None => self.get_room_shortstatehash(room_id).await,
+	}
 }
 
 /// Returns the state hash recorded for an event.

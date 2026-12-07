@@ -334,7 +334,7 @@ where
 
 	// Before the insert lock, so no other append waits on these reads.
 	let (member, replaced) = join(
-		self.prepare_member(pdu, replaced_join),
+		self.prepare_member(pdu, replaced_join, None),
 		self.replaces_room_state(room_id, &install),
 	)
 	.await;
@@ -360,7 +360,7 @@ where
 	let push = self
 		.services
 		.pusher
-		.evaluate(pdu, departed, install.joins())
+		.evaluate(pdu, departed, install.joins(), None)
 		.await;
 
 	let redaction = self

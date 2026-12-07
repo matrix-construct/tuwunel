@@ -40,11 +40,12 @@ use tuwunel_core::{
 	utils::{BoolExt, OptionExt},
 };
 use tuwunel_matrix::{
-	Event, Pdu, room::state::resolution::events::RoomCreateEvent, room_version,
+	Event, Pdu, room::state::resolution::events::RoomCreateEvent,
+	room_version::rules as room_version_rules,
 };
 
 pub use self::view::StateView;
-use crate::rooms::{state_compressor::CompressedState, timeline::Mapped};
+use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped};
 
 /// Resolves room state and answers state-based authorization questions.
 ///
@@ -64,27 +65,6 @@ impl crate::Service for Service {
 }
 
 impl Service {
-	/// Returns the effective power levels for a room.
-	///
-	/// A missing or invalid `m.room.power_levels` event falls back to the room
-	/// version's defaults. The create event and its room-version rules are required.
-	pub async fn get_power_levels(&self, room_id: &RoomId) -> Result<RoomPowerLevels> {
-		let create = self.get_create(room_id);
-		let power_levels = self
-			.room_state_get_content(room_id, &StateEventType::RoomPowerLevels, "")
-			.map_ok(|c: RoomPowerLevelsEventContent| c)
-			.map(Result::ok)
-			.map(Ok);
-
-		let (create, power_levels) = try_join(create, power_levels).await?;
-
-		let room_version = create.room_version()?;
-		let rules = room_version::rules(&room_version)?;
-		let creators = create.creators(&rules.authorization)?;
-
-		Ok(RoomPowerLevels::new(power_levels.into(), &rules.authorization, creators))
-	}
-
 	/// Returns the room's current create event wrapper.
 	///
 	/// The lookup uses the empty state key and returns an error when the event or
@@ -236,6 +216,44 @@ impl Service {
 			.await
 			.is_ok()
 	}
+}
+
+/// Returns the effective power levels for a room.
+///
+/// A missing or invalid `m.room.power_levels` event falls back to the room
+/// version's defaults. The create event and its room-version rules are required.
+#[implement(Service)]
+pub async fn get_power_levels(&self, room_id: &RoomId) -> Result<RoomPowerLevels> {
+	self.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.and_then(|snapshot| self.get_power_levels_at(snapshot))
+		.await
+}
+
+/// Returns the effective power levels in a state snapshot.
+///
+/// As [`Service::get_power_levels`], read from `snapshot`, which need not be
+/// the room's current state.
+#[implement(Service)]
+pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<RoomPowerLevels> {
+	let create = self
+		.state_get(snapshot, &StateEventType::RoomCreate, "")
+		.map_ok(RoomCreateEvent::new);
+
+	let power_levels = self
+		.state_get_content(snapshot, &StateEventType::RoomPowerLevels, "")
+		.map_ok(|c: RoomPowerLevelsEventContent| c)
+		.map(Result::ok)
+		.map(Ok);
+
+	let (create, power_levels) = try_join(create, power_levels).await?;
+
+	let room_version = create.room_version()?;
+	let rules = room_version_rules(&room_version)?;
+	let creators = create.creators(&rules.authorization)?;
+
+	Ok(RoomPowerLevels::new(power_levels.into(), &rules.authorization, creators))
 }
 
 /// Returns a user's membership content in a room's current state, as

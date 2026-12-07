@@ -133,10 +133,6 @@ pub(crate) async fn put_member_count_rule(
 	count: u64,
 	actions: &JsonValue,
 ) -> Result {
-	let rules = PushRulesEvent {
-		content: PushRulesEventContent { global: Ruleset::server_default(user_id) },
-	};
-
 	let rule = json!({
 		"rule_id": "member_count",
 		"default": false,
@@ -144,6 +140,35 @@ pub(crate) async fn put_member_count_rule(
 		"conditions": [{ "kind": "room_member_count", "is": count.to_string() }],
 		"actions": actions,
 	});
+
+	put_override(services, user_id, rule).await
+}
+
+/// Gives `user_id` the server's default push rules and one more override, of
+/// the highest priority, that highlights any event whose sender may notify the
+/// room.
+///
+/// The write replaces the user's global push-rules event.
+pub(crate) async fn put_power_rule(services: &Services, user_id: &UserId) -> Result {
+	let rule = json!({
+		"rule_id": "sender_power",
+		"default": false,
+		"enabled": true,
+		"conditions": [{ "kind": "sender_notification_permission", "key": "room" }],
+		"actions": ["notify", { "set_tweak": "highlight" }],
+	});
+
+	put_override(services, user_id, rule).await
+}
+
+/// Replaces `user_id`'s push rules with the server's defaults and `rule`.
+///
+/// The rule goes first among the overrides, so it takes precedence over every
+/// default rule.
+async fn put_override(services: &Services, user_id: &UserId, rule: JsonValue) -> Result {
+	let rules = PushRulesEvent {
+		content: PushRulesEventContent { global: Ruleset::server_default(user_id) },
+	};
 
 	let event = with_override(to_value(rules)?, rule);
 	let event_type = GlobalAccountDataEventType::PushRules
