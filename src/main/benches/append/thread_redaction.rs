@@ -3,14 +3,17 @@
 //! A public room holds a thousand local members, 32 of them readers with
 //! access tokens. Before the load the creator starts a thread and sends 1,024
 //! replies to it, each a text that notifies every other member under the
-//! default rules; nobody reads.
+//! default rules. Then 32 plain members, the walkers, read the room on its
+//! main timeline, leaving the thread unread; nobody else reads.
 //!
 //! The load redacts the 32 oldest replies in turn, so each target keeps at
 //! least 992 later replies, just under the default budget of a redaction's
-//! thread scans. Beside each redaction a reader of its own posts a read receipt
-//! for the room's latest event. After the load the obligation backlog, if the
-//! server keeps one, drains; the store's counts are per redaction, the
-//! receipts' writes included.
+//! thread scans. Each redaction scans those replies for every walker and skips
+//! the scan for the unread members; the thread counts of the walkers and of
+//! one unread member must each fall by one per target. Beside each redaction a
+//! reader of its own posts a read receipt for the room's latest event. After
+//! the load the obligation backlog, if the server keeps one, drains; the
+//! store's counts are per redaction, the receipts' writes included.
 
 use std::{
 	collections::BTreeSet,
@@ -19,18 +22,22 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use futures::{StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::try_unfold};
+use futures::{
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join,
+	stream::try_unfold,
+};
 use serde_json::json;
 use tuwunel_core::{
 	Err, Result, err,
-	itertools::process_results,
+	itertools::{Itertools, process_results},
 	ruma::{
-		EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+		EventId, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
 		events::room::message::RoomMessageEventContent,
 	},
 	smallstr::SmallString,
 	utils::{
-		stream::{IterStream, TryBroadbandExt},
+		FutureBoolExt,
+		stream::{IterStream, ReadyExt, TryBroadbandExt, WidebandExt},
 		string::format_small_string,
 	},
 };
@@ -59,6 +66,18 @@ use crate::{
 const ACCOUNTS: usize = 967;
 
 const READERS: usize = 32;
+
+/// The plain accounts that read the room past every reply before the load.
+///
+/// Each holds a main-timeline stamp and no thread stamp, so every redaction
+/// walks the thread's later replies for it.
+const WALKERS: usize = 32;
+
+/// The index of the plain account whose thread count stands for the unread
+/// members.
+///
+/// The last account lies outside the walkers and reads nothing.
+const UNREAD: usize = ACCOUNTS - 1;
 
 /// Each reply notifies every member but the creator.
 const REPLIES: usize = 1024;
@@ -90,9 +109,16 @@ struct Fixture<'a> {
 	base: &'a str,
 	room_id: OwnedRoomId,
 	creator: OwnedUserId,
+	root: OwnedEventId,
 
 	/// The thread's replies, oldest first.
 	replies: Vec<Reply>,
+
+	/// The plain accounts that read the room past every reply.
+	walkers: Vec<OwnedUserId>,
+
+	/// The plain account standing for the unread members.
+	unread: OwnedUserId,
 }
 
 /// One reply of the thread.
@@ -121,10 +147,8 @@ struct Removed {
 pub(crate) async fn thread_redaction(services: &Arc<Services>, base: &str) -> Result<String> {
 	let fixture = Fixture::build(services, base).await?;
 	let targets = fixture.replies.get(..TARGETS).unwrap_or_default();
-	let fewest_later = targets
-		.iter()
-		.max_by_key(|target| target.count)
-		.map(|newest| later_replies(&fixture.replies, newest));
+	let newest = targets.iter().max_by_key(|target| target.count);
+	let fewest_later = newest.map(|newest| later_replies(&fixture.replies, newest));
 
 	if fewest_later.is_none_or(|later| later < FEWEST_LATER) {
 		return Err!("A target has fewer than {FEWEST_LATER} later replies.");
@@ -139,6 +163,13 @@ pub(crate) async fn thread_redaction(services: &Arc<Services>, base: &str) -> Re
 	// The fixture's effects drain first, so the backlog after the load is its own.
 	observe_backlog(services).await?;
 
+	let newest = newest.map_or(u64::MAX, |newest| newest.count);
+
+	if !walkers_read(&fixture, newest).await {
+		return Err!("A walker has not read the room past every target, or has read the thread.");
+	}
+
+	let threads_before: Vec<_> = thread_counts(&fixture).collect().await;
 	let holds = observe_holds(services);
 	let before = read_counts(services)?;
 	let started = Instant::now();
@@ -148,6 +179,10 @@ pub(crate) async fn thread_redaction(services: &Arc<Services>, base: &str) -> Re
 
 	if !redacted(services, targets.iter().map(|target| &*target.event_id)).await? {
 		return Err!("A reply the load redacted is not stored redacted.");
+	}
+
+	if !fell_by_targets(&threads_before, thread_counts(&fixture)).await {
+		return Err!("A thread count did not fall by one per target.");
 	}
 
 	let redactions = removed.len();
@@ -172,6 +207,7 @@ pub(crate) async fn thread_redaction(services: &Arc<Services>, base: &str) -> Re
 
 	let obligations = obligation_fields(services).await?;
 	let report = [
+		format!("walkers={WALKERS}"),
 		throughput_fields(redactions, window),
 		latency_max_fields("redaction", appends),
 		latency_max_fields("permit", own.into_values()),
@@ -192,16 +228,13 @@ impl<'a> Fixture<'a> {
 	/// Builds the room, its members and the thread before the clock starts.
 	///
 	/// The creator makes the room; the plain accounts join, then the readers,
-	/// each group in the order its accounts become ready.
+	/// each group in the order its accounts become ready. After the thread the
+	/// walkers read the room, as a main-timeline receipt does.
 	#[tracing::instrument(level = "debug", skip_all)]
 	async fn build(services: &'a Arc<Services>, base: &'a str) -> Result<Self> {
 		let creator = create_user(services, "creator").await?;
 		let room_id = create_room(services, &creator).await?;
-		let account = async |index: usize| {
-			let localpart: Localpart = format_small_string(format_args!("m{index:03}"));
-
-			create_user(services, &localpart).await
-		};
+		let account = async |index: usize| create_user(services, &account_localpart(index)).await;
 
 		let reader = async |index: usize| {
 			let localpart: Localpart = format_small_string(format_args!("r{index:02}"));
@@ -234,15 +267,108 @@ impl<'a> Fixture<'a> {
 		};
 
 		let replies = replies(services, thread, keep).await?;
+		let walkers: Vec<_> = (0..WALKERS)
+			.map(|index| account_id(services, index))
+			.try_collect()?;
+
+		let pusher = &services.pusher;
+
+		walkers
+			.iter()
+			.stream()
+			.for_each(|walker| pusher.reset_notification_counts(walker, &room_id))
+			.await;
 
 		Ok(Self {
 			services,
 			base,
 			room_id,
 			creator,
+			root,
 			replies,
+			walkers,
+			unread: account_id(services, UNREAD)?,
 		})
 	}
+}
+
+fn account_localpart(index: usize) -> Localpart {
+	format_small_string(format_args!("m{index:03}"))
+}
+
+fn account_id(services: &Services, index: usize) -> Result<OwnedUserId> {
+	let localpart = account_localpart(index);
+	let server_name = services.globals.server_name();
+
+	UserId::parse_with_server_name(localpart.as_str(), server_name).map_err(Into::into)
+}
+
+/// Checks that every walker read the room past `newest`, the newest target's
+/// count, and holds no stamp for the thread.
+///
+/// Each redaction then settles a walker's thread count by walking the later
+/// replies, on either side of the comparison.
+async fn walkers_read(fixture: &Fixture<'_>, newest: u64) -> bool {
+	let Fixture { services, room_id, root, walkers, .. } = fixture;
+	let pusher = &services.pusher;
+
+	// Only a confirmed absence counts as no thread stamp; another error fails.
+	let has_read = async |walker: &OwnedUserId| {
+		let read_past = pusher
+			.last_notification_read(walker, room_id)
+			.map(|read| read.is_ok_and(|read| read > newest));
+
+		let no_thread_stamp = pusher
+			.last_thread_notification_read(walker, room_id, root)
+			.map(|read| read.is_err_and(|error| error.is_not_found()));
+
+		read_past.and(no_thread_stamp).await
+	};
+
+	walkers.iter().stream().all(has_read).await
+}
+
+/// Streams the thread's notification count of every walker, then of the
+/// unread account.
+///
+/// The order is the fixture's, so the counts read before and after the load
+/// pair by position.
+fn thread_counts<'a>(fixture: &'a Fixture<'_>) -> impl Stream<Item = u64> + Send + 'a {
+	let Fixture {
+		services, room_id, root, walkers, unread, ..
+	} = fixture;
+
+	walkers
+		.iter()
+		.chain(once(unread))
+		.stream()
+		.wide_then(|user| {
+			services
+				.pusher
+				.thread_notification_counts(user, room_id)
+				.map(|counts| {
+					counts
+						.get(root)
+						.map_or(0, |&(notifications, _)| notifications)
+				})
+		})
+}
+
+/// Checks that each thread count fell by exactly one per target.
+///
+/// A walker's count falls so only when each walk settled within its budget,
+/// and the unread account's by its room stamp alone. Both sides stream the
+/// fixture's members in order, so they are the same length.
+async fn fell_by_targets<After>(before: &[u64], after: After) -> bool
+where
+	After: Stream<Item = u64>,
+{
+	let targets = u64::try_from(TARGETS).expect("the targets fit a count");
+
+	after
+		.zip(before.iter().stream())
+		.ready_all(|(after, before)| before.checked_sub(after) == Some(targets))
+		.await
 }
 
 /// Builds a reader's access token.
