@@ -4,11 +4,12 @@
 //! workload's rooms, starts the clock and prints one line: throughput, latency
 //! percentiles, how long each event's count permit was held, and the store's
 //! write counts. `APPEND_BENCH_WORKLOAD` names the workload: `busy_room`,
-//! `many_rooms`, `large_join` or `large_thread`. The server parses the process
-//! arguments as its own, so the workload cannot be one of them. With the
-//! variable unset or empty the run is skipped, as when `cargo bench` runs
-//! every bench target. `APPEND_BENCH_SCALE`, an integer from 1 to 64,
-//! multiplies the events `busy_room` and `many_rooms` append; unset, it is 1.
+//! `many_rooms`, `large_join`, `large_thread` or `reaction_removal`. The server
+//! parses the process arguments as its own, so the workload cannot be one of
+//! them. With the variable unset or empty the run is skipped, as when
+//! `cargo bench` runs every bench target. `APPEND_BENCH_SCALE`, an integer
+//! from 1 to 64, multiplies the events `busy_room` and `many_rooms` append;
+//! unset, it is 1.
 
 mod busy_room;
 mod large_join;
@@ -16,6 +17,7 @@ mod large_thread;
 mod many_rooms;
 mod measure;
 mod observe;
+mod reaction_removal;
 mod room;
 
 #[path = "../../tests/client/mod.rs"]
@@ -47,7 +49,7 @@ use tuwunel_service::Services;
 
 use self::{
 	busy_room::busy_room, client::wait_until_ready, large_join::large_join,
-	large_thread::large_thread, many_rooms::many_rooms,
+	large_thread::large_thread, many_rooms::many_rooms, reaction_removal::reaction_removal,
 };
 
 /// The environment variable naming the workload to run.
@@ -79,6 +81,7 @@ enum Workload {
 	ManyRooms,
 	LargeJoin,
 	LargeThread,
+	ReactionRemoval,
 }
 
 fn main() -> Result {
@@ -173,6 +176,7 @@ async fn bench(services: &Arc<Services>, base: &str, workload: Workload, scale: 
 		| Workload::ManyRooms => many_rooms(services, base, scale).await?,
 		| Workload::LargeJoin => large_join(services, base).await?,
 		| Workload::LargeThread => large_thread(services).await?,
+		| Workload::ReactionRemoval => reaction_removal(services).await?,
 	};
 
 	println!("append workload={} {line}", workload.name());
@@ -206,6 +210,7 @@ impl Workload {
 			| Self::ManyRooms => "many_rooms",
 			| Self::LargeJoin => "large_join",
 			| Self::LargeThread => "large_thread",
+			| Self::ReactionRemoval => "reaction_removal",
 		}
 	}
 }
@@ -219,9 +224,10 @@ impl FromStr for Workload {
 			| "many_rooms" => Ok(Self::ManyRooms),
 			| "large_join" => Ok(Self::LargeJoin),
 			| "large_thread" => Ok(Self::LargeThread),
+			| "reaction_removal" => Ok(Self::ReactionRemoval),
 			| _ => Err!(
-				"Unknown workload {name:?}; expected busy_room, many_rooms, large_join or \
-				 large_thread."
+				"Unknown workload {name:?}; expected busy_room, many_rooms, large_join, \
+				 large_thread or reaction_removal."
 			),
 		}
 	}

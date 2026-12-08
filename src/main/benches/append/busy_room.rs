@@ -14,13 +14,12 @@
 
 use std::{
 	collections::BTreeSet,
-	pin::pin,
 	sync::Arc,
 	time::{Duration, Instant},
 };
 
 use futures::{
-	StreamExt, TryStreamExt,
+	TryStreamExt,
 	channel::mpsc::{UnboundedSender, unbounded},
 	future::join4,
 };
@@ -46,7 +45,7 @@ use tuwunel_core::{
 	utils::stream::{IterStream, TryBroadbandExt, TryReadyExt, TryWidebandExt},
 };
 use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
-use tuwunel_service::{Services, rooms::search::RoomQuery};
+use tuwunel_service::Services;
 
 use crate::{
 	client::{Client, register},
@@ -56,7 +55,7 @@ use crate::{
 	},
 	observe::{
 		Backlog, Completions, EventIds, Sink, completions, drain_after, receipt_latencies,
-		serve_sink,
+		searchable, serve_sink,
 	},
 	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
 	spawn_all,
@@ -299,21 +298,6 @@ async fn send_one(
 	publish.latest.send_replace(sent.event_id.clone());
 
 	Ok(sent)
-}
-
-#[tracing::instrument(level = "trace", skip_all)]
-async fn searchable(services: &Services, room_id: &RoomId, criteria: &Criteria) -> Result<bool> {
-	let query = RoomQuery {
-		room_id,
-		user_id: None,
-		criteria,
-		limit: 1,
-		before: None,
-	};
-
-	let hits = services.search.search_pdu_ids(&query).await?;
-
-	Ok(pin!(hits).next().await.is_some())
 }
 
 #[tracing::instrument(level = "trace", skip_all)]

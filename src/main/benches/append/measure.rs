@@ -8,6 +8,7 @@
 use std::{
 	collections::BTreeSet,
 	ffi::CStr,
+	fmt::Arguments,
 	fs::read_to_string,
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
@@ -162,15 +163,35 @@ where
 	Samples: IntoIterator<Item = Duration>,
 {
 	let sorted = samples.into_iter().sorted_unstable();
+
+	sorted_fields(name, sorted.as_slice(), format_args!(""))
+}
+
+/// Formats one latency's fields as `latency_fields` does, then its largest
+/// sample, in microseconds.
+///
+/// A latency with no samples reports zeros.
+pub(crate) fn latency_max_fields<Samples>(name: &str, samples: Samples) -> String
+where
+	Samples: IntoIterator<Item = Duration>,
+{
+	let sorted = samples.into_iter().sorted_unstable();
+	let samples = sorted.as_slice();
+	let max = samples.last().map_or(0, Duration::as_micros);
+
+	sorted_fields(name, samples, format_args!(" {name}_max_us={max}"))
+}
+
+fn sorted_fields(name: &str, sorted: &[Duration], suffix: Arguments<'_>) -> String {
 	let percentiles = PERCENTILES
 		.iter()
 		.format_with(" ", |&(per_mille, label), field| {
-			let micros = micros(sorted.as_slice(), per_mille);
+			let micros = micros(sorted, per_mille);
 
 			field(&format_args!("{name}_p{label}_us={micros}"))
 		});
 
-	format!("{name}_n={} {percentiles}", sorted.len())
+	format!("{name}_n={} {percentiles}{suffix}", sorted.len())
 }
 
 /// Returns the nearest-rank percentile of sorted durations, in microseconds.

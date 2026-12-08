@@ -3,6 +3,7 @@
 
 use std::{
 	collections::{HashMap, HashSet},
+	future::ready,
 	panic::resume_unwind,
 	pin::pin,
 	sync::{Arc, Mutex},
@@ -27,11 +28,12 @@ use tokio::{
 use tuwunel_core::{
 	Err, Result, err, implement,
 	itertools::Itertools,
-	ruma::{EventId, OwnedEventId, RoomId},
-	utils::stream::TryReadyExt,
+	ruma::{EventId, OwnedEventId, RoomId, api::client::search::search_events::v3::Criteria},
+	utils::stream::{IterStream, TryBroadbandExt, TryReadyExt},
 };
 use tuwunel_database::Map;
-use tuwunel_service::Services;
+use tuwunel_matrix::Event;
+use tuwunel_service::{Services, rooms::search::RoomQuery};
 
 use crate::{
 	client::Client,
@@ -259,6 +261,43 @@ async fn is_empty(map: &Arc<Map>) -> Result<bool> {
 	pin!(keys)
 		.try_next()
 		.map(|next| next.map(|key| key.is_none()))
+		.await
+}
+
+/// Reports whether the room's search finds an event matching `criteria`.
+///
+/// No hit yet lets an observer look again; a failed search fails its check.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn searchable(
+	services: &Services,
+	room_id: &RoomId,
+	criteria: &Criteria,
+) -> Result<bool> {
+	let query = RoomQuery {
+		room_id,
+		user_id: None,
+		criteria,
+		limit: 1,
+		before: None,
+	};
+
+	let hits = services.search.search_pdu_ids(&query).await?;
+
+	Ok(pin!(hits).next().map(|hit| hit.is_some()).await)
+}
+
+/// Reports whether each of `targets` is stored redacted.
+///
+/// A failed read fails the check.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn redacted<'a, Targets>(services: &Services, targets: Targets) -> Result<bool>
+where
+	Targets: Iterator<Item = &'a EventId> + Send,
+{
+	targets
+		.try_stream()
+		.broad_and_then(|target| services.timeline.get_pdu(target))
+		.try_all(|pdu| ready(pdu.is_redacted()))
 		.await
 }
 
