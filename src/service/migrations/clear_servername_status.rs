@@ -1,5 +1,6 @@
 use tuwunel_core::{Result, warn};
 
+use super::{CLEAR_SERVERNAME_STATUS, markers::stamp as stamp_marker};
 use crate::Services;
 
 /// Clears the ephemeral peer-status reachability rows once.
@@ -13,6 +14,6 @@ pub(super) async fn clear_servername_status(services: &Services) -> Result {
 	warn!("Clearing federation peer-status reachability rows");
 	servername_status.clear().await;
 
-	db["global"].insert(b"clear_servername_status", []);
+	stamp_marker(db, CLEAR_SERVERNAME_STATUS).await?;
 	servername_status.sort()
 }

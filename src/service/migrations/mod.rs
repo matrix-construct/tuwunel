@@ -6,7 +6,7 @@
 //! removing the marker of a step safe to run twice schedules it for the next
 //! start.
 
-use std::{cmp::Ordering, time::Duration};
+use std::{cmp::Ordering, iter::once, time::Duration};
 
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use ruma::{OwnedUserId, RoomId, ServerName, UserId};
@@ -34,7 +34,10 @@ use self::{
 	fix_referencedevents_missing_sep::fix_referencedevents_missing_sep,
 	import_conduit_knocks::import_conduit_knocks,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
-	markers::{Marker, remove as remove_marker, remove_each as remove_markers},
+	markers::{
+		Marker, Storage, present as stamped, remove as remove_marker,
+		remove_each as remove_markers, stamp as stamp_marker, storage as marker_storage,
+	},
 	migrate_media::migrate_media,
 	migrate_profile_keys::migrate_profile_keys,
 	moderation::migrate as migrate_moderation,
@@ -297,6 +300,14 @@ const REDACTIONS: &str =
 const OUTCOME_RECORD: &str = "its repair is gated by the outcome it records rather than a stamp";
 
 pub(crate) async fn migrations(services: &Services) -> Result {
+	// Only a newer build namespaces its markers, so refuse before any bypass below.
+	if marker_storage(&services.db).await? == Storage::Namespace {
+		return Err!(Database(
+			"Database migration markers are namespaced, which this build does not support. A \
+			 newer tuwunel wrote them; run that release or a later one."
+		));
+	}
+
 	if services.config.force_migration {
 		warn!(
 			delay = ?FORCE_MIGRATION_DELAY,
@@ -448,12 +459,15 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 		.bump_database_version(DATABASE_VERSION);
 
 	db["global"].insert(SERVER_NAME_KEY, services.server.name.as_str());
-	for marker in MARKERS {
-		db["global"].insert(marker.name, []);
-	}
 
-	// Older versions rebuild the thread index under this marker.
-	db["global"].insert(REBUILD_THREAD_ACTIVITY.name, []);
+	// Older versions rebuild the thread index under the last marker.
+	MARKERS
+		.into_iter()
+		.chain(once(REBUILD_THREAD_ACTIVITY))
+		.try_stream()
+		.try_for_each(|marker| stamp_marker(db, marker))
+		.await?;
+
 	mark_clean_injectivity(services);
 
 	// Create the admin room and server user on first run
@@ -504,8 +518,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 		.open_cf("servernamemediaid_metadata")?
 		.is_some()
 	{
-		db["global"].insert(FIX_BAD_DOUBLE_SEPARATOR.name, []);
-		db["global"].insert(FIX_ROOMUSERID_JOINED.name, []);
+		stamp_marker(db, FIX_BAD_DOUBLE_SEPARATOR).await?;
+		stamp_marker(db, FIX_ROOMUSERID_JOINED).await?;
 	}
 
 	run_once(services, FIX_BAD_DOUBLE_SEPARATOR, fix_bad_double_separator_in_state_cache).await?;
@@ -650,7 +664,7 @@ where
 		let finished = pass(services).await?;
 
 		if finished {
-			services.db["global"].insert(marker.name, []);
+			stamp_marker(&services.db, marker).await?;
 		}
 	}
 
@@ -667,7 +681,7 @@ where
 	if pending(services, marker).await? {
 		pass(services).await?;
 
-		services.db["global"].insert(marker.name, []);
+		stamp_marker(&services.db, marker).await?;
 	}
 
 	Ok(())
@@ -818,17 +832,15 @@ async fn stamp(services: &Services, marker: &Marker) -> Result<Stamp> {
 	Ok(Stamp { marker: marker.name, cleared })
 }
 
-/// Whether a migration step has stamped its marker.
+/// Reports whether a migration step has stamped its marker, in the storage the
+/// database's layout names.
 ///
 /// Only a missing marker reads as absent. A read that fails propagates, so a
 /// step is never skipped on the strength of a failed read.
 pub(crate) async fn marker_present(services: &Services, marker: &Marker) -> Result<bool> {
-	services.db["global"]
-		.get(marker.name)
+	stamped(&services.db, marker)
 		.await
-		.optional()
 		.inspect_err(|error| warn!(%marker, %error, "Migration marker failed to read"))
-		.map(|stamp| stamp.is_some())
 }
 
 /// Assembles a local user id from a localpart a foreign column records.

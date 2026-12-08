@@ -1,6 +1,9 @@
 use tuwunel_core::Result;
 
-use super::{IMPORTED_CONDUIT_KNOCKS, conduit::migrate_conduit_knocks, pending};
+use super::{
+	IMPORTED_CONDUIT_KNOCKS, conduit::migrate_conduit_knocks, markers::stamp as stamp_marker,
+	pending,
+};
 use crate::Services;
 
 /// Imports a Conduit database's pending knocks once.
@@ -18,7 +21,7 @@ pub(super) async fn import_conduit_knocks(services: &Services) -> Result {
 		&& pending(services, IMPORTED_CONDUIT_KNOCKS).await?
 	{
 		migrate_conduit_knocks(services).await?;
-		db["global"].insert(IMPORTED_CONDUIT_KNOCKS.name, []);
+		stamp_marker(db, IMPORTED_CONDUIT_KNOCKS).await?;
 	}
 
 	Ok(())

@@ -8,10 +8,20 @@
 //! ignores its stored class; the class tells a build that does not know it how
 //! to treat the database.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
-use tuwunel_core::{Result, result::NotFound, warn};
-use tuwunel_database::Database;
+use tuwunel_core::{Err, Result, result::NotFound, warn};
+use tuwunel_database::{Database, Map};
+
+use super::{
+	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, CLEAR_SERVERNAME_STATUS,
+	CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_BAD_DOUBLE_SEPARATOR, FIX_HASHED_SENTINEL_PASSWORDS,
+	FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, FIX_REFERENCEDEVENTS_SEP,
+	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MIGRATE_PROFILE_KEYS,
+	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
+	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID, SHA256_MEDIA,
+	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, redactions, token_expiry,
+};
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +62,117 @@ pub(crate) struct Marker {
 	pub(crate) class: Class,
 }
 
+/// Each database keeps tuwunel's migration markers in one of these storages.
+///
+/// Without the `global` key `marker_layout` the loose keys are authoritative;
+/// that key holding `[1]` selects the namespace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Storage {
+	/// Loose keys in `global`, each holding only the step's payload.
+	Loose,
+
+	/// Rows of `stepid_marker`, each carrying its class before the payload.
+	Namespace,
+}
+
 const COLUMN: &str = "stepid_marker";
+
+const LAYOUT: &[u8] = b"marker_layout";
+
+const LAYOUT_VERSION: u8 = 1;
+
+/// Every marker this build knows.
+///
+/// Append-only: a name whose class is not compatible never leaves it, since a
+/// build that forgot it would refuse its own database, and a retired step keeps
+/// its name.
+pub(crate) static REGISTRY: &[&Marker] = &[
+	SHA256_MEDIA,
+	FIX_PDU_MISSING_ROOM_ID,
+	FIX_BAD_DOUBLE_SEPARATOR,
+	FIX_ROOMUSERID_JOINED,
+	FIX_REFERENCEDEVENTS_SEP,
+	FIX_READRECEIPT_DUPLICATES,
+	FIX_HASHED_SENTINEL_PASSWORDS,
+	UPGRADE_LEGACY_MEDIAID_USER,
+	REMOVE_REMOTE_MEDIA_USERID,
+	REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
+	REBUILD_RELATESTO_TYPED,
+	MIGRATE_PROFILE_KEYS,
+	REBUILD_THREAD_SUMMARIES,
+	CLEAR_SERVERNAME_STATUS,
+	CLEAR_STATE_LOCAL_ERROR_MEMOS,
+	ADOPT_ACCOUNT_STATUS,
+	ADOPT_EMAIL_BINDINGS,
+	token_expiry::RESTORE,
+	token_expiry::ADOPT,
+	redactions::MARKER,
+	REBUILD_LIVE_THREAD_ACTIVITY,
+	SPLIT_CONDUIT_HIGHLIGHT,
+	IMPORTED_CONDUIT_KNOCKS,
+	REBUILD_THREAD_ACTIVITY,
+];
+
+/// Reports whether a migration step has stamped its marker.
+///
+/// Only the storage the database's layout names is read, so a loose key left
+/// beside namespaced markers reads as absent. Only a missing record is
+/// absence; any other read error propagates.
+pub(crate) async fn present(db: &Database, marker: &Marker) -> Result<bool> {
+	let storage = storage(db).await?;
+
+	map(db, storage)
+		.get(marker.name)
+		.await
+		.present()
+		.map(|stamp| stamp.is_some())
+}
+
+/// Records that a migration step has run, in the storage the database's layout
+/// names.
+///
+/// A namespaced stamp carries the marker's class byte. The write flushes unless
+/// the WAL is corked, as any single map write does.
+///
+/// # Panics
+///
+/// Panics when the marker is not registered, or is registered with another
+/// class: the next boot would read the stamp as another build's and could
+/// refuse the database.
+pub(crate) async fn stamp(db: &Database, marker: &Marker) -> Result {
+	assert_registered(marker);
+
+	let storage = storage(db).await?;
+	let class = storage
+		.eq(&Storage::Namespace)
+		.then_some(u8::from(marker.class));
+
+	map(db, storage).insert(marker.name, class.as_slice());
+
+	Ok(())
+}
+
+/// Reads which storage this database keeps tuwunel's migration markers in.
+///
+/// Without the `marker_layout` key the loose `global` keys are authoritative;
+/// with the one value this build knows, the namespace is.
+///
+/// # Errors
+///
+/// A layout value this build does not know, which only a newer build writes,
+/// and any failed read.
+pub(crate) async fn storage(db: &Database) -> Result<Storage> {
+	let layout = db["global"].get(LAYOUT).await.present()?;
+
+	match layout.as_deref() {
+		| None => Ok(Storage::Loose),
+		| Some([LAYOUT_VERSION]) => Ok(Storage::Namespace),
+		| Some(layout) => Err!(Database(
+			"Database marker layout {layout:?} is not the one this build reads \
+			 ({LAYOUT_VERSION}). A newer tuwunel wrote it; run that release or a later one."
+		)),
+	}
+}
 
 /// Deletes a marker from both storages, so its step runs again.
 ///
@@ -145,4 +265,27 @@ impl TryFrom<u8> for Class {
 impl AsRef<[u8]> for Marker {
 	#[inline]
 	fn as_ref(&self) -> &[u8] { self.name.as_bytes() }
+}
+
+fn map(db: &Database, storage: Storage) -> &Arc<Map> {
+	match storage {
+		| Storage::Loose => &db["global"],
+		| Storage::Namespace => &db[COLUMN],
+	}
+}
+
+fn assert_registered(marker: &Marker) {
+	assert_eq!(
+		registered(marker.name.as_bytes()),
+		Some(marker),
+		"migration marker {marker} is not registered with class {:?}",
+		marker.class,
+	);
+}
+
+fn registered(name: &[u8]) -> Option<&'static Marker> {
+	REGISTRY
+		.iter()
+		.copied()
+		.find(|known| known.name.as_bytes() == name)
 }

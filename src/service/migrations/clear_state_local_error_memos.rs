@@ -1,6 +1,6 @@
 use tuwunel_core::{Result, warn};
 
-use super::CLEAR_STATE_LOCAL_ERROR_MEMOS;
+use super::{CLEAR_STATE_LOCAL_ERROR_MEMOS, markers::stamp as stamp_marker};
 use crate::Services;
 
 /// Clears local state-resolution memo rows produced by older auth semantics.
@@ -15,6 +15,6 @@ pub(super) async fn clear_state_local_error_memos(services: &Services) -> Result
 	warn!("Clearing local state-resolution memo rows");
 	memos.clear().await;
 
-	db["global"].insert(CLEAR_STATE_LOCAL_ERROR_MEMOS.name, []);
+	stamp_marker(db, CLEAR_STATE_LOCAL_ERROR_MEMOS).await?;
 	memos.sort()
 }
