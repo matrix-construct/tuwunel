@@ -37,7 +37,13 @@ pub(crate) async fn get_latest_backup_info_route(
 		.key_backups
 		.get_latest_backup(body.sender_user())
 		.await
-		.map_err(|_| err!(Request(NotFound("Key backup does not exist."))))?;
+		.map_err(|e| {
+			if e.is_missing() {
+				err!(Request(NotFound("Key backup does not exist.")))
+			} else {
+				e
+			}
+		})?;
 
 	validate_algorithm_shape(&algorithm)
 		.map_err(|e| err!(Request(NotFound("Key backup does not exist: {e}"))))?;

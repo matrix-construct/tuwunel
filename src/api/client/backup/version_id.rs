@@ -35,8 +35,12 @@ pub(crate) async fn get_backup_info_route(
 		.key_backups
 		.get_backup(body.sender_user(), &body.version)
 		.await
-		.map_err(|_| {
-			err!(Request(NotFound("Key backup does not exist at version {:?}", body.version)))
+		.map_err(|e| {
+			if e.is_missing() {
+				err!(Request(NotFound("Key backup does not exist at version {:?}", body.version)))
+			} else {
+				e
+			}
 		})?;
 
 	validate_algorithm_shape(&algorithm).map_err(|e| {
