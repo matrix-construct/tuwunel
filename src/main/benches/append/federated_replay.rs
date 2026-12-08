@@ -13,11 +13,13 @@
 //! a millisecond before each, and syncs back to back; each message is timed from
 //! its append's return to the first sync whose `next_batch` count reaches the
 //! message's count, and the syncs whose timeline left messages out are counted.
-//! The write counters' growth over the delivery is divided by the state cells
-//! it adds and the messages together.
+//! Then 32 local users join the room one at a time. The write counters' growth
+//! over the delivery is divided by the state cells it adds and the messages
+//! together.
 
 use std::{
 	borrow::Borrow,
+	collections::BTreeSet,
 	future::ready,
 	iter::once,
 	sync::Arc,
@@ -43,6 +45,7 @@ use tuwunel_core::{
 			GlobalAccountDataEventType, RoomAccountDataEventType,
 			room::{
 				create::{PreviousRoom, RoomCreateEventContent},
+				member::{MembershipState, RoomMemberEventContent},
 				message::RoomMessageEventContent,
 			},
 		},
@@ -64,9 +67,9 @@ use crate::{
 	join_one,
 	large_join::{State, hold, join_positions, joining, member},
 	measure::{
-		Staging, between, growth_fields, hold_span, latency_fields, latency_max_fields,
-		obligation_fields, observe_holds, peak_rss_field, read_counts, split_holds_within,
-		staging,
+		OwnHolds, Staging, backlog_fields, between, growth_fields, hold_span, holds_by_id,
+		latency_fields, latency_max_fields, obligation_fields, observe_holds, peak_rss_field,
+		read_counts, split_holds_within, staging,
 	},
 	observe::{Synced, observe_backlog, opening_since, seen_at, sync_frontiers},
 	room::{
@@ -90,8 +93,14 @@ const REPLAYED: usize = REMOTE + LOCAL;
 /// anchor's own.
 const CELLS: usize = REPLAYED + 1;
 
+/// The local users who join one at a time after the delivery.
+const JOINERS: usize = 32;
+
 /// Members joined once the delivery's state is in, the creator included.
 const AFTER_DELIVERY: usize = REPLAYED + 1;
+
+/// Members joined once every joiner is in.
+const AFTER_JOINS: usize = AFTER_DELIVERY + JOINERS;
 
 /// The tag each local first-joiner holds on the predecessor.
 const TAG: &str = "u.bench";
@@ -114,6 +123,9 @@ struct Fixture {
 	/// The local users the delivery's state joins.
 	locals: Vec<OwnedUserId>,
 
+	/// The local users who join after the delivery.
+	joiners: Vec<OwnedUserId>,
+
 	/// The cells of the state recorded at the anchor's prev.
 	state_events: usize,
 
@@ -122,7 +134,13 @@ struct Fixture {
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn federated_replay(services: &Arc<Services>, base: &str) -> Result<String> {
-	let Fixture { room_id, locals, state_events, anchor } = Fixture::build(services).await?;
+	let Fixture {
+		room_id,
+		locals,
+		joiners,
+		state_events,
+		anchor,
+	} = Fixture::build(services).await?;
 
 	let Quiet { client, user_id, room_id: quiet_room_id } = quiet_room(services, base).await?;
 	let since = opening_since(&client).await?;
@@ -192,6 +210,18 @@ pub(crate) async fn federated_replay(services: &Arc<Services>, base: &str) -> Re
 		|samples| latency_max_fields("visible", samples),
 	)?;
 
+	let joins = join_each(services, &room_id, &joiners).await?;
+	let backlog = observe_backlog(services).await?;
+
+	expect_joined(services, &room_id, AFTER_JOINS).await?;
+
+	let counts: BTreeSet<u64> = joins.iter().map(|joined| joined.count).collect();
+	let own = holds_by_id(&holds, &counts);
+	let join_permits =
+		process_results(joins.iter().map(|joined| own_hold(&own, joined)), |samples| {
+			latency_max_fields("join_permit", samples)
+		})?;
+
 	let Staging { longest_us, staged_us } = staging(&members);
 	let commit_us = hold_span(&members);
 	let tail_us = commit_us.saturating_sub(staged_us);
@@ -200,11 +230,16 @@ pub(crate) async fn federated_replay(services: &Arc<Services>, base: &str) -> Re
 		.iter()
 		.map(|written| between(written.started, written.returned));
 
+	let join_appends = joins
+		.iter()
+		.map(|joined| between(joined.started, joined.returned));
+
 	let limited = synced
 		.iter()
 		.filter(|synced| synced.limited)
 		.count();
 
+	let last_join = joins.last().map(|joined| joined.returned);
 	let obligations = obligation_fields(services).await?;
 	let replay = format!(
 		"replay_staged_us={staged_us} replay_commit_us={commit_us} replay_tail_us={tail_us} \
@@ -220,6 +255,9 @@ pub(crate) async fn federated_replay(services: &Arc<Services>, base: &str) -> Re
 		format!("sync_limited_n={limited}"),
 		visible,
 		latency_fields("append", appends),
+		latency_max_fields("join", join_appends),
+		join_permits,
+		backlog_fields(last_join, &backlog),
 		growth_fields(&before, &after, written.len().saturating_add(CELLS)),
 		obligations,
 		peak_rss_field()?,
@@ -265,6 +303,12 @@ impl Fixture {
 			.try_collect()
 			.await?;
 
+		let joiners: Vec<OwnedUserId> = (0..JOINERS)
+			.try_stream()
+			.wide_and_then(async |index| create_user(services, &localpart('j', index)).await)
+			.try_collect()
+			.await?;
+
 		let shortstatehash = services
 			.state
 			.get_room_shortstatehash(&room_id)
@@ -291,6 +335,7 @@ impl Fixture {
 		Ok(Self {
 			room_id,
 			locals,
+			joiners,
 			state_events: state.len(),
 			anchor,
 		})
@@ -516,4 +561,39 @@ fn visible(synced: &[Synced], written: &Counted) -> Result<Duration> {
 	seen_at(synced, written.count)
 		.map(|seen| between(written.returned, seen))
 		.ok_or_else(|| err!("No sync reached the unrelated message at {}.", written.count))
+}
+
+/// Joins each of `joiners` to the room in turn.
+///
+/// Each append's clock starts once the join holds the room's state lock.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn join_each<'a, Joiners>(
+	services: &Services,
+	room_id: &RoomId,
+	joiners: Joiners,
+) -> Result<Vec<Counted>>
+where
+	Joiners: IntoIterator<Item = &'a OwnedUserId> + Send,
+	Joiners::IntoIter: Send,
+{
+	joiners
+		.into_iter()
+		.try_stream()
+		.and_then(async |joiner| {
+			let member = RoomMemberEventContent::new(MembershipState::Join);
+			let builder = PduBuilder::state(joiner.as_str(), &member);
+
+			counted_append(services, room_id, joiner, builder).await
+		})
+		.try_collect()
+		.await
+}
+
+/// Returns the hold recorded for the permit of a join's event count.
+///
+/// A join whose permit was not timed fails the run.
+fn own_hold(own: &OwnHolds, joined: &Counted) -> Result<Duration> {
+	own.get(&joined.count)
+		.copied()
+		.ok_or_else(|| err!("No permit was timed for the join at {}.", joined.count))
 }

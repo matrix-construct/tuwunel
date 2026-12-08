@@ -161,6 +161,19 @@ pub(crate) fn split_holds_by_id(holds: &Holds, ids: &BTreeSet<u64>) -> (OwnHolds
 	partition_holds(holds, ids, |hold| (hold.id, hold.held))
 }
 
+/// Returns the holds of the permits numbered in `ids`, keyed by their counts.
+///
+/// Every other hold is left out, unlike `split_holds_by_id`.
+pub(crate) fn holds_by_id(holds: &Holds, ids: &BTreeSet<u64>) -> OwnHolds {
+	holds
+		.lock()
+		.expect("locked")
+		.iter()
+		.filter(|hold| ids.contains(&hold.id))
+		.map(|hold| (hold.id, hold.held))
+		.collect()
+}
+
 fn partition_holds<Own, Sample>(
 	holds: &Holds,
 	ids: &BTreeSet<u64>,
