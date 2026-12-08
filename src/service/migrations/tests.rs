@@ -156,7 +156,7 @@ async fn thread_reply_recount_runs_once() -> Result {
 	};
 
 	let services = &fixture.services;
-	let marker = "rebuild_thread_summaries";
+	let marker = REBUILD_THREAD_SUMMARIES;
 
 	// A new database has no counts to correct.
 	fresh(services).await?;
@@ -187,7 +187,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 	};
 
 	let services = &fixture.services;
-	let marker = "rebuild_thread_summaries";
+	let marker = REBUILD_THREAD_SUMMARIES;
 
 	fresh(services).await?;
 
@@ -230,7 +230,7 @@ async fn emptied_thread_unlisting_runs_once() -> Result {
 	};
 
 	let services = &fixture.services;
-	let markers = ["rebuild_thread_summaries", REBUILD_LIVE_THREAD_ACTIVITY];
+	let markers = [REBUILD_THREAD_SUMMARIES, REBUILD_LIVE_THREAD_ACTIVITY];
 
 	fresh(services).await?;
 
@@ -297,11 +297,11 @@ async fn rerun_schedules_the_summary_and_activity_rebuilds() -> Result {
 
 	let stamps = rerun_stamps(services, "thread-summaries").await?;
 
-	assert_eq!(stamps, [(activity, true), (summaries, true)]);
+	assert_eq!(stamps, [(activity.name, true), (summaries.name, true)]);
 
 	let stamps = rerun_stamps(services, "thread-summaries").await?;
 
-	assert_eq!(stamps, [(activity, false), (summaries, false)]);
+	assert_eq!(stamps, [(activity.name, false), (summaries.name, false)]);
 
 	migrate(services, false).await?;
 

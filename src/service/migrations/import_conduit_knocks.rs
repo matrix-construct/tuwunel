@@ -1,6 +1,6 @@
 use tuwunel_core::Result;
 
-use super::{conduit::migrate_conduit_knocks, pending};
+use super::{IMPORTED_CONDUIT_KNOCKS, conduit::migrate_conduit_knocks, pending};
 use crate::Services;
 
 /// Imports a Conduit database's pending knocks once.
@@ -15,10 +15,10 @@ pub(super) async fn import_conduit_knocks(services: &Services) -> Result {
 	let db = &services.db;
 
 	if db.open_cf("roomuserid_knockcount")?.is_some()
-		&& pending(services, "imported_conduit_knocks").await?
+		&& pending(services, IMPORTED_CONDUIT_KNOCKS).await?
 	{
 		migrate_conduit_knocks(services).await?;
-		db["global"].insert("imported_conduit_knocks", []);
+		db["global"].insert(IMPORTED_CONDUIT_KNOCKS.name, []);
 	}
 
 	Ok(())

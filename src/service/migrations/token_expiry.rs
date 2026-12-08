@@ -5,6 +5,7 @@ use ruma::{DeviceId, UserId};
 use tuwunel_core::{Result, debug_warn, err, info, warn};
 use tuwunel_database::Map;
 
+use super::markers::{self, Marker};
 use crate::{
 	Services,
 	integrity::token_expiry::{Row, Token, origin, rows, token},
@@ -14,13 +15,14 @@ use crate::{
 ///
 /// Withheld while no OIDC provider is configured and a row is still adoptable,
 /// and cleared by the restore before it walks.
-pub(super) const ADOPT_MARKER: &str = "adopt_foreign_token_expiry";
+pub(super) const ADOPT: &Marker = &Marker::new("adopt_foreign_token_expiry", markers::COMPATIBLE);
 
 /// Stamped once every expiry adopted without a provider has been restored.
 ///
 /// Withheld while a provider is configured, so a provider removed later still
 /// gets the restore.
-pub(super) const RESTORE_MARKER: &str = "restore_foreign_token_expiry";
+pub(super) const RESTORE: &Marker =
+	&Marker::new("restore_foreign_token_expiry", markers::COMPATIBLE);
 
 /// Counts of what one walk of the origin column did.
 ///

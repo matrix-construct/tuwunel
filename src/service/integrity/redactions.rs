@@ -20,7 +20,7 @@ use tuwunel_matrix::{event::Event, pdu::PduEvent, room_version::rules as room_ru
 use super::{Check, Report, ScanExt, per_room, tally};
 use crate::{
 	Services,
-	migrations::marker_present,
+	migrations::markers::foreign_present,
 	rooms::timeline::{Mapped, Restoration},
 };
 
@@ -154,7 +154,7 @@ pub(crate) async fn records_by_reference(services: &Services) -> Result<bool> {
 		return Ok(true);
 	}
 
-	marker_present(services, ORIGIN_MARKER).await
+	foreign_present(&services.db, ORIGIN_MARKER.as_bytes()).await
 }
 
 /// Streams every redaction event the timeline stores.

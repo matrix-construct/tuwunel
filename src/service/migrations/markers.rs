@@ -10,6 +10,9 @@
 
 use std::fmt;
 
+use tuwunel_core::{Result, result::NotFound, warn};
+use tuwunel_database::Database;
+
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +52,59 @@ pub(crate) struct Marker {
 	pub(crate) class: Class,
 }
 
+const COLUMN: &str = "stepid_marker";
+
+/// Deletes a marker from both storages, so its step runs again.
+///
+/// # Errors
+///
+/// As [`remove_each`].
+pub(crate) fn remove(db: &Database, marker: &Marker) -> Result { remove_each(db, [marker]) }
+
+/// Deletes markers from both storages, so their steps run again.
+///
+/// One atomic write deletes every supplied marker from both columns, without
+/// reading which storage is authoritative.
+///
+/// # Errors
+///
+/// A write the engine rejects, or a failed sync of the WAL after it; the sync
+/// runs even while the WAL is corked.
+pub(crate) fn remove_each<'a, Markers>(db: &Database, markers: Markers) -> Result
+where
+	Markers: IntoIterator<Item = &'a Marker>,
+{
+	let maps = [&db["global"], &db[COLUMN]];
+
+	markers
+		.into_iter()
+		.flat_map(|marker| maps.map(|map| (map, marker.name)))
+		.fold(db.txn(), |mut txn, (map, name)| {
+			txn.del_raw(map, name);
+			txn
+		})
+		.try_execute()
+		.map_err(Into::into)
+}
+
+/// Reports whether a key another server writes into `global` is present.
+///
+/// Such keys (`unembed_unsigned_info`, a sibling's lineage marker) never move
+/// into the namespace, so this always reads `global`. Only a missing record is
+/// absence; any other read error is logged and propagates.
+pub(crate) async fn foreign_present(db: &Database, name: &[u8]) -> Result<bool> {
+	db["global"]
+		.get(name)
+		.await
+		.present()
+		.map(|value| value.is_some())
+		.inspect_err(|error| {
+			let name = String::from_utf8_lossy(name);
+
+			warn!(%name, %error, "Foreign database key failed to read");
+		})
+}
+
 impl Marker {
 	#[must_use]
 	pub(crate) const fn new(name: &'static str, class: Class) -> Self { Self { name, class } }
@@ -81,4 +137,12 @@ impl TryFrom<u8> for Class {
 			| unknown => Err(unknown),
 		}
 	}
+}
+
+/// Exposes the marker's name as the raw key its loose stamp is written under.
+///
+/// It lets a test plant or clear a loose stamp under a typed marker directly.
+impl AsRef<[u8]> for Marker {
+	#[inline]
+	fn as_ref(&self) -> &[u8] { self.name.as_bytes() }
 }

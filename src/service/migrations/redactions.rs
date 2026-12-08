@@ -6,7 +6,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{event::Event, pdu::PduEvent, room_version::rules as room_rules};
 
-use super::rebuild_thread_summaries;
+use super::{
+	markers::{self, Marker},
+	rebuild_thread_summaries,
+};
 use crate::{
 	Services,
 	integrity::redactions::{Redaction, Unparsable, records_by_reference, redactions},
@@ -14,7 +17,8 @@ use crate::{
 
 /// Stamped once the timeline has been checked for redactions applied without
 /// being recorded.
-pub(super) const MARKER: &str = "restore_foreign_redactions";
+pub(crate) const MARKER: &Marker =
+	&Marker::new("restore_foreign_redactions", markers::COMPATIBLE);
 
 /// Counts of what one walk of the timeline did.
 ///

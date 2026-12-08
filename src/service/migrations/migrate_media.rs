@@ -27,7 +27,7 @@ pub(super) async fn migrate_media(services: &Services) -> Result {
 	{
 		progress.begin("migrate_conduit_media");
 		migrate_conduit_media(services).await?;
-		db["global"].insert(SHA256_MEDIA, []);
+		db["global"].insert(SHA256_MEDIA.name, []);
 		return Ok(());
 	}
 
@@ -35,7 +35,7 @@ pub(super) async fn migrate_media(services: &Services) -> Result {
 		| () if !sha256_done => {
 			progress.begin("migrate_sha256_media");
 			migrate_sha256_media(services).await?;
-			db["global"].insert(SHA256_MEDIA, []);
+			db["global"].insert(SHA256_MEDIA.name, []);
 		},
 		| () if config.media.startup_check => {
 			progress.begin("checkup_sha256_media");

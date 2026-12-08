@@ -62,7 +62,7 @@ pub fn scan(services: &Services) -> impl Stream<Item = Result<Finding>> + Send +
 		.ready_try_filter_map(|(step, present)| {
 			Ok(present
 				.is_false()
-				.then_some(Finding::Pending { step }))
+				.then_some(Finding::Pending { step: step.name }))
 		});
 
 	version.chain(pending)

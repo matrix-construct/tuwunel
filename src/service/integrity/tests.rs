@@ -20,7 +20,10 @@ use tuwunel_matrix::{PduCount, PduId, RawPduId};
 use super::{Summary, checks, find};
 use crate::{
 	Services,
-	migrations::{DATABASE_VERSION, MARKERS, fresh, marker_present, migrate, rerun},
+	migrations::{
+		DATABASE_VERSION, FIX_HASHED_SENTINEL_PASSWORDS, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY,
+		REBUILD_THREAD_SUMMARIES, fresh, marker_present, migrate, rerun,
+	},
 	rooms::{short::ShortRoomId, state::version_absent, timeline::bias_count},
 	test_utils::{compress_state, fixture, pdu_id, pdu_json, save_room_state, with_state_key},
 	users::PASSWORD_SENTINEL,
@@ -365,7 +368,7 @@ async fn sentinel_passwords_repair_clears_the_finding() -> Result {
 
 	let services = &fixture.services;
 	let userid_password = &services.db["userid_password"];
-	let marker = "fix_hashed_sentinel_passwords";
+	let marker = FIX_HASHED_SENTINEL_PASSWORDS;
 	let real = password("hunter2", services.config.password_hash_cost())?;
 
 	fresh(services).await?;
@@ -408,7 +411,7 @@ async fn sentinel_passwords_wait_for_a_provider() -> Result {
 	};
 
 	let services = &fixture.services;
-	let marker = "fix_hashed_sentinel_passwords";
+	let marker = FIX_HASHED_SENTINEL_PASSWORDS;
 
 	fresh(services).await?;
 	seed_passwords(services)?;
@@ -732,8 +735,8 @@ async fn thread_summaries_repair_clears_the_finding() -> Result {
 	assert_eq!(stamps.filter(|stamp| stamp.cleared).count(), 2);
 	migrate(services, false).await?;
 
-	assert!(marker_present(services, "rebuild_thread_summaries").await?);
-	assert!(marker_present(services, "rebuild_live_thread_activity").await?);
+	assert!(marker_present(services, REBUILD_THREAD_SUMMARIES).await?);
+	assert!(marker_present(services, REBUILD_LIVE_THREAD_ACTIVITY).await?);
 	let listed = services.db["threadrootid_latestcount"]
 		.exists(&id)
 		.await

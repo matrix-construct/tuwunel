@@ -15,6 +15,6 @@ pub(super) async fn clear_state_local_error_memos(services: &Services) -> Result
 	warn!("Clearing local state-resolution memo rows");
 	memos.clear().await;
 
-	db["global"].insert(CLEAR_STATE_LOCAL_ERROR_MEMOS, []);
+	db["global"].insert(CLEAR_STATE_LOCAL_ERROR_MEMOS.name, []);
 	memos.sort()
 }

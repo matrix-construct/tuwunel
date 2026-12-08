@@ -26,7 +26,7 @@ use crate::{
 		email_bindings::adopt_email_bindings,
 		fresh, marker_present, migrate,
 		token_expiry::{
-			ADOPT_MARKER, RESTORE_MARKER, Restore, adopt as adopt_token_expiry,
+			ADOPT, RESTORE, Restore, adopt as adopt_token_expiry,
 			restore as restore_token_expiry, restore_due,
 		},
 	},
@@ -103,12 +103,12 @@ async fn token_expiry_adoption_clears_the_finding() -> Result {
 	assert_eq!(stored_expiry(services, "native-token").await?, None);
 	assert!(matches!(restore_due(services)?, Restore::Finished));
 
-	services.db["global"].remove(RESTORE_MARKER);
-	services.db["global"].remove(ADOPT_MARKER);
+	services.db["global"].remove(RESTORE);
+	services.db["global"].remove(ADOPT);
 	migrate(services, false).await?;
 
-	assert!(marker_present(services, RESTORE_MARKER).await?);
-	assert!(marker_present(services, ADOPT_MARKER).await?);
+	assert!(marker_present(services, RESTORE).await?);
+	assert!(marker_present(services, ADOPT).await?);
 
 	Ok(())
 }

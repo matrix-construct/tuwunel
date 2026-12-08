@@ -34,6 +34,7 @@ use self::{
 	fix_referencedevents_missing_sep::fix_referencedevents_missing_sep,
 	import_conduit_knocks::import_conduit_knocks,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
+	markers::{Marker, remove as remove_marker, remove_each as remove_markers},
 	migrate_media::migrate_media,
 	migrate_profile_keys::migrate_profile_keys,
 	moderation::migrate as migrate_moderation,
@@ -68,16 +69,12 @@ mod fix_readreceiptid_readreceipt_duplicates;
 mod fix_referencedevents_missing_sep;
 mod import_conduit_knocks;
 pub(crate) mod injectivity;
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "markers are typed from the next commit")
-)]
-mod markers;
+pub(crate) mod markers;
 mod migrate_media;
 mod migrate_profile_keys;
 mod moderation;
 mod rebuild_roomid_tscount_pducount;
-mod redactions;
+pub(crate) mod redactions;
 mod remove_remote_media_userid;
 mod retroactively_fix_bad_data_from_roomuserid_joined;
 mod split_conduit_highlight_counts;
@@ -100,27 +97,75 @@ const SERVER_NAME_KEY: &[u8] = b"server_name";
 
 const FORCE_MIGRATION_DELAY: Duration = Duration::from_secs(15);
 
-const FIX_PDU_MISSING_ROOM_ID: &str = "fix_pdu_missing_room_id";
+pub(crate) const FIX_PDU_MISSING_ROOM_ID: &Marker =
+	&Marker::new("fix_pdu_missing_room_id", markers::COMPATIBLE);
 
-const SPLIT_CONDUIT_HIGHLIGHT: &str = "split_conduit_highlight";
+pub(crate) const SPLIT_CONDUIT_HIGHLIGHT: &Marker =
+	&Marker::new("split_conduit_highlight", markers::COMPATIBLE);
 
-const REBUILD_RELATESTO_TYPED: &str = "rebuild_relatesto_typed";
+pub(crate) const REBUILD_RELATESTO_TYPED: &Marker =
+	&Marker::new("rebuild_relatesto_typed", markers::COMPATIBLE);
 
-const REBUILD_THREAD_SUMMARIES: &str = "rebuild_thread_summaries";
+pub(crate) const REBUILD_THREAD_SUMMARIES: &Marker =
+	&Marker::new("rebuild_thread_summaries", markers::COMPATIBLE);
 
-const CLEAR_STATE_LOCAL_ERROR_MEMOS: &str = "clear_state_local_error_memos";
+pub(crate) const CLEAR_STATE_LOCAL_ERROR_MEMOS: &Marker =
+	&Marker::new("clear_state_local_error_memos", markers::COMPATIBLE);
 
-const REBUILD_LIVE_THREAD_ACTIVITY: &str = "rebuild_live_thread_activity";
+pub(crate) const REBUILD_LIVE_THREAD_ACTIVITY: &Marker =
+	&Marker::new("rebuild_live_thread_activity", markers::COMPATIBLE);
 
-pub(crate) const ADOPT_ACCOUNT_STATUS: &str = "adopt_foreign_account_status";
+pub(crate) const FIX_BAD_DOUBLE_SEPARATOR: &Marker =
+	&Marker::new("fix_bad_double_separator_in_state_cache", markers::COMPATIBLE);
 
-pub(crate) const ADOPT_EMAIL_BINDINGS: &str = "adopt_foreign_email_bindings";
+pub(crate) const FIX_ROOMUSERID_JOINED: &Marker =
+	&Marker::new("retroactively_fix_bad_data_from_roomuserid_joined", markers::COMPATIBLE);
+
+pub(crate) const FIX_REFERENCEDEVENTS_SEP: &Marker =
+	&Marker::new("fix_referencedevents_missing_sep", markers::COMPATIBLE);
+
+pub(crate) const FIX_READRECEIPT_DUPLICATES: &Marker =
+	&Marker::new("fix_readreceiptid_readreceipt_duplicates", markers::COMPATIBLE);
+
+pub(crate) const FIX_HASHED_SENTINEL_PASSWORDS: &Marker =
+	&Marker::new("fix_hashed_sentinel_passwords", markers::COMPATIBLE);
+
+pub(crate) const UPGRADE_LEGACY_MEDIAID_USER: &Marker =
+	&Marker::new("upgrade_legacy_mediaid_user", markers::COMPATIBLE);
+
+pub(crate) const REMOVE_REMOTE_MEDIA_USERID: &Marker =
+	&Marker::new("remove_remote_media_userid", markers::COMPATIBLE);
+
+pub(crate) const REBUILD_ROOMID_TSCOUNT_PDUCOUNT: &Marker =
+	&Marker::new("rebuild_roomid_tscount_pducount", markers::COMPATIBLE);
+
+pub(crate) const MIGRATE_PROFILE_KEYS: &Marker =
+	&Marker::new("migrate_profile_keys_to_useridprofilekey", markers::COMPATIBLE);
+
+pub(crate) const CLEAR_SERVERNAME_STATUS: &Marker =
+	&Marker::new("clear_servername_status", markers::COMPATIBLE);
+
+pub(crate) const IMPORTED_CONDUIT_KNOCKS: &Marker =
+	&Marker::new("imported_conduit_knocks", markers::COMPATIBLE);
+
+/// Retired: older builds rebuild the thread index under this marker.
+///
+/// A fresh database still stamps it, so an older build opening it does not run
+/// that rebuild.
+pub(crate) const REBUILD_THREAD_ACTIVITY: &Marker =
+	&Marker::new("rebuild_thread_activity", markers::COMPATIBLE);
+
+pub(crate) const ADOPT_ACCOUNT_STATUS: &Marker =
+	&Marker::new("adopt_foreign_account_status", markers::COMPATIBLE);
+
+pub(crate) const ADOPT_EMAIL_BINDINGS: &Marker =
+	&Marker::new("adopt_foreign_email_bindings", markers::COMPATIBLE);
 
 /// Stamped once the media directory names files by their sha256 names.
 ///
 /// The rename from the legacy names and the Conduit media import both stamp it,
 /// and the startup media check runs only on a database carrying it.
-pub(crate) const SHA256_MEDIA: &str = "feat_sha256_media";
+pub(crate) const SHA256_MEDIA: &Marker = &Marker::new("feat_sha256_media", markers::COMPATIBLE);
 
 /// A marker written by a sibling conduwuit-lineage server but never by tuwunel.
 /// Its presence identifies a foreign database at a higher schema number even
@@ -153,7 +198,7 @@ pub struct Stamp {
 #[derive(Clone, Copy)]
 enum Rerun {
 	/// Clears these markers in order, whose steps are safe to run twice.
-	Clear(&'static [&'static str]),
+	Clear(&'static [&'static Marker]),
 
 	/// Refuses, for this reason.
 	Refuse(&'static str),
@@ -165,26 +210,26 @@ enum Rerun {
 /// Stamped together on a fresh database, so this list is also what an integrity
 /// check of the schema expects to find. A step gated on a foreign source has no
 /// place here, because a native database never runs it.
-pub(crate) const MARKERS: [&str; 21] = [
+pub(crate) const MARKERS: [&Marker; 21] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
-	"fix_bad_double_separator_in_state_cache",
-	"retroactively_fix_bad_data_from_roomuserid_joined",
-	"fix_referencedevents_missing_sep",
-	"fix_readreceiptid_readreceipt_duplicates",
-	"fix_hashed_sentinel_passwords",
-	"upgrade_legacy_mediaid_user",
-	"remove_remote_media_userid",
-	"rebuild_roomid_tscount_pducount",
+	FIX_BAD_DOUBLE_SEPARATOR,
+	FIX_ROOMUSERID_JOINED,
+	FIX_REFERENCEDEVENTS_SEP,
+	FIX_READRECEIPT_DUPLICATES,
+	FIX_HASHED_SENTINEL_PASSWORDS,
+	UPGRADE_LEGACY_MEDIAID_USER,
+	REMOVE_REMOTE_MEDIA_USERID,
+	REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
 	REBUILD_RELATESTO_TYPED,
-	"migrate_profile_keys_to_useridprofilekey",
+	MIGRATE_PROFILE_KEYS,
 	REBUILD_THREAD_SUMMARIES,
-	"clear_servername_status",
+	CLEAR_SERVERNAME_STATUS,
 	CLEAR_STATE_LOCAL_ERROR_MEMOS,
 	ADOPT_ACCOUNT_STATUS,
 	ADOPT_EMAIL_BINDINGS,
-	token_expiry::RESTORE_MARKER,
-	token_expiry::ADOPT_MARKER,
+	token_expiry::RESTORE,
+	token_expiry::ADOPT,
 	redactions::MARKER,
 	REBUILD_LIVE_THREAD_ACTIVITY,
 ];
@@ -220,7 +265,6 @@ static RERUNS: &[(&str, Rerun)] = &[
 	("timestamp-index", Refuse(UNVERIFIED)),
 	("relation-index", Clear(&[REBUILD_RELATESTO_TYPED])),
 	("unrecorded-redactions", Refuse(REDACTIONS)),
-	// Activity first, so a removal cut short leaves only the half safe alone.
 	(
 		"thread-summaries",
 		Clear(&[REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES]),
@@ -405,11 +449,11 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 
 	db["global"].insert(SERVER_NAME_KEY, services.server.name.as_str());
 	for marker in MARKERS {
-		db["global"].insert(marker, []);
+		db["global"].insert(marker.name, []);
 	}
 
 	// Older versions rebuild the thread index under this marker.
-	db["global"].insert("rebuild_thread_activity", []);
+	db["global"].insert(REBUILD_THREAD_ACTIVITY.name, []);
 	mark_clean_injectivity(services);
 
 	// Create the admin room and server user on first run
@@ -460,42 +504,31 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 		.open_cf("servernamemediaid_metadata")?
 		.is_some()
 	{
-		db["global"].insert("fix_bad_double_separator_in_state_cache", []);
-		db["global"].insert("retroactively_fix_bad_data_from_roomuserid_joined", []);
+		db["global"].insert(FIX_BAD_DOUBLE_SEPARATOR.name, []);
+		db["global"].insert(FIX_ROOMUSERID_JOINED.name, []);
 	}
 
-	run_once(
-		services,
-		"fix_bad_double_separator_in_state_cache",
-		fix_bad_double_separator_in_state_cache,
-	)
-	.await?;
+	run_once(services, FIX_BAD_DOUBLE_SEPARATOR, fix_bad_double_separator_in_state_cache).await?;
 
 	run_once(
 		services,
-		"retroactively_fix_bad_data_from_roomuserid_joined",
+		FIX_ROOMUSERID_JOINED,
 		retroactively_fix_bad_data_from_roomuserid_joined,
 	)
 	.await?;
 
-	run_once(services, "fix_referencedevents_missing_sep", fix_referencedevents_missing_sep)
+	run_once(services, FIX_REFERENCEDEVENTS_SEP, fix_referencedevents_missing_sep).await?;
+
+	run_once(services, FIX_READRECEIPT_DUPLICATES, fix_readreceiptid_readreceipt_duplicates)
 		.await?;
 
-	run_once(
-		services,
-		"fix_readreceiptid_readreceipt_duplicates",
-		fix_readreceiptid_readreceipt_duplicates,
-	)
-	.await?;
-
-	until_finished(services, "fix_hashed_sentinel_passwords", fix_hashed_sentinel_passwords)
+	until_finished(services, FIX_HASHED_SENTINEL_PASSWORDS, fix_hashed_sentinel_passwords)
 		.await?;
 
-	run_once(services, "upgrade_legacy_mediaid_user", upgrade_legacy_mediaid_user).await?;
-	run_once(services, "remove_remote_media_userid", remove_remote_media_userid).await?;
+	run_once(services, UPGRADE_LEGACY_MEDIAID_USER, upgrade_legacy_mediaid_user).await?;
+	run_once(services, REMOVE_REMOTE_MEDIA_USERID, remove_remote_media_userid).await?;
 
-	run_once(services, "rebuild_roomid_tscount_pducount", rebuild_roomid_tscount_pducount)
-		.await?;
+	run_once(services, REBUILD_ROOMID_TSCOUNT_PDUCOUNT, rebuild_roomid_tscount_pducount).await?;
 
 	run_once(services, REBUILD_RELATESTO_TYPED, async |services: &Services| {
 		services
@@ -505,7 +538,7 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	})
 	.await?;
 
-	run_once(services, "migrate_profile_keys_to_useridprofilekey", migrate_profile_keys).await?;
+	run_once(services, MIGRATE_PROFILE_KEYS, migrate_profile_keys).await?;
 
 	run_once(services, REBUILD_THREAD_SUMMARIES, async |services: &Services| {
 		rebuild_thread_summaries(services).await;
@@ -514,7 +547,7 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	})
 	.await?;
 
-	if pending(services, "clear_servername_status").await? {
+	if pending(services, CLEAR_SERVERNAME_STATUS).await? {
 		clear_servername_status(services).await?;
 	}
 
@@ -538,7 +571,7 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	run_once(services, ADOPT_EMAIL_BINDINGS, migrate_email_bindings).await?;
 
 	// The restore hands adopted rows back to the adoption, so it runs first.
-	until_finished(services, token_expiry::RESTORE_MARKER, async |services: &Services| {
+	until_finished(services, token_expiry::RESTORE, async |services: &Services| {
 		let tokenexpires = match restore_due(services)? {
 			| Restore::Finished => return Ok(true),
 			| Restore::Waiting => return Ok(false),
@@ -547,14 +580,14 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 
 		// Handed back before the walk, so however it ends the restored rows are
 		// the adoption's to own.
-		services.db["global"].remove(token_expiry::ADOPT_MARKER);
+		remove_marker(&services.db, token_expiry::ADOPT)?;
 		restore_token_expiry(services, &tokenexpires).await?;
 
 		Ok(true)
 	})
 	.await?;
 
-	until_finished(services, token_expiry::ADOPT_MARKER, migrate_token_expiry).await?;
+	until_finished(services, token_expiry::ADOPT, migrate_token_expiry).await?;
 
 	run_once(services, redactions::MARKER, restore_redactions).await?;
 
@@ -609,7 +642,7 @@ async fn rebuild_thread_summaries(services: &Services) {
 ///
 /// The marker is stamped only once the pass reports it finished, so a pass that
 /// waits runs again on a later boot.
-async fn until_finished<F>(services: &Services, marker: &'static str, pass: F) -> Result
+async fn until_finished<F>(services: &Services, marker: &Marker, pass: F) -> Result
 where
 	F: AsyncFnOnce(&Services) -> Result<bool>,
 {
@@ -617,7 +650,7 @@ where
 		let finished = pass(services).await?;
 
 		if finished {
-			services.db["global"].insert(marker, []);
+			services.db["global"].insert(marker.name, []);
 		}
 	}
 
@@ -627,14 +660,14 @@ where
 /// Runs a pass that finishes whenever it succeeds, stamping its marker.
 ///
 /// A pass that fails leaves the marker unstamped, so the next boot runs it again.
-async fn run_once<F>(services: &Services, marker: &'static str, pass: F) -> Result
+async fn run_once<F>(services: &Services, marker: &Marker, pass: F) -> Result
 where
 	F: AsyncFnOnce(&Services) -> Result,
 {
 	if pending(services, marker).await? {
 		pass(services).await?;
 
-		services.db["global"].insert(marker, []);
+		services.db["global"].insert(marker.name, []);
 	}
 
 	Ok(())
@@ -724,13 +757,13 @@ async fn scan_room_aliases(services: &Services, room_id: &RoomId) -> Result {
 /// remaining steps resume on the next start. A step about to run is also named
 /// as the phase in flight, so the operator sees which one a long boot is
 /// spending its time on.
-async fn pending(services: &Services, marker: &'static str) -> Result<bool> {
+async fn pending(services: &Services, marker: &Marker) -> Result<bool> {
 	services.server.check_running()?;
 
 	let pending = !marker_present(services, marker).await?;
 
 	if pending {
-		services.server.progress.begin(marker);
+		services.server.progress.begin(marker.name);
 	}
 
 	Ok(pending)
@@ -759,14 +792,12 @@ pub async fn rerun(services: &Services, check: &str) -> Result<impl Iterator<Ite
 		.try_collect()
 		.await?;
 
-	for marker in markers {
-		services.db["global"].remove(marker);
-	}
+	remove_markers(&services.db, markers.iter().copied())?;
 
 	Ok(stamps.into_iter())
 }
 
-fn rerun_markers(name: &str) -> Result<&'static [&'static str]> {
+fn rerun_markers(name: &str) -> Result<&'static [&'static Marker]> {
 	let check = find_check(name).ok_or_else(|| err!("no integrity check is named {name}"))?;
 
 	let rerun = RERUNS
@@ -781,19 +812,19 @@ fn rerun_markers(name: &str) -> Result<&'static [&'static str]> {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn stamp(services: &Services, marker: &'static str) -> Result<Stamp> {
+async fn stamp(services: &Services, marker: &Marker) -> Result<Stamp> {
 	let cleared = marker_present(services, marker).await?;
 
-	Ok(Stamp { marker, cleared })
+	Ok(Stamp { marker: marker.name, cleared })
 }
 
 /// Whether a migration step has stamped its marker.
 ///
 /// Only a missing marker reads as absent. A read that fails propagates, so a
 /// step is never skipped on the strength of a failed read.
-pub(crate) async fn marker_present(services: &Services, marker: &str) -> Result<bool> {
+pub(crate) async fn marker_present(services: &Services, marker: &Marker) -> Result<bool> {
 	services.db["global"]
-		.get(marker)
+		.get(marker.name)
 		.await
 		.optional()
 		.inspect_err(|error| warn!(%marker, %error, "Migration marker failed to read"))
