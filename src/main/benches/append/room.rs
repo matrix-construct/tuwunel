@@ -29,6 +29,16 @@ const PASSWORD: &str = "append-bench-password";
 /// The quiet client's access token; the server requires 32 characters or more.
 const QUIET_TOKEN: &str = "append-bench-quiet-sync-access-token";
 
+/// The quiet user's client, with the user's id and the room it is alone in.
+///
+/// A workload that writes to that room as the user while the client syncs
+/// needs both ids.
+pub(crate) struct Quiet<'a> {
+	pub(crate) client: Client<'a>,
+	pub(crate) user_id: OwnedUserId,
+	pub(crate) room_id: OwnedRoomId,
+}
+
 /// One timed append: its event, and when it asked for the room's state lock,
 /// held it, and returned.
 pub(crate) struct Appended {
@@ -71,15 +81,23 @@ pub(crate) async fn quiet_client<'a>(
 	services: &'a Services,
 	base: &'a str,
 ) -> Result<Client<'a>> {
-	register(services, "quiet", QUIET_TOKEN).await?;
+	quiet_room(services, base)
+		.map_ok(|quiet| quiet.client)
+		.await
+}
 
+/// Registers the quiet user alone in a private room of its own, and returns
+/// its client beside its id and the room's.
+///
+/// The room's creation is in the user's first sync.
+pub(crate) async fn quiet_room<'a>(services: &'a Services, base: &'a str) -> Result<Quiet<'a>> {
+	let user_id = register(services, "quiet", QUIET_TOKEN).await?;
 	let client = Client { services, base, token: QUIET_TOKEN };
-
-	client
+	let room_id = client
 		.create_room(&json!({ "preset": "private_chat" }))
 		.await?;
 
-	Ok(client)
+	Ok(Quiet { client, user_id, room_id })
 }
 
 /// Creates a public version 11 room whose only member is `creator`.

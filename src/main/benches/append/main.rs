@@ -184,7 +184,7 @@ async fn bench(services: &Arc<Services>, base: &str, workload: Workload, scale: 
 		| Workload::LargeThread => large_thread(services).await?,
 		| Workload::ReactionRemoval => reaction_removal(services).await?,
 		| Workload::ThreadRedaction => thread_redaction(services, base).await?,
-		| Workload::FederatedReplay => federated_replay(services).await?,
+		| Workload::FederatedReplay => federated_replay(services, base).await?,
 	};
 
 	println!("append workload={} {line}", workload.name());

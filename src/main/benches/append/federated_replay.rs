@@ -9,17 +9,32 @@
 //! against it adds every held member, and their replay copies the local users'
 //! predecessor data.
 //!
+//! Beside the delivery the quiet user appends messages to its own room, pausing
+//! a millisecond before each, and syncs back to back; each message is timed from
+//! its append's return to the first sync whose `next_batch` count reaches the
+//! message's count, and the syncs whose timeline left messages out are counted.
 //! The write counters' growth over the delivery is divided by the state cells
-//! it adds.
+//! it adds and the messages together.
 
-use std::{borrow::Borrow, future::ready, iter::once, sync::Arc, time::Instant};
+use std::{
+	borrow::Borrow,
+	future::ready,
+	iter::once,
+	sync::Arc,
+	time::{Duration, Instant},
+};
 
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, future::join3, stream::try_unfold};
 use serde_json::{Map, Value, json};
+use tokio::{
+	sync::watch::{Receiver, channel},
+	time::sleep,
+};
 use tuwunel_core::{
 	Err, Result,
 	arrayvec::ArrayString,
 	err,
+	itertools::process_results,
 	result::NotFound,
 	ruma::{
 		CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -49,11 +64,14 @@ use crate::{
 	join_one,
 	large_join::{State, hold, join_positions, joining, member},
 	measure::{
-		Staging, between, growth_fields, hold_span, latency_fields, obligation_fields,
-		observe_holds, peak_rss_field, read_counts, split_holds_within, staging,
+		Staging, between, growth_fields, hold_span, latency_fields, latency_max_fields,
+		obligation_fields, observe_holds, peak_rss_field, read_counts, split_holds_within,
+		staging,
 	},
-	observe::observe_backlog,
-	room::{append_event, create_room_with, create_user},
+	observe::{Synced, observe_backlog, opening_since, seen_at, sync_frontiers},
+	room::{
+		Counted, Quiet, append_event, counted_append, create_room_with, create_user, quiet_room,
+	},
 	spawn_all,
 };
 
@@ -82,6 +100,8 @@ const ANCHOR_TYPE: &str = "org.tuwunel.bench.anchor";
 
 const ROOM_VERSION: RoomVersionId = RoomVersionId::V11;
 
+const WRITE_PAUSE: Duration = Duration::from_millis(1);
+
 /// An account's localpart: a letter and a two-digit index under 32.
 type Localpart = ArrayString<3>;
 
@@ -101,22 +121,56 @@ struct Fixture {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn federated_replay(services: &Arc<Services>) -> Result<String> {
+pub(crate) async fn federated_replay(services: &Arc<Services>, base: &str) -> Result<String> {
 	let Fixture { room_id, locals, state_events, anchor } = Fixture::build(services).await?;
+
+	let Quiet { client, user_id, room_id: quiet_room_id } = quiet_room(services, base).await?;
+	let since = opening_since(&client).await?;
 
 	// The fixture's effects drain first, so what the load leaves is its own.
 	observe_backlog(services).await?;
 
 	let holds = observe_holds(services);
 	let before = read_counts(services)?;
+	let (finish, finished) = channel(false);
+	let (publish_last, last) = channel(None);
 	let delivering = deliver(Arc::clone(services), room_id.clone(), anchor);
 	let delivering = spawn_all(services, once(delivering));
-	let (started, ended) = join_one(delivering).await?;
+	let writing = write(Arc::clone(services), user_id, quiet_room_id.clone(), finished);
+	let writing = spawn_all(services, once(writing));
+	let delivered = async {
+		let delivered = join_one(delivering).await;
+
+		finish.send_replace(true);
+		delivered
+	};
+
+	let written = async {
+		let written = join_one(writing).await;
+
+		// A failed writer publishes a count every sync reaches, so the syncs end too.
+		let last_count = written
+			.as_deref()
+			.ok()
+			.and_then(<[_]>::last)
+			.map_or(0, |newest| newest.count);
+
+		publish_last.send_replace(Some(last_count));
+		written
+	};
+
+	let syncs = sync_frontiers(&client, since, &quiet_room_id, &last);
+	let (delivered, written, synced) = join3(delivered, written, syncs).await;
+	let ((started, ended), written, synced) = (delivered?, written?, synced?);
 
 	// The load's effects drain before the counters are read, so the runner's writes count.
 	observe_backlog(services).await?;
 
 	let after = read_counts(services)?;
+
+	if written.is_empty() {
+		return Err!("The writer appended nothing during the delivery.");
+	}
 
 	expect_joined(services, &room_id, AFTER_DELIVERY).await?;
 
@@ -131,10 +185,26 @@ pub(crate) async fn federated_replay(services: &Arc<Services>) -> Result<String>
 		return Err!("The delivery timed {} member permits, not {REPLAYED}.", members.len());
 	}
 
+	let visible = process_results(
+		written
+			.iter()
+			.map(|written| visible(&synced, written)),
+		|samples| latency_max_fields("visible", samples),
+	)?;
+
 	let Staging { longest_us, staged_us } = staging(&members);
 	let commit_us = hold_span(&members);
 	let tail_us = commit_us.saturating_sub(staged_us);
 	let deliver_us = between(started, ended).as_micros();
+	let appends = written
+		.iter()
+		.map(|written| between(written.started, written.returned));
+
+	let limited = synced
+		.iter()
+		.filter(|synced| synced.limited)
+		.count();
+
 	let obligations = obligation_fields(services).await?;
 	let replay = format!(
 		"replay_staged_us={staged_us} replay_commit_us={commit_us} replay_tail_us={tail_us} \
@@ -146,7 +216,11 @@ pub(crate) async fn federated_replay(services: &Arc<Services>) -> Result<String>
 		replay,
 		latency_fields("permit", members.iter().map(|hold| hold.held)),
 		latency_fields("other_permit", others.iter().map(|hold| hold.held)),
-		growth_fields(&before, &after, CELLS),
+		latency_fields("sync", synced.iter().map(|synced| synced.latency)),
+		format!("sync_limited_n={limited}"),
+		visible,
+		latency_fields("append", appends),
+		growth_fields(&before, &after, written.len().saturating_add(CELLS)),
 		obligations,
 		peak_rss_field()?,
 	]
@@ -340,6 +414,37 @@ async fn deliver(
 	Ok((started, ended))
 }
 
+/// After each `WRITE_PAUSE`, appends a message to the quiet user's room unless
+/// `finished` is true.
+///
+/// It runs as a task of its own, so its appends do not hold up the syncs
+/// watching for them. An append under way when `finished` turns true still
+/// completes.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn write(
+	services: Arc<Services>,
+	writer: OwnedUserId,
+	room_id: OwnedRoomId,
+	finished: Receiver<bool>,
+) -> Result<Vec<Counted>> {
+	let content = RoomMessageEventContent::text_plain("unrelated");
+
+	try_unfold((), async |()| {
+		sleep(WRITE_PAUSE).await;
+
+		if *finished.borrow() {
+			return Ok(None);
+		}
+
+		let builder = PduBuilder::timeline(&content);
+		let written = counted_append(&services, &room_id, &writer, builder).await?;
+
+		Ok(Some((written, ())))
+	})
+	.try_collect()
+	.await
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn expect_joined(services: &Services, room_id: &RoomId, expected: usize) -> Result {
 	let joined = services
@@ -401,4 +506,14 @@ async fn lists_room(services: &Services, room_id: &RoomId, user: &UserId) -> Res
 			.flatten()
 			.any(|listed| listed.as_str() == Some(room_id.as_str()))
 	}))
+}
+
+/// Times an unrelated message from its append's return to the first sync whose
+/// frontier reaches it.
+///
+/// A message no sync reached fails the run.
+fn visible(synced: &[Synced], written: &Counted) -> Result<Duration> {
+	seen_at(synced, written.count)
+		.map(|seen| between(written.returned, seen))
+		.ok_or_else(|| err!("No sync reached the unrelated message at {}.", written.count))
 }

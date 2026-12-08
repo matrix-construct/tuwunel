@@ -81,6 +81,24 @@ pub(crate) struct Backlog {
 	pub(crate) drained: Option<Instant>,
 }
 
+/// One incremental `/sync` response: how long its request took, the frontier
+/// its `next_batch` token names, and when it arrived.
+///
+/// Arrival is taken once the response's body is read, before its token is
+/// parsed.
+pub(crate) struct Synced {
+	pub(crate) latency: Duration,
+
+	/// The stream count reached by this response's `next_batch` token.
+	pub(crate) frontier: u64,
+
+	pub(crate) arrived: Instant,
+
+	/// Whether the watched room's timeline in this response was limited, so
+	/// some of its new events reached the frontier but not the body.
+	pub(crate) limited: bool,
+}
+
 /// A loopback HTTP endpoint records which events were delivered to it, and
 /// when.
 pub(crate) struct Sink {
@@ -129,6 +147,42 @@ pub(crate) async fn sync_latencies(
 	.await
 }
 
+/// Times incremental `/sync` requests from `since`, back to back, until one's
+/// frontier reaches the count `last` comes to name.
+///
+/// An event is visible to the client from the first response whose frontier
+/// reaches its count, however many events a timeline's limit left out of the
+/// responses; each response records whether `room_id`'s timeline was limited.
+/// A token that is not a count fails the run, as does a frontier still short
+/// after `DEADLINE`.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn sync_frontiers(
+	client: &Client<'_>,
+	since: String,
+	room_id: &RoomId,
+	last: &Receiver<Option<u64>>,
+) -> Result<Vec<Synced>> {
+	let syncs = try_unfold((since, false), async |(since, reached)| {
+		if reached {
+			return Ok(None);
+		}
+
+		let (response, latency, arrived) = sync_once(client, &since).await?;
+		let limited = timeline_limited(&response, room_id);
+		let since = next_batch(response)?;
+		let frontier = since.parse()?;
+		let reached = last.borrow().is_some_and(|last| frontier >= last);
+		let synced = Synced { latency, frontier, arrived, limited };
+
+		Ok(Some((synced, (since, reached))))
+	})
+	.try_collect();
+
+	timeout(DEADLINE, syncs)
+		.await
+		.map_err(|_| err!("The sync frontier never reached the last count."))?
+}
+
 /// Sends one incremental `/sync` from `since`, and returns the response, how
 /// long the request took and when the response arrived.
 ///
@@ -144,6 +198,24 @@ async fn sync_once(client: &Client<'_>, since: &str) -> Result<(Value, Duration,
 	let arrived = Instant::now();
 
 	Ok((response, between(sent, arrived), arrived))
+}
+
+/// Reports whether `response` left some of `room_id`'s new events out of the
+/// room's timeline.
+fn timeline_limited(response: &Value, room_id: &RoomId) -> bool {
+	response["rooms"]["join"][room_id.as_str()]["timeline"]["limited"]
+		.as_bool()
+		.unwrap_or(false)
+}
+
+/// Returns when the first of `synced` whose frontier reaches `count` arrived.
+///
+/// `synced` must be ordered by nondecreasing frontier, as one client's
+/// back-to-back responses are.
+pub(crate) fn seen_at(synced: &[Synced], count: u64) -> Option<Instant> {
+	let first = synced.partition_point(|synced| synced.frontier < count);
+
+	synced.get(first).map(|synced| synced.arrived)
 }
 
 /// Times `m.read` receipts for the room's latest event, until `finished` turns
