@@ -3,6 +3,7 @@ use std::{
 	time::{Duration, UNIX_EPOCH},
 };
 
+use futures::FutureExt;
 use http::StatusCode;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedServerName, RoomId, RoomVersionId,
@@ -516,10 +517,12 @@ async fn fetch_policy_signature(
 
 	let limit = Duration::from_secs(timeout_secs);
 
+	// query-depth firewall
 	let request = self
 		.services
 		.federation
-		.execute_allow_self(via, SignEventRequest::new(raw));
+		.execute_allow_self(via, SignEventRequest::new(raw))
+		.boxed();
 
 	match timeout(limit, request).await {
 		| Ok(Err(error)) => self.failed_fetch(via, error),

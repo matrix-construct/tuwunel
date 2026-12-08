@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde_json::value::to_raw_value;
 use tuwunel_core::{
-	Error, Result, err, implement,
+	Error, Result, async_noinline, err, implement,
 	utils::{
 		IterStream, ReadyExt, TryReadyExt, millis_since_unix_epoch, stream::TryIgnore,
 		to_canonical_object,
@@ -39,13 +39,15 @@ use super::RoomMutexGuard;
 /// under the room version, including the version-specific room-ID rules, but
 /// is not persisted here.
 #[implement(super::Service)]
-pub async fn create_hash_and_sign_event(
-	&self,
+// cross-crate codegen firewall, query-depth firewall
+#[async_noinline]
+pub async fn create_hash_and_sign_event<'a>(
+	&'a self,
 	pdu_builder: PduBuilder,
-	sender: &UserId,
-	room_id: &RoomId,
+	sender: &'a UserId,
+	room_id: &'a RoomId,
 	// Take mutex guard to make sure users get the room state mutex
-	_mutex_lock: &RoomMutexGuard,
+	_mutex_lock: &'a RoomMutexGuard,
 ) -> Result<(PduEvent, CanonicalJsonObject)> {
 	let PduBuilder {
 		event_type,

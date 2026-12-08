@@ -22,7 +22,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::Value;
 use tuwunel_core::{
-	Err, Result, err, implement,
+	Err, Result, async_noinline, err, implement,
 	smallvec::SmallVec,
 	utils::{
 		BoolExt, MutexMap, MutexMapGuard, ReadyExt,
@@ -591,11 +591,13 @@ pub async fn set_profile_keys(
 /// A caller that must read the stored profile and write it back without an
 /// interleaved writer takes the lock once and passes it here.
 #[implement(Service)]
-async fn set_profile_keys_locked(
-	&self,
-	_profile_lock: &ProfileLock,
-	user_id: &UserId,
-	profile_values: &[(ProfileFieldName, Option<Value>)],
+// cross-crate codegen firewall
+#[async_noinline]
+async fn set_profile_keys_locked<'a>(
+	&'a self,
+	_profile_lock: &'a ProfileLock,
+	user_id: &'a UserId,
+	profile_values: &'a [(ProfileFieldName, Option<Value>)],
 	propagation: Option<Propagation>,
 ) -> Result {
 	let local = self.services.globals.user_is_local(user_id);

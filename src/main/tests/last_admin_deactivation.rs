@@ -84,11 +84,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let first = local_user(services, "first-admin", FIRST_TOKEN).await?;
 	let second = local_user(services, "second-admin", SECOND_TOKEN).await?;
 
-	services
-		.admin
-		.make_user_admin(&first)
-		.boxed() // size firewall
-		.await?;
+	services.admin.make_user_admin(&first).await?;
 
 	// The only admin is refused on the client route, on the shared deactivation,
 	// and on the account primitive the no-leave and OIDC paths call directly.
@@ -118,11 +114,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	// A second active admin lifts the refusal. The no-leave path keeps the
 	// deactivated first admin joined to the admins room.
-	services
-		.admin
-		.make_user_admin(&second)
-		.boxed() // size firewall
-		.await?;
+	services.admin.make_user_admin(&second).await?;
 
 	services
 		.users
@@ -170,11 +162,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let third = local_user(services, "third-admin", THIRD_TOKEN).await?;
 
-	services
-		.admin
-		.make_user_admin(&third)
-		.boxed() // size firewall
-		.await?;
+	services.admin.make_user_admin(&third).await?;
 
 	overtaken_deactivation_is_refused(services, &second, &third)
 		.boxed() // size firewall

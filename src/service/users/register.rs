@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 
-use futures::FutureExt;
 use ruma::{UserId, events::GlobalAccountDataEventType, push};
 use tuwunel_core::{
-	Err, Result, error, implement, info, is_equal_to,
+	Err, Result, async_noinline, error, implement, info, is_equal_to,
 	utils::{BoolExt, string::truncate_chars},
 	warn,
 };
@@ -30,9 +29,11 @@ pub struct Register<'a> {
 ///
 /// Returns a device id and access token for the registered user
 #[implement(super::Service)]
-#[tracing::instrument(level = "info", skip(self, password))]
-pub async fn full_register(
-	&self,
+// cross-crate codegen firewall
+#[async_noinline]
+#[tracing::instrument(name = "full_register", level = "info", skip(self, password))]
+pub async fn full_register<'a>(
+	&'a self,
 	Register {
 		username,
 		user_id,
@@ -43,7 +44,7 @@ pub async fn full_register(
 		grant_first_user_admin,
 		displayname,
 		omit_displayname_suffix,
-	}: Register<'_>,
+	}: Register<'a>,
 ) -> Result {
 	let ref user_id = user_id
 		.map(ToOwned::to_owned)
@@ -127,7 +128,6 @@ pub async fn full_register(
 		self.services
 			.admin
 			.make_user_admin(user_id)
-			.boxed() // cold arm
 			.await?;
 
 		warn!("Granting {user_id} admin privileges as the first user");

@@ -28,7 +28,7 @@ use ruma::{
 use tokio::sync::Semaphore;
 use tokio::{fs, sync::Notify};
 use tuwunel_core::{
-	Err, Error, Result,
+	Err, Error, Result, async_noinline,
 	config::Media as MediaConfig,
 	debug, debug_error, debug_info, debug_warn, err, implement, trace,
 	utils::{
@@ -469,8 +469,7 @@ impl Service {
 			.await;
 
 		let Ok(Metadata { content_type, content_disposition, key }) = meta else {
-			// query-depth firewall
-			return Box::pin(self.fetch_lazy_media(mxc)).await;
+			return self.fetch_lazy_media(mxc).await;
 		};
 
 		let path = self.get_media_name_sha256(&key);
@@ -500,8 +499,10 @@ impl Service {
 	/// Resolve lazy URL-preview media on first download, promoting the staged
 	/// or freshly-fetched bytes into the media store so the origin is fetched
 	/// at most once per item.
-	#[tracing::instrument(level = "debug", skip(self))]
-	async fn fetch_lazy_media(&self, mxc: &Mxc<'_>) -> Result<Media> {
+	// cross-crate codegen firewall, query-depth firewall
+	#[async_noinline]
+	#[tracing::instrument(name = "fetch_lazy_media", level = "debug", skip(self))]
+	async fn fetch_lazy_media<'a>(&'a self, mxc: &'a Mxc<'a>) -> Result<Media> {
 		let key = mxc.to_string();
 
 		// bound outbound amplification to one in-flight fetch per mxc; requests

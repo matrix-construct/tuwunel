@@ -63,14 +63,20 @@ pub const REFRESH_TOKEN_PREFIX: &str = "refresh_";
 /// device lock, where an expiring token without a refresh token retires any the
 /// ID already holds.
 #[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip(self, access_token, refresh_token))]
-pub async fn create_device(
-	&self,
-	user_id: &UserId,
-	device_id: Option<&DeviceId>,
-	(access_token, expires_in): (Option<&str>, Option<Duration>),
-	refresh_token: Option<&str>,
-	initial_device_display_name: Option<&str>,
+// cross-crate codegen firewall
+#[async_noinline]
+#[tracing::instrument(
+	name = "create_device",
+	level = "debug",
+	skip(self, access_token, refresh_token)
+)]
+pub async fn create_device<'a>(
+	&'a self,
+	user_id: &'a UserId,
+	device_id: Option<&'a DeviceId>,
+	(access_token, expires_in): (Option<&'a str>, Option<Duration>),
+	refresh_token: Option<&'a str>,
+	initial_device_display_name: Option<&'a str>,
 	client_ip: Option<IpAddr>,
 ) -> Result<OwnedDeviceId> {
 	let device_id = resolve_device_id(device_id);
@@ -1235,7 +1241,6 @@ async fn put_device_metadata(&self, user_id: &UserId, notify: bool, device: &Dev
 
 	if notify {
 		self.mark_device_key_update(user_id, DeviceListChange::Device(&device.device_id))
-			.boxed() // Size firewall for device creation and rename callers.
 			.await;
 	}
 }

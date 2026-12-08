@@ -8,7 +8,7 @@ use ruma::{
 	room::RoomType,
 };
 use tuwunel_core::{
-	Err, Error, Result, debug, implement,
+	Err, Error, Result, async_noinline, debug, implement,
 	utils::{IterStream, stream::WidebandExt},
 };
 
@@ -22,6 +22,8 @@ use crate::federation::feds::{Fault, Opts, OutcomeExt, Record};
 
 /// Gets the summary of a space using solely federation.
 #[implement(super::Service)]
+// cross-crate codegen firewall, cold arm
+#[async_noinline]
 #[tracing::instrument(
 	name = "federation",
 	level = "debug",
@@ -29,11 +31,11 @@ use crate::federation::feds::{Fault, Opts, OutcomeExt, Record};
 	ret(level = "trace"),
 	skip(self)
 )]
-pub(super) async fn get_summary_and_children_federation(
-	&self,
-	current_room: &RoomId,
-	sender: &Identifier<'_>,
-	via: &[OwnedServerName],
+pub(super) async fn get_summary_and_children_federation<'a>(
+	&'a self,
+	current_room: &'a RoomId,
+	sender: &'a Identifier<'a>,
+	via: &'a [OwnedServerName],
 ) -> Result<Accessibility> {
 	let request = Request {
 		room_id: current_room.to_owned(),

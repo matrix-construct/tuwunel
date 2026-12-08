@@ -9,7 +9,7 @@ use ruma::{
 	UserId, api::federation::query::get_room_information::v1::Request, events::StateEventType,
 };
 use tuwunel_core::{
-	Err, Error, Result, err, implement,
+	Err, Error, Result, async_noinline, err, implement,
 	utils::{ReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
@@ -172,10 +172,18 @@ impl Service {
 		}
 	}
 
+	/// Resolves a room alias to its room ID and the servers to join it through.
+	///
+	/// For a local alias the alias table is checked first, and when that lookup
+	/// fails any appservice whose namespace claims the alias is queried; a local
+	/// result carries no servers. A remote alias is queried from its server over
+	/// federation.
+	// cross-crate codegen firewall
+	#[async_noinline]
 	#[tracing::instrument(skip(self), name = "resolve")]
-	pub async fn resolve_alias(
-		&self,
-		room_alias: &RoomAliasId,
+	pub async fn resolve_alias<'a>(
+		&'a self,
+		room_alias: &'a RoomAliasId,
 	) -> Result<(OwnedRoomId, Vec<OwnedServerName>)> {
 		if self.services.globals.alias_is_local(room_alias) {
 			if let Ok(room_id) = self.resolve_local_alias(room_alias).await {

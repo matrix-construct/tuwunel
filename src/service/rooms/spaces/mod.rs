@@ -8,7 +8,7 @@ mod tests;
 use std::{fmt::Debug, sync::Arc};
 
 use async_trait::async_trait;
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt};
+use futures::{Stream, StreamExt, TryFutureExt};
 use ruma::{
 	OwnedEventId, OwnedRoomId, OwnedServerName, RoomId, ServerName, UserId,
 	api::{
@@ -109,7 +109,6 @@ pub async fn get_summary_and_children(
 
 			| _ =>
 				self.get_summary_and_children_federation(room_id, sender, via)
-					.boxed() // cold arm
 					.await,
 		})
 		.await

@@ -1,6 +1,5 @@
 use std::net::IpAddr;
 
-use futures::FutureExt;
 use ruma::{OwnedUserId, UserId};
 use tuwunel_core::{Err, Result, debug};
 use tuwunel_service::{Services, users::Register};
@@ -82,7 +81,6 @@ pub(super) async fn ldap_login(
 			services
 				.admin
 				.make_user_admin(lowercased_user_id)
-				.boxed() // cold arm
 				.await?;
 		} else if !is_ldap_admin && is_tuwunel_admin {
 			services

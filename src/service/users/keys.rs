@@ -17,7 +17,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Error, Result,
+	Err, Error, Result, async_noinline,
 	debug::INFO_SPAN_LEVEL,
 	debug_error, debug_warn, err, implement,
 	itertools::Itertools,
@@ -1194,16 +1194,18 @@ fn keys_changed_user_or_room<'a>(
 /// channels refuse only once closed, so a refused flush is a shutdown race
 /// rather than a fault.
 #[implement(super::Service)]
+// cross-crate codegen firewall, size firewall
+#[async_noinline]
 #[tracing::instrument(
 	name = "device_key_update"
 	level = INFO_SPAN_LEVEL,
 	skip_all,
 	fields(%user_id),
 )]
-pub async fn mark_device_key_update(
-	&self,
-	user_id: &UserId,
-	change: DeviceListChange<&DeviceId>,
+pub async fn mark_device_key_update<'a>(
+	&'a self,
+	user_id: &'a UserId,
+	change: DeviceListChange<&'a DeviceId>,
 ) {
 	let update_all_rooms = !self
 		.services

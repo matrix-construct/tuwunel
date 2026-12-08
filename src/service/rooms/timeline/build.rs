@@ -18,7 +18,7 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Result, err, implement,
+	Err, Result, async_noinline, err, implement,
 	utils::{BoolExt, random_string, result::NotFound, time::now},
 };
 use tuwunel_database::Txn;
@@ -165,10 +165,7 @@ pub async fn build_and_store_pdu(
 	let event_id = pdu.event_id().to_owned();
 	let local = Local { sender, room_id, client_txn, state_lock };
 
-	let appended = self
-		.append_signed_pdu(pdu, pdu_json, local)
-		.boxed() // size firewall
-		.await;
+	let appended = self.append_signed_pdu(pdu, pdu_json, local).await;
 
 	let Err(error) = appended else {
 		return Ok((event_id, Ok(())));
@@ -334,14 +331,12 @@ pub async fn build_pdu(
 ) -> Result<(PduEvent, CanonicalJsonObject)> {
 	let pdu_builder = if pdu_builder.event_type == TimelineEventType::RoomMember {
 		self.sanitize_member_authorisation(pdu_builder, room_id)
-			.boxed() // size firewall
 			.await?
 	} else {
 		pdu_builder
 	};
 
 	self.create_hash_and_sign_event(pdu_builder, sender, room_id, state_lock)
-		.boxed() // query-depth firewall
 		.await
 }
 
@@ -375,18 +370,20 @@ pub async fn build_and_append_create_pdu(
 /// minute ahead of it is refused. `collision` decides what a room ID an
 /// earlier create already took does to this one.
 #[implement(super::Service)]
+// cross-crate codegen firewall
+#[async_noinline]
 #[tracing::instrument(
 	name = "build_and_append_create"
 	level = "debug",
 	skip(self, content),
 	ret,
 )]
-pub async fn build_and_append_create_pdu_with(
-	&self,
+pub async fn build_and_append_create_pdu_with<'a>(
+	&'a self,
 	content: CanonicalJsonObject,
-	sender: &UserId,
+	sender: &'a UserId,
 	timestamp: Option<MilliSecondsSinceUnixEpoch>,
-	collision: Collision<'_>,
+	collision: Collision<'a>,
 ) -> Result<OwnedEventId> {
 	if timestamp.is_some_and(ahead_of_clock) {
 		return Err!(Request(InvalidParam(
@@ -407,9 +404,7 @@ pub async fn build_and_append_create_pdu_with(
 		state_lock: &state_lock,
 	};
 
-	self.append_signed_pdu(pdu, pdu_json, local)
-		.boxed() // size firewall
-		.await
+	self.append_signed_pdu(pdu, pdu_json, local).await
 }
 
 fn ahead_of_clock(timestamp: MilliSecondsSinceUnixEpoch) -> bool {
@@ -496,17 +491,19 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 /// it is queued for federation, so a queueing failure is returned for an event
 /// already in the room.
 #[implement(super::Service)]
+// cross-crate codegen firewall, size firewall
+#[async_noinline]
 #[tracing::instrument(
 	name = "append_signed"
 	level = "debug",
 	skip(self, pdu_json, client_txn, state_lock),
 	ret,
 )]
-async fn append_signed_pdu(
-	&self,
+async fn append_signed_pdu<'a>(
+	&'a self,
 	pdu: PduEvent,
 	pdu_json: CanonicalJsonObject,
-	Local { sender, client_txn, state_lock, .. }: Local<'_>,
+	Local { sender, client_txn, state_lock, .. }: Local<'a>,
 ) -> Result<OwnedEventId> {
 	let redacts = self.check_signed_pdu(&pdu, sender).await?;
 
@@ -774,11 +771,17 @@ async fn room_id_taken(&self, create: &PduEvent) -> Result<bool> {
 }
 
 #[implement(super::Service)]
-#[tracing::instrument(skip_all, level = "debug")]
-async fn sanitize_member_authorisation(
-	&self,
+// cross-crate codegen firewall, size firewall
+#[async_noinline]
+#[tracing::instrument(
+	name = "sanitize_member_authorisation",
+	skip_all,
+	level = "debug"
+)]
+async fn sanitize_member_authorisation<'a>(
+	&'a self,
 	pdu_builder: PduBuilder,
-	room_id: &RoomId,
+	room_id: &'a RoomId,
 ) -> Result<PduBuilder> {
 	let content: RoomMemberEventContent = pdu_builder.content.deserialize_as_unchecked()?;
 

@@ -1,14 +1,14 @@
 use std::{fmt::Debug, net::IpAddr};
 
-use futures::{FutureExt, TryFutureExt, future::ready};
+use futures::{TryFutureExt, future::ready};
 use hickory_resolver::{
 	net::{DnsError, NetError},
 	proto::rr::{Name, RData, rdata::SRV},
 };
 use ruma::ServerName;
 use tuwunel_core::{
-	Err, Result, debug, debug_info, debug_warn, err, error, format_array_string, implement,
-	trace, utils::string::to_small_string,
+	Err, Result, async_noinline, debug, debug_info, debug_warn, err, error, format_array_string,
+	implement, trace, utils::string::to_small_string,
 };
 
 use super::{
@@ -91,7 +91,6 @@ async fn lookup_actual_dest_with_policy(
 	self.resolve_actual_dest_unchecked(server_name, true)
 		.inspect_ok(|result| self.cache.set_destination(server_name, result))
 		.map_ok(|result| (result, false))
-		.boxed() // query-depth firewall
 		.await
 }
 
@@ -107,10 +106,12 @@ pub async fn resolve_actual_dest(&self, dest: &ServerName, cache: bool) -> Resul
 }
 
 #[implement(super::Service)]
+// cross-crate codegen firewall, query-depth firewall
+#[async_noinline]
 #[tracing::instrument(name = "actual", level = "debug", skip(self, cache))]
-async fn resolve_actual_dest_unchecked(
-	&self,
-	dest: &ServerName,
+async fn resolve_actual_dest_unchecked<'a>(
+	&'a self,
+	dest: &'a ServerName,
 	cache: bool,
 ) -> Result<CachedDest> {
 	let ActualDest { dest: actual, host, srv } = self.actual_dest(dest, cache).await?;
