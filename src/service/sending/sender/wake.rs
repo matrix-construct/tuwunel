@@ -97,12 +97,19 @@ async fn handle_wake<'a>(
 	}
 }
 
+/// Arms an appservice's failure retry unless a wake for it is due within the
+/// retry's window.
+///
+/// A wake due after the latest deadline the retry could draw, such as a startup
+/// wake at a high pacing index, does not hold the retry back.
 pub(super) fn arm_appservice_wake(wakes: &mut WakeQueue, dest: Destination, tries: u32) {
-	if is_armed(wakes, &dest) {
+	let delay = appservice_delay(tries);
+
+	if is_armed_by(wakes, &dest, latest_deadline(delay)) {
 		return;
 	}
 
-	arm_wake_in(wakes, dest, appservice_delay(tries));
+	arm_wake_in(wakes, dest, delay);
 }
 
 fn appservice_delay(tries: u32) -> Duration {
@@ -245,11 +252,7 @@ fn record_push_failure(dest: &Destination, error: &Error, tries: u32, retry_in: 
 pub(super) fn arm_park_wake(wakes: &mut WakeQueue, dest: Destination, until: u64) {
 	let deadline = park_deadline(until);
 
-	if wakes
-		.iter()
-		.any(|Reverse((due, armed))| armed == &dest && *due <= deadline)
-		.is_false()
-	{
+	if is_armed_by(wakes, &dest, deadline).is_false() {
 		wakes.push(Reverse((deadline, dest)));
 	}
 }
@@ -258,15 +261,19 @@ fn park_deadline(until: u64) -> Instant {
 	let now = Instant::now();
 	let delay = Duration::from_secs(until.saturating_sub(now_secs()));
 
-	now.checked_add(delay)
-		.or_else(|| now.checked_add(WAKE_OVERFLOW_DELAY))
-		.unwrap_or(now)
+	deadline_in(now, delay)
 }
 
 pub(super) fn is_armed(wakes: &WakeQueue, dest: &Destination) -> bool {
 	wakes
 		.iter()
 		.any(|Reverse((_, armed))| armed == dest)
+}
+
+fn is_armed_by(wakes: &WakeQueue, dest: &Destination, deadline: Instant) -> bool {
+	wakes
+		.iter()
+		.any(|Reverse((due, armed))| armed == dest && *due <= deadline)
 }
 
 pub(super) fn arm_wake(wakes: &mut WakeQueue, dest: Destination, earliest_retry: SystemTime) {
@@ -284,19 +291,36 @@ pub(super) fn arm_wake_in(wakes: &mut WakeQueue, dest: Destination, delay: Durat
 }
 
 fn wake_deadline(delay: Duration) -> (Instant, Duration) {
+	let (delay, spread) = jitter_window(delay);
+	let jitter = rand_secs(0..spread);
+	let now = Instant::now();
+	let deadline = deadline_in(now, delay.saturating_add(jitter));
+	let scheduled = deadline.saturating_duration_since(now);
+
+	(deadline, scheduled)
+}
+
+/// Returns the current time plus the longest delay, jitter included, that
+/// [`wake_deadline`] can draw for `delay`.
+fn latest_deadline(delay: Duration) -> Instant {
+	let (delay, spread) = jitter_window(delay);
+	let jitter = Duration::from_secs(spread.saturating_sub(1));
+
+	deadline_in(Instant::now(), delay.saturating_add(jitter))
+}
+
+/// Returns a wake's floored delay and its jitter's exclusive upper bound, in
+/// whole seconds.
+fn jitter_window(delay: Duration) -> (Duration, u64) {
 	// Floor the delay at 1s so clock steps and past deadlines wake promptly.
 	let delay = delay.max(Duration::from_secs(1));
 
 	// Jitter by up to another delay-width (3s floor) so a backoff tier trickles back.
-	let jitter = rand_secs(0..delay.as_secs().max(3));
-	let now = Instant::now();
-	let scheduled = delay.saturating_add(jitter);
-	let deadline = now
-		.checked_add(scheduled)
+	(delay, delay.as_secs().max(3))
+}
+
+fn deadline_in(now: Instant, delay: Duration) -> Instant {
+	now.checked_add(delay)
 		.or_else(|| now.checked_add(WAKE_OVERFLOW_DELAY))
-		.unwrap_or(now);
-
-	let scheduled = deadline.saturating_duration_since(now);
-
-	(deadline, scheduled)
+		.unwrap_or(now)
 }
