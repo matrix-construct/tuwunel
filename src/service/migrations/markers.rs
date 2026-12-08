@@ -330,14 +330,6 @@ impl Deref for Payload<'_> {
 	fn deref(&self) -> &Self::Target { &self.handle[self.offset..] }
 }
 
-/// Exposes the marker's name as the raw key its loose stamp is written under.
-///
-/// It lets a test plant or clear a loose stamp under a typed marker directly.
-impl AsRef<[u8]> for Marker {
-	#[inline]
-	fn as_ref(&self) -> &[u8] { self.name.as_bytes() }
-}
-
 fn map(db: &Database, storage: Storage) -> &Arc<Map> {
 	match storage {
 		| Storage::Loose => &db["global"],

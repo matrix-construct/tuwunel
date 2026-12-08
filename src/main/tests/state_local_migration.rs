@@ -9,12 +9,16 @@ use std::{
 
 use tuwunel::{Args, Runtime, Server, async_exec, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Error, Result,
+	Error, Result, err,
 	result::NotFound,
 	ruma::{RoomId, UserId},
 };
 use tuwunel_database::Deserialized;
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
+
+use self::markers::stamped;
+
+mod markers;
 
 const CHILD_DATABASE_ENV: &str = "STATE_LOCAL_MIGRATION_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "STATE_LOCAL_MIGRATION_TEST_PHASE";
@@ -78,7 +82,7 @@ fn seed_phase(database: &Path) -> Result {
 	let args = Args::default_test(&["fresh"]).with_database_path(database);
 
 	with_started_server(&args, async |services| {
-		services.db["global"].exists(MARKER).await?;
+		require_stamped(services).await?;
 
 		let user_id =
 			UserId::parse_with_server_name("migration", services.globals.server_name())?;
@@ -95,7 +99,8 @@ fn seed_phase(database: &Path) -> Result {
 
 		services.db["roomid_shortstatehash"]
 			.raw_aput::<{ size_of::<u64>() }, _, _>(room_id.as_bytes(), AUTHORITATIVE_STATE_HASH);
-		services.db["global"].remove(MARKER);
+
+		unstamp(services, MARKER);
 
 		Ok(())
 	})
@@ -105,7 +110,7 @@ fn migrate_phase(database: &Path) -> Result {
 	let args = Args::default_test(&[]).with_database_path(database);
 
 	with_started_server(&args, async |services| {
-		services.db["global"].exists(MARKER).await?;
+		require_stamped(services).await?;
 		assert!(
 			services.db["eventid_resolvedstate"]
 				.exists(OLD_MEMO)
@@ -137,7 +142,7 @@ fn restart_phase(database: &Path) -> Result {
 
 		assert_authoritative_state(services).await?;
 
-		services.db["global"].remove(MARKER);
+		unstamp(services, MARKER);
 
 		Ok(())
 	})
@@ -166,7 +171,7 @@ fn restore_phase(database: &Path) -> Result {
 	let args = Args::default_test(&[]).with_database_path(database);
 
 	with_started_server(&args, async |services| {
-		services.db["global"].exists(MARKER).await?;
+		require_stamped(services).await?;
 		assert!(
 			services.db["eventid_resolvedstate"]
 				.exists(NEW_MEMO)
@@ -180,6 +185,19 @@ fn restore_phase(database: &Path) -> Result {
 
 		Ok(())
 	})
+}
+
+async fn require_stamped(services: &Services) -> Result {
+	stamped(services, MARKER)
+		.await?
+		.then_some(())
+		.ok_or_else(|| err!("{MARKER} must be stamped"))
+}
+
+fn unstamp(services: &Services, name: &str) {
+	for column in ["global", "stepid_marker"] {
+		services.db[column].remove(name);
+	}
 }
 
 async fn assert_authoritative_state(services: &Services) -> Result {

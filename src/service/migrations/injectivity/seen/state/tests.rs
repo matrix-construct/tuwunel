@@ -23,6 +23,7 @@ use crate::{
 			index, mapping, materialize, presence, scan,
 		},
 	},
+	migrations::{injectivity::SUPERSEDED, markers::stamp as stamp_marker},
 	rooms::state_compressor::{CompressedState, ShortStateInfo},
 	test_utils::{fixture, pdu_id},
 };
@@ -479,7 +480,7 @@ async fn historical_intersections_require_accepted_agreeing_anchors_and_preserve
 
 	historical_fixture(db);
 
-	db["global"].insert(b"fix_short_injectivity", b"");
+	stamp_marker(db, SUPERSEDED).await?;
 	let clean = rerun(services).await?;
 
 	assert_eq!(clean.rewritten, 0, "old exposure without intersections is harmless");

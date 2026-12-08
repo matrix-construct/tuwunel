@@ -11,7 +11,7 @@ use tuwunel_matrix::PduCount;
 
 use super::{seed_room_state, store, walk};
 use crate::{
-	migrations::{fresh, migrate},
+	migrations::{REBUILD_THREAD_SUMMARIES, fresh, markers::remove as remove_marker, migrate},
 	test_utils::{fixture, pdu_id, pdu_json, with_field, with_state_key},
 };
 
@@ -73,7 +73,7 @@ async fn thread_summaries_report_a_malformed_latest_mapping() -> Result {
 	assert_eq!(summary.findings(), 1);
 
 	// The rebuild shares the recount, so it leaves the root as it is and counts it failed.
-	services.db["global"].remove("rebuild_thread_summaries");
+	remove_marker(&services.db, REBUILD_THREAD_SUMMARIES)?;
 	migrate(services, false).await?;
 
 	let summary = walk(services, "thread-summaries").await?;

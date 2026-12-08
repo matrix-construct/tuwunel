@@ -1,9 +1,9 @@
 #![cfg(test)]
 
-use tuwunel_core::{Result, result::NotFound};
+use tuwunel_core::Result;
 use tuwunel_service::Services;
 
-use self::{admin::refused, fixture::boot, reply::replied};
+use self::{admin::refused, fixture::boot, markers::stamped, reply::replied};
 
 #[expect(dead_code)] // Only refusals go through the shared admin assertions.
 mod admin;
@@ -13,6 +13,7 @@ mod admin;
 )]
 mod client;
 mod fixture;
+mod markers;
 #[path = "admin/reply.rs"]
 mod reply;
 
@@ -31,7 +32,7 @@ fn integrity_repair_clears_only_confirmed_stamps() -> Result {
 
 async fn exercise(services: &Services, _: &str) -> Result {
 	refused(services, "integrity repair relation-index", CONFIRM).await?;
-	assert!(stamped(services).await?, "an unconfirmed repair must keep {MARKER}");
+	assert!(stamped(services, MARKER).await?, "an unconfirmed repair must keep {MARKER}");
 
 	let short_ids = format!("integrity repair short-ids {CONFIRM}");
 
@@ -41,7 +42,7 @@ async fn exercise(services: &Services, _: &str) -> Result {
 	let cleared = replied(services, &repair).await?;
 
 	assert!(cleared.contains(&format!("- {MARKER}: cleared")), "{cleared}");
-	assert!(!stamped(services).await?, "a confirmed repair must clear {MARKER}");
+	assert!(!stamped(services, MARKER).await?, "a confirmed repair must clear {MARKER}");
 
 	let pending = replied(services, &repair).await?;
 
@@ -52,12 +53,4 @@ async fn exercise(services: &Services, _: &str) -> Result {
 	assert!(schema.contains(&format!("migration {MARKER} is not stamped")), "{schema}");
 
 	Ok(())
-}
-
-async fn stamped(services: &Services) -> Result<bool> {
-	services.db["global"]
-		.get(MARKER)
-		.await
-		.optional()
-		.map(|stamp| stamp.is_some())
 }

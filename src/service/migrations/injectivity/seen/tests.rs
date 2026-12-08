@@ -8,6 +8,7 @@ use ruma::{RoomId, events::StateEventType, room_id, user_id};
 use tuwunel_core::{
 	Err, Result, Server,
 	config::{Config, Figment, Sources},
+	err,
 	log::{LogLevelReloadHandles, Logging},
 	utils::{IterStream, ReadyExt, result::NotFound},
 };
@@ -28,8 +29,12 @@ use crate::{
 		},
 	},
 	migrations::{
+		CLEAR_SERVERNAME_STATUS,
 		injectivity::{CACHE_CLEARED, SUPERSEDED, fix, settled_before},
-		markers::get as marker_payload,
+		markers::{
+			Marker, get as marker_payload, present as stamped, remove as remove_marker,
+			stage as stage_marker, stamp as stamp_marker, storage as marker_storage,
+		},
 		migrations,
 	},
 	test_utils::fixture,
@@ -65,24 +70,24 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 
 	assert_eq!(run(db, repair).await, Some(Outcome::clean()));
 	assert_eq!(calls.get(), 1);
-	global.remove(MARKER);
+	remove_marker(db, MARKER)?;
 	calls.set(0);
 
 	for old in [b"".as_slice(), b"declined", b"unknown"] {
-		global.insert("fix_short_injectivity", old);
+		put(db, SUPERSEDED, old).await?;
 		assert_eq!(run(db, repair).await, Some(Outcome::clean()));
-		global.remove(MARKER);
+		remove_marker(db, MARKER)?;
 	}
 
 	assert_eq!(calls.get(), 3);
-	assert_absent(db, "global", MARKER, "new record removed between cases").await;
-	global.insert(MARKER, b"unknown");
+	assert_unstamped(db, MARKER, "new record removed between cases").await;
+	put(db, MARKER, b"unknown").await?;
 	assert_eq!(run(db, repair).await, Some(Outcome::clean()));
 	assert_eq!(calls.get(), 4);
-	global.insert(MARKER, Outcome::clean().encode()?);
+	put(db, MARKER, &Outcome::clean().encode()?).await?;
 	assert!(run(db, repair).await.is_none());
 	assert_eq!(calls.get(), 4);
-	global.remove(MARKER);
+	remove_marker(db, MARKER)?;
 	let unfinished = Outcome {
 		status: Status::Unfinished,
 		counts: [1; 15],
@@ -91,9 +96,9 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 
 	assert_eq!(run(db, || ready(Ok(unfinished.clone()))).await, Some(unfinished.clone()));
 	assert!(run(db, repair).await.is_none());
-	assert_eq!(Outcome::decode(&global.get(MARKER).await?), Some(unfinished));
+	assert_eq!(recorded(db).await?, Some(unfinished));
 	assert_eq!(calls.get(), 4);
-	global.remove(MARKER);
+	remove_marker(db, MARKER)?;
 
 	assert!(
 		run(db, || ready(Err!("candidate decode failure")))
@@ -101,7 +106,7 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 			.is_none()
 	);
 
-	assert_absent(db, "global", MARKER, "interrupted run remains retryable").await;
+	assert_unstamped(db, MARKER, "interrupted run remains retryable").await;
 	assert!(
 		run(db, async || {
 			global.get("unavailable_candidate").await?;
@@ -112,16 +117,16 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 	);
 
 	assert_eq!(stamp(db).await, Some(Outcome::clean()));
-	assert_eq!(Outcome::decode(&global.get(MARKER).await?), Some(Outcome::clean()));
-	global.remove(MARKER);
+	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
+	remove_marker(db, MARKER)?;
 
 	assert!(!stands(db, || ready(Err!("family check failure"))).await);
 	assert!(!stands(db, || ready(Ok(false))).await);
-	assert_absent(db, "global", MARKER, "an unsettled check records nothing").await;
+	assert_unstamped(db, MARKER, "an unsettled check records nothing").await;
 	assert!(stands(db, || ready(Ok(true))).await);
-	assert_eq!(Outcome::decode(&global.get(MARKER).await?), Some(settled()));
+	assert_eq!(recorded(db).await?, Some(settled()));
 
-	global.insert(MARKER, Outcome::clean().encode()?);
+	put(db, MARKER, &Outcome::clean().encode()?).await?;
 	let readonly_server = readonly_server(server)?;
 	let readonly = Database::open(&readonly_server).await?;
 
@@ -133,7 +138,7 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 	assert!(secondary.engine.is_secondary());
 	assert!(run(&secondary, repair).await.is_none());
 	assert!(stamp(&secondary).await.is_none());
-	assert_eq!(Outcome::decode(&secondary["global"].get(MARKER).await?), Some(Outcome::clean()));
+	assert_eq!(recorded(&secondary).await?, Some(Outcome::clean()));
 	assert_eq!(calls.get(), 4);
 	let rejected =
 		Txn::insert(&readonly["global"], [(b"rejected_readonly", b"value")]).try_execute();
@@ -143,6 +148,18 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 		.await;
 
 	Ok(())
+}
+
+async fn put(db: &Database, marker: &Marker, payload: &[u8]) -> Result {
+	let storage = marker_storage(db).await?;
+
+	stage_marker(db, db.txn(), storage, marker, payload)
+		.try_execute()
+		.map_err(Into::into)
+}
+
+async fn assert_unstamped(db: &Database, marker: &Marker, message: &str) {
+	assert!(matches!(stamped(db, marker).await, Ok(false)), "{message}");
 }
 
 #[tokio::test]
@@ -155,10 +172,9 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 
 	let services = &fixture.services;
 	let db = &services.db;
-	let global = &db["global"];
 
 	migrations(services).await?;
-	assert_eq!(Outcome::decode(&global.get(MARKER).await?), Some(Outcome::clean()));
+	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
 	services
 		.users
 		.create(user_id!("@repair:localhost"), None, None)
@@ -171,27 +187,28 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 	db["statehash_shortstatehash"].insert(b"retained", 900_u64.to_be_bytes());
 
 	for old in [None, Some(b"declined".as_slice())] {
-		global.remove(MARKER);
-		global.remove(SUPERSEDED);
+		remove_marker(db, MARKER)?;
+		remove_marker(db, SUPERSEDED)?;
 		if let Some(old) = old {
-			global.insert(SUPERSEDED, old);
+			put(db, SUPERSEDED, old).await?;
 		}
 
-		global.remove("clear_servername_status");
+		remove_marker(db, CLEAR_SERVERNAME_STATUS)?;
 		db["eventid_shorteventid"].insert(b"$safe:example.org", 101_u64.to_be_bytes());
 		db["shorteventid_eventid"].remove(&101_u64.to_be_bytes());
 		db["shorteventid_eventid"].insert(&102_u64.to_be_bytes(), b"$safe:example.org");
 		db["authchainkey_authchain"].insert(&102_u64.to_be_bytes(), 102_u64.to_be_bytes());
 		migrations(services).await?;
-		assert_stored(db, "global", SUPERSEDED, old.unwrap_or_default()).await?;
+		assert_payload(db, SUPERSEDED, old.unwrap_or_default()).await?;
 		assert_stored(db, "shorteventid_eventid", &101_u64.to_be_bytes(), b"$safe:example.org")
 			.await?;
 
 		assert_absent(db, "shorteventid_eventid", &102_u64.to_be_bytes(), "alias deleted").await;
 		assert_stored(db, "shortstatehash_statediff", &900_u64.to_be_bytes(), &retained).await?;
-		assert_stored(db, "global", "clear_servername_status", []).await?;
-		let outcome =
-			Outcome::decode(&global.get(MARKER).await?).expect("recognized final marker");
+		assert_payload(db, CLEAR_SERVERNAME_STATUS, []).await?;
+		let outcome = recorded(db)
+			.await?
+			.expect("recognized final marker");
 
 		assert_eq!(outcome.status, Status::Unfinished);
 		assert!(
@@ -206,11 +223,14 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 		);
 
 		assert!(outcome.valid());
-		let marker = global.get(MARKER).await?.to_vec();
+		let record = marker_payload(db, MARKER)
+			.await?
+			.ok_or_else(|| err!("the record is missing"))?
+			.to_vec();
 
 		db["eventid_shorteventid"].insert(b"$later:example.org", 104_u64.to_be_bytes());
 		migrations(services).await?;
-		assert_eq!(global.get(MARKER).await?.as_ref(), marker);
+		assert_payload(db, MARKER, &record).await?;
 		assert_absent(
 			db,
 			"shorteventid_eventid",
@@ -223,16 +243,27 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 	}
 
 	seed_identity(db, STATEKEYS, b"m.room.name\xff", 201);
-	global.remove(MARKER);
+	remove_marker(db, MARKER)?;
 	migrations(services).await?;
 	assert_eq!(
-		Outcome::decode(&global.get(MARKER).await?),
+		recorded(db).await?,
 		Some(Outcome::clean()),
 		"populated ordinary pipeline verifies clean"
 	);
 
 	assert_stored(db, "shortstatehash_statediff", &900_u64.to_be_bytes(), &retained).await?;
 
+	Ok(())
+}
+
+async fn assert_payload(
+	db: &Database,
+	marker: &Marker,
+	expected: impl AsRef<[u8]> + Send,
+) -> Result {
+	let payload = marker_payload(db, marker).await?;
+
+	assert_eq!(payload.as_deref(), Some(expected.as_ref()), "{marker} payload");
 	Ok(())
 }
 
@@ -245,53 +276,52 @@ async fn settled_databases_are_checked_once_and_legacy_markers_follow_the_record
 
 	let services = &fixture.services;
 	let db = &services.db;
-	let global = &db["global"];
 	let auth_chains = &db["authchainkey_authchain"];
 	let event_id = b"$settled:example.org";
 	let alias = 102_u64.to_be_bytes();
 
 	seed_identity(db, EVENTS, event_id, 101);
 	auth_chains.insert(&alias, alias);
-	global.remove(MARKER);
-	global.insert(SUPERSEDED, []);
-	global.insert(CACHE_CLEARED, []);
+	remove_marker(db, MARKER)?;
+	put(db, SUPERSEDED, &[]).await?;
+	put(db, CACHE_CLEARED, &[]).await?;
 	fix(services).await;
-	assert_eq!(recorded(db).await, Some(settled()));
+	assert_eq!(recorded(db).await?, Some(settled()));
 	assert_stored(db, "authchainkey_authchain", &alias, alias).await?;
 
 	db["shorteventid_eventid"].insert(&alias, event_id);
 	fix(services).await;
-	assert_eq!(recorded(db).await, Some(settled()));
+	assert_eq!(recorded(db).await?, Some(settled()));
 	assert_stored(db, "shorteventid_eventid", &alias, event_id).await?;
 
-	global.remove(MARKER);
+	remove_marker(db, MARKER)?;
 	fix(services).await;
-	assert_eq!(recorded(db).await, Some(Outcome::clean()));
+	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
 	assert_absent(db, "shorteventid_eventid", &alias, "a disagreeing family is repaired").await;
 	assert_absent(db, "authchainkey_authchain", &alias, "the full repair clears the cache").await;
 
 	auth_chains.insert(&alias, alias);
-	global.remove(MARKER);
-	global.remove(CACHE_CLEARED);
+	remove_marker(db, MARKER)?;
+	remove_marker(db, CACHE_CLEARED)?;
 	fix(services).await;
-	assert_eq!(recorded(db).await, Some(Outcome::clean()));
+	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
 	assert_absent(db, "authchainkey_authchain", &alias, "an uncleared cache is repaired").await;
-	assert_stored(db, "global", CACHE_CLEARED, []).await?;
+	assert_payload(db, CACHE_CLEARED, []).await?;
 
-	global.remove(SUPERSEDED);
+	remove_marker(db, SUPERSEDED)?;
 	fix(services).await;
-	assert_stored(db, "global", SUPERSEDED, []).await?;
+	assert_payload(db, SUPERSEDED, []).await?;
 
-	global.remove(MARKER);
-	global.remove(SUPERSEDED);
+	remove_marker(db, MARKER)?;
+	remove_marker(db, SUPERSEDED)?;
 	services.server.shutdown()?;
 	fix(services).await;
-	assert_absent(db, "global", MARKER, "an interrupted repair records no outcome").await;
-	assert_absent(db, "global", SUPERSEDED, "an interrupted repair stays eligible").await;
+	assert_unstamped(db, MARKER, "an interrupted repair records no outcome").await;
+	assert_unstamped(db, SUPERSEDED, "an interrupted repair stays eligible").await;
 
-	global.insert(SUPERSEDED, []);
+	put(db, SUPERSEDED, &[]).await?;
 	fix(services).await;
-	assert_absent(db, "global", MARKER, "an interrupted check records no outcome").await;
+	assert_unstamped(db, MARKER, "an interrupted check records no outcome").await;
 
 	Ok(())
 }
@@ -444,8 +474,8 @@ async fn identity_heals_and_cleanup_are_candidate_scoped() -> Result {
 	db["statekey_shortstatekey"].insert(b"m.room.name\xff", 202_u64.to_be_bytes());
 	db["statekey_shortstatekey"].insert(b"invalid", b"malformed");
 	db["shortstatekey_statekey"].insert(&201_u64.to_be_bytes(), b"invalid");
-	db["global"].insert("fix_short_injectivity", []);
-	db["global"].insert("clear_auth_chain_cache", []);
+	stamp_marker(db, SUPERSEDED).await?;
+	stamp_marker(db, CACHE_CLEARED).await?;
 	db["authchainkey_authchain"].insert(&104_u64.to_be_bytes(), 104_u64.to_be_bytes());
 	for short in CACHED {
 		db["authchainkey_authchain"].insert(&short.to_be_bytes(), short.to_be_bytes());
@@ -522,7 +552,7 @@ async fn identity_heals_and_cleanup_are_candidate_scoped() -> Result {
 		.await;
 	}
 
-	assert_absent(db, "global", MARKER, "partial repair does not stamp").await;
+	assert_unstamped(db, MARKER, "partial repair does not stamp").await;
 
 	Ok(())
 }
@@ -997,9 +1027,9 @@ async fn check_run_writes_nothing() -> Result {
 
 	assert!(findings.len() > SAMPLE_LIMIT, "the damage is found");
 	assert_eq!(contents(db).await?, before, "every column is unchanged");
-	assert_absent(db, "global", MARKER, "a check run records no outcome").await;
+	assert_unstamped(db, MARKER, "a check run records no outcome").await;
 	for marker in [SUPERSEDED, CACHE_CLEARED] {
-		assert_absent(db, "global", marker, "a check run stamps no legacy marker").await;
+		assert_unstamped(db, marker, "a check run stamps no legacy marker").await;
 	}
 
 	assert!(check.quiescent && !check.runnable(services), "it refuses a writable database");
@@ -1078,13 +1108,10 @@ fn count(outcome: &Outcome, shape: Shape) -> u64 {
 		.expect("every shape has a count slot")
 }
 
-async fn recorded(db: &Database) -> Option<Outcome> {
-	db["global"]
-		.get(MARKER)
-		.await
-		.ok()
-		.as_deref()
-		.and_then(Outcome::decode)
+async fn recorded(db: &Database) -> Result<Option<Outcome>> {
+	let payload = marker_payload(db, MARKER).await?;
+
+	Ok(payload.as_deref().and_then(Outcome::decode))
 }
 
 fn settled() -> Outcome {

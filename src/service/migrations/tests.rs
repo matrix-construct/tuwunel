@@ -7,8 +7,13 @@ use tuwunel_matrix::pdu::PduCount;
 
 use super::{
 	MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS, Stamp, fresh,
-	local_user_id, marker_present, migrate, migrate_profile_keys::repair as repair_profile_value,
-	moderation::copy as copy_moderation, rerun, rerun_markers, tally::Outcome,
+	local_user_id, marker_present,
+	markers::{remove as remove_marker, remove_each as remove_markers},
+	migrate,
+	migrate_profile_keys::repair as repair_profile_value,
+	moderation::copy as copy_moderation,
+	rerun, rerun_markers,
+	tally::Outcome,
 };
 use crate::{
 	Services,
@@ -166,7 +171,7 @@ async fn thread_reply_recount_runs_once() -> Result {
 	// A root still counting three replies redacted earlier.
 	set_root_count(services, 3);
 	services.db["threadid_userids"].insert(&pdu_id(1), "@alice:localhost");
-	services.db["global"].remove(marker);
+	remove_marker(&services.db, marker)?;
 	migrate(services, false).await?;
 
 	assert_eq!(root_count(services).await?, 0);
@@ -203,7 +208,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 	services.db["eventid_pduid"].insert(b"$gone:localhost", pdu_id(2).as_bytes());
 	services.db["pduid_pdu"].raw_put(pdu_id(2), Json(&gone));
 	services.db["threadid_userids"].insert(&pdu_id(1), "@alice:localhost");
-	services.db["global"].remove(marker);
+	remove_marker(&services.db, marker)?;
 
 	for (run, latest) in [(1, Value::Null), (2, json!("$gone:localhost"))] {
 		set_root_latest(services, &gone);
@@ -213,7 +218,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 	}
 
 	// A latest reply that can no longer be loaded is scrubbed too.
-	services.db["global"].remove(marker);
+	remove_marker(&services.db, marker)?;
 	set_root_latest(services, &json!({ "event_id": "$purged:localhost" }));
 	migrate(services, false).await?;
 
@@ -239,9 +244,7 @@ async fn emptied_thread_unlisting_runs_once() -> Result {
 	// A summary the summary pass drops: its only reply is gone.
 	set_root_latest(services, &json!({ "event_id": "$purged:localhost" }));
 
-	for marker in markers {
-		services.db["global"].remove(marker);
-	}
+	remove_markers(&services.db, markers)?;
 
 	for (run, listed) in [(1, false), (2, true)] {
 		list_root(services);

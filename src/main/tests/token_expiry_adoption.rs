@@ -35,12 +35,14 @@ use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Error, Result, err,
 	ruma::{OwnedDeviceId, OwnedUserId},
-	utils::result::NotFound,
 };
 use tuwunel_database::serialize_key;
 use tuwunel_service::Services;
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register, wait_until_ready},
+	markers::stamped,
+};
 
 #[expect(
 	dead_code,
@@ -53,13 +55,14 @@ mod client;
 )]
 #[path = "client/get.rs"]
 mod get;
+mod markers;
 
 const CHILD_DATABASE_ENV: &str = "TOKEN_EXPIRY_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "TOKEN_EXPIRY_TEST_PHASE";
 const FOREIGN_TOKEN: &str = "token-expiry-adoption-foreign-access-token";
 const NATIVE_TOKEN: &str = "token-expiry-adoption-native-access-token";
-const ADOPT_MARKER: &[u8] = b"adopt_foreign_token_expiry";
-const RESTORE_MARKER: &[u8] = b"restore_foreign_token_expiry";
+const ADOPT_MARKER: &str = "adopt_foreign_token_expiry";
+const RESTORE_MARKER: &str = "restore_foreign_token_expiry";
 const ORIGIN_COLUMN: &str = "userdeviceid_tokenexpires";
 const PAST_EXPIRY_SECS: u64 = 1_600_000_000;
 
@@ -237,13 +240,10 @@ async fn register_phase(services: &Services, _: &str, database: &Path) -> Result
 
 async fn unadopted_phase(services: &Services, base: &str, _: &Path) -> Result {
 	tokens_live(services, base).await?;
-	assert!(
-		!marker_stamped(services, ADOPT_MARKER).await?,
-		"skip must leave the marker clear"
-	);
+	assert!(!stamped(services, ADOPT_MARKER).await?, "skip must leave the marker clear");
 
 	assert!(
-		marker_stamped(services, RESTORE_MARKER).await?,
+		stamped(services, RESTORE_MARKER).await?,
 		"a column with nothing to restore must finish the restore"
 	);
 
@@ -253,11 +253,11 @@ async fn unadopted_phase(services: &Services, base: &str, _: &Path) -> Result {
 async fn finished_phase(services: &Services, base: &str, _: &Path) -> Result {
 	tokens_live(services, base).await?;
 	assert!(
-		marker_stamped(services, ADOPT_MARKER).await?,
+		stamped(services, ADOPT_MARKER).await?,
 		"an unadoptable column must finish the pass"
 	);
 
-	assert!(marker_stamped(services, RESTORE_MARKER).await?, "restore must stamp its marker");
+	assert!(stamped(services, RESTORE_MARKER).await?, "restore must stamp its marker");
 
 	Ok(())
 }
@@ -272,11 +272,11 @@ async fn restored_phase(services: &Services, base: &str, _: &Path) -> Result {
 
 	assert!(expires.is_none(), "restore must put the token back into the foreign shape");
 	assert!(
-		!marker_stamped(services, ADOPT_MARKER).await?,
+		!stamped(services, ADOPT_MARKER).await?,
 		"restore must hand the column back to the adoption"
 	);
 
-	assert!(marker_stamped(services, RESTORE_MARKER).await?, "restore must stamp its marker");
+	assert!(stamped(services, RESTORE_MARKER).await?, "restore must stamp its marker");
 
 	Ok(())
 }
@@ -289,12 +289,12 @@ async fn kept_phase(services: &Services, base: &str, _: &Path) -> Result {
 	assert_eq!(body["soft_logout"], true);
 	assert_eq!(whoami(services, base, NATIVE_TOKEN).await?.0, StatusCode::OK);
 	assert!(
-		!marker_stamped(services, RESTORE_MARKER).await?,
+		!stamped(services, RESTORE_MARKER).await?,
 		"restore must wait while a provider exists"
 	);
 
 	assert!(
-		marker_stamped(services, ADOPT_MARKER).await?,
+		stamped(services, ADOPT_MARKER).await?,
 		"restore must not hand back a column a provider can refresh"
 	);
 
@@ -312,7 +312,7 @@ async fn adopted_phase(services: &Services, base: &str, _: &Path) -> Result {
 	}
 
 	assert_eq!(whoami(services, base, NATIVE_TOKEN).await?.0, StatusCode::OK);
-	assert!(marker_stamped(services, ADOPT_MARKER).await?, "adoption must stamp the marker");
+	assert!(stamped(services, ADOPT_MARKER).await?, "adoption must stamp the marker");
 
 	refresh_rejected(services, base).await?;
 	expired_token_only_signs_out(services, base).await
@@ -449,6 +449,7 @@ fn seed_origin_column(database: &Path, (user_id, device_id): &Session, seed: See
 	let owners = column("token_userdeviceid")?;
 	let expiries = column(ORIGIN_COLUMN)?;
 	let global = column("global")?;
+	let markers = column("stepid_marker")?;
 
 	db.put_cf(&expiries, &device, PAST_EXPIRY_SECS.to_be_bytes())
 		.map_err(storage_error)?;
@@ -464,13 +465,16 @@ fn seed_origin_column(database: &Path, (user_id, device_id): &Session, seed: See
 			.map_err(storage_error)?;
 	}
 
-	db.delete_cf(&global, RESTORE_MARKER)
-		.map_err(storage_error)?;
+	let cleared: &[&str] = match seed {
+		| Seed::Adopted => &[RESTORE_MARKER],
+		| Seed::Native | Seed::Foreign => &[RESTORE_MARKER, ADOPT_MARKER],
+	};
 
-	if !matches!(seed, Seed::Adopted) {
-		db.delete_cf(&global, ADOPT_MARKER)
-			.map_err(storage_error)?;
-	}
+	[&global, &markers]
+		.into_iter()
+		.flat_map(|column| cleared.iter().map(move |marker| (column, marker)))
+		.try_for_each(|(column, marker)| db.delete_cf(column, marker))
+		.map_err(storage_error)?;
 
 	db.flush_wal(true).map_err(storage_error)?;
 
@@ -482,14 +486,6 @@ fn seed_origin_column(database: &Path, (user_id, device_id): &Session, seed: See
 	reason = "map_err hands the engine error by value"
 )]
 fn storage_error(error: EngineError) -> Error { err!("storage engine: {error}") }
-
-async fn marker_stamped(services: &Services, marker: &[u8]) -> Result<bool> {
-	services.db["global"]
-		.get(marker)
-		.await
-		.optional()
-		.map(|stamped| stamped.is_some())
-}
 
 async fn whoami(services: &Services, base: &str, token: &str) -> Result<(StatusCode, Value)> {
 	let client = Client { services, base, token };

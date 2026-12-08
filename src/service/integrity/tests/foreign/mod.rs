@@ -16,7 +16,10 @@ use crate::{
 		moderation::{Finding as Moderation, entry as moderation_entry, finding as judge},
 		token_expiry::{Token, classify as classify_token},
 	},
-	migrations::{fresh, migrate},
+	migrations::{
+		FIX_PDU_MISSING_ROOM_ID, SPLIT_CONDUIT_HIGHLIGHT, fresh,
+		markers::remove as remove_marker, migrate, redactions,
+	},
 	test_utils::{fixture, pdu_id, pdu_json, with_field},
 };
 
@@ -56,7 +59,7 @@ async fn pdu_room_ids_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unparsable-event"), Some(&1));
 	assert_eq!(summary.findings(), 5);
 
-	services.db["global"].remove("fix_pdu_missing_room_id");
+	remove_marker(&services.db, FIX_PDU_MISSING_ROOM_ID)?;
 	migrate(services, false).await?;
 
 	let summary = run(services, "pdu-room-ids").await?;
@@ -94,7 +97,7 @@ async fn highlight_keys_repair_clears_the_finding() -> Result {
 
 	assert_eq!(count(services, "highlight-keys").await?, 1);
 
-	services.db["global"].remove("split_conduit_highlight");
+	remove_marker(&services.db, SPLIT_CONDUIT_HIGHLIGHT)?;
 	migrate(services, false).await?;
 
 	assert_eq!(count(services, "highlight-keys").await?, 0);
@@ -188,7 +191,7 @@ async fn unrecorded_redactions_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unknown-room-version"), Some(&1));
 	assert_eq!(summary.findings(), 3);
 
-	services.db["global"].remove("restore_foreign_redactions");
+	remove_marker(&services.db, redactions::MARKER)?;
 	migrate(services, false).await?;
 
 	let summary = walk(services, "unrecorded-redactions").await?;
@@ -243,7 +246,7 @@ async fn unrecorded_redactions_read_a_target_as_the_repair_does() -> Result {
 	assert_eq!(summary.counts.get("unrecorded-redaction"), Some(&1));
 	assert_eq!(summary.findings(), 1);
 
-	services.db["global"].remove("restore_foreign_redactions");
+	remove_marker(&services.db, redactions::MARKER)?;
 	migrate(services, false).await?;
 
 	let summary = walk(services, "unrecorded-redactions").await?;

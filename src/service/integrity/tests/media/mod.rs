@@ -16,7 +16,11 @@ use super::{count, present, walk};
 use crate::{
 	Services,
 	media::migrations::checkup_sha256_media,
-	migrations::{SHA256_MEDIA, fresh, marker_present, migrate},
+	migrations::{
+		SHA256_MEDIA, fresh, marker_present,
+		markers::{remove as remove_marker, stamp as stamp_marker},
+		migrate,
+	},
 	test_utils::fixture,
 };
 
@@ -209,7 +213,7 @@ async fn legacy_names_check_reports_an_unrenamed_file() -> Result {
 	let rows = &services.db["mediaid_file"];
 
 	fresh(services).await?;
-	services.db["global"].remove(SHA256_MEDIA);
+	remove_marker(&services.db, SHA256_MEDIA)?;
 	for key in [MISSING, LINKED, LEGACY] {
 		rows.insert(key, []);
 	}
@@ -224,7 +228,7 @@ async fn legacy_names_check_reports_an_unrenamed_file() -> Result {
 	assert_eq!(summary.findings(), 1);
 	assert_eq!(walk(services, "media-files").await?.findings(), 0);
 
-	services.db["global"].insert(SHA256_MEDIA, []);
+	stamp_marker(&services.db, SHA256_MEDIA).await?;
 
 	assert_eq!(count(services, "legacy-media-names").await?, 0);
 
@@ -243,7 +247,7 @@ async fn rename_stamps_only_when_it_succeeds() -> Result {
 	let media = &services.media;
 
 	fresh(services).await?;
-	services.db["global"].remove(SHA256_MEDIA);
+	remove_marker(&services.db, SHA256_MEDIA)?;
 	rows.insert(BLOCKED, []);
 	rows.insert(LEGACY, []);
 	legacy_file(services, BLOCKED)?;

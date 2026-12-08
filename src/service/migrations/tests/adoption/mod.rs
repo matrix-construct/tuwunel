@@ -24,7 +24,9 @@ use crate::{
 		ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS,
 		account_status::{adopt_deactivations, adopt_passwordless},
 		email_bindings::adopt_email_bindings,
-		fresh, marker_present, migrate,
+		fresh, marker_present,
+		markers::{remove as remove_marker, remove_each as remove_markers},
+		migrate,
 		token_expiry::{
 			ADOPT, RESTORE, Restore, adopt as adopt_token_expiry,
 			restore as restore_token_expiry, restore_due,
@@ -103,8 +105,7 @@ async fn token_expiry_adoption_clears_the_finding() -> Result {
 	assert_eq!(stored_expiry(services, "native-token").await?, None);
 	assert!(matches!(restore_due(services)?, Restore::Finished));
 
-	services.db["global"].remove(RESTORE);
-	services.db["global"].remove(ADOPT);
+	remove_markers(&services.db, [RESTORE, ADOPT])?;
 	migrate(services, false).await?;
 
 	assert!(marker_present(services, RESTORE).await?);
@@ -211,7 +212,7 @@ async fn account_status_adoption_clears_the_finding() -> Result {
 	};
 
 	fresh(services).await?;
-	services.db["global"].remove(ADOPT_ACCOUNT_STATUS);
+	remove_marker(&services.db, ADOPT_ACCOUNT_STATUS)?;
 
 	for (user_id, password) in [
 		("@alice:localhost", "hash"),
@@ -293,7 +294,7 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 	let alice = user_id!("@alice:localhost");
 
 	fresh(services).await?;
-	services.db["global"].remove(ADOPT_EMAIL_BINDINGS);
+	remove_marker(&services.db, ADOPT_EMAIL_BINDINGS)?;
 
 	for user_id in [
 		"@alice:localhost",
