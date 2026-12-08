@@ -1,0 +1,206 @@
+#![cfg(test)]
+
+use std::{fs::remove_dir_all, net::TcpListener, sync::atomic::Ordering};
+
+use futures::future::join;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel_core::{
+	Result,
+	ruma::{UserId, api::client::backup::BackupAlgorithm, serde::Raw},
+};
+use tuwunel_service::Services;
+
+use self::client::{Client, register, wait_until_ready};
+
+#[expect(
+	dead_code,
+	reason = "the shared client harness exposes helpers used by sibling integration tests"
+)]
+mod client;
+
+const ACCESS_TOKEN: &str = "backup-read-errors-test-access-token";
+const UNREADABLE_TOKEN: &str = "backup-read-errors-unreadable-token";
+
+/// Clients treat `M_NOT_FOUND` from the backup endpoints as a deleted backup
+/// and discard their backup key, so only a missing version may answer it; an
+/// unreadable one must surface as a server error.
+#[test]
+fn backup_read_errors_are_not_reported_as_missing() -> Result {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let port = listener.local_addr()?.port();
+	let db_path = Args::test_database_path("backup-read-errors");
+	let args = Args::default_test(&["fresh", "cleanup"])
+		.with_database_path(&db_path)
+		.with_loopback_listener(port)
+		.with_option("listening=true");
+
+	let runtime = Runtime::new(Some(&args))?;
+	let server = Server::new(Some(&args), Some(&runtime))?;
+	let result = runtime.block_on(async {
+		let services = async_start(&server).await?;
+		let base = format!("http://127.0.0.1:{port}");
+
+		drop(listener);
+
+		let exercise_task = async {
+			let outcome = exercise(&services, &base).await;
+			let shutdown = server.server.shutdown();
+
+			outcome.and(shutdown)
+		};
+
+		let (run_result, outcome) = join(async_run(&server), exercise_task).await;
+
+		drop(services);
+		async_stop(&server).await?;
+		run_result?;
+
+		outcome
+	});
+
+	drop(runtime);
+	drop(remove_dir_all(&db_path));
+
+	result
+}
+
+async fn exercise(services: &Services, base: &str) -> Result {
+	wait_until_ready(services, base).await?;
+
+	let user_id = register(services, "backup_reader", ACCESS_TOKEN).await?;
+	let user: &UserId = &user_id;
+	let client = Client { services, base, token: ACCESS_TOKEN };
+	let room = format!("!backup:{}", services.globals.server_name());
+	let keys = json!({ "rooms": { room: { "sessions": { "session": key_data() } } } });
+
+	let (status, body) = call(&client, Method::GET, "room_keys/version", None).await?;
+	assert_not_found(status, &body);
+
+	let (status, body) = call(&client, Method::GET, "room_keys/version/1", None).await?;
+	assert_not_found(status, &body);
+
+	let (status, body) =
+		call(&client, Method::PUT, "room_keys/keys?version=1", Some(&keys)).await?;
+	assert_not_found(status, &body);
+
+	let version = services
+		.key_backups
+		.create_backup(user, &algorithm())
+		.await?;
+
+	let path = format!("room_keys/version/{version}");
+	let (status, body) = call(&client, Method::GET, &path, None).await?;
+	assert_eq!(status, StatusCode::OK, "{body}");
+
+	let backupid_algorithm = &services.db["backupid_algorithm"];
+	let mut failures = Vec::new();
+	for (case, invalid_bytes) in [
+		("invalid JSON syntax", b"not-json".as_slice()),
+		("truncated JSON", b"{".as_slice()),
+		("invalid UTF-8", b"\x80".as_slice()),
+	] {
+		backupid_algorithm.put_raw((user, version.as_str()), invalid_bytes);
+
+		for path in [path.as_str(), "room_keys/version"] {
+			let (status, body) = call(&client, Method::GET, path, None).await?;
+			if status != StatusCode::INTERNAL_SERVER_ERROR {
+				failures.push((case, status, body));
+			}
+		}
+	}
+
+	backupid_algorithm.put_raw((user, version.as_str()), algorithm().json().get());
+
+	// A version name that cannot be decoded is the only row for this user. Builds
+	// without debug assertions used to skip it and answer M_NOT_FOUND.
+	let unreadable = register(services, "backup_unreadable", UNREADABLE_TOKEN).await?;
+	let unreadable_client = Client { services, base, token: UNREADABLE_TOKEN };
+	let key = [unreadable.as_bytes(), b"\xFF\x80"].concat();
+	backupid_algorithm.insert(&key, b"{}");
+
+	for (case, method, path, body) in [
+		("latest version", Method::GET, "room_keys/version", None),
+		("add keys", Method::PUT, "room_keys/keys?version=1", Some(&keys)),
+	] {
+		let (status, body) = call(&unreadable_client, method, path, body).await?;
+		if status != StatusCode::INTERNAL_SERVER_ERROR {
+			failures.push((case, status, body));
+		}
+	}
+
+	assert!(failures.is_empty(), "unreadable backup metadata must return 500: {failures:?}");
+
+	// Another account's unreadable row must not affect this account's backup.
+	let (status, body) = call(&client, Method::GET, "room_keys/version", None).await?;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(body["version"], version, "{body}");
+
+	let panics = services
+		.server
+		.metrics
+		.requests_panic
+		.load(Ordering::Acquire);
+
+	assert_eq!(panics, 0, "requests panicked instead of returning an error");
+
+	Ok(())
+}
+
+async fn call(
+	client: &Client<'_>,
+	method: Method,
+	path: &str,
+	body: Option<&Value>,
+) -> Result<(StatusCode, Value)> {
+	let request = client
+		.services
+		.client
+		.clients
+		.default
+		.request(method, client.url(path))
+		.bearer_auth(client.token);
+
+	let request = match body {
+		| Some(body) => request.json(body),
+		| None => request,
+	};
+
+	let response = request.send().await?;
+	let status = response.status();
+	let body = response.json().await?;
+
+	Ok((status, body))
+}
+
+fn assert_not_found(status: StatusCode, body: &Value) {
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	assert_eq!(body["errcode"], "M_NOT_FOUND", "{body}");
+}
+
+fn algorithm() -> Raw<BackupAlgorithm> {
+	let json = json!({
+		"algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+		"auth_data": {
+			"public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"signatures": {}
+		}
+	})
+	.to_string();
+
+	Raw::from_json_string(json).expect("valid backup algorithm JSON")
+}
+
+fn key_data() -> Value {
+	json!({
+		"first_message_index": 0,
+		"forwarded_count": 0,
+		"is_verified": true,
+		"session_data": {
+			"ciphertext": "ciphertext",
+			"ephemeral": "ephemeral",
+			"mac": "mac"
+		}
+	})
+}
