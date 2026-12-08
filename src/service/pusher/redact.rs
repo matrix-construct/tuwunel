@@ -27,7 +27,7 @@ use super::{
 	Counters, Notified,
 	counters::{counted_value, counter_key},
 };
-use crate::rooms::short::ShortRoomId;
+use crate::rooms::{short::ShortRoomId, state::Joins};
 
 /// Tells whether an action raises a counter.
 ///
@@ -49,7 +49,8 @@ struct Counter<'a> {
 ///
 /// It holds each local member with a notification record for the event, the
 /// counters its actions raised and what the thread's later replies settle for
-/// each. Staging reads the counters, the receipt stamps and the redaction's own
+/// each, the members read as any replay staged with the redaction leaves them.
+/// Staging reads the counters, the receipt stamps and the redaction's own
 /// record through the write, and walks nothing. A receipt removing the thread
 /// stamp after preparation leaves the counter unchanged, keeping any increment
 /// of the redaction itself, and a main-timeline receipt moving the room stamp
@@ -155,9 +156,12 @@ struct Lowered {
 /// it raised drop by one while they still count it. Only an append and a
 /// redaction of the event write the records, under the event's guard, and the
 /// later replies change only under the room's insert lock, so what this reads
-/// stands through the redaction's write. Runs before `timeline` strips the
-/// relations the thread lookup reads. An event no member holds a record for
-/// has no refund.
+/// stands through the redaction's write.
+///
+/// Runs before `timeline` strips the relations the thread lookup reads. A
+/// federated redaction's replay has yet to stage its membership changes, so
+/// the members are read with them, `joins`, applied, as push reads them. An
+/// event no member holds a record for has no refund.
 #[implement(super::Service)]
 #[tracing::instrument(name = "refund", level = "debug", skip_all)]
 pub(crate) async fn prepare_refund(
@@ -165,6 +169,7 @@ pub(crate) async fn prepare_refund(
 	pdu_id: &RawPduId,
 	event_id: &EventId,
 	pdu: CanonicalJsonObject,
+	joins: Option<&Joins<'_>>,
 ) -> Option<Refund> {
 	let PduId { shortroomid, count: Count::Normal(count) } = (*pdu_id).into() else {
 		return None;
@@ -189,9 +194,7 @@ pub(crate) async fn prepare_refund(
 	};
 
 	let candidates: Vec<_> = self
-		.services
-		.state_cache
-		.local_users_in_room(room_id)
+		.local_members(room_id, joins)
 		.map(ToOwned::to_owned)
 		.broad_filter_map(|user| self.candidate(user, redacted))
 		.collect()

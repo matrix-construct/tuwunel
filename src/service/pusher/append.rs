@@ -225,20 +225,10 @@ pub(crate) async fn evaluate<'a>(
 	// Send generality
 	let (target, badges) = join(target, badges).boxed().await;
 
-	let joined = joins
-		.into_iter()
-		.flat_map(Joins::joined)
-		.filter(|user| self.services.globals.user_is_local(user))
-		.stream();
-
 	// Each changed user gets one membership decision, taken from the prepared
 	// state; the target is evaluated last.
 	let recipients = self
-		.services
-		.state_cache
-		.local_users_in_room(room_id)
-		.ready_filter(|user| joins.is_none_or(|joins| !joins.changes(user)))
-		.chain(joined)
+		.local_members(room_id, joins)
 		.ready_filter(|user| *user != sender && target != Some(*user))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(async |user| {
@@ -331,6 +321,30 @@ async fn invite_notifiable(&self, pdu: &Pdu, user_id: &UserId) -> bool {
 			.invite_permission(pdu.sender(), user_id)
 			.await
 			.eq(&InvitePermission::Allow)
+}
+
+/// Streams the room's local joined members with a replay's joined-member
+/// changes, `joins`, applied.
+///
+/// A user the replay changes is decided by `joins` alone, and one it joins
+/// follows the members as indexed. Guests and deactivated users stay in.
+#[implement(super::Service)]
+pub(super) fn local_members<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+	joins: Option<&'a Joins<'_>>,
+) -> impl Stream<Item = &'a UserId> + Send + 'a {
+	let joined = joins
+		.into_iter()
+		.flat_map(Joins::joined)
+		.filter(move |user| self.services.globals.user_is_local(user))
+		.stream();
+
+	self.services
+		.state_cache
+		.local_users_in_room(room_id)
+		.ready_filter(move |user| joins.is_none_or(|joins| !joins.changes(user)))
+		.chain(joined)
 }
 
 #[implement(super::Service)]

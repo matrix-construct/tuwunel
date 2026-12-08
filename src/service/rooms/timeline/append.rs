@@ -416,8 +416,9 @@ where
 		.into_iter()
 		.chain(install.departed());
 
-	// Push selects the counter locks, which precede the replay's staging, so it
-	// reads the members the replay changes from its preparation.
+	// Push and a redaction's refund select the counter locks, which precede the
+	// replay's staging, so both read the members the replay changes from its
+	// preparation.
 	let push = self
 		.services
 		.pusher
@@ -425,7 +426,7 @@ where
 		.await;
 
 	let redaction = self
-		.prepare_redaction(pdu, shortroomid, push.thread_root())
+		.prepare_redaction(pdu, shortroomid, push.thread_root(), install.joins())
 		.await;
 
 	// Lock before taking the count, so each pair's resets, notifications and

@@ -36,6 +36,7 @@ use crate::{
 		obligations::Staging,
 		search::stored_indexed_text,
 		short::ShortRoomId,
+		state::Joins,
 		threads::{RedactedRoot, ReplyRoot, roots_once_redacted, thread_bundle_mut, thread_root},
 		timeline::RoomMutexGuard,
 	},
@@ -114,6 +115,24 @@ pub(super) struct StagingContext<'a, 'b, E> {
 	pub(super) placed: Option<Placed<'a>>,
 }
 
+/// What a read of a redaction's target takes besides the target, each part
+/// optional.
+///
+/// A stored reason bounds the latest-reply search, and an appended one brings
+/// the thread push counted it in and its replay's joined-member changes.
+#[derive(Clone, Copy, Default)]
+struct TargetContext<'a, 'j> {
+	/// The stored reason's position, immediately above where the latest-reply
+	/// search starts.
+	below: Option<PduCount>,
+
+	/// The thread push counted the redaction in.
+	pushed_in: Option<&'a EventId>,
+
+	/// The joined-member changes of a replay staged with the redaction.
+	joins: Option<&'a Joins<'j>>,
+}
+
 /// What recording a redaction on the event it redacts would do.
 ///
 /// The unrecorded redactions check decides each redaction through this without
@@ -140,15 +159,19 @@ pub(crate) enum Restoration {
 /// Returns `None` for an event that is not a redaction, names no target, or
 /// may not redact it. A redaction naming itself is `None` too: only room
 /// versions 1 and 2 let an origin choose an event ID, and the redaction's own
-/// row is not yet in the timeline for it to find. Eligibility can be checked
-/// before staging because the redaction leaves room state unchanged.
-/// `pushed_in` is the thread push counted the redaction in.
+/// row is not yet in the timeline for it to find.
+///
+/// Eligibility is read from the room's current state, before the event's write
+/// installs any state it adopts. `pushed_in` is the thread push counted the
+/// redaction in. The refund reads the room's members with `joins`, the
+/// joined-member changes of a replay staged with the redaction, applied.
 #[implement(super::Service)]
 pub(super) async fn prepare_redaction(
 	&self,
 	pdu: &PduEvent,
 	shortroomid: ShortRoomId,
 	pushed_in: Option<&EventId>,
+	joins: Option<&Joins<'_>>,
 ) -> Result<Option<Redaction>> {
 	if *pdu.kind() != TimelineEventType::RoomRedaction {
 		return Ok(None);
@@ -173,8 +196,10 @@ pub(super) async fn prepare_redaction(
 		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), false)
 		.await?;
 
+	let context = TargetContext { pushed_in, joins, ..Default::default() };
+
 	may_redact
-		.then_async(|| self.prepare_target(redacts_id, shortroomid, None, pushed_in))
+		.then_async(|| self.prepare_target(redacts_id, shortroomid, context))
 		.map(Option::transpose)
 		.await
 }
@@ -201,8 +226,9 @@ pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 		.map(Result::ok)
 		.await;
 
+	let context = TargetContext { below, ..Default::default() };
 	let redaction = self
-		.prepare_target(event_id.to_owned(), shortroomid, below, None)
+		.prepare_target(event_id.to_owned(), shortroomid, context)
 		.await?;
 
 	let counters = self
@@ -238,13 +264,12 @@ pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 /// position, `below`. During an append the reason has no stored position yet,
 /// so the search starts at the newest row.
 #[implement(super::Service)]
-#[tracing::instrument(name = "redaction", level = "debug", skip(self))]
+#[tracing::instrument(name = "redaction", level = "debug", skip(self, joins))]
 async fn prepare_target(
 	&self,
 	target: OwnedEventId,
 	shortroomid: ShortRoomId,
-	below: Option<PduCount>,
-	pushed_in: Option<&EventId>,
+	TargetContext { below, pushed_in, joins }: TargetContext<'_, '_>,
 ) -> Result<Redaction> {
 	let pdu_id = self.get_pdu_id(&target).await;
 
@@ -282,7 +307,7 @@ async fn prepare_target(
 	let (refund, root) = join(
 		self.services
 			.pusher
-			.prepare_refund(&pdu_id, &target, pdu),
+			.prepare_refund(&pdu_id, &target, pdu, joins),
 		root_id.map_async(|root| {
 			self.services
 				.threads

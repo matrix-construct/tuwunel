@@ -7,6 +7,7 @@
 mod crash;
 mod departure;
 mod recount;
+mod refund;
 
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id};
 use serde_json::{Value as JsonValue, from_value, json, to_value};
