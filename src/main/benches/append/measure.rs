@@ -6,7 +6,7 @@
 //! by their counts, which are the events' sequence numbers.
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	ffi::CStr,
 	fmt::Arguments,
 	fs::read_to_string,
@@ -58,6 +58,11 @@ pub(crate) struct Hold {
 
 /// Every timed permit's hold accumulates here, in retirement order.
 pub(crate) type Holds = Arc<Mutex<Vec<Hold>>>;
+
+/// A workload's own permits' holds, keyed by their sequence numbers.
+///
+/// A count with no entry had no hold recorded.
+pub(crate) type OwnHolds = BTreeMap<u64, Duration>;
 
 /// A span's fold carries the earliest dispatch and the latest retirement.
 type Span = (Option<Instant>, Option<Instant>);
@@ -140,14 +145,37 @@ fn record_holds(holds: Holds) -> HoldObserver {
 
 /// Splits the recorded holds' durations into those of `ids` and all the
 /// others.
+///
+/// The first holds the durations of the permits numbered in `ids`; the second,
+/// every other recorded duration.
 pub(crate) fn split_holds(holds: &Holds, ids: &BTreeSet<u64>) -> (Vec<Duration>, Vec<Duration>) {
+	partition_holds(holds, ids, |hold| hold.held)
+}
+
+/// Splits the recorded holds as `split_holds` does, keying those of `ids` by
+/// their counts.
+///
+/// A workload that pairs each of its events with its own hold looks it up
+/// there.
+pub(crate) fn split_holds_by_id(holds: &Holds, ids: &BTreeSet<u64>) -> (OwnHolds, Vec<Duration>) {
+	partition_holds(holds, ids, |hold| (hold.id, hold.held))
+}
+
+fn partition_holds<Own, Sample>(
+	holds: &Holds,
+	ids: &BTreeSet<u64>,
+	sample: impl Fn(&Hold) -> Sample,
+) -> (Own, Vec<Duration>)
+where
+	Own: Default + Extend<Sample>,
+{
 	holds
 		.lock()
 		.expect("locked")
 		.iter()
 		.partition_map(|hold| {
 			if ids.contains(&hold.id) {
-				Left(hold.held)
+				Left(sample(hold))
 			} else {
 				Right(hold.held)
 			}
