@@ -23,7 +23,7 @@ use tuwunel_service::Services;
 
 use crate::{
 	measure::{
-		backlog_fields, growth_fields, latency_fields, obligation_fields, observe_holds,
+		backlog_fields, between, growth_fields, latency_fields, obligation_fields, observe_holds,
 		peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
 	observe::{drain_after, opening_since, sync_latencies},
@@ -121,10 +121,10 @@ pub(crate) async fn many_rooms(
 		.collect();
 
 	let (own, other) = split_holds(&holds, &counts);
-	let append_latencies = sent.iter().flatten().map(|sent| {
-		sent.returned
-			.saturating_duration_since(sent.started)
-	});
+	let append_latencies = sent
+		.iter()
+		.flatten()
+		.map(|sent| between(sent.started, sent.returned));
 
 	let obligations = obligation_fields(services).await?;
 	let report = format!(

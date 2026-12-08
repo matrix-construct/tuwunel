@@ -205,6 +205,13 @@ fn micros(sorted: &[Duration], per_mille: usize) -> u128 {
 	sorted.get(rank).map_or(0, Duration::as_micros)
 }
 
+/// Returns the time from `from` to `to`.
+///
+/// It is zero where `to` is the earlier.
+pub(crate) fn between(from: Instant, to: Instant) -> Duration {
+	to.saturating_duration_since(from)
+}
+
 /// Returns the time from `started` to the last append's return; no append gives
 /// zero.
 pub(crate) fn window(started: Instant, last_return: Option<Instant>) -> Duration {

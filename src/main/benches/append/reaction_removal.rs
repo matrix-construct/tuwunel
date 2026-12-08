@@ -38,9 +38,8 @@ use tuwunel_core::{
 		OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
 		api::client::search::search_events::v3::Criteria,
 		events::{
-			reaction::ReactionEventContent,
-			relation::Annotation,
-			room::{message::RoomMessageEventContent, redaction::RoomRedactionEventContent},
+			reaction::ReactionEventContent, relation::Annotation,
+			room::message::RoomMessageEventContent,
 		},
 	},
 	utils::stream::{IterStream, TryBroadbandExt, TryReadyExt},
@@ -50,11 +49,14 @@ use tuwunel_service::Services;
 
 use crate::{
 	measure::{
-		backlog_fields, growth_fields, latency_fields, latency_max_fields, obligation_fields,
-		observe_holds, peak_rss_field, read_counts, split_holds, throughput_fields, window,
+		backlog_fields, between, growth_fields, latency_fields, latency_max_fields,
+		obligation_fields, observe_holds, peak_rss_field, read_counts, split_holds,
+		throughput_fields, window,
 	},
 	observe::{completions, drain_after, observe_backlog, redacted, searchable},
-	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
+	room::{
+		Appended, append_event, create_room, create_user, join_room, redaction, timed_append,
+	},
 	spawn_all,
 };
 
@@ -185,11 +187,13 @@ pub(crate) async fn reaction_removal(services: &Arc<Services>) -> Result<String>
 		.iter()
 		.map(|(probe, seen)| seen.saturating_duration_since(probe.started));
 
+	let appends = removals().map(|removed| between(removed.started, removed.returned));
+	let lock_waits = removals().map(|removed| between(removed.asked, removed.started));
 	let obligations = obligation_fields(services).await?;
 	let report = [
 		throughput_fields(events, window),
-		latency_fields("redaction", removals().map(latency)),
-		latency_fields("lock", removals().map(lock_wait)),
+		latency_fields("redaction", appends),
+		latency_fields("lock", lock_waits),
 		latency_fields("permit", own),
 		latency_fields("other_permit", other),
 		latency_max_fields("probe", probe_latencies),
@@ -264,12 +268,8 @@ async fn remove_one(
 	owner: &UserId,
 	target: OwnedEventId,
 ) -> Result<Removed> {
-	let content = RoomRedactionEventContent::new_v11(target.clone());
-	let builder = PduBuilder::timeline(&content);
-	let builder = PduBuilder { redacts: content.redacts, ..builder };
-
 	let Appended { event_id, asked, started, returned } =
-		timed_append(services, room_id, owner, builder).await?;
+		timed_append(services, room_id, owner, redaction(target.clone())).await?;
 
 	let count = services
 		.timeline
@@ -325,16 +325,4 @@ async fn probe_one(
 	probes
 		.unbounded_send(Probe { criteria: Criteria::new(token), started })
 		.map_err(|_| err!("The search observer stopped."))
-}
-
-fn latency(removed: &Removed) -> Duration {
-	removed
-		.returned
-		.saturating_duration_since(removed.started)
-}
-
-fn lock_wait(removed: &Removed) -> Duration {
-	removed
-		.started
-		.saturating_duration_since(removed.asked)
 }

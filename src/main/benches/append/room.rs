@@ -13,6 +13,7 @@ use tuwunel_core::{
 			join_rules::{JoinRule, RoomJoinRulesEventContent},
 			member::{MembershipState, RoomMemberEventContent},
 			power_levels::RoomPowerLevelsEventContent,
+			redaction::RoomRedactionEventContent,
 		},
 	},
 	utils::stream::{IterStream, TryReadyExt},
@@ -168,4 +169,15 @@ pub(crate) async fn timed_append(
 	let returned = Instant::now();
 
 	Ok(Appended { event_id, asked, started, returned })
+}
+
+/// Builds a room redaction event.
+///
+/// Both the content's `redacts` and the event's top-level `redacts` carry
+/// `target`.
+pub(crate) fn redaction(target: OwnedEventId) -> PduBuilder {
+	let content = RoomRedactionEventContent::new_v11(target);
+	let builder = PduBuilder::timeline(&content);
+
+	PduBuilder { redacts: content.redacts, ..builder }
 }

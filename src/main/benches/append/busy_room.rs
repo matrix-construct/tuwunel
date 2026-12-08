@@ -50,8 +50,9 @@ use tuwunel_service::Services;
 use crate::{
 	client::{Client, register},
 	measure::{
-		Holds, backlog_fields, growth_fields, latency_fields, micros_after, obligation_fields,
-		observe_holds, peak_rss_field, read_counts, split_holds, throughput_fields, window,
+		Holds, backlog_fields, between, growth_fields, latency_fields, micros_after,
+		obligation_fields, observe_holds, peak_rss_field, read_counts, split_holds,
+		throughput_fields, window,
 	},
 	observe::{
 		Backlog, Completions, EventIds, Sink, completions, drain_after, receipt_latencies,
@@ -403,11 +404,6 @@ fn event_ids_only(notify: &str) -> HttpPusherData {
 }
 
 fn line(report: &Report<'_>) -> Result<String> {
-	let latency = |sent: &Arc<Sent>| {
-		sent.returned
-			.saturating_duration_since(sent.started)
-	};
-
 	let last_return = report.sent.iter().map(|sent| sent.returned).max();
 	let window = window(report.started, last_return);
 
@@ -424,13 +420,13 @@ fn line(report: &Report<'_>) -> Result<String> {
 			.sent
 			.iter()
 			.filter(move |sent| sent.text == text)
-			.map(latency)
+			.map(|sent| between(sent.started, sent.returned))
 	};
 
 	let lock_waits = report
 		.sent
 		.iter()
-		.map(|sent| sent.started.saturating_duration_since(sent.asked));
+		.map(|sent| between(sent.asked, sent.started));
 
 	let fields = [
 		throughput_fields(report.sent.len(), window),
@@ -488,7 +484,7 @@ fn drain_fields(report: &Report<'_>, last_return: Option<Instant>) -> Result<Str
 fn observed(completions: &[Observation]) -> impl Iterator<Item = Duration> + '_ {
 	completions
 		.iter()
-		.map(|(sent, at)| at.saturating_duration_since(sent.started))
+		.map(|(sent, at)| between(sent.started, *at))
 }
 
 fn observed_at(completions: &[Observation]) -> impl Iterator<Item = Instant> + '_ {
@@ -506,6 +502,6 @@ fn since_start<'a>(
 	sent.iter().filter_map(|sent| {
 		completions
 			.get(&*sent.event_id)
-			.map(|completed| completed.saturating_duration_since(sent.started))
+			.map(|completed| between(sent.started, *completed))
 	})
 }

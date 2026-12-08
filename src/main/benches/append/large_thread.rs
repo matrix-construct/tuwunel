@@ -28,7 +28,7 @@ use tuwunel_service::Services;
 
 use crate::{
 	measure::{
-		backlog_fields, growth_fields, latency_fields, obligation_fields, observe_holds,
+		backlog_fields, between, growth_fields, latency_fields, obligation_fields, observe_holds,
 		peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
 	observe::observe_backlog,
@@ -53,6 +53,16 @@ struct Reply {
 	returned: Instant,
 }
 
+/// The thread a reply loop extends, and how many replies it appends.
+///
+/// `total` counts the replies the loop appends; the root is not among them.
+pub(crate) struct Replies<'a> {
+	pub(crate) room_id: &'a RoomId,
+	pub(crate) author: &'a UserId,
+	pub(crate) root: &'a EventId,
+	pub(crate) total: usize,
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 	let members: Members = NAMES
@@ -72,10 +82,23 @@ pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 
 	let root = RoomMessageEventContent::text_plain("root");
 	let root = append_event(services, &room_id, author, PduBuilder::timeline(&root)).await?;
+	let thread = Replies {
+		room_id: &room_id,
+		author,
+		root: &root,
+		total: REPLIES,
+	};
+
+	let keep = |appended: &Appended, count| Reply {
+		count,
+		started: appended.started,
+		returned: appended.returned,
+	};
+
 	let holds = observe_holds(services);
 	let before = read_counts(services)?;
 	let started = Instant::now();
-	let replies = replies(services, &room_id, author, &root).await?;
+	let replies = replies(services, thread, keep).await?;
 	let backlog = observe_backlog(services).await?;
 	let after = read_counts(services)?;
 	let last_return = replies.last().map(|last| last.returned);
@@ -106,35 +129,40 @@ pub(crate) async fn large_thread(services: &Arc<Services>) -> Result<String> {
 	Ok(report)
 }
 
-/// Appends every reply in turn, each following the one before.
+/// Appends `total` replies to `root`'s thread in turn, each following the one
+/// before, and collects what `keep` makes of each.
 ///
-/// A reply's time ends as its append returns, before its count is looked up.
+/// `keep` sees the reply's timed append and its count. A reply's time ends as
+/// its append returns, before its count is looked up.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn replies(
+pub(crate) async fn replies<Keep, Kept>(
 	services: &Services,
-	room_id: &RoomId,
-	author: &UserId,
-	root: &EventId,
-) -> Result<Vec<Reply>> {
+	Replies { room_id, author, root, total }: Replies<'_>,
+	keep: Keep,
+) -> Result<Vec<Kept>>
+where
+	Keep: Fn(&Appended, u64) -> Kept + Send + Sync,
+	Kept: Send,
+{
 	try_unfold((0, root.to_owned()), async |(index, latest)| {
-		if index == REPLIES {
+		if index == total {
 			return Ok(None);
 		}
 
 		let content = reply(index, root.to_owned(), latest);
-		let Appended { event_id, started, returned, .. } =
+		let appended =
 			timed_append(services, room_id, author, PduBuilder::timeline(&content)).await?;
 
 		let count = services
 			.timeline
-			.get_pdu_id(&event_id)
+			.get_pdu_id(&appended.event_id)
 			.await?
 			.pdu_count()
 			.into_unsigned();
 
-		let reply = Reply { count, started, returned };
+		let kept = keep(&appended, count);
 
-		Ok(Some((reply, (index.saturating_add(1), event_id))))
+		Ok(Some((kept, (index.saturating_add(1), appended.event_id))))
 	})
 	.try_collect()
 	.await
@@ -152,11 +180,7 @@ fn reply(index: usize, root: OwnedEventId, latest: OwnedEventId) -> RoomMessageE
 }
 
 fn latencies(replies: &[Reply]) -> impl Iterator<Item = Duration> + '_ {
-	replies.iter().map(latency)
-}
-
-fn latency(reply: &Reply) -> Duration {
-	reply
-		.returned
-		.saturating_duration_since(reply.started)
+	replies
+		.iter()
+		.map(|reply| between(reply.started, reply.returned))
 }
