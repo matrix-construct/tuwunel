@@ -10,7 +10,7 @@ use tuwunel_core::{
 	ruma::{EventId, TransactionId, UserId},
 };
 use tuwunel_matrix::Event;
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
 	client::{Client, field, register, wait_until_ready},
@@ -108,16 +108,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let user = register(services, "notice-user", USER_TOKEN).await?;
 
 	services.admin.make_user_admin(&admin).await?;
+	let new_device = NewDevice {
+		access_token: Some(SERVER_TOKEN),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(
-			&services.globals.server_user,
-			None,
-			(Some(SERVER_TOKEN), None),
-			None,
-			None,
-			None,
-		)
+		.create_device(&services.globals.server_user, new_device)
 		.await?;
 
 	precedence(services, base).await?;

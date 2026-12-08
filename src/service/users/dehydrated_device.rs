@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tuwunel_core::{Err, Result, err, implement, trace};
 use tuwunel_database::{Deserialized, Json};
 
+use super::NewDevice;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DehydratedDevice {
 	/// Unique ID of the device.
@@ -54,16 +56,13 @@ pub async fn set_dehydrated_device(&self, user_id: &UserId, request: Request) ->
 		self.remove_device(user_id, &existing_id).await;
 	}
 
-	let device_id = self
-		.create_device(
-			user_id,
-			Some(&request.device_id),
-			(None, None),
-			None,
-			request.initial_device_display_name.as_deref(),
-			None,
-		)
-		.await?;
+	let new_device = NewDevice {
+		device_id: Some(&request.device_id),
+		initial_device_display_name: request.initial_device_display_name.as_deref(),
+		..Default::default()
+	};
+
+	let device_id = self.create_device(user_id, new_device).await?;
 
 	trace!(device_data = ?request.device_data);
 	self.db.userid_dehydrateddevice.raw_put(

@@ -28,7 +28,7 @@ use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err, result::NotFound, ruma::events::GlobalAccountDataEventType, utils::BoolExt,
 };
-use tuwunel_service::{Services, oauth::Session};
+use tuwunel_service::{Services, oauth::Session, users::NewDevice};
 
 use self::client::poll_until;
 
@@ -287,16 +287,14 @@ fn database_args(database: &Path, test: &[&str]) -> Args {
 }
 
 async fn open_session(services: &Services) -> Result {
+	let new_device = NewDevice {
+		access_token: Some(SESSION_TOKEN),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(
-			&services.globals.server_user,
-			None,
-			(Some(SESSION_TOKEN), None),
-			None,
-			None,
-			None,
-		)
+		.create_device(&services.globals.server_user, new_device)
 		.await
 		.map(drop)
 }

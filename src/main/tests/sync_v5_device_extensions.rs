@@ -7,7 +7,7 @@ use tuwunel_core::{
 	Result, err,
 	utils::{BoolExt, future::ExtExt},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
 	client::{Client, field, register},
@@ -105,7 +105,7 @@ async fn exercise_e2ee(services: &Services, base: &str) -> Result {
 
 	services
 		.users
-		.create_device(&user, None, (None, None), None, None, None)
+		.create_device(&user, NewDevice::default())
 		.await?;
 
 	let (response, waited) = reader

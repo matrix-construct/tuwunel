@@ -4,7 +4,7 @@ use tuwunel_core::{
 	Result,
 	ruma::{CanonicalJsonValue, DeviceId, UserId, api::client::uiaa::UiaaInfo},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 pub(super) async fn exercise(services: &Services, base: &str) -> Result {
 	for case in ["cached", "evicted", "oversized"] {
@@ -24,9 +24,14 @@ async fn exercise_case(services: &Services, base: &str, case: &str) -> Result {
 		.create(&user, Some("signing-password"), Some("password"))
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(&token),
+		..Default::default()
+	};
+
 	let device = services
 		.users
-		.create_device(&user, None, (Some(&token), None), None, None, None)
+		.create_device(&user, new_device)
 		.await?;
 
 	let url = format!("{base}/_matrix/client/v3/keys/device_signing/upload");

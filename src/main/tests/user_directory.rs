@@ -6,7 +6,7 @@ use futures::future::join;
 use serde_json::json;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::BoolExt};
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::client::{Client, field, register, wait_until_ready};
 
@@ -149,9 +149,14 @@ async fn exercise(services: &Services, base: &str, case: &Case) -> Result {
 	let agent: &UserId = AGENT.try_into()?;
 
 	services.users.create(agent, None, None).await?;
+	let new_device = NewDevice {
+		access_token: Some(AGENT_TOKEN),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(agent, None, (Some(AGENT_TOKEN), None), None, None, None)
+		.create_device(agent, new_device)
 		.await?;
 
 	assert_exclusive(services, agent, "did not register the agent into an exclusive namespace")

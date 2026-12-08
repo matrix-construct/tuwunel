@@ -5,7 +5,10 @@ use tuwunel_core::{
 	Result, err,
 	ruma::{OwnedUserId, RoomId, UserId},
 };
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 use self::{
 	appservice::{Bridge, register_appservice},
@@ -119,9 +122,14 @@ async fn register_guest(
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	Ok(user_id)

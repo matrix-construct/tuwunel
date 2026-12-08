@@ -11,7 +11,10 @@ use tuwunel_core::{
 	ruma::{OwnedRoomId, UserId, events::room::message::RoomMessageEventContent},
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 #[test]
 fn discarded_build_allocates_no_short_id() -> Result {
@@ -71,9 +74,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	let room_id = create_room(services, base, token).await?;

@@ -11,7 +11,7 @@ use tuwunel_core::{
 };
 use tuwunel_service::{
 	Services,
-	users::{PASSWORD_SENTINEL, Register},
+	users::{NewDevice, PASSWORD_SENTINEL, Register},
 };
 
 use super::{
@@ -104,9 +104,14 @@ pub(super) async fn first_phase(
 		.await?;
 
 	create_devices(&services, &user_a, &A_INITIAL_TOKENS).await?;
+	let new_device = NewDevice {
+		access_token: Some(B_TOKEN),
+		..Default::default()
+	};
+
 	let b_device = services
 		.users
-		.create_device(&user_b, None, (Some(B_TOKEN), None), None, None, None)
+		.create_device(&user_b, new_device)
 		.await?;
 
 	assert_eq!(
@@ -981,9 +986,14 @@ async fn reject_deactivated_reset(phase: Phase<'_>) -> Result<String> {
 
 async fn create_devices(services: &Services, user_id: &UserId, tokens: &[&str]) -> Result {
 	for &token in tokens {
+		let new_device = NewDevice {
+			access_token: Some(token),
+			..Default::default()
+		};
+
 		services
 			.users
-			.create_device(user_id, None, (Some(token), None), None, None, None)
+			.create_device(user_id, new_device)
 			.await?;
 	}
 

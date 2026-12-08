@@ -42,7 +42,7 @@ use tuwunel_database::Json as DbJson;
 use tuwunel_service::{
 	Services,
 	rooms::spaces::{Accessibility, Identifier},
-	users::Register,
+	users::{NewDevice, Register},
 };
 
 use self::{fixture::boot, state_cache::membership_update};
@@ -142,9 +142,14 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&user, None, (Some(token), None), None, None, None)
+		.create_device(&user, new_device)
 		.await?;
 
 	let room_id = create_room(services, base, token).await?;

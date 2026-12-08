@@ -10,7 +10,10 @@ use tuwunel_core::{
 	Err, Result, err,
 	ruma::{OwnedRoomId, RoomId, UserId, events::AnySyncStateEvent, serde::Raw},
 };
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 #[test]
 fn left_rooms_survive_foreign_leftstate() -> Result {
@@ -69,9 +72,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	let object_room = create_room(services, base, token).await?;

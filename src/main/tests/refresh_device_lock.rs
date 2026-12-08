@@ -17,7 +17,10 @@ use tuwunel_core::{
 };
 use tuwunel_service::{
 	Services,
-	users::device::{REFRESH_TOKEN_PREFIX, RefreshToken, generate_refresh_token},
+	users::{
+		NewDevice,
+		device::{REFRESH_TOKEN_PREFIX, RefreshToken, generate_refresh_token},
+	},
 };
 
 use self::{
@@ -846,16 +849,17 @@ async fn session(
 	let (access, expires_in) = services.users.generate_access_token(true);
 
 	services.users.create(&user, None, None).await?;
+	let new_device = NewDevice {
+		device_id: Some(device),
+		access_token: Some(&access),
+		expires_in,
+		refresh_token: Some(&refresh),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(
-			&user,
-			Some(device),
-			(Some(&access), expires_in),
-			Some(&refresh),
-			None,
-			None,
-		)
+		.create_device(&user, new_device)
 		.await?;
 
 	Ok((user, refresh))

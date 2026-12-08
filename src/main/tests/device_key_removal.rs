@@ -14,7 +14,10 @@ use tuwunel_core::{
 		serde::{Base64, base64::Standard},
 	},
 };
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 use self::client::{Client, field, wait_until_ready};
 
@@ -89,16 +92,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		device_id: Some(device_id!(DEVICE)),
+		access_token: Some(ACCESS_TOKEN),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(
-			&user_id,
-			Some(device_id!(DEVICE)),
-			(Some(ACCESS_TOKEN), None),
-			None,
-			None,
-			None,
-		)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	let client = Client { services, base, token: ACCESS_TOKEN };

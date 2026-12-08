@@ -20,7 +20,10 @@ use tuwunel_core::{
 		},
 	},
 };
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 struct DatabasePath(PathBuf);
 
@@ -83,9 +86,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	let room_id = create_room(services, base, token).await?;
@@ -106,9 +114,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(knocker_token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&knocker, None, (Some(knocker_token), None), None, None, None)
+		.create_device(&knocker, new_device)
 		.await?;
 
 	let knock_url = format!("{base}/_matrix/client/v3/knock/{room_id}");

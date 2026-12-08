@@ -15,7 +15,7 @@ use tokio::{sync::Notify, time::sleep};
 use tuwunel_core::{Config, Result, config::Figment, utils::to_canonical_object};
 use tuwunel_database::{Cbor, Deserialized, Json, Map, serialize_key};
 
-use super::{BrowserSession, PASSWORD_SENTINEL, Service, device::DeviceLock};
+use super::{BrowserSession, NewDevice, PASSWORD_SENTINEL, Service, device::DeviceLock};
 use crate::{
 	sync::{Connection, into_connection_key},
 	test_utils::{create_devices, fixture, released_after, released_by},
@@ -560,9 +560,12 @@ async fn device_removal_keeps_its_connections() -> Result {
 
 	assert!(sync.is_connection_stored(&key).await);
 
-	users
-		.create_device(user_id, Some(device_id), (None, None), None, None, None)
-		.await?;
+	let new_device = NewDevice {
+		device_id: Some(device_id),
+		..Default::default()
+	};
+
+	users.create_device(user_id, new_device).await?;
 
 	let resumed = sync.load_or_init_connection(&key).await?;
 

@@ -3,7 +3,10 @@ use tuwunel_core::{
 	Result,
 	ruma::{DeviceId, UserId, device_id},
 };
-use tuwunel_service::{Services, users::LoginTokenPurpose};
+use tuwunel_service::{
+	Services,
+	users::{LoginTokenPurpose, NewDevice},
+};
 
 use super::{account_error, post_form};
 
@@ -131,9 +134,15 @@ pub(super) async fn session_selection(
 async fn create_session(services: &Services, user: &UserId, device_id: &DeviceId) -> Result {
 	let token = format!("session-selection-access-token-{device_id}");
 
+	let new_device = NewDevice {
+		device_id: Some(device_id),
+		access_token: Some(&token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(user, Some(device_id), (Some(&token), None), None, None, None)
+		.create_device(user, new_device)
 		.await
 		.map(drop)
 }

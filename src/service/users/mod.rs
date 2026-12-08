@@ -45,6 +45,7 @@ type LoginTokenRow<'a> = (u64, OwnedUserId, Option<LoginProviderId>, Option<&'a 
 pub use self::{
 	browser_session::BrowserSession,
 	dehydrated_device::DehydratedDevice,
+	device::NewDevice,
 	invite_filter::InviteFilter,
 	keys::{DeviceListChange, DeviceListRecord, parse_master_key},
 	register::Register,

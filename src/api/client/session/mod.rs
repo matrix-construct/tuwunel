@@ -23,7 +23,7 @@ use ruma::api::client::session::{
 	},
 };
 use tuwunel_core::{Err, Result, err, info, utils::stream::ReadyExt};
-use tuwunel_service::users::device::generate_refresh_token;
+use tuwunel_service::users::{NewDevice, device::generate_refresh_token};
 
 use self::{
 	ldap::ldap_login,
@@ -194,16 +194,18 @@ pub(crate) async fn login_route(
 
 		device_id.clone()
 	} else {
+		let new_device = NewDevice {
+			device_id: body.device_id.as_deref(),
+			access_token: Some(&access_token),
+			expires_in,
+			refresh_token: refresh_token.as_deref(),
+			initial_device_display_name: body.initial_device_display_name.as_deref(),
+			client_ip: Some(client_ip),
+		};
+
 		services
 			.users
-			.create_device(
-				&user_id,
-				body.device_id.as_deref(),
-				(Some(&access_token), expires_in),
-				refresh_token.as_deref(),
-				body.initial_device_display_name.as_deref(),
-				Some(client_ip),
-			)
+			.create_device(&user_id, new_device)
 			.await?
 	};
 

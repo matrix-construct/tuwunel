@@ -8,7 +8,7 @@ use synapse_admin_api::register_users::shared_secret_register as register;
 use tuwunel_core::{Err, Result, err};
 use tuwunel_service::{
 	profile::check_member_displayname,
-	users::{Register, device::generate_refresh_token},
+	users::{NewDevice, Register, device::generate_refresh_token},
 };
 
 use crate::{ClientIp, Ruma};
@@ -84,16 +84,18 @@ pub(crate) async fn admin_register_route(
 
 	let refresh_token = expires_in.is_some().then(generate_refresh_token);
 
+	let new_device = NewDevice {
+		device_id,
+		access_token: Some(&access_token),
+		expires_in,
+		refresh_token: refresh_token.as_deref(),
+		initial_device_display_name: body.initial_device_display_name.as_deref(),
+		client_ip: Some(client),
+	};
+
 	let device_id = services
 		.users
-		.create_device(
-			&user_id,
-			device_id,
-			(Some(&access_token), expires_in),
-			refresh_token.as_deref(),
-			body.initial_device_display_name.as_deref(),
-			Some(client),
-		)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	Ok(register::v1::Response {

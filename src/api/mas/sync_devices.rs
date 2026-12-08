@@ -6,6 +6,7 @@ use tuwunel_core::{
 	Result,
 	utils::stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt},
 };
+use tuwunel_service::users::NewDevice;
 
 use super::{Mas, existing_user};
 use crate::Ruma;
@@ -60,9 +61,14 @@ pub(crate) async fn sync_devices_route(
 	added()
 		.try_stream()
 		.broad_and_then(async |device_id| {
+			let new_device = NewDevice {
+				device_id: Some(device_id.as_ref()),
+				..Default::default()
+			};
+
 			services
 				.users
-				.create_device(&user_id, Some(device_id.as_ref()), (None, None), None, None, None)
+				.create_device(&user_id, new_device)
 				.await
 				.map(|_| ())
 		})

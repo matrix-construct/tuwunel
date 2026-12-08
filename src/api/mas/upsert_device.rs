@@ -1,6 +1,7 @@
 use axum::extract::State;
 use synapse_admin_api::mas::upsert_device::{Request, Response};
 use tuwunel_core::Result;
+use tuwunel_service::users::NewDevice;
 
 use super::{Mas, existing_user};
 use crate::Ruma;
@@ -27,16 +28,15 @@ pub(crate) async fn upsert_device_route(
 
 		false
 	} else {
+		let new_device = NewDevice {
+			device_id: Some(body.device_id.as_ref()),
+			initial_device_display_name: body.display_name.as_deref(),
+			..Default::default()
+		};
+
 		services
 			.users
-			.create_device(
-				&user_id,
-				Some(body.device_id.as_ref()),
-				(None, None),
-				None,
-				body.display_name.as_deref(),
-				None,
-			)
+			.create_device(&user_id, new_device)
 			.await?;
 
 		true

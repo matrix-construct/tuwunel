@@ -90,6 +90,7 @@ use crate::{
 		timeline::RoomMutexGuard,
 	},
 	users,
+	users::NewDevice,
 };
 
 pub(crate) struct Fixture {
@@ -624,9 +625,12 @@ pub(crate) async fn create_devices(
 	users.create(user_id, None, None).await?;
 
 	for &device_id in device_ids {
-		users
-			.create_device(user_id, Some(device_id), (None, None), None, None, None)
-			.await?;
+		let new_device = NewDevice {
+			device_id: Some(device_id),
+			..Default::default()
+		};
+
+		users.create_device(user_id, new_device).await?;
 	}
 
 	Ok(())

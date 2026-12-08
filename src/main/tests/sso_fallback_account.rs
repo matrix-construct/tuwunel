@@ -55,6 +55,7 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	oauth::{Deletions, Session, UserInfo, fallback_localpart, unique_id_sub},
+	users::NewDevice,
 };
 
 use self::{
@@ -388,9 +389,14 @@ async fn reauthenticate(services: &Services, base: &str, client: &Client) -> Res
 
 	let token = "sso-fallback-account-reauthentication-token";
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&dave, None, (Some(token), None), None, None, None)
+		.create_device(&dave, new_device)
 		.await?;
 
 	let response = client

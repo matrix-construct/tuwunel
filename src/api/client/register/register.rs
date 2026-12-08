@@ -13,7 +13,7 @@ use serde_json::{json, value::to_raw_value};
 use tuwunel_core::{Err, Error, Result, debug_info, debug_warn, info, utils, warn};
 use tuwunel_service::{
 	threepid::Association,
-	users::{Register, device::generate_refresh_token},
+	users::{NewDevice, Register, device::generate_refresh_token},
 };
 
 use super::{Closed, SESSION_ID_LENGTH, check_registration_open, is_matrix_appservice_irc};
@@ -134,16 +134,18 @@ pub(crate) async fn register_route(
 	let refresh_token = expires_in.is_some().then(generate_refresh_token);
 
 	// Create device for this account
+	let new_device = NewDevice {
+		device_id,
+		access_token: Some(&access_token),
+		expires_in,
+		refresh_token: refresh_token.as_deref(),
+		initial_device_display_name: body.initial_device_display_name.as_deref(),
+		client_ip: Some(client),
+	};
+
 	let device_id = services
 		.users
-		.create_device(
-			&user_id,
-			device_id,
-			(Some(&access_token), expires_in),
-			refresh_token.as_deref(),
-			body.initial_device_display_name.as_deref(),
-			Some(client),
-		)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	debug_info!(%user_id, %device_id, "User account was created");

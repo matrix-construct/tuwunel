@@ -4,6 +4,7 @@ use axum::extract::State;
 use ruma::MilliSecondsSinceUnixEpoch;
 use synapse_admin_api::users::login_as::v1::{Request, Response};
 use tuwunel_core::{Err, Result};
+use tuwunel_service::users::NewDevice;
 
 use crate::{Ruma, refuse_server_user, require_admin};
 
@@ -43,16 +44,16 @@ pub(crate) async fn admin_login_as_route(
 
 	let (access_token, _) = services.users.generate_access_token(false);
 
+	let new_device = NewDevice {
+		access_token: Some(&access_token),
+		expires_in,
+		initial_device_display_name: Some("Admin login"),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(
-			&body.user_id,
-			None,
-			(Some(&access_token), expires_in),
-			None,
-			Some("Admin login"),
-			None,
-		)
+		.create_device(&body.user_id, new_device)
 		.await?;
 
 	Ok(Response::new(access_token))

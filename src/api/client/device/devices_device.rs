@@ -7,6 +7,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{Err, Result, debug, err, utils::string::to_small_string};
+use tuwunel_service::users::NewDevice;
 
 use crate::{ClientIp, Ruma, router::auth_uiaa};
 
@@ -78,16 +79,16 @@ pub(crate) async fn update_device_route(
 				appservice.registration.id
 			);
 
+			let new_device = NewDevice {
+				device_id: Some(&body.device_id),
+				initial_device_display_name: body.display_name.as_deref(),
+				client_ip: Some(client),
+				..Default::default()
+			};
+
 			services
 				.users
-				.create_device(
-					sender_user,
-					Some(&body.device_id),
-					(None, None),
-					None,
-					body.display_name.as_deref(),
-					Some(client),
-				)
+				.create_device(sender_user, new_device)
 				.await?;
 
 			Ok(UpdateDeviceResponse::created())

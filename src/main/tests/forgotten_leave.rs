@@ -9,7 +9,7 @@ use tuwunel_core::{
 	ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId},
 	utils::BoolExt,
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
 	client::{Client, accepted, field, register},
@@ -312,9 +312,14 @@ async fn members<'a>(services: &'a Services, base: &'a str) -> Result<Members<'a
 
 	let alice = register(services, "forgotten-alice", ALICE_TOKEN).await?;
 
+	let new_device = NewDevice {
+		access_token: Some(SECOND_TOKEN),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&alice, None, (Some(SECOND_TOKEN), None), None, None, None)
+		.create_device(&alice, new_device)
 		.await?;
 
 	let owner = Client { services, base, token: OWNER_TOKEN };

@@ -10,7 +10,7 @@ use tuwunel_core::{Err, Result, ruma::UserId};
 use tuwunel_service::{
 	Services,
 	oauth::{Session, UserInfo},
-	users::PASSWORD_SENTINEL,
+	users::{NewDevice, PASSWORD_SENTINEL},
 };
 
 use self::{
@@ -211,9 +211,14 @@ async fn deactivate_challenge(
 ) -> Result<Value> {
 	let localpart = user_id.localpart();
 	let token = format!("uiaa-password-flow-test-access-token-{localpart}");
+	let new_device = NewDevice {
+		access_token: Some(&token),
+		..Default::default()
+	};
+
 	let device_id = services
 		.users
-		.create_device(user_id, None, (Some(&token), None), None, None, None)
+		.create_device(user_id, new_device)
 		.await?;
 
 	if let Some(idp_id) = tag {
@@ -250,9 +255,14 @@ async fn exercise_retention(services: &Services, base: &str) -> Result {
 		.create(&user_id, Some(password), Some("password"))
 		.await?;
 
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
 	let sender = services
 		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
+		.create_device(&user_id, new_device)
 		.await?;
 
 	let client = &services.client.clients.default;
@@ -262,7 +272,7 @@ async fn exercise_retention(services: &Services, base: &str) -> Result {
 	for (padding, emptied) in [(0, false), (8192, false), (0, true)] {
 		let target = services
 			.users
-			.create_device(&user_id, None, (None, None), None, None, None)
+			.create_device(&user_id, NewDevice::default())
 			.await?;
 
 		let initial = json!({"devices": [target], "padding": "x".repeat(padding)});

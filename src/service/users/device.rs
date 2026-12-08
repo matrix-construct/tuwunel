@@ -37,6 +37,31 @@ pub(super) type DeviceLock = MutexMapGuard<(OwnedUserId, OwnedDeviceId), ()>;
 type AccessToken = SmallString<[u8; TOKEN_LENGTH]>;
 type ExpiredTokens = SmallVec<[(SystemTime, AccessToken); 2]>;
 
+/// Names the device `create_device` adds and the session it opens there.
+///
+/// Every field is optional; the default adds a device with a generated ID and
+/// no session.
+#[derive(Clone, Copy, Default)]
+pub struct NewDevice<'a> {
+	/// The device's ID; one is generated when absent or empty.
+	pub device_id: Option<&'a DeviceId>,
+
+	/// The session's access token; without one no session is opened.
+	pub access_token: Option<&'a str>,
+
+	/// How long the access token lives; without it the token does not expire.
+	pub expires_in: Option<Duration>,
+
+	/// The session's refresh token.
+	pub refresh_token: Option<&'a str>,
+
+	/// The display name the client gave the device.
+	pub initial_device_display_name: Option<&'a str>,
+
+	/// The address the device was created from.
+	pub client_ip: Option<IpAddr>,
+}
+
 /// generated device ID length
 const DEVICE_ID_LENGTH: usize = 10;
 
@@ -73,11 +98,14 @@ pub const REFRESH_TOKEN_PREFIX: &str = "refresh_";
 pub async fn create_device<'a>(
 	&'a self,
 	user_id: &'a UserId,
-	device_id: Option<&'a DeviceId>,
-	(access_token, expires_in): (Option<&'a str>, Option<Duration>),
-	refresh_token: Option<&'a str>,
-	initial_device_display_name: Option<&'a str>,
-	client_ip: Option<IpAddr>,
+	NewDevice {
+		device_id,
+		access_token,
+		expires_in,
+		refresh_token,
+		initial_device_display_name,
+		client_ip,
+	}: NewDevice<'a>,
 ) -> Result<OwnedDeviceId> {
 	let device_id = resolve_device_id(device_id);
 

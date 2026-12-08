@@ -7,7 +7,7 @@ use tuwunel_core::{
 	Result,
 	ruma::{OwnedDeviceId, UserId, api::error::ErrorKind},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
 	client::{Client, register},
@@ -61,9 +61,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let create = async |len: usize| {
 		let device_id = OwnedDeviceId::from("d".repeat(len));
 
+		let new_device = NewDevice {
+			device_id: Some(&device_id),
+			..Default::default()
+		};
+
 		services
 			.users
-			.create_device(&user_id, Some(&device_id), (None, None), None, None, None)
+			.create_device(&user_id, new_device)
 			.await
 	};
 

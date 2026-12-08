@@ -17,7 +17,7 @@ use tuwunel_core::{Err, Error, Result, err, info, utils::time::now, warn};
 use tuwunel_service::{
 	Services,
 	oauth::server::{DeviceGrantPoll, IdTokenClaims, Server, narrow_scope},
-	users::device::generate_refresh_token,
+	users::{NewDevice, device::generate_refresh_token},
 };
 
 use super::{oauth_error, require_account_usable};
@@ -247,16 +247,18 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		})
 		.transpose()?;
 
+	let new_device = NewDevice {
+		device_id: requested_device.as_deref(),
+		access_token: Some(&access_token),
+		expires_in,
+		refresh_token: Some(&refresh_token),
+		initial_device_display_name: Some(device_display_name),
+		..Default::default()
+	};
+
 	let device_id = services
 		.users
-		.create_device(
-			user_id,
-			requested_device.as_deref(),
-			(Some(&access_token), expires_in),
-			Some(&refresh_token),
-			Some(device_display_name),
-			None,
-		)
+		.create_device(user_id, new_device)
 		.await?;
 
 	// Tag the device with the IdP that authenticated it; a native (local

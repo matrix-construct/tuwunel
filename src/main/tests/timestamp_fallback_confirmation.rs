@@ -37,7 +37,10 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::{Services, users::Register};
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 use self::state_cache::membership_update;
 
@@ -185,21 +188,24 @@ async fn exercise(
 		})
 		.await?;
 
-	services
-		.users
-		.create_device(&user_id, None, (Some(token), None), None, None, None)
-		.await?;
+	let new_device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
 
 	services
 		.users
-		.create_device(
-			&services.globals.server_user,
-			None,
-			(Some(admin_token), None),
-			None,
-			None,
-			None,
-		)
+		.create_device(&user_id, new_device)
+		.await?;
+
+	let new_device = NewDevice {
+		access_token: Some(admin_token),
+		..Default::default()
+	};
+
+	services
+		.users
+		.create_device(&services.globals.server_user, new_device)
 		.await?;
 
 	let room_id = create_room(services, base, token).await?;

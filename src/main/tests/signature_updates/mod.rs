@@ -9,7 +9,7 @@ use tuwunel_core::{
 	utils::{ReadyExt, to_canonical_object},
 };
 use tuwunel_database::{Deserialized, Json, serialize_key};
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use super::server_keys::key_pair;
 
@@ -89,9 +89,14 @@ pub(super) async fn store_device_signer(&self, services: &Services, device: &Dev
 		.create(&self.sender, None, None)
 		.await?;
 
+	let new_device = NewDevice {
+		device_id: Some(device),
+		..Default::default()
+	};
+
 	services
 		.users
-		.create_device(&self.sender, Some(device), (None, None), None, None, None)
+		.create_device(&self.sender, new_device)
 		.await?;
 
 	let key = json!({"user_id": self.sender, "device_id": device,
