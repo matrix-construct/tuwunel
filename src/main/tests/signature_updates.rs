@@ -3,6 +3,9 @@
 #[path = "signature_updates/mod.rs"]
 mod fixture;
 
+#[path = "fixture/obligations.rs"]
+mod obligations;
+
 #[expect(dead_code)] // Only the key pair helper is used here.
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
@@ -16,7 +19,10 @@ use tuwunel_core::{
 use tuwunel_database::{Interfix, Json};
 use tuwunel_service::Services;
 
-use self::fixture::{Fixture, assert_changes, register_appservice};
+use self::{
+	fixture::{Fixture, assert_changes, register_appservice},
+	obligations::drained,
+};
 
 #[test]
 fn signatures_are_canonical_and_foreign_updates_are_private() -> Result {
@@ -57,6 +63,9 @@ async fn exercise(services: &Services) -> Result {
 	fixture.store(services)?;
 
 	services.db["userroomid_joined"].put((&target, room), 1_u64);
+
+	// Startup's handoffs drain first, so no admin-room event lands in a watched appservice queue.
+	drained(services).await;
 	register_appservice(services).await?;
 
 	let before = services.globals.current_count();
