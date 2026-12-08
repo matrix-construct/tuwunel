@@ -1,29 +1,41 @@
 //! Delivers a federated state event whose state brings thousands of members.
 //!
-//! In a public room, five thousand remote joins and sixteen joins of local
-//! users, not yet members, are signed and held as outliers, and the room's last
-//! event, a message, is recorded as having them all in its state. The load
-//! delivers a state event of the creator's on that message through the
-//! federation handler, so resolving the room's state against it adds every held
-//! member.
+//! A public room names a predecessor that was never created, where sixteen
+//! local users, not yet members, hold a tag and an `m.direct` list naming it.
+//! Five thousand remote joins and those sixteen local ones are signed and held
+//! as outliers, and the room's last event, a message, is recorded as having
+//! them all in its state. The load delivers a state event of the creator's on
+//! that message through the federation handler, so resolving the room's state
+//! against it adds every held member, and their replay copies the local users'
+//! predecessor data.
 //!
 //! The write counters' growth over the delivery is divided by the state cells
 //! it adds.
 
-use std::{borrow::Borrow, iter::once, sync::Arc, time::Instant};
+use std::{borrow::Borrow, future::ready, iter::once, sync::Arc, time::Instant};
 
 use futures::{StreamExt, TryStreamExt};
+use serde_json::{Map, Value, json};
 use tuwunel_core::{
 	Err, Result,
 	arrayvec::ArrayString,
 	err,
+	result::NotFound,
 	ruma::{
 		CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-		RoomVersionId, UserId, events::room::message::RoomMessageEventContent, serde::Raw,
+		RoomVersionId, UserId,
+		events::{
+			GlobalAccountDataEventType, RoomAccountDataEventType,
+			room::{
+				create::{PreviousRoom, RoomCreateEventContent},
+				message::RoomMessageEventContent,
+			},
+		},
+		serde::Raw,
 	},
 	utils::{
 		BoolExt,
-		stream::{IterStream, TryWidebandExt},
+		stream::{IterStream, TryBroadbandExt, TryWidebandExt},
 		string::format_array_string,
 	},
 };
@@ -41,7 +53,7 @@ use crate::{
 		observe_holds, peak_rss_field, read_counts, split_holds_within, staging,
 	},
 	observe::observe_backlog,
-	room::{append_event, create_room, create_user},
+	room::{append_event, create_room_with, create_user},
 	spawn_all,
 };
 
@@ -49,7 +61,8 @@ use crate::{
 /// forces.
 const REMOTE: usize = 5000;
 
-/// The local users the delivery's state joins for the first time.
+/// The local users the delivery's state joins for the first time, each with
+/// data in the predecessor.
 const LOCAL: usize = 16;
 
 /// Every member the delivery's state adds.
@@ -61,6 +74,9 @@ const CELLS: usize = REPLAYED + 1;
 
 /// Members joined once the delivery's state is in, the creator included.
 const AFTER_DELIVERY: usize = REPLAYED + 1;
+
+/// The tag each local first-joiner holds on the predecessor.
+const TAG: &str = "u.bench";
 
 const ANCHOR_TYPE: &str = "org.tuwunel.bench.anchor";
 
@@ -104,6 +120,10 @@ pub(crate) async fn federated_replay(services: &Arc<Services>) -> Result<String>
 
 	expect_joined(services, &room_id, AFTER_DELIVERY).await?;
 
+	if !copied(services, &room_id, &locals).await? {
+		return Err!("A local first-joiner lacks a copy of the predecessor's data.");
+	}
+
 	let positions = join_positions(services, &room_id, replayed(&locals)).await?;
 	let (members, others) = split_holds_within(&holds, started, ended, &positions);
 
@@ -144,10 +164,30 @@ impl Fixture {
 	#[tracing::instrument(level = "debug", skip_all)]
 	async fn build(services: &Services) -> Result<Self> {
 		let creator = create_user(services, "creator").await?;
-		let room_id = create_room(services, &creator).await?;
+		let server = services.globals.server_name();
+		let predecessor = RoomId::parse(format!("!predecessor:{server}"))?;
+		let create = RoomCreateEventContent {
+			predecessor: Some(PreviousRoom::new(predecessor.clone(), None)),
+			..RoomCreateEventContent::new_v11()
+		};
+
+		let room_id = create_room_with(services, &creator, create).await?;
+
+		// Each is the whole event, as a client's own write stores it.
+		let counterpart = creator.as_str();
+		let tag = json!({ "type": "m.tag", "content": { "tags": { TAG: {} } } });
+		let direct = json!({ "type": "m.direct", "content": { counterpart: [predecessor] } });
+		let local = async |index: usize| {
+			let user = create_user(services, &localpart('p', index)).await?;
+
+			give_predecessor_data(services, &predecessor, &user, &tag, &direct).await?;
+
+			Ok(user)
+		};
+
 		let locals: Vec<OwnedUserId> = (0..LOCAL)
 			.try_stream()
-			.wide_and_then(async |index| create_user(services, &localpart('p', index)).await)
+			.wide_and_then(local)
 			.try_collect()
 			.await?;
 
@@ -185,6 +225,33 @@ impl Fixture {
 
 fn localpart(letter: char, index: usize) -> Localpart {
 	format_array_string(format_args!("{letter}{index:02}"))
+}
+
+/// Gives `user` the predecessor's tag and `m.direct` list.
+///
+/// Each of `tag` and `direct` is a whole account-data event, its `type` and its
+/// `content`.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn give_predecessor_data(
+	services: &Services,
+	predecessor: &RoomId,
+	user: &UserId,
+	tag: &Value,
+	direct: &Value,
+) -> Result {
+	let direct_type = GlobalAccountDataEventType::Direct
+		.to_cow_str()
+		.into();
+
+	services
+		.account_data
+		.update(Some(predecessor), user, RoomAccountDataEventType::Tag, tag)
+		.await?;
+
+	services
+		.account_data
+		.update(None, user, direct_type, direct)
+		.await
 }
 
 fn replayed(locals: &[OwnedUserId]) -> impl Iterator<Item = Result<OwnedUserId>> + Send + '_ {
@@ -283,4 +350,55 @@ async fn expect_joined(services: &Services, room_id: &RoomId, expected: usize) -
 	BoolExt::ok_or_else(joined == u64::try_from(expected)?, || {
 		err!("The room has {joined} members joined, not {expected}.")
 	})
+}
+
+/// Reports whether each of `users` holds the predecessor's tag in the room and
+/// an `m.direct` list naming the room.
+///
+/// A user missing either does not; a failed read fails the check.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn copied<'a, Users>(services: &Services, room_id: &RoomId, users: Users) -> Result<bool>
+where
+	Users: IntoIterator<Item = &'a OwnedUserId> + Send,
+	Users::IntoIter: Send,
+{
+	users
+		.into_iter()
+		.try_stream()
+		.broad_and_then(async |user| holds_copies(services, room_id, user).await)
+		.try_all(ready)
+		.await
+}
+
+/// Reports whether `user` holds the predecessor's tag in the room and an
+/// `m.direct` list naming the room.
+async fn holds_copies(services: &Services, room_id: &RoomId, user: &UserId) -> Result<bool> {
+	let tags: Option<Value> = services
+		.account_data
+		.get_room(room_id, user, RoomAccountDataEventType::Tag)
+		.await
+		.optional()?;
+
+	let tagged = tags.is_some_and(|tags| tags["content"]["tags"][TAG].is_object());
+
+	Ok(tagged && lists_room(services, room_id, user).await?)
+}
+
+/// Reports whether one of `user`'s `m.direct` lists names the room.
+async fn lists_room(services: &Services, room_id: &RoomId, user: &UserId) -> Result<bool> {
+	let direct: Option<Value> = services
+		.account_data
+		.get_global(user, GlobalAccountDataEventType::Direct)
+		.await
+		.optional()?;
+
+	Ok(direct.is_some_and(|direct| {
+		direct["content"]
+			.as_object()
+			.into_iter()
+			.flat_map(Map::values)
+			.filter_map(Value::as_array)
+			.flatten()
+			.any(|listed| listed.as_str() == Some(room_id.as_str()))
+	}))
 }
