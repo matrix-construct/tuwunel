@@ -28,11 +28,14 @@ use crate::{
 		},
 	},
 	migrations::{
-		injectivity::{CACHE_CLEARED, SUPERSEDED, fix},
+		injectivity::{CACHE_CLEARED, SUPERSEDED, fix, settled_before},
+		markers::get as marker_payload,
 		migrations,
 	},
 	test_utils::fixture,
 };
+
+mod namespace;
 
 type Counts = [u64; SHAPES.len()];
 type Contents = BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>;
@@ -108,7 +111,7 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 		.is_none()
 	);
 
-	assert_eq!(stamp(db), Some(Outcome::clean()));
+	assert_eq!(stamp(db).await, Some(Outcome::clean()));
 	assert_eq!(Outcome::decode(&global.get(MARKER).await?), Some(Outcome::clean()));
 	global.remove(MARKER);
 
@@ -129,7 +132,7 @@ async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 
 	assert!(secondary.engine.is_secondary());
 	assert!(run(&secondary, repair).await.is_none());
-	assert!(stamp(&secondary).is_none());
+	assert!(stamp(&secondary).await.is_none());
 	assert_eq!(Outcome::decode(&secondary["global"].get(MARKER).await?), Some(Outcome::clean()));
 	assert_eq!(calls.get(), 4);
 	let rejected =
@@ -645,7 +648,7 @@ fn marker_decode_contract() -> Result {
 		.expect_err("a settlement carries no residue");
 
 	// A legacy decline record must never read as this repair's completion.
-	assert_ne!(MARKER, "fix_short_injectivity");
+	assert_ne!(MARKER.name, SUPERSEDED.name);
 	assert!(Outcome::decode(b"").is_none());
 	assert!(Outcome::decode(b"declined").is_none());
 	assert!(Outcome::decode(br#"{"version":2,"status":"clean","counts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"samples":[],"truncated":false}"#).is_none());

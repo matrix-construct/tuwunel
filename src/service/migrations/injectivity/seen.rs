@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Result, async_noinline, debug_warn, err, implement, info, result::NotFound,
-	smallvec::SmallVec, utils::TryReadyExt, warn,
+	Err, Result, async_noinline, debug_warn, err, implement, info, smallvec::SmallVec,
+	utils::TryReadyExt, warn,
 };
-use tuwunel_database::{Database, Json, Txn, keyval::ValBuf, serialize_key, serialize_val};
+use tuwunel_database::{Database, Json, keyval::ValBuf, serialize_val};
 
 use self::{
 	identity::{cleanup, repair as repair_identities},
@@ -18,6 +18,10 @@ use crate::{
 		identity::consistent,
 		references::References,
 	},
+	migrations::markers::{
+		COMPATIBLE, Marker, get as marker_payload, stage as stage_marker,
+		storage as marker_storage,
+	},
 };
 
 mod identity;
@@ -29,7 +33,7 @@ mod tests;
 type Samples = SmallVec<[Sample; 1]>;
 type Observed = (Outcome, Uncertain);
 
-pub(super) const MARKER: &str = "repair_short_injectivity_seen";
+pub(crate) const MARKER: &Marker = &Marker::new("repair_short_injectivity_seen", COMPATIBLE);
 const VERSION: u8 = 1;
 const SAMPLE_LIMIT: usize = 4;
 const IDENTITY_LIMIT: usize = 128;
@@ -152,7 +156,7 @@ impl TryFrom<u8> for Shape {
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn settle(services: &Services) -> bool {
 	stands(&services.db, async || {
-		services.server.progress.begin(MARKER);
+		services.server.progress.begin(MARKER.name);
 		consistent(services).await
 	})
 	.await
@@ -184,9 +188,10 @@ pub(super) async fn run(
 /// The record is written and synced before it counts. A read-only open or a
 /// failed write or sync returns `None` and leaves completion unestablished.
 #[tracing::instrument(level = "debug", skip_all)]
-pub(super) fn stamp(db: &Database) -> Option<Outcome> {
+pub(super) async fn stamp(db: &Database) -> Option<Outcome> {
 	Boundary::writable(db)?
 		.stamp(Status::Clean)
+		.await
 		.inspect_err(|error| {
 			warn!(%error, "Injectivity clean stamp failed; completion remains unestablished.");
 		})
@@ -343,6 +348,7 @@ async fn stands(db: &Database, check: impl AsyncFnOnce() -> Result<bool>) -> boo
 
 	boundary
 		.stamp(Status::Superseded)
+		.await
 		.inspect(|_| {
 			info!("Short id families verified; the superseded repair's settlement stands.");
 		})
@@ -371,10 +377,8 @@ async fn attempt(
 	repair: impl AsyncFnOnce() -> Result<Outcome>,
 ) -> Result<Option<Outcome>> {
 	let db = self.db;
-	let recorded = db["global"]
-		.get(MARKER)
-		.await
-		.present()?
+	let recorded = marker_payload(db, MARKER)
+		.await?
 		.as_deref()
 		.and_then(Outcome::decode);
 
@@ -394,7 +398,7 @@ async fn attempt(
 	let bytes = outcome.encode()?;
 
 	db.engine.sync()?;
-	self.record(bytes)?;
+	self.record(&bytes).await?;
 	if outcome.status == Status::Unfinished {
 		debug_warn!(
 			?outcome.counts,
@@ -410,20 +414,20 @@ async fn attempt(
 
 #[implement(Boundary, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
-fn stamp(&self, status: Status) -> Result<Outcome> {
+async fn stamp(&self, status: Status) -> Result<Outcome> {
 	let outcome = Outcome { status, ..Outcome::clean() };
 
-	self.record(outcome.encode()?)?;
+	self.record(&outcome.encode()?).await?;
 
 	Ok(outcome)
 }
 
 #[implement(Boundary, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
-fn record(&self, bytes: ValBuf) -> Result {
-	let key = serialize_key((MARKER,))?;
+async fn record(&self, bytes: &[u8]) -> Result {
+	let storage = marker_storage(self.db).await?;
 
-	Txn::insert(&self.db["global"], [(key, bytes)])
+	stage_marker(self.db, self.db.txn(), storage, MARKER, bytes)
 		.try_execute()
 		.map_err(Into::into)
 }

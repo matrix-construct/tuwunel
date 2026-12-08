@@ -8,15 +8,20 @@
 
 mod seen;
 
-use tuwunel_core::result::NotFound;
+use futures::TryStreamExt;
+use tuwunel_core::{Result, utils::IterStream, warn};
 use tuwunel_database::Database;
 
-use self::seen::{MARKER, repair, run, settle, stamp};
+pub(crate) use self::seen::MARKER;
+use self::seen::{repair, run, settle, stamp};
+use super::markers::{
+	COMPATIBLE, Marker, get as marker_payload, present as stamped, stamp as stamp_marker,
+};
 use crate::Services;
 
-const SUPERSEDED: &str = "fix_short_injectivity";
-const CACHE_CLEARED: &str = "clear_auth_chain_cache";
-const LEGACY: [&str; 2] = [SUPERSEDED, CACHE_CLEARED];
+pub(crate) const SUPERSEDED: &Marker = &Marker::new("fix_short_injectivity", COMPATIBLE);
+pub(crate) const CACHE_CLEARED: &Marker = &Marker::new("clear_auth_chain_cache", COMPATIBLE);
+const LEGACY: [&Marker; 2] = [SUPERSEDED, CACHE_CLEARED];
 
 /// Records a fresh database without scanning its populations.
 ///
@@ -24,16 +29,23 @@ const LEGACY: [&str; 2] = [SUPERSEDED, CACHE_CLEARED];
 /// sync never certifies it. Legacy markers for older binaries follow only a
 /// certified record, so a database whose stamp fails stays eligible on the next
 /// start.
-pub(super) fn mark_clean(services: &Services) {
-	if stamp(&services.db).is_none() {
-		return;
+///
+/// # Errors
+///
+/// Returns the error of a legacy marker's stamp, which runs only after the
+/// record is certified.
+pub(super) async fn mark_clean(services: &Services) -> Result {
+	let db = &services.db;
+
+	if stamp(db).await.is_none() {
+		return Ok(());
 	}
 
-	let global = &services.db["global"];
-
-	for marker in LEGACY {
-		global.insert(marker, []);
-	}
+	LEGACY
+		.into_iter()
+		.try_stream()
+		.try_for_each(|marker| stamp_marker(db, marker))
+		.await
 }
 
 /// Repairs an eligible database without making repair failures fatal to startup.
@@ -51,12 +63,12 @@ pub(super) async fn fix(services: &Services) {
 	}
 
 	run(db, async || {
-		services.server.progress.begin(MARKER);
+		services.server.progress.begin(MARKER.name);
 		repair(services).await
 	})
 	.await;
 
-	if db["global"].get(MARKER).await.is_ok() {
+	if stamped(db, MARKER).await.unwrap_or_default() {
 		stamp_legacy(services).await;
 	}
 }
@@ -70,32 +82,36 @@ pub(super) async fn fix(services: &Services) {
 /// build that stamped the legacy markers before attempting this repair leaves
 /// the same form when its attempt ended early, and nothing tells the two apart.
 async fn settled_before(db: &Database) -> bool {
-	let global = &db["global"];
-
-	global.get(MARKER).await.is_missing()
-		&& global.get(CACHE_CLEARED).await.is_ok()
-		&& global
-			.get(SUPERSEDED)
-			.await
-			.as_deref()
-			.is_ok_and(<[u8]>::is_empty)
+	matches!(stamped(db, MARKER).await, Ok(false))
+		&& matches!(stamped(db, CACHE_CLEARED).await, Ok(true))
+		&& matches!(marker_payload(db, SUPERSEDED).await, Ok(Some(payload)) if payload.is_empty())
 }
 
 /// Writes each absent legacy marker so a rollback never reruns the old repair.
 ///
 /// Releases before this repair gate their own scan on the marker's presence
 /// alone. Existing values, decline records included, are kept, and a failed
-/// read never counts as absence.
+/// read never counts as absence. A stamp that returns an error is logged, and
+/// the marker stays absent for the next start.
 async fn stamp_legacy(services: &Services) {
-	if services.db.engine.is_read_only() {
+	let db = &services.db;
+
+	if db.engine.is_read_only() {
 		return;
 	}
 
-	let global = &services.db["global"];
-
 	for marker in LEGACY {
-		if global.get(marker).await.is_missing() {
-			global.insert(marker, []);
-		}
+		stamp_absent(db, marker).await;
 	}
+}
+
+async fn stamp_absent(db: &Database, marker: &Marker) {
+	if !matches!(stamped(db, marker).await, Ok(false)) {
+		return;
+	}
+
+	stamp_marker(db, marker)
+		.await
+		.inspect_err(|error| warn!(%marker, %error, "Legacy injectivity marker failed to stamp"))
+		.ok();
 }

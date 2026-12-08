@@ -8,10 +8,10 @@
 //! ignores its stored class; the class tells a build that does not know it how
 //! to treat the database.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, iter::once, ops::Deref, sync::Arc};
 
 use tuwunel_core::{Err, Result, result::NotFound, warn};
-use tuwunel_database::{Database, Map};
+use tuwunel_database::{Database, Handle, Map, Txn, keyval::ValBuf};
 
 use super::{
 	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, CLEAR_SERVERNAME_STATUS,
@@ -20,7 +20,7 @@ use super::{
 	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MIGRATE_PROFILE_KEYS,
 	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
 	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID, SHA256_MEDIA,
-	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, redactions, token_expiry,
+	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, injectivity, redactions, token_expiry,
 };
 
 #[cfg(test)]
@@ -75,6 +75,15 @@ pub(crate) enum Storage {
 	Namespace,
 }
 
+/// Exposes a stored marker's payload, without a namespaced row's class byte.
+///
+/// It keeps the read's pinned value, so the payload is never copied; the
+/// offset never exceeds the value's length.
+pub(crate) struct Payload<'a> {
+	handle: Handle<'a>,
+	offset: usize,
+}
+
 const COLUMN: &str = "stepid_marker";
 
 const LAYOUT: &[u8] = b"marker_layout";
@@ -111,6 +120,9 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	SPLIT_CONDUIT_HIGHLIGHT,
 	IMPORTED_CONDUIT_KNOCKS,
 	REBUILD_THREAD_ACTIVITY,
+	injectivity::MARKER,
+	injectivity::SUPERSEDED,
+	injectivity::CACHE_CLEARED,
 ];
 
 /// Reports whether a migration step has stamped its marker.
@@ -126,6 +138,31 @@ pub(crate) async fn present(db: &Database, marker: &Marker) -> Result<bool> {
 		.await
 		.present()
 		.map(|stamp| stamp.is_some())
+}
+
+/// Reads the payload a migration step stored with its marker.
+///
+/// Only the storage the database's layout names is read, as for [`present`],
+/// and a namespaced record's class byte is stripped.
+///
+/// # Errors
+///
+/// A namespaced record without its class byte, which only damage leaves, and
+/// any failed read other than a missing record.
+pub(crate) async fn get<'a>(db: &'a Database, marker: &Marker) -> Result<Option<Payload<'a>>> {
+	let storage = storage(db).await?;
+
+	map(db, storage)
+		.get(marker.name)
+		.await
+		.present()?
+		.map(|handle| match storage {
+			| Storage::Loose => Ok(Payload { handle, offset: 0 }),
+			| Storage::Namespace if handle.is_empty() =>
+				Err!(Database("Migration marker {marker} has no class byte")),
+			| Storage::Namespace => Ok(Payload { handle, offset: 1 }),
+		})
+		.transpose()
 }
 
 /// Records that a migration step has run, in the storage the database's layout
@@ -150,6 +187,33 @@ pub(crate) async fn stamp(db: &Database, marker: &Marker) -> Result {
 	map(db, storage).insert(marker.name, class.as_slice());
 
 	Ok(())
+}
+
+/// Queues a migration step's marker with its payload in a transaction.
+///
+/// The record goes to the storage given, read once by a caller that stages
+/// several; a namespaced record carries the marker's class byte before the
+/// payload. Nothing is written until the transaction executes.
+///
+/// # Panics
+///
+/// Panics when the marker is not registered, or is registered with another
+/// class, as [`stamp`] does.
+pub(crate) fn stage(
+	db: &Database,
+	txn: Txn,
+	storage: Storage,
+	marker: &Marker,
+	payload: &[u8],
+) -> Txn {
+	assert_registered(marker);
+
+	let column = map(db, storage);
+
+	match storage {
+		| Storage::Loose => staged(txn, column, marker.name, payload),
+		| Storage::Namespace => staged(txn, column, marker.name, classed(marker, payload)),
+	}
 }
 
 /// Reads which storage this database keeps tuwunel's migration markers in.
@@ -259,6 +323,13 @@ impl TryFrom<u8> for Class {
 	}
 }
 
+impl Deref for Payload<'_> {
+	type Target = [u8];
+
+	#[inline]
+	fn deref(&self) -> &Self::Target { &self.handle[self.offset..] }
+}
+
 /// Exposes the marker's name as the raw key its loose stamp is written under.
 ///
 /// It lets a test plant or clear a loose stamp under a typed marker directly.
@@ -288,4 +359,18 @@ fn registered(name: &[u8]) -> Option<&'static Marker> {
 		.iter()
 		.copied()
 		.find(|known| known.name.as_bytes() == name)
+}
+
+fn staged<Value>(mut txn: Txn, map: &Map, key: &str, value: Value) -> Txn
+where
+	Value: AsRef<[u8]>,
+{
+	txn.insert_raw(map, key, value);
+	txn
+}
+
+fn classed(marker: &Marker, payload: &[u8]) -> ValBuf {
+	once(u8::from(marker.class))
+		.chain(payload.iter().copied())
+		.collect()
 }

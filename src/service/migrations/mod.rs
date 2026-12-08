@@ -468,7 +468,7 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 		.try_for_each(|marker| stamp_marker(db, marker))
 		.await?;
 
-	mark_clean_injectivity(services);
+	mark_clean_injectivity(services).await?;
 
 	// Create the admin room and server user on first run
 	if services.config.admin.room.create {
