@@ -100,9 +100,11 @@ pub struct Local<'a> {
 /// Builds, signs, validates, and persists a locally authored room event.
 ///
 /// The caller's state guard serializes state derivation and advancement while
-/// the event is inserted into the accepted timeline. Federation enqueue occurs
-/// after persistence, so its failure can be returned after the event and room
-/// state have already been stored.
+/// the event is inserted into the accepted timeline. A timeline effect's
+/// failure can be returned after the event and room state are stored. The
+/// event's federation record commits with it, or in a write of its own when
+/// another path placed the event first, and delivery to the room's servers
+/// runs later from that record.
 #[implement(super::Service)]
 pub fn build_and_append_pdu<'a>(
 	&'a self,
@@ -144,8 +146,7 @@ pub fn build_and_append_pdu_with<'a>(
 /// An outer error means the event has no live timeline row after the failure;
 /// a backfilled copy is history this send never appended, so it counts as none.
 /// An inner error comes from work done after the event entered the timeline,
-/// such as its side effects or federation enqueue, so the event exists under
-/// the returned ID.
+/// such as its side effects, so the event exists under the returned ID.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "build_and_append"
@@ -487,9 +488,11 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 /// Under the event's room's state guard, validates and persists an event built
 /// by `create_hash_and_sign_event`.
 ///
-/// The event is checked, signed by the room's policy server, and stored before
-/// it is queued for federation, so a queueing failure is returned for an event
-/// already in the room.
+/// The event is checked and signed by the room's policy server before it is
+/// stored. A fresh append stores it with its federation record, so an error
+/// from a timeline effect after storage is returned for an event already in the
+/// room; an event another path placed first gets the record in a write of its
+/// own.
 #[implement(super::Service)]
 // cross-crate codegen firewall, size firewall
 #[async_noinline]
