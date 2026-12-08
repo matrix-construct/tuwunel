@@ -488,8 +488,16 @@ pub(crate) fn backlog_fields(last_return: Option<Instant>, backlog: &Backlog) ->
 	}
 }
 
-/// Returns the holds of permits both dispatched and retired inside a window.
-pub(crate) fn holds_within(holds: &Holds, from: Instant, to: Instant) -> Vec<Hold> {
+/// Splits the holds of permits both dispatched and retired inside a window
+/// into those numbered in `ids` and the others.
+///
+/// A dispatch at `from` or a retirement at `to` counts as inside.
+pub(crate) fn split_holds_within(
+	holds: &Holds,
+	from: Instant,
+	to: Instant,
+	ids: &BTreeSet<u64>,
+) -> (Vec<Hold>, Vec<Hold>) {
 	let dispatched_after = |hold: &Hold| {
 		hold.retired
 			.checked_sub(hold.held)
@@ -502,7 +510,7 @@ pub(crate) fn holds_within(holds: &Holds, from: Instant, to: Instant) -> Vec<Hol
 		.iter()
 		.filter(|hold| hold.retired <= to && dispatched_after(hold))
 		.copied()
-		.collect()
+		.partition(|hold| ids.contains(&hold.id))
 }
 
 /// Returns the time from the first dispatch to the last retirement of `holds`,

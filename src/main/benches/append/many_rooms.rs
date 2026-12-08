@@ -13,9 +13,7 @@ use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
 	itertools::Itertools,
-	ruma::{
-		OwnedRoomId, OwnedUserId, RoomId, UserId, events::room::message::RoomMessageEventContent,
-	},
+	ruma::{OwnedRoomId, OwnedUserId, events::room::message::RoomMessageEventContent},
 	utils::stream::{IterStream, TryBroadbandExt},
 };
 use tuwunel_matrix::pdu::PduBuilder;
@@ -27,7 +25,7 @@ use crate::{
 		peak_rss_field, read_counts, split_holds, throughput_fields, window,
 	},
 	observe::{drain_after, opening_since, sync_latencies},
-	room::{Appended, create_room, create_user, join_room, quiet_client, timed_append},
+	room::{Counted, counted_append, create_room, create_user, join_room, quiet_client},
 	spawn_all,
 };
 
@@ -48,12 +46,6 @@ type Owner = (OwnedUserId, Rooms);
 
 /// Every sender sends the same message in a given round.
 type Contents = Arc<[RoomMessageEventContent]>;
-
-struct Sent {
-	count: u64,
-	started: Instant,
-	returned: Instant,
-}
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn many_rooms(
@@ -176,34 +168,16 @@ async fn send(
 	rooms: Rooms,
 	contents: Contents,
 	start: Arc<Barrier>,
-) -> Result<Vec<Sent>> {
+) -> Result<Vec<Counted>> {
 	start.wait().await;
 
 	contents
 		.iter()
 		.cartesian_product(&rooms)
 		.try_stream()
-		.and_then(async |(content, room_id)| send_one(&services, &sender, room_id, content).await)
+		.and_then(async |(content, room_id)| {
+			counted_append(&services, room_id, &sender, PduBuilder::timeline(content)).await
+		})
 		.try_collect()
 		.await
-}
-
-#[tracing::instrument(level = "trace", skip_all)]
-async fn send_one(
-	services: &Services,
-	sender: &UserId,
-	room_id: &RoomId,
-	content: &RoomMessageEventContent,
-) -> Result<Sent> {
-	let Appended { event_id, started, returned, .. } =
-		timed_append(services, room_id, sender, PduBuilder::timeline(content)).await?;
-
-	let count = services
-		.timeline
-		.get_pdu_id(&event_id)
-		.await?
-		.pdu_count()
-		.into_unsigned();
-
-	Ok(Sent { count, started, returned })
 }

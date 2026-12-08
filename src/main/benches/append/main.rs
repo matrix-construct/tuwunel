@@ -38,6 +38,7 @@ use std::{
 	env::{VarError, var},
 	net::TcpListener,
 	ops::RangeInclusive,
+	panic::resume_unwind,
 	str::FromStr,
 	sync::Arc,
 };
@@ -205,6 +206,22 @@ where
 	});
 
 	set
+}
+
+/// Waits for the task of a set holding one, and returns its output.
+///
+/// A panic in the task is raised again here.
+pub(crate) async fn join_one<Output>(mut set: JoinSet<Output>) -> Output
+where
+	Output: 'static,
+{
+	set.join_next()
+		.map(|joined| {
+			joined
+				.expect("one task was spawned")
+				.unwrap_or_else(|error| resume_unwind(error.into_panic()))
+		})
+		.await
 }
 
 impl Workload {

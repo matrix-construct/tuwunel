@@ -15,14 +15,11 @@
 use std::{
 	collections::BTreeSet,
 	iter::once,
-	panic::resume_unwind,
 	sync::Arc,
 	time::{Duration, Instant},
 };
 
-use futures::{
-	FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::try_unfold,
-};
+use futures::{StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::try_unfold};
 use serde_json::json;
 use tuwunel_core::{
 	Err, Result, err,
@@ -42,6 +39,7 @@ use tuwunel_service::Services;
 
 use crate::{
 	client::{Client, register},
+	join_one,
 	large_thread::{Replies, replies},
 	measure::{
 		OwnHolds, backlog_fields, between, growth_fields, latency_fields, latency_max_fields,
@@ -304,7 +302,7 @@ async fn redact_one(
 ) -> Result<(Removed, OwnedEventId)> {
 	let Fixture { services, base, room_id, creator, .. } = fixture;
 	let task = redact(Arc::clone(services), room_id.clone(), creator.clone(), target.to_owned());
-	let mut redacting = spawn_all(services, once(task));
+	let redacting = spawn_all(services, once(task));
 	let token = reader_token(index);
 	let reader = Client { services, base, token: &token };
 	let path: ReceiptPath =
@@ -319,12 +317,7 @@ async fn redact_one(
 			.await
 	};
 
-	let appended = redacting.join_next().map(|joined| {
-		joined
-			.expect("one redaction was spawned")
-			.unwrap_or_else(|error| resume_unwind(error.into_panic()))
-	});
-
+	let appended = join_one(redacting);
 	let (Appended { event_id, started, returned, .. }, receipt) =
 		try_join(appended, receipt).await?;
 

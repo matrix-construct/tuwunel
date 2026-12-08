@@ -38,6 +38,16 @@ pub(crate) struct Appended {
 	pub(crate) returned: Instant,
 }
 
+/// One timed append's count, and when it started and returned.
+///
+/// The count is the event's sequence number, so it tells the event's own
+/// permit from the others.
+pub(crate) struct Counted {
+	pub(crate) count: u64,
+	pub(crate) started: Instant,
+	pub(crate) returned: Instant,
+}
+
 /// Creates an active local account named `localpart`.
 ///
 /// The account has no device or access token; a client that sends requests is
@@ -77,10 +87,22 @@ pub(crate) async fn quiet_client<'a>(
 /// The creator holds power level 100, so it may send any state the
 /// workloads send.
 pub(crate) async fn create_room(services: &Services, creator: &UserId) -> Result<OwnedRoomId> {
+	create_room_with(services, creator, RoomCreateEventContent::new_v11()).await
+}
+
+/// Creates a public room as `create_room` does, its create event's content
+/// taken from `create`.
+///
+/// The room's version is 11 whatever `create` names.
+pub(crate) async fn create_room_with(
+	services: &Services,
+	creator: &UserId,
+	create: RoomCreateEventContent,
+) -> Result<OwnedRoomId> {
 	let room_id = RoomId::new_v1(services.globals.server_name());
 	let create = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,
-		..RoomCreateEventContent::new_v11()
+		..create
 	};
 
 	let power_levels = RoomPowerLevelsEventContent {
@@ -145,6 +167,28 @@ pub(crate) async fn append_event(
 	timed_append(services, room_id, sender, builder)
 		.map_ok(|appended| appended.event_id)
 		.await
+}
+
+/// Appends one event as `timed_append` does, then reads its count.
+///
+/// The read follows the append's return, outside its clock.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn counted_append(
+	services: &Services,
+	room_id: &RoomId,
+	sender: &UserId,
+	builder: PduBuilder,
+) -> Result<Counted> {
+	let Appended { event_id, started, returned, .. } =
+		timed_append(services, room_id, sender, builder).await?;
+
+	let count = services
+		.timeline
+		.get_pdu_id(&event_id)
+		.map_ok(|pdu_id| pdu_id.pdu_count().into_unsigned())
+		.await?;
+
+	Ok(Counted { count, started, returned })
 }
 
 /// Builds and appends one event under the room's state lock, timing the append

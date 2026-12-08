@@ -38,8 +38,8 @@ use tuwunel_service::{
 
 use crate::{
 	measure::{
-		Hold, Staging, growth_fields, hold_span, holds_within, latency_fields, observe_holds,
-		peak_rss_field, read_counts, staging,
+		Staging, growth_fields, hold_span, latency_fields, observe_holds, peak_rss_field,
+		read_counts, split_holds_within, staging,
 	},
 	observe::{opening_since, sync_latencies},
 	room::{create_room, create_user, quiet_client},
@@ -57,10 +57,10 @@ const SEED_TYPE: &str = "org.tuwunel.bench.seed";
 
 /// Each held event names its sender, the state cell it will occupy (its type
 /// and state key) and its content.
-type Held = (OwnedUserId, StateEventType, StateKey, PduBuilder);
+pub(crate) type Held = (OwnedUserId, StateEventType, StateKey, PduBuilder);
 
 /// The room's full state after the join holds one event per state cell.
-type State = Vec<(ShortStateKey, OwnedEventId)>;
+pub(crate) type State = Vec<(ShortStateKey, OwnedEventId)>;
 
 /// A forced member's user id, `@m0000:remote.invalid`, fits inline.
 type UserIdBuf = SmallString<[u8; 32]>;
@@ -110,10 +110,8 @@ pub(crate) async fn large_join(services: &Arc<Services>, base: &str) -> Result<S
 		return Err!("The install left {joined} members joined, not {MEMBERS} and the creator.");
 	}
 
-	let positions = member_positions(services, &room_id).await?;
-	let (members, others): (Vec<Hold>, Vec<Hold>) = holds_within(&holds, started, ended)
-		.into_iter()
-		.partition(|hold| positions.contains(&hold.id));
+	let positions = join_positions(services, &room_id, (0..MEMBERS).map(member)).await?;
+	let (members, others) = split_holds_within(&holds, started, ended, &positions);
 
 	if members.len() != MEMBERS {
 		return Err!("The install timed {} member permits, not {MEMBERS}.", members.len());
@@ -141,15 +139,7 @@ pub(crate) async fn large_join(services: &Arc<Services>, base: &str) -> Result<S
 }
 
 fn held(creator: &UserId) -> Result<impl Iterator<Item = Result<Held>> + '_> {
-	let members = (0..MEMBERS).map(|index| {
-		let user = member(index)?;
-		let state_key: StateKey = user.as_str().into();
-		let content = RoomMemberEventContent::new(MembershipState::Join);
-		let builder = PduBuilder::state(user.as_str(), &content);
-
-		Ok((user, StateEventType::RoomMember, state_key, builder))
-	});
-
+	let members = (0..MEMBERS).map(|index| member(index).map(joining));
 	let content = Raw::new(&CanonicalJsonObject::new())?;
 	let seeds = (0..SEEDS).map(move |index| {
 		let state_key: StateKey = to_small_string(index);
@@ -168,17 +158,28 @@ fn held(creator: &UserId) -> Result<impl Iterator<Item = Result<Held>> + '_> {
 
 /// Returns the forced member numbered `index`, `@m0000:remote.invalid` for the
 /// first.
-fn member(index: usize) -> Result<OwnedUserId> {
+pub(crate) fn member(index: usize) -> Result<OwnedUserId> {
 	let user: UserIdBuf = format_small_string(format_args!("@m{index:04}:{REMOTE}"));
 
 	Ok(UserId::parse(user.as_str())?)
+}
+
+/// Builds `user`'s join, to be held for the member's state cell.
+///
+/// The event is not yet signed; `hold` signs it and stores it as an outlier.
+pub(crate) fn joining(user: OwnedUserId) -> Held {
+	let state_key: StateKey = user.as_str().into();
+	let content = RoomMemberEventContent::new(MembershipState::Join);
+	let builder = PduBuilder::state(user.as_str(), &content);
+
+	(user, StateEventType::RoomMember, state_key, builder)
 }
 
 /// Signs one event on the room's head and stores it as an outlier.
 ///
 /// The head does not move, since nothing is appended, so every held event
 /// shares it.
-async fn hold(
+pub(crate) async fn hold(
 	services: &Services,
 	room_id: &RoomId,
 	(sender, event_type, state_key, builder): Held,
@@ -243,17 +244,25 @@ async fn install(
 	Ok((started, Instant::now()))
 }
 
-/// Returns the join position the install recorded for each forced member.
+/// Returns the join position recorded for each of `users` in the room.
 ///
-/// A forced join records its permit's id as its position, so these are the
-/// ids of the members' permits.
-async fn member_positions(services: &Services, room_id: &RoomId) -> Result<BTreeSet<u64>> {
-	(0..MEMBERS)
-		.try_stream()
-		.broad_and_then(async |index| {
+/// A forced join records its permit's id as its position, so for the members
+/// a state move forced these are the ids of their permits. The first user that
+/// fails to build fails the call.
+pub(crate) async fn join_positions<Users>(
+	services: &Services,
+	room_id: &RoomId,
+	users: Users,
+) -> Result<BTreeSet<u64>>
+where
+	Users: Iterator<Item = Result<OwnedUserId>> + Send,
+{
+	users
+		.stream()
+		.broad_and_then(async |user| {
 			services
 				.state_cache
-				.get_joined_count(room_id, &member(index)?)
+				.get_joined_count(room_id, &user)
 				.await
 		})
 		.try_collect()

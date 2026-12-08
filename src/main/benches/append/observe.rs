@@ -37,7 +37,7 @@ use tuwunel_service::{Services, rooms::search::RoomQuery};
 
 use crate::{
 	client::Client,
-	measure::{Tombstones, obligation_records, tombstones},
+	measure::{Tombstones, between, obligation_records, tombstones},
 	stub::serve as serve_stub,
 };
 
@@ -120,18 +120,30 @@ pub(crate) async fn sync_latencies(
 			return Ok(None);
 		}
 
-		let started = Instant::now();
-		let response = client
-			.get(&format!("sync?timeout=0&since={since}"))
-			.await?;
-
-		let latency = started.elapsed();
+		let (response, latency, _) = sync_once(client, &since).await?;
 
 		Ok(Some((latency, next_batch(response)?)))
 	})
 	.try_collect()
 	.map(|latencies| latencies.and_then(sampled))
 	.await
+}
+
+/// Sends one incremental `/sync` from `since`, and returns the response, how
+/// long the request took and when the response arrived.
+///
+/// The clock covers building the request's path, as the judged `/sync` latency
+/// has always been timed, so the figures stay comparable across sittings; the
+/// caller reads the response after it stops.
+async fn sync_once(client: &Client<'_>, since: &str) -> Result<(Value, Duration, Instant)> {
+	let sent = Instant::now();
+	let response = client
+		.get(&format!("sync?timeout=0&since={since}"))
+		.await?;
+
+	let arrived = Instant::now();
+
+	Ok((response, between(sent, arrived), arrived))
 }
 
 /// Times `m.read` receipts for the room's latest event, until `finished` turns
