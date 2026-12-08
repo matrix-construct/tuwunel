@@ -627,6 +627,10 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::RANDOM
 	},
 	Descriptor {
+		name: "stepid_marker",
+		..descriptor::RANDOM_SMALL
+	},
+	Descriptor {
 		name: "threadactivityid_rootid",
 		key_size_hint: Some(16),
 		..descriptor::SEQUENTIAL_SMALL

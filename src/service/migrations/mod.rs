@@ -68,6 +68,11 @@ mod fix_readreceiptid_readreceipt_duplicates;
 mod fix_referencedevents_missing_sep;
 mod import_conduit_knocks;
 pub(crate) mod injectivity;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "markers are typed from the next commit")
+)]
+mod markers;
 mod migrate_media;
 mod migrate_profile_keys;
 mod moderation;
