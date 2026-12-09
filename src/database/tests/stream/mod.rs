@@ -1,12 +1,14 @@
 mod runs;
+mod seeks;
 
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt, stream::FusedStream};
 use tuwunel_core::{Result, arrayvec::ArrayVec, err};
 
-use self::runs::{
-	a_cold_run_scan_reads_through_the_pool, a_failed_run_scan_ends_without_a_reseek,
+use self::{
+	runs::{a_cold_run_scan_reads_through_the_pool, a_failed_run_scan_ends_without_a_reseek},
+	seeks::{a_failed_seek_ends_the_key_stream, cold_seeks_read_through_the_pool},
 };
 use super::{database_path, open_at};
 use crate::{
@@ -50,12 +52,14 @@ static COLD_VALUE: [u8; 5 * 1024] = [0; 5 * 1024];
 const MAX_ITEMS: usize = 8;
 
 /// Each cold case reads its own map, so no case's reads warm another's rows.
-const COLD_MAPS: [&str; 5] = [
+const COLD_MAPS: [&str; 7] = [
 	"userid_avatarurl",
 	"userid_blurhash",
 	"userid_displayname",
 	"userid_devicelistversion",
 	"userid_dehydrateddevice",
+	"userid_erased",
+	"userid_delayid",
 ];
 
 #[tokio::test]
@@ -68,13 +72,16 @@ async fn cold_cursors_fail_once_or_read_through_the_pool() -> Result {
 
 	// Reopened even after a failure, so the database is removed when it closes.
 	let db = open_at(&path, &["cleanup"]).await?;
-	let [forward, reverse, scanned, failed_runs, pooled_runs] = COLD_MAPS;
+	let [forward, reverse, scanned, failed_runs, pooled_runs, failed_seeks, pooled_seeks] =
+		COLD_MAPS;
 
 	stored?;
 	a_failed_first_seek_is_yielded_once(db.get(forward)?, db.get(reverse)?).await;
 	a_failure_mid_scan_is_yielded_once(db.get(scanned)?).await?;
 	a_failed_run_scan_ends_without_a_reseek(db.get(failed_runs)?).await?;
 	a_cold_run_scan_reads_through_the_pool(db.get(pooled_runs)?).await;
+	a_failed_seek_ends_the_key_stream(db.get(failed_seeks)?).await;
+	cold_seeks_read_through_the_pool(db.get(pooled_seeks)?).await;
 
 	Ok(())
 }

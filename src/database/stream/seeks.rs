@@ -10,6 +10,8 @@ use tuwunel_core::{
 	implement,
 };
 
+#[cfg(test)]
+use super::Moves;
 use super::{RESEEK_AFTER, State, runs::split_run};
 use crate::{KeyBuf, keyval::KeyVal};
 
@@ -78,6 +80,11 @@ pub(crate) fn new(state: State<'a>, first: KeyBuf, keys: I, project: F) -> Self 
 		done: false,
 	}
 }
+
+#[cfg(test)]
+#[implement(Seeks, generics = "<'a, I, F>", params = "<'a, I, F>")]
+#[inline]
+pub(crate) fn moves(&self) -> Moves { self.state.moves }
 
 /// Takes the next key, the first before the caller's, and ends the stream once
 /// none is left.
