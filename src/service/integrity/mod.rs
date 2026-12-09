@@ -21,6 +21,7 @@ pub mod referencedevents;
 pub mod relatesto_typed;
 pub mod roomid_tscount_pducount;
 pub mod roomuserid_joined;
+pub mod roomuserid_privateread;
 mod scan;
 pub mod schema;
 pub(crate) mod short_ids;
@@ -72,6 +73,7 @@ static CHECKS: &[&Check] = &[
 	&roomuserid_joined::CHECK,
 	&referencedevents::CHECK,
 	&readreceiptid_readreceipt::CHECK,
+	&roomuserid_privateread::CHECK,
 	&userroomid_highlightcount::CHECK,
 	&mediaid_user::LEGACY,
 	&mediaid_user::REMOTE,

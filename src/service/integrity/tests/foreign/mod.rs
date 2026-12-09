@@ -2,8 +2,8 @@
 //!
 //! Conduit leaves events without their room and last-read markers in the
 //! highlight-count column, and other origins leave threaded receipts whose keys
-//! omit their thread, redactions unrecorded, and moderation and token expiries in
-//! columns of their own.
+//! omit their thread, private read markers at backfilled positions, redactions
+//! unrecorded, and moderation and token expiries in columns of their own.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,7 @@ use tuwunel_database::{Json, KeyBuf, deserialize_from_slice, serialize_key};
 
 use super::{count, present, room_pdu_id, run, seed_room_state, store, walk};
 use crate::{
+	Services,
 	integrity::{
 		Report,
 		moderation::{Finding as Moderation, entry as moderation_entry, finding as judge},
@@ -559,6 +560,48 @@ fn token_values_classify_against_the_recorded_expiry() -> Result {
 	assert!(matches!(classify(b"@alice:localhost", EXPIRES), Token::Kept));
 	assert!(matches!(classify(&short, EXPIRES), Token::UnparsableValue));
 	assert!(matches!(classify(b"not a user\xFFAAAAAAAAAA", EXPIRES), Token::UnparsableValue));
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn private_reads_report_a_backfilled_position() -> Result {
+	let config = Figment::new().merge(("admin.room.create", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	fresh(services).await?;
+	seed_private_reads(services)?;
+
+	let summary = run(services, "private-reads").await?;
+
+	assert_eq!(summary.counts.get("backfilled-position"), Some(&2));
+	assert_eq!(summary.counts.get("unparsable-value"), Some(&1));
+	assert_eq!(summary.findings(), 3);
+
+	Ok(())
+}
+
+/// Stores a private read marker of each shape the walk tells apart.
+///
+/// Alice's holds backfilled count -5 as the origin stores it, carol's exactly 2^63
+/// under a thread's key, and dave's is too short to read. The other three lie in
+/// the range this server assigns, zero through 2^63 - 1, erin's and frank's at
+/// its ends.
+fn seed_private_reads(services: &Services) -> Result {
+	let reads = &services.db["roomuserid_privateread"];
+	let room = room_id!("!room:localhost");
+	let key = |user: &UserId| serialize_key((room, user));
+
+	reads.insert(&key(user_id!("@alice:localhost"))?, (u64::MAX - 4).to_be_bytes());
+	reads.put((room, user_id!("@bob:localhost")), (7_u64, 1_u64));
+	reads.put((room, user_id!("@carol:localhost"), "main"), (1_u64 << 63, 1_u64));
+	reads.insert(&key(user_id!("@dave:localhost"))?, b"\x01");
+	reads.insert(&key(user_id!("@erin:localhost"))?, 0_u64.to_be_bytes());
+	reads.insert(&key(user_id!("@frank:localhost"))?, (u64::MAX >> 1).to_be_bytes());
 
 	Ok(())
 }

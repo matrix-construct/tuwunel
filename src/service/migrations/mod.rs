@@ -259,6 +259,7 @@ static RERUNS: &[(&str, Rerun)] = &[
 	("joined-keys", Refuse(UNVERIFIED)),
 	("referenced-events", Refuse(UNVERIFIED)),
 	("read-receipts", Refuse(UNVERIFIED)),
+	("private-reads", Refuse(NO_REPAIR)),
 	("highlight-keys", Clear(&[SPLIT_CONDUIT_HIGHLIGHT])),
 	("media-uploader-keys", Refuse(UNVERIFIED)),
 	("remote-media-uploaders", Refuse(UNVERIFIED)),
