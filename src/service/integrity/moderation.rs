@@ -2,7 +2,7 @@
 //!
 //! Some databases keep suspension and lock state in columns of their own, with a
 //! richer value. tuwunel keeps only the forensic `when` and `by`, with a row's
-//! presence as the flag, and copies each active foreign entry over on every boot.
+//! presence as the flag, and copies each active foreign entry over once.
 
 use std::{borrow::Cow, fmt, sync::Arc};
 
@@ -17,15 +17,15 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Json, KeyBuf, Map, serialize_val};
 
-use super::{Check, Report, ScanExt, Summary, tally};
-use crate::{Services, users::Moderation};
+use super::{Check, Report, ScanExt, Summary, tally, while_unstamped};
+use crate::{Services, migrations::ADOPT_MODERATION, users::Moderation};
 
 type Sources = ArrayVec<Source, { COLUMNS.len() }>;
 
 pub(super) static CHECK: Check = Check {
 	name: "foreign-moderation",
-	about: "Every active suspension and lock a foreign column records is copied into tuwunel's \
-	        own",
+	about: "Reports only while the foreign moderation copy is unstamped: every active \
+	        suspension and lock a foreign column records is copied into tuwunel's own",
 	quiescent: true,
 	walk,
 };
@@ -132,6 +132,8 @@ pub fn sources(services: &Services) -> impl Iterator<Item = Result<Source>> + Se
 ///
 /// An entry is compared with its target row as the copy would write it, byte for
 /// byte. An inactive entry is not reported, as tuwunel has no record for it.
+/// Once the copy is stamped, local administration owns the target columns and
+/// the foreign ones no longer describe them, so nothing is reported.
 #[tracing::instrument(
 	level = "trace",
 	skip_all,
@@ -140,6 +142,13 @@ pub fn sources(services: &Services) -> impl Iterator<Item = Result<Source>> + Se
 	),
 )]
 pub fn scan<'a>(
+	services: &'a Services,
+	source: &'a Source,
+) -> impl Stream<Item = Result<Finding>> + Send + 'a {
+	while_unstamped(services, ADOPT_MODERATION, || findings(services, source))
+}
+
+fn findings<'a>(
 	services: &'a Services,
 	source: &'a Source,
 ) -> impl Stream<Item = Result<Finding>> + Send + 'a {

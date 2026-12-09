@@ -35,14 +35,24 @@ pub mod userroomid_highlightcount;
 
 use std::{collections::BTreeMap, fmt::Display};
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, future::BoxFuture, stream::unfold};
+use futures::{
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt,
+	future::BoxFuture,
+	stream::{once, unfold},
+};
 use ruma::{OwnedRoomId, RoomId, api::error::ErrorKind};
 use serde::Deserialize;
-use tuwunel_core::{Err, Error, Result, implement, utils::TryReadyExt};
+use tuwunel_core::{
+	Err, Error, Result, implement,
+	utils::{BoolExt, TryReadyExt},
+};
 use tuwunel_database::SEP;
 
 pub(crate) use self::scan::ScanExt;
-use crate::Services;
+use crate::{
+	Services,
+	migrations::{marker_present, markers::Marker},
+};
 
 type Walk = for<'a> fn(&'a Services, usize) -> BoxFuture<'a, Result<Summary>>;
 
@@ -206,6 +216,28 @@ fn record(mut self, finding: &impl Report, limit: usize) -> Self {
 
 	*count = count.saturating_add(1);
 	self
+}
+
+/// Calls `scan` only when the adoption `marker` is absent, streaming what it
+/// builds.
+///
+/// A check on what a one-time adoption copies from a foreign source reports
+/// nothing once the adoption is stamped, since local administration owns what it
+/// wrote and the foreign source no longer describes it.
+fn while_unstamped<'a, F, S, T>(
+	services: &'a Services,
+	marker: &'a Marker,
+	scan: F,
+) -> impl Stream<Item = Result<T>> + Send + 'a
+where
+	F: Fn() -> S + Send + 'a,
+	S: Stream<Item = Result<T>> + Send + 'a,
+	T: Send + 'a,
+{
+	once(marker_present(services, marker))
+		.map_ok(move |stamped| stamped.is_false().then(&scan))
+		.ready_try_filter_map(Ok)
+		.try_flatten()
 }
 
 /// Splits off the leading record of a stored key or value, as a release build

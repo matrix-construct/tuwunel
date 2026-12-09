@@ -164,6 +164,9 @@ pub(crate) const ADOPT_ACCOUNT_STATUS: &Marker =
 pub(crate) const ADOPT_EMAIL_BINDINGS: &Marker =
 	&Marker::new("adopt_foreign_email_bindings", markers::COMPATIBLE);
 
+pub(crate) const ADOPT_MODERATION: &Marker =
+	&Marker::new("adopt_foreign_moderation", markers::COMPATIBLE);
+
 /// Stamped once the media directory names files by their sha256 names.
 ///
 /// The rename from the legacy names and the Conduit media import both stamp it,
@@ -211,9 +214,10 @@ enum Rerun {
 /// current.
 ///
 /// Stamped together on a fresh database, so this list is also what an integrity
-/// check of the schema expects to find. A step gated on a foreign source has no
-/// place here, because a native database never runs it.
-pub(crate) const MARKERS: [&Marker; 21] = [
+/// check of the schema expects to find. A step gated on a foreign source is
+/// listed too when a fresh database must never run it, as each adoption is. The
+/// knock import is not, since it reads its marker only once its source is found.
+pub(crate) const MARKERS: [&Marker; 22] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -229,6 +233,7 @@ pub(crate) const MARKERS: [&Marker; 21] = [
 	REBUILD_THREAD_SUMMARIES,
 	CLEAR_SERVERNAME_STATUS,
 	CLEAR_STATE_LOCAL_ERROR_MEMOS,
+	ADOPT_MODERATION,
 	ADOPT_ACCOUNT_STATUS,
 	ADOPT_EMAIL_BINDINGS,
 	token_expiry::RESTORE,
@@ -261,7 +266,7 @@ static RERUNS: &[(&str, Rerun)] = &[
 	("forbidden-usernames", Refuse(NO_REPAIR)),
 	("forbidden-aliases", Refuse(NO_REPAIR)),
 	("joined-members", Refuse(UNVERIFIED)),
-	("foreign-moderation", Refuse(EVERY_START)),
+	("foreign-moderation", Refuse(ADOPTION)),
 	("foreign-account-status", Refuse(ADOPTION)),
 	("foreign-email-bindings", Refuse(ADOPTION)),
 	("foreign-token-expiry", Refuse(ADOPTION)),
@@ -279,8 +284,6 @@ static RERUNS: &[(&str, Rerun)] = &[
 const NO_REPAIR: &str = "it has no repair";
 
 const UNVERIFIED: &str = "a second run of its repair has not been verified safe";
-
-const EVERY_START: &str = "its repair keeps no stamp and runs at every start";
 
 const MEDIA_CHECKUP: &str =
 	"its repair keeps no stamp and runs at every start while media.startup_check is set";
@@ -564,18 +567,7 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 		clear_state_local_error_memos(services).await?;
 	}
 
-	services.server.check_running()?;
-
-	// Non-destructive and idempotent, so it runs every boot rather than once: a
-	// suspension added by an origin server after a prior tuwunel boot still
-	// carries on the next one.
-	services
-		.server
-		.progress
-		.begin("migrate_moderation");
-
-	migrate_moderation(services).await?;
-
+	run_once(services, ADOPT_MODERATION, migrate_moderation).await?;
 	run_once(services, ADOPT_ACCOUNT_STATUS, migrate_account_status).await?;
 	run_once(services, ADOPT_EMAIL_BINDINGS, migrate_email_bindings).await?;
 

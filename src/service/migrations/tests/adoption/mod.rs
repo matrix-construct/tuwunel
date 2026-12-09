@@ -12,7 +12,7 @@ use serde::Serialize;
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Map, deserialize_from_slice, serialize_key};
 
-use super::kinds;
+use super::{CLEAN, kinds};
 use crate::{
 	Services,
 	integrity::{
@@ -36,8 +36,6 @@ use crate::{
 };
 
 const EXPIRES: u64 = 1_600_000_000;
-
-const CLEAN: [&str; 0] = [];
 
 type TokenValue<'a> = (&'a UserId, &'a DeviceId, Option<u64>);
 

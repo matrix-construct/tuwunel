@@ -6,20 +6,20 @@
 
 use std::{fmt, str::from_utf8, sync::Arc};
 
-use futures::{FutureExt, Stream, TryStreamExt, future::BoxFuture, stream::once};
+use futures::{FutureExt, Stream, TryStreamExt, future::BoxFuture};
 use ruma::{OwnedUserId, ServerName, UserId};
 use tuwunel_core::{
 	Result,
 	result::NotFound,
 	smallstr::SmallString,
-	utils::{BoolExt, IterStream, TryReadyExt, stream::TryBroadbandExt},
+	utils::{IterStream, TryReadyExt, stream::TryBroadbandExt},
 };
 use tuwunel_database::{KeyBuf, Map};
 
-use super::{Check, Report, ScanExt, Summary, leading_record, tally};
+use super::{Check, Report, ScanExt, Summary, leading_record, tally, while_unstamped};
 use crate::{
 	Services,
-	migrations::{ADOPT_EMAIL_BINDINGS, local_user_id, marker_present},
+	migrations::{ADOPT_EMAIL_BINDINGS, local_user_id},
 	threepid::canonicalize_email,
 };
 
@@ -157,14 +157,7 @@ pub fn scan<'a>(
 	services: &'a Services,
 	localpart_email: &'a Arc<Map>,
 ) -> impl Stream<Item = Result<Finding>> + Send + 'a {
-	once(marker_present(services, ADOPT_EMAIL_BINDINGS))
-		.map_ok(move |adopted| {
-			adopted
-				.is_false()
-				.then(|| rows(services, localpart_email))
-		})
-		.ready_try_filter_map(Ok)
-		.try_flatten()
+	while_unstamped(services, ADOPT_EMAIL_BINDINGS, || rows(services, localpart_email))
 		.broad_and_then(|row| findings(services, row))
 		.map_ok(|(verdict, extra)| verdict.into_iter().chain(extra).try_stream())
 		.try_flatten()

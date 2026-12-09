@@ -7,22 +7,20 @@
 
 use std::{fmt, str::from_utf8, sync::Arc};
 
-use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::BoxFuture, stream::once,
-};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::BoxFuture};
 use ruma::{OwnedUserId, ServerName, UserId};
 use tuwunel_core::{
 	Result,
 	result::NotFound,
 	smallstr::SmallString,
-	utils::{BoolExt, IterStream, TryReadyExt, option::OptionExt, stream::TryBroadbandExt},
+	utils::{IterStream, TryReadyExt, option::OptionExt, stream::TryBroadbandExt},
 };
 use tuwunel_database::{KeyBuf, Map};
 
-use super::{Check, Report, ScanExt, Summary, leading_record, tally};
+use super::{Check, Report, ScanExt, Summary, leading_record, tally, while_unstamped};
 use crate::{
 	Services,
-	migrations::{ADOPT_ACCOUNT_STATUS, local_user_id, marker_present},
+	migrations::{ADOPT_ACCOUNT_STATUS, local_user_id},
 };
 
 type Findings = (Option<Finding>, Option<Finding>);
@@ -160,14 +158,7 @@ pub fn scan<'a>(
 	services: &'a Services,
 	columns: &'a Columns,
 ) -> impl Stream<Item = Result<Finding>> + Send + 'a {
-	once(marker_present(services, ADOPT_ACCOUNT_STATUS))
-		.map_ok(move |adopted| {
-			adopted
-				.is_false()
-				.then(|| findings(services, columns))
-		})
-		.ready_try_filter_map(Ok)
-		.try_flatten()
+	while_unstamped(services, ADOPT_ACCOUNT_STATUS, || findings(services, columns))
 }
 
 /// Streams every account the foreign deactivation column marks.

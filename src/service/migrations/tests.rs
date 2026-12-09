@@ -6,8 +6,8 @@ use tuwunel_database::{Json, serialize_key};
 use tuwunel_matrix::pdu::PduCount;
 
 use super::{
-	MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS, Stamp, fresh,
-	local_user_id, marker_present,
+	ADOPT_MODERATION, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS,
+	Stamp, fresh, local_user_id, marker_present,
 	markers::{remove as remove_marker, remove_each as remove_markers},
 	migrate,
 	migrate_profile_keys::repair as repair_profile_value,
@@ -27,6 +27,8 @@ use crate::{
 };
 
 mod adoption;
+
+const CLEAN: [&str; 0] = [];
 
 #[test]
 fn localpart_becomes_a_local_user_id() {
@@ -107,6 +109,11 @@ async fn moderation_copy_clears_the_finding() -> Result {
 	};
 
 	fresh(services).await?;
+
+	assert!(marker_present(services, ADOPT_MODERATION).await?);
+
+	remove_marker(&services.db, ADOPT_MODERATION)?;
+
 	foreign.raw_put("@alice:localhost", entry(true));
 	foreign.raw_put("@bob:localhost", entry(false));
 	foreign.insert("@carol:localhost", "not json");
@@ -134,6 +141,15 @@ async fn moderation_copy_clears_the_finding() -> Result {
 			.await
 			.is_not_found()
 	);
+
+	// Once the adoption marker is stamped, local administration owns suspension
+	// and lock state, so the check ignores the foreign entry the copy skipped.
+	let foreign_lineage = false;
+
+	migrate(services, foreign_lineage).await?;
+
+	assert!(marker_present(services, ADOPT_MODERATION).await?);
+	assert_eq!(kinds(moderation(services, &source)).await?, CLEAN);
 
 	Ok(())
 }
@@ -340,6 +356,7 @@ async fn rerun_refuses_a_check_without_a_safe_step() -> Result {
 		("schema", "it has no repair"),
 		("legacy-media-names", "can lose media files"),
 		("unrecorded-redactions", "redactions this server refused"),
+		("foreign-moderation", "adopts a foreign database's state once"),
 		("foreign-token-expiry", "adopts a foreign database's state once"),
 		("no-such-check", "no integrity check is named"),
 	];

@@ -26,7 +26,7 @@ use tuwunel_core::{
 use tuwunel_database::{Database, Handle, Map, Txn, keyval::ValBuf};
 
 use super::{
-	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, CLEAR_SERVERNAME_STATUS,
+	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, ADOPT_MODERATION, CLEAR_SERVERNAME_STATUS,
 	CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_BAD_DOUBLE_SEPARATOR, FIX_HASHED_SENTINEL_PASSWORDS,
 	FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, FIX_REFERENCEDEVENTS_SEP,
 	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MARKERS, MIGRATE_PROFILE_KEYS,
@@ -164,6 +164,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	injectivity::MARKER,
 	injectivity::SUPERSEDED,
 	injectivity::CACHE_CLEARED,
+	ADOPT_MODERATION,
 ];
 
 /// Lists every marker a build without the namespace stamps as a loose `global`
@@ -174,7 +175,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 /// only after the translation has run, so it is never written loose. Every
 /// entry is compatible and never reaped, which stays harmless should a later
 /// build forget a name.
-pub(crate) static LOOSE: [&Marker; 27] = [
+pub(crate) static LOOSE: [&Marker; 28] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -202,6 +203,7 @@ pub(crate) static LOOSE: [&Marker; 27] = [
 	injectivity::SUPERSEDED,
 	injectivity::CACHE_CLEARED,
 	REBUILD_THREAD_ACTIVITY,
+	ADOPT_MODERATION,
 ];
 
 /// Refuses a database carrying namespaced markers this build does not know,
