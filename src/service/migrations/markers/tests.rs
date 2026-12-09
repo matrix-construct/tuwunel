@@ -470,9 +470,10 @@ async fn translate_moves_a_tuwunel_store() -> Result {
 
 	fresh(services).await?;
 
-	// Two steps a fresh store does not stamp, and a declined repair's record.
+	// Three steps a fresh store does not stamp, and a declined repair's record.
 	global.insert("split_conduit_highlight", []);
 	global.insert("imported_conduit_knocks", []);
+	global.insert("imported_conduit_profiles", []);
 	global.insert("fix_short_injectivity", b"declined");
 
 	// An unfinished step leaves its marker absent.
@@ -622,6 +623,7 @@ fn loose_table_is_pinned() {
 		"rekey_threaded_receipts",
 		"remove_backfilled_private_reads",
 		"restore_foreign_prev_content",
+		"imported_conduit_profiles",
 	];
 
 	assert_eq!(LOOSE.map(|marker| marker.name), pinned);

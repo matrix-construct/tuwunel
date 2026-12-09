@@ -33,6 +33,7 @@ use self::{
 	fix_readreceiptid_readreceipt_duplicates::fix_readreceiptid_readreceipt_duplicates,
 	fix_referencedevents_missing_sep::fix_referencedevents_missing_sep,
 	import_conduit_knocks::import_conduit_knocks,
+	import_conduit_profiles::migrate as import_conduit_profiles,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
 	markers::{
 		Marker, check_unknown as check_unknown_markers, present as stamped,
@@ -74,6 +75,7 @@ mod fix_hashed_sentinel_passwords;
 mod fix_readreceiptid_readreceipt_duplicates;
 mod fix_referencedevents_missing_sep;
 mod import_conduit_knocks;
+mod import_conduit_profiles;
 pub(crate) mod injectivity;
 pub(crate) mod markers;
 mod migrate_media;
@@ -517,6 +519,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	run_once(services, FIX_PDU_MISSING_ROOM_ID, migrate_pdus).await?;
 
 	import_conduit_knocks(services).await?;
+
+	import_conduit_profiles(services).await?;
 
 	run_once(services, SPLIT_CONDUIT_HIGHLIGHT, split_conduit_highlight_counts).await?;
 

@@ -55,8 +55,7 @@ fn unusable_localpart_is_skipped() {
 
 #[tokio::test]
 async fn profile_value_repair_reads_the_row_again() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -81,10 +80,11 @@ async fn profile_value_repair_reads_the_row_again() -> Result {
 	Ok(())
 }
 
+fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
+
 #[tokio::test]
 async fn moderation_copy_clears_the_finding() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -172,8 +172,7 @@ where
 
 #[tokio::test]
 async fn thread_reply_recount_runs_once() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -203,8 +202,7 @@ async fn thread_reply_recount_runs_once() -> Result {
 
 #[tokio::test]
 async fn redacted_thread_latest_scrub_runs_once() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -246,8 +244,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 
 #[tokio::test]
 async fn emptied_thread_unlisting_runs_once() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -301,8 +298,7 @@ fn rerun_unstamps_thread_activity_before_summaries() -> Result {
 
 #[tokio::test]
 async fn rerun_schedules_the_summary_and_activity_rebuilds() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -346,8 +342,7 @@ async fn rerun_stamps(services: &Services, check: &str) -> Result<Vec<(&'static 
 
 #[tokio::test]
 async fn rerun_refuses_a_check_without_a_safe_step() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 

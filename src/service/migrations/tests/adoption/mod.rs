@@ -7,12 +7,14 @@
 
 use std::sync::Arc;
 
-use ruma::{DeviceId, UserId, device_id, user_id};
+use futures::StreamExt;
+use ruma::{DeviceId, UserId, device_id, profile::ProfileFieldName, user_id};
 use serde::Serialize;
-use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::{Map, deserialize_from_slice, serialize_key};
+use serde_json::{Value, json};
+use tuwunel_core::{Result, config::Figment, result::NotFound};
+use tuwunel_database::{Json, Map, deserialize_from_slice, serialize_key};
 
-use super::{CLEAN, kinds};
+use super::{CLEAN, config, kinds};
 use crate::{
 	Services,
 	integrity::{
@@ -24,7 +26,9 @@ use crate::{
 		ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS,
 		account_status::{adopt_deactivations, adopt_passwordless},
 		email_bindings::adopt_email_bindings,
-		fresh, marker_present,
+		fresh,
+		import_conduit_profiles::{MARKER, import_profiles},
+		marker_present,
 		markers::{remove as remove_marker, remove_each as remove_markers},
 		migrate,
 		token_expiry::{
@@ -114,8 +118,7 @@ async fn token_expiry_adoption_clears_the_finding() -> Result {
 
 #[tokio::test]
 async fn token_expiry_waits_for_a_provider() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -194,8 +197,7 @@ async fn stored_expiry(services: &Services, token: &str) -> Result<Option<u64>> 
 	allow(clippy::allow_attributes, clippy::large_stack_frames)
 )]
 async fn account_status_adoption_clears_the_finding() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -278,8 +280,7 @@ async fn account_status_adoption_clears_the_finding() -> Result {
 
 #[tokio::test]
 async fn email_binding_adoption_reads_its_own_writes() -> Result {
-	let config = Figment::new().merge(("admin.room.create", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
 
@@ -373,6 +374,102 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 
 	assert!(marker_present(services, ADOPT_EMAIL_BINDINGS).await?);
 	assert_eq!(kinds(email_bindings(services, origin)).await?, CLEAN);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn conduit_profile_import_copies_each_field() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let (services, profile) = (&fixture.services, &fixture.services.profile);
+	let source = &services.db["userid_blurhash"];
+	let values = &services.db["useridprofilekey_value"];
+	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
+	let (carol, dave) = (user_id!("@carol:localhost"), user_id!("@dave:localhost"));
+	let (erin, frank) = (user_id!("@erin:localhost"), user_id!("@frank:localhost"));
+	let grace = user_id!("@grace:localhost");
+	let unreadable_field_key = [grace.as_bytes(), b"\xFF\xFE"].concat();
+	let rows: [(&[u8], &[u8]); 8] = [
+		(
+			alice.as_bytes(),
+			br#"{"avatar_url":"mxc://localhost/alice","displayname":"Alice A","xyz.amorgan.blurhash":"LEHV6nWB2yk8"}"#,
+		),
+		(bob.as_bytes(), b"{}"),
+		(carol.as_bytes(), br#"{"displayname":5,"m.tz":"Europe/Berlin"}"#),
+		(dave.as_bytes(), b"\xFF"),
+		(b"not a user id", b"{}"),
+		(erin.as_bytes(), br#"{"avatar_url":"mxc://localhost/erin","displayname":"Erin C"}"#),
+		(
+			frank.as_bytes(),
+			br#"{"org.example.flag":null,"org.example.pronouns":{"en":"they"}}"#,
+		),
+		(grace.as_bytes(), br#"{"displayname":"Grace C"}"#),
+	];
+
+	fresh(services).await?;
+
+	for (key, value) in rows {
+		source.insert(key, value);
+	}
+
+	// Erin's profile was edited here since an earlier import, and Grace holds a
+	// field whose name this server cannot read.
+	values.put((erin, "displayname"), Json("Erin T"));
+	values.insert(&unreadable_field_key, br#""x""#);
+
+	import_profiles(services, source).await?;
+
+	let none: [ProfileFieldName; 0] = [];
+
+	assert_eq!(profile.displayname(alice).await?, "Alice A");
+	assert_eq!(profile.avatar_url(alice).await?.as_str(), "mxc://localhost/alice");
+	assert_eq!(field_value(services, alice, "xyz.amorgan.blurhash").await?, "LEHV6nWB2yk8");
+	assert_eq!(field_names(services, bob).await, none);
+	assert_eq!(field_names(services, dave).await, none);
+	assert_eq!(field_names(services, carol).await, [ProfileFieldName::TimeZone]);
+	assert_eq!(profile.timezone(carol).await?, "Europe/Berlin");
+	assert_eq!(field_names(services, erin).await, [ProfileFieldName::DisplayName]);
+	assert_eq!(profile.displayname(erin).await?, "Erin T");
+	assert!(profile.displayname(grace).await.is_not_found());
+	assert_eq!(field_value(services, frank, "org.example.flag").await?, Value::Null);
+	assert_eq!(
+		field_value(services, frank, "org.example.pronouns").await?,
+		json!({"en": "they"})
+	);
+
+	Ok(())
+}
+
+async fn field_names(services: &Services, user_id: &UserId) -> Vec<ProfileFieldName> {
+	services
+		.profile
+		.profile_field_names(user_id)
+		.collect()
+		.await
+}
+
+async fn field_value(services: &Services, user_id: &UserId, field: &str) -> Result<Value> {
+	services
+		.profile
+		.profile_key(user_id, &field.into())
+		.await
+}
+
+#[tokio::test]
+async fn conduit_profile_import_needs_its_column() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	fresh(services).await?;
+	migrate(services, false).await?;
+
+	assert!(!marker_present(services, MARKER).await?);
 
 	Ok(())
 }

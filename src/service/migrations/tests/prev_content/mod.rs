@@ -7,9 +7,10 @@
 use futures::future::try_join_all;
 use ruma::{EventId, RoomId, UserId, event_id, room_id};
 use serde_json::{Value, json, to_value};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::Result;
 use tuwunel_database::Json;
 
+use super::config;
 use crate::{
 	Services,
 	migrations::{
@@ -169,5 +170,3 @@ fn lost(pdu: Value, replaced: &EventId) -> Value {
 }
 
 fn room() -> &'static RoomId { room_id!("!prev:localhost") }
-
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
