@@ -30,8 +30,9 @@ pub const DELAY_ID: &str = "org.matrix.msc4140.delay_id";
 ///
 /// Every serving path strips these unless the requester sent the event, and
 /// federation sends no unsigned data at all. A redaction keeps them for the
-/// sender.
-pub const PRIVATE: [&str; 2] = ["transaction_id", DELAY_ID];
+/// sender. The delay ID is listed under its unstable MSC4140 name and under
+/// the stable name Matrix 1.20 gives it.
+pub const PRIVATE: [&str; 3] = ["transaction_id", DELAY_ID, "delay_id"];
 
 type BorrowedObject<'a> = BTreeMap<Cow<'a, str>, &'a RawJsonValue>;
 type JsonEntry<'a> = (JsonString<'a>, &'a RawJsonValue);
@@ -141,7 +142,7 @@ pub fn served_to(mut self, user_id: Option<&UserId>) -> Self {
 ///
 /// The transaction ID is the sending client's own idempotency value, which it
 /// matches its echo against, and the delay ID names the delayed event the
-/// sender scheduled, so the sender keeps both and nobody else sees them. A
+/// sender scheduled, so the sender keeps them and nobody else sees them. A
 /// `None` requester is nobody in particular and is treated as somebody else.
 #[implement(Pdu)]
 pub fn remove_private_unless_sender(&mut self, user_id: Option<&UserId>) {

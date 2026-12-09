@@ -990,9 +990,16 @@ fn private_removal_keeps_other_unsigned_fields() {
 
 #[test]
 fn delay_id_is_served_to_its_sender_only() {
-	let unsigned = json!({ "age": 1, DELAY_ID: "syd_scheduled" });
+	let both = json!({ "age": 1, DELAY_ID: "syd_scheduled", "delay_id": "syd_stable" });
+	let stable_only = json!({ "age": 1, "delay_id": "syd_stable" });
+
+	served_to_its_sender_only(&both);
+	served_to_its_sender_only(&stable_only);
+}
+
+fn served_to_its_sender_only(unsigned: &serde_json::Value) {
 	let served = |requester| {
-		let pdu = member_pdu(&unsigned).without_private_unless_sender(requester);
+		let pdu = member_pdu(unsigned).without_private_unless_sender(requester);
 		let unsigned = pdu.unsigned.expect("unsigned kept");
 
 		serde_json::from_str::<serde_json::Value>(unsigned.json().get()).expect("valid unsigned")
@@ -1002,9 +1009,9 @@ fn delay_id_is_served_to_its_sender_only() {
 	let other = served(Some(user_id!("@bob:example.com")));
 	let nobody = served(None);
 
-	assert_eq!(sender, unsigned, "the sender lost the delay ID");
-	assert_eq!(other, json!({ "age": 1 }), "another user saw the delay ID");
-	assert_eq!(nobody, json!({ "age": 1 }), "no requester saw the delay ID");
+	assert_eq!(&sender, unsigned, "the sender lost the delay ID");
+	assert_eq!(other, json!({ "age": 1 }), "another user saw the delay ID in {unsigned}");
+	assert_eq!(nobody, json!({ "age": 1 }), "no requester saw the delay ID in {unsigned}");
 }
 
 #[test]
