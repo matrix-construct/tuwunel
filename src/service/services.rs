@@ -16,7 +16,7 @@ use crate::{
 	manager::Manager,
 	media, membership, oauth, presence, profile, pusher, registration_tokens, rendezvous,
 	resolver,
-	rooms::{self, retention},
+	rooms::{self, manifold::Service as ManifoldService, retention},
 	sending, sendmail, server_keys,
 	service::{Args, Service},
 	storage, sync, tasks, threepid, transaction_ids, turn, uiaa, users,
@@ -46,6 +46,8 @@ pub struct Services {
 	pub directory: Arc<rooms::directory::Service>,
 	pub event_handler: Arc<rooms::event_handler::Service>,
 	pub lazy_loading: Arc<rooms::lazy_loading::Service>,
+	/// Holds room state as versioned cells.
+	pub manifold: Arc<ManifoldService>,
 	pub metadata: Arc<rooms::metadata::Service>,
 	/// Durable records of the work events leave for after their commit.
 	pub obligations: Arc<rooms::obligations::Service>,
@@ -123,6 +125,7 @@ pub async fn build(server: Arc<Server>) -> Result<Arc<Self>> {
 		directory: rooms::directory::Service::build(&args)?,
 		event_handler: rooms::event_handler::Service::build(&args)?,
 		lazy_loading: rooms::lazy_loading::Service::build(&args)?,
+		manifold: ManifoldService::build(&args)?,
 		metadata: rooms::metadata::Service::build(&args)?,
 		obligations: rooms::obligations::Service::build(&args)?,
 		pdu_metadata: rooms::pdu_metadata::Service::build(&args)?,
@@ -198,6 +201,7 @@ pub(crate) fn services(&self) -> impl Iterator<Item = Arc<dyn Service>> + Send {
 		cast!(self.directory),
 		cast!(self.event_handler),
 		cast!(self.lazy_loading),
+		cast!(self.manifold),
 		cast!(self.metadata),
 		cast!(self.obligations),
 		cast!(self.pdu_metadata),
