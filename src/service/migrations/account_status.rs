@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use futures::TryStreamExt;
 use ruma::OwnedUserId;
-use tuwunel_core::{Error, Result, err, info, warn};
-use tuwunel_database::{KeyBuf, Map};
+use tuwunel_core::{Result, err, info, warn};
+use tuwunel_database::Map;
 
 use crate::{
 	Services,
@@ -13,6 +13,13 @@ use crate::{
 	},
 	users::{PASSWORD_DISABLED, PASSWORD_SENTINEL},
 };
+
+/// Accounts adopted, rows skipped because they do not decode, and lookups that
+/// failed.
+///
+/// A skipped row still lets the adoption record its marker, while a failed
+/// lookup withholds it.
+type Counts = (usize, usize, usize);
 
 /// Reconciles account states a foreign database keeps outside the password
 /// column.
@@ -51,14 +58,16 @@ pub(super) async fn adopt_deactivations(services: &Services, deactivated: &Arc<M
 	let cork = services.db.cork_and_sync();
 
 	// One account at a time, each decided against its row as it is written.
-	let (adopted, unreadable) = deactivations(services, deactivated)
-		.try_fold((0_usize, 0_usize), async |counts, account| {
-			let adoptable = match account {
-				| Ok(Named { user_id, .. }) => hash_kept(services, &user_id)
-					.await
-					.map(|kept| kept.then_some(user_id)),
-				| Err(key) => Err(unparsable("deactivated account", &key)),
+	let (adopted, skipped, failed_lookups) = deactivations(services, deactivated)
+		.try_fold(Counts::default(), async |counts, account| {
+			let Named { user_id, .. } = match account {
+				| Ok(named) => named,
+				| Err(key) => return Ok(skip("deactivated account", &key, counts)),
 			};
+
+			let adoptable = hash_kept(services, &user_id)
+				.await
+				.map(|kept| kept.then_some(user_id));
 
 			Ok(write_password(userid_password, PASSWORD_DISABLED, counts, adoptable))
 		})
@@ -66,14 +75,21 @@ pub(super) async fn adopt_deactivations(services: &Services, deactivated: &Arc<M
 
 	drop(cork);
 
-	if adopted > 0 {
-		info!(%adopted, "Adopted deactivated accounts from a foreign database");
+	match skipped {
+		| 0 if adopted > 0 =>
+			info!(%adopted, "Adopted deactivated accounts from a foreign database"),
+		| 0 => (),
+		| _ => warn!(
+			%adopted,
+			%skipped,
+			"Adopted deactivated accounts from a foreign database; some rows did not decode"
+		),
 	}
 
-	unreadable
+	failed_lookups
 		.eq(&0)
 		.then_some(())
-		.ok_or_else(|| err!(Database("{unreadable} accounts could not be read")))
+		.ok_or_else(|| err!(Database("{failed_lookups} accounts could not be read")))
 }
 
 /// Restores the sentinel password on accounts an identity provider
@@ -97,16 +113,18 @@ pub(super) async fn adopt_passwordless(
 	let cork = services.db.cork_and_sync();
 
 	// One account at a time, each decided against its row as it is written.
-	let (adopted, unreadable) = subjects(services, subjects_column)
-		.try_fold((0_usize, 0_usize), async |counts, subject| {
-			let adoptable = match subject {
-				| Subject::UnusableLocalpart { .. } => Ok(None),
-				| Subject::Account(Named { user_id, .. }) =>
-					unmarked_passwordless(services, deactivated, &user_id)
-						.await
-						.map(|due| due.then_some(user_id)),
-				| Subject::Unparsable { key } => Err(unparsable("provider subject", &key)),
+	let (adopted, skipped, failed_lookups) = subjects(services, subjects_column)
+		.try_fold(Counts::default(), async |counts, subject| {
+			let Named { user_id, .. } = match subject {
+				| Subject::Account(named) => named,
+				| Subject::UnusableLocalpart { .. } => return Ok(counts),
+				| Subject::Unparsable { key } =>
+					return Ok(skip("provider subject", &key, counts)),
 			};
+
+			let adoptable = unmarked_passwordless(services, deactivated, &user_id)
+				.await
+				.map(|due| due.then_some(user_id));
 
 			Ok(write_password(userid_password, PASSWORD_SENTINEL, counts, adoptable))
 		})
@@ -114,44 +132,51 @@ pub(super) async fn adopt_passwordless(
 
 	drop(cork);
 
-	if adopted > 0 {
-		info!(%adopted, "Restored accounts authenticated elsewhere from a foreign database");
+	match skipped {
+		| 0 if adopted > 0 =>
+			info!(%adopted, "Restored accounts authenticated elsewhere from a foreign database"),
+		| 0 => (),
+		| _ => warn!(
+			%adopted,
+			%skipped,
+			"Restored accounts authenticated elsewhere from a foreign database; some rows did not \
+			 decode"
+		),
 	}
 
-	unreadable
+	failed_lookups
 		.eq(&0)
 		.then_some(())
-		.ok_or_else(|| err!(Database("{unreadable} accounts could not be read")))
+		.ok_or_else(|| err!(Database("{failed_lookups} accounts could not be read")))
 }
 
-/// Writes one adoptable account, tallying it against the rows that could not be
-/// read.
+fn skip(row: &str, key: &[u8], (adopted, skipped, failed_lookups): Counts) -> Counts {
+	warn!(%row, key = %key.escape_ascii(), "skipping a foreign row that does not decode");
+
+	(adopted, skipped.saturating_add(1), failed_lookups)
+}
+
+/// Writes one adoptable account, tallying it against the lookups that failed.
 ///
-/// An account the adoption leaves alone is not counted, while a row that could
-/// not be read is logged and withholds the marker.
+/// An account the adoption leaves alone is not counted, while a failed lookup is
+/// logged and withholds the marker.
 fn write_password(
 	userid_password: &Arc<Map>,
 	password: &str,
-	(adopted, unreadable): (usize, usize),
+	(adopted, skipped, failed_lookups): Counts,
 	account: Result<Option<OwnedUserId>>,
-) -> (usize, usize) {
+) -> Counts {
 	match account {
-		| Ok(None) => (adopted, unreadable),
+		| Ok(None) => (adopted, skipped, failed_lookups),
 		| Ok(Some(user_id)) => {
 			userid_password.insert(&user_id, password);
 
-			(adopted.saturating_add(1), unreadable)
+			(adopted.saturating_add(1), skipped, failed_lookups)
 		},
 		| Err(e) => {
 			warn!(error = %e, "an account could not be read");
 
-			(adopted, unreadable.saturating_add(1))
+			(adopted, skipped, failed_lookups.saturating_add(1))
 		},
 	}
-}
-
-fn unparsable(row: &str, key: &KeyBuf) -> Error {
-	let key = key.escape_ascii();
-
-	err!(Database("{row} {key} could not be read"))
 }

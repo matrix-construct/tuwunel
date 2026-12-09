@@ -241,11 +241,16 @@ async fn account_status_adoption_clears_the_finding() -> Result {
 		subjects.insert(subject, localpart);
 	}
 
+	deactivated.insert(b"not a user", []);
+	subjects.insert(b"\xFE", "alice");
+
 	assert_eq!(kinds(account_status(services, &columns)).await?, [
 		"extra-records",
 		"unadopted-deactivation",
 		"unadopted-deactivation",
 		"unadopted-passwordless",
+		"unparsable-account",
+		"unparsable-subject",
 		"unusable-localpart",
 	]);
 
@@ -254,24 +259,16 @@ async fn account_status_adoption_clears_the_finding() -> Result {
 
 	assert_eq!(kinds(account_status(services, &columns)).await?, [
 		"extra-records",
-		"unusable-localpart"
+		"unparsable-account",
+		"unparsable-subject",
+		"unusable-localpart",
 	]);
+
 	assert_eq!(&*passwords.get("@alice:localhost").await?, b"");
 	assert_eq!(&*passwords.get("@henry:localhost").await?, b"");
 	assert_eq!(&*passwords.get("@carol:localhost").await?, b"*");
 	assert_eq!(&*passwords.get("@dave:localhost").await?, b"");
 	assert_eq!(&*passwords.get("@erin:localhost").await?, b"hash");
-
-	// Rows the adoption cannot read fail it, so they are seeded after it ran.
-	deactivated.insert(b"not a user", []);
-	subjects.insert(b"\xFE", "alice");
-
-	assert_eq!(kinds(account_status(services, &columns)).await?, [
-		"extra-records",
-		"unparsable-account",
-		"unparsable-subject",
-		"unusable-localpart",
-	]);
 
 	migrate(services, false).await?;
 
@@ -318,12 +315,15 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 	// A release build reads this key from its leading record, so it is adopted.
 	origin.insert(b"ivy\xFFjunk", "ivy@example.org");
 
+	origin.insert(b"\xFE", "junk@example.org");
+
 	assert_eq!(kinds(email_bindings(services, origin)).await?, [
 		"claimed-elsewhere",
 		"extra-records",
 		"unadopted-binding",
 		"unadopted-binding",
 		"unadopted-binding",
+		"unparsable-binding",
 		"unusable-address",
 		"unusable-localpart",
 	]);
@@ -334,6 +334,7 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 		"claimed-elsewhere",
 		"claimed-elsewhere",
 		"extra-records",
+		"unparsable-binding",
 		"unusable-address",
 		"unusable-localpart",
 	]);
@@ -350,8 +351,7 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 	assert_eq!(bound.as_deref(), Some(alice));
 	assert_eq!(padded.as_deref(), Some(user_id!("@ivy:localhost")));
 
-	// Rows the adoption cannot read fail it, so they are seeded after it ran.
-	origin.insert(b"\xFE", "junk@example.org");
+	// Carol's account makes the adoption reach her owner row, which does not decode.
 	owners.insert("carol@example.org", b"\xFF");
 	services.db["userid_password"].insert("@carol:localhost", "hash");
 
@@ -364,6 +364,12 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 		"unusable-address",
 		"unusable-localpart",
 	]);
+
+	assert!(
+		adopt_email_bindings(services, origin)
+			.await
+			.is_err()
+	);
 
 	migrate(services, false).await?;
 

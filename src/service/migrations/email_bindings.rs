@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures::TryStreamExt;
 use ruma::{MilliSecondsSinceUnixEpoch, thirdparty::Medium};
-use tuwunel_core::{Err, Result, debug_warn, err, info, warn};
+use tuwunel_core::{Result, debug_warn, err, info, warn};
 use tuwunel_database::Map;
 
 use crate::{
@@ -37,7 +37,7 @@ pub(super) async fn adopt_email_bindings(
 	let bound_at = MilliSecondsSinceUnixEpoch::now();
 	let cork = services.db.cork_and_sync();
 
-	let (adopted, skipped, unreadable) = rows(services, localpart_email)
+	let (adopted, skipped, failed_lookups) = rows(services, localpart_email)
 		.try_fold((0_usize, 0_usize, 0_usize), async |acc, row| {
 			Ok(tally_adoption(acc, adopt_one(services, bound_at, row).await))
 		})
@@ -57,18 +57,19 @@ pub(super) async fn adopt_email_bindings(
 
 	// Leaving the marker unstamped is what makes a read failure recoverable: the
 	// pass is idempotent, so the next boot retries it whole.
-	unreadable
+	failed_lookups
 		.eq(&0)
 		.then_some(())
-		.ok_or_else(|| err!(Database("{unreadable} email bindings could not be read")))
+		.ok_or_else(|| err!(Database("{failed_lookups} email bindings could not be read")))
 }
 
 /// Binds one foreign row, reporting whether it produced a binding.
 ///
-/// A `false` return is a row with nothing to bind: an unusable localpart or
-/// address, an account absent here, the server's own, or an address already
-/// held by a different account, which this store cannot represent twice. An
-/// error is a read that failed and must not be mistaken for any of them.
+/// A `false` return is a row with nothing to bind: a key that is not text, an
+/// unusable localpart or address, an account absent here, the server's own, or
+/// an address already held by a different account, which this store cannot
+/// represent twice. An error is a lookup that failed and must not be mistaken
+/// for any of them.
 async fn adopt_one(
 	services: &Services,
 	bound_at: MilliSecondsSinceUnixEpoch,
@@ -81,9 +82,8 @@ async fn adopt_one(
 			return Ok(false);
 		},
 		| Row::Unparsable { key } => {
-			let key = key.escape_ascii();
-
-			return Err!(Database("email binding {key} is not text"));
+			warn!(key = %key.escape_ascii(), "skipping an email binding that is not text");
+			return Ok(false);
 		},
 	};
 
@@ -103,16 +103,16 @@ async fn adopt_one(
 }
 
 fn tally_adoption(
-	(adopted, skipped, unreadable): (usize, usize, usize),
+	(adopted, skipped, failed_lookups): (usize, usize, usize),
 	result: Result<bool>,
 ) -> (usize, usize, usize) {
 	match result {
-		| Ok(true) => (adopted.saturating_add(1), skipped, unreadable),
-		| Ok(false) => (adopted, skipped.saturating_add(1), unreadable),
+		| Ok(true) => (adopted.saturating_add(1), skipped, failed_lookups),
+		| Ok(false) => (adopted, skipped.saturating_add(1), failed_lookups),
 		| Err(e) => {
 			warn!(error = %e, "an email binding could not be read");
 
-			(adopted, skipped, unreadable.saturating_add(1))
+			(adopted, skipped, failed_lookups.saturating_add(1))
 		},
 	}
 }

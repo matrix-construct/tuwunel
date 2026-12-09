@@ -103,8 +103,7 @@ pub enum Finding {
 /// An account the foreign deactivation column names, or the key of a row
 /// naming none.
 ///
-/// The key names the row in a finding, and the adoption counts such a row as
-/// unreadable.
+/// The key names the row in a finding, and the adoption skips such a row.
 pub(crate) type Account = Result<Named, KeyBuf>;
 
 /// The account a foreign row names, read as a release build decodes the row.
@@ -121,7 +120,7 @@ pub(crate) struct Named {
 /// What a row of the foreign subject column names.
 ///
 /// The adoption skips a subject naming no account here without counting it, and
-/// counts a row that is not text as unreadable.
+/// counts a row that is not text as skipped.
 pub(crate) enum Subject {
 	/// The account the subject's localpart names here.
 	Account(Named),
