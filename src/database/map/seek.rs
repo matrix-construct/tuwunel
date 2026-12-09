@@ -41,19 +41,38 @@ pub(super) fn seek_stream_bounded<'a, C, T>(
 where
 	C: From<State<'a>> + Stream<Item = Result<T>> + Send,
 {
+	seek_stream_with(map, dir, from, to, C::from)
+}
+
+/// Builds a map stream whose cursor takes per-call inputs at construction.
+///
+/// `new` wraps the positioned iterator state on whichever arm completes the
+/// initial seek, so a cursor carrying inputs beyond its state needs no
+/// `From<State>` conversion.
+pub(super) fn seek_stream_with<'a, C, T, N>(
+	map: &'a Arc<Map>,
+	dir: Direction,
+	from: Option<&[u8]>,
+	to: Option<&[u8]>,
+	new: N,
+) -> impl Stream<Item = Result<T>> + Send + use<'a, C, T, N>
+where
+	C: Stream<Item = Result<T>> + Send,
+	N: FnOnce(State<'a>) -> C + Send,
+{
 	let opts = bounded_options(iter_options_default(&map.engine), to);
 	let state = State::new(map, opts);
 
 	if is_cached(map, dir, from, to) {
 		let state = init(state, dir, from);
 		return consume_budget()
-			.map(move |()| C::from(state))
+			.map(move |()| new(state))
 			.into_stream()
 			.flatten()
 			.left_stream();
 	}
 
-	pool_seek::<C, T>(map, state, dir, from).right_stream()
+	pool_seek(map, state, dir, from, new).right_stream()
 }
 
 /// Builds a forward stream over a whole column for an integrity walk.
@@ -66,17 +85,19 @@ where
 {
 	let state = State::new(map, scan_options_default(&map.engine));
 
-	pool_seek::<C, T>(map, state, Direction::Forward, None)
+	pool_seek(map, state, Direction::Forward, None, C::from)
 }
 
-fn pool_seek<'a, C, T>(
+fn pool_seek<'a, C, T, N>(
 	map: &'a Arc<Map>,
 	state: State<'a>,
 	dir: Direction,
 	from: Option<&[u8]>,
-) -> impl Stream<Item = Result<T>> + Send + use<'a, C, T>
+	new: N,
+) -> impl Stream<Item = Result<T>> + Send + use<'a, C, T, N>
 where
-	C: From<State<'a>> + Stream<Item = Result<T>> + Send,
+	C: Stream<Item = Result<T>> + Send,
+	N: FnOnce(State<'a>) -> C + Send,
 {
 	let seek = Seek {
 		map: map.clone(),
@@ -89,7 +110,7 @@ where
 	map.engine
 		.pool
 		.execute_iter(seek)
-		.ok_into::<C>()
+		.map_ok(new)
 		.into_stream()
 		.try_flatten()
 }
