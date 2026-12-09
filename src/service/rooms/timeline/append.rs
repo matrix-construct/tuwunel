@@ -656,7 +656,7 @@ async fn prev_state(
 /// Adds the replaced event's `prev_content`, `prev_sender` and
 /// `replaces_state`, from which clients read a membership or other state
 /// change. A non-object `unsigned` is logged and left as it is.
-fn with_prev_unsigned(
+pub(super) fn with_prev_unsigned(
 	mut pdu_json: CanonicalJsonObject,
 	prev_state: Option<&PduEvent>,
 ) -> Result<CanonicalJsonObject> {

@@ -10,6 +10,7 @@ mod build;
 mod checked;
 mod create;
 mod pdus;
+mod prev_content;
 mod purge;
 mod redact;
 mod related;
