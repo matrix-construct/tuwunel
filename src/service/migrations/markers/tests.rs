@@ -19,6 +19,8 @@ use crate::{
 
 type Row = Option<Vec<u8>>;
 
+type Planted<'a> = (&'a str, &'a [u8]);
+
 #[test]
 fn class_bytes_are_pinned() {
 	let pinned = [
@@ -84,7 +86,7 @@ async fn stamp_and_present_follow_the_switch() -> Result {
 	assert_eq!(row(column, FIX_PDU_MISSING_ROOM_ID).await?, None);
 	assert!(present(db, FIX_PDU_MISSING_ROOM_ID).await?);
 
-	global.insert(LAYOUT, [LAYOUT_VERSION]);
+	namespace(db);
 
 	assert!(
 		!present(db, FIX_PDU_MISSING_ROOM_ID).await?,
@@ -111,7 +113,7 @@ async fn layout_byte_selects_the_storage() -> Result {
 
 	assert_eq!(storage(db).await?, Storage::Loose);
 
-	global.insert(LAYOUT, [LAYOUT_VERSION]);
+	namespace(db);
 
 	assert_eq!(storage(db).await?, Storage::Namespace);
 
@@ -142,7 +144,7 @@ async fn remove_clears_both_storages() -> Result {
 
 	assert_eq!(left_after_remove(db).await?, [None, None], "without the switch");
 
-	db["global"].insert(LAYOUT, [LAYOUT_VERSION]);
+	namespace(db);
 
 	assert_eq!(left_after_remove(db).await?, [None, None], "with the switch");
 
@@ -181,21 +183,35 @@ async fn check_precedes_the_migrations_off_return() -> Result {
 	};
 
 	let services = &fixture.services;
-	let column = &services.db[COLUMN];
 
 	// The memo the migrations-off return requires, and a marker from a newer build.
-	services.db["global"].insert(LAYOUT, [LAYOUT_VERSION]);
-	column.insert(CLEAR_STATE_LOCAL_ERROR_MEMOS.name, [1]);
-	column.insert("newer_incompatible", [4]);
+	namespaced(&services.db, &[
+		(CLEAR_STATE_LOCAL_ERROR_MEMOS.name, &[1]),
+		("newer_incompatible", &[4]),
+	]);
 
 	let refused = migrations(services).await;
 
-	assert!(matches!(refused, Err(Error::Database(_))), "not refused first: {refused:?}");
+	assert!(names(&refused, "newer_incompatible"), "not refused first: {refused:?}");
 
 	Ok(())
 }
 
 fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
+
+fn namespace(db: &Database) { db["global"].insert(LAYOUT, [LAYOUT_VERSION]); }
+
+fn namespaced(db: &Database, rows: &[Planted<'_>]) {
+	namespace(db);
+
+	for &(name, value) in rows {
+		db[COLUMN].insert(name, value);
+	}
+}
+
+fn names(result: &Result, name: &str) -> bool {
+	matches!(result, Err(Error::Database(message)) if message.contains(name))
+}
 
 async fn left_after_remove(db: &Database) -> Result<[Row; 2]> {
 	let (global, column) = (&db["global"], &db[COLUMN]);

@@ -35,8 +35,8 @@ use self::{
 	import_conduit_knocks::import_conduit_knocks,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
 	markers::{
-		Marker, Storage, present as stamped, remove as remove_marker,
-		remove_each as remove_markers, stamp as stamp_marker, storage as marker_storage,
+		Marker, check_unknown as check_unknown_markers, present as stamped,
+		remove as remove_marker, remove_each as remove_markers, stamp as stamp_marker,
 	},
 	migrate_media::migrate_media,
 	migrate_profile_keys::migrate_profile_keys,
@@ -300,13 +300,8 @@ const REDACTIONS: &str =
 const OUTCOME_RECORD: &str = "its repair is gated by the outcome it records rather than a stamp";
 
 pub(crate) async fn migrations(services: &Services) -> Result {
-	// Only a newer build namespaces its markers, so refuse before any bypass below.
-	if marker_storage(&services.db).await? == Storage::Namespace {
-		return Err!(Database(
-			"Database migration markers are namespaced, which this build does not support. A \
-			 newer tuwunel wrote them; run that release or a later one."
-		));
-	}
+	// Precedes every bypass below, so no setting skips the marker compatibility check.
+	check_unknown_markers(&services.db).await?;
 
 	if services.config.force_migration {
 		warn!(

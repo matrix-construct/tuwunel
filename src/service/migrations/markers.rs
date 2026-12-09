@@ -8,9 +8,21 @@
 //! ignores its stored class; the class tells a build that does not know it how
 //! to treat the database.
 
-use std::{fmt, iter::once, ops::Deref, sync::Arc};
+use std::{
+	borrow::Cow,
+	fmt::{self, Write},
+	iter::once,
+	ops::Deref,
+	sync::Arc,
+};
 
-use tuwunel_core::{Err, Result, result::NotFound, warn};
+use futures::{Stream, TryStreamExt, stream::once as once_stream};
+use tuwunel_core::{
+	Err, Result, debug_warn, implement,
+	result::NotFound,
+	utils::{BoolExt, TryReadyExt},
+	warn,
+};
 use tuwunel_database::{Database, Handle, Map, Txn, keyval::ValBuf};
 
 use super::{
@@ -84,11 +96,40 @@ pub(crate) struct Payload<'a> {
 	offset: usize,
 }
 
+/// Collects what the marker check decides for each marker this build does not
+/// know.
+///
+/// A refusal drops every staged deletion, those of markers met earlier in the
+/// scan included, so a refused database is left as it was.
+#[derive(Default)]
+struct Unknowns {
+	/// Lists each refused marker with its class, comma-separated.
+	refused: String,
+
+	/// Records that a refused marker also refuses a read-only open.
+	refuses_read_only: bool,
+
+	/// Deletes the reaped markers, staged on the first and executed only when
+	/// nothing is refused.
+	deletes: Option<Txn>,
+
+	reaped: String,
+	ignored: String,
+}
+
+type UnknownMarker<'a> = (&'a [u8], Option<Class>);
+
 const COLUMN: &str = "stepid_marker";
 
 const LAYOUT: &[u8] = b"marker_layout";
 
 const LAYOUT_VERSION: u8 = 1;
+
+const UNREADABLE: &str = "unreadable class";
+
+const EMPTY_NAME: &str = "\"\"";
+
+const READ_ONLY_HINT: &str = " A read-only open (rocksdb.read_only) is allowed.";
 
 /// Every marker this build knows.
 ///
@@ -124,6 +165,86 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	injectivity::SUPERSEDED,
 	injectivity::CACHE_CLEARED,
 ];
+
+/// Refuses a database carrying namespaced markers this build does not know,
+/// unless their classes let this boot proceed.
+///
+/// An incompatible or undecodable marker refuses every open, and a read-only
+/// compatible one a writable open. A compatible marker is ignored; a reaped one
+/// is deleted on a writable open, so the release that wrote it runs its step
+/// again, but only when nothing is refused. A store without the
+/// `marker_layout` switch has no namespace and passes after that one read.
+///
+/// # Errors
+///
+/// A refusal naming each refused marker and its class, an unknown marker
+/// layout, a failed read, or a rejected delete.
+pub(crate) async fn check_unknown(db: &Database) -> Result {
+	let writable = !db.is_read_only();
+	let Unknowns {
+		refused,
+		refuses_read_only,
+		deletes,
+		reaped,
+		ignored,
+	} = unknown(db)
+		.ready_try_fold(Unknowns::default(), |unknowns, (name, class)| {
+			Ok(unknowns.add(db, name, class, writable))
+		})
+		.await?;
+
+	if !refused.is_empty() {
+		let hint = refuses_read_only
+			.is_false()
+			.then_some(READ_ONLY_HINT)
+			.unwrap_or_default();
+
+		return Err!(Database(
+			"Database carries migrations this build does not know: {refused}. A newer tuwunel \
+			 wrote them; run that release or a later one.{hint}"
+		));
+	}
+
+	deletes.map(Txn::try_execute).transpose()?;
+
+	if !reaped.is_empty() {
+		warn!(
+			markers = %reaped,
+			"Removed migration markers this build does not know, so the release that wrote \
+			 them runs their steps again"
+		);
+	}
+
+	if !ignored.is_empty() {
+		debug_warn!(markers = %ignored, "Ignoring migration markers a newer release wrote");
+	}
+
+	Ok(())
+}
+
+/// Streams each namespaced marker this build does not know, with its stored
+/// class.
+///
+/// A store without the namespace yields nothing, and an unknown layout is the
+/// first item's error. An empty or unknown class byte is `None`. Each name
+/// borrows the column's cursor, so a consumer copies it before polling again.
+pub(crate) fn unknown(
+	db: &Database,
+) -> impl Stream<Item = Result<UnknownMarker<'_>>> + Send + '_ {
+	once_stream(storage(db))
+		.map_ok(move |storage| {
+			storage
+				.eq(&Storage::Namespace)
+				.then(|| db[COLUMN].raw_stream())
+		})
+		.ready_try_filter_map(Ok)
+		.try_flatten()
+		.ready_try_filter_map(|(name, value)| {
+			let unknown = registered(name).is_none();
+
+			Ok(unknown.then(|| (name, Class::of(value))))
+		})
+}
 
 /// Reports whether a migration step has stamped its marker.
 ///
@@ -263,10 +384,7 @@ where
 	markers
 		.into_iter()
 		.flat_map(|marker| maps.map(|map| (map, marker.name)))
-		.fold(db.txn(), |mut txn, (map, name)| {
-			txn.del_raw(map, name);
-			txn
-		})
+		.fold(db.txn(), |txn, (map, name)| deleted(txn, map, name))
 		.try_execute()
 		.map_err(Into::into)
 }
@@ -292,6 +410,16 @@ pub(crate) async fn foreign_present(db: &Database, name: &[u8]) -> Result<bool> 
 impl Marker {
 	#[must_use]
 	pub(crate) const fn new(name: &'static str, class: Class) -> Self { Self { name, class } }
+}
+
+/// Reads the class from a namespaced marker's first byte.
+///
+/// An empty value, or a byte this build does not know, has none.
+#[implement(Class)]
+fn of(value: &[u8]) -> Option<Self> {
+	value
+		.first()
+		.and_then(|&byte| Self::try_from(byte).ok())
 }
 
 impl fmt::Display for Marker {
@@ -365,4 +493,87 @@ fn classed(marker: &Marker, payload: &[u8]) -> ValBuf {
 	once(u8::from(marker.class))
 		.chain(payload.iter().copied())
 		.collect()
+}
+
+fn deleted<Key>(mut txn: Txn, map: &Map, key: Key) -> Txn
+where
+	Key: AsRef<[u8]>,
+{
+	txn.del_raw(map, key);
+	txn
+}
+
+#[implement(Unknowns)]
+fn add(self, db: &Database, name: &[u8], class: Option<Class>, writable: bool) -> Self {
+	match class {
+		| Some(Class::Compatible { reap: true }) if writable => self.reap(db, name),
+		| Some(Class::ReadOnly) if writable => self.refuse(name, class),
+		| Some(Class::Compatible { .. } | Class::ReadOnly) => self.ignore(name),
+		| Some(Class::Incompatible) | None => self.refuse(name, class),
+	}
+}
+
+#[implement(Unknowns)]
+fn reap(self, db: &Database, name: &[u8]) -> Self {
+	let deletes = self.deletes.unwrap_or_else(|| db.txn());
+
+	Self {
+		deletes: Some(deleted(deletes, &db[COLUMN], name)),
+		reaped: listed(self.reaped, shown(name)),
+		..self
+	}
+}
+
+#[implement(Unknowns)]
+fn refuse(self, name: &[u8], class: Option<Class>) -> Self {
+	let name = shown(name);
+	let label = class.map_or(UNREADABLE, Class::label);
+
+	Self {
+		refused: listed(self.refused, format_args!("{name} ({label})")),
+		refuses_read_only: self.refuses_read_only || class != Some(Class::ReadOnly),
+		..self
+	}
+}
+
+/// Names the class for an operator reading a refusal.
+///
+/// Each class has its own label, so a reaped compatible marker reads apart
+/// from an ordinary one.
+#[implement(Class)]
+pub(crate) fn label(self) -> &'static str {
+	match self {
+		| Self::Compatible { reap: false } => "compatible",
+		| Self::Compatible { reap: true } => "compatible, reaped",
+		| Self::ReadOnly => "read-only compatible",
+		| Self::Incompatible => "incompatible",
+	}
+}
+
+#[implement(Unknowns)]
+fn ignore(self, name: &[u8]) -> Self {
+	Self {
+		ignored: listed(self.ignored, shown(name)),
+		..self
+	}
+}
+
+/// Renders a stored name for a log or refusal, quoting an empty one so it is
+/// still seen.
+fn shown(name: &[u8]) -> Cow<'_, str> {
+	if name.is_empty() {
+		Cow::Borrowed(EMPTY_NAME)
+	} else {
+		String::from_utf8_lossy(name)
+	}
+}
+
+fn listed<Entry>(mut list: String, entry: Entry) -> String
+where
+	Entry: fmt::Display,
+{
+	let separator = if list.is_empty() { "" } else { ", " };
+
+	write!(list, "{separator}{entry}").expect("written to a String");
+	list
 }
