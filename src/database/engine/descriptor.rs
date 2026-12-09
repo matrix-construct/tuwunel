@@ -62,6 +62,18 @@ pub(crate) struct Descriptor {
 	pub(crate) compression_level: i32,
 	pub(crate) bottommost_level: Option<i32>,
 	pub(crate) access_pattern: AccessPattern,
+	/// Stores each data-block key as its difference from the key before it.
+	///
+	/// It applies to keys only, never values. It shrinks the block cache share
+	/// of neighbouring keys with long shared prefixes, but gives up zero-copy
+	/// key references into the cache: `ReadOptions::pin_data` requires it off.
+	pub(crate) delta_encoding: bool,
+
+	/// Keeps the top level of a two-level index pinned in the block cache.
+	///
+	/// This saves a block cache lookup per seek; it has an effect only with a
+	/// two-level index (`FromScan`, `ShortScan`) and a block cache.
+	pub(crate) pin_top_index: bool,
 	pub(crate) cache_shards: u32,
 	pub(crate) write_to_cache: bool,
 	pub(crate) auto_readahead_thresh: u32,
@@ -122,6 +134,8 @@ static BASE: Descriptor = Descriptor {
 	compression_level: SENTINEL_COMPRESSION_LEVEL,
 	bottommost_level: Some(SENTINEL_COMPRESSION_LEVEL),
 	access_pattern: AccessPattern::RandomScan,
+	delta_encoding: false,
+	pin_top_index: false,
 	cache_shards: 32,
 	write_to_cache: false,
 	auto_readahead_thresh: 0,

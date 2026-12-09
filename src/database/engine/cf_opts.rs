@@ -4,7 +4,10 @@ use rocksdb::{
 	LruCacheOptions, Options, SliceTransform, UniversalCompactOptions,
 	UniversalCompactionStopStyle,
 };
-use tuwunel_core::{Config, Result, err, utils::math::Expected};
+use tuwunel_core::{
+	Config, Result, err,
+	utils::{BoolExt, math::Expected},
+};
 
 use super::{
 	context::{ColCache, ColCaches, SHARED_POOL},
@@ -207,10 +210,13 @@ fn table_options(desc: &Descriptor, has_cache: bool) -> BlockBasedOptions {
 	opts.set_pin_l0_filter_and_index_blocks_in_cache(false);
 	opts.set_partition_pinning_tier(BlockBasedPinningTier::None);
 	opts.set_unpartitioned_pinning_tier(BlockBasedPinningTier::None);
-	opts.set_top_level_index_pinning_tier(BlockBasedPinningTier::None);
+	opts.set_top_level_index_pinning_tier(
+		desc.pin_top_index
+			.copy_or(BlockBasedPinningTier::None, BlockBasedPinningTier::All),
+	);
 
 	opts.set_partition_filters(true);
-	opts.set_use_delta_encoding(false);
+	opts.set_use_delta_encoding(desc.delta_encoding);
 
 	opts.set_index_type(match desc.access_pattern {
 		| AccessPattern::ShortScan | AccessPattern::FromScan =>

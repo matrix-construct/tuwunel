@@ -7,8 +7,9 @@ mod txn;
 
 use std::{
 	env::temp_dir,
+	ffi::OsStr,
 	fmt::Debug,
-	fs::remove_dir_all,
+	fs::{read_dir, read_to_string, remove_dir_all},
 	path::{Path, PathBuf},
 	process::id as process_id,
 	sync::Arc,
@@ -23,10 +24,11 @@ use tuwunel_core::{
 	Result, Server,
 	arrayvec::ArrayVec,
 	config::{Config, Figment, Sources},
+	itertools::Itertools,
 	log::{LogLevelReloadHandles, Logging, capture::State},
 	metrics::Metrics,
 	ruma::{EventId, RoomId, UserId, serde::Raw},
-	utils::sys::maximize_fd_limit,
+	utils::{BoolExt, sys::maximize_fd_limit},
 };
 
 use crate::{
@@ -54,6 +56,71 @@ async fn catalog_handles_match_names() -> Result {
 
 	assert!(Arc::ptr_eq(&db[map!("pduid_pdu")], db.get("pduid_pdu")?));
 	Ok(())
+}
+
+#[test]
+fn descriptor_switches_default_off() {
+	const DELTA_ENCODED: &[&str] = &[];
+	const TOP_PINNED: &[&str] = &[];
+
+	for desc in MAPS {
+		let name = desc.name;
+
+		assert_eq!(desc.delta_encoding, DELTA_ENCODED.contains(&name), "{name}: delta_encoding");
+		assert_eq!(desc.pin_top_index, TOP_PINNED.contains(&name), "{name}: pin_top_index");
+	}
+}
+
+#[tokio::test]
+async fn table_options_follow_descriptors() -> Result {
+	let db = open_database("table-options").await?;
+	let options = newest_options(&database_path("table-options"))?;
+
+	MAPS.iter()
+		.filter(|desc| !desc.dropped)
+		.for_each(|desc| {
+			let name = desc.name;
+			let section = table_section(&options, name);
+			let delta = format!("use_delta_encoding={}", desc.delta_encoding);
+			let tier = desc.pin_top_index.copy_or("kNone", "kAll");
+			let pinning = format!("top_level_index_pinning={tier};");
+
+			assert!(section.lines().any(|line| line.trim() == delta), "{name}: {delta}");
+			assert!(section.contains(&pinning), "{name}: {pinning}");
+		});
+
+	drop(db);
+	Ok(())
+}
+
+/// The `OPTIONS-NNNNNN` file with the largest number at `path`, written last.
+fn newest_options(path: &Path) -> Result<String> {
+	let number = |name: &OsStr| -> Option<u64> {
+		name.to_str()?
+			.strip_prefix("OPTIONS-")?
+			.parse()
+			.ok()
+	};
+
+	let (_, newest) = read_dir(path)?
+		.map_ok(|entry| entry.path())
+		.filter_map_ok(|path| Some((number(path.file_name()?)?, path)))
+		.fold_ok(None, |newest, options| newest.max(Some(options)))?
+		.expect("RocksDB writes an options file on open");
+
+	Ok(read_to_string(newest)?)
+}
+
+/// The family's table options, up to the next line that opens a section.
+fn table_section<'a>(options: &'a str, name: &str) -> &'a str {
+	let header = format!("[TableOptions/BlockBasedTable \"{name}\"]");
+	let (_, section) = options
+		.split_once(&header)
+		.expect("every opened family has a table options section");
+
+	section
+		.split_once("\n[")
+		.map_or(section, |(section, _)| section)
 }
 
 #[test]
