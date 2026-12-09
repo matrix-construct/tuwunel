@@ -118,6 +118,13 @@ pub fn extended<T>(mut items: Vec<T>, item: Option<T>) -> Vec<T> {
 	items
 }
 
+/// Splits an iterator's first item from the rest of it.
+///
+/// Returns `None` when the iterator is empty.
+pub fn split_first<I: Iterator>(mut items: I) -> Option<(I::Item, I)> {
+	items.next().map(|first| (first, items))
+}
+
 /// Extracts the payload from any listed tuple variant into an `Option`.
 ///
 /// The expression is matched once, and a listed variant returns

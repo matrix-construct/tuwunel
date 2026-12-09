@@ -3,15 +3,16 @@ mod items_rev;
 mod keys;
 mod keys_rev;
 mod runs;
+mod seeks;
 
 use std::{mem::replace, sync::Arc};
 
 use rocksdb::{DBRawIteratorWithThreadMode, ReadOptions};
-use tuwunel_core::{Result, implement};
+use tuwunel_core::{Error, Result, implement};
 
 pub use self::runs::RESEEK_AFTER;
 pub(crate) use self::{
-	items::Items, items_rev::ItemsRev, keys::Keys, keys_rev::KeysRev, runs::Runs,
+	items::Items, items_rev::ItemsRev, keys::Keys, keys_rev::KeysRev, runs::Runs, seeks::Seeks,
 };
 use crate::{
 	Map, Slice,
@@ -66,7 +67,7 @@ pub(crate) trait Cursor<'a, T>: Send {
 	fn get(&self) -> Option<Result<T>> {
 		self.fetch()
 			.map(Ok)
-			.or_else(|| self.state().status().map(map_err).map(Err))
+			.or_else(|| self.state().error().map(Err))
 	}
 
 	/// Advances the cursor and fetches one item.
@@ -192,6 +193,10 @@ impl<'a> State<'a> {
 #[implement(State, generics = "<'a>", params = "<'a>")]
 #[inline]
 pub(super) fn is_terminated(&self) -> bool { !self.init && !self.valid() }
+
+#[implement(State, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn error(&self) -> Option<Error> { self.status().map(map_err) }
 
 #[implement(State, generics = "<'a>", params = "<'a>")]
 #[inline]
