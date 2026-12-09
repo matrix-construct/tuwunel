@@ -409,6 +409,47 @@ async fn unknown_layout_refuses() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn check_precedes_the_fresh_test() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	assert_eq!(services.users.count().await, 0, "the fresh test needs a store without users");
+
+	namespaced(&services.db, &[("newer_incompatible", &[4])]);
+
+	let refused = migrations(services).await;
+	let globals = &services.globals.db;
+	let version = globals.database_version_record().await;
+
+	assert!(names(&refused, "newer_incompatible"), "not refused first: {refused:?}");
+	assert!(version.is_not_found(), "the fresh path stamped the version");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn compatible_unknowns_pass_the_production_entry() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let (services, db) = (&fixture.services, &fixture.services.db);
+	let column = &db[COLUMN];
+
+	namespaced(db, &[("newer_compatible", &[1]), ("newer_reaped", &[2])]);
+
+	migrations(services).await?;
+
+	assert_eq!(named_row(column, "newer_compatible").await?, Some(vec![1]));
+	assert_eq!(named_row(column, "newer_reaped").await?, None, "kept through migrations()");
+
+	Ok(())
+}
+
 fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 fn namespace(db: &Database) { db["global"].insert(LAYOUT, [LAYOUT_VERSION]); }
