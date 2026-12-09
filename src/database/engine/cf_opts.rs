@@ -252,6 +252,7 @@ fn get_cache(ctx: &Context, desc: &Descriptor) -> Option<Cache> {
 		| "shorteventid_eventid" => Some(config.cache.shorteventid_capacity),
 		| "shortstatekey_statekey" => Some(config.cache.shortstatekey_capacity),
 		| "statekey_shortstatekey" => Some(config.cache.statekeyshort_capacity),
+		| "roomcellposition_shorteventid" => Some(config.cache.state_capacity),
 		| "servernameevent_data" => Some(config.cache.servernameevent_data_capacity),
 		| "servername_destination" | "servername_override" =>
 			Some(config.cache.resolver_capacity),

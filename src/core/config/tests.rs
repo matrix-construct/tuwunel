@@ -265,6 +265,16 @@ fn url_preview_accept_language_defaults_to_none() {
 }
 
 #[test]
+fn state_capacity_defaults_alike_with_or_without_its_table() {
+	let absent = default_config();
+	let present = config_from_toml("[global.cache]\ncapacity_modifier = 1.0\n")
+		.expect("a cache section without the key should parse");
+
+	assert_eq!(absent.cache.state_capacity, present.cache.state_capacity);
+	assert!(absent.cache.state_capacity > 0);
+}
+
+#[test]
 fn shared_room_profile_requests_require_profile_authentication() {
 	let unauthenticated = "[global]
 limit_profile_requests_to_users_who_share_rooms = true

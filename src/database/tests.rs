@@ -133,6 +133,30 @@ fn table_section<'a>(options: &'a str, name: &str) -> &'a str {
 		.map_or(section, |(section, _)| section)
 }
 
+#[tokio::test]
+async fn state_capacity_sizes_the_manifold_pool() -> Result {
+	const MANIFOLD: [&str; 4] = [
+		"roomcellposition_shorteventid",
+		"roomgroupcellposition_shorteventid",
+		"roomposition_changedcells",
+		"shortstatehash_statemeta",
+	];
+
+	let path = database_path("state-capacity");
+	let raw_config = base_config(&path).merge(("cache.state_capacity", 100_000));
+	let db = Database::open(&new_server(&raw_config)?).await?;
+
+	for name in MANIFOLD {
+		let capacity = db
+			.get(name)?
+			.property_integer(c"rocksdb.block-cache-capacity")?;
+
+		assert_eq!(capacity, 9 << 20, "{name}: 100,000 entries of 84 bytes, in whole MiB");
+	}
+
+	Ok(())
+}
+
 #[test]
 #[cfg_attr(
 	debug_assertions,

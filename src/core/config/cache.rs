@@ -142,6 +142,21 @@ pub struct Cache {
 	#[serde(default = "default_statekeyshort_capacity")]
 	pub statekeyshort_capacity: u32,
 
+	/// Entry count that sizes the RocksDB block cache pool shared by the
+	/// `roomcellposition_shorteventid`, `roomgroupcellposition_shorteventid`,
+	/// `roomposition_changedcells` and `shortstatehash_statemeta` column
+	/// families: each room's state by version, the cells each version
+	/// changed, and each version's metadata.
+	///
+	/// The pool's capacity is in bytes, not entries: it is this count times an
+	/// internal estimate of one entry's key and value size, multiplied by
+	/// `cache.capacity_modifier` and rounded up to a whole MiB. Scaled by your
+	/// CPU core count by default.
+	///
+	/// default: varies by system
+	#[serde(default = "default_state_capacity")]
+	pub state_capacity: u32,
+
 	/// Maximum number of entries in the RocksDB block cache for the
 	/// `servernameevent_data` column family: outbound federation events
 	/// (PDUs and EDUs) queued for delivery, keyed by destination server
@@ -263,6 +278,7 @@ impl Default for Cache {
 			eventid_backoff_capacity: default_eventid_backoff_capacity(),
 			shortstatekey_capacity: default_shortstatekey_capacity(),
 			statekeyshort_capacity: default_statekeyshort_capacity(),
+			state_capacity: default_state_capacity(),
 			servernameevent_data_capacity: default_servernameevent_data_capacity(),
 			mediaid_lazycontent_capacity: default_mediaid_lazycontent_capacity(),
 			resolver_capacity: default_resolver_capacity(),
@@ -313,6 +329,8 @@ fn default_shortstatekey_capacity() -> u32 {
 fn default_statekeyshort_capacity() -> u32 {
 	parallelism_scaled_u32(4_000).saturating_add(40_000)
 }
+
+fn default_state_capacity() -> u32 { parallelism_scaled_u32(100_000).saturating_add(1_000_000) }
 
 fn default_servernameevent_data_capacity() -> u32 {
 	parallelism_scaled_u32(50_000).saturating_add(200_000)

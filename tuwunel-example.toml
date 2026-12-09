@@ -1151,6 +1151,19 @@
 #
 #statekeyshort_capacity = varies by system
 
+# Entry count that sizes the RocksDB block cache pool shared by the
+# `roomcellposition_shorteventid`, `roomgroupcellposition_shorteventid`,
+# `roomposition_changedcells` and `shortstatehash_statemeta` column
+# families: each room's state by version, the cells each version
+# changed, and each version's metadata.
+#
+# The pool's capacity is in bytes, not entries: it is this count times an
+# internal estimate of one entry's key and value size, multiplied by
+# `cache.capacity_modifier` and rounded up to a whole MiB. Scaled by your
+# CPU core count by default.
+#
+#state_capacity = varies by system
+
 # Maximum number of entries in the RocksDB block cache for the
 # `servernameevent_data` column family: outbound federation events
 # (PDUs and EDUs) queued for delivery, keyed by destination server
