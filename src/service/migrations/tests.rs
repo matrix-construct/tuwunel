@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod adoption;
+mod prev_content;
 
 const CLEAN: [&str; 0] = [];
 

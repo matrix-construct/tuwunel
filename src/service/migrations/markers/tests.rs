@@ -621,6 +621,7 @@ fn loose_table_is_pinned() {
 		"adopt_foreign_moderation",
 		"rekey_threaded_receipts",
 		"remove_backfilled_private_reads",
+		"restore_foreign_prev_content",
 	];
 
 	assert_eq!(LOOSE.map(|marker| marker.name), pinned);

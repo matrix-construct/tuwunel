@@ -9,6 +9,7 @@ use tuwunel_matrix::{event::Event, pdu::PduEvent, room_version::rules as room_ru
 use super::{
 	markers::{self, Marker},
 	rebuild_thread_summaries,
+	tally::Restores,
 };
 use crate::{
 	Services,
@@ -19,20 +20,6 @@ use crate::{
 /// being recorded.
 pub(crate) const MARKER: &Marker =
 	&Marker::new("restore_foreign_redactions", markers::COMPATIBLE);
-
-/// Counts of what one walk of the timeline did.
-///
-/// A redaction the storage engine could not read transiently is counted apart
-/// from one that failed for good, because only the first withholds the marker:
-/// the walk is idempotent, so the next start retries it whole, while a corrupt
-/// row would refuse every start.
-#[derive(Default)]
-struct Tally {
-	restored: usize,
-	skipped: usize,
-	failed: usize,
-	unreadable: usize,
-}
 
 /// Records each applied redaction that a foreign database left unrecorded on
 /// the event it redacted.
@@ -54,9 +41,9 @@ pub(super) async fn restore_redactions(services: &Services) -> Result {
 
 	// Redactions of one target can race, but each restore takes the room's lock
 	// and decides again under it.
-	let Tally { restored, skipped, failed, unreadable } = redactions(services)
+	let Restores { restored, skipped, failed, unreadable } = redactions(services)
 		.broad_and_then(async |redaction| Ok(restore(services, redaction).await))
-		.ready_try_fold(Tally::default(), |tally, outcome| Ok(tally.record(&outcome)))
+		.ready_try_fold(Restores::default(), |tally, outcome| Ok(tally.record(&outcome)))
 		.await?;
 
 	drop(cork);
@@ -76,20 +63,6 @@ pub(super) async fn restore_redactions(services: &Services) -> Result {
 	rebuild_thread_summaries(services).await;
 
 	Ok(())
-}
-
-impl Tally {
-	fn record(mut self, outcome: &Result<bool>) -> Self {
-		match outcome {
-			| Ok(true) => self.restored = self.restored.saturating_add(1),
-			| Ok(false) => self.skipped = self.skipped.saturating_add(1),
-			| Err(error) if error.is_transient_io() =>
-				self.unreadable = self.unreadable.saturating_add(1),
-			| Err(_) => self.failed = self.failed.saturating_add(1),
-		}
-
-		self
-	}
 }
 
 /// Records one redaction on its target, reporting whether the target was

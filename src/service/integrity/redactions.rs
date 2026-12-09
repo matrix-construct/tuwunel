@@ -109,7 +109,7 @@ pub enum Finding {
 /// log why it failed.
 pub(crate) type Redaction = Result<PduEvent, Unparsable>;
 
-/// A timeline row typed a redaction that does not parse as an event.
+/// A timeline row a walk selected that does not parse as an event.
 ///
 /// Its key names the row in a finding, and its error is what the repair logs.
 pub(crate) struct Unparsable {

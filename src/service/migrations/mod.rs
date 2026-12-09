@@ -41,6 +41,7 @@ use self::{
 	migrate_media::migrate_media,
 	migrate_profile_keys::migrate_profile_keys,
 	moderation::migrate as migrate_moderation,
+	prev_content::restore_prev_content,
 	rebuild_roomid_tscount_pducount::rebuild_roomid_tscount_pducount,
 	redactions::restore_redactions,
 	rekey_threaded_receipts::migrate as rekey_threaded_receipts,
@@ -78,6 +79,7 @@ pub(crate) mod markers;
 mod migrate_media;
 mod migrate_profile_keys;
 mod moderation;
+mod prev_content;
 mod rebuild_roomid_tscount_pducount;
 pub(crate) mod redactions;
 pub(crate) mod rekey_threaded_receipts;
@@ -221,7 +223,7 @@ enum Rerun {
 /// check of the schema expects to find. A step gated on a foreign source is
 /// listed too when a fresh database must never run it, as each adoption is. The
 /// knock import is not, since it reads its marker only once its source is found.
-pub(crate) const MARKERS: [&Marker; 24] = [
+pub(crate) const MARKERS: [&Marker; 25] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -245,6 +247,7 @@ pub(crate) const MARKERS: [&Marker; 24] = [
 	token_expiry::RESTORE,
 	token_expiry::ADOPT,
 	redactions::MARKER,
+	prev_content::MARKER,
 	REBUILD_LIVE_THREAD_ACTIVITY,
 ];
 
@@ -608,6 +611,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 
 	run_once(services, redactions::MARKER, restore_redactions).await?;
 
+	run_once(services, prev_content::MARKER, restore_prev_content).await?;
+
 	// Runs after the summary and redaction passes, which can empty a thread.
 	run_once(services, REBUILD_LIVE_THREAD_ACTIVITY, async |services: &Services| {
 		services.threads.rebuild_thread_activity().await
@@ -664,7 +669,7 @@ where
 	F: AsyncFnOnce(&Services) -> Result<bool>,
 {
 	if pending(services, marker).await? {
-		let finished = pass(services).await?;
+		let finished = Box::pin(pass(services)).await?; // size firewall
 
 		if finished {
 			stamp_marker(&services.db, marker).await?;
@@ -682,7 +687,7 @@ where
 	F: AsyncFnOnce(&Services) -> Result,
 {
 	if pending(services, marker).await? {
-		pass(services).await?;
+		Box::pin(pass(services)).await?; // size firewall
 
 		stamp_marker(&services.db, marker).await?;
 	}
