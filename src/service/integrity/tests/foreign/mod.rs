@@ -1,8 +1,9 @@
 //! Data a foreign database left in a shape this server does not read.
 //!
 //! Conduit leaves events without their room and last-read markers in the
-//! highlight-count column, and other origins leave redactions unrecorded and
-//! moderation and token expiries in columns of their own.
+//! highlight-count column, and other origins leave threaded receipts whose keys
+//! omit their thread, redactions unrecorded, and moderation and token expiries in
+//! columns of their own.
 
 use ruma::{DeviceId, EventId, RoomId, UserId, device_id, event_id, room_id, user_id};
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use crate::{
 		token_expiry::{Token, classify as classify_token},
 	},
 	migrations::{
-		FIX_PDU_MISSING_ROOM_ID, SPLIT_CONDUIT_HIGHLIGHT, fresh,
+		FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, SPLIT_CONDUIT_HIGHLIGHT, fresh,
 		markers::remove as remove_marker, migrate, redactions,
 	},
 	test_utils::{fixture, pdu_id, pdu_json, with_field},
@@ -108,6 +109,65 @@ async fn highlight_keys_repair_clears_the_finding() -> Result {
 	assert!(!present(lastread, below).await);
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn read_receipts_report_a_thread_outside_the_key() -> Result {
+	let config = Figment::new().merge(("admin.room.create", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let receipts = &services.db["readreceiptid_readreceipt"];
+	let room = room_id!("!room:localhost");
+	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
+	let kindless = |count: u64| serialize_key((room, count, alice));
+	let keyed = serialize_key((room, 5_u64, alice, "main"))?;
+	let empty_thread = serialize_key((room, 8_u64, bob))?;
+	let seeded =
+		[(1, None), (2, Some("main")), (3, None), (4, Some("$root:localhost")), (7, None)];
+
+	fresh(services).await?;
+	receipts.insert(&kindless(6)?, b"not json");
+	receipts.raw_put(keyed, Json(receipt("$main:localhost", alice, Some("main"))));
+	receipts.raw_put(empty_thread, Json(receipt("$event:localhost", bob, Some(""))));
+
+	for (count, thread) in seeded {
+		receipts.raw_put(kindless(count)?, Json(receipt("$event:localhost", alice, thread)));
+	}
+
+	let summary = run(services, "read-receipts").await?;
+
+	assert_eq!(summary.counts.get("unkeyed-thread"), Some(&2));
+	assert_eq!(summary.counts.get("repeated-receipt"), Some(&1));
+	assert_eq!(summary.findings(), 3);
+
+	remove_marker(&services.db, FIX_READRECEIPT_DUPLICATES)?;
+	migrate(services, false).await?;
+
+	let summary = run(services, "read-receipts").await?;
+
+	assert_eq!(summary.counts.get("unkeyed-thread"), Some(&2));
+	assert_eq!(summary.findings(), 2);
+	assert!(!present(receipts, &kindless(7)?).await);
+	assert!(present(receipts, &kindless(2)?).await);
+	assert!(present(receipts, &kindless(4)?).await);
+
+	Ok(())
+}
+
+fn receipt(event: &str, user: &UserId, thread: Option<&str>) -> Value {
+	let receipt = match thread {
+		| Some(thread) => json!({ "ts": 1, "thread_id": thread }),
+		| None => json!({ "ts": 1 }),
+	};
+
+	json!({
+		"content": { event: { "m.read": { user.as_str(): receipt } } },
+		"room_id": "!room:localhost",
+		"type": "m.receipt",
+	})
 }
 
 #[tokio::test]

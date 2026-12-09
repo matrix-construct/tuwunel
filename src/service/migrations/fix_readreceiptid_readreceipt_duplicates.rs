@@ -32,6 +32,7 @@ fn repair(
 ) -> (usize, usize) {
 	match finding {
 		| Finding::Unparsable { .. } => (fixed, unparsable.saturating_add(1)),
+		| Finding::Unkeyed { .. } => (fixed, unparsable),
 		| Finding::Repeated { key, room_id, user_id } => {
 			debug!(%room_id, %user_id, "removing");
 
