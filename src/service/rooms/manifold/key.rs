@@ -14,6 +14,9 @@
 //! last within its type; anything that merges or compares cells compares them
 //! in this order, [`encoded_cmp`].
 
+#[cfg(test)]
+mod tests;
+
 use std::cmp::Ordering;
 
 use ruma::RoomId;
