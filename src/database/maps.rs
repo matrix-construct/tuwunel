@@ -11,7 +11,7 @@ use tuwunel_core::Result;
 
 use crate::{
 	Engine, Map,
-	engine::descriptor::{self, CacheDisp, Descriptor},
+	engine::descriptor::{self, AccessPattern, CacheDisp, Descriptor},
 };
 
 /// Indexes opened logical maps by column-family name.
@@ -374,6 +374,16 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::RANDOM_SMALL
 	},
 	Descriptor {
+		name: "roomcellposition_shorteventid",
+		cache_disp: CacheDisp::Unique, // the manifold's pool, declared before its three members
+		key_size_hint: Some(76),
+		val_size_hint: Some(8),
+		access_pattern: AccessPattern::FromScan,
+		delta_encoding: true,
+		pin_top_index: true,
+		..descriptor::RANDOM
+	},
+	Descriptor {
 		name: "roomeffectpdu_obligation",
 		key_size_hint: Some(17),
 		val_size_hint: Some(0),
@@ -386,6 +396,13 @@ pub(super) static MAPS: &[Descriptor] = &[
 		val_size_hint: Some(12),
 		scan_flush_thresh: 1000,
 		..descriptor::SEQUENTIAL_SMALL
+	},
+	Descriptor {
+		name: "roomgroupcellposition_shorteventid",
+		cache_disp: CacheDisp::SharedWith("roomcellposition_shorteventid"),
+		delta_encoding: true,
+		pin_top_index: true,
+		..descriptor::SEQUENTIAL
 	},
 	Descriptor {
 		name: "roomid_knockedcount",
@@ -441,6 +458,13 @@ pub(super) static MAPS: &[Descriptor] = &[
 		name: "roomid_tscount_pducount",
 		val_size_hint: Some(8),
 		..descriptor::RANDOM
+	},
+	Descriptor {
+		name: "roomposition_changedcells",
+		cache_disp: CacheDisp::SharedWith("roomcellposition_shorteventid"),
+		delta_encoding: true,
+		pin_top_index: true,
+		..descriptor::SEQUENTIAL
 	},
 	Descriptor {
 		name: "roomserverids",
@@ -601,6 +625,14 @@ pub(super) static MAPS: &[Descriptor] = &[
 		name: "shortstatehash_statediff",
 		key_size_hint: Some(8),
 		..descriptor::SEQUENTIAL_SMALL
+	},
+	Descriptor {
+		name: "shortstatehash_statemeta",
+		cache_disp: CacheDisp::SharedWith("roomcellposition_shorteventid"),
+		block_size: 512,
+		index_size: 512,
+		pin_top_index: true,
+		..descriptor::SEQUENTIAL
 	},
 	Descriptor {
 		name: "shortstatekey_statekey",

@@ -20,7 +20,10 @@ use super::{
 	env::Env,
 	open::{drop_columns, is_remnant},
 };
-use crate::{maps::descriptor, or_else};
+use crate::{
+	maps::{MAPS, descriptor},
+	or_else,
+};
 
 fn fresh_caches() -> ColCaches {
 	let shared = ColCache {
@@ -117,6 +120,35 @@ fn shared_disposition_joins_global_pool() {
 		.expect("shared pool present");
 
 	assert_eq!(pool.participants, vec!["shared_one", "shared_two"]);
+}
+
+#[test]
+fn manifold_maps_share_main_pool() {
+	const MANIFOLD: [&str; 4] = [
+		"roomcellposition_shorteventid",
+		"roomgroupcellposition_shorteventid",
+		"roomposition_changedcells",
+		"shortstatehash_statemeta",
+	];
+
+	let caches = MAPS
+		.iter()
+		.filter(|desc| MANIFOLD.contains(&desc.name))
+		.fold(fresh_caches(), |mut caches, desc| {
+			register_pool(&mut caches, desc, || Cache::new_lru_cache(1024));
+			caches
+		});
+
+	let pool = caches
+		.get(MANIFOLD[0])
+		.expect("main's pool registered under its name");
+
+	assert_eq!(caches.len(), 2, "the shared pool and main's");
+	assert_eq!(pool.participants, MANIFOLD);
+	assert!(
+		matches!(descriptor(MANIFOLD[0]).cache_disp, CacheDisp::Unique),
+		"main owns the pool"
+	);
 }
 
 #[test]

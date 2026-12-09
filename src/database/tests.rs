@@ -60,8 +60,18 @@ async fn catalog_handles_match_names() -> Result {
 
 #[test]
 fn descriptor_switches_default_off() {
-	const DELTA_ENCODED: &[&str] = &[];
-	const TOP_PINNED: &[&str] = &[];
+	const DELTA_ENCODED: &[&str] = &[
+		"roomcellposition_shorteventid",
+		"roomgroupcellposition_shorteventid",
+		"roomposition_changedcells",
+	];
+
+	const TOP_PINNED: &[&str] = &[
+		"roomcellposition_shorteventid",
+		"roomgroupcellposition_shorteventid",
+		"roomposition_changedcells",
+		"shortstatehash_statemeta",
+	];
 
 	for desc in MAPS {
 		let name = desc.name;
