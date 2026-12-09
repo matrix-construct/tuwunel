@@ -7,14 +7,10 @@ use std::{
 	time::Instant,
 };
 
+use futures::TryStreamExt;
 use tuwunel_core::{
-	Config, Result,
-	config::StorageProvider,
-	debug, debug_info, debug_warn, error,
-	error::inspect_debug_log,
-	info,
-	utils::{ReadyExt, stream::TryIgnore},
-	warn,
+	Config, Result, config::StorageProvider, debug, debug_info, debug_warn, error,
+	error::inspect_debug_log, info, warn,
 };
 use tuwunel_database::{Database, Map};
 
@@ -45,17 +41,16 @@ pub(crate) async fn migrate_sha256_media(services: &Services) -> Result<bool> {
 	let mediaid_file = &db["mediaid_file"];
 
 	// Move old media files to new names
-	let mut changes = Vec::<(PathBuf, PathBuf)>::new();
-	mediaid_file
+	let changes: Vec<(PathBuf, PathBuf)> = mediaid_file
 		.raw_keys()
-		.ignore_err()
-		.ready_for_each(|key| {
+		.map_ok(|key| {
 			let old = services.media.get_media_path_b64(key);
 			let new = services.media.get_media_path_sha256(key);
-			debug!(?key, ?old, ?new, num = changes.len(), "change");
-			changes.push((old, new));
+			debug!(?key, ?old, ?new, "change");
+			(old, new)
 		})
-		.await;
+		.try_collect()
+		.await?;
 
 	let found = changes
 		.iter()
