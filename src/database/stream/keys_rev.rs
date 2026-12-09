@@ -53,5 +53,5 @@ impl<'a> Stream for KeysRev<'a> {
 
 impl FusedStream for KeysRev<'_> {
 	#[inline]
-	fn is_terminated(&self) -> bool { !self.state().init && !self.state().valid() }
+	fn is_terminated(&self) -> bool { self.state().is_terminated() }
 }

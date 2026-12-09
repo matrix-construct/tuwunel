@@ -2,6 +2,7 @@
 #![expect(clippy::needless_borrows_for_generic_args)]
 
 mod cbor;
+mod stream;
 mod txn;
 
 use std::{
@@ -25,6 +26,7 @@ use tuwunel_core::{
 	log::{LogLevelReloadHandles, Logging, capture::State},
 	metrics::Metrics,
 	ruma::{EventId, RoomId, UserId, serde::Raw},
+	utils::sys::maximize_fd_limit,
 };
 
 use crate::{
@@ -1495,6 +1497,15 @@ async fn open_database(name: &str) -> Result<Arc<Database>> {
 	Database::open(&server).await
 }
 
+async fn open_at(path: &Path, test: &[&str]) -> Result<Arc<Database>> {
+	let config = Figment::new()
+		.merge(("server_name", "localhost"))
+		.merge(("database_path", path))
+		.merge(("test", test));
+
+	Database::open(&new_server(&config)?).await
+}
+
 fn database_path(name: &str) -> PathBuf {
 	temp_dir()
 		.join("tuwunel")
@@ -1509,6 +1520,10 @@ fn base_config(path: &Path) -> Figment {
 }
 
 fn new_server(raw_config: &Figment) -> Result<Arc<Server>> {
+	// The crate's tests hold many databases open at once, so the descriptor limit
+	// rises here as a server's does at startup.
+	maximize_fd_limit()?;
+
 	let config = Config::new(raw_config)?;
 	let runtime = Handle::current();
 	let logging = Logging {

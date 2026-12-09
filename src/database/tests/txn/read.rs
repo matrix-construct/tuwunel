@@ -1,14 +1,14 @@
-use std::{path::Path, pin::pin, sync::Arc};
+use std::{pin::pin, sync::Arc};
 
 use futures::{
 	FutureExt, Stream, StreamExt, TryStreamExt,
 	future::{try_join, try_join_all},
 };
-use tuwunel_core::{Result, config::Figment, result::NotFound};
+use tuwunel_core::{Result, result::NotFound};
 
 use crate::{
 	Database, Engine, Handle, Interfix, Map, Txn,
-	tests::{database_path, new_server},
+	tests::{database_path, open_at},
 	txn::INDEX_THRESHOLD,
 };
 
@@ -754,13 +754,4 @@ where
 		.map_ok(<[u8]>::to_vec)
 		.try_next()
 		.await
-}
-
-async fn open_at(path: &Path, test: &[&str]) -> Result<Arc<Database>> {
-	let config = Figment::new()
-		.merge(("server_name", "localhost"))
-		.merge(("database_path", path))
-		.merge(("test", test));
-
-	Database::open(&new_server(&config)?).await
 }
