@@ -1,17 +1,24 @@
+mod runs;
+
 use std::sync::Arc;
 
 use futures::{StreamExt, stream::FusedStream};
-use tuwunel_core::{Result, arrayvec::ArrayVec};
+use tuwunel_core::{Result, arrayvec::ArrayVec, err};
 
 use super::{database_path, open_at};
 use crate::{
-	Database, Map,
+	Database, Map, SEP,
+	keyval::KeyVal,
 	map::cache_iter_options_default,
 	stream::{Items, KeysRev, State},
 };
 
 /// Whether each item a cold case read was a row rather than an error.
 type ItemOutcomes = ArrayVec<bool, MAX_ITEMS>;
+
+/// A run's row as the test projection returns it: its key before the
+/// separator, and its position.
+type RunRow = (Vec<u8>, u64);
 
 const COLD_ROWS: u8 = 3;
 
@@ -105,3 +112,27 @@ where
 }
 
 fn cold_key(row: u8) -> [u8; 2] { [b'c', row] }
+
+/// Projects a run's row to its key before the separator and its position.
+fn answer((key, _): KeyVal<'_>) -> Result<RunRow> {
+	key.split_last_chunk()
+		.and_then(|(run, position)| Some((run.split_last()?.1, *position)))
+		.map(|(run, position)| (run.to_vec(), !u64::from_be_bytes(position)))
+		.ok_or_else(|| err!(Database("A key holds no run position.")))
+}
+
+/// Stores a run's rows, one at each position.
+fn store_run<Positions>(map: &Map, prefix: &[u8], run: &[u8], positions: Positions)
+where
+	Positions: IntoIterator<Item = u64>,
+{
+	positions
+		.into_iter()
+		.for_each(|position| map.insert(&run_key(prefix, run, position), b""));
+}
+
+/// Builds a run's key: the prefix, the run and its separator, then the position
+/// in stored form.
+fn run_key(prefix: &[u8], run: &[u8], position: u64) -> Vec<u8> {
+	[prefix, run, &[SEP], &u64::to_be_bytes(!position)].concat()
+}
