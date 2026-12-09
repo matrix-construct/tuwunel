@@ -4,6 +4,7 @@ pub mod delete;
 pub mod directory;
 pub mod event_handler;
 pub mod lazy_loading;
+pub mod manifold;
 pub mod metadata;
 pub mod obligations;
 pub mod pdu_metadata;
