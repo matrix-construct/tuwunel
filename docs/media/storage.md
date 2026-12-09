@@ -12,21 +12,22 @@ as the implicit provider named `"media"`.
 
 ```toml
 # These are the effective defaults — no configuration required
-media_storage_providers = ["media"]
-store_media_on_providers = []
+[global.media]
+storage_providers = ["media"]
+store_on_providers = []
 ```
 
-When `store_media_on_providers` is empty, all providers in
-`media_storage_providers` receive new uploads. With only the implicit
+When `store_on_providers` is empty, all providers in
+`storage_providers` receive new uploads. With only the implicit
 `"media"` provider active, this is simply the local filesystem.
 
 ## Configuring providers
 
 Providers are declared as TOML sections named
 `[global.storage_provider.<NAME>.<brand>]`, where `<NAME>` is the identifier
-you reference in `media_storage_providers`, and `<brand>` is `local`,
+you reference in `storage_providers`, and `<brand>` is `local`,
 `s3` or `gcs`. For container deployments (Docker Compose, Podman, Kubernetes) where
-mounting a configuration file is inconvenient, please refer to the section on
+mounting a configuration file is inconvenient, use
 [environment variables](#environment-variables) instead.
 
 
@@ -90,8 +91,8 @@ secret    = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 ### Google Cloud Storage
 
 ```toml
-[global]
-media_storage_providers = ["media_on_gcs"]
+[global.media]
+storage_providers = ["media_on_gcs"]
 
 [global.storage_provider.media_on_gcs.gcs]
 bucket = "my-matrix-media"
@@ -167,12 +168,12 @@ The variable name is built from four parts joined by `__` (double underscore):
 TUWUNEL_STORAGE_PROVIDER__<NAME>__<brand>__<FIELD>
 ```
 
-- **`TUWUNEL_STORAGE_PROVIDER`** — fixed prefix that maps to
+- **`TUWUNEL_STORAGE_PROVIDER`**: a fixed prefix that maps to
   `[global.storage_provider]`.
-- **`<NAME>`** — the provider name you reference in `media_storage_providers`
+- **`<NAME>`**: the provider name you reference in `storage_providers`
   (e.g., `MEDIA`, `MEDIA_ON_S3`).
-- **`<brand>`** — the provider type: `LOCAL` or `S3`.
-- **`<FIELD>`** — the field name from the tables below, uppercased.
+- **`<brand>`**: the provider type, `LOCAL`, `S3` or `GCS`.
+- **`<FIELD>`**: the field name from the tables below, uppercased.
 
 #### Local filesystem example
 
@@ -209,13 +210,13 @@ TUWUNEL_STORAGE_PROVIDER__MEDIA_ON_S3__S3__SECRET="minioadmin"
 TUWUNEL_STORAGE_PROVIDER__MEDIA_ON_S3__S3__USE_VHOST_REQUEST="false"
 ```
 
-The `media_storage_providers` and `store_media_on_providers` lists are
-top-level settings and follow the standard env var pattern using TOML array
-syntax:
+The `storage_providers` and `store_on_providers` lists belong to the
+`[global.media]` section, so their variables join the section and the setting
+with a double underscore, using TOML array syntax:
 
 ```env
-TUWUNEL_MEDIA_STORAGE_PROVIDERS='["media", "media_on_s3"]'
-TUWUNEL_STORE_MEDIA_ON_PROVIDERS='["media_on_s3"]'
+TUWUNEL_MEDIA__STORAGE_PROVIDERS='["media", "media_on_s3"]'
+TUWUNEL_MEDIA__STORE_ON_PROVIDERS='["media_on_s3"]'
 ```
 
 ## Migrating to a new storage provider
@@ -223,13 +224,14 @@ TUWUNEL_STORE_MEDIA_ON_PROVIDERS='["media_on_s3"]'
 To migrate from local storage to S3 (or between any two providers) without
 downtime:
 
-**Step 1** — Add the new provider and list both in `media_storage_providers`,
-but direct new writes only to the new one via `store_media_on_providers`, then
-restart (a configuration reload refuses a new provider section):
+**Step 1**: Add the new provider and list both in `storage_providers`. Send
+new writes only to the new one with `store_on_providers`. Then restart Tuwunel,
+because a configuration reload refuses a new provider section:
 
 ```toml
-media_storage_providers  = ["media", "media_on_s3"]
-store_media_on_providers = ["media_on_s3"]
+[global.media]
+storage_providers  = ["media", "media_on_s3"]
+store_on_providers = ["media_on_s3"]
 
 [global.storage_provider.media_on_s3.s3]
 bucket = "my-matrix-media"
@@ -241,7 +243,7 @@ secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 Tuwunel now writes new media to S3 and reads from whichever provider holds
 the file, trying the providers in name order (`media` before `media_on_s3`).
 
-**Step 2** — Copy existing files to the new provider using the storage sync
+**Step 2**: Copy existing files to the new provider using the storage sync
 admin command:
 
 ```
@@ -250,12 +252,13 @@ admin command:
 
 This copies all objects present in `media` but absent from `media_on_s3`.
 
-**Step 3** — Once the sync is complete and verified, remove `"media"` from
-both lists and restart or reload the configuration:
+**Step 3**: When the sync is complete and you have verified it, remove `"media"`
+from both lists and restart or reload the configuration:
 
 ```toml
-media_storage_providers  = ["media_on_s3"]
-store_media_on_providers = []
+[global.media]
+storage_providers  = ["media_on_s3"]
+store_on_providers = []
 ```
 
 ## Importing media from a Conduit S3 bucket
@@ -270,18 +273,20 @@ The example below imports a Conduit S3 bucket into Tuwunel's own S3 bucket. A
 local destination works the same way; only the destination provider differs.
 
 ```toml
-[global]
+[global.media]
 # Read and write normal media only on the destination, so the import does not
 # also copy media back into the read-only source bucket.
-media_storage_providers = ["media"]
+storage_providers = ["media"]
 
+[global.media.import.conduit]
 # Name the provider the importer reads Conduit's originals from.
-conduit_source_media_provider = "conduit_source"
+source_provider = "conduit_source"
 
 # Match Conduit's media.directory_structure. The default Deep { length = 2,
-# depth = 2 } is shown; for a flat layout (Conduit v0.10.0) set depth = 0.
-conduit_media_directory_depth  = 2
-conduit_media_directory_length = 2
+# depth = 2 } is shown; for a flat layout (Conduit v0.10.0) set
+# directory_depth = 0.
+directory_depth  = 2
+directory_length = 2
 
 # Destination: Tuwunel's own media store.
 [global.storage_provider.media.s3]
@@ -303,21 +308,21 @@ base_path = "media"   # Conduit's media.path prefix; omit if it had none
 
 On first boot Tuwunel reads each original from the source bucket and re-uploads
 it to the destination through its normal media path. The source object key is
-reconstructed from the content hash using `conduit_media_directory_depth` and
-`conduit_media_directory_length`, so those must match the source Conduit's
-`media.directory_structure`. If Conduit used a path prefix (its `media.path`),
-set the source provider's `base_path` to it.
+reconstructed from the content hash using `directory_depth` and
+`directory_length` from `[global.media.import.conduit]`, so those must match the
+source Conduit's `media.directory_structure`. If Conduit used a path prefix (its
+`media.path`), set the source provider's `base_path` to it.
 
 A few things to know:
 
-- **Set `media_storage_providers` to the destination only.** Otherwise the
+- **Set `storage_providers` to the destination only.** Otherwise the
   importer also writes a second copy of every file back into the read-only source
   bucket. It is harmless (the key namespaces differ) but wasteful, and it
   continues for normal uploads afterward.
 - **The import is a copy, not a move.** The source bucket is left untouched. Once
   the migration completes and you have verified your media, remove the
-  `conduit_source` provider and the `conduit_source_media_*` settings, then delete
-  the old objects from the source bucket at your convenience.
+  `conduit_source` provider and the `[global.media.import.conduit]` section, then
+  delete the old objects from the source bucket whenever you like.
 - **A transient bucket error stops the import safely.** If the source bucket is
   unreachable, Tuwunel retries a few times and then aborts startup with a clear
   message rather than dropping media. Nothing is left half-migrated: fix the
