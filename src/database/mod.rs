@@ -42,6 +42,7 @@ pub use self::{
 	keyval::{KeyBuf, KeyVal, Slice, deserialize_key, serialize_key, serialize_val},
 	map::{Get, Map, MapId, Qry, compact},
 	ser::{Cbor, Interfix, Json, SEP, Separator, serialize, serialize_to, serialize_to_vec},
+	stream::RESEEK_AFTER,
 	txn::{Txn, TxnError},
 };
 pub(crate) use self::{engine::context::Context, util::or_else};

@@ -2,13 +2,17 @@ mod items;
 mod items_rev;
 mod keys;
 mod keys_rev;
+mod runs;
 
 use std::{mem::replace, sync::Arc};
 
 use rocksdb::{DBRawIteratorWithThreadMode, ReadOptions};
 use tuwunel_core::{Result, implement};
 
-pub(crate) use self::{items::Items, items_rev::ItemsRev, keys::Keys, keys_rev::KeysRev};
+pub use self::runs::RESEEK_AFTER;
+pub(crate) use self::{
+	items::Items, items_rev::ItemsRev, keys::Keys, keys_rev::KeysRev, runs::Runs,
+};
 use crate::{
 	Map, Slice,
 	engine::Db,
@@ -172,6 +176,18 @@ impl<'a> State<'a> {
 #[implement(State, generics = "<'a>", params = "<'a>")]
 #[inline]
 pub(super) fn is_terminated(&self) -> bool { !self.init && !self.valid() }
+
+#[implement(State, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn step(&mut self) { self.inner.next(); }
+
+/// Positions the iterator at the first key at or after `key`.
+///
+/// The iterator, and so its implicit snapshot, stays the same. A seek clears a
+/// failed status, so a caller never reseeks after an error.
+#[implement(State, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn reseek(&mut self, key: &[u8]) { self.inner.seek(key); }
 
 /// Extends both borrows in a cursor key-value pair to the stream lifetime.
 ///
