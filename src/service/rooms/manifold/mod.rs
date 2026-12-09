@@ -6,6 +6,7 @@
 //! branch from it; the index map holds the cells each version changed, and the
 //! meta map where each state hash sits among them.
 
+pub mod index;
 pub mod key;
 #[cfg(test)]
 mod tests;
