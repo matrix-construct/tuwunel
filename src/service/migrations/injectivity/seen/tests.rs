@@ -1,15 +1,13 @@
 use std::{
 	cell::Cell, collections::BTreeMap, fmt::Debug, iter::repeat_with, ops::RangeInclusive,
-	sync::Arc,
 };
 
 use futures::{TryStreamExt, future::ready};
 use ruma::{RoomId, events::StateEventType, room_id, user_id};
 use tuwunel_core::{
-	Err, Result, Server,
-	config::{Config, Figment, Sources},
+	Err, Result,
+	config::Figment,
 	err,
-	log::{LogLevelReloadHandles, Logging},
 	utils::{IterStream, ReadyExt, result::NotFound},
 };
 use tuwunel_database::{Database, Txn, TxnError};
@@ -37,7 +35,7 @@ use crate::{
 		},
 		migrations,
 	},
-	test_utils::fixture,
+	test_utils::{fixture, open_server, readonly_server},
 };
 
 mod namespace;
@@ -1042,34 +1040,6 @@ where
 	K: AsRef<[u8]> + Debug + Sync + ?Sized,
 {
 	assert!(db[map].get(key).await.is_missing(), "{message}");
-}
-
-fn readonly_server(server: &Server) -> Result<Arc<Server>> {
-	open_server(server, "rocksdb.read_only")
-}
-
-fn open_server(server: &Server, mode: &str) -> Result<Arc<Server>> {
-	let raw = Figment::new()
-		.merge(("server_name", server.config.server_name.as_str()))
-		.merge(("database_path", &server.config.database_path))
-		.merge((mode, true));
-
-	let config = Config::new(&raw)?;
-	let logging = Logging {
-		subscriber: server.log.subscriber.clone(),
-		reload: LogLevelReloadHandles::default(),
-		capture: server.log.capture.clone(),
-	};
-
-	let server = Server::new(
-		config,
-		Sources::default(),
-		Some(server.runtime()),
-		logging,
-		server.metrics.clone(),
-	);
-
-	Ok(Arc::new(server))
 }
 
 fn words(values: &[u64]) -> Vec<u8> {
