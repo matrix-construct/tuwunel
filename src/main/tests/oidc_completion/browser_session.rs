@@ -337,6 +337,7 @@ async fn switch_account(
 	assert!(removal.starts_with(&format!("{COOKIE_NAME}=;")));
 	assert!(removal.contains("Max-Age=0"));
 	assert!(removal.contains("Path=/_tuwunel/oidc"));
+	assert!(removal.contains("; Secure"));
 	assert_ignored(harness, &user_code(harness)?, cookie).await?;
 
 	let released = server

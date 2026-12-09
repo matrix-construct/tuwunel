@@ -42,12 +42,13 @@ use tuwunel_core::{
 	utils,
 	utils::{
 		content_disposition::make_content_disposition,
+		cookie::removal,
 		deadline_has_passed, deserialize_lenient_bool,
 		hash::sha256,
 		html::escape_template_value,
 		result::{FlatOk, LogErr},
 		stream::ReadyExt,
-		string::{EMPTY, lowercase},
+		string::lowercase,
 		timepoint_from_now,
 	},
 	warn,
@@ -569,10 +570,7 @@ pub(crate) async fn sso_callback_route(
 
 	services.users.locked_check(&user_id).await?;
 
-	let cookie = Cookie::build((GRANT_SESSION_COOKIE, EMPTY))
-		.path(grant_session_cookie_path(provider.callback_url.as_ref()))
-		.removal()
-		.build()
+	let cookie = grant_session_removal_cookie(&provider)
 		.to_string()
 		.into();
 
@@ -680,6 +678,10 @@ fn chain_next_idp_id(services: &Services, idp_id: &str) -> Option<String> {
 		.nth(1)
 		.map(IdentityProvider::id)
 		.map(ToOwned::to_owned)
+}
+
+fn grant_session_removal_cookie(provider: &Provider) -> Cookie<'_> {
+	removal(GRANT_SESSION_COOKIE, grant_session_cookie_path(provider.callback_url.as_ref()))
 }
 
 /// Returns the destination carrying a fresh login token for it.

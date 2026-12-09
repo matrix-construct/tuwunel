@@ -9,6 +9,7 @@ pub mod bool;
 pub mod budget;
 pub mod bytes;
 pub mod content_disposition;
+pub mod cookie;
 pub mod debug;
 pub mod defer;
 pub mod future;

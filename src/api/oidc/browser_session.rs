@@ -7,7 +7,7 @@ use axum::response::AppendHeaders;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use http::header::{HeaderName, SET_COOKIE};
 use ruma::UserId;
-use tuwunel_core::debug_warn;
+use tuwunel_core::{debug_warn, utils::cookie::removal};
 use tuwunel_service::{Services, users::BrowserSession};
 
 use super::require_account_usable;
@@ -68,14 +68,7 @@ pub(super) fn session_cookie(session: BrowserSession) -> SetCookie {
 	set_cookie(&cookie)
 }
 
-pub(super) fn removal_cookie() -> SetCookie {
-	let cookie = Cookie::build((COOKIE_NAME, ""))
-		.path(COOKIE_PATH)
-		.removal()
-		.build();
-
-	set_cookie(&cookie)
-}
+pub(super) fn removal_cookie() -> SetCookie { set_cookie(&removal(COOKIE_NAME, COOKIE_PATH)) }
 
 /// One `Set-Cookie` header carrying `cookie`.
 ///

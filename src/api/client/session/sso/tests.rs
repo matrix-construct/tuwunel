@@ -91,12 +91,10 @@ fn grant_session_removal_cookie_path_matches_the_set_cookie_path() {
 	let grant = grant_cookie(&provider, "https://client.example/return");
 	let set_cookie = grant_session_cookie(&grant, &provider).expect("grant session cookie");
 	let set = Cookie::parse_encoded(set_cookie.as_str()).expect("valid set cookie");
-	let removal = Cookie::build((GRANT_SESSION_COOKIE, EMPTY))
-		.path(grant_session_cookie_path(provider.callback_url.as_ref()))
-		.removal()
-		.build();
+	let removal = grant_session_removal_cookie(&provider);
 
 	assert_eq!(set.path(), removal.path());
+	assert_eq!(set.secure(), removal.secure());
 	assert_eq!(
 		(set.secure(), set.http_only(), set.same_site()),
 		(Some(true), Some(true), Some(SameSite::None))
