@@ -1,10 +1,18 @@
-use std::sync::Arc;
+use std::{pin::pin, sync::Arc};
 
-use futures::{Stream, StreamExt};
-use tuwunel_core::{Result, err};
+use futures::{FutureExt, Stream, StreamExt};
+use tuwunel_core::Result;
 
-use super::{RunRow, answer, run_key, store_run};
-use crate::{Map, SEP, keyval::KeyVal, tests::open_database};
+use super::{
+	COLD_PREFIX, Project, RunRow, answer, cold_state, collected, default_state, refusing,
+	run_key, store_run,
+};
+use crate::{
+	KeyBuf, Map, SEP,
+	keyval::KeyVal,
+	stream::{Moves, Runs, State},
+	tests::open_database,
+};
 
 /// A run's answer as a case collects it, `None` for an error item.
 type Answer = Option<RunRow>;
@@ -29,8 +37,49 @@ async fn runs_answer_each_target() -> Result {
 	an_eight_byte_key_opens_no_run(map).await;
 	a_failed_projection_is_that_runs_item(map).await;
 	a_key_extending_the_open_run_is_no_run(map).await;
+	two_targets_answer_both(map).await;
+	runs_keep_relatives_and_ff_positions_apart(map).await;
+	a_reseek_keeps_the_streams_snapshot(map).await;
+
+	// Reads the rows the tail case stored.
+	tail_bounds_each_run(map).await;
+
+	an_older_target_takes_two_seeks_at_most(map).await;
+	two_targets_take_three_seeks_at_most(map).await;
 
 	Ok(())
+}
+
+/// A run scan that reads a cached row and then reaches an uncached one yields
+/// the row and the error once, then ends without a reseek.
+///
+/// Only the first row is warmed, so the cursor's one step lands on an uncached
+/// block.
+pub(super) async fn a_failed_run_scan_ends_without_a_reseek(map: &Arc<Map>) -> Result {
+	map.get(&run_key(COLD_PREFIX, b"a", 2)).await?;
+
+	let (answers, moves) = drained(cursor(cold_state(map), COLD_PREFIX, TAIL)).await;
+
+	assert_eq!(answers, [at(COLD_PREFIX, b"a", 2), None]);
+	assert_eq!(moves, Moves { steps: 1, seeks: 0 });
+
+	Ok(())
+}
+
+/// A run scan whose first seek misses the block cache seeks on the pool from
+/// its prefix, then answers every run.
+///
+/// The map's first row sits under another prefix ahead of the scan's, so a
+/// pooled seek that lost its key would land there and end the scan empty.
+pub(super) async fn a_cold_run_scan_reads_through_the_pool(map: &Arc<Map>) {
+	let runs = map.raw_stream_prefix_runs(COLD_PREFIX, TAIL, answer);
+	let mut runs = pin!(runs);
+
+	assert!(runs.next().now_or_never().is_none(), "the uncached seek did not go to the pool");
+
+	let answers = collected(runs).await;
+
+	assert_eq!(answers, [at(COLD_PREFIX, b"a", 2), at(COLD_PREFIX, b"b", 2)]);
 }
 
 /// Each run answers the tail once, with its newest row, whatever its length.
@@ -49,7 +98,7 @@ async fn a_stream_outlives_its_prefix(map: &Arc<Map>) {
 
 	drop(name);
 
-	let answers: Vec<Answer> = stream.map(Result::ok).collect().await;
+	let answers = collected(stream).await;
 
 	assert_eq!(answers, tail_answers());
 }
@@ -100,11 +149,8 @@ async fn an_eight_byte_key_opens_no_run(map: &Arc<Map>) {
 	map.insert(b"l\xFF\0\0\0\0\0\0", b"");
 	store_run(map, b"l\xFF", b"b", [5]);
 
-	let lengths: Vec<_> = map
-		.raw_stream_prefix_runs(b"l\xFF", TAIL, |(key, _): KeyVal<'_>| Ok(key.len()))
-		.map(Result::ok)
-		.collect()
-		.await;
+	let scan = map.raw_stream_prefix_runs(b"l\xFF", TAIL, |(key, _): KeyVal<'_>| Ok(key.len()));
+	let lengths = collected(scan).await;
 
 	assert_eq!(lengths, [None, Some(12)]);
 }
@@ -115,19 +161,8 @@ async fn a_failed_projection_is_that_runs_item(map: &Arc<Map>) {
 		store_run(map, b"n\xFF", run, [1]);
 	}
 
-	let refuse_b = |row: KeyVal<'_>| {
-		answer(row).and_then(|found| {
-			Some(found)
-				.filter(|(run, _)| run != b"n\xFFb")
-				.ok_or_else(|| err!(Database("The projection refused the run.")))
-		})
-	};
-
-	let answers: Vec<Answer> = map
-		.raw_stream_prefix_runs(b"n\xFF", TAIL, refuse_b)
-		.map(Result::ok)
-		.collect()
-		.await;
+	let scan = map.raw_stream_prefix_runs(b"n\xFF", TAIL, refusing(b"n\xFFb"));
+	let answers = collected(scan).await;
 
 	assert_eq!(answers, [at(b"n\xFF", b"a", 1), None, at(b"n\xFF", b"c", 1)]);
 }
@@ -143,12 +178,124 @@ async fn a_key_extending_the_open_run_is_no_run(map: &Arc<Map>) {
 	assert_eq!(answers(map, b"y\xFF", TAIL).await, [at(b"y\xFF", b"a", 5), None]);
 }
 
+/// Each run yields each distinct row at or below a target once: the older
+/// target's row beneath the newer's, one row for both when none lies between
+/// them, and nothing for a run with no row at or below either.
+async fn two_targets_answer_both(map: &Arc<Map>) {
+	let prefix: &[u8] = b"w\xFF";
+	let runs = [(b"a", 133..=200), (b"b", 160..=170), (b"c", 120..=140), (b"d", 250..=300)];
+
+	for (run, positions) in runs {
+		store_run(map, prefix, run, positions);
+	}
+
+	assert_eq!(answers(map, prefix, [180, 150]).await, [
+		at(prefix, b"a", 180),
+		at(prefix, b"a", 150),
+		at(prefix, b"b", 170),
+		at(prefix, b"c", 140),
+	]);
+
+	assert_eq!(answers(map, prefix, [160; 2]).await, [
+		at(prefix, b"a", 160),
+		at(prefix, b"b", 160),
+		at(prefix, b"c", 140),
+	]);
+}
+
+/// A run's key beginning another's stays a run of its own, and a position whose
+/// stored bytes hold separators still ends its key.
+async fn runs_keep_relatives_and_ff_positions_apart(map: &Arc<Map>) {
+	// The oldest position stored as `FE ..`, and the newest stored as `FF ..`, a separator.
+	const STORED_FE: u64 = 1 << 56;
+	const STORED_FF: u64 = STORED_FE - 1;
+
+	let prefix: &[u8] = b"r\xFF";
+
+	store_run(map, prefix, b"aa", [2]);
+	store_run(map, prefix, b"a", [1]);
+	store_run(map, prefix, b"b", [STORED_FE, STORED_FF, 255, 1]);
+	store_run(map, b"q\xFF", b"a", [1]);
+	store_run(map, b"s\xFF", b"a", [1]);
+
+	let answered = |b| [at(prefix, b"aa", 2), at(prefix, b"a", 1), at(prefix, b"b", b)];
+
+	assert_eq!(answers(map, prefix, TAIL).await, answered(STORED_FE));
+	assert_eq!(answers(map, prefix, [STORED_FF; 2]).await, answered(STORED_FF));
+	assert_eq!(answers(map, prefix, [254; 2]).await, answered(1));
+}
+
+/// A reseek moves the stream's own iterator, so a row stored after the stream
+/// began stays out of it.
+///
+/// The row is stored after the first item, so a reseek that opened a fresh
+/// iterator would find it where the stream's own snapshot does not.
+async fn a_reseek_keeps_the_streams_snapshot(map: &Arc<Map>) {
+	let prefix: &[u8] = b"x\xFF";
+
+	store_run(map, prefix, b"a", 1..=20);
+	store_run(map, prefix, b"b", [10]);
+
+	let runs = map.raw_stream_prefix_runs(prefix, TAIL, answer);
+	let mut runs = pin!(runs);
+	let first = runs
+		.next()
+		.map(|item| item.and_then(Result::ok))
+		.await;
+
+	// Past `a`'s next 16 rows the scan reseeks, and that reseek lands on `b`.
+	map.insert(&run_key(prefix, b"b", 11), b"");
+
+	let rest = collected(runs).await;
+
+	assert_eq!(first, at(prefix, b"a", 20));
+	assert_eq!(rest, [at(prefix, b"b", 10)]);
+	assert_eq!(answers(map, prefix, TAIL).await, [at(prefix, b"a", 20), at(prefix, b"b", 11)]);
+}
+
+/// A tail scan steps over at most [`RESEEK_AFTER`](crate::RESEEK_AFTER) rows of
+/// a run and then reseeks, so it never visits a run's later rows.
+///
+/// The tail case's runs hold 1, 16, 17 and 48 rows: 1 + 16 + 16 + 16 steps, and
+/// a reseek past each of the two longer runs.
+async fn tail_bounds_each_run(map: &Arc<Map>) {
+	let (answers, moves) = drained(cursor(default_state(map), b"t\xFF", TAIL)).await;
+
+	assert_eq!(answers, tail_answers());
+	assert_eq!(moves, Moves { steps: 49, seeks: 2 });
+}
+
+/// An older target costs at most two seeks: one to its row and one past the
+/// run's rest.
+///
+/// Twenty rows lie above the target and twenty below it, so each stretch takes
+/// 16 steps and a reseek.
+async fn an_older_target_takes_two_seeks_at_most(map: &Arc<Map>) {
+	store_run(map, b"p\xFF", b"a", 160..=200);
+
+	let (answers, moves) = drained(cursor(default_state(map), b"p\xFF", [180; 2])).await;
+
+	assert_eq!(answers, [at(b"p\xFF", b"a", 180)]);
+	assert_eq!(moves, Moves { steps: 32, seeks: 2 });
+}
+
+/// Two targets cost at most three seeks: one to each target's row and one past
+/// the run's rest.
+///
+/// Each of the three stretches, above the newer target, between the two and
+/// below the older, is longer than 16 rows.
+async fn two_targets_take_three_seeks_at_most(map: &Arc<Map>) {
+	store_run(map, b"v\xFF", b"a", 133..=200);
+
+	let (answers, moves) = drained(cursor(default_state(map), b"v\xFF", [180, 150])).await;
+
+	assert_eq!(answers, [at(b"v\xFF", b"a", 180), at(b"v\xFF", b"a", 150)]);
+	assert_eq!(moves, Moves { steps: 48, seeks: 3 });
+}
+
 /// Collects a scan's answers, each error item as `None`.
 async fn answers(map: &Arc<Map>, prefix: &[u8], targets: [u64; 2]) -> Vec<Answer> {
-	map.raw_stream_prefix_runs(prefix, targets, answer)
-		.map(Result::ok)
-		.collect()
-		.await
+	collected(map.raw_stream_prefix_runs(prefix, targets, answer)).await
 }
 
 /// Builds a scan over a prefix that lives only in this call.
@@ -159,6 +306,20 @@ fn runs_of<'a>(
 	let prefix = [name.as_bytes(), &[SEP]].concat();
 
 	map.raw_stream_prefix_runs(&prefix, TAIL, answer)
+}
+
+/// Builds a run cursor directly over a state, so a case can read its moves.
+fn cursor<'a>(state: State<'a>, prefix: &[u8], targets: [u64; 2]) -> Runs<'a, Project> {
+	let state = state.init_fwd(Some(prefix));
+
+	Runs::new(state, KeyBuf::from_slice(prefix), targets, answer)
+}
+
+/// Drains a run cursor, each error item as `None`, and reports its moves.
+async fn drained(mut runs: Runs<'_, Project>) -> (Vec<Answer>, Moves) {
+	let answers = collected(runs.by_ref()).await;
+
+	(answers, runs.moves())
 }
 
 fn tail_answers() -> [Answer; 4] {

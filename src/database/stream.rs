@@ -29,6 +29,20 @@ pub(crate) struct State<'a> {
 	inner: Inner<'a>,
 	seek: bool,
 	init: bool,
+	#[cfg(test)]
+	moves: Moves,
+}
+
+/// Counts an iterator's movements after its initial seek, so a test can bound
+/// them.
+///
+/// The counts fit the padding after the state's flags, so a test build's pool
+/// commands keep their size.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Moves {
+	pub(crate) steps: u16,
+	pub(crate) seeks: u16,
 }
 
 /// Defines the polling operations shared by database cursor streams.
@@ -83,6 +97,8 @@ impl<'a> State<'a> {
 				.engine()
 				.db
 				.raw_iterator_cf_opt(&map.cf(), opts),
+			#[cfg(test)]
+			moves: Moves::default(),
 		}
 	}
 
@@ -179,7 +195,12 @@ pub(super) fn is_terminated(&self) -> bool { !self.init && !self.valid() }
 
 #[implement(State, generics = "<'a>", params = "<'a>")]
 #[inline]
-pub(super) fn step(&mut self) { self.inner.next(); }
+pub(super) fn step(&mut self) {
+	#[cfg(test)]
+	self.moves.stepped();
+
+	self.inner.next();
+}
 
 /// Positions the iterator at the first key at or after `key`.
 ///
@@ -187,7 +208,20 @@ pub(super) fn step(&mut self) { self.inner.next(); }
 /// failed status, so a caller never reseeks after an error.
 #[implement(State, generics = "<'a>", params = "<'a>")]
 #[inline]
-pub(super) fn reseek(&mut self, key: &[u8]) { self.inner.seek(key); }
+pub(super) fn reseek(&mut self, key: &[u8]) {
+	#[cfg(test)]
+	self.moves.sought();
+
+	self.inner.seek(key);
+}
+
+#[cfg(test)]
+#[implement(Moves)]
+fn stepped(&mut self) { self.steps = self.steps.saturating_add(1); }
+
+#[cfg(test)]
+#[implement(Moves)]
+fn sought(&mut self) { self.seeks = self.seeks.saturating_add(1); }
 
 /// Extends both borrows in a cursor key-value pair to the stream lifetime.
 ///

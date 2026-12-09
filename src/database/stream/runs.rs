@@ -9,6 +9,8 @@ use futures::{
 };
 use tuwunel_core::{Err, Result, implement};
 
+#[cfg(test)]
+use super::Moves;
 use super::State;
 use crate::{KeyBuf, SEP, keyval::KeyVal, util::map_err};
 
@@ -103,6 +105,11 @@ pub(crate) fn new(state: State<'a>, prefix: KeyBuf, targets: [u64; 2], project: 
 		done: false,
 	}
 }
+
+#[cfg(test)]
+#[implement(Runs, generics = "<'a, F>", params = "<'a, F>")]
+#[inline]
+pub(crate) fn moves(&self) -> Moves { self.state.moves }
 
 /// Inspects the landed row and moves past it.
 ///
