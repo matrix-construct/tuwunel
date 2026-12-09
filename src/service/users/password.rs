@@ -4,10 +4,19 @@ use futures::TryFutureExt;
 use ruma::{IdParseError, OwnedUserId, UserId};
 use tuwunel_core::{
 	Result, debug_error, err, error, implement,
-	utils::{hash::verify_password, result::NotFound},
+	utils::{
+		hash::{
+			is_bcrypt_hash, password as hash_password, verify_bcrypt_password, verify_password,
+		},
+		result::NotFound,
+	},
+	warn,
 };
 
 use super::is_password_hash;
+
+#[cfg(test)]
+mod tests;
 
 /// Checks a password sign-in to a local account.
 ///
@@ -15,7 +24,7 @@ use super::is_password_hash;
 /// names. No such account, a wrong password, an account with no password to
 /// check and one that signs in through a provider all get the same refusal,
 /// and each keeps the failed-attempt token. Returns the account and the hash
-/// its password verified against.
+/// it holds afterwards.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
 pub async fn password_login(
@@ -65,7 +74,9 @@ pub async fn password_login(
 		return Err(invalid());
 	}
 
-	verify_password(password, &hash)
+	let hash = self
+		.verify_and_upgrade_password(&user_id, password, &hash)
+		.await
 		.inspect_err(|error| debug_error!(%error, "Password verification failed"))
 		.map_err(|_| invalid())?;
 
@@ -74,6 +85,74 @@ pub async fn password_login(
 		.record_login(reservation)?;
 
 	Ok((user_id, hash))
+}
+
+/// Verifies a plaintext password against the account's stored hash.
+///
+/// A bcrypt hash, imported from Synapse, is replaced with an Argon2id hash once
+/// it verifies. Returns the hash the account holds afterwards, which is what a
+/// browser session must be bound to.
+#[implement(super::Service)]
+pub(crate) async fn verify_and_upgrade_password(
+	&self,
+	user_id: &UserId,
+	password: &str,
+	hash: &str,
+) -> Result<String> {
+	if !is_bcrypt_hash(hash) {
+		return verify_password(password, hash).map(|()| hash.to_owned());
+	}
+
+	let plaintext = password.to_owned();
+	let imported = hash.to_owned();
+	let pepper = self
+		.services
+		.config
+		.authentication
+		.imported_bcrypt_pepper
+		.clone()
+		.unwrap_or_default();
+
+	// At Synapse's default cost this would stall an async worker.
+	self.services
+		.server
+		.runtime()
+		.spawn_blocking(move || verify_bcrypt_password(&plaintext, &pepper, &imported))
+		.await??;
+
+	Ok(self
+		.upgrade_imported_hash(user_id, password, hash)
+		.await)
+}
+
+#[implement(super::Service)]
+async fn upgrade_imported_hash(
+	&self,
+	user_id: &UserId,
+	password: &str,
+	verified_hash: &str,
+) -> String {
+	let _password_guard = self.changing_password.lock(user_id).await;
+
+	// A password changed since the check must not be overwritten with the old one.
+	if !self
+		.password_hash(user_id)
+		.await
+		.is_ok_and(|current| current == verified_hash)
+	{
+		return verified_hash.to_owned();
+	}
+
+	match hash_password(password, self.services.config.password_hash_cost()) {
+		| Ok(hash) => {
+			self.db.userid_password.insert(user_id, &hash);
+			hash.to_string()
+		},
+		| Err(e) => {
+			warn!(%user_id, "Keeping the imported hash; re-hashing failed: {e}");
+			verified_hash.to_owned()
+		},
+	}
 }
 
 /// Lowercases a user ID's localpart, keeping its server name.
