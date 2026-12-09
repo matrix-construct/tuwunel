@@ -27,6 +27,7 @@ mod seek;
 mod stream;
 mod stream_from;
 mod stream_prefix;
+mod stream_prefix_runs;
 mod watch;
 
 use std::{
