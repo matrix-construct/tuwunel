@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 use futures::TryStreamExt;
 use ruma::{
-	DeviceId, EventId, RoomId, UserId, device_id, event_id,
-	events::receipt::{ReceiptEvent, ReceiptEventContent},
-	room_id, user_id,
+	DeviceId, EventId, MilliSecondsSinceUnixEpoch, RoomId, UserId, device_id, event_id,
+	events::receipt::{ReceiptEvent, ReceiptEventContent, ReceiptThread},
+	room_id, uint, user_id,
 };
 use serde_json::{Value, json};
 use tuwunel_core::{Err, Result, config::Figment, itertools::Itertools, utils::TryReadyExt};
@@ -28,8 +28,9 @@ use crate::{
 	migrations::{
 		FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, SPLIT_CONDUIT_HIGHLIGHT, fresh,
 		marker_present, markers::remove as remove_marker, migrate, redactions,
-		rekey_threaded_receipts,
+		rekey_threaded_receipts, remove_backfilled_private_reads,
 	},
+	rooms::read_receipt::PrivateRead,
 	test_utils::{Warnings, fixture, pdu_id, pdu_json, with_field},
 };
 
@@ -581,6 +582,65 @@ async fn private_reads_report_a_backfilled_position() -> Result {
 	assert_eq!(summary.counts.get("backfilled-position"), Some(&2));
 	assert_eq!(summary.counts.get("unparsable-value"), Some(&1));
 	assert_eq!(summary.findings(), 3);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn private_reads_repair_clears_the_finding() -> Result {
+	let config = Figment::new().merge(("admin.room.create", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let reads = &services.db["roomuserid_privateread"];
+	let room = room_id!("!room:localhost");
+	let alice = user_id!("@alice:localhost");
+	let key = |user: &UserId| serialize_key((room, user));
+	let carol = serialize_key((room, user_id!("@carol:localhost"), "main"))?;
+	let kept = [
+		user_id!("@bob:localhost"),
+		user_id!("@dave:localhost"),
+		user_id!("@erin:localhost"),
+		user_id!("@frank:localhost"),
+	];
+
+	let read = PrivateRead {
+		room_id: room,
+		user_id: alice,
+		count: 7,
+		ts: MilliSecondsSinceUnixEpoch(uint!(1)),
+		thread: &ReceiptThread::Unthreaded,
+		announce: false,
+	};
+
+	fresh(services).await?;
+	seed_private_reads(services)?;
+	remove_marker(&services.db, remove_backfilled_private_reads::MARKER)?;
+
+	let warnings = Warnings::capture();
+
+	migrate(services, false).await?;
+
+	assert_eq!(count(services, "private-reads").await?, 1);
+	assert!(!present(reads, &key(alice)?).await);
+	assert!(!present(reads, &carol).await);
+	assert!(marker_present(services, remove_backfilled_private_reads::MARKER).await?);
+	assert!(warnings.warned("key", r"!room:localhost\xff@dave:localhost"));
+
+	for user in kept {
+		assert!(present(reads, &key(user)?).await, "{user} keeps its marker");
+	}
+
+	let advanced = services.read_receipt.private_read_set(read).await;
+	let marker = services
+		.read_receipt
+		.private_read_get_count(room, alice)
+		.await?;
+
+	assert!(advanced, "the next marker is taken");
+	assert_eq!(marker, (7, Some(1)));
 
 	Ok(())
 }

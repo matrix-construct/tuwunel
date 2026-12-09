@@ -44,6 +44,7 @@ use self::{
 	rebuild_roomid_tscount_pducount::rebuild_roomid_tscount_pducount,
 	redactions::restore_redactions,
 	rekey_threaded_receipts::migrate as rekey_threaded_receipts,
+	remove_backfilled_private_reads::migrate as remove_backfilled_private_reads,
 	remove_remote_media_userid::remove_remote_media_userid,
 	retroactively_fix_bad_data_from_roomuserid_joined::retroactively_fix_bad_data_from_roomuserid_joined,
 	split_conduit_highlight_counts::split_conduit_highlight_counts,
@@ -80,6 +81,7 @@ mod moderation;
 mod rebuild_roomid_tscount_pducount;
 pub(crate) mod redactions;
 pub(crate) mod rekey_threaded_receipts;
+pub(crate) mod remove_backfilled_private_reads;
 mod remove_remote_media_userid;
 mod retroactively_fix_bad_data_from_roomuserid_joined;
 mod split_conduit_highlight_counts;
@@ -219,7 +221,7 @@ enum Rerun {
 /// check of the schema expects to find. A step gated on a foreign source is
 /// listed too when a fresh database must never run it, as each adoption is. The
 /// knock import is not, since it reads its marker only once its source is found.
-pub(crate) const MARKERS: [&Marker; 23] = [
+pub(crate) const MARKERS: [&Marker; 24] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -227,6 +229,7 @@ pub(crate) const MARKERS: [&Marker; 23] = [
 	FIX_REFERENCEDEVENTS_SEP,
 	FIX_READRECEIPT_DUPLICATES,
 	rekey_threaded_receipts::MARKER,
+	remove_backfilled_private_reads::MARKER,
 	FIX_HASHED_SENTINEL_PASSWORDS,
 	UPGRADE_LEGACY_MEDIAID_USER,
 	REMOVE_REMOTE_MEDIA_USERID,
@@ -259,7 +262,7 @@ static RERUNS: &[(&str, Rerun)] = &[
 	("joined-keys", Refuse(UNVERIFIED)),
 	("referenced-events", Refuse(UNVERIFIED)),
 	("read-receipts", Refuse(UNVERIFIED)),
-	("private-reads", Refuse(NO_REPAIR)),
+	("private-reads", Clear(&[remove_backfilled_private_reads::MARKER])),
 	("highlight-keys", Clear(&[SPLIT_CONDUIT_HIGHLIGHT])),
 	("media-uploader-keys", Refuse(UNVERIFIED)),
 	("remote-media-uploaders", Refuse(UNVERIFIED)),
@@ -539,6 +542,13 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 		.await?;
 
 	run_once(services, rekey_threaded_receipts::MARKER, rekey_threaded_receipts).await?;
+
+	run_once(
+		services,
+		remove_backfilled_private_reads::MARKER,
+		remove_backfilled_private_reads,
+	)
+	.await?;
 
 	until_finished(services, FIX_HASHED_SENTINEL_PASSWORDS, fix_hashed_sentinel_passwords)
 		.await?;
