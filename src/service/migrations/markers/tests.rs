@@ -1,20 +1,21 @@
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{collections::BTreeMap, panic::AssertUnwindSafe, sync::Arc};
 
-use futures::FutureExt;
+use futures::{FutureExt, TryStreamExt};
 use tuwunel_core::{
 	Error, Result, Server, config::Figment, itertools::Itertools, result::NotFound,
 };
 use tuwunel_database::{Database, Map};
 
 use super::{
-	COLUMN, COMPATIBLE, Class, LAYOUT, LAYOUT_VERSION, Marker, REGISTRY, Storage, check_unknown,
-	present, remove, stamp, storage,
+	COLUMN, COMPATIBLE, Class, LAYOUT, LAYOUT_VERSION, LOOSE, Marker, REGISTRY, Storage,
+	check_unknown, foreign_present, present, remove, stage_fresh, stamp, storage, translate,
 };
 use crate::{
 	migrations::{
-		CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_PDU_MISSING_ROOM_ID, MARKERS, RERUNS,
+		CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_PDU_MISSING_ROOM_ID, MARKERS,
+		REBUILD_THREAD_SUMMARIES, RERUNS,
 		Rerun::{Clear, Refuse},
-		SPLIT_CONDUIT_HIGHLIGHT, migrations,
+		SPLIT_CONDUIT_HIGHLIGHT, fresh, migrate, migrations,
 	},
 	test_utils::{Warnings, fixture, open_server},
 };
@@ -22,6 +23,14 @@ use crate::{
 type Row = Option<Vec<u8>>;
 
 type Planted<'a> = (&'a str, &'a [u8]);
+
+type Rows = BTreeMap<String, Vec<u8>>;
+
+/// Lists the `global` keys a store keeps beside its markers.
+///
+/// They are store state rather than markers, so they stay in `global` once the
+/// layout switches to the namespace.
+const STORE_KEYS: [&str; 5] = ["c", "keypair", "version", "server_name", "server_user_localpart"];
 
 #[test]
 fn class_bytes_are_pinned() {
@@ -450,6 +459,197 @@ async fn compatible_unknowns_pass_the_production_entry() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn translate_moves_a_tuwunel_store() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let (services, db) = (&fixture.services, &fixture.services.db);
+	let global = &db["global"];
+
+	fresh(services).await?;
+
+	// Two steps a fresh store does not stamp, and a declined repair's record.
+	global.insert("split_conduit_highlight", []);
+	global.insert("imported_conduit_knocks", []);
+	global.insert("fix_short_injectivity", b"declined");
+
+	// An unfinished step leaves its marker absent.
+	remove(db, REBUILD_THREAD_SUMMARIES)?;
+
+	let markers = marker_rows(db).await?;
+
+	translate(db, db.txn()).await?.try_execute()?;
+
+	let expected: Rows = markers
+		.into_iter()
+		.map(|(name, payload)| (name, classed(&payload)))
+		.collect();
+
+	assert_eq!(rows(&db[COLUMN]).await?, expected);
+	assert_eq!(row(&db[COLUMN], REBUILD_THREAD_SUMMARIES).await?, None);
+	assert_eq!(marker_rows(db).await?, Rows::new(), "markers left loose");
+	assert_eq!(named_row(global, "marker_layout").await?, Some(vec![LAYOUT_VERSION]));
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn translate_leaves_foreign_and_store_keys() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let db = &fixture.services.db;
+	let (until, continuwuity_version) = (7_u64.to_be_bytes(), 22_u64.to_be_bytes());
+	let (counter, conduit_version) = (9_u64.to_be_bytes(), 18_u64.to_be_bytes());
+
+	assert_translates(
+		db,
+		&[
+			("feat_sha256_media", &[]),
+			("fix_bad_double_separator_in_state_cache", &[]),
+			("retroactively_fix_bad_data_from_roomuserid_joined", &[]),
+			("fix_referencedevents_missing_sep", &[]),
+			("fix_readreceiptid_readreceipt_duplicates", &[]),
+			("populate_userroomid_leftstate_table", &[]),
+			("unembed_unsigned_info", &[]),
+			("fix_corrupt_msc4133_fields", &[]),
+			("populate_roomts_pduid_until", &until),
+			("version", &continuwuity_version),
+		],
+		&[
+			"feat_sha256_media",
+			"fix_bad_double_separator_in_state_cache",
+			"retroactively_fix_bad_data_from_roomuserid_joined",
+			"fix_referencedevents_missing_sep",
+			"fix_readreceiptid_readreceipt_duplicates",
+		],
+	)
+	.await?;
+
+	assert_translates(
+		db,
+		&[
+			("feat_sha256_media", &[]),
+			("fix_pdu_missing_room_id", &[]),
+			("repair_short_injectivity_seen", br#"{"version":1}"#),
+			("version", &conduit_version),
+			("c", &counter),
+			("keypair", b"conduit keypair"),
+		],
+		&["feat_sha256_media", "fix_pdu_missing_room_id", "repair_short_injectivity_seen"],
+	)
+	.await
+}
+
+#[tokio::test]
+async fn translate_covers_every_marker_the_ladder_stamps() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let (services, db) = (&fixture.services, &fixture.services.db);
+
+	fresh(services).await?;
+	migrate(services, false).await?;
+	translate(db, db.txn()).await?.try_execute()?;
+
+	assert_eq!(marker_rows(db).await?, Rows::new(), "markers left loose");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn stage_fresh_namespaces_a_zero_user_store() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let db = &fixture.services.db;
+	let global = &db["global"];
+
+	// Loose markers an older build left on a store without users.
+	global.insert("fix_pdu_missing_room_id", []);
+	global.insert("rebuild_thread_activity", []);
+
+	stage_fresh(db, db.txn()).try_execute()?;
+
+	let expected: Rows = MARKERS
+		.into_iter()
+		.map(|marker| (marker.name.to_owned(), vec![u8::from(marker.class)]))
+		.collect();
+
+	assert_eq!(rows(&db[COLUMN]).await?, expected);
+	assert_eq!(marker_rows(db).await?, Rows::new(), "markers left loose");
+	assert_eq!(named_row(global, "marker_layout").await?, Some(vec![LAYOUT_VERSION]));
+
+	Ok(())
+}
+
+#[test]
+fn loose_table_is_pinned() {
+	let pinned = [
+		"feat_sha256_media",
+		"fix_pdu_missing_room_id",
+		"fix_bad_double_separator_in_state_cache",
+		"retroactively_fix_bad_data_from_roomuserid_joined",
+		"fix_referencedevents_missing_sep",
+		"fix_readreceiptid_readreceipt_duplicates",
+		"fix_hashed_sentinel_passwords",
+		"upgrade_legacy_mediaid_user",
+		"remove_remote_media_userid",
+		"rebuild_roomid_tscount_pducount",
+		"rebuild_relatesto_typed",
+		"migrate_profile_keys_to_useridprofilekey",
+		"rebuild_thread_summaries",
+		"clear_servername_status",
+		"clear_state_local_error_memos",
+		"adopt_foreign_account_status",
+		"adopt_foreign_email_bindings",
+		"restore_foreign_token_expiry",
+		"adopt_foreign_token_expiry",
+		"restore_foreign_redactions",
+		"rebuild_live_thread_activity",
+		"split_conduit_highlight",
+		"imported_conduit_knocks",
+		"repair_short_injectivity_seen",
+		"fix_short_injectivity",
+		"clear_auth_chain_cache",
+		"rebuild_thread_activity",
+	];
+
+	assert_eq!(LOOSE.map(|marker| marker.name), pinned);
+
+	for marker in LOOSE {
+		assert_eq!(marker.class, COMPATIBLE, "{marker} is not compatible");
+		assert!(REGISTRY.contains(&marker), "{marker} is not registered");
+	}
+}
+
+#[tokio::test]
+async fn foreign_present_reads_global_in_both_regimes() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let db = &fixture.services.db;
+	let lineage = b"populate_userroomid_leftstate_table";
+
+	db["global"].insert("unembed_unsigned_info", []);
+	db[COLUMN].insert(lineage, [1]);
+
+	assert!(foreign_present(db, b"unembed_unsigned_info").await?, "absent while loose");
+
+	namespace(db);
+
+	assert!(foreign_present(db, b"unembed_unsigned_info").await?, "absent once namespaced");
+	assert!(!foreign_present(db, lineage).await?, "a namespaced row reads as foreign");
+
+	Ok(())
+}
+
 fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 fn namespace(db: &Database) { db["global"].insert(LAYOUT, [LAYOUT_VERSION]); }
@@ -506,3 +706,74 @@ async fn named_row(map: &Arc<Map>, name: &str) -> Result<Row> {
 		.map(|read| read.present().map(|value| value.map(Vec::from)))
 		.await
 }
+
+/// Reads the `global` rows a namespaced store no longer holds.
+///
+/// Every row but store state and the layout switch is a marker, whatever its
+/// name, so a marker the table misses still shows here.
+async fn marker_rows(db: &Database) -> Result<Rows> {
+	let global = rows(&db["global"]).await?;
+	let markers = global
+		.into_iter()
+		.filter(|(name, _)| !STORE_KEYS.contains(&name.as_str()) && name.as_bytes().ne(LAYOUT))
+		.collect();
+
+	Ok(markers)
+}
+
+async fn rows(map: &Arc<Map>) -> Result<Rows> {
+	map.raw_stream()
+		.map_ok(|(key, value)| (String::from_utf8_lossy(key).into_owned(), value.to_vec()))
+		.try_collect()
+		.await
+}
+
+/// Plants a store's shape loose on an empty namespace, translates it, and checks
+/// every `global` row.
+///
+/// A row named in `moved` must reach `stepid_marker` behind the compatible class
+/// byte and leave `global`; every other row must stay in `global` byte for byte
+/// and stay out of `stepid_marker`.
+async fn assert_translates(db: &Database, shape: &[Planted<'_>], moved: &[&str]) -> Result {
+	let (global, column) = (&db["global"], &db[COLUMN]);
+
+	// A store reaches the translation without the switch or a namespace.
+	global.remove(LAYOUT);
+
+	for name in rows(column).await?.into_keys() {
+		column.remove(&name);
+	}
+
+	for &(name, value) in shape {
+		global.insert(name, value);
+	}
+
+	let before = rows(global).await?;
+
+	translate(db, db.txn()).await?.try_execute()?;
+
+	let (after, stamps) = (rows(global).await?, rows(column).await?);
+
+	for (name, value) in &before {
+		let (loose, namespaced) = (after.get(name), stamps.get(name));
+
+		if moved.contains(&name.as_str()) {
+			assert_eq!(loose, None, "{name} left loose");
+			assert_eq!(namespaced, Some(&classed(value)), "{name} not moved");
+		} else {
+			assert_eq!(loose, Some(value), "{name} changed");
+			assert_eq!(namespaced, None, "{name} namespaced");
+		}
+	}
+
+	let added: Vec<_> = after
+		.keys()
+		.filter(|name| !before.contains_key(*name) && name.as_bytes().ne(LAYOUT))
+		.collect();
+
+	assert!(added.is_empty(), "translate wrote {added:?} into global");
+
+	Ok(())
+}
+
+fn classed(payload: &[u8]) -> Vec<u8> { [&[1], payload].concat() }

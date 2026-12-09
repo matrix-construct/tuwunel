@@ -20,7 +20,7 @@ use futures::{Stream, TryStreamExt, stream::once as once_stream};
 use tuwunel_core::{
 	Err, Result, debug_warn, implement,
 	result::NotFound,
-	utils::{BoolExt, TryReadyExt},
+	utils::{BoolExt, IterStream, TryReadyExt},
 	warn,
 };
 use tuwunel_database::{Database, Handle, Map, Txn, keyval::ValBuf};
@@ -29,7 +29,7 @@ use super::{
 	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, CLEAR_SERVERNAME_STATUS,
 	CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_BAD_DOUBLE_SEPARATOR, FIX_HASHED_SENTINEL_PASSWORDS,
 	FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, FIX_REFERENCEDEVENTS_SEP,
-	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MIGRATE_PROFILE_KEYS,
+	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MARKERS, MIGRATE_PROFILE_KEYS,
 	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
 	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID, SHA256_MEDIA,
 	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, injectivity, redactions, token_expiry,
@@ -166,6 +166,44 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	injectivity::CACHE_CLEARED,
 ];
 
+/// Lists every marker a build without the namespace stamps as a loose `global`
+/// key.
+///
+/// The translation moves each one present into the namespace. The table freezes
+/// once a release writes the namespace: a marker added after it is stamped
+/// only after the translation has run, so it is never written loose. Every
+/// entry is compatible and never reaped, which stays harmless should a later
+/// build forget a name.
+pub(crate) static LOOSE: [&Marker; 27] = [
+	SHA256_MEDIA,
+	FIX_PDU_MISSING_ROOM_ID,
+	FIX_BAD_DOUBLE_SEPARATOR,
+	FIX_ROOMUSERID_JOINED,
+	FIX_REFERENCEDEVENTS_SEP,
+	FIX_READRECEIPT_DUPLICATES,
+	FIX_HASHED_SENTINEL_PASSWORDS,
+	UPGRADE_LEGACY_MEDIAID_USER,
+	REMOVE_REMOTE_MEDIA_USERID,
+	REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
+	REBUILD_RELATESTO_TYPED,
+	MIGRATE_PROFILE_KEYS,
+	REBUILD_THREAD_SUMMARIES,
+	CLEAR_SERVERNAME_STATUS,
+	CLEAR_STATE_LOCAL_ERROR_MEMOS,
+	ADOPT_ACCOUNT_STATUS,
+	ADOPT_EMAIL_BINDINGS,
+	token_expiry::RESTORE,
+	token_expiry::ADOPT,
+	redactions::MARKER,
+	REBUILD_LIVE_THREAD_ACTIVITY,
+	SPLIT_CONDUIT_HIGHLIGHT,
+	IMPORTED_CONDUIT_KNOCKS,
+	injectivity::MARKER,
+	injectivity::SUPERSEDED,
+	injectivity::CACHE_CLEARED,
+	REBUILD_THREAD_ACTIVITY,
+];
+
 /// Refuses a database carrying namespaced markers this build does not know,
 /// unless their classes let this boot proceed.
 ///
@@ -244,6 +282,70 @@ pub(crate) fn unknown(
 
 			Ok(unknown.then(|| (name, Class::of(value))))
 		})
+}
+
+/// Moves the loose markers into the namespace, staged in the caller's
+/// transaction.
+///
+/// Each frozen name `global` holds is staged into `stepid_marker`, its payload
+/// verbatim behind the marker's class byte; every frozen name is deleted from
+/// `global`, present or not, and the `marker_layout` switch is staged. The
+/// reads go to the database, not the transaction, so the caller stages no
+/// frozen name itself. Nothing is written until the transaction executes.
+///
+/// # Errors
+///
+/// Any failed read other than a missing key.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "the state migration's commit composes it, live once the migration step is \
+		          public"
+	)
+)]
+pub(crate) async fn translate(db: &Database, txn: Txn) -> Result<Txn> {
+	LOOSE
+		.iter()
+		.copied()
+		.try_stream()
+		.try_fold(txn, async |txn, marker| {
+			let stamp = db["global"].get(marker.name).await.present()?;
+
+			Ok(translated(db, txn, marker, stamp))
+		})
+		.await
+		.map(|txn| switched(db, txn))
+}
+
+/// Stamps a new database's markers in the namespace, staged in the caller's
+/// transaction.
+///
+/// Every marker a new database records as settled is staged with an empty
+/// payload, every frozen name is deleted from `global` in case an older build
+/// left one on a store without users, and the `marker_layout` switch is
+/// staged. Nothing is read.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "fresh() stamps through it once the state migration is wired into startup"
+	)
+)]
+pub(crate) fn stage_fresh(db: &Database, txn: Txn) -> Txn {
+	let global = &db["global"];
+
+	let stamped = MARKERS
+		.iter()
+		.copied()
+		.fold(txn, |txn, marker| stage(db, txn, Storage::Namespace, marker, &[]));
+
+	let cleared = LOOSE
+		.iter()
+		.copied()
+		.fold(stamped, |txn, marker| deleted(txn, global, marker.name));
+
+	switched(db, cleared)
 }
 
 /// Reports whether a migration step has stamped its marker.
@@ -458,6 +560,18 @@ impl Deref for Payload<'_> {
 	fn deref(&self) -> &Self::Target { &self.handle[self.offset..] }
 }
 
+fn translated(db: &Database, txn: Txn, marker: &Marker, stamp: Option<Handle<'_>>) -> Txn {
+	let txn = stamp
+		.into_iter()
+		.fold(txn, |txn, payload| stage(db, txn, Storage::Namespace, marker, &payload));
+
+	deleted(txn, &db["global"], marker.name)
+}
+
+fn switched(db: &Database, txn: Txn) -> Txn {
+	staged(txn, &db["global"], LAYOUT, [LAYOUT_VERSION])
+}
+
 fn map(db: &Database, storage: Storage) -> &Arc<Map> {
 	match storage {
 		| Storage::Loose => &db["global"],
@@ -481,8 +595,9 @@ fn registered(name: &[u8]) -> Option<&'static Marker> {
 		.find(|known| known.name.as_bytes() == name)
 }
 
-fn staged<Value>(mut txn: Txn, map: &Map, key: &str, value: Value) -> Txn
+fn staged<Key, Value>(mut txn: Txn, map: &Map, key: Key, value: Value) -> Txn
 where
+	Key: AsRef<[u8]>,
 	Value: AsRef<[u8]>,
 {
 	txn.insert_raw(map, key, value);
