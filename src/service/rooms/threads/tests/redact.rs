@@ -144,12 +144,12 @@ async fn recount_fixes_a_stale_root_and_leaves_a_correct_one() -> Result {
 
 	let threads = &fixture.services.threads;
 
-	assert_eq!(threads.rebuild_thread_summaries().await, (1, 0));
+	assert_eq!(threads.rebuild_thread_summaries().await?, (1, 0));
 	assert_eq!(room.count(&stale).await?, 1);
 	assert_eq!(room.count(&kept).await?, 1);
 
 	// A second pass finds nothing left to change.
-	assert_eq!(threads.rebuild_thread_summaries().await, (0, 0));
+	assert_eq!(threads.rebuild_thread_summaries().await?, (0, 0));
 
 	Ok(())
 }
@@ -173,7 +173,7 @@ async fn rebuild_keeps_the_count_when_a_reply_cannot_be_decoded() -> Result {
 
 	let threads = &fixture.services.threads;
 
-	assert_eq!(threads.rebuild_thread_summaries().await, (0, 1));
+	assert_eq!(threads.rebuild_thread_summaries().await?, (0, 1));
 
 	assert_eq!(room.count(&root).await?, 2);
 
@@ -195,9 +195,9 @@ async fn rebuild_drops_a_backfilled_roots_unloadable_latest() -> Result {
 
 	let threads = &fixture.services.threads;
 
-	assert_eq!(threads.rebuild_thread_summaries().await, (1, 0));
+	assert_eq!(threads.rebuild_thread_summaries().await?, (1, 0));
 	assert_eq!(room.count(&root).await?, Value::Null);
-	assert_eq!(threads.rebuild_thread_summaries().await, (0, 0));
+	assert_eq!(threads.rebuild_thread_summaries().await?, (0, 0));
 
 	Ok(())
 }

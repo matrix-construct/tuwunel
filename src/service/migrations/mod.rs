@@ -575,12 +575,7 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 
 	run_once(services, MIGRATE_PROFILE_KEYS, migrate_profile_keys).await?;
 
-	run_once(services, REBUILD_THREAD_SUMMARIES, async |services: &Services| {
-		rebuild_thread_summaries(services).await;
-
-		Ok(())
-	})
-	.await?;
+	run_once(services, REBUILD_THREAD_SUMMARIES, rebuild_thread_summaries).await?;
 
 	if pending(services, CLEAR_SERVERNAME_STATUS).await? {
 		clear_servername_status(services).await?;
@@ -653,15 +648,21 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 /// Rebuilds every stored thread summary, logging how many roots changed.
 ///
 /// Failed roots are logged rather than returned, so a caller stamps its marker
-/// either way.
-async fn rebuild_thread_summaries(services: &Services) {
-	let (changed, failed) = services.threads.rebuild_thread_summaries().await;
+/// over them; a storage read error fails the step, which runs again on the next
+/// boot.
+async fn rebuild_thread_summaries(services: &Services) -> Result {
+	let (changed, failed) = services
+		.threads
+		.rebuild_thread_summaries()
+		.await?;
 
 	if failed == 0 {
 		info!(roots = changed, "Rebuilt thread summaries.");
 	} else {
 		warn!(roots = changed, failed, "Rebuilt thread summaries with failed roots.");
 	}
+
+	Ok(())
 }
 
 /// Runs a pass whose work may wait on a condition outside the database.

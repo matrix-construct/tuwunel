@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{Stream, StreamExt, TryStreamExt};
+use futures::{Stream, TryStreamExt};
 use object_store::Error as ObjectStoreError;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, Mxc, OwnedUserId, RoomId, ServerName, UserId,
@@ -17,9 +17,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	result::NotFound,
 	utils::{
-		ReadyExt, TryReadyExt,
-		content_disposition::make_content_disposition,
-		stream::{TryBroadbandExt, TryIgnore},
+		TryReadyExt, content_disposition::make_content_disposition, stream::TryBroadbandExt,
 	},
 	warn,
 };
@@ -122,8 +120,6 @@ pub(super) async fn migrate_conduit_media(services: &Services) -> Result {
 	let cork = db.cork_and_sync();
 	let (imported, skipped, blocked) = metadata
 		.raw_stream()
-		.ignore_err()
-		.map(Ok::<_, Error>)
 		.try_fold(
 			(0_usize, 0_usize, 0_usize),
 			async |(imported, skipped, blocked), (key, value)| {
@@ -540,16 +536,15 @@ async fn copy_cf(
 	let cork = db.cork_and_sync();
 	let copied = source
 		.raw_stream()
-		.ignore_err()
-		.ready_fold(0_usize, |copied, (key, value)| {
+		.ready_try_fold(0_usize, |copied, (key, value)| {
 			target.insert(key, value);
-			copied.saturating_add(1)
+			Ok(copied.saturating_add(1))
 		})
 		.await;
 
 	drop(cork);
 
-	Ok(copied)
+	copied
 }
 
 #[cfg(test)]

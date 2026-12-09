@@ -502,20 +502,25 @@ impl Service {
 	///
 	/// Each root is locked and walked once; an unredacted stored latest is kept,
 	/// and a backfilled root keeps its count. Returns the numbers of rewritten
-	/// and failed roots, counting malformed keys as failed and skipping missing bundles.
+	/// and failed roots, counting malformed keys as failed and skipping missing
+	/// bundles; a storage read error ends the walk as the error.
 	#[tracing::instrument(skip_all, level = "debug")]
-	pub async fn rebuild_thread_summaries(&self) -> (usize, usize) {
+	pub async fn rebuild_thread_summaries(&self) -> Result<(usize, usize)> {
 		// get_relations already fans out per root, so a concurrent outer stage nests fan-outs.
 		self.db
 			.threadid_userids
 			.raw_keys()
-			.ignore_err()
-			.map(root_id)
-			.and_then(|root_id| self.rebuild_thread_summary(root_id))
-			.map(LogErr::log_err)
-			.ready_fold((0_usize, 0_usize), |(changed, failed), result| match result {
-				| Ok(rewritten) => (changed.saturating_add(usize::from(rewritten)), failed),
-				| Err(_) => (changed, failed.saturating_add(1)),
+			.map_ok(root_id)
+			.and_then(async |root_id| {
+				let rebuilt = ready(root_id)
+					.and_then(|root_id| self.rebuild_thread_summary(root_id))
+					.await
+					.log_err();
+
+				Ok(rebuilt)
+			})
+			.ready_try_fold((0_usize, 0_usize), |counts, rebuilt| {
+				Ok(count_root(counts, &rebuilt))
 			})
 			.await
 	}
@@ -982,6 +987,14 @@ pub(crate) fn changed(&self) -> bool { self.stale_latest || self.stored != self.
 fn root_id(key: &[u8]) -> Result<RawPduId> {
 	RawPduId::try_from_bytes(key)
 		.ok_or_else(|| err!(Database("Malformed thread root key: {key:?}")))
+}
+
+/// Adds one root's rebuild to the counts of rewritten and failed roots.
+fn count_root((changed, failed): (usize, usize), rebuilt: &Result<bool>) -> (usize, usize) {
+	match rebuilt {
+		| Ok(rewritten) => (changed.saturating_add(usize::from(*rewritten)), failed),
+		| Err(_) => (changed, failed.saturating_add(1)),
+	}
 }
 
 /// Keeps a failed root's error only when the storage engine could not read it.

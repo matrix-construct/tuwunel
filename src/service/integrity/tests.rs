@@ -754,7 +754,12 @@ async fn thread_summaries_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unreadable-root"), Some(&1));
 	assert_eq!(summary.counts.get("unparsable-key"), Some(&1));
 	assert_eq!(summary.findings(), 2);
-	assert_eq!(services.threads.rebuild_thread_summaries().await, (0, 2));
+	let rebuilt = services
+		.threads
+		.rebuild_thread_summaries()
+		.await?;
+
+	assert_eq!(rebuilt, (0, 2));
 
 	Ok(())
 }
@@ -793,7 +798,12 @@ async fn thread_summaries_report_a_short_relation_key() -> Result {
 	assert_eq!(summary.counts.get("malformed-relation"), Some(&1));
 	assert_eq!(summary.findings(), 1);
 	assert_eq!(serde_json::to_value(root)?["unsigned"]["m.relations"]["m.thread"]["count"], 1);
-	assert_eq!(services.threads.rebuild_thread_summaries().await, (0, 1));
+	let rebuilt = services
+		.threads
+		.rebuild_thread_summaries()
+		.await?;
+
+	assert_eq!(rebuilt, (0, 1));
 
 	Ok(())
 }

@@ -60,7 +60,7 @@ pub(super) async fn restore_redactions(services: &Services) -> Result {
 		return Err!(Database("{unreadable} redactions could not be read"));
 	}
 
-	rebuild_thread_summaries(services).await;
+	rebuild_thread_summaries(services).await?;
 
 	Ok(())
 }
