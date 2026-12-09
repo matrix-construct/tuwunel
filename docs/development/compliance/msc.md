@@ -343,7 +343,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4527 | 🟥 ● | 0/0 | State event power levels | no state map in power levels and no MSC4527 room version |
 | MSC4526 | ✅ ◐ | 80/100 | Improve OAuth 2.0 refresh token grant error handling | invalid_grant on refresh failures, but every 4xx maps to it, bad params too |
 | MSC4525 | 🟥 ● | 0/0 | Paginated Sync | no paginated sync endpoint; only MSC4186 simplified sliding sync exists |
-| MSC4524 | 🟥 ● | 0/0 | Federation Bi-directional Ping | no federation ping or pong route; the cited commit is a Continuwuity branch |
+| MSC4524 | 🟥 ● | 0/0 | Federation Bi-directional Ping | no federation ping or pong route; the cited commit is on another server's branch |
 | MSC4522 | ✅ ● | 100/100 | Username colors | Custom profile field passthrough; object value stored and served via MSC4133 |
 | MSC4521 | 🟥 ● | 0/0 | Adaptive set reconciliation | no PinSketch, minisketch or algebraic_v1 digest anywhere in the tree |
 | MSC4519 | ✅ ● | 80/80 | MatrixRTC Transports Registry | Unstable transports path, token or guest, typed array; unregistered types pass |
@@ -456,7 +456,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4305 | 🟥 ● | 0/0 | Pushed Authorization Requests (PARs) for OAuth authentication | OIDC auth_metadata lacks PAR endpoint fields |
 | MSC4303 | 🟥 ● | 0/0 | Disallowing non-compliant user IDs in rooms | no future room version banning non-compliant user IDs |
 | MSC4298 | 🟥 ● | 0/0 | Room version components for 'Redact on ban' | no future room version protecting redact_events from redaction |
-| MSC4293 | 🟥 ● | 0/0 | Redact on kick/ban | MSC4293 commit lives only on Continuwuity branches; current tree has no redac... |
+| MSC4293 | 🟥 ● | 0/0 | Redact on kick/ban | cited commit lives only on another server's branches; no redact_events handling |
 | MSC4282 | 🟥 ● | 0/0 | Hint that a /rooms/{room_id}/messages request is interactive | no interactive query parameter on /messages |
 | MSC4279 | 🟥 ● | 0/0 | Server notice rooms | no notice room presets, no leave_rules, no server_notice room type filter |
 | MSC4271 | 🟥 ◐ | 0/0 | Recommended enabled-ness for default push rules | no admin override knob; uses Ruma defaults verbatim |
