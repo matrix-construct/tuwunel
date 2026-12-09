@@ -53,5 +53,5 @@ impl<'a> Stream for ItemsRev<'a> {
 
 impl FusedStream for ItemsRev<'_> {
 	#[inline]
-	fn is_terminated(&self) -> bool { !self.state().init && !self.state().valid() }
+	fn is_terminated(&self) -> bool { self.state().is_terminated() }
 }

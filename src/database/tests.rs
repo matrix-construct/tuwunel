@@ -2,6 +2,7 @@
 #![expect(clippy::needless_borrows_for_generic_args)]
 
 mod cbor;
+mod stream;
 mod txn;
 
 use std::{
@@ -1526,6 +1527,15 @@ async fn open_database(name: &str) -> Result<Arc<Database>> {
 	let server = new_server(&base_config(&path))?;
 
 	Database::open(&server).await
+}
+
+async fn open_at(path: &Path, test: &[&str]) -> Result<Arc<Database>> {
+	let config = Figment::new()
+		.merge(("server_name", "localhost"))
+		.merge(("database_path", path))
+		.merge(("test", test));
+
+	Database::open(&new_server(&config)?).await
 }
 
 fn database_path(name: &str) -> PathBuf {

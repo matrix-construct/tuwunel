@@ -6,7 +6,7 @@ mod keys_rev;
 use std::{mem::replace, sync::Arc};
 
 use rocksdb::{DBRawIteratorWithThreadMode, ReadOptions};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, implement};
 
 pub(crate) use self::{items::Items, items_rev::ItemsRev, keys::Keys, keys_rev::KeysRev};
 use crate::{
@@ -30,8 +30,9 @@ pub(crate) struct State<'a> {
 /// Defines the polling operations shared by database cursor streams.
 ///
 /// Implementations position a [`State`], fetch one borrowed item, and surface
-/// RocksDB cursor errors. Borrowed items remain valid only until the next
-/// cursor movement and must be owned before they are retained.
+/// RocksDB cursor errors; a cursor error ends the stream once it is yielded.
+/// Borrowed items remain valid only until the next cursor movement and must be
+/// owned before they are retained.
 pub(crate) trait Cursor<'a, T>: Send {
 	fn state(&self) -> &State<'a>;
 
@@ -50,8 +51,16 @@ pub(crate) trait Cursor<'a, T>: Send {
 			.or_else(|| self.state().status().map(map_err).map(Err))
 	}
 
+	/// Advances the cursor and fetches one item.
+	///
+	/// RocksDB keeps an iterator's error until the next seek, so once a poll
+	/// yields that error, later polls return `None`.
 	#[inline]
 	fn seek_and_get(&mut self) -> Option<Result<T>> {
+		if self.state().is_terminated() {
+			return None;
+		}
+
 		self.seek();
 		self.get()
 	}
@@ -154,6 +163,15 @@ impl<'a> State<'a> {
 	#[inline]
 	pub(super) fn valid(&self) -> bool { self.inner.valid() }
 }
+
+/// Whether a stream over this iterator has ended: polled before and no longer
+/// valid.
+///
+/// Before the first poll an invalid iterator still holds the initial seek's
+/// status, which that poll yields.
+#[implement(State, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(super) fn is_terminated(&self) -> bool { !self.init && !self.valid() }
 
 /// Extends both borrows in a cursor key-value pair to the stream lifetime.
 ///

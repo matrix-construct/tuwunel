@@ -651,7 +651,7 @@ where
 #[implement(Data)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn queues_more_than_badges(&self, prefix: &[u8]) -> Result<bool> {
-	// A cursor error repeats on every poll, so the first one ends the scan.
+	// A cursor error ends the stream once yielded, so the scan returns it as its error.
 	let rows = self
 		.servernameevent_data
 		.raw_stream_from(prefix)
