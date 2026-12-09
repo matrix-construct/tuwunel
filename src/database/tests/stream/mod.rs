@@ -2,25 +2,41 @@ mod runs;
 
 use std::sync::Arc;
 
-use futures::{StreamExt, stream::FusedStream};
+use futures::{Stream, StreamExt, stream::FusedStream};
 use tuwunel_core::{Result, arrayvec::ArrayVec, err};
 
+use self::runs::{
+	a_cold_run_scan_reads_through_the_pool, a_failed_run_scan_ends_without_a_reseek,
+};
 use super::{database_path, open_at};
 use crate::{
 	Database, Map, SEP,
 	keyval::KeyVal,
-	map::cache_iter_options_default,
+	map::{cache_iter_options_default, iter_options_default},
 	stream::{Items, KeysRev, State},
 };
 
-/// Whether each item a cold case read was a row rather than an error.
+/// Whether each item a case read was `Ok` rather than an error.
 type ItemOutcomes = ArrayVec<bool, MAX_ITEMS>;
 
 /// A run's row as the test projection returns it: its key before the
 /// separator, and its position.
 type RunRow = (Vec<u8>, u64);
 
-const COLD_ROWS: u8 = 3;
+/// The test projection, as a cursor built directly holds it.
+type Project = fn(KeyVal<'_>) -> Result<RunRow>;
+
+const COLD_PREFIX: &[u8] = b"c\xFF";
+
+/// The rows each cold map stores, as prefix, run and position: one row ahead of
+/// [`COLD_PREFIX`], then two runs of two rows under it.
+const COLD_ROWS: [(&[u8], &[u8], u64); 5] = [
+	(b"b\xFF", b"a", 1),
+	(COLD_PREFIX, b"a", 2),
+	(COLD_PREFIX, b"a", 1),
+	(COLD_PREFIX, b"b", 2),
+	(COLD_PREFIX, b"b", 1),
+];
 
 /// Each value exceeds the largest catalog block size, so each row occupies its
 /// own data block.
@@ -29,15 +45,21 @@ const COLD_ROWS: u8 = 3;
 /// next row cold.
 static COLD_VALUE: [u8; 5 * 1024] = [0; 5 * 1024];
 
-/// A cold case reads at most this many items, so a stream that never ends fails
-/// the case instead of hanging it.
-const MAX_ITEMS: usize = 4;
+/// A case reads at most this many items from a cursor it drains, so a stream
+/// that never ends fails the case instead of hanging it.
+const MAX_ITEMS: usize = 8;
 
 /// Each cold case reads its own map, so no case's reads warm another's rows.
-const COLD_MAPS: [&str; 3] = ["userid_avatarurl", "userid_blurhash", "userid_displayname"];
+const COLD_MAPS: [&str; 5] = [
+	"userid_avatarurl",
+	"userid_blurhash",
+	"userid_displayname",
+	"userid_devicelistversion",
+	"userid_dehydrateddevice",
+];
 
 #[tokio::test]
-async fn cold_cursors_end_after_their_error() -> Result {
+async fn cold_cursors_fail_once_or_read_through_the_pool() -> Result {
 	let path = database_path("stream-cold");
 	let db = open_at(&path, &["fresh"]).await?;
 	let stored = store_cold(&db, &COLD_MAPS);
@@ -46,14 +68,18 @@ async fn cold_cursors_end_after_their_error() -> Result {
 
 	// Reopened even after a failure, so the database is removed when it closes.
 	let db = open_at(&path, &["cleanup"]).await?;
-	let [forward, reverse, scanned] = COLD_MAPS;
+	let [forward, reverse, scanned, failed_runs, pooled_runs] = COLD_MAPS;
 
 	stored?;
 	a_failed_first_seek_is_yielded_once(db.get(forward)?, db.get(reverse)?).await;
-	a_failure_mid_scan_is_yielded_once(db.get(scanned)?).await
+	a_failure_mid_scan_is_yielded_once(db.get(scanned)?).await?;
+	a_failed_run_scan_ends_without_a_reseek(db.get(failed_runs)?).await?;
+	a_cold_run_scan_reads_through_the_pool(db.get(pooled_runs)?).await;
+
+	Ok(())
 }
 
-/// Stores [`COLD_ROWS`] rows into each named map's table files.
+/// Stores [`COLD_ROWS`] into each named map's table files.
 ///
 /// Reopening clears any blocks the flush warmed, so each case starts with cold
 /// rows.
@@ -61,7 +87,10 @@ fn store_cold(db: &Database, maps: &[&str]) -> Result {
 	maps.iter().try_for_each(|name| {
 		let map = db.get(name)?;
 
-		(0..COLD_ROWS).for_each(|row| map.insert(&cold_key(row), &COLD_VALUE));
+		for (prefix, run, position) in COLD_ROWS {
+			map.insert(&run_key(prefix, run, position), &COLD_VALUE);
+		}
+
 		map.sort()
 	})
 }
@@ -79,7 +108,9 @@ async fn a_failed_first_seek_is_yielded_once(forward: &Arc<Map>, reverse: &Arc<M
 /// A cursor that reads a cached row and then reaches an uncached one yields the
 /// row, the error once, and then ends.
 async fn a_failure_mid_scan_is_yielded_once(map: &Arc<Map>) -> Result {
-	map.get(&cold_key(0)).await?;
+	let [(prefix, run, position), ..] = COLD_ROWS;
+
+	map.get(&run_key(prefix, run, position)).await?;
 
 	let items = Items::from(cold_state(map).init_fwd(None));
 
@@ -94,26 +125,65 @@ fn cold_state(map: &Arc<Map>) -> State<'_> {
 	State::new(map, cache_iter_options_default(map.engine()))
 }
 
+/// Builds a cursor that reads through to storage, as a map stream's does.
+fn default_state(map: &Arc<Map>) -> State<'_> {
+	State::new(map, iter_options_default(map.engine()))
+}
+
 /// Asserts that a cursor stream yields items whose kinds match `expected`, a
 /// row or an error, and then reports its end.
 async fn assert_ends_after<S, T>(mut stream: S, expected: &[bool], case: &str)
 where
 	S: FusedStream<Item = Result<T>> + Unpin,
 {
-	let actual: ItemOutcomes = stream
-		.by_ref()
-		.take(MAX_ITEMS)
-		.map(|item| item.is_ok())
-		.collect()
-		.await;
+	let actual = outcomes(stream.by_ref()).await;
 
 	assert_eq!(actual.as_slice(), expected, "{case}");
 	assert!(stream.is_terminated(), "{case}: the stream did not report its end");
 }
 
-fn cold_key(row: u8) -> [u8; 2] { [b'c', row] }
+/// Collects at most [`MAX_ITEMS`] items, each error item as `None`.
+///
+/// An error keeps its place in the sequence, so a case compares it with an
+/// expected `None`.
+async fn collected<S, T>(stream: S) -> Vec<Option<T>>
+where
+	S: Stream<Item = Result<T>>,
+{
+	stream
+		.take(MAX_ITEMS)
+		.map(Result::ok)
+		.collect()
+		.await
+}
+
+/// Reads at most [`MAX_ITEMS`] items, each as whether it was `Ok`.
+async fn outcomes<S, T>(stream: S) -> ItemOutcomes
+where
+	S: Stream<Item = Result<T>>,
+{
+	stream
+		.take(MAX_ITEMS)
+		.map(|item| item.is_ok())
+		.collect()
+		.await
+}
+
+/// Projects like [`answer`], but fails the row of the run whose key before its
+/// separator is `refused`.
+fn refusing(refused: &[u8]) -> impl Fn(KeyVal<'_>) -> Result<RunRow> + Send {
+	move |row| {
+		let found = answer(row)?;
+
+		Some(found)
+			.filter(|(run, _)| run != refused)
+			.ok_or_else(|| err!(Database("The projection refused the run.")))
+	}
+}
 
 /// Projects a run's row to its key before the separator and its position.
+///
+/// The position is the stored suffix decoded: big-endian, then complemented.
 fn answer((key, _): KeyVal<'_>) -> Result<RunRow> {
 	key.split_last_chunk()
 		.and_then(|(run, position)| Some((run.split_last()?.1, *position)))
