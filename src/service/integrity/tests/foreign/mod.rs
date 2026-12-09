@@ -5,9 +5,16 @@
 //! omit their thread, redactions unrecorded, and moderation and token expiries in
 //! columns of their own.
 
-use ruma::{DeviceId, EventId, RoomId, UserId, device_id, event_id, room_id, user_id};
+use std::collections::BTreeMap;
+
+use futures::TryStreamExt;
+use ruma::{
+	DeviceId, EventId, RoomId, UserId, device_id, event_id,
+	events::receipt::{ReceiptEvent, ReceiptEventContent},
+	room_id, user_id,
+};
 use serde_json::{Value, json};
-use tuwunel_core::{Err, Result, config::Figment};
+use tuwunel_core::{Err, Result, config::Figment, itertools::Itertools, utils::TryReadyExt};
 use tuwunel_database::{Json, KeyBuf, deserialize_from_slice, serialize_key};
 
 use super::{count, present, room_pdu_id, run, seed_room_state, store, walk};
@@ -19,9 +26,10 @@ use crate::{
 	},
 	migrations::{
 		FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, SPLIT_CONDUIT_HIGHLIGHT, fresh,
-		markers::remove as remove_marker, migrate, redactions,
+		marker_present, markers::remove as remove_marker, migrate, redactions,
+		rekey_threaded_receipts,
 	},
-	test_utils::{fixture, pdu_id, pdu_json, with_field},
+	test_utils::{Warnings, fixture, pdu_id, pdu_json, with_field},
 };
 
 const EXPIRES: u64 = 1_700_000_000;
@@ -168,6 +176,131 @@ fn receipt(event: &str, user: &UserId, thread: Option<&str>) -> Value {
 		"room_id": "!room:localhost",
 		"type": "m.receipt",
 	})
+}
+
+#[tokio::test]
+async fn read_receipts_repair_keys_a_thread_from_the_receipt() -> Result {
+	let config = Figment::new().merge(("admin.room.create", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let receipts = &services.db["readreceiptid_readreceipt"];
+	let room = room_id!("!room:localhost");
+	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
+	let unparsable = b"!room:localhost\xFFshort";
+	let kindless = |count: u64, user: &UserId| serialize_key((room, count, user));
+	let stored = |event, user, thread| serde_json::to_vec(&receipt(event, user, thread));
+	let unthreaded = stored("$one:localhost", alice, None)?;
+	let main = stored("$two:localhost", alice, Some("main"))?;
+	let thread = stored("$three:localhost", bob, Some("$root:localhost"))?;
+
+	fresh(services).await?;
+	receipts.insert(&kindless(1, alice)?, &unthreaded);
+	receipts.insert(&kindless(2, alice)?, &main);
+	receipts.insert(&kindless(3, bob)?, &thread);
+	receipts.insert(unparsable.as_slice(), []);
+
+	remove_marker(&services.db, rekey_threaded_receipts::MARKER)?;
+
+	let warnings = Warnings::capture();
+
+	migrate(services, false).await?;
+
+	let keyed_main = receipts
+		.get(&serialize_key((room, 2_u64, alice, "main"))?)
+		.await?;
+
+	let keyed_thread = receipts
+		.get(&serialize_key((room, 3_u64, bob, "$root:localhost"))?)
+		.await?;
+
+	assert_eq!(count(services, "read-receipts").await?, 1);
+	assert_eq!(&*keyed_main, main.as_slice());
+	assert_eq!(&*keyed_thread, thread.as_slice());
+	assert!(!present(receipts, &kindless(2, alice)?).await);
+	assert!(!present(receipts, &kindless(3, bob)?).await);
+	assert!(present(receipts, &kindless(1, alice)?).await);
+	assert!(present(receipts, unparsable).await);
+	assert!(marker_present(services, rekey_threaded_receipts::MARKER).await?);
+	assert!(warnings.warned("key", r"!room:localhost\xffshort"));
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn keyed_thread_receipt_survives_an_unthreaded_receipt() -> Result {
+	let config = Figment::new().merge(("admin.room.create", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let receipts = &services.db["readreceiptid_readreceipt"];
+	let room = room_id!("!room:localhost");
+	let alice = user_id!("@alice:localhost");
+	let root = "$root:localhost";
+	let seeded = [
+		(1_u64, "$img:localhost", None),
+		(2, "$main:localhost", Some("main")),
+		(3, "$reply:localhost", Some(root)),
+	];
+
+	fresh(services).await?;
+
+	for (count, event, thread) in seeded {
+		receipts
+			.raw_put(serialize_key((room, count, alice))?, Json(receipt(event, alice, thread)));
+	}
+
+	remove_marker(&services.db, rekey_threaded_receipts::MARKER)?;
+	migrate(services, false).await?;
+
+	for (event, thread) in [("$later:localhost", None), ("$reply2:localhost", Some(root))] {
+		let event: ReceiptEvent = serde_json::from_value(receipt(event, alice, thread))?;
+
+		assert!(
+			services
+				.read_receipt
+				.readreceipt_update(alice, room, &event)
+				.await
+		);
+	}
+
+	let served: Vec<ReceiptEventContent> = services
+		.read_receipt
+		.readreceipts_since_fallible(room, 0, None)
+		.ready_try_filter_map(|(user, _, event)| {
+			let content = user.eq(alice).then(|| event.get_field("content"));
+
+			content
+				.transpose()
+				.map(Option::flatten)
+				.map_err(Into::into)
+		})
+		.try_collect()
+		.await?;
+
+	let marks: Vec<_> = served
+		.iter()
+		.flat_map(|content| content.iter())
+		.flat_map(|(event_id, by_type)| {
+			by_type
+				.values()
+				.flat_map(BTreeMap::values)
+				.map(move |receipt| (event_id.as_str(), receipt.thread.as_str()))
+		})
+		.sorted()
+		.collect();
+
+	assert_eq!(marks, [
+		("$later:localhost", None),
+		("$main:localhost", Some("main")),
+		("$reply2:localhost", Some(root)),
+	]);
+
+	Ok(())
 }
 
 #[tokio::test]

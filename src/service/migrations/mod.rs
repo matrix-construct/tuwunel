@@ -43,6 +43,7 @@ use self::{
 	moderation::migrate as migrate_moderation,
 	rebuild_roomid_tscount_pducount::rebuild_roomid_tscount_pducount,
 	redactions::restore_redactions,
+	rekey_threaded_receipts::migrate as rekey_threaded_receipts,
 	remove_remote_media_userid::remove_remote_media_userid,
 	retroactively_fix_bad_data_from_roomuserid_joined::retroactively_fix_bad_data_from_roomuserid_joined,
 	split_conduit_highlight_counts::split_conduit_highlight_counts,
@@ -78,6 +79,7 @@ mod migrate_profile_keys;
 mod moderation;
 mod rebuild_roomid_tscount_pducount;
 pub(crate) mod redactions;
+pub(crate) mod rekey_threaded_receipts;
 mod remove_remote_media_userid;
 mod retroactively_fix_bad_data_from_roomuserid_joined;
 mod split_conduit_highlight_counts;
@@ -217,13 +219,14 @@ enum Rerun {
 /// check of the schema expects to find. A step gated on a foreign source is
 /// listed too when a fresh database must never run it, as each adoption is. The
 /// knock import is not, since it reads its marker only once its source is found.
-pub(crate) const MARKERS: [&Marker; 22] = [
+pub(crate) const MARKERS: [&Marker; 23] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
 	FIX_ROOMUSERID_JOINED,
 	FIX_REFERENCEDEVENTS_SEP,
 	FIX_READRECEIPT_DUPLICATES,
+	rekey_threaded_receipts::MARKER,
 	FIX_HASHED_SENTINEL_PASSWORDS,
 	UPGRADE_LEGACY_MEDIAID_USER,
 	REMOVE_REMOTE_MEDIA_USERID,
@@ -533,6 +536,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 
 	run_once(services, FIX_READRECEIPT_DUPLICATES, fix_readreceiptid_readreceipt_duplicates)
 		.await?;
+
+	run_once(services, rekey_threaded_receipts::MARKER, rekey_threaded_receipts).await?;
 
 	until_finished(services, FIX_HASHED_SENTINEL_PASSWORDS, fix_hashed_sentinel_passwords)
 		.await?;

@@ -32,7 +32,8 @@ use super::{
 	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MARKERS, MIGRATE_PROFILE_KEYS,
 	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
 	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID, SHA256_MEDIA,
-	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, injectivity, redactions, token_expiry,
+	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, injectivity, redactions,
+	rekey_threaded_receipts, token_expiry,
 };
 
 #[cfg(test)]
@@ -165,6 +166,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	injectivity::SUPERSEDED,
 	injectivity::CACHE_CLEARED,
 	ADOPT_MODERATION,
+	rekey_threaded_receipts::MARKER,
 ];
 
 /// Lists every marker a build without the namespace stamps as a loose `global`
@@ -175,7 +177,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 /// only after the translation has run, so it is never written loose. Every
 /// entry is compatible and never reaped, which stays harmless should a later
 /// build forget a name.
-pub(crate) static LOOSE: [&Marker; 28] = [
+pub(crate) static LOOSE: [&Marker; 29] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -204,6 +206,7 @@ pub(crate) static LOOSE: [&Marker; 28] = [
 	injectivity::CACHE_CLEARED,
 	REBUILD_THREAD_ACTIVITY,
 	ADOPT_MODERATION,
+	rekey_threaded_receipts::MARKER,
 ];
 
 /// Refuses a database carrying namespaced markers this build does not know,

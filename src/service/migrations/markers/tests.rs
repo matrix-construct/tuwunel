@@ -619,6 +619,7 @@ fn loose_table_is_pinned() {
 		"clear_auth_chain_cache",
 		"rebuild_thread_activity",
 		"adopt_foreign_moderation",
+		"rekey_threaded_receipts",
 	];
 
 	assert_eq!(LOOSE.map(|marker| marker.name), pinned);
