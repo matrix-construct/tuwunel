@@ -348,6 +348,27 @@ pub(crate) fn stage_fresh(db: &Database, txn: Txn) -> Txn {
 	switched(db, cleared)
 }
 
+/// Streams each frozen marker still stamped loose on a namespaced database.
+///
+/// Only an older build, or a sibling server stamping a name it shares, writes
+/// one after the translation. A store without the namespace yields nothing,
+/// and an unknown layout is the first item's error.
+pub(crate) fn stranded(db: &Database) -> impl Stream<Item = Result<&'static Marker>> + Send + '_ {
+	once_stream(storage(db))
+		.map_ok(|storage| {
+			storage
+				.eq(&Storage::Namespace)
+				.then(|| LOOSE.iter().copied().try_stream())
+		})
+		.ready_try_filter_map(Ok)
+		.try_flatten()
+		.try_filter_map(async |marker| {
+			let present = loose_present(db, marker.name.as_bytes()).await?;
+
+			Ok(present.then_some(marker))
+		})
+}
+
 /// Reports whether a migration step has stamped its marker.
 ///
 /// Only the storage the database's layout names is read, so a loose key left
@@ -497,11 +518,8 @@ where
 /// into the namespace, so this always reads `global`. Only a missing record is
 /// absence; any other read error is logged and propagates.
 pub(crate) async fn foreign_present(db: &Database, name: &[u8]) -> Result<bool> {
-	db["global"]
-		.get(name)
+	loose_present(db, name)
 		.await
-		.present()
-		.map(|value| value.is_some())
 		.inspect_err(|error| {
 			let name = String::from_utf8_lossy(name);
 
@@ -570,6 +588,14 @@ fn translated(db: &Database, txn: Txn, marker: &Marker, stamp: Option<Handle<'_>
 
 fn switched(db: &Database, txn: Txn) -> Txn {
 	staged(txn, &db["global"], LAYOUT, [LAYOUT_VERSION])
+}
+
+async fn loose_present(db: &Database, name: &[u8]) -> Result<bool> {
+	db["global"]
+		.get(name)
+		.await
+		.present()
+		.map(|value| value.is_some())
 }
 
 fn map(db: &Database, storage: Storage) -> &Arc<Map> {
@@ -642,13 +668,21 @@ fn reap(self, db: &Database, name: &[u8]) -> Self {
 #[implement(Unknowns)]
 fn refuse(self, name: &[u8], class: Option<Class>) -> Self {
 	let name = shown(name);
-	let label = class.map_or(UNREADABLE, Class::label);
+	let label = class_label(class);
 
 	Self {
 		refused: listed(self.refused, format_args!("{name} ({label})")),
 		refuses_read_only: self.refuses_read_only || class != Some(Class::ReadOnly),
 		..self
 	}
+}
+
+/// Names a stored class for an operator, or says it does not decode.
+///
+/// A missing class byte, or one this build does not know, has no class, so the
+/// operator reads that the marker's class is unreadable.
+pub(crate) fn class_label(class: Option<Class>) -> &'static str {
+	class.map_or(UNREADABLE, Class::label)
 }
 
 /// Names the class for an operator reading a refusal.
@@ -673,9 +707,12 @@ fn ignore(self, name: &[u8]) -> Self {
 	}
 }
 
-/// Renders a stored name for a log or refusal, quoting an empty one so it is
-/// still seen.
-fn shown(name: &[u8]) -> Cow<'_, str> {
+/// Renders a stored name for a log, refusal or report, quoting an empty one so
+/// it is still seen.
+///
+/// A name that is not UTF-8 shows replacement characters for its undecodable
+/// bytes.
+pub(crate) fn shown(name: &[u8]) -> Cow<'_, str> {
 	if name.is_empty() {
 		Cow::Borrowed(EMPTY_NAME)
 	} else {

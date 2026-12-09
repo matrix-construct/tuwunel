@@ -35,6 +35,7 @@ use crate::{
 
 mod foreign;
 mod mappings;
+mod markers;
 #[cfg(unix)]
 mod media;
 mod names;
