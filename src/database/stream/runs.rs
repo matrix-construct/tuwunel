@@ -12,7 +12,7 @@ use tuwunel_core::{Err, Result, implement};
 #[cfg(test)]
 use super::Moves;
 use super::State;
-use crate::{KeyBuf, SEP, keyval::KeyVal, util::map_err};
+use crate::{KeyBuf, SEP, keyval::KeyVal};
 
 /// Rows a run cursor steps over inside one run before it reseeks instead.
 pub const RESEEK_AFTER: usize = 16;
@@ -125,9 +125,9 @@ where
 	}
 
 	let Some((key, val)) = self.state.fetch() else {
-		let status = self.state.status().map(map_err).map(Err);
+		let error = self.state.error().map(Err);
 
-		return self.end(status);
+		return self.end(error);
 	};
 
 	if !key.starts_with(&self.prefix) {
@@ -171,10 +171,17 @@ fn holds(&self, key: &[u8]) -> bool {
 /// Finds the run a key opens: the key before its position, when a separator
 /// ends it past the prefix.
 fn run_of<'k>(prefix: &[u8], key: &'k [u8]) -> Option<&'k [u8]> {
-	key.len()
-		.checked_sub(POSITION)
-		.filter(|&split| split > prefix.len())
-		.map(|split| &key[..split])
+	split_run(key).filter(|run| run.len() > prefix.len())
+}
+
+/// Splits a row's key into its run's key: everything before its eight-byte
+/// position, the separator ending the run included.
+///
+/// Returns `None` for a key shorter than a position, or one whose byte before
+/// the position is not a separator.
+pub(super) fn split_run(key: &[u8]) -> Option<&[u8]> {
+	key.split_last_chunk::<POSITION>()
+		.map(|(run, _)| run)
 		.filter(|run| run.ends_with(&[SEP]))
 }
 
