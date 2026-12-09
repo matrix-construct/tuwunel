@@ -23,7 +23,8 @@
   in the [Spec compliance gaps](#spec-compliance-gaps) section
   only. `1.0` is the spec before `1.1`, when each API carried its
   own version. `next` is merged but in no release yet; the newest
-  release is `1.19`.
+  release is `1.19`. `none` was merged before `1.1` and has
+  been in no release since.
 
 ## Counts
 
@@ -291,7 +292,7 @@ for spec compliance.
 | MSC1915 | 🟨 ● | 60/55 | 1.0 | MSC 1915 - Add unbind 3PID APIs | delete + deactivate return id_server_unbind_result; IS unbind out of HS scope |
 | MSC3267 | 🟨 ◐ | 60/80 | 1.5 | reference relationships | m.reference bundle added; gated default-off; no ignore/visibility filter |
 | MSC4508 | 🟨 ◐ | 60/80 | next | Sliding Sync Extensions: Common format and Typing | Typing exists; joined-only filtering and scope reentry remain incomplete. |
-| MSC1957 | 🟨 ● | 50/50 | next | Integration manager discovery | account-data passthrough only; no m.integrations key in well-known client |
+| MSC1957 | 🟨 ● | 50/50 | none | Integration manager discovery | account-data passthrough only; no m.integrations key in well-known client |
 | MSC2140 | 🟨 ● | 50/60 | 1.0 | Terms of Service API for Identity Servers and Integration Managers | no 3pid/unbind or IS relay; accepted_terms and register cleanup present |
 | MSC2676 | 🟨 ● | 50/60 | 1.4 | Message editing | edits accepted/relayed; no m.replace bundle or new_content apply |
 | MSC4319 | 🟨 ● | 50/50 | next | Room member events for invite and knock rooms in the `/sync` response | state/mod.rs:464 puts inviter member in stripped state; no `state` key |
@@ -301,7 +302,7 @@ for spec compliance.
 | MSC1767 | 🟥 ◐ | 0/0 | next | Extensible events in Matrix | no extensible-events handling; relies on generic event relay |
 | MSC2076 | 🟥 ◐ | 0/10 | 1.0 | Enforce key-validity periods when validating event signatures | minimum_valid_until_ts passed for fetches; per-event ts check absent |
 | MSC2134 | 🟥 ● | 0/0 | 1.0 | Identity Hash Lookups | no IS lookup client; no hash_details, pepper or v1 fallback code |
-| MSC2244 | 🟥 ● | 0/0 | next | Mass redactions | Single-target redactions only; no array redacts handling |
+| MSC2244 | 🟥 ● | 0/0 | none | Mass redactions | Single-target redactions only; no array redacts handling |
 | MSC2313 | 🟥 ● | 0/0 | 1.0 | Moderation policies as rooms (ban lists) | no server-side policy-list consumption; bot/client subscribers excluded |
 | MSC2604 | 🟥 ● | 0/0 | 1.1 | Parameters for Login Fallback | login fallback page is homeserver served, so not n/a; Tuwunel ships no page |
 | MSC3288 | 🟥 ● | 0/0 | 1.2 | Add room type to `/_matrix/identity/v2/store-invite` API | sole clause is addressed to homeservers, so not n/a; no 3PID invite at all |
