@@ -5,11 +5,13 @@
 //! that resolved. The remaining collection streams are intentionally best effort
 //! and omit unresolved entries.
 
+#[cfg(test)]
+mod tests;
+
 use std::{ops::Deref, sync::Arc};
 
 use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, pin_mut,
-	stream::empty,
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::empty,
 };
 use ruma::{
 	OwnedEventId, UserId,
@@ -26,9 +28,7 @@ use tuwunel_core::{
 	Err, Error, Result, at, err, implement, pair_of,
 	utils::{
 		result::{FlatOk, NotFound},
-		stream::{
-			BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, TryIgnore, TryReadyExt, TryTools,
-		},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
@@ -224,72 +224,8 @@ pub async fn state_contains(
 	event_type: &StateEventType,
 	state_key: &str,
 ) -> bool {
-	let Ok(shortstatekey) = self
-		.services
-		.short
-		.get_shortstatekey(event_type, state_key)
-		.await
-	else {
-		return false;
-	};
-
-	self.state_contains_shortstatekey(shortstatehash, shortstatekey)
-		.await
-}
-
-/// Reports whether a state snapshot contains any event of one type.
-///
-/// Snapshot and state-key mapping errors are omitted by the underlying
-/// best-effort stream and can therefore produce `false`.
-#[implement(super::Service)]
-pub async fn state_contains_type(
-	&self,
-	shortstatehash: ShortStateHash,
-	event_type: &StateEventType,
-) -> bool {
-	let state_keys = self.state_keys(shortstatehash, event_type);
-
-	pin_mut!(state_keys);
-	state_keys.next().await.is_some()
-}
-
-/// Reports whether a snapshot contains a short state key.
-///
-/// The compressed snapshot is searched across every short event ID for the
-/// key. Failure to load the snapshot is treated as absence.
-#[implement(super::Service)]
-pub async fn state_contains_shortstatekey(
-	&self,
-	shortstatehash: ShortStateHash,
-	shortstatekey: ShortStateKey,
-) -> bool {
-	self.state_shortid_at(shortstatehash, shortstatekey)
+	self.state_find_shortid(shortstatehash, event_type, state_key)
 		.map(|found| found.flat_ok().is_some())
-		.await
-}
-
-/// Finds a short state key's event in a snapshot.
-///
-/// Returns `None` when the snapshot does not hold the key; a failure loading
-/// the snapshot is an error.
-#[implement(super::Service)]
-async fn state_shortid_at(
-	&self,
-	shortstatehash: ShortStateHash,
-	shortstatekey: ShortStateKey,
-) -> Result<Option<ShortEventId>> {
-	let start = compress_state_event(shortstatekey, 0);
-	let end = compress_state_event(shortstatekey, u64::MAX);
-
-	self.load_full_state(shortstatehash)
-		.map_ok(|full_state| {
-			full_state
-				.range(start..=end)
-				.next()
-				.copied()
-				.map(parse_compressed_state_event)
-				.map(at!(1))
-		})
 		.await
 }
 
@@ -376,6 +312,31 @@ async fn state_find_shortid(
 	};
 
 	self.state_shortid_at(shortstatehash, shortstatekey)
+		.await
+}
+
+/// Finds a short state key's event in a snapshot.
+///
+/// Returns `None` when the snapshot does not hold the key; a failure loading
+/// the snapshot is an error.
+#[implement(super::Service)]
+async fn state_shortid_at(
+	&self,
+	shortstatehash: ShortStateHash,
+	shortstatekey: ShortStateKey,
+) -> Result<Option<ShortEventId>> {
+	let start = compress_state_event(shortstatekey, 0);
+	let end = compress_state_event(shortstatekey, u64::MAX);
+
+	self.load_full_state(shortstatehash)
+		.map_ok(|full_state| {
+			full_state
+				.range(start..=end)
+				.next()
+				.copied()
+				.map(parse_compressed_state_event)
+				.map(at!(1))
+		})
 		.await
 }
 
@@ -484,19 +445,6 @@ pub fn state_keys<'a>(
 		})
 }
 
-/// Streams state entries removed between two snapshots.
-///
-/// Entries present in the first hash and absent from the second are returned.
-/// Failure to load either snapshot produces an empty stream.
-#[implement(super::Service)]
-#[inline]
-pub fn state_removed(
-	&self,
-	shortstatehash: pair_of!(ShortStateHash),
-) -> impl Stream<Item = (ShortStateKey, ShortEventId)> + Send + '_ {
-	self.state_added((shortstatehash.1, shortstatehash.0))
-}
-
 /// Streams state entries added between two snapshots.
 ///
 /// Entries absent from the first hash and present in the second are returned.
@@ -546,7 +494,8 @@ pub(super) fn keyed<E: Event>(pdu: E) -> Option<(TypeStateKey, E)> {
 /// Streams every resolvable PDU from a state snapshot.
 ///
 /// Snapshot, reverse-mapping, and timeline failures are silently skipped. Use
-/// [`Self::state_full_pdus_strict`] when completeness is required.
+/// [`Self::view_full_pdus_strict`] over `StateView::from(shortstatehash)` when
+/// completeness is required.
 #[implement(super::Service)]
 pub fn state_full_pdus(
 	&self,
@@ -577,19 +526,6 @@ where
 				.await
 				.ok()
 		})
-}
-
-/// Streams every PDU in a state snapshot while preserving errors.
-///
-/// Snapshot and reverse-mapping failures are emitted before any partial ID map.
-/// Timeline lookup failures are yielded for their individual entries.
-#[implement(super::Service)]
-pub fn state_full_pdus_strict(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = Result<impl Event>> + Send + '_ {
-	self.state_full_ids_strict(shortstatehash)
-		.broad_and_then(async |(_, event_id)| self.services.timeline.get_pdu(&event_id).await)
 }
 
 /// Streams short state keys and resolvable event IDs from a snapshot.
