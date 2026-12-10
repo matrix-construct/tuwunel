@@ -67,3 +67,10 @@ pub(crate) async fn point(services: &Services, room_id: &RoomId, handle: u64) {
 		.state
 		.set_room_state(room_id, handle, &state_lock);
 }
+
+/// Draws a position from the global counter for a version a test writes
+/// itself.
+///
+/// A fixture's counter starts low and rows written directly do not move it, so
+/// a later stage would otherwise draw positions below the test's versions.
+pub(crate) fn position(services: &Services) -> u64 { *services.globals.next_count() }
