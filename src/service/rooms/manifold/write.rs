@@ -5,10 +5,12 @@
 
 mod chain;
 mod rows;
+mod side;
 mod stage;
 
 pub use self::{
 	chain::{Chained, Prepared},
 	rows::{Change, Put, Row, version_rows},
+	side::Grouped,
 	stage::{Handles, Staged},
 };
