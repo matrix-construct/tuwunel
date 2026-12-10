@@ -9,7 +9,7 @@ use super::{
 	state::{Parents, ancestors, decode, depth},
 	sweep,
 };
-use crate::{Services, sync::Connection};
+use crate::{Services, rooms::state::event_row::State as EventState, sync::Connection};
 
 pub(crate) struct Collected {
 	pub(crate) deleted: u64,
@@ -27,10 +27,12 @@ pub(crate) struct Graph {
 
 pub(crate) const ROOTS: [&str; 4] = [
 	"roomid_shortstatehash",
-	"shorteventid_shortstatehash",
+	EVENT_ROWS,
 	"eventid_resolvedstate",
 	"statehash_shortstatehash",
 ];
+
+const EVENT_ROWS: &str = "shorteventid_shortstatehash";
 
 /// The column where sliding sync connections are stored.
 ///
@@ -50,7 +52,7 @@ pub(crate) async fn census(services: &Services) -> Result<Graph> {
 	let graph = ROOTS
 		.try_stream()
 		.try_fold(graph, async |graph, column| {
-			sweep(services, column, graph, |graph, _, value| root(graph, value)).await
+			sweep(services, column, graph, |graph, _, value| root(graph, column, value)).await
 		})
 		.await?;
 
@@ -84,16 +86,36 @@ fn record(mut graph: Graph, id: Option<u64>, parent: Option<u64>, malformed: boo
 	graph
 }
 
-fn root(mut graph: Graph, value: &[u8]) -> Graph {
-	graph.malformed |= value.len() != 8;
+/// Holds the states a root row names.
+///
+/// Every root names a state in its first 8 bytes and is exactly 8 bytes long,
+/// but for an event's row, which must decode as one and may also name the state
+/// after its event.
+fn root(graph: Graph, column: &str, value: &[u8]) -> Graph {
+	let row = column
+		.eq(EVENT_ROWS)
+		.then(|| EventState::decode(value));
 
-	match value.get(..8).and_then(short_of) {
+	let malformed = row
+		.as_ref()
+		.map_or(value.len() != 8, Result::is_err);
+
+	let after = row.and_then(Result::ok).and_then(|row| row.after);
+
+	hold(graph, value.get(..8).and_then(short_of), after, malformed)
+}
+
+fn hold(mut graph: Graph, before: Option<u64>, after: Option<u64>, malformed: bool) -> Graph {
+	graph.malformed |= malformed;
+
+	match before {
 		| None | Some(0) => graph.unknown = true,
 		| Some(id) => {
 			graph.held.insert(id);
 		},
 	}
 
+	graph.held.extend(after);
 	graph
 }
 

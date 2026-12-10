@@ -5,6 +5,7 @@ use tuwunel_database::{Cbor, Database, serialize_to_vec};
 use super::{collect, row};
 use crate::{
 	integrity::short_ids::gc::{CONNECTIONS, ROOTS, inspect},
+	rooms::state::event_row::State as EventState,
 	sync::{Connection, Room},
 	test_utils::fixture,
 };
@@ -81,6 +82,50 @@ async fn fresh_roots_protect_ancestors_and_unreachable_children_are_collected() 
 	assert!(collected.unknown);
 	assert_eq!(collected.deleted, 0);
 	assert!(row(db, 30).await?.is_some());
+	Ok(())
+}
+
+/// An event's row that records the state after its event holds both states,
+/// and their ancestors, from collection.
+///
+/// A 17-byte row is well formed only with its separator at offset 8.
+#[tokio::test]
+async fn long_event_rows_hold_both_snapshots() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let statediff = &db["shortstatehash_statediff"];
+	let event = 90_u64.to_be_bytes();
+
+	for (parent, child) in [(1_u64, 2_u64), (3, 4)] {
+		statediff.insert(&parent.to_be_bytes(), 0_u64.to_be_bytes());
+		statediff.insert(&child.to_be_bytes(), parent.to_be_bytes());
+	}
+
+	db[ROOTS[1]].insert(&event, EventState { before: 2, after: Some(4) }.encode());
+	unreachable_chain(db);
+
+	assert!(!inspect(services).await?.unknown, "a long event row is well formed");
+
+	let collected = collect(services).await?;
+
+	assert_eq!(collected.deleted, 3, "only the unreachable chain is collected");
+	assert!(!collected.unknown, "nothing is left unknown");
+	assert_retained(db, 1..=4).await?;
+	assert_collected(db, [10, 20, 30]).await?;
+
+	let unseparated = [2_u64.to_be_bytes().as_slice(), &[0], &4_u64.to_be_bytes()].concat();
+
+	db[ROOTS[1]].insert(&event, unseparated);
+
+	assert!(
+		inspect(services).await?.unknown,
+		"a long row without its separator is malformed"
+	);
+
 	Ok(())
 }
 
