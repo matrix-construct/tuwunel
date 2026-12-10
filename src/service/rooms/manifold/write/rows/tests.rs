@@ -1,15 +1,23 @@
 use ruma::{RoomId, room_id};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Interfix, KeyBuf, serialize_key};
 use tuwunel_matrix::ShortEventId;
 
 use super::{Put, Row, version_rows};
-use crate::rooms::manifold::{
-	At,
-	index::{Changed, MAX_CELLS},
-	key::{CellValue, IndexKey, MainKey, Position, SideKey, decode_cell},
-	meta::{Kind, Meta, TailKey, Value as MetaValue, encode_tail},
-	tests::oracle::{TYPES, set, unset},
+use crate::{
+	rooms::manifold::{
+		At, Version,
+		index::{Changed, MAX_CELLS},
+		key::{CellValue, IndexKey, MainKey, Position, SideKey, decode_cell},
+		meta::{Kind, Meta, TailKey, Value as MetaValue, decode_tail, encode_tail},
+		tests::{
+			delta_of,
+			oracle::{Oracle, TYPES, set, unset},
+			sweep,
+			writer::{assert_versions, version, write_rows},
+		},
+	},
+	test_utils::fixture,
 };
 
 const MEMBER: &str = TYPES[0];
@@ -144,4 +152,53 @@ fn unsorted_changes_are_a_defect() {
 	let changes = [set(MEMBER, "b", 1), set(MEMBER, "a", 2)];
 
 	version_rows(room_id!("!r:x"), At::Chain(1), &changes).for_each(drop);
+}
+
+#[tokio::test]
+async fn staged_rows_read_as_the_oracle() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let histories = [
+		Oracle::random(room_id!("!w:x"), 1001, 21, 160),
+		Oracle::random(room_id!("!w:x.y"), 1002, 22, 160),
+	];
+
+	for oracle in &histories {
+		for handle in oracle.handles() {
+			let Version { room_id, at } = version(oracle, handle);
+
+			write_rows(services, &room_id, at, oracle.rows(handle));
+		}
+	}
+
+	for oracle in &histories {
+		assert_versions(manifold, oracle).await?;
+
+		for (from, to) in sweep(oracle) {
+			let message = format!("{}'s delta from {from} to {to}", oracle.room_id());
+
+			assert_eq!(delta_of(manifold, from, to).await?, oracle.delta(from, to), "{message}");
+		}
+
+		for (group, tail) in oracle.tails() {
+			let room_id = oracle.room_id();
+			let key = serialize_key::<TailKey>((group, Interfix))?;
+			let stored = manifold
+				.db
+				.shortstatehash_statemeta
+				.get(&key)
+				.await
+				.present()?
+				.map(|value| decode_tail(&value))
+				.transpose()?;
+
+			assert_eq!(stored, Some(tail), "{room_id}'s group {group} tail row");
+		}
+	}
+
+	Ok(())
 }
