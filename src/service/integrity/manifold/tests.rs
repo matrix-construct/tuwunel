@@ -13,7 +13,8 @@ use super::{versions::META, walk};
 use crate::{
 	Services,
 	rooms::manifold::{
-		key::{MainKey, Position, SideKey},
+		index::{Changed, Value as IndexValue},
+		key::{IndexKey, MainKey, Position, SideKey},
 		meta::{Kind, Meta},
 		tests::{oracle::Oracle, rows::store},
 	},
@@ -71,4 +72,24 @@ fn side_key(
 	let key: SideKey<'_> = (room_id, group, &kind.to_cow_str(), state_key, Position(position));
 
 	serialize_key(key)
+}
+
+fn index_key(room_id: &RoomId, position: u64) -> Result<KeyBuf> {
+	let key: IndexKey<'_> = (room_id, Position(position));
+
+	serialize_key(key)
+}
+
+/// Encodes a sparse index row naming `cells` in their order.
+///
+/// A cell given twice is named twice, as a damaged row may name it.
+fn index_value<'a, Cells>(cells: Cells) -> IndexValue
+where
+	Cells: IntoIterator<Item = &'a TypeStateKey>,
+{
+	let cells = cells
+		.into_iter()
+		.map(|(kind, state_key)| (kind.to_cow_str(), state_key.as_str()));
+
+	Changed::encode(cells)
 }

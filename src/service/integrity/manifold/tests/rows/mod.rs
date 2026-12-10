@@ -3,11 +3,15 @@ use std::collections::BTreeSet;
 use ruma::room_id;
 use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_database::{Interfix, serialize_key};
+use tuwunel_matrix::TypeStateKey;
 
-use super::{config, counts, found, main_key, put_meta, restore_meta, side_key, stored};
+use super::{
+	config, counts, found, index_key, index_value, main_key, put_meta, restore_meta, side_key,
+	stored,
+};
 use crate::{
 	integrity::manifold::{
-		rows::{MAIN, SIDE},
+		rows::{INDEX, MAIN, SIDE},
 		versions::META,
 	},
 	rooms::manifold::{
@@ -35,6 +39,141 @@ async fn a_clean_store_passes_every_row_check() -> Result {
 		counts(services).await,
 		found([]),
 		"a stored history holds no fault, the empty rows of its removals included",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn index_entries_and_chain_rows_agree() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = stored(services, room_id!("!r:x"))?;
+	let room_id = oracle.room_id();
+	let dense = oracle
+		.handles()
+		.find(|&handle| {
+			oracle.index(handle) == Index::Dense && oracle.kind(handle) == Kind::Chain
+		})
+		.expect("the history holds a dense version");
+
+	let topic = cell("m.room.topic", "");
+
+	services.db[MAIN].insert(&main_key(room_id, &topic, dense)?, encode_cell(Some(1)));
+	assert_eq!(counts(services).await, found([]), "a dense index row names any number of rows");
+
+	let version = oracle
+		.handles()
+		.find(|&handle| {
+			sparse_chain(&oracle, handle)
+				&& oracle.rows(handle).len() >= 2
+				&& !removes_cell(&oracle, handle)
+		})
+		.expect("the history holds a sparse version setting two cells or more");
+
+	let rows = oracle.rows(version);
+	let (named, event) = &rows[0];
+	let key = main_key(room_id, named, version)?;
+
+	services.db[MAIN].remove(&key);
+	assert_eq!(
+		counts(services).await,
+		found([("index-entry-without-row", 1)]),
+		"a cell the index row names with no row is reported once",
+	);
+
+	services.db[MAIN].insert(&key, encode_cell(*event));
+	services.db[MAIN].insert(&main_key(room_id, &topic, version)?, encode_cell(Some(1)));
+	assert_eq!(
+		counts(services).await,
+		found([("rows-without-index", 1)]),
+		"a row of a cell the index row does not name is reported",
+	);
+
+	let cells = rows.iter().map(|(cell, _)| cell);
+
+	services.db[INDEX].insert(&index_key(room_id, version)?, index_value(cells.chain([named])));
+	assert_eq!(
+		counts(services).await,
+		found([("rows-without-index", 1)]),
+		"a cell the index row names twice counts once",
+	);
+
+	let removing = oracle
+		.handles()
+		.find(|&handle| sparse_chain(&oracle, handle) && removes_cell(&oracle, handle))
+		.expect("the history holds a sparse version removing a cell");
+
+	services.db[MAIN].insert(&main_key(room_id, &topic, removing)?, encode_cell(Some(1)));
+	assert_eq!(
+		counts(services).await,
+		found([("rows-without-index", 2)]),
+		"a row the index row does not name is reported at a version removing a cell, its \
+		 removal's empty row counted",
+	);
+
+	let absent: Vec<TypeStateKey> = (0..9)
+		.map(|key| cell("m.room.topic", &format!("n{key}")))
+		.collect();
+
+	let cells = rows.iter().map(|(cell, _)| cell);
+
+	services.db[INDEX]
+		.insert(&index_key(room_id, version)?, index_value(cells.chain([&topic]).chain(&absent)));
+
+	assert_eq!(
+		counts(services).await,
+		found([("index-entry-without-row", 9), ("rows-without-index", 1)]),
+		"every cell an index row names without a chain row is counted, past the run's sample \
+		 limit",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_lost_index_row_is_reported() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = stored(services, room_id!("!r:x"))?;
+	let room_id = oracle.room_id();
+	let newest = oracle.chain_at(u64::MAX);
+	let older_sparse = |handle: u64| sparse_chain(&oracle, handle) && Some(handle) != newest;
+
+	let older = oracle
+		.handles()
+		.find(|&handle| older_sparse(handle) && !oracle.rows(handle).is_empty())
+		.expect("the history holds an older sparse version with rows");
+
+	let key = index_key(room_id, older)?;
+
+	services.db[INDEX].remove(&key);
+	assert_eq!(
+		counts(services).await,
+		found([("rows-without-index", 1), ("version-without-index", 1)]),
+		"a lost index row leaves its rows unnamed and its version unindexed",
+	);
+
+	let cells = oracle.rows(older).iter().map(|(cell, _)| cell);
+
+	services.db[INDEX].insert(&key, index_value(cells));
+
+	let empty = oracle
+		.handles()
+		.find(|&handle| older_sparse(handle) && oracle.rows(handle).is_empty())
+		.expect("the history holds an older zero-entry version");
+
+	services.db[INDEX].remove(&index_key(room_id, empty)?);
+	assert_eq!(
+		counts(services).await,
+		found([("version-without-index", 1)]),
+		"a zero-entry version's lost index row leaves only its version unindexed",
 	);
 
 	Ok(())
@@ -290,6 +429,62 @@ async fn undecodable_keys_are_reported() -> Result {
 		counts(services).await,
 		found([("undecodable-row", 6)]),
 		"a side key a byte too long does not decode",
+	);
+
+	let key = index_key(room_id, version)?;
+	let value = index_value(oracle.rows(version).iter().map(|(cell, _)| cell));
+
+	services.db[INDEX].insert(&extended(&key, 0x01), &value);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 7)]),
+		"an index key a byte too long does not decode",
+	);
+
+	services.db[INDEX].insert(&replaced(&key, room_len, 0x00), &value);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 8)]),
+		"an index key with no separator after its room does not decode",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn undecodable_values_are_reported() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = stored(services, room_id!("!r:x"))?;
+	let room_id = oracle.room_id();
+	let (first, second) = oracle
+		.handles()
+		.filter(|&handle| {
+			oracle.kind(handle) == Kind::Chain
+				&& oracle.index(handle) == Index::Sparse
+				&& !oracle.rows(handle).is_empty()
+		})
+		.take(2)
+		.collect_tuple()
+		.expect("the history holds two sparse versions with rows");
+
+	let (named, _) = &oracle.rows(first)[0];
+
+	services.db[MAIN].insert(&main_key(room_id, named, first)?, [0x01; 5]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a main value of neither none nor eight bytes reports once, its row still counted",
+	);
+
+	services.db[INDEX].insert(&index_key(room_id, second)?, [0x01]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 2)]),
+		"an untagged index value reports once, its rows not counted against it",
 	);
 
 	Ok(())
