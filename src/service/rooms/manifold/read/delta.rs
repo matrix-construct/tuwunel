@@ -4,6 +4,9 @@
 //! of the room's main rows at both chain anchors reads every cell, with each
 //! side endpoint's group laid over its anchor.
 
+#[cfg(test)]
+mod tests;
+
 use std::iter::empty;
 
 use futures::{Stream, TryFutureExt, TryStreamExt};
