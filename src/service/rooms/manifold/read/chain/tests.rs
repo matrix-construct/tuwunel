@@ -1,6 +1,6 @@
 use std::iter::once;
 
-use futures::{Stream, StreamExt, TryStreamExt};
+use futures::{Stream, TryStreamExt};
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_database::{Interfix, serialize_key};
@@ -12,6 +12,7 @@ use crate::{
 		key::{MainKey, Position, TypePrefix},
 		meta::Kind,
 		tests::{
+			collected,
 			oracle::{Edit, Oracle, STATE_KEYS, TYPES, set, unset},
 			rows::store,
 		},
@@ -442,20 +443,6 @@ fn full_scan<'a>(
 	let room_id = room_id.to_owned();
 
 	manifold.chain_full(&room_id, position)
-}
-
-/// Collects a stream's items, each error as `None`.
-///
-/// Each error is first shown not to read as an absence.
-async fn collected<T>(items: impl Stream<Item = Result<T>>) -> Vec<Option<T>> {
-	items.map(damage_checked).collect().await
-}
-
-fn damage_checked<T>(item: Result<T>) -> Option<T> {
-	item.inspect_err(|error| {
-		assert!(!error.is_not_found(), "damage reads as an error, never an absence: {error}");
-	})
-	.ok()
 }
 
 /// Returns a type scan's expected items at a position.
