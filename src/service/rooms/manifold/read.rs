@@ -77,3 +77,8 @@ fn run_value((found, value): KeyVal<'_>, len: usize) -> Result<Option<ShortEvent
 
 	decode_cell(value)
 }
+
+/// Decodes a row's value.
+///
+/// An empty value marks the cell absent and decodes to `None`.
+fn row_value((_, value): KeyVal<'_>) -> Result<Option<ShortEventId>> { decode_cell(value) }

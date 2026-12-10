@@ -34,7 +34,6 @@ pub struct Service {
 	pub(crate) meta_read: Fault,
 }
 
-#[cfg_attr(not(test), expect(dead_code))] // the index map has no reader yet
 struct Data {
 	roomcellposition_shorteventid: Arc<Map>,
 	roomgroupcellposition_shorteventid: Arc<Map>,
