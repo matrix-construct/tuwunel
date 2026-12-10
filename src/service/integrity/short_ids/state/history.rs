@@ -31,8 +31,11 @@ use super::{
 };
 use crate::{
 	integrity::ScanExt,
-	rooms::state_compressor::{
-		CompressedStateEvent, compress_state_event, parse_compressed_state_event,
+	rooms::{
+		state::event_row::State as EventState,
+		state_compressor::{
+			CompressedStateEvent, compress_state_event, parse_compressed_state_event,
+		},
 	},
 };
 
@@ -431,7 +434,7 @@ async fn pointer(
 	};
 
 	let Some(id) = lookup(db, "shorteventid_shortstatehash", &short.to_be_bytes())
-		.map_ok(|value| value.as_deref().and_then(short_of))
+		.map_ok(|value| value.as_deref().and_then(before_of))
 		.await?
 	else {
 		return Ok(None);
@@ -449,13 +452,19 @@ async fn pointer(
 				.map_ok(|pointer| {
 					pointer
 						.as_deref()
-						.is_none_or(|value| short_of(value) == Some(id))
+						.is_none_or(|value| before_of(value) == Some(id))
 				})
 				.await
 		})
 		.await?;
 
 	Ok(agree.then_some(id))
+}
+
+fn before_of(value: &[u8]) -> Option<u64> {
+	EventState::decode(value)
+		.ok()
+		.map(|state| state.before)
 }
 
 #[tracing::instrument(level = "trace", skip_all)]

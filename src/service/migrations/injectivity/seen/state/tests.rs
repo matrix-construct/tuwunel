@@ -24,7 +24,10 @@ use crate::{
 		},
 	},
 	migrations::{injectivity::SUPERSEDED, markers::stamp as stamp_marker},
-	rooms::state_compressor::{CompressedState, ShortStateInfo},
+	rooms::{
+		state::event_row::State as EventState,
+		state_compressor::{CompressedState, ShortStateInfo},
+	},
 	test_utils::{fixture, pdu_id},
 };
 
@@ -706,6 +709,56 @@ async fn historical_roots_serve_intersections_over_disagreeing_reconstructions()
 	assert_snapshot(db, 2000, &[(1, 100), (2, 101), (3, 102)]).await?;
 
 	Ok(())
+}
+
+/// Historical reconstruction uses an event row's before-state as its anchor,
+/// even when the row also records an after-state.
+///
+/// The damaged snapshot and its descendant are repaired from long anchor rows
+/// as they are from bare ones.
+#[tokio::test]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn historical_anchors_read_long_event_rows() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	historical_fixture(db);
+
+	// 203 is a reverse-only alias of 103, so its row must agree with 103's.
+	db["shorteventid_eventid"].insert(&203_u64.to_be_bytes(), event_id(103));
+
+	for (event, before, after) in
+		[(102_u64, 1000_u64, 2000_u64), (103, 2000, 3000), (203, 2000, 3000)]
+	{
+		let row = EventState { before, after: Some(after) }.encode();
+
+		db["shorteventid_shortstatehash"].insert(&event.to_be_bytes(), row);
+	}
+
+	stamp_marker(db, SUPERSEDED).await?;
+	let clean = rerun(services).await?;
+
+	assert_eq!(clean.rewritten, 0, "old exposure without intersections is harmless");
+
+	insert_diff(db, 2000, diff(1000, &[(3, 102)], &[(3, 102)]));
+	insert_diff(db, 3000, diff(2000, &[(4, 103)], &[]));
+	insert_diff(db, 1100, diff(0, &[(1, 100), (2, 101)], &[]));
+	db["shorteventid_shortstatehash"].insert(&105_u64.to_be_bytes(), 1100_u64.to_be_bytes());
+
+	for (digest, id) in [(b"old-c".as_slice(), 2000_u64), (b"old-d", 3000)] {
+		db["statehash_shortstatehash"].insert(digest, id.to_be_bytes());
+	}
+
+	let repaired = rerun(services).await?;
+
+	assert_eq!(repaired.rewritten, 2, "long anchor rows repair both snapshots");
+	assert!(repaired.unfinished.is_empty(), "nothing is left unfinished");
+	assert_snapshot(db, 2000, &[(1, 100), (2, 101), (3, 102)]).await?;
+	assert_snapshot(db, 3000, &[(1, 100), (2, 101), (3, 102), (4, 103)]).await
 }
 
 fn words(values: &[u64]) -> Vec<u8> {
