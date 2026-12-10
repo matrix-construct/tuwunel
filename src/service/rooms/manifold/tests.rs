@@ -1,4 +1,5 @@
 pub(crate) mod oracle;
+pub(crate) mod property;
 pub(crate) mod rows;
 pub(crate) mod writer;
 
