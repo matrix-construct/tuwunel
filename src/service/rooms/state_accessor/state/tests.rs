@@ -6,15 +6,23 @@
 
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt, TryStreamExt, future::join3};
+use futures::{
+	Stream, StreamExt, TryStreamExt,
+	future::{join3, try_join3},
+};
 use ruma::{
 	EventId, OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id,
 };
 use tuwunel_core::{Error, Result, at, config::Figment, itertools::Itertools, utils::IterStream};
+use tuwunel_matrix::EventTypeExt;
 
+use super::batches;
 use crate::{
 	Services,
-	rooms::{short::ShortStateHash, state_compressor::CompressedState},
+	rooms::{
+		short::{ShortEventId, ShortStateHash, ShortStateKey},
+		state_compressor::{CompressedState, compress_state_event},
+	},
 	test_utils::{compress_state, fixture, save_room_state},
 };
 
@@ -184,6 +192,85 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn keyed_reads_keep_an_unresolved_key() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let (create, topic) = (StateEventType::RoomCreate, StateEventType::RoomTopic);
+	let member = StateEventType::RoomMember;
+	let (created, t2, a) = (event_id!("$create"), event_id!("$t2"), event_id!("$a"));
+	let earlier = [(&create, "", created), (&topic, "", event_id!("$t1"))];
+	let later = [(&create, "", created), (&topic, "", t2), (&member, "@a:localhost", a)];
+
+	let before = snapshot(services, &earlier).await?;
+	let after = snapshot(services, &later).await?;
+
+	unmap_key(services, &member, "@a:localhost").await?;
+
+	let short = &services.short;
+	let (short_create, short_t2, short_a) = try_join3(
+		short.get_shorteventid(created),
+		short.get_shorteventid(t2),
+		short.get_shorteventid(a),
+	)
+	.await?;
+
+	let full: Vec<_> = accessor
+		.state_full_keyed(after)
+		.try_collect()
+		.await?;
+
+	let unsaved: Vec<_> = accessor.state_full_keyed(UNSAVED).collect().await;
+
+	let added: Vec<_> = accessor
+		.state_added_keyed((before, after))
+		.collect()
+		.await;
+
+	let (create_key, topic_key) = (create.with_state_key(""), topic.with_state_key(""));
+
+	assert_eq!(
+		full,
+		[
+			(Some(create_key), short_create),
+			(Some(topic_key.clone()), short_t2),
+			(None, short_a)
+		],
+		"the entries are not every one beside its key, in snapshot order"
+	);
+
+	assert!(
+		matches!(unsaved.as_slice(), [Err(_)]),
+		"an unsaved snapshot is not one error: {unsaved:?}"
+	);
+
+	assert_eq!(
+		added,
+		[(Some(topic_key), short_t2), (None, short_a)],
+		"the added entries are not the topic and the unresolved member"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn batches_resume_past_each_boundary() {
+	let entries: [(ShortStateKey, ShortEventId); 5] = [(1, 10), (2, 9), (3, 8), (4, 7), (5, 6)];
+
+	let (all, first_four) = (compressed(&entries), compressed(&entries[..4]));
+	let uneven: Vec<_> = batches(all, 2).collect().await;
+	let even: Vec<_> = batches(first_four, 2).collect().await;
+	let lens: Vec<_> = uneven.iter().map(Vec::len).collect();
+
+	assert_eq!(lens, [2, 2, 1], "the batches are not two, two and one entries");
+	assert_eq!(uneven.concat(), entries, "the batches are not every entry once, in order");
+	assert_eq!(even.concat(), entries[..4], "a last full batch is not the end");
+}
+
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
 	let state: CompressedState = cells
 		.iter()
@@ -196,6 +283,15 @@ async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateH
 		.await;
 
 	save_room_state(services, room(), Arc::new(state)).await
+}
+
+fn compressed(entries: &[(ShortStateKey, ShortEventId)]) -> Arc<CompressedState> {
+	let state = entries
+		.iter()
+		.map(|&(shortstatekey, shorteventid)| compress_state_event(shortstatekey, shorteventid))
+		.collect();
+
+	Arc::new(state)
 }
 
 /// Deletes a key's reverse mapping, keeping the forward one, so a read still

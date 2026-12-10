@@ -3,8 +3,11 @@ use std::collections::BTreeMap;
 use ruma::{
 	EventId, OwnedEventId, UInt,
 	api::client::sync::sync_events::v3::{State as RoomState, StateEvents},
-	uint,
+	events::StateEventType,
+	uint, user_id,
 };
+use tuwunel_matrix::EventTypeExt;
+use tuwunel_service::rooms::lazy_loading::Witness;
 
 use super::{
 	StateAfter,
@@ -14,6 +17,7 @@ use super::{
 		assemble_unread as assemble_unread_notifications,
 		compute_gates as compute_notification_gates, in_window, send_thread_counts,
 	},
+	state::lazy_filter,
 };
 
 const SINCE: u64 = 100;
@@ -178,6 +182,30 @@ fn thread_totals_merge_only_without_opt_in() {
 	assert_eq!(merged.highlight_count, Some(uint!(1)));
 	assert_eq!(partitioned.notification_count, Some(uint!(3)));
 	assert_eq!(partitioned.highlight_count, Some(uint!(0)));
+}
+
+#[test]
+fn lazy_filter_keeps_entries_by_witness_and_state_after() {
+	let (sender, witnessed) = (user_id!("@sender:example.com"), user_id!("@seen:example.com"));
+	let witness: Witness = [witnessed.to_owned()].into();
+	let member = |user_id: &str| StateEventType::RoomMember.with_state_key(user_id);
+	let (own, seen) = (member(sender.as_str()), member(witnessed.as_str()));
+	let unseen = member("@unseen:example.com");
+	let topic = StateEventType::RoomTopic.with_state_key("");
+	let under = Some(&witness);
+	let keeps = |witness, key, after| lazy_filter(sender, witness, key, after);
+
+	for after in [false, true] {
+		assert!(keeps(None, None, after), "no witness drops an unresolved key");
+		assert!(keeps(None, Some(&unseen), after), "no witness drops a member");
+		assert!(!keeps(under, None, after), "a witness keeps an unresolved key");
+		assert!(!keeps(under, Some(&seen), after), "a witness keeps a seen member");
+		assert!(keeps(under, Some(&topic), after), "a witness drops a non-member");
+		assert!(keeps(under, Some(&own), after), "a witness drops the sender's member");
+	}
+
+	assert!(!keeps(under, Some(&unseen), false), "a witness keeps an unseen member");
+	assert!(keeps(under, Some(&unseen), true), "MSC4222 drops an unseen member");
 }
 
 fn notification_gates(
