@@ -1,22 +1,65 @@
-//! A workload checks the store against its oracle after each step.
+//! A workload checks the store against its oracle after each step and once at
+//! its end.
+//!
+//! A step's checks read what the step could have changed; the final check
+//! reads everything once.
+
+use std::iter::once;
 
 use futures::TryStreamExt;
-use tuwunel_core::{Result, implement};
+use ruma::events::StateEventType;
+use tuwunel_core::{Result, implement, itertools::Itertools, utils::result::NotFound};
+use tuwunel_database::Interfix;
 
-use super::{Workload, succeeded};
-use crate::rooms::manifold::{meta::Kind, tests::writer::version};
+use super::{META, Picks, Record, Workload, nth, succeeded};
+use crate::rooms::{
+	manifold::{
+		key::key_buf,
+		meta::{Kind, TailKey, decode_tail},
+		tests::{
+			oracle::{Oracle, STATE_KEYS, TYPES},
+			writer::version,
+		},
+	},
+	state::event_row::State as EventState,
+};
+
+const EVENT_ROWS: &str = "shorteventid_shortstatehash";
 
 /// Checks the store after a step.
 ///
-/// Every version resolves and reads its full state, and the pointer moved from
-/// `tail` only if a chain version was staged.
+/// Every version resolves and reads its full state, the versions minted after
+/// `last` and one drawn from those before read every type and cell, one drawn
+/// pair's deltas match, the pointer moved from `tail` only if a chain version
+/// was staged, and every record holds.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
-pub(super) async fn checked(&self, tail: u64, last: u64) {
-	for handle in self.oracle.handles() {
+pub(super) async fn checked(&self, tail: u64, last: u64, Picks { other, from, to }: Picks) {
+	let oracle = &self.oracle;
+
+	for handle in oracle.handles() {
 		self.stored(handle).await;
 	}
 
+	let older = oracle
+		.handles()
+		.take_while(|&handle| handle <= last)
+		.count();
+
+	let minted = oracle.handles().skip(older);
+	let all = oracle.handles().count();
+
+	for handle in minted.chain(once(picked(oracle, other, older))) {
+		self.cells_match(handle).await;
+	}
+
+	self.deltas_match(picked(oracle, from, all), picked(oracle, to, all))
+		.await;
+
 	self.pointer_matches_step(tail, last).await;
+
+	for record in &self.records {
+		self.record_holds(record).await;
+	}
 }
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
@@ -39,6 +82,66 @@ pub(super) async fn stored(&self, handle: u64) {
 		succeeded(full, format_args!("{at}: {handle}'s full read")),
 		self.oracle.full(handle),
 		"{at}: {handle}'s full state"
+	);
+}
+
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn cells_match(&self, handle: u64) {
+	let (manifold, at) = (&self.services.manifold, self.at);
+	let version = version(&self.oracle, handle);
+
+	for kind in TYPES {
+		let read: Result<Vec<_>> = manifold
+			.version_type(&version, &StateEventType::from(kind))
+			.try_collect()
+			.await;
+
+		assert_eq!(
+			succeeded(read, format_args!("{at}: {handle}'s {kind} read")),
+			self.oracle.of_type(handle, kind),
+			"{at}: {handle}'s {kind} cells"
+		);
+	}
+
+	for (kind, state_key) in TYPES.into_iter().cartesian_product(STATE_KEYS) {
+		let read = manifold
+			.version_get(&version, &StateEventType::from(kind), state_key)
+			.await;
+
+		assert_eq!(
+			succeeded(read, format_args!("{at}: {handle}'s {kind} {state_key:?} read")),
+			self.oracle.get(handle, kind, state_key),
+			"{at}: {handle} reads {kind} {state_key:?}"
+		);
+	}
+}
+
+/// Checks the delta between two versions, through the index and by one scan.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn deltas_match(&self, from: u64, to: u64) {
+	let (manifold, at) = (&self.services.manifold, self.at);
+	let (from_version, to_version) = (version(&self.oracle, from), version(&self.oracle, to));
+	let expected = self.oracle.delta(from, to);
+	let indexed: Result<Vec<_>> = manifold
+		.delta(&from_version, &to_version)
+		.try_collect()
+		.await;
+
+	assert_eq!(
+		succeeded(indexed, format_args!("{at}: the delta from {from} to {to}")),
+		expected,
+		"{at}: the delta from {from} to {to}"
+	);
+
+	let scanned: Result<Vec<_>> = manifold
+		.delta_scan(&from_version, &to_version)
+		.try_collect()
+		.await;
+
+	assert_eq!(
+		succeeded(scanned, format_args!("{at}: the scan from {from} to {to}")),
+		expected,
+		"{at}: the scan from {from} to {to}"
 	);
 }
 
@@ -70,14 +173,89 @@ async fn pointer_matches_step(&self, before: u64, last: u64) {
 
 /// Checks the room's first version as a step checks the versions it mints.
 ///
-/// The first version has no step of its own.
+/// The first version has no step of its own, and no version before it for a
+/// step's other draws.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 pub(super) async fn first_checked(&self) {
 	let (at, first) = (self.at, self.tail());
 
 	self.stored(first).await;
+	self.cells_match(first).await;
 
 	assert_eq!(self.pointer().await, first, "{at}: the pointer names the first version");
+}
+
+/// Checks that an event's row records both its states.
+///
+/// Its after-state holds the event, and the delta from its before-state is the
+/// event's cell alone, or nothing when the two handles are equal.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+async fn record_holds(&self, Record { writer, event, cell, before, after }: &Record) {
+	let (services, at) = (self.services, self.at);
+	let row = services.db[EVENT_ROWS]
+		.get(&event.to_be_bytes())
+		.await;
+
+	let row = succeeded(row, format_args!("{at}: {writer} row for {event}"));
+	let expected = EventState { before: *before, after: Some(*after) }.encode();
+
+	assert_eq!(*row, *expected, "{at}: {writer} row for {event} records {before} and {after}");
+
+	let (kind, state_key) = cell;
+	let after_version = version(&self.oracle, *after);
+	let held = services
+		.manifold
+		.version_get(&after_version, kind, state_key)
+		.await;
+
+	assert_eq!(
+		succeeded(held, format_args!("{at}: {writer} event {event}'s cell at {after}")),
+		Some(*event),
+		"{at}: {after} holds {writer} event {event}"
+	);
+
+	let changed: Result<Vec<_>> = services
+		.manifold
+		.delta(&version(&self.oracle, *before), &after_version)
+		.try_collect()
+		.await;
+
+	let expected = before
+		.ne(after)
+		.then(|| (cell.clone(), Some(*event)))
+		.into_iter()
+		.collect_vec();
+
+	assert_eq!(
+		succeeded(changed, format_args!("{at}: {writer} row for {event}, its delta")),
+		expected,
+		"{at}: {writer} row for {event}: {before} to {after} changes its cell alone"
+	);
+}
+
+/// Checks a handle's tail row.
+///
+/// A continued group's row names its newest version; any other handle, a group
+/// never continued included, has none.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn tail_matches(&self, handle: u64) {
+	let at = self.at;
+	let key = key_buf::<TailKey>((handle, Interfix));
+	let row = self.services.db[META].get(&key).await.present();
+	let tail = succeeded(row, format_args!("{at}: {handle}'s tail row"))
+		.map(|row| decode_tail(&row))
+		.transpose();
+
+	let expected = self
+		.oracle
+		.tails()
+		.find_map(|(of, tail)| of.eq(&handle).then_some(tail));
+
+	assert_eq!(
+		succeeded(tail, format_args!("{at}: {handle}'s tail")),
+		expected,
+		"{at}: {handle}'s tail row"
+	);
 }
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
@@ -90,4 +268,15 @@ async fn pointer(&self) -> u64 {
 		.await;
 
 	succeeded(pointer, format_args!("{at}: the pointer's read"))
+}
+
+/// Picks one of the oracle's first `among` handles by a raw draw.
+fn picked(oracle: &Oracle, drawn: u64, among: usize) -> u64 {
+	let count = u64::try_from(among).expect("a handle count fits in u64");
+	let index = drawn
+		.checked_rem(count)
+		.and_then(|index| usize::try_from(index).ok())
+		.expect("the oracle holds a version before the step");
+
+	nth(oracle.handles(), index)
 }

@@ -1,20 +1,29 @@
-//! A step draws its write from its workload's seed, so a seed replays the same
-//! steps.
+//! A step draws its write, and the handles its checks read, from its
+//! workload's seed.
+//!
+//! The write's draws come first and the checks' three after them, in a fixed
+//! order, so a seed replays the same steps.
 
 use tuwunel_core::implement;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{HOT, MEMBER, Op, Step, Workload};
+use super::{HOT, MEMBER, Op, Picks, Step, Workload};
 use crate::rooms::manifold::tests::oracle::{STATE_KEYS, TYPES, cell};
 
 const EVENTS_PER_SEED: u64 = 1_000_000;
 const EVENTS_PER_STEP: u64 = 8;
-/// Draws the step's write, a cell.
+/// Draws the step's write, a cell, and the raw draws its checks pick handles
+/// with.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
-pub(super) fn drawn(mut self) -> (Self, Op) {
+pub(super) fn drawn(mut self) -> (Self, Op, Picks) {
 	let op = Op::Cell(self.hot_cell(), self.event(0));
+	let picks = Picks {
+		other: self.rng.next(),
+		from: self.rng.next(),
+		to: self.rng.next(),
+	};
 
-	(self, op)
+	(self, op, picks)
 }
 
 /// Draws the hot cell half the time, so its chain run outgrows the run

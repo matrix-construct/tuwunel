@@ -1,8 +1,9 @@
 //! A seeded workload writes one room's state through the chain writers,
 //! mirroring each write into an oracle.
 //!
-//! After each step every version resolves and reads its full state as the
-//! oracle says, and the room's pointer has only risen.
+//! After each step every version reads as the oracle says, the room's pointer
+//! has only risen, and every after-state an event's row records names a
+//! version holding the event.
 
 mod chain;
 mod checks;
@@ -12,7 +13,7 @@ use std::{fmt, sync::Arc};
 
 use futures::StreamExt;
 use ruma::{RoomId, room_id};
-use tuwunel_core::{Result, config::Figment, implement, utils::IterStream};
+use tuwunel_core::{Result, config::Figment, implement, itertools::Itertools, utils::IterStream};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::oracle::{Oracle, Seeded, TYPES, cell};
@@ -36,6 +37,7 @@ pub(crate) struct Workload<'a> {
 	oracle: Oracle,
 	rng: Seeded,
 	at: Step,
+	records: Vec<Record>,
 }
 
 /// A workload's seed and the step it is at, which replay a failure.
@@ -45,11 +47,29 @@ struct Step {
 	step: u64,
 }
 
+/// An after-state an event's row records: the step that wrote it, the event,
+/// its cell, and its before and after handles.
+#[derive(Clone, Debug)]
+struct Record {
+	writer: &'static str,
+	event: ShortEventId,
+	cell: TypeStateKey,
+	before: u64,
+	after: u64,
+}
+
 /// One write a step draws, with the events and versions it names.
 #[derive(Debug)]
 enum Op {
-	/// An event's cell on the chain.
+	/// An event's cell on the chain, its row recording both states.
 	Cell(TypeStateKey, ShortEventId),
+}
+
+/// The raw draws a step's checks reduce to handles once the step has written.
+struct Picks {
+	other: u64,
+	from: u64,
+	to: u64,
 }
 
 /// Two workloads alternate writes on one database, and after each of its
@@ -66,8 +86,7 @@ async fn the_store_matches_its_oracle_across_seeded_writes() -> Result {
 	let services = &fixture.services;
 	let first = Workload::new(services, room_id!("!l:x"), 31).await;
 	let second = Workload::new(services, room_id!("!l:x.y"), 32).await;
-
-	(0..ROUNDS)
+	let (first, second) = (0..ROUNDS)
 		.stream()
 		.fold((first, second), async |(first, second), _| {
 			let first = first.run(1).await;
@@ -76,6 +95,9 @@ async fn the_store_matches_its_oracle_across_seeded_writes() -> Result {
 			(first, second)
 		})
 		.await;
+
+	first.check().await;
+	second.check().await;
 
 	Ok(())
 }
@@ -92,6 +114,7 @@ pub(crate) async fn new(services: &'a Arc<Services>, room_id: &RoomId, seed: u64
 		oracle: Oracle::new(room_id),
 		rng: Seeded::new(seed),
 		at: Step { seed, step: 0 },
+		records: Vec::new(),
 	};
 
 	let create = workload.event(0);
@@ -113,13 +136,41 @@ pub(crate) async fn run(self, steps: usize) -> Self {
 		.await
 }
 
+/// Checks every version's every read, the deltas of every fifth pair of
+/// versions, and the tail rows against the oracle.
+///
+/// A step checks what it could have changed; this pass reads everything once,
+/// the tail rows included, which no step reads.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(crate) async fn check(&self) {
+	let oracle = &self.oracle;
+
+	for handle in oracle.handles() {
+		self.stored(handle).await;
+		self.cells_match(handle).await;
+	}
+
+	let pairs = oracle
+		.handles()
+		.cartesian_product(oracle.handles().collect_vec())
+		.step_by(5);
+
+	for (from, to) in pairs {
+		self.deltas_match(from, to).await;
+	}
+
+	for handle in oracle.handles() {
+		self.tail_matches(handle).await;
+	}
+}
+
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 async fn step(self) -> Self {
 	let (tail, last) = (self.tail(), self.last());
-	let (workload, op) = self.drawn();
+	let (workload, op, picks) = self.drawn();
 	let workload = workload.wrote(op).await;
 
-	workload.checked(tail, last).await;
+	workload.checked(tail, last, picks).await;
 	workload.stepped()
 }
 
@@ -168,10 +219,22 @@ fn stepped(self) -> Self {
 	Self { at, ..self }
 }
 
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn recorded_by(mut self, record: Option<Record>) -> Self {
+	self.records.extend(record);
+	self
+}
+
 impl fmt::Display for Step {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		write!(f, "seed {}, step {}", self.seed, self.step)
 	}
+}
+
+fn nth<T>(mut items: impl Iterator<Item = T>, index: usize) -> T {
+	items
+		.nth(index)
+		.expect("a draw below the count names an item")
 }
 
 fn succeeded<T>(result: Result<T>, what: fmt::Arguments<'_>) -> T {
