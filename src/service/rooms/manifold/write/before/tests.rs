@@ -1,14 +1,20 @@
+mod derived;
 mod prev;
 
+use futures::TryStreamExt;
 use tuwunel_core::{Error, Result};
-use tuwunel_matrix::ShortEventId;
+use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{Before, Prev};
 use crate::{
 	Services,
 	rooms::{
 		manifold::{
-			tests::oracle::{Edit, cell},
+			Service,
+			tests::{
+				oracle::{Edit, cell},
+				writer::resolved,
+			},
 			write::side::GroupKind,
 		},
 		short::ShortStateHash,
@@ -91,4 +97,16 @@ fn prev(
 		base,
 		after,
 	}
+}
+
+async fn full<Cells>(manifold: &Service, handle: u64) -> Result<Cells>
+where
+	Cells: Default + Extend<(TypeStateKey, ShortEventId)>,
+{
+	let version = resolved(manifold, handle).await?;
+
+	manifold
+		.version_full(&version)
+		.try_collect()
+		.await
 }

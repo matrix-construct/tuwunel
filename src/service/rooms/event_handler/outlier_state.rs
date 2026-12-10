@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use futures::TryStreamExt;
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{Result, debug_warn, implement, result::NotFound};
-use tuwunel_database::Deserialized;
+use tuwunel_database::{Deserialized, Txn};
 
 use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState};
 
@@ -89,4 +89,19 @@ pub(super) async fn cache_resolved_state(
 	self.db
 		.eventid_resolvedstate
 		.raw_aput::<BUFSIZE, _, _>(event_id, saved.shortstatehash);
+}
+
+/// Stages the memo of the state resolved for an event outside the timeline.
+///
+/// The memo names the state's handle in the bytes `cache_resolved_state`
+/// writes, so the caller commits it together with the state it names.
+#[implement(super::Service)]
+pub(crate) fn stage_resolved_state(
+	&self,
+	mut txn: Txn,
+	event_id: &EventId,
+	shortstatehash: ShortStateHash,
+) -> Txn {
+	txn.insert_raw(&self.db.eventid_resolvedstate, event_id, shortstatehash.to_be_bytes());
+	txn
 }

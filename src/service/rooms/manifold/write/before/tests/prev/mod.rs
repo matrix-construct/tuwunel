@@ -42,7 +42,7 @@ async fn a_named_or_recorded_state_is_committed() -> Result {
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let named = manifold
-		.before_state(room_id, &Derived::Handle(base), None, &state_lock)
+		.before_state(room_id, &Derived::Handle(base), None, None, &state_lock)
 		.await;
 
 	assert!(
@@ -59,7 +59,7 @@ async fn a_named_or_recorded_state_is_committed() -> Result {
 	let read = prev(50, "p", base, None);
 	let derived = Derived::Prev(&read);
 	let recorded = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	assert!(
@@ -112,7 +112,7 @@ async fn a_prev_without_a_record_sets_its_cell_on_its_base() -> Result {
 
 	for (cell, replaced, case) in cases {
 		let before = manifold
-			.before_state(room_id, &derived, cell, &state_lock)
+			.before_state(room_id, &derived, cell, None, &state_lock)
 			.await;
 
 		let expected = Staging {
@@ -136,7 +136,7 @@ async fn a_prev_without_a_record_sets_its_cell_on_its_base() -> Result {
 	let read = prev(52, "e", group, None);
 	let derived = Derived::Prev(&read);
 	let before = manifold
-		.before_state(room_id, &derived, Some((&t, "d")), &state_lock)
+		.before_state(room_id, &derived, Some((&t, "d")), None, &state_lock)
 		.await;
 
 	let rows = [set(T, "e", 52)];
@@ -187,7 +187,7 @@ async fn a_rewritten_prev_keeps_the_version_its_event_was_checked_against() -> R
 	let read = prev(53, "p", first, None);
 	let derived = Derived::Prev(&read);
 	let before = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	let rows = [set(T, "p", 53)];
@@ -205,7 +205,7 @@ async fn a_rewritten_prev_keeps_the_version_its_event_was_checked_against() -> R
 	let read = prev(53, "p", first, Some(tail));
 	let derived = Derived::Prev(&read);
 	let checked = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	assert!(
@@ -216,7 +216,7 @@ async fn a_rewritten_prev_keeps_the_version_its_event_was_checked_against() -> R
 	let read = prev(55, "p", first, None);
 	let derived = Derived::Prev(&read);
 	let before = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	let rows = [set(T, "p", 55)];
@@ -234,7 +234,7 @@ async fn a_rewritten_prev_keeps_the_version_its_event_was_checked_against() -> R
 	let read = prev(54, "p", group, None);
 	let derived = Derived::Prev(&read);
 	let before = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	let rows = [set(T, "o", 7), set(T, "p", 54)];
@@ -289,7 +289,7 @@ async fn an_unreadable_prev_row_or_base_refuses() -> Result {
 	let read = prev(55, "p", base, None);
 	let derived = Derived::Prev(&read);
 	let unreadable = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	assert!(
@@ -302,7 +302,7 @@ async fn an_unreadable_prev_row_or_base_refuses() -> Result {
 	let read = prev(56, "p", base, None);
 	let derived = Derived::Prev(&read);
 	let absent = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	assert!(
@@ -319,7 +319,7 @@ async fn an_unreadable_prev_row_or_base_refuses() -> Result {
 		let read = prev(event, "p", base, None);
 		let derived = Derived::Prev(&read);
 		let refusal = manifold
-			.before_state(room_id, &derived, None, &state_lock)
+			.before_state(room_id, &derived, None, None, &state_lock)
 			.await;
 
 		assert!(refused(&refusal, NO_VERSION), "{case} refuses: {refusal:?}");
@@ -328,7 +328,7 @@ async fn an_unreadable_prev_row_or_base_refuses() -> Result {
 	let read = prev(59, "p", base, None);
 	let derived = Derived::Prev(&read);
 	let accepted = manifold
-		.before_state(room_id, &derived, None, &state_lock)
+		.before_state(room_id, &derived, None, None, &state_lock)
 		.await;
 
 	assert!(
