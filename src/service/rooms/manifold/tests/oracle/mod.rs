@@ -253,6 +253,10 @@ pub(crate) fn tails(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
 		.map(|(&group, &tail)| (group, tail))
 }
 
+#[implement(Oracle)]
+#[inline]
+pub(crate) fn room_id(&self) -> &RoomId { &self.room_id }
+
 pub(crate) fn set(kind: &str, state_key: &str, event: ShortEventId) -> Edit {
 	(cell(kind, state_key), Some(event))
 }

@@ -1,14 +1,22 @@
 pub(crate) mod oracle;
+pub(crate) mod rows;
 
 use std::collections::BTreeSet;
 
 use ruma::{RoomId, room_id};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::Map;
+use tuwunel_database::{Interfix, Map, serialize_key};
 use tuwunel_matrix::StateKey;
 
-use self::oracle::{Edit, Index, Oracle, TYPES, cell, set, unset};
-use super::meta::Kind;
+use self::{
+	oracle::{Edit, Index, Oracle, TYPES, cell, set, unset},
+	rows::store,
+};
+use super::{
+	index::Changed,
+	key::{IndexKey, MainKey, Position, SideKey},
+	meta::{Kind, Meta, TailKey, decode_tail},
+};
 use crate::test_utils::fixture;
 
 const MEMBER: &str = TYPES[0];
@@ -166,6 +174,99 @@ fn random_histories_replay() {
 	assert!(shapes.is_superset(&wanted), "the history holds every shape: {shapes:?}");
 }
 
+#[tokio::test]
+async fn rows_land_under_their_keys() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let manifold = &fixture.services.manifold;
+	let db = &manifold.db;
+	let room_id = room_id!("!a:x");
+
+	store(manifold, &stored_versions(room_id))?;
+
+	let main: MainKey<'_> = (room_id, MEMBER, "a", Position(2));
+	let value = db
+		.roomcellposition_shorteventid
+		.get(&serialize_key(main)?)
+		.await?;
+
+	assert_eq!(*value, [0, 0, 0, 0, 0, 0, 0, 1], "a chain row lands in the main map");
+
+	let side: SideKey<'_> = (room_id, 8, MEMBER, "d", Position(8));
+	let value = db
+		.roomgroupcellposition_shorteventid
+		.get(&serialize_key(side)?)
+		.await?;
+
+	assert_eq!(*value, [0, 0, 0, 0, 0, 0, 0, 13], "a side row lands in its group");
+
+	let kind = Kind::Side { group: 8, anchor: 2 };
+	let meta = db
+		.shortstatehash_statemeta
+		.get(&8_u64.to_be_bytes())
+		.await?;
+
+	assert_eq!(Meta::decode(&meta)?, Meta { room_id, kind }, "a side version's meta row");
+
+	let meta = db
+		.shortstatehash_statemeta
+		.get(&2_u64.to_be_bytes())
+		.await?;
+
+	assert_eq!(Meta::decode(&meta)?.kind, Kind::Chain, "a chain version's meta row");
+
+	let index: IndexKey<'_> = (room_id, Position(2));
+	let value = db
+		.roomposition_changedcells
+		.get(&serialize_key(index)?)
+		.await?;
+
+	let Changed::Sparse(cells) = Changed::decode(&value)? else {
+		panic!("a chain version's index row is sparse");
+	};
+
+	let cells: Vec<_> = cells.collect::<Result<_>>()?;
+
+	assert_eq!(
+		cells,
+		[(MEMBER, "a"), (MEMBER, "b")],
+		"a sparse index row names the rows' cells"
+	);
+
+	let index: IndexKey<'_> = (room_id, Position(14));
+	let value = db
+		.roomposition_changedcells
+		.get(&serialize_key(index)?)
+		.await?;
+
+	assert!(value.is_empty(), "a dense index row is empty");
+
+	for (group, tail) in [(4, 10), (8, 12)] {
+		let key: TailKey = (group, Interfix);
+		let value = db
+			.shortstatehash_statemeta
+			.get(&serialize_key(key)?)
+			.await?;
+
+		assert_eq!(decode_tail(&value)?, tail, "group {group}'s tail row");
+	}
+
+	let key: TailKey = (16, Interfix);
+	let missing = db
+		.shortstatehash_statemeta
+		.get(&serialize_key(key)?)
+		.await;
+
+	assert!(
+		missing.is_err_and(|error| error.is_not_found()),
+		"a one-version group has no tail row",
+	);
+
+	Ok(())
+}
+
 /// Builds five chain versions at 2 to 10.
 ///
 /// The one at 6 changes nothing, the one at 8 is dense, and the one at 10 sets
@@ -184,6 +285,19 @@ fn chain_versions() -> Oracle {
 	oracle.chain(6, &[]);
 	oracle.dense(8, &[set(MEMBER, "a", 6)]);
 	oracle.chain(10, &[set(MEMBER, "b", 7), set(MEMBER, "b", 2)]);
+	oracle
+}
+
+/// Builds the side versions, then a dense chain version at 14 and a
+/// one-version group over it.
+///
+/// The store test reads every kind of row from it: main, side, sparse and dense
+/// index, meta, and tail rows present and absent.
+fn stored_versions(room_id: &RoomId) -> Oracle {
+	let mut oracle = side_versions(room_id);
+
+	oracle.dense(14, &[set(MEMBER, "a", 15)]);
+	oracle.side(16, 14, &[set(MEMBER, "f", 16)]);
 	oracle
 }
 
