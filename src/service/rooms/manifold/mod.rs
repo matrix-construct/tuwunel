@@ -23,7 +23,10 @@ use tuwunel_database::Map;
 
 pub use self::{
 	read::{At, Version},
-	write::{Chained, Change, Grouped, Handles, Prepared, Put, Row, Staged, version_rows},
+	write::{
+		Before, Chained, Change, Derived, Grouped, Handles, Prepared, Prev, Put, Row, Staged,
+		version_rows,
+	},
 };
 #[cfg(test)]
 use crate::test_utils::Fault;
