@@ -1,13 +1,16 @@
 use std::slice::Iter;
 
 use ruma::{
+	UserId,
 	api::{client::sync::sync_events::v5::request::ToDevice, error::ErrorKind},
-	events::room::member::MembershipState,
-	room_id, uint,
+	events::{StateEventType, room::member::MembershipState},
+	room_id, uint, user_id,
 };
+use tuwunel_matrix::EventTypeExt;
 use tuwunel_service::sync::Room;
 
 use super::{
+	e2ee::member_candidate,
 	to_device::{check, limit},
 	*,
 };
@@ -144,6 +147,19 @@ fn to_device_limit_defaults_to_one_hundred() {
 
 	assert_eq!(limit(&ToDevice::default()), 100);
 	assert_eq!(limit(&config), 2);
+}
+
+#[test]
+fn member_candidate_reads_unresolved_and_other_members() {
+	let sender = user_id!("@sender:example.com");
+	let member = |user_id: &UserId| StateEventType::RoomMember.with_state_key(user_id.as_str());
+	let (own, other) = (member(sender), member(user_id!("@other:example.com")));
+	let topic = StateEventType::RoomTopic.with_state_key("");
+
+	assert!(member_candidate(None, sender), "an unresolved key's event is not read");
+	assert!(member_candidate(Some(&other), sender), "another user's membership is not read");
+	assert!(!member_candidate(Some(&own), sender), "the sender's membership is read");
+	assert!(!member_candidate(Some(&topic), sender), "a non-member cell is read");
 }
 
 fn window(room_id: &RoomId, payload_count: u64) -> Window {

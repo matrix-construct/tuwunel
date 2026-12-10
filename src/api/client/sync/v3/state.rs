@@ -29,7 +29,7 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{
-	Event,
+	Event, TypeStateKey,
 	pdu::{PduCount, PduEvent},
 };
 use tuwunel_service::{
@@ -37,7 +37,7 @@ use tuwunel_service::{
 	rooms::{
 		lazy_loading,
 		lazy_loading::{Options, Witness},
-		short::{ShortEventId, ShortStateKey},
+		short::ShortEventId,
 	},
 };
 
@@ -350,17 +350,27 @@ pub(super) async fn calculate_state_changes<'a>(
 	let state_diff_ids = incremental.then_async(|| {
 		services
 			.state_accessor
-			.state_added((since_shortstatehash, horizon_shortstatehash))
+			.state_added_keyed((since_shortstatehash, horizon_shortstatehash))
 			.boxed() // Unpin for into_future
 			.into_future()
 	});
 
-	let current_state_ids = (!incremental).then_async(|| {
-		services
-			.state_accessor
-			.state_full_shortids(horizon_shortstatehash)
-			.boxed() // Unpin for into_future
-			.into_future()
+	// Only the lazy filter reads keys, so a dump without a witness reads none.
+	let current_state_ids = incremental.is_false().then_async(|| {
+		if witness.is_some() {
+			services
+				.state_accessor
+				.state_full_keyed(horizon_shortstatehash)
+				.left_stream()
+		} else {
+			services
+				.state_accessor
+				.state_full_shorteventids(horizon_shortstatehash)
+				.map_ok(|shorteventid| (None, shorteventid))
+				.right_stream()
+		}
+		.boxed() // Unpin for into_future
+		.into_future()
 	});
 
 	// Full dump is strict; the delta relaxes the member filter under MSC4222.
@@ -373,14 +383,9 @@ pub(super) async fn calculate_state_changes<'a>(
 				.stream()
 				.map(move |ids| Ok((after, ids))),
 		)
-		.broad_and_then(async |(after, (shortstatekey, shorteventid))| {
-			let event_id =
-				lazy_filter(services, sender_user, witness, shortstatekey, shorteventid, after)
-					.await;
-
-			Ok(event_id)
+		.ready_try_filter_map(|(after, (key, shorteventid))| {
+			Ok(lazy_filter(sender_user, witness, key.as_ref(), after).then_some(shorteventid))
 		})
-		.ready_try_filter_map(Result::Ok)
 		.broad_and_then(|shorteventid| get_pdu(shorteventid).map(Ok))
 		.ready_try_filter_map(Result::Ok)
 		.try_collect::<Vec<_>>();
@@ -413,31 +418,30 @@ pub(super) async fn calculate_state_changes<'a>(
 	})
 }
 
-async fn lazy_filter(
-	services: &Services,
+/// Reports whether a sync sends a state entry, given its key when one was read.
+///
+/// Every entry is sent without a witness. Under one, an entry whose key did not
+/// resolve is left out, and of the member events only the sender's is sent,
+/// plus, for an MSC4222 delta, those of users the witness does not cover.
+pub(super) fn lazy_filter(
 	sender_user: &UserId,
 	witness: Option<&Witness>,
-	shortstatekey: ShortStateKey,
-	shorteventid: ShortEventId,
+	key: Option<&TypeStateKey>,
 	after: bool,
-) -> Option<ShortEventId> {
+) -> bool {
 	let Some(witness) = witness else {
-		return Some(shorteventid);
+		return true;
 	};
 
-	let (event_type, state_key) = services
-		.short
-		.get_statekey_from_short(shortstatekey)
-		.await
-		.ok()?;
+	let Some((event_type, state_key)) = key else {
+		return false;
+	};
 
 	// An MSC4222 delta also keeps changed members the witness will not re-add
 	// (lazy_state_ids covers witnessed ones), avoiding both a miss and a duplicate.
-	let keep = event_type != StateEventType::RoomMember
+	*event_type != StateEventType::RoomMember
 		|| state_key == sender_user.as_str()
-		|| (after && <&UserId>::try_from(state_key.as_str()).is_ok_and(|u| !witness.contains(u)));
-
-	keep.then_some(shorteventid)
+		|| (after && <&UserId>::try_from(state_key.as_str()).is_ok_and(|u| !witness.contains(u)))
 }
 
 async fn calculate_counts(

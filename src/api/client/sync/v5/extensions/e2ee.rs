@@ -6,7 +6,7 @@ use futures::{
 	stream::once,
 };
 use ruma::{
-	OwnedUserId, RoomId,
+	OwnedUserId, RoomId, UserId,
 	api::client::sync::sync_events::{DeviceLists, v5::response::E2EE},
 	events::{
 		StateEventType, TimelineEventType,
@@ -21,7 +21,7 @@ use tuwunel_core::{
 		stream::BroadbandExt,
 	},
 };
-use tuwunel_matrix::{Event, pdu::PduCount};
+use tuwunel_matrix::{Event, TypeStateKey, pdu::PduCount};
 use tuwunel_service::sync::Connection;
 
 use super::{SyncInfo, joined_since, share_encrypted_room};
@@ -208,8 +208,9 @@ async fn collect_room(
 
 	services
 		.state_accessor
-		.state_added((since_shortstatehash, current_shortstatehash))
-		.broad_filter_map(async |(_shortstatekey, shorteventid)| {
+		.state_added_keyed((since_shortstatehash, current_shortstatehash))
+		.ready_filter(|(key, _)| member_candidate(key.as_ref(), sender_user))
+		.broad_filter_map(async |(_, shorteventid)| {
 			services
 				.timeline
 				.get_pdu_from_shorteventid(shorteventid)
@@ -242,4 +243,15 @@ async fn collect_room(
 		})
 		.map(Ok)
 		.await
+}
+
+/// Reports whether an added state cell may be another user's membership, so
+/// its event is read.
+///
+/// A cell whose key did not resolve is read too, and its event's own type and
+/// state key decide.
+pub(super) fn member_candidate(key: Option<&TypeStateKey>, sender_user: &UserId) -> bool {
+	key.is_none_or(|(event_type, state_key)| {
+		*event_type == StateEventType::RoomMember && state_key != sender_user.as_str()
+	})
 }

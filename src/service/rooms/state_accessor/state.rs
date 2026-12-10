@@ -2,16 +2,27 @@
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
-//! that resolved. The remaining collection streams are intentionally best effort
-//! and omit unresolved entries.
+//! that resolved. The keyed streams keep an entry whose state key does not
+//! resolve, beside no key. The remaining collection streams are intentionally
+//! best effort and omit unresolved entries.
 
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, convert::identity, ops::Deref, sync::Arc};
+use std::{
+	collections::HashMap,
+	convert::identity,
+	ops::{
+		Bound::{self, Excluded, Unbounded},
+		Deref,
+	},
+	sync::Arc,
+};
 
 use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::empty,
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt,
+	future::{ready, try_join},
+	stream::{empty, unfold},
 };
 use ruma::{
 	OwnedEventId, UserId,
@@ -28,14 +39,19 @@ use tuwunel_core::{
 	Err, Error, Result, at, err, implement, pair_of,
 	utils::{
 		result::{FlatOk, NotFound},
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools},
+		stream::{
+			BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools,
+			automatic_amplification,
+		},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
 
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash, ShortStateKey},
-	state_compressor::{CompressedState, compress_state_event, parse_compressed_state_event},
+	state_compressor::{
+		CompressedState, CompressedStateEvent, compress_state_event, parse_compressed_state_event,
+	},
 	timeline::Mapped,
 };
 
@@ -43,6 +59,12 @@ type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
 /// How many of each event's occurrences a read leaves out.
 type Omitted = HashMap<ShortEventId, usize>;
+
+/// A snapshot entry beside its key, `None` where the key does not resolve.
+type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
+
+/// Snapshot entries whose state keys one read resolves.
+type Batch = Vec<(ShortStateKey, ShortEventId)>;
 
 /// Reports whether a user was joined in a selected state snapshot.
 ///
@@ -728,6 +750,89 @@ pub fn state_full_shortids(
 		.map_ok(Vec::into_iter)
 		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
+}
+
+/// Streams every entry of a snapshot beside its key, in the snapshot's order.
+///
+/// A snapshot that fails to load is one error. A key whose reverse mapping
+/// fails is `None` beside its event, never dropped, so the caller chooses its
+/// disposition.
+#[implement(super::Service)]
+pub fn state_full_keyed(
+	&self,
+	shortstatehash: ShortStateHash,
+) -> impl Stream<Item = Result<KeyedEntry>> + Send + '_ {
+	self.load_full_state(shortstatehash)
+		.map_ok(|full_state| {
+			self.keyed_batches(batches(full_state, automatic_amplification()))
+				.map(Ok)
+		})
+		.try_flatten_stream()
+}
+
+/// Streams the entries added between two snapshots beside their keys.
+///
+/// Best effort, as [`Self::state_added`] is; a key whose reverse mapping fails
+/// is `None`.
+#[implement(super::Service)]
+pub fn state_added_keyed(
+	&self,
+	shortstatehash: pair_of!(ShortStateHash),
+) -> impl Stream<Item = KeyedEntry> + Send + '_ {
+	let added = self
+		.state_added(shortstatehash)
+		.ready_chunks(automatic_amplification());
+
+	self.keyed_batches(added)
+}
+
+/// Resolves each batch's state keys in one read, keeping a key that does not
+/// resolve as `None`.
+#[implement(super::Service)]
+fn keyed_batches<'a, Batches>(
+	&'a self,
+	batches: Batches,
+) -> impl Stream<Item = KeyedEntry> + Send + 'a
+where
+	Batches: Stream<Item = Batch> + Send + 'a,
+{
+	let resolve = |batch: Batch| {
+		let shortstatekeys: Vec<_> = batch.iter().map(at!(0)).collect();
+
+		self.services
+			.short
+			.multi_get_statekey_from_short(shortstatekeys.into_iter().stream())
+			.map(Result::ok)
+			.zip(batch.into_iter().map(at!(1)).stream())
+	};
+
+	batches.flat_map(resolve)
+}
+
+/// Copies a snapshot's entries out `len` at a time, one batch per pull, so a
+/// reader never holds a copy of the whole snapshot.
+///
+/// Each batch resumes the set's ordered range after the last entry of the one
+/// before.
+fn batches(full_state: Arc<CompressedState>, len: usize) -> impl Stream<Item = Batch> + Send {
+	unfold(Unbounded, move |from: Bound<CompressedStateEvent>| {
+		let batch: Batch = full_state
+			.range((from, Unbounded))
+			.take(len)
+			.copied()
+			.map(parse_compressed_state_event)
+			.collect();
+
+		let next = batch.last().map(resume_after);
+
+		ready(next.map(|next| (batch, next)))
+	})
+}
+
+fn resume_after(
+	&(shortstatekey, shorteventid): &(ShortStateKey, ShortEventId),
+) -> Bound<CompressedStateEvent> {
+	Excluded(compress_state_event(shortstatekey, shorteventid))
 }
 
 #[implement(super::Service)]
