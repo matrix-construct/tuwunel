@@ -16,9 +16,10 @@ use futures::FutureExt;
 use ruma::OwnedRoomId;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_database::KeyBuf;
+use tuwunel_matrix::TypeStateKey;
 
 use self::{
-	rows::{Rows, chain_rows, side_rows},
+	rows::{chain_rows, index_rows, side_rows},
 	versions::meta_rows,
 };
 use super::{Check, Report, Summary};
@@ -31,8 +32,7 @@ use crate::Services;
 /// a defect.
 pub static CHECK: Check = Check {
 	name: "state-versions",
-	about: "Every side version agrees with its group, every row sits at a version of its room \
-	        and kind, and every group tail row names its group's newest version",
+	about: "Every state version's rows, index, meta and group tail agree",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -78,6 +78,27 @@ pub enum Finding {
 		newest: Option<u64>,
 	},
 
+	/// An index row names a cell with no chain row at its position.
+	EntryWithoutRow {
+		/// The room its key names.
+		room_id: OwnedRoomId,
+
+		/// The position its key names.
+		position: u64,
+
+		/// The cell it names.
+		cell: TypeStateKey,
+	},
+
+	/// A chain version's index row and its chain rows disagree.
+	Index {
+		/// The chain version's position.
+		position: u64,
+
+		/// How they disagree.
+		fault: IndexFault,
+	},
+
 	/// A row sits at a position naming no version of its room, or one of
 	/// another kind.
 	Misplaced {
@@ -109,6 +130,26 @@ pub enum GroupFault {
 	AnchorNotChain,
 }
 
+/// How a chain version's index row and its chain rows disagree.
+///
+/// If chain rows survive a missing index row, `Missing` reports the absent
+/// index row and `RowsBeyond` the surviving rows.
+#[derive(Clone, Copy)]
+pub enum IndexFault {
+	/// More chain rows sit at the position than its index row names, or it has
+	/// no index row.
+	RowsBeyond {
+		/// The chain rows at the position.
+		rows: u32,
+
+		/// The distinct cells its index row names; none without an index row.
+		entries: Option<u32>,
+	},
+
+	/// A chain version has no index row.
+	Missing,
+}
+
 /// How the version at a row's position fails the row.
 ///
 /// When a version's meta row does not decode, the walk reports that meta row
@@ -135,7 +176,8 @@ pub enum Misplacement {
 pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let (summary, versions) = meta_rows(services, Summary::default(), limit).await?;
 	let summary = recorded(summary, versions.agreement(), limit);
-	let state = chain_rows(services, &versions, (summary, Rows::default()), limit).await?;
+	let state = index_rows(services, &versions, summary, limit).await?;
+	let state = chain_rows(services, &versions, state, limit).await?;
 	let (summary, rows) = side_rows(services, &versions, state, limit).await?;
 
 	Ok(recorded(summary, rows.reconcile(&versions), limit))
@@ -149,6 +191,9 @@ impl Report for Finding {
 			| Self::Group { fault: GroupFault::AnchorNotChain, .. } => "anchor-not-chain",
 			| Self::Tail { newest: None, .. } => "tail-without-group",
 			| Self::Tail { newest: Some(_), .. } => "tail-mismatch",
+			| Self::EntryWithoutRow { .. } => "index-entry-without-row",
+			| Self::Index { fault: IndexFault::RowsBeyond { .. }, .. } => "rows-without-index",
+			| Self::Index { fault: IndexFault::Missing, .. } => "version-without-index",
 			| Self::Misplaced { fault: Misplacement::NoVersion, .. } => "row-without-version",
 			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
 			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
@@ -194,6 +239,32 @@ impl fmt::Display for Finding {
 					"group {group} reads its tail as {tail}, not its newest version {newest}"
 				)
 			},
+			| Self::EntryWithoutRow {
+				room_id,
+				position,
+				cell: (kind, state_key),
+			} => {
+				write!(
+					f,
+					"index row of {position} in {room_id} names ({kind}, {state_key:?}), which \
+					 has no chain row there"
+				)
+			},
+			| Self::Index {
+				position,
+				fault: IndexFault::RowsBeyond { rows, entries: Some(entries) },
+			} => {
+				write!(f, "{rows} chain rows sit at {position}, whose index row names {entries}")
+			},
+			| Self::Index {
+				position,
+				fault: IndexFault::RowsBeyond { rows, entries: None },
+			} => {
+				write!(f, "{rows} chain rows sit at {position}, which has no index row")
+			},
+			| Self::Index { position, fault: IndexFault::Missing } => {
+				write!(f, "chain version {position} has no index row")
+			},
 			| Self::Misplaced { map, room_id, position, fault } => {
 				write!(f, "{map} row at {position} in {room_id} names {fault}")
 			},
@@ -228,6 +299,13 @@ where
 	findings
 		.into_iter()
 		.fold(summary, |summary, finding| summary.record(&finding, limit))
+}
+
+fn tallied(mut summary: Summary, kind: &'static str, count: u64) -> Summary {
+	let total = summary.counts.entry(kind).or_default();
+
+	*total = total.saturating_add(count);
+	summary
 }
 
 fn undecodable(map: &'static str, key: &[u8]) -> Finding {

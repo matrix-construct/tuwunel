@@ -71,16 +71,17 @@ async fn rows_name_a_version_of_their_room_and_kind() -> Result {
 	services.db[META].remove(&version.to_be_bytes());
 	assert_eq!(
 		counts(services).await,
-		found([("row-without-version", rows)]),
-		"every chain row of a version with no meta row is reported",
+		found([("row-without-version", rows.saturating_add(1))]),
+		"every chain row and the index row of a version with no meta row are reported",
 	);
 
 	restore_meta(services, &oracle, version);
 	put_meta(services, version, room_id!("!other:x"), Kind::Chain);
 	assert_eq!(
 		counts(services).await,
-		found([("row-in-other-room", rows)]),
-		"every chain row of a version in another room is reported",
+		found([("row-in-other-room", rows.saturating_add(1)), ("version-without-index", 1)]),
+		"every chain row and the index row of a version in another room are reported, and the \
+		 version has no index row of its own room",
 	);
 
 	restore_meta(services, &oracle, version);

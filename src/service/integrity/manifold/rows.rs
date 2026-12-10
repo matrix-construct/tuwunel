@@ -1,43 +1,136 @@
-//! Reads the chain and side rows, each map once, checking where each sits and
-//! tallying the side rows by group.
+//! Reads the chain, side and index rows, each map once, and tallies them by
+//! position and group.
 //!
-//! What the scans tally is reconciled after the last of them: each group's
-//! newest row against its tail.
+//! What the scans tally is reconciled after the last of them: each position's
+//! rows against its index row, and each group's newest row against its tail.
 
-use std::{collections::BTreeMap, str::from_utf8};
+use std::{collections::BTreeMap, str::from_utf8, sync::Arc};
 
+use futures::{Stream, TryStreamExt};
 use ruma::RoomId;
 use serde::Serialize;
-use tuwunel_core::{Result, implement, itertools::Itertools, utils::TryReadyExt};
-use tuwunel_database::{SEP, deserialize_key, serialize_key};
+use tuwunel_core::{
+	Result, implement,
+	itertools::Itertools,
+	result::NotFound,
+	utils::{IterStream, TryReadyExt, stream::TryWidebandExt},
+};
+use tuwunel_database::{KeyBuf, Map, SEP, deserialize_key, serialize_key};
 
 use super::{
-	Finding, checked, recorded, undecodable,
+	Finding, IndexFault, Report, checked, recorded, tallied, undecodable,
 	versions::{Expected, Versions},
 };
 use crate::{
 	Services,
 	integrity::{ScanExt, Summary, leading_record},
-	rooms::manifold::key::{MainKey, Position, SideKey, decode_cell},
+	rooms::manifold::{
+		index::{Changed, Value as IndexValue},
+		key::{IndexKey, MainKey, Position, SideKey, decode_cell},
+	},
 };
 
 pub(super) const MAIN: &str = "roomcellposition_shorteventid";
 
 pub(super) const SIDE: &str = "roomgroupcellposition_shorteventid";
 
+pub(super) const INDEX: &str = "roomposition_changedcells";
+
 /// Tallies what the row walks found.
 ///
-/// It holds one entry for each group, never one for each row.
+/// It holds one entry for each chain position and each group, never one for
+/// each row.
 #[derive(Default)]
 pub(super) struct Rows {
+	/// Maps each chain position to its index row and count of chain rows.
+	chains: BTreeMap<u64, Chain>,
+
 	/// Maps each group to its highest side row's position.
 	groups: BTreeMap<u64, u64>,
 }
 
+#[derive(Default)]
+struct Chain {
+	index: Option<Entries>,
+	rows: u32,
+}
+
+/// Says what an index row tells of its cells: their count, or nothing.
+///
+/// A sparse row naming no cell counts zero; a dense or undecodable one gives no
+/// count, so no number of chain rows exceeds it.
+#[derive(Clone, Copy)]
+enum Entries {
+	Unknown,
+	Sparse(u32),
+}
+
+/// Carries an index row as its check found it: where it sits, unless its key
+/// does not decode, and what it found wrong.
+///
+/// A row gives its entries only when it sits at a chain version of its room.
+/// Past the run's sample limit its findings are counted by kind, not kept.
+struct Indexed {
+	located: Option<Located>,
+	findings: Vec<Finding>,
+	unrendered: Unrendered,
+}
+
+// An index row's position, and its entries when its version holds it.
+type Located = (u64, Option<Entries>);
+
+// The findings past a row's first `limit`: their kind and count.
+type Unrendered = Option<(&'static str, u64)>;
+
 type State = (Summary, Rows);
 
-/// Checks where each chain row sits, recording each row that does not decode
-/// or sits where no chain version of its room is.
+// A cell an index row names, as its type and state key.
+type Cell<'a> = (&'a str, &'a str);
+
+// The cells a sparse index row names, each once.
+type Distinct<'a> = Vec<Cell<'a>>;
+
+/// Reads every index row, getting the chain row of each cell a sparse one
+/// names.
+///
+/// Only a sparse value gives a count of cells to compare the chain rows with; a
+/// dense or undecodable one gives none. Rows are checked concurrently and recorded in
+/// their stored order, so a run's samples do not depend on read timing.
+pub(super) async fn index_rows(
+	services: &Services,
+	versions: &Versions,
+	summary: Summary,
+	limit: usize,
+) -> Result<State> {
+	let main = &services.db[MAIN];
+
+	services.db[INDEX]
+		.raw_scan()
+		.scanned(&services.server)
+		.map_ok(|(key, value)| (KeyBuf::from_slice(key), IndexValue::from_slice(value)))
+		.wide_and_then(async |(key, value)| index_row(main, versions, &key, &value, limit).await)
+		.ready_try_fold(
+			(summary, Rows::default()),
+			|(summary, rows), Indexed { located, findings, unrendered }| {
+				let rows = located.into_iter().fold(rows, Rows::located);
+				let summary = recorded(summary, findings, limit);
+				let summary = unrendered
+					.into_iter()
+					.fold(summary, |summary, (kind, count)| tallied(summary, kind, count));
+
+				Ok((summary, rows))
+			},
+		)
+		.await
+}
+
+/// Counts the chain rows at each position, recording each row that does not
+/// decode or sits where no chain version of its room is.
+///
+/// The reconciliation compares each position's count with the distinct cells
+/// its sparse index row names. Each walk leaves a row out of its position's
+/// count when the version there is missing, of another room or of another
+/// kind, so a fault in another room never skews a version's count.
 pub(super) async fn chain_rows(
 	services: &Services,
 	versions: &Versions,
@@ -72,7 +165,9 @@ pub(super) async fn side_rows(
 		.await
 }
 
-/// Yields every group whose tail is not its newest version.
+/// Yields every chain position with more rows than its index row names, every
+/// chain version with no index row, and every group whose tail is not its
+/// newest version.
 ///
 /// The groups checked include those named only by a stored version: a group's
 /// rows may be gone while its versions' meta rows still name it.
@@ -81,12 +176,97 @@ pub(super) fn reconcile<'a>(
 	&'a self,
 	versions: &'a Versions,
 ) -> impl Iterator<Item = Finding> + 'a {
-	self.groups
+	let beyond = self
+		.chains
+		.iter()
+		.filter_map(|(&position, chain)| chain.beyond(position));
+
+	let unindexed = versions
+		.chains()
+		.filter(|position| {
+			self.chains
+				.get(position)
+				.is_none_or(|chain| chain.index.is_none())
+		})
+		.map(|position| Finding::Index { position, fault: IndexFault::Missing });
+
+	let tails = self
+		.groups
 		.keys()
 		.copied()
 		.merge(versions.groups())
 		.dedup()
-		.filter_map(|group| self.mistailed(versions, group))
+		.filter_map(|group| self.mistailed(versions, group));
+
+	beyond.chain(unindexed).chain(tails)
+}
+
+async fn index_row(
+	main: &Arc<Map>,
+	versions: &Versions,
+	key: &[u8],
+	value: &[u8],
+	limit: usize,
+) -> Result<Indexed> {
+	let Some((room_id, Position(position))) = split_index(key) else {
+		let findings = vec![undecodable(INDEX, key)];
+
+		return Ok(Indexed {
+			located: None,
+			findings,
+			unrendered: None,
+		});
+	};
+
+	let misplaced = versions.misplaced(INDEX, room_id, position, Expected::Chain);
+	let (entries, cells, malformed) = match distinct(value) {
+		| Ok(None) => (Entries::Unknown, Distinct::new(), None),
+		| Err(_) => (Entries::Unknown, Distinct::new(), Some(undecodable(INDEX, key))),
+		| Ok(Some(cells)) => (Entries::Sparse(count(cells.len())), cells, None),
+	};
+
+	let entries = misplaced.is_none().then_some(entries);
+	let found = misplaced.into_iter().chain(malformed).collect();
+	let (findings, unrendered) = missing(main, room_id, position, &cells)
+		.ready_try_fold((found, None), |kept, finding| Ok(retained(kept, finding, limit)))
+		.await?;
+
+	let located = Some((position, entries));
+
+	Ok(Indexed { located, findings, unrendered })
+}
+
+// Keeps a row's first `limit` findings and counts the rest, which a run would
+// not render.
+fn retained(
+	(mut findings, unrendered): (Vec<Finding>, Unrendered),
+	finding: Finding,
+	limit: usize,
+) -> (Vec<Finding>, Unrendered) {
+	if findings.len() < limit {
+		findings.push(finding);
+		return (findings, unrendered);
+	}
+
+	let (kind, count) = unrendered.unwrap_or_else(|| (finding.kind(), 0));
+
+	(findings, Some((kind, count.saturating_add(1))))
+}
+
+/// Splits an index key by hand into its room and position.
+///
+/// The codec's decoder asserts on a damaged key in a debug build, so a check
+/// splits each key's records itself and hands the codec only the position's
+/// eight bytes. A key that does not split as its map stores it does not decode.
+/// Re-encoding the fields must reproduce the key byte for byte, so a change in
+/// the codec's layout is detected.
+fn split_index(key: &[u8]) -> Option<IndexKey<'_>> {
+	let (head, position) = positioned(key)?;
+	let (room_id, None) = room(head)? else {
+		return None;
+	};
+
+	exact(key, (room_id, position))
 }
 
 fn positioned(key: &[u8]) -> Option<(&[u8], Position)> {
@@ -110,6 +290,58 @@ fn exact<K: Serialize>(key: &[u8], decoded: K) -> Option<K> {
 		.then_some(decoded)
 }
 
+/// Returns the distinct cells a sparse index row names, in any order, or `None`
+/// for a dense row.
+///
+/// A reader takes entries in any count and order, so a repeated one names its
+/// cell once.
+fn distinct(value: &[u8]) -> Result<Option<Distinct<'_>>> {
+	match Changed::decode(value)? {
+		| Changed::Dense => Ok(None),
+		| Changed::Sparse(cells) => cells
+			.collect::<Result<_>>()
+			.map(deduplicated)
+			.map(Some),
+	}
+}
+
+fn deduplicated(mut cells: Distinct<'_>) -> Distinct<'_> {
+	cells.sort_unstable();
+	cells.dedup();
+	cells
+}
+
+fn missing<'a>(
+	main: &'a Arc<Map>,
+	room_id: &'a RoomId,
+	position: u64,
+	cells: &'a [Cell<'a>],
+) -> impl Stream<Item = Result<Finding>> + Send + 'a {
+	cells
+		.iter()
+		.copied()
+		.try_stream()
+		.try_filter_map(move |cell| without_row(main, room_id, position, cell))
+}
+
+async fn without_row(
+	main: &Arc<Map>,
+	room_id: &RoomId,
+	position: u64,
+	(kind, state_key): Cell<'_>,
+) -> Result<Option<Finding>> {
+	let key: MainKey<'_> = (room_id, kind, state_key, Position(position));
+	let key = serialize_key(key)?;
+	let found = main.exists(&key).await.present()?;
+	let finding = found.is_none().then(|| Finding::EntryWithoutRow {
+		room_id: room_id.to_owned(),
+		position,
+		cell: (kind.into(), state_key.into()),
+	});
+
+	Ok(finding)
+}
+
 fn chain_row(
 	versions: &Versions,
 	(summary, rows): State,
@@ -123,6 +355,10 @@ fn chain_row(
 
 	let summary = checked(summary, decode_cell(value).is_ok(), MAIN, key, limit);
 	let misplaced = versions.misplaced(MAIN, room_id, position, Expected::Chain);
+	let rows = match misplaced {
+		| Some(_) => rows,
+		| None => rows.counted(position),
+	};
 
 	(recorded(summary, misplaced, limit), rows)
 }
@@ -169,6 +405,27 @@ fn names(bytes: &[u8]) -> Option<(&str, &str)> {
 }
 
 #[implement(Rows)]
+fn located(self, (position, entries): Located) -> Self {
+	entries
+		.into_iter()
+		.fold(self, |rows, entries| rows.indexed(position, entries))
+}
+
+#[implement(Rows)]
+fn indexed(mut self, position: u64, entries: Entries) -> Self {
+	self.chains.entry(position).or_default().index = Some(entries);
+	self
+}
+
+#[implement(Rows)]
+fn counted(mut self, position: u64) -> Self {
+	let chain = self.chains.entry(position).or_default();
+
+	chain.rows = chain.rows.saturating_add(1);
+	self
+}
+
+#[implement(Rows)]
 fn grouped(mut self, group: u64, position: u64) -> Self {
 	raise(&mut self.groups, group, position);
 	self
@@ -193,8 +450,30 @@ fn mistailed(&self, versions: &Versions, group: u64) -> Option<Finding> {
 		.then_some(Finding::Tail { group, tail, newest: Some(newest) })
 }
 
+/// Reports more chain rows at a position than its index row names.
+///
+/// A position with no index row names none, and a dense or undecodable one
+/// names any number.
+#[implement(Chain)]
+fn beyond(&self, position: u64) -> Option<Finding> {
+	let entries = match self.index {
+		| Some(Entries::Unknown) => return None,
+		| Some(Entries::Sparse(entries)) => Some(entries),
+		| None => None,
+	};
+
+	self.rows
+		.gt(&entries.unwrap_or(0))
+		.then_some(Finding::Index {
+			position,
+			fault: IndexFault::RowsBeyond { rows: self.rows, entries },
+		})
+}
+
 fn raise<K: Ord>(newest: &mut BTreeMap<K, u64>, key: K, position: u64) {
 	let newest = newest.entry(key).or_insert(position);
 
 	*newest = position.max(*newest);
 }
+
+fn count(cells: usize) -> u32 { u32::try_from(cells).unwrap_or(u32::MAX) }

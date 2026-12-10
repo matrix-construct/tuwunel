@@ -136,6 +136,14 @@ pub(super) fn tail(&self, group: u64) -> Option<u64> {
 		.unwrap_or(Some(group))
 }
 
+#[implement(Versions)]
+pub(super) fn chains(&self) -> impl Iterator<Item = u64> + '_ {
+	self.entries
+		.iter()
+		.filter(|(_, version)| version.is_some_and(|version| version.kind == Kind::Chain))
+		.map(|(&position, _)| position)
+}
+
 /// Lists the ids of the groups any stored side version names, in order, each
 /// once.
 ///
