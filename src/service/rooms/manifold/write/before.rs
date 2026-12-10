@@ -12,13 +12,17 @@ mod tests;
 
 use ruma::{EventId, RoomId, events::StateEventType};
 use tuwunel_core::{Err, Result, error, implement};
+use tuwunel_database::Txn;
 use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey, room::state::resolution::StateMap};
 
 use super::side::Grouped;
-use crate::rooms::{
-	manifold::{Service, Version},
-	short::ShortStateHash,
-	state::RoomMutexGuard,
+use crate::{
+	globals::Permit,
+	rooms::{
+		manifold::{Service, Version},
+		short::ShortStateHash,
+		state::RoomMutexGuard,
+	},
 };
 
 /// What an event's state derivation found, off the room's lock.
@@ -128,6 +132,35 @@ pub fn handle(&self) -> Option<ShortStateHash> {
 		| Self::Committed(handle) => Some(*handle),
 		| Self::Staged { .. } => None,
 	}
+}
+
+/// Stages an event's before-state into its write: nothing for a committed one,
+/// else the side version and, when recorded, the prev's after-state.
+///
+/// Returns the before-state's handle, and a staged version's count, which the
+/// caller holds until its write commits unless an older count it holds covers
+/// it.
+#[implement(Service)]
+pub fn stage_before_state(
+	&self,
+	txn: Txn,
+	before: Before,
+) -> (Txn, ShortStateHash, Option<Permit>) {
+	let (grouped, prev_to_record) = match before {
+		| Before::Committed(handle) => return (txn, handle, None),
+		| Before::Staged { grouped, prev_to_record, .. } => (grouped, prev_to_record),
+	};
+
+	let (txn, handle, count) = self.stage_group(txn, *grouped);
+	let txn = match prev_to_record {
+		| Some((prev, base)) =>
+			self.services
+				.state
+				.stage_event_state(txn, prev, base, Some(handle)),
+		| None => txn,
+	};
+
+	(txn, handle, Some(count))
 }
 
 /// Settles the before-state over one state prev.
