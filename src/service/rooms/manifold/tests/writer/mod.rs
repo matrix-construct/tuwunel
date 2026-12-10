@@ -56,3 +56,14 @@ pub(crate) fn version(oracle: &Oracle, handle: u64) -> Version {
 		at: oracle.at(handle),
 	}
 }
+
+/// Points a room's state at a handle, under its state lock.
+///
+/// The pointer is written alone, whatever rows the handle names.
+pub(crate) async fn point(services: &Services, room_id: &RoomId, handle: u64) {
+	let state_lock = services.state.mutex.lock(room_id).await;
+
+	services
+		.state
+		.set_room_state(room_id, handle, &state_lock);
+}

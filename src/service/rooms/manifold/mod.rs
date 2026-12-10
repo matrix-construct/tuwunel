@@ -21,17 +21,18 @@ use tuwunel_database::Map;
 
 pub use self::{
 	read::{At, Version},
-	write::{Change, Put, Row, version_rows},
+	write::{Chained, Change, Prepared, Put, Row, version_rows},
 };
 #[cfg(test)]
 use crate::test_utils::Fault;
-use crate::{Args, service::make_name};
+use crate::{Args, service::make_name, services::OnceServices};
 
 /// Holds room state as versioned cells over four maps.
 ///
 /// Building the service binds the four column families by name.
 pub struct Service {
 	db: Data,
+	services: Arc<OnceServices>,
 
 	/// Fails the meta get that resolves a handle.
 	#[cfg(test)]
@@ -57,6 +58,7 @@ impl crate::Service for Service {
 
 		let service = Self {
 			db,
+			services: args.services.clone(),
 			#[cfg(test)]
 			meta_read: Fault::default(),
 		};
