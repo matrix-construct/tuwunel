@@ -1,11 +1,14 @@
 //! Reads of a room's state at a version.
 //!
 //! A handle names its version through the meta map, and a handle with no meta
-//! row is a miss. An empty value marks an absent cell, and a row a read lands
-//! on that does not decode is an error, never an absence.
+//! row is a miss. A chain version reads the main map at its position; a side
+//! version reads its group's rows over its anchor's. An empty value marks an
+//! absent cell, and a row a read lands on that does not decode is an error,
+//! never an absence.
 
 mod chain;
 mod resolve;
+mod side;
 
 use std::sync::Arc;
 
@@ -13,10 +16,13 @@ use futures::{TryStreamExt, pin_mut};
 use serde::Serialize;
 use tuwunel_core::{Err, Result};
 use tuwunel_database::{KeyBuf, KeyVal, Map, serialize_key};
-use tuwunel_matrix::ShortEventId;
+use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 pub use self::resolve::{At, Version};
 use super::key::decode_cell;
+
+// A group's newest row for a cell at a position: `None` marks it absent.
+type Entry<K = TypeStateKey> = (K, Option<ShortEventId>);
 
 /// The answer of a cell's run at a position.
 ///
