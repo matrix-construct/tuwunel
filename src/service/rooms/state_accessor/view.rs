@@ -233,7 +233,7 @@ pub fn view_full_pdus(&self, view: StateView) -> impl Stream<Item = impl Event> 
 
 /// Streams every PDU of a view while preserving errors.
 ///
-/// Strict, as [`Self::state_full_pdus_strict`] is, except that the entry the
+/// Strict, as [`Self::state_full_ids_strict`] is, except that the entry the
 /// cell replaces leaves before its lookups, so it cannot fail the read.
 #[implement(super::Service)]
 pub fn view_full_pdus_strict(
