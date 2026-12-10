@@ -9,7 +9,7 @@ use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, ServerName
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Error, Result, at, err, implement, is_false,
+	Err, Error, Result, err, implement, is_false,
 	result::NotFound,
 	utils::{
 		BoolExt, FutureBoolExt, IterStream, ReadyExt, future::ReadyBoolExt, option::OptionExt,
@@ -148,8 +148,7 @@ pub(super) async fn state_at_event(
 
 	let state_ids = services
 		.state_accessor
-		.state_full_ids(shortstatehash)
-		.map(at!(1))
+		.state_full_event_ids(shortstatehash)
 		.collect()
 		.map(Ok);
 

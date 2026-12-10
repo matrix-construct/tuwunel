@@ -607,6 +607,39 @@ where
 		.await
 }
 
+/// Streams the resolvable event IDs of a snapshot, in its order.
+///
+/// Best effort, as [`Self::state_full_ids`] is: a snapshot that fails to load
+/// yields nothing (a debug build panics on it, as `ignore_err` does), and an
+/// entry whose event ID does not resolve is skipped.
+#[implement(super::Service)]
+pub fn state_full_event_ids(
+	&self,
+	shortstatehash: ShortStateHash,
+) -> impl Stream<Item = OwnedEventId> + Send + '_ {
+	let shorteventids = self
+		.state_full_shorteventids(shortstatehash)
+		.ignore_err();
+
+	self.services
+		.short
+		.multi_get_eventid_from_short(shorteventids)
+		.ready_filter_map(Result::ok)
+}
+
+/// Streams every entry's short event ID in a snapshot, in its order.
+///
+/// A snapshot that fails to load is one error item; no entry's state key is
+/// resolved.
+#[implement(super::Service)]
+pub fn state_full_shorteventids(
+	&self,
+	shortstatehash: ShortStateHash,
+) -> impl Stream<Item = Result<ShortEventId>> + Send + '_ {
+	self.state_full_shortids(shortstatehash)
+		.map_ok(at!(1))
+}
+
 /// Streams every compressed `(short state key, short event ID)` pair.
 ///
 /// A snapshot-load failure is yielded as an error. Once loaded, the immutable

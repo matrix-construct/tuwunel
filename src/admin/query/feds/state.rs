@@ -82,8 +82,7 @@ pub(super) async fn feds_state(
 	let local_state = self
 		.services
 		.state_accessor
-		.state_full_ids(shortstatehash)
-		.map(|(_shortstatekey, event_id)| event_id)
+		.state_full_event_ids(shortstatehash)
 		.collect::<Vec<_>>()
 		.await;
 
