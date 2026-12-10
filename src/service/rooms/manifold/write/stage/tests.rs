@@ -15,7 +15,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{IterStream, result::NotFound},
 };
-use tuwunel_database::{KeyBuf, Txn};
+use tuwunel_database::{Interfix, KeyBuf, Txn};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::Staged;
@@ -24,7 +24,8 @@ use crate::{
 	rooms::{
 		manifold::{
 			At, Chained, Prepared, Service,
-			key::{encoded_cmp, key_buf},
+			key::{RoomPrefix, encoded_cmp, key_buf},
+			meta::TailKey,
 			tests::{
 				oracle::{Edit, Oracle, STATE_KEYS, Seeded, TYPES, cell, set},
 				rows::store,
@@ -37,6 +38,9 @@ use crate::{
 };
 
 const POINTERS: &str = "roomid_shortstatehash";
+const MAIN: &str = "roomcellposition_shorteventid";
+const SIDE: &str = "roomgroupcellposition_shorteventid";
+const INDEX: &str = "roomposition_changedcells";
 const META: &str = "shortstatehash_statemeta";
 
 const MEMBER: &str = TYPES[0];
@@ -262,6 +266,126 @@ async fn a_position_not_above_its_parent_is_refused() -> Result {
 	assert_eq!(pointer(services, room_id).await?, Some(tail), "the pointer stays at the tail");
 
 	Ok(())
+}
+
+/// A room without state that still holds rows loses them in the write of its
+/// first version.
+///
+/// The meta rows of the versions they name and their groups' tail rows go with
+/// them. A neighbour whose id extends the room's keeps its own rows.
+#[tokio::test]
+async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!c:x");
+	let left = left_behind(room_id);
+
+	store(manifold, &left)?;
+
+	let neighbour = room_id!("!c:x.y");
+	let kept = chain_of(Oracle::new(neighbour), 701, &[set(T, "a", 9)]);
+
+	store(manifold, &kept)?;
+	point(services, neighbour, 701).await;
+
+	let first = chained(prepared(manifold, room_id, CREATE, "", 10).await?);
+	let changes = first.changes().to_vec();
+	let (txn, staged, state_lock) = stage(services, room_id, [first]).await?;
+	let created = staged.handles[0];
+	let new_rows = expected_rows(room_id, At::Chain(created), &changes);
+
+	let old_rows = left
+		.handles()
+		.flat_map(|handle| expected_rows(room_id, left.at(handle), left.rows(handle)))
+		.map(|(map, key, _)| (map, key, None));
+
+	let rows = new_rows
+		.iter()
+		.cloned()
+		.chain(once(pointer_row(room_id, created)))
+		.chain(old_rows)
+		.collect_vec();
+
+	let seen = expected_at_write(services, &rows, executed(txn)).await?;
+
+	drop(state_lock);
+
+	assert_eq!(seen, vec![Some(true); rows.len()], "the clearing lands with the version");
+
+	for handle in left.handles() {
+		let resolved = manifold.resolve(handle).await?;
+
+		assert_eq!(resolved, None, "{handle} no longer resolves: {resolved:?}");
+	}
+
+	let only = |map: &str| {
+		new_rows
+			.iter()
+			.filter(|row| row.0 == map)
+			.map(|row| row.1.clone())
+			.collect_vec()
+	};
+
+	assert_eq!(
+		keys(services, MAIN, room_id).await?,
+		only(MAIN),
+		"the main map holds the create",
+	);
+
+	assert_eq!(keys(services, SIDE, room_id).await?, only(SIDE), "the side map holds nothing");
+	assert_eq!(
+		keys(services, INDEX, room_id).await?,
+		only(INDEX),
+		"the index holds the new row",
+	);
+
+	let tail = key_buf::<TailKey>((704, Interfix));
+	let tail = services.db[META].get(&tail).await;
+
+	assert!(tail.is_err_and(|error| error.is_not_found()), "the group's tail row is gone");
+
+	assert_versions(manifold, &kept).await
+}
+
+/// An undecodable key under the room's prefix refuses the room's first write.
+///
+/// The scan that meets it runs before any count is drawn.
+#[tokio::test]
+async fn an_undecodable_key_refuses_the_first_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!u:x");
+	let parts: [&[u8]; 3] = [room_id.as_bytes(), b"\xFFt\xFFa\xFF", &[1, 2, 3]];
+
+	services.db[MAIN].insert(&parts.concat(), b"");
+
+	let first = chained(prepared(manifold, room_id, CREATE, "", 1).await?);
+
+	refused_with(services, room_id, vec![first], "an undecodable key", is_codec).await?;
+
+	assert_eq!(pointer(services, room_id).await?, None, "no pointer written");
+
+	Ok(())
+}
+
+/// Builds the room state a purge left part way.
+///
+/// It holds two chain versions, the second changing nothing, and a group of two
+/// side versions over the first.
+fn left_behind(room_id: &RoomId) -> Oracle {
+	let oracle = chain_of(Oracle::new(room_id), 700, &[set(T, "a", 1)]);
+	let oracle = chain_of(oracle, 702, &[]);
+	let oracle = side_of(oracle, 704, 700, &[set(T, "b", 2)]);
+
+	side_of(oracle, 706, 704, &[set(T, "b", 3)])
 }
 
 /// Takes one step of the random walk and mirrors its version, if any.
@@ -499,6 +623,11 @@ fn chain_of(mut oracle: Oracle, position: u64, edits: &[Edit]) -> Oracle {
 	oracle
 }
 
+fn side_of(mut oracle: Oracle, position: u64, parent: u64, edits: &[Edit]) -> Oracle {
+	oracle.side(position, parent, edits);
+	oracle
+}
+
 async fn prepared(
 	manifold: &Service,
 	room_id: &RoomId,
@@ -534,6 +663,16 @@ fn executed(txn: Txn) -> impl Future<Output = Result> {
 	})
 }
 
+async fn keys(services: &Services, map: &str, room_id: &RoomId) -> Result<Vec<KeyBuf>> {
+	let prefix = key_buf::<RoomPrefix<'_>>((room_id, Interfix));
+
+	services.db[map]
+		.raw_keys_prefix(&prefix)
+		.map_ok(KeyBuf::from_slice)
+		.try_collect()
+		.await
+}
+
 async fn pointer(services: &Services, room_id: &RoomId) -> Result<Option<u64>> {
 	services
 		.state
@@ -561,3 +700,5 @@ fn walked() -> &'static RoomId { room_id!("!s:x") }
 fn refused(attempt: &Result) -> bool { attempt.as_ref().is_err_and(is_inconsistent) }
 
 fn is_inconsistent(error: &Error) -> bool { matches!(error, Error::InconsistentRoomState(..)) }
+
+fn is_codec(error: &Error) -> bool { matches!(error, Error::SerdeDe(..)) }
