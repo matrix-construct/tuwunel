@@ -9,6 +9,7 @@
 pub mod index;
 pub mod key;
 pub mod meta;
+mod read;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -23,11 +24,10 @@ use crate::{Args, service::make_name};
 ///
 /// Building the service binds the four column families by name.
 pub struct Service {
-	#[cfg_attr(not(test), expect(dead_code))] // nothing reads the maps yet
 	db: Data,
 }
 
-#[cfg_attr(not(test), expect(dead_code))] // nothing reads the maps yet
+#[cfg_attr(not(test), expect(dead_code))] // only the main map has a reader yet
 struct Data {
 	roomcellposition_shorteventid: Arc<Map>,
 	roomgroupcellposition_shorteventid: Arc<Map>,
