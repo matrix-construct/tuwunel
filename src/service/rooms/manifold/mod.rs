@@ -15,13 +15,15 @@ pub(crate) mod tests;
 mod write;
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 
 use tuwunel_core::Result;
 use tuwunel_database::Map;
 
 pub use self::{
 	read::{At, Version},
-	write::{Chained, Change, Prepared, Put, Row, version_rows},
+	write::{Chained, Change, Handles, Prepared, Put, Row, Staged, version_rows},
 };
 #[cfg(test)]
 use crate::test_utils::Fault;
@@ -37,6 +39,11 @@ pub struct Service {
 	/// Fails the meta get that resolves a handle.
 	#[cfg(test)]
 	pub(crate) meta_read: Fault,
+
+	/// Replaces the next chain position drawn, when nonzero, to test the
+	/// refusal of one that does not rise.
+	#[cfg(test)]
+	pub(crate) next_position: AtomicU64,
 }
 
 struct Data {
@@ -61,6 +68,8 @@ impl crate::Service for Service {
 			services: args.services.clone(),
 			#[cfg(test)]
 			meta_read: Fault::default(),
+			#[cfg(test)]
+			next_position: AtomicU64::new(0),
 		};
 
 		Ok(Arc::new(service))
