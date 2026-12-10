@@ -3,6 +3,7 @@ pub(crate) mod rows;
 
 use std::collections::BTreeSet;
 
+use futures::{Stream, StreamExt};
 use ruma::{RoomId, room_id};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Interfix, Map, serialize_key};
@@ -339,4 +340,21 @@ fn shape(oracle: &Oracle, handle: u64) -> Shape {
 		| Kind::Side { group, .. } if continued(group) => Shape::ContinuedGroup,
 		| Kind::Side { .. } => Shape::OneVersionGroup,
 	}
+}
+
+/// Collects a stream's items, each error as a `None` in its place.
+///
+/// A not-found error panics: damage must never read as an absence.
+pub(crate) async fn collected<T>(items: impl Stream<Item = Result<T>>) -> Vec<Option<T>> {
+	items.map(damage_checked).collect().await
+}
+
+/// Returns a read's value, or `None` for its error.
+///
+/// A not-found error panics: damage must never read as an absence.
+pub(crate) fn damage_checked<T>(item: Result<T>) -> Option<T> {
+	item.inspect_err(|error| {
+		assert!(!error.is_not_found(), "damage reads as an error, never an absence: {error}");
+	})
+	.ok()
 }

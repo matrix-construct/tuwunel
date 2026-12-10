@@ -4,6 +4,9 @@
 //! position laid over its anchor's chain state, a group's empty row hiding the
 //! anchor's cell.
 
+#[cfg(test)]
+mod tests;
+
 use futures::{
 	Stream, TryStreamExt,
 	future::Either::{Left, Right},
