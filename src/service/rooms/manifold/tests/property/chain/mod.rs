@@ -10,7 +10,7 @@ use tuwunel_core::{Result, implement};
 use tuwunel_database::Txn;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{MEMBER, META, Record, Step, Workload, cells, edited, state_at, succeeded};
+use super::{MEMBER, META, Record, Shape, Step, Workload, cells, edited, state_at, succeeded};
 use crate::{
 	Services,
 	rooms::{
@@ -140,7 +140,12 @@ pub(super) async fn repeat(self, present: Option<(TypeStateKey, ShortEventId)>) 
 
 	assert_eq!(services.globals.pending_count().end, pending, "{at}: a repeat draws no count");
 
-	self
+	let shape = match present {
+		| Some(_) => Shape::RepeatedCell,
+		| None => Shape::RepeatedState,
+	};
+
+	self.seen(shape)
 }
 
 /// Prepares a full state, then a member's join over it, and stages both in one
@@ -217,7 +222,14 @@ pub(super) async fn join(self, edits: Vec<Edit>, event: ShortEventId) -> Self {
 
 	assert_eq!(handles, staged, "{at}: the join stages its versions");
 
-	Self { oracle, ..self }.recorded_by(Some(record))
+	let shape = match kept {
+		| true => Shape::KeptJoin,
+		| false => Shape::TwoVersionJoin,
+	};
+
+	Self { oracle, ..self }
+		.recorded_by(Some(record))
+		.seen(shape)
 }
 
 /// Stages chain versions with an event's row, if any, and commits them while a

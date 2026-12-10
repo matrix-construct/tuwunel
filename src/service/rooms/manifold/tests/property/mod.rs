@@ -10,15 +10,20 @@ mod checks;
 mod draw;
 mod side;
 
-use std::{fmt, sync::Arc};
+use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use futures::StreamExt;
 use ruma::{OwnedEventId, RoomId, room_id};
 use tuwunel_core::{Result, config::Figment, implement, itertools::Itertools, utils::IterStream};
+use tuwunel_database::RESEEK_AFTER;
 use tuwunel_matrix::{ShortEventId, TypeStateKey, room::state::resolution::StateMap};
 
 use super::oracle::{Edit, Oracle, Seeded, TYPES, cell};
-use crate::{Services, rooms::manifold::Prev, test_utils::fixture};
+use crate::{
+	Services,
+	rooms::manifold::{Prev, meta::Kind},
+	test_utils::fixture,
+};
 
 const META: &str = "shortstatehash_statemeta";
 
@@ -27,6 +32,28 @@ const MEMBER: &str = TYPES[0];
 const HOT: &str = "a";
 
 const ROUNDS: usize = 150;
+
+/// Every shape of write the two workloads must take between them.
+///
+/// Each is a write some writer fault would mishandle, so a run lacking one
+/// would show nothing about that fault.
+const SHAPES: [Shape; 15] = [
+	Shape::ManyCells,
+	Shape::ManySideCells,
+	Shape::RepeatedCell,
+	Shape::RepeatedState,
+	Shape::TwoVersionJoin,
+	Shape::KeptJoin,
+	Shape::Copy,
+	Shape::SiblingCopy,
+	Shape::CopiedRemoval,
+	Shape::LongGroup,
+	Shape::LongRun,
+	Shape::GroupAlias,
+	Shape::MemoAlias,
+	Shape::Memo,
+	Shape::Recorded,
+];
 
 /// A seeded run of writes over one room, mirrored into an oracle.
 ///
@@ -39,6 +66,7 @@ pub(crate) struct Workload<'a> {
 	rng: Seeded,
 	at: Step,
 	records: Vec<Record>,
+	shapes: BTreeSet<Shape>,
 }
 
 /// A workload's seed and the step it is at, which replay a failure.
@@ -98,6 +126,56 @@ struct Picks {
 	to: u64,
 }
 
+/// A shape of write the property test requires its workloads to take.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Shape {
+	/// A chain version changing two or more cells.
+	ManyCells,
+
+	/// A side version changing two or more cells.
+	ManySideCells,
+
+	/// A cell's own event repeated, which kept the tail.
+	RepeatedCell,
+
+	/// The tail's own state repeated, which kept the tail.
+	RepeatedState,
+
+	/// A join staging two chain versions.
+	TwoVersionJoin,
+
+	/// A join whose full state kept the tail.
+	KeptJoin,
+
+	/// A group restating another group's rows.
+	Copy,
+
+	/// A copy over a continued group's first version, which a group with no
+	/// tail row would continue instead.
+	SiblingCopy,
+
+	/// A copy restating a removal.
+	CopiedRemoval,
+
+	/// A continuation of a continuation.
+	LongGroup,
+
+	/// The hot cell set in more chain versions than the run cursor steps over.
+	LongRun,
+
+	/// A group of its anchor's own state, which minted nothing.
+	GroupAlias,
+
+	/// A memo of the tail's own state, which names the tail.
+	MemoAlias,
+
+	/// A memo naming a group written ahead.
+	Memo,
+
+	/// A prev answered by its recorded after-state.
+	Recorded,
+}
+
 /// Two workloads alternate writes on one database, and after each of its
 /// writes a workload checks every version of its room against its oracle.
 ///
@@ -125,6 +203,15 @@ async fn the_store_matches_its_oracle_across_seeded_writes() -> Result {
 	first.check().await;
 	second.check().await;
 
+	let shapes: BTreeSet<_> = first.shapes().chain(second.shapes()).collect();
+
+	assert!(
+		shapes.is_superset(&SHAPES.into()),
+		"{} and {}: the workloads write every shape: {shapes:?}",
+		first.at,
+		second.at,
+	);
+
 	Ok(())
 }
 
@@ -141,6 +228,7 @@ pub(crate) async fn new(services: &'a Arc<Services>, room_id: &RoomId, seed: u64
 		rng: Seeded::new(seed),
 		at: Step { seed, step: 0 },
 		records: Vec::new(),
+		shapes: BTreeSet::new(),
 	};
 
 	let create = workload.event(0);
@@ -188,6 +276,33 @@ pub(crate) async fn check(&self) {
 	for handle in oracle.handles() {
 		self.tail_matches(handle).await;
 	}
+}
+
+/// Lists the shapes the workload's writes took.
+///
+/// A version's rows and placement show its own shapes; the steps that leave no
+/// version of their own, or whose shape a version cannot show, record theirs as
+/// they run.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn shapes(&self) -> impl Iterator<Item = Shape> + '_ {
+	let oracle = &self.oracle;
+	let sets_hot = |&handle: &u64| {
+		let rows = oracle.rows(handle);
+
+		oracle.kind(handle) == Kind::Chain && rows.iter().any(|(cell, _)| is_hot(cell))
+	};
+
+	let long_run = oracle
+		.handles()
+		.filter(sets_hot)
+		.count()
+		.gt(&RESEEK_AFTER);
+
+	oracle
+		.handles()
+		.flat_map(|handle| minted_shapes(oracle, handle))
+		.chain(long_run.then_some(Shape::LongRun))
+		.chain(self.shapes.iter().copied())
 }
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
@@ -259,10 +374,58 @@ fn recorded_by(mut self, record: Option<Record>) -> Self {
 	self
 }
 
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn seen(mut self, shape: Shape) -> Self {
+	self.shapes.insert(shape);
+	self
+}
+
 impl fmt::Display for Step {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		write!(f, "seed {}, step {}", self.seed, self.step)
 	}
+}
+
+fn minted_shapes(oracle: &Oracle, handle: u64) -> impl Iterator<Item = Shape> {
+	let rows = oracle.rows(handle);
+	let parent = oracle.parent(handle);
+	let over_side = parent.is_some_and(|parent| oracle.kind(parent) != Kind::Chain);
+	let (chain, copy, long) = match oracle.kind(handle) {
+		| Kind::Chain => (true, false, false),
+		| Kind::Side { group, .. } if group == handle => (false, over_side, false),
+		| Kind::Side { group, .. } => (false, false, parent != Some(group)),
+	};
+
+	let many = rows.len() >= 2;
+	let many_cells = chain && many;
+	let many_side_cells = !chain && many;
+	let copied_removal = copy && rows.iter().any(|(_, event)| event.is_none());
+	let sibling_copy =
+		copy && parent.is_some_and(|parent| continued_before(oracle, parent, handle));
+
+	[
+		many_cells.then_some(Shape::ManyCells),
+		many_side_cells.then_some(Shape::ManySideCells),
+		copy.then_some(Shape::Copy),
+		sibling_copy.then_some(Shape::SiblingCopy),
+		copied_removal.then_some(Shape::CopiedRemoval),
+		long.then_some(Shape::LongGroup),
+	]
+	.into_iter()
+	.flatten()
+}
+
+/// Whether a group's first version, `first`, was continued before `handle` was
+/// minted.
+fn continued_before(oracle: &Oracle, first: u64, handle: u64) -> bool {
+	let in_group =
+		|of: u64| matches!(oracle.kind(of), Kind::Side { group, .. } if group == first);
+
+	in_group(first)
+		&& oracle
+			.handles()
+			.take_while(|&of| of < handle)
+			.any(|of| of != first && in_group(of))
 }
 
 fn edited(oracle: &Oracle, handle: u64, edits: &[Edit]) -> StateMap<ShortEventId> {
@@ -294,6 +457,10 @@ fn nth<T>(mut items: impl Iterator<Item = T>, index: usize) -> T {
 	items
 		.nth(index)
 		.expect("a draw below the count names an item")
+}
+
+fn is_hot((kind, state_key): &TypeStateKey) -> bool {
+	kind.to_cow_str() == MEMBER && state_key.as_str() == HOT
 }
 
 fn succeeded<T>(result: Result<T>, what: fmt::Arguments<'_>) -> T {

@@ -10,7 +10,7 @@ use ruma::{EventId, OwnedEventId};
 use tuwunel_core::{Result, implement, utils::u64_from_bytes};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{Record, Step, Workload, cells, edited, succeeded};
+use super::{Record, Shape, Step, Workload, cells, edited, succeeded};
 use crate::{
 	Services,
 	rooms::manifold::{
@@ -47,7 +47,7 @@ pub(super) async fn group(self, anchor: u64, edits: Vec<Edit>) -> Self {
 			"{at}: {anchor}'s own state groups nothing: {prepared:?}"
 		);
 
-		return Self { oracle, ..self };
+		return Self { oracle, ..self }.seen(Shape::GroupAlias);
 	}
 
 	let grouped = grouped(prepared, &oracle, position, at);
@@ -88,7 +88,12 @@ pub(super) async fn memo(self, edits: Vec<Edit>, memo: OwnedEventId) -> Self {
 		"{at}: the memo {memo} names {handle}"
 	);
 
-	Self { oracle, ..self }
+	let shape = match handle == tail {
+		| true => Shape::MemoAlias,
+		| false => Shape::Memo,
+	};
+
+	Self { oracle, ..self }.seen(shape)
 }
 
 /// Sets a new event's cell over any version as a side version.
@@ -211,7 +216,7 @@ pub(super) async fn recorded(self, record: Record) -> Self {
 		"{at}: a recorded prev draws no count"
 	);
 
-	self
+	self.seen(Shape::Recorded)
 }
 
 /// Stages a side version in a write of its own and commits it.
