@@ -3,6 +3,10 @@
 //! A version's rows are staged together in one write the caller commits, so a
 //! version is stored whole or not at all.
 
+mod chain;
 mod rows;
 
-pub use self::rows::{Change, Put, Row, version_rows};
+pub use self::{
+	chain::{Chained, Prepared},
+	rows::{Change, Put, Row, version_rows},
+};

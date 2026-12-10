@@ -10,7 +10,7 @@ mod tests;
 use std::iter::{once, once_with};
 
 use ruma::RoomId;
-use tuwunel_core::implement;
+use tuwunel_core::{implement, smallvec::SmallVec};
 use tuwunel_database::{Interfix, KeyBuf, Map, Txn};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
@@ -25,6 +25,12 @@ use crate::rooms::manifold::{
 ///
 /// The cell holds the event, or is absent at the version when it is `None`.
 pub type Change = (TypeStateKey, Option<ShortEventId>);
+
+/// A version's changes.
+///
+/// They are in stored cell order, each cell once; one change is the common
+/// case.
+pub(super) type Changes = SmallVec<[Change; 1]>;
 
 /// A row a version writes, its key and value serialized for its map.
 ///
