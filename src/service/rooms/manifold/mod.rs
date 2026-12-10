@@ -10,7 +10,7 @@ pub mod index;
 pub mod key;
 pub mod meta;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
