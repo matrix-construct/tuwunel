@@ -18,6 +18,9 @@ use std::sync::Arc;
 use tuwunel_core::Result;
 use tuwunel_database::Map;
 
+pub use self::read::{At, Version};
+#[cfg(test)]
+use crate::test_utils::Fault;
 use crate::{Args, service::make_name};
 
 /// Holds room state as versioned cells over four maps.
@@ -25,9 +28,13 @@ use crate::{Args, service::make_name};
 /// Building the service binds the four column families by name.
 pub struct Service {
 	db: Data,
+
+	/// Fails the meta get that resolves a handle.
+	#[cfg(test)]
+	pub(crate) meta_read: Fault,
 }
 
-#[cfg_attr(not(test), expect(dead_code))] // only the main map has a reader yet
+#[cfg_attr(not(test), expect(dead_code))] // the side and index maps have no reader yet
 struct Data {
 	roomcellposition_shorteventid: Arc<Map>,
 	roomgroupcellposition_shorteventid: Arc<Map>,
@@ -45,7 +52,13 @@ impl crate::Service for Service {
 			shortstatehash_statemeta: args.db["shortstatehash_statemeta"].clone(),
 		};
 
-		Ok(Arc::new(Self { db }))
+		let service = Self {
+			db,
+			#[cfg(test)]
+			meta_read: Fault::default(),
+		};
+
+		Ok(Arc::new(service))
 	}
 
 	fn name(&self) -> &str { make_name(module_path!()) }

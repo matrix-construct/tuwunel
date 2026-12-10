@@ -1,10 +1,11 @@
 //! Reads of a room's state at a version.
 //!
-//! Each read answers from the rows as stored: an empty value is an absent cell,
-//! and a row of a cell's run that the read lands on or answers from, if it does
-//! not decode, is an error, never an absence.
+//! A handle names its version through the meta map, and a handle with no meta
+//! row is a miss. An empty value marks an absent cell, and a row a read lands
+//! on that does not decode is an error, never an absence.
 
 mod chain;
+mod resolve;
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use tuwunel_core::{Err, Result};
 use tuwunel_database::{KeyBuf, KeyVal, Map, serialize_key};
 use tuwunel_matrix::ShortEventId;
 
+pub use self::resolve::{At, Version};
 use super::key::decode_cell;
 
 /// The answer of a cell's run at a position.
