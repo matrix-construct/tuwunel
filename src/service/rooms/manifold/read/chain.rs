@@ -2,6 +2,9 @@
 //!
 //! A position between versions reads the newest version at or before it.
 
+#[cfg(test)]
+mod tests;
+
 use futures::Stream;
 use ruma::{RoomId, events::StateEventType};
 use tuwunel_core::{Result, implement, utils::stream::TryReadyExt};
