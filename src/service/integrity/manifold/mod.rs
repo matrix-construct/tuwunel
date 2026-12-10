@@ -5,6 +5,7 @@
 //! versions, about one entry each, never with its rows. The walk compares maps
 //! read at different moments, so it runs where nothing else writes.
 
+mod rows;
 #[cfg(test)]
 mod tests;
 mod versions;
@@ -12,10 +13,14 @@ mod versions;
 use std::fmt;
 
 use futures::FutureExt;
+use ruma::OwnedRoomId;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_database::KeyBuf;
 
-use self::versions::meta_rows;
+use self::{
+	rows::{Rows, chain_rows, side_rows},
+	versions::meta_rows,
+};
 use super::{Check, Report, Summary};
 use crate::Services;
 
@@ -26,7 +31,8 @@ use crate::Services;
 /// a defect.
 pub static CHECK: Check = Check {
 	name: "state-versions",
-	about: "Every side version agrees with its group, and every group tail row names a group",
+	about: "Every side version agrees with its group, every row sits at a version of its room \
+	        and kind, and every group tail row names its group's newest version",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -71,6 +77,22 @@ pub enum Finding {
 		/// starts the group.
 		newest: Option<u64>,
 	},
+
+	/// A row sits at a position naming no version of its room, or one of
+	/// another kind.
+	Misplaced {
+		/// The map holding the row.
+		map: &'static str,
+
+		/// The room its key names.
+		room_id: OwnedRoomId,
+
+		/// The position its key names.
+		position: u64,
+
+		/// How the version there fails it.
+		fault: Misplacement,
+	},
 }
 
 /// How a side version fails its group.
@@ -87,16 +109,36 @@ pub enum GroupFault {
 	AnchorNotChain,
 }
 
+/// How the version at a row's position fails the row.
+///
+/// When a version's meta row does not decode, the walk reports that meta row
+/// once and skips the placement checks of the rows at its position.
+#[derive(Clone, Copy)]
+pub enum Misplacement {
+	/// No version is there.
+	NoVersion,
+
+	/// The version there is of another room.
+	OtherRoom,
+
+	/// The version there is of another kind: a chain version under a side row,
+	/// a side version under a chain row, or a version of another group.
+	OtherKind,
+}
+
 /// Walks every map once and counts what it finds, keeping the first `limit`
 /// rendered.
 ///
-/// It reads the meta map whole, then checks each group's versions and tail row
-/// against each other.
+/// Reading the meta map first lets the later scans check each row's position
+/// for its version's room, kind and group.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let (summary, versions) = meta_rows(services, Summary::default(), limit).await?;
+	let summary = recorded(summary, versions.agreement(), limit);
+	let state = chain_rows(services, &versions, (summary, Rows::default()), limit).await?;
+	let (summary, rows) = side_rows(services, &versions, state, limit).await?;
 
-	Ok(recorded(summary, versions.agreement(), limit))
+	Ok(recorded(summary, rows.reconcile(&versions), limit))
 }
 
 impl Report for Finding {
@@ -107,6 +149,9 @@ impl Report for Finding {
 			| Self::Group { fault: GroupFault::AnchorNotChain, .. } => "anchor-not-chain",
 			| Self::Tail { newest: None, .. } => "tail-without-group",
 			| Self::Tail { newest: Some(_), .. } => "tail-mismatch",
+			| Self::Misplaced { fault: Misplacement::NoVersion, .. } => "row-without-version",
+			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
+			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
 		}
 	}
 }
@@ -149,7 +194,20 @@ impl fmt::Display for Finding {
 					"group {group} reads its tail as {tail}, not its newest version {newest}"
 				)
 			},
+			| Self::Misplaced { map, room_id, position, fault } => {
+				write!(f, "{map} row at {position} in {room_id} names {fault}")
+			},
 		}
+	}
+}
+
+impl fmt::Display for Misplacement {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			| Self::NoVersion => "no version",
+			| Self::OtherRoom => "a version of another room",
+			| Self::OtherKind => "a version of another kind",
+		})
 	}
 }
 

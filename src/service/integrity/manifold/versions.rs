@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use ruma::{OwnedRoomId, RoomId};
 use tuwunel_core::{
 	Result, implement,
+	itertools::Itertools,
 	utils::{BoolExt, TryReadyExt},
 };
 
-use super::{Finding, GroupFault, checked, undecodable};
+use super::{Finding, GroupFault, Misplacement, checked, undecodable};
 use crate::{
 	Services,
 	integrity::{ScanExt, Summary},
@@ -35,6 +36,16 @@ pub(super) struct Versions {
 	tails: BTreeMap<u64, Option<u64>>,
 
 	rooms: Rooms,
+}
+
+/// Names what a row's position must hold.
+///
+/// A side row names its group, so the version there must be a side version of
+/// that group, not only a side version.
+#[derive(Clone, Copy)]
+pub(super) enum Expected {
+	Chain,
+	Side(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +99,58 @@ pub(super) fn agreement(&self) -> impl Iterator<Item = Finding> + '_ {
 		.filter_map(|(&group, &tail)| self.orphaned(group, tail?));
 
 	groups.chain(tails)
+}
+
+/// Reports a row at `position` in `room_id` whose version is missing, of
+/// another room, or of another kind than `expected`.
+///
+/// It reports nothing when the version holds the row, or when the version's
+/// row does not decode.
+#[implement(Versions)]
+pub(super) fn misplaced(
+	&self,
+	map: &'static str,
+	room_id: &RoomId,
+	position: u64,
+	expected: Expected,
+) -> Option<Finding> {
+	let fault = self.misplacement(room_id, position, expected)?;
+
+	Some(Finding::Misplaced {
+		map,
+		room_id: room_id.to_owned(),
+		position,
+		fault,
+	})
+}
+
+/// Returns the tail a group reads as: its tail row's, or its own id without
+/// one.
+///
+/// It returns `None` when the tail row does not decode.
+#[implement(Versions)]
+pub(super) fn tail(&self, group: u64) -> Option<u64> {
+	self.tails
+		.get(&group)
+		.copied()
+		.unwrap_or(Some(group))
+}
+
+/// Lists the ids of the groups any stored side version names, in order, each
+/// once.
+///
+/// A later version keeps its group in the reconciliation even when the group's
+/// first version is missing.
+#[implement(Versions)]
+pub(super) fn groups(&self) -> impl Iterator<Item = u64> + '_ {
+	self.entries
+		.values()
+		.filter_map(|version| match (*version)?.kind {
+			| Kind::Side { group, .. } => Some(group),
+			| Kind::Chain => None,
+		})
+		.sorted_unstable()
+		.dedup()
 }
 
 fn meta_row((summary, versions): State, key: &[u8], value: &[u8], limit: usize) -> State {
@@ -190,6 +253,35 @@ where
 		.get(&position)
 		.map_or(Some(false), |&version| version.map(test))
 }
+
+#[implement(Versions)]
+fn misplacement(
+	&self,
+	room_id: &RoomId,
+	position: u64,
+	expected: Expected,
+) -> Option<Misplacement> {
+	let Some(version) = self.entries.get(&position) else {
+		return Some(Misplacement::NoVersion);
+	};
+
+	let version = (*version)?;
+	let kind = match (expected, version.kind) {
+		| (Expected::Chain, Kind::Chain) => true,
+		| (Expected::Side(group), Kind::Side { group: of, .. }) => group == of,
+		| _ => false,
+	};
+
+	let room = self.room(version) == room_id;
+
+	room.is_false()
+		.then_some(Misplacement::OtherRoom)
+		.or_else(|| kind.is_false().then_some(Misplacement::OtherKind))
+}
+
+#[implement(Versions)]
+#[inline]
+fn room(&self, version: Version) -> &RoomId { &self.rooms.names[version.room] }
 
 fn starts(version: Version, position: u64) -> bool {
 	matches!(version.kind, Kind::Side { group, .. } if group == position)

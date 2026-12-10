@@ -56,11 +56,13 @@ async fn a_member_disagreeing_with_its_group_is_reported() -> Result {
 
 	restore_meta(services, &oracle, member);
 
+	let rows = u64::try_from(oracle.rows(member).len())?;
+
 	put_meta(services, member, room_id!("!other:x"), oracle.kind(member));
 	assert_eq!(
 		counts(services).await,
-		found([("group-disagrees", 1)]),
-		"a member in another room disagrees with its group",
+		found([("group-disagrees", 1), ("row-in-other-room", rows)]),
+		"a member in another room disagrees with its group, and its rows with it",
 	);
 
 	Ok(())
