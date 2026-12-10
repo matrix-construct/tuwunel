@@ -17,7 +17,7 @@ use super::{
 	markers::{COMPATIBLE, Marker, stamp as stamp_marker},
 	pending,
 };
-use crate::Services;
+use crate::{Services, integrity::ScanExt};
 
 /// A source row's user and the profile stored for it.
 ///
@@ -76,7 +76,8 @@ pub(super) async fn migrate(services: &Services) -> Result {
 ///
 /// A row or field this server cannot read is logged and skipped rather than
 /// failing the import, which would otherwise refuse every later start. Only an
-/// engine error fails it, leaving the marker unstamped so the next start retries.
+/// engine error or a stop request fails it, leaving the marker unstamped so the
+/// next start retries.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn import_profiles(services: &Services, source: &Arc<Map>) -> Result {
 	let values = &services.db["useridprofilekey_value"];
@@ -87,6 +88,7 @@ pub(super) async fn import_profiles(services: &Services, source: &Arc<Map>) -> R
 		.raw_stream()
 		.inspect_err(|error| warn!(%error, "the Conduit profile column could not be read"))
 		.map_ok(decode)
+		.scanned(&services.server)
 		.broad_and_then(async |row| import_row(services, values, row).await)
 		.ready_try_fold(Counts::default(), |counts, row| Ok(counts.merge(row)))
 		.await?;
