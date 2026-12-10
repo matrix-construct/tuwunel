@@ -32,7 +32,10 @@ use ruma::{
 	uint,
 };
 use synapse_admin_api::rooms::list_rooms::v1::RoomDetails;
-use tuwunel_core::{Result, utils::TryFutureExtExt};
+use tuwunel_core::{
+	Result,
+	utils::{TryFutureExtExt, stream::TryIgnore},
+};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
@@ -180,7 +183,8 @@ async fn state_event_count(services: &Services, room_id: &RoomId) -> UInt {
 
 	let count = services
 		.state_accessor
-		.state_full_ids(shortstatehash)
+		.state_full_shorteventids(shortstatehash)
+		.ignore_err()
 		.count()
 		.await;
 
