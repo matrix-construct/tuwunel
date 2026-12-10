@@ -13,15 +13,20 @@ mod side;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use futures::StreamExt;
-use ruma::{OwnedEventId, RoomId, room_id};
-use tuwunel_core::{Result, config::Figment, implement, itertools::Itertools, utils::IterStream};
+use ruma::{OwnedEventId, RoomId, events::StateEventType, room_id};
+use tuwunel_core::{
+	Error, Result, config::Figment, implement, itertools::Itertools, utils::IterStream,
+};
 use tuwunel_database::RESEEK_AFTER;
 use tuwunel_matrix::{ShortEventId, TypeStateKey, room::state::resolution::StateMap};
 
-use super::oracle::{Edit, Oracle, Seeded, TYPES, cell};
+use super::{
+	oracle::{Edit, Oracle, Seeded, TYPES, cell},
+	writer::point,
+};
 use crate::{
 	Services,
-	rooms::manifold::{Prev, meta::Kind},
+	rooms::manifold::{Derived, Prev, meta::Kind},
 	test_utils::fixture,
 };
 
@@ -30,6 +35,8 @@ const META: &str = "shortstatehash_statemeta";
 const CREATE: &str = "m.room.create";
 const MEMBER: &str = TYPES[0];
 const HOT: &str = "a";
+
+const NO_CHAIN_VERSION: &str = "a state handle names no chain version of its room";
 
 const ROUNDS: usize = 150;
 
@@ -211,6 +218,73 @@ async fn the_store_matches_its_oracle_across_seeded_writes() -> Result {
 		first.at,
 		second.at,
 	);
+
+	Ok(())
+}
+
+/// A pointer naming a handle with no meta row refuses every prepare, and the
+/// room's versions still read as written.
+///
+/// A migration that skipped the pointer's version leaves one; read as a room
+/// without state, it would mint a first version and clear the room.
+#[tokio::test]
+async fn a_pointer_naming_no_version_refuses_every_prepare() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!k:x");
+	let workload = Workload::new(services, room_id, 33)
+		.await
+		.run(40)
+		.await;
+
+	let oracle = &workload.oracle;
+	let state = state_at(oracle, workload.tail());
+	let skipped = services
+		.globals
+		.pending_count()
+		.end
+		.saturating_add(100);
+
+	point(services, room_id, skipped).await;
+
+	let (at, pending) = (workload.at, services.globals.pending_count().end);
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let member = StateEventType::from(MEMBER);
+	let one = manifold
+		.prepare_cell(room_id, &member, HOT, 1)
+		.await;
+
+	assert!(refused(&one), "{at}: a cell over {skipped} is refused: {one:?}");
+
+	let full = manifold
+		.prepare_full(room_id, cells(&state))
+		.await;
+
+	assert!(refused(&full), "{at}: a full state over {skipped} is refused: {full:?}");
+
+	let group = manifold
+		.prepare_group(room_id, skipped, cells(&state))
+		.await;
+
+	assert!(refused(&group), "{at}: a group anchored on {skipped} is refused: {group:?}");
+
+	let derived = manifold
+		.before_state(room_id, &Derived::State(&state), None, None, &state_lock)
+		.await;
+
+	drop(state_lock);
+
+	assert!(
+		refused(&derived),
+		"{at}: a derived state over {skipped} is refused: {derived:?}"
+	);
+	assert_eq!(services.globals.pending_count().end, pending, "{at}: no refusal draws a count");
+
+	workload.check().await;
 
 	Ok(())
 }
@@ -465,4 +539,8 @@ fn is_hot((kind, state_key): &TypeStateKey) -> bool {
 
 fn succeeded<T>(result: Result<T>, what: fmt::Arguments<'_>) -> T {
 	result.unwrap_or_else(|error| panic!("{what} fails: {error}"))
+}
+
+fn refused<T>(result: &Result<T>) -> bool {
+	matches!(result, Err(Error::InconsistentRoomState(message, _)) if *message == NO_CHAIN_VERSION)
 }
