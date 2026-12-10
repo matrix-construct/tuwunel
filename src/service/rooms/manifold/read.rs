@@ -7,6 +7,7 @@
 //! never an absence.
 
 mod chain;
+mod delta;
 mod resolve;
 mod side;
 
