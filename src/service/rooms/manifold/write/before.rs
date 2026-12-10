@@ -1,17 +1,18 @@
 //! An event's before-state, settled under its room's state lock.
 //!
 //! It is a committed version the event's derivation names, or a side version
-//! minted for the event over one state prev's before-state with that prev's
-//! cell set, staged in the event's write. A prev with no row of its own, as the
-//! room's create event, an outlier, a backfilled event or a fallback knock, is
-//! never named here.
+//! minted for the event: one state prev's before-state with that prev's cell
+//! set, or a derived state grouped on the room's tail. A minted version is staged
+//! in the event's write, unless a memo has it written ahead. A prev with no row
+//! of its own, as the room's create event, an outlier, a backfilled event or a
+//! fallback knock, is never named here.
 
 #[cfg(test)]
 mod tests;
 
-use ruma::{RoomId, events::StateEventType};
+use ruma::{EventId, RoomId, events::StateEventType};
 use tuwunel_core::{Err, Result, error, implement};
-use tuwunel_matrix::{ShortEventId, TypeStateKey};
+use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey, room::state::resolution::StateMap};
 
 use super::side::Grouped;
 use crate::rooms::{
@@ -29,6 +30,10 @@ pub enum Derived<'a> {
 
 	/// A committed version: a non-state prev's before-state, or a memo's hit.
 	Handle(ShortStateHash),
+
+	/// Several prevs resolved, or fetched state: a full state, borrowed from
+	/// the caller.
+	State(&'a StateMap<ShortEventId>),
 }
 
 /// One state prev as the derivation read it.
@@ -82,24 +87,33 @@ pub enum Before {
 /// its after-state is the answer when recorded, and otherwise the prev's cell is
 /// set over that before-state as a side version whose write records it on the
 /// prev's row. A prev whose row changed since keeps the version the event was
-/// checked against and records nothing.
+/// checked against and records nothing. A derived state that differs from the
+/// room's tail is grouped on the tail. Given a memo, which only a derived state
+/// reads, a write ahead of the event's stores that group with the memo naming
+/// it, or the memo alone naming the tail; without one, the event's write stores
+/// the group.
 ///
 /// # Errors
 ///
-/// A failed or undecodable read of the prev's row, a meta row or a version's
-/// rows; a prev with no row; or a base naming no version of the room.
+/// A failed or undecodable read of the prev's row, a pointer, a meta row or a
+/// version's rows; a prev with no row; a base naming no version of the room; or
+/// a derived state for a room without state.
 #[implement(Service)]
 pub async fn before_state(
 	&self,
 	room_id: &RoomId,
 	derived: &Derived<'_>,
 	cell: Option<(&StateEventType, &str)>,
+	memo: Option<&EventId>,
 	state_lock: &RoomMutexGuard,
 ) -> Result<Before> {
 	match derived {
 		| Derived::Handle(handle) => Ok(Before::Committed(*handle)),
 		| Derived::Prev(prev) =>
 			self.prev_before(room_id, prev, cell, state_lock)
+				.await,
+		| Derived::State(state) =>
+			self.state_before(room_id, state, cell, memo)
 				.await,
 	}
 }
@@ -183,4 +197,79 @@ async fn expect_version(&self, room_id: &RoomId, handle: ShortStateHash) -> Resu
 			Err!(InconsistentRoomState(message, room_id))
 		},
 	}
+}
+
+/// Groups a derived state on the room's tail.
+///
+/// A state equal to the tail's is the tail's version. With a memo the group is
+/// written ahead, the memo naming it, or the memo alone names the tail; without
+/// one the group is staged in the event's write.
+#[implement(Service)]
+async fn state_before(
+	&self,
+	room_id: &RoomId,
+	state: &StateMap<ShortEventId>,
+	cell: Option<(&StateEventType, &str)>,
+	memo: Option<&EventId>,
+) -> Result<Before> {
+	let Some(tail) = self.pointer(room_id).await? else {
+		error!(%room_id, "An event's room has no state.");
+
+		let message = "an event's room has no state";
+		let room_id = room_id.to_owned();
+
+		return Err!(InconsistentRoomState(message, room_id));
+	};
+
+	let cells = state.iter().map(|(cell, event)| (cell, *event));
+	let grouped = self.prepare_group(room_id, tail, cells).await?;
+	let entry = |(kind, state_key): (&StateEventType, &str)| {
+		let cell = (kind.clone(), StateKey::from(state_key));
+
+		state.get(&cell).copied()
+	};
+
+	match (grouped, memo) {
+		| (None, None) => Ok(Before::Committed(tail)),
+		| (grouped, Some(memo)) => Ok(Before::Committed(self.write_memo(grouped, tail, memo))),
+		| (Some(grouped), None) => {
+			let grouped = Box::new(grouped);
+			let replaced = cell.and_then(entry);
+
+			Ok(Before::Staged { grouped, prev_to_record: None, replaced })
+		},
+	}
+}
+
+/// Writes a resolved state ahead of the event that needs it, with the memo
+/// naming it, in one write of its own.
+///
+/// A state equal to its anchor writes the memo alone, naming the anchor. A
+/// staged version's count is held until the write commits.
+#[implement(Service)]
+#[must_use]
+pub fn write_memo(
+	&self,
+	grouped: Option<Grouped>,
+	anchor: ShortStateHash,
+	memo: &EventId,
+) -> ShortStateHash {
+	let txn = self.services.db.txn();
+	let (txn, handle, count) = match grouped {
+		| None => (txn, anchor, None),
+		| Some(grouped) => {
+			let (txn, handle, count) = self.stage_group(txn, grouped);
+
+			(txn, handle, Some(count))
+		},
+	};
+
+	self.services
+		.event_handler
+		.stage_resolved_state(txn, memo, handle)
+		.execute();
+
+	drop(count);
+
+	handle
 }
