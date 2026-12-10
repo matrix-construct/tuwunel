@@ -4,9 +4,10 @@
 //! check them through its reads.
 
 use futures::future::lazy;
-use ruma::RoomId;
+use ruma::{RoomId, events::StateEventType};
 use tuwunel_core::{Error, Result, itertools::Itertools};
 use tuwunel_database::Txn;
+use tuwunel_matrix::ShortEventId;
 
 use super::{
 	oracle::{Edit, Oracle, STATE_KEYS, TYPES},
@@ -103,6 +104,33 @@ pub(crate) fn executed(txn: Txn) -> impl Future<Output = Result> {
 
 		Ok(())
 	})
+}
+
+/// Reads one cell at a stored handle.
+///
+/// An absent cell reads as `None`; a handle with no meta row panics, and a
+/// failed read is an error.
+pub(crate) async fn get(
+	manifold: &Service,
+	handle: u64,
+	kind: &str,
+	state_key: &str,
+) -> Result<Option<ShortEventId>> {
+	let version = resolved(manifold, handle).await?;
+
+	manifold
+		.version_get(&version, &StateEventType::from(kind), state_key)
+		.await
+}
+
+/// Resolves a stored handle, which must have a meta row.
+///
+/// A failed read is an error; a handle with no meta row panics, since the test
+/// wrote the version it names.
+pub(crate) async fn resolved(manifold: &Service, handle: u64) -> Result<Version> {
+	let version = manifold.resolve(handle).await?;
+
+	Ok(version.expect("the handle has a meta row"))
 }
 
 pub(crate) fn chain_of(mut oracle: Oracle, position: u64, edits: &[Edit]) -> Oracle {
