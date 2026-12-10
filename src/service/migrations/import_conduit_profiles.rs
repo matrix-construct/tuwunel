@@ -8,6 +8,7 @@ use ruma::{
 use serde_json::{Value as JsonValue, from_slice};
 use tuwunel_core::{
 	Result, info,
+	result::NotFound,
 	utils::{TryReadyExt, stream::TryBroadbandExt},
 	warn,
 };
@@ -24,6 +25,17 @@ use crate::{Services, integrity::ScanExt};
 /// `None` stands for a row that does not decode, which the decoder has already
 /// logged.
 type Row = Option<(OwnedUserId, UserProfile)>;
+
+/// The columns each row's import consults.
+///
+/// All three decide whether the user's profile here is kept, and `values` also
+/// receives the imported fields.
+#[derive(Clone, Copy)]
+struct Columns<'a> {
+	values: &'a Arc<Map>,
+	changes: &'a Arc<Map>,
+	erased: &'a Arc<Map>,
+}
 
 /// Counts of what one import did.
 ///
@@ -80,7 +92,12 @@ pub(super) async fn migrate(services: &Services) -> Result {
 /// next start retries.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn import_profiles(services: &Services, source: &Arc<Map>) -> Result {
-	let values = &services.db["useridprofilekey_value"];
+	let columns = Columns {
+		values: &services.db["useridprofilekey_value"],
+		changes: &services.db["profilechangeid_userid"],
+		erased: &services.db["userid_erased"],
+	};
+
 	let cork = services.db.cork_and_sync();
 
 	// Each row names its own user, so the imports cannot interfere.
@@ -89,7 +106,7 @@ pub(super) async fn import_profiles(services: &Services, source: &Arc<Map>) -> R
 		.inspect_err(|error| warn!(%error, "the Conduit profile column could not be read"))
 		.map_ok(decode)
 		.scanned(&services.server)
-		.broad_and_then(async |row| import_row(services, values, row).await)
+		.broad_and_then(async |row| import_row(services, columns, row).await)
 		.ready_try_fold(Counts::default(), |counts, row| Ok(counts.merge(row)))
 		.await?;
 
@@ -144,21 +161,23 @@ fn decode((key, value): KeyVal<'_>) -> Row {
 		.map(|profile| (user_id, profile))
 }
 
-/// Imports one row's profile unless its user already holds a profile field
-/// here.
+/// Imports one row's profile unless the user's profile here must be kept.
 ///
-/// Any field held keeps the whole profile as it is: merging the older profile
-/// in could bring back a field the user cleared, which nothing records. A
-/// user's fields are written in one batch, so a start cut short leaves each
-/// profile whole or absent, and the next start imports the users not yet
-/// written.
+/// A kept profile stays whole, since merging the older one in could bring back
+/// a field the user cleared. A user's fields are written in one batch, so a
+/// start cut short leaves each profile whole or absent, and the next start
+/// imports the users not yet written.
 #[tracing::instrument(level = "trace", skip_all)]
-async fn import_row(services: &Services, values: &Arc<Map>, row: Row) -> Result<Counts> {
+async fn import_row(
+	services: &Services,
+	columns @ Columns { values, .. }: Columns<'_>,
+	row: Row,
+) -> Result<Counts> {
 	let Some((user_id, profile)) = row else {
 		return Ok(Counts::SKIPPED);
 	};
 
-	if holds_profile(values, &user_id).await? {
+	if kept_here(columns, &user_id).await? {
 		return Ok(Counts::KEPT);
 	}
 
@@ -187,18 +206,43 @@ async fn import_row(services: &Services, values: &Arc<Map>, row: Row) -> Result<
 	Ok(Counts { users, ..counts })
 }
 
-/// Checks whether the user already holds a profile field here.
+/// Checks whether the user's profile here must be kept as it is.
 ///
-/// The keys are read raw, so a field name this server cannot read still counts.
+/// A held field keeps it. Only the change log records a field the user cleared
+/// here, and erasing an account with no field leaves no change record, so the
+/// erasure column is checked too.
 #[tracing::instrument(level = "trace", skip_all)]
-async fn holds_profile(values: &Arc<Map>, user_id: &UserId) -> Result<bool> {
+async fn kept_here(
+	Columns { values, changes, erased }: Columns<'_>,
+	user_id: &UserId,
+) -> Result<bool> {
+	let erasure = erased
+		.exists(user_id)
+		.await
+		.present()
+		.inspect_err(|error| warn!(%user_id, %error, "an erasure here could not be read"))?;
+
+	let keep = erasure.is_some()
+		|| holds_rows(values, user_id).await?
+		|| holds_rows(changes, user_id).await?;
+
+	Ok(keep)
+}
+
+/// Checks whether a profile column holds a row under the user's id.
+///
+/// The keys are read raw, so a row this server cannot decode still counts.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn holds_rows(column: &Arc<Map>, user_id: &UserId) -> Result<bool> {
 	let prefix = (user_id, Interfix);
-	let keys = values.keys_prefix_raw(&prefix);
+	let keys = column.keys_prefix_raw(&prefix);
 
 	pin!(keys)
 		.try_next()
 		.map_ok(|key| key.is_some())
-		.inspect_err(|error| warn!(%user_id, %error, "a profile held here could not be read"))
+		.inspect_err(|error| {
+			warn!(%user_id, %error, column = column.name(), "a profile row here could not be read");
+		})
 		.await
 }
 

@@ -390,9 +390,10 @@ async fn conduit_profile_import_copies_each_field() -> Result {
 	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
 	let (carol, dave) = (user_id!("@carol:localhost"), user_id!("@dave:localhost"));
 	let (erin, frank) = (user_id!("@erin:localhost"), user_id!("@frank:localhost"));
-	let grace = user_id!("@grace:localhost");
+	let (grace, heidi) = (user_id!("@grace:localhost"), user_id!("@heidi:localhost"));
+	let (ivan, judy) = (user_id!("@ivan:localhost"), user_id!("@judy:localhost"));
 	let unreadable_field_key = [grace.as_bytes(), b"\xFF\xFE"].concat();
-	let rows: [(&[u8], &[u8]); 8] = [
+	let rows: [(&[u8], &[u8]); 11] = [
 		(
 			alice.as_bytes(),
 			br#"{"avatar_url":"mxc://localhost/alice","displayname":"Alice A","xyz.amorgan.blurhash":"LEHV6nWB2yk8"}"#,
@@ -407,6 +408,9 @@ async fn conduit_profile_import_copies_each_field() -> Result {
 			br#"{"org.example.flag":null,"org.example.pronouns":{"en":"they"}}"#,
 		),
 		(grace.as_bytes(), br#"{"displayname":"Grace C"}"#),
+		(heidi.as_bytes(), br#"{"displayname":"Heidi C"}"#),
+		(ivan.as_bytes(), br#"{"displayname":"Ivan C"}"#),
+		(judy.as_bytes(), br#"{"displayname":"Judy C"}"#),
 	];
 
 	fresh(services).await?;
@@ -419,6 +423,15 @@ async fn conduit_profile_import_copies_each_field() -> Result {
 	// field whose name this server cannot read.
 	values.put((erin, "displayname"), Json("Erin T"));
 	values.insert(&unreadable_field_key, br#""x""#);
+
+	// A cleared profile and an erased account stay empty; a passwordless one imports.
+	profile
+		.set_displayname(heidi, Some("Heidi T"), None)
+		.await?;
+
+	profile.set_displayname(heidi, None, None).await?;
+	services.users.create(ivan, None, None).await?;
+	services.users.set_erased(judy);
 
 	import_profiles(services, source).await?;
 
@@ -434,6 +447,9 @@ async fn conduit_profile_import_copies_each_field() -> Result {
 	assert_eq!(field_names(services, erin).await, [ProfileFieldName::DisplayName]);
 	assert_eq!(profile.displayname(erin).await?, "Erin T");
 	assert!(profile.displayname(grace).await.is_not_found());
+	assert_eq!(field_names(services, heidi).await, none);
+	assert_eq!(profile.displayname(ivan).await?, "Ivan C");
+	assert_eq!(field_names(services, judy).await, none);
 	assert_eq!(field_value(services, frank, "org.example.flag").await?, Value::Null);
 	assert_eq!(
 		field_value(services, frank, "org.example.pronouns").await?,
