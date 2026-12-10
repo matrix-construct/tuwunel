@@ -420,20 +420,26 @@ pub(crate) async fn prepare_event_state(
 	Ok((shorteventid, shortstatehash))
 }
 
-/// Stages an event's association with the snapshot before it.
+/// Stages an event's association with the snapshot before it and, when
+/// recorded, the one after it.
 ///
 /// The caller commits the returned write, so the association becomes visible
-/// together with the write's other staged rows.
+/// together with the write's other staged rows. A row with no after-state is
+/// the bare 8 bytes.
 #[implement(Service)]
 pub(crate) fn stage_event_state(
 	&self,
 	mut txn: Txn,
 	shorteventid: ShortEventId,
-	shortstatehash: ShortStateHash,
+	before: ShortStateHash,
+	after: Option<ShortStateHash>,
 ) -> Txn {
-	let association = &self.db.shorteventid_shortstatehash;
+	txn.insert_raw(
+		&self.db.shorteventid_shortstatehash,
+		shorteventid.to_be_bytes(),
+		State { before, after }.encode(),
+	);
 
-	txn.insert_raw(association, shorteventid.to_be_bytes(), shortstatehash.to_be_bytes());
 	txn
 }
 
@@ -692,7 +698,7 @@ fn stage_state_rows(
 	delta: Option<(ShortStateHash, StateDiff)>,
 ) -> Txn {
 	let txn = match before {
-		| Some(before) => self.stage_event_state(txn, shorteventid, before),
+		| Some(before) => self.stage_event_state(txn, shorteventid, before, None),
 		| None => txn,
 	};
 

@@ -213,7 +213,7 @@ async fn stage_incoming<'a>(
 		},
 	};
 
-	let txn = state.stage_event_state(txn, shorteventid, before);
+	let txn = state.stage_event_state(txn, shorteventid, before, None);
 	let txn = match promoted {
 		| true => self.stage_promotion(txn, shortroomid, event_id),
 		| false => txn,

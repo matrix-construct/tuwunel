@@ -79,7 +79,7 @@ pub(super) async fn record_soft_failed(
 		.await
 		.flatten();
 
-	let txn = state.stage_event_state(txn, shorteventid, shortstatehash);
+	let txn = state.stage_event_state(txn, shorteventid, shortstatehash, None);
 	let txn = metadata.stage_referenced(txn, room_id, pdu.prev_events());
 	let txn = metadata.stage_soft_failed(txn, event_id);
 
