@@ -211,6 +211,8 @@ To schedule a repair, run
 Replace `NAME` with one of the supported check names below.
 
 - `pdu-room-ids`
+- `private-reads` (removes private read markers stored at a backfilled
+  position; a marker whose value is too short to read stays for inspection)
 - `highlight-keys`
 - `relation-index`
 - `thread-summaries` (also rebuilds the thread activity index)
