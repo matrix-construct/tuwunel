@@ -4,6 +4,7 @@
 //! derived cache effects when state is forced. State snapshots themselves are
 //! encoded and reconstructed by the state compressor service.
 
+pub mod event_row;
 mod fetch_state;
 mod prune;
 mod replay;
@@ -65,6 +66,7 @@ use tuwunel_matrix::{
 	room_version,
 };
 
+use self::event_row::State;
 #[cfg(test)]
 use crate::test_utils::Fault;
 use crate::{
@@ -1181,14 +1183,35 @@ pub async fn pdu_shortstatehash(&self, event_id: &EventId) -> Result<ShortStateH
 /// Returns the state hash recorded for a short event ID.
 ///
 /// This is the direct lookup used after an event ID has already been shortened.
+/// A row that also records the state after the event returns the state before
+/// it.
 pub async fn get_shortstatehash(&self, shorteventid: ShortEventId) -> Result<ShortStateHash> {
-	const BUFSIZE: usize = size_of::<ShortEventId>();
+	self.get_event_state(shorteventid)
+		.map_ok(|state| state.before)
+		.await
+}
+
+/// Returns the states recorded for a short event ID: the one before it and,
+/// when recorded, the one after it.
+///
+/// The row is read once and decoded in place, and a missing row stays not
+/// found, so a caller can tell an event never recorded from a damaged row.
+///
+/// # Errors
+///
+/// Not found when the event has no row. A row is an error unless it is 8 bytes,
+/// or 17 bytes with `0xFF` at offset 8.
+#[implement(Service)]
+pub fn get_event_state(
+	&self,
+	shorteventid: ShortEventId,
+) -> impl Future<Output = Result<State>> + Send {
+	const KEY_LEN: usize = size_of::<ShortEventId>();
 
 	self.db
 		.shorteventid_shortstatehash
-		.aqry::<BUFSIZE, _>(&shorteventid)
-		.await
-		.deserialized()
+		.aqry::<KEY_LEN, _>(&shorteventid)
+		.map(|row| row.and_then_ref(|row| State::decode(row)))
 }
 
 /// Deletes a room's current state-hash mapping.
