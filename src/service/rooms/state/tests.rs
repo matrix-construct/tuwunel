@@ -7,29 +7,36 @@
 //! for the federation summary and stays quiet for the stripped one, which a
 //! reset can reach before the room's first snapshot. A forward extremity row
 //! that does not decode reads back as an error beside the rows that do, and an
-//! event's state over a room pointer that does not decode is refused.
+//! event's state over a room pointer that does not decode is refused. An auth
+//! event read omits a key never interned, a cell absent from the state, an
+//! event that no longer maps back and one not stored, and fails over a snapshot
+//! that does not load.
 
 use std::{iter::once, sync::Arc};
 
-use futures::StreamExt;
+use futures::{StreamExt, TryFutureExt};
 use ruma::{
 	CanonicalJsonObject, EventId, RoomId, RoomVersionId, UserId, event_id,
-	events::StateEventType, room_id, user_id,
+	events::{StateEventType, TimelineEventType},
+	room_id,
+	room_version_rules::AuthorizationRules,
+	user_id,
 };
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json, value::RawValue as RawJsonValue};
 use tuwunel_core::{
 	Result,
 	config::Figment,
 	utils::{calculate_hash, result::NotFound},
 };
 use tuwunel_database::SEP;
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{PduEvent, TypeStateKey};
 
 use crate::{
 	Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, compress_state, fixture, json_events, pdu_json, store_outlier, with_state_key,
+		Warnings, compress_state, fixture, json_events, pdu_json, set_room_state, store_outlier,
+		with_state_key,
 	},
 };
 
@@ -145,6 +152,82 @@ async fn event_state_over_an_unreadable_pointer_is_refused() -> Result {
 	Ok(())
 }
 
+/// An auth event read serves each required cell and omits the ones it cannot.
+///
+/// The power levels have no stored PDU, the join rules' short event ID no longer
+/// maps back, the sender's member key is interned with no cell, and the
+/// target's was never interned, so only the create event is served.
+#[tokio::test]
+async fn auth_events_read_each_cell_and_omit_what_is_missing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let create_id = event_id!("$create:localhost");
+	let create_content = json!({"room_version": "11"});
+	let power_levels_id = event_id!("$power-levels:localhost");
+	let create = store(services, &StateEventType::RoomCreate, create_id, &create_content).await?;
+	let power_levels =
+		compress_state(services, &StateEventType::RoomPowerLevels, "", power_levels_id).await;
+
+	let join_rules =
+		compress_state(services, &StateEventType::RoomJoinRules, "", unmapped()).await;
+
+	// Interned but absent from the state, so its point read misses the snapshot.
+	services
+		.short
+		.get_or_create_shortstatekey(&StateEventType::RoomMember, sender().as_str())
+		.await;
+
+	let state = [create, power_levels, join_rules];
+	let shortstatehash = services
+		.state
+		.set_event_state(create_id, room(), Arc::new(state.into()))
+		.await?;
+
+	set_room_state(services, room(), shortstatehash).await;
+	unmap(services, unmapped()).await;
+
+	let served = auth_keys(services)
+		.map_err(|error| error.to_string())
+		.await;
+
+	let create: TypeStateKey = (StateEventType::RoomCreate, "".into());
+
+	assert_eq!(served, Ok(vec![create]), "only the create event is served");
+
+	Ok(())
+}
+
+/// An auth event read over a room pointer whose snapshot does not load fails.
+///
+/// The create key is interned, so the point read gets past the key lookup to
+/// the snapshot's load, whose failure must not read as an absent cell.
+#[tokio::test]
+async fn auth_events_over_an_unloadable_snapshot_fail() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	services
+		.short
+		.get_or_create_shortstatekey(&StateEventType::RoomCreate, "")
+		.await;
+
+	set_room_state(services, room(), 1 << 40).await;
+
+	let error = auth_keys(services)
+		.await
+		.expect_err("the snapshot's load error must propagate");
+
+	assert!(!error.is_not_found(), "a load error is not an absent cell: {error}");
+
+	Ok(())
+}
+
 async fn omits_unreadable_entries<Summarize>(summarize: Summarize) -> Result
 where
 	Summarize: AsyncFn(&Services) -> Result<Summary>,
@@ -212,20 +295,23 @@ async fn seed(services: &Services) -> Result {
 		.set_event_state(create_id, room_id, Arc::new(state.into()))
 		.await?;
 
-	let lock = services.state.mutex.lock(room_id).await;
+	set_room_state(services, room_id, shortstatehash).await;
+	unmap(services, unmapped()).await;
 
-	services
-		.state
-		.set_room_state(room_id, shortstatehash, &lock);
+	Ok(())
+}
 
+/// Deletes an event's reverse short ID row, so its short event ID no longer
+/// maps back.
+///
+/// The forward row stays, so a snapshot still names the event by its short ID.
+async fn unmap(services: &Services, event_id: &EventId) {
 	let shorteventid = services
 		.short
-		.get_or_create_shorteventid(unmapped())
+		.get_or_create_shorteventid(event_id)
 		.await;
 
 	services.db["shorteventid_eventid"].del(shorteventid);
-
-	Ok(())
 }
 
 async fn store(
@@ -256,7 +342,7 @@ async fn summarize(services: &Services) -> Result<Summary> {
 		.summary_pdus(&membership, &membership_json, &RoomVersionId::V11)
 		.await
 		.iter()
-		.map(|served| serde_json::from_str(served.get()))
+		.map(|served| from_str(served.get()))
 		.collect::<Result<_, _>>()?;
 
 	Ok((summary, warnings))
@@ -268,6 +354,28 @@ async fn summarize_stripped(services: &Services) -> Result<Summary> {
 	let summary = services.state.summary_stripped(&membership).await;
 
 	Ok((json_events(&summary)?, warnings))
+}
+
+/// Reads the auth events of `sender`'s join of a target with no member key.
+///
+/// A target other than the sender makes the read ask for both member keys, and
+/// the join for the join rules, beside the create event and power levels.
+async fn auth_keys(services: &Services) -> Result<Vec<TypeStateKey>> {
+	let content: &RawJsonValue = from_str(r#"{"membership": "join"}"#)?;
+
+	services
+		.state
+		.get_auth_events(
+			room(),
+			&TimelineEventType::RoomMember,
+			sender(),
+			Some("@target:localhost"),
+			content,
+			&AuthorizationRules::V11,
+			true,
+		)
+		.map_ok(|events| events.into_keys().collect())
+		.await
 }
 
 fn invite() -> Result<(PduEvent, CanonicalJsonObject)> {
