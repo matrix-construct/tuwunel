@@ -135,7 +135,16 @@ pub fn decode_cell(value: &[u8]) -> Result<Option<ShortEventId>> {
 /// own extensions, and an empty state key last within its type.
 #[must_use]
 pub fn encoded_cmp((a_type, a_key): &TypeStateKey, (b_type, b_key): &TypeStateKey) -> Ordering {
-	name_cmp(&a_type.to_cow_str(), &b_type.to_cow_str()).then_with(|| name_cmp(a_key, b_key))
+	cell_cmp((&a_type.to_cow_str(), a_key), (&b_type.to_cow_str(), b_key))
+}
+
+/// Orders cells named by borrowed types and state keys as `encoded_cmp` does.
+///
+/// Types compare first; within a type a state key sorts after its extensions,
+/// so the empty key sorts last.
+#[must_use]
+pub fn cell_cmp((a_type, a_key): (&str, &str), (b_type, b_key): (&str, &str)) -> Ordering {
+	name_cmp(a_type, b_type).then_with(|| name_cmp(a_key, b_key))
 }
 
 /// Orders two names as their keys store them, each followed by `0xFF`.

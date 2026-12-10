@@ -19,7 +19,10 @@ use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use super::rows::{Change, Changes};
 use crate::rooms::{
-	manifold::{At, Service, Version, key::encoded_cmp},
+	manifold::{
+		At, Service, Version,
+		key::{cell_cmp, encoded_cmp},
+	},
 	short::ShortStateHash,
 };
 
@@ -49,16 +52,8 @@ pub enum Prepared {
 /// position is drawn only when it is staged.
 #[derive(Debug)]
 pub struct Chained {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "read by the join's second transition")
-	)]
 	pub(super) room_id: OwnedRoomId,
 
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "read by the join's second transition")
-	)]
 	pub(super) parent: Parent,
 
 	pub(super) changes: Changes,
@@ -74,6 +69,9 @@ pub(super) enum Parent {
 
 	/// The room's committed tail.
 	Committed(ShortStateHash),
+
+	/// The version staged before it in the same write.
+	Staged,
 }
 
 /// Prepares one event's cell against the room's tail.
@@ -158,6 +156,42 @@ where
 	};
 
 	Ok(Prepared::New(Box::new(version)))
+}
+
+/// Prepares the second transition of one write against the first: one event's
+/// cell.
+///
+/// When the first transition changes the cell, an explicit removal included,
+/// that change is the value the second replaces; otherwise the second reads the
+/// cell at the first's parent. `None` when that value is already the event.
+/// After a first that kept the room's state, the second's parent is the tail;
+/// after a new first, it is the first, staged before it.
+///
+/// # Errors
+///
+/// A failed or undecodable read of the cell at the tail, or a tail that names
+/// no chain version of the room.
+#[implement(Service)]
+pub async fn prepare_next(
+	&self,
+	room_id: &RoomId,
+	first: &Prepared,
+	kind: &StateEventType,
+	state_key: &str,
+	event: ShortEventId,
+) -> Result<Option<Chained>> {
+	let replaced = self
+		.read_after(room_id, first, kind, state_key)
+		.await?;
+
+	let version = replaced.ne(&Some(event)).then(|| Chained {
+		room_id: room_id.to_owned(),
+		parent: first.next_parent(),
+		changes: [((kind.clone(), StateKey::from(state_key)), Some(event))].into(),
+		replaced,
+	});
+
+	Ok(version)
 }
 
 /// The cells the version changes.
@@ -302,4 +336,58 @@ fn appended(mut changes: Changes, rest: Wanted<'_>) -> Changes {
 
 fn addition((cell, event): (&TypeStateKey, ShortEventId)) -> Change {
 	(cell.clone(), Some(event))
+}
+
+/// Reads the value a cell has once the first version of a write is staged.
+///
+/// It is the first's change when the first changes the cell, else the cell's
+/// value at the first's parent.
+#[implement(Service)]
+async fn read_after(
+	&self,
+	room_id: &RoomId,
+	first: &Prepared,
+	kind: &StateEventType,
+	state_key: &str,
+) -> Result<Option<ShortEventId>> {
+	let parent = match first {
+		| Prepared::Kept(tail) => Parent::Committed(*tail),
+		| Prepared::New(first) => {
+			debug_assert_eq!(first.room_id, room_id, "a write's versions are of one room");
+
+			if let Some((_, value)) = first.change_at(&kind.to_cow_str(), state_key) {
+				return Ok(*value);
+			}
+
+			first.parent
+		},
+	};
+
+	self.read_replaced(room_id, parent, kind, state_key)
+		.await
+}
+
+/// Finds the version's change at a cell, when it changes the cell.
+///
+/// The search relies on the changes being in stored order.
+#[implement(Chained)]
+fn change_at(&self, kind: &str, state_key: &str) -> Option<&Change> {
+	self.changes
+		.binary_search_by(|((changed, key), _)| {
+			cell_cmp((&changed.to_cow_str(), key), (kind, state_key))
+		})
+		.ok()
+		.and_then(|index| self.changes.get(index))
+}
+
+/// Returns the parent of a version prepared after this one in the same write.
+///
+/// It is the tail when this keeps the room's state, else this version, staged
+/// before it.
+#[implement(Prepared)]
+const fn next_parent(&self) -> Parent {
+	match self {
+		| Self::Kept(tail) => Parent::Committed(*tail),
+		| Self::New(_) => Parent::Staged,
+	}
 }

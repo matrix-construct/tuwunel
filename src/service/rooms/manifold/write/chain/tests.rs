@@ -25,6 +25,7 @@ type State = HashMap<TypeStateKey, ShortEventId>;
 
 const MEMBER: &str = TYPES[0];
 const CREATE: &str = "m.room.create";
+const JOINER: &str = "@j:x";
 
 // This type extends `T`, so its cells sort before `T`'s.
 const TA: &str = "ta";
@@ -217,6 +218,72 @@ async fn full_prepares_diff_against_the_tail() -> Result {
 	Ok(())
 }
 
+/// The second transition reads the joiner's cell as the first leaves it: the
+/// first's own change, or the tail's value through a first that leaves it
+/// alone.
+///
+/// A new first stages the second after it; a kept first makes the tail the
+/// second's parent. A second that changes nothing prepares none.
+#[tokio::test]
+async fn next_prepares_read_the_staged_first() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!n:x");
+
+	store(manifold, &chain_of(room_id, 300, &[(MEMBER, JOINER, 10), (T, "a", 1)]))?;
+	point(services, room_id, 300).await;
+
+	let first = full(manifold, room_id, &state([(T, "a", 1)])).await?;
+	let joined = expect_join(next(manifold, room_id, &first, 11).await?);
+
+	assert_eq!(joined.parent, Parent::Staged, "a new first is staged before it");
+	assert_eq!(joined.changes(), [set(MEMBER, JOINER, 11)], "the join's cell changes");
+	assert_eq!(joined.replaced(), None, "the first's removal is read, not the tail's leave");
+
+	let first = full(manifold, room_id, &state([(MEMBER, JOINER, 10), (T, "a", 2)])).await?;
+	let joined = expect_join(next(manifold, room_id, &first, 11).await?);
+
+	assert_eq!(joined.replaced(), Some(10), "the tail's leave, through the first");
+
+	let first = full(manifold, room_id, &state([(MEMBER, JOINER, 11), (T, "a", 1)])).await?;
+	let joined = next(manifold, room_id, &first, 11).await?;
+
+	assert!(joined.is_none(), "a first holding the join: {joined:?}");
+
+	let first = full(manifold, room_id, &state([(MEMBER, JOINER, 10), (T, "a", 1)])).await?;
+
+	assert!(matches!(first, Prepared::Kept(300)), "the tail's own state: {first:?}");
+
+	let joined = expect_join(next(manifold, room_id, &first, 11).await?);
+
+	assert_eq!(joined.parent, Parent::Committed(300), "a kept first leaves the tail as parent");
+	assert_eq!(joined.replaced(), Some(10), "the tail's leave");
+
+	let held = room_id!("!n:x.y");
+
+	store(manifold, &chain_of(held, 310, &[(MEMBER, JOINER, 11)]))?;
+	point(services, held, 310).await;
+
+	let first = full(manifold, held, &state([(MEMBER, JOINER, 11)])).await?;
+	let joined = next(manifold, held, &first, 11).await?;
+
+	assert!(matches!(first, Prepared::Kept(310)), "the tail's own state: {first:?}");
+	assert!(joined.is_none(), "a tail holding the join: {joined:?}");
+
+	let fresh = room_id!("!n:x.z");
+	let first = full(manifold, fresh, &state([(CREATE, "", 1)])).await?;
+	let joined = expect_join(next(manifold, fresh, &first, 11).await?);
+
+	assert_eq!(joined.parent, Parent::Staged, "a room's first version is staged before it");
+	assert_eq!(joined.replaced(), None, "a room without state holds no join");
+
+	Ok(())
+}
+
 /// Builds room state whose tail, at 102, sits below a newer chain version and
 /// a side version.
 ///
@@ -292,6 +359,19 @@ async fn full(manifold: &Service, room_id: &RoomId, state: &State) -> Result<Pre
 	manifold.prepare_full(room_id, cells).await
 }
 
+async fn next(
+	manifold: &Service,
+	room_id: &RoomId,
+	first: &Prepared,
+	event: ShortEventId,
+) -> Result<Option<Chained>> {
+	let kind = StateEventType::from(MEMBER);
+
+	manifold
+		.prepare_next(room_id, first, &kind, JOINER, event)
+		.await
+}
+
 async fn prepared(
 	manifold: &Service,
 	room_id: &RoomId,
@@ -313,6 +393,8 @@ fn chained(prepared: Prepared) -> Chained {
 
 	*chained
 }
+
+fn expect_join(next: Option<Chained>) -> Chained { next.expect("the join prepares a version") }
 
 fn refused(prepared: &Result<Prepared>) -> bool { prepared.as_ref().is_err_and(is_inconsistent) }
 
