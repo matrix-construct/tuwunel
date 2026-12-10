@@ -5,6 +5,8 @@
 //! versions, about one entry each, never with its rows. The walk compares maps
 //! read at different moments, so it runs where nothing else writes.
 
+#[cfg(test)]
+mod tests;
 mod versions;
 
 use std::fmt;
