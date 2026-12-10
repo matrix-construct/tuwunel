@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use ruma::{RoomId, events::StateEventType, room_id};
+use ruma::{RoomId, room_id};
 use tuwunel_core::{
 	Error, Result,
 	config::Figment,
@@ -9,22 +9,21 @@ use tuwunel_core::{
 	utils::{stream::TryReadyExt, u64_from_bytes},
 };
 use tuwunel_database::{Interfix, KeyVal, SEP};
-use tuwunel_matrix::ShortEventId;
 
 use super::{GroupKind, Grouped};
 use crate::{
 	Services,
 	rooms::{
 		manifold::{
-			At, Service, Version,
+			At, Service,
 			key::key_buf,
 			meta::{TailKey, decode_tail, encode_tail},
 			tests::{
 				oracle::{Edit, Oracle, set, unset},
 				rows::store,
 				writer::{
-					assert_versions, chain_of, executed, expected_rows, is_inconsistent, point,
-					position, side_of,
+					assert_versions, chain_of, executed, expected_rows, get, is_inconsistent,
+					point, position, resolved, side_of,
 				},
 			},
 		},
@@ -463,25 +462,6 @@ async fn prepared(
 	manifold
 		.prepare_group(room_id, anchor, cells)
 		.await
-}
-
-async fn get(
-	manifold: &Service,
-	handle: u64,
-	kind: &str,
-	state_key: &str,
-) -> Result<Option<ShortEventId>> {
-	let version = resolved(manifold, handle).await?;
-
-	manifold
-		.version_get(&version, &StateEventType::from(kind), state_key)
-		.await
-}
-
-async fn resolved(manifold: &Service, handle: u64) -> Result<Version> {
-	let version = manifold.resolve(handle).await?;
-
-	Ok(version.expect("the handle has a meta row"))
 }
 
 async fn stored_tails(services: &Services) -> Result<Vec<(u64, u64)>> {
