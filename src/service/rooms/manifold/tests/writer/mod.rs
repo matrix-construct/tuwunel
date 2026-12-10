@@ -3,11 +3,13 @@
 //! They write an oracle's versions through the manifold's row emitter and
 //! check them through its reads.
 
+use futures::future::lazy;
 use ruma::RoomId;
-use tuwunel_core::{Result, itertools::Itertools};
+use tuwunel_core::{Error, Result, itertools::Itertools};
+use tuwunel_database::Txn;
 
 use super::{
-	oracle::{Oracle, STATE_KEYS, TYPES},
+	oracle::{Edit, Oracle, STATE_KEYS, TYPES},
 	reads_match,
 };
 use crate::{
@@ -90,6 +92,32 @@ pub(crate) fn expected_rows(room_id: &RoomId, at: At, changes: &[Change]) -> Vec
 /// A fixture's counter starts low and rows written directly do not move it, so
 /// a later stage would otherwise draw positions below the test's versions.
 pub(crate) fn position(services: &Services) -> u64 { *services.globals.next_count() }
+
+/// Commits a write on its first poll.
+///
+/// The probe helpers arm their watchers before they poll the write, so its
+/// commit notifies them.
+pub(crate) fn executed(txn: Txn) -> impl Future<Output = Result> {
+	lazy(|_| {
+		txn.execute();
+
+		Ok(())
+	})
+}
+
+pub(crate) fn chain_of(mut oracle: Oracle, position: u64, edits: &[Edit]) -> Oracle {
+	oracle.chain(position, edits);
+	oracle
+}
+
+pub(crate) fn side_of(mut oracle: Oracle, position: u64, parent: u64, edits: &[Edit]) -> Oracle {
+	oracle.side(position, parent, edits);
+	oracle
+}
+
+pub(crate) fn is_inconsistent(error: &Error) -> bool {
+	matches!(error, Error::InconsistentRoomState(..))
+}
 
 fn expected(put: Put) -> ExpectedRow {
 	match put {

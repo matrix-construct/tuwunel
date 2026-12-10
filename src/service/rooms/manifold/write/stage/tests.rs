@@ -7,7 +7,7 @@ use std::{
 	},
 };
 
-use futures::{TryStreamExt, future::lazy};
+use futures::TryStreamExt;
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{
 	Error, Result,
@@ -29,7 +29,10 @@ use crate::{
 			tests::{
 				oracle::{Edit, Oracle, STATE_KEYS, Seeded, TYPES, cell, set},
 				rows::store,
-				writer::{assert_versions, expected_rows, point, position},
+				writer::{
+					assert_versions, chain_of, executed, expected_rows, is_inconsistent, point,
+					position, side_of,
+				},
 			},
 		},
 		state::RoomMutexGuard,
@@ -618,16 +621,6 @@ fn present<'a>(
 		.expect("the room has state")
 }
 
-fn chain_of(mut oracle: Oracle, position: u64, edits: &[Edit]) -> Oracle {
-	oracle.chain(position, edits);
-	oracle
-}
-
-fn side_of(mut oracle: Oracle, position: u64, parent: u64, edits: &[Edit]) -> Oracle {
-	oracle.side(position, parent, edits);
-	oracle
-}
-
 async fn prepared(
 	manifold: &Service,
 	room_id: &RoomId,
@@ -649,18 +642,6 @@ async fn joined(manifold: &Service, room_id: &RoomId, first: &Prepared) -> Resul
 		.await?;
 
 	Ok(next.expect("the join prepares a version"))
-}
-
-/// Commits a write on its first poll.
-///
-/// The probe helpers arm their watchers before they poll the write, so its
-/// commit notifies them.
-fn executed(txn: Txn) -> impl Future<Output = Result> {
-	lazy(|_| {
-		txn.execute();
-
-		Ok(())
-	})
 }
 
 async fn keys(services: &Services, map: &str, room_id: &RoomId) -> Result<Vec<KeyBuf>> {
@@ -698,7 +679,5 @@ fn chained(prepared: Prepared) -> Chained {
 fn walked() -> &'static RoomId { room_id!("!s:x") }
 
 fn refused(attempt: &Result) -> bool { attempt.as_ref().is_err_and(is_inconsistent) }
-
-fn is_inconsistent(error: &Error) -> bool { matches!(error, Error::InconsistentRoomState(..)) }
 
 fn is_codec(error: &Error) -> bool { matches!(error, Error::SerdeDe(..)) }
