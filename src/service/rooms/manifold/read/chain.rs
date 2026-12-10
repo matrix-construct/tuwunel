@@ -9,12 +9,12 @@ use futures::Stream;
 use ruma::{RoomId, events::StateEventType};
 use tuwunel_core::{Result, implement, utils::stream::TryReadyExt};
 use tuwunel_database::{Interfix, KeyVal, deserialize_key};
-use tuwunel_matrix::{ShortEventId, StateKey};
+use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use super::{key_buf, run_head};
 use crate::rooms::manifold::{
 	Service,
-	key::{MainKey, Position, TypePrefix, decode_cell},
+	key::{MainKey, Position, RoomPrefix, TypePrefix, decode_cell},
 };
 
 /// Reads one cell at a chain position.
@@ -65,8 +65,33 @@ pub fn chain_type<'a>(
 		.ready_try_filter_map(Ok)
 }
 
+/// Streams every cell present at a chain position, in stored order.
+///
+/// One pass over the room's prefix: for each cell, the scan selects the newest
+/// version at or before `position` and omits the cell if that version is
+/// absent. A cell with many newer rows costs a reseek, not a walk over them.
+#[implement(Service)]
+pub fn chain_full<'a>(
+	&'a self,
+	room_id: &RoomId,
+	position: u64,
+) -> impl Stream<Item = Result<(TypeStateKey, ShortEventId)>> + Send + use<'a> {
+	let prefix = key_buf::<RoomPrefix<'_>>((room_id, Interfix));
+
+	self.db
+		.roomcellposition_shorteventid
+		.raw_stream_prefix_runs(&prefix, [position; 2], present_cell)
+		.ready_try_filter_map(Ok)
+}
+
 fn present_state_key((key, value): KeyVal<'_>) -> Result<Option<(StateKey, ShortEventId)>> {
 	let (_, _, state_key, _) = deserialize_key::<MainKey<'_>>(key)?;
 
 	Ok(decode_cell(value)?.map(|event| (state_key.into(), event)))
+}
+
+fn present_cell((key, value): KeyVal<'_>) -> Result<Option<(TypeStateKey, ShortEventId)>> {
+	let (_, event_type, state_key, _) = deserialize_key::<MainKey<'_>>(key)?;
+
+	Ok(decode_cell(value)?.map(|event| ((event_type.into(), state_key.into()), event)))
 }

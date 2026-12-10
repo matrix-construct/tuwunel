@@ -1,17 +1,18 @@
 use std::iter::once;
 
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_database::{Interfix, serialize_key};
-use tuwunel_matrix::{ShortEventId, StateKey};
+use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use crate::{
 	rooms::manifold::{
 		Service,
 		key::{MainKey, Position, TypePrefix},
+		meta::Kind,
 		tests::{
-			oracle::{Edit, Oracle, TYPES, set, unset},
+			oracle::{Edit, Oracle, STATE_KEYS, TYPES, set, unset},
 			rows::store,
 		},
 	},
@@ -200,6 +201,121 @@ async fn type_scans_read_one_type_at_a_position() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn full_state_at_every_position() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let manifold = &fixture.services.manifold;
+	let room_id = room_id!("!e:x");
+	let runs = (300..400)
+		.step_by(2)
+		.enumerate()
+		.map(|(version, position)| (position, run_edits(version, position)))
+		.chain(once((400, vec![unset(MEMBER, "a")])))
+		.fold(Oracle::new(room_id), chained);
+
+	let interleaved = (301..400)
+		.step_by(2)
+		.map(|position| (position, interleaved_edits(position)))
+		.fold(Oracle::new(room_id!("!e:x.y")), chained);
+
+	store(manifold, &runs)?;
+	store(manifold, &interleaved)?;
+	put_main(manifold, &RawRow {
+		room_id,
+		kind: MEMBER,
+		state_key: "z",
+		position: 402,
+		value: &[0x5A],
+	})?;
+
+	put_undecodable(manifold, room_id, MEMBER, 402)?;
+
+	let damage = [
+		(402, stored(&[MEMBER.as_bytes(), b"z"])),
+		(402, stored(&[MEMBER.as_bytes(), &[LEAD]])),
+	];
+
+	let cases = [(&runs, &damage[..]), (&interleaved, &[][..])]
+		.into_iter()
+		.cartesian_product(299..=403);
+
+	for ((oracle, damage), position) in cases {
+		let room_id = oracle.room_id();
+		let read = collected(full_scan(manifold, room_id, position)).await;
+		let expected = expected_full(oracle, position, damage);
+
+		assert_eq!(read, expected, "{room_id}'s full state at {position}");
+	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn chain_reads_match_random_histories() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let manifold = &fixture.services.manifold;
+	let histories = [
+		Oracle::random(room_id!("!g:x"), 1001, 1, 200),
+		Oracle::random(room_id!("!h:x"), 1002, 2, 200),
+	];
+
+	histories
+		.iter()
+		.try_for_each(|oracle| store(manifold, oracle))?;
+
+	let chain_versions = histories.iter().flat_map(|oracle| {
+		oracle
+			.handles()
+			.filter(move |&handle| oracle.kind(handle) == Kind::Chain)
+			.map(move |handle| (oracle, handle))
+	});
+
+	for (oracle, handle) in chain_versions {
+		reads_match(manifold, oracle, handle).await?;
+	}
+
+	Ok(())
+}
+
+async fn reads_match(manifold: &Service, oracle: &Oracle, handle: u64) -> Result {
+	let room_id = oracle.room_id();
+	let full: Vec<_> = manifold
+		.chain_full(room_id, handle)
+		.try_collect()
+		.await?;
+
+	assert_eq!(full, oracle.full(handle), "{room_id}'s full state at {handle}");
+
+	for kind in TYPES {
+		let event_type = StateEventType::from(kind);
+		let of_type: Vec<_> = manifold
+			.chain_type(room_id, &event_type, handle)
+			.try_collect()
+			.await?;
+
+		assert_eq!(of_type, oracle.of_type(handle, kind), "{room_id}'s {kind} cells at {handle}");
+	}
+
+	for (kind, state_key) in TYPES.into_iter().cartesian_product(STATE_KEYS) {
+		let event_type = StateEventType::from(kind);
+		let read = manifold
+			.chain_get(room_id, &event_type, state_key, handle)
+			.await?;
+
+		let expected = oracle.get(handle, kind, state_key);
+
+		assert_eq!(read, expected, "{room_id} reads {kind} {state_key:?} at {handle}");
+	}
+
+	Ok(())
+}
+
 fn chained(mut oracle: Oracle, (position, edits): (u64, Vec<Edit>)) -> Oracle {
 	oracle.chain(position, &edits);
 	oracle
@@ -223,6 +339,42 @@ fn point_versions(room_id: &RoomId, positions: &[u64], offset: ShortEventId) -> 
 		.copied()
 		.zip(versions)
 		.fold(Oracle::new(room_id), chained)
+}
+
+/// Returns the edits of the `version`th of fifty versions.
+///
+/// One cell is set in every version, one in the first seventeen, one in the
+/// first sixteen and three in the first only, so a full scan meets runs of one
+/// row, of the reseek bound, of one more than it, and of fifty.
+fn run_edits(version: usize, position: u64) -> Vec<Edit> {
+	let first = version == 0;
+	let in_seventeen = version < 17;
+	let in_sixteen = version < 16;
+
+	[
+		Some(set(MEMBER, "d", event_at(position, 0))),
+		in_seventeen.then(|| set(MEMBER, "c", event_at(position, 1))),
+		in_sixteen.then(|| set(MEMBER, "b", event_at(position, 2))),
+		first.then(|| set(MEMBER, "a", event_at(position, 3))),
+		first.then(|| set(MEMBER_X, "a", event_at(position, 4))),
+		first.then(|| set(MEMBER, "", event_at(position, 5))),
+	]
+	.into_iter()
+	.flatten()
+	.collect()
+}
+
+fn interleaved_edits(position: u64) -> Vec<Edit> {
+	vec![
+		set(MEMBER, "a", event_at(position, 0)),
+		set(MEMBER, "b", event_at(position, 1)),
+		set(MEMBER_X, "a", event_at(position, 2)),
+	]
+}
+
+/// Returns an event distinct for every position and cell below ten.
+fn event_at(position: u64, cell: u64) -> ShortEventId {
+	position.saturating_mul(10).saturating_add(cell)
 }
 
 /// Writes a main-map row a writer never would, with any value bytes.
@@ -281,6 +433,17 @@ fn type_scan<'a>(
 	manifold.chain_type(&room_id, &event_type, position)
 }
 
+/// Returns a full-state scan that outlives the room id created here.
+fn full_scan<'a>(
+	manifold: &'a Service,
+	room_id: &RoomId,
+	position: u64,
+) -> impl Stream<Item = Result<(TypeStateKey, ShortEventId)>> + Send + 'a {
+	let room_id = room_id.to_owned();
+
+	manifold.chain_full(&room_id, position)
+}
+
 /// Collects a stream's items, each error as `None`.
 ///
 /// Each error is first shown not to read as an absence.
@@ -311,6 +474,29 @@ fn expected_type(
 		.unwrap_or_default()
 		.into_iter()
 		.map(|(state_key, event)| (stored(&[state_key.as_bytes()]), (state_key, event)));
+
+	in_stored_order(present, damaged_by(damage, position))
+}
+
+/// Returns a full-state scan's expected items at a position.
+///
+/// The oracle's cells, and as `None` each damaged row at or before the
+/// position, in stored order.
+fn expected_full(
+	oracle: &Oracle,
+	position: u64,
+	damage: &[Damage],
+) -> Vec<Option<(TypeStateKey, ShortEventId)>> {
+	let present = oracle
+		.chain_at(position)
+		.map(|handle| oracle.full(handle))
+		.unwrap_or_default()
+		.into_iter()
+		.map(|((event_type, state_key), event)| {
+			let names = stored(&[event_type.to_cow_str().as_bytes(), state_key.as_bytes()]);
+
+			(names, ((event_type, state_key), event))
+		});
 
 	in_stored_order(present, damaged_by(damage, position))
 }
