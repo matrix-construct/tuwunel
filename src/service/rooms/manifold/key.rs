@@ -135,15 +135,16 @@ pub fn decode_cell(value: &[u8]) -> Result<Option<ShortEventId>> {
 /// own extensions, and an empty state key last within its type.
 #[must_use]
 pub fn encoded_cmp((a_type, a_key): &TypeStateKey, (b_type, b_key): &TypeStateKey) -> Ordering {
-	terminated_cmp(a_type.to_cow_str().as_bytes(), b_type.to_cow_str().as_bytes())
-		.then_with(|| terminated_cmp(a_key.as_bytes(), b_key.as_bytes()))
+	name_cmp(&a_type.to_cow_str(), &b_type.to_cow_str()).then_with(|| name_cmp(a_key, b_key))
 }
 
-/// Compares two names as if each were followed by `0xFF`.
+/// Orders two names as their keys store them, each followed by `0xFF`.
 ///
 /// No UTF-8 byte reaches `0xFF`, so of two names where one extends the other,
 /// the shorter sorts last.
-fn terminated_cmp(a: &[u8], b: &[u8]) -> Ordering {
+#[must_use]
+pub fn name_cmp(a: &str, b: &str) -> Ordering {
+	let (a, b) = (a.as_bytes(), b.as_bytes());
 	let len = a.len().min(b.len());
 
 	a[..len]

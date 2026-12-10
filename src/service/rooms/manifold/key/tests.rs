@@ -8,7 +8,7 @@ use tuwunel_matrix::TypeStateKey;
 
 use super::{
 	GroupPrefix, GroupRunPrefix, GroupTypePrefix, IndexKey, MainKey, Position, RoomPrefix,
-	RunPrefix, SideKey, TypePrefix, decode_cell, encode_cell, encoded_cmp,
+	RunPrefix, SideKey, TypePrefix, decode_cell, encode_cell, encoded_cmp, name_cmp,
 };
 
 const MEMBER: &str = "m.room.member";
@@ -246,6 +246,20 @@ fn encoded_cmp_matches_stored_order() {
 
 	for (lesser, greater, message) in pairs {
 		assert_eq!(encoded_cmp(&cell(lesser), &cell(greater)), Ordering::Less, "{message}");
+	}
+}
+
+#[test]
+fn name_cmp_orders_names_as_stored() {
+	let cases = [
+		("aa", "a", Ordering::Less, "a name sorts before its prefix"),
+		("a", "", Ordering::Less, "the empty name sorts last"),
+		("a", "b", Ordering::Less, "names that differ compare bytewise"),
+		("", "", Ordering::Equal, "two empty names are equal"),
+	];
+
+	for (a, b, order, message) in cases {
+		assert_eq!(name_cmp(a, b), order, "{message}");
 	}
 }
 
