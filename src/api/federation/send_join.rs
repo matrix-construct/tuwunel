@@ -4,7 +4,8 @@ use futures::{
 	future::{join, join4},
 };
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, OwnedUserId, RoomId, RoomVersionId, ServerName,
+	UserId,
 	api::federation::membership::create_join_event,
 	events::{StateEventType, room::member::MembershipState},
 };
@@ -196,28 +197,27 @@ async fn create_join_event(
 		.await
 		.unwrap_or_default();
 
-	let state_ids = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.broad_filter_map(async |(ssk, event_id)| {
-			// An event whose state key cannot be read is kept.
-			if omit_members
-				&& let Ok((kind, sk)) = services.short.get_statekey_from_short(ssk).await
-				&& kind == StateEventType::RoomMember
-				&& let Ok(user_id) = sk.as_str().try_into()
-				&& joining_user != user_id
-				&& !heroes.contains(&user_id)
-			{
-				return None;
-			}
+	let omits = |user_id: &UserId| omits_member(user_id, &joining_user, &heroes);
 
-			Some(event_id)
-		})
-		.collect::<Vec<_>>()
-		.await
-		.into_iter()
-		.sorted_unstable()
-		.collect::<Vec<_>>();
+	// An event whose state key cannot be read is kept.
+	let state_ids = if omit_members {
+		services
+			.state_accessor
+			.state_full_event_ids_omitting_members(shortstatehash, omits)
+			.left_stream()
+	} else {
+		services
+			.state_accessor
+			.state_full_event_ids(shortstatehash)
+			.right_stream()
+	}
+	.collect()
+	.map(|ids: Vec<_>| {
+		ids.into_iter()
+			.sorted_unstable()
+			.collect::<Vec<_>>()
+	})
+	.await;
 
 	// MSC3706: Any events returned within state can be omitted from auth_chain.
 	let include_auth_event =
@@ -303,6 +303,14 @@ async fn validate_restricted_join(
 	Ok(())
 }
 
+/// Reports whether MSC3706 leaves a member's state event out of a partial-state
+/// join.
+///
+/// The joining user and the room's heroes keep theirs.
+fn omits_member(user_id: &UserId, joining_user: &UserId, heroes: &[OwnedUserId]) -> bool {
+	user_id != joining_user && !heroes.iter().any(|hero| hero == user_id)
+}
+
 /// Refuses a retried join whose user is no longer joined.
 ///
 /// A new join has already been authorized, so only a retry awaits the
@@ -367,10 +375,24 @@ fn signed(
 mod tests {
 	use std::future::ready;
 
-	use ruma::api::error::ErrorKind;
+	use ruma::{api::error::ErrorKind, user_id};
 	use tuwunel_core::{Err, Error, Result};
 
-	use super::check_join_result;
+	use super::{check_join_result, omits_member};
+
+	#[test]
+	fn msc3706_keeps_the_joiner_and_heroes() {
+		let joiner = user_id!("@joiner:example.com");
+		let hero = user_id!("@hero:example.com");
+		let heroes = [hero.to_owned()];
+
+		assert!(!omits_member(joiner, joiner, &heroes), "the joining user's event is omitted");
+		assert!(!omits_member(hero, joiner, &heroes), "a hero's event is omitted");
+		assert!(
+			omits_member(user_id!("@other:example.com"), joiner, &heroes),
+			"another member's event is kept"
+		);
+	}
 
 	#[tokio::test]
 	async fn only_join_retries_require_current_membership() -> Result {

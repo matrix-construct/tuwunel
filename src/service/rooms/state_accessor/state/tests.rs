@@ -6,9 +6,11 @@
 
 use std::sync::Arc;
 
-use futures::{StreamExt, TryStreamExt};
-use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType, room_id};
-use tuwunel_core::{Error, Result, at, config::Figment, utils::IterStream};
+use futures::{Stream, StreamExt, TryStreamExt, future::join3};
+use ruma::{
+	EventId, OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id,
+};
+use tuwunel_core::{Error, Result, at, config::Figment, itertools::Itertools, utils::IterStream};
 
 use crate::{
 	Services,
@@ -98,27 +100,9 @@ async fn keyless_reads_cover_every_entry() -> Result {
 	];
 
 	let shortstatehash = snapshot(services, &cells).await?;
-	let shorteventid = services.short.get_shorteventid(unmapped).await?;
-	let shortstatekey = services
-		.short
-		.get_shortstatekey(&member, "@b:localhost")
-		.await?;
 
-	services.db["shorteventid_eventid"].del(shorteventid);
-	services.db["shortstatekey_statekey"].del(shortstatekey);
-
-	let event_id: Result<OwnedEventId> = services
-		.short
-		.get_eventid_from_short(shorteventid)
-		.await;
-
-	let state_key = services
-		.short
-		.get_statekey_from_short(shortstatekey)
-		.await;
-
-	assert!(event_id.is_err(), "the topic's event ID still resolves");
-	assert!(state_key.is_err(), "@b's state key still resolves");
+	unmap_event(services, unmapped).await?;
+	unmap_key(services, &member, "@b:localhost").await?;
 
 	let entries: Vec<_> = accessor
 		.state_full_shortids(shortstatehash)
@@ -147,6 +131,59 @@ async fn keyless_reads_cover_every_entry() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn each_omitted_member_removes_one_occurrence() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let (member, pinned) = (StateEventType::RoomMember, StateEventType::RoomPinnedEvents);
+	let (joiner, hero) = (user_id!("@joiner:localhost"), user_id!("@hero:localhost"));
+	let (create, joined) = (event_id!("$create"), event_id!("$joiner"));
+	let (heroic, gone) = (event_id!("$hero"), event_id!("$gone"));
+	let (bad, twin) = (event_id!("$bad"), event_id!("$twin"));
+
+	// Keys intern in this order, so the unresolvable `@gone` precedes `@other`.
+	let cells = [
+		(&StateEventType::RoomCreate, "", create),
+		(&member, joiner.as_str(), joined),
+		(&member, hero.as_str(), heroic),
+		(&member, "@gone:localhost", gone),
+		(&member, "@other:localhost", event_id!("$other")),
+		(&member, "not-a-user", bad),
+		(&StateEventType::RoomTopic, "", event_id!("$unmapped")),
+		(&member, "@twin:localhost", twin),
+		(&member, "@twin2:localhost", twin),
+		(&pinned, "", twin),
+	];
+
+	let shortstatehash = snapshot(services, &cells).await?;
+
+	unmap_key(services, &member, "@gone:localhost").await?;
+	unmap_key(services, &pinned, "").await?;
+	unmap_event(services, event_id!("$unmapped")).await?;
+
+	let omit = |user_id: &UserId| user_id != joiner && user_id != hero;
+	let retained = accessor.state_full_event_ids_omitting_members(shortstatehash, omit);
+	let retained_all = accessor.state_full_event_ids_omitting_members(shortstatehash, |_| false);
+	let every = accessor.state_full_event_ids(shortstatehash);
+
+	let (retained, retained_all, every) =
+		join3(sorted(retained), sorted(retained_all), sorted(every)).await;
+
+	assert_eq!(
+		retained,
+		[bad, create, gone, heroic, joined, twin].map(ToOwned::to_owned),
+		"the read is not every resolvable event less one occurrence per omitted member"
+	);
+
+	assert_eq!(retained_all, every, "omitting no member is not the key-less read");
+
+	Ok(())
+}
+
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
 	let state: CompressedState = cells
 		.iter()
@@ -159,6 +196,53 @@ async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateH
 		.await;
 
 	save_room_state(services, room(), Arc::new(state)).await
+}
+
+/// Deletes a key's reverse mapping, keeping the forward one, so a read still
+/// finds the key's short ID but cannot resolve it.
+async fn unmap_key(services: &Services, event_type: &StateEventType, state_key: &str) -> Result {
+	let shortstatekey = services
+		.short
+		.get_shortstatekey(event_type, state_key)
+		.await?;
+
+	services.db["shortstatekey_statekey"].del(shortstatekey);
+
+	let resolved = services
+		.short
+		.get_statekey_from_short(shortstatekey)
+		.await;
+
+	assert!(resolved.is_err(), "the key ({event_type}, {state_key:?}) still resolves");
+	Ok(())
+}
+
+/// Deletes an event's reverse mapping, keeping the forward one, so a snapshot
+/// still holds the event's short ID but cannot resolve it.
+async fn unmap_event(services: &Services, event_id: &EventId) -> Result {
+	let shorteventid = services.short.get_shorteventid(event_id).await?;
+
+	services.db["shorteventid_eventid"].del(shorteventid);
+
+	let resolved: Result<OwnedEventId> = services
+		.short
+		.get_eventid_from_short(shorteventid)
+		.await;
+
+	assert!(resolved.is_err(), "{event_id} still resolves");
+	Ok(())
+}
+
+async fn sorted<EventIds>(event_ids: EventIds) -> Vec<OwnedEventId>
+where
+	EventIds: Stream<Item = OwnedEventId>,
+{
+	event_ids
+		.collect::<Vec<_>>()
+		.await
+		.into_iter()
+		.sorted_unstable()
+		.collect()
 }
 
 fn room() -> &'static RoomId { room_id!("!reads:localhost") }
