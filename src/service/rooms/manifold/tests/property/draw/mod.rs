@@ -4,17 +4,24 @@
 //! The write's draws come first and the checks' three after them, in a fixed
 //! order, so a seed replays the same steps.
 
+use ruma::{EventId, OwnedEventId};
 use tuwunel_core::implement;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{HOT, MEMBER, Op, Picks, Step, Workload, nth};
-use crate::rooms::manifold::tests::oracle::{Edit, STATE_KEYS, TYPES, cell};
+use crate::rooms::manifold::{
+	Prev,
+	meta::Kind,
+	tests::oracle::{Edit, STATE_KEYS, TYPES, cell},
+};
 
-const OPS: usize = 10;
+const OPS: usize = 20;
 const MAX_EDITS: usize = 3;
 const EVENTS_PER_SEED: u64 = 1_000_000;
 const EVENTS_PER_STEP: u64 = 8;
 const JOINER: u64 = 3;
+const MEMO: u64 = 3;
+
 /// Draws the step's write and the raw draws its checks pick handles with.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 pub(super) fn drawn(mut self) -> (Self, Op, Picks) {
@@ -30,15 +37,23 @@ pub(super) fn drawn(mut self) -> (Self, Op, Picks) {
 
 /// Draws a weighted write, chain cells most often.
 ///
-/// Of ten draws, six set a cell, two write a full state, and one each repeat
-/// or join.
+/// Of twenty draws, six set a cell, four branch, three settle a prev, two each
+/// write a full state or a group, and one each repeat, join or memo.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 fn op(&mut self) -> Op {
 	match self.rng.below(OPS) {
 		| 0..=5 => Op::Cell(self.hot_cell(), self.event(0)),
 		| 6 | 7 => Op::Full(self.edits(self.tail())),
 		| 8 => Op::Repeat(self.present()),
-		| _ => Op::Join(self.edits_or_none(self.tail()), self.event(JOINER)),
+		| 9 => Op::Join(self.edits_or_none(self.tail()), self.event(JOINER)),
+		| 12 => Op::Memo(self.edits_or_none(self.tail()), self.memo_id()),
+		| 13..=16 => Op::Branch(self.branch_base(), self.any_cell(), self.event(0)),
+		| 10 | 11 => {
+			let anchor = self.chain_handle();
+
+			Op::Group(anchor, self.edits_or_none(anchor))
+		},
+		| _ => self.prev_op(),
 	}
 }
 
@@ -101,6 +116,63 @@ fn present(&mut self) -> Option<(TypeStateKey, ShortEventId)> {
 		.below(state.len().saturating_mul(2).max(1));
 
 	state.into_iter().nth(drawn)
+}
+
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn memo_id(&self) -> OwnedEventId {
+	let memo = format!("$m{}:x", self.event(MEMO));
+
+	EventId::parse(memo).expect("a memo's ID parses")
+}
+
+/// Draws a recorded prev one time in four, once there is one, else a new prev
+/// over a drawn version with any cell, and the incoming event's cell.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn prev_op(&mut self) -> Op {
+	let recorded = self.rng.below(4) == 0;
+
+	if recorded && !self.records.is_empty() {
+		let drawn = self.rng.below(self.records.len());
+
+		return Op::Recorded(self.records[drawn].clone());
+	}
+
+	let prev = Prev {
+		event: self.event(0),
+		cell: self.any_cell(),
+		base: self.branch_base(),
+		after: None,
+	};
+
+	Op::Prev(prev, self.any_cell())
+}
+
+/// Draws a version to branch over, a side version half the time once there is
+/// one, so groups are often continued or copied.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn branch_base(&mut self) -> u64 {
+	let side = self.rng.below(2) == 0;
+
+	side.then(|| self.handle_of(|kind| kind != Kind::Chain))
+		.flatten()
+		.or_else(|| self.handle_of(|_| true))
+		.expect("a workload's room has a version")
+}
+
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn chain_handle(&mut self) -> u64 {
+	self.handle_of(|kind| kind == Kind::Chain)
+		.expect("a workload's room has a chain version")
+}
+
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn handle_of(&mut self, wanted: fn(Kind) -> bool) -> Option<u64> {
+	let oracle = &self.oracle;
+	let of = |&handle: &u64| wanted(oracle.kind(handle));
+	let count = oracle.handles().filter(of).count();
+	let any = count > 0;
+
+	any.then(|| nth(oracle.handles().filter(of), self.rng.below(count)))
 }
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]

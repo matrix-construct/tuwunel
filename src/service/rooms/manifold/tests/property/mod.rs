@@ -1,5 +1,5 @@
-//! A seeded workload writes one room's state through the chain writers,
-//! mirroring each write into an oracle.
+//! A seeded workload writes one room's state through every writer, mirroring
+//! each write into an oracle.
 //!
 //! After each step every version reads as the oracle says, the room's pointer
 //! has only risen, and every after-state an event's row records names a
@@ -8,16 +8,17 @@
 mod chain;
 mod checks;
 mod draw;
+mod side;
 
 use std::{fmt, sync::Arc};
 
 use futures::StreamExt;
-use ruma::{RoomId, room_id};
+use ruma::{OwnedEventId, RoomId, room_id};
 use tuwunel_core::{Result, config::Figment, implement, itertools::Itertools, utils::IterStream};
 use tuwunel_matrix::{ShortEventId, TypeStateKey, room::state::resolution::StateMap};
 
 use super::oracle::{Edit, Oracle, Seeded, TYPES, cell};
-use crate::{Services, test_utils::fixture};
+use crate::{Services, rooms::manifold::Prev, test_utils::fixture};
 
 const META: &str = "shortstatehash_statemeta";
 
@@ -72,6 +73,22 @@ enum Op {
 
 	/// A full state, then a member's join in the same write.
 	Join(Vec<Edit>, ShortEventId),
+
+	/// A chain version's state with edits, grouped on it.
+	Group(u64, Vec<Edit>),
+
+	/// The tail's state with edits, written ahead with a memo naming it.
+	Memo(Vec<Edit>, OwnedEventId),
+
+	/// A cell's event set over any version.
+	Branch(u64, TypeStateKey, ShortEventId),
+
+	/// A new prev's cell set over its before-state, with the incoming event's
+	/// cell.
+	Prev(Prev, TypeStateKey),
+
+	/// A prev whose row records its after-state already.
+	Recorded(Record),
 }
 
 /// The raw draws a step's checks reduce to handles once the step has written.
@@ -190,6 +207,11 @@ async fn wrote(self, op: Op) -> Self {
 		| Op::Full(edits) => self.full(edits).await,
 		| Op::Repeat(present) => self.repeat(present).await,
 		| Op::Join(edits, event) => self.join(edits, event).await,
+		| Op::Group(anchor, edits) => self.group(anchor, edits).await,
+		| Op::Memo(edits, memo) => self.memo(edits, memo).await,
+		| Op::Branch(base, cell, event) => self.branch(base, cell, event).await,
+		| Op::Prev(prev, incoming) => self.prev(prev, incoming).await,
+		| Op::Recorded(record) => self.recorded(record).await,
 	}
 }
 
