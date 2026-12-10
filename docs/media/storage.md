@@ -263,14 +263,16 @@ store_on_providers = []
 
 ## Importing media from a Conduit S3 bucket
 
-When migrating from Conduit (see [Deployment](../deploying.md)), media that lived
-in an S3 bucket rather than on local disk is imported on first boot, the same way
-filesystem-backed Conduit media is. Point Tuwunel at the source bucket with a
-named storage provider, and scope your destination so the import does not write
-back into it.
+This applies only if you are moving from Conduit (see
+[Deployment](../deploying.md)) and Conduit kept its media in an S3 bucket
+instead of on local disk. Tuwunel imports that media on first boot, the same way
+it imports filesystem-backed Conduit media. You name the source bucket as a
+storage provider, and you list only your destination in `storage_providers` so
+the import does not write back into the source.
 
 The example below imports a Conduit S3 bucket into Tuwunel's own S3 bucket. A
 local destination works the same way; only the destination provider differs.
+Add the settings to your Tuwunel configuration file before the first boot.
 
 ```toml
 [global.media]
@@ -283,10 +285,10 @@ storage_providers = ["media"]
 source_provider = "conduit_source"
 
 # Match where Conduit stored its originals; look at one object key in the
-# bucket before the first boot. A key that is the whole digest needs
-# directory_depth = 0. A key under nested prefixes, such as
-# ab/cd/<rest of the digest>, needs their count and length. Conduit's
-# default, two prefixes of two characters, is shown.
+# bucket before the first boot, leaving out the source's base_path (Conduit's
+# media.path). A key that is the whole digest needs directory_depth = 0. A key
+# under nested prefixes, such as ab/cd/<rest of the digest>, needs their count
+# and length. Conduit's default, two prefixes of two characters, is shown.
 directory_depth  = 2
 directory_length = 2
 
@@ -309,31 +311,27 @@ base_path = "media"   # Conduit's media.path prefix; omit if it had none
 ```
 
 On first boot Tuwunel reads each original from the source bucket and re-uploads
-it to the destination through its normal media path. The source object key is
-reconstructed from the content hash using `directory_depth` and
-`directory_length` from `[global.media.import.conduit]`, so those must match the
-source Conduit's `media.directory_structure`. If Conduit used a path prefix (its
-`media.path`), set the source provider's `base_path` to it.
+it to the destination through its normal media path. It rebuilds each source
+object key from the content hash using `directory_depth` and `directory_length`
+from `[global.media.import.conduit]`, so those must match the source Conduit's
+`media.directory_structure`. If Conduit used a path prefix (its `media.path`),
+set the source provider's `base_path` to it.
 
-A few things to know:
-
-- **Set `storage_providers` to the destination only.** Otherwise the
-  importer also writes a second copy of every file back into the read-only source
-  bucket. It is harmless (the key namespaces differ) but wasteful, and it
-  continues for normal uploads afterward.
-- **The import is a copy, not a move.** The source bucket is left untouched. Once
+- Set `storage_providers` to the destination only. Otherwise the importer also
+  writes a second copy of every file into the read-only source bucket, and keeps
+  doing so for normal uploads afterward. The copies are harmless, because the
+  key namespaces differ, but they waste space.
+- The import copies and does not move. The source bucket is left untouched. Once
   the migration completes and you have verified your media, remove the
-  `conduit_source` provider and the `[global.media.import.conduit]` section, then
-  delete the old objects from the source bucket whenever you like.
-- **A transient bucket error stops the import safely.** If the source bucket is
-  unreachable, Tuwunel retries a few times and then aborts startup with a clear
-  message rather than dropping media. Nothing is left half-migrated: fix the
-  bucket and restart, and the import resumes from the beginning. A genuinely
-  missing object (a metadata entry whose file was already deleted) is skipped, not
-  treated as an error.
-- **Thumbnails are regenerated, not imported.** Only original files are copied;
-  Tuwunel regenerates thumbnails on demand.
-- **For path-style requests** (Conduit's `bucket_use_path = true`), set
+  `conduit_source` provider and the `[global.media.import.conduit]` section. You
+  can then delete the old objects from the source bucket whenever you like.
+- If the source bucket is unreachable, Tuwunel retries a few times, then stops
+  startup with an error message instead of dropping media. Nothing is left
+  half-migrated. Fix the bucket and restart, and the import resumes from the
+  beginning. A genuinely missing object (a metadata entry whose file was already
+  deleted) is skipped and is not an error.
+- Only original files are copied. Tuwunel regenerates thumbnails on demand.
+- If Conduit used path-style requests (`bucket_use_path = true`), set
   `use_vhost_request = false` on the source provider.
 
 ## Storage admin commands
