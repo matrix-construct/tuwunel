@@ -282,9 +282,11 @@ storage_providers = ["media"]
 # Name the provider the importer reads Conduit's originals from.
 source_provider = "conduit_source"
 
-# Match Conduit's media.directory_structure. The default Deep { length = 2,
-# depth = 2 } is shown; for a flat layout (Conduit v0.10.0) set
-# directory_depth = 0.
+# Match where Conduit stored its originals; look at one object key in the
+# bucket before the first boot. A key that is the whole digest needs
+# directory_depth = 0. A key under nested prefixes, such as
+# ab/cd/<rest of the digest>, needs their count and length. Conduit's
+# default, two prefixes of two characters, is shown.
 directory_depth  = 2
 directory_length = 2
 

@@ -67,9 +67,15 @@ A Conduit source may need media settings, all in the
 `[global.media.import.conduit]` section of your configuration file:
 
 - If Conduit used the content-addressed media layout, set `directory_depth` and
-  `directory_length` to match its `media.directory_structure`. Conduit v0.10.0
-  stored media flat, so use `directory_depth = 0`. Conduit v0.10.1 and later
-  shard it, which is the default.
+  `directory_length` to match where it stored its files. Before the first boot,
+  look at one file in Conduit's media directory. The import runs once and skips
+  any file it does not find at the expected path.
+  - A file named by its whole digest, directly in the media directory, needs
+    `directory_depth = 0`.
+  - A file under nested folders, such as `ab/cd/<rest of the digest>`, needs the
+    number of folders as `directory_depth` and the length of each folder name as
+    `directory_length`. The default is two folders of two characters, which
+    matches Conduit's default.
 - If media lived outside `<database_path>/media`, set `source_path`. If it lived
   in an S3 bucket, see
   [importing media from a Conduit S3 bucket](media/storage.md#importing-media-from-a-conduit-s3-bucket).
@@ -80,9 +86,8 @@ functional server. NAT hairpinning or split-horizon DNS may be needed for
 internal clients that need to reach the same domain.
 
 **Container images are minimal.** Docker and Podman images contain only the
-binary, a minimal init (tini), and CA certificates — no shell. If you need to
-inspect a running container you will need to `exec` into it using the binary
-directly.
+binary, a minimal init (tini), and CA certificates. They have no shell. To
+inspect a running container, `exec` into it using the binary directly.
 
 **Rootless Podman requires linger.** Without `loginctl enable-linger`, rootless
 containers stop when the user logs out. The [Podman guide](deploying/podman-systemd.md)
