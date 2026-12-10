@@ -14,6 +14,7 @@ use self::{
 	rows::store,
 };
 use super::{
+	Service, Version,
 	index::Changed,
 	key::{IndexKey, MainKey, Position, SideKey},
 	meta::{Kind, Meta, TailKey, decode_tail},
@@ -357,4 +358,19 @@ pub(crate) fn damage_checked<T>(item: Result<T>) -> Option<T> {
 		assert!(!error.is_not_found(), "damage reads as an error, never an absence: {error}");
 	})
 	.ok()
+}
+
+/// Resolves a stored handle.
+///
+/// A failed read or an undecodable meta row is the test's error.
+///
+/// # Panics
+///
+/// A handle with no meta row.
+pub(crate) async fn version_of(manifold: &Service, handle: u64) -> Result<Version> {
+	manifold
+		.resolve(handle)
+		.await
+		.transpose()
+		.expect("every stored handle has a meta row")
 }

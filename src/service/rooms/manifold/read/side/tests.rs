@@ -6,13 +6,14 @@ use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use crate::{
 	rooms::manifold::{
-		Service, Version,
+		Service,
 		key::{Position, SideKey},
 		meta::Kind,
 		tests::{
 			collected, damage_checked,
 			oracle::{Oracle, STATE_KEYS, TYPES, cell, set, unset},
 			rows::store,
+			version_of,
 		},
 	},
 	test_utils::fixture,
@@ -227,14 +228,6 @@ async fn type_at<'a>(
 	let event_type = StateEventType::from(kind);
 
 	Ok(manifold.version_type(&version, &event_type))
-}
-
-async fn version_of(manifold: &Service, handle: u64) -> Result<Version> {
-	manifold
-		.resolve(handle)
-		.await
-		.transpose()
-		.expect("every stored handle has a meta row")
 }
 
 /// Builds two chain versions and five side versions over them.
