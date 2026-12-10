@@ -7,16 +7,18 @@
 use tuwunel_core::implement;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{HOT, MEMBER, Op, Picks, Step, Workload};
-use crate::rooms::manifold::tests::oracle::{STATE_KEYS, TYPES, cell};
+use super::{HOT, MEMBER, Op, Picks, Step, Workload, nth};
+use crate::rooms::manifold::tests::oracle::{Edit, STATE_KEYS, TYPES, cell};
 
+const OPS: usize = 10;
+const MAX_EDITS: usize = 3;
 const EVENTS_PER_SEED: u64 = 1_000_000;
 const EVENTS_PER_STEP: u64 = 8;
-/// Draws the step's write, a cell, and the raw draws its checks pick handles
-/// with.
+const JOINER: u64 = 3;
+/// Draws the step's write and the raw draws its checks pick handles with.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 pub(super) fn drawn(mut self) -> (Self, Op, Picks) {
-	let op = Op::Cell(self.hot_cell(), self.event(0));
+	let op = self.op();
 	let picks = Picks {
 		other: self.rng.next(),
 		from: self.rng.next(),
@@ -24,6 +26,20 @@ pub(super) fn drawn(mut self) -> (Self, Op, Picks) {
 	};
 
 	(self, op, picks)
+}
+
+/// Draws a weighted write, chain cells most often.
+///
+/// Of ten draws, six set a cell, two write a full state, and one each repeat
+/// or join.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn op(&mut self) -> Op {
+	match self.rng.below(OPS) {
+		| 0..=5 => Op::Cell(self.hot_cell(), self.event(0)),
+		| 6 | 7 => Op::Full(self.edits(self.tail())),
+		| 8 => Op::Repeat(self.present()),
+		| _ => Op::Join(self.edits_or_none(self.tail()), self.event(JOINER)),
+	}
 }
 
 /// Draws the hot cell half the time, so its chain run outgrows the run
@@ -34,6 +50,57 @@ fn hot_cell(&mut self) -> TypeStateKey {
 		| 0 => cell(MEMBER, HOT),
 		| _ => self.any_cell(),
 	}
+}
+
+/// Draws edits to a version, none one time in four, so the version's own state
+/// is written.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn edits_or_none(&mut self, base: u64) -> Vec<Edit> {
+	match self.rng.below(4) {
+		| 0 => Vec::new(),
+		| _ => self.edits(base),
+	}
+}
+
+/// Draws one to three edits to a version: each sets any cell to a new event,
+/// or one time in four removes a cell the version holds.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn edits(&mut self, base: u64) -> Vec<Edit> {
+	let count = self.rng.below(MAX_EDITS).saturating_add(1);
+
+	(0..)
+		.take(count)
+		.map(|index| match self.rng.below(4) {
+			| 0 => (self.held_cell(base), None),
+			| _ => (self.any_cell(), Some(self.event(index))),
+		})
+		.collect()
+}
+
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn held_cell(&mut self, base: u64) -> TypeStateKey {
+	let held = self.oracle.full(base);
+
+	match held.len() {
+		| 0 => self.any_cell(),
+		| count => {
+			let drawn = self.rng.below(count);
+
+			nth(held.into_iter().map(|(cell, _)| cell), drawn)
+		},
+	}
+}
+
+/// Draws a present cell of the tail with its event half the time, else none,
+/// for the tail's own state.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+fn present(&mut self) -> Option<(TypeStateKey, ShortEventId)> {
+	let state = self.oracle.full(self.tail());
+	let drawn = self
+		.rng
+		.below(state.len().saturating_mul(2).max(1));
+
+	state.into_iter().nth(drawn)
 }
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]

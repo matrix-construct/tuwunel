@@ -1,15 +1,16 @@
-//! A step that draws a chain write sets a cell.
+//! A step that draws a chain write sets a cell, writes a full state, repeats
+//! the tail, or writes a full state and a join together.
 //!
-//! It mirrors its intended edit into the oracle at the handle it predicts, and
-//! checks the prepared rows against the oracle's before staging them.
+//! Each mirrors its intended edits into the oracle at the handles it predicts,
+//! and checks the prepared rows against the oracle's before staging them.
 
-use std::sync::Arc;
+use std::{iter::once, sync::Arc};
 
 use tuwunel_core::{Result, implement};
 use tuwunel_database::Txn;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{META, Record, Step, Workload, succeeded};
+use super::{MEMBER, META, Record, Step, Workload, cells, edited, state_at, succeeded};
 use crate::{
 	Services,
 	rooms::{
@@ -17,7 +18,7 @@ use crate::{
 			Chained, Handles, Prepared, Staged,
 			key::key_buf,
 			tests::{
-				oracle::Oracle,
+				oracle::{Edit, Oracle, cell},
 				writer::{chain_of, executed},
 			},
 		},
@@ -61,6 +62,162 @@ pub(super) async fn cell(self, cell: TypeStateKey, event: ShortEventId) -> Self 
 	assert_eq!(handles[..], [position], "{at}: the cell is staged at {position}");
 
 	Self { oracle, ..self }.recorded_by(record)
+}
+
+/// Prepares the tail's state with edits as a full state and stages it.
+///
+/// Edits that leave the tail's state as it was keep the tail, and nothing is
+/// staged.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn full(self, edits: Vec<Edit>) -> Self {
+	let (services, at) = (self.services, self.at);
+	let room_id = self.oracle.room_id().to_owned();
+	let tail = self.tail();
+	let state = edited(&self.oracle, tail, &edits);
+	let kept = state == state_at(&self.oracle, tail);
+	let position = self.next();
+	let oracle = match kept {
+		| true => self.oracle,
+		| false => chain_of(self.oracle, position, &edits),
+	};
+
+	let state_lock = services.state.mutex.lock(&room_id).await;
+	let prepared = services
+		.manifold
+		.prepare_full(&room_id, cells(&state))
+		.await;
+
+	if kept {
+		assert!(
+			matches!(prepared, Ok(Prepared::Kept(handle)) if handle == tail),
+			"{at}: the tail's own state keeps {tail}: {prepared:?}"
+		);
+
+		return Self { oracle, ..self };
+	}
+
+	let chained = chained(prepared, &oracle, position, at);
+	let handles = committed(services, at, [chained], None, &state_lock).await;
+
+	drop(state_lock);
+
+	assert_eq!(handles[..], [position], "{at}: the full state is staged at {position}");
+
+	Self { oracle, ..self }
+}
+
+/// Prepares an event the tail already holds, or the tail's own state.
+///
+/// Either keeps the tail's handle and draws no count.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn repeat(self, present: Option<(TypeStateKey, ShortEventId)>) -> Self {
+	let (services, at) = (self.services, self.at);
+	let manifold = &services.manifold;
+	let room_id = self.oracle.room_id();
+	let tail = self.tail();
+	let pending = services.globals.pending_count().end;
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let prepared = match &present {
+		| Some(((kind, state_key), event)) =>
+			manifold
+				.prepare_cell(room_id, kind, state_key, *event)
+				.await,
+		| None => {
+			let state = state_at(&self.oracle, tail);
+
+			manifold
+				.prepare_full(room_id, cells(&state))
+				.await
+		},
+	};
+
+	drop(state_lock);
+
+	assert!(
+		matches!(prepared, Ok(Prepared::Kept(handle)) if handle == tail),
+		"{at}: a repeat of {present:?} keeps {tail}: {prepared:?}"
+	);
+
+	assert_eq!(services.globals.pending_count().end, pending, "{at}: a repeat draws no count");
+
+	self
+}
+
+/// Prepares a full state, then a member's join over it, and stages both in one
+/// write with the join's row.
+///
+/// A full state equal to the tail's keeps it, and the join alone is staged over
+/// the tail.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+pub(super) async fn join(self, edits: Vec<Edit>, event: ShortEventId) -> Self {
+	let (services, at) = (self.services, self.at);
+	let manifold = &services.manifold;
+	let room_id = self.oracle.room_id().to_owned();
+	let tail = self.tail();
+	let state = edited(&self.oracle, tail, &edits);
+	let kept = state == state_at(&self.oracle, tail);
+	let position = self.next();
+	let (before, after) = match kept {
+		| true => (tail, position),
+		| false => (position, position.saturating_add(1)),
+	};
+
+	let joiner = cell(MEMBER, &format!("@j{event}"));
+	let record = Record {
+		writer: "a join's",
+		event,
+		cell: joiner.clone(),
+		before,
+		after,
+	};
+
+	let oracle = match kept {
+		| true => self.oracle,
+		| false => chain_of(self.oracle, position, &edits),
+	};
+
+	let oracle = chain_of(oracle, after, &[(joiner.clone(), Some(event))]);
+	let state_lock = services.state.mutex.lock(&room_id).await;
+	let prepared = manifold
+		.prepare_full(&room_id, cells(&state))
+		.await;
+
+	let prepared = succeeded(prepared, format_args!("{at}: the join's full state"));
+	let (kind, state_key) = &joiner;
+	let second = manifold
+		.prepare_next(&room_id, &prepared, kind, state_key, event)
+		.await;
+
+	let second = match second {
+		| Ok(Some(second)) if second.changes() == oracle.rows(after) => second,
+		| second => panic!("{at}: the join prepares its row at {after}: {second:?}"),
+	};
+
+	let first = match kept {
+		| false => Some(chained(Ok(prepared), &oracle, position, at)),
+		| true => {
+			assert!(
+				matches!(prepared, Prepared::Kept(handle) if handle == tail),
+				"{at}: the join's full state keeps {tail}: {prepared:?}"
+			);
+
+			None
+		},
+	};
+
+	let versions = first.into_iter().chain(once(second));
+	let handles = committed(services, at, versions, Some(&record), &state_lock).await;
+
+	drop(state_lock);
+
+	let staged: Handles = [before, after]
+		.into_iter()
+		.filter(|&handle| handle != tail)
+		.collect();
+
+	assert_eq!(handles, staged, "{at}: the join stages its versions");
+
+	Self { oracle, ..self }.recorded_by(Some(record))
 }
 
 /// Stages chain versions with an event's row, if any, and commits them while a
