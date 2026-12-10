@@ -1,3 +1,4 @@
+mod rows;
 mod versions;
 
 use std::collections::BTreeMap;
@@ -5,11 +6,14 @@ use std::collections::BTreeMap;
 use futures::TryFutureExt;
 use ruma::RoomId;
 use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::{KeyBuf, serialize_key};
+use tuwunel_matrix::TypeStateKey;
 
 use super::{versions::META, walk};
 use crate::{
 	Services,
 	rooms::manifold::{
+		key::{MainKey, Position, SideKey},
 		meta::{Kind, Meta},
 		tests::{oracle::Oracle, rows::store},
 	},
@@ -50,4 +54,21 @@ fn restore_meta(services: &Services, oracle: &Oracle, handle: u64) {
 
 fn put_meta(services: &Services, handle: u64, room_id: &RoomId, kind: Kind) {
 	services.db[META].insert(&handle.to_be_bytes(), Meta { room_id, kind }.encode());
+}
+
+fn main_key(room_id: &RoomId, (kind, state_key): &TypeStateKey, position: u64) -> Result<KeyBuf> {
+	let key: MainKey<'_> = (room_id, &kind.to_cow_str(), state_key, Position(position));
+
+	serialize_key(key)
+}
+
+fn side_key(
+	room_id: &RoomId,
+	group: u64,
+	(kind, state_key): &TypeStateKey,
+	position: u64,
+) -> Result<KeyBuf> {
+	let key: SideKey<'_> = (room_id, group, &kind.to_cow_str(), state_key, Position(position));
+
+	serialize_key(key)
 }
