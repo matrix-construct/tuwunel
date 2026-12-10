@@ -436,15 +436,15 @@ fn oracle_at(oracle: &Oracle, handle: u64) -> At {
 /// They are every pair among every seventh handle, and each handle with its
 /// predecessor both ways.
 fn sweep(oracle: &Oracle) -> impl Iterator<Item = (u64, u64)> + '_ {
-	let sevenths: Vec<_> = oracle.handles().step_by(7).collect();
+	let sevenths = oracle.handles().step_by(7).collect_vec();
 	let neighbours = oracle
 		.handles()
 		.tuple_windows()
 		.flat_map(|(a, b)| [(a, b), (b, a)]);
 
-	sevenths
-		.clone()
-		.into_iter()
+	oracle
+		.handles()
+		.step_by(7)
 		.cartesian_product(sevenths)
 		.chain(neighbours)
 }
