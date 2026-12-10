@@ -80,7 +80,10 @@ pub(crate) use self::{
 	},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
-	watch::{Row as WatchedRow, aggregate_count, joined_position, one_write, readable},
+	watch::{
+		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,
+		joined_position, one_write, readable,
+	},
 };
 use crate::{
 	Services,
