@@ -1,25 +1,37 @@
 use std::{
+	iter::once,
 	str::FromStr,
 	sync::Arc,
 	time::{Duration, UNIX_EPOCH},
 };
 
-use futures::future::join;
+use futures::{TryFutureExt, TryStreamExt, future::join};
 use ruma::{
-	RoomId, UInt, UserId,
+	EventId, RoomId, UInt, UserId,
 	api::federation::space::SpaceHierarchyParentSummary,
 	event_id,
-	events::{StateEventType, room::member::MembershipState},
+	events::{
+		StateEventType, room::member::MembershipState, space::child::HierarchySpaceChildEvent,
+	},
 	owned_room_id, owned_server_name,
 	room::{JoinRuleSummary, RestrictedSummary, RoomSummary},
-	room_id, server_name, user_id,
+	room_id,
+	serde::Raw,
+	server_name, user_id,
 };
-use serde_json::json;
+use serde_json::{Value as JsonValue, from_value, json};
 use tokio::{sync::Notify, task_local, time::timeout};
-use tuwunel_core::{Err, Result, config::Figment, err, utils::time::now};
+use tuwunel_core::{
+	Err, Result,
+	config::Figment,
+	err,
+	utils::{stream::IterStream, time::now},
+};
 use tuwunel_database::Json;
 
-use super::{Accessibility, Identifier, PaginationToken, get_parent_children_via};
+use super::{
+	Accessibility, Identifier, PaginationToken, get_parent_children_via, local::sort_children,
+};
 use crate::{
 	Services,
 	rooms::spaces::{
@@ -27,9 +39,31 @@ use crate::{
 		federation::summary_matches_room,
 	},
 	test_utils::{
-		fixture, membership_update, pdu_json, set_room_state, store_outlier, with_state_key,
+		fixture, membership_update, pdu_json, set_room_state, store_outlier, with_field,
+		with_state_key,
 	},
 };
+
+/// A state event to seed: its type, ID, state key, `origin_server_ts` and
+/// content.
+///
+/// Each becomes a stored outlier and one cell of the seeded snapshot.
+type Seed<'a> = (StateEventType, &'a EventId, &'a str, u64, JsonValue);
+
+/// A child of the order tests: its event ID, state key, `origin_server_ts` and
+/// `order`.
+///
+/// The children's fields disagree, so each part of the spec's order decides
+/// some pair of them.
+type Child = (&'static EventId, &'static str, u64, Option<&'static str>);
+
+const SPEC_ORDER: [&str; 5] = [
+	"!c3:localhost",
+	"!c1:localhost",
+	"!c5:localhost",
+	"!c0:localhost",
+	"!c2:localhost",
+];
 
 struct AccessControl {
 	reached: Notify,
@@ -192,24 +226,48 @@ async fn seed_local_summary(services: &Services, room: &RoomId, sender: &UserId)
 		"deny": ["blocked.example"],
 		"allow_ip_literals": false,
 	});
+
 	let events = [
-		(StateEventType::RoomName, name_id, json!({"name": "local"})),
-		(StateEventType::RoomJoinRules, rules_id, json!({"join_rule": "invite"})),
-		(StateEventType::RoomServerAcl, acl_id, acl),
+		(StateEventType::RoomName, name_id, "", 1, json!({"name": "local"})),
+		(StateEventType::RoomJoinRules, rules_id, "", 1, json!({"join_rule": "invite"})),
+		(StateEventType::RoomServerAcl, acl_id, "", 1, acl),
 	];
 
-	let mut compressed = Vec::with_capacity(events.len());
+	seed_state(services, room, sender, &events).await
+}
 
-	for (event_type, event_id, content) in events {
-		let event = with_state_key(pdu_json(event_id, room, sender, &event_type, &content), "");
+/// Stores each event as an outlier and installs them as the room's current
+/// state.
+///
+/// The first event anchors the snapshot.
+async fn seed_state(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	events: &[Seed<'_>],
+) -> Result {
+	let Some((_, anchor, ..)) = events.first() else {
+		return Err!("no event anchors the state");
+	};
 
-		compressed.push(store_outlier(services, &event_type, "", event_id, event).await?);
-	}
+	let state = events
+		.iter()
+		.try_stream()
+		// Serial, so the state keys intern in the order given.
+		.and_then(async |(event_type, event_id, state_key, origin_server_ts, content)| {
+			let event = pdu_json(event_id, room, sender, event_type, content);
+			let event = with_field(event, "origin_server_ts", json!(origin_server_ts));
+			let event = with_state_key(event, state_key);
 
-	let state = Arc::new(compressed.into_iter().collect());
+			store_outlier(services, event_type, state_key, event_id, event).await
+		})
+		.try_collect()
+		.map_ok(Arc::new)
+		.await?;
+
 	let hash = services
 		.state
-		.set_event_state(name_id, room, state)
+		.set_event_state(anchor, room, state)
 		.await?;
 
 	set_room_state(services, room, hash).await;
@@ -389,6 +447,123 @@ async fn install_changed_summary(services: &Services, room: &RoomId, sender: &Us
 }
 
 #[tokio::test]
+async fn local_summary_orders_children_by_the_spec() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!space:localhost");
+	let user = user_id!("@member:localhost");
+	let rules_id = event_id!("$space-rules:localhost");
+	let rules = (StateEventType::RoomJoinRules, rules_id, "", 1, json!({"join_rule": "public"}));
+	let events: Vec<_> = once(rules)
+		.chain(children().map(child_seed))
+		.collect();
+
+	seed_state(services, room, user, &events).await?;
+	transition(services, room, user, MembershipState::Join).await?;
+
+	let summarize = async || {
+		let result = services
+			.spaces
+			.get_summary_and_children_local(room, &Identifier::UserId(user))
+			.await?;
+
+		let Accessibility::Accessible(summary) = result else {
+			return Err!("the public space was inaccessible");
+		};
+
+		state_keys(&summary.children_state)
+	};
+
+	// The first summary is built and cached; the cache serves the second.
+	let built = summarize().await?;
+
+	assert_eq!(built, SPEC_ORDER);
+
+	let cached = summarize().await?;
+
+	assert_eq!(cached, SPEC_ORDER);
+
+	Ok(())
+}
+
+/// Returns the order tests' children in the order the store interns them,
+/// which is not the spec's.
+fn children() -> [Child; 5] {
+	[
+		(event_id!("$c2:localhost"), "!c2:localhost", 10, None),
+		(event_id!("$c0:localhost"), "!c0:localhost", 10, None),
+		(event_id!("$c1:localhost"), "!c1:localhost", 30, Some("b")),
+		(event_id!("$c5:localhost"), "!c5:localhost", 5, None),
+		(event_id!("$c3:localhost"), "!c3:localhost", 50, Some("a")),
+	]
+}
+
+fn child_seed((event_id, state_key, origin_server_ts, order): Child) -> Seed<'static> {
+	let content = child_content(order);
+
+	(StateEventType::SpaceChild, event_id, state_key, origin_server_ts, content)
+}
+
+fn child_content(order: Option<&str>) -> JsonValue {
+	json!({"via": ["localhost"], "order": order})
+}
+
+fn state_keys(children: &[Raw<HierarchySpaceChildEvent>]) -> Result<Vec<String>> {
+	children
+		.iter()
+		.map(|child| {
+			child
+				.get_field("state_key")?
+				.ok_or_else(|| err!("a child has no state key"))
+		})
+		.collect()
+}
+
+#[test]
+fn children_sort_by_the_spec_malformed_first() -> Result {
+	let malformed = ["!bad1:localhost", "!bad0:localhost"]
+		.map(|state_key| child_event(state_key, 1, &json!({})));
+
+	let children = children()
+		.into_iter()
+		.map(|(_, state_key, origin_server_ts, order)| {
+			child_event(state_key, origin_server_ts, &child_content(order))
+		})
+		.chain(malformed)
+		.collect::<Result<Vec<_>>>()?;
+
+	let reversed = children.iter().rev().cloned().collect();
+	let expected: Vec<_> = ["!bad0:localhost", "!bad1:localhost"]
+		.into_iter()
+		.chain(SPEC_ORDER)
+		.collect();
+
+	assert_eq!(state_keys(&sort_children(children))?, expected);
+	assert_eq!(state_keys(&sort_children(reversed))?, expected);
+
+	Ok(())
+}
+
+fn child_event(
+	state_key: &str,
+	origin_server_ts: u64,
+	content: &JsonValue,
+) -> Result<Raw<HierarchySpaceChildEvent>> {
+	let event = json!({
+		"type": "m.space.child",
+		"state_key": state_key,
+		"sender": "@member:localhost",
+		"origin_server_ts": origin_server_ts,
+		"content": content,
+	});
+
+	from_value(event).map_err(Into::into)
+}
+
+#[tokio::test]
 async fn child_access_respects_join_rule_and_membership() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
@@ -552,8 +727,7 @@ fn cache_provenance_is_backward_compatible() {
 		provenance: Provenance::Remote,
 	};
 
-	let round_trip: Cached =
-		serde_json::from_value(serde_json::to_value(&cached).unwrap()).unwrap();
+	let round_trip: Cached = from_value(serde_json::to_value(&cached).unwrap()).unwrap();
 
 	assert_eq!(round_trip.provenance, Provenance::Remote);
 }
