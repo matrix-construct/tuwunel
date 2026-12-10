@@ -1,13 +1,16 @@
 use std::{
 	collections::BTreeMap,
 	iter::{once, repeat_with},
-	sync::Arc,
+	sync::{
+		Arc,
+		atomic::{AtomicU64, Ordering::Relaxed},
+	},
 };
 
 use futures::{TryStreamExt, future::lazy};
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{
-	Result,
+	Error, Result,
 	config::Figment,
 	itertools::Itertools,
 	utils::{IterStream, result::NotFound},
@@ -21,7 +24,7 @@ use crate::{
 	rooms::{
 		manifold::{
 			At, Chained, Prepared, Service,
-			key::encoded_cmp,
+			key::{encoded_cmp, key_buf},
 			tests::{
 				oracle::{Edit, Oracle, STATE_KEYS, Seeded, TYPES, cell, set},
 				rows::store,
@@ -30,12 +33,14 @@ use crate::{
 		},
 		state::RoomMutexGuard,
 	},
-	test_utils::{ExpectedRow, expected_at_write, fixture},
+	test_utils::{ExpectedRow, WatchedRow, expected_at_write, fixture, one_write},
 };
 
 const POINTERS: &str = "roomid_shortstatehash";
+const META: &str = "shortstatehash_statemeta";
 
 const MEMBER: &str = TYPES[0];
+const CREATE: &str = "m.room.create";
 const JOINER: &str = "@j:x";
 const T: &str = "t";
 
@@ -123,6 +128,140 @@ async fn a_two_version_stage_points_at_the_last() -> Result {
 	let oracle = chain_of(oracle, p2, &[set(MEMBER, JOINER, 11)]);
 
 	assert_versions(manifold, &oracle).await
+}
+
+/// The oldest version's count stays unretired until the write that stages it
+/// is visible, for one version and for two.
+///
+/// A reader that follows the retired frontier must not pass the first version
+/// before its rows can be read.
+#[tokio::test]
+async fn the_first_count_is_held_until_the_write_commits() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+
+	let single = room_id!("!h:x");
+	let first = chained(prepared(manifold, single, CREATE, "", 1).await?);
+
+	held_until_written(services, single, vec![first]).await?;
+
+	let pair = room_id!("!h:x.y");
+	let first = prepared(manifold, pair, CREATE, "", 2).await?;
+	let second = joined(manifold, pair, &first).await?;
+
+	held_until_written(services, pair, vec![chained(first), second]).await
+}
+
+/// A version prepared against another pointer than the room's is refused
+/// before any count is drawn.
+///
+/// The pointer may have moved, been removed, or been set where there was none.
+/// A later version must also be prepared after the one staged before it, or the
+/// whole stage is refused.
+#[tokio::test]
+async fn a_moved_pointer_refuses_the_stage_before_any_count() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!m:x");
+	let c1 = position(services);
+	let c2 = position(services);
+	let oracle = chain_of(Oracle::new(room_id), c1, &[set(T, "a", 1)]);
+	let oracle = chain_of(oracle, c2, &[set(T, "a", 2)]);
+
+	store(manifold, &oracle)?;
+	point(services, room_id, c1).await;
+
+	let stale = chained(prepared(manifold, room_id, T, "b", 3).await?);
+
+	point(services, room_id, c2).await;
+	refused_before_a_count(services, room_id, vec![stale], "a moved pointer").await?;
+
+	assert_eq!(pointer(services, room_id).await?, Some(c2), "the pointer stays where it moved");
+
+	let over_c2 = chained(prepared(manifold, room_id, T, "b", 3).await?);
+
+	services.db[POINTERS].remove(room_id.as_bytes());
+	refused_before_a_count(services, room_id, vec![over_c2], "a removed pointer").await?;
+
+	let fresh = room_id!("!m:x.y");
+	let absent = chained(prepared(manifold, fresh, CREATE, "", 4).await?);
+
+	point(services, fresh, c2).await;
+	refused_before_a_count(services, fresh, vec![absent], "a pointer set since").await?;
+
+	point(services, room_id, c2).await;
+
+	let a = chained(prepared(manifold, room_id, T, "b", 5).await?);
+	let b = chained(prepared(manifold, room_id, T, "c", 6).await?);
+	let refusal = attempt(services, room_id, [a, b]).await;
+
+	assert!(refused(&refusal), "a second version over the tail: {refusal:?}");
+	assert_eq!(pointer(services, room_id).await?, Some(c2), "the pointer stays at the tail");
+
+	Ok(())
+}
+
+/// A drawn position that does not rise above its predecessor's is refused.
+///
+/// The first version's predecessor is the room's tail; a later version's is the
+/// version staged before it, so a second position above the tail but below the
+/// first's is refused too.
+#[tokio::test]
+async fn a_position_not_above_its_parent_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!r:x");
+	let tail = position(services);
+
+	store(manifold, &chain_of(Oracle::new(room_id), tail, &[set(T, "a", 1)]))?;
+	point(services, room_id, tail).await;
+
+	let version = chained(prepared(manifold, room_id, T, "b", 2).await?);
+	let drawn = services.globals.pending_count().end;
+
+	manifold.next_position.store(tail, Relaxed);
+
+	let refusal = attempt(services, room_id, [version]).await;
+
+	assert!(refused(&refusal), "a position at the tail: {refusal:?}");
+	assert_eq!(
+		services.globals.pending_count().end,
+		drawn.saturating_add(1),
+		"the refused version drew one count",
+	);
+
+	assert_eq!(pointer(services, room_id).await?, Some(tail), "the pointer stays at the tail");
+	assert_eq!(
+		manifold.resolve(drawn.saturating_add(1)).await?,
+		None,
+		"no version at the drawn count",
+	);
+
+	let first = prepared(manifold, room_id, T, "b", 3).await?;
+	let second = joined(manifold, room_id, &first).await?;
+
+	manifold
+		.next_position
+		.store(u64::MAX.saturating_sub(1), Relaxed);
+
+	let refusal = attempt(services, room_id, [chained(first), second]).await;
+
+	assert!(refused(&refusal), "a second position below the first's: {refusal:?}");
+	assert_eq!(pointer(services, room_id).await?, Some(tail), "the pointer stays at the tail");
+
+	Ok(())
 }
 
 /// Takes one step of the random walk and mirrors its version, if any.
@@ -218,6 +357,75 @@ async fn probed(
 	Ok(chain_of(oracle, position, edits))
 }
 
+/// Stages versions over one write and commits it while a probe on the first
+/// version's meta row checks that its count is not yet retired.
+///
+/// The count retires once the caller lets it go, and the frontier seen during
+/// the write stays below the first version.
+async fn held_until_written(
+	services: &Arc<Services>,
+	room_id: &RoomId,
+	versions: Vec<Chained>,
+) -> Result {
+	let (txn, staged, state_lock) = stage(services, room_id, versions).await?;
+	let first = staged.handles[0];
+	let last = staged.handles.last().copied();
+	let frontier = Arc::new(AtomicU64::new(u64::MAX));
+	let seen_frontier = frontier.clone();
+	let rows: [WatchedRow; 1] = [(META, key_buf(first))];
+
+	let seen = one_write(services, &rows, executed(txn), move |services| {
+		let globals = &services.globals;
+
+		seen_frontier.store(globals.current_count(), Relaxed);
+		!globals.count_retired(first)
+	})
+	.await?;
+
+	drop(state_lock);
+
+	assert_eq!(seen, [Some(true)], "{first}'s count retired before its write");
+
+	drop(staged);
+
+	let frontier = frontier.load(Relaxed);
+
+	assert!(services.globals.count_retired(first), "{first}'s count retires once let go");
+	assert!(frontier < first, "the frontier {frontier} stayed below {first}");
+	assert_eq!(pointer(services, room_id).await?, last, "the pointer names the last version");
+
+	Ok(())
+}
+
+async fn refused_before_a_count(
+	services: &Services,
+	room_id: &RoomId,
+	versions: Vec<Chained>,
+	case: &str,
+) -> Result {
+	refused_with(services, room_id, versions, case, is_inconsistent).await
+}
+
+async fn refused_with<Expected>(
+	services: &Services,
+	room_id: &RoomId,
+	versions: Vec<Chained>,
+	case: &str,
+	expected: Expected,
+) -> Result
+where
+	Expected: Fn(&Error) -> bool,
+{
+	let pending = services.globals.pending_count().end;
+	let refusal = attempt(services, room_id, versions).await;
+
+	assert!(refusal.as_ref().is_err_and(&expected), "{case} refuses the stage: {refusal:?}");
+
+	assert_eq!(services.globals.pending_count().end, pending, "{case} draws no count");
+
+	Ok(())
+}
+
 /// Stages versions into a new write under the room's state lock.
 ///
 /// The write comes back uncommitted, with the lock still held for its commit.
@@ -236,6 +444,17 @@ where
 		.await?;
 
 	Ok((txn, staged, state_lock))
+}
+
+/// Stages versions as `stage` does, dropping the write and the lock at once.
+///
+/// A later stage in the same test then never waits on a lock that a mistaken
+/// success still holds.
+async fn attempt<Versions>(services: &Services, room_id: &RoomId, versions: Versions) -> Result
+where
+	Versions: IntoIterator<Item = Chained, IntoIter: Send> + Send,
+{
+	stage(services, room_id, versions).await.map(drop)
 }
 
 /// Draws a cell to set and a cell to remove for each step.
@@ -338,3 +557,7 @@ fn chained(prepared: Prepared) -> Chained {
 }
 
 fn walked() -> &'static RoomId { room_id!("!s:x") }
+
+fn refused(attempt: &Result) -> bool { attempt.as_ref().is_err_and(is_inconsistent) }
+
+fn is_inconsistent(error: &Error) -> bool { matches!(error, Error::InconsistentRoomState(..)) }
