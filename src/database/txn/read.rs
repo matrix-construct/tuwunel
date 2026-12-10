@@ -9,19 +9,14 @@
 //! what it read copies what it needs and ends the read first. The database side
 //! is not isolated, so a write another writer commits shows through.
 
-use std::{
-	cmp::Ordering::{self, Greater, Less},
-	convert::identity,
-	fmt::Debug,
-	sync::Arc,
-};
+use std::{convert::identity, fmt::Debug, sync::Arc};
 
 use futures::{Stream, StreamExt, TryStreamExt, future::ok};
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
 	Err, Result, implement,
 	itertools::Itertools,
-	utils::{IterStream, ReadyExt, set::union_sorted_stream2_by},
+	utils::{IterStream, set::overlay_sorted_stream2_by},
 };
 
 use super::{Batch, Record, Txn};
@@ -271,19 +266,5 @@ where
 	I: Iterator<Item = Staged<'a, V>> + Send + 'a,
 	V: Send + 'a,
 {
-	let staged = staged.map(Ok).stream();
-
-	union_sorted_stream2_by(base, staged, by_key).ready_filter_map(|entry| {
-		entry
-			.map(|(key, val)| val.map(|val| (key, val)))
-			.transpose()
-	})
-}
-
-fn by_key<V>(a: &Result<Staged<'_, V>>, b: &Result<Staged<'_, V>>) -> Ordering {
-	match (a, b) {
-		| (Ok((a, _)), Ok((b, _))) => a.cmp(b),
-		| (Err(_), _) => Less,
-		| (Ok(_), Err(_)) => Greater,
-	}
+	overlay_sorted_stream2_by(base, staged.map(Ok).stream(), Ord::cmp)
 }

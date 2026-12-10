@@ -8,6 +8,7 @@ mod difference_sorted_stream2;
 mod intersection;
 mod intersection_sorted;
 mod intersection_sorted_stream2;
+mod overlay_sorted_stream2_by;
 mod union_sorted_stream2_by;
 
 use std::{borrow::Borrow, collections::BTreeSet, pin::Pin, task::ready};
@@ -21,6 +22,7 @@ pub use self::{
 	difference_sorted_stream2::difference_sorted_stream2, intersection::intersection,
 	intersection_sorted::intersection_sorted,
 	intersection_sorted_stream2::intersection_sorted_stream2,
+	overlay_sorted_stream2_by::overlay_sorted_stream2_by,
 	union_sorted_stream2_by::union_sorted_stream2_by,
 };
 
