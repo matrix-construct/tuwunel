@@ -3,7 +3,8 @@ mod prev;
 mod staging;
 
 use futures::TryStreamExt;
-use tuwunel_core::{Error, Result};
+use ruma::{events::StateEventType, room_id};
+use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{Before, Prev};
@@ -11,7 +12,7 @@ use crate::{
 	Services,
 	rooms::{
 		manifold::{
-			Service,
+			Prepared, Service,
 			tests::{
 				oracle::{Edit, cell},
 				writer::resolved,
@@ -21,6 +22,7 @@ use crate::{
 		short::ShortStateHash,
 		state::event_row::State as EventState,
 	},
+	test_utils::fixture,
 };
 
 const EVENT_ROWS: &str = "shorteventid_shortstatehash";
@@ -42,6 +44,57 @@ struct Staging<'a> {
 	replaced: Option<ShortEventId>,
 
 	case: &'a str,
+}
+
+/// A room's first state, its create event's cell, is one chain version the
+/// room's pointer names, and the create event keeps no row.
+///
+/// The create event's children derive their state instead of reading a row.
+#[tokio::test]
+async fn genesis_writes_one_version_and_no_event_row() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!c:x");
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let prepared = manifold
+		.prepare_cell(room_id, &StateEventType::RoomCreate, "", 70)
+		.await?;
+
+	let Prepared::New(chained) = prepared else {
+		panic!("a room without state takes the create event as its first version");
+	};
+
+	let (txn, staged) = manifold
+		.stage_chain(services.db.txn(), [*chained], &state_lock)
+		.await?;
+
+	txn.execute();
+	drop(state_lock);
+
+	let [genesis] = staged.handles[..] else {
+		panic!("genesis stages one version: {:?}", staged.handles);
+	};
+
+	drop(staged);
+
+	let held: Vec<_> = full(manifold, genesis).await?;
+	let pointer = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	assert_eq!(held, [(cell("m.room.create", ""), 70)], "{genesis} holds the create's cell");
+	assert_eq!(pointer, genesis, "the room's pointer names {genesis}");
+
+	let row = services.state.get_event_state(70).await;
+
+	assert!(row.as_ref().is_err_and(Error::is_not_found), "the create event keeps no row");
+
+	Ok(())
 }
 
 fn assert_staged(

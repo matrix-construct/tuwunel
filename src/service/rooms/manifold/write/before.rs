@@ -26,6 +26,9 @@ use crate::{
 };
 
 /// What an event's state derivation found, off the room's lock.
+///
+/// An event whose one prev has no row, the create event's children among them,
+/// derives a full state instead, which it passes as `State`.
 #[derive(Debug)]
 pub enum Derived<'a> {
 	/// One state prev, as one read of its row found it, borrowed from the
