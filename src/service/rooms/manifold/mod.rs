@@ -44,6 +44,10 @@ pub struct Service {
 	/// refusal of one that does not rise.
 	#[cfg(test)]
 	pub(crate) next_position: AtomicU64,
+
+	/// Fails the read of a group's tail row.
+	#[cfg(test)]
+	pub(crate) tail_read: Fault,
 }
 
 struct Data {
@@ -70,6 +74,8 @@ impl crate::Service for Service {
 			meta_read: Fault::default(),
 			#[cfg(test)]
 			next_position: AtomicU64::new(0),
+			#[cfg(test)]
+			tail_read: Fault::default(),
 		};
 
 		Ok(Arc::new(service))
