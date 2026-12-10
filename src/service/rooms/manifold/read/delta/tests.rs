@@ -1,6 +1,6 @@
 use futures::TryStreamExt;
 use ruma::{RoomId, room_id};
-use tuwunel_core::{Result, config::Figment, itertools::Itertools};
+use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::serialize_key;
 use tuwunel_matrix::ShortEventId;
 
@@ -11,10 +11,10 @@ use crate::{
 		key::{IndexKey, MainKey, Position, SideKey},
 		meta::Kind,
 		tests::{
-			collected,
+			collected, delta_of,
 			oracle::{Index, Oracle, TYPES, cell, set, unset},
 			rows::store,
-			version_of,
+			sweep, version_of,
 		},
 	},
 	test_utils::fixture,
@@ -373,13 +373,6 @@ async fn the_walk_falls_back_on_a_dense_row_or_its_budget() -> Result {
 	Ok(())
 }
 
-async fn delta_of(manifold: &Service, from: u64, to: u64) -> Result<Vec<Delta>> {
-	let from = version_of(manifold, from).await?;
-	let to = version_of(manifold, to).await?;
-
-	manifold.delta(&from, &to).try_collect().await
-}
-
 async fn scan_of(manifold: &Service, from: u64, to: u64) -> Result<Vec<Delta>> {
 	let from = version_of(manifold, from).await?;
 	let to = version_of(manifold, to).await?;
@@ -409,7 +402,7 @@ async fn costed(
 /// and at or below the higher.
 async fn indexed_unless_dense(manifold: &Service, oracle: &Oracle, from: u64, to: u64) -> Result {
 	let (cost, _) = costed(manifold, from, to, UNBOUNDED).await?;
-	let Anchors { hi, lo, .. } = Anchors::new(oracle_at(oracle, from), oracle_at(oracle, to));
+	let Anchors { hi, lo, .. } = Anchors::new(oracle.at(from), oracle.at(to));
 	let dense = oracle.handles().any(|handle| {
 		handle > lo
 			&& handle <= hi
@@ -422,31 +415,6 @@ async fn indexed_unless_dense(manifold: &Service, oracle: &Oracle, from: u64, to
 	assert_eq!(cost.fallback, dense, "{room_id}'s delta from {from} to {to} falls back");
 
 	Ok(())
-}
-
-fn oracle_at(oracle: &Oracle, handle: u64) -> At {
-	match oracle.kind(handle) {
-		| Kind::Chain => At::Chain(handle),
-		| Kind::Side { group, anchor } => At::Side { group, position: handle, anchor },
-	}
-}
-
-/// Lists the pairs of handles a random history is read at.
-///
-/// They are every pair among every seventh handle, and each handle with its
-/// predecessor both ways.
-fn sweep(oracle: &Oracle) -> impl Iterator<Item = (u64, u64)> + '_ {
-	let sevenths = oracle.handles().step_by(7).collect_vec();
-	let neighbours = oracle
-		.handles()
-		.tuple_windows()
-		.flat_map(|(a, b)| [(a, b), (b, a)]);
-
-	oracle
-		.handles()
-		.step_by(7)
-		.cartesian_product(sevenths)
-		.chain(neighbours)
 }
 
 fn stored(manifold: &Service) -> Result<(Oracle, [Oracle; 2])> {

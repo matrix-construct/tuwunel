@@ -1,26 +1,23 @@
-use futures::{Stream, TryStreamExt};
+use futures::TryStreamExt;
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_database::serialize_key;
-use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
+use tuwunel_matrix::StateKey;
 
 use crate::{
 	rooms::manifold::{
-		Service,
 		key::{Position, SideKey},
 		meta::Kind,
 		tests::{
 			collected, damage_checked,
 			oracle::{Oracle, STATE_KEYS, TYPES, cell, set, unset},
+			reads_match,
 			rows::store,
-			version_of,
+			type_at, version_of,
 		},
 	},
 	test_utils::fixture,
 };
-
-// One item of a type or full-state read.
-type CellRead<K> = Result<(K, ShortEventId)>;
 
 const MEMBER: &str = TYPES[0];
 const MEMBER_X: &str = TYPES[1];
@@ -163,71 +160,6 @@ async fn damaged_group_rows_read_as_errors() -> Result {
 	);
 
 	Ok(())
-}
-
-/// Reads a version's full state, each type's cells and each of `cells`,
-/// comparing every read with the oracle.
-async fn reads_match<'c, Cells>(
-	manifold: &Service,
-	oracle: &Oracle,
-	handle: u64,
-	cells: Cells,
-) -> Result
-where
-	Cells: IntoIterator<Item = (&'c str, &'c str)>,
-{
-	let room_id = oracle.room_id();
-	let full: Vec<_> = full_at(manifold, handle)
-		.await?
-		.try_collect()
-		.await?;
-
-	assert_eq!(full, oracle.full(handle), "{room_id}'s full state at {handle}");
-
-	for kind in TYPES {
-		let of_type: Vec<_> = type_at(manifold, handle, kind)
-			.await?
-			.try_collect()
-			.await?;
-
-		assert_eq!(of_type, oracle.of_type(handle, kind), "{room_id}'s {kind} cells at {handle}");
-	}
-
-	let version = version_of(manifold, handle).await?;
-
-	for (kind, state_key) in cells {
-		let read = manifold
-			.version_get(&version, &StateEventType::from(kind), state_key)
-			.await?;
-
-		let expected = oracle.get(handle, kind, state_key);
-
-		assert_eq!(read, expected, "{room_id} reads {kind} {state_key:?} at {handle}");
-	}
-
-	Ok(())
-}
-
-/// Returns a full-state read that outlives the version resolved here.
-async fn full_at(
-	manifold: &Service,
-	handle: u64,
-) -> Result<impl Stream<Item = CellRead<TypeStateKey>> + Send + '_> {
-	let version = version_of(manifold, handle).await?;
-
-	Ok(manifold.version_full(&version))
-}
-
-/// Returns a type read that outlives the version and type created here.
-async fn type_at<'a>(
-	manifold: &'a Service,
-	handle: u64,
-	kind: &str,
-) -> Result<impl Stream<Item = CellRead<StateKey>> + Send + 'a> {
-	let version = version_of(manifold, handle).await?;
-	let event_type = StateEventType::from(kind);
-
-	Ok(manifold.version_type(&version, &event_type))
 }
 
 /// Builds two chain versions and five side versions over them.
