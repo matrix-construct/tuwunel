@@ -279,6 +279,12 @@ pub(crate) fn cell(kind: &str, state_key: &str) -> TypeStateKey {
 	(kind.into(), state_key.into())
 }
 
+/// Starts a generator at a seed.
+///
+/// The same seed and the same sequence of bounds draw the same numbers.
+#[implement(Seeded)]
+pub(crate) const fn new(seed: u64) -> Self { Self(seed) }
+
 /// Draws a number below a bound above zero.
 ///
 /// # Panics
