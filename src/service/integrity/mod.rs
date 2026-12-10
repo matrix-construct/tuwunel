@@ -12,6 +12,7 @@ pub mod columns;
 pub mod email_bindings;
 pub mod forbidden_names;
 pub mod joined_members;
+pub mod manifold;
 pub mod media_files;
 pub mod mediaid_user;
 pub mod moderation;
