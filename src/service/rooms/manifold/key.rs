@@ -22,7 +22,7 @@ use std::cmp::Ordering;
 use ruma::RoomId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tuwunel_core::{Result, arrayvec::ArrayVec, utils::u64_from_bytes};
-use tuwunel_database::Interfix;
+use tuwunel_database::{Interfix, KeyBuf, serialize_key};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 /// A version's position, stored as its complement so the newest sorts first.
@@ -150,4 +150,12 @@ pub fn name_cmp(a: &str, b: &str) -> Ordering {
 	a[..len]
 		.cmp(&b[..len])
 		.then_with(|| b.len().cmp(&a.len()))
+}
+
+/// Serializes a manifold key or prefix.
+///
+/// The codec refuses no tuple of room ids, names, integers, positions and
+/// `Interfix`, so a failure is a defect and panics.
+pub(super) fn key_buf<K: Serialize>(key: K) -> KeyBuf {
+	serialize_key(key).expect("a manifold key always serializes")
 }

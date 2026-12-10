@@ -14,13 +14,12 @@ mod side;
 use std::sync::Arc;
 
 use futures::{TryStreamExt, pin_mut};
-use serde::Serialize;
 use tuwunel_core::{Err, Result};
-use tuwunel_database::{KeyBuf, KeyVal, Map, serialize_key};
+use tuwunel_database::{KeyVal, Map};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 pub use self::resolve::{At, Version};
-use super::key::decode_cell;
+use super::key::{decode_cell, key_buf};
 
 // A group's newest row for a cell at a position: `None` marks it absent.
 type Entry<K = TypeStateKey> = (K, Option<ShortEventId>);
@@ -32,14 +31,6 @@ type Entry<K = TypeStateKey> = (K, Option<ShortEventId>);
 type RunHead = Option<Option<ShortEventId>>;
 
 const POSITION_BYTES: usize = size_of::<u64>();
-
-/// Serializes a manifold key or prefix.
-///
-/// The codec refuses no tuple of room ids, names, integers, positions and
-/// `Interfix`, so a failure is a defect and panics.
-fn key_buf<K: Serialize>(key: K) -> KeyBuf {
-	serialize_key(key).expect("a manifold key always serializes")
-}
 
 /// Reads the newest row at or before a key's position, in the key's own run.
 ///
