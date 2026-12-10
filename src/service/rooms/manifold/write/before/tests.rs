@@ -1,6 +1,6 @@
 mod prev;
 
-use tuwunel_core::Result;
+use tuwunel_core::{Error, Result};
 use tuwunel_matrix::ShortEventId;
 
 use super::{Before, Prev};
@@ -62,6 +62,10 @@ fn assert_staged(
 	assert_eq!(grouped.changes(), changes, "{case}: the prepared rows");
 	assert_eq!(*staged_prev_to_record, prev_to_record, "{case}: the prev's record");
 	assert_eq!(*staged_replaced, replaced, "{case}: the event's replaced cell");
+}
+
+fn refused(result: &Result<Before>, message: &str) -> bool {
+	matches!(result, Err(Error::InconsistentRoomState(refusal, _)) if *refusal == message)
 }
 
 fn prev_row(
