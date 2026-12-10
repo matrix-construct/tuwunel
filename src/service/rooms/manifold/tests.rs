@@ -1,5 +1,6 @@
 pub(crate) mod oracle;
 pub(crate) mod rows;
+pub(crate) mod writer;
 
 use std::collections::BTreeSet;
 

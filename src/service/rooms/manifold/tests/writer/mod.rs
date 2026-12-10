@@ -1,0 +1,58 @@
+//! The writer tests share these helpers.
+//!
+//! They write an oracle's versions through the manifold's row emitter and
+//! check them through its reads.
+
+use ruma::RoomId;
+use tuwunel_core::{Result, itertools::Itertools};
+
+use super::{
+	oracle::{Oracle, STATE_KEYS, TYPES},
+	reads_match,
+};
+use crate::{
+	Services,
+	rooms::manifold::{At, Change, Service, Version, version_rows},
+};
+
+/// Writes a version's rows in one write of its own.
+///
+/// The rows come from the writer's emitter, so a read of them checks it.
+pub(crate) fn write_rows(services: &Services, room_id: &RoomId, at: At, changes: &[Change]) {
+	let rows = version_rows(room_id, at, changes);
+
+	services
+		.manifold
+		.stage_rows(services.db.txn(), rows)
+		.execute();
+}
+
+/// Asserts every version an oracle holds resolves and reads as the oracle says.
+///
+/// Each handle's meta row resolves as the oracle places it, and every read of
+/// it, of every type and of every cell the oracle can name, matches.
+pub(crate) async fn assert_versions(manifold: &Service, oracle: &Oracle) -> Result {
+	let room_id = oracle.room_id();
+
+	for handle in oracle.handles() {
+		let resolved = manifold.resolve(handle).await?;
+
+		assert_eq!(resolved, Some(version(oracle, handle)), "{room_id}'s {handle} resolves");
+
+		let cells = TYPES.into_iter().cartesian_product(STATE_KEYS);
+
+		reads_match(manifold, oracle, handle, cells).await?;
+	}
+
+	Ok(())
+}
+
+/// Returns the version an oracle expects a handle to resolve to.
+///
+/// The oracle derives it from its own history, not from the stored meta row.
+pub(crate) fn version(oracle: &Oracle, handle: u64) -> Version {
+	Version {
+		room_id: oracle.room_id().to_owned(),
+		at: oracle.at(handle),
+	}
+}
