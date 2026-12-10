@@ -4,7 +4,7 @@ use std::{
 };
 
 use ruma::{RoomId, events::StateEventType, room_id};
-use tuwunel_core::{Error, Result, config::Figment, itertools::Itertools};
+use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{Chained, Changes, Parent, Prepared, appended, fold_cell, wanted};
@@ -15,7 +15,7 @@ use crate::{
 		tests::{
 			oracle::{Oracle, Seeded, TYPES, cell, set, unset},
 			rows::store,
-			writer::point,
+			writer::{is_inconsistent, point},
 		},
 	},
 	test_utils::fixture,
@@ -397,5 +397,3 @@ fn chained(prepared: Prepared) -> Chained {
 fn expect_join(next: Option<Chained>) -> Chained { next.expect("the join prepares a version") }
 
 fn refused(prepared: &Result<Prepared>) -> bool { prepared.as_ref().is_err_and(is_inconsistent) }
-
-fn is_inconsistent(error: &Error) -> bool { matches!(error, Error::InconsistentRoomState(..)) }
