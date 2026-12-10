@@ -14,9 +14,9 @@ use std::{fmt, sync::Arc};
 use futures::StreamExt;
 use ruma::{RoomId, room_id};
 use tuwunel_core::{Result, config::Figment, implement, itertools::Itertools, utils::IterStream};
-use tuwunel_matrix::{ShortEventId, TypeStateKey};
+use tuwunel_matrix::{ShortEventId, TypeStateKey, room::state::resolution::StateMap};
 
-use super::oracle::{Oracle, Seeded, TYPES, cell};
+use super::oracle::{Edit, Oracle, Seeded, TYPES, cell};
 use crate::{Services, test_utils::fixture};
 
 const META: &str = "shortstatehash_statemeta";
@@ -63,6 +63,15 @@ struct Record {
 enum Op {
 	/// An event's cell on the chain, its row recording both states.
 	Cell(TypeStateKey, ShortEventId),
+
+	/// The tail's state with edits, prepared as a full state.
+	Full(Vec<Edit>),
+
+	/// A present cell's own event, or the tail's own state when `None`.
+	Repeat(Option<(TypeStateKey, ShortEventId)>),
+
+	/// A full state, then a member's join in the same write.
+	Join(Vec<Edit>, ShortEventId),
 }
 
 /// The raw draws a step's checks reduce to handles once the step has written.
@@ -176,9 +185,12 @@ async fn step(self) -> Self {
 
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 async fn wrote(self, op: Op) -> Self {
-	let Op::Cell(cell, event) = op;
-
-	self.cell(cell, event).await
+	match op {
+		| Op::Cell(cell, event) => self.cell(cell, event).await,
+		| Op::Full(edits) => self.full(edits).await,
+		| Op::Repeat(present) => self.repeat(present).await,
+		| Op::Join(edits, event) => self.join(edits, event).await,
+	}
 }
 
 /// Predicts the next position a stage draws.
@@ -229,6 +241,31 @@ impl fmt::Display for Step {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		write!(f, "seed {}, step {}", self.seed, self.step)
 	}
+}
+
+fn edited(oracle: &Oracle, handle: u64, edits: &[Edit]) -> StateMap<ShortEventId> {
+	edits
+		.iter()
+		.fold(state_at(oracle, handle), applied)
+}
+
+fn state_at(oracle: &Oracle, handle: u64) -> StateMap<ShortEventId> {
+	oracle.full(handle).into_iter().collect()
+}
+
+fn applied(mut state: StateMap<ShortEventId>, (cell, event): &Edit) -> StateMap<ShortEventId> {
+	match event {
+		| Some(event) => state.insert(cell.clone(), *event),
+		| None => state.remove(cell),
+	};
+
+	state
+}
+
+fn cells(
+	state: &StateMap<ShortEventId>,
+) -> impl Iterator<Item = (&TypeStateKey, ShortEventId)> + Send {
+	state.iter().map(|(cell, event)| (cell, *event))
 }
 
 fn nth<T>(mut items: impl Iterator<Item = T>, index: usize) -> T {
