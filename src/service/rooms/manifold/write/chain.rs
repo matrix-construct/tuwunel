@@ -7,16 +7,28 @@
 #[cfg(test)]
 mod tests;
 
+use std::{iter::Peekable, vec};
+
 use futures::FutureExt;
 use ruma::{OwnedRoomId, RoomId, events::StateEventType};
-use tuwunel_core::{Err, Result, error, implement, result::NotFound};
-use tuwunel_matrix::{ShortEventId, StateKey};
+use tuwunel_core::{
+	Err, Result, error, implement, itertools::Itertools, result::NotFound,
+	utils::stream::TryReadyExt,
+};
+use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use super::rows::{Change, Changes};
 use crate::rooms::{
-	manifold::{At, Service, Version},
+	manifold::{At, Service, Version, key::encoded_cmp},
 	short::ShortStateHash,
 };
+
+/// A full state's cells in stored order, consumed as the merge passes them.
+type Wanted<'s> = Peekable<vec::IntoIter<(&'s TypeStateKey, ShortEventId)>>;
+
+/// A merge's progress: the changes found, the cells not yet merged, and the
+/// base's cells read.
+type Merge<'s> = (Changes, Wanted<'s>, usize);
 
 /// A room's state as a writer prepared it: unchanged, or a new chain version.
 ///
@@ -109,6 +121,45 @@ pub async fn prepare_cell(
 	Ok(Prepared::New(Box::new(version)))
 }
 
+/// Prepares a full state against the room's tail.
+///
+/// One merge of the state with the tail's, both in stored order, finds the
+/// cells that differ; the tail's own state keeps it. A room without state takes
+/// the whole state as its first version.
+///
+/// # Errors
+///
+/// A failed or undecodable read of the pointer or of the tail's state, or a
+/// pointer whose handle names no chain version of the room.
+#[implement(Service)]
+pub async fn prepare_full<'s, State>(&self, room_id: &RoomId, state: State) -> Result<Prepared>
+where
+	State: IntoIterator<Item = (&'s TypeStateKey, ShortEventId)> + Send,
+{
+	let tail = self.pointer(room_id).await?;
+
+	if let Some(tail) = tail {
+		self.expect_chain(room_id, tail).await?;
+	}
+
+	let (changes, _) = self.difference(room_id, tail, state).await?;
+
+	if let Some(tail) = tail
+		&& changes.is_empty()
+	{
+		return Ok(Prepared::Kept(tail));
+	}
+
+	let version = Chained {
+		room_id: room_id.to_owned(),
+		parent: tail.map_or(Parent::Absent, Parent::Committed),
+		changes,
+		replaced: None,
+	};
+
+	Ok(Prepared::New(Box::new(version)))
+}
+
 /// The cells the version changes.
 ///
 /// They are in stored order, each once; a cell absent at the version has no
@@ -179,4 +230,76 @@ pub(super) async fn expect_chain(&self, room_id: &RoomId, handle: ShortStateHash
 	let room_id = room_id.to_owned();
 
 	Err!(InconsistentRoomState(message, room_id))
+}
+
+/// Finds the changes from the chain state at `base`, or from no state, to a
+/// full state, and counts the base's cells read.
+///
+/// The state names each cell once, in any order. The changes are in stored
+/// order; a cell the state lacks is removed.
+#[implement(Service)]
+pub(super) async fn difference<'s, State>(
+	&self,
+	room_id: &RoomId,
+	base: Option<u64>,
+	state: State,
+) -> Result<(Changes, usize)>
+where
+	State: IntoIterator<Item = (&'s TypeStateKey, ShortEventId)> + Send,
+{
+	let merge = (Changes::new(), wanted(state), 0);
+	let (changes, rest, read) = match base {
+		| None => merge,
+		| Some(base) =>
+			self.chain_full(room_id, base)
+				.ready_try_fold(merge, |merge, cell| Ok(fold_cell(merge, cell)))
+				.await?,
+	};
+
+	Ok((appended(changes, rest), read))
+}
+
+fn wanted<'s, State>(state: State) -> Wanted<'s>
+where
+	State: IntoIterator<Item = (&'s TypeStateKey, ShortEventId)>,
+{
+	state
+		.into_iter()
+		.sorted_unstable_by(|(a, _), (b, _)| encoded_cmp(a, b))
+		.peekable()
+}
+
+/// Folds one base cell into the changes.
+///
+/// The wanted cells sorting before it are added; then the cell is kept when
+/// the state holds the same event there, changed when it holds another, and
+/// removed when it holds none.
+fn fold_cell(
+	(mut changes, mut wanted, read): Merge<'_>,
+	(cell, event): (TypeStateKey, ShortEventId),
+) -> Merge<'_> {
+	changes.extend(
+		wanted
+			.peeking_take_while(|(next, _)| encoded_cmp(next, &cell).is_lt())
+			.map(addition),
+	);
+
+	let value = wanted
+		.next_if(|(next, _)| encoded_cmp(next, &cell).is_eq())
+		.map(|(_, event)| event);
+
+	if value != Some(event) {
+		changes.push((cell, value));
+	}
+
+	(changes, wanted, read.saturating_add(1))
+}
+
+fn appended(mut changes: Changes, rest: Wanted<'_>) -> Changes {
+	changes.extend(rest.map(addition));
+	changes
+}
+
+fn addition((cell, event): (&TypeStateKey, ShortEventId)) -> Change {
+	(cell.clone(), Some(event))
 }
