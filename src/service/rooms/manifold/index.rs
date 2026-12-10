@@ -3,20 +3,17 @@
 //! A delta between two versions reads only the cells the index rows between
 //! them name. An empty value is dense: the version may have changed any cell.
 //! A sparse value is the `0x00` tag then its entries, each the event type and
-//! then the state key, every name led by its length as a big-endian `u16`; it
-//! may hold none. A reader takes any count, length and order of entries, so the
-//! caps bind only the writer and change without a migration.
+//! then the state key, every name a CBOR text item whose head carries its
+//! length; it may hold none. A reader takes any count, length and order of
+//! entries, so the caps bind only the writer and change without a migration.
 
 #[cfg(test)]
 mod tests;
 
 use std::mem::take;
 
-use tuwunel_core::{
-	Err, Result, err, implement,
-	smallvec::SmallVec,
-	utils::{BoolExt, str_from_bytes},
-};
+use minicbor::{CborLen, Decoder, Encoder, decode::Error as DecodeError, encode::write::Writer};
+use tuwunel_core::{Err, Result, err, implement, smallvec::SmallVec, utils::BoolExt};
 
 /// An index row's value as written.
 ///
@@ -50,14 +47,13 @@ pub struct Cells<'a> {
 /// A starting value, to be set from measurements of real stores.
 pub(crate) const MAX_CELLS: usize = 256;
 
-/// Longest sparse value in bytes the writer emits, its tag included; longer
-/// encodes dense.
+/// Longest sparse value in bytes the writer emits, its tag and every name's
+/// head included; longer encodes dense.
 ///
 /// A starting value, to be set from measurements of real stores.
 pub(crate) const MAX_BYTES: usize = 8_192;
 
 const SPARSE: u8 = 0x00;
-const LENGTHS: usize = 2 * size_of::<u16>();
 const INLINE_BYTES: usize = 64;
 
 /// Reads an index row's value.
@@ -80,10 +76,9 @@ pub fn decode(value: &'a [u8]) -> Result<Self> {
 /// Encodes the cells a chain version changed, in the order given.
 ///
 /// The value is dense once the cells pass `MAX_CELLS` or the value passes
-/// `MAX_BYTES`, or when a name is longer than `u16::MAX` bytes; no cells encode
-/// the sparse tag alone. Each type is read as the walk reaches it, so nothing
-/// past a cap is collected, and cells whose size hint already passes
-/// `MAX_CELLS` are not walked at all.
+/// `MAX_BYTES`. Zero cells encode as the sparse tag alone. Each type is read as
+/// the walk reaches it, so nothing past a cap is collected, and cells whose
+/// size hint already passes `MAX_CELLS` are not walked at all.
 #[implement(Changed, params = "<'_>")]
 #[must_use]
 pub fn encode<'c, Kind, Entries>(cells: Entries) -> Value
@@ -101,9 +96,8 @@ where
 
 	cells
 		.enumerate()
-		.try_fold(sparse, |mut value, (count, (kind, state_key))| {
-			value.extend(entry(count, value.len(), kind.as_ref(), state_key)?);
-			Some(value)
+		.try_fold(sparse, |value, (count, (kind, state_key))| {
+			entry(value, count, kind.as_ref(), state_key)
 		})
 		.unwrap_or_default()
 }
@@ -124,43 +118,46 @@ impl<'a> Iterator for Cells<'a> {
 	}
 }
 
-/// The bytes of the entry `count` cells in, for a value `len` bytes long so
-/// far, or `None` when it would take the value past a cap.
-///
-/// A name too long for its length encodes dense rather than panicking.
-fn entry<'a>(
-	count: usize,
-	len: usize,
-	kind: &'a str,
-	state_key: &'a str,
-) -> Option<impl Iterator<Item = u8> + 'a> {
-	let kind_len = u16::try_from(kind.len()).ok()?;
-	let state_key_len = u16::try_from(state_key.len()).ok()?;
-	let len = len
-		.saturating_add(LENGTHS)
-		.saturating_add(kind.len())
-		.saturating_add(state_key.len());
+/// Writes one more entry after the value's `count` cells, or gives `None` when
+/// it would take the value past a cap.
+fn entry(value: Value, count: usize, kind: &str, state_key: &str) -> Option<Value> {
+	let len = value
+		.len()
+		.saturating_add(kind.cbor_len(&mut ()))
+		.saturating_add(state_key.cbor_len(&mut ()));
 
 	let fits = count < MAX_CELLS && len <= MAX_BYTES;
 
-	fits.then(|| {
-		kind_len
-			.to_be_bytes()
-			.into_iter()
-			.chain(kind.bytes())
-			.chain(state_key_len.to_be_bytes())
-			.chain(state_key.bytes())
-	})
+	fits.then(|| appended(value, kind, state_key))
+		.flatten()
+}
+
+/// Writes the two names as text items.
+///
+/// Writing to memory never fails; were it to, the row would encode dense.
+fn appended(mut value: Value, kind: &str, state_key: &str) -> Option<Value> {
+	Encoder::new(Writer::new(&mut value))
+		.str(kind)
+		.and_then(|encoder| encoder.str(state_key))
+		.ok()?;
+
+	Some(value)
 }
 
 fn split_name(bytes: &[u8]) -> Result<(&str, &[u8])> {
-	let (len, rest) = bytes
-		.split_first_chunk()
-		.ok_or_else(|| err!(Database("An index entry is cut inside a length.")))?;
+	let (name, len) = text(bytes)
+		.map_err(|error| err!(Database("An index entry does not decode: {error}.")))?;
 
-	let (name, rest) = rest
-		.split_at_checked(usize::from(u16::from_be_bytes(*len)))
-		.ok_or_else(|| err!(Database("An index entry is cut inside a name.")))?;
+	bytes
+		.split_at_checked(len)
+		.map(|(_, rest)| (name, rest))
+		.ok_or_else(|| err!(Database("An index entry ends past its row.")))
+}
 
-	Ok((str_from_bytes(name)?, rest))
+fn text(bytes: &[u8]) -> Result<(&str, usize), DecodeError> {
+	let mut decoder = Decoder::new(bytes);
+
+	decoder
+		.str()
+		.map(|name| (name, decoder.position()))
 }
