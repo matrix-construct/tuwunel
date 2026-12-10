@@ -3,11 +3,11 @@ pub(crate) mod rows;
 
 use std::collections::BTreeSet;
 
-use futures::{Stream, StreamExt};
-use ruma::{RoomId, room_id};
-use tuwunel_core::{Result, config::Figment};
+use futures::{Stream, StreamExt, TryStreamExt};
+use ruma::{RoomId, events::StateEventType, room_id};
+use tuwunel_core::{Result, config::Figment, itertools::Itertools};
 use tuwunel_database::{Interfix, Map, serialize_key};
-use tuwunel_matrix::StateKey;
+use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
 use self::{
 	oracle::{Edit, Index, Oracle, TYPES, cell, set, unset},
@@ -20,6 +20,8 @@ use super::{
 	meta::{Kind, Meta, TailKey, decode_tail},
 };
 use crate::test_utils::fixture;
+
+type CellRead<K> = Result<(K, ShortEventId)>;
 
 const MEMBER: &str = TYPES[0];
 const MEMBER_X: &str = TYPES[1];
@@ -358,6 +360,107 @@ pub(crate) fn damage_checked<T>(item: Result<T>) -> Option<T> {
 		assert!(!error.is_not_found(), "damage reads as an error, never an absence: {error}");
 	})
 	.ok()
+}
+
+/// Reads a version's full state, each type's cells and each of `cells`,
+/// comparing every read with the oracle.
+///
+/// The full-state and type reads cover every cell; `cells` names the point
+/// reads, set or not at the version.
+pub(crate) async fn reads_match<'c, Cells>(
+	manifold: &Service,
+	oracle: &Oracle,
+	handle: u64,
+	cells: Cells,
+) -> Result
+where
+	Cells: IntoIterator<Item = (&'c str, &'c str)>,
+{
+	let room_id = oracle.room_id();
+	let full: Vec<_> = full_at(manifold, handle)
+		.await?
+		.try_collect()
+		.await?;
+
+	assert_eq!(full, oracle.full(handle), "{room_id}'s full state at {handle}");
+
+	for kind in TYPES {
+		let of_type: Vec<_> = type_at(manifold, handle, kind)
+			.await?
+			.try_collect()
+			.await?;
+
+		assert_eq!(of_type, oracle.of_type(handle, kind), "{room_id}'s {kind} cells at {handle}");
+	}
+
+	let version = version_of(manifold, handle).await?;
+
+	for (kind, state_key) in cells {
+		let read = manifold
+			.version_get(&version, &StateEventType::from(kind), state_key)
+			.await?;
+
+		let expected = oracle.get(handle, kind, state_key);
+
+		assert_eq!(read, expected, "{room_id} reads {kind} {state_key:?} at {handle}");
+	}
+
+	Ok(())
+}
+
+/// Returns a full-state read of a stored handle.
+///
+/// The read outlives the version resolved here.
+async fn full_at(
+	manifold: &Service,
+	handle: u64,
+) -> Result<impl Stream<Item = CellRead<TypeStateKey>> + Send + '_> {
+	let version = version_of(manifold, handle).await?;
+
+	Ok(manifold.version_full(&version))
+}
+
+/// Returns a type read of a stored handle.
+///
+/// The read outlives the version and type created here.
+pub(crate) async fn type_at<'a>(
+	manifold: &'a Service,
+	handle: u64,
+	kind: &str,
+) -> Result<impl Stream<Item = CellRead<StateKey>> + Send + 'a> {
+	let version = version_of(manifold, handle).await?;
+	let event_type = StateEventType::from(kind);
+
+	Ok(manifold.version_type(&version, &event_type))
+}
+
+/// Reads the delta between two stored handles.
+///
+/// Each delta carries the cell's value at `to`, `None` where it is absent
+/// there.
+pub(crate) async fn delta_of(manifold: &Service, from: u64, to: u64) -> Result<Vec<Edit>> {
+	let from = version_of(manifold, from).await?;
+	let to = version_of(manifold, to).await?;
+
+	manifold.delta(&from, &to).try_collect().await
+}
+
+/// Lists the pairs of handles a random history is read at.
+///
+/// They are every pair among every seventh handle, and each handle with its
+/// predecessor both ways.
+pub(crate) fn sweep(oracle: &Oracle) -> impl Iterator<Item = (u64, u64)> + '_ {
+	let sevenths = oracle.handles().step_by(7).collect_vec();
+	let neighbours = oracle
+		.handles()
+		.tuple_windows()
+		.flat_map(|(a, b)| [(a, b), (b, a)]);
+
+	oracle
+		.handles()
+		.step_by(7)
+		.cartesian_product(sevenths)
+		.chain(neighbours)
 }
 
 /// Resolves a stored handle.

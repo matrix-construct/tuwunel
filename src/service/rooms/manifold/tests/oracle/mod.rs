@@ -13,7 +13,7 @@ use ruma::{OwnedRoomId, RoomId};
 use tuwunel_core::{implement, itertools::Itertools, utils::BoolExt};
 use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
-use crate::rooms::manifold::{key::encoded_cmp, meta::Kind};
+use crate::rooms::manifold::{At, key::encoded_cmp, meta::Kind};
 
 /// A cell and the value a version gives it, `None` removing it.
 pub(crate) type Edit = (TypeStateKey, Option<ShortEventId>);
@@ -223,6 +223,18 @@ pub(crate) fn chain_at(&self, position: u64) -> Option<u64> {
 #[implement(Oracle)]
 #[inline]
 pub(crate) fn handles(&self) -> impl Iterator<Item = u64> + '_ { self.versions.keys().copied() }
+
+/// Returns where a version's rows are expected to sit.
+///
+/// The oracle derives the place from its own history, independently of the
+/// manifold's resolution of the handle.
+#[implement(Oracle)]
+pub(crate) fn at(&self, handle: u64) -> At {
+	match self.kind(handle) {
+		| Kind::Chain => At::Chain(handle),
+		| Kind::Side { group, anchor } => At::Side { group, position: handle, anchor },
+	}
+}
 
 #[implement(Oracle)]
 #[inline]
