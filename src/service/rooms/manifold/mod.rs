@@ -12,13 +12,17 @@ pub mod meta;
 mod read;
 #[cfg(test)]
 pub(crate) mod tests;
+mod write;
 
 use std::sync::Arc;
 
 use tuwunel_core::Result;
 use tuwunel_database::Map;
 
-pub use self::read::{At, Version};
+pub use self::{
+	read::{At, Version},
+	write::{Change, Put, Row, version_rows},
+};
 #[cfg(test)]
 use crate::test_utils::Fault;
 use crate::{Args, service::make_name};
