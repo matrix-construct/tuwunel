@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{ops::Deref, sync::Arc};
+use std::{collections::HashMap, convert::identity, ops::Deref, sync::Arc};
 
 use futures::{
 	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::empty,
@@ -40,6 +40,9 @@ use crate::rooms::{
 };
 
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
+
+/// How many of each event's occurrences a read leaves out.
+type Omitted = HashMap<ShortEventId, usize>;
 
 /// Reports whether a user was joined in a selected state snapshot.
 ///
@@ -625,6 +628,70 @@ pub fn state_full_event_ids(
 		.short
 		.multi_get_eventid_from_short(shorteventids)
 		.ready_filter_map(Result::ok)
+}
+
+/// Streams the resolvable event IDs of a snapshot without the member events
+/// `omit` selects.
+///
+/// Best effort, as [`Self::state_full_event_ids`] is. Each member cell whose
+/// state key is a user ID `omit` selects removes one occurrence of its event, so
+/// an entry whose key does not resolve stays even when an omitted cell names the
+/// same event.
+#[implement(super::Service)]
+pub fn state_full_event_ids_omitting_members<'a, Omit>(
+	&'a self,
+	shortstatehash: ShortStateHash,
+	omit: Omit,
+) -> impl Stream<Item = OwnedEventId> + Send + 'a
+where
+	Omit: Fn(&UserId) -> bool + Send + 'a,
+{
+	let surviving = move |omitted| {
+		self.state_full_shorteventids(shortstatehash)
+			.ignore_err()
+			.ready_scan(omitted, |omitted, shorteventid| Some(take_kept(omitted, shorteventid)))
+			.ready_filter_map(identity)
+	};
+
+	let kept = self
+		.state_keys_with_shortids(shortstatehash, &StateEventType::RoomMember)
+		.ready_filter_map(Result::ok)
+		.ready_filter(move |(state_key, _)| {
+			<&UserId>::try_from(state_key.as_str()).is_ok_and(&omit)
+		})
+		.map(at!(1))
+		.ready_fold_default(count_omitted)
+		.map(surviving)
+		.flatten_stream();
+
+	self.services
+		.short
+		.multi_get_eventid_from_short(kept)
+		.ready_filter_map(Result::ok)
+}
+
+/// Keeps an entry unless an omitted occurrence of its event remains, which the
+/// entry then uses up.
+fn take_kept(omitted: &mut Omitted, shorteventid: ShortEventId) -> Option<ShortEventId> {
+	let Some(count) = omitted
+		.get_mut(&shorteventid)
+		.filter(|count| **count > 0)
+	else {
+		return Some(shorteventid);
+	};
+
+	*count = count.saturating_sub(1);
+	None
+}
+
+/// Counts one more omitted occurrence of an event.
+fn count_omitted(mut omitted: Omitted, shorteventid: ShortEventId) -> Omitted {
+	omitted
+		.entry(shorteventid)
+		.and_modify(|count| *count = count.saturating_add(1))
+		.or_insert(1);
+
+	omitted
 }
 
 /// Streams every entry's short event ID in a snapshot, in its order.

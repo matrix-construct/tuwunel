@@ -161,26 +161,20 @@ async fn create_join_event(
 		.unwrap_or_default();
 
 	// Prestart state gather here since it doesn't involve the new join event.
-	let state_ids = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.broad_filter_map(async |(ssk, event_id)| {
-			// Filter state: keep all non-member events, the joining user's
-			// member event, and hero member events. If get_statekey_from_short
-			// fails, keep the event (safe default, matching original behavior).
-			if omit_members
-				&& let Ok((kind, sk)) = services.short.get_statekey_from_short(ssk).await
-				&& kind == StateEventType::RoomMember
-				&& let Ok(user_id) = sk.as_str().try_into()
-				&& joining_user != user_id
-				&& !heroes.contains(&user_id)
-			{
-				return None;
-			}
-
-			Some(event_id)
-		})
-		.collect::<Vec<_>>();
+	let state_ids = if omit_members {
+		services
+			.state_accessor
+			.state_full_event_ids_omitting_members(shortstatehash, |user_id| {
+				omits_member(user_id, &joining_user, &heroes)
+			})
+			.left_stream()
+	} else {
+		services
+			.state_accessor
+			.state_full_event_ids(shortstatehash)
+			.right_stream()
+	}
+	.collect::<Vec<_>>();
 
 	let mutex_lock = services
 		.event_handler
@@ -389,6 +383,14 @@ async fn validate_restricted_join(
 	Ok(())
 }
 
+/// Reports whether MSC3706 leaves a member's state event out of a partial-state
+/// join.
+///
+/// The joining user and the room's heroes keep theirs.
+fn omits_member(user_id: &UserId, joining_user: &UserId, heroes: &[OwnedUserId]) -> bool {
+	user_id != joining_user && !heroes.iter().any(|hero| hero == user_id)
+}
+
 /// Refuses a retried join whose user is no longer joined.
 ///
 /// A new join has already been authorized, so only a retry awaits the
@@ -405,10 +407,24 @@ async fn check_join_result(appended: bool, joined: impl Future<Output = Result<b
 mod tests {
 	use std::future::ready;
 
-	use ruma::api::error::ErrorKind;
+	use ruma::{api::error::ErrorKind, user_id};
 	use tuwunel_core::{Err, Error, Result};
 
-	use super::check_join_result;
+	use super::{check_join_result, omits_member};
+
+	#[test]
+	fn msc3706_keeps_the_joiner_and_heroes() {
+		let joiner = user_id!("@joiner:example.com");
+		let hero = user_id!("@hero:example.com");
+		let heroes = [hero.to_owned()];
+
+		assert!(!omits_member(joiner, joiner, &heroes), "the joining user's event is omitted");
+		assert!(!omits_member(hero, joiner, &heroes), "a hero's event is omitted");
+		assert!(
+			omits_member(user_id!("@other:example.com"), joiner, &heroes),
+			"another member's event is kept"
+		);
+	}
 
 	#[tokio::test]
 	async fn only_join_retries_require_current_membership() -> Result {
