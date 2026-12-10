@@ -19,7 +19,7 @@ use tuwunel_database::KeyBuf;
 use tuwunel_matrix::TypeStateKey;
 
 use self::{
-	rows::{chain_rows, index_rows, side_rows},
+	rows::{chain_rows, index_rows, pointers, side_rows},
 	versions::meta_rows,
 };
 use super::{Check, Report, Summary};
@@ -32,7 +32,8 @@ use crate::Services;
 /// a defect.
 pub static CHECK: Check = Check {
 	name: "state-versions",
-	about: "Every state version's rows, index, meta and group tail agree",
+	about: "Every state version's rows, index, meta and group tail agree, and each room's \
+	        pointer names its newest chain version",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -114,6 +115,18 @@ pub enum Finding {
 		/// How the version there fails it.
 		fault: Misplacement,
 	},
+
+	/// A room's pointer is not its newest chain version.
+	Pointer {
+		/// The room.
+		room_id: OwnedRoomId,
+
+		/// The position the pointer names.
+		pointer: u64,
+
+		/// The room's newest index row; none when it has none.
+		newest: Option<u64>,
+	},
 }
 
 /// How a side version fails its group.
@@ -176,11 +189,12 @@ pub enum Misplacement {
 pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let (summary, versions) = meta_rows(services, Summary::default(), limit).await?;
 	let summary = recorded(summary, versions.agreement(), limit);
+	let (summary, pointers) = pointers(services, summary, limit).await?;
 	let state = index_rows(services, &versions, summary, limit).await?;
 	let state = chain_rows(services, &versions, state, limit).await?;
 	let (summary, rows) = side_rows(services, &versions, state, limit).await?;
 
-	Ok(recorded(summary, rows.reconcile(&versions), limit))
+	Ok(recorded(summary, rows.reconcile(&versions, &pointers), limit))
 }
 
 impl Report for Finding {
@@ -197,6 +211,7 @@ impl Report for Finding {
 			| Self::Misplaced { fault: Misplacement::NoVersion, .. } => "row-without-version",
 			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
 			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
+			| Self::Pointer { .. } => "pointer-not-newest",
 		}
 	}
 }
@@ -267,6 +282,18 @@ impl fmt::Display for Finding {
 			},
 			| Self::Misplaced { map, room_id, position, fault } => {
 				write!(f, "{map} row at {position} in {room_id} names {fault}")
+			},
+			| Self::Pointer { room_id, pointer, newest: Some(newest) } => {
+				write!(
+					f,
+					"pointer of {room_id} names {pointer}, not its newest chain version {newest}"
+				)
+			},
+			| Self::Pointer { room_id, pointer, newest: None } => {
+				write!(
+					f,
+					"pointer of {room_id} names {pointer}, but the room has no chain version"
+				)
 			},
 		}
 	}

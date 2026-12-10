@@ -1,19 +1,20 @@
-//! Reads the chain, side and index rows, each map once, and tallies them by
-//! position and group.
+//! Reads the chain, side and index rows and each room's pointer, each map once,
+//! and tallies them by position, group and room.
 //!
 //! What the scans tally is reconciled after the last of them: each position's
-//! rows against its index row, and each group's newest row against its tail.
+//! rows against its index row, each group's newest row against its tail, and
+//! each pointer against its room's newest index row.
 
 use std::{collections::BTreeMap, str::from_utf8, sync::Arc};
 
 use futures::{Stream, TryStreamExt};
-use ruma::RoomId;
+use ruma::{OwnedRoomId, RoomId};
 use serde::Serialize;
 use tuwunel_core::{
 	Result, implement,
 	itertools::Itertools,
 	result::NotFound,
-	utils::{IterStream, TryReadyExt, stream::TryWidebandExt},
+	utils::{IterStream, TryReadyExt, stream::TryWidebandExt, u64_from_bytes},
 };
 use tuwunel_database::{KeyBuf, Map, SEP, deserialize_key, serialize_key};
 
@@ -36,10 +37,14 @@ pub(super) const SIDE: &str = "roomgroupcellposition_shorteventid";
 
 pub(super) const INDEX: &str = "roomposition_changedcells";
 
+pub(super) const POINTER: &str = "roomid_shortstatehash";
+
+pub(super) type Pointers = BTreeMap<OwnedRoomId, u64>;
+
 /// Tallies what the row walks found.
 ///
-/// It holds one entry for each chain position and each group, never one for
-/// each row.
+/// It holds one entry for each chain position, each group and each room, never
+/// one for each row.
 #[derive(Default)]
 pub(super) struct Rows {
 	/// Maps each chain position to its index row and count of chain rows.
@@ -47,6 +52,9 @@ pub(super) struct Rows {
 
 	/// Maps each group to its highest side row's position.
 	groups: BTreeMap<u64, u64>,
+
+	/// Maps each room to its newest index row's position.
+	newest: BTreeMap<OwnedRoomId, u64>,
 }
 
 #[derive(Default)]
@@ -68,16 +76,17 @@ enum Entries {
 /// Carries an index row as its check found it: where it sits, unless its key
 /// does not decode, and what it found wrong.
 ///
-/// A row gives its entries only when it sits at a chain version of its room.
-/// Past the run's sample limit its findings are counted by kind, not kept.
+/// A row raises its room's newest position wherever it sits, and gives its
+/// entries only when it sits at a chain version of its room. Past the run's
+/// sample limit its findings are counted by kind, not kept.
 struct Indexed {
 	located: Option<Located>,
 	findings: Vec<Finding>,
 	unrendered: Unrendered,
 }
 
-// An index row's position, and its entries when its version holds it.
-type Located = (u64, Option<Entries>);
+// An index row's room, position, and entries when its version holds it.
+type Located = (OwnedRoomId, u64, Option<Entries>);
 
 // The findings past a row's first `limit`: their kind and count.
 type Unrendered = Option<(&'static str, u64)>;
@@ -90,11 +99,30 @@ type Cell<'a> = (&'a str, &'a str);
 // The cells a sparse index row names, each once.
 type Distinct<'a> = Vec<Cell<'a>>;
 
+/// Reads every room's pointer, recording each row that does not decode.
+///
+/// Only a pointer whose room id and position both decode enters the map the
+/// reconciliation compares.
+pub(super) async fn pointers(
+	services: &Services,
+	summary: Summary,
+	limit: usize,
+) -> Result<(Summary, Pointers)> {
+	services.db[POINTER]
+		.raw_scan()
+		.scanned(&services.server)
+		.ready_try_fold((summary, Pointers::new()), |state, (key, value)| {
+			Ok(pointer_row(state, key, value, limit))
+		})
+		.await
+}
+
 /// Reads every index row, getting the chain row of each cell a sparse one
 /// names.
 ///
-/// Only a sparse value gives a count of cells to compare the chain rows with; a
-/// dense or undecodable one gives none. Rows are checked concurrently and recorded in
+/// Every row whose key decodes raises its room's newest position. Only a sparse
+/// value gives a count of cells to compare the chain rows with; a dense or
+/// undecodable one gives none. Rows are checked concurrently and recorded in
 /// their stored order, so a run's samples do not depend on read timing.
 pub(super) async fn index_rows(
 	services: &Services,
@@ -166,8 +194,8 @@ pub(super) async fn side_rows(
 }
 
 /// Yields every chain position with more rows than its index row names, every
-/// chain version with no index row, and every group whose tail is not its
-/// newest version.
+/// chain version with no index row, every group whose tail is not its newest
+/// version, and every pointer that is not its room's newest index row.
 ///
 /// The groups checked include those named only by a stored version: a group's
 /// rows may be gone while its versions' meta rows still name it.
@@ -175,6 +203,7 @@ pub(super) async fn side_rows(
 pub(super) fn reconcile<'a>(
 	&'a self,
 	versions: &'a Versions,
+	pointers: &'a Pointers,
 ) -> impl Iterator<Item = Finding> + 'a {
 	let beyond = self
 		.chains
@@ -198,7 +227,35 @@ pub(super) fn reconcile<'a>(
 		.dedup()
 		.filter_map(|group| self.mistailed(versions, group));
 
-	beyond.chain(unindexed).chain(tails)
+	let pointers = pointers
+		.iter()
+		.filter_map(|(room_id, &pointer)| self.mispointed(room_id, pointer));
+
+	beyond
+		.chain(unindexed)
+		.chain(tails)
+		.chain(pointers)
+}
+
+fn pointer_row(
+	(summary, pointers): (Summary, Pointers),
+	key: &[u8],
+	value: &[u8],
+	limit: usize,
+) -> (Summary, Pointers) {
+	let room_id: Option<&RoomId> = from_utf8(key)
+		.ok()
+		.and_then(|room_id| room_id.try_into().ok());
+
+	match room_id.zip(u64_from_bytes(value).ok()) {
+		| Some((room_id, pointer)) => (summary, pointed(pointers, room_id, pointer)),
+		| None => (summary.record(&undecodable(POINTER, key), limit), pointers),
+	}
+}
+
+fn pointed(mut pointers: Pointers, room_id: &RoomId, pointer: u64) -> Pointers {
+	pointers.insert(room_id.to_owned(), pointer);
+	pointers
 }
 
 async fn index_row(
@@ -231,7 +288,7 @@ async fn index_row(
 		.ready_try_fold((found, None), |kept, finding| Ok(retained(kept, finding, limit)))
 		.await?;
 
-	let located = Some((position, entries));
+	let located = Some((room_id.to_owned(), position, entries));
 
 	Ok(Indexed { located, findings, unrendered })
 }
@@ -405,10 +462,18 @@ fn names(bytes: &[u8]) -> Option<(&str, &str)> {
 }
 
 #[implement(Rows)]
-fn located(self, (position, entries): Located) -> Self {
+fn located(self, (room_id, position, entries): Located) -> Self {
+	let rows = self.raised(room_id, position);
+
 	entries
 		.into_iter()
-		.fold(self, |rows, entries| rows.indexed(position, entries))
+		.fold(rows, |rows, entries| rows.indexed(position, entries))
+}
+
+#[implement(Rows)]
+fn raised(mut self, room_id: OwnedRoomId, position: u64) -> Self {
+	raise(&mut self.newest, room_id, position);
+	self
 }
 
 #[implement(Rows)]
@@ -448,6 +513,19 @@ fn mistailed(&self, versions: &Versions, group: u64) -> Option<Finding> {
 
 	tail.ne(&newest)
 		.then_some(Finding::Tail { group, tail, newest: Some(newest) })
+}
+
+#[implement(Rows)]
+fn mispointed(&self, room_id: &RoomId, pointer: u64) -> Option<Finding> {
+	let newest = self.newest.get(room_id).copied();
+
+	newest
+		.ne(&Some(pointer))
+		.then(|| Finding::Pointer {
+			room_id: room_id.to_owned(),
+			pointer,
+			newest,
+		})
 }
 
 /// Reports more chain rows at a position than its index row names.

@@ -6,12 +6,13 @@ use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	config, counts, found, index_key, index_value, main_key, put_meta, restore_meta, side_key,
-	stored,
+	config, counts, found, index_key, index_value, main_key, point, put_meta, restore_meta,
+	side_key, stored,
 };
 use crate::{
+	Services,
 	integrity::manifold::{
-		rows::{INDEX, MAIN, SIDE},
+		rows::{INDEX, MAIN, POINTER, SIDE},
 		versions::META,
 	},
 	rooms::manifold::{
@@ -29,7 +30,7 @@ async fn a_clean_store_passes_every_row_check() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let removing = oracle
 		.handles()
 		.any(|handle| sparse_chain(&oracle, handle) && removes_cell(&oracle, handle));
@@ -38,7 +39,7 @@ async fn a_clean_store_passes_every_row_check() -> Result {
 	assert_eq!(
 		counts(services).await,
 		found([]),
-		"a stored history holds no fault, the empty rows of its removals included",
+		"a stored, pointed history holds no fault, the empty rows of its removals included",
 	);
 
 	Ok(())
@@ -51,7 +52,7 @@ async fn index_entries_and_chain_rows_agree() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let dense = oracle
 		.handles()
@@ -141,7 +142,7 @@ async fn a_lost_index_row_is_reported() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let newest = oracle.chain_at(u64::MAX);
 	let older_sparse = |handle: u64| sparse_chain(&oracle, handle) && Some(handle) != newest;
@@ -186,7 +187,7 @@ async fn rows_name_a_version_of_their_room_and_kind() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let anchors: BTreeSet<u64> = oracle
 		.handles()
@@ -276,7 +277,7 @@ async fn a_group_named_only_by_its_later_versions_is_tailed() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let (group, _) = oracle
 		.tails()
@@ -328,7 +329,7 @@ async fn a_lost_tail_row_is_reported_past_a_malformed_tail_key() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let (group, tail) = oracle
 		.tails()
 		.next()
@@ -364,7 +365,7 @@ async fn undecodable_keys_are_reported() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let room_len = room_id.as_bytes().len();
 	let version = oracle
@@ -458,7 +459,7 @@ async fn undecodable_values_are_reported() -> Result {
 	};
 
 	let services = &fixture.services;
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
 	let (first, second) = oracle
 		.handles()
@@ -487,7 +488,98 @@ async fn undecodable_values_are_reported() -> Result {
 		"an untagged index value reports once, its rows not counted against it",
 	);
 
+	services.db[POINTER].insert(room_id.as_bytes(), [0x01; 7]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 3)]),
+		"a short pointer reports once, no room read through it",
+	);
+
 	Ok(())
+}
+
+#[tokio::test]
+async fn the_pointer_names_the_newest_chain_version() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = pointed(services)?;
+	let room_id = oracle.room_id();
+	let pointer_key = room_id.as_bytes();
+	let newest = oracle
+		.chain_at(u64::MAX)
+		.expect("the history holds a chain version");
+
+	let older = oracle
+		.chain_at(newest.saturating_sub(1))
+		.expect("the history holds two chain versions");
+
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a pointer at the newest chain version is not reported",
+	);
+
+	let top = oracle
+		.handles()
+		.last()
+		.expect("the history holds a version")
+		.saturating_add(2);
+
+	let index = index_key(room_id, top)?;
+
+	put_meta(services, top, room_id, Kind::Chain);
+	services.db[INDEX].insert(&index, index_value(Vec::<&TypeStateKey>::new()));
+	services.db[POINTER].insert(pointer_key, top.to_be_bytes());
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a pointer at a newest version that changed no cell is not reported",
+	);
+
+	services.db[META].remove(&top.to_be_bytes());
+	assert_eq!(
+		counts(services).await,
+		found([("row-without-version", 1)]),
+		"a pointer at a newest version whose meta row is lost still names its newest index row",
+	);
+
+	services.db[INDEX].remove(&index);
+	services.db[POINTER].insert(pointer_key, older.to_be_bytes());
+	assert_eq!(
+		counts(services).await,
+		found([("pointer-not-newest", 1)]),
+		"a pointer at an older chain version is reported",
+	);
+
+	let empty = room_id!("!empty:x").as_bytes();
+
+	point(services, &oracle);
+	services.db[POINTER].insert(empty, older.to_be_bytes());
+	assert_eq!(
+		counts(services).await,
+		found([("pointer-not-newest", 1)]),
+		"a pointer of a room with no rows is reported",
+	);
+
+	services.db[POINTER].remove(empty);
+	services.db[POINTER].remove(pointer_key);
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a room with rows and no pointer is not reported"
+	);
+
+	Ok(())
+}
+
+fn pointed(services: &Services) -> Result<Oracle> {
+	let oracle = stored(services, room_id!("!r:x"))?;
+
+	point(services, &oracle);
+	Ok(oracle)
 }
 
 fn extended(key: &[u8], byte: u8) -> Vec<u8> { key.iter().copied().chain([byte]).collect() }

@@ -9,7 +9,7 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{KeyBuf, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
-use super::{versions::META, walk};
+use super::{rows::POINTER, versions::META, walk};
 use crate::{
 	Services,
 	rooms::manifold::{
@@ -47,6 +47,14 @@ fn stored(services: &Services, room_id: &RoomId) -> Result<Oracle> {
 
 	store(&services.manifold, &oracle)?;
 	Ok(oracle)
+}
+
+fn point(services: &Services, oracle: &Oracle) {
+	let newest = oracle
+		.chain_at(u64::MAX)
+		.expect("the history holds a chain version");
+
+	services.db[POINTER].insert(oracle.room_id().as_bytes(), newest.to_be_bytes());
 }
 
 fn restore_meta(services: &Services, oracle: &Oracle, handle: u64) {
