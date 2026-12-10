@@ -12,8 +12,14 @@ use super::{
 };
 use crate::{
 	Services,
-	rooms::manifold::{At, Change, Service, Version, version_rows},
+	rooms::manifold::{At, Change, Put, Row, Service, Version, version_rows},
+	test_utils::ExpectedRow,
 };
+
+const MAIN: &str = "roomcellposition_shorteventid";
+const SIDE: &str = "roomgroupcellposition_shorteventid";
+const INDEX: &str = "roomposition_changedcells";
+const META: &str = "shortstatehash_statemeta";
 
 /// Writes a version's rows in one write of its own.
 ///
@@ -68,9 +74,29 @@ pub(crate) async fn point(services: &Services, room_id: &RoomId, handle: u64) {
 		.set_room_state(room_id, handle, &state_lock);
 }
 
+/// Lists the rows a version writes, with their maps' names, for a batch probe.
+///
+/// The rows come from the writer's own emitter, so a probe expects exactly what
+/// a stage of the version writes.
+pub(crate) fn expected_rows(room_id: &RoomId, at: At, changes: &[Change]) -> Vec<ExpectedRow> {
+	version_rows(room_id, at, changes)
+		.map(expected)
+		.collect()
+}
+
 /// Draws a position from the global counter for a version a test writes
 /// itself.
 ///
 /// A fixture's counter starts low and rows written directly do not move it, so
 /// a later stage would otherwise draw positions below the test's versions.
 pub(crate) fn position(services: &Services) -> u64 { *services.globals.next_count() }
+
+fn expected(put: Put) -> ExpectedRow {
+	match put {
+		| Put::Main(Row { key, value }) => (MAIN, key, Some(value.to_vec())),
+		| Put::Side(Row { key, value }) => (SIDE, key, Some(value.to_vec())),
+		| Put::Index(Row { key, value }) => (INDEX, key, Some(value.to_vec())),
+		| Put::Meta(Row { key, value }) => (META, key, Some(value.to_vec())),
+		| Put::Tail(Row { key, value }) => (META, key, Some(value.to_vec())),
+	}
+}
