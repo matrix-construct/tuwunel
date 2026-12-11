@@ -1,8 +1,8 @@
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, pin::pin, sync::Arc};
 
-use futures::stream::StreamExt;
+use futures::stream::{StreamExt, TryStreamExt};
 use serde::Serialize;
-use tuwunel_core::implement;
+use tuwunel_core::{Result, implement};
 
 /// Counts items yielded by a complete forward key scan.
 ///
@@ -12,6 +12,18 @@ use tuwunel_core::implement;
 #[inline]
 pub fn count(self: &Arc<Self>) -> impl Future<Output = usize> + Send + '_ {
 	self.raw_keys().count()
+}
+
+/// Reports whether the column holds no row.
+///
+/// One seek to the first key; an iterator failure is returned, never read as
+/// empty.
+#[implement(super::Map)]
+pub async fn is_empty(self: &Arc<Self>) -> Result<bool> {
+	pin!(self.raw_keys())
+		.try_next()
+		.await
+		.map(|first| first.is_none())
 }
 
 /// Counts forward scan items at or after a serialized lower bound.

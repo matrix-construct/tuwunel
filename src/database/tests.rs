@@ -2,6 +2,7 @@
 #![expect(clippy::needless_borrows_for_generic_args)]
 
 mod cbor;
+mod count;
 mod open;
 mod stream;
 mod txn;
