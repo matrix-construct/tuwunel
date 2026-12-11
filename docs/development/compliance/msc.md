@@ -86,7 +86,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4254 | ✅ ● | 95/100 | Usage of [RFC7009] Token Revocation for Matrix client logout | src/api/oidc/revoke.rs:37; RFC7009 form-urlencoded; revokes both tokens; 200 ... |
 | MSC4239 | ✅ ● | 100/100 | Room version 11 as the default room version | default is V12, at or above the v11 the MSC suggests |
 | MSC4225 | ✅ ● | 100/100 | Specification of an order in which one-time-keys should be issued | OTKs issued in upload order via count_be prefix; src/service/users/keys.rs:99 |
-| MSC4222 | ✅ ● | 95/100 | Adding `state_after` to `/sync` | dialects honored; lazy-loaded state_after carries changed members |
+| MSC4222 | ✅ ● | 90/100 | Adding `state_after` to `/sync` | dialects honored; lazy-loaded state_after carries changed members |
 | MSC4213 | ✅ ● | 90/90 | Remove `server_name` parameter | join/knock use via; server_name still accepted via Ruma fallback |
 | MSC4210 | ✅ ● | 100/100 | Remove legacy mentions | deprecated mention push rules removed at /pushrules read time |
 | MSC4195 | ✅ ● | 90/100 | MatrixRTC Transport using LiveKit Backend | JWTs, fed, kicks, delegation, stable flag; no rate limit; remote publish opt-in |
@@ -193,7 +193,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2788 | ✅ ● | 100/100 | Room version 6 as a default | default_default_room_version is V12 in src/core/config/mod.rs:5752 |
 | MSC2778 | ✅ ● | 100/100 | Providing authentication method for appservice users | src/api/client/session/appservice.rs implements m.login.application_service |
 | MSC2765 | ✅ ● | 100/100 | Widget avatars | avatar_url in m.widgets kept verbatim; rendering and room widget state excluded |
-| MSC2732 | ✅ ● | 100/100 | Olm fallback keys | src/api/client/keys/claim_keys.rs:86; upload, claim-fallback, sync-unused-lis... |
+| MSC2732 | ✅ ● | 94/100 | Olm fallback keys | src/api/client/keys/claim_keys.rs:86; upload, claim-fallback, sync-unused-lis... |
 | MSC2705 | ✅ ● | 90/90 | Animated thumbnails | animated honored and animated GIF generated; webp output preference unmet |
 | MSC2702 | ✅ ● | 100/100 | `Content-Disposition` usage in the media repo | Content-Disposition and inline allowlist enforced for media downloads, thumbn... |
 | MSC2701 | ✅ ◐ | 80/90 | Media and the `Content-Type` relationship | Optional Content-Type accepted; stored and returned |
@@ -269,7 +269,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC1708 | ✅ ● | 90/100 | .well-known support for server name resolution | src/service/resolver/well_known.rs; resolver/actual.rs ordering matches spec |
 | MSC1693 | ✅ ● | 100/100 | Specify how to handle rejected events in new state res | rejected event handling in iterative auth check matches MSC1442 amendment |
 | MSC1692 | ✅ ● | 95/100 | Terms of service at registration | m.login.terms stage built from registration_terms config; UIA completes it |
-| MSC1659 | ✅ ● | 90/100 | Changing Event IDs to be Hashes | reference_hash event IDs; v3 in UNSTABLE_ROOM_VERSIONS; auth_events as list-o... |
+| MSC1659 | ✅ ● | 82/100 | Changing Event IDs to be Hashes | reference_hash event IDs; v3 in UNSTABLE_ROOM_VERSIONS; auth_events as list-o... |
 | MSC1501 | ✅ ● | 90/90 | Room version upgrades | upgrade endpoint present; tombstone, predecessor, PL freeze all implemented |
 | MSC1466 | ✅ ● | 100/100 | Soft Remote Logout Proposal | soft_logout=true returned for expired tokens in 401 responses |
 | MSC1442 | ✅ ● | 90/100 | State Resolution: Reloaded | state res v2 implemented in src/service/rooms/state_res/resolve.rs |
