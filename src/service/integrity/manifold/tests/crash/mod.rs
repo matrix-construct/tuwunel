@@ -4,14 +4,16 @@
 //! Each phase but the last ends the process at one write, holding a cork as a
 //! caller of the writers does, so the write stays unflushed until the crash
 //! decides: lost before the flush, durable after it with every earlier write.
-//! The writes are a chain version with its event's record and a group's
-//! continuation with its tail row. Each later phase walks the reopened store
-//! before writing and checks which writes survived the previous crash.
+//! The writes are a chain version with its event's record, a group's
+//! continuation with its tail row, a chain version after a memo's own write,
+//! and a prev's record with the side version it names. Each later phase walks
+//! the reopened store before writing and checks which writes survived the
+//! previous crash.
 
 use std::{iter::once, sync::Arc};
 
 use futures::{StreamExt, TryFutureExt, TryStreamExt, future::ready};
-use ruma::{RoomId, room_id};
+use ruma::{EventId, RoomId, event_id, room_id};
 use tuwunel_core::{
 	Result,
 	result::NotFound,
@@ -27,7 +29,7 @@ use crate::{
 	integrity::manifold::{events::EVENT_ROWS, rows::POINTER, versions::META},
 	rooms::{
 		manifold::{
-			Change, Prepared, Staged, Version,
+			Before, Change, Derived, Prepared, Prev, Staged, Version,
 			meta::{Key, Kind, Meta, decode_tail},
 			tests::property::Workload,
 		},
@@ -36,9 +38,11 @@ use crate::{
 	test_utils::{Crash, WatchedRow, crash_at_write, phased_fixture},
 };
 
+const MEMOS: &str = "eventid_resolvedstate";
+
 #[tokio::test]
 async fn each_crash_between_writes_leaves_a_clean_walk() -> Result {
-	let Some((phase, fixture)) = phased_fixture(5, |_| config()).await? else {
+	let Some((phase, fixture)) = phased_fixture(7, |_| config()).await? else {
 		return Ok(());
 	};
 
@@ -54,6 +58,8 @@ async fn each_crash_between_writes_leaves_a_clean_walk() -> Result {
 		| 1 => chained(services, 1, Crash::After).await,
 		| 2 => continued(services, 2, Crash::Before).await,
 		| 3 => continued(services, 3, Crash::After).await,
+		| 4 => memoed(services, Crash::Before).await,
+		| 5 => recorded(services, Crash::After).await,
 		| _ => Ok(()),
 	}
 }
@@ -62,7 +68,8 @@ async fn each_crash_between_writes_leaves_a_clean_walk() -> Result {
 ///
 /// A lost chain write leaves its event no row; a durable one leaves a
 /// seventeen-byte row. A lost continuation leaves its group with no tail row;
-/// a durable one is its group's tail.
+/// a durable one is its group's tail. The prev's eight-byte row grows to
+/// seventeen bytes when its write is durable.
 async fn survived(services: &Services, phase: u64) -> Result {
 	assert_eq!(
 		counts(services).await,
@@ -71,12 +78,12 @@ async fn survived(services: &Services, phase: u64) -> Result {
 	);
 
 	match phase {
-		| 0 => assert_eq!(
+		| 0 | 4 => assert_eq!(
 			row_len(services, armed(phase)).await,
 			Ok(None),
 			"phase {phase}'s chain write, lost before its flush, left its event no row"
 		),
-		| 1 => assert_eq!(
+		| 1 | 5 => assert_eq!(
 			row_len(services, armed(phase)).await,
 			Ok(Some(17)),
 			"phase {phase}'s write, kept after its flush, recorded its event's after-state"
@@ -84,6 +91,17 @@ async fn survived(services: &Services, phase: u64) -> Result {
 		| 2 => continuation_lost(services).await?,
 		| 3 => continuation_kept(services).await?,
 		| _ => {},
+	}
+
+	if phase == 4 {
+		let memo = services.db[MEMOS]
+			.get(memo_id())
+			.await
+			.present()
+			.map(|memo| memo.is_some())
+			.map_err(|error| error.to_string());
+
+		assert_eq!(memo, Ok(true), "phase 4's memo, its own earlier write, is durable");
 	}
 
 	Ok(())
@@ -235,6 +253,63 @@ async fn continued(services: &Services, phase: u64, crash: Crash) -> Result {
 	crashed(services, &rows, crash, stage).await
 }
 
+/// Crashes a chain version's write after a memo's write of its own, which
+/// stays.
+///
+/// The memo's group and the memo commit in their own write before the chain
+/// write starts, so its loss leaves them.
+async fn memoed(services: &Services, crash: Crash) -> Result {
+	let (memo, event) = (set_up(4), armed(4));
+	let (memo_cell, cell) = (topic(14), topic(4));
+
+	stored(services, memo, &memo_cell);
+	stored(services, event, &cell);
+
+	let state_lock = services.state.mutex.lock(room()).await;
+	let tail = pointer(services).await?;
+	let state = edited(services, tail, &memo_cell, memo).await?;
+	let before = services
+		.manifold
+		.before_state(room(), &Derived::State(&state), None, Some(memo_id()), &state_lock)
+		.await?;
+
+	assert!(
+		matches!(before, Before::Committed(_)),
+		"a memo's state commits in its own write"
+	);
+
+	let rows = [(POINTER, KeyBuf::from_slice(room().as_bytes()))];
+	let stage = chain_staged(services, &cell, event, &state_lock);
+
+	crashed(services, &rows, crash, stage).await
+}
+
+/// Crashes the write settling an event's before-state over a prev, which
+/// records the prev's after-state on its row.
+///
+/// The prev's row first records only its before-state, durably, so the crash
+/// leaves it eight bytes or seventeen.
+async fn recorded(services: &Services, crash: Crash) -> Result {
+	let event = armed(5);
+	let cell = topic(5);
+
+	stored(services, event, &cell);
+
+	let state_lock = services.state.mutex.lock(room()).await;
+	let tail = pointer(services).await?;
+
+	services
+		.state
+		.stage_event_state(services.db.txn(), event, tail, None)
+		.execute();
+
+	let prev = Prev { event, cell, base: tail, after: None };
+	let rows = [(EVENT_ROWS, KeyBuf::from_slice(&event.to_be_bytes()))];
+	let stage = prev_staged(services, &prev, &state_lock);
+
+	crashed(services, &rows, crash, stage).await
+}
+
 /// Prepares and stages a chain version setting `cell` to `event`.
 ///
 /// The same write records the tail and the new version on the event's row.
@@ -279,6 +354,32 @@ async fn continuation_staged(
 	let (txn, _, count) = services
 		.manifold
 		.stage_group(services.db.txn(), grouped);
+
+	Ok((txn, count))
+}
+
+/// Settles an event's before-state over a new prev and stages it.
+///
+/// The prev's record of its after-state rides the same write as the side
+/// version it names.
+async fn prev_staged(
+	services: &Services,
+	prev: &Prev,
+	state_lock: &RoomMutexGuard,
+) -> Result<(Txn, Option<Permit>)> {
+	let before = services
+		.manifold
+		.before_state(room(), &Derived::Prev(prev), None, None, state_lock)
+		.await?;
+
+	assert!(
+		matches!(before, Before::Staged { prev_to_record: Some(_), .. }),
+		"a new prev's before-state is staged with its record: {before:?}"
+	);
+
+	let (txn, _, count) = services
+		.manifold
+		.stage_before_state(services.db.txn(), before);
 
 	Ok((txn, count))
 }
@@ -360,3 +461,5 @@ fn set_up(phase: u64) -> ShortEventId { 910_000_u64.saturating_add(phase) }
 fn topic(phase: u64) -> TypeStateKey { ("m.room.topic".into(), format!("c{phase}").into()) }
 
 fn room() -> &'static RoomId { room_id!("!c:x") }
+
+fn memo_id() -> &'static EventId { event_id!("$memo:x") }
