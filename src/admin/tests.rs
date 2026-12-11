@@ -102,6 +102,16 @@ fn debug_prev_walk_rooms_parse() {
 }
 
 #[test]
+fn debug_manifold_estimate_parse() {
+	let command = parse_ok(&["argv[0] doesn't matter", "debug", "manifold-estimate"]);
+
+	assert!(
+		matches!(command, AdminCommand::Debug(DebugCommand::ManifoldEstimate)),
+		"manifold-estimate must parse as a debug command"
+	);
+}
+
+#[test]
 fn query_feds_parse() {
 	for survey in ["version", "state", "head"] {
 		let command =

@@ -25,6 +25,7 @@ mod get_signing_keys;
 mod get_verify_keys;
 mod latest_pdu_in_room;
 mod list_dependencies;
+mod manifold_estimate;
 mod memory_stats;
 mod parse_pdu;
 mod ping;
@@ -344,6 +345,13 @@ pub(super) enum DebugCommand {
 		#[arg(long)]
 		level: Option<i32>,
 	},
+
+	/// - Estimate the rows and bytes migrating this database's room state
+	///   would write.
+	///
+	/// Reads every referenced state snapshot and writes nothing; on a large
+	/// server it takes minutes.
+	ManifoldEstimate,
 
 	/// - Create a JWT token for login
 	#[cfg(feature = "jwt_login")]
