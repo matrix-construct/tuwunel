@@ -40,12 +40,14 @@ pub(crate) async fn open(ctx: Arc<Context>, desc: &[Descriptor]) -> Result<Arc<S
 		&ctx.row_cache.lock().expect("row cache locked"),
 	)?;
 
-	let (cfds, dropped) = Self::configure_cfds(&ctx, &db_opts, desc)?;
+	let existing = Self::discover_cfs(path, &db_opts)?;
+	let (cfds, dropped) = Self::configure_cfds(&ctx, &db_opts, desc, &existing)?;
 	let num_cfds = cfds.len();
 	debug!("Configured {num_cfds} column descriptors...");
 
 	let load_time = std::time::Instant::now();
 
+	// The listing stays the one taken before the repair, which can leave a family out.
 	if config.rocksdb.repair {
 		repair(&db_opts, &config.database_path)?;
 	}
@@ -83,6 +85,7 @@ pub(crate) async fn open(ctx: Arc<Context>, desc: &[Descriptor]) -> Result<Arc<S
 		write_options: WriteOptions::default(),
 		cf_index: OnceLock::new(),
 		corks: AtomicU32::new(0),
+		existed: existing,
 	}))
 }
 
@@ -125,11 +128,10 @@ fn configure_cfds(
 	ctx: &Arc<Context>,
 	db_opts: &Options,
 	desc: &[Descriptor],
+	existing: &BTreeSet<String>,
 ) -> Result<(Vec<ColumnFamilyDescriptor>, Vec<String>)> {
 	let server = &ctx.server;
 	let config = &server.config;
-	let path = &config.database_path;
-	let existing = Self::discover_cfs(path, db_opts)?;
 
 	// Found columns which are not described.
 	let missing = existing

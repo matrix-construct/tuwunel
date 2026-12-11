@@ -23,7 +23,7 @@ mod repair;
 mod tests;
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet},
 	ffi::CStr,
 	path::Path,
 	sync::{
@@ -79,6 +79,9 @@ pub struct Engine {
 
 	/// Live cork count; nonzero suppresses the per-write WAL flush.
 	corks: AtomicU32,
+
+	/// Column families the database held before this open created any.
+	existed: BTreeSet<String>,
 }
 
 /// Backing RocksDB type: multi-threaded column-family access, no transactions.
@@ -251,6 +254,16 @@ impl Engine {
 	#[inline]
 	#[must_use]
 	pub fn has_cf(&self, name: &str) -> bool { self.db.cf_handle(name).is_some() }
+
+	/// Reports whether a column family existed before this open.
+	///
+	/// A writable open creates every live family it describes and does not
+	/// find, so a family created empty by this open reads false here while
+	/// [`Self::has_cf`] reads true. A repair does not change the answer: it
+	/// reports what the database held before the repair ran.
+	#[inline]
+	#[must_use]
+	pub fn existed_before_open(&self, name: &str) -> bool { self.existed.contains(name) }
 
 	/// Lists every column family open on this database.
 	///

@@ -2,6 +2,7 @@
 #![expect(clippy::needless_borrows_for_generic_args)]
 
 mod cbor;
+mod open;
 mod stream;
 mod txn;
 
@@ -1631,12 +1632,7 @@ async fn open_database(name: &str) -> Result<Arc<Database>> {
 }
 
 async fn open_at(path: &Path, test: &[&str]) -> Result<Arc<Database>> {
-	let config = Figment::new()
-		.merge(("server_name", "localhost"))
-		.merge(("database_path", path))
-		.merge(("test", test));
-
-	Database::open(&new_server(&config)?).await
+	Database::open(&new_server(&config_at(path, test))?).await
 }
 
 fn database_path(name: &str) -> PathBuf {
@@ -1645,11 +1641,13 @@ fn database_path(name: &str) -> PathBuf {
 		.join(format!("database-{name}-{}", process_id()))
 }
 
-fn base_config(path: &Path) -> Figment {
+fn base_config(path: &Path) -> Figment { config_at(path, &["fresh", "cleanup"]) }
+
+fn config_at(path: &Path, test: &[&str]) -> Figment {
 	Figment::new()
 		.merge(("server_name", "localhost"))
 		.merge(("database_path", path))
-		.merge(("test", ["fresh", "cleanup"]))
+		.merge(("test", test))
 }
 
 fn new_server(raw_config: &Figment) -> Result<Arc<Server>> {
