@@ -409,7 +409,7 @@ where
 
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
-	let related = self.related(pdu, shortroomid).await;
+	let related = self.related(pdu, shortroomid).await?;
 	let departed = member
 		.as_ref()
 		.and_then(PreparedMember::departed)

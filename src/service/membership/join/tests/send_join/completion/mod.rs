@@ -130,7 +130,7 @@ async fn a_first_remote_join_commits_its_replay_and_state_in_its_write() -> Resu
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(&alice_join_id)
-		.await;
+		.await?;
 
 	let local = services.globals.server_name();
 	let room_key = || KeyBuf::from_slice(room_id.as_bytes());

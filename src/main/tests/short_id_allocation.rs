@@ -2,12 +2,11 @@
 
 use std::{fs::remove_dir_all, path::PathBuf};
 
-use futures::{StreamExt, pin_mut};
+use futures::TryStreamExt;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedEventId, event_id},
-	utils::stream::ReadyExt,
 };
 use tuwunel_service::Services;
 
@@ -50,23 +49,23 @@ async fn exercise(services: &Services) -> Result {
 	// a repeated event misses the batched lookup on every occurrence
 	let batch = [event_id; OCCURRENCES];
 
-	let shorts = services
+	let shorts: Vec<_> = services
 		.short
-		.multi_get_or_create_shorteventid(batch.iter().copied());
+		.multi_get_or_create_shorteventid(batch.iter().copied())
+		.try_collect()
+		.await?;
 
-	pin_mut!(shorts);
-
-	let Some(first) = shorts.next().await else {
+	let Some(first) = shorts.first() else {
 		return Err!("batch yielded no short ids");
 	};
 
-	if shorts.ready_any(|short| short.ne(&first)).await {
+	if shorts.iter().any(|short| short != first) {
 		return Err!("one event id took more than one short id within a batch");
 	}
 
 	let resolved: OwnedEventId = services
 		.short
-		.get_eventid_from_short(first)
+		.get_eventid_from_short(*first)
 		.await?;
 
 	if resolved != event_id {

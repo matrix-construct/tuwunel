@@ -996,8 +996,8 @@ async fn append_remote_join<'a>(
 		.services
 		.state_compressor
 		.compress_state_events(state.iter().map(|(ssk, eid)| (ssk, eid.borrow())))
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	// The response's event IDs, as large as the room's state, before the write.
 	drop(state);

@@ -65,7 +65,7 @@ async fn commits_its_verdict_in_one_write() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(&sticky_id)
-		.await;
+		.await?;
 
 	let association = KeyBuf::from_slice(&shorteventid.to_be_bytes());
 	let reference = serialize_key((room, &*message_id))?;
@@ -127,7 +127,7 @@ async fn citing_every_leaf_keeps_the_frontier() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(event_id)
-		.await;
+		.await?;
 
 	let shortstatehash = services
 		.state
@@ -187,7 +187,7 @@ async fn a_deleted_room_refuses_the_event() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(event_id)
-		.await;
+		.await?;
 
 	let shortstatehash = services
 		.state

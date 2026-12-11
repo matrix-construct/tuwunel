@@ -378,7 +378,7 @@ async fn core_rows(
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(target)
-		.await;
+		.await?;
 
 	let rows = [
 		("eventid_pduid", KeyBuf::from_slice(target.as_bytes())),

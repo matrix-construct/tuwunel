@@ -1,6 +1,6 @@
 use std::{borrow::Borrow, collections::HashMap, iter::once, sync::Arc, time::Instant};
 
-use futures::{FutureExt, StreamExt, TryStreamExt};
+use futures::{FutureExt, TryFutureExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	events::room::member::MembershipState, room_version_rules::RoomVersionRules,
@@ -189,9 +189,9 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 				.iter()
 				.map(|(ssk, eid)| (ssk, eid.borrow())),
 		)
-		.collect()
-		.map(Arc::new)
-		.await;
+		.try_collect()
+		.map_ok(Arc::new)
+		.await?;
 
 	// Only complete local or fetched state after positional auth succeeds is
 	// reusable; soft-failed events cannot establish it.

@@ -612,6 +612,7 @@ pub(crate) async fn compress_state(
 		.state_compressor
 		.compress_state_event(shortstatekey, event_id)
 		.await
+		.expect("short event ID")
 }
 
 /// Creates a user with one device for each ID given.

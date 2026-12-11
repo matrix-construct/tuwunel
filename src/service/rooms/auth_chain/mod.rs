@@ -217,6 +217,7 @@ where
 	pin_mut!(starting_ids);
 	let mut buckets = [BUCKET; NUM_BUCKETS];
 	while let Some((short, starting_event)) = starting_ids.next().await {
+		let short = short?;
 		let bucket: usize = short.try_into()?;
 		let bucket: usize = validated!(bucket % NUM_BUCKETS);
 		buckets[bucket].insert((short, starting_event));
@@ -375,10 +376,15 @@ fn get_event_auth_chain<'a>(
 	complete: &'a AtomicBool,
 ) -> impl Stream<Item = ShortEventId> + Send + 'a {
 	self.get_event_auth_chain_ids(room_id, event_id, room_rules, complete)
-		.broad_then(async move |auth_event| {
+		.broad_filter_map(async move |auth_event| {
 			self.services
 				.short
 				.get_or_create_shorteventid(&auth_event)
+				.inspect_err(|error| {
+					complete.store(false, Ordering::Relaxed);
+					warn!(%auth_event, %error, "Auth chain event has no readable short ID.");
+				})
+				.map(Result::ok)
 				.await
 		})
 }

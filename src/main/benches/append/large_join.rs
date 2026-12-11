@@ -223,8 +223,8 @@ async fn install(
 	let compressed: CompressedState = services
 		.state_compressor
 		.compress_state_events(events)
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	drop(state);
 

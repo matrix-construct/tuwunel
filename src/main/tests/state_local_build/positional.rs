@@ -1,4 +1,4 @@
-use futures::StreamExt;
+use futures::TryStreamExt;
 use tuwunel_core::{
 	Err, Error, Result,
 	ruma::{EventId, RoomId, UserId, events::StateEventType},
@@ -232,8 +232,8 @@ async fn replace_state_before_without(
 				.iter()
 				.map(|(shortstatekey, event_id)| (shortstatekey, event_id.as_ref())),
 		)
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	services
 		.state

@@ -185,7 +185,7 @@ async fn sticky_grant_outlasts_an_unreadable_snapshot() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(pinned)
-		.await;
+		.await?;
 
 	let pinned = services.timeline.get_pdu(pinned).await?;
 	let until = pinned

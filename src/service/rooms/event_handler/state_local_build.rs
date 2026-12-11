@@ -21,6 +21,7 @@ use tuwunel_core::{
 		math::fetch_add_usize,
 		stream::{BroadbandExt, IterStream, ReadyExt, WidebandExt},
 	},
+	warn,
 };
 use tuwunel_matrix::{
 	Event, PduEvent,
@@ -32,7 +33,6 @@ use tuwunel_matrix::{
 use crate::rooms::{
 	short::{ShortStateHash, ShortStateKey},
 	state::IdMapState,
-	state_compressor::CompressedState,
 };
 
 #[cfg(test)]
@@ -964,7 +964,7 @@ async fn fork_resolve(
 	if let Some(event_id) = memo_event_id.filter(|_| walk.mode == WalkMode::Active) {
 		// Strict frontier loads and the polled-chain sentinel make this state
 		// transitively complete for later memo consumers.
-		let compressed: Arc<CompressedState> = self
+		let compressed = self
 			.services
 			.state_compressor
 			.compress_state_events(
@@ -972,12 +972,16 @@ async fn fork_resolve(
 					.iter()
 					.map(|(shortstatekey, event_id)| (shortstatekey, event_id.borrow())),
 			)
-			.collect()
-			.map(Arc::new)
+			.try_collect()
+			.map_ok(Arc::new)
 			.await;
 
-		self.cache_resolved_state(walk.room_id, event_id, compressed)
-			.await;
+		match compressed {
+			| Ok(compressed) =>
+				self.cache_resolved_state(walk.room_id, event_id, compressed)
+					.await,
+			| Err(error) => warn!(%error, "Resolved fork state not memoized."),
+		}
 	}
 
 	Some(Arc::new(state))

@@ -80,7 +80,7 @@ async fn an_accepted_branch_commits_its_replay_with_the_event() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(&change_id)
-		.await;
+		.await?;
 
 	let association = KeyBuf::from_slice(&shorteventid.to_be_bytes());
 	let candidate = serialize_key((shortroomid, &*change_id, 0_u8))?;
@@ -215,7 +215,7 @@ async fn an_unreadable_replayed_member_refuses_the_event() -> Result {
 	let short = services
 		.short
 		.get_or_create_shorteventid(&join)
-		.await;
+		.await?;
 
 	services.db["shorteventid_eventid"].insert(&short.to_be_bytes(), b"\xFF");
 	services

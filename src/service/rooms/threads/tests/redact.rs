@@ -1005,6 +1005,7 @@ async fn put_state(
 		.state_compressor
 		.compress_state_event(key, event_id)
 		.await
+		.expect("short event ID")
 }
 
 fn id(name: &str) -> OwnedEventId {

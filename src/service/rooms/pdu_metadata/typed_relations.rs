@@ -85,8 +85,8 @@ pub(super) const CHILD_COUNT_OFFSET: usize = KEY_LEN - size_of::<u64>();
 ///
 /// An event committing it with its row reads it through `typed_relation` and
 /// stages it through `stage_typed_relation` instead. Any other relation type, a
-/// backfilled event on either side, or a parent not stored in the child's room
-/// or whose lookup fails, is not indexed.
+/// backfilled event on either side, a parent not stored in the child's room or
+/// whose lookup fails, or a child whose short ID cannot be read, is not indexed.
 #[implement(Service)]
 #[tracing::instrument(skip(self, child), level = "debug")]
 pub async fn add_typed_relation<E: Event>(
@@ -110,7 +110,9 @@ pub async fn add_typed_relation<E: Event>(
 		return;
 	};
 
-	let child_short = self.child_short(child).await;
+	let Ok(child_short) = self.child_short(child).await else {
+		return;
+	};
 
 	if let Some(key) = indexed_key(shortroomid, parent_count, tag, child, child_count) {
 		self.db
@@ -125,17 +127,24 @@ pub async fn add_typed_relation<E: Event>(
 /// Only an `m.replace` or `m.reference` child is indexed; any other gives
 /// `None`. The child's short ID is allocated now, in its own write, so the
 /// caller first checks that the parent is not backfilled.
+///
+/// # Errors
+///
+/// Returns an error when the child's mapping cannot be read.
 #[implement(Service)]
 #[tracing::instrument(skip(self, child), level = "debug")]
 pub(crate) async fn typed_relation<E: Event>(
 	&self,
 	child: &E,
 	rel_type: &RelationType,
-) -> Option<Relation> {
-	let tag = tag(rel_type)?;
-	let child_short = self.child_short(child).await;
+) -> Result<Option<Relation>> {
+	let Some(tag) = tag(rel_type) else {
+		return Ok(None);
+	};
 
-	Some(Relation { tag, child_short })
+	let child_short = self.child_short(child).await?;
+
+	Ok(Some(Relation { tag, child_short }))
 }
 
 /// Stages the row of `relation` for its child at `child_id`, under the event at
@@ -174,7 +183,7 @@ pub(super) fn tag(rel_type: &RelationType) -> Option<Tag> {
 }
 
 #[implement(Service)]
-async fn child_short<E: Event>(&self, child: &E) -> ShortEventId {
+async fn child_short<E: Event>(&self, child: &E) -> Result<ShortEventId> {
 	self.services
 		.short
 		.get_or_create_shorteventid(child.event_id())

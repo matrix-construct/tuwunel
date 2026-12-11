@@ -221,7 +221,7 @@ async fn seed(services: &Services) -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(unmapped())
-		.await;
+		.await?;
 
 	services.db["shorteventid_eventid"].del(shorteventid);
 

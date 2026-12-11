@@ -96,15 +96,20 @@ enum Kind {
 /// the event's write. The state lock serializes every writer of a thread root's
 /// summary, participants and listing; the insert lock keeps a backfill or a
 /// purge from placing or deleting an event the reads found.
+///
+/// # Errors
+///
+/// Returns an error when an edit's or a reference's own short ID cannot be
+/// read, before any count is taken.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn related<'a>(
 	&'a self,
 	pdu: &'a PduEvent,
 	shortroomid: ShortRoomId,
-) -> Related<'a> {
+) -> Result<Related<'a>> {
 	let Ok(Content { relates_to: Some(relates_to) }) = from_str(pdu.content().get()) else {
-		return targeting(None);
+		return Ok(targeting(None));
 	};
 
 	let (kind, target_id) = decoded(relates_to.get());
@@ -120,10 +125,10 @@ pub(super) async fn related<'a>(
 		.and_then(|lookup| lookup.as_ref().ok())
 		.copied();
 
-	match kind {
+	let related = match kind {
 		| Kind::Other => targeting(target),
 		| Kind::Typed(rel_type) => {
-			let typed = self.typed(target, pdu, &rel_type).await;
+			let typed = self.typed(target, pdu, &rel_type).await?;
 
 			Related { typed, ..targeting(target) }
 		},
@@ -140,7 +145,9 @@ pub(super) async fn related<'a>(
 
 			Related { thread, ..targeting(target) }
 		},
-	}
+	};
+
+	Ok(related)
 }
 
 /// Stages the rows of `related` for the event at `pdu_id` into `txn`.
@@ -266,9 +273,9 @@ async fn typed(
 	parent: Option<Target>,
 	pdu: &PduEvent,
 	rel_type: &RelationType,
-) -> Option<TypedRelation> {
+) -> Result<Option<TypedRelation>> {
 	let Some(Target::Itself | Target::Stored(RawPduId::Normal(_))) = parent else {
-		return None;
+		return Ok(None);
 	};
 
 	self.services

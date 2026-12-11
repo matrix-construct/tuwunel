@@ -396,8 +396,8 @@ async fn associate(
 	let compressed: CompressedState = services
 		.state_compressor
 		.compress_state_events(cells)
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	services
 		.state

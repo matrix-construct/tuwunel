@@ -280,11 +280,15 @@ async fn new_shortstatehash_info(
 ///
 /// Missing short event IDs are allocated as the returned stream is polled, and
 /// each result packs both short IDs into the fixed-width representation.
+///
+/// # Errors
+///
+/// Yields an error for an entry whose event mapping cannot be read.
 #[implement(Service)]
 pub fn compress_state_events<'a, I>(
 	&'a self,
 	state: I,
-) -> impl Stream<Item = CompressedStateEvent> + Send + 'a
+) -> impl Stream<Item = Result<CompressedStateEvent>> + Send + 'a
 where
 	I: Iterator<Item = (&'a ShortStateKey, &'a EventId)> + Clone + Debug + Send + 'a,
 {
@@ -299,25 +303,31 @@ where
 		.stream()
 		.map(at!(0))
 		.zip(short_event_ids)
-		.map(|(shortstatekey, shorteventid)| compress_state_event(*shortstatekey, shorteventid))
+		.map(|(shortstatekey, shorteventid)| {
+			shorteventid.map(|shorteventid| compress_state_event(*shortstatekey, shorteventid))
+		})
 }
 
 /// Compresses one state key and event ID into its fixed-width representation.
 ///
 /// A short event ID is allocated first when the event has not been seen.
+///
+/// # Errors
+///
+/// Returns an error when the event mapping cannot be read.
 #[implement(Service)]
 pub async fn compress_state_event(
 	&self,
 	shortstatekey: ShortStateKey,
 	event_id: &EventId,
-) -> CompressedStateEvent {
+) -> Result<CompressedStateEvent> {
 	let shorteventid = self
 		.services
 		.short
 		.get_or_create_shorteventid(event_id)
-		.await;
+		.await?;
 
-	compress_state_event(shortstatekey, shorteventid)
+	Ok(compress_state_event(shortstatekey, shorteventid))
 }
 
 /// Saves a complete compressed snapshot and reports its previous-state delta.

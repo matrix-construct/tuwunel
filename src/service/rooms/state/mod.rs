@@ -351,7 +351,7 @@ pub(crate) async fn prepare_event_state(
 		.services
 		.short
 		.get_or_create_shorteventid(event_id)
-		.await;
+		.await?;
 
 	let state_hash = calculate_hash(state_ids_compressed.iter().map(|s| &s[..]));
 
@@ -429,21 +429,25 @@ pub(crate) fn stage_event_state(
 /// A state event replaces any entry with the same event type and state key,
 /// allocating its short IDs as needed. Any other event leaves the state
 /// unchanged.
+///
+/// # Errors
+///
+/// Returns an error when the event's mapping cannot be read.
 #[implement(Service)]
 pub(crate) async fn compressed_state_after<Pdu: Event>(
 	&self,
 	pdu: &Pdu,
 	state: &Arc<CompressedState>,
-) -> Arc<CompressedState> {
+) -> Result<Arc<CompressedState>> {
 	let Some(state_key) = pdu.state_key() else {
-		return state.clone();
+		return Ok(state.clone());
 	};
 
 	let shorteventid = self
 		.services
 		.short
 		.get_or_create_shorteventid(pdu.event_id())
-		.await;
+		.await?;
 
 	let (applied, replaced) = self
 		.state_entry_change(pdu, shorteventid, state_key, Some(state.as_ref()))
@@ -451,7 +455,7 @@ pub(crate) async fn compressed_state_after<Pdu: Event>(
 
 	let state_after = replace_entry(CompressedState::clone(state), applied, replaced);
 
-	Arc::new(state_after)
+	Ok(Arc::new(state_after))
 }
 
 fn replace_entry(
@@ -580,7 +584,7 @@ async fn prepare_state_on(
 		.services
 		.short
 		.get_or_create_shorteventid(&pdu.event_id)
-		.await;
+		.await?;
 
 	let change = match (before, pdu.state_key()) {
 		| (Some(before), None) => Change::Kept(before),

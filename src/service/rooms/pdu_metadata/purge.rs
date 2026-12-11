@@ -8,6 +8,7 @@ use tuwunel_core::{
 	debug_warn, implement, info,
 	result::NotFound,
 	utils::stream::{ReadyExt, TryBroadbandExt, TryIgnore, TryReadyExt},
+	warn,
 };
 use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId};
 
@@ -84,8 +85,8 @@ pub async fn purge_event_relations(
 /// command. It clears the index first, so a partial or stale one is replaced
 /// wholesale, then writes the rows the relation index check expects. A cursor
 /// failure ends it with an error, leaving the index partial, while a relation
-/// whose parent lookup fails, or whose parent mapping is unreadable, is skipped
-/// and counted.
+/// whose parent lookup fails, or whose parent or child mapping is unreadable,
+/// is skipped and counted.
 #[implement(Service)]
 pub async fn rebuild_typed_relations(&self) -> Result {
 	self.db.relatesto_typed.clear().await;
@@ -111,6 +112,7 @@ pub async fn rebuild_typed_relations(&self) -> Result {
 async fn index_expected(&self, expected: Expected) -> Indexed {
 	match expected {
 		| Expected::Unparsable(_) => Indexed::Unparsable,
+		| Expected::Row(row) => self.index_row(row).await,
 		| Expected::Unresolved { pdu_id, error } => {
 			debug_warn!(?pdu_id, %error, "Relation not indexed, its parent lookup failed");
 
@@ -121,26 +123,29 @@ async fn index_expected(&self, expected: Expected) -> Indexed {
 
 			Indexed::Skipped
 		},
-		| Expected::Row(row) => {
-			self.index_row(row).await;
-
-			Indexed::Written
-		},
 	}
 }
 
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn index_row(&self, Row { key, child }: Row) {
-	let child_short = self
+async fn index_row(&self, Row { key, child }: Row) -> Indexed {
+	let Ok(child_short) = self
 		.services
 		.short
 		.get_or_create_shorteventid(&child)
-		.await;
+		.await
+		.inspect_err(|error| {
+			warn!(%child, %error, "Relation not indexed, its child mapping is unreadable");
+		})
+	else {
+		return Indexed::Skipped;
+	};
 
 	self.db
 		.relatesto_typed
 		.aput_raw::<KEY_LEN, _, _>(key.as_slice(), child_short.to_be_bytes());
+
+	Indexed::Written
 }
 
 /// The `relatesto_typed` key an event is indexed under, if any.

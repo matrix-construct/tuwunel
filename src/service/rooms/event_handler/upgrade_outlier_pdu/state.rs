@@ -191,7 +191,7 @@ async fn resolve_and_prepare_state_after(
 		self.services
 			.state
 			.compressed_state_after(pdu, compressed)
-			.await
+			.await?
 	} else {
 		let incoming_state = self.incoming_state(pdu, state_before).await;
 

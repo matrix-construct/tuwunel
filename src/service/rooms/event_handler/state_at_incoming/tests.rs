@@ -193,7 +193,7 @@ async fn a_foreign_prev_with_unreadable_state_is_an_error() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(foreign)
-		.await;
+		.await?;
 
 	services.db["shorteventid_shortstatehash"].aput::<8, 8, _, _>(shorteventid, u64::MAX);
 

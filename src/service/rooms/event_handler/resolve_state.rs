@@ -11,8 +11,9 @@ use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId};
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Result, err, error, implement, trace,
+	Err, Error, Result, err, error, implement, trace,
 	utils::stream::{IterStream, ReadyExt, TryWidebandExt, WidebandExt},
+	warn,
 };
 use tuwunel_matrix::{
 	room::state::resolution::{AuthSet, FetchEvent, StateMap, resolve},
@@ -103,6 +104,12 @@ pub async fn resolve_state(
 
 	trace!("Loading fork states");
 	let fork_states = [current_state_ids, incoming_state];
+	let chain_failed = AtomicBool::new(false);
+	let record_chain_failure = |e: &Error| {
+		chain_failed.store(true, Ordering::Relaxed);
+		warn!(%e, "Failed loading fork auth chain.");
+	};
+
 	let auth_chains = fork_states
 		.iter()
 		.try_stream()
@@ -115,6 +122,8 @@ pub async fn resolve_state(
 				.try_collect()
 				.map_ok(AuthSet::from_distinct)
 		})
+		.inspect_err(record_chain_failure)
+		.ready_take_while(Result::is_ok)
 		.ready_filter_map(Result::ok);
 
 	let fork_states = fork_states
@@ -135,6 +144,11 @@ pub async fn resolve_state(
 	let state = self
 		.state_resolution(room_id, room_version, fork_states, auth_chains, None)
 		.await?;
+
+	// A fork whose polled chain failed is missing from the auth difference.
+	if chain_failed.load(Ordering::Relaxed) {
+		return Err!(Database("Fork auth chain failed to load; state not resolved."));
+	}
 
 	trace!("State resolution done.");
 	let state_events: Vec<_> = state
@@ -158,8 +172,8 @@ pub async fn resolve_state(
 				.iter()
 				.map(|(ssk, eid)| (ssk, (*eid).borrow())),
 		)
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	Ok(Arc::new(new_room_state))
 }

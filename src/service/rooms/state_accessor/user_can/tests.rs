@@ -179,7 +179,7 @@ async fn snapshotless_event_is_judged_by_current_state() -> Result {
 	let shorteventid = services
 		.short
 		.get_or_create_shorteventid(unreadable)
-		.await;
+		.await?;
 
 	services.db["shorteventid_shortstatehash"].insert(&shorteventid.to_be_bytes(), [0xFF_u8]);
 
