@@ -8,9 +8,11 @@ use std::{ops::Range, sync::Arc};
 use futures::TryFutureExt;
 use tokio::sync::watch::Sender;
 use tuwunel_core::{
-	Result, err, implement, utils,
-	utils::two_phase_counter::{
-		Counter as TwoPhaseCounter, HoldObserver, Permit as TwoPhasePermit,
+	Result, err, implement,
+	utils::{
+		result::NotFound,
+		two_phase_counter::{Counter as TwoPhaseCounter, HoldObserver, Permit as TwoPhasePermit},
+		u64_from_bytes,
 	},
 };
 use tuwunel_database::{Database, Deserialized, Handle, Map};
@@ -44,14 +46,18 @@ impl Data {
 	///
 	/// # Panics
 	///
-	/// Panics when a successfully read stored counter cannot be decoded.
+	/// Panics when the stored counter cannot be read or decoded.
 	pub(super) fn new(args: &crate::Args<'_>) -> Self {
 		let db = args.db.clone();
-		let count = Self::stored_count(&args.db["global"]).expect("initialize global counter");
+		let global = args.db["global"].clone();
+		let count =
+			Self::stored_count(global.get_blocking(COUNTER)).expect("initialize global counter");
+
 		let retires = Sender::new(count);
+
 		Self {
 			db: args.db.clone(),
-			global: args.db["global"].clone(),
+			global,
 			retires: retires.clone(),
 			counter: Counter::new(
 				count,
@@ -138,13 +144,17 @@ impl Data {
 
 		Ok(())
 	}
+}
 
-	fn stored_count(global: &Arc<Map>) -> Result<u64> {
-		global
-			.get_blocking(COUNTER)
-			.as_deref()
-			.map_or(Ok(0_u64), utils::u64_from_bytes)
-	}
+/// Decodes the counter read at startup, where only an absent record reads as zero.
+///
+/// Any other read error, and a stored value that is not eight bytes, returns an error rather
+/// than restarting the counter over numbers existing records already hold.
+#[implement(Data)]
+fn stored_count(read: Result<Handle<'_>>) -> Result<u64> {
+	read.present()?
+		.as_deref()
+		.map_or(Ok(0_u64), u64_from_bytes)
 }
 
 impl Data {
@@ -174,4 +184,29 @@ impl Data {
 #[tracing::instrument(level = "trace", skip_all)]
 pub async fn database_version_record(&self) -> Result<Handle<'_>> {
 	self.global.get(b"version").await
+}
+
+#[cfg(test)]
+mod tests {
+	use std::io::{Error as IoError, ErrorKind as IoErrorKind};
+
+	use tuwunel_core::{Err, Result};
+	use tuwunel_database::Handle;
+
+	use super::Data;
+
+	#[test]
+	fn only_an_absent_counter_reads_as_zero() {
+		let absent = Err!(Request(NotFound("counter")));
+		let unreadable = read_error(IoErrorKind::NotFound);
+		let corrupt = read_error(IoErrorKind::InvalidData);
+
+		assert!(matches!(Data::stored_count(absent), Ok(0)));
+		assert!(matches!(Data::stored_count(unreadable), Err(error) if error.is_not_found()));
+		assert!(matches!(Data::stored_count(corrupt), Err(error) if !error.is_not_found()));
+	}
+
+	fn read_error(kind: IoErrorKind) -> Result<Handle<'static>> {
+		Err(IoError::from(kind).into())
+	}
 }
