@@ -2,9 +2,9 @@ mod events;
 mod rows;
 mod versions;
 
-use std::collections::BTreeMap;
+use std::{any::Any, collections::BTreeMap, panic::AssertUnwindSafe};
 
-use futures::TryFutureExt;
+use futures::FutureExt;
 use ruma::RoomId;
 use serde_json::{Map, Value as JsonValue};
 use tuwunel_core::{Result, config::Figment};
@@ -37,11 +37,30 @@ type Walked = Result<Counts, String>;
 /// does not hold, which the walk reports.
 fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
+/// Runs the walk and counts its findings by kind.
+///
+/// A walk that fails or panics answers its message, so a case asserts the
+/// whole result and a panic fails at the case that caused it.
 async fn counts(services: &Services) -> Walked {
-	walk(services, 8)
-		.map_ok(|summary| summary.counts)
-		.map_err(|error| error.to_string())
+	AssertUnwindSafe(walk(services, 8))
+		.catch_unwind()
+		.map(|walked| match walked {
+			| Ok(walked) => walked
+				.map(|summary| summary.counts)
+				.map_err(|error| error.to_string()),
+			| Err(panic) => Err(panicked(&*panic)),
+		})
 		.await
+}
+
+fn panicked(panic: &(dyn Any + Send)) -> String {
+	let message = panic
+		.downcast_ref::<String>()
+		.map(String::as_str)
+		.or_else(|| panic.downcast_ref::<&str>().copied())
+		.unwrap_or("no message");
+
+	format!("the walk panicked: {message}")
 }
 
 fn found<const KINDS: usize>(counts: [(&'static str, u64); KINDS]) -> Walked {

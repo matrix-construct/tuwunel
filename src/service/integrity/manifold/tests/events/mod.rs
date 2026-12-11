@@ -1,22 +1,39 @@
+use std::iter::once;
+
 use ruma::room_id;
 use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	OUTLIERS, config, counts, event_id, found, history, main_key, point, side_key, store_event,
+	OUTLIERS, config, counts, event_id, found, history, index_key, index_value, main_key, point,
+	restore_meta, side_key, store_event, store_events,
 };
 use crate::{
 	integrity::manifold::{
-		events::EVENT_IDS,
-		rows::{MAIN, POINTER, SIDE},
+		events::{EVENT_IDS, EVENT_ROWS},
+		rows::{INDEX, MAIN, POINTER, SIDE},
+		versions::META,
 	},
-	rooms::manifold::{key::encode_cell, meta::Kind, tests::oracle::Oracle},
-	test_utils::fixture,
+	rooms::{
+		manifold::{
+			key::encode_cell,
+			meta::{Kind, Meta},
+			tests::{
+				oracle::{Oracle, set},
+				rows::store,
+			},
+		},
+		state::event_row::{State, Value as StateValue},
+	},
+	test_utils::{failed_read, fixture},
 };
 
 // The cases' own events, above every event the oracle draws.
 const ELSEWHERE: u64 = 100_001;
 const UNSTORED: u64 = 100_002;
+const MESSAGE: u64 = 100_003;
+const PURGED: u64 = 100_004;
+
 const PDU_IDS: &str = "eventid_pduid";
 
 // A row naming an event: its version, its cell and the event.
@@ -152,6 +169,216 @@ async fn rows_name_events_of_their_cells() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn after_records_hold_their_events_change() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = history(services, room_id!("!e:x"))?;
+	let room_id = oracle.room_id();
+	let (before, version, cell, event) = replacement(&oracle);
+	let older = older(&oracle, before, version, cell);
+	let unused = oracle
+		.handles()
+		.last()
+		.expect("the history holds a version")
+		.saturating_add(1_000);
+
+	let row = event.to_be_bytes();
+	services.db[EVENT_ROWS].insert(&row, record(before, version));
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a record of an event's change alone over its predecessor holds",
+	);
+
+	services.db[EVENT_ROWS].insert(&[0x01; 7], record(before, version));
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"an event row whose key does not decode is reported",
+	);
+
+	services.db[EVENT_ROWS].remove(&[0x01; 7]);
+	services.db[EVENT_ROWS].insert(&UNSTORED.to_be_bytes(), [0x01; 5]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"an event row whose value does not decode is reported",
+	);
+
+	services.db[EVENT_ROWS].remove(&UNSTORED.to_be_bytes());
+
+	services.db[EVENT_ROWS].insert(&row, record(older, version));
+	assert_eq!(
+		counts(services).await,
+		found([("record-mismatch", 1)]),
+		"a record over an older version, another cell changed since, is reported",
+	);
+
+	services.db[EVENT_ROWS].insert(&row, record(version, version));
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a record of an event its cell already held names one version twice",
+	);
+
+	services.db[EVENT_ROWS].insert(&row, record(before, before));
+	assert_eq!(
+		counts(services).await,
+		found([("record-mismatch", 1)]),
+		"a record whose after-state does not hold its event is reported",
+	);
+
+	services.db[EVENT_ROWS].insert(&row, record(before, unused));
+	assert_eq!(
+		counts(services).await,
+		found([("record-unresolved", 1)]),
+		"a record naming a state with no version is reported",
+	);
+
+	services.db[EVENT_ROWS].insert(&row, State { before, after: None }.encode());
+	assert_eq!(counts(services).await, found([]), "a row recording no after-state is not read");
+
+	let message = MESSAGE.to_be_bytes();
+
+	store_event(services, MESSAGE, room_id, "m.room.message", None);
+	services.db[EVENT_ROWS].insert(&message, record(before, version));
+	assert_eq!(
+		counts(services).await,
+		found([("record-mismatch", 1)]),
+		"a record of an event with no state key over a changed cell is reported",
+	);
+
+	services.db[EVENT_ROWS].insert(&message, record(version, version));
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a record of an event with no state key names one version twice",
+	);
+
+	let (kind, state_key) = cell;
+
+	store_event(services, PURGED, room_id, &kind.to_cow_str(), Some(state_key));
+	services.db[OUTLIERS].remove(event_id(PURGED).as_bytes());
+	services.db[EVENT_ROWS]
+		.insert(&PURGED.to_be_bytes(), record(unused, unused.saturating_add(1)));
+
+	assert_eq!(
+		counts(services).await,
+		found([]),
+		"a record whose event's stored copy a purge removed is not read, its states unresolved",
+	);
+
+	let other_version = unused.saturating_add(2);
+	let elsewhere = elsewhere(other_version);
+
+	store(&services.manifold, &elsewhere)?;
+	store_events(services, &elsewhere);
+	services.db[EVENT_ROWS].insert(&row, record(other_version, version));
+	assert_eq!(
+		counts(services).await,
+		found([("record-mismatch", 1)]),
+		"a record whose before-state is a version of another room is reported, never read as a \
+		 delta across rooms",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn records_are_skipped_where_their_rows_do_not_decode() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = history(services, room_id!("!e:x"))?;
+	let room_id = oracle.room_id();
+	let (before, version, cell, event) = replacement(&oracle);
+	let older = older(&oracle, before, version, cell);
+	let row = event.to_be_bytes();
+
+	let meta = Meta { room_id, kind: Kind::Chain }.encode();
+	let retagged: Vec<u8> = once(0x02)
+		.chain(meta.into_iter().skip(1))
+		.collect();
+
+	services.db[EVENT_ROWS].insert(&row, record(before, version));
+	services.db[META].insert(&version.to_be_bytes(), retagged);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a record whose version's meta row does not decode is skipped, the row reported once",
+	);
+
+	restore_meta(services, &oracle, version);
+
+	let index = index_key(room_id, version)?;
+	let over_long: Vec<u8> = index.iter().copied().chain([0x01]).collect();
+	let cells = index_value(oracle.rows(version).iter().map(|(cell, _)| cell));
+
+	services.db[INDEX].insert(&over_long, &cells);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a record in a room holding an index key that does not decode is skipped",
+	);
+
+	services.db[INDEX].remove(&over_long);
+
+	let main = main_key(room_id, cell, version)?;
+
+	services.db[MAIN].insert(&main, [0x01; 5]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a record in a room holding a chain value that does not decode is skipped",
+	);
+
+	let main_long: Vec<u8> = main.iter().copied().chain([0x01]).collect();
+
+	services.db[MAIN].insert(&main, encode_cell(Some(event)));
+	services.db[MAIN].insert(&main_long, encode_cell(Some(event)));
+	services.db[EVENT_ROWS].insert(&row, record(older, version));
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a record in a room holding a chain key that does not decode is skipped",
+	);
+
+	services.db[MAIN].remove(&main_long);
+	services.db[INDEX].insert(&index, [0x01]);
+	assert_eq!(
+		counts(services).await,
+		found([("undecodable-row", 1)]),
+		"a record in a room holding an index value that does not decode is skipped",
+	);
+
+	services.db[INDEX].insert(&index, &cells);
+	services.db[MAIN].insert(room_id.as_bytes(), encode_cell(Some(event)));
+	services.db[EVENT_ROWS].insert(&row, record(older, version));
+	assert_eq!(
+		counts(services).await,
+		found([("record-mismatch", 1), ("undecodable-row", 1)]),
+		"a chain key with no separator after its room lies outside the room's rows, whose \
+		 records are still read",
+	);
+
+	services.db[MAIN].remove(room_id.as_bytes());
+	services.db[EVENT_ROWS].insert(&row, record(before, version));
+	services.manifold.meta_read.fail();
+	assert_eq!(
+		counts(services).await,
+		Err(failed_read().to_string()),
+		"a failed read of a record's version ends the walk",
+	);
+
+	Ok(())
+}
+
 fn named_events(oracle: &Oracle) -> impl Iterator<Item = Named<'_>> {
 	oracle.handles().flat_map(move |version| {
 		oracle
@@ -159,4 +386,52 @@ fn named_events(oracle: &Oracle) -> impl Iterator<Item = Named<'_>> {
 			.iter()
 			.filter_map(move |(cell, event)| Some((version, cell, (*event)?)))
 	})
+}
+
+/// Finds a chain version replacing one cell its predecessor held.
+///
+/// It returns the predecessor, the version, the cell and the version's event.
+fn replacement(oracle: &Oracle) -> (u64, u64, &TypeStateKey, u64) {
+	let single_cell_change = |version: u64| {
+		let [(cell, Some(event))] = oracle.rows(version) else {
+			return None;
+		};
+
+		let before = oracle.chain_at(version.checked_sub(1)?)?;
+		let (kind, state_key) = cell;
+
+		oracle
+			.get(before, &kind.to_cow_str(), state_key)
+			.map(|_| (before, version, cell, *event))
+	};
+
+	oracle
+		.handles()
+		.filter(|&handle| oracle.kind(handle) == Kind::Chain)
+		.find_map(single_cell_change)
+		.expect("the history holds a chain version replacing one cell its predecessor held")
+}
+
+/// Finds a chain version below `before` with another cell changed since, up
+/// to `version`.
+fn older(oracle: &Oracle, before: u64, version: u64, cell: &TypeStateKey) -> u64 {
+	oracle
+		.handles()
+		.filter(|&handle| oracle.kind(handle) == Kind::Chain && handle < before)
+		.find(|&older| {
+			oracle
+				.delta(older, version)
+				.iter()
+				.any(|(changed, _)| changed != cell)
+		})
+		.expect("the history holds an older chain version with another change since")
+}
+
+fn record(before: u64, after: u64) -> StateValue { State { before, after: Some(after) }.encode() }
+
+fn elsewhere(position: u64) -> Oracle {
+	let mut oracle = Oracle::new(room_id!("!other:x"));
+
+	oracle.chain(position, &[set("m.room.name", "", ELSEWHERE)]);
+	oracle
 }
