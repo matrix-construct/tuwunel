@@ -1,5 +1,9 @@
 //! These tests follow a device's one-time and fallback keys from upload
 //! through claim.
+//!
+//! Uploads and claims of one device's keys run one at a time, so neither acts
+//! on keys another is changing, and a claim marks the keys as changed only when
+//! it changes them.
 
 use std::{collections::BTreeMap, iter::once, sync::Arc};
 
@@ -397,6 +401,81 @@ async fn fallback_upload_waits_for_a_claim() -> Result {
 	released_after(lock, claimed_meanwhile, upload).await?;
 
 	assert_eq!(stored_fallback(fallback, row).await?, fallback_entry(second, false).0);
+
+	Ok(())
+}
+
+/// A one-time key claim marks the device's keys as changed only when it removes
+/// a key.
+///
+/// The mark wakes the device's syncs, and a claim on an empty pool changes
+/// nothing they would report.
+#[tokio::test]
+async fn claim_marks_only_a_removal() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+	let claim = || users.take_one_time_key(alice, phone, &curve25519);
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
+
+	let uploaded = users.last_one_time_keys_update(alice).await;
+
+	claim().await?;
+
+	let claimed = users.last_one_time_keys_update(alice).await;
+
+	assert!(claimed > uploaded, "the removal is marked");
+	assert_eq!(rows(pool(users)).await?, []);
+
+	claim().await.expect_err("the pool is empty");
+
+	assert_eq!(users.last_one_time_keys_update(alice).await, claimed);
+
+	Ok(())
+}
+
+/// Only the claim that first serves a fallback key marks the device's keys as
+/// changed.
+///
+/// A used key is served again without a write, so a second claim leaves the
+/// mark, and the device's syncs, alone.
+#[tokio::test]
+async fn fallback_flip_marks_once() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+	let claim = || users.take_fallback_key(alice, phone, &curve25519);
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_fallback_key(users, alice, phone, "curve25519:AAAAAA").await?;
+
+	let uploaded = users.last_one_time_keys_update(alice).await;
+	let (served, _) = claim().await?;
+	let flipped = users.last_one_time_keys_update(alice).await;
+	let unused = users
+		.unused_fallback_key_algorithms(alice, phone)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert!(flipped > uploaded, "the first claim is marked");
+	assert_eq!(unused, []);
+
+	let (again, _) = claim().await?;
+
+	assert_eq!(again, served, "a used fallback key is served again");
+	assert_eq!(users.last_one_time_keys_update(alice).await, flipped);
 
 	Ok(())
 }

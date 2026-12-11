@@ -107,9 +107,11 @@ enum SignatureAction {
 	Write(KeyRole, SignatureWrite),
 }
 
-/// MSC2732: row stored under `(user, device, algorithm)` in
-/// `userdeviceidalgorithm_fallback`. Fallback keys are not deleted on
-/// claim; the row is rewritten with `used = true`.
+/// An MSC2732 fallback key, stored under `(user, device, algorithm)` in
+/// `userdeviceidalgorithm_fallback`.
+///
+/// Fallback keys are not deleted on claim; the first claim rewrites the row
+/// with `used = true`.
 #[derive(Debug, Deserialize, Serialize)]
 struct FallbackEntry {
 	key_id: OwnedOneTimeKeyId,
@@ -332,9 +334,10 @@ fn stage_fallback_key(
 
 /// Serves a device's fallback key for one algorithm and marks it used.
 ///
-/// MSC2732: the key stays to be served again until the device replaces it. The
-/// read and the rewrite hold the device's key lock, so a claim never puts back a
-/// key an upload replaced meanwhile.
+/// MSC2732: the key stays to be served again until the device replaces it. Only
+/// the first claim rewrites it, together with the mark that wakes the device's
+/// syncs. The read and the rewrite hold the device's key lock, so a claim never
+/// puts back a key an upload replaced meanwhile.
 #[implement(super::Service)]
 pub async fn take_fallback_key(
 	&self,
@@ -343,22 +346,43 @@ pub async fn take_fallback_key(
 	algorithm: &OneTimeKeyAlgorithm,
 ) -> Result<(OwnedKeyId<OneTimeKeyAlgorithm, OneTimeKeyName>, Raw<OneTimeKey>)> {
 	let key = (user_id, device_id, algorithm);
+	let fallback = &self.db.userdeviceidalgorithm_fallback;
 	let _lock = self.lock_one_time_keys(user_id, device_id).await;
-	let entry: FallbackEntry = self
-		.db
-		.userdeviceidalgorithm_fallback
+	let entry: FallbackEntry = fallback
 		.qry(&key)
 		.await
 		.deserialized::<Json<_>>()
 		.map(|Json(entry)| entry)
 		.map_err(|_| err!(Request(NotFound("No fallback key found"))))?;
 
-	let updated = FallbackEntry { used: true, ..entry };
-	self.db
-		.userdeviceidalgorithm_fallback
-		.put(key, Json(&updated));
+	let unused = entry.used.is_false();
+	let entry = FallbackEntry { used: true, ..entry };
 
-	Ok((updated.key_id, updated.key))
+	if unused {
+		let mark = self.services.globals.next_count();
+
+		self.claim_txn(user_id, *mark, |txn| txn.put(fallback, key, Json(&entry)))
+			.execute();
+
+		drop(mark);
+	}
+
+	Ok((entry.key_id, entry.key))
+}
+
+/// Stages a claim's change to a device's keys with the mark that announces it.
+///
+/// Both commit at once, so a sync the mark wakes reads the keys as changed.
+#[implement(super::Service)]
+fn claim_txn<Change>(&self, user_id: &UserId, count: u64, change: Change) -> Txn
+where
+	Change: FnOnce(&mut Txn),
+{
+	let mut txn = self.services.db.txn();
+
+	change(&mut txn);
+	txn.raw_put(&self.db.userid_lastonetimekeyupdate, user_id, count);
+	txn
 }
 
 /// Streams the algorithms of a device's fallback keys that no claim has used.
@@ -394,6 +418,12 @@ pub async fn last_one_time_keys_update(&self, user_id: &UserId) -> u64 {
 		.unwrap_or(0)
 }
 
+/// Claims a device's oldest one-time key of one algorithm, removing it from the
+/// pool.
+///
+/// The removal commits together with the mark that wakes the device's syncs,
+/// and a claim that finds no key writes neither. If the stored key fails to
+/// decode, the claim returns an error and the row stays deleted.
 #[implement(super::Service)]
 pub async fn take_one_time_key(
 	&self,
@@ -405,26 +435,28 @@ pub async fn take_one_time_key(
 		return Err!(Request(NotFound("No one-time-key found")));
 	};
 
-	let update_count = self.services.globals.next_count();
-	self.db
-		.userid_lastonetimekeyupdate
-		.insert(user_id, update_count.to_be_bytes());
-
-	let prefix = (user_id, device_id, Interfix);
 	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 
+	// Taken before the scan, so the pool read is never older than the mark's count.
+	let mark = self.services.globals.next_count();
+	let prefix = (user_id, device_id, Interfix);
 	let one_time_keys = otk
 		.stream_prefix(&prefix)
 		.ignore_err()
 		.ready_filter(|(row, _): &(OtkRowKey<'_>, &[u8])| row.3.algorithm() == *key_algorithm);
 
 	pin_mut!(one_time_keys);
-	let ((user_id, device_id, count, id), val) = one_time_keys
+	let (row, val) = one_time_keys
 		.next()
 		.await
 		.ok_or_else(|| err!(Request(NotFound("No one-time-key found"))))?;
 
-	otk.del((user_id, device_id, count, id));
+	self.claim_txn(user_id, *mark, |txn| txn.del(otk, row))
+		.execute();
+
+	drop(mark);
+
+	let (.., id) = row;
 
 	Ok((id.into(), serde_json::from_slice(val)?))
 }
