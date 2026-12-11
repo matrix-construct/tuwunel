@@ -10,10 +10,10 @@ use ruma::{
 };
 use serde_json::{from_value, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::Map;
+use tuwunel_database::{Json, Map};
 
 use crate::{
-	test_utils::{create_devices, fixture},
+	test_utils::{create_devices, fixture, released_after},
 	users::Service,
 };
 
@@ -203,6 +203,43 @@ async fn a_row_that_does_not_read_as_a_key_is_cleared_too() -> Result {
 
 	assert_eq!(users.clear_one_time_keys(None).await?, (2, 1));
 	assert_eq!(rows(otk).await?, []);
+
+	Ok(())
+}
+
+/// An upload waiting on another's commit skips the key that commit stored.
+///
+/// An upload checking its keys before the lock would miss the row written
+/// meanwhile and store the key a second time, so the device would count three.
+#[tokio::test]
+async fn concurrent_uploads_store_one_row_per_key_id() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+
+	create_devices(users, alice, &[phone]).await?;
+
+	// Warms the pool's prefix, so the upload's scan cannot pause at a seek.
+	upload_one_time_keys(users, alice, phone, &["AAAAAQ"]).await?;
+
+	let otk = pool(users);
+	let keys = one_time_keys(&["AAAAAA"])?;
+	let lock = users.lock_one_time_keys(alice, phone).await;
+	let uploaded_meanwhile =
+		async { otk.put((alice, phone, u64::MAX, "curve25519:AAAAAA"), Json("one-time key")) };
+
+	let upload = users.add_one_time_keys(alice, phone, &keys, 256);
+
+	released_after(lock, uploaded_meanwhile, upload).await?;
+
+	let counts = users.count_one_time_keys(alice, phone).await;
+
+	assert_eq!(counts.get(&curve25519), Some(&UInt::from(2_u32)));
 
 	Ok(())
 }

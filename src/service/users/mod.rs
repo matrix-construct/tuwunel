@@ -100,8 +100,11 @@ pub struct Service {
 	device_list_mutex: MutexMap<OwnedUserId, ()>,
 	login_token_mutex: MutexMap<LoginTokenId, ()>,
 	changing_password: MutexMap<OwnedUserId, ()>,
-	// Entries live only while claims for a user/device hold or await the lock.
-	claiming_one_time_keys: MutexMap<(OwnedUserId, OwnedDeviceId), ()>,
+	/// Serializes the uploads and claims of one device's one-time keys.
+	///
+	/// Entries live only while held or awaited: by an upload or a claim.
+	updating_one_time_keys: MutexMap<(OwnedUserId, OwnedDeviceId), ()>,
+
 	/// Serializes the writers of one device and of each of a user's key rows.
 	///
 	/// Entries live only while held or awaited: by a device's creation, token
@@ -151,7 +154,7 @@ impl crate::Service for Service {
 			device_list_mutex: MutexMap::new(),
 			login_token_mutex: MutexMap::new(),
 			changing_password: MutexMap::new(),
-			claiming_one_time_keys: MutexMap::new(),
+			updating_one_time_keys: MutexMap::new(),
 			updating_device: MutexMap::new(),
 			db: Data {
 				keychangeid_devicechange: args.db["keychangeid_devicechange"].clone(),

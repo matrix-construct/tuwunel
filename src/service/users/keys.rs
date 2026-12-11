@@ -7,8 +7,8 @@ use futures::{
 };
 use ruma::{
 	AnyKeyName, DeviceId, KeyId, OneTimeKeyAlgorithm, OneTimeKeyId, OneTimeKeyName,
-	OwnedDeviceId, OwnedKeyId, OwnedOneTimeKeyId, OwnedRoomId, OwnedServerName, RoomId,
-	SigningKeyId, UInt, UserId,
+	OwnedDeviceId, OwnedKeyId, OwnedOneTimeKeyId, OwnedRoomId, OwnedServerName, OwnedUserId,
+	RoomId, SigningKeyId, UInt, UserId,
 	encryption::{CrossSigningKey, DeviceKeys, OneTimeKey},
 	serde::{Base64, Raw, base64::Standard},
 	signatures::{
@@ -23,7 +23,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	smallvec::SmallVec,
 	utils::{
-		BoolExt, IterStream, ReadyExt,
+		BoolExt, IterStream, MutexMapGuard, ReadyExt,
 		result::{LogErr, NotFound},
 		stream::{BroadbandExt, TryIgnore},
 		to_canonical_object,
@@ -40,6 +40,7 @@ use super::device::DeviceLock;
 type Servers = SmallVec<[OwnedServerName; 1]>;
 type Signatures = SmallVec<[(String, String); 1]>;
 type KeyLocks = SmallVec<[DeviceLock; 3]>;
+type OneTimeKeysLock = MutexMapGuard<(OwnedUserId, OwnedDeviceId), ()>;
 type ParsedKey<'a> = (&'a Raw<CrossSigningKey>, String, &'a Arc<Map>);
 type ParsedKeys<'a> = SmallVec<[ParsedKey<'a>; 3]>;
 
@@ -115,6 +116,12 @@ struct FallbackEntry {
 /// upload-order count for MSC4225 ordering.
 type OtkRowKey<'a> = (&'a UserId, &'a DeviceId, u64, &'a OneTimeKeyId);
 
+/// Stores a device's newly uploaded one-time keys, skipping any it already
+/// holds.
+///
+/// Keys are taken in the map's order up to `limit`, an already held one counting
+/// toward it. The device's key lock is held from the duplicate check through the
+/// commit, so concurrent uploads of one key store it once.
 #[implement(super::Service)]
 pub async fn add_one_time_keys(
 	&self,
@@ -123,6 +130,7 @@ pub async fn add_one_time_keys(
 	keys: &BTreeMap<OwnedOneTimeKeyId, Raw<OneTimeKey>>,
 	limit: usize,
 ) -> Result {
+	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 	let mut txn = self.services.db.txn();
 	// Hold the oldest permit so the retirement frontier cannot pass this batch
 	// before commit.
@@ -151,8 +159,24 @@ pub async fn add_one_time_keys(
 	Ok(())
 }
 
+/// Locks one device's one-time keys against concurrent uploads and claims.
+///
+/// An upload checks the keys the device already holds and a claim reads the key
+/// it removes, so each acts on the pool only while no other upload or claim
+/// changes it.
 #[implement(super::Service)]
-pub async fn add_one_time_key(
+pub(super) async fn lock_one_time_keys(
+	&self,
+	user_id: &UserId,
+	device_id: &DeviceId,
+) -> OneTimeKeysLock {
+	let key = (user_id.to_owned(), device_id.to_owned());
+
+	self.updating_one_time_keys.lock(&key).await
+}
+
+#[implement(super::Service)]
+async fn add_one_time_key(
 	&self,
 	user_id: &UserId,
 	device_id: &DeviceId,
@@ -185,8 +209,6 @@ pub async fn add_one_time_key(
 		return Err(e);
 	}
 
-	// Racy dedup: two concurrent uploads of the same id can both pass this
-	// check and produce duplicate rows that persist until aged out by prune.
 	let prefix = (user_id, device_id, Interfix);
 	let already_present = otk
 		.keys_prefix(&prefix)
@@ -368,10 +390,7 @@ pub async fn take_one_time_key(
 		.insert(user_id, update_count.to_be_bytes());
 
 	let prefix = (user_id, device_id, Interfix);
-	let _guard = self
-		.claiming_one_time_keys
-		.lock(&(user_id.to_owned(), device_id.to_owned()))
-		.await;
+	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 
 	let one_time_keys = otk
 		.stream_prefix(&prefix)
