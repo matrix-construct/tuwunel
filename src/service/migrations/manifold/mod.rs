@@ -8,6 +8,7 @@
 
 pub mod build;
 pub mod census;
+pub mod estimate;
 pub mod legacy;
 pub mod sink;
 #[cfg(test)]
