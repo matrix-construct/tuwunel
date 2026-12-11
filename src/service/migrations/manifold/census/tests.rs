@@ -1,5 +1,5 @@
 use futures::TryFutureExt;
-use ruma::{OwnedEventId, OwnedRoomId, RoomId, owned_room_id};
+use ruma::{OwnedRoomId, RoomId, owned_room_id};
 use serde_json::json;
 use tuwunel_core::{Result, err};
 use tuwunel_database::Database;
@@ -17,7 +17,7 @@ use crate::{
 					snapshot, state_key,
 				},
 			},
-			tests::config,
+			tests::{config, event_id},
 		},
 	},
 	rooms::state::event_row::State as EventState,
@@ -339,12 +339,6 @@ fn child(db: &Database, handle: u64, parent: u64) {
 		&[(TOPIC, handle.saturating_add(1000))].into(),
 		&Entries::new(),
 	);
-}
-
-fn event_id(n: u64) -> OwnedEventId {
-	format!("$e{n}:x")
-		.try_into()
-		.expect("a valid event id")
 }
 
 async fn taken(services: &Services, legacy: &Legacy) -> Result<Filed, String> {

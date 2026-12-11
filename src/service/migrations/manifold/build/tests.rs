@@ -1,5 +1,6 @@
 mod head;
 mod placement;
+mod rooms;
 
 use std::mem::replace;
 
