@@ -6,6 +6,9 @@
 //! migration's builder does not yet emit, are counted from each room's head
 //! state through the emitter its writer will use.
 
+#[cfg(test)]
+mod tests;
+
 use futures::{TryFutureExt, TryStreamExt};
 use ruma::RoomId;
 use tuwunel_core::{Err, Result, boxed, utils::math::try_into};
