@@ -66,6 +66,7 @@ use crate::{
 };
 
 mod account_status;
+mod clear;
 mod clear_servername_status;
 mod clear_state_local_error_memos;
 mod conduit;

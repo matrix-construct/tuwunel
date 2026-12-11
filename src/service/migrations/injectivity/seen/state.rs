@@ -16,7 +16,6 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Database, Txn, TxnError};
 
-use super::identity::clear_cache;
 use crate::{
 	Services,
 	integrity::{
@@ -34,6 +33,7 @@ use crate::{
 			},
 		},
 	},
+	migrations::clear::clear_column,
 	rooms::state_compressor::CompressedState,
 };
 
@@ -99,7 +99,7 @@ pub(super) async fn repair(
 
 	// The summaries clear before any snapshot or reinstated reverse row is written.
 	if !affected.is_empty() || !census.orphans.is_empty() {
-		clear_cache(services, "roomid_spacehierarchy").await?;
+		clear_column(services, "roomid_spacehierarchy").await?;
 	}
 
 	let recovered = recover(services, &census).await?;

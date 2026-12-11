@@ -5,26 +5,22 @@ use tuwunel_core::{
 	Result,
 	utils::{IterStream, TryReadyExt, stream::TryWidebandExt},
 };
-use tuwunel_database::{Database, KeyBuf, Map, Slice, Txn, serialize_key, serialize_val};
+use tuwunel_database::{Database, Txn, serialize_key, serialize_val};
 
 use crate::{
 	Services,
-	integrity::{
-		ScanExt,
-		short_ids::{
-			identity::{Candidate, Family, Identities, Kind, admitted, census},
-			references::References,
-		},
+	integrity::short_ids::{
+		identity::{Candidate, Family, Identities, Kind, admitted, census},
+		references::References,
 	},
+	migrations::clear::clear_column,
 };
-
-const CACHE_BATCH: usize = 64;
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn repair(services: &Services) -> Result<Identities> {
-	clear_cache(services, "authchainkey_authchain").await?;
+	clear_column(services, "authchainkey_authchain").await?;
 	// A version read through a damaged mapping would outlast its repair.
-	clear_cache(services, "roomid_version").await?;
+	clear_column(services, "roomid_version").await?;
 	let identities = census(services).await?;
 	let identities = match heal(services, &identities).await? {
 		| false => identities,
@@ -52,30 +48,6 @@ pub(super) async fn repair(services: &Services) -> Result<Identities> {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-pub(super) async fn clear_cache(services: &Services, column: &str) -> Result {
-	let db = &services.db;
-	let map = &db[column];
-
-	map.raw_keys()
-		.scanned(&services.server)
-		.map_ok(KeyBuf::from_slice)
-		.try_chunks(CACHE_BATCH)
-		.map_err(|error| error.1)
-		.ready_try_for_each(|keys| deletion(db, map, keys).try_write())
-		.await?;
-
-	// One barrier covers every batch; a cache left partly cleared is cleared again on retry.
-	db.engine.sync()
-}
-
-fn deletion(db: &Database, map: &Map, keys: impl IntoIterator<Item = impl AsRef<Slice>>) -> Txn {
-	keys.into_iter().fold(db.txn(), |mut txn, key| {
-		txn.del_raw(map, key);
-		txn
-	})
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
 async fn heal(services: &Services, identities: &Identities) -> Result<bool> {
 	let db = &services.db;
 	let Identities { events, statekeys } = identities;
@@ -87,7 +59,7 @@ async fn heal(services: &Services, identities: &Identities) -> Result<bool> {
 	}
 
 	// A persisted summary omits entries a heal makes resolvable, so it clears before any write.
-	clear_cache(services, "roomid_spacehierarchy").await?;
+	clear_column(services, "roomid_spacehierarchy").await?;
 
 	event_heals
 		.map(|candidate| (events, candidate))
@@ -137,7 +109,7 @@ pub(super) async fn cleanup(
 	let changed = keys.len() != 0;
 
 	services.server.check_running()?;
-	deletion(db, &db[family.reverse], keys)
+	Txn::remove(&db[family.reverse], keys)
 		.try_execute()
 		.map(|()| changed)
 		.map_err(Into::into)

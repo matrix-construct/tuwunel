@@ -46,7 +46,7 @@ type Contents = BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>;
 const EVENTS: (&str, &str) = ("eventid_shorteventid", "shorteventid_eventid");
 const STATEKEYS: (&str, &str) = ("statekey_shortstatekey", "shortstatekey_statekey");
 
-// Spans several `CACHE_BATCH` deletion batches.
+// Spans several `KEYS_PER_BATCH` deletion batches.
 const CACHED: RangeInclusive<u64> = 1000..=1199;
 
 const SPACE: &[u8] = b"!space:example.org";
