@@ -34,7 +34,7 @@ use ruma::{
 		},
 	},
 };
-use tuwunel_core::{Err, Result, utils::deadline_has_passed};
+use tuwunel_core::{Err, Result, debug, utils::deadline_has_passed};
 use tuwunel_service::{Services, appservice::RegistrationInfo};
 
 pub(super) use self::dispatch::{AuthDispatch, Scheme};
@@ -75,9 +75,12 @@ pub(super) async fn auth<A: AuthDispatch>(
 
 	// An expired token can still sign out, so a client can end a session it cannot resume.
 	let token = match find_token(services, access_token).await? {
-		| Token::User((_, _, expires_at))
+		| Token::User((user_id, device_id, expires_at))
 			if deadline_has_passed(expires_at) && !is_logout(route) =>
-			Token::Expired,
+		{
+			debug!(%user_id, %device_id, "Access token has expired.");
+			Token::Expired
+		},
 
 		| token => token,
 	};
