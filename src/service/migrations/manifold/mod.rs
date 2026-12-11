@@ -28,7 +28,7 @@ use self::{
 	build::{Built, Head, build_rooms},
 	census::{Census, census},
 	legacy::{Legacy, SHORTSTATEKEY, STATEDIFF, STATEKEY},
-	publish::{clear, read_back_rooms},
+	publish::{clear, commit, read_back_rooms},
 	sink::Stage,
 };
 use super::markers::{Class, Marker, Storage, present as stamped, storage as marker_storage};
@@ -55,6 +55,10 @@ const POINTERS: &str = "roomid_shortstatehash";
 /// The version every release before the state migration records.
 const LEGACY_VERSION: u64 = 17;
 
+/// The database version a migrated database records; no later build refuses a
+/// database by number.
+pub(crate) const VERSION: u64 = u64::MAX;
+
 /// What building every room wrote and left out, summed for the step's log.
 #[derive(Default)]
 struct Totals<'a> {
@@ -72,8 +76,10 @@ struct Totals<'a> {
 ///
 /// A one-time startup step: it clears the state maps, builds every room from
 /// the snapshots something still references, syncs, and reads each room's
-/// state back against its snapshot, returning an error on any difference. The
-/// caller runs it only while the step's marker is absent.
+/// state back against its snapshot, then publishes every room in one synced
+/// write. Any difference returns an error with nothing published. The caller
+/// runs it only while the step's marker is absent: on a migrated database it
+/// would clear the copies the published pointers name.
 ///
 /// # Errors
 ///
@@ -133,6 +139,11 @@ pub async fn migrate(services: &Services) -> Result {
 	);
 
 	left_out(&totals, &census, unread);
+
+	let started = entered(services, "commit");
+	let repointed = commit(services, &totals.heads).await?;
+
+	info!(repointed, elapsed = ?started.elapsed(), "Published the migrated state.");
 
 	Ok(())
 }

@@ -315,14 +315,6 @@ pub(crate) fn unknown(
 /// # Errors
 ///
 /// Any failed read other than a missing key.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "the state migration's commit composes it, live once the migration step is \
-		          public"
-	)
-)]
 pub(crate) async fn translate(db: &Database, txn: Txn) -> Result<Txn> {
 	LOOSE
 		.iter()

@@ -1,15 +1,21 @@
+use futures::TryFutureExt;
 use tuwunel_core::{Err, Result};
+use tuwunel_database::KeyBuf;
 
-use super::{RESTORE_BACKUP, ROLLS_BACK, ReadBack, clear, read_back, rollback_by};
+use super::{RESTORE_BACKUP, ROLLS_BACK, ReadBack, clear, commit, read_back, rollback_by};
 use crate::{
-	migrations::manifold::{
-		build::Head,
-		census::census,
-		legacy::Legacy,
-		sink::Stage,
-		tests::{LINEAR, SKIPPED, config, drained, room, seed_rooms, seed_store},
+	migrations::{
+		FIX_PDU_MISSING_ROOM_ID,
+		manifold::{
+			MARKER,
+			build::Head,
+			census::census,
+			legacy::{Legacy, encode::pointer},
+			sink::Stage,
+			tests::{COPIED, LINEAR, SKIPPED, config, drained, room, seed_rooms, seed_store},
+		},
 	},
-	test_utils::{caught, failed_read, fixture},
+	test_utils::{ExpectedRow, caught, expected_at_write, failed_read, fixture, phased_fixture},
 };
 
 const STATE_MAPS: [&str; 4] = [
@@ -152,6 +158,77 @@ async fn read_back_compares_a_room_with_its_snapshot() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn the_commit_publishes_in_one_write() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	let (linear, copied) = (room(LINEAR), room(COPIED));
+
+	seed_store(services).await?;
+	db["global"].insert(LINEAGE, b"");
+	pointer(db, linear, 12);
+	pointer(db, copied, 21);
+
+	let heads = [
+		(linear, Head { version: 12, snapshot: 12 }),
+		(copied, Head { version: 900, snapshot: 21 }),
+	];
+
+	let published = commit(services, &heads)
+		.map_ok(|repointed| assert_eq!(repointed, 1, "only the copied room moves"));
+
+	let seen = expected_at_write(services, &published_rows(), published).await?;
+
+	assert_eq!(seen, [Some(true); 7], "every row lands in the commit's one write");
+
+	let kept = services
+		.state
+		.get_room_shortstatehash(linear)
+		.await?;
+
+	assert_eq!(kept, 12, "a room whose head is its snapshot keeps its pointer");
+	assert_eq!(
+		services.globals.db.database_version().await,
+		u64::MAX,
+		"the version reads as the highest"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_commit_changes_nothing() -> Result {
+	let read_only = config()
+		.merge(("rocksdb.read_only", true))
+		.merge(("database_migrations", false));
+
+	let configs = move |phase| if phase == 0 { config() } else { read_only };
+	let Some((phase, fixture)) = phased_fixture(2, configs).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	if phase == 0 {
+		seed_store(services).await?;
+
+		return services.db.engine.sync();
+	}
+
+	let heads = [(room(COPIED), Head { version: 900, snapshot: 21 })];
+	let refused = caught(commit(services, &heads)).await;
+
+	assert!(refused.is_err(), "a read-only store refuses the write: {refused:?}");
+	assert_eq!(services.globals.db.database_version().await, 17, "the version is unchanged");
+
+	Ok(())
+}
+
 #[test]
 fn rollback_follows_the_lineage() {
 	assert_eq!(rollback_by(Ok(17), Ok(false)), ROLLS_BACK, "a local store at 17");
@@ -171,3 +248,22 @@ fn fails_with<T>(result: &Result<T, String>, parts: &[&str]) -> bool {
 }
 
 fn failed<T>() -> Result<T> { Err!("the read failed") }
+
+fn published_rows() -> [ExpectedRow; 7] {
+	let key = KeyBuf::from_slice;
+	let fixed = FIX_PDU_MISSING_ROOM_ID.name.as_bytes();
+
+	[
+		(
+			"roomid_shortstatehash",
+			key(COPIED.as_bytes()),
+			Some(900_u64.to_be_bytes().into()),
+		),
+		("global", key(b"version"), Some([0xFF; 8].into())),
+		("global", key(b"marker_layout"), Some([1].into())),
+		("global", key(LINEAGE), None),
+		("stepid_marker", key(MARKER.name.as_bytes()), Some([4].into())),
+		("stepid_marker", key(fixed), Some([1].into())),
+		("global", key(fixed), None),
+	]
+}

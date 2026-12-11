@@ -1,27 +1,34 @@
-//! Clears the state maps, then reads each migrated room back against its
-//! legacy snapshot.
+//! Clears the state maps, reads each migrated room back against its legacy
+//! snapshot, then publishes every room in one synced write.
+//!
+//! Until that write, no room points at migrated state and the version and the
+//! markers are as they were.
 
 #[cfg(test)]
 mod tests;
 
-use futures::{FutureExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::RoomId;
 use tuwunel_core::{
-	Error, Result, err,
+	Error, Result, err, error,
 	itertools::{EitherOrBoth, Itertools},
 	utils::IterStream,
 };
-use tuwunel_database::Deserialized;
+use tuwunel_database::{Database, Deserialized, Txn, TxnError};
 
 use super::{
-	LEGACY_VERSION,
+	LEGACY_VERSION, MARKER, VERSION,
 	build::Head,
 	legacy::{Cells, Legacy, Snapshot},
 };
 use crate::{
 	Services,
-	migrations::{FOREIGN_LINEAGE_MARKER, clear::clear_column, markers::foreign_present},
-	rooms::manifold::key::encoded_cmp,
+	migrations::{
+		FOREIGN_LINEAGE_MARKER,
+		clear::clear_column,
+		markers::{Storage, foreign_present, stage, translate},
+	},
+	rooms::{manifold::key::encoded_cmp, short::ShortStateHash, state::RoomMutexGuard},
 };
 
 type Heads<'a> = [(&'a RoomId, Head)];
@@ -98,6 +105,48 @@ pub(super) async fn read_back_rooms(
 			counted(services, legacy, unread, room_id, head)
 		})
 		.await
+}
+
+/// Publishes the migrated state in one write: the markers' new home, every
+/// repoint, and the version.
+///
+/// The write is synced before it counts; a refused write and a failed sync are
+/// reported apart. Returns how many rooms were repointed.
+///
+/// # Errors
+///
+/// When a marker read fails, or the write is refused or its sync fails.
+pub(super) async fn commit(services: &Services, heads: &Heads<'_>) -> Result<usize> {
+	// Startup has no other writer, so each lock is free; each is held until the write.
+	let repoints: Vec<_> = heads
+		.iter()
+		.filter(|(_, Head { version, snapshot })| version != snapshot)
+		.stream()
+		.then(|&(room_id, Head { version, .. })| locked(services, room_id, version))
+		.collect()
+		.await;
+
+	let db = &services.db;
+	let txn = translate(db, db.txn()).await?;
+	let txn = stage(db, txn, Storage::Namespace, MARKER, &[]);
+	let txn = repoints
+		.iter()
+		.fold(txn, |txn, (room_id, version, guard)| {
+			services
+				.state
+				.stage_room_state(txn, room_id, *version, guard)
+		});
+
+	let txn = services
+		.globals
+		.db
+		.stage_database_version(txn, VERSION);
+
+	unlineaged(db, txn)
+		.try_execute()
+		.map_err(refused)?;
+
+	Ok(repoints.len())
 }
 
 // A stop request ends the read-back at a room boundary.
@@ -217,6 +266,45 @@ fn rollback_by(version: Result<u64>, foreign: Result<bool>) -> &'static str {
 		| (_, Ok(true)) => ROLLS_BACK,
 		| (Ok(version), Ok(false)) if version <= LEGACY_VERSION => ROLLS_BACK,
 		| _ => RESTORE_BACKUP,
+	}
+}
+
+async fn locked<'a>(
+	services: &Services,
+	room_id: &'a RoomId,
+	version: ShortStateHash,
+) -> (&'a RoomId, ShortStateHash, RoomMutexGuard) {
+	let guard = services.state.mutex.lock(room_id).await;
+
+	(room_id, version, guard)
+}
+
+// The delete needs no read: on a store without the lineage key it changes nothing.
+fn unlineaged(db: &Database, mut txn: Txn) -> Txn {
+	txn.del_raw(&db["global"], FOREIGN_LINEAGE_MARKER);
+	txn
+}
+
+fn refused(error: TxnError) -> Error {
+	match error {
+		| TxnError::Write(error) => {
+			error!(
+				%error,
+				"The state migration's write was refused; no room points at migrated state, and \
+				 the version and the markers are as they were."
+			);
+
+			error
+		},
+		| TxnError::Sync(error) => {
+			error!(
+				%error,
+				"The state migration was written but its sync failed; the next start finds it \
+				 whole or not at all."
+			);
+
+			error
+		},
 	}
 }
 

@@ -26,7 +26,10 @@ use super::{
 };
 use crate::{
 	Services,
-	migrations::{fresh, markers::stamp as stamp_marker},
+	migrations::{
+		fresh,
+		markers::{present as stamped, stamp as stamp_marker},
+	},
 	test_utils::{alice, caught, failed_read, phased_fixture},
 };
 
@@ -322,7 +325,7 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 		assert!(version.is_some(), "{handle} resolves after the step");
 	}
 
-	for (room_id, seeded) in [(LINEAR, 12), (COPIED, 21), (SKIPPED, MALFORMED)] {
+	for (room_id, seeded) in [(LINEAR, 12), (SKIPPED, MALFORMED)] {
 		let pointer = services
 			.state
 			.get_room_shortstatehash(room(room_id))
@@ -330,6 +333,18 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 
 		assert_eq!(pointer, seeded, "{room_id} still points where the seed left it");
 	}
+
+	let copied = services
+		.state
+		.get_room_shortstatehash(room(COPIED))
+		.await?;
+
+	assert!(
+		copied > SEEDED_BELOW,
+		"{COPIED} points at its copy, above every handle: {copied}"
+	);
+
+	assert!(stamped(&services.db, MARKER).await?, "the step stamps its marker");
 
 	services.manifold.meta_read.fail();
 
@@ -339,7 +354,10 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 		error.contains(&failed_read) && error.contains("No room points at migrated state")
 	});
 
-	assert!(read_back_failed, "the step reads its rooms back: {failed:?}");
+	assert!(
+		read_back_failed,
+		"a second step reads its rooms back before it publishes: {failed:?}"
+	);
 
 	Ok(())
 }

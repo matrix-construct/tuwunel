@@ -15,7 +15,7 @@ use tuwunel_core::{
 		u64_from_bytes,
 	},
 };
-use tuwunel_database::{Database, Deserialized, Handle, Map};
+use tuwunel_database::{Database, Deserialized, Handle, Map, Txn};
 
 /// Owns persistent global state and the two-phase sequence counter.
 ///
@@ -184,6 +184,18 @@ impl Data {
 #[tracing::instrument(level = "trace", skip_all)]
 pub async fn database_version_record(&self) -> Result<Handle<'_>> {
 	self.global.get(b"version").await
+}
+
+/// Stages a new database schema version into a write, as
+/// [`Self::bump_database_version`] stores it.
+///
+/// The version changes when the caller's write executes, together with
+/// everything else it holds.
+#[implement(Data)]
+#[must_use]
+pub fn stage_database_version(&self, mut txn: Txn, new_version: u64) -> Txn {
+	txn.raw_put(&self.global, b"version", new_version);
+	txn
 }
 
 #[cfg(test)]
