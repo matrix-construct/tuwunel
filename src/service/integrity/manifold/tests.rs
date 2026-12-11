@@ -1,3 +1,4 @@
+mod crash;
 mod events;
 mod matrix;
 mod rows;
