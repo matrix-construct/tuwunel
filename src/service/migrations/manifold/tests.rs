@@ -7,6 +7,7 @@
 
 use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 
+use futures::TryStreamExt;
 use ruma::{OwnedEventId, RoomId};
 use serde_json::json;
 use tuwunel_core::{Error, Result, arrayvec::ArrayString, config::Figment, err};
@@ -14,10 +15,14 @@ use tuwunel_database::Database;
 
 use super::{
 	MARKER, SOURCES, backstop,
-	legacy::encode::{
-		Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key,
+	build::build_rooms,
+	census::Census,
+	legacy::{
+		Legacy,
+		encode::{Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key},
 	},
 	missing,
+	sink::Sink,
 };
 use crate::{
 	Services,
@@ -356,6 +361,27 @@ pub(super) fn seed_room(services: &Services, room_id: &str) -> Result {
 	advance(services, SEEDED_BELOW);
 
 	Ok(())
+}
+
+/// Builds every room of a census into a sink and returns the sink.
+///
+/// A success means the build ran to its last room; each room's result is
+/// dropped.
+///
+/// # Errors
+///
+/// A read or a sink write fails.
+pub(super) async fn drained<S: Sink + Send>(
+	legacy: &Legacy,
+	census: &Census,
+	mut sink: S,
+) -> Result<S> {
+	build_rooms(legacy, census, &mut sink)
+		.map_ok(drop)
+		.try_collect::<()>()
+		.await?;
+
+	Ok(sink)
 }
 
 pub(super) fn room(room_id: &'static str) -> &'static RoomId {

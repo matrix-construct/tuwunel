@@ -8,7 +8,10 @@ use tuwunel_core::{Result, implement};
 
 use crate::{
 	Services,
-	rooms::{manifold::Put, short::ShortStateHash},
+	rooms::{
+		manifold::{Current, Put, Row},
+		short::ShortStateHash,
+	},
 };
 
 type Puts = Vec<Put>;
@@ -62,6 +65,43 @@ pub struct Stage<'a> {
 	batch: Puts,
 }
 
+/// Rows and the bytes their keys and values encode to.
+///
+/// Each figure saturates at `u64::MAX` rather than wrap.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Total {
+	/// Rows counted.
+	pub rows: u64,
+
+	/// Their keys' and values' bytes together.
+	pub bytes: u64,
+}
+
+/// Counts every row the migration writes, by map, and writes nothing.
+///
+/// The estimator's sink: its positions draw no count, so a dry run leaves the
+/// counter as it found it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Count {
+	/// Main map rows.
+	pub main: Total,
+
+	/// Side map rows.
+	pub side: Total,
+
+	/// Index map rows.
+	pub index: Total,
+
+	/// Version rows of the meta map.
+	pub meta: Total,
+
+	/// Group tail rows of the meta map.
+	pub tail: Total,
+
+	/// Current state rows.
+	pub current: Total,
+}
+
 /// Starts a sink writing into the services' database.
 ///
 /// The batch starts empty; the first write waits until it fills or the room
@@ -107,4 +147,75 @@ fn flush(&mut self) -> Result {
 	manifold
 		.stage_rows(txn, self.batch.drain(..))
 		.try_write()
+}
+
+impl Sink for Count {
+	fn put(&mut self, put: Put) -> Result {
+		match put {
+			| Put::Main(row) => self.main = self.main.add(&row),
+			| Put::Side(row) => self.side = self.side.add(&row),
+			| Put::Index(row) => self.index = self.index.add(&row),
+			| Put::Meta(row) => self.meta = self.meta.add(&row),
+			| Put::Tail(row) => self.tail = self.tail.add(&row),
+		}
+
+		Ok(())
+	}
+
+	// Above every handle, so a copy's position rises; a dry run draws no count.
+	fn position(&mut self) -> Result<ShortStateHash> { Ok(ShortStateHash::MAX) }
+
+	fn room_done(&mut self) -> Result { Ok(()) }
+}
+
+/// Returns the count with a room's current state rows added.
+///
+/// The by-value form of [`Count::current`], for a count carried through a
+/// fold.
+#[implement(Count)]
+#[must_use]
+pub fn with_current<Rows>(mut self, rows: Rows) -> Self
+where
+	Rows: IntoIterator<Item = Current>,
+{
+	self.current(rows);
+	self
+}
+
+/// Counts a room's current state rows, apart from [`Sink::put`].
+///
+/// The caller passes the rows `current_rows` emits for the room's head state.
+#[implement(Count)]
+pub fn current<Rows>(&mut self, rows: Rows)
+where
+	Rows: IntoIterator<Item = Current>,
+{
+	self.current = rows
+		.into_iter()
+		.fold(self.current, |total, row| match row {
+			| Current::Cell(row) | Current::Version(row) => total.add(&row),
+		});
+}
+
+#[implement(Total)]
+fn add<Value>(self, Row { key, value }: &Row<Value>) -> Self
+where
+	Value: AsRef<[u8]>,
+{
+	let bytes = key.len().saturating_add(value.as_ref().len());
+	let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+
+	self.saturating_add(Self { rows: 1, bytes })
+}
+
+/// Adds two totals.
+///
+/// Rows and bytes saturate independently at `u64::MAX`.
+#[implement(Total)]
+#[must_use]
+pub fn saturating_add(self, other: Self) -> Self {
+	Self {
+		rows: self.rows.saturating_add(other.rows),
+		bytes: self.bytes.saturating_add(other.bytes),
+	}
 }
