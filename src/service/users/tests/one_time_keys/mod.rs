@@ -244,6 +244,72 @@ async fn concurrent_uploads_store_one_row_per_key_id() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn reupload_counts_duplicates_against_the_limit() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
+
+	let keys = one_time_keys(&["AAAAAA", "AAAAAQ", "AAAAAg"])?;
+
+	users
+		.add_one_time_keys(alice, phone, &keys, 2)
+		.await?;
+
+	let claim = || users.take_one_time_key(alice, phone, &curve25519);
+
+	assert_eq!(claim().await?.0.as_str(), "curve25519:AAAAAA");
+	assert_eq!(claim().await?.0.as_str(), "curve25519:AAAAAQ");
+
+	claim()
+		.await
+		.expect_err("the pool holds no third key");
+
+	Ok(())
+}
+
+/// A held key past an upload's limit does not count toward the held keys
+/// within it.
+///
+/// The scan stops once it has found every key within the limit, so a key
+/// counted from past it would stop the scan early and leave a held key to be
+/// stored a second time.
+#[tokio::test]
+async fn a_held_key_past_the_limit_does_not_end_the_scan() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAQ"]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
+
+	let keys = one_time_keys(&["AAAAAA", "AAAAAQ"])?;
+
+	users
+		.add_one_time_keys(alice, phone, &keys, 1)
+		.await?;
+
+	let counts = users.count_one_time_keys(alice, phone).await;
+
+	assert_eq!(counts.get(&curve25519), Some(&UInt::from(2_u32)));
+
+	Ok(())
+}
+
 async fn upload_one_time_keys(
 	users: &Service,
 	user_id: &UserId,
