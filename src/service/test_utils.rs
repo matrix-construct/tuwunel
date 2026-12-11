@@ -105,13 +105,19 @@ type KeyDocument = ArrayVec<u8, 48>;
 
 type Fields = Vec<Value>;
 
-type Recorded = Arc<Mutex<Vec<Fields>>>;
+type Recorded = Arc<Mutex<Vec<(Level, Fields)>>>;
 
 /// Records the fields of every warning the calling thread emits.
 ///
 /// Recording lasts while the value lives; events at other levels, ERROR
 /// included, are not recorded.
-pub(crate) struct Warnings {
+pub(crate) struct Warnings(Logs);
+
+/// Records the level and fields of every event the calling thread emits at the
+/// levels it was started with.
+///
+/// Recording lasts while the value lives.
+pub(crate) struct Logs {
 	recorded: Recorded,
 	_capture: Guard,
 	_subscriber: DefaultGuard,
@@ -941,15 +947,41 @@ fn assert_pending<F: Future>(mut future: Pin<&mut F>) -> Pin<&mut F> {
 /// The capture layer replaces the calling thread's default subscriber until the
 /// value is dropped.
 #[implement(Warnings)]
-pub(crate) fn capture() -> Self {
+pub(crate) fn capture() -> Self { Self(Logs::capture(&[Level::WARN])) }
+
+#[implement(Warnings)]
+#[inline]
+pub(crate) fn count(&self) -> usize { self.0.recorded.lock().expect("locked").len() }
+
+/// Reports whether any recorded warning carries the named field with the given
+/// value.
+///
+/// The value is compared with the field's formatted text, and an event's
+/// message is recorded under the `message` field name.
+#[implement(Warnings)]
+pub(crate) fn warned(&self, name: &str, value: &str) -> bool {
+	self.0
+		.recorded
+		.lock()
+		.expect("locked")
+		.iter()
+		.any(|(_, fields)| carries(fields, (name, value)))
+}
+
+/// Starts recording the calling thread's events at the given levels.
+///
+/// The capture layer replaces the calling thread's default subscriber until the
+/// value is dropped.
+#[implement(Logs)]
+pub(crate) fn capture(levels: &'static [Level]) -> Self {
 	let logs = Arc::new(State::new());
 	let recorded: Recorded = Arc::default();
 	let sink = recorded.clone();
-	let is_warning = |data: Data<'_>| data.level() == Level::WARN;
-	let capture = Capture::new(&logs, Some(is_warning), move |data: Data<'_>| {
+	let is_recorded = move |data: Data<'_>| levels.contains(&data.level());
+	let capture = Capture::new(&logs, Some(is_recorded), move |data: Data<'_>| {
 		sink.lock()
 			.expect("locked")
-			.push(data.values.to_vec());
+			.push((data.level(), data.values.to_vec()));
 	});
 
 	Self {
@@ -959,22 +991,26 @@ pub(crate) fn capture() -> Self {
 	}
 }
 
-#[implement(Warnings)]
-#[inline]
-pub(crate) fn count(&self) -> usize { self.recorded.lock().expect("locked").len() }
-
-/// Reports whether any recorded warning carries the named field with the given
-/// value.
+/// Counts the recorded events at `level` that carry every named field with its
+/// given value.
 ///
-/// The value is compared with the field's formatted text, and an event's
-/// message is recorded under the `message` field name.
-#[implement(Warnings)]
-pub(crate) fn warned(&self, name: &str, value: &str) -> bool {
+/// Field values are matched against their formatted text. An empty field list
+/// counts every event recorded at `level`.
+#[implement(Logs)]
+pub(crate) fn logged(&self, level: Level, fields: &[(&str, &str)]) -> usize {
 	self.recorded
 		.lock()
 		.expect("locked")
 		.iter()
-		.flatten()
+		.filter(|(recorded, values)| {
+			*recorded == level && fields.iter().all(|&field| carries(values, field))
+		})
+		.count()
+}
+
+fn carries(fields: &[Value], (name, value): (&str, &str)) -> bool {
+	fields
+		.iter()
 		.any(|(field, text)| *field == name && text == value)
 }
 

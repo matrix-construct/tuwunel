@@ -10,7 +10,7 @@ use ruma::{
 };
 use serde_json::json;
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, at, debug_warn, implement,
+	Err, Error, Result, async_noinline, at, debug_warn, err, implement, info,
 	smallstr::SmallString,
 	smallvec::SmallVec,
 	trace,
@@ -475,10 +475,7 @@ pub async fn rotate_refresh_token<Gate>(
 where
 	Gate: Future<Output = Result> + Send,
 {
-	let Some((user_id, device_id)) = seen.owner() else {
-		return Err!(Request(Forbidden("Refresh token is unrecognized.")));
-	};
-
+	let (user_id, device_id) = seen.recognized_owner()?;
 	let lock = self.lock_device(user_id, device_id).await;
 
 	if seen.reused() {
@@ -493,10 +490,12 @@ where
 		.map(|token| token.owned_by(user_id, device_id))
 		.await;
 
+	let refused =
+		|error: &Error| debug_warn!(%user_id, %device_id, %error, "Refresh token refused.");
+
 	let exchangeable = token.exchangeable();
 	let kept = match token {
-		| RefreshToken::Unknown =>
-			return Err!(Request(Forbidden("Refresh token is unrecognized."))),
+		| RefreshToken::Unknown => Err!(Request(Forbidden("Refresh token is unrecognized."))),
 
 		| RefreshToken::Current { .. } | RefreshToken::Replayed { grace: true, .. }
 			if !exchangeable =>
@@ -506,13 +505,14 @@ where
 				.await,
 
 		| RefreshToken::Replayed { .. } if !exchangeable =>
-			return Err!(Request(Forbidden("Refresh token has already been used."))),
+			Err!(Request(Forbidden("Refresh token has already been used."))),
 
-		| RefreshToken::Current { .. } => None,
-		| RefreshToken::Replayed { current, .. } => Some(current),
-	};
+		| RefreshToken::Current { .. } => Ok(None),
+		| RefreshToken::Replayed { current, .. } => Ok(Some(current)),
+	}
+	.inspect_err(refused)?;
 
-	gate.await?;
+	gate.await.inspect_err(refused)?;
 
 	let rotated = kept.is_none();
 	let refresh_token = kept.unwrap_or_else(generate_refresh_token);
@@ -520,9 +520,21 @@ where
 	let rotated = rotated.then_some(refresh_token.as_str());
 
 	self.issue_tokens(&lock, user_id, device_id, access, rotated)
-		.await?;
+		.await
+		.inspect_err(refused)?;
 
 	Ok(refresh_token)
+}
+
+/// Returns the user and device a refresh token belongs to, or a forbidden error
+/// for a token with no owner.
+///
+/// The refusal is logged only where debug logging is built in, since any client
+/// can present a token the server never issued.
+#[implement(RefreshToken)]
+pub fn recognized_owner(&self) -> Result<(&UserId, &DeviceId)> {
+	self.owner()
+		.ok_or_else(|| err!(Request(Forbidden(debug_warn!("Refresh token is unrecognized.")))))
 }
 
 /// The user and device a recognized refresh token belongs to.
@@ -583,6 +595,8 @@ async fn expire_refresh_token(
 ) -> Error {
 	let config = &self.services.server.config;
 	let hard = config.authentication.refresh_token.hard_logout;
+
+	info!(%user_id, %device_id, hard_logout = hard, "Refresh token expired.");
 
 	hard.then_async(|| self.remove_device_locked(lock, user_id, device_id))
 		.unwrap_or_else_async(async || {
@@ -1405,11 +1419,95 @@ pub fn all_devices_metadata<'a>(
 
 #[cfg(test)]
 mod tests {
+	use futures::future::ready;
 	use ruma::{device_id, user_id};
-	use tuwunel_core::config::Figment;
+	use tracing::Level;
+	use tuwunel_core::{config::Figment, debug::logging};
 
 	use super::*;
-	use crate::test_utils::fixture;
+	use crate::{
+		test_utils::{Logs, fixture},
+		users::Service,
+	};
+
+	const REFUSED: &str = "Refresh token refused.";
+
+	#[tokio::test]
+	async fn expired_refresh_grant_is_logged_with_its_device() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let users = &fixture.services.users;
+		let user = user_id!("@member:localhost");
+		let device = device_id!("DEVICE");
+		let refresh = open_refreshable_session(users, user, device).await?;
+		let (access, _) = users.generate_access_token(false);
+
+		fixture.services.db["token_userdeviceid"]
+			.raw_put(refresh.as_str(), (user, device, Some(1_u64)));
+
+		let logs = Logs::capture(&[Level::INFO, Level::WARN]);
+		let seen = users.classify_refresh_token(&refresh).await;
+
+		users
+			.rotate_refresh_token(&seen, &refresh, (&access, None), ready(Ok(())))
+			.await
+			.expect_err("an expired refresh token is refused");
+
+		let expired = [
+			("message", "Refresh token expired."),
+			("user_id", user.as_str()),
+			("device_id", device.as_str()),
+		];
+
+		assert_eq!(logs.logged(Level::INFO, &expired), 1);
+		assert_eq!(logs.logged(Level::WARN, &[("message", REFUSED)]), 0);
+
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn refused_refresh_grant_names_its_device() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let users = &fixture.services.users;
+		let user = user_id!("@member:localhost");
+		let device = device_id!("DEVICE");
+		let refresh = open_refreshable_session(users, user, device).await?;
+		let (access, _) = users.generate_access_token(false);
+		let locked = ready(Err!(Request(Forbidden("The account is locked."))));
+		let logs = Logs::capture(&[Level::WARN]);
+		let seen = users.classify_refresh_token(&refresh).await;
+
+		users
+			.rotate_refresh_token(&seen, &refresh, (&access, None), locked)
+			.await
+			.expect_err("a refused account check refuses the token");
+
+		let refused =
+			[("message", REFUSED), ("user_id", user.as_str()), ("device_id", device.as_str())];
+
+		// `debug_warn!` compiles out of builds without extra debug logging.
+		assert_eq!(logs.logged(Level::WARN, &refused), usize::from(logging()));
+
+		Ok(())
+	}
+
+	#[test]
+	fn unrecognized_refresh_token_is_logged() {
+		let logs = Logs::capture(&[Level::WARN]);
+		let refusal = RefreshToken::Unknown
+			.recognized_owner()
+			.expect_err("an unrecognized token has no owner");
+
+		let refused = [("message", "Refresh token is unrecognized.")];
+
+		assert_eq!(refusal.sanitized_message(), "M_FORBIDDEN: Refresh token is unrecognized.");
+		assert_eq!(logs.logged(Level::WARN, &refused), usize::from(logging()));
+	}
 
 	#[tokio::test]
 	async fn access_lookup_only_returns_access_tokens() -> Result {
@@ -1468,5 +1566,30 @@ mod tests {
 		let device_id = resolve_device_id(Some("HELLOWORLD".into()));
 
 		assert_eq!(device_id.as_str(), "HELLOWORLD");
+	}
+
+	/// Opens a session on a new device of a new user, returning its refresh
+	/// token.
+	///
+	/// The token classifies as current until a test rewrites its row.
+	async fn open_refreshable_session(
+		users: &Service,
+		user: &UserId,
+		device: &DeviceId,
+	) -> Result<String> {
+		let (access, expires_in) = users.generate_access_token(true);
+		let refresh = generate_refresh_token();
+		let new_device = NewDevice {
+			device_id: Some(device),
+			access_token: Some(&access),
+			expires_in,
+			refresh_token: Some(&refresh),
+			..Default::default()
+		};
+
+		users.create(user, None, None).await?;
+		users.create_device(user, new_device).await?;
+
+		Ok(refresh)
 	}
 }

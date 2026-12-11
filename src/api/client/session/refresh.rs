@@ -1,6 +1,6 @@
 use axum::extract::State;
 use ruma::api::client::session::refresh_token::v3::{Request, Response};
-use tuwunel_core::{Err, Result, debug_info, err};
+use tuwunel_core::{Err, Result, debug_info};
 use tuwunel_service::users::device::REFRESH_TOKEN_PREFIX;
 
 use crate::{ClientIp, Ruma};
@@ -27,9 +27,7 @@ pub(crate) async fn refresh_token_route(
 		.classify_refresh_token(&refresh_token_claim)
 		.await;
 
-	let (user_id, device_id) = token
-		.owner()
-		.ok_or_else(|| err!(Request(Forbidden("Refresh token is unrecognized."))))?;
+	let (user_id, device_id) = token.recognized_owner()?;
 
 	let (access_token, expires_in_ms) = services.users.generate_access_token(true);
 	let refresh_token = services

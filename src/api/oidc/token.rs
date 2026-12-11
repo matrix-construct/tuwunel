@@ -311,9 +311,7 @@ async fn token_refresh(services: &Services, body: &TokenRequest) -> Result<Respo
 		.classify_refresh_token(presented)
 		.await;
 
-	let (user_id, _) = token
-		.owner()
-		.ok_or_else(|| err!(Request(Forbidden("Invalid refresh token"))))?;
+	let (user_id, _) = token.recognized_owner()?;
 
 	let (access_token, expires_in) = services.users.generate_access_token(true);
 	let refresh_token = services
