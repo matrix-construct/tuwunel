@@ -21,13 +21,13 @@ use super::{
 		Legacy,
 		encode::{Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key},
 	},
-	missing,
+	migrate, missing,
 	sink::Sink,
 };
 use crate::{
 	Services,
 	migrations::{fresh, markers::stamp as stamp_marker},
-	test_utils::{alice, caught, phased_fixture},
+	test_utils::{alice, caught, failed_read, phased_fixture},
 };
 
 // A cell's type and state key.
@@ -297,6 +297,51 @@ async fn a_repair_boot_refuses_a_column_lost_before_it() -> Result {
 			Ok(())
 		},
 	}
+}
+
+#[tokio::test]
+async fn the_step_reads_back_before_it_returns() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	if phase == 0 {
+		seed_store(services).await?;
+		seed_rooms(services)?;
+
+		return services.db.engine.sync();
+	}
+
+	migrate(services).await?;
+
+	for handle in [10, 41] {
+		let version = services.manifold.resolve(handle).await?;
+
+		assert!(version.is_some(), "{handle} resolves after the step");
+	}
+
+	for (room_id, seeded) in [(LINEAR, 12), (COPIED, 21), (SKIPPED, MALFORMED)] {
+		let pointer = services
+			.state
+			.get_room_shortstatehash(room(room_id))
+			.await?;
+
+		assert_eq!(pointer, seeded, "{room_id} still points where the seed left it");
+	}
+
+	services.manifold.meta_read.fail();
+
+	let failed = caught(migrate(services)).await;
+	let failed_read = failed_read().to_string();
+	let read_back_failed = failed.as_ref().is_err_and(|error| {
+		error.contains(&failed_read) && error.contains("No room points at migrated state")
+	});
+
+	assert!(read_back_failed, "the step reads its rooms back: {failed:?}");
+
+	Ok(())
 }
 
 /// Builds a fixture config with no admin room.
