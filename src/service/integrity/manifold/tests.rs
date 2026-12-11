@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use futures::TryFutureExt;
 use ruma::RoomId;
+use serde_json::{Map, Value as JsonValue};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{KeyBuf, serialize_key};
 use tuwunel_matrix::TypeStateKey;
@@ -20,7 +21,13 @@ use crate::{
 	},
 };
 
+const EVENT_IDS: &str = "shorteventid_eventid";
+
+const OUTLIERS: &str = "eventid_outlierpdu";
+
 type Counts = BTreeMap<&'static str, u64>;
+
+type JsonObject = Map<String, JsonValue>;
 
 // A walk's counts, or its failure as text, so a case asserts the whole result.
 type Walked = Result<Counts, String>;
@@ -42,6 +49,19 @@ fn found<const KINDS: usize>(counts: [(&'static str, u64); KINDS]) -> Walked {
 	Ok(Counts::from(counts))
 }
 
+/// Stores a random history in `room_id`, points the room at its newest chain
+/// version, and stores every event its rows name.
+///
+/// Every event a cell row names is then stored under the room and cell the
+/// row identifies, so a clean history passes each event check.
+fn history(services: &Services, room_id: &RoomId) -> Result<Oracle> {
+	let oracle = stored(services, room_id)?;
+
+	point(services, &oracle);
+	store_events(services, &oracle);
+	Ok(oracle)
+}
+
 fn stored(services: &Services, room_id: &RoomId) -> Result<Oracle> {
 	let oracle = Oracle::random(room_id, 1000, 1, 200);
 
@@ -56,6 +76,47 @@ fn point(services: &Services, oracle: &Oracle) {
 
 	services.db[POINTER].insert(oracle.room_id().as_bytes(), newest.to_be_bytes());
 }
+
+/// Stores an event for every value an oracle's rows name.
+///
+/// A removal names no event, so it stores none.
+fn store_events(services: &Services, oracle: &Oracle) {
+	let events = oracle
+		.handles()
+		.flat_map(|handle| oracle.rows(handle))
+		.filter_map(|(cell, event)| event.map(|event| (cell, event)));
+
+	for ((kind, state_key), event) in events {
+		store_event(services, event, oracle.room_id(), &kind.to_cow_str(), Some(state_key));
+	}
+}
+
+/// Stores an event of a cell in `room_id` under `shorteventid`, as an outlier.
+///
+/// An event given no state key is stored without one.
+fn store_event(
+	services: &Services,
+	shorteventid: u64,
+	room_id: &RoomId,
+	kind: &str,
+	state_key: Option<&str>,
+) {
+	let event_id = event_id(shorteventid);
+	let state_key = state_key.map(|state_key| ("state_key", state_key));
+	let event: JsonObject =
+		[("event_id", event_id.as_str()), ("room_id", room_id.as_str()), ("type", kind)]
+			.into_iter()
+			.chain(state_key)
+			.map(|(field, value)| (field.to_owned(), value.into()))
+			.collect();
+
+	let event = JsonValue::from(event).to_string();
+
+	services.db[EVENT_IDS].insert(&shorteventid.to_be_bytes(), event_id.as_bytes());
+	services.db[OUTLIERS].insert(event_id.as_bytes(), event.as_bytes());
+}
+
+fn event_id(shorteventid: u64) -> String { format!("$m{shorteventid}:x") }
 
 fn restore_meta(services: &Services, oracle: &Oracle, handle: u64) {
 	put_meta(services, handle, oracle.room_id(), oracle.kind(handle));

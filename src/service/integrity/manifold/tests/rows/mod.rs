@@ -6,8 +6,8 @@ use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	config, counts, found, index_key, index_value, main_key, point, put_meta, restore_meta,
-	side_key, stored,
+	config, counts, found, history, index_key, index_value, main_key, point, put_meta,
+	restore_meta, side_key, store_event,
 };
 use crate::{
 	Services,
@@ -22,6 +22,9 @@ use crate::{
 	},
 	test_utils::fixture,
 };
+
+// The stray topic rows' event, above every event the oracle draws.
+const TOPIC: u64 = 100_000;
 
 #[tokio::test]
 async fn a_clean_store_passes_every_row_check() -> Result {
@@ -63,7 +66,7 @@ async fn index_entries_and_chain_rows_agree() -> Result {
 
 	let topic = cell("m.room.topic", "");
 
-	services.db[MAIN].insert(&main_key(room_id, &topic, dense)?, encode_cell(Some(1)));
+	services.db[MAIN].insert(&main_key(room_id, &topic, dense)?, encode_cell(Some(TOPIC)));
 	assert_eq!(counts(services).await, found([]), "a dense index row names any number of rows");
 
 	let version = oracle
@@ -87,7 +90,7 @@ async fn index_entries_and_chain_rows_agree() -> Result {
 	);
 
 	services.db[MAIN].insert(&key, encode_cell(*event));
-	services.db[MAIN].insert(&main_key(room_id, &topic, version)?, encode_cell(Some(1)));
+	services.db[MAIN].insert(&main_key(room_id, &topic, version)?, encode_cell(Some(TOPIC)));
 	assert_eq!(
 		counts(services).await,
 		found([("rows-without-index", 1)]),
@@ -108,7 +111,7 @@ async fn index_entries_and_chain_rows_agree() -> Result {
 		.find(|&handle| sparse_chain(&oracle, handle) && removes_cell(&oracle, handle))
 		.expect("the history holds a sparse version removing a cell");
 
-	services.db[MAIN].insert(&main_key(room_id, &topic, removing)?, encode_cell(Some(1)));
+	services.db[MAIN].insert(&main_key(room_id, &topic, removing)?, encode_cell(Some(TOPIC)));
 	assert_eq!(
 		counts(services).await,
 		found([("rows-without-index", 2)]),
@@ -239,7 +242,7 @@ async fn rows_name_a_version_of_their_room_and_kind() -> Result {
 	let topic = cell("m.room.topic", "");
 	let stray = side_key(room_id, group, &topic, anchor)?;
 
-	services.db[SIDE].insert(&stray, encode_cell(Some(1)));
+	services.db[SIDE].insert(&stray, encode_cell(Some(TOPIC)));
 	assert_eq!(
 		counts(services).await,
 		found([("row-of-other-kind", 1)]),
@@ -249,7 +252,7 @@ async fn rows_name_a_version_of_their_room_and_kind() -> Result {
 	let filed = side_key(room_id, other, &topic, group)?;
 
 	services.db[SIDE].remove(&stray);
-	services.db[SIDE].insert(&filed, encode_cell(Some(1)));
+	services.db[SIDE].insert(&filed, encode_cell(Some(TOPIC)));
 	assert_eq!(
 		counts(services).await,
 		found([("row-of-other-kind", 1)]),
@@ -576,9 +579,9 @@ async fn the_pointer_names_the_newest_chain_version() -> Result {
 }
 
 fn pointed(services: &Services) -> Result<Oracle> {
-	let oracle = stored(services, room_id!("!r:x"))?;
+	let oracle = history(services, room_id!("!r:x"))?;
 
-	point(services, &oracle);
+	store_event(services, TOPIC, oracle.room_id(), "m.room.topic", Some(""));
 	Ok(oracle)
 }
 
