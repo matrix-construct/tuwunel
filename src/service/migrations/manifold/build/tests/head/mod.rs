@@ -1,0 +1,178 @@
+use super::{A, B, chain_rows, placements, recorded, snapshot, unreadable};
+use crate::{
+	migrations::manifold::{
+		build::{Built, Head},
+		legacy::Snapshot,
+	},
+	rooms::manifold::At,
+};
+
+const REFUSAL: &str = "a drawn state position does not rise above every migrated state in !r:x";
+
+// The placements of `off_the_tail`, before any copy.
+const OFF_THE_TAIL: [(u64, At); 3] = [
+	(10, At::Chain(10)),
+	(11, At::Side { group: 11, position: 11, anchor: 10 }),
+	(12, At::Side { group: 12, position: 12, anchor: 10 }),
+];
+
+#[tokio::test]
+async fn a_pointer_off_the_tail_gets_a_copy() {
+	let (built, sink) = recorded(off_the_tail(), Some(11), 12, 13).await;
+	let expected = Built {
+		head: Some(Head { version: 13, snapshot: 11 }),
+		chain: 2,
+		detours: 2,
+		..Built::default()
+	};
+
+	let [chain, first, second] = OFF_THE_TAIL;
+	let placed = [chain, first, second, (13, At::Chain(13))];
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), chain_rows(&sink.puts).as_slice()),
+		(Ok(expected), &placed[..], &[(10, A, Some(1)), (13, A, Some(2))][..]),
+		"the pointer's state is copied to a drawn chain version, diffed against the tail",
+	);
+}
+
+#[tokio::test]
+async fn a_pointer_equal_to_the_tail_by_content_still_gets_a_copy() {
+	let snapshots = [snapshot(10, [(A, 1)]), snapshot(11, [(A, 1)])];
+	let (built, sink) = recorded(snapshots, Some(10), 11, 12).await;
+	let expected = Built {
+		head: Some(Head { version: 12, snapshot: 10 }),
+		chain: 3,
+		..Built::default()
+	};
+
+	let placed = [(10, At::Chain(10)), (11, At::Chain(11)), (12, At::Chain(12))];
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), chain_rows(&sink.puts).as_slice()),
+		(Ok(expected), &placed[..], &[(10, A, Some(1))][..]),
+		"a pointer is repointed by identity: an equal tail still takes a copy, changing nothing",
+	);
+}
+
+#[tokio::test]
+async fn the_pointer_as_tail_needs_no_copy() {
+	let snapshots = [snapshot(10, [(A, 1)]), snapshot(11, [(A, 2)]), snapshot(12, [(A, 3)])];
+
+	let (built, sink) = recorded(snapshots, Some(12), 12, 13).await;
+	let expected = Built {
+		head: Some(Head { version: 12, snapshot: 12 }),
+		chain: 3,
+		..Built::default()
+	};
+
+	assert_eq!(
+		(built, sink.next),
+		(Ok(expected), 13),
+		"a pointer at the tail is the head, and nothing is drawn",
+	);
+}
+
+#[tokio::test]
+async fn a_pointer_at_the_tail_weighs_the_last_snapshot() {
+	let snapshots = [snapshot(10, [(A, 1)]), snapshot(11, [(A, 1), (B, 2)])];
+	let (built, sink) = recorded(snapshots, Some(10), 11, 12).await;
+	let expected = Built {
+		head: Some(Head { version: 10, snapshot: 10 }),
+		chain: 1,
+		detours: 1,
+		..Built::default()
+	};
+
+	let placed = [(10, At::Chain(10)), (11, At::Side { group: 11, position: 11, anchor: 10 })];
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), sink.next),
+		(Ok(expected), &placed[..], 12),
+		"the last snapshot is weighed against the pointer's state at the tail, and nothing is \
+		 drawn",
+	);
+}
+
+#[tokio::test]
+async fn a_skipped_pointer_writes_no_copy() {
+	let expected = Built {
+		skipped: true,
+		chain: 2,
+		unreadable: 1,
+		..Built::default()
+	};
+
+	let placed = [(10, At::Chain(10)), (11, At::Chain(11))];
+	let cases = [
+		(12, "a pointer whose snapshot does not read"),
+		(99, "a pointer naming no snapshot of the room"),
+		(0, "a pointer of 0"),
+	];
+
+	for (pointer, description) in cases {
+		let (built, sink) = recorded(skipped(), Some(pointer), 12, 13).await;
+
+		assert_eq!(
+			(built, placements(&sink.puts).as_slice(), sink.next),
+			(Ok(expected), &placed[..], 13),
+			"{description} is skipped: the last readable snapshot extends the chain, and \
+			 nothing is drawn",
+		);
+	}
+}
+
+#[tokio::test]
+async fn a_pointerless_room_ends_at_its_last_chain_version() {
+	let (built, sink) = recorded(skipped(), None, 12, 13).await;
+	let expected = Built {
+		head: Some(Head { version: 11, snapshot: 11 }),
+		chain: 2,
+		unreadable: 1,
+		..Built::default()
+	};
+
+	let placed = [(10, At::Chain(10)), (11, At::Chain(11))];
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), sink.next),
+		(Ok(expected), &placed[..], 13),
+		"with no pointer the last snapshot extends the chain and is the head",
+	);
+}
+
+#[tokio::test]
+async fn a_drawn_position_at_or_below_the_ceiling_refuses() {
+	let cases = [
+		(12, 12, "a draw at the ceiling"),
+		(10, 12, "a draw at the tail"),
+		(11, 12, "a draw at a detour above the tail"),
+		(13, 20, "a draw at another room's handle"),
+	];
+
+	for (next, ceiling, description) in cases {
+		let (built, sink) = recorded(off_the_tail(), Some(11), ceiling, next).await;
+
+		// Without the copy the build writes 7 rows: 3 for the chain version, 2 for each detour.
+		assert_eq!(
+			(
+				built.as_ref().map_err(String::as_str),
+				placements(&sink.puts).as_slice(),
+				chain_rows(&sink.puts).as_slice(),
+				sink.puts.len(),
+			),
+			(Err(REFUSAL), &OFF_THE_TAIL[..], &[(10, A, Some(1))][..], 7),
+			"{description} is refused, and no row is written for the copy",
+		);
+	}
+}
+
+// A room whose pointer, 11, detours from the tail 10, as does 12 after it.
+fn off_the_tail() -> [Snapshot; 3] {
+	[snapshot(10, [(A, 1)]), snapshot(11, [(A, 2)]), snapshot(12, [(A, 1), (B, 3)])]
+}
+
+// An empty final state would send 11 to the side; 12 does not read.
+fn skipped() -> [Snapshot; 3] {
+	[snapshot(10, [(A, 1)]), snapshot(11, [(A, 1), (B, 2)]), unreadable(12)]
+}

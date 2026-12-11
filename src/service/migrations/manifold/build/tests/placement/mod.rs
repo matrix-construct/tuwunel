@@ -12,7 +12,7 @@ use super::{A, B, C, Cell, chain_rows, placements, recorded, snapshot, unreadabl
 use crate::{
 	Services,
 	migrations::manifold::{
-		build::{Built, build_room},
+		build::{Built, Head, build_room},
 		legacy::{Snapshot, encode::advance},
 		sink::{Sink, Stage},
 		tests::config,
@@ -61,8 +61,12 @@ async fn a_linear_room_writes_one_chain() {
 		snapshot(12, [(A, 3), (B, 2), (C, 4)]),
 	];
 
-	let (built, sink) = recorded(snapshots, Some(12)).await;
-	let expected = Built { chain: 3, ..Built::default() };
+	let (built, sink) = recorded(snapshots, Some(12), 12, 13).await;
+	let expected = Built {
+		head: Some(Head { version: 12, snapshot: 12 }),
+		chain: 3,
+		..Built::default()
+	};
 
 	let placed = [(10, At::Chain(10)), (11, At::Chain(11)), (12, At::Chain(12))];
 	let rows = [(10, B, Some(2)), (10, A, Some(1)), (11, A, Some(3)), (12, C, Some(4))];
@@ -83,8 +87,13 @@ async fn equal_snapshots_stay_on_the_chain_and_a_turn_detours() {
 		snapshot(13, [(A, 1)]),
 	];
 
-	let (built, sink) = recorded(snapshots, Some(13)).await;
-	let expected = Built { chain: 3, detours: 1, ..Built::default() };
+	let (built, sink) = recorded(snapshots, Some(13), 13, 14).await;
+	let expected = Built {
+		head: Some(Head { version: 13, snapshot: 13 }),
+		chain: 3,
+		detours: 1,
+		..Built::default()
+	};
 
 	let placed = [
 		(10, At::Chain(10)),
@@ -104,11 +113,20 @@ async fn equal_snapshots_stay_on_the_chain_and_a_turn_detours() {
 async fn seeded_histories_place_as_the_model_does() {
 	for seed in 0..40 {
 		let history = seeded(seed, 30);
-		let (built, sink) = recorded(snapshots(&history), history.pointer).await;
+		let ceiling = last_handle(&history);
+		let next = ceiling.saturating_add(1);
+		let (built, sink) = recorded(snapshots(&history), history.pointer, ceiling, next).await;
+		let model = form_d(&history);
+		let placed = placements(&sink.puts);
+
+		// A copy of the pointer's state is written last, above the ceiling.
+		let split = placed
+			.split_at_checked(model.len())
+			.map(|(placed, copies)| (placed, copies.iter().all(|&(handle, _)| handle > ceiling)));
 
 		assert_eq!(
-			(built.map(drop), placements(&sink.puts)),
-			(Ok(()), form_d(&history)),
+			(built.map(drop), split),
+			(Ok(()), Some((model.as_slice(), true))),
 			"seed {seed}: each snapshot is placed as form D places it",
 		);
 	}
@@ -123,8 +141,9 @@ async fn unreadable_snapshots_are_passed_over() {
 		snapshot(13, [(A, 1)]),
 	];
 
-	let (built, sink) = recorded(snapshots, None).await;
+	let (built, sink) = recorded(snapshots, None, 13, 14).await;
 	let expected = Built {
+		head: Some(Head { version: 13, snapshot: 13 }),
 		chain: 2,
 		detours: 1,
 		unreadable: 1,
@@ -150,7 +169,7 @@ async fn unreadable_snapshots_are_passed_over() {
 		snapshot(13, [(A, 1), (B, 2)]),
 	];
 
-	let (built, sink) = recorded(snapshots, None).await;
+	let (built, sink) = recorded(snapshots, None, 13, 14).await;
 	let placed = [
 		(10, At::Chain(10)),
 		(11, At::Side { group: 11, position: 11, anchor: 10 }),
@@ -177,7 +196,7 @@ async fn a_staged_room_reads_as_its_snapshots() -> Result {
 
 	advance(services, ceiling);
 
-	let built = caught(staged(services, room_id, &history)).await;
+	let built = caught(staged(services, room_id, &history, ceiling)).await;
 
 	assert_eq!(built.map(drop), Ok(()), "the room builds and its rows are written");
 
@@ -210,11 +229,21 @@ async fn a_staged_room_reads_as_its_snapshots() -> Result {
 	Ok(())
 }
 
-async fn staged(services: &Services, room_id: &RoomId, history: &History) -> Result<Built> {
+async fn staged(
+	services: &Services,
+	room_id: &RoomId,
+	history: &History,
+	ceiling: u64,
+) -> Result<Built> {
 	let mut stage = Stage::new(services);
-	let built =
-		build_room(room_id, snapshots(history).map(Ok).stream(), history.pointer, &mut stage)
-			.await?;
+	let built = build_room(
+		room_id,
+		snapshots(history).map(Ok).stream(),
+		history.pointer,
+		ceiling,
+		&mut stage,
+	)
+	.await?;
 
 	stage.room_done()?;
 

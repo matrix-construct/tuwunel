@@ -11,7 +11,7 @@ mod tests;
 use futures::Stream;
 use ruma::RoomId;
 use tuwunel_core::{
-	Result, implement,
+	Err, Result, error, implement,
 	itertools::{EitherOrBoth, Itertools},
 	smallvec::SmallVec,
 	utils::TryReadyExt,
@@ -37,9 +37,18 @@ type Placed = (ShortStateHash, Cells);
 
 /// What building one room wrote.
 ///
-/// An unreadable snapshot is counted and gets no version.
+/// An unreadable snapshot is counted and gets no version. A pointer whose
+/// state never streamed by is skipped: the room gets no head, and its pointer
+/// stays as it is.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Built {
+	/// Where the room's state ends; none when nothing readable reaches it.
+	pub head: Option<Head>,
+
+	/// Whether the room's pointer stays as it is because its snapshot did not
+	/// read here.
+	pub skipped: bool,
+
 	/// Chain versions written.
 	pub chain: u64,
 
@@ -51,6 +60,20 @@ pub struct Built {
 
 	/// Entries left out of the snapshots that did.
 	pub dropped: u64,
+}
+
+/// Where a room's state ends after the migration.
+///
+/// The two handles differ when the pointer's state was copied to a new chain
+/// version: `version` is the copy's drawn position, and `snapshot` the legacy
+/// handle the copy must read as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Head {
+	/// The version the room's readers are pointed at.
+	pub version: ShortStateHash,
+
+	/// The legacy snapshot that version must read as.
+	pub snapshot: ShortStateHash,
 }
 
 // The state a snapshot waiting to be placed is weighed against: the next
@@ -76,15 +99,21 @@ struct Build<'a> {
 /// Builds one room's versions from its snapshots, in handle order, into a sink.
 ///
 /// The last snapshot is weighed against the pointer's state, met as its
-/// snapshot streamed by. The caller ends the room with [`Sink::room_done`].
+/// snapshot streamed by. The room ends at the chain's tail when that is the
+/// pointer or there is no pointer, and otherwise at a copy of the pointer's
+/// state, drawn above `ceiling`, the highest handle any room of the census
+/// places at. A pointer whose state never streamed by is skipped: the room
+/// gets no head. The caller ends the room with [`Sink::room_done`].
 ///
 /// # Errors
 ///
-/// A snapshot read or a sink write fails.
+/// A snapshot read, a sink write or the copy's draw fails, or the copy's drawn
+/// position does not exceed `ceiling`.
 pub async fn build_room<Snapshots, S>(
 	room_id: &RoomId,
 	snapshots: Snapshots,
 	pointer: Option<ShortStateHash>,
+	ceiling: ShortStateHash,
 	sink: &mut S,
 ) -> Result<Built>
 where
@@ -109,8 +138,8 @@ where
 		.await?;
 
 	build
-		.place(Lookahead::Pointer, sink)
-		.map(|build| build.built)
+		.place(Lookahead::Pointer, sink)?
+		.ended(ceiling, sink)
 }
 
 /// Takes one snapshot in its turn.
@@ -185,6 +214,50 @@ fn place<S: Sink>(self, lookahead: Lookahead<'_>, sink: &mut S) -> Result<Self> 
 	})
 }
 
+/// Ends the build where the room's state ends.
+///
+/// That is the tail when it is the pointer or there is no pointer, else a copy
+/// of the pointer's state; a pointer whose state the build never held is
+/// skipped.
+#[implement(Build, params = "<'_>")]
+fn ended<S: Sink>(self, ceiling: ShortStateHash, sink: &mut S) -> Result<Built> {
+	let Self {
+		room_id,
+		pointer,
+		tail,
+		pointer_state,
+		built,
+		..
+	} = self;
+
+	let tail = tail.as_ref();
+	let last = tail.map(|&(handle, _)| handle);
+	let head = |version, snapshot| Head { version, snapshot };
+
+	match (pointer, pointer_state) {
+		| (None, _) => Ok(Built {
+			head: last.map(|last| head(last, last)),
+			..built
+		}),
+		| (Some(pointer), _) if last == Some(pointer) => Ok(Built {
+			head: Some(head(pointer, pointer)),
+			..built
+		}),
+		| (Some(_), None) => Ok(Built { skipped: true, ..built }),
+		| (Some(pointer), Some(state)) => {
+			let position = sink.position()?;
+			let (at, changes) = copy(room_id, tail, &state, position, ceiling)?;
+
+			emit(sink, room_id, at, &changes)?;
+
+			Ok(Built {
+				head: Some(head(position, pointer)),
+				..built.counted(at)
+			})
+		},
+	}
+}
+
 #[implement(Built)]
 fn counted(self, at: At) -> Self {
 	match at {
@@ -224,6 +297,38 @@ fn placed(
 	};
 
 	(at, owned(changes(base, cells)).collect())
+}
+
+/// Takes a copy's changes against the tail, refusing a drawn position at or
+/// below `ceiling`.
+///
+/// Meta rows are keyed by handle alone, so the copy must rise above every
+/// room's handles, not this room's alone; a refused copy writes nothing.
+fn copy(
+	room_id: &RoomId,
+	tail: Option<&Placed>,
+	state: &Cells,
+	position: ShortStateHash,
+	ceiling: ShortStateHash,
+) -> Result<(At, Changes)> {
+	if position <= ceiling {
+		error!(
+			%room_id,
+			position,
+			ceiling,
+			"A drawn state position does not rise above every migrated state."
+		);
+
+		let message = "a drawn state position does not rise above every migrated state";
+		let room_id = room_id.to_owned();
+
+		return Err!(InconsistentRoomState(message, room_id));
+	}
+
+	let empty = Cells::new();
+	let base = tail.map_or(&empty, |(_, tail)| tail);
+
+	Ok((At::Chain(position), owned(changes(base, state)).collect()))
 }
 
 // Whether `next` differs from the tail in strictly fewer cells than from the

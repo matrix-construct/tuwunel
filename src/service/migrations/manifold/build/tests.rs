@@ -1,3 +1,4 @@
+mod head;
 mod placement;
 
 use std::mem::replace;
@@ -52,33 +53,38 @@ impl Sink for Recorded {
 	fn room_done(&mut self) -> Result { Ok(()) }
 }
 
-/// Builds a room's snapshots into a recording sink.
+/// Builds a room's snapshots into a recording sink whose draws start at
+/// `next`.
 ///
 /// A failed or panicking build reads as its message, so a case's own assertion
 /// reports it.
 pub(super) async fn recorded<Snapshots>(
 	snapshots: Snapshots,
 	pointer: Option<u64>,
+	ceiling: u64,
+	next: u64,
 ) -> (Result<Built, String>, Recorded)
 where
 	Snapshots: IntoIterator<Item = Snapshot>,
 	Snapshots::IntoIter: Send,
 {
 	let snapshots = snapshots.into_iter().map(Ok).stream();
-	let sink = Recorded { puts: Vec::new(), next: 0 };
+	let sink = Recorded { puts: Vec::new(), next };
 
-	built_into(snapshots, pointer, sink).await
+	built_into(snapshots, pointer, ceiling, sink).await
 }
 
 async fn built_into<Snapshots>(
 	snapshots: Snapshots,
 	pointer: Option<u64>,
+	ceiling: u64,
 	mut sink: Recorded,
 ) -> (Result<Built, String>, Recorded)
 where
 	Snapshots: Stream<Item = Result<Snapshot>> + Send,
 {
-	let built = caught(build_room(room_id!("!r:x"), snapshots, pointer, &mut sink)).await;
+	let built =
+		caught(build_room(room_id!("!r:x"), snapshots, pointer, ceiling, &mut sink)).await;
 
 	(built, sink)
 }
