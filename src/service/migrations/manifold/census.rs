@@ -4,6 +4,9 @@
 //! Room pointers, event rows, state memos and sync connections are read whole;
 //! a snapshot none of them names is left behind.
 
+#[cfg(test)]
+mod tests;
+
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	iter::once,
