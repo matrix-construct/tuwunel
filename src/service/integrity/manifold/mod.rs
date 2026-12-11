@@ -21,6 +21,7 @@ use tuwunel_database::KeyBuf;
 use tuwunel_matrix::TypeStateKey;
 
 use self::{
+	events::records,
 	rows::{chain_rows, index_rows, pointers, side_rows},
 	versions::meta_rows,
 };
@@ -35,8 +36,10 @@ use crate::Services;
 pub static CHECK: Check = Check {
 	name: "state-versions",
 	about: "Every state version's rows, index, meta and group tail agree; each room's pointer \
-	        names its newest chain version; and each row names an event of its own cell and \
-	        room, stored if the room has a pointer",
+	        names its newest chain version; each row names an event of its own cell and room, \
+	        stored if the room has a pointer; and each stored event's recorded after-state \
+	        holds it in its cell and differs from the state before it in no other cell, where \
+	        those rows decode",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -131,6 +134,15 @@ pub enum Finding {
 		newest: Option<u64>,
 	},
 
+	/// An event's after-state record does not hold the event's change alone.
+	Record {
+		/// The event's short id.
+		shorteventid: u64,
+
+		/// How the record disagrees with the event.
+		fault: RecordFault,
+	},
+
 	/// A row's event is of another cell or room, is not stored, or does not
 	/// read.
 	Event {
@@ -202,6 +214,20 @@ pub enum Misplacement {
 	OtherKind,
 }
 
+/// How an event's after-state record disagrees with the event.
+///
+/// The check skips a record whose event is not stored, so a purged room's
+/// records are not reported.
+#[derive(Clone, Copy)]
+pub enum RecordFault {
+	/// A state it records has no version.
+	Unresolved,
+
+	/// Its versions are of another room, its after-state does not hold the
+	/// event, or another cell differs between them.
+	Mismatch,
+}
+
 /// How a row's event fails the row.
 ///
 /// A missing event is reported only in a room with a pointer, as a room
@@ -234,6 +260,7 @@ pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let state = index_rows(services, &versions, summary, limit).await?;
 	let state = chain_rows(services, &versions, &pointers, state, limit).await?;
 	let (summary, rows) = side_rows(services, &versions, &pointers, state, limit).await?;
+	let summary = records(services, &versions, &rows, summary, limit).await?;
 
 	Ok(recorded(summary, rows.reconcile(&versions, &pointers), limit))
 }
@@ -253,6 +280,8 @@ impl Report for Finding {
 			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
 			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
 			| Self::Pointer { .. } => "pointer-not-newest",
+			| Self::Record { fault: RecordFault::Unresolved, .. } => "record-unresolved",
+			| Self::Record { fault: RecordFault::Mismatch, .. } => "record-mismatch",
 			| Self::Event { fault: EventFault::Misfiled, .. } => "misfiled-event",
 			| Self::Event { fault: EventFault::Missing, .. } => "missing-event",
 			| Self::Event { fault: EventFault::Unreadable, .. } => "unreadable-event",
@@ -338,6 +367,25 @@ impl fmt::Display for Finding {
 				write!(
 					f,
 					"pointer of {room_id} names {pointer}, but the room has no chain version"
+				)
+			},
+			| Self::Record {
+				shorteventid,
+				fault: RecordFault::Unresolved,
+			} => {
+				write!(
+					f,
+					"after-state record of event {shorteventid} names a state with no version"
+				)
+			},
+			| Self::Record {
+				shorteventid,
+				fault: RecordFault::Mismatch,
+			} => {
+				write!(
+					f,
+					"after-state record of event {shorteventid} does not hold the event's \
+					 change alone"
 				)
 			},
 			| Self::Event {

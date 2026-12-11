@@ -48,6 +48,21 @@ pub(super) enum Expected {
 	Side(u64),
 }
 
+/// What the meta map holds at a position.
+///
+/// A check skips a version whose meta row does not decode, as that row was
+/// reported once, but reports one with no meta row at all.
+pub(super) enum Held<'a> {
+	/// No meta row.
+	Absent,
+
+	/// A meta row that does not decode.
+	Undecodable,
+
+	/// A version of this room.
+	Room(&'a RoomId),
+}
+
 #[derive(Clone, Copy)]
 struct Version {
 	room: usize,
@@ -159,6 +174,20 @@ pub(super) fn groups(&self) -> impl Iterator<Item = u64> + '_ {
 		})
 		.sorted_unstable()
 		.dedup()
+}
+
+/// Says what the meta map holds at a position: no row, one that does not
+/// decode, or a version of a room.
+///
+/// Callers report a position with no row, and skip one whose row does not
+/// decode, which the meta walk reported.
+#[implement(Versions)]
+pub(super) fn get(&self, position: u64) -> Held<'_> {
+	match self.entries.get(&position) {
+		| None => Held::Absent,
+		| Some(None) => Held::Undecodable,
+		| Some(&Some(version)) => Held::Room(self.room(version)),
+	}
 }
 
 fn meta_row((summary, versions): State, key: &[u8], value: &[u8], limit: usize) -> State {

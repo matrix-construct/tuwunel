@@ -6,7 +6,11 @@
 //! rows against its index row, each group's newest row against its tail, and
 //! each pointer against its room's newest index row.
 
-use std::{collections::BTreeMap, str::from_utf8, sync::Arc};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	str::from_utf8,
+	sync::Arc,
+};
 
 use futures::{Stream, TryFutureExt, TryStreamExt};
 use ruma::{OwnedRoomId, RoomId};
@@ -59,6 +63,9 @@ pub(super) struct Rows {
 
 	/// Maps each room to its newest index row's position.
 	newest: BTreeMap<OwnedRoomId, u64>,
+
+	/// Holds each room with a chain, side or index row that does not decode.
+	damaged: BTreeSet<OwnedRoomId>,
 }
 
 #[derive(Default)]
@@ -85,6 +92,7 @@ enum Entries {
 /// sample limit its findings are counted by kind, not kept.
 struct Indexed {
 	located: Option<Located>,
+	damaged: Option<OwnedRoomId>,
 	findings: Vec<Finding>,
 	unrendered: Unrendered,
 }
@@ -115,11 +123,12 @@ struct StateRow<'a> {
 }
 
 /// Carries a chain or side row as its checks found it: what it adds to the
-/// tallies and what it found wrong.
+/// tallies, the room it marks damaged, and what it found wrong.
 ///
 /// A row's value is reported before its placement.
 struct Read {
 	tally: Option<Tally>,
+	damaged: Option<OwnedRoomId>,
 	findings: Vec<Finding>,
 }
 
@@ -187,8 +196,9 @@ pub(super) async fn index_rows(
 		.wide_and_then(async |(key, value)| index_row(main, versions, &key, &value, limit).await)
 		.ready_try_fold(
 			(summary, Rows::default()),
-			|(summary, rows), Indexed { located, findings, unrendered }| {
+			|(summary, rows), Indexed { located, damaged, findings, unrendered }| {
 				let rows = located.into_iter().fold(rows, Rows::located);
+				let rows = damaged.into_iter().fold(rows, Rows::damage);
 				let summary = recorded(summary, findings, limit);
 				let summary = unrendered
 					.into_iter()
@@ -297,6 +307,14 @@ pub(super) fn reconcile<'a>(
 		.chain(pointers)
 }
 
+/// Whether a room holds a chain, side or index row that does not decode.
+///
+/// The manifold's reads of such a room may meet that row, so a check reading
+/// through them skips the room.
+#[implement(Rows)]
+#[inline]
+pub(super) fn damaged(&self, room_id: &RoomId) -> bool { self.damaged.contains(room_id) }
+
 fn pointer_row(
 	(summary, pointers): (Summary, Pointers),
 	key: &[u8],
@@ -330,6 +348,7 @@ async fn index_row(
 
 		return Ok(Indexed {
 			located: None,
+			damaged: damaged_room(key),
 			findings,
 			unrendered: None,
 		});
@@ -343,6 +362,7 @@ async fn index_row(
 	};
 
 	let entries = misplaced.is_none().then_some(entries);
+	let damaged = malformed.is_some().then(|| room_id.to_owned());
 	let found = misplaced.into_iter().chain(malformed).collect();
 	let (findings, unrendered) = missing(main, room_id, position, &cells)
 		.ready_try_fold((found, None), |kept, finding| Ok(retained(kept, finding, limit)))
@@ -350,7 +370,7 @@ async fn index_row(
 
 	let located = Some((room_id.to_owned(), position, entries));
 
-	Ok(Indexed { located, findings, unrendered })
+	Ok(Indexed { located, damaged, findings, unrendered })
 }
 
 // Keeps a row's first `limit` findings and counts the rest, which a run would
@@ -495,7 +515,7 @@ async fn chain_row(
 		.is_none()
 		.then_some(Tally::Counted(position));
 
-	Ok(read(tally, value_finding, misplaced))
+	Ok(row.read(tally, value_finding, misplaced))
 }
 
 fn split_main(key: &[u8]) -> Option<MainKey<'_>> {
@@ -506,12 +526,25 @@ fn split_main(key: &[u8]) -> Option<MainKey<'_>> {
 	exact(key, (room_id, kind, state_key, position))
 }
 
-/// Records a row whose key does not split.
+/// Records a row whose key does not split, marking damaged the room its key
+/// leads with, if any.
+///
+/// A key whose leading record is a room id lies among that room's keys, which
+/// the manifold's reads of the room may meet.
 fn unsplit(map: &'static str, key: &[u8]) -> Read {
 	Read {
 		tally: None,
+		damaged: damaged_room(key),
 		findings: vec![undecodable(map, key)],
 	}
+}
+
+// The manifold's reads of a room stay within the keys leading with its id and a
+// separator, so a key with no separator after its room lies outside them.
+fn damaged_room(key: &[u8]) -> Option<OwnedRoomId> {
+	room(key)
+		.filter(|(_, rest)| rest.is_some())
+		.map(|(room_id, _)| room_id.to_owned())
 }
 
 /// Checks a state row's value: that it decodes, and that the event it names,
@@ -541,19 +574,29 @@ async fn valued(&self, services: &Services, pointers: &Pointers) -> Result<Optio
 }
 
 /// Gathers what a split state row adds to the tallies and what it found wrong.
-fn read(tally: Option<Tally>, value: Option<Finding>, misplaced: Option<Finding>) -> Read {
+///
+/// A value that does not decode marks the row's room damaged.
+#[implement(StateRow, params = "<'_>")]
+fn read(&self, tally: Option<Tally>, value: Option<Finding>, misplaced: Option<Finding>) -> Read {
 	Read {
 		tally,
+		damaged: matches!(self.value, Named::Undecodable).then(|| self.room_id.to_owned()),
 		findings: value.into_iter().chain(misplaced).collect(),
 	}
 }
 
-fn folded((summary, rows): State, Read { tally, findings }: Read, limit: usize) -> State {
+fn folded(
+	(summary, rows): State,
+	Read { tally, damaged, findings }: Read,
+	limit: usize,
+) -> State {
 	let rows = match tally {
 		| None => rows,
 		| Some(Tally::Counted(position)) => rows.counted(position),
 		| Some(Tally::Grouped(group, position)) => rows.grouped(group, position),
 	};
+
+	let rows = damaged.into_iter().fold(rows, Rows::damage);
 
 	(recorded(summary, findings, limit), rows)
 }
@@ -582,7 +625,7 @@ async fn side_row(
 	let misplaced = versions.misplaced(SIDE, room_id, position, Expected::Side(group));
 	let tally = Some(Tally::Grouped(group, position));
 
-	Ok(read(tally, value_finding, misplaced))
+	Ok(row.read(tally, value_finding, misplaced))
 }
 
 fn split_side(key: &[u8]) -> Option<SideKey<'_>> {
@@ -608,6 +651,12 @@ fn located(self, (room_id, position, entries): Located) -> Self {
 	entries
 		.into_iter()
 		.fold(rows, |rows, entries| rows.indexed(position, entries))
+}
+
+#[implement(Rows)]
+fn damage(mut self, room_id: OwnedRoomId) -> Self {
+	self.damaged.insert(room_id);
+	self
 }
 
 #[implement(Rows)]
