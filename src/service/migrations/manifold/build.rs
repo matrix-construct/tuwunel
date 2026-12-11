@@ -5,6 +5,9 @@
 //! it; a tie extends the chain. Every snapshot keeps its handle as its
 //! position.
 
+#[cfg(test)]
+mod tests;
+
 use futures::Stream;
 use ruma::RoomId;
 use tuwunel_core::{
