@@ -606,7 +606,8 @@ pub(crate) async fn compress_state(
 	let shortstatekey = services
 		.short
 		.get_or_create_shortstatekey(event_type, state_key)
-		.await;
+		.await
+		.expect("short state key");
 
 	services
 		.state_compressor

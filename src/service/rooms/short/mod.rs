@@ -186,10 +186,15 @@ pub async fn get_shorteventid(&self, event_id: &EventId) -> Result<ShortEventId>
 		.deserialized()
 }
 
-/// Resolves a state event type and key, allocating an identifier after an unsuccessful lookup.
+/// Resolves a state event type and key, allocating an identifier only when its mapping is missing.
 ///
 /// New allocations publish the forward and reverse mappings in one transaction. Concurrent callers
 /// for the same pair converge on one identifier.
+///
+/// # Errors
+///
+/// Returns an error when a lookup fails other than by a missing mapping, so an unreadable row
+/// never mints a second identifier for its pair.
 ///
 /// # Panics
 ///
@@ -199,12 +204,13 @@ pub async fn get_or_create_shortstatekey(
 	&self,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> ShortStateKey {
-	if let Ok(shortstatekey) = self
+) -> Result<ShortStateKey> {
+	if let Some(shortstatekey) = self
 		.get_shortstatekey(event_type, state_key)
-		.await
+		.map(NotFound::present)
+		.await?
 	{
-		return shortstatekey;
+		return Ok(shortstatekey);
 	}
 
 	self.create_shortstatekey(event_type, state_key)
@@ -216,15 +222,16 @@ async fn create_shortstatekey(
 	&self,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> ShortStateKey {
+) -> Result<ShortStateKey> {
 	let owned_key = (event_type.clone(), StateKey::from_str(state_key));
 	let _lock = self.creating.shortstatekey.lock(&owned_key).await;
 
-	if let Ok(shortstatekey) = self
+	if let Some(shortstatekey) = self
 		.get_shortstatekey(event_type, state_key)
-		.await
+		.map(NotFound::present)
+		.await?
 	{
-		return shortstatekey;
+		return Ok(shortstatekey);
 	}
 
 	let key = (event_type, state_key);
@@ -235,7 +242,7 @@ async fn create_shortstatekey(
 	txn.put(&self.db.statekey_shortstatekey, key, *shortstatekey);
 	txn.execute();
 
-	*shortstatekey
+	Ok(*shortstatekey)
 }
 
 /// Resolves a state event type and key to its existing compact identifier.

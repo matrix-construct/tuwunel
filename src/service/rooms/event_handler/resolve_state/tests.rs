@@ -107,7 +107,7 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 	let member_key = services
 		.short
 		.get_or_create_shortstatekey(&member, alice_key)
-		.await;
+		.await?;
 
 	let before = pointer(services, room_id).await?;
 	let remote = remote_state(services, before, [(member_key, joined.clone())]).await;

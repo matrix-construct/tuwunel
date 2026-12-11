@@ -113,6 +113,39 @@ async fn a_fork_chain_failure_outranks_its_state_failure() -> Result {
 	Ok(())
 }
 
+/// A prev whose key cannot be interned fails its fork.
+///
+/// Read as a missing snapshot instead, the fork would send resolution to fetch
+/// the state from elsewhere.
+#[tokio::test]
+async fn a_fork_prev_whose_key_cannot_be_read_is_an_error() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!fork:localhost");
+	let (create, join, fresh) = (event_id!("$create"), event_id!("$join"), event_id!("$fresh"));
+	let kind = StateEventType::from("org.example.fresh");
+	let base = seed_room(services, room_id, &[]).await?;
+
+	outlier(services, room_id, (fresh, "org.example.fresh", "fresh", &[create, join]))?;
+
+	let sstatehash = associate(services, room_id, fresh, base).await?;
+
+	services.db["statekey_shortstatekey"].put_raw((&kind, "fresh"), b"bad");
+
+	let prev = services.timeline.get_pdu(fresh).await?;
+	let outcome = services
+		.event_handler
+		.state_at_incoming_fork(room_id, &RoomVersionId::V11, sstatehash, prev)
+		.await;
+
+	assert!(matches!(outcome, Err(ForkError::Intern(_))), "the key's read error was lost");
+
+	Ok(())
+}
+
 #[tokio::test]
 async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -274,6 +307,6 @@ fn incoming(room_id: &RoomId, prev: &EventId) -> Result<PduEvent> {
 
 fn into_error(error: ForkError) -> Error {
 	match error {
-		| ForkError::State(error) | ForkError::Chain(error) => error,
+		| ForkError::State(error) | ForkError::Chain(error) | ForkError::Intern(error) => error,
 	}
 }

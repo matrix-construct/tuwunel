@@ -16,7 +16,7 @@ async fn id_map_distinguishes_absent_state_from_missing_events() -> Result {
 	let shortstatekey = services
 		.short
 		.get_or_create_shortstatekey(&event_type, "")
-		.await;
+		.await?;
 
 	let ids = [(shortstatekey, event_id!("$missing-state-event:localhost").to_owned())].into();
 	let state = IdMapState { services, ids: &ids };

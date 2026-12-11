@@ -999,7 +999,8 @@ async fn put_state(
 	let key = services
 		.short
 		.get_or_create_shortstatekey(&kind, "")
-		.await;
+		.await
+		.expect("short state key");
 
 	services
 		.state_compressor

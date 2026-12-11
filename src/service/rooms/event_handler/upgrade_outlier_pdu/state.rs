@@ -193,7 +193,7 @@ async fn resolve_and_prepare_state_after(
 			.compressed_state_after(pdu, compressed)
 			.await?
 	} else {
-		let incoming_state = self.incoming_state(pdu, state_before).await;
+		let incoming_state = self.incoming_state(pdu, state_before).await?;
 
 		trace!("Resolving new room state.");
 		self.resolve_state(room_id, room_version, incoming_state)
@@ -259,20 +259,20 @@ async fn incoming_state(
 	&self,
 	incoming_pdu: &PduEvent,
 	state_before: HashMap<u64, OwnedEventId>,
-) -> HashMap<u64, OwnedEventId> {
+) -> Result<HashMap<u64, OwnedEventId>> {
 	let entry = incoming_pdu
 		.state_key()
 		.map_async(async |state_key| {
 			let event_type: StateEventType = incoming_pdu.event_type().to_cow_str().into();
-			let shortstatekey = self
-				.services
+
+			self.services
 				.short
 				.get_or_create_shortstatekey(&event_type, state_key)
-				.await;
-
-			(shortstatekey, incoming_pdu.event_id().to_owned())
+				.map_ok(|shortstatekey| (shortstatekey, incoming_pdu.event_id().to_owned()))
+				.await
 		})
-		.await;
+		.await
+		.transpose()?;
 
 	debug!(
 		event_id = ?incoming_pdu.event_id(),
@@ -281,7 +281,7 @@ async fn incoming_state(
 		"Adding event to state."
 	);
 
-	with_entry(state_before, entry)
+	Ok(with_entry(state_before, entry))
 }
 
 fn with_entry(

@@ -11,13 +11,14 @@ use std::{
 	iter::once,
 };
 
-use ruma::{EventId, event_id};
+use ruma::{EventId, event_id, events::StateEventType};
 use tuwunel_core::{
 	Err, Result,
 	config::Figment,
 	utils::{calculate_hash, hash::sha256::Digest},
 };
 use tuwunel_database::Handle;
+use tuwunel_matrix::StateKey;
 
 use super::{ShortId, stored_shorteventid};
 use crate::{
@@ -141,6 +142,45 @@ fn a_batched_read_returns_none_only_for_a_missing_mapping() {
 	assert!(matches!(stored_shorteventid(absent), Ok(None)));
 	assert!(matches!(stored_shorteventid(unreadable), Err(error) if error.is_not_found()));
 	assert!(matches!(stored_shorteventid(failed), Err(error) if !error.is_not_found()));
+}
+
+/// The creator refuses on the locked read even when its first lookup found no
+/// mapping, so an unreadable row is never overwritten.
+///
+/// The row turns unreadable while the creator waits on the pair's lock.
+#[tokio::test]
+async fn a_state_key_mapping_unreadable_under_the_lock_refuses_a_second_id() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (event_type, state_key) = (StateEventType::RoomTopic, "raced");
+	let mappings = &services.db["statekey_shortstatekey"];
+	let lock = services
+		.short
+		.creating
+		.shortstatekey
+		.lock(&(event_type.clone(), StateKey::from_str(state_key)))
+		.await;
+
+	let count = services.globals.current_count();
+	let written_meanwhile = async { mappings.put_raw((&event_type, state_key), UNREADABLE) };
+	let creating = services
+		.short
+		.get_or_create_shortstatekey(&event_type, state_key);
+
+	let created = released_after(lock, written_meanwhile, creating).await;
+
+	let row = mappings.qry(&(&event_type, state_key)).await?;
+	let read = services
+		.short
+		.get_shortstatekey(&event_type, state_key)
+		.await;
+
+	assert_refused(services, count, &row, read, created);
+
+	Ok(())
 }
 
 async fn assert_digest_refused<T: Debug>(

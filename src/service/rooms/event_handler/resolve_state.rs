@@ -7,7 +7,7 @@ use std::{
 	},
 };
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId};
 use serde::Deserialize;
 use tuwunel_core::{
@@ -158,10 +158,10 @@ pub async fn resolve_state(
 			self.services
 				.short
 				.get_or_create_shortstatekey(event_type, state_key)
-				.map(move |shortstatekey| (shortstatekey, event_id))
+				.map_ok(move |shortstatekey| (shortstatekey, event_id))
 		})
-		.collect()
-		.await;
+		.try_collect()
+		.await?;
 
 	trace!("Compressing state...");
 	let new_room_state: CompressedState = self

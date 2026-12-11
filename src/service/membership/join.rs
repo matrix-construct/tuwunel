@@ -795,7 +795,7 @@ async fn ingest_send_join_events(
 			.services
 			.short
 			.get_or_create_shortstatekey(&kind.to_cow_str().as_ref().into(), &state_key)
-			.await;
+			.await?;
 
 		Ok((shortstatekey, event_id))
 	})

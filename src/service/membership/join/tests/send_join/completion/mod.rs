@@ -369,7 +369,7 @@ async fn a_joiner_the_response_names_takes_one_transition_in_her_write() -> Resu
 	services
 		.short
 		.get_or_create_shortstatekey(&StateEventType::RoomMember, alice.as_str())
-		.await;
+		.await?;
 
 	let invite_of = |[create, join, _]: &[Event; 3]| {
 		state_event(services, invited, StateEvent {

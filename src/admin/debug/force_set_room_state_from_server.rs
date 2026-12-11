@@ -155,7 +155,7 @@ async fn ingest_state_pdu(
 	let shortstatekey = services
 		.short
 		.get_or_create_shortstatekey(&pdu.kind.to_string().into(), state_key)
-		.await;
+		.await?;
 
 	Ok(Some((shortstatekey, pdu.event_id)))
 }

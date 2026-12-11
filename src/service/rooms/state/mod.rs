@@ -432,7 +432,7 @@ pub(crate) fn stage_event_state(
 ///
 /// # Errors
 ///
-/// Returns an error when the event's mapping cannot be read.
+/// Returns an error when the event's or its state key's mapping cannot be read.
 #[implement(Service)]
 pub(crate) async fn compressed_state_after<Pdu: Event>(
 	&self,
@@ -451,7 +451,7 @@ pub(crate) async fn compressed_state_after<Pdu: Event>(
 
 	let (applied, replaced) = self
 		.state_entry_change(pdu, shorteventid, state_key, Some(state.as_ref()))
-		.await;
+		.await?;
 
 	let state_after = replace_entry(CompressedState::clone(state), applied, replaced);
 
@@ -482,13 +482,13 @@ async fn state_entry_change<Pdu: Event>(
 	shorteventid: ShortEventId,
 	state_key: &str,
 	full_state: Option<&CompressedState>,
-) -> (CompressedStateEvent, Option<CompressedStateEvent>) {
+) -> Result<(CompressedStateEvent, Option<CompressedStateEvent>)> {
 	let event_type: StateEventType = pdu.event_type().to_cow_str().into();
 	let shortstatekey = self
 		.services
 		.short
 		.get_or_create_shortstatekey(&event_type, state_key)
-		.await;
+		.await?;
 
 	let applied = compress_state_event(shortstatekey, shorteventid);
 
@@ -497,7 +497,7 @@ async fn state_entry_change<Pdu: Event>(
 	let replaced =
 		full_state.and_then(|full_state| full_state.range(start..=end).next().copied());
 
-	(applied, replaced)
+	Ok((applied, replaced))
 }
 
 /// Stores a snapshot under its hash as a delta from its parents, unless known.
@@ -630,7 +630,7 @@ async fn state_change(
 
 	let (new, replaces) = self
 		.state_entry_change(pdu, shorteventid, state_key, full_state)
-		.await;
+		.await?;
 
 	if let Some(before) = before
 		&& Some(new) == replaces

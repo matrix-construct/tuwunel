@@ -86,7 +86,7 @@ async fn assemble_state(
 			.services
 			.short
 			.get_or_create_shortstatekey(&event_type, state_key)
-			.await;
+			.await?;
 
 		match state.entry(shortstatekey) {
 			| hash_map::Entry::Vacant(v) => {

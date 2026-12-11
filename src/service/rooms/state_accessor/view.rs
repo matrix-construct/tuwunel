@@ -108,14 +108,18 @@ pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> 
 ///
 /// The write path's form of [`Self::state_after_event`]: what it derives is
 /// saved, so the cell's key is interned rather than looked up.
+///
+/// # Errors
+///
+/// Returns an error when the cell's state key mapping cannot be read.
 #[implement(super::Service)]
 pub async fn state_after_event_interned<E: Event>(
 	&self,
 	base: ShortStateHash,
 	event: &E,
-) -> StateView {
+) -> Result<StateView> {
 	let Some(state_key) = event.state_key() else {
-		return base.into();
+		return Ok(base.into());
 	};
 
 	let key = event.kind().with_state_key(state_key);
@@ -123,7 +127,7 @@ pub async fn state_after_event_interned<E: Event>(
 		.services
 		.short
 		.get_or_create_shortstatekey(&key.0, &key.1)
-		.await;
+		.await?;
 
 	let event_id = event.event_id().to_owned();
 	let cell = Cell {
@@ -132,7 +136,7 @@ pub async fn state_after_event_interned<E: Event>(
 		shortstatekey: Some(shortstatekey),
 	};
 
-	StateView { base, cell: Some(cell) }
+	Ok(StateView { base, cell: Some(cell) })
 }
 
 /// The stored snapshot the view starts from.

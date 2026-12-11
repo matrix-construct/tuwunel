@@ -702,7 +702,7 @@ async fn create_state(services: &Services, room: &RoomId) -> Result {
 	let key = services
 		.short
 		.get_or_create_shortstatekey(&kind, "")
-		.await;
+		.await?;
 
 	let entry = services
 		.state_compressor

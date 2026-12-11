@@ -25,6 +25,7 @@ mod tests;
 enum ForkError {
 	State(Error),
 	Chain(Error),
+	Intern(Error),
 }
 
 // TODO: if we know the prev_events of the incoming event we can avoid the
@@ -108,8 +109,8 @@ where
 		.services
 		.state_accessor
 		.state_after_event_interned(prev_event_sstatehash, &prev_event)
-		.map(|view| view.apply_to_short_state(state))
-		.await;
+		.map_ok(|view| view.apply_to_short_state(state))
+		.await?;
 
 	debug_assert!(!state.is_empty(), "should be returning None for empty HashMap result");
 
@@ -170,7 +171,7 @@ where
 		.map(|fork| match fork {
 			| Ok(fork) => Ok(Ok(fork)),
 			| Err(ForkError::State(error)) => Ok(Err(error)),
-			| Err(ForkError::Chain(error)) => Err(error),
+			| Err(ForkError::Chain(error) | ForkError::Intern(error)) => Err(error),
 		})
 		.try_collect::<Vec<_>>()
 		.await?;
@@ -202,13 +203,14 @@ where
 			self.services
 				.short
 				.get_or_create_shortstatekey(&event_type, &state_key)
-				.map(move |shortstatekey| (shortstatekey, event_id))
+				.map_ok(move |shortstatekey| (shortstatekey, event_id))
 				.await
 		})
-		.collect::<HashMap<_, _>>()
-		.inspect(|state| trace!(state = state.len(), "Created shortstatekeys."))
-		.map(Some)
-		.map(Ok)
+		.try_collect()
+		.inspect_ok(|state: &HashMap<_, _>| {
+			trace!(state = state.len(), "Created shortstatekeys.");
+		})
+		.map_ok(Some)
 		.await
 }
 
@@ -267,8 +269,9 @@ where
 		.services
 		.state_accessor
 		.state_after_event_interned(sstatehash, &prev_event)
-		.map(|view| view.apply_to_short_state(snapshot))
-		.await;
+		.map_ok(|view| view.apply_to_short_state(snapshot))
+		.map_err(ForkError::Intern)
+		.await?;
 
 	trace!(
 		prev_event = ?prev_event.event_id(),
