@@ -403,7 +403,7 @@ async fn join_remote(
 		.services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	info!(
 		%room_id,

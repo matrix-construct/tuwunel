@@ -141,7 +141,7 @@ where
 	services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	test(services, room).await
 }

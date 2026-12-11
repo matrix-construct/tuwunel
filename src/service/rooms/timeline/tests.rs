@@ -408,7 +408,7 @@ async fn an_event_in_a_room_held_only_by_unindexed_events_is_inconsistent() -> R
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let row: RawPduId = PduId { shortroomid, count: PduCount::Normal(1) }.into();
 

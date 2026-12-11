@@ -194,7 +194,7 @@ async fn public_room(services: &Services, room_id: &RoomId, creator: &UserId) ->
 	let _shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let create = RoomCreateEventContent {

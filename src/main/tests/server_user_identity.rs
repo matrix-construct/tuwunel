@@ -120,7 +120,7 @@ async fn rebuild_admin_room(services: &Services) -> Result<(OwnedUserId, OwnedRo
 	services
 		.short
 		.get_or_create_shortroomid(&room_id)
-		.await;
+		.await?;
 
 	let state_lock = services.state.mutex.lock(&room_id).await;
 	let create = RoomCreateEventContent::new_v11();

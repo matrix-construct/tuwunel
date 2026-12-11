@@ -11,7 +11,7 @@ use std::{
 	iter::once,
 };
 
-use ruma::{EventId, event_id, events::StateEventType};
+use ruma::{EventId, event_id, events::StateEventType, room_id};
 use tuwunel_core::{
 	Err, Result,
 	config::Figment,
@@ -177,6 +177,40 @@ async fn a_state_key_mapping_unreadable_under_the_lock_refuses_a_second_id() -> 
 		.short
 		.get_shortstatekey(&event_type, state_key)
 		.await;
+
+	assert_refused(services, count, &row, read, created);
+
+	Ok(())
+}
+
+/// The creator refuses on the locked read even when its first lookup found no
+/// mapping, so an unreadable row is never overwritten.
+///
+/// The row turns unreadable while the creator waits on the room's lock.
+#[tokio::test]
+async fn a_room_mapping_unreadable_under_the_lock_refuses_a_second_id() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!raced:localhost");
+	let mappings = &services.db["roomid_shortroomid"];
+	let lock = services
+		.short
+		.creating
+		.shortroomid
+		.lock(room_id)
+		.await;
+
+	let count = services.globals.current_count();
+	let written_meanwhile = async { mappings.insert(room_id, UNREADABLE) };
+	let creating = services.short.get_or_create_shortroomid(room_id);
+
+	let created = released_after(lock, written_meanwhile, creating).await;
+
+	let row = mappings.get(room_id).await?;
+	let read = services.short.get_shortroomid(room_id).await;
 
 	assert_refused(services, count, &row, read, created);
 

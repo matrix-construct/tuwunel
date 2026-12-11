@@ -949,7 +949,7 @@ async fn seed_room_state(
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	for (count, id, kind, state_key, content) in events {
 		let pdu = with_state_key(pdu_json(id, room_id, sender, kind, content), state_key);

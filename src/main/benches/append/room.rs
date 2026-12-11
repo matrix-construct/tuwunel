@@ -138,7 +138,7 @@ pub(crate) async fn create_room_with(
 	services
 		.short
 		.get_or_create_shortroomid(&room_id)
-		.await;
+		.await?;
 
 	builders
 		.try_stream()

@@ -36,7 +36,7 @@ async fn forbidden_names_stay_reported() -> Result {
 	services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let directory = &services.alias;
 

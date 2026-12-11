@@ -149,12 +149,12 @@ async fn snapshotless_event_is_judged_by_current_state() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let stateless_shortroomid = services
 		.short
 		.get_or_create_shortroomid(stateless)
-		.await;
+		.await?;
 
 	let owner_key = owner.as_str();
 	let member_key = member.as_str();
@@ -286,7 +286,7 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let create_content = json!({ "creator": owner, "room_version": "10" });
 	let joined = json!({ "history_visibility": "joined" });

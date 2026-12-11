@@ -53,7 +53,7 @@ async fn damaged_event_position_is_a_failed_read() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let create_content = json!({ "creator": owner, "room_version": "10" });
 	let joined = json!({ "history_visibility": "joined" });
@@ -165,7 +165,7 @@ async fn sticky_grant_outlasts_an_unreadable_snapshot() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let create_content = json!({ "creator": owner, "room_version": "10" });
 	let state_events = [
@@ -244,7 +244,7 @@ async fn departure_grants_history_past_an_unreadable_membership() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let create_content = json!({ "creator": owner, "room_version": "10" });
 	let state_events = [

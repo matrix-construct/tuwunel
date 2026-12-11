@@ -522,7 +522,7 @@ async fn joined_v10_room(services: &Services, room: &RoomId) -> Result<RoomMutex
 	let _short_id = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let (creator, member) = (creator(), member());
 	let state_lock = services.state.mutex.lock(room).await;

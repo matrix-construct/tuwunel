@@ -743,7 +743,7 @@ async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 	let _shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	let current = async || {
 		services
@@ -791,7 +791,7 @@ async fn complete_join(
 	let _shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 

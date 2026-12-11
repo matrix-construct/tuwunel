@@ -116,7 +116,7 @@ async fn seed_records(services: &Services) -> Result {
 	services
 		.short
 		.get_or_create_shortroomid(&room_id)
-		.await;
+		.await?;
 
 	for index in 0..RECORD_COUNT {
 		let alias = RoomAliasId::parse(format!("#scanalias{index:04}:{server_name}"))?;

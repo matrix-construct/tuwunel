@@ -273,7 +273,7 @@ async fn created(
 	let _short_id = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let predecessor = predecessor.map(|room_id| PreviousRoom {

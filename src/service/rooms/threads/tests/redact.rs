@@ -857,7 +857,7 @@ impl<'a> Room<'a> {
 
 		state.set_room_state(room, state_hash.await?, &state.mutex.lock(room).await);
 
-		Ok(Self(services, short.get_or_create_shortroomid(room).await, room))
+		Ok(Self(services, short.get_or_create_shortroomid(room).await?, room))
 	}
 
 	/// Store an event and index its relation as `append_pdu_effects` does.

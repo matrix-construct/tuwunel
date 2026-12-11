@@ -737,7 +737,7 @@ async fn reserve_room_id(&self, create: &PduEvent) -> Result {
 	self.services
 		.short
 		.get_or_create_shortroomid(&create.room_id)
-		.await;
+		.await?;
 
 	Ok(())
 }

@@ -489,7 +489,8 @@ async fn parked_run_meets_room_deletion_and_rejoin() -> Result {
 		let shortroomid = services
 			.short
 			.get_or_create_shortroomid(one)
-			.await;
+			.await
+			.expect("short room ID");
 
 		let rejoined = normal(shortroomid, retired(services));
 

@@ -124,7 +124,7 @@ async fn a_full_queue_refuses_a_command_without_waiting() -> Result {
 	services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	let unopened = append_command(services, room_id, 0).await;
 

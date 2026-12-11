@@ -50,7 +50,7 @@ where
 	let _shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	save_room_state(services, room_id, Arc::default()).await?;
 

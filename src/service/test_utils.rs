@@ -812,7 +812,7 @@ pub(crate) async fn invite_only(
 	let _short_id = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let create = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,

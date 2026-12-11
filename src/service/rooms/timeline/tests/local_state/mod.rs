@@ -126,7 +126,7 @@ async fn a_create_commits_its_state_in_its_write() -> Result {
 	let _short_id = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let content = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,

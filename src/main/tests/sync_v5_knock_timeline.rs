@@ -251,7 +251,7 @@ async fn summary_only_knock_filters(
 	services
 		.short
 		.get_or_create_shortroomid(remote)
-		.await;
+		.await?;
 
 	let count = services.globals.next_count();
 

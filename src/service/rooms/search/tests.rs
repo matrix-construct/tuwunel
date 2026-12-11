@@ -115,7 +115,7 @@ async fn lowercase_expansion_remains_searchable() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let pdu: RawPduId = PduId { shortroomid, count: PduCount::Normal(42) }.into();
 

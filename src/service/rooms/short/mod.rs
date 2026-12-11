@@ -466,31 +466,44 @@ pub fn iter_shortroomids(&self) -> impl Stream<Item = (&RoomId, ShortRoomId)> + 
 		.ready_filter_map(Result::ok)
 }
 
-/// Resolves a room ID to its compact identifier, allocating after an unsuccessful lookup.
+/// Resolves a room ID to its compact identifier, allocating only when its mapping is missing.
 ///
 /// Room mappings are stored only in the forward direction. Concurrent callers for the same room
 /// converge on one identifier.
+///
+/// # Errors
+///
+/// Returns an error when a lookup fails other than by a missing mapping, so an unreadable row
+/// never mints a second identifier for its room.
 ///
 /// # Panics
 ///
 /// Panics when identifier dispatch or storing the forward mapping fails.
 #[implement(Service)]
-pub async fn get_or_create_shortroomid(&self, room_id: &RoomId) -> ShortRoomId {
-	if let Ok(shortroomid) = self.get_shortroomid(room_id).await {
-		return shortroomid;
+pub async fn get_or_create_shortroomid(&self, room_id: &RoomId) -> Result<ShortRoomId> {
+	if let Some(shortroomid) = self
+		.get_shortroomid(room_id)
+		.map(NotFound::present)
+		.await?
+	{
+		return Ok(shortroomid);
 	}
 
 	self.create_shortroomid(room_id).await
 }
 
 #[implement(Service)]
-async fn create_shortroomid(&self, room_id: &RoomId) -> ShortRoomId {
+async fn create_shortroomid(&self, room_id: &RoomId) -> Result<ShortRoomId> {
 	const BUFSIZE: usize = size_of::<ShortRoomId>();
 
 	let _lock = self.creating.shortroomid.lock(room_id).await;
 
-	if let Ok(shortroomid) = self.get_shortroomid(room_id).await {
-		return shortroomid;
+	if let Some(shortroomid) = self
+		.get_shortroomid(room_id)
+		.map(NotFound::present)
+		.await?
+	{
+		return Ok(shortroomid);
 	}
 
 	let short = self.services.globals.next_count();
@@ -501,7 +514,7 @@ async fn create_shortroomid(&self, room_id: &RoomId) -> ShortRoomId {
 		.roomid_shortroomid
 		.raw_aput::<BUFSIZE, _, _>(room_id, *short);
 
-	*short
+	Ok(*short)
 }
 
 /// Deletes the compact identifier mapping for a room.

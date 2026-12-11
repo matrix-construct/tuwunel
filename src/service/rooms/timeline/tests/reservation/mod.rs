@@ -188,7 +188,7 @@ async fn reserve_hashed_room(
 	let _reserved = services
 		.short
 		.get_or_create_shortroomid(&pdu.room_id)
-		.await;
+		.await?;
 
 	Ok(pdu.room_id)
 }

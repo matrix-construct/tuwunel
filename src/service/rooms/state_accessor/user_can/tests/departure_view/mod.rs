@@ -221,7 +221,7 @@ async fn departure_without_a_key_mapping_reads_its_logical_cell() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let member_key = member.as_str();
 	let create_content = json!({ "creator": owner, "room_version": "10" });
@@ -306,7 +306,7 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(fork.room)
-		.await;
+		.await?;
 
 	let content = json!({ "msgtype": "m.text", "body": "after the reset" });
 
@@ -374,12 +374,12 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(room)
-		.await;
+		.await?;
 
 	let foreign_shortroomid = services
 		.short
 		.get_or_create_shortroomid(foreign)
-		.await;
+		.await?;
 
 	let create_content = json!({ "creator": owner, "room_version": "10" });
 	let leave = json!({ "membership": "leave" });
@@ -557,7 +557,7 @@ async fn seed_fork(services: &Services) -> Result<(Fork, Snapshots)> {
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(ids.room)
-		.await;
+		.await?;
 
 	let member_key = ids.member.as_str();
 	let create_content = json!({ "creator": ids.owner, "room_version": "10" });

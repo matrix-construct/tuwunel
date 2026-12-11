@@ -303,7 +303,7 @@ async fn knock_over_federation(
 	self.services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	info!("Parsing knock event");
 	let pdu = PduEvent::from_object_and_eventid(&event_id, knock_event.clone())

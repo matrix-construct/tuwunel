@@ -94,7 +94,7 @@ pub(super) async fn backfill_skips_a_replaced_room<'a>(
 	let new = services
 		.short
 		.get_or_create_shortroomid(room_id)
-		.await;
+		.await?;
 
 	drop(insert);
 

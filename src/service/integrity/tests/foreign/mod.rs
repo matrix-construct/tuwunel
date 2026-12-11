@@ -369,7 +369,7 @@ async fn unrecorded_redactions_repair_clears_the_finding() -> Result {
 	let unknown_short = services
 		.short
 		.get_or_create_shortroomid(unknown)
-		.await;
+		.await?;
 
 	let emptied = pdu_json(target, room, alice, "m.room.message", &json!({}));
 
