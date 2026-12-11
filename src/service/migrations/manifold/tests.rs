@@ -1,19 +1,57 @@
-//! Helpers the migration's tests share.
+//! Helpers the migration's tests share, and the backstop's tests.
+//!
+//! The seed writes a store as a release before the migration left it: four
+//! rooms whose state lives in the legacy columns, no digest rows, and one local
+//! user. A fixture's first open creates every column, so only a later open can
+//! tell a lost column.
 
-use std::fmt::Write;
+use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 
 use ruma::{OwnedEventId, RoomId};
 use serde_json::json;
-use tuwunel_core::{arrayvec::ArrayString, config::Figment};
+use tuwunel_core::{Error, Result, arrayvec::ArrayString, config::Figment, err};
 use tuwunel_database::Database;
 
-use super::legacy::encode::event;
+use super::{
+	MARKER, SOURCES, backstop,
+	legacy::encode::{
+		Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key,
+	},
+	missing,
+};
+use crate::{
+	Services,
+	migrations::{fresh, markers::stamp as stamp_marker},
+	test_utils::{alice, caught, phased_fixture},
+};
 
 // A cell's type and state key.
 pub(super) type Cell = (&'static str, &'static str);
 
 // An event id's text: `$e`, a short id of up to 20 digits, then `:x`.
 type EventIdText = ArrayString<24>;
+
+// A snapshot's handle and its cells beside the create, as `(short state key,
+// short event id)`.
+type Layer = (u64, &'static [(u64, u64)]);
+
+struct Seed {
+	room_id: &'static str,
+	shortroomid: u64,
+
+	// The short id of the room's create event.
+	create: u64,
+
+	// The room's snapshots, each a layer over the one before.
+	chain: &'static [Layer],
+	pointer: Option<u64>,
+
+	// A handle whose blob is too short to decode.
+	malformed: Option<u64>,
+
+	// Each `(short event id, snapshot)` of the room's event rows.
+	events: [(u64, u64); 2],
+}
 
 // Stored order is `C`, `B`, `A`: a type sorts after its extensions, an empty state key last.
 pub(super) const A: Cell = ("m.room.member", "");
@@ -23,10 +61,306 @@ pub(super) const C: Cell = ("m.room.member_x", "a");
 // The create event's cell, under the short state key every fixture gives it.
 pub(super) const CREATE: (u64, Cell) = (1, ("m.room.create", ""));
 
+// A room whose pointer is its last snapshot.
+pub(super) const LINEAR: &str = "!linear:localhost";
+
+// A room whose pointer is not its last snapshot, so its state is copied.
+pub(super) const COPIED: &str = "!copied:localhost";
+
+// A room whose pointer names a blob that does not decode.
+pub(super) const SKIPPED: &str = "!skipped:localhost";
+
+// A room with snapshots but no pointer.
+pub(super) const POINTERLESS: &str = "!pointerless:localhost";
+
+// Above every raw id the seed writes.
+const SEEDED_BELOW: u64 = 1_000;
+
+// `A` and `B` sort in the opposite order to their short state keys.
+const CELLS: [(u64, Cell); 3] = [CREATE, (2, A), (3, B)];
+
+const MALFORMED: u64 = 32;
+
+const SEEDS: [Seed; 4] = [
+	Seed {
+		room_id: LINEAR,
+		shortroomid: 1,
+		create: 101,
+		chain: &[(10, &[(2, 11)]), (11, &[(2, 12)]), (12, &[(2, 12), (3, 13)])],
+		pointer: Some(12),
+		malformed: None,
+		events: [(102, 10), (103, 11)],
+	},
+	Seed {
+		room_id: COPIED,
+		shortroomid: 2,
+		create: 201,
+		chain: &[(20, &[(2, 21)]), (21, &[(2, 22)]), (22, &[(2, 21), (3, 23)])],
+		pointer: Some(21),
+		malformed: None,
+		events: [(202, 20), (203, 22)],
+	},
+	Seed {
+		room_id: SKIPPED,
+		shortroomid: 3,
+		create: 301,
+		chain: &[(30, &[(2, 31)]), (31, &[(2, 32)])],
+		pointer: Some(MALFORMED),
+		malformed: Some(MALFORMED),
+		events: [(302, 30), (303, 31)],
+	},
+	Seed {
+		room_id: POINTERLESS,
+		shortroomid: 4,
+		create: 401,
+		chain: &[(40, &[(2, 41)]), (41, &[(2, 42)])],
+		pointer: None,
+		malformed: None,
+		events: [(402, 40), (403, 41)],
+	},
+];
+
+const STATEDIFF: &str = "shortstatehash_statediff";
+const STATEKEY: &str = "statekey_shortstatekey";
+const SHORTSTATEKEY: &str = "shortstatekey_statekey";
+const DIGESTS: &str = "statehash_shortstatehash";
+const POINTERS: &str = "roomid_shortstatehash";
+
+#[test]
+fn missing_names_the_first_column_the_open_did_not_find() {
+	assert_eq!(missing(SOURCES, [true; 4]), None, "every column found");
+	assert_eq!(
+		missing(SOURCES, [true, false, true, false]),
+		Some(STATEKEY),
+		"the first one missing"
+	);
+
+	for (index, name) in [STATEDIFF, STATEKEY, SHORTSTATEKEY, DIGESTS]
+		.into_iter()
+		.enumerate()
+	{
+		let listed = from_fn(|column| column != index);
+
+		assert_eq!(missing(SOURCES, listed), Some(name), "{name} not found");
+	}
+}
+
+#[tokio::test]
+async fn the_backstop_refuses_a_lost_column() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	if phase == 0 {
+		let created = caught(backstop(services)).await;
+
+		assert!(refuses(&created, STATEDIFF), "this start created every column: {created:?}");
+
+		seed_store(services).await?;
+		seed_rooms(services)?;
+
+		return db.engine.sync();
+	}
+
+	assert_eq!(services.users.count().await, 1, "the seed makes one local user");
+
+	let seeded = caught(backstop(services)).await;
+
+	assert_eq!(seeded, Ok(()), "pointers beside no digest row pass");
+
+	db[SHORTSTATEKEY].clear().await;
+
+	let emptied = caught(backstop(services)).await;
+
+	assert!(refuses(&emptied, SHORTSTATEKEY), "an emptied dictionary: {emptied:?}");
+
+	db[STATEDIFF].clear().await;
+
+	let unsnapshotted = caught(backstop(services)).await;
+
+	assert!(refuses(&unsnapshotted, STATEDIFF), "emptied snapshots: {unsnapshotted:?}");
+
+	stamp_marker(db, MARKER).await?;
+
+	let migrated = caught(backstop(services)).await;
+
+	assert_eq!(migrated, Ok(()), "the marker passes whatever the columns hold");
+
+	db["global"].insert(b"marker_layout", [1_u8]);
+
+	let namespaced = caught(backstop(services)).await;
+
+	assert!(
+		refuses(&namespaced, MARKER.name),
+		"the namespace lacks the marker: {namespaced:?}"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_boot_keeps_the_listing_it_started_with() -> Result {
+	let configs = |phase| match phase {
+		| 0 => config(),
+		| _ => config().merge(("rocksdb.repair", true)),
+	};
+
+	let Some((phase, fixture)) = phased_fixture(2, configs).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	if phase == 0 {
+		seed_store(services).await?;
+		seed_rooms(services)?;
+
+		// Only a column with a table file outlives the repair.
+		return db.engine.sort();
+	}
+
+	assert!(
+		db.engine.existed_before_open(DIGESTS),
+		"the digests were there before the repair"
+	);
+
+	let repaired = caught(backstop(services)).await;
+
+	assert_eq!(repaired, Ok(()), "an empty column the repair dropped is not lost");
+
+	db[STATEKEY].clear().await;
+
+	let emptied = caught(backstop(services)).await;
+
+	assert!(refuses(&emptied, STATEKEY), "an emptied dictionary after a repair: {emptied:?}");
+
+	db[POINTERS].clear().await;
+
+	let pointerless = caught(backstop(services)).await;
+
+	assert_eq!(pointerless, Ok(()), "no room points at a state");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_boot_refuses_a_column_lost_before_it() -> Result {
+	let read_only = StdCell::new(false);
+	let repair = || config().merge(("rocksdb.repair", true));
+	let configs = |phase| {
+		read_only.set(phase == 1);
+
+		match phase {
+			| 0 => config(),
+			| 1 => repair().merge(("rocksdb.read_only", true)),
+			| _ => repair(),
+		}
+	};
+
+	let (phase, fixture) = match phased_fixture(3, configs).await {
+		| Ok(Some(phase)) => phase,
+		| Ok(None) => return Ok(()),
+		// The read-only start's own open misses the empty columns its repair just dropped.
+		| Err(error) if read_only.get() && lacks_family(&error) => return Ok(()),
+		| Err(error) => return Err(error),
+	};
+
+	let services = &fixture.services;
+
+	match phase {
+		// A read-only start creates no column, so the digests stay lost.
+		| 1 => Ok(()),
+		| 0 => {
+			seed_store(services).await?;
+			seed_rooms(services)?;
+
+			// Only a column with a table file outlives the repair.
+			services.db.engine.sort()
+		},
+		| _ => {
+			let lost = caught(backstop(services)).await;
+
+			assert!(refuses(&lost, DIGESTS), "the digests were gone before the repair: {lost:?}");
+
+			Ok(())
+		},
+	}
+}
+
 /// Builds a fixture config with no admin room.
 ///
 /// The admin room's legacy state would join every census a test takes.
 pub(super) fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
+
+/// Writes a store as a release before the state migration left it, with one
+/// local user.
+///
+/// It holds no room; [`seed_rooms`] writes them.
+pub(super) async fn seed_store(services: &Services) -> Result {
+	fresh(services).await?;
+
+	services.users.create(alice(), None, None).await
+}
+
+/// Writes the four rooms' legacy state, their create events and their
+/// references.
+///
+/// Three rooms have a pointer; the fourth has snapshots but no pointer. No
+/// snapshot has a digest row, as on a store whose rooms are all local.
+pub(super) fn seed_rooms(services: &Services) -> Result {
+	SEEDS
+		.iter()
+		.try_for_each(|seed| seed_room(services, seed.room_id))
+}
+
+/// Writes one of the four rooms, the dictionary included.
+///
+/// Every snapshot in the room's chain holds the create's cell. The counter then passes every raw
+/// id written, as on a store whose every handle and short id came from it.
+pub(super) fn seed_room(services: &Services, room_id: &str) -> Result {
+	let db = &services.db;
+	let seed = SEEDS
+		.iter()
+		.find(|seed| seed.room_id == room_id)
+		.ok_or_else(|| err!("No seed writes {room_id}."))?;
+
+	let room_id = room(seed.room_id);
+	let (create, create_cell) = CREATE;
+
+	for (short, (kind, key)) in CELLS {
+		state_key(db, short, kind, key);
+	}
+
+	shortroomid(db, room_id, seed.shortroomid);
+	stored(db, room_id, seed.create, create_cell);
+	seed.chain.iter().fold(None, |parent, &layer| {
+		Some(layered(db, (create, seed.create), parent.as_ref(), layer))
+	});
+
+	if let Some(handle) = seed.malformed {
+		db[STATEDIFF].insert(&handle.to_be_bytes(), [0_u8; 4]);
+	}
+
+	if let Some(handle) = seed.pointer {
+		pointer(db, room_id, handle);
+	}
+
+	for (shorteventid, handle) in seed.events {
+		event_row(db, shorteventid, handle);
+	}
+
+	advance(services, SEEDED_BELOW);
+
+	Ok(())
+}
+
+pub(super) fn room(room_id: &'static str) -> &'static RoomId {
+	<&RoomId>::try_from(room_id).expect("a valid room id")
+}
 
 /// Stores an event of a room's cell as an outlier, under its short id.
 ///
@@ -53,4 +387,36 @@ fn event_id_text(n: u64) -> EventIdText {
 	write!(text, "$e{n}:x").expect("the text of any short id's event id fits");
 
 	text
+}
+
+// `create` pairs the create's short state key with its short event id.
+fn layered(
+	db: &Database,
+	create: (u64, u64),
+	parent: Option<&(u64, Entries)>,
+	(handle, cells): Layer,
+) -> (u64, Entries) {
+	let state: Entries = cells
+		.iter()
+		.copied()
+		.chain(once(create))
+		.collect();
+
+	let base = parent.map(|(parent, base)| (*parent, base));
+
+	snapshot(db, handle, base, &state);
+
+	(handle, state)
+}
+
+fn lacks_family(error: &Error) -> bool {
+	error
+		.to_string()
+		.contains("Column family not found")
+}
+
+fn refuses(result: &Result<(), String>, name: &str) -> bool {
+	result
+		.as_ref()
+		.is_err_and(|error| error.contains(name))
 }

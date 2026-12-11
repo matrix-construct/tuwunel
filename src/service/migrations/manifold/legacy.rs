@@ -41,9 +41,9 @@ use crate::{
 	},
 };
 
-const STATEDIFF: &str = "shortstatehash_statediff";
-const STATEKEY: &str = "statekey_shortstatekey";
-const SHORTSTATEKEY: &str = "shortstatekey_statekey";
+pub(super) const STATEDIFF: &str = "shortstatehash_statediff";
+pub(super) const STATEKEY: &str = "statekey_shortstatekey";
+pub(super) const SHORTSTATEKEY: &str = "shortstatekey_statekey";
 
 /// A snapshot's cells in stored order, each cell once.
 ///
