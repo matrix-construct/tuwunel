@@ -16,7 +16,7 @@ use tuwunel_core::{
 	Err, Result, error, implement,
 	itertools::{EitherOrBoth, Itertools},
 	smallvec::SmallVec,
-	utils::{IterStream, TryReadyExt},
+	utils::{IterStream, TryReadyExt, math::try_into},
 };
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
@@ -69,6 +69,9 @@ pub struct Built {
 
 	/// Entries left out of the snapshots that did.
 	pub dropped: u64,
+
+	/// The most cells one of the room's snapshots held as read.
+	pub largest: u64,
 }
 
 /// Where a room's state ends after the migration.
@@ -227,6 +230,11 @@ fn step<S: Sink>(self, snapshot: Snapshot, sink: &mut S) -> Result<Self> {
 		};
 
 		return Ok(Self { built, ..self });
+	};
+
+	let built = Built {
+		largest: built.largest.max(try_into(cells.len())?),
+		..built
 	};
 
 	let build = Self { built, ..self }.place(Lookahead::Next(&cells), sink)?;

@@ -78,6 +78,10 @@ pub struct Census {
 	/// The highest handle a room's snapshots place at; every drawn position
 	/// must exceed it.
 	pub ceiling: ShortStateHash,
+
+	/// Layers the placement walk read and memoised: each referenced handle's
+	/// and its ancestors'.
+	pub layers: u64,
 }
 
 /// One room's referenced snapshots and its pointer.
@@ -142,6 +146,7 @@ pub async fn census(services: &Services, legacy: &Legacy) -> Result<Census> {
 		unplaced: 0,
 		damaged,
 		ceiling: 0,
+		layers: 0,
 	};
 
 	handles
@@ -152,7 +157,11 @@ pub async fn census(services: &Services, legacy: &Legacy) -> Result<Census> {
 				.map_ok(|(placement, room_id)| (placement, filed(census, handle, room_id)))
 				.await
 		})
-		.map_ok(|(_, census)| pointers.into_iter().fold(census, pointed))
+		.map_ok(|(placement, census)| (walked(&placement), census))
+		.map_ok(|(layers, census)| Census {
+			layers,
+			..pointers.into_iter().fold(census, pointed)
+		})
 		.await
 }
 
@@ -407,6 +416,12 @@ fn filed_in(
 		.push(handle);
 
 	rooms
+}
+
+// The memo only grows, so its length at the end is its peak; its stage drops
+// the memo before the pointers fold.
+fn walked(placement: &Placement) -> u64 {
+	u64::try_from(placement.roots.len()).unwrap_or(u64::MAX)
 }
 
 fn pointed(mut census: Census, (room_id, handle): (OwnedRoomId, ShortStateHash)) -> Census {

@@ -65,6 +65,7 @@ async fn a_linear_room_writes_one_chain() {
 	let expected = Built {
 		head: Some(Head { version: 12, snapshot: 12 }),
 		chain: 3,
+		largest: 3,
 		..Built::default()
 	};
 
@@ -92,6 +93,7 @@ async fn equal_snapshots_stay_on_the_chain_and_a_turn_detours() {
 		head: Some(Head { version: 13, snapshot: 13 }),
 		chain: 3,
 		detours: 1,
+		largest: 2,
 		..Built::default()
 	};
 
@@ -147,6 +149,7 @@ async fn unreadable_snapshots_are_passed_over() {
 		chain: 2,
 		detours: 1,
 		unreadable: 1,
+		largest: 2,
 		..Built::default()
 	};
 

@@ -106,24 +106,49 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 
 	let copied = Built {
 		head: Some(Head { version: drawn, snapshot: 31 }),
-		..built_at(drawn, 2, 2, 0)
+		chain: 2,
+		detours: 2,
+		largest: 3,
+		..Built::default()
 	};
 
 	let skipped = Built {
 		skipped: true,
 		chain: 2,
+		largest: 3,
 		..Built::default()
 	};
 
+	let detour = Built {
+		chain: 2,
+		detours: 1,
+		largest: 3,
+		..built_at(22)
+	};
+
+	let duplicate = Built {
+		chain: 2,
+		dropped: 1,
+		largest: 2,
+		..built_at(61)
+	};
+
+	let alias = Built {
+		chain: 2,
+		dropped: 1,
+		largest: 3,
+		..built_at(71)
+	};
+
 	let expected = [
-		(0, built_at(12, 3, 0, 0)),
-		(1, built_at(22, 2, 1, 0)),
+		(0, Built { chain: 3, largest: 3, ..built_at(12) }),
+		(1, detour),
 		(2, copied),
 		(3, skipped),
-		(4, built_at(51, 2, 0, 0)),
-		(5, built_at(61, 2, 0, 1)),
-		(6, built_at(71, 2, 0, 1)),
-		(7, built_at(82, 3, 0, 0)),
+		(4, Built { chain: 2, largest: 3, ..built_at(51) }),
+		(5, duplicate),
+		(6, alias),
+		(7, Built { chain: 3, largest: 3, ..built_at(82) }),
 	]
 	.map(|(index, built)| (room(index), built));
 
@@ -311,12 +336,9 @@ fn cell(short: u64) -> Cell {
 }
 
 // A room's build with a chain head at its tail.
-fn built_at(head: u64, chain: u64, detours: u64, dropped: u64) -> Built {
+fn built_at(head: u64) -> Built {
 	Built {
 		head: Some(Head { version: head, snapshot: head }),
-		chain,
-		detours,
-		dropped,
 		..Built::default()
 	}
 }

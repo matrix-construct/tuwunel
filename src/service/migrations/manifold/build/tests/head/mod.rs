@@ -23,6 +23,7 @@ async fn a_pointer_off_the_tail_gets_a_copy() {
 		head: Some(Head { version: 13, snapshot: 11 }),
 		chain: 2,
 		detours: 2,
+		largest: 2,
 		..Built::default()
 	};
 
@@ -43,6 +44,7 @@ async fn a_pointer_equal_to_the_tail_by_content_still_gets_a_copy() {
 	let expected = Built {
 		head: Some(Head { version: 12, snapshot: 10 }),
 		chain: 3,
+		largest: 1,
 		..Built::default()
 	};
 
@@ -63,6 +65,7 @@ async fn the_pointer_as_tail_needs_no_copy() {
 	let expected = Built {
 		head: Some(Head { version: 12, snapshot: 12 }),
 		chain: 3,
+		largest: 1,
 		..Built::default()
 	};
 
@@ -81,6 +84,7 @@ async fn a_pointer_at_the_tail_weighs_the_last_snapshot() {
 		head: Some(Head { version: 10, snapshot: 10 }),
 		chain: 1,
 		detours: 1,
+		largest: 2,
 		..Built::default()
 	};
 
@@ -100,6 +104,7 @@ async fn a_skipped_pointer_writes_no_copy() {
 		skipped: true,
 		chain: 2,
 		unreadable: 1,
+		largest: 2,
 		..Built::default()
 	};
 
@@ -129,6 +134,7 @@ async fn a_pointerless_room_ends_at_its_last_chain_version() {
 		head: Some(Head { version: 11, snapshot: 11 }),
 		chain: 2,
 		unreadable: 1,
+		largest: 2,
 		..Built::default()
 	};
 

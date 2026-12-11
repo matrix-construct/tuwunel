@@ -146,6 +146,20 @@ pub async fn open(services: &Services) -> Result<Self> {
 	})
 }
 
+/// Returns the bytes allocated for the reverse dictionary's two buffers.
+///
+/// Unused capacity counts, since the allocator holds it.
+#[implement(Legacy)]
+#[must_use]
+pub fn dictionary_bytes(&self) -> usize {
+	let Dictionary { names, ends } = &self.dictionary;
+	let entry = size_of::<(ShortStateKey, usize)>();
+
+	names
+		.capacity()
+		.saturating_add(ends.capacity().saturating_mul(entry))
+}
+
 /// Reads a snapshot's full state through its layers and files its entries by
 /// cell.
 ///

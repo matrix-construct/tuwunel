@@ -38,30 +38,33 @@ type EventIdText = ArrayString<24>;
 
 // A snapshot's handle and its cells beside the create, as `(short state key,
 // short event id)`.
-type Layer = (u64, &'static [(u64, u64)]);
+pub(super) type Layer = (u64, &'static [(u64, u64)]);
 
-struct Seed {
-	room_id: &'static str,
-	shortroomid: u64,
+pub(super) struct Seed {
+	pub(super) room_id: &'static str,
+	pub(super) shortroomid: u64,
 
 	// The short id of the room's create event.
-	create: u64,
+	pub(super) create: u64,
 
 	// The room's snapshots, each a layer over the one before.
-	chain: &'static [Layer],
-	pointer: Option<u64>,
+	pub(super) chain: &'static [Layer],
+	pub(super) pointer: Option<u64>,
 
 	// A handle whose blob is too short to decode.
-	malformed: Option<u64>,
+	pub(super) malformed: Option<u64>,
 
 	// Each `(short event id, snapshot)` of the room's event rows.
-	events: [(u64, u64); 2],
+	pub(super) events: &'static [(u64, u64)],
 }
 
 // Stored order is `C`, `B`, `A`: a type sorts after its extensions, an empty state key last.
 pub(super) const A: Cell = ("m.room.member", "");
 pub(super) const B: Cell = ("m.room.member", "a");
 pub(super) const C: Cell = ("m.room.member_x", "a");
+
+// A cell of a third type, so a root can hold five cells.
+const D: Cell = ("m.room.name", "");
 
 // The create event's cell, under the short state key every fixture gives it.
 pub(super) const CREATE: (u64, Cell) = (1, ("m.room.create", ""));
@@ -82,7 +85,7 @@ pub(super) const POINTERLESS: &str = "!pointerless:localhost";
 const SEEDED_BELOW: u64 = 1_000;
 
 // `A` and `B` sort in the opposite order to their short state keys.
-const CELLS: [(u64, Cell); 3] = [CREATE, (2, A), (3, B)];
+const CELLS: [(u64, Cell); 5] = [CREATE, (2, A), (3, B), (4, C), (5, D)];
 
 const MALFORMED: u64 = 32;
 
@@ -94,7 +97,7 @@ const SEEDS: [Seed; 4] = [
 		chain: &[(10, &[(2, 11)]), (11, &[(2, 12)]), (12, &[(2, 12), (3, 13)])],
 		pointer: Some(12),
 		malformed: None,
-		events: [(102, 10), (103, 11)],
+		events: &[(102, 10), (103, 11)],
 	},
 	Seed {
 		room_id: COPIED,
@@ -103,7 +106,7 @@ const SEEDS: [Seed; 4] = [
 		chain: &[(20, &[(2, 21)]), (21, &[(2, 22)]), (22, &[(2, 21), (3, 23)])],
 		pointer: Some(21),
 		malformed: None,
-		events: [(202, 20), (203, 22)],
+		events: &[(202, 20), (203, 22)],
 	},
 	Seed {
 		room_id: SKIPPED,
@@ -112,7 +115,7 @@ const SEEDS: [Seed; 4] = [
 		chain: &[(30, &[(2, 31)]), (31, &[(2, 32)])],
 		pointer: Some(MALFORMED),
 		malformed: Some(MALFORMED),
-		events: [(302, 30), (303, 31)],
+		events: &[(302, 30), (303, 31)],
 	},
 	Seed {
 		room_id: POINTERLESS,
@@ -121,7 +124,7 @@ const SEEDS: [Seed; 4] = [
 		chain: &[(40, &[(2, 41)]), (41, &[(2, 42)])],
 		pointer: None,
 		malformed: None,
-		events: [(402, 40), (403, 41)],
+		events: &[(402, 40), (403, 41)],
 	},
 ];
 
@@ -324,15 +327,25 @@ pub(super) fn seed_rooms(services: &Services) -> Result {
 
 /// Writes one of the four rooms, the dictionary included.
 ///
-/// Every snapshot in the room's chain holds the create's cell. The counter then passes every raw
-/// id written, as on a store whose every handle and short id came from it.
+/// A room id no seed holds is an error.
 pub(super) fn seed_room(services: &Services, room_id: &str) -> Result {
-	let db = &services.db;
 	let seed = SEEDS
 		.iter()
 		.find(|seed| seed.room_id == room_id)
 		.ok_or_else(|| err!("No seed writes {room_id}."))?;
 
+	write_room(services, seed);
+
+	Ok(())
+}
+
+/// Writes a room as its seed describes it, the dictionary included.
+///
+/// Every snapshot in the room's chain holds the create's cell. Every raw id the
+/// seed names must be below 1000. The counter is then advanced past 1000, as on
+/// a store whose every handle and short id came from it.
+pub(super) fn write_room(services: &Services, seed: &Seed) {
+	let db = &services.db;
 	let room_id = room(seed.room_id);
 	let (create, create_cell) = CREATE;
 
@@ -354,13 +367,11 @@ pub(super) fn seed_room(services: &Services, room_id: &str) -> Result {
 		pointer(db, room_id, handle);
 	}
 
-	for (shorteventid, handle) in seed.events {
+	for &(shorteventid, handle) in seed.events {
 		event_row(db, shorteventid, handle);
 	}
 
 	advance(services, SEEDED_BELOW);
-
-	Ok(())
 }
 
 /// Builds every room of a census into a sink and returns the sink.
