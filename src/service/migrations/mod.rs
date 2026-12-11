@@ -77,6 +77,7 @@ mod fix_referencedevents_missing_sep;
 mod import_conduit_knocks;
 mod import_conduit_profiles;
 pub(crate) mod injectivity;
+pub mod manifold;
 pub(crate) mod markers;
 mod migrate_media;
 mod migrate_profile_keys;

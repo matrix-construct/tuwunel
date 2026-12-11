@@ -320,6 +320,14 @@ async fn build(config: Figment, path: &Path) -> Result<Fixture> {
 	Ok(Fixture { services })
 }
 
+/// Gives a result its error as text.
+///
+/// The service error has no equality, so a case binds a fallible read's whole
+/// result this way and compares it in one assertion.
+pub(crate) fn text<T>(result: Result<T>) -> Result<T, String> {
+	result.map_err(|error| error.to_string())
+}
+
 pub(crate) fn pdu_id(count: u64) -> RawPduId {
 	PduId {
 		shortroomid: 1,
