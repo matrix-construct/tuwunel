@@ -10,9 +10,11 @@ mod reopen;
 mod watch;
 
 use std::{
+	any::Any,
 	env::{current_exe, temp_dir, var, var_os},
 	fs::remove_dir_all,
 	iter::once,
+	panic::AssertUnwindSafe,
 	path::{Path, PathBuf},
 	pin::{Pin, pin},
 	process::{Command as StdCommand, ExitStatus},
@@ -25,7 +27,7 @@ use std::{
 	thread::current as current_thread,
 };
 
-use futures::{StreamExt, TryStreamExt, future::ready};
+use futures::{FutureExt, StreamExt, TryStreamExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
@@ -318,6 +320,34 @@ async fn build(config: Figment, path: &Path) -> Result<Fixture> {
 	let services = Services::build(server).await?;
 
 	Ok(Fixture { services })
+}
+
+/// Awaits a fallible future, giving its error or its panic as text.
+///
+/// A case binds the whole result and compares it in one assertion, so a panic
+/// inside fails at that case's assertion with the panic's message.
+pub(crate) async fn caught<T, Fallible>(fallible: Fallible) -> Result<T, String>
+where
+	Fallible: Future<Output = Result<T>>,
+{
+	AssertUnwindSafe(fallible)
+		.catch_unwind()
+		.map(|caught| {
+			caught
+				.map_err(|panic| panicked(&*panic))
+				.and_then(text)
+		})
+		.await
+}
+
+fn panicked(panic: &(dyn Any + Send)) -> String {
+	let message = panic
+		.downcast_ref()
+		.map(String::as_str)
+		.or_else(|| panic.downcast_ref::<&str>().copied())
+		.unwrap_or("no message");
+
+	format!("panicked: {message}")
 }
 
 /// Gives a result its error as text.
