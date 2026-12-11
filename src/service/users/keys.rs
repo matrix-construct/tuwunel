@@ -212,11 +212,12 @@ pub async fn add_one_time_keys(
 	Ok(())
 }
 
-/// Locks one device's one-time keys against concurrent uploads and claims.
+/// Locks one device's one-time and fallback keys against concurrent uploads and
+/// claims.
 ///
 /// An upload checks the keys the device already holds and a claim reads the key
-/// it removes, so each acts on the pool only while no other upload or claim
-/// changes it.
+/// it changes, so each acts on the keys only while no other upload or claim
+/// changes them.
 #[implement(super::Service)]
 pub(super) async fn lock_one_time_keys(
 	&self,
@@ -270,6 +271,9 @@ fn stage_one_time_key(
 
 /// Stores a device's newly uploaded fallback keys, each replacing the device's
 /// key for its algorithm.
+///
+/// The device's key lock is held through the commit, so a claim reading the key
+/// meanwhile cannot write it back over the replacement.
 #[implement(super::Service)]
 pub async fn add_fallback_keys<'a, Keys>(
 	&self,
@@ -281,6 +285,7 @@ where
 	Keys: Iterator<Item = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>)> + Send + 'a,
 {
 	let fallback = &self.db.userdeviceidalgorithm_fallback;
+	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 	let mut txn = self.services.db.txn();
 	// Hold the oldest permit so the retirement frontier cannot pass this batch
 	// before commit.
@@ -325,6 +330,11 @@ fn stage_fallback_key(
 	);
 }
 
+/// Serves a device's fallback key for one algorithm and marks it used.
+///
+/// MSC2732: the key stays to be served again until the device replaces it. The
+/// read and the rewrite hold the device's key lock, so a claim never puts back a
+/// key an upload replaced meanwhile.
 #[implement(super::Service)]
 pub async fn take_fallback_key(
 	&self,
@@ -333,6 +343,7 @@ pub async fn take_fallback_key(
 	algorithm: &OneTimeKeyAlgorithm,
 ) -> Result<(OwnedKeyId<OneTimeKeyAlgorithm, OneTimeKeyName>, Raw<OneTimeKey>)> {
 	let key = (user_id, device_id, algorithm);
+	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 	let entry: FallbackEntry = self
 		.db
 		.userdeviceidalgorithm_fallback

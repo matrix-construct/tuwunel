@@ -8,9 +8,9 @@ use ruma::{
 	DeviceId, OneTimeKeyAlgorithm, OneTimeKeyId, OwnedOneTimeKeyId, UInt, UserId, device_id,
 	encryption::OneTimeKey, serde::Raw, user_id,
 };
-use serde_json::{from_value, json};
+use serde_json::{Value, from_value, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::{Json, Map};
+use tuwunel_database::{Deserialized, Json, Map};
 
 use crate::{
 	test_utils::{create_devices, fixture, released_after},
@@ -306,6 +306,97 @@ async fn a_held_key_past_the_limit_does_not_end_the_scan() -> Result {
 	let counts = users.count_one_time_keys(alice, phone).await;
 
 	assert_eq!(counts.get(&curve25519), Some(&UInt::from(2_u32)));
+
+	Ok(())
+}
+
+/// A fallback claim waiting on an upload serves and marks the key it stored.
+///
+/// A claim reading the key before the lock would serve the replaced key and
+/// write it back, marked used, over the upload.
+#[tokio::test]
+async fn fallback_claim_takes_the_key_uploaded_meanwhile() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+	let (first, second) = ("curve25519:AAAAAA", "curve25519:AAAAAQ");
+	let row = (alice, phone, &curve25519);
+	let fallback = &users.db.userdeviceidalgorithm_fallback;
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_fallback_key(users, alice, phone, first).await?;
+
+	let lock = users.lock_one_time_keys(alice, phone).await;
+	let uploaded_meanwhile = async { fallback.put(row, fallback_entry(second, false)) };
+	let claim = users.take_fallback_key(alice, phone, &curve25519);
+	let (served, _) = released_after(lock, uploaded_meanwhile, claim).await?;
+
+	assert_eq!(served.as_str(), second);
+	assert_eq!(stored_fallback(fallback, row).await?, fallback_entry(second, true).0);
+
+	Ok(())
+}
+
+async fn upload_fallback_key(
+	users: &Service,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	key_id: &str,
+) -> Result {
+	let key_id = <&OneTimeKeyId>::try_from(key_id)?;
+	let key: Raw<OneTimeKey> = from_value(json!("fallback key"))?;
+
+	users
+		.add_fallback_keys(user_id, device_id, once((key_id, &key)))
+		.await
+}
+
+fn fallback_entry(key_id: &str, used: bool) -> Json<Value> {
+	Json(json!({"key_id": key_id, "key": "fallback key", "used": used}))
+}
+
+async fn stored_fallback(
+	fallback: &Arc<Map>,
+	row: (&UserId, &DeviceId, &OneTimeKeyAlgorithm),
+) -> Result<Value> {
+	let Json(stored) = fallback.qry(&row).await.deserialized()?;
+
+	Ok(stored)
+}
+
+/// A fallback upload waiting on a claim replaces the key the claim marked used.
+///
+/// An upload that did not wait could be overwritten by the claim's rewrite of
+/// the key it read, leaving the device a used key it had replaced.
+#[tokio::test]
+async fn fallback_upload_waits_for_a_claim() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+	let (first, second) = ("curve25519:AAAAAA", "curve25519:AAAAAQ");
+	let row = (alice, phone, &curve25519);
+	let fallback = &users.db.userdeviceidalgorithm_fallback;
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_fallback_key(users, alice, phone, first).await?;
+
+	let lock = users.lock_one_time_keys(alice, phone).await;
+	let claimed_meanwhile = async { fallback.put(row, fallback_entry(first, true)) };
+	let upload = upload_fallback_key(users, alice, phone, second);
+
+	released_after(lock, claimed_meanwhile, upload).await?;
+
+	assert_eq!(stored_fallback(fallback, row).await?, fallback_entry(second, false).0);
 
 	Ok(())
 }
