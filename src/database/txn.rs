@@ -187,6 +187,24 @@ where
 		})
 }
 
+/// Queues raw deletions of keys from one map from a single pass.
+///
+/// The database codec is not applied, and removing a key the map does not hold
+/// succeeds. Empty input produces an empty transaction whose execution is a
+/// no-op.
+#[implement(Txn)]
+pub fn remove<I, K>(map: &Map, keys: I) -> Self
+where
+	I: IntoIterator<Item = K>,
+	K: AsRef<Slice>,
+{
+	keys.into_iter()
+		.fold(Self::new(map.engine()), |mut txn, key| {
+			txn.del_raw(map, key);
+			txn
+		})
+}
+
 /// Queues a raw slice for one map with a precomputed capacity estimate.
 ///
 /// The estimate includes payload lengths and worst-case record overhead before

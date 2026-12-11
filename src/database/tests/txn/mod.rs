@@ -50,3 +50,23 @@ async fn fallible_transaction_barriers() -> Result {
 
 	Ok(())
 }
+
+#[tokio::test]
+async fn remove_deletes_each_key_given() -> Result {
+	let db = open_database("txn-remove").await?;
+	let map = db.get("alias_roomid")?;
+	let stored = [(b"a", b"1"), (b"b", b"2"), (b"c", b"3")];
+
+	Txn::insert(map, stored).try_execute()?;
+	Txn::remove(map, [b"a".as_slice(), b"c", b"absent"]).try_execute()?;
+
+	let removed = map.get(b"a").await;
+	let kept = map.get(b"b").await?;
+
+	assert!(removed.is_err_and(|error| error.is_not_found()), "a named key is deleted");
+	assert_eq!(kept.as_ref(), b"2", "a key not named stays");
+	assert!(map.get(b"c").await.is_err(), "every named key is deleted");
+	assert!(Txn::remove(map, [b""; 0]).is_empty(), "no key queues nothing");
+
+	Ok(())
+}
