@@ -60,7 +60,7 @@ use tuwunel_matrix::{
 pub use self::pdus::{PdusIterItem, bias_count};
 pub(crate) use self::{
 	append::{Incoming, IncomingState, JoinState},
-	checked::{Mapped, Position},
+	checked::{Mapped, Position, Unread},
 	redact::Restoration,
 };
 pub use self::{

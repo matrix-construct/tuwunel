@@ -13,13 +13,18 @@
 //! The reads on the visibility path carry no span, as the live readers carry
 //! none: span frames there overflow the debug-build worker stack.
 
+use std::str::from_utf8;
+
 use futures::{FutureExt, TryFutureExt, future::try_join};
 use ruma::EventId;
 use serde::Deserialize;
 use tuwunel_core::{Err, Error, Result, implement, result::NotFound};
+use tuwunel_matrix::ShortEventId;
 
 use super::{RawPduId, Service};
-use crate::integrity::leading_json;
+use crate::integrity::{leading_json, short_ids::state::lookup, undecodable_as};
+
+const EVENT_IDS: &str = "shorteventid_eventid";
 
 /// Where the timeline places an event, its mapping decoded without trusting it.
 ///
@@ -48,6 +53,60 @@ pub(crate) enum Mapped<T> {
 
 	/// A row on the way, such as the event's timeline mapping, is damaged.
 	Damaged,
+}
+
+/// Why a read through an event's short id found no event.
+///
+/// An event that is not stored, or whose short id maps to no event id, is
+/// `Missing`; damage on the way is told apart from it.
+#[derive(Clone, Copy)]
+pub(crate) enum Unread {
+	/// No event id or stored copy is found.
+	Missing,
+
+	/// The mapped event id or the stored copy does not decode.
+	Unreadable,
+
+	/// The event's timeline mapping does not decode.
+	Damaged,
+}
+
+/// Reads an event's stored copy through its short id, as `get_checked` reads
+/// it.
+///
+/// The short id's mapping is read raw, so a missing one is told apart from a
+/// fault: a mapping that is not an event id, or a copy that does not decode, is
+/// `Unreadable`, and a timeline mapping that does not decode is `Damaged`.
+///
+/// # Errors
+///
+/// A failed database read propagates through the outer `Result`; missing or
+/// undecodable event data is the inner `Err(Unread)`.
+#[implement(Service)]
+pub(crate) async fn get_checked_short<T>(
+	&self,
+	shorteventid: ShortEventId,
+) -> Result<Result<T, Unread>>
+where
+	T: for<'de> Deserialize<'de>,
+{
+	let Some(event_id) = lookup(&self.db.db, EVENT_IDS, &shorteventid.to_be_bytes()).await?
+	else {
+		return Ok(Err(Unread::Missing));
+	};
+
+	let Some(event_id) = parsed(&event_id) else {
+		return Ok(Err(Unread::Unreadable));
+	};
+
+	self.get_checked(event_id)
+		.map(|found| match found {
+			| Ok(Mapped::Event(stored)) => Ok(Ok(stored)),
+			| Ok(Mapped::Damaged) => Ok(Err(Unread::Damaged)),
+			| Err(error) if error.is_missing() => Ok(Err(Unread::Missing)),
+			| Err(error) => undecodable_as(error, Err(Unread::Unreadable)),
+		})
+		.await
 }
 
 /// Deserializes an event from accepted or outlier storage as `get` does,
@@ -225,3 +284,5 @@ where
 		| Self::Damaged => Mapped::Damaged,
 	}
 }
+
+fn parsed(bytes: &[u8]) -> Option<&EventId> { from_utf8(bytes).ok()?.try_into().ok() }

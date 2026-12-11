@@ -4,13 +4,11 @@
 //! An event is read through its stored copy, and a record's two versions
 //! through the manifold's own reads.
 
-use std::str::from_utf8;
-
 use futures::{
-	FutureExt, StreamExt, TryFutureExt, TryStreamExt,
+	StreamExt, TryFutureExt, TryStreamExt,
 	future::{ready, try_join},
 };
-use ruma::{EventId, OwnedRoomId, RoomId, events::StateEventType};
+use ruma::{OwnedRoomId, RoomId, events::StateEventType};
 use serde::Deserialize;
 use tuwunel_core::{
 	Result, implement,
@@ -29,13 +27,11 @@ use super::{
 };
 use crate::{
 	Services,
-	integrity::{ScanExt, Summary, short_ids::state::lookup as fetch, undecodable_as},
-	rooms::{manifold::Version, state::event_row::State, timeline::Mapped},
+	integrity::{ScanExt, Summary},
+	rooms::{manifold::Version, state::event_row::State, timeline::Unread},
 };
 
 pub(super) const EVENT_ROWS: &str = "shorteventid_shortstatehash";
-
-pub(super) const EVENT_IDS: &str = "shorteventid_eventid";
 
 /// What an event's stored copy says of its cell.
 ///
@@ -49,16 +45,6 @@ struct Stored {
 	kind: StateEventType,
 
 	state_key: Option<StateKey>,
-}
-
-/// Why a check read no event.
-///
-/// An event that is not stored, or whose id is unmapped, is `Missing`.
-#[derive(Clone, Copy)]
-enum Unread {
-	Missing,
-	Unreadable,
-	Damaged,
 }
 
 type Lookup = Result<Stored, Unread>;
@@ -85,8 +71,10 @@ pub(super) async fn row_event(
 	shorteventid: ShortEventId,
 	pointed: bool,
 ) -> Result<Option<EventFault>> {
-	lookup(services, shorteventid)
-		.map_ok(|lookup| match lookup {
+	services
+		.timeline
+		.get_checked_short(shorteventid)
+		.map_ok(|lookup: Lookup| match lookup {
 			| Ok(stored) => stored
 				.holds(room_id, kind, state_key)
 				.is_false()
@@ -161,7 +149,11 @@ async fn record(
 	shorteventid: ShortEventId,
 	(before, after): Recorded,
 ) -> Result<Option<RecordFault>> {
-	let Ok(stored) = lookup(services, shorteventid).await? else {
+	let Ok(stored): Lookup = services
+		.timeline
+		.get_checked_short(shorteventid)
+		.await?
+	else {
 		return Ok(None);
 	};
 
@@ -235,35 +227,6 @@ async fn mismatched(
 		.try_any(|((kind, key), _)| ready(kind != stored.kind || key.as_str() != state_key))
 		.await
 }
-
-/// Reads an event's stored copy through its short id.
-///
-/// A mapping that does not read as an event id, or a copy that does not
-/// decode, is `Unreadable`; a timeline mapping that does not decode is
-/// `Damaged`. A failed read propagates.
-async fn lookup(services: &Services, shorteventid: ShortEventId) -> Result<Lookup> {
-	let Some(event_id) = fetch(&services.db, EVENT_IDS, &shorteventid.to_be_bytes()).await?
-	else {
-		return Ok(Err(Unread::Missing));
-	};
-
-	let Some(event_id) = parsed(&event_id) else {
-		return Ok(Err(Unread::Unreadable));
-	};
-
-	services
-		.timeline
-		.get_checked(event_id)
-		.map(|found| match found {
-			| Ok(Mapped::Event(stored)) => Ok(Ok(stored)),
-			| Ok(Mapped::Damaged) => Ok(Err(Unread::Damaged)),
-			| Err(error) if error.is_missing() => Ok(Err(Unread::Missing)),
-			| Err(error) => undecodable_as(error, Err(Unread::Unreadable)),
-		})
-		.await
-}
-
-fn parsed(bytes: &[u8]) -> Option<&EventId> { from_utf8(bytes).ok()?.try_into().ok() }
 
 /// Tells whether the stored event is of this cell in this room.
 ///

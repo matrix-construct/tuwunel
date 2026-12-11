@@ -13,7 +13,7 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{KeyBuf, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
-use super::{events::EVENT_IDS, rows::POINTER, versions::META, walk};
+use super::{rows::POINTER, versions::META, walk};
 use crate::{
 	Services,
 	rooms::manifold::{
@@ -24,6 +24,7 @@ use crate::{
 	},
 };
 
+const EVENT_IDS: &str = "shorteventid_eventid";
 const OUTLIERS: &str = "eventid_outlierpdu";
 
 type Counts = BTreeMap<&'static str, u64>;

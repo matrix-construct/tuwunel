@@ -5,12 +5,12 @@ use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	OUTLIERS, config, counts, event_id, found, history, index_key, index_value, main_key, point,
-	restore_meta, side_key, store_event, store_events,
+	EVENT_IDS, OUTLIERS, config, counts, event_id, found, history, index_key, index_value,
+	main_key, point, restore_meta, side_key, store_event, store_events,
 };
 use crate::{
 	integrity::manifold::{
-		events::{EVENT_IDS, EVENT_ROWS},
+		events::EVENT_ROWS,
 		rows::{INDEX, MAIN, POINTER, SIDE},
 		versions::META,
 	},
