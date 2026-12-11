@@ -1,8 +1,8 @@
 //! The rows a state version writes, by map, with their keys and values
-//! serialized.
+//! serialized, and the rows of a room's current state.
 //!
-//! [`version_rows`] builds every row of a version, so each version is written
-//! the same way whoever writes it.
+//! [`version_rows`] builds every row of a version and [`current_rows`] every
+//! row of a current state, so each is written the same way whoever writes it.
 
 #[cfg(test)]
 mod tests;
@@ -14,11 +14,17 @@ use tuwunel_core::{implement, smallvec::SmallVec};
 use tuwunel_database::{Interfix, KeyBuf, Map, Txn};
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use crate::rooms::manifold::{
-	At, Service,
-	index::{Changed, Value as IndexValue},
-	key::{CellValue, IndexKey, MainKey, Position, SideKey, encode_cell, encoded_cmp, key_buf},
-	meta::{Kind, Meta, TailKey, Value as MetaValue, encode_tail},
+use crate::rooms::{
+	manifold::{
+		At, Service,
+		index::{Changed, Value as IndexValue},
+		key::{
+			CellValue, CurrentKey, CurrentVersionKey, IndexKey, MainKey, Position, SideKey,
+			encode_cell, encoded_cmp, key_buf,
+		},
+		meta::{Kind, Meta, TailKey, Value as MetaValue, encode_tail},
+	},
+	short::ShortStateHash,
 };
 
 /// A cell's change in a new version.
@@ -67,6 +73,18 @@ pub struct Row<Value> {
 	pub value: Value,
 }
 
+/// A row of a room's current state, its key and value serialized.
+///
+/// Both kinds share the current state's map.
+#[derive(Debug)]
+pub enum Current {
+	/// A present cell's event.
+	Cell(Row<[u8; 8]>),
+
+	/// The room's current version handle.
+	Version(Row<[u8; 8]>),
+}
+
 /// Yields every row a version writes: its cells, its index row on the chain,
 /// its meta row, and a continuation's tail row.
 ///
@@ -89,6 +107,26 @@ pub fn version_rows<'a>(
 		.chain(once(()).filter_map(move |()| index_row(room_id, at, changes)))
 		.chain(once_with(move || meta_row(room_id, at)))
 		.chain(once(()).filter_map(move |()| tail_row(at)))
+}
+
+/// Yields every row of a room's current state: its version row, then one row
+/// per present cell.
+///
+/// Cells follow in the order given.
+pub fn current_rows<'a, State>(
+	room_id: &'a RoomId,
+	version: ShortStateHash,
+	state: State,
+) -> impl Iterator<Item = Current> + Send + 'a
+where
+	State: IntoIterator<Item = &'a (TypeStateKey, ShortEventId)>,
+	State::IntoIter: Send + 'a,
+{
+	let cells = state
+		.into_iter()
+		.map(move |(cell, event)| current_cell_row(room_id, cell, *event));
+
+	once_with(move || current_version_row(room_id, version)).chain(cells)
 }
 
 /// Stages rows in their maps, in the order given.
@@ -193,4 +231,21 @@ fn tail_row(at: At) -> Option<Put> {
 		},
 		| _ => None,
 	}
+}
+
+fn current_version_row(room_id: &RoomId, version: ShortStateHash) -> Current {
+	let key = key_buf::<CurrentVersionKey<'_>>((room_id, Interfix));
+
+	Current::Version(Row { key, value: version.to_be_bytes() })
+}
+
+fn current_cell_row(
+	room_id: &RoomId,
+	(kind, state_key): &TypeStateKey,
+	event: ShortEventId,
+) -> Current {
+	let kind = kind.to_cow_str();
+	let key = key_buf::<CurrentKey<'_>>((room_id, &kind, state_key));
+
+	Current::Cell(Row { key, value: event.to_be_bytes() })
 }

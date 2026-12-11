@@ -12,7 +12,7 @@ mod stage;
 pub use self::{
 	before::{Before, Derived, Prev},
 	chain::{Chained, Prepared},
-	rows::{Change, Put, Row, version_rows},
+	rows::{Change, Current, Put, Row, current_rows, version_rows},
 	side::Grouped,
 	stage::{Handles, Staged},
 };

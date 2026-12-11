@@ -24,8 +24,8 @@ use tuwunel_database::Map;
 pub use self::{
 	read::{At, Version},
 	write::{
-		Before, Chained, Change, Derived, Grouped, Handles, Prepared, Prev, Put, Row, Staged,
-		version_rows,
+		Before, Chained, Change, Current, Derived, Grouped, Handles, Prepared, Prev, Put, Row,
+		Staged, current_rows, version_rows,
 	},
 };
 #[cfg(test)]

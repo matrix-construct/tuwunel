@@ -1,9 +1,9 @@
 use ruma::{RoomId, room_id};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Interfix, KeyBuf, serialize_key};
-use tuwunel_matrix::ShortEventId;
+use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
-use super::{Put, Row, version_rows};
+use super::{Current, Put, Row, current_rows, version_rows};
 use crate::{
 	rooms::manifold::{
 		At, Version,
@@ -152,6 +152,41 @@ fn unsorted_changes_are_a_defect() {
 	let changes = [set(MEMBER, "b", 1), set(MEMBER, "a", 2)];
 
 	version_rows(room_id!("!r:x"), At::Chain(1), &changes).for_each(drop);
+}
+
+#[test]
+fn current_rows_name_the_version_then_each_cell() {
+	let room_id = room_id!("!r:x");
+	let state: [(TypeStateKey, ShortEventId); 2] =
+		[(("ta".into(), "a".into()), 3), (("t".into(), "".into()), 1)];
+
+	let rows: Vec<_> = current_rows(room_id, 77, &state)
+		.map(current_row)
+		.collect();
+
+	let version = ("version", b"!r:x\xFF".to_vec(), 77);
+	let expected = [
+		version.clone(),
+		("cell", b"!r:x\xFFta\xFFa".to_vec(), 3),
+		("cell", b"!r:x\xFFt\xFF".to_vec(), 1),
+	];
+
+	assert_eq!(rows, expected, "the version row, then each cell keyed with no position");
+
+	let alone: Vec<_> = current_rows(room_id, 77, &[])
+		.map(current_row)
+		.collect();
+
+	assert_eq!(alone, [version], "a state with no cell writes its version row alone");
+}
+
+fn current_row(current: Current) -> (&'static str, Vec<u8>, u64) {
+	let (kind, Row { key, value }) = match current {
+		| Current::Version(row) => ("version", row),
+		| Current::Cell(row) => ("cell", row),
+	};
+
+	(kind, key.to_vec(), u64::from_be_bytes(value))
 }
 
 #[tokio::test]

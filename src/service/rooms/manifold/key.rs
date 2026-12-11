@@ -52,6 +52,18 @@ pub type SideKey<'a> = (&'a RoomId, u64, &'a str, &'a str, Position);
 /// A room's rows read newest version first.
 pub type IndexKey<'a> = (&'a RoomId, Position);
 
+/// A current state cell's key holds the room, event type and state key, with
+/// no position.
+///
+/// Its last field has no terminator, so decoding cannot tell a missing state
+/// key from an empty one; a reader checks the separators first.
+pub type CurrentKey<'a> = (&'a RoomId, &'a str, &'a str);
+
+/// A room's current version row is keyed by the room and a separator.
+///
+/// It sorts before every cell of the room's current state.
+pub type CurrentVersionKey<'a> = (&'a RoomId, Interfix);
+
 /// The prefix of a room's keys in the main, side and index maps.
 ///
 /// Its trailing separator keeps a scan within the room, so `!a:x` never takes
