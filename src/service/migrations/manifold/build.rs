@@ -8,18 +8,21 @@
 #[cfg(test)]
 mod tests;
 
-use futures::Stream;
-use ruma::RoomId;
+use std::collections::btree_map::Iter;
+
+use futures::{Stream, StreamExt, stream::unfold};
+use ruma::{OwnedRoomId, RoomId};
 use tuwunel_core::{
 	Err, Result, error, implement,
 	itertools::{EitherOrBoth, Itertools},
 	smallvec::SmallVec,
-	utils::TryReadyExt,
+	utils::{IterStream, TryReadyExt},
 };
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{
-	legacy::{Cells, Snapshot},
+	census::{Census, Room},
+	legacy::{Cells, Legacy, Snapshot},
 	sink::Sink,
 };
 use crate::rooms::{
@@ -34,6 +37,12 @@ type Changes = SmallVec<[Change; 1]>;
 type ChangeRef<'c> = (&'c TypeStateKey, Option<ShortEventId>);
 
 type Placed = (ShortStateHash, Cells);
+
+// The rooms left to build and the sink their rows go to; none once a room
+// fails.
+type Rooms<'rooms, 'run, S> = Option<(Iter<'rooms, OwnedRoomId, Room>, &'run mut S)>;
+
+type Item<'rooms> = Result<(&'rooms RoomId, Built)>;
 
 /// What building one room wrote.
 ///
@@ -94,6 +103,54 @@ struct Build<'a> {
 	// The pointer's cells once neither `pending` nor `tail` holds them.
 	pointer_state: Option<Cells>,
 	built: Built,
+}
+
+/// Builds every room of a census into a sink, a room at a time, reading each
+/// snapshot in turn.
+///
+/// A room that fails is the last item: the sink may still hold its rows
+/// unwritten.
+pub fn build_rooms<'rooms, 'run, S>(
+	legacy: &'run Legacy,
+	census: &'rooms Census,
+	sink: &'run mut S,
+) -> impl Stream<Item = Item<'rooms>> + Send + 'run
+where
+	'rooms: 'run,
+	S: Sink + Send,
+{
+	let ceiling = census.ceiling;
+
+	unfold(Some((census.rooms.iter(), sink)), move |rooms| {
+		next_room(legacy, ceiling, rooms)
+	})
+}
+
+async fn next_room<'rooms, 'run, S>(
+	legacy: &'run Legacy,
+	ceiling: ShortStateHash,
+	rooms: Rooms<'rooms, 'run, S>,
+) -> Option<(Item<'rooms>, Rooms<'rooms, 'run, S>)>
+where
+	S: Sink + Send,
+{
+	let (rooms, sink) = rooms?;
+	let ((room_id, room), rooms) = split_next(rooms)?;
+	let snapshots = room
+		.handles
+		.iter()
+		.copied()
+		.stream()
+		.then(move |handle| legacy.full_state(handle));
+
+	let built = build_room(room_id, snapshots, room.pointer, ceiling, sink)
+		.await
+		.and_then(|built| sink.room_done().map(|()| built));
+
+	let rooms = built.is_ok().then_some((rooms, sink));
+	let item = built.map(|built| (&**room_id, built));
+
+	Some((item, rooms))
 }
 
 /// Builds one room's versions from its snapshots, in handle order, into a sink.
@@ -388,4 +445,8 @@ fn kept(
 			.filter(|&(handle, _)| Some(handle) == pointer)
 			.map(|(_, cells)| cells)
 	})
+}
+
+fn split_next<I: Iterator>(mut items: I) -> Option<(I::Item, I)> {
+	items.next().map(|item| (item, items))
 }
