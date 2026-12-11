@@ -280,13 +280,6 @@ pub(crate) async fn layer(&self, handle: ShortStateHash) -> Result<Layer<Diff>> 
 /// The parent reads from the row's first 8 bytes alone, so a layer whose
 /// entries do not decode still names its parent.
 #[implement(Legacy)]
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "Only tests read this until the census does."
-	)
-)]
 pub(crate) async fn parent(&self, handle: ShortStateHash) -> Result<Parent> {
 	let parent = |value: &[u8]| {
 		value
