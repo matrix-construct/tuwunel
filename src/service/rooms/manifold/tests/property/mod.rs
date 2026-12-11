@@ -324,6 +324,13 @@ pub(crate) async fn run(self, steps: usize) -> Self {
 		.await
 }
 
+/// The oracle mirroring every write so far.
+///
+/// It retains the expected state of every version the workload created.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+#[inline]
+pub(crate) fn oracle(&self) -> &Oracle { &self.oracle }
+
 /// Checks every version's every read, the deltas of every fifth pair of
 /// versions, and the tail rows against the oracle.
 ///

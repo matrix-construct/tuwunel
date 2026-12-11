@@ -1,4 +1,5 @@
 mod events;
+mod matrix;
 mod rows;
 mod versions;
 
