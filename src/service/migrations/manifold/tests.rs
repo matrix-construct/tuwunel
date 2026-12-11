@@ -5,6 +5,8 @@
 //! user. A fixture's first open creates every column, so only a later open can
 //! tell a lost column.
 
+mod boot;
+
 use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 
 use futures::TryStreamExt;
@@ -16,9 +18,9 @@ use tuwunel_database::Database;
 use super::{
 	MARKER, SOURCES, backstop,
 	build::build_rooms,
-	census::Census,
+	census::{Census, census},
 	legacy::{
-		Legacy,
+		Cells, Legacy, Snapshot,
 		encode::{Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key},
 	},
 	migrate, missing,
@@ -27,9 +29,15 @@ use super::{
 use crate::{
 	Services,
 	migrations::{
+		FIX_PDU_MISSING_ROOM_ID,
+		conduit::migrate_pdus,
 		fresh,
+		injectivity::fix as fix_injectivity,
+		marker_present,
 		markers::{present as stamped, stamp as stamp_marker},
+		run_once,
 	},
+	rooms::short::ShortStateHash,
 	test_utils::{alice, caught, failed_read, phased_fixture},
 };
 
@@ -437,6 +445,85 @@ pub(super) fn write_room(services: &Services, seed: &Seed) {
 	advance(services, SEEDED_BELOW);
 }
 
+/// Runs the startup ladder from the server name check on, as the release
+/// carrying the state migration runs it: the backstop, the short id repair,
+/// the rungs ahead of the step, and the step.
+///
+/// The step runs only while its marker is absent.
+///
+/// # Errors
+///
+/// When a gate refuses, or a rung or the step fails.
+pub(super) async fn ladder(services: &Services) -> Result {
+	backstop(services).await?;
+	fix_injectivity(services).await;
+	run_once(services, FIX_PDU_MISSING_ROOM_ID, migrate_pdus).await?;
+
+	if marker_present(services, MARKER).await? {
+		return Ok(());
+	}
+
+	migrate(services).await
+}
+
+/// Asserts every referenced snapshot reads through the state manifold as its
+/// legacy snapshot does.
+///
+/// A room whose seed gave it a pointer to a readable snapshot also has its
+/// current state compared with that snapshot, since a room whose state was
+/// copied now points at the copy.
+///
+/// # Errors
+///
+/// A read fails.
+pub(super) async fn assert_reads_as_blobs(services: &Services) -> Result {
+	let legacy = Legacy::open(services).await?;
+	let census = census(services, &legacy).await?;
+
+	for (room_id, room) in &census.rooms {
+		for &handle in &room.handles {
+			let Snapshot { state, .. } = legacy.full_state(handle).await?;
+			let migrated = migrated_state(services, handle).await?;
+
+			assert_eq!(migrated, state, "{room_id}: {handle} reads as its snapshot");
+		}
+
+		let Some(seeded) = seeded_pointer(room_id) else {
+			continue;
+		};
+
+		let Snapshot { state, .. } = legacy.full_state(seeded).await?;
+		let Some(cells) = state else {
+			continue;
+		};
+
+		let pointer = services
+			.state
+			.get_room_shortstatehash(room_id)
+			.await?;
+
+		let current = migrated_state(services, pointer).await?;
+
+		assert_eq!(
+			current,
+			Some(cells),
+			"{room_id}'s current state at {pointer} reads as its seeded snapshot {seeded}"
+		);
+	}
+
+	Ok(())
+}
+
+/// Returns the pointer `seed_room` gave a room, before any migration moved it.
+///
+/// A room no seed writes, and a seed without a pointer, give `None`.
+pub(super) fn seeded_pointer(room_id: &RoomId) -> Option<ShortStateHash> {
+	SEEDS
+		.iter()
+		.find(|seed| seed.room_id == room_id.as_str())
+		.and_then(|seed| seed.pointer)
+}
+
 /// Builds every room of a census into a sink and returns the sink.
 ///
 /// A success means the build ran to its last room; each room's result is
@@ -456,6 +543,19 @@ pub(super) async fn drained<S: Sink + Send>(
 		.await?;
 
 	Ok(sink)
+}
+
+async fn migrated_state(services: &Services, handle: ShortStateHash) -> Result<Option<Cells>> {
+	let Some(version) = services.manifold.resolve(handle).await? else {
+		return Ok(None);
+	};
+
+	services
+		.manifold
+		.version_full(&version)
+		.try_collect()
+		.await
+		.map(Some)
 }
 
 pub(super) fn room(room_id: &'static str) -> &'static RoomId {

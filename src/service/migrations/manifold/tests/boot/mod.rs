@@ -1,0 +1,284 @@
+//! Tests the state migration through the startup ladder: across restarts, an
+//! aborted read-back, a crash before the commit, and a refusing backstop.
+//!
+//! Each phase runs in its own process on one database, so a later phase reads
+//! only what an earlier one left durable, as a restarted server would.
+
+use futures::FutureExt;
+use tuwunel_core::{Result, utils::TryReadyExt};
+
+use super::{
+	COPIED, LINEAR, SEEDED_BELOW, SKIPPED, assert_reads_as_blobs, config, ladder, room,
+	seed_rooms, seed_store, seeded_pointer,
+};
+use crate::{
+	Services,
+	migrations::{
+		FIX_PDU_MISSING_ROOM_ID,
+		injectivity::{CACHE_CLEARED, MARKER as INJECTIVITY},
+		manifold::MARKER,
+		markers::{get as marker_payload, present as stamped},
+	},
+	rooms::manifold::meta::{Kind, Meta},
+	test_utils::{Crash, caught, crash_at_write, failed_read, phased_fixture},
+};
+
+const LINEAGE: &[u8] = b"populate_userroomid_leftstate_table";
+
+const META: &str = "shortstatehash_statemeta";
+
+const STATE_MAPS: [&str; 4] = [
+	"roomcellposition_shorteventid",
+	"roomgroupcellposition_shorteventid",
+	"roomposition_changedcells",
+	META,
+];
+
+// A meta row no seed writes, as a crashed attempt could leave one.
+const STALE: u64 = 9_999;
+
+#[tokio::test]
+async fn a_migrated_store_reads_its_state_after_a_restart() -> Result {
+	let configs = |phase| match phase {
+		| 3 => config()
+			.merge(("rocksdb.read_only", true))
+			.merge(("database_migrations", false)),
+		| _ => config(),
+	};
+
+	let Some((phase, fixture)) = phased_fixture(4, configs).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	assert!(
+		db["statehash_shortstatehash"].is_empty().await?,
+		"phase {phase}: no digest row is written"
+	);
+
+	match phase {
+		| 0 => {
+			seed(services).await?;
+			db["global"].insert(LINEAGE, b"");
+
+			db.engine.sync()
+		},
+		| 1 => {
+			ladder(services).await?;
+			assert_published(services).await?;
+
+			db.engine.sync()
+		},
+		| 2 => {
+			assert_reads_as_blobs(services).await?;
+
+			plant_stale(services);
+			ladder(services).await?;
+
+			let stale = services.manifold.resolve(STALE).await?;
+
+			assert!(stale.is_some(), "the marker keeps the step from clearing the maps again");
+
+			Ok(())
+		},
+		| _ => assert_reads_as_blobs(services).await,
+	}
+}
+
+#[tokio::test]
+async fn an_aborted_read_back_changes_nothing() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	if phase == 0 {
+		seed(services).await?;
+		db["global"].insert(LINEAGE, b"");
+
+		return db.engine.sync();
+	}
+
+	services.manifold.meta_read.fail();
+
+	let aborted = caught(ladder(services)).await;
+	let failed_read = failed_read().to_string();
+
+	assert!(
+		aborted.as_ref().is_err_and(|error| {
+			error.contains(&failed_read) && error.contains("No room points at migrated state")
+		}),
+		"the read-back aborts the step: {aborted:?}"
+	);
+
+	assert_eq!(services.globals.db.database_version().await, 17, "the version stays");
+
+	for room_id in [LINEAR, COPIED, SKIPPED] {
+		assert_eq!(pointer(services, room_id).await?, seeded(room_id), "{room_id} stays");
+	}
+
+	let global = &db["global"];
+	let layout_absent = global
+		.get(b"marker_layout")
+		.map(|row| row.is_err())
+		.await;
+
+	let lineage_kept = global.get(LINEAGE).map(|row| row.is_ok()).await;
+	let rung_loose = global
+		.get(FIX_PDU_MISSING_ROOM_ID.name)
+		.map(|row| row.is_ok())
+		.await;
+
+	assert!(!stamped(db, MARKER).await?, "the step's marker is absent");
+	assert!(layout_absent, "the markers stay loose");
+	assert!(lineage_kept, "the lineage key stays");
+	assert!(rung_loose, "an earlier rung's marker stays loose");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_crash_before_the_commit_is_rebuilt() -> Result {
+	let Some((phase, fixture)) = phased_fixture(3, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	match phase {
+		| 0 => {
+			seed(services).await?;
+
+			plant_stale(services);
+
+			db.engine.sync()
+		},
+		| 1 => {
+			// The skipped room is built last, so every room's rows are durable at its write.
+			let rows = [(META, 30_u64.to_be_bytes())];
+
+			crash_at_write(services, &rows, Crash::After, ladder(services)).await
+		},
+		| _ => assert_rebuilt(services).await,
+	}
+}
+
+#[tokio::test]
+async fn the_backstop_refuses_before_the_repair() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	if phase == 0 {
+		seed(services).await?;
+		db["global"].remove(INJECTIVITY.name);
+		db["global"].remove(CACHE_CLEARED.name);
+		db["shortstatekey_statekey"].clear().await;
+
+		return db.engine.sync();
+	}
+
+	let refused = caught(ladder(services)).await;
+
+	assert!(
+		refused
+			.as_ref()
+			.is_err_and(|error| error.contains("shortstatekey_statekey")),
+		"the backstop refuses the emptied dictionary: {refused:?}"
+	);
+
+	let repaired = marker_payload(db, INJECTIVITY).await?;
+
+	assert_eq!(services.globals.db.database_version().await, 17, "the version stays");
+	assert!(repaired.is_none(), "the repair did not run ahead of the backstop");
+
+	for map in STATE_MAPS {
+		assert!(db[map].is_empty().await?, "{map} holds nothing");
+	}
+
+	Ok(())
+}
+
+async fn assert_published(services: &Services) -> Result {
+	let db = &services.db;
+
+	for room_id in [LINEAR, SKIPPED] {
+		assert_eq!(pointer(services, room_id).await?, seeded(room_id), "{room_id} stays");
+	}
+
+	let copied = pointer(services, COPIED).await?;
+	let lineage_deleted = db["global"]
+		.get(LINEAGE)
+		.map(|row| row.is_err())
+		.await;
+
+	assert!(copied > SEEDED_BELOW, "{COPIED} points at its copy: {copied}");
+	assert!(stamped(db, MARKER).await?, "the step's marker is stamped");
+	assert_eq!(services.globals.db.database_version().await, u64::MAX, "the version");
+	assert!(lineage_deleted, "the lineage key is deleted");
+
+	Ok(())
+}
+
+async fn assert_rebuilt(services: &Services) -> Result {
+	assert!(!stamped(&services.db, MARKER).await?, "the crash came before the commit");
+	assert_eq!(services.globals.db.database_version().await, 17, "the version stays");
+	assert_eq!(pointer(services, COPIED).await?, 21, "{COPIED} stays");
+
+	let built = services.manifold.resolve(30).await?;
+	let stale = services.manifold.resolve(STALE).await?;
+
+	assert!(built.is_some(), "the build's rows are durable");
+	assert!(stale.is_none(), "the crashed attempt cleared before it built");
+
+	ladder(services).await?;
+
+	assert_eq!(
+		versions(services).await?,
+		11,
+		"the ten readable handles and one copy, nothing left from the crashed attempt"
+	);
+
+	assert_reads_as_blobs(services).await
+}
+
+// A meta row no seed writes; only a clear of the meta map removes it.
+fn plant_stale(services: &Services) {
+	let stale = Meta { room_id: room(LINEAR), kind: Kind::Chain }.encode();
+
+	services.db[META].insert(&STALE.to_be_bytes(), stale);
+}
+
+async fn seed(services: &Services) -> Result {
+	seed_store(services).await?;
+	seed_rooms(services)
+}
+
+async fn pointer(services: &Services, room_id: &'static str) -> Result<u64> {
+	services
+		.state
+		.get_room_shortstatehash(room(room_id))
+		.await
+}
+
+fn seeded(room_id: &'static str) -> u64 {
+	seeded_pointer(room(room_id)).expect("the room has a seeded pointer")
+}
+
+// Version rows of the meta map; a group's tail row is one byte longer.
+async fn versions(services: &Services) -> Result<usize> {
+	services.db[META]
+		.raw_keys()
+		.ready_try_fold(0_usize, |versions, key| {
+			Ok(versions.saturating_add(usize::from(key.len() == 8)))
+		})
+		.await
+}
