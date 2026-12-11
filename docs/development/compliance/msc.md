@@ -30,13 +30,13 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 309 | 59 | 446 | 316 | 1130 |
+| 308 | 60 | 446 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 197 | 17 | 13 | 58 | 285 |
+| merged | 196 | 18 | 13 | 58 | 285 |
 | open | 76 | 27 | 345 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
@@ -119,13 +119,13 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3987 | ✅ ● | 90/90 | Push actions clean-up | unknown push actions ignored as no-ops |
 | MSC3981 | ✅ ● | 100/100 | `/relations` recursion | /relations recurse parameter implemented with depth 3 |
 | MSC3980 | ✅ ● | 90/90 | Dotted Field Consistency | event_fields trim on /sync; dotted paths use the MSC3873 escape grammar |
-| MSC3970 | 🟨 ◐ | 70/80 | Scope transaction IDs to devices | txn key is user, device, txn with no path; redact untracked; echo user scoped |
+| MSC3970 | 🟨 ◐ | 70/90 | Scope transaction IDs to devices | Send and redact idempotent; to-device key omits type; echo not device scoped |
 | MSC3967 | ✅ ● | 100/100 | Do not require UIA when first uploading cross signing keys | keys/device_signing/upload skips UIA when user has no existing cross-signing ... |
 | MSC3966 | ✅ ● | 100/100 | `event_property_contains` push rule condition | event_property_contains supported via Ruma push conditions |
 | MSC3958 | ✅ ● | 100/100 | Suppress notifications from message edits | SuppressEdits push rule provided via Ruma server_default ruleset |
 | MSC3952 | ✅ ◐ | 80/90 | Intentional Mentions | Intentional mentions push rules ride on Ruma server_default; flag advertised. |
 | MSC3943 | ✅ ● | 100/100 | Partial joins to nameless rooms should include heroes' memberships. | send_join partial-state response includes hero memberships and their auth chains |
-| MSC3939 | ✅ ● | 90/90 | Account locking | Login and refresh gates implemented; OIDC account-state gates remain pending |
+| MSC3939 | ✅ ● | 90/100 | Account locking | Lock gates login, /refresh and OIDC sign-in; OAuth refresh grant still mints |
 | MSC3938 | ✅ ● | 100/100 | Remove deprecated `keyId` parameters from `/keys` endpoints | only the keyless /key/v2/server is routed; no notary /query left to change |
 | MSC3930 | ✅ ● | 100/100 | Polls push rules/notifications | Default poll push rules via ruma server_default; seeded at registration |
 | MSC3925 | 🟨 ● | 70/70 | m.replace aggregation with full event | Full m.replace fold; off by default (bundle_edit_relations); backfill unindexed |
@@ -140,7 +140,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3828 | ✅ ● | 100/100 | Content Repository Cross Origin Resource Policy (CORP) Headers | media endpoints return Cross-Origin-Resource-Policy: cross-origin |
 | MSC3827 | ✅ ● | 100/100 | Filtering of `/publicRooms` by room type | /publicRooms supports room_types filter and returns room_type |
 | MSC3824 | ✅ ◐ | 90/100 | OAuth 2.0 API aware clients | oauth_aware_preferred set; SSO redirect action forwards as OIDC prompt (opt-in) |
-| MSC3823 | ✅ ● | 100/100 | Account Suspension | M_USER_SUSPENDED maps to 403; route and handler suspension gates remain |
+| MSC3823 | ✅ ● | 90/90 | Account Suspension | M_USER_SUSPENDED maps to 403; route and handler suspension gates remain |
 | MSC3821 | ✅ ● | 90/100 | Update redaction rules, again | redact_in_place uses Ruma RedactionRules.V11 with keep third_party_invite.signed |
 | MSC3820 | ✅ ● | 90/100 | Room Version 11 | v11 stable; redaction and auth rules dispatch via Ruma RoomVersionRules |
 | MSC3818 | ✅ ● | 100/100 | Copy room type on upgrade | upgrade reuses old m.room.create content; type preserved by default |
@@ -207,7 +207,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2659 | ✅ ● | 95/100 | Application service ping endpoint | ping surfaces M_CONNECTION_TIMEOUT/FAILED and M_BAD_STATUS per spec |
 | MSC2604 | 🟥 ● | 0/0 | Parameters for Login Fallback | login fallback page is homeserver served, so not n/a; Tuwunel ships no page |
 | MSC2545 | ✅ ◐ | 100/100 | Image Packs (Emoticons &amp; Stickers) | image_pack.rooms passthrough; federated packs never grammar-checked; UX excluded |
-| MSC2540 | ✅ ◐ | 80/80 | Stricter event validation: JSON compliance | canonical JSON enforced at the parse boundary, not keyed off room version |
+| MSC2540 | 🟨 ◐ | 67/67 | Stricter event validation: JSON compliance | canonical JSON enforced at the parse boundary, not keyed off room version |
 | MSC2526 | ✅ ● | 100/100 | Add ability to delete key backups | src/api/client/backup.rs:134 delete_backup_version_route |
 | MSC2472 | ✅ ● | 100/100 | Symmetric SSSS | SSSS key metadata and secrets kept verbatim; client crypto and trust excluded |
 | MSC2457 | ✅ ● | 100/100 | Invalidating devices during password modification | src/api/client/account.rs:41 honors body.logout_devices |
@@ -288,9 +288,10 @@ for spec compliance.
 | MSC2409 | 🟨 ● | 70/70 | 1.13 | Proposal to send typing, presence and receipts to appservices | typing+receipt EDUs sent to AS; presence not forwarded |
 | MSC2675 | 🟨 ◐ | 70/80 | 1.3 | Serverside aggregations of message relationships | thread+edit+reference bundled (edit/ref gated); reactions unbundled |
 | MSC3925 | 🟨 ● | 70/70 | 1.7 | m.replace aggregation with full event | Full m.replace fold; off by default (bundle_edit_relations); backfill unindexed |
-| MSC3970 | 🟨 ◐ | 70/80 | 1.7 | Scope transaction IDs to devices | txn key is user, device, txn with no path; redact untracked; echo user scoped |
+| MSC3970 | 🟨 ◐ | 70/90 | 1.7 | Scope transaction IDs to devices | Send and redact idempotent; to-device key omits type; echo not device scoped |
 | MSC4543 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: End-to-end encryption | No-pos and count rules met; left misses departures, bans; claim race; flag held |
 | MSC4548 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: Account data | Client caching excluded; first-enable and independent room-scope gaps |
+| MSC2540 | 🟨 ◐ | 67/67 | 1.0 | Stricter event validation: JSON compliance | canonical JSON enforced at the parse boundary, not keyed off room version |
 | MSC2290 | 🟨 ● | 65/55 | 1.0 | Separate Endpoints for Binding Threepids | add endpoint (UIA+dupe) + HS email validation; IS-bind half out of scope |
 | MSC1915 | 🟨 ● | 60/55 | 1.0 | MSC 1915 - Add unbind 3PID APIs | delete + deactivate return id_server_unbind_result; IS unbind out of HS scope |
 | MSC3267 | 🟨 ◐ | 60/80 | 1.5 | reference relationships | m.reference bundle added; gated default-off; no ignore/visibility filter |
