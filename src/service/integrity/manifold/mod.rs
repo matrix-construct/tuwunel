@@ -1,10 +1,12 @@
-//! Checks the state manifold's stored rows against each other.
+//! Checks the state manifold's stored rows against each other and against the
+//! events they name.
 //!
 //! Each map is walked once, whole, and cross-checked through tables of
 //! versions, positions, groups and rooms. The tables grow with the store's
 //! versions, about one entry each, never with its rows. The walk compares maps
 //! read at different moments, so it runs where nothing else writes.
 
+mod events;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -32,8 +34,9 @@ use crate::Services;
 /// a defect.
 pub static CHECK: Check = Check {
 	name: "state-versions",
-	about: "Every state version's rows, index, meta and group tail agree, and each room's \
-	        pointer names its newest chain version",
+	about: "Every state version's rows, index, meta and group tail agree; each room's pointer \
+	        names its newest chain version; and each row names an event of its own cell and \
+	        room, stored if the room has a pointer",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -127,6 +130,25 @@ pub enum Finding {
 		/// The room's newest index row; none when it has none.
 		newest: Option<u64>,
 	},
+
+	/// A row's event is of another cell or room, is not stored, or does not
+	/// read.
+	Event {
+		/// The map holding the row.
+		map: &'static str,
+
+		/// The room its key names.
+		room_id: OwnedRoomId,
+
+		/// The position its key names.
+		position: u64,
+
+		/// The event's short id, the row's value.
+		shorteventid: u64,
+
+		/// How the event fails the row.
+		fault: EventFault,
+	},
 }
 
 /// How a side version fails its group.
@@ -180,6 +202,25 @@ pub enum Misplacement {
 	OtherKind,
 }
 
+/// How a row's event fails the row.
+///
+/// A missing event is reported only in a room with a pointer, as a room
+/// without one may name events a purge removed.
+#[derive(Clone, Copy)]
+pub enum EventFault {
+	/// The event is of another cell or room.
+	Misfiled,
+
+	/// The event is not stored.
+	Missing,
+
+	/// The event's id or stored copy does not decode.
+	Unreadable,
+
+	/// The event's timeline mapping does not decode.
+	MalformedMapping,
+}
+
 /// Walks every map once and counts what it finds, keeping the first `limit`
 /// rendered.
 ///
@@ -191,8 +232,8 @@ pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let summary = recorded(summary, versions.agreement(), limit);
 	let (summary, pointers) = pointers(services, summary, limit).await?;
 	let state = index_rows(services, &versions, summary, limit).await?;
-	let state = chain_rows(services, &versions, state, limit).await?;
-	let (summary, rows) = side_rows(services, &versions, state, limit).await?;
+	let state = chain_rows(services, &versions, &pointers, state, limit).await?;
+	let (summary, rows) = side_rows(services, &versions, &pointers, state, limit).await?;
 
 	Ok(recorded(summary, rows.reconcile(&versions, &pointers), limit))
 }
@@ -212,6 +253,10 @@ impl Report for Finding {
 			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
 			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
 			| Self::Pointer { .. } => "pointer-not-newest",
+			| Self::Event { fault: EventFault::Misfiled, .. } => "misfiled-event",
+			| Self::Event { fault: EventFault::Missing, .. } => "missing-event",
+			| Self::Event { fault: EventFault::Unreadable, .. } => "unreadable-event",
+			| Self::Event { fault: EventFault::MalformedMapping, .. } => "malformed-mapping",
 		}
 	}
 }
@@ -295,7 +340,30 @@ impl fmt::Display for Finding {
 					"pointer of {room_id} names {pointer}, but the room has no chain version"
 				)
 			},
+			| Self::Event {
+				map,
+				room_id,
+				position,
+				shorteventid,
+				fault,
+			} => {
+				write!(
+					f,
+					"{map} row at {position} in {room_id} names event {shorteventid}, {fault}"
+				)
+			},
 		}
+	}
+}
+
+impl fmt::Display for EventFault {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			| Self::Misfiled => "of another cell or room",
+			| Self::Missing => "which is not stored",
+			| Self::Unreadable => "which does not read",
+			| Self::MalformedMapping => "whose timeline mapping does not decode",
+		})
 	}
 }
 

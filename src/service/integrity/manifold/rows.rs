@@ -1,5 +1,6 @@
 //! Reads the chain, side and index rows and each room's pointer, each map once,
-//! and tallies them by position, group and room.
+//! checks the event each state row names, and tallies the rows by position,
+//! group and room.
 //!
 //! What the scans tally is reconciled after the last of them: each position's
 //! rows against its index row, each group's newest row against its tail, and
@@ -7,7 +8,7 @@
 
 use std::{collections::BTreeMap, str::from_utf8, sync::Arc};
 
-use futures::{Stream, TryStreamExt};
+use futures::{Stream, TryFutureExt, TryStreamExt};
 use ruma::{OwnedRoomId, RoomId};
 use serde::Serialize;
 use tuwunel_core::{
@@ -17,9 +18,12 @@ use tuwunel_core::{
 	utils::{IterStream, TryReadyExt, stream::TryWidebandExt, u64_from_bytes},
 };
 use tuwunel_database::{KeyBuf, Map, SEP, deserialize_key, serialize_key};
+use tuwunel_matrix::ShortEventId;
 
 use super::{
-	Finding, IndexFault, Report, checked, recorded, tallied, undecodable,
+	Finding, IndexFault, Report,
+	events::row_event,
+	recorded, tallied, undecodable,
 	versions::{Expected, Versions},
 };
 use crate::{
@@ -85,6 +89,50 @@ struct Indexed {
 	unrendered: Unrendered,
 }
 
+/// What a chain or side row's value names.
+#[derive(Clone, Copy)]
+enum Named {
+	/// A value that does not decode.
+	Undecodable,
+
+	/// An empty value, removing the cell.
+	Removal,
+
+	/// The short id of the event setting the cell, still to be read.
+	Event(ShortEventId),
+}
+
+/// Carries a split chain or side row to its value's checks.
+///
+/// Its map, room and position name the row in what the checks find.
+struct StateRow<'a> {
+	map: &'static str,
+	key: &'a [u8],
+	room_id: &'a RoomId,
+	cell: Cell<'a>,
+	position: u64,
+	value: Named,
+}
+
+/// Carries a chain or side row as its checks found it: what it adds to the
+/// tallies and what it found wrong.
+///
+/// A row's value is reported before its placement.
+struct Read {
+	tally: Option<Tally>,
+	findings: Vec<Finding>,
+}
+
+/// What a chain or side row adds to the tallies.
+#[derive(Clone, Copy)]
+enum Tally {
+	/// A chain row at a chain version of its room, counted at its position.
+	Counted(u64),
+
+	/// A side row of a group, raising the group's newest position.
+	Grouped(u64, u64),
+}
+
 // An index row's room, position, and entries when its version holds it.
 type Located = (OwnedRoomId, u64, Option<Entries>);
 
@@ -93,7 +141,7 @@ type Unrendered = Option<(&'static str, u64)>;
 
 type State = (Summary, Rows);
 
-// A cell an index row names, as its type and state key.
+// A cell as its type and state key.
 type Cell<'a> = (&'a str, &'a str);
 
 // The cells a sparse index row names, each once.
@@ -153,43 +201,55 @@ pub(super) async fn index_rows(
 }
 
 /// Counts the chain rows at each position, recording each row that does not
-/// decode or sits where no chain version of its room is.
+/// decode, sits where no chain version of its room is, or names an event not
+/// of its cell.
 ///
 /// The reconciliation compares each position's count with the distinct cells
 /// its sparse index row names. Each walk leaves a row out of its position's
 /// count when the version there is missing, of another room or of another
-/// kind, so a fault in another room never skews a version's count.
+/// kind, so a fault in another room never skews a version's count. A missing
+/// event is reported only in a room with a pointer. Rows are checked
+/// concurrently and recorded in their stored order.
 pub(super) async fn chain_rows(
 	services: &Services,
 	versions: &Versions,
+	pointers: &Pointers,
 	state: State,
 	limit: usize,
 ) -> Result<State> {
 	services.db[MAIN]
 		.raw_scan()
 		.scanned(&services.server)
-		.ready_try_fold(state, |state, (key, value)| {
-			Ok(chain_row(versions, state, key, value, limit))
+		.map_ok(owned)
+		.wide_and_then(async |(key, value)| {
+			chain_row(services, versions, pointers, &key, value).await
 		})
+		.ready_try_fold(state, |state, read| Ok(folded(state, read, limit)))
 		.await
 }
 
 /// Raises each group's highest side row, recording each row that does not
-/// decode or sits where no version of its room and group is.
+/// decode, sits where no version of its room and group is, or names an event
+/// not of its cell.
 ///
-/// The reconciliation compares each group's highest row with its tail.
+/// The reconciliation compares each group's highest row with its tail. A
+/// missing event is reported only in a room with a pointer. Rows are checked
+/// concurrently and recorded in their stored order.
 pub(super) async fn side_rows(
 	services: &Services,
 	versions: &Versions,
+	pointers: &Pointers,
 	state: State,
 	limit: usize,
 ) -> Result<State> {
 	services.db[SIDE]
 		.raw_scan()
 		.scanned(&services.server)
-		.ready_try_fold(state, |state, (key, value)| {
-			Ok(side_row(versions, state, key, value, limit))
+		.map_ok(owned)
+		.wide_and_then(async |(key, value)| {
+			side_row(services, versions, pointers, &key, value).await
 		})
+		.ready_try_fold(state, |state, read| Ok(folded(state, read, limit)))
 		.await
 }
 
@@ -399,25 +459,43 @@ async fn without_row(
 	Ok(finding)
 }
 
-fn chain_row(
+fn owned((key, value): (&[u8], &[u8])) -> (KeyBuf, Named) {
+	let value = match decode_cell(value) {
+		| Err(_) => Named::Undecodable,
+		| Ok(None) => Named::Removal,
+		| Ok(Some(shorteventid)) => Named::Event(shorteventid),
+	};
+
+	(KeyBuf::from_slice(key), value)
+}
+
+async fn chain_row(
+	services: &Services,
 	versions: &Versions,
-	(summary, rows): State,
+	pointers: &Pointers,
 	key: &[u8],
-	value: &[u8],
-	limit: usize,
-) -> State {
-	let Some((room_id, _, _, Position(position))) = split_main(key) else {
-		return (summary.record(&undecodable(MAIN, key), limit), rows);
+	value: Named,
+) -> Result<Read> {
+	let Some((room_id, kind, state_key, Position(position))) = split_main(key) else {
+		return Ok(unsplit(MAIN, key));
 	};
 
-	let summary = checked(summary, decode_cell(value).is_ok(), MAIN, key, limit);
+	let row = StateRow {
+		map: MAIN,
+		key,
+		room_id,
+		cell: (kind, state_key),
+		position,
+		value,
+	};
+
+	let value_finding = row.valued(services, pointers).await?;
 	let misplaced = versions.misplaced(MAIN, room_id, position, Expected::Chain);
-	let rows = match misplaced {
-		| Some(_) => rows,
-		| None => rows.counted(position),
-	};
+	let tally = misplaced
+		.is_none()
+		.then_some(Tally::Counted(position));
 
-	(recorded(summary, misplaced, limit), rows)
+	Ok(read(tally, value_finding, misplaced))
 }
 
 fn split_main(key: &[u8]) -> Option<MainKey<'_>> {
@@ -428,21 +506,83 @@ fn split_main(key: &[u8]) -> Option<MainKey<'_>> {
 	exact(key, (room_id, kind, state_key, position))
 }
 
-fn side_row(
-	versions: &Versions,
-	(summary, rows): State,
-	key: &[u8],
-	value: &[u8],
-	limit: usize,
-) -> State {
-	let Some((room_id, group, _, _, Position(position))) = split_side(key) else {
-		return (summary.record(&undecodable(SIDE, key), limit), rows);
+/// Records a row whose key does not split.
+fn unsplit(map: &'static str, key: &[u8]) -> Read {
+	Read {
+		tally: None,
+		findings: vec![undecodable(map, key)],
+	}
+}
+
+/// Checks a state row's value: that it decodes, and that the event it names,
+/// if any, is of the row's cell and room.
+///
+/// A missing event is a finding only in a room with a pointer.
+#[implement(StateRow, params = "<'_>")]
+async fn valued(&self, services: &Services, pointers: &Pointers) -> Result<Option<Finding>> {
+	let Self { map, key, room_id, cell, position, value } = *self;
+	let shorteventid = match value {
+		| Named::Removal => return Ok(None),
+		| Named::Undecodable => return Ok(Some(undecodable(map, key))),
+		| Named::Event(shorteventid) => shorteventid,
 	};
 
-	let summary = checked(summary, decode_cell(value).is_ok(), SIDE, key, limit);
-	let misplaced = versions.misplaced(SIDE, room_id, position, Expected::Side(group));
+	let event = |fault| Finding::Event {
+		map,
+		room_id: room_id.to_owned(),
+		position,
+		shorteventid,
+		fault,
+	};
 
-	(recorded(summary, misplaced, limit), rows.grouped(group, position))
+	row_event(services, room_id, cell, shorteventid, pointers.contains_key(room_id))
+		.map_ok(|fault| fault.map(event))
+		.await
+}
+
+/// Gathers what a split state row adds to the tallies and what it found wrong.
+fn read(tally: Option<Tally>, value: Option<Finding>, misplaced: Option<Finding>) -> Read {
+	Read {
+		tally,
+		findings: value.into_iter().chain(misplaced).collect(),
+	}
+}
+
+fn folded((summary, rows): State, Read { tally, findings }: Read, limit: usize) -> State {
+	let rows = match tally {
+		| None => rows,
+		| Some(Tally::Counted(position)) => rows.counted(position),
+		| Some(Tally::Grouped(group, position)) => rows.grouped(group, position),
+	};
+
+	(recorded(summary, findings, limit), rows)
+}
+
+async fn side_row(
+	services: &Services,
+	versions: &Versions,
+	pointers: &Pointers,
+	key: &[u8],
+	value: Named,
+) -> Result<Read> {
+	let Some((room_id, group, kind, state_key, Position(position))) = split_side(key) else {
+		return Ok(unsplit(SIDE, key));
+	};
+
+	let row = StateRow {
+		map: SIDE,
+		key,
+		room_id,
+		cell: (kind, state_key),
+		position,
+		value,
+	};
+
+	let value_finding = row.valued(services, pointers).await?;
+	let misplaced = versions.misplaced(SIDE, room_id, position, Expected::Side(group));
+	let tally = Some(Tally::Grouped(group, position));
+
+	Ok(read(tally, value_finding, misplaced))
 }
 
 fn split_side(key: &[u8]) -> Option<SideKey<'_>> {
