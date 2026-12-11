@@ -30,14 +30,14 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 308 | 60 | 446 | 316 | 1130 |
+| 308 | 61 | 445 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 196 | 18 | 13 | 58 | 285 |
-| open | 76 | 27 | 345 | 181 | 629 |
+| open | 76 | 28 | 344 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
 ## Merged
@@ -340,19 +340,19 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4582 | ✅ ● | 100/100 | Require the `m.room_versions` capability | capabilities.rs:89 always sets m.room_versions; client fallback rule excluded |
 | MSC4581 | ✅ ◐ | 100/100 | Media annotations and universal alt text | m.media_annotations profile key kept by generic profile store; mixin relayed |
 | MSC4578 | ✅ ◐ | 100/100 | Cross-client Shared Search Indexes of encrypted messages | Account-data passthrough; client indexing and encryption excluded. |
-| MSC4577 | ✅ ◐ | 100/100 | Soundboards for MatrixRTC calls | Account-data passthrough works; client playback and SFU grants excluded. |
+| MSC4577 | ✅ ◐ | 100/100 | Soundboards for MatrixRTC calls | m.soundboard.rooms global account data passthrough; playback client-side |
 | MSC4574 | 🟥 ● | 0/0 | linked state events | No m.state_content resolution or linked_event delivery |
 | MSC4573 | 🟥 ● | 0/0 | Atomically increasing versioned account data | No versioned account-data API; client conflict resolution excluded. |
-| MSC4569 | ✅ ◐ | 100/100 | Calendar | Room account-data passthrough; client calendar semantics excluded. |
+| MSC4569 | ✅ ◐ | 100/100 | Calendar | m.jscalendar.patch.* room account data passthrough; calendar logic client-side |
 | MSC4565 | 🟥 ● | 0/0 | Share additional invite state | Invite handler lacks shared_state selection and wildcard support |
-| MSC4563 | 🟥 ● | 0/0 | `direct_message` push rule | Direct-message push condition absent; client evaluation excluded. |
-| MSC4560 | 🟥 ● | 0/0 | Stripped state requests over federation | No stripped-state query endpoints; client preview UI excluded |
+| MSC4563 | 🟥 ● | 0/0 | `direct_message` push rule | No direct_message push condition or .m.rule.direct defaults; client excluded |
+| MSC4560 | 🟥 ● | 0/0 | Stripped state requests over federation | No stripped_state endpoints in Tuwunel; ruma types unused and feature off |
 | MSC4559 | 🟥 ● | 0/0 | Sliding Sync Extensions: Presence | No sliding-sync presence extension. Client state handling excluded. |
 | MSC4558 | 🟥 ● | 0/0 | Thread names | No thread-name validation, bundles or push rule; client UI excluded |
 | MSC4556 | 🟥 ● | 0/0 | Notary request limits | No authenticated v3 query or v3 fallback; bare permissions excluded |
-| MSC4547 | 🟥 ● | 0/0 | Atomic Account Data Updates via Compare-and-Swap | Account-data CAS absent; client revision generation excluded. |
+| MSC4547 | 🟥 ● | 0/0 | Atomic Account Data Updates via Compare-and-Swap | No expect_revision_id CAS on account-data PUT; client revision choice excluded |
 | MSC4545 | 🟨 ◐ | 20/20 | Subprofiles as rooms | Generic subprofiles profile-key storage only; subprofile APIs absent |
-| MSC4544 | ✅ ◐ | 100/100 | Rich Presences in Matrix | Profile-field passthrough; client IPC, expiry and rendering excluded. |
+| MSC4544 | ✅ ◐ | 100/100 | Rich Presences in Matrix | Profile-field passthrough; MediaURL, IPC, expiry and rendering are client |
 | MSC4540 | 🟥 ● | 0/0 | `m.admin` capability | Admin capability absent; client UI and OAuth step-up excluded. |
 | MSC4537 | ✅ ◐ | 100/100 | Restore `200 {}` for unset profile fields | Unset legacy fields return {}; custom fields return 404; client scope excluded |
 | MSC4536 | 🟥 ● | 0/0 | Additional endpoint for fetching user profiles | Bulk profile query endpoint and feature advertisement are absent. |
@@ -360,10 +360,10 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4532 | 🟥 ● | 0/0 | Revised Social Presence | Revised presence absent; client activity and controls excluded. |
 | MSC4529 | ✅ ◐ | 100/100 | Client-side profile overrides | Opaque account-data storage and sync; client display and encryption excluded |
 | MSC4528 | 🟥 ● | 0/0 | `M_INCOMPATIBLE_SERVER` error code | M_INCOMPATIBLE_SERVER absent from Tuwunel and from the ruma fork |
-| MSC4527 | 🟥 ● | 0/0 | State event power levels | no state map in power levels and no MSC4527 room version |
+| MSC4527 | 🟥 ● | 0/0 | State event power levels | No state map in power levels and no dev.zirco.msc4527.v1 room version |
 | MSC4526 | ✅ ◐ | 80/100 | Improve OAuth 2.0 refresh token grant error handling | invalid_grant on refresh failures, but every 4xx maps to it, bad params too |
 | MSC4525 | 🟥 ● | 0/0 | Paginated Sync | no paginated sync endpoint; only MSC4186 simplified sliding sync exists |
-| MSC4524 | 🟥 ● | 0/0 | Federation Bi-directional Ping | no federation ping or pong route; the cited commit is on another server's branch |
+| MSC4524 | 🟥 ● | 0/0 | Federation Bi-directional Ping | No federation ping or pong route in Tuwunel |
 | MSC4522 | ✅ ● | 100/100 | Username colors | Custom profile field passthrough; object value stored and served via MSC4133 |
 | MSC4521 | 🟥 ● | 0/0 | Adaptive set reconciliation | no PinSketch, minisketch or algebraic_v1 digest anywhere in the tree |
 | MSC4519 | ✅ ● | 80/80 | MatrixRTC Transports Registry | Unstable transports path, token or guest, typed array; unregistered types pass |
@@ -379,9 +379,9 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4504 | 🟨 ◐ | 50/100 | Using a global version number for the entire specification (v2) | Drops spec removals in Y%6 releases it advertises (v1.6, v1.18); not yet live |
 | MSC4503 | 🟥 ● | 0/0 | External Protocol Handles | m.external_handle unrecognized; generic MSC4133 passthrough only |
 | MSC4502 | ✅ ● | 90/90 | Targeted and unrestricted room member queries | AS registration scope only; no OAuth scopes, so admins cannot hold it |
-| MSC4501 | ✅ ◐ | 100/100 | Social Media on Matrix | Profile-field passthrough works; social event and client conventions excluded |
+| MSC4501 | ✅ ◐ | 100/100 | Social Media on Matrix | m.social.profile_room kept by generic profile fields; client naming excluded |
 | MSC4500 | 🟥 ● | 0/0 | State accumulator endpoint and transaction digests | no LtHash accumulator, state_hashes payload or reconciliation endpoint |
-| MSC4499 | 🟨 ◐ | 40/50 | Strict server signing key caching and key ID uniqueness | keys cached and persisted, but extend() overwrites so last seen wins |
+| MSC4499 | 🟨 ◐ | 10/40 | Strict server signing key caching and key ID uniqueness | One body per key ID, last write wins; no notary query, expired_ts or caps |
 | MSC4498 | 🟥 ● | 0/0 | Holding messages pending moderation (via policy servers) | policy server client handles 200 and 400 only; no 202 M_HELD path |
 | MSC4497 | 🟥 ● | 0/0 | Filter state events by type in /state endpoint | /state returns full room state; no types query parameter |
 | MSC4496 | 🟥 ● | 0/0 | Calendar Events, Invites, and Availability in Matrix | Availability APIs absent; client, bridge and optional carrier excluded |
@@ -394,7 +394,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4484 | 🟥 ● | 0/0 | Server Administration OAuth Scope | Admin OAuth scope absent; client scope-request and step-up UX excluded |
 | MSC4483 | ✅ ● | 100/100 | Encrypted Account Data | Account-data passthrough; ADK secret and encrypted envelopes stored opaque |
 | MSC4482 | ✅ ● | 100/100 | Ability to bookmark messages | Account-data passthrough; m.bookmarks_room stored, served, synced opaque |
-| MSC4480 | 🟨 ● | 70/80 | MSC4480 Sliding Sync Extension: Sticky Events | Extension scoped, deduped, lazy-loaded; no limit paging, mid-connection resend |
+| MSC4480 | 🟨 ● | 70/80 | MSC4480 Sliding Sync Extension: Sticky Events | Extension scoped, deduped, lazy-loaded; limit not applied, no mid-conn backlog |
 | MSC4476 | ✅ ● | 100/100 | Image pack rooms | Account-data passthrough; m.image_pack.rooms stored, served, synced opaque |
 | MSC4473 | 🟥 ● | 0/0 | Proxied room alias resolution | No federation v2 query/directory; no signing/proxy logic. |
 | MSC4472 | 🟥 ● | 0/0 | Deprecated room version kind | No `deprecated` stability kind in room_versions capability. |
@@ -453,7 +453,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4353 | 🟥 ● | 0/0 | Per-origin linear chain | No origin_predecessor field or per-origin chain validation |
 | MSC4352 | 🟥 ● | 0/0 | Customizable HTTPS permalink base URLs via server discovery | No permalink_base_url in /.well-known/matrix/client output |
 | MSC4351 | ✅ ● | 100/100 | Odd Context Limits | Context handler biases remainder to events_after via div_ceil(2) |
-| MSC4350 | 🟥 ● | 0/0 | Permitting encryption impersonation for appservices | No impersonator field in device keys, no /keys/query handling |
+| MSC4350 | ✅ ◐ | 90/100 | Permitting encryption impersonation for appservices | Raw device-keys path keeps impersonator and all sigs; unchanged-keys skip |
 | MSC4348 | 🟥 ● | 0/0 | Portable and serverless accounts in rooms | portable accounts (account keys); not implemented |
 | MSC4345 | 🟥 ● | 0/0 | Server key identity and room membership | server key as room identity; massive auth-rule changes; not implemented |
 | MSC4344 | 🟥 ● | 0/0 | Strike deprecated SRV service name. | deprecated _matrix._tcp SRV still queried |
@@ -493,7 +493,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4246 | 🟥 ● | 0/0 | Sending to-device messages as/to a server | Empty-localpart server addressing for to-device absent |
 | MSC4244 | 🟥 ● | 0/0 | RFC 9420 MLS for Matrix | MLS for Matrix not implemented |
 | MSC4243 | 🟥 ● | 0/0 | User ID localparts as Account Keys | Account keys / federation query/accounts not implemented |
-| MSC4242 | 🟥 ● | 0/0 | State DAGs | State DAG event format, authorization and replication absent. |
+| MSC4242 | 🟥 ● | 0/0 | State DAGs | No state DAG: prev_state_events absent in src and ruma; Complement 0/4 pass |
 | MSC4238 | ✅ ● | 100/100 | Pinned events read marker | room account-data passthrough (2026-06-22 ruling); stored, served, synced |
 | MSC4235 | 🟥 ● | 0/0 | `via` query param for hierarchy endpoint | hierarchy endpoint lacks via query parameter |
 | MSC4234 | 🟥 ● | 0/0 | Update app badge counts when rooms are read | cleared_notifs read-receipt flag not handled |
@@ -537,7 +537,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4120 | 🟥 ● | 0/0 | Allow `HEAD` on `/download` | HEAD on /download not wired; routes mounted via Ruma metadata GET only |
 | MSC4117 | 🟥 ● | 0/0 | Reinstating Events (Reversible Redactions) | m.room.reinstate (reversible redactions) not implemented |
 | MSC4109 | 🟥 ● | 0/0 | Appservices &amp; soft-failed events | appservice v2/transactions endpoint with soft-failed events absent |
-| MSC4108 | ✅ ◐ | 80/90 | Mechanism to allow OAuth 2.0 API sign in and E2EE set up via QR code | HS grant and signed-key upload; client QR/E2EE excluded; no login alerts |
+| MSC4108 | ✅ ◐ | 90/90 | Mechanism to allow OAuth 2.0 API sign in and E2EE set up via QR code | Device grant, other-device consent, signed keys; no login alert; client excluded |
 | MSC4106 | 🟥 ● | 0/0 | Join as Muted | join-as-muted default_membership not implemented |
 | MSC4104 | 🟥 ● | 0/0 | Auth Lock: Soft-failure-be-gone! | m.auth_lock event and auth-rule not implemented |
 | MSC4103 | 🟥 ◐ | 0/0 | Make threaded read receipts opt-in in /sync | threaded_read_receipts sync filter not implemented |
@@ -707,7 +707,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2845 | 🟥 ◐ | 0/5 | Thirdparty Lookup API for Telephone Numbers | src/api/client/thirdparty.rs returns empty protocols TODO |
 | MSC2836 | 🟥 ● | 0/0 | Threading | advertises org.matrix.msc2836 in /versions but no event_relationships |
 | MSC2828 | 🟥 ◐ | 0/0 | Proposal to restrict allowed user IDs over federation | no extended_user_id_char auth rule restriction |
-| MSC2815 | ✅ ◐ | 90/100 | Proposal to allow room moderators to view redacted event content | include_unredacted_content honored; admin or redact PL gates access |
+| MSC2815 | 🟨 ◐ | 75/75 | Proposal to allow room moderators to view redacted event content | Unstable flag honored; redact PL or admin gates; no UNREDACTED errcodes |
 | MSC2812 | 🟥 ● | 0/0 | Role-based power structures | role-based power proposal still draft; no m.role events |
 | MSC2802 | 🟥 ● | 0/0 | Full Room Abstraction | open meta proposal to redesign spec; not implementable as-is |
 | MSC2787 | 🟥 ● | 0/0 | Portable Identities | no UPK/UDK/attestation infrastructure |
@@ -941,10 +941,10 @@ place of the (uniformly empty) `Impl` cell.
 | MSC4566 | ⬛ ● | open | MatrixRTC PSTN signalling | Client and bridge signalling; opaque room-event relay only. |
 | MSC4564 | ⬛ ● | open | Agent status in room messages | Agent emitters and client UI; opaque message metadata. |
 | MSC4555 | ⬛ ● | closed | Multiple Replies | Client reply arrays and rendering; opaque room-event content. |
-| MSC4553 | ⬛ ● | open | Forwarded messages | Client forwarding and rendering; opaque event content excluded. |
+| MSC4553 | ⬛ ● | open | Forwarded messages | Client forwarding fallback and rendering; delta changes permalink format |
 | MSC4550 | ⬛ ● | open | Explicit links | Client hyperlink presentation and sender behavior only; opaque event content |
 | MSC4549 | ⬛ ● | open | Audio metadata for m.audio events | Client audio metadata; opaque room-event content excluded. |
-| MSC4546 | ⬛ ● | open | Circles | Client video UX hint; opaque room-event content excluded. |
+| MSC4546 | ⬛ ● | open | Circles | Client video UX flag on opaque m.video content; delta is motivation only |
 | MSC4541 | ⬛ ● | open | Widget state | Widget rendering and opaque state-event schema only; no homeserver obligations |
 | MSC4533 | ⬛ ● | open | MatrixRTC widget actions for authenticated livekit realted endpoints | Widget delegation excluded; endpoint authorization belongs to MSC4195 |
 | MSC4531 | ⬛ ◐ | open | Deprecate legacy VoIP | spec deprecation of legacy VoIP; no server behaviour change is required |
@@ -966,11 +966,11 @@ place of the (uniformly empty) `Impl` cell.
 | MSC4421 | ⬛ ● | closed | Standardize the spec on US English | spec house-style proposal (en-US); no protocol surface. |
 | MSC4414 | ⬛ ● | open | Design decision - Errors | design-direction proposal with no technical changes. |
 | MSC4413 | ⬛ ◐ | open | Remove `private` join_rule | private join_rule treated as unknown; effective semantics already aligned. |
-| MSC4412 | ⬛ ● | open | Widget Base PostMessage API | Widget postMessage negotiation; no homeserver footprint |
-| MSC4411 | ⬛ ● | open | Widget State Event | Widget host UI and security excluded; opaque room state only |
+| MSC4412 | ⬛ ● | open | Widget Base PostMessage API | Host-widget postMessage API; only an opaque uses_widget_api state field |
+| MSC4411 | ⬛ ● | open | Widget State Event | Widget state is opaque room state; lifecycle, UI and permissions are client |
 | MSC4409 | ⬛ ● | merged | Clarify thumbnailing behavior in E2EE | Client thumbnail guidance in E2EE; no homeserver requirement |
 | MSC4407 | ⬛ ● | open | Sticky Events (Widget API) | widget API for sticky events; no homeserver involvement beyond MSC4354. |
-| MSC4405 | ⬛ ● | open | Deprecate the emoji method for SAS verification | deprecates emoji SAS in favor of decimal; client-side method choice. |
+| MSC4405 | ⬛ ● | open | Deprecate the emoji method for SAS verification | Client SAS method choice; SHOULD NOT offer emoji; no homeserver duty |
 | MSC4404 | ⬛ ● | closed | Compare emoji by name rather than image | adds accept_languages to to-device verification; client SAS UI guidance. |
 | MSC4392 | ⬛ ● | open | Encrypted reactions and replies | client puts m.relates_to inside encrypted payload; server forwards untouched. |
 | MSC4391 | ⬛ ● | open | Simplified in-room bot commands | in-room bot command UI; state and message events forwarded opaquely. |
@@ -1026,7 +1026,7 @@ place of the (uniformly empty) `Impl` cell.
 | MSC4150 | ⬛ ● | open | m.allow recommendation for moderation policy lists | m.allow recommendation for policy lists is client-side |
 | MSC4147 | ⬛ ● | merged | Including device keys with Olm-encrypted to-device messages | sender_device_keys in Olm plaintext is client-side |
 | MSC4146 | ⬛ ● | closed | Shared Message Drafts | shared message drafts via m.drafts rooms is client-side |
-| MSC4144 | ⬛ ● | open | Per-message profiles | Per-message profile payload and rendering excluded; no homeserver clause. |
+| MSC4144 | ⬛ ● | open | Per-message profiles | Per-message profile content, limits, fallbacks and UI are client duties |
 | MSC4142 | ⬛ ● | merged | Remove unintentional intentional mentions in replies | client-side guidance for m.mentions in replies |
 | MSC4139 | ⬛ ● | open | Bot buttons &amp; conversations | m.prompts mixin is client-only event content |
 | MSC4132 | ⬛ ● | merged | Deprecate Linking to an Event Against a Room Alias. | deprecation of event-on-room-alias URIs is client-only |
