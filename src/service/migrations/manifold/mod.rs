@@ -7,5 +7,6 @@
 
 pub mod census;
 pub mod legacy;
+pub mod sink;
 #[cfg(test)]
 mod tests;
