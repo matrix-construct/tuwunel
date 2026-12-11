@@ -25,10 +25,10 @@ use tuwunel_core::{
 };
 
 use self::{
-	build::{Built, build_rooms},
+	build::{Built, Head, build_rooms},
 	census::{Census, census},
 	legacy::{Legacy, SHORTSTATEKEY, STATEDIFF, STATEKEY},
-	publish::clear,
+	publish::{clear, read_back_rooms},
 	sink::Stage,
 };
 use super::markers::{Class, Marker, Storage, present as stamped, storage as marker_storage};
@@ -52,9 +52,14 @@ const DIGESTS: &str = "statehash_shortstatehash";
 
 const POINTERS: &str = "roomid_shortstatehash";
 
+/// The version every release before the state migration records.
+const LEGACY_VERSION: u64 = 17;
+
 /// What building every room wrote and left out, summed for the step's log.
 #[derive(Default)]
-struct Totals {
+struct Totals<'a> {
+	/// Each room with a head, and its head, for the read-back.
+	heads: Vec<(&'a RoomId, Head)>,
 	rooms: u64,
 	chain: u64,
 	detours: u64,
@@ -66,12 +71,14 @@ struct Totals {
 /// Moves every room's state from the legacy snapshots into the state manifold.
 ///
 /// A one-time startup step: it clears the state maps, builds every room from
-/// the snapshots something still references, and syncs. The caller runs it
-/// only while the step's marker is absent.
+/// the snapshots something still references, syncs, and reads each room's
+/// state back against its snapshot, returning an error on any difference. The
+/// caller runs it only while the step's marker is absent.
 ///
 /// # Errors
 ///
-/// When a read fails, a write is refused, or the server is stopping.
+/// When a read fails, a room reads back differently, a write is refused, or
+/// the server is stopping.
 // size firewall: the future holds the census, the reader and the build
 #[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
@@ -116,7 +123,16 @@ pub async fn migrate(services: &Services) -> Result {
 	services.db.engine.sync()?;
 	info!(elapsed = ?started.elapsed(), "Synced the migrated state.");
 
-	left_out(&totals, &census);
+	let started = entered(services, "read back");
+	let unread = read_back_rooms(services, &legacy, &totals.heads).await?;
+
+	info!(
+		rooms = totals.heads.len(),
+		elapsed = ?started.elapsed(),
+		"Read every migrated room back."
+	);
+
+	left_out(&totals, &census, unread);
 
 	Ok(())
 }
@@ -126,36 +142,38 @@ fn entered(services: &Services, phase: &'static str) -> Instant {
 	Instant::now()
 }
 
-async fn built(
+async fn built<'a>(
 	services: &Services,
 	legacy: &Legacy,
-	census: &Census,
+	census: &'a Census,
 	mut stage: Stage<'_>,
-) -> Result<(Totals, u64)> {
+) -> Result<(Totals<'a>, u64)> {
 	let totals = totalled(services, build_rooms(legacy, census, &mut stage)).await?;
 
 	Ok((totals, stage.rows()))
 }
 
 // A stop request ends the build at a room boundary.
-async fn totalled<'a, Rooms>(services: &Services, rooms: Rooms) -> Result<Totals>
+async fn totalled<'a, Rooms>(services: &Services, rooms: Rooms) -> Result<Totals<'a>>
 where
 	Rooms: Stream<Item = Result<(&'a RoomId, Built)>> + Send,
 {
 	rooms
-		.ready_try_fold_default(|totals: Totals, (_, built)| {
+		.ready_try_fold_default(|totals: Totals<'a>, (room_id, built)| {
 			services
 				.server
 				.check_running()
-				.map(|()| totals.add(built))
+				.map(|()| totals.add(room_id, built))
 		})
 		.await
 }
 
-impl Totals {
+impl<'a> Totals<'a> {
 	fn add(
-		self,
+		mut self,
+		room_id: &'a RoomId,
 		Built {
+			head,
 			skipped,
 			chain,
 			detours,
@@ -164,6 +182,9 @@ impl Totals {
 			..
 		}: Built,
 	) -> Self {
+		self.heads
+			.extend(head.map(|head| (room_id, head)));
+
 		Self {
 			rooms: self.rooms.saturating_add(1),
 			chain: self.chain.saturating_add(chain),
@@ -178,10 +199,10 @@ impl Totals {
 
 // Legacy state the migration could not carry is counted and reported, never an
 // abort; there is nothing to repair, so the line is not a warning.
-fn left_out(totals: &Totals, census: &Census) {
+fn left_out(totals: &Totals<'_>, census: &Census, unread: u64) {
 	let Totals { unreadable, dropped, skipped, .. } = *totals;
 	let Census { unplaced, damaged, .. } = *census;
-	let total = [unreadable, dropped, skipped, unplaced, damaged]
+	let total = [unreadable, dropped, skipped, unplaced, damaged, unread]
 		.into_iter()
 		.fold(0_u64, u64::saturating_add);
 
@@ -192,6 +213,7 @@ fn left_out(totals: &Totals, census: &Census) {
 		skipped,
 		unplaced,
 		damaged,
+		unread,
 		"Counted the legacy room state the migration left out."
 	);
 }
