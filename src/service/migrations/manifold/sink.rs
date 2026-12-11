@@ -63,6 +63,7 @@ pub trait Sink {
 pub struct Stage<'a> {
 	services: &'a Services,
 	batch: Puts,
+	rows: u64,
 }
 
 /// Rows and the bytes their keys and values encode to.
@@ -112,12 +113,22 @@ pub fn new(services: &'a Services) -> Self {
 	Self {
 		services,
 		batch: Puts::with_capacity(BATCH),
+		rows: 0,
 	}
 }
+
+/// Returns how many rows this sink has taken.
+///
+/// The count includes rows still waiting in the batch.
+#[implement(Stage, params = "<'_>")]
+#[inline]
+#[must_use]
+pub fn rows(&self) -> u64 { self.rows }
 
 impl Sink for Stage<'_> {
 	fn put(&mut self, put: Put) -> Result {
 		self.batch.push(put);
+		self.rows = self.rows.saturating_add(1);
 
 		if self.batch.len() < BATCH {
 			return Ok(());

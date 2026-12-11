@@ -10,16 +10,27 @@ pub mod build;
 pub mod census;
 pub mod estimate;
 pub mod legacy;
+mod publish;
 pub mod sink;
 #[cfg(test)]
 mod tests;
 
-use std::ops::Not;
+use std::{ops::Not, time::Instant};
 
-use futures::{TryFutureExt, future::try_join3};
-use tuwunel_core::{Err, Result, utils::BoolExt};
+use futures::{Stream, TryFutureExt, future::try_join3};
+use ruma::RoomId;
+use tuwunel_core::{
+	Err, Result, boxed, info,
+	utils::{BoolExt, TryReadyExt},
+};
 
-use self::legacy::{SHORTSTATEKEY, STATEDIFF, STATEKEY};
+use self::{
+	build::{Built, build_rooms},
+	census::{Census, census},
+	legacy::{Legacy, SHORTSTATEKEY, STATEDIFF, STATEKEY},
+	publish::clear,
+	sink::Stage,
+};
 use super::markers::{Class, Marker, Storage, present as stamped, storage as marker_storage};
 use crate::Services;
 
@@ -40,6 +51,150 @@ const SOURCES: [&str; 4] = [STATEDIFF, STATEKEY, SHORTSTATEKEY, DIGESTS];
 const DIGESTS: &str = "statehash_shortstatehash";
 
 const POINTERS: &str = "roomid_shortstatehash";
+
+/// What building every room wrote and left out, summed for the step's log.
+#[derive(Default)]
+struct Totals {
+	rooms: u64,
+	chain: u64,
+	detours: u64,
+	unreadable: u64,
+	dropped: u64,
+	skipped: u64,
+}
+
+/// Moves every room's state from the legacy snapshots into the state manifold.
+///
+/// A one-time startup step: it clears the state maps, builds every room from
+/// the snapshots something still references, and syncs. The caller runs it
+/// only while the step's marker is absent.
+///
+/// # Errors
+///
+/// When a read fails, a write is refused, or the server is stopping.
+// size firewall: the future holds the census, the reader and the build
+#[boxed]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn migrate(services: &Services) -> Result {
+	let started = entered(services, "clear state");
+
+	clear(services).await?;
+	info!(elapsed = ?started.elapsed(), "Cleared the state maps.");
+
+	let started = entered(services, "census");
+	let legacy = Legacy::open(services).await?;
+	let census = census(services, &legacy).await?;
+
+	let snapshots = census
+		.rooms
+		.values()
+		.map(|room| room.handles.len())
+		.fold(0_usize, usize::saturating_add);
+
+	info!(
+		rooms = census.rooms.len(),
+		snapshots,
+		layers = census.layers,
+		elapsed = ?started.elapsed(),
+		"Took the census of the legacy room state."
+	);
+
+	let started = entered(services, "build");
+	let (totals, rows) = built(services, &legacy, &census, Stage::new(services)).await?;
+
+	info!(
+		rooms = totals.rooms,
+		chain = totals.chain,
+		detours = totals.detours,
+		rows,
+		elapsed = ?started.elapsed(),
+		"Built every room's migrated state."
+	);
+
+	let started = entered(services, "sync");
+
+	services.db.engine.sync()?;
+	info!(elapsed = ?started.elapsed(), "Synced the migrated state.");
+
+	left_out(&totals, &census);
+
+	Ok(())
+}
+
+fn entered(services: &Services, phase: &'static str) -> Instant {
+	services.server.progress.enter(phase);
+	Instant::now()
+}
+
+async fn built(
+	services: &Services,
+	legacy: &Legacy,
+	census: &Census,
+	mut stage: Stage<'_>,
+) -> Result<(Totals, u64)> {
+	let totals = totalled(services, build_rooms(legacy, census, &mut stage)).await?;
+
+	Ok((totals, stage.rows()))
+}
+
+// A stop request ends the build at a room boundary.
+async fn totalled<'a, Rooms>(services: &Services, rooms: Rooms) -> Result<Totals>
+where
+	Rooms: Stream<Item = Result<(&'a RoomId, Built)>> + Send,
+{
+	rooms
+		.ready_try_fold_default(|totals: Totals, (_, built)| {
+			services
+				.server
+				.check_running()
+				.map(|()| totals.add(built))
+		})
+		.await
+}
+
+impl Totals {
+	fn add(
+		self,
+		Built {
+			skipped,
+			chain,
+			detours,
+			unreadable,
+			dropped,
+			..
+		}: Built,
+	) -> Self {
+		Self {
+			rooms: self.rooms.saturating_add(1),
+			chain: self.chain.saturating_add(chain),
+			detours: self.detours.saturating_add(detours),
+			unreadable: self.unreadable.saturating_add(unreadable),
+			dropped: self.dropped.saturating_add(dropped),
+			skipped: self.skipped.saturating_add(skipped.into()),
+			..self
+		}
+	}
+}
+
+// Legacy state the migration could not carry is counted and reported, never an
+// abort; there is nothing to repair, so the line is not a warning.
+fn left_out(totals: &Totals, census: &Census) {
+	let Totals { unreadable, dropped, skipped, .. } = *totals;
+	let Census { unplaced, damaged, .. } = *census;
+	let total = [unreadable, dropped, skipped, unplaced, damaged]
+		.into_iter()
+		.fold(0_u64, u64::saturating_add);
+
+	info!(
+		total,
+		unreadable,
+		dropped,
+		skipped,
+		unplaced,
+		damaged,
+		"Counted the legacy room state the migration left out."
+	);
+}
 
 /// Refuses a database that lost a legacy state column before its state
 /// migrated, or that lost its markers after it migrated.
