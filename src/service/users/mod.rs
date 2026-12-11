@@ -586,13 +586,19 @@ impl Service {
 			.await
 	}
 
-	/// Creates a new sync filter. Returns the filter id.
+	/// Creates a sync filter and returns its ID.
+	///
+	/// The ID is a count the server issues once, so a new filter never replaces
+	/// another. Padded to five digits, it never equals the four-character ID of a
+	/// filter stored before.
 	#[must_use]
 	pub fn create_filter(&self, user_id: &UserId, filter: &FilterDefinition) -> String {
-		let filter_id = utils::random_string(4);
-
+		let count = self.services.globals.next_count();
+		let filter_id = format!("{:05}", *count);
 		let key = (user_id, &filter_id);
+
 		self.db.userfilterid_filter.put(key, Json(filter));
+		drop(count);
 
 		filter_id
 	}

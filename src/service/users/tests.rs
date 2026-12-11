@@ -4,8 +4,17 @@ mod one_time_keys;
 use std::time::Duration;
 
 use futures::{future::join, pin_mut, poll};
+use http::Request as HttpRequest;
 use ruma::{
-	UserId, device_id,
+	UserId,
+	api::{
+		IncomingRequestExt,
+		client::{
+			filter::FilterDefinition,
+			sync::sync_events::v3::{Filter, Request as SyncRequest},
+		},
+	},
+	device_id,
 	serde::{Base64, base64::Standard},
 	signatures::{Ed25519KeyPair, KeyPair, to_canonical_json_string_for_signing},
 	user_id,
@@ -162,6 +171,55 @@ async fn rejected_password_change_releases_lock() -> Result {
 	assert!(users.is_deactivated(user_id).await?);
 
 	Ok(())
+}
+
+/// Each new filter gets an ID of its own, which `/sync` reads as a filter ID.
+///
+/// The IDs are all digits, which `/sync` must still take for a stored filter's
+/// ID rather than for a JSON definition.
+#[tokio::test]
+async fn filter_ids_never_replace_a_filter() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let filters: [FilterDefinition; 2] = [
+		from_value(json!({"room": {"timeline": {"limit": 1}}}))?,
+		from_value(json!({"room": {"timeline": {"limit": 2}}}))?,
+	];
+
+	let ids = filters
+		.each_ref()
+		.map(|filter| users.create_filter(alice, filter));
+
+	assert_ne!(ids[0], ids[1]);
+
+	for (id, filter) in ids.iter().zip(&filters) {
+		let stored = users.get_filter(alice, id).await?;
+
+		assert!(id.len() > 4, "{id} differs from every four-character ID");
+		assert_eq!(stored.room.timeline.limit, filter.room.timeline.limit);
+		assert!(sync_reads_filter_id(id)?, "{id}");
+	}
+
+	// Past the padding an ID is a valid JSON number, still read as an ID.
+	assert!(sync_reads_filter_id("12345")?);
+
+	Ok(())
+}
+
+/// Reports whether `/sync` reads `id` as the ID of a stored filter.
+fn sync_reads_filter_id(id: &str) -> Result<bool> {
+	let query = HttpRequest::builder()
+		.uri(format!("/_matrix/client/v3/sync?filter={id}"))
+		.body(b"".as_slice())?;
+
+	let sync =
+		SyncRequest::try_from_http_request(query, &[]).expect("a sync request naming the filter");
+
+	Ok(matches!(sync.filter, Some(Filter::FilterId(parsed)) if parsed == id))
 }
 
 #[tokio::test]
