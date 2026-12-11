@@ -17,7 +17,7 @@ use crate::{
 					snapshot, state_key,
 				},
 			},
-			tests::{config, event_id},
+			tests::{config, event_id, stored},
 		},
 	},
 	rooms::state::event_row::State as EventState,
@@ -318,15 +318,7 @@ fn intern(db: &Database) {
 
 // Stores a room's create event as an outlier and a root snapshot holding it.
 fn rooted(db: &Database, room_id: &RoomId, shorteventid: u64, root: u64) {
-	let create = event_id(shorteventid);
-	let pdu = json!({
-		"event_id": create,
-		"room_id": room_id,
-		"type": "m.room.create",
-		"state_key": "",
-	});
-
-	event(db, shorteventid, &create, &pdu, None);
+	stored(db, room_id, shorteventid, ("m.room.create", ""));
 	snapshot(db, root, None, &[(CREATE, shorteventid)].into());
 }
 

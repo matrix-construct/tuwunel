@@ -11,7 +11,11 @@ use tuwunel_database::deserialize_key;
 
 use super::{Built, build_room};
 use crate::{
-	migrations::manifold::{legacy::Snapshot, sink::Sink},
+	migrations::manifold::{
+		legacy::Snapshot,
+		sink::Sink,
+		tests::{A, B, C, Cell},
+	},
 	rooms::manifold::{
 		At, Put, Row,
 		key::{MainKey, Position, decode_cell, encoded_cmp},
@@ -20,17 +24,8 @@ use crate::{
 	test_utils::caught,
 };
 
-pub(super) type Cell = (&'static str, &'static str);
-
 // A chain row as a build wrote it: its position, cell and event.
 type ChainRow<'a> = (u64, (&'a str, &'a str), Option<u64>);
-
-// Three cells stored in the order `C`, `B`, `A`, the reverse of their tuple
-// order: a type sorts after its extensions, and an empty state key last in its
-// type.
-pub(super) const A: Cell = ("m.room.member", "");
-pub(super) const B: Cell = ("m.room.member", "a");
-pub(super) const C: Cell = ("m.room.member_x", "a");
 
 /// A sink keeping every row and drawing positions from a counter.
 pub(super) struct Recorded {

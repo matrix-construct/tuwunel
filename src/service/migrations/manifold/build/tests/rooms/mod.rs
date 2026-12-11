@@ -2,11 +2,9 @@ use std::{collections::BTreeMap, pin::pin};
 
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
 use ruma::RoomId;
-use serde_json::json;
 use tuwunel_core::Result;
 use tuwunel_database::Database;
 
-use super::{A, B, C, Cell};
 use crate::{
 	Services,
 	integrity::manifold::walk,
@@ -16,12 +14,11 @@ use crate::{
 		legacy::{
 			Cells, Legacy,
 			encode::{
-				Entries, advance, connection, event, event_row, memo, pointer, snapshot,
-				state_key,
+				Entries, advance, connection, event_row, memo, pointer, snapshot, state_key,
 			},
 		},
 		sink::Stage,
-		tests::{config, event_id},
+		tests::{A, B, C, CREATE, Cell, config, event_id, stored},
 	},
 	test_utils::{caught, failed_read, fixture, text},
 };
@@ -35,8 +32,6 @@ type Written = (&'static str, u64, &'static [Layer], Option<u64>);
 type Layer = (u64, &'static [(u64, u64)]);
 
 const STATEDIFF: &str = "shortstatehash_statediff";
-
-const CREATE: (u64, Cell) = (1, ("m.room.create", ""));
 
 // Every cell the fixture interns; short 5 aliases short 3's cell, and its
 // forward row is the one kept.
@@ -299,19 +294,6 @@ fn layered(
 	snapshot(db, handle, base, &state);
 
 	(handle, state)
-}
-
-// Stores an event of a room's cell as an outlier, under its short id.
-fn stored(db: &Database, room_id: &RoomId, n: u64, (kind, key): Cell) {
-	let event_id = event_id(n);
-	let pdu = json!({
-		"event_id": event_id,
-		"room_id": room_id,
-		"type": kind,
-		"state_key": key,
-	});
-
-	event(db, n, &event_id, &pdu, None);
 }
 
 fn room(index: usize) -> &'static RoomId {
