@@ -29,7 +29,7 @@ struct Claims<'a> {
 
 /// LiveKit's video grant.
 ///
-/// The grants MSC4195 lists are always written, an explicit `false`
+/// The grants MSC4195 and MSC4576 list are always written, an explicit `false`
 /// included, so every LiveKit version reads the token the same way.
 /// `roomAdmin` appears on API tokens only.
 #[derive(Default, Serialize)]
@@ -43,6 +43,7 @@ pub(super) struct Grant<'a> {
 
 	room_join: bool,
 	can_publish: bool,
+	can_publish_data: bool,
 	can_subscribe: bool,
 	can_update_own_metadata: bool,
 	hidden: bool,
@@ -88,14 +89,17 @@ pub(super) fn room_admin(room: &'a str) -> Self {
 /// [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195)
 /// requires publishing for local users, and
 /// [MSC4595](https://github.com/matrix-org/matrix-spec-proposals/pull/4595)
-/// leaves it to the server for remote ones. It may neither create rooms nor
-/// hide or change its own metadata.
+/// leaves it to the server for remote ones. Data publishing follows
+/// `can_publish`, per
+/// [MSC4576](https://github.com/matrix-org/matrix-spec-proposals/pull/4576).
+/// It may neither create rooms nor hide or change its own metadata.
 #[implement(Conf)]
 pub(super) fn join_token(&self, identity: &str, room: &str, can_publish: bool) -> Result<String> {
 	let grant = Grant {
 		room,
 		room_join: true,
 		can_publish,
+		can_publish_data: can_publish,
 		can_subscribe: true,
 		..Default::default()
 	};

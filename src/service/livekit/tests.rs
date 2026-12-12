@@ -87,6 +87,7 @@ fn join_token_carries_the_msc_grants() {
 			"roomCreate": false,
 			"roomJoin": true,
 			"canPublish": can_publish,
+			"canPublishData": can_publish,
 			"canSubscribe": true,
 			"canUpdateOwnMetadata": false,
 			"hidden": false,

@@ -30,13 +30,13 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 308 | 61 | 445 | 316 | 1130 |
+| 309 | 61 | 444 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 196 | 18 | 13 | 58 | 285 |
+| merged | 197 | 18 | 12 | 58 | 285 |
 | open | 76 | 28 | 344 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
@@ -47,7 +47,7 @@ in the [Out of scope](#out-of-scope) section.
 
 | MSC | Status | Impl | Title | Note |
 |---|---|---:|---|---|
-| MSC4576 | 🟥 ● | 0/0 | Only allow data publishing when also allowing audio/video publishing on LiveK... | Native LiveKit tokens omit canPublishData; equal only by LiveKit's default |
+| MSC4576 | ✅ ● | 100/100 | Only allow data publishing when also allowing audio/video publishing on LiveK... | Join grant writes canPublishData equal to canPublish |
 | MSC4551 | 🟨 ◐ | 40/70 | Sliding Sync Extensions: Receipts | Receipt delivery exists; initial/rescope gaps. Client application excluded. |
 | MSC4548 | 🟨 ◐ | 70/90 | Sliding Sync Extensions: Account data | Client caching excluded; first-enable and independent room-scope gaps |
 | MSC4543 | 🟨 ◐ | 70/90 | Sliding Sync Extensions: End-to-end encryption | No-pos and count rules met; left misses departures, bans; claim race; flag held |
@@ -313,7 +313,6 @@ for spec compliance.
 | MSC4183 | 🟥 ● | 0/0 | 1.18 | Additional Error Codes for submitToken endpoints | mixed MSC; the submit_url half is homeserver scope and we emit no submit_url |
 | MSC4335 | 🟥 ● | 0/0 | 1.18 | M_USER_LIMIT_EXCEEDED error code | M_USER_LIMIT_EXCEEDED error code not used |
 | MSC4437 | 🟥 ● | 0/0 | next | Endpoint to replace entire profile | No PUT /_matrix/client/v3/profile/{userId} or com.beeper.msc4437 route |
-| MSC4576 | 🟥 ● | 0/0 | next | Only allow data publishing when also allowing audio/video publishing on LiveK... | Native LiveKit tokens omit canPublishData; equal only by LiveKit's default |
 
 ## Open
 
