@@ -35,6 +35,7 @@ fn auth_chain_is_distinct_and_caches_only_complete_walks() -> Result {
 		let services = async_start(&server).await?;
 		let outcome = exercise(&services).await;
 		let implied = exercise_implied_create(&services).await;
+		let unreadable = exercise_unreadable_ancestor(&services).await;
 		let shutdown = server.server.shutdown();
 
 		drop(services);
@@ -44,6 +45,7 @@ fn auth_chain_is_distinct_and_caches_only_complete_walks() -> Result {
 
 		outcome
 			.and(implied)
+			.and(unreadable)
 			.and(shutdown)
 			.and(run)
 			.and(stop)
@@ -119,6 +121,26 @@ async fn exercise(services: &Services) -> Result {
 
 	assert_eq!(cached_chain, [tail.to_owned()]);
 
+	let tail_key = services
+		.short
+		.get_shorteventid(tail)
+		.await?
+		.to_be_bytes();
+
+	let reverse = services.db.get("shorteventid_eventid")?;
+
+	reverse.insert(&tail_key, b"\xff");
+	let cached = walk(services, room_id, &room_version, once(left)).await;
+
+	assert!(cached.is_err(), "cached walk skipped the unreadable ancestor");
+
+	cache.remove(&left_key);
+	assert!(cache.exists(&left_key).await.is_not_found());
+	let cold = walk(services, room_id, &room_version, once(left)).await;
+
+	assert!(cold.is_err(), "cold walk skipped the unreadable ancestor");
+	reverse.insert(&tail_key, tail.as_bytes());
+
 	Ok(())
 }
 
@@ -172,6 +194,53 @@ async fn exercise_implied_create(services: &Services) -> Result {
 	let cached_chain = walk(services, room_id, &room_version, once(member)).await?;
 
 	assert_eq!(cached_chain, expected, "the cached chain keeps the create event");
+
+	Ok(())
+}
+
+/// Walks a chain holding an ancestor whose short ID cannot be read.
+///
+/// The chain state resolution reads fails on that ancestor instead of leaving
+/// it out. The served chain omits only that ancestor, and neither is cached.
+async fn exercise_unreadable_ancestor(services: &Services) -> Result {
+	let room_id = room_id!("!auth-chain-unreadable:localhost");
+	let readable = event_id!("$readable:localhost");
+	let unreadable = event_id!("$unreadable:localhost");
+	let root = event_id!("$root:localhost");
+
+	add_outlier(services, room_id, readable, &[])?;
+	add_outlier(services, room_id, unreadable, &[])?;
+	add_outlier(services, room_id, root, &[readable, unreadable])?;
+
+	let readable_short = services
+		.short
+		.get_or_create_shorteventid(readable)
+		.await?;
+
+	let root_short = services
+		.short
+		.get_or_create_shorteventid(root)
+		.await?;
+
+	services
+		.db
+		.get("eventid_shorteventid")?
+		.insert(unreadable, b"bad");
+
+	let room_version = RoomVersionId::V6;
+	let cache = services.db.get("authchainkey_authchain")?;
+	let root_key = serialize_key([root_short].as_slice())?;
+	let resolved = walk(services, room_id, &room_version, once(root)).await;
+
+	assert!(resolved.is_err(), "the resolution chain skipped the unreadable ancestor");
+
+	let served = services
+		.auth_chain
+		.get_auth_chain(room_id, &room_version, once(root))
+		.await?;
+
+	assert_eq!(served, [readable_short], "the served chain lost more than the ancestor");
+	assert!(cache.exists(&root_key).await.is_not_found());
 
 	Ok(())
 }

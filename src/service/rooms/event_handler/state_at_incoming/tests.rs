@@ -113,6 +113,42 @@ async fn a_fork_chain_failure_outranks_its_state_failure() -> Result {
 	Ok(())
 }
 
+/// A fork whose chain reaches an ancestor with an unreadable short ID fails.
+///
+/// Skipping the ancestor would leave it out of the auth difference whenever no
+/// other fork reaches it.
+#[tokio::test]
+async fn a_fork_chain_through_an_unreadable_short_id_is_an_error() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!fork:localhost");
+	let (create, join) = (event_id!("$create"), event_id!("$join"));
+	let (ancestor, old, new) = (event_id!("$ancestor"), event_id!("$old"), event_id!("$new"));
+	let base =
+		seed_room(services, room_id, &[(old, "m.room.name", "", &[create, join, ancestor])])
+			.await?;
+
+	outlier(services, room_id, (ancestor, "m.room.topic", "", &[create, join]))?;
+	outlier(services, room_id, (new, "m.room.topic", "", &[create, join]))?;
+
+	let sstatehash = associate(services, room_id, new, base).await?;
+
+	services.db["eventid_shorteventid"].insert(ancestor, b"bad");
+
+	let prev = services.timeline.get_pdu(new).await?;
+	let outcome = services
+		.event_handler
+		.state_at_incoming_fork(room_id, &RoomVersionId::V11, sstatehash, prev)
+		.await;
+
+	assert!(matches!(outcome, Err(ForkError::Chain(_))), "the fork skipped the ancestor");
+
+	Ok(())
+}
+
 /// A prev whose key cannot be interned fails its fork.
 ///
 /// Read as a missing snapshot instead, the fork would send resolution to fetch
