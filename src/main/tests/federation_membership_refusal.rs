@@ -47,11 +47,18 @@ use tuwunel_service::{
 };
 
 use self::{
-	federation::{MembershipPdu, prepare, submit},
+	federation::submit,
+	membership_pdu::{Prepared, prepare},
 	timeline::timelined,
 };
 
 mod federation;
+
+#[path = "federation/membership_pdu.rs"]
+mod membership_pdu;
+
+#[path = "fixture/sign.rs"]
+mod sign;
 
 #[path = "fixture/timeline.rs"]
 mod timeline;
@@ -290,7 +297,7 @@ async fn assert_malformed(
 	base: &str,
 	route: Route,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 ) -> Result {
 	let mut pdu: Value = serde_json::from_str(event.pdu.get())?;
 
@@ -310,7 +317,7 @@ async fn assert_refused(
 	base: &str,
 	route: Route,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 ) -> Result {
 	forbidden(services, base, route, room_id, event).await?;
 
@@ -335,7 +342,7 @@ async fn assert_invalid_leave_is_logged(
 	services: &Services,
 	base: &str,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 ) -> Result {
 	// Removing the type keeps the body valid JSON and makes event ID derivation fail.
 	let mut pdu: Value = serde_json::from_str(event.pdu.get())?;
@@ -444,7 +451,7 @@ async fn accepted(
 	route: Route,
 	room_id: &RoomId,
 	user_id: &UserId,
-) -> Result<MembershipPdu> {
+) -> Result<Prepared> {
 	let event = prepare(services, user_id, room_id, route.membership()).await?;
 
 	answered(services, base, route, room_id, &event, StatusCode::OK).await?;
@@ -456,7 +463,7 @@ async fn assert_replay_refused(
 	services: &Services,
 	base: &str,
 	room_id: &RoomId,
-	join_event: &MembershipPdu,
+	join_event: &Prepared,
 ) -> Result {
 	let refusal = forbidden(services, base, Route::Join, room_id, join_event).await?;
 
@@ -480,7 +487,7 @@ async fn assert_disabled(
 	services: &Services,
 	base: &str,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 ) -> Result {
 	let pdu: Value = serde_json::from_str(event.pdu.get())?;
 	let body = forbidden(services, base, Route::Join, room_id, event).await?;
@@ -608,7 +615,7 @@ async fn submission(
 	room_id: &RoomId,
 	localpart: &str,
 	origin: Option<CanonicalJsonValue>,
-) -> Result<MembershipPdu> {
+) -> Result<Prepared> {
 	let user_id = register(services, localpart).await?;
 	let event = prepare(services, &user_id, room_id, route.membership()).await?;
 
@@ -622,16 +629,16 @@ async fn submission(
 async fn with_origin(
 	services: &Services,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 	origin: Option<CanonicalJsonValue>,
-) -> Result<MembershipPdu> {
+) -> Result<Prepared> {
 	let room_version = services.state.get_room_version(room_id).await?;
 	let pdu: CanonicalJsonObject = serde_json::from_str(event.pdu.get())?;
 	let pdu = resigned(services, pdu, origin, &room_version)?;
 	let event_id = gen_event_id(&pdu, &room_version)?;
 	let pdu = to_raw_value(&pdu)?;
 
-	Ok(MembershipPdu { event_id, pdu })
+	Ok(Prepared { event_id, pdu })
 }
 
 fn resigned(
@@ -660,7 +667,7 @@ async fn forbidden(
 	base: &str,
 	route: Route,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 ) -> Result<Value> {
 	let body = answered(services, base, route, room_id, event, StatusCode::FORBIDDEN).await?;
 
@@ -674,7 +681,7 @@ async fn answered(
 	base: &str,
 	route: Route,
 	room_id: &RoomId,
-	event: &MembershipPdu,
+	event: &Prepared,
 	expected: StatusCode,
 ) -> Result<Value> {
 	let (status, body) = route

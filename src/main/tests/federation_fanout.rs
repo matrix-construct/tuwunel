@@ -46,9 +46,10 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, poll_until, register},
 	exchange::{Carried, accept, carried, invite_answer, transaction},
-	federation::{prepare, send_as, submit},
+	federation::{send_as, submit},
 	fixture::boot,
 	latest::latest,
+	membership_pdu::prepare,
 	obligations::drained,
 	queue::handed_off,
 	server_keys::{key_document, key_pair, signed_event},
@@ -73,6 +74,9 @@ mod latest;
 #[expect(dead_code)] // Admitting a user is not driven here.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "federation/membership_pdu.rs"]
+mod membership_pdu;
 
 #[path = "fixture/obligations.rs"]
 mod obligations;

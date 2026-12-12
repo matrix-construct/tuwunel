@@ -31,8 +31,9 @@ use tuwunel_service::{Services, membership::Join, rooms::timeline::Backfilled};
 
 use self::{
 	client::{Client, register},
-	federation::{prepare, send},
+	federation::send,
 	fixture::boot,
+	membership_pdu::prepare,
 	sign::sign,
 };
 
@@ -51,6 +52,9 @@ mod federation;
 #[expect(dead_code)] // Only the direct actions are used from the add-on.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "federation/membership_pdu.rs"]
+mod membership_pdu;
 
 #[path = "fixture/sign.rs"]
 mod sign;

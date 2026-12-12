@@ -40,8 +40,9 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
-	federation::{prepare, send, submit},
+	federation::{send, submit},
 	fixture::boot,
+	membership_pdu::prepare,
 	room_state::state_id,
 	sign::sign,
 	sign_member::{SignedEvent, sign_member},
@@ -54,6 +55,10 @@ mod room_state;
 
 #[path = "client/event.rs"]
 mod event;
+
+#[path = "federation/membership_pdu.rs"]
+mod membership_pdu;
+
 #[path = "client/put.rs"]
 mod put;
 #[path = "fixture/sign.rs"]
