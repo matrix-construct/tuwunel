@@ -20,9 +20,6 @@ mod client;
 #[path = "client/get.rs"]
 mod get;
 
-#[path = "client/put.rs"]
-mod put;
-
 #[path = "client/state.rs"]
 mod state;
 
@@ -153,7 +150,7 @@ async fn member_event_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 	expect_size(&oversized, MEMBER_MAX + 1, usize::MAX, "oversized member event")?;
 
 	let refused = owner
-		.put_state_response(&room, user_id, &oversized)
+		.member_response(&room, user_id, &oversized)
 		.await?;
 
 	expect_bad_json(refused, "oversized member event").await?;
@@ -181,7 +178,7 @@ async fn member_event_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 	expect_size(&leaving, MEMBER_MAX + 1, usize::MAX, "oversized self-leave")?;
 
 	let refused = owner
-		.put_state_response(&room, user_id, &leaving)
+		.member_response(&room, user_id, &leaving)
 		.await?;
 
 	expect_bad_json(refused, "oversized self-leave").await?;
@@ -196,7 +193,7 @@ async fn member_displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Resul
 	let room = create_public_room(owner).await?;
 	let too_long = json!({ "membership": "join", "displayname": "y".repeat(257) });
 	let refused = owner
-		.put_state_response(&room, user_id, &too_long)
+		.member_response(&room, user_id, &too_long)
 		.await?;
 
 	expect_bad_json(refused, "257-character member display name").await?;
@@ -215,7 +212,7 @@ async fn member_displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Resul
 	// Two bytes each, so 256 of them are 512 bytes and only a character count admits them.
 	let too_wide = json!({ "membership": "join", "displayname": "é".repeat(257) });
 	let refused = owner
-		.put_state_response(&room, user_id, &too_wide)
+		.member_response(&room, user_id, &too_wide)
 		.await?;
 
 	expect_bad_json(refused, "257 two-byte member display name").await?;
@@ -509,19 +506,6 @@ async fn put_profile_response(
 
 #[implement(Client, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn put_state_response(
-	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	content: &Value,
-) -> Result<Response> {
-	let url = self.url(&format!("rooms/{room_id}/state/m.room.member/{user_id}"));
-
-	self.request(Method::PUT, &url, content).await
-}
-
-#[implement(Client, params = "<'_>")]
-#[tracing::instrument(level = "debug", skip_all)]
 async fn member_content(&self, room_id: &RoomId, user_id: &UserId) -> Result<Value> {
 	self.get(&format!("rooms/{room_id}/state/m.room.member/{user_id}"))
 		.await
@@ -533,4 +517,15 @@ fn expect_field(content: &Value, key: &str, expected: Option<&Value>, subject: &
 	BoolExt::ok_or_else(actual == expected, || {
 		err!("{subject}: {key} was {actual:?}, expected {expected:?}")
 	})
+}
+
+#[implement(Client, params = "<'_>")]
+async fn member_response(
+	&self,
+	room: &RoomId,
+	user: &UserId,
+	content: &Value,
+) -> Result<Response> {
+	self.put_state_response(room, "m.room.member", user.as_str(), content)
+		.await
 }

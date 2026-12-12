@@ -32,9 +32,6 @@ mod get;
 #[path = "client/membership.rs"]
 mod membership;
 
-#[path = "client/put.rs"]
-mod put;
-
 #[path = "client/state.rs"]
 mod state;
 

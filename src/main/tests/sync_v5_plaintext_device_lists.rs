@@ -29,9 +29,6 @@ mod device_lists;
 #[path = "client/e2ee.rs"]
 mod e2ee;
 
-#[path = "client/put.rs"]
-mod put;
-
 #[path = "client/require.rs"]
 mod require;
 

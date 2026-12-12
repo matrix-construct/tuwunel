@@ -14,8 +14,6 @@ use self::{
 
 mod client;
 mod fixture;
-#[path = "client/put.rs"]
-mod put;
 #[path = "client/state.rs"]
 mod state;
 

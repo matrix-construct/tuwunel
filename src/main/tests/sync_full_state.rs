@@ -24,9 +24,6 @@ mod query;
 #[path = "client/get.rs"]
 mod get;
 
-#[path = "client/put.rs"]
-mod put;
-
 #[path = "client/state.rs"]
 mod state;
 

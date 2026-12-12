@@ -7,7 +7,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Result, err, implement,
+	Result, err,
 	ruma::{RoomId, UserId, events::room::member::RoomMemberEventContent},
 	utils::BoolExt,
 };
@@ -20,6 +20,9 @@ mod client;
 
 #[path = "client/put.rs"]
 mod put;
+
+#[path = "client/state.rs"]
+mod state;
 
 #[path = "client/get.rs"]
 mod get;
@@ -330,13 +333,10 @@ async fn expect_accepted(
 	user_id: &UserId,
 	content: &Value,
 ) -> Result {
-	let response = owner
-		.put_state_response(room_id, user_id, content)
-		.await?;
-
-	accepted(response).await?;
-
-	Ok(())
+	owner
+		.put_state(room_id, "m.room.member", user_id.as_str(), content)
+		.await
+		.map(drop)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -347,7 +347,7 @@ async fn expect_refused(
 	content: &Value,
 ) -> Result {
 	let response = owner
-		.put_state_response(room_id, user_id, content)
+		.put_state_response(room_id, "m.room.member", user_id.as_str(), content)
 		.await?;
 
 	expect_bad_json(response, "refused member write").await
@@ -386,17 +386,4 @@ async fn expect_bad_json(response: Response, subject: &str) -> Result {
 		status == StatusCode::BAD_REQUEST && errcode == Some("M_BAD_JSON"),
 		|| err!("{subject} was answered {status} with {errcode:?}, expected 400 M_BAD_JSON"),
 	)
-}
-
-#[implement(Client, params = "<'_>")]
-#[tracing::instrument(level = "debug", skip_all)]
-async fn put_state_response(
-	&self,
-	room_id: &RoomId,
-	user_id: &UserId,
-	content: &Value,
-) -> Result<Response> {
-	let url = self.url(&format!("rooms/{room_id}/state/m.room.member/{user_id}"));
-
-	self.request(Method::PUT, &url, content).await
 }
