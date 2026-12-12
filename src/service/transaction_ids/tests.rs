@@ -2,12 +2,13 @@
 //!
 //! The cases preserve the original legacy key bytes. They also prove that the
 //! room tag, room identifier, and scope (an event type for a send or a delayed
-//! event, a target for a redaction) independently separate room keys.
+//! event, a target for a redaction) independently separate room keys, and pin
+//! the to-device key's tag and event type.
 
 use ruma::{DeviceId, EventId, RoomId, TransactionId, UserId};
 use tuwunel_database::serialize_to_vec;
 
-use super::{RoomScope, RoomTxn, room_txnid_key, txnid_key};
+use super::{RoomScope, RoomTxn, room_txnid_key, to_device_txnid_key, txnid_key};
 
 const USER: &str = "@user:example.com";
 const DEVICE: &str = "DEVICE";
@@ -88,6 +89,14 @@ fn redact_tag_and_target_are_independent_key_scopes() {
 	assert_ne!(redaction, room_key(Some(device()), room(), RoomScope::Send(EVENT)));
 }
 
+#[test]
+fn to_device_key_appends_tag_and_event_type() {
+	assert_eq!(
+		to_device_key("m.room_key_request"),
+		b"@user:example.com\xFFDEVICE\xFFtransaction\xFFto-device\xFFm.room_key_request",
+	);
+}
+
 fn legacy_key(device_id: Option<&DeviceId>) -> Vec<u8> {
 	serialize_to_vec(txnid_key(user(), device_id, txn())).expect("serialize legacy key")
 }
@@ -101,6 +110,11 @@ fn room_key(device_id: Option<&DeviceId>, room_id: &RoomId, scope: RoomScope<'_>
 	};
 
 	serialize_to_vec(room_txnid_key(room_txn, scope)).expect("serialize room key")
+}
+
+fn to_device_key(event_type: &str) -> Vec<u8> {
+	serialize_to_vec(to_device_txnid_key(user(), Some(device()), txn(), event_type))
+		.expect("serialize to-device key")
 }
 
 fn user() -> &'static UserId { USER.try_into().expect("valid user ID") }

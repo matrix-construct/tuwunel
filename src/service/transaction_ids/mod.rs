@@ -3,7 +3,8 @@
 //! Opaque response bytes are keyed by user, optional device, and transaction
 //! identifier. Room operations add a domain tag, the room, and a scope (the
 //! event type of a send, the target of a redaction) so independent scopes
-//! cannot replay one another's responses.
+//! cannot replay one another's responses. To-device sends add their own tag
+//! and the event type.
 
 use std::sync::Arc;
 
@@ -101,9 +102,13 @@ type RoomKey<'a> = (
 	&'a str,
 );
 
+type ToDeviceKey<'a> =
+	(&'a UserId, Option<&'a DeviceId>, &'a TransactionId, &'static str, &'a str);
+
 const ROOM_SEND_TAG: &str = "room-send";
 const ROOM_REDACT_TAG: &str = "room-redact";
 const ROOM_DELAYED_TAG: &str = "room-delayed";
+const TO_DEVICE_TAG: &str = "to-device";
 
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
@@ -225,6 +230,43 @@ pub async fn existing_room_txnid(
 	self.db.userdevicetxnid_response.qry(&key).await
 }
 
+#[implement(Service)]
+/// Records a to-device send under its scoped transaction key.
+///
+/// A domain tag and the event type extend the legacy key, so a transaction
+/// identifier reused for another event type or another endpoint is a new
+/// request. The response is always empty.
+pub fn add_to_device_txnid(
+	&self,
+	user_id: &UserId,
+	device_id: Option<&DeviceId>,
+	txn_id: &TransactionId,
+	event_type: &str,
+) {
+	let key = to_device_txnid_key(user_id, device_id, txn_id, event_type);
+
+	self.db.userdevicetxnid_response.put_raw(key, b"");
+}
+
+#[implement(Service)]
+/// Looks up a to-device send under its scoped transaction key.
+///
+/// A domain tag and the event type extend the legacy key, so only a retry of
+/// the same event type through this endpoint matches. A missing row remains a
+/// database not-found error.
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn existing_to_device_txnid(
+	&self,
+	user_id: &UserId,
+	device_id: Option<&DeviceId>,
+	txn_id: &TransactionId,
+	event_type: &str,
+) -> Result<Handle<'_>> {
+	let key = to_device_txnid_key(user_id, device_id, txn_id, event_type);
+
+	self.db.userdevicetxnid_response.qry(&key).await
+}
+
 fn txnid_key<'a>(
 	user_id: &'a UserId,
 	device_id: Option<&'a DeviceId>,
@@ -241,6 +283,15 @@ fn room_txnid_key<'a>(txn: RoomTxn<'a>, scope: RoomScope<'a>) -> RoomKey<'a> {
 	};
 
 	(txn.user_id, txn.device_id, txn.txn_id, tag, txn.room_id, scope)
+}
+
+fn to_device_txnid_key<'a>(
+	user_id: &'a UserId,
+	device_id: Option<&'a DeviceId>,
+	txn_id: &'a TransactionId,
+	event_type: &'a str,
+) -> ToDeviceKey<'a> {
+	(user_id, device_id, txn_id, TO_DEVICE_TAG, event_type)
 }
 
 #[cfg(test)]

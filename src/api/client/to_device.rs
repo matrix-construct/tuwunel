@@ -42,11 +42,12 @@ pub(crate) async fn send_event_to_device_route(
 ) -> Result<send_event_to_device::v3::Response> {
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();
+	let event_type: &str = &body.event_type.to_cow_str();
 
 	// Check if this is a new transaction id
 	if services
 		.transaction_ids
-		.existing_txnid(sender_user, sender_device, &body.txn_id)
+		.existing_to_device_txnid(sender_user, sender_device, &body.txn_id, event_type)
 		.await
 		.is_ok()
 	{
@@ -89,8 +90,6 @@ pub(crate) async fn send_event_to_device_route(
 
 				continue;
 			}
-
-			let event_type = &body.event_type.to_string();
 
 			let event = event
 				.deserialize_as()
@@ -168,9 +167,12 @@ pub(crate) async fn send_event_to_device_route(
 	}
 
 	// Save transaction id with empty data
-	services
-		.transaction_ids
-		.add_txnid(sender_user, sender_device, &body.txn_id, &[]);
+	services.transaction_ids.add_to_device_txnid(
+		sender_user,
+		sender_device,
+		&body.txn_id,
+		event_type,
+	);
 
 	Ok(send_event_to_device::v3::Response {})
 }
