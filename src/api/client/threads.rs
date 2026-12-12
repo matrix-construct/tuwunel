@@ -11,12 +11,12 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent},
 };
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/threads`
 pub(crate) async fn get_threads_route(
 	State(services): State<crate::State>,
-	ref body: Ruma<get_threads::v1::Request>,
+	ref body: RumaInline<get_threads::v1::Request>,
 ) -> Result<get_threads::v1::Response> {
 	let sender_user = body.sender_user();
 	let room_id = &body.room_id;

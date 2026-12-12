@@ -23,7 +23,7 @@ use tuwunel_core::{
 use tuwunel_matrix::room_version::rules as room_version_rules;
 
 use super::AccessCheck;
-use crate::Ruma;
+use crate::RumaInline;
 
 type Seen = BTreeSet<OwnedEventId>;
 type Pending = VecDeque<(OwnedEventId, bool)>;
@@ -45,7 +45,7 @@ const EARLIEST_MAX: usize = 4096;
 /// Retrieves events that the sender is missing.
 pub(crate) async fn get_missing_events_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_missing_events::v1::Request>,
+	body: RumaInline<get_missing_events::v1::Request>,
 ) -> Result<get_missing_events::v1::Response> {
 	let access_check = AccessCheck {
 		services: &services,
@@ -148,7 +148,7 @@ fn walk_seed(body: &get_missing_events::v1::Request) -> (Seen, Pending) {
 }
 
 async fn next_missing_event<Fetch, Fut>(
-	body: &Ruma<get_missing_events::v1::Request>,
+	body: &RumaInline<get_missing_events::v1::Request>,
 	fetch: &Fetch,
 	seen_max: usize,
 	seen: &mut Seen,
@@ -240,7 +240,7 @@ mod tests {
 	use tuwunel_core::err;
 	use tuwunel_matrix::pdu::MAX_PREV_EVENTS;
 
-	use super::{EARLIEST_MAX, Ruma, WALK_MAX, next_missing_event, walk_seed};
+	use super::{EARLIEST_MAX, RumaInline, WALK_MAX, next_missing_event, walk_seed};
 
 	fn event_ids(prefix: &str, len: usize) -> Vec<OwnedEventId> {
 		(0..len)
@@ -250,10 +250,10 @@ mod tests {
 			.collect()
 	}
 
-	fn request(earliest: Vec<OwnedEventId>, latest: Vec<OwnedEventId>) -> Ruma<Request> {
+	fn request(earliest: Vec<OwnedEventId>, latest: Vec<OwnedEventId>) -> RumaInline<Request> {
 		let body = Request::new(room_id!("!room:example.com").to_owned(), earliest, latest);
 
-		Ruma {
+		RumaInline {
 			body,
 			cookie: CookieJar::new(),
 			origin: Some(server_name!("example.com").to_owned()),

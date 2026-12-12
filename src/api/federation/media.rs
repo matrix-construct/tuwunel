@@ -8,7 +8,7 @@ use ruma::{
 use tuwunel_core::{Result, utils::content_disposition::make_content_disposition};
 use tuwunel_service::media::{Animate, Dim, Media};
 
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, RumaInline};
 
 /// # `GET /_matrix/federation/v1/media/download/{mediaId}`
 ///
@@ -22,7 +22,7 @@ use crate::{ClientIp, Ruma};
 pub(crate) async fn get_content_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_content::v1::Request>,
+	body: RumaInline<get_content::v1::Request>,
 ) -> Result<get_content::v1::Response> {
 	let mxc = Mxc {
 		server_name: services.globals.server_name(),
@@ -62,7 +62,7 @@ pub(crate) async fn get_content_route(
 pub(crate) async fn get_content_thumbnail_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_content_thumbnail::v1::Request>,
+	body: RumaInline<get_content_thumbnail::v1::Request>,
 ) -> Result<get_content_thumbnail::v1::Response> {
 	let dim = Dim::from_ruma(body.width, body.height, body.method.clone())?;
 	let animate = Animate::from(body.animated);

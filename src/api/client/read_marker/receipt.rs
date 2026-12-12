@@ -12,7 +12,7 @@ use tuwunel_service::presence::Ping;
 use super::{
 	ensure_receipt_visible, reset_and_refresh_badge, set_fully_read, set_private_marker,
 };
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, RumaInline};
 
 /// # `POST /_matrix/client/r0/rooms/{roomId}/receipt/{receiptType}/{eventId}`
 ///
@@ -20,7 +20,7 @@ use crate::{ClientIp, Ruma};
 pub(crate) async fn create_receipt_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<create_receipt::v3::Request>,
+	body: RumaInline<create_receipt::v3::Request>,
 ) -> Result<create_receipt::v3::Response> {
 	let sender_user = body.sender_user();
 	let fully_read = matches!(body.receipt_type, CreateReceiptType::FullyRead);

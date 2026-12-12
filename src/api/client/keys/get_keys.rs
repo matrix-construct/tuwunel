@@ -35,7 +35,7 @@ use tuwunel_service::{
 };
 
 use super::{FailureMap, federation_failures, federation_opts};
-use crate::Ruma;
+use crate::RumaInline;
 
 #[derive(Default)]
 struct Keys {
@@ -62,7 +62,7 @@ type CrossSigningKeys = BTreeMap<OwnedUserId, Raw<CrossSigningKey>>;
 ///   allowed to see
 pub(crate) async fn get_keys_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_keys::v3::Request>,
+	body: RumaInline<get_keys::v3::Request>,
 ) -> Result<get_keys::v3::Response> {
 	let sender_user = body.sender_user();
 

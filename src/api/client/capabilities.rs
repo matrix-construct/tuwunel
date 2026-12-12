@@ -19,7 +19,7 @@ use serde_json::json;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_service::{Services, delayed_events::Limits};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/v3/capabilities`
 ///
@@ -27,7 +27,7 @@ use crate::Ruma;
 /// of this server.
 pub(crate) async fn get_capabilities_route(
 	State(services): State<crate::State>,
-	body: Ruma<Request>,
+	body: RumaInline<Request>,
 ) -> Result<Response> {
 	// MSC4323: advertise admin moderation only to admins; absence implies
 	// neither suspend nor lock is available to the caller.

@@ -8,7 +8,7 @@ use tuwunel_core::{
 	version::{name as package_name, version as package_version},
 };
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/versions`
 ///
@@ -24,7 +24,7 @@ use crate::Ruma;
 /// should avoid using unstable features in their stable releases
 pub(crate) async fn get_supported_versions_route(
 	State(services): State<crate::State>,
-	_body: Ruma<get_supported_versions::Request>,
+	_body: RumaInline<get_supported_versions::Request>,
 ) -> Result<get_supported_versions::Response> {
 	// MSC4383: client-side parity with /_matrix/federation/v1/version.
 	let server = Server {

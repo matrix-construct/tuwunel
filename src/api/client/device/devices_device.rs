@@ -9,14 +9,14 @@ use ruma::{
 use tuwunel_core::{Err, Result, debug, err, utils::string::to_small_string};
 use tuwunel_service::users::NewDevice;
 
-use crate::{ClientIp, Ruma, router::auth_uiaa};
+use crate::{ClientIp, Ruma, RumaInline, router::auth_uiaa};
 
 /// # `GET /_matrix/client/r0/devices/{deviceId}`
 ///
 /// Get metadata on a single device of the sender user.
 pub(crate) async fn get_device_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_device::v3::Request>,
+	body: RumaInline<get_device::v3::Request>,
 ) -> Result<get_device::v3::Response> {
 	let device = services
 		.users

@@ -4,7 +4,7 @@ use itertools::Itertools;
 use ruma::{OwnedRoomId, api::client::keys::get_key_changes};
 use tuwunel_core::{Result, at, err, utils::stream::BroadbandExt};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/keys/changes`
 ///
@@ -14,7 +14,7 @@ use crate::Ruma;
 /// - TODO: left users
 pub(crate) async fn get_key_changes_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_key_changes::v3::Request>,
+	body: RumaInline<get_key_changes::v3::Request>,
 ) -> Result<get_key_changes::v3::Response> {
 	let sender_user = body.sender_user();
 

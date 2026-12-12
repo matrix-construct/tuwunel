@@ -34,7 +34,7 @@ use tuwunel_service::{
 	},
 };
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// Inputs for [`get_client_hierarchy`], shared by the client-server
 /// `/hierarchy` route and the admin room-hierarchy endpoint.
@@ -68,7 +68,7 @@ pub struct HierarchyArgs<'a> {
 /// of a given space.
 pub(crate) async fn get_hierarchy_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_hierarchy::v1::Request>,
+	body: RumaInline<get_hierarchy::v1::Request>,
 ) -> Result<get_hierarchy::v1::Response> {
 	let limit = body
 		.limit

@@ -16,14 +16,14 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount, PduEvent};
 
-use crate::{Ruma, visibility_filter};
+use crate::{RumaInline, visibility_filter};
 
 const LIMIT_MAX: usize = 50;
 
 /// GET `/_matrix/client/v3/rooms/{roomId}/initialSync`
 pub(crate) async fn room_initial_sync_route(
 	State(services): State<crate::State>,
-	body: Ruma<Request>,
+	body: RumaInline<Request>,
 ) -> Result<Response> {
 	let room_id = &body.room_id;
 	let sender_user = body.sender_user();

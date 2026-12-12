@@ -8,14 +8,14 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, Pdu};
 
-use crate::{Ruma, is_ignored_pdu, with_membership};
+use crate::{RumaInline, is_ignored_pdu, with_membership};
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/event/{eventId}`
 ///
 /// Gets a single event.
 pub(crate) async fn get_room_event_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_room_event::v3::Request>,
+	body: RumaInline<get_room_event::v3::Request>,
 ) -> Result<get_room_event::v3::Response> {
 	let sender_user = body.sender_user();
 	let event_id = &body.event_id;

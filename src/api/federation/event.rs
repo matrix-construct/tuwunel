@@ -4,7 +4,7 @@ use ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, api::federation::event::get_
 use tuwunel_core::{Result, err};
 
 use super::AccessCheck;
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/event/{eventId}`
 ///
@@ -15,7 +15,7 @@ use crate::Ruma;
 /// checked independently; either can refuse.
 pub(crate) async fn get_event_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_event::v1::Request>,
+	body: RumaInline<get_event::v1::Request>,
 ) -> Result<get_event::v1::Response> {
 	let event = services
 		.timeline

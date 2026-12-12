@@ -49,7 +49,7 @@ use super::{
 	log_future_since,
 };
 use crate::{
-	ClientIp, Ruma, is_empty_account_data_event,
+	ClientIp, RumaInline, is_empty_account_data_event,
 	utils::{normalize_profile_fields, sync_deadline},
 };
 
@@ -114,7 +114,7 @@ type PresenceUpdates = HashMap<OwnedUserId, PresenceEventContent>;
 pub(crate) async fn sync_events_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<sync_events::v3::Request>,
+	body: RumaInline<sync_events::v3::Request>,
 ) -> Result<Response> {
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();

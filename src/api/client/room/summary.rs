@@ -25,7 +25,7 @@ use tuwunel_service::{
 	federation::feds::{Fault, Opts, OutcomeExt, Record},
 };
 
-use crate::{ClientIp, Ruma, RumaResponse};
+use crate::{ClientIp, RumaInline, RumaResponse};
 
 /// # `GET /_matrix/client/unstable/im.nheko.summary/rooms/{roomIdOrAlias}/summary`
 ///
@@ -39,7 +39,7 @@ use crate::{ClientIp, Ruma, RumaResponse};
 pub(crate) async fn get_room_summary_legacy(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_summary::v1::Request>,
+	body: RumaInline<get_summary::v1::Request>,
 ) -> Result<RumaResponse<Response>> {
 	get_room_summary(State(services), ClientIp(client), body)
 		.await
@@ -55,7 +55,7 @@ pub(crate) async fn get_room_summary_legacy(
 pub(crate) async fn get_room_summary(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_summary::v1::Request>,
+	body: RumaInline<get_summary::v1::Request>,
 ) -> Result<Response> {
 	let (room_id, servers) = services
 		.alias

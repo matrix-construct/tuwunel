@@ -8,7 +8,6 @@ use axum::{
 	response::{IntoResponse, Response},
 	routing::{MethodFilter, on},
 };
-#[cfg(debug_assertions)]
 use futures::FutureExt;
 use http::{Method, Request};
 use ruma::api::{IncomingRequest, path_builder::PathBuilder};
@@ -51,12 +50,33 @@ pub trait RouterExt {
 	fn ruma_route<H: RumaHandler<T>, T>(self, handler: &'static H) -> Self;
 }
 
+/// Selects how a route hands its request future to axum.
+///
+/// Boxed routes share one routing stack; the others keep their concrete future,
+/// and with it a stack of their own, when debug assertions are disabled.
+pub struct Boxed<const BOXED: bool>;
+
+/// Converts a route's request future into the future axum polls.
+///
+/// Implemented once per `Boxed` value, so the extractor's const parameter picks
+/// the future type axum's routing stack is built over.
+pub(super) trait RouteFuture {
+	/// Erases the future's type, or keeps it, for axum's routing stack.
+	///
+	/// A future kept concrete is still boxed while debug assertions are enabled,
+	/// which bounds the per-route stacks those builds compile.
+	fn route_future<Fut>(future: Fut) -> impl Future<Output = Response> + Send + 'static
+	where
+		Fut: Future<Output = Response> + Send + 'static;
+}
+
 struct Route<Fut> {
 	call: RouteCall<Fut>,
 	handler: RouteHandler,
 }
 
 type RouteCall<Fut> = fn(RouteHandler, State, Request<Body>) -> Fut;
+
 type RouteHandler = &'static (dyn Any + Send + Sync);
 
 impl<Fut> Copy for Route<Fut> {}
@@ -82,18 +102,40 @@ where
 	}
 }
 
+impl RouteFuture for Boxed<true> {
+	fn route_future<Fut>(future: Fut) -> impl Future<Output = Response> + Send + 'static
+	where
+		Fut: Future<Output = Response> + Send + 'static,
+	{
+		future.boxed() // type-erasure boundary: one routing stack for every boxed route
+	}
+}
+
+impl RouteFuture for Boxed<false> {
+	fn route_future<Fut>(future: Fut) -> impl Future<Output = Response> + Send + 'static
+	where
+		Fut: Future<Output = Response> + Send + 'static,
+	{
+		#[cfg(debug_assertions)]
+		let future = future.boxed(); // compile-time firewall per route
+
+		future
+	}
+}
+
 macro_rules! ruma_handler {
 	( $($tx:ident),* $(,)? ) => {
 		#[allow(clippy::allow_attributes, non_snake_case)]
-		impl<Err, Req, Fut, Fun, const ADMIN: bool, $($tx,)*> RumaHandler<($($tx,)* Ruma<Req, ADMIN>,)> for Fun
+		impl<Err, Req, Fut, Fun, const ADMIN: bool, const BOXED: bool, $($tx,)*> RumaHandler<($($tx,)* Ruma<Req, ADMIN, BOXED>,)> for Fun
 		where
-			Fun: Fn($($tx,)* Ruma<Req, ADMIN>,) -> Fut + Send + Sync + 'static,
+			Fun: Fn($($tx,)* Ruma<Req, ADMIN, BOXED>,) -> Fut + Send + Sync + 'static,
 			Fut: Future<Output = Result<Req::OutgoingResponse, Err>> + Send + 'static,
 			Req: IncomingRequest + Debug + Send + Sync + 'static,
 			Req::Authentication: AuthDispatch,
 			Err: IntoResponse + Send,
 			<Req as IncomingRequest>::OutgoingResponse: Send,
 			$( $tx: FromRequestParts<State> + Send + Sync + 'static, )*
+			Boxed<BOXED>: RouteFuture,
 		{
 			fn add_routes(&'static self, router: Router<State>) -> Router<State> {
 				Req::PATH_BUILDER
@@ -127,7 +169,7 @@ macro_rules! ruma_handler {
 					)*
 
 					let request = Request::from_parts(parts, body);
-					let args = match Ruma::<Req, ADMIN>::from_request(request, &state).await {
+					let args = match Ruma::<Req, ADMIN, BOXED>::from_request(request, &state).await {
 						| Err(error) => return error.into_response(),
 						| Ok(args) => args,
 					};
@@ -138,10 +180,7 @@ macro_rules! ruma_handler {
 					}
 				};
 
-				#[cfg(debug_assertions)]
-				let response = response.boxed(); // compile-time firewall per route
-
-				response
+				Boxed::<BOXED>::route_future(response)
 			}
 		}
 	}

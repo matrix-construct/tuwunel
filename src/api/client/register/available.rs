@@ -3,7 +3,7 @@ use ruma::{UserId, api::client::account::get_username_availability};
 use tuwunel_core::{Err, Result};
 
 use super::{check_registration_open, is_matrix_appservice_irc};
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, RumaInline};
 
 /// # `GET /_matrix/client/v3/register/available`
 ///
@@ -24,7 +24,7 @@ use crate::{ClientIp, Ruma};
 pub(crate) async fn get_register_available_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_username_availability::v3::Request>,
+	body: RumaInline<get_username_availability::v3::Request>,
 ) -> Result<get_username_availability::v3::Response> {
 	let appservice_info = body.appservice_info.as_ref();
 

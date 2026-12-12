@@ -55,7 +55,7 @@ use self::{
 	selector::selector,
 };
 use super::{joined_since, share_encrypted_room};
-use crate::{ClientIp, Ruma, utils::poll_deadline};
+use crate::{ClientIp, RumaInline, utils::poll_deadline};
 
 #[derive(Copy, Clone)]
 struct SyncInfo<'a> {
@@ -116,7 +116,7 @@ pub(crate) async fn sync_events_v5_route(
 	Extension(interrupted): Extension<Arc<Notify>>,
 	ClientIp(client): ClientIp,
 	State(ref services): State<crate::State>,
-	body: Ruma<Request>,
+	body: RumaInline<Request>,
 ) -> Result<Response> {
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tuwunel_core::{Err, Result, err};
 
 use super::{assert_account_data_owner, is_empty_content};
-use crate::Ruma;
+use crate::RumaInline;
 
 #[derive(Deserialize)]
 struct ExtractRoomEventContent {
@@ -19,7 +19,7 @@ struct ExtractRoomEventContent {
 /// Gets some room account data for the sender user.
 pub(crate) async fn get_room_account_data_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_room_account_data::v3::Request>,
+	body: RumaInline<get_room_account_data::v3::Request>,
 ) -> Result<get_room_account_data::v3::Response> {
 	let sender_user = body.sender_user();
 

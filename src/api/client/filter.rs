@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::filter::{create_filter, get_filter};
 use tuwunel_core::{Result, err};
 
-use crate::{Ruma, utils::normalize_profile_fields};
+use crate::{Ruma, RumaInline, utils::normalize_profile_fields};
 
 /// # `GET /_matrix/client/r0/user/{userId}/filter/{filterId}`
 ///
@@ -11,7 +11,7 @@ use crate::{Ruma, utils::normalize_profile_fields};
 /// - A user can only access their own filters
 pub(crate) async fn get_filter_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_filter::v3::Request>,
+	body: RumaInline<get_filter::v3::Request>,
 ) -> Result<get_filter::v3::Response> {
 	services
 		.users

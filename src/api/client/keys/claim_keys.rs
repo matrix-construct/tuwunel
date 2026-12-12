@@ -23,7 +23,7 @@ use tuwunel_service::{
 };
 
 use super::{FailureMap, federation_failures, federation_opts};
-use crate::Ruma;
+use crate::RumaInline;
 
 #[derive(Default)]
 struct Claims {
@@ -43,7 +43,7 @@ type OneTimeKeyMap = BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, OneTimeKeys>>
 /// Claims one-time keys
 pub(crate) async fn claim_keys_route(
 	State(services): State<crate::State>,
-	body: Ruma<claim_keys::v3::Request>,
+	body: RumaInline<claim_keys::v3::Request>,
 ) -> Result<claim_keys::v3::Response> {
 	claim_keys_helper(&services, &body.one_time_keys).await
 }

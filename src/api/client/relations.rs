@@ -31,7 +31,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{Services, rooms::pdu_metadata::RequesterQuery};
 
-use crate::{Ruma, is_ignored_pdu};
+use crate::{RumaInline, is_ignored_pdu};
 
 /// The next level's targets and the events retained so far in a recursive walk.
 type Level = (Vec<PduCount>, Vec<(PduCount, Pdu)>);
@@ -55,7 +55,7 @@ const RECURSION_DEPTH: u32 = 3;
 /// # `GET /_matrix/client/r0/rooms/{roomId}/relations/{eventId}/{relType}/{eventType}`
 pub(crate) async fn get_relating_events_with_rel_type_and_event_type_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_relating_events_with_rel_type_and_event_type::v1::Request>,
+	body: RumaInline<get_relating_events_with_rel_type_and_event_type::v1::Request>,
 ) -> Result<get_relating_events_with_rel_type_and_event_type::v1::Response> {
 	paginate_relations_with_filter(
 		&services,
@@ -82,7 +82,7 @@ pub(crate) async fn get_relating_events_with_rel_type_and_event_type_route(
 /// # `GET /_matrix/client/r0/rooms/{roomId}/relations/{eventId}/{relType}`
 pub(crate) async fn get_relating_events_with_rel_type_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_relating_events_with_rel_type::v1::Request>,
+	body: RumaInline<get_relating_events_with_rel_type::v1::Request>,
 ) -> Result<get_relating_events_with_rel_type::v1::Response> {
 	paginate_relations_with_filter(
 		&services,
@@ -109,7 +109,7 @@ pub(crate) async fn get_relating_events_with_rel_type_route(
 /// # `GET /_matrix/client/r0/rooms/{roomId}/relations/{eventId}`
 pub(crate) async fn get_relating_events_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_relating_events::v1::Request>,
+	body: RumaInline<get_relating_events::v1::Request>,
 ) -> Result<Response> {
 	paginate_relations_with_filter(
 		&services,

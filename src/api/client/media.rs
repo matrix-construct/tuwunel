@@ -24,12 +24,12 @@ use tuwunel_service::{
 	media::{Animate, CACHE_CONTROL_IMMUTABLE, CORP_CROSS_ORIGIN, Dim, MXC_LENGTH, Media},
 };
 
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, Ruma, RumaInline};
 
 /// # `GET /_matrix/client/v1/media/config`
 pub(crate) async fn get_media_config_route(
 	State(services): State<crate::State>,
-	_body: Ruma<get_media_config::v1::Request>,
+	_body: RumaInline<get_media_config::v1::Request>,
 ) -> Result<get_media_config::v1::Response> {
 	Ok(get_media_config::v1::Response {
 		upload_size: Some(ruma_from_usize(services.server.config.http.max_request_size)),
@@ -165,7 +165,7 @@ pub(crate) async fn create_content_async_route(
 pub(crate) async fn get_content_thumbnail_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_content_thumbnail::v1::Request>,
+	body: RumaInline<get_content_thumbnail::v1::Request>,
 ) -> Result<get_content_thumbnail::v1::Response> {
 	let user = body.sender_user();
 
@@ -203,7 +203,7 @@ pub(crate) async fn get_content_thumbnail_route(
 pub(crate) async fn get_content_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_content::v1::Request>,
+	body: RumaInline<get_content::v1::Request>,
 ) -> Result<get_content::v1::Response> {
 	let mxc = Mxc {
 		server_name: &body.server_name,
@@ -237,7 +237,7 @@ pub(crate) async fn get_content_route(
 pub(crate) async fn get_content_as_filename_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_content_as_filename::v1::Request>,
+	body: RumaInline<get_content_as_filename::v1::Request>,
 ) -> Result<get_content_as_filename::v1::Response> {
 	let mxc = Mxc {
 		server_name: &body.server_name,
@@ -271,7 +271,7 @@ pub(crate) async fn get_content_as_filename_route(
 pub(crate) async fn get_media_preview_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<get_media_preview::v1::Request>,
+	body: RumaInline<get_media_preview::v1::Request>,
 ) -> Result<get_media_preview::v1::Response> {
 	let sender_user = body.sender_user();
 

@@ -6,7 +6,7 @@ use ruma::api::client::backup::{
 use tuwunel_core::{Result, err};
 
 use super::{get_count_etag, validate_algorithm_shape};
-use crate::Ruma;
+use crate::{Ruma, RumaInline};
 
 /// # `POST /_matrix/client/r0/room_keys/version`
 ///
@@ -31,7 +31,7 @@ pub(crate) async fn create_backup_version_route(
 /// Get information about the latest backup version.
 pub(crate) async fn get_latest_backup_info_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_latest_backup_info::v3::Request>,
+	body: RumaInline<get_latest_backup_info::v3::Request>,
 ) -> Result<get_latest_backup_info::v3::Response> {
 	let (version, algorithm) = services
 		.key_backups

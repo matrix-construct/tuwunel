@@ -12,7 +12,7 @@ use ruma::{
 use tuwunel_core::{Err, Result, err, utils::BoolExt};
 use tuwunel_service::{Services, presence::Ping, profile::Propagation};
 
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, Ruma, RumaInline};
 
 /// Resolve a `PropagateTo` request value against the server default.
 ///
@@ -34,7 +34,7 @@ pub(super) fn resolve_propagation(propagate_to: &PropagateTo) -> Propagation {
 ///   fetch profile over federation.
 pub(crate) async fn get_profile_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_profile::v3::Request>,
+	body: RumaInline<get_profile::v3::Request>,
 ) -> Result<get_profile::v3::Response> {
 	shared_rooms_check(&services, &body, &body.user_id).await?;
 
@@ -70,7 +70,7 @@ pub(crate) async fn get_profile_route(
 ///   before Matrix 1.16; other unset fields are a 404 per MSC4133.
 pub(crate) async fn get_profile_field_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_profile_field::v3::Request>,
+	body: RumaInline<get_profile_field::v3::Request>,
 ) -> Result<GetProfileFieldResponse> {
 	shared_rooms_check(&services, &body, &body.user_id).await?;
 
@@ -217,7 +217,11 @@ pub(crate) async fn delete_profile_field_route(
 ///
 /// Appservices and a user reading their own profile are exempt. The refusal
 /// precedes the existence check, so it discloses nothing about the profile.
-async fn shared_rooms_check<T>(services: &Services, body: &Ruma<T>, user_id: &UserId) -> Result
+async fn shared_rooms_check<T, const ADMIN: bool, const BOXED: bool>(
+	services: &Services,
+	body: &Ruma<T, ADMIN, BOXED>,
+	user_id: &UserId,
+) -> Result
 where
 	T: Sync,
 {

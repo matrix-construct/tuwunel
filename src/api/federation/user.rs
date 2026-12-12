@@ -23,14 +23,14 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/user/devices/{userId}`
 ///
 /// Gets information on all devices of the user.
 pub(crate) async fn get_devices_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_devices::v1::Request>,
+	body: RumaInline<get_devices::v1::Request>,
 ) -> Result<get_devices::v1::Response> {
 	let user_id = &body.user_id;
 	if !services.globals.user_is_local(user_id) {
@@ -110,7 +110,7 @@ pub(crate) async fn get_devices_route(
 /// Gets devices and identity keys for the given users.
 pub(crate) async fn get_keys_route(
 	State(services): State<crate::State>,
-	mut body: Ruma<get_keys::v1::Request>, // origin borrowed while the map moves
+	mut body: RumaInline<get_keys::v1::Request>, // origin borrowed while the map moves
 ) -> Result<get_keys::v1::Response> {
 	if body
 		.device_keys
@@ -148,7 +148,7 @@ pub(crate) async fn get_keys_route(
 /// Claims one-time keys.
 pub(crate) async fn claim_keys_route(
 	State(services): State<crate::State>,
-	mut body: Ruma<claim_keys::v1::Request>, // origin borrowed while the map moves
+	mut body: RumaInline<claim_keys::v1::Request>, // origin borrowed while the map moves
 ) -> Result<claim_keys::v1::Response> {
 	if body
 		.one_time_keys

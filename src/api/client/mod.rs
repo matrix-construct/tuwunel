@@ -3,7 +3,7 @@
 
 use log as _;
 use ruma::UserId;
-use tuwunel_api::router::{self, ClientIp, Ruma, RumaResponse, State};
+use tuwunel_api::router::{self, ClientIp, Ruma, RumaInline, RumaResponse, State};
 use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
 
 pub(crate) mod account;

@@ -10,7 +10,7 @@ use ruma::{
 };
 use tuwunel_core::Result;
 
-use crate::Ruma;
+use crate::{Ruma, RumaInline};
 
 /// # `PUT /_matrix/client/r0/user/{userId}/rooms/{roomId}/tags/{tag}`
 ///
@@ -55,7 +55,7 @@ pub(crate) async fn delete_tag_route(
 /// - Gets the tag event of the room account data.
 pub(crate) async fn get_tags_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_tags::v3::Request>,
+	body: RumaInline<get_tags::v3::Request>,
 ) -> Result<get_tags::v3::Response> {
 	let sender_user = body.sender_user();
 

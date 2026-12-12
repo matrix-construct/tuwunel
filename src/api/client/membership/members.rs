@@ -16,7 +16,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount};
 
-use crate::Ruma;
+use crate::{Ruma, RumaInline};
 
 /// Lists the room's member events at the current state or a token's snapshot.
 ///
@@ -26,7 +26,7 @@ use crate::Ruma;
 /// extends past their departure.
 pub(crate) async fn get_member_events_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_member_events::v3::Request>,
+	body: RumaInline<get_member_events::v3::Request>,
 ) -> Result<get_member_events::v3::Response> {
 	let denied = "You aren't a member of the room and weren't previously a member of the room.";
 

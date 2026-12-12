@@ -2,14 +2,14 @@ use axum::extract::State;
 use ruma::api::client::room::get_event_by_timestamp::v1;
 use tuwunel_core::{Err, Result, utils::result::NotFound};
 
-use crate::router::Ruma;
+use crate::router::RumaInline;
 
 /// # `GET /_matrix/client/v1/rooms/{roomId}/timestamp_to_event`
 ///
 /// Get the ID of the event closest to the given timestamp.
 pub(crate) async fn get_event_by_timestamp_route(
 	State(services): State<crate::State>,
-	body: Ruma<v1::Request>,
+	body: RumaInline<v1::Request>,
 ) -> Result<v1::Response> {
 	let sender_user = body.sender_user();
 	let room_id = &body.room_id;

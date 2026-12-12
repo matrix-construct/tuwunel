@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tuwunel_core::{Err, Result, err};
 
 use super::{assert_account_data_owner, is_empty_content};
-use crate::Ruma;
+use crate::RumaInline;
 
 #[derive(Deserialize)]
 struct ExtractGlobalEventContent {
@@ -19,7 +19,7 @@ struct ExtractGlobalEventContent {
 /// Gets some account data for the sender user.
 pub(crate) async fn get_global_account_data_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_global_account_data::v3::Request>,
+	body: RumaInline<get_global_account_data::v3::Request>,
 ) -> Result<get_global_account_data::v3::Response> {
 	let sender_user = body.sender_user();
 

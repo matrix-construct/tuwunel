@@ -39,7 +39,7 @@ pub(crate) use self::{
 	token::login_token_route,
 };
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, Ruma, RumaInline};
 
 /// # `GET /_matrix/client/v3/login`
 ///
@@ -49,7 +49,7 @@ use crate::{ClientIp, Ruma};
 pub(crate) async fn get_login_types_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	_body: Ruma<get_login_types::v3::Request>,
+	_body: RumaInline<get_login_types::v3::Request>,
 ) -> Result<get_login_types::v3::Response> {
 	let get_login_token = services
 		.config

@@ -3,7 +3,7 @@ use futures::StreamExt;
 use ruma::api::client::room::aliases;
 use tuwunel_core::{Err, Result};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/aliases`
 ///
@@ -13,7 +13,7 @@ use crate::Ruma;
 ///   `history_visibility` is world readable in the room
 pub(crate) async fn get_room_aliases_route(
 	State(services): State<crate::State>,
-	body: Ruma<aliases::v3::Request>,
+	body: RumaInline<aliases::v3::Request>,
 ) -> Result<aliases::v3::Response> {
 	let sender_user = body.sender_user();
 

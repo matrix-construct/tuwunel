@@ -38,7 +38,7 @@ use tuwunel_service::{
 };
 
 use super::visibility_filter;
-use crate::{Ruma, utils::is_ignored_sender};
+use crate::{RumaInline, utils::is_ignored_sender};
 
 /// Shared inputs for [`get_messages`], the pagination core behind both the
 /// client-server `/messages` route and the admin room-messages endpoint.
@@ -108,7 +108,7 @@ const LIMIT_DEFAULT: usize = 10;
 ///   where the user was joined, depending on `history_visibility`)
 pub(crate) async fn get_message_events_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_message_events::v3::Request>,
+	body: RumaInline<get_message_events::v3::Request>,
 ) -> Result<get_message_events::v3::Response> {
 	get_messages(&services, MessagesArgs {
 		room_id: &body.room_id,

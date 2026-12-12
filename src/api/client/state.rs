@@ -32,7 +32,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{Services, membership::RemoteInvite, profile::check_member_content};
 
-use crate::{Ruma, RumaResponse, utils::invite_check, with_membership};
+use crate::{Ruma, RumaInline, RumaResponse, utils::invite_check, with_membership};
 
 /// # `PUT /_matrix/client/*/rooms/{roomId}/state/{eventType}/{stateKey}`
 ///
@@ -119,7 +119,7 @@ pub(crate) async fn get_state_events_route(
 /// left the room, and otherwise only while its history visibility admits them.
 pub(crate) async fn get_state_events_for_key_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_state_event_for_key::v3::Request>,
+	body: RumaInline<get_state_event_for_key::v3::Request>,
 ) -> Result<get_state_event_for_key::v3::Response> {
 	let sender_user = body.sender_user();
 
@@ -191,7 +191,7 @@ pub(crate) async fn get_state_events_for_key_route(
 /// left the room, and otherwise only while its history visibility admits them.
 pub(crate) async fn get_state_events_for_empty_key_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_state_event_for_key::v3::Request>,
+	body: RumaInline<get_state_event_for_key::v3::Request>,
 ) -> Result<RumaResponse<get_state_event_for_key::v3::Response>> {
 	get_state_events_for_key_route(State(services), body)
 		.await

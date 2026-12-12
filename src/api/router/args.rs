@@ -38,9 +38,11 @@ type PathArgs<'a> = SmallVec<[&'a str; 8]>;
 /// Extracts a typed Ruma request and its authentication context.
 ///
 /// Administrator-only routes defer JSON errors until authorization succeeds.
-/// Ordinary routes reject malformed JSON before authentication.
+/// Ordinary routes reject malformed JSON before authentication. A route that is
+/// not `BOXED` keeps its request future unboxed when debug assertions are
+/// disabled.
 #[derive(Debug)]
-pub struct Args<T, const ADMIN: bool = false> {
+pub struct Args<T, const ADMIN: bool = false, const BOXED: bool = true> {
 	/// Request struct body
 	pub body: T,
 
@@ -71,13 +73,19 @@ pub struct Args<T, const ADMIN: bool = false> {
 /// Routes opt in through this alias; the default extractor retains its ordering.
 pub type ArgsAdmin<T> = Args<T, true>;
 
+/// Keeps a high-rate route's request future unboxed when debug assertions are off.
+///
+/// Every other route shares one routing stack behind a box, which costs an
+/// allocation per request and saves compiling a stack per route.
+pub type ArgsInline<T> = Args<T, false, false>;
+
 /// Returns the user authenticated for a route requiring a user identity.
 ///
 /// Panics if the endpoint's authentication scheme did not identify a user.
 #[implement(
 	Args,
-	generics = "<T, const ADMIN: bool>",
-	params = "<T, ADMIN>"
+	generics = "<T, const ADMIN: bool, const BOXED: bool>",
+	params = "<T, ADMIN, BOXED>"
 )]
 #[inline]
 pub fn sender_user(&self) -> &UserId {
@@ -91,8 +99,8 @@ pub fn sender_user(&self) -> &UserId {
 /// Panics if the endpoint's authentication scheme did not identify a server.
 #[implement(
 	Args,
-	generics = "<T, const ADMIN: bool>",
-	params = "<T, ADMIN>"
+	generics = "<T, const ADMIN: bool, const BOXED: bool>",
+	params = "<T, ADMIN, BOXED>"
 )]
 #[inline]
 pub fn origin(&self) -> &ServerName {
@@ -106,8 +114,8 @@ pub fn origin(&self) -> &ServerName {
 /// User authentication alone does not guarantee a device identity.
 #[implement(
 	Args,
-	generics = "<T, const ADMIN: bool>",
-	params = "<T, ADMIN>"
+	generics = "<T, const ADMIN: bool, const BOXED: bool>",
+	params = "<T, ADMIN, BOXED>"
 )]
 #[inline]
 pub fn sender_device(&self) -> Result<&DeviceId> {
@@ -116,7 +124,7 @@ pub fn sender_device(&self) -> Result<&DeviceId> {
 		.ok_or(err!(Request(Forbidden("user must be authenticated and device identified"))))
 }
 
-impl<T, const ADMIN: bool> Deref for Args<T, ADMIN>
+impl<T, const ADMIN: bool, const BOXED: bool> Deref for Args<T, ADMIN, BOXED>
 where
 	T: Sync,
 {
@@ -125,7 +133,7 @@ where
 	fn deref(&self) -> &Self::Target { &self.body }
 }
 
-impl<T, const ADMIN: bool> FromRequest<State, Body> for Args<T, ADMIN>
+impl<T, const ADMIN: bool, const BOXED: bool> FromRequest<State, Body> for Args<T, ADMIN, BOXED>
 where
 	T: IncomingRequest + Debug + Send + Sync + 'static,
 	T::Authentication: AuthDispatch,
@@ -267,13 +275,13 @@ where
 /// parses from the content its X-Matrix signature was checked against.
 ///
 /// Transfers the original HTTP parts without cloning headers or the URI.
-fn make_args<T, const ADMIN: bool>(
+fn make_args<T, const ADMIN: bool, const BOXED: bool>(
 	services: &Services,
 	request: Request,
 	json_body: Option<CanonicalJsonValue>,
 	auth: Auth,
 	route: TypeId,
-) -> Result<Args<T, ADMIN>>
+) -> Result<Args<T, ADMIN, BOXED>>
 where
 	T: IncomingRequest,
 {

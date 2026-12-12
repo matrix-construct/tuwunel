@@ -19,7 +19,7 @@ use tuwunel_matrix::{Event, PduCount};
 use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
 
 use super::visibility_filter;
-use crate::{Ruma, utils::sync_deadline};
+use crate::{RumaInline, utils::sync_deadline};
 
 const EVENT_LIMIT: usize = 50;
 
@@ -36,7 +36,7 @@ struct Listen<'a> {
 /// GET `/_matrix/client/v3/events`
 pub(crate) async fn events_route(
 	State(services): State<crate::State>,
-	body: Ruma<Request>,
+	body: RumaInline<Request>,
 ) -> Result<Response> {
 	let sender_user = body.sender_user();
 

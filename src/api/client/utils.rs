@@ -113,7 +113,10 @@ pub(crate) fn txnid_event_id(response: &[u8]) -> Result<OwnedEventId> {
 ///
 /// A request on an appservice's own token is never a guest's, whichever user
 /// it acts as.
-pub(crate) async fn sender_is_guest<T>(services: &Services, body: &Ruma<T>) -> bool
+pub(crate) async fn sender_is_guest<T, const ADMIN: bool, const BOXED: bool>(
+	services: &Services,
+	body: &Ruma<T, ADMIN, BOXED>,
+) -> bool
 where
 	T: Sync,
 {

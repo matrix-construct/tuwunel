@@ -10,7 +10,7 @@ use tuwunel_core::{Err, Result, debug, err};
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
 
-use crate::Ruma;
+use crate::{Ruma, RumaInline};
 
 /// # `PUT /_matrix/client/v3/directory/room/{roomAlias}`
 ///
@@ -93,7 +93,7 @@ pub(crate) async fn delete_alias_route(
 /// Resolve an alias locally or over federation.
 pub(crate) async fn get_alias_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_alias::v3::Request>,
+	body: RumaInline<get_alias::v3::Request>,
 ) -> Result<get_alias::v3::Response> {
 	let room_alias = body.body.room_alias;
 

@@ -25,7 +25,7 @@ use tuwunel_matrix::{PduCount, PduEvent};
 use tuwunel_service::Services;
 
 use super::AccessCheck;
-use crate::Ruma;
+use crate::RumaInline;
 
 type Candidate = Result<Option<CanonicalJsonObject>>;
 type Pending = VecDeque<OwnedEventId>;
@@ -43,7 +43,7 @@ const LIMIT_DEFAULT: usize = 50;
 /// history visibility allows.
 pub(crate) async fn get_backfill_route(
 	State(services): State<crate::State>,
-	ref body: Ruma<get_backfill::v1::Request>,
+	ref body: RumaInline<get_backfill::v1::Request>,
 ) -> Result<get_backfill::v1::Response> {
 	AccessCheck {
 		services: &services,
@@ -202,7 +202,7 @@ async fn preceding_count(
 /// soft-failed event.
 async fn next_event<Walk>(
 	services: &Services,
-	body: &Ruma<get_backfill::v1::Request>,
+	body: &RumaInline<get_backfill::v1::Request>,
 	walk: &mut Walk,
 	pending: &mut Pending,
 	found: &mut Found,

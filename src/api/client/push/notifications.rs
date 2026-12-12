@@ -10,7 +10,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduId};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/notifications/`
 ///
@@ -18,7 +18,7 @@ use crate::Ruma;
 /// notified about.
 pub(crate) async fn get_notifications_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_notifications::v3::Request>,
+	body: RumaInline<get_notifications::v3::Request>,
 ) -> Result<get_notifications::v3::Response> {
 	use get_notifications::v3::Notification;
 

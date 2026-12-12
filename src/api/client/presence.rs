@@ -8,14 +8,14 @@ use ruma::{
 };
 use tuwunel_core::{Err, Result, err};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `PUT /_matrix/client/r0/presence/{userId}/status`
 ///
 /// Sets the presence state of the sender user.
 pub(crate) async fn set_presence_route(
 	State(services): State<crate::State>,
-	body: Ruma<set_presence::v3::Request>,
+	body: RumaInline<set_presence::v3::Request>,
 ) -> Result<set_presence::v3::Response> {
 	if !services.config.presence.allow_local {
 		return Err!(Request(Forbidden("Presence is disabled on this server")));
@@ -44,7 +44,7 @@ pub(crate) async fn set_presence_route(
 /// defaults to offline for self or a known local user after authorization.
 pub(crate) async fn get_presence_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_presence::v3::Request>,
+	body: RumaInline<get_presence::v3::Request>,
 ) -> Result<Response> {
 	if !services.config.presence.allow_local {
 		return Err!(Request(Forbidden("Presence is disabled on this server",)));

@@ -34,7 +34,7 @@ use tuwunel_service::{
 };
 
 use crate::{
-	Ruma, is_ignored_pdu,
+	RumaInline, is_ignored_pdu,
 	message::{
 		add_membership_unsigned, event_filter, event_filters, ignored_filter,
 		lazy_loading_witness, related_by_filter, with_membership,
@@ -52,7 +52,7 @@ const LIMIT_DEFAULT: usize = 10;
 ///   if the user was joined, depending on history_visibility)
 pub(crate) async fn get_context_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_context::v3::Request>,
+	body: RumaInline<get_context::v3::Request>,
 ) -> Result<get_context::v3::Response> {
 	event_context(&services, ContextArgs {
 		room_id: &body.room_id,

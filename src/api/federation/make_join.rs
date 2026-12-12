@@ -19,14 +19,14 @@ use tuwunel_matrix::{RoomVersionRules, pdu::PduBuilder, room_version};
 use tuwunel_service::Services;
 
 use super::utils::{lock_known_room, require_known_room};
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/make_join/{roomId}/{userId}`
 ///
 /// Creates a join template.
 pub(crate) async fn create_join_event_template_route(
 	State(services): State<crate::State>,
-	body: Ruma<prepare_join_event::v1::Request>,
+	body: RumaInline<prepare_join_event::v1::Request>,
 ) -> Result<prepare_join_event::v1::Response> {
 	require_known_room(&services, &body.room_id, body.origin()).await?;
 

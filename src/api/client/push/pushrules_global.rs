@@ -10,7 +10,7 @@ use ruma::{
 };
 use tuwunel_core::{Result, err};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/pushrules/global/`
 ///
@@ -19,7 +19,7 @@ use crate::Ruma;
 /// This appears to be the exact same as `GET /_matrix/client/r0/pushrules/`.
 pub(crate) async fn get_pushrules_global_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_pushrules_global_scope::v3::Request>,
+	body: RumaInline<get_pushrules_global_scope::v3::Request>,
 ) -> Result<get_pushrules_global_scope::v3::Response> {
 	let sender_user = body.sender_user();
 

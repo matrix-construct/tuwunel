@@ -2,7 +2,7 @@
 #![cfg_attr(not(tuwunel_strict_depth), recursion_limit = "256")]
 
 use log as _;
-use tuwunel_api::router::{self, ClientIp, Ruma, State};
+use tuwunel_api::router::{self, ClientIp, Ruma, RumaInline, State};
 
 pub(crate) mod backfill;
 pub(crate) mod event;

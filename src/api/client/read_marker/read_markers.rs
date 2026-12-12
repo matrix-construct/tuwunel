@@ -12,7 +12,7 @@ use tuwunel_service::presence::Ping;
 use super::{
 	ensure_receipt_visible, reset_and_refresh_badge, set_fully_read, set_private_marker,
 };
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, RumaInline};
 
 /// # `POST /_matrix/client/r0/rooms/{roomId}/read_markers`
 ///
@@ -24,7 +24,7 @@ use crate::{ClientIp, Ruma};
 pub(crate) async fn set_read_marker_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<set_read_marker::v3::Request>,
+	body: RumaInline<set_read_marker::v3::Request>,
 ) -> Result<set_read_marker::v3::Response> {
 	let sender_user = body.sender_user();
 

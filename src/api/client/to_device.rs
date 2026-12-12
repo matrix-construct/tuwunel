@@ -20,7 +20,7 @@ use tuwunel_core::{
 };
 use tuwunel_service::{sending::EduBuf, users::device::MAX_DEVICE_ID_LENGTH};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// Recipient devices of one `AllDevices` to-device send paired with their
 /// inbox counts.
@@ -38,7 +38,7 @@ const MAX_CONTENT_BYTES: usize = 65_536;
 /// Send a to-device event to a set of client devices.
 pub(crate) async fn send_event_to_device_route(
 	State(services): State<crate::State>,
-	body: Ruma<send_event_to_device::v3::Request>,
+	body: RumaInline<send_event_to_device::v3::Request>,
 ) -> Result<send_event_to_device::v3::Response> {
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();

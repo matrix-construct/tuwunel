@@ -9,7 +9,7 @@ use ruma::api::client::backup::{
 use tuwunel_core::{Result, err, utils::stream::IterStream};
 
 use super::format_count_etag;
-use crate::Ruma;
+use crate::{Ruma, RumaInline};
 
 /// # `PUT /_matrix/client/r0/room_keys/keys/{roomId}/{sessionId}`
 ///
@@ -41,7 +41,7 @@ pub(crate) async fn add_backup_keys_for_session_route(
 /// Retrieves a key from the backup.
 pub(crate) async fn get_backup_keys_for_session_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_backup_keys_for_session::v3::Request>,
+	body: RumaInline<get_backup_keys_for_session::v3::Request>,
 ) -> Result<get_backup_keys_for_session::v3::Response> {
 	let key_data = services
 		.key_backups

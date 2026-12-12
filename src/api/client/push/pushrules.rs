@@ -11,14 +11,14 @@ use ruma::{
 use tuwunel_core::{Result, err};
 use tuwunel_service::Services;
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/client/r0/pushrules/`
 ///
 /// Retrieves the push rules event for this user.
 pub(crate) async fn get_pushrules_all_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_pushrules_all::v3::Request>,
+	body: RumaInline<get_pushrules_all::v3::Request>,
 ) -> Result<get_pushrules_all::v3::Response> {
 	let sender_user = body.sender_user();
 

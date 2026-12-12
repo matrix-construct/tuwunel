@@ -5,7 +5,7 @@ use ruma::{
 use tuwunel_core::{Err, Result, debug, err, utils::result::NotFound};
 use tuwunel_service::Services;
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `POST /_matrix/client/r0/keys/upload`
 ///
@@ -16,7 +16,7 @@ use crate::Ruma;
 ///   existing keys?)
 pub(crate) async fn upload_keys_route(
 	State(services): State<crate::State>,
-	body: Ruma<upload_keys::v3::Request>,
+	body: RumaInline<upload_keys::v3::Request>,
 ) -> Result<upload_keys::v3::Response> {
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device()?;

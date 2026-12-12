@@ -8,14 +8,14 @@ use ruma::{
 };
 use tuwunel_core::{Err, Result, err};
 
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/query/directory`
 ///
 /// Resolve a room alias to a room id.
 pub(crate) async fn get_room_information_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_room_information::v1::Request>,
+	body: RumaInline<get_room_information::v1::Request>,
 ) -> Result<get_room_information::v1::Response> {
 	let room_id = services
 		.alias
@@ -53,7 +53,7 @@ pub(crate) async fn get_room_information_route(
 /// Gets information on a profile.
 pub(crate) async fn get_profile_information_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_profile_information::v1::Request>,
+	body: RumaInline<get_profile_information::v1::Request>,
 ) -> Result<get_profile_information::v1::Response> {
 	if !services
 		.server

@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::account::whoami;
 use tuwunel_core::{Err, Result};
 
-use crate::{Ruma, utils::sender_is_guest};
+use crate::{RumaInline, utils::sender_is_guest};
 
 /// # `GET _matrix/client/r0/account/whoami`
 ///
@@ -11,7 +11,7 @@ use crate::{Ruma, utils::sender_is_guest};
 /// Note: Also works for Application Services
 pub(crate) async fn whoami_route(
 	State(services): State<crate::State>,
-	body: Ruma<whoami::v3::Request>,
+	body: RumaInline<whoami::v3::Request>,
 ) -> Result<whoami::v3::Response> {
 	let sender_user = body.sender_user();
 

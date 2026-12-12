@@ -53,7 +53,7 @@ use tuwunel_service::{
 	users::DeviceListChange,
 };
 
-use crate::{ClientIp, Ruma};
+use crate::{ClientIp, RumaInline};
 
 type ResolvedMap = BTreeMap<OwnedEventId, Result>;
 type RoomsPdus = SmallVec<[RoomPdus; 1]>;
@@ -81,7 +81,7 @@ type Deliveries = SmallVec<[(OwnedDeviceId, u64); 1]>;
 pub(crate) async fn send_transaction_message_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	body: Ruma<send_transaction_message::v1::Request>,
+	body: RumaInline<send_transaction_message::v1::Request>,
 ) -> Result<send_transaction_message::v1::Response> {
 	if body.origin() != body.body.origin {
 		return Err!(Request(Forbidden(

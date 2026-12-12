@@ -4,7 +4,7 @@ use ruma::api::federation::event::get_room_state_ids;
 use tuwunel_core::Result;
 
 use super::utils::{state_at_event, walk_state_auth_chain};
-use crate::Ruma;
+use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/state_ids/{roomId}`
 ///
@@ -12,7 +12,7 @@ use crate::Ruma;
 /// event IDs.
 pub(crate) async fn get_room_state_ids_route(
 	State(services): State<crate::State>,
-	body: Ruma<get_room_state_ids::v1::Request>,
+	body: RumaInline<get_room_state_ids::v1::Request>,
 ) -> Result<get_room_state_ids::v1::Response> {
 	let (room_version, pdu_ids) =
 		state_at_event(&services, body.origin(), &body.room_id, &body.event_id).await?;
