@@ -16,6 +16,14 @@ use crate::RumaInline;
 ///   `timezone` over federation
 /// - An unset `displayname` or `avatar_url` is a 200 with the field omitted, as
 ///   before Matrix 1.16; other unset fields are a 404 per MSC4133.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		user_id = %body.user_id,
+		field = %body.field,
+	),
+)]
 pub(crate) async fn get_profile_field_route(
 	State(services): State<crate::State>,
 	body: RumaInline<Request>,

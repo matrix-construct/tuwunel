@@ -14,6 +14,13 @@ use crate::{ClientIp, Ruma};
 /// unstable `uk.tcpip.msc4133` path mounted for older clients.
 ///
 /// This also handles the avatar_url and displayname being updated.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%client,
+	),
+)]
 pub(crate) async fn set_profile_field_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,

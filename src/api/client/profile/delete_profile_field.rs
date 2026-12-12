@@ -11,6 +11,13 @@ use crate::{ClientIp, Ruma};
 /// Deletes the profile key-value field of a user, as per MSC4133.
 ///
 /// This also handles the avatar_url and displayname being updated.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%client,
+	),
+)]
 pub(crate) async fn delete_profile_field_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,

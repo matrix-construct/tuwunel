@@ -12,6 +12,13 @@ use crate::RumaInline;
 ///
 /// - If user is on another server and we do not have a local copy already,
 ///   fetch profile over federation.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		user_id = %body.user_id,
+	),
+)]
 pub(crate) async fn get_profile_route(
 	State(services): State<crate::State>,
 	body: RumaInline<Request>,
