@@ -446,15 +446,17 @@ async fn failed_sends_are_kept(
 	room: &RoomId,
 	alice_id: &UserId,
 ) -> Result {
-	let path = format!("rooms/{room}/send/m.room.message/fails?org.matrix.msc4140.delay=300");
+	let explicit = alice
+		.schedule_dedicated(room, "m.room.message", "explicit", &json!({ "body": "x" }))
+		.await?;
+
+	// Long enough that the sender is suspended before this falls due.
+	let path = format!("rooms/{room}/send/m.room.message/fails?org.matrix.msc4140.delay=3000");
 	let reply = alice
 		.put_json(&alice.url(&path), &json!({ "body": "x" }))
 		.await?;
 
 	let due = field(&reply, "delay_id")?;
-	let explicit = alice
-		.schedule_dedicated(room, "m.room.message", "explicit", &json!({ "body": "x" }))
-		.await?;
 
 	services
 		.users
