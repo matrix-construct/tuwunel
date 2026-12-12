@@ -34,7 +34,7 @@ pub use self::{
 	builder::{Builder, Builder as PduBuilder},
 	count::Count,
 	format::{
-		check::{check_room_id, check_rules},
+		check::{check_fields, check_room_id, check_rules, check_size},
 		from_incoming_federation, into_outgoing_federation, server_signatures,
 		with_only_server_signatures, with_server_signatures, with_unsigned,
 	},
@@ -190,8 +190,12 @@ pub type Content = Raw<CanonicalJsonObject, 112>;
 pub type Unsigned = Raw<CanonicalJsonObject, 112>;
 
 /// The [maximum size allowed] for a PDU.
+///
+/// The limit covers the complete event in canonical JSON, signatures included,
+/// and a PDU of exactly this size is allowed.
+///
 /// [maximum size allowed]: <https://spec.matrix.org/latest/client-server-api/#size-limits>
-pub const MAX_PDU_BYTES: usize = 65_535;
+pub const MAX_PDU_BYTES: usize = 65_536;
 
 pub use tuwunel_core::matrix::MAX_PREV_EVENTS;
 
@@ -229,9 +233,9 @@ impl Pdu {
 
 	/// Normalizes federation wire fields and validates PDU format and room ID.
 	///
-	/// Version-specific wire fields are converted to the stored representation
-	/// before these checks. Signature, content-hash, and authorization
-	/// validation remain the caller's responsibility.
+	/// Size is checked on receipt, before restoring IDs or collapsing references.
+	/// Signature, content-hash, and authorization validation remain the caller's
+	/// responsibility.
 	///
 	/// # Panics
 	///
@@ -243,8 +247,26 @@ impl Pdu {
 		json: CanonicalJsonObject,
 		rules: &RoomVersionRules,
 	) -> Result<(Self, CanonicalJsonObject)> {
+		check_size(&json)?;
+		Self::from_measured_federation(room_id, event_id, json, rules)
+	}
+
+	/// Normalizes and validates an event whose complete wire size was already checked.
+	///
+	/// Callers must measure before discarding unsigned data or redacting content.
+	///
+	/// # Panics
+	///
+	/// Panics under the same conditions as [`Self::from_object_federation`].
+	pub fn from_measured_federation(
+		room_id: &RoomId,
+		event_id: &EventId,
+		json: CanonicalJsonObject,
+		rules: &RoomVersionRules,
+	) -> Result<(Self, CanonicalJsonObject)> {
 		let json = from_incoming_federation(room_id, event_id, json, rules);
-		let pdu = Self::from_object_checked(json.clone(), rules)?;
+		check_fields(&json, &rules.event_format)?;
+		let pdu = Self::from_object(json.clone())?;
 		check_room_id(&pdu, room_id)?;
 
 		if rules

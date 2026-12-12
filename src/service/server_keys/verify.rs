@@ -13,7 +13,7 @@ use ruma::{
 };
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{Err, Result, err, implement};
-use tuwunel_matrix::{event::gen_event_id_canonical_json, room_version};
+use tuwunel_matrix::{event::gen_event_id_canonical_json, pdu::check_size, room_version};
 
 /// An event's derived ID, its stored form, and how it verified.
 ///
@@ -33,6 +33,7 @@ pub async fn validate_and_add_event_id_no_fetch(
 	room_version_id: &RoomVersionId,
 ) -> Result<Validated> {
 	let (event_id, value) = gen_event_id_canonical_json(pdu, room_version_id)?;
+	check_size(&value)?;
 	let room_version_rules = room_version::rules(room_version_id)?;
 
 	if !self

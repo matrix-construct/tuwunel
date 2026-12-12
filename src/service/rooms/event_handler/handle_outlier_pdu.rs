@@ -11,6 +11,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, PduEvent, StateKey,
+	pdu::check_size,
 	room::state::resolution::{AuthCheckOutcome, FetchEvent, FetchState, auth_check},
 	room_version,
 };
@@ -55,6 +56,8 @@ pub(super) async fn handle_outlier_pdu(
 	mut pdu_json: CanonicalJsonObject,
 ) -> Result<(PduEvent, CanonicalJsonObject)> {
 	debug!(?event_id, ?auth_events_known, %recursion_level, "handle outlier");
+
+	check_size(&pdu_json)?;
 
 	// 1. Remove unsigned field
 	pdu_json.remove("unsigned");
@@ -104,7 +107,7 @@ pub(super) async fn handle_outlier_pdu(
 	// convert to our PduEvent type.
 	let room_rules = room_version::rules(room_version)?;
 	let (event, pdu_json) =
-		PduEvent::from_object_federation(room_id, event_id, pdu_json, &room_rules)?;
+		PduEvent::from_measured_federation(room_id, event_id, pdu_json, &room_rules)?;
 
 	self.check_event_provenance(&event, &room_rules, Some(create_event_id))?;
 

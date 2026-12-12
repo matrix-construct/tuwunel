@@ -120,8 +120,9 @@ async fn verified_pdu(
 		.validate_and_add_event_id_no_fetch(pdu, room_version_id)
 		.await?;
 
-	let (pdu, value) = Pdu::from_object_federation(room_id, &event_id, value, room_version_rules)
-		.map_err(|error| err!("Invalid PDU {event_id}: {error}"))?;
+	let (pdu, value) =
+		Pdu::from_measured_federation(room_id, &event_id, value, room_version_rules)
+			.map_err(|error| err!("Invalid PDU {event_id}: {error}"))?;
 
 	Ok((event_id, pdu, value, verified))
 }

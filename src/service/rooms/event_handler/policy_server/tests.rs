@@ -21,7 +21,7 @@ use tuwunel_core::{
 	utils::{result::NotFound, time::now_secs},
 };
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
-use tuwunel_matrix::pdu::PduEvent;
+use tuwunel_matrix::pdu::{PduEvent, into_outgoing_federation};
 
 use super::{
 	FetchOutcome, NoVerdict, POLICY_REFUSAL_TTL, PolicyCheck, PolicySigState, Removal,
@@ -126,6 +126,83 @@ fn a_verified_signature_is_folded_in() {
 			Some(vector.signature.clone())
 		);
 	}
+}
+
+fn boundary_event(
+	stored: &CanonicalJsonObject,
+	via: &ServerName,
+	signature: &str,
+	room_version: &RoomVersionId,
+	target: usize,
+) -> (CanonicalJsonObject, CanonicalJsonObject) {
+	let padded = |mut event: CanonicalJsonObject, len| {
+		event.insert("padding".into(), CanonicalJsonValue::String("x".repeat(len)));
+		event
+	};
+
+	let signed = |mut event: CanonicalJsonObject| {
+		insert_policy_signature(&mut event, via, signature.to_owned());
+		event
+	};
+
+	let size = |event| {
+		let wire = into_outgoing_federation(event, room_version);
+
+		to_vec(&wire).expect("federation event").len()
+	};
+
+	let base = size(signed(padded(stored.clone(), 0)));
+	let padding = target
+		.checked_sub(base)
+		.expect("fixture fits before padding");
+
+	let event = padded(stored.clone(), padding);
+	let expected = signed(event.clone());
+
+	assert!(size(event.clone()) <= 65_536);
+	assert_eq!(size(expected.clone()), target);
+	(event, expected)
+}
+
+#[tokio::test]
+async fn inbound_policy_signature_must_fit() -> Result {
+	let config = Figment::new().merge(("rooms.policy_server.fail_open", true));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let fixtures = signature_fixtures();
+	let [SignatureVector { room_version, signature, pdu }, _] = fixtures.vectors;
+
+	for (target, event_id) in [(65_536, event_id!("$fits")), (65_537, event_id!("$over"))] {
+		let stored = stored_copy(pdu.clone(), event_id);
+		let (original, signed) =
+			boundary_event(&stored, &fixtures.via, &signature, &room_version, target);
+
+		services
+			.timeline
+			.add_pdu_outlier(event_id, &original);
+
+		let outcome = FetchOutcome::Signed(signature.clone());
+		let (settled, check) =
+			settle_and_store(services, event_id, original.clone(), outcome).await;
+
+		let served = services.timeline.get_pdu_json(event_id).await?;
+
+		let expected = if target == 65_536 {
+			assert!(matches!(check, PolicyCheck::Pass));
+			signed
+		} else {
+			assert!(matches!(check, PolicyCheck::NoVerdict));
+			original
+		};
+
+		assert_eq!(settled, expected, "caller at {target} bytes");
+		assert_eq!(served, expected, "outlier at {target} bytes");
+	}
+
+	Ok(())
 }
 
 #[test]
@@ -476,7 +553,8 @@ fn settle(
 	via: &ServerName,
 	outcome: FetchOutcome,
 ) -> (CanonicalJsonObject, bool) {
-	let changed = settle_signature(&mut pdu, via, outcome);
+	let changed =
+		settle_signature(&mut pdu, via, &RoomVersionId::V11, outcome).expect("small event");
 
 	(pdu, changed)
 }
@@ -504,7 +582,7 @@ async fn a_settled_signature_skips_an_event_in_the_timeline() -> Result {
 
 	let accepted = services.timeline.get_pdu_json(&event_id).await?;
 	let signed = FetchOutcome::Signed("signed".into());
-	let settled = settle_and_store(services, &event_id, accepted.clone(), signed).await;
+	let (settled, _) = settle_and_store(services, &event_id, accepted.clone(), signed).await;
 	let outlier = services
 		.timeline
 		.outlier_pdu_exists(&event_id)
@@ -539,7 +617,7 @@ async fn a_settled_signature_is_stored_where_it_is_served() -> Result {
 	services.timeline.add_pdu_outlier(event_id, &pdu);
 
 	let unavailable = FetchOutcome::NoVerdict(NoVerdict::Unavailable);
-	let settled = settle_and_store(services, event_id, pdu, unavailable).await;
+	let (settled, _) = settle_and_store(services, event_id, pdu, unavailable).await;
 
 	let served = services.timeline.get_pdu_json(event_id).await?;
 	let kept = json!({"origin.example": {"ed25519:origin": "own"}});
@@ -550,22 +628,24 @@ async fn a_settled_signature_is_stored_where_it_is_served() -> Result {
 	Ok(())
 }
 
-/// Settles `pdu`'s `policy.example.org` signature through the service with
-/// `outcome`, returning the caller's settled copy.
 async fn settle_and_store(
 	services: &Services,
 	event_id: &EventId,
 	mut pdu: CanonicalJsonObject,
 	outcome: FetchOutcome,
-) -> CanonicalJsonObject {
-	let via = server_name!("policy.example.org");
-
-	services
+) -> (CanonicalJsonObject, PolicyCheck) {
+	let check = services
 		.event_handler
-		.settle_and_store(event_id, &mut pdu, via, outcome)
+		.settle_and_store(
+			event_id,
+			&mut pdu,
+			server_name!("policy.example.org"),
+			&RoomVersionId::V11,
+			outcome,
+		)
 		.await;
 
-	pdu
+	(pdu, check)
 }
 
 fn message_json(event_id: &EventId, sender: &UserId) -> Value {

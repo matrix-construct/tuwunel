@@ -43,7 +43,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	event::gen_event_id_canonical_json,
-	pdu::{Pdu, PduBuilder, check_rules},
+	pdu::{Pdu, PduBuilder, check_rules, into_outgoing_federation},
 	room::state::resolution::{self as state_res, AuthCheckOutcome, events::RoomCreateEvent},
 	room_version,
 };
@@ -411,7 +411,7 @@ async fn join_remote(
 		"Initialized room. Parsing join event..."
 	);
 	let (parsed_join_pdu, join_event) =
-		Pdu::from_object_federation(room_id, &event_id, join_event, &room_version_rules)?;
+		parse_join(room_id, &event_id, join_event, &room_version_id, &room_version_rules)?;
 
 	info!(
 		events = response
@@ -639,6 +639,18 @@ fn omitted_state_servers(
 		.filter(move |server| seen.insert(server.clone()))
 		.take(limit)
 		.collect()
+}
+
+fn parse_join(
+	room_id: &RoomId,
+	event_id: &EventId,
+	event: CanonicalJsonObject,
+	version: &RoomVersionId,
+	rules: &RoomVersionRules,
+) -> Result<(Pdu, CanonicalJsonObject)> {
+	let wire = into_outgoing_federation(event, version);
+
+	Pdu::from_object_federation(room_id, event_id, wire, rules)
 }
 
 fn merge_restricted_signature(

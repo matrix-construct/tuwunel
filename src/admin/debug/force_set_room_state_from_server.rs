@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
-	api::federation::event::get_room_state,
+	api::{error::ErrorKind, federation::event::get_room_state},
 };
 use tuwunel_core::{
-	Err, Result, err, info,
+	Err, Error, Result, err, info,
 	utils::{
 		IterStream,
 		result::LogErr,
@@ -87,7 +87,10 @@ pub(super) async fn force_set_room_state_from_server(
 		.iter()
 		.stream()
 		.wide_filter_map(async |pdu| {
-			let (event_id, value, _) = validate(pdu).await.ok()?;
+			let (event_id, value, _) = match validated(validate(pdu).await)? {
+				| Ok(event) => event,
+				| Err(error) => return Some(Err(error)),
+			};
 
 			ingest_state_pdu(self.services, &room_id, &event_id, value, &rules)
 				.await
@@ -127,6 +130,23 @@ pub(super) async fn force_set_room_state_from_server(
 		.await
 }
 
+fn validated<T>(result: Result<T>) -> Option<Result<T>> {
+	match result {
+		| Ok(event) => Some(Ok(event)),
+		| Err(error) if error.kind() == ErrorKind::TooLarge =>
+			Some(Err(invalid_pdu(None, &error))),
+		| Err(_) => None,
+	}
+}
+
+fn invalid_pdu(event_id: Option<&EventId>, error: &Error) -> Error {
+	err!(BadServerResponse(debug_error!(
+		?event_id,
+		?error,
+		"Invalid PDU in fetching remote room state PDUs response"
+	)))
+}
+
 async fn ingest_state_pdu(
 	services: &Services,
 	room_id: &RoomId,
@@ -134,14 +154,8 @@ async fn ingest_state_pdu(
 	value: CanonicalJsonObject,
 	rules: &RoomVersionRules,
 ) -> Result<Option<(u64, OwnedEventId)>> {
-	let invalid_pdu_err = |e| {
-		err!(BadServerResponse(debug_error!(
-			"Invalid PDU {event_id} in fetching remote room state PDUs response: {e:?}"
-		)))
-	};
-
-	let (pdu, value) = PduEvent::from_object_federation(room_id, event_id, value, rules)
-		.map_err(invalid_pdu_err)?;
+	let (pdu, value) = PduEvent::from_measured_federation(room_id, event_id, value, rules)
+		.map_err(|error| invalid_pdu(Some(event_id), &error))?;
 
 	services
 		.timeline
@@ -158,4 +172,20 @@ async fn ingest_state_pdu(
 		.await?;
 
 	Ok(Some((shortstatekey, pdu.event_id)))
+}
+
+#[cfg(test)]
+mod tests {
+	use tuwunel_core::{Err, Error, Result};
+
+	use super::validated;
+
+	#[test]
+	fn force_state_size_errors() {
+		let large: Result = Err!(Request(TooLarge("oversized")));
+		let invalid: Result = Err!(BadServerResponse("invalid signature"));
+
+		assert!(matches!(validated(large), Some(Err(Error::BadServerResponse(_)))));
+		assert!(validated(invalid).is_none());
+	}
 }

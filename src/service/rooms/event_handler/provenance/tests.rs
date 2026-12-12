@@ -1,11 +1,11 @@
-use std::{fmt::Debug, sync::Arc, time::Duration};
+use std::{fmt::Debug, iter::once, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	api::error::ErrorKind, event_id, events::StateEventType, room_id, server_name, user_id,
 };
-use serde_json::{Value, from_value, json};
+use serde_json::{Value, from_value, json, to_value, to_vec};
 use tokio::time::timeout;
 use tuwunel_core::{Error, Result, config::Figment, err};
 use tuwunel_matrix::{PduEvent, room_version::rules as room_version_rules};
@@ -486,4 +486,84 @@ fn assert_forbidden<T: Debug>(result: &Result<T>) {
 			.is_err_and(|error| matches!(error.kind(), ErrorKind::Forbidden)),
 		"{result:?}"
 	);
+}
+
+#[tokio::test]
+async fn signed_outlier_size_survives_promotion() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!size:localhost");
+	let ids = existing_room(services, room).await?;
+	let local = server_name!("localhost");
+	let (id, event) = sized_state(services, room, &ids, 65_536)?;
+	let (_, stored) = admit(services, local, room, &ids[0], &id, event).await?;
+
+	assert_eq!(stored["event_id"].as_str(), Some(id.as_str()));
+	assert!(services.timeline.pdu_exists(&id).await);
+
+	let restored = with_field(to_value(stored)?, "unsigned", json!({"age": 1}));
+
+	assert_forbidden(&promote(services, room, event_id!("$wrong"), &id, restored).await);
+
+	let (id, event) = sized_state(services, room, &ids, 65_537)?;
+	let result = admit(services, local, room, &ids[0], &id, event).await;
+
+	assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+	assert!(!services.timeline.pdu_exists(&id).await);
+	Ok(())
+}
+
+fn sized_state(
+	services: &Services,
+	room_id: &RoomId,
+	ids: &[OwnedEventId; 2],
+	len: usize,
+) -> Result<(OwnedEventId, Value)> {
+	let build = |pad| {
+		let state = StateEvent {
+			kind: "m.room.name",
+			state_key: "",
+			content: &Value::Object(
+				once(("name".into(), Value::String("a".repeat(pad)))).collect(),
+			),
+			auth_events: &[&ids[0], &ids[1]],
+		};
+
+		state_event(services, room_id, state)
+	};
+
+	let empty = to_vec(&build(0)?.1)?.len();
+	let event = build(len.checked_sub(empty).unwrap())?;
+
+	assert_eq!(to_vec(&event.1)?.len(), len);
+	Ok(event)
+}
+
+#[tokio::test]
+async fn received_size_precedes_discard() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!discard:localhost");
+	let ids = existing_room(services, room).await?;
+	let (id, event) = sized_state(services, room, &ids, 65_536)?;
+	let name = event["content"]["name"].as_str().unwrap();
+	let altered = with_field(event.clone(), "content", json!({"name": format!("{name}x")}));
+	let unsigned = with_field(event, "unsigned", json!({"age": 1}));
+
+	for oversized in [altered, unsigned] {
+		assert!(to_vec(&oversized)?.len() > 65_536);
+
+		let result =
+			admit(services, server_name!("localhost"), room, &ids[0], &id, oversized).await;
+
+		assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+	}
+
+	Ok(())
 }

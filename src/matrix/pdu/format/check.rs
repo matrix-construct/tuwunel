@@ -2,8 +2,8 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, ID_MAX_BYTES, RoomId, int,
 	room_version_rules::EventFormatRules,
 };
-use serde_json::to_string as to_json_string;
-use tuwunel_core::{Err, Result, err};
+use serde::Serialize;
+use tuwunel_core::{Err, Result, err, utils::json::serialized_len};
 
 use super::super::{MAX_AUTH_EVENTS, MAX_PDU_BYTES, MAX_PREV_EVENTS, Pdu};
 
@@ -47,14 +47,28 @@ pub fn check_room_id(pdu: &Pdu, room_id: &RoomId) -> Result {
 /// [size limits]: https://spec.matrix.org/latest/client-server-api/#size-limits
 /// [checks performed on receipt of a PDU]: https://spec.matrix.org/latest/server-server-api/#checks-performed-on-receipt-of-a-pdu
 pub fn check_rules(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Result {
-	// Check the PDU size, it must occur on the full PDU with signatures.
-	let json = to_json_string(&pdu)
+	check_size(pdu)?;
+	check_fields(pdu, rules)
+}
+
+/// Checks the canonical byte limit on a complete federation event including signatures.
+///
+/// Measure received objects before any field is discarded or restored.
+pub fn check_size<T: Serialize>(pdu: &T) -> Result {
+	let len = serialized_len(pdu)
 		.map_err(|e| err!(Request(BadJson("Failed to serialize canonical JSON: {e}"))))?;
 
-	if json.len() > MAX_PDU_BYTES {
+	if len > MAX_PDU_BYTES {
 		return Err!(Request(TooLarge("PDU is larger than maximum of {MAX_PDU_BYTES} bytes")));
 	}
 
+	Ok(())
+}
+
+/// Checks individual fields after normalization, without measuring storage bytes.
+///
+/// Callers admitting new events must check the complete federation size separately.
+pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Result {
 	// Check the presence, type and length of the `type` field.
 	let event_type = extract_required_string_field(pdu, "type")?;
 
@@ -211,11 +225,12 @@ mod tests {
 	use std::iter::repeat_n;
 
 	use ruma::{
-		CanonicalJsonObject, CanonicalJsonValue, int, room_version_rules::EventFormatRules,
+		CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, api::error::ErrorKind, event_id,
+		int, room_id, room_version_rules::EventFormatRules,
 	};
-	use serde_json::{from_value as from_json_value, json};
+	use serde_json::{from_value as from_json_value, json, to_string as to_json_string};
 
-	use super::check_rules as check_pdu_format;
+	use super::{Pdu, check_rules as check_pdu_format};
 
 	/// Construct a PDU valid for the event format of room v1.
 	fn pdu_v1() -> CanonicalJsonObject {
@@ -379,6 +394,76 @@ mod tests {
 		let long_string = repeat_n('a', 66_000).collect::<String>();
 		content.insert("big_data".into(), long_string.into());
 		check_pdu_format(&pdu, &EventFormatRules::V3).unwrap_err();
+	}
+
+	#[test]
+	fn federation_size_before_normalization() {
+		let room = room_id!("!UcYsUzyxTGDxLBEvLy:example.org");
+		let id = event_id!("$1234567890123456789012345678901234567890123");
+		let size = |pdu: &CanonicalJsonObject| to_json_string(pdu).unwrap().len();
+		let sized = |mut pdu: CanonicalJsonObject, len: usize| {
+			let content =
+				|pad| CanonicalJsonValue::Object([("key".into(), "a".repeat(pad).into())].into());
+
+			pdu.remove("unsigned");
+			pdu.insert("content".into(), content(0));
+			let pad = len.checked_sub(size(&pdu)).unwrap();
+
+			pdu.insert("content".into(), content(pad));
+			assert_eq!(size(&pdu), len);
+			pdu
+		};
+
+		let rules = RoomVersionId::V3.rules().unwrap();
+		let parse = |len| Pdu::from_object_federation(room, id, sized(pdu_v3(), len), &rules);
+		let (event, stored) = parse(65_536).unwrap();
+
+		assert_eq!(event.event_id, id);
+		assert_eq!(size(&stored), 65_594);
+		assert_eq!(parse(65_537).unwrap_err().kind(), ErrorKind::TooLarge);
+
+		let legacy = sized(pdu_v1(), 65_537);
+		let rules = RoomVersionId::V1.rules().unwrap();
+		let id = event_id!("$a4ecee13e2accdadf56c1025:example.com");
+		let error = Pdu::from_object_federation(room, id, legacy, &rules).unwrap_err();
+
+		assert_eq!(error.kind(), ErrorKind::TooLarge);
+	}
+
+	#[test]
+	fn check_pdu_format_pdu_size_limit() {
+		// The spec bounds the complete event at 65536 bytes, inclusive.
+		check_pdu_format(&pdu_v3_sized(65_536), &EventFormatRules::V3).unwrap();
+
+		let error = check_pdu_format(&pdu_v3_sized(65_537), &EventFormatRules::V3).unwrap_err();
+
+		assert_eq!(error.kind(), ErrorKind::TooLarge, "{error}");
+	}
+
+	/// Construct a v3 PDU whose canonical JSON is exactly `len` bytes.
+	///
+	/// `len` counts the whole serialized event, signatures included; the padding
+	/// is sized against an unpadded copy to reach it.
+	fn pdu_v3_sized(len: usize) -> CanonicalJsonObject {
+		let unpadded = to_json_string(&pdu_v3_padded(0)).unwrap().len();
+		let pdu = pdu_v3_padded(len.checked_sub(unpadded).unwrap());
+
+		assert_eq!(to_json_string(&pdu).unwrap().len(), len);
+		pdu
+	}
+
+	/// Construct a v3 PDU carrying `pad` bytes of padding in its content.
+	///
+	/// `pad` counts the padding string alone, not the serialized event.
+	fn pdu_v3_padded(pad: usize) -> CanonicalJsonObject {
+		let mut pdu = pdu_v3();
+
+		pdu.get_mut("content")
+			.and_then(CanonicalJsonValue::as_object_mut)
+			.unwrap()
+			.insert("big_data".into(), "a".repeat(pad).into());
+
+		pdu
 	}
 
 	#[test]

@@ -70,9 +70,10 @@ pub enum PolicyCheck {
 	/// refused the event. Soft-fail.
 	Invalid,
 
-	/// No valid signature could be obtained and the policy server gave no
-	/// verdict, which `fail_open` does not tolerate. Soft-fail an event received
-	/// live; backfill defers one until it is offered again.
+	/// The policy server gave no answer under strict policy, or the signed
+	/// event exceeded the size limit even under `fail_open`.
+	///
+	/// Live events soft-fail and backfill defers them until offered again.
 	NoVerdict,
 }
 
@@ -831,7 +832,8 @@ fn into_error(self, via: &ServerName) -> Error {
 /// MSC4284: verify the inbound PDU's policy server signature.
 ///
 /// Missing or invalid signatures are fetched again because the policy server's
-/// key may have rotated. A fetched signature is folded into the event.
+/// key may have rotated. A fetched signature is folded in only if the
+/// signed event fits the federation size limit.
 #[implement(super::Service)]
 #[tracing::instrument(name = "policy_verify_or_fetch", level = "debug", skip_all)]
 pub async fn verify_or_fetch_inbound_policy_signature<E>(
@@ -855,9 +857,9 @@ where
 
 /// MSC4284: fetch a missing or invalid inbound policy server signature.
 ///
-/// A valid signature is folded into `pdu_json` so it persists and federates
-/// onward. A refusal maps to `Invalid`, and a missing verdict to `NoVerdict`
-/// unless `fail_open` is set.
+/// A valid signature is folded into `pdu_json` only if the signed event fits.
+/// Overflow always yields `NoVerdict`. A refusal maps to `Invalid`, and a
+/// missing verdict to `NoVerdict` unless `fail_open` is set.
 #[implement(super::Service)]
 #[tracing::instrument(name = "policy_fetch_inbound", level = "debug", skip_all)]
 async fn fetch_inbound_policy_signature<E>(
@@ -884,51 +886,37 @@ where
 	let event_id = pdu.event_id();
 
 	if self.refusal_cached(event_id).await {
-		self.settle_and_store(event_id, pdu_json, &policy.via, FetchOutcome::Refused(None))
-			.await;
+		let outcome = FetchOutcome::Refused(None);
 
-		return PolicyCheck::Invalid;
+		return self
+			.settle_and_store(event_id, pdu_json, &policy.via, &room_version, outcome)
+			.await;
 	}
 
 	let outcome = self
 		.fetch_policy_signature(&policy, pdu_json, &room_version)
 		.await;
 
-	let fail_open = self
-		.services
-		.server
-		.config
-		.rooms
-		.policy_server
-		.fail_open;
+	if let FetchOutcome::Refused(remote) = &outcome {
+		warn!(
+			via = %policy.via,
+			%event_id,
+			room_id = %pdu.room_id(),
+			?remote,
+			"policy server refused to sign inbound PDU; soft-failing"
+		);
 
-	let check = inbound_check(&outcome, fail_open);
-
-	match &outcome {
-		| FetchOutcome::NoVerdict(_) => {},
-		| FetchOutcome::Signed(_) => {
-			debug!(via = %policy.via, %event_id, "folded inbound policy server signature");
-		},
-		| FetchOutcome::Refused(remote) => {
-			warn!(
-				via = %policy.via,
-				%event_id,
-				room_id = %pdu.room_id(),
-				?remote,
-				"policy server refused to sign inbound PDU; soft-failing"
-			);
-
-			self.cache_policy_refused(event_id);
-		},
+		self.cache_policy_refused(event_id);
 	}
 
-	self.settle_and_store(event_id, pdu_json, &policy.via, outcome)
-		.await;
-
-	check
+	self.settle_and_store(event_id, pdu_json, &policy.via, &room_version, outcome)
+		.await
 }
 
 /// Settles an incoming event's policy signature and stores the result.
+///
+/// A failed size check returns `NoVerdict` and leaves both copies intact
+/// regardless of `fail_open`.
 ///
 /// The caller's copy keeps a changed signature. It is written to the event's
 /// outlier row, the copy served while the event is soft-failed, unless the
@@ -943,9 +931,28 @@ async fn settle_and_store(
 	event_id: &EventId,
 	pdu_json: &mut CanonicalJsonObject,
 	via: &ServerName,
+	room_version: &RoomVersionId,
 	outcome: FetchOutcome,
-) {
-	if settle_signature(pdu_json, via, outcome) {
+) -> PolicyCheck {
+	let fail_open = self
+		.services
+		.server
+		.config
+		.rooms
+		.policy_server
+		.fail_open;
+
+	let check = inbound_check(&outcome, fail_open);
+	let signed = matches!(outcome, FetchOutcome::Signed(_));
+	let Ok(changed) = settle_signature(pdu_json, via, room_version, outcome) else {
+		return PolicyCheck::NoVerdict;
+	};
+
+	if signed {
+		debug!(%via, %event_id, "folded inbound policy server signature");
+	}
+
+	if changed {
 		self.services
 			.timeline
 			.add_outlier_unless_accepted(event_id, pdu_json)
@@ -953,26 +960,30 @@ async fn settle_and_store(
 			.log_err()
 			.ok();
 	}
+
+	check
 }
 
-/// Settles an incoming event's policy signature after asking for a new one,
-/// returning whether the event changed.
+/// Replaces a signature only if the signed event fits, returning whether the event changed.
 ///
-/// A valid signature replaces the event's own; any other outcome strips the
-/// event's own, since it was missing or failed verification.
+/// A refusal or missing answer strips the invalid signature. A failed size
+/// check leaves the original event intact.
 fn settle_signature(
 	pdu_json: &mut CanonicalJsonObject,
 	via: &ServerName,
+	room_version: &RoomVersionId,
 	outcome: FetchOutcome,
-) -> bool {
-	match outcome {
-		| FetchOutcome::Refused(_) | FetchOutcome::NoVerdict(_) =>
-			remove_policy_signature(pdu_json, via),
-		| FetchOutcome::Signed(signature) => {
-			insert_policy_signature(pdu_json, via, signature);
-			true
-		},
-	}
+) -> Result<bool> {
+	let FetchOutcome::Signed(signature) = outcome else {
+		return Ok(remove_policy_signature(pdu_json, via));
+	};
+
+	let mut candidate = pdu_json.clone();
+
+	insert_policy_signature(&mut candidate, via, signature);
+	tuwunel_matrix::pdu::check_size(&into_outgoing_federation(candidate.clone(), room_version))?;
+	*pdu_json = candidate;
+	Ok(true)
 }
 
 /// Maps the policy server's outcome on an incoming event to its check.

@@ -12,7 +12,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, PduEvent,
-	pdu::check_rules,
+	pdu::check_fields,
 	room::state::resolution::{AuthCheckOutcome, auth_check},
 	room_version,
 };
@@ -111,7 +111,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	let room_rules = room_version::rules(room_version)?;
 
 	trace!(format = ?room_rules.event_format, "Checking format");
-	check_rules(&pdu_json, &room_rules.event_format)?;
+	check_fields(&pdu_json, &room_rules.event_format)?;
 	self.check_event_provenance(&incoming_pdu, &room_rules, Some(create_event_id))?;
 
 	let Standing::Evaluate(cleared) = self

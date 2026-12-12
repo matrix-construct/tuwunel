@@ -4,20 +4,29 @@ use std::iter::empty;
 
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, OwnedServerName, RoomId, RoomVersionId, UserId,
-	api::error::ErrorKind,
+	api::{error::ErrorKind, federation::membership::create_join_event::v2::RoomState},
 	events::room::{
 		create::RoomCreateEventContent,
 		join_rules::{JoinRule, RoomJoinRulesEventContent},
 		member::{MembershipState, RoomMemberEventContent},
 	},
-	room_id, user_id,
+	room_id,
+	serde::Raw,
+	server_name, user_id,
 };
-use serde_json::{Value, from_value, json, value::to_raw_value};
+use serde_json::{Value, from_value, json, to_value, to_vec, value::to_raw_value};
 use tuwunel_core::{Error, Result, config::Figment};
-use tuwunel_matrix::{pdu::PduBuilder, room_version::rules as room_version_rules};
+use tuwunel_matrix::{
+	pdu::{PduBuilder, into_outgoing_federation},
+	room_version::rules as room_version_rules,
+};
 
-use super::{Join, merge_member_content};
-use crate::{Services, membership::test_utils::templates_with_unsigned, test_utils::fixture};
+use super::{Join, merge_member_content, merge_restricted_signature, parse_join};
+use crate::{
+	Services,
+	membership::test_utils::templates_with_unsigned,
+	test_utils::{fixture, remote_key, remote_signed, signed_state, with_field},
+};
 
 const MAX_BYTES: usize = 4096;
 
@@ -433,4 +442,113 @@ fn avatar_of_len(len: usize) -> String {
 	const PREFIX: &str = "mxc://localhost/";
 
 	format!("{PREFIX}{}", "a".repeat(len.saturating_sub(PREFIX.len())))
+}
+
+#[tokio::test]
+async fn no_fetch_size_uses_received_form() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!size:localhost");
+	let version = RoomVersionId::V11;
+	let rules = room_version_rules(&version)?;
+	let build =
+		|pad| signed_state(services, room, "m.room.name", "", &json!({"name": "a".repeat(pad)}));
+
+	let wire =
+		|event, extra| Raw::<Value>::new(&with_field(event, "unsigned", json!({"x": extra})));
+
+	let empty = wire(build(0)?.1, "")?.json().get().len();
+	let (id, event) = build(65_536_usize.checked_sub(empty).unwrap())?;
+	let fitting = wire(event.clone(), "")?;
+	let large = wire(event, "x")?;
+
+	assert_eq!(fitting.json().get().len(), 65_536);
+	assert_eq!(large.json().get().len(), 65_537);
+
+	let membership = &services.membership;
+	let (_, pdu, stored, _) = membership
+		.verified_pdu(room, &version, &rules, fitting.json())
+		.await?;
+
+	assert_eq!(pdu.event_id, id);
+	assert!(!stored.contains_key("unsigned"));
+
+	let result = membership
+		.verified_pdu(room, &version, &rules, large.json())
+		.await;
+
+	assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+	Ok(())
+}
+
+#[tokio::test]
+async fn restricted_join_size_includes_resident_signature() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!join:remote.test");
+	let remote = server_name!("remote.test").to_owned();
+	let key = remote_key(services, &remote)?;
+	let version = RoomVersionId::V11;
+	let rules = room_version_rules(&version)?;
+	let build = |pad| -> Result<_> {
+		let event = restricted_join(room, pad);
+
+		let (join, id) = services
+			.membership
+			.signed_event(from_value(event)?, &version)?;
+
+		let wire = into_outgoing_federation(join.clone(), &version);
+
+		assert!(to_vec(&wire)?.len() <= 65_536);
+
+		let (_, signed) = remote_signed(&remote, &key, &version, to_value(wire)?)?;
+		let response = RoomState {
+			event: Some(to_raw_value(&signed)?),
+			..Default::default()
+		};
+
+		let merge = |mut event| -> Result<_> {
+			merge_restricted_signature(&remote, &id, &version, &response, &mut event)?;
+			Ok(event)
+		};
+
+		let merged = merge(join)?;
+		let size = to_vec(&into_outgoing_federation(merged.clone(), &version))?.len();
+
+		Ok((size, parse_join(room, &id, merged, &version, &rules)))
+	};
+
+	let empty = build(0)?.0;
+	let at = |len: usize| -> Result<_> {
+		let (size, parsed) = build(len.checked_sub(empty).unwrap())?;
+
+		assert_eq!(size, len);
+		parsed
+	};
+
+	assert_eq!(at(65_536)?.0.room_id, room);
+	assert_eq!(at(65_537).unwrap_err().kind(), ErrorKind::TooLarge);
+	Ok(())
+}
+
+fn restricted_join(room: &RoomId, pad: usize) -> Value {
+	let sender = user_id!("@bob:localhost");
+	let content =
+		json!({"membership": "join", "join_authorised_via_users_server": "@alice:remote.test"});
+
+	let event = json!({
+		"type": "m.room.member", "room_id": room, "sender": sender,
+		"state_key": sender, "origin_server_ts": 1, "depth": 3,
+		"prev_events": ["$prev"], "auth_events": ["$auth"],
+	});
+
+	let content = with_field(content, "reason", Value::String("a".repeat(pad)));
+
+	with_field(event, "content", content)
 }
