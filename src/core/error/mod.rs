@@ -381,6 +381,14 @@ pub enum Error {
 	#[error("{0}")]
 	Database(Cow<'static, str>),
 
+	/// Reports a destination the IP range denylist refuses before any request.
+	///
+	/// The server name, or the route it resolved to, is a denied address, so
+	/// nothing was sent. Response mapping treats it as an internal failure;
+	/// a caller with the request's context can classify the refusal.
+	#[error("{0}")]
+	DeniedDestination(Cow<'static, str>),
+
 	/// Reports use of a feature disabled by server configuration.
 	///
 	/// The stored feature name is included in the public message. Matrix

@@ -20,6 +20,7 @@ use tuwunel_core::{
 use super::{Service, gateway_error};
 use crate::{
 	Services,
+	resolver::{cache::CachedDest, fed::FedDest},
 	test_utils::{
 		fixture, membership_update, pdu_json, save_room_state, store_outlier, with_state_key,
 	},
@@ -368,20 +369,72 @@ async fn deletion_removes_every_matching_legacy_row() -> Result {
 fn gateway_error_keeps_answers_and_refusals() {
 	let refused = err!(Request(Forbidden("Federation is disabled.")));
 	let shutdown = Error::Io(IoErrorKind::Interrupted.into());
-	let unusable = err!(BadServerResponse("Server returned bad 200 response."));
 
 	passes_through(remote_not_found(), StatusCode::NOT_FOUND);
 	passes_through(refused, StatusCode::FORBIDDEN);
 	passes_through(shutdown, StatusCode::SERVICE_UNAVAILABLE);
-	passes_through(unusable, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[test]
-fn gateway_error_reports_a_resolver_failure() {
-	let error = gateway_error(server_name!("remote.example"), err!("DNS error"));
+fn gateway_error_reports_a_resolver_failure() { reports_a_gateway(err!("DNS error")); }
 
-	assert!(matches!(error, Error::Request(ErrorKind::ConnectionFailed, ..)), "{error:?}");
-	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY);
+#[test]
+fn gateway_error_reports_an_unusable_answer() {
+	reports_a_gateway(err!(BadServerResponse(
+		"Server returned bad 200 response: missing field `room_id`"
+	)));
+
+	reports_a_gateway(err!(BadServerResponse("Response body exceeds the 1 byte limit")));
+}
+
+/// A server the IP range denylist covers is refused as forbidden.
+///
+/// Both a denied name and a name whose cached route is denied are refused
+/// before any request is sent.
+#[tokio::test]
+async fn denied_alias_server_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let logical = server_name!("logical.example");
+	let address = "10.0.0.1:8448"
+		.parse()
+		.expect("test socket parses");
+
+	let route = CachedDest {
+		dest: FedDest::Literal(address),
+		host: logical.as_str().into(),
+		expire: CachedDest::default_expire(),
+		srv: false,
+	};
+
+	services
+		.resolver
+		.cache
+		.set_destination(logical, &route);
+
+	let denied = [room_alias_id!("#room:10.0.0.1"), room_alias_id!("#room:logical.example")];
+
+	for alias in denied {
+		let server = alias.server_name();
+		let error = services
+			.alias
+			.resolve_alias(alias)
+			.await
+			.expect_err("a denied server is refused");
+
+		let refusal = format!(
+			"M_FORBIDDEN: This server's configuration does not permit contacting {server}."
+		);
+
+		assert!(matches!(error, Error::Request(ErrorKind::Forbidden, ..)), "{error:?}");
+		assert_eq!(error.status_code(), StatusCode::FORBIDDEN, "{error:?}");
+		assert_eq!(error.client_body().message, refusal);
+	}
+
+	Ok(())
 }
 
 /// Saves a room's state from its state events.
@@ -491,4 +544,15 @@ fn remote_not_found() -> Error {
 	let body = ErrorBody::Standard(StandardErrorBody { kind: ErrorKind::NotFound, message });
 
 	Error::Federation(origin, body.into_error(StatusCode::NOT_FOUND))
+}
+
+fn reports_a_gateway(error: Error) {
+	let error = gateway_error(server_name!("remote.example"), error);
+
+	assert!(matches!(error, Error::Request(ErrorKind::ConnectionFailed, ..)), "{error:?}");
+	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY, "{error:?}");
+	assert_eq!(
+		error.client_body().message,
+		"M_CONNECTION_FAILED: Failed to fetch alias from remote.example."
+	);
 }

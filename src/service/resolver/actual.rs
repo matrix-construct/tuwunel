@@ -449,11 +449,11 @@ fn validate_dest_address(&self, dest: &ServerName) -> Result {
 fn validate_dest_ip_literal(&self, dest: &ServerName) -> Result {
 	trace!("Destination is an IP literal, checking against IP range denylist.",);
 	let ip = unbracket(dest.host()).parse().map_err(|e| {
-		err!(BadServerResponse(debug_error!(error = %e, "Failed to parse IP literal")))
+		err!(DeniedDestination(debug_error!(error = %e, "Failed to parse IP literal")))
 	})?;
 
 	if !self.services.client.valid_cidr_range_ip(ip) {
-		return Err!(BadServerResponse("Not allowed to send requests to this IP"));
+		return Err!(DeniedDestination("Not allowed to send requests to this IP"));
 	}
 
 	Ok(())

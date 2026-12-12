@@ -483,7 +483,7 @@ where
 #[implement(super::Service)]
 pub(super) fn validate_url(&self, url: &Url) -> Result {
 	if !self.services.client.valid_cidr_range_url(url) {
-		return Err!(BadServerResponse("Not allowed to send requests to this IP"));
+		return Err!(DeniedDestination("Not allowed to send requests to this IP"));
 	}
 
 	Ok(())

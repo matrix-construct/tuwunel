@@ -9,7 +9,7 @@ use ruma::{
 	UserId, api::federation::query::get_room_information::v1::Request, events::StateEventType,
 };
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, err, implement,
+	Err, Error, Result, async_noinline, debug_warn, err, implement,
 	utils::{ReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
@@ -387,16 +387,30 @@ pub fn try_local_aliases_for_room<'a>(
 		.map_ok(|(_, alias): (Ignore, &RoomAliasId)| alias)
 }
 
-/// Reports a failure to reach an alias's server as a gateway error.
+/// Maps a failed alias query to the error its client is answered with.
 ///
-/// A timeout reads as any other failure, because a 504 has clients repeat a
-/// join that already waited it out. A remote's own answer, a local refusal and
-/// a shutdown pass through unchanged. For an alias naming another server,
-/// `Error::Err` comes only from the resolver, for a failed address lookup.
+/// The IP range denylist refusing the server's name or its route answers as
+/// forbidden, like this server's other refusals to contact a remote. A server
+/// that cannot be reached, an answer that cannot be used and a request that
+/// could not be built read as a gateway error; a timeout reads as any other
+/// failure, because a 504 has clients repeat a join that already waited it
+/// out. A remote's own answer, a local refusal and a shutdown pass through
+/// unchanged; for an alias naming another server, `Error::Err` comes only from
+/// the resolver, for a failed address lookup.
 fn gateway_error(server: &ServerName, error: Error) -> Error {
 	match error {
-		| Error::Reqwest(_) | Error::Err(_) =>
-			err!(Request(ConnectionFailed("Failed to fetch alias from {server}."))),
+		| Error::DeniedDestination(_) => {
+			debug_warn!(%server, %error, "Alias query refused by the IP range denylist.");
+
+			err!(Request(Forbidden(
+				"This server's configuration does not permit contacting {server}."
+			)))
+		},
+		| Error::Reqwest(_) | Error::Err(_) | Error::BadServerResponse(_) => {
+			debug_warn!(%server, %error, "Alias query failed without a usable answer.");
+
+			err!(Request(ConnectionFailed("Failed to fetch alias from {server}.")))
+		},
 		| _ => error,
 	}
 }
