@@ -839,7 +839,9 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// gives no verdict on is deferred. Any other new event or stored outlier
 /// receives a negative backfill count, moves to accepted storage, updates its
 /// timestamp and ID indexes, and adds searchable message or topic content, in
-/// one write. One whose room was deleted while it was checked is skipped.
+/// one write. One whose room was deleted while it was checked is skipped. A
+/// stored redaction of the event applies in that write, and a redaction of an
+/// event outside the timeline is recorded there for that event (MSC1659).
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -910,6 +912,10 @@ pub async fn backfill_pdu(
 		return Ok(Backfilled::Skipped);
 	};
 
+	// MSC1659: newest first, a redaction usually arrives before its target.
+	let (value, arrival) = self.redaction_on_arrival(&pdu, value).await?;
+	let pending = self.unplaced_target(&pdu).await?;
+
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
 	// Room deletion holds this lock through its sweeps and short id removal, so a
@@ -932,14 +938,52 @@ pub async fn backfill_pdu(
 	}
 	.into();
 
-	// Insert pdu
-	self.backfill_txn(&pdu_id, &pdu, &value).execute();
+	let txn = self.backfill_txn(&pdu_id, &pdu, &value);
+	let txn = self.stage_arrival(txn, &arrival, &pdu);
+	let txn = match &pending {
+		| Some(target) => self.stage_pending(txn, room_id, target, &event_id),
+		| None => txn,
+	};
+
+	txn.execute();
 	drop(insert_lock);
 	drop(event);
 	drop(mutex_lock);
 
 	debug!("Prepended backfill pdu");
 	Ok(Backfilled::Prepended)
+}
+
+/// The event a backfilled redaction names, when that event has no timeline
+/// position, so the redaction waits for it.
+///
+/// `None` for any other event, and for a redaction naming itself.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn unplaced_target(&self, pdu: &PduEvent) -> Result<Option<OwnedEventId>> {
+	if *pdu.kind() != TimelineEventType::RoomRedaction {
+		return Ok(None);
+	}
+
+	let rules = self
+		.services
+		.state
+		.get_room_version_rules(pdu.room_id())
+		.await?;
+
+	let Some(target) = pdu
+		.redacts_id(&rules)
+		.filter(|target| target != pdu.event_id())
+	else {
+		return Ok(None);
+	};
+
+	let placed = self
+		.get_pdu_id(&target)
+		.map(NotFound::present)
+		.await?;
+
+	Ok(placed.is_none().then_some(target))
 }
 
 /// Builds the write that places a backfilled event and its search rows.

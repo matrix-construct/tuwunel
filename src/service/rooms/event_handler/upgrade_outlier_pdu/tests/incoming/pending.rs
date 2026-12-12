@@ -2,15 +2,17 @@
 //! the event arrives.
 //!
 //! Bob created the room, so his redactions apply whoever sent their target.
-//! Carol, on his server, may redact his events under the federation rule.
+//! Carol, on his server, may redact his events under the federation rule;
+//! Erin, on another server, may not.
 
-use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, room_id};
-use serde_json::{Value as JsonValue, json, to_value};
+use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, room_id, server_name, user_id};
+use serde_json::{Value as JsonValue, json, to_value, value::to_raw_value};
 use tuwunel_core::{Result, config::Figment};
 
 use super::{SignedEvent, bob, carol, created, member, message, redaction, remote};
 use crate::{
 	Services,
+	rooms::timeline::Backfilled,
 	test_utils::{
 		alice, fixture, readable, receive, remote_key, remote_signed, signed, timeline_room,
 	},
@@ -146,6 +148,85 @@ async fn a_same_server_redaction_applies_only_to_a_held_event() -> Result {
 	Ok(())
 }
 
+/// Backfill takes Bob's redaction before the older message it names, newest
+/// first, and places the message redacted.
+///
+/// The redaction leaves a pending row, and the message's write applies it,
+/// takes the row and indexes none of the message's words.
+#[tokio::test]
+async fn a_backfilled_redaction_applies_to_its_backfilled_target() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, origin) = (room_id!("!backfilled:remote.example"), remote());
+	let key = remote_key(services, origin)?;
+	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
+	let [create, creator_join, public] = created(&sign, room)?;
+	let creator_auth = [&create.0, &creator_join.0];
+	let target = sign(message(room, bob(), &public.0, &creator_auth, (4, 4)))?;
+	let target_id = target.0.clone();
+	let later = sign(redaction(room, bob(), &target_id, &target_id, &creator_auth, (5, 5)))?;
+	let later_id = later.0.clone();
+
+	timeline_room(services, room, [create, creator_join, public]).await?;
+
+	let row = || readable(services, PENDING, (room, &target_id, &later_id));
+
+	backfill_newest_first(services, room, [later, target], &row).await?;
+
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let indexed = services.db["tokenids"]
+		.count_prefix(&shortroomid)
+		.await;
+
+	assert_eq!(redacted_by(services, &target_id).await?, later_id.as_str(), "which it redacts");
+	assert!(!row(), "taking the row");
+	assert_eq!(indexed, 0, "and indexing none of its words");
+
+	Ok(())
+}
+
+/// Erin's backfilled redaction of Bob's older message never applies: she is on
+/// another server and has no power over others' events.
+///
+/// Like any backfilled redaction of an event not yet placed, hers leaves a
+/// pending row. When the message arrives, the server refuses her redaction,
+/// deletes its pending row and places the message unchanged.
+#[tokio::test]
+async fn a_backfilled_redaction_from_another_server_stays_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, origin, other) =
+		(room_id!("!refused:remote.example"), remote(), server_name!("other.example"));
+
+	let (key, other_key) = (remote_key(services, origin)?, remote_key(services, other)?);
+	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
+	let sign_other = |event| remote_signed(other, &other_key, &RoomVersionId::V11, event);
+	let [create, creator_join, public] = created(&sign, room)?;
+	let opening = [&create.0, &creator_join.0, &public.0];
+	let [joined, target] = joined_with_message((&sign, &sign_other), room, erin(), opening)?;
+	let erin_auth = [&create.0, &joined.0];
+	let target_id = target.0.clone();
+	let later = sign_other(redaction(room, erin(), &target_id, &target_id, &erin_auth, (6, 6)))?;
+	let later_id = later.0.clone();
+
+	timeline_room(services, room, [create, creator_join, public, joined]).await?;
+
+	let row = || readable(services, PENDING, (room, &target_id, &later_id));
+
+	backfill_newest_first(services, room, [later, target], &row).await?;
+
+	assert!(redacted_by(services, &target_id).await?.is_null(), "which arrives kept");
+	assert!(!row(), "its row gone");
+
+	Ok(())
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn stored(services: &Services, event_id: &EventId) -> Result<JsonValue> {
 	let json = services.timeline.get_pdu_json(event_id).await?;
@@ -184,3 +265,35 @@ async fn redacted_by(services: &Services, event_id: &EventId) -> Result<JsonValu
 
 	Ok(redaction)
 }
+
+/// Backfills a redaction, then the older message it names, as newest-first
+/// ingestion takes them.
+///
+/// Each is prepended, and the redaction's pending `row` waits between the two.
+async fn backfill_newest_first(
+	services: &Services,
+	room: &RoomId,
+	[later, target]: [SignedEvent; 2],
+	row: &(dyn Fn() -> bool + Sync),
+) -> Result {
+	assert!(matches!(backfill(services, room, later).await?, Backfilled::Prepended));
+	assert!(row(), "the redaction waits for the message");
+	assert!(matches!(backfill(services, room, target).await?, Backfilled::Prepended));
+
+	Ok(())
+}
+
+async fn backfill(
+	services: &Services,
+	room: &RoomId,
+	(_, event): SignedEvent,
+) -> Result<Backfilled> {
+	let pdu = to_raw_value(&event)?;
+
+	services
+		.timeline
+		.backfill_pdu(room, remote(), pdu)
+		.await
+}
+
+fn erin() -> &'static UserId { user_id!("@erin:other.example") }
