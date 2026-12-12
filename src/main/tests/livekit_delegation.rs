@@ -28,7 +28,7 @@ use tokio::{
 		watch::{Receiver, Sender, channel},
 	},
 	task::JoinSet,
-	time::timeout,
+	time::{sleep, timeout},
 };
 use tuwunel_core::{
 	Result, err,
@@ -272,6 +272,8 @@ async fn restarts_near_due(case: &Case<'_>) -> Result {
 
 	let due = case.event(&delay_id).await?.due_ms;
 
+	// A restart in the schedule's millisecond would leave its due time unchanged.
+	sleep(Duration::from_millis(20)).await;
 	case.answer.send_replace(Answer::State("ACTIVE"));
 	case.poll(now_millis()).await;
 
