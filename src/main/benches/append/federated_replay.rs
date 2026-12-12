@@ -75,6 +75,7 @@ use crate::{
 	room::{
 		Counted, Quiet, append_event, counted_append, create_room_with, create_user, quiet_room,
 	},
+	sign::sign,
 	spawn_all,
 };
 
@@ -422,11 +423,7 @@ async fn anchor(services: &Services, room_id: &RoomId, creator: &UserId) -> Resu
 		..PduBuilder::default()
 	};
 
-	let state_lock = services.state.mutex.lock(room_id).await;
-	let (event, json) = services
-		.timeline
-		.create_hash_and_sign_event(builder, creator, room_id, &state_lock)
-		.await?;
+	let (event, json) = sign(services, creator, room_id, builder).await?;
 
 	Ok((event.event_id, into_outgoing_federation(json, &ROOM_VERSION)))
 }

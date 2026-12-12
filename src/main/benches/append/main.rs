@@ -28,6 +28,9 @@ mod client;
 #[path = "../../tests/client/get.rs"]
 mod get;
 
+#[path = "../../tests/fixture/sign.rs"]
+mod sign;
+
 #[expect(
 	dead_code,
 	reason = "The bench registers the stub and serves it alone."
