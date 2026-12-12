@@ -48,6 +48,7 @@ pub use self::{
 	device::NewDevice,
 	invite_filter::InviteFilter,
 	keys::{DeviceListChange, DeviceListRecord, parse_master_key},
+	password::lowercase_localpart,
 	register::Register,
 	server_user::SERVER_USER_KEY,
 };

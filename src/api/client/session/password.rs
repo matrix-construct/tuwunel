@@ -2,14 +2,14 @@ use std::net::IpAddr;
 
 use futures::{FutureExt, TryFutureExt};
 use ruma::{
-	OwnedUserId, UserId,
+	IdParseError, OwnedUserId, UserId,
 	api::client::{
 		session::login::v3::{Password, Request},
 		uiaa,
 	},
 };
-use tuwunel_core::{Err, Result, err};
-use tuwunel_service::Services;
+use tuwunel_core::{Err, Result, debug_warn, err};
+use tuwunel_service::{Services, users::lowercase_localpart};
 
 use super::ldap_login;
 use crate::Ruma;
@@ -22,6 +22,11 @@ pub(super) async fn handle_login(
 ) -> Result<OwnedUserId> {
 	#[expect(deprecated)]
 	let Password { identifier, password, user, .. } = info;
+
+	let invalid = |error: IdParseError| {
+		debug_warn!(%error, "Username is invalid");
+		err!(Request(InvalidUsername("Username is invalid: {error}")))
+	};
 
 	let user_id = if let Some(uiaa::UserIdentifier::Matrix(uiaa::MatrixUserIdentifier {
 		user: user_id,
@@ -37,21 +42,13 @@ pub(super) async fn handle_login(
 			"Valid identifier or username was not provided (invalid or unsupported login type?)"
 		))));
 	}
-	.map_err(|e| err!(Request(InvalidUsername(warn!("Username is invalid: {e}")))))?;
+	.map_err(invalid)?;
 
-	let lowercased_user_id = UserId::parse_with_server_name(
-		user_id.localpart().to_lowercase(),
-		&services.config.server_name,
-	)?;
-
-	let user_is_remote = !services.globals.user_is_local(&user_id)
-		|| !services
-			.globals
-			.user_is_local(&lowercased_user_id);
-
-	if user_is_remote {
+	if !services.globals.user_is_local(&user_id) {
 		return Err!(Request(Unknown("User ID does not belong to this homeserver")));
 	}
+
+	let lowercased_user_id = lowercase_localpart(&user_id).map_err(invalid)?;
 
 	if cfg!(feature = "ldap") && services.config.ldap.enable {
 		ldap_login(services, &user_id, &lowercased_user_id, password, client)

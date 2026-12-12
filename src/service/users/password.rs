@@ -1,7 +1,7 @@
-use std::net::IpAddr;
+use std::{borrow::Cow, net::IpAddr};
 
 use futures::TryFutureExt;
-use ruma::{OwnedUserId, UserId};
+use ruma::{IdParseError, OwnedUserId, UserId};
 use tuwunel_core::{
 	Result, debug_error, err, error, implement,
 	utils::{hash::verify_password, result::NotFound},
@@ -32,17 +32,15 @@ pub async fn password_login(
 
 	let invalid = || err!(Request(Forbidden("Invalid username or password.")));
 	let lowercased = async |error| -> Result<_> {
-		let localpart = user_id.localpart().to_lowercase();
+		let lowercased = lowercase_localpart(user_id)?;
 
-		if localpart == user_id.localpart() {
+		if *lowercased == *user_id {
 			return Err(error);
 		}
 
-		// Whole, since a historical localpart may itself start with `@`.
-		let lowercased = UserId::parse(format!("@{localpart}:{}", user_id.server_name()))?;
 		let hash = self.password_hash(&lowercased).await?;
 
-		Ok((lowercased, hash))
+		Ok((lowercased.into_owned(), hash))
 	};
 
 	let (user_id, hash) = self
@@ -76,4 +74,25 @@ pub async fn password_login(
 		.record_login(reservation)?;
 
 	Ok((user_id, hash))
+}
+
+/// Lowercases a user ID's localpart, keeping its server name.
+///
+/// Builds the ID whole, since a historical localpart may itself start with `@`
+/// and would read as a whole ID on its own. Borrows the ID when its localpart
+/// is lowercase ASCII already.
+pub fn lowercase_localpart(user_id: &UserId) -> Result<Cow<'_, UserId>, IdParseError> {
+	let localpart = user_id.localpart();
+
+	if localpart
+		.bytes()
+		.all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+	{
+		return Ok(Cow::Borrowed(user_id));
+	}
+
+	let localpart = localpart.to_lowercase();
+
+	OwnedUserId::from_parts('@', &localpart, user_id.server_name().as_str().into())
+		.map(Cow::Owned)
 }

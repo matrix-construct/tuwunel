@@ -296,12 +296,13 @@ async fn check_password_limits(services: &Services, client: &Client, base: &str)
 		assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
 		for _ in 0..2 {
-			let response = matrix_password(client, base, source, "wrong-password").await?;
+			let response =
+				matrix_password(client, base, source, USERNAME, "wrong-password").await?;
 
 			assert_eq!(response.status(), StatusCode::FORBIDDEN);
 		}
 
-		let response = matrix_password(client, base, source, PASSWORD).await?;
+		let response = matrix_password(client, base, source, USERNAME, PASSWORD).await?;
 
 		assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 
@@ -347,11 +348,12 @@ async fn matrix_password(
 	client: &Client,
 	base: &str,
 	source: &str,
+	user: &str,
 	password: &str,
 ) -> Result<Response> {
 	let body = json!({
 		"type": "m.login.password",
-		"identifier": {"type": "m.id.user", "user": USERNAME},
+		"identifier": {"type": "m.id.user", "user": user},
 		"password": password,
 	});
 
@@ -435,7 +437,9 @@ async fn check_refusals_alike(services: &Services, client: &Client, base: &str) 
 }
 
 /// A historical localpart starting with `@`, typed in another case, still signs
-/// in on the login page.
+/// in on the login page and on `/login`.
+///
+/// Both sign in to the account as stored, under its lowercase localpart.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn check_historical_localpart(services: &Services, client: &Client, base: &str) -> Result {
 	let redirect = "https://trusted.example/historical";
@@ -459,6 +463,13 @@ async fn check_historical_localpart(services: &Services, client: &Client, base: 
 	let response = post_form(client, base, "native", &fields).await?;
 
 	assert_eq!(response.status(), StatusCode::SEE_OTHER, "{typed} did not sign in");
+
+	let response = matrix_password(client, base, "127.0.0.24", &typed, PASSWORD).await?;
+	let status = response.status();
+	let login: Value = response.json().await?;
+
+	assert_eq!(status, StatusCode::OK, "{typed} did not sign in on /login: {login}");
+	assert_eq!(login["user_id"], historical.as_str(), "{typed} signed in to another account");
 
 	Ok(())
 }
@@ -1289,7 +1300,7 @@ async fn check_password_disabled(services: &Services, client: &Client, base: &st
 
 	account_error(response, StatusCode::FORBIDDEN, "Password login is disabled").await?;
 
-	let response = matrix_password(client, base, "127.0.0.4", PASSWORD).await?;
+	let response = matrix_password(client, base, "127.0.0.4", USERNAME, PASSWORD).await?;
 
 	account_error(response, StatusCode::BAD_REQUEST, "unsupported login type").await?;
 
