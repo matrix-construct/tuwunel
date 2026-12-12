@@ -14,6 +14,10 @@ use tuwunel_core::{Error, Result, err};
 /// Valid normal counts range from zero through `i64::MAX`, while valid
 /// backfilled counts range from `i64::MIN` through zero. Ordering compares
 /// their signed representations, with zero shared by both variants.
+///
+/// As a token for the pagination MSC4492 covers (`/messages`, `/relations`,
+/// `/context`, search result context and sync `prev_batch`), a count names the
+/// position just after it, whichever way a walk from it runs.
 #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Count {
 	/// Sequence assigned to an event in the normal timeline.
@@ -226,6 +230,76 @@ impl Count {
 			| Self::Normal(i) => Self::Normal(i.saturating_sub(sub)),
 			| Self::Backfilled(i) => Self::Backfilled(i.saturating_sub(sub as i64)),
 		}
+	}
+
+	/// Returns the token for the position a walk in `dir` meets just before
+	/// this count.
+	///
+	/// A token names the position just after its count, so a forward walk meets
+	/// the previous count's token here and a backward walk this count's own.
+	#[inline]
+	#[must_use]
+	pub fn token_before(self, dir: Direction) -> Self {
+		match dir {
+			| Direction::Forward => self.signed_inc(Direction::Backward),
+			| Direction::Backward => self,
+		}
+	}
+
+	/// Returns the token for the position a walk in `dir` meets just past this
+	/// count.
+	///
+	/// A page's next token in `dir` is the one past its last event.
+	#[inline]
+	#[must_use]
+	pub fn token_past(self, dir: Direction) -> Self {
+		match dir {
+			| Direction::Forward => self,
+			| Direction::Backward => self.signed_inc(Direction::Backward),
+		}
+	}
+
+	/// Returns the exclusive count bound a walk from this token in `dir`
+	/// starts after.
+	///
+	/// A backward walk from a token includes the count it names, so its bound
+	/// is the next count.
+	#[inline]
+	#[must_use]
+	pub fn walk_from(self, dir: Direction) -> Self {
+		match dir {
+			| Direction::Forward => self,
+			| Direction::Backward => self.signed_inc(Direction::Forward),
+		}
+	}
+
+	/// Returns the exclusive count bound a walk in `dir` stops at on reaching
+	/// this token.
+	///
+	/// A forward walk to a token includes the count it names, so its bound is
+	/// the next count.
+	#[inline]
+	#[must_use]
+	pub fn walk_to(self, dir: Direction) -> Self {
+		match dir {
+			| Direction::Forward => self.signed_inc(Direction::Forward),
+			| Direction::Backward => self,
+		}
+	}
+
+	/// Advances or retreats the count by one in signed order, with saturation.
+	///
+	/// Unlike `saturating_inc`, the step crosses between the variants at zero,
+	/// so backfilled zero follows backfilled minus one and precedes normal one.
+	#[inline]
+	#[must_use]
+	pub fn signed_inc(self, dir: Direction) -> Self {
+		let signed = self.into_signed();
+
+		Self::from_signed(match dir {
+			| Direction::Forward => signed.saturating_add(1),
+			| Direction::Backward => signed.saturating_sub(1),
+		})
 	}
 
 	/// Returns the earliest valid timeline count.

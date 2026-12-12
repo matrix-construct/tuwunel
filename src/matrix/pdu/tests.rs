@@ -1,6 +1,9 @@
 use ruma::{
 	CanonicalJsonObject, RoomVersionId,
-	api::error::ErrorKind,
+	api::{
+		Direction::{Backward, Forward},
+		error::ErrorKind,
+	},
 	event_id,
 	events::{
 		AnyMessageLikeEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, AnyTimelineEvent,
@@ -210,6 +213,37 @@ fn normal_parse() {
 	let backfilled = matches!(count, Count::Backfilled(_));
 
 	assert!(!backfilled, "backfilled variant");
+}
+
+/// Checks the token steps at each boundary count against its signed neighbours.
+///
+/// The successor and predecessor cross between the variants at zero, so the
+/// table pins both sides of that crossing and the saturating ends.
+#[test]
+fn token_steps_cross_zero() {
+	let cells = [
+		(Count::min(), Count::from_signed(i64::MIN.saturating_add(1)), Count::min()),
+		(Count::Backfilled(-1), Count::Backfilled(0), Count::Backfilled(-2)),
+		(Count::Backfilled(0), Count::Normal(1), Count::Backfilled(-1)),
+		(Count::Normal(0), Count::Normal(1), Count::Backfilled(-1)),
+		(Count::Normal(1), Count::Normal(2), Count::Backfilled(0)),
+		(Count::max(), Count::max(), Count::from_signed(i64::MAX.saturating_sub(1))),
+	];
+
+	for (count, next, prev) in cells {
+		assert_eq!(count.signed_inc(Forward), next, "{count:?} forward");
+		assert_eq!(count.signed_inc(Backward), prev, "{count:?} backward");
+
+		assert_eq!(count.token_past(Forward), count, "{count:?} past forward");
+		assert_eq!(count.token_past(Backward), prev, "{count:?} past backward");
+		assert_eq!(count.token_before(Forward), prev, "{count:?} before forward");
+		assert_eq!(count.token_before(Backward), count, "{count:?} before backward");
+
+		assert_eq!(count.walk_from(Forward), count, "{count:?} from forward");
+		assert_eq!(count.walk_from(Backward), next, "{count:?} from backward");
+		assert_eq!(count.walk_to(Forward), next, "{count:?} to forward");
+		assert_eq!(count.walk_to(Backward), count, "{count:?} to backward");
+	}
 }
 
 fn member_pdu(unsigned: &serde_json::Value) -> Pdu {

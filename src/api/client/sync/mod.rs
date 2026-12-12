@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use futures::{StreamExt, pin_mut, stream::iter};
 use ruma::{
 	EventId, RoomId, UserId,
+	api::Direction,
 	events::{
 		AnyStrippedStateEvent, AnySyncStateEvent, StateEventType,
 		TimelineEventType::{RoomCreate, RoomMember},
@@ -339,22 +340,25 @@ fn into_scan(self) -> Result<Scan> {
 
 /// Returns the backward pagination token for a timeline slice.
 ///
-/// A slice beginning at room creation has nothing before it, so its window's
-/// end lets a members query describe the room as received.
-/// Backward pagination from that token re-reads the slice once before ending.
-/// An empty slice resumes below the oldest row its scan judged, if any.
+/// The token names the position before the slice's oldest event, or, for an
+/// empty slice, before the oldest row its scan judged, if any. A slice
+/// beginning at room creation has nothing before it, so its window's end lets
+/// a members query describe the room as received. Backward pagination from
+/// that token re-reads the slice once before ending.
 fn timeline_prev_batch(
 	timeline_pdus: &[(PduCount, PduEvent)],
 	window_end: PduCount,
 	resume: Option<PduCount>,
 ) -> Option<PduCount> {
+	let before = |count: PduCount| count.token_past(Direction::Backward);
+
 	timeline_pdus
 		.first()
 		.map(|(count, pdu)| match pdu.kind() {
 			| RoomCreate => window_end,
-			| _ => *count,
+			| _ => before(*count),
 		})
-		.or(resume)
+		.or_else(|| resume.map(before))
 }
 
 async fn share_encrypted_room(

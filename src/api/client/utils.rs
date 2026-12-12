@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, time::Duration};
 
 use ruma::{
 	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
-	api::client::filter::FilterDefinition, events::sticky::StickyDurationMs, thirdparty::Medium,
+	api::{Direction, client::filter::FilterDefinition},
+	events::sticky::StickyDurationMs,
+	thirdparty::Medium,
 };
 use serde_json::Value as JsonValue;
 use tokio::time::Instant;
@@ -12,10 +14,10 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event,
+	Event, PduCount,
 	event::{STICKY_DURATION_MAX, Sticky},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
 
 use crate::Ruma;
 
@@ -191,6 +193,24 @@ pub(crate) fn check_email_domain(services: &Services, email_canon: &str) -> Resu
 	}
 
 	Ok(())
+}
+
+/// Returns the `start` and `end` tokens of an event's context.
+///
+/// MSC4492: `start` names the position before the last event of `before`
+/// (served newest first) and `end` the position after the last of `after`. An
+/// empty `before` puts `start` just before the base, and an empty `after` puts
+/// `end` just after it, so a backward page from that `end` yields the base.
+pub(crate) fn context_tokens(
+	base: PduCount,
+	before: &[PdusIterItem],
+	after: &[PdusIterItem],
+) -> (String, String) {
+	let edge = |events: &[PdusIterItem]| events.last().map_or(base, |(count, _)| *count);
+	let start = edge(before).token_past(Direction::Backward);
+	let end = edge(after).token_past(Direction::Forward);
+
+	(start.to_string(), end.to_string())
 }
 
 #[cfg(test)]

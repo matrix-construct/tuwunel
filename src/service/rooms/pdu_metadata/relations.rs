@@ -4,6 +4,7 @@ use futures::{
 		Either::{Left, Right},
 		ready,
 	},
+	stream::empty,
 };
 use ruma::{
 	EventId, OwnedUserId, UserId,
@@ -378,13 +379,15 @@ fn relation_keys(
 	dir: Direction,
 ) -> impl Stream<Item = Result<Key<'_>>> + Send + '_ {
 	let target = target.to_be_bytes();
-	let from = from
-		.map(|from| from.saturating_inc(dir))
-		.unwrap_or_else(|| match dir {
-			| Direction::Backward => PduCount::max(),
-			| Direction::Forward => PduCount::default(),
-		})
-		.to_be_bytes();
+
+	// Only normal counts are indexed, so a backfilled bound precedes every child.
+	let from = match (from, dir) {
+		| (Some(PduCount::Backfilled(_)), Direction::Backward) => return empty().left_stream(),
+		| (Some(PduCount::Backfilled(_)) | None, Direction::Forward) => PduCount::default(),
+		| (None, Direction::Backward) => PduCount::max(),
+		| (Some(from), dir) => from.saturating_inc(dir),
+	}
+	.to_be_bytes();
 
 	let start: StartKey = target.into_iter().chain(from).collect();
 	let start = start.as_slice();
@@ -403,6 +406,7 @@ fn relation_keys(
 			.right_stream(),
 	}
 	.ready_try_take_while(move |key| Ok(key.starts_with(&target)))
+	.right_stream()
 }
 
 #[implement(Service)]

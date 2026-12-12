@@ -38,7 +38,7 @@ use tuwunel_service::{
 };
 
 use super::visibility_filter;
-use crate::Ruma;
+use crate::{Ruma, utils::context_tokens};
 
 type RoomStates = BTreeMap<OwnedRoomId, RoomState>;
 type RoomState = Vec<Raw<AnyStateEvent>>;
@@ -247,19 +247,7 @@ where
 
 	let (events_before, events_after) = join(events_before, events_after).await;
 
-	let start = events_before
-		.last()
-		.map(at!(0))
-		.or(Some(base_count))
-		.as_ref()
-		.map(ToString::to_string);
-
-	let end = events_after
-		.last()
-		.map(at!(0))
-		.or_else(|| Some(base_count.saturating_add(1)))
-		.as_ref()
-		.map(ToString::to_string);
+	let (start, end) = context_tokens(base_count, &events_before, &events_after);
 
 	let events_before = events_before
 		.into_iter()
@@ -274,8 +262,8 @@ where
 		.collect();
 
 	EventContextResult {
-		start,
-		end,
+		start: Some(start),
+		end: Some(end),
 		events_before,
 		events_after,
 		profile_info: BTreeMap::new(),

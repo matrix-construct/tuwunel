@@ -189,11 +189,12 @@ async fn paginate_relations_with_filter(
 				.is_none_or(|rel_type| rel_type.relation_type_equal(pdu))
 	};
 
+	// MSC4492: a backward page includes the event at its `from` token.
 	let query = RequesterQuery {
 		shortroomid: target.shortroomid,
 		target: target.count,
-		from,
-		to,
+		from: from.map(|from| from.walk_from(dir)),
+		to: to.map(|to| to.walk_to(dir)),
 		dir,
 		user_id: sender_user,
 		ignored: ignored.as_ref(),
@@ -229,21 +230,21 @@ async fn paginate_relations_with_filter(
 		.collect::<Vec<_>>()
 		.await;
 
+	let next_batch = events
+		.last()
+		.map(|(count, _)| count.token_past(dir).to_string());
+
+	let prev_batch = events
+		.first()
+		.map(|(count, _)| count.token_before(dir))
+		.or(from)
+		.as_ref()
+		.map(ToString::to_string);
+
 	Ok(Response {
 		recursion_depth,
-
-		next_batch: events
-			.last()
-			.map(at!(0))
-			.as_ref()
-			.map(ToString::to_string),
-
-		prev_batch: events
-			.first()
-			.map(at!(0))
-			.or(from)
-			.as_ref()
-			.map(ToString::to_string),
+		next_batch,
+		prev_batch,
 
 		chunk: events
 			.into_iter()

@@ -53,7 +53,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4543 | 🟨 ◐ | 70/90 | Sliding Sync Extensions: End-to-end encryption | No-pos and count rules met; left misses departures, bans; claim race; flag held |
 | MSC4538 | ✅ ● | 90/100 | Sliding Sync Extensions: To-Device messages | Limit, ack, drain and flag per MSC; numeric since above position: 200, not 400 |
 | MSC4508 | 🟨 ◐ | 60/80 | Sliding Sync Extensions: Common format and Typing | Typing exists; joined-only filtering and scope reentry remain incomplete. |
-| MSC4492 | ✅ ◐ | 80/100 | Clarify that pagination tokens are directionless | PduCount tokens shared by five producers; /context end fallback leans backward |
+| MSC4492 | ✅ ◐ | 90/100 | Clarify that pagination tokens are directionless | One position reading for all tokens; negative tokens miss in /relations |
 | MSC4458 | ✅ ● | 90/100 | Handling incoming JSON in the server-server API | Signed bodies parsed canonically before auth; refuses -0, which spec maps to 0 |
 | MSC4452 | ✅ ● | 100/100 | Preview URL capabilities API | Stable m.preview_url and unstable alias from one gate; disabled routes 403 |
 | MSC4437 | 🟥 ● | 0/0 | Endpoint to replace entire profile | No PUT /_matrix/client/v3/profile/{userId} or com.beeper.msc4437 route |

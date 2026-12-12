@@ -1,7 +1,10 @@
 use axum::extract::State;
 use futures::{FutureExt, TryFutureExt, TryStreamExt, future::try_join4};
 use ruma::{
-	api::client::room::initial_sync::v3::{PaginationChunk, Request, Response},
+	api::{
+		Direction,
+		client::room::initial_sync::v3::{PaginationChunk, Request, Response},
+	},
 	events::{
 		AnyRawAccountDataEvent, StateEventType::RoomMember, room::member::RoomMemberEventContent,
 	},
@@ -103,6 +106,10 @@ pub(crate) async fn room_initial_sync_route(
 			.boxed() // erase the state stream's higher-ranked event lifetime
 			.await?;
 
+	let start = events
+		.first()
+		.map(|(count, _)| count.token_past(Direction::Backward).to_string());
+
 	Ok(Response {
 		room_id: room_id.to_owned(),
 		membership,
@@ -110,11 +117,7 @@ pub(crate) async fn room_initial_sync_route(
 		account_data: Some(account_data),
 		state: state.into(),
 		messages: PaginationChunk {
-			start: events
-				.first()
-				.map(at!(0))
-				.as_ref()
-				.map(ToString::to_string),
+			start,
 
 			end: events
 				.last()

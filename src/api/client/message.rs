@@ -169,7 +169,8 @@ pub async fn get_messages(
 	let to: Option<PduCount> = to
 		.map(str::parse)
 		.transpose()
-		.map_err(|_| err!(Request(InvalidParam("Invalid `to` token."))))?;
+		.map_err(|_| err!(Request(InvalidParam("Invalid `to` token."))))?
+		.map(|to: PduCount| to.walk_to(dir));
 
 	let limit = limit
 		.map_or(LIMIT_DEFAULT, |limit| usize_from_ruma_bounded(limit, LIMIT_DEFAULT, LIMIT_MAX));
@@ -183,16 +184,18 @@ pub async fn get_messages(
 			.ok();
 	}
 
+	// MSC4492: a backward page includes the event at its `from` token.
+	let bound = Some(from.walk_from(dir));
 	let it = match dir {
 		| Direction::Forward => services
 			.timeline
-			.pdus(Some(sender_user), room_id, Some(from))
+			.pdus(Some(sender_user), room_id, bound)
 			.ignore_err()
 			.left_stream(),
 
 		| Direction::Backward => services
 			.timeline
-			.pdus_rev(Some(sender_user), room_id, Some(from))
+			.pdus_rev(Some(sender_user), room_id, bound)
 			.ignore_err()
 			.right_stream(),
 	};
@@ -270,7 +273,7 @@ pub async fn get_messages(
 
 	Ok(get_message_events::v3::Response {
 		start: from.to_string(),
-		end: next_token.as_ref().map(ToString::to_string),
+		end: next_token.map(|count| count.token_past(dir).to_string()),
 		chunk,
 		state,
 	})

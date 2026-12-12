@@ -16,11 +16,14 @@ use futures::{
 };
 use ruma::{
 	JsOption, MxcUri, OwnedEventId, OwnedMxcUri, RoomId, UInt, UserId,
-	api::client::sync::sync_events::{
-		UnreadNotificationsCount,
-		v5::{
-			DisplayName,
-			response::{Heroes, Room as ResponseRoom},
+	api::{
+		Direction,
+		client::sync::sync_events::{
+			UnreadNotificationsCount,
+			v5::{
+				DisplayName,
+				response::{Heroes, Room as ResponseRoom},
+			},
 		},
 	},
 	events::{
@@ -218,9 +221,8 @@ pub(super) async fn handle_room(
 		.first()
 		.map(at!(0))
 		.or(window.resume)
-		.map(PduCount::into_unsigned)
-		.as_ref()
-		.map(ToString::to_string);
+		.map(|count| count.token_past(Direction::Backward))
+		.map(|count| count.into_unsigned().to_string());
 
 	let bump_stamp = match membership {
 		| Some(MembershipState::Knock) => {

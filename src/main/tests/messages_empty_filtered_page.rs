@@ -106,7 +106,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	assert_ne!(*first_pdu.event_type(), TimelineEventType::RoomCreate);
-	let expected_end = first_count.to_string();
+
+	// An exhausted backward page ends at the position before its oldest row.
+	let expected_end = first_count
+		.into_signed()
+		.saturating_sub(1)
+		.to_string();
 
 	let tail = messages(&client, room.as_str(), &[("dir", "b"), ("limit", "100")]).await?;
 	let chunk = tail["chunk"]

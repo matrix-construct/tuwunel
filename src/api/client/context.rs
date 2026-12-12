@@ -39,6 +39,7 @@ use crate::{
 		add_membership_unsigned, event_filter, event_filters, ignored_filter,
 		lazy_loading_witness, related_by_filter, with_membership,
 	},
+	utils::context_tokens,
 };
 
 const LIMIT_MAX: usize = 100;
@@ -218,24 +219,12 @@ pub async fn event_context(
 	.await
 	.map(Event::into_format);
 
+	let (start, end) = context_tokens(base_count, &events_before, &events_after);
+
 	Ok(get_context::v3::Response {
 		event,
-
-		start: events_before
-			.last()
-			.map(at!(0))
-			.or(Some(base_count))
-			.as_ref()
-			.map(ToString::to_string),
-
-		// `end` is one past the base so a backward page from it still yields the base;
-		// `start` stays at `base_count` (a bare count can't suit both directions).
-		end: events_after
-			.last()
-			.map(at!(0))
-			.or_else(|| Some(base_count.saturating_add(1)))
-			.as_ref()
-			.map(ToString::to_string),
+		start: Some(start),
+		end: Some(end),
 
 		events_before: events_before
 			.into_iter()

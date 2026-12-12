@@ -254,7 +254,12 @@ pub fn pdus_rev<'a>(
 	room_id: &'a RoomId,
 	until: Option<PduCount>,
 ) -> impl Stream<Item = Result<PdusIterItem>> + Send + 'a {
-	let until = until.unwrap_or_else(PduCount::max);
+	let until = match until.unwrap_or_else(PduCount::max) {
+		// No row holds zero, and normal zero's key sorts below every backfilled row.
+		| PduCount::Normal(0 | 1) => PduCount::Backfilled(0),
+		| until => until,
+	};
+
 	self.count_to_id(room_id, until, Direction::Backward)
 		.map_ok(move |current| {
 			let prefix = current.shortroomid();
