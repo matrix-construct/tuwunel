@@ -1,4 +1,5 @@
 use std::{
+	any::TypeId,
 	net::IpAddr,
 	ops::ControlFlow,
 	sync::{Arc, Mutex},
@@ -34,7 +35,11 @@ struct Data {
 	userdevicesessionid_uiaainfo: Arc<Map>,
 }
 
-type Requests = LruCache<RequestKey, CanonicalJsonValue>;
+/// Holds up to `MAX_REQUESTS` pending bodies until completion, eviction or shutdown.
+///
+/// A different request type can treat restored fields as user data, so only
+/// the opening type may recover the body.
+type Requests = LruCache<RequestKey, (TypeId, CanonicalJsonValue)>;
 type RequestKey = (OwnedUserId, OwnedDeviceId, String);
 
 pub const SESSION_ID_LENGTH: usize = 32;
@@ -90,6 +95,7 @@ pub fn create(
 	device_id: &DeviceId,
 	uiaainfo: &UiaaInfo,
 	json_body: &CanonicalJsonValue,
+	route: TypeId,
 ) {
 	// TODO: better session error handling (why is uiaainfo.session optional in
 	// ruma?)
@@ -98,7 +104,7 @@ pub fn create(
 		.as_ref()
 		.expect("session should be set");
 
-	self.set_uiaa_request(user_id, device_id, session, json_body);
+	self.set_uiaa_request(user_id, device_id, session, json_body, route);
 
 	self.update_uiaa_session(user_id, device_id, session, Some(uiaainfo));
 }
@@ -455,6 +461,7 @@ fn set_uiaa_request(
 	device_id: &DeviceId,
 	session: &str,
 	request: &CanonicalJsonValue,
+	route: TypeId,
 ) {
 	let available = MAX_REQUEST_BYTES
 		.saturating_sub(user_id.as_str().len())
@@ -470,15 +477,17 @@ fn set_uiaa_request(
 	self.userdevicesessionid_uiaarequest
 		.lock()
 		.expect("locked")
-		.insert(key, request.to_owned());
+		.insert(key, (route, request.to_owned()));
 }
 
+/// Returns the retained body only for the request type that opened the session.
 #[implement(Service)]
 pub fn get_uiaa_request(
 	&self,
 	user_id: &UserId,
 	device_id: Option<&DeviceId>,
 	session: &str,
+	route: TypeId,
 ) -> Option<CanonicalJsonValue> {
 	let device_id = device_id.unwrap_or_else(|| EMPTY.into());
 	let key = (user_id.to_owned(), device_id.to_owned(), session.to_owned());
@@ -487,7 +496,8 @@ pub fn get_uiaa_request(
 		.lock()
 		.expect("locked")
 		.get_mut(&key)
-		.cloned()
+		.filter(|(saved, _)| *saved == route)
+		.map(|(_, body)| body.clone())
 }
 
 #[implement(Service)]

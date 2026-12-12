@@ -19,7 +19,7 @@ use tuwunel_core::{
 };
 
 use crate::{
-	self as client, State, is_joined_route, put_msc4388_route,
+	self as client, State, is_joined_route, put_msc4388_route, replace_profile_route,
 	send_message_event_or_delayed_route, send_state_event_or_delayed_route, sso_callback_route,
 };
 #[cfg(feature = "livekit")]
@@ -114,6 +114,7 @@ fn register_client_profile_and_data_routes(router: Router<State>) -> Router<Stat
 		.ruma_route(&client::set_profile_field_route)
 		.ruma_route(&client::delete_profile_field_route)
 		.ruma_route(&client::get_profile_route)
+		.ruma_route(&replace_profile_route)
 		.ruma_route(&client::set_presence_route)
 		.ruma_route(&client::get_presence_route)
 		.ruma_route(&client::get_filter_route)

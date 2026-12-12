@@ -31,7 +31,10 @@ use ruma::{
 			ban_user, invite_user, join_room_by_id, join_room_by_id_or_alias, kick_user,
 			unban_user,
 		},
-		profile::{delete_profile_field, get_profile, get_profile_field, set_profile_field},
+		profile::{
+			delete_profile_field, get_profile, get_profile_field,
+			replace_profile::v3::Request as ReplaceProfileRequest, set_profile_field,
+		},
 		room::{create_room, upgrade_room},
 		session::{
 			logout::v3::Request as LogoutRequest, logout_all::v3::Request as LogoutAllRequest,
@@ -149,7 +152,8 @@ async fn suspended_account_check(services: &Services, auth: &Auth, route: TypeId
 		|| route == TypeId::of::<Add3pidRequest>()
 		|| route == TypeId::of::<Delete3pidRequest>()
 		|| route == TypeId::of::<set_profile_field::v3::Request>()
-		|| route == TypeId::of::<delete_profile_field::v3::Request>();
+		|| route == TypeId::of::<delete_profile_field::v3::Request>()
+		|| route == TypeId::of::<ReplaceProfileRequest>();
 
 	if !blocked || !services.users.is_suspended(user_id).await {
 		return Ok(());

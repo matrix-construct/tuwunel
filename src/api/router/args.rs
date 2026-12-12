@@ -304,7 +304,7 @@ where
 	T: IncomingRequest,
 {
 	let json_body = json_body.map(|json| match json {
-		| CanonicalJsonValue::Object(json) => restore_body(services, json, &auth).into(),
+		| CanonicalJsonValue::Object(json) => restore_body(services, json, &auth, route).into(),
 		| json => json,
 	});
 
@@ -331,13 +331,14 @@ where
 	})
 }
 
-/// Restores omitted fields from a UIA session before typed body parsing.
+/// Restores omitted fields from a UIA session for the same request type.
 ///
 /// Current request fields take precedence over the saved initial request.
 fn restore_body(
 	services: &Services,
 	json_body: CanonicalJsonObject,
 	auth: &Auth,
+	route: TypeId,
 ) -> CanonicalJsonObject {
 	let uiaa_request = json_body
 		.get("auth")
@@ -350,9 +351,12 @@ fn restore_body(
 					.expect("valid user_id")
 			});
 
-			services
-				.uiaa
-				.get_uiaa_request(&user_id, auth.sender_device.as_deref(), session)
+			services.uiaa.get_uiaa_request(
+				&user_id,
+				auth.sender_device.as_deref(),
+				session,
+				route,
+			)
 		});
 
 	uiaa_request

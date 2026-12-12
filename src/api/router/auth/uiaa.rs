@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{any::TypeId, borrow::Cow};
 
 use ruma::{
 	CanonicalJsonValue, DeviceId, OwnedUserId, UserId,
@@ -26,7 +26,7 @@ use crate::Ruma;
 /// The configured authentication stages determine whether the flow is complete.
 pub async fn auth_uiaa<T>(services: &Services, body: &Ruma<T>) -> Result<OwnedUserId>
 where
-	T: IncomingRequest + Send + Sync,
+	T: IncomingRequest + Send + Sync + 'static,
 {
 	let sender_user = body.sender_user.as_deref();
 
@@ -150,9 +150,13 @@ where
 					.ok();
 				}
 
-				services
-					.uiaa
-					.create(sender_user, sender_device, &uiaainfo, json);
+				services.uiaa.create(
+					sender_user,
+					sender_device,
+					&uiaainfo,
+					json,
+					TypeId::of::<T>(),
+				);
 
 				Err(Error::Uiaa(uiaainfo))
 			},

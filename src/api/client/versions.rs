@@ -107,7 +107,7 @@ static VERSIONS: [&str; 27] = [
 	"v1.19",  /* mutual rooms (MSC2666) */
 ];
 
-static UNSTABLE_FEATURES: [&str; 39] = [
+static UNSTABLE_FEATURES: [&str; 41] = [
 	"org.matrix.e2e_cross_signing",
 	// private read receipts (https://github.com/matrix-org/matrix-spec-proposals/pull/2285)
 	"org.matrix.msc2285.stable",
@@ -178,6 +178,9 @@ static UNSTABLE_FEATURES: [&str; 39] = [
 	"com.beeper.msc4446",
 	// Profile change propagation (https://github.com/matrix-org/matrix-spec-proposals/pull/4466)
 	"computer.gingershaped.msc4466",
+	// Replace the whole profile (https://github.com/matrix-org/matrix-spec-proposals/pull/4437)
+	"com.beeper.msc4437",
+	"com.beeper.msc4437.stable",
 	// Targeted room member queries for appservices (https://github.com/matrix-org/matrix-spec-proposals/pull/4502)
 	"io.element.msc4502",
 ];

@@ -1,10 +1,10 @@
-use std::{fmt::Write, net::IpAddr};
+use std::{any::TypeId, fmt::Write, net::IpAddr};
 
 use axum::extract::State;
 use ruma::{
 	DeviceId, OwnedUserId, UserId,
 	api::client::{
-		account::register::{self, LoginType, RegistrationKind},
+		account::register::{self, LoginType, RegistrationKind, v3::Request as RegisterRequest},
 		uiaa::{AuthFlow, AuthType, UiaaInfo},
 	},
 	thirdparty::Medium,
@@ -430,9 +430,13 @@ async fn enforce_uiaa(
 			| None => Err!(Request(NotJson("JSON body is not valid"))),
 			| Some(ref json) => {
 				uiaainfo.session = Some(utils::random_string(SESSION_ID_LENGTH));
-				services
-					.uiaa
-					.create(&server_user, server_device, &uiaainfo, json);
+				services.uiaa.create(
+					&server_user,
+					server_device,
+					&uiaainfo,
+					json,
+					TypeId::of::<RegisterRequest>(),
+				);
 
 				Err(Error::Uiaa(uiaainfo))
 			},

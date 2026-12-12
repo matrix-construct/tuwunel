@@ -1,8 +1,10 @@
+use std::any::TypeId;
+
 use axum::extract::State;
 use ruma::{
 	UserId,
 	api::client::{
-		keys::upload_signing_keys,
+		keys::upload_signing_keys::{self, v3::Request as SigningRequest},
 		uiaa::{AuthFlow, AuthType, UiaaInfo},
 	},
 	encryption::{CrossSigningKey, KeyUsage},
@@ -219,6 +221,7 @@ fn create_oauth_uiaa(
 		body.json_body
 			.as_ref()
 			.ok_or_else(|| err!(Request(NotJson("JSON body is not valid"))))?,
+		TypeId::of::<SigningRequest>(),
 	);
 
 	Ok(uiaainfo)

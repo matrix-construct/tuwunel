@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use reqwest::Method;
-use serde_json::json;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedUserId, UserId},
@@ -12,6 +12,7 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	client::{Client, accepted, register},
 	fixture::boot,
+	refused::refused,
 };
 
 mod appservice;
@@ -22,6 +23,12 @@ mod appservice;
 mod client;
 
 mod fixture;
+
+#[path = "client/get.rs"]
+mod get;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 struct Field {
 	name: &'static str,
@@ -85,7 +92,14 @@ async fn enabled(services: &Services, base: &str) -> Result {
 	let (user_id, client) = account(services, base, "profile_policy_user", USER_TOKEN).await?;
 
 	assert_field(&client, &user_id, &DISPLAYNAME, 200).await?;
-	assert_field(&client, &user_id, &AVATAR_URL, 200).await
+	assert_field(&client, &user_id, &AVATAR_URL, 200).await?;
+
+	let both = json!({
+		DISPLAYNAME.name: DISPLAYNAME.value,
+		AVATAR_URL.name: AVATAR_URL.value,
+	});
+
+	assert_replace(&client, &profile_path(&user_id), &both).await
 }
 
 fn boot_disabled(blocked: &Field, open: &Field) -> Result {
@@ -112,12 +126,17 @@ async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field
 
 	assert_field(&client, &user_id, blocked, 403).await?;
 	assert_field(&client, &user_id, open, 200).await?;
+	assert_closed_replace(&client, &user_id, blocked).await?;
 
 	let (admin_id, admin) = account(services, base, "profile_policy_admin", ADMIN_TOKEN).await?;
 
 	services.admin.make_user_admin(&admin_id).await?;
 
 	assert_field(&admin, &admin_id, blocked, 200).await?;
+
+	let set_blocked = json!({ blocked.name: blocked.value });
+
+	assert_replace(&admin, &profile_path(&admin_id), &set_blocked).await?;
 
 	if ACCOUNT_PAGE {
 		assert_page(services, base, &user_id, save_status).await?;
@@ -129,7 +148,11 @@ async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
 	let masquerade = format!("{}?user_id={user_id}", field_path(&user_id, blocked));
 
-	assert_field_at(&bridge, &masquerade, blocked, 200).await
+	assert_field_at(&bridge, &masquerade, blocked, 200).await?;
+
+	let masquerade = format!("{}?user_id={user_id}", profile_path(&user_id));
+
+	assert_replace(&bridge, &masquerade, &set_blocked).await
 }
 
 async fn all_disabled(services: &Services, base: &str) -> Result {
@@ -158,6 +181,72 @@ async fn assert_field(
 ) -> Result {
 	assert_field_at(client, &field_path(user_id, field), field, status).await
 }
+
+/// A replace may restate the closed field's stored value, or leave it unset,
+/// but may not change, set or clear it.
+///
+/// A refused replace changes nothing, a new custom field included.
+async fn assert_closed_replace(client: &Client<'_>, user_id: &UserId, blocked: &Field) -> Result {
+	let path = profile_path(user_id);
+	let stored = client.get(&path).await?;
+	let restated = with_field(stored.clone(), "com.example.note", json!("x"));
+
+	assert_replace(client, &path, &restated).await?;
+
+	let changed = with_field(restated.clone(), blocked.name, json!(blocked.value));
+
+	assert_replace_refused(client, &path, &changed).await?;
+
+	let after = client.get(&path).await?;
+
+	if after != restated {
+		return Err!(
+			"{user_id}'s profile was {after} after a refused replace, expected {restated}"
+		);
+	}
+
+	if stored.get(blocked.name).is_none() {
+		return Ok(());
+	}
+
+	assert_replace_refused(client, &path, &without_field(&restated, blocked.name)).await
+}
+
+async fn assert_replace(client: &Client<'_>, path: &str, profile: &Value) -> Result {
+	let replaced = client
+		.request(Method::PUT, &client.url(path), profile)
+		.await?;
+
+	assert_status(replaced.status().as_u16(), 200)
+}
+
+async fn assert_replace_refused(client: &Client<'_>, path: &str, profile: &Value) -> Result {
+	let replaced = client
+		.request(Method::PUT, &client.url(path), profile)
+		.await?;
+
+	refused(replaced, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+
+	Ok(())
+}
+
+fn with_field(mut profile: Value, name: &str, value: Value) -> Value {
+	profile[name] = value;
+	profile
+}
+
+fn without_field(profile: &Value, name: &str) -> Value {
+	let fields = profile
+		.as_object()
+		.into_iter()
+		.flatten()
+		.filter(|(key, _)| *key != name)
+		.map(|(key, value)| (key.clone(), value.clone()));
+
+	Value::Object(fields.collect())
+}
+
+fn profile_path(user_id: &UserId) -> String { format!("profile/{user_id}") }
 
 fn field_path(user_id: &UserId, field: &Field) -> String {
 	format!("profile/{user_id}/{}", field.name)

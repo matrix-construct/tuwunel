@@ -1,12 +1,15 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
+use std::{any::TypeId, net::TcpListener};
 
 use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
-use tuwunel_core::{Err, Result, ruma::UserId};
+use tuwunel_core::{
+	Err, Result,
+	ruma::{UserId, api::client::device::delete_devices::v3::Request as DeleteRequest},
+};
 use tuwunel_service::{
 	Services,
 	oauth::{Session, UserInfo},
@@ -290,9 +293,10 @@ async fn exercise_retention(services: &Services, base: &str) -> Result {
 			.as_str()
 			.expect("UIAA session");
 
+		let route = TypeId::of::<DeleteRequest>();
 		let retained = services
 			.uiaa
-			.get_uiaa_request(&user_id, Some(&sender), session);
+			.get_uiaa_request(&user_id, Some(&sender), session, route);
 
 		assert_eq!(retained.is_some(), padding == 0);
 		assert!(
@@ -334,7 +338,7 @@ async fn exercise_retention(services: &Services, base: &str) -> Result {
 		assert!(
 			services
 				.uiaa
-				.get_uiaa_request(&user_id, Some(&sender), session)
+				.get_uiaa_request(&user_id, Some(&sender), session, route)
 				.is_none()
 		);
 	}

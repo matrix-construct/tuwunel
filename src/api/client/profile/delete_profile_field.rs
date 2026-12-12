@@ -1,9 +1,8 @@
 use axum::extract::State;
 use ruma::api::client::profile::delete_profile_field::v3::{Request, Response};
-use tuwunel_core::{Err, Result};
-use tuwunel_service::presence::Ping;
+use tuwunel_core::Result;
 
-use super::{field_check, resolve_propagation};
+use super::{field_check, owner_check, ping_presence, resolve_propagation};
 use crate::{ClientIp, Ruma};
 
 /// # `DELETE /_matrix/client/v3/profile/{user_id}/{field}`
@@ -23,18 +22,8 @@ pub(crate) async fn delete_profile_field_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<Request>,
 ) -> Result<Response> {
-	let sender_user = body.sender_user();
-
 	field_check(&services, &body, &body.field).await?;
-
-	if *sender_user != body.user_id
-		&& !body
-			.appservice_info
-			.as_ref()
-			.is_some_and(|registration| registration.is_user_match(&body.user_id))
-	{
-		return Err!(Request(Forbidden("You cannot update the profile of another user")));
-	}
+	owner_check(&body, &body.user_id)?;
 
 	let propagation = resolve_propagation(&body.propagate_to);
 
@@ -43,18 +32,7 @@ pub(crate) async fn delete_profile_field_route(
 		.set_profile_keys(&body.user_id, &[(body.field.clone(), None)], Some(propagation))
 		.await?;
 
-	// Presence update
-	let ping = Ping {
-		device_id: body.sender_device.as_deref(),
-		client_ip: Some(client),
-		appservice: body.appservice_info.as_ref(),
-		..Default::default()
-	};
-
-	services
-		.presence
-		.maybe_ping_presence(&body.user_id, ping)
-		.await?;
+	ping_presence(&services, &body, &body.user_id, client).await?;
 
 	Ok(Response {})
 }

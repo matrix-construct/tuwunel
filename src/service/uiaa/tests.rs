@@ -1,11 +1,40 @@
-use std::thread::scope;
+use std::{any::TypeId, thread::scope};
 
-use ruma::{CanonicalJsonValue, api::client::uiaa::UiaaInfo, device_id, user_id};
+use ruma::{
+	CanonicalJsonValue,
+	api::client::{
+		device::delete_devices::v3::Request as DeleteRequest,
+		keys::upload_signing_keys::v3::Request as SigningRequest, uiaa::UiaaInfo,
+	},
+	device_id, user_id,
+};
 use serde_json::json;
 use tuwunel_core::{Result, config::Figment};
 
 use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service};
 use crate::test_utils::fixture;
+
+const DELETE: TypeId = TypeId::of::<DeleteRequest>();
+const SIGNING: TypeId = TypeId::of::<SigningRequest>();
+
+#[tokio::test]
+async fn request_body_matches_opening_operation() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let uiaa = &fixture.services.uiaa;
+	let user = user_id!("@alice:localhost");
+	let device = device_id!("ALICEDEVICE");
+	let body = CanonicalJsonValue::try_from(json!({"master_key": {}})).expect("canonical body");
+	let retained = |route| uiaa.get_uiaa_request(user, Some(device), "session", route);
+
+	uiaa.set_uiaa_request(user, device, "session", &body, SIGNING);
+	assert!(retained(DELETE).is_none());
+	assert_eq!(retained(SIGNING), Some(body));
+
+	Ok(())
+}
 
 #[tokio::test]
 async fn request_bodies_are_bounded_and_released() -> Result {
@@ -26,11 +55,11 @@ async fn request_bodies_are_bounded_and_released() -> Result {
 		let body = json!({ "devices": [], "pad": "x".repeat(pad) });
 		let body = CanonicalJsonValue::try_from(body).expect("canonical request body");
 
-		uiaa.create(user_id, device_id, &info, &body);
+		uiaa.create(user_id, device_id, &info, &body, DELETE);
 	};
 
 	let retained = |session: &str| {
-		uiaa.get_uiaa_request(user_id, Some(device_id), session)
+		uiaa.get_uiaa_request(user_id, Some(device_id), session, DELETE)
 			.is_some()
 	};
 
@@ -68,11 +97,11 @@ fn byte_boundaries(uiaa: &Service) {
 	let exact = CanonicalJsonValue::String("x".repeat(payload));
 	let over = CanonicalJsonValue::String("x".repeat(payload.saturating_add(1)));
 
-	uiaa.set_uiaa_request(user_id, device_id, "exact", &exact);
-	uiaa.set_uiaa_request(user_id, device_id, "large", &over);
-	assert_eq!(uiaa.get_uiaa_request(user_id, Some(device_id), "exact"), Some(exact));
+	uiaa.set_uiaa_request(user_id, device_id, "exact", &exact, SIGNING);
+	uiaa.set_uiaa_request(user_id, device_id, "large", &over, SIGNING);
+	assert_eq!(uiaa.get_uiaa_request(user_id, Some(device_id), "exact", SIGNING), Some(exact));
 	assert!(
-		uiaa.get_uiaa_request(user_id, Some(device_id), "large")
+		uiaa.get_uiaa_request(user_id, Some(device_id), "large", SIGNING)
 			.is_none()
 	);
 
@@ -80,17 +109,17 @@ fn byte_boundaries(uiaa: &Service) {
 	let device = device.as_str().into();
 	let small = CanonicalJsonValue::Null;
 
-	uiaa.set_uiaa_request(user_id, device, "key", &small);
+	uiaa.set_uiaa_request(user_id, device, "key", &small, SIGNING);
 	assert!(
-		uiaa.get_uiaa_request(user_id, Some(device), "key")
+		uiaa.get_uiaa_request(user_id, Some(device), "key", SIGNING)
 			.is_none()
 	);
 
 	let session = "x".repeat(MAX_REQUEST_BYTES);
 
-	uiaa.set_uiaa_request(user_id, device_id, &session, &small);
+	uiaa.set_uiaa_request(user_id, device_id, &session, &small, SIGNING);
 	assert!(
-		uiaa.get_uiaa_request(user_id, Some(device_id), &session)
+		uiaa.get_uiaa_request(user_id, Some(device_id), &session, SIGNING)
 			.is_none()
 	);
 }
@@ -109,9 +138,9 @@ fn structured_and_concurrent(uiaa: &Service) {
 
 	let body = CanonicalJsonValue::try_from(body).expect("canonical body");
 
-	uiaa.set_uiaa_request(user_id, device_id, "structured", &body);
+	uiaa.set_uiaa_request(user_id, device_id, "structured", &body, SIGNING);
 	assert_eq!(
-		uiaa.get_uiaa_request(user_id, Some(device_id), "structured"),
+		uiaa.get_uiaa_request(user_id, Some(device_id), "structured", SIGNING),
 		Some(body.clone())
 	);
 
@@ -139,7 +168,7 @@ fn insert_concurrently(uiaa: &Service, worker: usize, body: &CanonicalJsonValue)
 	for sequence in 0..256 {
 		let session = format!("parallel-{worker}-{sequence}");
 
-		uiaa.set_uiaa_request(user_id, device_id, &session, body);
+		uiaa.set_uiaa_request(user_id, device_id, &session, body, SIGNING);
 		assert!(
 			uiaa.userdevicesessionid_uiaarequest
 				.lock()

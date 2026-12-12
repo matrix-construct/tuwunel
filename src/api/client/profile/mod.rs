@@ -1,15 +1,19 @@
 mod delete_profile_field;
 mod get_profile;
 mod get_profile_field;
+mod replace_profile;
 mod set_profile_field;
+
+use std::net::IpAddr;
 
 use ruma::{UserId, api::client::profile::PropagateTo, profile::ProfileFieldName};
 use tuwunel_core::{Err, Error, Result, err, utils::BoolExt};
-use tuwunel_service::{Services, profile::Propagation};
+use tuwunel_service::{Services, presence::Ping, profile::Propagation};
 
 pub(crate) use self::{
 	delete_profile_field::delete_profile_field_route, get_profile::get_profile_route,
-	get_profile_field::get_profile_field_route, set_profile_field::set_profile_field_route,
+	get_profile_field::get_profile_field_route, replace_profile::replace_profile_route,
+	set_profile_field::set_profile_field_route,
 };
 use crate::Ruma;
 
@@ -96,4 +100,45 @@ where
 	}
 
 	Err!(Request(Forbidden("Setting the {field} field has been disabled.")))
+}
+
+/// Refuses a write to another user's profile.
+///
+/// An appservice may write the profile of any user in its namespace.
+fn owner_check<T>(body: &Ruma<T>, user_id: &UserId) -> Result {
+	let owner = body.sender_user() == user_id
+		|| body
+			.appservice_info
+			.as_ref()
+			.is_some_and(|registration| registration.is_user_match(user_id));
+
+	owner
+		.into_option()
+		.ok_or_else(|| err!(Request(Forbidden("You cannot update the profile of another user"))))
+}
+
+/// Counts a profile write toward the user's presence.
+///
+/// The presence service decides whether the write counts, so an appservice's
+/// write on the user's behalf does not.
+async fn ping_presence<T>(
+	services: &Services,
+	body: &Ruma<T>,
+	user_id: &UserId,
+	client: IpAddr,
+) -> Result
+where
+	T: Sync,
+{
+	let ping = Ping {
+		device_id: body.sender_device.as_deref(),
+		client_ip: Some(client),
+		appservice: body.appservice_info.as_ref(),
+		..Default::default()
+	};
+
+	services
+		.presence
+		.maybe_ping_presence(user_id, ping)
+		.await
 }

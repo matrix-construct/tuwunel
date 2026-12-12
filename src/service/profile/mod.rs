@@ -17,7 +17,7 @@ use ruma::{
 		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
-	profile::{ProfileFieldName, ProfileFieldValue},
+	profile::{ProfileFieldName, ProfileFieldValue, UserProfile},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -88,6 +88,13 @@ type ChangedFields<'a> = SmallVec<[&'a str; 1]>;
 /// A profile commonly holds only the two canonical fields, which sizes the
 /// inline budget.
 type ClearedFields = SmallVec<[ProfileFieldName; 2]>;
+
+/// The fields a whole-profile replace writes: each requested value, then a
+/// clear for each stored field the request omits.
+///
+/// A profile commonly holds only the two canonical fields, which sizes the
+/// inline budget.
+type Replacement = SmallVec<[ProfileValue; 2]>;
 
 /// The stored profile as it would read after candidate fields are written.
 ///
@@ -373,14 +380,21 @@ pub async fn may_set_field<IsAdmin>(
 where
 	IsAdmin: AsyncFnOnce() -> bool,
 {
+	self.field_enabled(field) || appservice || is_admin().await
+}
+
+/// Whether a field's `profile.enable_set_*` option leaves it open to change.
+///
+/// Fields without an option are always open.
+#[implement(Service)]
+fn field_enabled(&self, field: &ProfileFieldName) -> bool {
 	let profile = &self.services.config.profile;
-	let enabled = match field {
+
+	match field {
 		| ProfileFieldName::DisplayName => profile.enable_set_displayname,
 		| ProfileFieldName::AvatarUrl => profile.enable_set_avatar_url,
 		| _ => true,
-	};
-
-	enabled || appservice || is_admin().await
+	}
 }
 
 /// Sets a new displayname or removes it if displayname is None. You still
@@ -584,6 +598,94 @@ pub async fn set_profile_keys(
 
 	self.set_profile_keys_locked(&profile_lock, user_id, profile_values, propagation)
 		.await
+}
+
+/// Replaces a local user's whole profile, clearing every stored field the new
+/// profile omits.
+///
+/// A field closed by `profile.enable_set_displayname` or
+/// `profile.enable_set_avatar_url` may only keep its stored value, unless an
+/// appservice writes it or the user is a server admin. Every value is checked
+/// before any member event or write. A member event goes to the user's rooms
+/// only for a changed display name or avatar; every field is stored and logged
+/// for the user's own devices, and each changed one for their rooms.
+#[implement(Service)]
+#[tracing::instrument(
+	name = "replace_profile",
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn replace_profile(
+	&self,
+	user_id: &UserId,
+	profile: &UserProfile,
+	appservice: bool,
+	propagation: Propagation,
+) -> Result {
+	let profile_lock = self.mutex.lock(user_id).await;
+	let omitted = self
+		.try_profile_field_names(user_id)
+		.ready_try_filter(|name| profile.get(name.as_str()).is_none())
+		.map_ok(|name| (name, None));
+
+	let profile_values: Replacement = profile
+		.iter()
+		.map(requested_field)
+		.stream()
+		.chain(omitted)
+		.try_collect()
+		.await?;
+
+	let changed = self
+		.changed_fields(user_id, &profile_values)
+		.await?;
+
+	let closed = profile_values
+		.iter()
+		.map(|(name, _)| name)
+		.filter(|name| !self.field_enabled(name))
+		.find(|name| changed.contains(&name.as_str()));
+
+	if let Some(field) = closed
+		&& !appservice
+		&& !self.services.admin.user_is_admin(user_id).await
+	{
+		return Err!(Request(Forbidden("Setting the {field} field has been disabled.")));
+	}
+
+	self.check_changed_keys(user_id, &profile_values, &changed)
+		.await?;
+
+	// A restated value must not overwrite a room's own nick or avatar (MSC4437).
+	let member_writes: Replacement = profile_values
+		.iter()
+		.filter(|(name, _)| {
+			matches!(name, ProfileFieldName::DisplayName | ProfileFieldName::AvatarUrl)
+				&& changed.contains(&name.as_str())
+		})
+		.cloned()
+		.collect();
+
+	self.update_all_rooms(user_id, &member_writes, propagation)
+		.await;
+
+	self.set_profile_keys_locked(&profile_lock, user_id, &profile_values, Some(Propagation::None))
+		.await
+}
+
+/// Parses one requested field the way a single-field write parses its value.
+///
+/// A display name, avatar URL or time zone of the wrong type is refused, so
+/// nothing stored fails to parse when the profile is read back.
+fn requested_field((name, value): (&String, &Value)) -> Result<ProfileValue> {
+	let field = ProfileFieldValue::new(name, value.clone()).map_err(|error| {
+		err!(Request(BadJson("Invalid value for the {name} profile field: {error}")))
+	})?;
+
+	Ok((field.field_name(), Some(field.value().into_owned())))
 }
 
 /// Sets profile field values under a profile lock the caller already holds.

@@ -30,14 +30,14 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 310 | 60 | 444 | 316 | 1130 |
+| 312 | 59 | 443 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 198 | 17 | 12 | 58 | 285 |
-| open | 76 | 28 | 344 | 181 | 629 |
+| merged | 199 | 17 | 11 | 58 | 285 |
+| open | 77 | 27 | 344 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
 ## Merged
@@ -56,7 +56,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4492 | ✅ ◐ | 90/100 | Clarify that pagination tokens are directionless | One position reading for all tokens; negative tokens miss in /relations |
 | MSC4458 | ✅ ● | 90/100 | Handling incoming JSON in the server-server API | Signed bodies parsed canonically before auth; refuses -0, which spec maps to 0 |
 | MSC4452 | ✅ ● | 100/100 | Preview URL capabilities API | Stable m.preview_url and unstable alias from one gate; disabled routes 403 |
-| MSC4437 | 🟥 ● | 0/0 | Endpoint to replace entire profile | No PUT /_matrix/client/v3/profile/{userId} or com.beeper.msc4437 route |
+| MSC4437 | ✅ ● | 90/100 | Endpoint to replace entire profile | Whole-profile PUT on v3 and unstable paths; a stored invalid key blocks it |
 | MSC4436 | ✅ ● | 100/100 | Make server ACLs case insensitive | acl_check.rs:39 uses ruma is_allowed, which matches case insensitively |
 | MSC4423 | ✅ ● | 100/100 | Undefine order of room directory | directory.rs:331 member-count order stays valid once ordering is undefined |
 | MSC4402 | ✅ ◐ | 100/100 | Consistent redirects for .well-known-files | [→ MSC2499?] Global CORS layer covers any 30x; well-known client returns 200 ... |
@@ -311,7 +311,6 @@ for spec compliance.
 | MSC3550 | 🟥 ◐ | 0/0 | 1.2 | Add HTTP 403 to possible profile lookup responses | CS /profile returns 403 M_FORBIDDEN when outbound profile lookup disabled |
 | MSC4183 | 🟥 ● | 0/0 | 1.18 | Additional Error Codes for submitToken endpoints | mixed MSC; the submit_url half is homeserver scope and we emit no submit_url |
 | MSC4335 | 🟥 ● | 0/0 | 1.18 | M_USER_LIMIT_EXCEEDED error code | M_USER_LIMIT_EXCEEDED error code not used |
-| MSC4437 | 🟥 ● | 0/0 | next | Endpoint to replace entire profile | No PUT /_matrix/client/v3/profile/{userId} or com.beeper.msc4437 route |
 
 ## Open
 
@@ -399,7 +398,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4470 | 🟥 ● | 0/0 | Routing reports to non-local destinations | `/report` does not accept `must_send_to`; no fan-out. |
 | MSC4469 | 🟥 ● | 0/0 | Reporting to remote servers (EDU approach) | `m.report` EDU not defined or routed. |
 | MSC4467 | 🟥 ● | 0/0 | Improved Room Upgrade API | v3 upgrade only; no v4 endpoint, capability, or migration_schema. |
-| MSC4466 | 🟨 ◐ | 50/70 | Altering profile change propagation | Single-field propagation works; whole-profile extension and key copying lack |
+| MSC4466 | ✅ ◐ | 80/80 | Altering profile change propagation | Per-field propagate_to and key copying; no propagate_to on the MSC4437 PUT |
 | MSC4464 | 🟥 ● | 0/0 | verifiable links in profile | No /verify_profile_connection endpoint or verification backend |
 | MSC4462 | 🟥 ◐ | 10/10 | Links in Profile | Incidental MSC4133 passthrough; no m.connections parsing. |
 | MSC4461 | ✅ ◐ | 100/100 | Storing per-message profiles for users | Pure account data passthrough; generic CS account-data covers it |

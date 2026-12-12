@@ -136,7 +136,7 @@ pub(crate) use self::{
 	presence::{get_presence_route, set_presence_route},
 	profile::{
 		delete_profile_field_route, get_profile_field_route, get_profile_route,
-		set_profile_field_route,
+		replace_profile_route, set_profile_field_route,
 	},
 	push::{
 		delete_pushrule_route, get_notifications_route, get_pushers_route,

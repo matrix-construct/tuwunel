@@ -1,10 +1,17 @@
+use std::any::TypeId;
+
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
-	ruma::{CanonicalJsonValue, DeviceId, UserId, api::client::uiaa::UiaaInfo},
+	ruma::{
+		CanonicalJsonValue, DeviceId, UserId,
+		api::client::{keys::upload_signing_keys::v3::Request as SigningRequest, uiaa::UiaaInfo},
+	},
 };
 use tuwunel_service::{Services, users::NewDevice};
+
+const SIGNING: TypeId = TypeId::of::<SigningRequest>();
 
 pub(super) async fn exercise(services: &Services, base: &str) -> Result {
 	for case in ["cached", "evicted", "oversized"] {
@@ -62,7 +69,7 @@ async fn exercise_case(services: &Services, base: &str, case: &str) -> Result {
 	let retained = || {
 		services
 			.uiaa
-			.get_uiaa_request(&user, Some(&device), session)
+			.get_uiaa_request(&user, Some(&device), session, SIGNING)
 	};
 
 	assert_eq!(retained().is_some(), case != "oversized");
@@ -76,6 +83,10 @@ async fn exercise_case(services: &Services, base: &str, case: &str) -> Result {
 			.saturating_add(session.len());
 
 		assert!(bytes < 4096, "ordinary three-key upload must fit retention budget");
+	}
+
+	if case == "cached" {
+		profile_keeps_only_supplied_fields(services, base, &user, &token, session).await?;
 	}
 
 	if case == "evicted" {
@@ -119,6 +130,40 @@ async fn exercise_case(services: &Services, base: &str, case: &str) -> Result {
 
 	assert_ne!(response.status(), StatusCode::OK);
 	assert_keys(services, &user, &replacement).await?;
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn profile_keeps_only_supplied_fields(
+	services: &Services,
+	base: &str,
+	user: &UserId,
+	token: &str,
+	session: &str,
+) -> Result {
+	let client = &services.client.clients.default;
+	let url = format!("{base}/_matrix/client/v3/profile/{user}");
+	let profile = json!({"auth": {"session": session}});
+	let response = client
+		.put(&url)
+		.bearer_auth(token)
+		.json(&profile)
+		.send()
+		.await?;
+
+	assert_eq!(response.status(), StatusCode::OK);
+
+	let actual = client
+		.get(&url)
+		.bearer_auth(token)
+		.send()
+		.await?
+		.error_for_status()?
+		.json::<Value>()
+		.await?;
+
+	assert_eq!(actual, profile);
 
 	Ok(())
 }
@@ -190,7 +235,9 @@ fn displace(services: &Services, user: &UserId, device: &DeviceId) -> Result {
 			..Default::default()
 		};
 
-		services.uiaa.create(user, device, &info, &body);
+		services
+			.uiaa
+			.create(user, device, &info, &body, SIGNING);
 	}
 
 	Ok(())
