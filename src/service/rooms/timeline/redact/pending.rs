@@ -1,0 +1,269 @@
+//! MSC1659: a redaction of an event outside the timeline, applied when the
+//! event arrives.
+//!
+//! Such a redaction leaves a row keyed by its room, its target and itself. The
+//! write that places the target reads the rows, applies the first redaction
+//! whose sender may redact the target then, and deletes them all.
+
+use std::pin::pin;
+
+use futures::{FutureExt, StreamExt, TryStreamExt, future::try_join};
+use ruma::{
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, canonical_json::RedactedBecause,
+	room_version_rules::RedactionRules,
+};
+use tuwunel_core::{Result, debug, debug_warn, implement, smallvec::SmallVec, utils::IterStream};
+use tuwunel_database::{Ignore, Interfix, Txn};
+use tuwunel_matrix::{event::Event, pdu::PduEvent};
+
+use super::{redact_keeping_thread, redacted_because};
+
+/// A pending row's key: the room, the target and the redaction.
+///
+/// The room leads, so the room's purge deletes its rows as one prefix.
+type Key<'a> = (&'a RoomId, &'a EventId, &'a EventId);
+
+/// The redactions pending for one event; usually one.
+type Reasons = SmallVec<[OwnedEventId; 1]>;
+
+/// An arriving event's JSON to place, and the event redacted when a pending
+/// redaction applies.
+///
+/// The JSON is the event's own when none applies, and its redacted form
+/// otherwise.
+type Applied = (CanonicalJsonObject, Option<Box<Redacted>>);
+
+/// The pending redactions an arriving event meets, read before its write.
+///
+/// The caller places the event as `redacted` leaves it, when one applies, and
+/// stages the arrival in the event's write, which deletes every row read.
+pub(crate) struct Arrival {
+	/// Every redaction pending for the event, whose rows its write deletes.
+	reasons: Reasons,
+
+	/// The event as one of them redacts it, when one applies.
+	redacted: Option<Box<Redacted>>, // cold arm
+}
+
+/// An arriving event in the redacted form a pending redaction gives it.
+///
+/// An arrival holds it boxed: few events meet a pending redaction, and the
+/// arrival is held across the placement's awaits.
+struct Redacted {
+	pdu: PduEvent,
+
+	/// The event's original, when it is retained: retention is on, none is
+	/// saved yet, and redaction removes some of its content.
+	original: Option<CanonicalJsonObject>,
+}
+
+/// Reads the redactions pending for an event about to be placed, and returns
+/// the event's JSON to place: redacted when one of them applies, else `json`.
+///
+/// With none pending, the common case, the arrival stages nothing. The first
+/// redaction in key order whose sender may redact the event now applies,
+/// judged by the federation rule of `user_can_redact` against the room's
+/// current state. A failed read of the rows, of the room's version or of
+/// whether the original is retained fails the placement before anything is
+/// written: the event's arrival is the only time its rows are read.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn redaction_on_arrival(
+	&self,
+	pdu: &PduEvent,
+	json: CanonicalJsonObject,
+) -> Result<(CanonicalJsonObject, Arrival)> {
+	let prefix = (pdu.room_id(), pdu.event_id(), Interfix);
+	let reasons: Reasons = self
+		.db
+		.pendingredactions
+		.keys_prefix(&prefix)
+		.map_ok(|(_, _, reason): (Ignore, Ignore, &EventId)| reason.to_owned())
+		.try_collect()
+		.await?;
+
+	if reasons.is_empty() {
+		return Ok((json, Arrival { reasons, redacted: None }));
+	}
+
+	let (json, redacted) = self
+		.first_applying(pdu, json, &reasons)
+		.boxed() // cold arm
+		.await?;
+
+	Ok((json, Arrival { reasons, redacted }))
+}
+
+/// The arriving event's JSON as the first of `reasons` that applies leaves it,
+/// and the event redacted; `json` itself when none applies.
+#[implement(super::super::Service)]
+async fn first_applying(
+	&self,
+	pdu: &PduEvent,
+	json: CanonicalJsonObject,
+	reasons: &[OwnedEventId],
+) -> Result<Applied> {
+	let valid = reasons
+		.iter()
+		.stream()
+		.filter_map(|reason| self.valid_reason(pdu, reason));
+
+	match pin!(valid).next().await {
+		| Some(reason) => self.redacted_form(pdu, json, reason).await,
+		| None => Ok((json, None)),
+	}
+}
+
+/// The pending redaction `id`, when its sender may redact `target` now.
+///
+/// A redaction that cannot be read, or whose target the predicate refuses to
+/// judge, is passed over.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Option<PduEvent> {
+	let reason = self
+		.get_pdu(id)
+		.await
+		.inspect_err(|error| debug_warn!(%id, %error, "Unreadable pending redaction"))
+		.ok()?;
+
+	self.services
+		.state_accessor
+		.user_can_redact(target.event_id(), reason.sender(), target.room_id(), true)
+		.await
+		.inspect_err(|error| debug!(%id, %error, "Pending redaction not applicable"))
+		.unwrap_or(false)
+		.then_some(reason)
+}
+
+/// The arriving event's JSON as `reason` redacts it, and the event redacted.
+///
+/// Its original is retained only when redaction removes content, since a peer
+/// may serve an event already redacted. An event that does not take the
+/// redaction keeps its JSON and is not redacted.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redacted_form(
+	&self,
+	pdu: &PduEvent,
+	json: CanonicalJsonObject,
+	reason: PduEvent,
+) -> Result<Applied> {
+	let (room_id, event_id) = (pdu.room_id(), pdu.event_id());
+	let rules = self
+		.services
+		.state
+		.get_room_version_rules(room_id);
+
+	let retains = self.services.retention.retains(event_id);
+	let (rules, retains) = try_join(rules, retains).await?;
+
+	let because = redacted_because(reason.to_canonical_object());
+	let redacted = redacted_event(pdu, json.clone(), &rules.redaction, because)
+		.inspect_err(|error| debug_warn!(%event_id, %error, "Redaction not taken"));
+
+	let Ok((pdu, redacted)) = redacted else {
+		return Ok((json, None));
+	};
+
+	let retain = retains && redacted.get("content") != json.get("content");
+	let original = retain.then_some(json);
+
+	Ok((redacted, Some(Box::new(Redacted { pdu, original }))))
+}
+
+/// Redacts an arriving event's JSON, and parses the event from it.
+///
+/// Room versions before 11 strip a redaction's top-level `redacts`. The parsed
+/// event keeps the original's, so a redaction placed already redacted still
+/// acts on its own target, as one redacted after its placement already has.
+pub(super) fn redacted_event(
+	pdu: &PduEvent,
+	json: CanonicalJsonObject,
+	rules: &RedactionRules,
+	because: RedactedBecause,
+) -> Result<(PduEvent, CanonicalJsonObject)> {
+	// An arriving event carries no thread summary of its own.
+	let keep_thread = true;
+	let redacted = redact_keeping_thread(json, keep_thread, rules, because)?;
+	let event = PduEvent::from_object_and_eventid(pdu.event_id(), redacted.clone())?;
+	let event = PduEvent { redacts: pdu.redacts.clone(), ..event };
+
+	Ok((event, redacted))
+}
+
+impl Arrival {
+	/// The arriving event as a pending redaction redacts it.
+	///
+	/// `None` when none is pending, or none of them applies: the event is
+	/// placed as it arrived.
+	#[inline]
+	pub(crate) fn redacted(&self) -> Option<&PduEvent> {
+		self.redacted
+			.as_ref()
+			.map(|redacted| &redacted.pdu)
+	}
+}
+
+/// Stages, in the arriving event's write, the deletion of every pending row it
+/// met, and the original when retention keeps it.
+///
+/// A row whose redaction did not apply goes too: the redaction is weighed once
+/// both events are present.
+#[implement(super::super::Service)]
+pub(in super::super) fn stage_arrival(
+	&self,
+	mut txn: Txn,
+	Arrival { reasons, redacted }: &Arrival,
+	pdu: &PduEvent,
+) -> Txn {
+	let (room_id, event_id) = (pdu.room_id(), pdu.event_id());
+
+	if let Some(original) = redacted
+		.as_ref()
+		.and_then(|redacted| redacted.original.as_ref())
+	{
+		self.services
+			.retention
+			.stage_original(&mut txn, event_id, original);
+	}
+
+	for reason in reasons {
+		let key: Key<'_> = (room_id, event_id, reason);
+
+		txn.del(&self.db.pendingredactions, key);
+	}
+
+	txn
+}
+
+/// Stages, in a redaction's write, the pending row of its target outside the
+/// timeline.
+///
+/// The write that places the target weighs the redaction again and deletes the
+/// row; a room purge deletes it too.
+#[implement(super::super::Service)]
+pub(in super::super) fn stage_pending(
+	&self,
+	mut txn: Txn,
+	room_id: &RoomId,
+	target: &EventId,
+	reason: &EventId,
+) -> Txn {
+	let key: Key<'_> = (room_id, target, reason);
+
+	txn.put_raw(&self.db.pendingredactions, key, []);
+	txn
+}
+
+/// Deletes a room's pending rows, as the room is purged.
+///
+/// The rows share the room's key prefix, so every one goes whatever its target.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub(crate) async fn delete_pending_redactions(&self, room_id: &RoomId) {
+	self.db
+		.pendingredactions
+		.del_prefix(&(room_id, Interfix))
+		.await;
+}

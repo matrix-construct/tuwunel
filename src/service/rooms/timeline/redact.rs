@@ -4,6 +4,7 @@
 //! or relational content before overwriting the accepted row. These side
 //! effects are coordinated under the caller's room timeline guard.
 
+mod pending;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ use tuwunel_matrix::{
 	pdu::{PRIVATE_UNSIGNED, PduCount, PduEvent, RawPduId},
 };
 
+pub(super) use self::pending::Arrival;
 use super::{Position, Rewrite};
 use crate::{
 	integrity::leading_json,
@@ -54,7 +56,8 @@ pub(super) struct Redaction {
 	shortroomid: ShortRoomId,
 
 	/// What the redaction of an accepted target writes; `None` for a target
-	/// outside the timeline, which gets only the withheld sticky marker.
+	/// outside the timeline, which gets the withheld sticky marker and a
+	/// pending row.
 	accepted: Option<Accepted>,
 }
 
@@ -259,15 +262,15 @@ pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 
 /// Reads a redaction of `target` before the redaction's write.
 ///
-/// A target with no accepted PDU ID gets only the withheld sticky redaction
-/// marker; a failed read of the ID, of the target's row or room version, or of
-/// whether its original is retained fails the redaction before anything is
-/// staged. For an accepted target this reads the refund of its unread counts,
-/// its thread root's row key and the root's latest-reply search; staging reads
-/// the root's row again, since the event's own thread recording may rewrite
-/// its summary. The search starts immediately before a stored reason's
-/// position, `below`. During an append the reason has no stored position yet,
-/// so the search starts at the newest row.
+/// A target with no accepted PDU ID gets the withheld sticky redaction marker
+/// and a pending row. A failed read of the ID, of the target's row or room
+/// version, or of whether its original is retained fails the redaction before
+/// anything is staged. For an accepted target this reads the refund of its
+/// unread counts, its thread root's row key and the root's latest-reply
+/// search; staging reads the root's row again, since the event's own thread
+/// recording may rewrite its summary. The search starts immediately before a
+/// stored reason's position, `below`. During an append the reason has no
+/// stored position yet, so the search starts at the newest row.
 #[implement(super::Service)]
 #[tracing::instrument(name = "redaction", level = "debug", skip(self, joins))]
 async fn prepare_target(
@@ -387,7 +390,7 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 	StagingContext { counters, staging, reason, placed }: StagingContext<'_, '_, E>,
 ) -> (Txn, Result<Option<RawPduId>>) {
 	let Some(accepted) = accepted else {
-		return (self.stage_unknown(txn, shortroomid, &target), Ok(None));
+		return (self.stage_unknown(txn, shortroomid, &target, reason), Ok(None));
 	};
 
 	let Accepted {
@@ -453,17 +456,24 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 }
 
 /// Stages the withheld sticky redaction marker of a target outside the
-/// timeline.
+/// timeline, and the redaction's pending row.
 ///
 /// The marker refuses the target's promotion should it arrive later as a
-/// withheld sticky event.
+/// withheld sticky event. Should the target be placed, its write weighs the
+/// redaction again and applies it if the sender may redact the target then.
 #[implement(super::Service)]
-fn stage_unknown(&self, mut txn: Txn, shortroomid: ShortRoomId, target: &EventId) -> Txn {
+fn stage_unknown<E: Event>(
+	&self,
+	mut txn: Txn,
+	shortroomid: ShortRoomId,
+	target: &EventId,
+	reason: &E,
+) -> Txn {
 	self.services
 		.sticky
 		.mark_redacted(&mut txn, shortroomid, target);
 
-	txn
+	self.stage_pending(txn, reason.room_id(), target, reason.event_id())
 }
 
 /// Reads an accepted event's row through a write.

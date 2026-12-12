@@ -233,12 +233,12 @@ async fn a_redacted_highlighted_latest_reply_hands_the_thread_to_the_one_before(
 	Ok(())
 }
 
-/// A redaction of an event outside the timeline stages its withheld marker
-/// with its row.
+/// A redaction of an unknown event writes its mapping, withheld marker and
+/// pending row together.
 ///
 /// The marker refuses the event's promotion should it arrive later as a
-/// withheld sticky event. The marker's first notification finds the
-/// redaction's mapping.
+/// withheld sticky event, and the pending row applies the redaction should it
+/// be placed. The marker's first notification finds the redaction's mapping.
 #[tokio::test]
 async fn a_redaction_of_an_unknown_event_marks_it_with_its_row() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -255,9 +255,11 @@ async fn a_redaction_of_an_unknown_event_marks_it_with_its_row() -> Result {
 	let shortroomid = services.short.get_shortroomid(room).await?;
 	let marker = serialize_to_vec((shortroomid, unknown, 1_u8))?;
 	let (redaction, json) = redaction_of(services, room, alice, unknown, &state_lock).await?;
+	let pending = serialize_to_vec((room, unknown, &redaction.event_id))?;
 	let expected = marker.clone();
 	let rows = move |services: &Services, _: RawPduId| {
 		readable(services, "roomid_softfailedsticky", &expected)
+			&& readable(services, "pendingredactions", &pending)
 	};
 
 	let rows_at_mapping = rows_at_write(services, &redaction.event_id, rows);
@@ -278,7 +280,12 @@ async fn a_redaction_of_an_unknown_event_marks_it_with_its_row() -> Result {
 
 	let withheld: PduEvent = from_value(withheld)?;
 
-	assert_eq!(rows_at_mapping.readable.get(), Some(&true), "the marker with its mapping");
+	assert_eq!(
+		rows_at_mapping.readable.get(),
+		Some(&true),
+		"the marker and the pending row with its mapping"
+	);
+
 	assert_eq!(mapping_at_marker.readable.get(), Some(&true), "its mapping with the marker");
 	assert!(
 		services

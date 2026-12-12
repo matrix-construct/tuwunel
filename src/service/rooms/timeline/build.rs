@@ -610,6 +610,7 @@ where
 		client_txn,
 		audience: Some(Audience::RoomAndTarget),
 		state_lock,
+		arrival: None,
 	};
 
 	self.append_pdu_with(append)

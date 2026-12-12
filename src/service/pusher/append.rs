@@ -77,6 +77,7 @@ pub struct Notified {
 ///
 /// Staging it needs no read but the counters', so the counter locks it names
 /// are taken just before the event's count and held through its commit.
+#[derive(Default)]
 pub struct Push {
 	verdicts: Verdicts,
 	thread_root: Option<OwnedEventId>,
@@ -196,7 +197,8 @@ struct Membership {
 /// `state`, else from the room's current state. Evaluation also returns the
 /// pushkeys owed a badge: a local sender is owed one for its reset, and so is
 /// each local user other than the sender in `departed`, the users the prepared
-/// transitions make leave or ban.
+/// transitions make leave or ban. An event placed already redacted notifies no
+/// one, as the redaction of a placed event takes back what it raised.
 #[implement(super::Service)]
 // size firewall
 #[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
@@ -209,7 +211,6 @@ pub(crate) async fn evaluate<'a>(
 	state: Option<ShortStateHash>,
 ) -> Push {
 	let (room_id, sender) = (pdu.room_id(), pdu.sender());
-	let target = self.membership_target(pdu);
 
 	// Only local users can own pushers; a sender's own departure owes no more.
 	let badges = once(sender)
@@ -221,6 +222,15 @@ pub(crate) async fn evaluate<'a>(
 				.map(move |pushkey| (user.to_owned(), pushkey.to_owned()))
 		})
 		.collect::<Badges>();
+
+	if pdu.is_redacted() {
+		// Send generality
+		let badges = badges.boxed().await;
+
+		return Push { badges, ..Default::default() };
+	}
+
+	let target = self.membership_target(pdu);
 
 	// Send generality
 	let (target, badges) = join(target, badges).boxed().await;
@@ -246,9 +256,7 @@ pub(crate) async fn evaluate<'a>(
 	let recipients = pin!(recipients);
 	let (first, rest) = recipients.into_future().await;
 	let Some(first) = first else {
-		let verdicts = Verdicts::default();
-
-		return Push { verdicts, thread_root: None, badges };
+		return Push { badges, ..Default::default() };
 	};
 
 	let power_levels = self.power_levels(room_id, state).ok();

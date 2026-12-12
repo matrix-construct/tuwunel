@@ -1,8 +1,11 @@
 use ruma::{CanonicalJsonObject, event_id, room_id, user_id};
 use serde_json::{from_value, json, to_vec};
 use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::serialize_to_vec;
 
-use crate::test_utils::{fixture, pdu_id, pdu_json};
+use crate::test_utils::{fixture, pdu_id, pdu_json, readable};
+
+const PENDING: &str = "pendingredactions";
 
 #[tokio::test]
 async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
@@ -20,6 +23,9 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 	let outlier = event_id!("$outlier:localhost");
 	let foreign = event_id!("$foreign:localhost");
 	let unreadable = event_id!("$unreadable:localhost");
+	let redaction = event_id!("$redaction:localhost");
+	let pending = (room, outlier, redaction);
+	let foreign_pending = (foreign_room, foreign, redaction);
 	let id = pdu_id(1);
 	let content = json!({"msgtype": "m.text", "body": "purge"});
 	let pdu = pdu_json(accepted, room, sender, "m.room.message", &content);
@@ -36,6 +42,10 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 
 	for event in [accepted, outlier, foreign, unreadable] {
 		metadata.mark_event_soft_failed(event);
+	}
+
+	for key in [pending, foreign_pending] {
+		services.db[PENDING].insert(&serialize_to_vec(key)?, []);
 	}
 
 	let lock = services.state.mutex.lock(room).await;
@@ -62,6 +72,13 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 		metadata.is_event_soft_failed(unreadable).await?,
 		"an unattributable marker survives"
 	);
+
+	assert!(
+		!readable(services, PENDING, pending),
+		"purge deletes the room's pending redactions"
+	);
+
+	assert!(readable(services, PENDING, foreign_pending), "and keeps another room's");
 
 	Ok(())
 }

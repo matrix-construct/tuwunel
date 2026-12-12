@@ -241,6 +241,14 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		return Ok(None);
 	}
 
+	// MSC1659: a redaction stored before the event applies as it is placed.
+	let timeline = &self.services.timeline;
+	let (pdu_json, arrival) = timeline
+		.redaction_on_arrival(&incoming_pdu, pdu_json)
+		.await?;
+
+	let pdu = arrival.redacted().unwrap_or(&incoming_pdu);
+
 	// An accepted state event, or one adopting a soft-failed branch, moves the
 	// room's current state.
 	let after = self
@@ -262,15 +270,14 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.map(Borrow::borrow)
 		.chain(once(incoming_pdu.event_id()));
 
-	let pdu_id = self
-		.services
-		.timeline
+	let pdu_id = timeline
 		.append_incoming_pdu(Incoming {
-			pdu: &incoming_pdu,
+			pdu,
 			pdu_json,
 			new_room_leafs: extremities,
 			state,
 			state_lock: &state_lock,
+			arrival: &arrival,
 		})
 		.await?;
 

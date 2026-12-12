@@ -1,7 +1,7 @@
-use ruma::{RoomVersionId, room_id};
+use ruma::{RoomVersionId, event_id, room_id};
 use serde_json::{from_value, json};
 
-use super::*;
+use super::{pending::redacted_event, *};
 
 #[test]
 fn redaction_keeps_the_targets_private_fields_alone() {
@@ -159,6 +159,57 @@ fn recorded_redaction_is_found() {
 	assert!(recorded_redaction(&unrecorded).is_none());
 	assert!(recorded_redaction(&recorded).is_some());
 	assert!(recorded_redaction(&nameless).is_some());
+}
+
+#[test]
+fn a_redaction_placed_redacted_keeps_its_target() {
+	let target = event_id!("$target");
+	let cases = [
+		(
+			RoomVersionId::V10,
+			json!({ "redacts": target, "content": { "reason": "spam" } }),
+		),
+		(
+			RoomVersionId::V11,
+			json!({ "content": { "redacts": target, "reason": "spam" } }),
+		),
+	];
+
+	for (version, fields) in cases {
+		let rules = version.rules().expect("known room version");
+		let base = object(json!({
+			"type": "m.room.redaction",
+			"room_id": "!room:example.org",
+			"sender": "@moderator:example.org",
+			"origin_server_ts": 1,
+			"depth": 2,
+			"prev_events": [],
+			"auth_events": [],
+			"hashes": { "sha256": "aaaa" },
+		}));
+
+		let json = base.into_iter().chain(object(fields)).collect();
+
+		let id = event_id!("$redaction");
+		let pdu = PduEvent::from_object_and_eventid(id, json).expect("redaction event");
+		let json = pdu.to_canonical_object();
+		let (redacted, stored) =
+			redacted_event(&pdu, json, &rules.redaction, because()).expect("redactable event");
+
+		assert!(redacted.is_redacted(), "{version}: the event is redacted");
+		assert_eq!(
+			redacted.redacts_id(&rules).as_deref(),
+			Some(target),
+			"{version}: and still names its target"
+		);
+
+		assert!(
+			stored["content"]
+				.as_object()
+				.is_some_and(|content| !content.contains_key("reason")),
+			"{version}: its stored content loses the reason"
+		);
+	}
 }
 
 fn object(value: serde_json::Value) -> CanonicalJsonObject {

@@ -336,6 +336,11 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::SEQUENTIAL_SMALL
 	},
 	Descriptor {
+		name: "pendingredactions",
+		key_size_hint: Some(136),
+		..descriptor::RANDOM_SMALL
+	},
+	Descriptor {
 		name: "profilechangeid_userid",
 		..descriptor::RANDOM
 	},

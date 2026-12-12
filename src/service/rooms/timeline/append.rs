@@ -30,7 +30,7 @@ use tuwunel_matrix::{
 use self::{install::Installed, member::PreparedMember};
 use super::{
 	BorrowedText, MessageBody, RoomMutexGuard, bias_count,
-	redact::{Redaction, StagingContext},
+	redact::{Arrival, Redaction, StagingContext},
 };
 use crate::{
 	admin::CommandInput,
@@ -63,6 +63,10 @@ pub(crate) struct Incoming<'a, Leafs> {
 
 	/// Guard serializing the room's state transition.
 	pub(crate) state_lock: &'a RoomMutexGuard,
+
+	/// The redactions pending for the event; when one applies, `pdu` and
+	/// `pdu_json` are as it leaves them.
+	pub(crate) arrival: &'a Arrival,
 }
 
 /// An accepted federated event's state, prepared under the room's state lock
@@ -150,6 +154,10 @@ pub(super) struct Append<'a, Leafs> {
 
 	/// Guard serializing the room's state transition.
 	pub(super) state_lock: &'a RoomMutexGuard,
+
+	/// A federated event's pending redactions, whose rows the event's write
+	/// deletes.
+	pub(super) arrival: Option<&'a Arrival>,
 }
 
 /// The room state an appended event installs.
@@ -200,6 +208,8 @@ pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 /// The snapshots are written ahead. The event's association with its preceding
 /// snapshot, its membership replay and any update of the room's state pointer
 /// commit in the event's write, as [`Self::append_pdu`] describes for the rest.
+/// The same write deletes the event's pending redactions and, when one applies
+/// and the original is retained, stores that original (MSC1659).
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_incoming",
@@ -215,6 +225,7 @@ pub(crate) async fn append_incoming_pdu<'a, Leafs>(
 		new_room_leafs,
 		state,
 		state_lock,
+		arrival,
 	}: Incoming<'a, Leafs>,
 ) -> Result<RawPduId>
 where
@@ -228,6 +239,7 @@ where
 		client_txn: None,
 		audience: None,
 		state_lock,
+		arrival: Some(arrival),
 	})
 	.await
 }
@@ -273,6 +285,7 @@ where
 		client_txn: None,
 		audience: None,
 		state_lock,
+		arrival: None,
 	})
 }
 
@@ -301,6 +314,7 @@ where
 		client_txn: None,
 		audience: None,
 		state_lock,
+		arrival: None,
 	})
 }
 
@@ -333,6 +347,7 @@ where
 		client_txn: None,
 		audience: None,
 		state_lock,
+		arrival: None,
 	})
 }
 
@@ -359,6 +374,7 @@ pub(super) async fn append_pdu_with<'a, Leafs>(
 		client_txn,
 		audience,
 		state_lock,
+		arrival,
 	}: Append<'a, Leafs>,
 ) -> Result<RawPduId>
 where
@@ -501,6 +517,11 @@ where
 	};
 
 	let (txn, staging) = self.append_txn(txn, placement, staging);
+	let txn = match arrival {
+		| Some(arrival) => self.stage_arrival(txn, arrival, pdu),
+		| None => txn,
+	};
+
 	let placed = Placed { pdu, pdu_id };
 	let (txn, staging, redacted) = match redaction {
 		| Ok(Some(redaction)) =>
@@ -530,13 +551,7 @@ where
 	drop(insert_lock);
 
 	// Before any await, so a cancelled append still drops the stale summary and signals.
-	if pdu.state_key().is_some() || replaced {
-		self.services.spaces.cache_evict(room_id);
-	}
-
-	if replaced {
-		self.services.sticky.state_changed(room_id);
-	}
+	self.signal_state_change(pdu, replaced);
 
 	// Before the count retires and wakes the obligations runner, so it reads no stale
 	// appservice answer.
@@ -803,6 +818,21 @@ pub(super) fn copies_push_rule(
 	replaced_join: ReplacedJoin,
 ) -> bool {
 	*membership == MembershipState::Join && replaced_join.is_none()
+}
+
+/// Drops the room's cached space summary after a state event or a replacement
+/// of the room's current state, and signals its sticky events on a replacement.
+#[implement(super::Service)]
+fn signal_state_change(&self, pdu: &PduEvent, replaced: bool) {
+	let room_id = pdu.room_id();
+
+	if pdu.state_key().is_some() || replaced {
+		self.services.spaces.cache_evict(room_id);
+	}
+
+	if replaced {
+		self.services.sticky.state_changed(room_id);
+	}
 }
 
 /// Queue an `m.room.message` event when it is an admin command.
