@@ -1,7 +1,7 @@
 use axum::extract::State;
 use futures::future::{join, try_join3};
 use ruma::{
-	OwnedEventId, RoomId, UserId,
+	EventId, OwnedEventId, RoomId, UserId,
 	api::client::message::{
 		send_message_event, send_message_event::v3::Response as SendMessageResponse,
 	},
@@ -32,6 +32,21 @@ struct ExtractRelatesTo {
 	relates_to: Relation,
 }
 
+/// The sender's policy verdict on a message event it admits.
+///
+/// An admission through the admin channel is provisional: the room's
+/// membership can change before the room lock is taken, so the content check
+/// confirms it again under that lock.
+#[derive(Default)]
+pub(crate) struct Policy {
+	/// The redaction's target, lifted for the top-level `redacts` field.
+	pub(crate) redacts: Option<OwnedEventId>,
+
+	/// Whether a suspended sender passed only as a message to the server's
+	/// admins.
+	pub(crate) admin_channel: bool,
+}
+
 /// # `PUT /_matrix/client/v3/rooms/{roomId}/send/{eventType}/{txnId}`
 ///
 /// Send a message event into the room.
@@ -48,8 +63,14 @@ pub(crate) async fn send_message_event_route(
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();
 	let appservice_info = body.appservice_info.as_ref();
-	let redacts_id =
-		check_send_policy(&services, sender_user, &body.event_type, &body.body.body).await?;
+	let Policy { redacts, admin_channel } = check_send_policy(
+		&services,
+		sender_user,
+		&body.room_id,
+		&body.event_type,
+		&body.body.body,
+	)
+	.await?;
 
 	let send_lock = services.timeline.lock_send(&body.room_id).await;
 	let state_lock = services.state.mutex.lock(&body.room_id).await;
@@ -67,6 +88,7 @@ pub(crate) async fn send_message_event_route(
 		&body.room_id,
 		&body.event_type,
 		&body.body.body,
+		admin_channel,
 	);
 
 	// A verified retry is answered before a content check that its own event
@@ -89,7 +111,7 @@ pub(crate) async fn send_message_event_route(
 		content,
 		unsigned: txnid_unsigned(&body.txn_id).into(),
 		timestamp: appservice_info.and(body.timestamp),
-		redacts: redacts_id,
+		redacts,
 		sticky,
 		..Default::default()
 	};
@@ -110,15 +132,17 @@ pub(crate) async fn send_message_event_route(
 ///
 /// Refuses encrypted events when encryption is disabled, local redactions
 /// when the server disables them, and a suspended sender's events other than
-/// self-redactions. Returns the target of a redaction for the top-level
-/// `redacts` field.
+/// self-redactions and messages to the server's admins. Returns the target of
+/// a redaction for the top-level `redacts` field, and whether the event passed
+/// only as a message to the server's admins.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn check_send_policy(
 	services: &Services,
 	sender_user: &UserId,
+	room_id: &RoomId,
 	event_type: &MessageLikeEventType,
 	content: &Raw<AnyMessageLikeEventContent>,
-) -> Result<Option<OwnedEventId>> {
+) -> Result<Policy> {
 	// Forbid m.room.encrypted if encryption is disabled
 	if *event_type == MessageLikeEventType::RoomEncrypted && !services.config.encryption.allow {
 		return Err!(Request(Forbidden("Encryption has been disabled")));
@@ -160,31 +184,55 @@ pub(crate) async fn check_send_policy(
 		return Err!(Request(Forbidden("Redactions are disabled on this server.")));
 	}
 
-	if services.users.is_suspended(sender_user).await {
-		if *event_type != MessageLikeEventType::RoomRedaction {
-			return Err!(Request(UserSuspended(
-				"Cannot send non-redaction events while suspended."
-			)));
-		}
+	let admin_channel = services.users.is_suspended(sender_user).await
+		&& check_suspended_send(
+			services,
+			sender_user,
+			room_id,
+			event_type,
+			redacts_id.as_deref(),
+		)
+		.await?;
 
-		let is_self = match &redacts_id {
-			| None => false,
-			| Some(redacts_id) => is_self_redaction(services, sender_user, redacts_id).await,
-		};
+	Ok(Policy { redacts: redacts_id, admin_channel })
+}
 
-		if !is_self {
-			return Err!(Request(UserSuspended("Can only redact own events while suspended.")));
-		}
+/// Applies MSC3823 to a suspended sender's message event, returning whether it
+/// passed as a message to the server's admins.
+///
+/// A redaction passes only for the sender's own event. Any other event passes
+/// only into a room the sender shares with this server's admins alone, the
+/// channel the spec recommends keeping open.
+async fn check_suspended_send(
+	services: &Services,
+	sender_user: &UserId,
+	room_id: &RoomId,
+	event_type: &MessageLikeEventType,
+	redacts_id: Option<&EventId>,
+) -> Result<bool> {
+	let is_redaction = *event_type == MessageLikeEventType::RoomRedaction;
+
+	match redacts_id {
+		| _ if !is_redaction
+			&& services
+				.admin
+				.is_admin_channel(sender_user, room_id)
+				.await =>
+			Ok(true),
+		| _ if !is_redaction =>
+			Err!(Request(UserSuspended("Cannot send non-redaction events while suspended."))),
+		| Some(redacts_id) if is_self_redaction(services, sender_user, redacts_id).await =>
+			Ok(false),
+		| _ => Err!(Request(UserSuspended("Can only redact own events while suspended."))),
 	}
-
-	Ok(redacts_id)
 }
 
 /// Applies the room's content rules for sending a message event, under the
 /// room lock.
 ///
-/// Refuses a duplicate reaction, a call invite in a public room, and a thread
-/// rooted at an event that itself carries a relation.
+/// Refuses a duplicate reaction, a call invite in a public room, a thread
+/// rooted at an event that itself carries a relation, and a suspended sender's
+/// message to the server's admins once the room no longer qualifies.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn check_send_content(
 	services: &Services,
@@ -192,7 +240,10 @@ pub(crate) async fn check_send_content(
 	room_id: &RoomId,
 	event_type: &MessageLikeEventType,
 	content: &Raw<AnyMessageLikeEventContent>,
+	admin_channel: bool,
 ) -> Result {
+	check_admin_channel(services, admin_channel, sender_user, room_id).await?;
+
 	try_join3(
 		check_duplicate_reaction(services, event_type, sender_user, content),
 		check_public_call_invite(services, event_type, room_id),
@@ -270,6 +321,27 @@ async fn check_nested_thread(
 	}
 
 	Err!(Request(Unknown("Cannot start threads from an event with a relation.")))
+}
+
+// MSC3823: the room's membership can change between the sender's policy and the
+// room lock, so a message admitted to the server's admins is confirmed under it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn check_admin_channel(
+	services: &Services,
+	admitted: bool,
+	sender_user: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	if !admitted
+		|| services
+			.admin
+			.is_admin_channel(sender_user, room_id)
+			.await
+	{
+		return Ok(());
+	}
+
+	Err!(Request(UserSuspended("Cannot send non-redaction events while suspended.")))
 }
 
 /// Check if this is a new transaction id.

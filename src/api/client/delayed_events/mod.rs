@@ -46,7 +46,7 @@ pub(crate) use self::{
 	update_delayed_event::{update_delayed_event_by_body_route, update_delayed_event_route},
 };
 use crate::{
-	send::{check_send_content, check_send_policy},
+	send::{Policy, check_send_content, check_send_policy},
 	state::{allowed_to_send_state_event, check_member_content_size},
 	utils::requested_sticky,
 };
@@ -139,16 +139,16 @@ async fn schedule(
 	}
 
 	let sticky = requested_sticky(sticky)?;
-	let redacts = match kind {
+	let Policy { redacts, admin_channel } = match kind {
 		| Kind::Message { event_type, content } =>
-			check_send_policy(services, sender, event_type, content).await?,
+			check_send_policy(services, sender, room_id, event_type, content).await?,
 		| Kind::State { event_type, state_key, content } => {
 			allowed_to_send_state_event(
 				services, sender, room_id, event_type, state_key, content,
 			)
 			.await?;
 
-			None
+			Policy::default()
 		},
 	};
 
@@ -173,7 +173,7 @@ async fn schedule(
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	if let Kind::Message { event_type, content } = kind {
-		check_send_content(services, sender, room_id, event_type, content).await?;
+		check_send_content(services, sender, room_id, event_type, content, admin_channel).await?;
 	}
 
 	let content = from_str(kind.json().get())

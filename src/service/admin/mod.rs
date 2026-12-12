@@ -20,13 +20,24 @@ use std::{
 use async_trait::async_trait;
 pub use context::Context;
 pub use create::create_admin_room;
-use futures::TryFutureExt;
+use futures::{TryFutureExt, TryStreamExt};
 use ruma::{
 	OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
+	events::{
+		StateEventType,
+		room::{
+			history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
+			join_rules::{JoinRule, RoomJoinRulesEventContent},
+		},
+	},
 };
 use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
 use tuwunel_core::{
-	Err, Result, debug, err, error::default_log, implement, utils::ReadyExt, warn,
+	Err, Result, debug, err,
+	error::default_log,
+	implement,
+	utils::{ReadyExt, future::TryExtExt},
+	warn,
 };
 use tuwunel_matrix::{Event, event::MsgType};
 
@@ -499,4 +510,58 @@ pub async fn lock_admin_room(&self) -> Option<RoomMutexGuard> {
 		.lock(&admin_room)
 		.await
 		.into()
+}
+
+/// Returns whether a room connects a user with this server's admins alone.
+///
+/// The spec's account suspension section recommends letting a suspended user
+/// message such a room. The user must be joined with at least one other member,
+/// and every other member must be an admin. Nobody else may read it, so the
+/// room must be invite-only with no invite pending and its history not world
+/// readable. It must not be the admin room either, where a message can run a
+/// command. A failed read refuses.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn is_admin_channel(&self, user_id: &UserId, room_id: &RoomId) -> bool {
+	let Ok(admin_room) = self.get_admin_room().await else {
+		return false;
+	};
+
+	let state_cache = &self.services.state_cache;
+	let state_accessor = &self.services.state_accessor;
+	let invite_only =
+		|content: RoomJoinRulesEventContent| matches!(content.join_rule, JoinRule::Invite);
+
+	let not_world_readable = |content: RoomHistoryVisibilityEventContent| {
+		!matches!(content.history_visibility, HistoryVisibility::WorldReadable)
+	};
+
+	let self_or_admin = async |member: OwnedUserId| {
+		member == user_id || state_cache.is_joined(&member, &admin_room).await
+	};
+
+	admin_room != room_id
+		&& state_cache.is_joined(user_id, room_id).await
+		&& state_cache
+			.room_joined_count(room_id)
+			.map_ok_or(false, |count| count > 1)
+			.await
+		&& state_cache
+			.room_invited_count(room_id)
+			.map_ok_or(false, |count| count == 0)
+			.await
+		&& state_accessor
+			.room_state_get_content(room_id, &StateEventType::RoomJoinRules, "")
+			.map_ok_or(false, invite_only)
+			.await
+		&& state_accessor
+			.room_state_get_content(room_id, &StateEventType::RoomHistoryVisibility, "")
+			.map_ok_or(false, not_world_readable)
+			.await
+		&& state_cache
+			.room_members_checked(room_id)
+			.map_ok(ToOwned::to_owned)
+			.try_all(self_or_admin)
+			.unwrap_or(false)
+			.await
 }
