@@ -3,7 +3,7 @@
 use std::net::TcpListener;
 
 use futures::{Stream, StreamExt, future::join};
-use serde_json::{Value, json};
+use serde_json::json;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
@@ -13,9 +13,18 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, profile::ProfileChange};
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register, wait_until_ready},
+	query::query_path,
+};
 
 mod client;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/get.rs"]
+mod get;
 
 // Each write in this test logs a single field.
 type Fields = SmallVec<[ProfileFieldName; 1]>;
@@ -129,19 +138,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 async fn member_events(&self, room_id: &RoomId) -> Result<usize> {
 	let query = [("dir", "b"), ("limit", "100"), ("filter", MEMBER_FILTER)];
 
-	let page: Value = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url(&format!("rooms/{room_id}/messages")))
-		.bearer_auth(self.token)
-		.query(&query)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
+	let path = format!("rooms/{room_id}/messages");
+	let page = self.get(&query_path(&path, &query)?).await?;
 
 	page["chunk"]
 		.as_array()

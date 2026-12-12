@@ -13,9 +13,18 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register, wait_until_ready},
+	query::query_path,
+};
 
 mod client;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/get.rs"]
+mod get;
 
 const OWNER_TOKEN: &str = "sync-v3-profiles-owner-access-token";
 
@@ -493,17 +502,17 @@ async fn sync(&self, fields: Option<&[&str]>, since: Option<&str>) -> Result<Val
 #[implement(Client, params = "<'_>")]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn sync_json(&self, filter: Option<&str>, since: Option<&str>) -> Result<Value> {
-	self.sync_response(filter, since)
-		.await?
-		.error_for_status()?
-		.json()
-		.await
-		.map_err(Into::into)
+	self.get(&sync_path(filter, since)?).await
 }
 
 #[implement(Client, params = "<'_>")]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn sync_response(&self, filter: Option<&str>, since: Option<&str>) -> Result<Response> {
+	self.get_url(&self.url(&sync_path(filter, since)?))
+		.await
+}
+
+fn sync_path(filter: Option<&str>, since: Option<&str>) -> Result<String> {
 	let query: Vec<QueryParam<'_>> = filter
 		.map(|filter| ("filter", Cow::Borrowed(filter)))
 		.into_iter()
@@ -511,18 +520,7 @@ async fn sync_response(&self, filter: Option<&str>, since: Option<&str>) -> Resu
 		.chain(since.map(|_| ("timeout", Cow::Owned(POLL_TIMEOUT.to_string()))))
 		.collect();
 
-	let url = format!("{}/_matrix/client/v3/sync", self.base);
-
-	self.services
-		.client
-		.clients
-		.default
-		.get(url)
-		.query(&query)
-		.bearer_auth(self.token)
-		.send()
-		.await
-		.map_err(Into::into)
+	query_path("sync", &query)
 }
 
 /// The profile fields one round reports for a user.

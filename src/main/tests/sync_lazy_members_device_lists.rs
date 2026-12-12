@@ -16,10 +16,17 @@ use self::{
 	account::account,
 	client::{Client, field, wait_until_ready},
 	device_lists::device_list_changed,
+	query::query_path,
 	require::require,
 };
 
 mod client;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/get.rs"]
+mod get;
 
 #[path = "client/account.rs"]
 mod account;
@@ -141,22 +148,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 /// the state section carries the witnessed members the case inspects.
 #[implement(Client, params = "<'_>")]
 async fn sync(&self, since: Option<&str>) -> Result<Value> {
-	let since = since.map(|since| ("since", since));
+	let query = [("timeout", Some("0")), ("filter", Some(LAZY_FILTER)), ("since", since)];
 
-	self.services
-		.client
-		.clients
-		.default
-		.get(self.url("sync"))
-		.bearer_auth(self.token)
-		.query(&[("timeout", "0"), ("filter", LAZY_FILTER)])
-		.query(since.as_slice())
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await
-		.map_err(Into::into)
+	self.get(&query_path("sync", &query)?).await
 }
 
 fn next_batch(response: &Value) -> Result<&str> { field(response, "next_batch") }

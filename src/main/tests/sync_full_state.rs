@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
+use std::{iter::once, net::TcpListener};
 
 use futures::future::join;
 use serde_json::{Value, json};
@@ -11,9 +11,18 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register, wait_until_ready},
+	query::query_path,
+};
 
 mod client;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/get.rs"]
+mod get;
 
 #[path = "client/put.rs"]
 mod put;
@@ -201,20 +210,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn sync(client: &Client<'_>, query: &[(&str, &str)]) -> Result<Value> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url("sync"))
-		.bearer_auth(client.token)
-		.query(&[("timeout", "0")])
-		.query(query)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?)
+	let pairs: Vec<_> = once(("timeout", "0"))
+		.chain(query.iter().copied())
+		.collect();
+
+	client.get(&query_path("sync", &pairs)?).await
 }
 
 fn check_room(

@@ -12,18 +12,21 @@ use tuwunel_core::{
 use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
-	client::{Client, accepted, field, register},
+	client::{Client, field, register},
 	fixture::boot,
+	query::query_path,
 };
 
 mod client;
 mod fixture;
 mod sliding_sync;
 
+#[path = "client/query.rs"]
+mod query;
+
 #[path = "client/event.rs"]
 mod event;
 
-#[expect(dead_code)] // Only the raw response helper is used from this add-on.
 #[path = "client/get.rs"]
 mod get;
 
@@ -461,22 +464,13 @@ fn assert_absent(legacy: &Value, sliding: &Value, room: &RoomId) {
 }
 
 async fn sync_v3(client: &Client<'_>, since: Option<&str>) -> Result<Value> {
-	let request = client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url("sync"))
-		.bearer_auth(client.token)
-		.query(&[("timeout", "0"), ("filter", r#"{"room":{"include_leave":true}}"#)]);
+	let query = [
+		("timeout", Some("0")),
+		("filter", Some(r#"{"room":{"include_leave":true}}"#)),
+		("since", since),
+	];
 
-	let request = since
-		.iter()
-		.fold(request, |request, since| request.query(&[("since", since)]));
-
-	let response = request.send().await?;
-
-	accepted(response).await
+	client.get(&query_path("sync", &query)?).await
 }
 
 fn list() -> Value {

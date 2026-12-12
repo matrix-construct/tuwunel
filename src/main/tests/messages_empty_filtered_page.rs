@@ -9,9 +9,18 @@ use tuwunel_core::{Result, ruma::events::TimelineEventType};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register, wait_until_ready},
+	query::query_path,
+};
 
 mod client;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/get.rs"]
+mod get;
 
 const ACCESS_TOKEN: &str = "messages-empty-filtered-page-access-token";
 const EXCLUDED_FILTER: &str = r#"{"types":["com.example.never"]}"#;
@@ -150,17 +159,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 }
 
 async fn messages(client: &Client<'_>, room: &str, query: &[(&str, &str)]) -> Result<Value> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url(&format!("rooms/{room}/messages")))
-		.bearer_auth(client.token)
-		.query(query)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?)
+	let path = format!("rooms/{room}/messages");
+
+	client.get(&query_path(&path, query)?).await
 }

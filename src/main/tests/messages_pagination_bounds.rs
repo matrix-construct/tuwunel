@@ -18,11 +18,15 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, accepted, field, register, wait_until_ready},
+	query::query_path,
 	sync::joined_room,
 };
 
 mod client;
 mod sliding_sync;
+
+#[path = "client/query.rs"]
+mod query;
 
 #[path = "client/put.rs"]
 mod put;
@@ -602,19 +606,7 @@ async fn sync_prev_batch_bounds(services: &Services, base: &str) -> Result {
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn sync(client: &Client<'_>, query: &[(&str, &str)]) -> Result<Value> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url("sync"))
-		.bearer_auth(client.token)
-		.query(query)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?)
+	client.get(&query_path("sync", query)?).await
 }
 
 async fn send(
@@ -637,16 +629,11 @@ async fn messages(
 	room: &RoomId,
 	query: &[(&str, &str)],
 ) -> Result<Response> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url(&format!("rooms/{room}/messages")))
-		.bearer_auth(client.token)
-		.query(query)
-		.send()
-		.await?)
+	let path = format!("rooms/{room}/messages");
+
+	client
+		.get_url(&client.url(&query_path(&path, query)?))
+		.await
 }
 
 async fn page(client: &Client<'_>, room: &RoomId, query: &[(&str, &str)]) -> Result<Value> {
