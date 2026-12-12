@@ -329,12 +329,18 @@ IP egress:
   outbound requests to. Defaults to RFC1918, loopback, multicast, link-local,
   and the documentation/testnet ranges. This is application-layer enforcement
   and not a substitute for a host firewall, but it closes the obvious SSRF
-  vectors out of the box. Forward proxy endpoints are exempt. Destination
+  vectors by default. Forward proxy endpoints are exempt. Destination
   addresses remain filtered for direct requests and for locally resolving
   `socks4` or `socks5` proxies. HTTP(S) forward proxies and `socks4a` or
   `socks5h` resolve destinations remotely, so they must enforce their own
   egress policy. Set to `[]` only if a firewall is enforcing the same
   constraints upstream.
+- Federation checks `ip_range_denylist` only for destinations written as IP
+  addresses. A server name or `.well-known` delegation written as a hostname
+  is contacted at whatever address it resolves to, private ones included, so
+  homeservers on a private network can federate by hostname. Those
+  requests still need a TLS certificate valid for the server name or its
+  `.well-known` delegated name.
 
 ## Redaction retention and forensics
 

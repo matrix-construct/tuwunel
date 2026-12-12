@@ -18,8 +18,8 @@ not by Tuwunel.
 
 ## Self-hosted gateways on private networks
 
-Outbound requests, push notifications included, refuse loopback and
-private-range destinations by default (the `ip_range_denylist` option).
+Push notifications, like URL previews, refuse loopback and private-range
+destinations by default (the `ip_range_denylist` option).
 A self-hosted gateway on a LAN address, for example an ntfy server on
 `192.168.0.0/16`, is rejected at pusher creation with "HTTP pusher URL
 is a forbidden remote address". Narrow `ip_range_denylist` to admit your

@@ -245,7 +245,8 @@ pub struct Dns {
 /// - The default `ip_range_denylist` refuses private, loopback and
 ///   link-local addresses, including a push gateway or URL preview target
 ///   on your LAN. Remove just the range you need rather than emptying
-///   the list. Appservice requests are not checked against it.
+///   the list. Appservice requests are not checked against it, and
+///   federation checks it only for destinations written as IP addresses.
 /// - An `ip_range_denylist` entry that is not a valid CIDR range fails
 ///   startup.
 /// - Outbound proxies are set with `proxy` (the `[global.proxy]` table) or,
@@ -368,6 +369,13 @@ pub struct Http {
 	/// vector (`[]`) disables this filter. Application filtering can have
 	/// bypasses, so enforce network boundaries with firewall zones rather than
 	/// treating this as a guarantee.
+	///
+	/// Federation and server discovery apply it only to destinations written
+	/// as IP addresses. A server name or `.well-known` delegation written as
+	/// a hostname, and any SRV target, is contacted at whatever address it
+	/// resolves to, private ones included. This lets homeservers on a private
+	/// network federate by name. Those requests still need a TLS certificate
+	/// valid for the server name or its `.well-known` delegated name.
 	///
 	/// Proxy endpoints selected through configuration or environment variables
 	/// are exempt so private forward proxies remain reachable, while direct
