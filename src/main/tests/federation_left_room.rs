@@ -34,7 +34,7 @@ use self::{
 	federation::send,
 	fixture::boot,
 	membership_pdu::prepare,
-	sign::sign,
+	sign_pdu::sign_pdu,
 };
 
 mod client;
@@ -58,6 +58,9 @@ mod membership_pdu;
 
 #[path = "fixture/sign.rs"]
 mod sign;
+
+#[path = "fixture/sign_pdu.rs"]
+mod sign_pdu;
 
 const JOIN_REFUSAL: &str = "You are banned from the room.";
 const KNOCK_REFUSAL: &str = "You cannot knock on a room you are banned from.";
@@ -570,7 +573,7 @@ async fn signed_invite(&self, room_id: &RoomId) -> Result<Signed> {
 	let content = RoomMemberEventContent::new(MembershipState::Invite);
 	let builder = PduBuilder::state(self.member_id.to_string(), &content);
 
-	self.signed(self.owner_id, room_id, builder).await
+	sign_pdu(self.services, self.owner_id, room_id, builder).await
 }
 
 #[implement(Accounts, params = "<'_>")]
@@ -578,24 +581,7 @@ async fn signed_message(&self, user_id: &UserId, room_id: &RoomId) -> Result<Sig
 	let content = RoomMessageEventContent::text_plain("held back");
 	let builder = PduBuilder::timeline(&content);
 
-	self.signed(user_id, room_id, builder).await
-}
-
-#[implement(Accounts, params = "<'_>")]
-async fn signed(
-	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-	builder: PduBuilder,
-) -> Result<Signed> {
-	let (event, json) = sign(self.services, user_id, room_id, builder).await?;
-	let pdu = self
-		.services
-		.federation
-		.format_pdu_into(json, None)
-		.await;
-
-	Ok((event.event_id, pdu))
+	sign_pdu(self.services, user_id, room_id, builder).await
 }
 
 /// Invite the member over the federation route, as a remote inviter's server

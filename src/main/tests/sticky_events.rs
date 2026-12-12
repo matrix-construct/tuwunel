@@ -40,7 +40,7 @@ use self::{
 		erased_sender_leaves_the_section, forbidden_server_leaves_the_section,
 		sticky_root_bundles_only_seen_replies,
 	},
-	sign::sign,
+	sign_pdu::sign_pdu,
 	sync::joined_room,
 	timeline::timelined,
 };
@@ -57,6 +57,9 @@ mod federation;
 
 #[path = "fixture/sign.rs"]
 mod sign;
+
+#[path = "fixture/sign_pdu.rs"]
+mod sign_pdu;
 
 #[path = "fixture/timeline.rs"]
 mod timeline;
@@ -1017,14 +1020,8 @@ async fn signed_sticky(
 ) -> Result<(OwnedEventId, Box<RawJsonValue>)> {
 	// Carol holds the default power level, below what call membership needs.
 	let builder = sticky_text(key)?;
-	let (event, json) = sign(self.services, self.carol_id, room, builder).await?;
-	let pdu = self
-		.services
-		.federation
-		.format_pdu_into(json, None)
-		.await;
 
-	Ok((event.event_id, pdu))
+	sign_pdu(self.services, self.carol_id, room, builder).await
 }
 
 /// A sticky message under `key`, built for the local event path.

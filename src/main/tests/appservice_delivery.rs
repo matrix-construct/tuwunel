@@ -31,7 +31,7 @@ use self::{
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
-	sign::sign,
+	sign_pdu::sign_pdu,
 	stub::{Stub, parse, recv_txn, register as register_stub, serve},
 };
 
@@ -59,6 +59,9 @@ mod put;
 
 #[path = "fixture/sign.rs"]
 mod sign;
+
+#[path = "fixture/sign_pdu.rs"]
+mod sign_pdu;
 
 #[path = "appservice/stub.rs"]
 mod stub;
@@ -272,15 +275,7 @@ async fn signed(
 	&self,
 	content: &RoomMessageEventContent,
 ) -> Result<(OwnedEventId, Box<RawJsonValue>)> {
-	let builder = PduBuilder::timeline(content);
-	let (event, json) = sign(self.services, self.author_id, self.room_id, builder).await?;
-	let pdu = self
-		.services
-		.federation
-		.format_pdu_into(json, None)
-		.await;
-
-	Ok((event.event_id, pdu))
+	sign_pdu(self.services, self.author_id, self.room_id, PduBuilder::timeline(content)).await
 }
 
 /// Pushes one PDU through `/send`, the server its own origin.
