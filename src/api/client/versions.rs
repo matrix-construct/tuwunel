@@ -107,7 +107,7 @@ static VERSIONS: [&str; 27] = [
 	"v1.19",  /* mutual rooms (MSC2666) */
 ];
 
-static UNSTABLE_FEATURES: [&str; 40] = [
+static UNSTABLE_FEATURES: [&str; 39] = [
 	"org.matrix.e2e_cross_signing",
 	// private read receipts (https://github.com/matrix-org/matrix-spec-proposals/pull/2285)
 	"org.matrix.msc2285.stable",
@@ -170,8 +170,6 @@ static UNSTABLE_FEATURES: [&str; 40] = [
 	"net.zemos.msc4383",
 	// Read receipts for threads (https://github.com/matrix-org/matrix-spec-proposals/pull/3771)
 	"org.matrix.msc3771",
-	// Notifications for threads (https://github.com/matrix-org/matrix-spec-proposals/pull/3773)
-	"org.matrix.msc3773",
 	// Threading via m.thread relations, stable since Matrix 1.4 (https://github.com/matrix-org/matrix-spec-proposals/pull/3440)
 	"org.matrix.msc3440.stable",
 	// state_after on /sync (https://github.com/matrix-org/matrix-spec-proposals/pull/4222)
