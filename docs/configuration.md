@@ -89,6 +89,24 @@ For settings moved into the hierarchy, two spellings of the same setting in one 
 
 Use uppercase names with a supported prefix and double underscores between hierarchy components. Single underscores remain part of a setting's name. For example, `http.max_request_size` becomes `TUWUNEL_HTTP__MAX_REQUEST_SIZE`, and `well_known.server` becomes `TUWUNEL_WELL_KNOWN__SERVER`.
 
+To set a list, put the whole list in one variable and write the value inline: `[...]` around the list and `{key = value, ...}` around each table in it. This applies to settings that a config file writes as repeated `[[...]]` tables. For example, this config file entry:
+
+```toml
+[[global.well_known.rtc_transports]]
+type = "livekit"
+url = "wss://matrix-rtc.example.com"
+```
+
+becomes:
+
+```sh
+TUWUNEL_WELL_KNOWN__RTC_TRANSPORTS='[{type = "livekit", url = "wss://matrix-rtc.example.com"}]'
+```
+
+The single quotes stop a shell, or a Compose `environment:` map, from reading the brackets itself. Leave them off in a file read by `docker run --env-file`, which keeps quotes as part of the value.
+
+Do not name an item inside a list. `TUWUNEL_WELL_KNOWN__RTC_TRANSPORTS__URL` and `TUWUNEL_WELL_KNOWN__RTC_TRANSPORTS__0__URL` are both refused with `invalid type: found map, expected a sequence`. The numbered names on the [Identity Providers](authentication/providers.md) page apply only to that section, not to lists like this one.
+
 Both `TUWUNEL_ROCKSDB__CHECKSUMS` and the old `TUWUNEL_ROCKSDB_CHECKSUMS` spelling are supported, but setting both in the same environment namespace is an error. The `CONDUIT_` and `CONDUWUIT_` prefixes support the same old and canonical paths. The config-file selectors `CONDUIT_CONFIG`, `CONDUWUIT_CONFIG` and `TUWUNEL_CONFIG` keep their existing names.
 
 The restore control described above remains restricted to its dedicated command-line flag.
