@@ -156,17 +156,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn upload(client: &Client<'_>, device_keys: &Value) -> Result<Response> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.post(client.url("keys/upload"))
-		.bearer_auth(client.token)
-		.json(&json!({"device_keys": device_keys}))
-		.send()
-		.await?)
+	client
+		.post_url(&client.url("keys/upload"), &json!({ "device_keys": device_keys }))
+		.await
 }
 
 async fn stored_keys(

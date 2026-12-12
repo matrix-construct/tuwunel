@@ -19,6 +19,9 @@ use self::{
 
 mod client;
 
+#[path = "client/get.rs"]
+mod get;
+
 #[path = "client/event.rs"]
 mod event;
 
@@ -165,18 +168,7 @@ async fn sync(&self, since: Option<&str>) -> Result<Value> {
 		|since| format!("sync?timeout=0&since={since}"),
 	);
 
-	self.services
-		.client
-		.clients
-		.default
-		.get(self.url(&path))
-		.bearer_auth(self.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await
-		.map_err(Into::into)
+	self.get(&path).await
 }
 
 fn next_batch(response: &Value) -> Result<&str> { field(response, "next_batch") }
@@ -231,18 +223,9 @@ fn notification_count(response: &Value, room_id: &RoomId, round: &str) -> Result
 
 #[implement(Client, params = "<'_>")]
 async fn read(&self, room_id: &RoomId, event_id: &EventId) -> Result {
-	self.services
-		.client
-		.clients
-		.default
-		.post(self.url(&format!("rooms/{room_id}/receipt/m.read/{event_id}")))
-		.bearer_auth(self.token)
-		.json(&json!({}))
-		.send()
-		.await?
-		.error_for_status()?;
+	let path = format!("rooms/{room_id}/receipt/m.read/{event_id}");
 
-	Ok(())
+	self.post(&path, &json!({})).await.map(drop)
 }
 
 fn carries_reaction(response: &Value, room_id: &RoomId) -> Result<bool> {

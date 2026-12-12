@@ -619,7 +619,7 @@ async fn send(
 }
 
 async fn sync_token(client: &Client<'_>) -> Result<String> {
-	let response = sync(client, &[("timeout", "0")]).await?;
+	let response = client.get("sync?timeout=0").await?;
 
 	Ok(field(&response, "next_batch")?.to_owned())
 }

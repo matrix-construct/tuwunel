@@ -16,6 +16,9 @@ use self::client::{Client, poll_until, register, wait_until_ready};
 
 mod client;
 
+#[path = "client/get.rs"]
+mod get;
+
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(10);
 
 const INVITER_TOKEN: &str = "auto-accept-invites-inviter-token";
@@ -143,18 +146,7 @@ async fn marks_direct(
 ) -> Result<bool> {
 	let path = format!("user/{user_id}/account_data/m.direct");
 
-	let response: Value = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url(&path))
-		.bearer_auth(self.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
+	let response = self.get(&path).await?;
 
 	let named = response
 		.get(counterparty.as_str())

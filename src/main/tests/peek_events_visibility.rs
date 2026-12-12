@@ -12,11 +12,26 @@ use self::{
 	client::{Client, field, register},
 	fixture::boot,
 	member_event::is_member_event,
-	membership::room_path,
+	query::query_path,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/query.rs"]
+mod query;
+
+#[path = "client/put.rs"]
+mod put;
+
+#[path = "client/get.rs"]
+mod get;
+
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/state.rs"]
+mod state;
 
 #[path = "client/member_event.rs"]
 #[expect(dead_code)]
@@ -71,7 +86,7 @@ async fn member_reads_from_its_invite(
 		.create_room_with_history("private_chat", "invited")
 		.await?;
 
-	owner.send_text(&room_id, "before-invite").await?;
+	say(owner, &room_id, "before-invite").await?;
 
 	owner
 		.act_on(&room_id, "invite", member_id)
@@ -82,7 +97,7 @@ async fn member_reads_from_its_invite(
 	assert_eq!(invited.status(), StatusCode::FORBIDDEN);
 
 	member.act(&room_id, "join").await?;
-	owner.send_text(&room_id, "after-join").await?;
+	say(owner, &room_id, "after-join").await?;
 
 	let replay = member.page(&room_id, Some("0")).await?;
 
@@ -105,13 +120,18 @@ async fn member_reads_from_its_invite(
 
 	let end = field(&idle, "end")?;
 
-	owner.send_text(&room_id, "live").await?;
+	say(owner, &room_id, "live").await?;
 
 	let live = member.page(&room_id, Some(end)).await?;
 
 	assert_eq!(bodies(&live), ["live"]);
 
 	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn say(client: &Client<'_>, room: &RoomId, body: &str) -> Result {
+	client.send_text(room, body, body).await.map(drop)
 }
 
 /// A member of a `joined` room sees its own join but none of the history sent
@@ -132,14 +152,12 @@ async fn member_sees_its_own_join(
 		.create_room_with_history("private_chat", "joined")
 		.await?;
 
-	owner
-		.send_text(&room_id, "before-own-join")
-		.await?;
+	say(owner, &room_id, "before-own-join").await?;
 
 	let rename = json!({ "membership": "join", "displayname": "renamed-before-own-join" });
 
 	owner
-		.put(&format!("rooms/{room_id}/state/m.room.member/{owner_id}"), &rename)
+		.put_state(&room_id, "m.room.member", owner_id.as_str(), &rename)
 		.await?;
 
 	owner.admit(&room_id, member, member_id).await?;
@@ -168,9 +186,7 @@ async fn member_sees_its_own_uninvited_join(
 		.create_room_with_history("public_chat", "invited")
 		.await?;
 
-	owner
-		.send_text(&room_id, "before-uninvited-join")
-		.await?;
+	say(owner, &room_id, "before-uninvited-join").await?;
 
 	member.act(&room_id, "join").await?;
 
@@ -189,18 +205,21 @@ async fn member_sees_its_own_uninvited_join(
 
 	member.act(&elsewhere, "join").await?;
 
-	let own_room = member
-		.get(&format!("rooms/{room_id}/event/{join_id}"))
-		.await?;
+	let own_room = event(member, &room_id, join_id).await?;
 
-	let other_room = member
-		.get(&format!("rooms/{elsewhere}/event/{join_id}"))
-		.await?;
+	let other_room = event(member, &elsewhere, join_id).await?;
 
 	assert_eq!(own_room.status(), StatusCode::OK);
 	assert_eq!(other_room.status(), StatusCode::NOT_FOUND);
 
 	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn event(client: &Client<'_>, room: &RoomId, event: &str) -> Result<Response> {
+	let path = format!("rooms/{room}/event/{event}");
+
+	client.get_url(&client.url(&path)).await
 }
 
 /// A member banned from a `shared` room may no longer stream it.
@@ -242,21 +261,20 @@ async fn peek_skips_history_before_world_readable(
 
 	member.act(&room_id, "join").await?;
 
-	owner
-		.send_text(&room_id, "before-world-readable")
-		.await?;
+	say(owner, &room_id, "before-world-readable").await?;
 
 	member.act(&room_id, "leave").await?;
 
-	let path = room_path(&room_id, "state/m.room.history_visibility");
-
 	owner
-		.put(&path, &json!({ "history_visibility": "world_readable" }))
+		.put_state(
+			&room_id,
+			"m.room.history_visibility",
+			"",
+			&json!({ "history_visibility": "world_readable" }),
+		)
 		.await?;
 
-	owner
-		.send_text(&room_id, "world-readable")
-		.await?;
+	say(owner, &room_id, "world-readable").await?;
 
 	let stranger_peek = stranger.page(&room_id, Some("0")).await?;
 
@@ -292,70 +310,13 @@ async fn create_room_with_history(
 	.await
 }
 
-/// Send a text message, using its body as the transaction id.
-///
-/// Every body the test sends is distinct, which keeps the transaction ids
-/// distinct as well.
-#[implement(Client, params = "<'_>")]
-async fn send_text(&self, room_id: &RoomId, body: &str) -> Result {
-	let path = format!("rooms/{room_id}/send/m.room.message/{body}");
-
-	self.put(&path, &json!({ "msgtype": "m.text", "body": body }))
-		.await
-}
-
-/// Get one endpoint path as this user and keep the raw reply.
-///
-/// The status stays the caller's to judge, so a refusal is as easy to assert as
-/// a success.
-#[implement(Client, params = "<'_>")]
-async fn get(&self, path: &str) -> Result<Response> {
-	let response = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url(path))
-		.bearer_auth(self.token)
-		.send()
-		.await?;
-
-	Ok(response)
-}
-
-/// Put a JSON body to one endpoint path as this user.
-///
-/// A non-success status is the error, as with the harness's `post`.
-#[implement(Client, params = "<'_>")]
-async fn put(&self, path: &str, body: &Value) -> Result {
-	self.services
-		.client
-		.clients
-		.default
-		.put(self.url(path))
-		.bearer_auth(self.token)
-		.json(body)
-		.send()
-		.await?
-		.error_for_status()?;
-
-	Ok(())
-}
-
 /// Read one page of the room's event stream as this user.
 ///
 /// A non-success status is the error, so the caller only sees an accepted
 /// page.
 #[implement(Client, params = "<'_>")]
 async fn page(&self, room_id: &RoomId, from: Option<&str>) -> Result<Value> {
-	let page = self
-		.events(room_id, from)
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	Ok(page)
+	self.get(&events_path(room_id, from)?).await
 }
 
 /// Request one page of the room's event stream without waiting.
@@ -364,20 +325,14 @@ async fn page(&self, room_id: &RoomId, from: Option<&str>) -> Result<Value> {
 /// with whatever is already there. The status stays the caller's to judge.
 #[implement(Client, params = "<'_>")]
 async fn events(&self, room_id: &RoomId, from: Option<&str>) -> Result<Response> {
+	self.get_url(&self.url(&events_path(room_id, from)?))
+		.await
+}
+
+fn events_path(room_id: &RoomId, from: Option<&str>) -> Result<String> {
 	let query = [("room_id", Some(room_id.as_str())), ("timeout", Some("0")), ("from", from)];
 
-	let response = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url("events"))
-		.bearer_auth(self.token)
-		.query(&query)
-		.send()
-		.await?;
-
-	Ok(response)
+	query_path("events", &query)
 }
 
 /// The message bodies a page carries, in stream order.

@@ -93,35 +93,24 @@ async fn message(client: &Client<'_>, room: &RoomId) -> Result<OwnedEventId> {
 		.await
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn assert_receipt_status(
 	client: &Client<'_>,
 	room: &RoomId,
 	event: &EventId,
 	status: u16,
 ) -> Result<(Value, Value)> {
+	let path = format!("rooms/{room}/receipt/m.read.private/{event}");
 	let receipt = client
-		.services
-		.client
-		.clients
-		.default
-		.post(client.url(&format!("rooms/{room}/receipt/m.read.private/{event}")))
-		.bearer_auth(client.token)
-		.json(&json!({}))
-		.send()
+		.post_url(&client.url(&path), &json!({}))
 		.await?;
 
 	assert_eq!(receipt.status().as_u16(), status);
 
 	let receipt = receipt.json().await?;
+	let path = format!("rooms/{room}/read_markers");
 	let markers = client
-		.services
-		.client
-		.clients
-		.default
-		.post(client.url(&format!("rooms/{room}/read_markers")))
-		.bearer_auth(client.token)
-		.json(&json!({"m.read.private": event}))
-		.send()
+		.post_url(&client.url(&path), &json!({ "m.read.private": event }))
 		.await?;
 
 	assert_eq!(markers.status().as_u16(), status);

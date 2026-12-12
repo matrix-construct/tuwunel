@@ -16,6 +16,9 @@ use self::client::{Client, poll_until, register, wait_until_ready};
 
 mod client;
 
+#[path = "client/get.rs"]
+mod get;
+
 #[path = "client/event.rs"]
 mod event;
 
@@ -254,20 +257,7 @@ fn notification_read(response: &Value, event_id: &EventId) -> Result<bool> {
 
 #[implement(Client, params = "<'_>")]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn notifications(&self) -> Result<Value> {
-	self.services
-		.client
-		.clients
-		.default
-		.get(self.url("notifications?limit=100"))
-		.bearer_auth(self.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await
-		.map_err(Into::into)
-}
+async fn notifications(&self) -> Result<Value> { self.get("notifications?limit=100").await }
 
 #[implement(Client, params = "<'_>")]
 async fn reply(
@@ -304,18 +294,9 @@ async fn receipt(
 ) -> Result {
 	let body = thread_root.map_or_else(|| json!({}), |root| json!({ "thread_id": root }));
 
-	self.services
-		.client
-		.clients
-		.default
-		.post(self.url(&format!("rooms/{room_id}/receipt/m.read/{event_id}")))
-		.bearer_auth(self.token)
-		.json(&body)
-		.send()
-		.await?
-		.error_for_status()?;
+	let path = format!("rooms/{room_id}/receipt/m.read/{event_id}");
 
-	Ok(())
+	self.post(&path, &body).await.map(drop)
 }
 
 #[tracing::instrument(level = "trace", skip_all)]

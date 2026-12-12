@@ -33,7 +33,7 @@ mod auth_chain;
 mod backfill;
 #[path = "state_local_build/baseline.rs"]
 mod baseline;
-#[expect(dead_code)] // This fixture uses only registration and the sync requests.
+#[expect(dead_code)] // This fixture uses only registration, room creation and the sync requests.
 mod client;
 #[path = "state_local_build/derived.rs"]
 mod derived;

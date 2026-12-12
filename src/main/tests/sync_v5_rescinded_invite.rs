@@ -33,6 +33,9 @@ mod client;
 mod fixture;
 mod sliding_sync;
 
+#[path = "client/get.rs"]
+mod get;
+
 #[path = "client/event.rs"]
 mod event;
 
@@ -1217,20 +1220,7 @@ async fn sync_v3(&self, since: Option<&str>) -> Result<Value> {
 		.map(|since| format!("&since={since}"))
 		.unwrap_or_default();
 
-	let response = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url(&format!("sync?timeout=0{since}")))
-		.bearer_auth(self.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	Ok(response)
+	self.get(&format!("sync?timeout=0{since}")).await
 }
 
 /// A sender's kick of the invitee, signed by the sender's server.

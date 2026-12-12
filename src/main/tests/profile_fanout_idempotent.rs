@@ -7,7 +7,7 @@ use serde_json::json;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
-	ruma::{RoomId, UserId, profile::ProfileFieldName},
+	ruma::{RoomId, profile::ProfileFieldName},
 	smallvec::SmallVec,
 	utils::BoolExt,
 };
@@ -19,6 +19,12 @@ use self::{
 };
 
 mod client;
+
+#[path = "client/profile.rs"]
+mod profile;
+
+#[path = "client/put.rs"]
+mod put;
 
 #[path = "client/query.rs"]
 mod query;
@@ -91,9 +97,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let displayname = services.profile.displayname(&user_id).await?;
 	let before = services.globals.current_count();
 
-	owner
-		.put_displayname(&user_id, &displayname)
-		.await?;
+	owner.rename(&user_id, &displayname).await?;
 
 	let restored = owner.member_events(&room).await?;
 
@@ -115,7 +119,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let before_rename = services.globals.current_count();
 
-	owner.put_displayname(&user_id, "renamed").await?;
+	owner.rename(&user_id, "renamed").await?;
 
 	let renamed = owner.member_events(&room).await?;
 
@@ -145,22 +149,6 @@ async fn member_events(&self, room_id: &RoomId) -> Result<usize> {
 		.as_array()
 		.map(Vec::len)
 		.ok_or_else(|| err!("messages response omitted the chunk"))
-}
-
-#[implement(Client, params = "<'_>")]
-async fn put_displayname(&self, user_id: &UserId, displayname: &str) -> Result {
-	self.services
-		.client
-		.clients
-		.default
-		.put(self.url(&format!("profile/{user_id}/displayname")))
-		.bearer_auth(self.token)
-		.json(&json!({ "displayname": displayname }))
-		.send()
-		.await?
-		.error_for_status()?;
-
-	Ok(())
 }
 
 async fn expect_logged(

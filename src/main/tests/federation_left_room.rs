@@ -40,6 +40,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/get.rs"]
+mod get;
+
 #[path = "client/event.rs"]
 mod event;
 
@@ -418,17 +421,7 @@ async fn malformed_and_legacy_invite_tails(accounts: &Accounts<'_>) -> Result {
 
 	map.put((&room, member_id), (count, "invalid"));
 
-	let sync: Value = services
-		.client
-		.clients
-		.default
-		.get(accounts.member.url("sync?timeout=0"))
-		.bearer_auth(MEMBER_TOKEN)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
+	let sync = accounts.member.get("sync?timeout=0").await?;
 
 	assert!(
 		sync["rooms"]["invite"][room.as_str()].is_object(),

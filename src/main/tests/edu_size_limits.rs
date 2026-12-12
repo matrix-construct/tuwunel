@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use futures::StreamExt;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use tuwunel_core::{
 	Result,
@@ -97,19 +97,10 @@ async fn send_to_device(
 ) -> Result<StatusCode> {
 	let content = json!({ "pad": "x".repeat(len.saturating_sub(10)) });
 	let url = client.url(&format!("sendToDevice/m.test/{len}"));
-	let status = client
-		.services
-		.client
-		.clients
-		.default
-		.put(url)
-		.bearer_auth(client.token)
-		.json(&json!({ "messages": { user_id: { device: content } } }))
-		.send()
-		.await?
-		.status();
+	let body = json!({ "messages": { user_id: { device: content } } });
+	let response = client.request(Method::PUT, &url, &body).await?;
 
-	Ok(status)
+	Ok(response.status())
 }
 
 /// A registration refused for its device ID leaves the username free.

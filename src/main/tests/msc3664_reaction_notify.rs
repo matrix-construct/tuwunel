@@ -233,21 +233,7 @@ async fn old_rulesets_gain_reply(
 }
 
 /// Fetch the caller's current rules, exercising the stored-ruleset repair path.
-async fn push_rules(client: &Client<'_>) -> Result<Value> {
-	client
-		.services
-		.client
-		.clients
-		.default
-		.get(format!("{}/_matrix/client/v3/pushrules/", client.base))
-		.bearer_auth(client.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await
-		.map_err(Into::into)
-}
+async fn push_rules(client: &Client<'_>) -> Result<Value> { client.get("pushrules/").await }
 
 /// The default reply rule matches a reply, while a thread's fallback does not.
 ///

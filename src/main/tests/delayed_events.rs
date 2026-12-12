@@ -45,6 +45,10 @@ use self::{
 mod client;
 mod fixture;
 
+#[expect(dead_code, reason = "Only the raw GET is used.")]
+#[path = "client/get.rs"]
+mod get;
+
 #[path = "client/refused.rs"]
 mod refused;
 
@@ -396,7 +400,13 @@ async fn owner_mismatch_is_not_found(
 
 	let url = alice.client_url(UNSTABLE, &format!("delayed_events/{delay_id}"));
 
-	refused(bob.fetch(&url).await?, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+	let expect_missing = async || {
+		let response = bob.get_url(&url).await?;
+
+		refused(response, StatusCode::NOT_FOUND, "M_NOT_FOUND").await
+	};
+
+	expect_missing().await?;
 
 	let cancel = bob
 		.post_url(&format!("{url}/cancel"), &json!({}))
@@ -404,7 +414,7 @@ async fn owner_mismatch_is_not_found(
 
 	refused(cancel, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
 	alice.act(&delay_id, "cancel").await?;
-	refused(bob.fetch(&url).await?, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+	expect_missing().await?;
 
 	for action in ["cancel", "send"] {
 		let response = bob.attempt(&delay_id, action).await?;
@@ -953,12 +963,7 @@ async fn tokenless(services: &Services, url: &str) -> Result<Response> {
 }
 
 #[implement(Client, params = "<'_>")]
-async fn get_json(&self, url: &str) -> Result<Value> { accepted(self.fetch(url).await?).await }
-
-#[implement(Client, params = "<'_>")]
-async fn fetch(&self, url: &str) -> Result<Response> {
-	self.request(Method::GET, url, &json!({})).await
-}
+async fn get_json(&self, url: &str) -> Result<Value> { accepted(self.get_url(url).await?).await }
 
 #[implement(Client, params = "<'_>")]
 async fn put_json(&self, url: &str, body: &Value) -> Result<Value> {

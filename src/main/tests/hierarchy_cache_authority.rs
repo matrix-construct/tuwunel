@@ -4,7 +4,7 @@
 #[path = "client/mod.rs"]
 #[expect(
 	dead_code,
-	reason = "the shared fixture needs only readiness polling"
+	reason = "Only readiness polling and room creation are used."
 )]
 mod client;
 #[path = "fixture/mod.rs"]
@@ -45,7 +45,7 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::{fixture::boot, state_cache::membership_update};
+use self::{client::Client, fixture::boot, state_cache::membership_update};
 
 const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
 const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
@@ -474,25 +474,9 @@ async fn exercise(args: Exercise<'_>) -> Result {
 }
 
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/createRoom"))
-		.bearer_auth(token)
-		.json(&json!({"name": "local"}))
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await?;
-
-	let room_id = response
-		.get("room_id")
-		.and_then(Value::as_str)
-		.ok_or_else(|| err!("createRoom response omitted room_id"))?;
-
-	Ok(room_id.try_into()?)
+	Client { services, base, token }
+		.create_room(&json!({ "name": "local" }))
+		.await
 }
 
 // size firewall

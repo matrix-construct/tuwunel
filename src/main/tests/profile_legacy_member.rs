@@ -18,6 +18,9 @@ use self::client::{Client, accepted, register, wait_until_ready};
 
 mod client;
 
+#[path = "client/put.rs"]
+mod put;
+
 #[path = "client/get.rs"]
 mod get;
 
@@ -139,9 +142,7 @@ async fn stored_invalid_avatar(services: &Services, base: &str) -> Result {
 
 	expect_refused(&owner, &room, &user_id, &stored).await?;
 
-	let written = put_profile_avatar(&owner, &user_id, INVALID_AVATAR).await?;
-
-	accepted(written).await?;
+	put_profile_avatar(&owner, &user_id, INVALID_AVATAR).await?;
 	seed_member(services, &room, &user_id, &stored).await?;
 
 	let profile = owner.get(&format!("profile/{user_id}")).await?;
@@ -158,9 +159,7 @@ async fn stored_invalid_avatar(services: &Services, base: &str) -> Result {
 
 	expect_refused(&owner, &room, &user_id, &new_invalid).await?;
 
-	let restated = put_profile_avatar(&owner, &user_id, INVALID_AVATAR).await?;
-
-	accepted(restated).await?;
+	put_profile_avatar(&owner, &user_id, INVALID_AVATAR).await?;
 
 	let profile = owner.get(&format!("profile/{user_id}")).await?;
 
@@ -190,9 +189,7 @@ async fn stored_invalid_avatar(services: &Services, base: &str) -> Result {
 
 	expect_avatar(&member, INVALID_AVATAR, "the member event after join")?;
 
-	let cleared = put_profile_avatar(&owner, &user_id, "").await?;
-
-	accepted(cleared).await?;
+	put_profile_avatar(&owner, &user_id, "").await?;
 
 	let member = get_member(&owner, &room, &user_id).await?;
 
@@ -357,16 +354,13 @@ async fn expect_refused(
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn put_profile_avatar(
-	owner: &Client<'_>,
-	user_id: &UserId,
-	avatar: &str,
-) -> Result<Response> {
-	let url = owner.url(&format!("profile/{user_id}/avatar_url"));
+async fn put_profile_avatar(owner: &Client<'_>, user_id: &UserId, avatar: &str) -> Result {
+	let path = format!("profile/{user_id}/avatar_url");
 
 	owner
-		.request(Method::PUT, &url, &json!({ "avatar_url": avatar }))
+		.put(&path, &json!({ "avatar_url": avatar }))
 		.await
+		.map(drop)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

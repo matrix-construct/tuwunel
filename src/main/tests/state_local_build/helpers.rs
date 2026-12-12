@@ -32,6 +32,7 @@ use tuwunel_service::{
 	},
 };
 
+use super::client::Client;
 use crate::sign::sign;
 
 pub(super) type SignedPdu = (PduEvent, CanonicalJsonObject);
@@ -926,25 +927,9 @@ async fn create_room_with_body(
 	token: &str,
 	body: Value,
 ) -> Result<OwnedRoomId> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/createRoom"))
-		.bearer_auth(token)
-		.json(&body)
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await?;
-
-	response
-		.get("room_id")
-		.and_then(Value::as_str)
-		.ok_or_else(|| err!("createRoom response omitted room_id"))?
-		.try_into()
-		.map_err(Into::into)
+	Client { services, base, token }
+		.create_room(&body)
+		.await
 }
 
 /// Probes every millisecond until the probe finds its value, for up to five

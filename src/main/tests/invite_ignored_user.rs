@@ -16,6 +16,12 @@ use self::client::{Client, poll_until, register, wait_until_ready};
 
 mod client;
 
+#[path = "client/get.rs"]
+mod get;
+
+#[path = "client/put.rs"]
+mod put;
+
 const INVITE_DEADLINE: Duration = Duration::from_secs(10);
 
 const INVITER_TOKEN: &str = "invite-ignored-user-inviter-token";
@@ -112,18 +118,9 @@ async fn set_ignored(&self, user_id: &UserId, ignored: Option<&UserId>) -> Resul
 	let path = format!("user/{user_id}/account_data/m.ignored_user_list");
 	let ignored_users = ignored.map_or_else(|| json!({}), |user| json!({ user.as_str(): {} }));
 
-	self.services
-		.client
-		.clients
-		.default
-		.put(self.url(&path))
-		.bearer_auth(self.token)
-		.json(&json!({ "ignored_users": ignored_users }))
-		.send()
-		.await?
-		.error_for_status()?;
-
-	Ok(())
+	self.put(&path, &json!({ "ignored_users": ignored_users }))
+		.await
+		.map(drop)
 }
 
 /// Whether an initial sync names the room among the invited rooms.
@@ -132,18 +129,7 @@ async fn set_ignored(&self, user_id: &UserId, ignored: Option<&UserId>) -> Resul
 /// current invite set rather than a delta the test would have to sequence.
 #[implement(Client, params = "<'_>")]
 async fn sync_names_invite(&self, room_id: &RoomId) -> Result<bool> {
-	let response: Value = self
-		.services
-		.client
-		.clients
-		.default
-		.get(self.url("sync?timeout=0"))
-		.bearer_auth(self.token)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
+	let response = self.get("sync?timeout=0").await?;
 
 	let named = response
 		.pointer("/rooms/invite")
