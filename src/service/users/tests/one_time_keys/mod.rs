@@ -445,7 +445,8 @@ async fn claim_marks_only_a_removal() -> Result {
 /// changed.
 ///
 /// A used key is served again without a write, so a second claim leaves the
-/// mark, and the device's syncs, alone.
+/// mark, and the device's syncs, alone. Uploading the same key again keeps it
+/// used, and new JSON under the same ID replaces it.
 #[tokio::test]
 async fn fallback_flip_marks_once() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -476,6 +477,30 @@ async fn fallback_flip_marks_once() -> Result {
 
 	assert_eq!(again, served, "a used fallback key is served again");
 	assert_eq!(users.last_one_time_keys_update(alice).await, flipped);
+
+	upload_fallback_key(users, alice, phone, "curve25519:AAAAAA").await?;
+
+	let unused = users
+		.unused_fallback_key_algorithms(alice, phone)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(unused, [], "an identical upload keeps the key used");
+	assert_eq!(users.last_one_time_keys_update(alice).await, flipped);
+
+	let key_id = <&OneTimeKeyId>::try_from("curve25519:AAAAAA")?;
+	let rotated: Raw<OneTimeKey> = from_value(json!("rotated key"))?;
+
+	users
+		.add_fallback_keys(alice, phone, once((key_id, &rotated)))
+		.await?;
+
+	let unused = users
+		.unused_fallback_key_algorithms(alice, phone)
+		.collect::<Vec<_>>()
+		.await;
+
+	assert_eq!(unused, [curve25519], "new JSON under the same ID replaces the key");
 
 	Ok(())
 }

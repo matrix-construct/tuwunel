@@ -30,7 +30,7 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, IterStream, MutexMapGuard, ReadyExt,
 		result::{LogErr, NotFound},
-		stream::{BroadbandExt, TryIgnore, TryReadyExt},
+		stream::{BroadbandExt, TryIgnore, TryReadyExt, WidebandExt},
 		to_canonical_object,
 	},
 	warn,
@@ -48,6 +48,8 @@ type KeyLocks = SmallVec<[DeviceLock; 3]>;
 type OneTimeKeysLock = MutexMapGuard<(OwnedUserId, OwnedDeviceId), ()>;
 type ParsedKey<'a> = (&'a Raw<CrossSigningKey>, String, &'a Arc<Map>);
 type ParsedKeys<'a> = SmallVec<[ParsedKey<'a>; 3]>;
+type FallbackUpload<'a> = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>);
+type FallbackUploads<'a> = SmallVec<[FallbackUpload<'a>; 1]>;
 
 /// Mutation announced to clients and federation peers.
 ///
@@ -111,7 +113,7 @@ enum SignatureAction {
 /// `userdeviceidalgorithm_fallback`.
 ///
 /// Fallback keys are not deleted on claim; the first claim rewrites the row
-/// with `used = true`.
+/// with `used = true`, and an identical upload leaves the row as it is.
 #[derive(Debug, Deserialize, Serialize)]
 struct FallbackEntry {
 	key_id: OwnedOneTimeKeyId,
@@ -274,8 +276,11 @@ fn stage_one_time_key(
 /// Stores a device's newly uploaded fallback keys, each replacing the device's
 /// key for its algorithm.
 ///
-/// The device's key lock is held through the commit, so a claim reading the key
-/// meanwhile cannot write it back over the replacement.
+/// Of an upload's keys for one algorithm, adjacent in its ID-sorted map, only
+/// the last counts. One whose ID and JSON both equal the stored key's is
+/// skipped, so a client resending a key already served does not see it offered
+/// as unused again. The device's key lock is held through the commit, so a
+/// claim reading the key meanwhile cannot write it back over the replacement.
 #[implement(super::Service)]
 pub async fn add_fallback_keys<'a, Keys>(
 	&self,
@@ -287,21 +292,30 @@ where
 	Keys: Iterator<Item = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>)> + Send + 'a,
 {
 	let fallback = &self.db.userdeviceidalgorithm_fallback;
+	// Send generality: an adapter holding the caller's items cannot cross an await.
+	let keys: FallbackUploads<'a> = keys
+		.coalesce(|prev, next| match prev.0.algorithm() == next.0.algorithm() {
+			| true => Ok(next),
+			| false => Err((prev, next)),
+		})
+		.collect();
+
 	let _lock = self.lock_one_time_keys(user_id, device_id).await;
+	let changes: FallbackUploads<'a> = keys
+		.into_iter()
+		.stream()
+		.wide_then(|upload| self.fallback_change(user_id, device_id, upload))
+		.ready_try_filter_map(Ok)
+		.try_collect()
+		.await?;
+
 	let mut txn = self.services.db.txn();
 	// Hold the oldest permit so the retirement frontier cannot pass this batch
 	// before commit.
 	let mut oldest_count = None;
 	let mut last_count = None;
 
-	for (id, key) in keys {
-		let Ok(()) = self
-			.check_uploaded_key(user_id, device_id, id, key)
-			.await
-		else {
-			continue;
-		};
-
+	for (id, key) in changes {
 		let count = self.services.globals.next_count();
 
 		stage_fallback_key(&mut txn, fallback, (user_id, device_id, id), key);
@@ -317,6 +331,49 @@ where
 	drop(oldest_count);
 
 	Ok(())
+}
+
+/// Returns an uploaded fallback key when storing it would change the device's
+/// key for its algorithm.
+///
+/// A key with invalid JSON is dropped. So is one whose ID and exact JSON text
+/// equal the stored key's, which keeps a served key marked used; a differently
+/// serialized copy of it is written again. A stored row that does not decode is
+/// replaced, and any other read error fails the upload.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self, upload))]
+async fn fallback_change<'a>(
+	&self,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	upload: FallbackUpload<'a>,
+) -> Result<Option<FallbackUpload<'a>>> {
+	let (key_id, key) = upload;
+	let Ok(()) = self
+		.check_uploaded_key(user_id, device_id, key_id, key)
+		.await
+	else {
+		return Ok(None);
+	};
+
+	let stored = self
+		.db
+		.userdeviceidalgorithm_fallback
+		.qry(&(user_id, device_id, key_id.algorithm()))
+		.await
+		.optional()?;
+
+	let unchanged = stored
+		.as_ref()
+		.map(Deserialized::deserialized)
+		.and_then(Result::ok)
+		.is_some_and(|Json(entry): Json<FallbackEntry>| {
+			entry.key_id == key_id && entry.key.json().get() == key.json().get()
+		});
+
+	let change = unchanged.is_false().then_some(upload);
+
+	Ok(change)
 }
 
 fn stage_fallback_key(

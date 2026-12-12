@@ -193,7 +193,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2788 | ✅ ● | 100/100 | Room version 6 as a default | default_default_room_version is V12 in src/core/config/mod.rs:5752 |
 | MSC2778 | ✅ ● | 100/100 | Providing authentication method for appservice users | src/api/client/session/appservice.rs implements m.login.application_service |
 | MSC2765 | ✅ ● | 100/100 | Widget avatars | avatar_url in m.widgets kept verbatim; rendering and room widget state excluded |
-| MSC2732 | ✅ ● | 94/100 | Olm fallback keys | src/api/client/keys/claim_keys.rs:86; upload, claim-fallback, sync-unused-lis... |
+| MSC2732 | ✅ ● | 100/100 | Olm fallback keys | upload, claim, used mark kept on re-upload, sync unused list, device cleanup |
 | MSC2705 | ✅ ● | 90/90 | Animated thumbnails | animated honored and animated GIF generated; webp output preference unmet |
 | MSC2702 | ✅ ● | 100/100 | `Content-Disposition` usage in the media repo | Content-Disposition and inline allowlist enforced for media downloads, thumbn... |
 | MSC2701 | ✅ ◐ | 80/90 | Media and the `Content-Type` relationship | Optional Content-Type accepted; stored and returned |
