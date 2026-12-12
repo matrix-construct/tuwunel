@@ -6,7 +6,7 @@
 
 use std::{
 	sync::{
-		Mutex, MutexGuard, PoisonError,
+		Mutex, MutexGuard,
 		atomic::{AtomicU64, Ordering},
 	},
 	time::Instant,
@@ -14,7 +14,10 @@ use std::{
 
 use smallstr::SmallString;
 
-use crate::{format_small_string, implement, utils::time::pretty};
+use crate::{
+	format_small_string, implement,
+	utils::{MutexExt, time::pretty},
+};
 
 /// Inline budget for one formatted progress line.
 type Line = SmallString<[u8; 128]>;
@@ -161,8 +164,4 @@ pub fn report(&self) -> Option<Line> {
 /// phase merely stale. Refusing to report at all would be the worse failure.
 #[implement(Progress)]
 #[inline]
-fn lock(&self) -> MutexGuard<'_, Option<Phase>> {
-	self.phase
-		.lock()
-		.unwrap_or_else(PoisonError::into_inner)
-}
+fn lock(&self) -> MutexGuard<'_, Option<Phase>> { self.phase.lock_adopting() }

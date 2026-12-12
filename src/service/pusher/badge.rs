@@ -9,11 +9,11 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	sync::{Mutex, MutexGuard, PoisonError},
+	sync::{Mutex, MutexGuard},
 };
 
 use ruma::{OwnedUserId, UInt, UserId};
-use tuwunel_core::implement;
+use tuwunel_core::{implement, utils::MutexExt};
 
 type Badges = HashMap<OwnedUserId, BTreeMap<String, UInt>>;
 
@@ -36,11 +36,13 @@ pub(super) fn sent_badge(&self, user_id: &UserId, pushkey: &str) -> Option<UInt>
 }
 
 impl SentBadges {
-	fn lock(&self) -> MutexGuard<'_, Badges> {
-		self.inner
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner)
-	}
+	/// Take the badge lock, adopting a poisoned one.
+	///
+	/// Every write inserts or removes a whole entry, so a poisoned lock still
+	/// guards a usable map. A missing entry only forces the next refresh to
+	/// send.
+	#[inline]
+	fn lock(&self) -> MutexGuard<'_, Badges> { self.inner.lock_adopting() }
 }
 
 /// Record the unread total a pusher's gateway just accepted.

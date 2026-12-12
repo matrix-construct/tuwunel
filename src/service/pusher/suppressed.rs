@@ -5,11 +5,14 @@
 
 use std::{
 	collections::{HashMap, VecDeque},
-	sync::Mutex,
+	sync::{Mutex, MutexGuard},
 };
 
 use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
-use tuwunel_core::{debug, implement, trace, utils};
+use tuwunel_core::{
+	debug, implement, trace,
+	utils::{self, MutexExt},
+};
 use tuwunel_matrix::pdu::{PduCount, RawPduId};
 
 const SUPPRESSED_MAX_EVENTS_PER_ROOM: usize = 512;
@@ -28,9 +31,11 @@ pub type SuppressedRooms = Vec<(OwnedRoomId, Vec<RawPduId>)>;
 /// This is the shape a whole-user flush drains.
 pub type SuppressedPushes = Vec<(String, SuppressedRooms)>;
 
+type Queues = HashMap<OwnedUserId, HashMap<String, PushkeyQueue>>;
+
 #[derive(Default)]
 pub(super) struct SuppressedQueue {
-	inner: Mutex<HashMap<OwnedUserId, HashMap<String, PushkeyQueue>>>,
+	inner: Mutex<Queues>,
 }
 
 #[derive(Default)]
@@ -46,14 +51,6 @@ struct SuppressedEvent {
 }
 
 impl SuppressedQueue {
-	fn lock(
-		&self,
-	) -> std::sync::MutexGuard<'_, HashMap<OwnedUserId, HashMap<String, PushkeyQueue>>> {
-		self.inner
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-	}
-
 	fn drain_room(queue: VecDeque<SuppressedEvent>) -> Vec<RawPduId> {
 		queue
 			.into_iter()
@@ -137,6 +134,15 @@ pub fn queue_suppressed_push(
 
 	true
 }
+
+/// Take the queue lock, adopting a poisoned one.
+///
+/// Every write moves a pushkey's total in step with its queues, so a poisoned
+/// lock still guards totals that match. The queues are only a best-effort
+/// buffer that a restart discards.
+#[implement(SuppressedQueue)]
+#[inline]
+fn lock(&self) -> MutexGuard<'_, Queues> { self.inner.lock_adopting() }
 
 /// Take and remove all suppressed PDUs for a given user + pushkey.
 #[implement(super::Service)]
