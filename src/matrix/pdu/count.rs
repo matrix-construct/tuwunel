@@ -275,7 +275,12 @@ impl From<u64> for Count {
 impl FromStr for Count {
 	type Err = Error;
 
-	fn from_str(token: &str) -> Result<Self, Self::Err> { Ok(Self::from_signed(token.parse()?)) }
+	fn from_str(token: &str) -> Result<Self, Self::Err> {
+		token
+			.parse()
+			.map(Self::from_signed)
+			.map_err(|_| err!(Request(InvalidParam("Invalid pagination token."))))
+	}
 }
 
 impl PartialOrd for Count {
