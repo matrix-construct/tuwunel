@@ -232,9 +232,9 @@ async fn frozen_ban_defers_to_the_room(accounts: &Accounts<'_>) -> Result {
 
 /// A kick the room accepted cannot rescind an invitation that came after it.
 ///
-/// The kick's sender is the new invitation's inviter and its signature holds,
-/// which is all a rescission asks of an event the server has not seen. The
-/// timeline holds this one, so delivering it again is only a duplicate.
+/// The invitation is rewritten as a legacy row with no event ID for the kick to
+/// cite. The inviter sent the kick and its signature holds, so only the
+/// timeline holding it turns its replay away.
 async fn stored_kick_spares_a_newer_invitation(accounts: &Accounts<'_>) -> Result {
 	let &Accounts { services, member_id, .. } = accounts;
 	let room_id = accounts.room().await?;
@@ -261,6 +261,10 @@ async fn stored_kick_spares_a_newer_invitation(accounts: &Accounts<'_>) -> Resul
 		.get_invite_count(&room_id, member_id)
 		.await?;
 
+	accounts
+		.legacy_invite(&room_id, invite_count)
+		.await?;
+
 	let results = accounts.push(kick).await?;
 	let membership = services
 		.state_cache
@@ -281,6 +285,27 @@ async fn stored_kick_spares_a_newer_invitation(accounts: &Accounts<'_>) -> Resul
 	assert_eq!(membership, Some(MembershipState::Invite), "the replay rescinded the invitation");
 	assert!(left.is_err(), "the replay wrote a leave");
 	assert_eq!(replayed_count.ok(), Some(invite_count), "the replay moved the invitation");
+
+	Ok(())
+}
+
+/// Rewrite the member's invitation as a row from before invitations recorded
+/// their event ID.
+///
+/// Such a row names no invitation, so a rescission need not cite one.
+#[implement(Accounts, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn legacy_invite(&self, room_id: &RoomId, count: u64) -> Result {
+	let &Self { services, member_id, .. } = self;
+
+	services.db["roomuserid_invitecount"].put_raw((room_id, member_id), count.to_be_bytes());
+
+	let invite_event = services
+		.state_cache
+		.get_invite_event(room_id, member_id)
+		.await?;
+
+	assert_eq!(invite_event, None, "the invitation kept its event ID");
 
 	Ok(())
 }
@@ -408,10 +433,9 @@ async fn malformed_and_legacy_invite_tails(accounts: &Accounts<'_>) -> Result {
 	assert!(response[kick.0.as_str()]["error"].is_string(), "malformed tail did not error");
 	assert_eq!(cache.user_membership(member_id, &room).await, Some(MembershipState::Invite));
 
-	map.put_raw((&room, member_id), count.to_be_bytes());
+	accounts.legacy_invite(&room, count).await?;
 
 	assert_eq!(cache.get_invite_count(&room, member_id).await?, count);
-	assert_eq!(cache.get_invite_event(&room, member_id).await?, None);
 
 	let unrelated = EventId::parse("$earlier")?;
 	let legacy = accounts
