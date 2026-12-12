@@ -199,7 +199,7 @@ async fn seed(services: &Services) -> Result {
 	let join_rules =
 		compress_state(services, &StateEventType::RoomJoinRules, "", unmapped()).await;
 
-	// Stored the way a knock stores the stripped state it receives.
+	// Stored the way a knock stored the stripped state in an earlier release.
 	let avatar = store_outlier(services, &avatar_type, "", stripped(), stripped_state).await?;
 	let encryption =
 		store(services, &StateEventType::RoomEncryption, encryption_id, &encryption_content)

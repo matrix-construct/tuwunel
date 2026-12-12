@@ -585,7 +585,8 @@ pub(crate) fn json_events(state: &[Raw<AnyStrippedStateEvent>]) -> Result<Vec<Js
 
 /// Stores a JSON event as an outlier and compresses its state entry.
 ///
-/// The event need not parse as a PDU, as with the stripped state a knock stores.
+/// The event need not parse as a PDU, as with the stripped state a knock
+/// stored in an earlier release.
 pub(crate) async fn store_outlier(
 	services: &Services,
 	event_type: &StateEventType,
