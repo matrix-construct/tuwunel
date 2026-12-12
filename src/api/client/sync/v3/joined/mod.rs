@@ -241,6 +241,7 @@ pub(super) async fn load_room(
 	let joined_sender_member = take_sender_membership_for_join(
 		&mut state_events,
 		sender_user,
+		state_after,
 		joined_since_last_sync,
 		quiet_round && window.resume.is_none(),
 		initial,
@@ -795,9 +796,16 @@ fn collect_room_account_data<'a>(
 		.collect()
 }
 
+/// Gives the timeline the requester's own join when it joined since the last
+/// sync and this incremental window is empty.
+///
+/// The legacy state section gives the join up, so a fresh join never shows an
+/// empty limited timeline. Under MSC4222 the client builds room state from
+/// `state_after` alone, so the join stays there and the timeline gets a copy.
 fn take_sender_membership_for_join(
 	state_events: &mut Vec<PduEvent>,
 	sender_user: &UserId,
+	state_after: StateAfter,
 	joined_since_last_sync: bool,
 	timeline_empty: bool,
 	initial: bool,
@@ -816,7 +824,10 @@ fn take_sender_membership_for_join(
 	state_events
 		.iter()
 		.position(is_sender_membership)
-		.map(|pos| state_events.swap_remove(pos))
+		.map(|pos| match state_after.requested() {
+			| true => state_events[pos].clone(),
+			| false => state_events.swap_remove(pos),
+		})
 }
 
 async fn gather_typing_events(
