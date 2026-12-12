@@ -38,11 +38,15 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, accepted, field, poll_until, register},
 	fixture::{boot, boot_at},
+	refused::refused,
 	require::require,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/require.rs"]
 mod require;
@@ -232,7 +236,9 @@ async fn bare_delay_refused(alice: &Client<'_>, room: &RoomId) -> Result {
 		.request(Method::PUT, &alice.url(&path), &json!({ "topic": "now" }))
 		.await?;
 
-	refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await
+	refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM")
+		.await
+		.map(drop)
 }
 
 async fn restart_and_cancel(services: &Services, alice: &Client<'_>, room: &RoomId) -> Result {
@@ -571,7 +577,9 @@ async fn room_auth_checked_at_schedule(bob: &Client<'_>, room: &RoomId) -> Resul
 		.request(Method::PUT, &bob.url(&path), &json!({ "topic": "intruder" }))
 		.await?;
 
-	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+		.await
+		.map(drop)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -803,7 +811,9 @@ async fn limits(services: &Services, base: &str) -> Result {
 		"the cap answered without a Retry-After until the next event",
 	)?;
 
-	refused(over, StatusCode::TOO_MANY_REQUESTS, "M_LIMIT_EXCEEDED").await
+	refused(over, StatusCode::TOO_MANY_REQUESTS, "M_LIMIT_EXCEEDED")
+		.await
+		.map(drop)
 }
 
 async fn disabled(services: &Services, base: &str) -> Result {
@@ -830,7 +840,9 @@ async fn disabled(services: &Services, base: &str) -> Result {
 		.request(Method::PUT, &alice.url(&path), &json!({ "body": "x" }))
 		.await?;
 
-	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+		.await
+		.map(drop)
 }
 
 fn survive_a_restart() -> Result {
@@ -938,16 +950,6 @@ async fn tokenless(services: &Services, url: &str) -> Result<Response> {
 		.await?;
 
 	Ok(response)
-}
-
-async fn refused(response: Response, status: StatusCode, errcode: &str) -> Result {
-	let actual = response.status();
-	let body: Value = response.json().await?;
-
-	assert_eq!(actual, status, "{body}");
-	assert_eq!(body["errcode"], errcode, "{body}");
-
-	Ok(())
 }
 
 #[implement(Client, params = "<'_>")]

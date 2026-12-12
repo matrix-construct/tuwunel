@@ -15,6 +15,7 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, accepted, field, register},
 	fixture::boot,
+	refused::refused,
 	relations_parent::{membership_visibility, requester_visibility, unfolded_view},
 	sync::joined_room,
 };
@@ -37,6 +38,9 @@ mod put;
 
 #[path = "client/redact.rs"]
 mod redact;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "bundle_requester_view/relations_parent.rs"]
 mod relations_parent;
@@ -785,17 +789,6 @@ async fn try_thread(&self, room_id: &RoomId, txn_id: &str, root: &EventId) -> Re
 
 	self.request(Method::PUT, &self.url(&path), &content)
 		.await
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn refused(response: Response, status: StatusCode, errcode: &str) -> Result<Value> {
-	let actual = response.status();
-	let body: Value = response.json().await?;
-
-	assert_eq!(actual, status, "{body}");
-	assert_eq!(body["errcode"], errcode, "{body}");
-
-	Ok(body)
 }
 
 /// History visibility `joined`: a returning member misses the away replies.
