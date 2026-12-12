@@ -4,12 +4,18 @@ mod tests;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt, TryStreamExt};
+use http::StatusCode;
 use ruma::{
 	OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, ServerName,
-	UserId, api::federation::query::get_room_information::v1::Request, events::StateEventType,
+	UserId,
+	api::{
+		error::{ErrorBody, ErrorKind},
+		federation::query::get_room_information::v1::Request,
+	},
+	events::StateEventType,
 };
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, debug_warn, err, implement,
+	Err, Error, Result, async_noinline, debug, debug_warn, err, implement,
 	utils::{ReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
@@ -392,13 +398,22 @@ pub fn try_local_aliases_for_room<'a>(
 /// The IP range denylist refusing the server's name or its route answers as
 /// forbidden, like this server's other refusals to contact a remote. A server
 /// that cannot be reached, an answer that cannot be used and a request that
-/// could not be built read as a gateway error; a timeout reads as any other
-/// failure, because a 504 has clients repeat a join that already waited it
-/// out. A remote's own answer, a local refusal and a shutdown pass through
-/// unchanged; for an alias naming another server, `Error::Err` comes only from
-/// the resolver, for a failed address lookup.
+/// could not be built read as a gateway error, a timeout included, because a
+/// 504 has clients repeat a join that already waited it out. A remote's 404
+/// with a JSON body is taken as the alias's absence on its status alone,
+/// unless we relay a different errcode to the client; any other remote
+/// answer, a non-JSON 404 included, a local refusal and a shutdown pass
+/// through unchanged.
+///
+/// For an alias naming another server, `Error::Err` comes only from the
+/// resolver, for a failed address lookup.
 fn gateway_error(server: &ServerName, error: Error) -> Error {
 	match error {
+		| Error::Federation(..) if answers_absent(&error) => {
+			debug!(%server, %error, "Alias query answered with a 404.");
+
+			err!(Request(NotFound("Room with alias not found.")))
+		},
 		| Error::DeniedDestination(_) => {
 			debug_warn!(%server, %error, "Alias query refused by the IP range denylist.");
 
@@ -413,4 +428,19 @@ fn gateway_error(server: &ServerName, error: Error) -> Error {
 		},
 		| _ => error,
 	}
+}
+
+/// Whether a remote's answer says the alias does not exist.
+///
+/// That is a 404 with a JSON body, unless we relay a different errcode to the
+/// client, which keeps its own meaning. A non-JSON 404 may come from a proxy
+/// and says nothing about the alias.
+fn answers_absent(error: &Error) -> bool {
+	let Error::Federation(_, remote) = error else {
+		return false;
+	};
+
+	remote.status_code == StatusCode::NOT_FOUND
+		&& !matches!(remote.body, ErrorBody::NotJson { .. })
+		&& matches!(error.client_body().kind, ErrorKind::NotFound | ErrorKind::Unknown)
 }

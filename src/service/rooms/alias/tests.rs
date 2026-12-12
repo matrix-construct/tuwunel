@@ -1,10 +1,13 @@
 use std::{io::ErrorKind as IoErrorKind, mem::discriminant, sync::Arc};
 
 use futures::{StreamExt, TryStreamExt};
-use http::StatusCode;
+use http::{Response, StatusCode};
 use ruma::{
 	OwnedEventId, OwnedRoomAliasId, RoomAliasId, RoomId, UserId,
-	api::error::{ErrorBody, ErrorKind, StandardErrorBody},
+	api::{
+		EndpointError,
+		error::{Error as RumaError, ErrorKind},
+	},
 	events::{StateEventType, room::member::MembershipState},
 	owned_server_name, room_alias_id, room_id, server_name, user_id,
 };
@@ -27,6 +30,10 @@ use crate::{
 };
 
 type Aliases = SmallVec<[OwnedRoomAliasId; 2]>;
+
+const FORBIDDEN_BODY: &str = r#"{"errcode": "M_FORBIDDEN", "error": "Not allowed."}"#;
+const UNKNOWN_BODY: &str = r#"{"errcode": "M_UNKNOWN", "error": "Internal error."}"#;
+const INCOMPATIBLE_BODY: &str = r#"{"errcode": "M_INCOMPATIBLE_ROOM_VERSION", "error": "Unsupported version", "room_version": "11"}"#;
 
 /// A moderator removes the room's aliases only while joined.
 ///
@@ -370,9 +377,63 @@ fn gateway_error_keeps_answers_and_refusals() {
 	let refused = err!(Request(Forbidden("Federation is disabled.")));
 	let shutdown = Error::Io(IoErrorKind::Interrupted.into());
 
-	passes_through(remote_not_found(), StatusCode::NOT_FOUND);
+	let remote_refusal = remote_answer(StatusCode::FORBIDDEN, FORBIDDEN_BODY);
+	let remote_failure = remote_answer(StatusCode::INTERNAL_SERVER_ERROR, UNKNOWN_BODY);
+	let proxy_not_found = remote_answer(StatusCode::NOT_FOUND, "<html>Not Found</html>");
+
 	passes_through(refused, StatusCode::FORBIDDEN);
 	passes_through(shutdown, StatusCode::SERVICE_UNAVAILABLE);
+	passes_through(remote_refusal, StatusCode::FORBIDDEN);
+	passes_through(remote_failure, StatusCode::INTERNAL_SERVER_ERROR);
+	passes_through(proxy_not_found, StatusCode::NOT_FOUND);
+}
+
+/// A remote's 404 with a JSON body answers as our own not found.
+///
+/// The remote's errcode and text are dropped when the errcode is missing, is
+/// `M_NOT_FOUND`, or is one we do not relay.
+#[test]
+fn gateway_error_answers_a_remote_404_as_not_found() {
+	let bodies = [
+		r#"{"errcode": "M_NOT_FOUND", "error": "Room alias not found."}"#,
+		UNKNOWN_BODY,
+		r#"{"errcode": "M_UNRECOGNIZED", "error": "Unrecognized request"}"#,
+		r#"{"error": "No such alias"}"#,
+	];
+
+	for body in bodies {
+		let error = gateway_error(
+			server_name!("remote.example"),
+			remote_answer(StatusCode::NOT_FOUND, body),
+		);
+
+		assert!(matches!(error, Error::Request(ErrorKind::NotFound, ..)), "{error:?}");
+		assert_eq!(error.status_code(), StatusCode::NOT_FOUND, "{error:?}");
+		assert_eq!(error.client_body().message, "M_NOT_FOUND: Room with alias not found.");
+	}
+}
+
+/// A remote's 404 under an errcode we relay keeps that errcode.
+///
+/// Such a 404 is a refusal or a room-version error, not the alias's absence,
+/// so it passes through as before instead of reading as not found.
+#[test]
+fn gateway_error_keeps_a_relayed_404() {
+	let refused = remote_answer(StatusCode::NOT_FOUND, FORBIDDEN_BODY);
+	let incompatible = remote_answer(StatusCode::NOT_FOUND, INCOMPATIBLE_BODY);
+	let refused = gateway_error(server_name!("remote.example"), refused);
+	let incompatible = gateway_error(server_name!("remote.example"), incompatible);
+
+	assert!(matches!(refused.client_body().kind, ErrorKind::Forbidden), "{refused:?}");
+	assert!(
+		matches!(incompatible.client_body().kind, ErrorKind::IncompatibleRoomVersion(_)),
+		"{incompatible:?}"
+	);
+
+	for error in [refused, incompatible] {
+		assert!(matches!(error, Error::Federation(..)), "{error:?}");
+		assert_eq!(error.status_code(), StatusCode::NOT_FOUND, "{error:?}");
+	}
 }
 
 #[test]
@@ -538,12 +599,14 @@ fn passes_through(error: Error, status: StatusCode) {
 	assert_eq!(error.status_code(), status, "{error:?}");
 }
 
-fn remote_not_found() -> Error {
+fn remote_answer(status: StatusCode, body: &str) -> Error {
 	let origin = owned_server_name!("remote.example");
-	let message = "Room alias not found.".to_owned();
-	let body = ErrorBody::Standard(StandardErrorBody { kind: ErrorKind::NotFound, message });
+	let response = Response::builder()
+		.status(status)
+		.body(body.as_bytes())
+		.expect("test response builds");
 
-	Error::Federation(origin, body.into_error(StatusCode::NOT_FOUND))
+	Error::Federation(origin, RumaError::from_http_response(response))
 }
 
 fn reports_a_gateway(error: Error) {
