@@ -85,13 +85,13 @@ builder_memory=$(knob "$builder_memory")
 # what bake loads into the docker daemon has no owner at all. Every rebuild of
 # a per-cell tag orphans its predecessor as a dangling image, every artifact
 # extraction leaves a created container behind (pinning its image against any
-# prune), the MAS runner's postgres leaves an anonymous volume, and a killed
-# job leaves its testee containers and networks running. All of it is garbage
-# the moment its run has finished, and nothing else removes it. The 24h floor
-# keeps the sweep clear of anything a concurrent run could still be about to
-# use; a test container still running after 12h belongs to a job that is long
-# gone. Ordered so each step unpins the next: containers pin images and
-# networks; images and volumes pin nothing.
+# prune), and a killed job leaves its testee containers and networks running,
+# with any anonymous volumes they declare. All of it is garbage the moment its
+# run has finished, and nothing else removes it. The 24h floor keeps the sweep
+# clear of anything a concurrent run could still be about to use; a test
+# container still running after 12h belongs to a job that is long gone. Ordered
+# so each step unpins the next: containers pin images and networks; images and
+# volumes pin nothing.
 stale_test_containers() {
 	local cutoff=$(( $(date +%s) - $1 ))
 	{

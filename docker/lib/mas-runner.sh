@@ -57,9 +57,11 @@ capture_logs() {
 	docker logs "$mas" >"$results_dir/mas.log"     2>&1 || true
 }
 
+# Containers go with their anonymous volumes (-v): postgres declares one for its
+# data, which would otherwise outlive every run.
 teardown() {
-	docker rm -f "$pg" "$hs" "$mas" >/dev/null 2>&1 || true
-	docker network rm "$net"        >/dev/null 2>&1 || true
+	docker rm -f -v "$pg" "$hs" "$mas" >/dev/null 2>&1 || true
+	docker network rm "$net"           >/dev/null 2>&1 || true
 }
 
 trap 'rc=$?; capture_logs; teardown; exit $rc' EXIT
@@ -80,8 +82,11 @@ log "starting postgres"
 docker run -d --name "$pg" --network "$net" --network-alias postgres \
 	-e POSTGRES_USER=mas -e POSTGRES_PASSWORD=mas -e POSTGRES_DB=mas \
 	"$PG_IMAGE" >/dev/null
+
+# Ask over TCP: while the image initializes the database it runs a temporary
+# server on the Unix socket alone, which would answer too early.
 for i in $(seq 1 30); do
-	docker exec "$pg" pg_isready -U mas -d mas >/dev/null 2>&1 && break
+	docker exec "$pg" pg_isready -h 127.0.0.1 -U mas -d mas >/dev/null 2>&1 && break
 	[ "$i" = 30 ] && fail "postgres not ready"
 	sleep 1
 done
