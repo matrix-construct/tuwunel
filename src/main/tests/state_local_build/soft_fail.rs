@@ -23,6 +23,7 @@ use super::{
 		sign_state,
 	},
 	required_state::expect_state,
+	sign::sign,
 	sync::joined_room,
 };
 
@@ -253,12 +254,7 @@ async fn sign_leave(
 		..PduBuilder::state(user_id.as_str(), &content)
 	};
 
-	let state_lock = services.state.mutex.lock(room_id).await;
-
-	services
-		.timeline
-		.create_hash_and_sign_event(builder, user_id, room_id, &state_lock)
-		.await
+	sign(services, user_id, room_id, builder).await
 }
 
 // size firewall

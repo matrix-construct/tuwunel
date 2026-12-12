@@ -42,7 +42,10 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::state_cache::membership_update;
+use self::{sign::sign, state_cache::membership_update};
+
+#[path = "fixture/sign.rs"]
+mod sign;
 
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
@@ -376,13 +379,7 @@ async fn make_pdu(
 		..PduBuilder::timeline(&RoomMessageEventContent::text_plain(body))
 	};
 
-	let state_lock = services.state.mutex.lock(room_id).await;
-	let (event, event_json) = services
-		.timeline
-		.create_hash_and_sign_event(builder, user_id, room_id, &state_lock)
-		.await?;
-
-	drop(state_lock);
+	let (event, event_json) = sign(services, user_id, room_id, builder).await?;
 
 	let pdu = services
 		.federation

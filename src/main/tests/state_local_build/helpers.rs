@@ -834,12 +834,8 @@ pub(super) async fn sign_message<'a>(
 	body: &'a str,
 ) -> Result<SignedPdu> {
 	let builder = PduBuilder::timeline(&RoomMessageEventContent::text_plain(body));
-	let state_lock = services.state.mutex.lock(room_id).await;
 
-	services
-		.timeline
-		.create_hash_and_sign_event(builder, user_id, room_id, &state_lock)
-		.await
+	sign(services, user_id, room_id, builder).await
 }
 
 pub(super) async fn sign_state(
@@ -849,12 +845,8 @@ pub(super) async fn sign_state(
 	name: &str,
 ) -> Result<SignedPdu> {
 	let builder = room_name(name);
-	let state_lock = services.state.mutex.lock(room_id).await;
 
-	services
-		.timeline
-		.create_hash_and_sign_event(builder, user_id, room_id, &state_lock)
-		.await
+	sign(services, user_id, room_id, builder).await
 }
 
 pub(super) fn suppress_upgrade(services: &Services, event_id: &EventId) -> Result {
