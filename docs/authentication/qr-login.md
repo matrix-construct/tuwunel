@@ -23,9 +23,10 @@ session pool. These settings are reloadable:
   payload size. MSC4388 payloads remain capped at 4096 bytes when this setting
   is larger.
 - `rendezvous_session_ttl` defaults to `600`. It sets the seconds a session
-  lives after its last write. Devices also time the whole sign-in against the
-  expiry advertised at creation, so the window covers an interactive login on
-  the approval page.
+  lives, counted from creation. Each MSC4108 write restarts the count from the
+  time of the write. An MSC4388 send does not. Devices also time the whole
+  sign-in against the expiry advertised at creation, so the window covers an
+  interactive login on the approval page.
 - `rendezvous_max_sessions` defaults to `100`. It limits concurrent sessions
   before the oldest is evicted.
 - `rendezvous_authenticated_only` defaults to `true`. It requires an access
@@ -39,11 +40,14 @@ session pool. These settings are reloadable:
   requests each client IP address can send in a burst before waiting for its
   allowance to refill. A zero value is treated as one.
 
-Both transports share the configured session count, expiry, eviction, and
+Both transports share the configured session count, lifetime, eviction, and
 restart behavior. Sessions are held in memory, cleared on restart, and removed
 lazily after their lifetime expires. Creating a session above the configured
-count evicts the oldest session. The MSC4388 request limiter is separate from
-OIDC throttling.
+count evicts the oldest session.
+
+An MSC4388 session records each accepted send for its lifetime. A new send
+after 100 recorded ones ends the session. The MSC4388 request limiter is
+separate from OIDC throttling.
 
 ## Approving from a signed-in browser
 

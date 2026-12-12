@@ -60,7 +60,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4436 | ✅ ● | 100/100 | Make server ACLs case insensitive | acl_check.rs:39 uses ruma is_allowed, which matches case insensitively |
 | MSC4423 | ✅ ● | 100/100 | Undefine order of room directory | directory.rs:331 member-count order stays valid once ordering is undefined |
 | MSC4402 | ✅ ◐ | 100/100 | Consistent redirects for .well-known-files | [→ MSC2499?] Global CORS layer covers any 30x; well-known client returns 200 ... |
-| MSC4388 | ✅ ◐ | 80/100 | Secure out-of-band channel for sign in with QR | HS rendezvous; QR/HPKE excluded; txn eviction, sliding expiry, 600s TTL miss |
+| MSC4388 | ✅ ◐ | 90/100 | Secure out-of-band channel for sign in with QR | HS rendezvous; QR/HPKE excluded; 600s TTL; MSC4108 PUT can slide expiry |
 | MSC4380 | ✅ ● | 100/100 | Invite blocking | src/api/client/sync/{v3.rs,v5/selector.rs} suppress stored invites; createRoo... |
 | MSC4376 | ✅ ● | 100/100 | Remove /v1/send_join and /v1/send_leave | v1 send_join and v1 send_leave routes are not registered |
 | MSC4356 | ✅ ● | 100/100 | Recently used emoji | global account-data passthrough (2026-06-22 ruling); m.recent_emoji round-trips |

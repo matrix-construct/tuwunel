@@ -151,22 +151,29 @@ fn recorded_transaction_replays_without_touching_the_session() {
 }
 
 #[test]
-fn oldest_transaction_falls_out_at_the_cap() {
+fn a_send_past_the_cap_ends_the_session() {
 	let Fixture { service, now, id, created } = fixture(38, b"");
+	let at = now + Duration::from_secs(1);
 	let next = |meta: Meta, txn_id: String| {
-		sent(&service, &id, attempt(&txn_id, meta.sequence_token()), b"", now)
+		sent(&service, &id, attempt(&txn_id, meta.sequence_token()), b"", at)
 	};
 
-	let counts = 0..=MAX_TRANSACTIONS;
+	let counts = 0..MAX_TRANSACTIONS;
 	let current = counts
 		.map(|count| count.to_string())
 		.fold(created, next);
 
-	let retry = put(&service, &id, attempt("0", created.sequence_token()), b"", now);
+	let first = service.recorded_at(&id, txn("0"), at);
+	let replay = put(&service, &id, attempt("0", "stale"), b"", at);
+	let stale = put(&service, &id, attempt("stale", created.sequence_token()), b"", at);
+	let past = put(&service, &id, attempt("past", current.sequence_token()), b"", at);
 
-	assert_eq!(service.recorded_at(&id, txn("0"), now), None);
-	assert!(service.recorded_at(&id, txn("1"), now).is_some());
-	assert_eq!(retry, Put::PreconditionFailed(current));
+	assert!(first.is_some(), "the first send is still recorded");
+	assert_eq!(first.map(Put::Accepted), Some(replay), "and replays at the cap");
+	assert_eq!(stale, Put::PreconditionFailed(current), "a stale token conflicts at the cap");
+	assert_eq!(current.expires_at, created.expires_at, "no send moved the expiry");
+	assert_eq!(past, Put::NotFound, "a send past the cap ends the session");
+	assert_eq!(service.get_at(&id, None, at), Get::NotFound);
 }
 
 #[test]
@@ -378,7 +385,7 @@ fn put(
 	data: &'static [u8],
 	now: SystemTime,
 ) -> Put {
-	service.put_token_at(id, attempt, Bytes::from_static(data), now, TTL)
+	service.put_token_at(id, attempt, Bytes::from_static(data), now)
 }
 
 fn attempt<'a>(txn_id: &'a str, sequence_token: &'a str) -> Attempt<'a> {

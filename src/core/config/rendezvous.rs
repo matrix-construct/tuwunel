@@ -56,11 +56,13 @@ pub struct Rendezvous {
 	#[serde(default = "default_session_max_bytes")]
 	pub session_max_bytes: usize,
 
-	/// Sets the rendezvous session lifetime in seconds after its last write.
+	/// Sets the rendezvous session lifetime in seconds.
 	///
-	/// Each update restarts the window, but the device showing the QR code
-	/// times the whole sign-in against the expiry advertised at creation. The
-	/// default allows time for interactive account login on the approval page.
+	/// A session expires that long after creation. Each accepted MSC4108 write
+	/// restarts that lifetime, and an MSC4388 send never does. The device
+	/// showing the QR code times the whole sign-in against the expiry
+	/// advertised at creation, and the default allows time for interactive
+	/// account login on the approval page.
 	///
 	/// reloadable: yes
 	/// default: 600

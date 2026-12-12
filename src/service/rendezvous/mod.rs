@@ -6,7 +6,7 @@
 
 use std::{
 	cmp::max,
-	collections::{BTreeMap, HashMap, VecDeque},
+	collections::{BTreeMap, HashMap},
 	net::IpAddr,
 	str,
 	sync::{Arc, Mutex, RwLock},
@@ -38,7 +38,7 @@ pub type SessionId = ArrayString<SESSION_ID_LENGTH>;
 pub type Etag = ArrayString<ETAG_LENGTH>;
 type Sessions = BTreeMap<SessionId, Session>;
 type Ratelimiter = Mutex<HashMap<IpAddr, (Instant, f64)>>;
-type Transactions = VecDeque<(OwnedTransactionId, Etag)>;
+type Transactions = Vec<(OwnedTransactionId, Etag)>;
 
 /// Stores bounded rendezvous sessions and request rate-limit state.
 ///
@@ -115,7 +115,7 @@ pub enum Put {
 	/// Validator was stale and the request was not a retry.
 	PreconditionFailed(Meta),
 
-	/// Session was absent or expired.
+	/// Session was absent or expired, or a send past its record bound ended it.
 	NotFound,
 }
 
@@ -349,10 +349,12 @@ pub fn put(&self, id: &str, if_match: &str, data: Bytes) -> Put {
 fn put_at(&self, id: &str, if_match: &str, data: Bytes, now: SystemTime, ttl: Duration) -> Put {
 	self.update_at(id, now, |session| {
 		match etag_matches(if_match, &session.etag) {
-			| true => session.replace(id, data, now, ttl),
-			| false if data == session.data => session.expires_at = expires_at(now, ttl),
+			| true => session.replace(id, data, now),
+			| false if data == session.data => {},
 			| false => return Put::PreconditionFailed(session.meta()),
 		}
+
+		session.expires_at = expires_at(now, ttl);
 
 		Put::Accepted(session.meta())
 	})
@@ -362,33 +364,31 @@ fn put_at(&self, id: &str, if_match: &str, data: Bytes, now: SystemTime, ttl: Du
 ///
 /// A transaction the session has recorded returns its recorded token and changes nothing. Otherwise
 /// the sequence token must match, whatever the data, and a replacement records the transaction.
-/// A session remembers only its newest transactions, so a long-evicted retry is judged as new.
+/// Records last for the session's lifetime; a send past the record bound ends the session and
+/// returns [`Put::NotFound`]. No send moves the expiry set at creation.
 ///
 /// # Panics
 ///
 /// Panics if the session lock has been poisoned.
 #[implement(Service)]
 pub fn put_token(&self, id: &str, attempt: Attempt<'_>, data: Bytes) -> Put {
-	let ttl = Duration::from_secs(self.services.server.config.rendezvous.session_ttl);
-
-	self.put_token_at(id, attempt, data, SystemTime::now(), ttl)
+	self.put_token_at(id, attempt, data, SystemTime::now())
 }
 
 #[implement(Service)]
-fn put_token_at(
-	&self,
-	id: &str,
-	attempt: Attempt<'_>,
-	data: Bytes,
-	now: SystemTime,
-	ttl: Duration,
-) -> Put {
+fn put_token_at(&self, id: &str, attempt: Attempt<'_>, data: Bytes, now: SystemTime) -> Put {
 	self.update_at(id, now, |session| match session.recorded(attempt.txn_id) {
 		| Some(recorded) => Put::Accepted(recorded),
 		| None if attempt.sequence_token != etag_value(&session.etag) =>
 			Put::PreconditionFailed(session.meta()),
+		| None if session.transactions.len() >= MAX_TRANSACTIONS => {
+			// Expired now, so every later lookup finds the session gone.
+			session.expires_at = UNIX_EPOCH;
+
+			Put::NotFound
+		},
 		| None => {
-			session.replace(id, data, now, ttl);
+			session.replace(id, data, now);
 			session.record(attempt.txn_id);
 
 			Put::Accepted(session.meta())
@@ -450,21 +450,16 @@ fn recorded(&self, txn_id: &TransactionId) -> Option<Meta> {
 }
 
 #[implement(Session)]
-fn replace(&mut self, id: &str, data: Bytes, now: SystemTime, ttl: Duration) {
+fn replace(&mut self, id: &str, data: Bytes, now: SystemTime) {
 	self.last_modified = next_last_modified(now, self.last_modified);
 	self.etag = etag(id, &data, self.last_modified);
-	self.expires_at = expires_at(now, ttl);
 	self.data = data;
 }
 
 #[implement(Session)]
 fn record(&mut self, txn_id: &TransactionId) {
-	if self.transactions.len() >= MAX_TRANSACTIONS {
-		self.transactions.pop_front();
-	}
-
 	self.transactions
-		.push_back((txn_id.to_owned(), self.etag));
+		.push((txn_id.to_owned(), self.etag));
 }
 
 #[implement(Session)]
