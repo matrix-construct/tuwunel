@@ -1,0 +1,186 @@
+use ruma::{RoomVersionId, room_id};
+use serde_json::{from_value, json};
+
+use super::*;
+
+#[test]
+fn redaction_keeps_the_targets_private_fields_alone() {
+	let target = object(json!({
+		"type": "m.room.message",
+		"content": { "body": "hello", "msgtype": "m.text" },
+		"unsigned": {
+			"transaction_id": "target-txn",
+			"org.matrix.msc4140.delay_id": "syd_target",
+			"org.tuwunel.device_id": "TARGETDEV",
+			"foreign.reference": "$redaction",
+		},
+	}));
+
+	let reason = object(json!({
+		"type": "m.room.redaction",
+		"content": { "redacts": "$target" },
+		"unsigned": { "transaction_id": "redactor-txn", "org.tuwunel.device_id": "REDACTORDEV" },
+	}));
+
+	let redacted = redact_keeping_thread(target, true, &rules(), redacted_because(reason))
+		.expect("redactable event");
+
+	let expected = object(json!({
+		"transaction_id": "target-txn",
+		"org.matrix.msc4140.delay_id": "syd_target",
+		"org.tuwunel.device_id": "TARGETDEV",
+		"redacted_because": {
+			"type": "m.room.redaction",
+			"content": { "redacts": "$target" },
+		},
+	}));
+
+	assert_eq!(unsigned(&redacted), &expected);
+}
+
+#[test]
+fn unredacted_content_is_not_an_already_redacted() {
+	let target = object(json!({
+		"type": "m.room.message",
+		"content": { "body": "hello", "msgtype": "m.text" },
+	}));
+
+	let applied = already_redacted(target, &rules(), because()).expect("redactable event");
+
+	assert!(applied.is_none());
+}
+
+#[test]
+fn emptied_content_is_restored_alone_in_unsigned() {
+	let target = object(json!({
+		"type": "m.room.message",
+		"content": {},
+		"unsigned": { "foreign.reference": "$redaction" },
+	}));
+
+	let redacted = already_redacted(target, &rules(), because())
+		.expect("redactable event")
+		.expect("redaction already applied");
+
+	let unsigned = unsigned(&redacted);
+
+	assert_eq!(unsigned.len(), 1);
+	assert!(unsigned.contains_key("redacted_because"));
+}
+
+#[test]
+fn kept_content_is_an_already_redacted() {
+	let target = object(json!({
+		"type": "m.room.member",
+		"state_key": "@alice:example.org",
+		"content": { "membership": "join" },
+	}));
+
+	let applied = already_redacted(target, &rules(), because()).expect("redactable event");
+
+	assert!(applied.is_some());
+}
+
+#[test]
+fn restored_row_matches_a_native_redaction() {
+	let original = object(json!({
+		"type": "m.room.message",
+		"room_id": "!room:example.org",
+		"sender": "@alice:example.org",
+		"content": { "body": "hello", "msgtype": "m.text" },
+		"unsigned": { "transaction_id": "target-txn" },
+	}));
+
+	let imported = object(json!({
+		"type": "m.room.message",
+		"room_id": "!room:example.org",
+		"sender": "@alice:example.org",
+		"content": {},
+		"unsigned": { "foreign.reference": "$redaction", "transaction_id": "target-txn" },
+	}));
+
+	let native =
+		redact_keeping_thread(original, true, &rules(), because()).expect("redactable event");
+
+	let restored = already_redacted(imported, &rules(), because())
+		.expect("redactable event")
+		.expect("redaction already applied");
+
+	assert_eq!(restored, native);
+}
+
+#[test]
+fn restored_root_keeps_its_thread_summary() {
+	let relations =
+		json!({ "m.thread": { "count": 2, "latest_event": { "event_id": "$reply" } } });
+
+	let target = object(json!({
+		"type": "m.room.message",
+		"content": {},
+		"unsigned": { "m.relations": relations },
+	}));
+
+	let redacted = already_redacted(target, &rules(), because())
+		.expect("redactable event")
+		.expect("redaction already applied");
+
+	assert_eq!(
+		unsigned(&redacted).get("m.relations"),
+		Some(&CanonicalJsonValue::Object(object(relations)))
+	);
+}
+
+#[test]
+fn unredactable_or_foreign_room_rows_are_left_alone() {
+	let room_id = room_id!("!room:example.org");
+	let unrecorded = object(json!({ "room_id": room_id, "content": {} }));
+	let create = object(json!({
+		"type": "m.room.create",
+		"room_id": room_id,
+		"content": { "room_version": "11" },
+	}));
+
+	let elsewhere = object(json!({ "room_id": "!other:example.org", "content": {} }));
+
+	assert!(restorable(&unrecorded, room_id));
+	assert!(!restorable(&create, room_id));
+	assert!(!restorable(&elsewhere, room_id));
+}
+
+#[test]
+fn recorded_redaction_is_found() {
+	let unrecorded = object(json!({ "content": {} }));
+	let recorded = object(json!({
+		"unsigned": { "redacted_because": { "event_id": "$redaction" } },
+	}));
+
+	let nameless = object(json!({ "unsigned": { "redacted_because": {} } }));
+
+	assert!(recorded_redaction(&unrecorded).is_none());
+	assert!(recorded_redaction(&recorded).is_some());
+	assert!(recorded_redaction(&nameless).is_some());
+}
+
+fn object(value: serde_json::Value) -> CanonicalJsonObject {
+	from_value(value).expect("canonical JSON object")
+}
+
+fn unsigned(pdu: &CanonicalJsonObject) -> &CanonicalJsonObject {
+	pdu.get("unsigned")
+		.and_then(CanonicalJsonValue::as_object)
+		.expect("unsigned object")
+}
+
+fn rules() -> RedactionRules {
+	RoomVersionId::V11
+		.rules()
+		.expect("known room version")
+		.redaction
+}
+
+fn because() -> RedactedBecause {
+	redacted_because(object(json!({
+		"type": "m.room.redaction",
+		"content": { "redacts": "$target" },
+	})))
+}
