@@ -14,6 +14,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/event.rs"]
+mod event;
+
 #[expect(dead_code)] // Only the raw GET is used from the GET add-on.
 #[path = "client/get.rs"]
 mod get;
@@ -83,12 +86,11 @@ async fn uploads_are_refused(services: &Services, base: &str) -> Result {
 	expect_refused(upload_async, "asynchronous upload").await?;
 
 	let room_id = client.create_room(&json!({})).await?;
-	let message = json!({ "msgtype": "m.text", "body": "still talking" });
-	let sent = client
-		.put(&format!("rooms/{room_id}/send/m.room.message/free-space"), &message)
-		.await?;
 
-	field(&sent, "event_id").map(|_| ())
+	client
+		.send_text(&room_id, "free-space", "still talking")
+		.await
+		.map(drop)
 }
 
 /// Register the uploading user and return its view of the client API.

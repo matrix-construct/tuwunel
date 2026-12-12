@@ -74,8 +74,8 @@ mod get;
 #[path = "client/membership.rs"]
 mod membership;
 
-#[path = "client/message.rs"]
-mod message;
+#[path = "client/event.rs"]
+mod event;
 
 #[path = "client/put.rs"]
 mod put;

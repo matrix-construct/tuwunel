@@ -12,9 +12,15 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, poll_until, register, wait_until_ready};
+use self::client::{Client, poll_until, register, wait_until_ready};
 
 mod client;
+
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/put.rs"]
+mod put;
 
 #[expect(dead_code)] // Only the self-membership action is used from the add-on.
 #[path = "client/membership.rs"]
@@ -85,8 +91,13 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	reader.act(&room, "join").await?;
 
-	let root_a = sender.message(&room, "root-a", "root a").await?;
-	let root_b = sender.message(&room, "root-b", "root b").await?;
+	let root_a = sender
+		.send_text(&room, "root-a", "root a")
+		.await?;
+
+	let root_b = sender
+		.send_text(&room, "root-b", "root b")
+		.await?;
 
 	reader.receipt(&room, &root_b, None).await?;
 
@@ -99,7 +110,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	let main = sender
-		.message(&room, "main", "main unread")
+		.send_text(&room, "main", "main unread")
 		.await?;
 
 	counts_settle(services, &reader_id, &room, &root_a, &root_b).await?;
@@ -259,12 +270,6 @@ async fn notifications(&self) -> Result<Value> {
 }
 
 #[implement(Client, params = "<'_>")]
-async fn message(&self, room_id: &RoomId, txn: &str, body: &str) -> Result<OwnedEventId> {
-	self.send(room_id, txn, &json!({ "msgtype": "m.text", "body": body }))
-		.await
-}
-
-#[implement(Client, params = "<'_>")]
 async fn reply(
 	&self,
 	room_id: &RoomId,
@@ -284,27 +289,9 @@ async fn reply(
 		},
 	});
 
-	self.send(room_id, txn, &content).await
-}
+	let path = format!("rooms/{room_id}/send/m.room.message/{txn}");
 
-#[implement(Client, params = "<'_>")]
-#[tracing::instrument(level = "trace", skip_all)]
-async fn send(&self, room_id: &RoomId, txn: &str, content: &Value) -> Result<OwnedEventId> {
-	let response: Value = self
-		.services
-		.client
-		.clients
-		.default
-		.put(self.url(&format!("rooms/{room_id}/send/m.room.message/{txn}")))
-		.bearer_auth(self.token)
-		.json(content)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	Ok(field(&response, "event_id")?.try_into()?)
+	self.put_event(&path, &content).await
 }
 
 #[implement(Client, params = "<'_>")]

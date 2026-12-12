@@ -2,6 +2,12 @@
 
 mod client;
 
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/put.rs"]
+mod put;
+
 use std::net::TcpListener;
 
 use futures::{TryFutureExt, future::join};
@@ -13,7 +19,7 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::client::{Client, register, wait_until_ready};
 
 const TOKEN: &str = "private-receipt-room-regression-token";
 
@@ -60,7 +66,9 @@ async fn foreign_room_receipts(services: &Services, base: &str) -> Result {
 	let room = client.create_room(&json!({})).await?;
 	let foreign = client.create_room(&json!({})).await?;
 	let local_event = message(&client, &room).await?;
+
 	let foreign_event = message(&client, &foreign).await?;
+
 	let before = private_count(services, &room, &user).await?;
 
 	assert!(private_count(services, &foreign, &user).await? > before);
@@ -78,22 +86,11 @@ async fn foreign_room_receipts(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn message(client: &Client<'_>, room: &RoomId) -> Result<OwnedEventId> {
-	let response: Value = client
-		.services
-		.client
-		.clients
-		.default
-		.put(client.url(&format!("rooms/{room}/send/m.room.message/receipt-room")))
-		.bearer_auth(client.token)
-		.json(&json!({"msgtype": "m.text", "body": "private receipt room check"}))
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	Ok(field(&response, "event_id")?.try_into()?)
+	client
+		.send_text(room, "receipt-room", "private receipt room check")
+		.await
 }
 
 async fn assert_receipt_status(

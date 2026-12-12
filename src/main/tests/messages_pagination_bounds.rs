@@ -24,6 +24,13 @@ use self::{
 mod client;
 mod sliding_sync;
 
+#[path = "client/put.rs"]
+mod put;
+
+#[expect(dead_code, reason = "Only put_event is used.")]
+#[path = "client/event.rs"]
+mod event;
+
 #[path = "client/get.rs"]
 mod get;
 
@@ -535,21 +542,8 @@ async fn put(
 	txn: &str,
 	content: &Value,
 ) -> Result<(OwnedEventId, String)> {
-	let response: Value = client
-		.services
-		.client
-		.clients
-		.default
-		.put(client.url(&format!("rooms/{room}/send/{kind}/{txn}")))
-		.bearer_auth(client.token)
-		.json(content)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	let event: OwnedEventId = field(&response, "event_id")?.try_into()?;
+	let path = format!("rooms/{room}/send/{kind}/{txn}");
+	let event = client.put_event(&path, content).await?;
 	let count = client
 		.services
 		.timeline

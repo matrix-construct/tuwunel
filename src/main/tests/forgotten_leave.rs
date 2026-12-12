@@ -20,6 +20,9 @@ mod client;
 mod fixture;
 mod sliding_sync;
 
+#[path = "client/event.rs"]
+mod event;
+
 #[expect(dead_code)] // Only the raw response helper is used from this add-on.
 #[path = "client/get.rs"]
 mod get;
@@ -357,14 +360,9 @@ async fn room_activity(
 	owner_id: &UserId,
 	user: &UserId,
 ) -> Result<String> {
-	let message = owner
-		.put(
-			&format!("rooms/{room}/send/m.room.message/activity"),
-			&json!({"msgtype": "m.text", "body": "room activity"}),
-		)
+	let event = owner
+		.send_text(room, "activity", "room activity")
 		.await?;
-
-	let event = field(&message, "event_id")?;
 
 	owner
 		.post(&format!("rooms/{room}/receipt/m.read/{event}"), &json!({}))
@@ -379,7 +377,7 @@ async fn room_activity(
 
 	put_account_data(member, user, room, &json!({"secret": true})).await?;
 
-	Ok(event.to_owned())
+	Ok(event.to_string())
 }
 
 async fn put_account_data(

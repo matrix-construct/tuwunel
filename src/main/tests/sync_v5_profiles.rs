@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, implement,
-	ruma::{UserId, profile::ProfileFieldName},
+	ruma::{RoomId, UserId, profile::ProfileFieldName},
 };
 use tuwunel_service::Services;
 
@@ -16,6 +16,12 @@ use self::client::{Client, field, register, wait_until_ready};
 
 mod client;
 mod sliding_sync;
+
+#[path = "client/put.rs"]
+mod put;
+
+#[path = "client/event.rs"]
+mod event;
 
 const OWNER_TOKEN: &str = "sync-v5-profiles-owner-access-token";
 const PEER_TOKEN: &str = "sync-v5-profiles-peer-access-token";
@@ -264,19 +270,10 @@ async fn active_room(
 		.await?;
 
 	let pos = field(&opening, "pos")?;
-	let body = json!({ "msgtype": "m.text", "body": "ordinary room activity" });
-	let path = format!("rooms/{room}/send/m.room.message/profile-activity");
+	let room_id = <&RoomId>::try_from(room)?;
 
-	peer.services
-		.client
-		.clients
-		.default
-		.put(peer.url(&path))
-		.bearer_auth(peer.token)
-		.json(&body)
-		.send()
-		.await?
-		.error_for_status()?;
+	peer.send_text(room_id, "profile-activity", "ordinary room activity")
+		.await?;
 
 	let active: Value = owner
 		.sync_selected("active", room, Some(pos), Selection::Timeline)

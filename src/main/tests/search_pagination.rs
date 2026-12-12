@@ -14,6 +14,12 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/put.rs"]
+mod put;
+
 #[path = "fixture/obligations.rs"]
 mod obligations;
 
@@ -51,22 +57,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.enumerate()
 		.stream()
 		.then(async |(i, room)| {
-			let path = format!("rooms/{room}/send/m.room.message/{i}");
-			let body = json!({"msgtype": "m.text", "body": "paginationneedle"});
-			let response: Value = services
-				.client
-				.clients
-				.default
-				.put(client.url(&path))
-				.bearer_auth(TOKEN)
-				.json(&body)
-				.send()
-				.await?
-				.error_for_status()?
-				.json()
-				.await?;
-
-			field(&response, "event_id").map(str::to_owned)
+			client
+				.send_text(room, &i.to_string(), "paginationneedle")
+				.await
+				.map(|event| event.to_string())
 		})
 		.try_collect()
 		.await?;

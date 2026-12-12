@@ -19,6 +19,12 @@ use self::{
 
 mod client;
 
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/put.rs"]
+mod put;
+
 #[path = "client/sync.rs"]
 mod sync;
 
@@ -97,9 +103,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let opening = reader.sync(None).await?;
 	let since = next_batch(&opening)?;
-	let body = json!({ "msgtype": "m.text", "body": "unread" });
 	let message = sender
-		.send(&room, "m.room.message", "message", &body)
+		.send_text(&room, "busy-round-message", "unread")
 		.await?;
 
 	count_settles(services, &reader_id, &room, 1)
@@ -185,21 +190,8 @@ async fn send(
 	content: &Value,
 ) -> Result<OwnedEventId> {
 	let path = format!("rooms/{room_id}/send/{event_type}/busy-round-{txn_id}");
-	let response: Value = self
-		.services
-		.client
-		.clients
-		.default
-		.put(self.url(&path))
-		.bearer_auth(self.token)
-		.json(content)
-		.send()
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
 
-	Ok(field(&response, "event_id")?.try_into()?)
+	self.put_event(&path, content).await
 }
 
 /// Whether the room's notification count settles on `want` before the

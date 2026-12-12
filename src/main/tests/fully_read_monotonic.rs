@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use futures::TryFutureExt;
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
@@ -13,12 +13,18 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, field, register},
+	client::{Client, register},
 	fixture::boot,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "client/put.rs"]
+mod put;
 
 const TOKEN: &str = "fully-read-monotonic-reader-token-0";
 
@@ -31,9 +37,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let user = register(services, "reader", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };
 	let room = client.create_room(&json!({})).await?;
-	let first = message(&client, &room, "first").await?;
-	let second = message(&client, &room, "second").await?;
-	let third = message(&client, &room, "third").await?;
+	let first = client.send_text(&room, "first", "first").await?;
+	let second = client
+		.send_text(&room, "second", "second")
+		.await?;
+
+	let third = client.send_text(&room, "third", "third").await?;
 	let markers = format!("rooms/{room}/read_markers");
 	let receipt = |kind: &str, event: &EventId| format!("rooms/{room}/receipt/{kind}/{event}");
 	let backward = json!({ "com.beeper.allow_backward": true });
@@ -128,18 +137,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(versions["unstable_features"]["com.beeper.msc4446"], true, "{versions}");
 
 	Ok(())
-}
-
-async fn message(client: &Client<'_>, room: &RoomId, body: &str) -> Result<OwnedEventId> {
-	let url = client.url(&format!("rooms/{room}/send/m.room.message/{body}"));
-	let response: Value = client
-		.request(Method::PUT, &url, &json!({ "msgtype": "m.text", "body": body }))
-		.await?
-		.error_for_status()?
-		.json()
-		.await?;
-
-	Ok(field(&response, "event_id")?.try_into()?)
 }
 
 async fn fully_read(services: &Services, user: &UserId, room: &RoomId) -> Result<OwnedEventId> {

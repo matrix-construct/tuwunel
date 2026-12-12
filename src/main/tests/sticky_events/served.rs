@@ -24,7 +24,7 @@ use tuwunel_service::Services;
 
 use super::{
 	DURATION, DURATION_MS, ONE_EVENT, STICKY_KEY,
-	client::{Client, field, register},
+	client::{Client, register},
 	extension_events, extension_request, find, fresh_copy,
 	require::require,
 	sticky_text,
@@ -122,10 +122,10 @@ pub(super) async fn sticky_root_bundles_only_seen_replies(
 	});
 
 	let reply = gwen
-		.put(&format!("rooms/{room}/send/m.room.message/thread-reply"), &reply)
+		.put_event(&format!("rooms/{room}/send/m.room.message/thread-reply"), &reply)
 		.await?;
 
-	let reply = field(&reply, "event_id")?;
+	let reply = reply.as_str();
 
 	hank.act(room, "join").await?;
 
@@ -146,6 +146,7 @@ pub(super) async fn sticky_root_bundles_only_seen_replies(
 			let (latest, participated) = latest_reply(&events, &root)?;
 
 			require(latest != Some(reply), "a section bundled a reply its user may not see")?;
+
 			require(
 				participated != Some(true),
 				"a section bundled another user's participation",
@@ -232,10 +233,8 @@ pub(super) async fn forbidden_server_leaves_the_section(
 async fn send_sticky_text(client: &Client<'_>, room: &RoomId, key: &str) -> Result<OwnedEventId> {
 	let content = json!({ "msgtype": "m.text", "body": key, "msc4354_sticky_key": key });
 	let path = format!("rooms/{room}/send/m.room.message/{key}?{DURATION}={DURATION_MS}");
-	let response = client.put(&path, &content).await?;
-	let event_id = field(&response, "event_id")?.try_into()?;
 
-	Ok(event_id)
+	client.put_event(&path, &content).await
 }
 
 /// The legacy sync section and the sliding sync extension of a new sync.

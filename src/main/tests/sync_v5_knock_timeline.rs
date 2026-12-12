@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result, implement, is_equal_to,
+	Result, is_equal_to,
 	ruma::{
 		RoomId, UserId,
 		events::{StateEventType, room::member::MembershipState},
@@ -27,7 +27,6 @@ mod sliding_sync;
 #[path = "client/member_event.rs"]
 mod member_event;
 
-#[expect(dead_code)] // Only the event PUT is used from the event add-on.
 #[path = "client/event.rs"]
 mod event;
 
@@ -91,7 +90,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_knock(&initial, &older, &user, older_count);
 	assert_knock(&initial, &newer, &user, newer_count);
 
-	owner.message(&older, "hidden").await?;
+	let body = "hidden";
+
+	owner.send_text(&older, body, body).await?;
+
 	let fresh = knocker.sync(None, &request("fresh", 10)).await?;
 
 	assert_knock(&fresh, &older, &user, older_count);
@@ -150,7 +152,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.post(&format!("join/{older}"), &json!({}))
 		.await?;
 
-	let message = owner.message(&older, "joined").await?;
+	let body = "joined";
+	let message = owner.send_text(&older, body, body).await?;
+
 	let joined = knocker
 		.sync(Some(&redacted), &request("timeline", 30))
 		.await?;
@@ -169,7 +173,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert!(
 		timeline
 			.iter()
-			.any(|event| event["event_id"] == message["event_id"])
+			.any(|event| event["event_id"] == message.as_str())
 	);
 
 	knocker
@@ -323,13 +327,4 @@ fn assert_knock(response: &Value, room_id: &RoomId, user: &UserId, count: u64) {
 			"knocker received invalid or nonempty {field}: {room}"
 		);
 	}
-}
-
-#[implement(Client, params = "<'_>")]
-async fn message(&self, room: &RoomId, transaction: &str) -> Result<Value> {
-	self.put(
-		&format!("rooms/{room}/send/m.room.message/{transaction}"),
-		&json!({ "msgtype": "m.text", "body": transaction }),
-	)
-	.await
 }

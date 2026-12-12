@@ -19,8 +19,8 @@ mod client;
 mod fixture;
 mod sliding_sync;
 
-#[path = "client/message.rs"]
-mod message;
+#[path = "client/event.rs"]
+mod event;
 
 #[path = "client/put.rs"]
 mod put;
