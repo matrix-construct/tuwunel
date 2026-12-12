@@ -21,6 +21,10 @@ use futures::{
 use ruma::{
 	CanonicalJsonValue, OwnedDeviceId, OwnedServerName, OwnedUserId,
 	api::client::{
+		account::{
+			add_3pid::v3::Request as Add3pidRequest,
+			delete_3pid::v3::Request as Delete3pidRequest,
+		},
 		directory::get_public_rooms,
 		knock::knock_room,
 		membership::{
@@ -119,10 +123,14 @@ async fn locked_account_check(services: &Services, auth: &Auth, route: TypeId) -
 	services.users.locked_check(user_id).await
 }
 
-/// MSC3823: 403 `M_USER_SUSPENDED` on membership, room create/upgrade, and
-/// profile routes. Companion checks: self-redaction and self-leave carve-outs
-/// in the /send, /redact, and /state handlers; propagation in the profile
-/// service.
+/// MSC3823: 403 `M_USER_SUSPENDED` on membership, room create/upgrade,
+/// profile, and contact add/remove routes.
+///
+/// The spec recommends permitting a contact add while suspended only where a
+/// changelog of contact information is kept; none is kept, so add is refused
+/// along with remove. Companion checks: self-redaction and self-leave
+/// carve-outs in the /send, /redact, and /state handlers; propagation in the
+/// profile service.
 #[inline(never)]
 async fn suspended_account_check(services: &Services, auth: &Auth, route: TypeId) -> Result {
 	let Some(user_id) = auth.sender_user.as_deref() else {
@@ -138,6 +146,8 @@ async fn suspended_account_check(services: &Services, auth: &Auth, route: TypeId
 		|| route == TypeId::of::<unban_user::v3::Request>()
 		|| route == TypeId::of::<create_room::v3::Request>()
 		|| route == TypeId::of::<upgrade_room::v3::Request>()
+		|| route == TypeId::of::<Add3pidRequest>()
+		|| route == TypeId::of::<Delete3pidRequest>()
 		|| route == TypeId::of::<set_profile_field::v3::Request>()
 		|| route == TypeId::of::<delete_profile_field::v3::Request>();
 
