@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A remote knock records only the room's verified full PDUs and its legacy
-/// hints, ending with the user's own knock.
+/// hints, ending with the user's own knock, each in the client's four keys.
 ///
 /// No summary event becomes an outlier or room state, and a membership the
 /// summary claims for a local user is not recorded.
@@ -92,6 +92,15 @@ async fn a_remote_knock_records_only_its_verified_summary() -> Result {
 
 	assert_eq!(shown[4]["content"]["membership"], "knock", "the user's own entry is the knock");
 
+	let keys = ["content", "sender", "state_key", "type"];
+	let pruned = |event: &Value| {
+		event
+			.as_object()
+			.is_some_and(|event| event.keys().eq(keys))
+	};
+
+	assert!(shown.iter().all(pruned), "every entry is pruned to the client shape");
+
 	for event_id in [&name_id, &topic_id, &avatar_id, &member_id, &foreign_id] {
 		assert!(!services.timeline.pdu_exists(event_id).await, "a summary event is no outlier");
 	}
@@ -114,6 +123,39 @@ async fn a_remote_knock_records_only_its_verified_summary() -> Result {
 	assert!(room_state.is_err(), "the summary is no room state");
 	assert!(knocked);
 	assert!(!joined, "the summary sets no local membership");
+
+	Ok(())
+}
+
+/// A v12 knock response's legacy create that is not canonical JSON is omitted.
+///
+/// No v12 room's real create carries a float, so that entry is not taken for
+/// the room's create; the same create without one is kept as a hint.
+#[tokio::test]
+async fn a_noncanonical_legacy_create_drops_from_a_v12_knock() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let membership = &fixture.services.membership;
+	let room_id = room_id!("!knock-float:localhost");
+	let alice = user_id!("@alice:localhost");
+	let knock = knock(room_id, alice)?;
+	let shown = async |content: Value| {
+		let state = vec![legacy("m.room.create", "", &content)?];
+		let summary = membership
+			.knock_summary(room_id, &RoomVersionId::V12, &knock, state)
+			.await?;
+
+		json_events(&summary)
+	};
+
+	let member = ("m.room.member", alice.as_str());
+	let canonical = shown(json!({"room_version": "12"})).await?;
+	let float = shown(json!({"room_version": "12", "x": 1.5})).await?;
+
+	assert_eq!(cells(&canonical), [("m.room.create", ""), member]);
+	assert_eq!(cells(&float), [member], "the float create is omitted");
 
 	Ok(())
 }
@@ -193,6 +235,7 @@ async fn a_make_knock_template_leaves_no_unsigned_on_the_knock() -> Result {
 fn legacy(kind: &str, state_key: &str, content: &Value) -> Result<RawStrippedState> {
 	let event = json!({
 		"type": kind, "state_key": state_key, "sender": "@bob:localhost", "content": content,
+		"origin_server_ts": 1, "unsigned": {"age": 1},
 	});
 
 	wire(&event)

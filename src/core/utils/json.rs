@@ -10,7 +10,7 @@ use std::{borrow::Cow, fmt, io, marker::PhantomData, str::FromStr};
 use ruma::{
 	CanonicalJsonError, CanonicalJsonObject, canonical_json::try_from_json_map, serde::Raw,
 };
-use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use serde_json::value::RawValue as RawJsonValue;
 
 use crate::Result;
@@ -33,8 +33,24 @@ enum LenientBool<'a> {
 /// The input is first converted to a `serde_json::Value`, then stored as
 /// `Raw<U>` without deserializing `U`. Serialization or JSON conversion
 /// failures are returned.
-pub fn to_raw<T: serde::Serialize, U>(input: T) -> Result<Raw<U>> {
+pub fn to_raw<T: Serialize, U>(input: T) -> Result<Raw<U>> {
 	Ok(serde_json::from_value(serde_json::to_value(input)?)?)
+}
+
+/// Serializes a value straight into raw JSON labeled as `U`.
+///
+/// The value is encoded as its own shape, then relabeled by reference, since
+/// `Raw<T, N>` has one layout for every phantom `T` at a fixed `N`. No
+/// intermediate tree is built, and JSON within the inline budget stays off the
+/// heap. Callers must ensure that the serialized JSON is valid for `U`.
+#[inline]
+pub fn raw_as<T, U, const N: usize>(value: &T) -> Result<Raw<U, N>>
+where
+	T: Serialize,
+{
+	Raw::new(value)
+		.map(|raw: Raw<T, N>| raw.cast_ref_unchecked().clone())
+		.map_err(Into::into)
 }
 
 /// Converts a serializable value into a canonical JSON object.
@@ -42,7 +58,7 @@ pub fn to_raw<T: serde::Serialize, U>(input: T) -> Result<Raw<U>> {
 /// The value must serialize to a JSON object. Serialization errors, non-object
 /// values, and data outside canonical JSON's representation are returned as
 /// `CanonicalJsonError`.
-pub fn to_canonical_object<T: serde::Serialize>(
+pub fn to_canonical_object<T: Serialize>(
 	value: T,
 ) -> Result<CanonicalJsonObject, CanonicalJsonError> {
 	use CanonicalJsonError::SerDe;
@@ -58,7 +74,7 @@ pub fn to_canonical_object<T: serde::Serialize>(
 ///
 /// The value is written to a sink that counts bytes rather than retaining
 /// them, so the length costs no buffer. Serialization failures are returned.
-pub fn serialized_len<T: serde::Serialize>(value: &T) -> Result<usize> {
+pub fn serialized_len<T: Serialize>(value: &T) -> Result<usize> {
 	let mut counter = Counter::default();
 
 	serde_json::to_writer(&mut counter, value)?;

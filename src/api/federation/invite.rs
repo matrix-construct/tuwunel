@@ -81,7 +81,7 @@ pub(crate) async fn create_invite_route(
 
 	// Built above the room lock, so the per-entry reparse stays outside it.
 	let invite_state: Vec<_> = without_member(stripped_state, &invited_user)
-		.filter_map(|state| into_client_stripped(&body.room_id, state))
+		.filter_map(|state| into_client_stripped(&body.room_id, &state))
 		.chain([pdu.to_format()])
 		.collect();
 

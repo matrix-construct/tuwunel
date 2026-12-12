@@ -37,7 +37,8 @@ use tuwunel_matrix::{
 
 use super::{
 	Service, StrippedCreateVerdict, dedup_stripped_state, enforce_stripped_create,
-	stripped_state::occupies_cell, template_event, v12_room_ids, without_member,
+	into_client_stripped, stripped_state::occupies_cell, template_event, v12_room_ids,
+	without_member,
 };
 use crate::{
 	membership::join::get_servers_for_room,
@@ -464,8 +465,9 @@ async fn make_knock_request(
 ///
 /// A full PDU is shown only once its signatures and content hash verify and it
 /// belongs to the room; one that fails is omitted. Legacy entries pass as hints,
-/// a create the MSC4311 policy drops is omitted in either form, and the user's
-/// own membership entry is always the knock this server signed.
+/// pruned to the client shape. A create the MSC4311 policy drops is omitted in
+/// either form, and the user's own membership entry is always the knock this
+/// server signed.
 #[implement(Service)]
 #[expect(
 	deprecated,
@@ -522,11 +524,6 @@ async fn knock_summary(
 }
 
 #[implement(Service)]
-#[expect(
-	deprecated,
-	reason = "Matrix 1.16 still permits receiving the legacy stripped variant for backwards \
-	          compatibility."
-)]
 async fn knock_summary_entry(
 	&self,
 	room_id: &RoomId,
@@ -534,9 +531,8 @@ async fn knock_summary_entry(
 	rules: &RoomVersionRules,
 	state: RawStrippedState,
 ) -> Option<Raw<AnyStrippedStateEvent>> {
-	let pdu = match state {
-		| RawStrippedState::Stripped(raw) => return Some(raw),
-		| RawStrippedState::Pdu(pdu) => pdu,
+	let RawStrippedState::Pdu(pdu) = state else {
+		return into_client_stripped(room_id, &state);
 	};
 
 	let (event_id, pdu, _, verified) = self

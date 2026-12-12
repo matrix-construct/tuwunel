@@ -24,6 +24,7 @@ use tuwunel_core::{
 				message::RoomMessageEventContent,
 			},
 		},
+		serde::Raw,
 	},
 };
 use tuwunel_matrix::pdu::PduBuilder;
@@ -117,7 +118,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	stored_kick_spares_a_newer_invitation(&accounts).await?;
 	rescissions_follow_the_invite(&accounts, true).await?;
 	rescissions_follow_the_invite(&accounts, false).await?;
-	malformed_and_legacy_invite_tails(&accounts).await
+	malformed_and_legacy_invite_tails(&accounts).await?;
+	unservable_create_refuses_the_invite(&accounts).await
 }
 
 /// An old join replayed into a left room writes nothing.
@@ -450,6 +452,101 @@ async fn malformed_and_legacy_invite_tails(accounts: &Accounts<'_>) -> Result {
 	);
 
 	Ok(())
+}
+
+/// A v12 invitation is refused when its create cannot be served to clients.
+///
+/// A legacy create whose sender is missing or not a user ID drops when pruned
+/// for clients, so the invitation would reach sync with no create; one with a
+/// user ID sender still lands.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn unservable_create_refuses_the_invite(accounts: &Accounts<'_>) -> Result {
+	let &Accounts { services, owner_id, member_id, .. } = accounts;
+	let room = accounts.room().await?;
+	let membership = async || {
+		services
+			.state_cache
+			.user_membership(member_id, &room)
+			.await
+	};
+
+	accounts.member.act(&room, "leave").await?;
+
+	let invite = accounts.signed_invite(&room).await?;
+
+	accounts.abandon(&room).await?;
+
+	let unservable = [
+		json!({
+			"type": "m.room.create",
+			"state_key": "",
+			"content": {"room_version": "12"},
+		}),
+		json!({
+			"type": "m.room.create",
+			"state_key": "",
+			"sender": "alice",
+			"content": {"room_version": "12"},
+		}),
+	];
+
+	for create in &unservable {
+		let (status, body) = accounts
+			.offer_invite(&room, invite.clone(), create)
+			.await?;
+
+		assert_eq!(status, 400, "the invitation was not refused: {create} {body}");
+		assert!(body.contains("M_MISSING_PARAM"), "unexpected refusal: {body}");
+		assert_eq!(membership().await, Some(MembershipState::Leave));
+	}
+
+	let create = json!({
+		"type": "m.room.create",
+		"state_key": "",
+		"sender": owner_id,
+		"content": {"room_version": "12"},
+	});
+
+	let (status, body) = accounts
+		.offer_invite(&room, invite, &create)
+		.await?;
+
+	assert_eq!(status, 200, "the invitation was refused: {body}");
+	assert_eq!(membership().await, Some(MembershipState::Invite));
+
+	Ok(())
+}
+
+/// Offer the member an invitation over the federation route, and return the
+/// status and body.
+///
+/// The stripped state is the one legacy create given, sent as is, so a case
+/// can offer an entry no conforming server would.
+#[implement(Accounts, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+#[expect(
+	deprecated,
+	reason = "The legacy stripped variant is the case under test."
+)]
+async fn offer_invite(
+	&self,
+	room_id: &RoomId,
+	(event_id, event): Signed,
+	create: &Value,
+) -> Result<(u16, String)> {
+	let &Self { services, base, .. } = self;
+	let room_version = services.state.get_room_version(room_id).await?;
+	let create = Raw::new(create)?.cast_unchecked();
+	let request = InviteRequest {
+		room_id: room_id.to_owned(),
+		event_id,
+		room_version,
+		event,
+		invite_room_state: vec![RawStrippedState::Stripped(create)],
+		via: None,
+	};
+
+	send(services, base, request).await
 }
 
 #[implement(Accounts, params = "<'_>")]

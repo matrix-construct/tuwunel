@@ -16,7 +16,12 @@ use serde::{
 	ser::SerializeMap,
 };
 use serde_json::value::{RawValue as RawJsonValue, Value as JsonValue, to_raw_value};
-use tuwunel_core::{Error, Result, err, implement, result::LogErr, utils::BoolExt, warn};
+use tuwunel_core::{
+	Error, Result, err, implement,
+	result::LogErr,
+	utils::{BoolExt, json::raw_as},
+	warn,
+};
 
 use super::{Pdu, Unsigned, with_unsigned};
 
@@ -1101,20 +1106,6 @@ where
 	seed.deserialize(&mut deserializer)
 		.and_then(|value| deserializer.end().map(|()| value))
 		.map_err(|error| err!(Database("Invalid {name} object in PDU event: {error}")))
-}
-
-/// Serializes `value` into raw JSON labeled as `U`.
-///
-/// `Raw<T, N>` has identical layout for every phantom `T` at fixed `N`.
-/// Callers must ensure that the serialized JSON is valid for `U`.
-#[inline]
-fn raw_as<T, U, const N: usize>(value: &T) -> Result<Raw<U, N>>
-where
-	T: Serialize,
-{
-	Raw::<T, N>::new(value)
-		.map(|raw| raw.cast_ref_unchecked::<U>().clone())
-		.map_err(Into::into)
 }
 
 #[inline]
