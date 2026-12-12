@@ -13,7 +13,8 @@ native mode.
 | Element Call `0.29` and later (from `0.29.0-rc.1`) | Uses the `m.livekit` transport Tuwunel advertises. |
 | Element Call `0.28.1` and `0.28.2`, and Element X `26.11.0` and later in its built-in Element Call | Needs the `livekit` entry from step 2 below. Element X `26.11` releases embed Element Call `0.28.2`. |
 | Element Call `0.28.0` and earlier, Element X before `26.11.0`, and the experimental native calls of Element X for iOS | Cannot use native mode. Element Call and older Element X releases need lk-jwt-service. |
-| Cinny `4.12.8` and earlier | Cannot use native mode. Needs lk-jwt-service, listed first in `.well-known`; see [Cinny cannot make calls](troubleshooting.md#cinny-cannot-make-calls-on-a-server-in-native-mode). |
+| Cinny `5.0.0` and later | Uses the `m.livekit` transport Tuwunel advertises. In encrypted rooms, nobody hears callers on Cinny `5.0.0` to `5.0.2`. See [Nobody can hear Cinny 5 callers in encrypted rooms](troubleshooting.md#nobody-can-hear-cinny-5-callers-in-encrypted-rooms). |
+| Cinny `4.12.8` and earlier | Cannot use native mode. Needs lk-jwt-service, listed first in `.well-known`. See [Cinny cannot make calls](troubleshooting.md#cinny-cannot-make-calls-on-a-server-in-native-mode). |
 
 Tuwunel creates each call's LiveKit room. It gives a token only to a user
 who has joined the call's Matrix room. It answers token requests from

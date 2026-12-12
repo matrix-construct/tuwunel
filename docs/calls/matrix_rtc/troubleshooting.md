@@ -33,7 +33,10 @@ to it:
 - [Element Call says the homeserver does not support Matrix 2.0 calls](#element-call-says-the-homeserver-does-not-support-matrix-20-calls):
   Element Call's Matrix 2.0 mode refuses to start.
 - [Cinny cannot make calls on a server in native mode](#cinny-cannot-make-calls-on-a-server-in-native-mode):
-  Cinny says your homeserver does not support calling, or its calls fail.
+  Cinny `4.12.8` or earlier says your homeserver does not support calling,
+  or its calls fail.
+- [Nobody can hear Cinny 5 callers in encrypted rooms](#nobody-can-hear-cinny-5-callers-in-encrypted-rooms):
+  in an encrypted room, a call connects but nobody hears callers on Cinny.
 
 ## Testing your setup
 
@@ -324,7 +327,10 @@ LiveKit directly, never through Tuwunel. A call that starts shows that
 Tuwunel and the token service let the callers in, so the media path between
 the callers and LiveKit is usually blocked.
 
-**Check.** In native mode, when every caller is from another server, first
+**Check.** If only callers on Cinny are silent, and only in encrypted
+rooms, see
+[Nobody can hear Cinny 5 callers in encrypted rooms](#nobody-can-hear-cinny-5-callers-in-encrypted-rooms).
+In native mode, when every caller is from another server, first
 check that `remote_publish_servers` lists their servers. Without that,
 Tuwunel's tokens let those callers receive but not send
 ([Users from other servers](native.md#users-from-other-servers)). Otherwise,
@@ -450,10 +456,10 @@ sticky events.
 
 ## Cinny cannot make calls on a server in native mode
 
-**Symptom.** On a server in [native mode](native.md), Cinny shows "Your
-homeserver does not support calling." and offers no call button. If
-lk-jwt-service also runs, Cinny may start a call that then fails when it
-asks for a token.
+**Symptom.** On a server in [native mode](native.md), Cinny `4.12.8` or
+earlier shows "Your homeserver does not support calling." and offers no
+call button. If lk-jwt-service also runs, Cinny may start a call that then
+fails when it asks for a token.
 
 **Cause.** Cinny `4.12.8` and earlier have two limits.
 
@@ -479,7 +485,11 @@ curl -s https://yourdomain.com/.well-known/matrix/client
 Cinny needs an entry with a `livekit_service_url`, and Cinny `4.12.0` to
 `4.12.8` need it to be the first entry.
 
-**Fix.** Run lk-jwt-service beside native mode, as in
+**Fix.** Update Cinny to `5.0.0` or later, which uses native mode. If
+your rooms are encrypted, read
+[Nobody can hear Cinny 5 callers in encrypted rooms](#nobody-can-hear-cinny-5-callers-in-encrypted-rooms)
+first. For callers who stay on an older Cinny, run lk-jwt-service beside
+native mode, as in
 [Running both token services](native.md#running-both-token-services).
 Then put its entry first in `.well-known`:
 
@@ -502,6 +512,31 @@ Then put its entry first in `.well-known`:
   Element X `26.11`, use the first `livekit` entry, so they then get their
   tokens from lk-jwt-service as well.
 
+Cinny fixed this in `5.0.0`
+([cinnyapp/cinny#3187](https://github.com/cinnyapp/cinny/issues/3187)).
+
+## Nobody can hear Cinny 5 callers in encrypted rooms
+
+**Symptom.** In a call in an encrypted room, nobody hears a caller who
+uses Cinny `5.0.0` to `5.0.2`, so two Cinny callers hear nothing from each
+other. The same callers hear each other in an unencrypted room, and
+callers on other clients, such as Element, still hear each other.
+
+**Cause.** A bug in Cinny, on every homeserver and with either token
+service. In an encrypted room, each caller's audio and video are
+encrypted, and each caller sends the others the key to decrypt them.
+Cinny `5.0.0` to `5.0.2` send that key in a form other clients discard, so
+nobody can decrypt a Cinny caller's audio or video.
+
+**Check.** Look in the room's settings to see whether it is encrypted.
+Then try a call between the same callers in an unencrypted room. If they
+hear each other there, this is the cause.
+
+**Fix.** Nothing on the server fixes this. Until a Cinny release does,
+callers can join calls in encrypted rooms from another client, such as
+Element. A call that does not need encryption can take place in a separate
+unencrypted room. You cannot turn encryption off in a room that has it on.
+
 Cinny tracks this in
-[cinnyapp/cinny#3187](https://github.com/cinnyapp/cinny/issues/3187). Check
+[cinnyapp/cinny#3217](https://github.com/cinnyapp/cinny/issues/3217). Check
 there whether a newer Cinny release has fixed it.
