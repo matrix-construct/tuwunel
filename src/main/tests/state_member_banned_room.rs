@@ -1,16 +1,21 @@
 #![cfg(test)]
 
-use serde_json::{Value, json};
+use reqwest::{Method, StatusCode};
+use serde_json::json;
 use tuwunel_core::Result;
 use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	refused::refused,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 const OWNER_TOKEN: &str = "state-member-banned-room-owner-token";
 const USER_TOKEN: &str = "state-member-banned-room-user-token";
@@ -35,18 +40,13 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	services.metadata.ban_room(&room_id);
 
-	let response = services
-		.client
-		.clients
-		.default
-		.put(user.url(&format!("rooms/{room_id}/state/m.room.member/{user_id}")))
-		.bearer_auth(user.token)
-		.json(&json!({ "membership": "join" }))
-		.send()
+	let path = format!("rooms/{room_id}/state/m.room.member/{user_id}");
+	let content = json!({ "membership": "join" });
+	let response = user
+		.request(Method::PUT, &user.url(&path), &content)
 		.await?;
 
-	assert_eq!(response.status(), 403);
-	assert_eq!(response.json::<Value>().await?["errcode"], "M_FORBIDDEN");
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
 	assert!(
 		!services
 			.state_cache

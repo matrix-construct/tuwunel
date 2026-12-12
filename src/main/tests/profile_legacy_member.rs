@@ -14,9 +14,15 @@ use tuwunel_core::{
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
 
-use self::client::{Client, accepted, register, wait_until_ready};
+use self::{
+	client::{Client, accepted, register, wait_until_ready},
+	refused::refused,
+};
 
 mod client;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/put.rs"]
 mod put;
@@ -219,11 +225,11 @@ async fn join_extras_invalid_avatar(services: &Services, base: &str) -> Result {
 	accepted(left).await?;
 
 	let join_url = owner.url(&format!("rooms/{room}/join"));
-	let refused = owner
+	let response = owner
 		.post_url(&join_url, &json!({ "avatar_url": ESCAPED_AVATAR }))
 		.await?;
 
-	expect_bad_json(refused, "join with an invalid extras avatar").await?;
+	expect_bad_json(response).await?;
 
 	let valid = avatar_url('q', 40);
 	let joined = owner
@@ -235,6 +241,12 @@ async fn join_extras_invalid_avatar(services: &Services, base: &str) -> Result {
 	let member = get_member(&owner, &room, &user_id).await?;
 
 	expect_avatar(&member, &valid, "the member event after a valid extras avatar")
+}
+
+async fn expect_bad_json(response: Response) -> Result {
+	refused(response, StatusCode::BAD_REQUEST, "M_BAD_JSON")
+		.await
+		.map(drop)
 }
 
 /// A member event alone can hold an invalid avatar and keep it.
@@ -283,9 +295,9 @@ async fn delayed_invalid_avatar(services: &Services, base: &str) -> Result {
 	));
 
 	let invalid = member_content("after", ESCAPED_AVATAR);
-	let refused = owner.request(Method::PUT, &url, &invalid).await?;
+	let response = owner.request(Method::PUT, &url, &invalid).await?;
 
-	expect_bad_json(refused, "delayed member event with an invalid avatar").await?;
+	expect_bad_json(response).await?;
 
 	let valid = member_content("after", &avatar_url('r', 40));
 	let scheduled = owner.request(Method::PUT, &url, &valid).await?;
@@ -350,7 +362,7 @@ async fn expect_refused(
 		.put_state_response(room_id, "m.room.member", user_id.as_str(), content)
 		.await?;
 
-	expect_bad_json(response, "refused member write").await
+	expect_bad_json(response).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -374,16 +386,4 @@ fn expect_avatar(content: &Value, avatar: &str, subject: &str) -> Result {
 	BoolExt::ok_or_else(content["avatar_url"] == avatar, || {
 		err!("{subject}: avatar_url was {}, expected {avatar}", content["avatar_url"])
 	})
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn expect_bad_json(response: Response, subject: &str) -> Result {
-	let status = response.status();
-	let body: Value = response.json().await?;
-	let errcode = body.get("errcode").and_then(Value::as_str);
-
-	BoolExt::ok_or_else(
-		status == StatusCode::BAD_REQUEST && errcode == Some("M_BAD_JSON"),
-		|| err!("{subject} was answered {status} with {errcode:?}, expected 400 M_BAD_JSON"),
-	)
 }

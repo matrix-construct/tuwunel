@@ -52,6 +52,7 @@ use self::{
 	membership_pdu::prepare,
 	obligations::drained,
 	queue::handed_off,
+	refused::refused,
 	server_keys::{key_document, key_pair, signed_event},
 	sign::sign,
 	state_cache::membership_update,
@@ -61,6 +62,9 @@ use self::{
 mod client;
 mod federation;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/event.rs"]
 mod event;
@@ -342,15 +346,12 @@ async fn a_reply_whose_thread_fails_is_sent_once(
 		.request(Method::PUT, &alice.url(&path), &orphan)
 		.await?;
 
-	let status = response.status();
-	let error: Value = response.json().await?;
 	let stored = latest(services, room_id).await?;
+	let error = refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
 	let thread_error = error["error"]
 		.as_str()
 		.is_some_and(|text| text.contains("thread message"));
 
-	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-	assert_eq!(error["errcode"], "M_INVALID_PARAM", "not the thread error: {error}");
 	assert!(thread_error, "not the thread error: {error}");
 
 	peer.delivered(&stored, 1).await?;

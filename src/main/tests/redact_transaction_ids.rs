@@ -17,10 +17,14 @@ use self::{
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
+	refused::refused,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/event.rs"]
 mod event;
@@ -346,16 +350,13 @@ async fn sends(services: &Services, base: &str) -> Result {
 		.request(Method::PUT, &client.url(&path), &orphan)
 		.await?;
 
-	let status = response.status();
-	let error: Value = response.json().await?;
 	let stored = latest(services, &room).await?;
 	let event = client.event(&room, &stored).await?;
+	let error = refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
 	let thread_error = error["error"]
 		.as_str()
 		.is_some_and(|text| text.contains("thread message"));
 
-	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-	assert_eq!(error["errcode"], "M_INVALID_PARAM", "not the thread error: {error}");
 	assert!(thread_error, "not the thread error: {error}");
 	assert_eq!(event["content"]["body"], "orphan", "the send was not stored: {event}");
 
@@ -390,12 +391,8 @@ async fn sends(services: &Services, base: &str) -> Result {
 		.request(Method::PUT, &client.url(&react("react-again")), &reaction)
 		.await?;
 
-	let status = response.status();
-	let error: Value = response.json().await?;
-
 	assert_eq!(again, reacted, "the reaction's retry was refused or resent");
-	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-	assert_eq!(error["errcode"], "M_DUPLICATE_ANNOTATION", "{error}");
+	refused(response, StatusCode::BAD_REQUEST, "M_DUPLICATE_ANNOTATION").await?;
 	assert_eq!(latest(services, &room).await?, reacted, "a refused reaction appended");
 
 	let message = client

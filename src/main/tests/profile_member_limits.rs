@@ -13,9 +13,15 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, accepted, field, register, wait_until_ready};
+use self::{
+	client::{Client, accepted, field, register, wait_until_ready},
+	refused::refused,
+};
 
 mod client;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/get.rs"]
 mod get;
@@ -99,11 +105,11 @@ async fn displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 		.put_profile(user_id, "displayname", "start")
 		.await?;
 
-	let refused = owner
+	let response = owner
 		.put_profile_response(user_id, "displayname", &"x".repeat(257))
 		.await?;
 
-	expect_bad_json(refused, "257-character display name").await?;
+	expect_bad_json(response).await?;
 	expect_profile(owner, user_id, "displayname", &json!("start"), "refused display name")
 		.await?;
 
@@ -117,6 +123,12 @@ async fn displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 		.await
 }
 
+async fn expect_bad_json(response: Response) -> Result {
+	refused(response, StatusCode::BAD_REQUEST, "M_BAD_JSON")
+		.await
+		.map(drop)
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn avatar_url_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 	let longest = avatar_url(984);
@@ -126,11 +138,11 @@ async fn avatar_url_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 		err!("avatar URL preconditions are {} and {} bytes", longest.len(), oversized.len())
 	})?;
 
-	let refused = owner
+	let response = owner
 		.put_profile_response(user_id, "avatar_url", &oversized)
 		.await?;
 
-	expect_bad_json(refused, "1001-byte avatar URL").await?;
+	expect_bad_json(response).await?;
 
 	owner
 		.put_profile(user_id, "avatar_url", &longest)
@@ -149,11 +161,7 @@ async fn member_event_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 
 	expect_size(&oversized, MEMBER_MAX + 1, usize::MAX, "oversized member event")?;
 
-	let refused = owner
-		.member_response(&room, user_id, &oversized)
-		.await?;
-
-	expect_bad_json(refused, "oversized member event").await?;
+	expect_member_refused(owner, &room, user_id, &oversized).await?;
 
 	let after = owner.member_content(&room, user_id).await?;
 
@@ -177,26 +185,32 @@ async fn member_event_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 
 	expect_size(&leaving, MEMBER_MAX + 1, usize::MAX, "oversized self-leave")?;
 
-	let refused = owner
-		.member_response(&room, user_id, &leaving)
-		.await?;
-
-	expect_bad_json(refused, "oversized self-leave").await?;
+	expect_member_refused(owner, &room, user_id, &leaving).await?;
 
 	let expected = [("membership", Some(&json!("join")))];
 
 	expect_member(owner, &room, user_id, "member after refused leave", &expected).await
 }
 
+async fn expect_member_refused(
+	client: &Client<'_>,
+	room: &RoomId,
+	user: &UserId,
+	content: &Value,
+) -> Result {
+	let response = client
+		.put_state_response(room, "m.room.member", user.as_str(), content)
+		.await?;
+
+	expect_bad_json(response).await
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn member_displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 	let room = create_public_room(owner).await?;
 	let too_long = json!({ "membership": "join", "displayname": "y".repeat(257) });
-	let refused = owner
-		.member_response(&room, user_id, &too_long)
-		.await?;
 
-	expect_bad_json(refused, "257-character member display name").await?;
+	expect_member_refused(owner, &room, user_id, &too_long).await?;
 
 	let longest = "y".repeat(256);
 	let fitting = json!({ "membership": "join", "displayname": longest });
@@ -211,11 +225,8 @@ async fn member_displayname_limit(owner: &Client<'_>, user_id: &UserId) -> Resul
 
 	// Two bytes each, so 256 of them are 512 bytes and only a character count admits them.
 	let too_wide = json!({ "membership": "join", "displayname": "é".repeat(257) });
-	let refused = owner
-		.member_response(&room, user_id, &too_wide)
-		.await?;
 
-	expect_bad_json(refused, "257 two-byte member display name").await?;
+	expect_member_refused(owner, &room, user_id, &too_wide).await?;
 
 	let widest = "é".repeat(256);
 	let wide = json!({ "membership": "join", "displayname": widest });
@@ -241,22 +252,22 @@ async fn join_extra_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 	accepted(left).await?;
 
 	let join_url = owner.url(&format!("rooms/{room}/join"));
-	let refused = owner
+	let response = owner
 		.post_url(&join_url, &json!({ (PAD): "p".repeat(5000) }))
 		.await?;
 
-	expect_bad_json(refused, "oversized join extras").await?;
+	expect_bad_json(response).await?;
 	let expected = [("membership", Some(&json!("leave")))];
 
 	expect_member(owner, &room, user_id, "member after refused join", &expected).await?;
 
 	// No server can answer for this room, so only a check made first can refuse the body.
 	for path in ["rooms/!unreachable:remote.invalid/join", "join/!unreachable:remote.invalid"] {
-		let refused = owner
+		let response = owner
 			.post_url(&owner.url(path), &json!({ (PAD): "p".repeat(5000) }))
 			.await?;
 
-		expect_bad_json(refused, path).await?;
+		expect_bad_json(response).await?;
 	}
 
 	let fitting = "p".repeat(3300);
@@ -312,29 +323,19 @@ async fn create_initial_member_limit(owner: &Client<'_>, user_id: &UserId) -> Re
 		owner.post_url(&create_url, &body).await
 	};
 
-	let expect_refused = async |content: Value, subject: &str| {
-		expect_bad_json(create(content).await?, subject).await
-	};
+	let expect_refused = async |content: Value| expect_bad_json(create(content).await?).await;
 
 	let member = |key: &str, value: Value| json!({ "membership": "join", (key): value });
 	let rooms_before = joined_room_count(owner).await?;
 
-	expect_refused(padded_member("join", "over", 5000), "oversized initial member event").await?;
+	expect_refused(padded_member("join", "over", 5000)).await?;
 
-	expect_refused(
-		member("displayname", json!("z".repeat(257))),
-		"257-character initial member display name",
-	)
-	.await?;
+	expect_refused(member("displayname", json!("z".repeat(257)))).await?;
 
-	expect_refused(
-		member("avatar_url", json!("mxc://localhost/caf\u{e9}")),
-		"non-ASCII initial member avatar",
-	)
-	.await?;
+	expect_refused(member("avatar_url", json!("mxc://localhost/caf\u{e9}"))).await?;
 
 	for key in ["displayname", "avatar_url"] {
-		expect_refused(member(key, json!(123)), key).await?;
+		expect_refused(member(key, json!(123))).await?;
 	}
 
 	BoolExt::ok_or_else(joined_room_count(owner).await? == rooms_before, || {
@@ -459,18 +460,6 @@ async fn expect_profile(
 	expect_field(&content, field, Some(expected), subject)
 }
 
-#[tracing::instrument(level = "debug", skip_all)]
-async fn expect_bad_json(response: Response, subject: &str) -> Result {
-	let status = response.status();
-	let body: Value = response.json().await?;
-	let errcode = body.get("errcode");
-
-	BoolExt::ok_or_else(
-		status == StatusCode::BAD_REQUEST && errcode == Some(&json!("M_BAD_JSON")),
-		|| err!("{subject}: answered {status} with {errcode:?}, expected 400 M_BAD_JSON"),
-	)
-}
-
 // Pins a serialized size precondition, so renamed keys cannot pass the test vacuously.
 fn expect_size(content: &Value, min: usize, max: usize, subject: &str) -> Result {
 	let len = serde_json::to_vec(content)?.len();
@@ -517,15 +506,4 @@ fn expect_field(content: &Value, key: &str, expected: Option<&Value>, subject: &
 	BoolExt::ok_or_else(actual == expected, || {
 		err!("{subject}: {key} was {actual:?}, expected {expected:?}")
 	})
-}
-
-#[implement(Client, params = "<'_>")]
-async fn member_response(
-	&self,
-	room: &RoomId,
-	user: &UserId,
-	content: &Value,
-) -> Result<Response> {
-	self.put_state_response(room, "m.room.member", user.as_str(), content)
-		.await
 }

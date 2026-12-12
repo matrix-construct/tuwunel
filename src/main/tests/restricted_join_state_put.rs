@@ -27,11 +27,15 @@ use self::{
 	client::{Client, field, register},
 	fixture::boot,
 	membership::room_path,
+	refused::refused,
 	restricted::restricted,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/membership.rs"]
 mod membership;
@@ -113,9 +117,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	owner.admit(&allowed, &member, &member_id).await?;
 
-	refused(&outsider, &outsider_id, &room, &naming_owner).await?;
-	refused(&outsider, &outsider_id, &knock_room, &naming_owner).await?;
-	refused(&outsider, &outsider_id, &room, &unnamed).await?;
+	join_refused(&outsider, &outsider_id, &room, &naming_owner).await?;
+	join_refused(&outsider, &outsider_id, &knock_room, &naming_owner).await?;
+	join_refused(&outsider, &outsider_id, &room, &unnamed).await?;
 	invite_refused(&owner, &owner_id, &room, &outsider_id).await?;
 	invite_refused(&owner, &owner_id, &room, user_id!("@invitee:remote.invalid")).await?;
 	schedule_refused(&outsider, &outsider_id, &room, &naming_owner, FORBIDDEN).await?;
@@ -146,19 +150,13 @@ fn knock_restricted(allowed: &RoomId) -> Value {
 ///
 /// The refusal stores nothing, so the joiner has no membership afterwards.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn refused(
+async fn join_refused(
 	client: &Client<'_>,
 	user_id: &UserId,
 	room: &RoomId,
 	content: &Value,
 ) -> Result {
-	let (status, body) = put_member(client, &member_path(room, user_id), content).await?;
-
-	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-	assert_eq!(body["errcode"], "M_FORBIDDEN", "{body}");
-	assert_eq!(membership(client, user_id, room).await, None);
-
-	Ok(())
+	member_refused(client, room, user_id, content, FORBIDDEN).await
 }
 
 /// An invite naming an authorising user is refused, whoever it invites.
@@ -173,11 +171,24 @@ async fn invite_refused(
 	invitee: &UserId,
 ) -> Result {
 	let content = json!({ "membership": "invite", "join_authorised_via_users_server": owner_id });
-	let (status, body) = put_member(owner, &member_path(room, invitee), &content).await?;
 
-	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-	assert_eq!(body["errcode"], "M_BAD_JSON", "{body}");
-	assert_eq!(membership(owner, invitee, room).await, None);
+	member_refused(owner, room, invitee, &content, (StatusCode::BAD_REQUEST, "M_BAD_JSON")).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn member_refused(
+	client: &Client<'_>,
+	room: &RoomId,
+	user: &UserId,
+	content: &Value,
+	(status, errcode): Refusal,
+) -> Result {
+	let response = client
+		.put_state_response(room, "m.room.member", user.as_str(), content)
+		.await?;
+
+	refused(response, status, errcode).await?;
+	assert_eq!(membership(client, user, room).await, None);
 
 	Ok(())
 }
@@ -194,29 +205,15 @@ async fn schedule_refused(
 	content: &Value,
 	(expected, errcode): Refusal,
 ) -> Result {
-	let (status, body) = put_member(client, &delayed_member_path(room, user_id), content).await?;
+	let path = delayed_member_path(room, user_id);
+	let response = client
+		.request(Method::PUT, &client.url(&path), content)
+		.await?;
 
-	assert_eq!(status, expected, "{body}");
-	assert_eq!(body["errcode"], errcode, "{body}");
+	refused(response, expected, errcode).await?;
 	assert_eq!(membership(client, user_id, room).await, None);
 
 	Ok(())
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn put_member(
-	client: &Client<'_>,
-	path: &str,
-	content: &Value,
-) -> Result<(StatusCode, Value)> {
-	let response = client
-		.request(Method::PUT, &client.url(path), content)
-		.await?;
-
-	let status = response.status();
-	let body = response.json().await?;
-
-	Ok((status, body))
 }
 
 /// An admitted joiner keeps the user it names, and a member's later join drops one.

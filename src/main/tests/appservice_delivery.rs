@@ -31,12 +31,16 @@ use self::{
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
+	refused::refused,
 	sign_pdu::sign_pdu,
 	stub::{Stub, parse, recv_txn, register as register_stub, serve},
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "client/event.rs"]
 mod event;
@@ -234,12 +238,10 @@ async fn retried_orphan(&self, transactions: &mut Transactions) -> Result {
 		.request(Method::PUT, &self.author.url(&path), &orphan)
 		.await?;
 
-	let status = response.status();
-	let error: Value = response.json().await?;
 	let stored = latest(self.services, self.room_id).await?;
 
-	assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-	assert_eq!(error["errcode"], "M_INVALID_PARAM", "not the thread error: {error}");
+	let error = refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
 	assert_eq!(error["error"], THREAD_ERROR, "not the thread error: {error}");
 
 	let retry = self.author.put_event(&path, &orphan).await?;
