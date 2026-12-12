@@ -20,7 +20,7 @@ pub mod room_version;
 
 pub use event::{Event, StateKey, TypeExt as EventTypeExt, TypeStateKey, state_key};
 use log as _;
-pub use pdu::{EventHash, Pdu, PduBuilder, PduCount, PduEvent, PduId, RawPduId};
+pub use pdu::{EventHash, Pdu, PduBuilder, PduCount, PduEvent, PduId, RawPduId, Requester};
 pub use room_version::{RoomVersion, RoomVersionRules};
 
 /// Compact database identifier for an event type and state-key pair.

@@ -14,7 +14,7 @@ pub(super) async fn last(&self, room_id: OwnedRoomOrAliasId) -> Result {
 	let result = self
 		.services
 		.timeline
-		.last_timeline_count(None, &room_id, None)
+		.last_timeline_count(&room_id, None)
 		.await?;
 
 	write!(self, "{result:#?}").await

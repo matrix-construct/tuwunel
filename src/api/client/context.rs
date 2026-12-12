@@ -20,7 +20,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
-	pdu::{PduEvent, RawPduId},
+	pdu::{PduEvent, RawPduId, Requester},
 };
 use tuwunel_service::{
 	Services,
@@ -39,11 +39,25 @@ use crate::{
 		add_membership_unsigned, event_filter, event_filters, ignored_filter,
 		lazy_loading_witness, related_by_filter, with_membership,
 	},
-	utils::context_tokens,
+	utils::{bundled, context_tokens},
 };
 
 const LIMIT_MAX: usize = 100;
 const LIMIT_DEFAULT: usize = 10;
+
+/// Shared inputs for the two [`collect_timeline_half`] calls assembling the
+/// before and after windows.
+///
+/// Only the stream and the take count differ between the two calls.
+#[derive(Clone, Copy)]
+struct TimelineHalf<'a> {
+	services: &'a Services,
+	filter: &'a RoomEventFilter,
+	shortroomid: ShortRoomId,
+	requester: Requester<'a>,
+	encrypted: bool,
+	bypass_visibility: bool,
+}
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/context/{eventId}`
 ///
@@ -119,8 +133,13 @@ pub async fn event_context(
 	let limit = limit
 		.map_or(LIMIT_DEFAULT, |limit| usize_from_ruma_bounded(limit, LIMIT_DEFAULT, LIMIT_MAX));
 
+	let requester = Requester {
+		user_id: sender_user,
+		device_id: sender_device,
+	};
+
 	let (base_id, base_pdu) =
-		resolve_base_event(services, room_id, event_id, sender_user, bypass_visibility).await?;
+		resolve_base_event(services, room_id, event_id, requester, bypass_visibility).await?;
 
 	let base_count = base_id.pdu_count();
 
@@ -145,26 +164,21 @@ pub async fn event_context(
 		services,
 		filter,
 		shortroomid,
-		sender_user,
+		requester,
 		encrypted,
 		bypass_visibility,
 	};
 
-	let events_before = collect_timeline_half(
-		half,
-		services
-			.timeline
-			.pdus_rev(Some(sender_user), room_id, Some(base_count)),
-		limit / 2,
-	);
+	let pdus_before = services
+		.timeline
+		.pdus_rev(Some(requester), room_id, Some(base_count));
 
-	let events_after = collect_timeline_half(
-		half,
-		services
-			.timeline
-			.pdus(Some(sender_user), room_id, Some(base_count)),
-		limit.div_ceil(2),
-	);
+	let pdus_after = services
+		.timeline
+		.pdus(Some(requester), room_id, Some(base_count));
+
+	let events_before = collect_timeline_half(half, pdus_before, limit / 2);
+	let events_after = collect_timeline_half(half, pdus_after, limit.div_ceil(2));
 
 	let (base_event, events_before, events_after): (_, Vec<_>, Vec<_>) =
 		join3(base_event, events_before, events_after)
@@ -206,7 +220,7 @@ pub async fn event_context(
 		state?,
 		lazy_loading_witnessed.unwrap_or_default(),
 		filter,
-		sender_user,
+		requester,
 		encrypted,
 	)
 	.await;
@@ -214,7 +228,7 @@ pub async fn event_context(
 	let event = OptionFuture::from(base_event.map(at!(1)).map(|pdu| {
 		services
 			.pdu_metadata
-			.bundle_aggregations(sender_user, pdu)
+			.bundle_aggregations(requester, pdu)
 	}))
 	.await
 	.map(Event::into_format);
@@ -246,9 +260,10 @@ async fn resolve_base_event(
 	services: &Services,
 	room_id: &RoomId,
 	event_id: &EventId,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	bypass_visibility: bool,
 ) -> Result<(RawPduId, PduEvent)> {
+	let sender_user = requester.user_id;
 	let lookup = || {
 		let base_id = services
 			.timeline
@@ -310,19 +325,7 @@ async fn resolve_base_event(
 		}));
 	}
 
-	Ok((base_id, base_pdu.without_private_unless_sender(Some(sender_user))))
-}
-
-/// Shared inputs for the two [`collect_timeline_half`] calls assembling the
-/// before and after windows; only the stream and take count differ per call.
-#[derive(Clone, Copy)]
-struct TimelineHalf<'a> {
-	services: &'a Services,
-	filter: &'a RoomEventFilter,
-	shortroomid: ShortRoomId,
-	sender_user: &'a UserId,
-	encrypted: bool,
-	bypass_visibility: bool,
+	Ok((base_id, base_pdu.without_private_unless_sender(Some(requester))))
 }
 
 async fn collect_timeline_half<'a, S>(
@@ -337,10 +340,12 @@ where
 		services,
 		filter,
 		shortroomid,
-		sender_user,
+		requester,
 		encrypted,
 		bypass_visibility,
 	} = half;
+
+	let sender_user = requester.user_id;
 
 	pdus.ignore_err()
 		.ready_filter_map(|item| event_filter(item, filter))
@@ -348,14 +353,7 @@ where
 		.wide_filter_map(|item| event_filters(services, sender_user, item, bypass_visibility))
 		.take(take)
 		.wide_then(|item| add_membership_unsigned(services, item, sender_user, encrypted))
-		.wide_then(async |(count, pdu)| {
-			let pdu = services
-				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
-				.await;
-
-			(count, pdu)
-		})
+		.wide_then(|item| bundled(services, requester, item))
 		.collect()
 		.await
 }
@@ -429,7 +427,7 @@ async fn build_state_response(
 	state: Option<StateView>,
 	lazy_loading_witnessed: Witness,
 	filter: &RoomEventFilter,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	encrypted: bool,
 ) -> Vec<Raw<AnyStateEvent>> {
 	let keyed_ids = |state| services.state_accessor.view_full_keyed_ids(state);
@@ -454,8 +452,8 @@ async fn build_state_response(
 		.broad_filter_map(async |event_id: OwnedEventId| {
 			services.timeline.get_pdu(&event_id).ok().await
 		})
-		.map(|pdu| pdu.served_unfolded_to(Some(sender_user)))
-		.broad_then(|pdu| with_membership(services, pdu, sender_user, encrypted))
+		.map(|pdu| pdu.served_unfolded_to(Some(requester)))
+		.broad_then(|pdu| with_membership(services, pdu, requester.user_id, encrypted))
 		.map(Event::into_format)
 		.collect()
 		.await

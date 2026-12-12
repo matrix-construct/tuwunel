@@ -29,7 +29,8 @@ pub(crate) async fn room_initial_sync_route(
 	body: RumaInline<Request>,
 ) -> Result<Response> {
 	let room_id = &body.room_id;
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	services
 		.state_accessor
@@ -74,13 +75,13 @@ pub(crate) async fn room_initial_sync_route(
 		.state_accessor
 		.view_full_pdus_strict(visible)
 		.map_ok(Event::into_pdu)
-		.map_ok(|pdu| pdu.served_unfolded_to(Some(sender_user)))
+		.map_ok(|pdu| pdu.served_unfolded_to(Some(requester)))
 		.map_ok(Event::into_format)
 		.try_collect::<Vec<_>>();
 
 	let events = services
 		.timeline
-		.pdus_rev(Some(sender_user), room_id, Some(timeline_end.saturating_add(1)))
+		.pdus_rev(Some(requester), room_id, Some(timeline_end.saturating_add(1)))
 		.wide_and_then(|item| visibility_filter(&services, item, sender_user).map(Ok))
 		.ready_try_filter_map(Ok)
 		.try_take(limit)

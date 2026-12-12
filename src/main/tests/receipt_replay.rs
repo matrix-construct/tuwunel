@@ -369,7 +369,7 @@ async fn admin_room_head(services: &Services) -> Result<(OwnedRoomId, u64)> {
 	let room = services.admin.get_admin_room().await?;
 	let position = services
 		.timeline
-		.last_timeline_count(None, &room, None)
+		.last_timeline_count(&room, None)
 		.await?
 		.into_unsigned();
 

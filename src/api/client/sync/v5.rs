@@ -39,6 +39,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
+use tuwunel_matrix::Requester;
 use tuwunel_service::{
 	Services,
 	presence::Ping,
@@ -294,6 +295,16 @@ pub(crate) async fn sync_events_v5_route(
 	}
 
 	unreachable!("a long poll has no last pass")
+}
+
+impl<'a> SyncInfo<'a> {
+	#[inline]
+	fn requester(&self) -> Requester<'a> {
+		Requester {
+			user_id: self.sender_user,
+			device_id: self.sender_device,
+		}
+	}
 }
 
 /// How long a request may long-poll, in milliseconds.

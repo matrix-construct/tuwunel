@@ -22,7 +22,8 @@ pub(crate) async fn get_notifications_route(
 ) -> Result<get_notifications::v3::Response> {
 	use get_notifications::v3::Notification;
 
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	let from = body
 		.body
@@ -65,7 +66,7 @@ pub(crate) async fn get_notifications_route(
 				.await
 				.ok()
 				.filter(|event| !event.is_redacted())?
-				.served_unfolded_to(Some(sender_user));
+				.served_unfolded_to(Some(requester));
 
 			let read = services
 				.pusher

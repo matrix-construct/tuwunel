@@ -24,6 +24,7 @@ use serde_json::{Value as JsonValue, from_slice};
 use tuwunel_core::{
 	Err, Error, Result, err, implement, smallvec::SmallVec, utils::string::EMPTY,
 };
+use tuwunel_matrix::Requester;
 use tuwunel_service::{Services, appservice::RegistrationInfo};
 
 use super::{
@@ -78,6 +79,23 @@ pub type ArgsAdmin<T> = Args<T, true>;
 /// Every other route shares one routing stack behind a box, which costs an
 /// allocation per request and saves compiling a stack per route.
 pub type ArgsInline<T> = Args<T, false, false>;
+
+/// Returns the authenticated user and device, for serving events to them.
+///
+/// A request without a device ID is accepted, with no device. Panics if the
+/// endpoint's authentication scheme did not identify a user.
+#[implement(
+	Args,
+	generics = "<T, const ADMIN: bool, const BOXED: bool>",
+	params = "<T, ADMIN, BOXED>"
+)]
+#[inline]
+pub fn requester(&self) -> Requester<'_> {
+	Requester {
+		user_id: self.sender_user(),
+		device_id: self.sender_device.as_deref(),
+	}
+}
 
 /// Returns the user authenticated for a route requiring a user identity.
 ///

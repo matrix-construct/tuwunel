@@ -24,7 +24,7 @@ use tuwunel_core::{
 use tuwunel_database::{Deserialized, Map, Txn};
 use tuwunel_matrix::{
 	Event, Pdu,
-	pdu::{PduCount, PduEvent, PduId, RawPduId},
+	pdu::{PduCount, PduEvent, PduId, RawPduId, Requester},
 };
 
 use self::summary::{
@@ -283,9 +283,16 @@ impl Service {
 		Ok(())
 	}
 
+	/// Streams the room's thread roots served to a requester, latest activity
+	/// first.
+	///
+	/// Only threads whose latest activity precedes the exclusive `count` are
+	/// listed, and under [`IncludeThreads::Participated`] only those the
+	/// requester took part in. Activity rows a thread has moved past are skipped
+	/// and reaped.
 	pub fn threads_until<'a>(
 		&'a self,
-		user_id: &'a UserId,
+		requester: Requester<'a>,
 		room_id: &'a RoomId,
 		count: PduCount,
 		include: &'a IncludeThreads,
@@ -300,22 +307,8 @@ impl Service {
 				count: count.saturating_sub(1),
 			})
 			.map_ok(Into::into)
-			.map_ok(move |current: RawPduId| {
-				self.db
-					.threadactivityid_rootid
-					.rev_raw_stream_from(&current)
-					.ignore_err()
-					.map(|(key, root_id)| (RawPduId::from(key), RawPduId::from(root_id)))
-					.ready_take_while(move |(activity_id, _)| {
-						activity_id.shortroomid() == current.shortroomid()
-					})
-					.map(move |(activity_id, root_id)| {
-						(activity_id, root_id, user_id, participated)
-					})
-					.wide_filter_map(async |(activity_id, root_id, user_id, participated)| {
-						self.live_thread(user_id, participated, activity_id, root_id)
-							.await
-					})
+			.map_ok(move |current| {
+				self.live_threads_from(requester, participated, current)
 					.map(Ok)
 			})
 			.try_flatten_stream()
@@ -325,7 +318,7 @@ impl Service {
 	/// the validity pointer has left behind.
 	async fn live_thread(
 		&self,
-		user_id: &UserId,
+		requester: Requester<'_>,
 		participated: bool,
 		activity_id: RawPduId,
 		root_id: RawPduId,
@@ -345,7 +338,11 @@ impl Service {
 			return None;
 		}
 
-		if participated && !self.is_participant(&root_id, user_id).await {
+		if participated
+			&& !self
+				.is_participant(&root_id, requester.user_id)
+				.await
+		{
 			return None;
 		}
 
@@ -355,7 +352,7 @@ impl Service {
 			.get_pdu_from_id(&root_id)
 			.await
 			.ok()?
-			.without_private_unless_sender(Some(user_id));
+			.without_private_unless_sender(Some(requester));
 
 		Some((count, pdu))
 	}
@@ -519,6 +516,31 @@ impl Service {
 			})
 			.await
 	}
+}
+
+/// Walks the room's activity rows down from `current`, yielding each live
+/// thread root the requester is shown.
+///
+/// The walk starts at `current` inclusive, so a caller with an exclusive bound
+/// hands it the count just below.
+#[implement(Service)]
+fn live_threads_from<'a>(
+	&'a self,
+	requester: Requester<'a>,
+	participated: bool,
+	current: RawPduId,
+) -> impl Stream<Item = (PduCount, PduEvent)> + Send + 'a {
+	self.db
+		.threadactivityid_rootid
+		.rev_raw_stream_from(&current)
+		.ignore_err()
+		.map(|(key, root_id)| (RawPduId::from(key), RawPduId::from(root_id)))
+		.ready_take_while(move |(activity_id, _)| {
+			activity_id.shortroomid() == current.shortroomid()
+		})
+		.wide_filter_map(move |(activity_id, root_id)| {
+			self.live_thread(requester, participated, activity_id, root_id)
+		})
 }
 
 /// Reads a redacted reply's thread root before the redaction's write.
@@ -761,7 +783,7 @@ fn walk_thread_replies(
 			target: count,
 			from,
 			dir,
-			user_id: None,
+			requester: None,
 			limit,
 		})
 		.ready_try_filter(|(_, pdu)| !pdu.is_redacted())

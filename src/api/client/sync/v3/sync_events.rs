@@ -38,7 +38,7 @@ use tuwunel_core::{
 		stream::{BroadbandExt, Tools},
 	},
 };
-use tuwunel_matrix::event::Matches;
+use tuwunel_matrix::{Requester, event::Matches};
 use tuwunel_service::{Services, presence::Ping, users::InviteFilter};
 
 use super::{
@@ -294,10 +294,14 @@ async fn build_sync_events(
 	// withheld here, and relaxing the configuration re-exposes it.
 	let invite_filter = services.users.invite_filter(sender_user).await;
 
+	let requester = Requester {
+		user_id: sender_user,
+		device_id: sender_device,
+	};
+
 	let joined_rooms = collect_joined_rooms(
 		services,
-		sender_user,
-		sender_device,
+		requester,
 		since,
 		next_batch,
 		full_state,
@@ -307,7 +311,7 @@ async fn build_sync_events(
 
 	let left_rooms = collect_left_rooms(
 		services,
-		sender_user,
+		requester,
 		since,
 		next_batch,
 		full_state,
@@ -429,11 +433,9 @@ async fn build_sync_events(
 	})
 }
 
-#[expect(clippy::too_many_arguments)]
 fn collect_joined_rooms<'a>(
 	services: &'a Services,
-	sender_user: &'a UserId,
-	sender_device: Option<&'a DeviceId>,
+	requester: Requester<'a>,
 	since: u64,
 	next_batch: u64,
 	full_state: bool,
@@ -445,14 +447,13 @@ fn collect_joined_rooms<'a>(
 + 'a {
 	services
 		.state_cache
-		.rooms_joined(sender_user)
+		.rooms_joined(requester.user_id)
 		.ready_filter(|&room_id| filter.room.matches(room_id))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(move |room_id| {
 			load_joined_room(
 				services,
-				sender_user,
-				sender_device,
+				requester,
 				room_id.clone(),
 				since,
 				next_batch,

@@ -28,7 +28,7 @@ use tuwunel_core::{
 use tuwunel_database::Json;
 use tuwunel_matrix::{
 	Event,
-	pdu::{DELAY_ID, PduCount, PduEvent, PduId, RawPduId},
+	pdu::{DELAY_ID, PduCount, PduEvent, PduId, RawPduId, Requester},
 };
 
 use crate::{
@@ -405,10 +405,11 @@ async fn redacting_every_reply_unlists_the_thread() -> Result {
 #[implement(Room, params = "<'_>")]
 async fn listed(&self) -> Result<Vec<OwnedEventId>> {
 	let Self(services, _, room) = self;
+	let requester = Requester { user_id: sender(), device_id: None };
 
 	services
 		.threads
-		.threads_until(sender(), room, PduCount::max(), &IncludeThreads::All)
+		.threads_until(requester, room, PduCount::max(), &IncludeThreads::All)
 		.map_ok(|(_, pdu)| pdu.event_id)
 		.try_collect()
 		.await
@@ -567,9 +568,10 @@ async fn redacting_the_latest_reply_shows_the_newest_remaining_one() -> Result {
 async fn served(&self, event_id: &EventId, user: &UserId) -> Result<Value> {
 	let Self(services, ..) = self;
 	let pdu = services.timeline.get_pdu(event_id).await?;
+	let requester = Requester { user_id: user, device_id: None };
 	let served = services
 		.pdu_metadata
-		.bundle_aggregations(user, pdu)
+		.bundle_aggregations(requester, pdu)
 		.await;
 
 	Ok(to_value(served)?)

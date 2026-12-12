@@ -359,7 +359,7 @@ pub(crate) async fn searchable(
 ) -> Result<bool> {
 	let query = RoomQuery {
 		room_id,
-		user_id: None,
+		requester: None,
 		criteria,
 		limit: 1,
 		before: None,

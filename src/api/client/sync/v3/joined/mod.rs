@@ -5,7 +5,7 @@ use futures::{
 	future::{join, join3, join4},
 };
 use ruma::{
-	DeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
+	OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
 	api::client::{
 		filter::FilterDefinition,
 		sync::sync_events::{
@@ -35,7 +35,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event,
 	event::{Matches, trim_event_fields},
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::{
 	Services,
@@ -94,7 +94,7 @@ struct BuildJoinedRoom {
 
 struct FinalizeJoinedRoom<'a, S, F, W> {
 	services: &'a Services,
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	room_id: &'a RoomId,
 	filter: &'a FilterDefinition,
 	state_events: S,
@@ -147,8 +147,7 @@ struct FinalizeJoinFlags {
 #[expect(clippy::too_many_arguments)]
 pub(super) async fn load_room(
 	services: &Services,
-	sender_user: &UserId,
-	sender_device: Option<&DeviceId>,
+	requester: Requester<'_>,
 	ref room_id: OwnedRoomId,
 	since: u64,
 	next_batch: u64,
@@ -158,7 +157,7 @@ pub(super) async fn load_room(
 ) -> Result<(JoinedRoom, HashSet<OwnedUserId>, HashSet<OwnedUserId>)> {
 	let initial = since == 0;
 	let window =
-		load_join_timeline(services, sender_user, room_id, since, next_batch, filter).await?;
+		load_join_timeline(services, requester, room_id, since, next_batch, filter).await?;
 
 	let timeline_changed = window.last_count.into_unsigned() > since;
 
@@ -179,7 +178,7 @@ pub(super) async fn load_room(
 		now,
 	} = gather_room_metadata(
 		services,
-		sender_user,
+		requester,
 		room_id,
 		since,
 		next_batch,
@@ -198,8 +197,8 @@ pub(super) async fn load_room(
 		last_privateread_update,
 	} = gather_user_metadata(UserMetadataParams {
 		services,
-		sender_user,
-		sender_device,
+		sender_user: requester.user_id,
+		sender_device: requester.device_id,
 		room_id,
 		filter,
 		timeline_pdus: &window.pdus,
@@ -223,7 +222,7 @@ pub(super) async fn load_room(
 		},
 	) = compute_join_state_changes(
 		services,
-		sender_user,
+		requester.user_id,
 		room_id,
 		full_state || initial,
 		state_after,
@@ -240,7 +239,7 @@ pub(super) async fn load_room(
 
 	let joined_sender_member = take_sender_membership_for_join(
 		&mut state_events,
-		sender_user,
+		requester.user_id,
 		state_after,
 		joined_since_last_sync,
 		quiet_round && window.resume.is_none(),
@@ -270,7 +269,7 @@ pub(super) async fn load_room(
 
 	let aggregates = await_join_aggregates(
 		services,
-		sender_user,
+		requester,
 		room_id,
 		&state_events,
 		window.pdus,
@@ -299,7 +298,7 @@ pub(super) async fn load_room(
 
 	let finalize = FinalizeJoinedRoom {
 		services,
-		sender_user,
+		requester,
 		room_id,
 		filter,
 		state_events,
@@ -418,7 +417,7 @@ fn compute_join_prev_batch(
 async fn assemble_join_state_events(
 	services: &Services,
 	state_events: impl Iterator<Item = PduEvent> + Send,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	encrypted: bool,
 	room_events: &[PduEvent],
 	filter: &FilterDefinition,
@@ -443,7 +442,7 @@ async fn assemble_join_state_events(
 	assemble_state_events(
 		services,
 		state_events,
-		sender_user,
+		requester,
 		encrypted,
 		include_in_state,
 		&is_in_timeline,
@@ -454,7 +453,7 @@ async fn assemble_join_state_events(
 
 async fn load_join_timeline(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	since: u64,
 	next_batch: u64,
@@ -470,7 +469,7 @@ async fn load_join_timeline(
 		.min(100);
 
 	let query = TimelineQuery {
-		sender_user,
+		requester,
 		room_id,
 		since: PduCount::Normal(since),
 		next_batch: Some(PduCount::Normal(next_batch)),
@@ -483,7 +482,7 @@ async fn load_join_timeline(
 #[expect(clippy::too_many_arguments)]
 async fn await_join_aggregates(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	state_events: &[PduEvent],
 	timeline_pdus: Vec<(PduCount, PduEvent)>,
@@ -496,6 +495,7 @@ async fn await_join_aggregates(
 	send_notification_counts: bool,
 	filter: &FilterDefinition,
 ) -> JoinAggregates {
+	let sender_user = requester.user_id;
 	let (notification_count, highlight_count, thread_counts) =
 		notification_count_futures(services, sender_user, room_id, send_notification_counts);
 
@@ -520,7 +520,7 @@ async fn await_join_aggregates(
 
 	let room_events = collect_room_events(
 		services,
-		sender_user,
+		requester,
 		timeline_pdus,
 		joined_sender_member,
 		encrypted,
@@ -559,7 +559,7 @@ async fn await_join_aggregates(
 async fn finalize_joined_room<S, F, W>(
 	FinalizeJoinedRoom {
 		services,
-		sender_user,
+		requester,
 		room_id,
 		filter,
 		state_events,
@@ -606,10 +606,11 @@ where
 	let want_thread_unread = filter.room.timeline.unread_thread_notifications;
 	let event_fields = filter.event_fields.as_deref();
 
+	let sender_user = requester.user_id;
 	let state_events = assemble_join_state_events(
 		services,
 		state_events,
-		sender_user,
+		requester,
 		encrypted,
 		&room_events,
 		filter,
@@ -759,12 +760,13 @@ fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> 
 
 fn collect_room_events<'a>(
 	services: &'a Services,
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	timeline_pdus: Vec<(PduCount, PduEvent)>,
 	joined_sender_member: Option<PduEvent>,
 	encrypted: bool,
 	filter: &'a FilterDefinition,
 ) -> impl Future<Output = Vec<PduEvent>> + Send + 'a {
+	let sender_user = requester.user_id;
 	let include_in_timeline = |event: &PduEvent| filter.room.timeline.matches(event);
 	timeline_pdus
 		.into_iter()
@@ -777,7 +779,7 @@ fn collect_room_events<'a>(
 		.wide_then(move |pdu| {
 			services
 				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
+				.bundle_aggregations(requester, pdu)
 		})
 		.collect::<Vec<_>>()
 }
@@ -912,7 +914,7 @@ async fn gather_device_list_updates(
 async fn assemble_state_events(
 	services: &Services,
 	state_events: impl Iterator<Item = PduEvent> + Send,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	encrypted: bool,
 	include_in_state: impl Fn(&PduEvent) -> bool + Send + Sync,
 	in_timeline: impl Fn(&PduEvent) -> bool + Send + Sync,
@@ -921,8 +923,8 @@ async fn assemble_state_events(
 	state_events
 		.filter(include_in_state)
 		.stream()
-		.wide_then(|pdu| with_membership(services, pdu, sender_user, encrypted))
-		.map(|pdu| strip_state_unsigned(pdu, sender_user, &in_timeline))
+		.wide_then(|pdu| with_membership(services, pdu, requester.user_id, encrypted))
+		.map(|pdu| strip_state_unsigned(pdu, requester, &in_timeline))
 		.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
 		.collect()
 		.await

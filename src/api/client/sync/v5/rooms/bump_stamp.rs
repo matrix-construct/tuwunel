@@ -8,7 +8,7 @@ use ruma::{
 use tuwunel_core::{Result, is_equal_to, utils::TryReadyExt};
 use tuwunel_matrix::{
 	Event,
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::Services;
 
@@ -33,7 +33,7 @@ pub(super) fn knock_bump_stamp(count: u64, next_batch: u64) -> Option<UInt> {
 
 pub(super) async fn room_bump_stamp(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	roomsince: PduCount,
 	next_batch: PduCount,
@@ -45,10 +45,10 @@ pub(super) async fn room_bump_stamp(
 
 	let bumpable_pdus = services
 		.timeline
-		.pdus_rev(Some(sender_user), room_id, Some(next_batch.saturating_add(1)))
+		.pdus_rev(Some(requester), room_id, Some(next_batch.saturating_add(1)))
 		.ready_try_take_while(|&(pdu_count, _)| Ok(pdu_count > roomsince))
 		.ready_try_filter_map(|(pdu_count, pdu)| {
-			Ok(is_bumpable_pdu(&pdu, sender_user)
+			Ok(is_bumpable_pdu(&pdu, requester.user_id)
 				.then(|| pdu_count.into_signed().try_into().ok())
 				.flatten())
 		});

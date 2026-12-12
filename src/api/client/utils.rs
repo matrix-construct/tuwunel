@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 
+use futures::FutureExt;
 use ruma::{
 	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
 	api::{Direction, client::filter::FilterDefinition},
@@ -14,7 +15,7 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event, PduCount,
+	Event, PduCount, Requester,
 	event::{STICKY_DURATION_MAX, Sticky},
 };
 use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
@@ -211,6 +212,21 @@ pub(crate) fn context_tokens(
 	let end = edge(after).token_past(Direction::Forward);
 
 	(start.to_string(), end.to_string())
+}
+
+/// Folds an event's bundled aggregations for its requester, keeping its count.
+///
+/// The count is the event's timeline position, which the caller's page tokens
+/// are read from.
+pub(crate) fn bundled<'a>(
+	services: &'a Services,
+	requester: Requester<'a>,
+	(count, pdu): PdusIterItem,
+) -> impl Future<Output = PdusIterItem> + Send + 'a {
+	services
+		.pdu_metadata
+		.bundle_aggregations(requester, pdu)
+		.map(move |pdu| (count, pdu))
 }
 
 #[cfg(test)]

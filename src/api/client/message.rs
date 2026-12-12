@@ -25,7 +25,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	PduId,
 	event::{Event, Matches},
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::{
 	Services,
@@ -38,7 +38,10 @@ use tuwunel_service::{
 };
 
 use super::visibility_filter;
-use crate::{RumaInline, utils::is_ignored_sender};
+use crate::{
+	RumaInline,
+	utils::{bundled, is_ignored_sender},
+};
 
 /// Shared inputs for [`get_messages`], the pagination core behind both the
 /// client-server `/messages` route and the admin room-messages endpoint.
@@ -184,18 +187,23 @@ pub async fn get_messages(
 			.ok();
 	}
 
+	let requester = Requester {
+		user_id: sender_user,
+		device_id: sender_device,
+	};
+
 	// MSC4492: a backward page includes the event at its `from` token.
 	let bound = Some(from.walk_from(dir));
 	let it = match dir {
 		| Direction::Forward => services
 			.timeline
-			.pdus(Some(sender_user), room_id, bound)
+			.pdus(Some(requester), room_id, bound)
 			.ignore_err()
 			.left_stream(),
 
 		| Direction::Backward => services
 			.timeline
-			.pdus_rev(Some(sender_user), room_id, bound)
+			.pdus_rev(Some(requester), room_id, bound)
 			.ignore_err()
 			.right_stream(),
 	};
@@ -222,14 +230,7 @@ pub async fn get_messages(
 		.wide_filter_map(|item| event_filters(services, sender_user, item, bypass_visibility))
 		.take(limit)
 		.wide_then(|item| add_membership_unsigned(services, item, sender_user, encrypted))
-		.wide_then(async |(count, pdu)| {
-			let pdu = services
-				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
-				.await;
-
-			(count, pdu)
-		})
+		.wide_then(|item| bundled(services, requester, item))
 		.collect()
 		.await;
 
@@ -254,7 +255,7 @@ pub async fn get_messages(
 		.into_stream()
 		.flatten()
 		.broad_filter_map(async |user_id| {
-			get_member_event(services, sender_user, room_id, &user_id).await
+			get_member_event(services, requester, room_id, &user_id).await
 		})
 		.collect()
 		.await;
@@ -329,14 +330,14 @@ where
 
 async fn get_member_event(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	user_id: &UserId,
 ) -> Option<Raw<AnyStateEvent>> {
 	services
 		.state_accessor
 		.room_state_get(room_id, &StateEventType::RoomMember, user_id.as_str())
-		.map_ok(|event| event.served_unfolded_to(Some(sender_user)))
+		.map_ok(|event| event.served_unfolded_to(Some(requester)))
 		.map_ok(Event::into_format)
 		.await
 		.ok()

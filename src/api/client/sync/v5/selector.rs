@@ -167,7 +167,7 @@ async fn matcher(
 
 		let result = services
 			.timeline
-			.last_timeline_count(None, &room_id, Some(conn.next_batch.into()))
+			.last_timeline_count(&room_id, Some(conn.next_batch.into()))
 			.await
 			.map(PduCount::into_unsigned);
 

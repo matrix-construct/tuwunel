@@ -27,14 +27,14 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event, PduCount,
+	Event, PduCount, Requester,
 	pdu::{EventHash, PduEvent},
 };
 use tuwunel_service::{Services, rooms::state_cache::invite_sender, users::InviteFilter};
 
 pub use self::v3::calculate_heroes;
 pub(crate) use self::{v3::sync_events_route, v5::sync_events_v5_route};
-use crate::utils::is_ignored_sender;
+use crate::utils::{bundled, is_ignored_sender};
 
 /// One raw row as the timeline scan judged it.
 ///
@@ -57,7 +57,7 @@ enum TimelineErrors {
 
 #[derive(Clone, Copy)]
 struct TimelineQuery<'a> {
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	room_id: &'a RoomId,
 
 	/// The client's position; the window holds only later events.
@@ -145,7 +145,7 @@ async fn load_timeline_fallible(
 async fn load_timeline_with_errors<'a>(
 	services: &'a Services,
 	TimelineQuery {
-		sender_user,
+		requester,
 		room_id,
 		since,
 		next_batch,
@@ -156,7 +156,7 @@ async fn load_timeline_with_errors<'a>(
 	let until = next_batch.map(|count| count.saturating_add(1));
 	let rows = services
 		.timeline
-		.pdus_rev(Some(sender_user), room_id, until);
+		.pdus_rev(Some(requester), room_id, until);
 
 	pin_mut!(rows);
 	let newest = rows.next().await.transpose()?;
@@ -199,7 +199,7 @@ async fn load_timeline_with_errors<'a>(
 			chunk
 				.into_iter()
 				.stream()
-				.wide_then(|(index, row)| judge(services, sender_user, row, index < budget))
+				.wide_then(|(index, row)| judge(services, requester.user_id, row, index < budget))
 		})
 		.flatten()
 		.map(Ok)
@@ -410,7 +410,7 @@ async fn joined_since(
 #[tracing::instrument(level = "trace", skip_all)]
 async fn load_sticky_events(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	since: u64,
 	next_batch: u64,
@@ -430,19 +430,12 @@ async fn load_sticky_events(
 		.sticky
 		.unexpired(shortroomid, since, next_batch, now)
 		.wide_filter_map(async |(count, pdu)| {
-			is_ignored_sender(services, pdu.sender(), sender_user)
+			is_ignored_sender(services, pdu.sender(), requester.user_id)
 				.await
 				.is_false()
-				.then(|| (count, pdu.served_to(Some(sender_user))))
+				.then(|| (count, pdu.served_to(Some(requester))))
 		})
-		.wide_then(async |(count, pdu)| {
-			let pdu = services
-				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
-				.await;
-
-			(count, pdu)
-		})
+		.wide_then(|item| bundled(services, requester, item))
 		.ready_filter(|(_, pdu)| pdu.sticky_until(now).is_some())
 		.collect()
 		.await
@@ -510,13 +503,12 @@ fn invite_permitted(
 /// clients read membership transitions from.
 fn strip_state_unsigned(
 	mut pdu: PduEvent,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	in_timeline: impl Fn(&PduEvent) -> bool,
 ) -> PduEvent {
-	let own_membership =
-		*pdu.kind() == RoomMember && pdu.state_key() == Some(sender_user.as_str());
+	let own_membership = pdu.is_type_and_state_key(&RoomMember, requester.user_id.as_str());
 
-	pdu.remove_private_unless_sender(Some(sender_user));
+	pdu.remove_private_unless_sender(Some(requester));
 	pdu.remove_aggregations();
 
 	if !own_membership && !in_timeline(&pdu) {
@@ -537,8 +529,10 @@ fn strip_state_unsigned(
 async fn own_departure(
 	services: &Services,
 	room_id: &RoomId,
-	user_id: &UserId,
+	requester: Requester<'_>,
 ) -> Option<PduEvent> {
+	let user_id = requester.user_id;
+
 	services
 		.state_accessor
 		.room_state_get(room_id, &StateEventType::RoomMember, user_id.as_str())
@@ -548,7 +542,7 @@ async fn own_departure(
 		.ok()
 		.flatten()
 		.filter(|event| is_departure(event, user_id))
-		.map(|event| event.served_unfolded_to(Some(user_id)))
+		.map(|event| event.served_unfolded_to(Some(requester)))
 }
 
 fn is_departure(event: &PduEvent, user_id: &UserId) -> bool {

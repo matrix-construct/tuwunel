@@ -17,7 +17,8 @@ pub(crate) async fn admin_room_state_route(
 	State(services): State<crate::State>,
 	body: Ruma<Request>,
 ) -> Result<Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	require_admin(&services, sender_user).await?;
 
@@ -46,7 +47,7 @@ pub(crate) async fn admin_room_state_route(
 	};
 
 	let state = pdus
-		.map_ok(|pdu| pdu.without_private_unless_sender(Some(sender_user)))
+		.map_ok(|pdu| pdu.without_private_unless_sender(Some(requester)))
 		.broad_and_then(async |pdu| {
 			Ok(with_membership(&services, pdu, sender_user, encrypted).await)
 		})

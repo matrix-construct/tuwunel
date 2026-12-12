@@ -540,9 +540,13 @@ pub async fn first_normal_pdu_in_room(&self, room_id: &RoomId) -> Result<PduEven
 /// user is supplied.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
-#[inline]
 pub async fn latest_pdu_in_room(&self, room_id: &RoomId) -> Result<PduEvent> {
-	self.latest_item_in_room(None, room_id).await
+	let pdus = self.pdus_rev(None, room_id, None).map_ok(at!(1));
+
+	pin_mut!(pdus);
+	pdus.try_next()
+		.await?
+		.ok_or_else(|| err!(Request(NotFound("No PDU's found in room"))))
 }
 
 /// Returns the earliest accepted PDU and its room-local stream count.
@@ -570,27 +574,6 @@ async fn first_item_after(
 	pdus.try_next()
 		.await?
 		.ok_or_else(|| err!(Request(NotFound("No PDU found in room"))))
-}
-
-/// Returns the latest accepted PDU in a room.
-///
-/// `sender_user` controls presentation of sender-only transaction metadata; it
-/// does not filter events by sender.
-#[implement(Service)]
-#[tracing::instrument(skip(self), level = "debug")]
-pub async fn latest_item_in_room(
-	&self,
-	sender_user: Option<&UserId>,
-	room_id: &RoomId,
-) -> Result<PduEvent> {
-	let pdus_rev = self.pdus_rev(sender_user, room_id, None);
-
-	pin_mut!(pdus_rev);
-	pdus_rev
-		.try_next()
-		.await?
-		.map(at!(1))
-		.ok_or_else(|| err!(Request(NotFound("No PDU's found in room"))))
 }
 
 /// Returns the state snapshot at the room event directly before a count.
@@ -783,18 +766,16 @@ pub async fn next_timeline_count(&self, after: &PduId) -> Result<PduCount> {
 /// Returns the latest normal timeline count at or below an optional bound.
 ///
 /// Backfilled counts are not returned. When no normal event qualifies, the
-/// sentinel `PduCount::max()` is returned instead of a not-found error;
-/// `sender_user` affects presentation only.
+/// sentinel `PduCount::max()` is returned instead of a not-found error.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn last_timeline_count(
 	&self,
-	sender_user: Option<&UserId>,
 	room_id: &RoomId,
 	upper_bound: Option<PduCount>,
 ) -> Result<PduCount> {
 	let upper_bound = upper_bound.unwrap_or_else(PduCount::max);
-	let pdus_rev = self.pdus_rev(sender_user, room_id, None);
+	let pdus_rev = self.pdus_rev(None, room_id, None);
 
 	pin_mut!(pdus_rev);
 	let last_count = pdus_rev

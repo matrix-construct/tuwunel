@@ -71,7 +71,8 @@ pub(crate) async fn get_state_events_route(
 	State(services): State<crate::State>,
 	body: Ruma<get_state_events::v3::Request>,
 ) -> Result<get_state_events::v3::Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	if !services
 		.state_accessor
@@ -100,7 +101,7 @@ pub(crate) async fn get_state_events_route(
 		.state_accessor
 		.view_full_pdus(state)
 		.map(Event::into_pdu)
-		.map(|pdu| pdu.served_unfolded_to(Some(sender_user)))
+		.map(|pdu| pdu.served_unfolded_to(Some(requester)))
 		.broad_then(async |pdu| with_membership(&services, pdu, sender_user, encrypted).await)
 		.map(Event::into_format)
 		.collect()
@@ -121,7 +122,8 @@ pub(crate) async fn get_state_events_for_key_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_state_event_for_key::v3::Request>,
 ) -> Result<get_state_event_for_key::v3::Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	if !services
 		.state_accessor
@@ -158,7 +160,7 @@ pub(crate) async fn get_state_events_for_key_route(
 		.state_accessor
 		.view_get(&state, &body.event_type, &body.state_key)
 		.map_err(failed)
-		.map_ok(|event| event.served_unfolded_to(Some(sender_user)))
+		.map_ok(|event| event.served_unfolded_to(Some(requester)))
 		.await?;
 
 	let event_or_content = match body.format {

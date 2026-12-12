@@ -35,7 +35,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event,
 	event::{Matches, trim_event_fields},
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
@@ -65,7 +65,7 @@ struct Departure {
 }
 
 struct LoadParams<'a> {
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	room_id: &'a RoomId,
 	since: u64,
 	horizon: u64,
@@ -95,7 +95,7 @@ struct ServedState {
 }
 
 struct TimelineParams<'a> {
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	filter: &'a FilterDefinition,
 	limit: usize,
 	encrypted: bool,
@@ -103,7 +103,7 @@ struct TimelineParams<'a> {
 
 pub(super) fn collect_rooms<'a>(
 	services: &'a Services,
-	sender_user: &'a UserId,
+	requester: Requester<'a>,
 	since: u64,
 	next_batch: u64,
 	full_state: bool,
@@ -112,7 +112,7 @@ pub(super) fn collect_rooms<'a>(
 ) -> impl Future<Output = BTreeMap<OwnedRoomId, LeftRoom>> + Send + 'a {
 	services
 		.state_cache
-		.rooms_departed(sender_user)
+		.rooms_departed(requester.user_id)
 		.ready_filter(|room_id| filter.room.matches(room_id))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(move |room_id| {
@@ -120,7 +120,7 @@ pub(super) fn collect_rooms<'a>(
 				services,
 				since,
 				room_id.clone(),
-				sender_user,
+				requester,
 				next_batch,
 				full_state,
 				state_after,
@@ -148,12 +148,13 @@ async fn handle_left_room(
 	services: &Services,
 	since: u64,
 	ref room_id: OwnedRoomId,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	next_batch: u64,
 	full_state: bool,
 	state_after: StateAfter,
 	filter: &FilterDefinition,
 ) -> Result<Option<LeftRoom>> {
+	let sender_user = requester.user_id;
 	let left_count = services
 		.state_cache
 		.get_departure_count(room_id, sender_user)
@@ -195,7 +196,7 @@ async fn handle_left_room(
 	// Read once: admission judges it, and a never-member's state is anchored on it.
 	let needs_departure = forgotten || !refused;
 	let departure = needs_departure
-		.then_async(|| own_departure(services, room_id, sender_user))
+		.then_async(|| own_departure(services, room_id, requester))
 		.map(Option::flatten)
 		.await;
 
@@ -239,7 +240,7 @@ async fn handle_left_room(
 		.unwrap_or(left_count);
 
 	load_left_room(services, LoadParams {
-		sender_user,
+		requester,
 		room_id,
 		since,
 		horizon,
@@ -274,7 +275,7 @@ async fn departed_out_of_band(
 		&& since != 0
 		&& services
 			.timeline
-			.last_timeline_count(None, room_id, None)
+			.last_timeline_count(room_id, None)
 			.inspect_err(|error| warn!(target: "tuwunel_api_client::sync::v3", %room_id, %since, %error, "Unreadable last event count"))
 			.map(|last| last.is_ok_and(|last| last <= PduCount::Normal(since)))
 			.await
@@ -289,7 +290,7 @@ async fn departed_out_of_band(
 async fn load_left_room(
 	services: &Services,
 	LoadParams {
-		sender_user,
+		requester,
 		room_id,
 		since,
 		horizon,
@@ -299,6 +300,7 @@ async fn load_left_room(
 		departure,
 	}: LoadParams<'_>,
 ) -> Result<Option<LeftRoom>> {
+	let sender_user = requester.user_id;
 	let initial = since == 0;
 	let timeline_limit: usize = filter
 		.room
@@ -310,7 +312,7 @@ async fn load_left_room(
 		.min(100);
 
 	let query = TimelineQuery {
-		sender_user,
+		requester,
 		room_id,
 		since: PduCount::Normal(since),
 		next_batch: Some(PduCount::Normal(horizon)),
@@ -434,7 +436,7 @@ async fn load_left_room(
 		.filter(visible_state(sender_user, sees_room_state))
 		.stream()
 		.wide_then(|pdu| with_membership(services, pdu, sender_user, encrypted))
-		.map(|pdu| strip_state_unsigned(pdu, sender_user, &in_timeline))
+		.map(|pdu| strip_state_unsigned(pdu, requester, &in_timeline))
 		.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
 		.collect();
 
@@ -450,7 +452,7 @@ async fn load_left_room(
 		.map(ToString::to_string);
 
 	let timeline_events = timeline_events(services, timeline_pdus, TimelineParams {
-		sender_user,
+		requester,
 		filter,
 		limit: timeline_limit,
 		encrypted,
@@ -777,12 +779,14 @@ fn visible_state(sender_user: &UserId, sees_room_state: bool) -> impl Fn(&PduEve
 fn timeline_events<'a, Pdus>(
 	services: &'a Services,
 	timeline_pdus: Pdus,
-	TimelineParams { sender_user, filter, limit, encrypted }: TimelineParams<'a>,
+	TimelineParams { requester, filter, limit, encrypted }: TimelineParams<'a>,
 ) -> impl Stream<Item = PduEvent> + Send + 'a
 where
 	Pdus: IntoIterator<Item = (PduCount, PduEvent)>,
 	Pdus::IntoIter: Send + 'a,
 {
+	let sender_user = requester.user_id;
+
 	timeline_pdus
 		.into_iter()
 		.stream()
@@ -794,7 +798,7 @@ where
 		.wide_then(move |pdu| {
 			services
 				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
+				.bundle_aggregations(requester, pdu)
 		})
 }
 

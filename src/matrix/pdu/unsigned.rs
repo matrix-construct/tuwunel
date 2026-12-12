@@ -6,7 +6,7 @@ use std::{
 };
 
 use ruma::{
-	CanonicalJsonObject, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId,
+	CanonicalJsonObject, DeviceId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId,
 	events::{AnySyncMessageLikeEvent, room::member::MembershipState},
 	serde::Raw,
 };
@@ -33,6 +33,19 @@ pub const DELAY_ID: &str = "org.matrix.msc4140.delay_id";
 /// sender. The delay ID is listed under its unstable MSC4140 name and under
 /// the stable name Matrix 1.20 gives it.
 pub const PRIVATE: [&str; 3] = ["transaction_id", DELAY_ID, "delay_id"];
+
+/// The user an event is served to, and the device asking for it.
+///
+/// Serving paths hand it to the filter of the fields private to an event's
+/// sender ([`Pdu::served_to`] and its siblings).
+#[derive(Clone, Copy, Debug)]
+pub struct Requester<'a> {
+	/// The user the event is served to.
+	pub user_id: &'a UserId,
+
+	/// The device asking for the event, absent for a device-less request.
+	pub device_id: Option<&'a DeviceId>,
+}
 
 type BorrowedObject<'a> = BTreeMap<Cow<'a, str>, &'a RawJsonValue>;
 type JsonEntry<'a> = (JsonString<'a>, &'a RawJsonValue);
@@ -118,8 +131,8 @@ pub fn with_built_unsigned(
 /// own the event.
 #[implement(Pdu)]
 #[must_use]
-pub fn without_private_unless_sender(mut self, user_id: Option<&UserId>) -> Self {
-	self.remove_private_unless_sender(user_id);
+pub fn without_private_unless_sender(mut self, requester: Option<Requester<'_>>) -> Self {
+	self.remove_private_unless_sender(requester);
 
 	self
 }
@@ -131,8 +144,8 @@ pub fn without_private_unless_sender(mut self, user_id: Option<&UserId>) -> Self
 #[implement(Pdu)]
 #[inline]
 #[must_use]
-pub fn served_to(mut self, user_id: Option<&UserId>) -> Self {
-	self.remove_private_unless_sender(user_id);
+pub fn served_to(mut self, requester: Option<Requester<'_>>) -> Self {
+	self.remove_private_unless_sender(requester);
 	self.add_age().log_err().ok();
 
 	self
@@ -145,8 +158,8 @@ pub fn served_to(mut self, user_id: Option<&UserId>) -> Self {
 /// sender scheduled, so the sender keeps them and nobody else sees them. A
 /// `None` requester is nobody in particular and is treated as somebody else.
 #[implement(Pdu)]
-pub fn remove_private_unless_sender(&mut self, user_id: Option<&UserId>) {
-	if user_id.is_none_or(|user_id| self.sender != *user_id) {
+pub fn remove_private_unless_sender(&mut self, requester: Option<Requester<'_>>) {
+	if requester.is_none_or(|requester| self.sender != *requester.user_id) {
 		self.remove_private();
 	}
 }
@@ -189,8 +202,8 @@ fn without_private(raw: &str) -> Result<Unsigned> {
 /// Unlike [`Pdu::served_to`], it adds no age.
 #[implement(Pdu)]
 #[must_use]
-pub fn served_unfolded_to(self, user_id: Option<&UserId>) -> Self {
-	self.without_private_unless_sender(user_id)
+pub fn served_unfolded_to(self, requester: Option<Requester<'_>>) -> Self {
+	self.without_private_unless_sender(requester)
 		.without_aggregations()
 }
 

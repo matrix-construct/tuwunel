@@ -25,7 +25,9 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_database::{Txn, keyval::Key};
-use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId, event::RelationTypeEqual};
+use tuwunel_matrix::{
+	Event, Pdu, PduCount, PduId, RawPduId, Requester, event::RelationTypeEqual,
+};
 
 use super::{Service, is_ignored_event};
 use crate::{integrity::undecodable_as, rooms::short::ShortRoomId};
@@ -60,8 +62,8 @@ pub struct RelationQuery<'a> {
 	/// Direction in which relation rows are visited.
 	pub(crate) dir: Direction,
 
-	/// Requesting user, used to filter the unsigned fields private to a sender.
-	pub(crate) user_id: Option<&'a UserId>,
+	/// Requester, used to filter the unsigned fields private to a sender.
+	pub(crate) requester: Option<Requester<'a>>,
 
 	/// Maximum number of raw relation rows to visit.
 	pub(crate) limit: usize,
@@ -88,8 +90,8 @@ pub struct RequesterQuery<'a> {
 	/// Direction in which relation rows are visited.
 	pub dir: Direction,
 
-	/// Requesting user, who alone sees the unsigned fields private to its events.
-	pub user_id: &'a UserId,
+	/// Requester, who alone sees the unsigned fields private to its events.
+	pub requester: Requester<'a>,
 
 	/// The requester's ignored-user list; `None` ignores nobody.
 	pub ignored: Option<&'a IgnoredUserListEventContent>,
@@ -228,15 +230,19 @@ pub fn requester_relations<'a>(
 		from,
 		to,
 		dir,
-		user_id,
+		requester,
 		ignored,
 	}: RequesterQuery<'a>,
 ) -> impl Stream<Item = (PduCount, Pdu)> + Send + 'a {
-	self.get_relations(shortroomid, target, from, dir, Some(user_id))
+	self.get_relations(shortroomid, target, from, dir, Some(requester))
 		.ready_take_while(move |(count, _)| to.is_none_or(|to| count.is_before(to, dir)))
 		.ready_filter(move |(_, pdu)| !pdu.is_redacted() && !is_ignored_event(ignored, pdu))
 }
 
+/// Walks related events in the requested direction, dropping read failures.
+///
+/// The infallible form of [`Service::try_get_relations`]: a child whose row
+/// fails to load is left out rather than yielded as an error.
 #[implement(Service)]
 pub fn get_relations<'a>(
 	&'a self,
@@ -244,9 +250,9 @@ pub fn get_relations<'a>(
 	target: PduCount,
 	from: Option<PduCount>,
 	dir: Direction,
-	user_id: Option<&'a UserId>,
+	requester: Option<Requester<'a>>,
 ) -> impl Stream<Item = (PduCount, Pdu)> + Send + '_ {
-	self.try_get_relations(shortroomid, target, from, dir, user_id)
+	self.try_get_relations(shortroomid, target, from, dir, requester)
 		.ignore_err()
 }
 
@@ -260,14 +266,14 @@ pub fn try_get_relations<'a>(
 	target: PduCount,
 	from: Option<PduCount>,
 	dir: Direction,
-	user_id: Option<&'a UserId>,
+	requester: Option<Requester<'a>>,
 ) -> impl Stream<Item = Result<(PduCount, Pdu)>> + Send + '_ {
 	self.try_get_relations_limited(RelationQuery {
 		shortroomid,
 		target,
 		from,
 		dir,
-		user_id,
+		requester,
 		limit: usize::MAX,
 	})
 }
@@ -283,12 +289,12 @@ pub fn try_get_relations_limited<'a>(
 		target,
 		from,
 		dir,
-		user_id,
+		requester,
 		limit,
 	}: RelationQuery<'a>,
 ) -> impl Stream<Item = Result<(PduCount, Pdu)>> + Send + '_ {
 	self.relation_counts(target, from, dir, limit)
-		.wide_and_then(move |count| self.related_pdu(user_id, shortroomid, count))
+		.wide_and_then(move |count| self.related_pdu(requester, shortroomid, count))
 		.ready_try_filter_map(Ok)
 }
 
@@ -412,7 +418,7 @@ fn relation_keys(
 #[implement(Service)]
 async fn related_pdu(
 	&self,
-	user_id: Option<&UserId>,
+	requester: Option<Requester<'_>>,
 	shortroomid: ShortRoomId,
 	count: PduCount,
 ) -> Result<Option<(PduCount, Pdu)>> {
@@ -424,7 +430,7 @@ async fn related_pdu(
 		.get_pdu_from_id(&pdu_id)
 		.await
 		.optional()?
-		.map(|pdu| (count, pdu.without_private_unless_sender(user_id)));
+		.map(|pdu| (count, pdu.without_private_unless_sender(requester)));
 
 	Ok(pdu)
 }

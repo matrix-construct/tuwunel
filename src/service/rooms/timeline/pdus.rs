@@ -7,17 +7,17 @@
 use std::pin::pin;
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{MilliSecondsSinceUnixEpoch, RoomId, UInt, UserId, api::Direction};
+use ruma::{MilliSecondsSinceUnixEpoch, RoomId, UInt, api::Direction};
 use tuwunel_core::{
 	Result, at, err, implement, trace,
 	utils::{
 		result::NotFound,
-		stream::{TryIgnore, TryReadyExt, TryWidebandExt},
+		stream::{TryReadyExt, TryWidebandExt},
 	},
 	warn,
 };
 use tuwunel_database::{Interfix, KeyVal, keyval::Val};
-use tuwunel_matrix::pdu::{PduCount, PduEvent};
+use tuwunel_matrix::pdu::{PduCount, PduEvent, Requester};
 
 use super::{PduId, RawPduId};
 
@@ -79,13 +79,13 @@ pub async fn delete_pdus(&self, room_id: &RoomId) -> Result {
 
 /// Streams decoded room events from the timestamp index in one direction.
 ///
-/// The timestamp boundary is inclusive. `user_id` controls sender-only
+/// The timestamp boundary is inclusive. `requester` controls sender-only
 /// unsigned fields, while event age is always updated. It does not filter
 /// which events are yielded.
 #[implement(super::Service)]
 pub fn pdus_near_ts(
 	&self,
-	user_id: Option<&UserId>,
+	requester: Option<Requester<'_>>,
 	room_id: &RoomId,
 	ts: MilliSecondsSinceUnixEpoch,
 	dir: Direction,
@@ -97,7 +97,7 @@ pub fn pdus_near_ts(
 				.map_ok(|pdu| (pdu_id, pdu))
 				.await
 		})
-		.map_ok(move |item| Self::each_pdu(item, user_id))
+		.map_ok(move |item| Self::each_pdu(item, requester))
 }
 
 /// Streams timestamp and PDU-ID pairs from the room timestamp index.
@@ -199,32 +199,20 @@ pub async fn has_stored_events(&self, room_id: &RoomId) -> Result<bool> {
 		.await
 }
 
-/// Streams all accepted PDUs in a room in forward order.
-///
-/// The requesting user receives sender-only unsigned fields where
-/// applicable. Unknown rooms and all per-item storage or decoding errors are
-/// suppressed, producing only successfully presented events.
-#[implement(super::Service)]
-#[inline]
-pub fn all_pdus<'a>(
-	&'a self,
-	user_id: &'a UserId,
-	room_id: &'a RoomId,
-) -> impl Stream<Item = PdusIterItem> + Send + 'a {
-	self.pdus(Some(user_id), room_id, None)
-		.ignore_err()
-}
-
 /// Streams accepted room events after an optional count in forward order.
 ///
 /// The count boundary is exclusive and defaults to the minimum count. The
-/// optional user controls presentation only; stream, storage, and decoding
+/// optional requester controls presentation only; stream, storage, and decoding
 /// errors remain visible to the caller.
 #[implement(super::Service)]
-#[tracing::instrument(skip(self), level = "debug")]
+#[tracing::instrument(
+	skip(self, requester),
+	fields(user_id = ?requester.map(|requester| requester.user_id)),
+	level = "debug"
+)]
 pub fn pdus<'a>(
 	&'a self,
-	user_id: Option<&'a UserId>,
+	requester: Option<Requester<'a>>,
 	room_id: &'a RoomId,
 	from: Option<PduCount>,
 ) -> impl Stream<Item = Result<PdusIterItem>> + Send + 'a {
@@ -236,7 +224,7 @@ pub fn pdus<'a>(
 				.pduid_pdu
 				.raw_stream_from(&current)
 				.ready_try_take_while(move |(key, _)| Ok(key.starts_with(&prefix)))
-				.ready_and_then(move |item| Self::each_slice(item, user_id))
+				.ready_and_then(move |item| Self::each_slice(item, requester))
 		})
 		.try_flatten_stream()
 }
@@ -244,13 +232,17 @@ pub fn pdus<'a>(
 /// Streams accepted room events before an optional count in reverse order.
 ///
 /// The count boundary is exclusive and defaults to the maximum count. The
-/// optional user controls presentation only; stream, storage, and decoding
+/// optional requester controls presentation only; stream, storage, and decoding
 /// errors remain visible to the caller.
 #[implement(super::Service)]
-#[tracing::instrument(skip(self), level = "debug")]
+#[tracing::instrument(
+	skip(self, requester),
+	fields(user_id = ?requester.map(|requester| requester.user_id)),
+	level = "debug"
+)]
 pub fn pdus_rev<'a>(
 	&'a self,
-	user_id: Option<&'a UserId>,
+	requester: Option<Requester<'a>>,
 	room_id: &'a RoomId,
 	until: Option<PduCount>,
 ) -> impl Stream<Item = Result<PdusIterItem>> + Send + 'a {
@@ -267,7 +259,7 @@ pub fn pdus_rev<'a>(
 				.pduid_pdu
 				.rev_raw_stream_from(&current)
 				.ready_try_take_while(move |(key, _)| Ok(key.starts_with(&prefix)))
-				.ready_and_then(move |item| Self::each_slice(item, user_id))
+				.ready_and_then(move |item| Self::each_slice(item, requester))
 		})
 		.try_flatten_stream()
 }
@@ -294,14 +286,20 @@ pub fn outlier_pdus_raw(&self) -> impl Stream<Item = Result<Val<'_>>> + Send {
 }
 
 #[implement(super::Service)]
-fn each_slice((pdu_id, pdu): KeyVal<'_>, user_id: Option<&UserId>) -> Result<PdusIterItem> {
+fn each_slice(
+	(pdu_id, pdu): KeyVal<'_>,
+	requester: Option<Requester<'_>>,
+) -> Result<PdusIterItem> {
 	let pdu_id: RawPduId = pdu_id.into();
 	let pdu = serde_json::from_slice::<PduEvent>(pdu)?;
 
-	Ok(Self::each_pdu((pdu_id, pdu), user_id))
+	Ok(Self::each_pdu((pdu_id, pdu), requester))
 }
 
 #[implement(super::Service)]
-fn each_pdu((pdu_id, pdu): (RawPduId, PduEvent), user_id: Option<&UserId>) -> PdusIterItem {
-	(pdu_id.pdu_count(), pdu.served_to(user_id))
+fn each_pdu(
+	(pdu_id, pdu): (RawPduId, PduEvent),
+	requester: Option<Requester<'_>>,
+) -> PdusIterItem {
+	(pdu_id.pdu_count(), pdu.served_to(requester))
 }

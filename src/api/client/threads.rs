@@ -18,7 +18,8 @@ pub(crate) async fn get_threads_route(
 	State(services): State<crate::State>,
 	ref body: RumaInline<get_threads::v1::Request>,
 ) -> Result<get_threads::v1::Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 	let room_id = &body.room_id;
 
 	if !services.metadata.exists(room_id).await {
@@ -54,7 +55,7 @@ pub(crate) async fn get_threads_route(
 	// One extra row probes whether the list continues past this page.
 	let mut threads: Vec<(PduCount, PduEvent)> = services
 		.threads
-		.threads_until(sender_user, room_id, from, &body.include)
+		.threads_until(requester, room_id, from, &body.include)
 		.try_filter_map(async |(count, pdu)| {
 			Ok(services
 				.state_accessor
@@ -71,7 +72,7 @@ pub(crate) async fn get_threads_route(
 
 			let pdu = services
 				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
+				.bundle_aggregations(requester, pdu)
 				.await;
 
 			Ok((count, apply_redacted_root(pdu, root)))

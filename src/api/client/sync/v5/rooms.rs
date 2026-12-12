@@ -72,7 +72,7 @@ use super::{
 	Connection, ListIds, SyncInfo, WindowRoom, departed, joined_since, stripped_content,
 	stripped_state,
 };
-use crate::{ignored_filter, with_membership};
+use crate::{ignored_filter, utils::bundled, with_membership};
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -175,6 +175,7 @@ pub(super) async fn handle_room(
 		..
 	} = sync_info;
 
+	let requester = sync_info.requester();
 	let WindowRoom { lists, membership, room_id, .. } = window_room;
 	let roomsince = room.roomsince;
 
@@ -194,7 +195,7 @@ pub(super) async fn handle_room(
 
 	let timeline = allowed.then_async(|| {
 		load_timeline_fallible(services, TimelineQuery {
-			sender_user,
+			requester,
 			room_id,
 			since: PduCount::Normal(roomsince),
 			next_batch: Some(PduCount::from(conn.next_batch)),
@@ -232,7 +233,7 @@ pub(super) async fn handle_room(
 		| _ =>
 			room_bump_stamp(
 				services,
-				sender_user,
+				requester,
 				room_id,
 				PduCount::Normal(roomsince),
 				PduCount::from(conn.next_batch),
@@ -277,12 +278,7 @@ pub(super) async fn handle_room(
 		.wide_then(|(position, pdu)| {
 			with_membership(services, pdu, sender_user, encrypted).map(move |pdu| (position, pdu))
 		})
-		.wide_then(|(position, pdu)| {
-			services
-				.pdu_metadata
-				.bundle_aggregations(sender_user, pdu)
-				.map(move |pdu| (position, pdu))
-		})
+		.wide_then(|item| bundled(services, requester, item))
 		.map(|(position, pdu)| (position, Event::into_format(pdu)))
 		.collect::<Vec<_>>();
 
@@ -352,7 +348,7 @@ pub(super) async fn handle_room(
 /// connection is owed.
 #[tracing::instrument(level = "trace", skip_all)]
 async fn sticky_candidates(
-	SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
+	sync_info @ SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
 	conn: &Connection,
 	WindowRoom { membership, room_id, .. }: &WindowRoom,
 	roomsince: u64,
@@ -371,8 +367,9 @@ async fn sticky_candidates(
 
 	let joined = roomsince > 0 && joined_since(services, room_id, sender_user, roomsince).await;
 	let since = if joined { 0 } else { roomsince };
+	let requester = sync_info.requester();
 
-	load_sticky_events(services, sender_user, room_id, since, conn.next_batch, now).await
+	load_sticky_events(services, requester, room_id, since, conn.next_batch, now).await
 }
 
 /// MSC4480: formats the sticky events this response's timeline does not carry.
@@ -404,11 +401,13 @@ async fn sticky_events(
 }
 
 async fn leave_or_ban_response(
-	SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
+	sync_info @ SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
 	conn: &Connection,
 	WindowRoom { lists, membership, room_id, .. }: &WindowRoom,
 	roomsince: u64,
 ) -> Result<ResponseRoom> {
+	let requester = sync_info.requester();
+
 	// Clients read the departure from this event, not `membership`.
 	let member_event = match membership {
 		| Some(MembershipState::Ban) => services
@@ -419,8 +418,8 @@ async fn leave_or_ban_response(
 			.inspect_err(|error| warn!(%room_id, %sender_user, %error, "Unreadable member event"))
 			.ok()
 			.flatten()
-			.map(|event| event.served_unfolded_to(Some(sender_user))),
-		| _ => own_departure(services, room_id, sender_user).await,
+			.map(|event| event.served_unfolded_to(Some(requester))),
+		| _ => own_departure(services, room_id, requester).await,
 	};
 
 	let member_event = member_event.map(Event::into_format).or_else(|| {
@@ -682,7 +681,7 @@ fn merge_unread_notifications(
 
 async fn collect_required_state(
 	RequiredStateParams {
-		sync_info: SyncInfo { services, sender_user, .. },
+		sync_info: sync_info @ SyncInfo { services, sender_user, .. },
 		room_id,
 		selection,
 		required_state,
@@ -691,6 +690,8 @@ async fn collect_required_state(
 		encrypted,
 	}: RequiredStateParams<'_>,
 ) -> CollectedState {
+	let requester = sync_info.requester();
+
 	let StateSelection {
 		mode: state_mode,
 		previous,
@@ -853,7 +854,7 @@ async fn collect_required_state(
 				.map_err(unread_key)?;
 
 			let pdu = with_membership(services, pdu, sender_user, encrypted).await;
-			let pdu = strip_state_unsigned(pdu, sender_user, in_timeline);
+			let pdu = strip_state_unsigned(pdu, requester, in_timeline);
 
 			let settled = left_unread.then(|| required_state_hash(&event_type, &state_key));
 

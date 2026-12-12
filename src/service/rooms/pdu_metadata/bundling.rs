@@ -11,7 +11,7 @@ use tuwunel_core::{
 		u64_from_u8,
 	},
 };
-use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId};
+use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId, Requester};
 
 use super::{
 	Service, is_ignored_event,
@@ -25,9 +25,9 @@ type Seek = ArrayVec<u8, KEY_LEN>;
 /// per-requester.
 ///
 /// MSC3440: the stored `m.thread` bundle is rebuilt for a
-/// `sender_user` who ignores a participant or may not see its latest reply.
+/// requester who ignores a participant or may not see its latest reply.
 /// MSC3816: the bundle's shared `current_user_participated` is recomputed for
-/// `sender_user`. MSC3925:
+/// the requester. MSC3925:
 /// when `bundle_edit_relations` is enabled, the newest `m.replace` edit is
 /// folded in as the full replacement event, and the bundled thread
 /// `latest_event` carries its own newest edit (MSC3856). MSC3267: when
@@ -37,20 +37,19 @@ type Seek = ArrayVec<u8, KEY_LEN>;
 /// folds are skipped unless enabled.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-pub async fn bundle_aggregations(&self, sender_user: &UserId, mut pdu: Pdu) -> Pdu {
+pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) -> Pdu {
 	// MSC4025: an erased sender's event serves as the pruned clone, and a
 	// pruned event carries no aggregations.
 	if let Some(pruned) = self
 		.services
 		.state_accessor
-		.erased_view(sender_user, &pdu)
+		.erased_view(requester.user_id, &pdu)
 		.await
 	{
 		return pruned;
 	}
 
-	self.bundle_thread_for(sender_user, &mut pdu)
-		.await;
+	self.bundle_thread_for(requester, &mut pdu).await;
 
 	let replacement = self
 		.services
@@ -67,10 +66,10 @@ pub async fn bundle_aggregations(&self, sender_user: &UserId, mut pdu: Pdu) -> P
 		&& !self
 			.services
 			.state_accessor
-			.erased_for(sender_user, &replacement)
+			.erased_for(requester.user_id, &replacement)
 			.await
 	{
-		let replacement = replacement.without_private_unless_sender(Some(sender_user));
+		let replacement = replacement.without_private_unless_sender(Some(requester));
 
 		pdu.set_replacement_bundle(&replacement.into_format())
 			.log_err()
@@ -105,17 +104,17 @@ pub async fn bundle_aggregations(&self, sender_user: &UserId, mut pdu: Pdu) -> P
 /// event loses its stored aggregations, which copy replies the requester may
 /// not see, and another sender's private fields.
 #[implement(Service)]
-pub async fn unbundled(&self, sender_user: &UserId, pdu: Pdu) -> Result<Pdu> {
+pub async fn unbundled(&self, requester: Requester<'_>, pdu: Pdu) -> Result<Pdu> {
 	self.services
 		.state_accessor
-		.try_erased_view(sender_user, &pdu)
+		.try_erased_view(requester.user_id, &pdu)
 		.await
-		.map(|pruned| pruned.unwrap_or_else(|| pdu.served_unfolded_to(Some(sender_user))))
+		.map(|pruned| pruned.unwrap_or_else(|| pdu.served_unfolded_to(Some(requester))))
 }
 
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
+async fn bundle_thread_for(&self, requester: Requester<'_>, pdu: &mut Pdu) {
 	if pdu
 		.has_thread_bundle()
 		.log_err()
@@ -132,7 +131,7 @@ async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
 		.flatten()
 		.is_none()
 		|| pdu
-			.remove_thread_latest_transaction_id_unless_sender(sender_user)
+			.remove_thread_latest_transaction_id_unless_sender(requester.user_id)
 			.log_err()
 			.is_err()
 	{
@@ -140,13 +139,13 @@ async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
 		return;
 	}
 
-	let view = self.thread_view(sender_user, pdu).await;
+	let view = self.thread_view(requester.user_id, pdu).await;
 
 	if apply_thread_view(pdu, view).is_none() {
 		return;
 	}
 
-	let own_latest = self.own_thread_latest(sender_user, pdu).await;
+	let own_latest = self.own_thread_latest(requester, pdu).await;
 
 	if apply_own_thread_latest(pdu, own_latest).is_none() {
 		return;
@@ -155,7 +154,7 @@ async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
 	let participated = self
 		.services
 		.threads
-		.user_participated(pdu.event_id(), sender_user)
+		.user_participated(pdu.event_id(), requester.user_id)
 		.await;
 
 	let participation = pdu
@@ -166,7 +165,8 @@ async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
 		return;
 	}
 
-	self.erase_thread_latest(sender_user, pdu).await;
+	self.erase_thread_latest(requester.user_id, pdu)
+		.await;
 
 	let _: Option<()> = self
 		.services
@@ -175,7 +175,7 @@ async fn bundle_thread_for(&self, sender_user: &UserId, pdu: &mut Pdu) {
 		.rooms
 		.relations
 		.bundle_edits
-		.then_async(|| self.bundle_thread_latest_edit(sender_user, pdu))
+		.then_async(|| self.bundle_thread_latest_edit(requester, pdu))
 		.await;
 }
 
@@ -283,11 +283,11 @@ fn apply_thread_view(pdu: &mut Pdu, view: Option<(usize, Option<Pdu>)>) -> Optio
 /// ID (MSC4140).
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
-async fn own_thread_latest(&self, sender_user: &UserId, pdu: &Pdu) -> Result<Option<Pdu>> {
+async fn own_thread_latest(&self, requester: Requester<'_>, pdu: &Pdu) -> Result<Option<Pdu>> {
 	let Some((event_id, _)) = pdu
 		.thread_latest_event()
 		.log_err()?
-		.filter(|(_, sender)| sender.eq(sender_user))
+		.filter(|(_, sender)| sender.eq(requester.user_id))
 	else {
 		return Ok(None);
 	};
@@ -295,7 +295,7 @@ async fn own_thread_latest(&self, sender_user: &UserId, pdu: &Pdu) -> Result<Opt
 	self.services
 		.timeline
 		.get_pdu(&event_id)
-		.map_ok(|latest| latest.served_unfolded_to(Some(sender_user)))
+		.map_ok(|latest| latest.served_unfolded_to(Some(requester)))
 		.map_ok(Some)
 		.await
 		.log_err()
@@ -452,7 +452,7 @@ fn drop_thread_bundle(pdu: &mut Pdu) { pdu.remove_thread_bundle().log_err().ok()
 /// stay in their pruned form.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-async fn bundle_thread_latest_edit(&self, sender_user: &UserId, pdu: &mut Pdu) {
+async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pdu) {
 	let identity = pdu.thread_latest_event().log_err();
 
 	let Some((event_id, _)) = thread_result_or_drop(pdu, identity).flatten() else {
@@ -463,7 +463,7 @@ async fn bundle_thread_latest_edit(&self, sender_user: &UserId, pdu: &mut Pdu) {
 		.services
 		.timeline
 		.get_pdu(&event_id)
-		.map_ok(|latest| latest.served_unfolded_to(Some(sender_user)))
+		.map_ok(|latest| latest.served_unfolded_to(Some(requester)))
 		.await
 		.log_err();
 
@@ -474,27 +474,26 @@ async fn bundle_thread_latest_edit(&self, sender_user: &UserId, pdu: &mut Pdu) {
 	if self
 		.services
 		.state_accessor
-		.erased_for(sender_user, &latest_event)
+		.erased_for(requester.user_id, &latest_event)
 		.await
 	{
 		return;
 	}
 
-	let Some(mut replacement_event) = self.newest_replacement(&latest_event).await else {
+	let Some(replacement_event) = self.newest_replacement(&latest_event).await else {
 		return;
 	};
 
 	if self
 		.services
 		.state_accessor
-		.erased_for(sender_user, &replacement_event)
+		.erased_for(requester.user_id, &replacement_event)
 		.await
 	{
 		return;
 	}
 
-	replacement_event.remove_private_unless_sender(Some(sender_user));
-
+	let replacement_event = replacement_event.without_private_unless_sender(Some(requester));
 	let replacement = latest_event
 		.set_replacement_bundle(&replacement_event.into_format())
 		.log_err();

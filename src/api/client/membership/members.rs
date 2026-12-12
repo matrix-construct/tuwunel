@@ -29,10 +29,11 @@ pub(crate) async fn get_member_events_route(
 	body: RumaInline<get_member_events::v3::Request>,
 ) -> Result<get_member_events::v3::Response> {
 	let denied = "You aren't a member of the room and weren't previously a member of the room.";
+	let requester = body.requester();
 
 	if !services
 		.state_accessor
-		.user_can_see_state_events(body.sender_user(), &body.room_id)
+		.user_can_see_state_events(requester.user_id, &body.room_id)
 		.await
 	{
 		return Err!(Request(Forbidden("{denied}")));
@@ -47,7 +48,7 @@ pub(crate) async fn get_member_events_route(
 
 	let state = services
 		.state_accessor
-		.user_visible_state(body.sender_user(), &body.room_id, at)
+		.user_visible_state(requester.user_id, &body.room_id, at)
 		.map(|result| result?.ok_or_else(|| err!(Request(Forbidden("{denied}")))))
 		.await?;
 
@@ -70,7 +71,7 @@ pub(crate) async fn get_member_events_route(
 					.is_ok_and(membership_filter)
 			})
 			.map(Event::into_pdu)
-			.map(|pdu| pdu.served_unfolded_to(Some(body.sender_user())))
+			.map(|pdu| pdu.served_unfolded_to(Some(requester)))
 			.map(Event::into_format)
 			.collect()
 			.await,

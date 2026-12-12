@@ -30,7 +30,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::{
 	Services,
@@ -73,7 +73,7 @@ pub(super) struct UserMetadataParams<'a> {
 #[expect(clippy::too_many_arguments)]
 pub(super) async fn gather_room_metadata(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	room_id: &RoomId,
 	since: u64,
 	next_batch: u64,
@@ -137,10 +137,10 @@ pub(super) async fn gather_room_metadata(
 	let timeline_changed = last_timeline_count.into_unsigned() > since;
 	let read_sticky = timeline_changed || since == 0;
 	let load_sticky =
-		|since| load_sticky_events(services, sender_user, room_id, since, next_batch, now);
+		|since| load_sticky_events(services, requester, room_id, since, next_batch, now);
 
 	let sticky = timeline_changed
-		.then_async(|| joined_since(services, room_id, sender_user, since))
+		.then_async(|| joined_since(services, room_id, requester.user_id, since))
 		.map(Option::unwrap_or_default)
 		.then(async |joined| {
 			let sticky_since = if joined { 0 } else { since };
@@ -158,7 +158,7 @@ pub(super) async fn gather_room_metadata(
 		.filter_map(async |(read_user, _, edu)| {
 			services
 				.users
-				.user_is_ignored(read_user, sender_user)
+				.user_is_ignored(read_user, requester.user_id)
 				.await
 				.or_some((read_user.to_owned(), edu))
 		})

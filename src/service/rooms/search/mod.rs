@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use futures::{Stream, StreamExt};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, RoomId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, RoomId,
 	api::client::search::search_events::v3::Criteria,
 	events::{TimelineEventType, room::topic::RoomTopicEventContent},
 	serde::Raw,
@@ -20,7 +20,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Map, Txn, keyval::Val};
 use tuwunel_matrix::{
-	PduCount,
+	PduCount, Requester,
 	event::{Event, Matches},
 };
 
@@ -53,12 +53,25 @@ struct Body<'a> {
 	body: Cow<'a, str>,
 }
 
+/// One room's full-text search, as one requester runs it.
+///
+/// Visibility is judged per requester, so `search_pdus` serves no hit to a
+/// query without one; `before` pages back through the hits.
 #[derive(Clone, Debug)]
 pub struct RoomQuery<'a> {
+	/// Room whose events are searched.
 	pub room_id: &'a RoomId,
-	pub user_id: Option<&'a UserId>,
+
+	/// Requester, who sees only the hits visible to it and keeps the unsigned
+	/// fields private to its own events.
+	pub requester: Option<Requester<'a>>,
+
+	/// Search term and event filter.
 	pub criteria: &'a Criteria,
+
+	/// Most hits the returned page holds.
 	pub limit: usize,
+
 	/// Exclusive upper count bound for the returned page.
 	pub before: Option<PduCount>,
 }
@@ -209,11 +222,11 @@ pub async fn search_pdus<'a>(
 		.wide_filter_map(async |(count, pdu)| {
 			self.services
 				.state_accessor
-				.user_can_see_event(query.user_id?, &pdu)
+				.user_can_see_event(query.requester?.user_id, &pdu)
 				.await
 				.then_some((count, pdu))
 		})
-		.map(|(count, pdu)| (count, pdu.without_private_unless_sender(query.user_id)))
+		.map(|(count, pdu)| (count, pdu.without_private_unless_sender(query.requester)))
 		.take(query.limit);
 
 	Ok((count, pdus))

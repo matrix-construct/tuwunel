@@ -10,7 +10,10 @@ use ruma::{
 		Direction,
 		client::relations::{
 			get_relating_events::{self, v1::Response},
-			get_relating_events_with_rel_type, get_relating_events_with_rel_type_and_event_type,
+			get_relating_events_with_rel_type::{self, v1::Response as RelTypeResponse},
+			get_relating_events_with_rel_type_and_event_type::{
+				self, v1::Response as RelTypeAndEventTypeResponse,
+			},
 		},
 	},
 	events::{TimelineEventType, relation::RelationType},
@@ -27,7 +30,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	event::{Event, RelationTypeEqual},
-	pdu::{Pdu, PduCount, PduId},
+	pdu::{Pdu, PduCount, PduId, Requester},
 };
 use tuwunel_service::{Services, rooms::pdu_metadata::RequesterQuery};
 
@@ -49,6 +52,23 @@ enum Access {
 	WorldReadable,
 }
 
+/// One relations request, whichever of the three routes it arrived on.
+///
+/// The less specific routes leave the event-type filter, or both filters,
+/// unset.
+struct Pagination<'a> {
+	requester: Requester<'a>,
+	room_id: &'a RoomId,
+	target: &'a EventId,
+	filter_event_type: Option<&'a TimelineEventType>,
+	filter_rel_type: Option<&'a RelationType>,
+	from: Option<&'a str>,
+	to: Option<&'a str>,
+	limit: Option<UInt>,
+	recurse: bool,
+	dir: Direction,
+}
+
 // Matrix v1.10 recommends traversing at least 3 levels of relationships.
 const RECURSION_DEPTH: u32 = 3;
 
@@ -56,54 +76,56 @@ const RECURSION_DEPTH: u32 = 3;
 pub(crate) async fn get_relating_events_with_rel_type_and_event_type_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_relating_events_with_rel_type_and_event_type::v1::Request>,
-) -> Result<get_relating_events_with_rel_type_and_event_type::v1::Response> {
-	paginate_relations_with_filter(
-		&services,
-		body.sender_user(),
-		&body.room_id,
-		&body.event_id,
-		body.event_type.clone().into(),
-		body.rel_type.clone().into(),
-		body.from.as_deref(),
-		body.to.as_deref(),
-		body.limit,
-		body.recurse,
-		body.dir,
-	)
-	.await
-	.map(|res| get_relating_events_with_rel_type_and_event_type::v1::Response {
-		chunk: res.chunk,
-		next_batch: res.next_batch,
-		prev_batch: res.prev_batch,
-		recursion_depth: res.recursion_depth,
-	})
+) -> Result<RelTypeAndEventTypeResponse> {
+	let pagination = Pagination {
+		requester: body.requester(),
+		room_id: &body.room_id,
+		target: &body.event_id,
+		filter_event_type: Some(&body.event_type),
+		filter_rel_type: Some(&body.rel_type),
+		from: body.from.as_deref(),
+		to: body.to.as_deref(),
+		limit: body.limit,
+		recurse: body.recurse,
+		dir: body.dir,
+	};
+
+	paginate_relations_with_filter(&services, pagination)
+		.await
+		.map(|res| RelTypeAndEventTypeResponse {
+			chunk: res.chunk,
+			next_batch: res.next_batch,
+			prev_batch: res.prev_batch,
+			recursion_depth: res.recursion_depth,
+		})
 }
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/relations/{eventId}/{relType}`
 pub(crate) async fn get_relating_events_with_rel_type_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_relating_events_with_rel_type::v1::Request>,
-) -> Result<get_relating_events_with_rel_type::v1::Response> {
-	paginate_relations_with_filter(
-		&services,
-		body.sender_user(),
-		&body.room_id,
-		&body.event_id,
-		None,
-		body.rel_type.clone().into(),
-		body.from.as_deref(),
-		body.to.as_deref(),
-		body.limit,
-		body.recurse,
-		body.dir,
-	)
-	.await
-	.map(|res| get_relating_events_with_rel_type::v1::Response {
-		chunk: res.chunk,
-		next_batch: res.next_batch,
-		prev_batch: res.prev_batch,
-		recursion_depth: res.recursion_depth,
-	})
+) -> Result<RelTypeResponse> {
+	let pagination = Pagination {
+		requester: body.requester(),
+		room_id: &body.room_id,
+		target: &body.event_id,
+		filter_event_type: None,
+		filter_rel_type: Some(&body.rel_type),
+		from: body.from.as_deref(),
+		to: body.to.as_deref(),
+		limit: body.limit,
+		recurse: body.recurse,
+		dir: body.dir,
+	};
+
+	paginate_relations_with_filter(&services, pagination)
+		.await
+		.map(|res| RelTypeResponse {
+			chunk: res.chunk,
+			next_batch: res.next_batch,
+			prev_batch: res.prev_batch,
+			recursion_depth: res.recursion_depth,
+		})
 }
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/relations/{eventId}`
@@ -111,23 +133,22 @@ pub(crate) async fn get_relating_events_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_relating_events::v1::Request>,
 ) -> Result<Response> {
-	paginate_relations_with_filter(
-		&services,
-		body.sender_user(),
-		&body.room_id,
-		&body.event_id,
-		None,
-		None,
-		body.from.as_deref(),
-		body.to.as_deref(),
-		body.limit,
-		body.recurse,
-		body.dir,
-	)
-	.await
+	let pagination = Pagination {
+		requester: body.requester(),
+		room_id: &body.room_id,
+		target: &body.event_id,
+		filter_event_type: None,
+		filter_rel_type: None,
+		from: body.from.as_deref(),
+		to: body.to.as_deref(),
+		limit: body.limit,
+		recurse: body.recurse,
+		dir: body.dir,
+	};
+
+	paginate_relations_with_filter(&services, pagination).await
 }
 
-#[expect(clippy::too_many_arguments)]
 #[tracing::instrument(
 	name = "relations",
 	level = "debug",
@@ -136,17 +157,20 @@ pub(crate) async fn get_relating_events_route(
 )]
 async fn paginate_relations_with_filter(
 	services: &Services,
-	sender_user: &UserId,
-	room_id: &RoomId,
-	target: &EventId,
-	filter_event_type: Option<TimelineEventType>,
-	filter_rel_type: Option<RelationType>,
-	from: Option<&str>,
-	to: Option<&str>,
-	limit: Option<UInt>,
-	recurse: bool,
-	dir: Direction,
+	Pagination {
+		requester,
+		room_id,
+		target,
+		filter_event_type,
+		filter_rel_type,
+		from,
+		to,
+		limit,
+		recurse,
+		dir,
+	}: Pagination<'_>,
 ) -> Result<Response> {
+	let sender_user = requester.user_id;
 	let recursion_depth = recurse.then(|| UInt::from(RECURSION_DEPTH));
 	let from: Option<PduCount> = from.map(str::parse).transpose()?;
 
@@ -181,12 +205,8 @@ async fn paginate_relations_with_filter(
 
 	let filter = |(count, pdu): &(PduCount, Pdu)| {
 		matches!(count, PduCount::Normal(_))
-			&& filter_event_type
-				.as_ref()
-				.is_none_or(|kind| kind == pdu.kind())
-			&& filter_rel_type
-				.as_ref()
-				.is_none_or(|rel_type| rel_type.relation_type_equal(pdu))
+			&& filter_event_type.is_none_or(|kind| kind == pdu.kind())
+			&& filter_rel_type.is_none_or(|rel_type| rel_type.relation_type_equal(pdu))
 	};
 
 	// MSC4492: a backward page includes the event at its `from` token.
@@ -196,7 +216,7 @@ async fn paginate_relations_with_filter(
 		from: from.map(|from| from.walk_from(dir)),
 		to: to.map(|to| to.walk_to(dir)),
 		dir,
-		user_id: sender_user,
+		requester,
 		ignored: ignored.as_ref(),
 	};
 
@@ -223,7 +243,7 @@ async fn paginate_relations_with_filter(
 		})
 		.take(limit)
 		.wide_then(async |(count, pdu)| {
-			let pdu = served(services, sender_user, access, pdu).await;
+			let pdu = served(services, requester, access, pdu).await;
 
 			(count, pdu)
 		})
@@ -349,7 +369,7 @@ async fn visible_to(
 /// relation requires fails, the relation is withheld.
 async fn served(
 	services: &Services,
-	sender_user: &UserId,
+	requester: Requester<'_>,
 	access: Access,
 	pdu: Pdu,
 ) -> Option<Pdu> {
@@ -357,12 +377,12 @@ async fn served(
 
 	match access {
 		| Access::Room => metadata
-			.bundle_aggregations(sender_user, pdu)
+			.bundle_aggregations(requester, pdu)
 			.await
 			.into(),
 
 		| Access::WorldReadable => metadata
-			.unbundled(sender_user, pdu)
+			.unbundled(requester, pdu)
 			.await
 			.inspect_err(|error| warn!(%error, "Erasure prune failed; relation withheld."))
 			.ok(),

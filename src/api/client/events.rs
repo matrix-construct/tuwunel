@@ -38,7 +38,8 @@ pub(crate) async fn events_route(
 	State(services): State<crate::State>,
 	body: RumaInline<Request>,
 ) -> Result<Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 
 	let room_id = body.room_id.as_ref();
 
@@ -94,7 +95,7 @@ pub(crate) async fn events_route(
 
 		let window = services
 			.timeline
-			.pdus(Some(sender_user), room_id, Some(from))
+			.pdus(Some(requester), room_id, Some(from))
 			.ready_filter_map(Result::ok)
 			.ready_take_while(|(count, _)| PduCount::Normal(next_batch).ge(count));
 

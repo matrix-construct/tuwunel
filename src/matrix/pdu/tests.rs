@@ -1,5 +1,5 @@
 use ruma::{
-	CanonicalJsonObject, RoomVersionId,
+	CanonicalJsonObject, RoomVersionId, UserId,
 	api::{
 		Direction::{Backward, Forward},
 		error::ErrorKind,
@@ -18,7 +18,7 @@ use serde_json::{
 };
 use tuwunel_core::Error;
 
-use super::{Content, Count, DELAY_ID, Pdu, Unsigned, into_outgoing_federation};
+use super::{Content, Count, DELAY_ID, Pdu, Requester, Unsigned, into_outgoing_federation};
 use crate::{
 	Event,
 	event::{STICKY_KEY, STICKY_TTL_KEY, Sticky},
@@ -1014,13 +1014,15 @@ fn reject_duplicate_thread_bundle_sibling() {
 #[test]
 fn private_removal_keeps_other_unsigned_fields() {
 	let unsigned = json!({ "age": 1, "transaction_id": "secret", DELAY_ID: "syd_secret" });
-	let pdu =
-		member_pdu(&unsigned).without_private_unless_sender(Some(user_id!("@bob:example.com")));
+	let bob = device_less(user_id!("@bob:example.com"));
+	let pdu = member_pdu(&unsigned).without_private_unless_sender(Some(bob));
 
 	let unsigned = pdu.unsigned.expect("unsigned kept");
 
 	assert_eq!(unsigned.json().get(), r#"{"age":1}"#, "removal changed the other fields");
 }
+
+fn device_less(user_id: &UserId) -> Requester<'_> { Requester { user_id, device_id: None } }
 
 #[test]
 fn delay_id_is_served_to_its_sender_only() {
@@ -1039,8 +1041,8 @@ fn served_to_its_sender_only(unsigned: &serde_json::Value) {
 		serde_json::from_str::<serde_json::Value>(unsigned.json().get()).expect("valid unsigned")
 	};
 
-	let sender = served(Some(user_id!("@alice:example.com")));
-	let other = served(Some(user_id!("@bob:example.com")));
+	let sender = served(Some(device_less(user_id!("@alice:example.com"))));
+	let other = served(Some(device_less(user_id!("@bob:example.com"))));
 	let nobody = served(None);
 
 	assert_eq!(&sender, unsigned, "the sender lost the delay ID");
@@ -1050,7 +1052,7 @@ fn served_to_its_sender_only(unsigned: &serde_json::Value) {
 
 #[test]
 fn private_removal_drops_unparsable_unsigned() {
-	let requester = Some(user_id!("@bob:example.com"));
+	let requester = Some(device_less(user_id!("@bob:example.com")));
 	let unparsable = [
 		r#""transaction_id""#,
 		r#"["org.matrix.msc4140.delay_id", "syd_secret"]"#,

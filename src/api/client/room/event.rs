@@ -17,7 +17,8 @@ pub(crate) async fn get_room_event_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_room_event::v3::Request>,
 ) -> Result<get_room_event::v3::Response> {
-	let sender_user = body.sender_user();
+	let requester = body.requester();
+	let sender_user = requester.user_id;
 	let event_id = &body.event_id;
 	let room_id = &body.room_id;
 
@@ -74,7 +75,7 @@ pub(crate) async fn get_room_event_route(
 		return Err!(Request(NotFound("Event not found.")));
 	}
 
-	if is_ignored_pdu(&services, &event, body.sender_user()).await {
+	if is_ignored_pdu(&services, &event, sender_user).await {
 		return Err!(HttpJson(NOT_FOUND, {
 			"errcode": "M_SENDER_IGNORED",
 			"error": "You have ignored the user that sent this event",
@@ -88,7 +89,7 @@ pub(crate) async fn get_room_event_route(
 		.sticky
 		.strip_unaccepted(event)
 		.await
-		.served_to(Some(sender_user));
+		.served_to(Some(requester));
 
 	let encrypted = services
 		.state_accessor
@@ -98,7 +99,7 @@ pub(crate) async fn get_room_event_route(
 	let event = with_membership(&services, event, sender_user, encrypted).await;
 	let event = services
 		.pdu_metadata
-		.bundle_aggregations(sender_user, event)
+		.bundle_aggregations(requester, event)
 		.await;
 
 	Ok(get_room_event::v3::Response { event: event.into_format() })
