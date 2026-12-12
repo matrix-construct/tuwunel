@@ -74,6 +74,7 @@ pub struct Turn {
 	/// `turn.secret` is not used.
 	///
 	/// reloadable: yes
+	/// default: ""
 	/// legacy: turn_username
 	#[serde(default)]
 	pub username: String,
@@ -83,6 +84,7 @@ pub struct Turn {
 	///
 	/// display: sensitive
 	/// reloadable: yes
+	/// default: ""
 	/// legacy: turn_password
 	#[serde(default)]
 	pub password: String,
@@ -110,7 +112,6 @@ pub struct Turn {
 	/// display: sensitive
 	/// reloadable: yes
 	/// legacy: turn_secret
-	#[serde(default)]
 	pub secret: Option<String>,
 
 	/// Reads the TURN shared secret from a file.

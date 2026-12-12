@@ -100,12 +100,14 @@
 #
 #proxy = "none"
 
-# Arbitrary argument vector for integration testing. Functionality in the
-# server is altered or informed for the requirements of integration tests.
+# Arbitrary argument vector for integration testing.
+#
+# Functionality in the server is altered or informed for the requirements
+# of integration tests.
 # - "smoke" performs a shutdown after startup admin commands rather than
 #   hanging on client handling.
 #
-#test = false
+#test = []
 
 # Indicates the server has started in maintenance mode. Historically
 # maintenance mode has been enabled by the command line argument
@@ -6385,14 +6387,14 @@
 #
 # reloadable: yes
 #
-#username = false
+#username = ""
 
 # Supplies a static TURN password when the recommended shared secret
 # `turn.secret` is not used.
 #
 # reloadable: yes
 #
-#password = false
+#password = ""
 
 # Lists TURN server URIs.
 #
@@ -6412,7 +6414,7 @@
 #
 # reloadable: yes
 #
-#secret = false
+#secret =
 
 # Reads the TURN shared secret from a file.
 #

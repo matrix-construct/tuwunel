@@ -318,12 +318,15 @@ pub struct Config {
 	#[serde(default)]
 	pub rate_limiting: RateLimits,
 
-	/// Arbitrary argument vector for integration testing. Functionality in the
-	/// server is altered or informed for the requirements of integration tests.
+	/// Arbitrary argument vector for integration testing.
+	///
+	/// Functionality in the server is altered or informed for the requirements
+	/// of integration tests.
 	/// - "smoke" performs a shutdown after startup admin commands rather than
 	///   hanging on client handling.
 	///
 	/// display: hidden
+	/// default: []
 	#[serde(default)]
 	pub test: BTreeSet<String>,
 
