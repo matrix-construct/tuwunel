@@ -178,20 +178,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader
-		.send(
-			&room,
-			"m.reaction",
-			"t3",
-			&json!({
-				"m.relates_to": {
-					"rel_type": "m.annotation",
-					"event_id": mine,
-					"key": "👍",
-				},
-			}),
-		)
-		.await?;
+	reader.react(&room, &mine, "t3").await?;
 
 	if notified(services, &author, &room, baseline.saturating_add(1)).await {
 		return Err!("a reaction notified while push.msc3664_related_event_match was off");

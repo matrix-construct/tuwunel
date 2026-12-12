@@ -37,7 +37,13 @@ use tuwunel_service::{
 	sending::{Destination, SendingEvent},
 };
 
-use self::stub::{Stub, parse, recv_txn, register, serve};
+use self::{
+	rules::{legacy_actions, private_unsigned_unmatched},
+	stub::{Stub, parse, recv_txn, register, serve},
+};
+
+#[path = "pusher_notify/rules.rs"]
+mod rules;
 
 #[path = "appservice/stub.rs"]
 mod stub;
@@ -355,8 +361,7 @@ async fn verify_badge_recovery(services: &Services, recovery: &mut BadgeRecovery
 		return Err!("recovered badge notification hit unexpected path {path}");
 	}
 
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("recovered badge notification body was not json: {e}"))?;
+	let body = decoded(&body, "recovered badge notification")?;
 
 	let recovered = notification(&body)?;
 
@@ -398,8 +403,7 @@ async fn verify_badge_recovery(services: &Services, recovery: &mut BadgeRecovery
 		return Err!("barrier badge notification hit unexpected path {path}");
 	}
 
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("barrier badge notification body was not json: {e}"))?;
+	let body = decoded(&body, "barrier badge notification")?;
 
 	assert_eq!(notification(&body)?.get("counts"), Some(&json!({"unread": 1})));
 
@@ -409,6 +413,10 @@ async fn verify_badge_recovery(services: &Services, recovery: &mut BadgeRecovery
 			Err!("stub gateway channel closed after badge recovery"),
 		| Ok(_) => Err!("stale badge wake produced a duplicate notification"),
 	}
+}
+
+fn decoded(body: &[u8], what: &str) -> Result<Value> {
+	serde_json::from_slice(body).map_err(|e| err!("{what} body was not json: {e}"))
 }
 
 async fn verify_push_retry(services: &Services, retry: &mut PushRetry) -> Result {
@@ -592,8 +600,7 @@ async fn verify_badge_retry(services: &Services) -> Result {
 }
 
 fn captured_unread_count(body: &[u8], case: &str) -> Result<u64> {
-	let body: Value =
-		serde_json::from_slice(body).map_err(|e| err!("{case} body was not json: {e}"))?;
+	let body = decoded(body, case)?;
 
 	notification(&body)?
 		.get("counts")
@@ -726,6 +733,7 @@ async fn run_cases(services: &Services) -> Result {
 	rejected_pushkey_removed(&fixture).await?;
 	foreign_rejected_key_noop(&fixture).await?;
 	legacy_actions(&fixture).await?;
+	private_unsigned_unmatched(&fixture).await?;
 	counts_only_delivery(&fixture, &room_id, &other_room_id).await?;
 	account_wide_count_delivery(&fixture, &room_id).await?;
 	badge_count_opt_out(&fixture).await?;
@@ -735,6 +743,10 @@ async fn run_cases(services: &Services) -> Result {
 }
 
 fn message_event(room_id: &str, event_id: &str) -> Result<Pdu> {
+	message_event_with(room_id, event_id, &Value::Null)
+}
+
+fn message_event_with(room_id: &str, event_id: &str, unsigned: &Value) -> Result<Pdu> {
 	serde_json::from_value(json!({
 		"type": "m.room.message",
 		"content": { "msgtype": "m.text", "body": "hello world" },
@@ -746,6 +758,7 @@ fn message_event(room_id: &str, event_id: &str) -> Result<Pdu> {
 		"origin_server_ts": 1_838_188_000,
 		"depth": 12,
 		"hashes": { "sha256": "thishashcoversallfieldsincasethisisredacted" },
+		"unsigned": unsigned,
 	}))
 	.map_err(|e| err!("invalid test pdu: {e}"))
 }
@@ -963,49 +976,6 @@ async fn foreign_rejected_key_noop(fixture: &Fixture<'_>) -> Result {
 		.map_err(|_| err!("pusher was removed for a foreign rejected key"))
 }
 
-async fn legacy_actions(fixture: &Fixture<'_>) -> Result {
-	let pushkey = "pk-legacy-actions";
-	let config = StubPusherConfig::new(r#"{"rejected":[]}"#);
-	let (pusher, _action, mut rx, _stub) = stub_pusher(fixture, pushkey, config).await?;
-
-	let notify_ruleset = legacy_ruleset(&json!(["notify", "dont_notify"]))?;
-
-	fixture
-		.services
-		.pusher
-		.send_push_notice(fixture.user, &pusher, &notify_ruleset, fixture.pdu)
-		.await?;
-
-	let (_path, body) = recv(&mut rx).await?;
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("legacy-action notification body was not json: {e}"))?;
-
-	expect_str(notification(&body)?, "event_id", EVENT_ID)?;
-
-	let quiet_ruleset = legacy_ruleset(&json!(["dont_notify", "coalesce"]))?;
-
-	fixture
-		.services
-		.pusher
-		.send_push_notice(fixture.user, &pusher, &quiet_ruleset, fixture.pdu)
-		.await?;
-
-	expect_quiescent(&mut rx, "quiet legacy actions")
-}
-
-fn legacy_ruleset(actions: &Value) -> Result<Ruleset> {
-	serde_json::from_value(json!({
-		"override": [{
-			"rule_id": "tuwunel.test.legacy",
-			"default": false,
-			"enabled": true,
-			"conditions": [],
-			"actions": actions,
-		}],
-	}))
-	.map_err(|e| err!("invalid test ruleset: {e}"))
-}
-
 async fn counts_only_delivery(
 	fixture: &Fixture<'_>,
 	room_id: &RoomId,
@@ -1096,8 +1066,7 @@ async fn badge_count_opt_out(fixture: &Fixture<'_>) -> Result {
 		return Err!("badge opt-out notification hit unexpected path {path}");
 	}
 
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("badge opt-out notification body was not json: {e}"))?;
+	let body = decoded(&body, "badge opt-out notification")?;
 
 	expect_absent(notification(&body)?, "counts")?;
 
@@ -1144,8 +1113,7 @@ async fn badge_delivery_memo(fixture: &Fixture<'_>, room_id: &RoomId) -> Result 
 	refresh().await?;
 
 	let (_, body) = recv(&mut rx).await?;
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("first memo delivery body was not json: {e}"))?;
+	let body = decoded(&body, "first memo delivery")?;
 
 	assert_eq!(notification(&body)?.get("counts"), Some(&json!({"unread": 0})));
 
@@ -1161,8 +1129,7 @@ async fn badge_delivery_memo(fixture: &Fixture<'_>, room_id: &RoomId) -> Result 
 	refresh().await?;
 
 	let (_, body) = recv(&mut rx).await?;
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("changed memo delivery body was not json: {e}"))?;
+	let body = decoded(&body, "changed memo delivery")?;
 
 	assert_eq!(notification(&body)?.get("counts"), Some(&json!({"unread": 3})));
 
@@ -1333,8 +1300,7 @@ async fn deliver(
 
 	let (path, body) = recv(&mut rx).await?;
 
-	let body = serde_json::from_slice(&body)
-		.map_err(|e| err!("push notification body was not json: {e}"))?;
+	let body = decoded(&body, "push notification")?;
 
 	Ok((path, body))
 }
@@ -1408,8 +1374,7 @@ async fn recv(rx: &mut CaptureRx) -> Result<CapturedRequest> {
 }
 
 fn captured_event_id(body: &[u8]) -> Result<OwnedEventId> {
-	let body: Value = serde_json::from_slice(body)
-		.map_err(|e| err!("queued push notification body was not json: {e}"))?;
+	let body = decoded(body, "queued push notification")?;
 
 	let event_id = notification(&body)?
 		.get("event_id")

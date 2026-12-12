@@ -16,6 +16,7 @@ use super::{
 	redact::copy,
 	sticky::{STICKY_KEY, STICKY_TTL_KEY, nested_remaining},
 };
+use crate::pdu::PRIVATE_UNSIGNED;
 
 /// Owns an event for conversion into a Ruma event envelope.
 ///
@@ -87,23 +88,51 @@ impl<E: Event> From<Owned<E>> for Raw<AnySyncTimelineEvent> {
 
 impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnySyncTimelineEvent> {
 	fn from(Ref(event, now): Ref<'a, E>) -> Self {
-		let (redacts, content) = copy(event);
-		let members: [JsonMember<_>; _] = [
-			("content", Some(content.json().into())),
-			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
-			("origin_server_ts", Some(event.origin_server_ts().get().into())),
-			("redacts", redacts.map(|e| e.as_str().into())),
-			("sender", Some(event.sender().as_str().into())),
-			("state_key", event.state_key().map(Into::into)),
-			("type", Some(event.event_type().to_string().into())),
-			("unsigned", sync_unsigned(event, now)),
-		];
-
-		to_raw_value(&JsonMembers(&members))
-			.map(Self::from_json)
-			.expect("Failed to serialize Event value")
+		sync_timeline(event, sync_unsigned(event, now))
 	}
+}
+
+/// Serializes the sync timeline form push rule conditions evaluate.
+///
+/// The unsigned fields private to the event's sender are left out whoever owns
+/// the rule, so no condition can match them; the rest of `unsigned` stays.
+pub(super) fn to_push_format<E: Event>(event: &E) -> Raw<AnySyncTimelineEvent> {
+	sync_timeline(event, sync_unsigned(event, None).map(without_private))
+}
+
+fn sync_timeline<E: Event>(
+	event: &E,
+	unsigned: Option<CanonicalJsonValue>,
+) -> Raw<AnySyncTimelineEvent> {
+	let (redacts, content) = copy(event);
+	let content = content.json().into();
+	let event_id = event.event_id().as_str().into();
+	let origin_server_ts = event.origin_server_ts().get().into();
+	let sender = event.sender().as_str().into();
+	let event_type = event.event_type().to_string().into();
+	let members: [JsonMember<_>; _] = [
+		("content", Some(content)),
+		("event_id", Some(event_id)),
+		(STICKY_KEY, sticky_object(event)),
+		("origin_server_ts", Some(origin_server_ts)),
+		("redacts", redacts.map(|e| e.as_str().into())),
+		("sender", Some(sender)),
+		("state_key", event.state_key().map(Into::into)),
+		("type", Some(event_type)),
+		("unsigned", unsigned),
+	];
+
+	to_raw_value(&JsonMembers(&members))
+		.map(Raw::from_json)
+		.expect("Failed to serialize Event value")
+}
+
+fn without_private(mut unsigned: CanonicalJsonValue) -> CanonicalJsonValue {
+	if let CanonicalJsonValue::Object(object) = &mut unsigned {
+		object.retain(|key, _| !PRIVATE_UNSIGNED.contains(&key.as_str()));
+	}
+
+	unsigned
 }
 
 fn sync_unsigned<E: Event>(event: &E, now: Option<u64>) -> Option<CanonicalJsonValue> {

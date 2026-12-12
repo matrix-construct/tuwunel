@@ -109,7 +109,7 @@ pub(crate) async fn send_message_event_route(
 	let pdu = PduBuilder {
 		event_type: body.event_type.clone().into(),
 		content,
-		unsigned: txnid_unsigned(&body.txn_id).into(),
+		unsigned: txnid_unsigned(&body.txn_id, sender_device).into(),
 		timestamp: appservice_info.and(body.timestamp),
 		redacts,
 		sticky,

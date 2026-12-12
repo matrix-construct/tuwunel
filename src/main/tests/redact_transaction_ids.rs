@@ -4,15 +4,16 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
-	ruma::{EventId, TransactionId},
+	ruma::{EventId, RoomId, TransactionId, UserId},
 };
 use tuwunel_service::{
 	Services,
 	transaction_ids::{RoomScope, RoomTxn},
+	users::NewDevice,
 };
 
 use self::{
-	client::{Client, register},
+	client::{Client, field, register},
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
@@ -47,7 +48,13 @@ mod redact;
 mod room_event;
 
 const TOKEN: &str = "redact-transaction-ids-author-token-0";
+const SECOND_TOKEN: &str = "redact-transaction-ids-author-token-1";
 const MEMBER_TOKEN: &str = "redact-transaction-ids-member-token-0";
+
+/// The unsigned key recording the sending device.
+///
+/// No reply may carry it, not even one to the device it names.
+const SENDER_DEVICE: &str = "org.tuwunel.device_id";
 
 // The redaction and the later send share this transaction ID on purpose.
 const TXN_ID: &str = "redact";
@@ -116,10 +123,22 @@ async fn exercise(services: &Services, base: &str) -> Result {
 }
 
 async fn readers(services: &Services, base: &str) -> Result {
-	register(services, "author", TOKEN).await?;
+	let author_id = register(services, "author", TOKEN).await?;
+
 	register(services, "member", MEMBER_TOKEN).await?;
 
+	let second_device = NewDevice {
+		access_token: Some(SECOND_TOKEN),
+		..Default::default()
+	};
+
+	services
+		.users
+		.create_device(&author_id, second_device)
+		.await?;
+
 	let author = Client { services, base, token: TOKEN };
+	let second = Client { services, base, token: SECOND_TOKEN };
 	let member = Client { services, base, token: MEMBER_TOKEN };
 	let room = author
 		.create_room(&json!({"preset": "public_chat"}))
@@ -145,18 +164,22 @@ async fn readers(services: &Services, base: &str) -> Result {
 		let event = author.event(&room, event_id).await?;
 
 		assert_eq!(event["unsigned"]["transaction_id"], txn, "{event}");
+		assert_unmarked(&event);
 
 		let reply = author.get(&context).await?;
 
 		assert_eq!(reply["event"]["unsigned"]["transaction_id"], txn, "{reply}");
+		assert_unmarked(&reply);
 
-		let event = member.event(&room, event_id).await?;
+		for reader in [&second, &member] {
+			let event = reader.event(&room, event_id).await?;
 
-		assert_stripped(&event, &event, event_id);
+			assert_stripped(&event, &event, event_id);
 
-		let reply = member.get(&context).await?;
+			let reply = reader.get(&context).await?;
 
-		assert_stripped(&reply, &reply["event"], event_id);
+			assert_stripped(&reply, &reply["event"], event_id);
+		}
 	}
 
 	// A send can return before the runner commits its search rows.
@@ -169,24 +192,128 @@ async fn readers(services: &Services, base: &str) -> Result {
 	let reply = author.post("search", &search).await?;
 
 	assert_eq!(hit(&reply)["unsigned"]["transaction_id"], "message-txn", "{reply}");
+	assert_unmarked(&reply);
 
-	let reply = member.post("search", &search).await?;
+	for reader in [&second, &member] {
+		let reply = reader.post("search", &search).await?;
 
-	assert_stripped(&reply, &hit(&reply), &message);
+		assert_stripped(&reply, &hit(&reply), &message);
+	}
 
 	let reply = member.get("notifications").await?;
 
 	assert_stripped(&reply, &reply["notifications"][0]["event"], &message);
 
-	Ok(())
+	let reply = synced(&author, &author_id).await?;
+
+	assert!(reply.to_string().contains("message-txn"), "{reply}");
+	assert_unmarked(&reply);
+
+	let reply = synced(&second, &author_id).await?;
+	let text = reply.to_string();
+
+	assert!(text.contains(message.as_str()), "{reply}");
+	assert!(!text.contains("transaction_id"), "{reply}");
+	assert_unmarked(&reply);
+
+	push_rules_see_no_marker(&author, &member, &room).await
 }
 
-/// Asserts the reply serves this event and no transaction ID.
+fn assert_unmarked(reply: &Value) {
+	assert!(!reply.to_string().contains(SENDER_DEVICE), "{reply}");
+}
+
+/// Asserts the reply serves this event, no transaction ID and no device marker.
 ///
 /// The whole reply is scanned, so the events served around this one count too.
 fn assert_stripped(reply: &Value, served: &Value, event_id: &EventId) {
 	assert_eq!(served["event_id"], event_id.as_str(), "{reply}");
 	assert!(!reply.to_string().contains("transaction_id"), "{reply}");
+	assert_unmarked(reply);
+}
+
+/// The client's initial sync.
+///
+/// Its timeline is long enough to hold every event the test sends.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn synced(client: &Client<'_>, user_id: &UserId) -> Result<Value> {
+	let filter = json!({ "room": { "timeline": { "limit": 50 } } });
+	let created = client
+		.post(&format!("user/{user_id}/filter"), &filter)
+		.await?;
+
+	client
+		.get(&format!("sync?timeout=0&filter={}", field(&created, "filter_id")?))
+		.await
+}
+
+/// Push rules see neither the device marker nor the other private fields.
+///
+/// The member's rule on the marker would highlight the author's next message if
+/// push conditions saw it; the same rule on a dotted content key, which they do
+/// see, highlights the control.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn push_rules_see_no_marker(
+	author: &Client<'_>,
+	member: &Client<'_>,
+	room: &RoomId,
+) -> Result {
+	let rule = |key: &str| {
+		json!({
+			"conditions": [{ "kind": "event_match", "key": key, "pattern": "*" }],
+			"actions": ["notify", { "set_tweak": "highlight" }],
+		})
+	};
+
+	let marker = rule(r"unsigned.org\.tuwunel\.device_id");
+	let control_rule = rule(r"content.org\.example\.probe");
+
+	member
+		.put("pushrules/global/override/marker", &marker)
+		.await?;
+
+	member
+		.put("pushrules/global/override/control", &control_rule)
+		.await?;
+
+	let message = author
+		.send_text(room, "probe-txn", "probe")
+		.await?;
+
+	let content = json!({ "msgtype": "m.text", "body": "control", "org.example.probe": "on" });
+	let control = author
+		.put_event(&format!("rooms/{room}/send/m.room.message/control-txn"), &content)
+		.await?;
+
+	let reply = member.get("notifications").await?;
+
+	assert_eq!(
+		highlights(&reply, &control),
+		Some(true),
+		"the control did not highlight: {reply}"
+	);
+
+	assert_eq!(highlights(&reply, &message), Some(false), "a push rule saw the marker: {reply}");
+
+	Ok(())
+}
+
+/// Whether the notification of `event_id` highlights.
+///
+/// `None` when the reply holds no notification of it, so a missing push never
+/// reads as a quiet one.
+fn highlights(reply: &Value, event_id: &EventId) -> Option<bool> {
+	let notification = reply["notifications"]
+		.as_array()?
+		.iter()
+		.find(|notification| notification["event"]["event_id"] == event_id.as_str())?;
+
+	let highlight =
+		|action: &Value| action["set_tweak"] == "highlight" && action["value"] != false;
+
+	notification["actions"]
+		.as_array()
+		.map(|actions| actions.iter().any(highlight))
 }
 
 /// A send's retry returns the event ID recorded for its transaction.

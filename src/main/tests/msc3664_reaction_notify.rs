@@ -148,20 +148,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader
-		.send(
-			&room,
-			"m.reaction",
-			"t2",
-			&json!({
-				"m.relates_to": {
-					"rel_type": "m.annotation",
-					"event_id": mine,
-					"key": "👍",
-				},
-			}),
-		)
-		.await?;
+	reader.react(&room, &mine, "t2").await?;
 
 	if notified(services, &author, &room, before.saturating_add(1))
 		.await
@@ -196,20 +183,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader
-		.send(
-			&room,
-			"m.reaction",
-			"t4",
-			&json!({
-				"m.relates_to": {
-					"rel_type": "m.annotation",
-					"event_id": theirs,
-					"key": "👍",
-				},
-			}),
-		)
-		.await?;
+	reader.react(&room, &theirs, "t4").await?;
 
 	// The same rule sees a relation whose target the author did not send, so it
 	// must fall through to the default rule suppressing reactions.
@@ -218,7 +192,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	}
 
 	replies_notify(services, &reader, &author, &room, &mine).await?;
-	cross_room_relations_are_not_followed(services, &writer, &reader, &author, &room).await
+	cross_room_relations_are_not_followed(services, &writer, &reader, &author, &room).await?;
+	private_fields_are_not_matched(services, &writer, &reader, &author, &room).await
 }
 
 async fn old_rulesets_gain_reply(
@@ -370,23 +345,80 @@ async fn cross_room_relations_are_not_followed(
 		.notification_count(author, room)
 		.await;
 
-	reader
-		.send(
-			room,
-			"m.reaction",
-			"t8",
-			&json!({
-				"m.relates_to": {
-					"rel_type": "m.annotation",
-					"event_id": hidden,
-					"key": "👍",
-				},
-			}),
-		)
-		.await?;
+	reader.react(room, &hidden, "t8").await?;
 
 	if notified(services, author, room, baseline.saturating_add(1)).await {
 		return Err!("a relation into another room was followed");
+	}
+
+	Ok(())
+}
+
+/// The related event is matched without its sender's private unsigned fields.
+///
+/// A rule on the related event's device marker must never match. The same rule
+/// on a dotted content key the related event carries highlights, which shows
+/// the escaped key shape matches.
+async fn private_fields_are_not_matched(
+	services: &Services,
+	writer: &Client<'_>,
+	reader: &Client<'_>,
+	author: &UserId,
+	room: &RoomId,
+) -> Result {
+	let rule = |key: &str| {
+		json!({
+			"conditions": [{
+				"kind": CONDITION_KIND,
+				"rel_type": "m.annotation",
+				"key": key,
+				"pattern": "*",
+			}],
+			"actions": ["notify", { "set_tweak": "highlight" }],
+		})
+	};
+
+	writer
+		.set_push_rule("msc3664_marker", &rule(r"unsigned.org\.tuwunel\.device_id"))
+		.await?;
+
+	writer
+		.set_push_rule("msc3664_control", &rule(r"content.org\.example\.probe"))
+		.await?;
+
+	let control = json!({ "msgtype": "m.text", "body": "Control", "org.example.probe": "on" });
+	let control = writer
+		.send(room, "m.room.message", "t9", &control)
+		.await?;
+
+	let marked = json!({ "msgtype": "m.text", "body": "Marked" });
+	let marked = writer
+		.send(room, "m.room.message", "t10", &marked)
+		.await?;
+
+	let before = services
+		.pusher
+		.highlight_count(author, room)
+		.await;
+
+	reader.react(room, &control, "t11").await?;
+
+	if highlighted(services, author, room, before.saturating_add(1))
+		.await
+		.is_false()
+	{
+		return Err!("a rule on the related event's content key did not match");
+	}
+
+	let baseline = services
+		.pusher
+		.highlight_count(author, room)
+		.await;
+
+	reader.react(room, &marked, "t12").await?;
+
+	if highlighted(services, author, room, baseline.saturating_add(1)).await {
+		return Err!("a rule on the related event's device marker matched");
 	}
 
 	Ok(())

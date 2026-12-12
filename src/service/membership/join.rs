@@ -43,7 +43,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	event::gen_event_id_canonical_json,
-	pdu::{Pdu, PduBuilder, check_rules, into_outgoing_federation},
+	pdu::{Pdu, PduBuilder, check_fields, into_outgoing_federation},
 	room::state::resolution::{self as state_res, AuthCheckOutcome, events::RoomCreateEvent},
 	room_version,
 };
@@ -1294,7 +1294,7 @@ async fn create_join_event(
 	let event = self.member_event(template, content, origin_server_ts, room_id, sender_user);
 	let (event, event_id) = self.signed_event(event, room_version_id)?;
 
-	check_rules(&event, &room_version_rules.event_format)?;
+	check_fields(&event, &room_version_rules.event_format)?;
 
 	Ok((event, event_id, join_authorized_via_users_server))
 }

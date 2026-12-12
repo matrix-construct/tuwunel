@@ -24,7 +24,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	event::Event,
-	pdu::{EventHash, PduBuilder, PduEvent, PrevEvents, check_rules},
+	pdu::{EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_size},
 	room::state::resolution::auth_check,
 	room_version,
 };
@@ -195,7 +195,8 @@ pub async fn create_hash_and_sign_event<'a>(
 		pdu_json.insert("room_id".into(), CanonicalJsonValue::String(pdu.room_id.clone().into()));
 	}
 
-	check_rules(&pdu_json, &version_rules.event_format)?;
+	check_local_size(&pdu_json, &room_version)?;
+	check_fields(&pdu_json, &version_rules.event_format)?;
 
 	Ok((pdu, pdu_json))
 }

@@ -6,9 +6,17 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, RoomVersionId, ServerName,
 	room_version_rules::{EventsReferenceFormatVersion, RoomVersionRules},
 };
-use tuwunel_core::{extract_variant, is_equal_to};
+use serde::{Serialize, Serializer};
+use tuwunel_core::{Result, extract_variant, is_equal_to};
 
-use crate::room_version;
+use self::check::check_size;
+use crate::room_version::rules as room_version_rules;
+
+struct Outgoing<'a> {
+	event: &'a CanonicalJsonObject,
+	omit_event: bool,
+	omit_room: bool,
+}
 
 /// Converts a stored PDU object to its federation wire representation.
 ///
@@ -24,23 +32,18 @@ pub fn into_outgoing_federation(
 ) -> CanonicalJsonObject {
 	pdu_json.remove("unsigned");
 
-	let Ok(room_rules) = room_version::rules(room_version) else {
+	let Ok(room_rules) = room_version_rules(room_version) else {
 		pdu_json.remove("event_id");
 		return pdu_json;
 	};
 
-	if !room_rules.event_format.require_event_id {
+	let (omit_event, omit_room) = omitted_ids(&pdu_json, &room_rules);
+
+	if omit_event {
 		pdu_json.remove("event_id");
 	}
 
-	if !room_rules
-		.event_format
-		.require_room_create_room_id
-		&& pdu_json
-			.get("type")
-			.and_then(CanonicalJsonValue::as_str)
-			.is_some_and(is_equal_to!("m.room.create"))
-	{
+	if omit_room {
 		pdu_json.remove("room_id");
 	}
 
@@ -54,6 +57,45 @@ pub fn into_outgoing_federation(
 	}
 
 	pdu_json
+}
+
+/// Checks the complete signed federation size of a locally built event.
+///
+/// Legacy references need expansion. Modern events can be measured directly
+/// through a borrowed view that omits private unsigned data and derived IDs.
+pub fn check_local_size(event: &CanonicalJsonObject, version: &RoomVersionId) -> Result {
+	let rules = room_version_rules(version)?;
+
+	if matches!(rules.events_reference_format, EventsReferenceFormatVersion::V1) {
+		return check_size(&into_outgoing_federation(event.clone(), version));
+	}
+
+	let (omit_event, omit_room) = omitted_ids(event, &rules);
+
+	check_size(&Outgoing { event, omit_event, omit_room })
+}
+
+fn omitted_ids(event: &CanonicalJsonObject, rules: &RoomVersionRules) -> (bool, bool) {
+	let omit_room = !rules.event_format.require_room_create_room_id
+		&& event
+			.get("type")
+			.and_then(CanonicalJsonValue::as_str)
+			.is_some_and(is_equal_to!("m.room.create"));
+
+	(!rules.event_format.require_event_id, omit_room)
+}
+
+impl Serialize for Outgoing<'_> {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let keep = |key: &str| match key {
+			| "unsigned" => false,
+			| "event_id" => !self.omit_event,
+			| "room_id" => !self.omit_room,
+			| _ => true,
+		};
+
+		serializer.collect_map(self.event.iter().filter(|(key, _)| keep(key)))
+	}
 }
 
 fn mutate_outgoing_reference_format(value: &mut CanonicalJsonValue) {

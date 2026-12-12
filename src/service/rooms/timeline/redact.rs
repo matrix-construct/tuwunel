@@ -764,8 +764,9 @@ fn already_redacted(
 /// Redacts an event, keeping the unsigned fields private to its sender and, when
 /// asked, its thread summary.
 ///
-/// The redaction rewrites `unsigned` wholesale. The private fields still go to
-/// the sender alone, since every serving path strips them for anyone else.
+/// The redaction rewrites `unsigned` wholesale and keeps the private fields in
+/// storage. Serving still strips them for anyone but the sender, and gives the
+/// sender the transaction ID only on the device recorded as sending it.
 fn redact_keeping_thread(
 	mut pdu: CanonicalJsonObject,
 	keep_thread: bool,
@@ -820,6 +821,7 @@ mod tests {
 			"unsigned": {
 				"transaction_id": "target-txn",
 				"org.matrix.msc4140.delay_id": "syd_target",
+				"org.tuwunel.device_id": "TARGETDEV",
 				"foreign.reference": "$redaction",
 			},
 		}));
@@ -827,7 +829,7 @@ mod tests {
 		let reason = object(json!({
 			"type": "m.room.redaction",
 			"content": { "redacts": "$target" },
-			"unsigned": { "transaction_id": "redactor-txn" },
+			"unsigned": { "transaction_id": "redactor-txn", "org.tuwunel.device_id": "REDACTORDEV" },
 		}));
 
 		let redacted = redact_keeping_thread(target, true, &rules(), redacted_because(reason))
@@ -836,6 +838,7 @@ mod tests {
 		let expected = object(json!({
 			"transaction_id": "target-txn",
 			"org.matrix.msc4140.delay_id": "syd_target",
+			"org.tuwunel.device_id": "TARGETDEV",
 			"redacted_because": {
 				"type": "m.room.redaction",
 				"content": { "redacts": "$target" },

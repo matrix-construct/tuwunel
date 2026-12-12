@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
-	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
+	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
 	api::{Direction, client::filter::FilterDefinition},
 	events::sticky::StickyDurationMs,
 	thirdparty::Medium,
@@ -17,6 +17,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event, PduCount, Requester,
 	event::{STICKY_DURATION_MAX, Sticky},
+	pdu::SENDER_DEVICE,
 };
 use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
 
@@ -78,9 +79,16 @@ pub(crate) async fn is_ignored_sender(
 
 /// The unsigned fields carrying a client's transaction ID on the event it sent.
 ///
-/// Every client read removes the ID for anyone but the sender.
-pub(crate) fn txnid_unsigned(txn_id: &TransactionId) -> BTreeMap<String, JsonValue> {
-	BTreeMap::from([("transaction_id".to_owned(), txn_id.as_str().into())])
+/// The sending device is recorded beside it, `null` for a send made without a
+/// device, so every client read serves the ID to that device alone.
+pub(crate) fn txnid_unsigned(
+	txn_id: &TransactionId,
+	device_id: Option<&DeviceId>,
+) -> BTreeMap<String, JsonValue> {
+	BTreeMap::from([
+		("transaction_id".to_owned(), txn_id.as_str().into()),
+		(SENDER_DEVICE.to_owned(), device_id.map(DeviceId::as_str).into()),
+	])
 }
 
 /// The MSC4354 sticky object a send asks for, its duration bounded to an

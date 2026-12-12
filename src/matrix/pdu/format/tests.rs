@@ -1,7 +1,8 @@
-use ruma::{CanonicalJsonObject, server_name};
-use serde_json::{Value, from_value, json, to_value};
+use ruma::{CanonicalJsonObject, RoomVersionId, api::error::ErrorKind, server_name};
+use serde_json::{Value, from_value, json, to_value, to_vec};
+use tuwunel_core::Result;
 
-use super::with_server_signatures;
+use super::{check_local_size, into_outgoing_federation, with_server_signatures};
 
 #[test]
 fn added_signatures_join_the_held_ones() {
@@ -49,4 +50,57 @@ fn signed(pdu: CanonicalJsonObject, added: Value) -> Value {
 	let merged = with_server_signatures(pdu, server_name!("invitee.example"), object(added));
 
 	to_value(merged).expect("serializable object")
+}
+
+#[test]
+fn local_size_matches_federation_formatter() -> Result {
+	for (version, kind) in [
+		(RoomVersionId::V1, "m.room.message"),
+		(RoomVersionId::V11, "m.room.message"),
+		(RoomVersionId::V12, "m.room.create"),
+	] {
+		check_boundary(&version, kind)?;
+	}
+
+	Ok(())
+}
+
+fn check_boundary(version: &RoomVersionId, kind: &str) -> Result {
+	let build = |pad| {
+		let padded = |mut event: CanonicalJsonObject| {
+			event.insert(
+				"content".into(),
+				CanonicalJsonObject::from([("pad".into(), "a".repeat(pad).into())]).into(),
+			);
+
+			event
+		};
+
+		let event = object(json!({
+			"event_id": "$id:example.org", "room_id": "!room:example.org", "type": kind,
+			"prev_events": ["$prev:example.org"], "auth_events": ["$auth:example.org"],
+			"unsigned": {"transaction_id": "t"},
+			"extension": "é\n\"", "hashes": {"sha256": "abc"},
+			"signatures": {"example.org": {"ed25519:a": "sig"}}
+		}));
+
+		padded(event)
+	};
+
+	let size = |event| to_vec(&into_outgoing_federation(event, version)).map(|v| v.len());
+	let empty = size(build(0))?;
+
+	for len in [65_536_usize, 65_537] {
+		let event = build(len.checked_sub(empty).unwrap());
+		let result = check_local_size(&event, version);
+
+		assert_eq!(size(event)?, len);
+		if len == 65_536 {
+			result?;
+		} else {
+			assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+		}
+	}
+
+	Ok(())
 }

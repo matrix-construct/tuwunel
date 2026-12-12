@@ -68,7 +68,7 @@ pub(crate) async fn redact_event_route(
 	let redacts = || Some(body.event_id.clone());
 	let pdu = PduBuilder {
 		redacts: redacts(),
-		unsigned: txnid_unsigned(&body.txn_id).into(),
+		unsigned: txnid_unsigned(&body.txn_id, sender_device).into(),
 		..PduBuilder::timeline(&RoomRedactionEventContent {
 			redacts: redacts(),
 			reason: body.reason.clone(),

@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, implement,
-	ruma::{OwnedEventId, RoomId, UserId},
+	ruma::{EventId, OwnedEventId, RoomId, UserId},
 };
 use tuwunel_service::Services;
 
@@ -26,6 +26,21 @@ pub(crate) async fn set_push_rule(&self, rule_id: &str, rule: &Value) -> Result 
 		.await?;
 
 	Ok(())
+}
+
+#[implement(Client, params = "<'_>")]
+pub(crate) async fn react(
+	&self,
+	room_id: &RoomId,
+	event_id: &EventId,
+	txn_id: &str,
+) -> Result<OwnedEventId> {
+	let content = json!({
+		"m.relates_to": { "rel_type": "m.annotation", "event_id": event_id, "key": "👍" },
+	});
+
+	self.send(room_id, "m.reaction", txn_id, &content)
+		.await
 }
 
 #[implement(Client, params = "<'_>")]

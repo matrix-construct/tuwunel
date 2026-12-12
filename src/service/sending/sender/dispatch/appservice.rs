@@ -216,7 +216,7 @@ async fn txn_part(&self, info: &RegistrationInfo, msc3202: bool, event: &Sending
 
 			// The appservice is the client that sent its own users' events.
 			let pdu = if own_user {
-				pdu
+				pdu.without_sender_device()
 			} else {
 				pdu.without_private_unless_sender(None)
 			};

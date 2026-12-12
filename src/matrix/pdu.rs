@@ -35,13 +35,13 @@ pub use self::{
 	count::Count,
 	format::{
 		check::{check_fields, check_room_id, check_rules, check_size},
-		from_incoming_federation, into_outgoing_federation, server_signatures,
+		check_local_size, from_incoming_federation, into_outgoing_federation, server_signatures,
 		with_only_server_signatures, with_server_signatures, with_unsigned,
 	},
 	hashes::EventHashes as EventHash,
 	id::Id,
 	raw_id::*,
-	unsigned::{DELAY_ID, PRIVATE as PRIVATE_UNSIGNED, Requester},
+	unsigned::{DELAY_ID, PRIVATE as PRIVATE_UNSIGNED, Requester, SENDER_DEVICE},
 };
 use super::{
 	Event, ShortRoomId, StateKey,

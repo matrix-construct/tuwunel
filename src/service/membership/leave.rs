@@ -21,7 +21,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	PduCount,
-	pdu::{PduBuilder, check_rules},
+	pdu::{PduBuilder, check_fields},
 	room_version,
 };
 
@@ -397,7 +397,7 @@ async fn remote_leave(
 	let event = self.member_event(template, content, origin_server_ts, room_id, user_id);
 	let (event, event_id) = self.signed_event(event, &room_version_id)?;
 
-	check_rules(&event, &room_version_rules.event_format)?;
+	check_fields(&event, &room_version_rules.event_format)?;
 
 	let pdu = self
 		.services

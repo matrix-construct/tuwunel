@@ -253,7 +253,7 @@ pub(crate) async fn evaluate<'a>(
 
 	let power_levels = self.power_levels(room_id, state).ok();
 
-	let serialized = pdu.to_format();
+	let serialized = pdu.to_push_format();
 	let room_joined_count = self
 		.joined_count(room_id)
 		.map(|count| joins.map_or(count, |joins| joins.count(count)));

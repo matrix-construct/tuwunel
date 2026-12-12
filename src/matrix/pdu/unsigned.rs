@@ -26,13 +26,23 @@ use super::{Pdu, Unsigned, with_unsigned};
 /// is served it.
 pub const DELAY_ID: &str = "org.matrix.msc4140.delay_id";
 
-/// Unsigned keys served to the event's own sender and to nobody else.
+/// The unsigned key recording which device sent an event, beside its
+/// transaction ID.
 ///
-/// Every serving path strips these unless the requester sent the event, and
-/// federation sends no unsigned data at all. A redaction keeps them for the
-/// sender. The delay ID is listed under its unstable MSC4140 name and under
-/// the stable name Matrix 1.20 gives it.
-pub const PRIVATE: [&str; 3] = ["transaction_id", DELAY_ID, "delay_id"];
+/// Its value is the device ID, or `null` for a send made without a device; an
+/// event stored before the key was recorded has none. It decides which of the
+/// sender's devices is served the transaction ID, and is served to nobody.
+pub const SENDER_DEVICE: &str = "org.tuwunel.device_id";
+
+/// Unsigned keys private to the event's sender, which a redaction keeps.
+///
+/// Every serving path strips these for anyone but the sender. The sender is never
+/// served the device marker, and is served the transaction ID only on the
+/// device the marker names, or on any device for an event stored before the
+/// marker was recorded. Federation sends no unsigned data at all, and push rules
+/// see none of these keys. The delay ID is listed under its unstable MSC4140
+/// name and under the stable name Matrix 1.20 gives it.
+pub const PRIVATE: [&str; 4] = ["transaction_id", DELAY_ID, "delay_id", SENDER_DEVICE];
 
 /// The user an event is served to, and the device asking for it.
 ///
@@ -154,13 +164,16 @@ pub fn served_to(mut self, requester: Option<Requester<'_>>) -> Self {
 /// Removes the private unsigned fields unless the event is served to its sender.
 ///
 /// The transaction ID is the sending client's own idempotency value, which it
-/// matches its echo against, and the delay ID names the delayed event the
-/// sender scheduled, so the sender keeps them and nobody else sees them. A
-/// `None` requester is nobody in particular and is treated as somebody else.
+/// matches its echo against, so only the device that sent the event keeps it
+/// (MSC3970), or every device of the sender for an event stored before the
+/// sending device was recorded. The delay ID names the delayed event the sender
+/// scheduled, so every device of the sender keeps it. Nobody else sees either,
+/// nobody sees the device marker, and a `None` requester is somebody else.
 #[implement(Pdu)]
 pub fn remove_private_unless_sender(&mut self, requester: Option<Requester<'_>>) {
-	if requester.is_none_or(|requester| self.sender != *requester.user_id) {
-		self.remove_private();
+	match requester.filter(|requester| self.sender == *requester.user_id) {
+		| None => self.remove_private(),
+		| Some(requester) => self.remove_private_unless_sending_device(requester.device_id),
 	}
 }
 
@@ -171,28 +184,97 @@ pub fn remove_private_unless_sender(&mut self, requester: Option<Requester<'_>>)
 /// data that holds a key but cannot be parsed is logged and dropped whole, so
 /// the event is still served.
 #[implement(Pdu)]
-pub fn remove_private(&mut self) {
+pub fn remove_private(&mut self) { self.remove_unsigned(&PRIVATE); }
+
+#[implement(Pdu)]
+fn remove_unsigned(&mut self, keys: &[&str]) {
+	self.rewrite_unsigned(keys, |unsigned| retained(unsigned, keys));
+}
+
+/// Rewrites unsigned event metadata that may hold one of `keys`.
+///
+/// Unsigned data whose raw text holds none of them is left unchanged unparsed.
+/// Data that holds one but cannot be parsed is logged and dropped whole, so the
+/// event is still served.
+#[implement(Pdu)]
+fn rewrite_unsigned(
+	&mut self,
+	keys: &[&str],
+	rewrite: impl FnOnce(BorrowedObject<'_>) -> Result<Unsigned>,
+) {
 	let Some(unsigned) = &self.unsigned else {
 		return;
 	};
 
-	let raw = unsigned.json().get();
+	let raw = unsigned.json();
 
-	if !PRIVATE.iter().any(|key| raw.contains(key)) {
+	if !keys.iter().any(|key| raw.get().contains(key)) {
 		return;
 	}
 
-	self.unsigned = without_private(raw)
+	self.unsigned = raw_object(raw, "unsigned")
+		.and_then(rewrite)
 		.inspect_err(|error| self.warn_unreadable(error))
 		.ok();
 }
 
-fn without_private(raw: &str) -> Result<Unsigned> {
-	let mut unsigned: BTreeMap<&str, &RawJsonValue> = serde_json::from_str(raw)?;
-
-	unsigned.retain(|key, _| !PRIVATE.contains(key));
+fn retained(mut unsigned: BorrowedObject<'_>, keys: &[&str]) -> Result<Unsigned> {
+	unsigned.retain(|key, _| !keys.contains(&key.as_ref()));
 
 	raw_as(&unsigned)
+}
+
+/// Removes the device marker, and the transaction ID unless the requesting
+/// device is the one the marker names.
+///
+/// A `null` marker names a send made without a device. An event stored before
+/// the marker was recorded keeps its transaction ID for every device of its
+/// sender; unreadable unsigned data is dropped as [`Pdu::remove_private`]
+/// describes.
+#[implement(Pdu)]
+fn remove_private_unless_sending_device(&mut self, device_id: Option<&DeviceId>) {
+	self.rewrite_unsigned(&[SENDER_DEVICE], |unsigned| {
+		without_device_private(unsigned, device_id)
+	});
+}
+
+fn without_device_private(
+	unsigned: BorrowedObject<'_>,
+	device_id: Option<&DeviceId>,
+) -> Result<Unsigned> {
+	let sent_from = unsigned
+		.get(SENDER_DEVICE)
+		.copied()
+		.map(|marker| serde_json::from_str(marker.get()))
+		.transpose()?
+		.map(|marker: Option<JsonString<'_>>| marker.map(|JsonString(id)| id));
+
+	let other_device = sent_from.is_some_and(|sent_from| {
+		sent_from
+			.as_deref()
+			.ne(&device_id.map(DeviceId::as_str))
+	});
+
+	let keys: &[&str] = if other_device {
+		&[SENDER_DEVICE, "transaction_id"]
+	} else {
+		&[SENDER_DEVICE]
+	};
+
+	retained(unsigned, keys)
+}
+
+/// Returns the event without the marker of the device that sent it.
+///
+/// An appservice is sent its own users' events in this form: it is the client
+/// that sent them, whichever device it spoke as, so it keeps their other
+/// private fields.
+#[implement(Pdu)]
+#[must_use]
+pub fn without_sender_device(mut self) -> Self {
+	self.remove_unsigned(&[SENDER_DEVICE]);
+
+	self
 }
 
 /// Readies the event for a path that serves it without folding aggregations.

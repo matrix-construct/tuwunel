@@ -3,7 +3,9 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, Int, OwnedEventId, OwnedServerName,
 	RoomVersionId, ServerName, UserId,
 	api::{
-		EndpointError, OutgoingResponseExt, client::uiaa::UiaaResponse, error::Error as RumaError,
+		EndpointError, OutgoingResponseExt,
+		client::uiaa::UiaaResponse,
+		error::{Error as RumaError, ErrorKind},
 	},
 	event_id,
 	events::room::{member::MembershipState, policy::RoomPolicyEventContent},
@@ -24,10 +26,10 @@ use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 use tuwunel_matrix::pdu::{PduEvent, into_outgoing_federation};
 
 use super::{
-	FetchOutcome, NoVerdict, POLICY_REFUSAL_TTL, PolicyCheck, PolicySigState, Removal,
-	check_policy_signature, classify_fetch_error, current_policy_state, inbound_check,
-	insert_policy_signature, is_kick, outbound_signature, relayed, removal, retry_until,
-	settle_signature, signature_outcome, standard_body, standardized, takes_part,
+	FetchOutcome, NoVerdict, OutgoingPolicy, POLICY_REFUSAL_TTL, PolicyCheck, PolicySigState,
+	Removal, check_policy_signature, classify_fetch_error, current_policy_state, folded,
+	inbound_check, insert_policy_signature, is_kick, outbound_signature, relayed, removal,
+	retry_until, settle_signature, signature_outcome, standard_body, standardized, takes_part,
 };
 use crate::{
 	Services,
@@ -125,6 +127,28 @@ fn a_verified_signature_is_folded_in() {
 			outbound_signature(outcome, false, &fixtures.via).expect("a signed event is sent"),
 			Some(vector.signature.clone())
 		);
+	}
+}
+
+#[test]
+fn policy_signature_must_fit_federation_event() {
+	let fixtures = signature_fixtures();
+	let policy = fixture_policy(&fixtures);
+	let [SignatureVector { room_version, signature, pdu }, _] = fixtures.vectors;
+	let outgoing = OutgoingPolicy { policy, room_version };
+	let stored = stored_copy(pdu, &fixtures.negative_event_id);
+
+	for target in [65_536, 65_537] {
+		let (event, expected) =
+			boundary_event(&stored, &fixtures.via, &signature, &outgoing.room_version, target);
+
+		let result = folded(event, &outgoing, signature.clone());
+
+		if target == 65_536 {
+			assert_eq!(result.expect("the limit is inclusive"), expected);
+		} else {
+			assert!(matches!(result, Err(error) if error.kind() == ErrorKind::TooLarge));
+		}
 	}
 }
 

@@ -42,7 +42,7 @@ where
 	let (power_levels, related_events, room_joined_count) =
 		join3(power_levels, self.related_events(event), self.joined_count(room_id)).await;
 
-	let serialized = event.to_format();
+	let serialized = event.to_push_format();
 	let actions = self
 		.get_actions(Evaluate {
 			user: user_id,

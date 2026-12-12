@@ -23,7 +23,8 @@ use std::{
 use async_trait::async_trait;
 use futures::{Stream, StreamExt, TryFutureExt};
 use ruma::{
-	DeviceId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
+	DeviceId, EventId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt,
+	UserId,
 	api::client::push::{Pusher, PusherKind, set_pusher::v3::PusherAction},
 	events::{
 		AnySyncTimelineEvent, GlobalAccountDataEventType, push_rules::PushRulesEvent,
@@ -525,19 +526,9 @@ pub async fn related_events<E: Event>(&self, event: &E) -> Option<Arc<RelatedEve
 				.chain(reply)
 				.stream()
 				.wide_filter_map(async |(rel_type, event_id)| {
-					let related = self
-						.services
-						.timeline
-						.get_pdu(&event_id)
-						.await
-						.ok()
-						// A relation crossing rooms is not one the sender could have made, and
-						// following it would expose an event the recipient may not be in a room for.
-						.filter(|related| related.room_id() == event.room_id())?;
+					let related = self.related_event(event, &event_id).await?;
 
-					let related: Raw<AnySyncTimelineEvent> = related.to_format();
-
-					Some((rel_type, FlattenedJson::from_raw(&related)))
+					Some((rel_type, related))
 				})
 				.collect()
 				.await;
@@ -546,4 +537,24 @@ pub async fn related_events<E: Event>(&self, event: &E) -> Option<Arc<RelatedEve
 		})
 		.await
 		.flatten()
+}
+
+/// The event `event` relates to, flattened as push conditions see it.
+///
+/// `None` when it cannot be loaded or sits in another room: a relation crossing
+/// rooms is not one the sender could have made, and following it would expose
+/// an event the recipient may not be in a room for.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn related_event<E: Event>(&self, event: &E, event_id: &EventId) -> Option<FlattenedJson> {
+	self.services
+		.timeline
+		.get_pdu(event_id)
+		.map_ok_or(None, |related| {
+			related
+				.room_id()
+				.eq(event.room_id())
+				.then(|| FlattenedJson::from_raw(&related.to_push_format()))
+		})
+		.await
 }

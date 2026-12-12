@@ -30,13 +30,13 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 309 | 61 | 444 | 316 | 1130 |
+| 310 | 60 | 444 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 197 | 18 | 12 | 58 | 285 |
+| merged | 198 | 17 | 12 | 58 | 285 |
 | open | 76 | 28 | 344 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
@@ -119,7 +119,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3987 | ✅ ● | 90/90 | Push actions clean-up | unknown push actions ignored as no-ops |
 | MSC3981 | ✅ ● | 100/100 | `/relations` recursion | /relations recurse parameter implemented with depth 3 |
 | MSC3980 | ✅ ● | 90/90 | Dotted Field Consistency | event_fields trim on /sync; dotted paths use the MSC3873 escape grammar |
-| MSC3970 | 🟨 ◐ | 70/90 | Scope transaction IDs to devices | Send, redact and to-device idempotent; echo not device scoped |
+| MSC3970 | ✅ ◐ | 90/100 | Scope transaction IDs to devices | Idempotent per device and path; echo device scoped, old events user scoped |
 | MSC3967 | ✅ ● | 100/100 | Do not require UIA when first uploading cross signing keys | keys/device_signing/upload skips UIA when user has no existing cross-signing ... |
 | MSC3966 | ✅ ● | 100/100 | `event_property_contains` push rule condition | event_property_contains supported via Ruma push conditions |
 | MSC3958 | ✅ ● | 100/100 | Suppress notifications from message edits | SuppressEdits push rule provided via Ruma server_default ruleset |
@@ -288,7 +288,6 @@ for spec compliance.
 | MSC2409 | 🟨 ● | 70/70 | 1.13 | Proposal to send typing, presence and receipts to appservices | typing+receipt EDUs sent to AS; presence not forwarded |
 | MSC2675 | 🟨 ◐ | 70/80 | 1.3 | Serverside aggregations of message relationships | thread+edit+reference bundled (edit/ref gated); reactions unbundled |
 | MSC3925 | 🟨 ● | 70/70 | 1.7 | m.replace aggregation with full event | Full m.replace fold; off by default (bundle_edit_relations); backfill unindexed |
-| MSC3970 | 🟨 ◐ | 70/90 | 1.7 | Scope transaction IDs to devices | Send, redact and to-device idempotent; echo not device scoped |
 | MSC4543 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: End-to-end encryption | No-pos and count rules met; left misses departures, bans; claim race; flag held |
 | MSC4548 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: Account data | Client caching excluded; first-enable and independent room-scope gaps |
 | MSC2540 | 🟨 ◐ | 67/67 | 1.0 | Stricter event validation: JSON compliance | canonical JSON enforced at the parse boundary, not keyed off room version |

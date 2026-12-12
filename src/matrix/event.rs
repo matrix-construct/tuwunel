@@ -20,7 +20,10 @@ use std::fmt::Debug;
 
 use ruma::{
 	CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, UserId,
-	events::{AnySyncMessageLikeEvent, TimelineEventType, room::member::MembershipState},
+	events::{
+		AnySyncMessageLikeEvent, AnySyncTimelineEvent, TimelineEventType,
+		room::member::MembershipState,
+	},
 	room_version_rules::RoomVersionRules,
 	serde::Raw,
 };
@@ -40,7 +43,7 @@ pub use self::{
 	type_ext::TypeExt,
 };
 use self::{
-	format::to_sync_message_like_without_unsigned,
+	format::{to_push_format, to_sync_message_like_without_unsigned},
 	msgtype::content_msgtype,
 	relation::has_rel_type,
 	sticky::{event_remaining, event_until},
@@ -173,6 +176,18 @@ pub trait Event: Clone + Debug + Send + Sync {
 		Self: Sized,
 	{
 		to_sync_message_like_without_unsigned(self)
+	}
+
+	/// Serializes the event as push rule conditions evaluate it.
+	///
+	/// Push rules evaluate the sync timeline form without the unsigned fields
+	/// private to the event's sender, whoever owns the rule.
+	#[inline]
+	fn to_push_format(&self) -> Raw<AnySyncTimelineEvent>
+	where
+		Self: Sized,
+	{
+		to_push_format(self)
 	}
 
 	/// Checks an unsigned-data property with a caller-supplied predicate.

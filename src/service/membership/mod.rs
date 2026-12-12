@@ -21,7 +21,7 @@ use ruma::{
 };
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{Result, err, implement};
-use tuwunel_matrix::pdu::Pdu;
+use tuwunel_matrix::pdu::{Pdu, check_local_size};
 
 use self::auto_accept::Pending;
 pub use self::{
@@ -159,10 +159,13 @@ fn signed_event(
 	mut event: CanonicalJsonObject,
 	room_version_id: &RoomVersionId,
 ) -> Result<(CanonicalJsonObject, OwnedEventId)> {
-	self.services
+	let event_id = self
+		.services
 		.server_keys
-		.gen_id_hash_and_sign_event(&mut event, room_version_id)
-		.map(|event_id| (event, event_id))
+		.gen_id_hash_and_sign_event(&mut event, room_version_id)?;
+
+	check_local_size(&event, room_version_id)?;
+	Ok((event, event_id))
 }
 
 /// Parses a resident's make_join, make_knock or make_leave template.

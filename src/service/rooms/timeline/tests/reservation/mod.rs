@@ -9,15 +9,19 @@ use std::time::Duration;
 
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	OwnedRoomId, RoomId, UserId, api::error::ErrorKind, events::TimelineEventType, room_id,
-	serde::Raw, uint, user_id,
+	OwnedRoomId, RoomId, RoomVersionId, UserId, api::error::ErrorKind, events::TimelineEventType,
+	room_id, serde::Raw, uint, user_id,
 };
+use serde_json::{from_value, json, to_value, to_vec};
 use tokio::{
 	spawn,
 	time::{sleep, timeout},
 };
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::{StateKey, pdu::PduBuilder};
+use tuwunel_matrix::{
+	StateKey,
+	pdu::{PduBuilder, SENDER_DEVICE, into_outgoing_federation},
+};
 
 use crate::{Services, rooms::timeline::Collision, test_utils::fixture};
 
@@ -215,3 +219,58 @@ fn names(room: &RoomId, create: &EventId) -> bool {
 
 /// The room ID a hashed create is built under before its own is known.
 fn placeholder() -> &'static RoomId { room_id!("!thiswillbereplaced") }
+
+#[tokio::test]
+async fn local_size_ignores_private_unsigned() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let creator = user_id!("@creator:localhost");
+	let room = placeholder();
+	let lock = services.state.mutex.lock(room).await;
+	let build = async |pad, unsigned| {
+		let content = CanonicalJsonObject::from([
+			("room_version".into(), "12".into()),
+			("pad".into(), "a".repeat(pad).into()),
+		]);
+
+		let builder = PduBuilder {
+			event_type: TimelineEventType::RoomCreate,
+			content: Raw::new(&content)?,
+			state_key: Some(StateKey::new()),
+			timestamp: Some(MilliSecondsSinceUnixEpoch(uint!(1))),
+			unsigned,
+			..PduBuilder::default()
+		};
+
+		services
+			.timeline
+			.create_hash_and_sign_event(builder, creator, room, &lock)
+			.await
+	};
+
+	let size =
+		|event| to_vec(&into_outgoing_federation(event, &RoomVersionId::V12)).map(|v| v.len());
+
+	let empty = size(build(0, None).await?.1)?;
+	let pad = 65_536_usize.checked_sub(empty).unwrap();
+
+	for device in [Some(json!("D")), Some(json!(null)), None] {
+		let unsigned = device.map(|id| json!({"transaction_id": "t", (SENDER_DEVICE): id}));
+		let metadata = unsigned.clone().map(from_value).transpose()?;
+		let (pdu, stored) = build(pad, metadata).await?;
+
+		assert!(names(&pdu.room_id, &pdu.event_id));
+		assert_eq!(stored["event_id"].as_str(), Some(pdu.event_id.as_str()));
+		assert_eq!(stored["room_id"].as_str(), Some(pdu.room_id.as_str()));
+		assert_eq!(stored.get("unsigned").map(to_value).transpose()?, unsigned);
+		assert_eq!(size(stored)?, 65_536);
+	}
+
+	let result = build(pad.checked_add(1).unwrap(), None).await;
+
+	assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+	Ok(())
+}

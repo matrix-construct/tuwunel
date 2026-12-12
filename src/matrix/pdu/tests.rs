@@ -1,5 +1,5 @@
 use ruma::{
-	CanonicalJsonObject, RoomVersionId, UserId,
+	CanonicalJsonObject, RoomVersionId,
 	api::{
 		Direction::{Backward, Forward},
 		error::ErrorKind,
@@ -18,12 +18,14 @@ use serde_json::{
 };
 use tuwunel_core::Error;
 
-use super::{Content, Count, DELAY_ID, Pdu, Requester, Unsigned, into_outgoing_federation};
+use super::{Content, Count, DELAY_ID, Pdu, Unsigned, into_outgoing_federation};
 use crate::{
 	Event,
 	event::{STICKY_KEY, STICKY_TTL_KEY, Sticky},
 	room_version::rules,
 };
+
+mod private;
 
 fn message_pdu() -> Pdu {
 	serde_json::from_value(json!({
@@ -1009,70 +1011,6 @@ fn reject_duplicate_thread_bundle_sibling() {
 		unsigned,
 		"failed rewrite mutated the bundle",
 	);
-}
-
-#[test]
-fn private_removal_keeps_other_unsigned_fields() {
-	let unsigned = json!({ "age": 1, "transaction_id": "secret", DELAY_ID: "syd_secret" });
-	let bob = device_less(user_id!("@bob:example.com"));
-	let pdu = member_pdu(&unsigned).without_private_unless_sender(Some(bob));
-
-	let unsigned = pdu.unsigned.expect("unsigned kept");
-
-	assert_eq!(unsigned.json().get(), r#"{"age":1}"#, "removal changed the other fields");
-}
-
-fn device_less(user_id: &UserId) -> Requester<'_> { Requester { user_id, device_id: None } }
-
-#[test]
-fn delay_id_is_served_to_its_sender_only() {
-	let both = json!({ "age": 1, DELAY_ID: "syd_scheduled", "delay_id": "syd_stable" });
-	let stable_only = json!({ "age": 1, "delay_id": "syd_stable" });
-
-	served_to_its_sender_only(&both);
-	served_to_its_sender_only(&stable_only);
-}
-
-fn served_to_its_sender_only(unsigned: &serde_json::Value) {
-	let served = |requester| {
-		let pdu = member_pdu(unsigned).without_private_unless_sender(requester);
-		let unsigned = pdu.unsigned.expect("unsigned kept");
-
-		serde_json::from_str::<serde_json::Value>(unsigned.json().get()).expect("valid unsigned")
-	};
-
-	let sender = served(Some(device_less(user_id!("@alice:example.com"))));
-	let other = served(Some(device_less(user_id!("@bob:example.com"))));
-	let nobody = served(None);
-
-	assert_eq!(&sender, unsigned, "the sender lost the delay ID");
-	assert_eq!(other, json!({ "age": 1 }), "another user saw the delay ID in {unsigned}");
-	assert_eq!(nobody, json!({ "age": 1 }), "no requester saw the delay ID in {unsigned}");
-}
-
-#[test]
-fn private_removal_drops_unparsable_unsigned() {
-	let requester = Some(device_less(user_id!("@bob:example.com")));
-	let unparsable = [
-		r#""transaction_id""#,
-		r#"["org.matrix.msc4140.delay_id", "syd_secret"]"#,
-		r#"["transaction_id", "secret"]"#,
-		r#"{ "\u0061ge": 1, "transaction_id": "secret" }"#,
-	];
-
-	for unsigned in unparsable {
-		let stripped =
-			member_pdu_with_raw_unsigned(unsigned).without_private_unless_sender(requester);
-
-		assert!(stripped.unsigned.is_none(), "kept unparsable unsigned: {unsigned}");
-
-		let served = member_pdu_with_raw_unsigned(unsigned).served_to(requester);
-		let served = served.unsigned.expect("age added");
-		let served: serde_json::Map<String, serde_json::Value> =
-			serde_json::from_str(served.json().get()).expect("valid unsigned");
-
-		assert_eq!(served.keys().collect::<Vec<_>>(), ["age"], "served part of: {unsigned}");
-	}
 }
 
 #[test]

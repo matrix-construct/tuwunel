@@ -36,7 +36,9 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Cbor, Deserialized};
 use tuwunel_matrix::{
-	Event, pdu::into_outgoing_federation, room_version::rules as room_version_rules,
+	Event,
+	pdu::{check_local_size, into_outgoing_federation},
+	room_version::rules as room_version_rules,
 };
 
 use crate::federation::{Classification, ShouldAttempt, is_local_refusal};
@@ -328,6 +330,7 @@ pub async fn outgoing_policy(
 /// fails the request with the policy server's own error. When the policy server
 /// gives no verdict the request fails too, unless `fail_open` is set or the
 /// event is a leave, a kick or a ban.
+/// A signature that puts the federation event over the size limit fails the request.
 #[implement(super::Service)]
 #[tracing::instrument(name = "policy_sign", level = "debug", skip_all)]
 pub async fn sign_outgoing_with<E>(
@@ -343,13 +346,9 @@ where
 		.outbound_verdict(outgoing, &pdu_json, pdu)
 		.await?;
 
-	let pdu_json = signature
+	signature
 		.into_iter()
-		.fold(pdu_json, |pdu_json, signature| {
-			folded(pdu_json, &outgoing.policy.via, signature)
-		});
-
-	Ok(pdu_json)
+		.try_fold(pdu_json, |pdu_json, signature| folded(pdu_json, outgoing, signature))
 }
 
 /// The policy server's signature to fold into a local event, or `None` to send
@@ -404,11 +403,12 @@ where
 
 fn folded(
 	mut pdu_json: CanonicalJsonObject,
-	via: &ServerName,
+	OutgoingPolicy { policy, room_version }: &OutgoingPolicy,
 	signature: String,
-) -> CanonicalJsonObject {
-	insert_policy_signature(&mut pdu_json, via, signature);
-	pdu_json
+) -> Result<CanonicalJsonObject> {
+	insert_policy_signature(&mut pdu_json, &policy.via, signature);
+	check_local_size(&pdu_json, room_version)?;
+	Ok(pdu_json)
 }
 
 #[implement(super::Service)]
@@ -981,7 +981,7 @@ fn settle_signature(
 	let mut candidate = pdu_json.clone();
 
 	insert_policy_signature(&mut candidate, via, signature);
-	tuwunel_matrix::pdu::check_size(&into_outgoing_federation(candidate.clone(), room_version))?;
+	check_local_size(&candidate, room_version)?;
 	*pdu_json = candidate;
 	Ok(true)
 }

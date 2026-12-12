@@ -277,7 +277,8 @@ fn apply_thread_view(pdu: &mut Pdu, view: Option<(usize, Option<Pdu>)>) -> Optio
 /// The stored latest event carries none of its sender's private fields (the
 /// transaction ID, MSC4140's delay ID), nor does a reply the requester's view
 /// swaps in. A requester who sent the latest reply is served it unfolded: those
-/// fields kept, the aggregations stored on it dropped. `None` for anyone else
+/// fields kept (the transaction ID only on the device that sent the reply, when
+/// that device was recorded), the aggregations stored on it dropped. `None` for anyone else
 /// keeps the copy in place. An unreadable summary or a reply that fails to load
 /// is an error, since its sender may not be served the copy without its delay
 /// ID (MSC4140).
