@@ -22,19 +22,24 @@ use tuwunel_core::{
 	err,
 	log::{Capture, Level, capture::Data},
 	ruma::{
-		OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+		CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+		RoomVersionId, UserId,
 		api::federation::membership::{
 			create_join_event::v2::Request as JoinRequest,
 			create_knock_event::v1::Request as KnockRequest,
 			create_leave_event::v2::Request as LeaveRequest,
 		},
-		events::room::{
-			join_rules::{JoinRule, RoomJoinRulesEventContent},
-			member::MembershipState,
+		events::{
+			StateEventContent,
+			room::{
+				join_rules::{JoinRule, RoomJoinRulesEventContent},
+				member::MembershipState,
+				server_acl::RoomServerAclEventContent,
+			},
 		},
 	},
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{event::gen_event_id, pdu::PduBuilder};
 use tuwunel_service::{
 	Services,
 	membership::Join,
@@ -50,6 +55,8 @@ mod federation;
 
 #[path = "fixture/timeline.rs"]
 mod timeline;
+
+const DENIED_ORIGIN: &str = "denied-origin.invalid";
 
 struct DatabasePath(PathBuf);
 
@@ -159,7 +166,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		prepare(services, &outsider, &disabled_room, MembershipState::Join).await?;
 
 	services.metadata.disable_room(&disabled_room);
-	assert_disabled(services, base, &disabled_room, &outsider_join).await
+	assert_disabled(services, base, &disabled_room, &outsider_join).await?;
+
+	let origin_room = create_room(services, base, token).await?;
+
+	assert_origin_authenticated(services, base, &admin, &origin_room).await
 }
 
 async fn wait_until_ready(services: &Services, base: &str) -> Result {
@@ -251,7 +262,20 @@ async fn ban(services: &Services, admin: &UserId, user_id: &UserId, room_id: &Ro
 
 async fn set_knock_rule(services: &Services, admin: &UserId, room_id: &RoomId) -> Result {
 	let content = RoomJoinRulesEventContent::new(JoinRule::Knock);
-	let builder = PduBuilder::state(String::new(), &content);
+
+	append_state(services, admin, room_id, &content).await
+}
+
+async fn append_state<Content>(
+	services: &Services,
+	admin: &UserId,
+	room_id: &RoomId,
+	content: &Content,
+) -> Result
+where
+	Content: StateEventContent + Sync,
+{
+	let builder = PduBuilder::state(String::new(), content);
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
@@ -475,6 +499,157 @@ async fn assert_disabled(
 	);
 
 	Ok(())
+}
+
+/// A membership event is judged by the server that sent it, not by the
+/// `origin` its JSON names.
+///
+/// The join and knock routes accept an event whose JSON omits `origin` or
+/// names a server the room's ACL denies. They refuse one whose `origin` names
+/// no server, `null` included, as bad JSON.
+async fn assert_origin_authenticated(
+	services: &Services,
+	base: &str,
+	admin: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	let allow = vec!["*".to_owned()];
+	let deny = vec![DENIED_ORIGIN.to_owned()];
+	let allow_ip_literals = false;
+	let acl = RoomServerAclEventContent::new(allow_ip_literals, allow, deny);
+
+	append_state(services, admin, room_id, &acl).await?;
+	assert_origin_cases(services, base, Route::Join, room_id).await?;
+	set_knock_rule(services, admin, room_id).await?;
+	assert_origin_cases(services, base, Route::Knock, room_id).await
+}
+
+/// Runs the route's four `origin` cases, each from a new user.
+///
+/// The user's localpart names the case and the membership, so the cases of
+/// both routes can share one room.
+async fn assert_origin_cases(
+	services: &Services,
+	base: &str,
+	route: Route,
+	room_id: &RoomId,
+) -> Result {
+	let membership = route.membership();
+	let name = membership.as_str();
+	let denied = Some(DENIED_ORIGIN);
+	let null = CanonicalJsonValue::Null;
+	let malformed = CanonicalJsonValue::String("not a server name".into());
+
+	accepted_from(services, base, route, room_id, &format!("absent-{name}"), None).await?;
+	accepted_from(services, base, route, room_id, &format!("denied-{name}"), denied).await?;
+	refused_from(services, base, route, room_id, &format!("null-{name}"), null).await?;
+	refused_from(services, base, route, room_id, &format!("malformed-{name}"), malformed).await
+}
+
+/// Submits a new local user's event with its `origin` replaced, and asserts
+/// the route accepted it into the timeline.
+///
+/// The timeline is checked as well as the status, so a success answered for
+/// an event that was never appended still fails.
+async fn accepted_from(
+	services: &Services,
+	base: &str,
+	route: Route,
+	room_id: &RoomId,
+	localpart: &str,
+	origin: Option<&str>,
+) -> Result {
+	let replacement = origin.map(|origin| CanonicalJsonValue::String(origin.into()));
+	let event = submission(services, route, room_id, localpart, replacement).await?;
+
+	answered(services, base, route, room_id, &event, StatusCode::OK).await?;
+
+	assert!(
+		timelined(services, &event.event_id).await?,
+		"{route:?} naming origin {origin:?} did not enter the timeline",
+	);
+
+	Ok(())
+}
+
+/// Submits a new local user's event whose `origin` names no server, and
+/// asserts the route refused it as bad JSON.
+///
+/// The event must also stay out of the timeline, so a refusal answered after
+/// the event was appended still fails.
+async fn refused_from(
+	services: &Services,
+	base: &str,
+	route: Route,
+	room_id: &RoomId,
+	localpart: &str,
+	origin: CanonicalJsonValue,
+) -> Result {
+	let event = submission(services, route, room_id, localpart, Some(origin)).await?;
+	let body = answered(services, base, route, room_id, &event, StatusCode::BAD_REQUEST).await?;
+
+	assert_eq!(body["errcode"], "M_BAD_JSON", "{route:?}: {body}");
+	assert!(
+		!timelined(services, &event.event_id).await?,
+		"{route:?}: refused event entered the timeline",
+	);
+
+	Ok(())
+}
+
+/// Registers a new local user and builds its membership event with `origin`
+/// replaced, or removed for `None`.
+///
+/// Each case registers its own user, since an accepted membership changes
+/// which events that user may submit next.
+async fn submission(
+	services: &Services,
+	route: Route,
+	room_id: &RoomId,
+	localpart: &str,
+	origin: Option<CanonicalJsonValue>,
+) -> Result<MembershipPdu> {
+	let user_id = register(services, localpart).await?;
+	let event = prepare(services, &user_id, room_id, route.membership()).await?;
+
+	with_origin(services, room_id, &event, origin).await
+}
+
+/// Rebuilds the event with `origin` set to the given value, or removed.
+///
+/// The content hash, signature and event ID are computed again after the
+/// change, so the route receives a validly signed event.
+async fn with_origin(
+	services: &Services,
+	room_id: &RoomId,
+	event: &MembershipPdu,
+	origin: Option<CanonicalJsonValue>,
+) -> Result<MembershipPdu> {
+	let room_version = services.state.get_room_version(room_id).await?;
+	let pdu: CanonicalJsonObject = serde_json::from_str(event.pdu.get())?;
+	let pdu = resigned(services, pdu, origin, &room_version)?;
+	let event_id = gen_event_id(&pdu, &room_version)?;
+	let pdu = to_raw_value(&pdu)?;
+
+	Ok(MembershipPdu { event_id, pdu })
+}
+
+fn resigned(
+	services: &Services,
+	mut pdu: CanonicalJsonObject,
+	origin: Option<CanonicalJsonValue>,
+	room_version: &RoomVersionId,
+) -> Result<CanonicalJsonObject> {
+	match origin {
+		| Some(origin) => pdu.insert("origin".into(), origin),
+		| None => pdu.remove("origin"),
+	};
+
+	services
+		.server_keys
+		.hash_and_sign_event(&mut pdu, room_version)?;
+
+	Ok(pdu)
 }
 
 /// Submits the event through the route and asserts a 403 `M_FORBIDDEN`.

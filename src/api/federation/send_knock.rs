@@ -1,7 +1,7 @@
 use axum::extract::State;
 use futures::future::join;
 use ruma::{
-	OwnedServerName, OwnedUserId,
+	OwnedUserId,
 	api::federation::membership::{RawStrippedState, create_knock_event},
 	events::{
 		StateEventType,
@@ -12,7 +12,7 @@ use ruma::{
 use tuwunel_core::{Err, Result, at, err, warn};
 use tuwunel_matrix::{event::gen_event_id_canonical_json, pdu::PduEvent, room_version};
 
-use super::utils::require_known_room;
+use super::utils::{check_origin_field, require_known_room};
 use crate::Ruma;
 
 /// # `PUT /_matrix/federation/v1/send_knock/{roomId}/{eventId}`
@@ -122,14 +122,7 @@ pub(crate) async fn create_knock_event_v1_route(
 		return Err!(Request(InvalidParam("state_key does not match sender user of event.")));
 	}
 
-	let origin: OwnedServerName = serde_json::from_value(
-		value
-			.get("origin")
-			.ok_or_else(|| err!(Request(BadJson("Event does not have an origin server name."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson("Event has an invalid origin server name: {e}"))))?;
+	check_origin_field(&value)?;
 
 	let mut event: JsonObject = serde_json::from_str(body.pdu.get())
 		.map_err(|e| err!(Request(InvalidParam("Invalid knock event PDU: {e}"))))?;
@@ -147,7 +140,7 @@ pub(crate) async fn create_knock_event_v1_route(
 
 	let pdu_id = services
 		.event_handler
-		.handle_incoming_pdu(&origin, &body.room_id, &event_id, value.clone(), true)
+		.handle_incoming_pdu(body.origin(), &body.room_id, &event_id, value.clone(), true)
 		.await?
 		.map(at!(0))
 		.ok_or_else(|| err!(Request(Forbidden("Could not accept as timeline event."))))?;

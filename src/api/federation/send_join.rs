@@ -3,8 +3,7 @@ use std::borrow::Borrow;
 use axum::extract::State;
 use futures::{FutureExt, StreamExt, future::join4};
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId,
-	ServerName, UserId,
+	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, ServerName, UserId,
 	api::federation::membership::create_join_event,
 	events::{
 		StateEventType,
@@ -26,7 +25,9 @@ use tuwunel_core::{
 use tuwunel_matrix::{RoomVersionRules, event::gen_event_id_canonical_json, room_version};
 use tuwunel_service::Services;
 
-use super::utils::{auth_chain_pdu, require_known_room, state_pdu, walk_auth_chain};
+use super::utils::{
+	auth_chain_pdu, check_origin_field, require_known_room, state_pdu, walk_auth_chain,
+};
 use crate::Ruma;
 
 /// # `PUT /_matrix/federation/v2/send_join/{roomId}/{eventId}`
@@ -127,15 +128,6 @@ async fn create_join_event(
 		.hash_and_sign_event(&mut value, &room_version_id)
 		.map_err(|e| err!(Request(InvalidParam(warn!("Failed to sign send_join event: {e}")))))?;
 
-	let origin: OwnedServerName = serde_json::from_value(
-		value
-			.get("origin")
-			.ok_or_else(|| err!(Request(BadJson("Event does not have an origin server name."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson("Event has an invalid origin server name: {e}"))))?;
-
 	// MSC3943: Only include heroes when the room has no name and no
 	// canonical alias (matching Synapse's behavior in PR #14442).
 	let heroes = omit_members
@@ -190,7 +182,7 @@ async fn create_join_event(
 
 	let (pdu_id, appended) = services
 		.event_handler
-		.handle_incoming_pdu(&origin, room_id, &event_id, value.clone(), true)
+		.handle_incoming_pdu(origin, room_id, &event_id, value.clone(), true)
 		.await?
 		.ok_or_else(|| err!(Request(Forbidden("Could not accept as timeline event."))))?;
 
@@ -334,6 +326,8 @@ async fn validate_join_event_shape(
 	if joining_user != sender {
 		return Err!(Request(BadJson("State key does not match sender user.")));
 	}
+
+	check_origin_field(value)?;
 
 	Ok((content, joining_user))
 }

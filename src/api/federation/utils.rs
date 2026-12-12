@@ -5,7 +5,10 @@ use futures::{
 	future::{join, join3, try_join},
 };
 use itertools::Itertools;
-use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, ServerName};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, RoomId,
+	RoomVersionId, ServerName,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
@@ -290,4 +293,18 @@ pub(super) async fn state_pdu(
 		.await
 		.inspect_err(|error| warn!(%event_id, %error, "Omitting unreadable state event."))
 		.ok()
+}
+
+/// Refuses an event whose `origin` key is present but names no server.
+///
+/// The key may be absent: a membership route attributes the event to the
+/// request's authenticated origin, never to this value.
+pub(super) fn check_origin_field(event: &CanonicalJsonObject) -> Result {
+	match event.get("origin") {
+		| None => Ok(()),
+		| Some(CanonicalJsonValue::String(origin)) => <&ServerName>::try_from(origin.as_str())
+			.map(drop)
+			.map_err(|e| err!(Request(BadJson("Event has an invalid origin server name: {e}")))),
+		| Some(_) => Err!(Request(BadJson("Event origin is not a server name string."))),
+	}
 }
