@@ -9,10 +9,10 @@ use ruma::{OwnedEventId, RoomId, RoomVersionId, events::room::member::Membership
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment};
 
-use super::{MemberEvent, bob, dave, member, member_event, opened, remote};
+use super::{MemberEvent, bob, created, dave, member, member_event, remote};
 use crate::test_utils::{
-	alice, badges, fixture, http_pusher, put_member_count_rule, receive, remote_create,
-	remote_key, remote_signed, signed, timeline_room,
+	alice, badges, fixture, http_pusher, put_member_count_rule, receive, remote_key,
+	remote_signed, signed, timeline_room,
 };
 
 const PUSHKEY: &str = "alice-http";
@@ -38,9 +38,8 @@ async fn a_replayed_ban_stages_the_members_badge() -> Result {
 		.create(alice(), Some("password"), None)
 		.await?;
 
-	let create = sign(remote_create(room, bob()))?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let create_id = &create.0;
-	let [creator_join, public] = opened(&sign, room, create_id)?;
 	let creator_auth = [create_id, &creator_join.0];
 	let empowered = json!({ bob().as_str(): 100, dave().as_str(): 50 });
 	let levels = sign(power_levels(room, &empowered, &public.0, &creator_auth, (4, 4)))?;

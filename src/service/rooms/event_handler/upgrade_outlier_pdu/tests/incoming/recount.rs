@@ -14,12 +14,12 @@ use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Error, Result, config::Figment, utils::BoolExt};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 
-use super::{bob, join_rules, member, opened, remote};
+use super::{bob, created, join_rules, member, remote};
 use crate::{
 	Services,
 	test_utils::{
-		aggregate_count, bridge, fixture, one_write, readable, receive, remote_create,
-		remote_key, remote_signed, signed, timeline_room, with_field,
+		aggregate_count, bridge, fixture, one_write, readable, receive, remote_key,
+		remote_signed, signed, timeline_room, with_field,
 	},
 };
 
@@ -63,9 +63,8 @@ async fn replayed(
 	let (bridged, appservice) = (user_id!("@bridged_a:localhost"), bridge()?);
 	let key = remote_key(services, origin)?;
 	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
-	let create = sign(remote_create(room, bob()))?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let create_id = create.0.clone();
-	let [creator_join, public] = opened(&sign, room, &create_id)?;
 	let creator_auth = [&create_id, &creator_join.0];
 	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 1)))?;
 	let join = member(room, bridged, &public.0, &[&create_id, &public.0], (4, 11));

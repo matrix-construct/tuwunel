@@ -269,8 +269,7 @@ async fn a_federated_join_counts_its_own_member_for_push() -> Result {
 	let room = room_id!("!count:remote.example");
 	let key = remote_key(services, remote())?;
 	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
-	let create = sign(remote_create(room, bob()))?;
-	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let auth = [&create.0, &public.0];
 	let local_join = sign(member(room, alice(), &public.0, &auth, (4, 4)))?;
 	let remote_join = sign(member(room, carol(), &local_join.0, &auth, (5, 5)))?;
@@ -491,6 +490,20 @@ async fn branch(services: &Services, room: &RoomId) -> Result<Branch> {
 	branch_of(services, room, dave()).await
 }
 
+/// Signs Bob's create event for `room`, then what [`opened`] signs after it.
+///
+/// The three come back in that order, the room's opening as every test that
+/// starts from a stock create event lays it down.
+fn created<Sign>(sign: &Sign, room: &RoomId) -> Result<[SignedEvent; 3]>
+where
+	Sign: Fn(JsonValue) -> Result<SignedEvent>,
+{
+	let create = sign(remote_create(room, bob()))?;
+	let [creator_join, public] = opened(sign, room, &create.0)?;
+
+	Ok([create, creator_join, public])
+}
+
 /// Lays down a [`Branch`] room under `room`, soft-failing `joiner`'s join.
 ///
 /// The creator's join rules turn public, then invite-only. The joiner's join
@@ -501,9 +514,8 @@ async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Resul
 	let origin = remote();
 	let key = remote_key(services, origin)?;
 	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
-	let create = sign(remote_create(room, bob()))?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let create_id = create.0.clone();
-	let [creator_join, public] = opened(&sign, room, &create_id)?;
 	let creator_auth = [&create_id, &creator_join.0];
 	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 10)))?;
 	let public_id = public.0.clone();
@@ -584,6 +596,45 @@ fn member_event(
 		"type": "m.room.member",
 		"state_key": target,
 		"content": { "membership": membership },
+		"room_id": room,
+		"sender": sender,
+		"origin_server_ts": ts,
+		"depth": depth,
+		"prev_events": [prev],
+		"auth_events": auth,
+	})
+}
+
+fn message(
+	room: &RoomId,
+	sender: &UserId,
+	prev: &OwnedEventId,
+	auth: &[&OwnedEventId],
+	(depth, ts): (u64, u64),
+) -> JsonValue {
+	json!({
+		"type": "m.room.message",
+		"content": { "msgtype": "m.text", "body": "hello" },
+		"room_id": room,
+		"sender": sender,
+		"origin_server_ts": ts,
+		"depth": depth,
+		"prev_events": [prev],
+		"auth_events": auth,
+	})
+}
+
+fn redaction(
+	room: &RoomId,
+	sender: &UserId,
+	redacts: &OwnedEventId,
+	prev: &OwnedEventId,
+	auth: &[&OwnedEventId],
+	(depth, ts): (u64, u64),
+) -> JsonValue {
+	json!({
+		"type": "m.room.redaction",
+		"content": { "redacts": redacts },
 		"room_id": room,
 		"sender": sender,
 		"origin_server_ts": ts,

@@ -8,15 +8,13 @@
 //! her join apart from the power events and applies it over the kick: the
 //! redaction's write replays her join.
 
-use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id};
-use serde_json::{Value as JsonValue, json};
+use ruma::{RoomVersionId, room_id};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::event::Event;
 
-use super::{MemberEvent, bob, member, member_event, opened, remote};
+use super::{MemberEvent, bob, created, member, member_event, message, redaction, remote};
 use crate::test_utils::{
-	alice, fixture, readable, receive, remote_create, remote_key, remote_signed, signed,
-	timeline_room,
+	alice, fixture, readable, receive, remote_key, remote_signed, signed, timeline_room,
 };
 
 const RECORDS: &str = "useridcount_notification";
@@ -43,9 +41,8 @@ async fn a_replayed_join_is_refunded_the_redacted_event() -> Result {
 		.create(alice(), Some("password"), None)
 		.await?;
 
-	let create = sign(remote_create(room, bob()))?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let create_id = &create.0;
-	let [creator_join, public] = opened(&sign, room, create_id)?;
 	let creator_auth = [create_id, &creator_join.0];
 	let joined = member(room, alice(), &public.0, &[create_id, &public.0], (4, 4));
 	let joined = signed(services, &RoomVersionId::V11, joined)?;
@@ -67,7 +64,7 @@ async fn a_replayed_join_is_refunded_the_redacted_event() -> Result {
 	let branch = message(room, alice(), &target_id, &[create_id, &joined_id], (6, 7));
 	let branch = signed(services, &RoomVersionId::V11, branch)?;
 	let branch_id = branch.0.clone();
-	let redaction = sign(redaction(room, &target_id, &branch_id, &creator_auth, (7, 30)))?;
+	let redaction = sign(redaction(room, bob(), &target_id, &branch_id, &creator_auth, (7, 30)))?;
 
 	timeline_room(services, room, [create, creator_join, public, joined]).await?;
 	receive(services, origin, room, target).await?;
@@ -113,42 +110,4 @@ async fn a_replayed_join_is_refunded_the_redacted_event() -> Result {
 	assert_eq!(notification_count().await, 0, "and takes back her count");
 
 	Ok(())
-}
-
-fn message(
-	room: &RoomId,
-	sender: &UserId,
-	prev: &OwnedEventId,
-	auth: &[&OwnedEventId],
-	(depth, ts): (u64, u64),
-) -> JsonValue {
-	json!({
-		"type": "m.room.message",
-		"content": { "msgtype": "m.text", "body": "hello" },
-		"room_id": room,
-		"sender": sender,
-		"origin_server_ts": ts,
-		"depth": depth,
-		"prev_events": [prev],
-		"auth_events": auth,
-	})
-}
-
-fn redaction(
-	room: &RoomId,
-	redacts: &OwnedEventId,
-	prev: &OwnedEventId,
-	auth: &[&OwnedEventId],
-	(depth, ts): (u64, u64),
-) -> JsonValue {
-	json!({
-		"type": "m.room.redaction",
-		"content": { "redacts": redacts },
-		"room_id": room,
-		"sender": bob(),
-		"origin_server_ts": ts,
-		"depth": depth,
-		"prev_events": [prev],
-		"auth_events": auth,
-	})
 }

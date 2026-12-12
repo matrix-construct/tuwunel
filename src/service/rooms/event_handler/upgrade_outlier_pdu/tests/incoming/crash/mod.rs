@@ -25,13 +25,13 @@ use tuwunel_database::{SEP, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::pdu::PduBuilder;
 
 use super::{
-	super::candidate_key, SignedEvent, bob, carol, dave, join_rules, member, opened, remote,
+	super::candidate_key, SignedEvent, carol, created, dave, join_rules, member, remote,
 };
 use crate::{
 	Services,
 	test_utils::{
-		Crash, WatchedRow, alice, crash_at_write, phased_fixture, receive, remote_create,
-		remote_key, remote_signed, timeline_room, view,
+		Crash, WatchedRow, alice, crash_at_write, phased_fixture, receive, remote_key,
+		remote_signed, timeline_room, view,
 	},
 };
 
@@ -418,8 +418,7 @@ async fn core_rows(
 fn joined(services: &Services, room: &RoomId) -> Result<Template> {
 	let key = remote_key(services, remote())?;
 	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
-	let create = sign(remote_create(room, bob()))?;
-	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let auth = [&create.0, &public.0];
 	let local_join = sign(member(room, alice(), &public.0, &auth, (4, 4)))?;
 	let target = sign(member(room, carol(), &local_join.0, &auth, (5, 5)))?;
@@ -442,8 +441,7 @@ fn joined(services: &Services, room: &RoomId) -> Result<Template> {
 fn branch(services: &Services, room: &RoomId) -> Result<Template> {
 	let key = remote_key(services, remote())?;
 	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
-	let create = sign(remote_create(room, bob()))?;
-	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let [create, creator_join, public] = created(&sign, room)?;
 	let creator_auth = [&create.0, &creator_join.0];
 	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 10)))?;
 	let join = sign(member(room, dave(), &public.0, &[&create.0, &public.0], (4, 11)))?;
