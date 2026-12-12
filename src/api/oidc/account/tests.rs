@@ -1,7 +1,10 @@
+use ruma::{api::client::device::Device, user_id};
 use serde_html_form::from_bytes;
+use serde_json::{from_value, json};
 
 use super::{
 	ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED, AccountCallbackParams, normalize_account_action,
+	session_view::session_page,
 };
 
 #[test]
@@ -72,4 +75,24 @@ fn repeated_action_is_refused() {
 	let result: Result<AccountCallbackParams, _> = from_bytes(form);
 
 	result.expect_err("one action only");
+}
+
+#[test]
+fn session_page_shows_values_as_written() {
+	// Each value spells a placeholder that the page fills after that value.
+	let device: Device = from_value(json!({
+		"device_id": "{uid}",
+		"display_name": "{id} {tok}",
+		"last_seen_ip": "{ts_cell}",
+	}))
+	.expect("device");
+
+	let page = session_page(user_id!("@alice:example.com"), &device, "{ip}");
+	let name = "&#123;id&#125; &#123;tok&#125;";
+
+	assert!(page.contains(&format!("<title>Session: {name}</title>")), "{page}");
+	assert!(page.contains(&format!("<dt>Name</dt><dd>{name}</dd>")), "{page}");
+	assert!(page.contains("<dd><code>&#123;uid&#125;</code></dd>"), "{page}");
+	assert!(page.contains("<dt>Last seen IP</dt><dd>&#123;ts_cell&#125;</dd>"), "{page}");
+	assert!(page.contains("device_id=%7Buid%7D&loginToken=&#123;ip&#125;\""), "{page}");
 }
