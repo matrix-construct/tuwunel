@@ -269,7 +269,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC1708 | ✅ ● | 90/100 | .well-known support for server name resolution | src/service/resolver/well_known.rs; resolver/actual.rs ordering matches spec |
 | MSC1693 | ✅ ● | 100/100 | Specify how to handle rejected events in new state res | rejected event handling in iterative auth check matches MSC1442 amendment |
 | MSC1692 | ✅ ● | 95/100 | Terms of service at registration | m.login.terms stage built from registration_terms config; UIA completes it |
-| MSC1659 | ✅ ● | 82/100 | Changing Event IDs to be Hashes | reference_hash event IDs; v3 in UNSTABLE_ROOM_VERSIONS; auth_events as list-o... |
+| MSC1659 | ✅ ● | 90/100 | Changing Event IDs to be Hashes | reference_hash IDs; domain-rule redactions; v3 labeled unstable; late target |
 | MSC1501 | ✅ ● | 90/90 | Room version upgrades | upgrade endpoint present; tombstone, predecessor, PL freeze all implemented |
 | MSC1466 | ✅ ● | 100/100 | Soft Remote Logout Proposal | soft_logout=true returned for expired tokens in 401 responses |
 | MSC1442 | ✅ ● | 90/100 | State Resolution: Reloaded | state res v2 implemented in src/service/rooms/state_res/resolve.rs |

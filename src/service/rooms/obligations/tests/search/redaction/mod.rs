@@ -199,11 +199,12 @@ async fn an_unauthorized_redaction_removes_nothing() -> Result {
 
 	with_worker(services, ran(services, 1)).await;
 
-	// Appended directly, so only the redaction's own effects check its sender.
+	// Appended directly, so only the redaction's own effects check its sender,
+	// who lacks redact power and is not on the message sender's server.
 	let redaction = pdu_json(
 		event_id!("$unauthorized:localhost"),
 		room,
-		user_id!("@member:localhost"),
+		user_id!("@member:b.test"),
 		"m.room.redaction",
 		&redacts(&message),
 	);

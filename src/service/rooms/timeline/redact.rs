@@ -157,9 +157,10 @@ pub(crate) enum Restoration {
 /// event takes its count.
 ///
 /// Returns `None` for an event that is not a redaction, names no target, or
-/// may not redact it. A redaction naming itself is `None` too: only room
-/// versions 1 and 2 let an origin choose an event ID, and the redaction's own
-/// row is not yet in the timeline for it to find.
+/// may not redact it, judged by the federation rule of `user_can_redact` that
+/// soft-fail admitted it under. A redaction naming itself is `None` too: only
+/// room versions 1 and 2 let an origin choose an event ID, and the redaction's
+/// own row is not yet in the timeline for it to find.
 ///
 /// Eligibility is read from the room's current state, before the event's write
 /// installs any state it adopts. `pushed_in` is the thread push counted the
@@ -190,10 +191,11 @@ pub(super) async fn prepare_redaction(
 		return Ok(None);
 	};
 
+	// A local send already passed the stricter same-sender rule when built.
 	let may_redact = self
 		.services
 		.state_accessor
-		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), false)
+		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), true)
 		.await?;
 
 	let context = TargetContext { pushed_in, joins, ..Default::default() };
