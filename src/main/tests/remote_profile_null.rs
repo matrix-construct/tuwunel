@@ -3,6 +3,7 @@
 use std::{
 	env::{current_exe, var},
 	fs::remove_dir_all,
+	iter::once,
 	net::TcpListener,
 	path::{Path, PathBuf},
 	process::Command,
@@ -13,14 +14,13 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, routing::get};
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::Args;
 use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_service::Services;
 
 use self::{
-	client::wait_until_ready,
+	fixture::boot_at,
 	stub::{serve, server_name},
 };
 
@@ -29,6 +29,8 @@ use self::{
 	reason = "only the readiness probe is needed from the shared harness"
 )]
 mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 #[path = "fixture/stub.rs"]
 mod stub;
 
@@ -74,49 +76,15 @@ fn remote_null_profiles_survive_refresh_and_reopen() -> Result {
 }
 
 fn boot(database: &Path, peer: &str, seed: bool) -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let address = listener.local_addr()?;
 	let tests: &[&str] = if seed { &["fresh"] } else { &[] };
-	let base = Args::default_test(tests)
-		.with_database_path(database)
-		.with_loopback_listener(address.port())
-		.with_option("listening=true")
-		.with_option("federation.loopback=true");
+	let options = once("federation.loopback=true").chain(stub::OPTIONS);
 
-	let args = stub::OPTIONS
-		.into_iter()
-		.fold(base, Args::with_option);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://{address}");
-
-		drop(listener);
-
-		let session = async {
-			let outcome = exercise(&services, &base, peer, seed).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (running, outcome) = join(async_run(&server), session).await;
-
-		drop(services);
-
-		async_stop(&server)
-			.await
-			.and(running)
-			.and(outcome)
+	boot_at(database, tests, options, async |services, base| {
+		exercise(services, base, peer, seed).await
 	})
 }
 
 async fn exercise(services: &Services, base: &str, peer: &str, seed: bool) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user = UserId::parse(format!("@remote:{peer}"))?;
 	let rows = &services.db["useridprofilekey_value"];
 

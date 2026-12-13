@@ -19,19 +19,16 @@
 use std::{
 	env::{current_exe, var},
 	fs::{read_to_string, remove_dir_all, remove_file, write},
-	net::TcpListener,
+	iter::once,
 	path::{Path, PathBuf},
 	process::Command,
 };
 
-use futures::{
-	TryFutureExt,
-	future::{join, try_join},
-};
+use futures::{TryFutureExt, future::try_join};
 use reqwest::{Response, StatusCode};
 use rust_rocksdb::{DB, Error as EngineError, Options};
 use serde_json::Value;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::Args;
 use tuwunel_core::{
 	Err, Error, Result, err,
 	ruma::{OwnedDeviceId, OwnedUserId},
@@ -40,7 +37,8 @@ use tuwunel_database::serialize_key;
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, register, wait_until_ready},
+	client::{Client, register},
+	fixture::boot_at,
 	markers::stamped,
 };
 
@@ -49,6 +47,8 @@ use self::{
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 #[expect(
 	dead_code,
 	reason = "only the raw GET is shared with this test"
@@ -143,60 +143,21 @@ impl Drop for ScratchDatabase {
 }
 
 /// Boots the server on the fixture database and runs one phase against it.
-///
-/// The port is bound first so the phase can be told where the server will
-/// listen, and released just before the server binds it. The phase's outcome
-/// takes precedence over the shutdown's, and the stop runs after both so a
-/// failed phase still leaves no server behind.
 fn boot<F>(database: &Path, phase: Phase, exercise: F) -> Result
 where
 	F: AsyncFnOnce(&Services, &str, &Path) -> Result,
 {
-	let phase_error = |error: Error| err!("token expiry adoption boot failed: {error}");
-	let listener =
-		TcpListener::bind(("127.0.0.1", 0)).map_err(|error| phase_error(error.into()))?;
+	let (harnesses, provider) = phase_options(phase);
+	let options = once("logging.enable=false").chain(provider.iter().copied());
 
-	let port = listener
-		.local_addr()
-		.map_err(|error| phase_error(error.into()))?
-		.port();
-
-	let args = phase_args(database, port, phase);
-	let runtime = Runtime::new(Some(&args)).map_err(phase_error)?;
-	let server = Server::new(Some(&args), Some(&runtime)).map_err(phase_error)?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let run = async {
-			let outcome = wait_until_ready(&services, &base)
-				.and_then(|()| exercise(&services, &base, database))
-				.await;
-
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), run).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(server);
-	drop(runtime);
-
-	result.map_err(phase_error)
+	boot_at(database, harnesses, options, async |services, base| {
+		exercise(services, base, database).await
+	})
+	.map_err(|error| err!("token expiry adoption boot failed: {error}"))
 }
 
-fn phase_args(database: &Path, port: u16, phase: Phase) -> Args {
-	let (harnesses, provider): (&[&str], &[&str]) = match phase {
+fn phase_options(phase: Phase) -> (&'static [&'static str], &'static [&'static str]) {
+	match phase {
 		| Phase::Register => (&["fresh"], &[]),
 		| Phase::WithoutProvider => (&[], &[]),
 		| Phase::WithProvider => {
@@ -207,18 +168,7 @@ fn phase_args(database: &Path, port: u16, phase: Phase) -> Args {
 
 			(&[], provider)
 		},
-	};
-
-	let args = Args::default_test(harnesses)
-		.with_database_path(database)
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("logging.enable=false");
-
-	provider
-		.iter()
-		.copied()
-		.fold(args, Args::with_option)
+	}
 }
 
 async fn register_phase(services: &Services, _: &str, database: &Path) -> Result {
