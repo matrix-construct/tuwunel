@@ -36,7 +36,7 @@ use tuwunel_core::{
 	},
 	validated, warn,
 };
-use tuwunel_database::Map;
+use tuwunel_database::{Database, Map};
 use tuwunel_matrix::{pdu::AuthEvents, room_version};
 
 use crate::rooms::short::ShortEventId;
@@ -56,6 +56,7 @@ pub struct Service {
 
 struct Data {
 	authchainkey_authchain: Arc<Map>,
+	db: Arc<Database>,
 }
 
 /// The flags a walk clears when it meets an input it cannot use.
@@ -81,6 +82,7 @@ impl crate::Service for Service {
 			services: args.services.clone(),
 			db: Data {
 				authchainkey_authchain: args.db["authchainkey_authchain"].clone(),
+				db: args.db.clone(),
 			},
 		}))
 	}
@@ -530,6 +532,11 @@ fn put_cached_auth_chain<I>(&self, key: I, auth_chain: &[ShortEventId])
 where
 	I: Iterator<Item = ShortEventId> + Clone + Send,
 {
+	// A read-only engine panics on insert; the walk's result stands uncached.
+	if self.db.db.is_read_only() {
+		return;
+	}
+
 	let key = key.collect::<CacheKey>();
 
 	debug_assert!(!key.is_empty(), "auth_chain key must not be empty");
