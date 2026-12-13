@@ -30,13 +30,14 @@ use axum::{
 use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::join;
 use serde_json::{Value, json};
-use tokio::{spawn, sync::Notify, time::timeout};
+use tokio::{spawn, sync::Notify};
 use tuwunel_core::{
 	Err, Result, async_noinline, err,
 	ruma::{
 		OwnedRoomId, OwnedServerName, RoomId, ServerName, UInt, UserId,
 		events::room::member::MembershipState,
 	},
+	utils::future::within,
 };
 use tuwunel_database::Json as DbJson;
 use tuwunel_service::{
@@ -276,7 +277,7 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		Ok::<_, tuwunel_core::Error>(())
 	};
 
-	let outcome = timeout(
+	let outcome = within(
 		TIMEOUT,
 		// size firewall
 		Box::pin(async {
@@ -462,9 +463,9 @@ async fn exercise(args: Exercise<'_>) -> Result {
 
 			Ok(())
 		}),
+		"hierarchy authority exercise timed out",
 	)
 	.await
-	.map_err(|_| err!("hierarchy authority exercise timed out"))
 	.and_then(identity);
 
 	bad_stub.abort();

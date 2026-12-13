@@ -15,8 +15,12 @@ use ruma::{
 	room_id, server_name, user_id,
 };
 use serde_json::json;
-use tokio::{sync::Notify, task_local, time::timeout};
-use tuwunel_core::{Err, Result, config::Figment, err, utils::time::now};
+use tokio::{sync::Notify, task_local};
+use tuwunel_core::{
+	Err, Result,
+	config::Figment,
+	utils::{future::within, time::now},
+};
 use tuwunel_database::Json;
 
 use super::{Accessibility, Identifier, PaginationToken, get_parent_children_via};
@@ -93,9 +97,12 @@ async fn cached_access_rechecks_membership_after_await() -> Result {
 
 	let membership = controlled_transition(&control, services, room, user);
 
-	let (result, membership) = timeout(Duration::from_secs(10), join(request, membership))
-		.await
-		.map_err(|_| err!("cached access schedule timed out"))?;
+	let (result, membership) = within(
+		Duration::from_secs(10),
+		join(request, membership),
+		"cached access schedule timed out",
+	)
+	.await?;
 
 	membership?;
 	let Accessibility::Accessible(local) = result? else {
@@ -130,9 +137,12 @@ async fn late_remote_write_is_unusable_after_join() -> Result {
 	let eligibility = REMOTE_CONTROL.scope(control.clone(), services.spaces.remote_room(room));
 	let membership = controlled_transition(&control, services, room, user);
 
-	let (remote, membership) = timeout(Duration::from_secs(10), join(eligibility, membership))
-		.await
-		.map_err(|_| err!("late write schedule timed out"))?;
+	let (remote, membership) = within(
+		Duration::from_secs(10),
+		join(eligibility, membership),
+		"late write schedule timed out",
+	)
+	.await?;
 
 	membership?;
 	assert!(remote?);

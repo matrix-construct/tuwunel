@@ -20,9 +20,9 @@ use axum::{
 use futures::TryStreamExt;
 use reqwest::Method;
 use serde_json::{Value, from_str, json, value::to_raw_value};
-use tokio::{sync::Notify, time::timeout};
+use tokio::sync::Notify;
 use tuwunel_core::{
-	Err, Result, err, implement,
+	Err, Result, implement,
 	itertools::Itertools,
 	ruma::{
 		CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId,
@@ -35,7 +35,7 @@ use tuwunel_core::{
 		events::room::member::{MembershipState, RoomMemberEventContent},
 		signatures::Ed25519KeyPair,
 	},
-	utils::TryReadyExt,
+	utils::{TryReadyExt, future::within},
 };
 use tuwunel_matrix::{
 	pdu::{PduBuilder, into_outgoing_federation},
@@ -398,9 +398,7 @@ async fn last_leave(services: &Services, base: &str) -> Result {
 
 	let held_id = services.timeline.get_pdu_id(&held).await?;
 
-	timeout(DELIVERY_TIMEOUT, peer.arrived.notified())
-		.await
-		.map_err(|_| err!("no transaction reached the peer"))?;
+	within(DELIVERY_TIMEOUT, peer.arrived.notified(), "no transaction reached the peer").await?;
 
 	alice.act(&room_id, "leave").await?;
 	drained(services).await;

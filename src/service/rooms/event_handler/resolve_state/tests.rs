@@ -12,12 +12,13 @@ use ruma::{
 	room_id,
 };
 use serde_json::{Value as JsonValue, json};
-use tokio::time::timeout;
 use tuwunel_core::{
 	Result,
 	config::Figment,
-	err,
-	utils::{IterStream, future::pending_after},
+	utils::{
+		IterStream,
+		future::{pending_after, within},
+	},
 };
 use tuwunel_matrix::pdu::PduBuilder;
 
@@ -223,9 +224,7 @@ async fn force_set(
 }
 
 async fn finished<F: Future>(future: F) -> Result<F::Output> {
-	timeout(HUNG, future)
-		.await
-		.map_err(|_| err!("still running after {HUNG:?}"))
+	within(HUNG, future, &format!("still running after {HUNG:?}")).await
 }
 
 /// Builds a force-set's remote state from the room's state at `shortstatehash`.

@@ -12,11 +12,11 @@ use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
 	net::{TcpListener, TcpStream},
 	sync::mpsc::{UnboundedReceiver, UnboundedSender},
-	time::timeout,
 };
 use tuwunel_core::{
 	Result, err,
 	ruma::api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+	utils::future::within,
 };
 use tuwunel_service::Services;
 
@@ -90,10 +90,13 @@ pub(crate) async fn register(
 pub(crate) async fn recv_txn(
 	rx: &mut UnboundedReceiver<(String, Vec<u8>)>,
 ) -> Result<(String, Vec<u8>)> {
-	timeout(Duration::from_secs(10), rx.recv())
-		.await
-		.map_err(|_| err!("timed out waiting for an appservice transaction"))?
-		.ok_or_else(|| err!("stub appservice channel closed"))
+	within(
+		Duration::from_secs(10),
+		rx.recv(),
+		"timed out waiting for an appservice transaction",
+	)
+	.await?
+	.ok_or_else(|| err!("stub appservice channel closed"))
 }
 
 /// A transaction body as JSON.

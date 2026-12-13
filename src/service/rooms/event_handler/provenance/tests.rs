@@ -6,8 +6,7 @@ use ruma::{
 	api::error::ErrorKind, event_id, events::StateEventType, room_id, server_name, user_id,
 };
 use serde_json::{Value, from_value, json, to_value, to_vec};
-use tokio::time::timeout;
-use tuwunel_core::{Error, Result, config::Figment, err};
+use tuwunel_core::{Error, Result, config::Figment, utils::future::within};
 use tuwunel_matrix::{PduEvent, room_version::rules as room_version_rules};
 
 use super::{
@@ -473,9 +472,7 @@ async fn promote(
 		.upgrade_outlier_to_timeline_pdu(eval, pdu, from_value(event)?)
 		.boxed(); // size firewall
 
-	timeout(Duration::from_secs(10), promotion)
-		.await
-		.map_err(|_| err!("promotion did not stop at the checks"))?
+	within(Duration::from_secs(10), promotion, "promotion did not stop at the checks").await?
 }
 
 #[track_caller]

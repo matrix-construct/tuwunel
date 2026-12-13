@@ -9,11 +9,11 @@ use futures::{
 };
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{DeviceId, OwnedUserId, UserId, api::error::ErrorKind, device_id},
-	utils::time::now_secs,
+	utils::{future::within, time::now_secs},
 };
 use tuwunel_service::{
 	Services,
@@ -923,9 +923,9 @@ async fn exchange_gated(
 			.users
 			.rotate_refresh_token(seen, presented, (&access, expires_in), gate);
 
-	let outcome = timeout(Duration::from_secs(10), exchanged)
-		.await
-		.map_err(|_| err!("the refresh never released the device lock"))?;
+	let outcome =
+		within(Duration::from_secs(10), exchanged, "the refresh never released the device lock")
+			.await?;
 
 	Ok((access, outcome))
 }

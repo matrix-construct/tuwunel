@@ -3,11 +3,13 @@ use std::{iter::once, sync::Arc, time::Duration};
 use futures::TryStreamExt;
 use ruma::{EventId, OwnedEventId, RoomId, events::room::message::MessageType, room_id};
 use serde_json::{from_value, json};
-use tokio::{
-	sync::mpsc::{channel, error::TryRecvError},
-	time::timeout,
+use tokio::sync::mpsc::{channel, error::TryRecvError};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	err,
+	utils::{IterStream, future::within},
 };
-use tuwunel_core::{Result, config::Figment, err, utils::IterStream};
 use tuwunel_matrix::{PduEvent, RawPduId};
 
 use super::{
@@ -37,9 +39,12 @@ async fn interrupt_before_first_poll_stops_the_worker() -> Result {
 
 	admin.interrupt().await;
 
-	timeout(EXIT_TIMEOUT, Arc::clone(admin).worker())
-		.await
-		.map_err(|_| err!("admin worker kept running after an earlier interrupt"))??;
+	within(
+		EXIT_TIMEOUT,
+		Arc::clone(admin).worker(),
+		"admin worker kept running after an earlier interrupt",
+	)
+	.await??;
 
 	let closed = matches!(*admin.queue.read().expect("locked for reading"), Queue::Closed);
 
@@ -159,9 +164,12 @@ async fn a_full_queue_refuses_a_command_without_waiting() -> Result {
 		.await?;
 
 	let warnings = Warnings::capture();
-	let full = timeout(APPEND_TIMEOUT, append_command(services, room_id, refused))
-		.await
-		.map_err(|_| err!("the append waited for a slot in the full queue"))?;
+	let full = within(
+		APPEND_TIMEOUT,
+		append_command(services, room_id, refused),
+		"the append waited for a slot in the full queue",
+	)
+	.await?;
 
 	let refused_id = services
 		.timeline

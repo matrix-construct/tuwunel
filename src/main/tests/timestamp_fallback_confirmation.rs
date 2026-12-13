@@ -23,10 +23,7 @@ use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::join;
 use serde_json::{Value, json, value::RawValue as RawJsonValue};
 use serde_urlencoded::from_str;
-use tokio::{
-	spawn,
-	time::{sleep, timeout},
-};
+use tokio::{spawn, time::sleep};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err,
@@ -35,6 +32,7 @@ use tuwunel_core::{
 		RoomVersionId, ServerName, UInt, UserId,
 		events::room::{member::MembershipState, message::RoomMessageEventContent},
 	},
+	utils::future::within,
 };
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::{
@@ -305,11 +303,13 @@ async fn exercise(
 		))
 		.await?;
 
-	let outcome =
-		timeout(TIMEOUT, exercise_routes(services, base, &room_id, token, admin_token, &state))
-			.await
-			.map_err(|_| err!("timestamp route exercise timed out"))
-			.and_then(identity);
+	let outcome = within(
+		TIMEOUT,
+		exercise_routes(services, base, &room_id, token, admin_token, &state),
+		"timestamp route exercise timed out",
+	)
+	.await
+	.and_then(identity);
 
 	match stub.is_finished() {
 		| true => stub

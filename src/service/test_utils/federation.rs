@@ -9,8 +9,7 @@ use std::{iter::once, sync::Arc, time::Duration};
 use futures::FutureExt;
 use ruma::{OwnedEventId, RoomId, RoomVersionId, ServerName, UserId};
 use serde_json::{Value as JsonValue, from_value, json};
-use tokio::time::timeout;
-use tuwunel_core::{Result, err};
+use tuwunel_core::{Result, utils::future::within};
 use tuwunel_matrix::{PduEvent, RawPduId, room_version::rules as room_version_rules};
 
 use super::{StateEvent, alice, room_created, save_room_state, signed, state_event};
@@ -107,9 +106,8 @@ pub(crate) async fn receive(
 		is_timeline_event,
 	);
 
-	timeout(Duration::from_secs(10), handled)
-		.await
-		.map_err(|_| err!("the receive path did not stop at the checks"))?
+	within(Duration::from_secs(10), handled, "the receive path did not stop at the checks")
+		.await?
 }
 
 /// Builds a public v11 room's first three events.

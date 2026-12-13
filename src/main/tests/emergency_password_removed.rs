@@ -20,13 +20,13 @@ use axum::{
 use axum_server::from_tcp;
 use futures::future::select;
 use serde_json::{Value as JsonValue, json};
-use tokio::{
-	sync::{Notify, Semaphore},
-	time::timeout,
-};
+use tokio::sync::{Notify, Semaphore};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Err, Result, err, result::NotFound, ruma::events::GlobalAccountDataEventType, utils::BoolExt,
+	Err, Result, err,
+	result::NotFound,
+	ruma::events::GlobalAccountDataEventType,
+	utils::{BoolExt, future::within},
 };
 use tuwunel_service::{Services, oauth::Session, users::NewDevice};
 
@@ -256,9 +256,12 @@ async fn revoke(State(provider): State<Arc<Provider>>) -> Json<JsonValue> {
 async fn check_removal(services: &Services, provider: &Provider) -> Result {
 	let server_user = &services.globals.server_user;
 
-	timeout(DEADLINE, provider.revoking.notified())
-		.await
-		.map_err(|_| err!("the provider session of {server_user} was never revoked"))?;
+	within(
+		DEADLINE,
+		provider.revoking.notified(),
+		&format!("the provider session of {server_user} was never revoked"),
+	)
+	.await?;
 
 	let marked = has_password(services).await.unwrap_or(false);
 

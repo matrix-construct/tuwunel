@@ -27,7 +27,7 @@ use tuwunel_core::{
 		presence::PresenceState,
 		push::{HttpPusherData, PushFormat, Ruleset},
 	},
-	utils::stream::ReadyExt,
+	utils::{future::within, stream::ReadyExt},
 };
 use tuwunel_database::Json;
 use tuwunel_matrix::{Pdu, PduCount, PduId, RawPduId};
@@ -684,9 +684,7 @@ async fn wait_for_queue_cleanup(services: &Services, destination: &Destination) 
 		}
 	};
 
-	timeout(Duration::from_secs(10), cleared)
-		.await
-		.map_err(|_| err!("timed out waiting for sender queue cleanup"))
+	within(Duration::from_secs(10), cleared, "timed out waiting for sender queue cleanup").await
 }
 
 // clippy before 1.94 counts awaited futures as stack
@@ -1367,9 +1365,8 @@ fn post_action(ids: PusherIds, kind: PusherKind) -> PusherAction {
 }
 
 async fn recv(rx: &mut CaptureRx) -> Result<CapturedRequest> {
-	timeout(Duration::from_secs(10), rx.recv())
-		.await
-		.map_err(|_| err!("timed out waiting for a push notification"))?
+	within(Duration::from_secs(10), rx.recv(), "timed out waiting for a push notification")
+		.await?
 		.ok_or_else(|| err!("stub gateway channel closed"))
 }
 

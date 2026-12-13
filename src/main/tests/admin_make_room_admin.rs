@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use reqwest::Method;
 use serde_json::json;
-use tokio::time::timeout;
 use tuwunel_core::{
-	Result, err,
+	Result,
 	ruma::{
 		Int, OwnedEventId, RoomId, UserId,
 		events::{
@@ -14,6 +13,7 @@ use tuwunel_core::{
 			room::{member::MembershipState, power_levels::RoomPowerLevelsEventContent},
 		},
 	},
+	utils::future::within,
 };
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
@@ -110,8 +110,11 @@ async fn grant(client: &Client<'_>, room_id: &RoomId, user_id: &UserId) -> Resul
 	let body = json!({ "user_id": user_id });
 	let request = client.admin_api(Method::POST, &path, &body, 200);
 
-	timeout(GRANT_DEADLINE, request)
-		.await
-		.map_err(|_| err!("make_room_admin did not answer within {GRANT_DEADLINE:?}"))?
-		.map(drop)
+	within(
+		GRANT_DEADLINE,
+		request,
+		&format!("make_room_admin did not answer within {GRANT_DEADLINE:?}"),
+	)
+	.await?
+	.map(drop)
 }

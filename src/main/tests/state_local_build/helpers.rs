@@ -2,7 +2,7 @@ use std::{iter::once, time::Duration};
 
 use futures::StreamExt;
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result, async_noinline, err,
 	ruma::{
@@ -15,7 +15,7 @@ use tuwunel_core::{
 		},
 		uint,
 	},
-	utils::{BoolExt, result::NotFound, time::now_secs},
+	utils::{BoolExt, future::within, result::NotFound, time::now_secs},
 };
 use tuwunel_database::{Deserialized, Interfix};
 use tuwunel_matrix::{
@@ -937,9 +937,7 @@ async fn create_room_with_body(
 ///
 /// A probe still empty at the deadline fails with the `missed` message.
 pub(super) async fn poll<T>(probe: impl Fn() -> Option<T>, missed: &str) -> Result<T> {
-	timeout(Duration::from_secs(5), until_found(probe))
-		.await
-		.map_err(|_| err!("{missed}"))
+	within(Duration::from_secs(5), until_found(probe), missed).await
 }
 
 async fn until_found<T>(probe: impl Fn() -> Option<T>) -> T {

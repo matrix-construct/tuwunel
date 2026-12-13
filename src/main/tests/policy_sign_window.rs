@@ -35,7 +35,7 @@ use tuwunel_core::{
 		},
 		serde::{Base64, Raw},
 	},
-	utils::time::timepoint_from_now,
+	utils::{future::within, time::timepoint_from_now},
 };
 use tuwunel_matrix::{Event, event::gen_event_id, pdu::PduBuilder};
 use tuwunel_service::{
@@ -110,6 +110,8 @@ const STALLED: Duration = Duration::from_secs(10);
 // the path, so a slow refusal fails the elapsed check instead of being dropped
 // while the server still serves it.
 const HANG: Duration = Duration::from_mins(1);
+
+const LOCKED: &str = "the room stayed locked in the window";
 
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -267,12 +269,13 @@ async fn others_append_during_the_window(h: &Harness<'_>, room_id: &RoomId) -> R
 	let sent = h.park_and_send(&h.alice, room_id, MESSAGE, "t1", &content);
 	let sent = pin!(sent);
 	let sent = parked(h.policy, sent).await?;
-	let meanwhile = timeout(WAIT, h.append(room_id, &h.bob_id, message("meanwhile"))).await;
+	let meanwhile =
+		within(WAIT, h.append(room_id, &h.bob_id, message("meanwhile")), LOCKED).await;
 
 	h.policy.release.notify_one();
 
 	let event_id = sent_event(sent.await?)?;
-	let meanwhile = meanwhile.map_err(|_| err!("the room stayed locked in the window"))??;
+	let meanwhile = meanwhile??;
 	let leaves = sorted([meanwhile, event_id]);
 
 	assert_eq!(h.extremities(room_id).await, leaves);
@@ -297,12 +300,12 @@ async fn a_state_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId) 
 	let sent = pin!(sent);
 	let sent = parked(h.policy, sent).await?;
 	let topic = PduBuilder::state("", &RoomTopicEventContent::new("moved".into()));
-	let topic = timeout(WAIT, h.append(room_id, &h.alice_id, topic)).await;
+	let topic = within(WAIT, h.append(room_id, &h.alice_id, topic), LOCKED).await;
 
 	h.policy.release.notify_one();
 
 	let event_id = sent_event(sent.await?)?;
-	let topic = topic.map_err(|_| err!("the room stayed locked in the window"))??;
+	let topic = topic??;
 	let asked = h.asked(room_id, &h.bob_id);
 	let first = h.event_id(&asked[0])?;
 	let state = &h.services.state;
@@ -360,13 +363,13 @@ async fn a_policy_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId)
 		..PduBuilder::timeline(&redaction)
 	};
 
-	let redacted = timeout(WAIT, h.append(room_id, &h.alice_id, redaction)).await;
+	let redacted = within(WAIT, h.append(room_id, &h.alice_id, redaction), LOCKED).await;
 
 	h.policy.release.notify_one();
 
 	let (status, body) = sent.await?;
 
-	redacted.map_err(|_| err!("the room stayed locked in the window"))??;
+	redacted??;
 
 	assert_eq!(
 		status,
@@ -390,12 +393,12 @@ async fn a_sender_removed_meanwhile_is_refused(h: &Harness<'_>, room_id: &RoomId
 	let sent = parked(h.policy, sent).await?;
 	let kick = RoomMemberEventContent::new(MembershipState::Leave);
 	let kick = PduBuilder::state(h.bob_id.as_str(), &kick);
-	let kick = timeout(WAIT, h.append(room_id, &h.alice_id, kick)).await;
+	let kick = within(WAIT, h.append(room_id, &h.alice_id, kick), LOCKED).await;
 
 	h.policy.release.notify_one();
 
 	let (status, body) = sent.await?;
-	let kick = kick.map_err(|_| err!("the room stayed locked in the window"))??;
+	let kick = kick??;
 
 	assert_eq!(status, StatusCode::FORBIDDEN);
 	assert_eq!(body["errcode"], "M_FORBIDDEN");
@@ -520,7 +523,7 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 	let sent = parked(h.policy, sent).await?;
 	let relayed = h.asked(room_id, &h.alice_id).remove(0);
 	let event_id = h.event_id(&relayed)?;
-	let delivered = timeout(WAIT, h.relay(&relayed)).await;
+	let delivered = within(WAIT, h.relay(&relayed), LOCKED).await;
 	let stored_meanwhile = h
 		.services
 		.timeline
@@ -531,8 +534,7 @@ async fn a_relayed_copy_is_stored_once(h: &Harness<'_>, room_id: &RoomId) -> Res
 	h.policy.release.notify_one();
 
 	let answered = sent_event(sent.await?)?;
-	let (status, body) =
-		delivered.map_err(|_| err!("the room stayed locked in the window"))??;
+	let (status, body) = delivered??;
 
 	let results: Value = from_str(&body)?;
 	let rows = h.timeline_row_count(room_id, &event_id).await;
@@ -576,14 +578,13 @@ async fn a_refused_send_hands_off_no_relayed_copy(h: &Harness<'_>, room_id: &Roo
 	let sent = parked(h.policy, sent).await?;
 	let relayed = h.asked(room_id, &h.alice_id).remove(0);
 	let event_id = h.event_id(&relayed)?;
-	let relay_result = timeout(WAIT, h.relay(&relayed)).await;
+	let delivered = within(WAIT, h.relay(&relayed), LOCKED).await;
 
 	h.policy.refuse(room_id);
 	h.policy.release.notify_one();
 
 	let (status, error) = sent.await?;
-	let (relay_status, body) =
-		relay_result.map_err(|_| err!("the room stayed locked in the window"))??;
+	let (relay_status, body) = delivered??;
 
 	assert_eq!(relay_status, 200, "the transaction was refused: {body}");
 	assert_eq!(status, StatusCode::BAD_REQUEST, "the policy server's answer is relayed");
@@ -664,9 +665,8 @@ async fn an_unanswered_request_times_out(h: &Harness<'_>, room_id: &RoomId) -> R
 	let content = text("unanswered");
 	let started = Instant::now();
 	let sent = send(&h.alice, room_id, MESSAGE, "t10", &content);
-	let (status, body) = timeout(HANG, sent)
-		.await
-		.map_err(|_| err!("the send to a stalled policy server never finished"))??;
+	let (status, body) =
+		within(HANG, sent, "the send to a stalled policy server never finished").await??;
 
 	let elapsed = started.elapsed();
 	let after = (h.extremities(room_id).await, h.latest(room_id).await?);
