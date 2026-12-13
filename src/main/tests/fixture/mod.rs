@@ -17,41 +17,41 @@ use super::client::wait_until_ready;
 
 mod database_path;
 
-/// Boot an isolated server on an ephemeral port and run one exercise on it.
+/// Boot an isolated server on an ephemeral port; return the exercise's value.
 ///
 /// The database is named for the test and removed afterwards, and `options`
 /// apply after, so they can override, the settings every test shares. The
 /// exercise starts once the listener answers, and the server shuts down
 /// whatever it returns.
-pub(crate) fn boot<'a, Options, Exercise>(
+pub(crate) fn boot<'a, Options, Exercise, T>(
 	name: &str,
 	options: Options,
 	exercise: Exercise,
-) -> Result
+) -> Result<T>
 where
 	Options: IntoIterator<Item = &'a str>,
-	Exercise: AsyncFnOnce(&Services, &str) -> Result,
+	Exercise: AsyncFnOnce(&Services, &str) -> Result<T>,
 {
 	let database = DatabasePath(Args::test_database_path(name));
 
 	boot_at(&database.0, &["fresh", "cleanup"], options, exercise)
 }
 
-/// Boot a server on the database at a given path and run one exercise on it.
+/// Boot a server on the given database path; return the exercise's value.
 ///
 /// Only the named test harnesses apply and the database is left in place, so a
 /// test reopening one database across boots, one process each, names neither
 /// `fresh` nor `cleanup` after its first. Otherwise this boots as [`boot`] does.
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) fn boot_at<'a, Options, Exercise>(
+pub(crate) fn boot_at<'a, Options, Exercise, T>(
 	database: &Path,
 	harnesses: &[&str],
 	options: Options,
 	exercise: Exercise,
-) -> Result
+) -> Result<T>
 where
 	Options: IntoIterator<Item = &'a str>,
-	Exercise: AsyncFnOnce(&Services, &str) -> Result,
+	Exercise: AsyncFnOnce(&Services, &str) -> Result<T>,
 {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let address = listener.local_addr()?;
@@ -80,7 +80,7 @@ where
 
 			let shutdown = server.server.shutdown();
 
-			outcome.and(shutdown)
+			outcome.and_then(|value| shutdown.map(|()| value))
 		};
 
 		let (running, outcome) = join(async_run(&server), session).await;
