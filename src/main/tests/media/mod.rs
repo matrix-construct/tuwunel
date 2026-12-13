@@ -9,7 +9,7 @@
 //! architectures, so pinning it would make the snapshot host-specific while
 //! adding nothing a client depends on.
 
-use std::{fs::remove_dir_all, io::Cursor, path::PathBuf, time::Duration};
+use std::io::Cursor;
 
 use image::{
 	AnimationDecoder, Frames, ImageFormat, ImageReader,
@@ -18,7 +18,6 @@ use image::{
 };
 use reqwest::{RequestBuilder, Response};
 use serde_json::Value;
-use tokio::time::{sleep, timeout};
 use tuwunel_core::{
 	Result, err,
 	ruma::{OwnedUserId, UserId},
@@ -33,22 +32,6 @@ use tuwunel_service::{
 /// No binary authenticates through it, since [`register`] installs the device
 /// token each request then carries.
 const PASSWORD: &str = "tuwunel-test-harness-password";
-
-/// How often the readiness probe retries the listener.
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-/// How long the readiness probe waits before giving the listener up.
-const READY_DEADLINE: Duration = Duration::from_secs(10);
-
-/// The database directory a media test boots against.
-///
-/// Removed on drop rather than at the end of a test body, so a case that
-/// panics leaves no directory behind for the next run to trip over.
-pub(crate) struct DatabasePath(pub(crate) PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 /// A source picture, with the content type it is uploaded under.
 ///
@@ -227,35 +210,6 @@ pub(crate) fn asks() -> impl Iterator<Item = Ask> {
 			.iter()
 			.map(move |&animated| Ask { width, height, method: "scale", animated })
 	})
-}
-
-/// Wait for the listener to answer, which the boot does not itself await.
-///
-/// A request issued before then fails to connect, so the probe retries until
-/// the versions endpoint answers or the deadline passes.
-pub(crate) async fn wait_until_ready(services: &Services, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-
-	let reachable = async || {
-		services
-			.client
-			.clients
-			.default
-			.get(&url)
-			.send()
-			.await
-			.is_ok()
-	};
-
-	let probe = timeout(READY_DEADLINE, async {
-		while !reachable().await {
-			sleep(POLL_INTERVAL).await;
-		}
-	});
-
-	probe
-		.await
-		.map_err(|_| err!("server listener did not become ready"))
 }
 
 /// Register a local user and give it a device holding `token`.

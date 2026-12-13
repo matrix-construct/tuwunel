@@ -14,26 +14,23 @@
 //! loudly and names the case.
 
 mod appservice;
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+mod fixture;
 mod media;
 
 // clippy's tests_outside_test_module does not see the compound cfg above as a
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::net::TcpListener;
-
-	use futures::future::join;
 	use serde_json::Value;
-	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 	use tuwunel_core::{Err, Result, err};
 	use tuwunel_service::Services;
 
 	use super::{
 		appservice::{Bridge, register_appservice},
-		media::{
-			Ask, CORPUS, DatabasePath, Source, asks, register, row, thumbnail, upload,
-			wait_until_ready,
-		},
+		fixture::boot,
+		media::{Ask, CORPUS, Source, asks, register, row, thumbnail, upload},
 	};
 
 	const USER_TOKEN: &str = "media-appservice-user-access-token";
@@ -90,46 +87,7 @@ mod tests {
 	/// answer identically under both token kinds.
 	#[test]
 	fn appservice_media_matches_user_media() -> Result {
-		let listener = TcpListener::bind(("127.0.0.1", 0))?;
-		let port = listener.local_addr()?.port();
-
-		let db_path = DatabasePath(Args::test_database_path("media-appservice"));
-
-		let args = Args::default_test(&["fresh", "cleanup"])
-			.with_database_path(&db_path.0)
-			.with_loopback_listener(port);
-
-		let args = ["listening=true".to_owned(), "logging.filter=\"error\"".to_owned()]
-			.into_iter()
-			.fold(args, Args::with_option);
-
-		let runtime = Runtime::new(Some(&args))?;
-		let server = Server::new(Some(&args), Some(&runtime))?;
-		let result = runtime.block_on(async {
-			let services = async_start(&server).await?;
-			let base = format!("http://127.0.0.1:{port}");
-
-			drop(listener);
-
-			let run = async {
-				let outcome = drive(&services, &base).await;
-				let shutdown = server.server.shutdown();
-
-				outcome.and(shutdown)
-			};
-
-			let (run_result, outcome) = join(async_run(&server), run).await;
-
-			drop(services);
-			async_stop(&server).await?;
-			run_result?;
-
-			outcome
-		});
-
-		drop(runtime);
-
-		result
+		boot("media-appservice", ["logging.filter=\"error\""], drive)
 	}
 
 	/// Registers the accounts the sweep needs and runs each behavior in turn.
@@ -137,7 +95,6 @@ mod tests {
 	/// The namespace and upload checks run before the parity sweep, since a
 	/// failure there would make every parity row fail for the same reason.
 	async fn drive(services: &Services, base: &str) -> Result {
-		wait_until_ready(services, base).await?;
 		register(services, "mediaappservice", USER_TOKEN).await?;
 		register_appservice(services, &BRIDGE).await?;
 

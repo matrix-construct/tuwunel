@@ -5,6 +5,9 @@
 //! Each non-default combination boots sequentially with logging disabled.
 //! The baseline separately covers the default policy.
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+mod fixture;
 #[expect(dead_code)] // This probe uses the shared fixtures without the thumbnail sweep.
 mod media;
 #[path = "media/policy.rs"]
@@ -12,14 +15,11 @@ mod policy;
 
 #[cfg(test)]
 mod tests {
-	use std::net::TcpListener;
-
-	use futures::future::join;
-	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 	use tuwunel_core::Result;
 
 	use super::{
-		media::{register, wait_until_ready},
+		fixture::boot,
+		media::register,
 		policy::{TOKEN, check},
 	};
 
@@ -46,50 +46,22 @@ mod tests {
 	}
 
 	fn exercise(deny_framing: bool, deny_inline_styles: bool, policy: &str) -> Result {
-		let listener = TcpListener::bind(("127.0.0.1", 0))?;
-		let port = listener.local_addr()?.port();
-		let args = Args::default_test(&["fresh", "cleanup"]).with_loopback_listener(port);
+		let framing = format!("media.deny_framing={deny_framing}");
+		let inline_styles = format!("media.deny_inline_styles={deny_inline_styles}");
+		let name = format!("media-framing-{deny_framing}-{deny_inline_styles}");
+		let options = [
+			"media.allow_legacy=true",
+			framing.as_str(),
+			inline_styles.as_str(),
+			"logging.enable=false",
+		];
 
-		let args = [
-			"listening=true".to_owned(),
-			"media.allow_legacy=true".to_owned(),
-			format!("media.deny_framing={deny_framing}"),
-			format!("media.deny_inline_styles={deny_inline_styles}"),
-			"logging.enable=false".to_owned(),
-		]
-		.into_iter()
-		.fold(args, Args::with_option);
+		boot(&name, options, async |services, base| {
+			assert_eq!(services.server.config.media.deny_framing, deny_framing);
+			assert_eq!(services.server.config.media.deny_inline_styles, deny_inline_styles);
 
-		let runtime = Runtime::new(Some(&args))?;
-		let server = Server::new(Some(&args), Some(&runtime))?;
-
-		assert_eq!(server.server.config.media.deny_framing, deny_framing);
-		assert_eq!(server.server.config.media.deny_inline_styles, deny_inline_styles);
-
-		runtime.block_on(async {
-			let services = async_start(&server).await?;
-			let base = format!("http://127.0.0.1:{port}");
-
-			drop(listener);
-
-			let exercise = async {
-				let checked = async {
-					wait_until_ready(&services, &base).await?;
-					register(&services, "mediaframing", TOKEN).await?;
-					check(&services, &base, policy).await
-				}
-				.await;
-
-				server.server.shutdown().and(checked)
-			};
-
-			let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-			drop(services);
-			async_stop(&server).await?;
-			run_result?;
-
-			outcome
+			register(services, "mediaframing", TOKEN).await?;
+			check(services, base, policy).await
 		})
 	}
 }

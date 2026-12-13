@@ -13,6 +13,9 @@
 //! Regenerate deliberately, never to make a red run green:
 //! `INSTA_FORCE_UPDATE=1 cargo +nightly test --test media_baseline`.
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+mod fixture;
 mod media;
 #[path = "media/policy.rs"]
 mod policy;
@@ -21,19 +24,14 @@ mod policy;
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::net::TcpListener;
-
-	use futures::{StreamExt, TryStreamExt, future::join};
+	use futures::{StreamExt, TryStreamExt};
 	use insta::{assert_snapshot, with_settings};
-	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 	use tuwunel_core::{Result, utils::stream::IterStream};
 	use tuwunel_service::Services;
 
 	use super::{
-		media::{
-			Ask, CORPUS, DatabasePath, Source, asks, register, row, thumbnail, upload,
-			wait_until_ready,
-		},
+		fixture::boot,
+		media::{Ask, CORPUS, Source, asks, register, row, thumbnail, upload},
 		policy::{TOKEN, check},
 	};
 
@@ -95,59 +93,22 @@ mod tests {
 	/// the snapshot leaves out, on the download routes as well.
 	#[test]
 	fn thumbnail_surface_baseline() -> Result {
-		let listener = TcpListener::bind(("127.0.0.1", 0))?;
-		let port = listener.local_addr()?.port();
+		let mut report = String::new();
 
-		let db_path = DatabasePath(Args::test_database_path("media-baseline"));
+		let options = ["media.allow_legacy=true", "logging.filter=\"error\""];
 
-		let args = Args::default_test(&["fresh", "cleanup"])
-			.with_database_path(&db_path.0)
-			.with_loopback_listener(port);
+		boot("media-baseline", options, async |services, base| {
+			assert!(!services.server.config.media.deny_framing);
+			assert!(!services.server.config.media.deny_inline_styles);
 
-		let args = [
-			"listening=true".to_owned(),
-			"media.allow_legacy=true".to_owned(),
-			"logging.filter=\"error\"".to_owned(),
-		]
-		.into_iter()
-		.fold(args, Args::with_option);
+			let swept = sweep(services, base).await;
+			let policed = check(services, base, POLICY).await;
 
-		let runtime = Runtime::new(Some(&args))?;
-		let server = Server::new(Some(&args), Some(&runtime))?;
+			// The sweep's account carries the policy read, so its failure comes first.
+			report = swept?;
 
-		assert!(!server.server.config.media.deny_framing);
-		assert!(!server.server.config.media.deny_inline_styles);
-
-		let result = runtime.block_on(async {
-			let services = async_start(&server).await?;
-			let base = format!("http://127.0.0.1:{port}");
-
-			drop(listener);
-
-			let exercise = async {
-				let report = sweep(&services, &base).await;
-				let policed = check(&services, &base, POLICY).await;
-				let shutdown = server.server.shutdown();
-
-				// the shutdown makes the report evidence and the sweep's account
-				// carries the policy read, so each failure outranks the next
-				shutdown
-					.and(report)
-					.and_then(|report| policed.map(|()| report))
-			};
-
-			let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-			drop(services);
-			async_stop(&server).await?;
-			run_result?;
-
-			outcome
-		});
-
-		drop(runtime);
-
-		let report = result?;
+			policed
+		})?;
 
 		with_settings!({
 			description => "Thumbnail surface baseline",
@@ -166,7 +127,6 @@ mod tests {
 	/// records the server's behavior and never the order a scheduler happened
 	/// to interleave requests in.
 	async fn sweep(services: &Services, base: &str) -> Result<String> {
-		wait_until_ready(services, base).await?;
 		register(services, "mediabaseline", TOKEN).await?;
 
 		let server_name = services.globals.server_name();

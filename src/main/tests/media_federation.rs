@@ -12,13 +12,17 @@
 //! `INSTA_FORCE_UPDATE=1 cargo +nightly test --features direct_tls --test
 //! media_federation`.
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
 mod media;
 
 // clippy's tests_outside_test_module does not see the compound cfg above as a
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::{fmt::Display, net::TcpListener, path::PathBuf, time::Duration};
+	use std::{
+		fmt::Display, fs::remove_dir_all, net::TcpListener, path::PathBuf, time::Duration,
+	};
 
 	use futures::{StreamExt, TryStreamExt, future::join};
 	use insta::{assert_snapshot, with_settings};
@@ -37,10 +41,20 @@ mod tests {
 	};
 	use tuwunel_service::Services;
 
-	use super::media::{
-		Answer, Ask, CORPUS, DatabasePath, Source, asks, describe, register, row, thumbnail,
-		upload, wait_until_ready,
+	use super::{
+		client::wait_until_ready,
+		media::{Answer, Ask, CORPUS, Source, asks, describe, register, row, thumbnail, upload},
 	};
+
+	/// The database directory a media test boots against.
+	///
+	/// Removed on drop rather than at the end of a test body, so a case that
+	/// panics still removes it, best effort.
+	struct DatabasePath(PathBuf);
+
+	impl Drop for DatabasePath {
+		fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
+	}
 
 	const TOKEN: &str = "media-federation-harness-access-token";
 
