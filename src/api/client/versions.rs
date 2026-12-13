@@ -32,6 +32,12 @@ pub(crate) async fn get_supported_versions_route(
 		..Server::new(package_name().into(), package_version().into())
 	};
 
+	let webpush = services
+		.pusher
+		.vapid_public_key()
+		.is_some()
+		.then_some("org.matrix.msc4174");
+
 	let unstable_features = UNSTABLE_FEATURES
 		.into_iter()
 		.chain(
@@ -66,6 +72,7 @@ pub(crate) async fn get_supported_versions_route(
 				.is_enabled()
 				.then_some("org.matrix.msc4195.stable"),
 		)
+		.chain(webpush)
 		.map(Into::into)
 		.zip(once(true).cycle())
 		.collect();

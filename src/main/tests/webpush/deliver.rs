@@ -56,8 +56,7 @@ struct Notified {
 /// the push service's answer decides what becomes of it.
 ///
 /// Nothing goes to a pusher its client has not activated.
-#[test]
-fn delivery() -> Result {
+pub(super) fn delivery() -> Result {
 	let options = [
 		"logging.enable=false",
 		"network.http.allow_invalid_tls_certificates=true",

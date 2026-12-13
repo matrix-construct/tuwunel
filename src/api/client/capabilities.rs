@@ -11,7 +11,7 @@ use ruma::{
 		AccountModerationCapability, Capabilities, ChangePasswordCapability,
 		DelayedEventsCapability, ForgetForcedUponLeaveCapability, GetLoginTokenCapability,
 		ProfileFieldsCapability, Request, Response, RoomVersionsCapability,
-		ThirdPartyIdChangesCapability,
+		ThirdPartyIdChangesCapability, WebPushCapability,
 	},
 	profile::ProfileFieldName,
 };
@@ -150,6 +150,12 @@ fn capabilities(
 
 	capabilities.delayed_events = delayed_events;
 	capabilities.unstable_delayed_events = delayed_events;
+
+	// MSC4174: absent while Web Push is off; the stable name waits for the merge.
+	capabilities.unstable_webpush = services
+		.pusher
+		.vapid_public_key()
+		.map(|vapid| WebPushCapability { enabled: true, vapid: vapid.to_owned() });
 
 	Ok(capabilities)
 }

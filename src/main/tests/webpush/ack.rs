@@ -31,8 +31,7 @@ const EXPIRED: &str = "ORG.MATRIX.MSC4174_EXPIRED_ACTIVATION_TOKEN";
 ///
 /// A token only activates the pusher awaiting it, for the account that
 /// registered it, before it lapses; anything else is refused.
-#[test]
-fn acknowledgement() -> Result {
+pub(super) fn acknowledgement() -> Result {
 	let options = [
 		"logging.enable=false",
 		"network.http.allow_invalid_tls_certificates=true",

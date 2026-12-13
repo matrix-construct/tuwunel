@@ -40,8 +40,7 @@ const PROMPT: Duration = Duration::from_secs(1);
 ///
 /// It follows no redirect, refuses plain HTTP and a denied address before
 /// connecting, and reads `Retry-After` in both of its forms.
-#[test]
-fn transport() -> Result {
+pub(super) fn transport() -> Result {
 	let options = [
 		"logging.enable=false",
 		"network.http.allow_invalid_tls_certificates=true",

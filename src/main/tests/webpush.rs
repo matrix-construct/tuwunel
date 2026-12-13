@@ -1,5 +1,22 @@
 #![cfg(test)]
 
+//! Tests Web Push end to end on booted servers.
+//!
+//! The cases boot in turn, and each restart phase boots in a child process,
+//! since a database closed by this process stays locked to it.
+
+use std::env::var;
+
+use tuwunel_core::Result;
+
+use self::{
+	ack::acknowledgement,
+	advertise::{PHASE_ENV, advertisement, phase},
+	deliver::delivery,
+	register::registration,
+	transport::transport,
+};
+
 mod client;
 mod fixture;
 
@@ -31,6 +48,9 @@ mod stub;
 #[path = "webpush/ack.rs"]
 mod ack;
 
+#[path = "webpush/advertise.rs"]
+mod advertise;
+
 #[path = "webpush/deliver.rs"]
 mod deliver;
 
@@ -39,3 +59,21 @@ mod register;
 
 #[path = "webpush/transport.rs"]
 mod transport;
+
+/// Runs every case, each on a server of its own.
+///
+/// One test holds them all because a restart phase's child runs every test
+/// in this binary.
+#[test]
+fn webpush() -> Result {
+	if let Ok(name) = var(PHASE_ENV) {
+		return phase(&name);
+	}
+
+	registration()?;
+	acknowledgement()?;
+	delivery()?;
+	transport()?;
+
+	advertisement()
+}

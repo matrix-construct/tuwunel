@@ -46,8 +46,7 @@ const SHORT_AUTH: &str = "AAAAAAAAAAAAAAAAAAAA";
 /// The token stays in the pusher's row until acknowledged. A pusher
 /// acknowledged for the same URL and secret answers 200. A push service
 /// answering that the subscription is gone fails the registration.
-#[test]
-fn registration() -> Result {
+pub(super) fn registration() -> Result {
 	let options = [
 		"logging.enable=false",
 		"network.http.allow_invalid_tls_certificates=true",
