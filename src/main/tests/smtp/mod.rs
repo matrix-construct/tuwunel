@@ -3,15 +3,17 @@
 //! It stands apart from the client harness so that only a binary that sends
 //! mail compiles it.
 
-use std::net::TcpListener;
+use std::{net::TcpListener, time::Duration};
 
 use tokio::{
 	io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
 	net::{TcpListener as TokioTcpListener, tcp::OwnedReadHalf},
 };
-use tuwunel_core::{Err, Result, err};
+use tuwunel_core::{Err, Result, err, utils::future::within};
 
 type ClientLines = Lines<BufReader<OwnedReadHalf>>;
+
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// Accepts one SMTP connection and returns the first message delivered on it.
 ///
@@ -19,9 +21,14 @@ type ClientLines = Lines<BufReader<OwnedReadHalf>>;
 /// port in between. The message comes back as sent, headers and encoded body,
 /// with the dot stuffing undone. Every command but `DATA` and `QUIT` is
 /// accepted; a `QUIT` or a disconnect before the message ends returns an
-/// error.
+/// error. Capture fails if no message arrives within ten seconds.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn capture_email(listener: TcpListener) -> Result<String> {
+	within(DEADLINE, receive(listener), "SMTP capture timed out").await?
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn receive(listener: TcpListener) -> Result<String> {
 	listener.set_nonblocking(true)?;
 
 	let listener = TokioTcpListener::from_std(listener)?;

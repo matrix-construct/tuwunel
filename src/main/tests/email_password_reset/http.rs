@@ -159,10 +159,9 @@ pub(super) async fn request_password_token(
 		.json(&body)
 		.send();
 
-	let message = timeout(Duration::from_secs(10), capture_email(smtp_listener));
-	let (response, message) = join(request, message).await;
+	let (response, message) = join(request, capture_email(smtp_listener)).await;
 	let response = response?;
-	let message = message.map_err(|_| err!("SMTP capture timed out"))??;
+	let message = message?;
 	let status = response.status().as_u16();
 	let response = response.text().await?;
 

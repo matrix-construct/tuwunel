@@ -7,7 +7,6 @@ use futures::future::join;
 use quoted_printable::{ParseMode, decode};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tokio::time::timeout;
 use tuwunel_core::{
 	Result, err,
 	ruma::{MilliSecondsSinceUnixEpoch, RoomId, UserId, thirdparty::Medium},
@@ -202,8 +201,8 @@ async fn mailed(
 	smtp: TcpListener,
 ) -> Result<(String, String)> {
 	let evaluation = evaluate_past_delay(services, user);
-	let (outcome, message) = join(evaluation, timeout(DEADLINE, capture_email(smtp))).await;
-	let message = message.map_err(|_| err!("SMTP capture timed out"))??;
+	let (outcome, message) = join(evaluation, capture_email(smtp)).await;
+	let message = message?;
 	let decoded = decode(&message, ParseMode::Robust)
 		.map_err(|error| err!("invalid quoted-printable email: {error}"))?;
 
