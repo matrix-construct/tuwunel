@@ -16,6 +16,39 @@ server support to enable. The gateway discovery response
 (`{"unifiedpush":{"gateway":"matrix"}}`) is served by the push server,
 not by Tuwunel.
 
+## Web Push
+
+Web Push needs no setup and has no configuration option. It delivers
+notifications without a push gateway. A client registers an
+`org.matrix.msc4174.webpush` pusher holding the push subscription its browser
+or UnifiedPush distributor gave it. Tuwunel encrypts each notification
+(RFC 8291) and posts it straight to that subscription's push service. Sable is
+one client that uses it.
+
+Clients find support in the server's capabilities, which carry Tuwunel's
+public VAPID key, and in `/versions`. A new or changed pusher first receives
+a test push. The client acknowledges it without any action from the user, and
+notifications follow once it has.
+
+Push service URLs must use `https`. They follow the same network rules as
+gateways: `ip_range_denylist` and any configured proxy apply, so the advice
+under [Self-hosted gateways on private networks](#self-hosted-gateways-on-private-networks)
+holds for a self-hosted push service. Redirects are not followed.
+
+### The VAPID key
+
+Tuwunel generates its VAPID key at first start and keeps it in the database.
+Every subscription is tied to this key. Back it up with the rest of the
+database, because if the key is lost or replaced, clients must subscribe again
+before their notifications resume.
+
+If the stored key cannot be used, Tuwunel logs an error, leaves the key as it
+is, and turns Web Push off until the key is restored.
+
+If you migrated a database from a fork that already delivered Web Push, it
+keeps its Web Push pushers and its key. Delivery to those pushers resumes once
+the client registers the pusher again, which Sable does on its own.
+
 ## Self-hosted gateways on private networks
 
 Push notifications, like URL previews, refuse loopback and private-range
