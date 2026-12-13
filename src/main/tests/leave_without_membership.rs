@@ -12,6 +12,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 const OWNER_TOKEN: &str = "leave-without-membership-owner-access-token";
 const MEMBER_TOKEN: &str = "leave-without-membership-member-access-token";
 const STRANGER_TOKEN: &str = "leave-without-membership-stranger-access-token";
@@ -34,9 +37,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let member = Client { services, base, token: MEMBER_TOKEN };
 	let stranger = Client { services, base, token: STRANGER_TOKEN };
 
-	let room_id = owner
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = owner.create_private_room().await?;
 
 	let path = |action| format!("rooms/{room_id}/{action}");
 	let target = json!({ "user_id": member_id });

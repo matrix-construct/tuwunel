@@ -21,6 +21,9 @@ mod fixture;
 #[path = "client/query.rs"]
 mod query;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -231,9 +234,7 @@ async fn banned_member_is_refused(
 	member: &Client<'_>,
 	member_id: &UserId,
 ) -> Result {
-	let room_id = owner
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = owner.create_private_room().await?;
 
 	owner.admit(&room_id, member, member_id).await?;
 	owner.act_on(&room_id, "ban", member_id).await?;

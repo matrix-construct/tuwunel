@@ -29,6 +29,9 @@ mod event;
 #[path = "client/membership.rs"]
 mod membership;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -71,7 +74,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let staff = client(STAFF_TOKEN);
 	let user = client(USER_TOKEN);
 	let other = client(OTHER_TOKEN);
-	let private = json!({ "preset": "private_chat" });
 	let public = json!({ "preset": "public_chat" });
 	let world_readable = json!({
 		"preset": "private_chat",
@@ -83,7 +85,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	});
 
 	let text = json!({ "msgtype": "m.text", "body": "appeal" });
-	let solo = user.create_room(&private).await?;
+	let solo = user.create_private_room().await?;
 	let admin_join = async |room_id: &RoomId, user_id: &UserId| {
 		let path = format!("v1/join/{room_id}");
 		let body = json!({ "user_id": user_id });
@@ -102,7 +104,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	services.users.set_suspended(&user_id, &admin_id);
 
-	let channel = admin.create_room(&private).await?;
+	let channel = admin.create_private_room().await?;
 
 	admin_join(&channel, &user_id).await?;
 	user.send_text(&channel, "channel", "appeal")
@@ -122,7 +124,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	refused_after_join(&public, "send/m.room.message/public").await?;
 	refused_after_join(&world_readable, "send/m.room.message/world-readable").await?;
 
-	let outside = admin.create_room(&private).await?;
+	let outside = admin.create_private_room().await?;
 
 	admin_join(&outside, &staff_id).await?;
 	suspended(&user, &outside, "send/m.room.message/outside", &text).await?;

@@ -19,6 +19,9 @@ use self::client::{Client, poll_until, register, wait_until_ready};
 
 mod client;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 struct Deactivation<'a> {
 	erased: &'a UserId,
 	retained: &'a UserId,
@@ -110,9 +113,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.create_room(&json!({ "preset": "private_chat", "room_version": "12" }))
 		.await?;
 
-	let left = erased_client
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let left = erased_client.create_private_room().await?;
 
 	erased_client
 		.post(&format!("rooms/{left}/leave"), &json!({}))

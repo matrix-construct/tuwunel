@@ -34,6 +34,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/restricted.rs"]
 mod restricted;
 
@@ -75,9 +78,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let owner = Client { services, base, token: ALICE_TOKEN };
 	let joiner = Client { services, base, token: BOB_TOKEN };
-	let allowed = owner
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let allowed = owner.create_private_room().await?;
 
 	let room_id = owner.create_room(&restricted(&allowed)).await?;
 	let (local_authority, _local_stub) = resident(services, |_| Ok(Some(alice))).await?;

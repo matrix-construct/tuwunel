@@ -24,6 +24,9 @@ mod query;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/state.rs"]
 mod state;
 
@@ -73,13 +76,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let user = register(services, "fullstate", ACCESS_TOKEN).await?;
 	let client = Client { services, base, token: ACCESS_TOKEN };
-	let plain = client
-		.create_room(&json!({"preset": "private_chat"}))
-		.await?;
+	let plain = client.create_private_room().await?;
 
-	let encrypted = client
-		.create_room(&json!({"preset": "private_chat"}))
-		.await?;
+	let encrypted = client.create_private_room().await?;
 
 	let before = sync(&client, &[]).await?;
 	let before = field(&before, "next_batch")?;

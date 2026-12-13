@@ -17,6 +17,9 @@ mod fixture;
 #[path = "client/event.rs"]
 mod event;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -41,11 +44,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let client = Client { services, base, token: TOKEN };
 	let rooms: Vec<_> = (0..3)
 		.stream()
-		.then(async |_| {
-			client
-				.create_room(&json!({"preset": "private_chat"}))
-				.await
-		})
+		.then(async |_| client.create_private_room().await)
 		.try_collect()
 		.await?;
 

@@ -28,6 +28,9 @@ mod sliding_sync;
 #[path = "client/query.rs"]
 mod query;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -128,9 +131,7 @@ async fn fixture<'a>(services: &'a Services, base: &'a str) -> Result<(Client<'a
 
 async fn global_bounds(services: &Services, base: &str) -> Result {
 	let (client, room) = fixture(services, base).await?;
-	let other = client
-		.create_room(&json!({"preset": "private_chat"}))
-		.await?;
+	let other = client.create_private_room().await?;
 
 	let first = send(&client, &room, MESSAGE, "first").await?;
 
@@ -239,9 +240,7 @@ async fn assert_step(
 
 async fn filtered_bounds(services: &Services, base: &str) -> Result {
 	let (client, room) = fixture(services, base).await?;
-	let other = client
-		.create_room(&json!({"preset": "private_chat"}))
-		.await?;
+	let other = client.create_private_room().await?;
 
 	send(&client, &room, MESSAGE, "before-bound").await?;
 	send(&client, &other, MESSAGE, "low-gap").await?;

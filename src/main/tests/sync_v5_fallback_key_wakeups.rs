@@ -20,6 +20,9 @@ mod client;
 mod fixture;
 mod sliding_sync;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 const READER_TOKEN: &str = "sync-v5-fallback-key-wakeups-reader-token";
 const OTHER_TOKEN: &str = "sync-v5-fallback-key-wakeups-other-token";
 
@@ -89,10 +92,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let opening = reader.sliding_sync(None, 0, &body).await?;
 	let pos = field(&opening, "pos")?;
 
-	let private_chat = json!({ "preset": "private_chat" });
-
 	// A room the reader is not in: it moves the global count and nothing else.
-	other.create_room(&private_chat).await?;
+	other.create_private_room().await?;
 
 	let (idle, waited) = reader
 		.sliding_sync(Some(pos), IDLE_POLL_TIMEOUT, &body)
@@ -114,7 +115,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		})?;
 
 	let pos = field(&idle, "pos")?;
-	let room = reader.create_room(&private_chat).await?;
+	let room = reader.create_private_room().await?;
 
 	let (news, waited) = reader
 		.sliding_sync(Some(pos), NEWS_POLL_TIMEOUT, &body)
@@ -149,7 +150,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let own_activity = async {
 		sleep(OWN_ACTIVITY_DELAY).await;
-		reader.create_room(&private_chat).await
+		reader.create_private_room().await
 	};
 
 	let ((woken, waited), own_activity) = join(poll, own_activity).await;

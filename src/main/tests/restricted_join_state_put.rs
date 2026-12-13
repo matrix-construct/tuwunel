@@ -40,6 +40,9 @@ mod refused;
 #[path = "client/membership.rs"]
 mod membership;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -93,9 +96,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let leaver = client(LEAVER);
 	let kicked = client(KICKED);
 
-	let allowed = owner
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let allowed = owner.create_private_room().await?;
 
 	let room = owner.create_room(&restricted(&allowed)).await?;
 	let knock_room = owner

@@ -30,6 +30,9 @@ mod event;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -331,9 +334,7 @@ async fn members<'a>(services: &'a Services, base: &'a str) -> Result<Members<'a
 	let owner = Client { services, base, token: OWNER_TOKEN };
 	let first = Client { services, base, token: ALICE_TOKEN };
 	let second = Client { services, base, token: SECOND_TOKEN };
-	let room = owner
-		.create_room(&json!({"preset": "private_chat"}))
-		.await?;
+	let room = owner.create_private_room().await?;
 
 	owner
 		.post(&format!("rooms/{room}/invite"), &json!({"user_id": alice}))

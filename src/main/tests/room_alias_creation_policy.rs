@@ -22,6 +22,9 @@ mod fixture;
 #[expect(dead_code, reason = "Only the self-action is used.")]
 mod membership;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 const ADMIN_TOKEN: &str = "room-alias-creation-policy-admin-token";
 const USER_TOKEN: &str = "room-alias-creation-policy-user-token";
 const BRIDGE_TOKEN: &str = "room-alias-creation-policy-bridge-token";
@@ -52,9 +55,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let admin = Client { services, base, token: ADMIN_TOKEN };
 	let user = Client { services, base, token: USER_TOKEN };
-	let room_id = admin
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = admin.create_private_room().await?;
 
 	let server_name = services.globals.server_name();
 
@@ -86,9 +87,7 @@ async fn removal_by_an_unjoined_admin(
 	user: &Client<'_>,
 	user_id: &UserId,
 ) -> Result {
-	let room_id = user
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = user.create_private_room().await?;
 
 	let name = format!("unjoined:{}", services.globals.server_name());
 	let alias = RoomAliasId::parse(format!("#{name}"))?;

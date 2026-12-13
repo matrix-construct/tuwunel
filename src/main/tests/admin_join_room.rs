@@ -20,6 +20,9 @@ mod fixture;
 #[path = "client/admin_api.rs"]
 mod admin_api;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "client/restricted.rs"]
 mod restricted;
 
@@ -49,10 +52,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let admin = Client { services, base, token: ADMIN_TOKEN };
 	let owner = Client { services, base, token: OWNER_TOKEN };
-	let private = json!({ "preset": "private_chat" });
 	let public = json!({ "preset": "public_chat" });
-	let admins_room = admin.create_room(&private).await?;
-	let owners_room = owner.create_room(&private).await?;
+	let admins_room = admin.create_private_room().await?;
+	let owners_room = owner.create_private_room().await?;
 	let public_room = owner.create_room(&public).await?;
 	let met = restricted(&public_room);
 	let unmet = restricted(&owners_room);

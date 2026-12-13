@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use const_str::concat;
-use serde_json::json;
 use tuwunel_core::{Result, err, utils::BoolExt};
 use tuwunel_service::Services;
 
@@ -14,6 +13,9 @@ use self::{
 mod appservice;
 mod client;
 mod fixture;
+
+#[path = "client/private_room.rs"]
+mod private_room;
 
 const MEMBER_TOKEN: &str = "appservice-reregister-member-token";
 const CONFIG_ID: &str = "configured";
@@ -62,9 +64,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	register(services, "beta_member", MEMBER_TOKEN).await?;
 
 	let member = Client { services, base, token: MEMBER_TOKEN };
-	let room_id = member
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = member.create_private_room().await?;
 
 	register_appservice(services, &ORIGINAL).await?;
 	register_appservice(services, &OTHER).await?;

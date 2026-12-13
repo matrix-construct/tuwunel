@@ -22,6 +22,9 @@ mod sliding_sync;
 #[path = "sliding_sync/lists.rs"]
 mod lists;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 const NEWCOMER_TOKEN: &str = "sync-v5-empty-lists-newcomer-access-token";
 const OTHER_TOKEN: &str = "sync-v5-empty-lists-other-access-token";
 
@@ -61,10 +64,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	expect_count(&opening, "all_rooms", 0, "an account with no rooms")?;
 
-	let private_chat = json!({ "preset": "private_chat" });
-
 	// A room the newcomer is not in: it moves the global count and nothing else.
-	other.create_room(&private_chat).await?;
+	other.create_private_room().await?;
 
 	let pos = field(&opening, "pos")?;
 	let (idle, waited) = newcomer
@@ -79,7 +80,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.into_option()
 		.ok_or_else(|| err!("the zero count ended the long poll after {waited:?}"))?;
 
-	newcomer.create_room(&private_chat).await?;
+	newcomer.create_private_room().await?;
 
 	let invites = list(&json!({ "is_invite": true }));
 	let two_lists = json!({

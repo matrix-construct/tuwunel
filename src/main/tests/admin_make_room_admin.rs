@@ -29,6 +29,9 @@ mod fixture;
 #[path = "client/admin_api.rs"]
 mod admin_api;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 const ADMIN_TOKEN: &str = "admin-make-room-admin-admin-access-token";
 const OWNER_TOKEN: &str = "admin-make-room-admin-owner-access-token";
 const TARGET_TOKEN: &str = "admin-make-room-admin-target-access-token";
@@ -57,8 +60,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let admin = Client { services, base, token: ADMIN_TOKEN };
 	let owner = Client { services, base, token: OWNER_TOKEN };
-	let private = json!({ "preset": "private_chat" });
-	let room_id = owner.create_room(&private).await?;
+	let room_id = owner.create_private_room().await?;
 
 	let membership = async || {
 		services

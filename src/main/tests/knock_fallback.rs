@@ -46,6 +46,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/private_room.rs"]
+mod private_room;
+
 #[path = "fixture/stub.rs"]
 mod stub;
 
@@ -97,9 +100,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let bob = register(services, "bob", KNOCKER_TOKEN).await?;
 	let owner = Client { services, base, token: OWNER_TOKEN };
 	let knocker = Client { services, base, token: KNOCKER_TOKEN };
-	let room_id = owner
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = owner.create_private_room().await?;
 
 	let (resident, _stub) = resident(services, &room_id).await?;
 
