@@ -536,8 +536,10 @@ jobs:
     needs: [init, scan, lint, test, package]
     permissions:
       contents: read
-      id-token: write # deploy-pages OIDC
-      pages: write # deploy-pages
+      id-token: write           # deploy-pages and actions/attest OIDC
+      pages: write              # deploy-pages
+      attestations: write       # actions/attest image attestations
+      artifact-metadata: write  # actions/attest registry storage records
     uses: ./.github/workflows/publish.yml
     with:
       checkout: ${{needs.init.outputs.checkout}}

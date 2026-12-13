@@ -306,6 +306,11 @@ jobs:
     name: Delivery
     needs: [bundles, documents]
     runs-on: 'bundle-publisher'
+    permissions:
+      contents: read
+      id-token: write           # actions/attest Sigstore OIDC
+      attestations: write       # actions/attest
+      artifact-metadata: write  # actions/attest registry storage record
     steps:
       - name: GitHub Login
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -364,3 +369,129 @@ jobs:
         run: |
           docker manifest push -p "ghcr.io/${ghcr_repo}:latest"
           docker manifest push -p "docker.io/${docker_repo}:latest"
+
+      - name: Checkout Scripts
+        if: >
+          !failure() && !cancelled()
+          && (github.ref == 'refs/heads/main' || contains(github.ref, 'refs/tags/v'))
+
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{github.sha}}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+
+      - id: lists
+        name: Resolve Lists
+        if: >
+          !failure() && !cancelled()
+          && (github.ref == 'refs/heads/main' || contains(github.ref, 'refs/tags/v'))
+
+        env:
+          ghcr_repo: ${{github.repository}}
+          docker_repo: ${{inputs.docker_repo}}
+          ref_name: ${{github.ref_name}}
+
+        run: .github/workflows/digest.sh lists
+
+      - name: Attest GitHub List
+        if: >
+          !cancelled()
+          && steps.lists.outcome == 'success'
+          && steps.lists.outputs.ghcr_digest
+
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{steps.lists.outputs.ghcr_name}}
+          subject-digest: ${{steps.lists.outputs.ghcr_digest}}
+          push-to-registry: true
+
+      - name: Attest DockerHub List
+        if: >
+          !cancelled()
+          && steps.lists.outcome == 'success'
+          && steps.lists.outputs.docker_digest
+
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{steps.lists.outputs.docker_name}}
+          subject-digest: ${{steps.lists.outputs.docker_digest}}
+          push-to-registry: true
+
+  # actions/attest reads registry credentials only from ~/.docker/config.json,
+  # which every runner on a host shares, so these legs run after Delivery and
+  # one at a time: no leg's logout can land during another job's push.
+  # A Documents failure skips Delivery after the images were pushed.
+  images:
+    if: >
+      !cancelled()
+      && needs.bundles.result == 'success'
+      && (needs.delivery.result == 'success' || needs.delivery.result == 'skipped')
+      && (github.ref == 'refs/heads/main' || contains(github.ref, 'refs/tags/v'))
+
+    name: Image Attestations
+    needs: [bundles, delivery]
+    runs-on: 'bundle-publisher'
+    permissions:
+      contents: read
+      id-token: write           # actions/attest Sigstore OIDC
+      attestations: write       # actions/attest
+      artifact-metadata: write  # actions/attest registry storage record
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        bake_target: ${{fromJSON('["docker_io", "ghcr_io"]')}}
+        cargo_profile: ${{fromJSON(inputs.cargo_profiles)}}
+        rust_toolchain: ${{fromJSON(inputs.rust_toolchains)}}
+        feat_set: ${{fromJSON(inputs.feat_sets)}}
+        sys_name: ${{fromJSON(inputs.sys_names)}}
+        sys_version: ${{fromJSON(inputs.sys_versions)}}
+        rust_target: ${{fromJSON(inputs.rust_targets)}}
+        sys_target: ${{fromJSON(inputs.sys_targets)}}
+        machine: ${{fromJSON(inputs.machines)}}
+        exclude: ${{fromJSON(inputs.excludes)}}
+        include: ${{fromJSON(inputs.includes)}}
+
+    env:
+      ghcr_repo: ${{github.repository}}
+      docker_repo: ${{inputs.docker_repo}}
+      ref_name: ${{github.ref_name}}
+      registry: ${{matrix.bake_target}}
+      cargo_profile: ${{matrix.cargo_profile}}
+      feat_set: ${{matrix.feat_set}}
+      sys_target: ${{matrix.sys_target}}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{github.sha}}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+
+      - name: GitHub Login
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.ghcr_token }}
+
+      - name: DockerHub Login
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ inputs.docker_acct }}
+          password: ${{ secrets.dockerhub_token }}
+
+      - id: image
+        name: Resolve Image
+        run: .github/workflows/digest.sh image
+
+      - name: Attest Image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{steps.image.outputs.name}}
+          subject-digest: ${{steps.image.outputs.digest}}
+          push-to-registry: true
