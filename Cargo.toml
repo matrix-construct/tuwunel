@@ -558,6 +558,7 @@ features = [
 	"parsing",
 	"printing",
 	"proc-macro",
+	"visit-mut",
 ]
 
 [workspace.dependencies.termimad]

@@ -3,7 +3,7 @@ use std::{
 	iter::once,
 };
 
-use futures::{TryFutureExt, TryStreamExt};
+use futures::{FutureExt, TryFutureExt, TryStreamExt};
 use tuwunel_core::{
 	Err, Result, err,
 	itertools::Itertools,
@@ -133,6 +133,7 @@ pub(super) async fn repair(
 				.await
 		})
 		.try_collect()
+		.boxed() // query-depth firewall
 		.await?;
 
 	let blocked = targets
@@ -179,6 +180,7 @@ pub(super) async fn repair(
 		.try_stream()
 		.try_fold((pending(affected), blocked), publish_next)
 		.map_ok(|(states, _)| (states, identities))
+		.boxed() // query-depth firewall
 		.await
 }
 

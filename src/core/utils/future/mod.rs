@@ -10,6 +10,8 @@ mod option_stream;
 mod pending;
 mod ready_bool_ext;
 mod ready_eq_ext;
+#[cfg(test)]
+mod tests;
 mod try_ext_ext;
 mod within;
 
