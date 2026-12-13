@@ -212,20 +212,23 @@ async fn flush_suppressed_pdu(
 	pdu: &Pdu,
 ) -> bool {
 	let Flush { user_id, pushkey, pusher, ruleset, .. } = *flush;
+	let pushers = &self.services.pusher;
 
-	let Err(error) = self
-		.services
-		.pusher
+	// A sibling's 429 in this flush holds the rest back too.
+	if pushers.suppressed_held(user_id, pushkey) {
+		pushers.queue_suppressed_push(user_id, pushkey, room_id, pdu_id);
+		debug!(?user_id, ?room_id, "Suppressed push held by Retry-After; requeued");
+		return false;
+	}
+
+	let Err(error) = pushers
 		.send_push_notice(user_id, pusher, ruleset, pdu)
 		.await
 	else {
 		return true;
 	};
 
-	let requeued = self
-		.services
-		.pusher
-		.queue_suppressed_push(user_id, pushkey, room_id, pdu_id);
+	let requeued = pushers.requeue_suppressed_push(user_id, pushkey, room_id, pdu_id, &error);
 
 	warn!(
 		?user_id,

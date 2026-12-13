@@ -13,7 +13,9 @@ use std::{
 
 use ruma::{
 	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
-	RoomId, UserId, device_id, event_id,
+	RoomId, UserId,
+	api::push_gateway::send_event_notification::v1::NotificationPriority,
+	device_id, event_id,
 	events::{
 		GlobalAccountDataEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
@@ -23,7 +25,7 @@ use ruma::{
 			message::RoomMessageEventContent,
 		},
 	},
-	push::{Action, HighlightTweakValue, RuleKind, Ruleset, Tweak},
+	push::{Action, HighlightTweakValue, RuleKind, Ruleset, SoundTweakValue, Tweak},
 	room_id, user_id,
 };
 use serde_json::{from_value, json, to_value};
@@ -33,9 +35,9 @@ use tuwunel_database::{
 	Deserialized, Ignore, IgnoreAll, Interfix, Json, SEP, deserialize_from_slice,
 	serialize_to_vec,
 };
-use tuwunel_matrix::pdu::{PduBuilder, PduId, RawPduId};
+use tuwunel_matrix::pdu::{PduBuilder, PduEvent, PduId, RawPduId};
 
-use super::{Data, ExtractRelatesTo, Notified};
+use super::{Data, ExtractRelatesTo, Notified, send::priority};
 use crate::{
 	Services,
 	rooms::read_receipt::PrivateRead,
@@ -225,6 +227,44 @@ fn unrelated_message_resolves_no_relation() {
 	let content = json!({ "body": "Dinner at 7?", "msgtype": "m.text" });
 
 	assert!(from_value::<ExtractRelatesTo>(content).is_err(), "content carries no relation");
+}
+
+/// A notification is high priority for an encrypted event or one whose rules
+/// ask for a highlight or a sound, and low otherwise.
+///
+/// A Web Push notice's `Urgency` follows it in either format.
+#[test]
+fn priority_follows_encryption_and_tweaks() -> Result {
+	let encrypted = pdu("m.room.encrypted")?;
+	let message = pdu("m.room.message")?;
+	let highlight = [Tweak::Highlight(HighlightTweakValue::Yes)];
+	let sound = [Tweak::Sound(SoundTweakValue::Default)];
+	let quiet = [Tweak::Highlight(HighlightTweakValue::No)];
+
+	assert_eq!(priority(&encrypted, &[]), NotificationPriority::High);
+	assert_eq!(priority(&message, &highlight), NotificationPriority::High);
+	assert_eq!(priority(&message, &sound), NotificationPriority::High);
+	assert_eq!(priority(&message, &quiet), NotificationPriority::Low);
+	assert_eq!(priority(&message, &[]), NotificationPriority::Low);
+
+	Ok(())
+}
+
+fn pdu(kind: &str) -> Result<PduEvent> {
+	let pdu = from_value(json!({
+		"type": kind,
+		"content": {},
+		"event_id": "$event:example.org",
+		"room_id": ROOM,
+		"sender": USER,
+		"prev_events": [],
+		"auth_events": [],
+		"origin_server_ts": 1,
+		"depth": 1,
+		"hashes": { "sha256": "unchecked" },
+	}))?;
+
+	Ok(pdu)
 }
 
 /// An append stages its sender's marker and reset in the event's own write,

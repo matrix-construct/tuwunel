@@ -80,6 +80,45 @@ pub(super) async fn activation(
 	Ok(token)
 }
 
+/// Acknowledges a token as alice, and checks the pusher now lists as
+/// activated.
+///
+/// The listing reads the acknowledgement back from the pusher's row.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn activate(h: &Harness<'_>, pushkey: &str, token: &str) -> Result {
+	assert_eq!(ack(&h.alice, APP_ID, token).await?, (StatusCode::OK, None));
+	assert_eq!(activated(&h.alice, pushkey).await?, Some(json!(true)));
+
+	Ok(())
+}
+
+/// Posts an acknowledgement as this client.
+///
+/// It returns the status, with the errcode of a refusal.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn ack(client: &Client<'_>, app_id: &str, token: &str) -> Result<Answer> {
+	let url = client.client_url("unstable/org.matrix.msc4174/", "pushers/ack");
+	let body = json!({ "app_id": app_id, "ack_token": token });
+
+	answer(client, &url, &body).await
+}
+
+/// Reads the `activated` the listing reports for one of this client's pushers.
+///
+/// `None` when the listing omits the pusher or its `activated` field.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn activated(client: &Client<'_>, pushkey: &str) -> Result<Option<Value>> {
+	let listed = client.get("pushers").await?;
+	let activated = listed["pushers"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.find(|listed| listed["pushkey"] == pushkey)
+		.and_then(|listed| listed.get("activated").cloned());
+
+	Ok(activated)
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn row(h: &Harness<'_>, pushkey: &str) -> Result<Value> {
 	let row = h.services.db["senderkey_pusher"]
@@ -129,7 +168,7 @@ pub(super) fn pusher(kind: &str, pushkey: &str, data: &Value) -> Value {
 	})
 }
 
-fn header<'a>(push: &'a Captured, name: &HeaderName) -> &'a str {
+pub(super) fn header<'a>(push: &'a Captured, name: &HeaderName) -> &'a str {
 	push.headers
 		.get(name)
 		.and_then(|value| value.to_str().ok())

@@ -4,7 +4,7 @@
 //! One boot runs every case in turn, each taking the pushes it caused.
 
 use axum::http::StatusCode;
-use serde_json::{Value, json, to_vec};
+use serde_json::{json, to_vec};
 use tuwunel_core::{Result, utils::webpush::Receiver};
 use tuwunel_service::Services;
 
@@ -12,7 +12,8 @@ use super::{
 	client::{Client, register},
 	fixture::boot,
 	harness::{
-		APP_ID, Answer, ENDPOINT, Harness, MOVED, activation, answer, row, set, web_push, with,
+		APP_ID, Answer, ENDPOINT, Harness, MOVED, ack, activate, activated, activation, row, set,
+		web_push, with,
 	},
 	push_service::PushService,
 };
@@ -92,46 +93,8 @@ async fn activates(h: &mut Harness<'_>, subscription: &Receiver) -> Result {
 	Ok(())
 }
 
-/// Reads the `activated` the listing reports for one of this client's pushers.
-///
-/// `None` when the pusher is not listed or reports none.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn activated(client: &Client<'_>, pushkey: &str) -> Result<Option<Value>> {
-	let listed = client.get("pushers").await?;
-	let activated = listed["pushers"]
-		.as_array()
-		.into_iter()
-		.flatten()
-		.find(|listed| listed["pushkey"] == pushkey)
-		.and_then(|listed| listed.get("activated").cloned());
-
-	Ok(activated)
-}
-
-/// Acknowledges a token as alice, and checks the pusher now lists as
-/// activated.
-///
-/// The listing reads the acknowledgement back from the pusher's row.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn activate(h: &Harness<'_>, pushkey: &str, token: &str) -> Result {
-	assert_eq!(ack(&h.alice, APP_ID, token).await?, (StatusCode::OK, None));
-	assert_eq!(activated(&h.alice, pushkey).await?, Some(json!(true)));
-
-	Ok(())
-}
-
-/// Posts an acknowledgement as this client.
-///
-/// It returns the status, with the errcode of a refusal.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn ack(client: &Client<'_>, app_id: &str, token: &str) -> Result<Answer> {
-	let url = client.client_url("unstable/org.matrix.msc4174/", "pushers/ack");
-	let body = json!({ "app_id": app_id, "ack_token": token });
-
-	answer(client, &url, &body).await
-}
-
 fn unknown() -> Answer { (StatusCode::BAD_REQUEST, UNKNOWN.to_owned().into()) }
+
 /// An activated pusher posted with another URL lists as not activated until
 /// its new token is acknowledged.
 ///

@@ -450,9 +450,11 @@ async fn evaluate_for_user(
 
 /// Classifies the pushers of a user an event reaches.
 ///
-/// Email is built from the recorded rows, so only a notification wakes an
-/// email pusher, and none is woken while mail is off. A pusher that cannot be decoded is queued a push under its
-/// row's pushkey, and its delivery reports the fault.
+/// HTTP and Web Push pushers are queued a push; Web Push delivery checks the
+/// activation. Email is built from the recorded rows, so only a notification
+/// wakes an email pusher, and none is woken while mail is off. A pusher that
+/// cannot be decoded is queued a push under its row's pushkey, and its delivery
+/// reports the fault.
 #[implement(super::Service)]
 async fn reach(&self, user: &UserId, mailable: bool) -> Reach {
 	let target = |(pushkey, pusher): (&str, Option<Pusher>)| match pusher
@@ -461,8 +463,10 @@ async fn reach(&self, user: &UserId, mailable: bool) -> Reach {
 		| None => Some(Target::Queue(Destination::Push(user.to_owned(), pushkey.to_owned()))),
 		| Some((PusherKind::Email(_), _)) if mailable =>
 			Some(Target::Mail(pusher_key(user, pushkey))),
-		| Some((PusherKind::Http(_), pushkey)) =>
-			Some(Target::Queue(Destination::Push(user.to_owned(), pushkey))),
+		| Some((
+			PusherKind::Http(_) | PusherKind::WebPush(_) | PusherKind::UnstableWebPush(_),
+			pushkey,
+		)) => Some(Target::Queue(Destination::Push(user.to_owned(), pushkey))),
 		| Some(_) => None,
 	};
 

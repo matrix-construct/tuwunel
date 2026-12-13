@@ -16,14 +16,9 @@ use futures::{
 	future::{Either, select},
 	stream::unfold,
 };
-use http::StatusCode;
 use ruma::{
 	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
-	api::{
-		client::delayed_events::get_delayed_event::v1::Finalized,
-		error::{ErrorKind, LimitExceededErrorData, RetryAfter},
-	},
-	events::TimelineEventType,
+	api::client::delayed_events::get_delayed_event::v1::Finalized, events::TimelineEventType,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Notify, time::timeout};
@@ -238,7 +233,9 @@ pub async fn check_capacity(&self, user_id: &UserId, max_scheduled: usize) -> Re
 		.map(|due| due.saturating_sub(now_millis()).div_ceil(1000))
 		.map(Duration::from_secs);
 
-	Err(limit_exceeded(retry_after))
+	let message = "The maximum number of delayed events has been reached.";
+
+	Err(Error::limit_exceeded(retry_after, message))
 }
 
 /// Returns the `delay_id` an earlier scheduling with this transaction stored.
@@ -779,14 +776,6 @@ fn drop_owned(&self, user_id: &UserId, delay_id: &str) {
 	batch.del_raw(&self.db.delayid_event, delay_id);
 	batch.del(&self.db.userid_delayid, (user_id, delay_id));
 	batch.execute();
-}
-
-fn limit_exceeded(retry_after: Option<Duration>) -> Error {
-	let retry_after = retry_after.map(RetryAfter::Delay);
-	let kind = ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
-	let message = "The maximum number of delayed events has been reached.";
-
-	Error::Request(kind, message.into(), StatusCode::TOO_MANY_REQUESTS)
 }
 
 fn conflict(finalised: &Finalized) -> Error {

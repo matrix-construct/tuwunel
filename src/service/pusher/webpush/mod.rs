@@ -4,6 +4,8 @@
 //! 8292), which the push service binds every subscription to.
 
 mod ack;
+mod body;
+mod deliver;
 mod push;
 mod register;
 mod request;
@@ -14,6 +16,7 @@ mod vapid;
 pub use self::request::Answer;
 pub(super) use self::{
 	ack::Acked,
+	deliver::Notice,
 	register::{Activation, decode_pusher, same_binding},
 	vapid::Vapid,
 };

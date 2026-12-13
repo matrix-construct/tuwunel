@@ -20,9 +20,11 @@ use std::{
 	time::Duration,
 };
 
-// Aliased so the variants already spelling this path qualified stay clean
-// under unused_qualifications.
-use ruma::api::error::{ErrorKind as MatrixErrorKind, UnknownTokenErrorData};
+// Aliased so the qualified spellings stay clean under unused_qualifications.
+use http::StatusCode as HttpStatusCode;
+use ruma::api::error::{
+	ErrorKind as MatrixErrorKind, LimitExceededErrorData, RetryAfter, UnknownTokenErrorData,
+};
 
 use self::response::ruma_error_kind;
 pub use self::{err::visit, log::*};
@@ -556,6 +558,18 @@ impl Error {
 		let kind = MatrixErrorKind::UnknownToken(UnknownTokenErrorData { soft_logout });
 
 		Self::BadRequest(kind, message)
+	}
+
+	/// Constructs the `M_LIMIT_EXCEEDED` error asking the sender to wait.
+	///
+	/// A `retry_after` becomes the error's `Retry-After` delay, which
+	/// [`Error::retry_after`] reads back.
+	#[must_use]
+	pub fn limit_exceeded(retry_after: Option<Duration>, message: &'static str) -> Self {
+		let retry_after = retry_after.map(RetryAfter::Delay);
+		let kind = MatrixErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
+
+		Self::Request(kind, message.into(), HttpStatusCode::TOO_MANY_REQUESTS)
 	}
 
 	/// Produces an error message safe for public responses.

@@ -1,9 +1,9 @@
-use std::iter::once;
+use std::{iter::once, time::Duration};
 
 use futures::{FutureExt, StreamExt};
 use ruma::{room_id, user_id};
 use tokio::sync::oneshot::channel;
-use tuwunel_core::{Result, err};
+use tuwunel_core::{Error, Result, err, itertools::Itertools};
 
 use super::{
 	Destination, SendingEvent, SendingFutures, TransactionStatus, WakeQueue, enqueue, fixture,
@@ -145,6 +145,49 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 		.now_or_never();
 
 	assert!(matches!(closed, Some(Err(_))));
+
+	Ok(())
+}
+
+/// A positive `Retry-After` on a requeued push holds the pushkey's whole
+/// suppressed queue back from every flush.
+///
+/// A zero or absent wait leaves the queue to flush, and other pushkeys still
+/// flush.
+#[tokio::test]
+async fn suppressed_requeue_holds_for_retry_after() -> Result {
+	let Some(fixture) = fixture(false, -1).await? else {
+		return Ok(());
+	};
+
+	let pusher = &fixture.services.pusher;
+	let user = user_id!("@u:localhost");
+	let room = room_id!("!room:localhost");
+	let throttled = Error::limit_exceeded(Some(Duration::from_secs(30)), "slow down");
+	let lapsed = Error::limit_exceeded(Some(Duration::ZERO), "slow down");
+	let unavailable = err!(BadServerResponse("unavailable"));
+
+	assert!(pusher.requeue_suppressed_push(user, "held", room, pdu_id(1), &throttled));
+	assert!(pusher.requeue_suppressed_push(user, "lapsed", room, pdu_id(2), &lapsed));
+	assert!(pusher.requeue_suppressed_push(user, "free", room, pdu_id(3), &unavailable));
+	assert!(pusher.suppressed_held(user, "held"));
+	assert!(!pusher.suppressed_held(user, "lapsed"));
+	assert!(!pusher.suppressed_held(user, "free"));
+	assert_eq!(pusher.take_suppressed_for_pushkey(user, "held"), Vec::new());
+
+	let flushed = pusher
+		.take_suppressed_for_user(user)
+		.into_iter()
+		.map(|(pushkey, _)| pushkey)
+		.sorted_unstable()
+		.collect::<Vec<_>>();
+
+	let remaining = pusher
+		.suppressed_for_pushkey(user, "held")
+		.count();
+
+	assert_eq!(flushed, ["free", "lapsed"]);
+	assert_eq!(remaining, 1);
 
 	Ok(())
 }

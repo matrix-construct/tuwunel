@@ -1,4 +1,6 @@
 mod suppressed;
+#[cfg(test)]
+mod tests;
 
 use futures::{FutureExt, TryFutureExt, future::try_join3};
 use ruma::{OwnedUserId, api::error::ErrorKind};
@@ -23,7 +25,7 @@ type FailedIds = SmallVec<[RawPduId; 1]>;
 // Notices in flight to one push gateway at once.
 pub(super) const PUSH_WIDTH: usize = 4;
 
-/// The PDUs a push transaction failed to deliver, with the first error.
+/// The PDUs a push transaction failed to deliver, with the error it reports.
 ///
 /// Permanent errors are dropped before they reach here; the retained IDs keep
 /// their active rows for the retry.
@@ -186,9 +188,21 @@ pub(super) async fn send_events_dest_push(
 impl Failures {
 	fn retain(mut self, pdu_id: RawPduId, error: Error) -> Self {
 		self.ids.push(pdu_id);
-		self.error = self.error.or(Some(error));
+		self.error = Some(reported(self.error, error));
 
 		self
+	}
+}
+
+/// The error a push transaction reports: the first, unless a later one asks to
+/// wait longer before the retry.
+///
+/// The longest `Retry-After` a push service sent holds the whole transaction's
+/// retry back.
+fn reported(kept: Option<Error>, error: Error) -> Error {
+	match kept {
+		| Some(kept) if error.retry_after() <= kept.retry_after() => kept,
+		| _ => error,
 	}
 }
 

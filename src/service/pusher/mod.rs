@@ -146,8 +146,8 @@ struct Registrant {
 
 /// Stores pushers and delivers the notifications they ask for.
 ///
-/// HTTP pushers are pushed through the sending queue, and email pushers are
-/// mailed by this service's worker.
+/// The sending queue delivers to HTTP and Web Push pushers, and this service's
+/// worker mails email pushers.
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
 	notification_increment_mutex: CountMutex,

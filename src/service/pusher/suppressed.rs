@@ -6,11 +6,12 @@
 use std::{
 	collections::{HashMap, VecDeque},
 	sync::{Mutex, MutexGuard},
+	time::{Duration, Instant},
 };
 
 use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
 use tuwunel_core::{
-	debug, implement, trace,
+	Error, debug, implement, trace,
 	utils::{self, MutexExt},
 };
 use tuwunel_matrix::pdu::{PduCount, RawPduId};
@@ -42,6 +43,10 @@ pub(super) struct SuppressedQueue {
 struct PushkeyQueue {
 	rooms: HashMap<OwnedRoomId, VecDeque<SuppressedEvent>>,
 	total_events: usize,
+
+	/// Until when no flush sends the queue, as the push service asked with a
+	/// `Retry-After`.
+	held_until: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,9 +82,49 @@ pub fn queue_suppressed_push(
 	room_id: &RoomId,
 	pdu_id: RawPduId,
 ) -> bool {
+	self.queue_suppressed(user_id, pushkey, room_id, pdu_id, None)
+}
+
+/// Puts back a PDU a flush failed to push, holding the pushkey's queue back
+/// for as long as the push service asked to wait.
+///
+/// The wait is capped at `sending.retry_backoff_limit`, as the sender's own
+/// hold is, and set under the same lock as the PDU, so no flush takes one
+/// without the other. It returns whether the PDU was queued again.
+#[implement(super::Service)]
+pub fn requeue_suppressed_push(
+	&self,
+	user_id: &UserId,
+	pushkey: &str,
+	room_id: &RoomId,
+	pdu_id: RawPduId,
+	error: &Error,
+) -> bool {
+	let limit = Duration::from_secs(self.services.config.sending.retry_backoff_limit);
+	let held_until = error
+		.retry_after()
+		.and_then(|wait| Instant::now().checked_add(wait.min(limit)));
+
+	self.queue_suppressed(user_id, pushkey, room_id, pdu_id, held_until)
+}
+
+/// Enqueues a PDU, holding the pushkey's queue until `held_until` when given.
+///
+/// A longer hold already in place stays.
+#[implement(super::Service)]
+fn queue_suppressed(
+	&self,
+	user_id: &UserId,
+	pushkey: &str,
+	room_id: &RoomId,
+	pdu_id: RawPduId,
+	held_until: Option<Instant>,
+) -> bool {
 	let mut inner = self.suppressed.lock();
 	let user_entry = inner.entry(user_id.to_owned()).or_default();
 	let push_entry = user_entry.entry(pushkey.to_owned()).or_default();
+
+	push_entry.held_until = push_entry.held_until.max(held_until);
 
 	if !push_entry.rooms.contains_key(room_id)
 		&& push_entry.rooms.len() >= SUPPRESSED_MAX_ROOMS_PER_PUSHKEY
@@ -135,6 +180,18 @@ pub fn queue_suppressed_push(
 	true
 }
 
+/// Whether a pushkey's queue is held back from flushes now.
+///
+/// A pushkey with nothing queued, or whose hold has lapsed, is not held.
+#[implement(super::Service)]
+pub fn suppressed_held(&self, user_id: &UserId, pushkey: &str) -> bool {
+	self.suppressed
+		.lock()
+		.get(user_id)
+		.and_then(|user| user.get(pushkey))
+		.is_some_and(|queue| queue.held(Instant::now()))
+}
+
 /// Take the queue lock, adopting a poisoned one.
 ///
 /// Every write moves a pushkey's total in step with its queues, so a poisoned
@@ -145,12 +202,21 @@ pub fn queue_suppressed_push(
 fn lock(&self) -> MutexGuard<'_, Queues> { self.inner.lock_adopting() }
 
 /// Take and remove all suppressed PDUs for a given user + pushkey.
+///
+/// A held queue stays where it is, and nothing is taken.
 #[implement(super::Service)]
 pub fn take_suppressed_for_pushkey(&self, user_id: &UserId, pushkey: &str) -> SuppressedRooms {
 	let mut inner = self.suppressed.lock();
 	let Some(user_entry) = inner.get_mut(user_id) else {
 		return Vec::new();
 	};
+
+	if user_entry
+		.get(pushkey)
+		.is_some_and(|queue| queue.held(Instant::now()))
+	{
+		return Vec::new();
+	}
 
 	let Some(push_entry) = user_entry.remove(pushkey) else {
 		return Vec::new();
@@ -168,15 +234,18 @@ pub fn take_suppressed_for_pushkey(&self, user_id: &UserId, pushkey: &str) -> Su
 }
 
 /// Take and remove all suppressed PDUs for a given user across all pushkeys.
+///
+/// A held pushkey's queue stays where it is.
 #[implement(super::Service)]
 pub fn take_suppressed_for_user(&self, user_id: &UserId) -> SuppressedPushes {
 	let mut inner = self.suppressed.lock();
-	let Some(user_entry) = inner.remove(user_id) else {
+	let Some(user_entry) = inner.get_mut(user_id) else {
 		return Vec::new();
 	};
 
-	user_entry
-		.into_iter()
+	let now = Instant::now();
+	let ready: SuppressedPushes = user_entry
+		.extract_if(|_, queue| !queue.held(now))
 		.map(|(pushkey, queue)| {
 			let rooms = queue
 				.rooms
@@ -185,7 +254,13 @@ pub fn take_suppressed_for_user(&self, user_id: &UserId) -> SuppressedPushes {
 				.collect();
 			(pushkey, rooms)
 		})
-		.collect()
+		.collect();
+
+	if user_entry.is_empty() {
+		inner.remove(user_id);
+	}
+
+	ready
 }
 
 /// Clear a room's suppressed PDUs older than `before`, across all pushkeys.
@@ -232,27 +307,30 @@ fn clear_rooms_before(
 	removed
 }
 
-impl PushkeyQueue {
-	/// The pushkey-wide total drops with the room's queue, since it caps every
-	/// room's queue for the pushkey together.
-	fn clear_room_before(&mut self, room_id: &RoomId, before: PduCount) -> usize {
-		let Some(queue) = self.rooms.get_mut(room_id) else {
-			return 0;
-		};
+#[implement(PushkeyQueue)]
+#[inline]
+fn held(&self, now: Instant) -> bool { self.held_until.is_some_and(|until| until > now) }
 
-		let held = queue.len();
+/// The pushkey-wide total drops with the room's queue, since it caps every
+/// room's queue for the pushkey together.
+#[implement(PushkeyQueue)]
+fn clear_room_before(&mut self, room_id: &RoomId, before: PduCount) -> usize {
+	let Some(queue) = self.rooms.get_mut(room_id) else {
+		return 0;
+	};
 
-		queue.retain(|event| event.pdu_id.pdu_count() >= before);
+	let held = queue.len();
 
-		let removed = held.saturating_sub(queue.len());
+	queue.retain(|event| event.pdu_id.pdu_count() >= before);
 
-		if queue.is_empty() {
-			self.rooms.remove(room_id);
-		}
+	let removed = held.saturating_sub(queue.len());
 
-		self.total_events = self.total_events.saturating_sub(removed);
-		removed
+	if queue.is_empty() {
+		self.rooms.remove(room_id);
 	}
+
+	self.total_events = self.total_events.saturating_sub(removed);
+	removed
 }
 
 /// Clear suppressed PDUs for a specific pushkey.

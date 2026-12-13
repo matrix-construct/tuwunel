@@ -198,6 +198,26 @@ fn retry_hold_from_error() {
 	assert_eq!(Error::Io(IoError::other("busy")).retry_after(), None);
 }
 
+/// The rate-limit constructor answers 429 `M_LIMIT_EXCEEDED`.
+///
+/// It carries its wait as a `Retry-After` delay, which `retry_after` reads
+/// back.
+#[test]
+fn limit_exceeded_carries_its_wait() {
+	let hour = Duration::from_hours(1);
+	let error = Error::limit_exceeded(Some(hour), "slow down");
+	let retry_after = error.retry_after();
+	let expected = LimitExceededErrorData {
+		retry_after: Some(RetryAfter::Delay(hour)),
+	};
+
+	assert_eq!(retry_after, Some(hour));
+	assert_eq!(
+		client_response(error),
+		(StatusCode::TOO_MANY_REQUESTS, ErrorKind::LimitExceeded(expected))
+	);
+}
+
 fn unknown_token() -> ErrorKind {
 	ErrorKind::UnknownToken(UnknownTokenErrorData { soft_logout: false })
 }

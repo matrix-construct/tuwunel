@@ -9,7 +9,7 @@ use ruma::api::client::push::WebPushPusherData;
 use tuwunel_core::{Result, implement, utils::webpush::Subscription};
 use url::Url;
 
-use super::super::Service;
+use super::{super::Service, Answer};
 
 const TTL: HeaderName = HeaderName::from_static("ttl"); // RFC 8030 §5.2
 
@@ -46,14 +46,15 @@ pub(in super::super) enum Verdict {
 	/// key: 404, 410 or 403.
 	Gone,
 
-	/// The push service asked the sender to slow down: 429.
-	Throttled,
+	/// The push service asked the sender to slow down: 429, with the
+	/// `Retry-After` delay when it sent one.
+	Throttled(Option<Duration>),
 
 	/// The message itself was refused, and would be again: 400, 401 or 413.
 	Refused,
 
-	/// Anything else, which a later attempt may get past.
-	Failed,
+	/// Anything else, which a later attempt may get past, with its status.
+	Failed(StatusCode),
 }
 
 /// Seals a message for a Web Push pusher and posts it to the push service.
@@ -88,20 +89,20 @@ pub(in super::super) async fn push(
 	.collect();
 
 	self.send_webpush(endpoint.as_str(), headers, body, message.deadline)
-		.map_ok(|answer| answer.status.into())
+		.map_ok(Verdict::from)
 		.await
 }
 
-impl From<StatusCode> for Verdict {
-	fn from(status: StatusCode) -> Self {
+impl From<Answer> for Verdict {
+	fn from(Answer { status, retry_after }: Answer) -> Self {
 		match status {
 			| _ if status.is_success() => Self::Delivered,
 			| StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::FORBIDDEN => Self::Gone,
-			| StatusCode::TOO_MANY_REQUESTS => Self::Throttled,
+			| StatusCode::TOO_MANY_REQUESTS => Self::Throttled(retry_after),
 			| StatusCode::BAD_REQUEST
 			| StatusCode::UNAUTHORIZED
 			| StatusCode::PAYLOAD_TOO_LARGE => Self::Refused,
-			| _ => Self::Failed,
+			| _ => Self::Failed(status),
 		}
 	}
 }

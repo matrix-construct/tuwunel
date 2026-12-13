@@ -1,4 +1,7 @@
-use std::io::{Error as IoError, ErrorKind as IoErrorKind};
+use std::{
+	io::{Error as IoError, ErrorKind as IoErrorKind},
+	time::Duration,
+};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
@@ -19,6 +22,7 @@ use tuwunel_database::deserialize_from_slice;
 use url::Url;
 
 use super::{
+	Answer,
 	ack::Acked,
 	push::Verdict,
 	vapid::{KEY, LIFETIME, MARGIN, Token, Vapid, subject},
@@ -328,9 +332,11 @@ fn subject_prefers_admin_email_then_client_then_server_name() -> Result {
 /// Each class of push service status means what RFC 8030 and RFC 8292 make of
 /// it.
 ///
-/// 403 is a subscription bound to another VAPID key, so it is gone too.
+/// 403 is a subscription bound to another VAPID key, so it is gone too. Only a
+/// 429 carries the `Retry-After`, and only a status to retry is kept.
 #[test]
 fn verdict_table() {
+	let wait = Some(Duration::from_secs(30));
 	let table = [
 		(StatusCode::OK, Verdict::Delivered),
 		(StatusCode::CREATED, Verdict::Delivered),
@@ -338,18 +344,26 @@ fn verdict_table() {
 		(StatusCode::NOT_FOUND, Verdict::Gone),
 		(StatusCode::GONE, Verdict::Gone),
 		(StatusCode::FORBIDDEN, Verdict::Gone),
-		(StatusCode::TOO_MANY_REQUESTS, Verdict::Throttled),
+		(StatusCode::TOO_MANY_REQUESTS, Verdict::Throttled(wait)),
 		(StatusCode::BAD_REQUEST, Verdict::Refused),
 		(StatusCode::UNAUTHORIZED, Verdict::Refused),
 		(StatusCode::PAYLOAD_TOO_LARGE, Verdict::Refused),
-		(StatusCode::TEMPORARY_REDIRECT, Verdict::Failed),
-		(StatusCode::REQUEST_TIMEOUT, Verdict::Failed),
-		(StatusCode::INTERNAL_SERVER_ERROR, Verdict::Failed),
-		(StatusCode::SERVICE_UNAVAILABLE, Verdict::Failed),
+		(StatusCode::TEMPORARY_REDIRECT, Verdict::Failed(StatusCode::TEMPORARY_REDIRECT)),
+		(StatusCode::REQUEST_TIMEOUT, Verdict::Failed(StatusCode::REQUEST_TIMEOUT)),
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			Verdict::Failed(StatusCode::INTERNAL_SERVER_ERROR),
+		),
+		(
+			StatusCode::SERVICE_UNAVAILABLE,
+			Verdict::Failed(StatusCode::SERVICE_UNAVAILABLE),
+		),
 	];
 
 	for (status, verdict) in table {
-		assert_eq!(Verdict::from(status), verdict, "{status}");
+		let answer = Answer { status, retry_after: wait };
+
+		assert_eq!(Verdict::from(answer), verdict, "{status}");
 	}
 }
 
