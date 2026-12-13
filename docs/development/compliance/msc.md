@@ -30,14 +30,14 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 312 | 59 | 443 | 316 | 1130 |
+| 313 | 59 | 442 | 316 | 1130 |
 
 ### Status by inventory bucket
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 199 | 17 | 11 | 58 | 285 |
-| open | 77 | 27 | 344 | 181 | 629 |
+| open | 78 | 27 | 343 | 181 | 629 |
 | closed | 36 | 15 | 88 | 77 | 216 |
 
 ## Merged
@@ -513,7 +513,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4179 | 🟥 ● | 0/0 | Moderation event hiding | No m.moderation_hidden; edit fold demands same sender and type as the parent |
 | MSC4177 | 🟥 ● | 0/0 | Add upload location hints proposal | no m.upload.locations or location query param |
 | MSC4176 | 🟥 ● | 0/0 | Translatable Errors | no localized error messages map |
-| MSC4174 | 🟥 ● | 0/0 | Web push | No webpush pusher kind, no /pushers/ack endpoint, no VAPID capability |
+| MSC4174 | ✅ ● | 90/100 | Web push | Web Push pushers, ack, VAPID capability; Retry-After hold capped, not durable |
 | MSC4173 | 🟥 ● | 0/0 | test pusher | no /pushers/push test endpoint |
 | MSC4168 | 🟨 ● | 30/40 | Update `m.space.*` state on room upgrade | src/api/client/room/upgrade.rs:447; copies m.space.parent always plus m.space... |
 | MSC4167 | 🟥 ● | 0/0 | Copy bans on room upgrade | bans not copied during room upgrade |
