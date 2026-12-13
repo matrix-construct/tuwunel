@@ -367,7 +367,7 @@ features = [
 
 [workspace.dependencies.ruma]
 git = "https://github.com/matrix-construct/ruma"
-rev = "1b23a2d033da4ee315ab054c18506c906cb99a7d"
+rev = "5bbeedc43014923c4815b1ea71d53a8f7cc29e43"
 features = [
     "__compat",
     "appservice-api-c",
@@ -398,6 +398,7 @@ features = [
     "unstable-msc4140", # delayed events
     "unstable-msc4143",
     "unstable-msc4155",
+    "unstable-msc4174", # web push pushers
     "unstable-msc4186",
     "unstable-msc4195",
     "unstable-msc4203", # sending to-device events to appservices
@@ -421,7 +422,7 @@ features = [
 
 [workspace.dependencies.synapse-admin-api]
 git = "https://github.com/matrix-construct/synapse-admin-api"
-rev = "d44d865b7b85aa3a26ed41a9fb2ca059efc4cc30"
+rev = "84c1165014b312ec417b16acb361ef0ab60c08eb"
 features = ["server"]
 
 [workspace.dependencies.rustls]

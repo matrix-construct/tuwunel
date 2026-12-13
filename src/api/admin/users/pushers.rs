@@ -93,14 +93,14 @@ fn split_kind(kind: &PusherKind) -> (String, Option<JsonObject>) {
 #[cfg(test)]
 mod tests {
 	use ruma::{
-		api::client::push::{Pusher, PusherIds, PusherKind},
+		api::client::push::{Pusher, PusherIds, PusherInit, PusherKind},
 		push::HttpPusherData,
 	};
 
 	use super::{admin_pusher, split_kind};
 
 	fn http_pusher() -> Pusher {
-		Pusher {
+		PusherInit {
 			ids: PusherIds::new("pushkey123".to_owned(), "im.vector.app".to_owned()),
 			kind: PusherKind::Http(HttpPusherData::new("https://push.example".to_owned())),
 			app_display_name: "Element".into(),
@@ -108,6 +108,7 @@ mod tests {
 			profile_tag: None,
 			lang: "en".into(),
 		}
+		.into()
 	}
 
 	#[test]
