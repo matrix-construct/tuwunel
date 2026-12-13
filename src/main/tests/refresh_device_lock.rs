@@ -698,7 +698,7 @@ async fn prefixed_appservice_token_authenticates(services: &Services, base: &str
 		id: "prefixed",
 		token,
 		sender_localpart: "prefixedbot",
-		users: &users,
+		users: Some(&users),
 		aliases: None,
 	};
 

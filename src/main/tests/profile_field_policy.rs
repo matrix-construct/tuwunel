@@ -59,7 +59,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "profile-field-policy",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "profile_bridge",
-	users: "^@profile_(policy_user|bridge):.*$",
+	users: Some("^@profile_(policy_user|bridge):.*$"),
 	aliases: None,
 };
 

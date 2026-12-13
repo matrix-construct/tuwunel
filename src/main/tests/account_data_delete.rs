@@ -36,7 +36,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		id: "account-data",
 		token: BRIDGE_TOKEN,
 		sender_localpart: "bridge_bot",
-		users: "^@bridged_.*$",
+		users: Some("^@bridged_.*$"),
 		aliases: None,
 	};
 

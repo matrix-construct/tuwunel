@@ -41,7 +41,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "appservice-joined-members",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "members_bridge",
-	users: "^@members_bot:.*$",
+	users: Some("^@members_bot:.*$"),
 	aliases: None,
 };
 

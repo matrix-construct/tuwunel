@@ -40,7 +40,7 @@ use tuwunel_core::{
 	ruma::{
 		OwnedUserId, RoomId, ServerName, UserId,
 		api::{
-			appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
 		events::room::member::MembershipState,
@@ -51,6 +51,7 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
+	bridge::Bridge,
 	client::{Client, accepted, field, register},
 	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with},
 	fixture::boot,
@@ -60,6 +61,9 @@ use self::{
 
 mod client;
 mod fixture;
+
+#[path = "appservice/bridge.rs"]
+mod bridge;
 
 #[path = "livekit/common.rs"]
 mod common;
@@ -737,27 +741,19 @@ async fn register_guest(services: &Services, base: &str) -> Result<String> {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn register_claim(services: &Services) -> Result {
 	let closed = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
-	let namespaces = Namespaces {
-		users: vec![Namespace::new(false, ".*".to_owned())],
-		..Default::default()
+	let bridge = Bridge {
+		id: "lk",
+		token: "livekit-claim-as-token",
+		sender_localpart: "lk_bot",
+		users: Some(".*"),
+		aliases: None,
 	};
 
-	let base: Registration = RegistrationInit {
-		id: "lk".to_owned(),
-		url: None,
-		as_token: "livekit-claim-as-token".to_owned(),
-		hs_token: "livekit-claim-hs-token".to_owned(),
-		sender_localpart: "lk_bot".to_owned(),
-		namespaces,
-		rate_limited: None,
-		protocols: None,
-	}
-	.into();
-
+	let exclusive = false;
 	let registration = Registration {
 		proxy_prefix: Some("rtc/livekit".to_owned()),
 		proxy_url: Some(format!("http://{closed}")),
-		..base
+		..bridge.registration(exclusive)
 	};
 
 	services

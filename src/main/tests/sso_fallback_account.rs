@@ -479,7 +479,7 @@ async fn reserved_usernames(services: &Services, base: &str, client: &Client) ->
 		id: "names",
 		token: "test-names-token",
 		sender_localpart: "names",
-		users: &users,
+		users: Some(&users),
 		aliases: None,
 	};
 

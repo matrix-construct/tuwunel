@@ -49,7 +49,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "jwt-login-deactivated",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "bridge_bot",
-	users: "^@bridged_.*$",
+	users: Some("^@bridged_.*$"),
 	aliases: None,
 };
 

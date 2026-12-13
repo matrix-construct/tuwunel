@@ -29,13 +29,13 @@ const ORIGINAL: Bridge<'static> = Bridge {
 	id: "appservice-reregister",
 	token: "appservice-reregister-token",
 	sender_localpart: "reregister_bridge",
-	users: "^@alpha_.*:.*$",
+	users: Some("^@alpha_.*:.*$"),
 	aliases: None,
 };
 
 const REPLACEMENT: Bridge<'static> = Bridge {
 	token: "appservice-reregister-replacement-token",
-	users: "^@beta_.*:.*$",
+	users: Some("^@beta_.*:.*$"),
 	..ORIGINAL
 };
 
@@ -43,7 +43,7 @@ const CONFIG_ID_CLAIM: Bridge<'static> = Bridge {
 	id: CONFIG_ID,
 	token: "appservice-reregister-configured-token",
 	sender_localpart: "reregister_configured",
-	users: "^@delta_.*:.*$",
+	users: Some("^@delta_.*:.*$"),
 	aliases: None,
 };
 
@@ -51,7 +51,7 @@ const OTHER: Bridge<'static> = Bridge {
 	id: "appservice-reregister-other",
 	token: "appservice-reregister-other-token",
 	sender_localpart: "reregister_other",
-	users: "^@gamma_.*:.*$",
+	users: Some("^@gamma_.*:.*$"),
 	aliases: None,
 };
 

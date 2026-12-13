@@ -9,7 +9,7 @@ use tuwunel_core::{
 	ruma::{
 		RoomId, UserId,
 		api::{
-			appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
 		events::room::member::MembershipState,
@@ -18,6 +18,7 @@ use tuwunel_core::{
 use tuwunel_service::{Services, appservice::IS_JOINED_SCOPE};
 
 use self::{
+	bridge::Bridge,
 	client::{Client, accepted, field, register},
 	fixture::boot,
 	state_cache::membership_update,
@@ -25,6 +26,9 @@ use self::{
 
 mod client;
 mod fixture;
+
+#[path = "appservice/bridge.rs"]
+mod bridge;
 
 #[expect(dead_code)] // Only the raw GET is used from the GET add-on.
 #[path = "client/get.rs"]
@@ -237,20 +241,14 @@ async fn register_appservice(
 	token: &str,
 	scopes: &[&str],
 ) -> Result {
-	let base: Registration = RegistrationInit {
-		id: id.to_owned(),
-		url: None,
-		as_token: token.to_owned(),
-		hs_token: format!("{id}-hs-token"),
-		sender_localpart: format!("{id}_bot"),
-		namespaces: Namespaces {
-			users: vec![Namespace::new(false, ".*".to_owned())],
-			..Default::default()
-		},
-		rate_limited: None,
-		protocols: None,
-	}
-	.into();
+	let sender_localpart = format!("{id}_bot");
+	let bridge = Bridge {
+		id,
+		token,
+		sender_localpart: &sender_localpart,
+		users: Some(".*"),
+		aliases: None,
+	};
 
 	let scopes = scopes
 		.iter()
@@ -258,7 +256,8 @@ async fn register_appservice(
 		.map(ToOwned::to_owned)
 		.collect();
 
-	let registration = Registration { scopes, ..base };
+	let exclusive = false;
+	let registration = Registration { scopes, ..bridge.registration(exclusive) };
 
 	services
 		.appservice

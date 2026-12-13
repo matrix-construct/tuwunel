@@ -24,7 +24,7 @@ use tuwunel_core::{
 	ruma::{
 		UserId,
 		api::{
-			appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
 	},
@@ -32,6 +32,7 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
+	bridge::Bridge,
 	client::{field, register},
 	fixture::boot,
 };
@@ -39,6 +40,9 @@ use self::{
 #[expect(dead_code)] // Only registration is used from the client harness.
 mod client;
 mod fixture;
+
+#[path = "appservice/bridge.rs"]
+mod bridge;
 
 const USER_TOKEN: &str = "appservice-proxy-user-access-token-0001";
 const AS_TOKEN: &str = "appservice-proxy-as-token";
@@ -414,25 +418,21 @@ async fn register_appservice(
 	prefix: &str,
 	proxy_url: &str,
 ) -> Result {
-	let base: Registration = RegistrationInit {
-		id: id.to_owned(),
-		url: None,
-		as_token: as_token.to_owned(),
-		hs_token: HS_TOKEN.to_owned(),
-		sender_localpart: format!("{id}_bot"),
-		namespaces: Namespaces {
-			users: vec![Namespace::new(false, ".*".to_owned())],
-			..Default::default()
-		},
-		rate_limited: None,
-		protocols: None,
-	}
-	.into();
+	let sender_localpart = format!("{id}_bot");
+	let bridge = Bridge {
+		id,
+		token: as_token,
+		sender_localpart: &sender_localpart,
+		users: Some(".*"),
+		aliases: None,
+	};
 
+	let exclusive = false;
 	let registration = Registration {
+		hs_token: HS_TOKEN.to_owned(),
 		proxy_prefix: Some(prefix.to_owned()),
 		proxy_url: Some(proxy_url.to_owned()),
-		..base
+		..bridge.registration(exclusive)
 	};
 
 	services

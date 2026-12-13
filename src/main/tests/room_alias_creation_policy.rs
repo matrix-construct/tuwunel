@@ -41,7 +41,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "room-alias-creation-policy",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "alias_bridge",
-	users: "^@alias_bridge:.*$",
+	users: Some("^@alias_bridge:.*$"),
 	aliases: Some("^#bridge_alias:.*$"),
 };
 

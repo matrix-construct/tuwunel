@@ -341,7 +341,7 @@ async fn appservice_invite(services: &Services, base: &str, peer: &Peer) -> Resu
 		id: "state-member-invite",
 		token: BRIDGE_TOKEN,
 		sender_localpart: "bridge_bot",
-		users: "^@bridged_.*$",
+		users: Some("^@bridged_.*$"),
 		aliases: None,
 	};
 

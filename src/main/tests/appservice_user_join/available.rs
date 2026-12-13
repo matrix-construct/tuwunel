@@ -27,7 +27,7 @@ const SHARED: Bridge<'static> = Bridge {
 	id: "appservice-user-join-shared",
 	token: SHARED_TOKEN,
 	sender_localpart: "join_shared",
-	users: "^@shared_.*:.*$",
+	users: Some("^@shared_.*:.*$"),
 	aliases: None,
 };
 

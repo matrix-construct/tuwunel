@@ -27,7 +27,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "profile-lookup-shared-rooms",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "profile_lookup_bridge",
-	users: "^@profile_lookup_bridge:.*$",
+	users: Some("^@profile_lookup_bridge:.*$"),
 	aliases: None,
 };
 
