@@ -1,3 +1,4 @@
+mod profile;
 #[cfg(test)]
 mod tests;
 mod uiaa;
@@ -13,11 +14,10 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use const_str::format as const_format;
 use futures::{TryFutureExt, future::try_join};
 use reqwest::header::{
-	CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, REFERRER_POLICY,
-	SET_COOKIE,
+	CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderValue, REFERRER_POLICY, SET_COOKIE,
 };
 use ruma::{
-	Mxc, OwnedMxcUri, OwnedUserId, UserId,
+	OwnedUserId, UserId,
 	api::{
 		client::{
 			session::{
@@ -41,7 +41,6 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils,
 	utils::{
-		content_disposition::make_content_disposition,
 		cookie::removal,
 		deadline_has_passed, deserialize_lenient_bool,
 		hash::sha256,
@@ -55,8 +54,6 @@ use tuwunel_core::{
 };
 use tuwunel_service::{
 	Services,
-	client::read_response_capped,
-	media::MXC_LENGTH,
 	oauth::{
 		CODE_VERIFIER_LENGTH, Provider, SESSION_ID_LENGTH, Session, TokenResponse, UserInfo,
 		fallback_localpart, unique_id_sub,
@@ -66,6 +63,7 @@ use tuwunel_service::{
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
+use self::profile::registered_avatar;
 pub(crate) use self::uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route};
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, RumaResponse, router::ACCOUNT_HEAD, utils::bind_new_account_email};
@@ -543,7 +541,7 @@ pub(crate) async fn sso_callback_route(
 					))),
 			};
 
-			register_user(&services, &provider, &session, &userinfo, &user_id, origin).await?;
+			register_user(&services, &provider, &userinfo, &user_id, origin).await?;
 		}
 
 		Ok((session, user_id))
@@ -893,7 +891,6 @@ async fn ldap_user_exists(services: &Services, user_id: &UserId) -> bool {
 async fn register_user(
 	services: &Services,
 	provider: &Provider,
-	session: &Session,
 	userinfo: &UserInfo,
 	user_id: &UserId,
 	origin: &str,
@@ -912,15 +909,7 @@ async fn register_user(
 		})
 		.await?;
 
-	if let Some(avatar_url) = userinfo
-		.avatar_url
-		.as_deref()
-		.or(userinfo.picture.as_deref())
-	{
-		set_avatar(services, provider, session, userinfo, user_id, avatar_url)
-			.await
-			.ok();
-	}
+	registered_avatar(services, provider, user_id, userinfo).await;
 
 	if let Some(email) = userinfo.verified_email(provider.trusted) {
 		bind_email(services, user_id, email)
@@ -941,60 +930,6 @@ async fn register_user(
 
 	info!("{notice}");
 	services.admin.notify(&notice).await;
-
-	Ok(())
-}
-
-#[tracing::instrument(level = "debug", skip_all, fields(user_id, avatar_url))]
-async fn set_avatar(
-	services: &Services,
-	_provider: &Provider,
-	_session: &Session,
-	_userinfo: &UserInfo,
-	user_id: &UserId,
-	avatar_url: &str,
-) -> Result {
-	use reqwest::Response;
-
-	let response = services
-		.client
-		.default
-		.get(avatar_url)
-		.send()
-		.await
-		.and_then(Response::error_for_status)?;
-
-	let content_type = response
-		.headers()
-		.get(CONTENT_TYPE)
-		.map(HeaderValue::to_str)
-		.flat_ok()
-		.map(ToOwned::to_owned);
-
-	let mxc = Mxc {
-		server_name: services.globals.server_name(),
-		media_id: &utils::random_string(MXC_LENGTH),
-	};
-
-	let content_disposition = make_content_disposition(None, content_type.as_deref(), None);
-	let limit = services
-		.server
-		.config
-		.network
-		.http
-		.max_response_size;
-
-	let bytes = read_response_capped(response, limit).await?;
-	services
-		.media
-		.create(&mxc, Some(user_id), Some(&content_disposition), content_type.as_deref(), &bytes)
-		.await?;
-
-	let mxc_uri: OwnedMxcUri = mxc.to_string().into();
-	services
-		.profile
-		.set_avatar_url(user_id, Some(&mxc_uri), None)
-		.await?;
 
 	Ok(())
 }

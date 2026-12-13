@@ -5,14 +5,14 @@
 //! of dependencies and nulls out results through the existing interface when
 //! not featured.
 
-use std::{
-	net::IpAddr,
-	time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 #[cfg(feature = "url_preview")]
 use reqwest::header::CONTENT_DISPOSITION;
-use reqwest::header::{ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, HeaderValue, USER_AGENT};
+use reqwest::{
+	RequestBuilder, Response,
+	header::{ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, HeaderValue, USER_AGENT},
+};
 #[cfg(feature = "url_preview")]
 use ruma::Mxc;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ use tuwunel_core::{
 use tuwunel_core::{debug_warn, utils::random_string};
 #[cfg(feature = "url_preview")]
 use tuwunel_database::Txn;
-use url::{Host, Url};
+use url::Url;
 #[cfg(feature = "url_preview")]
 use webpage::OpengraphObject;
 
@@ -221,13 +221,9 @@ pub async fn get_url_preview(&self, url: &Url) -> Result<UrlPreviewData> {
 
 #[implement(Service)]
 pub async fn request_url_preview(&self, url: &Url) -> Result<UrlPreviewData> {
-	self.check_url_host(url)?;
-
-	let response = self.preview_get(url, Agent::Page).send().await?;
+	let response = self.send_preview(url, Agent::Page).await?;
 
 	debug!(?url, "URL preview response headers: {:?}", response.headers());
-
-	self.check_remote_addr(&response)?;
 
 	// an upstream error response must not be turned into a cached preview.
 	// origins commonly gate pages and media differently by agent, so when a
@@ -313,10 +309,20 @@ pub async fn request_url_preview(&self, url: &Url) -> Result<UrlPreviewData> {
 	Ok(cached.preview)
 }
 
+/// Send a preview request on the screened path, so its host and the address
+/// that answers are both checked.
+#[implement(Service)]
+async fn send_preview(&self, url: &Url, agent: Agent) -> Result<Response> {
+	self.services
+		.client
+		.send_screened(self.preview_get(url, agent))
+		.await
+}
+
 /// Build a preview request through the preview client, carrying the headers
 /// `preview_headers` applies.
 #[implement(Service)]
-fn preview_get(&self, url: &Url, agent: Agent) -> reqwest::RequestBuilder {
+pub(super) fn preview_get(&self, url: &Url, agent: Agent) -> RequestBuilder {
 	let request = self.services.client.url_preview.get(url.as_str());
 
 	self.preview_headers(request, url, agent)
@@ -330,12 +336,7 @@ fn preview_get(&self, url: &Url, agent: Agent) -> reqwest::RequestBuilder {
 /// configuration is bound once so the header options are read through a
 /// single handle.
 #[implement(Service)]
-pub(super) fn preview_headers(
-	&self,
-	request: reqwest::RequestBuilder,
-	url: &Url,
-	agent: Agent,
-) -> reqwest::RequestBuilder {
+fn preview_headers(&self, request: RequestBuilder, url: &Url, agent: Agent) -> RequestBuilder {
 	let config: &Config = &self.services.config;
 	let default_user_agent = config.media.url_preview.user_agent.as_deref();
 	let user_agent = match agent {
@@ -375,24 +376,6 @@ pub(super) fn preview_headers(
 fn is_youtube(url: &Url) -> bool {
 	url.host_str()
 		.is_some_and(|host| YOUTUBE_HOSTS.contains(&host))
-}
-
-/// Screen a preview response's peer address against the CIDR denylist.
-///
-/// A missing peer address cannot be screened, so it fails closed.
-#[implement(Service)]
-fn check_remote_addr(&self, response: &reqwest::Response) -> Result {
-	let Some(remote_addr) = response.remote_addr() else {
-		return Err!(Request(Forbidden("URL preview response has no peer address")));
-	};
-
-	debug!(url = %response.url(), ?remote_addr, "URL preview response remote address");
-
-	self.services
-		.client
-		.valid_cidr_range_remote_addr(response.url(), remote_addr)
-		.then_some(())
-		.ok_or_else(|| err!(Request(Forbidden("Requesting from this address is forbidden"))))
 }
 
 /// Recover a preview from the origin's oEmbed endpoint when the page yielded
@@ -451,14 +434,7 @@ async fn oembed_preview(&self, endpoint: &Url, page: &Url) -> Result<UrlPreviewD
 		))));
 	}
 
-	self.check_url_host(endpoint)?;
-
-	let response = self
-		.preview_get(endpoint, Agent::Page)
-		.send()
-		.await?;
-
-	self.check_remote_addr(&response)?;
+	let response = self.send_preview(endpoint, Agent::Page).await?;
 
 	let status = response.status();
 
@@ -544,14 +520,7 @@ async fn oembed_image(&self, thumbnail_url: Option<&str>) -> UrlPreviewData {
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
 async fn preview_image(&self, image_url: &Url) -> Result<UrlPreviewData> {
-	self.check_url_host(image_url)?;
-
-	let response = self
-		.preview_get(image_url, Agent::Media)
-		.send()
-		.await?;
-
-	self.check_remote_addr(&response)?;
+	let response = self.send_preview(image_url, Agent::Media).await?;
 
 	// a failing preview image must not become a preview mxc the relay is
 	// guaranteed to reject; skip it and keep the textual preview
@@ -574,7 +543,7 @@ async fn preview_image(&self, image_url: &Url) -> Result<UrlPreviewData> {
 /// otherwise this returns the feature-disabled error.
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
-pub async fn download_image(&self, response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_image(&self, response: Response) -> Result<UrlPreviewData> {
 	use image::ImageReader;
 
 	// the image is fetched once here to measure it; the bytes are staged so the
@@ -639,7 +608,7 @@ pub async fn download_image(&self, response: reqwest::Response) -> Result<UrlPre
 #[cfg(not(feature = "url_preview"))]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-pub async fn download_image(&self, _response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_image(&self, _response: Response) -> Result<UrlPreviewData> {
 	Err!(FeatureDisabled("url_preview"))
 }
 
@@ -649,10 +618,8 @@ pub async fn download_image(&self, _response: reqwest::Response) -> Result<UrlPr
 /// will serve.
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
-async fn media_response(&self, url: &Url) -> Result<reqwest::Response> {
-	let response = self.preview_get(url, Agent::Media).send().await?;
-
-	self.check_remote_addr(&response)?;
+async fn media_response(&self, url: &Url) -> Result<Response> {
+	let response = self.send_preview(url, Agent::Media).await?;
 
 	if !response.status().is_success() {
 		return Err!(Request(NotFound(debug_warn!(
@@ -668,7 +635,7 @@ async fn media_response(&self, url: &Url) -> Result<reqwest::Response> {
 #[cfg(not(feature = "url_preview"))]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-async fn media_response(&self, _url: &Url) -> Result<reqwest::Response> {
+async fn media_response(&self, _url: &Url) -> Result<Response> {
 	Err!(FeatureDisabled("url_preview"))
 }
 
@@ -683,11 +650,7 @@ async fn media_response(&self, _url: &Url) -> Result<reqwest::Response> {
 /// otherwise answer the media agent with the landing page, and the preview
 /// would fail on its content type.
 #[implement(Service)]
-async fn media_refetch(
-	&self,
-	response: reqwest::Response,
-	via_media_client: bool,
-) -> Result<reqwest::Response> {
+async fn media_refetch(&self, response: Response, via_media_client: bool) -> Result<Response> {
 	if via_media_client
 		|| self
 			.services
@@ -700,15 +663,13 @@ async fn media_refetch(
 		return Ok(response);
 	}
 
-	let url = response.url().clone();
-	self.check_url_host(&url)?;
-	self.media_response(&url).await
+	self.media_response(response.url()).await
 }
 
 /// Verify a possibly-refetched preview response still carries the content type
 /// class the page response was dispatched on, so a media-client refetch that
 /// substitutes a different type is not mis-registered.
-fn require_media_type(response: &reqwest::Response, class: &str) -> Result {
+fn require_media_type(response: &Response, class: &str) -> Result {
 	response
 		.headers()
 		.get(CONTENT_TYPE)
@@ -754,7 +715,7 @@ fn mint_lazy_media(&self) -> String {
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-pub async fn download_video(&self, response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_video(&self, response: Response) -> Result<UrlPreviewData> {
 	let limit = self
 		.services
 		.config
@@ -774,14 +735,14 @@ pub async fn download_video(&self, response: reqwest::Response) -> Result<UrlPre
 #[cfg(not(feature = "url_preview"))]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-pub async fn download_video(&self, _response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_video(&self, _response: Response) -> Result<UrlPreviewData> {
 	Err!(FeatureDisabled("url_preview"))
 }
 
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-pub async fn download_audio(&self, response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_audio(&self, response: Response) -> Result<UrlPreviewData> {
 	let limit = self
 		.services
 		.config
@@ -801,14 +762,14 @@ pub async fn download_audio(&self, response: reqwest::Response) -> Result<UrlPre
 #[cfg(not(feature = "url_preview"))]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-pub async fn download_audio(&self, _response: reqwest::Response) -> Result<UrlPreviewData> {
+pub async fn download_audio(&self, _response: Response) -> Result<UrlPreviewData> {
 	Err!(FeatureDisabled("url_preview"))
 }
 
 /// Parse a direct-file preview's advertised size, refusing one over the cap so
 /// we never register an mxc the relay is guaranteed to reject at fetch time.
 #[cfg(feature = "url_preview")]
-fn checked_media_size(response: &reqwest::Response, limit: usize) -> Result<Option<usize>> {
+fn checked_media_size(response: &Response, limit: usize) -> Result<Option<usize>> {
 	let size = response
 		.content_length()
 		.and_then(|len| usize::try_from(len).ok());
@@ -822,7 +783,7 @@ fn checked_media_size(response: &reqwest::Response, limit: usize) -> Result<Opti
 
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
-async fn download_html(&self, url: &Url, response: reqwest::Response) -> Result<UrlPreviewData> {
+async fn download_html(&self, url: &Url, response: Response) -> Result<UrlPreviewData> {
 	use webpage::HTML;
 
 	let limit = self
@@ -937,11 +898,7 @@ async fn download_html(&self, url: &Url, response: reqwest::Response) -> Result<
 #[cfg(not(feature = "url_preview"))]
 #[implement(Service)]
 #[expect(clippy::unused_async)]
-async fn download_html(
-	&self,
-	_url: &Url,
-	_response: reqwest::Response,
-) -> Result<UrlPreviewData> {
+async fn download_html(&self, _url: &Url, _response: Response) -> Result<UrlPreviewData> {
 	Err!(FeatureDisabled("url_preview"))
 }
 
@@ -951,7 +908,7 @@ async fn download_html(
 /// geometric but never exceeds the cap, so a truncated page costs the cap
 /// rather than the next power of two above it.
 #[cfg(feature = "url_preview")]
-async fn spider_body(mut response: reqwest::Response, limit: usize) -> Result<(Vec<u8>, bool)> {
+async fn spider_body(mut response: Response, limit: usize) -> Result<(Vec<u8>, bool)> {
 	let hint = response
 		.content_length()
 		.and_then(|len| usize::try_from(len).ok())
@@ -1009,7 +966,7 @@ fn lazy_media(&self, page: &Url, obj: &OpengraphObject, class: &str) -> Option<S
 		.then(|| page.join(&obj.url).ok())
 		.flatten()
 		.filter(|url| ["http", "https"].contains(&url.scheme()))
-		.filter(|url| self.check_url_host(url).is_ok())
+		.filter(|url| self.services.client.check_url_host(url).is_ok())
 		.map(|url| self.register_lazy_media(url.as_str()))
 }
 
@@ -1023,31 +980,6 @@ fn declares_media_type(obj: &OpengraphObject, class: &str) -> bool {
 	obj.properties
 		.get("type")
 		.is_none_or(|kind| kind.starts_with(class))
-}
-
-#[implement(Service)]
-pub(super) fn check_url_host(&self, url: &Url) -> Result {
-	if self.services.client.proxy.resolver_alias(url) {
-		return Err!(Request(Forbidden(
-			"Requesting a locally resolved proxy endpoint is forbidden"
-		)));
-	}
-
-	let host = url
-		.host()
-		.ok_or_else(|| err!(Request(Unknown("URL has no host"))))?;
-
-	let ip = match host {
-		| Host::Domain(_) => return Ok(()),
-		| Host::Ipv4(v4) => IpAddr::V4(v4),
-		| Host::Ipv6(v6) => IpAddr::V6(v6),
-	};
-
-	if !self.services.client.valid_cidr_range_ip(ip) {
-		return Err!(Request(Forbidden("Requesting from this address is forbidden")));
-	}
-
-	Ok(())
 }
 
 /// Reports whether URL previews are enabled by the build and configuration.

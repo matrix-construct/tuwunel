@@ -7,10 +7,19 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use ipaddress::{IPAddress, ipv4::from_u32 as ipv4_from_u32};
-use reqwest::{Client, ClientBuilder, Url, dns::Resolve, header::HeaderValue, redirect::Policy};
+use reqwest::{
+	Client, ClientBuilder, RequestBuilder, Response, Url, dns::Resolve, header::HeaderValue,
+	redirect::Policy,
+};
 use tuwunel_core::{
-	Config, Err, Result, config::proxy::ProxySnapshot, debug, either::Either, err,
-	error::error_chain, implement, trace, utils::math::u64_from_usize_saturating,
+	Config, Err, Result,
+	config::proxy::ProxySnapshot,
+	debug,
+	either::Either,
+	err,
+	error::error_chain,
+	implement, trace,
+	utils::{BoolExt, math::u64_from_usize_saturating},
 };
 use url::Host;
 
@@ -406,10 +415,7 @@ fn base(config: &Config, proxy: &ProxySnapshot, name: Option<&str>) -> Result<Cl
 /// An advertised `Content-Length` above `limit` is rejected before the body
 /// buffer is allocated. The streaming loop enforces the same bound when the
 /// length is absent or inaccurate.
-pub async fn read_response_capped(
-	mut response: reqwest::Response,
-	limit: usize,
-) -> Result<Bytes> {
+pub async fn read_response_capped(mut response: Response, limit: usize) -> Result<Bytes> {
 	let mut body = match response.content_length() {
 		| Some(len) if len > u64_from_usize_saturating(limit) => {
 			debug!(%len, %limit, "rejecting response: advertised body exceeds limit");
@@ -476,6 +482,74 @@ fn appservice_resolver(services: &Services) -> Arc<dyn Resolve> {
 	} else {
 		services.resolver.resolver.clone()
 	}
+}
+
+/// Sends a request through a guarded client, screening both ends.
+///
+/// The URL is checked before anything is sent and the answering address once
+/// the response arrives, so no caller can skip either half.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn send_screened(&self, request: RequestBuilder) -> Result<Response> {
+	let (client, request) = request.build_split();
+	let request = request?;
+
+	self.check_url_host(request.url())?;
+
+	let response = client.execute(request).await?;
+
+	self.check_remote_addr(&response)?;
+
+	Ok(response)
+}
+
+/// Refuses a URL the guarded clients must not request.
+///
+/// A host the proxy resolves locally is refused, as is an IP literal the
+/// denylist covers. A domain name passes here and is screened by the client's
+/// validating resolver when it connects.
+#[implement(Service)]
+pub fn check_url_host(&self, url: &Url) -> Result {
+	if self.proxy.resolver_alias(url) {
+		return Err!(Request(Forbidden(
+			"Requesting a locally resolved proxy endpoint is forbidden"
+		)));
+	}
+
+	let host = url
+		.host()
+		.ok_or_else(|| err!(Request(Unknown("URL has no host"))))?;
+
+	let ip = match host {
+		| Host::Domain(_) => return Ok(()),
+		| Host::Ipv4(v4) => IpAddr::V4(v4),
+		| Host::Ipv6(v6) => IpAddr::V6(v6),
+	};
+
+	allowed_address(self.valid_cidr_range_ip(ip))
+}
+
+fn allowed_address(allowed: bool) -> Result {
+	BoolExt::ok_or_else(allowed, || {
+		err!(Request(Forbidden("Requesting from this address is forbidden")))
+	})
+}
+
+/// Screens a guarded client's response by the address that answered it.
+///
+/// A missing peer address cannot be screened, so it fails closed; a proxied
+/// response is screened at the proxy route instead.
+#[implement(Service)]
+pub fn check_remote_addr(&self, response: &Response) -> Result {
+	let Some(remote_addr) = response.remote_addr() else {
+		return Err!(Request(Forbidden("Response has no peer address")));
+	};
+
+	let url = response.url();
+
+	debug!(%url, ?remote_addr, "Response remote address");
+
+	allowed_address(self.valid_cidr_range_remote_addr(url, remote_addr))
 }
 
 /// Checks a response peer against the CIDR policy used by guarded clients.

@@ -315,35 +315,20 @@ pub(super) async fn location_request(
 	let url = Url::parse(location)
 		.map_err(|e| err!(Request(Unknown("Invalid media location URL: {e}"))))?;
 
-	self.check_url_host(&url)?;
-
 	let request = match fetch {
 		| Fetch::Extern => self
 			.services
 			.client
 			.extern_media
 			.get(url.as_str()),
-		| Fetch::Preview(agent) => {
-			let request = self.services.client.url_preview.get(url.as_str());
-
-			self.preview_headers(request, &url, agent)
-		},
+		| Fetch::Preview(agent) => self.preview_get(&url, agent),
 	};
 
-	let response = request.send().await?;
-
-	// a missing peer address cannot be screened, so fail closed
-	let Some(remote_addr) = response.remote_addr() else {
-		return Err!(Request(Forbidden("Media response has no peer address")));
-	};
-
-	if !self
+	let response = self
 		.services
 		.client
-		.valid_cidr_range_remote_addr(response.url(), remote_addr)
-	{
-		return Err!(Request(Forbidden("Requesting from this address is forbidden")));
-	}
+		.send_screened(request)
+		.await?;
 
 	// an upstream error document must not be relayed as media
 	if !response.status().is_success() {
