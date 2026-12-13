@@ -18,7 +18,7 @@ use crate::{
 	federation::{Classification, ShouldAttempt},
 	resolver::{cache::CachedDest, fed::FedDest},
 	sending::{Destination, Msg, SendingEvent, Service},
-	test_utils::Fixture,
+	test_utils::amend,
 };
 
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn reenabled_federation_resumes_refused_destinations() -> Result {
 	let mut wakes = WakeQueue::from([Reverse((Instant::now(), retrying.clone()))]);
 
 	sending.db.mark_as_active(once(&active));
-	set_federation_enabled(&fixture, false)?;
+	amend(&fixture.services, |config| with_federation(config, false))?;
 
 	sending
 		.handle_request(msg, &mut futures, &mut statuses, &mut wakes)
@@ -171,7 +171,7 @@ async fn reenabled_federation_resumes_refused_destinations() -> Result {
 		Some(TransactionStatus::Retrying { tries: 1 })
 	));
 
-	set_federation_enabled(&fixture, true)?;
+	amend(&fixture.services, |config| with_federation(config, true))?;
 	wakes = due_now(wakes);
 
 	sending
@@ -186,13 +186,9 @@ async fn reenabled_federation_resumes_refused_destinations() -> Result {
 	Ok(())
 }
 
-fn set_federation_enabled(fixture: &Fixture, enable: bool) -> Result {
-	let mut config = Config::clone(&fixture.services.server.config);
-
+fn with_federation(mut config: Config, enable: bool) -> Config {
 	config.federation.enable = enable;
-	fixture.services.config.replace(config)?;
-
-	Ok(())
+	config
 }
 
 fn due_now(wakes: WakeQueue) -> WakeQueue {

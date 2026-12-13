@@ -27,7 +27,7 @@ use tuwunel_database::{Cbor, Deserialized, Json, serialize_key};
 use super::{BrowserSession, NewDevice, PASSWORD_SENTINEL, Service, device::DeviceLock};
 use crate::{
 	sync::{Connection, into_connection_key},
-	test_utils::{create_devices, fixture, released_after, released_by},
+	test_utils::{amend, create_devices, fixture, released_after, released_by},
 };
 
 const OLD_PASSWORD: &str = "old password";
@@ -567,12 +567,7 @@ async fn browser_session_expires_and_turns_off() -> Result {
 	sleep(Duration::from_millis(1100)).await;
 	assert_eq!(users.find_browser_session(&session.token).await, None);
 
-	let config = Config::clone(&fixture.services.server.config);
-
-	fixture
-		.services
-		.config
-		.replace(without_sessions(config))?;
+	amend(&fixture.services, without_sessions)?;
 
 	assert!(users.mint_browser_session(owner).is_none());
 

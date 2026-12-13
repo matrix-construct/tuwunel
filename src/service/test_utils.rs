@@ -1,5 +1,6 @@
 mod account_data;
 mod at_write;
+mod config;
 mod crash;
 mod faults;
 mod federation;
@@ -73,6 +74,7 @@ pub(crate) use self::{
 		put_power_rule, put_predecessor_data, successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
+	config::amend,
 	crash::{Crash, crash_at_write, view},
 	faults::{Fault, failed_read},
 	federation::{
