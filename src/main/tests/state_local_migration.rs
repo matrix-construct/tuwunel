@@ -9,7 +9,7 @@ use std::{
 };
 
 use rust_rocksdb::{DB, Error as EngineError, Options};
-use tuwunel::{Args, Runtime, Server, async_exec, async_run, async_start, async_stop};
+use tuwunel::{Args, Runtime, Server, async_exec};
 use tuwunel_core::{
 	Error, Result, err,
 	result::NotFound,
@@ -18,8 +18,12 @@ use tuwunel_core::{
 use tuwunel_database::Deserialized;
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
 
-use self::markers::stamped;
+use self::{fixture::boot_at, markers::stamped};
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 mod markers;
 
 const CHILD_DATABASE_ENV: &str = "STATE_LOCAL_MIGRATION_TEST_DATABASE";
@@ -94,9 +98,7 @@ fn run_child(database: &Path, phase: &str) -> Result {
 }
 
 fn seed_phase(database: &Path) -> Result {
-	let args = Args::default_test(&["fresh"]).with_database_path(database);
-
-	with_started_server(&args, async |services| {
+	boot_at(database, &["fresh"], [], async |services, _| {
 		require_stamped(services).await?;
 		add_user(services, "migration").await?;
 
@@ -115,9 +117,7 @@ fn seed_phase(database: &Path) -> Result {
 }
 
 fn migrate_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[]).with_database_path(database);
-
-	with_started_server(&args, async |services| {
+	boot_at(database, &[], [], async |services, _| {
 		require_stamped(services).await?;
 		assert!(
 			services.db["eventid_resolvedstate"]
@@ -137,11 +137,7 @@ fn migrate_phase(database: &Path) -> Result {
 }
 
 fn restart_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option("database_migrations=false");
-
-	with_started_server(&args, async |services| {
+	boot_at(database, &[], ["database_migrations=false"], async |services, _| {
 		services.db["eventid_resolvedstate"]
 			.exists(NEW_MEMO)
 			.await?;
@@ -176,9 +172,7 @@ fn reject_phase(database: &Path) -> Result {
 }
 
 fn restore_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[]).with_database_path(database);
-
-	with_started_server(&args, async |services| {
+	boot_at(database, &[], [], async |services, _| {
 		require_stamped(services).await?;
 		assert!(
 			services.db["eventid_resolvedstate"]
@@ -200,17 +194,13 @@ fn restore_phase(database: &Path) -> Result {
 /// With a user, a boot that got past the marker check would take the migration
 /// ladder rather than the fresh path.
 fn marker_seed_phase(database: &Path) -> Result {
-	let args = Args::default_test(&["fresh"]).with_database_path(database);
-
-	with_started_server(&args, async |services| add_user(services, "marker").await)
+	boot_at(database, &["fresh"], [], async |services, _| add_user(services, "marker").await)
 }
 
 fn marker_refusal_phase(database: &Path, migrations: bool) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option(format!("database_migrations={migrations}"));
-
-	let started = with_started_server(&args, |_: &Services| ready(Ok(())));
+	let option = format!("database_migrations={migrations}");
+	let started =
+		boot_at(database, &[], [option.as_str()], |_: &Services, _: &str| ready(Ok(())));
 
 	assert!(
 		matches!(&started, Err(Error::Database(message)) if message.contains(UNKNOWN_MARKER)),
@@ -281,28 +271,4 @@ async fn assert_authoritative_state(services: &Services) -> Result {
 	assert_eq!(shortstatehash, AUTHORITATIVE_STATE_HASH);
 
 	Ok(())
-}
-
-fn with_started_server<F>(args: &Args, inspect: F) -> Result
-where
-	F: AsyncFnOnce(&Services) -> Result,
-{
-	let runtime = Runtime::new(Some(args))?;
-	let server = Server::new(Some(args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = inspect(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
 }

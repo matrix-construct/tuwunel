@@ -13,13 +13,20 @@ use std::{
 };
 
 use tokio::time::timeout;
-use tuwunel::{Args, Runtime, Server, async_exec, async_run, async_start, async_stop};
+use tuwunel::{Args, Runtime, Server, async_exec};
 use tuwunel_core::{
 	Err, Result,
 	log::{Capture, capture::Data},
 	ruma::{RoomAliasId, RoomId, UserId},
 };
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
+
+use self::fixture::boot_at;
+
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 
 const CHILD_DATABASE_ENV: &str = "MIGRATION_SCAN_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "MIGRATION_SCAN_TEST_PHASE";
@@ -77,26 +84,7 @@ fn run_child(database: &Path, phase: &str) -> Result {
 }
 
 fn seed_phase(database: &Path) -> Result {
-	let args = Args::default_test(&["fresh"]).with_database_path(database);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = seed_records(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	boot_at(database, &["fresh"], [], async |services, _| seed_records(services).await)
 }
 
 async fn seed_records(services: &Services) -> Result {

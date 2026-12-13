@@ -21,7 +21,7 @@ use axum_server::from_tcp;
 use futures::future::select;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::{Notify, Semaphore};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::Args;
 use tuwunel_core::{
 	Err, Result, err,
 	result::NotFound,
@@ -30,13 +30,15 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, oauth::Session, users::NewDevice};
 
-use self::client::poll_until;
+use self::{client::poll_until, fixture::boot_at};
 
 #[expect(
 	dead_code,
-	reason = "Only polling is shared with the client API harness."
+	reason = "Only polling and the readiness probe are shared with the client API harness."
 )]
 mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 
 const CHILD_DATABASE_ENV: &str = "EMERGENCY_PASSWORD_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "EMERGENCY_PASSWORD_TEST_PHASE";
@@ -110,7 +112,7 @@ fn removing_the_emergency_password_signs_the_server_user_out() -> Result {
 ///
 /// A cleanup started by mistake on a later start would sign that session out.
 fn never_set_phase(database: &Path) -> Result {
-	boot(&database_args(database, &["fresh"]), open_session)
+	boot_at(database, &["fresh"], [], async |services, _| open_session(services).await)
 }
 
 /// Boots again without the option and does nothing else.
@@ -118,7 +120,7 @@ fn never_set_phase(database: &Path) -> Result {
 /// A cleanup this start wrongly began runs to the end before the process stops,
 /// so the next start sees all of its effect.
 fn restart_phase(database: &Path) -> Result {
-	boot(&database_args(database, &[]), |_: &Services| ready(Ok(())))
+	boot_at(database, &[], [], |_: &Services, _: &str| ready(Ok(())))
 }
 
 /// Boots once more and checks the session and the push rules the never-set
@@ -127,7 +129,7 @@ fn restart_phase(database: &Path) -> Result {
 /// No start without the option may sign the server user out, give it a
 /// password or reset its push rules.
 fn untouched_phase(database: &Path) -> Result {
-	boot(&database_args(database, &[]), async |services| {
+	boot_at(database, &[], [], async |services, _| {
 		let server_user = &services.globals.server_user;
 
 		if !has_session(services).await? {
@@ -154,10 +156,9 @@ fn untouched_phase(database: &Path) -> Result {
 /// This is what an operator recovering admin access does; the provider session
 /// stands in for one linked to the server user through SSO.
 fn set_phase(database: &Path) -> Result {
-	let args = database_args(database, &["fresh"])
-		.with_option(format!("authentication.emergency_password=\"{EMERGENCY_PASSWORD}\""));
+	let password = format!("authentication.emergency_password=\"{EMERGENCY_PASSWORD}\"");
 
-	boot(&args, async |services| {
+	boot_at(database, &["fresh"], [password.as_str()], async |services, _| {
 		let server_user = &services.globals.server_user;
 
 		if !poll_until(DEADLINE, async || has_password(services).await.unwrap_or(false)).await {
@@ -200,15 +201,19 @@ fn removed_phase(database: &Path) -> Result {
 		answer: Semaphore::new(0),
 	});
 
-	let args = database_args(database, &[])
-		.with_option(format!("identity_provider.test.client_id=\"{PROVIDER_CLIENT_ID}\""))
-		.with_option("identity_provider.test.client_secret=\"test-secret\"")
-		.with_option("identity_provider.test.brand=\"test\"")
-		.with_option(format!("identity_provider.test.issuer_url=\"{}\"", provider.issuer));
+	let client_id = format!("identity_provider.test.client_id=\"{PROVIDER_CLIENT_ID}\"");
+	let issuer = format!("identity_provider.test.issuer_url=\"{}\"", provider.issuer);
+
+	let options = [
+		client_id.as_str(),
+		"identity_provider.test.client_secret=\"test-secret\"",
+		"identity_provider.test.brand=\"test\"",
+		issuer.as_str(),
+	];
 
 	listener.set_nonblocking(true)?;
 
-	boot(&args, async |services| {
+	boot_at(database, &[], options, async |services, _| {
 		let serve = serve_provider(listener, Arc::clone(&provider));
 		let removal = check_removal(services, &provider);
 
@@ -285,10 +290,6 @@ async fn check_removal(services: &Services, provider: &Provider) -> Result {
 	})
 }
 
-fn database_args(database: &Path, test: &[&str]) -> Args {
-	Args::default_test(test).with_database_path(database)
-}
-
 async fn open_session(services: &Services) -> Result {
 	let new_device = NewDevice {
 		access_token: Some(SESSION_TOKEN),
@@ -348,34 +349,4 @@ fn run_child(database: &Path, phase: &str) -> Result {
 	}
 
 	Ok(())
-}
-
-fn boot<F>(args: &Args, exercise: F) -> Result
-where
-	F: AsyncFnOnce(&Services) -> Result,
-{
-	let (runtime, server) = start(args)?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
-}
-
-fn start(args: &Args) -> Result<(Runtime, Arc<Server>)> {
-	let runtime = Runtime::new(Some(args))?;
-	let server = Server::new(Some(args), Some(&runtime))?;
-
-	Ok((runtime, server))
 }

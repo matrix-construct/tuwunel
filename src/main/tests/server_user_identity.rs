@@ -8,7 +8,7 @@ use std::{
 	sync::Arc,
 };
 
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::{Args, Runtime, Server, async_start};
 use tuwunel_core::{
 	Err, Result,
 	config::ServerUserLocalpart,
@@ -28,6 +28,13 @@ use tuwunel_core::{
 use tuwunel_database::Deserialized;
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::{Services, rooms::state::RoomMutexGuard, users::SERVER_USER_KEY};
+
+use self::fixture::boot_at;
+
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
+mod fixture;
 
 const CHILD_DATABASE_ENV: &str = "SERVER_USER_IDENTITY_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "SERVER_USER_IDENTITY_TEST_PHASE";
@@ -78,11 +85,7 @@ fn server_user_identity_is_durable() -> Result {
 /// room and is stamped once joined; the stamp is then removed again, which is
 /// the state of every database from before the stamp existed.
 fn seed_phase(database: &Path) -> Result {
-	let args = Args::default_test(&["fresh"])
-		.with_database_path(database)
-		.with_option("admin.room.create=true");
-
-	boot(&args, async |services| {
+	boot_at(database, &["fresh"], ["admin.room.create=true"], async |services, _| {
 		assert_eq!(established(services).await?.as_deref(), Some("conduit"));
 
 		let admin_alias = &services.admin.admin_alias;
@@ -187,16 +190,16 @@ fn foreign_phase(database: &Path) -> Result {
 /// Migrations are skipped because the identity check runs regardless and one
 /// of them still writes under a read-only engine.
 fn read_only_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option("rocksdb_read_only=true")
-		.with_option("database_migrations=false");
+	boot_at(
+		database,
+		&[],
+		["rocksdb_read_only=true", "database_migrations=false"],
+		async |services, _| {
+			assert_eq!(established(services).await?, None);
 
-	boot(&args, async |services| {
-		assert_eq!(established(services).await?, None);
-
-		Ok(())
-	})
+			Ok(())
+		},
+	)
 }
 
 /// Boots the legacy identity on the pre-stamp database and stamps it.
@@ -205,9 +208,7 @@ fn read_only_phase(database: &Path) -> Result {
 /// admits a foreign account to the room and strips the stamp again, leaving
 /// the database for the adoption that follows.
 fn legacy_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[]).with_database_path(database);
-
-	boot(&args, async |services| {
+	boot_at(database, &[], [], async |services, _| {
 		assert_eq!(established(services).await?.as_deref(), Some("conduit"));
 
 		let room_id = services
@@ -235,15 +236,16 @@ fn legacy_phase(database: &Path) -> Result {
 /// The room's human creator counts for nothing; the membership alone stamps
 /// it.
 fn adopted_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option("admin.server_user_localpart=\"_server\"");
+	boot_at(
+		database,
+		&[],
+		["admin.server_user_localpart=\"_server\""],
+		async |services, _| {
+			assert_eq!(established(services).await?.as_deref(), Some("_server"));
 
-	boot(&args, async |services| {
-		assert_eq!(established(services).await?.as_deref(), Some("_server"));
-
-		Ok(())
-	})
+			Ok(())
+		},
+	)
 }
 
 /// A changed identity is refused by the stamp before the server starts.
@@ -293,29 +295,6 @@ fn run_child(database: &Path, phase: &str) -> Result {
 	}
 
 	Ok(())
-}
-
-fn boot<F>(args: &Args, exercise: F) -> Result
-where
-	F: AsyncFnOnce(&Services) -> Result,
-{
-	let (runtime, server) = start(args)?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
 }
 
 fn start(args: &Args) -> Result<(Runtime, Arc<Server>)> {
