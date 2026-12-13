@@ -214,7 +214,9 @@ async fn open_session(
 /// Removes every device of a user except the one to keep, if any.
 ///
 /// Each device is removed as by `remove_device`, so its access token stops
-/// working. Removals run concurrently, in no particular order.
+/// working. Removals run concurrently, in no particular order. With no device
+/// kept, every remaining pusher of the user goes too, including one whose
+/// device mapping names none of the removed devices.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn remove_devices(&self, user_id: &UserId, keep: Option<&DeviceId>) {
@@ -225,6 +227,10 @@ pub async fn remove_devices(&self, user_id: &UserId, keep: Option<&DeviceId>) {
 			self.remove_device(user_id, &device_id).await;
 		})
 		.await;
+
+	if keep.is_none() {
+		self.services.pusher.delete_pushers(user_id).await;
+	}
 }
 
 /// Removes a device from a user.

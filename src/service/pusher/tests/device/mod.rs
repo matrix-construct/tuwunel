@@ -1,4 +1,5 @@
-//! A pusher goes with the device that registered it and with no other.
+//! A pusher goes with the device that registered it and with no other, and
+//! removing every device of a user removes every pusher of theirs.
 //!
 //! The shared pushkey stands for one browser subscription registered by two
 //! accounts, each with `append`. Rows stored before pushers carried their
@@ -17,9 +18,13 @@ use crate::{
 
 const PUSHKEY: &str = "shared-pushkey";
 
+const UNMAPPED: &str = "unmapped-pushkey";
+
 const LEGACY_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
 
 const LEGACY_APPEND_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en","append":true}"#;
+
+const UNMAPPED_ROW: &[u8] = br#"{"pushkey":"unmapped-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
 
 const RECORDED_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en","device_id":"RECORDED"}"#;
 
@@ -322,6 +327,79 @@ async fn a_legacy_mapping_survives_another_users_delete() -> Result {
 	Ok(())
 }
 
+/// Removing every device of a user removes every pusher of theirs.
+///
+/// That includes a pusher no device mapping names, which no device removal
+/// finds.
+#[tokio::test]
+async fn removing_every_device_removes_every_pusher() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	create_devices(&services.users, alice(), &[device(alice())]).await?;
+	register(services, alice(), PUSHKEY, false).await?;
+	services.db["senderkey_pusher"].put_raw((alice(), UNMAPPED), UNMAPPED_ROW);
+	services.users.remove_devices(alice(), None).await;
+
+	assert!(has_no_pushers(services, alice()).await, "no pusher is left");
+
+	Ok(())
+}
+
+/// Deactivating a user removes every pusher of theirs.
+///
+/// The user has no device left to remove, so only the sweep reaches the
+/// pusher.
+#[tokio::test]
+async fn deactivation_removes_every_pusher() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	create_devices(&services.users, alice(), &[]).await?;
+	services.db["senderkey_pusher"].put_raw((alice(), UNMAPPED), UNMAPPED_ROW);
+	services.users.deactivate_account(alice()).await?;
+
+	assert!(has_no_pushers(services, alice()).await, "no pusher is left");
+
+	Ok(())
+}
+
+/// Removing every device but one keeps that device's pusher.
+///
+/// A password change that logs out the other sessions does this. A pusher no
+/// device mapping names survives too, since no sweep runs.
+#[tokio::test]
+async fn keeping_a_device_keeps_its_pusher() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let kept = device_id!("KEPT");
+	let other = device_id!("OTHER");
+
+	create_devices(&services.users, alice(), &[kept, other]).await?;
+	register_as(services, alice(), kept, "kept-pushkey", false).await?;
+	register_as(services, alice(), other, "other-pushkey", false).await?;
+	services.db["senderkey_pusher"].put_raw((alice(), UNMAPPED), UNMAPPED_ROW);
+	services
+		.users
+		.remove_devices(alice(), Some(kept))
+		.await;
+
+	assert!(has_pusher(services, alice(), "kept-pushkey").await, "the kept device's stays");
+	assert!(!has_pusher(services, alice(), "other-pushkey").await, "the other's went");
+	assert!(has_pusher(services, alice(), UNMAPPED).await, "nothing swept it");
+
+	Ok(())
+}
+
 /// Both users register the shared pushkey, then each one's device is removed,
 /// `first` before `second`.
 ///
@@ -424,4 +502,8 @@ fn delete_action() -> Result<PusherAction> {
 fn seed_legacy(services: &Services, user: &UserId, row: &[u8]) {
 	services.db["senderkey_pusher"].put_raw((user, PUSHKEY), row);
 	services.db["pushkey_deviceid"].insert(PUSHKEY, device(user));
+}
+
+async fn has_no_pushers(services: &Services, user: &UserId) -> bool {
+	services.pusher.get_pushers(user).await.is_empty()
 }

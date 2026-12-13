@@ -42,7 +42,7 @@ use tuwunel_core::{
 		BoolExt, MutexMap,
 		future::TryExtExt,
 		result::{ErrLog, NotFound},
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, WidebandExt},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, WidebandExt, automatic_width},
 	},
 };
 use tuwunel_database::{Database, Deserialized, Ignore, Interfix, Map};
@@ -324,6 +324,21 @@ pub async fn delete_pusher(&self, sender: &UserId, pushkey: &str) {
 	let _lock = self.email_lock(sender, pushkey).await;
 
 	self.remove_pusher(sender, pushkey).await;
+}
+
+/// Deletes every pusher of the user, each as `delete_pusher` does.
+///
+/// It catches the pushers no device removal finds, such as one whose device
+/// mapping another user's registration overwrote.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn delete_pushers(&self, sender: &UserId) {
+	self.get_pushkeys(sender)
+		.map(ToOwned::to_owned)
+		.for_each_concurrent(automatic_width(), async |pushkey| {
+			self.delete_pusher(sender, &pushkey).await;
+		})
+		.await;
 }
 
 /// Deletes a pusher and everything kept for it.
