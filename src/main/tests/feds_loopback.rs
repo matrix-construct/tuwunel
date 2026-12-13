@@ -1,16 +1,21 @@
 #![cfg(all(test, feature = "direct_tls"))]
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
+mod fixture;
+
 #[cfg(test)]
 mod tests {
 
-	use std::{fs::remove_dir_all, net::TcpListener, path::PathBuf, time::Duration};
+	use std::{fs::remove_dir_all, net::SocketAddr, path::PathBuf};
 
-	use futures::future::join;
-	use tokio::time::{sleep, timeout};
-	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+	use tuwunel::Args;
 	use tuwunel_admin::{fini, init};
 	use tuwunel_core::{Err, Result, err, ruma::ServerName};
 	use tuwunel_service::{Services, admin::CommandOutput};
+
+	use super::fixture::boot_with;
 
 	const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
 	const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
@@ -33,53 +38,25 @@ mod tests {
 	/// once, including event verification.
 	#[test]
 	fn feds_queries_report_this_server() -> Result {
-		let listener = TcpListener::bind(("127.0.0.1", 0))?;
-		let port = listener.local_addr()?.port();
 		let database = DatabasePath(Args::test_database_path("feds-query"));
 
 		let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 		let certificate = source.join(CERTIFICATE);
 		let private_key = source.join(PRIVATE_KEY);
-		let args = Args::maintenance_test(&database.0)
-			.with_option(format!("server_name=\"127.0.0.1:{port}\""))
-			.with_loopback_listener(port)
-			.with_option("listening=true")
-			.with_option("network.http.ip_range_denylist=[]")
-			.with_option("network.http.allow_invalid_tls_certificates=true")
-			.with_path_option("tls.certs", &certificate)
-			.with_path_option("tls.key", &private_key);
 
-		let runtime = Runtime::new(Some(&args))?;
-		let server = Server::new(Some(&args), Some(&runtime))?;
-		let result = runtime.block_on(async {
-			let services = async_start(&server).await?;
-			let base = format!("https://127.0.0.1:{port}");
+		let configure = |args: Args, address: SocketAddr| {
+			args.with_maintenance()
+				.with_option(format!("server_name=\"{address}\""))
+				.with_option("network.http.ip_range_denylist=[]")
+				.with_option("network.http.allow_invalid_tls_certificates=true")
+				.with_path_option("tls.certs", &certificate)
+				.with_path_option("tls.key", &private_key)
+		};
 
-			drop(listener);
-
-			let exercise = async {
-				let outcome = exercise(&services, &base).await;
-				let shutdown = server.server.shutdown();
-
-				outcome.and(shutdown)
-			};
-
-			let (run, outcome) = join(async_run(&server), exercise).await;
-
-			drop(services);
-			async_stop(&server).await?;
-			run?;
-
-			outcome
-		});
-
-		drop(runtime);
-
-		result
+		boot_with(&database.0, &["fresh", "cleanup"], configure, exercise)
 	}
 
-	async fn exercise(services: &Services, base: &str) -> Result {
-		wait_until_ready(services, base).await?;
+	async fn exercise(services: &Services, _: &str) -> Result {
 		assert!(
 			!services.config.federation.loopback,
 			"the feds test must leave global loopback disabled",
@@ -97,32 +74,6 @@ mod tests {
 		fini(&services.admin);
 
 		outcome
-	}
-
-	async fn wait_until_ready(services: &Services, base: &str) -> Result {
-		let url = format!("{base}/_matrix/client/versions");
-
-		timeout(Duration::from_secs(10), async {
-			loop {
-				if services
-					.client
-					.clients
-					.default
-					.get(&url)
-					.send()
-					.await
-					.is_ok()
-				{
-					break;
-				}
-
-				sleep(Duration::from_millis(20)).await;
-			}
-		})
-		.await
-		.map_err(|_| err!("server listener did not become ready"))?;
-
-		Ok(())
 	}
 
 	async fn query_version(services: &Services) -> Result {
