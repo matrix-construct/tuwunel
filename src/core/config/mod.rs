@@ -36,6 +36,7 @@ pub mod authentication;
 pub mod directory;
 pub mod encryption;
 pub mod profile;
+pub mod profile_update;
 pub mod registration;
 
 pub mod admin;
@@ -101,6 +102,7 @@ pub use self::{
 	network::Network,
 	presence::Presence,
 	profile::Profile,
+	profile_update::ProfileUpdate,
 	push::Push,
 	read_receipts::ReadReceipts,
 	regenerate::{
@@ -1957,6 +1959,40 @@ pub struct IdentityProvider {
 	/// default: true
 	#[serde(default = "true_fn")]
 	pub registration: bool,
+
+	/// How a sign-in refreshes the display name from the `name` claim.
+	///
+	/// "if_matching" follows the provider while the display name still holds
+	/// the last value the account and this provider agreed on, so a name the
+	/// user or an admin changed stays. "always" replaces such a name too.
+	/// "never" takes the name at registration only.
+	///
+	/// A sign-in without a `name` claim leaves the display name alone.
+	/// Turning `profile.enable_set_displayname` off stops users renaming
+	/// themselves from a client, not this refresh.
+	///
+	/// default: "if_matching"
+	#[serde(default)]
+	pub update_displayname: ProfileUpdate,
+
+	/// How a sign-in refreshes the avatar from the `avatar_url` or `picture`
+	/// claim.
+	///
+	/// The same values apply as for `update_displayname`. Pictures are compared
+	/// by the SHA-256 digest of their bytes: under "if_matching" the avatar
+	/// follows while its digest still matches the one last agreed on, and an
+	/// unchanged picture writes nothing. Set "never" for a provider whose
+	/// picture bytes change at every fetch, or each sign-in imports a new
+	/// avatar.
+	///
+	/// A picture off the provider's own origin must pass
+	/// `network.http.ip_range_denylist`, and one that is no image, is larger
+	/// than `http.max_request_size` or takes over 10 seconds leaves the avatar
+	/// alone.
+	///
+	/// default: "if_matching"
+	#[serde(default)]
+	pub update_avatar: ProfileUpdate,
 
 	/// Optional extra path components after the issuer_url leading to the
 	/// location of the `.well-known` directory used for discovery. If the path

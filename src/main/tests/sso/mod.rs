@@ -1,9 +1,9 @@
 //! The browser's half of a provider sign-in, for tests that stand in for the
 //! identity provider.
 //!
-//! A test configures its providers with [`provider`] and [`flag`], calls
-//! [`authorize`], has its stand-in issue a code that answers the grant's nonce,
-//! returns to the server with [`complete`], and reads the outcome with
+//! A test configures its providers with [`provider`], [`option`] and [`flag`],
+//! calls [`authorize`], has its stand-in issue a code that answers the grant's
+//! nonce, returns to the server with [`complete`], and reads the outcome with
 //! [`signed_in`] or from the response itself.
 
 use reqwest::{
@@ -23,20 +23,26 @@ pub(crate) const CLIENT: &str = "https://client.example/callback";
 pub(crate) struct Grant {
 	/// The nonce the provider's ID token has to answer.
 	pub(crate) nonce: String,
-	state: String,
-	cookie: String,
+	pub(crate) state: String,
+	pub(crate) cookie: String,
 }
 
 /// The options configuring provider `idp` under `brand` at `issuer`.
 pub(crate) fn provider(idp: &str, brand: &str, issuer: &str) -> [String; 4] {
-	let option = |key: &str, value: &str| format!("identity_provider.{idp}.{key}=\"{value}\"");
-
 	[
-		option("client_id", idp),
-		option("client_secret", "test-secret"),
-		option("brand", brand),
-		option("issuer_url", issuer),
+		option(idp, "client_id", idp),
+		option(idp, "client_secret", "test-secret"),
+		option(idp, "brand", brand),
+		option(idp, "issuer_url", issuer),
 	]
+}
+
+/// The option setting provider `idp`'s `key` to the string `value`.
+///
+/// The value is quoted but not escaped, so it must not itself hold a quote or
+/// a backslash.
+pub(crate) fn option(idp: &str, key: &str, value: &str) -> String {
+	format!("identity_provider.{idp}.{key}=\"{value}\"")
 }
 
 /// The option turning provider `idp`'s `key` on or off.
@@ -61,9 +67,16 @@ pub(crate) async fn authorize(
 		.send()
 		.await?;
 
+	grant(&redirect)
+}
+
+/// Read the grant from an initial or chained authorization redirect.
+///
+/// The redirect must set the cookie that accompanies the next callback.
+pub(crate) fn grant(redirect: &Response) -> Result<Grant> {
 	assert_eq!(redirect.status(), StatusCode::FOUND);
 
-	let authorization = location(&redirect)?;
+	let authorization = location(redirect)?;
 	let cookie = redirect.headers()[SET_COOKIE]
 		.to_str()
 		.expect("cookie header text")

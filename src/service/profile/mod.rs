@@ -419,6 +419,74 @@ pub async fn set_displayname(
 	.await
 }
 
+/// Sets the displayname only while it still holds `expected`.
+///
+/// The comparison and the write share the profile lock, so a writer that
+/// changed the name after the caller read it keeps its change. Returns whether
+/// the name was written.
+#[implement(Service)]
+pub async fn set_displayname_if(
+	&self,
+	user_id: &UserId,
+	expected: Option<&str>,
+	displayname: &str,
+	propagation: Option<Propagation>,
+) -> Result<bool> {
+	self.set_profile_key_if(
+		user_id,
+		ProfileFieldName::DisplayName,
+		expected,
+		displayname,
+		propagation,
+	)
+	.await
+}
+
+/// Sets one string profile field to `value` only while it still holds
+/// `expected`.
+///
+/// The stored value is read and written under the profile lock; an absent
+/// field matches an `expected` of `None`, and a value that is not a string
+/// matches nothing.
+#[implement(Service)]
+#[tracing::instrument(
+	name = "set_profile_key_if",
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+		?field,
+	),
+)]
+async fn set_profile_key_if(
+	&self,
+	user_id: &UserId,
+	field: ProfileFieldName,
+	expected: Option<&str>,
+	value: &str,
+	propagation: Option<Propagation>,
+) -> Result<bool> {
+	let profile_lock = self.mutex.lock(user_id).await;
+	let current: Option<Value> = self
+		.profile_key(user_id, &field)
+		.await
+		.optional()?;
+
+	if current
+		.as_ref()
+		.map(Value::as_str)
+		.ne(&expected.map(Some))
+	{
+		return Ok(false);
+	}
+
+	let write = string_field(field, Some(value));
+
+	self.set_profile_keys_locked(&profile_lock, user_id, &[write], propagation)
+		.await
+		.map(|()| true)
+}
+
 /// Returns the displayname of a user on this homeserver.
 #[implement(Service)]
 pub async fn displayname(&self, user_id: &UserId) -> Result<String> {
@@ -442,6 +510,29 @@ pub async fn set_avatar_url(
 				serde_json::to_value(avatar_url).expect("avatar url serialization cannot fail")
 			}),
 		)],
+		propagation,
+	)
+	.await
+}
+
+/// Sets the avatar_url only while it still holds `expected`.
+///
+/// The comparison and the write share the profile lock, so a writer that
+/// changed the avatar after the caller read it keeps its change. Returns
+/// whether the avatar was written.
+#[implement(Service)]
+pub async fn set_avatar_url_if(
+	&self,
+	user_id: &UserId,
+	expected: Option<&MxcUri>,
+	avatar_url: &MxcUri,
+	propagation: Option<Propagation>,
+) -> Result<bool> {
+	self.set_profile_key_if(
+		user_id,
+		ProfileFieldName::AvatarUrl,
+		expected.map(MxcUri::as_str),
+		avatar_url.as_str(),
 		propagation,
 	)
 	.await

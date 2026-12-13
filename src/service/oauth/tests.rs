@@ -10,7 +10,9 @@ use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 
-use super::{Deletions, Ratelimiter, Session, TokenResponse, UserInfo, check_bucket_at};
+use super::{
+	Deletions, Ratelimiter, Session, SyncedAvatar, TokenResponse, UserInfo, check_bucket_at,
+};
 use crate::test_utils::fixture;
 
 #[test]
@@ -301,5 +303,47 @@ fn stored_userinfo_decodes_with_or_without_email_verified() {
 			deserialize_from_slice(&encoded).expect("userinfo decodes");
 
 		assert_eq!(decoded.email_verified, email_verified);
+	}
+}
+
+/// A session stored before the synced profile fields existed still decodes.
+///
+/// The fields' serde defaults let an old blob decode with both unknown and
+/// marked as predating them, and every value survives a round trip unmarked.
+#[test]
+fn stored_session_decodes_with_or_without_synced_profile() {
+	// {"sess_id": "s"}, as written before the fields existed.
+	let legacy = [0xA1, 0x67, b's', b'e', b's', b's', b'_', b'i', b'd', 0x61, b's'];
+	let Cbor(decoded): Cbor<Session> =
+		deserialize_from_slice(&legacy).expect("legacy session decodes");
+
+	assert_eq!(decoded.sess_id.as_deref(), Some("s"));
+	assert_eq!(decoded.pending_refreshes, Vec::<String>::new());
+	assert_eq!(decoded.synced_displayname, None);
+	assert_eq!(decoded.synced_avatar, None);
+	assert!(decoded.predates_records);
+
+	let synced = [
+		(None, None),
+		(Some("Alice 💕"), Some(SyncedAvatar::Absent)),
+		(Some("Alice"), Some(SyncedAvatar::Sha256([7; 32]))),
+	];
+
+	for (displayname, avatar) in synced {
+		let session = Session {
+			pending_refreshes: ["z", "a"].map(str::to_owned).into(),
+			synced_displayname: displayname.map(Into::into),
+			synced_avatar: avatar,
+			..Default::default()
+		};
+
+		let encoded = serialize_to_vec(Cbor(&session)).expect("session encodes");
+		let Cbor(decoded): Cbor<Session> =
+			deserialize_from_slice(&encoded).expect("session decodes");
+
+		assert_eq!(decoded.synced_displayname.as_deref(), displayname);
+		assert_eq!(decoded.pending_refreshes, ["z", "a"]);
+		assert_eq!(decoded.synced_avatar, avatar);
+		assert!(!decoded.predates_records);
 	}
 }

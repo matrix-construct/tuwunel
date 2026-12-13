@@ -13,7 +13,7 @@ use futures::{Stream, StreamExt};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result, err, implement,
+	Result,
 	ruma::{OwnedUserId, RoomId, UserId, profile::ProfileFieldName},
 };
 use tuwunel_service::{
@@ -37,8 +37,14 @@ mod answered;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/member_events.rs"]
+mod member_events;
+
 #[path = "client/put.rs"]
 mod put;
+
+#[path = "client/query.rs"]
+mod query;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -57,9 +63,6 @@ const OPTIONS: [&str; 4] = [
 	r#"registration.token="profile-replace-registration-token""#,
 	"registration.guests.enable=true",
 ];
-
-// The filter `{"types":["m.room.member"]}`, URL-encoded.
-const MEMBER_FILTER: &str = "%7B%22types%22%3A%5B%22m.room.member%22%5D%7D";
 
 #[test]
 fn replace_overwrites_the_whole_profile() -> Result { boot("profile-replace", OPTIONS, exercise) }
@@ -357,20 +360,6 @@ async fn nick(owner: &Client<'_>, owner_id: &UserId, room: &RoomId, displayname:
 		.await?;
 
 	Ok(())
-}
-
-/// How many member events the room's timeline holds.
-///
-/// One backward page of a hundred, which is plenty for a room with one member.
-#[implement(Client, params = "<'_>")]
-async fn member_events(&self, room_id: &RoomId) -> Result<usize> {
-	let path = format!("rooms/{room_id}/messages?dir=b&limit=100&filter={MEMBER_FILTER}");
-	let page = self.get(&path).await?;
-
-	page["chunk"]
-		.as_array()
-		.map(Vec::len)
-		.ok_or_else(|| err!("messages response omitted the chunk"))
 }
 
 async fn logged(changes: impl Stream<Item = ProfileChange<'_>>) -> Vec<String> {

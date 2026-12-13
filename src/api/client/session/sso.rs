@@ -55,15 +55,18 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	oauth::{
-		CODE_VERIFIER_LENGTH, Provider, SESSION_ID_LENGTH, Session, TokenResponse, UserInfo,
-		fallback_localpart, unique_id_sub,
+		CODE_VERIFIER_LENGTH, Provider, SESSION_ID_LENGTH, Session, SessionId, TokenResponse,
+		UserInfo, fallback_localpart, unique_id_sub,
 	},
 	threepid::canonicalize_email,
 	users::{LoginTokenPurpose, PASSWORD_SENTINEL, Register},
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
-use self::profile::registered_avatar;
+use self::profile::{
+	Completion, Picture, carried_profile, complete_profile, prefetched_picture,
+	registered_profile,
+};
 pub(crate) use self::uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route};
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, RumaResponse, router::ACCOUNT_HEAD, utils::bind_new_account_email};
@@ -285,7 +288,7 @@ async fn handle_sso_login(
 	_client: &IpAddr,
 	idp_id: String,
 	redirect_url: String,
-	user_id: Option<OwnedUserId>,
+	continuation: Option<(OwnedUserId, Vec<SessionId>)>,
 	action: Option<SsoRedirectAction>,
 ) -> Result<sso_login_with_provider::v3::Response> {
 	let redirect_url: Url = redirect_url.parse().map_err(|e| {
@@ -361,6 +364,7 @@ async fn handle_sso_login(
 	};
 
 	let cookie = grant_session_cookie(&cookie_val, &provider)?;
+	let (user_id, pending_refreshes) = continuation.unzip();
 
 	let session = Session {
 		idp_id: Some(idp_id),
@@ -376,6 +380,7 @@ async fn handle_sso_login(
 			.transpose()?,
 
 		user_id,
+		pending_refreshes: pending_refreshes.unwrap_or_default(),
 		..Default::default()
 	};
 
@@ -432,28 +437,24 @@ pub(crate) async fn sso_callback_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<sso_callback::unstable::Request>,
 ) -> Result<Response> {
-	let sess_id = body
-		.body
+	let request = &body.body;
+	let sess_id = request
 		.state
 		.as_deref()
 		.ok_or_else(|| err!(Request(Forbidden("Missing sess_id in callback."))))?;
 
-	let code = body
-		.body
+	let code = request
 		.code
 		.as_deref()
 		.ok_or_else(|| err!(Request(Forbidden("Missing code in callback."))))?;
 
-	let session = services
-		.oauth
+	let oauth = &services.oauth;
+	let session = oauth
 		.sessions
 		.get(sess_id)
 		.map_err(|_| err!(Request(Forbidden("Invalid state in callback"))));
 
-	let provider = services
-		.oauth
-		.providers
-		.get(body.body.idp_id.as_str());
+	let provider = oauth.providers.get(request.idp_id.as_str());
 
 	let (provider, session) = try_join(provider, session).await.log_err()?;
 	let idp_id = provider.id();
@@ -477,15 +478,13 @@ pub(crate) async fn sso_callback_route(
 		validate_session_cookie(&body.cookie, &provider, &session, sess_id)?;
 	}
 
-	let token_response = services
-		.oauth
+	let token_response = oauth
 		.request_token((&provider, &session), code)
 		.await?;
 
 	let session = apply_token_response(session, token_response)?;
 
-	let userinfo = services
-		.oauth
+	let userinfo = oauth
 		.request_userinfo((&provider, &session))
 		.await
 		.or_else(|error| {
@@ -511,18 +510,30 @@ pub(crate) async fn sso_callback_route(
 
 	let unique_id = unique_id_sub((&provider, &userinfo.sub))?;
 
-	let complete_identity = async |old_user_id: Option<OwnedUserId>| {
+	let prefetched = prefetched_picture(&services, &provider, &userinfo).await;
+	let picture = prefetched.as_ref();
+	let pending = session.pending_refreshes;
+
+	let complete_identity = async |previous: Option<Session>| {
 		let session = Session {
+			pending_refreshes: Vec::new(),
 			user_info: Some(userinfo.clone()),
 			..session
 		};
 
-		let Selected { user_id, create } = match (session.user_id, old_user_id) {
-			| (Some(user_id), ..) | (None, Some(user_id)) => Selected {
-				create: !services.users.exists(&user_id).await,
-				user_id,
+		let selected = session.user_id.or_else(|| {
+			previous
+				.as_ref()
+				.and_then(|previous| previous.user_id.clone())
+		});
+
+		let Selected { user_id, create } = match selected {
+			| None => decide_user_id(&services, &provider, &userinfo, &unique_id).await?,
+			| Some(user_id) => {
+				let create = !services.users.exists(&user_id).await;
+
+				Selected { user_id, create }
 			},
-			| (None, None) => decide_user_id(&services, &provider, &userinfo, &unique_id).await?,
 		};
 
 		let session = Session {
@@ -530,25 +541,16 @@ pub(crate) async fn sso_callback_route(
 			..session
 		};
 
-		if create {
-			let origin = match provider.registration {
-				| true => "sso",
-				// Present in LDAP is an existing user to provision, not a new registration.
-				| false if ldap_user_exists(&services, &user_id).await => "ldap",
-				| false =>
-					return Err!(Request(Forbidden(
-						"Registration from this provider is disabled"
-					))),
-			};
+		let session = match create {
+			| false => carried_profile(&services, &user_id, previous, session).await,
+			| true =>
+				register_user(&services, &provider, &userinfo, &user_id, picture, session).await?,
+		};
 
-			register_user(&services, &provider, &userinfo, &user_id, origin).await?;
-		}
-
-		Ok((session, user_id))
+		Ok((session, (user_id, create)))
 	};
 
-	let (session, user_id, old_sess_id) = services
-		.oauth
+	let (session, (user_id, create), old_sess_id) = oauth
 		.sessions
 		.commit_identity_session(&unique_id, complete_identity)
 		.await?;
@@ -572,32 +574,47 @@ pub(crate) async fn sso_callback_route(
 		.to_string()
 		.into();
 
-	if let Some(redirect_url) = session
-		.redirect_url
-		.as_ref()
-		.filter(|url| url.scheme() == "uiaa")
-	{
-		return handle_uiaa(&services, &user_id, cookie, redirect_url)
-			.map_ok(|response| RumaResponse(response).into_response())
-			.await;
-	}
-
 	let redirect_url = session
 		.redirect_url
+		.as_ref()
 		.ok_or_else(|| err!(Request(InvalidParam("Missing redirect URL in session data"))))?;
 
-	validate_redirect_url(&redirect_url)?;
+	let completion = Completion {
+		provider: &provider,
+		unique_id: &unique_id,
+		session: &session,
+		picture,
+		create,
+	};
+
+	if redirect_url.scheme() == "uiaa" {
+		let response = handle_uiaa(&services, &user_id, cookie, redirect_url).await?;
+
+		complete_profile(&services, completion, &pending).await;
+
+		let response = RumaResponse(response).into_response();
+
+		return Ok(response);
+	}
+
+	validate_redirect_url(redirect_url)?;
+
+	if next_idp_id.is_none() {
+		complete_profile(&services, completion, &pending).await;
+	}
+
+	let redirect_url = session.redirect_url.expect("validated redirect");
 
 	if let Some(next_idp_id) = next_idp_id {
-		let next = handle_sso_login(
-			&services,
-			&client,
-			next_idp_id,
-			redirect_url.into(),
-			Some(user_id),
-			None,
-		)
-		.await?;
+		let append = |mut ids: Vec<_>| {
+			ids.extend(session.sess_id.filter(|_| !create));
+			ids
+		};
+
+		let continuation = Some((user_id, append(pending)));
+		let url = redirect_url.into();
+		let next =
+			handle_sso_login(&services, &client, next_idp_id, url, continuation, None).await?;
 
 		return Ok(RumaResponse(next).into_response());
 	}
@@ -662,6 +679,7 @@ fn apply_token_response(session: Session, token: TokenResponse) -> Result<Sessio
 		expires_at,
 		refresh_token: token.refresh_token,
 		refresh_token_expires_at,
+		predates_records: false,
 		..session
 	})
 }
@@ -893,8 +911,17 @@ async fn register_user(
 	provider: &Provider,
 	userinfo: &UserInfo,
 	user_id: &UserId,
-	origin: &str,
-) -> Result {
+	picture: Option<&Picture>,
+	session: Session,
+) -> Result<Session> {
+	let origin = match provider.registration {
+		| true => "sso",
+		// Present in LDAP is an existing user to provision, not a new registration.
+		| false if ldap_user_exists(services, user_id).await => "ldap",
+		| false =>
+			return Err!(Request(Forbidden("Registration from this provider is disabled"))),
+	};
+
 	debug_info!(%user_id, "Creating new user account...");
 
 	services
@@ -909,7 +936,8 @@ async fn register_user(
 		})
 		.await?;
 
-	registered_avatar(services, provider, user_id, userinfo).await;
+	let session =
+		registered_profile(services, provider, user_id, userinfo, picture, session).await;
 
 	if let Some(email) = userinfo.verified_email(provider.trusted) {
 		bind_email(services, user_id, email)
@@ -931,7 +959,7 @@ async fn register_user(
 	info!("{notice}");
 	services.admin.notify(&notice).await;
 
-	Ok(())
+	Ok(session)
 }
 
 async fn bind_email(services: &Services, user_id: &UserId, email: &str) -> Result {

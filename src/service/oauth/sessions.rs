@@ -14,12 +14,14 @@ use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedUserId, UserId};
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Error, Result, at, debug_warn, err, implement,
+	Err, Error, Result, at, debug, debug_warn, err, implement,
 	itertools::Itertools,
 	redacted_debug,
 	result::NotFound,
+	smallstr::SmallString,
 	utils::{
 		MutexMap, OptionExt,
+		hash::sha256::Digest,
 		stream::{IterStream, ReadyExt, TryExpect, TryReadyExt},
 	},
 	warn,
@@ -65,6 +67,10 @@ pub struct Session {
 
 	/// Session ID used as the index key for this session itself.
 	pub sess_id: Option<SessionId>,
+
+	/// Earlier returning sessions to refresh in provider order when this grant completes the chain.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub pending_refreshes: Vec<SessionId>,
 
 	/// Token type (bearer, mac, etc).
 	pub token_type: Option<String>,
@@ -119,6 +125,39 @@ pub struct Session {
 
 	/// Last userinfo response persisted here.
 	pub user_info: Option<UserInfo>,
+
+	/// Display name the account last agreed with this identity's provider on,
+	/// as registration derives it from the `name` claim.
+	///
+	/// Unknown until the account and the provider first agree.
+	#[serde(default)]
+	pub synced_displayname: Option<SyncedDisplayname>,
+
+	/// Avatar the account last agreed with this identity's provider on.
+	///
+	/// Unknown until the account and the provider first agree.
+	#[serde(default)]
+	pub synced_avatar: Option<SyncedAvatar>,
+
+	/// Whether the session was stored before the two records above existed.
+	///
+	/// A stored session missing the field decodes as `true`, and a session
+	/// built by this release, or completed by a sign-in, is `false`.
+	#[serde(default = "stored_before_records")]
+	pub predates_records: bool,
+}
+
+/// An avatar as the profile refresh compares it.
+///
+/// `Absent` records an account the provider agreed has no avatar, where an
+/// unknown agreement is no record at all.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum SyncedAvatar {
+	/// The account has no avatar.
+	Absent,
+
+	/// The SHA-256 digest of the avatar's bytes.
+	Sha256(Digest),
 }
 
 /// What deleting one session left of its indexes.
@@ -155,6 +194,9 @@ pub struct Deletions {
 
 /// Session Identifier type.
 pub type SessionId = String;
+
+/// A display name as the profile refresh records it, inline for most names.
+pub type SyncedDisplayname = SmallString<[u8; 32]>;
 
 /// Number of characters generated for our code_verifier. The code_verifier is a
 /// random string which must be between 43 and 128 characters.
@@ -344,8 +386,9 @@ pub async fn put(&self, session: &Session) {
 
 /// Build and commit a session while exclusively claiming its identity key.
 ///
-/// The callback's identity lookup and user selection remain ordered with bulk
-/// adoption until the canonical session and indexes have committed.
+/// The callback receives the identity's current session, if any, and builds
+/// its replacement. Its identity lookup and user selection remain ordered with
+/// bulk adoption until the canonical session and indexes have committed.
 #[implement(Sessions)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn commit_identity_session<T, F, Fut>(
@@ -355,7 +398,7 @@ pub async fn commit_identity_session<T, F, Fut>(
 ) -> Result<(Session, T, Option<SessionId>)>
 where
 	T: Send,
-	F: FnOnce(Option<OwnedUserId>) -> Fut + Send,
+	F: FnOnce(Option<Session>) -> Fut + Send,
 	Fut: Future<Output = Result<(Session, T)>> + Send,
 {
 	let write_guard = self.write_locks.lock(unique_id).await;
@@ -368,13 +411,55 @@ where
 		.as_ref()
 		.and_then(|session| session.sess_id.clone());
 
-	let old_user_id = existing.and_then(|session| session.user_id);
-	let (session, value) = build(old_user_id).await?;
+	let (session, value) = build(existing).await?;
 
 	self.put_locked(&session, Some(unique_id)).await;
 	drop(write_guard);
 
 	Ok((session, value, old_sess_id))
+}
+
+/// Update an identity's session while it is still the one `sess_id` names.
+///
+/// `update` runs under the identity's lock, so it orders with every other
+/// commit to the identity. It receives the session as stored, and the session
+/// it returns is written back; `None` writes nothing.
+///
+/// A later sign-in that replaced the session has committed its own record, so
+/// `update` does not run. Only the session's own row is rewritten, so `update`
+/// keeps the session's id, user and provider, and the indexes stand as they
+/// are.
+#[implement(Sessions)]
+#[tracing::instrument(level = "debug", skip(self, update))]
+pub async fn update_identity_session<F, Fut>(
+	&self,
+	unique_id: &str,
+	sess_id: &str,
+	update: F,
+) -> Result
+where
+	F: FnOnce(Session) -> Fut + Send,
+	Fut: Future<Output = Option<Session>> + Send,
+{
+	let _write_guard = self.write_locks.lock(unique_id).await;
+	let current = self
+		.get_by_unique_id(unique_id)
+		.await
+		.optional()?
+		.filter(|session| session.sess_id.as_deref().eq(&Some(sess_id)));
+
+	let Some(session) = current else {
+		debug!("The identity's session was replaced; the update is dropped.");
+		return Ok(());
+	};
+
+	if let Some(session) = update(session).await {
+		self.db
+			.oauthid_session
+			.raw_put(sess_id, Cbor(&session));
+	}
+
+	Ok(())
 }
 
 #[implement(Sessions)]
@@ -542,3 +627,5 @@ pub async fn provider(&self, session: &Session) -> Result<Provider> {
 
 	self.providers.get(idp_id).await
 }
+
+fn stored_before_records() -> bool { true }

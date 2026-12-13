@@ -6,17 +6,11 @@ use futures::{Stream, StreamExt, future::join};
 use serde_json::json;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Result, err, implement,
-	ruma::{RoomId, profile::ProfileFieldName},
-	smallvec::SmallVec,
-	utils::BoolExt,
+	Result, err, ruma::profile::ProfileFieldName, smallvec::SmallVec, utils::BoolExt,
 };
 use tuwunel_service::{Services, profile::ProfileChange};
 
-use self::{
-	client::{Client, register, wait_until_ready},
-	query::query_path,
-};
+use self::client::{Client, register, wait_until_ready};
 
 mod client;
 
@@ -32,12 +26,13 @@ mod query;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/member_events.rs"]
+mod member_events;
+
 // Each write in this test logs a single field.
 type Fields = SmallVec<[ProfileFieldName; 1]>;
 
 const TOKEN: &str = "profile-fanout-idempotent-test-access-token";
-
-const MEMBER_FILTER: &str = r#"{"types":["m.room.member"]}"#;
 
 /// Drives a global profile write that restores what every joined room already
 /// holds.
@@ -132,23 +127,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.room_profile_changed(&room, before_rename, None);
 
 	expect_logged(changes, &[ProfileFieldName::DisplayName], "renaming for the room").await
-}
-
-/// How many member events the room's timeline holds.
-///
-/// One backward page of a hundred, a window rather than a room total, which
-/// is plenty for a room that only ever saw one member.
-#[implement(Client, params = "<'_>")]
-async fn member_events(&self, room_id: &RoomId) -> Result<usize> {
-	let query = [("dir", "b"), ("limit", "100"), ("filter", MEMBER_FILTER)];
-
-	let path = format!("rooms/{room_id}/messages");
-	let page = self.get(&query_path(&path, &query)?).await?;
-
-	page["chunk"]
-		.as_array()
-		.map(Vec::len)
-		.ok_or_else(|| err!("messages response omitted the chunk"))
 }
 
 async fn expect_logged(

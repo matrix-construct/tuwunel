@@ -47,7 +47,10 @@ use self::{
 pub use self::{
 	providers::{Provider, ProviderId},
 	server::Server,
-	sessions::{CODE_VERIFIER_LENGTH, Deleted, Deletions, SESSION_ID_LENGTH, Session, SessionId},
+	sessions::{
+		CODE_VERIFIER_LENGTH, Deleted, Deletions, SESSION_ID_LENGTH, Session, SessionId,
+		SyncedAvatar, SyncedDisplayname,
+	},
 	token_response::TokenResponse,
 	user_info::UserInfo,
 };
