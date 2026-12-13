@@ -71,18 +71,8 @@ pub async fn full_register<'a>(
 		.create(user_id, password, origin)
 		.await?;
 
-	let suffix = self
-		.services
-		.config
-		.registration
-		.displayname_suffix
-		.as_str();
-
-	let suffix = omit_displayname_suffix
-		.or_some(suffix)
-		.filter(|suffix| !suffix.is_empty());
-
-	let displayname = new_displayname(displayname.unwrap_or_else(|| user_id.localpart()), suffix);
+	let displayname =
+		self.registration_displayname(user_id, displayname, omit_displayname_suffix);
 
 	self.services
 		.profile
@@ -198,6 +188,33 @@ pub async fn full_register<'a>(
 	}
 
 	Ok(())
+}
+
+/// The display name an account registers with.
+///
+/// The given name, or else the localpart, is shortened to the length limit,
+/// and `registration.displayname_suffix` follows it unless omitted, empty or
+/// too long to fit.
+#[implement(super::Service)]
+#[must_use]
+pub fn registration_displayname<'a>(
+	&self,
+	user_id: &'a UserId,
+	displayname: Option<&'a str>,
+	omit_suffix: bool,
+) -> Cow<'a, str> {
+	let suffix = self
+		.services
+		.config
+		.registration
+		.displayname_suffix
+		.as_str();
+
+	let suffix = omit_suffix
+		.or_some(suffix)
+		.filter(|suffix| !suffix.is_empty());
+
+	new_displayname(displayname.unwrap_or_else(|| user_id.localpart()), suffix)
 }
 
 // The account already exists here, so an overlong name is shortened rather than refused.
