@@ -16,6 +16,7 @@
 
 use std::{
 	fs::remove_dir_all,
+	io::ErrorKind,
 	net::TcpListener,
 	path::PathBuf,
 	sync::{
@@ -32,17 +33,26 @@ use axum::{
 	response::IntoResponse,
 	routing::any,
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
-use tokio::spawn;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tokio::{runtime::Handle, sync::oneshot::channel};
 use tuwunel_core::{
-	Err, Result, err,
+	Err, Error, Result, err,
 	ruma::{Mxc, OwnedUserId, ServerName, UserId},
 };
 use tuwunel_service::{
 	Services,
 	media::{Animate, Dim, Media},
 };
+
+use self::{
+	finish_stub::finish,
+	stub::{Stub, serve, server_name},
+};
+
+#[path = "fixture/finish_stub.rs"]
+mod finish_stub;
+#[path = "fixture/stub.rs"]
+mod stub;
 
 /// A one-by-one GIF carrying two frames.
 ///
@@ -142,10 +152,6 @@ const DOWNLOAD: &str = "/download/";
 /// client named would converge just as well and be the wrong fix.
 static ASKED_QUERY: Mutex<String> = Mutex::new(String::new());
 
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
-
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct DatabasePath(PathBuf);
@@ -163,49 +169,30 @@ impl Drop for DatabasePath {
 #[test]
 fn a_peers_mislabelled_thumbnail_is_cached_under_its_container() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let address = format!("127.0.0.1:{}", listener.local_addr()?.port());
-	let peer = ServerName::parse(&address).map_err(|e| err!("peer server name: {e}"))?;
-
-	// tokio refuses to adopt a blocking socket, and the panic it raises reaches
-	// the caller only as a peer that never answered
-	listener.set_nonblocking(true)?;
+	let peer = server_name(&listener)?;
 
 	let db_path = DatabasePath(Args::test_database_path("media-peer-relabel"));
 
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let certificate = manifest.join(CERTIFICATE);
-	let private_key = manifest.join(PRIVATE_KEY);
-
 	let base = Args::maintenance_test(&db_path.0);
 
-	let args = [
-		"network.http.allow_invalid_tls_certificates=true".to_owned(),
-		"network.http.ip_range_denylist=[]".to_owned(),
-		"federation.loopback=true".to_owned(),
-		"logging.filter=\"error\"".to_owned(),
-	]
-	.into_iter()
-	.fold(base, Args::with_option);
+	let args = stub::OPTIONS
+		.into_iter()
+		.chain(["federation.loopback=true", "logging.filter=\"error\""])
+		.fold(base, Args::with_option);
 
 	let runtime = Runtime::new(Some(&args))?;
 	let server = Server::new(Some(&args), Some(&runtime))?;
 	let result = runtime.block_on(async {
 		let services = async_start(&server).await?;
-		let stub = spawn(serve_peer(listener, address, certificate, private_key));
-		let outcome = exercises(&services, &peer).await;
 
-		// a stub that never started reaches the caller only as a peer that did
-		// not answer, so its own error is reported in place of that symptom
-		let outcome = match stub.is_finished() {
-			| true => stub
-				.await
-				.unwrap_or_else(|error| Err(err!("the peer stub panicked: {error}")))
-				.and(outcome),
-			| false => {
-				stub.abort();
-				outcome
-			},
-		};
+		let outcome = async {
+			let stub = serve_peer(&services, listener, &peer).await?;
+
+			let outcome = exercises(&services, &peer).await;
+
+			finish(stub, outcome)
+		}
+		.await;
 
 		let shutdown = server.server.shutdown();
 
@@ -222,6 +209,38 @@ fn a_peers_mislabelled_thumbnail_is_cached_under_its_container() -> Result {
 	result
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn finished_listener_errors_override_success() {
+	// On this thread the sender finishes its poll before the receiver resumes.
+	let (send, ready) = channel();
+	let listener = async move {
+		send.send(()).expect("receiver is waiting");
+		Err(ErrorKind::ConnectionAborted.into())
+	};
+
+	let mut stub = Stub::new();
+
+	stub.spawn_on(listener, &Handle::current());
+	ready.await.expect("listener signalled");
+	let result = finish(stub, Ok(()));
+
+	assert!(matches!(result, Err(Error::Io(e)) if e.kind() == ErrorKind::ConnectionAborted));
+
+	let (send, ready) = channel();
+	let listener = async move {
+		send.send(()).expect("receiver is waiting");
+		panic!("listener failed")
+	};
+
+	let mut stub = Stub::new();
+
+	stub.spawn_on(listener, &Handle::current());
+	ready.await.expect("listener signalled");
+	let result = finish(stub, Ok(()));
+
+	assert!(matches!(result, Err(Error::JoinError(e)) if e.is_panic()));
+}
+
 /// Answers every federation request with the same mislabelled picture.
 ///
 /// The peer is reachable only because its name is the literal address it
@@ -229,22 +248,16 @@ fn a_peers_mislabelled_thumbnail_is_cached_under_its_container() -> Result {
 /// verifies the request's signature, since what is under test is what the
 /// answer is cached as rather than how it was asked for.
 async fn serve_peer(
+	services: &Services,
 	listener: TcpListener,
-	address: String,
-	certificate: PathBuf,
-	private_key: PathBuf,
-) -> Result {
-	let config = RustlsConfig::from_pem_file(certificate, private_key).await?;
+	peer: &ServerName,
+) -> Result<Stub> {
 	let app = Router::new()
 		.route("/_matrix/federation/{*rest}", any(authenticated))
 		.fallback(any(legacy))
-		.with_state(Arc::from(address));
+		.with_state(Arc::<str>::from(peer.as_str()));
 
-	from_tcp_rustls(listener, config)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Ok(())
+	serve(services, listener, app).await
 }
 
 /// The `multipart/mixed` body an authenticated media answer carries.

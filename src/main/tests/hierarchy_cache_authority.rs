@@ -13,10 +13,12 @@ mod fixture;
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
 
+#[path = "fixture/stub.rs"]
+mod stub;
+
 use std::{
 	convert::identity,
 	net::TcpListener,
-	path::PathBuf,
 	sync::{
 		Arc,
 		atomic::{AtomicUsize, Ordering::SeqCst},
@@ -27,15 +29,13 @@ use std::{
 use axum::{
 	Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::any,
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::join;
 use serde_json::{Value, json};
-use tokio::{spawn, sync::Notify};
+use tokio::sync::Notify;
 use tuwunel_core::{
 	Err, Result, async_noinline, err,
 	ruma::{
-		OwnedRoomId, OwnedServerName, RoomId, ServerName, UInt, UserId,
-		events::room::member::MembershipState,
+		OwnedRoomId, OwnedServerName, RoomId, UInt, UserId, events::room::member::MembershipState,
 	},
 	utils::future::within,
 };
@@ -46,10 +46,13 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::{client::Client, fixture::boot, state_cache::membership_update};
+use self::{
+	client::Client,
+	fixture::boot,
+	state_cache::membership_update,
+	stub::{Stub, serve, server_name},
+};
 
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Peer {
@@ -88,16 +91,9 @@ fn hierarchy_rejects_wrong_root_and_prefers_joined_local_state() -> Result {
 	let good = server_name(&good_listener)?;
 	let failed = server_name(&failed_listener)?;
 
-	bad_listener.set_nonblocking(true)?;
-	good_listener.set_nonblocking(true)?;
-	failed_listener.set_nonblocking(true)?;
-
-	let options = [
-		"network.http.allow_invalid_tls_certificates=true",
-		"network.http.ip_range_denylist=[]",
-		"federation.loopback=true",
-		"logging.filter=\"error\"",
-	];
+	let options = stub::OPTIONS
+		.into_iter()
+		.chain(["federation.loopback=true", "logging.filter=\"error\""]);
 
 	boot("hierarchy-cache-authority", options, async move |services, base| {
 		// size firewall
@@ -215,26 +211,9 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		hits: AtomicUsize::new(0),
 	});
 
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let certificate = manifest.join(CERTIFICATE);
-	let private_key = manifest.join(PRIVATE_KEY);
-	let bad_stub = spawn(serve_peer(
-		bad_listener,
-		bad_state.clone(),
-		certificate.clone(),
-		private_key.clone(),
-	));
-
-	let good_stub =
-		spawn(serve_peer(good_listener, good_state.clone(), certificate, private_key));
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let failed_stub = spawn(serve_peer(
-		failed_listener,
-		failed_state.clone(),
-		manifest.join(CERTIFICATE),
-		manifest.join(PRIVATE_KEY),
-	));
+	let _bad_stub = serve_peer(services, bad_listener, bad_state.clone()).await?;
+	let _good_stub = serve_peer(services, good_listener, good_state.clone()).await?;
+	let _failed_stub = serve_peer(services, failed_listener, failed_state.clone()).await?;
 
 	let bad_via = [bad.clone()];
 	let via = [bad, good];
@@ -277,7 +256,7 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		Ok::<_, tuwunel_core::Error>(())
 	};
 
-	let outcome = within(
+	within(
 		TIMEOUT,
 		// size firewall
 		Box::pin(async {
@@ -466,12 +445,7 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		"hierarchy authority exercise timed out",
 	)
 	.await
-	.and_then(identity);
-
-	bad_stub.abort();
-	good_stub.abort();
-	failed_stub.abort();
-	outcome
+	.and_then(identity)
 }
 
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
@@ -500,21 +474,15 @@ async fn transition<'a>(
 }
 
 async fn serve_peer(
+	services: &Services,
 	listener: TcpListener,
 	state: Arc<Peer>,
-	certificate: PathBuf,
-	private_key: PathBuf,
-) -> Result {
-	let config = RustlsConfig::from_pem_file(certificate, private_key).await?;
+) -> Result<Stub> {
 	let app = Router::new()
 		.route("/_matrix/federation/{*rest}", any(answer_peer))
 		.with_state(state);
 
-	from_tcp_rustls(listener, config)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Ok(())
+	serve(services, listener, app).await
 }
 
 async fn answer_peer(State(state): State<Arc<Peer>>) -> impl IntoResponse {
@@ -651,8 +619,4 @@ async fn assert_remote_cache(services: &Services, room_id: &RoomId, positive: bo
 	}
 
 	Ok(())
-}
-
-fn server_name(listener: &TcpListener) -> Result<OwnedServerName> {
-	Ok(ServerName::parse(format!("127.0.0.1:{}", listener.local_addr()?.port()))?)
 }

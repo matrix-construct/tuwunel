@@ -19,17 +19,16 @@ use axum::{
 	response::{IntoResponse, Response},
 	routing::any,
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::join;
 use serde_json::{Value, json, value::RawValue as RawJsonValue};
 use serde_urlencoded::from_str;
-use tokio::{spawn, time::sleep};
+use tokio::time::sleep;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err,
 	ruma::{
 		MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
-		RoomVersionId, ServerName, UInt, UserId,
+		RoomVersionId, UInt, UserId,
 		events::room::{member::MembershipState, message::RoomMessageEventContent},
 	},
 	utils::future::within,
@@ -40,7 +39,16 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::{sign::sign, state_cache::membership_update};
+use self::{
+	finish_stub::finish,
+	sign::sign,
+	state_cache::membership_update,
+	stub::{Stub, serve, server_name},
+};
+
+
+#[path = "fixture/finish_stub.rs"]
+mod finish_stub;
 
 #[path = "fixture/sign.rs"]
 mod sign;
@@ -48,8 +56,9 @@ mod sign;
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
 
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
+#[path = "fixture/stub.rs"]
+mod stub;
+
 const EDGE_TS: u64 = 100;
 const MISMATCH_TS: u64 = 120;
 const CLIENT_MISMATCH_QUERY_TS: u64 = 10;
@@ -111,28 +120,27 @@ fn timestamp_fallback_confirms_the_requested_event() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let port = listener.local_addr()?.port();
 	let peer_listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let peer_address = format!("127.0.0.1:{}", peer_listener.local_addr()?.port());
-	let peer = ServerName::parse(&peer_address)?;
-
-	peer_listener.set_nonblocking(true)?;
+	let peer = server_name(&peer_listener)?;
 
 	let db_path = DatabasePath(Args::test_database_path("timestamp-confirmation"));
 
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let certificate = manifest.join(CERTIFICATE);
-	let private_key = manifest.join(PRIVATE_KEY);
 	let mut args = Args::default_test(&["fresh", "cleanup"])
 		.with_database_path(&db_path.0)
 		.with_loopback_listener(port);
 
-	args.option.extend([
+	let options = [
 		"listening=true".to_owned(),
-		"network.http.allow_invalid_tls_certificates=true".to_owned(),
-		"network.http.ip_range_denylist=[]".to_owned(),
 		"federation.loopback=true".to_owned(),
-		format!("federation.keys.trusted_servers=[\"{peer_address}\"]"),
+		format!("federation.keys.trusted_servers=[\"{peer}\"]"),
 		"logging.filter=\"error\"".to_owned(),
-	]);
+	];
+
+	args.option.extend(
+		stub::OPTIONS
+			.map(str::to_owned)
+			.into_iter()
+			.chain(options),
+	);
 
 	let runtime = Runtime::new(Some(&args))?;
 	let server = Server::new(Some(&args), Some(&runtime))?;
@@ -143,8 +151,7 @@ fn timestamp_fallback_confirms_the_requested_event() -> Result {
 		drop(listener);
 
 		let exercise = async {
-			let outcome =
-				exercise(&services, &base, peer, peer_listener, certificate, private_key).await;
+			let outcome = exercise(&services, &base, peer, peer_listener).await;
 
 			let shutdown = server.server.shutdown();
 
@@ -169,8 +176,6 @@ async fn exercise(
 	base: &str,
 	peer: OwnedServerName,
 	peer_listener: TcpListener,
-	certificate: PathBuf,
-	private_key: PathBuf,
 ) -> Result {
 	wait_until_ready(services, base).await?;
 
@@ -289,7 +294,7 @@ async fn exercise(
 
 	let state = Arc::new(state);
 
-	let stub = spawn(serve_peer(peer_listener, state.clone(), certificate, private_key));
+	let stub = serve_peer(services, peer_listener, state.clone()).await?;
 
 	let remote_user = UserId::parse_with_server_name("timestamp", &peer)?;
 
@@ -311,16 +316,7 @@ async fn exercise(
 	.await
 	.and_then(identity);
 
-	match stub.is_finished() {
-		| true => stub
-			.await
-			.unwrap_or_else(|error| Err(err!("the peer stub panicked: {error}")))
-			.and(outcome),
-		| false => {
-			stub.abort();
-			outcome
-		},
-	}
+	finish(stub, outcome)
 }
 
 async fn wait_until_ready(services: &Services, base: &str) -> Result {
@@ -390,21 +386,15 @@ async fn make_pdu(
 }
 
 async fn serve_peer(
+	services: &Services,
 	listener: TcpListener,
 	state: Arc<PeerState>,
-	certificate: PathBuf,
-	private_key: PathBuf,
-) -> Result {
-	let config = RustlsConfig::from_pem_file(certificate, private_key).await?;
+) -> Result<Stub> {
 	let app = Router::new()
 		.route("/_matrix/federation/{*rest}", any(answer_peer))
 		.with_state(state);
 
-	from_tcp_rustls(listener, config)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Ok(())
+	serve(services, listener, app).await
 }
 
 async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response {
