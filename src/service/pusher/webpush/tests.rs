@@ -19,6 +19,7 @@ use tuwunel_database::deserialize_from_slice;
 use url::Url;
 
 use super::{
+	ack::Acked,
 	push::Verdict,
 	vapid::{KEY, LIFETIME, MARGIN, Token, Vapid, subject},
 };
@@ -545,9 +546,200 @@ async fn gone_after_reregistration_keeps_the_new_binding() -> Result {
 	Ok(())
 }
 
-fn with_device(mut row: JsonValue) -> JsonValue {
-	row["device_id"] = json!("BROWSER");
+fn with_device(row: JsonValue) -> JsonValue { with(row, "device_id", json!("BROWSER")) }
+
+fn with(mut row: JsonValue, key: &str, value: JsonValue) -> JsonValue {
+	row[key] = value;
 	row
+}
+
+/// A Web Push pusher lists as activated only when the server recorded its
+/// acknowledgement, and every other kind lists no activation.
+///
+/// A row storing `activated`, an imported row and a row whose data did not
+/// parse were never acknowledged here.
+#[tokio::test]
+async fn listing_reports_only_the_server_activation() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let acked = with(pusher_json("webpush", "acked", &data), "webpush_acked", json!(true));
+	let claims = with(pusher_json("webpush", "claims", &data), "activated", json!(true));
+	let unparsed = pusher_json("webpush", "unparsed", &json!({ "url": PUSH }));
+	let unparsed = with(unparsed, "webpush_acked", json!(true));
+	let rows = [
+		(acked, Some(true)),
+		(claims, Some(false)),
+		(pusher_json("org.matrix.msc4174.webpush", "imported", &data), Some(false)),
+		(unparsed, Some(false)),
+		(http_pusher(), None),
+	];
+
+	for (row, _) in &rows {
+		let pushkey = pushkey(row);
+
+		services.db["senderkey_pusher"].put_raw((alice(), pushkey), to_vec(row)?);
+	}
+
+	let listed = services.pusher.get_pushers(alice()).await;
+
+	for (row, activated) in rows {
+		let pushkey = pushkey(&row);
+		let pusher = services
+			.pusher
+			.get_pusher(alice(), pushkey)
+			.await?;
+
+		let listing = listed
+			.iter()
+			.find(|pusher| pusher.ids.pushkey == pushkey)
+			.map(|pusher| pusher.activated);
+
+		assert_eq!(pusher.activated, activated, "{pushkey}");
+		assert_eq!(listing, Some(activated), "{pushkey} listed");
+	}
+
+	Ok(())
+}
+
+fn http_pusher() -> JsonValue {
+	let notify = json!({ "url": "https://push.example/_matrix/push/v1/notify" });
+
+	with_device(pusher_json("http", "http", &notify))
+}
+
+fn pushkey(row: &JsonValue) -> &str { row["pushkey"].as_str().unwrap_or_default() }
+
+/// An acknowledgement rewrites only the activation in the pusher's row, and
+/// keeps the row's device, `append` and index row.
+///
+/// Those belong to the registration, which the acknowledgement does not
+/// repeat, so the device that registered the pusher still owns it.
+#[tokio::test]
+async fn acknowledgement_changes_only_activation_keys() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let registered = with_device(pusher_json("webpush", PUSHKEY, &data));
+	let registered = with(registered, "append", json!(true));
+
+	services.db["senderkey_pusher"].put_raw((alice(), PUSHKEY), to_vec(&awaiting(&registered))?);
+	services.db["pushkeysender_pusher"].put_raw((PUSHKEY, alice()), []);
+	services
+		.pusher
+		.ack_pusher(alice(), "org.example.app", "token")
+		.await?;
+
+	let row = services.db["senderkey_pusher"]
+		.qry(&(alice(), PUSHKEY))
+		.await?;
+
+	let indexed = services.db["pushkeysender_pusher"]
+		.qry(&(PUSHKEY, alice()))
+		.await;
+
+	let owner = services
+		.pusher
+		.get_pusher_device(alice(), PUSHKEY)
+		.await?;
+
+	assert_eq!(from_slice::<JsonValue>(&row)?, with(registered, "webpush_acked", json!(true)));
+	assert!(indexed.is_ok(), "the index row is kept");
+	assert_eq!(owner, "BROWSER", "the registering device owns the pusher");
+
+	Ok(())
+}
+
+fn awaiting(row: &JsonValue) -> JsonValue {
+	let row = with(row.clone(), "webpush_token", json!("token"));
+
+	with(row, "webpush_token_expires", json!(u64::MAX))
+}
+
+/// The acknowledgement decides on the row read again under its lock: a row
+/// holding another token, naming another app or of another kind is stale and
+/// stays as it was.
+///
+/// The token was found without the lock, so a registration may have replaced
+/// the row since.
+#[tokio::test]
+async fn acknowledgement_rereads_the_row() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let app = "org.example.app";
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let web_push = awaiting(&with_device(pusher_json("webpush", PUSHKEY, &data)));
+	let http = awaiting(&http_pusher());
+	let cases = [
+		(PUSHKEY, app, "another token"),
+		(PUSHKEY, "org.example.other", "token"),
+		("http", app, "token"),
+		("absent", app, "token"),
+	];
+
+	for row in [&web_push, &http] {
+		services.db["senderkey_pusher"].put_raw((alice(), pushkey(row)), to_vec(row)?);
+	}
+
+	for (pushkey, app, token) in cases {
+		let acked = services
+			.pusher
+			.acknowledge_pusher(alice(), pushkey, app, token)
+			.await?;
+
+		assert!(matches!(acked, Acked::Stale), "{pushkey} {app} {token}");
+	}
+
+	for row in [web_push, http] {
+		let stored = services.db["senderkey_pusher"]
+			.qry(&(alice(), pushkey(&row)))
+			.await?;
+
+		assert_eq!(from_slice::<JsonValue>(&stored)?, row, "{}", pushkey(&row));
+	}
+
+	Ok(())
+}
+
+/// A token no pusher awaits is unknown when the app has a pusher of any kind,
+/// and the app is not found only when it has none.
+///
+/// MSC4174 asks only whether a pusher with the app ID exists.
+#[tokio::test]
+async fn unknown_token_for_an_app_with_any_pusher() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let http = http_pusher();
+
+	services.db["senderkey_pusher"].put_raw((alice(), "http"), to_vec(&http)?);
+
+	for (app, expected) in [
+		("org.example.app", ErrorKind::UnstableUnknownActivationToken),
+		("org.example.other", ErrorKind::NotFound),
+	] {
+		let refusal = services
+			.pusher
+			.ack_pusher(alice(), app, "token")
+			.await
+			.err()
+			.ok_or_else(|| err!("{app} was acknowledged"))?;
+
+		assert_eq!(refusal.kind(), expected, "{app}: {refusal}");
+	}
+
+	Ok(())
 }
 
 async fn authorization(services: &Services, url: &str, now: u64) -> Result<HeaderValue> {

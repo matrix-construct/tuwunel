@@ -21,10 +21,13 @@ use futures::{
 };
 use loole::{Receiver, Sender, unbounded};
 use ruma::{
-	DeviceId, OwnedUserId, UserId,
-	api::client::push::{PusherKind, set_pusher::v3::PusherAction},
+	DeviceId, OwnedDeviceId, OwnedUserId, UserId,
+	api::client::push::{
+		Pusher, PusherKind,
+		set_pusher::v3::{PusherAction, PusherPostData},
+	},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep_until};
 use tuwunel_core::{
 	Result, implement,
@@ -36,10 +39,10 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::{Deserialized, Interfix, Json};
+use tuwunel_database::{Deserialized, Interfix, Json, deserialize_from_slice};
 
 pub use self::evaluate::Outcome;
-use super::webpush::{Activation, same_binding};
+use super::webpush::{Acked, Activation, same_binding};
 
 /// One email pusher: its user, and its pushkey.
 ///
@@ -50,8 +53,9 @@ pub(super) type PushKey = SmallString<[u8; 48]>;
 
 /// Serializes the writes to each email pusher's rows.
 ///
-/// It holds one entry per pusher with a holder: `put_pusher`, `delete_pusher`
-/// and the worker's `start_cursor`, `record_state`, `forget_orphan` and
+/// It holds one entry per pusher with a holder: `put_pusher`,
+/// `acknowledge_pusher`, `delete_pusher`, `delete_pusher_if_bound` and the
+/// worker's `start_cursor`, `record_state`, `forget_orphan` and
 /// `forget_unbound`. None holds it across sending a mail.
 pub(super) type Locks = MutexMap<PusherKey, ()>;
 
@@ -110,6 +114,19 @@ struct StoredPusher<'a> {
 	activation: &'a Activation,
 }
 
+/// Holds what a stored pusher row records beside the pusher and its
+/// activation, read back to rewrite the row.
+///
+/// The acknowledgement rewrites the row whole, so it carries these over from
+/// the registration unchanged.
+#[derive(Deserialize)]
+struct Posted {
+	#[serde(default)]
+	append: bool,
+
+	device_id: OwnedDeviceId,
+}
+
 /// The wait after startup before evaluating the pushers that had work.
 ///
 /// It keeps the first evaluations out of the way of startup.
@@ -135,8 +152,8 @@ impl Default for Wakes {
 /// Stores a pusher with the device that registered it, under its email lock,
 /// starting a new email pusher's cursor past every notification counted so far.
 ///
-/// This is the only production writer of a pusher row, so the device travels
-/// with every pusher stored. A stored pusher that is already an email pusher,
+/// It and `acknowledge_pusher` are a pusher row's only production writers, and
+/// both store the device with the pusher. A stored pusher that is already an email pusher,
 /// or cannot be read, keeps its cursor, so nothing it has yet to mail is
 /// skipped; a new one drops any room throttles left by an earlier pusher with
 /// its pushkey. Taking the lock for every kind orders the store against the
@@ -175,6 +192,69 @@ pub(super) async fn put_pusher(
 	self.write_pusher(user_id, device_id, pushkey, action, &activation);
 
 	Ok(activation.token)
+}
+
+/// Marks a Web Push pusher acknowledged, under its email lock, when it awaits
+/// the token posted and the token has not lapsed.
+///
+/// The row is read again under the lock, so a registration that replaced the
+/// token, or a deletion, since the token was found leaves it stale. The rewrite
+/// keeps the pusher and its device, and drops the token.
+///
+/// # Errors
+///
+/// The row cannot be read, or a row awaiting the token does not decode.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub(super) async fn acknowledge_pusher(
+	&self,
+	user_id: &UserId,
+	pushkey: &str,
+	app_id: &str,
+	token: &str,
+) -> Result<Acked> {
+	let _lock = self.email_lock(user_id, pushkey).await;
+	let Some(row) = self
+		.db
+		.senderkey_pusher
+		.qry(&(user_id, pushkey))
+		.await
+		.present()?
+	else {
+		return Ok(Acked::Stale);
+	};
+
+	let pusher: Pusher = deserialize_from_slice(&row)?;
+	let activation: Activation = deserialize_from_slice(&row)?;
+	let awaited = pusher.kind.web_push().is_some()
+		&& pusher.ids.app_id.eq(app_id)
+		&& activation.token.as_deref().eq(&Some(token));
+
+	if !awaited {
+		return Ok(Acked::Stale);
+	}
+
+	if activation
+		.expires
+		.is_none_or(|expires| expires < now_millis())
+	{
+		return Ok(Acked::Expired);
+	}
+
+	let Posted { append, device_id } = deserialize_from_slice(&row)?;
+	let pusher = Pusher { activated: None, ..pusher };
+	let action = PusherAction::Post(PusherPostData { pusher, append });
+	let acked = Activation { acked: true, ..Activation::default() };
+
+	self.write_pusher(user_id, &device_id, pushkey, &action, &acked);
+
+	Ok(Acked::Activated)
 }
 
 /// Checks under the sender's lock whether this registration can still evict.

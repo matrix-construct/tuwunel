@@ -139,6 +139,7 @@ fn register_client_profile_and_data_routes(router: Router<State>) -> Router<Stat
 		.ruma_route(&client::delete_pushrule_route)
 		.ruma_route(&client::get_pushers_route)
 		.ruma_route(&client::set_pushers_route)
+		.ruma_route(&client::ack_pusher_route)
 		.ruma_route(&client::get_notifications_route)
 		.ruma_route(&client::get_capabilities_route)
 }

@@ -1,5 +1,6 @@
 mod notifications;
 mod pushers;
+mod pushers_ack;
 mod pushers_set;
 mod pushrules;
 mod pushrules_global;
@@ -26,6 +27,7 @@ use tuwunel_service::{
 pub(crate) use self::{
 	notifications::get_notifications_route,
 	pushers::get_pushers_route,
+	pushers_ack::ack_pusher_route,
 	pushers_set::set_pushers_route,
 	pushrules::get_pushrules_all_route,
 	pushrules_global::get_pushrules_global_route,

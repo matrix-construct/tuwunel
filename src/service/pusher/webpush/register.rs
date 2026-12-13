@@ -282,3 +282,26 @@ pub(in super::super) async fn send_activation(
 
 	Err!(Request(InvalidParam("The push service no longer accepts this subscription.")))
 }
+
+/// Decodes a stored pusher with the activation the server recorded for it.
+///
+/// A Web Push pusher is activated only when its row was acknowledged, whatever
+/// `activated` the row stores. A pusher named as a Web Push kind whose data did
+/// not parse cannot be pushed to, so it lists as not activated. Every other
+/// kind reports none, and only a pusher of no known kind is serialized to tell.
+///
+/// # Errors
+///
+/// The row does not decode as a pusher.
+pub(in super::super) fn decode_pusher(row: &[u8]) -> Result<Pusher> {
+	let pusher: Pusher = deserialize_from_slice(row)?;
+	let activated = match &pusher.kind {
+		| PusherKind::Http(_) | PusherKind::Email(_) => None,
+		| kind if kind.web_push().is_some() => deserialize_from_slice(row)
+			.is_ok_and(|activation: Activation| activation.acked)
+			.into(),
+		| kind => web_push_named(kind).then_some(false),
+	};
+
+	Ok(Pusher { activated, ..pusher })
+}

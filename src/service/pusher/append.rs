@@ -33,7 +33,7 @@ use tuwunel_core::{
 		time::now_millis,
 	},
 };
-use tuwunel_database::{Ignore, Interfix, Json, KeyBuf, Map, Txn, deserialize_from_slice};
+use tuwunel_database::{Ignore, Interfix, Json, KeyBuf, Map, Txn};
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{Count, Pdu, PduId, RawPduId},
@@ -43,6 +43,7 @@ use super::{
 	Counters, Evaluate, RelatedEvents,
 	counters::{counted_value, counter_key},
 	email::{PusherKey, pusher_key},
+	webpush::decode_pusher,
 };
 use crate::{
 	rooms::{
@@ -487,7 +488,7 @@ fn keyed_pushers<'a>(
 		.stream_prefix(&prefix)
 		.ignore_err()
 		.map(|((_, pushkey), pusher): ((Ignore, &str), &[u8])| {
-			(pushkey, deserialize_from_slice(pusher).ok())
+			(pushkey, decode_pusher(pusher).ok())
 		})
 }
 

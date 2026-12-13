@@ -3,14 +3,10 @@
 //!
 //! One boot runs every case in turn, each taking the pushes it caused.
 
-use axum::http::{
-	HeaderName, HeaderValue, Method, StatusCode,
-	header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, LOCATION},
-};
+use axum::http::{HeaderValue, StatusCode, header::LOCATION};
 use serde_json::{Map, Value, from_slice, json, to_vec};
 use tuwunel_core::{
 	Result, err,
-	ruma::OwnedUserId,
 	utils::{time::now_millis, webpush::Receiver},
 };
 use tuwunel_service::Services;
@@ -18,19 +14,16 @@ use tuwunel_service::Services;
 use super::{
 	client::{Client, register},
 	fixture::boot,
-	push_service::{Captured, PushService},
+	harness::{
+		APP_ID, Answer, ENDPOINT, Harness, MOVED, activate, activation, pusher, row, set,
+		web_push, with,
+	},
+	push_service::PushService,
 };
 
 const ALICE_TOKEN: &str = "webpush-register-alice-token-00001";
 
 const BOB_TOKEN: &str = "webpush-register-bob-token-0000001";
-
-const APP_ID: &str = "org.example.web";
-
-const ENDPOINT: &str = "/up1?up=1";
-
-// The endpoint a moved subscription sends to.
-const MOVED: &str = "/up2?up=1";
 
 // A 64-byte pushkey, one byte short of a P-256 point.
 const SHORT_PUSHKEY: &str = concat!(
@@ -46,14 +39,6 @@ const OFF_CURVE_PUSHKEY: &str = concat!(
 
 // A 15-byte secret, one byte short.
 const SHORT_AUTH: &str = "AAAAAAAAAAAAAAAAAAAA";
-
-struct Harness<'a> {
-	services: &'a Services,
-	alice: Client<'a>,
-	alice_id: OwnedUserId,
-	bob: Client<'a>,
-	push: PushService,
-}
 
 /// A Web Push registration answers 201 after pushing an activation token to
 /// the subscription, and a refused one stores nothing and pushes nothing.
@@ -129,14 +114,9 @@ async fn activation_push(h: &mut Harness<'_>, subscription: &Receiver) -> Result
 	assert!(expires.is_some_and(|expires| window.contains(&expires)), "{row}");
 	assert!(row.get("webpush_acked").is_none(), "the row is not acknowledged: {row}");
 	assert!(row.get("activated").is_none(), "the row has no activated: {row}");
-	assert!(listed["pushers"][0].get("activated").is_none(), "listed: {listed}");
+	assert_eq!(listed["pushers"][0]["activated"], false, "listed: {listed}");
 
 	Ok(())
-}
-
-fn with(mut body: Value, key: &str, value: Value) -> Value {
-	body[key] = value;
-	body
 }
 
 /// Posting an unacknowledged pusher again pushes a new token.
@@ -180,7 +160,7 @@ async fn acknowledged_binding_reposts_200(
 	let listed = listed_pusher(&h.alice, &pushkey).await?;
 
 	assert_eq!(status, (StatusCode::OK, None));
-	assert!(listed.is_some_and(|pusher| pusher.get("activated").is_none()));
+	assert!(listed.is_some_and(|pusher| pusher["activated"] == true));
 	assert!(h.push.none_yet(), "an acknowledged pusher was pushed a token");
 	assert_eq!(row["webpush_acked"], true, "the acknowledgement is kept: {row}");
 	assert!(row.get("webpush_token").is_none(), "no token is issued: {row}");
@@ -228,7 +208,7 @@ async fn changed_app_needs_activation(h: &mut Harness<'_>) -> Result {
 
 	let token = activation(h, &subscription, ENDPOINT).await?;
 
-	acknowledge(h, &pushkey).await?;
+	activate(h, &pushkey, &token).await?;
 
 	let app = "org.example.other";
 	let replacement = with(body, "app_id", json!(app));
@@ -361,11 +341,7 @@ async fn gone_subscription_fails(h: &mut Harness<'_>) -> Result {
 /// It is refused with 400 `M_INVALID_PARAM` after one activation push, and its
 /// pusher is no longer listed.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn refused_as_gone(
-	h: &mut Harness<'_>,
-	status: (StatusCode, Option<String>),
-	pushkey: &str,
-) -> Result {
+async fn refused_as_gone(h: &mut Harness<'_>, status: Answer, pushkey: &str) -> Result {
 	assert_eq!(status, (StatusCode::BAD_REQUEST, invalid_param()));
 	assert_eq!(h.push.next().await?.target(), ENDPOINT, "the activation push went out");
 	assert!(!listed(h, pushkey).await?, "the pusher was kept");
@@ -462,42 +438,6 @@ async fn no_content_type(h: &mut Harness<'_>) -> Result {
 	Ok(())
 }
 
-/// Takes the next push, checks it is an activation push to the subscription at
-/// `path`, and returns its token.
-///
-/// The plaintext is exactly the app and the token, and the `Authorization`
-/// header is a VAPID token naming the server's public key.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn activation(h: &mut Harness<'_>, subscription: &Receiver, path: &str) -> Result<String> {
-	let push = h.push.next().await?;
-	let public = h
-		.services
-		.pusher
-		.vapid_public_key()
-		.ok_or_else(|| err!("Web Push is off"))?;
-
-	let authorization = header(&push, &AUTHORIZATION);
-	let challenge: Value = from_slice(&subscription.decrypt(&push.body)?)?;
-	let token = challenge["ack_token"]
-		.as_str()
-		.unwrap_or_default()
-		.to_owned();
-
-	assert_eq!(push.method, Method::POST);
-	assert_eq!(push.target(), path);
-	assert_eq!(header(&push, &CONTENT_ENCODING), "aes128gcm");
-	assert_eq!(header(&push, &CONTENT_TYPE), "application/octet-stream");
-	assert_eq!(header(&push, &HeaderName::from_static("ttl")), "300");
-	assert_eq!(header(&push, &HeaderName::from_static("urgency")), "high");
-	assert!(authorization.starts_with("vapid t="), "{authorization}");
-	assert!(authorization.ends_with(&format!(", k={public}")), "{authorization}");
-	assert_eq!(challenge, json!({ "app_id": APP_ID, "ack_token": token }));
-	assert_eq!(token.len(), 32, "{token}");
-	assert!(token.bytes().all(|b| b.is_ascii_alphanumeric()), "{token}");
-
-	Ok(token)
-}
-
 #[tracing::instrument(level = "debug", skip_all)]
 async fn gone_replacement_keeps_the_other_account(h: &mut Harness<'_>) -> Result {
 	let subscription = Receiver::generate()?;
@@ -506,9 +446,9 @@ async fn gone_replacement_keeps_the_other_account(h: &mut Harness<'_>) -> Result
 
 	set(&h.alice, &web_push("webpush", &subscription, &url)).await?;
 
-	activation(h, &subscription, ENDPOINT).await?;
+	let token = activation(h, &subscription, ENDPOINT).await?;
 
-	acknowledge(h, &pushkey).await?;
+	activate(h, &pushkey, &token).await?;
 
 	let active = listed_pusher(&h.alice, &pushkey).await?;
 	let moved = h.push.url(MOVED);
@@ -535,9 +475,9 @@ async fn acknowledged_repost_evicts_after_append(h: &mut Harness<'_>) -> Result 
 
 	set(&h.alice, &body()).await?;
 
-	activation(h, &subscription, ENDPOINT).await?;
+	let token = activation(h, &subscription, ENDPOINT).await?;
 
-	acknowledge(h, &pushkey).await?;
+	activate(h, &pushkey, &token).await?;
 	set(&h.bob, &with(body(), "append", json!(true))).await?;
 	activation(h, &subscription, ENDPOINT).await?;
 	assert!(listed(h, &pushkey).await?, "append evicted alice");
@@ -579,9 +519,9 @@ async fn evicted_by(h: &mut Harness<'_>, first: &str, second: &str) -> Result {
 
 	assert_eq!(status, (StatusCode::CREATED, None), "alice's {first}");
 
-	activation(h, &subscription, ENDPOINT).await?;
+	let token = activation(h, &subscription, ENDPOINT).await?;
 
-	acknowledge(h, &pushkey).await?;
+	activate(h, &pushkey, &token).await?;
 
 	let status = set(&h.bob, &web_push(second, &subscription, &url)).await?;
 
@@ -594,7 +534,7 @@ async fn evicted_by(h: &mut Harness<'_>, first: &str, second: &str) -> Result {
 
 	assert_eq!(status, (StatusCode::CREATED, None), "bob's {second}");
 	assert!(!listed(h, &pushkey).await?, "alice's {first} pusher was kept");
-	assert_eq!(bobs_state, Some((Some(second), None)), "{bobs:?}");
+	assert_eq!(bobs_state, Some((Some(second), Some(false))), "{bobs:?}");
 
 	Ok(())
 }
@@ -617,56 +557,6 @@ async fn acknowledge(h: &Harness<'_>, pushkey: &str) -> Result {
 	h.services.db["senderkey_pusher"].put_raw((&h.alice_id, pushkey), to_vec(&acknowledged)?);
 
 	Ok(())
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn row(h: &Harness<'_>, pushkey: &str) -> Result<Value> {
-	let row = h.services.db["senderkey_pusher"]
-		.qry(&(&h.alice_id, pushkey))
-		.await?;
-
-	Ok(from_slice(&row)?)
-}
-
-/// Posts a registration as this client.
-///
-/// It returns the status, with the errcode of a refusal.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn set(client: &Client<'_>, body: &Value) -> Result<(StatusCode, Option<String>)> {
-	let response = client
-		.post_url(&client.url("pushers/set"), body)
-		.await?;
-
-	let status = response.status();
-	let answer: Value = response.json().await?;
-	let errcode = answer["errcode"].as_str().map(ToOwned::to_owned);
-
-	Ok((status, errcode))
-}
-
-fn web_push(kind: &str, subscription: &Receiver, url: &str) -> Value {
-	let data = json!({ "url": url, "auth": subscription.auth() });
-
-	pusher(kind, &subscription.pushkey(), &data)
-}
-
-fn pusher(kind: &str, pushkey: &str, data: &Value) -> Value {
-	json!({
-		"kind": kind,
-		"app_id": APP_ID,
-		"pushkey": pushkey,
-		"app_display_name": "Tuwunel Test",
-		"device_display_name": "Browser",
-		"lang": "en",
-		"data": data,
-	})
-}
-
-fn header<'a>(push: &'a Captured, name: &HeaderName) -> &'a str {
-	push.headers
-		.get(name)
-		.and_then(|value| value.to_str().ok())
-		.unwrap_or_default()
 }
 
 fn invalid_param() -> Option<String> { "M_INVALID_PARAM".to_owned().into() }

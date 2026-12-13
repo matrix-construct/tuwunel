@@ -68,7 +68,7 @@ pub use self::{
 use self::{
 	badge::SentBadges,
 	email::{PusherKey, pusher_key},
-	webpush::{Vapid, same_binding},
+	webpush::{Vapid, decode_pusher, same_binding},
 };
 
 /// The events an event relates to, keyed by relation type, for MSC3664.
@@ -696,6 +696,10 @@ async fn registered_device(
 	}
 }
 
+/// Reads one of the user's pushers, with a Web Push pusher's activation.
+///
+/// Its `activated` is the acknowledgement the server recorded, never an
+/// `activated` the row stores.
 #[implement(Service)]
 pub async fn get_pusher(&self, sender: &UserId, pushkey: &str) -> Result<Pusher> {
 	let senderkey = (sender, pushkey);
@@ -703,9 +707,12 @@ pub async fn get_pusher(&self, sender: &UserId, pushkey: &str) -> Result<Pusher>
 		.senderkey_pusher
 		.qry(&senderkey)
 		.await
-		.deserialized()
+		.and_then(|row| decode_pusher(&row))
 }
 
+/// Lists the user's pushers, with each Web Push pusher's activation.
+///
+/// A row that does not decode is left out of the listing.
 #[implement(Service)]
 pub async fn get_pushers(&self, sender: &UserId) -> Vec<Pusher> {
 	let prefix = (sender, Interfix);
@@ -713,7 +720,7 @@ pub async fn get_pushers(&self, sender: &UserId) -> Vec<Pusher> {
 		.senderkey_pusher
 		.stream_prefix(&prefix)
 		.ignore_err()
-		.map(|(_, pusher): (Ignore, Pusher)| pusher)
+		.ready_filter_map(|(_, row): (Ignore, &[u8])| decode_pusher(row).ok())
 		.collect()
 		.await
 }

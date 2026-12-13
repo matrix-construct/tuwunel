@@ -139,7 +139,7 @@ pub(crate) use self::{
 		replace_profile_route, set_profile_field_route,
 	},
 	push::{
-		delete_pushrule_route, get_notifications_route, get_pushers_route,
+		ack_pusher_route, delete_pushrule_route, get_notifications_route, get_pushers_route,
 		get_pushrule_actions_route, get_pushrule_enabled_route, get_pushrule_route,
 		get_pushrules_all_route, get_pushrules_global_route, set_pushers_route,
 		set_pushrule_actions_route, set_pushrule_enabled_route, set_pushrule_route,
