@@ -1,5 +1,5 @@
 use tuwunel_core::{
-	Result, async_noinline,
+	Result, boxed,
 	ruma::{CanonicalJsonObject, RoomId, UserId},
 	utils::result::NotFound,
 };
@@ -12,7 +12,7 @@ use super::helpers::{
 };
 
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn ancestors_fall_back<'a>(
 	services: &'a Services,
 	base: &'a str,
@@ -78,7 +78,7 @@ pub(super) async fn ancestors_fall_back<'a>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn refuses<'a>(
 	services: &'a Services,
 	room_id: &'a RoomId,

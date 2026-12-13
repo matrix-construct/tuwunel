@@ -78,7 +78,7 @@ pub(super) async fn replaces_room_state(&self, room_id: &RoomId, install: &Insta
 /// leaves out the event's member, so no user's lock is taken twice.
 #[implement(super::super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 pub(super) async fn read_copies<'a>(
 	&'a self,
 	install: Install<'a>,
@@ -145,7 +145,7 @@ async fn read_join_copies<'a>(
 /// transition, staged later in the write, rebuilds them over the replay's rows.
 #[implement(super::super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 pub(super) async fn stage_install<'a>(
 	&'a self,
 	txn: Txn,

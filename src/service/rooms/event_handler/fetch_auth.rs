@@ -9,7 +9,7 @@ use ruma::{
 	ServerName,
 };
 use tuwunel_core::{
-	async_noinline, debug, debug_error, debug_warn, expected, implement, trace,
+	boxed, debug, debug_error, debug_warn, expected, implement, trace,
 	utils::{
 		future::ExtExt,
 		stream::{BroadbandExt, IterStream, ReadyExt},
@@ -259,7 +259,7 @@ async fn admit_fetched(
 
 #[implement(super::Service)]
 // recursion cycle, whose Send proof overflows the solver's depth unless erased
-#[async_noinline]
+#[boxed]
 async fn admit_outlier<'a>(
 	&'a self,
 	eval: Eval<'a>,

@@ -1,7 +1,7 @@
 use futures::StreamExt;
 use serde_json::{Value, json, value::to_raw_value};
 use tuwunel_core::{
-	Err, Result, async_noinline, at, err,
+	Err, Result, at, boxed, err,
 	itertools::Itertools,
 	ruma::{
 		CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, RoomId, UserId,
@@ -91,7 +91,7 @@ const HOLD_SECS: u64 = 3600;
 const WHOLE_ROOM: u32 = 50;
 
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn soft_failed_served_when_referenced<'a>(
 	services: &'a Services,
@@ -221,7 +221,7 @@ pub(super) async fn soft_failed_served_when_referenced<'a>(
 /// The witness is the server's only member at the end, and the hidden event
 /// falls in the gap of its membership under `joined` history visibility.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn hidden_referencer_needs_the_request<'a>(
 	services: &'a Services,
@@ -290,7 +290,7 @@ async fn hidden_referencer_needs_the_request<'a>(
 /// that replaced the stored outlier would show it. The last, once the stored
 /// copy is unreadable, fails instead of promoting the event.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn soft_failed_stays_out_of_backfill<'a>(
 	services: &'a Services,
@@ -376,7 +376,7 @@ pub(super) async fn soft_failed_stays_out_of_backfill<'a>(
 /// unmarked outlier, and once the room unsets its policy server the next offer
 /// prepends it.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_follows_the_policy_verdict<'a>(
 	services: &'a Services,
@@ -450,7 +450,7 @@ pub(super) async fn backfill_follows_the_policy_verdict<'a>(
 ///
 /// An empty object unsets the room's policy server.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn set_policy<'a>(
 	services: &'a Services,
@@ -524,7 +524,7 @@ async fn withheld_marked(services: &Services, event_id: &EventId) -> Result<bool
 /// The older event, sent first, is prepended last, so it becomes the room's
 /// first event.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_ingests_newest_first<'a>(
 	services: &'a Services,
@@ -558,7 +558,7 @@ pub(super) async fn backfill_ingests_newest_first<'a>(
 /// branch over an accepted predecessor stays, since that predecessor's own
 /// history may still be missing.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn withheld_frontier_seeds_backfill<'a>(
 	services: &'a Services,
@@ -638,7 +638,7 @@ pub(super) async fn withheld_frontier_seeds_backfill<'a>(
 /// history; the next two miss it, the first behind a soft-failed message. The
 /// create event ends the scan, so a later event over the same gap is not met.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_edges_rise_past_stored_history<'a>(
 	services: &'a Services,
@@ -703,7 +703,7 @@ async fn edges(services: &Services, room_id: &RoomId) -> Vec<OwnedEventId> {
 /// predecessor no candidate may supply. The soft-failed message, whose request
 /// reaches the missing history, still leads the seeds.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_seeds_keep_the_first_frontier<'a>(
 	services: &'a Services,
@@ -755,7 +755,7 @@ async fn seeds(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn withheld_over<'a, const N: usize>(
 	services: &'a Services,
@@ -779,7 +779,7 @@ async fn withheld_over<'a, const N: usize>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn backfilled_over<'a, const N: usize>(
 	services: &'a Services,
@@ -799,7 +799,7 @@ async fn backfilled_over<'a, const N: usize>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn message_over<'a, const N: usize>(
 	services: &'a Services,

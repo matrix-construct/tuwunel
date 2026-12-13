@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use ruma::{UserId, events::GlobalAccountDataEventType, push};
 use tuwunel_core::{
-	Err, Result, async_noinline, error, implement, info, is_equal_to,
+	Err, Result, boxed, error, implement, info, is_equal_to,
 	utils::{BoolExt, string::truncate_chars},
 	warn,
 };
@@ -30,7 +30,7 @@ pub struct Register<'a> {
 /// Returns a device id and access token for the registered user
 #[implement(super::Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(name = "full_register", level = "info", skip(self, password))]
 pub async fn full_register<'a>(
 	&'a self,

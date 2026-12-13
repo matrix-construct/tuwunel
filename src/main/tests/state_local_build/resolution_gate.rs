@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use futures::StreamExt;
 use tuwunel_core::{
-	Error, Result, async_noinline, err,
+	Error, Result, boxed, err,
 	ruma::{
 		EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, UserId,
 		events::{StateEventType, room::topic::RoomTopicEventContent},
@@ -24,7 +24,7 @@ use crate::sign::sign;
 /// Beside a surviving branch, or on a state the room has moved past, it is
 /// resolved against the room's state and the replaced topic keeps the cell.
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn in_order_state<'a>(
 	services: &'a Services,
 	base: &'a str,

@@ -362,7 +362,7 @@ where
 /// its count retires, or leaves that to the runner when an effect fails.
 #[implement(super::Service)]
 // Box the append future to prevent caller stack overflow in debug builds.
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
 	&'a self,

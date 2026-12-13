@@ -7,7 +7,7 @@ use hickory_resolver::{
 };
 use ruma::ServerName;
 use tuwunel_core::{
-	Err, Result, async_noinline, debug, debug_info, debug_warn, err, error, format_array_string,
+	Err, Result, boxed, debug, debug_info, debug_warn, err, error, format_array_string,
 	implement, trace, utils::string::to_small_string,
 };
 
@@ -107,7 +107,7 @@ pub async fn resolve_actual_dest(&self, dest: &ServerName, cache: bool) -> Resul
 
 #[implement(super::Service)]
 // cross-crate codegen firewall, query-depth firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(name = "actual", level = "debug", skip(self, cache))]
 async fn resolve_actual_dest_unchecked<'a>(
 	&'a self,

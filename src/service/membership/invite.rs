@@ -25,7 +25,7 @@ use ruma::{
 use serde_json::value::to_raw_value;
 use tokio::time::timeout;
 use tuwunel_core::{
-	Err, Result, async_noinline, at, err, implement,
+	Err, Result, at, boxed, err, implement,
 	utils::future::{ReadyBoolExt, and4},
 };
 use tuwunel_matrix::{
@@ -187,7 +187,7 @@ async fn remote_invite(
 /// inner error. The content goes out as built, unknown keys included.
 #[implement(Service)]
 // cold arm
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "federate",
 	level = "debug",

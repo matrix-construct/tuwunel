@@ -2,7 +2,7 @@ use std::{pin::pin, time::Duration};
 
 use futures::future::{Either, join, select};
 use tuwunel_core::{
-	Err, Result, async_noinline, err,
+	Err, Result, boxed, err,
 	ruma::{EventId, RoomId, UserId, event_id, room_id},
 };
 use tuwunel_service::{
@@ -31,7 +31,7 @@ struct PlantedPass {
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn prev_walk_ends<'a>(
 	services: &'a Services,
 	base: &'a str,
@@ -59,7 +59,7 @@ pub(super) async fn prev_walk_ends<'a>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn gap_closed_during_fetch<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,
@@ -97,7 +97,7 @@ async fn gap_closed_during_fetch<'a>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn foreign_prev_fails_fetch<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,
@@ -140,7 +140,7 @@ async fn foreign_prev_fails_fetch<'a>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn dropped_fetch_is_cancelled<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,
@@ -199,7 +199,7 @@ async fn dropped_fetch_is_cancelled<'a>(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn dropped_walk_is_cancelled<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,
@@ -257,7 +257,7 @@ async fn dropped_walk_is_cancelled<'a>(
 /// millisecond apart in one room, and one in a room whose id extends the
 /// first's, which sorts just below it.
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn planted_passes_read_per_room(services: &Services) -> Result {
 	let context = "planted passes";
 	let room_id = room_id!("!plantedwalks:example.org");

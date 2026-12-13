@@ -8,7 +8,7 @@ use std::pin::pin;
 
 use futures::StreamExt;
 use tuwunel_core::{
-	Result, async_noinline, err,
+	Result, boxed, err,
 	ruma::{RoomId, UserId, events::room::member::MembershipState},
 	utils::{IterStream, result::NotFound},
 };
@@ -33,7 +33,7 @@ const STALE: &str = "backfilled into a replaced room";
 /// No record is left for after the prepend, so the rows are there when it
 /// returns.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_indexes_in_its_prepend<'a>(
 	services: &'a Services,
@@ -70,7 +70,7 @@ pub(super) async fn backfill_indexes_in_its_prepend<'a>(
 /// rechecks the mapping under the insertion lock, which deletion holds through
 /// its sweeps.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn backfill_skips_a_replaced_room<'a>(
 	services: &'a Services,

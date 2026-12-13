@@ -27,8 +27,8 @@ use ruma::{
 };
 use serde_json::value::{RawValue as RawJsonValue, to_raw_value};
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, at, debug, debug_error, debug_info, debug_warn, err,
-	error, implement, info,
+	Err, Error, Result, at, boxed, debug, debug_error, debug_info, debug_warn, err, error,
+	implement, info,
 	result::NotFound,
 	trace,
 	utils::{
@@ -107,7 +107,7 @@ pub struct Join<'a> {
 
 #[implement(Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "join",
 	level = "debug",
@@ -994,7 +994,7 @@ fn verified_pdus<'a>(
 /// snapshot and a remote member's stub may remain.
 #[implement(Service)]
 // size firewall: a cold path, kept out of the futures awaiting it, tests' included
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn append_remote_join<'a>(
 	&'a self,

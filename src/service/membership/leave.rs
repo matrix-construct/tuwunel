@@ -15,7 +15,7 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, debug_info, debug_warn, err, implement,
+	Err, Error, Result, boxed, debug_info, debug_warn, err, implement,
 	utils::{FutureBoolExt, future::ReadyBoolExt, millis_since_unix_epoch},
 	warn,
 };
@@ -36,7 +36,7 @@ use crate::rooms::{state_cache::MembershipUpdate, timeline::RoomMutexGuard};
 /// cleared here. Otherwise the leave is handled locally.
 #[implement(Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
     name = "leave",
     level = "debug",

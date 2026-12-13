@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Result, async_noinline, debug_warn, err, implement, info, smallvec::SmallVec,
-	utils::TryReadyExt, warn,
+	Err, Result, boxed, debug_warn, err, implement, info, smallvec::SmallVec, utils::TryReadyExt,
+	warn,
 };
 use tuwunel_database::{Database, Json, keyval::ValBuf, serialize_val};
 
@@ -203,7 +203,7 @@ pub(super) async fn stamp(db: &Database) -> Option<Outcome> {
 /// Identity mutations refresh the census before final alias reclamation. Every
 /// final inspection is read-only and uses freshly scanned committed raw rows.
 // query-depth firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn repair(services: &Services) -> Result<Outcome> {
 	let progress = &services.server.progress;

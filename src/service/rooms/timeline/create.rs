@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde_json::value::to_raw_value;
 use tuwunel_core::{
-	Error, Result, async_noinline, err, implement,
+	Error, Result, boxed, err, implement,
 	utils::{
 		IterStream, ReadyExt, TryReadyExt, millis_since_unix_epoch, stream::TryIgnore,
 		to_canonical_object,
@@ -40,7 +40,7 @@ use super::RoomMutexGuard;
 /// is not persisted here.
 #[implement(super::Service)]
 // cross-crate codegen firewall, query-depth firewall
-#[async_noinline]
+#[boxed]
 pub async fn create_hash_and_sign_event<'a>(
 	&'a self,
 	pdu_builder: PduBuilder,

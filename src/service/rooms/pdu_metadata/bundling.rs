@@ -376,7 +376,7 @@ async fn ignores_participant(
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 async fn walk_replies<'a>(
 	&'a self,
 	sender_user: &'a UserId,

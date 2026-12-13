@@ -8,7 +8,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Err, Result, async_noinline, debug,
+	Err, Result, boxed, debug,
 	debug::INFO_SPAN_LEVEL,
 	debug_warn, err, implement,
 	smallvec::SmallVec,
@@ -134,7 +134,7 @@ pub async fn handle_pushed_pdu<'a>(
 ///     if not soft fail it
 #[implement(super::Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "pdu",
 	level = INFO_SPAN_LEVEL,
@@ -210,7 +210,7 @@ pub async fn handle_incoming_pdu<'a>(
 /// The caller holds neither that mutex nor the room's state lock.
 #[implement(super::Service)]
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "local_pdu",
 	level = "debug",
@@ -280,7 +280,7 @@ pub(super) async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
 /// outlier step has dropped it, so the stored and appended forms both carry it.
 #[implement(super::Service)]
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn handle_admitted<'a>(
 	&'a self,
 	Admitted {
@@ -461,7 +461,7 @@ async fn room_create_event(&self, room_id: &RoomId) -> Result<Option<PduEvent>> 
 /// rescission was applied.
 #[implement(super::Service)]
 // cold arm: rescission, whose layout overflows the route's depth limit
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "rescinded_invite",
 	level = "debug",

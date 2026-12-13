@@ -22,7 +22,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Error, Result, async_noinline,
+	Err, Error, Result, boxed,
 	debug::INFO_SPAN_LEVEL,
 	debug_error, debug_warn, err, implement,
 	itertools::Itertools,
@@ -1324,7 +1324,7 @@ fn keys_changed_user_or_room<'a>(
 /// rather than a fault.
 #[implement(super::Service)]
 // cross-crate codegen firewall, size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "device_key_update"
 	level = INFO_SPAN_LEVEL,

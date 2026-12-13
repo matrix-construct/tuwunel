@@ -15,7 +15,7 @@ use ruma::{
 	events::StateEventType,
 };
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, debug, debug_warn, err, implement,
+	Err, Error, Result, boxed, debug, debug_warn, err, implement,
 	utils::{ReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
@@ -185,7 +185,7 @@ impl Service {
 	/// result carries no servers. A remote alias is queried from its server over
 	/// federation.
 	// cross-crate codegen firewall
-	#[async_noinline]
+	#[boxed]
 	#[tracing::instrument(skip(self), name = "resolve")]
 	pub async fn resolve_alias<'a>(
 		&'a self,

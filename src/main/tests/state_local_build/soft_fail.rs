@@ -1,7 +1,7 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Err, Result, async_noinline, err,
+	Err, Result, boxed, err,
 	ruma::{
 		CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, UInt,
 		UserId,
@@ -45,7 +45,7 @@ enum Descendant {
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn soft_failed_event_keeps_state_row<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,
@@ -141,7 +141,7 @@ pub(super) async fn soft_failed_event_keeps_state_row<'a>(
 /// either kind moves the room's current state to the soft-failed leave. The
 /// departed member still cannot read a message sent after their first leave.
 // size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn soft_failed_state_reaches_sync<'a>(
 	services: &'a Services,
@@ -258,7 +258,7 @@ async fn sign_leave(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn prepare_soft_fail_descendant<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,

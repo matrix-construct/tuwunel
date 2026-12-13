@@ -32,7 +32,7 @@ pub use config::Config;
 pub use error::Error;
 pub use info::{rustc_flags_capture, version, version::version};
 pub use server::{Progress, Server};
-pub use utils::{async_noinline, ctor, dtor, implement, result, result::Result};
+pub use utils::{boxed, ctor, dtor, implement, result, result::Result};
 
 pub use crate as tuwunel_core;
 

@@ -18,7 +18,7 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Result, async_noinline, err, implement,
+	Err, Result, boxed, err, implement,
 	utils::{BoolExt, random_string, result::NotFound, time::now},
 };
 use tuwunel_database::Txn;
@@ -372,7 +372,7 @@ pub async fn build_and_append_create_pdu(
 /// earlier create already took does to this one.
 #[implement(super::Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "build_and_append_create"
 	level = "debug",
@@ -495,7 +495,7 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 /// own.
 #[implement(super::Service)]
 // cross-crate codegen firewall, size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "append_signed"
 	level = "debug",
@@ -776,7 +776,7 @@ async fn room_id_taken(&self, create: &PduEvent) -> Result<bool> {
 
 #[implement(super::Service)]
 // cross-crate codegen firewall, size firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "sanitize_member_authorisation",
 	skip_all,

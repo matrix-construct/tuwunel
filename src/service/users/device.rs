@@ -10,7 +10,7 @@ use ruma::{
 };
 use serde_json::json;
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, at, debug_warn, err, implement, info,
+	Err, Error, Result, at, boxed, debug_warn, err, implement, info,
 	smallstr::SmallString,
 	smallvec::SmallVec,
 	trace,
@@ -89,7 +89,7 @@ pub const REFRESH_TOKEN_PREFIX: &str = "refresh_";
 /// ID already holds.
 #[implement(super::Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "create_device",
 	level = "debug",
@@ -290,7 +290,7 @@ pub async fn remove_unissued_device(&self, user_id: &UserId, device_id: &DeviceI
 
 #[implement(super::Service)]
 // query-depth firewall
-#[async_noinline]
+#[boxed]
 async fn remove_device_locked<'a>(
 	&'a self,
 	_lock: &'a DeviceLock,

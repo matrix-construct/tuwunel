@@ -1,5 +1,5 @@
 use tuwunel_core::{
-	Result, async_noinline,
+	Result, boxed,
 	ruma::{
 		RoomId, UserId,
 		events::{StateEventType, room::member::MembershipState},
@@ -14,7 +14,7 @@ use super::helpers::{
 use crate::client::register;
 
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn sibling_state_prevs_both_resolve<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,

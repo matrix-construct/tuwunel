@@ -8,7 +8,7 @@ use ruma::{
 	room::RoomType,
 };
 use tuwunel_core::{
-	Err, Error, Result, async_noinline, debug, implement,
+	Err, Error, Result, boxed, debug, implement,
 	utils::{IterStream, stream::WidebandExt},
 };
 
@@ -23,7 +23,7 @@ use crate::federation::feds::{Fault, Opts, OutcomeExt, Record};
 /// Gets the summary of a space using solely federation.
 #[implement(super::Service)]
 // cross-crate codegen firewall, cold arm
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "federation",
 	level = "debug",

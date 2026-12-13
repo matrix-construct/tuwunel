@@ -2,7 +2,7 @@
 #![allow(clippy::tests_outside_test_module)]
 
 use futures::future::BoxFuture;
-use tuwunel_core::{Err, Error, Result, async_noinline, err, ruma::UserId};
+use tuwunel_core::{Err, Error, Result, boxed, err, ruma::UserId};
 use tuwunel_service::Services;
 
 use self::{
@@ -172,7 +172,7 @@ fn case_name(case: Case) -> &'static str {
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn exercise<'a>(services: &'a Services, base: &'a str, case: Case) -> Result {
 	let token = "state-local-build-access-token-0001";
 	let user_id = register(services, "localbuild", token).await?;

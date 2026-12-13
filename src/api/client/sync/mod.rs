@@ -17,7 +17,7 @@ use ruma::{
 	uint,
 };
 use tuwunel_core::{
-	Error, Result, async_noinline, at, debug_warn, implement,
+	Error, Result, at, boxed, debug_warn, implement,
 	utils::{
 		BoolExt,
 		result::{LogErr, NotFound},
@@ -141,7 +141,7 @@ async fn load_timeline_fallible(
 /// the event left out.
 // Unspanned: span frames on this path overflow the debug-build worker stack.
 // size firewall
-#[async_noinline]
+#[boxed]
 async fn load_timeline_with_errors<'a>(
 	services: &'a Services,
 	TimelineQuery {

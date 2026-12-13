@@ -1,5 +1,5 @@
 mod admin;
-mod async_noinline;
+mod boxed;
 mod cargo;
 mod config;
 mod debug;
@@ -14,6 +14,8 @@ use syn::{
 	parse::{Parse, Parser},
 	parse_macro_input,
 };
+
+use self::boxed::boxed as expand_boxed;
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -44,8 +46,8 @@ pub fn rustc_flags_capture(args: TokenStream) -> TokenStream { rustc::flags_capt
 pub fn rustc_version(args: TokenStream) -> TokenStream { rustc::version(args) }
 
 #[proc_macro_attribute]
-pub fn async_noinline(args: TokenStream, input: TokenStream) -> TokenStream {
-	attribute_macro::<ItemFn, _>(args, input, async_noinline::async_noinline)
+pub fn boxed(args: TokenStream, input: TokenStream) -> TokenStream {
+	attribute_macro::<ItemFn, _>(args, input, expand_boxed)
 }
 
 #[proc_macro_attribute]

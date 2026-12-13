@@ -36,7 +36,7 @@ pub mod url;
 
 pub use ::ctor::ctor;
 pub use ::dtor::dtor;
-pub use ::tuwunel_macros::{async_noinline, implement};
+pub use ::tuwunel_macros::{boxed, implement};
 
 pub use self::{
 	arrayvec::ArrayVecExt,

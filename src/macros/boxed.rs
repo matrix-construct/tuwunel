@@ -13,11 +13,11 @@ use crate::Result;
 /// Doc comments stay on the wrapper. A lone declared lifetime bounds the boxed
 /// future, else `'_`; unify borrows of `self` under one lifetime to make that
 /// bound sound.
-pub(super) fn async_noinline(item: ItemFn, _args: &[Meta]) -> Result<TokenStream> {
+pub(super) fn boxed(item: ItemFn, _args: &[Meta]) -> Result<TokenStream> {
 	let ItemFn { attrs, vis, sig, block } = item;
 
 	if sig.asyncness.is_none() {
-		return Err(Error::new(sig.ident.span(), "#[async_noinline] expects an async fn"));
+		return Err(Error::new(sig.ident.span(), "#[boxed] expects an async fn"));
 	}
 
 	let output = match &sig.output {

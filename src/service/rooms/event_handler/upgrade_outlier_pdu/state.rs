@@ -308,7 +308,7 @@ fn with_entry(
 /// joined read fails, push uses that member's indexed membership.
 #[implement(super::super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 #[tracing::instrument(name = "prepare_incoming", level = "debug", skip_all)]
 pub(super) async fn prepare_incoming_state<'a>(
 	&'a self,

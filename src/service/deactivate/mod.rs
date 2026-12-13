@@ -9,7 +9,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Result, async_noinline, implement, info,
+	Result, boxed, implement, info,
 	utils::{IterStream, future::TryExtExt, stream::BroadbandExt},
 	warn,
 };
@@ -40,7 +40,7 @@ impl crate::Service for Service {
 /// global and room account data before leaving rooms.
 #[implement(Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn full_deactivate<'a>(&'a self, user_id: &'a UserId, erase: bool) -> Result {
 	self.services

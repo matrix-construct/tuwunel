@@ -22,7 +22,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::Value;
 use tuwunel_core::{
-	Err, Result, async_noinline, err, implement,
+	Err, Result, boxed, err, implement,
 	smallvec::SmallVec,
 	utils::{
 		BoolExt, MutexMap, MutexMapGuard, ReadyExt,
@@ -785,7 +785,7 @@ fn requested_field((name, value): (&String, &Value)) -> Result<ProfileValue> {
 /// interleaved writer takes the lock once and passes it here.
 #[implement(Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 async fn set_profile_keys_locked<'a>(
 	&'a self,
 	_profile_lock: &'a ProfileLock,

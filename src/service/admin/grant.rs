@@ -10,7 +10,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Err, Result, async_noinline, debug_info, debug_warn, err, error, implement,
+	Err, Result, boxed, debug_info, debug_warn, err, error, implement,
 	result::NotFound,
 	utils::{FutureBoolExt, future::ReadyBoolExt, stream::ReadyExt},
 };
@@ -26,7 +26,7 @@ use crate::rooms::state::RoomMutexGuard;
 /// name.
 #[implement(super::Service)]
 // cross-crate codegen firewall, cold arm, size firewall
-#[async_noinline]
+#[boxed]
 pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 	let is_local = self.services.globals.user_is_local(user_id);
 

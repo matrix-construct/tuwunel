@@ -4,7 +4,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{
-	Err, Result, async_noinline, err,
+	Err, Result, boxed, err,
 	ruma::{
 		CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId,
 		RoomId, RoomVersionId, UserId,
@@ -629,7 +629,7 @@ fn verdicts_delta(before: &Verdicts, after: &Verdicts, context: &str) -> Verdict
 /// Every pass in the fixture comes from the server itself, so each is expected
 /// to name it as the origin.
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn assert_recorded<'a>(
 	services: &'a Services,
 	room_id: &'a RoomId,
@@ -827,7 +827,7 @@ pub(super) async fn sign_old_outlier_message(
 }
 
 // size firewall
-#[async_noinline]
+#[boxed]
 pub(super) async fn sign_message<'a>(
 	services: &'a Services,
 	user_id: &'a UserId,

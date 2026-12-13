@@ -201,7 +201,7 @@ struct Membership {
 /// one, as the redaction of a placed event takes back what it raised.
 #[implement(super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::async_noinline)]
+#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
 #[tracing::instrument(name = "evaluate", level = "debug", skip_all)]
 pub(crate) async fn evaluate<'a>(
 	&'a self,

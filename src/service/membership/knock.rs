@@ -24,7 +24,7 @@ use ruma::{
 	signatures::Verified,
 };
 use tuwunel_core::{
-	Err, Result, async_noinline, at, debug_info, debug_warn, err, implement, info, trace,
+	Err, Result, at, boxed, debug_info, debug_warn, err, implement, info, trace,
 	utils::{IterStream, millis_since_unix_epoch, result::LogErr, stream::WidebandExt},
 	warn,
 };
@@ -64,7 +64,7 @@ struct Knocked {
 
 #[implement(Service)]
 // cross-crate codegen firewall
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(
 	name = "knock",
 	level = "debug",

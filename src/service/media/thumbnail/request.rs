@@ -7,7 +7,7 @@ use futures::{StreamExt, pin_mut};
 use ruma::{Mxc, UserId, http_headers::ContentDisposition};
 use tokio::{sync::Notify, time::timeout};
 use tuwunel_core::{
-	Err, Result, async_noinline, err, implement,
+	Err, Result, boxed, err, implement,
 	utils::{result::LogDebugErr, stream::IterStream},
 };
 
@@ -120,7 +120,7 @@ impl super::super::Service {
 	/// still-repair path pulls the thumbnailer
 	/// into it, and inlining that into every caller overflows the layout depth
 	/// limit in the federation handler.
-	#[async_noinline]
+	#[boxed]
 	#[tracing::instrument(
 		level = "debug",
 		err(level = "debug")
@@ -219,7 +219,7 @@ impl super::super::Service {
 /// that into every caller overflows the layout depth limit.
 #[cfg(feature = "media_thumbnail")]
 #[implement(super::super::Service)]
-#[async_noinline]
+#[boxed]
 #[tracing::instrument(name = "original", level = "debug", skip(self))]
 async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Result<Media> {
 	let Ok(data) = self.original_metadata(mxc).await else {
