@@ -353,6 +353,10 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::RANDOM_SMALL
 	},
 	Descriptor {
+		name: "pushkeysender_pusher",
+		..descriptor::RANDOM_SMALL
+	},
+	Descriptor {
 		name: "presenceid_presence",
 		cache_disp: CacheDisp::Unique,
 		key_size_hint: Some(32),

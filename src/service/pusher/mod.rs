@@ -25,7 +25,10 @@ use futures::{Stream, StreamExt, TryFutureExt};
 use ruma::{
 	DeviceId, EventId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt,
 	UserId,
-	api::client::push::{Pusher, PusherKind, set_pusher::v3::PusherAction},
+	api::client::push::{
+		Pusher, PusherKind,
+		set_pusher::v3::{PusherAction, PusherPostData},
+	},
 	events::{
 		AnySyncTimelineEvent, GlobalAccountDataEventType, push_rules::PushRulesEvent,
 		room::power_levels::RoomPowerLevels,
@@ -35,6 +38,7 @@ use ruma::{
 	uint,
 };
 use serde::Deserialize;
+use serde_json::{Value as JsonValue, to_value};
 use tracing::Level;
 use tuwunel_core::{
 	Err, Result, err, implement,
@@ -143,6 +147,9 @@ pub struct Service {
 	sent_badges: SentBadges,
 	email_wakes: email::Wakes,
 	email_locks: email::Locks,
+	/// Serializes eviction through registration across users, with one entry
+	/// per distinct pushkey with live contenders.
+	registration_locks: MutexMap<String, ()>,
 }
 
 struct Data {
@@ -151,6 +158,7 @@ struct Data {
 	senderkey_pusher: Arc<Map>,
 	senderkeyroom_emailthrottle: Arc<Map>,
 	pushkey_deviceid: Arc<Map>,
+	pushkeysender_pusher: Arc<Map>,
 	useridcount_notification: Arc<Map>,
 	userroomid_highlightcount: Arc<Map>,
 	userroomid_notificationcount: Arc<Map>,
@@ -170,6 +178,7 @@ impl crate::Service for Service {
 				senderkey_pusher: args.db["senderkey_pusher"].clone(),
 				senderkeyroom_emailthrottle: args.db["senderkeyroom_emailthrottle"].clone(),
 				pushkey_deviceid: args.db["pushkey_deviceid"].clone(),
+				pushkeysender_pusher: args.db["pushkeysender_pusher"].clone(),
 				useridcount_notification: args.db["useridcount_notification"].clone(),
 				userroomid_highlightcount: args.db["userroomid_highlightcount"].clone(),
 				userroomid_notificationcount: args.db["userroomid_notificationcount"].clone(),
@@ -180,6 +189,7 @@ impl crate::Service for Service {
 			sent_badges: SentBadges::default(),
 			email_wakes: email::Wakes::default(),
 			email_locks: MutexMap::new(),
+			registration_locks: MutexMap::new(),
 		}))
 	}
 
@@ -202,7 +212,8 @@ impl crate::Service for Service {
 ///
 /// Storing refuses an HTTP pusher whose URL is invalid or forbidden. It
 /// refuses an email pusher when the server has no SMTP, or when the address is
-/// malformed or not verified on the user's account.
+/// malformed or not verified on the user's account. Without `append`, it
+/// first deletes other users' pushers of the same pushkey, app and kind.
 #[implement(Service)]
 pub async fn set_pusher(
 	&self,
@@ -215,7 +226,7 @@ pub async fn set_pusher(
 			self.set_pusher_delete(sender, ids.pushkey.as_str())
 				.await,
 		| PusherAction::Post(data) =>
-			self.set_pusher_post(sender, sender_device, pusher, &data.pusher)
+			self.set_pusher_post(sender, sender_device, pusher, data)
 				.await?,
 	}
 
@@ -233,8 +244,9 @@ async fn set_pusher_post(
 	sender: &UserId,
 	sender_device: &DeviceId,
 	action: &PusherAction,
-	pusher: &Pusher,
+	data: &PusherPostData,
 ) -> Result {
+	let pusher = &data.pusher;
 	let pushkey = pusher.ids.pushkey.as_str();
 
 	if pushkey.len() > 512 {
@@ -258,12 +270,102 @@ async fn set_pusher_post(
 		self.check_email_pusher(sender, pushkey).await?;
 	}
 
+	let registration = data
+		.append
+		.is_false()
+		.then_async(async || {
+			let guard = self.registration_locks.lock(pushkey).await;
+
+			self.evict_pushkey(sender, pusher).await;
+
+			guard
+		})
+		.await;
+
 	self.put_pusher(sender, sender_device, pushkey, action)
 		.await;
 
+	drop(registration);
 	self.forget_sent_badge(sender, pushkey);
 
 	Ok(())
+}
+
+/// Deletes other users' pushers of this pushkey, app and kind, as a
+/// registration without `append` asks.
+///
+/// Migration indexes pushers registered before the index existed. Each
+/// candidate's own row is read again under its lock and deleted only if it
+/// still matches, so a stale index row or a pusher since replaced by another
+/// app or kind is kept. Matching the kind keeps a
+/// registration of one kind from deleting an email pusher, whose address is
+/// checked against the account only for its own kind.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(%sender),
+)]
+async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher) {
+	let pushkey = pusher.ids.pushkey.as_str();
+	let prefix = (pushkey, Interfix);
+
+	self.db
+		.pushkeysender_pusher
+		.keys_prefix(&prefix)
+		.ignore_err()
+		.ready_filter_map(|(_, user): (Ignore, &UserId)| user.ne(sender).then(|| user.to_owned()))
+		.for_each_concurrent(automatic_width(), async |user| {
+			self.evict_candidate(&user, pusher).await;
+		})
+		.await;
+}
+
+/// Deletes another user's pusher of the pushkey if it is of the registration's
+/// app and kind.
+///
+/// The row is read under the pusher's email lock, as `delete_pusher` deletes,
+/// so a registration stored meanwhile is judged as it now stands.
+#[implement(Service)]
+async fn evict_candidate(&self, user: &UserId, pusher: &Pusher) {
+	let pushkey = pusher.ids.pushkey.as_str();
+	let _lock = self.email_lock(user, pushkey).await;
+
+	self.get_pusher(user, pushkey)
+		.await
+		.is_ok_and(|other| same_app_and_kind(&other, pusher))
+		.then_async(|| self.remove_pusher(user, pushkey))
+		.await;
+}
+
+fn same_app_and_kind(other: &Pusher, pusher: &Pusher) -> bool {
+	other.ids.app_id == pusher.ids.app_id && same_kind(&other.kind, &pusher.kind)
+}
+
+/// Whether two pushers are of one kind.
+///
+/// The spec's kinds compare by variant, and Web Push's stable and unstable
+/// names are one kind (MSC4174). Custom kinds share a variant and compare by
+/// their serialized names.
+fn same_kind(other: &PusherKind, kind: &PusherKind) -> bool {
+	match (other, kind) {
+		| (PusherKind::Http(_), PusherKind::Http(_))
+		| (PusherKind::Email(_), PusherKind::Email(_))
+		| (
+			PusherKind::WebPush(_) | PusherKind::UnstableWebPush(_),
+			PusherKind::WebPush(_) | PusherKind::UnstableWebPush(_),
+		) => true,
+		| (PusherKind::Http(_) | PusherKind::Email(_), _)
+		| (_, PusherKind::Http(_) | PusherKind::Email(_)) => false,
+		| _ => kind_name(other) == kind_name(kind),
+	}
+}
+
+fn kind_name(kind: &PusherKind) -> Option<JsonValue> {
+	to_value(kind)
+		.ok()?
+		.get_mut("kind")
+		.map(JsonValue::take)
 }
 
 #[implement(Service)]
@@ -347,9 +449,7 @@ pub async fn delete_pushers(&self, sender: &UserId) {
 /// stays, since other users' pushers may still fall back to it.
 #[implement(Service)]
 async fn remove_pusher(&self, sender: &UserId, pushkey: &str) {
-	let key = (sender, pushkey);
-
-	self.db.senderkey_pusher.del(key);
+	self.erase_pusher(sender, pushkey);
 	self.clear_suppressed_pushkey(sender, pushkey);
 	self.forget_sent_badge(sender, pushkey);
 
@@ -361,6 +461,18 @@ async fn remove_pusher(&self, sender: &UserId, pushkey: &str) {
 		.cleanup_events(None, Some(sender), Some(pushkey))
 		.await
 		.ok();
+}
+
+/// Deletes a pusher's row with its pushkey's index row.
+///
+/// One batch carries both, so no index row outlives its pusher.
+#[implement(Service)]
+fn erase_pusher(&self, sender: &UserId, pushkey: &str) {
+	let mut txn = self.db.db.txn();
+
+	txn.del(&self.db.senderkey_pusher, (sender, pushkey));
+	txn.del(&self.db.pushkeysender_pusher, (pushkey, sender));
+	txn.execute();
 }
 
 /// The pushkeys of the user's pushers that the device registered.

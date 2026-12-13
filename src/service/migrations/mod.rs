@@ -126,6 +126,9 @@ pub(crate) const CLEAR_STATE_LOCAL_ERROR_MEMOS: &Marker =
 pub(crate) const REBUILD_LIVE_THREAD_ACTIVITY: &Marker =
 	&Marker::new("rebuild_live_thread_activity", markers::COMPATIBLE);
 
+pub(crate) const SEED_PUSHKEYSENDER_PUSHER: &Marker =
+	&Marker::new("seed_pushkeysender_pusher", markers::COMPATIBLE);
+
 pub(crate) const FIX_BAD_DOUBLE_SEPARATOR: &Marker =
 	&Marker::new("fix_bad_double_separator_in_state_cache", markers::COMPATIBLE);
 
@@ -225,7 +228,7 @@ enum Rerun {
 /// check of the schema expects to find. A step gated on a foreign source is
 /// listed too when a fresh database must never run it, as each adoption is. The
 /// knock import is not, since it reads its marker only once its source is found.
-pub(crate) const MARKERS: [&Marker; 25] = [
+pub(crate) const MARKERS: [&Marker; 26] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -251,6 +254,7 @@ pub(crate) const MARKERS: [&Marker; 25] = [
 	redactions::MARKER,
 	prev_content::MARKER,
 	REBUILD_LIVE_THREAD_ACTIVITY,
+	SEED_PUSHKEYSENDER_PUSHER,
 ];
 
 /// How the repair of each integrity check is scheduled, or why it cannot be.
@@ -623,6 +627,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	})
 	.await?;
 
+	run_once(services, SEED_PUSHKEYSENDER_PUSHER, seed_pushkeysender_pusher).await?;
+
 	services.server.check_running()?;
 
 	// A newer same-lineage database was already refused; stamping ours is safe. A
@@ -648,6 +654,18 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 	info!("Loaded RocksDB database with schema version {DATABASE_VERSION}");
 
 	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn seed_pushkeysender_pusher(services: &Services) -> Result {
+	let db = &services.db;
+	let index = &db["pushkeysender_pusher"];
+
+	db["senderkey_pusher"]
+		.keys()
+		.map_ok(|(user, pushkey): (&UserId, &str)| index.put_raw((pushkey, user), []))
+		.try_collect::<()>()
+		.await
 }
 
 /// Rebuilds every stored thread summary, logging how many roots changed.

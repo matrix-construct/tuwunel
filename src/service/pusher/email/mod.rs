@@ -159,9 +159,31 @@ pub(super) async fn put_pusher(
 		self.put_cursor(user_id, pushkey, cursor);
 	}
 
-	self.db
-		.senderkey_pusher
-		.put((user_id, pushkey), Json(StoredPusher { action, device_id }));
+	self.write_pusher(user_id, device_id, pushkey, action);
+}
+
+/// Writes a pusher's row with its pushkey's index row.
+///
+/// One batch carries both, so the index, which finds the other users of a
+/// pushkey, never names a pusher that was not stored.
+#[implement(super::Service)]
+fn write_pusher(
+	&self,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	pushkey: &str,
+	action: &PusherAction,
+) {
+	let mut txn = self.db.db.txn();
+
+	txn.put(
+		&self.db.senderkey_pusher,
+		(user_id, pushkey),
+		Json(StoredPusher { action, device_id }),
+	);
+
+	txn.put_raw(&self.db.pushkeysender_pusher, (pushkey, user_id), []);
+	txn.execute();
 }
 
 #[implement(super::Service)]

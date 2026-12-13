@@ -624,6 +624,7 @@ fn loose_table_is_pinned() {
 		"remove_backfilled_private_reads",
 		"restore_foreign_prev_content",
 		"imported_conduit_profiles",
+		"seed_pushkeysender_pusher",
 	];
 
 	assert_eq!(LOOSE.map(|marker| marker.name), pinned);

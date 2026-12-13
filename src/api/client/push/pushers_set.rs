@@ -6,9 +6,10 @@ use crate::Ruma;
 
 /// # `POST /_matrix/client/r0/pushers/set`
 ///
-/// Adds a pusher for the sender user.
+/// Adds, replaces or deletes one of the sender's pushers.
 ///
-/// - TODO: Handle `append`
+/// Adding one without `append` first deletes other users' pushers of the same
+/// pushkey, app and kind.
 pub(crate) async fn set_pushers_route(
 	State(services): State<crate::State>,
 	body: Ruma<set_pusher::v3::Request>,

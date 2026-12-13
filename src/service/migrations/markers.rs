@@ -31,10 +31,10 @@ use super::{
 	FIX_PDU_MISSING_ROOM_ID, FIX_READRECEIPT_DUPLICATES, FIX_REFERENCEDEVENTS_SEP,
 	FIX_ROOMUSERID_JOINED, IMPORTED_CONDUIT_KNOCKS, MARKERS, MIGRATE_PROFILE_KEYS,
 	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
-	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID, SHA256_MEDIA,
-	SPLIT_CONDUIT_HIGHLIGHT, UPGRADE_LEGACY_MEDIAID_USER, import_conduit_profiles, injectivity,
-	prev_content, redactions, rekey_threaded_receipts, remove_backfilled_private_reads,
-	token_expiry,
+	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID,
+	SEED_PUSHKEYSENDER_PUSHER, SHA256_MEDIA, SPLIT_CONDUIT_HIGHLIGHT,
+	UPGRADE_LEGACY_MEDIAID_USER, import_conduit_profiles, injectivity, prev_content, redactions,
+	rekey_threaded_receipts, remove_backfilled_private_reads, token_expiry,
 };
 
 #[cfg(test)]
@@ -171,6 +171,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	remove_backfilled_private_reads::MARKER,
 	prev_content::MARKER,
 	import_conduit_profiles::MARKER,
+	SEED_PUSHKEYSENDER_PUSHER,
 ];
 
 /// Lists every marker a build without the namespace stamps as a loose `global`
@@ -181,7 +182,7 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 /// only after the translation has run, so it is never written loose. Every
 /// entry is compatible and never reaped, which stays harmless should a later
 /// build forget a name.
-pub(crate) static LOOSE: [&Marker; 32] = [
+pub(crate) static LOOSE: [&Marker; 33] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -214,6 +215,7 @@ pub(crate) static LOOSE: [&Marker; 32] = [
 	remove_backfilled_private_reads::MARKER,
 	prev_content::MARKER,
 	import_conduit_profiles::MARKER,
+	SEED_PUSHKEYSENDER_PUSHER,
 ];
 
 /// Refuses a database carrying namespaced markers this build does not know,
