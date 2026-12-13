@@ -63,6 +63,10 @@ pub struct Clients {
 	/// Push gateway requests with address and redirect validation.
 	pub pusher: Client,
 
+	/// Web Push requests with the push gateway's address validation, no
+	/// redirects, and HTTPS only.
+	pub webpush: Client,
+
 	/// OAuth provider requests with redirects disabled.
 	pub oauth: Client,
 
@@ -253,17 +257,11 @@ fn make_clients(services: &Services) -> Result<Clients> {
 
 		appservice: with!(cb => appservice_builder(services, cb)),
 
-		pusher: with!(cb => cb
-			.dns_resolver(Validating::new(
-				Arc::clone(&services.resolver.resolver),
-				Arc::clone(&services.client.cidr_range_denylist),
-				services.client.proxy.shared_hosts(),
-			))
-			.pool_max_idle_per_host(1)
-			.pool_idle_timeout(Duration::from_secs(
-				services.config.push.idle_timeout,
-			))
-			.redirect(guarded_redirect(services, 2))),
+		pusher: with!(cb => pusher_builder(services, cb).redirect(guarded_redirect(services, 2))),
+
+		webpush: with!(cb => pusher_builder(services, cb)
+			.redirect(Policy::none())
+			.https_only(true)),
 
 		oauth: with!(cb => cb
 			.dns_resolver(Arc::clone(&services.resolver.resolver))
@@ -334,6 +332,23 @@ fn preview_builder(services: &Services, builder: ClientBuilder) -> Result<Client
 		.local_address(bind_addr)
 		.dns_resolver(resolver)
 		.redirect(guarded_redirect(services, 3)))
+}
+
+/// Construction shared by the push gateway and Web Push clients.
+///
+/// Both request URLs a user supplied, so both resolve through the
+/// CIDR-validating resolver; each client sets its own redirect policy.
+fn pusher_builder(services: &Services, builder: ClientBuilder) -> ClientBuilder {
+	let resolver = Validating::new(
+		Arc::clone(&services.resolver.resolver),
+		Arc::clone(&services.client.cidr_range_denylist),
+		services.client.proxy.shared_hosts(),
+	);
+
+	builder
+		.dns_resolver(resolver)
+		.pool_max_idle_per_host(1)
+		.pool_idle_timeout(Duration::from_secs(services.config.push.idle_timeout))
 }
 
 fn guarded_redirect(services: &Services, max: usize) -> Policy {
@@ -547,7 +562,8 @@ pub fn check_remote_addr(&self, response: &Response) -> Result {
 
 	let url = response.url();
 
-	debug!(%url, ?remote_addr, "Response remote address");
+	// The host only: push endpoint paths and queries carry subscription tokens.
+	debug!(host = url.host_str(), ?remote_addr, "Response remote address");
 
 	allowed_address(self.valid_cidr_range_remote_addr(url, remote_addr))
 }

@@ -10,6 +10,8 @@ pub mod exponential_backoff;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use elapsed::Elapsed;
+use http::HeaderValue;
+use ruma::api::error::RetryAfter;
 
 use crate::{Result, err};
 
@@ -116,6 +118,18 @@ pub fn parse_timepoint_ago(ago: &str) -> Result<SystemTime> {
 pub fn parse_duration(duration: &str) -> Result<Duration> {
 	cyborgtime::parse_duration(duration)
 		.map_err(|error| err!("'{duration:?}' is not a valid duration string: {error:?}"))
+}
+
+/// Parses a `Retry-After` header into the wait it asks for, counted from now.
+///
+/// The header holds either seconds or an HTTP-date (RFC 9110 §10.2.3). A date
+/// already past asks for `Duration::ZERO`; an unparsable header yields `None`.
+#[must_use]
+pub fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
+	match RetryAfter::try_from(value).ok()? {
+		| RetryAfter::Delay(delay) => Some(delay),
+		| RetryAfter::DateTime(time) => Some(duration_since_epoch(time).saturating_sub(now())),
+	}
 }
 
 /// Checks whether an optional deadline has passed.

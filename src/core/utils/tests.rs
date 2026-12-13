@@ -17,6 +17,7 @@ use futures::{
 	FutureExt, StreamExt,
 	future::{OptionFuture, ready, try_join},
 };
+use http::HeaderValue;
 use itertools::Itertools;
 use serde_json::value::RawValue as RawJsonValue;
 use tokio::{spawn, sync::Barrier};
@@ -38,7 +39,7 @@ use crate::{
 		},
 		stream::TryTools,
 		sys::page_size,
-		time::pretty,
+		time::{parse_retry_after, pretty},
 		two_phase_counter::Counter,
 		url::{hostname_matches_domain, is_loopback},
 	},
@@ -752,4 +753,15 @@ fn template_values_cannot_carry_a_placeholder() {
 	assert_eq!(escape_template_value("<b>{tok}</b>"), "&lt;b&gt;&#123;tok&#125;&lt;/b&gt;");
 	assert_eq!(escape(r#"&amp;<>"'`{}"#), "&amp;amp;&lt;&gt;&quot;&#x27;&#x60;{}");
 	assert!(matches!(escape_template_value("plain"), Cow::Borrowed("plain")));
+}
+
+#[test]
+fn retry_after_reads_seconds_and_dates_from_now() {
+	let parse = |value| parse_retry_after(&HeaderValue::from_static(value));
+	let millennium = Duration::from_hours(24 * 365 * 1000);
+
+	assert_eq!(parse("120"), Some(Duration::from_secs(120)));
+	assert!(parse("Fri, 31 Dec 9999 23:59:59 GMT").is_some_and(|wait| wait > millennium));
+	assert_eq!(parse("Sun, 06 Nov 1994 08:49:37 GMT"), Some(Duration::ZERO));
+	assert_eq!(parse("soon"), None);
 }

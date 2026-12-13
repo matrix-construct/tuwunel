@@ -62,6 +62,7 @@ pub use self::{
 	email::Outcome as EmailOutcome,
 	notification::Reset,
 	suppressed::{SuppressedPushes, SuppressedRooms},
+	webpush::Answer,
 };
 use self::{badge::SentBadges, webpush::Vapid};
 

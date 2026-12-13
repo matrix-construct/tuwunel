@@ -3,8 +3,10 @@
 //! The server signs each request to a push service with its VAPID key (RFC
 //! 8292), which the push service binds every subscription to.
 
+mod request;
 #[cfg(test)]
 mod tests;
 mod vapid;
 
+pub use self::request::Answer;
 pub(super) use self::vapid::Vapid;
