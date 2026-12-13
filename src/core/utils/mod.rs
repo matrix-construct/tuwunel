@@ -60,7 +60,8 @@ pub use self::{
 		deadline_has_passed,
 		exponential_backoff::{
 			continue_exponential_backoff, continue_exponential_backoff_secs,
-			exponential_backoff_remaining, exponential_backoff_remaining_secs,
+			exponential_backoff_remaining, exponential_backoff_remaining_held,
+			exponential_backoff_remaining_held_secs, exponential_backoff_remaining_secs,
 			exponential_backoff_streak_cap,
 		},
 		now_millis as millis_since_unix_epoch, timepoint_ago, timepoint_from_now,

@@ -17,14 +17,22 @@ use std::{
 	convert::Infallible,
 	io::ErrorKind as IoErrorKind,
 	sync::{Mutex, PoisonError},
+	time::Duration,
 };
 
 // Aliased so the variants already spelling this path qualified stay clean
 // under unused_qualifications.
 use ruma::api::error::{ErrorKind as MatrixErrorKind, UnknownTokenErrorData};
 
+use self::response::ruma_error_kind;
 pub use self::{err::visit, log::*};
-use crate::utils::{assert_ref_unwind_safe, assert_send, assert_sync, assert_unwind_safe};
+use crate::{
+	implement,
+	utils::{
+		assert_ref_unwind_safe, assert_send, assert_sync, assert_unwind_safe,
+		time::retry_after_delay,
+	},
+};
 
 /// Unifies failures raised by the core crate.
 ///
@@ -586,18 +594,15 @@ impl Error {
 			ErrorKind::{FeatureDisabled, InvalidParam, NotJson, Unknown},
 		};
 
-		match self {
-			| Self::FeatureDisabled(..) => FeatureDisabled,
-			| Self::CanonicalJson(..) | Self::Json(..) => NotJson,
-			| Self::AuthCheck(..) => ErrorKind::forbidden(),
-			| Self::BadRequest(kind, ..)
-			| Self::Request(kind, ..)
-			| Self::RequestStatus(kind, ..) => kind.clone(),
-			| Self::Federation(_, error) | Self::Ruma(error) =>
-				response::ruma_error_kind(error).clone(),
-			| Self::Path(rejection) if rejection.status().is_client_error() => InvalidParam,
-			| _ => Unknown,
-		}
+		self.carried_kind()
+			.cloned()
+			.unwrap_or_else(|| match self {
+				| Self::FeatureDisabled(..) => FeatureDisabled,
+				| Self::CanonicalJson(..) | Self::Json(..) => NotJson,
+				| Self::AuthCheck(..) => ErrorKind::forbidden(),
+				| Self::Path(rejection) if rejection.status().is_client_error() => InvalidParam,
+				| _ => Unknown,
+			})
 	}
 
 	/// Returns the HTTP status represented by this error.
@@ -667,6 +672,19 @@ impl Error {
 		matches!(self, Self::Request(MatrixErrorKind::NotFound, ..))
 	}
 
+	/// Returns the wait a rate-limited error asks for, counted from now.
+	///
+	/// Only the `LimitExceeded` kind carrying a `Retry-After` has one, whether
+	/// raised here or decoded from a remote's response. A date already past
+	/// asks for `Duration::ZERO`.
+	pub fn retry_after(&self) -> Option<Duration> {
+		let MatrixErrorKind::LimitExceeded(data) = self.carried_kind()? else {
+			return None;
+		};
+
+		data.retry_after.map(retry_after_delay)
+	}
+
 	/// Tests whether this error reports an interrupted operation.
 	///
 	/// [`Server::check_running`] produces this shape once shutdown begins, so a
@@ -678,6 +696,21 @@ impl Error {
 	#[inline]
 	pub fn is_interrupted(&self) -> bool {
 		matches!(self, Self::Io(error) if error.kind() == IoErrorKind::Interrupted)
+	}
+}
+
+/// Returns the Matrix error kind this error was built or received with.
+///
+/// Local request errors and a remote's decoded error carry one; every other
+/// variant has its kind derived by [`Error::kind`] instead.
+#[implement(Error)]
+fn carried_kind(&self) -> Option<&MatrixErrorKind> {
+	match self {
+		| Self::BadRequest(kind, ..)
+		| Self::Request(kind, ..)
+		| Self::RequestStatus(kind, ..) => Some(kind),
+		| Self::Federation(_, error) | Self::Ruma(error) => Some(ruma_error_kind(error)),
+		| _ => None,
 	}
 }
 

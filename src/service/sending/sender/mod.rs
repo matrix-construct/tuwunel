@@ -55,9 +55,14 @@ enum TransactionStatus {
 	},
 
 	/// Push backoff: consecutive failures and the time of the last one.
+	///
+	/// `hold` is the `Retry-After` wait the last failure asked for, zero when
+	/// it named none. The backoff uses the longer of the curve and `hold`,
+	/// capped at `retry_backoff_limit`.
 	Failed {
 		tries: u32,
 		last: Instant,
+		hold: Duration,
 	},
 
 	/// Retry state after this many consecutive failures.

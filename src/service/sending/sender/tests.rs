@@ -6,12 +6,16 @@ mod queue;
 mod recovery;
 mod startup;
 
-use std::iter::once;
+use std::{cmp::Reverse, iter::once, time::Duration};
 
 use futures::StreamExt;
 use http::StatusCode;
-use ruma::{OwnedServerName, api::error::ErrorBody};
+use ruma::{
+	OwnedServerName,
+	api::error::{ErrorBody, ErrorKind, LimitExceededErrorData, RetryAfter},
+};
 use serde_json::Value;
+use tokio::time::Instant;
 use tuwunel_core::{Err, Error, Result};
 
 use self::fixture::fixture;
@@ -289,6 +293,76 @@ async fn failure_streak_survives_replays() -> Result {
 	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 0 })));
 
 	Ok(())
+}
+
+/// A push failure asking for a wait longer than the curve holds the pusher
+/// that long.
+///
+/// Its one wake is due no earlier, so the retry waits the whole hold.
+#[tokio::test]
+async fn push_failure_keeps_the_retry_hold() -> Result {
+	let Some(fixture) = fixture(false, -1).await? else {
+		return Ok(());
+	};
+
+	let sending = &fixture.services.sending;
+	let dest = Destination::Push("@user:localhost".try_into()?, "hold".into());
+	let hold = Duration::from_hours(1);
+	let queued = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
+	let retry_after = Some(RetryAfter::Delay(hold));
+	let kind = ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
+	let throttled = Error::Request(kind, "Slow down.".into(), StatusCode::TOO_MANY_REQUESTS);
+	let started = Instant::now();
+	let statuses = select_queued(sending, &dest, queued).await?;
+	let (statuses, wakes) = fail_transaction(sending, &dest, statuses, throttled).await;
+	let due = wakes.peek().map(|Reverse((due, _))| *due);
+
+	assert!(matches!(
+		statuses.get(&dest),
+		Some(&TransactionStatus::Failed { tries: 1, hold: held, .. }) if held == hold
+	));
+
+	assert_eq!(wakes.len(), 1, "one wake for the failure");
+	assert!(due.is_some_and(|due| due >= started + hold), "{due:?}");
+
+	Ok(())
+}
+
+/// Selects a destination's queued event, returning the statuses it leaves.
+async fn select_queued(
+	sending: &Service,
+	dest: &Destination,
+	queued: QueueItem,
+) -> Result<TransactionStatuses> {
+	let mut statuses = TransactionStatuses::new();
+	let Selection::Events(_) = sending
+		.select_events(dest, [queued].into(), &mut statuses)
+		.await?
+	else {
+		return Err!("the queued event is selected");
+	};
+
+	Ok(statuses)
+}
+
+/// Fails a destination's selected transaction with `error`.
+///
+/// Returns the statuses and wakes the failure leaves behind.
+async fn fail_transaction(
+	sending: &Service,
+	dest: &Destination,
+	mut statuses: TransactionStatuses,
+	error: Error,
+) -> (TransactionStatuses, WakeQueue) {
+	let mut futures = SendingFutures::new();
+	let mut wakes = WakeQueue::new();
+	let failed = completion(Err((dest.clone(), error)));
+
+	sending
+		.handle_response(failed, &mut futures, &mut statuses, &mut wakes)
+		.await;
+
+	(statuses, wakes)
 }
 
 pub(super) fn enqueue(sending: &Service, dest: &Destination, event: SendingEvent) -> QueueItem {

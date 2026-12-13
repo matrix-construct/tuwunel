@@ -97,7 +97,7 @@ async fn handle_response_err<'a>(
 	statuses: &mut TransactionStatuses,
 	wakes: &mut WakeQueue,
 ) {
-	let retry_action = fail_status(&dest, statuses);
+	let retry_action = fail_status(&dest, &error, statuses);
 
 	log_failure(&dest, &error, statuses);
 
@@ -143,8 +143,13 @@ async fn handle_response_err<'a>(
 
 /// Advance a destination's status after a failed transaction.
 ///
-/// Reports whether a forced retry was requested while the transaction ran.
-fn fail_status(dest: &Destination, statuses: &mut TransactionStatuses) -> RetryAction {
+/// Push keeps the `Retry-After` wait the error asked for. Reports whether a
+/// forced retry was requested while the transaction ran.
+fn fail_status(
+	dest: &Destination,
+	error: &Error,
+	statuses: &mut TransactionStatuses,
+) -> RetryAction {
 	// Push records its local clock; other destinations wait for a replay trigger.
 	let push = matches!(dest, Destination::Push(..));
 
@@ -163,7 +168,9 @@ fn fail_status(dest: &Destination, statuses: &mut TransactionStatuses) -> RetryA
 	};
 
 	*status = if push {
-		TransactionStatus::Failed { tries, last: Instant::now() }
+		let hold = error.retry_after().unwrap_or_default();
+
+		TransactionStatus::Failed { tries, last: Instant::now(), hold }
 	} else {
 		TransactionStatus::Retrying { tries }
 	};

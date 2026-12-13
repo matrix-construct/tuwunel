@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fmt::Error as FmtError, io::Error as IoError};
+use std::{
+	borrow::Cow,
+	fmt::Error as FmtError,
+	io::Error as IoError,
+	time::{Duration, SystemTime},
+};
 
 use http::StatusCode;
 use ruma::{
@@ -7,7 +12,8 @@ use ruma::{
 		client::uiaa::UiaaResponse,
 		error::{
 			Error as RumaError, ErrorBody, ErrorKind, IncompatibleRoomVersionErrorData,
-			StandardErrorBody, UnknownTokenErrorData, UserLimitExceededErrorData,
+			LimitExceededErrorData, RetryAfter, StandardErrorBody, UnknownTokenErrorData,
+			UserLimitExceededErrorData,
 		},
 	},
 };
@@ -163,6 +169,33 @@ fn an_error_chain_separates_its_source() {
 		format!("{error}; caused by: {FmtError}"),
 		"a source is appended behind the separator"
 	);
+}
+
+/// A rate limit's `Retry-After` reads as the wait from now, ours or a remote's.
+///
+/// Any other error, or a limit naming no wait, has none.
+#[test]
+fn retry_hold_from_error() {
+	let hour = Duration::from_hours(1);
+	let limited = |retry_after| ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
+	let ours = |retry_after| {
+		let kind = limited(retry_after);
+
+		Error::Request(kind, Cow::Borrowed(""), StatusCode::TOO_MANY_REQUESTS)
+	};
+
+	let delayed = ours(Some(RetryAfter::Delay(hour))).retry_after();
+	let dated = ours(Some(RetryAfter::DateTime(SystemTime::now() + hour))).retry_after();
+	let past = ours(Some(RetryAfter::DateTime(SystemTime::UNIX_EPOCH))).retry_after();
+	let remote = remote(limited(Some(RetryAfter::Delay(hour))), StatusCode::TOO_MANY_REQUESTS);
+
+	assert_eq!(delayed, Some(hour));
+	assert!(dated.is_some_and(|wait| wait <= hour && wait > hour / 2), "{dated:?}");
+	assert_eq!(past, Some(Duration::ZERO));
+	assert_eq!(remote.retry_after(), Some(hour));
+	assert_eq!(ours(None).retry_after(), None);
+	assert_eq!(Error::BadRequest(ErrorKind::forbidden(), "no").retry_after(), None);
+	assert_eq!(Error::Io(IoError::other("busy")).retry_after(), None);
 }
 
 fn unknown_token() -> ErrorKind {

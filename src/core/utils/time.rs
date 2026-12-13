@@ -126,9 +126,19 @@ pub fn parse_duration(duration: &str) -> Result<Duration> {
 /// already past asks for `Duration::ZERO`; an unparsable header yields `None`.
 #[must_use]
 pub fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
-	match RetryAfter::try_from(value).ok()? {
-		| RetryAfter::Delay(delay) => Some(delay),
-		| RetryAfter::DateTime(time) => Some(duration_since_epoch(time).saturating_sub(now())),
+	RetryAfter::try_from(value)
+		.ok()
+		.map(retry_after_delay)
+}
+
+/// Converts a `Retry-After` value into the wait it asks for, counted from now.
+///
+/// A delay is used as is; a date already past asks for `Duration::ZERO`.
+#[must_use]
+pub fn retry_after_delay(retry_after: RetryAfter) -> Duration {
+	match retry_after {
+		| RetryAfter::Delay(delay) => delay,
+		| RetryAfter::DateTime(time) => duration_since_epoch(time).saturating_sub(now()),
 	}
 }
 

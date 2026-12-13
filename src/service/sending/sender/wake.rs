@@ -13,7 +13,8 @@ use tuwunel_core::{
 	error::error_chain,
 	implement, trace,
 	utils::{
-		BoolExt, exponential_backoff_remaining_secs, rand::secs as rand_secs, time::now_secs,
+		BoolExt, exponential_backoff_remaining_held_secs, exponential_backoff_remaining_secs,
+		rand::secs as rand_secs, time::now_secs,
 	},
 	warn,
 };
@@ -208,15 +209,18 @@ pub(super) fn push_backoff_remaining(
 	&self,
 	status: Option<&TransactionStatus>,
 ) -> Option<Duration> {
-	let Some(TransactionStatus::Failed { tries, last }) = status else {
+	let Some(TransactionStatus::Failed { tries, last, hold }) = status else {
 		return None;
 	};
 
-	exponential_backoff_remaining_secs(
-		self.server.config.sending.timeout,
-		self.server.config.sending.retry_backoff_limit,
+	let sending = &self.server.config.sending;
+
+	exponential_backoff_remaining_held_secs(
+		sending.timeout,
+		sending.retry_backoff_limit,
 		last.elapsed(),
 		*tries,
+		*hold,
 	)
 }
 
