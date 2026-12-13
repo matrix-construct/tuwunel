@@ -4,15 +4,16 @@
 //! test last set, `201 Created` until then. It serves on the federation
 //! stub's listener, so the server reaches it only under the stub's options.
 
-use std::{net::TcpListener, time::Duration};
+use std::{convert::Infallible, net::TcpListener, time::Duration};
 
 use axum::{
 	Router,
-	body::{Bytes, to_bytes},
+	body::{Body, Bytes, to_bytes},
 	extract::{Request, State},
 	http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, uri::PathAndQuery},
 	response::IntoResponse,
 };
+use futures::stream::pending;
 use tokio::sync::{
 	mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 	watch::{Receiver, Sender, channel},
@@ -54,6 +55,9 @@ pub(crate) struct Captured {
 struct Reply {
 	status: StatusCode,
 	headers: HeaderMap,
+
+	/// Whether the body is left unfinished after the status and headers.
+	stalled: bool,
 }
 
 /// Starts a push service on the server's runtime.
@@ -68,6 +72,7 @@ pub(crate) async fn start(services: &Services) -> Result<Self> {
 	let (reply, replies) = channel(Reply {
 		status: StatusCode::CREATED,
 		headers: HeaderMap::new(),
+		stalled: false,
 	});
 
 	let (recorder, captured) = unbounded_channel();
@@ -98,7 +103,21 @@ where
 {
 	let headers = headers.into_iter().collect();
 
-	self.reply.send_replace(Reply { status, headers });
+	self.reply
+		.send_replace(Reply { status, headers, stalled: false });
+}
+
+/// Answers every later request with `status` and a body that never finishes.
+///
+/// The status and headers go out at once, so only a sender reading the body
+/// waits. The answer holds until the next call to `reply`.
+#[implement(PushService)]
+pub(crate) fn stall(&self, status: StatusCode) {
+	self.reply.send_replace(Reply {
+		status,
+		headers: HeaderMap::new(),
+		stalled: true,
+	});
 }
 
 /// The next request received, waiting for it a while.
@@ -149,7 +168,12 @@ async fn answer(
 
 	recorder.send(captured).ok();
 
-	let Reply { status, headers } = replies.borrow().clone();
+	let Reply { status, headers, stalled } = replies.borrow().clone();
+	let body = if stalled {
+		Body::from_stream(pending::<Result<Bytes, Infallible>>())
+	} else {
+		Body::empty()
+	};
 
-	(status, headers)
+	(status, headers, body)
 }

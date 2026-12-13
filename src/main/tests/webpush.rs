@@ -1,8 +1,11 @@
 #![cfg(test)]
 
-#[expect(dead_code)] // Only the readiness probe is used, through the boot fixture.
+#[expect(dead_code)] // Room creation and field reads go unused here.
 mod client;
 mod fixture;
+
+#[path = "client/get.rs"]
+mod get;
 
 #[path = "fixture/push_service.rs"]
 mod push_service;
@@ -10,6 +13,9 @@ mod push_service;
 #[expect(dead_code)] // Its push service needs neither the shared options nor a name.
 #[path = "fixture/stub.rs"]
 mod stub;
+
+#[path = "webpush/register.rs"]
+mod register;
 
 #[path = "webpush/transport.rs"]
 mod transport;

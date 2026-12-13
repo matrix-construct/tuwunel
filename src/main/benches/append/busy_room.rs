@@ -394,7 +394,9 @@ async fn set_pusher(services: &Services, user: &UserId, notify: &str) -> Result 
 	services
 		.pusher
 		.set_pusher(user, device_id!("APPENDBENCH"), &action)
-		.await
+		.await?;
+
+	Ok(())
 }
 
 fn event_ids_only(notify: &str) -> HttpPusherData {

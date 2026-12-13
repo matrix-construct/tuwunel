@@ -406,7 +406,9 @@ async fn post(services: &Services, user: &UserId, registration: Registration<'_>
 	services
 		.pusher
 		.set_pusher(user, device(user), &action)
-		.await
+		.await?;
+
+	Ok(())
 }
 
 fn http(pushkey: &str) -> Registration<'_> {

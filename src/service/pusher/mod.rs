@@ -28,7 +28,7 @@ use ruma::{
 	DeviceId, EventId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt,
 	UserId,
 	api::client::push::{
-		Pusher, PusherKind,
+		Pusher, PusherIds, PusherKind, WebPushPusherData,
 		set_pusher::v3::{PusherAction, PusherPostData},
 	},
 	events::{
@@ -44,14 +44,15 @@ use serde_json::{Value as JsonValue, to_value};
 use tracing::Level;
 use tuwunel_core::{
 	Err, Result, err, implement,
+	smallvec::SmallVec,
 	utils::{
-		BoolExt, MutexMap,
-		future::TryExtExt,
+		BoolExt, MutexMap, MutexMapGuard,
+		future::{OptionFutureExt, TryExtExt},
 		result::{ErrLog, NotFound},
 		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, WidebandExt, automatic_width},
 	},
 };
-use tuwunel_database::{Database, Deserialized, Ignore, Interfix, Map};
+use tuwunel_database::{Database, Deserialized, Ignore, Interfix, Map, deserialize_from_slice};
 use tuwunel_matrix::Event;
 use url::Url;
 
@@ -64,7 +65,11 @@ pub use self::{
 	suppressed::{SuppressedPushes, SuppressedRooms},
 	webpush::Answer,
 };
-use self::{badge::SentBadges, webpush::Vapid};
+use self::{
+	badge::SentBadges,
+	email::{PusherKey, pusher_key},
+	webpush::{Vapid, same_binding},
+};
 
 /// The events an event relates to, keyed by relation type, for MSC3664.
 type RelatedEvents = BTreeMap<String, FlattenedJson>;
@@ -75,6 +80,8 @@ type RelatedEvents = BTreeMap<String, FlattenedJson>;
 /// (redaction) or reset (receipt, local send) in flight. A reset holds the
 /// notification class's entry, through [`Counters`].
 type CountMutex = MutexMap<(OwnedRoomId, OwnedUserId), ()>;
+
+type EvictionGuards = SmallVec<[MutexMapGuard<PusherKey, ()>; 2]>;
 
 /// The inputs for evaluating one user's push rules against one event.
 pub struct Evaluate<'a, 'b> {
@@ -215,34 +222,57 @@ impl crate::Service for Service {
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
 }
 
-/// Stores or deletes one of the user's pushers, as `/pushers/set` asks.
+/// Stores or deletes one of the user's pushers, as `/pushers/set` asks, and
+/// returns whether the pusher stored awaits activation.
 ///
 /// Storing refuses an HTTP pusher whose URL is invalid or forbidden. It
 /// refuses an email pusher when the server has no SMTP, or when the address is
-/// malformed or not verified on the user's account. Without `append`, it
-/// first deletes other users' pushers of the same pushkey, app and kind.
+/// malformed or not verified on the user's account, and a Web Push pusher the
+/// server cannot deliver to. Without `append`, it deletes other users'
+/// pushers of the same pushkey, app and kind before storing the new pusher,
+/// except for Web Push. Web Push waits until registration succeeds, including
+/// the attempt to push an activation token for an unacknowledged subscription.
 #[implement(Service)]
 pub async fn set_pusher(
 	&self,
 	sender: &UserId,
 	sender_device: &DeviceId,
 	pusher: &PusherAction,
-) -> Result {
+) -> Result<bool> {
 	match pusher {
-		| PusherAction::Delete(ids) =>
-			self.set_pusher_delete(sender, ids.pushkey.as_str())
-				.await,
 		| PusherAction::Post(data) =>
 			self.set_pusher_post(sender, sender_device, pusher, data)
-				.await?,
-	}
+				.await,
+		| PusherAction::Delete(ids) => {
+			self.set_pusher_delete(sender, ids).await?;
 
-	Ok(())
+			Ok(false)
+		},
+	}
 }
 
 #[implement(Service)]
-async fn set_pusher_delete(&self, sender: &UserId, pushkey: &str) {
-	self.delete_pusher(sender, pushkey).await;
+#[tracing::instrument(level = "debug", skip_all)]
+async fn set_pusher_delete(&self, sender: &UserId, ids: &PusherIds) -> Result {
+	let pushkey = ids.pushkey.as_str();
+	let _lock = self.email_lock(sender, pushkey).await;
+	let row = self
+		.db
+		.senderkey_pusher
+		.qry(&(sender, pushkey))
+		.await
+		.present()?;
+
+	if let Some(row) = row
+		&& deserialize_from_slice(&row)
+			.is_ok_and(|pusher: Pusher| pusher.ids.app_id != ids.app_id)
+	{
+		return Ok(());
+	}
+
+	self.remove_pusher(sender, pushkey).await;
+
+	Ok(())
 }
 
 #[implement(Service)]
@@ -252,7 +282,7 @@ async fn set_pusher_post(
 	sender_device: &DeviceId,
 	action: &PusherAction,
 	data: &PusherPostData,
-) -> Result {
+) -> Result<bool> {
 	let pusher = &data.pusher;
 	let pushkey = pusher.ids.pushkey.as_str();
 
@@ -277,27 +307,47 @@ async fn set_pusher_post(
 		self.check_email_pusher(sender, pushkey).await?;
 	}
 
+	self.check_webpush_pusher(pushkey, &pusher.kind)?;
+
 	let action = stored_action(action, data);
+	let binding = pusher.kind.web_push();
 
 	let registration = data
 		.append
 		.is_false()
+		.and_is(binding.is_none())
 		.then_async(async || {
 			let guard = self.registration_locks.lock(pushkey).await;
 
-			self.evict_pushkey(sender, pusher).await;
+			self.evict_pushkey(sender, pusher, None).await;
 
 			guard
 		})
 		.await;
 
-	self.put_pusher(sender, sender_device, pushkey, &action)
-		.await;
+	let token = self
+		.put_pusher(sender, sender_device, pushkey, &action)
+		.await?;
 
 	drop(registration);
 	self.forget_sent_badge(sender, pushkey);
 
-	Ok(())
+	let Some(binding) = binding else {
+		return Ok(false);
+	};
+
+	let token = token.as_deref();
+
+	if let Some(token) = token {
+		self.send_activation(sender, &pusher.ids, binding, token)
+			.await?;
+	}
+
+	if !data.append {
+		self.evict_pushkey(sender, pusher, token).await;
+	}
+
+	Ok(token.is_some())
 }
 
 /// The registration as its row stores it, without a client-sent `activated`.
@@ -330,9 +380,10 @@ fn stored_action<'a>(action: &'a PusherAction, data: &PusherPostData) -> Cow<'a,
 	skip_all,
 	fields(%sender),
 )]
-async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher) {
+async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher, token: Option<&str>) {
 	let pushkey = pusher.ids.pushkey.as_str();
 	let prefix = (pushkey, Interfix);
+	let web_push = pusher.kind.web_push().is_some();
 
 	self.db
 		.pushkeysender_pusher
@@ -340,9 +391,36 @@ async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher) {
 		.ignore_err()
 		.ready_filter_map(|(_, user): (Ignore, &UserId)| user.ne(sender).then(|| user.to_owned()))
 		.for_each_concurrent(automatic_width(), async |user| {
-			self.evict_candidate(&user, pusher).await;
+			web_push
+				.then_async(|| self.evict_webpush_candidate(sender, &user, pusher, token))
+				.unwrap_or_else_async(|| self.evict_candidate(&user, pusher))
+				.await;
 		})
 		.await;
+}
+
+/// Evicts a matching pusher only while the sender's registration is current.
+///
+/// Reciprocal registrations take both locks in key order. The second then
+/// sees its own deletion and cannot in turn delete its replacement.
+#[implement(Service)]
+async fn evict_webpush_candidate(
+	&self,
+	sender: &UserId,
+	user: &UserId,
+	pusher: &Pusher,
+	token: Option<&str>,
+) {
+	let pushkey = pusher.ids.pushkey.as_str();
+	let keys = [sender, user].map(|owner| pusher_key(owner, pushkey));
+	let _guards: EvictionGuards = self.email_locks.lock_all(keys).await;
+
+	if self
+		.current_registration(sender, pusher, token)
+		.await
+	{
+		self.evict_locked(user, pusher).await;
+	}
 }
 
 /// Deletes another user's pusher of the pushkey if it is of the registration's
@@ -354,6 +432,13 @@ async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher) {
 async fn evict_candidate(&self, user: &UserId, pusher: &Pusher) {
 	let pushkey = pusher.ids.pushkey.as_str();
 	let _lock = self.email_lock(user, pushkey).await;
+
+	self.evict_locked(user, pusher).await;
+}
+
+#[implement(Service)]
+async fn evict_locked(&self, user: &UserId, pusher: &Pusher) {
+	let pushkey = pusher.ids.pushkey.as_str();
 
 	self.get_pusher(user, pushkey)
 		.await
@@ -450,6 +535,43 @@ pub async fn delete_pusher(&self, sender: &UserId, pushkey: &str) {
 	let _lock = self.email_lock(sender, pushkey).await;
 
 	self.remove_pusher(sender, pushkey).await;
+}
+
+/// Deletes one of the user's Web Push pushers while it still sends to the
+/// given subscription.
+///
+/// A push service's answer concerns the subscription the push went to, so a
+/// pusher registered again since with another URL or secret is kept.
+///
+/// # Errors
+///
+/// The pusher cannot be read; nothing is deleted then.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn delete_pusher_if_bound(
+	&self,
+	sender: &UserId,
+	pushkey: &str,
+	binding: &WebPushPusherData,
+) -> Result {
+	let _lock = self.email_lock(sender, pushkey).await;
+
+	let bound = self
+		.get_pusher(sender, pushkey)
+		.await
+		.present()?
+		.is_some_and(|pusher| {
+			pusher
+				.kind
+				.web_push()
+				.is_some_and(|stored| same_binding(stored, binding))
+		});
+
+	bound
+		.then_async(|| self.remove_pusher(sender, pushkey))
+		.await;
+
+	Ok(())
 }
 
 /// Deletes every pusher of the user, each as `delete_pusher` does.

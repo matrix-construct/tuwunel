@@ -231,7 +231,9 @@ async fn set_pusher(services: &Services, user_id: &UserId) -> Result {
 	services
 		.pusher
 		.set_pusher(user_id, device_id!("KNOCKFALLBACK"), &action)
-		.await
+		.await?;
+
+	Ok(())
 }
 
 async fn probe(

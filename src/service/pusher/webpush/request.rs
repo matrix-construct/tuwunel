@@ -35,7 +35,9 @@ const ANSWER_LIMIT: usize = 16 * 1024;
 ///
 /// The endpoint is requested as stored, query string included, on the Web
 /// Push client, which follows no redirect and speaks only HTTPS. Every header
-/// is the caller's. The push service's answer is `Ok` whatever its status.
+/// is the caller's. The push service's answer is `Ok` whatever its status. The
+/// whole exchange is bounded by `deadline`; a body still arriving then is
+/// dropped, and the status it came with stands.
 ///
 /// # Errors
 ///
@@ -43,7 +45,13 @@ const ANSWER_LIMIT: usize = 16 * 1024;
 /// refuse is `Forbidden`; a transport failure is the client's error.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub async fn send_webpush(&self, url: &str, headers: HeaderMap, body: Vec<u8>) -> Result<Answer> {
+pub async fn send_webpush(
+	&self,
+	url: &str,
+	headers: HeaderMap,
+	body: Vec<u8>,
+	deadline: Duration,
+) -> Result<Answer> {
 	let endpoint = Url::parse(url)
 		.map_err(|e| err!(Request(InvalidParam("Web Push endpoint is not a valid URL: {e}"))))?;
 
@@ -63,6 +71,7 @@ pub async fn send_webpush(&self, url: &str, headers: HeaderMap, body: Vec<u8>) -
 		.post(endpoint.as_str())
 		.headers(headers)
 		.body(body)
+		.timeout(deadline)
 		.send()
 		.await
 		.map_err(ReqwestError::without_url)

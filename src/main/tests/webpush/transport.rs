@@ -24,6 +24,11 @@ use super::{fixture::boot, push_service::PushService};
 
 const ENDPOINT: &str = "/push/v2/abc?up=1";
 
+/// The deadline every send is given.
+///
+/// Every case answers at once, so none comes near it.
+const DEADLINE: Duration = Duration::from_secs(10);
+
 /// A refusal before connecting must arrive within this time.
 ///
 /// A refusal opens no connection, so a second is ample; a send to the denied
@@ -77,7 +82,7 @@ async fn delivers_bytes_and_headers_verbatim(
 	let body: Vec<u8> = (0..64).collect();
 	let answer = services
 		.pusher
-		.send_webpush(&push.url(ENDPOINT), headers.clone(), body.clone())
+		.send_webpush(&push.url(ENDPOINT), headers.clone(), body.clone(), DEADLINE)
 		.await?;
 
 	assert_eq!(answer.status, StatusCode::CREATED);
@@ -195,7 +200,7 @@ async fn refuses_plain_http(services: &Services) -> Result {
 async fn send(services: &Services, push: &mut PushService) -> Result<Answer> {
 	let answer = services
 		.pusher
-		.send_webpush(&push.url(ENDPOINT), HeaderMap::new(), Vec::new())
+		.send_webpush(&push.url(ENDPOINT), HeaderMap::new(), Vec::new(), DEADLINE)
 		.await?;
 
 	assert_eq!(push.next().await?.target(), ENDPOINT);
@@ -211,7 +216,7 @@ async fn send(services: &Services, push: &mut PushService) -> Result<Answer> {
 async fn refusal(services: &Services, url: &str) -> Result<Error> {
 	let send = services
 		.pusher
-		.send_webpush(url, HeaderMap::new(), Vec::new());
+		.send_webpush(url, HeaderMap::new(), Vec::new(), DEADLINE);
 
 	within(PROMPT, send, "the refusal waited on a connect")
 		.await?

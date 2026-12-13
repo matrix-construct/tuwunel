@@ -1,11 +1,14 @@
 use std::iter::once;
 
-use tuwunel_core::Result;
+use ruma::device_id;
+use serde_json::{from_value, json};
+use tuwunel_core::{Result, utils::result::NotFound};
 
 use super::{
 	Destination, Selection, SendingEvent, SendingFutures, TransactionStatus, TransactionStatuses,
 	WakeQueue, enqueue, fixture, pdu_id,
 };
+use crate::test_utils::{alice, create_devices};
 
 #[tokio::test]
 async fn reused_destination_promotes_first_request_after_cleanup() -> Result {
@@ -67,6 +70,58 @@ async fn reused_destination_promotes_first_request_after_cleanup() -> Result {
 
 		active.remove(&successor.0);
 	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn delete_retry_clears_active_push_before_reuse() -> Result {
+	let Some(fixture) = fixture(false, -1).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let pusher = &services.pusher;
+	let sending = &services.sending;
+	let active = &sending.db.db["servercurrentevent_data"];
+	let user = alice();
+	let device = device_id!("ALICEDEVICE");
+	let pushkey = "delete-retry";
+	let dest = Destination::Push(user.to_owned(), pushkey.into());
+	let lookup = || pusher.get_pusher(user, pushkey);
+
+	create_devices(&services.users, user, &[device]).await?;
+	assert!(lookup().await.is_missing());
+
+	let old = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
+	let lookup_active = || active.get(&old.0);
+
+	sending.db.mark_as_active(once(&old));
+	lookup_active().await.expect("old push is active");
+
+	let delete = from_value(json!({
+		"app_id": "app.a",
+		"pushkey": pushkey,
+		"kind": null,
+	}))?;
+
+	pusher.set_pusher(user, device, &delete).await?;
+	assert!(lookup_active().await.is_missing());
+
+	let register = from_value(json!({
+		"kind": "http",
+		"app_id": "app.b",
+		"pushkey": pushkey,
+		"app_display_name": "Tuwunel Test",
+		"device_display_name": "Phone",
+		"lang": "en",
+		"data": { "url": "https://push.example.org/_matrix/push/v1/notify" },
+		"append": false,
+	}))?;
+
+	pusher.set_pusher(user, device, &register).await?;
+	assert_eq!(lookup().await?.ids.app_id, "app.b");
+	assert!(lookup_active().await.is_missing());
 
 	Ok(())
 }

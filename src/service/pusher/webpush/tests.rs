@@ -2,17 +2,29 @@ use std::io::{Error as IoError, ErrorKind as IoErrorKind};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
-use http::HeaderValue;
-use ruma::server_name;
-use serde_json::{Value as JsonValue, from_slice, from_value, json};
-use tuwunel_core::{Error, Result, config::Figment};
+use http::{HeaderValue, StatusCode};
+use ruma::{
+	api::{
+		client::push::{WebPushPusherData, set_pusher::v3::PusherAction},
+		error::ErrorKind,
+	},
+	device_id, server_name,
+};
+use serde_json::{Value as JsonValue, from_slice, from_value, json, to_vec};
+use tokio::time::timeout;
+use tuwunel_core::{
+	Error, Result, config::Figment, err, result::NotFound, utils::webpush::Receiver,
+};
 use tuwunel_database::deserialize_from_slice;
 use url::Url;
 
-use super::vapid::{KEY, LIFETIME, MARGIN, Token, Vapid, subject};
+use super::{
+	push::Verdict,
+	vapid::{KEY, LIFETIME, MARGIN, Token, Vapid, subject},
+};
 use crate::{
 	Services,
-	test_utils::{fixture, phased_fixture},
+	test_utils::{alice, bob, fixture, phased_fixture},
 };
 
 /// The application server's private key in RFC 8291 Appendix A.
@@ -38,6 +50,8 @@ const SUBJECT: &str = "https://localhost";
 const PUSH: &str = "https://push.example:8443/a/b?c=1";
 
 const ORIGIN: &str = "https://push.example:8443";
+
+const PUSHKEY: &str = "webpush-pushkey";
 
 /// A generated key is stored and served unchanged after a restart.
 #[tokio::test]
@@ -308,6 +322,232 @@ fn subject_prefers_admin_email_then_client_then_server_name() -> Result {
 	assert_eq!(subject(&nothing, server_name), "https://example.org");
 
 	Ok(())
+}
+
+/// Each class of push service status means what RFC 8030 and RFC 8292 make of
+/// it.
+///
+/// 403 is a subscription bound to another VAPID key, so it is gone too.
+#[test]
+fn verdict_table() {
+	let table = [
+		(StatusCode::OK, Verdict::Delivered),
+		(StatusCode::CREATED, Verdict::Delivered),
+		(StatusCode::ACCEPTED, Verdict::Delivered),
+		(StatusCode::NOT_FOUND, Verdict::Gone),
+		(StatusCode::GONE, Verdict::Gone),
+		(StatusCode::FORBIDDEN, Verdict::Gone),
+		(StatusCode::TOO_MANY_REQUESTS, Verdict::Throttled),
+		(StatusCode::BAD_REQUEST, Verdict::Refused),
+		(StatusCode::UNAUTHORIZED, Verdict::Refused),
+		(StatusCode::PAYLOAD_TOO_LARGE, Verdict::Refused),
+		(StatusCode::TEMPORARY_REDIRECT, Verdict::Failed),
+		(StatusCode::REQUEST_TIMEOUT, Verdict::Failed),
+		(StatusCode::INTERNAL_SERVER_ERROR, Verdict::Failed),
+		(StatusCode::SERVICE_UNAVAILABLE, Verdict::Failed),
+	];
+
+	for (status, verdict) in table {
+		assert_eq!(Verdict::from(status), verdict, "{status}");
+	}
+}
+
+/// A pusher posted under either Web Push kind whose data lacks the secret is
+/// refused, and nothing is stored.
+///
+/// Such data does not parse as a Web Push pusher, so the refusal must not
+/// depend on it having parsed.
+#[tokio::test]
+async fn malformed_data_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	for kind in ["webpush", "org.matrix.msc4174.webpush"] {
+		let action = registration(kind, PUSHKEY, &json!({ "url": PUSH }))?;
+
+		refuses(&fixture.services, &action, PUSHKEY, kind).await?;
+	}
+
+	Ok(())
+}
+
+fn registration(kind: &str, pushkey: &str, data: &JsonValue) -> Result<PusherAction> {
+	Ok(from_value(pusher_json(kind, pushkey, data))?)
+}
+
+fn pusher_json(kind: &str, pushkey: &str, data: &JsonValue) -> JsonValue {
+	json!({
+		"kind": kind,
+		"app_id": "org.example.app",
+		"pushkey": pushkey,
+		"app_display_name": "Tuwunel Test",
+		"device_display_name": "Browser",
+		"lang": "en",
+		"data": data,
+	})
+}
+
+/// Posts a registration as alice that the server must refuse.
+///
+/// The refusal is `M_INVALID_PARAM`, and nothing is stored under the pushkey.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuses(
+	services: &Services,
+	action: &PusherAction,
+	pushkey: &str,
+	case: &str,
+) -> Result {
+	let refusal = services
+		.pusher
+		.set_pusher(alice(), device_id!("BROWSER"), action)
+		.await
+		.err()
+		.ok_or_else(|| err!("{case} was accepted"))?;
+
+	let stored = services.pusher.get_pusher(alice(), pushkey).await;
+
+	assert!(matches!(refusal.kind(), ErrorKind::InvalidParam), "{case}: {refusal}");
+	assert!(stored.is_err(), "{case} was stored");
+
+	Ok(())
+}
+
+/// A Web Push registration is refused while Web Push is off, and the unusable
+/// key is kept.
+///
+/// The subscription itself is valid, so only the unusable key can refuse it.
+#[tokio::test]
+async fn registration_refused_while_disabled() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let unusable = [7_u8; 31];
+
+	if phase == 0 {
+		return seed_key(services, &unusable);
+	}
+
+	let subscription = Receiver::generate()?;
+	let pushkey = subscription.pushkey();
+	let data = json!({ "url": PUSH, "auth": subscription.auth() });
+	let action = registration("webpush", &pushkey, &data)?;
+
+	refuses(services, &action, &pushkey, "a valid subscription").await?;
+
+	assert_eq!(&*services.db["global"].get_blocking(KEY)?, unusable, "the key is kept");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn only_a_current_registration_can_evict() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let alice = alice();
+	let bob = bob();
+	let pushers = &services.pusher;
+	let rows = &services.db["senderkey_pusher"];
+	let index = &services.db["pushkeysender_pusher"];
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let row = || with_device(pusher_json("webpush", PUSHKEY, &data));
+	let pending = |token| with(row(), "webpush_token", json!(token));
+
+	for (user, token) in [(alice, "current"), (bob, "other")] {
+		rows.put_raw((user, PUSHKEY), to_vec(&pending(token))?);
+		index.put_raw((PUSHKEY, user), []);
+	}
+
+	let pusher = pushers.get_pusher(alice, PUSHKEY).await?;
+	let evict =
+		|sender, user, token| pushers.evict_webpush_candidate(sender, user, &pusher, Some(token));
+
+	let completions = async {
+		evict(alice, bob, "old").await;
+		assert!(rows.qry(&(bob, PUSHKEY)).await.is_ok(), "stale token evicted bob");
+
+		let appended = with(pending("current"), "append", json!(true));
+
+		rows.put_raw((alice, PUSHKEY), to_vec(&appended)?);
+		evict(alice, bob, "current").await;
+		assert!(rows.qry(&(bob, PUSHKEY)).await.is_ok(), "append evicted bob");
+
+		let acked = with(row(), "webpush_acked", json!(true));
+
+		rows.put_raw((alice, PUSHKEY), to_vec(&acked)?);
+		evict(alice, bob, "current").await;
+		evict(bob, alice, "other").await;
+
+		Ok::<_, Error>(())
+	};
+
+	timeout(Duration::from_secs(5), completions)
+		.await
+		.expect("eviction waited on its own lock")?;
+
+	assert!(rows.qry(&(bob, PUSHKEY)).await.is_missing(), "early ack kept bob");
+	assert!(index.qry(&(PUSHKEY, bob)).await.is_missing());
+
+	let kept = pushers.get_pusher(alice, PUSHKEY).await;
+
+	assert!(kept.is_ok_and(|row| row.activated == Some(true)), "reciprocal eviction");
+	index
+		.qry(&(PUSHKEY, alice))
+		.await
+		.expect("alice remains indexed");
+
+	Ok(())
+}
+
+/// A late `Gone` for an earlier subscription leaves a pusher registered since
+/// with another URL or secret, and deletes one still holding it.
+///
+/// A push service's answer concerns the subscription the push went to, never
+/// one registered after it.
+#[tokio::test]
+async fn gone_after_reregistration_keeps_the_new_binding() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let binding = |url: &str, auth: &str| WebPushPusherData::new(url.into(), auth.into());
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let stored = with_device(pusher_json("webpush", PUSHKEY, &data));
+
+	services.db["senderkey_pusher"].put_raw((alice(), PUSHKEY), to_vec(&stored)?);
+
+	for earlier in [binding(ORIGIN, "secret"), binding(PUSH, "earlier")] {
+		services
+			.pusher
+			.delete_pusher_if_bound(alice(), PUSHKEY, &earlier)
+			.await?;
+
+		let kept = services.pusher.get_pusher(alice(), PUSHKEY).await;
+
+		assert!(kept.is_ok(), "deleted for {}, {}", earlier.url, earlier.auth);
+	}
+
+	services
+		.pusher
+		.delete_pusher_if_bound(alice(), PUSHKEY, &binding(PUSH, "secret"))
+		.await?;
+
+	let deleted = services.pusher.get_pusher(alice(), PUSHKEY).await;
+
+	assert!(deleted.is_err(), "the pusher holding the subscription is deleted");
+
+	Ok(())
+}
+
+fn with_device(mut row: JsonValue) -> JsonValue {
+	row["device_id"] = json!("BROWSER");
+	row
 }
 
 async fn authorization(services: &Services, url: &str, now: u64) -> Result<HeaderValue> {

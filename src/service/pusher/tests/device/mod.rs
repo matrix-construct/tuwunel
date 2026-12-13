@@ -482,7 +482,9 @@ async fn register_as(
 	services
 		.pusher
 		.set_pusher(user, device, &action)
-		.await
+		.await?;
+
+	Ok(())
 }
 
 fn delete_action() -> Result<PusherAction> {

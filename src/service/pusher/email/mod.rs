@@ -39,6 +39,7 @@ use tuwunel_core::{
 use tuwunel_database::{Deserialized, Interfix, Json};
 
 pub use self::evaluate::Outcome;
+use super::webpush::{Activation, same_binding};
 
 /// One email pusher: its user, and its pushkey.
 ///
@@ -93,16 +94,20 @@ enum Next {
 	Due(PusherKey),
 }
 
-/// A pusher row as stored: the posted action, and the device that posted it.
+/// A pusher row as stored: the posted action, the device that posted it, and a
+/// Web Push pusher's activation.
 ///
-/// The pusher readers decode the action and ignore the device, and the device
-/// reader ignores the action.
+/// The pusher readers decode the action and ignore the rest, and the device
+/// and activation readers read only their own keys.
 #[derive(Serialize)]
 struct StoredPusher<'a> {
 	#[serde(flatten)]
 	action: &'a PusherAction,
 
 	device_id: &'a DeviceId,
+
+	#[serde(flatten)]
+	activation: &'a Activation,
 }
 
 /// The wait after startup before evaluating the pushers that had work.
@@ -135,7 +140,13 @@ impl Default for Wakes {
 /// or cannot be read, keeps its cursor, so nothing it has yet to mail is
 /// skipped; a new one drops any room throttles left by an earlier pusher with
 /// its pushkey. Taking the lock for every kind orders the store against the
-/// worker deleting the pusher it replaces.
+/// worker deleting the pusher it replaces. A Web Push pusher's activation is
+/// decided under the lock too, and its token, when it awaits activation, is
+/// returned for the caller to push once the lock is released.
+///
+/// # Errors
+///
+/// The Web Push pusher it replaces cannot be read; nothing is written then.
 #[implement(super::Service)]
 pub(super) async fn put_pusher(
 	&self,
@@ -143,7 +154,7 @@ pub(super) async fn put_pusher(
 	device_id: &DeviceId,
 	pushkey: &str,
 	action: &PusherAction,
-) {
+) -> Result<Option<String>> {
 	let email = matches!(
 		action,
 		PusherAction::Post(data) if matches!(data.pusher.kind, PusherKind::Email(_))
@@ -159,7 +170,41 @@ pub(super) async fn put_pusher(
 		self.put_cursor(user_id, pushkey, cursor);
 	}
 
-	self.write_pusher(user_id, device_id, pushkey, action);
+	let activation = self.activation(user_id, pushkey, action).await?;
+
+	self.write_pusher(user_id, device_id, pushkey, action, &activation);
+
+	Ok(activation.token)
+}
+
+/// Checks under the sender's lock whether this registration can still evict.
+///
+/// An acknowledgement can consume the token before the activation push returns.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn current_registration(
+	&self,
+	sender: &UserId,
+	pusher: &Pusher,
+	token: Option<&str>,
+) -> bool {
+	let key = (sender, pusher.ids.pushkey.as_str());
+	let Ok(row) = self.db.senderkey_pusher.qry(&key).await else {
+		return false;
+	};
+
+	deserialize_from_slice(&row).is_ok_and(|posted: Posted| !posted.append)
+		&& deserialize_from_slice(&row).is_ok_and(|activation: Activation| {
+			activation.acked || token.is_some() && activation.token.as_deref() == token
+		})
+		&& deserialize_from_slice(&row).is_ok_and(|stored: Pusher| {
+			stored.ids.app_id == pusher.ids.app_id
+				&& stored
+					.kind
+					.web_push()
+					.zip(pusher.kind.web_push())
+					.is_some_and(|(a, b)| same_binding(a, b))
+		})
 }
 
 /// Writes a pusher's row with its pushkey's index row.
@@ -173,13 +218,14 @@ fn write_pusher(
 	device_id: &DeviceId,
 	pushkey: &str,
 	action: &PusherAction,
+	activation: &Activation,
 ) {
 	let mut txn = self.db.db.txn();
 
 	txn.put(
 		&self.db.senderkey_pusher,
 		(user_id, pushkey),
-		Json(StoredPusher { action, device_id }),
+		Json(StoredPusher { action, device_id, activation }),
 	);
 
 	txn.put_raw(&self.db.pushkeysender_pusher, (pushkey, user_id), []);
