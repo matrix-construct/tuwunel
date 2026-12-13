@@ -28,6 +28,9 @@ mod client;
 #[path = "../../tests/client/get.rs"]
 mod get;
 
+#[path = "../../tests/client/private_room.rs"]
+mod private_room;
+
 #[path = "../../tests/fixture/sign.rs"]
 mod sign;
 

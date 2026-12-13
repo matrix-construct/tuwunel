@@ -3,7 +3,6 @@
 use std::time::Instant;
 
 use futures::{TryFutureExt, TryStreamExt};
-use serde_json::json;
 use tuwunel_core::{
 	Result,
 	ruma::{
@@ -93,9 +92,7 @@ pub(crate) async fn quiet_client<'a>(
 pub(crate) async fn quiet_room<'a>(services: &'a Services, base: &'a str) -> Result<Quiet<'a>> {
 	let user_id = register(services, "quiet", QUIET_TOKEN).await?;
 	let client = Client { services, base, token: QUIET_TOKEN };
-	let room_id = client
-		.create_room(&json!({ "preset": "private_chat" }))
-		.await?;
+	let room_id = client.create_private_room().await?;
 
 	Ok(Quiet { client, user_id, room_id })
 }
