@@ -1,22 +1,27 @@
 #![cfg(test)]
 
-use reqwest::{Method, Response};
-use serde_json::{Value, json};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::json;
 use tuwunel_core::{
-	Result, err,
+	Result,
 	ruma::{RoomAliasId, RoomId, UserId},
 };
 use tuwunel_service::Services;
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
+	refused::refused,
 };
 
 mod appservice;
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 #[path = "client/membership.rs"]
 #[expect(dead_code, reason = "Only the self-action is used.")]
@@ -24,6 +29,9 @@ mod membership;
 
 #[path = "client/private_room.rs"]
 mod private_room;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 const ADMIN_TOKEN: &str = "room-alias-creation-policy-admin-token";
 const USER_TOKEN: &str = "room-alias-creation-policy-user-token";
@@ -59,19 +67,32 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let server_name = services.globals.server_name();
 
-	assert_status(create_alias(&user, &format!("ordinary:{server_name}"), &room_id).await?, 403)?;
-	assert_status(create_alias(&admin, &format!("admin:{server_name}"), &room_id).await?, 200)?;
-	assert_status(create_room_with_alias(&user, "ordinary_room").await?, 403)?;
-	assert_status(create_room_with_alias(&admin, "admin_room").await?, 200)?;
+	answered(
+		create_alias(&user, &format!("ordinary:{server_name}"), &room_id).await?,
+		StatusCode::FORBIDDEN,
+	)
+	.await?;
+
+	answered(
+		create_alias(&admin, &format!("admin:{server_name}"), &room_id).await?,
+		StatusCode::OK,
+	)
+	.await?;
+
+	answered(create_room_with_alias(&user, "ordinary_room").await?, StatusCode::FORBIDDEN)
+		.await?;
+
+	answered(create_room_with_alias(&admin, "admin_room").await?, StatusCode::OK).await?;
 
 	register_appservice(services, &BRIDGE).await?;
 
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
 
-	assert_status(
+	answered(
 		create_alias(&bridge, &format!("bridge_alias:{server_name}"), &room_id).await?,
-		200,
-	)?;
+		StatusCode::OK,
+	)
+	.await?;
 
 	removal_by_an_unjoined_admin(services, &admin, &user, &user_id).await?;
 	authority_of_a_departed_moderator(services, &admin, &user, &user_id).await
@@ -98,7 +119,14 @@ async fn removal_by_an_unjoined_admin(
 		.alias
 		.set_alias_by(&alias, &room_id, user_id)?;
 
-	assert_accepted(&delete_alias(admin, &name).await?)
+	delete_accepted(admin, &name).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn delete_accepted(client: &Client<'_>, alias: &str) -> Result {
+	let response = delete_alias(client, alias).await?;
+
+	answered(response, StatusCode::OK).await.map(drop)
 }
 
 /// A moderator acts on the room's alias and directory listing only while joined.
@@ -123,9 +151,9 @@ async fn authority_of_a_departed_moderator(
 
 	user.act(&room_id, "join").await?;
 	user.act(&room_id, "leave").await?;
-	assert_status(create_alias(admin, &name, &room_id).await?, 200)?;
-	assert_forbidden(delete_alias(user, &name).await?).await?;
-	assert_forbidden(publish(user, &room_id).await?).await?;
+	answered(create_alias(admin, &name, &room_id).await?, StatusCode::OK).await?;
+	refused(delete_alias(user, &name).await?, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+	refused(publish(user, &room_id).await?, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
 
 	assert_eq!(
 		services.alias.resolve_local_alias(&alias).await?,
@@ -134,23 +162,17 @@ async fn authority_of_a_departed_moderator(
 	);
 
 	user.act(&room_id, "join").await?;
-	assert_accepted(&publish(user, &room_id).await?)?;
-	assert_accepted(&delete_alias(user, &name).await?)
+	answered(publish(user, &room_id).await?, StatusCode::OK).await?;
+	delete_accepted(user, &name).await
 }
 
-async fn create_alias(client: &Client<'_>, alias: &str, room_id: &RoomId) -> Result<u16> {
-	Ok(client
-		.services
-		.client
-		.clients
-		.default
-		.put(client.url(&format!("directory/room/%23{alias}")))
-		.bearer_auth(client.token)
-		.json(&json!({ "room_id": room_id }))
-		.send()
-		.await?
-		.status()
-		.as_u16())
+#[tracing::instrument(level = "debug", skip_all)]
+async fn create_alias(client: &Client<'_>, alias: &str, room_id: &RoomId) -> Result<Response> {
+	let url = client.url(&format!("directory/room/%23{alias}"));
+
+	client
+		.request(Method::PUT, &url, &json!({ "room_id": room_id }))
+		.await
 }
 
 async fn delete_alias(client: &Client<'_>, alias: &str) -> Result<Response> {
@@ -169,31 +191,9 @@ async fn publish(client: &Client<'_>, room_id: &RoomId) -> Result<Response> {
 		.await
 }
 
-fn assert_accepted(response: &Response) -> Result {
-	assert_status(response.status().as_u16(), 200)
-}
-
-async fn assert_forbidden(response: Response) -> Result {
-	let status = response.status().as_u16();
-	let body: Value = response.json().await?;
-
-	assert_status(status, 403)?;
-	body["errcode"]
-		.eq("M_FORBIDDEN")
-		.then_some(())
-		.ok_or_else(|| err!("errcode was {}, expected M_FORBIDDEN", body["errcode"]))
-}
-
-fn assert_status(status: u16, expected: u16) -> Result {
-	(status == expected)
-		.then_some(())
-		.ok_or_else(|| err!("status was {status}, expected {expected}"))
-}
-
-async fn create_room_with_alias(client: &Client<'_>, alias_name: &str) -> Result<u16> {
-	Ok(client
+#[tracing::instrument(level = "debug", skip_all)]
+async fn create_room_with_alias(client: &Client<'_>, alias_name: &str) -> Result<Response> {
+	client
 		.post_url(&client.url("createRoom"), &json!({ "room_alias_name": alias_name }))
-		.await?
-		.status()
-		.as_u16())
+		.await
 }

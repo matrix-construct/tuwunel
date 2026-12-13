@@ -1,11 +1,12 @@
 #![cfg(test)]
 
-use reqwest::StatusCode;
-use serde_json::{Value, json};
-use tuwunel_core::{Result, err, ruma::UserId};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, from_str, json};
+use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_service::Services;
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
@@ -14,6 +15,9 @@ use self::{
 mod appservice;
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 const OWNER_TOKEN: &str = "profile-lookup-owner-access-token";
 const REQUESTER_TOKEN: &str = "profile-lookup-requester-access-token";
@@ -87,21 +91,12 @@ async fn assert_profile_field_status(
 
 async fn assert_status(client: &Client<'_>, path: &str, expected: StatusCode) -> Result {
 	let response = client
-		.services
-		.client
-		.clients
-		.default
-		.get(client.url(path))
-		.bearer_auth(client.token)
-		.send()
+		.request(Method::GET, &client.url(path), &json!({}))
 		.await?;
 
-	let status = response.status();
-	let body: Value = response.json().await?;
+	let body = answered(response, expected).await?;
 
-	if status != expected {
-		return Err(err!("{path} returned {status} with {body}, expected {expected}"));
-	}
+	from_str::<Value>(&body)?;
 
 	Ok(())
 }

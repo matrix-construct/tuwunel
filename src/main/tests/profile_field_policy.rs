@@ -9,6 +9,7 @@ use tuwunel_core::{
 use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, accepted, register},
 	fixture::boot,
@@ -23,6 +24,9 @@ mod appservice;
 mod client;
 
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 #[path = "client/get.rs"]
 mod get;
@@ -91,8 +95,8 @@ fn profile_writes_follow_the_policy() -> Result {
 async fn enabled(services: &Services, base: &str) -> Result {
 	let (user_id, client) = account(services, base, "profile_policy_user", USER_TOKEN).await?;
 
-	assert_field(&client, &user_id, &DISPLAYNAME, 200).await?;
-	assert_field(&client, &user_id, &AVATAR_URL, 200).await?;
+	assert_field(&client, &user_id, &DISPLAYNAME, StatusCode::OK).await?;
+	assert_field(&client, &user_id, &AVATAR_URL, StatusCode::OK).await?;
 
 	let both = json!({
 		DISPLAYNAME.name: DISPLAYNAME.value,
@@ -122,17 +126,21 @@ fn boot_disabled(blocked: &Field, open: &Field) -> Result {
 
 async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field) -> Result {
 	let (user_id, client) = account(services, base, "profile_policy_user", USER_TOKEN).await?;
-	let save_status = if blocked.on_account_page { 403 } else { 200 };
+	let save_status = if blocked.on_account_page {
+		StatusCode::FORBIDDEN
+	} else {
+		StatusCode::OK
+	};
 
-	assert_field(&client, &user_id, blocked, 403).await?;
-	assert_field(&client, &user_id, open, 200).await?;
+	assert_field(&client, &user_id, blocked, StatusCode::FORBIDDEN).await?;
+	assert_field(&client, &user_id, open, StatusCode::OK).await?;
 	assert_closed_replace(&client, &user_id, blocked).await?;
 
 	let (admin_id, admin) = account(services, base, "profile_policy_admin", ADMIN_TOKEN).await?;
 
 	services.admin.make_user_admin(&admin_id).await?;
 
-	assert_field(&admin, &admin_id, blocked, 200).await?;
+	assert_field(&admin, &admin_id, blocked, StatusCode::OK).await?;
 
 	let set_blocked = json!({ blocked.name: blocked.value });
 
@@ -140,7 +148,7 @@ async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field
 
 	if ACCOUNT_PAGE {
 		assert_page(services, base, &user_id, save_status).await?;
-		assert_page(services, base, &admin_id, 200).await?;
+		assert_page(services, base, &admin_id, StatusCode::OK).await?;
 	}
 
 	register_appservice(services, &BRIDGE).await?;
@@ -148,7 +156,7 @@ async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
 	let masquerade = format!("{}?user_id={user_id}", field_path(&user_id, blocked));
 
-	assert_field_at(&bridge, &masquerade, blocked, 200).await?;
+	assert_field_at(&bridge, &masquerade, blocked, StatusCode::OK).await?;
 
 	let masquerade = format!("{}?user_id={user_id}", profile_path(&user_id));
 
@@ -158,8 +166,8 @@ async fn disabled(services: &Services, base: &str, blocked: &Field, open: &Field
 async fn all_disabled(services: &Services, base: &str) -> Result {
 	let (user_id, client) = account(services, base, "profile_policy_user", USER_TOKEN).await?;
 
-	assert_field(&client, &user_id, &DISPLAYNAME, 403).await?;
-	assert_field(&client, &user_id, &AVATAR_URL, 403).await
+	assert_field(&client, &user_id, &DISPLAYNAME, StatusCode::FORBIDDEN).await?;
+	assert_field(&client, &user_id, &AVATAR_URL, StatusCode::FORBIDDEN).await
 }
 
 async fn account<'a>(
@@ -177,7 +185,7 @@ async fn assert_field(
 	client: &Client<'_>,
 	user_id: &UserId,
 	field: &Field,
-	status: u16,
+	status: StatusCode,
 ) -> Result {
 	assert_field_at(client, &field_path(user_id, field), field, status).await
 }
@@ -217,7 +225,7 @@ async fn assert_replace(client: &Client<'_>, path: &str, profile: &Value) -> Res
 		.request(Method::PUT, &client.url(path), profile)
 		.await?;
 
-	assert_status(replaced.status().as_u16(), 200)
+	answered(replaced, StatusCode::OK).await.map(drop)
 }
 
 async fn assert_replace_refused(client: &Client<'_>, path: &str, profile: &Value) -> Result {
@@ -252,21 +260,26 @@ fn field_path(user_id: &UserId, field: &Field) -> String {
 	format!("profile/{user_id}/{}", field.name)
 }
 
-async fn assert_field_at(client: &Client<'_>, path: &str, field: &Field, status: u16) -> Result {
-	assert_capability(client, field, status == 200).await?;
+async fn assert_field_at(
+	client: &Client<'_>,
+	path: &str,
+	field: &Field,
+	status: StatusCode,
+) -> Result {
+	assert_capability(client, field, status == StatusCode::OK).await?;
 
 	let url = client.url(path);
 	let body = json!({ field.name: field.value });
 
 	let set = client.request(Method::PUT, &url, &body).await?;
 
-	assert_status(set.status().as_u16(), status)?;
+	answered(set, status).await?;
 
 	let clear = client
 		.request(Method::DELETE, &url, &json!({}))
 		.await?;
 
-	assert_status(clear.status().as_u16(), status)
+	answered(clear, status).await.map(drop)
 }
 
 async fn assert_capability(client: &Client<'_>, field: &Field, expected: bool) -> Result {
@@ -302,8 +315,13 @@ async fn assert_capability(client: &Client<'_>, field: &Field, expected: bool) -
 /// name spells two of the page's placeholders, which the page must show as
 /// written. A refused save consumes the login token like an accepted one, so
 /// each call mints its own.
-async fn assert_page(services: &Services, base: &str, user_id: &UserId, status: u16) -> Result {
-	let editable = status == 200;
+async fn assert_page(
+	services: &Services,
+	base: &str,
+	user_id: &UserId,
+	status: StatusCode,
+) -> Result {
+	let editable = status == StatusCode::OK;
 	let token = format!("profile-field-policy-page-token-{}", user_id.localpart());
 	let _expires_in =
 		services
@@ -341,7 +359,7 @@ async fn assert_page(services: &Services, base: &str, user_id: &UserId, status: 
 	let save = [open[0], open[1], ("displayname", PAGE_DISPLAYNAME)];
 	let saved = http.post(&url).form(&save).send().await?;
 
-	assert_status(saved.status().as_u16(), status)?;
+	answered(saved, status).await?;
 
 	let after = services.profile.displayname(user_id).await.ok();
 	let expected = if editable {
@@ -354,14 +372,6 @@ async fn assert_page(services: &Services, base: &str, user_id: &UserId, status: 
 		return Err!(
 			"{user_id}'s display name was {after:?} after the page, expected {expected:?}"
 		);
-	}
-
-	Ok(())
-}
-
-fn assert_status(status: u16, expected: u16) -> Result {
-	if status != expected {
-		return Err!("status was {status}, expected {expected}");
 	}
 
 	Ok(())

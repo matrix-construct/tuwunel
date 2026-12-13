@@ -22,6 +22,9 @@ mod fixture;
 #[path = "client/admin_api.rs"]
 mod admin_api;
 
+#[path = "client/answered.rs"]
+mod answered;
+
 #[path = "client/event.rs"]
 mod event;
 

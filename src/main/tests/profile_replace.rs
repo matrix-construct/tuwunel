@@ -31,6 +31,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/answered.rs"]
+mod answered;
+
 #[path = "client/get.rs"]
 mod get;
 

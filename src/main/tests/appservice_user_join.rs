@@ -1,8 +1,9 @@
 #![cfg(test)]
 
+use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result, err,
+	Result,
 	ruma::{OwnedUserId, RoomId, UserId},
 };
 use tuwunel_service::{
@@ -11,6 +12,7 @@ use tuwunel_service::{
 };
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, field, register},
 	fixture::boot,
@@ -21,6 +23,9 @@ mod appservice;
 mod available;
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 #[path = "client/get.rs"]
 mod get;
@@ -91,8 +96,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		}))
 		.await?;
 
-	expect_status(join(&guest, &room_id).await?, 403)?;
-	expect_status(join(&bot, &room_id).await?, 200)?;
+	answered(join(&guest, &room_id).await?, StatusCode::FORBIDDEN).await?;
+	answered(join(&bot, &room_id).await?, StatusCode::OK).await?;
 
 	assert!(!is_guest(&bot).await?, "whoami calls the appservice user a guest");
 	assert!(is_guest(&guest).await?, "whoami no longer reports the guest");
@@ -135,18 +140,11 @@ async fn register_guest(
 	Ok(user_id)
 }
 
-async fn join(client: &Client<'_>, room_id: &RoomId) -> Result<u16> {
+#[tracing::instrument(level = "debug", skip_all)]
+async fn join(client: &Client<'_>, room_id: &RoomId) -> Result<Response> {
 	let url = client.url(&format!("rooms/{room_id}/join"));
-	let response = client.post_url(&url, &json!({})).await?;
 
-	Ok(response.status().as_u16())
-}
-
-fn expect_status(status: u16, expected: u16) -> Result {
-	status
-		.eq(&expected)
-		.then_some(())
-		.ok_or_else(|| err!("status was {status}, expected {expected}"))
+	client.post_url(&url, &json!({})).await
 }
 
 async fn is_guest(client: &Client<'_>) -> Result<bool> {

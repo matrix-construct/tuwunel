@@ -45,6 +45,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/answered.rs"]
+mod answered;
+
 #[expect(dead_code, reason = "Only the raw GET is used.")]
 #[path = "client/get.rs"]
 mod get;

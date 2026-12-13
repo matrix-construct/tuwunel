@@ -14,6 +14,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/answered.rs"]
+mod answered;
+
 #[path = "client/refused.rs"]
 mod refused;
 

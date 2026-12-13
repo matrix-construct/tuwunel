@@ -1,14 +1,15 @@
 #![cfg(test)]
 
+use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, err,
 	ruma::{OwnedUserId, RoomId},
-	utils::BoolExt,
 };
 use tuwunel_service::Services;
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, field, register},
 	fixture::boot,
@@ -18,6 +19,9 @@ use self::{
 mod appservice;
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 #[path = "client/get.rs"]
 mod get;
@@ -81,7 +85,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	// The bot is only invited, so the appservice has no user in the room yet.
-	expect_status(joined_members(&bridge, &room_id).await?, 403)?;
+	forbidden(&bridge, &room_id).await?;
 
 	bot.act(&room_id, "join").await?;
 
@@ -98,23 +102,25 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert!(joined.contains_key(bot_id.as_str()), "the bot is missing: {members}");
 	assert_eq!(joined.len(), 2, "unexpected members: {members}");
 
-	expect_status(joined_members(&outsider, &room_id).await?, 403)?;
+	forbidden(&outsider, &room_id).await?;
 	bot.act(&room_id, "leave").await?;
-	expect_status(joined_members(&bridge, &room_id).await?, 403)?;
+	forbidden(&bridge, &room_id).await?;
 
 	Ok(())
 }
 
-async fn joined_members(client: &Client<'_>, room_id: &RoomId) -> Result<u16> {
-	let url = client.url(&room_path(room_id, "joined_members"));
-	let response = client.get_url(&url).await?;
+#[tracing::instrument(level = "debug", skip_all)]
+async fn forbidden(client: &Client<'_>, room_id: &RoomId) -> Result {
+	let response = joined_members(client, room_id).await?;
 
-	Ok(response.status().as_u16())
+	answered(response, StatusCode::FORBIDDEN)
+		.await
+		.map(drop)
 }
 
-fn expect_status(status: u16, expected: u16) -> Result {
-	status
-		.eq(&expected)
-		.into_option()
-		.ok_or_else(|| err!("status was {status}, expected {expected}"))
+#[tracing::instrument(level = "debug", skip_all)]
+async fn joined_members(client: &Client<'_>, room_id: &RoomId) -> Result<Response> {
+	let url = client.url(&room_path(room_id, "joined_members"));
+
+	client.get_url(&url).await
 }
