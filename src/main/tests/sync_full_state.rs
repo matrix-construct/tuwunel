@@ -1,10 +1,8 @@
 #![cfg(test)]
 
-use std::{iter::once, net::TcpListener};
+use std::iter::once;
 
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{RoomId, UserId},
@@ -12,11 +10,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, field, register, wait_until_ready},
+	client::{Client, field, register},
+	fixture::boot,
 	query::query_path,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/query.rs"]
 mod query;
@@ -35,45 +35,9 @@ const EMPTY_TIMELINE: &str = r#"{"room":{"timeline":{"limit":0}}}"#;
 
 // Full-state responses carry quiet rooms even when the timeline is empty.
 #[test]
-fn full_state_includes_quiet_joined_rooms() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
-}
+fn full_state_includes_quiet_joined_rooms() -> Result { boot("sync-full-state", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user = register(services, "fullstate", ACCESS_TOKEN).await?;
 	let client = Client { services, base, token: ACCESS_TOKEN };
 	let plain = client.create_private_room().await?;

@@ -1,10 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{UserId, profile::ProfileFieldName},
@@ -13,13 +9,17 @@ use tuwunel_core::{
 use tuwunel_database::Json;
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register},
+	fixture::boot,
+};
 
 #[expect(
 	dead_code,
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+mod fixture;
 
 mod sliding_sync;
 
@@ -65,48 +65,15 @@ enum Extension {
 /// for, gets the whole profile on that round.
 #[test]
 fn seeds_the_whole_own_profile() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
+	boot(
+		"sync-v5-profiles-own-base",
 		// A presence ping would advance the count between the late rounds.
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+		["presence.allow_local=false", "presence.allow_outgoing=false"],
+		exercise,
+	)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = register(services, "profileowner", TOKEN).await?;
 	let owner = Client { services, base, token: TOKEN };
 

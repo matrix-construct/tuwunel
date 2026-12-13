@@ -1,10 +1,8 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener, time::Duration};
+use std::time::Duration;
 
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{EventId, OwnedEventId, RoomId, UserId},
@@ -13,11 +11,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, field, poll_until, register, wait_until_ready},
+	client::{Client, field, poll_until, register},
+	fixture::boot,
 	sync::joined_room,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/get.rs"]
 mod get;
@@ -49,49 +49,10 @@ const SENDER_TOKEN: &str = "sync-busy-round-zero-counts-sender-token";
 /// cursor whether or not the timeline is empty.
 #[test]
 fn busy_round_reports_the_zeroed_notification_count() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("sync-busy-round");
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("sync-busy-round", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let reader_id = register(services, "busyroundreader", READER_TOKEN).await?;
 
 	register(services, "busyroundsender", SENDER_TOKEN).await?;

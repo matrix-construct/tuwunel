@@ -1,10 +1,8 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener, time::Duration};
+use std::time::Duration;
 
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{RoomId, UserId},
@@ -12,9 +10,13 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, poll_until, register, wait_until_ready};
+use self::{
+	client::{Client, poll_until, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 #[path = "client/get.rs"]
 mod get;
@@ -35,49 +37,10 @@ const INVITEE_TOKEN: &str = "invite-ignored-user-invitee-token";
 /// recipient can neither see nor recover.
 #[test]
 fn an_ignored_invite_is_stored_and_surfaces_on_un_ignore() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("invite-ignored");
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("invite-ignored", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let inviter_id = register(services, "ignoredinviter", INVITER_TOKEN).await?;
 	let invitee_id = register(services, "ignoredinvitee", INVITEE_TOKEN).await?;
 

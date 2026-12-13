@@ -1,10 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err, implement,
 	ruma::{EventId, OwnedEventId, RoomId},
@@ -12,9 +8,13 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 #[path = "client/event.rs"]
 mod event;
@@ -39,45 +39,10 @@ const VISIBLE_TOKEN: &str = "threads-ignored-replies-visible-token";
 
 #[test]
 fn threads_retain_roots_when_every_reply_is_ignored() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("rooms.relations.bundle_edits=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("threads-ignored-replies", ["rooms.relations.bundle_edits=true"], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let reader_id = register(services, "threadsreader", READER_TOKEN).await?;
 	let ignored_id = register(services, "threadsignored", IGNORED_TOKEN).await?;
 

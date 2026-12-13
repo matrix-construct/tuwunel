@@ -1,12 +1,9 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
 use futures::{future::join, pin_mut, poll};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, from_value, json};
 use tokio::task::{JoinSet, consume_budget, coop::has_budget_remaining};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{
@@ -19,13 +16,17 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::client::{Client, field, wait_until_ready};
+use self::{
+	client::{Client, field},
+	fixture::boot,
+};
 
 #[expect(
 	dead_code,
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+mod fixture;
 
 const LOCALPART: &str = "keyholder";
 const PASSWORD: &str = "device-key-removal-password";
@@ -38,49 +39,9 @@ const DEVICE: &str = "REMOVEDKEYS";
 /// device's keys, and a device ID naming one of the user's cross-signing keys
 /// must be refused at login rather than overwrite the signing row.
 #[test]
-fn device_removal_drops_its_identity_keys() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = Args::test_database_path("device-key-removal");
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
-}
+fn device_removal_drops_its_identity_keys() -> Result { boot("device-key-removal", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = UserId::parse_with_server_name(LOCALPART, services.globals.server_name())?;
 
 	services

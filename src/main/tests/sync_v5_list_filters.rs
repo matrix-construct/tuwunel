@@ -1,11 +1,10 @@
 #![cfg(test)]
 
-use std::{collections::BTreeSet, fs::remove_dir_all, net::TcpListener, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 
 use futures::future::join;
 use serde_json::{Value, json};
 use tokio::time::sleep;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{RoomId, UserId},
@@ -14,11 +13,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, field, register, wait_until_ready},
+	client::{Client, field, register},
+	fixture::boot,
 	lists::{expect_count, list},
 };
 
 mod client;
+mod fixture;
 mod sliding_sync;
 
 #[path = "sliding_sync/lists.rs"]
@@ -60,50 +61,10 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// answers from the same source.
 #[test]
 fn list_filters_partition_rooms_by_dm_and_tag() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("sync-v5-filters");
-
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port);
-
-	args.option.extend(["listening=true".to_owned()]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("sync-v5-filters", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let alice_id = register(services, "syncvfiveralice", ALICE_TOKEN).await?;
 	let bob_id = register(services, "syncvfiverbob", BOB_TOKEN).await?;
 

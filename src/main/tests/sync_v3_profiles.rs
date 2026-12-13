@@ -1,11 +1,10 @@
 #![cfg(test)]
 
-use std::{borrow::Cow, net::TcpListener};
+use std::borrow::Cow;
 
-use futures::{TryStreamExt, future::join};
+use futures::TryStreamExt;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{UserId, profile::ProfileFieldName},
@@ -14,11 +13,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, field, register, wait_until_ready},
+	client::{Client, field, register},
+	fixture::boot,
 	query::query_path,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/query.rs"]
 mod query;
@@ -54,48 +55,15 @@ const POLL_TIMEOUT: u64 = 1_500;
 /// enforcing current visibility and failing unreadable updates without a token.
 #[test]
 fn serves_filtered_profile_updates() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
+	boot(
+		"sync-v3-profiles",
 		// A presence ping would fill a round this test expects to find empty.
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+		["presence.allow_local=false", "presence.allow_outgoing=false"],
+		exercise,
+	)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let owner_id = register(services, "profileowner", OWNER_TOKEN).await?;
 	let peer_id = register(services, "profilepeer", PEER_TOKEN).await?;
 	let owner = Client { services, base, token: OWNER_TOKEN };

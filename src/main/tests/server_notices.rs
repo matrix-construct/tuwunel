@@ -1,10 +1,8 @@
 #![cfg(test)]
-use std::{fs::remove_dir_all, net::TcpListener, pin::pin};
+use std::pin::pin;
 
-use futures::{FutureExt, future::join};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{EventId, TransactionId, UserId},
@@ -13,12 +11,14 @@ use tuwunel_matrix::Event;
 use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
-	client::{Client, field, register, wait_until_ready},
+	client::{Client, field, register},
+	fixture::boot,
 	latest::latest,
 	wait::waiting,
 };
 
 mod client;
+mod fixture;
 
 #[path = "fixture/latest.rs"]
 mod latest;
@@ -50,50 +50,14 @@ const FRESH_TOKEN: &str = "server-notices-fresh-access-token-1";
 /// marker stands apart.
 #[test]
 fn authorization_and_notice_membership() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let database = Args::test_database_path("server-notices");
+	let options = [
+		"admin.room.create=true",
+		"admin.room.tag=\"u.admin-room\"",
+		"registration.grant_admin_to_first_user=false",
+		"registration.shared_secret=\"notices-test\"",
+	];
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&database)
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("admin.room.create=true")
-		.with_option("admin.room.tag=\"u.admin-room\"")
-		.with_option("registration.grant_admin_to_first_user=false")
-		.with_option("registration.shared_secret=\"notices-test\"");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base)
-				.boxed_local() // Layout cut for the local-only boot fixture.
-				.await;
-
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (running, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		running?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(database).ok();
-
-	result
+	boot("server-notices", options, exercise)
 }
 
 /// Establish distinct administrator and ordinary-user credentials.
@@ -101,7 +65,6 @@ fn authorization_and_notice_membership() -> Result {
 /// Omitting the identity setting also exercises legacy `conduit` construction
 /// and notice markers with the default server user.
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
 	assert_eq!(services.globals.server_user.localpart(), "conduit");
 
 	let admin = register(services, "notice-admin", ADMIN_TOKEN).await?;

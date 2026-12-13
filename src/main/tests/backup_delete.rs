@@ -1,11 +1,9 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, iter::once, net::TcpListener};
+use std::iter::once;
 
-use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{
@@ -17,55 +15,22 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 const ACCESS_TOKEN: &str = "backup-delete-test-access-token-00";
 
 #[test]
 fn backup_delete_validates_metadata_and_advances_etags() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = Args::test_database_path("backup-delete");
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise_task = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise_task).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	drop(remove_dir_all(&db_path));
-
-	result
+	boot("backup-delete", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = register(services, "backup_delete", ACCESS_TOKEN).await?;
 	let user: &UserId = &user_id;
 	let client = Client { services, base, token: ACCESS_TOKEN };

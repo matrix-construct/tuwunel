@@ -1,20 +1,21 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::{TryStreamExt, future::join};
+use futures::TryStreamExt;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, implement,
 	ruma::{RoomId, UserId, profile::ProfileFieldName},
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 mod sliding_sync;
 
 #[path = "client/put.rs"]
@@ -39,48 +40,17 @@ enum Selection {
 
 #[test]
 fn serves_visible_profiles_without_acknowledging_failures() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false")
-		.with_option("profile.max_fields_per_request=2");
+	let options = [
+		"presence.allow_local=false",
+		"presence.allow_outgoing=false",
+		"profile.max_fields_per_request=2",
+	];
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("sync-v5-profiles", options, exercise)
 }
 
 #[tracing::instrument(level = "trace", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let owner_id = register(services, "slidingowner", OWNER_TOKEN).await?;
 	let peer_id = register(services, "slidingpeer", PEER_TOKEN).await?;
 	let owner = Client { services, base, token: OWNER_TOKEN };

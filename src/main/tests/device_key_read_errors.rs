@@ -1,11 +1,7 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
-use futures::future::join;
 use reqwest::{Response, StatusCode};
 use serde_json::{Map, Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{
@@ -18,13 +14,14 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::client::{Client, wait_until_ready};
+use self::{client::Client, fixture::boot};
 
 #[expect(
 	dead_code,
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+mod fixture;
 
 const ACCESS_TOKEN: &str = "device-key-read-errors-test-access-token";
 const DEVICE: &str = "READERRORS";
@@ -33,48 +30,10 @@ const DEVICE: &str = "READERRORS";
 /// one without disturbing the existing exact-copy retry behavior.
 #[test]
 fn device_key_read_errors_preserve_stored_bytes() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = Args::test_database_path("device-key-read-errors");
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("device-key-read-errors", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = UserId::parse_with_server_name("keyreader", services.globals.server_name())?;
 	let device_id = device_id!(DEVICE);
 	services

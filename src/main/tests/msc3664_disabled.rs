@@ -1,18 +1,17 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
 use serde_json::json;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, utils::BoolExt};
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, register, wait_until_ready},
+	client::{Client, register},
+	fixture::boot,
 	msc3664::{CONDITION_KIND, highlighted, notified, public_room},
 };
 
 mod client;
+mod fixture;
 mod msc3664;
 
 #[expect(dead_code)] // Only the event PUT is used from the event add-on.
@@ -43,51 +42,9 @@ const READER_TOKEN: &str = "msc3664-disabled-reader-access-token";
 /// rather than a restatement of that default rule: it drives the same rule
 /// shape with the option set and requires it to notify.
 #[test]
-fn related_event_match_is_inert_by_default() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("msc3664-disabled");
-
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port);
-
-	args.option.extend(["listening=true".to_owned()]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = tokio::join!(async_run(&server), exercise);
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
-}
+fn related_event_match_is_inert_by_default() -> Result { boot("msc3664-disabled", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	if services.config.push.msc3664_related_event_match {
 		return Err!("push.msc3664_related_event_match must default to off");
 	}

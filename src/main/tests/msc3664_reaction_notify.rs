@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -19,11 +16,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, register, wait_until_ready},
+	client::{Client, register},
+	fixture::boot,
 	msc3664::{CONDITION_KIND, highlighted, notified, public_room},
 };
 
 mod client;
+mod fixture;
 mod msc3664;
 
 #[expect(dead_code)] // Only the event PUT is used from the event add-on.
@@ -55,50 +54,10 @@ const READER_TOKEN: &str = "msc3664-related-event-match-reader-token";
 /// rule shape matches nothing while the option is unset.
 #[test]
 fn reaction_to_my_message_notifies_me() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("msc3664-reaction");
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("push.msc3664_related_event_match=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = tokio::join!(async_run(&server), exercise);
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("msc3664-reaction", ["push.msc3664_related_event_match=true"], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let author = register(services, "msc3664author", AUTHOR_TOKEN).await?;
 
 	register(services, "msc3664reader", READER_TOKEN).await?;

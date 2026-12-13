@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
+use std::{future::Ready, net::TcpListener, panic::catch_unwind};
 
 use insta::{assert_debug_snapshot, with_settings};
 use reqwest::StatusCode;
@@ -52,6 +52,25 @@ fn smoke() -> Result {
 		assert_debug_snapshot!(result);
 		result
 	})
+}
+
+#[test]
+fn boot_removes_database_on_unwind() -> Result {
+	let name = "boot-unwind";
+	let path = Args::test_database_path(name);
+	let options = ["logging.enable=false", POOL_CAP];
+	let panic = catch_unwind(|| -> Result {
+		boot(name, options, |_: &Services, _: &str| -> Ready<Result> {
+			assert!(path.is_dir());
+			panic!("unwind the boot exercise");
+		})
+	})
+	.expect_err("boot exercise did not panic");
+
+	assert_eq!(panic.downcast_ref::<&str>(), Some(&"unwind the boot exercise"));
+	assert!(!path.try_exists()?);
+
+	Ok(())
 }
 
 /// An inbound federation request and a client request needing outbound

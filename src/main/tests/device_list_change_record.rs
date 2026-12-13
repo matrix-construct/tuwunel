@@ -1,11 +1,8 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::{TryStreamExt, future::join};
+use futures::TryStreamExt;
 use reqwest::Method;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{UserId, device_id},
@@ -15,56 +12,31 @@ use tuwunel_service::{
 	users::DeviceListChange::{CrossSigning, Deleted, Device, Resync},
 };
 
-use self::client::{Client, field, wait_until_ready};
+use self::{
+	client::{Client, field},
+	fixture::boot,
+};
 
 #[expect(
 	dead_code,
 	reason = "shared client helpers serve sibling integration tests"
 )]
 mod client;
+mod fixture;
 
 #[test]
 fn records_follow_the_device_lifecycle() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("registration.enable=true")
-		.with_option(
-			"registration.\
-			 yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse=true",
-		);
+	let options = [
+		"registration.enable=true",
+		"registration.\
+		 yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse=true",
+	];
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run?;
-		outcome
-	})
+	boot("device-list-change-record", options, exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let client = Client { services, base, token: "" };
 	let registration = json!({"username": "record", "password": "record-password",
 		"device_id": "RECORD", "auth": {"type": "m.login.dummy"}});

@@ -1,11 +1,7 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
-use futures::future::join;
 use reqwest::{Response, StatusCode, Url};
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
@@ -17,12 +13,14 @@ use tuwunel_matrix::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, accepted, field, register, wait_until_ready},
+	client::{Client, accepted, field, register},
+	fixture::boot,
 	query::query_path,
 	sync::joined_room,
 };
 
 mod client;
+mod fixture;
 mod sliding_sync;
 
 #[path = "client/query.rs"]
@@ -61,47 +59,9 @@ const TIMELINE_FILTER: &str = r#"{"room":{"timeline":{"limit":1}}}"#;
 /// assert which events each page serves and the token it mints; one checks
 /// that a malformed token is refused.
 #[test]
-fn messages_respect_pagination_bounds() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = Args::test_database_path("pagination-bounds");
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
-}
+fn messages_respect_pagination_bounds() -> Result { boot("pagination-bounds", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
 	register(services, "pagination", ACCESS_TOKEN).await?;
 
 	invalid_tokens(services, base).await?;

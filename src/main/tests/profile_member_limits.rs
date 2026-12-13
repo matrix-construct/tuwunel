@@ -1,11 +1,7 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{OwnedRoomId, RoomId, UserId},
@@ -14,11 +10,13 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, accepted, field, register, wait_until_ready},
+	client::{Client, accepted, field, register},
+	fixture::boot,
 	refused::refused,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/answered.rs"]
 mod answered;
@@ -50,46 +48,11 @@ type Expectation<'a> = (&'a str, Option<&'a Value>);
 /// and in every room.
 #[test]
 fn profile_and_member_writes_are_bounded() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("profile-member-limits", [], exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = register(services, "memberlimits", TOKEN).await?;
 	let owner = Client { services, base, token: TOKEN };
 

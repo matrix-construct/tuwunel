@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod client;
+mod fixture;
 
 #[path = "client/event.rs"]
 mod event;
@@ -8,59 +9,31 @@ mod event;
 #[path = "client/put.rs"]
 mod put;
 
-use std::net::TcpListener;
-
-use futures::{TryFutureExt, future::join};
+use futures::TryFutureExt;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{EventId, OwnedEventId, RoomId, UserId, event_id},
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register},
+	fixture::boot,
+};
 
 const TOKEN: &str = "private-receipt-room-regression-token";
 
 #[test]
 fn private_receipts_reject_events_from_another_room() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = foreign_room_receipts(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run.and(outcome)
-	});
-
-	drop(runtime);
-	result
+	boot(
+		"private-receipt-room",
+		["presence.allow_local=false", "presence.allow_outgoing=false"],
+		foreign_room_receipts,
+	)
 }
 
 async fn foreign_room_receipts(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
 	let user = register(services, "receiptroom", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };
 	let room = client.create_room(&json!({})).await?;

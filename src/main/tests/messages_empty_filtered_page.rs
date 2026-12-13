@@ -1,20 +1,18 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener};
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Result, ruma::events::TimelineEventType};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, register, wait_until_ready},
+	client::{Client, register},
+	fixture::boot,
 	query::query_path,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/query.rs"]
 mod query;
@@ -32,49 +30,10 @@ const EXCLUDED_FILTER: &str = r#"{"types":["com.example.never"]}"#;
 /// tail, a fully filtered tail, and a failed backfill at that edge.
 #[test]
 fn exhausted_backward_page_uses_scanned_edge() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("messages-empty-page");
-
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port);
-
-	args.option.extend(["listening=true".to_owned()]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("messages-empty-page", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
 	register(services, "messagesemptypage", ACCESS_TOKEN).await?;
 
 	let client = Client { services, base, token: ACCESS_TOKEN };

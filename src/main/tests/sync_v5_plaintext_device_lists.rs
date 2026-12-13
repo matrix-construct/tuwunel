@@ -1,21 +1,19 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Result, ruma::RoomId, utils::BoolExt};
 use tuwunel_service::Services;
 
 use self::{
 	account::account,
-	client::{field, wait_until_ready},
+	client::field,
 	device_lists::{device_list_changed, e2ee_device_lists},
+	fixture::boot,
 	require::require,
 };
 
 mod client;
+mod fixture;
 mod sliding_sync;
 
 #[path = "client/account.rs"]
@@ -52,45 +50,10 @@ const SENDER_TOKEN: &str = "sync-v5-plaintext-device-lists-sender-token";
 /// member, while the room turning on encryption must list them.
 #[test]
 fn plaintext_state_changes_do_not_burst_device_lists() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("sync-v5-plaintext-device-lists", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let (_, reader) = account(services, base, "plaintextreader", READER_TOKEN).await?;
 	let (sender_id, sender) = account(services, base, "plaintextsender", SENDER_TOKEN).await?;
 

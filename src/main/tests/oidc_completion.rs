@@ -5,6 +5,7 @@
 	reason = "Only listener readiness is shared with the client API harness."
 )]
 mod client;
+mod fixture;
 
 #[path = "oidc_completion/browser_session.rs"]
 mod browser_session;
@@ -14,7 +15,6 @@ mod session_selection;
 
 use std::{
 	iter::{once, repeat_n},
-	net::TcpListener,
 	time::Duration,
 };
 
@@ -31,7 +31,6 @@ use reqwest::{
 use serde_json::{Value, from_value, json};
 use serde_urlencoded::from_str;
 use tokio::task::{JoinSet, consume_budget, coop::has_budget_remaining};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Config, Result, itertools::Itertools, ruma::UserId, utils::IterStream};
 use tuwunel_service::{
 	Services,
@@ -40,8 +39,7 @@ use tuwunel_service::{
 };
 
 use self::{
-	browser_session::browser_session, client::wait_until_ready,
-	session_selection::session_selection,
+	browser_session::browser_session, fixture::boot, session_selection::session_selection,
 };
 
 struct Case<'a> {
@@ -61,73 +59,50 @@ const STATE: &str = "state&<quoted>\"'";
 
 #[test]
 fn native_completion_ends_form_navigation() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("http.ip_source=\"x_real_ip\"")
-		.with_option("well_known.client=\"https://localhost\"")
-		.with_option("registration.enable=true")
-		.with_option(format!("registration.token=\"{REGISTRATION_TOKEN}\""))
-		.with_option("authentication.oidc.native_auth=true")
-		.with_option("authentication.oidc.require_pkce=false")
-		.with_option("authentication.oidc.require_client_approval=true")
-		.with_option("authentication.oidc.rc_per_second=0")
-		.with_option("authentication.refresh_token.reuse_grace=3600")
-		.with_option("rate_limiting.login.account.burst_count=1000")
-		.with_option("rate_limiting.login.address.burst_count=1000")
-		.with_option("rate_limiting.login.failed.burst_count=3")
-		.with_option("rate_limiting.login.failed.per_second=0.000001")
-		.with_option(
+	let providers = [("first", "First SSO"), ("second", "Second SSO")]
+		.into_iter()
+		.flat_map(provider);
+
+	let options: Vec<_> = [
+		"http.ip_source=\"x_real_ip\"".to_owned(),
+		"well_known.client=\"https://localhost\"".to_owned(),
+		"registration.enable=true".to_owned(),
+		format!("registration.token=\"{REGISTRATION_TOKEN}\""),
+		"authentication.oidc.native_auth=true".to_owned(),
+		"authentication.oidc.require_pkce=false".to_owned(),
+		"authentication.oidc.require_client_approval=true".to_owned(),
+		"authentication.oidc.rc_per_second=0".to_owned(),
+		"authentication.refresh_token.reuse_grace=3600".to_owned(),
+		"rate_limiting.login.account.burst_count=1000".to_owned(),
+		"rate_limiting.login.address.burst_count=1000".to_owned(),
+		"rate_limiting.login.failed.burst_count=3".to_owned(),
+		"rate_limiting.login.failed.per_second=0.000001".to_owned(),
+		String::from(
 			"authentication.oidc.registration_allowed_redirect_hosts=[\"trusted.example\",\"127.\
 			 0.0.1\"]",
-		)
-		.with_option("authentication.oidc.approved_redirect_hosts=[\"approved.example\"]");
+		),
+		"authentication.oidc.approved_redirect_hosts=[\"approved.example\"]".to_owned(),
+	]
+	.into_iter()
+	.chain(providers)
+	.collect();
 
-	let args = [("first", "First SSO"), ("second", "Second SSO")]
-		.into_iter()
-		.fold(args, with_provider);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run?;
-
-		outcome
-	})
+	boot("oidc-completion", options.iter().map(String::as_str), exercise)
 }
 
-fn with_provider(args: Args, (brand, name): (&str, &str)) -> Args {
+fn provider((brand, name): (&str, &str)) -> [String; 5] {
 	let option = |key: &str, value: &str| format!("identity_provider.{brand}.{key}=\"{value}\"");
 
-	args.with_option(option("client_id", &format!("{brand}-idp")))
-		.with_option(option("client_secret", "test-secret"))
-		.with_option(option("brand", brand))
-		.with_option(option("name", name))
-		.with_option(option("issuer_url", &format!("https://{brand}.invalid")))
+	[
+		option("client_id", &format!("{brand}-idp")),
+		option("client_secret", "test-secret"),
+		option("brand", brand),
+		option("name", name),
+		option("issuer_url", &format!("https://{brand}.invalid")),
+	]
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user = UserId::parse_with_server_name(USERNAME, services.globals.server_name())?;
 
 	services

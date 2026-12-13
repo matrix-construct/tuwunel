@@ -1,10 +1,8 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener, path::PathBuf, time::Duration};
+use std::time::Duration;
 
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err, implement,
 	ruma::{EventId, OwnedEventId, RoomId, UserId},
@@ -12,9 +10,13 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, poll_until, register, wait_until_ready};
+use self::{
+	client::{Client, poll_until, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 #[path = "client/get.rs"]
 mod get;
@@ -33,55 +35,12 @@ const COUNT_DEADLINE: Duration = Duration::from_secs(5);
 const READER_TOKEN: &str = "thread-root-receipt-reader-token";
 const SENDER_TOKEN: &str = "thread-root-receipt-sender-token";
 
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 #[test]
 fn thread_root_receipt_preserves_unread_replies() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = DatabasePath(Args::test_database_path("thread-root-receipt"));
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path.0)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("thread-root-receipt", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let reader_id = register(services, "threadrootreader", READER_TOKEN).await?;
 
 	register(services, "threadrootsender", SENDER_TOKEN).await?;

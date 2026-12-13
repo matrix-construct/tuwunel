@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-use std::{
-	collections::BTreeMap, fs::remove_dir_all, iter::once, net::TcpListener, pin::Pin,
-	task::Poll, time::Duration,
-};
+use std::{collections::BTreeMap, iter::once, pin::Pin, task::Poll, time::Duration};
 
 use futures::{
 	Stream, StreamExt,
@@ -14,7 +11,6 @@ use futures::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Error, Result,
 	ruma::{
@@ -27,9 +23,13 @@ use tuwunel_core::{
 use tuwunel_database::Json;
 use tuwunel_service::Services;
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 const ACCESS_TOKEN: &str = "backup-put-race-access-token-00000000";
 const DELETE_TOKEN: &str = "backup-put-race-delete-token-00000000";
@@ -49,48 +49,9 @@ struct QualityOrder<'a> {
 }
 
 #[test]
-fn backup_put_mutations_are_serialized() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = Args::test_database_path("backup-put-race");
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise_task = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise_task).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
-}
+fn backup_put_mutations_are_serialized() -> Result { boot("backup-put-race", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	put_first_create_waits(services).await?;
 	create_first_and_empty_puts(services, base).await?;
 	put_first_delete_waits(services).await?;

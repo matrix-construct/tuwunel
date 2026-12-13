@@ -1,10 +1,9 @@
 #![cfg(test)]
 
-use std::{net::TcpListener, time::Duration};
+use std::time::Duration;
 
-use futures::{FutureExt, StreamExt, future::join};
+use futures::{FutureExt, StreamExt};
 use serde_json::json;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{
@@ -15,9 +14,13 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::{Client, poll_until, register, wait_until_ready};
+use self::{
+	client::{Client, poll_until, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 #[path = "client/private_room.rs"]
 mod private_room;
@@ -49,45 +52,11 @@ const RETAINED_TOKEN: &str = "full-deactivate-retained-access-token";
 #[test]
 #[tracing::instrument(skip_all, level = "debug")]
 fn full_deactivation_preserves_the_erasure_boundary() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("full-deactivate", [], exercise)
 }
 
 #[tracing::instrument(skip_all, level = "debug")]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let erased = register(services, "full-deactivate-erased", ERASED_TOKEN).await?;
 	let retained = register(services, "full-deactivate-retained", RETAINED_TOKEN).await?;
 

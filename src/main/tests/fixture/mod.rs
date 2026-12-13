@@ -5,14 +5,17 @@
 //! binary declaring it also declares the client harness, whose readiness
 //! probe the boot awaits.
 
-use std::{fs::remove_dir_all, net::TcpListener, path::Path};
+use std::{net::TcpListener, path::Path};
 
 use futures::{FutureExt, TryFutureExt, future::join};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::Result;
 use tuwunel_service::Services;
 
+use self::database_path::DatabasePath;
 use super::client::wait_until_ready;
+
+mod database_path;
 
 /// Boot an isolated server on an ephemeral port and run one exercise on it.
 ///
@@ -29,12 +32,9 @@ where
 	Options: IntoIterator<Item = &'a str>,
 	Exercise: AsyncFnOnce(&Services, &str) -> Result,
 {
-	let database = Args::test_database_path(name);
-	let outcome = boot_at(&database, &["fresh", "cleanup"], options, exercise);
+	let database = DatabasePath(Args::test_database_path(name));
 
-	remove_dir_all(database).ok();
-
-	outcome
+	boot_at(&database.0, &["fresh", "cleanup"], options, exercise)
 }
 
 /// Boot a server on the database at a given path and run one exercise on it.

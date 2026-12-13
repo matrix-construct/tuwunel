@@ -1,10 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, implement,
 	ruma::{OwnedEventId, RoomId, UserId},
@@ -14,13 +10,15 @@ use tuwunel_service::{Services, users::DeviceListChange};
 
 use self::{
 	account::account,
-	client::{Client, field, wait_until_ready},
+	client::{Client, field},
 	device_lists::device_list_changed,
+	fixture::boot,
 	query::query_path,
 	require::require,
 };
 
 mod client;
+mod fixture;
 
 #[path = "client/query.rs"]
 mod query;
@@ -64,45 +62,10 @@ const LAZY_FILTER: &str =
 /// device-key change by the same member in the same room still lands there.
 #[test]
 fn lazy_members_are_not_device_list_changes() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("sync-lazy-members-device-lists", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let (_, reader) = account(services, base, "lazymembersreader", READER_TOKEN).await?;
 	let (sender_id, sender) = account(services, base, "lazymemberssender", SENDER_TOKEN).await?;
 

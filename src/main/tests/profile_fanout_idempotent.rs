@@ -1,18 +1,19 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::{Stream, StreamExt, future::join};
+use futures::{Stream, StreamExt};
 use serde_json::json;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err, ruma::profile::ProfileFieldName, smallvec::SmallVec, utils::BoolExt,
 };
 use tuwunel_service::{Services, profile::ProfileChange};
 
-use self::client::{Client, register, wait_until_ready};
+use self::{
+	client::{Client, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 #[path = "client/profile.rs"]
 mod profile;
@@ -42,45 +43,10 @@ const TOKEN: &str = "profile-fanout-idempotent-test-access-token";
 /// write that does change the value still gets exactly one member event.
 #[test]
 fn restoring_a_profile_value_emits_no_member_event() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("profile-fanout-idempotent", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = register(services, "fanoutowner", TOKEN).await?;
 	let owner = Client { services, base, token: TOKEN };
 	let room = owner

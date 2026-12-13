@@ -1,15 +1,14 @@
 #![cfg(test)]
 
-use std::{net::TcpListener, pin::pin, time::Duration};
+use std::{pin::pin, time::Duration};
 
 use futures::{
 	FutureExt,
-	future::{Either, join, select},
+	future::{Either, select},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::time::sleep;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedUserId, UserId, api::error::ErrorKind},
@@ -19,13 +18,14 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::client::wait_until_ready;
+use self::fixture::boot;
 
 #[expect(
 	dead_code,
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+mod fixture;
 
 const PASSWORD: &str = "last-admin-deactivation-password";
 const FIRST_TOKEN: &str = "last-admin-deactivation-first-access-token";
@@ -43,47 +43,9 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 /// deactivation also waits on the admins room, so one overtaken there by
 /// another admin's deactivation is refused.
 #[test]
-fn last_admin_cannot_be_deactivated() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base)
-				.boxed_local() // size firewall
-				.await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
-}
+fn last_admin_cannot_be_deactivated() -> Result { boot("last-admin-deactivation", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let first = local_user(services, "first-admin", FIRST_TOKEN).await?;
 	let second = local_user(services, "second-admin", SECOND_TOKEN).await?;
 

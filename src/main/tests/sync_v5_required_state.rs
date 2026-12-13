@@ -1,19 +1,17 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Result, ruma::RoomId};
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, register, wait_until_ready},
+	client::{Client, register},
+	fixture::boot,
 	required_state::expect_state,
 };
 
 mod client;
+mod fixture;
 mod sliding_sync;
 
 #[path = "client/put.rs"]
@@ -35,45 +33,11 @@ const PINNED: &str = "m.room.pinned_events";
 #[test]
 #[tracing::instrument(level = "debug", skip_all)]
 fn configuration_changes_only_deliver_newly_required_state() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("sync-v5-required-state", [], exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user = register(services, "requiredstate", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };
 	let room = client

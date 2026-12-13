@@ -1,11 +1,7 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err,
 	ruma::{CanonicalJsonObject, CanonicalJsonValue, RoomId, events::StateEventType},
@@ -14,9 +10,13 @@ use tuwunel_core::{
 use tuwunel_matrix::Event;
 use tuwunel_service::{Services, rooms::timeline::Collision};
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	client::{Client, field, register},
+	fixture::boot,
+};
 
 mod client;
+mod fixture;
 
 const TOKEN: &str = "create-room-fixed-timestamp-test-access-token";
 
@@ -35,46 +35,11 @@ const FUTURE: u64 = 32_503_680_000_000;
 /// that lands on a taken ID is rehashed with a nonce instead.
 #[test]
 fn a_fixed_create_timestamp_is_honoured_and_never_reused() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let driven = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (served, outcome) = join(async_run(&server), driven).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		served?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	result
+	boot("create-room-fixed-timestamp", [], exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	register(services, "fixedts", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };
 	let room_id = client
