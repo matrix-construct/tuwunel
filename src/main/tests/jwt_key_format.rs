@@ -1,12 +1,8 @@
 #![cfg(test)]
 #![cfg(feature = "jwt_login")]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err,
 	jwt::{EncodingKey, Header, encode},
@@ -14,13 +10,14 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::client::wait_until_ready;
+use self::fixture::boot;
 
 #[expect(
 	dead_code,
 	reason = "Only listener readiness is shared with the client API harness."
 )]
 mod client;
+mod fixture;
 
 /// A base64-encoded HMAC key. Whole four-character groups need no padding.
 const JWT_KEY_BASE64: &str = "dHV3dW5lbC1qd3Qta2V5LWZvcm1hdC10ZXN0";
@@ -39,47 +36,24 @@ fn jwt_base64_key_formats_are_accepted() -> Result {
 }
 
 fn exercise_server(format: &str) -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("logging.global_default=false")
-		.with_option("jwt.enable=true")
-		.with_option(format!("jwt.key=\"{JWT_KEY_BASE64}\""))
-		.with_option(format!("jwt.format=\"{format}\""))
-		.with_option("jwt.algorithm=\"HS256\"")
-		.with_option("jwt.register_user=false");
+	let key = format!("jwt.key=\"{JWT_KEY_BASE64}\"");
+	let key_format = format!("jwt.format=\"{format}\"");
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
+	let options = [
+		"logging.global_default=false",
+		"jwt.enable=true",
+		key.as_str(),
+		key_format.as_str(),
+		"jwt.algorithm=\"HS256\"",
+		"jwt.register_user=false",
+	];
 
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base, format).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run?;
-
-		outcome
+	boot(&format!("jwt-key-format-{format}"), options, async |services, base| {
+		exercise(services, base, format).await
 	})
 }
 
 async fn exercise(services: &Services, base: &str, format: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = UserId::parse_with_server_name("keyformat", services.globals.server_name())?;
 	services
 		.users

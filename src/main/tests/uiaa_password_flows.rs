@@ -1,11 +1,9 @@
 #![cfg(test)]
 
-use std::{any::TypeId, net::TcpListener};
+use std::any::TypeId;
 
-use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{UserId, api::client::device::delete_devices::v3::Request as DeleteRequest},
@@ -18,7 +16,6 @@ use tuwunel_service::{
 
 use self::{
 	Link::{Missing, Pending, Resolved, Unreadable},
-	client::wait_until_ready,
 	fixture::boot,
 	uiaa_signing::exercise as exercise_signing,
 };
@@ -101,48 +98,26 @@ fn uiaa_sso_binds_a_linked_provider() -> Result {
 }
 
 fn exercise_server(ldap_enabled: bool) -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("logging.global_default=false")
-		.with_option(format!("ldap.enable={ldap_enabled}"))
-		.with_option("jwt.enable=false")
-		.with_option("identity_provider.test.client_id=\"uiaa-test-idp\"")
-		.with_option("identity_provider.test.client_secret=\"test-secret\"")
-		.with_option("identity_provider.test.brand=\"test\"")
-		.with_option("identity_provider.test.issuer_url=\"https://idp.invalid\"");
+	let ldap = format!("ldap.enable={ldap_enabled}");
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
+	let options = [
+		"logging.global_default=false",
+		ldap.as_str(),
+		"jwt.enable=false",
+		"identity_provider.test.client_id=\"uiaa-test-idp\"",
+		"identity_provider.test.client_secret=\"test-secret\"",
+		"identity_provider.test.brand=\"test\"",
+		"identity_provider.test.issuer_url=\"https://idp.invalid\"",
+	];
 
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base, ldap_enabled).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run?;
-
-		outcome
-	})
+	boot(
+		&format!("uiaa-password-flows-ldap-{ldap_enabled}"),
+		options,
+		async |services, base| exercise(services, base, ldap_enabled).await,
+	)
 }
 
 async fn exercise(services: &Services, base: &str, ldap_enabled: bool) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let password = json!([{"stages": ["m.login.password"]}]);
 	let sso = json!([{"stages": ["m.login.sso"]}]);
 	let password_and_sso = json!([

@@ -1,22 +1,18 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
-use futures::future::join;
 use serde_json::json;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::BoolExt};
 use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
 	appservice::{Bridge, register_appservice},
-	client::{Client, field, register, wait_until_ready},
+	client::{Client, field, register},
+	fixture::boot,
 };
 
 mod appservice;
 mod client;
-
-const HOST: &str = "127.0.0.1";
+mod fixture;
 
 const SEARCHER_TOKEN: &str = "directory-searcher-test-token-0123456789abcdef";
 const AGENT_TOKEN: &str = "directory-agent-test-token-0123456789abcdef";
@@ -80,50 +76,22 @@ fn appservice_users_follow_the_directory_knob() -> Result { CASES.iter().try_for
 
 fn run_case(case: &Case) -> Result {
 	let name = case.name;
-	let listener = TcpListener::bind((HOST, 0))?;
-	let port = listener.local_addr()?.port();
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_option(format!("http.listen.address=[\"{HOST}\"]"))
-		.with_option(format!("http.listen.port={port}"))
-		.with_option("listening=true")
-		.with_option("logging.enable=false")
-		.with_option(format!("directory.users.show_all_local={}", case.show_all));
-
-	let args = case
+	let show_all = format!("directory.users.show_all_local={}", case.show_all);
+	let show_appservices = case
 		.show_appservices
-		.map(|enabled| format!("directory.users.show_appservice={enabled}"))
+		.map(|enabled| format!("directory.users.show_appservice={enabled}"));
+
+	let options = ["logging.enable=false", show_all.as_str()]
 		.into_iter()
-		.fold(args, Args::with_option);
+		.chain(show_appservices.as_deref());
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://{HOST}:{port}");
-
-		drop(listener);
-
-		let drive = async {
-			let outcome = exercise(&services, &base, case).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), drive).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	result.map_err(|error| err!("directory case {name} failed: {error}"))
+	boot(&format!("user-directory-{name}"), options, async |services, base| {
+		exercise(services, base, case).await
+	})
+	.map_err(|error| err!("directory case {name} failed: {error}"))
 }
 
 async fn exercise(services: &Services, base: &str, case: &Case) -> Result {
-	wait_until_ready(services, base).await?;
 	let searcher = register(services, "searcher", SEARCHER_TOKEN).await?;
 	let human: &UserId = HUMAN.try_into()?;
 
