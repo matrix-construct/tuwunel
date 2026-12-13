@@ -1,10 +1,6 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, net::TcpListener, time::Duration};
-
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{OwnedRoomId, UserId},
@@ -14,7 +10,11 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-use self::sync::joined_room;
+use self::{client::Client, fixture::boot, sync::joined_room};
+
+#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
+mod client;
+mod fixture;
 
 #[path = "client/sync.rs"]
 mod sync;
@@ -26,49 +26,10 @@ const UNSTABLE_RESPONSE: &str = "org.matrix.msc4222.state_after";
 
 #[test]
 fn corrupt_state_after_is_scoped_to_one_joined_room() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-
-	let db_path = Args::test_database_path("sync-state-after-corruption");
-
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port);
-
-	args.option.extend(["listening=true".to_owned()]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-		let (run_result, outcome) = tokio::join!(async_run(&server), exercise);
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
+	boot("sync-state-after-corruption", [], exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id = UserId::parse_with_server_name("syncalice", services.globals.server_name())?;
 	let token = "sync-state-after-corruption-token";
 
@@ -200,52 +161,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
-async fn wait_until_ready(services: &Services, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-
-	timeout(Duration::from_secs(10), async {
-		loop {
-			if services
-				.client
-				.clients
-				.default
-				.get(&url)
-				.send()
-				.await
-				.is_ok()
-			{
-				break;
-			}
-
-			sleep(Duration::from_millis(20)).await;
-		}
-	})
-	.await
-	.map_err(|_| err!("server listener did not become ready"))?;
-
-	Ok(())
-}
-
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/createRoom"))
-		.bearer_auth(token)
-		.json(&json!({}))
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await?;
-
-	let room_id = response
-		.get("room_id")
-		.and_then(Value::as_str)
-		.ok_or_else(|| err!("createRoom response omitted room_id"))?;
-
-	Ok(room_id.try_into()?)
+	Client { services, base, token }
+		.create_room(&json!({}))
+		.await
 }
 
 async fn send_message(

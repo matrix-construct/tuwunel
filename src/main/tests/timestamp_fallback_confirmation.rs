@@ -2,9 +2,7 @@
 
 use std::{
 	convert::identity,
-	fs::remove_dir_all,
 	net::TcpListener,
-	path::PathBuf,
 	sync::{
 		Arc,
 		atomic::{AtomicUsize, Ordering::SeqCst},
@@ -19,13 +17,10 @@ use axum::{
 	response::{IntoResponse, Response},
 	routing::any,
 };
-use futures::future::join;
 use serde_json::{Value, json, value::RawValue as RawJsonValue};
 use serde_urlencoded::from_str;
-use tokio::time::sleep;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
-	Result, err,
+	Result,
 	ruma::{
 		MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
 		RoomVersionId, UInt, UserId,
@@ -40,12 +35,17 @@ use tuwunel_service::{
 };
 
 use self::{
+	client::Client,
 	finish_stub::finish,
+	fixture::boot,
 	sign::sign,
 	state_cache::membership_update,
 	stub::{Stub, serve, server_name},
 };
 
+#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
+mod client;
+mod fixture;
 
 #[path = "fixture/finish_stub.rs"]
 mod finish_stub;
@@ -71,8 +71,6 @@ const ADMIN_DECOY_TS: u64 = 70;
 const REMOTE_QUERY_TS: u64 = 55;
 const REMOTE_TS: u64 = 60;
 const TIMEOUT: Duration = Duration::from_secs(20);
-
-struct DatabasePath(PathBuf);
 
 struct PeerState {
 	origin: OwnedServerName,
@@ -111,64 +109,22 @@ struct Case<'a> {
 	expected: Expected,
 }
 
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 #[test]
 fn timestamp_fallback_confirms_the_requested_event() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
 	let peer_listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let peer = server_name(&peer_listener)?;
 
-	let db_path = DatabasePath(Args::test_database_path("timestamp-confirmation"));
+	let trusted = format!("federation.keys.trusted_servers=[\"{peer}\"]");
 
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path.0)
-		.with_loopback_listener(port);
+	let options = stub::OPTIONS.into_iter().chain([
+		"federation.loopback=true",
+		trusted.as_str(),
+		"logging.filter=\"error\"",
+	]);
 
-	let options = [
-		"listening=true".to_owned(),
-		"federation.loopback=true".to_owned(),
-		format!("federation.keys.trusted_servers=[\"{peer}\"]"),
-		"logging.filter=\"error\"".to_owned(),
-	];
-
-	args.option.extend(
-		stub::OPTIONS
-			.map(str::to_owned)
-			.into_iter()
-			.chain(options),
-	);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base, peer, peer_listener).await;
-
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	result
+	boot("timestamp-confirmation", options, async move |services, base| {
+		exercise(services, base, peer, peer_listener).await
+	})
 }
 
 async fn exercise(
@@ -177,8 +133,6 @@ async fn exercise(
 	peer: OwnedServerName,
 	peer_listener: TcpListener,
 ) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let user_id =
 		UserId::parse_with_server_name("timestamp-confirmation", services.globals.server_name())?;
 
@@ -319,46 +273,10 @@ async fn exercise(
 	finish(stub, outcome)
 }
 
-async fn wait_until_ready(services: &Services, base: &str) -> Result {
-	for _ in 0..500 {
-		if services
-			.client
-			.clients
-			.default
-			.get(format!("{base}/_matrix/client/versions"))
-			.send()
-			.await
-			.is_ok()
-		{
-			return Ok(());
-		}
-
-		sleep(Duration::from_millis(20)).await;
-	}
-
-	Err(err!("server listener did not become ready"))
-}
-
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/createRoom"))
-		.bearer_auth(token)
-		.json(&json!({}))
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await?;
-
-	let room_id = response
-		.get("room_id")
-		.and_then(Value::as_str)
-		.ok_or_else(|| err!("createRoom response omitted room_id"))?;
-
-	Ok(room_id.try_into()?)
+	Client { services, base, token }
+		.create_room(&json!({}))
+		.await
 }
 
 async fn make_pdu(

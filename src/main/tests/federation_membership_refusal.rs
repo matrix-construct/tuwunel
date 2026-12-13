@@ -1,25 +1,15 @@
 #![cfg(test)]
 
-use std::{
-	fs::remove_dir_all,
-	net::TcpListener,
-	path::PathBuf,
-	sync::{Arc, Mutex},
-	time::Duration,
-};
+use std::sync::{Arc, Mutex};
 
-use futures::future::join;
 use reqwest::StatusCode;
 use serde_json::{
 	Value, json,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
-use tokio::time::{sleep, timeout};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	debug::logging,
-	err,
 	log::{Capture, Level, capture::Data},
 	ruma::{
 		CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -47,12 +37,17 @@ use tuwunel_service::{
 };
 
 use self::{
+	client::Client,
 	federation::submit,
+	fixture::boot,
 	membership_pdu::{Prepared, prepare},
 	timeline::timelined,
 };
 
+#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
+mod client;
 mod federation;
+mod fixture;
 
 #[path = "federation/membership_pdu.rs"]
 mod membership_pdu;
@@ -65,8 +60,6 @@ mod timeline;
 
 const DENIED_ORIGIN: &str = "denied-origin.invalid";
 
-struct DatabasePath(PathBuf);
-
 #[derive(Clone, Copy, Debug)]
 enum Route {
 	Join,
@@ -74,53 +67,10 @@ enum Route {
 	Knock,
 }
 
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 #[test]
-fn membership_nonacceptance_is_forbidden() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let db_path = DatabasePath(Args::test_database_path("membership-refusal"));
-
-	let mut args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path.0)
-		.with_loopback_listener(port);
-
-	args.option.extend(["listening=true".to_owned()]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(runtime);
-	result
-}
+fn membership_nonacceptance_is_forbidden() -> Result { boot("membership-refusal", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let admin = register(services, "membership-admin").await?;
 	let token = "membership-refusal-regression-token";
 
@@ -180,32 +130,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_origin_authenticated(services, base, &admin, &origin_room).await
 }
 
-async fn wait_until_ready(services: &Services, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-
-	timeout(Duration::from_secs(10), async {
-		loop {
-			if services
-				.client
-				.clients
-				.default
-				.get(&url)
-				.send()
-				.await
-				.is_ok()
-			{
-				break;
-			}
-
-			sleep(Duration::from_millis(20)).await;
-		}
-	})
-	.await
-	.map_err(|_| err!("server listener did not become ready"))?;
-
-	Ok(())
-}
-
 async fn register(services: &Services, localpart: &str) -> Result<OwnedUserId> {
 	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
 
@@ -222,25 +146,9 @@ async fn register(services: &Services, localpart: &str) -> Result<OwnedUserId> {
 }
 
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/createRoom"))
-		.bearer_auth(token)
-		.json(&json!({ "preset": "public_chat" }))
-		.send()
-		.await?
-		.error_for_status()?
-		.json::<Value>()
-		.await?;
-
-	let room_id = response
-		.get("room_id")
-		.and_then(Value::as_str)
-		.ok_or_else(|| err!("createRoom response omitted room_id"))?;
-
-	Ok(room_id.try_into()?)
+	Client { services, base, token }
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await
 }
 
 async fn join_room(services: &Services, user_id: &UserId, room_id: &RoomId) -> Result {
