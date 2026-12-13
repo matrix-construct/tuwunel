@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use futures::{FutureExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{
-	Result, debug, implement, trace,
+	Result, boxed, debug, implement, trace,
 	utils::{
 		BoolExt, IterStream, OptionExt,
 		future::{ExtExt, TryExtExt},
@@ -308,7 +308,7 @@ fn with_entry(
 /// joined read fails, push uses that member's indexed membership.
 #[implement(super::super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
+#[boxed(debug)]
 #[tracing::instrument(name = "prepare_incoming", level = "debug", skip_all)]
 pub(super) async fn prepare_incoming_state<'a>(
 	&'a self,

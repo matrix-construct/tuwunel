@@ -1,7 +1,12 @@
-//! Exercises the boxed attribute's lifetime inference.
+//! Exercises the boxed attribute's lifetime inference and its local, concrete
+//! and debug forms.
 //!
-//! Each `#[boxed]` function that compiles checks the inference; the assertions
-//! check each awaited result.
+//! Each erased `#[boxed]` function that compiles checks the inference; the
+//! assertions check each awaited result.
+
+use std::rc::Rc;
+
+use tokio::task::yield_now;
 
 use crate::boxed;
 
@@ -74,4 +79,48 @@ async fn higher_ranked_pointer() {
 	}
 
 	assert_eq!(measure(str::len).await, 3);
+}
+
+/// `local` boxes a future holding a non-`Send` value across an await.
+#[tokio::test]
+async fn local_future() {
+	#[boxed(local)]
+	#[expect(
+		clippy::future_not_send,
+		reason = "exercise a local future across an await"
+	)]
+	async fn read(value: Rc<u8>) -> u8 {
+		yield_now().await;
+
+		*value
+	}
+
+	assert_eq!(read(Rc::new(7)).await, 7);
+}
+
+/// `concrete` keeps the future's type, so the caller still sees it is `Send`.
+#[tokio::test]
+async fn concrete_future() {
+	fn assert_send<T: Send>(_: &T) {}
+
+	#[boxed(concrete)]
+	async fn length(text: &str) -> usize { text.len() }
+
+	let future = length("abc");
+
+	assert_send(&future);
+	assert_eq!(future.await, 3);
+}
+
+/// `debug` keeps the function callable whether or not debug assertions box it.
+#[tokio::test]
+async fn debug_future() {
+	#[boxed(debug)]
+	async fn answer() -> u8 {
+		yield_now().await;
+
+		42
+	}
+
+	assert_eq!(answer().await, 42);
 }

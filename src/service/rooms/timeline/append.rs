@@ -15,7 +15,7 @@ use ruma::{
 	events::{TimelineEventType, receipt::ReceiptThread, room::member::MembershipState},
 };
 use tuwunel_core::{
-	Result, debug_warn, err, error, implement,
+	Result, boxed, debug_warn, err, error, implement,
 	utils::{
 		OptionExt,
 		result::{LogErr, NotFound},
@@ -362,7 +362,7 @@ where
 /// its count retires, or leaves that to the runner when an effect fails.
 #[implement(super::Service)]
 // Box the append future to prevent caller stack overflow in debug builds.
-#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
+#[boxed(debug)]
 #[tracing::instrument(name = "append", level = "debug", skip_all, ret(Debug))]
 pub(super) async fn append_pdu_with<'a, Leafs>(
 	&'a self,

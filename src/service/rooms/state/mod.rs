@@ -44,7 +44,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Error, Result, err, implement,
+	Err, Error, Result, boxed, err, implement,
 	result::{AndThenRef, FlatOk, NotFound},
 	smallvec::SmallVec,
 	trace,
@@ -209,7 +209,7 @@ impl crate::Service for Service {
 /// may remain.
 #[implement(Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
+#[boxed(debug)]
 #[tracing::instrument(
 	name = "force",
 	level = "debug",

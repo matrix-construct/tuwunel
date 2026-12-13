@@ -3,7 +3,7 @@ use ruma::{UserId, events::ignored_user_list::IgnoredUserListEventContent};
 use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
-	implement,
+	boxed, implement,
 	result::LogErr,
 	utils::{
 		BoolExt,
@@ -376,7 +376,7 @@ async fn ignores_participant(
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
+#[boxed(debug)]
 async fn walk_replies<'a>(
 	&'a self,
 	sender_user: &'a UserId,

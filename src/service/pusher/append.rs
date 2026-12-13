@@ -23,7 +23,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Result, implement,
+	Result, boxed, implement,
 	smallvec::SmallVec,
 	trace,
 	utils::{
@@ -201,7 +201,7 @@ struct Membership {
 /// one, as the redaction of a placed event takes back what it raised.
 #[implement(super::Service)]
 // size firewall
-#[cfg_attr(debug_assertions, tuwunel_core::boxed)]
+#[boxed(debug)]
 #[tracing::instrument(name = "evaluate", level = "debug", skip_all)]
 pub(crate) async fn evaluate<'a>(
 	&'a self,
