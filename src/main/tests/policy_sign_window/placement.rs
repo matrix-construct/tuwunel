@@ -250,6 +250,7 @@ pub(super) async fn a_send_backfilled_first_was_not_stored(
 		room_id,
 		client_txn: None,
 		state_lock: &state_lock,
+		ask_antispam: false,
 	};
 
 	let stored = h

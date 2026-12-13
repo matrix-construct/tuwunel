@@ -572,6 +572,7 @@ async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
 				room_id,
 				client_txn: None,
 				state_lock: &state_lock,
+				ask_antispam: true,
 			};
 
 			self.services

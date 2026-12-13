@@ -30,7 +30,9 @@ use tuwunel_matrix::{
 	Event,
 	pdu::{Content, PduBuilder, PduEvent},
 };
-use tuwunel_service::{Services, membership::RemoteInvite, profile::check_member_content};
+use tuwunel_service::{
+	Services, membership::RemoteInvite, profile::check_member_content, rooms::timeline::Local,
+};
 
 use crate::{Ruma, RumaInline, RumaResponse, utils::invite_check, with_membership};
 
@@ -264,12 +266,18 @@ async fn send_state_event_for_key_helper(
 		}
 	}
 
-	let event_id = services
-		.timeline
-		.build_and_append_pdu(pdu, sender, room_id, &state_lock)
-		.await?;
+	let local = Local {
+		sender,
+		room_id,
+		client_txn: None,
+		state_lock: &state_lock,
+		ask_antispam: true,
+	};
 
-	Ok(event_id)
+	services
+		.timeline
+		.build_and_append_pdu_with(pdu, local)
+		.await
 }
 
 /// Refuses a client's member event that is over the configured budget, or that

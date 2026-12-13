@@ -6,6 +6,7 @@
 //! receivers by hand at a listener, so it can hold an answer while it checks
 //! what the server does meanwhile.
 
+mod held;
 mod received;
 
 use std::{
@@ -465,11 +466,11 @@ async fn a_policy_failing_open_still_asks() -> Result {
 }
 
 /// A suspended user's message keeps its room held throughout, so it is
-/// neither signed outside the lock nor asked about.
+/// neither signed nor asked about outside the lock.
 ///
 /// The send checks under the lock whether the room may take a suspended
 /// sender's message, so a message queued behind the send lands after it, even
-/// in a room with a policy server.
+/// in a room with a policy server; the receiver is asked under that hold.
 #[tokio::test]
 async fn a_suspended_sender_keeps_the_room_held() -> Result {
 	let config = |base: &str| checking(base).merge(("rooms.policy_server.fail_open", true));
@@ -488,12 +489,13 @@ async fn a_suspended_sender_keeps_the_room_held() -> Result {
 		..text_message(room, "suspended")
 	};
 
-	let (sent, landed) = contended(services, message).await?;
+	let answer = answered(&listener, OK, "{}");
+	let (sent, recorded) = join(contended(services, message), answer).await;
+	let (sent, landed) = sent?;
 	let cites_send = landed.prev_events().any(|prev| *prev == sent);
-	let connected = timeout(QUIET, listener.accept()).await;
 
 	assert!(cites_send, "the send held the room throughout");
-	assert!(connected.is_err(), "unasked");
+	assert_eq!(asked_id(&recorded), sent, "the held message was asked about");
 
 	Ok(())
 }

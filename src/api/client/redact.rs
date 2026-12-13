@@ -80,6 +80,7 @@ pub(crate) async fn redact_event_route(
 		room_id: &body.room_id,
 		client_txn: Some(ClientTxn::Room(txn, scope)),
 		state_lock: &state_lock,
+		ask_antispam: false,
 	};
 
 	let event_id = services

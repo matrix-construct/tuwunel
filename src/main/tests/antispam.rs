@@ -1,4 +1,5 @@
-//! Antispam receivers are asked before invites, joins and messages.
+//! Antispam receivers are asked before invites, joins, messages and state
+//! events.
 //!
 //! One boot with five receivers on one stub: `a` enables the three invite and
 //! join callbacks, `b` only `user_may_invite`, `m` is a Meowlnir brand table
@@ -32,7 +33,7 @@ use tuwunel_core::{
 	},
 	utils::result::NotFound,
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{Event, pdu::PduBuilder};
 use tuwunel_service::Services;
 
 use self::{
@@ -62,18 +63,25 @@ mod membership;
 mod put;
 #[path = "antispam/receiver.rs"]
 mod receiver;
+#[path = "client/redact.rs"]
+mod redact;
 #[path = "client/refused.rs"]
 mod refused;
 #[path = "fixture/sign.rs"]
 mod sign;
 #[path = "fixture/sign_pdu.rs"]
 mod sign_pdu;
+#[path = "client/state.rs"]
+mod state;
 
 const MANAGEMENT_ROOM: &str = "!management:example.com";
 
 const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
 
 const DENIED: &str = "No invites from you";
+
+/// Schedules an event far enough ahead that only an explicit send fires it.
+const DELAY: &str = "org.matrix.msc4140.delay=600000";
 
 /// How long a message may take while a join's ask is held.
 const WAIT: Duration = Duration::from_secs(2);
@@ -191,6 +199,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 	h.inbound(&room).await?;
 	h.lock_scope(&lobby).await?;
 	h.events(&lobby).await?;
+	h.state_events(&lobby).await?;
 
 	receivers.quiet()
 }
@@ -656,6 +665,143 @@ async fn events(&self, lobby: &RoomId) -> Result {
 
 	admin.send_text(lobby, "exempt", "admin").await?;
 	receivers.quiet()
+}
+
+/// A state event and a delayed send ask `e` under the room's lock.
+///
+/// A deny refuses a delayed send and finalises it. Membership, power events
+/// and redactions by every route are never asked about, nor are the events
+/// room creation builds or an admin's delayed send.
+/// A member event rejoining asks only the join callback.
+#[implement(Harness, params = "<'_>")]
+async fn state_events(&self, lobby: &RoomId) -> Result {
+	let Self { receivers, alice, admin, ids, .. } = self;
+	let named = json!({ "preset": "public_chat", "name": "Named", "topic": "Topical" });
+
+	alice.create_room(&named).await?;
+	receivers.quiet()?;
+
+	let topic = json!({ "topic": "asked" });
+	let topic = alice
+		.put_state(lobby, "m.room.topic", "", &topic)
+		.await?;
+
+	let body = self.asked("e", "check_event_for_spam").await?;
+
+	assert_eq!(body["event"]["event_id"], json!(topic));
+	receivers.quiet()?;
+
+	let member = json!({ "membership": "join", "displayname": "Alice" });
+	let powers = json!({ "users_default": 0, "state_default": 60 });
+	let rules = json!({ "join_rule": "invite" });
+
+	alice
+		.put_state(lobby, "m.room.member", ids.alice.as_str(), &member)
+		.await?;
+
+	self.joined(&ids.alice, lobby).await?;
+
+	let rules = alice
+		.put_state(lobby, "m.room.join_rules", "", &rules)
+		.await?;
+
+	let powers = alice
+		.put_state(lobby, "m.room.power_levels", "", &powers)
+		.await?;
+
+	let invite = json!("invite");
+
+	self.stored(&rules, "join_rule", invite).await?;
+	self.stored(&powers, "state_default", json!(60))
+		.await?;
+
+	let path = format!("rooms/{lobby}/send/m.room.redaction/redacted");
+	let redaction = json!({ "redacts": topic });
+
+	alice.put_event(&path, &redaction).await?;
+
+	alice.redact(lobby, &topic, "redact").await?;
+	receivers.quiet()?;
+
+	let message = json!({ "msgtype": "m.text", "body": "later" });
+	let delayed = schedule(alice, lobby, "m.room.message", "later", &message).await?;
+
+	receivers.quiet()?;
+	send_now(alice, &delayed).await?;
+
+	let body = self.asked("e", "check_event_for_spam").await?;
+
+	assert_eq!(body["event"]["content"]["body"], json!("later"));
+	receivers.quiet()?;
+	receivers.script("e", deny("Spam."));
+
+	let spam = json!({ "msgtype": "m.text", "body": "spam" });
+	let delayed = schedule(alice, lobby, "m.room.message", "spam", &spam).await?;
+	let response = send_action(alice, &delayed).await?;
+
+	self.asked("e", "check_event_for_spam").await?;
+	refused(response, FORBIDDEN, "M_FORBIDDEN").await?;
+
+	// A refused send is finalised, so sending it again conflicts.
+	let again = send_action(alice, &delayed).await?;
+
+	refused(again, StatusCode::CONFLICT, "M_UNKNOWN").await?;
+	receivers.quiet()?;
+
+	let delayed = schedule(alice, lobby, "m.room.redaction", "redaction", &redaction).await?;
+
+	send_now(alice, &delayed).await?;
+
+	let delayed = schedule(admin, lobby, "m.room.message", "admin", &message).await?;
+
+	send_now(admin, &delayed).await?;
+	receivers.quiet()
+}
+
+/// Checks that a state write stored a new event with the content sent, so
+/// it reached the event check rather than answering the room's current one.
+#[implement(Harness, params = "<'_>")]
+async fn stored(&self, event_id: &EventId, key: &str, value: Value) -> Result {
+	let pdu = self.services.timeline.get_pdu(event_id).await?;
+
+	assert_eq!(pdu.get_content_as_value()[key], value, "{event_id}");
+
+	Ok(())
+}
+
+/// Schedules an event far ahead and returns its delay ID.
+///
+/// The delay is ten minutes, so only an explicit send fires the event.
+async fn schedule(
+	client: &Client<'_>,
+	room: &RoomId,
+	event_type: &str,
+	txn_id: &str,
+	content: &Value,
+) -> Result<String> {
+	let path = format!("rooms/{room}/send/{event_type}/{txn_id}?{DELAY}");
+	let reply = client.put(&path, content).await?;
+
+	field(&reply, "delay_id").map(ToOwned::to_owned)
+}
+
+/// Sends a scheduled event now.
+///
+/// The send action answers once the event is stored or refused, so the
+/// receivers' requests about it have arrived when this returns.
+async fn send_now(client: &Client<'_>, delay_id: &str) -> Result {
+	accepted(send_action(client, delay_id).await?)
+		.await
+		.map(drop)
+}
+
+/// Asks the server to send a scheduled event now, for the caller to judge
+/// the answer.
+async fn send_action(client: &Client<'_>, delay_id: &str) -> Result<Response> {
+	let action = format!("delayed_events/{delay_id}/send");
+	let url = client.client_url("unstable/org.matrix.msc4140/", &action);
+
+	client.post_url(&url, &json!({})).await
 }
 
 async fn join(client: &Client<'_>, room: &RoomId) -> Result<Response> {

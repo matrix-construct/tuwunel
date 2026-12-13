@@ -159,7 +159,7 @@ pub enum Warning {
 /// the first refusal ends the walk. An invite from another server first asks
 /// every receiver enabling `federated_user_may_invite`, then, if none
 /// refused, every receiver enabling `user_may_invite`. Tuwunel skips the
-/// receivers for a local admin's own invites, joins and messages. A config
+/// receivers for a local admin's own invites, joins and events. A config
 /// reload applies to the next request.
 ///
 /// - `<ID>`: your name for this receiver, shown in logs and load errors. An
@@ -185,14 +185,17 @@ pub enum Warning {
 ///     authorization = "secret"
 /// ```
 ///
-/// `check_event_for_spam` is asked about each message a local user sends
-/// and each event another server's user sends, received live or by
-/// backfill. It is never asked about a redaction or a power event: a change
-/// to the room's power levels or join rules, or a ban, kick or unban. A
-/// receiver that keeps failing to answer it is skipped for up to a minute at
-/// a time, so set a short `timeout` on a receiver that enables it. The
-/// invite, join and event callbacks are asked; any other callback the module
-/// defines loads with a warning.
+/// `check_event_for_spam` is asked about each message, state event and
+/// delayed event a local user sends, except membership, and each event
+/// another server's user sends, received live or by backfill. A state event,
+/// a delayed event and a suspended user's message wait for the answer with
+/// their room locked, so a slow receiver delays the room's other events too.
+/// It is never asked about a redaction or a power event: a change to the
+/// room's power levels or join rules, or a ban, kick or unban. A receiver
+/// that keeps failing to answer it is skipped for up to a minute at a time,
+/// so set a short `timeout` on a receiver that enables it. The invite, join
+/// and event callbacks are asked; any other callback the module defines loads
+/// with a warning.
 #[derive(Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",

@@ -214,6 +214,7 @@ async fn send_notice(
 		room_id: &room_id,
 		client_txn,
 		state_lock: &state_lock,
+		ask_antispam: false,
 	};
 
 	let event_id = services

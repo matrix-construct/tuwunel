@@ -33,6 +33,7 @@ use super::{
 	append::{Append, Install},
 };
 use crate::{
+	antispam::EventCheck,
 	rooms::obligations::Audience,
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
@@ -75,8 +76,8 @@ struct Signed<'a> {
 	client_txn: Option<ClientTxn<'a>>,
 }
 
-/// Names who builds a local event, where, under which guard, and which client
-/// transaction it answers.
+/// Names who builds a local event, where, under which guard, which client
+/// transaction it answers, and whether the antispam receivers are asked.
 ///
 /// The state guard is the stored room's, held through the store; an ordinary
 /// event is built under it too, a hashed create under the placeholder room's.
@@ -95,6 +96,11 @@ pub struct Local<'a> {
 
 	/// The room's state guard.
 	pub state_lock: &'a RoomMutexGuard,
+
+	/// Whether the antispam receivers are asked about the event before it is
+	/// stored, which only a client's request sets. Membership, redactions,
+	/// power events and an admin's events are not asked about even then.
+	pub ask_antispam: bool,
 }
 
 /// A client's message event, with the transaction its stored ID answers.
@@ -137,6 +143,7 @@ pub fn build_and_append_pdu<'a>(
 		room_id,
 		client_txn: None,
 		state_lock,
+		ask_antispam: false,
 	};
 
 	self.build_and_append_pdu_with(pdu_builder, local)
@@ -176,14 +183,26 @@ pub fn build_and_append_pdu_with<'a>(
 pub async fn build_and_store_pdu(
 	&self,
 	pdu_builder: PduBuilder,
-	Local { sender, room_id, client_txn, state_lock }: Local<'_>,
+	Local {
+		sender,
+		room_id,
+		client_txn,
+		state_lock,
+		ask_antispam,
+	}: Local<'_>,
 ) -> Result<(OwnedEventId, Result)> {
 	let (pdu, pdu_json) = self
 		.build_pdu(pdu_builder, sender, room_id, state_lock)
 		.await?;
 
 	let event_id = pdu.event_id().to_owned();
-	let local = Local { sender, room_id, client_txn, state_lock };
+	let local = Local {
+		sender,
+		room_id,
+		client_txn,
+		state_lock,
+		ask_antispam,
+	};
 
 	let appended = self.append_signed_pdu(pdu, pdu_json, local).await;
 
@@ -208,8 +227,8 @@ pub async fn build_and_store_pdu(
 /// A redaction, and a suspended sender's message the caller admitted to the
 /// server's admins (`Message::admin_channel`), keep the state guard throughout,
 /// as do other messages when no policy server signs and no receiver asks. Such
-/// a send runs as `build_and_append_pdu_with` under one continuous hold.
-/// The caller read under that guard
+/// a send runs as `build_and_append_pdu_with` under one continuous hold, where
+/// the receivers are asked about the message. The caller read under that guard
 /// whether the room may take a suspended sender's message.
 ///
 /// Otherwise the event is built under the state guard, which is released for
@@ -266,6 +285,7 @@ pub async fn build_and_append_message(
 			room_id,
 			client_txn,
 			state_lock: &state_lock,
+			ask_antispam: check.is_some(),
 		};
 
 		return self
@@ -335,6 +355,7 @@ pub async fn build_and_append_message(
 			room_id,
 			client_txn,
 			state_lock: &state_lock,
+			ask_antispam: check.is_none(),
 		};
 
 		return self
@@ -453,6 +474,7 @@ pub async fn build_and_append_create_pdu_with<'a>(
 		room_id: room_id!("!thiswillbereplaced"),
 		client_txn: None,
 		state_lock: &state_lock,
+		ask_antispam: false,
 	};
 
 	self.append_signed_pdu(pdu, pdu_json, local).await
@@ -538,11 +560,11 @@ fn with_nonce(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 /// Under the event's room's state guard, validates and persists an event built
 /// by `create_hash_and_sign_event`.
 ///
-/// The event is checked and signed by the room's policy server before it is
-/// stored. A fresh append stores it with its federation record, so an error
-/// from a timeline effect after storage is returned for an event already in the
-/// room; an event another path placed first gets the record in a write of its
-/// own.
+/// Before the event is stored, the room's policy server checks and signs it,
+/// and then the antispam receivers are asked about it when `local` says so. A
+/// fresh append stores it with its federation record, so an error from a
+/// timeline effect after storage is returned for an event already in the room;
+/// an event another path placed first gets the record in a write of its own.
 #[implement(super::Service)]
 // cross-crate codegen firewall, size firewall
 #[boxed]
@@ -556,11 +578,26 @@ async fn append_signed_pdu<'a>(
 	&'a self,
 	pdu: PduEvent,
 	pdu_json: CanonicalJsonObject,
-	Local { sender, client_txn, state_lock, .. }: Local<'a>,
+	Local {
+		sender,
+		client_txn,
+		state_lock,
+		ask_antispam,
+		..
+	}: Local<'a>,
 ) -> Result<OwnedEventId> {
 	let redacts = self.check_signed_pdu(&pdu, sender).await?;
 
 	let pdu_json = self.with_policy_signature(pdu_json, &pdu).await?;
+
+	// Membership has callbacks of its own.
+	let asked = ask_antispam && *pdu.kind() != TimelineEventType::RoomMember;
+
+	if let Some(check) = asked.and_then(|| self.services.antispam.event_check()) {
+		self.ask_receivers(check, sender, &pdu)
+			.boxed() // size firewall
+			.await?;
+	}
 
 	let signed = Signed {
 		pdu: &pdu,
@@ -607,6 +644,21 @@ async fn check_signed_pdu(
 	}
 
 	Ok(redacts)
+}
+
+/// Asks the antispam receivers about a local sender's event, unless the
+/// sender is an admin.
+///
+/// A deny, or a receiver failing closed, refuses the event.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn ask_receivers(&self, check: EventCheck, sender: &UserId, pdu: &PduEvent) -> Result {
+	let antispam = &self.services.antispam;
+	let Some(check) = antispam.sender_check(check, sender).await else {
+		return Ok(());
+	};
+
+	antispam.check_sent_event(&check, pdu).await
 }
 
 /// Stores a checked and signed event under the room's state guard and the
