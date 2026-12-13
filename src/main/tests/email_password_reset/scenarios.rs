@@ -1,4 +1,4 @@
-use std::{net::TcpListener, sync::Arc, time::Duration};
+use std::{net::TcpListener, time::Duration};
 
 use futures::{StreamExt, future::join};
 use reqwest::Client;
@@ -20,7 +20,6 @@ use super::{
 		AuthenticatedPasswordChange, PasswordTokenRequest, authenticated_password_change,
 		confirm_email, jwt_password_change, password_login, password_uiaa_session,
 		request_password_token, request_token_failure, reset_password, view_confirmation,
-		wait_until_ready,
 	},
 	jwt::mint,
 };
@@ -75,13 +74,11 @@ struct Phase<'a> {
 }
 
 pub(super) async fn first_phase(
-	services: Arc<Services>,
+	services: &Services,
 	client: Client,
 	base: String,
 	smtp_listener: TcpListener,
 ) -> Result<RestartState> {
-	wait_until_ready(&client, &base).await?;
-
 	let user_a = UserId::parse_with_server_name("email-reset-a", services.globals.server_name())?;
 	let user_b = UserId::parse_with_server_name("email-reset-b", services.globals.server_name())?;
 
@@ -103,7 +100,7 @@ pub(super) async fn first_phase(
 		})
 		.await?;
 
-	create_devices(&services, &user_a, &A_INITIAL_TOKENS).await?;
+	create_devices(services, &user_a, &A_INITIAL_TOKENS).await?;
 	let new_device = NewDevice {
 		access_token: Some(B_TOKEN),
 		..Default::default()
@@ -231,10 +228,10 @@ pub(super) async fn first_phase(
 
 	assert_eq!(response, masked, "expired proof exposed a different failure");
 	assert_eq!(services.users.password_hash(&user_a).await?, a_password_hash);
-	assert_password(&services, &user_a, A_OLD_PASSWORD, true).await?;
-	assert_password(&services, &user_a, A_UNCONFIRMED_PASSWORD, false).await?;
-	assert_password(&services, &user_a, A_UNKNOWN_PASSWORD, false).await?;
-	assert_password(&services, &user_a, A_EXPIRED_PASSWORD, false).await?;
+	assert_password(services, &user_a, A_OLD_PASSWORD, true).await?;
+	assert_password(services, &user_a, A_UNCONFIRMED_PASSWORD, false).await?;
+	assert_password(services, &user_a, A_UNKNOWN_PASSWORD, false).await?;
+	assert_password(services, &user_a, A_EXPIRED_PASSWORD, false).await?;
 
 	confirm_email(&client, &base, &sid, CLIENT_SECRET, &token).await?;
 
@@ -258,13 +255,11 @@ pub(super) async fn first_phase(
 }
 
 pub(super) async fn second_phase(
-	services: Arc<Services>,
+	services: &Services,
 	client: Client,
 	base: String,
 	mut state: RestartState,
 ) -> Result<RestartState> {
-	wait_until_ready(&client, &base).await?;
-
 	let user_a = UserId::parse_with_server_name("email-reset-a", services.globals.server_name())?;
 	let user_b = UserId::parse_with_server_name("email-reset-b", services.globals.server_name())?;
 	let substitution = Substitution {
@@ -275,7 +270,7 @@ pub(super) async fn second_phase(
 	};
 
 	let phase = Phase {
-		services: &services,
+		services,
 		client: &client,
 		base: &base,
 		state: &state,
@@ -290,7 +285,7 @@ pub(super) async fn second_phase(
 
 	reject_unbound_reset(phase).await?;
 
-	failed_password_write(&services, &client, &base, substitution, &state.masked).await?;
+	failed_password_write(services, &client, &base, substitution, &state.masked).await?;
 
 	verify_device_modes(phase).await?;
 
@@ -302,13 +297,11 @@ pub(super) async fn second_phase(
 }
 
 pub(super) async fn verify_spent_after_restart(
-	services: Arc<Services>,
+	services: &Services,
 	client: Client,
 	base: String,
 	state: RestartState,
 ) -> Result {
-	wait_until_ready(&client, &base).await?;
-
 	let user = UserId::parse_with_server_name("email-reset-a", services.globals.server_name())?;
 
 	assert!(services.users.is_deactivated(&user).await?);
@@ -339,7 +332,7 @@ pub(super) async fn verify_spent_after_restart(
 
 	assert_eq!(response, state.masked, "spent proof changed after restart");
 	assert!(services.users.is_deactivated(&user).await?);
-	assert_password(&services, &user, A_DEACTIVATED_REPLAY_PASSWORD, false).await?;
+	assert_password(services, &user, A_DEACTIVATED_REPLAY_PASSWORD, false).await?;
 
 	let login = password_login(&client, &base, &user, A_DEACTIVATED_PASSWORD).await?;
 

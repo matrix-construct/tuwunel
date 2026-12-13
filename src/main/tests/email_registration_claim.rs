@@ -4,12 +4,11 @@
 	reason = "this integration target requires one top-level test entry point"
 )]
 
-use std::{env::var, path::PathBuf, sync::Arc, time::Duration};
+use std::{env::var, path::PathBuf, time::Duration};
 
 use futures::future::join;
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
 use tuwunel_core::{
 	Result, err,
 	ruma::{DeviceId, OwnedUserId, UserId, thirdparty::Medium},
@@ -21,6 +20,10 @@ use self::harness::{
 	read_claim_state, run_child, run_server, write_claim_state,
 };
 
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
+mod fixture;
 #[path = "email_registration_claim/harness.rs"]
 mod harness;
 
@@ -81,6 +84,7 @@ fn email_registration_claim_child(phase: &str) -> Result {
 		.map_err(|e| err!("child database path is unavailable: {e}"))?;
 
 	match phase {
+		| "email-only" => run_server(&db_path, &["fresh"], EMAIL_ONLY_CONFIG, email_only_phase),
 		| "restart-first" => {
 			let claim = run_server(&db_path, &["fresh"], EMAIL_TERMS_CONFIG, first_phase)?;
 
@@ -88,26 +92,20 @@ fn email_registration_claim_child(phase: &str) -> Result {
 		},
 		| "restart-second" => {
 			let claim = read_claim_state()?;
+			let exercise = async |services: &Services, client, base| {
+				second_phase(services, client, base, claim).await
+			};
 
-			run_server(&db_path, &[], EMAIL_TERMS_CONFIG, |services, client, base| {
-				second_phase(services, client, base, claim)
-			})
+			run_server(&db_path, &[], EMAIL_TERMS_CONFIG, exercise)
 		},
-		| "email-only" => run_server(&db_path, &["fresh"], EMAIL_ONLY_CONFIG, email_only_phase),
 		| "token-terms" =>
 			run_server(&db_path, &["fresh"], EMAIL_TOKEN_TERMS_CONFIG, token_terms_phase),
 		| phase => Err(err!("unknown email registration claim child phase: {phase}")),
 	}
 }
 
-async fn first_phase(
-	services: Arc<Services>,
-	client: Client,
-	base: String,
-) -> Result<ClaimState> {
-	wait_until_ready(&client, &base).await?;
-
-	let sid = seed_validated(&services, CLIENT_SECRET, EMAIL, 1).await?;
+async fn first_phase(services: &Services, client: Client, base: String) -> Result<ClaimState> {
+	let sid = seed_validated(services, CLIENT_SECRET, EMAIL, 1).await?;
 
 	let first = Registration {
 		username: FIRST_USERNAME,
@@ -149,8 +147,8 @@ async fn first_phase(
 	);
 
 	let (owner, loser) = if first_owns { (first, second) } else { (second, first) };
-	let owner_user = registration_user_id(&services, owner.username)?;
-	let loser_user = registration_user_id(&services, loser.username)?;
+	let owner_user = registration_user_id(services, owner.username)?;
+	let loser_user = registration_user_id(services, loser.username)?;
 
 	assert!(
 		!services.users.exists(&owner_user).await,
@@ -165,13 +163,11 @@ async fn first_phase(
 }
 
 async fn second_phase(
-	services: Arc<Services>,
+	services: &Services,
 	client: Client,
 	base: String,
 	claim: ClaimState,
 ) -> Result {
-	wait_until_ready(&client, &base).await?;
-
 	let retry_auth = email_auth(&claim.sid, CLIENT_SECRET, Some(&claim.loser.session));
 	let retry_request = registration_body(claim.loser.username, Some(retry_auth));
 	let (retry_status, retry_response) =
@@ -184,10 +180,10 @@ async fn second_phase(
 	);
 	let claimed_failure = external_failure(retry_status, &retry_response)?;
 
-	assert_invalid_proof_liveness(&services, &client, &base, &claimed_failure).await?;
+	assert_invalid_proof_liveness(services, &client, &base, &claimed_failure).await?;
 
-	let owner_user = registration_user_id(&services, claim.owner.username)?;
-	let loser_user = registration_user_id(&services, claim.loser.username)?;
+	let owner_user = registration_user_id(services, claim.owner.username)?;
+	let loser_user = registration_user_id(services, claim.loser.username)?;
 
 	assert!(
 		!services.users.exists(&owner_user).await,
@@ -248,8 +244,8 @@ async fn second_phase(
 		"verified email must bind to the claim owner"
 	);
 
-	assert_terms_first_registration(&services, &client, &base).await?;
-	assert_claim_boundary_failure(&services, &client, &base).await?;
+	assert_terms_first_registration(services, &client, &base).await?;
+	assert_claim_boundary_failure(services, &client, &base).await?;
 
 	Ok(())
 }
@@ -424,23 +420,21 @@ async fn assert_claim_boundary_failure(
 	Ok(())
 }
 
-async fn email_only_phase(services: Arc<Services>, client: Client, base: String) -> Result {
-	wait_until_ready(&client, &base).await?;
-
+async fn email_only_phase(services: &Services, client: Client, base: String) -> Result {
 	let email = "email-only@example.test";
 	let username = "email_claim_email_only";
-	let sid = seed_validated(&services, CLIENT_SECRET, email, 1).await?;
+	let sid = seed_validated(services, CLIENT_SECRET, email, 1).await?;
 	let session = begin_registration(&client, &base, username).await?;
 	let request =
 		registration_body(username, Some(email_auth(&sid, CLIENT_SECRET, Some(&session))));
 
 	let (status, response) = post_registration(&client, &base, &request).await?;
 
-	assert_registered_and_bound(&services, username, email, status, &response).await?;
+	assert_registered_and_bound(services, username, email, status, &response).await?;
 
 	let no_session_email = "no-session@example.test";
 	let no_session_username = "email_claim_no_session";
-	let no_session_sid = seed_validated(&services, CLIENT_SECRET, no_session_email, 1).await?;
+	let no_session_sid = seed_validated(services, CLIENT_SECRET, no_session_email, 1).await?;
 	let no_session_request = registration_body(
 		no_session_username,
 		Some(email_auth(&no_session_sid, CLIENT_SECRET, None)),
@@ -450,7 +444,7 @@ async fn email_only_phase(services: Arc<Services>, client: Client, base: String)
 		post_registration(&client, &base, &no_session_request).await?;
 
 	assert_registered_and_bound(
-		&services,
+		services,
 		no_session_username,
 		no_session_email,
 		no_session_status,
@@ -458,16 +452,14 @@ async fn email_only_phase(services: Arc<Services>, client: Client, base: String)
 	)
 	.await?;
 
-	service_level_spent_claim_survives_full_register_failure(&services).await?;
-	service_level_same_owner_claim_is_exclusive(&services).await
+	service_level_spent_claim_survives_full_register_failure(services).await?;
+	service_level_same_owner_claim_is_exclusive(services).await
 }
 
-async fn token_terms_phase(services: Arc<Services>, client: Client, base: String) -> Result {
-	wait_until_ready(&client, &base).await?;
-
+async fn token_terms_phase(services: &Services, client: Client, base: String) -> Result {
 	let username = "email_claim_token_terms";
 	let email = "token-terms@example.test";
-	let sid = seed_validated(&services, CLIENT_SECRET, email, 1).await?;
+	let sid = seed_validated(services, CLIENT_SECRET, email, 1).await?;
 	let initial_request = registration_body(username, None);
 	let (initial_status, initial_response) =
 		post_registration(&client, &base, &initial_request).await?;
@@ -513,7 +505,7 @@ async fn token_terms_phase(services: Arc<Services>, client: Client, base: String
 
 	let (status, response) = post_registration(&client, &base, &email_request).await?;
 
-	assert_registered_and_bound(&services, username, email, status, &response).await
+	assert_registered_and_bound(services, username, email, status, &response).await
 }
 
 async fn service_level_spent_claim_survives_full_register_failure(services: &Services) -> Result {
@@ -823,24 +815,4 @@ fn external_failure(status: u16, response: &Value) -> Result<ExternalFailure> {
 		.ok_or_else(|| err!("UIAA failure omitted error: {response}"))?;
 
 	Ok(ExternalFailure { status, errcode, error })
-}
-
-async fn wait_until_ready(client: &Client, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-
-	timeout(Duration::from_secs(10), async {
-		while client
-			.get(&url)
-			.header("Connection", "close")
-			.send()
-			.await
-			.is_err()
-		{
-			sleep(Duration::from_millis(20)).await;
-		}
-	})
-	.await
-	.map_err(|_| err!("server listener did not become ready"))?;
-
-	Ok(())
 }

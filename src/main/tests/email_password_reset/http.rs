@@ -1,11 +1,10 @@
-use std::{borrow::Cow, net::TcpListener, time::Duration};
+use std::{borrow::Cow, net::TcpListener};
 
 use futures::future::join;
 use quoted_printable::{ParseMode, decode};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use serde_urlencoded::from_str;
-use tokio::time::{sleep, timeout};
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{
@@ -440,28 +439,4 @@ pub(super) async fn reset_password(
 	let body = response.text().await?;
 
 	Ok((status, body))
-}
-
-pub(super) async fn wait_until_ready(client: &Client, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-
-	timeout(Duration::from_secs(10), async {
-		loop {
-			if client
-				.get(&url)
-				.header("connection", "close")
-				.send()
-				.await
-				.is_ok()
-			{
-				break;
-			}
-
-			sleep(Duration::from_millis(20)).await;
-		}
-	})
-	.await
-	.map_err(|_| err!("server listener did not become ready"))?;
-
-	Ok(())
 }

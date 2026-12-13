@@ -1,20 +1,19 @@
 use std::{
 	env::{current_exe, var},
 	fs::{read, remove_dir_all, remove_file, write},
-	net::TcpListener,
+	net::{SocketAddr, TcpListener},
 	path::{Path, PathBuf},
 	process::Command,
-	sync::Arc,
 };
 
-use futures::future::join;
 use reqwest::Client;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::Args;
 use tuwunel_core::{Err, Result, err};
 use tuwunel_service::Services;
 
 use super::{
 	RestartState,
+	fixture::boot_with,
 	scenarios::{JWT_SECRET, first_phase, second_phase, verify_spent_after_restart},
 };
 
@@ -77,8 +76,8 @@ fn prepare_restart_state() -> Result {
 	let state_path = child_path(TEST_STATE_ENV)?;
 	let config = ServerConfig { smtp_port };
 
-	let state = run_server(&database, &["fresh"], config, move |services, client, base| {
-		first_phase(services, client, base, smtp_listener)
+	let state = run_server(&database, &["fresh"], config, async |services, client, base| {
+		first_phase(services, client, base, smtp_listener).await
 	})?;
 
 	write(state_path, serde_json::to_vec(&state)?)?;
@@ -94,8 +93,8 @@ fn redeem_after_restart() -> Result {
 	let state = serde_json::from_slice::<RestartState>(&read(&state_path)?)?;
 	let config = ServerConfig { smtp_port };
 
-	let state = run_server(&database, &[], config, move |services, client, base| {
-		second_phase(services, client, base, state)
+	let state = run_server(&database, &[], config, async |services, client, base| {
+		second_phase(services, client, base, state).await
 	})?;
 
 	write(state_path, serde_json::to_vec(&state)?)?;
@@ -110,8 +109,8 @@ fn verify_after_second_restart() -> Result {
 	let state = serde_json::from_slice::<RestartState>(&read(state_path)?)?;
 	let config = ServerConfig { smtp_port };
 
-	run_server(&database, &[], config, move |services, client, base| {
-		verify_spent_after_restart(services, client, base, state)
+	run_server(&database, &[], config, async |services, client, base| {
+		verify_spent_after_restart(services, client, base, state).await
 	})
 }
 
@@ -121,64 +120,36 @@ fn child_path(name: &str) -> Result<PathBuf> {
 		.map_err(|error| err!("missing child-process path {name}: {error}"))
 }
 
-fn run_server<T, F, Fut>(
-	db_path: &Path,
-	test_modes: &[&str],
+fn run_server<T, Exercise>(
+	database: &Path,
+	harnesses: &[&str],
 	config: ServerConfig,
-	exercise: F,
+	exercise: Exercise,
 ) -> Result<T>
 where
-	F: FnOnce(Arc<Services>, Client, String) -> Fut,
-	Fut: Future<Output = Result<T>>,
+	Exercise: AsyncFnOnce(&Services, Client, String) -> Result<T>,
 {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let mut args = Args::default_test(test_modes)
-		.with_database_path(db_path)
-		.with_loopback_listener(port);
+	let configure = |args: Args, address: SocketAddr| {
+		[
+			format!("smtp.connection_uri=\"smtp://127.0.0.1:{}\"", config.smtp_port),
+			"smtp.forbidden_email_domains=['^example[.]org$']".to_owned(),
+			"smtp.sender=\"noreply@example.org\"".to_owned(),
+			format!("well_known.client=\"http://{address}\""),
+			"jwt.enable=true".to_owned(),
+			format!("jwt.key=\"{JWT_SECRET}\""),
+			"jwt.format=\"HMAC\"".to_owned(),
+			"jwt.algorithm=\"HS256\"".to_owned(),
+			"jwt.register_user=false".to_owned(),
+		]
+		.into_iter()
+		.fold(args, Args::with_option)
+	};
 
-	args.option.extend([
-		"listening=true".to_owned(),
-		format!("smtp.connection_uri=\"smtp://127.0.0.1:{}\"", config.smtp_port),
-		"smtp.forbidden_email_domains=['^example[.]org$']".to_owned(),
-		"smtp.sender=\"noreply@example.org\"".to_owned(),
-		format!("well_known.client=\"http://127.0.0.1:{port}\""),
-		"jwt.enable=true".to_owned(),
-		format!("jwt.key=\"{JWT_SECRET}\""),
-		"jwt.format=\"HMAC\"".to_owned(),
-		"jwt.algorithm=\"HS256\"".to_owned(),
-		"jwt.register_user=false".to_owned(),
-	]);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
+	boot_with(database, harnesses, configure, async |services, base| {
 		let client = Client::builder()
 			.pool_max_idle_per_host(0)
 			.build()?;
 
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(services.clone(), client, base).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and_then(|value| shutdown.map(|()| value))
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(server);
-	drop(runtime);
-
-	result
+		exercise(services, client, base.to_owned()).await
+	})
 }

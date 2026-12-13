@@ -1,20 +1,17 @@
 use std::{
 	env::{current_exe, var},
 	fs::{read, remove_dir_all, remove_file, write},
-	net::TcpListener,
 	path::{Path, PathBuf},
 	process::Command,
-	sync::Arc,
 };
 
-use futures::future::join;
 use reqwest::Client;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use tuwunel::Args;
 use tuwunel_core::{Result, err};
 use tuwunel_service::Services;
 
-use super::{FIRST_USERNAME, SECOND_USERNAME};
+use super::{FIRST_USERNAME, SECOND_USERNAME, fixture::boot_with};
 
 pub(super) const CHILD_DB_ENV: &str = "TUWUNEL_EMAIL_REGISTRATION_CLAIM_DB";
 pub(super) const CHILD_PHASE_ENV: &str = "TUWUNEL_EMAIL_REGISTRATION_CLAIM_PHASE";
@@ -52,66 +49,28 @@ impl Drop for DatabasePath {
 	}
 }
 
-pub(super) fn run_server<T, F, Fut>(
-	db_path: &Path,
-	test_modes: &[&str],
+pub(super) fn run_server<T, Exercise>(
+	database: &Path,
+	harnesses: &[&str],
 	config: RegistrationConfig,
-	exercise: F,
+	exercise: Exercise,
 ) -> Result<T>
 where
-	F: FnOnce(Arc<Services>, Client, String) -> Fut,
-	Fut: Future<Output = Result<T>>,
+	Exercise: AsyncFnOnce(&Services, Client, String) -> Result<T>,
 {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let port = listener.local_addr()?.port();
-	let args = server_args(db_path, port, test_modes, config);
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
+	let configure_server = |args, _| configure(args, config);
+
+	boot_with(database, harnesses, configure_server, async |services, base| {
 		let client = Client::builder()
 			.pool_max_idle_per_host(0)
 			.build()?;
 
-		let base = format!("http://127.0.0.1:{port}");
-
-		drop(listener);
-
-		let exercise = exercise(services.clone(), client, base);
-		let exercise = async {
-			let outcome = exercise.await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and_then(|outcome| shutdown.map(|()| outcome))
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(server);
-	drop(runtime);
-
-	result
+		exercise(services, client, base.to_owned()).await
+	})
 }
 
-fn server_args(
-	db_path: &Path,
-	port: u16,
-	test_modes: &[&str],
-	config: RegistrationConfig,
-) -> Args {
-	let mut args = Args::default_test(test_modes)
-		.with_database_path(db_path)
-		.with_loopback_listener(port);
-
+fn configure(mut args: Args, config: RegistrationConfig) -> Args {
 	args.option.extend([
-		"listening=true".to_owned(),
 		// The test starts multiple servers, so none may claim global tracing.
 		"logging.enable=false".to_owned(),
 		"well_known.client=\"https://localhost\"".to_owned(),

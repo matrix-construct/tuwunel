@@ -2,14 +2,18 @@
 #![cfg(feature = "email")]
 #![cfg(feature = "jwt_login")]
 
-use fixture::run as run_fixture;
+use harness::run as run_fixture;
 use tuwunel_core::{
 	Result,
 	ruma::exports::serde::{Deserialize, Serialize},
 };
 
-#[path = "email_password_reset/fixture.rs"]
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+#[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
 mod fixture;
+#[path = "email_password_reset/harness.rs"]
+mod harness;
 #[path = "email_password_reset/http.rs"]
 mod http;
 mod jwt;
