@@ -146,7 +146,7 @@ jobs:
 
       # Installs a post-build hook, so every path realised below is uploaded,
       # build dependencies included, not just the final output.
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: tuwunel
           authToken: ${{secrets.CACHIX_AUTH_TOKEN}}
@@ -191,7 +191,7 @@ jobs:
       - name: Install Nix
         uses: ./.github/actions/install-nix
 
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: tuwunel
           authToken: ${{secrets.CACHIX_AUTH_TOKEN}}
