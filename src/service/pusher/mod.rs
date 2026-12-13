@@ -16,6 +16,7 @@ mod suppressed;
 mod tests;
 
 use std::{
+	borrow::Cow,
 	collections::BTreeMap,
 	sync::{Arc, LazyLock},
 };
@@ -270,6 +271,8 @@ async fn set_pusher_post(
 		self.check_email_pusher(sender, pushkey).await?;
 	}
 
+	let action = stored_action(action, data);
+
 	let registration = data
 		.append
 		.is_false()
@@ -282,13 +285,28 @@ async fn set_pusher_post(
 		})
 		.await;
 
-	self.put_pusher(sender, sender_device, pushkey, action)
+	self.put_pusher(sender, sender_device, pushkey, &action)
 		.await;
 
 	drop(registration);
 	self.forget_sent_badge(sender, pushkey);
 
 	Ok(())
+}
+
+/// The registration as its row stores it, without a client-sent `activated`.
+///
+/// Only the server marks a pusher activated, so a flag the client posted is
+/// never stored or listed back.
+fn stored_action<'a>(action: &'a PusherAction, data: &PusherPostData) -> Cow<'a, PusherAction> {
+	data.pusher
+		.activated
+		.map(|_| {
+			let pusher = Pusher { activated: None, ..data.pusher.clone() };
+
+			Cow::Owned(PusherAction::Post(PusherPostData { pusher, append: data.append }))
+		})
+		.unwrap_or(Cow::Borrowed(action))
 }
 
 /// Deletes other users' pushers of this pushkey, app and kind, as a
