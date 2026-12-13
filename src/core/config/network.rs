@@ -245,8 +245,9 @@ pub struct Dns {
 /// - The default `ip_range_denylist` refuses private, loopback and
 ///   link-local addresses, including a push gateway or URL preview target
 ///   on your LAN. Remove just the range you need rather than emptying
-///   the list. Appservice requests are not checked against it, and
-///   federation checks it only for destinations written as IP addresses.
+///   the list. Appservice and antispam receiver requests are not checked
+///   against it, and federation checks it only for destinations written as
+///   IP addresses.
 /// - An `ip_range_denylist` entry that is not a valid CIDR range fails
 ///   startup.
 /// - Outbound proxies are set with `proxy` (the `[global.proxy]` table) or,

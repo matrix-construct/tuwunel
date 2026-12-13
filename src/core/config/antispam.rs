@@ -5,17 +5,25 @@
 //! entry resolves at load into a [`Receiver`] that carries its callback prefix,
 //! callbacks and credential, so nothing past this module knows about brands.
 
-use std::{borrow::Cow, collections::BTreeMap, fmt, iter::from_fn, path::PathBuf};
+use std::{
+	borrow::Cow,
+	collections::BTreeMap,
+	fmt,
+	fs::read_to_string,
+	iter::from_fn,
+	path::{Path, PathBuf},
+};
 
 use derive_more::Debug;
 use ruma::{OwnedRoomId, RoomId};
 use serde::{
 	Deserialize, Deserializer,
-	de::{self, MapAccess},
+	de::{self, DeserializeSeed, Error as _, MapAccess},
 };
 use serde_json::Value as JsonValue;
 use smallstr::SmallString;
 use smallvec::SmallVec;
+use tuwunel_macros::config_example_generator;
 use url::Url;
 
 use crate::{implement, redacted_debug};
@@ -128,28 +136,63 @@ pub enum Callback {
 	AcceptMakeJoin,
 }
 
-/// Lists the antispam receivers asked before invites and joins.
+/// A receiver setting that loads but does not work as written.
 ///
-/// Before an invite or a join, Tuwunel asks each configured receiver over
-/// HTTP, as the `synapse-http-antispam` module does for Synapse, and refuses
-/// the action when one refuses it. Receivers are asked in the order of their
-/// IDs, and the first refusal ends the walk. Meowlnir and Draupnir take a
-/// brand table, which supplies the callback path and the callbacks; any other
-/// receiver takes its keys directly under its ID.
+/// The load warns about each rather than refusing it, so a block written for
+/// another server still loads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Warning {
+	/// A listed callback this server never asks.
+	Unasked(Callback),
+
+	/// A callback Draupnir does not route, failing closed: Draupnir answers it
+	/// with a 404, so Tuwunel refuses every action that invokes it.
+	Unrouted(Callback),
+}
+
+/// Antispam receivers
+///
+/// Before an invite or a join, Tuwunel asks over HTTP each receiver
+/// configured here that enables the action's callback, as the
+/// `synapse-http-antispam` module does for Synapse, and refuses the action
+/// when one refuses it. Receivers are asked in the order of their IDs, and
+/// the first refusal ends the walk. An invite from another server first asks
+/// every receiver enabling `federated_user_may_invite`, then, if none
+/// refused, every receiver enabling `user_may_invite`. Tuwunel skips the
+/// receivers for a local admin's own invites and joins. A config reload
+/// applies to the next request.
+///
+/// - `<ID>`: your name for this receiver, shown in logs and load errors. An
+///   ID of `meowlnir` or `draupnir` with its keys directly under it is read
+///   as that brand.
+///
+/// Meowlnir and Draupnir take a brand table, which supplies the callback path
+/// and the callbacks to ask. In a brand table `secret` is read as
+/// `authorization`, and Meowlnir's `management_room` makes `base_url` the
+/// bot's address. Any other receiver takes its keys directly under its ID and
+/// lists its `enabled_callbacks`.
+///
+/// Example:
 ///
 /// ```toml
-/// [global.antispam.community.meowlnir]
-/// base_url = "http://127.0.0.1:29339"
-/// management_room = "!managementroom:example.com"
-/// authorization_file = "/run/secrets/meowlnir_antispam"
+///     [global.antispam.community.meowlnir]
+///     base_url = "http://127.0.0.1:29339"
+///     management_room = "!managementroom:example.com"
+///     authorization_file = "/run/secrets/meowlnir_antispam"
 ///
-/// [global.antispam.server.draupnir]
-/// base_url = "http://localhost:8080"
-/// authorization = "secret"
+///     [global.antispam.server.draupnir]
+///     base_url = "http://localhost:8080"
+///     authorization = "secret"
 /// ```
 ///
-/// `check_username_for_spam` is never sent.
+/// Only the invite and join callbacks are asked; any other callback the
+/// module defines loads with a warning.
 #[derive(Deserialize)]
+#[config_example_generator(
+	filename = "tuwunel-example.toml",
+	section = "global.antispam.<ID>",
+	ignore = "management_room check_all_joins secret"
+)]
 struct Settings {
 	/// The receiver's callback prefix; each callback's name is appended to it.
 	///
@@ -159,6 +202,7 @@ struct Settings {
 	///
 	/// reloadable: yes
 	/// config-example: "https://antispam.example.com/callbacks"
+	#[serde(deserialize_with = "keyed_base_url", default)]
 	base_url: Option<String>,
 
 	/// The secret sent as a bearer token with every request.
@@ -167,11 +211,13 @@ struct Settings {
 	///
 	/// display: sensitive
 	/// reloadable: yes
+	#[serde(deserialize_with = "keyed_authorization", default)]
 	authorization: Option<String>,
 
 	/// A file holding the secret, read for every request.
 	///
 	/// reloadable: yes
+	#[serde(deserialize_with = "keyed_authorization_file", default)]
 	authorization_file: Option<PathBuf>,
 
 	#[allow(
@@ -186,6 +232,7 @@ struct Settings {
 	///
 	/// reloadable: yes
 	/// config-example: ["user_may_invite"]
+	#[serde(deserialize_with = "keyed_callbacks", default)]
 	enabled_callbacks: Option<Callbacks>,
 
 	/// Whether a callback whose receiver cannot answer admits the action.
@@ -195,21 +242,26 @@ struct Settings {
 	///
 	/// reloadable: yes
 	/// default: {}
+	#[serde(deserialize_with = "keyed_fail_open", default)]
 	fail_open: Option<BTreeMap<Callback, bool>>,
 
 	/// Seconds to wait for each answer.
 	///
 	/// reloadable: yes
 	/// default: 10
+	#[serde(deserialize_with = "keyed_timeout", default)]
 	timeout: Option<u64>,
 
 	/// Meowlnir's management room, whose callback path Tuwunel builds.
+	#[serde(deserialize_with = "keyed_management_room", default)]
 	management_room: Option<OwnedRoomId>,
 
 	/// Whether every join is offered to Meowlnir's `accept_make_join`.
+	#[serde(deserialize_with = "keyed_check_all_joins", default)]
 	check_all_joins: Option<bool>,
 
 	/// A brand table's name for `authorization`.
+	#[serde(deserialize_with = "keyed_secret_alias", default)]
 	secret: Option<String>,
 }
 
@@ -233,10 +285,22 @@ struct Entry {
 
 struct Visitor;
 
+/// Reads one entry and resolves it under its ID.
+///
+/// Resolving inside the entry's own value keeps a load error at the entry's
+/// key, which names the receiver.
+struct Seed<'a> {
+	id: &'a str,
+}
+
 const MEOWLNIR_CALLBACKS: &[Callback] =
 	&[Callback::FederatedUserMayInvite, Callback::UserMayJoinRoom];
 
 const DRAUPNIR_CALLBACKS: &[Callback] = &[Callback::UserMayInvite, Callback::UserMayJoinRoom];
+
+/// The callbacks Draupnir routes; it answers any other with a 404.
+const DRAUPNIR_ROUTES: &[Callback] =
+	&[Callback::UserMayInvite, Callback::UserMayJoinRoom, Callback::CheckEventForSpam];
 
 const DEFAULT_TIMEOUT: u64 = 10;
 
@@ -266,27 +330,76 @@ impl<'de> de::Visitor<'de> for Visitor {
 		fmt.write_str("a table of antispam receivers")
 	}
 
-	fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-		entries(map).map(receiver).collect()
+	fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+		from_fn(|| next_receiver(&mut map).transpose()).collect()
 	}
 }
 
-fn entries<'de, A>(mut map: A) -> impl Iterator<Item = Result<(Id, Entry), A::Error>>
+fn next_receiver<'de, A>(map: &mut A) -> Result<Option<(Id, Receiver)>, A::Error>
 where
 	A: MapAccess<'de>,
 {
-	from_fn(move || map.next_entry().transpose())
+	map.next_key()?
+		.map(|id: Id| {
+			let receiver = map.next_value_seed(Seed { id: &id })?;
+
+			Ok((id, receiver))
+		})
+		.transpose()
 }
 
-fn receiver<E>(entry: Result<(Id, Entry), E>) -> Result<(Id, Receiver), E>
-where
-	E: de::Error,
-{
-	let (id, entry) = entry?;
-	let receiver = Receiver::resolve(&id, entry)
-		.map_err(|error| E::custom(format_args!("antispam receiver {id:?}: {error}")))?;
+impl<'de> DeserializeSeed<'de> for Seed<'_> {
+	type Value = Receiver;
 
-	Ok((id, receiver))
+	fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+		let entry = Entry::deserialize(de)?;
+
+		Receiver::resolve(self.id, entry).map_err(D::Error::custom)
+	}
+}
+
+/// Defines the reader of each setting, which names its key in an error.
+///
+/// A setting read through the flattened entry loses its key from the error's
+/// path, so without it a malformed value would not say where it was written.
+macro_rules! readers {
+	($($reader:ident: $read:ident($key:literal) -> $type:ty;)*) => {$(
+		fn $reader<'de, D>(de: D) -> Result<$type, D::Error>
+		where
+			D: Deserializer<'de>,
+		{
+			$read($key, de)
+		}
+	)*};
+}
+
+readers! {
+	keyed_base_url: keyed("base_url") -> Option<String>;
+	keyed_authorization: keyed_secret("authorization") -> Option<String>;
+	keyed_authorization_file: keyed("authorization_file") -> Option<PathBuf>;
+	keyed_callbacks: keyed("enabled_callbacks") -> Option<Callbacks>;
+	keyed_fail_open: keyed("fail_open") -> Option<BTreeMap<Callback, bool>>;
+	keyed_timeout: keyed("timeout") -> Option<u64>;
+	keyed_management_room: keyed("management_room") -> Option<OwnedRoomId>;
+	keyed_check_all_joins: keyed("check_all_joins") -> Option<bool>;
+	keyed_secret_alias: keyed_secret("secret") -> Option<String>;
+}
+
+fn keyed<'de, T, D>(key: &str, de: D) -> Result<T, D::Error>
+where
+	T: Deserialize<'de>,
+	D: Deserializer<'de>,
+{
+	T::deserialize(de).map_err(|error| D::Error::custom(format_args!("{key}: {error}")))
+}
+
+// A deserialization error can carry the value it was given, here the secret.
+fn keyed_secret<'de, D>(key: &str, de: D) -> Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Option::deserialize(de)
+		.map_err(|_| D::Error::custom(format_args!("{key}: expected a string")))
 }
 
 #[implement(Receiver)]
@@ -425,6 +538,104 @@ fn credential(
 			Err("secret and authorization name the same secret; set one".into()),
 		| (authorization, secret) => Ok(authorization.or(secret)),
 	}
+}
+
+/// Checks what loading leaves open: the URL's form, the credential and the
+/// callbacks.
+///
+/// A secret file is read here, so a missing or empty one fails the load and
+/// not the first request. `check_all_joins = true` is refused until Tuwunel
+/// checks joins with the veto.
+///
+/// # Errors
+///
+/// The first setting that cannot work, named.
+#[implement(Receiver)]
+pub fn check(&self) -> Result<(), Fault> {
+	if self.check_all_joins {
+		return Err("check_all_joins = true is not supported; remove it".into());
+	}
+
+	check_url(&self.base_url)?;
+	self.check_credential()?;
+
+	if self.callbacks().is_empty() {
+		return Err("enabled_callbacks is empty; list the callbacks to ask".into());
+	}
+
+	Ok(())
+}
+
+// The scheme is read as written, since a bare `https:host` parses as a URL too.
+fn check_url(base_url: &str) -> Result<(), Fault> {
+	let http_scheme = base_url
+		.split_once("://")
+		.is_some_and(|(scheme, _)| {
+			scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+		});
+
+	let valid = http_scheme
+		&& Url::parse(base_url)
+			.is_ok_and(|url| url.has_host() && url.query().is_none() && url.fragment().is_none());
+
+	if !valid {
+		return Err("base_url requires HTTP or HTTPS, a host and no query or fragment".into());
+	}
+
+	Ok(())
+}
+
+#[implement(Receiver)]
+fn check_credential(&self) -> Result<(), Fault> {
+	let inline = self
+		.authorization
+		.as_deref()
+		.is_some_and(|secret| !secret.is_empty());
+
+	match (inline, &self.authorization_file) {
+		| (true, None) => Ok(()),
+		| (true, Some(_)) =>
+			Err("sets its secret both inline and in authorization_file; set one".into()),
+		| (false, None) => Err("authorization or authorization_file is required".into()),
+		| (false, Some(path)) => check_secret_file(path),
+	}
+}
+
+fn check_secret_file(path: &Path) -> Result<(), Fault> {
+	let shown = path.display();
+
+	match read_to_string(path) {
+		| Ok(secret) if !secret.trim().is_empty() => Ok(()),
+		| Ok(_) => Err(format!("authorization_file {shown} is empty").into()),
+		| Err(error) => Err(format!("authorization_file {shown} is unreadable: {error}").into()),
+	}
+}
+
+/// The settings that load but do not work as written.
+///
+/// A listed callback no seat asks has no effect. Draupnir returns a 404 for a
+/// callback it does not route; if that callback fails closed, Tuwunel refuses
+/// every action that invokes it.
+#[implement(Receiver)]
+pub fn warnings(&self) -> impl Iterator<Item = Warning> + '_ {
+	let draupnir = self.brand == Some(Brand::Draupnir);
+	let unasked = self
+		.enabled_callbacks
+		.iter()
+		.flatten()
+		.copied()
+		.filter(|callback| !callback.asked())
+		.map(Warning::Unasked);
+
+	let unrouted = draupnir
+		.then_some(self.callbacks())
+		.into_iter()
+		.flatten()
+		.copied()
+		.filter(|callback| !DRAUPNIR_ROUTES.contains(callback) && !self.fails_open(*callback))
+		.map(Warning::Unrouted);
+
+	unasked.chain(unrouted)
 }
 
 /// The callbacks this receiver is asked, as written or its brand's default.
@@ -606,4 +817,19 @@ pub fn fails_open_by_default(self) -> bool {
 			| Self::UserMaySend3pidInvite
 			| Self::AcceptMakeJoin
 	)
+}
+
+impl fmt::Display for Warning {
+	fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match *self {
+			| Self::Unasked(callback) =>
+				write!(fmt, "{} is never asked by this server", callback.as_str()),
+			| Self::Unrouted(callback) => write!(
+				fmt,
+				"Draupnir answers {} with a 404; it fails closed, so Tuwunel refuses every \
+				 action that invokes it",
+				callback.as_str()
+			),
+		}
+	}
 }

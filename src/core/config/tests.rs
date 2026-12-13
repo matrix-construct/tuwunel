@@ -1,3 +1,4 @@
+mod antispam;
 mod baseline;
 mod hierarchy;
 mod livekit;

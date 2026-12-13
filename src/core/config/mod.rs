@@ -83,6 +83,7 @@ use url::Url;
 
 pub use self::{
 	admin::Admin,
+	antispam::Receivers,
 	appservice_client::AppserviceClient,
 	authentication::Authentication,
 	cache::Cache,
@@ -216,7 +217,7 @@ pub type ProviderSection<'a> = (&'a str, Cow<'a, StorageProvider>);
 ### For more information, see:
 ### https://tuwunel.chat/configuration.html
 "#,
-	ignore = "rocksdb catchall well_known tls rate_limiting ldap jwt appservice \
+	ignore = "rocksdb catchall well_known tls rate_limiting ldap jwt appservice antispam \
 	          identity_provider storage_provider registration_terms smtp cache database runtime \
 	          http network media federation rooms sending authentication directory encryption \
 	          profile registration admin appservice_client client compatibility configuration \
@@ -451,6 +452,14 @@ pub struct Config {
 	// external structure; separate section
 	#[serde(default)]
 	pub appservice: BTreeMap<String, AppService>,
+
+	/// Lists the HTTP antispam receivers asked before invites and joins.
+	///
+	/// Each entry is keyed by an ID of your choosing; without any, no
+	/// antispam request is made.
+	// external structure; separate section
+	#[serde(default, deserialize_with = "antispam::deserialize")]
+	pub antispam: Receivers,
 
 	/// Defines OpenID Connect identity provider registrations.
 	///

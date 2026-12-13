@@ -130,6 +130,7 @@ pub fn check(config: &Config) -> Result {
 	check_url_previews(config)?;
 	check_room_version(config)?;
 	check_identity_providers(config)?;
+	check_antispam(config)?;
 	warn_oidc_registration_token(config);
 	warn_oidc_client_approval(config);
 	warn_native_auth_without_sign_in(config);
@@ -1074,6 +1075,21 @@ fn check_identity_provider_secret(i: &str, provider: &IdentityProvider) -> Resul
 	}
 
 	Ok(())
+}
+
+fn check_antispam(config: &Config) -> Result {
+	config
+		.antispam
+		.iter()
+		.try_for_each(|(id, receiver)| {
+			receiver.warnings().for_each(|warning| {
+				warn!(receiver = id.as_str(), %warning, "Antispam receiver setting will not work as written");
+			});
+
+			receiver
+				.check()
+				.map_err(|error| err!(Config("antispam", "Receiver {id:?}: {error}")))
+		})
 }
 
 fn warn_oidc_client_approval(config: &Config) {

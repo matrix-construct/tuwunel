@@ -326,6 +326,94 @@
 
 
 ################################################################################
+# Antispam receivers
+#
+# Before an invite or a join, Tuwunel asks over HTTP each receiver
+# configured here that enables the action's callback, as the
+# `synapse-http-antispam` module does for Synapse, and refuses the action
+# when one refuses it. Receivers are asked in the order of their IDs, and
+# the first refusal ends the walk. An invite from another server first asks
+# every receiver enabling `federated_user_may_invite`, then, if none
+# refused, every receiver enabling `user_may_invite`. Tuwunel skips the
+# receivers for a local admin's own invites and joins. A config reload
+# applies to the next request.
+#
+# - `<ID>`: your name for this receiver, shown in logs and load errors. An
+#   ID of `meowlnir` or `draupnir` with its keys directly under it is read
+#   as that brand.
+#
+# Meowlnir and Draupnir take a brand table, which supplies the callback path
+# and the callbacks to ask. In a brand table `secret` is read as
+# `authorization`, and Meowlnir's `management_room` makes `base_url` the
+# bot's address. Any other receiver takes its keys directly under its ID and
+# lists its `enabled_callbacks`.
+#
+# Example:
+#
+#     [global.antispam.community.meowlnir]
+#     base_url = "http://127.0.0.1:29339"
+#     management_room = "!managementroom:example.com"
+#     authorization_file = "/run/secrets/meowlnir_antispam"
+#
+#     [global.antispam.server.draupnir]
+#     base_url = "http://localhost:8080"
+#     authorization = "secret"
+#
+# Only the invite and join callbacks are asked; any other callback the
+# module defines loads with a warning.
+#
+#[global.antispam.<ID>]
+
+# The receiver's callback prefix; each callback's name is appended to it.
+#
+# In a brand table, a `base_url` without a path is the bot's address and
+# the brand's path is appended; one with a path is used as written. A
+# Meowlnir `management_room` always makes it the bot's address.
+#
+# reloadable: yes
+#
+#base_url = "https://antispam.example.com/callbacks"
+
+# The secret sent as a bearer token with every request.
+#
+# Set this or `authorization_file`, not both.
+#
+# reloadable: yes
+#
+#authorization =
+
+# A file holding the secret, read for every request.
+#
+# reloadable: yes
+#
+#authorization_file =
+
+# The callbacks this receiver answers.
+#
+# Required unless the receiver has a brand, through a brand table or an
+# ID named after one; the brand supplies the default.
+#
+# reloadable: yes
+#
+#enabled_callbacks = ["user_may_invite"]
+
+# Whether a callback whose receiver cannot answer admits the action.
+#
+# Joins, events, room creation, aliases, publication and logins fail
+# open by default; invites and `accept_make_join` fail closed.
+#
+# reloadable: yes
+#
+#fail_open = {}
+
+# Seconds to wait for each answer.
+#
+# reloadable: yes
+#
+#timeout = 10
+
+
+################################################################################
 # Application services (bridges and bots)
 #
 # Registers an appservice inline, instead of through a registration file
@@ -3837,8 +3925,9 @@
 # - The default `ip_range_denylist` refuses private, loopback and
 #   link-local addresses, including a push gateway or URL preview target
 #   on your LAN. Remove just the range you need rather than emptying
-#   the list. Appservice requests are not checked against it, and
-#   federation checks it only for destinations written as IP addresses.
+#   the list. Appservice and antispam receiver requests are not checked
+#   against it, and federation checks it only for destinations written as
+#   IP addresses.
 # - An `ip_range_denylist` entry that is not a valid CIDR range fails
 #   startup.
 # - Outbound proxies are set with `proxy` (the `[global.proxy]` table) or,

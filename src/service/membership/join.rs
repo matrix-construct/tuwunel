@@ -129,6 +129,11 @@ pub async fn join<'a>(
 	let servers =
 		get_servers_for_room(&self.services, sender_user, room_id, orig_room_id, servers).await?;
 
+	self.services
+		.antispam
+		.user_may_join_room(sender_user, room_id)
+		.await?;
+
 	let (federation_lock, state_lock) = self.lock_join(room_id, &servers).await;
 
 	self.check_room_ban(sender_user, room_id).await?;

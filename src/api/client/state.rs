@@ -624,7 +624,17 @@ async fn validate_member(
 		)));
 	}
 
-	Ok(())
+	let antispam = &services.antispam;
+
+	match membership_content.membership {
+		| MembershipState::Invite =>
+			antispam
+				.user_may_invite(sender, &target_user, room_id)
+				.await,
+		| MembershipState::Join if target_user == sender =>
+			antispam.user_may_join_room(sender, room_id).await,
+		| _ => Ok(()),
+	}
 }
 
 #[cfg(test)]

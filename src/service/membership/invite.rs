@@ -147,6 +147,11 @@ async fn remote_invite(
 	reason: Option<&str>,
 	is_direct: bool,
 ) -> Result {
+	self.services
+		.antispam
+		.user_may_invite(sender_user, user_id, room_id)
+		.await?;
+
 	let content = RoomMemberEventContent {
 		is_direct,
 		reason: reason.map(ToOwned::to_owned),
@@ -489,6 +494,11 @@ async fn local_invite(
 			"You must be joined in the room you are trying to invite from."
 		)));
 	}
+
+	self.services
+		.antispam
+		.user_may_invite(sender_user, user_id, room_id)
+		.await?;
 
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 

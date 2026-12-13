@@ -24,6 +24,7 @@ use tuwunel_core::{Err, Result, debug_warn, err, utils, utils::hash::sha256};
 use tuwunel_matrix::{Event, PduCount, PduEvent, event::gen_event_id};
 use tuwunel_service::{
 	Services,
+	antispam::InboundInvite,
 	membership::{
 		StrippedCreateVerdict, dedup_stripped_state, enforce_stripped_create,
 		into_client_stripped, v12_room_ids, without_member,
@@ -78,6 +79,16 @@ pub(crate) async fn create_invite_route(
 	check_invite_permitted(&services, &body, &invited_user, sender).await?;
 
 	let pdu = build_pdu(&body)?;
+
+	services
+		.antispam
+		.federated_user_may_invite(InboundInvite {
+			pdu: &pdu,
+			event_id: &invite_event,
+			invitee: &invited_user,
+			invite_room_state: &stripped_state,
+		})
+		.await?;
 
 	// Built above the room lock, so the per-entry reparse stays outside it.
 	let invite_state: Vec<_> = without_member(stripped_state, &invited_user)
