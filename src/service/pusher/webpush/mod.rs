@@ -1,0 +1,10 @@
+//! Web Push pushers, which deliver through browser push services (RFC 8030).
+//!
+//! The server signs each request to a push service with its VAPID key (RFC
+//! 8292), which the push service binds every subscription to.
+
+#[cfg(test)]
+mod tests;
+mod vapid;
+
+pub(super) use self::vapid::Vapid;

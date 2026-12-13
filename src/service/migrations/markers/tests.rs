@@ -30,7 +30,14 @@ type Rows = BTreeMap<String, Vec<u8>>;
 ///
 /// They are store state rather than markers, so they stay in `global` once the
 /// layout switches to the namespace.
-const STORE_KEYS: [&str; 5] = ["c", "keypair", "version", "server_name", "server_user_localpart"];
+const STORE_KEYS: [&str; 6] = [
+	"c",
+	"keypair",
+	"version",
+	"server_name",
+	"server_user_localpart",
+	"vapid_secret_key",
+];
 
 #[test]
 fn class_bytes_are_pinned() {

@@ -1,0 +1,367 @@
+use std::io::{Error as IoError, ErrorKind as IoErrorKind};
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+use http::HeaderValue;
+use ruma::server_name;
+use serde_json::{Value as JsonValue, from_slice, from_value, json};
+use tuwunel_core::{Error, Result, config::Figment};
+use tuwunel_database::deserialize_from_slice;
+use url::Url;
+
+use super::vapid::{KEY, LIFETIME, MARGIN, Token, Vapid, subject};
+use crate::{
+	Services,
+	test_utils::{fixture, phased_fixture},
+};
+
+/// The application server's private key in RFC 8291 Appendix A.
+const AS_PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+
+/// The public key of [`AS_PRIVATE`].
+const AS_PUBLIC: &str =
+	"BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+
+/// The `global` key under which phase 0 keeps the public key it served, for
+/// phase 1 to compare.
+const SERVED: &[u8] = b"test_vapid_public";
+
+/// The time the token tests sign at, in seconds.
+const NOW: u64 = 1_800_000_000;
+
+/// When a token signed at [`NOW`] is signed anew.
+const REFRESH_AT: u64 = NOW + LIFETIME - MARGIN;
+
+/// The subject the test server signs with: no contact and no client URL.
+const SUBJECT: &str = "https://localhost";
+
+const PUSH: &str = "https://push.example:8443/a/b?c=1";
+
+const ORIGIN: &str = "https://push.example:8443";
+
+/// A generated key is stored and served unchanged after a restart.
+#[tokio::test]
+async fn generated_key_reloads_unchanged() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let global = &services.db["global"];
+	let public = public_key(services);
+
+	if phase == 0 {
+		assert_eq!(global.get_blocking(KEY)?.len(), 32, "the key is a P-256 scalar");
+		global.insert(SERVED, public);
+
+		return services.db.engine.sync();
+	}
+
+	assert_eq!(public.as_bytes(), &*global.get_blocking(SERVED)?, "the key is kept");
+
+	Ok(())
+}
+
+/// A stored scalar is the key served, whoever wrote it.
+#[tokio::test]
+async fn seeded_scalar_serves_its_point() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	if phase == 0 {
+		return seed_key(services, &decode(AS_PRIVATE));
+	}
+
+	assert_eq!(public_key(services), AS_PUBLIC, "the seeded key's point is served");
+
+	Ok(())
+}
+
+/// A stored key that is not a P-256 scalar turns Web Push off and is never
+/// replaced, since a new key would orphan every subscription.
+#[tokio::test]
+async fn invalid_key_turns_web_push_off_and_is_kept() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let global = &services.db["global"];
+
+	if phase == 0 {
+		return seed_key(services, &[0; 32]);
+	}
+
+	let authorization = services
+		.pusher
+		.vapid_authorization(&Url::parse(PUSH)?)
+		.await;
+
+	assert_eq!(services.pusher.vapid_public_key(), None, "Web Push is off");
+	assert!(authorization.is_err(), "and signs nothing");
+	assert_eq!(&*global.get_blocking(KEY)?, [0_u8; 32], "the stored key is kept");
+
+	Ok(())
+}
+
+/// A failed read of the key propagates and generates nothing, even when the
+/// storage error reports a file not found.
+///
+/// Only the database's absent-key error may generate a key; replacing the key
+/// over a storage fault would orphan every subscription.
+#[tokio::test]
+async fn storage_fault_never_replaces_the_key() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let global = &services.db["global"];
+	let stored = global.get_blocking(KEY)?.to_vec();
+	let fault = Error::Io(IoError::from(IoErrorKind::NotFound));
+
+	assert!(Vapid::adopt(global, Err::<&[u8], _>(fault)).is_err(), "the fault propagates");
+	assert_eq!(*global.get_blocking(KEY)?, stored, "and the key is unchanged");
+
+	Ok(())
+}
+
+/// A token verifies under the served key.
+///
+/// It claims the push service's origin, a twelve hour expiry and the server's
+/// subject, and another origin gets its own token.
+#[tokio::test]
+async fn authorization_signs_per_origin() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let header = authorization(services, PUSH, NOW).await?;
+	let other = authorization(services, "https://other.example/a", NOW).await?;
+	let (token, key) = credentials(&header);
+	let (signed, signature) = token
+		.rsplit_once('.')
+		.expect("the token is signed");
+
+	let claims = claims(&header)?;
+	let expected = json!({ "aud": ORIGIN, "exp": NOW + LIFETIME, "sub": SUBJECT });
+
+	assert_eq!(key, public_key(services), "the header names the served key");
+	UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, decode(key))
+		.verify(signed.as_bytes(), &decode(signature))
+		.expect("the token verifies under the served key");
+
+	assert_eq!(claims, expected, "the claims");
+	assert_ne!(other, header, "another origin gets another token");
+
+	Ok(())
+}
+
+/// The audience is the push service origin's Unicode serialization (RFC 8292
+/// §2), so an internationalized host is not claimed in its ASCII form.
+#[tokio::test]
+async fn audience_is_the_unicode_origin() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let header = authorization(&fixture.services, "https://bücher.example/push", NOW).await?;
+	let claims = claims(&header)?;
+
+	assert_eq!(claims["aud"], "https://bücher.example", "the claims: {claims}");
+
+	Ok(())
+}
+
+/// A second request to the same origin reuses the stored token.
+///
+/// ES256 signatures are randomized, so an equal header was not signed anew.
+#[tokio::test]
+async fn vapid_token_reused_from_the_column() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let first = authorization(services, PUSH, NOW).await?;
+	let second = authorization(services, "https://push.example:8443/other", NOW + 1).await?;
+
+	assert_eq!(second, first, "the origin's token is reused");
+
+	Ok(())
+}
+
+/// A stored token signed with another subject or another key is replaced.
+///
+/// Either can change while a token lives: the operator edits the contacts, or
+/// restores another key.
+#[tokio::test]
+async fn vapid_token_resigned_on_mismatch() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let public = public_key(services);
+	let stale = "vapid t=stale, k=stale";
+
+	for token in [
+		(REFRESH_AT, public, "mailto:former@example.org", stale),
+		(REFRESH_AT, AS_PUBLIC, SUBJECT, stale),
+	] {
+		services.db["origin_vapidtoken"].raw_put(ORIGIN, token);
+
+		let header = authorization(services, PUSH, NOW).await?;
+
+		assert_ne!(header, stale, "a fresh token is signed for {token:?}");
+		assert_eq!(stored(services).await?.3, header, "and replaces the row");
+	}
+
+	Ok(())
+}
+
+/// A token is reused until its refresh time, then signed anew.
+///
+/// The refresh time sits a minute before expiry, so no token handed out is
+/// about to lapse.
+#[tokio::test]
+async fn vapid_token_resigned_near_expiry() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let first = authorization(services, PUSH, NOW).await?;
+	let before = authorization(services, PUSH, REFRESH_AT - 1).await?;
+	let at = authorization(services, PUSH, REFRESH_AT).await?;
+
+	assert_eq!(before, first, "the token is reused until its refresh time");
+	assert_ne!(at, first, "and signed anew from it");
+
+	Ok(())
+}
+
+/// The row holds the refresh time, the key, the subject and the header.
+///
+/// The bytes are pinned to the codec's tuple layout, since a change to it
+/// needs a new column name.
+#[tokio::test]
+async fn vapid_token_row_round_trip() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let header = authorization(services, PUSH, NOW).await?;
+	let public = public_key(services);
+	let row = row(services).await?;
+	let layout = [
+		REFRESH_AT.to_be_bytes().as_slice(),
+		&[0xFF],
+		public.as_bytes(),
+		&[0xFF],
+		SUBJECT.as_bytes(),
+		&[0xFF],
+		header.as_bytes(),
+	]
+	.concat();
+
+	let token: Token<'_> = deserialize_from_slice(&row)?;
+
+	assert_eq!(row, layout, "the row's bytes");
+	assert_eq!(token, (REFRESH_AT, public, SUBJECT, text(&header)), "the decoded row");
+
+	Ok(())
+}
+
+/// The subject is the first admin contact's email, else the client URL's
+/// origin, else the server name.
+///
+/// An admin contact without an email address is passed over.
+#[test]
+fn subject_prefers_admin_email_then_client_then_server_name() -> Result {
+	let server_name = server_name!("example.org");
+	let admin = from_value(json!({
+		"client": "https://matrix.example.org/base",
+		"support_contact": {
+			"a": { "role": "m.role.security", "email_address": "security@example.org" },
+			"b": { "role": "m.role.admin", "matrix_id": "@admin:example.org" },
+			"c": { "role": "m.role.admin", "email_address": "admin@example.org" },
+		},
+	}))?;
+
+	let client = from_value(json!({
+		"client": "https://matrix.example.org/base",
+		"support_contact": {
+			"a": { "role": "m.role.security", "email_address": "security@example.org" },
+		},
+	}))?;
+
+	let nothing = from_value(json!({}))?;
+
+	assert_eq!(subject(&admin, server_name), "mailto:admin@example.org");
+	assert_eq!(subject(&client, server_name), "https://matrix.example.org");
+	assert_eq!(subject(&nothing, server_name), "https://example.org");
+
+	Ok(())
+}
+
+async fn authorization(services: &Services, url: &str, now: u64) -> Result<HeaderValue> {
+	services
+		.pusher
+		.vapid_authorization_at(&Url::parse(url)?, now)
+		.await
+}
+
+async fn stored(services: &Services) -> Result<(u64, String, String, String)> {
+	let row = row(services).await?;
+	let (refresh_at, public, subject, header): Token<'_> = deserialize_from_slice(&row)?;
+
+	Ok((refresh_at, public.into(), subject.into(), header.into()))
+}
+
+async fn row(services: &Services) -> Result<Vec<u8>> {
+	let row = services.db["origin_vapidtoken"]
+		.get(ORIGIN)
+		.await?;
+
+	Ok(row.to_vec())
+}
+
+fn seed_key(services: &Services, scalar: &[u8]) -> Result {
+	services.db["global"].insert(KEY, scalar);
+	services.db.engine.sync()
+}
+
+fn public_key(services: &Services) -> &str {
+	services
+		.pusher
+		.vapid_public_key()
+		.expect("Web Push is on")
+}
+
+/// The JWT and the public key of a `vapid t=<jwt>, k=<key>` header.
+fn credentials(header: &HeaderValue) -> (&str, &str) {
+	text(header)
+		.strip_prefix("vapid t=")
+		.and_then(|rest| rest.split_once(", k="))
+		.expect("the header is `vapid t=<jwt>, k=<key>`")
+}
+
+fn claims(header: &HeaderValue) -> Result<JsonValue> {
+	let (token, _) = credentials(header);
+	let claims = token
+		.split('.')
+		.nth(1)
+		.expect("the token has claims");
+
+	Ok(from_slice(&decode(claims))?)
+}
+
+fn text(header: &HeaderValue) -> &str { header.to_str().expect("the header is text") }
+
+fn decode(encoded: &str) -> Vec<u8> { b64.decode(encoded).expect("base64url") }

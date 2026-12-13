@@ -14,6 +14,7 @@ mod send;
 mod suppressed;
 #[cfg(test)]
 mod tests;
+mod webpush;
 
 use std::{
 	borrow::Cow,
@@ -54,7 +55,6 @@ use tuwunel_database::{Database, Deserialized, Ignore, Interfix, Map};
 use tuwunel_matrix::Event;
 use url::Url;
 
-use self::badge::SentBadges;
 pub(crate) use self::redact::Refund;
 pub use self::{
 	append::{Notified, Placed, Push, Pushed},
@@ -63,6 +63,7 @@ pub use self::{
 	notification::Reset,
 	suppressed::{SuppressedPushes, SuppressedRooms},
 };
+use self::{badge::SentBadges, webpush::Vapid};
 
 /// The events an event relates to, keyed by relation type, for MSC3664.
 type RelatedEvents = BTreeMap<String, FlattenedJson>;
@@ -151,10 +152,12 @@ pub struct Service {
 	/// Serializes eviction through registration across users, with one entry
 	/// per distinct pushkey with live contenders.
 	registration_locks: MutexMap<String, ()>,
+	vapid: Option<Vapid>,
 }
 
 struct Data {
 	db: Arc<Database>,
+	origin_vapidtoken: Arc<Map>,
 	senderkey_emailcursor: Arc<Map>,
 	senderkey_pusher: Arc<Map>,
 	senderkeyroom_emailthrottle: Arc<Map>,
@@ -175,6 +178,7 @@ impl crate::Service for Service {
 			highlight_increment_mutex: MutexMap::new(),
 			db: Data {
 				db: args.db.clone(),
+				origin_vapidtoken: args.db["origin_vapidtoken"].clone(),
 				senderkey_emailcursor: args.db["senderkey_emailcursor"].clone(),
 				senderkey_pusher: args.db["senderkey_pusher"].clone(),
 				senderkeyroom_emailthrottle: args.db["senderkeyroom_emailthrottle"].clone(),
@@ -191,6 +195,7 @@ impl crate::Service for Service {
 			email_wakes: email::Wakes::default(),
 			email_locks: MutexMap::new(),
 			registration_locks: MutexMap::new(),
+			vapid: Vapid::load(args.db)?,
 		}))
 	}
 

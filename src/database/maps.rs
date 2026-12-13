@@ -321,6 +321,11 @@ pub(super) static MAPS: &[Descriptor] = &[
 		..descriptor::RANDOM_SMALL
 	},
 	Descriptor {
+		name: "origin_vapidtoken",
+		ttl: 60 * 60 * 12, // VAPID token reuse; signed anew a minute before expiry
+		..descriptor::RANDOM_SMALL_CACHE
+	},
+	Descriptor {
 		name: "pduid_pdu",
 		cache_disp: CacheDisp::SharedWith("eventid_outlierpdu"),
 		key_size_hint: Some(16),
