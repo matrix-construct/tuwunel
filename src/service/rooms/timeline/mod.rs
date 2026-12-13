@@ -65,7 +65,7 @@ pub(crate) use self::{
 };
 pub use self::{
 	backfill::Backfilled,
-	build::{Collision, Local},
+	build::{Collision, Local, Message},
 };
 use crate::rooms::{
 	obligations::Staging,

@@ -7,48 +7,66 @@
 //! or a deferral.
 
 mod body;
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "the event check's seats call it")
-)]
 mod breaker;
 mod metrics;
 mod request;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{EventId, RoomId, UserId, api::federation::membership::RawStrippedState};
+use ruma::{
+	EventId, RoomId, UserId, api::federation::membership::RawStrippedState,
+	events::TimelineEventType,
+};
 use tuwunel_core::{
 	Config, Error, Result,
 	config::antispam::{Callback, Receiver, Receivers},
-	debug_info, err, implement,
+	debug, debug_info, err, implement,
 	utils::{BoolExt, IterStream},
 	warn,
 };
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{Event, PduEvent, room::state::resolution::events::is_power_event};
 
 pub use self::{
 	body::{Body, EventBody},
 	metrics::{Metrics, Verdicts},
 };
 use self::{
+	breaker::Breaker,
 	metrics::{Counters, Outcome},
 	request::{Verdict, post},
 };
 use crate::{Args, SelfServices, service::make_name};
 
+/// The text of a refusal when a receiver could not answer.
+const UNAVAILABLE: &str = "The server's antispam service is unavailable.";
+
 /// Asks the configured antispam receivers on behalf of the seats.
 ///
-/// It holds only its verdict counters: each ask reads the receivers the seat
-/// passes in, so a configuration reload applies to the next ask.
+/// It holds only its verdict counters and the event check's backoff: each
+/// ask reads the receivers the seat passes in, so a configuration reload
+/// applies to the next ask.
 pub struct Service {
 	services: SelfServices,
 	counters: Counters,
+	breaker: Breaker,
+
+	/// Event bodies built, so a test can show a disabled check builds none.
+	#[cfg(test)]
+	event_bodies: AtomicUsize,
 }
+
+/// The receivers to ask about events, read once one enables
+/// `check_event_for_spam`.
+///
+/// Only [`Service::event_check`] makes one, so no event body is built and no
+/// receiver is asked unless the callback is enabled.
+pub struct EventCheck(Arc<Config>);
 
 /// One seat's question for the receivers.
 ///
@@ -65,6 +83,9 @@ pub struct Question<'a> {
 
 	/// The room, for logs, when the action has one.
 	pub room_id: Option<&'a RoomId>,
+
+	/// The event, for logs, when the action is about one.
+	pub event_id: Option<&'a EventId>,
 }
 
 /// A receiver's refusal of an action.
@@ -117,6 +138,9 @@ impl crate::Service for Service {
 		Ok(Arc::new(Self {
 			services: args.services.clone(),
 			counters: Counters::default(),
+			breaker: Breaker::default(),
+			#[cfg(test)]
+			event_bodies: AtomicUsize::new(0),
 		}))
 	}
 
@@ -150,6 +174,7 @@ pub async fn user_may_invite(
 		body: Body::Invite { inviter, invitee, room_id },
 		user: inviter,
 		room_id: Some(room_id),
+		event_id: None,
 	};
 
 	self.ask_current(&question).await
@@ -183,6 +208,7 @@ pub async fn user_may_join_room(&self, user: &UserId, room_id: &RoomId) -> Resul
 		body: Body::Join { user, room: room_id, is_invited },
 		user,
 		room_id: Some(room_id),
+		event_id: None,
 	};
 
 	self.ask_current(&question).await
@@ -219,6 +245,7 @@ pub async fn federated_user_may_invite(&self, invite: InboundInvite<'_>) -> Resu
 		body: Body::Event { event },
 		user: inviter,
 		room_id: Some(room_id),
+		event_id: Some(event_id),
 	};
 
 	let local = Question {
@@ -236,6 +263,132 @@ pub async fn federated_user_may_invite(&self, invite: InboundInvite<'_>) -> Resu
 		.await
 }
 
+/// Keeps the event check for a local sender, unless the sender is an admin.
+///
+/// Admins are never asked about, so the admin room's commands keep working
+/// while a receiver failing closed is down.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn sender_check(&self, check: EventCheck, sender: &UserId) -> Option<EventCheck> {
+	self.services
+		.admin
+		.user_is_admin(sender)
+		.await
+		.is_false()
+		.then_some(check)
+}
+
+/// The receivers to ask about events, when one enables
+/// `check_event_for_spam`.
+///
+/// Reads the live configuration once and keeps that snapshot only if a
+/// receiver enables the callback. Otherwise the check needs no allocation,
+/// lock or await.
+#[implement(Service)]
+#[must_use]
+pub fn event_check(&self) -> Option<EventCheck> {
+	let config: &Arc<Config> = &self.services.server.config;
+
+	enabled(&config.antispam, &[Callback::CheckEventForSpam])
+		.then(|| EventCheck(Arc::clone(config)))
+}
+
+fn enabled(receivers: &Receivers, callbacks: &[Callback]) -> bool {
+	receivers.values().any(|receiver| {
+		callbacks
+			.iter()
+			.any(|&callback| receiver.enables(callback))
+	})
+}
+
+/// Asks the receivers about an event a local user sends.
+///
+/// A redaction or a power event is never asked about.
+///
+/// # Errors
+///
+/// A receiver's refusal: a deny is the client's 403, and a receiver that
+/// could not answer, its callback failing closed, a 503 the client may retry.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn check_sent_event(&self, check: &EventCheck, pdu: &PduEvent) -> Result {
+	if unasked(pdu) {
+		return Ok(());
+	}
+
+	self.ask_about_event(check, pdu)
+		.map_err(Into::into)
+		.await
+}
+
+/// Whether an event is never asked about: a redaction or a power event.
+///
+/// A refusal of either would leave a redaction, a ban, a kick or a change of
+/// power unapplied, on this server alone when the event was received.
+fn unasked(pdu: &PduEvent) -> bool {
+	*pdu.kind() == TimelineEventType::RoomRedaction || is_power_event(pdu)
+}
+
+/// Asks the receivers about an event received from another server.
+///
+/// Never about a redaction, a power event, or an event of a local sender,
+/// which is asked about when it is sent.
+///
+/// # Errors
+///
+/// A receiver's refusal, for the caller to soft-fail or defer the event.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn check_received_event(
+	&self,
+	check: &EventCheck,
+	pdu: &PduEvent,
+) -> Result<(), Refusal> {
+	let local = self
+		.services
+		.server
+		.is_ours(pdu.sender().server_name().as_str());
+
+	if local || unasked(pdu) {
+		return Ok(());
+	}
+
+	self.ask_about_event(check, pdu).await
+}
+
+/// Asks every receiver enabling `check_event_for_spam` about the event, each
+/// through its backoff.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		event_id = %pdu.event_id,
+	),
+)]
+async fn ask_about_event(&self, check: &EventCheck, pdu: &PduEvent) -> Result<(), Refusal> {
+	#[cfg(test)]
+	self.event_bodies.fetch_add(1, Ordering::Relaxed);
+
+	let question = Question {
+		callback: Callback::CheckEventForSpam,
+		body: Body::Event { event: EventBody::new(pdu) },
+		user: &pdu.sender,
+		room_id: Some(&pdu.room_id),
+		event_id: Some(&pdu.event_id),
+	};
+
+	let client = &self.services.client.antispam;
+
+	walk(&check.0.antispam, &question, &self.counters, |id, receiver| {
+		let timeout = Duration::from_secs(receiver.timeout);
+
+		self.breaker
+			.ask(id, timeout, || post(client, receiver, question.callback, &question.body))
+	})
+	.await
+}
+
 #[implement(Service)]
 async fn asked_about(&self, callback: Callback, user: &UserId) -> bool {
 	self.asks(&[callback]) && !self.services.admin.user_is_admin(user).await
@@ -247,15 +400,7 @@ async fn asked_about(&self, callback: Callback, user: &UserId) -> bool {
 /// without receivers pays one map check.
 #[implement(Service)]
 fn asks(&self, callbacks: &[Callback]) -> bool {
-	self.services
-		.config
-		.antispam
-		.values()
-		.any(|receiver| {
-			callbacks
-				.iter()
-				.any(|&callback| receiver.enables(callback))
-		})
+	enabled(&self.services.config.antispam, callbacks)
 }
 
 #[implement(Service)]
@@ -295,13 +440,14 @@ fn config(&self) -> Arc<Config> { Arc::clone(&self.services.server.config) }
 pub async fn ask(&self, receivers: &Receivers, question: &Question<'_>) -> Result<(), Refusal> {
 	let client = &self.services.client.antispam;
 
-	walk(receivers, question, &self.counters, |receiver| {
+	walk(receivers, question, &self.counters, |_, receiver| {
 		post(client, receiver, question.callback, &question.body)
 	})
 	.await
 }
 
-/// The walk over the receivers, with the request to each passed in.
+/// Walks the receivers enabling the question's callback, sending each request
+/// through `ask` with the receiver's ID.
 ///
 /// Each receiver asked is counted under the question's callback.
 async fn walk<'a, Ask, Asked>(
@@ -311,7 +457,7 @@ async fn walk<'a, Ask, Asked>(
 	ask: Ask,
 ) -> Result<(), Refusal>
 where
-	Ask: Fn(&'a Receiver) -> Asked + Sync,
+	Ask: Fn(&'a str, &'a Receiver) -> Asked + Sync,
 	Asked: Future<Output = Verdict> + Send,
 {
 	receivers
@@ -320,7 +466,7 @@ where
 		.stream()
 		.map(Ok)
 		.try_for_each(async |(id, receiver)| {
-			settle(id, receiver, question, counters, ask(receiver).await)
+			settle(id, receiver, question, counters, ask(id, receiver).await)
 		})
 		.await
 }
@@ -329,7 +475,9 @@ where
 /// unless the fault fails open.
 ///
 /// A fault is counted as admitted or refused by the same `fail_open` that
-/// decides whether the walk goes on.
+/// decides whether the walk goes on. A receiver skipped while it backs off
+/// settles as a fault, logged only at debug level, so a receiver that stopped
+/// answering warns once per backoff window.
 fn settle(
 	id: &str,
 	receiver: &Receiver,
@@ -337,8 +485,8 @@ fn settle(
 	counters: &Counters,
 	verdict: Verdict,
 ) -> Result<(), Refusal> {
-	let &Question { callback, user, room_id, .. } = question;
-	let room_id = room_id.map(RoomId::as_str);
+	let &Question { callback, user, room_id, event_id, .. } = question;
+	let (room_id, event_id) = (room_id.map(RoomId::as_str), event_id.map(EventId::as_str));
 
 	match verdict {
 		| Verdict::Allow => {
@@ -353,6 +501,7 @@ fn settle(
 				callback = callback.as_str(),
 				%user,
 				room_id,
+				event_id,
 				text = text.as_deref(),
 				"Antispam receiver refused"
 			);
@@ -365,34 +514,56 @@ fn settle(
 		| Verdict::Fault(error) => {
 			let open = receiver.fails_open(callback);
 
-			counters.count(callback, open.copy_or(Outcome::FaultClosed, Outcome::FaultOpen));
 			warn!(
 				receiver = id,
 				callback = callback.as_str(),
 				%user,
 				room_id,
+				event_id,
 				open,
 				%error,
 				"Antispam receiver did not answer"
 			);
 
-			BoolExt::ok_or(open, Refusal { callback, kind: RefusalKind::Unavailable })
+			faulted(open, callback, counters)
+		},
+		| Verdict::Skipped => {
+			let open = receiver.fails_open(callback);
+
+			debug!(
+				receiver = id,
+				callback = callback.as_str(),
+				%user,
+				room_id,
+				event_id,
+				open,
+				"Antispam receiver skipped while it backs off"
+			);
+
+			faulted(open, callback, counters)
 		},
 	}
+}
+
+fn faulted(open: bool, callback: Callback, counters: &Counters) -> Result<(), Refusal> {
+	counters.count(callback, open.copy_or(Outcome::FaultClosed, Outcome::FaultOpen));
+
+	BoolExt::ok_or(open, Refusal { callback, kind: RefusalKind::Unavailable })
 }
 
 /// Converts a refusal into the error a client sees.
 ///
 /// A deny is 403 `M_FORBIDDEN` with the receiver's text, else the callback's.
 /// A receiver that could not answer, its callback failing closed, is 403
-/// `M_UNKNOWN`, never a 5xx.
+/// `M_UNKNOWN`, except for a local user's event: no remote server is ever
+/// answered there, so it is a 503 the client retries.
 impl From<Refusal> for Error {
 	fn from(Refusal { callback, kind }: Refusal) -> Self {
 		match kind {
-			| RefusalKind::Unavailable => err!(RequestStatus(
-				FORBIDDEN,
-				Unknown("The server's antispam service is unavailable.")
-			)),
+			| RefusalKind::Unavailable if callback == Callback::CheckEventForSpam =>
+				err!(RequestStatus(SERVICE_UNAVAILABLE, Unknown("{UNAVAILABLE}"))),
+			| RefusalKind::Unavailable =>
+				err!(RequestStatus(FORBIDDEN, Unknown("{UNAVAILABLE}"))),
 			| RefusalKind::Denied(text) => {
 				let text = text
 					.as_deref()

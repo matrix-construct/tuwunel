@@ -1,9 +1,10 @@
-//! Antispam receivers are asked before invites and joins.
+//! Antispam receivers are asked before invites, joins and messages.
 //!
-//! One boot with four receivers on one stub: `a` enables the three callbacks,
-//! `b` only `user_may_invite`, `m` is a Meowlnir brand table with its default
-//! callbacks behind a proxy prefix, and `c` enables only
-//! `check_login_for_spam`, so it must receive no requests. Each case asserts
+//! One boot with five receivers on one stub: `a` enables the three invite and
+//! join callbacks, `b` only `user_may_invite`, `m` is a Meowlnir brand table
+//! with its default callbacks behind a proxy prefix, `e` enables only
+//! `check_event_for_spam`, and `c` enables only `check_login_for_spam`, so it
+//! must receive no requests. Each case asserts
 //! the requests the receivers saw, then what the client or the origin server
 //! was answered,
 //! since a join fails open and an allowed invite looks the same whether or not
@@ -20,7 +21,7 @@ use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result, implement,
 	ruma::{
-		OwnedUserId, RoomId, UserId,
+		EventId, OwnedUserId, RoomId, UserId,
 		api::federation::membership::{
 			RawStrippedState, create_invite::v2::Request as InviteRequest,
 		},
@@ -29,6 +30,7 @@ use tuwunel_core::{
 			room::member::{MembershipState, RoomMemberEventContent},
 		},
 	},
+	utils::result::NotFound,
 };
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
@@ -117,7 +119,7 @@ fn receivers_are_asked_before_invites_and_joins() -> Result {
 	)
 }
 
-fn options(stub: &str) -> [String; 14] {
+fn options(stub: &str) -> [String; 17] {
 	[
 		format!("antispam.a.base_url=\"{stub}/a\""),
 		"antispam.a.authorization=\"a-secret\"".to_owned(),
@@ -133,6 +135,9 @@ fn options(stub: &str) -> [String; 14] {
 		format!("antispam.c.base_url=\"{stub}/c\""),
 		"antispam.c.authorization=\"c-secret\"".to_owned(),
 		"antispam.c.enabled_callbacks=[\"check_login_for_spam\"]".to_owned(),
+		format!("antispam.e.base_url=\"{stub}/e\""),
+		"antispam.e.authorization=\"e-secret\"".to_owned(),
+		"antispam.e.enabled_callbacks=[\"check_event_for_spam\"]".to_owned(),
 		"admin.room.create=true".to_owned(),
 		"registration.grant_admin_to_first_user=false".to_owned(),
 	]
@@ -185,6 +190,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 	h.exemption(&lobby).await?;
 	h.inbound(&room).await?;
 	h.lock_scope(&lobby).await?;
+	h.events(&lobby).await?;
 
 	receivers.quiet()
 }
@@ -608,6 +614,47 @@ async fn lock_scope(&self, lobby: &RoomId) -> Result {
 	joined.and(sent)?;
 	assert_eq!(self.asked("a", "user_may_join_room").await?["user"], json!(ids.dan));
 	self.asked("m", "user_may_join_room").await?;
+	self.asked("e", "check_event_for_spam").await?;
+	receivers.quiet()
+}
+
+/// A message asks `e` alone, about the event it stores.
+///
+/// A deny refuses the message with the receiver's text and stores nothing,
+/// and an admin's message is never asked about.
+#[implement(Harness, params = "<'_>")]
+async fn events(&self, lobby: &RoomId) -> Result {
+	let Self { services, receivers, alice, admin, .. } = self;
+	let sent = alice.send_text(lobby, "checked", "hello").await?;
+	let body = self.asked("e", "check_event_for_spam").await?;
+
+	assert_eq!(body["event"]["event_id"], json!(sent));
+	assert_eq!(body["event"]["unsigned"], json!({}));
+	receivers.quiet()?;
+
+	receivers.script("e", deny("Spam."));
+
+	let path = format!("rooms/{lobby}/send/m.room.message/denied");
+	let message = json!({ "msgtype": "m.text", "body": "spam" });
+	let response = alice
+		.request(Method::PUT, &alice.url(&path), &message)
+		.await?;
+
+	let body = self.asked("e", "check_event_for_spam").await?;
+	let refusal = refused(response, FORBIDDEN, "M_FORBIDDEN").await?;
+	let denied = EventId::parse(
+		body["event"]["event_id"]
+			.as_str()
+			.unwrap_or_default(),
+	)?;
+
+	let stored = services.timeline.get_pdu_id(&denied).await;
+
+	assert_eq!(text(&refusal), "M_FORBIDDEN: Spam.");
+	assert!(stored.is_missing(), "the refused message is not stored");
+	receivers.quiet()?;
+
+	admin.send_text(lobby, "exempt", "admin").await?;
 	receivers.quiet()
 }
 

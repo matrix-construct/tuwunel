@@ -40,6 +40,10 @@ pub(super) enum Verdict {
 
 	/// The receiver could not be asked or gave no usable answer.
 	Fault(Error),
+
+	/// The receiver was not asked, backing off after faults; it settles as a
+	/// fault.
+	Skipped,
 }
 
 /// Asks one receiver one callback; every failure is a fault.

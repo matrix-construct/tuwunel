@@ -19,6 +19,8 @@ use std::{
 
 use tuwunel_core::{config::antispam::Id, implement, utils::continue_exponential_backoff};
 
+use super::request::Verdict;
+
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 
 /// The widest window, and the longest a probe's claim lasts.
@@ -73,6 +75,30 @@ struct Probe {
 	hold: Duration,
 }
 
+/// Asks a receiver about an event unless it is backing off, and records the
+/// verdict.
+///
+/// A receiver backing off is not asked, so its verdict is
+/// [`Verdict::Skipped`] and nothing is recorded. `timeout` is the receiver's,
+/// for the probe's claim.
+#[implement(Breaker)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn ask<Ask, Asked>(&self, receiver: &str, timeout: Duration, ask: Ask) -> Verdict
+where
+	Ask: FnOnce() -> Asked,
+	Asked: Future<Output = Verdict>,
+{
+	let Some(pass) = self.admit(receiver, Instant::now(), timeout) else {
+		return Verdict::Skipped;
+	};
+
+	let verdict = ask().await;
+
+	self.record(receiver, pass, &verdict);
+
+	verdict
+}
+
 /// Whether to ask the receiver about an event now.
 ///
 /// Inside its window a receiver is skipped. The first ask after the window
@@ -95,6 +121,15 @@ pub(super) fn admit(&self, receiver: &str, now: Instant, probe: Duration) -> Opt
 				.claim(Probe { id, claimed: now, hold })
 				.into()
 		},
+	}
+}
+
+#[implement(Breaker)]
+fn record(&self, receiver: &str, pass: Pass, verdict: &Verdict) {
+	match verdict {
+		| Verdict::Allow | Verdict::Deny(_) => self.record_answer(receiver),
+		| Verdict::Fault(_) | Verdict::Skipped =>
+			self.record_fault(receiver, pass, Instant::now()),
 	}
 }
 

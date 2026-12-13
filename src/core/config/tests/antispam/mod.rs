@@ -364,6 +364,31 @@ fn unasked_names_warn() {
 	assert!(logs.contains("check_username_for_spam is never asked"), "{logs}");
 }
 
+/// `check_event_for_spam` is asked, so it loads without a warning.
+///
+/// The module README's `fail_open` for it loads too, and no brand's default
+/// enables it, so a brand table alone never asks about events.
+#[test]
+fn the_event_check_loads_without_a_warning() {
+	let toml = "[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \
+	            \"s\"\nenabled_callbacks = [\"check_event_for_spam\"]\nfail_open = { \
+	            check_event_for_spam = true }\n";
+
+	let logs = warned(toml);
+
+	assert!(warnings(toml).is_empty(), "{logs}");
+	assert!(!logs.contains("never asked"), "{logs}");
+
+	for brand in [Brand::Meowlnir, Brand::Draupnir] {
+		assert!(
+			!brand
+				.callbacks()
+				.contains(&Callback::CheckEventForSpam),
+			"{brand:?}"
+		);
+	}
+}
+
 fn warned(toml: &str) -> String {
 	let (result, logs) = check_toml(toml);
 

@@ -25,7 +25,7 @@ use super::{PduCount, RoomMutexGuard, at_write::text};
 use crate::{
 	Services,
 	federation::Classification,
-	rooms::short::ShortStateHash,
+	rooms::{short::ShortStateHash, timeline::Message},
 	test_utils::{alice, failed_read, fixture, invite_only, leaves, poll_once, send},
 	transaction_ids::{RoomScope, RoomTxn},
 };
@@ -174,7 +174,13 @@ async fn a_policy_signed_send_over_a_failed_reference_probe_writes_nothing() -> 
 	};
 
 	let scope = RoomScope::Send("m.room.message");
-	let builder = PduBuilder::timeline(&RoomMessageEventContent::text_plain("refused"));
+	let message = Message {
+		pdu_builder: PduBuilder::timeline(&RoomMessageEventContent::text_plain("refused")),
+		txn,
+		scope,
+		admin_channel: false,
+	};
+
 	let send_lock = services.timeline.lock_send(room).await;
 	let state_lock = services.state.mutex.lock(room).await;
 	let mut meanwhile = pin!(services.state.mutex.lock(room));
@@ -185,7 +191,7 @@ async fn a_policy_signed_send_over_a_failed_reference_probe_writes_nothing() -> 
 
 	let sent = services
 		.timeline
-		.build_and_append_message(builder, txn, scope, state_lock, &send_lock);
+		.build_and_append_message(message, state_lock, &send_lock);
 
 	let (sent, landed) = join(sent, land(services, room, meanwhile)).await;
 	let (landed, at_landing) = landed?;

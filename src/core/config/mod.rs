@@ -453,7 +453,7 @@ pub struct Config {
 	#[serde(default)]
 	pub appservice: BTreeMap<String, AppService>,
 
-	/// Lists the HTTP antispam receivers asked before invites and joins.
+	/// Lists the HTTP antispam receivers asked before invites, joins and events.
 	///
 	/// Each entry is keyed by an ID of your choosing; without any, no
 	/// antispam request is made.

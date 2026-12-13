@@ -94,8 +94,7 @@ fn is_power_membership(content: &RawJsonValue) -> bool {
 /// Whether the given event is a power event.
 ///
 /// Operates on a fully decoded event; `PowerEvent` must classify identically.
-#[cfg(test)]
-pub(super) fn is_power_event<Pdu>(event: &Pdu) -> bool
+pub fn is_power_event<Pdu>(event: &Pdu) -> bool
 where
 	Pdu: crate::Event,
 {

@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use super::{Breaker, Pass};
+use futures::future::ready;
+use tuwunel_core::err;
+
+use super::{Breaker, Pass, Verdict};
 
 /// The probe's claim, the receiver's timeout.
 const PROBE: Duration = Duration::from_secs(10);
@@ -201,4 +204,45 @@ fn assert_probe_claim(timeout: Duration, millis: u64) {
 	assert!(!asked(&breaker, "a", expiry));
 	assert!(!asked(&breaker, "a", before(released)));
 	assert!(asked(&breaker, "a", released));
+}
+
+/// An ask that faults opens the window, inside which the receiver is skipped
+/// without being asked.
+///
+/// The skipped ask never builds its request, since an ask that did would
+/// answer `Allow` here; another receiver is asked as before.
+#[tokio::test]
+async fn a_faulted_ask_skips_the_receiver_unasked() {
+	let breaker = Breaker::default();
+	let fault = breaker
+		.ask("a", PROBE, || ready(Verdict::Fault(err!("scripted fault"))))
+		.await;
+
+	let skipped = breaker
+		.ask("a", PROBE, || ready(Verdict::Allow))
+		.await;
+
+	let other = breaker
+		.ask("b", PROBE, || ready(Verdict::Allow))
+		.await;
+
+	assert!(matches!(fault, Verdict::Fault(_)), "{fault:?}");
+	assert!(matches!(skipped, Verdict::Skipped), "{skipped:?}");
+	assert!(matches!(other, Verdict::Allow), "{other:?}");
+}
+
+/// An allow and a deny are both answers, and either ends the streak.
+///
+/// Only a fault keeps the receiver backing off, so a receiver that denies
+/// every event is asked about each as any healthy receiver is.
+#[test]
+fn an_answer_of_either_kind_ends_the_streak() {
+	for verdict in [Verdict::Allow, Verdict::Deny(None)] {
+		let (breaker, start) = faulted("a");
+		let probe = assert_window(&breaker, start, 1000);
+
+		breaker.record("a", probe, &verdict);
+
+		assert!(asked(&breaker, "a", at(start, 1000)), "{verdict:?}");
+	}
 }

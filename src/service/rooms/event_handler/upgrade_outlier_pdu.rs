@@ -662,7 +662,23 @@ async fn compute_soft_fail(
 			.await
 			.soft_fails();
 
-	Ok(soft_fail)
+	// Only an event the policy server passes goes on to the antispam receivers.
+	let Some(check) = soft_fail
+		.is_false()
+		.and_then(|| self.services.antispam.event_check())
+	else {
+		return Ok(soft_fail);
+	};
+
+	let refused = self
+		.services
+		.antispam
+		.check_received_event(&check, incoming_pdu)
+		.boxed() // size firewall
+		.map(|checked| checked.is_err())
+		.await;
+
+	Ok(refused)
 }
 
 /// Returns the room's forward extremities that stay beside an event appended

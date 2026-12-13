@@ -18,6 +18,7 @@ use tuwunel_core::{Err, Result, debug_warn, err, result::NotFound, warn};
 use tuwunel_matrix::{Event, PduEvent, pdu::PduBuilder};
 use tuwunel_service::{
 	Services,
+	rooms::timeline::Message,
 	transaction_ids::{RoomScope, RoomTxn},
 };
 
@@ -116,10 +117,16 @@ pub(crate) async fn send_message_event_route(
 		..Default::default()
 	};
 
-	let scope = RoomScope::Send(&event_type);
+	let message = Message {
+		pdu_builder: pdu,
+		txn,
+		scope: RoomScope::Send(&event_type),
+		admin_channel,
+	};
+
 	let event_id = services
 		.timeline
-		.build_and_append_message(pdu, txn, scope, state_lock, &send_lock)
+		.build_and_append_message(message, state_lock, &send_lock)
 		.await?;
 
 	drop(send_lock);

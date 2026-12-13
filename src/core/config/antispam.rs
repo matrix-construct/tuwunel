@@ -152,15 +152,15 @@ pub enum Warning {
 
 /// Antispam receivers
 ///
-/// Before an invite or a join, Tuwunel asks over HTTP each receiver
-/// configured here that enables the action's callback, as the
+/// Before an invite, a join or an event, Tuwunel asks over HTTP each
+/// receiver configured here that enables the action's callback, as the
 /// `synapse-http-antispam` module does for Synapse, and refuses the action
 /// when one refuses it. Receivers are asked in the order of their IDs, and
 /// the first refusal ends the walk. An invite from another server first asks
 /// every receiver enabling `federated_user_may_invite`, then, if none
 /// refused, every receiver enabling `user_may_invite`. Tuwunel skips the
-/// receivers for a local admin's own invites and joins. A config reload
-/// applies to the next request.
+/// receivers for a local admin's own invites, joins and messages. A config
+/// reload applies to the next request.
 ///
 /// - `<ID>`: your name for this receiver, shown in logs and load errors. An
 ///   ID of `meowlnir` or `draupnir` with its keys directly under it is read
@@ -185,8 +185,14 @@ pub enum Warning {
 ///     authorization = "secret"
 /// ```
 ///
-/// Only the invite and join callbacks are asked; any other callback the
-/// module defines loads with a warning.
+/// `check_event_for_spam` is asked about each message a local user sends
+/// and each event another server's user sends, received live or by
+/// backfill. It is never asked about a redaction or a power event: a change
+/// to the room's power levels or join rules, or a ban, kick or unban. A
+/// receiver that keeps failing to answer it is skipped for up to a minute at
+/// a time, so set a short `timeout` on a receiver that enables it. The
+/// invite, join and event callbacks are asked; any other callback the module
+/// defines loads with a warning.
 #[derive(Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -775,7 +781,13 @@ pub fn as_str(self) -> &'static str {
 #[implement(Callback)]
 #[must_use]
 pub fn asked(self) -> bool {
-	matches!(self, Self::UserMayInvite | Self::UserMayJoinRoom | Self::FederatedUserMayInvite)
+	matches!(
+		self,
+		Self::UserMayInvite
+			| Self::UserMayJoinRoom
+			| Self::FederatedUserMayInvite
+			| Self::CheckEventForSpam
+	)
 }
 
 /// The text a refusal carries when the receiver gave none.

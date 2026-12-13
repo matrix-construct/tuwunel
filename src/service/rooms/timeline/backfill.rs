@@ -74,8 +74,9 @@ pub enum Backfilled {
 	/// soft-failed.
 	Skipped,
 
-	/// The room's policy server gave no verdict on the event, which stays an
-	/// unmarked outlier until backfill offers it again.
+	/// The room's policy server, or an antispam receiver failing closed, gave
+	/// no verdict on the event, which stays an unmarked outlier until backfill
+	/// offers it again.
 	Deferred,
 }
 

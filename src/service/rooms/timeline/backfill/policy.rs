@@ -1,17 +1,27 @@
-//! Backfill asks a room's policy server about an event before prepending it.
+//! Backfill asks a room's policy server about an event before prepending it,
+//! then the antispam receivers about an event the policy server passes.
 //!
-//! An event the server refuses is withheld. The checks a backfilled write makes
+//! An event either refuses is withheld. The checks a backfilled write makes
 //! under its guards, that the event is still outside the timeline and that its
 //! room keeps the short id it was checked under, serve the refusal's marker and
 //! the prepend alike.
 
+use futures::FutureExt;
 use ruma::{CanonicalJsonObject, EventId, RoomId};
 use tuwunel_core::{Result, debug, debug_warn, implement, utils::result::NotFound};
 use tuwunel_matrix::{PduEvent, event::Event};
 
 use super::Backfilled;
-use crate::rooms::{event_handler::PolicyCheck, short::ShortRoomId, timeline::EventMutexGuard};
+use crate::{
+	antispam::{Refusal, RefusalKind},
+	rooms::{event_handler::PolicyCheck, short::ShortRoomId, timeline::EventMutexGuard},
+};
 
+/// Asks the policy server about a backfilled event, then the antispam
+/// receivers about one it passes.
+///
+/// A receiver's deny counts as a refusal. A receiver that could not answer
+/// gives no verdict when its callback fails closed.
 #[implement(super::super::Service)]
 #[tracing::instrument(skip_all, level = "debug")]
 pub(super) async fn policy_check(
@@ -25,10 +35,36 @@ pub(super) async fn policy_check(
 		.verify_or_fetch_inbound_policy_signature(&mut json, pdu)
 		.await;
 
+	let event_check = match check {
+		| PolicyCheck::Invalid | PolicyCheck::NoVerdict => None,
+		| PolicyCheck::NotApplicable | PolicyCheck::Pass | PolicyCheck::Missing =>
+			self.services.antispam.event_check(),
+	};
+
+	let Some(event_check) = event_check else {
+		return (check, json);
+	};
+
+	let check = self
+		.services
+		.antispam
+		.check_received_event(&event_check, pdu)
+		.boxed() // size firewall
+		.await
+		.map_or_else(refused, |()| check);
+
 	(check, json)
 }
 
-/// Withholds a backfilled event its room's policy server does not recommend.
+fn refused(Refusal { kind, .. }: Refusal) -> PolicyCheck {
+	match kind {
+		| RefusalKind::Denied(_) => PolicyCheck::Invalid,
+		| RefusalKind::Unavailable => PolicyCheck::NoVerdict,
+	}
+}
+
+/// Withholds a backfilled event its room's policy server or an antispam
+/// receiver does not recommend.
 ///
 /// A refused event is skipped. It is marked soft-failed, as the live path marks
 /// one, so later offers skip it, only while it is still outside the timeline
@@ -54,11 +90,11 @@ pub(super) async fn withhold(
 			self.mark_refused(room_id, event_id, shortroomid)
 				.await?;
 
-			debug_warn!(%event_id, %room_id, "Policy server refused a backfilled event");
+			debug_warn!(%event_id, %room_id, "Policy server or antispam refused a backfilled event");
 			Ok(Some(Backfilled::Skipped))
 		},
 		| PolicyCheck::NoVerdict => {
-			debug_warn!(%event_id, %room_id, "No policy server verdict; deferring backfill");
+			debug_warn!(%event_id, %room_id, "No policy server or antispam verdict; deferring backfill");
 			Ok(Some(Backfilled::Deferred))
 		},
 	}

@@ -19,7 +19,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Result, boxed, err, implement,
-	utils::{BoolExt, random_string, result::NotFound, time::now},
+	utils::{BoolExt, OptionExt, random_string, result::NotFound, time::now},
 };
 use tuwunel_database::Txn;
 use tuwunel_matrix::{
@@ -95,6 +95,25 @@ pub struct Local<'a> {
 
 	/// The room's state guard.
 	pub state_lock: &'a RoomMutexGuard,
+}
+
+/// A client's message event, with the transaction its stored ID answers.
+///
+/// The caller decides `admin_channel` and confirms it under the state guard it
+/// passes along with the message, so the room's eligibility holds for the send.
+pub struct Message<'a> {
+	/// The event to build.
+	pub pdu_builder: PduBuilder,
+
+	/// The client transaction the stored event's ID is recorded for.
+	pub txn: RoomTxn<'a>,
+
+	/// The scope the transaction's response is recorded under.
+	pub scope: RoomScope<'a>,
+
+	/// Whether the caller admitted a suspended sender's message as one to the
+	/// server's admins (MSC3823), which keeps the room held throughout.
+	pub admin_channel: bool,
 }
 
 /// Builds, signs, validates, and persists a locally authored room event.
@@ -180,17 +199,29 @@ pub async fn build_and_store_pdu(
 }
 
 /// Builds and appends a client's message event, leaving the room unlocked while
-/// its policy server signs it.
+/// its policy server signs it and the antispam receivers are asked about it.
 ///
 /// The event's write records its ID as the transaction's response under
 /// `scope`; if a relayed copy reached the live timeline first, finding it
-/// records the same response. Without a policy server, and for a redaction,
-/// this is `build_and_append_pdu_with` under one continuous hold. Otherwise
-/// the event is built under the state guard, which is released for the signing
-/// round trip and taken again to store the event beside whatever landed
-/// meanwhile. A change of room state or of its policy server in that window
-/// discards the event, which is built and signed again under the new guard;
-/// the send guard keeps the room's message sends in order across it.
+/// records the same response.
+///
+/// A redaction, and a suspended sender's message the caller admitted to the
+/// server's admins (`Message::admin_channel`), keep the state guard throughout,
+/// as do other messages when no policy server signs and no receiver asks. Such
+/// a send runs as `build_and_append_pdu_with` under one continuous hold.
+/// The caller read under that guard
+/// whether the room may take a suspended sender's message.
+///
+/// Otherwise the event is built under the state guard, which is released for
+/// the signing and the receivers' round trips and taken again to store the
+/// event beside whatever landed meanwhile; a receiver's refusal stores nothing
+/// of the send, though a copy the policy server relayed back meanwhile stays
+/// as any received event does.
+///
+/// A change of room state or of its policy server in that window discards the
+/// event, which is built and signed again under the new guard without asking
+/// the receivers again; the send guard keeps the room's message sends in order
+/// across it.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "append_message",
@@ -202,9 +233,7 @@ pub async fn build_and_store_pdu(
 )]
 pub async fn build_and_append_message(
 	&self,
-	pdu_builder: PduBuilder,
-	txn: RoomTxn<'_>,
-	scope: RoomScope<'_>,
+	Message { pdu_builder, txn, scope, admin_channel }: Message<'_>,
 	state_lock: RoomMutexGuard,
 	_send_lock: &SendGuard,
 ) -> Result<OwnedEventId> {
@@ -213,16 +242,25 @@ pub async fn build_and_append_message(
 
 	// Whether the sender may redact depends on the redacted event, not only on
 	// room state.
+	let windowed = pdu_builder.event_type != TimelineEventType::RoomRedaction;
+
 	let outgoing = self
 		.services
 		.event_handler
 		.outgoing_policy(room_id, &pdu_builder.event_type, pdu_builder.state_key.as_deref())
-		.map(|outgoing| {
-			outgoing.filter(|_| pdu_builder.event_type != TimelineEventType::RoomRedaction)
-		})
+		.map(|outgoing| outgoing.filter(|_| windowed))
 		.await;
 
-	let Some(outgoing) = outgoing else {
+	let check = windowed
+		.and_then(|| self.services.antispam.event_check())
+		.map_async(|check| self.services.antispam.sender_check(check, sender))
+		.map(Option::flatten)
+		.await;
+
+	// MSC3823: a suspended sender's room stays eligible only while it is held.
+	let held = admin_channel || (outgoing.is_none() && check.is_none());
+
+	if held {
 		let local = Local {
 			sender,
 			room_id,
@@ -233,7 +271,7 @@ pub async fn build_and_append_message(
 		return self
 			.build_and_append_pdu_with(pdu_builder, local)
 			.await;
-	};
+	}
 
 	let rebuild = pdu_builder.clone();
 	let (pdu, pdu_json) = self
@@ -250,12 +288,24 @@ pub async fn build_and_append_message(
 
 	drop(state_lock);
 
-	let pdu_json = self
-		.services
-		.event_handler
-		.sign_outgoing_with(&outgoing, pdu_json, &pdu)
-		.boxed() // size firewall
-		.await?;
+	let pdu_json = match &outgoing {
+		| None => pdu_json,
+		| Some(outgoing) =>
+			self.services
+				.event_handler
+				.sign_outgoing_with(outgoing, pdu_json, &pdu)
+				.boxed() // size firewall
+				.await?,
+	};
+
+	// Asked once the policy server signs, so its refusal ends the send unasked.
+	if let Some(check) = &check {
+		self.services
+			.antispam
+			.check_sent_event(check, &pdu)
+			.boxed() // size firewall
+			.await?;
+	}
 
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 
@@ -276,7 +326,7 @@ pub async fn build_and_append_message(
 			.services
 			.event_handler
 			.outgoing_policy(room_id, pdu.kind(), pdu.state_key())
-			.map(|policy| policy.is_none_or(|policy| policy != outgoing))
+			.map(|policy| policy != outgoing)
 			.await;
 
 	if moved {

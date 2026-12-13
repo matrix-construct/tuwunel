@@ -1,3 +1,5 @@
+mod events;
+
 use std::{
 	collections::BTreeMap,
 	env::temp_dir,
@@ -42,9 +44,9 @@ use super::{
 	Body, EventBody, Metrics, Question, Refusal, RefusalKind, Verdicts,
 	metrics::Counters,
 	request::{Verdict, classify, post},
-	walk,
+	unasked, walk,
 };
-use crate::test_utils::{pdu_json, with_state_key};
+use crate::test_utils::{pdu_json, with_field, with_state_key};
 
 /// A verdict reduced to what the classifier table compares.
 ///
@@ -340,6 +342,102 @@ fn bodies_carry_the_contract_keys() {
 	assert_eq!(checked["event"]["event_id"], json!(placeholder));
 }
 
+/// An event check sends the PDU's own fields less its graph, hashes and
+/// signatures.
+///
+/// The stored `unsigned` stays home: its transaction and device keys are the
+/// sender's alone, so the body carries an empty object in its place.
+#[test]
+fn event_bodies_carry_the_module_keys() {
+	let (sender, _, room_id) = parties();
+	let event_id = event_id!("$message");
+	let content = json!({"msgtype": "m.text", "body": "hello"});
+	let unsigned = json!({"transaction_id": "txn", "org.tuwunel.device_id": "DEVICE"});
+	let message = pdu_json(event_id, room_id, sender, &TimelineEventType::RoomMessage, &content);
+	let message = with_field(message, "unsigned", unsigned);
+	let expected = json!({"event": {
+		"content": content,
+		"event_id": event_id,
+		"origin_server_ts": 1,
+		"room_id": room_id,
+		"sender": sender,
+		"type": "m.room.message",
+		"unsigned": {},
+	}});
+
+	assert_eq!(checked(message.clone()), expected);
+
+	let sticky = json!({"duration_ms": 60_000});
+	let target = event_id!("$target");
+	let topic = pdu_json(
+		event_id,
+		room_id,
+		sender,
+		&TimelineEventType::RoomTopic,
+		&json!({"topic": "t"}),
+	);
+
+	let redaction =
+		pdu_json(event_id, room_id, sender, &TimelineEventType::RoomRedaction, &json!({}));
+
+	let topic = checked(with_state_key(topic, ""));
+	let sticky = checked(with_field(message, "msc4354_sticky", sticky));
+	let redaction = checked(with_field(redaction, "redacts", json!(target)));
+
+	assert_eq!(topic["event"]["state_key"], json!(""));
+	assert_eq!(sticky["event"]["msc4354_sticky"], json!({"duration_ms": 60_000}));
+	assert_eq!(redaction["event"]["redacts"], json!(target));
+}
+
+fn checked(pdu: JsonValue) -> JsonValue {
+	let pdu: PduEvent = from_value(pdu).expect("PDU");
+
+	to_value(Body::Event { event: EventBody::new(&pdu) }).expect("serialized")
+}
+
+/// Redactions and power events are never asked about; every other event is.
+///
+/// Power events follow state resolution's definition, so a member's own
+/// leave is asked about while a kick or a ban is not.
+#[test]
+fn redactions_and_power_events_are_unasked() {
+	let (alice, bob, room_id) = parties();
+	let event = |sender: &UserId, kind: TimelineEventType, content: JsonValue| {
+		pdu_json(event_id!("$event"), room_id, sender, &kind, &content)
+	};
+
+	let member = |membership: &str, state_key: &UserId| {
+		let content = json!({"membership": membership});
+
+		with_state_key(event(alice, TimelineEventType::RoomMember, content), state_key.as_str())
+	};
+
+	let state = |kind, state_key| with_state_key(event(alice, kind, json!({})), state_key);
+	let excluded = [
+		event(alice, TimelineEventType::RoomRedaction, json!({})),
+		state(TimelineEventType::RoomPowerLevels, ""),
+		state(TimelineEventType::RoomJoinRules, ""),
+		state(TimelineEventType::RoomCreate, ""),
+		member("ban", bob),
+		member("leave", bob),
+	];
+
+	let asked = [
+		event(alice, TimelineEventType::RoomMessage, json!({"body": "hi"})),
+		state(TimelineEventType::RoomTopic, ""),
+		member("leave", alice),
+		member("join", alice),
+	];
+
+	for pdu in excluded {
+		assert!(unasked(&from_value(pdu.clone()).expect("PDU")), "{pdu}");
+	}
+
+	for pdu in asked {
+		assert!(!unasked(&from_value(pdu.clone()).expect("PDU")), "{pdu}");
+	}
+}
+
 #[test]
 fn callback_names_round_trip() {
 	for callback in Callback::ALL {
@@ -524,19 +622,26 @@ fn deny_answers_forbidden_with_the_receiver_text() {
 	);
 }
 
+/// A closed fault is 403 `M_UNKNOWN`, except a 503 for an event check.
+///
+/// An event check answers only local clients, which retry a 503, while the
+/// other callbacks also answer remote servers, which back off on one.
 #[test]
-fn closed_fault_answers_unknown_and_never_5xx() {
-	let error = Error::from(Refusal {
-		callback: Callback::UserMayInvite,
-		kind: RefusalKind::Unavailable,
-	});
+fn closed_fault_answers_unknown() {
+	for callback in Callback::ALL {
+		let error = Error::from(Refusal { callback, kind: RefusalKind::Unavailable });
+		let status = match callback {
+			| Callback::CheckEventForSpam => StatusCode::SERVICE_UNAVAILABLE,
+			| _ => StatusCode::FORBIDDEN,
+		};
 
-	assert_eq!(error.status_code(), StatusCode::FORBIDDEN);
-	assert!(matches!(error.kind(), ErrorKind::Unknown), "{error:?}");
-	assert_eq!(
-		error.sanitized_message(),
-		"M_UNKNOWN: The server's antispam service is unavailable.",
-	);
+		assert_eq!(error.status_code(), status, "{callback:?}");
+		assert!(matches!(error.kind(), ErrorKind::Unknown), "{error:?}");
+		assert_eq!(
+			error.sanitized_message(),
+			"M_UNKNOWN: The server's antispam service is unavailable.",
+		);
+	}
 }
 
 #[test]
@@ -550,6 +655,7 @@ fn asked_names_the_callbacks_with_a_seat() {
 		Callback::UserMayInvite,
 		Callback::UserMayJoinRoom,
 		Callback::FederatedUserMayInvite,
+		Callback::CheckEventForSpam,
 	]);
 }
 
@@ -579,7 +685,7 @@ fn class(verdict: &Verdict) -> Class<'_> {
 	match verdict {
 		| Verdict::Allow => Class::Allow,
 		| Verdict::Deny(text) => Class::Deny(text.as_deref()),
-		| Verdict::Fault(_) => Class::Fault,
+		| Verdict::Fault(_) | Verdict::Skipped => Class::Fault,
 	}
 }
 
@@ -609,6 +715,21 @@ async fn listen() -> (TcpListener, String) {
 /// closes the connection unanswered.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn serve(listener: &TcpListener, answer: Answer<String>) -> Recorded {
+	let (recorded, mut stream) = request(listener).await;
+
+	if let Ok(answer) = answer.await {
+		stream
+			.get_mut()
+			.write_all(answer.as_bytes())
+			.await
+			.expect("answer written");
+	}
+
+	recorded
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn request(listener: &TcpListener) -> (Recorded, BufReader<TcpStream>) {
 	let (stream, _) = listener.accept().await.expect("accepted");
 	let mut stream = BufReader::new(stream);
 	let line = read_line(&mut stream).await;
@@ -627,15 +748,7 @@ async fn serve(listener: &TcpListener, answer: Answer<String>) -> Recorded {
 
 	let body = read_body(&mut stream, length).await;
 
-	if let Ok(answer) = answer.await {
-		stream
-			.get_mut()
-			.write_all(answer.as_bytes())
-			.await
-			.expect("answer written");
-	}
-
-	Recorded { line, headers, body }
+	(Recorded { line, headers, body }, stream)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -663,11 +776,18 @@ async fn read_body(stream: &mut BufReader<TcpStream>, length: usize) -> Vec<u8> 
 }
 
 /// Builds a JSON answer for the listener to write once the request is read.
-fn answered(status: &str, body: &str) -> Answer<String> {
-	raw(&format!(
-		"{status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+fn answered(status: &str, body: &str) -> Answer<String> { raw(&response(status, body)) }
+
+/// A JSON answer that closes its connection.
+///
+/// The listener drops each connection it answers, so the client must not
+/// keep it for the next request.
+fn response(status: &str, body: &str) -> String {
+	format!(
+		"{status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: \
+		 close\r\n\r\n{body}",
 		body.len()
-	))
+	)
 }
 
 /// Builds an answer the listener writes as given.
@@ -771,9 +891,10 @@ where
 		body: join_body(),
 		user,
 		room_id: Some(room_id),
+		event_id: None,
 	};
 
-	walk(receivers, &question, counters, |receiver| ready(script(receiver))).await
+	walk(receivers, &question, counters, |_, receiver| ready(script(receiver))).await
 }
 
 fn receivers(ids: &[&str]) -> Receivers {
