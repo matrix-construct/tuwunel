@@ -13,6 +13,7 @@
 //! drift against the baseline silently where a row-for-row comparison fails
 //! loudly and names the case.
 
+mod appservice;
 mod media;
 
 // clippy's tests_outside_test_module does not see the compound cfg above as a
@@ -24,20 +25,27 @@ mod tests {
 	use futures::future::join;
 	use serde_json::Value;
 	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
-	use tuwunel_core::{
-		Err, Result, err,
-		ruma::api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
-	};
+	use tuwunel_core::{Err, Result, err};
 	use tuwunel_service::Services;
 
-	use super::media::{
-		Ask, CORPUS, DatabasePath, Source, asks, register, row, thumbnail, upload,
-		wait_until_ready,
+	use super::{
+		appservice::{Bridge, register_appservice},
+		media::{
+			Ask, CORPUS, DatabasePath, Source, asks, register, row, thumbnail, upload,
+			wait_until_ready,
+		},
 	};
 
 	const USER_TOKEN: &str = "media-appservice-user-access-token";
 
 	const AS_TOKEN: &str = "media-appservice-bridge-access-token";
+	const BRIDGE: Bridge<'static> = Bridge {
+		id: "mediabridge",
+		token: AS_TOKEN,
+		sender_localpart: "_bridge",
+		users: Some("@_bridge_.*"),
+		aliases: None,
+	};
 
 	/// The surface column, empty because both callers share one.
 	///
@@ -131,7 +139,7 @@ mod tests {
 	async fn drive(services: &Services, base: &str) -> Result {
 		wait_until_ready(services, base).await?;
 		register(services, "mediaappservice", USER_TOKEN).await?;
-		register_bridge(services).await?;
+		register_appservice(services, &BRIDGE).await?;
 
 		let server_name = services.globals.server_name();
 		let ghost = format!("@_bridge_ghost:{server_name}");
@@ -139,35 +147,6 @@ mod tests {
 		uploads_honor_the_namespace(services, base, &ghost).await?;
 		async_upload_round_trips(services, base).await?;
 		parity(services, base, server_name.as_str(), &ghost).await
-	}
-
-	/// Registers an appservice whose namespace claims the ghosts it will act
-	/// as.
-	///
-	/// It carries no URL, because nothing here sends it a transaction; only its
-	/// token and namespace are under test.
-	async fn register_bridge(services: &Services) -> Result {
-		let namespaces = Namespaces {
-			users: vec![Namespace::new(true, "@_bridge_.*".to_owned())],
-			..Default::default()
-		};
-
-		let registration: Registration = RegistrationInit {
-			id: "mediabridge".to_owned(),
-			url: None,
-			as_token: AS_TOKEN.to_owned(),
-			hs_token: "media-appservice-bridge-hs-token".to_owned(),
-			sender_localpart: "_bridge".to_owned(),
-			namespaces,
-			rate_limited: None,
-			protocols: None,
-		}
-		.into();
-
-		services
-			.appservice
-			.register_appservice(registration)
-			.await
 	}
 
 	/// Uploads as the appservice itself and as a ghost it claims, and no

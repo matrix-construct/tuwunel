@@ -46,7 +46,6 @@ use tuwunel_core::{
 	Err, Result,
 	result::NotFound,
 	ruma::api::{
-		appservice::{Namespace, Namespaces, Registration, RegistrationInit},
 		client::uiaa::{AuthType, UiaaInfo},
 		error::ErrorKind,
 	},
@@ -61,7 +60,7 @@ use tuwunel_service::{
 use self::{
 	admin::{accepted, refused},
 	approvals::{associations, vouched_addresses},
-	appservice::{Bridge, register_appservice},
+	appservice::{Bridge, register_appservice, register_appservice_with_exclusivity},
 	fixture::boot,
 	jwt::sign,
 	sso::{CLIENT, authorize, complete, exists, flag, provider, signed_in},
@@ -84,6 +83,14 @@ const TRUSTED: &str = "trusted-idp";
 const STRICT: &str = "strict-idp";
 const LEGACY_CALLBACK: &str = "_matrix/client/unstable/login/sso/callback";
 const CALLBACK: &str = "_tuwunel/sso/callback";
+
+const SHARED: Bridge<'static> = Bridge {
+	id: "shared",
+	token: "test-shared-token",
+	sender_localpart: "shared",
+	users: Some("^@shared_.*:localhost$"),
+	aliases: None,
+};
 
 static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
@@ -573,7 +580,9 @@ async fn reserved_usernames(services: &Services, base: &str, client: &Client) ->
 /// localpart, the trusted provider gives a sign-in reporting it unverified a
 /// fallback account of its own, and one sending no flag Vera's account.
 async fn skipped_usernames(services: &Services, base: &str, client: &Client) -> Result {
-	register_shared(services).await?;
+	let exclusive = false;
+
+	register_appservice_with_exclusivity(services, &SHARED, exclusive).await?;
 
 	let mia = SignIn {
 		idp: IDP,
@@ -714,30 +723,6 @@ async fn skipped_usernames(services: &Services, base: &str, client: &Client) -> 
 	assert_eq!(adopted, vera, "the trusted provider vouches for an unflagged address");
 
 	Ok(())
-}
-
-async fn register_shared(services: &Services) -> Result {
-	let namespaces = Namespaces {
-		users: vec![Namespace::new(false, "^@shared_.*:localhost$".to_owned())],
-		..Default::default()
-	};
-
-	let registration: Registration = RegistrationInit {
-		id: "shared".to_owned(),
-		url: None,
-		as_token: "test-shared-token".to_owned(),
-		hs_token: "test-shared-hs-token".to_owned(),
-		sender_localpart: "shared".to_owned(),
-		namespaces,
-		rate_limited: None,
-		protocols: None,
-	}
-	.into();
-
-	services
-		.appservice
-		.register_appservice(registration)
-		.await
 }
 
 async fn sign_in(

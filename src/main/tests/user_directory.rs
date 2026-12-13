@@ -8,8 +8,12 @@ use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::BoolExt};
 use tuwunel_service::{Services, users::NewDevice};
 
-use self::client::{Client, field, register, wait_until_ready};
+use self::{
+	appservice::{Bridge, register_appservice},
+	client::{Client, field, register, wait_until_ready},
+};
 
+mod appservice;
 mod client;
 
 const HOST: &str = "127.0.0.1";
@@ -128,23 +132,16 @@ async fn exercise(services: &Services, base: &str, case: &Case) -> Result {
 		.create(human, Some("password"), None)
 		.await?;
 
-	let registration = json!({
-		"id": "directory-test",
-		"url": null,
-		"as_token": "directory-test-appservice-token-0123456789",
-		"hs_token": "directory-test-homeserver-token-0123456789",
-		"sender_localpart": "directory_sender",
-		"namespaces": {
-			"users": [{"exclusive": true, "regex": format!("^{AGENT}$")}],
-			"aliases": [],
-			"rooms": []
-		}
-	});
+	let users = format!("^{AGENT}$");
+	let bridge = Bridge {
+		id: "directory-test",
+		token: "directory-test-appservice-token-0123456789",
+		sender_localpart: "directory_sender",
+		users: Some(&users),
+		aliases: None,
+	};
 
-	services
-		.appservice
-		.register_appservice(serde_json::from_value(registration)?)
-		.await?;
+	register_appservice(services, &bridge).await?;
 
 	let agent: &UserId = AGENT.try_into()?;
 
