@@ -66,6 +66,9 @@ mod sign;
 #[path = "fixture/sign_member.rs"]
 mod sign_member;
 
+#[path = "client/state.rs"]
+mod state;
+
 const ROUTES: [Route; 3] = [Route::State, Route::StateIds, Route::EventAuth];
 
 const OWNER_TOKEN: &str = "room-event-binding-owner-access-token";
@@ -293,9 +296,10 @@ async fn rename_member(
 	member_id: &UserId,
 ) -> Result<OwnedEventId> {
 	let rename = json!({ "membership": "join", "displayname": "Renamed member" });
-	let path = format!("rooms/{room_id}/state/m.room.member/{member_id}");
 
-	member.put_event(&path, &rename).await
+	member
+		.put_state(room_id, "m.room.member", member_id.as_str(), &rename)
+		.await
 }
 
 /// The auth chain served with a room's state also carries the requested

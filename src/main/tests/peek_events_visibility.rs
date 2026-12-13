@@ -18,6 +18,9 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/history_visibility.rs"]
+mod history_visibility;
+
 #[path = "client/query.rs"]
 mod query;
 
@@ -267,12 +270,7 @@ async fn peek_skips_history_before_world_readable(
 	member.act(&room_id, "leave").await?;
 
 	owner
-		.put_state(
-			&room_id,
-			"m.room.history_visibility",
-			"",
-			&json!({ "history_visibility": "world_readable" }),
-		)
+		.set_history_visibility(&room_id, "world_readable")
 		.await?;
 
 	say(owner, &room_id, "world-readable").await?;

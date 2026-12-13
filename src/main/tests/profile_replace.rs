@@ -46,6 +46,9 @@ mod refused;
 #[path = "client/require.rs"]
 mod require;
 
+#[path = "client/state.rs"]
+mod state;
+
 const OWNER_TOKEN: &str = "profile-replace-owner-access-token";
 const OTHER_TOKEN: &str = "profile-replace-other-access-token";
 const OPTIONS: [&str; 4] = [
@@ -349,7 +352,9 @@ async fn nick(owner: &Client<'_>, owner_id: &UserId, room: &RoomId, displayname:
 		"avatar_url": current["avatar_url"],
 	});
 
-	owner.put(&path, &content).await?;
+	owner
+		.put_state(room, "m.room.member", owner_id.as_str(), &content)
+		.await?;
 
 	Ok(())
 }

@@ -62,10 +62,8 @@ pub(super) async fn requester_visibility(
 		.react(&opened, "parent-readable-reaction", &readable, "a")
 		.await?;
 
-	let shared = json!({ "history_visibility": "shared" });
-
 	visible
-		.put_event(&format!("rooms/{opened}/state/m.room.history_visibility"), &shared)
+		.set_history_visibility(&opened, "shared")
 		.await?;
 
 	let shared = visible
@@ -131,9 +129,8 @@ pub(super) async fn requester_visibility(
 	assert_eq!(chunk_ids(&served)?, [readable_child.as_str()], "a readable parent was withheld");
 
 	let reopened = room_with_history(visible, "joined").await?;
-	let readable = json!({ "history_visibility": "world_readable" });
 	let reopening = visible
-		.put_event(&format!("rooms/{reopened}/state/m.room.history_visibility"), &readable)
+		.set_history_visibility(&reopened, "world_readable")
 		.await?;
 
 	let reopening_child = visible
@@ -182,10 +179,8 @@ pub(super) async fn membership_visibility(
 		.react(&invite_room, "parent-invited-reaction", &invited, "a")
 		.await?;
 
-	let narrowed = json!({ "history_visibility": "joined" });
-
 	visible
-		.put_event(&format!("rooms/{invite_room}/state/m.room.history_visibility"), &narrowed)
+		.set_history_visibility(&invite_room, "joined")
 		.await?;
 
 	let served = stranger
@@ -215,10 +210,8 @@ pub(super) async fn membership_visibility(
 		.send_text(&closed, "parent-public", "sent while world readable")
 		.await?;
 
-	let closing = json!({ "history_visibility": "shared" });
-
 	visible
-		.put_event(&format!("rooms/{closed}/state/m.room.history_visibility"), &closing)
+		.set_history_visibility(&closed, "shared")
 		.await?;
 
 	visible
@@ -251,7 +244,7 @@ pub(super) async fn membership_visibility(
 		.await?;
 
 	visible
-		.put_event(&format!("rooms/{return_room}/state/m.room.history_visibility"), &narrowed)
+		.set_history_visibility(&return_room, "joined")
 		.await?;
 
 	let served = stranger
@@ -305,10 +298,8 @@ pub(super) async fn unfolded_view(
 		.react(&opened, "parent-unfolded-reaction", &parent, "a")
 		.await?;
 
-	let narrowed = json!({ "history_visibility": "joined" });
-
 	visible
-		.put_event(&format!("rooms/{opened}/state/m.room.history_visibility"), &narrowed)
+		.set_history_visibility(&opened, "joined")
 		.await?;
 
 	store_thread_summary(visible.services, &reference).await?;

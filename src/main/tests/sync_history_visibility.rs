@@ -24,6 +24,9 @@ mod sliding_sync;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/history_visibility.rs"]
+mod history_visibility;
+
 #[expect(dead_code)] // `admit` is unused from the membership add-on.
 #[path = "client/membership.rs"]
 mod membership;
@@ -39,6 +42,9 @@ mod state;
 
 #[path = "client/sync.rs"]
 mod sync;
+
+#[path = "client/topic.rs"]
+mod topic;
 
 const OWNER_TOKEN: &str = "sync-history-visibility-owner-access-token";
 const MEMBER_TOKEN: &str = "sync-history-visibility-member-access-token";
@@ -150,10 +156,9 @@ async fn hidden_state_ends_the_window(&self) -> Result {
 		.send_text(&room_id, "boundary-early", "early")
 		.await?;
 
-	let topic = json!({ "topic": "before the join" });
 	let topic = self
 		.owner
-		.put_state(&room_id, "m.room.topic", "", &topic)
+		.set_topic(&room_id, "before the join")
 		.await?;
 
 	let late = self
@@ -220,7 +225,9 @@ async fn peek_resumes_past_hidden_events(&self) -> Result {
 		.send_text(&room_id, "peek-public", "public")
 		.await?;
 
-	self.set_visibility(&room_id, "joined").await?;
+	self.owner
+		.set_history_visibility(&room_id, "joined")
+		.await?;
 
 	let private = self
 		.owner
@@ -228,7 +235,8 @@ async fn peek_resumes_past_hidden_events(&self) -> Result {
 		.await?;
 
 	let reopened = self
-		.set_visibility(&room_id, "world_readable")
+		.owner
+		.set_history_visibility(&room_id, "world_readable")
 		.await?;
 
 	let subscription = json!({
@@ -321,7 +329,10 @@ async fn scan_budget(&self) -> Result {
 		.send_text(&room_id, "budget-early", "early")
 		.await?;
 
-	let closed = self.set_visibility(&room_id, "joined").await?;
+	let closed = self
+		.owner
+		.set_history_visibility(&room_id, "joined")
+		.await?;
 
 	iter(0..HIDDEN_RUN)
 		.map(Ok)
@@ -524,7 +535,11 @@ async fn lookahead_failure_keeps_the_window(&self) -> Result {
 
 	self.member.act(&room_id, "join").await?;
 
-	let lookahead = self.set_visibility(&room_id, "joined").await?;
+	let lookahead = self
+		.owner
+		.set_history_visibility(&room_id, "joined")
+		.await?;
+
 	let newest = self
 		.owner
 		.send_text(&room_id, "lookahead-newest", "newest")
@@ -578,7 +593,10 @@ async fn lookahead_failure_keeps_the_window(&self) -> Result {
 async fn failed_visibility_read(&self) -> Result {
 	let quiet = self.room("shared").await?;
 	let broken = self.room("shared").await?;
-	let visibility = self.set_visibility(&broken, "shared").await?;
+	let visibility = self
+		.owner
+		.set_history_visibility(&broken, "shared")
+		.await?;
 
 	self.member.act(&quiet, "join").await?;
 	self.member.act(&broken, "join").await?;
@@ -657,16 +675,6 @@ async fn room(&self, visibility: &str) -> Result<OwnedRoomId> {
 
 	self.owner
 		.create_room(&json!({ "preset": "public_chat", "initial_state": [history] }))
-		.await
-}
-
-#[implement(Accounts, params = "<'_>")]
-#[tracing::instrument(level = "debug", skip_all)]
-async fn set_visibility(&self, room_id: &RoomId, visibility: &str) -> Result<OwnedEventId> {
-	let content = json!({ "history_visibility": visibility });
-
-	self.owner
-		.put_state(room_id, "m.room.history_visibility", "", &content)
 		.await
 }
 

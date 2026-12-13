@@ -2,7 +2,11 @@
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::{Result, implement, itertools::Itertools, ruma::UserId};
+use tuwunel_core::{
+	Result, implement,
+	itertools::Itertools,
+	ruma::{RoomId, UserId},
+};
 use tuwunel_service::Services;
 
 use self::{
@@ -20,8 +24,11 @@ mod get;
 #[path = "client/membership.rs"]
 mod membership;
 
-#[path = "client/put.rs"]
-mod put;
+#[path = "client/name.rs"]
+mod name;
+
+#[path = "client/state.rs"]
+mod state;
 
 #[path = "client/summary.rs"]
 mod summary;
@@ -77,9 +84,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let path = |endpoint: &str| room_path(&room_id, endpoint);
 
-	owner
-		.put(&path(MARKER_PATH), &json!({ "body": "before" }))
-		.await?;
+	set_marker(&owner, &room_id, "before").await?;
 
 	owner.admit(&room_id, &kicked, &kicked_id).await?;
 	owner.admit(&room_id, &banned, &banned_id).await?;
@@ -98,13 +103,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	forgetter.act(&room_id, "leave").await?;
 	forgetter.act(&room_id, "forget").await?;
 
-	owner
-		.put(&path(NAME_PATH), &json!({ "name": "after" }))
-		.await?;
+	owner.set_name(&room_id, "after").await?;
 
-	owner
-		.put(&path(MARKER_PATH), &json!({ "body": "after" }))
-		.await?;
+	set_marker(&owner, &room_id, "after").await?;
 
 	owner
 		.act_on(&room_id, "invite", &newcomer_id)
@@ -179,6 +180,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	world_readable(&owner, (&kicked, &kicked_id), (&forgetter, &forgetter_id), &stranger).await
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
+async fn set_marker(client: &Client<'_>, room_id: &RoomId, body: &str) -> Result {
+	client
+		.put_state(room_id, "org.example.marker", "", &json!({ "body": body }))
+		.await
+		.map(drop)
+}
+
 /// Get one endpoint path as this user and keep only the reply's status.
 ///
 /// A refusal is a status to assert, not an error.
@@ -221,9 +230,7 @@ async fn world_readable(
 	forgetter.act(&room_id, "leave").await?;
 	forgetter.act(&room_id, "forget").await?;
 
-	owner
-		.put(&path(NAME_PATH), &json!({ "name": "after" }))
-		.await?;
+	owner.set_name(&room_id, "after").await?;
 
 	let kicked_name = kicked.get(&path(NAME_PATH)).await?;
 	let forgetter_name = forgetter.get(&path(NAME_PATH)).await?;

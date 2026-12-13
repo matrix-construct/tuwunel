@@ -39,6 +39,12 @@ mod get;
 #[path = "client/event.rs"]
 mod event;
 
+#[path = "client/history_visibility.rs"]
+mod history_visibility;
+
+#[path = "client/name.rs"]
+mod name;
+
 #[path = "client/put.rs"]
 mod put;
 
@@ -55,8 +61,14 @@ mod resume;
 #[path = "fixture/sign.rs"]
 mod sign;
 
+#[path = "client/state.rs"]
+mod state;
+
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
+
+#[path = "client/topic.rs"]
+mod topic;
 
 const INVITER_TOKEN: &str = "sync-v5-rescinded-invite-inviter-access-token";
 const INVITEE_TOKEN: &str = "sync-v5-rescinded-invite-invitee-access-token";
@@ -251,9 +263,9 @@ async fn left_history(&self, History { joined, unreadable }: History) -> Result 
 		.send_text(&room_id, "later", "after departure")
 		.await?;
 
-	let name = json!({ "name": "after departure" });
-	let path = format!("rooms/{room_id}/state/m.room.name");
-	let name = owner.put_event(&path, &name).await?;
+	let name = owner
+		.set_name(&room_id, "after departure")
+		.await?;
 
 	self.abandon_with_invite(&room_id).await?;
 	self.push_kick(&room_id, inviter).await?;
@@ -327,16 +339,16 @@ async fn left_visibility(&self, opened: Opened) -> Result {
 	let owner = &self.inviter_client;
 	let client = &self.invitee_client;
 	let room_id = self.public_room().await?;
-	let path = format!("rooms/{room_id}/state/m.room.history_visibility");
 	let set_visibility = async |history_visibility: &str| {
-		let content = json!({ "history_visibility": history_visibility });
-
-		owner.put_event(&path, &content).await.map(drop)
+		owner
+			.set_history_visibility(&room_id, history_visibility)
+			.await
+			.map(drop)
 	};
 
-	let name_path = format!("rooms/{room_id}/state/m.room.name");
-	let name = json!({ "name": "before rejection" });
-	let name = owner.put_event(&name_path, &name).await?;
+	let name = owner
+		.set_name(&room_id, "before rejection")
+		.await?;
 
 	if matches!(opened, Opened::Before | Opened::ClosedWithin | Opened::Renamed) {
 		set_visibility("world_readable").await?;
@@ -382,10 +394,11 @@ async fn left_visibility(&self, opened: Opened) -> Result {
 			.await?;
 	}
 
-	let renamed = json!({ "name": "after rejection" });
 	let renamed = matches!(opened, Opened::Renamed)
 		.then_async(async || {
-			let renamed = owner.put_event(&name_path, &renamed).await?;
+			let renamed = owner
+				.set_name(&room_id, "after rejection")
+				.await?;
 
 			self.record_later_snapshot(&room_id, &renamed)
 				.await
@@ -514,9 +527,8 @@ async fn replayed_rejection(&self, onto: Replay) -> Result {
 	let owner = &self.inviter_client;
 	let client = &self.invitee_client;
 	let (room_id, before) = self.invited_room().await?;
-	let name = json!({ "name": "before rejection" });
 	let name = owner
-		.put_event(&format!("rooms/{room_id}/state/m.room.name"), &name)
+		.set_name(&room_id, "before rejection")
 		.await?;
 
 	let earlier = owner
@@ -529,10 +541,10 @@ async fn replayed_rejection(&self, onto: Replay) -> Result {
 	let replayed = match onto {
 		| Replay::Earlier => earlier,
 		| Replay::Later => {
-			let path = format!("rooms/{room_id}/state/m.room.history_visibility");
-			let content = json!({ "history_visibility": "world_readable" });
+			owner
+				.set_history_visibility(&room_id, "world_readable")
+				.await?;
 
-			owner.put_event(&path, &content).await?;
 			owner
 				.send_text(&room_id, "later", "after opening")
 				.await?
@@ -582,10 +594,9 @@ async fn legacy_membership(&self) -> Result {
 	let owner = &self.inviter_client;
 	let client = &self.invitee_client;
 	let (room_id, before) = self.invited_room().await?;
-	let topic = json!({ "topic": "between the invite and the rejection" });
 
 	owner
-		.put_event(&format!("rooms/{room_id}/state/m.room.topic"), &topic)
+		.set_topic(&room_id, "between the invite and the rejection")
 		.await?;
 
 	client.act(&room_id, "leave").await?;

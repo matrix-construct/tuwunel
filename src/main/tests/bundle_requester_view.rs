@@ -32,6 +32,9 @@ mod event;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "client/history_visibility.rs"]
+mod history_visibility;
+
 #[expect(dead_code)] // The add-on's invite-and-join helper is unused here.
 #[path = "client/membership.rs"]
 mod membership;
@@ -51,11 +54,17 @@ mod relations_parent;
 #[path = "client/room_event.rs"]
 mod room_event;
 
+#[path = "client/state.rs"]
+mod state;
+
 #[path = "client/sync.rs"]
 mod sync;
 
 #[path = "client/thread.rs"]
 mod thread;
+
+#[path = "client/topic.rs"]
+mod topic;
 
 const READER_TOKEN: &str = "bundle-requester-view-reader-token";
 const IGNORED_TOKEN: &str = "bundle-requester-view-ignored-token";
@@ -173,7 +182,7 @@ async fn relations_view(
 
 	let relating = json!({ "m.relates_to": { "rel_type": "m.reference", "event_id": root } });
 	let ignored_state = ignored
-		.put_event(&format!("rooms/{room}/state/org.example.relating/relating"), &relating)
+		.put_state(&room, "org.example.relating", "relating", &relating)
 		.await?;
 
 	let ignored_nested = ignored
@@ -749,9 +758,7 @@ async fn thread_roots(visible: &Client<'_>) -> Result {
 		.put_event(&send("roots-plain"), &plain)
 		.await?;
 
-	let topic = visible
-		.put_event(&format!("rooms/{room}/state/m.room.topic"), &json!({ "topic": "roots" }))
-		.await?;
+	let topic = visible.set_topic(&room, "roots").await?;
 
 	for (root, txn_id) in [(&edit, "roots-on-edit"), (&caption, "roots-on-caption")] {
 		let response = visible.try_thread(&room, txn_id, root).await?;

@@ -7,7 +7,6 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, field, register},
 	fixture::boot,
-	membership::room_path,
 };
 
 mod client;
@@ -19,13 +18,14 @@ mod get;
 #[path = "client/membership.rs"]
 mod membership;
 
-#[path = "client/put.rs"]
-mod put;
+#[path = "client/state.rs"]
+mod state;
+
+#[path = "client/topic.rs"]
+mod topic;
 
 const OWNER_TOKEN: &str = "sync-left-foreign-count-owner-access-token";
 const LEAVER_TOKEN: &str = "sync-left-foreign-count-leaver-access-token";
-
-const TOPIC_PATH: &str = "state/m.room.topic/";
 
 /// A left room's state stays at the departure when its left count names no event.
 ///
@@ -63,12 +63,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	services.db["roomuserid_leftcount"].put_raw((&foreign, &leaver_id), stamped.to_be_bytes());
 
-	let after = json!({ "topic": "after" });
-
 	for room_id in rooms {
-		owner
-			.put(&room_path(room_id, TOPIC_PATH), &after)
-			.await?;
+		owner.set_topic(room_id, "after").await?;
 	}
 
 	services.clear_cache().await;
