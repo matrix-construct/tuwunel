@@ -11,8 +11,8 @@ pub(crate) use crate::OnceServices;
 #[cfg(feature = "livekit")]
 use crate::livekit::Service as LivekitService;
 use crate::{
-	account_data, admin, appservice, client, config, deactivate, delayed_events, emergency,
-	federation, fetcher, globals, key_backups, login_ratelimit,
+	account_data, admin, antispam, appservice, client, config, deactivate, delayed_events,
+	emergency, federation, fetcher, globals, key_backups, login_ratelimit,
 	manager::Manager,
 	media, membership, oauth, presence, profile, pusher, registration_tokens, rendezvous,
 	resolver,
@@ -25,6 +25,8 @@ use crate::{
 pub struct Services {
 	pub account_data: Arc<account_data::Service>,
 	pub admin: Arc<admin::Service>,
+	/// Asks the configured antispam receivers before an action.
+	pub antispam: Arc<antispam::Service>,
 	pub appservice: Arc<appservice::Service>,
 	pub config: Arc<config::Service>,
 	pub client: Arc<client::Service>,
@@ -104,6 +106,7 @@ pub async fn build(server: Arc<Server>) -> Result<Arc<Self>> {
 	let res = Arc::new(Self {
 		account_data: account_data::Service::build(&args)?,
 		admin: admin::Service::build(&args)?,
+		antispam: antispam::Service::build(&args)?,
 		appservice: appservice::Service::build(&args)?,
 		resolver: resolver::Service::build(&args)?,
 		client: client::Service::build(&args)?,
@@ -179,6 +182,7 @@ pub(crate) fn services(&self) -> impl Iterator<Item = Arc<dyn Service>> + Send {
 	[
 		cast!(self.account_data),
 		cast!(self.admin),
+		cast!(self.antispam),
 		cast!(self.appservice),
 		cast!(self.resolver),
 		cast!(self.client),

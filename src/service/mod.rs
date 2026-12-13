@@ -16,6 +16,7 @@ mod test_utils;
 
 pub mod account_data;
 pub mod admin;
+pub mod antispam;
 pub mod appservice;
 pub mod client;
 pub mod config;

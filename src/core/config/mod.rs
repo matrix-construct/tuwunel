@@ -40,6 +40,7 @@ pub mod profile_update;
 pub mod registration;
 
 pub mod admin;
+pub mod antispam;
 pub mod appservice_client;
 pub mod client;
 pub mod compatibility;

@@ -77,6 +77,12 @@ pub struct Clients {
 	/// request that hop through a screened client.
 	pub oauth_media: Client,
 
+	/// Antispam receiver requests.
+	///
+	/// These requests carry the receiver's secret, so the client follows no
+	/// redirects and keeps wire logging off even in debug builds.
+	pub antispam: Client,
+
 	/// Client for LiveKit RoomService requests.
 	///
 	/// These requests carry an API token, so the client follows no redirects
@@ -245,6 +251,11 @@ fn make_clients(services: &Services) -> Result<Clients> {
 			.https_only(true)
 			.redirect(guarded_redirect(services, 4)));
 
+	let antispam = with!(cb => cb
+		.dns_resolver(Arc::clone(&services.resolver.resolver))
+		.redirect(Policy::none())
+		.connection_verbose(false));
+
 	#[cfg(feature = "livekit")]
 	let livekit = with!(cb => cb
 		.dns_resolver(Arc::clone(&services.resolver.resolver))
@@ -279,6 +290,8 @@ fn make_clients(services: &Services) -> Result<Clients> {
 			.dns_resolver(Arc::clone(&services.resolver.resolver))
 			.redirect(same_origin_redirect(3))
 			.pool_max_idle_per_host(1)),
+
+		antispam,
 
 		#[cfg(feature = "livekit")]
 		livekit,

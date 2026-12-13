@@ -1,0 +1,125 @@
+//! The request bodies of the module's callbacks, with its exact keys.
+//!
+//! Every body borrows from the caller, and the request serializes it once.
+
+use ruma::{
+	EventId, RoomId, UInt, UserId, api::federation::membership::RawStrippedState,
+	events::TimelineEventType,
+};
+use serde::Serialize;
+use tuwunel_core::implement;
+use tuwunel_matrix::{PduEvent, event::Sticky, pdu::Content};
+
+/// A callback's request body.
+///
+/// Untagged, so each variant serializes as its fields alone, which are the
+/// keys the module sends.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Body<'a> {
+	/// `user_may_invite`: who invites whom into which room.
+	Invite {
+		/// The user sending the invite.
+		inviter: &'a UserId,
+
+		/// The user invited.
+		invitee: &'a UserId,
+
+		/// The room invited to.
+		room_id: &'a RoomId,
+	},
+
+	/// `user_may_join_room`: who joins which room.
+	Join {
+		/// The user joining.
+		user: &'a UserId,
+
+		/// The room joined.
+		room: &'a RoomId,
+
+		/// Whether the user holds an invite to the room.
+		is_invited: bool,
+	},
+
+	/// `federated_user_may_invite` and `check_event_for_spam`: the event.
+	Event {
+		/// The event in the module's form.
+		event: EventBody<'a>,
+	},
+}
+
+/// An event as the module sends it: the PDU without its graph, hash and
+/// signature fields.
+///
+/// `unsigned` is never the stored one, whose private keys stay with the
+/// sender: an inbound invite carries the room's stripped state there, and
+/// any other event an empty object.
+#[derive(Serialize)]
+pub struct EventBody<'a> {
+	content: &'a Content,
+	event_id: &'a EventId,
+	#[serde(
+		rename = "msc4354_sticky",
+		skip_serializing_if = "Option::is_none"
+	)]
+	sticky: Option<&'a Sticky>,
+	origin_server_ts: UInt,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	redacts: Option<&'a EventId>,
+	room_id: &'a RoomId,
+	sender: &'a UserId,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	state_key: Option<&'a str>,
+	#[serde(rename = "type")]
+	kind: &'a TimelineEventType,
+	unsigned: Unsigned<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Unsigned<'a> {
+	Invite {
+		invite_room_state: &'a [RawStrippedState],
+	},
+	#[expect(
+		clippy::empty_enum_variants_with_brackets,
+		reason = "the brackets serialize an empty object; a unit variant would be null"
+	)]
+	Empty {},
+}
+
+/// An inbound invite, with the room's stripped state.
+///
+/// The event ID is passed apart because the federation route's PDU carries a
+/// placeholder until it is signed.
+#[implement(EventBody, generics = "<'a>", params = "<'a>")]
+#[must_use]
+pub fn invite(
+	pdu: &'a PduEvent,
+	event_id: &'a EventId,
+	invite_room_state: &'a [RawStrippedState],
+) -> Self {
+	Self {
+		event_id,
+		unsigned: Unsigned::Invite { invite_room_state },
+		..Self::new(pdu)
+	}
+}
+
+/// The event with an empty `unsigned`.
+#[implement(EventBody, generics = "<'a>", params = "<'a>")]
+#[must_use]
+pub fn new(pdu: &'a PduEvent) -> Self {
+	Self {
+		content: &pdu.content,
+		event_id: &pdu.event_id,
+		sticky: pdu.sticky.as_ref(),
+		origin_server_ts: pdu.origin_server_ts,
+		redacts: pdu.redacts.as_deref(),
+		room_id: &pdu.room_id,
+		sender: &pdu.sender,
+		state_key: pdu.state_key.as_deref(),
+		kind: &pdu.kind,
+		unsigned: Unsigned::Empty {},
+	}
+}
