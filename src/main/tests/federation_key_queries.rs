@@ -33,6 +33,7 @@ use tuwunel_service::{
 
 use self::{
 	client::{Client, register},
+	config::amend,
 	federation::send_as,
 	fixture::boot,
 	origin::{Origin, origin},
@@ -45,6 +46,8 @@ use self::{
 	reason = "the shared client harness exposes helpers used by sibling integration tests"
 )]
 mod client;
+#[path = "fixture/config.rs"]
+mod config;
 #[expect(dead_code)] // Only `send_as` is used here.
 mod federation;
 mod fixture;
@@ -114,13 +117,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let stranger = peer(services, base).await?;
 	let open = stranger.answers(&alice, &device).await?;
 
-	services.config.replace(limited(services, true))?;
+	amend(services, |config| with_limit(config, true))?;
 
 	let observations = observe_while_limited(services, base, &stranger, &alice, &device).await;
 
-	services
-		.config
-		.replace(limited(services, false))?;
+	amend(services, |config| with_limit(config, false))?;
 
 	let Observations {
 		withheld,
@@ -441,12 +442,6 @@ async fn one_time_keys(services: &Services, user_id: &UserId, device: &DeviceId)
 		.await;
 
 	json!(counts)
-}
-
-fn limited(services: &Services, on: bool) -> Config {
-	let config = (*services.server.config.clone()).clone();
-
-	with_limit(config, on)
 }
 
 fn with_limit(mut config: Config, on: bool) -> Config {

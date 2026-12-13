@@ -20,7 +20,7 @@ use tuwunel_service::{
 	users::{LoginTokenPurpose, Register},
 };
 
-use super::{PASSWORD, USERNAME, location, parameter, post_form, register_client};
+use super::{PASSWORD, USERNAME, config::amend, location, parameter, post_form, register_client};
 
 type Row = (Vec<u8>, Vec<u8>);
 
@@ -258,13 +258,13 @@ async fn dead_cookies_are_ignored(
 		assert_ignored(harness, &code, cookie).await?;
 	}
 
-	let config = &services.config;
-	let original = Config::clone(&services.server.config);
+	let original = amend(services, |config| with_ttl(config, 1))?;
 
-	config.replace(with_ttl(original.clone(), 1))?;
 	sleep(Duration::from_millis(1100)).await;
 	assert_ignored(harness, &code, cookie).await?;
-	config.replace(original)?;
+	services
+		.config
+		.replace(Config::clone(&original))?;
 
 	assert_honored(harness, &code, cookie).await
 }

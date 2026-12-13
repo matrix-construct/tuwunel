@@ -12,7 +12,8 @@ use tuwunel_service::Services;
 
 use super::{
 	BRIDGE, BRIDGE_TOKEN, Bridge, Client, OWNER_TOKEN, POOL_CAP,
-	appservice::register_appservice_with_exclusivity, boot, register, register_appservice,
+	appservice::register_appservice_with_exclusivity, boot, config::amend, register,
+	register_appservice,
 };
 
 type Answer = (u16, Value);
@@ -88,17 +89,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(ask(bridge, "join_bot").await?, in_use, "the bridge's own taken name");
 
-	let original = Config::clone(&services.server.config);
-
-	services
-		.config
-		.replace(passwordless(opened(original.clone())))?;
+	let original = amend(services, |config| passwordless(opened(config)))?;
 
 	refused_alike(services, base, "Password registration has been disabled.").await?;
 
 	assert_eq!(ask(shared, "shared_free").await?, free, "an appservice, password login off");
 
-	services.config.replace(opened(original))?;
+	services
+		.config
+		.replace(opened(Config::clone(&original)))?;
 
 	assert_eq!(ask(None, "owner").await?, in_use, "an account, registration open");
 	assert_eq!(ask(None, "free").await?, free, "a free name, registration open");

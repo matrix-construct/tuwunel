@@ -54,6 +54,7 @@ use self::{
 	bridge::Bridge,
 	client::{Client, accepted, field, register},
 	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with},
+	config::amend,
 	fixture::boot,
 	origin::{Origin, origin},
 	state_cache::membership_update,
@@ -67,6 +68,9 @@ mod bridge;
 
 #[path = "livekit/common.rs"]
 mod common;
+
+#[path = "fixture/config.rs"]
+mod config;
 
 #[path = "fixture/origin.rs"]
 mod origin;
@@ -423,7 +427,6 @@ async fn federation_publishes_when_listed(
 	let services = played.services;
 	let room_id = played.room_id.as_str();
 	let user_id = UserId::parse_with_server_name("lkplayed", played.origin)?;
-	let original = services.server.config.clone();
 	let listed = format!("'^{}$'", played.origin.as_str().replace('.', r"\."));
 
 	join(services, played.room_id, &user_id).await?;
@@ -434,9 +437,9 @@ async fn federation_publishes_when_listed(
 		(listed.as_str(), true),
 		("", false),
 	] {
-		services
-			.config
-			.replace(listing((*original).clone(), patterns)?)?;
+		let section: Livekit = from_toml(&format!("remote_publish_servers = [{patterns}]"))?;
+
+		amend(services, |config| listing(config, section))?;
 
 		let response = played
 			.post(FEDERATION_PATHS[0], &user_id, room_id, None)
@@ -628,16 +631,9 @@ fn admits(jwt: &str, user_id: &UserId, room_id: &str, publishes: bool) -> Result
 	Ok(())
 }
 
-/// Sets `remote_publish_servers` from `patterns`, a TOML array's items.
-///
-/// Each pattern is quoted as a TOML string, and an empty `patterns` clears
-/// the list.
-fn listing(mut config: Config, patterns: &str) -> Result<Config> {
-	let listed: Livekit = from_toml(&format!("remote_publish_servers = [{patterns}]"))?;
-
-	config.livekit.remote_publish_servers = listed.remote_publish_servers;
-
-	Ok(config)
+fn listing(mut config: Config, section: Livekit) -> Config {
+	config.livekit.remote_publish_servers = section.remote_publish_servers;
+	config
 }
 
 /// Joins a user of another server to the room in the state cache alone.

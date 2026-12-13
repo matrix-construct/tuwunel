@@ -10,6 +10,9 @@ mod fixture;
 #[path = "oidc_completion/browser_session.rs"]
 mod browser_session;
 
+#[path = "fixture/config.rs"]
+mod config;
+
 #[path = "oidc_completion/session_selection.rs"]
 mod session_selection;
 
@@ -39,7 +42,8 @@ use tuwunel_service::{
 };
 
 use self::{
-	browser_session::browser_session, fixture::boot, session_selection::session_selection,
+	browser_session::browser_session, config::amend, fixture::boot,
+	session_selection::session_selection,
 };
 
 struct Case<'a> {
@@ -1252,13 +1256,9 @@ async fn approve(
 /// configuration is restored afterwards.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn check_password_disabled(services: &Services, client: &Client, base: &str) -> Result {
-	let original = Config::clone(&services.server.config);
-
 	assert!(offers_create(client, base).await?);
 
-	services
-		.config
-		.replace(passwordless_with_guests(original.clone()))?;
+	let original = amend(services, passwordless_with_guests)?;
 
 	assert!(!offers_create(client, base).await?);
 
@@ -1298,7 +1298,9 @@ async fn check_password_disabled(services: &Services, client: &Client, base: &st
 
 	assert_eq!(response.status(), StatusCode::OK);
 
-	services.config.replace(original)?;
+	services
+		.config
+		.replace(Config::clone(&original))?;
 
 	Ok(())
 }

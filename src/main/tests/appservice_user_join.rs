@@ -27,6 +27,9 @@ mod fixture;
 #[path = "client/answered.rs"]
 mod answered;
 
+#[path = "fixture/config.rs"]
+mod config;
+
 #[path = "client/get.rs"]
 mod get;
 

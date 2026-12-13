@@ -11,12 +11,16 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, field, register},
+	config::amend,
 	fixture::boot,
 };
 
 mod client;
 mod fixture;
 mod sliding_sync;
+
+#[path = "fixture/config.rs"]
+mod config;
 
 #[path = "client/put.rs"]
 mod put;
@@ -157,10 +161,11 @@ async fn selector_limits(owner: &Client<'_>, owner_id: &UserId) -> Result {
 		.await?;
 
 	let pos = field(&opening, "pos")?;
-	let mut config = (*owner.services.server.config.clone()).clone();
 
-	config.profile.max_fields_per_request = 1;
-	owner.services.config.replace(config)?;
+	amend(owner.services, |mut config| {
+		config.profile.max_fields_per_request = 1;
+		config
+	})?;
 
 	let response = owner
 		.sync_field_selection("tightened", Some(pos), None)
