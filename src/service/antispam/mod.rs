@@ -7,6 +7,11 @@
 //! or a deferral.
 
 mod body;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "the event check's seats call it")
+)]
+mod breaker;
 mod metrics;
 mod request;
 #[cfg(test)]
