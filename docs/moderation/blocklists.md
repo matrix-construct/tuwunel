@@ -1,0 +1,79 @@
+# Blocklists
+
+These deny lists live in the configuration file. They cover whole servers,
+media from a server, room aliases and usernames. Every list takes regular
+expressions: patterns that can match many names at once, such as
+`example\.com$` for every name ending in `example.com`.
+
+## Federation server blocklists
+
+These lists cut off whole servers. There are three:
+
+- `forbidden_remote_server_names` under `[global.federation]`: regex
+  patterns matched against room IDs, room aliases, sender server names, sender
+  users' server names, inbound X-Matrix origins, and outbound federation
+  handlers. This works as a global access control list (ACL). Matching
+  servers can neither send to nor receive from this homeserver, and local
+  clients cannot join their rooms. This server's own name is always exempt.
+- `allowed_remote_server_names_experimental` under `[global.federation]`: an
+  allow-list counterpart. When non-empty, anything not matching is denied.
+  `forbidden_remote_server_names` is still applied after, so you can combine a
+  wide allow (`'^([^.]+\.)+example\.com$'`) with a narrow deny
+  (`'^bad\.example\.com$'`). This setting is experimental: its behavior will
+  change and the `_experimental` suffix will be removed in an upcoming
+  release.
+- `forbidden_remote_server_names` under `[global.directory.rooms]` (legacy
+  `forbidden_remote_room_directory_server_names`): adds servers that are
+  blocked only for browsing their room directory, useful when the goal is to
+  keep users from discovering rooms on a server without cutting all federation
+  with it. Servers the two federation lists block are refused here already.
+
+In these patterns an unescaped dot matches any character. Escape the dots in
+a server name and put the pattern in single quotes, since TOML rejects `\.`
+inside double quotes:
+
+```toml
+[global.federation]
+forbidden_remote_server_names = ['^badserver\.tld$']
+```
+
+These checks are inexpensive and apply on every relevant code path. Use a
+regex denylist when a server has crossed a hard line; use the directory-only
+variant for cases that warrant friction without isolation.
+
+Room moderators can refuse servers in a single room with a server ACL
+(`m.room.server_acl`), which Tuwunel enforces on events arriving over
+federation. The lists above apply to every room on this server.
+
+## Media policy
+
+- `prevent_downloads_from` under `[global.media]` (legacy
+  `prevent_media_downloads_from`): regex denylist for remote media downloads.
+  Narrower than `forbidden_remote_server_names`; the server can still
+  federate, just no media flows in. See
+  [Blocking remote media](../media.md#blocking-remote-media).
+
+## Identifier blocklists
+
+Applied at registration, alias creation, and at startup as warnings against
+existing entries.
+
+- `forbidden_alias_names` under `[global.rooms]`: regex patterns matched
+  against newly created room aliases and custom room IDs. Existing aliases
+  that match are warned about on startup but not removed.
+- `forbidden_usernames` under `[global.registration]`: same shape, applied to
+  local username availability checks and registration.
+
+To list usernames and aliases already in use that match these lists, run the
+`forbidden-usernames` and `forbidden-aliases` checks of `!admin integrity
+check` (see [Integrity checks](../maintenance.md#integrity-checks)).
+
+## Auto-deactivation triggers
+
+- `auto_deactivate_banned_room_attempts` under `[global.rooms]`: when `true`,
+  any local user who is not a server admin and tries to join, invite someone
+  to, or knock on a banned room, or a room whose ID or alias names a server
+  matching `forbidden_remote_server_names`, is fully deactivated and made to
+  leave every room. Tuwunel posts a notice in the admin room when it does.
+  Off by default because rooms are sometimes banned for non-moderation
+  reasons.

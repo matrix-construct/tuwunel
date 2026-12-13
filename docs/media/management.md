@@ -134,6 +134,6 @@ uploads that somehow reference the server, add the confirmation flag:
 
 The full incident playbook (cached-media delete, federation blocks, invite
 gating, and the per-room policy-server option) lives in
-[Policy and Moderation > Responding to a spam incident](../moderation.md#responding-to-a-spam-incident).
-That chapter is the source of truth; refer to it when an incident is in
+[Policy and Moderation > Spam Incidents](../moderation/spam-incidents.md).
+That page is the source of truth; refer to it when an incident is in
 progress.

@@ -38,10 +38,10 @@ These do not lift the restriction:
 
 - `!admin federation enable-room` only clears an inbound-PDU block set earlier
   by `!admin federation disable-room`, a separate mechanism described under
-  [Policy and Moderation](../moderation.md). Run on a non-federating room, it
-  says so in its reply.
-- The `federate_created_rooms` config option applies when a room is created, so
-  changing it leaves every existing room alone.
+  [Admin Commands](../moderation/admin-commands.md#federation). Run on a
+  non-federating room, it says so in its reply.
+- The `rooms.federate_by_default` config option applies when a room is created,
+  so changing it leaves every existing room alone.
 - Upgrading the room does not help. The replacement room inherits `m.federate`
   from its predecessor, as it does on Synapse.
 

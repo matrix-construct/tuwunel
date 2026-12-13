@@ -62,6 +62,13 @@
 - [Bridge and Application Services](appservices.md)
 - [Push Notifications](pushers.md)
 - [Policy and Moderation](moderation.md)
+  - [Admin Commands](moderation/admin-commands.md)
+  - [Blocklists](moderation/blocklists.md)
+  - [Invites](moderation/invites.md)
+  - [Policy Servers](moderation/policy-servers.md)
+  - [Redactions](moderation/redactions.md)
+  - [Outbound Requests](moderation/outbound-requests.md)
+  - [Spam Incidents](moderation/spam-incidents.md)
 
 # Servicing
 

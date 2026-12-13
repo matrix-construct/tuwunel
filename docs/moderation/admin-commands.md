@@ -1,0 +1,122 @@
+# Admin commands for moderation
+
+Send these commands as messages in the admin room. Tuwunel creates the room at
+first startup (`create` under `[global.admin.room]`,
+legacy `create_admin_room`), and the first user to register is joined to it
+as a server admin (`grant_admin_to_first_user` under `[global.registration]`).
+Run any command with `--help` for argument detail.
+
+Commands with `-list` in their name, and the bulk `deactivate-all`, read their
+arguments from a code block in the same message, one per line:
+
+````
+!admin rooms moderation ban-list-of-rooms
+```
+!roomid1:server.name
+#badroomalias1:server.name
+!roomid2:server.name
+!roomid3:server.name
+#badroomalias2:server.name
+```
+````
+
+Reports that users file against users, rooms and events are posted to the
+admin room, or to the room named by `report_room` under `[global.admin]`.
+
+## Rooms
+
+- `!admin rooms moderation ban-room <room>`: bans a room, evicts every local
+  user including admins, removes local aliases, unpublishes from the
+  directory, and disables federation with the room.
+- `!admin rooms moderation ban-list-of-rooms`: bulk variant; takes a code
+  block of room IDs or aliases.
+- `!admin rooms moderation unban-room <room>`: reverses a ban and re-enables
+  inbound federation handling; the `m.federate` caveat under
+  [Federation](#federation) below applies here too.
+- `!admin rooms moderation list-banned-rooms`: lists every banned room.
+- `!admin rooms list --exclude-banned`: lists rooms, leaving banned ones out.
+- `!admin rooms delete <room>`: evicts local users and removes the room's
+  data from the database. It does not stop users from joining the room again:
+  ban the room as well to keep them out. The admin room cannot be deleted.
+- `!admin rooms purge-user <user>`: deletes every room the user is joined to,
+  for cleaning up after spam invitations. With `--regex` the argument is a
+  pattern matched against the members of every room, `--sole-member` limits
+  it to rooms where the matched user is the only member, and `--dry-run`
+  lists the rooms without deleting them.
+- `!admin rooms directory unpublish <room>`: removes a room from the public
+  room directory.
+- `!admin rooms alias remove <localpart>`: removes a local room alias, named
+  by its localpart (`alias`, not `#alias:server.name`).
+
+## Federation
+
+- `!admin federation disable-room <room>`: blocks new incoming events (PDUs)
+  for one room without banning it. Useful for stalling a runaway room while
+  you investigate.
+- `!admin federation enable-room <room>`: re-enables inbound handling.
+  Neither command touches the `m.federate` property of the room's
+  `m.room.create` event, which is fixed when the room is created; see
+  [Troubleshooting](../troubleshooting/matrix.md#a-room-created-with-federation-disabled-cannot-federate-later).
+- `!admin federation incoming-federation`: lists the incoming events whose
+  missing earlier events the server is fetching or processing (room, event,
+  origin server, phase, elapsed time), then the rooms where another federation
+  step, such as a transaction, a join or a backfill, holds the room's
+  federation lock. A room with a listed event is left out of the second list.
+- `!admin federation fetch-support-well-known <server>`: fetches a remote
+  server's `.well-known/matrix/support` record (administrator and security
+  contacts), so you can report abuse to the server's administrators before you
+  block it.
+- `!admin federation remote-user-in-rooms <user>`: lists the rooms this
+  server shares with a remote user.
+
+## Users
+
+- `!admin users deactivate <user>`: deactivates a local account; by default
+  also leaves all rooms. The last active admin cannot be deactivated, by this
+  command or any other route: make another user an admin first.
+- `!admin users deactivate-all`: bulk variant accepting a code block of
+  usernames. Admin accounts are skipped unless `--force` is given.
+- `!admin users reject-invites <user>`: rejects all pending invites, with
+  an optional reason. Useful when an account has been targeted by an invite
+  flood.
+- `!admin users force-leave-room <user> <room>`: makes a local user leave a
+  room.
+- `!admin users redact-event <event_id>`: forcibly redacts an event from a
+  local sender even when the user is offline or unwilling.
+- `!admin users redact-recent <user> <room> <count>`: redacts a local user's
+  most recent messages in a room, newest first, as the original sender.
+  State events are not counted.
+- `!admin users force-demote <user> <room>`: drops a user's power level to
+  the room default when permissions allow.
+- `!admin users make-user-admin <user>` / `revoke-admin <user>`: grants or
+  revokes server-admin rights.
+- `!admin users set-profile-key <user> <key> <value>`: sets a single profile
+  key (e.g. `displayname`, `avatar_url`, `m.tz`, or a custom key) on a local
+  user, for example to remove an abusive display name. With `--clear` in
+  place of a value it removes the key instead, and then also accepts a remote
+  user (without `--propagate-to`), dropping this server's cached copy of their
+  field. The value returns on their next profile lookup if their server still
+  serves it.
+- `!admin users refresh-profile <user>`: re-fetches a remote user's profile
+  from their server and drops cached fields it no longer serves, such as a
+  status the user has since removed. Clients see the removal on their next
+  sync.
+- `!admin users delete-room-tag` / `put-room-tag`: room-tag housekeeping;
+  the `m.server_notice` tag pinned to the admin room is the typical use.
+
+## Media
+
+See [Multimedia and Storage > Management](../media/management.md) for the full
+admin command reference. Tools relevant to moderation:
+
+- `!admin media delete --mxc <mxc_uri>`: single-file removal.
+- `!admin media delete-by-event --event-id <event_id>`: removes every MXC
+  URI referenced by an event.
+- `!admin media delete-list`: bulk removal from a code block of MXC URIs.
+- `!admin media delete-range <duration> --older-than|--newer-than`: time-range
+  delete; remote-only by default, local with the
+  `--yes-i-want-to-delete-local-media` confirmation.
+- `!admin media delete-all-from-user <username>`: removes every upload by a
+  local user.
+- `!admin media delete-all-from-server <server>`: drops every cached copy of
+  remote media from the named server.
