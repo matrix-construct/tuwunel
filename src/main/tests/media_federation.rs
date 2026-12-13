@@ -14,19 +14,19 @@
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
 mod client;
+#[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
+mod fixture;
 mod media;
 
 // clippy's tests_outside_test_module does not see the compound cfg above as a
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::{
-		fmt::Display, fs::remove_dir_all, net::TcpListener, path::PathBuf, time::Duration,
-	};
+	use std::{fmt::Display, fs::remove_dir_all, net::SocketAddr, path::PathBuf, time::Duration};
 
-	use futures::{StreamExt, TryStreamExt, future::join};
+	use futures::{StreamExt, TryStreamExt};
 	use insta::{assert_snapshot, with_settings};
-	use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+	use tuwunel::Args;
 	use tuwunel_core::{
 		Result,
 		ruma::{
@@ -42,7 +42,7 @@ mod tests {
 	use tuwunel_service::Services;
 
 	use super::{
-		client::wait_until_ready,
+		fixture::boot_with,
 		media::{Answer, Ask, CORPUS, Source, asks, describe, register, row, thumbnail, upload},
 	};
 
@@ -73,61 +73,23 @@ mod tests {
 	/// beneath both.
 	#[test]
 	fn federation_thumbnail_baseline() -> Result {
-		let listener = TcpListener::bind(("127.0.0.1", 0))?;
-		let port = listener.local_addr()?.port();
-
 		let db_path = DatabasePath(Args::test_database_path("media-federation"));
 
 		let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 		let certificate = manifest.join(CERTIFICATE);
 		let private_key = manifest.join(PRIVATE_KEY);
 
-		let args = Args::default_test(&["fresh", "cleanup"])
-			.with_database_path(&db_path.0)
-			.with_option(format!("server_name=\"127.0.0.1:{port}\""))
-			.with_loopback_listener(port)
-			.with_path_option("tls.certs", &certificate)
-			.with_path_option("tls.key", &private_key);
+		let configure = |args: Args, address: SocketAddr| {
+			args.with_option(format!("server_name=\"{address}\""))
+				.with_path_option("tls.certs", &certificate)
+				.with_path_option("tls.key", &private_key)
+				.with_option("federation.loopback=true")
+				.with_option("network.http.ip_range_denylist=[]")
+				.with_option("network.http.allow_invalid_tls_certificates=true")
+				.with_option("logging.filter=\"error\"")
+		};
 
-		let args = [
-			"listening=true".to_owned(),
-			"federation.loopback=true".to_owned(),
-			"network.http.ip_range_denylist=[]".to_owned(),
-			"network.http.allow_invalid_tls_certificates=true".to_owned(),
-			"logging.filter=\"error\"".to_owned(),
-		]
-		.into_iter()
-		.fold(args, Args::with_option);
-
-		let runtime = Runtime::new(Some(&args))?;
-		let server = Server::new(Some(&args), Some(&runtime))?;
-		let result = runtime.block_on(async {
-			let services = async_start(&server).await?;
-			let base = format!("https://127.0.0.1:{port}");
-
-			drop(listener);
-
-			let exercise = async {
-				let report = sweep(&services, &base).await;
-				let shutdown = server.server.shutdown();
-
-				// a report gathered from a server that then failed to stop is not
-				// evidence of anything, so the shutdown outranks it
-				shutdown.and(report)
-			};
-
-			let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-			drop(services);
-			async_stop(&server).await?;
-			run_result?;
-
-			outcome
-		});
-
-		drop(runtime);
-
-		let report = result?;
+		let report = boot_with(&db_path.0, &["fresh", "cleanup"], configure, sweep)?;
 
 		with_settings!({
 			description => "Federation thumbnail baseline",
@@ -146,7 +108,6 @@ mod tests {
 	/// observe a thumbnail variant the other's request stored, and the two rows
 	/// stay a comparison of handlers rather than of cache states.
 	async fn sweep(services: &Services, base: &str) -> Result<String> {
-		wait_until_ready(services, base).await?;
 		register(services, "mediafederation", TOKEN).await?;
 
 		let dest = services.globals.server_name();

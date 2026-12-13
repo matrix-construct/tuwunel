@@ -93,11 +93,9 @@ mod tests {
 	/// the snapshot leaves out, on the download routes as well.
 	#[test]
 	fn thumbnail_surface_baseline() -> Result {
-		let mut report = String::new();
-
 		let options = ["media.allow_legacy=true", "logging.filter=\"error\""];
 
-		boot("media-baseline", options, async |services, base| {
+		let report = boot("media-baseline", options, async |services, base| {
 			assert!(!services.server.config.media.deny_framing);
 			assert!(!services.server.config.media.deny_inline_styles);
 
@@ -105,9 +103,7 @@ mod tests {
 			let policed = check(services, base, POLICY).await;
 
 			// The sweep's account carries the policy read, so its failure comes first.
-			report = swept?;
-
-			policed
+			swept.and_then(|report| policed.map(|()| report))
 		})?;
 
 		with_settings!({
