@@ -21,9 +21,10 @@ use futures::{
 };
 use loole::{Receiver, Sender, unbounded};
 use ruma::{
-	OwnedUserId, UserId,
+	DeviceId, OwnedUserId, UserId,
 	api::client::push::{PusherKind, set_pusher::v3::PusherAction},
 };
+use serde::Serialize;
 use tokio::time::{Instant, sleep_until};
 use tuwunel_core::{
 	Result, implement,
@@ -92,6 +93,18 @@ enum Next {
 	Due(PusherKey),
 }
 
+/// A pusher row as stored: the posted action, and the device that posted it.
+///
+/// The pusher readers decode the action and ignore the device, and the device
+/// reader ignores the action.
+#[derive(Serialize)]
+struct StoredPusher<'a> {
+	#[serde(flatten)]
+	action: &'a PusherAction,
+
+	device_id: &'a DeviceId,
+}
+
 /// The wait after startup before evaluating the pushers that had work.
 ///
 /// It keeps the first evaluations out of the way of startup.
@@ -114,16 +127,23 @@ impl Default for Wakes {
 	}
 }
 
-/// Stores a pusher under its email lock, starting a new email pusher's cursor
-/// past every notification counted so far.
+/// Stores a pusher with the device that registered it, under its email lock,
+/// starting a new email pusher's cursor past every notification counted so far.
 ///
-/// A stored pusher that is already an email pusher, or cannot be read, keeps
-/// its cursor, so nothing it has yet to mail is skipped; a new one drops any
-/// room throttles left by an earlier pusher with its pushkey. Taking the lock
-/// for every kind orders the store against the worker deleting the pusher it
-/// replaces.
+/// This is the only production writer of a pusher row, so the device travels
+/// with every pusher stored. A stored pusher that is already an email pusher,
+/// or cannot be read, keeps its cursor, so nothing it has yet to mail is
+/// skipped; a new one drops any room throttles left by an earlier pusher with
+/// its pushkey. Taking the lock for every kind orders the store against the
+/// worker deleting the pusher it replaces.
 #[implement(super::Service)]
-pub(super) async fn put_pusher(&self, user_id: &UserId, pushkey: &str, action: &PusherAction) {
+pub(super) async fn put_pusher(
+	&self,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	pushkey: &str,
+	action: &PusherAction,
+) {
 	let email = matches!(
 		action,
 		PusherAction::Post(data) if matches!(data.pusher.kind, PusherKind::Email(_))
@@ -141,7 +161,7 @@ pub(super) async fn put_pusher(&self, user_id: &UserId, pushkey: &str, action: &
 
 	self.db
 		.senderkey_pusher
-		.put((user_id, pushkey), Json(action));
+		.put((user_id, pushkey), Json(StoredPusher { action, device_id }));
 }
 
 #[implement(super::Service)]

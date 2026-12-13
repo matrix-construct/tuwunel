@@ -15,8 +15,12 @@ use crate::{Ruma, require_admin};
 
 /// # `GET /_synapse/admin/v1/users/{user_id}/pushers`
 ///
-/// MSC3881 is unimplemented, so `enabled` is always true; `device_id` is
-/// resolved per pusher from its pushkey.
+/// Lists a user's pushers in the Synapse admin shape.
+///
+/// MSC3881 is unimplemented, so `enabled` is always true. `device_id` is the
+/// device that registered each pusher. A pusher stored before pushers carried
+/// their device uses its pushkey's legacy mapping, shared by every user of the
+/// pushkey.
 pub(crate) async fn admin_pushers_route(
 	State(services): State<crate::State>,
 	body: Ruma<pushers::Request>,
@@ -32,7 +36,7 @@ pub(crate) async fn admin_pushers_route(
 		.wide_then(async |pusher| {
 			let device_id = services
 				.pusher
-				.get_pusher_device(&pusher.ids.pushkey)
+				.get_pusher_device(&body.user_id, &pusher.ids.pushkey)
 				.await
 				.ok();
 

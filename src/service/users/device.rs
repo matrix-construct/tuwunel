@@ -20,7 +20,7 @@ use tuwunel_core::{
 		rand::string_array,
 		random_string,
 		result::NotFound,
-		stream::{BroadbandExt, IterStream, TryIgnore, automatic_width},
+		stream::{BroadbandExt, TryIgnore, automatic_width},
 		string::to_small_string,
 		time::{
 			deadline_has_passed, duration_since_epoch, timepoint_from_epoch, timepoint_from_now,
@@ -303,9 +303,6 @@ async fn remove_device_locked<'a>(
 	self.services
 		.pusher
 		.get_device_pushkeys(user_id, device_id)
-		.map(Vec::into_iter)
-		.map(IterStream::stream)
-		.flatten_stream()
 		.for_each(async |pushkey| {
 			self.services
 				.pusher

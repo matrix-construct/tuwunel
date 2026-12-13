@@ -41,7 +41,7 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, MutexMap,
 		future::TryExtExt,
-		result::ErrLog,
+		result::{ErrLog, NotFound},
 		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, WidebandExt},
 	},
 };
@@ -119,6 +119,15 @@ struct RelatesTo {
 #[derive(Deserialize)]
 struct InReplyTo {
 	event_id: OwnedEventId,
+}
+
+/// The device a pusher row records, read without the rest of the row.
+///
+/// Every other field is ignored, so a row of any pusher kind decodes, and a
+/// row stored before rows carried their device decodes with none.
+#[derive(Deserialize)]
+struct Registrant {
+	device_id: Option<OwnedDeviceId>,
 }
 
 /// Stores pushers and delivers the notifications they ask for.
@@ -249,11 +258,8 @@ async fn set_pusher_post(
 		self.check_email_pusher(sender, pushkey).await?;
 	}
 
-	self.put_pusher(sender, pushkey, action).await;
-
-	self.db
-		.pushkey_deviceid
-		.insert(pushkey, sender_device);
+	self.put_pusher(sender, sender_device, pushkey, action)
+		.await;
 
 	self.forget_sent_badge(sender, pushkey);
 
@@ -322,13 +328,13 @@ pub async fn delete_pusher(&self, sender: &UserId, pushkey: &str) {
 
 /// Deletes a pusher and everything kept for it.
 ///
-/// Callers hold the pusher's email lock.
+/// Callers hold the pusher's email lock. The pushkey's legacy device mapping
+/// stays, since other users' pushers may still fall back to it.
 #[implement(Service)]
 async fn remove_pusher(&self, sender: &UserId, pushkey: &str) {
 	let key = (sender, pushkey);
 
 	self.db.senderkey_pusher.del(key);
-	self.db.pushkey_deviceid.remove(pushkey);
 	self.clear_suppressed_pushkey(sender, pushkey);
 	self.forget_sent_badge(sender, pushkey);
 
@@ -342,29 +348,79 @@ async fn remove_pusher(&self, sender: &UserId, pushkey: &str) {
 		.ok();
 }
 
+/// The pushkeys of the user's pushers that the device registered.
+///
+/// A row recording another device is skipped without reading the legacy
+/// mapping; a row recording none falls back to its pushkey's legacy mapping. A
+/// row or mapping that cannot be read counts as another device's.
 #[implement(Service)]
-pub async fn get_device_pushkeys(&self, sender: &UserId, device_id: &DeviceId) -> Vec<String> {
-	self.get_pushkeys(sender)
-		.map(ToOwned::to_owned)
-		.broad_filter_map(async |pushkey| {
-			self.get_pusher_device(&pushkey)
+pub fn get_device_pushkeys<'a>(
+	&'a self,
+	sender: &'a UserId,
+	device_id: &'a DeviceId,
+) -> impl Stream<Item = String> + Send + 'a {
+	let prefix = (sender, Interfix);
+
+	self.db
+		.senderkey_pusher
+		.stream_prefix(&prefix)
+		.ignore_err()
+		.ready_filter_map(move |((_, pushkey), row): ((Ignore, &str), Registrant)| {
+			row.device_id
+				.as_deref()
+				.is_none_or(|recorded| recorded == device_id)
+				.then(|| (pushkey.to_owned(), row.device_id))
+		})
+		.broad_filter_map(async |(pushkey, recorded)| {
+			self.registered_device(&pushkey, recorded)
 				.await
-				.ok()
-				.as_ref()
-				.is_some_and(|pusher_device| pusher_device == device_id)
+				.is_ok_and(|registrant| *registrant == *device_id)
 				.then_some(pushkey)
 		})
-		.collect()
-		.await
 }
 
+/// The device that registered one of the user's pushers.
+///
+/// A pusher row stored before rows carried their device, or no row at all,
+/// falls back to the pushkey's legacy mapping. A row that cannot be read is an
+/// error, since the mapping may name another user's device.
 #[implement(Service)]
-pub async fn get_pusher_device(&self, pushkey: &str) -> Result<OwnedDeviceId> {
-	self.db
-		.pushkey_deviceid
-		.get(pushkey)
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn get_pusher_device(&self, sender: &UserId, pushkey: &str) -> Result<OwnedDeviceId> {
+	let key = (sender, pushkey);
+	let recorded = self
+		.db
+		.senderkey_pusher
+		.qry(&key)
 		.await
 		.deserialized()
+		.optional()?
+		.and_then(|row: Registrant| row.device_id);
+
+	self.registered_device(pushkey, recorded).await
+}
+
+/// The device a pusher row records, else the pushkey's legacy mapping.
+///
+/// Rows stored before pushers carried their device, or imported, record none.
+/// Their mapping in `pushkey_deviceid` is kept as a fallback that nothing
+/// writes or deletes any more, since a pushkey shared by several users has one
+/// mapping for them all.
+#[implement(Service)]
+async fn registered_device(
+	&self,
+	pushkey: &str,
+	recorded: Option<OwnedDeviceId>,
+) -> Result<OwnedDeviceId> {
+	match recorded {
+		| Some(device_id) => Ok(device_id),
+		| None => self
+			.db
+			.pushkey_deviceid
+			.get(pushkey)
+			.await
+			.deserialized(),
+	}
 }
 
 #[implement(Service)]

@@ -1,3 +1,4 @@
+mod device;
 mod push;
 
 use std::{
@@ -9,8 +10,8 @@ use std::{
 };
 
 use ruma::{
-	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
-	event_id,
+	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
+	RoomId, UserId, device_id, event_id,
 	events::{
 		GlobalAccountDataEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
@@ -36,7 +37,7 @@ use super::{Data, ExtractRelatesTo, Notified};
 use crate::{
 	Services,
 	rooms::read_receipt::PrivateRead,
-	test_utils::{Redaction, fixture, invite, poll_once, redact, released_after, send},
+	test_utils::{Redaction, alice, fixture, invite, poll_once, redact, released_after, send},
 };
 
 /// The pushkey these tests queue suppressed pushes under.
@@ -621,4 +622,23 @@ fn notifying_member_events(mut ruleset: Ruleset) -> Ruleset {
 		.expect("a predefined rule");
 
 	ruleset
+}
+
+async fn has_pusher(services: &Services, user: &UserId, pushkey: &str) -> bool {
+	services
+		.pusher
+		.get_pusher(user, pushkey)
+		.await
+		.is_ok()
+}
+
+/// The one device each of the pusher tests' users registers from.
+///
+/// The tests name two users, Alice and Bob, so any user but Alice is Bob.
+fn device_for(user: &UserId) -> &'static DeviceId {
+	if user == alice() {
+		device_id!("ALICEDEVICE")
+	} else {
+		device_id!("BOBDEVICE")
+	}
 }
