@@ -11,6 +11,7 @@ mod pending;
 mod ready_bool_ext;
 mod ready_eq_ext;
 mod try_ext_ext;
+mod within;
 
 pub use self::{
 	bool_ext::{BoolExt, and, and4, and5, and6, and7, or},
@@ -21,6 +22,7 @@ pub use self::{
 	ready_bool_ext::ReadyBoolExt,
 	ready_eq_ext::ReadyEqExt,
 	try_ext_ext::TryExtExt,
+	within::within,
 };
 
 /// Unwrap the value from a `Poll<Option<T>>`, early-returning from the
