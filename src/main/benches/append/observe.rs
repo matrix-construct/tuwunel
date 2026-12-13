@@ -23,13 +23,16 @@ use tokio::{
 		watch::Receiver,
 	},
 	task::JoinSet,
-	time::{sleep, timeout},
+	time::sleep,
 };
 use tuwunel_core::{
-	Err, Result, err, implement,
+	Err, Result, implement,
 	itertools::Itertools,
 	ruma::{EventId, OwnedEventId, RoomId, api::client::search::search_events::v3::Criteria},
-	utils::stream::{IterStream, TryBroadbandExt, TryReadyExt},
+	utils::{
+		future::within,
+		stream::{IterStream, TryBroadbandExt, TryReadyExt},
+	},
 };
 use tuwunel_database::Map;
 use tuwunel_matrix::Event;
@@ -178,9 +181,7 @@ pub(crate) async fn sync_frontiers(
 	})
 	.try_collect();
 
-	timeout(DEADLINE, syncs)
-		.await
-		.map_err(|_| err!("The sync frontier never reached the last count."))?
+	within(DEADLINE, syncs, "The sync frontier never reached the last count.").await?
 }
 
 /// Sends one incremental `/sync` from `since`, and returns the response, how
@@ -278,9 +279,8 @@ where
 {
 	items
 		.then(async |item| {
-			let seen = timeout(DEADLINE, first_seen(&item, &check))
-				.await
-				.map_err(|_| err!("An effect never completed."))??;
+			let seen = within(DEADLINE, first_seen(&item, &check), "An effect never completed.")
+				.await??;
 
 			Ok((item, seen))
 		})
@@ -314,9 +314,12 @@ pub(crate) async fn observe_backlog(services: &Services) -> Result<Backlog> {
 	};
 
 	let load_end = tombstones(records)?;
-	let drained = timeout(DEADLINE, first_seen(records, &is_empty))
-		.await
-		.map_err(|_| err!("The obligation backlog never drained."))??;
+	let drained = within(
+		DEADLINE,
+		first_seen(records, &is_empty),
+		"The obligation backlog never drained.",
+	)
+	.await??;
 
 	Ok(Backlog {
 		load_end: Some(load_end),
@@ -482,9 +485,12 @@ pub(crate) async fn settle<'a>(
 ) -> Result<Completions<'a>> {
 	let Self { arrivals, tasks, .. } = self;
 
-	timeout(DEADLINE, deliveries(&arrivals, tasks, sent, copies))
-		.await
-		.map_err(|_| err!("Deliveries to a sink fell short of {copies} per event."))?
+	within(
+		DEADLINE,
+		deliveries(&arrivals, tasks, sent, copies),
+		&format!("Deliveries to a sink fell short of {copies} per event."),
+	)
+	.await?
 }
 
 /// Polls `arrivals` every `SETTLE_POLL` until `sent`'s events have their
