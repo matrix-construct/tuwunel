@@ -516,6 +516,29 @@ impl Callback {
 	];
 }
 
+/// The callback's position in [`Callback::ALL`], for tables indexed by
+/// callback.
+///
+/// Each arm must stay equal to its callback's place in the list when a
+/// callback is added or the list reordered; a test pins the two together.
+impl From<Callback> for usize {
+	fn from(callback: Callback) -> Self {
+		match callback {
+			| Callback::UserMayInvite => 0,
+			| Callback::UserMayJoinRoom => 1,
+			| Callback::FederatedUserMayInvite => 2,
+			| Callback::CheckEventForSpam => 3,
+			| Callback::UserMayCreateRoom => 4,
+			| Callback::UserMayCreateRoomAlias => 5,
+			| Callback::UserMayPublishRoom => 6,
+			| Callback::CheckLoginForSpam => 7,
+			| Callback::UserMaySend3pidInvite => 8,
+			| Callback::CheckUsernameForSpam => 9,
+			| Callback::AcceptMakeJoin => 10,
+		}
+	}
+}
+
 /// The callback's name, the last segment of its route.
 #[implement(Callback)]
 #[must_use]

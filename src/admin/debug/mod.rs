@@ -1,6 +1,7 @@
 // Fires in clap's Subcommand derive output, which an item-level allow does not reach.
 #![expect(clippy::large_unopt_stack_frames)]
 
+mod antispam_metrics;
 mod backoff_metrics;
 mod change_log_level;
 #[cfg(feature = "jwt_login")]
@@ -287,6 +288,11 @@ pub(super) enum DebugCommand {
 	///
 	/// Difference two snapshots to observe an interval.
 	PrevWalkMetrics,
+
+	/// - Print process-lifetime antispam receiver verdict counters.
+	///
+	/// Difference two snapshots to observe an interval.
+	AntispamMetrics,
 
 	/// - Print process-lifetime backoff verdict metrics.
 	///

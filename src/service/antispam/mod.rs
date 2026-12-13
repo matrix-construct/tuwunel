@@ -7,6 +7,7 @@
 //! or a deferral.
 
 mod body;
+mod metrics;
 mod request;
 #[cfg(test)]
 mod tests;
@@ -24,16 +25,23 @@ use tuwunel_core::{
 	warn,
 };
 
-pub use self::body::{Body, EventBody};
-use self::request::{Verdict, post};
+pub use self::{
+	body::{Body, EventBody},
+	metrics::{Metrics, Verdicts},
+};
+use self::{
+	metrics::{Counters, Outcome},
+	request::{Verdict, post},
+};
 use crate::{Args, SelfServices, service::make_name};
 
 /// Asks the configured antispam receivers on behalf of the seats.
 ///
-/// It holds no state: each ask reads the receivers the seat passes in, so a
-/// configuration reload applies to the next ask.
+/// It holds only its verdict counters: each ask reads the receivers the seat
+/// passes in, so a configuration reload applies to the next ask.
 pub struct Service {
 	services: SelfServices,
+	counters: Counters,
 }
 
 /// One seat's question for the receivers.
@@ -82,7 +90,10 @@ pub enum RefusalKind {
 #[async_trait]
 impl crate::Service for Service {
 	fn build(args: &Args<'_>) -> Result<Arc<Self>> {
-		Ok(Arc::new(Self { services: args.services.clone() }))
+		Ok(Arc::new(Self {
+			services: args.services.clone(),
+			counters: Counters::default(),
+		}))
 	}
 
 	fn name(&self) -> &str { make_name(module_path!()) }
@@ -108,16 +119,19 @@ impl crate::Service for Service {
 pub async fn ask(&self, receivers: &Receivers, question: &Question<'_>) -> Result<(), Refusal> {
 	let client = &self.services.client.antispam;
 
-	walk(receivers, question, |receiver| {
+	walk(receivers, question, &self.counters, |receiver| {
 		post(client, receiver, question.callback, &question.body)
 	})
 	.await
 }
 
 /// The walk over the receivers, with the request to each passed in.
+///
+/// Each receiver asked is counted under the question's callback.
 async fn walk<'a, Ask, Asked>(
 	receivers: &'a Receivers,
 	question: &Question<'_>,
+	counters: &Counters,
 	ask: Ask,
 ) -> Result<(), Refusal>
 where
@@ -129,24 +143,35 @@ where
 		.filter(|(_, receiver)| receiver.enables(question.callback))
 		.stream()
 		.map(Ok)
-		.try_for_each(async |(id, receiver)| settle(id, receiver, question, ask(receiver).await))
+		.try_for_each(async |(id, receiver)| {
+			settle(id, receiver, question, counters, ask(receiver).await)
+		})
 		.await
 }
 
-/// Passes an allow, logs a deny or a fault, and refuses unless the fault
-/// fails open.
+/// Counts the verdict, passes an allow, logs a deny or a fault, and refuses
+/// unless the fault fails open.
+///
+/// A fault is counted as admitted or refused by the same `fail_open` that
+/// decides whether the walk goes on.
 fn settle(
 	id: &str,
 	receiver: &Receiver,
 	question: &Question<'_>,
+	counters: &Counters,
 	verdict: Verdict,
 ) -> Result<(), Refusal> {
 	let &Question { callback, user, room_id, .. } = question;
 	let room_id = room_id.map(RoomId::as_str);
 
 	match verdict {
-		| Verdict::Allow => Ok(()),
+		| Verdict::Allow => {
+			counters.count(callback, Outcome::Allowed);
+
+			Ok(())
+		},
 		| Verdict::Deny(text) => {
+			counters.count(callback, Outcome::Denied);
 			debug_info!(
 				receiver = id,
 				callback = callback.as_str(),
@@ -163,6 +188,8 @@ fn settle(
 		},
 		| Verdict::Fault(error) => {
 			let open = receiver.fails_open(callback);
+
+			counters.count(callback, open.copy_or(Outcome::FaultClosed, Outcome::FaultOpen));
 			warn!(
 				receiver = id,
 				callback = callback.as_str(),

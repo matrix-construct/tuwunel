@@ -39,7 +39,8 @@ use tuwunel_core::{
 use tuwunel_matrix::PduEvent;
 
 use super::{
-	Body, EventBody, Question, Refusal, RefusalKind,
+	Body, EventBody, Metrics, Question, Refusal, RefusalKind, Verdicts,
+	metrics::Counters,
 	request::{Verdict, classify, post},
 	walk,
 };
@@ -350,6 +351,13 @@ fn callback_names_round_trip() {
 	assert_eq!(Callback::UserMaySend3pidInvite.as_str(), "user_may_send_3pid_invite");
 }
 
+#[test]
+fn callback_indexes_are_their_positions() {
+	for (position, callback) in Callback::ALL.into_iter().enumerate() {
+		assert_eq!(usize::from(callback), position, "{callback:?}");
+	}
+}
+
 #[tokio::test]
 async fn walk_asks_in_key_order_and_stops_at_a_refusal() {
 	let receivers = receivers(&["b", "a", "c"]);
@@ -410,6 +418,77 @@ async fn walk_skips_a_receiver_without_the_callback() {
 	assert_eq!(*asked.lock().expect("unpoisoned"), ["b"]);
 
 	result.expect("every receiver asked allowed");
+}
+
+#[tokio::test]
+async fn counts_land_once_per_receiver_asked() {
+	let asked = [
+		Callback::UserMayInvite,
+		Callback::UserMayJoinRoom,
+		Callback::FederatedUserMayInvite,
+	];
+
+	let counted = |id: &str, open| {
+		let enabled_callbacks = Some(Callbacks::from_slice(&asked));
+		let fail_open = Callback::ALL
+			.map(|callback| (callback, open))
+			.into();
+
+		let receiver = Receiver {
+			base_url: id.to_owned(),
+			enabled_callbacks,
+			fail_open,
+			..receiver()
+		};
+
+		(id.into(), receiver)
+	};
+
+	let receivers: Receivers =
+		[counted("a", true), counted("b", true), counted("c", false)].into();
+
+	let counters = Counters::default();
+	let join = |receiver: &Receiver| match receiver.base_url.as_str() {
+		| "b" => Verdict::Deny(None),
+		| _ => Verdict::Allow,
+	};
+
+	walked(&receivers, Callback::UserMayInvite, &counters, |_| {
+		Verdict::Fault(err!("scripted fault"))
+	})
+	.await
+	.expect_err("the closed fault refuses");
+
+	walked(&receivers, Callback::UserMayJoinRoom, &counters, join)
+		.await
+		.expect_err("the deny refuses");
+
+	walked(&receivers, Callback::FederatedUserMayInvite, &counters, |_| Verdict::Allow)
+		.await
+		.expect("every receiver allowed");
+
+	let expected = Metrics(Callback::ALL.map(|callback| match callback {
+		| Callback::UserMayInvite => Verdicts {
+			fault_open: 2,
+			fault_closed: 1,
+			..Verdicts::default()
+		},
+		| Callback::UserMayJoinRoom => Verdicts {
+			allowed: 1,
+			denied: 1,
+			..Verdicts::default()
+		},
+		| Callback::FederatedUserMayInvite => Verdicts { allowed: 3, ..Verdicts::default() },
+		| _ => Verdicts::default(),
+	}));
+
+	let metrics = counters.snapshot();
+
+	assert_eq!(metrics, expected);
+	assert_eq!(counters.snapshot(), metrics, "reading does not reset");
+	assert_eq!(metrics[Callback::UserMayInvite].asks(), 3);
+	assert_eq!(metrics[Callback::UserMayJoinRoom].asks(), 2);
+	assert_eq!(metrics[Callback::FederatedUserMayInvite].asks(), 3);
 }
 
 #[test]
@@ -661,23 +740,40 @@ async fn scripted<Script>(
 where
 	Script: Fn(&Receiver) -> Verdict + Sync,
 {
-	let (user, _, room_id) = parties();
-	let question = Question {
-		callback: Callback::UserMayJoinRoom,
-		body: join_body(),
-		user,
-		room_id: Some(room_id),
-	};
+	let counters = Counters::default();
 
-	walk(receivers, &question, |receiver| {
+	walked(receivers, Callback::UserMayJoinRoom, &counters, |receiver| {
 		asked
 			.lock()
 			.expect("unpoisoned")
 			.push(receiver.base_url.clone());
 
-		ready(script(receiver))
+		script(receiver)
 	})
 	.await
+}
+
+/// Walks scripted verdicts for a callback, counting into `counters`.
+///
+/// Every callback carries a join's body, which the walk passes through unread.
+async fn walked<Script>(
+	receivers: &Receivers,
+	callback: Callback,
+	counters: &Counters,
+	script: Script,
+) -> Result<(), Refusal>
+where
+	Script: Fn(&Receiver) -> Verdict + Sync,
+{
+	let (user, _, room_id) = parties();
+	let question = Question {
+		callback,
+		body: join_body(),
+		user,
+		room_id: Some(room_id),
+	};
+
+	walk(receivers, &question, counters, |receiver| ready(script(receiver))).await
 }
 
 fn receivers(ids: &[&str]) -> Receivers {
