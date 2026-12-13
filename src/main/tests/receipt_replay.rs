@@ -1,8 +1,7 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, fs::remove_dir_all, path::PathBuf};
+use std::collections::BTreeMap;
 
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -16,38 +15,16 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, rooms::read_receipt::PrivateRead};
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 const PRIVATE_READ_MIRROR: &str = "roomuserid_privatereadsync";
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 #[test]
 fn replayed_receipts_hold_their_stream_position() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("receipt-replay"));
-
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("receipt-replay", [], exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

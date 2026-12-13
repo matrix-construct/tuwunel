@@ -1,40 +1,20 @@
 #![cfg(test)]
 
-use std::fs::remove_dir_all;
-
 use futures::StreamExt;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err,
 	ruma::{UserId, presence::PresenceState},
 };
 use tuwunel_service::Services;
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 #[test]
 fn optional_presence_preserves_data_errors() -> Result {
-	let path = Args::test_database_path("presence-optional");
-
-	let args = Args::maintenance_test(&path);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		async_run(&server).await?;
-		async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&path).ok();
-
-	result
+	maintain("presence-optional", [], exercise)
 }
 
 #[tracing::instrument(level = "trace", skip(services))]

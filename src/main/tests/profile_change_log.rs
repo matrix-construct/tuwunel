@@ -1,10 +1,7 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, path::PathBuf};
-
 use futures::StreamExt;
 use serde_json::{Value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result, err,
 	ruma::{UserId, profile::ProfileFieldName, user_id},
@@ -12,39 +9,17 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 const STATUS: &str = "org.matrix.msc4426.status";
 const CALL: &str = "org.matrix.msc4426.call";
 
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 #[test]
 fn change_log_bounds_its_range() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("profile-change-log"));
-
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = assert_change_log_bounds(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("profile-change-log", [], assert_change_log_bounds)
 }
 
 async fn assert_change_log_bounds(services: &Services) -> Result {

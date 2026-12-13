@@ -1,49 +1,27 @@
 #![cfg(test)]
 
-use std::fs::remove_dir_all;
-
-use tuwunel::{Args, Runtime, Server};
 use tuwunel_core::{Err, Result, ruma::UserId};
 use tuwunel_service::{
 	Services,
 	users::{LoginTokenPurpose, Register},
 };
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 /// The OIDC server (next-gen auth) constructs in native mode with no
 /// third-party `identity_provider`, and the login-token tail the native handler
 /// relies on round-trips for a freshly registered local account.
 #[test]
 fn native_oidc_serves_local_accounts() -> Result {
-	let db_path = Args::test_database_path("native-auth");
+	let options = [
+		"well_known.client=\"https://localhost\"",
+		"authentication.oidc.native_auth=true",
+	];
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_maintenance()
-		.with_option("well_known.client=\"https://localhost\"")
-		.with_option("authentication.oidc.native_auth=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	let result: Result = runtime.block_on(async {
-		let services = tuwunel::async_start(&server).await?;
-
-		let outcome = native_round_trip(&services).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		tuwunel::async_run(&server).await?;
-		tuwunel::async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	remove_dir_all(&db_path).ok();
-
-	result
+	maintain("native-auth", options, native_round_trip)
 }
 
 async fn native_round_trip(services: &Services) -> Result {

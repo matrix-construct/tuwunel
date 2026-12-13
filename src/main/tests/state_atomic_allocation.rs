@@ -1,9 +1,8 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use futures::StreamExt;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -17,42 +16,20 @@ use tuwunel_service::{
 	rooms::state_compressor::{CompressedState, Delta},
 };
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 const SUCCESS_HASH: [u8; 32] = [0xA5; 32];
 const FAILURE_HASH: [u8; 32] = [0x5A; 32];
 
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 #[test]
 fn state_hash_allocation_persists_an_atomic_pair() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("state-atomic-allocation"));
-
 	// Prevent presence startup from consuming the global count under test.
-	let args = Args::maintenance_test(&db_path.0)
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false");
+	let options = ["presence.allow_local=false", "presence.allow_outgoing=false"];
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("state-atomic-allocation", options, exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

@@ -1,14 +1,16 @@
 #![cfg(test)]
 #![cfg(feature = "media_thumbnail")]
 
-use std::{fs::remove_dir_all, path::PathBuf};
-
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, ruma::Mxc};
 use tuwunel_service::{
 	Services,
 	media::{Animate, Dim},
 };
+
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
 
 /// A one-by-one GIF carrying two frames.
 ///
@@ -36,40 +38,13 @@ const GIF_TYPE: &str = "image/gif";
 
 const PNG_TYPE: &str = "image/png";
 
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 /// A request forbidding animation is never answered with an animated file.
 ///
 /// The same picture still animates for a request that permits it, so the rule
 /// is shown to withhold rather than to have broken generation outright.
 #[test]
 fn still_request_is_never_answered_with_an_animated_file() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("media-thumbnail-still"));
-
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("media-thumbnail-still", [], exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

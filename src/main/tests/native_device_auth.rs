@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-use std::fs::remove_dir_all;
-
 use tokio::join;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Err, Result, err, ruma::UserId, utils::BoolExt};
 use tuwunel_service::{
 	Services,
@@ -11,38 +8,19 @@ use tuwunel_service::{
 	users::{LoginProviderId, LoginTokenPurpose},
 };
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 #[test]
 fn native_device_grant_approves_without_idp() -> Result {
-	let db_path = Args::test_database_path("native-device-auth");
+	let options = [
+		"well_known.client=\"https://localhost\"",
+		"authentication.oidc.native_auth=true",
+	];
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_maintenance()
-		.with_option("well_known.client=\"https://localhost\"")
-		.with_option("authentication.oidc.native_auth=true");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	let result: Result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-
-		let outcome = round_trip(&services).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		async_run(&server).await?;
-		async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	remove_dir_all(&db_path).ok();
-
-	result
+	maintain("native-device-auth", options, round_trip)
 }
 
 async fn round_trip(services: &Services) -> Result {

@@ -1,18 +1,22 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, iter::once, sync::Arc};
+use std::iter::once;
 
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, spawn, sync::mpsc::unbounded_channel};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{DeviceId, UserId, device_id},
 };
 use tuwunel_service::{Services, users::DeviceListChange};
 
-use self::stub::{Stub, parse, recv_txn, register, serve};
+use self::{
+	maintain::maintain,
+	stub::{Stub, parse, recv_txn, register, serve},
+};
 
+#[path = "fixture/maintain.rs"]
+mod maintain;
 #[path = "appservice/stub.rs"]
 mod stub;
 
@@ -26,37 +30,9 @@ const FALLBACK: &str = "org.matrix.msc3202.device_unused_fallback_key_types";
 /// extensions gated on the registration opt-in, and stable-yet-distinct
 /// transaction IDs.
 #[test]
-fn appservice_e2ee_transactions() -> Result {
-	let db_path = Args::test_database_path("appservice-txn");
+fn appservice_e2ee_transactions() -> Result { maintain("appservice-txn", [], run_cases) }
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_maintenance();
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	let result: Result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-
-		let outcome = run_cases(&services).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		async_run(&server).await?;
-		async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result
-}
-
-async fn run_cases(services: &Arc<Services>) -> Result {
+async fn run_cases(services: &Services) -> Result {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let url = format!("http://{}", listener.local_addr()?);
 

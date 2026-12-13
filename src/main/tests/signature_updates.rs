@@ -3,6 +3,9 @@
 #[path = "signature_updates/mod.rs"]
 mod fixture;
 
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 #[path = "fixture/obligations.rs"]
 mod obligations;
 
@@ -11,7 +14,6 @@ mod obligations;
 mod server_keys;
 
 use futures::{FutureExt, StreamExt};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	ruma::{UserId, device_id, room_id},
@@ -21,36 +23,19 @@ use tuwunel_service::Services;
 
 use self::{
 	fixture::{Fixture, assert_changes, register_appservice},
+	maintain::maintain,
 	obligations::drained,
 };
 
 #[test]
 fn signatures_are_canonical_and_foreign_updates_are_private() -> Result {
-	let database = Args::test_database_path("signature-updates");
+	let options = [
+		"presence.allow_local=false",
+		"presence.allow_outgoing=false",
+		"encryption.device_key_update_encrypted_rooms_only=false",
+	];
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&database)
-		.with_option("presence.allow_local=false")
-		.with_option("presence.allow_outgoing=false")
-		.with_option("encryption.device_key_update_encrypted_rooms_only=false");
-
-	let args = Args { maintenance: true, ..args };
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	})
+	maintain("signature-updates", options, exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

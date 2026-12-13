@@ -1,8 +1,5 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, path::PathBuf};
-
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -15,36 +12,14 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, oauth::Session, users::PASSWORD_SENTINEL};
 
-struct DatabasePath(PathBuf);
+use self::maintain::maintain;
 
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
+#[path = "fixture/maintain.rs"]
+mod maintain;
 
 #[test]
 fn sentinel_password_does_not_bypass_uiaa() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("test-uiaa-sentinel"));
-
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("test-uiaa-sentinel", [], exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

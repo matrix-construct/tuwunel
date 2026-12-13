@@ -1,47 +1,22 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, path::PathBuf};
-
 use futures::TryStreamExt;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedEventId, event_id},
 };
 use tuwunel_service::Services;
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 const OCCURRENCES: usize = 8;
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 #[test]
 fn batch_duplicates_share_one_shorteventid() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("short-id-allocation"));
-
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+	maintain("short-id-allocation", [], exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

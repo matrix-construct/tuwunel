@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-use std::fs::remove_dir_all;
-
 use serde_json::{from_value, json};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_admin::{fini, init};
 use tuwunel_core::{
 	Err, Result,
@@ -15,47 +12,35 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 /// An empty eligible set is zero deletions, not an error: `delete_range` with
 /// the purge_media_cache argument shape returns Ok(0), and the `media
 /// delete-range` admin command reports zero deleted files.
 #[test]
 fn media_delete_range_empty_set() -> Result {
-	let db_path = Args::test_database_path("media-delete-range-empty");
+	maintain(
+		"media-delete-range-empty",
+		["rooms.redaction.save_unredacted_events=true"],
+		exercise,
+	)
+}
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_maintenance()
-		.with_option("rooms.redaction.save_unredacted_events=true");
+async fn exercise(services: &Services) -> Result {
+	init(&services.admin);
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
+	let outcome = async {
+		empty_delete_range_is_zero(services).await?;
+		delete_by_event_uses_retained_original(services).await
+	}
+	.await;
 
-	let result: Result = runtime.block_on(async {
-		let services = async_start(&server).await?;
+	fini(&services.admin);
 
-		init(&services.admin);
-
-		let outcome = async {
-			empty_delete_range_is_zero(&services).await?;
-			delete_by_event_uses_retained_original(&services).await
-		}
-		.await;
-
-		fini(&services.admin);
-		server.server.shutdown()?;
-		drop(services);
-
-		async_run(&server).await?;
-		async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-
-	remove_dir_all(&db_path).ok();
-
-	result
+	outcome
 }
 
 async fn empty_delete_range_is_zero(services: &Services) -> Result {

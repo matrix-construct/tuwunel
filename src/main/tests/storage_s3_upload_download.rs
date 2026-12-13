@@ -1,11 +1,15 @@
 #![cfg(test)]
 #![cfg(feature = "s3_storage")]
 
-use std::{env::var, process::id as process_id, sync::Arc};
+use std::{env::var, process::id as process_id};
 
-use tuwunel::{Args, Runtime, Server};
 use tuwunel_core::{Err, Result, utils::time::now};
 use tuwunel_service::Services;
+
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
 
 const PROVIDER_ID: &str = "test_s3";
 
@@ -31,33 +35,13 @@ fn storage_s3_upload_download() -> Result {
 		return Ok(());
 	};
 
-	let mut args = Args::default_test(&["fresh", "cleanup"]);
+	let options: Vec<_> = options.collect();
 
-	args.maintenance = true;
-	args.option.extend(options);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	let result: Result = runtime.block_on(async {
-		let services = tuwunel::async_start(&server).await?;
-
-		let roundtrip = roundtrip(&services).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		tuwunel::async_run(&server).await?;
-		tuwunel::async_stop(&server).await?;
-
-		roundtrip
-	});
-
-	drop(runtime);
-	result
+	maintain("storage-s3-upload-download", options.iter().map(String::as_str), roundtrip)
 }
 
-async fn roundtrip(services: &Arc<Services>) -> Result {
+#[tracing::instrument(level = "debug", skip_all)]
+async fn roundtrip(services: &Services) -> Result {
 	let provider = services.storage.provider(PROVIDER_ID)?;
 	let path = unique_path();
 	let payload = b"tuwunel s3 storage roundtrip integration test payload\n".to_vec();

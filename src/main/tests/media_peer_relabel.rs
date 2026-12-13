@@ -15,10 +15,8 @@
 //! since a request that stops recurring is visible in nothing else.
 
 use std::{
-	fs::remove_dir_all,
 	io::ErrorKind,
 	net::TcpListener,
-	path::PathBuf,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -33,7 +31,6 @@ use axum::{
 	response::IntoResponse,
 	routing::any,
 };
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tokio::{runtime::Handle, sync::oneshot::channel};
 use tuwunel_core::{
 	Err, Error, Result, err,
@@ -46,11 +43,14 @@ use tuwunel_service::{
 
 use self::{
 	finish_stub::finish,
+	maintain::maintain,
 	stub::{Stub, serve, server_name},
 };
 
 #[path = "fixture/finish_stub.rs"]
 mod finish_stub;
+#[path = "fixture/maintain.rs"]
+mod maintain;
 #[path = "fixture/stub.rs"]
 mod stub;
 
@@ -154,12 +154,6 @@ static ASKED_QUERY: Mutex<String> = Mutex::new(String::new());
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
-
 /// A peer's animation declared a still is cached under the type its bytes name.
 ///
 /// The answer this request receives is the peer's own, declared type included,
@@ -171,42 +165,17 @@ fn a_peers_mislabelled_thumbnail_is_cached_under_its_container() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let peer = server_name(&listener)?;
 
-	let db_path = DatabasePath(Args::test_database_path("media-peer-relabel"));
-
-	let base = Args::maintenance_test(&db_path.0);
-
-	let args = stub::OPTIONS
+	let options = stub::OPTIONS
 		.into_iter()
-		.chain(["federation.loopback=true", "logging.filter=\"error\""])
-		.fold(base, Args::with_option);
+		.chain(["federation.loopback=true", "logging.filter=\"error\""]);
 
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
+	maintain("media-peer-relabel", options, async |services| {
+		let stub = serve_peer(services, listener, &peer).await?;
 
-		let outcome = async {
-			let stub = serve_peer(&services, listener, &peer).await?;
+		let outcome = exercises(services, &peer).await;
 
-			let outcome = exercises(&services, &peer).await;
-
-			finish(stub, outcome)
-		}
-		.await;
-
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	});
-
-	drop(runtime);
-
-	result
+		finish(stub, outcome)
+	})
 }
 
 #[tokio::test(flavor = "current_thread")]

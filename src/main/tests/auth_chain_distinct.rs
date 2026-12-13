@@ -1,10 +1,9 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, iter::once, path::PathBuf};
+use std::iter::once;
 
 use futures::TryStreamExt;
 use serde_json::json;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
 	result::NotFound,
@@ -15,45 +14,22 @@ use tuwunel_core::{
 use tuwunel_database::serialize_key;
 use tuwunel_service::Services;
 
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
+
 const NUM_BUCKETS: u64 = 50;
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 #[test]
 fn auth_chain_is_distinct_and_caches_only_complete_walks() -> Result {
-	let db_path = DatabasePath(Args::test_database_path("auth-chain-distinct"));
+	maintain("auth-chain-distinct", [], async |services| {
+		let outcome = exercise(services).await;
+		let implied = exercise_implied_create(services).await;
+		let unreadable = exercise_unreadable_ancestor(services).await;
 
-	let args = Args::maintenance_test(&db_path.0);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let implied = exercise_implied_create(&services).await;
-		let unreadable = exercise_unreadable_ancestor(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome
-			.and(implied)
-			.and(unreadable)
-			.and(shutdown)
-			.and(run)
-			.and(stop)
-	});
-
-	drop(runtime);
-
-	result
+		outcome.and(implied).and(unreadable)
+	})
 }
 
 async fn exercise(services: &Services) -> Result {

@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use futures::StreamExt;
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -12,36 +11,16 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, rooms::state_cache::MembershipUpdate};
 
-use self::state_cache::membership_update;
+use self::{maintain::maintain, state_cache::membership_update};
 
+#[path = "fixture/maintain.rs"]
+mod maintain;
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
 
 #[test]
 fn membership_updates_preserve_counts_servers_and_forgetting() -> Result {
-	let args = Args::default_test(&["fresh", "cleanup"]);
-	let option = args
-		.option
-		.into_iter()
-		.chain(["rooms.forget_forced_upon_leave=false".into()])
-		.collect();
-
-	let args = Args { maintenance: true, option, ..args };
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let outcome = exercise(&services).await;
-		let shutdown = server.server.shutdown();
-
-		drop(services);
-
-		let run = async_run(&server).await;
-		let stop = async_stop(&server).await;
-
-		outcome.and(shutdown).and(run).and(stop)
-	})
+	maintain("state-cache-updates", ["rooms.forget_forced_upon_leave=false"], exercise)
 }
 
 async fn exercise(services: &Services) -> Result {

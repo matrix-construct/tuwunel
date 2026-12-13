@@ -1,10 +1,14 @@
 #![cfg(test)]
 
-use std::{env::var, sync::Arc};
+use std::env::var;
 
-use tuwunel::{Args, Runtime, Server};
 use tuwunel_core::{Err, Result};
 use tuwunel_service::{Services, oauth::Session};
+
+use self::maintain::maintain;
+
+#[path = "fixture/maintain.rs"]
+mod maintain;
 
 const TOML_KEY: &str = "test";
 
@@ -35,33 +39,14 @@ fn oauth_request_token() -> Result {
 		return Ok(());
 	};
 
-	let mut args = Args::default_test(&["fresh", "cleanup"]);
+	let options: Vec<_> = options.collect();
 
-	args.maintenance = true;
-	args.option.extend(options);
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-
-	let result: Result = runtime.block_on(async {
-		let services = tuwunel::async_start(&server).await?;
-
-		let outcome = exchange(&services, &client_id, &code).await;
-
-		server.server.shutdown()?;
-		drop(services);
-
-		tuwunel::async_run(&server).await?;
-		tuwunel::async_stop(&server).await?;
-
-		outcome
-	});
-
-	drop(runtime);
-	result
+	maintain("oauth-request-token", options.iter().map(String::as_str), async |services| {
+		exchange(services, &client_id, &code).await
+	})
 }
 
-async fn exchange(services: &Arc<Services>, client_id: &str, code: &str) -> Result {
+async fn exchange(services: &Services, client_id: &str, code: &str) -> Result {
 	let env_var = |name: &str| var(name).ok().filter(|s| !s.is_empty());
 
 	let provider = services.oauth.providers.get(client_id).await?;
