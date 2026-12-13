@@ -1,11 +1,7 @@
 #![allow(clippy::expect_used)]
 #![allow(clippy::tests_outside_test_module)]
 
-use std::{fs::remove_dir_all, net::TcpListener, time::Duration};
-
-use futures::future::{BoxFuture, join};
-use tokio::time::{sleep, timeout};
-use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
+use futures::future::BoxFuture;
 use tuwunel_core::{Err, Error, Result, async_noinline, err, ruma::UserId};
 use tuwunel_service::Services;
 
@@ -17,6 +13,7 @@ use self::{
 	baseline::enabled_baseline,
 	client::register,
 	disabled::ignores_planted_memo,
+	fixture::boot,
 	helpers::{create_room, walks_in_flight},
 	memo::{direct_memo_failure_is_miss, walk_memo_failure_is_unevaluable},
 	missing_rows::{
@@ -33,7 +30,6 @@ mod auth_chain;
 mod backfill;
 #[path = "state_local_build/baseline.rs"]
 mod baseline;
-#[expect(dead_code)] // This fixture uses only registration, room creation and the sync requests.
 mod client;
 #[path = "state_local_build/derived.rs"]
 mod derived;
@@ -41,6 +37,7 @@ mod derived;
 mod disabled;
 #[expect(dead_code)] // Membership routes are not driven here.
 mod federation;
+mod fixture;
 #[path = "state_local_build/foreign_room.rs"]
 mod foreign_room;
 #[path = "client/get.rs"]
@@ -130,60 +127,23 @@ fn state_local_build_paths() -> Result { CASES.into_iter().try_for_each(run_case
 fn run_case(case: Case) -> Result {
 	let name = case_name(case);
 	let case_error = |error: Error| err!("state local build case {name} failed: {error}");
-	let listener =
-		TcpListener::bind(("127.0.0.1", 0)).map_err(|error| case_error(error.into()))?;
-
-	let port = listener
-		.local_addr()
-		.map_err(|error| case_error(error.into()))?
-		.port();
-
-	let db_path = Args::test_database_path(format_args!("state-local-build-{name}"));
 	let resolve_locally =
 		format!("federation.resolve_state_locally={}", !matches!(case, Case::Disabled));
 
-	let args = Args::default_test(&["fresh", "cleanup"])
-		.with_database_path(&db_path)
-		.with_loopback_listener(port)
-		.with_option("listening=true")
-		.with_option("logging.enable=false")
-		.with_option(resolve_locally);
-
-	let args = match case {
-		| Case::MaxDisabled => args.with_option("federation.resolve_state_locally_max=0"),
-		| Case::LegacyDisabled => args.with_option("resolve_state_locally_shadow=true"),
-		| _ => args,
+	let case_option = match case {
+		| Case::MaxDisabled => Some("federation.resolve_state_locally_max=0"),
+		| Case::LegacyDisabled => Some("resolve_state_locally_shadow=true"),
+		| _ => None,
 	};
 
-	let runtime = Runtime::new(Some(&args)).map_err(case_error)?;
-	let server = Server::new(Some(&args), Some(&runtime)).map_err(case_error)?;
-	let result = runtime.block_on(async {
-		let services = async_start(&server).await?;
-		let base = format!("http://127.0.0.1:{port}");
+	let options = ["logging.enable=false", resolve_locally.as_str()]
+		.into_iter()
+		.chain(case_option);
 
-		drop(listener);
-
-		let exercise = async {
-			let outcome = exercise(&services, &base, case).await;
-			let shutdown = server.server.shutdown();
-
-			outcome.and(shutdown)
-		};
-
-		let (run_result, outcome) = join(async_run(&server), exercise).await;
-
-		drop(services);
-		async_stop(&server).await?;
-		run_result?;
-
-		outcome
-	});
-
-	drop(server);
-	drop(runtime);
-	remove_dir_all(&db_path).ok();
-
-	result.map_err(case_error)
+	boot(&format!("state-local-build-{name}"), options, async |services, base| {
+		exercise(services, base, case).await
+	})
+	.map_err(case_error)
 }
 
 fn case_name(case: Case) -> &'static str {
@@ -214,8 +174,6 @@ fn case_name(case: Case) -> &'static str {
 // size firewall
 #[async_noinline]
 async fn exercise<'a>(services: &'a Services, base: &'a str, case: Case) -> Result {
-	wait_until_ready(services, base).await?;
-
 	let token = "state-local-build-access-token-0001";
 	let user_id = register(services, "localbuild", token).await?;
 
@@ -227,20 +185,6 @@ async fn exercise<'a>(services: &'a Services, base: &'a str, case: Case) -> Resu
 		| 0 => Ok(()),
 		| _ => Err!("a prev walk outlived its case, {in_flight} still in flight"),
 	}
-}
-
-// The client harness's probe is not Send, and the noinline exercise boxes a Send future.
-async fn wait_until_ready(services: &Services, base: &str) -> Result {
-	let url = format!("{base}/_matrix/client/versions");
-	let probe = || services.client.clients.default.get(&url).send();
-
-	timeout(Duration::from_secs(10), async {
-		while probe().await.is_err() {
-			sleep(Duration::from_millis(20)).await;
-		}
-	})
-	.await
-	.map_err(|_| err!("server listener did not become ready"))
 }
 
 fn exercise_case<'a>(
