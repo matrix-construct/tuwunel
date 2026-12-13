@@ -35,8 +35,9 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	client::{Client, accepted, field, register},
 	fixture::boot,
+	peer::{Peer, serve},
 	state_cache::membership_update,
-	stub::{Peer, serve},
+	stub::server_name,
 };
 
 mod appservice;
@@ -46,13 +47,16 @@ mod fixture;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "state_member_invite/peer.rs"]
+mod peer;
+
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
 
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
 
-#[path = "state_member_invite/stub.rs"]
+#[path = "fixture/stub.rs"]
 mod stub;
 
 const KEY_ID: &str = "ed25519:stub";
@@ -85,11 +89,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 // pending at its end is waiting on the mutex.
 const PARKED: Duration = Duration::from_secs(2);
 
-// The stub's certificate and loopback address pass, and its key comes from
-// itself rather than a notary.
-const STUB_OPTIONS: [&str; 4] = [
-	"network.http.allow_invalid_tls_certificates=true",
-	"network.http.ip_range_denylist=[]",
+// The stub supplies its own key.
+const STUB_OPTIONS: [&str; 2] = [
 	"federation.keys.trusted_servers=[]",
 	// Outlasts `STALL`, so the stalled cases meet the invite bounds.
 	"federation.transport.timeout=60",
@@ -104,9 +105,13 @@ const STUB_OPTIONS: [&str; 4] = [
 fn member_invites_sent_as_state() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let notary_listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let notary = notary_listener.local_addr()?;
+	let notary = server_name(&notary_listener)?;
 	let trusted_servers = format!("federation.keys.trusted_servers=[\"{notary}\"]");
-	let federating = QUIET.into_iter().chain(STUB_OPTIONS);
+	let federating = QUIET
+		.into_iter()
+		.chain(stub::OPTIONS)
+		.chain(STUB_OPTIONS);
+
 	let notarized = federating
 		.clone()
 		.chain([trusted_servers.as_str(), "federation.keys.only_query_trusted_servers=true"]);

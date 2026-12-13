@@ -4,9 +4,7 @@
 //! key document, answers notary queries and signs as a room's policy server.
 
 use std::{
-	io,
 	net::TcpListener,
-	path::PathBuf,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -21,11 +19,9 @@ use axum::{
 	http::{StatusCode, Uri},
 	routing::{get, post},
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use serde_json::{Value, from_slice, json};
 use tokio::{
 	sync::Barrier,
-	task::JoinSet,
 	time::{sleep, timeout},
 };
 use tuwunel_core::{
@@ -41,12 +37,9 @@ use tuwunel_service::Services;
 use super::{
 	DECOY, FORGED, POLICY, POLICY_KEY_ID, REFUSED, RETRIED, STALLED, UNSIGNED,
 	server_keys::{countersigned_invite, key_document, key_pair, signed_event},
+	stub::{Stub, serve as serve_tls, server_name},
 };
 
-pub(super) type Stub = JoinSet<io::Result<()>>;
-
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
 const INVITE_PATH: &str = "/_matrix/federation/v2/invite/";
 const KEYS_PATH: &str = "/_matrix/key/v2/server";
 const QUERY_PATH: &str = "/_matrix/key/v2/query/{server}";
@@ -100,7 +93,7 @@ pub(super) async fn serve(
 	services: &Services,
 	listener: TcpListener,
 ) -> Result<(Arc<Peer>, Stub)> {
-	let name = ServerName::parse(format!("127.0.0.1:{}", listener.local_addr()?.port()))?;
+	let name = server_name(&listener)?;
 	let key = key_pair(KEY_VERSION)?;
 	let forger = key_pair(KEY_VERSION)?;
 	let room_version = services
@@ -124,13 +117,6 @@ pub(super) async fn serve(
 		retries: Barrier::new(2),
 	});
 
-	listener.set_nonblocking(true)?;
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let config =
-		RustlsConfig::from_pem_file(manifest.join(CERTIFICATE), manifest.join(PRIVATE_KEY))
-			.await?;
-
 	let app = Router::new()
 		.route(KEYS_PATH, get(key_server))
 		.route(QUERY_PATH, get(notary))
@@ -138,10 +124,7 @@ pub(super) async fn serve(
 		.fallback(answer)
 		.with_state(peer.clone());
 
-	let remote = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
-	let mut stub = Stub::new(); // The set aborts the stub when the exercise drops it.
-
-	stub.spawn_on(remote, services.server.runtime());
+	let stub = serve_tls(services, listener, app).await?;
 
 	Ok((peer, stub))
 }

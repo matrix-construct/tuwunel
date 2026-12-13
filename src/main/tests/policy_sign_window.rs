@@ -21,8 +21,8 @@ use tuwunel_core::{
 	itertools::Itertools,
 	result::NotFound,
 	ruma::{
-		CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId,
-		OwnedServerName, OwnedUserId, RoomId, ServerName, UserId,
+		CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+		RoomId, UserId,
 		events::{
 			StateEventType,
 			room::{
@@ -58,6 +58,7 @@ use self::{
 	server_keys::key_pair,
 	state_cache::membership_update,
 	sticky::a_refused_withheld_event_loses_its_visibility,
+	stub::server_name,
 	wait::{WAIT, waiting},
 };
 
@@ -83,6 +84,8 @@ mod sign;
 mod state_cache;
 #[path = "policy_sign_window/sticky.rs"]
 mod sticky;
+#[path = "fixture/stub.rs"]
+mod stub;
 #[path = "fixture/wait.rs"]
 mod wait;
 
@@ -91,14 +94,9 @@ const BOB_TOKEN: &str = "policy-sign-window-bob-access-token";
 const MESSAGE: &str = "m.room.message";
 const UNSTABLE_POLICY: &str = "org.matrix.msc4284.policy";
 
-// The stub's certificate and loopback address pass, its key comes from itself
-// rather than a notary, and the parallel boots fit the tracing thread slots.
-const STUB_OPTIONS: [&str; 4] = [
-	"network.http.allow_invalid_tls_certificates=true",
-	"network.http.ip_range_denylist=[]",
-	"federation.keys.trusted_servers=[]",
-	"database.pool.max_workers=64",
-];
+// The stub supplies its own key and parallel boots fit the tracing thread slots.
+const STUB_OPTIONS: [&str; 2] =
+	["federation.keys.trusted_servers=[]", "database.pool.max_workers=64"];
 
 // The policy server request timeout of the boot whose policy server stalls.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -144,9 +142,7 @@ type Sent = (StatusCode, Value);
 /// policy server refuses it.
 #[test]
 fn policy_signing_leaves_the_room_unlocked() -> Result {
-	let options = STUB_OPTIONS
-		.into_iter()
-		.chain(["rooms.policy_server.request_timeout=60"]);
+	let options = stub_options().chain(["rooms.policy_server.request_timeout=60"]);
 
 	boot("policy-sign-window", options, exercise)
 }
@@ -158,9 +154,7 @@ fn policy_signing_leaves_the_room_unlocked() -> Result {
 #[test]
 fn an_unanswered_policy_server_times_out() -> Result {
 	let request_timeout = format!("rooms.policy_server.request_timeout={}", TIMEOUT.as_secs());
-	let options = STUB_OPTIONS
-		.into_iter()
-		.chain(["logging.enable=false", request_timeout.as_str()]);
+	let options = stub_options().chain(["logging.enable=false", request_timeout.as_str()]);
 
 	boot("policy-sign-timeout", options, stalled)
 }
@@ -171,11 +165,13 @@ fn an_unanswered_policy_server_times_out() -> Result {
 /// stored message keeps both signatures under the one name.
 #[test]
 fn a_policy_server_may_share_the_server_name() -> Result {
-	let options = STUB_OPTIONS
-		.into_iter()
-		.chain(["logging.enable=false"]);
+	let options = stub_options().chain(["logging.enable=false"]);
 
 	boot("policy-sign-self", options, shared_name)
+}
+
+fn stub_options<'a>() -> impl Iterator<Item = &'a str> {
+	stub::OPTIONS.into_iter().chain(STUB_OPTIONS)
 }
 
 // clippy before 1.94 counts awaited futures as stack
@@ -186,7 +182,7 @@ fn a_policy_server_may_share_the_server_name() -> Result {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let name = loopback_name(&listener)?;
+	let name = server_name(&listener)?;
 	let (policy, _stub) = serve(services, listener, name, Mode::Answer).await?;
 	let h = Harness::new(services, base, &policy).await?;
 
@@ -215,7 +211,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn stalled(services: &Services, base: &str) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let name = loopback_name(&listener)?;
+	let name = server_name(&listener)?;
 	let (policy, _stub) = serve(services, listener, name, Mode::Stall).await?;
 	let h = Harness::new(services, base, &policy).await?;
 
@@ -252,12 +248,6 @@ async fn shared_name(services: &Services, base: &str) -> Result {
 	a_policy_server_may_share_its_name(&h, &room_id).await?;
 
 	policy.all_authorized()
-}
-
-fn loopback_name(listener: &TcpListener) -> Result<OwnedServerName> {
-	let address = listener.local_addr()?;
-
-	ServerName::parse(address.to_string()).map_err(|e| err!("policy server name: {e}"))
 }
 
 /// Bob's message lands while Alice's waits for its signature.

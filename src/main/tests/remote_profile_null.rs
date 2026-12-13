@@ -13,21 +13,24 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, routing::get};
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::join;
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_service::Services;
 
-use self::client::wait_until_ready;
+use self::{
+	client::wait_until_ready,
+	stub::{serve, server_name},
+};
 
 #[expect(
 	dead_code,
 	reason = "only the readiness probe is needed from the shared harness"
 )]
 mod client;
+#[path = "fixture/stub.rs"]
+mod stub;
 
 const PHASE: &str = "PROFILE_NULL_TEST_PHASE";
 const DATABASE: &str = "PROFILE_NULL_TEST_DATABASE";
@@ -47,7 +50,7 @@ fn remote_null_profiles_survive_refresh_and_reopen() -> Result {
 
 	let database = Args::test_database_path("remote-profile-null");
 	let reservation = TcpListener::bind(("127.0.0.1", 0))?;
-	let peer = reservation.local_addr()?.to_string();
+	let peer = server_name(&reservation)?;
 
 	drop(reservation);
 
@@ -57,7 +60,7 @@ fn remote_null_profiles_survive_refresh_and_reopen() -> Result {
 			let status = Command::new(current_exe()?)
 				.env(PHASE, phase)
 				.env(DATABASE, &database)
-				.env(PEER, &peer)
+				.env(PEER, peer.as_str())
 				.status()?;
 
 			assert!(status.success(), "{phase} process failed: {status}");
@@ -74,13 +77,15 @@ fn boot(database: &Path, peer: &str, seed: bool) -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let address = listener.local_addr()?;
 	let tests: &[&str] = if seed { &["fresh"] } else { &[] };
-	let args = Args::default_test(tests)
+	let base = Args::default_test(tests)
 		.with_database_path(database)
 		.with_loopback_listener(address.port())
 		.with_option("listening=true")
-		.with_option("network.http.allow_invalid_tls_certificates=true")
-		.with_option("network.http.ip_range_denylist=[]")
 		.with_option("federation.loopback=true");
+
+	let args = stub::OPTIONS
+		.into_iter()
+		.fold(base, Args::with_option);
 
 	let runtime = Runtime::new(Some(&args))?;
 	let server = Server::new(Some(&args), Some(&runtime))?;
@@ -130,24 +135,12 @@ async fn exercise(services: &Services, base: &str, peer: &str, seed: bool) -> Re
 
 	let listener = TcpListener::bind(peer)?;
 
-	listener.set_nonblocking(true)?;
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let config = RustlsConfig::from_pem_file(
-		manifest.join("../../nix/pkgs/complement/certificate.crt"),
-		manifest.join("../../nix/pkgs/complement/private_key.key"),
-	)
-	.await?;
-
 	let requests = Arc::new(AtomicUsize::new(0));
 	let app = Router::new()
 		.route("/_matrix/federation/v1/query/profile", get(answer))
 		.with_state(requests.clone());
 
-	let peer_server = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the peer when the exercise exits.
-
-	tasks.spawn_on(peer_server, services.server.runtime());
+	let _stub = serve(services, listener, app).await?;
 
 	let path = format!("profile/{user}");
 	let before = services.globals.current_count();

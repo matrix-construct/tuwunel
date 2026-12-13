@@ -4,9 +4,7 @@
 //! what the server under test stores and delivers.
 
 use std::{
-	io,
 	net::TcpListener,
-	path::PathBuf,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -20,11 +18,10 @@ use axum::{
 	http::{HeaderMap, Request, StatusCode, Uri, header::AUTHORIZATION},
 	routing::{get, post, put},
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use futures::future::pending;
 use reqwest::Method;
 use serde_json::{Value, from_slice, json};
-use tokio::{sync::Notify, task::JoinSet};
+use tokio::sync::Notify;
 use tuwunel_core::{
 	Err, Result, implement,
 	ruma::{
@@ -43,10 +40,9 @@ use super::{
 	exchange::{accept, carried, invite_answer},
 	field,
 	server_keys::{key_document, key_pair},
+	stub::{Stub, serve as serve_tls},
 };
 
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
 pub(crate) const KEY_ID: &str = "ed25519:policy_server";
 
 /// A room policy server whose answers the test controls.
@@ -85,12 +81,6 @@ pub(crate) enum Mode {
 	/// It never answers.
 	Stall,
 }
-
-/// The task serving a policy server.
-///
-/// Dropping the set aborts the task, so the stub stops with the exercise that
-/// holds it.
-pub(crate) type Stub = JoinSet<io::Result<()>>;
 
 /// Serves a policy server on the listener, answering as `name`.
 ///
@@ -136,13 +126,6 @@ pub(crate) async fn serve(
 		authorized: AtomicUsize::default(),
 	});
 
-	listener.set_nonblocking(true)?;
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let config =
-		RustlsConfig::from_pem_file(manifest.join(CERTIFICATE), manifest.join(PRIVATE_KEY))
-			.await?;
-
 	let app = Router::new()
 		.route("/_matrix/policy/v1/sign", post(sign))
 		.route("/_matrix/key/v2/server", get(server_keys))
@@ -151,10 +134,7 @@ pub(crate) async fn serve(
 		.fallback(accept)
 		.with_state(policy.clone());
 
-	let remote = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
-	let mut stub = Stub::new(); // The set aborts the stub when the exercise drops it.
-
-	stub.spawn_on(remote, services.server.runtime());
+	let stub = serve_tls(services, listener, app).await?;
 
 	Ok((policy, stub))
 }

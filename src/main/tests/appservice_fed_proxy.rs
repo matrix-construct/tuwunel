@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{net::TcpListener, path::PathBuf};
+use std::net::TcpListener;
 
 use axum::{
 	Router,
@@ -9,13 +9,9 @@ use axum::{
 	http::{StatusCode, header::CONTENT_TYPE},
 	response::IntoResponse,
 };
-use axum_server::{from_tcp_rustls, tls_rustls::RustlsConfig};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
-use tokio::{
-	sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-	task::JoinSet,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tuwunel_core::{
 	Result, err,
 	http::{HeaderValue, Request as HttpRequest},
@@ -32,14 +28,14 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, field, register},
 	fixture::boot,
+	stub::{serve, server_name},
 };
 
 #[expect(dead_code)] // Only registration and raw posts are used from the client harness.
 mod client;
 mod fixture;
-
-const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
-const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
+#[path = "fixture/stub.rs"]
+mod stub;
 
 const USER_TOKEN: &str = "appservice-fed-proxy-user-access-token-01";
 const AS_TOKEN: &str = "appservice-fed-proxy-as-token";
@@ -66,12 +62,10 @@ struct Seen {
 /// MSC's code.
 #[test]
 fn fed_proxy_relays_signed_requests() -> Result {
-	let options = [
-		"network.http.allow_invalid_tls_certificates=true",
-		"network.http.ip_range_denylist=[]",
+	let options = stub::OPTIONS.into_iter().chain([
 		"federation.loopback=true",
 		r#"federation.forbidden_remote_server_names=["^forbidden\\.invalid$"]"#,
-	];
+	]);
 
 	boot("appservice-fed-proxy", options, exercise)
 }
@@ -83,22 +77,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	register_appservice(services, "unclaimed", UNCLAIMED_TOKEN, None).await?;
 
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let peer = format!("127.0.0.1:{}", listener.local_addr()?.port());
-	let peer = ServerName::parse(&peer).map_err(|e| err!("peer server name: {e}"))?;
-
-	listener.set_nonblocking(true)?;
-
-	let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-	let config =
-		RustlsConfig::from_pem_file(manifest.join(CERTIFICATE), manifest.join(PRIVATE_KEY))
-			.await?;
+	let peer = server_name(&listener)?;
 
 	let (tx, mut seen) = unbounded_channel();
 	let app = Router::new().fallback(remote).with_state(tx);
-	let remote = from_tcp_rustls(listener, config)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the peer when the exercise exits.
-
-	tasks.spawn_on(remote, services.server.runtime());
+	let _stub = serve(services, listener, app).await?;
 
 	let appservice = Client { services, base, token: AS_TOKEN };
 	let body = json!({ "user_id": "@alice:remote.invalid", "room_id": "!room:remote.invalid" });
