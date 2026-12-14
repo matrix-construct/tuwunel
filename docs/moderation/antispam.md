@@ -147,6 +147,7 @@ directly under `[global.antispam.meowlnir]` are read as a Meowlnir brand table.
 The load fails, naming the receiver and the key, when:
 
 - `base_url` is not an `http://` or `https://` URL with a host;
+- `base_url` has a query or a fragment, including a bare trailing `?` or `#`;
 - the secret is missing, set twice, or in an empty or unreadable file;
 - `enabled_callbacks` is empty and `check_all_joins` is off;
 - a callback name is not one the `synapse-http-antispam` module defines;
@@ -436,6 +437,9 @@ ways:
   from the brand's default.
 - **As any other receiver.** Keep the full `base_url` and the callback list.
 
+Either way, a `base_url` with a query or a fragment, including a bare trailing
+`?` or `#`, fails the load. Remove it first; a path is fine.
+
 | Module key | Tuwunel key |
 | --- | --- |
 | `base_url` | `base_url` |
@@ -463,7 +467,9 @@ are warned about. The module's sample line
 ## Coming from another Conduit fork
 
 A configuration with a `[global.antispam.meowlnir]` or
-`[global.antispam.draupnir]` table loads as it is. `secret` is read as
+`[global.antispam.draupnir]` table loads as it is, unless its `base_url` has a
+query or a fragment (including a bare trailing `?` or `#`), which fails the
+load and must be removed. `secret` is read as
 `authorization`, and `check_all_joins = true` keeps its meaning: every join is
 checked, and refused while the bot cannot be reached.
 
