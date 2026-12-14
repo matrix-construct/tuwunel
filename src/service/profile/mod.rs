@@ -79,6 +79,22 @@ pub type ProfileValue = (ProfileFieldName, Option<Value>);
 // A single write names one field; a combined write names both.
 type ChangedWrites<'a> = SmallVec<[&'a ProfileValue; 2]>;
 
+/// One field of a compare-and-set: the field, the string it must still hold,
+/// and the string to write.
+///
+/// An expected `None` holds only while the field is absent. The field is
+/// written only while it holds the expected string.
+pub type Swap<'a> = (ProfileFieldName, Option<&'a str>, &'a str);
+
+/// The fields a compare-and-set wrote, in the order requested.
+///
+/// A compare-and-set names at most the two canonical fields today, which
+/// sizes the inline budget.
+pub type WrittenFields = SmallVec<[ProfileFieldName; 2]>;
+
+// The fields a compare-and-set still finds as expected, with their values.
+type Swapped = SmallVec<[ProfileValue; 2]>;
+
 /// The field names one write actually changes, almost always just the one the
 /// caller named.
 type ChangedFields<'a> = SmallVec<[&'a str; 1]>;
@@ -419,72 +435,95 @@ pub async fn set_displayname(
 	.await
 }
 
-/// Sets the displayname only while it still holds `expected`.
+/// Sets string profile fields, each only while it still holds what the caller
+/// expects, and returns the fields written.
 ///
-/// The comparison and the write share the profile lock, so a writer that
-/// changed the name after the caller read it keeps its change. Returns whether
-/// the name was written.
-#[implement(Service)]
-pub async fn set_displayname_if(
-	&self,
-	user_id: &UserId,
-	expected: Option<&str>,
-	displayname: &str,
-	propagation: Option<Propagation>,
-) -> Result<bool> {
-	self.set_profile_key_if(
-		user_id,
-		ProfileFieldName::DisplayName,
-		expected,
-		displayname,
-		propagation,
-	)
-	.await
-}
-
-/// Sets one string profile field to `value` only while it still holds
-/// `expected`.
-///
-/// The stored value is read and written under the profile lock; an absent
-/// field matches an `expected` of `None`, and a value that is not a string
-/// matches nothing.
+/// Every comparison and the one write share the profile lock, so a field
+/// another writer changed after the caller read it keeps that change, and the
+/// rest go out together in one member event per room. An absent field matches
+/// an expected `None`, and a value that is not a string matches nothing.
 #[implement(Service)]
 #[tracing::instrument(
-	name = "set_profile_key_if",
+	name = "set_profile_keys_if",
 	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn set_profile_keys_if<'a, Swaps>(
+	&self,
+	user_id: &UserId,
+	swaps: Swaps,
+	propagation: Option<Propagation>,
+) -> Result<WrittenFields>
+where
+	Swaps: IntoIterator<Item = Swap<'a>> + Send,
+	Swaps::IntoIter: Send,
+{
+	let profile_lock = self.mutex.lock(user_id).await;
+	let writes: Swapped = swaps
+		.stream()
+		.filter_map(async |(field, expected, value)| {
+			self.holds(user_id, &field, expected)
+				.await
+				.then(|| string_field(field, Some(value)))
+		})
+		.collect()
+		.await;
+
+	if !writes.is_empty() {
+		self.set_profile_keys_locked(&profile_lock, user_id, &writes, propagation)
+			.await?;
+	}
+
+	let written = writes
+		.into_iter()
+		.map(|(field, _)| field)
+		.collect();
+
+	Ok(written)
+}
+
+/// Whether a string profile field holds `expected`, `None` meaning absent.
+///
+/// Only a missing record is absent. A field that cannot be read is logged and
+/// holds nothing, so a compare-and-set leaves that field alone and still writes
+/// the others.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "trace",
 	skip_all,
 	fields(
 		%user_id,
 		?field,
 	),
 )]
-async fn set_profile_key_if(
+async fn holds(
 	&self,
 	user_id: &UserId,
-	field: ProfileFieldName,
+	field: &ProfileFieldName,
 	expected: Option<&str>,
-	value: &str,
-	propagation: Option<Propagation>,
-) -> Result<bool> {
-	let profile_lock = self.mutex.lock(user_id).await;
-	let current: Option<Value> = self
-		.profile_key(user_id, &field)
+) -> bool {
+	let key = (user_id, field);
+
+	self.useridprofilekey_value
+		.qry(&key)
 		.await
-		.optional()?;
-
-	if current
-		.as_ref()
-		.map(Value::as_str)
-		.ne(&expected.map(Some))
-	{
-		return Ok(false);
-	}
-
-	let write = string_field(field, Some(value));
-
-	self.set_profile_keys_locked(&profile_lock, user_id, &[write], propagation)
-		.await
-		.map(|()| true)
+		.present()
+		.and_then(|value| {
+			value
+				.as_ref()
+				.map(Deserialized::deserialized)
+				.transpose()
+		})
+		.inspect_err(|error| warn!(%user_id, ?field, %error, "Failed to read a profile field."))
+		.is_ok_and(|current: Option<Json<Value>>| {
+			current
+				.as_ref()
+				.map(|Json(current)| current.as_str())
+				.eq(&expected.map(Some))
+		})
 }
 
 /// Returns the displayname of a user on this homeserver.
@@ -510,29 +549,6 @@ pub async fn set_avatar_url(
 				serde_json::to_value(avatar_url).expect("avatar url serialization cannot fail")
 			}),
 		)],
-		propagation,
-	)
-	.await
-}
-
-/// Sets the avatar_url only while it still holds `expected`.
-///
-/// The comparison and the write share the profile lock, so a writer that
-/// changed the avatar after the caller read it keeps its change. Returns
-/// whether the avatar was written.
-#[implement(Service)]
-pub async fn set_avatar_url_if(
-	&self,
-	user_id: &UserId,
-	expected: Option<&MxcUri>,
-	avatar_url: &MxcUri,
-	propagation: Option<Propagation>,
-) -> Result<bool> {
-	self.set_profile_key_if(
-		user_id,
-		ProfileFieldName::AvatarUrl,
-		expected.map(MxcUri::as_str),
-		avatar_url.as_str(),
 		propagation,
 	)
 	.await

@@ -10,26 +10,26 @@
 use std::{borrow::Cow, time::Duration};
 
 use bytes::Bytes;
-use futures::FutureExt;
+use futures::{FutureExt, future::join};
 use reqwest::{
 	Error as ReqwestError, Response,
 	header::{CONTENT_TYPE, HeaderValue, LOCATION},
 };
-use ruma::{Mxc, MxcUri, OwnedMxcUri, UserId};
+use ruma::{Mxc, MxcUri, OwnedMxcUri, UserId, profile::ProfileFieldName};
 use tokio::time::timeout;
 use tuwunel_core::{
 	Err, Error, Result, boxed,
 	config::ProfileUpdate,
-	debug_warn, err, format_small_string,
+	debug_warn, err, format_small_string, implement,
 	result::NotFound,
 	smallstr::SmallString,
-	utils,
 	utils::{
 		BoolExt, OptionExt,
 		content_disposition::{
 			content_type_class_is, content_type_lowercase, make_content_disposition,
 		},
 		hash::sha256::{Digest, hash},
+		random_string,
 		result::FlatOk,
 		url::same_http_origin,
 	},
@@ -40,12 +40,15 @@ use tuwunel_service::{
 	client::{is_followed_redirect, read_response_capped},
 	media::MXC_LENGTH,
 	oauth::{Provider, Session, SessionId, SyncedAvatar, SyncedDisplayname, UserInfo, unique_id},
+	profile::{Swap, WrittenFields},
 };
 use url::Url;
 
 type ContentType = SmallString<[u8; 16]>;
 type LocalMxc = SmallString<[u8; 64]>;
 type CurrentAvatar = (Option<OwnedMxcUri>, Option<SyncedAvatar>);
+type DecidedName<'a> = Decided<Cow<'a, str>, String>;
+type DecidedAvatar = Decided<SyncedAvatar, OwnedMxcUri>;
 
 pub(super) struct Completion<'a> {
 	pub provider: &'a Provider,
@@ -71,7 +74,7 @@ pub(super) struct Picture {
 /// What a sign-in does with one profile field.
 ///
 /// Only `Reconcile` and a `Write` that succeeds change the recorded agreement.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
 	/// Leave the field, and its recorded agreement, as they are.
 	Leave,
@@ -81,6 +84,37 @@ enum Step {
 
 	/// Write the provider's value and record the agreement.
 	Write,
+}
+
+/// What one returning sign-in refreshes the profile from.
+///
+/// Everything is borrowed from the sign-in, the picture included: it was
+/// fetched before the session's commit, so the refresh under the identity's
+/// lock never waits on the provider.
+#[derive(Clone, Copy)]
+struct Refresh<'a> {
+	services: &'a Services,
+	provider: &'a Provider,
+	user_id: &'a UserId,
+	userinfo: &'a UserInfo,
+
+	/// The picture fetched ahead of the sign-in's commit, if any.
+	picture: Option<&'a Picture>,
+}
+
+/// One field's step as a sign-in decided it, before anything is written.
+///
+/// The value the field held when read rides along, because the write goes
+/// through only while the field still holds it: a writer that changed it
+/// since keeps its change.
+struct Decided<Claim, Held> {
+	step: Step,
+
+	/// The provider's value as the field's record holds it.
+	claim: Claim,
+
+	/// The field's value when read, which a write must still find.
+	held: Option<Held>,
 }
 
 /// Fetch the picture the provider's claims name ahead of the sign-in's commit.
@@ -282,16 +316,15 @@ pub(super) async fn registered_profile(
 		.await
 		.flatten();
 
-	let avatar = picture
-		.or(fetched.as_ref())
-		.map_async(async |picture| {
-			imported(services, user_id, picture, None)
-				.await
-				.then_some(SyncedAvatar::Sha256(picture.sha256))
-		})
+	let picture = picture.or(fetched.as_ref());
+	let avatar_url = picture
+		.map_async(|picture| imported(services, user_id, picture))
 		.await
-		.flatten()
-		.unwrap_or(SyncedAvatar::Absent);
+		.flatten();
+
+	let avatar = picture
+		.filter(|_| avatar_url.is_some())
+		.map_or(SyncedAvatar::Absent, |picture| SyncedAvatar::Sha256(picture.sha256));
 
 	let displayname = displayname_record(services, user_id, userinfo.name.as_deref());
 
@@ -302,33 +335,41 @@ pub(super) async fn registered_profile(
 	}
 }
 
-/// Store a picture as the account's avatar while it still holds `expected`.
+/// Store a picture as a new account's avatar, returning the avatar URL once it
+/// is set.
 ///
-/// Returns whether the picture became the avatar. Otherwise the avatar stays
-/// as it was: a failed import is logged, and an avatar changed since `expected`
-/// was read is kept.
+/// Registration leaves the account without one, so the avatar is set only
+/// while it is still absent.
+#[tracing::instrument(level = "debug", skip_all)]
 async fn imported(
 	services: &Services,
 	user_id: &UserId,
 	picture: &Picture,
-	expected: Option<&MxcUri>,
-) -> bool {
-	import(services, user_id, picture, expected)
+) -> Option<OwnedMxcUri> {
+	let avatar_url = stored(services, user_id, picture).await?;
+	let swap = (ProfileFieldName::AvatarUrl, None, avatar_url.as_str());
+	let written = written(services, user_id, [swap]).await;
+
+	written
+		.contains(&ProfileFieldName::AvatarUrl)
+		.then_some(avatar_url)
+}
+
+/// Store a picture as local media, returning its MXC URI.
+///
+/// A picture that fails to store is logged, and nothing is returned.
+async fn stored(services: &Services, user_id: &UserId, picture: &Picture) -> Option<OwnedMxcUri> {
+	store(services, user_id, picture)
 		.await
-		.inspect_err(|error| warn!(%user_id, %error, "Failed to import the provider's picture."))
-		.unwrap_or(false)
+		.inspect_err(|error| warn!(%user_id, %error, "Failed to store the provider's picture."))
+		.ok()
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn import(
-	services: &Services,
-	user_id: &UserId,
-	picture: &Picture,
-	expected: Option<&MxcUri>,
-) -> Result<bool> {
+async fn store(services: &Services, user_id: &UserId, picture: &Picture) -> Result<OwnedMxcUri> {
 	let mxc = Mxc {
 		server_name: services.globals.server_name(),
-		media_id: &utils::random_string(MXC_LENGTH),
+		media_id: &random_string(MXC_LENGTH),
 	};
 
 	let content_type = Some(picture.content_type.as_str());
@@ -340,11 +381,26 @@ async fn import(
 		.await?;
 
 	let mxc_uri: LocalMxc = format_small_string!("{mxc}");
+	let mxc_uri = mxc_uri.as_str().into();
 
+	Ok(mxc_uri)
+}
+
+/// Write profile fields, each while it still holds its expected value.
+///
+/// Returns the fields written; a failed write is logged and writes none.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn written(
+	services: &Services,
+	user_id: &UserId,
+	swaps: impl IntoIterator<Item = Swap<'_>, IntoIter: Send> + Send,
+) -> WrittenFields {
 	services
 		.profile
-		.set_avatar_url_if(user_id, expected, <&MxcUri>::from(mxc_uri.as_str()), None)
+		.set_profile_keys_if(user_id, swaps, None)
 		.await
+		.inspect_err(|error| warn!(%user_id, %error, "Failed to write the provider's profile."))
+		.unwrap_or_default()
 }
 
 fn displayname_record(
@@ -530,63 +586,79 @@ async fn refresh_profile(
 		return;
 	};
 
-	let refresh = async |current: Session| {
-		let displayname = refreshed_displayname(
-			services,
-			provider.update_displayname,
-			user_id,
-			userinfo,
-			current.synced_displayname.as_deref(),
-		)
-		.await;
-
-		let avatar = refreshed_avatar(
-			services,
-			provider.update_avatar,
-			user_id,
-			picture,
-			current.synced_avatar,
-		)
-		.await;
-
-		let changed = displayname.is_some() || avatar.is_some();
-
-		changed.then(|| Session {
-			synced_displayname: displayname.or(current.synced_displayname),
-			synced_avatar: avatar.or(current.synced_avatar),
-			..current
-		})
+	let refresh = Refresh {
+		services,
+		provider,
+		user_id,
+		userinfo,
+		picture,
 	};
 
 	services
 		.oauth
 		.sessions
-		.update_identity_session(unique_id, sess_id, refresh)
+		.update_identity_session(unique_id, sess_id, |current| refresh.refreshed(current))
 		.await
 		.inspect_err(|error| warn!(%user_id, %error, "Failed to record the refreshed profile."))
 		.ok();
 }
 
-/// Refresh the display name, returning its new agreed value if that changed.
+/// Apply the refresh to the identity's session, returning the session when a
+/// record changed.
 ///
-/// Nothing is returned, so the recorded agreement stands, when the refresh is
-/// off, has no claim to apply, or fails. The same holds under "if_matching"
-/// for a name changed since that agreement.
+/// Both fields are decided before either is written, then written together,
+/// so each joined room takes one member event. Each field's record advances
+/// from that field's own outcome.
+#[implement(Refresh, generics = "<'a>", params = "<'a>")]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn refreshed_displayname(
-	services: &Services,
-	mode: ProfileUpdate,
-	user_id: &UserId,
-	userinfo: &UserInfo,
-	synced: Option<&str>,
-) -> Option<SyncedDisplayname> {
+async fn refreshed(&self, current: Session) -> Option<Session> {
+	let synced_displayname = current.synced_displayname.as_deref();
+	let displayname = self.decided_displayname(synced_displayname);
+	let avatar = self.decided_avatar(current.synced_avatar);
+	let (displayname, avatar) = join(displayname, avatar).await;
+	let written = self
+		.applied(displayname.as_ref(), avatar.as_ref())
+		.await;
+
+	let displayname = displayname
+		.filter(|decided| agreed(decided.step, written.contains(&ProfileFieldName::DisplayName)))
+		.map(|decided| decided.claim)
+		.filter(|claim| synced_displayname != Some(claim.as_ref()))
+		.map(|claim| SyncedDisplayname::from(claim.as_ref()));
+
+	let avatar = avatar
+		.filter(|decided| agreed(decided.step, written.contains(&ProfileFieldName::AvatarUrl)))
+		.map(|decided| decided.claim)
+		.filter(|claim| current.synced_avatar != Some(*claim));
+
+	let changed = displayname.is_some() || avatar.is_some();
+
+	changed.then(|| Session {
+		synced_displayname: displayname.or(current.synced_displayname),
+		synced_avatar: avatar.or(current.synced_avatar),
+		..current
+	})
+}
+
+/// Decide the display name's step from the `name` claim.
+///
+/// Nothing is decided when the refresh is off, the claim is missing or blank,
+/// or the name cannot be read; the field and its record then stay.
+#[implement(Refresh, generics = "<'a>", params = "<'a>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn decided_displayname(&self, synced: Option<&str>) -> Option<DecidedName<'a>> {
+	let Self {
+		services, provider, user_id, userinfo, ..
+	} = *self;
+
+	let mode = provider.update_displayname;
 	let name = userinfo
 		.name
 		.as_deref()
 		.filter(|name| !name.trim().is_empty())
 		.filter(|_| mode != ProfileUpdate::Never)?;
 
-	let current = services
+	let held = services
 		.profile
 		.displayname(user_id)
 		.await
@@ -594,23 +666,10 @@ async fn refreshed_displayname(
 		.inspect_err(|error| warn!(%user_id, %error, "Failed to read the display name."))
 		.ok()?;
 
-	let current = current.as_deref();
-	let import = displayname_import(services, user_id, Some(name));
-	let import = import.as_ref();
-	let agreed = match decide(mode, Some(import), current, synced) {
-		| Step::Leave => false,
-		| Step::Reconcile => true,
-		| Step::Write => services
-			.profile
-			.set_displayname_if(user_id, current, import, None)
-			.await
-			.inspect_err(|error| warn!(%user_id, %error, "Failed to refresh the display name."))
-			.unwrap_or(false),
-	};
+	let claim = displayname_import(services, user_id, Some(name));
+	let step = decide(mode, Some(claim.as_ref()), held.as_deref(), synced);
 
-	let changed = agreed && synced != Some(import);
-
-	changed.then(|| import.into())
+	Some(Decided { step, claim, held })
 }
 
 /// The step a sign-in takes for one field.
@@ -638,35 +697,25 @@ fn decide<T: Copy + Eq>(
 	}
 }
 
-/// Refresh the avatar, returning its new agreed value if that changed.
+/// Decide the avatar's step from the picture fetched for the sign-in.
 ///
-/// Nothing is returned, so the recorded agreement stands, when the refresh is
-/// off, has no picture, or fails. The same holds under "if_matching" for an
-/// avatar changed since that agreement.
+/// Nothing is decided when the refresh is off, there is no picture, or the
+/// avatar URL cannot be read; the field and its record then stay.
+#[implement(Refresh, generics = "<'a>", params = "<'a>")]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn refreshed_avatar(
-	services: &Services,
-	mode: ProfileUpdate,
-	user_id: &UserId,
-	picture: Option<&Picture>,
-	synced: Option<SyncedAvatar>,
-) -> Option<SyncedAvatar> {
+async fn decided_avatar(&self, synced: Option<SyncedAvatar>) -> Option<DecidedAvatar> {
+	let Self { services, provider, user_id, picture, .. } = *self;
+	let mode = provider.update_avatar;
 	let picture = picture.filter(|_| mode != ProfileUpdate::Never)?;
-	let (avatar_url, current) = current_avatar(services, user_id)
+	let (held, current) = current_avatar(services, user_id)
 		.await
 		.inspect_err(|error| warn!(%user_id, %error, "Failed to read the avatar."))
 		.ok()?;
 
 	let claim = SyncedAvatar::Sha256(picture.sha256);
-	let agreed = match decide(mode, Some(claim), current, synced) {
-		| Step::Leave => false,
-		| Step::Reconcile => true,
-		| Step::Write => imported(services, user_id, picture, avatar_url.as_deref()).boxed().await,
-	};
+	let step = decide(mode, Some(claim), current, synced);
 
-	let changed = agreed && synced != Some(claim);
-
-	changed.then_some(claim)
+	Some(Decided { step, claim, held })
 }
 
 /// The avatar URL, and the avatar as the refresh compares it.
@@ -685,15 +734,76 @@ async fn current_avatar(services: &Services, user_id: &UserId) -> Result<Current
 		return Ok((None, Some(SyncedAvatar::Absent)));
 	};
 
-	let digest = Mxc::try_from(&*avatar_url)
+	let digest = local_digest(services, &avatar_url)
+		.await
+		.map(SyncedAvatar::Sha256);
+
+	Ok((Some(avatar_url), digest))
+}
+
+/// The SHA-256 of media stored on this server.
+///
+/// Another server's media, or media that cannot be read, has none.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn local_digest(services: &Services, avatar_url: &MxcUri) -> Option<Digest> {
+	Mxc::try_from(avatar_url)
 		.ok()
 		.filter(|mxc| services.globals.server_is_ours(mxc.server_name))
 		.map_async(async |mxc| services.media.get_stored(&mxc).await.ok())
 		.await
 		.flatten()
-		.map(|media| SyncedAvatar::Sha256(hash(&media.content)));
+		.map(|media| hash(&media.content))
+}
 
-	Ok((Some(avatar_url), digest))
+/// Write the fields the sign-in decided to write, as one change.
+///
+/// The picture is stored first. A picture that fails to store drops only the
+/// avatar from the change. Returns the fields written.
+#[implement(Refresh, generics = "<'a>", params = "<'a>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn applied(
+	&self,
+	displayname: Option<&DecidedName<'_>>,
+	avatar: Option<&DecidedAvatar>,
+) -> WrittenFields {
+	let avatar = avatar.filter(|avatar| avatar.step == Step::Write);
+	let avatar_url = avatar
+		.and(self.picture)
+		.map_async(|picture| stored(self.services, self.user_id, picture).boxed())
+		.await
+		.flatten();
+
+	let displayname = displayname
+		.filter(|displayname| displayname.step == Step::Write)
+		.map(|displayname| {
+			let held = displayname.held.as_deref();
+
+			(ProfileFieldName::DisplayName, held, displayname.claim.as_ref())
+		});
+
+	let avatar = avatar
+		.zip(avatar_url.as_deref())
+		.map(|(avatar, avatar_url)| {
+			let held = avatar.held.as_deref().map(MxcUri::as_str);
+
+			(ProfileFieldName::AvatarUrl, held, avatar_url.as_str())
+		});
+
+	let swaps = displayname.into_iter().chain(avatar);
+
+	written(self.services, self.user_id, swaps).await
+}
+
+/// Whether a field agrees with the provider after this sign-in.
+///
+/// It agrees when it already held the provider's value, or when that value
+/// was just written.
+fn agreed(step: Step, written: bool) -> bool {
+	match step {
+		| Step::Leave => false,
+		| Step::Reconcile => true,
+		| Step::Write => written,
+	}
 }
 
 #[cfg(test)]

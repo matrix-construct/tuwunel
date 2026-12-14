@@ -121,6 +121,8 @@ const NO_DENYLIST: &str = "network.http.ip_range_denylist=[]";
 /// redirect is followed on the provider's origin and screened once it leaves:
 /// refused at a denylisted address, and imported by a second server whose
 /// denylist is empty.
+///
+/// A name and a picture changed together reach a room as one member event.
 #[test]
 fn sso_profile_sync() -> Result {
 	let denylisted = booted("sso-profile-sync", None, exercise);
@@ -229,6 +231,7 @@ async fn exercise(site: Site<'_>) -> Result {
 		("empty picture", empty_picture(site).await),
 		("redirect on origin", redirect_on_origin(site).await),
 		("redirect off origin", redirect_off_origin(site).await),
+		("both changed", both_changed(site).await),
 		("UIAA owner", uiaa_refresh_requires_owner(site).await),
 		("last provider", chain_waits_for_last_provider(site).await),
 	])
@@ -728,6 +731,30 @@ async fn redirect_off_origin(site: Site<'_>) -> Result {
 
 fn elsewhere(site: Site<'_>, key: &str) -> String {
 	format!("{}/picture/{key}", site.stand_in.elsewhere)
+}
+
+/// A name and a picture changed at one sign-in reach each joined room as one
+/// member event carrying both.
+///
+/// The room's member state must hold the new name and the new avatar, and the
+/// room exactly one member event more than before.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn both_changed(site: Site<'_>) -> Result {
+	let token = "sso-profile-sync-uma-access-token";
+	let user_id = registered(site, SYNC, "uma", Some(b"uma-1")).await?;
+	let (room_id, joined) = joined_room(site, &user_id, token).await?;
+	let before = avatar(site, &user_id).await;
+	let picture = site.stand_in.serve("uma", b"uma-2");
+
+	site.stand_in
+		.claim("uma", Some("uma two"), Some(picture));
+
+	account(site, SYNC, "uma").await?;
+	expect_name(site, &user_id, "uma two 💕").await?;
+	expect_new_avatar(site, &user_id, before.as_deref(), b"uma-2").await?;
+	expect_member_events(site, token, &room_id, joined.saturating_add(1)).await?;
+
+	expect_member(site, token, &room_id, &user_id).await
 }
 
 /// A picture route on the provider's origin redirecting to another origin the
