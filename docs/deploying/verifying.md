@@ -33,24 +33,28 @@ import it.
 
 ## Release files
 
-Download `SHA256SUMS` and `SHA256SUMS.asc` from the release next to the files
-you want, then check the signature and the files:
+Download the files you want into an empty directory. In that directory,
+set `tag` to the release tag and check the signature and the files:
 
-```sh
-tag=v2.1.0
+```bash
+tag=vX.Y.Z
 base="https://github.com/matrix-construct/tuwunel/releases/download/$tag"
-curl -fsSLO "$base/SHA256SUMS"
-curl -fsSLO "$base/SHA256SUMS.asc"
-curl -fsSL https://apt.tuwunel.chat/tuwunel-release-key.asc | gpg --import
-gpg --verify SHA256SUMS.asc SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
+(
+    set -eo pipefail
+    curl -fsSLO "$base/SHA256SUMS"
+    curl -fsSLO "$base/SHA256SUMS.asc"
+    curl -fsSL https://apt.tuwunel.chat/tuwunel-release-key.asc | gpg --import
+    gpg --verify SHA256SUMS.asc SHA256SUMS
+    for file in *; do
+        case "$file" in SHA256SUMS|SHA256SUMS.asc) continue ;; esac
+        sha256sum -- "$file" | grep -Fxf SHA256SUMS || { echo "$file: FAILED"; exit 1; }
+    done
+)
 ```
 
 `gpg --verify` should report a good signature from "Tuwunel Release Signing
 Key" made by the key above. If it reports a bad signature, do not use the
-files. `--ignore-missing` checks only the files you downloaded; `sha256sum`
-prints `OK` after each file that matches and a `FAILED` line for any that does
-not.
+files. The check stops if a name or checksum does not match `SHA256SUMS`.
 
 ## Attestations
 
@@ -87,5 +91,5 @@ key:
 ```sh
 curl -fsSL https://github.com/jevolk.gpg | gpg --import
 git clone https://github.com/matrix-construct/tuwunel
-git -C tuwunel tag -v v2.1.0
+git -C tuwunel tag -v "$tag"
 ```
