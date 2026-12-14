@@ -188,6 +188,8 @@ jobs:
     name: Bundles
     needs: [containers]
     runs-on: 'bundle-publisher'
+    outputs:
+      job_total: ${{strategy.job-total}}
     strategy:
       fail-fast: true
       matrix:
@@ -281,6 +283,18 @@ jobs:
           username: ${{ inputs.docker_acct }}
           password: ${{ secrets.dockerhub_token }}
 
+      - name: Checkout Scripts
+        if: >
+          !failure() && !cancelled()
+          && (github.ref == 'refs/heads/main' || contains(github.ref, 'refs/tags/v'))
+
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{github.sha}}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+
       - name: Push Branch
         if: >
           !failure() && !cancelled()
@@ -290,11 +304,10 @@ jobs:
           ref_name: ${{github.ref_name}}
           ghcr_repo: ${{github.repository}}
           docker_repo: ${{inputs.docker_repo}}
+          job_total: ${{needs.bundles.outputs.job_total}}
+          GH_TOKEN: ${{github.token}}
 
-        run: |
-          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
-          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:${ref_name}"
-          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:${ref_name}"
+        run: .github/workflows/digest.sh push
 
       - name: Push Preview
         if: >
@@ -307,9 +320,8 @@ jobs:
           docker_repo: ${{inputs.docker_repo}}
 
         run: |
-          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
-          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:preview"
-          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:preview"
+          docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:preview" "$(<"$RUNNER_TEMP/ghcr.io")"
+          docker buildx imagetools create -t "docker.io/${docker_repo}:preview" "$(<"$RUNNER_TEMP/docker.io")"
 
       - name: Push Latest
         if: >
@@ -324,21 +336,8 @@ jobs:
           docker_repo: ${{inputs.docker_repo}}
 
         run: |
-          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
-          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:latest"
-          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:latest"
-
-      - name: Checkout Scripts
-        if: >
-          !failure() && !cancelled()
-          && (github.ref == 'refs/heads/main' || contains(github.ref, 'refs/tags/v'))
-
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{github.sha}}
-          fetch-depth: 1
-          persist-credentials: false
-          sparse-checkout: .github/workflows
+          docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:latest" "$(<"$RUNNER_TEMP/ghcr.io")"
+          docker buildx imagetools create -t "docker.io/${docker_repo}:latest" "$(<"$RUNNER_TEMP/docker.io")"
 
       - id: lists
         name: Resolve Lists
@@ -349,7 +348,7 @@ jobs:
         env:
           ghcr_repo: ${{github.repository}}
           docker_repo: ${{inputs.docker_repo}}
-          ref_name: ${{github.ref_name}}
+          ref_name: ${{env.list_ref || github.ref_name}}
 
         run: .github/workflows/digest.sh lists
 

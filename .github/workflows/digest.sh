@@ -3,9 +3,10 @@
 # Resolve the digests the image attestations sign (publish.yml).
 #
 #   digest.sh image    the variant image one Containers leg pushed
+#   digest.sh push     validate both lists and push them for Delivery
 #   digest.sh lists    the manifest lists Delivery pushed for this ref
 #
-# Each writes step outputs for actions/attest: the image name without a tag,
+# image and lists write outputs for actions/attest: the image name without a tag,
 # and the sha256 digest it resolved to. A tag that does not resolve fails the
 # step; attesting a guess is worse than attesting nothing.
 #
@@ -62,6 +63,57 @@ image() {
 	} >> "$GITHUB_OUTPUT"
 }
 
+push() {
+	local LC_ALL=C    # Target name order puts x86_64-v1 before x86_64-v3.
+	local name registry target digest variants
+
+	cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
+	DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/manifests.XXXXXXXX")"
+	export DOCKER_CONFIG
+	ln -s "$HOME/.docker/config.json" "$DOCKER_CONFIG/"
+
+	for name in "$ghcr_name" "$docker_name"; do
+		registry="${name%%/*}"
+		variants=()
+		for target in "$registry"/*; do
+			[[ -f "ghcr.io/${target#*/}" && -f "docker.io/${target#*/}" ]]
+			digest="$(<"$target")"
+			[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+			variants+=("$digest")
+		done
+
+		# Bundles has one leg per registry for each included target.
+		(( ${#variants[@]} * 2 == ${job_total:?} ))
+		printf '%s\n' "${variants[@]}" > "$DOCKER_CONFIG/$registry"
+		docker buildx imagetools create --dry-run "${variants[@]/#/${name}@}" \
+		| jq -e --args '[.manifests[].digest] == $ARGS.positional' "${variants[@]}" > /dev/null
+	done
+
+	# On main the branch tag itself is the rolling alias.
+	if [[ $GITHUB_REF == refs/heads/main && $GITHUB_RUN_ATTEMPT -gt 1 ]]; then
+		local head
+		head="$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN:?}" \
+			"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/heads/main" \
+			| jq -er '.object.sha')"
+
+		if [[ $head != "$GITHUB_SHA" ]]; then
+			echo "main advanced to $head. Leaving rolling aliases to the newer run."
+			ref_name="$GITHUB_SHA"
+			echo "list_ref=$ref_name" >> "$GITHUB_ENV"
+		fi
+	fi
+
+	for name in "$ghcr_name" "$docker_name"; do
+		registry="${name%%/*}"
+		mapfile -t variants < "$DOCKER_CONFIG/$registry"
+		docker buildx imagetools create -t "${name}:${ref_name}" "${variants[@]/#/${name}@}"
+		digest="$(digest_of "${name}:${ref_name}")"
+		docker buildx imagetools inspect --raw "${name}@${digest}" \
+		| jq -e --args '[.manifests[].digest] == $ARGS.positional' "${variants[@]}" > /dev/null
+		echo "$digest" > "$RUNNER_TEMP/$registry"
+	done
+}
+
 lists() {
 	local tags=("$ref_name")
 	local -A names=(
@@ -78,7 +130,7 @@ lists() {
 	refs/tags/v*)                          tags+=(preview latest) ;;
 	esac
 
-	# Bundles builds every list from the same variants, so all of a ref's
+	# Delivery promotes one list to its aliases, so all of a ref's
 	# tags name one digest. One attestation per registry covers them, but
 	# only if that holds; say so loudly if it ever stops holding.
 	for registry in ghcr docker; do
@@ -106,9 +158,10 @@ lists() {
 
 case "${1:-}" in
 image)  image ;;
+push)   push ;;
 lists)  lists ;;
 *)
-	echo "usage: $0 image|lists" >&2
+	echo "usage: $0 image|push|lists" >&2
 	exit 2
 	;;
 esac
