@@ -60,6 +60,11 @@ pub(crate) async fn create_join_event_template_route(
 
 	let room_version_rules = room_version::rules(&room_version_id)?;
 
+	services
+		.antispam
+		.accept_make_join(&body.user_id, &body.room_id)
+		.await?;
+
 	let state_lock = lock_known_room(&services, &body.room_id).await?;
 
 	let join_authorized_via_users_server: Option<OwnedUserId> =

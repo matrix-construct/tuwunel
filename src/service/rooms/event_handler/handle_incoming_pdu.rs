@@ -30,7 +30,7 @@ use tuwunel_matrix::{
 
 use super::{
 	backoff::{Context, Disposition, Suppression, UPGRADE_RETRY},
-	eval::Eval,
+	eval::{Eval, Intake},
 	fetch_prev::{Pdus, PrevFetch},
 	prev_walk::PrevWalk,
 	room_version_of,
@@ -55,7 +55,7 @@ struct Admitted<'a> {
 	pdu: CanonicalJsonObject,
 	create_event: Option<PduEvent>,
 	unsigned: Option<Unsigned>,
-	is_timeline_event: bool,
+	intake: Intake,
 }
 
 /// Handle a PDU a peer pushed to this server in a federation transaction.
@@ -133,6 +133,45 @@ pub async fn handle_pushed_pdu<'a>(
 /// 14. Check if the event passes auth based on the "current state" of the room,
 ///     if not soft fail it
 #[implement(super::Service)]
+pub async fn handle_incoming_pdu<'a>(
+	&'a self,
+	origin: &'a ServerName,
+	room_id: &'a RoomId,
+	event_id: &'a EventId,
+	pdu: CanonicalJsonObject,
+	is_timeline_event: bool,
+) -> Result<Handled> {
+	let intake = is_timeline_event.copy_or(Intake::Backfilled, Intake::Pushed);
+
+	self.handle_offered(origin, room_id, event_id, pdu, intake)
+		.await
+}
+
+/// Handle a joining server's own join, sent to complete its join through this
+/// server.
+///
+/// It is handled as a pushed timeline event, except that the antispam join
+/// veto soft-fails it on any refusal, a receiver failing closed included: the
+/// joining server awaits the answer and may retry or join through another
+/// server.
+#[implement(super::Service)]
+pub async fn handle_join_pdu<'a>(
+	&'a self,
+	origin: &'a ServerName,
+	room_id: &'a RoomId,
+	event_id: &'a EventId,
+	pdu: CanonicalJsonObject,
+) -> Result<Handled> {
+	self.handle_offered(origin, room_id, event_id, pdu, Intake::Joining)
+		.await
+}
+
+/// Handle an event a peer offered, appended unless `intake` says it was
+/// backfilled.
+///
+/// Backfilled history stops at the outlier: the backfill path prepends it
+/// itself, outside the room's state and forward extremities.
+#[implement(super::Service)]
 // cross-crate codegen firewall
 #[boxed]
 #[tracing::instrument(
@@ -142,13 +181,13 @@ pub async fn handle_pushed_pdu<'a>(
 	fields(%room_id, %event_id),
 	ret(level = "debug"),
 )]
-pub async fn handle_incoming_pdu<'a>(
+async fn handle_offered<'a>(
 	&'a self,
 	origin: &'a ServerName,
 	room_id: &'a RoomId,
 	event_id: &'a EventId,
 	pdu: CanonicalJsonObject,
-	is_timeline_event: bool,
+	intake: Intake,
 ) -> Result<Handled> {
 	// 1. Skip the PDU if we already have it as a timeline event
 	if let Some(pdu_id) = self.accepted(event_id).await {
@@ -190,7 +229,7 @@ pub async fn handle_incoming_pdu<'a>(
 		pdu,
 		create_event,
 		unsigned: None,
-		is_timeline_event,
+		intake,
 	})
 	.await
 }
@@ -249,7 +288,7 @@ pub(crate) async fn handle_local_pdu<'a>(
 		pdu,
 		create_event,
 		unsigned,
-		is_timeline_event: true,
+		intake: Intake::Built,
 	})
 	.await
 }
@@ -290,7 +329,7 @@ async fn handle_admitted<'a>(
 		pdu,
 		create_event,
 		unsigned,
-		is_timeline_event,
+		intake,
 	}: Admitted<'a>,
 ) -> Result<Handled> {
 	let create_event =
@@ -312,7 +351,7 @@ async fn handle_admitted<'a>(
 	let (incoming_pdu, pdu) = incoming_pdu.with_built_unsigned(pdu, unsigned)?;
 
 	// 8. if not timeline event: stop
-	if !is_timeline_event {
+	if intake == Intake::Backfilled {
 		debug!(
 			kind = ?incoming_pdu.event_type(),
 			"Not a timeline event.",
@@ -386,7 +425,7 @@ async fn handle_admitted<'a>(
 		.handle_prev_events(eval, first_normal_ts, sorted, pdus)
 		.debug_boxed() // size firewall
 		.and_then(|upgraded| {
-			self.upgrade_outlier_to_timeline_pdu(eval, incoming_pdu, pdu)
+			self.upgrade_outlier_to_timeline_pdu(eval, incoming_pdu, pdu, intake)
 				.boxed() // size firewall
 				.map(move |handled| Ok((handled, upgraded)))
 		})

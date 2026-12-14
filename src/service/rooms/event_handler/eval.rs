@@ -19,3 +19,40 @@ pub(super) struct Eval<'a> {
 	/// fetches none.
 	pub(super) auth_events_known: bool,
 }
+
+/// How an event reached the receive pipeline.
+///
+/// It decides whether the event is appended, and whether the antispam join
+/// veto asks about it and which refusal soft-fails it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Intake {
+	/// Backfilled history, stored as an outlier and never appended here.
+	Backfilled,
+
+	/// Pushed by a peer; the veto soft-fails a join only on a deny.
+	Pushed,
+
+	/// A joining server's own join, sent to complete the join through this
+	/// server; the veto soft-fails it on any refusal.
+	Joining,
+
+	/// Built by this server once a handshake completed it; never vetoed.
+	Built,
+
+	/// Fetched to fill a gap before another event; never vetoed.
+	Filled,
+}
+
+impl Intake {
+	/// The intake a soft-failed event is weighed again under.
+	///
+	/// It was offered once already, so a gap fill that brings it back is
+	/// weighed as a pushed event: a join the veto refused is asked again
+	/// rather than cleared unasked.
+	pub(super) fn reweighed(self) -> Self {
+		match self {
+			| Self::Filled => Self::Pushed,
+			| intake => intake,
+		}
+	}
+}

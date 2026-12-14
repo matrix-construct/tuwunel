@@ -7,6 +7,7 @@
 //! what the server does meanwhile.
 
 mod held;
+mod joins;
 mod received;
 
 use std::{
@@ -117,7 +118,7 @@ async fn a_message_is_asked_while_the_room_is_free() -> Result {
 	let sent = sent?;
 	let event = asked_event(&recorded);
 	let stored = services.timeline.get_pdu_id(&sent).await;
-	let others = timeout(QUIET, listener.accept()).await;
+	let others = connects(&listener).await;
 
 	assert_eq!(recorded.line, "POST /a/check_event_for_spam HTTP/1.1");
 	assert!(free, "the room is free while the receiver answers");
@@ -125,10 +126,19 @@ async fn a_message_is_asked_while_the_room_is_free() -> Result {
 	assert_eq!(event["content"]["body"], "hello");
 	assert_eq!(event["unsigned"], json!({}));
 	assert!(stored.is_ok(), "stored once allowed");
-	assert!(others.is_err(), "the receiver without the callback is never asked");
+	assert!(!others, "the receiver without the callback is never asked");
 	assert_eq!(services.antispam.metrics()[Callback::CheckEventForSpam].allowed, 1);
 
 	Ok(())
+}
+
+/// Whether a request connects within `QUIET`.
+///
+/// A test that rules a request out waits this long for none to come; the
+/// connection is accepted and dropped unanswered.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn connects(listener: &TcpListener) -> bool {
+	timeout(QUIET, listener.accept()).await.is_ok()
 }
 
 fn checking(base: &str) -> Figment { only(receiver(base, "a", &[EVENT_CHECK])) }
@@ -270,11 +280,11 @@ async fn a_rebuilt_message_is_not_asked_again() -> Result {
 	let (sent, topic) = (sent?, topic?);
 	let stored = services.timeline.get_pdu(&sent).await?;
 	let cites_topic = stored.prev_events().any(|prev| *prev == topic);
-	let again = timeout(QUIET, listener.accept()).await;
+	let again = connects(&listener).await;
 
 	assert_ne!(asked_id(&recorded), sent, "the stored event is the rebuilt one");
 	assert!(cites_topic, "which follows the topic that moved the room");
-	assert!(again.is_err(), "and was never asked about");
+	assert!(!again, "and was never asked about");
 
 	Ok(())
 }
@@ -309,7 +319,7 @@ async fn an_unenabled_check_does_no_work() -> Result {
 
 	let received = receive(services, remote(), remote_room_id, received).await?;
 	let backfilled = backfill(services, remote_room_id, backfilled).await?;
-	let connected = timeout(QUIET, listener.accept()).await;
+	let connected = connects(&listener).await;
 	let bodies = services
 		.antispam
 		.event_bodies
@@ -319,7 +329,7 @@ async fn an_unenabled_check_does_no_work() -> Result {
 	assert!(received.is_some(), "the received message is accepted");
 	assert!(matches!(backfilled, Backfilled::Prepended), "and the backfilled one prepended");
 	assert_eq!(bodies, 0, "no body built");
-	assert!(connected.is_err(), "no receiver asked");
+	assert!(!connected, "no receiver asked");
 	assert_eq!(services.antispam.metrics()[Callback::CheckEventForSpam].asks(), 0);
 
 	Ok(())
@@ -400,14 +410,14 @@ async fn a_policy_refusal_is_not_asked_about() -> Result {
 		.await
 		.expect_err("the policy server refuses the send");
 
-	let connected = timeout(QUIET, listener.accept()).await;
+	let connected = connects(&listener).await;
 	let by_policy = error
 		.sanitized_message()
 		.contains("policy server");
 
 	assert_eq!(error.status_code().as_u16(), 503, "{error}");
 	assert!(by_policy, "{error}");
-	assert!(connected.is_err(), "no receiver asked");
+	assert!(!connected, "no receiver asked");
 
 	Ok(())
 }
@@ -457,10 +467,10 @@ async fn a_policy_failing_open_still_asks() -> Result {
 	let answer = answered(&listener, OK, "{}");
 	let (sent, recorded) = join(message(services, room, "unsigned"), answer).await;
 	let sent = sent?;
-	let again = timeout(QUIET, listener.accept()).await;
+	let again = connects(&listener).await;
 
 	assert_eq!(asked_id(&recorded), sent, "the stored event was asked about");
-	assert!(again.is_err(), "once");
+	assert!(!again, "once");
 
 	Ok(())
 }

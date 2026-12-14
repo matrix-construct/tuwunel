@@ -378,9 +378,18 @@
 #
 # `check_login_for_spam` is asked before a login issues an access token,
 # through `/login` or the OIDC token endpoint, with the client's address and
-# user agent; registration is never asked. The invite, join, event, room and
-# login callbacks are asked; any other callback the module defines loads with
-# a warning.
+# user agent; registration is never asked.
+#
+# `check_all_joins = true` asks `accept_make_join` about every join, only to
+# refuse it: a local user's join, unless the user is an admin or already
+# joined; a remote server's `make_join`; and a remote user's own join that
+# arrives by `send_join` or in a transaction. A join refused in a transaction
+# is hidden on this server alone, and one a receiver cannot answer for is
+# admitted, since nothing would offer it again.
+#
+# The invite, join, event, room and login callbacks, and `accept_make_join`
+# under `check_all_joins`, are asked; any other callback the module defines
+# loads with a warning.
 #
 #[global.antispam.<ID>]
 
@@ -431,6 +440,17 @@
 # reloadable: yes
 #
 #timeout = 10
+
+# Whether every join is asked `accept_make_join`, whose answer can only
+# refuse it.
+#
+# `accept_make_join` fails closed by default, so while the receiver
+# cannot answer, local joins and remote servers' `make_join` are refused.
+# Without this, `accept_make_join` is never sent, even when listed.
+#
+# reloadable: yes
+#
+#check_all_joins = false
 
 
 ################################################################################

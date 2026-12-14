@@ -31,7 +31,8 @@ use tuwunel_matrix::{
 	pdu::{Content, PduBuilder, PduEvent},
 };
 use tuwunel_service::{
-	Services, membership::RemoteInvite, profile::check_member_content, rooms::timeline::Local,
+	Services, antispam::Vetted, membership::RemoteInvite, profile::check_member_content,
+	rooms::timeline::Local,
 };
 
 use crate::{Ruma, RumaInline, RumaResponse, utils::invite_check, with_membership};
@@ -211,7 +212,9 @@ async fn send_state_event_for_key_helper(
 	state_key: &str,
 	timestamp: Option<MilliSecondsSinceUnixEpoch>,
 ) -> Result<OwnedEventId> {
-	allowed_to_send_state_event(services, sender, room_id, event_type, state_key, json).await?;
+	let vetted =
+		allowed_to_send_state_event(services, sender, room_id, event_type, state_key, json)
+			.await?;
 
 	let pdu = PduBuilder {
 		event_type: event_type.clone().into(),
@@ -226,6 +229,11 @@ async fn send_state_event_for_key_helper(
 	if *event_type == StateEventType::RoomMember {
 		check_member_content_size(services, sender, room_id, state_key, json).await?;
 	}
+
+	services
+		.antispam
+		.confirm_join(vetted, sender, room_id)
+		.await?;
 
 	if let Some(invitee) = services.membership.remote_invitee(&pdu) {
 		return services
@@ -377,7 +385,9 @@ fn is_duplicate_state(
 /// Refuses what room auth alone would allow but this server forbids: changes
 /// to `m.room.create`, a server ACL that would lock this server out, admin
 /// room exposure, foreign aliases, and membership changes the sender is
-/// barred from.
+/// barred from. A self-join of a sender already in the room comes back as
+/// [`Vetted::WhileJoined`]; the caller confirms membership under the room's
+/// lock.
 pub(crate) async fn allowed_to_send_state_event(
 	services: &Services,
 	sender: &UserId,
@@ -385,7 +395,7 @@ pub(crate) async fn allowed_to_send_state_event(
 	event_type: &StateEventType,
 	state_key: &str,
 	json: &Raw<AnyStateEventContent>,
-) -> Result {
+) -> Result<Vetted> {
 	let suspended = services.users.is_suspended(sender).await;
 
 	if suspended && !matches!(event_type, StateEventType::RoomMember) {
@@ -405,9 +415,10 @@ pub(crate) async fn allowed_to_send_state_event(
 		| StateEventType::RoomCanonicalAlias =>
 			validate_canonical_alias(services, room_id, json).await,
 		| StateEventType::RoomMember =>
-			validate_member(services, sender, room_id, state_key, json, suspended).await,
+			return validate_member(services, sender, room_id, state_key, json, suspended).await,
 		| _ => Ok(()),
 	}
+	.map(|()| Vetted::Settled)
 }
 
 fn validate_encryption(services: &Services) -> Result {
@@ -577,7 +588,7 @@ async fn validate_member(
 	state_key: &str,
 	json: &Raw<AnyStateEventContent>,
 	suspended: bool,
-) -> Result {
+) -> Result<Vetted> {
 	let membership_content = json
 		.deserialize_as_unchecked::<RoomMemberEventContent>()
 		.map_err(|e| {
@@ -638,10 +649,11 @@ async fn validate_member(
 		| MembershipState::Invite =>
 			antispam
 				.user_may_invite(sender, &target_user, room_id)
+				.map_ok(|()| Vetted::Settled)
 				.await,
 		| MembershipState::Join if target_user == sender =>
-			antispam.user_may_join_room(sender, room_id).await,
-		| _ => Ok(()),
+			antispam.may_join(sender, room_id).await,
+		| _ => Ok(Vetted::Settled),
 	}
 }
 

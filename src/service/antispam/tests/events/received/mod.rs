@@ -13,13 +13,13 @@ use ruma::{
 	signatures::Ed25519KeyPair, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json};
-use tokio::{net::TcpListener, time::timeout};
+use tokio::net::TcpListener;
 use tuwunel_core::{Result, config::antispam::Callback, utils::result::NotFound};
 use tuwunel_matrix::PduEvent;
 
 use super::{
-	EVENT_CHECK, FAILED, OK, QUIET, Recorded, RemoteRoom, SPAM, SignedEvent, answered,
-	asked_event, backfill, bob, checking, closed, only, receiver, remote, remote_message,
+	EVENT_CHECK, FAILED, OK, Recorded, RemoteRoom, SPAM, SignedEvent, answered, asked_event,
+	backfill, bob, checking, closed, connects, only, receiver, remote, remote_message,
 	remote_room, serving, with,
 };
 use crate::{
@@ -207,10 +207,10 @@ async fn only_remote_events_outside_the_exclusions_are_asked() -> Result {
 			.await?;
 	}
 
-	let connected = timeout(QUIET, listener.accept()).await;
+	let connected = connects(&listener).await;
 	let bodies = antispam.event_bodies.load(Ordering::Relaxed);
 
-	assert!(connected.is_err(), "no excluded or local event is asked about");
+	assert!(!connected, "no excluded or local event is asked about");
 	assert_eq!(bodies, 0, "nor has a body built");
 
 	let message = event(bob(), &TimelineEventType::RoomMessage, &json!({}));
@@ -292,13 +292,13 @@ async fn a_hung_receiver_costs_one_timeout() -> Result {
 	let joined = receive(services, remote(), room, creator).await?;
 	let first = receive(services, remote(), room, first).await?;
 	let second = receive(services, remote(), room, second).await?;
-	let hung = timeout(QUIET, listener.accept()).await;
-	let more = timeout(QUIET, listener.accept()).await;
+	let hung = connects(&listener).await;
+	let more = connects(&listener).await;
 	let faults = services.antispam.metrics()[Callback::CheckEventForSpam].fault_open;
 
 	assert!(joined.is_some() && first.is_some() && second.is_some(), "each is admitted");
-	assert!(hung.is_ok(), "the first ask connected");
-	assert!(more.is_err(), "and no other did");
+	assert!(hung, "the first ask connected");
+	assert!(!more, "and no other did");
 	assert_eq!(faults, 3, "the skipped asks count as faults");
 
 	Ok(())

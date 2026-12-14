@@ -43,6 +43,15 @@ pub enum Body<'a> {
 		is_invited: bool,
 	},
 
+	/// `accept_make_join`: who joins which room, asked only to refuse it.
+	MakeJoin {
+		/// The user joining.
+		user: &'a UserId,
+
+		/// The room joined.
+		room: &'a RoomId,
+	},
+
 	/// `federated_user_may_invite` and `check_event_for_spam`: the event.
 	Event {
 		/// The event in the module's form.

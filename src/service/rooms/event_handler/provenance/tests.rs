@@ -10,7 +10,10 @@ use tuwunel_core::{Error, Result, config::Figment, utils::future::within};
 use tuwunel_matrix::{PduEvent, room_version::rules as room_version_rules};
 
 use super::{
-	super::{eval::Eval, handle_incoming_pdu::Handled},
+	super::{
+		eval::{Eval, Intake},
+		handle_incoming_pdu::Handled,
+	},
 	check_create_reference, check_local_join_sender,
 };
 use crate::{
@@ -469,7 +472,7 @@ async fn promote(
 
 	let promotion = services
 		.event_handler
-		.upgrade_outlier_to_timeline_pdu(eval, pdu, from_value(event)?)
+		.upgrade_outlier_to_timeline_pdu(eval, pdu, from_value(event)?, Intake::Pushed)
 		.boxed(); // size firewall
 
 	within(Duration::from_secs(10), promotion, "promotion did not stop at the checks").await?

@@ -303,6 +303,13 @@ fn bodies_carry_the_contract_keys() {
 		json!({"user": invitee, "room": room_id, "is_invited": true}),
 	);
 
+	let make_join = Body::MakeJoin { user: invitee, room: room_id };
+
+	assert_eq!(
+		to_value(&make_join).expect("serialized"),
+		json!({"user": invitee, "room": room_id})
+	);
+
 	let placeholder = event_id!("$placeholder");
 	let signed = event_id!("$Signed1234567890abcdefghijklmnopqrstuvwxyz0");
 	let content = json!({"membership": "invite"});
@@ -745,6 +752,7 @@ fn asked_names_the_callbacks_with_a_seat() {
 		Callback::UserMayCreateRoomAlias,
 		Callback::UserMayPublishRoom,
 		Callback::CheckLoginForSpam,
+		Callback::AcceptMakeJoin,
 	]);
 }
 
@@ -761,13 +769,18 @@ fn fail_open_defaults_by_callback() {
 		assert_eq!(receiver().fails_open(callback), !closed.contains(&callback), "{callback:?}");
 	}
 
-	let flipped = Receiver {
-		fail_open: [(Callback::UserMayInvite, true), (Callback::UserMayJoinRoom, false)].into(),
-		..receiver()
-	};
+	let fail_open = [
+		(Callback::UserMayInvite, true),
+		(Callback::UserMayJoinRoom, false),
+		(Callback::AcceptMakeJoin, true),
+	]
+	.into();
+
+	let flipped = Receiver { fail_open, ..receiver() };
 
 	assert!(flipped.fails_open(Callback::UserMayInvite));
 	assert!(!flipped.fails_open(Callback::UserMayJoinRoom));
+	assert!(flipped.fails_open(Callback::AcceptMakeJoin));
 }
 
 fn class(verdict: &Verdict) -> Class<'_> {
@@ -981,6 +994,7 @@ where
 		user,
 		room_id: Some(room_id),
 		event_id: None,
+		faults_admit: false,
 	};
 
 	walk(receivers, &question, counters, |_, receiver| ready(script(receiver))).await

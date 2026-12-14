@@ -18,13 +18,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use futures::{StreamExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
 	DeviceId, EventId, RoomAliasId, RoomId, UserId,
-	api::federation::membership::RawStrippedState, events::TimelineEventType,
+	api::federation::membership::RawStrippedState,
+	events::{TimelineEventType, room::member::MembershipState},
 };
 use tuwunel_core::{
-	Config, Error, Result,
+	Config, Err, Error, Result,
 	config::antispam::{Callback, Receiver, Receivers},
 	debug, debug_info, err, implement,
 	utils::{BoolExt, IterStream},
@@ -86,6 +87,10 @@ pub struct Question<'a> {
 
 	/// The event, for logs, when the action is about one.
 	pub event_id: Option<&'a EventId>,
+
+	/// Whether a receiver that cannot answer admits the action whatever its
+	/// `fail_open`, so the walk goes on to the next receiver.
+	pub faults_admit: bool,
 }
 
 /// A receiver's refusal of an action.
@@ -143,6 +148,23 @@ pub struct Login<'a> {
 	pub auth_provider_id: Option<&'a str>,
 }
 
+/// How a local join stands with the `accept_make_join` veto.
+///
+/// The veto skips a user already joined, which holds only while the user
+/// stays joined. The caller confirms membership under the room's lock through
+/// [`Service::confirm_join`], because a leave in between would make the join
+/// a new one no receiver allowed.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Vetted {
+	/// Nothing is left to confirm: the veto allowed the join, no receiver sets
+	/// it, or the user is an admin.
+	Settled,
+
+	/// The veto was skipped because the user was joined.
+	WhileJoined,
+}
+
 /// Why an action was refused.
 ///
 /// A deny carries the receiver's verdict, an unavailable receiver none, so a
@@ -195,18 +217,34 @@ pub async fn user_may_invite(
 
 /// Asks the receivers whether a local user may join a room.
 ///
-/// Asked before the join takes any lock, once per attempt; an admin is not
-/// asked about. The invite is read only when a receiver will be asked.
+/// `user_may_join_room` is asked first, then, when a receiver sets
+/// `check_all_joins`, the `accept_make_join` veto, so a join the first refuses
+/// is not asked again. Both are asked before the join takes any lock, once per
+/// attempt, and an admin is asked neither. The veto skips a user already
+/// joined, which the caller confirms under its lock through [`Vetted`].
 ///
 /// # Errors
 ///
 /// A receiver's refusal, as the client's 403.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub async fn user_may_join_room(&self, user: &UserId, room_id: &RoomId) -> Result {
+pub async fn may_join(&self, user: &UserId, room_id: &RoomId) -> Result<Vetted> {
+	if !self.asks(&[Callback::UserMayJoinRoom, Callback::AcceptMakeJoin])
+		|| self.services.admin.user_is_admin(user).await
+	{
+		return Ok(Vetted::Settled);
+	}
+
+	self.user_may_join_room(user, room_id)
+		.and_then(|()| self.accept_local_join(user, room_id))
+		.await
+}
+
+#[implement(Service)]
+async fn user_may_join_room(&self, user: &UserId, room_id: &RoomId) -> Result {
 	let callback = Callback::UserMayJoinRoom;
 
-	if !self.asked_about(callback, user).await {
+	if !self.asks(&[callback]) {
 		return Ok(());
 	}
 
@@ -222,9 +260,165 @@ pub async fn user_may_join_room(&self, user: &UserId, room_id: &RoomId) -> Resul
 		user,
 		room_id: Some(room_id),
 		event_id: None,
+		faults_admit: false,
 	};
 
 	self.ask_current(&question).await
+}
+
+/// Asks the `accept_make_join` veto about a local user's join.
+///
+/// A user already joined is not asked, so a change of display name or avatar,
+/// a join over a join, is not refused while a receiver failing closed is down.
+#[implement(Service)]
+async fn accept_local_join(&self, user: &UserId, room_id: &RoomId) -> Result<Vetted> {
+	if !self.asks(&[Callback::AcceptMakeJoin]) {
+		return Ok(Vetted::Settled);
+	}
+
+	if self
+		.services
+		.state_cache
+		.is_joined(user, room_id)
+		.await
+	{
+		return Ok(Vetted::WhileJoined);
+	}
+
+	self.ask_current(&join_veto(user, room_id, None))
+		.map_ok(|()| Vetted::Settled)
+		.await
+}
+
+fn join_veto<'a>(
+	user: &'a UserId,
+	room_id: &'a RoomId,
+	event_id: Option<&'a EventId>,
+) -> Question<'a> {
+	Question {
+		callback: Callback::AcceptMakeJoin,
+		body: Body::MakeJoin { user, room: room_id },
+		user,
+		room_id: Some(room_id),
+		event_id,
+		faults_admit: false,
+	}
+}
+
+/// Asks the `accept_make_join` veto whether a remote server may prepare a join
+/// for its user.
+///
+/// Asked about every `make_join` before the room is locked, when a receiver
+/// sets `check_all_joins`; nothing is exempt.
+///
+/// # Errors
+///
+/// A deny, as the origin's 403. A receiver failing closed answers
+/// `M_UNABLE_TO_AUTHORISE_JOIN`, on which the joining server tries another
+/// server in the room.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn accept_make_join(&self, user: &UserId, room_id: &RoomId) -> Result {
+	if !self.asks(&[Callback::AcceptMakeJoin]) {
+		return Ok(());
+	}
+
+	let config = self.config();
+
+	self.ask(&config.antispam, &join_veto(user, room_id, None))
+		.map_err(|refusal| match refusal.kind {
+			| RefusalKind::Unavailable => err!(Request(UnableToAuthorizeJoin("{UNAVAILABLE}"))),
+			| RefusalKind::Denied(_) => refusal.into(),
+		})
+		.await
+}
+
+/// Asks the `accept_make_join` veto about a joining server's own join, sent
+/// to complete the join through this server.
+///
+/// The joining server awaits the answer, so a receiver failing closed refuses
+/// the join as a deny does; that server may try again, or join through another
+/// server in the room.
+///
+/// # Errors
+///
+/// A deny, or a fault of a receiver failing closed, for the caller to
+/// soft-fail the join.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn accept_sent_join(&self, pdu: &PduEvent) -> Result<(), Refusal> {
+	self.accept_received_join(pdu, false).await
+}
+
+/// Asks the `accept_make_join` veto about a remote user's own join a peer
+/// pushed.
+///
+/// A receiver that cannot answer admits the join, whatever its `fail_open`,
+/// and the next is asked: the peer that pushed the join hears of no refusal
+/// that would prompt it to offer the join again, so a fault that refused it
+/// would hide it for good.
+///
+/// # Errors
+///
+/// A deny, for the caller to soft-fail the join.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn accept_pushed_join(&self, pdu: &PduEvent) -> Result<(), Refusal> {
+	self.accept_received_join(pdu, true).await
+}
+
+/// Asks the veto about an `m.room.member` join whose sender is its state key
+/// and not a local user, when a receiver sets `check_all_joins`; nothing is
+/// exempt.
+#[implement(Service)]
+async fn accept_received_join(&self, pdu: &PduEvent, faults_admit: bool) -> Result<(), Refusal> {
+	let user = pdu.sender();
+
+	if !self.asks(&[Callback::AcceptMakeJoin])
+		|| self
+			.services
+			.server
+			.is_ours(user.server_name().as_str())
+		|| pdu.membership_for(user) != Some(MembershipState::Join)
+	{
+		return Ok(());
+	}
+
+	let config = self.config();
+	let question = Question {
+		faults_admit,
+		..join_veto(user, &pdu.room_id, Some(&pdu.event_id))
+	};
+
+	self.ask(&config.antispam, &question)
+		.boxed() // size firewall
+		.await
+}
+
+/// Confirms, under the caller's room lock, that a join the veto skipped is
+/// still a join over a join.
+///
+/// Membership is read again only for a skip, under the lock the caller holds,
+/// so no leave can come between the read and the join's write.
+///
+/// # Errors
+///
+/// The user is no longer joined: the join is refused, and the client's next
+/// attempt is asked the veto, the user being out of the room.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn confirm_join(&self, vetted: Vetted, user: &UserId, room_id: &RoomId) -> Result {
+	if vetted == Vetted::Settled
+		|| self
+			.services
+			.state_cache
+			.is_joined(user, room_id)
+			.await
+	{
+		return Ok(());
+	}
+
+	Err!(Request(Unknown("The membership changed during the join; try again.")))
 }
 
 /// Asks the receivers whether a remote server may invite a local user.
@@ -259,6 +453,7 @@ pub async fn federated_user_may_invite(&self, invite: InboundInvite<'_>) -> Resu
 		user: inviter,
 		room_id: Some(room_id),
 		event_id: Some(event_id),
+		faults_admit: false,
 	};
 
 	let local = Question {
@@ -377,6 +572,7 @@ where
 		user: user_id,
 		room_id: None,
 		event_id: None,
+		faults_admit: false,
 	};
 
 	self.ask_current(&question).await?;
@@ -496,6 +692,7 @@ async fn ask_about_event(&self, check: &EventCheck, pdu: &PduEvent) -> Result<()
 		user: &pdu.sender,
 		room_id: Some(&pdu.room_id),
 		event_id: Some(&pdu.event_id),
+		faults_admit: false,
 	};
 
 	let client = &self.services.client.antispam;
@@ -530,6 +727,7 @@ where
 		user,
 		room_id,
 		event_id: None,
+		faults_admit: false,
 	};
 
 	self.ask_current(&question).await
@@ -631,7 +829,16 @@ fn settle(
 	counters: &Counters,
 	verdict: Verdict,
 ) -> Result<(), Refusal> {
-	let &Question { callback, user, room_id, event_id, .. } = question;
+	let &Question {
+		callback,
+		user,
+		room_id,
+		event_id,
+		faults_admit,
+		..
+	} = question;
+
+	let opens = || faults_admit || receiver.fails_open(callback);
 	let (room_id, event_id) = (room_id.map(RoomId::as_str), event_id.map(EventId::as_str));
 
 	match verdict {
@@ -658,7 +865,7 @@ fn settle(
 			})
 		},
 		| Verdict::Fault(error) => {
-			let open = receiver.fails_open(callback);
+			let open = opens();
 
 			warn!(
 				receiver = id,
@@ -674,7 +881,7 @@ fn settle(
 			faulted(open, callback, counters)
 		},
 		| Verdict::Skipped => {
-			let open = receiver.fails_open(callback);
+			let open = opens();
 
 			debug!(
 				receiver = id,

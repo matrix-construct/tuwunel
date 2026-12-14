@@ -9,6 +9,22 @@ use crate::{
 
 const MEOWLNIR_PATH: &str = "http://127.0.0.1:29339/_meowlnir/antispam/!management:example.com";
 
+/// A generic receiver's table enabling the listed callbacks.
+///
+/// The callbacks are quoted TOML strings, comma-separated; an optional second
+/// literal is appended to the table.
+macro_rules! enabling {
+	($callbacks:literal $(, $rest:literal)?) => {
+		concat!(
+			"[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \"s\"\n",
+			"enabled_callbacks = [",
+			$callbacks,
+			"]\n",
+			$($rest)?
+		)
+	};
+}
+
 /// The receivers of the configuration chapter load and pass the check.
 ///
 /// Each resolves its callback prefix, callbacks, secret and defaults.
@@ -97,20 +113,80 @@ secret = "draupnir-secret"
 	assert_eq!(draupnir.authorization.as_deref(), Some("draupnir-secret"));
 }
 
-/// `check_all_joins = true` fails the check, naming the key.
+/// A Meowlnir receiver setting `check_all_joins`, under the table header given.
 ///
-/// It stays refused until the join veto is asked.
-#[test]
-fn check_all_joins_is_refused() {
-	let toml = r#"
-[global.antispam.meowlnir]
-base_url = "http://127.0.0.1:29339"
-secret = "meowlnir-secret"
-management_room = "!management:example.com"
-check_all_joins = true
-"#;
+/// One fixture serves both of the brand's forms, a brand table under any ID
+/// and the `[global.antispam.meowlnir]` shorthand, as a static string.
+macro_rules! vetoing_meowlnir {
+	($table:literal) => {
+		concat!(
+			"[global.antispam.",
+			$table,
+			"]\nbase_url = \"http://127.0.0.1:29339\"\nmanagement_room = \
+			 \"!management:example.com\"\nsecret = \"s\"\ncheck_all_joins = true\n"
+		)
+	};
+}
 
-	assert_refused(toml, "meowlnir", "check_all_joins");
+/// `check_all_joins = true` turns on the join veto for every receiver kind.
+///
+/// Each asks `accept_make_join` unlisted and loads; on Draupnir, which routes
+/// no such callback, the veto failing closed warns. A Meowlnir route with no
+/// callbacks listed asks the veto alone.
+#[test]
+fn check_all_joins_turns_on_the_veto() {
+	let generic = enabling!("\"user_may_invite\"", "check_all_joins = true\n");
+
+	for toml in [vetoing_meowlnir!("table.meowlnir"), vetoing_meowlnir!("meowlnir"), generic] {
+		let config = checked(toml);
+		let receiver = config
+			.antispam
+			.values()
+			.next()
+			.expect("one receiver");
+
+		assert!(receiver.enables(Callback::AcceptMakeJoin), "{toml}");
+		assert!(warnings(toml).is_empty(), "{toml}");
+	}
+
+	let auto = "[global.antispam.auto.meowlnir]\nbase_url = \
+	            \"http://127.0.0.1:29339/_meowlnir/antispam/auto\"\nsecret = \
+	            \"s\"\ncheck_all_joins = true\nenabled_callbacks = []\n";
+
+	let config = checked(auto);
+	let auto_route = &config.antispam["auto"];
+
+	assert!(auto_route.enables(Callback::AcceptMakeJoin));
+	assert!(!auto_route.enables(Callback::UserMayJoinRoom));
+	assert!(warnings(auto).is_empty(), "{auto}");
+
+	let draupnir = "[global.antispam.bot.draupnir]\nbase_url = \
+	                \"http://localhost:8080\"\nsecret = \"s\"\ncheck_all_joins = true\n";
+
+	let logs = warned(draupnir);
+
+	assert!(logs.contains("Draupnir answers accept_make_join with a 404"), "{logs}");
+	assert_eq!(warnings(draupnir), [Warning::Unrouted(Callback::AcceptMakeJoin)]);
+}
+
+/// A listed `accept_make_join` without `check_all_joins` is never asked, and
+/// warns.
+///
+/// An omitted key and an explicit `false` are alike: the name alone sends
+/// nothing.
+#[test]
+fn accept_make_join_listed_without_the_key_sends_nothing() {
+	for toml in [
+		enabling!("\"user_may_invite\", \"accept_make_join\""),
+		enabling!("\"accept_make_join\"", "check_all_joins = false\n"),
+	] {
+		let config = checked(toml);
+		let logs = warned(toml);
+
+		assert!(!config.antispam["bot"].enables(Callback::AcceptMakeJoin), "{toml}");
+		assert_eq!(warnings(toml), [Warning::Unvetoed], "{toml}");
+		assert!(logs.contains("accept_make_join is sent only with check_all_joins"), "{logs}");
+	}
 }
 
 /// A branded `base_url` with a path is the full callback prefix.
@@ -362,22 +438,6 @@ fn unasked_names_warn() {
 	]);
 
 	assert!(logs.contains("check_username_for_spam is never asked"), "{logs}");
-}
-
-/// A generic receiver's table enabling the listed callbacks.
-///
-/// The callbacks are quoted TOML strings, comma-separated; an optional second
-/// literal is appended to the table.
-macro_rules! enabling {
-	($callbacks:literal $(, $rest:literal)?) => {
-		concat!(
-			"[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \"s\"\n",
-			"enabled_callbacks = [",
-			$callbacks,
-			"]\n",
-			$($rest)?
-		)
-	};
 }
 
 /// `check_event_for_spam` is asked, so it loads without a warning.

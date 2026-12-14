@@ -13,12 +13,12 @@ use ruma::{
 	},
 	room_id,
 };
-use tokio::{net::TcpListener, time::timeout};
+use tokio::net::TcpListener;
 use tuwunel_core::{Result, utils::result::NotFound};
 use tuwunel_matrix::pdu::PduBuilder;
 
 use super::{
-	OK, QUIET, Recorded, SPAM, answered, asked, asked_id, checking, local_room, reply, serving,
+	OK, Recorded, SPAM, answered, asked, asked_id, checking, connects, local_room, reply, serving,
 };
 use crate::{
 	Services,
@@ -59,9 +59,9 @@ async fn a_state_event_is_asked_under_the_lock() -> Result {
 	state(services, room, member, Check::Ask).await?;
 	state(services, room, topic("unasked"), Check::Skip).await?;
 
-	let connected = timeout(QUIET, listener.accept()).await;
+	let connected = connects(&listener).await;
 
-	assert!(connected.is_err(), "neither is asked about");
+	assert!(!connected, "neither is asked about");
 
 	Ok(())
 }

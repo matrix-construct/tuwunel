@@ -7,7 +7,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
-	utils::{BoolExt, stream::TryReadyExt},
+	utils::{BoolExt, OptionExt, future::OptionFutureExt, stream::TryReadyExt},
 	warn,
 };
 use tuwunel_matrix::{
@@ -20,7 +20,7 @@ use tuwunel_matrix::{
 use self::soft_fail::Verdict;
 use super::{
 	backoff::{Context, Disposition, UPGRADE_RETRY},
-	eval::Eval,
+	eval::{Eval, Intake},
 	state_local_build::WalkMode,
 };
 use crate::rooms::{
@@ -97,6 +97,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	}: Eval<'_>,
 	incoming_pdu: PduEvent,
 	mut pdu_json: CanonicalJsonObject,
+	intake: Intake,
 ) -> Result<Option<(RawPduId, bool)>> {
 	debug_assert_eq!(event_id, incoming_pdu.event_id(), "the evaluation names the event");
 
@@ -115,7 +116,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	self.check_event_provenance(&incoming_pdu, &room_rules, Some(create_event_id))?;
 
 	let Standing::Evaluate(cleared) = self
-		.soft_fail_standing(&incoming_pdu, &room_rules, &mut pdu_json)
+		.soft_fail_standing(&incoming_pdu, &room_rules, &mut pdu_json, intake)
 		.await?
 	else {
 		return Ok(None);
@@ -130,7 +131,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 
 	let soft_fail_pre = !cleared
 		&& self
-			.compute_soft_fail(&incoming_pdu, &room_rules, &mut pdu_json)
+			.compute_soft_fail(&incoming_pdu, &room_rules, &mut pdu_json, intake)
 			.await?;
 
 	// 13. Use state resolution to find new room state
@@ -486,6 +487,7 @@ async fn soft_fail_standing(
 	incoming_pdu: &PduEvent,
 	room_rules: &RoomVersionRules,
 	pdu_json: &mut CanonicalJsonObject,
+	intake: Intake,
 ) -> Result<Standing> {
 	let event_id = incoming_pdu.event_id();
 	let marked = self
@@ -511,7 +513,7 @@ async fn soft_fail_standing(
 	}
 
 	if self
-		.compute_soft_fail(incoming_pdu, room_rules, pdu_json)
+		.compute_soft_fail(incoming_pdu, room_rules, pdu_json, intake.reweighed())
 		.await?
 	{
 		// MSC4354: refused before the state check, it no longer waits on state.
@@ -641,6 +643,7 @@ async fn compute_soft_fail(
 	incoming_pdu: &PduEvent,
 	room_rules: &RoomVersionRules,
 	pdu_json: &mut CanonicalJsonObject,
+	intake: Intake,
 ) -> Result<bool> {
 	// Soft fail check before doing state res
 	trace!("Performing soft-fail check");
@@ -662,23 +665,52 @@ async fn compute_soft_fail(
 			.await
 			.soft_fails();
 
-	// Only an event the policy server passes goes on to the antispam receivers.
-	let Some(check) = soft_fail
-		.is_false()
-		.and_then(|| self.services.antispam.event_check())
-	else {
-		return Ok(soft_fail);
-	};
+	if soft_fail {
+		return Ok(true);
+	}
 
-	let refused = self
-		.services
-		.antispam
-		.check_received_event(&check, incoming_pdu)
-		.boxed() // size firewall
-		.map(|checked| checked.is_err())
+	// Only an event the policy server passes goes on to the antispam receivers.
+	let antispam = &self.services.antispam;
+	let refused = antispam
+		.event_check()
+		.map_async(async |check| {
+			antispam
+				.check_received_event(&check, incoming_pdu)
+				.boxed() // size firewall
+				.map(|checked| checked.is_err())
+				.await
+		})
+		.unwrap_or(false)
 		.await;
 
-	Ok(refused)
+	Ok(refused || self.join_vetoed(incoming_pdu, intake).await)
+}
+
+/// Whether the antispam join veto soft-fails a remote user's own join.
+///
+/// A joining server's join is refused on a deny or a closed fault, since that
+/// server awaits the answer and may join elsewhere. A pushed join is refused
+/// on a deny alone: its peer hears of no refusal that would prompt it to offer
+/// the join again, so a fault would hide it for good. No other intake is
+/// asked.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn join_vetoed(&self, pdu: &PduEvent, intake: Intake) -> bool {
+	let antispam = &self.services.antispam;
+
+	match intake {
+		| Intake::Pushed =>
+			antispam
+				.accept_pushed_join(pdu)
+				.map(|vetoed| vetoed.is_err())
+				.await,
+		| Intake::Joining =>
+			antispam
+				.accept_sent_join(pdu)
+				.map(|vetoed| vetoed.is_err())
+				.await,
+		| Intake::Backfilled | Intake::Built | Intake::Filled => false,
+	}
 }
 
 /// Returns the room's forward extremities that stay beside an event appended

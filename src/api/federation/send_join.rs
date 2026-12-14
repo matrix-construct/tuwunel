@@ -182,7 +182,7 @@ async fn create_join_event(
 
 	let (pdu_id, appended) = services
 		.event_handler
-		.handle_incoming_pdu(origin, room_id, &event_id, value.clone(), true)
+		.handle_join_pdu(origin, room_id, &event_id, value.clone())
 		.await?
 		.ok_or_else(|| err!(Request(Forbidden("Could not accept as timeline event."))))?;
 

@@ -129,9 +129,10 @@ pub async fn join<'a>(
 	let servers =
 		get_servers_for_room(&self.services, sender_user, room_id, orig_room_id, servers).await?;
 
-	self.services
+	let vetted = self
+		.services
 		.antispam
-		.user_may_join_room(sender_user, room_id)
+		.may_join(sender_user, room_id)
 		.await?;
 
 	let (federation_lock, state_lock) = self.lock_join(room_id, &servers).await;
@@ -159,6 +160,11 @@ pub async fn join<'a>(
 		debug_warn!(%sender_user, %room_id, "User is already joined.");
 		return Ok(());
 	}
+
+	self.services
+		.antispam
+		.confirm_join(vetted, sender_user, room_id)
+		.await?;
 
 	// Resolved state can lag a federated re-invite; trust the invite index.
 	if self

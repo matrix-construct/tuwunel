@@ -33,6 +33,7 @@ use tuwunel_core::{
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::{
 	Services,
+	antispam::Vetted,
 	delayed_events::{DelayId, Event, Limits},
 	rooms::timeline::RoomMutexGuard,
 	transaction_ids::RoomTxn,
@@ -139,16 +140,21 @@ async fn schedule(
 	}
 
 	let sticky = requested_sticky(sticky)?;
-	let Policy { redacts, admin_channel } = match kind {
-		| Kind::Message { event_type, content } =>
-			check_send_policy(services, sender, room_id, event_type, content).await?,
+	let (Policy { redacts, admin_channel }, vetted) = match kind {
+		| Kind::Message { event_type, content } => {
+			let policy =
+				check_send_policy(services, sender, room_id, event_type, content).await?;
+
+			(policy, Vetted::Settled)
+		},
 		| Kind::State { event_type, state_key, content } => {
-			allowed_to_send_state_event(
+			// A delayed self-join is asked when scheduled, as its other checks are.
+			let vetted = allowed_to_send_state_event(
 				services, sender, room_id, event_type, state_key, content,
 			)
 			.await?;
 
-			Policy::default()
+			(Policy::default(), vetted)
 		},
 	};
 
@@ -171,6 +177,11 @@ async fn schedule(
 		.await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
+
+	services
+		.antispam
+		.confirm_join(vetted, sender, room_id)
+		.await?;
 
 	if let Kind::Message { event_type, content } = kind {
 		check_send_content(services, sender, room_id, event_type, content, admin_channel).await?;

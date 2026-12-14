@@ -5,7 +5,7 @@ use tuwunel_matrix::{Event, PduEvent, pdu::RawPduId};
 
 use super::{
 	backoff::{Context, UPGRADE_RETRY},
-	eval::Eval,
+	eval::{Eval, Intake},
 };
 
 #[cfg(test)]
@@ -68,7 +68,7 @@ pub(super) async fn handle_prev_pdu(
 
 	let eval = Eval { event_id: prev_id, ..eval };
 
-	self.upgrade_outlier_to_timeline_pdu(eval, pdu, json)
+	self.upgrade_outlier_to_timeline_pdu(eval, pdu, json, Intake::Filled)
 		.boxed() // size firewall
 		.await
 }
