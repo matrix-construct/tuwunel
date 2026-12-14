@@ -30,15 +30,17 @@ usernames in user directory searches, or see invites by email address
 
 ## Before you start
 
-- **Meowlnir** v0.7.0 or later. Earlier versions allow every
+- Use **Meowlnir** `v0.7.0` or later. Earlier versions allow every
   `federated_user_may_invite` request without checking it, so invites from
-  other servers would pass unchecked. On the Meowlnir side, set
-  `antispam.secret` in its configuration and note the ID of the management
-  room whose policy lists should apply.
-- **Draupnir**: enable `web.enabled` and `web.synapseHTTPAntispam` in its
-  configuration, with the secret it expects.
-- **Any other receiver**: its documentation names its callback address and
-  the callbacks it answers.
+  other servers pass unchecked. Set `antispam.secret` in Meowlnir's
+  configuration and record the ID of the management room whose policy lists
+  you want to use. For [the join veto](#the-join-veto), the `/auto` route
+  requires `v0.2601.0` or later. The `auto_route_join_gate` setting requires
+  `v0.2609.0` or later.
+- For **Draupnir**, enable `web.enabled` and `web.synapseHTTPAntispam` in
+  its configuration and set the secret there.
+- For **any other receiver**, look up its callback address and the callbacks
+  it answers in its documentation.
 
 Tuwunel must reach the receiver over HTTP or HTTPS. A receiver on the same
 machine or the local network is normal, because the
@@ -241,8 +243,12 @@ A state event, a delayed event and a suspended user's message wait for the
 answer with their room locked, so a slow receiver delays the room's other
 events too.
 
-Draupnir acts on `check_event_for_spam`. Meowlnir allows every one, so enabling
-it there adds a request per event and nothing else.
+Enabling `check_event_for_spam` on Meowlnir or Draupnir adds a request per
+event. Neither bot blocks events through this callback. Meowlnir allows
+every event. Draupnir answers immediately, then uses the events only to
+discover rooms. To refuse events, a Draupnir protection would have to
+register a blocking handler for this callback. Draupnir registers one only
+for invites.
 
 ### Room creation, aliases and publication
 
@@ -291,7 +297,14 @@ join again.
 > `check_all_joins = true` refuses every join; Tuwunel warns about this at
 > startup.
 
-Meowlnir's `/auto` route can run as a second receiver that only vetoes joins:
+To give Meowlnir a second receiver that only vetoes joins, use the `/auto`
+route with Meowlnir `v0.2601.0` or later. The `auto_route_join_gate` setting
+requires `v0.2609.0` or later.
+
+> [!WARNING]
+> On `v0.7.0`, Meowlnir reads `auto` as a management room ID and returns
+> `404`. By default, the veto then refuses the joins it checks, except for
+> joins that arrive as live events from other servers.
 
 ```toml
 [global.antispam.veto.meowlnir]
@@ -382,18 +395,36 @@ fails closed or the join veto is on.
 
 ## Checking that it works
 
-1. Send an invite from an account that is not an admin. Admins are never
-   asked.
-2. In the admin room, run `!admin debug antispam-metrics`.
+1. In the admin room, run `!admin debug antispam-metrics`. Save the counts
+   for the callback you want to check.
+2. Have someone use a non-admin account to trigger that callback. Tuwunel
+   skips admins. With the default settings, choose one of these actions.
 
-The command prints, per callback, how many asks were allowed, refused, and
-left without an answer (failing open or closed).
+   | Receiver | Action | Callback |
+   | --- | --- | --- |
+   | Meowlnir or Draupnir | Have a user on your server join a room | `user_may_join_room` |
+   | Meowlnir | Have a user on another server invite one of yours | `federated_user_may_invite` |
+   | Draupnir | Have a user on your server invite someone | `user_may_invite` |
 
-The counts are totals since startup, so compare two readings to see an
-interval. They are the only record of refusals in a release build, which logs
-each refusal at debug level only. Each unanswered ask logs a warning naming the
-receiver, the callback and the cause, except a `check_event_for_spam` ask
-skipped because the receiver kept failing, which logs at debug level.
+3. Run the command again. Look for an increase in `allowed` or `denied` for
+   that callback. If `fault_open` or `fault_closed` increased instead, a
+   receiver gave no answer. Check the Tuwunel log for the cause.
+
+If no count changed, check that the account is not an admin and
+that the receiver enables the callback. For example, a local user's invite
+doesn't trigger either default Meowlnir callback.
+
+The counts cover all receivers since startup. One action can count several
+times if Tuwunel asks several receivers or retries a join. Use the counts
+to track refusals even when they don't appear in the log.
+
+In a release build, the antispam service logs refusals only at debug level.
+Tuwunel also logs a warning for a refused invite during room creation and
+an error for a refused automatic join after registration.
+
+For each unanswered request, Tuwunel logs a warning with the receiver,
+callback and cause. If Tuwunel skips a `check_event_for_spam` request because
+the receiver kept failing, it logs the skipped request only at debug level.
 
 ## Coming from Synapse
 
@@ -415,14 +446,14 @@ ways:
 | `do_ping` | ignored without a warning |
 | `async` | ignored without a warning: every ask waits for its answer |
 
-The module's own defaults differ from Tuwunel's:
+Check how each server handles errors before you switch. Tuwunel waits at
+most `timeout` seconds for each answer.
 
-- The module fails closed for every callback but `check_event_for_spam`.
-  Tuwunel fails closed only for invites and `accept_make_join`.
-- The module refuses on any error status and passes the receiver's answer to
-  the client as it is. Tuwunel refuses only on the answers in the table above,
-  and passes on only the `error` text.
-- Tuwunel waits at most `timeout` seconds for each answer.
+| Case | Synapse module | Tuwunel |
+| --- | --- | --- |
+| No answer, with default settings | Refuses every action except `check_event_for_spam` | Refuses only invites and `accept_make_join` |
+| Error response with a JSON body | Refuses the action and passes the body to the client. A missing or unknown `errcode` becomes `M_FORBIDDEN` | Only the [refusal responses](#when-the-receiver-says-no-or-does-not-answer) count as refusals. Tuwunel passes on only the `error` text. All other error responses count as no answer |
+| Error response without JSON or a connection failure | Allows the action if `fail_open` is true for the callback. Otherwise refuses it with `M_UNKNOWN` | Counts as no answer. The callback's `fail_open` setting decides whether the action goes ahead |
 
 A module block listing every callback loads; the ones Tuwunel does not ask
 are warned about. The module's sample line
