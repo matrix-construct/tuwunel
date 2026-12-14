@@ -31,6 +31,9 @@ How the filter treats proxies:
 ## Where the filter does not apply
 
 - Appservice requests are not checked against `ip_range_denylist`.
+- Requests to [antispam receivers](antispam.md) are not checked against
+  `ip_range_denylist`, so a moderation bot on the same machine or network is
+  reachable. A configured outbound proxy still applies to them.
 - Federation checks `ip_range_denylist` only for destinations written as IP
   addresses. A server name or `.well-known` delegation written as a hostname,
   and any SRV target, is contacted at whatever address it resolves to, private

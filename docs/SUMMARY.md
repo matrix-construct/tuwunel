@@ -66,6 +66,7 @@
   - [Blocklists](moderation/blocklists.md)
   - [Invites](moderation/invites.md)
   - [Policy Servers](moderation/policy-servers.md)
+  - [Antispam Bot Callbacks](moderation/antispam.md)
   - [Redactions](moderation/redactions.md)
   - [Outbound Requests](moderation/outbound-requests.md)
   - [Spam Incidents](moderation/spam-incidents.md)

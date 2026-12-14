@@ -1,9 +1,10 @@
 # Policy and Moderation
 
 This chapter covers the controls you have over which servers, rooms and users
-your Tuwunel server accepts. The controls come in three kinds: settings in the
+your Tuwunel server accepts. The controls come in four kinds: settings in the
 configuration file (applied at startup or reload), commands you run in the
-admin room (live actions), and per-room policy delegation (MSC4284).
+admin room (live actions), per-room policy delegation (MSC4284), and
+moderation bots your server asks before it acts.
 
 If spam is arriving now, go straight to
 [Spam Incidents](moderation/spam-incidents.md).
@@ -24,6 +25,9 @@ parentheses.
   invites.
 - [Policy Servers](moderation/policy-servers.md): rooms that delegate event
   signing to a policy server under MSC4284.
+- [Antispam Bot Callbacks](moderation/antispam.md): asking a moderation bot
+  such as Meowlnir or Draupnir before an invite, join, message, new room or
+  login goes ahead.
 - [Redactions](moderation/redactions.md): keeping redacted content for
   incident review, and erasure.
 - [Outbound Requests](moderation/outbound-requests.md): the address ranges
@@ -32,5 +36,5 @@ parentheses.
   a spam wave.
 
 Moderation bots such as Draupnir and Meowlnir, and administration dashboards,
-work through the [Synapse Admin API](./development/compliance/synapse-admin.md),
-which also offers account suspension.
+also work through the [Synapse Admin API](./development/compliance/synapse-admin.md),
+which offers account suspension.

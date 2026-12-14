@@ -54,7 +54,12 @@ server's admin room. Do the steps in order, and stop when the spam stops.
    rooms on the same server are not affected (see
    [Rooms](admin-commands.md#rooms)).
 
-9. **For ongoing moderation against a class of senders,** consider a per-room
+9. **If you run Meowlnir or Draupnir,** add the source server or users to
+   its policy list. With the bot connected as an
+   [antispam receiver](antispam.md), it can then refuse their invites as they
+   arrive, without a change to your configuration.
+
+10. **For ongoing moderation against a class of senders,** consider a per-room
    MSC4284 policy server. It delegates per-event signing to a moderation
    service, with the trade-offs described in
    [Policy servers](policy-servers.md). This is a heavier setup than a

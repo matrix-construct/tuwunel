@@ -13,6 +13,8 @@ servers.
 This setting does not filter by server. To refuse everything from one server,
 invites included, use the
 [federation server blocklists](blocklists.md#federation-server-blocklists).
+To have a moderation bot such as Meowlnir or Draupnir decide on each invite
+from its policy lists, see [Antispam Bot Callbacks](antispam.md).
 
 ## Invite settings your users control
 
