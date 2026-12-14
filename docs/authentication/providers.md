@@ -32,7 +32,7 @@ please refer to the section on [environment variables](#configuring-via-environm
 | Field | Description |
 |---|---|
 | `brand` | Brand name of the provider: `Apple`, `Facebook`, `GitHub`, `GitLab`, `Google`, `Keycloak`, `MAS`, `Twitter`, or any custom string. Case-insensitive. Known brands get built-in defaults and workarounds. |
-| `client_id` | The OAuth application ID issued by the provider. This becomes the provider's unique ID within Tuwunel and **must never change** — Tuwunel associates stored identities to it. |
+| `client_id` | The OAuth application ID issued by the provider. This becomes the provider's unique ID within Tuwunel and **must never change**: Tuwunel associates stored identities to it. |
 
 ### Authentication
 
@@ -136,72 +136,90 @@ with that account.
 
 ### Profile refresh
 
-Each sign-in to an existing account can update its display name and avatar from
-the provider. Set these fields in the provider's `[[global.identity_provider]]`
-table.
+To choose how sign-in updates an existing account's display name and avatar,
+set each field separately in the provider's `[[global.identity_provider]]`
+table in your configuration file.
 
-| Field | Default | Description |
+| Field | Default | Claim (value the provider sends) |
 |---|---|---|
-| `update_displayname` | `"if_matching"` | How a sign-in refreshes the display name from the `name` claim: `"if_matching"`, `"always"` or `"never"`. |
-| `update_avatar` | `"if_matching"` | How a sign-in refreshes the avatar from the `avatar_url` or `picture` claim, with the same values. |
+| `update_displayname` | `"if_matching"` | `name` |
+| `update_avatar` | `"if_matching"` | `avatar_url` or `picture` |
 
-Tuwunel compares the provider's claims with the account's profile one field at
-a time:
+Both fields accept the same values.
 
-- `"if_matching"` updates a field that still holds the value it last agreed on
-  with this provider. A name or avatar the user or an admin changed since stays,
-  and so does an avatar the user removed.
-- `"always"` updates the field even when the user or an admin changed it, and
-  replaces their change.
-- `"never"` leaves the field alone after registration. Set
-  `update_avatar = "never"` for a provider whose picture bytes change on every
-  fetch, or each sign-in imports a new avatar.
+| Value | What happens at sign-in |
+|---|---|
+| `"if_matching"` | Tuwunel updates the field if it still holds the last value the account and provider agreed on. A user or admin edit stays in place, even if the user removed the avatar. Updates resume when the field matches the provider again. |
+| `"always"` | Tuwunel replaces even a user or admin edit with the provider's value. |
+| `"never"` | Tuwunel leaves the field alone after registration. |
 
-A sign-in without a `name` claim, or without a picture Tuwunel can fetch, leaves
-that field alone. The refresh never clears a field. The display name carries
-`registration.displayname_suffix`, as it does at registration. Tuwunel compares
-avatars by the picture's bytes, so an unchanged picture writes nothing and
-sends no member event.
+A refresh never clears a field. If the provider omits `name` or sends a blank
+name, the display name stays as it is. If Tuwunel can't fetch a picture, the
+avatar stays as it is.
 
-`profile.enable_set_displayname` and `profile.enable_set_avatar_url` stop users
-changing those fields from a client. They do not stop the refresh. Turning them
-off keeps users' names and pictures in line with the identity provider: under
-`"if_matching"` users cannot drift from it, and `"always"` also replaces an
-admin's edit.
+As at registration, Tuwunel shortens names longer than `256` characters.
+It adds a space and `registration.displayname_suffix` only if both fit within
+that limit.
+
+Tuwunel compares pictures by their bytes. An unchanged picture causes no
+avatar write or room member event. If the bytes change on every download,
+set `update_avatar = "never"` or each sign-in imports a new avatar.
+
+To stop users from changing their name or avatar in a client, turn off
+`profile.enable_set_displayname` or `profile.enable_set_avatar_url`,
+respectively. Sign-in still refreshes those fields. Under `"if_matching"`,
+turning off client edits leaves existing differences in place.
 
 #### Where Tuwunel fetches pictures from
 
-A picture on the provider's own origin (that of its issuer, token, userinfo,
-revocation or introspection endpoint) is fetched the way those endpoints are.
-A picture anywhere else must pass `network.http.ip_range_denylist`, so a
-self-hosted provider whose pictures live on another private host is refused.
-A redirect that stays on the provider's origin is followed. A redirect that
-leaves it is screened like any other picture, so its target must pass the
-denylist too.
+If a picture fails to load, check its URL. A picture shares the provider's
+origin if its scheme, host and port match those of the provider's issuer,
+token, userinfo, revocation or introspection endpoint.
 
-Tuwunel waits up to 10 seconds for a picture, redirects included. It accepts
-only a nonempty image and refuses one larger than `http.max_request_size`.
+Tuwunel fetches pictures on those origins without checking
+`network.http.ip_range_denylist`. It follows redirects on the same origin.
+If a redirect leaves that origin, the destination must pass the denylist
+check. The same check applies to pictures hosted elsewhere, so Tuwunel
+refuses pictures on another private host if the denylist blocks its address.
+
+The entire download, including redirects, must finish within `10` seconds.
+The response body must be nonempty and no larger than `http.max_request_size`.
+Tuwunel checks the `Content-Type` header for `image/` followed by a subtype,
+regardless of case. It doesn't check whether the bytes form a valid image.
 
 #### Limits of the refresh
 
-- The refresh runs at sign-in only. A session kept alive by refresh tokens keeps
-  the old values until the user signs in again. The Synapse admin API
-  (`PUT /_synapse/admin/v2/users/{user_id}`) changes them at once. When
-  `registration.displayname_suffix` is set, a name pushed that way should carry
-  the suffix. Without it, `"if_matching"` stops following that name, and
-  `"always"` adds the suffix back at the next sign-in.
-- Each provider linked to an account keeps its own record. Under `"if_matching"`
-  a second provider sending a different name leaves the first one's in place.
-  Under `"always"` on both, the latest sign-in wins.
-- An existing account linked to a provider by an admin, a trusted claim, or
-  adoption from a migrated database keeps its own name and avatar under
-  `"if_matching"` until one of them matches the provider's. From then on that
-  one follows the provider. The next item is the exception.
-- An account that last signed in through a provider before Tuwunel recorded
-  what each provider gave starts from the claims of that earlier sign-in, and
-  if it has no avatar it takes the provider's picture. This includes a linked or
-  adopted account that signed in that way, since Tuwunel cannot tell it from an
-  account the provider registered.
+Only a new sign-in refreshes the profile. Using a refresh token to keep a
+session open leaves the old values in place. To change them immediately,
+use the Synapse admin API (`PUT /_synapse/admin/v2/users/{user_id}`).
+
+If you set `registration.displayname_suffix`, a name you send through that
+API should include the suffix when it fits. Omitting it changes the name
+Tuwunel compares. Under `"if_matching"`, updates stop until the names match
+again. Under `"always"`, Tuwunel restores the suffix at the next sign-in
+if the provider sends a name with room for it.
+
+Tuwunel keeps a separate record of the last matching name and avatar for
+each identity linked to the account. An identity pairs the issuer with the
+subject (`sub`, the provider's identifier for the user). Tuwunel uses
+`issuer_url` as the issuer, except for GitHub, where it always uses
+`https://github.com/`. Two `[[global.identity_provider]]` tables that use
+the same issuer share a record for the same subject.
+
+Under `"if_matching"`, a second identity that supplies a different name
+leaves the first identity's name in place. If both use `"always"`, the
+most recent sign-in wins.
+
+If an admin, a trusted claim or adoption from a migrated database links
+an existing account to a provider, `"if_matching"` preserves the account's
+name and avatar. Each field starts following the provider when it first
+matches the provider's value.
+
+There's one exception. If the last sign-in through that provider predates
+these records, Tuwunel uses the claims from that sign-in as its starting
+point. An account without an avatar takes the provider's picture. This
+also applies to linked or adopted accounts that signed in that way.
+Tuwunel can't distinguish them from accounts the provider registered.
 
 ### URL overrides
 
