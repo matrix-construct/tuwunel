@@ -822,6 +822,14 @@ impl Service {
 	pub fn ldap_bind_dn(&self, _localpart: &str) -> Option<String> { None }
 }
 
+/// A user authenticated without a provider.
+///
+/// Password, JWT and appservice logins name none, so a login carries a
+/// `LoginToken` whatever authenticated it.
+impl From<OwnedUserId> for LoginToken {
+	fn from(user_id: OwnedUserId) -> Self { Self { user_id, idp_id: None } }
+}
+
 impl LoginTokenPurpose {
 	/// The name stored with a token, never empty: an empty one reads back as
 	/// none.

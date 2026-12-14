@@ -364,15 +364,30 @@ fn unasked_names_warn() {
 	assert!(logs.contains("check_username_for_spam is never asked"), "{logs}");
 }
 
+/// A generic receiver's table enabling the listed callbacks.
+///
+/// The callbacks are quoted TOML strings, comma-separated; an optional second
+/// literal is appended to the table.
+macro_rules! enabling {
+	($callbacks:literal $(, $rest:literal)?) => {
+		concat!(
+			"[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \"s\"\n",
+			"enabled_callbacks = [",
+			$callbacks,
+			"]\n",
+			$($rest)?
+		)
+	};
+}
+
 /// `check_event_for_spam` is asked, so it loads without a warning.
 ///
 /// The module README's `fail_open` for it loads too, and no brand's default
 /// enables it, so a brand table alone never asks about events.
 #[test]
 fn the_event_check_loads_without_a_warning() {
-	let toml = "[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \
-	            \"s\"\nenabled_callbacks = [\"check_event_for_spam\"]\nfail_open = { \
-	            check_event_for_spam = true }\n";
+	let toml =
+		enabling!("\"check_event_for_spam\"", "fail_open = { check_event_for_spam = true }\n");
 
 	loads_without_a_warning(toml);
 
@@ -395,11 +410,14 @@ fn loads_without_a_warning(toml: &str) {
 
 #[test]
 fn the_room_callbacks_load_without_a_warning() {
-	let toml = "[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \
-	            \"s\"\nenabled_callbacks = [\"user_may_create_room\", \
-	            \"user_may_create_room_alias\", \"user_may_publish_room\"]\n";
+	loads_without_a_warning(enabling!(
+		"\"user_may_create_room\", \"user_may_create_room_alias\", \"user_may_publish_room\""
+	));
+}
 
-	loads_without_a_warning(toml);
+#[test]
+fn the_login_callback_loads_without_a_warning() {
+	loads_without_a_warning(enabling!("\"check_login_for_spam\""));
 }
 
 fn warned(toml: &str) -> String {

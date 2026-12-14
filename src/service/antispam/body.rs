@@ -2,9 +2,11 @@
 //!
 //! Every body borrows from the caller, and the request serializes it once.
 
+use std::net::IpAddr;
+
 use ruma::{
-	EventId, RoomAliasId, RoomId, UInt, UserId, api::federation::membership::RawStrippedState,
-	events::TimelineEventType,
+	DeviceId, EventId, RoomAliasId, RoomId, UInt, UserId,
+	api::federation::membership::RawStrippedState, events::TimelineEventType,
 };
 use serde::Serialize;
 use tuwunel_core::implement;
@@ -69,6 +71,26 @@ pub enum Body<'a> {
 
 		/// The room published.
 		room_id: &'a RoomId,
+	},
+
+	/// `check_login_for_spam`: who logs in, on which device, from where.
+	///
+	/// Every key is sent, an absent value as `null`.
+	Login {
+		/// The user logging in.
+		user_id: &'a UserId,
+
+		/// The device the client asked for.
+		device_id: Option<&'a DeviceId>,
+
+		/// The device's display name the client asked for.
+		initial_display_name: Option<&'a str>,
+
+		/// The client's user agent and address, as the module's list of pairs.
+		request_info: [(Option<&'a str>, IpAddr); 1],
+
+		/// The single sign-on provider that authenticated the user.
+		auth_provider_id: Option<&'a str>,
 	},
 }
 

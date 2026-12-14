@@ -200,8 +200,13 @@ pub enum Warning {
 /// `user_may_create_room_alias` before an alias is created, and
 /// `user_may_publish_room` before a room is published in the directory. When a
 /// receiver refuses to publish a room created public, the room is still
-/// created, unlisted. The invite, join, event and room callbacks are asked;
-/// any other callback the module defines loads with a warning.
+/// created, unlisted.
+///
+/// `check_login_for_spam` is asked before a login issues an access token,
+/// through `/login` or the OIDC token endpoint, with the client's address and
+/// user agent; registration is never asked. The invite, join, event, room and
+/// login callbacks are asked; any other callback the module defines loads with
+/// a warning.
 #[derive(Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -799,6 +804,7 @@ pub fn asked(self) -> bool {
 			| Self::UserMayCreateRoom
 			| Self::UserMayCreateRoomAlias
 			| Self::UserMayPublishRoom
+			| Self::CheckLoginForSpam
 	)
 }
 

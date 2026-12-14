@@ -9,25 +9,36 @@ mod sso;
 mod token;
 
 use axum::extract::State;
-use ruma::api::client::session::{
-	get_login_types::{
-		self,
-		v3::{
-			ApplicationServiceLoginType, IdentityProvider, JwtLoginType, LoginType,
-			PasswordLoginType, SsoLoginType, TokenLoginType,
+use ruma::{
+	UserId,
+	api::client::session::{
+		get_login_types::{
+			self,
+			v3::{
+				ApplicationServiceLoginType, IdentityProvider, JwtLoginType, LoginType,
+				PasswordLoginType, SsoLoginType, TokenLoginType,
+			},
 		},
-	},
-	login::{
-		self,
-		v3::{DiscoveryInfo, HomeserverInfo, LoginInfo},
+		login::{
+			self,
+			v3::{DiscoveryInfo, HomeserverInfo, LoginInfo},
+		},
 	},
 };
 use tuwunel_core::{Err, Result, err, info, utils::stream::ReadyExt};
-use tuwunel_service::users::{NewDevice, device::generate_refresh_token};
+use tuwunel_service::{
+	Services,
+	antispam::Login,
+	users::{LoginToken, NewDevice, device::generate_refresh_token},
+};
 
+#[cfg(feature = "jwt_login")]
+use self::jwt::handle_login as jwt_handle_login;
 use self::{
+	appservice::handle_login as appservice_handle_login,
 	ldap::ldap_login,
 	password::{handle_login as password_handle_login, password_login},
+	token::handle_login as token_handle_login,
 };
 pub(crate) use self::{
 	logout::{logout_all_route, logout_route},
@@ -39,7 +50,7 @@ pub(crate) use self::{
 	token::login_token_route,
 };
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma, RumaInline};
+use crate::{ClientIp, Ruma, RumaInline, UserAgent};
 
 /// # `GET /_matrix/client/v3/login`
 ///
@@ -135,33 +146,49 @@ pub(crate) async fn get_login_types_route(
 pub(crate) async fn login_route(
 	State(services): State<crate::State>,
 	ClientIp(client_ip): ClientIp,
+	user_agent: UserAgent,
 	body: Ruma<login::v3::Request>,
 ) -> Result<login::v3::Response> {
-	let user_id = match &body.login_info {
-		| LoginInfo::Token(info) => token::handle_login(&services, &body, info).await?,
+	let LoginToken { user_id, idp_id } = match &body.login_info {
+		| LoginInfo::Token(info) => token_handle_login(&services, &body, info).await?,
+		#[cfg(feature = "jwt_login")]
+		| LoginInfo::Jwt(info) if services.config.jwt.enable =>
+			jwt_handle_login(&services, &body, info)
+				.await?
+				.into(),
+		| LoginInfo::ApplicationService(info) =>
+			appservice_handle_login(&services, &body, info)?.into(),
 		| LoginInfo::Password(info) if services.config.authentication.login.with_password => {
 			let client = body
 				.rate_limit_ip
 				.map_err(|message| err!("{message}"))?;
 
-			password_handle_login(&services, &body, info, client).await?
+			password_handle_login(&services, &body, info, client)
+				.await?
+				.into()
 		},
-		#[cfg(feature = "jwt_login")]
-		| LoginInfo::Jwt(info) if services.config.jwt.enable =>
-			jwt::handle_login(&services, &body, info).await?,
-		| LoginInfo::ApplicationService(info) =>
-			appservice::handle_login(&services, &body, info)?,
 		| _ => {
 			return Err!(Request(Unknown(debug_warn!("Invalid or unsupported login type"))));
 		},
 	};
 
-	// Appservice users are often passwordless, which reads as deactivated.
-	if !matches!(body.login_info, LoginInfo::ApplicationService(_)) {
-		services.users.deactivated_check(&user_id).await?;
-	}
+	require_account_usable(&services, &user_id, &body.login_info).await?;
 
-	services.users.locked_check(&user_id).await?;
+	let login = Login {
+		user_id: &user_id,
+		device_id: body.device_id.as_deref(),
+		initial_display_name: body.initial_device_display_name.as_deref(),
+		user_agent: user_agent.as_str(),
+		ip: client_ip,
+		auth_provider_id: idp_id.as_deref(),
+	};
+
+	let usable = require_account_usable(&services, &user_id, &body.login_info);
+
+	services
+		.antispam
+		.check_login_for_spam(login, usable)
+		.await?;
 
 	// Only another JWT extends an expiring session, so the issuer decides how long it lasts.
 	let expiring =
@@ -233,4 +260,21 @@ pub(crate) async fn login_route(
 		expires_in,
 		refresh_token,
 	})
+}
+
+/// Refuses a login to a deactivated or locked account.
+///
+/// Appservice users are often passwordless, which reads as deactivated, so an
+/// appservice login checks only the lock.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn require_account_usable(
+	services: &Services,
+	user_id: &UserId,
+	info: &LoginInfo,
+) -> Result {
+	if !matches!(info, LoginInfo::ApplicationService(_)) {
+		services.users.deactivated_check(user_id).await?;
+	}
+
+	services.users.locked_check(user_id).await
 }

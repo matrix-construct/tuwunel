@@ -15,13 +15,13 @@ mod tests;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{sync::Arc, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	EventId, RoomAliasId, RoomId, UserId, api::federation::membership::RawStrippedState,
-	events::TimelineEventType,
+	DeviceId, EventId, RoomAliasId, RoomId, UserId,
+	api::federation::membership::RawStrippedState, events::TimelineEventType,
 };
 use tuwunel_core::{
 	Config, Error, Result,
@@ -117,6 +117,30 @@ pub struct InboundInvite<'a> {
 
 	/// The room's stripped state, as the remote server sent it.
 	pub invite_room_state: &'a [RawStrippedState],
+}
+
+/// A login about to issue an access token.
+///
+/// The client's fields are those it sent, never the values the server fills
+/// in, and a field it left out is `None`.
+pub struct Login<'a> {
+	/// The user logging in.
+	pub user_id: &'a UserId,
+
+	/// The device the client asked for.
+	pub device_id: Option<&'a DeviceId>,
+
+	/// The device's display name the client asked for.
+	pub initial_display_name: Option<&'a str>,
+
+	/// The client's `User-Agent`, when it sent a readable one.
+	pub user_agent: Option<&'a str>,
+
+	/// The client's address.
+	pub ip: IpAddr,
+
+	/// The single sign-on provider that authenticated the user, if any.
+	pub auth_provider_id: Option<&'a str>,
 }
 
 /// Why an action was refused.
@@ -302,6 +326,61 @@ pub async fn user_may_publish_room(&self, user_id: &UserId, room_id: &RoomId) ->
 
 	self.ask_local(Callback::UserMayPublishRoom, user_id, Some(room_id), body)
 		.await
+}
+
+/// Asks the receivers whether a login may issue an access token.
+///
+/// Asked once the account may log in, before any token or device is written;
+/// an admin is not asked about. `usable` checks the account again once the
+/// receivers allow the login, since it may have been deactivated or locked
+/// while they answered; it is awaited only when a receiver was asked.
+///
+/// # Errors
+///
+/// A receiver denying it, or failing to answer while the callback fails
+/// closed; `/login` answers either with a 403, the token endpoint with
+/// `invalid_grant`. Otherwise `usable`'s error.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn check_login_for_spam<Usable>(
+	&self,
+	Login {
+		user_id,
+		device_id,
+		initial_display_name,
+		user_agent,
+		ip,
+		auth_provider_id,
+	}: Login<'_>,
+	usable: Usable,
+) -> Result
+where
+	Usable: Future<Output = Result> + Send,
+{
+	let callback = Callback::CheckLoginForSpam;
+
+	if !self.asked_about(callback, user_id).await {
+		return Ok(());
+	}
+
+	let body = Body::Login {
+		user_id,
+		device_id,
+		initial_display_name,
+		request_info: [(user_agent, ip)],
+		auth_provider_id,
+	};
+
+	let question = Question {
+		callback,
+		body,
+		user: user_id,
+		room_id: None,
+		event_id: None,
+	};
+
+	self.ask_current(&question).await?;
+	usable.await
 }
 
 /// Keeps the event check for a local sender, unless the sender is an admin.

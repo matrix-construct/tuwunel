@@ -27,7 +27,7 @@ use http::{Response, StatusCode};
 use log as _;
 use ruma::{OwnedUserId, UserId};
 use serde_json::json;
-use tuwunel_api::router::{ClientIp, RateLimitIp, State};
+use tuwunel_api::router::{ClientIp, RateLimitIp, State, UserAgent};
 pub(crate) use tuwunel_core::utils::url::url_encode;
 use tuwunel_core::{
 	Result, err, mod_ctor, mod_dtor,

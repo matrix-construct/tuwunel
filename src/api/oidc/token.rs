@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use axum::{
 	Json,
@@ -16,12 +16,13 @@ use serde_json::json;
 use tuwunel_core::{Err, Error, Result, err, info, utils::time::now, warn};
 use tuwunel_service::{
 	Services,
+	antispam::Login,
 	oauth::server::{DeviceGrantPoll, IdTokenClaims, Server, narrow_scope},
 	users::{NewDevice, device::generate_refresh_token},
 };
 
 use super::{oauth_error, require_account_usable};
-use crate::ClientIp;
+use crate::{ClientIp, UserAgent};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct TokenRequest {
@@ -43,20 +44,37 @@ struct ApprovedGrant<'a> {
 	user_id: &'a UserId,
 	nonce: Option<String>,
 	idp_id: Option<String>,
+	requester: Requester<'a>,
+}
+
+/// Where a token request came from, for the antispam login check.
+///
+/// Neither field shapes a successful token response; they travel with the
+/// grant only so `issue_tokens` can send them to the receivers.
+#[derive(Clone, Copy)]
+struct Requester<'a> {
+	ip: IpAddr,
+	user_agent: Option<&'a str>,
 }
 
 pub(crate) async fn token_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
+	user_agent: UserAgent,
 	Form(body): Form<TokenRequest>,
 ) -> impl IntoResponse {
+	let requester = Requester {
+		ip: client,
+		user_agent: user_agent.as_str(),
+	};
+
 	// RFC 6749 §5.1 and §5.2 require Cache-Control: no-store and Pragma: no-cache
 	// on all token endpoint responses (success and error).
 	let inner = if services.oauth.check_rate_limit(client).is_err() {
 		oauth_error(StatusCode::TOO_MANY_REQUESTS, "slow_down", "Too many token requests")
 	} else {
 		match body.grant_type.as_str() {
-			| "authorization_code" => token_authorization_code(&services, &body)
+			| "authorization_code" => token_authorization_code(&services, &body, requester)
 				.await
 				.unwrap_or_else(token_error_response),
 
@@ -65,7 +83,7 @@ pub(crate) async fn token_route(
 				.unwrap_or_else(token_error_response),
 
 			| "urn:ietf:params:oauth:grant-type:device_code" =>
-				token_device_code(&services, &body)
+				token_device_code(&services, &body, requester)
 					.await
 					.unwrap_or_else(token_error_response),
 
@@ -86,6 +104,7 @@ pub(crate) async fn token_route(
 async fn token_authorization_code(
 	services: &Services,
 	body: &TokenRequest,
+	requester: Requester<'_>,
 ) -> Result<Response<Body>> {
 	let code = body
 		.code
@@ -121,19 +140,25 @@ async fn token_authorization_code(
 		)
 		.await?;
 
-	issue_tokens(services, ApprovedGrant {
+	let grant = ApprovedGrant {
 		client_id: &session.client_id,
 		scope: &session.scope,
 		user_id: &session.user_id,
 		nonce: session.nonce,
 		idp_id: session.idp_id,
-	})
-	.await
+		requester,
+	};
+
+	issue_tokens(services, grant).await
 }
 
 /// RFC 8628 §3.4: poll the device-code grant; pending, denied and expired map
 /// to the §3.5 error codes.
-async fn token_device_code(services: &Services, body: &TokenRequest) -> Result<Response<Body>> {
+async fn token_device_code(
+	services: &Services,
+	body: &TokenRequest,
+	requester: Requester<'_>,
+) -> Result<Response<Body>> {
 	let device_code = body
 		.device_code
 		.as_deref()
@@ -168,22 +193,32 @@ async fn token_device_code(services: &Services, body: &TokenRequest) -> Result<R
 			"The device code has expired",
 		)),
 
-		| DeviceGrantPoll::Approved(grant) =>
-			issue_tokens(services, ApprovedGrant {
-				client_id: &grant.client_id,
-				scope: &grant.scope,
-				user_id: &grant.user_id,
+		| DeviceGrantPoll::Approved(approved) => {
+			let grant = ApprovedGrant {
+				client_id: &approved.client_id,
+				scope: &approved.scope,
+				user_id: &approved.user_id,
 				nonce: None,
-				idp_id: grant.idp_id,
-			})
-			.await,
+				idp_id: approved.idp_id,
+				requester,
+			};
+
+			issue_tokens(services, grant).await
+		},
 	}
 }
 
 /// Mint the access token, refresh token and device for an authenticated grant,
 /// honoring the MSC2967 device scope and emitting the OAuth token response.
 async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<Response<Body>> {
-	let ApprovedGrant { client_id, scope, user_id, nonce, idp_id } = grant;
+	let ApprovedGrant {
+		client_id,
+		scope,
+		user_id,
+		nonce,
+		idp_id,
+		requester,
+	} = grant;
 
 	require_account_usable(services, user_id).await?;
 
@@ -223,7 +258,25 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		.ok()
 		.and_then(|c| c.client_name);
 
-	let device_display_name = client_name.as_deref().unwrap_or("OIDC Client");
+	// A native grant carries an empty provider, which is no provider.
+	let idp_id = idp_id.filter(|idp| !idp.is_empty());
+	let device_id = requested_device.as_deref();
+	let display_name = client_name.as_deref();
+	let login = Login {
+		user_id,
+		device_id,
+		initial_display_name: display_name,
+		user_agent: requester.user_agent,
+		ip: requester.ip,
+		auth_provider_id: idp_id.as_deref(),
+	};
+
+	services
+		.antispam
+		.check_login_for_spam(login, require_account_usable(services, user_id))
+		.await?;
+
+	let device_display_name = display_name.unwrap_or("OIDC Client");
 
 	let iss = services.oauth.get_server()?.issuer_url()?;
 	let id_token = granted_scope
@@ -248,7 +301,7 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		.transpose()?;
 
 	let new_device = NewDevice {
-		device_id: requested_device.as_deref(),
+		device_id,
 		access_token: Some(&access_token),
 		expires_in,
 		refresh_token: Some(&refresh_token),
@@ -263,7 +316,7 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 
 	// Tag the device with the IdP that authenticated it; a native (local
 	// account) grant carries no provider, so the device stays untagged.
-	if let Some(idp_id) = idp_id.filter(|idp| !idp.is_empty()) {
+	if let Some(idp_id) = idp_id {
 		services
 			.users
 			.mark_oidc_device(user_id, &device_id, &idp_id);

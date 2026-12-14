@@ -7,6 +7,7 @@ mod proxy;
 mod request;
 mod response;
 pub mod state;
+mod user_agent;
 
 pub use client_ip::{ConfiguredIpSource, TrustedPeerSubnets};
 
@@ -22,4 +23,5 @@ pub use self::{
 	request::read_body,
 	response::RumaResponse,
 	state::State,
+	user_agent::UserAgent,
 };

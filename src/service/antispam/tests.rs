@@ -4,6 +4,7 @@ use std::{
 	collections::BTreeMap,
 	env::temp_dir,
 	fs::{remove_file, write},
+	net::{Ipv4Addr, Ipv6Addr},
 	path::{Path, PathBuf},
 	pin::pin,
 	sync::Mutex,
@@ -20,7 +21,7 @@ use reqwest::{Client, redirect::Policy};
 use ruma::{
 	RoomId, UserId,
 	api::{error::ErrorKind, federation::membership::RawStrippedState},
-	event_id,
+	device_id, event_id,
 	events::TimelineEventType,
 	room_alias_id, room_id, user_id,
 };
@@ -367,6 +368,51 @@ fn room_bodies_carry_the_contract_keys() {
 	}
 }
 
+/// A login body sends every key.
+///
+/// An absent value is `null`, never a missing key, and the request info is a
+/// list holding one agent and address pair.
+#[test]
+fn login_bodies_carry_the_contract_keys() {
+	let (user_id, ..) = parties();
+	let device_id = device_id!("DEV1");
+	let full = Body::Login {
+		user_id,
+		device_id: Some(device_id),
+		initial_display_name: Some("Phone"),
+		request_info: [(Some("agent/1"), Ipv4Addr::new(192, 0, 2, 1).into())],
+		auth_provider_id: Some("idp-x"),
+	};
+
+	let bare = Body::Login {
+		user_id,
+		device_id: None,
+		initial_display_name: None,
+		request_info: [(None, Ipv6Addr::LOCALHOST.into())],
+		auth_provider_id: None,
+	};
+
+	let full_keys = json!({
+		"user_id": user_id,
+		"device_id": "DEV1",
+		"initial_display_name": "Phone",
+		"request_info": [["agent/1", "192.0.2.1"]],
+		"auth_provider_id": "idp-x",
+	});
+
+	let bare_keys = json!({
+		"user_id": user_id,
+		"device_id": null,
+		"initial_display_name": null,
+		"request_info": [[null, "::1"]],
+		"auth_provider_id": null,
+	});
+
+	for (body, expected) in [(full, full_keys), (bare, bare_keys)] {
+		assert_eq!(to_value(&body).expect("serialized"), expected);
+	}
+}
+
 /// An event check sends the PDU's own fields less its graph, hashes and
 /// signatures.
 ///
@@ -646,13 +692,14 @@ fn deny_answers_forbidden_with_the_receiver_text() {
 		"M_FORBIDDEN: This join was refused by the server's antispam service.",
 	);
 
-	let rooms = [
+	let refusals = [
 		(Callback::UserMayCreateRoom, "This room creation was refused"),
 		(Callback::UserMayCreateRoomAlias, "This room alias was refused"),
 		(Callback::UserMayPublishRoom, "Publishing this room was refused"),
+		(Callback::CheckLoginForSpam, "This login was refused"),
 	];
 
-	for (callback, text) in rooms {
+	for (callback, text) in refusals {
 		assert_eq!(
 			denied(callback, None).sanitized_message(),
 			format!("M_FORBIDDEN: {text} by the server's antispam service."),
@@ -697,6 +744,7 @@ fn asked_names_the_callbacks_with_a_seat() {
 		Callback::UserMayCreateRoom,
 		Callback::UserMayCreateRoomAlias,
 		Callback::UserMayPublishRoom,
+		Callback::CheckLoginForSpam,
 	]);
 }
 

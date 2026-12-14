@@ -1,15 +1,15 @@
 use std::time::Duration;
 
 use axum::extract::State;
-use ruma::{
-	OwnedUserId,
-	api::client::session::{
-		get_login_token,
-		login::v3::{Request, Token},
-	},
+use ruma::api::client::session::{
+	get_login_token,
+	login::v3::{Request, Token},
 };
 use tuwunel_core::{Err, Result, utils::random_string};
-use tuwunel_service::{Services, users::LoginTokenPurpose};
+use tuwunel_service::{
+	Services,
+	users::{LoginToken, LoginTokenPurpose},
+};
 
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, router::auth_uiaa};
@@ -18,7 +18,7 @@ pub(super) async fn handle_login(
 	services: &Services,
 	_body: &Ruma<Request>,
 	info: &Token,
-) -> Result<OwnedUserId> {
+) -> Result<LoginToken> {
 	let Token { token } = info;
 
 	if !services.config.authentication.login.via_token {
@@ -27,7 +27,7 @@ pub(super) async fn handle_login(
 
 	services
 		.users
-		.find_from_login_token(token, LoginTokenPurpose::Login)
+		.find_login_token_with_provider(token, LoginTokenPurpose::Login)
 		.await
 }
 
