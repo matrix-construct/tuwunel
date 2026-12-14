@@ -124,6 +124,9 @@ jobs:
 
     runs-on: ["${{matrix.machine}}", "${{inputs.runner}}"]
     timeout-minutes: ${{inputs.timeout_minutes}}
+    env:
+      iid: ${{matrix.bake_target}}--${{matrix.cargo_profile}}--${{matrix.rust_toolchain}}--${{matrix.rust_target}}--${{matrix.feat_set}}--${{matrix.sys_name}}--${{matrix.sys_version}}--${{matrix.sys_target}}
+
     strategy:
       fail-fast: ${{inputs.fail_fast}}
       max-parallel: ${{inputs.max-parallel}}
@@ -152,6 +155,11 @@ jobs:
     - name: Bake ${{matrix.bake_target}}
       env:
         bake_target: ${{matrix.bake_target}}
+        iid: >-
+          ${{inputs.release_url
+             && fromJSON(inputs.artifact)[matrix.bake_target].mime
+             && fromJSON(inputs.artifact)[matrix.bake_target].runner != true
+             && env.iid || ''}}
         cargo_profile: ${{matrix.cargo_profile}}
         rust_toolchain: ${{matrix.rust_toolchain}}
         rust_target: ${{matrix.rust_target}}
@@ -185,7 +193,6 @@ jobs:
         && fromJSON(inputs.artifact)[matrix.bake_target].runner != true
 
       env:
-        iid: ${{matrix.bake_target}}--${{matrix.cargo_profile}}--${{matrix.rust_toolchain}}--${{matrix.rust_target}}--${{matrix.feat_set}}--${{matrix.sys_name}}--${{matrix.sys_version}}--${{matrix.sys_target}}
         dst: ${{ fromJSON(inputs.artifact)[matrix.bake_target].dst }}
         src: ${{ fromJSON(inputs.artifact)[matrix.bake_target].src || fromJSON(inputs.artifact)[matrix.bake_target].dst }}
         mod: ${{ fromJSON(inputs.artifact)[matrix.bake_target].chmod || 'u+r' }}
@@ -206,7 +213,6 @@ jobs:
         && fromJSON(inputs.artifact)[matrix.bake_target].img != null
 
       env:
-        iid: ${{matrix.bake_target}}--${{matrix.cargo_profile}}--${{matrix.rust_toolchain}}--${{matrix.rust_target}}--${{matrix.feat_set}}--${{matrix.sys_name}}--${{matrix.sys_version}}--${{matrix.sys_target}}
         dst: ${{ fromJSON(inputs.artifact)[matrix.bake_target].dst }}
 
       run: |

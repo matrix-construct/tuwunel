@@ -177,6 +177,13 @@ fi
 
 trap '' ERR
 set -ux
-docker buildx bake $arg $bake_target
+docker buildx bake $arg ${iid:+--metadata-file "$RUNNER_TEMP/bake.json"} $bake_target
 set +x
+
+# Another job on the shared daemon can replace the tag before extraction.
+if test -n "${iid:-}"; then
+    iid=$(jq -er '.[$ENV.iid]["containerimage.digest"]' "$RUNNER_TEMP/bake.json")
+    echo "iid=$iid" >> "$GITHUB_ENV"
+fi
+
 echo -e "\033[1;42;30mACCEPT\033[0m"
