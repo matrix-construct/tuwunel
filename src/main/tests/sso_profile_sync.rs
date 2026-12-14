@@ -122,7 +122,9 @@ const NO_DENYLIST: &str = "network.http.ip_range_denylist=[]";
 /// refused at a denylisted address, and imported by a second server whose
 /// denylist is empty.
 ///
-/// A name and a picture changed together reach a room as one member event.
+/// A name and a picture changed together reach a room as one member event. The
+/// same picture written again reuses the media last imported while its bytes
+/// still match.
 #[test]
 fn sso_profile_sync() -> Result {
 	let denylisted = booted("sso-profile-sync", None, exercise);
@@ -232,6 +234,7 @@ async fn exercise(site: Site<'_>) -> Result {
 		("redirect on origin", redirect_on_origin(site).await),
 		("redirect off origin", redirect_off_origin(site).await),
 		("both changed", both_changed(site).await),
+		("picture reused", picture_reused(site).await),
 		("UIAA owner", uiaa_refresh_requires_owner(site).await),
 		("last provider", chain_waits_for_last_provider(site).await),
 	])
@@ -670,25 +673,6 @@ async fn empty_picture(site: Site<'_>) -> Result {
 	expect_avatar_bytes(site, &user_id, b"ema-1").await
 }
 
-async fn expect_member(site: Site<'_>, token: &str, room: &RoomId, user: &UserId) -> Result {
-	let path = format!("rooms/{room}/state/m.room.member/{user}");
-	let member = harness(site, token).get(&path).await?;
-	let (name, after) = profile(site, user).await;
-	let carried = (member["displayname"].as_str(), member["avatar_url"].as_str());
-	let profile = (name.as_deref(), after.as_deref().map(MxcUri::as_str));
-
-	expect_eq("member event", carried, profile)
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn media_count(site: Site<'_>, user_id: &UserId) -> Result<usize> {
-	site.services
-		.media
-		.user_media(user_id)
-		.await
-		.map(|media| media.len())
-}
-
 /// A picture route redirecting to another path on the provider's origin.
 ///
 /// The redirect stays on the origin, so it is followed without the denylist and
@@ -757,6 +741,51 @@ async fn both_changed(site: Site<'_>) -> Result {
 	expect_member(site, token, &room_id, &user_id).await
 }
 
+async fn expect_member(site: Site<'_>, token: &str, room: &RoomId, user: &UserId) -> Result {
+	let path = format!("rooms/{room}/state/m.room.member/{user}");
+	let member = harness(site, token).get(&path).await?;
+	let (name, after) = profile(site, user).await;
+	let carried = (member["displayname"].as_str(), member["avatar_url"].as_str());
+	let profile = (name.as_deref(), after.as_deref().map(MxcUri::as_str));
+
+	expect_eq("member event", carried, profile)
+}
+
+/// Under "always", an avatar the user cleared returns as the media last
+/// imported for the unchanged picture.
+///
+/// That sign-in stores no new media. Once the imported media is deleted, the
+/// next sign-in stores the picture anew rather than set the missing media.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn picture_reused(site: Site<'_>) -> Result {
+	let user_id = registered(site, ALWAYS, "val", Some(b"val-1")).await?;
+	let imported = avatar(site, &user_id).await;
+	let media = media_count(site, &user_id).await?;
+	let clear = async || {
+		site.services
+			.profile
+			.set_avatar_url(&user_id, None, None)
+			.await
+	};
+
+	clear().await?;
+	account(site, ALWAYS, "val").await?;
+	expect_eq("avatar", avatar(site, &user_id).await, imported.clone())?;
+	expect_eq("media", media_count(site, &user_id).await?, media)?;
+
+	let imported_mxc = imported
+		.as_deref()
+		.map(Mxc::try_from)
+		.transpose()?
+		.ok_or_else(|| err!("no avatar imported"))?;
+
+	site.services.media.delete(&imported_mxc).await?;
+	clear().await?;
+	account(site, ALWAYS, "val").await?;
+
+	expect_new_avatar(site, &user_id, imported.as_deref(), b"val-1").await
+}
+
 /// A picture route on the provider's origin redirecting to another origin the
 /// screen admits.
 ///
@@ -786,6 +815,15 @@ async fn redirect_unresolvable(site: Site<'_>) -> Result {
 	let user_id = redirected(site, "ulb", unresolvable).await?;
 
 	expect_eq("avatar", avatar(site, &user_id).await, None)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn media_count(site: Site<'_>, user_id: &UserId) -> Result<usize> {
+	site.services
+		.media
+		.user_media(user_id)
+		.await
+		.map(|media| media.len())
 }
 
 /// Register `sub` at `idp` and change its name and picture, then check the

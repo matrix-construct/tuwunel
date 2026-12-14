@@ -11,7 +11,7 @@ use std::{
 
 use derive_more::Debug;
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{OwnedUserId, UserId};
+use ruma::{OwnedMxcUri, OwnedUserId, UserId};
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
 	Err, Error, Result, at, debug, debug_warn, err, implement,
@@ -138,6 +138,13 @@ pub struct Session {
 	/// Unknown until the account and the provider first agree.
 	#[serde(default)]
 	pub synced_avatar: Option<SyncedAvatar>,
+
+	/// Local media last known to hold the avatar recorded above.
+	///
+	/// A refresh writing that same picture again sets this media rather than
+	/// storing the bytes anew, once it finds them unchanged.
+	#[serde(default)]
+	pub synced_avatar_url: Option<OwnedMxcUri>,
 
 	/// Whether the session was stored before the two records above existed.
 	///

@@ -49,6 +49,7 @@ type LocalMxc = SmallString<[u8; 64]>;
 type CurrentAvatar = (Option<OwnedMxcUri>, Option<SyncedAvatar>);
 type DecidedName<'a> = Decided<Cow<'a, str>, String>;
 type DecidedAvatar = Decided<SyncedAvatar, OwnedMxcUri>;
+type Applied = (WrittenFields, Option<OwnedMxcUri>);
 
 pub(super) struct Completion<'a> {
 	pub provider: &'a Provider,
@@ -331,6 +332,7 @@ pub(super) async fn registered_profile(
 	Session {
 		synced_displayname: displayname.into(),
 		synced_avatar: avatar.into(),
+		synced_avatar_url: avatar_url,
 		..session
 	}
 }
@@ -461,6 +463,7 @@ pub(super) async fn carried_profile(
 		return Session {
 			synced_displayname: previous.synced_displayname,
 			synced_avatar: previous.synced_avatar,
+			synced_avatar_url: previous.synced_avatar_url,
 			..session
 		};
 	}
@@ -616,8 +619,9 @@ async fn refreshed(&self, current: Session) -> Option<Session> {
 	let displayname = self.decided_displayname(synced_displayname);
 	let avatar = self.decided_avatar(current.synced_avatar);
 	let (displayname, avatar) = join(displayname, avatar).await;
-	let written = self
-		.applied(displayname.as_ref(), avatar.as_ref())
+	let last_avatar_url = current.synced_avatar_url.as_deref();
+	let (written, avatar_url) = self
+		.applied(displayname.as_ref(), avatar.as_ref(), last_avatar_url)
 		.await;
 
 	let displayname = displayname
@@ -627,15 +631,19 @@ async fn refreshed(&self, current: Session) -> Option<Session> {
 		.map(|claim| SyncedDisplayname::from(claim.as_ref()));
 
 	let avatar = avatar
-		.filter(|decided| agreed(decided.step, written.contains(&ProfileFieldName::AvatarUrl)))
-		.map(|decided| decided.claim)
-		.filter(|claim| current.synced_avatar != Some(*claim));
+		.filter(|decided| agreed(decided.step, avatar_url.is_some()))
+		.map(|decided| (decided.claim, avatar_url.or(decided.held)))
+		.filter(|(claim, avatar_url)| {
+			current.synced_avatar != Some(*claim) || current.synced_avatar_url != *avatar_url
+		});
 
 	let changed = displayname.is_some() || avatar.is_some();
+	let (avatar, avatar_url) = avatar.unzip();
 
 	changed.then(|| Session {
 		synced_displayname: displayname.or(current.synced_displayname),
 		synced_avatar: avatar.or(current.synced_avatar),
+		synced_avatar_url: avatar_url.unwrap_or(current.synced_avatar_url),
 		..current
 	})
 }
@@ -757,19 +765,26 @@ async fn local_digest(services: &Services, avatar_url: &MxcUri) -> Option<Digest
 
 /// Write the fields the sign-in decided to write, as one change.
 ///
-/// The picture is stored first. A picture that fails to store drops only the
-/// avatar from the change. Returns the fields written.
+/// The avatar's media is found first. A picture that fails to store drops
+/// only the avatar from the change. Returns the fields written, and the avatar
+/// URL when the avatar is among them.
 #[implement(Refresh, generics = "<'a>", params = "<'a>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn applied(
 	&self,
 	displayname: Option<&DecidedName<'_>>,
 	avatar: Option<&DecidedAvatar>,
-) -> WrittenFields {
+	last_avatar_url: Option<&MxcUri>,
+) -> Applied {
 	let avatar = avatar.filter(|avatar| avatar.step == Step::Write);
+
+	// The held avatar already compared unequal to the picture.
+	let reusable = last_avatar_url
+		.filter(|last| avatar.is_some_and(|avatar| avatar.held.as_deref() != Some(*last)));
+
 	let avatar_url = avatar
 		.and(self.picture)
-		.map_async(|picture| stored(self.services, self.user_id, picture).boxed())
+		.map_async(|picture| self.avatar_media(picture, reusable))
 		.await
 		.flatten();
 
@@ -790,8 +805,35 @@ async fn applied(
 		});
 
 	let swaps = displayname.into_iter().chain(avatar);
+	let written = written(self.services, self.user_id, swaps).await;
+	let avatar_url = avatar_url.filter(|_| written.contains(&ProfileFieldName::AvatarUrl));
 
-	written(self.services, self.user_id, swaps).await
+	(written, avatar_url)
+}
+
+/// The local media to set as the avatar for a picture.
+///
+/// The media last agreed on is reused while its bytes still hash to the
+/// picture's, so writing the same picture again stores nothing. Otherwise the
+/// picture is stored anew.
+#[implement(Refresh, generics = "<'a>", params = "<'a>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn avatar_media(
+	&self,
+	picture: &Picture,
+	last_avatar_url: Option<&MxcUri>,
+) -> Option<OwnedMxcUri> {
+	if let Some(last_avatar_url) = last_avatar_url
+		&& local_digest(self.services, last_avatar_url)
+			.await
+			.eq(&Some(picture.sha256))
+	{
+		return Some(last_avatar_url.to_owned());
+	}
+
+	stored(self.services, self.user_id, picture)
+		.boxed() // query-depth firewall
+		.await
 }
 
 /// Whether a field agrees with the provider after this sign-in.

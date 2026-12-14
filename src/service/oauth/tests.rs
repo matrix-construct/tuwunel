@@ -5,7 +5,8 @@ use std::{
 };
 
 use futures::TryStreamExt;
-use ruma::user_id;
+use ruma::{OwnedMxcUri, user_id};
+use serde::Deserialize;
 use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
@@ -14,6 +15,16 @@ use super::{
 	Deletions, Ratelimiter, Session, SyncedAvatar, TokenResponse, UserInfo, check_bucket_at,
 };
 use crate::test_utils::fixture;
+
+/// Fields a build without `synced_avatar_url` reads from a stored session.
+///
+/// Decoding a new session into it shows that such a build skips the field it
+/// lacks instead of refusing the row.
+#[derive(Deserialize)]
+struct EarlierSession {
+	sess_id: Option<String>,
+	synced_avatar: Option<SyncedAvatar>,
+}
 
 #[test]
 fn rate_limiter_evicts_oldest_without_exceeding_cap() {
@@ -308,8 +319,9 @@ fn stored_userinfo_decodes_with_or_without_email_verified() {
 
 /// A session stored before the synced profile fields existed still decodes.
 ///
-/// The fields' serde defaults let an old blob decode with both unknown and
-/// marked as predating them, and every value survives a round trip unmarked.
+/// The fields' serde defaults let an old blob decode with all of them unknown
+/// and marked as predating them. Every value survives a round trip unmarked.
+/// A build without the newest field still reads a new blob.
 #[test]
 fn stored_session_decodes_with_or_without_synced_profile() {
 	// {"sess_id": "s"}, as written before the fields existed.
@@ -321,19 +333,23 @@ fn stored_session_decodes_with_or_without_synced_profile() {
 	assert_eq!(decoded.pending_refreshes, Vec::<String>::new());
 	assert_eq!(decoded.synced_displayname, None);
 	assert_eq!(decoded.synced_avatar, None);
+	assert_eq!(decoded.synced_avatar_url, None);
 	assert!(decoded.predates_records);
 
+	let imported = OwnedMxcUri::from("mxc://example.com/imported");
 	let synced = [
-		(None, None),
-		(Some("Alice 💕"), Some(SyncedAvatar::Absent)),
-		(Some("Alice"), Some(SyncedAvatar::Sha256([7; 32]))),
+		(None, None, None),
+		(Some("Alice 💕"), Some(SyncedAvatar::Absent), None),
+		(Some("Alice"), Some(SyncedAvatar::Sha256([7; 32])), Some(imported)),
 	];
 
-	for (displayname, avatar) in synced {
+	for (displayname, avatar, avatar_url) in synced {
 		let session = Session {
+			sess_id: Some("s".to_owned()),
 			pending_refreshes: ["z", "a"].map(str::to_owned).into(),
 			synced_displayname: displayname.map(Into::into),
 			synced_avatar: avatar,
+			synced_avatar_url: avatar_url.clone(),
 			..Default::default()
 		};
 
@@ -344,6 +360,13 @@ fn stored_session_decodes_with_or_without_synced_profile() {
 		assert_eq!(decoded.synced_displayname.as_deref(), displayname);
 		assert_eq!(decoded.pending_refreshes, ["z", "a"]);
 		assert_eq!(decoded.synced_avatar, avatar);
+		assert_eq!(decoded.synced_avatar_url, avatar_url);
 		assert!(!decoded.predates_records);
+
+		let Cbor(earlier): Cbor<EarlierSession> =
+			deserialize_from_slice(&encoded).expect("an earlier build decodes it");
+
+		assert_eq!(earlier.sess_id.as_deref(), Some("s"));
+		assert_eq!(earlier.synced_avatar, avatar);
 	}
 }
