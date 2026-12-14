@@ -12,12 +12,13 @@ use std::{borrow::Cow, time::Duration};
 use bytes::Bytes;
 use futures::FutureExt;
 use reqwest::{
-	Client,
-	header::{CONTENT_TYPE, HeaderValue},
+	Error as ReqwestError, Response,
+	header::{CONTENT_TYPE, HeaderValue, LOCATION},
 };
 use ruma::{Mxc, MxcUri, OwnedMxcUri, UserId};
+use tokio::time::timeout;
 use tuwunel_core::{
-	Err, Result, boxed,
+	Err, Error, Result, boxed,
 	config::ProfileUpdate,
 	debug_warn, err, format_small_string,
 	result::NotFound,
@@ -30,12 +31,13 @@ use tuwunel_core::{
 		},
 		hash::sha256::{Digest, hash},
 		result::FlatOk,
+		url::same_http_origin,
 	},
 	warn,
 };
 use tuwunel_service::{
 	Services,
-	client::read_response_capped,
+	client::{is_followed_redirect, read_response_capped},
 	media::MXC_LENGTH,
 	oauth::{Provider, Session, SessionId, SyncedAvatar, SyncedDisplayname, UserInfo, unique_id},
 };
@@ -129,27 +131,37 @@ async fn claimed_picture(
 
 /// Fetch a picture through the client that suits its origin.
 ///
-/// The provider's own origins are reached through the client that already
-/// serves its token and userinfo requests. Any other origin is screened as
-/// remote media is: the media client refuses `ip_range_denylist` addresses
-/// and checks redirects, and the URL's host and the answering address are
-/// checked too. The response must be a nonempty image no larger than the client
-/// upload limit, arriving within [`PICTURE_TIMEOUT`].
+/// The provider's own origins are reached without the denylist, as its token
+/// and userinfo requests are. Any other origin is screened as remote media is:
+/// the media client refuses `ip_range_denylist` addresses and checks redirects,
+/// and the URL's host and the answering address are checked too. The response
+/// must be a nonempty image no larger than the client upload limit, and all of
+/// it, redirects included, must arrive within [`PICTURE_TIMEOUT`], as must
+/// each request alone.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn fetch(services: &Services, provider: &Provider, url: &str) -> Result<Picture> {
-	let url = Url::parse(url)?;
-	let get = |client: &Client, url: Url| client.get(url).timeout(PICTURE_TIMEOUT);
+	timeout(PICTURE_TIMEOUT, download(services, provider, url))
+		.await
+		.map_err(|_| err!(BadServerResponse("The picture did not arrive in time.")))?
+}
 
+#[tracing::instrument(level = "debug", skip_all)]
+async fn download(services: &Services, provider: &Provider, url: &str) -> Result<Picture> {
+	let url = Url::parse(url)?;
 	let response = match on_provider_origin(provider, &url) {
-		| true => get(&services.client.oauth, url).send().await?,
-		| false =>
-			services
-				.client
-				.send_screened(get(&services.client.extern_media, url))
-				.await?,
+		| true => from_provider(services, url).await?,
+		| false => screened(services, url).await?,
 	};
 
-	let response = response.error_for_status()?;
+	// A redirect still here had a location the client could not resolve.
+	if is_followed_redirect(response.status()) {
+		return Err!(BadServerResponse("The picture's redirect has no usable location."));
+	}
+
+	let response = response
+		.error_for_status()
+		.map_err(ReqwestError::without_url)?;
+
 	let content_type = response
 		.headers()
 		.get(CONTENT_TYPE)
@@ -177,8 +189,6 @@ async fn fetch(services: &Services, provider: &Provider, url: &str) -> Result<Pi
 ///
 /// The authorization endpoint is left out: only the user's browser visits it.
 fn on_provider_origin(provider: &Provider, url: &Url) -> bool {
-	let origin = url.origin();
-
 	[
 		&provider.issuer_url,
 		&provider.token_url,
@@ -188,7 +198,59 @@ fn on_provider_origin(provider: &Provider, url: &Url) -> bool {
 	]
 	.into_iter()
 	.flatten()
-	.any(|endpoint| endpoint.origin() == origin)
+	.any(|endpoint| same_http_origin(endpoint, url))
+}
+
+/// Request a picture on the provider's origin.
+///
+/// The client follows redirects on the origin the request started at. The
+/// first redirect leaving it goes to the screened media client, so the
+/// unscreened client never requests anything past the provider.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn from_provider(services: &Services, url: Url) -> Result<Response> {
+	let response = services
+		.client
+		.oauth_media
+		.get(url)
+		.timeout(PICTURE_TIMEOUT)
+		.send()
+		.await
+		.map_err(ReqwestError::without_url)?;
+
+	if !is_followed_redirect(response.status()) {
+		return Ok(response);
+	}
+
+	let location = response
+		.headers()
+		.get(LOCATION)
+		.map(HeaderValue::to_str)
+		.flat_ok()
+		.map(|location| response.url().join(location))
+		.flat_ok_or_else(|| err!(BadServerResponse("The picture's redirect has no location.")))?;
+
+	screened(services, location).await
+}
+
+/// Request a picture through the screened media client.
+///
+/// A request error drops its URL, as the provider-origin path's do.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn screened(services: &Services, url: Url) -> Result<Response> {
+	let request = services
+		.client
+		.extern_media
+		.get(url)
+		.timeout(PICTURE_TIMEOUT);
+
+	services
+		.client
+		.send_screened(request)
+		.await
+		.map_err(|error| match error {
+			| Error::Reqwest(error) => Error::Reqwest(error.without_url()),
+			| error => error,
+		})
 }
 
 /// Import a new account's avatar and record what registration gave it.

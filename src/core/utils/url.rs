@@ -118,6 +118,21 @@ pub fn is_loopback(url: &Url) -> bool {
 	}
 }
 
+/// Whether two HTTP(S) URLs share an origin: scheme, host and port.
+///
+/// For two such URLs it answers as comparing their `Url::origin` would,
+/// without building either origin. A URL of any other scheme shares no origin
+/// here, even where `Url::origin` would give it one.
+#[must_use]
+pub fn same_http_origin(a: &Url, b: &Url) -> bool {
+	let scheme = a.scheme();
+
+	matches!(scheme, "http" | "https")
+		&& scheme == b.scheme()
+		&& a.host() == b.host()
+		&& a.port_or_known_default() == b.port_or_known_default()
+}
+
 /// Whether a raw URL path survives URL parsing as written.
 ///
 /// It holds only RFC 3986 path bytes and no dot segment, even once
@@ -226,6 +241,31 @@ impl Display for SanitizedUri<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn same_http_origin_compares_scheme_host_and_port() {
+		let url = |url: &str| Url::parse(url).expect("test URL parses");
+		let start = url("https://idp.example/picture/a");
+		let cases = [
+			("https://idp.example/other?x=1", true),
+			("https://IDP.example:443/b", true),
+			("http://idp.example/a", false),
+			("https://idp.example:8443/a", false),
+			("https://cdn.idp.example/a", false),
+			("https://127.0.0.1/a", false),
+		];
+
+		for (other, same) in cases {
+			assert_eq!(same_http_origin(&start, &url(other)), same, "{other}");
+			assert_eq!(start.origin() == url(other).origin(), same, "{other}");
+		}
+
+		let opaque = url("data:image/png,x");
+		let websocket = url("wss://idp.example/a");
+
+		assert!(!same_http_origin(&opaque, &opaque));
+		assert!(!same_http_origin(&websocket, &websocket));
+	}
 
 	#[test]
 	fn allowlist_names_http_by_host_and_other_uris_by_scheme() {

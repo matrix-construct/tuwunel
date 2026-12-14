@@ -8,8 +8,8 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use ipaddress::{IPAddress, ipv4::from_u32 as ipv4_from_u32};
 use reqwest::{
-	Client, ClientBuilder, RequestBuilder, Response, Url, dns::Resolve, header::HeaderValue,
-	redirect::Policy,
+	Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, dns::Resolve,
+	header::HeaderValue, redirect::Policy,
 };
 use tuwunel_core::{
 	Config, Err, Result,
@@ -19,7 +19,7 @@ use tuwunel_core::{
 	err,
 	error::error_chain,
 	implement, trace,
-	utils::{BoolExt, math::u64_from_usize_saturating},
+	utils::{BoolExt, math::u64_from_usize_saturating, url::same_http_origin},
 };
 use url::Host;
 
@@ -69,6 +69,13 @@ pub struct Clients {
 
 	/// OAuth provider requests with redirects disabled.
 	pub oauth: Client,
+
+	/// Media on an OAuth provider's own origin, following redirects only
+	/// within the origin the request started at.
+	///
+	/// A redirect leaving it comes back as the response, so the caller can
+	/// request that hop through a screened client.
+	pub oauth_media: Client,
 
 	/// Client for LiveKit RoomService requests.
 	///
@@ -268,6 +275,11 @@ fn make_clients(services: &Services) -> Result<Clients> {
 			.redirect(Policy::limited(0))
 			.pool_max_idle_per_host(1)),
 
+		oauth_media: with!(cb => cb
+			.dns_resolver(Arc::clone(&services.resolver.resolver))
+			.redirect(same_origin_redirect(3))
+			.pool_max_idle_per_host(1)),
+
 		#[cfg(feature = "livekit")]
 		livekit,
 		#[cfg(feature = "livekit")]
@@ -364,6 +376,41 @@ fn guarded_redirect(services: &Services, max: usize) -> Policy {
 			limited.redirect(attempt)
 		}
 	})
+}
+
+/// Follows up to `max` redirects within the origin the request started at.
+///
+/// The first redirect leaving that origin is not followed: it comes back as
+/// the response, for the caller to request through a screened client if at
+/// all. Past `max`, the request fails.
+fn same_origin_redirect(max: usize) -> Policy {
+	let limited = Policy::limited(max);
+
+	Policy::custom(move |attempt| {
+		let start = attempt.previous().first();
+
+		if start.is_some_and(|start| same_http_origin(start, attempt.url())) {
+			limited.redirect(attempt)
+		} else {
+			attempt.stop()
+		}
+	})
+}
+
+/// Whether a status is a redirect the clients follow.
+///
+/// A caller handling a redirect the client stopped at treats any other status,
+/// a 304 included, as the response itself.
+#[must_use]
+pub fn is_followed_redirect(status: StatusCode) -> bool {
+	matches!(
+		status,
+		StatusCode::MOVED_PERMANENTLY
+			| StatusCode::FOUND
+			| StatusCode::SEE_OTHER
+			| StatusCode::TEMPORARY_REDIRECT
+			| StatusCode::PERMANENT_REDIRECT
+	)
 }
 
 fn valid_cidr_range_url(denylist: &[IPAddress], url: &Url) -> bool {

@@ -175,8 +175,12 @@ A picture on the provider's own origin (that of its issuer, token, userinfo,
 revocation or introspection endpoint) is fetched the way those endpoints are.
 A picture anywhere else must pass `network.http.ip_range_denylist`, so a
 self-hosted provider whose pictures live on another private host is refused.
-Tuwunel waits up to 10 seconds for a picture, accepts only a nonempty image, and
-refuses one larger than `http.max_request_size`.
+A redirect that stays on the provider's origin is followed. A redirect that
+leaves it is screened like any other picture, so its target must pass the
+denylist too.
+
+Tuwunel waits up to 10 seconds for a picture, redirects included. It accepts
+only a nonempty image and refuses one larger than `http.max_request_size`.
 
 #### Limits of the refresh
 

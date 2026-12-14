@@ -101,6 +101,7 @@ const NEVER: &str = "never-idp";
 const NAMES: &str = "names-idp";
 const LINKED: &str = "linked-idp";
 const CALLBACK: &str = "_tuwunel/sso/callback";
+const NO_DENYLIST: &str = "network.http.ip_range_denylist=[]";
 
 /// A returning sign-in refreshes the display name and avatar from the provider.
 ///
@@ -116,9 +117,28 @@ const CALLBACK: &str = "_tuwunel/sso/callback";
 ///
 /// A locked sign-in records nothing. A session stored before the refresh
 /// existed starts from its last claims. A picture imports from the provider's
-/// own origin, at registration too, and is refused from a denylisted one.
+/// own origin, at registration too, and is refused from a denylisted one. A
+/// redirect is followed on the provider's origin and screened once it leaves:
+/// refused at a denylisted address, and imported by a second server whose
+/// denylist is empty.
 #[test]
 fn sso_profile_sync() -> Result {
+	let denylisted = booted("sso-profile-sync", None, exercise);
+	let unlisted = booted("sso-profile-sync-unlisted", Some(NO_DENYLIST), exercise_unlisted);
+
+	failures([("default denylist", denylisted), ("empty denylist", unlisted)])
+}
+
+/// Boot a server with the stand-in provider and its configurations, plus
+/// `extra`, and run `exercise` against it.
+///
+/// Each boot gets its own database name and its own stand-in listeners, so
+/// boots run one after another in one process.
+#[tracing::instrument(level = "debug", skip(exercise))]
+fn booted<Exercise>(name: &str, extra: Option<&str>, exercise: Exercise) -> Result
+where
+	Exercise: for<'a> AsyncFnOnce(Site<'a>) -> Result,
+{
 	let (listener, issuer) = loopback()?;
 	let (elsewhere, elsewhere_origin) = loopback()?;
 	let stand_in = StandIn::new(issuer, elsewhere_origin);
@@ -140,11 +160,12 @@ fn sso_profile_sync() -> Result {
 			"authentication.oidc.registration_allowed_redirect_hosts=[\"client.example\"]"
 				.to_owned(),
 		])
+		.chain(extra.map(ToOwned::to_owned))
 		.collect();
 
 	let options = options.iter().map(String::as_str);
 
-	boot("sso-profile-sync", options, async move |services, base| {
+	boot(name, options, async move |services, base| {
 		let client = Client::builder()
 			.redirect(Policy::none())
 			.timeout(Duration::from_secs(10))
@@ -184,7 +205,7 @@ fn loopback() -> Result<(TcpListener, String)> {
 /// to run and report.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(site: Site<'_>) -> Result {
-	let verdicts = [
+	failures([
 		("registration import", imported(site).await),
 		("name followed", name_followed(site).await),
 		("own name kept", own_name_kept(site).await),
@@ -206,10 +227,26 @@ async fn exercise(site: Site<'_>) -> Result {
 		("never", never(site).await),
 		("names only", names_only(site).await),
 		("empty picture", empty_picture(site).await),
+		("redirect on origin", redirect_on_origin(site).await),
+		("redirect off origin", redirect_off_origin(site).await),
 		("UIAA owner", uiaa_refresh_requires_owner(site).await),
 		("last provider", chain_waits_for_last_provider(site).await),
-	];
+	])
+}
 
+/// The cases needing an origin off the provider's that the screen admits.
+///
+/// They run on a second server, whose denylist is empty, so a loopback origin
+/// stands in for a public one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn exercise_unlisted(site: Site<'_>) -> Result {
+	failures([
+		("redirect admitted", redirect_admitted(site).await),
+		("redirect unresolvable", redirect_unresolvable(site).await),
+	])
+}
+
+fn failures(verdicts: impl IntoIterator<Item = (&'static str, Result)>) -> Result {
 	let failed = verdicts
 		.into_iter()
 		.filter_map(|(case, verdict)| {
@@ -647,6 +684,81 @@ async fn media_count(site: Site<'_>, user_id: &UserId) -> Result<usize> {
 		.user_media(user_id)
 		.await
 		.map(|media| media.len())
+}
+
+/// A picture route redirecting to another path on the provider's origin.
+///
+/// The redirect stays on the origin, so it is followed without the denylist and
+/// the picture imports.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redirect_on_origin(site: Site<'_>) -> Result {
+	let picture = site.stand_in.serve("rho", b"rho-1");
+	let user_id = redirected(site, "rho", picture).await?;
+
+	expect_avatar_bytes(site, &user_id, b"rho-1").await
+}
+
+/// Sign `sub` in, registering it, with a picture claim that redirects to
+/// `target`.
+///
+/// The redirect is served on the provider's origin.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redirected(site: Site<'_>, sub: &str, target: String) -> Result<OwnedUserId> {
+	let redirect = site.stand_in.redirect(sub, target);
+
+	site.stand_in
+		.claim(sub, Some(sub), Some(redirect));
+
+	account(site, SYNC, sub).await
+}
+
+/// A picture route on the provider's origin redirecting to a denylisted one.
+///
+/// The hop leaving the origin is screened, so the picture there is never
+/// requested and the account stays without an avatar.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redirect_off_origin(site: Site<'_>) -> Result {
+	site.stand_in.serve("sam", b"sam-1");
+
+	let user_id = redirected(site, "sam", elsewhere(site, "sam")).await?;
+
+	expect_eq("avatar", avatar(site, &user_id).await, None)?;
+	expect_eq("requests", site.stand_in.fetched("sam"), 0)
+}
+
+fn elsewhere(site: Site<'_>, key: &str) -> String {
+	format!("{}/picture/{key}", site.stand_in.elsewhere)
+}
+
+/// A picture route on the provider's origin redirecting to another origin the
+/// screen admits.
+///
+/// The second server's denylist is empty, so the screened hop goes through and
+/// the picture imports.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redirect_admitted(site: Site<'_>) -> Result {
+	site.stand_in.serve("tam", b"tam-1");
+
+	let user_id = redirected(site, "tam", elsewhere(site, "tam")).await?;
+
+	expect_avatar_bytes(site, &user_id, b"tam-1").await
+}
+
+/// A picture route on the provider's origin redirecting to another origin
+/// whose own redirect names a location no client can resolve.
+///
+/// That second redirect carries an image body, which must not become the
+/// avatar: the redirect is a failed fetch.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redirect_unresolvable(site: Site<'_>) -> Result {
+	site.stand_in.serve("ula", b"ula-1");
+	site.stand_in
+		.redirect("ula", "http://[".to_owned());
+
+	let unresolvable = format!("{}/redirect/ula", site.stand_in.elsewhere);
+	let user_id = redirected(site, "ulb", unresolvable).await?;
+
+	expect_eq("avatar", avatar(site, &user_id).await, None)
 }
 
 /// Register `sub` at `idp` and change its name and picture, then check the

@@ -1,11 +1,12 @@
 //! The identity provider the profile refresh tests sign in at.
 //!
-//! It serves discovery, token, userinfo and pictures on the provider's origin,
-//! and pictures alone on a second loopback origin, reporting for each subject
-//! the claims the exercise last set.
+//! It serves discovery, token, userinfo, pictures and picture redirects on the
+//! provider's origin, and pictures and picture redirects on a second loopback
+//! origin, reporting for each subject the claims the exercise last set.
 
 mod discover;
 mod picture;
+mod redirect;
 mod token;
 mod userinfo;
 
@@ -24,11 +25,14 @@ use axum_server::from_tcp;
 use futures::future::try_join;
 use tuwunel_core::{Err, Result, implement};
 
-use self::{discover::discover, picture::picture, token::token, userinfo::userinfo};
+use self::{
+	discover::discover, picture::picture, redirect::redirect, token::token, userinfo::userinfo,
+};
 
 type Subjects = BTreeMap<String, Claims>;
 type Pictures = BTreeMap<String, Vec<u8>>;
 type Fetches = BTreeMap<String, usize>;
+type Redirects = BTreeMap<String, String>;
 type Shared = State<Arc<StandIn>>;
 
 /// What the stand-in serves, changed by the exercise between sign-ins.
@@ -46,6 +50,7 @@ pub(crate) struct StandIn {
 	claims: Mutex<Subjects>,
 	pictures: Mutex<Pictures>,
 	fetches: Mutex<Fetches>,
+	redirects: Mutex<Redirects>,
 }
 
 /// The claims of one subject beyond `sub`.
@@ -75,10 +80,12 @@ pub(crate) async fn serve_provider(
 		.route("/token", post(token))
 		.route("/userinfo", get(userinfo))
 		.route("/picture/{key}", get(picture))
+		.route("/redirect/{key}", get(redirect))
 		.with_state(Arc::clone(&stand_in));
 
 	let pictures = Router::new()
 		.route("/picture/{key}", get(picture))
+		.route("/redirect/{key}", get(redirect))
 		.with_state(stand_in);
 
 	let provider = from_tcp(listener)?.serve(provider.into_make_service());
@@ -133,6 +140,22 @@ pub(crate) fn serve(&self, key: &str, bytes: &[u8]) -> String {
 		.insert(key.to_owned(), bytes.to_vec());
 
 	format!("{}/picture/{key}", self.issuer)
+}
+
+/// Redirect `key` on the provider's origin to `target`, returning the URL that
+/// redirects.
+///
+/// The route answers 307 with `target` as its location and picture `key`'s
+/// bytes, if any, as an image body; redirecting the same key again replaces
+/// the target. The other origin serves the same redirect at the same path.
+#[implement(StandIn)]
+pub(crate) fn redirect(&self, key: &str, target: String) -> String {
+	self.redirects
+		.lock()
+		.expect("redirects")
+		.insert(key.to_owned(), target);
+
+	format!("{}/redirect/{key}", self.issuer)
 }
 
 #[implement(StandIn)]
