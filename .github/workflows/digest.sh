@@ -24,7 +24,7 @@ digest_of() {
 	local ref="$1"
 	local digest
 
-	digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+	digest="$(docker buildx imagetools inspect "$ref" --format '{{println .Manifest.Digest}}')" || return 1
 	if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 		echo "::error::No digest for ${ref}: ${digest}" >&2
 		return 1
