@@ -42,6 +42,12 @@ pub(crate) async fn create_alias_route(
 		return Err!(Request(Forbidden("Room alias is forbidden.")));
 	}
 
+	// Asked before the conflict check, so no wait falls between it and the write.
+	services
+		.antispam
+		.user_may_create_room_alias(sender_user, &body.room_alias)
+		.await?;
+
 	if services
 		.alias
 		.resolve_local_alias(&body.room_alias)

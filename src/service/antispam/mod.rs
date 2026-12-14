@@ -20,7 +20,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	EventId, RoomId, UserId, api::federation::membership::RawStrippedState,
+	EventId, RoomAliasId, RoomId, UserId, api::federation::membership::RawStrippedState,
 	events::TimelineEventType,
 };
 use tuwunel_core::{
@@ -163,21 +163,10 @@ pub async fn user_may_invite(
 	invitee: &UserId,
 	room_id: &RoomId,
 ) -> Result {
-	let callback = Callback::UserMayInvite;
+	let body = || Body::Invite { inviter, invitee, room_id };
 
-	if !self.asked_about(callback, inviter).await {
-		return Ok(());
-	}
-
-	let question = Question {
-		callback,
-		body: Body::Invite { inviter, invitee, room_id },
-		user: inviter,
-		room_id: Some(room_id),
-		event_id: None,
-	};
-
-	self.ask_current(&question).await
+	self.ask_local(Callback::UserMayInvite, inviter, Some(room_id), body)
+		.await
 }
 
 /// Asks the receivers whether a local user may join a room.
@@ -260,6 +249,58 @@ pub async fn federated_user_may_invite(&self, invite: InboundInvite<'_>) -> Resu
 	self.ask(receivers, &federated)
 		.and_then(|()| self.ask(receivers, &local))
 		.map_err(Into::into)
+		.await
+}
+
+/// Asks the receivers whether a local user may create or upgrade a room.
+///
+/// Asked before the room takes a count or any lock; an admin is not asked
+/// about.
+///
+/// # Errors
+///
+/// A receiver denying it, or failing to answer while the callback fails
+/// closed; the route answers either with a 403.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn user_may_create_room(&self, user_id: &UserId) -> Result {
+	self.ask_local(Callback::UserMayCreateRoom, user_id, None, || Body::CreateRoom { user_id })
+		.await
+}
+
+/// Asks the receivers whether a local user may create a room alias.
+///
+/// Asked before the alias is stored; an admin is not asked about.
+///
+/// # Errors
+///
+/// A receiver denying it, or failing to answer while the callback fails
+/// closed; the route answers either with a 403.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn user_may_create_room_alias(&self, user_id: &UserId, alias: &RoomAliasId) -> Result {
+	let body = || Body::CreateRoomAlias { user_id, room_alias: alias };
+
+	self.ask_local(Callback::UserMayCreateRoomAlias, user_id, None, body)
+		.await
+}
+
+/// Asks the receivers whether a local user may publish a room in the
+/// directory.
+///
+/// Asked only to publish, never to unpublish; an admin is not asked about.
+///
+/// # Errors
+///
+/// A receiver denying it, or failing to answer while the callback fails
+/// closed. The visibility route answers either with a 403; createRoom creates
+/// the room unlisted.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn user_may_publish_room(&self, user_id: &UserId, room_id: &RoomId) -> Result {
+	let body = || Body::PublishRoom { user_id, room_id };
+
+	self.ask_local(Callback::UserMayPublishRoom, user_id, Some(room_id), body)
 		.await
 }
 
@@ -387,6 +428,32 @@ async fn ask_about_event(&self, check: &EventCheck, pdu: &PduEvent) -> Result<()
 			.ask(id, timeout, || post(client, receiver, question.callback, &question.body))
 	})
 	.await
+}
+
+#[implement(Service)]
+async fn ask_local<'a, Make>(
+	&self,
+	callback: Callback,
+	user: &'a UserId,
+	room_id: Option<&'a RoomId>,
+	body: Make,
+) -> Result
+where
+	Make: FnOnce() -> Body<'a>,
+{
+	if !self.asked_about(callback, user).await {
+		return Ok(());
+	}
+
+	let question = Question {
+		callback,
+		body: body(),
+		user,
+		room_id,
+		event_id: None,
+	};
+
+	self.ask_current(&question).await
 }
 
 #[implement(Service)]

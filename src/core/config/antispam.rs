@@ -1,4 +1,4 @@
-//! Configures the HTTP antispam receivers asked before invites and joins.
+//! Configures the HTTP antispam receivers asked before a user's actions.
 //!
 //! A receiver is any program answering the `synapse-http-antispam` contract.
 //! Its keys sit directly under its entry or inside one brand table, and every
@@ -152,15 +152,16 @@ pub enum Warning {
 
 /// Antispam receivers
 ///
-/// Before an invite, a join or an event, Tuwunel asks over HTTP each
-/// receiver configured here that enables the action's callback, as the
-/// `synapse-http-antispam` module does for Synapse, and refuses the action
-/// when one refuses it. Receivers are asked in the order of their IDs, and
-/// the first refusal ends the walk. An invite from another server first asks
-/// every receiver enabling `federated_user_may_invite`, then, if none
-/// refused, every receiver enabling `user_may_invite`. Tuwunel skips the
-/// receivers for a local admin's own invites, joins and events. A config
-/// reload applies to the next request.
+/// Before an invite, a join, an event, or a room's creation, alias or
+/// publication, Tuwunel asks over HTTP each receiver configured here that
+/// enables the action's callback, as the `synapse-http-antispam` module does
+/// for Synapse, and refuses the action when one refuses it. Receivers are
+/// asked in the order of their IDs, and the first refusal ends the walk. An
+/// invite from another server first asks every receiver enabling
+/// `federated_user_may_invite`, then, if none refused, every receiver
+/// enabling `user_may_invite`. Tuwunel skips the receivers for a local
+/// admin's own invites, joins, events and rooms. A config reload applies to
+/// the next request.
 ///
 /// - `<ID>`: your name for this receiver, shown in logs and load errors. An
 ///   ID of `meowlnir` or `draupnir` with its keys directly under it is read
@@ -193,9 +194,14 @@ pub enum Warning {
 /// It is never asked about a redaction or a power event: a change to the
 /// room's power levels or join rules, or a ban, kick or unban. A receiver
 /// that keeps failing to answer it is skipped for up to a minute at a time,
-/// so set a short `timeout` on a receiver that enables it. The invite, join
-/// and event callbacks are asked; any other callback the module defines loads
-/// with a warning.
+/// so set a short `timeout` on a receiver that enables it.
+///
+/// `user_may_create_room` is asked before a room is created or upgraded,
+/// `user_may_create_room_alias` before an alias is created, and
+/// `user_may_publish_room` before a room is published in the directory. When a
+/// receiver refuses to publish a room created public, the room is still
+/// created, unlisted. The invite, join, event and room callbacks are asked;
+/// any other callback the module defines loads with a warning.
 #[derive(Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -790,6 +796,9 @@ pub fn asked(self) -> bool {
 			| Self::UserMayJoinRoom
 			| Self::FederatedUserMayInvite
 			| Self::CheckEventForSpam
+			| Self::UserMayCreateRoom
+			| Self::UserMayCreateRoomAlias
+			| Self::UserMayPublishRoom
 	)
 }
 

@@ -374,10 +374,7 @@ fn the_event_check_loads_without_a_warning() {
 	            \"s\"\nenabled_callbacks = [\"check_event_for_spam\"]\nfail_open = { \
 	            check_event_for_spam = true }\n";
 
-	let logs = warned(toml);
-
-	assert!(warnings(toml).is_empty(), "{logs}");
-	assert!(!logs.contains("never asked"), "{logs}");
+	loads_without_a_warning(toml);
 
 	for brand in [Brand::Meowlnir, Brand::Draupnir] {
 		assert!(
@@ -387,6 +384,22 @@ fn the_event_check_loads_without_a_warning() {
 			"{brand:?}"
 		);
 	}
+}
+
+fn loads_without_a_warning(toml: &str) {
+	let logs = warned(toml);
+
+	assert!(warnings(toml).is_empty(), "{logs}");
+	assert!(!logs.contains("never asked"), "{logs}");
+}
+
+#[test]
+fn the_room_callbacks_load_without_a_warning() {
+	let toml = "[global.antispam.bot]\nbase_url = \"http://h/c\"\nauthorization = \
+	            \"s\"\nenabled_callbacks = [\"user_may_create_room\", \
+	            \"user_may_create_room_alias\", \"user_may_publish_room\"]\n";
+
+	loads_without_a_warning(toml);
 }
 
 fn warned(toml: &str) -> String {
@@ -414,12 +427,8 @@ fn draupnir_warns_on_an_unrouted_closed_callback() {
 	let logs = warned(&closed);
 
 	assert!(logs.contains("Draupnir answers user_may_create_room with a 404"), "{logs}");
-	assert_eq!(warnings(&closed), [
-		Warning::Unasked(Callback::UserMayCreateRoom),
-		Warning::Unrouted(Callback::UserMayCreateRoom),
-	]);
-
-	assert_eq!(warnings(&open), [Warning::Unasked(Callback::UserMayCreateRoom)]);
+	assert_eq!(warnings(&closed), [Warning::Unrouted(Callback::UserMayCreateRoom)]);
+	assert!(warnings(&open).is_empty(), "{}", warned(&open));
 }
 
 #[test]

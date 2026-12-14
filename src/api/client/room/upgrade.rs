@@ -90,6 +90,12 @@ pub(crate) async fn upgrade_room_route(
 		)));
 	}
 
+	// Asked before the room's lock, so a slow receiver delays none of its events.
+	services
+		.antispam
+		.user_may_create_room(sender_user)
+		.await?;
+
 	let old_room_id = &body.room_id;
 	let old_state_lock = services.state.mutex.lock(old_room_id).await;
 

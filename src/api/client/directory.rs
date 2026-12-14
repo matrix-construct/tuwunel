@@ -145,6 +145,11 @@ pub(crate) async fn set_room_visibility_route(
 				)));
 			}
 
+			services
+				.antispam
+				.user_may_publish_room(sender_user, &body.room_id)
+				.await?;
+
 			// Preserve the alias the room was published under.
 			let published_alias = services
 				.directory

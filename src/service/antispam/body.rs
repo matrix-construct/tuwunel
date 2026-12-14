@@ -3,7 +3,7 @@
 //! Every body borrows from the caller, and the request serializes it once.
 
 use ruma::{
-	EventId, RoomId, UInt, UserId, api::federation::membership::RawStrippedState,
+	EventId, RoomAliasId, RoomId, UInt, UserId, api::federation::membership::RawStrippedState,
 	events::TimelineEventType,
 };
 use serde::Serialize;
@@ -45,6 +45,30 @@ pub enum Body<'a> {
 	Event {
 		/// The event in the module's form.
 		event: EventBody<'a>,
+	},
+
+	/// `user_may_create_room`: who creates or upgrades a room.
+	CreateRoom {
+		/// The user creating the room.
+		user_id: &'a UserId,
+	},
+
+	/// `user_may_create_room_alias`: who creates which alias.
+	CreateRoomAlias {
+		/// The user creating the alias.
+		user_id: &'a UserId,
+
+		/// The alias created, sent as its string.
+		room_alias: &'a RoomAliasId,
+	},
+
+	/// `user_may_publish_room`: who publishes which room in the directory.
+	PublishRoom {
+		/// The user publishing the room.
+		user_id: &'a UserId,
+
+		/// The room published.
+		room_id: &'a RoomId,
 	},
 }
 

@@ -22,7 +22,7 @@ use ruma::{
 	api::{error::ErrorKind, federation::membership::RawStrippedState},
 	event_id,
 	events::TimelineEventType,
-	room_id, user_id,
+	room_alias_id, room_id, user_id,
 };
 use rustls::crypto::aws_lc_rs::default_provider;
 use serde_json::{Value as JsonValue, from_str, from_value, json, to_string, to_value};
@@ -342,6 +342,31 @@ fn bodies_carry_the_contract_keys() {
 	assert_eq!(checked["event"]["event_id"], json!(placeholder));
 }
 
+/// The room callbacks send the module's keys and no others.
+///
+/// Creation sends the user alone, alias creation adds the alias as its
+/// string, and publication adds the room's ID.
+#[test]
+fn room_bodies_carry_the_contract_keys() {
+	let (user_id, _, room_id) = parties();
+	let room_alias = room_alias_id!("#spam:example.test");
+	let bodies = [
+		(Body::CreateRoom { user_id }, json!({"user_id": user_id})),
+		(
+			Body::CreateRoomAlias { user_id, room_alias },
+			json!({"user_id": user_id, "room_alias": "#spam:example.test"}),
+		),
+		(
+			Body::PublishRoom { user_id, room_id },
+			json!({"user_id": user_id, "room_id": room_id}),
+		),
+	];
+
+	for (body, expected) in bodies {
+		assert_eq!(to_value(&body).expect("serialized"), expected);
+	}
+}
+
 /// An event check sends the PDU's own fields less its graph, hashes and
 /// signatures.
 ///
@@ -620,6 +645,19 @@ fn deny_answers_forbidden_with_the_receiver_text() {
 		denied(Callback::UserMayJoinRoom, None).sanitized_message(),
 		"M_FORBIDDEN: This join was refused by the server's antispam service.",
 	);
+
+	let rooms = [
+		(Callback::UserMayCreateRoom, "This room creation was refused"),
+		(Callback::UserMayCreateRoomAlias, "This room alias was refused"),
+		(Callback::UserMayPublishRoom, "Publishing this room was refused"),
+	];
+
+	for (callback, text) in rooms {
+		assert_eq!(
+			denied(callback, None).sanitized_message(),
+			format!("M_FORBIDDEN: {text} by the server's antispam service."),
+		);
+	}
 }
 
 /// A closed fault is 403 `M_UNKNOWN`, except a 503 for an event check.
@@ -656,6 +694,9 @@ fn asked_names_the_callbacks_with_a_seat() {
 		Callback::UserMayJoinRoom,
 		Callback::FederatedUserMayInvite,
 		Callback::CheckEventForSpam,
+		Callback::UserMayCreateRoom,
+		Callback::UserMayCreateRoomAlias,
+		Callback::UserMayPublishRoom,
 	]);
 }
 

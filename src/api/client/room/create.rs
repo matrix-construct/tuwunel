@@ -7,7 +7,7 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventEncryptionAlgorithm, Int, OwnedRoomAliasId,
 	OwnedRoomId, OwnedUserId, RoomAliasId, RoomId, RoomVersionId, UserId,
 	api::client::room::{
-		self,
+		Visibility,
 		create_room::{
 			self, RoomPowerLevelsContentOverride,
 			v3::{CreationContent, RoomPreset},
@@ -72,7 +72,7 @@ pub(crate) async fn create_room_route(
 		.preset
 		.clone()
 		.unwrap_or(match &body.visibility {
-			| room::Visibility::Public => RoomPreset::PublicChat,
+			| Visibility::Public => RoomPreset::PublicChat,
 			| _ => RoomPreset::PrivateChat, // Room visibility should not be custom
 		});
 
@@ -103,6 +103,19 @@ pub(crate) async fn create_room_route(
 		})
 		.await
 		.transpose()?;
+
+	// Asked before the count below, whose hold stalls every reader.
+	services
+		.antispam
+		.user_may_create_room(sender_user)
+		.await?;
+
+	if let Some(alias) = &alias {
+		services
+			.antispam
+			.user_may_create_room_alias(sender_user, alias)
+			.await?;
+	}
 
 	// Increment and hold the counter; the room will sync atomically to clients
 	// which is preferable.
@@ -578,7 +591,14 @@ async fn finalize_alias_and_directory(
 			.set_alias_by(alias, room_id, sender_user)?;
 	}
 
-	if body.visibility == room::Visibility::Public {
+	// A refused publication leaves the room created and unlisted.
+	if body.visibility == Visibility::Public
+		&& services
+			.antispam
+			.user_may_publish_room(sender_user, room_id)
+			.await
+			.is_ok()
+	{
 		services.directory.set_public(room_id, alias);
 
 		services
@@ -1027,7 +1047,7 @@ async fn can_publish_directory_check(
 ) -> Result {
 	if !services.server.config.directory.rooms.lockdown
 		|| body.appservice_info.is_some()
-		|| body.visibility != room::Visibility::Public
+		|| body.visibility != Visibility::Public
 		|| services
 			.admin
 			.user_is_admin(body.sender_user())
