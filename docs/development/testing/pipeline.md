@@ -385,40 +385,44 @@ thorough validation is desired.
 
 ## 4. Publish Phase
 
-The publish phase runs only for `main` and release tags. All publication happens
-here — nothing is pushed to external services during earlier phases. This keeps
-publication atomic: if anything fails before this phase, no partially-complete
-releases reach users.
+CI pushes container images and manifests to external registries and deploys
+documentation to GitHub Pages only in this phase, on `main` and release tags.
+
+On version tags, `publish` and `release` run independently after packaging.
+Images and documentation can go live while `release` is still computing
+checksums and attesting the assets. The GitHub release stays a draft until
+the maintainer signs `SHA256SUMS` and publishes the release by hand.
 
 
 #### GitHub Pages (`documents`)
 
-Uploads the built mdBook site and rustdoc to GitHub Pages. Skipped for draft
-releases.
-
-- Workflow job: `documents`
+The `documents` job deploys the mdBook site and rustdoc to GitHub Pages.
+To skip deployment for a release, include `-draft` anywhere in the tag name.
+Leaving the GitHub release in draft status does not prevent deployment.
 
 #### Container Registries (`containers`)
 
-Pushes container images to two registries simultaneously:
+The `containers` job pushes images to both registries in parallel, even for
+tags containing `-draft`.
 
 - **GitHub Container Registry** (`ghcr.io/matrix-construct/tuwunel`)
 - **Docker Hub** (`docker.io`)
 
-Images are compressed with zstd at level 11. Each image is tagged with the
-Git SHA and branch/tag name.
-
-- Workflow job: `containers`
+Bake compresses images with zstd at level `11` by default. Each image tag
+combines the branch or tag name with the build profile, feature set and
+system target.
 
 #### Manifest Bundles (`bundles` / `delivery`)
 
-After all per-image pushes complete, manifest lists are assembled that combine
-multi-architecture images under a single tag. Manifests are pushed to both
-registries in the `delivery` job, which depends on `bundles` and `documents`
-both completing first.
+Once all image pushes succeed, `bundles` groups images for different
+architectures under a single tag. The `delivery` job pushes the manifest
+lists to both registries. It requires `bundles` to succeed and waits for
+`documents` to finish. A failed Pages deployment blocks delivery. A skipped
+deployment does not.
 
 | Manifest tag | Applied to |
 |---|---|
 | `main` | `main` branch pushes |
-| `preview` | Release candidates (`-rc`, pre-release tags) |
-| `latest` | Full release tags |
+| Release tag name | Every release tag, including tags containing `-draft` |
+| `preview` | Every release tag without `-draft`, including `-rc`, `-pre` and final releases |
+| `latest` | Final release tags (no `-draft`, `-pre` or `-rc` in the name) |

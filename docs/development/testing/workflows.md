@@ -29,37 +29,34 @@ not cancelled — they run to completion.
 
 ### `init` job
 
-The `init` job runs before everything else. It has two responsibilities:
+The `init` job prepares the build and creates a draft for version tags.
 
-1. **Create the BuildKit builder** if one does not already exist for the current
-   GitHub actor. Builder settings vary by runner pool:
+1. It creates a BuildKit builder for the current GitHub actor if one does
+   not already exist. Storage limits depend on the runner pool.
 
-   | Runner | Reserved space | Max space |
+   | Runner | Reserved space | Maximum used space |
    |---|---|---|
-   | `het` | 192 GB | 384 GB |
-   | `aws` | 48 GB  | 64 GB  |
-   | `gcp` | 160 GB | 192 GB |
+   | `het` | `60GB` | `250GB` |
+   | `aws` | `12GB` | `32GB` |
+   | `ec2` | `120GB` | `1000GB` |
+   | `gcp` | `20GB` | `100GB` |
 
-2. **Emit output variables** that all downstream jobs consume as inputs.
-   These control which matrix dimensions to test, which phases to enable, and
-   metadata like the pages URL and release upload URL.
+2. It passes settings to downstream jobs through outputs such as these.
 
-   Key outputs include:
-   - Matrix selectors: `cargo_profiles`, `feat_sets`, `rust_toolchains`,
-     `rust_targets`, `sys_targets`, etc.
-   - Phase flags: `enable_lint`, `enable_test`, `enable_package`, `enable_publish`
-   - Per-job flags: `enable_test_nix`, `enable_test_complement`,
-     `enable_test_complement_debug`, `enable_package_distro`,
-     `enable_package_checks`, etc.
-   - Branch classifications: `is_release`, `is_main`, `is_test`, `is_pull`,
-     `is_fat`, `is_dev`
-   - URLs: `pages_url`, `release_url`
+   | Purpose | Outputs |
+   |---|---|
+   | Build matrix | `cargo_profiles`, `feat_sets`, `rust_toolchains`, `rust_targets`, `sys_targets` |
+   | Phase switches | `enable_lint`, `enable_test`, `enable_package`, `enable_publish` |
+   | Job switches | `enable_test_nix`, `enable_test_complement`, `enable_test_complement_debug`, `enable_package_distro`, `enable_package_checks` |
+   | Ref classification | `is_release`, `is_main`, `is_test`, `is_pull`, `is_fat`, `is_dev` |
+   | Pages and release upload URLs | `pages_url`, `release_url` |
 
-   `is_fat` is true for `main`, `test`, and release tags — these refs get the
-   full build matrix, distro packages, and multi-arch runners.
+   `is_fat` is true for `main`, `test` and release tags. These refs get the
+   full build matrix, distro packages and multi-architecture runners.
 
-3. **Create a GitHub release** for version tags. Draft status is detected from
-   the tag name: tags containing `-rc`, `-alpha`, `-beta` produce pre-releases.
+3. For version tags, `init` creates a draft GitHub release on the `het`
+   runner. Every release starts as a draft. If the tag contains `-rc` or
+   `-pre`, `init` also marks the release as a pre-release.
 
 ### Input precedence
 
@@ -74,11 +71,27 @@ repository variables without editing workflow files.
 
 ### Downstream job calls
 
-After `init`, four jobs run in order, each gated on the previous:
+The `lint`, `test`, `package` and `publish` jobs call reusable workflows.
+They pass along matrix settings and, where applicable, flags from `init`.
+The diagram shows the main dependencies across refs.
+
+On branches and pull requests, `scan` and `lint` can run in parallel after
+`init`. The `test` job waits for `lint`. Packaging waits for all three jobs.
+Version tags skip all three and go straight from `init` to `package`.
 
 ```
-init → lint → test → package → publish
+init → lint → test → package ─┬→ release
+                              └→ publish
 ```
 
-Each calls its corresponding reusable workflow, passing the matrix and flag
-outputs from `init` as inputs.
+After packaging, `release` and `publish` run independently. Images and
+documentation can go live while the GitHub release is still a draft.
+
+- `release` runs only for version tags when `package` succeeds and `init`
+  supplies a `release_url`. It computes checksums for the assets that
+  `package` uploaded to the draft, attests the assets and uploads
+  `SHA256SUMS` to the draft.
+- `publish` calls `publish.yml` to deploy documentation and push container
+  images and manifests for `main` and version tags.
+
+The maintainer signs `SHA256SUMS` and publishes the GitHub release by hand.
