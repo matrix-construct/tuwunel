@@ -26,9 +26,16 @@ or UnifiedPush distributor gave it. Tuwunel encrypts each notification
 one client that uses it.
 
 Clients find support in the server's capabilities, which carry Tuwunel's
-public VAPID key, and in `/versions`. A new or changed pusher first receives
-a test push. The client acknowledges it without any action from the user, and
-notifications follow once it has.
+public VAPID key, and in `/versions`.
+
+Tuwunel sends a test push when a client first registers a subscription.
+The client acknowledges the test push without any action from the user.
+Notifications start only after that acknowledgment.
+
+When the client registers again, Tuwunel sends another test push if the
+client never acknowledged the previous one or if the push service URL,
+`auth` secret or app ID changed. Changing only `format` or `default_payload`
+keeps an acknowledged pusher active without another test push.
 
 Push service URLs must use `https`. They follow the same network rules as
 gateways: `ip_range_denylist` and any configured proxy apply, so the advice
@@ -46,8 +53,10 @@ If the stored key cannot be used, Tuwunel logs an error, leaves the key as it
 is, and turns Web Push off until the key is restored.
 
 If you migrated a database from a fork that already delivered Web Push, it
-keeps its Web Push pushers and its key. Delivery to those pushers resumes once
-the client registers the pusher again, which Sable does on its own.
+keeps its Web Push pushers and its key. Tuwunel treats those pushers as
+unacknowledged. For each one, delivery resumes only after the client
+registers the pusher again and acknowledges the new test push, which
+Sable does on its own.
 
 ## Self-hosted gateways on private networks
 

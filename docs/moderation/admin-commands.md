@@ -106,17 +106,20 @@ admin room, or to the room named by `report_room` under `[global.admin]`.
 
 ## Media
 
-See [Multimedia and Storage > Management](../media/management.md) for the full
-admin command reference. Tools relevant to moderation:
+For the full command reference, see
+[Multimedia and Storage > Management](../media/management.md).
 
-- `!admin media delete --mxc <mxc_uri>`: single-file removal.
-- `!admin media delete-by-event --event-id <event_id>`: removes every MXC
-  URI referenced by an event.
-- `!admin media delete-list`: bulk removal from a code block of MXC URIs.
-- `!admin media delete-range <duration> --older-than|--newer-than`: time-range
-  delete; remote-only by default, local with the
-  `--yes-i-want-to-delete-local-media` confirmation.
-- `!admin media delete-all-from-user <username>`: removes every upload by a
+- `!admin media delete --mxc <mxc_uri>` removes one file by its Matrix
+  media address (MXC URI).
+- `!admin media delete-by-event --event-id <event_id>` deletes files
+  referenced by MXC URIs in `content.url`, `content.info.thumbnail_url` and
+  `content.file.url`. For other files, such as an encrypted thumbnail in
+  `content.info.thumbnail_file.url`, use `!admin media delete --mxc <mxc_uri>`.
+- `!admin media delete-list` removes files listed by MXC URI in a code block.
+- `!admin media delete-range <duration> --older-than|--newer-than` removes
+  remote media by age. To include local files, add
+  `--yes-i-want-to-delete-local-media`.
+- `!admin media delete-all-from-user <username>` removes every upload by a
   local user.
-- `!admin media delete-all-from-server <server>`: drops every cached copy of
+- `!admin media delete-all-from-server <server>` drops every cached copy of
   remote media from the named server.

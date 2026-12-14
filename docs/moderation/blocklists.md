@@ -70,10 +70,25 @@ check` (see [Integrity checks](../maintenance.md#integrity-checks)).
 
 ## Auto-deactivation triggers
 
-- `auto_deactivate_banned_room_attempts` under `[global.rooms]`: when `true`,
-  any local user who is not a server admin and tries to join, invite someone
-  to, or knock on a banned room, or a room whose ID or alias names a server
-  matching `forbidden_remote_server_names`, is fully deactivated and made to
-  leave every room. Tuwunel posts a notice in the admin room when it does.
-  Off by default because rooms are sometimes banned for non-moderation
-  reasons.
+> [!WARNING]
+> With `auto_deactivate_banned_room_attempts = true` under `[global.rooms]`,
+> a single attempt can fully deactivate a local account and make the user
+> leave every room. Server admins are exempt.
+
+This setting is off by default because rooms are sometimes banned for
+reasons unrelated to moderation.
+
+Deactivation applies when a user tries to join a room, invite someone to
+it or knock (ask to join) and either of these conditions holds.
+
+- Your server has banned the room.
+- The room ID or alias names a server that matches
+  `forbidden_remote_server_names` under `[global.federation]`.
+
+For invitations, Tuwunel first checks `block_non_admin` under
+`[global.rooms.invites]`. When it is `true`, Tuwunel refuses invitations
+from non-admins before checking the room. Those invitations cannot
+trigger deactivation.
+
+If `notices` under `[global.admin.room]` is enabled, Tuwunel posts a notice
+in the admin room before it deactivates the account.

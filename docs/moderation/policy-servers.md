@@ -8,8 +8,13 @@ how servers exchange room events. For local sends, Tuwunel asks the
 policy server to sign through `/sign`. For incoming events, it verifies the
 signature and requests a new one if it is missing or invalid.
 
-Only rooms with a valid `m.room.policy` state event use this policy. Rooms
-without that state event are unaffected.
+Tuwunel first looks for the room's policy in the `m.room.policy` state
+event. If that event is missing or unusable, Tuwunel checks the older
+`org.matrix.msc4284.policy` state event. Without a usable event of either
+type, Tuwunel applies no policy.
+
+The selected event's `via` field names the policy server. The policy applies
+only while at least one user from that server has joined the room.
 
 ## Policy server settings
 
