@@ -303,11 +303,13 @@ jobs:
         && contains(github.ref, 'refs/tags/v')
         && inputs.release_url
 
-      uses: actions/upload-release-asset@e8f9f06c4b078e705bd2ea027f0926603fc9b4d5 # v1.0.2
       env:
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      with:
-        upload_url: ${{inputs.release_url}}
+        GH_TOKEN: ${{github.token}}
+        repo: ${{github.repository}}
+        release_url: ${{inputs.release_url}}
+        ref_name: ${{github.ref_name}}
         asset_path: _artifact/${{fromJSON(inputs.artifact)[matrix.bake_target].dst}}
         asset_name: ${{github.ref_name}}-${{matrix.cargo_profile}}-${{matrix.feat_set}}-${{matrix.sys_target}}-${{fromJSON(inputs.artifact)[matrix.bake_target].dst}}
         asset_content_type: ${{fromJSON(inputs.artifact)[matrix.bake_target].mime || 'application/octet-stream'}}
+
+      run: .github/workflows/release.sh upload

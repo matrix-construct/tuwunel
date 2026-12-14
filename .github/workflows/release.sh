@@ -5,6 +5,7 @@
 # maintainer then signs SHA256SUMS and publishes the draft.
 #
 #   release.sh sums      write SHA256SUMS from the release API's digests
+#   release.sh upload    put asset_path on the draft for Package
 #   release.sh upload    put SHA256SUMS on the draft if it changed
 #
 set -euo pipefail
@@ -87,6 +88,15 @@ upload() {
 	local digest previous
 
 	require_draft
+
+	if [[ -n "${asset_path:-}" ]]; then
+		gh_api -X POST \
+			-H "Content-Type: ${asset_content_type:?}" \
+			--data-binary "@${asset_path}" \
+			"${uploads}/releases/${release_id}/assets?name=$(jq -Rr @uri <<< "${asset_name:?}")" \
+			> /dev/null
+		return
+	fi
 
 	# Preserve the maintainer's signature on an unchanged rerun.
 	digest="$(sha256sum < "$sums")"
