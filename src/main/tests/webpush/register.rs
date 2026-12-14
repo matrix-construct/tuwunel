@@ -134,10 +134,8 @@ async fn unacknowledged_reposts_201(h: &mut Harness<'_>, subscription: &Receiver
 	Ok(())
 }
 
-/// A pusher acknowledged for the same URL and secret answers 200 and pushes
-/// nothing, whatever else changed.
-///
-/// Only the URL and secret say where pushes go, so only they need proving.
+/// Reposting an acknowledged pusher with the same app ID, URL and secret
+/// returns 200 without a test push, even if the default payload changes.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn acknowledged_binding_reposts_200(
 	h: &mut Harness<'_>,
