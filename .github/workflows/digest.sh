@@ -52,7 +52,8 @@ image() {
 
 	# The tag docker/bake.hcl gives each variant it pushes.
 	tag="${ref_name}-${cargo_profile}-${feat_set}-${sys_target}"
-	digest="$(digest_of "${name}:${tag}")"
+	digest="$(<"${digest_file:?}")"
+	[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 
 	echo "${name}:${tag} ${digest}"
 	{

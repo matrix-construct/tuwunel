@@ -183,6 +183,7 @@ set +x
 # Another job on the shared daemon can replace the tag before extraction.
 if test -n "${iid:-}"; then
     iid=$(jq -er '.[$ENV.iid]["containerimage.digest"]' "$RUNNER_TEMP/bake.json")
+    if [[ $bake_target == ghcr_io || $bake_target == docker_io ]]; then echo "$iid" > "$RUNNER_TEMP/digest"; fi
     echo "iid=$iid" >> "$GITHUB_ENV"
 fi
 

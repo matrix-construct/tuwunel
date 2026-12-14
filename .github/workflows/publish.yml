@@ -152,6 +152,7 @@ jobs:
       - name: Bake
         env:
           bake_target: ${{matrix.bake_target}}
+          iid: ${{matrix.bake_target == 'ghcr_io' && 'github' || 'dockerhub'}}--${{matrix.cargo_profile}}--${{matrix.rust_toolchain}}--${{matrix.rust_target}}--${{matrix.feat_set}}--${{matrix.sys_name}}--${{matrix.sys_version}}--${{matrix.sys_target}}
           cargo_profile: ${{matrix.cargo_profile}}
           rust_toolchain: ${{matrix.rust_toolchain}}
           rust_stable: ${{vars.RUST_STABLE || 'stable'}}
@@ -169,6 +170,11 @@ jobs:
         run: |
           docker/bake.sh "${{matrix.bake_target}}"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{matrix.bake_target}}-${{matrix.cargo_profile}}-${{matrix.rust_toolchain}}-${{matrix.feat_set}}-${{matrix.sys_target}}
+          path: ${{runner.temp}}/digest
+          overwrite: true
   bundles:
     if: >
       !failure() && !cancelled()
@@ -212,6 +218,10 @@ jobs:
           username: ${{ inputs.docker_acct }}
           password: ${{ secrets.dockerhub_token }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{matrix.bake_target}}-${{matrix.cargo_profile}}-${{matrix.rust_toolchain}}-${{matrix.feat_set}}-${{matrix.sys_target}}
+          path: ~/.docker/bundles/${{github.repository}}/${{github.run_id}}/.${{matrix.bake_target}}/${{matrix.bake_target == 'ghcr_io' && github.repository || inputs.docker_repo}}/${{matrix.sys_target}}
       - name: Release Branch
         if: >
           !failure() && !cancelled()
@@ -235,64 +245,9 @@ jobs:
             repo="$docker_repo"
           fi
 
-          docker manifest create "${registry}/${repo}:${ref_name}" \
-            --amend "${registry}/${repo}:${ref_name}-${cargo_profile}-${feat_set}-${sys_target}"
-
-      - name: Release Preview
-        if: >
-          !failure() && !cancelled()
-          && contains(github.ref, 'refs/tags/v')
-          && !contains(github.ref, '-draft')
-
-        env:
-          acct: ${{github.actor}}
-          ghcr_repo: ${{github.repository}}
-          docker_repo: ${{inputs.docker_repo}}
-          registry: ${{matrix.bake_target}}
-          cargo_profile: ${{matrix.cargo_profile}}
-          feat_set: ${{matrix.feat_set}}
-          sys_target: ${{matrix.sys_target}}
-          ref_name: ${{github.ref_name}}
-
-        run: |
-          registry="$(echo -n $registry | sed s/_/./)"
-          if test "$registry" = "ghcr.io"; then
-            repo="$ghcr_repo"
-          else
-            repo="$docker_repo"
-          fi
-
-          docker manifest create "${registry}/${repo}:preview" \
-            --amend "${registry}/${repo}:${ref_name}-${cargo_profile}-${feat_set}-${sys_target}"
-
-      - name: Release Latest
-        if: >
-          !failure() && !cancelled()
-          && contains(github.ref, 'refs/tags/v')
-          && !contains(github.ref, '-draft')
-          && !contains(github.ref, '-pre')
-          && !contains(github.ref, '-rc')
-
-        env:
-          acct: ${{github.actor}}
-          ghcr_repo: ${{github.repository}}
-          docker_repo: ${{inputs.docker_repo}}
-          registry: ${{matrix.bake_target}}
-          cargo_profile: ${{matrix.cargo_profile}}
-          feat_set: ${{matrix.feat_set}}
-          sys_target: ${{matrix.sys_target}}
-          ref_name: ${{github.ref_name}}
-
-        run: |
-          registry="$(echo -n $registry | sed s/_/./)"
-          if test "$registry" = "ghcr.io"; then
-            repo="$ghcr_repo"
-          else
-            repo="$docker_repo"
-          fi
-
-          docker manifest create "${registry}/${repo}:latest" \
-            --amend "${registry}/${repo}:${ref_name}-${cargo_profile}-${feat_set}-${sys_target}"
+          # Delivery can retry without rerunning the Bundles matrix.
+          mkdir -p "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$registry"
+          mv "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID/.${registry/./_}/$repo/$sys_target/digest" "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$registry/$sys_target"
 
   delivery:
     if: >
@@ -337,8 +292,9 @@ jobs:
           docker_repo: ${{inputs.docker_repo}}
 
         run: |
-          docker manifest push -p "ghcr.io/${ghcr_repo}:${ref_name}"
-          docker manifest push -p "docker.io/${docker_repo}:${ref_name}"
+          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
+          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:${ref_name}"
+          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:${ref_name}"
 
       - name: Push Preview
         if: >
@@ -351,8 +307,9 @@ jobs:
           docker_repo: ${{inputs.docker_repo}}
 
         run: |
-          docker manifest push -p "ghcr.io/${ghcr_repo}:preview"
-          docker manifest push -p "docker.io/${docker_repo}:preview"
+          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
+          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:preview"
+          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:preview"
 
       - name: Push Latest
         if: >
@@ -367,8 +324,9 @@ jobs:
           docker_repo: ${{inputs.docker_repo}}
 
         run: |
-          docker manifest push -p "ghcr.io/${ghcr_repo}:latest"
-          docker manifest push -p "docker.io/${docker_repo}:latest"
+          cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
+          cat ghcr.io/* | xargs docker buildx imagetools create -t "ghcr.io/${ghcr_repo}:latest"
+          cat docker.io/* | xargs docker buildx imagetools create -t "docker.io/${docker_repo}:latest"
 
       - name: Checkout Scripts
         if: >
@@ -485,8 +443,15 @@ jobs:
           username: ${{ inputs.docker_acct }}
           password: ${{ secrets.dockerhub_token }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{matrix.bake_target}}-${{matrix.cargo_profile}}-${{matrix.rust_toolchain}}-${{matrix.feat_set}}-${{matrix.sys_target}}
+          path: ${{runner.temp}}/image-${{github.run_id}}-${{github.run_attempt}}-${{strategy.job-index}}
+
       - id: image
         name: Resolve Image
+        env:
+          digest_file: ${{runner.temp}}/image-${{github.run_id}}-${{github.run_attempt}}-${{strategy.job-index}}/digest
         run: .github/workflows/digest.sh image
 
       - name: Attest Image
