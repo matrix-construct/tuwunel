@@ -19,7 +19,7 @@ use tuwunel_core::{
 	Err, Result, err, implement,
 	utils::{
 		MutexMap,
-		stream::{ReadyExt, TryIgnore},
+		stream::{ReadyExt, TryIgnore, TryReadyExt},
 	},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Json, Map};
@@ -116,8 +116,8 @@ pub async fn delete_backup(&self, user_id: &UserId, version: &str) {
 
 /// Replaces a backup version's metadata and advances its change tag.
 ///
-/// The version must already exist. Its metadata and fresh change tag are committed together while
-/// the user's backup lock is held.
+/// The version must already exist; read errors are returned as-is. Its metadata and fresh change
+/// tag are committed together while the user's backup lock is held.
 ///
 /// # Panics
 ///
@@ -131,15 +131,17 @@ pub async fn update_backup<'a>(
 ) -> Result<&'a str> {
 	let _backup_lock = self.mutex.lock(user_id).await;
 	let key = (user_id, version);
-	if self
-		.db
+	self.db
 		.backupid_algorithm
 		.qry(&key)
 		.await
-		.is_err()
-	{
-		return Err!(Request(NotFound("Tried to update nonexistent backup.")));
-	}
+		.map_err(|e| {
+			if e.is_missing() {
+				err!(Request(NotFound("Tried to update nonexistent backup.")))
+			} else {
+				e
+			}
+		})?;
 
 	let count = self.services.globals.next_count();
 	let mut txn = self.services.db.txn();
@@ -153,22 +155,20 @@ pub async fn update_backup<'a>(
 
 /// Returns a user's latest numeric backup version.
 ///
-/// The greatest parseable version number is selected. Unreadable rows and nonnumeric version names
-/// are skipped, and an absent result is reported as not found.
+/// The greatest parseable version number is selected. Nonnumeric version names are skipped; read
+/// errors are returned as-is, and an absent result is reported as not found.
 #[implement(Service)]
 pub async fn get_latest_backup_version(&self, user_id: &UserId) -> Result<String> {
 	let key = (user_id, Interfix);
 	let latest = self
 		.db
 		.backupid_algorithm
-		.keys_from(&key)
-		.ignore_err()
-		.ready_take_while(|(user_id_, _): &VersionKey<'_>| *user_id_ == user_id)
-		.ready_filter_map(|(_, version): VersionKey<'_>| version.parse::<u64>().ok())
-		.ready_fold(None, |latest: Option<u64>, version| {
-			Some(latest.map_or(version, |latest| latest.max(version)))
+		.keys_prefix(&key)
+		.ready_try_filter_map(|(_, version): VersionKey<'_>| Ok(version.parse::<u64>().ok()))
+		.ready_try_fold(None, |latest: Option<u64>, version| {
+			Ok(Some(latest.map_or(version, |latest| latest.max(version))))
 		})
-		.await;
+		.await?;
 
 	let Some(latest) = latest else {
 		return Err!(Request(NotFound("No backup versions found")));
@@ -179,8 +179,8 @@ pub async fn get_latest_backup_version(&self, user_id: &UserId) -> Result<String
 
 /// Returns a user's latest backup version and its algorithm metadata.
 ///
-/// The version is selected by [`Self::get_latest_backup_version`]. Missing or unreadable metadata
-/// is reported as a not-found request error.
+/// The version is selected by [`Self::get_latest_backup_version`]. Missing metadata is reported as
+/// a not-found request error; read errors are returned as-is.
 #[implement(Service)]
 pub async fn get_latest_backup(
 	&self,
@@ -195,7 +195,13 @@ pub async fn get_latest_backup(
 		.await
 		.deserialized()
 		.map(|algorithm| (version, algorithm))
-		.map_err(|e| err!(Request(NotFound("No backup found: {e}"))))
+		.map_err(|e| {
+			if e.is_missing() {
+				err!(Request(NotFound("No backup found: {e}")))
+			} else {
+				e
+			}
+		})
 }
 
 /// Loads the algorithm metadata for a backup version.
@@ -242,7 +248,13 @@ where
 		.backupid_algorithm
 		.qry(&key)
 		.await
-		.map_err(|_| err!(Request(NotFound("Tried to update nonexistent backup."))))?;
+		.map_err(|e| {
+			if e.is_missing() {
+				err!(Request(NotFound("Tried to update nonexistent backup.")))
+			} else {
+				e
+			}
+		})?;
 
 	keys.map(Ok)
 		.try_for_each(async |(room_id, session_id, key_data)| {
