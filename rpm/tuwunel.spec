@@ -7,7 +7,7 @@
 %global selinuxtype targeted
 
 Name:           tuwunel
-Version:        2.1.0
+Version:        2.1.1
 Release:        1%{?dist}
 Summary:        High performance Matrix homeserver written in Rust
 License:        Apache-2.0
