@@ -193,6 +193,10 @@ Only a new sign-in refreshes the profile. Using a refresh token to keep a
 session open leaves the old values in place. To change them immediately,
 use the Synapse admin API (`PUT /_synapse/admin/v2/users/{user_id}`).
 
+A suspended account can still sign in, but sign-in leaves its name and avatar
+as they are, whatever `update_displayname` and `update_avatar` say. The first
+sign-in after the suspension is lifted follows those settings again.
+
 If you set `registration.displayname_suffix`, a name you send through that
 API should include the suffix when it fits. Omitting it changes the name
 Tuwunel compares. Under `"if_matching"`, updates stop until the names match
