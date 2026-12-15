@@ -420,6 +420,20 @@ lists to both registries. It requires `bundles` to succeed and waits for
 `documents` to finish. A failed Pages deployment blocks delivery. A skipped
 deployment does not.
 
+`bundles` saves the digest of each pushed default image on the runner, keyed
+by registry and architecture. `delivery` builds the lists from those saved
+digests, so a retry of `delivery` rebuilds them without rerunning `bundles`.
+It checks that both registries' lists would contain exactly the expected
+images before it pushes either one. A rerun of a `main` push whose commit is
+no longer the head of `main` pushes its list under the commit SHA instead and
+leaves the rolling `main` tag to the newer run.
+
+After `delivery`, the `images` job attests each pushed image, one at a time,
+by the digest its `containers` job uploaded, and `delivery` attests each
+registry's manifest list.
+The attestations are stored in the registries. A failed Pages deployment skips
+`delivery` but not the image attestations.
+
 | Manifest tag | Applied to |
 |---|---|
 | `main` | `main` branch pushes |

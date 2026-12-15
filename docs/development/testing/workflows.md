@@ -90,8 +90,10 @@ documentation can go live while the GitHub release is still a draft.
 - `release` runs only for version tags when `package` succeeds and `init`
   supplies a `release_url`. It computes checksums for the assets that
   `package` uploaded to the draft, attests the assets and uploads
-  `SHA256SUMS` to the draft.
+  `SHA256SUMS` to the draft. `package` uploads its assets only to a draft
+  release; both jobs stop if the release is not a draft.
 - `publish` calls `publish.yml` to deploy documentation and push container
-  images and manifests for `main` and version tags.
+  images and manifests for `main` and version tags, and attests each image
+  and manifest list.
 
 The maintainer signs `SHA256SUMS` and publishes the GitHub release by hand.
