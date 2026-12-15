@@ -293,10 +293,14 @@ join again.
 > [!WARNING]
 > Meowlnir answers the veto with a 404 when `management_room` is wrong and,
 > under its `auto_route_join_gate`, for any room it does not protect. A 404
-> counts as no answer, so the veto refuses those joins. Draupnir has no
-> `accept_make_join` route, so a Draupnir receiver with
-> `check_all_joins = true` refuses every join; Tuwunel warns about this at
-> startup.
+> counts as no answer, so by default the veto refuses those joins.
+>
+> Draupnir has no `accept_make_join` route, so it never answers the veto. By
+> default, a Draupnir receiver with `check_all_joins = true` therefore refuses
+> every join the veto checks, except joins that arrive as live events from
+> other servers. Tuwunel warns about this at startup. With
+> `fail_open = { accept_make_join = true }`, the receiver refuses none of
+> them and Tuwunel does not warn.
 
 To give Meowlnir a second receiver that only vetoes joins, use the `/auto`
 route with Meowlnir `v0.2601.0` or later. The `auto_route_join_gate` setting
