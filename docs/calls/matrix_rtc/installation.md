@@ -10,6 +10,13 @@ standalone mode.
 - To have Tuwunel issue the tokens instead, read [Native Mode](native.md)
   before you start, since it changes some of the steps below.
 
+> [!IMPORTANT]
+> This guide pins lk-jwt-service to `0.10.1`. Version `0.11.0` removed
+> standalone mode and does not start without the settings in
+> [Application Service Mode](appservice.md). If you followed an earlier
+> version of this guide, your setup uses the `latest` tag: change it to
+> `0.10.1`, or set up application service mode before you update the image.
+
 ## Before you start
 
 You will need:
@@ -59,7 +66,7 @@ services.
    ```yaml
    services:
      matrix-rtc-jwt:
-       image: ghcr.io/element-hq/lk-jwt-service:latest
+       image: ghcr.io/element-hq/lk-jwt-service:0.10.1
        container_name: matrix-rtc-jwt
        environment:
          - LIVEKIT_JWT_BIND=:8081
@@ -302,7 +309,7 @@ here to start the containers.
      -e LIVEKIT_KEY="MRTCKEY" \
      -e LIVEKIT_SECRET="MRTCSECRET" \
      -e LIVEKIT_FULL_ACCESS_HOMESERVERS="yourdomain.com" \
-     ghcr.io/element-hq/lk-jwt-service:latest
+     ghcr.io/element-hq/lk-jwt-service:0.10.1
    ```
 
 2. Start `matrix-rtc-livekit`:

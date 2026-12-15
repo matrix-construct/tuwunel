@@ -420,9 +420,20 @@ the call's room, and that check failed.
 `io.element.msc4502` under `unstable_features`.
 
 **Fix.** For a `404`, upgrade Tuwunel to 2.1.0 or later. Until then, run
-lk-jwt-service in standalone mode: remove the settings and the volume that
-[step 4](appservice.md#set-up-application-service-mode) of the setup added,
-and recreate its container.
+lk-jwt-service `0.10.1` in standalone mode:
+
+1. Remove the settings and the volume that
+   [step 4](appservice.md#set-up-application-service-mode) of the setup
+   added.
+2. Set its image to `ghcr.io/element-hq/lk-jwt-service:0.10.1`.
+3. Set `LIVEKIT_FULL_ACCESS_HOMESERVERS` as in
+   [section 2.1](installation.md#21-create-docker-compose-containers) of
+   the installation guide.
+4. Recreate its container.
+
+Version `0.11.0` and later have no standalone mode and exit at startup
+without the application service settings.
+
 For a `403`, add the scope as in
 [step 2](appservice.md#set-up-application-service-mode) of the setup. If
 you registered with `!admin appservices register` on an earlier release,

@@ -35,8 +35,8 @@ mode. The sections below say when to read another page first.
 
 The [installation guide](matrix_rtc/installation.md) sets up LiveKit and
 lk-jwt-service in its standalone mode. This is the simplest setup, but
-lk-jwt-service has deprecated standalone mode and it never checks room
-membership.
+standalone mode never checks room membership, and lk-jwt-service removed
+it in `0.11.0`. The guide pins `0.10.1`.
 
 ## Native mode
 

@@ -221,5 +221,14 @@ Tuwunel lists custom `rtc_transports` entries first, then its own
 native mode.
 
 `remote_publish_servers` applies only to tokens Tuwunel issues.
-lk-jwt-service decides for its own tokens, by its
-`LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS` setting.
+lk-jwt-service decides for its own tokens. On its own endpoints, these
+users send and every other caller only receives:
+
+- `0.10.x`: users of the servers in `LIVEKIT_FULL_ACCESS_HOMESERVERS`.
+- `0.11.0` and later: users of `LIVEKIT_HS_SERVER_NAME`.
+
+For token requests that other servers send over federation in
+[application service mode](appservice.md), the
+`LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS` setting decides. Versions
+`0.10.0` and `0.10.1` let every server's users send by default; `0.11.0`
+and later let none.

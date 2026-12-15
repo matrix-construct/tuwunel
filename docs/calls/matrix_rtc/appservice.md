@@ -8,9 +8,10 @@ Tuwunel trusts with extra abilities.
 ## Why use it
 
 The [installation guide](installation.md) runs lk-jwt-service in its
-standalone mode, which lk-jwt-service has deprecated. Standalone mode
-never checks room membership. Any user of a full-access homeserver gets a
-token for any room.
+standalone mode. Standalone mode never checks room membership: any user
+of a full-access homeserver gets a token for any room. lk-jwt-service
+removed standalone mode in `0.11.0`, and from that version on the settings
+on this page are required.
 
 In application service mode, with Tuwunel as its only full-access
 homeserver, lk-jwt-service asks Tuwunel whether each caller is joined to
@@ -106,9 +107,12 @@ from another server's lk-jwt-service.
    registration with an unknown scope, an invalid proxy prefix, or a
    prefix another registration already claims.
 
-4. Give lk-jwt-service the same file and name your homeserver. Open
-   `compose.yaml` in your MatrixRTC directory. In the `matrix-rtc-jwt`
-   service, add these settings to `environment`:
+4. Give lk-jwt-service the same file, name your homeserver, and update it
+   to `0.11.0`. Open `compose.yaml` in your MatrixRTC directory and edit
+   the `matrix-rtc-jwt` service. Change `image` to
+   `ghcr.io/element-hq/lk-jwt-service:0.11.0`. Remove the
+   `LIVEKIT_FULL_ACCESS_HOMESERVERS` line. Then add these settings to
+   `environment`:
 
    ```yaml
          - LIVEKIT_AS_REGISTRATION_FILE=/etc/lk-jwt-service/registration.yaml
@@ -122,17 +126,23 @@ from another server's lk-jwt-service.
          - /etc/tuwunel/appservices/lk-jwt-service.yaml:/etc/lk-jwt-service/registration.yaml:ro
    ```
 
-   With plain Docker, add the same settings as
+   With plain Docker, run the image
+   `ghcr.io/element-hq/lk-jwt-service:0.11.0`, drop
+   `-e LIVEKIT_FULL_ACCESS_HOMESERVERS`, and add the same settings as
    `-e LIVEKIT_AS_REGISTRATION_FILE="/etc/lk-jwt-service/registration.yaml"`,
    `-e LIVEKIT_HS_SERVER_NAME="yourdomain.com"` and
    `-v /etc/tuwunel/appservices/lk-jwt-service.yaml:/etc/lk-jwt-service/registration.yaml:ro`.
 
    > [!WARNING]
-   > Keep `LIVEKIT_FULL_ACCESS_HOMESERVERS` set to `yourdomain.com` alone.
-   > lk-jwt-service's own endpoints (`/sfu/get`, `/get_token` and
-   > `/delegate_delayed_leave`) check room membership only while that list
-   > names exactly the server in `LIVEKIT_HS_SERVER_NAME`. lk-jwt-service
-   > logs a warning at startup when the list does not match.
+   > If you stay on lk-jwt-service `0.10.x`, keep
+   > `LIVEKIT_FULL_ACCESS_HOMESERVERS` set to `yourdomain.com` alone.
+   > `0.10.x` checks room membership on its own endpoints (`/sfu/get`,
+   > `/get_token` and `/delegate_delayed_leave`) only while that list names
+   > exactly the server in `LIVEKIT_HS_SERVER_NAME`. It logs a warning at
+   > startup when the list does not match.
+   >
+   > `0.11.0` and later always check room membership and ignore the list.
+   > They log a warning while it is set.
    >
    > For [call tokens requested through Tuwunel](#call-tokens-through-tuwunel),
    > room membership is checked regardless of this list.
