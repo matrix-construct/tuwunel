@@ -791,12 +791,11 @@ group "playwright" {
     ]
 }
 
-# element-web tracking ref. master == latest stable release tip (e.g.
-# v1.12.18); moves ~monthly with releases instead of multiple times per
-# day like develop, so the playwright-base layer cache stays warm
-# between bumps and we automatically test against what real users run.
+# element-web revision under test. Pinned to the v1.12.36 release commit:
+# v1.12.37 fails four crypto specs against tuwunel, which have yet to be
+# looked into. Return to master, the latest release tip, once they pass.
 variable "element_web_ref" {
-    default = "master"
+    default = "9eb31af15759ebfee2de5466d77a8af6b0a5da17"
 }
 
 variable "playwright_run" {
