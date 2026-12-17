@@ -89,13 +89,16 @@ while the normal service is stopped:
 ```bash
 systemctl stop tuwunel
 sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml --restore-backup \
-	--maintenance --execute "users clear-one-time-keys" --execute "server shutdown"
+	--maintenance --execute "users clear-one-time-keys" \
+	--execute "server advance-count" --execute "server shutdown"
 systemctl start tuwunel
 ```
 
 Maintenance mode prevents the temporary process from serving clients. The
 startup commands clear the restored one-time keys, as described in
-[One-time keys after a restore](#one-time-keys-after-a-restore), and shut the
+[One-time keys after a restore](#one-time-keys-after-a-restore), advance the
+restored count, as described in
+[Sync tokens after a restore](#sync-tokens-after-a-restore), and shut the
 process down after the restore completes.
 
 With Docker or Podman, append `--restore-backup` to a one-time container
@@ -187,7 +190,9 @@ checkpoint into a new database directory and point `database_path` to it, or
 replace the old database directory only after preserving it for rollback.
 Restore directory ownership for the service account and restore media
 separately. Clear the restored one-time keys as described in
-[One-time keys after a restore](#one-time-keys-after-a-restore). Then start
+[One-time keys after a restore](#one-time-keys-after-a-restore), and advance
+the restored count as described in
+[Sync tokens after a restore](#sync-tokens-after-a-restore). Then start
 Tuwunel and verify the server before deleting the previous database or source
 checkpoint.
 
@@ -294,8 +299,10 @@ For the simplest database copy, stop Tuwunel and copy the entire
 restored without conversion. Copy the `media/` directory and any external media
 storage providers as part of the same backup set.
 
-After restoring a copy, clear its one-time keys before starting the service,
-as described in [One-time keys after a restore](#one-time-keys-after-a-restore).
+After restoring a copy, clear its one-time keys and advance its count before
+starting the service, as described in
+[One-time keys after a restore](#one-time-keys-after-a-restore) and
+[Sync tokens after a restore](#sync-tokens-after-a-restore).
 
 ## One-time keys after a restore
 
@@ -311,7 +318,8 @@ It clears the keys in the one-time restore process before shutting it down:
 
 ```bash
 sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml --restore-backup \
-	--maintenance --execute "users clear-one-time-keys" --execute "server shutdown"
+	--maintenance --execute "users clear-one-time-keys" \
+	--execute "server advance-count" --execute "server shutdown"
 ```
 
 For a checkpoint or an offline copy, run the same one-time process without
@@ -320,7 +328,8 @@ service:
 
 ```bash
 sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml \
-	--maintenance --execute "users clear-one-time-keys" --execute "server shutdown"
+	--maintenance --execute "users clear-one-time-keys" \
+	--execute "server advance-count" --execute "server shutdown"
 ```
 
 The command reports how many keys it cleared and from how many devices. If
@@ -340,3 +349,39 @@ device that never syncs, such as a dehydrated device, keeps only its fallback
 key until its owner replaces it. A restored fallback key can itself be stale:
 a client that rotated its fallback key after the backup was made no longer
 holds the restored one, and clearing one-time keys does not change that.
+
+## Sync tokens after a restore
+
+Every event, to-device message and key change the server stores is numbered
+by one global count, and the tokens clients sync from are positions in it.
+Restoring a backup takes the count back to the backup's, while devices keep
+the tokens they were issued since. The server would then number new events
+beneath those tokens, and a device that asks for what is newer than its token
+never receives them. To-device messages are lost outright: a device that
+acknowledges a later token deletes the messages numbered before it unread, and
+room keys travel as to-device messages, so a device stops decrypting new
+messages until the count passes its token. Sliding sync answers an unknown
+`pos` with `M_UNKNOWN_POS`, and the client starts a new connection, but the
+to-device extension's token is kept across connections and is not reset.
+
+Advance the count past every token issued before the restore, in the same
+one-time process that clears the one-time keys:
+
+```bash
+sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml \
+	--maintenance --execute "server advance-count" --execute "server shutdown"
+```
+
+Without a value, the command advances the count to the current time in
+milliseconds since the Unix epoch. That is past every token the backup's server
+issued unless it dispatched more than one count per millisecond, on average,
+since its count was last advanced; a count already past it is left as it is.
+A value can be given instead:
+
+```text
+!admin server advance-count 1800000000000
+```
+
+The command reports the count before and after. Messages written between the
+restore and the advance are not recovered by it; run it before the restored
+server serves clients.
