@@ -101,6 +101,15 @@ impl<F: Fn(u64) -> Result + Send + Sync> Counter<F> {
 		})
 	}
 
+	/// Raise the counter so that the next sequence number dispatched is
+	/// greater than `floor`, and return the dispatched value it had before.
+	///
+	/// A counter already at or above `floor` is left as it is. Otherwise
+	/// `floor` is committed as a dispatch commits a number, and the numbers up
+	/// to it are never dispatched. Numbers still pending keep the retirement
+	/// value beneath them, and once they retire it reaches `floor`.
+	pub fn advance(self: &Arc<Self>, floor: u64) -> Result<u64> { self.write().advance(floor) }
+
 	/// Report how long each permit dispatched from now on is held.
 	///
 	/// The observer runs under the counter's lock as each timed permit
@@ -193,6 +202,31 @@ impl<F: Fn(u64) -> Result + Send + Sync> State<F> {
 		let dispatched_at = self.observer.as_ref().map(|_| Instant::now());
 
 		Ok((retired, dispatched, dispatched_at))
+	}
+
+	/// Raise `dispatched` to `floor` when it is below, returning its value
+	/// before.
+	///
+	/// The pending list stays sorted, every pending number being below
+	/// `floor`. With none pending the retirement value moves to `floor` at
+	/// once; otherwise the last of them to retire releases it, as
+	/// [`Self::retire`] releases `dispatched`.
+	fn advance(&mut self, floor: u64) -> Result<u64> {
+		let prev = self.dispatched;
+		if prev >= floor {
+			return Ok(prev);
+		}
+
+		(self.commit)(floor)?;
+		self.dispatched = floor;
+
+		if self.pending.is_empty() {
+			(self.release)(floor)
+				.inspect_err(|error| error!(floor, %error, "Failed to release sequence number."))
+				.ok();
+		}
+
+		Ok(prev)
 	}
 
 	/// Retire the sequence number `id`, reporting how long it was `held` when
