@@ -5,7 +5,7 @@ use ruma::room_id;
 
 use crate::{
 	admin::AdminCommand, debug::DebugCommand, federation::FederationCommand,
-	integrity::IntegrityCommand, media::MediaCommand, query::QueryCommand,
+	integrity::IntegrityCommand, media::MediaCommand, query::QueryCommand, server::ServerCommand,
 };
 
 #[test]
@@ -172,6 +172,28 @@ fn integrity_repair_parse() {
 	assert!(
 		parse_err(&argv).contains("unexpected argument"),
 		"only the exact confirmation flag may confirm"
+	);
+}
+
+#[test]
+fn advance_count_parse() {
+	for (floor, expected) in [(None, None), (Some("1797000000000"), Some(1_797_000_000_000))] {
+		let argv: Vec<_> = ["argv[0] doesn't matter", "server", "advance-count"]
+			.into_iter()
+			.chain(floor)
+			.collect();
+
+		let AdminCommand::Server(ServerCommand::AdvanceCount { floor }) = parse_ok(&argv) else {
+			panic!("{argv:?} must parse as a server advance-count command");
+		};
+
+		assert_eq!(floor, expected, "{argv:?} parsed the wrong floor");
+	}
+
+	assert!(
+		parse_err(&["argv[0] doesn't matter", "server", "advance-count", "-1"])
+			.contains("unexpected argument"),
+		"a negative floor is refused"
 	);
 }
 

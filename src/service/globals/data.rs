@@ -116,6 +116,11 @@ impl Data {
 	#[inline]
 	pub(super) fn current_count(&self) -> u64 { self.counter.current() }
 
+	/// Raises the counter to `floor` when it is below, recording the new value
+	/// as a dispatch records it, and returns the dispatched value before.
+	#[inline]
+	pub(super) fn advance_count(&self, floor: u64) -> Result<u64> { self.counter.advance(floor) }
+
 	#[inline]
 	pub(super) fn count_retired(&self, count: u64) -> bool { self.counter.is_retired(count) }
 

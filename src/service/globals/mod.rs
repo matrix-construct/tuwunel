@@ -116,6 +116,15 @@ impl Service {
 	#[must_use]
 	pub fn current_count(&self) -> u64 { self.db.current_count() }
 
+	/// Raises the sequence counter so that every number dispatched from now on
+	/// is greater than `floor`, and returns the dispatched value before.
+	///
+	/// A counter already at or above `floor` is left as it is. A database
+	/// restored from an older backup has an older counter, while its clients
+	/// still hold tokens issued past it; raised above those tokens, the counter
+	/// numbers new events where the clients look for them.
+	pub fn advance_count(&self, floor: u64) -> Result<u64> { self.db.advance_count(floor) }
+
 	/// Whether the writes of sequence number `count` have retired.
 	///
 	/// Unlike [`Self::current_count`], an older count still pending does not
@@ -220,6 +229,8 @@ pub fn turn_secret(&self) -> Option<Secret> {
 
 #[cfg(test)]
 mod tests {
+	mod restore;
+
 	use ruma::server_name;
 
 	use super::server_user;
