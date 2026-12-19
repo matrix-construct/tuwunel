@@ -40,6 +40,12 @@ to it:
 
 ## Testing your setup
 
+How you test calls depends on what issues the call tokens. Use the first
+section below if lk-jwt-service does, and the second if Tuwunel does itself
+in [native mode](native.md).
+
+### With lk-jwt-service
+
 Test your configuration with the `testmatrix` utility
 [provided by spaetz](https://codeberg.org/spaetz/testmatrix). Install it
 with `pip install testmatrix`, which needs Python and pip.
@@ -56,13 +62,41 @@ testmatrix -u @your-user:yourdomain.com -t YOUR_TOKEN yourdomain.com
 
 The output tells you whether calls are properly set up.
 
-If all tests are successful, you will get credentials that can be used with
+If all tests are successful, you get credentials for
 the [LiveKit Connection Tester](https://livekit.com/webrtc/connection-test).
 Use it to test whether your LiveKit service can route calls.
 
-If any of these tests fail, further information can be found in the container
-logs. Run `docker compose logs --follow` in the directory where your
-`compose.yaml` is located.
+If any of these tests fail, read the container logs. Run
+`docker compose logs --follow` in the directory where your `compose.yaml`
+is located.
+
+### In native mode
+
+Use these checks when Tuwunel issues the call tokens itself
+([native mode](native.md)).
+
+`testmatrix` `0.2.4` tests only lk-jwt-service. It skips the `m.livekit`
+transport and any `livekit` entry without a `livekit_service_url`. On a
+server in native mode it reports that no LiveKit service is configured
+and prints no credentials, even when calls work. Its other checks, such as
+those of `.well-known`, still apply.
+
+If you
+[run both token services](native.md#running-both-token-services), its
+credentials come from lk-jwt-service. Run the checks below as well.
+
+1. Run the
+   [transport check](#clients-report-that-the-server-has-no-matrixrtc-transport)
+   and look for an `m.livekit` entry with your LiveKit `url` in
+   `transports`.
+2. Place a call between two accounts that have both joined the room, and
+   check that each can see and hear the other. Tuwunel gives a token only
+   to a user who has joined the call's Matrix room. If no call starts and
+   token requests get a `502` error, see
+   [Calls fail in native mode with a `502` error](#calls-fail-in-native-mode-with-a-502-error).
+3. If the call starts but no audio or video arrives, work through the
+   media path in
+   [Calls start, but nobody can hear or see anyone](#calls-start-but-nobody-can-hear-or-see-anyone).
 
 ## Calls connect for some clients but not others
 
@@ -334,8 +368,10 @@ In native mode, when every caller is from another server, first
 check that `remote_publish_servers` lists their servers. Without that,
 Tuwunel's tokens let those callers receive but not send
 ([Users from other servers](native.md#users-from-other-servers)). Otherwise,
-run the tests in [Testing your setup](#testing-your-setup), including the
-LiveKit Connection Tester.
+with lk-jwt-service, run the tests in
+[Testing your setup](#with-lk-jwt-service), including the LiveKit
+Connection Tester. In native mode, `testmatrix` gives you no credentials
+for the Connection Tester, so go on to the fix below.
 
 **Fix.** Work through the media path:
 
