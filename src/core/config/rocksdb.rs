@@ -198,8 +198,13 @@ pub struct Rocksdb {
 	/// during shutdown, with an extraordinarily low risk of desynchronizing clients.
 	/// Mode 0 (AbsoluteConsistency) disables all silent rollback. See
 	/// https://github.com/facebook/rocksdb/wiki/WAL-Recovery-Modes for mode details
-	/// and https://tuwunel.chat/troubleshooting.html#database-corruption for recovery
-	/// guidance.
+	/// and https://tuwunel.chat/troubleshooting/rocksdb.html#database-corruption for
+	/// recovery guidance.
+	///
+	/// Modes 0 to 2 behave as described only when `paranoid_file_checks` is true,
+	/// and it is false by default. At the default, modes 0 to 2 skip a corrupted
+	/// record in the write-ahead log (WAL) and keep reading, as mode 3 does. The
+	/// skipped data can include nearby intact records.
 	///
 	/// default: 1
 	/// legacy: rocksdb_recovery_mode

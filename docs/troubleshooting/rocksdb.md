@@ -169,15 +169,25 @@ and no `Opened database.` log message, these steps will not help. See
 > Always create a backup of the database before running any operation. This
 > matters most for steps 3 and above.
 
+> [!NOTE]
+> Steps 0 to 2 work as described only when `rocksdb_paranoid_file_checks` is
+> `true`, and it is `false` by default. With the default, modes 0, 1 and 2 skip
+> a damaged record in a write-ahead log (the journal RocksDB replays at startup)
+> and keep reading, as step 3 does. The skipped data can include intact records
+> near the damage. So a server that starts in step 0 may already have lost
+> records, step 1 can drop more than the most recent record, and step 2 does not
+> stop at the damage.
+
 **0. Start the server with the following options:**
 
 `tuwunel --maintenance -O rocksdb_recovery_mode=0`
 
-This step is a control, not a recovery method. If the server starts, either you
-have no corruption, or the corruption is deep and RocksDB reports it with
-specific corruption errors while the server runs. If you are certain the
-corruption is deep, skip to step 4. Otherwise you are finished, and nothing was
-modified.
+This step is a control, not a recovery method. With
+`rocksdb_paranoid_file_checks` set to `true`, a server that starts means one of
+two things. Either RocksDB found no damage in the write-ahead logs, or the
+corruption is deep and RocksDB reports it with specific corruption errors while
+the server runs. If you are certain the corruption is deep, skip to step 4.
+Otherwise you are finished.
 
 **1. Start the server in Tolerate-Corrupted-Tail-Records mode:**
 
