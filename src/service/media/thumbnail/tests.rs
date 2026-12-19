@@ -15,7 +15,10 @@ use std::{
 };
 
 use futures::{pin_mut, poll};
-use image::{Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+use image::{
+	Frame, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage,
+	codecs::{gif::GifEncoder, jpeg::JpegEncoder},
+};
 use tokio::{
 	runtime::{Builder, Handle},
 	select,
@@ -526,6 +529,45 @@ async fn cancel_queued_request(
 	};
 
 	blocker
+}
+
+#[tokio::test]
+async fn decode_applies_exif_orientation() -> Result {
+	let db_path = database_path("exif-orientation");
+	let services = build_services(&db_path.0).await?;
+
+	let upright = services.media.decode(&landscape_jpeg(None))?;
+	assert_eq!((upright.width(), upright.height()), (4, 2));
+
+	// orientation 6 asks a viewer to turn the stored picture 90 degrees clockwise
+	let rotated = services.media.decode(&landscape_jpeg(Some(6)))?;
+	assert_eq!((rotated.width(), rotated.height()), (2, 4));
+
+	Ok(())
+}
+
+/// A 4x2 JPEG, optionally tagged with an EXIF orientation.
+fn landscape_jpeg(orientation: Option<u8>) -> Vec<u8> {
+	let buffer = RgbImage::from_pixel(4, 2, Rgb([255, 0, 0]));
+	let mut content = Vec::new();
+	let mut encoder = JpegEncoder::new(&mut content);
+
+	if let Some(orientation) = orientation {
+		// a little-endian TIFF header whose one IFD holds the orientation tag
+		// (0x0112, SHORT, one value) with the value at offset 18
+		let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+		exif[18] = orientation;
+
+		encoder
+			.set_exif_metadata(exif)
+			.expect("the JPEG encoder takes EXIF");
+	}
+
+	encoder
+		.write_image(buffer.as_raw(), 4, 2, image::ExtendedColorType::Rgb8)
+		.expect("test picture encodes");
+
+	content
 }
 
 fn database_path(name: &str) -> DatabasePath {
