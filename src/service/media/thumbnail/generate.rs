@@ -2,7 +2,10 @@
 
 use std::{cmp::min, io::Cursor};
 
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops::FilterType};
+use image::{
+	DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType,
+	metadata::Orientation,
+};
 use ruma::{
 	Mxc,
 	http_headers::{ContentDisposition, ContentDispositionType},
@@ -311,9 +314,32 @@ pub(super) fn decode(&self, bytes: &[u8]) -> Result<DynamicImage> {
 		return Err!(debug_warn!(%width, %height, "Picture is past the {budget} pixel budget."));
 	}
 
-	limited_reader(bytes, budget)?
-		.decode()
-		.map_err(|error| err!(debug_warn!(?error, "Failed to decode picture.")))
+	let decode_failed = |error| err!(debug_warn!(?error, "Failed to decode picture."));
+	let mut decoder = limited_reader(bytes, budget)?
+		.into_decoder()
+		.map_err(decode_failed)?;
+
+	// a camera records how it was held in the EXIF orientation rather than
+	// rotating the pixels, and the PNG encoded from this raster carries no EXIF,
+	// so the rotation is applied here or the thumbnail is shown sideways; an
+	// orientation that will not read leaves the picture as it is stored
+	let orientation = decoder
+		.orientation()
+		.unwrap_or(Orientation::NoTransforms);
+
+	// the same allocation check `ImageReader::decode` makes before decoding
+	let mut limits = decoder_limits(budget);
+	limits
+		.reserve(decoder.total_bytes())
+		.map_err(decode_failed)?;
+	decoder
+		.set_limits(limits)
+		.map_err(decode_failed)?;
+
+	let mut image = DynamicImage::from_decoder(decoder).map_err(decode_failed)?;
+	image.apply_orientation(orientation);
+
+	Ok(image)
 }
 
 /// Creates an image reader with the configured allocation limit.
