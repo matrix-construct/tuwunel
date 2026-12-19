@@ -38,8 +38,10 @@ tag, read `rust-version` in its `Cargo.toml`.
 
 ### 1.8.1 through 2.1.0: from -current
 
-From 1.8.1 through 2.1.0 the workspace declares `rust-version = "1.95.0"` and
-means it:
+From 1.8.1 through 2.1.0 the workspace declares `rust-version = "1.95.0"`. From
+1.8.3 the source also uses features first stabilized in 1.95.0, so an older
+compiler rejects the code as well as the manifest. Releases 1.8.3 through 1.9.3
+use `if let` match guards and fail like this:
 
 ```
 error[E0658]: `if let` guards are experimental
@@ -48,7 +50,7 @@ error[E0658]: `if let` guards are experimental
 116 |         | None if let Some(pos) = dest.as_str().find(':') =>
 ```
 
-`if let` match guards were stabilized in 1.95.0. `cargo build
+Releases 1.9.1 through 2.1.0 use the `cfg_select!` macro. `cargo build
 --ignore-rust-version` skips the manifest check but not the compiler, so it does
 not help here.
 
