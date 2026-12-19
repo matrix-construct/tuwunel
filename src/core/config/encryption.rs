@@ -17,9 +17,13 @@ use super::true_fn;
 /// enables it on its own; clients decide per room.
 ///
 /// Tips:
-/// - `enabled_by_default_for_room_type` ignores `is_direct`: `invite`
-///   applies to every room created with a private preset, DM or not,
-///   including a non-public room created without a preset.
+/// - `enabled_by_default_for_room_type` ignores `is_direct` and the join
+///   rule: `invite` applies to every room created with the `private_chat`
+///   or `trusted_private_chat` preset, DM or not. A client that sends no
+///   preset gets `private_chat` unless it asks to list the room in the
+///   public directory (`visibility` set to `public`). A client can also set
+///   a public join rule when it creates the room, so a room anyone can join
+///   may still be encrypted.
 /// - `allow = false` also stops local users from sending encrypted messages
 ///   in rooms that are already encrypted.
 #[expect(rustdoc::broken_intra_doc_links, rustdoc::bare_urls)]
