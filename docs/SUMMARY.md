@@ -75,6 +75,7 @@
 
 - [Backup and Recovery](backups.md)
 - [Maintenance](maintenance.md)
+  - [Short ID Repair](maintenance/short-id-repair.md)
 - [Troubleshooting](troubleshooting.md)
   - [Tuwunel and Matrix](troubleshooting/matrix.md)
   - [DNS](troubleshooting/dns.md)

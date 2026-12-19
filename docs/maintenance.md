@@ -198,6 +198,15 @@ without the confirmation flag, on a database it cannot write, or for a
 check whose repair step is not safe to run twice. It gives the reason
 when it refuses.
 
+### Short ID repair
+
+On the first start on 1.9.4 or later, the server checks the database's short
+ids once. On some databases it then runs a longer repair that delays startup.
+The [Short ID Repair](maintenance/short-id-repair.md) page covers which
+databases run it, what it logs, and what it leaves behind. The `short-ids`
+integrity check reports what the repair left, but you cannot schedule its repair
+with the command above.
+
 ### Backups
 
 Database backup, checkpoint, and restore procedures are documented on the
