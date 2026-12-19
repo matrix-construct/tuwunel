@@ -600,17 +600,24 @@ pub struct RefreshToken {
 	#[serde(default = "true_fn")]
 	pub idle_only: bool,
 
-	/// Removes the device on refresh-token expiry instead of soft-logging out.
+	/// Removes the device on refresh-token expiry.
 	///
-	/// When false, as by default, expiry returns `M_UNKNOWN_TOKEN` with
-	/// `soft_logout: true`, allowing the client to retain E2EE keys and local
-	/// state and reauthenticate on the same device. When true, expiry
-	/// invalidates the access token, deletes the device record, and signals
-	/// `soft_logout: false`; the next session uses a new device and cannot
-	/// recover E2EE history from local state alone, trading usability for the
-	/// [CWE-613](https://cwe.mitre.org/data/definitions/613.html) guarantee.
-	/// Tokens issued with zero TTL do not expire, and changing the current TTL
-	/// does not remove an already stored expiry.
+	/// Expiry takes effect when the client next presents the expired refresh
+	/// token. When false, as by default, that removes only the refresh token,
+	/// so the client can retain E2EE keys and local state and reauthenticate on
+	/// the same device. When true, it also invalidates the access token and
+	/// deletes the device record; the next session uses a new device and
+	/// cannot recover E2EE history from local state alone, trading usability
+	/// for the [CWE-613](https://cwe.mitre.org/data/definitions/613.html)
+	/// guarantee. Tokens issued with zero TTL do not expire, and changing the
+	/// current TTL does not remove an already stored expiry.
+	///
+	/// An expired token sent to `POST /_matrix/client/v3/refresh` is refused
+	/// with `M_UNKNOWN_TOKEN`. The error carries `soft_logout: true` only when
+	/// the device is kept, and a client reads that as permission to log in
+	/// again on the same device. The OAuth token endpoint answers
+	/// `400 invalid_grant` under either setting and sends no `soft_logout`
+	/// field.
 	///
 	/// reloadable: yes
 	/// default: false
