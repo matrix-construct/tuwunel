@@ -472,10 +472,13 @@ are warned about. The module's sample line
 
 A configuration with a `[global.antispam.meowlnir]` or
 `[global.antispam.draupnir]` table loads as it is, unless its `base_url` has a
-query or a fragment (including a bare trailing `?` or `#`), which fails the
-load and must be removed. `secret` is read as
-`authorization`, and `check_all_joins = true` keeps its meaning: every join is
-checked, and refused while the bot cannot be reached.
+query or a fragment (including a bare trailing `?` or `#`). That fails the
+load, so remove it. `secret` is read as `authorization`.
+
+`check_all_joins = true` keeps its meaning: the [join veto](#the-join-veto)
+checks every join and refuses it while the bot cannot be reached. The
+exception is a join that arrives as a live event from another server, which
+goes ahead.
 
 What changes:
 
@@ -486,9 +489,10 @@ What changes:
 - A Draupnir `base_url` that carried a reverse-proxy path must now be the full
   callback prefix. A Meowlnir one keeps working.
 - A table left in place from before now takes effect. Remove any whose bot is
-  gone: a Draupnir table pointing at a bot that no longer answers refuses every
-  invite sent or received by a user who is not an admin, and a Meowlnir one
-  every invite from another server.
+  gone. By default, a Draupnir table pointing at a bot that no longer answers
+  refuses every invite sent by a local user who is not an admin, and every
+  invite from another server. A Meowlnir one refuses every invite from another
+  server.
 
 ## Limits
 
