@@ -219,6 +219,39 @@ TUWUNEL_MEDIA__STORAGE_PROVIDERS='["media", "media_on_s3"]'
 TUWUNEL_MEDIA__STORE_ON_PROVIDERS='["media_on_s3"]'
 ```
 
+## Expiring old media
+
+Do not set an expiration (lifecycle) rule on a bucket that holds Tuwunel's
+media. Tuwunel names each object by a hash and sets no tags on it, so a rule
+cannot tell a user or room avatar from any other file.
+
+Tuwunel does not notice when an object disappears. The database keeps its
+record of the file, and requests for it answer 404. What you lose depends on
+the file:
+
+- A local upload is lost for good.
+- Remote media that was already cached is not downloaded again from its
+  origin server.
+
+To make Tuwunel download a lost remote file again, delete its record in the
+admin room. Run `!admin media delete --mxc <mxc_uri>` for one file, or
+`!admin media delete-all-from-server <server_name>` for every record from one
+server (see [Media management](management.md)). The next request fetches the
+file again.
+
+To expire old media, have Tuwunel delete it. A scheduled job can call the two
+endpoints below with an admin's access token. Both take `before_ts`, a Unix
+time in milliseconds, and compare it with the object's modification time in
+storage. Both skip media whose object is already missing.
+
+- `POST /_synapse/admin/v1/media/delete?before_ts=<ms>` permanently deletes
+  local uploads. By default it keeps every room's avatar and each local
+  user's current avatar. The exceptions are accounts with no password at all,
+  such as the users an appservice registers for a bridge, and guests. It
+  deletes their avatars.
+- `POST /_synapse/admin/v1/purge_media_cache?before_ts=<ms>` deletes cached
+  remote media. Tuwunel downloads it again when someone requests it.
+
 ## Migrating to a new storage provider
 
 To migrate from local storage to S3 (or between any two providers) without
@@ -362,10 +395,14 @@ verifying provider state.
 
 ## Startup checks
 
-These options control what Tuwunel verifies about stored media at startup.
+These options in the `[global.media]` section control what Tuwunel verifies
+about stored media at startup. The scan reads only `<database_path>/media`,
+where the implicit `media` provider keeps its files, whatever providers you
+configure. The former top-level names `media_startup_check`,
+`prune_missing_media` and `media_compat_file_link` are still accepted.
 
 | Option | Default | Description |
 |---|---|---|
-| `media_startup_check` | `true` | Scan the media directory at startup. Removes database entries for files that no longer exist on disk (when `prune_missing_media` is enabled), and upgrades Conduit-era symlinks (when `media_compat_file_link` is enabled). Disable if startup is slow due to a large media directory and neither check applies to you. |
-| `prune_missing_media` | `false` | During the startup scan, delete database metadata for any media file that is missing from disk. **Caution:** if the storage directory is temporarily inaccessible or miss-mounted, this will permanently destroy metadata for all affected files. |
-| `media_compat_file_link` | `false` | Create Conduit-compatible symlinks alongside Tuwunel's media files. Only needed if you intend to switch back to Conduit. Requires `media_startup_check = true` to take effect. |
+| `startup_check` | `true` | Scan `<database_path>/media` at startup. Removes database entries for files that no longer exist there (when `prune_missing` is enabled), and upgrades Conduit-era symlinks (when `compat_file_link` is enabled). Disable if startup is slow due to a large media directory and neither check applies to you. |
+| `prune_missing` | `false` | During the startup scan, delete database metadata for any media file that is missing from `<database_path>/media`. **Do not enable it if your media is stored anywhere else**, such as in an S3 or GCS bucket or under a local provider with another `base_path`: it would delete the metadata of every file not in that directory. **Caution:** if the directory is temporarily inaccessible or miss-mounted, this will permanently destroy metadata for all affected files. |
+| `compat_file_link` | `false` | Create Conduit-compatible symlinks alongside Tuwunel's media files. Only needed if you intend to switch back to Conduit. Requires `startup_check = true` to take effect. |
