@@ -564,11 +564,7 @@ pub(crate) async fn sso_callback_route(
 		warn!(%old, %error, "previous OAuth session was kept");
 	}
 
-	if !services.users.is_active_local(&user_id).await {
-		return Err!(Request(UserDeactivated("This user has been deactivated.")));
-	}
-
-	services.users.locked_check(&user_id).await?;
+	validate_account(&services, &user_id, idp_id).await?;
 
 	let cookie = grant_session_removal_cookie(&provider)
 		.to_string()
@@ -694,6 +690,20 @@ fn chain_next_idp_id(services: &Services, idp_id: &str) -> Option<String> {
 		.nth(1)
 		.map(IdentityProvider::id)
 		.map(ToOwned::to_owned)
+}
+
+/// Refuse the sign-in when the account it reached is deactivated or locked.
+///
+/// The refusal of a deactivated account is logged, since the client's error
+/// alone leaves the server's log no trace of which account the sign-in reached.
+async fn validate_account(services: &Services, user_id: &UserId, idp_id: &str) -> Result {
+	if !services.users.is_active_local(user_id).await {
+		info!(%user_id, %idp_id, "Refused a provider sign-in to a deactivated account.");
+
+		return Err!(Request(UserDeactivated("This user has been deactivated.")));
+	}
+
+	services.users.locked_check(user_id).await
 }
 
 fn grant_session_removal_cookie(provider: &Provider) -> Cookie<'_> {
