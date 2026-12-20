@@ -270,6 +270,26 @@ running). If it still uses the old address, wait: the cached answer
 expires within a day, and the first call after that may still use it once
 while the client refreshes.
 
+**Element Web in native mode.** An Element Web too old for
+[native mode](native.md) can fail every call with the same error, while
+the same account can call from app.element.io. The browser may request
+`/sfu/get` from the Element Web host itself. Element Web has its own
+built-in Element Call, so the Element Web version decides; the
+[client table](native.md) lists which releases can use native mode.
+Find the version in the "Help & About" section of Element Web's settings.
+A distribution package can be months behind the latest release.
+
+Update Element Web to `1.12.37` or later. Element Web `1.12.34` to
+`1.12.36` also work, with the `livekit` entry from
+[native mode step 2](native.md#set-up-native-mode). If you cannot update
+it, run lk-jwt-service beside native mode, as in
+[Running both token services](native.md#running-both-token-services).
+Element Web `1.12.27` and earlier use the first entry in `.well-known`,
+whatever it is, so put the lk-jwt-service entry first, as the
+[Cinny fix](#cinny-cannot-make-calls-on-a-server-in-native-mode)
+describes. Do not set a `livekit_service_url` that points to LiveKit:
+that field is only for lk-jwt-service.
+
 ## Docker bridge addresses advertised as candidates
 
 **Symptom.** Calls fail to connect, and the LiveKit container log shows
