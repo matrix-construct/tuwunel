@@ -362,8 +362,8 @@ identifier that every OIDC provider is required to maintain. Listing it in
 Marking the provider as trusted then inverts Tuwunel's normal logic: instead
 of registering a new account when it finds no existing match, it looks for an
 existing Matrix account whose localpart equals the `sub` value and grants
-access to it. The result is that logging in through the provider seamlessly
-picks up the user's existing account. A localpart an appservice reserves is
+access to it. Logging in through the provider then picks up the user's
+existing account. A localpart an appservice reserves is
 never matched this way, though an identity already linked to such an account
 still signs in to it:
 
@@ -379,9 +379,14 @@ userid_claims = ["sub"]
 For this to work, the `sub` value the provider returns for each user must
 match that user's Matrix localpart exactly. If your provider allows you to
 set `sub` to an arbitrary value, aligning it with the Matrix localpart is
-the cleanest path. If it does not — for example, if `sub` is an opaque UUID
-— you can use a different claim (such as `preferred_username`) as the match
+the cleanest path. If it does not (for example, if `sub` is an opaque UUID),
+you can use a different claim (such as `preferred_username`) as the match
 key, or pre-register the link with the admin command described below.
+
+Trust decides only how a provider identity is matched to an account the first
+time it signs in. An identity that has signed in before stays linked to the
+account it reached, whatever `trusted` or `userid_claims` say later; see
+[Moving a provider identity to another account](#moving-a-provider-identity-to-another-account).
 
 **Only ever set `trusted = true` for identity providers you self-host and
 fully control.** In trusted mode, anyone who can present a matching provider
@@ -403,8 +408,7 @@ the sign-in can use it, the accounts are linked and the approval is consumed,
 unless that provider identity is already linked to an account.
 
 ```
-!admin query oauth associate <provider_id> @alice:example.com \
-  --claim sub=550e8400-e29b-41d4-a716-446655440000
+!admin query oauth associate <provider_id> @alice:example.com --claim sub=550e8400-e29b-41d4-a716-446655440000
 ```
 
 Specify whichever claims uniquely identify the user on that provider. `sub`
@@ -412,7 +416,7 @@ is the most reliable because every OIDC provider guarantees it is stable and
 unique per user. An approval can name `sub`, `preferred_username`, `username`,
 `nickname`, `name`, `given_name`, `family_name`, `email`, `avatar_url` and
 `picture`. The command refuses any other claim, such as `email_verified` or
-`login`, which no sign-in can match, before `--force` deletes any session.
+`login`, which no sign-in can match, before `--force` unlinks anything.
 
 An approval that names an `email` claim works only when the provider vouches
 for the address, by the same rule that decides whether a [new account takes
@@ -421,8 +425,10 @@ approval stays. The value must equal what the provider sends, letter case
 included. If your provider does not vouch for addresses, approve on `sub`
 instead.
 
-Running the command again for the same user and provider replaces the earlier
-approval.
+A new approval for the same user and provider replaces the earlier one. If a
+run records no approval, the earlier one stays. That happens when the command
+is refused, and when the identity its `sub` claim names is already linked to
+that user.
 
 A user can change some claims at the provider, such as `preferred_username`,
 `username`, `nickname` and `name`. Do not use them as an approval's only
@@ -439,7 +445,9 @@ Tuwunel picks the account for a sign-in from the first of these that applies:
    chosen before it. Its identity is then linked to that account, even if it
    was linked to another one. The sequence moves forward from the provider it
    started at, in [provider order](#multiple-providers).
-2. An identity that is already linked keeps its account.
+2. An identity that is already linked keeps its account, even a deactivated
+   one; see
+   [Moving a provider identity to another account](#moving-a-provider-identity-to-another-account).
 3. A pending approval that matches the sign-in.
 4. Otherwise, the provider's claims, as described in
    [How Tuwunel derives Matrix user IDs from claims](#how-tuwunel-derives-matrix-user-ids-from-claims).
@@ -463,6 +471,89 @@ After a supported database migration, stored provider mappings can be adopted
 in bulk from the source database. This one-time procedure has additional safety
 requirements and must be completed before migrated users sign in. See
 [Migrating Databases](migrating.md).
+
+### Moving a provider identity to another account
+
+Read this section if a user signed in through a provider and landed in the
+wrong account, usually a new one. That happens when the first sign-in came
+before the provider was trusted or before `userid_claims` was set, so Tuwunel
+created an account instead of reaching the user's existing one.
+
+The first sign-in links the provider identity to the account it reached. Every
+later sign-in by that identity goes to the same account, unless it follows
+another provider in a sequence (the first case in the
+[account order](#admin-approved-association-for-untrusted-providers)).
+Changing `trusted` or `userid_claims` does not move it, and neither does an
+approval. Deactivating the account does not unlink the identity either. Its
+sign-ins are refused with `M_USER_DEACTIVATED`, so a deactivated user cannot
+sign straight back in.
+
+#### Move the identity with an approval
+
+Approve the account the identity should have, on the identity's `sub` claim,
+with `--force`:
+
+```
+!admin query oauth associate <provider_id> @alice:example.com --claim sub=550e8400-e29b-41d4-a716-446655440000 --force
+```
+
+With `--force`, the command records the approval and then unlinks the identity
+from the account it is linked to. The identity's next sign-in through
+`<provider_id>` then reaches the approval, which links it to
+`@alice:example.com`. If that sign-in follows another provider in a sequence,
+the sequence picks the account first (see the
+[account order](#admin-approved-association-for-untrusted-providers)).
+
+An approval belongs to the provider it names, but a link belongs to the
+provider's issuer. If several providers share an issuer, a sign-in through one
+of the others cannot use this approval. It makes its own link, and that link
+then decides sign-ins through `<provider_id>` too. Have the user sign in
+through `<provider_id>`.
+
+Without `--force`, the command names the account the identity is linked to,
+says whether that account is deactivated, and changes nothing. If the identity
+is already linked to `@alice:example.com`, the command says so and records
+nothing, so an earlier approval for that account stays as it was.
+
+To find the identity's `sub`, run `!admin query oauth show-user @old:example.com`
+for the account it is linked to now. Each provider session that completed a
+sign-in shows the `sub` it signed in with and its session ID. A session left by
+an unfinished sign-in through a sequence of providers shows no `sub`, and has
+no identity to move.
+
+You can run `associate` without a `sub` claim, but it unlinks nothing, even
+with `--force`. It reports the linked identities that presented those claims at
+their last sign-in, with their `sub`. It also records an approval on those
+claims, which any unlinked identity presenting them can use. Use `show-user`
+instead.
+
+#### Remove the link instead
+
+You can remove the link and let the next sign-in be decided like a first one.
+
+- `!admin query oauth delete <session_id> --force` removes the link that
+  session ID names. Get the ID from `show-user`.
+- `!admin query oauth delete @old:example.com --force` removes every provider
+  link listed for the old account and withdraws its pending approvals.
+
+An identity adopted from a migrated database is listed under its account only
+after it has signed in. Remove such a link by the session ID that `associate`
+names.
+
+A first sign-in takes its account by the
+[account order](#admin-approved-association-for-untrusted-providers): a sequence
+of providers or a pending approval that matches it comes first, and otherwise
+the provider's claims decide, as
+[How Tuwunel derives Matrix user IDs from claims](#how-tuwunel-derives-matrix-user-ids-from-claims)
+describes. A trusted provider whose claims name an existing account therefore
+signs the identity in to that account, unless an approval for another account
+matches the sign-in first.
+
+> [!WARNING]
+> Have the user sign in soon after either step. An approval lapses after 24
+> hours and at a restart. An unlinked identity without an approval is matched by
+> its claims like a new one, and under an untrusted provider that can link it
+> back to the account it was first given.
 
 ### How Tuwunel derives Matrix user IDs from claims
 
@@ -614,7 +705,7 @@ These admin room commands help manage OAuth state:
 | `!admin query oauth list-sessions [--user @user:example.com]` | List `session_id`, optionally filtered by user. |
 | `!admin query oauth show-provider <provider_id>` | Show the active configuration for a provider. |
 | `!admin query oauth show-user @user:example.com` | Show OAuth sessions for a user. |
-| `!admin query oauth associate <provider_id> @user:example.com --claim key=value` | Associate an existing Matrix account with future OAuth claims from a provider. Useful for onboarding existing users to SSO. A key is one of `sub`, `preferred_username`, `username`, `nickname`, `name`, `given_name`, `family_name`, `email`, `avatar_url` or `picture` ([details](#admin-approved-association-for-untrusted-providers)). |
+| `!admin query oauth associate <provider_id> @user:example.com --claim key=value` | Associate an existing Matrix account with future OAuth claims from a provider. Useful for onboarding existing users to SSO. A key is one of `sub`, `preferred_username`, `username`, `nickname`, `name`, `given_name`, `family_name`, `email`, `avatar_url` or `picture` ([details](#admin-approved-association-for-untrusted-providers)). With a `sub` claim and the `force` option, it records the approval and then unlinks that identity from the account it is linked to ([details](#moving-a-provider-identity-to-another-account)). |
 | `!admin query oauth adopt <provider_id>` | Adopt stored provider mappings in bulk after a supported database migration. See [Migrating Databases](migrating.md). |
 | `!admin query oauth revoke <session_id\|@user:example.com>` | Revoke tokens for a session or all sessions of a user. |
 | `!admin query oauth delete <session_id\|@user:example.com>` | Remove OAuth state entirely (destructive). Given a user, it also withdraws their pending approvals. Requires the `force` option. |
