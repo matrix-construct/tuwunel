@@ -87,7 +87,7 @@ pub struct Authentication {
 	/// Use it for troubleshooting such as recovering or recreating the admin
 	/// room or inviting yourself back. Other recovery methods are described in
 	/// the [admin-room troubleshooting
-	/// guide](https://tuwunel.chat/troubleshooting.html#lost-access-to-admin-room).
+	/// guide](https://tuwunel.chat/troubleshooting/matrix.html#lost-access-to-admin-room).
 	/// Unsetting this password logs out all sessions for security.
 	///
 	/// example: "F670$2CP@Hw8mG7RY1$%!#Ic7YA"

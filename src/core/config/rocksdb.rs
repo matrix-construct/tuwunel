@@ -246,8 +246,8 @@ pub struct Rocksdb {
 	/// especially for errors containing SST after startup; if startup fails, try
 	/// recovery mode first. Back up the database directory before running repair.
 	/// Disable repair mode and restart the server after repair finishes. See
-	/// https://tuwunel.chat/troubleshooting.html#database-corruption for recovery
-	/// details.
+	/// https://tuwunel.chat/troubleshooting/rocksdb.html#database-corruption for
+	/// recovery details.
 	///
 	/// legacy: rocksdb_repair
 	#[serde(default)]

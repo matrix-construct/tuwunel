@@ -175,7 +175,7 @@ pub struct Dns {
 
 	/// Queries configured nameservers using only TCP instead of UDP, as some
 	/// container deployments require (see [DNS
-	/// troubleshooting](https://tuwunel.chat/troubleshooting.html#potential-dns-issues-when-using-docker)).
+	/// troubleshooting](https://tuwunel.chat/troubleshooting/dns.html#potential-dns-issues-when-using-docker)).
 	///
 	/// legacy: query_over_tcp_only
 	#[serde(default)]

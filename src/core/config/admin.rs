@@ -25,7 +25,7 @@ use super::{OwnedRoomOrAliasId, ServerUserLocalpart, true_fn};
 /// - To regain admin access, start the server once with
 ///   `--execute "users make-user-admin <username>"`, or run that command in
 ///   the console. See
-///   <https://tuwunel.chat/troubleshooting.html#lost-access-to-admin-room>.
+///   <https://tuwunel.chat/troubleshooting/matrix.html#lost-access-to-admin-room>.
 #[expect(rustdoc::broken_intra_doc_links, rustdoc::bare_urls)]
 #[derive(Clone, Debug, Deserialize)]
 #[config_example_generator(

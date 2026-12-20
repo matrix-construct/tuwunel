@@ -167,7 +167,7 @@
 # - To regain admin access, start the server once with
 #   `--execute "users make-user-admin <username>"`, or run that command in
 #   the console. See
-#   <https://tuwunel.chat/troubleshooting.html#lost-access-to-admin-room>.
+#   <https://tuwunel.chat/troubleshooting/matrix.html#lost-access-to-admin-room>.
 #
 #[global.admin]
 
@@ -708,7 +708,7 @@
 # Use it for troubleshooting such as recovering or recreating the admin
 # room or inviting yourself back. Other recovery methods are described in
 # the [admin-room troubleshooting
-# guide](https://tuwunel.chat/troubleshooting.html#lost-access-to-admin-room).
+# guide](https://tuwunel.chat/troubleshooting/matrix.html#lost-access-to-admin-room).
 # Unsetting this password logs out all sessions for security.
 #
 # example: "F670$2CP@Hw8mG7RY1$%!#Ic7YA"
@@ -3917,7 +3917,7 @@
 
 # Queries configured nameservers using only TCP instead of UDP, as some
 # container deployments require (see [DNS
-# troubleshooting](https://tuwunel.chat/troubleshooting.html#potential-dns-issues-when-using-docker)).
+# troubleshooting](https://tuwunel.chat/troubleshooting/dns.html#potential-dns-issues-when-using-docker)).
 #
 #query_over_tcp_only = false
 
@@ -5113,8 +5113,8 @@
 # especially for errors containing SST after startup; if startup fails, try
 # recovery mode first. Back up the database directory before running repair.
 # Disable repair mode and restart the server after repair finishes. See
-# https://tuwunel.chat/troubleshooting.html#database-corruption for recovery
-# details.
+# https://tuwunel.chat/troubleshooting/rocksdb.html#database-corruption for
+# recovery details.
 #
 #repair = false
 
