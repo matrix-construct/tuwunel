@@ -49,8 +49,11 @@ pub(crate) enum OauthCommand {
 		#[arg(long, required = true)]
 		claim: Vec<String>,
 
-		/// Replace existing committed SSO sessions before recording the claim;
-		/// without it, associate refuses when committed sessions exist.
+		/// After recording the claim, unlink the identity a `sub` claim names
+		/// from another account.
+		///
+		/// Without this flag, associate refuses while that identity is linked
+		/// to another account.
 		#[arg(long)]
 		force: bool,
 	},

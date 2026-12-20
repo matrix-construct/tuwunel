@@ -18,6 +18,8 @@ mod jwt;
 
 #[path = "sso_fallback_account/approvals.rs"]
 mod approvals;
+#[path = "admin/reply.rs"]
+mod reply;
 mod sso;
 
 use std::{collections::HashMap, net::TcpListener, pin::pin, sync::Mutex, time::Duration};
@@ -59,7 +61,7 @@ use tuwunel_service::{
 
 use self::{
 	admin::{accepted, refused},
-	approvals::{associations, vouched_addresses},
+	approvals::{associations, linked_elsewhere, vouched_addresses},
 	appservice::{Bridge, register_appservice, register_appservice_with_exclusivity},
 	fixture::boot,
 	jwt::sign,
@@ -111,7 +113,8 @@ static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// sign-in skips the usernames an appservice reserves, local policy forbids,
 /// strict syntax rejects or another server owns. Last, an admin's approval links
 /// only the first identity it matches. One naming an email address also needs
-/// the provider to vouch for that address.
+/// the provider to vouch for that address. An identity linked to a deactivated
+/// account reaches an approval only once the admin unlinks it.
 #[test]
 fn sso_fallback_account() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -152,11 +155,12 @@ fn sso_fallback_account() -> Result {
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
-		// One link for three steps: in debug builds each link adds a chain-sized frame.
+		// One link for four steps: in debug builds each link adds a chain-sized frame.
 		let last_steps = || {
 			skipped_usernames(services, base, &client)
 				.and_then(|()| associations(services, base, &client))
 				.and_then(|()| vouched_addresses(services, base, &client))
+				.and_then(|()| linked_elsewhere(services, base, &client))
 		};
 
 		let serve = serve_provider(listener, issuer);
@@ -323,7 +327,7 @@ async fn exercise(services: &Services, base: &str, client: &Client) -> Result {
 		.await?;
 
 	let associate = format!("query oauth associate {IDP} {account} --claim sub=carol --force");
-	let refusal = refused(services, &associate, "could not be read and were kept").await;
+	let refusal = refused(services, &associate, "invalid utf-8").await;
 	let pending = services
 		.oauth
 		.sessions

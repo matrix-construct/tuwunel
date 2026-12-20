@@ -1,13 +1,13 @@
-use futures::StreamExt;
-use ruma::OwnedUserId;
+use futures::{StreamExt, TryFutureExt, TryStreamExt};
+use ruma::{OwnedUserId, UserId};
 use tuwunel_core::{
-	Err, Result, apply, err,
+	Err, Result, apply, err, implement,
 	itertools::Itertools,
-	utils::{BoolExt, stream::ReadyExt},
+	utils::{OptionExt, stream::WidebandExt},
 };
 use tuwunel_service::oauth::{
-	UserInfo,
-	sessions::association::{Claims, PENDING_TTL_HOURS},
+	Provider, Session, UserInfo,
+	sessions::association::{Claims, Linked, PENDING_TTL_HOURS},
 };
 
 use crate::admin_command;
@@ -55,37 +55,47 @@ pub(super) async fn oauth_associate(
 		.map_ok(apply!(2, ToOwned::to_owned))
 		.collect::<Result<Claims>>()?;
 
-	let committed = self
-		.services
-		.oauth
-		.user_sessions(&user_id)
-		.ready_filter_map(Result::ok)
-		.count()
-		.await;
+	let id = provider.id();
+	let sub = claim.get("sub");
+	let named = sub.is_some();
+	let linked = sub
+		.try_map_async(|sub| {
+			self.services
+				.oauth
+				.sessions
+				.linked_identity(&provider, sub)
+		})
+		.map_ok(Option::flatten)
+		.await?;
 
-	if committed > 0 && !force {
+	if let Some(linked) = &linked
+		&& linked.user_id == user_id
+	{
+		return writeln!(
+			self,
+			"The identity these claims name on provider {id} is already linked to {user_id}, so \
+			 its sign-in lands there; no approval was added."
+		)
+		.await;
+	}
+
+	if let Some(Linked { user_id: from, session, .. }) = &linked
+		&& !force
+	{
+		let state = self.account_state(from).await;
+		let sess_id = sess_id(session);
+
 		return Err!(
-			"{user_id} already has {committed} committed OAuth session(s); the pending claim \
-			 would be shadowed at login. Re-run with --force to replace existing sessions, or \
-			 run `query oauth delete {user_id} --force` first."
+			"The identity these claims name on provider {id} is linked to {from} ({state}, \
+			 session {sess_id}), so its sign-in lands there and never reaches an approval. \
+			 Re-run with --force to unlink it, or run `query oauth delete {sess_id} --force` \
+			 first."
 		);
 	}
 
-	let deletions = committed
-		.gt(&0)
-		.then_async(|| self.services.oauth.delete_user_sessions(&user_id))
-		.await
-		.transpose()?
-		.unwrap_or_default();
-
-	// A session the delete kept would shadow the claim at login.
-	if deletions.unreadable > 0 {
-		return Err!(
-			"Deleted {} of {user_id}'s OAuth session(s), but {} could not be read and were \
-			 kept; see the log. The pending association was not added.",
-			deletions.deleted(),
-			deletions.unreadable,
-		);
+	if !named {
+		self.linked_claimants(&provider, &claim, &user_id)
+			.await?;
 	}
 
 	let vouching = match (claim.contains_key("email"), provider.trusted) {
@@ -96,32 +106,144 @@ pub(super) async fn oauth_associate(
 			" The approval can be used only when the provider reports the email address verified.",
 	};
 
-	let identity = match claim.contains_key("sub") {
+	let identity = match named {
 		| true => "",
 		| false =>
-			" Without a sub claim, any identity at that provider presenting these claims can use \
-			 the approval.",
+			" Without a sub claim, any unlinked identity at that provider presenting these \
+			 claims can use the approval. Linked identities are found by the claims they last \
+			 signed in with, so one whose claims changed since, or one adopted from another \
+			 server, is not reported.",
 	};
 
 	let replaced = self
 		.services
 		.oauth
 		.sessions
-		.set_user_association_pending(provider.id(), &user_id, claim);
+		.set_user_association_pending(id, &user_id, claim)
+		.map_or("added", |_| "replaced");
 
-	let lead = match committed {
-		| 0 => format!("Pending association {}", replaced.map_or("added", |_| "replaced")),
-		| n => format!(
-			"Replaced {n} committed session(s) across all providers and added pending \
-			 association"
-		),
-	};
+	match &linked {
+		| Some(linked) =>
+			self.unlink_identity(&user_id, id, replaced, linked)
+				.await?,
+		| None =>
+			write!(self, "Pending association {replaced} for {user_id} on provider {id}").await?,
+	}
 
 	writeln!(
 		self,
-		"{lead} for {user_id} on provider {}. An unused approval expires after \
-		 {PENDING_TTL_HOURS} hours.{vouching}{identity}",
-		provider.id()
+		". An unused approval expires after {PENDING_TTL_HOURS} hours.{vouching}{identity}"
 	)
-	.await
+	.await?;
+
+	if force && !named {
+		writeln!(
+			self,
+			"Without a sub claim, --force has no identity to unlink; nothing was unlinked."
+		)
+		.await?;
+	}
+
+	Ok(())
 }
+
+/// Report each linked identity whose last sign-in presented `claims`, and the
+/// account its link names.
+///
+/// Claims without a sub name no identity, so these links are only reported:
+/// each sign-in keeps its account, and an identity moves only once a sub claim
+/// names it.
+#[implement(crate::Context, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip(self, provider, claims))]
+async fn linked_claimants(
+	&self,
+	provider: &Provider,
+	claims: &Claims,
+	user_id: &UserId,
+) -> Result {
+	self.services
+		.oauth
+		.sessions
+		.linked_claimants(provider, claims)
+		.wide_then(async |linked| (self.account_state(&linked.user_id).await, linked))
+		.map(Ok)
+		.try_for_each(async |(state, Linked { user_id: from, session, .. })| {
+			let sess_id = sess_id(&session);
+			let sub = session
+				.user_info
+				.as_ref()
+				.map(|userinfo| userinfo.sub.as_str())
+				.unwrap_or_default();
+
+			if from == user_id {
+				return writeln!(
+					self,
+					"An identity that last signed in with these claims (sub {sub}) is already \
+					 linked to {user_id} ({state}, session {sess_id}), so its sign-in lands \
+					 there."
+				)
+				.await;
+			}
+
+			writeln!(
+				self,
+				"An identity that last signed in with these claims is linked to {from} \
+				 ({state}, session {sess_id}), and its sign-in keeps that account. To move it, \
+				 re-run with --claim sub={sub} --force."
+			)
+			.await
+		})
+		.await
+}
+
+/// Unlink the identity a sub claim names from its account, once `user_id`'s
+/// approval is recorded.
+///
+/// An unlink that fails leaves the approval in place, inert while the link
+/// stands, so running the command again completes it.
+#[implement(crate::Context, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip(self, linked))]
+async fn unlink_identity(
+	&self,
+	user_id: &UserId,
+	id: &str,
+	replaced: &str,
+	linked: &Linked,
+) -> Result {
+	let Linked { unique_id, user_id: from, .. } = linked;
+	let unlinked = self
+		.services
+		.oauth
+		.sessions
+		.unlink(unique_id, from)
+		.await;
+
+	match unlinked {
+		| Ok(true) =>
+			write!(
+				self,
+				"Unlinked the identity from {from}; pending association {replaced} for \
+				 {user_id} on provider {id}"
+			)
+			.await,
+		| Ok(false) => Err!(
+			"Pending association {replaced} for {user_id} on provider {id}, but the identity's \
+			 link to {from} changed meanwhile, so nothing was unlinked. Run the command again."
+		),
+		| Err(e) => Err!(
+			"Pending association {replaced} for {user_id} on provider {id}, but unlinking the \
+			 identity from {from} failed, so nothing was unlinked: {e} Run the command again."
+		),
+	}
+}
+
+#[implement(crate::Context, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn account_state(&self, user_id: &UserId) -> &'static str {
+	match self.services.users.is_active_local(user_id).await {
+		| true => "active",
+		| false => "deactivated",
+	}
+}
+
+fn sess_id(session: &Session) -> &str { session.sess_id.as_deref().unwrap_or_default() }

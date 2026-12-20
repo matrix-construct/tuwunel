@@ -10,6 +10,7 @@ use tuwunel_service::{Services, oauth::unique_id_sub};
 use super::{
 	CALLBACK, IDP, SignIn, TRUSTED,
 	admin::{accepted, refused},
+	reply::replied,
 	sign_in, sign_in_to,
 	sso::{CLIENT, signed_in},
 };
@@ -189,6 +190,101 @@ pub(super) async fn vouched_addresses(
 	assert!(kept, "the trusted refusal spends no approval");
 	assert_eq!(owner, sara, "the trusted provider vouches for an unflagged address");
 	assert!(!pending(&sara), "sara's sign-in spends her approval");
+
+	Ok(())
+}
+
+/// A linked identity keeps its deactivated account until an admin unlinks it.
+///
+/// Olive's password account predates the provider, so her untrusted sign-in
+/// gets an account at her fallback localpart. Once an admin deactivates that
+/// account, her sign-ins land on it and are refused. An approval on her `sub` is
+/// refused while the link stands. One on her username is accepted, forced or
+/// not, and its reply names the link, which it leaves in place; an unlink naming
+/// another account leaves it too. A forced approval on her `sub` replaces the
+/// username one and unlinks her.
+/// She signs in under a new username, so only that approval matches, and she
+/// reaches her own account and spends it. A repeat then finds her linked there
+/// and adds nothing, and an approval on her new username names her `sub`.
+pub(super) async fn linked_elsewhere(services: &Services, base: &str, client: &Client) -> Result {
+	let olive = local_account(services, "olive").await?;
+	let provider = services.oauth.providers.get(IDP).await?;
+	let identity = unique_id_sub((&provider, "olive"))?;
+	let linked = async || {
+		services
+			.oauth
+			.sessions
+			.get_by_unique_id(&identity)
+			.await
+			.map(|session| session.user_id)
+	};
+
+	let pending = || {
+		services
+			.oauth
+			.sessions
+			.is_user_association_pending(&olive)
+	};
+
+	let associate = |claim: &str| format!("query oauth associate {IDP} {olive} --claim {claim}");
+	let attempt = || sign_in(client, base, CALLBACK, "olive", "olive");
+
+	let response = attempt().await?;
+	let fallback = signed_in(services, &response).await?;
+
+	services
+		.users
+		.deactivate_account(&fallback)
+		.await?;
+
+	let response = attempt().await?;
+	let error: Value = response.json().await?;
+	let named = format!("{fallback} (deactivated");
+
+	assert_ne!(fallback, olive, "her first sign-in gets an account of its own");
+	assert_eq!(error["errcode"], "M_USER_DEACTIVATED");
+
+	refused(services, &associate("sub=olive"), &named).await?;
+
+	assert!(!pending(), "the refused association adds no approval");
+
+	let reply = replied(services, &associate("preferred_username=olive")).await?;
+	let unnamed = format!("{} --force", associate("preferred_username=olive"));
+	let unnamed = replied(services, &unnamed).await?;
+	let unlinked = services
+		.oauth
+		.sessions
+		.unlink(&identity, &olive)
+		.await?;
+
+	assert!(reply.contains(&named), "the reply names the link: {reply}");
+	assert!(reply.contains("--claim sub=olive"), "the reply names her sub: {reply}");
+	assert!(
+		unnamed.contains("nothing was unlinked"),
+		"forced, it unlinks nothing: {unnamed}"
+	);
+	assert!(!unlinked, "an unlink naming another account removes nothing");
+	assert_eq!(linked().await?, Some(fallback), "each leaves her link in place");
+
+	let moved = replied(services, &format!("{} --force", associate("sub=olive"))).await?;
+	let forced = linked().await.is_not_found();
+	let response = sign_in(client, base, CALLBACK, "olive", "ophelia").await?;
+	let owner = signed_in(services, &response).await?;
+
+	assert!(moved.contains("association replaced"), "it replaces her username one: {moved}");
+	assert!(forced, "the forced approval unlinks her identity");
+	assert_eq!(owner, olive, "her next sign-in reaches her own account");
+	assert!(!pending(), "her sign-in spends the approval");
+	assert_eq!(linked().await?, Some(olive.clone()), "her identity is linked to it");
+
+	let reply = replied(services, &associate("sub=olive")).await?;
+
+	assert!(reply.contains("already linked"), "a repeat reports her link: {reply}");
+	assert!(!pending(), "a repeat adds no approval");
+
+	let reply = replied(services, &associate("preferred_username=ophelia")).await?;
+
+	assert!(reply.contains("(sub olive)"), "the reply names her sub: {reply}");
 
 	Ok(())
 }

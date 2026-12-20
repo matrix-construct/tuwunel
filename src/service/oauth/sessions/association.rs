@@ -6,6 +6,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use futures::Stream;
 use ruma::{OwnedUserId, UserId};
 use serde_json::{Map as JsonObject, Value};
 use tuwunel_core::{
@@ -13,10 +14,14 @@ use tuwunel_core::{
 	either::{Left, Right},
 	err, implement,
 	itertools::Itertools,
-	trace, warn,
+	result::NotFound,
+	trace,
+	utils::stream::{ReadyExt, WidebandExt},
+	warn,
 };
 
-use super::{Provider, Sessions, UserInfo};
+use super::{Provider, Session, SessionId, Sessions, UserInfo, session_unique_id};
+use crate::oauth::unique_id_sub;
 
 /// Approvals awaiting the sign-in each links, by provider.
 ///
@@ -27,6 +32,21 @@ pub(super) struct Pending(BTreeMap<String, Claimants>);
 type Claimants = BTreeMap<OwnedUserId, Approval>;
 pub type Claims = BTreeMap<String, String>;
 type Claiming = JsonObject<String, Value>;
+
+/// An identity linked to an account.
+///
+/// The link index names `session` under `unique_id`, and `user_id` is the
+/// account that session holds, where each of the identity's sign-ins lands.
+pub struct Linked {
+	/// The identity's key in the link index.
+	pub unique_id: String,
+
+	/// The account the link names.
+	pub user_id: OwnedUserId,
+
+	/// The identity's session, as its last sign-in stored it.
+	pub session: Session,
+}
 
 /// The claims a sign-in must present to link a user, and when they were set.
 ///
@@ -78,12 +98,7 @@ pub fn take_user_association_pending(
 		.verified_email(provider.trusted)
 		.is_some();
 
-	let claiming = serde_json::to_value(userinfo)
-		.expect("Failed to transform user_info into serde_json::Value");
-
-	let claiming = claiming
-		.as_object()
-		.expect("Failed to interpret user_info as object");
+	let claiming = claiming_of(userinfo);
 
 	assert!(
 		!claiming.is_empty(),
@@ -94,7 +109,7 @@ pub fn take_user_association_pending(
 	self.association_pending
 		.lock()
 		.expect("locked")
-		.take(idp_id, claiming, vouched, Instant::now())
+		.take(idp_id, &claiming, vouched, Instant::now())
 }
 
 #[implement(Sessions)]
@@ -126,6 +141,90 @@ pub fn is_user_association_pending(&self, user_id: &UserId) -> bool {
 		.lock()
 		.expect("locked")
 		.contains(user_id, Instant::now())
+}
+
+/// The identity `sub` names at `provider`, while it is linked to an account.
+///
+/// The identity is found by its key in the link index, the same read that
+/// decides each of its sign-ins, so a link that cannot be read is an error.
+#[implement(Sessions)]
+#[tracing::instrument(level = "debug", skip(self, provider))]
+pub async fn linked_identity(&self, provider: &Provider, sub: &str) -> Result<Option<Linked>> {
+	let unique_id = unique_id_sub((provider, sub))?;
+	let session = self
+		.get_by_unique_id(&unique_id)
+		.await
+		.optional()?;
+
+	let identity = session.and_then(|session| linked(unique_id, session));
+
+	Ok(identity)
+}
+
+/// Stream the linked identities whose last sign-in, as stored, presented every
+/// one of `claims`.
+///
+/// A claim changed at the provider since that sign-in goes unseen, so the
+/// matches can only inform. An identity whose link cannot be read is skipped
+/// with a warning rather than ending the stream.
+#[implement(Sessions)]
+pub fn linked_claimants<'a>(
+	&'a self,
+	provider: &'a Provider,
+	claims: &'a Claims,
+) -> impl Stream<Item = Linked> + Send + 'a {
+	let claimed = move |session: &Session| {
+		let presented = |userinfo: &UserInfo| presents(&claiming_of(userinfo), claims);
+
+		session.user_id.is_some() && session.user_info.as_ref().is_some_and(presented)
+	};
+
+	self.stream()
+		.ready_filter(claimed)
+		.wide_filter_map(|session| self.linked_session(provider, session))
+}
+
+/// The session's identity, while that identity's link still names the session.
+///
+/// A sign-in that replaced the session left it behind, and the link names the
+/// replacement, which the scan meets on its own. A link that cannot be read is
+/// skipped with a warning naming the session.
+#[implement(Sessions)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn linked_session(&self, provider: &Provider, session: Session) -> Option<Linked> {
+	let (unique_id, current) = self
+		.session_link(provider, &session)
+		.await
+		.inspect_err(|error| {
+			warn!(
+				sess_id = ?session.sess_id,
+				%error,
+				"Skipping an identity whose link cannot be read."
+			);
+		})
+		.ok()?;
+
+	let named = session.sess_id.is_some() && current == session.sess_id;
+
+	named
+		.then(|| linked(unique_id, session))
+		.flatten()
+}
+
+/// The session's identity key, and the session its link names.
+#[implement(Sessions)]
+async fn session_link(
+	&self,
+	provider: &Provider,
+	session: &Session,
+) -> Result<(String, Option<SessionId>)> {
+	let unique_id = session_unique_id((provider, session))?;
+	let current = self
+		.get_sess_id_by_unique_id(&unique_id)
+		.await
+		.optional()?;
+
+	Ok((unique_id, current))
 }
 
 #[implement(Pending)]
@@ -219,12 +318,7 @@ fn matches(&self, claiming: &Claiming) -> bool {
 		"Must not match empty set of claims; should not exist in association_pending."
 	);
 
-	self.claims.iter().all(|(claim, value)| {
-		claiming
-			.get(claim)
-			.and_then(Value::as_str)
-			.eq(&Some(value.as_str()))
-	})
+	presents(claiming, &self.claims)
 }
 
 /// Whether a sign-in presenting this approval may use it.
@@ -232,6 +326,35 @@ fn matches(&self, claiming: &Claiming) -> bool {
 /// An approval naming `email` needs the provider to vouch for the address.
 #[implement(Approval)]
 fn usable(&self, vouched: bool) -> bool { vouched || !self.claims.contains_key("email") }
+
+fn linked(unique_id: String, session: Session) -> Option<Linked> {
+	let user_id = session.user_id.clone()?;
+
+	Some(Linked { unique_id, user_id, session })
+}
+
+fn claiming_of(userinfo: &UserInfo) -> Claiming {
+	let Value::Object(claiming) = serde_json::to_value(userinfo)
+		.expect("Failed to transform user_info into serde_json::Value")
+	else {
+		panic!("Failed to interpret user_info as object");
+	};
+
+	claiming
+}
+
+/// Whether `claiming` presents each of `claims` as a string equal to its value.
+///
+/// A claim presented as anything but a string never matches, which is why an
+/// approval may name string claims only.
+fn presents(claiming: &Claiming, claims: &Claims) -> bool {
+	claims.iter().all(|(claim, value)| {
+		claiming
+			.get(claim)
+			.and_then(Value::as_str)
+			.eq(&Some(value.as_str()))
+	})
+}
 
 fn overlapping<'a, Candidates>(idp_id: &str, candidates: Candidates) -> Error
 where

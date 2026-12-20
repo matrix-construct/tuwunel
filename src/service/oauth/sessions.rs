@@ -271,6 +271,52 @@ pub async fn delete(&self, sess_id: &str) -> Result<Deleted> {
 		}
 	};
 
+	self.delete_locked(sess_id, &session, unique_id.as_deref())
+		.await
+}
+
+/// Unlink the identity `unique_id` names from `user_id`'s account.
+///
+/// The link is read again under the identity's lock, so a sign-in that replaced
+/// the identity's session meanwhile has that replacement deleted, while a link
+/// naming another account by then is left in place. Returns whether a link was
+/// removed.
+#[implement(Sessions)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn unlink(&self, unique_id: &str, user_id: &UserId) -> Result<bool> {
+	let _write_guard = self.write_locks.lock(unique_id).await;
+	let linked = self
+		.get_sess_id_by_unique_id(unique_id)
+		.and_then(async |sess_id| {
+			let session = self.get(&sess_id).await?;
+
+			Ok((session, sess_id))
+		})
+		.await
+		.optional()?
+		.filter(|(session, _)| session.user_id.as_deref().eq(&Some(user_id)));
+
+	let Some((session, sess_id)) = linked else {
+		return Ok(false);
+	};
+
+	self.delete_locked(&sess_id, &session, Some(unique_id))
+		.map_ok(|_| true)
+		.await
+}
+
+/// Delete the session while the caller holds its identity's lock.
+///
+/// `unique_id` is the identity key the session's provider derives, absent when
+/// no configured provider derives one.
+#[implement(Sessions)]
+#[tracing::instrument(level = "debug", skip(self, session))]
+async fn delete_locked(
+	&self,
+	sess_id: &str,
+	session: &Session,
+	unique_id: Option<&str>,
+) -> Result<Deleted> {
 	// Only a session holding user_info was ever bound to an identity.
 	let deleted = if unique_id.is_none() && session.user_info.is_some() {
 		Deleted::ProviderUnresolved
@@ -280,7 +326,6 @@ pub async fn delete(&self, sess_id: &str) -> Result<Deleted> {
 
 	// Preserve a unique identity association updated to a newer session.
 	let unique_id = unique_id
-		.as_deref()
 		.try_map_async(|unique_id| {
 			self.get_sess_id_by_unique_id(unique_id)
 				.map(NotFound::present)
