@@ -120,13 +120,44 @@ Browsers differ in how aggressively they retry alternative candidates and
 in how they handle host candidates under mDNS obfuscation. So the same
 network can break one browser while another works.
 
-**Fix.** The reliable fix is to make local clients resolve the MatrixRTC
-subdomain to the LAN address, so they bypass the router for that traffic.
-Most routers expose this as a "local DNS override", "DNS rewrite", or
-"host override" setting. Alternatively, run a small local DNS resolver
-(dnsmasq, AdGuard Home, Pi-hole) on the network and point LAN clients at
-it. External clients continue to resolve the subdomain to the public IP
-via public DNS.
+**Fix.** Make local clients resolve the MatrixRTC subdomain to the LAN
+address, so they bypass the router for that traffic. Most routers expose
+this as a "local DNS override", "DNS rewrite", or "host override"
+setting. Alternatively, run a small local DNS resolver (dnsmasq, AdGuard
+Home, Pi-hole) on the network and point LAN clients at it. External
+clients continue to resolve the subdomain to the public IP via public DNS.
+
+**If calls connect on the LAN but carry no audio or video.** The DNS
+override changes where clients connect to LiveKit. It does not change the
+candidates LiveKit sends them for media, which still name the public IP.
+Have LiveKit also offer its LAN address. This works only when both of
+these hold:
+
+- LiveKit runs with host networking (`network_mode: "host"`, as in
+  [section 2.1](installation.md#21-create-docker-compose-containers) of
+  the installation guide). With port mappings instead, the local address
+  LiveKit would offer is the container's own, which other machines on
+  the LAN normally cannot reach.
+- LiveKit uses `use_external_ip: true` (options A and C under
+  [Tell LiveKit your public address](installation.md#tell-livekit-your-public-address)).
+  Do not use it with option B (`node_ip`): from LiveKit 1.13.6 on, it
+  keeps every address the server finds there, the Docker bridge
+  addresses included, which undoes what option B is for.
+
+If both hold and you run LiveKit 1.13.0 or later, add
+`advertise_internal_ip: true` to the `rtc` block of `livekit.yaml` (it is
+off by default), then restart LiveKit:
+
+```yaml
+rtc:
+  # ...
+  use_external_ip: true
+  advertise_internal_ip: true
+```
+
+LiveKit then keeps each local address as a candidate beside the public
+address it maps to, instead of replacing it. Its startup log line
+`using external IPs` shows the setting as `advertiseInternalIP`.
 
 ## Calls stop working after some hours
 
