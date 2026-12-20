@@ -579,11 +579,13 @@ nobody can decrypt a Cinny caller's audio or video.
 Then try a call between the same callers in an unencrypted room. If they
 hear each other there, this is the cause.
 
-**Fix.** Nothing on the server fixes this. Until a Cinny release does,
-callers can join calls in encrypted rooms from another client, such as
-Element. A call that does not need encryption can take place in a separate
-unencrypted room. You cannot turn encryption off in a room that has it on.
+**Fix.** Update Cinny to `5.0.3` or later. Nothing on the server fixes
+this.
 
-Cinny tracks this in
-[cinnyapp/cinny#3217](https://github.com/cinnyapp/cinny/issues/3217). Check
-there whether a newer Cinny release has fixed it.
+Callers who cannot update yet can join calls in encrypted rooms from
+another client, such as Element. A call that does not need encryption can
+take place in a separate unencrypted room. You cannot turn encryption off
+in a room that has it on.
+
+Cinny fixed this in `5.0.3`
+([cinnyapp/cinny#3217](https://github.com/cinnyapp/cinny/issues/3217)).
