@@ -24,6 +24,7 @@ use image::{
 		png::PngDecoder,
 		webp::WebPDecoder,
 	},
+	metadata::Orientation,
 };
 use ruma::Mxc;
 use tokio::sync::OwnedSemaphorePermit;
@@ -33,8 +34,14 @@ use super::{
 	super::Media,
 	Dim,
 	animate::GIF,
-	generate::{BYTES_PER_PIXEL, reader, thumbnail_generate},
+	generate::{BYTES_PER_PIXEL, orientation, oriented, reader, thumbnail_generate},
 };
+
+/// A picture's frame sequence, what one frame of it costs, and its orientation.
+///
+/// The cost is the whole canvas in pixels, since every frame composites onto
+/// all of it whatever region the frame itself updates.
+type Source<'a> = (Frames<'a>, u64, Orientation);
 
 const ANIMATED_NAME: &str = "thumbnail.gif";
 
@@ -136,7 +143,7 @@ pub(in super::super) fn encode_frames(
 	max_frames: usize,
 	budget: u64,
 ) -> Result<Vec<u8>> {
-	let (frames, canvas) = source_frames(bytes, budget)?;
+	let (frames, canvas, orientation) = source_frames(bytes, budget)?;
 
 	// every frame composites onto the whole canvas whatever region it updates,
 	// so what the budget affords is a count rather than a running total
@@ -146,7 +153,7 @@ pub(in super::super) fn encode_frames(
 		.unwrap_or(max_frames);
 
 	let limit = min(max_frames, afforded);
-	let (content, count) = encode_sequence(frames, dim, limit)?;
+	let (content, count) = encode_sequence(frames, orientation, dim, limit)?;
 
 	if count < 2 {
 		return Err!(debug_warn!(%count, "Picture carries no frame sequence."));
@@ -159,7 +166,12 @@ pub(in super::super) fn encode_frames(
 ///
 /// A decode failure ends the sequence where it stands. Encoding failures still
 /// abort the result because the output buffer would be incomplete.
-fn encode_sequence(frames: Frames<'_>, dim: &Dim, limit: usize) -> Result<(Vec<u8>, usize)> {
+fn encode_sequence(
+	frames: Frames<'_>,
+	orientation: Orientation,
+	dim: &Dim,
+	limit: usize,
+) -> Result<(Vec<u8>, usize)> {
 	let mut content = Vec::new();
 	let count = {
 		let mut encoder = GifEncoder::new_with_speed(&mut content, GIF_SPEED);
@@ -173,7 +185,7 @@ fn encode_sequence(frames: Frames<'_>, dim: &Dim, limit: usize) -> Result<(Vec<u
 			.map_while(StdResult::ok)
 			.try_fold(0_usize, |count, frame| -> Result<usize> {
 				let delay = frame.delay();
-				let image = DynamicImage::ImageRgba8(frame.into_buffer());
+				let image = oriented(DynamicImage::ImageRgba8(frame.into_buffer()), orientation);
 				let scaled = thumbnail_generate(&image, dim)?;
 
 				drop(image);
@@ -194,7 +206,8 @@ fn encode_sequence(frames: Frames<'_>, dim: &Dim, limit: usize) -> Result<(Vec<u
 	Ok((content, count))
 }
 
-/// The frame sequence a picture carries, and what one frame of it costs.
+/// The frame sequence a picture carries, what one frame of it costs, and how
+/// its frames are oriented.
 ///
 /// Only the three containers MSC2705 names can hold a sequence, and two of them
 /// say in their own header whether they do, so a still answers an error here
@@ -202,7 +215,7 @@ fn encode_sequence(frames: Frames<'_>, dim: &Dim, limit: usize) -> Result<(Vec<u
 /// built without limits of its own and composites a whole source canvas on its
 /// first advance, so the canvas is budgeted and the decoder told what it may
 /// allocate before it is ever advanced.
-fn source_frames(bytes: &[u8], budget: u64) -> Result<(Frames<'_>, u64)> {
+fn source_frames(bytes: &[u8], budget: u64) -> Result<Source<'_>> {
 	let format = reader(bytes)?
 		.format()
 		.ok_or_else(|| err!(debug_warn!("Picture names no format.")))?;
@@ -220,7 +233,7 @@ fn source_frames(bytes: &[u8], budget: u64) -> Result<(Frames<'_>, u64)> {
 /// Builds a bounded GIF frame iterator.
 ///
 /// The canvas is checked before limits are installed or the decoder advances.
-fn gif_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> {
+fn gif_frames(source: Cursor<&[u8]>, budget: u64) -> Result<Source<'_>> {
 	let format = ImageFormat::Gif;
 	let failed = |error| err!(debug_warn!(?error, ?format, "Failed to read a frame sequence."));
 	let mut decoder = GifDecoder::new(source).map_err(failed)?;
@@ -230,13 +243,15 @@ fn gif_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> {
 		.set_limits(decoder_limits(budget))
 		.map_err(failed)?;
 
-	Ok((decoder.into_frames(), canvas))
+	let orientation = orientation(&mut decoder);
+
+	Ok((decoder.into_frames(), canvas, orientation))
 }
 
 /// Builds a bounded APNG frame iterator.
 ///
 /// A regular PNG is rejected before the decoder advances.
-fn png_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> {
+fn png_frames(source: Cursor<&[u8]>, budget: u64) -> Result<Source<'_>> {
 	let format = ImageFormat::Png;
 	let failed = |error| err!(debug_warn!(?error, ?format, "Failed to read a frame sequence."));
 	let mut decoder = PngDecoder::new(source).map_err(failed)?;
@@ -250,13 +265,16 @@ fn png_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> {
 		.set_limits(decoder_limits(budget))
 		.map_err(failed)?;
 
-	Ok((decoder.apng().map_err(failed)?.into_frames(), canvas))
+	let orientation = orientation(&mut decoder);
+	let frames = decoder.apng().map_err(failed)?.into_frames();
+
+	Ok((frames, canvas, orientation))
 }
 
 /// Builds a bounded WebP frame iterator.
 ///
 /// A still WebP is rejected before the decoder advances.
-fn webp_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> {
+fn webp_frames(source: Cursor<&[u8]>, budget: u64) -> Result<Source<'_>> {
 	let format = ImageFormat::WebP;
 	let failed = |error| err!(debug_warn!(?error, ?format, "Failed to read a frame sequence."));
 	let mut decoder = WebPDecoder::new(source).map_err(failed)?;
@@ -270,7 +288,9 @@ fn webp_frames(source: Cursor<&[u8]>, budget: u64) -> Result<(Frames<'_>, u64)> 
 		.set_limits(decoder_limits(budget))
 		.map_err(failed)?;
 
-	Ok((decoder.into_frames(), canvas))
+	let orientation = orientation(&mut decoder);
+
+	Ok((decoder.into_frames(), canvas, orientation))
 }
 
 /// Creates decoder limits from the configured pixel budget.

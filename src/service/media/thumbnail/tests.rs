@@ -16,8 +16,8 @@ use std::{
 
 use futures::{pin_mut, poll};
 use image::{
-	Frame, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage,
-	codecs::{gif::GifEncoder, jpeg::JpegEncoder},
+	ExtendedColorType, Frame, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage,
+	codecs::{gif::GifEncoder, jpeg::JpegEncoder, webp::WebPEncoder},
 };
 use tokio::{
 	runtime::{Builder, Handle},
@@ -37,7 +37,12 @@ use tuwunel_core::{
 	ruma::Mxc,
 };
 
-use super::{super::data::Metadata, Animate, Dim};
+use super::{
+	super::data::Metadata,
+	Animate, Dim,
+	encode::encode_frames,
+	generate::{picture_dim, reader},
+};
 use crate::Services;
 
 const SOURCE: &[u8] = b"not a picture";
@@ -537,37 +542,138 @@ async fn decode_applies_exif_orientation() -> Result {
 	let services = build_services(&db_path.0).await?;
 
 	let upright = services.media.decode(&landscape_jpeg(None))?;
+
 	assert_eq!((upright.width(), upright.height()), (4, 2));
 
 	// orientation 6 asks a viewer to turn the stored picture 90 degrees clockwise
 	let rotated = services.media.decode(&landscape_jpeg(Some(6)))?;
+
 	assert_eq!((rotated.width(), rotated.height()), (2, 4));
 
 	Ok(())
 }
 
-/// A 4x2 JPEG, optionally tagged with an EXIF orientation.
+#[test]
+fn picture_dim_applies_exif_orientation() {
+	let upright = picture_dim(&landscape_jpeg(None));
+
+	assert_eq!((upright.width, upright.height), (4, 2));
+
+	let rotated = picture_dim(&landscape_jpeg(Some(6)));
+
+	assert_eq!((rotated.width, rotated.height), (2, 4));
+}
+
+#[test]
+fn animation_applies_exif_orientation() -> Result {
+	let dim = Dim::new(96, 96, None);
+	let upright = encode_frames(&landscape_animation(None), &dim, 2, 1_000)?;
+
+	assert_eq!(gif_dimensions(&upright), (4, 2));
+
+	let rotated = encode_frames(&landscape_animation(Some(6)), &dim, 2, 1_000)?;
+
+	assert_eq!(gif_dimensions(&rotated), (2, 4));
+
+	Ok(())
+}
+
 fn landscape_jpeg(orientation: Option<u8>) -> Vec<u8> {
 	let buffer = RgbImage::from_pixel(4, 2, Rgb([255, 0, 0]));
 	let mut content = Vec::new();
 	let mut encoder = JpegEncoder::new(&mut content);
 
 	if let Some(orientation) = orientation {
-		// a little-endian TIFF header whose one IFD holds the orientation tag
-		// (0x0112, SHORT, one value) with the value at offset 18
-		let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
-		exif[18] = orientation;
-
 		encoder
-			.set_exif_metadata(exif)
+			.set_exif_metadata(exif(orientation))
 			.expect("the JPEG encoder takes EXIF");
 	}
 
 	encoder
-		.write_image(buffer.as_raw(), 4, 2, image::ExtendedColorType::Rgb8)
+		.write_image(buffer.as_raw(), 4, 2, ExtendedColorType::Rgb8)
 		.expect("test picture encodes");
 
 	content
+}
+
+/// A little-endian TIFF header whose one IFD holds the orientation tag.
+///
+/// The tag is 0x0112, a SHORT with one value, and no IFD follows it.
+fn exif(orientation: u8) -> Vec<u8> {
+	let header = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0";
+
+	[header.as_slice(), &[orientation, 0, 0, 0, 0, 0, 0, 0]].concat()
+}
+
+/// Two 4x2 frames in an animated WebP, optionally tagged with an orientation.
+///
+/// The image crate encodes no animated WebP, so a lossless still's bitstream
+/// is wrapped in the container's frame chunks by hand.
+fn landscape_animation(orientation: Option<u8>) -> Vec<u8> {
+	let still = lossless_webp(&RgbaImage::from_pixel(4, 2, Rgba([255, 0, 0, 255])));
+
+	assert_eq!(&still[12..16], b"VP8L", "the still holds one bitstream chunk");
+
+	// offset, extent less one, a 100 ms duration, alpha blending and no
+	// disposal, then the chunk
+	let frame = [&[0; 6][..], &u24(3), &u24(1), &u24(100), &[0], &still[12..]].concat();
+	let exif_chunk = orientation
+		.map(exif)
+		.map(|exif| riff_chunk(*b"EXIF", &exif))
+		.unwrap_or_default();
+
+	// animation and alpha, and EXIF when the picture is tagged
+	let flags = 0x12 | orientation.map_or(0, |_| 0x08);
+	let header = [&[flags, 0, 0, 0][..], &u24(3), &u24(1)].concat();
+	let chunks = [
+		riff_chunk(*b"VP8X", &header),
+		riff_chunk(*b"ANIM", &[0; 6]),
+		riff_chunk(*b"ANMF", &frame),
+		riff_chunk(*b"ANMF", &frame),
+		exif_chunk,
+	]
+	.concat();
+
+	riff_chunk(*b"RIFF", &[b"WEBP".as_slice(), &chunks].concat())
+}
+
+fn lossless_webp(buffer: &RgbaImage) -> Vec<u8> {
+	let mut content = Vec::new();
+
+	WebPEncoder::new_lossless(&mut content)
+		.write_image(buffer.as_raw(), buffer.width(), buffer.height(), ExtendedColorType::Rgba8)
+		.expect("test frame encodes");
+
+	content
+}
+
+#[expect(
+	clippy::little_endian_bytes,
+	reason = "the WebP container specifies little-endian 24-bit fields"
+)]
+fn u24(value: u32) -> [u8; 3] {
+	let [low, middle, high, _] = value.to_le_bytes();
+
+	[low, middle, high]
+}
+
+#[expect(
+	clippy::little_endian_bytes,
+	reason = "the RIFF container specifies little-endian chunk sizes"
+)]
+fn riff_chunk(fourcc: [u8; 4], payload: &[u8]) -> Vec<u8> {
+	let len = payload.len();
+	let size = u32::try_from(len).expect("test chunk fits");
+	let padding = &[0][..len % 2];
+
+	[fourcc.as_slice(), &size.to_le_bytes(), payload, padding].concat()
+}
+
+fn gif_dimensions(gif: &[u8]) -> (u32, u32) {
+	reader(gif)
+		.expect("the animation is a picture")
+		.into_dimensions()
+		.expect("the animation reads")
 }
 
 fn database_path(name: &str) -> DatabasePath {

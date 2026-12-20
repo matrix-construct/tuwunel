@@ -3,8 +3,8 @@
 use std::{cmp::min, io::Cursor};
 
 use image::{
-	DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType,
-	metadata::Orientation,
+	DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult, Limits,
+	imageops::FilterType, metadata::Orientation,
 };
 use ruma::{
 	Mxc,
@@ -39,7 +39,7 @@ const STILL_NAME: &str = "thumbnail.png";
 /// answers smaller than the request but never with the animation.
 pub(super) fn picture_dim(bytes: &[u8]) -> Dim { header_dim(bytes).unwrap_or_else(Dim::largest) }
 
-/// The dimensions this picture's own header declares.
+/// The dimensions this picture's own header declares, turned as it is shown.
 ///
 /// A header that will not read, or that reads as having no extent, answers
 /// `None` rather than a size nothing could be encoded at. Callers that must
@@ -47,10 +47,38 @@ pub(super) fn picture_dim(bytes: &[u8]) -> Dim { header_dim(bytes).unwrap_or_els
 fn header_dim(bytes: &[u8]) -> Option<Dim> {
 	reader(bytes)
 		.ok()
-		.and_then(|reader| reader.into_dimensions().ok())
+		.and_then(|reader| reader.into_decoder().ok())
+		.map(shown_dimensions)
 		.filter(|&(width, height)| width > 0 && height > 0)
 		.map(|(width, height)| Dim::new(width, height, Some(Method::Scale)))
 }
+
+/// The dimensions a picture is shown at once its orientation is applied.
+///
+/// A quarter turn swaps the two, as it does to the raster `decode` hands back,
+/// so a size read from the header agrees with the decoded one.
+fn shown_dimensions(mut decoder: impl ImageDecoder) -> (u32, u32) {
+	let (width, height) = decoder.dimensions();
+
+	match orientation(&mut decoder) {
+		| Orientation::Rotate90
+		| Orientation::Rotate270
+		| Orientation::Rotate90FlipH
+		| Orientation::Rotate270FlipH => (height, width),
+		| _ => (width, height),
+	}
+}
+
+/// The orientation a picture's metadata asks for before it is shown.
+///
+/// A camera records how it was held rather than rotating the pixels, and an
+/// orientation that will not read leaves the picture as it is stored.
+pub(super) fn orientation(decoder: &mut impl ImageDecoder) -> Orientation {
+	decoder
+		.orientation()
+		.unwrap_or(Orientation::NoTransforms)
+}
+
 /// Decodes a picture that may not be served in the state it is held in.
 ///
 /// Serving it is what the request forbade, so a decode that fails leaves
@@ -314,32 +342,10 @@ pub(super) fn decode(&self, bytes: &[u8]) -> Result<DynamicImage> {
 		return Err!(debug_warn!(%width, %height, "Picture is past the {budget} pixel budget."));
 	}
 
-	let decode_failed = |error| err!(debug_warn!(?error, "Failed to decode picture."));
-	let mut decoder = limited_reader(bytes, budget)?
+	limited_reader(bytes, budget)?
 		.into_decoder()
-		.map_err(decode_failed)?;
-
-	// a camera records how it was held in the EXIF orientation rather than
-	// rotating the pixels, and the PNG encoded from this raster carries no EXIF,
-	// so the rotation is applied here or the thumbnail is shown sideways; an
-	// orientation that will not read leaves the picture as it is stored
-	let orientation = decoder
-		.orientation()
-		.unwrap_or(Orientation::NoTransforms);
-
-	// the same allocation check `ImageReader::decode` makes before decoding
-	let mut limits = decoder_limits(budget);
-	limits
-		.reserve(decoder.total_bytes())
-		.map_err(decode_failed)?;
-	decoder
-		.set_limits(limits)
-		.map_err(decode_failed)?;
-
-	let mut image = DynamicImage::from_decoder(decoder).map_err(decode_failed)?;
-	image.apply_orientation(orientation);
-
-	Ok(image)
+		.and_then(|decoder| decode_upright(decoder, budget))
+		.map_err(|error| err!(debug_warn!(?error, "Failed to decode picture.")))
 }
 
 /// Creates an image reader with the configured allocation limit.
@@ -352,6 +358,40 @@ fn limited_reader(bytes: &[u8], budget: u64) -> Result<ImageReader<Cursor<&[u8]>
 	reader.limits(decoder_limits(budget));
 
 	Ok(reader)
+}
+
+/// Decodes a picture's raster and orients it as it is shown.
+///
+/// The PNG encoded from this raster carries no EXIF, so the orientation the
+/// camera recorded is applied here or the thumbnail is shown turned or mirrored.
+fn decode_upright(mut decoder: impl ImageDecoder, budget: u64) -> ImageResult<DynamicImage> {
+	let orientation = orientation(&mut decoder);
+	let limits = reserved_limits(budget, decoder.total_bytes())?;
+
+	decoder.set_limits(limits)?;
+
+	DynamicImage::from_decoder(decoder).map(|image| oriented(image, orientation))
+}
+
+/// Decoder limits with the decoded raster's own allocation reserved.
+///
+/// This is the check `ImageReader::decode` makes before decoding, which a
+/// decoder taken from the reader is not given.
+fn reserved_limits(budget: u64, raster: u64) -> ImageResult<Limits> {
+	let mut limits = decoder_limits(budget);
+
+	limits.reserve(raster)?;
+
+	Ok(limits)
+}
+
+/// A decoded picture or frame turned and mirrored as it is shown.
+///
+/// This precedes scaling, since a request's bounds are read in the shown
+/// orientation and a quarter turn swaps which side each of them bounds.
+pub(super) fn oriented(mut image: DynamicImage, orientation: Orientation) -> DynamicImage {
+	image.apply_orientation(orientation);
+	image
 }
 
 /// Creates decoder limits from the configured pixel budget.
