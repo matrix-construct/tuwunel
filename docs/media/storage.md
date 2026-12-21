@@ -226,12 +226,16 @@ media. Tuwunel names each object by a hash and sets no tags on it, so a rule
 cannot tell a user or room avatar from any other file.
 
 Tuwunel does not notice when an object disappears. The database keeps its
-record of the file, and requests for it answer 404. What you lose depends on
-the file:
+record of the file, and requests for it through the authenticated media
+endpoints answer 404. What you lose depends on the file:
 
 - A local upload is lost for good.
 - Remote media that was already cached is not downloaded again from its
-  origin server.
+  origin server. The exception is the legacy unauthenticated endpoints. When
+  `allow_legacy` under `[global.media]` enables them and `freeze_legacy` is
+  left `true`, a request there that allows remote media asks the origin again,
+  if the server permits downloads from that origin. Tuwunel stores the file if
+  the origin answers.
 
 To make Tuwunel download a lost remote file again, delete its record in the
 admin room. Run `!admin media delete --mxc <mxc_uri>` for one file, or
@@ -241,16 +245,20 @@ file again.
 
 To expire old media, have Tuwunel delete it. A scheduled job can call the two
 endpoints below with an admin's access token. Both take `before_ts`, a Unix
-time in milliseconds, and compare it with the object's modification time in
-storage. Both skip media whose object is already missing.
+time in milliseconds, and compare it with an object's modification time in
+storage.
 
 - `POST /_synapse/admin/v1/media/delete?before_ts=<ms>` permanently deletes
-  local uploads. By default it keeps every room's avatar and each local
-  user's current avatar. The exceptions are accounts with no password at all,
-  such as the users an appservice registers for a bridge, and guests. It
-  deletes their avatars.
+  local uploads. It checks only the object of each upload's original file and
+  skips an upload whose original is already missing. By default it keeps
+  every room's avatar and each local user's current avatar. The exceptions
+  are accounts with no password at all, such as the users an appservice
+  registers for a bridge, and guests. It deletes their avatars.
 - `POST /_synapse/admin/v1/purge_media_cache?before_ts=<ms>` deletes cached
-  remote media. Tuwunel downloads it again when someone requests it.
+  remote media. It checks the original and each stored thumbnail separately,
+  skipping any whose object is missing. When any one of them is old enough,
+  it deletes the whole file with every thumbnail, a newer original included.
+  Tuwunel downloads it again when someone requests it.
 
 ## Migrating to a new storage provider
 
