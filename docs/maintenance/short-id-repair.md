@@ -16,7 +16,7 @@ first start for longer.
 |---|---|
 | Created by 1.9.4 or later | Nothing. A new database is recorded as clean when it is created. |
 | Already has a recorded outcome from 1.9.4 or later | Nothing. The [outcome](#outcomes) is final. |
-| Started on 1.9.0 to 1.9.3 | A quick check that reads each of the four short id tables at most once. If the tables disagree, the full repair follows. If the earlier release declined its own repair, the full repair runs without the check. |
+| Started on 1.9.0 to 1.9.3 | A quick check that reads each of the four short id tables at most once. If the tables disagree, the full repair follows. If the earlier release declined its own repair or did not finish it, the full repair runs without the check. |
 | Last started on a release before 1.9.0, or migrated from conduwuit, Conduit or a fork | The full repair. |
 
 The repair runs only when the database is writable and `database_migrations` is
@@ -87,9 +87,13 @@ sudo -u tuwunel tuwunel --config /etc/tuwunel/tuwunel.toml --read-only \
 systemctl start tuwunel
 ```
 
-The check reports what the repair's verification would record for the database
-as it stands. Each finding is named by its kind. Add `--limit N` after the check
-name to show up to `N` findings (`8` by default).
+The check reports the defects the repair's verification would find in the
+database as it stands, listing each once and naming it by its kind. The
+counts the repair recorded can be higher even on an unchanged database. For
+the event id and state key tables, verification counts each malformed row a
+second time in a total, and it keeps what the repair could not rule out
+before its own writes. Add `--limit N` after the check name to show up to `N`
+findings (`8` by default).
 
 ## Log lines
 
