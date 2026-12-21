@@ -45,7 +45,7 @@ exclusive = true
 regex = '@my-bridge_.*:example\.com'
 ```
 
-Config-file registrations are reloaded on each restart. They cannot be removed with `!admin appservices unregister`.
+Config-file registrations are re-read on each restart and on a configuration reload (`SIGUSR1` or `!admin server reload-config`). They cannot be removed with `!admin appservices unregister`.
 
 ### Registration file directory
 
@@ -56,7 +56,7 @@ Point `appservice_dir` at a directory containing YAML registration files. Every 
 appservice_dir = "/etc/tuwunel/appservices"
 ```
 
-Files use the same YAML format that bridges produce for Synapse. New or removed files are not picked up without a restart.
+Files use the same YAML format that bridges produce for Synapse. New, changed or removed files are picked up on a restart and on a configuration reload.
 
 ## Unix sockets
 

@@ -3,6 +3,8 @@ mod namespace_regex;
 mod ping;
 pub mod proxy;
 mod registration_info;
+#[cfg(test)]
+mod reload;
 pub(crate) mod request;
 #[cfg(test)]
 mod tests;
@@ -15,6 +17,7 @@ use std::{
 	ffi::OsStr,
 	fs::{self, read_dir},
 	iter::Filter,
+	mem::replace,
 	sync::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
@@ -172,6 +175,106 @@ impl Service {
 		Ok(())
 	}
 
+	/// Reloads config- and directory-sourced registrations after a config swap.
+	///
+	/// The new set is built in full before the live registry is replaced, so a
+	/// refused registration leaves the previous set in service. Database
+	/// registrations stay unless the new configuration claims their id. A
+	/// registration whose contents changed drops its cached room participation,
+	/// and one that left the registry also drops queued traffic.
+	pub async fn reload(&self) -> Result {
+		self.loaded().await;
+
+		let mut registrations = self.registration_info.write().await;
+		let next = self.collect().await?;
+		let previous = replace(&mut *registrations, next);
+
+		self.note_receivers(&registrations);
+
+		let previous_ids: Vec<_> = previous.keys().cloned().collect();
+		let removed: Vec<_> = previous_ids
+			.iter()
+			.filter(|id| !registrations.contains_key(*id))
+			.cloned()
+			.collect();
+
+		drop(registrations);
+
+		for id in &previous_ids {
+			self.services
+				.state_cache
+				.clear_appservice_in_room_cache_for(id);
+		}
+
+		for id in &removed {
+			self.services
+				.sending
+				.cleanup_events(Some(id), None, None)
+				.await?;
+		}
+
+		Ok(())
+	}
+
+	/// Builds the registration set the current configuration and database name.
+	///
+	/// The live registry is left untouched, so a caller can refuse the result
+	/// without disturbing the registrations already in service.
+	async fn collect(&self) -> Result<Registrations> {
+		let mut registrations = Registrations::new();
+
+		for (id, mut appservice) in self.services.config.appservice.clone() {
+			if appservice.id.is_empty() {
+				appservice.id.clone_from(&id);
+			}
+
+			if *id != appservice.id {
+				return Err!(Config(
+					"id",
+					"Registration ID {:?} does not match the configured {id:?}",
+					appservice.id
+				));
+			}
+
+			self.place_registration(&mut registrations, appservice.into())
+				.await?;
+		}
+
+		if let Some(appservice_dir) = &self.services.config.appservice_dir {
+			let entries = read_dir(appservice_dir).map_err(|e| {
+				err!(Config("appservice_dir", "Failed to read {appservice_dir:?}: {e}"))
+			})?;
+
+			for dir_entry in entries {
+				let path = dir_entry?.path();
+
+				if !path.is_file()
+					|| !path
+						.extension()
+						.and_then(OsStr::to_str)
+						.is_some_and(|ext| matches!(ext, "yaml" | "yml"))
+				{
+					continue;
+				}
+
+				let bytes = fs::read(path)?;
+				let registration: Registration = from_yaml(&bytes)?;
+
+				self.place_registration(&mut registrations, registration)
+					.await?;
+			}
+		}
+
+		let stored: Vec<_> = self.iter_db_ids().try_collect().await?;
+
+		for registration in stored {
+			self.place_registration(&mut registrations, registration)
+				.await?;
+		}
+
+		Ok(registrations)
+	}
+
 	/// Loads one registration into the runtime registry at startup.
 	///
 	/// An id already loaded is refused, as is an `as_token` another id holds,
@@ -179,6 +282,31 @@ impl Service {
 	/// ignored, so a registration written for a later release still loads; so
 	/// is an invalid proxy claim, or one an earlier registration holds.
 	pub async fn load_appservice(&self, registration: Registration) -> Result {
+		let mut registrations = self.registration_info.write().await;
+
+		self.place_registration(&mut registrations, registration)
+			.await?;
+
+		// A load only adds a registration, so it can only make the registry receive.
+		let receiving = receivers(&registrations).next().is_some();
+
+		self.receiving
+			.fetch_or(receiving, Ordering::Release);
+
+		Ok(())
+	}
+
+	/// Places one registration into `registrations`.
+	///
+	/// An id already loaded is refused, as is an `as_token` another id holds,
+	/// and a missing sender user is created. An unknown scope is logged and
+	/// ignored, so a registration written for a later release still loads; so
+	/// is an invalid proxy claim, or one an earlier registration holds.
+	async fn place_registration(
+		&self,
+		registrations: &mut Registrations,
+		registration: Registration,
+	) -> Result {
 		let registration_info =
 			RegistrationInfo::new(registration, self.services.globals.server_name())?;
 
@@ -192,13 +320,11 @@ impl Service {
 			warn!(%id, %error, "Ignoring the invalid proxy claim in the appservice registration");
 		}
 
-		let mut registrations = self.registration_info.write().await;
-
 		if registrations.contains_key(&id) {
 			return Err!("Duplicate id: {id}");
 		}
 
-		let registration_info = match claim_holder(&registrations, &registration_info) {
+		let registration_info = match claim_holder(registrations, &registration_info) {
 			| None => registration_info,
 			| Some(holder) => {
 				warn!(%id, %holder, "Ignoring a proxy claim another appservice holds");
@@ -206,17 +332,11 @@ impl Service {
 			},
 		};
 
-		self.admit_registration(&registrations, &registration_info)
+		self.admit_registration(registrations, &registration_info)
 			.await?;
-
-		let receiving = registration_info.has_destination();
 
 		self.warn_native_livekit(&registration_info);
 		registrations.insert(id, registration_info);
-
-		// A load only adds a registration, so it can only make the registry receive.
-		self.receiving
-			.fetch_or(receiving, Ordering::Release);
 
 		Ok(())
 	}

@@ -105,6 +105,12 @@ would refuse to start with them set in a file: `maintenance` and
 `database_restore_backup`. Either one fails the whole reload, not just its own
 key.
 
+A reload also re-reads inline `[global.appservice]` tables and every YAML
+file under `appservice_dir`. Registrations stored by
+`!admin appservices register` stay in place unless the new configuration
+claims the same id. A registration the reload refuses leaves the previous
+appservice set in service.
+
 Anything else is accepted, but only takes effect where the server reads it.
 Listening sockets are the case worth knowing: `address`, `port`,
 `unix_socket_path` and the `[global.tls]` settings are consumed once during

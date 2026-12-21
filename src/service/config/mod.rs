@@ -27,6 +27,7 @@ use tuwunel_core::{
 /// replacement only after the new configuration passes the reload checks.
 pub struct Service {
 	server: Arc<Server>,
+	services: Arc<crate::services::OnceServices>,
 }
 
 const SIGNAL: &str = "SIGUSR1";
@@ -38,7 +39,10 @@ const STATUS_MAX: usize = 192;
 #[async_trait]
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
-		Ok(Arc::new(Self { server: args.server.clone() }))
+		Ok(Arc::new(Self {
+			server: args.server.clone(),
+			services: args.services.clone(),
+		}))
 	}
 
 	async fn worker(self: Arc<Self>) -> Result {
@@ -49,7 +53,7 @@ impl crate::Service for Service {
 				signal = signaled.recv() => if signal !=  Ok(SIGNAL) { continue; },
 			}
 
-			if let Err(e) = self.handle_reload() {
+			if let Err(e) = self.handle_reload().await {
 				error!("Failed to reload config: {e}");
 			}
 		}
@@ -68,7 +72,7 @@ impl Deref for Service {
 }
 
 #[implement(Service)]
-fn handle_reload(&self) -> Result {
+async fn handle_reload(&self) -> Result {
 	// The handshake completes even when reloading is switched off, since the
 	// service manager is already waiting on it by the time the signal arrives.
 	#[cfg(all(feature = "systemd", target_os = "linux"))]
@@ -84,6 +88,16 @@ fn handle_reload(&self) -> Result {
 		.reload_signal
 		.then(|| self.reload(empty()))
 		.transpose();
+
+	let reloaded = match reloaded {
+		| Ok(Some(config)) => self
+			.services
+			.appservice
+			.reload()
+			.await
+			.map(|()| Some(config)),
+		| other => other,
+	};
 
 	// Ready even on failure, since the old config stays in service; the outcome
 	// travels in the status string instead.
