@@ -13,7 +13,7 @@ use tuwunel_core::{
 	utils::{IterStream, stream::BroadbandExt},
 };
 
-use super::{Connection, SyncInfo, Window, selector};
+use super::{Connection, SyncInfo, Window, joined, selector};
 
 type CollectedRooms = SmallVec<[(OwnedRoomId, CollectedRoom); 1]>;
 
@@ -76,6 +76,11 @@ pub(super) async fn collect(
 		.map(<[_]>::iter);
 
 	selector(conn, window, implicit, explicit)
+		.filter(|room_id| {
+			window
+				.get(*room_id)
+				.is_some_and(|room| joined(room.membership.as_ref()))
+		})
 		.stream()
 		.broad_filter_map(async |room_id| {
 			let roomsince = conn

@@ -48,11 +48,11 @@ in the [Out of scope](#out-of-scope) section.
 | MSC | Status | Impl | Title | Note |
 |---|---|---:|---|---|
 | MSC4576 | ✅ ● | 100/100 | Only allow data publishing when also allowing audio/video publishing on LiveK... | Join grant writes canPublishData equal to canPublish |
-| MSC4551 | 🟨 ◐ | 40/70 | Sliding Sync Extensions: Receipts | Receipt delivery exists; initial/rescope gaps. Client application excluded. |
+| MSC4551 | 🟨 ◐ | 50/80 | Sliding Sync Extensions: Receipts | Joined-only and rejoin receipts met; timeline-scoped initial set missing. |
 | MSC4548 | 🟨 ◐ | 70/90 | Sliding Sync Extensions: Account data | Client caching excluded; first-enable and independent room-scope gaps |
 | MSC4543 | 🟨 ◐ | 70/90 | Sliding Sync Extensions: End-to-end encryption | No-pos, counts, fallback claims met; left misses own exit, bans; flag held |
 | MSC4538 | ✅ ● | 90/100 | Sliding Sync Extensions: To-Device messages | Limit, ack, drain and flag per MSC; numeric since above position: 200, not 400 |
-| MSC4508 | 🟨 ◐ | 60/80 | Sliding Sync Extensions: Common format and Typing | Typing exists; joined-only filtering and scope reentry remain incomplete. |
+| MSC4508 | 🟨 ◐ | 70/80 | Sliding Sync Extensions: Common format and Typing | Joined-only typing met; deferred first delivery and scope reentry remain. |
 | MSC4492 | ✅ ◐ | 90/100 | Clarify that pagination tokens are directionless | One position reading for all tokens; negative tokens miss in /relations |
 | MSC4458 | ✅ ● | 90/100 | Handling incoming JSON in the server-server API | Signed bodies parsed canonically before auth; refuses -0, which spec maps to 0 |
 | MSC4452 | ✅ ● | 100/100 | Preview URL capabilities API | Stable m.preview_url and unstable alias from one gate; disabled routes 403 |
@@ -288,18 +288,18 @@ for spec compliance.
 | MSC2409 | 🟨 ● | 70/70 | 1.13 | Proposal to send typing, presence and receipts to appservices | typing+receipt EDUs sent to AS; presence not forwarded |
 | MSC2675 | 🟨 ◐ | 70/80 | 1.3 | Serverside aggregations of message relationships | thread+edit+reference bundled (edit/ref gated); reactions unbundled |
 | MSC3925 | 🟨 ● | 70/70 | 1.7 | m.replace aggregation with full event | Full m.replace fold; off by default (bundle_edit_relations); backfill unindexed |
+| MSC4508 | 🟨 ◐ | 70/80 | next | Sliding Sync Extensions: Common format and Typing | Joined-only typing met; deferred first delivery and scope reentry remain. |
 | MSC4543 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: End-to-end encryption | No-pos, counts, fallback claims met; left misses own exit, bans; flag held |
 | MSC4548 | 🟨 ◐ | 70/90 | next | Sliding Sync Extensions: Account data | Client caching excluded; first-enable and independent room-scope gaps |
 | MSC2540 | 🟨 ◐ | 67/67 | 1.0 | Stricter event validation: JSON compliance | canonical JSON enforced at the parse boundary, not keyed off room version |
 | MSC2290 | 🟨 ● | 65/55 | 1.0 | Separate Endpoints for Binding Threepids | add endpoint (UIA+dupe) + HS email validation; IS-bind half out of scope |
 | MSC1915 | 🟨 ● | 60/55 | 1.0 | MSC 1915 - Add unbind 3PID APIs | delete + deactivate return id_server_unbind_result; IS unbind out of HS scope |
 | MSC3267 | 🟨 ◐ | 60/80 | 1.5 | reference relationships | m.reference bundle added; gated default-off; no ignore/visibility filter |
-| MSC4508 | 🟨 ◐ | 60/80 | next | Sliding Sync Extensions: Common format and Typing | Typing exists; joined-only filtering and scope reentry remain incomplete. |
 | MSC1957 | 🟨 ● | 50/50 | none | Integration manager discovery | account-data passthrough only; no m.integrations key in well-known client |
 | MSC2140 | 🟨 ● | 50/60 | 1.0 | Terms of Service API for Identity Servers and Integration Managers | no 3pid/unbind or IS relay; accepted_terms and register cleanup present |
 | MSC2676 | 🟨 ● | 50/60 | 1.4 | Message editing | edits accepted/relayed; no m.replace bundle or new_content apply |
 | MSC4319 | 🟨 ● | 50/50 | next | Room member events for invite and knock rooms in the `/sync` response | state/mod.rs:464 puts inviter member in stripped state; no `state` key |
-| MSC4551 | 🟨 ◐ | 40/70 | next | Sliding Sync Extensions: Receipts | Receipt delivery exists; initial/rescope gaps. Client application excluded. |
+| MSC4551 | 🟨 ◐ | 50/80 | next | Sliding Sync Extensions: Receipts | Joined-only and rejoin receipts met; timeline-scoped initial set missing. |
 | MSC1759 | 🟥 ◐ | 10/20 | 1.0 | MSC 1759 - Rooms V2 | v2 algorithm in use for v3+; v2 itself not in supported_room_versions |
 | MSC1767 | 🟥 ◐ | 0/0 | next | Extensible events in Matrix | no extensible-events handling; relies on generic event relay |
 | MSC2076 | 🟥 ◐ | 0/10 | 1.0 | Enforce key-validity periods when validating event signatures | minimum_valid_until_ts passed for fetches; per-event ts check absent |

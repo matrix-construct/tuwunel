@@ -475,3 +475,13 @@ where
 fn departed(membership: Option<&MembershipState>) -> bool {
 	matches!(membership, Some(MembershipState::Leave | MembershipState::Ban))
 }
+
+/// Whether a room's receipts and typing reach the user.
+///
+/// Only a current join admits them, as on `/v3/sync`. A room the user left,
+/// was banned from, is invited to or never joined keeps its other extensions,
+/// room account data among them.
+#[inline]
+fn joined(membership: Option<&MembershipState>) -> bool {
+	matches!(membership, Some(MembershipState::Join))
+}

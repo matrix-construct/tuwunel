@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 use tuwunel_core::{
 	Error, Result, at, err, error, extract_variant, implement,
 	result::NotFound,
-	utils::{BoolExt, IterStream, TryReadyExt, stream::BroadbandExt},
+	utils::{BoolExt, IterStream, OptionExt, TryReadyExt, stream::BroadbandExt},
 };
 use tuwunel_service::{
 	rooms::read_receipt::{PrivateReadEvents, pack_receipts_fallible},
@@ -23,7 +23,7 @@ use tuwunel_service::{
 };
 
 use super::{
-	SyncInfo, Window, WindowRoom,
+	SyncInfo, Window, WindowRoom, joined, joined_since,
 	rooms::{
 		Delivery, Failure as RoomFailure,
 		Failure::{Payload as PayloadFailure, Timeline as TimelineFailure},
@@ -32,6 +32,9 @@ use super::{
 	},
 };
 use crate::is_empty_account_data_event;
+
+type Receipt = Raw<AnySyncEphemeralRoomEvent>;
+type Receipts = Vec<(OwnedUserId, Receipt)>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Domain {
@@ -204,10 +207,17 @@ async fn collect_room(
 		);
 	}
 
-	let public_receipts = public_receipts(sync_info, conn, room_id, room.roomsince, ignored)
+	let receipts_since =
+		receipts_since(sync_info, window_room, room.roomsince, payload_is_fresh).await;
+
+	let public_receipts = receipts_since
+		.map_async(|since| public_receipts(sync_info, conn, room_id, since, ignored))
+		.map(Option::transpose)
 		.map_err(|error| Failure::new(Domain::PublicReceipt, error));
 
-	let private_receipts = private_receipts(sync_info, conn, room_id, room.roomsince)
+	let private_receipts = receipts_since
+		.map_async(|since| private_receipts(sync_info, conn, room_id, since))
+		.map(Option::transpose)
 		.map_err(|error| Failure::new(Domain::PrivateRead, error));
 
 	let account_data = room_account_data(sync_info, conn, room_id, room.roomsince)
@@ -227,8 +237,8 @@ async fn collect_room(
 
 	assemble(
 		payload,
-		public_receipts,
-		private_receipts,
+		public_receipts.into_iter().flatten(),
+		private_receipts.unwrap_or_default(),
 		account_data,
 		sticky,
 		(config_hash, required_state, shortstatehash, unread_state),
@@ -243,22 +253,49 @@ fn unzip_delivery(
 	})
 }
 
+/// The lower bound of a room's receipt reads, or `None` when the user is not
+/// joined there and is owed no receipts.
+///
+/// A user who joined after `roomsince` gets every receipt, as on the room's
+/// first sync. The join advances the room's payload, so only a fresh payload
+/// can hold one.
+async fn receipts_since(
+	SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
+	WindowRoom { room_id, membership, .. }: &WindowRoom,
+	roomsince: u64,
+	payload_is_fresh: bool,
+) -> Option<u64> {
+	joined(membership.as_ref())
+		.then_async(async || {
+			let entered = payload_is_fresh
+				&& roomsince > 0
+				&& joined_since(services, room_id, sender_user, roomsince).await;
+
+			if entered { 0 } else { roomsince }
+		})
+		.await
+}
+
+// Capturing no input lifetime keeps the gated read in `collect_room` Send for
+// every lifetime.
 async fn public_receipts(
 	SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
 	conn: &Connection,
 	room_id: &RoomId,
 	roomsince: u64,
 	ignored: &OnceCell<Option<IgnoredUserListEvent>>,
-) -> Result<impl Iterator<Item = Raw<AnySyncEphemeralRoomEvent>>> {
-	let mut receipts: Vec<(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)> = services
+) -> Result<impl Iterator<Item = Receipt> + use<>> {
+	let receipts: Receipts = services
 		.read_receipt
 		.readreceipts_since_fallible(room_id, roomsince, Some(conn.next_batch))
 		.map_ok(|(user_id, _ts, event)| (user_id.to_owned(), event))
 		.try_collect()
 		.await?;
 
-	if !receipts.is_empty() {
-		let ignored = ignored
+	let ignored = if receipts.is_empty() {
+		None
+	} else {
+		ignored
 			.get_or_try_init(async || {
 				services
 					.account_data
@@ -266,19 +303,27 @@ async fn public_receipts(
 					.await
 					.optional()
 			})
-			.await?;
+			.await?
+			.as_ref()
+	};
 
-		if let Some(ignored) = ignored {
-			receipts.retain(|(user_id, _)| {
-				!ignored
-					.content
-					.ignored_users
-					.contains_key(user_id)
-			});
-		}
-	}
+	let receipts = unignored(receipts, ignored);
 
 	Ok(receipts.into_iter().map(at!(1)))
+}
+
+/// The receipts whose senders the user does not ignore.
+fn unignored(mut receipts: Receipts, ignored: Option<&IgnoredUserListEvent>) -> Receipts {
+	if let Some(ignored) = ignored {
+		receipts.retain(|(user_id, _)| {
+			!ignored
+				.content
+				.ignored_users
+				.contains_key(user_id)
+		});
+	}
+
+	receipts
 }
 
 async fn private_receipts(
@@ -328,7 +373,7 @@ fn assemble<PublicReceipts>(
 	config: DeliveredConfig,
 ) -> Result<CompleteRange, Failure>
 where
-	PublicReceipts: Iterator<Item = Raw<AnySyncEphemeralRoomEvent>>,
+	PublicReceipts: Iterator<Item = Receipt>,
 {
 	let mut receipts = public_receipts.chain(private_receipts).peekable();
 	let receipts = receipts

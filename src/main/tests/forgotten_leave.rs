@@ -71,11 +71,12 @@ fn forgotten_departure_reaches_other_device() -> Result {
 	)
 }
 
-/// A departure left unforgotten keeps delivering its room extensions.
+/// A departure left unforgotten keeps delivering its room account data.
 ///
-/// Account data and receipts recorded before the leave reach the other device
-/// beside its departure, and a later subscription still receives account data
-/// updates; only forgetting reduces delivery to the membership.
+/// Account data recorded before the leave reaches the other device beside its
+/// departure, and a later subscription still receives account data updates;
+/// receipts stop at the departure, and only forgetting reduces delivery to the
+/// membership.
 #[test]
 fn unforgotten_departure_keeps_extensions() -> Result {
 	boot(
@@ -265,7 +266,7 @@ async fn retained(services: &Services, base: &str) -> Result {
 
 	assert_eq!(initial["rooms"][id]["membership"], "join");
 
-	let event = room_activity(&owner, &first, &room, &owner_id, &alice).await?;
+	room_activity(&owner, &first, &room, &owner_id, &alice).await?;
 
 	first
 		.post(&format!("rooms/{room}/leave"), &json!({}))
@@ -275,13 +276,11 @@ async fn retained(services: &Services, base: &str) -> Result {
 		.sliding_sync(Some(field(&initial, "pos")?), 0, &list())
 		.await?;
 
-	let receipt = left["extensions"]["receipts"]["rooms"][id]["content"]
-		.get(&event)
-		.is_some();
+	let receipts = left["extensions"]["receipts"]["rooms"].get(id);
 
 	assert_eq!(left["rooms"][id]["membership"], "leave", "{left}");
 	assert!(account_data(&left, id).is_some(), "unforgotten room lost account data: {left}");
-	assert!(receipt, "unforgotten room lost receipts: {left}");
+	assert!(receipts.is_none(), "departed room kept receipts: {left}");
 
 	let tracked = list();
 	let subscription = json!({

@@ -38,7 +38,9 @@ pub(super) use self::{
 		pending as to_device_pending,
 	},
 };
-use super::{SyncInfo, Window, WindowRoom, joined_since, range::Results, share_encrypted_room};
+use super::{
+	SyncInfo, Window, WindowRoom, joined, joined_since, range::Results, share_encrypted_room,
+};
 
 pub(super) struct Collected {
 	response: Extensions,
