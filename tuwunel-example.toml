@@ -5324,9 +5324,11 @@
 # servers.
 #
 # A local user who is not an admin is deactivated when a join, invite or
-# knock request names a banned room, or a room whose ID or alias names a
-# forbidden server. The request is refused as well. Deactivation makes the
-# user leave all rooms.
+# knock request names a banned room or a room whose ID names a forbidden
+# server, directly or through an alias that resolves to it. The request is
+# refused as well. Deactivation makes the user leave all rooms. An alias
+# on a forbidden server cannot be resolved, so a join or knock through one
+# is refused without deactivating the user.
 #
 # A server is forbidden when `federation.forbidden_remote_server_names`
 # lists it or an active `federation.allowed_remote_server_names_experimental`

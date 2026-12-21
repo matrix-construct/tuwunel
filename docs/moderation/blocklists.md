@@ -82,8 +82,14 @@ Deactivation applies when a user tries to join a room, invite someone to
 it or knock (ask to join) and either of these conditions holds.
 
 - Your server has banned the room.
-- The room ID or alias names a server that matches
-  `forbidden_remote_server_names` under `[global.federation]`.
+- The room ID names a forbidden server, whether the request names the room
+  directly or through an alias that resolves to it. A server is forbidden
+  when `forbidden_remote_server_names` under `[global.federation]` matches
+  it, or when an active `allowed_remote_server_names_experimental` there
+  omits it.
+
+An alias on such a server cannot be resolved, so a join or knock through it
+is refused without deactivating the account.
 
 For invitations, Tuwunel first checks `block_non_admin` under
 `[global.rooms.invites]`. When it is `true`, Tuwunel refuses invitations
