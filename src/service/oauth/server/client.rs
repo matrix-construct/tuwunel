@@ -10,10 +10,21 @@ use tuwunel_database::{Cbor, Deserialized};
 // evict every other client from the FIFO cache with one huge record.
 const MAX_REGISTRATION_BYTES: usize = 4096;
 
-// Grant and response types the server understands; MSC2966 requires dropping
-// any others from a registration before it is stored and echoed.
-const KNOWN_GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
-const KNOWN_RESPONSE_TYPES: [&str; 1] = ["code"];
+/// Grant types the server understands, as advertised in its metadata.
+///
+/// MSC2966 requires dropping any other grant type from a registration before
+/// it is stored and echoed.
+pub const KNOWN_GRANT_TYPES: [&str; 3] = [
+	"authorization_code",
+	"refresh_token",
+	"urn:ietf:params:oauth:grant-type:device_code",
+];
+
+/// Response types the server understands, as advertised in its metadata.
+///
+/// MSC2966 requires dropping any other response type from a registration
+/// before it is stored and echoed.
+pub const KNOWN_RESPONSE_TYPES: [&str; 1] = ["code"];
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DcrRequest {
@@ -133,4 +144,37 @@ fn prune(types: &mut Option<Vec<String>>, known: &[&str]) {
 
 	types.retain(|ty| known.contains(&ty.as_str()));
 	types.sort();
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::{from_value, json};
+
+	use super::{DcrRequest, normalize};
+
+	#[test]
+	fn normalize_keeps_known_types_drops_unknown() {
+		let request: DcrRequest = from_value(json!({
+			"redirect_uris": ["http://127.0.0.1/callback"],
+			"grant_types": [
+				"urn:ietf:params:oauth:grant-type:device_code",
+				"urn:example:unknown",
+				"refresh_token",
+				"authorization_code",
+			],
+			"response_types": ["token", "code"],
+			"application_type": "native",
+		}))
+		.expect("valid registration request");
+
+		let DcrRequest { grant_types, response_types, .. } = normalize(request);
+
+		assert_eq!(grant_types.unwrap_or_default(), [
+			"authorization_code",
+			"refresh_token",
+			"urn:ietf:params:oauth:grant-type:device_code",
+		]);
+
+		assert_eq!(response_types.unwrap_or_default(), ["code"]);
+	}
 }

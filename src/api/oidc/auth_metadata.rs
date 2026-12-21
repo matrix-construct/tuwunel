@@ -1,10 +1,11 @@
 use axum::{Json, extract::State, response::IntoResponse};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tuwunel_core::Result;
+use tuwunel_service::oauth::server::{KNOWN_GRANT_TYPES, KNOWN_RESPONSE_TYPES};
 
 use super::ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct ProviderMetadata {
 	issuer: String,
 	authorization_endpoint: String,
@@ -16,9 +17,9 @@ struct ProviderMetadata {
 	userinfo_endpoint: Option<String>,
 	account_management_uri: Option<String>,
 	account_management_actions_supported: Option<Vec<String>>,
-	response_types_supported: Vec<String>,
+	response_types_supported: &'static [&'static str],
 	response_modes_supported: Option<Vec<String>>,
-	grant_types_supported: Option<Vec<String>>,
+	grant_types_supported: Option<&'static [&'static str]>,
 	code_challenge_methods_supported: Option<Vec<String>>,
 	token_endpoint_auth_methods_supported: Option<Vec<String>>,
 	scopes_supported: Option<Vec<String>>,
@@ -66,7 +67,7 @@ pub(crate) async fn openid_configuration_route(
 
 		response_modes_supported: Some(vec!["query".to_owned(), "fragment".to_owned()]),
 
-		response_types_supported: vec!["code".to_owned()],
+		response_types_supported: &KNOWN_RESPONSE_TYPES,
 
 		code_challenge_methods_supported: Some(vec!["S256".to_owned()]),
 
@@ -78,11 +79,7 @@ pub(crate) async fn openid_configuration_route(
 
 		claim_types_supported: Some(vec!["normal".to_owned()]),
 
-		grant_types_supported: Some(vec![
-			"authorization_code".to_owned(),
-			"refresh_token".to_owned(),
-			"urn:ietf:params:oauth:grant-type:device_code".to_owned(),
-		]),
+		grant_types_supported: Some(&KNOWN_GRANT_TYPES),
 
 		token_endpoint_auth_methods_supported: Some(vec![
 			"none".to_owned(),

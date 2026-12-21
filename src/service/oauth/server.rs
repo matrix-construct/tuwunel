@@ -19,7 +19,7 @@ use url::{ParseError, Url};
 
 pub use self::{
 	auth::{AUTH_REQUEST_LIFETIME, AuthCodeSession, AuthRequest},
-	client::{ClientRegistration, DcrRequest},
+	client::{ClientRegistration, DcrRequest, KNOWN_GRANT_TYPES, KNOWN_RESPONSE_TYPES},
 	device::{
 		ApprovedDeviceGrant, DEVICE_GRANT_INTERVAL_SECS, DEVICE_GRANT_LIFETIME, DeviceGrant,
 		DeviceGrantPoll, DeviceGrantStatus, format_user_code,
