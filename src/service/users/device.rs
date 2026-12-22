@@ -1,4 +1,5 @@
 use std::{
+	borrow::Cow,
 	net::IpAddr,
 	time::{Duration, SystemTime},
 };
@@ -103,6 +104,10 @@ pub const TOKEN_LENGTH: usize = 32;
 /// Refresh and access tokens share one token map, and a bearer lookup refuses
 /// a token by this prefix, so no access token may start with it.
 pub const REFRESH_TOKEN_PREFIX: &str = "refresh_";
+
+/// Prefixes of the refresh tokens Synapse and Matrix Authentication Service
+/// issue.
+const IMPORTED_REFRESH_TOKEN_PREFIXES: [&str; 3] = ["syr_", "mcr_", "mar_"];
 
 const UNRECOGNIZED: &str = "Refresh token is unrecognized.";
 
@@ -321,6 +326,8 @@ pub async fn revoke_session(&self, token: &str) -> Result {
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn session_owner(&self, token: &str) -> Result<Option<(OwnedUserId, OwnedDeviceId)>> {
+	let token = &*refresh_token_key(token);
+
 	match self.find_from_token(token).await {
 		| Ok((user_id, device_id, _)) => return Ok(Some((user_id, device_id))),
 		| Err(error) if !error.is_missing() => return Err(error),
@@ -1133,6 +1140,8 @@ pub enum RefreshToken {
 /// whose successor no longer resolves is unknown, as is anything else.
 #[implement(super::Service)]
 pub async fn classify_refresh_token(&self, presented: &str) -> RefreshToken {
+	let presented = &*refresh_token_key(presented);
+
 	// The current refresh token resolves and matches the device's active
 	// pointer (an access token resolves but will not match).
 	if let Ok((user_id, device_id, expires_at)) = self.find_from_token(presented).await {
@@ -1210,6 +1219,23 @@ pub async fn classify_refresh_token(&self, presented: &str) -> RefreshToken {
 #[must_use]
 pub fn generate_refresh_token() -> String {
 	format!("{REFRESH_TOKEN_PREFIX}{}", string_array::<TOKEN_LENGTH>())
+}
+
+/// The key a presented refresh token is stored under.
+///
+/// An importer stores a token of Synapse or Matrix Authentication Service
+/// behind `REFRESH_TOKEN_PREFIX`, so bearer authentication refuses it, while
+/// its client still presents it as issued. Any other token is its own key.
+fn refresh_token_key(presented: &str) -> Cow<'_, str> {
+	let imported = IMPORTED_REFRESH_TOKEN_PREFIXES
+		.iter()
+		.any(|prefix| presented.starts_with(prefix));
+
+	if !imported {
+		return presented.into();
+	}
+
+	format!("{REFRESH_TOKEN_PREFIX}{presented}").into()
 }
 
 /// Writes a to-device event to a device's inbox and returns its count.
