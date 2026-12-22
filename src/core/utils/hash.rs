@@ -11,5 +11,5 @@ pub mod sha256;
 
 pub use self::{
 	argon::{Cost, PhcString, password, verify_password},
-	bcrypt::{is_bcrypt_hash, verify_bcrypt_password},
+	bcrypt::{is_bcrypt_hash, is_only_bcrypt_match, verify_bcrypt_password},
 };

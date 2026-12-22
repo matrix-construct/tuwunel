@@ -6,7 +6,8 @@ use tuwunel_core::{
 	Result, debug_error, err, error, implement,
 	utils::{
 		hash::{
-			is_bcrypt_hash, password as hash_password, verify_bcrypt_password, verify_password,
+			is_bcrypt_hash, is_only_bcrypt_match, password as hash_password,
+			verify_bcrypt_password, verify_password,
 		},
 		result::NotFound,
 	},
@@ -24,7 +25,7 @@ mod tests;
 /// names. No such account, a wrong password, an account with no password to
 /// check and one that signs in through a provider all get the same refusal,
 /// and each keeps the failed-attempt token. Returns the account and the hash
-/// it holds afterwards.
+/// its password verified against, or the one that replaced it.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
 pub async fn password_login(
@@ -90,8 +91,8 @@ pub async fn password_login(
 /// Verifies a plaintext password against the account's stored hash.
 ///
 /// A bcrypt hash, imported from Synapse, is replaced with an Argon2id hash once
-/// it verifies. Returns the hash the account holds afterwards, which is what a
-/// browser session must be bound to.
+/// it verifies, unless other passwords could match it too. Returns the
+/// replacement, or else the given hash, for binding a browser session to.
 #[implement(super::Service)]
 pub(crate) async fn verify_and_upgrade_password(
 	&self,
@@ -113,12 +114,29 @@ pub(crate) async fn verify_and_upgrade_password(
 		.clone()
 		.unwrap_or_default();
 
+	let replaceable = is_only_bcrypt_match(password, &pepper);
+	let permit = self
+		.checking_imported_password
+		.clone()
+		.acquire_owned()
+		.await
+		.map_err(|e| err!("{e}"))?;
+
 	// At Synapse's default cost this would stall an async worker.
 	self.services
 		.server
 		.runtime()
-		.spawn_blocking(move || verify_bcrypt_password(&plaintext, &pepper, &imported))
+		.spawn_blocking(move || {
+			// Held by the check itself, which outlives a dropped request.
+			let _permit = permit;
+
+			verify_bcrypt_password(&plaintext, &pepper, &imported)
+		})
 		.await??;
+
+	if !replaceable {
+		return Ok(hash.to_owned());
+	}
 
 	Ok(self
 		.upgrade_imported_hash(user_id, password, hash)

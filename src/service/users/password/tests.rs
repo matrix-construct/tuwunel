@@ -10,6 +10,7 @@ const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 // Synapse-written fixtures; see `tuwunel_core::utils::hash::bcrypt` tests.
 const TEMP123: &str = "$2b$04$i5HtYTXiQ1Z84wjDcUZ8desol8lW.3WfqH6/m7wM5wkGR1ABftZAy";
 const LIGATURE_PEPPERED: &str = "$2b$04$9SMMk5qKoEt.oHskh3mwQuQ0uI/591axMf.QQekk27E9kLsGFfRGG";
+const X80_PEPPERED: &str = "$2b$04$OLl6gVSgULlJ03KbYhRSaeByYYfG0U7sptc9IzSsp5MIJ0SDJrBpO";
 
 async fn imported_user(services: &Services, user_id: &UserId, hash: &str) -> Result {
 	services
@@ -48,6 +49,40 @@ async fn bcrypt_login_upgrades_to_argon2id() -> Result {
 		.password_login(user_id, "temp123", CLIENT)
 		.await?;
 	assert_eq!(unchanged, upgraded);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn bcrypt_hash_other_passwords_match_is_kept() -> Result {
+	let config = Figment::new().merge(("authentication.imported_bcrypt_pepper", "pepper"));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let x80 = "x".repeat(80);
+	let x80_typo = format!("{}y", "x".repeat(79));
+	let cases = [
+		(user_id!("@unicode:localhost"), LIGATURE_PEPPERED, [
+			"\u{fb01}x\u{0301}",
+			"fix\u{0301}",
+		]),
+		(user_id!("@long:localhost"), X80_PEPPERED, [x80_typo.as_str(), x80.as_str()]),
+	];
+
+	for (user_id, imported, passwords) in cases {
+		imported_user(&fixture.services, user_id, imported).await?;
+
+		for password in passwords {
+			let (_, hash) = users
+				.password_login(user_id, password, CLIENT)
+				.await?;
+
+			assert_eq!(hash, imported);
+			assert_eq!(users.password_hash(user_id).await?, imported);
+		}
+	}
 
 	Ok(())
 }

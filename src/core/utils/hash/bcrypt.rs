@@ -5,6 +5,9 @@ use crate::{Result, err};
 /// Synapse defaults to 12; each step doubles the time a check holds a worker.
 const MAX_COST: u8 = 16;
 
+/// How much of a peppered password bcrypt reads.
+const MAX_BYTES: usize = 72;
+
 /// Whether a stored password hash is bcrypt, as Synapse writes them, at a cost
 /// of at most 16.
 ///
@@ -37,9 +40,19 @@ pub fn verify_bcrypt_password(password: &str, pepper: &str, hash: &str) -> Resul
 		.ok_or_else(|| err!("Password does not match the bcrypt hash."))
 }
 
+/// Whether no other password matches a bcrypt hash that this one matched.
+///
+/// Normalization and the 72-byte limit let several passwords match one hash. An
+/// Argon2 hash made from one of them would refuse the others, among which may
+/// be the one the user chose.
+#[must_use]
+pub fn is_only_bcrypt_match(password: &str, pepper: &str) -> bool {
+	password.is_ascii() && password.len().saturating_add(pepper.len()) < MAX_BYTES
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{is_bcrypt_hash, verify_bcrypt_password};
+	use super::{is_bcrypt_hash, is_only_bcrypt_match, verify_bcrypt_password};
 
 	// Fixtures from Python bcrypt 3.2 running Synapse's `_do_hash` at cost 4.
 	const TEMP123: &str = "$2b$04$i5HtYTXiQ1Z84wjDcUZ8desol8lW.3WfqH6/m7wM5wkGR1ABftZAy";
@@ -78,6 +91,14 @@ mod tests {
 			.expect("NFKC-equivalent verified");
 		verify_bcrypt_password("\u{fb01}x\u{0301}", "", LIGATURE_PEPPERED)
 			.expect_err("missing pepper rejected");
+	}
+
+	#[test]
+	fn several_passwords_match_past_the_limit_or_ascii() {
+		assert!(is_only_bcrypt_match("temp123", "pepper"));
+		assert!(is_only_bcrypt_match(&"x".repeat(65), "pepper"));
+		assert!(!is_only_bcrypt_match(&"x".repeat(66), "pepper"));
+		assert!(!is_only_bcrypt_match("caf\u{e9}", ""));
 	}
 
 	#[test]
