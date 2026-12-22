@@ -7,7 +7,7 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
 	RoomId, RoomVersionId, ServerName, UserId,
 	api::{
-		appservice::event::push_events::{self, v1::DeviceLists},
+		appservice::event::push_events::v1::{DeviceLists, Request as PushEvents},
 		federation::membership::{RawStrippedState, create_invite},
 	},
 	events::{
@@ -20,7 +20,7 @@ use ruma::{
 	serde::{JsonObject, Raw},
 };
 use serde::Deserialize;
-use tuwunel_core::{Err, Result, debug_warn, err, utils, utils::hash::sha256};
+use tuwunel_core::{Err, Result, debug_warn, err, utils, utils::hash::sha256::hash as sha256};
 use tuwunel_matrix::{Event, PduCount, PduEvent, event::gen_event_id};
 use tuwunel_service::{
 	Services,
@@ -400,26 +400,33 @@ async fn record_local_invite(
 
 	notify_pushers(services, invited_user, pdu).await;
 
-	for appservice in services.appservice.read().await.values() {
-		if appservice.is_user_match(invited_user) {
-			services
-				.appservice
-				.send_request(appservice.registration.clone(), push_events::v1::Request {
-					events: vec![pdu.to_format()],
-					txn_id: general_purpose::URL_SAFE_NO_PAD
-						.encode(sha256::hash(pdu.event_id.as_bytes()))
-						.into(),
-					ephemeral: Vec::new(),
-					to_device: Vec::new(),
-					device_lists: DeviceLists::new(),
-					device_one_time_keys_count: BTreeMap::new(),
-					device_unused_fallback_key_types: BTreeMap::new(),
-				})
-				.await
-				.map_err(|_| {
-					err!(BadServerResponse("Failed to notify appservice about incoming invite."))
-				})?;
-		}
+	let interested = services
+		.appservice
+		.registrations_matching(|info| info.is_user_match(invited_user))
+		.await;
+
+	for registration in interested {
+		let txn_id = general_purpose::URL_SAFE_NO_PAD
+			.encode(sha256(pdu.event_id.as_bytes()))
+			.into();
+
+		let request = PushEvents {
+			events: vec![pdu.to_format()],
+			txn_id,
+			ephemeral: Vec::new(),
+			to_device: Vec::new(),
+			device_lists: DeviceLists::new(),
+			device_one_time_keys_count: BTreeMap::new(),
+			device_unused_fallback_key_types: BTreeMap::new(),
+		};
+
+		services
+			.appservice
+			.send_request(registration, request)
+			.await
+			.map_err(|_| {
+				err!(BadServerResponse("Failed to notify appservice about incoming invite."))
+			})?;
 	}
 
 	Ok(())

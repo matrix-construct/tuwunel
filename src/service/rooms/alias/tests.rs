@@ -3,20 +3,27 @@ use std::{
 	mem::discriminant,
 	pin::{Pin, pin},
 	sync::Arc,
+	time::Duration,
 };
 
-use futures::{StreamExt, TryStreamExt, poll};
+use futures::{StreamExt, TryStreamExt, future::try_join, poll};
 use http::{Response, StatusCode};
 use ruma::{
 	OwnedEventId, OwnedRoomAliasId, RoomAliasId, RoomId, UserId,
 	api::{
 		EndpointError,
+		appservice::{Namespaces, Registration},
 		error::{Error as RumaError, ErrorKind},
 	},
 	events::{StateEventType, room::member::MembershipState},
 	owned_server_name, room_alias_id, room_id, server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
+use tokio::{
+	io::{AsyncReadExt, AsyncWriteExt},
+	net::TcpListener,
+	time::timeout,
+};
 use tuwunel_core::{
 	Error, Result,
 	config::Figment,
@@ -30,7 +37,8 @@ use crate::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
 	test_utils::{
-		fixture, membership_update, pdu_json, save_room_state, store_outlier, with_state_key,
+		appservice_registration, as_token_accepted, fixture, loaded_fixture, membership_update,
+		namespace, pdu_json, save_room_state, store_outlier, with_state_key,
 	},
 };
 
@@ -39,6 +47,10 @@ type Aliases = SmallVec<[OwnedRoomAliasId; 2]>;
 const FORBIDDEN_BODY: &str = r#"{"errcode": "M_FORBIDDEN", "error": "Not allowed."}"#;
 const UNKNOWN_BODY: &str = r#"{"errcode": "M_UNKNOWN", "error": "Internal error."}"#;
 const INCOMPATIBLE_BODY: &str = r#"{"errcode": "M_INCOMPATIBLE_ROOM_VERSION", "error": "Unsupported version", "room_version": "11"}"#;
+
+const ALIAS_RESPONSE: &[u8] =
+	b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A moderator removes the room's aliases only while joined.
 ///
@@ -442,6 +454,62 @@ async fn a_creation_waits_for_the_reservation() -> Result {
 	assert!(service.reservations.is_empty(), "a reservation outlived its holder");
 	present(service, alias, room, bob).await?;
 	listing(service, other, &[]).await;
+
+	Ok(())
+}
+
+/// A reload completes while an appservice is still being asked for an alias.
+///
+/// An appservice provisions the alias through this server before it answers, so
+/// a reload queued behind the query would hold up the calls it waits for.
+#[tokio::test]
+async fn a_reload_never_waits_on_an_alias_query() -> Result {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+	let alias = room_alias_id!("#bridged:localhost");
+	let namespaces = Namespaces {
+		aliases: namespace("#bridged:localhost"),
+		..Namespaces::new()
+	};
+
+	let listener = TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	let registration = appservice_registration("bridge", namespaces);
+	let token = registration.as_token.clone();
+
+	services
+		.appservice
+		.register_appservice(Registration { url: Some(url), ..registration })
+		.await?;
+
+	let bridge = async {
+		let (mut stream, _) = listener.accept().await?;
+		let mut query = [0_u8; 4096]; // read out-param
+
+		assert_ne!(stream.read(&mut query).await?, 0, "the query is empty");
+
+		timeout(RELOAD_TIMEOUT, services.appservice.reload())
+			.await
+			.map_err(|_| err!("the reload waits on the query"))??;
+
+		assert!(as_token_accepted(services, &token).await);
+
+		services
+			.alias
+			.set_alias_by(alias, room, user_id!("@bridge_bot:localhost"))?;
+
+		stream.write_all(ALIAS_RESPONSE).await?;
+
+		Ok(stream)
+	};
+
+	let ((resolved, _), _) = try_join(services.alias.resolve_alias(alias), bridge).await?;
+
+	assert_eq!(resolved, room);
 
 	Ok(())
 }

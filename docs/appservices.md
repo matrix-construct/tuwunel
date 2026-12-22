@@ -31,7 +31,7 @@ The registration is persisted in the database and survives restarts. Registering
 
 ### Server configuration
 
-Application services can be declared inline in `tuwunel.toml`. The TOML section key becomes the registration ID unless `id` is explicitly set:
+Application services can be declared inline in `tuwunel.toml`. The TOML section key becomes the registration ID. If you also set `id`, it must match the key:
 
 ```toml
 [global.appservice.my-bridge]
@@ -45,7 +45,7 @@ exclusive = true
 regex = '@my-bridge_.*:example\.com'
 ```
 
-Config-file registrations are reloaded on each restart. They cannot be removed with `!admin appservices unregister`.
+Config-file registrations are re-read on each restart and on a configuration reload (`SIGUSR1` or `!admin server reload-config`). They cannot be removed with `!admin appservices unregister`.
 
 ### Registration file directory
 
@@ -56,7 +56,15 @@ Point `appservice_dir` at a directory containing YAML registration files. Every 
 appservice_dir = "/etc/tuwunel/appservices"
 ```
 
-Files use the same YAML format that bridges produce for Synapse. New or removed files are not picked up without a restart.
+Files use the same YAML format that bridges produce for Synapse. New, changed or removed files are picked up on a restart and on a configuration reload.
+
+### Changing a registration
+
+Edit the registration in the config file or YAML file, then restart the server or reload the configuration.
+
+- If you change `sender_localpart`, Tuwunel creates the new sender account and leaves the old account in place.
+- If you narrow a namespace, only later checks use the narrower one. Users, aliases and rooms created under the old namespace stay as they are.
+- If a reload refuses the new set of registrations, the previous set stays in service. See [What a reload applies](deploying/configuration-reload.md#what-a-reload-applies).
 
 ## Unix sockets
 

@@ -49,8 +49,8 @@ use crate::{
 		key::{audience, encode, tag},
 	},
 	test_utils::{
-		Redaction, appservice_registration, fixture, invite, pdu_id, pdu_json, poll_once, redact,
-		send,
+		Redaction, appservice_registration, fixture, invite, loaded_fixture, pdu_id, pdu_json,
+		poll_once, redact, send,
 	},
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
@@ -745,16 +745,13 @@ async fn an_append_stages_its_appservice_record_before_the_registry_loads() -> R
 
 #[tokio::test]
 async fn a_loaded_registry_stages_appservice_records_while_a_registration_has_a_url() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let appservice = &services.appservice;
 	let (pdu, json) = batched(event_id!("$loaded:localhost"))?;
-
-	appservice.clone().worker().await?;
-
 	let empty = stages_appservice(services, (&pdu, &json), pdu_id(15), None);
 
 	appservice

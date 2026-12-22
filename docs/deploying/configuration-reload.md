@@ -34,18 +34,19 @@ Configuration that fails to parse or fails validation is rejected and the
 running configuration is kept, with the reason logged:
 
 ```
-ERROR Failed to reload config: ...
+ERROR Reload failed, error: Configuration rejected: ...
 ```
 
 Set `config_reload_signal = false` to make the server ignore `SIGUSR1`.
 
 ## Check that a reload worked
 
-A reload that succeeds logs nothing of its own. The server logs
+A reload that succeeds logs no confirmation. It can still log warnings and
+errors about an appservice it loaded or removed. The server logs
 `Received SIGUSR1` when the signal arrives, but that line does not show that a
 reload ran. Under systemd, the unit's status line reports the outcome (see
-below). In a container, or with the binary run directly, a reload that ran and
-a signal that was lost can leave the same log.
+below). In a container, or with the binary run directly, a reload that ran and a
+signal that was lost can leave the same log.
 
 To see the result, send this command in the admin room instead:
 
@@ -54,8 +55,8 @@ To see the result, send this command in the admin room instead:
 ```
 
 It rebuilds the configuration the same way. It replies
-`Successfully reconfigured.`, or with the reason the configuration was
-rejected. It works even with `config_reload_signal = false`.
+`Successfully reconfigured.`, or with the error a failed reload logs. It works
+even with `config_reload_signal = false`.
 
 ### Signals sent during startup
 
@@ -86,9 +87,11 @@ $ systemctl status tuwunel
      Status: "Configuration rejected: There was a problem with your configuration file: ..."
 ```
 
-A successful reload replaces it with `Configuration reloaded`, and the same
-reason is logged either way. The line describes the last reload attempt only;
-a freshly started server reads `Running`.
+A successful reload replaces it with `Configuration reloaded`. The line
+describes only the last reload signal, and a failed reload also logs its reason.
+With `config_reload_signal = false`, a signal sets it to
+`Configuration reloading is disabled`. A reload from the admin room leaves the
+line unchanged. A freshly started server reads `Running`.
 
 ## What a reload applies
 
@@ -104,6 +107,28 @@ Two more are refused outright rather than merely ignored, because the server
 would refuse to start with them set in a file: `maintenance` and
 `database_restore_backup`. Either one fails the whole reload, not just its own
 key.
+
+A reload also rebuilds the appservice registrations from three places: the
+inline `[global.appservice]` tables, every YAML file under `appservice_dir`, and
+the registrations stored by `!admin appservices register`. A registration that
+is gone from the new set stops receiving events, and the transactions queued for
+it are dropped. A failure to drop them is logged and does not fail the reload.
+
+One registration that cannot be loaded refuses the whole new set. These cause
+that:
+
+- a file that cannot be read or does not parse
+- an `id` key that does not match its table
+- an id or `as_token` that another registration already uses, a stored one
+  included
+
+When this happens, the new configuration still takes effect and the previous
+registrations stay in service. A reload started by a signal reports this error
+in the log and in the unit's status line. The admin command replies with it:
+
+```
+Configuration reloaded, but kept the previous appservice registrations: ...
+```
 
 Anything else is accepted, but only takes effect where the server reads it.
 Listening sockets are the case worth knowing: `address`, `port`,

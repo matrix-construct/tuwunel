@@ -107,7 +107,6 @@ pub async fn thirdparty_users(
 ) -> Vec<User> {
 	self.declaring(protocol)
 		.await
-		.into_iter()
 		.stream()
 		.wide_filter_map(async |registration| {
 			let request = get_user_for_protocol::v1::Request {
@@ -136,7 +135,6 @@ pub async fn thirdparty_locations(
 ) -> Vec<Location> {
 	self.declaring(protocol)
 		.await
-		.into_iter()
 		.stream()
 		.wide_filter_map(async |registration| {
 			let request = get_location_for_protocol::v1::Request {
@@ -154,16 +152,10 @@ pub async fn thirdparty_locations(
 		.await
 }
 
-/// Snapshots the registrations declaring `protocol`. Cloning under the read
-/// lock lets the fan-out release its guard before the first network await.
 #[implement(super::Service)]
-async fn declaring(&self, protocol: &str) -> Vec<Registration> {
-	self.read()
+async fn declaring(&self, protocol: &str) -> impl Iterator<Item = Registration> + Send {
+	self.registrations_matching(|info| declares(&info.registration, protocol))
 		.await
-		.values()
-		.filter(|info| declares(&info.registration, protocol))
-		.map(|info| info.registration.clone())
-		.collect()
 }
 
 /// Drops the client's `access_token` from the forwarded query so a legacy

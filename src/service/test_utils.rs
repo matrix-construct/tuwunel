@@ -85,7 +85,7 @@ pub(crate) use self::{
 	watch::{Row as WatchedRow, aggregate_count, joined_position, one_write, readable},
 };
 use crate::{
-	Services,
+	Service as _, Services,
 	appservice::RegistrationInfo,
 	rooms::{
 		short::ShortStateHash,
@@ -156,6 +156,26 @@ const ED25519_PKCS8_HEAD: [u8; 16] = [
 const CHILD_TEST_ENV: &str = "SERVICE_TEST_CHILD";
 const CHILD_DATABASE_ENV: &str = "SERVICE_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "SERVICE_TEST_PHASE";
+
+/// Runs the calling test as [`fixture`] does, with the appservice registry's
+/// boot-time load finished.
+///
+/// The parent process gets `None`, as from [`fixture`]; the child's registry is
+/// ready by the time the test sees its services.
+pub(crate) async fn loaded_fixture(config: Figment) -> Result<Option<Fixture>> {
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(None);
+	};
+
+	fixture
+		.services
+		.appservice
+		.clone()
+		.worker()
+		.await?;
+
+	Ok(Some(fixture))
+}
 
 /// Runs the calling test in a child process and builds its services there.
 ///
@@ -749,6 +769,17 @@ pub(crate) fn bridge() -> Result<RegistrationInfo> {
 	let registration = appservice_registration("bridge", namespaces);
 
 	RegistrationInfo::new(registration, server_name!("localhost"))
+}
+
+/// Tests whether the appservice registry accepts `token` as an `as_token`.
+///
+/// A failed lookup of any kind reads as not accepted.
+pub(crate) async fn as_token_accepted(services: &Services, token: &str) -> bool {
+	services
+		.appservice
+		.find_from_access_token(token)
+		.await
+		.is_ok()
 }
 
 /// Builds an appservice registration sending to a URL, its tokens and sender

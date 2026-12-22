@@ -199,11 +199,12 @@ pub(super) async fn forbidden_server_leaves_the_section(
 	write(&deny_list, DENY_LIST)?;
 	services
 		.config
-		.reload(once(deny_list.as_path()))?;
+		.reload(once(deny_list.as_path()))
+		.await?;
 
 	let served = sections(bob, room).await;
 
-	services.config.reload(empty())?;
+	services.config.reload(empty()).await?;
 
 	for events in served? {
 		require(

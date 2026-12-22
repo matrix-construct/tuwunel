@@ -9,6 +9,7 @@ use ruma::{
 	OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId,
 	RoomOrAliasId, ServerName, UserId,
 	api::{
+		appservice::query::query_room_alias::v1::Request as QueryAlias,
 		error::{ErrorBody, ErrorKind},
 		federation::query::get_room_information::v1::Request,
 	},
@@ -402,22 +403,23 @@ impl Service {
 	}
 
 	async fn resolve_appservice_alias(&self, room_alias: &RoomAliasId) -> Result<OwnedRoomId> {
-		use ruma::api::appservice::query::query_room_alias;
-
 		self.check_alias_local(room_alias)?;
 
-		for appservice in self.services.appservice.read().await.values() {
-			if appservice.aliases.is_match(room_alias.as_str())
-				&& matches!(
-					self.services
-						.appservice
-						.send_request(
-							appservice.registration.clone(),
-							query_room_alias::v1::Request { room_alias: room_alias.to_owned() },
-						)
-						.await,
-					Ok(Some(_opt_result))
-				) {
+		let claimants = self
+			.services
+			.appservice
+			.registrations_matching(|info| info.aliases.is_match(room_alias.as_str()))
+			.await;
+
+		for registration in claimants {
+			let request = QueryAlias { room_alias: room_alias.to_owned() };
+			let answer = self
+				.services
+				.appservice
+				.send_request(registration, request)
+				.await;
+
+			if matches!(answer, Ok(Some(_))) {
 				return self
 					.resolve_local_alias(room_alias)
 					.await

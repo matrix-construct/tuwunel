@@ -18,7 +18,8 @@ use tuwunel_core::itertools::Itertools;
 use tuwunel_core::{
 	Result, Server,
 	config::{Config, check::reload as check_reload},
-	error, implement,
+	err, error, implement,
+	utils::BoolExt,
 };
 
 /// Provides access to the active configuration and its reload path.
@@ -27,6 +28,7 @@ use tuwunel_core::{
 /// replacement only after the new configuration passes the reload checks.
 pub struct Service {
 	server: Arc<Server>,
+	services: Arc<crate::services::OnceServices>,
 }
 
 const SIGNAL: &str = "SIGUSR1";
@@ -38,7 +40,10 @@ const STATUS_MAX: usize = 192;
 #[async_trait]
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
-		Ok(Arc::new(Self { server: args.server.clone() }))
+		Ok(Arc::new(Self {
+			server: args.server.clone(),
+			services: args.services.clone(),
+		}))
 	}
 
 	async fn worker(self: Arc<Self>) -> Result {
@@ -49,8 +54,8 @@ impl crate::Service for Service {
 				signal = signaled.recv() => if signal !=  Ok(SIGNAL) { continue; },
 			}
 
-			if let Err(e) = self.handle_reload() {
-				error!("Failed to reload config: {e}");
+			if let Err(e) = self.handle_reload().await {
+				error!(error = %e, "Reload failed");
 			}
 		}
 
@@ -68,7 +73,7 @@ impl Deref for Service {
 }
 
 #[implement(Service)]
-fn handle_reload(&self) -> Result {
+async fn handle_reload(&self) -> Result {
 	// The handshake completes even when reloading is switched off, since the
 	// service manager is already waiting on it by the time the signal arrives.
 	#[cfg(all(feature = "systemd", target_os = "linux"))]
@@ -82,17 +87,18 @@ fn handle_reload(&self) -> Result {
 		.config
 		.configuration
 		.reload_signal
-		.then(|| self.reload(empty()))
+		.then_async(|| self.reload(empty()))
+		.await
 		.transpose();
 
-	// Ready even on failure, since the old config stays in service; the outcome
-	// travels in the status string instead.
+	// Ready even on failure, since the server keeps serving; the outcome travels
+	// in the status string instead.
 	#[cfg(all(feature = "systemd", target_os = "linux"))]
 	{
 		let status: Cow<'_, str> = match &reloaded {
 			| Ok(Some(_)) => "Configuration reloaded".into(),
 			| Ok(None) => "Configuration reloading is disabled".into(),
-			| Err(e) => format!("Configuration rejected: {e}").into(),
+			| Err(e) => e.to_string().into(),
 		};
 
 		notify(&[NotifyState::Ready, NotifyState::Status(&one_line(&status))])
@@ -117,21 +123,37 @@ fn one_line(status: &str) -> String {
 		.collect()
 }
 
-/// Loads, validates, and publishes a replacement configuration.
+/// Loads, validates, and publishes a replacement configuration, then reloads
+/// the appservice registrations it names.
 ///
-/// The stored startup sources are replayed together with `paths`. The active configuration
-/// remains unchanged when loading or reload validation fails.
+/// The stored startup sources are replayed together with `paths`. A loading or
+/// reload validation failure leaves the active configuration unchanged; an
+/// appservice refusal leaves the new configuration published and the previous
+/// registrations in service. Either error's text says which happened.
 #[implement(Service)]
-pub fn reload<'a, I>(&'a self, paths: I) -> Result<Arc<Config>>
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn reload<'a, I>(&'a self, paths: I) -> Result<Arc<Config>>
 where
 	I: Iterator<Item = &'a Path>,
 {
 	// Replay the startup command line so -c paths and -O overrides survive.
-	self.server
+	let previous = self
+		.server
 		.config_sources
 		.load(paths)
 		.and_then(|raw| Config::new(&raw))
 		.and_then(|new| self.replace(new))
+		.map_err(|e| err!("Configuration rejected: {e}"))?;
+
+	self.services
+		.appservice
+		.reload()
+		.await
+		.map_err(|e| {
+			err!("Configuration reloaded, but kept the previous appservice registrations: {e}")
+		})?;
+
+	Ok(previous)
 }
 
 /// Validates and publishes a replacement configuration.

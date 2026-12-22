@@ -13,8 +13,10 @@ use std::sync::Mutex;
 use std::{
 	collections::{BTreeMap, btree_map::Values},
 	ffi::OsStr,
-	fs::{self, read_dir},
-	iter::Filter,
+	fs::{metadata, read, read_dir},
+	iter::{Filter, once},
+	mem::replace,
+	path::{Path, PathBuf},
 	sync::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
@@ -22,7 +24,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{FutureExt, Stream, TryStreamExt};
+use futures::{FutureExt, Stream, StreamExt, TryStreamExt};
 use reqwest::Client;
 use ruma::{RoomAliasId, RoomId, UserId, api::appservice::Registration};
 use serde_yaml::{from_slice as from_yaml, to_string as to_yaml};
@@ -30,8 +32,14 @@ use tokio::sync::{RwLock, RwLockReadGuard, SetOnce};
 #[cfg(unix)]
 use tuwunel_core::smallstr::SmallString;
 use tuwunel_core::{
-	Err, Result, defer, err, implement,
-	utils::{BoolExt, stream::IterStream},
+	Err, Result,
+	config::{AppService, Config},
+	defer, err, error, implement,
+	itertools::Itertools,
+	utils::{
+		BoolExt,
+		stream::{IterStream, automatic_width},
+	},
 	warn,
 };
 use tuwunel_database::Map;
@@ -46,6 +54,11 @@ use crate::client::make_appservice_unix;
 
 #[cfg(unix)]
 type SocketPath = SmallString<[u8; 64]>;
+
+/// Tests whether an `appservice_dir` entry is a file to read.
+///
+/// An error ends the walk of the registrations.
+type IsFile = fn(&Path) -> Result<bool>;
 
 pub struct Service {
 	registration_info: RwLock<Registrations>,
@@ -120,107 +133,6 @@ impl crate::Service for Service {
 }
 
 impl Service {
-	/// Loads every registration source into the runtime registry.
-	///
-	/// The configured `appservice` table is read first, then any YAML under
-	/// `appservice_dir`, then the registrations persisted by the admin command.
-	async fn load(&self) -> Result {
-		for (id, mut appservice) in self.services.config.appservice.clone() {
-			if appservice.id.is_empty() {
-				appservice.id.clone_from(&id);
-			}
-
-			if *id != appservice.id {
-				return Err!(Config(
-					"id",
-					"Registration ID {:?} does not match the configured {id:?}",
-					appservice.id
-				));
-			}
-
-			self.load_appservice(appservice.into()).await?;
-		}
-
-		if let Some(appservice_dir) = &self.services.config.appservice_dir {
-			let entries = read_dir(appservice_dir).map_err(|e| {
-				err!(Config("appservice_dir", "Failed to read {appservice_dir:?}: {e}"))
-			})?;
-
-			for dir_entry in entries {
-				let path = dir_entry?.path();
-
-				if !path.is_file()
-					|| !path
-						.extension()
-						.and_then(OsStr::to_str)
-						.is_some_and(|ext| matches!(ext, "yaml" | "yml"))
-				{
-					continue;
-				}
-
-				let bytes = fs::read(path)?;
-				let registration: Registration = from_yaml(&bytes)?;
-
-				self.load_appservice(registration).await?;
-			}
-		}
-
-		self.iter_db_ids()
-			.try_for_each(|registration| self.load_appservice(registration))
-			.await?;
-
-		Ok(())
-	}
-
-	/// Loads one registration into the runtime registry at startup.
-	///
-	/// An id already loaded is refused, as is an `as_token` another id holds,
-	/// and a missing sender user is created. An unknown scope is logged and
-	/// ignored, so a registration written for a later release still loads; so
-	/// is an invalid proxy claim, or one an earlier registration holds.
-	pub async fn load_appservice(&self, registration: Registration) -> Result {
-		let registration_info =
-			RegistrationInfo::new(registration, self.services.globals.server_name())?;
-
-		let id = registration_info.registration.id.clone();
-
-		if let Some(scope) = registration_info.unknown_scope() {
-			warn!(%id, %scope, "Ignoring an unknown scope in the appservice registration");
-		}
-
-		if let Err(error) = proxy_claim(&registration_info.registration) {
-			warn!(%id, %error, "Ignoring the invalid proxy claim in the appservice registration");
-		}
-
-		let mut registrations = self.registration_info.write().await;
-
-		if registrations.contains_key(&id) {
-			return Err!("Duplicate id: {id}");
-		}
-
-		let registration_info = match claim_holder(&registrations, &registration_info) {
-			| None => registration_info,
-			| Some(holder) => {
-				warn!(%id, %holder, "Ignoring a proxy claim another appservice holds");
-				registration_info.without_proxy_claim()
-			},
-		};
-
-		self.admit_registration(&registrations, &registration_info)
-			.await?;
-
-		let receiving = registration_info.has_destination();
-
-		self.warn_native_livekit(&registration_info);
-		registrations.insert(id, registration_info);
-
-		// A load only adds a registration, so it can only make the registry receive.
-		self.receiving
-			.fetch_or(receiving, Ordering::Release);
-
-		Ok(())
-	}
-
 	/// Registers an appservice and persists it for later startups.
 	///
 	/// An id this method registered before is replaced, and its cached room
@@ -428,6 +340,260 @@ impl Service {
 	#[inline]
 	#[must_use]
 	pub fn ready(&self) -> bool { self.loaded.get().is_some_and(|loaded| *loaded) }
+}
+
+/// Snapshots the registrations `matches` selects, in the registry's order.
+///
+/// The read guard is released before this returns, so a caller may await a
+/// request to each appservice. A guard held across such a request would keep a
+/// reload waiting, and a waiting reload blocks the lookups that authenticate
+/// the appservice's own calls.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn registrations_matching<F>(
+	&self,
+	matches: F,
+) -> impl Iterator<Item = Registration> + Send
+where
+	F: Fn(&RegistrationInfo) -> bool + Send,
+{
+	self.read()
+		.map(move |registrations| {
+			registrations
+				.values()
+				.filter(|info| matches(info))
+				.map(|info| info.registration.clone())
+				.collect::<Vec<_>>()
+				.into_iter()
+		})
+		.await
+}
+
+/// Loads every registration source into the runtime registry.
+///
+/// Registrations load in the order `registrations` yields them; the first
+/// refusal ends the load, and those before it stay loaded. A directory entry
+/// that cannot be inspected is passed over, as startup drops no queue for a
+/// registration it lacks.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn load(&self) -> Result {
+	let config = self.services.server.config.clone();
+
+	self.registrations(&config, |path| Ok(path.is_file()))
+		.try_for_each(|registration| self.load_appservice(registration))
+		.await
+}
+
+/// Loads one registration into the runtime registry at startup.
+///
+/// An id already loaded is refused, as is an `as_token` another id holds,
+/// and a missing sender user is created. An unknown scope is logged and
+/// ignored, so a registration written for a later release still loads.
+/// An invalid proxy claim, or one an earlier registration holds, is logged
+/// and dropped, and the registration loads without it.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn load_appservice(&self, registration: Registration) -> Result {
+	let mut registrations = self.registration_info.write().await;
+	let info = self
+		.prepare_registration(&registrations, registration)
+		.await?;
+
+	registrations.insert(info.registration.id.clone(), info);
+	self.note_receivers(&registrations);
+
+	Ok(())
+}
+
+/// Rebuilds the registry from the configuration and the database.
+///
+/// The new set is built in full before it replaces the live one, so a
+/// refusal returns its error and leaves the previous registrations in
+/// service. A swap drops every memoized room participation, and the queued
+/// traffic of each registration that left the registry.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn reload(&self) -> Result {
+	self.loaded().await;
+
+	let mut registrations = self.registration_info.write().await;
+	let next = self.collect().await?;
+	let previous = replace(&mut *registrations, next);
+
+	self.note_receivers(&registrations);
+
+	// Room participation lookups run under a registry read guard, so none
+	// built on a replaced registration outlives this write guard.
+	self.services
+		.state_cache
+		.clear_appservice_in_room_cache();
+
+	previous
+		.keys()
+		.filter(|id| !registrations.contains_key(*id))
+		.map(String::as_str)
+		.stream()
+		.for_each_concurrent(automatic_width(), async |id| {
+			self.services
+				.sending
+				.cleanup_events(Some(id), None, None)
+				.await
+				.inspect_err(|e| error!(%id, %e, "Failed to drop a removed appservice's queue"))
+				.ok();
+		})
+		.await;
+
+	Ok(())
+}
+
+/// Builds the registration set the configuration and database name, apart
+/// from the live registry.
+///
+/// The first registration refused ends the walk with its error, so the set is
+/// returned only when every registration was admitted. A directory entry that
+/// cannot be inspected is refused too, so a reload never takes an unreadable
+/// registration for a removed one.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn collect(&self) -> Result<Registrations> {
+	let config = self.services.server.config.clone();
+
+	self.registrations(&config, |path| Ok(metadata(path)?.is_file()))
+		.try_fold(Registrations::new(), async |mut next, registration| {
+			let info = self
+				.prepare_registration(&next, registration)
+				.await?;
+
+			next.insert(info.registration.id.clone(), info);
+
+			Ok(next)
+		})
+		.await
+}
+
+/// Yields every registration `config` and the database name, in startup order.
+///
+/// The configured `appservice` table comes first, then any YAML under
+/// `appservice_dir`, then the registrations persisted by the admin command. A
+/// source that cannot be read yields its error in place, and `is_file` rules
+/// on each directory entry.
+#[implement(Service)]
+fn registrations<'a>(
+	&'a self,
+	config: &'a Config,
+	is_file: IsFile,
+) -> impl Stream<Item = Result<Registration>> + Send + 'a {
+	let inline = config.appservice.iter().map(inline_registration);
+
+	let listed = config
+		.appservice_dir
+		.as_deref()
+		.into_iter()
+		.flat_map(move |dir| dir_registrations(dir, is_file));
+
+	inline
+		.chain(listed)
+		.stream()
+		.chain(self.iter_db_ids())
+}
+
+/// Builds the registration configured inline under `id`.
+///
+/// An empty `id` key takes the table's name; any other must match it.
+fn inline_registration((id, appservice): (&String, &AppService)) -> Result<Registration> {
+	if !appservice.id.is_empty() && appservice.id != *id {
+		return Err!(Config(
+			"id",
+			"Registration ID {:?} does not match the configured {id:?}",
+			appservice.id
+		));
+	}
+
+	Ok(AppService { id: id.clone(), ..appservice.clone() }.into())
+}
+
+/// Reads the registrations in each `.yaml` or `.yml` file directly under `dir`.
+///
+/// Subdirectories and other files are passed over. A directory that cannot be
+/// read yields one error, and an entry or file that cannot be read or parsed
+/// yields its own.
+fn dir_registrations(
+	dir: &Path,
+	is_file: IsFile,
+) -> impl Iterator<Item = Result<Registration>> + Send + use<> {
+	let entries =
+		read_dir(dir).map_err(|e| err!(Config("appservice_dir", "Failed to read {dir:?}: {e}")));
+
+	once(entries)
+		.flatten_ok()
+		.map(|entry| -> Result<_> { Ok(entry??.path()) })
+		.map(move |path| path.and_then(|path| read_registration(path, is_file)))
+		.flatten_ok()
+}
+
+/// Reads the registration in a `.yaml` or `.yml` file, `None` for any other
+/// entry.
+///
+/// An entry so named is passed over when `is_file` finds it is no file, while
+/// an error from that test is returned.
+fn read_registration(path: PathBuf, is_file: IsFile) -> Result<Option<Registration>> {
+	let named = path
+		.extension()
+		.and_then(OsStr::to_str)
+		.is_some_and(|ext| matches!(ext, "yaml" | "yml"));
+
+	if !named || !is_file(&path)? {
+		return Ok(None);
+	}
+
+	let bytes = read(path)?;
+
+	Ok(Some(from_yaml(&bytes)?))
+}
+
+/// Admits one registration against `registrations` and returns it for the
+/// caller to insert, under the rules `load_appservice` states.
+///
+/// Admission may create the registration's sender user; `registrations` itself
+/// is left to the caller to change.
+#[implement(Service)]
+async fn prepare_registration(
+	&self,
+	registrations: &Registrations,
+	registration: Registration,
+) -> Result<RegistrationInfo> {
+	let registration_info =
+		RegistrationInfo::new(registration, self.services.globals.server_name())?;
+
+	let id = &registration_info.registration.id;
+
+	if let Some(scope) = registration_info.unknown_scope() {
+		warn!(%id, %scope, "Ignoring an unknown scope in the appservice registration");
+	}
+
+	if let Err(error) = proxy_claim(&registration_info.registration) {
+		warn!(%id, %error, "Ignoring the invalid proxy claim in the appservice registration");
+	}
+
+	if registrations.contains_key(id) {
+		return Err!("Duplicate id: {id}");
+	}
+
+	let registration_info = match claim_holder(registrations, &registration_info) {
+		| None => registration_info,
+		| Some(holder) => {
+			warn!(%id, %holder, "Ignoring a proxy claim another appservice holds");
+			registration_info.without_proxy_claim()
+		},
+	};
+
+	self.admit_registration(registrations, &registration_info)
+		.await?;
+
+	self.warn_native_livekit(&registration_info);
+
+	Ok(registration_info)
 }
 
 /// Tests whether an event appended now may concern a registration.

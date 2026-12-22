@@ -18,7 +18,7 @@ use ruma::{
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
 	Error, Result,
-	config::Figment,
+	config::{AppServiceNamespace, Figment},
 	itertools::Itertools,
 	utils::{TryReadyExt, str_from_bytes},
 };
@@ -41,8 +41,8 @@ use crate::{
 	Service as _, Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		appservice_registration, fixture, invite, namespace, pdu_json, phased_fixture,
-		released_after, send, set_membership, with_state_key,
+		amend, appservice_registration, fixture, invite, loaded_fixture, namespace, pdu_json,
+		phased_fixture, released_after, send, set_membership, with_state_key,
 	},
 };
 
@@ -316,7 +316,7 @@ async fn a_failed_read_of_one_appservices_interest_queues_the_event_for_none() -
 
 #[tokio::test]
 async fn a_held_run_reads_the_registry_as_it_is_when_it_runs() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
@@ -325,7 +325,6 @@ async fn a_held_run_reads_the_registry_as_it_is_when_it_runs() -> Result {
 	let room = room_id!("!aliased:localhost");
 	let id = normal(SHORT_ROOM_ID, retired(services));
 
-	appservice.clone().worker().await?;
 	register(services, "gone", users("@someone_.*:localhost")).await?;
 	register(services, "renamed", users("@nobody_.*:localhost")).await?;
 	register(services, "aliases", aliases("#late_.*:localhost")).await?;
@@ -361,8 +360,66 @@ async fn a_held_run_reads_the_registry_as_it_is_when_it_runs() -> Result {
 }
 
 #[tokio::test]
+async fn a_reload_drops_participation_its_namespace_change_ends() -> Result {
+	let Some(fixture) = loaded_fixture(inline("members", "@joined_.*:localhost")).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!joined:localhost");
+	let someone = user_id!("@someone:localhost");
+	let before = normal(SHORT_ROOM_ID, retired(services));
+
+	seed_message(services, room, before, someone)?;
+	set_membership(services, room, user_id!("@joined_c:localhost"), MembershipState::Join)
+		.await?;
+
+	assert_eq!(step(services, before).await, Outcome::Handled(record_key(before)));
+	assert_eq!(queued(services, before).await?, ["members"], "a joined user's namespace");
+
+	amend(services, |mut config| {
+		let members = config
+			.appservice
+			.get_mut("members")
+			.expect("inline appservice");
+
+		members.users = vec![AppServiceNamespace {
+			exclusive: false,
+			regex: "@nobody_.*:localhost".to_owned(),
+		}];
+
+		config
+	})?;
+
+	services.appservice.reload().await?;
+
+	let after = normal(SHORT_ROOM_ID, retired(services));
+
+	seed_message(services, room, after, someone)?;
+
+	assert_eq!(step(services, after).await, Outcome::Handled(record_key(after)));
+	assert!(
+		queued(services, after).await?.is_empty(),
+		"the reloaded namespace matches no member"
+	);
+
+	Ok(())
+}
+
+fn inline(id: &str, regex: &str) -> Figment {
+	let registration = json!({
+		"url": format!("http://{id}.test"),
+		"as_token": format!("{id}_as_token"),
+		"hs_token": format!("{id}_hs_token"),
+		"users": [{"regex": regex}],
+	});
+
+	Figment::new().merge((format!("appservice.{id}"), registration))
+}
+
+#[tokio::test]
 async fn an_unregister_waits_for_a_run_past_its_interest() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
@@ -370,7 +427,6 @@ async fn an_unregister_waits_for_a_run_past_its_interest() -> Result {
 	let appservice = &services.appservice;
 	let id = normal(SHORT_ROOM_ID, retired(services));
 
-	appservice.clone().worker().await?;
 	register(services, "gone", users("@sent_.*:localhost")).await?;
 
 	seed_message(services, room_id!("!sent:localhost"), id, user_id!("@sent_a:localhost"))?;

@@ -354,7 +354,11 @@ pub struct Config {
 
 	/// Directory containing appservice yaml registration files.
 	///
+	/// A reload re-reads this directory together with the inline
+	/// `[global.appservice]` tables.
+	///
 	/// default: ""
+	/// reloadable: yes
 	#[serde(default)]
 	pub appservice_dir: Option<PathBuf>,
 
@@ -2535,8 +2539,8 @@ pub struct StorageProviderGcs {
 /// Registers an appservice inline, instead of through a registration file
 /// in `appservice_dir` or `!admin appservices register`. Add one table per
 /// appservice, with its namespaces in `[[global.appservice.<ID>.users]]`,
-/// `rooms` and `aliases` tables. Inline appservices load at startup; a
-/// config reload does not apply changes here.
+/// `rooms` and `aliases` tables. Inline appservices load at startup and
+/// again on a config reload.
 ///
 /// - `<ID>`: your name for this appservice. It becomes the registration
 ///   `id` used by `!admin appservices` commands (an explicit `id` key must
@@ -2563,9 +2567,12 @@ pub struct StorageProviderGcs {
 /// Tips:
 /// - An `id` or `as_token` that another registration also uses (inline,
 ///   in `appservice_dir` or from the admin room) aborts appservice loading
-///   at startup, and registrations after it are not loaded; unregister an
+///   at startup, and registrations after it are not loaded; a reload
+///   carrying one keeps the previous registrations instead. Unregister an
 ///   admin-room copy before moving it here. The admin commands can neither
 ///   register over nor unregister an inline appservice.
+///
+/// reloadable: yes
 #[derive(Clone, Debug, Default, Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
