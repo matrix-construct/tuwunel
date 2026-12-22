@@ -85,21 +85,22 @@ pub struct Http {
 	/// Selects the client IP source for rate limiting, logging, and security
 	/// tooling.
 	///
-	/// Password login and password re-entry (UIAA) use the TCP peer address and
-	/// ignore forwarding headers unless a header source is configured, and that
-	/// peer is not limited per address when it is loopback (a local reverse
-	/// proxy or the Unix socket). For other uses, an unset source scans common
-	/// proxy headers in leftmost-IP mode (`X-Forwarded-For`, RFC 7239
-	/// `Forwarded`, `X-Real-IP`, `Fly-Client-IP`, `True-Client-IP`,
-	/// `CF-Connecting-IP`, `CloudFront-Viewer-Address`) before the TCP peer
-	/// address, letting a client spoof its address.
+	/// Password login, password re-entry (UIAA) and email verification requests
+	/// use the TCP peer address and ignore forwarding headers unless a header
+	/// source is configured, and that peer is not limited per client address
+	/// when it is loopback (a local reverse proxy or the Unix socket). For
+	/// other uses, an unset source scans common proxy headers in leftmost-IP
+	/// mode (`X-Forwarded-For`, RFC 7239 `Forwarded`, `X-Real-IP`,
+	/// `Fly-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`,
+	/// `CloudFront-Viewer-Address`) before the TCP peer address, letting a
+	/// client spoof its address.
 	///
 	/// A configured source is used alone, taking the rightmost value of a
-	/// multi-valued header, the one only the proxy appends; password
-	/// authentication requires it even from loopback or trusted peers and
-	/// refuses when it is missing or invalid, and a header source still needs a
-	/// trusted reverse proxy in front of tuwunel. Supported values are
-	/// "connect_info" for direct TCP peers,
+	/// multi-valued header, the one only the proxy appends. Password
+	/// authentication and email verification require it even from loopback or
+	/// trusted peers, and refuse when it is missing or invalid. A header source
+	/// still needs a trusted reverse proxy in front of tuwunel. Supported values
+	/// are "connect_info" for direct TCP peers,
 	/// "rightmost_x_forwarded_for" for nginx or Caddy, "rightmost_forwarded"
 	/// for RFC 7239 proxies, "x_real_ip" for nginx `X-Real-IP`,
 	/// "cf_connecting_ip" for Cloudflare or cloudflared, "true_client_ip" for
@@ -120,7 +121,8 @@ pub struct Http {
 	/// used when `http.ip_source` is unset; entries require CIDR prefixes
 	/// (`/32` or `/128` for a single host), while loopback (`127.0.0.0/8`,
 	/// `::1/128`) bypasses extraction without being listed, except for password
-	/// login and password re-entry (UIAA), which require the selected source.
+	/// login, password re-entry (UIAA) and email verification, which require
+	/// the selected source.
 	/// Use this for locally attached bridges or server-side clients on private
 	/// container or VPN subnets that cannot carry the configured proxy header,
 	/// such as a Docker bridge without `network_mode: host`.

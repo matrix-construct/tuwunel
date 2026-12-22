@@ -238,7 +238,8 @@ Regardless of which reverse proxy you choose, you will need to:
 
 Set `ip_source` when you want Tuwunel to use a spoofing-resistant client IP
 source for rate limiting, logging, and security tooling. Leave it unset to keep
-the legacy fallback behavior.
+the legacy fallback behavior, except for the password and email verification
+limits described below.
 
 Use `ip_source = "connect_info"` only when Tuwunel accepts direct TCP
 connections and should use the TCP peer address. Do not use `connect_info` for
@@ -246,11 +247,14 @@ Unix-socket deployments, which have no TCP peer address.
 
 If Tuwunel is behind a trusted reverse proxy, set `ip_source` to match the
 header that proxy controls, including when the proxy connects over the Unix
-socket. Without it, password attempts from a local proxy or the Unix socket get
-no per-address limit. Caddy, Nginx, and Traefik usually use
-`ip_source = "rightmost_x_forwarded_for"`. Cloudflare and cloudflared
-deployments can use `ip_source = "cf_connecting_ip"` when Cloudflare supplies
-that header.
+socket. Without it, password attempts and email verification requests use the
+TCP peer address. A proxy connecting over loopback or the Unix socket is then
+not limited per client address, and all users of a proxy connecting from
+another address, such as a container on a bridge network, share one allowance.
+Caddy, Nginx, and Traefik usually use
+`ip_source = "rightmost_x_forwarded_for"`.
+Cloudflare and cloudflared deployments can use `ip_source = "cf_connecting_ip"`
+when Cloudflare supplies that header.
 
 Only use header-based values when clients cannot connect to Tuwunel directly.
 If clients can reach Tuwunel without going through the trusted proxy, they can

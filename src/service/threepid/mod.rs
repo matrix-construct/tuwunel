@@ -2,7 +2,7 @@
 //!
 //! The service stores bidirectional email bindings, durable pending proofs,
 //! and UIAA ownership claims. Process-local token buckets separately limit
-//! verification requests by caller address and canonical email.
+//! verification requests by client address and canonical email.
 
 mod binding;
 mod canonical;
@@ -18,7 +18,7 @@ use std::{
 
 use ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, thirdparty::Medium};
 use serde::{Deserialize, Serialize};
-use tuwunel_core::{Result, smallstr::SmallString, utils::MutexMap};
+use tuwunel_core::{Result, config::IpSource, smallstr::SmallString, utils::MutexMap};
 use tuwunel_database::{Database, Map};
 
 /// Public helpers and result types exposed by the threepid service.
@@ -39,8 +39,8 @@ type EmailKey = SmallString<[u8; 48]>;
 /// Manages email threepid bindings, verification sessions, and request limits.
 ///
 /// Persistent maps provide lookups from user to email and email to user.
-/// In-memory token buckets limit `requestToken` calls by caller IP and
-/// canonical address.
+/// In-memory token buckets limit `requestToken` calls by client address and
+/// canonical email address.
 pub struct Service {
 	db: Data,
 	pending_mutex: MutexMap<String, ()>,
@@ -52,6 +52,10 @@ pub struct Service {
 
 	ip_ratelimiter: Ratelimiter<IpAddr>,
 	address_ratelimiter: Ratelimiter<EmailKey>,
+
+	/// Source of the addresses the client-address axis receives; fixed at
+	/// startup, since a reload cannot change it.
+	ip_source: IpSource,
 }
 
 struct Data {
@@ -100,6 +104,8 @@ pub struct Association {
 
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
+		let http = &args.server.config.http;
+
 		Ok(Arc::new(Self {
 			db: Data {
 				database: args.db.clone(),
@@ -113,6 +119,7 @@ impl crate::Service for Service {
 			binding_mutex: MutexMap::new(),
 			ip_ratelimiter: Mutex::new(HashMap::new()),
 			address_ratelimiter: Mutex::new(HashMap::new()),
+			ip_source: http.ip_source.unwrap_or_default(),
 		}))
 	}
 

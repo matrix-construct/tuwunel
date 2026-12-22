@@ -4,14 +4,13 @@ use tuwunel_core::{Err, Result};
 use tuwunel_service::threepid::canonicalize_email;
 
 use super::email_token::send_email_token;
-use crate::{ClientIp, Ruma, utils::check_email_domain};
+use crate::{Ruma, utils::check_email_domain};
 
 /// # `POST /_matrix/client/v3/register/email/requestToken`
 ///
 /// Request a validation token to verify an email address during registration.
 pub(crate) async fn request_registration_token_via_email_route(
 	State(services): State<crate::State>,
-	ClientIp(client): ClientIp,
 	body: Ruma<request_registration_token_via_email::v3::Request>,
 ) -> Result<Response> {
 	if !services.sendmail.is_enabled() {
@@ -32,7 +31,7 @@ pub(crate) async fn request_registration_token_via_email_route(
 
 	let sid = send_email_token(
 		&services,
-		client,
+		body.rate_limit_ip,
 		body.client_secret.as_str(),
 		&email_canon,
 		body.send_attempt.into(),

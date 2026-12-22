@@ -33,15 +33,17 @@ your.server.name, your.server.name:8448 {
 
 ### Client IP source
 
-By default, Tuwunel treats Caddy as the connecting peer, so registration
-logs, rate limiting, and security tooling all attribute requests to Caddy's
-address rather than the real client. If Caddy is the only way clients can
-reach Tuwunel, set `ip_source = "rightmost_x_forwarded_for"` in
-`tuwunel.toml` (or `TUWUNEL_IP_SOURCE=rightmost_x_forwarded_for` in Docker).
-This makes Tuwunel trust the `X-Forwarded-For` header that Caddy's
-`reverse_proxy` directive already sets. The same value applies to the
-Unix-socket `reverse_proxy` target; without it, password attempts through the
-socket get no per-address limit.
+By default, password attempts and email verification requests take the
+address of the connecting peer, which is Caddy rather than the real client.
+Through the `localhost:8008` target above or the Unix socket, those requests
+are therefore not limited per client address. Other uses, such as registration
+logs, scan common forwarding headers before the peer address. If Caddy is the
+only way clients can reach Tuwunel, set
+`ip_source = "rightmost_x_forwarded_for"` in `tuwunel.toml` (or
+`TUWUNEL_IP_SOURCE=rightmost_x_forwarded_for` in Docker). This makes Tuwunel
+trust the `X-Forwarded-For` header that Caddy's `reverse_proxy` directive
+already sets, for all of these uses. The same value applies to the Unix-socket
+`reverse_proxy` target.
 
 The setting only takes effect at startup, so restart Tuwunel after changing
 it.

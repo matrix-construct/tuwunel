@@ -1,7 +1,8 @@
 //! Verification-request limits keyed by source and destination.
 //!
-//! Separate token buckets protect the caller-IP and target-address axes. Their
-//! state is process-local, bounded in size, and reset when the service restarts.
+//! Separate token buckets protect the client-address and target-address axes.
+//! Their state is process-local, bounded in size, and reset when the service
+//! restarts.
 
 use std::{borrow::Borrow, hash::Hash, net::IpAddr, time::Instant};
 
@@ -23,12 +24,21 @@ const RATELIMIT_MAP_CAP: usize = 1 << 16;
 #[cfg(test)]
 mod tests;
 
-/// Applies the verification-request limit for one caller IP address.
+/// Applies the verification-request limit for one client address.
 ///
-/// This axis bounds one source attempting many target addresses. Exhausted
-/// buckets return a rate-limit error without a retry interval.
+/// This axis bounds one source attempting many target addresses, so the
+/// address must come from the rate-limit source (the configured
+/// `http.ip_source`, else the TCP peer), never a header the client chose. A
+/// loopback peer with no header source configured may stand for every client
+/// of a local proxy and is not limited here; the target-address axis still
+/// applies. Exhausted buckets return a rate-limit error without a retry
+/// interval.
 #[implement(super::Service)]
 pub fn check_ip_rate_limit(&self, client: IpAddr) -> Result {
+	if !self.ip_source.identifies_client(client) {
+		return Ok(());
+	}
+
 	check_bucket(&self.ip_ratelimiter, &client, || client, RC_PER_SECOND, RC_BURST)
 }
 

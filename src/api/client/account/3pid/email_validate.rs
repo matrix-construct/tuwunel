@@ -12,7 +12,7 @@ use http::{
 use serde::Deserialize;
 use tuwunel_core::utils::html::escape as html_escape;
 
-use crate::ClientIp;
+use crate::RateLimitIp;
 
 static VALIDATE_HEAD: &str = r#"
 	<meta charset="UTF-8">
@@ -36,7 +36,7 @@ pub(crate) struct ValidateParams {
 /// scanner that prefetches the link cannot spend it.
 pub(crate) async fn get_email_validate_route(
 	State(services): State<crate::State>,
-	ClientIp(client): ClientIp,
+	RateLimitIp(client): RateLimitIp,
 	request: Request,
 ) -> Response {
 	if let Some(limited) = rate_limited(services, client) {
@@ -56,7 +56,7 @@ pub(crate) async fn get_email_validate_route(
 /// token is live.
 pub(crate) async fn post_email_validate_route(
 	State(services): State<crate::State>,
-	ClientIp(client): ClientIp,
+	RateLimitIp(client): RateLimitIp,
 	Form(params): Form<ValidateParams>,
 ) -> Response {
 	if let Some(limited) = rate_limited(services, client) {

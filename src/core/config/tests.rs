@@ -775,7 +775,7 @@ fn only_a_loopback_socket_peer_identifies_no_client() {
 
 #[test]
 fn check_warns_when_local_listeners_have_no_forwarding_header() {
-	const WARNING: &str = "listener have no per-address limit";
+	const WARNING: &str = "listener are not limited per client address";
 
 	let unix = "[global]\nunix_socket_path = \"/run/tuwunel.sock\"\n";
 	let cases = [

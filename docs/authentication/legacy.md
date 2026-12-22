@@ -97,6 +97,17 @@ The subsystem is disabled by default and stays inert until `connection_uri` is
 set. If a client asks to verify an email while it is disabled, the request is
 rejected with `M_THREEPID_DENIED`.
 
+Verification requests are limited per client address and per email address:
+five at once, then one every five seconds. Opening the emailed link also counts
+against the client address. The client address comes from `http.ip_source`, as
+it does for the [login rate limits](#login-rate-limits). Without that setting,
+Tuwunel uses the TCP peer address. A reverse proxy connecting over loopback,
+or any client of the Unix socket, is then not limited per client address, only
+per email address. Every user behind a proxy that connects from another
+address, such as a proxy on another host or in a container on a bridge
+network, shares one client-address allowance. When the selected forwarding
+header is missing, the request is refused.
+
 ## Requiring email at registration
 
 These options gate registration on a verified email address. Both default to
@@ -183,7 +194,7 @@ Password login and password UIAA require the selected source even for loopback
 peers and peers listed in `http.ip_source_trusted_subnets`. They do not use
 those peers' usual extraction bypass. A missing or invalid selected source
 refuses authentication. At startup and on reload, a warning says when a Unix
-socket or loopback listener has no per-address limit.
+socket or loopback listener is not limited per client address.
 
 Each limit has its own config section, shown here with its defaults:
 

@@ -8,19 +8,26 @@ use url::form_urlencoded;
 /// Lifetime of a pending email verification before it self-reaps.
 const PENDING_TTL: Duration = Duration::from_hours(1);
 
-/// Shared requestToken spine for the email medium: throttle both axes, open or
-/// reuse a pending verification, and send the magic-link message when a token
-/// is freshly minted. The caller supplies the already-canonicalized address and
-/// performs its own directional in-use / not-found check beforehand.
+/// Shared requestToken spine for the email medium.
+///
+/// Throttles both axes, opens or reuses a pending verification, and sends the
+/// magic-link message when a token is freshly minted. The client address is
+/// the router's rate-limit address, and a request without one is refused. The
+/// caller supplies the already-canonicalized email address and performs its
+/// own directional in-use / not-found check beforehand.
 pub(super) async fn send_email_token(
 	services: &Services,
-	client: IpAddr,
+	client: Result<IpAddr, &'static str>,
 	client_secret: &str,
 	email_canon: &str,
 	send_attempt: u64,
 ) -> Result<OwnedSessionId> {
 	services.sendmail.check_address(email_canon)?;
-	services.threepid.check_ip_rate_limit(client)?;
+
+	client
+		.map_err(|message| err!("{message}"))
+		.and_then(|client| services.threepid.check_ip_rate_limit(client))?;
+
 	services
 		.threepid
 		.check_address_rate_limit(email_canon)?;

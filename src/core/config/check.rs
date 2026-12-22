@@ -351,9 +351,10 @@ where
 
 	if local {
 		warn!(
-			"Password attempts through a Unix socket or loopback listener have no per-address \
-			 limit, since http.ip_source names no forwarding header to identify their clients. \
-			 Behind a reverse proxy, set http.ip_source to the header the proxy sets."
+			"Password attempts and email verification requests through a Unix socket or \
+			 loopback listener are not limited per client address, since http.ip_source names \
+			 no forwarding header to identify their clients. Behind a reverse proxy, set \
+			 http.ip_source to the header the proxy sets."
 		);
 	}
 }
