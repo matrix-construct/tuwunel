@@ -24,6 +24,12 @@ const X80_PEPPERED: &str = "$2b$04$OLl6gVSgULlJ03KbYhRSaeByYYfG0U7sptc9IzSsp5MIJ
 // Synapse-written from `*`, the plaintext the password sentinel reserves.
 const SENTINEL_HASHED: &str = "$2b$04$ClonEG13mZ0OZdjwTMShYO1ECGwLQUT8RWrSs8Jxcv2zt1FH6VKYC";
 
+// Keyed with "mas secret", as in the `tuwunel_core::utils::hash::argon` tests.
+const TEMP123_KEYED: &str = concat!(
+	"$argon2id$v=19$m=64,t=1,p=1,keyid=aW1wb3J0ZWQ$c2FsdHNhbHRzYWx0c2FsdA$",
+	"q4tnt7PK6IVEaGRuhzFf3PQkgfW3qMlwjHzr1DerNSg",
+);
+
 #[tokio::test]
 async fn bcrypt_login_upgrades_to_argon2id() -> Result {
 	// Not the Argon2id defaults, so the upgrade shows whose cost it used.
@@ -179,6 +185,34 @@ async fn bcrypt_login_uses_the_configured_pepper() -> Result {
 		.await?;
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn keyed_argon2_login_upgrades_to_unkeyed() -> Result {
+	let config = Figment::new().merge(("authentication.imported_argon2_secret", "mas secret"));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let user_id = user_id!("@keyed:localhost");
+
+	imported_user(&fixture.services, user_id, TEMP123_KEYED).await?;
+
+	users
+		.password_login(user_id, "temp321", CLIENT)
+		.await
+		.expect_err("wrong password rejected");
+
+	assert_eq!(users.password_hash(user_id).await?, TEMP123_KEYED);
+
+	let (_, upgraded) = users
+		.password_login(user_id, "temp123", CLIENT)
+		.await?;
+
+	assert_eq!(users.password_hash(user_id).await?, upgraded);
+
+	verify_password("temp123", &upgraded)
 }
 
 #[tokio::test]

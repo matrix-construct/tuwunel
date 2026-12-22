@@ -122,6 +122,21 @@ pub struct Authentication {
 	/// display: sensitive
 	pub imported_bcrypt_pepper: Option<String>,
 
+	/// The `secret` of a Matrix Authentication Service Argon2id password
+	/// scheme, for accounts imported with its password hashes.
+	///
+	/// A hash the import marked with a `keyid` parameter is checked with the
+	/// secret. A successful check replaces it with an Argon2id hash, which uses
+	/// no secret. The imported hash stays if the new one cannot be made, or if
+	/// the password is `*`. Keep this set while any account still has an
+	/// imported hash, or its owner may be unable to sign in. Leave this unset if
+	/// the scheme had no secret.
+	///
+	/// reloadable: yes
+	///
+	/// display: sensitive
+	pub imported_argon2_secret: Option<String>,
+
 	/// Controls password-hashing memory, passes, and lanes.
 	///
 	/// display: section
@@ -715,6 +730,7 @@ impl Default for Authentication {
 			access_token_ttl: default_access_token_ttl(),
 			emergency_password: None,
 			imported_bcrypt_pepper: None,
+			imported_argon2_secret: None,
 			argon2: Argon2::default(),
 			login: Login::default(),
 			oidc: Oidc::default(),
