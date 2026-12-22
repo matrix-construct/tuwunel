@@ -1,0 +1,210 @@
+//! A user creates room aliases only for rooms they are joined to.
+//!
+//! One receiver `c` is asked about each alias a plain user creates and, with
+//! no answer queued, allows it, so each case also checks whether `c` was asked.
+
+#![cfg(test)]
+
+use std::net::TcpListener;
+
+use reqwest::{Method, Response, StatusCode};
+use serde_json::json;
+use tuwunel_core::{
+	Result, implement,
+	result::NotFound,
+	ruma::{OwnedRoomAliasId, OwnedRoomId, RoomAliasId, RoomId},
+};
+use tuwunel_service::Services;
+
+use self::{
+	answered::answered,
+	appservice::{Bridge, register_appservice},
+	client::{Client, register},
+	fixture::boot,
+	receiver::{Receivers, serve},
+	refused::refused,
+};
+
+mod appservice;
+mod client;
+mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
+#[path = "client/membership.rs"]
+#[expect(dead_code)] // Only the self-actions are used.
+mod membership;
+#[path = "client/private_room.rs"]
+mod private_room;
+#[expect(dead_code)] // Scripted answers and the request details are not driven here.
+#[path = "antispam/receiver.rs"]
+mod receiver;
+#[path = "client/refused.rs"]
+mod refused;
+
+const ALICE: &str = "room-alias-creation-alice-client-access-token";
+const BOB: &str = "room-alias-creation-bob-client-access-token";
+const ADMIN: &str = "room-alias-creation-admin-client-access-token";
+
+const BRIDGE: Bridge<'static> = Bridge {
+	id: "room-alias-creation",
+	token: "room-alias-creation-bridge-token",
+	sender_localpart: "alias_bridge",
+	users: None,
+	aliases: Some("^#reserved:.*$"),
+};
+
+struct Harness<'a> {
+	services: &'a Services,
+	receivers: &'a Receivers,
+	alice: Client<'a>,
+	bob: Client<'a>,
+	admin: Client<'a>,
+}
+
+#[test]
+fn aliases_need_membership() -> Result {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let base_url = format!("antispam.c.base_url=\"http://{}/c\"", listener.local_addr()?);
+	let options = [
+		base_url.as_str(),
+		"antispam.c.authorization=\"c-secret\"",
+		"antispam.c.enabled_callbacks=[\"user_may_create_room_alias\"]",
+	];
+
+	boot("room_alias_creation", options, async |services: &Services, base: &str| {
+		exercise(services, base, listener).await
+	})
+}
+
+async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
+	let (receivers, _stub) = serve(services, listener).await?;
+	let admin_id = register(services, "admin", ADMIN).await?;
+
+	register(services, "alice", ALICE).await?;
+	register(services, "bob", BOB).await?;
+	services.admin.make_user_admin(&admin_id).await?;
+	register_appservice(services, &BRIDGE).await?;
+
+	let client = |token| Client { services, base, token };
+	let h = Harness {
+		services,
+		receivers: &receivers,
+		alice: client(ALICE),
+		bob: client(BOB),
+		admin: client(ADMIN),
+	};
+
+	h.memberships().await?;
+	h.reserved_alias().await
+}
+
+/// Bob is refused an alias for a room he is not joined to, before `c` is
+/// asked.
+///
+/// A room that does not exist is refused like a private room he was never in,
+/// and a room he left like one he never joined. The admin needs no membership
+/// and is never asked about; Bob's alias for his own room is asked and allowed.
+#[implement(Harness, params = "<'_>")]
+async fn memberships(&self) -> Result {
+	let Self { services, receivers, alice, bob, admin } = self;
+	let private = alice.create_private_room().await?;
+	let public = alice
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	let nowhere = RoomId::parse(format!("!nowhere:{}", services.globals.server_name()))?;
+
+	bob.act(&public, "join").await?;
+	bob.act(&public, "leave").await?;
+
+	for (name, room) in [("intrude", &private), ("nowhere", &nowhere), ("departed", &public)] {
+		self.refused_alias(bob, name, room).await?;
+	}
+
+	self.accepted_alias(admin, "admin_set", &private)
+		.await?;
+
+	receivers.quiet()?;
+
+	let own = bob.create_private_room().await?;
+
+	self.accepted_alias(bob, "own", &own).await?;
+
+	let asked = receivers.next("c").await?;
+
+	assert_eq!(asked.path, "/c/user_may_create_room_alias");
+
+	receivers.quiet()
+}
+
+/// Bob is told that an appservice reserves an alias, joined to the room or not.
+///
+/// A membership refusal in its place would send him to join a room that still
+/// could not take the alias.
+#[implement(Harness, params = "<'_>")]
+async fn reserved_alias(&self) -> Result {
+	let Self { receivers, alice, bob, .. } = self;
+	let private = alice.create_private_room().await?;
+	let own = bob.create_private_room().await?;
+
+	for room in [&private, &own] {
+		let (alias, response) = self.create_alias(bob, "reserved", room).await?;
+
+		refused(response, StatusCode::BAD_REQUEST, "M_EXCLUSIVE").await?;
+		assert_eq!(self.resolved(&alias).await?, None, "the refused {alias} resolves");
+	}
+
+	self.refused_alias(bob, "unreserved", &private)
+		.await?;
+
+	receivers.quiet()
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn refused_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) -> Result {
+	let (alias, response) = self.create_alias(client, name, room).await?;
+
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+	assert_eq!(self.resolved(&alias).await?, None, "the refused {alias} resolves");
+
+	Ok(())
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn accepted_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) -> Result {
+	let (alias, response) = self.create_alias(client, name, room).await?;
+
+	answered(response, StatusCode::OK).await?;
+	assert_eq!(self.resolved(&alias).await?.as_deref(), Some(room), "{alias} maps another room");
+
+	Ok(())
+}
+
+#[implement(Harness, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn create_alias(
+	&self,
+	client: &Client<'_>,
+	name: &str,
+	room: &RoomId,
+) -> Result<(OwnedRoomAliasId, Response)> {
+	let server_name = self.services.globals.server_name();
+	let alias = RoomAliasId::parse(format!("#{name}:{server_name}"))?;
+	let url = client.url(&format!("directory/room/%23{name}:{server_name}"));
+	let response = client
+		.request(Method::PUT, &url, &json!({ "room_id": room }))
+		.await?;
+
+	Ok((alias, response))
+}
+
+#[implement(Harness, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn resolved(&self, alias: &RoomAliasId) -> Result<Option<OwnedRoomId>> {
+	self.services
+		.alias
+		.resolve_local_alias(alias)
+		.await
+		.present()
+}

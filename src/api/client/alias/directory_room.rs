@@ -20,15 +20,22 @@ pub(crate) async fn create_alias_route(
 	body: Ruma<create_alias::v3::Request>,
 ) -> Result<create_alias::v3::Response> {
 	let sender_user = body.sender_user();
+	let appservice_info = body.appservice_info.as_ref();
 
 	services
 		.alias
-		.creation_check(sender_user, body.appservice_info.as_ref())
+		.creation_check(sender_user, appservice_info)
+		.await?;
+
+	// Ahead of the membership check, since a reserved alias has its own errcode.
+	services
+		.alias
+		.appservice_checks(&body.room_alias, &body.appservice_info)
 		.await?;
 
 	services
 		.alias
-		.appservice_checks(&body.room_alias, &body.appservice_info)
+		.membership_check(sender_user, &body.room_id, appservice_info)
 		.await?;
 
 	// this isn't apart of alias_checks or delete alias route because we should

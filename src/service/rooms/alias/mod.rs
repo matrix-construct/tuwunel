@@ -70,6 +70,33 @@ pub async fn creation_check(
 	Err!(Request(Forbidden("Room alias creation has been disabled.")))
 }
 
+/// Refuses a user's alias for a room they are not joined to.
+///
+/// Appservices and server admins are exempt, so a bridge or an admin can name
+/// a room it is not in. A room that does not exist has no members, so it is
+/// refused the same way.
+#[implement(Service)]
+#[tracing::instrument(skip(self, appservice_info), level = "trace")]
+pub async fn membership_check(
+	&self,
+	user_id: &UserId,
+	room_id: &RoomId,
+	appservice_info: Option<&RegistrationInfo>,
+) -> Result {
+	if appservice_info.is_some()
+		|| self.services.admin.user_is_admin(user_id).await
+		|| self
+			.services
+			.state_cache
+			.try_is_joined(user_id, room_id)
+			.await?
+	{
+		return Ok(());
+	}
+
+	Err!(Request(Forbidden("You must be joined to the room to create an alias for it.")))
+}
+
 impl Service {
 	pub fn set_alias(&self, alias: &RoomAliasId, room_id: &RoomId) -> Result {
 		self.check_alias_local(alias)?;
