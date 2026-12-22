@@ -55,18 +55,14 @@ pub(crate) async fn create_alias_route(
 		.user_may_create_room_alias(sender_user, &body.room_alias)
 		.await?;
 
-	if services
+	let created = services
 		.alias
-		.resolve_local_alias(&body.room_alias)
-		.await
-		.is_ok()
-	{
+		.create_alias_by(&body.room_alias, &body.room_id, sender_user)
+		.await?;
+
+	if !created {
 		return Err!(Conflict("Alias already exists."));
 	}
-
-	services
-		.alias
-		.set_alias_by(&body.room_alias, &body.room_id, sender_user)?;
 
 	Ok(create_alias::v3::Response::new())
 }

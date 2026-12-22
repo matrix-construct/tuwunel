@@ -1,6 +1,11 @@
-use std::{io::ErrorKind as IoErrorKind, mem::discriminant, sync::Arc};
+use std::{
+	io::ErrorKind as IoErrorKind,
+	mem::discriminant,
+	pin::{Pin, pin},
+	sync::Arc,
+};
 
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, poll};
 use http::{Response, StatusCode};
 use ruma::{
 	OwnedEventId, OwnedRoomAliasId, RoomAliasId, RoomId, UserId,
@@ -372,6 +377,75 @@ async fn deletion_removes_every_matching_legacy_row() -> Result {
 	Ok(())
 }
 
+/// A creation never replaces an alias that already maps a room.
+///
+/// The refused creation writes nothing, neither its creator nor a listing
+/// under its room, and a free alias is still created.
+#[tokio::test]
+async fn a_taken_alias_is_never_replaced() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.alias;
+	let room = room_id!("!room:localhost");
+	let other = room_id!("!other:localhost");
+	let taken = room_alias_id!("#taken:localhost");
+	let free = room_alias_id!("#free:localhost");
+	let alice = user_id!("@alice:localhost");
+	let bob = user_id!("@bob:localhost");
+	let create = async |alias: &RoomAliasId, room: &RoomId| {
+		service.create_alias_by(alias, room, alice).await
+	};
+
+	service.set_alias_by(taken, room, bob)?;
+	assert!(!create(taken, other).await?, "a taken alias was replaced");
+	present(service, taken, room, bob).await?;
+	listing(service, room, &[taken]).await;
+	listing(service, other, &[]).await;
+	assert!(create(free, other).await?, "a free alias was refused");
+	present(service, free, other, alice).await?;
+	listing(service, other, &[free]).await;
+
+	Ok(())
+}
+
+/// A creation waits out a reservation of its alias, then reads what its
+/// holder wrote.
+///
+/// So the read that finds an alias free is made under the reservation,
+/// however the read itself is scheduled.
+#[tokio::test]
+async fn a_creation_waits_for_the_reservation() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.alias;
+	let room = room_id!("!room:localhost");
+	let other = room_id!("!other:localhost");
+	let alias = room_alias_id!("#contested:localhost");
+	let alice = user_id!("@alice:localhost");
+	let bob = user_id!("@bob:localhost");
+	let reservation = service
+		.reserve_alias(alias)
+		.await?
+		.ok_or_else(|| err!("the free alias was not reserved"))?;
+
+	let creation = pin!(service.create_alias_by(alias, other, alice));
+	let creation = pending(creation).await;
+
+	service.set_alias_by(alias, room, bob)?;
+	drop(reservation);
+	assert!(service.reservations.contains(&alias.to_owned()), "the creation is not queued");
+	assert!(!creation.await?, "the creation replaced the reserved alias");
+	assert!(service.reservations.is_empty(), "a reservation outlived its holder");
+	present(service, alias, room, bob).await?;
+	listing(service, other, &[]).await;
+
+	Ok(())
+}
+
 #[test]
 fn gateway_error_keeps_answers_and_refusals() {
 	let refused = err!(Request(Forbidden("Federation is disabled.")));
@@ -542,6 +616,12 @@ async fn transition(
 		.state_cache
 		.update_membership(membership_update(room, user, membership, *count))
 		.await
+}
+
+async fn pending<F: Future>(mut future: Pin<&mut F>) -> Pin<&mut F> {
+	assert!(poll!(future.as_mut()).is_pending(), "the future did not wait");
+
+	future
 }
 
 async fn listing(service: &Service, room: &RoomId, expected: &[&RoomAliasId]) {

@@ -51,8 +51,11 @@ use tuwunel_matrix::{
 	room_version,
 };
 use tuwunel_service::{
-	Services, appservice::RegistrationInfo, profile::check_member_content,
-	rooms::state::RoomMutexGuard, users::is_ignored,
+	Services,
+	appservice::RegistrationInfo,
+	profile::check_member_content,
+	rooms::{alias::Reservation, state::RoomMutexGuard},
+	users::is_ignored,
 };
 
 use crate::{Ruma, utils::invite_check};
@@ -116,6 +119,13 @@ pub(crate) async fn create_room_route(
 			.user_may_create_room_alias(sender_user, alias)
 			.await?;
 	}
+
+	// Held until the alias is written, so no other creation takes it meanwhile.
+	let reservation = alias
+		.as_deref()
+		.map_async(|alias| reserve_alias(&services, alias))
+		.map(Option::transpose)
+		.await?;
 
 	// Increment and hold the counter; the room will sync atomically to clients
 	// which is preferable.
@@ -193,6 +203,16 @@ pub(crate) async fn create_room_route(
 	drop(next_count);
 	drop(state_lock);
 
+	finalize_alias_and_directory(
+		&services,
+		&body,
+		alias.as_deref(),
+		reservation,
+		sender_user,
+		&room_id,
+	)
+	.await?;
+
 	// if inviting anyone with room creation and invite check passes
 	if (!body.invite.is_empty() || !body.invite_3pid.is_empty())
 		&& invite_check(&services, sender_user, &room_id)
@@ -203,9 +223,6 @@ pub(crate) async fn create_room_route(
 			.boxed() // size firewall
 			.await;
 	}
-
-	finalize_alias_and_directory(&services, &body, alias.as_deref(), sender_user, &room_id)
-		.await?;
 
 	copy_creator_predecessor_push_rule(
 		&services,
@@ -218,6 +235,14 @@ pub(crate) async fn create_room_route(
 	info!("{sender_user} created a room with room ID {room_id}");
 
 	Ok(create_room::v3::Response::new(room_id))
+}
+
+async fn reserve_alias(services: &Services, alias: &RoomAliasId) -> Result<Reservation> {
+	services
+		.alias
+		.reserve_alias(alias)
+		.await?
+		.ok_or_else(|| err!(Request(RoomInUse("Room alias already exists."))))
 }
 
 async fn apply_creator_join_pdu(
@@ -542,6 +567,44 @@ async fn apply_name_and_topic_pdus(
 	Ok(())
 }
 
+async fn finalize_alias_and_directory(
+	services: &Services,
+	body: &Ruma<create_room::v3::Request>,
+	alias: Option<&RoomAliasId>,
+	reservation: Option<Reservation>,
+	sender_user: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	if let Some(alias) = alias {
+		services
+			.alias
+			.set_alias_by(alias, room_id, sender_user)?;
+	}
+
+	// The alias is written, so its reservation ends before the publication ask.
+	drop(reservation);
+
+	// A refused publication leaves the room created and unlisted.
+	if body.visibility == Visibility::Public
+		&& services
+			.antispam
+			.user_may_publish_room(sender_user, room_id)
+			.await
+			.is_ok()
+	{
+		services.directory.set_public(room_id, alias);
+
+		services
+			.admin
+			.notify_loud(&format!("{sender_user} made {room_id} public to the room directory"))
+			.await;
+
+		info!("{sender_user} made {0} public to the room directory", room_id);
+	}
+
+	Ok(())
+}
+
 async fn process_invites(
 	services: &Services,
 	body: &Ruma<create_room::v3::Request>,
@@ -576,40 +639,6 @@ async fn process_invites(
 /// withheld from the invitee afterwards.
 fn invite_allowed(ignored: Option<&IgnoredUserListEventContent>, invitee: &UserId) -> bool {
 	!is_ignored(ignored, invitee)
-}
-
-async fn finalize_alias_and_directory(
-	services: &Services,
-	body: &Ruma<create_room::v3::Request>,
-	alias: Option<&RoomAliasId>,
-	sender_user: &UserId,
-	room_id: &RoomId,
-) -> Result {
-	if let Some(alias) = alias {
-		services
-			.alias
-			.set_alias_by(alias, room_id, sender_user)?;
-	}
-
-	// A refused publication leaves the room created and unlisted.
-	if body.visibility == Visibility::Public
-		&& services
-			.antispam
-			.user_may_publish_room(sender_user, room_id)
-			.await
-			.is_ok()
-	{
-		services.directory.set_public(room_id, alias);
-
-		services
-			.admin
-			.notify_loud(&format!("{sender_user} made {room_id} public to the room directory"))
-			.await;
-
-		info!("{sender_user} made {0} public to the room directory", room_id);
-	}
-
-	Ok(())
 }
 
 async fn copy_creator_predecessor_push_rule(

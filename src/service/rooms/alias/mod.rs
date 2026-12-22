@@ -6,8 +6,8 @@ use std::sync::Arc;
 use futures::{Stream, StreamExt, TryStreamExt};
 use http::StatusCode;
 use ruma::{
-	OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, ServerName,
-	UserId,
+	OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId,
+	RoomOrAliasId, ServerName, UserId,
 	api::{
 		error::{ErrorBody, ErrorKind},
 		federation::query::get_room_information::v1::Request,
@@ -16,15 +16,35 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
-	utils::{ReadyExt, stream::TryIgnore},
+	result::NotFound,
+	utils::{MutexMap, MutexMapGuard, ReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
 use tuwunel_matrix::Event;
 
 use crate::appservice::RegistrationInfo;
 
+/// An alias held free for one creation until the guard drops.
+///
+/// Dropping it ends the reservation and writes nothing; its holder writes the
+/// alias with `set_alias_by` first.
+pub type Reservation = MutexMapGuard<OwnedRoomAliasId, ()>;
+
 pub struct Service {
 	db: Data,
+
+	/// Serializes the creations of each alias from the re-read that finds it
+	/// free to the write that maps it.
+	///
+	/// An entry exists only while a caller holds or awaits it. createRoom takes
+	/// it first, before the count permit and the room's state lock, and the
+	/// directory route takes it alone; nothing awaits it under a room mutex or
+	/// a count permit. It is not re-entrant, so a holder writes with
+	/// `set_alias_by`. `set_alias` (the admin command, admin room creation) and
+	/// room upgrade's `move_local_aliases` write without it and replace what
+	/// they find.
+	reservations: MutexMap<OwnedRoomAliasId, ()>,
+
 	services: Arc<crate::services::OnceServices>,
 }
 
@@ -42,6 +62,7 @@ impl crate::Service for Service {
 				alias_roomid: args.db["alias_roomid"].clone(),
 				aliasid_alias: args.db["aliasid_alias"].clone(),
 			},
+			reservations: MutexMap::new(),
 			services: args.services.clone(),
 		}))
 	}
@@ -95,6 +116,44 @@ pub async fn membership_check(
 	}
 
 	Err!(Request(Forbidden("You must be joined to the room to create an alias for it.")))
+}
+
+/// Maps a free local alias to a room on a user's behalf, or returns false and
+/// writes nothing when the alias already maps a room.
+///
+/// Creations of one alias are serialized, so none replaces another; each
+/// endpoint answers a taken alias in its own terms.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "debug")]
+pub async fn create_alias_by(
+	&self,
+	alias: &RoomAliasId,
+	room_id: &RoomId,
+	user_id: &UserId,
+) -> Result<bool> {
+	let Some(_reservation) = self.reserve_alias(alias).await? else {
+		return Ok(false);
+	};
+
+	self.set_alias_by(alias, room_id, user_id)
+		.map(|()| true)
+}
+
+/// Reserves a free local alias until the returned guard drops, or returns
+/// `None` when the alias already maps a room.
+///
+/// A creation writes the alias with `set_alias_by` before dropping its
+/// reservation, so no other creation reads the alias free in between, and one
+/// that fails first leaves it free. A failed read is the error, never a free
+/// alias.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "debug")]
+pub async fn reserve_alias(&self, alias: &RoomAliasId) -> Result<Option<Reservation>> {
+	let reservation = self.reservations.lock(alias).await;
+	let mapped = self.resolve_local_alias(alias).await.present()?;
+	let reservation = mapped.is_none().then_some(reservation);
+
+	Ok(reservation)
 }
 
 impl Service {

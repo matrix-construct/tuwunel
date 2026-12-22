@@ -1,18 +1,24 @@
-//! A user creates room aliases only for rooms they are joined to.
+//! A user creates room aliases only for rooms they are joined to, and no
+//! creation replaces an alias another has taken.
 //!
 //! One receiver `c` is asked about each alias a plain user creates and, with
 //! no answer queued, allows it, so each case also checks whether `c` was asked.
+//! Holding one ask orders the race between two creations.
 
 #![cfg(test)]
 
-use std::net::TcpListener;
+use std::{net::TcpListener, pin::pin};
 
+use futures::{
+	StreamExt,
+	future::{Either, select},
+};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::json;
 use tuwunel_core::{
-	Result, implement,
+	Err, Result, implement,
 	result::NotFound,
-	ruma::{OwnedRoomAliasId, OwnedRoomId, RoomAliasId, RoomId},
+	ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomAliasId, RoomId},
 };
 use tuwunel_service::Services;
 
@@ -21,7 +27,7 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
-	receiver::{Receivers, serve},
+	receiver::{Answer, Receivers, serve},
 	refused::refused,
 };
 
@@ -36,7 +42,7 @@ mod answered;
 mod membership;
 #[path = "client/private_room.rs"]
 mod private_room;
-#[expect(dead_code)] // Scripted answers and the request details are not driven here.
+#[expect(dead_code)] // Redirects, JSON answers and the request details are not driven here.
 #[path = "antispam/receiver.rs"]
 mod receiver;
 #[path = "client/refused.rs"]
@@ -60,10 +66,11 @@ struct Harness<'a> {
 	alice: Client<'a>,
 	bob: Client<'a>,
 	admin: Client<'a>,
+	alice_id: OwnedUserId,
 }
 
 #[test]
-fn aliases_need_membership() -> Result {
+fn aliases_need_membership_and_are_never_replaced() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let base_url = format!("antispam.c.base_url=\"http://{}/c\"", listener.local_addr()?);
 	let options = [
@@ -80,8 +87,8 @@ fn aliases_need_membership() -> Result {
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
 	let (receivers, _stub) = serve(services, listener).await?;
 	let admin_id = register(services, "admin", ADMIN).await?;
+	let alice_id = register(services, "alice", ALICE).await?;
 
-	register(services, "alice", ALICE).await?;
 	register(services, "bob", BOB).await?;
 	services.admin.make_user_admin(&admin_id).await?;
 	register_appservice(services, &BRIDGE).await?;
@@ -93,10 +100,12 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 		alice: client(ALICE),
 		bob: client(BOB),
 		admin: client(ADMIN),
+		alice_id,
 	};
 
 	h.memberships().await?;
-	h.reserved_alias().await
+	h.reserved_alias().await?;
+	h.concurrent_creation().await
 }
 
 /// Bob is refused an alias for a room he is not joined to, before `c` is
@@ -107,13 +116,14 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 /// and is never asked about; Bob's alias for his own room is asked and allowed.
 #[implement(Harness, params = "<'_>")]
 async fn memberships(&self) -> Result {
-	let Self { services, receivers, alice, bob, admin } = self;
+	let Self { receivers, alice, bob, admin, .. } = self;
 	let private = alice.create_private_room().await?;
 	let public = alice
 		.create_room(&json!({ "preset": "public_chat" }))
 		.await?;
 
-	let nowhere = RoomId::parse(format!("!nowhere:{}", services.globals.server_name()))?;
+	let server_name = self.services.globals.server_name();
+	let nowhere = RoomId::parse(format!("!nowhere:{server_name}"))?;
 
 	bob.act(&public, "join").await?;
 	bob.act(&public, "leave").await?;
@@ -130,10 +140,7 @@ async fn memberships(&self) -> Result {
 	let own = bob.create_private_room().await?;
 
 	self.accepted_alias(bob, "own", &own).await?;
-
-	let asked = receivers.next("c").await?;
-
-	assert_eq!(asked.path, "/c/user_may_create_room_alias");
+	self.asked().await?;
 
 	receivers.quiet()
 }
@@ -161,6 +168,46 @@ async fn reserved_alias(&self) -> Result {
 	receivers.quiet()
 }
 
+/// Alice's room creation is refused before her room is built when Bob takes
+/// its alias while her alias ask is held.
+///
+/// Her ask comes after createRoom's early check of the alias, so only the
+/// re-read under the alias's reservation sees Bob's alias. Bob's alias stands,
+/// and his second creation of it is answered as a conflict.
+#[implement(Harness, params = "<'_>")]
+async fn concurrent_creation(&self) -> Result {
+	let Self { receivers, alice, bob, .. } = self;
+	let room = bob.create_private_room().await?;
+	let rooms = self.joined().await;
+	let url = alice.url("createRoom");
+	let body = json!({ "room_alias_name": "launch" });
+	let creation = pin!(alice.post_url(&url, &body));
+
+	receivers.script("c", Answer::Park);
+
+	let creation = match select(creation, pin!(receivers.arrived.notified())).await {
+		| Either::Left((done, _)) => return Err!("the alias ask was not held: {done:?}"),
+		| Either::Right(((), creation)) => creation,
+	};
+
+	let alias = self.accepted_alias(bob, "launch", &room).await?;
+
+	receivers.release.notify_one();
+	refused(creation.await?, StatusCode::BAD_REQUEST, "M_ROOM_IN_USE").await?;
+	assert_eq!(self.resolved(&alias).await?.as_deref(), Some(&*room), "{alias} was replaced");
+	assert_eq!(self.joined().await, rooms, "the refused creation left a room");
+
+	let (_, response) = self.create_alias(bob, "launch", &room).await?;
+
+	refused(response, StatusCode::CONFLICT, "M_UNKNOWN").await?;
+
+	for _ in 0..3 {
+		self.asked().await?;
+	}
+
+	receivers.quiet()
+}
+
 #[implement(Harness, params = "<'_>")]
 async fn refused_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) -> Result {
 	let (alias, response) = self.create_alias(client, name, room).await?;
@@ -172,13 +219,18 @@ async fn refused_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) ->
 }
 
 #[implement(Harness, params = "<'_>")]
-async fn accepted_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) -> Result {
+async fn accepted_alias(
+	&self,
+	client: &Client<'_>,
+	name: &str,
+	room: &RoomId,
+) -> Result<OwnedRoomAliasId> {
 	let (alias, response) = self.create_alias(client, name, room).await?;
 
 	answered(response, StatusCode::OK).await?;
 	assert_eq!(self.resolved(&alias).await?.as_deref(), Some(room), "{alias} maps another room");
 
-	Ok(())
+	Ok(alias)
 }
 
 #[implement(Harness, params = "<'_>")]
@@ -207,4 +259,22 @@ async fn resolved(&self, alias: &RoomAliasId) -> Result<Option<OwnedRoomId>> {
 		.resolve_local_alias(alias)
 		.await
 		.present()
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn asked(&self) -> Result {
+	let asked = self.receivers.next("c").await?;
+
+	assert_eq!(asked.path, "/c/user_may_create_room_alias");
+
+	Ok(())
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn joined(&self) -> usize {
+	self.services
+		.state_cache
+		.rooms_joined(&self.alice_id)
+		.count()
+		.await
 }
