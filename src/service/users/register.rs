@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use ruma::{UserId, events::GlobalAccountDataEventType, push};
 use tuwunel_core::{
-	Err, Result, boxed, error, implement, info, is_equal_to,
+	Err, Result, boxed, error, implement, info,
 	utils::{BoolExt, string::truncate_chars},
 	warn,
 };
@@ -92,9 +92,6 @@ pub async fn full_register<'a>(
 		)
 		.await?;
 
-	// If this is the first real user, grant them admin privileges except for guest
-	// users
-	// Note: the server user is generated first
 	if !is_guest
 		&& !is_appservice
 		&& grant_first_user_admin
@@ -103,19 +100,12 @@ pub async fn full_register<'a>(
 			.config
 			.registration
 			.grant_admin_to_first_user
-		&& let Ok(admin_room) = self.services.admin.get_admin_room().await
 		&& self
 			.services
-			.state_cache
-			.room_joined_count(&admin_room)
-			.await
-			.is_ok_and(is_equal_to!(1))
-	{
-		self.services
 			.admin
-			.make_user_admin(user_id)
-			.await?;
-
+			.make_first_user_admin(user_id)
+			.await?
+	{
 		warn!("Granting {user_id} admin privileges as the first user");
 	}
 

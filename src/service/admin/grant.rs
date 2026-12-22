@@ -10,7 +10,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Err, Result, boxed, debug_info, debug_warn, err, error, implement,
+	Err, Result, boxed, debug_info, debug_warn, err, error, implement, is_equal_to,
 	result::NotFound,
 	utils::{FutureBoolExt, future::ReadyBoolExt, stream::ReadyExt},
 };
@@ -43,22 +43,71 @@ pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 
 	let state_lock = self.services.state.mutex.lock(&room_id).await;
 
+	self.grant_admin(user_id, &room_id, &state_lock)
+		.await
+}
+
+/// Grants admin to a newly registered user when the server user is alone in
+/// the admins room, returning whether it granted.
+///
+/// The joined count is read under the room's state lock, which every membership
+/// change to the room holds, and the grant's force-join raises it under the
+/// same guard, so of concurrent registrations only one is granted. A name
+/// already invited to the room keeps its invite and is not joined, as with
+/// `make_user_admin`, so the count stays one. The caller has created the
+/// account.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub(crate) async fn make_first_user_admin(&self, user_id: &UserId) -> Result<bool> {
+	let Ok(room_id) = self.get_admin_room().await else {
+		return Ok(false);
+	};
+
+	let state_lock = self.services.state.mutex.lock(&room_id).await;
+	let first = self
+		.services
+		.state_cache
+		.room_joined_count(&room_id)
+		.map(|count| count.is_ok_and(is_equal_to!(1)))
+		.await;
+
+	if first {
+		self.grant_admin(user_id, &room_id, &state_lock)
+			.boxed() // cold arm, size firewall
+			.await?;
+	}
+
+	Ok(first)
+}
+
+/// Grants server admin to a user under the admins room's state lock, which the
+/// caller holds.
+///
+/// The lock is not reentrant, so each entry takes it once and hands the guard
+/// down: the membership check, the invite and join, the power levels and the
+/// welcome notice all run under it.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self, state_lock))]
+async fn grant_admin(
+	&self,
+	user_id: &UserId,
+	room_id: &RoomId,
+	state_lock: &RoomMutexGuard,
+) -> Result {
 	let is_joined = self
 		.services
 		.state_cache
-		.is_joined(user_id, &room_id)
-		.await;
+		.is_joined(user_id, room_id);
 
 	let is_invited = self
 		.services
 		.state_cache
-		.is_invited(user_id, &room_id)
-		.await;
+		.is_invited(user_id, room_id);
 
-	let already_member = is_joined || is_invited;
+	let already_member = is_joined.or(is_invited).await;
 
 	if !already_member {
-		self.invite_new_admin(user_id, &room_id, &state_lock)
+		self.invite_new_admin(user_id, room_id, state_lock)
 			.await?;
 	}
 
@@ -68,7 +117,7 @@ pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 		.services
 		.state_accessor
 		.room_state_get_content::<RoomPowerLevelsEventContent>(
-			&room_id,
+			room_id,
 			&StateEventType::RoomPowerLevels,
 			"",
 		)
@@ -93,8 +142,8 @@ pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 			.build_and_append_pdu(
 				PduBuilder::state(String::new(), &room_power_levels),
 				server_user,
-				&room_id,
-				&state_lock,
+				room_id,
+				state_lock,
 			)
 			.await?;
 	}
@@ -114,7 +163,7 @@ pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 		&& let Err(e) = self
 			.services
 			.account_data
-			.set_room_tag(user_id, &room_id, room_tag.into(), None)
+			.set_room_tag(user_id, room_id, room_tag.into(), None)
 			.await
 	{
 		error!(?room_id, ?user_id, ?room_tag, "Failed to set tag for admin grant: {e}");
@@ -129,8 +178,8 @@ pub async fn make_user_admin<'a>(&'a self, user_id: &'a UserId) -> Result {
 			.build_and_append_pdu(
 				PduBuilder::timeline(&text_markdown(welcome_message)),
 				server_user,
-				&room_id,
-				&state_lock,
+				room_id,
+				state_lock,
 			)
 			.await?;
 	}
