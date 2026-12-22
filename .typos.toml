@@ -1,7 +1,12 @@
 [default]
 # "mis-seeded" and similar: typos splits on the hyphen and flags the "mis" prefix.
 # "STUNner" (a TURN server): typos splits on the case change and flags "Nner".
-extend-ignore-re = ["mis-[a-z]+", "STUNner"]
+# A bcrypt hash is unpadded base64: typos splits it into words and flags some.
+extend-ignore-re = [
+  "mis-[a-z]+",
+  "STUNner",
+  "\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}",
+]
 
 [default.extend-words]
 "HELO" = "HELO"

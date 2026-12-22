@@ -723,6 +723,21 @@
 #
 #emergency_password =
 
+# Synapse's `password_config.pepper`, for accounts imported with their
+# bcrypt password hashes.
+#
+# Such a hash is checked with the pepper. A successful check replaces it
+# with an Argon2id hash, which uses no pepper. The imported hash stays if
+# the new one cannot be made, or if the password is `*`, contains
+# characters outside ASCII, or reaches 72 bytes together with the pepper.
+# Keep this set while any account still has an imported hash, or its owner
+# may be unable to sign in. A hash made at a bcrypt cost above 16 is never
+# accepted. Leave this unset if Synapse had no pepper.
+#
+# reloadable: yes
+#
+#imported_bcrypt_pepper =
+
 
 ################################################################################
 # Password hashing cost

@@ -19,7 +19,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Result, err, error, extract, implement,
-	utils::{self, BoolExt, hash::verify_password, json::serialized_len, string::EMPTY},
+	utils::{self, BoolExt, OptionExt, json::serialized_len, string::EMPTY},
 };
 use tuwunel_database::{Deserialized, Json, Map};
 
@@ -404,7 +404,14 @@ async fn verify_password(
 		.await
 		.ok()
 		.filter(|hash| is_password_hash(hash))
-		.map(|hash| verify_password(password, &hash).is_ok());
+		.map_async(async |hash| {
+			self.services
+				.users
+				.verify_and_upgrade_password(user_id, password, hash)
+				.await
+				.is_ok()
+		})
+		.await;
 
 	// Only LDAP-origin accounts fall back to LDAP; others would trigger a
 	// directory-wide search.

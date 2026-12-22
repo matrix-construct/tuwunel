@@ -3,12 +3,25 @@ use std::{borrow::Cow, net::IpAddr};
 use futures::TryFutureExt;
 use ruma::{IdParseError, OwnedUserId, UserId};
 use tuwunel_core::{
-	Result, debug_error, err, error, implement,
-	utils::{hash::verify_password, result::NotFound},
+	Err, Result, debug_error, defer, err, error, implement,
+	smallstr::SmallString,
+	utils::{
+		hash::{
+			can_upgrade_bcrypt_password, is_bcrypt_hash, password as hash_password,
+			verify_bcrypt_password, verify_password,
+		},
+		result::NotFound,
+	},
+	warn,
 };
 
-use super::is_password_hash;
+use super::{PASSWORD_SENTINEL, is_password_hash};
 use crate::login_ratelimit::Reservation;
+
+type Secret = SmallString<[u8; 32]>;
+
+#[cfg(test)]
+mod tests;
 
 /// Checks a password sign-in to a local account.
 ///
@@ -16,7 +29,8 @@ use crate::login_ratelimit::Reservation;
 /// names. No such account, a wrong password, an account with no password to
 /// check and one that signs in through a provider all get the same refusal,
 /// and each keeps the failed-attempt token. Returns the account and the hash
-/// its password verified against.
+/// its password verified against, or the Argon2id hash that replaced an
+/// imported one.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
 pub async fn password_login(
@@ -88,9 +102,11 @@ pub async fn password_login_reserved(
 		return Err(invalid());
 	}
 
-	verify_password(password, &hash)
+	let hash = self
+		.verify_and_upgrade_password(&user_id, password, hash)
 		.inspect_err(|error| debug_error!(%error, "Password verification failed"))
-		.map_err(|_| invalid())?;
+		.map_err(|_| invalid())
+		.await?;
 
 	self.services
 		.login_ratelimit
@@ -118,4 +134,107 @@ pub fn lowercase_localpart(user_id: &UserId) -> Result<Cow<'_, UserId>, IdParseE
 
 	OwnedUserId::from_parts('@', &localpart, user_id.server_name().as_str().into())
 		.map(Cow::Owned)
+}
+
+/// Verifies a plaintext password against the account's stored hash.
+///
+/// A bcrypt hash, imported from Synapse, is replaced with an Argon2id hash once
+/// it verifies. It stays if the password is not ASCII or reaches 72 bytes with
+/// the pepper, since others would then match it too, or if the password is the
+/// reserved sentinel, whose hash would read as the sentinel itself. Returns the
+/// hash the password verified against, or the Argon2id hash written in its
+/// place; a browser session binds to it.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
+pub(crate) async fn verify_and_upgrade_password(
+	&self,
+	user_id: &UserId,
+	password: &str,
+	hash: String,
+) -> Result<String> {
+	if !is_bcrypt_hash(&hash) {
+		return verify_password(password, &hash).map(|()| hash);
+	}
+
+	let slots = self.checking_imported_password.clone();
+	let Ok(permit) = slots.acquire_owned().await else {
+		return Err!(debug_warn!("The imported password check semaphore is closed."));
+	};
+
+	let plaintext = Secret::from(password);
+	let pepper: Secret = self
+		.services
+		.config
+		.authentication
+		.imported_bcrypt_pepper
+		.as_deref()
+		.map(Into::into)
+		.unwrap_or_default();
+
+	let replaceable = can_upgrade_bcrypt_password(password, &pepper);
+
+	// At Synapse's default cost this would stall an async worker.
+	let task = self
+		.services
+		.server
+		.runtime()
+		.spawn_blocking(move || {
+			// Held by the check itself, which outlives a cancelled request.
+			let _permit = permit;
+
+			verify_bcrypt_password(&plaintext, &pepper, &hash).map(|()| hash)
+		});
+
+	// on cancellation, drop a check still queued for the blocking pool
+	let abort = task.abort_handle();
+
+	defer! {{ abort.abort(); }}
+
+	let imported = task.await??;
+
+	if !replaceable {
+		return Ok(imported);
+	}
+
+	let hash = self
+		.upgrade_imported_hash(user_id, password, imported)
+		.await;
+
+	Ok(hash)
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
+async fn upgrade_imported_hash(
+	&self,
+	user_id: &UserId,
+	password: &str,
+	verified_hash: String,
+) -> String {
+	// Kept as bcrypt, since an Argon2id hash of the sentinel is repaired into it.
+	if password == PASSWORD_SENTINEL {
+		return verified_hash;
+	}
+
+	let _password_guard = self.changing_password.lock(user_id).await;
+
+	// A password changed since the check must not be overwritten with the old one.
+	if !self
+		.password_hash(user_id)
+		.await
+		.is_ok_and(|current| current == verified_hash)
+	{
+		return verified_hash;
+	}
+
+	match hash_password(password, self.services.config.password_hash_cost()) {
+		| Ok(hash) => {
+			self.db.userid_password.insert(user_id, &hash);
+			hash.into_string()
+		},
+		| Err(error) => {
+			warn!(%user_id, %error, "Keeping the imported password hash; rehashing failed");
+			verified_hash
+		},
+	}
 }

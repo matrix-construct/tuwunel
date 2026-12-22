@@ -23,13 +23,14 @@ use ruma::{
 	},
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 use tuwunel_core::{
 	Err, Result, debug_warn, err, implement, is_equal_to,
 	smallstr::SmallString,
 	trace,
 	utils::{
-		self, BoolExt, MutexMap, ReadyExt, hash::password as hash_password, result::NotFound,
-		stream::TryIgnore,
+		self, BoolExt, MutexMap, ReadyExt, available_parallelism,
+		hash::password as hash_password, result::NotFound, stream::TryIgnore,
 	},
 	warn,
 };
@@ -101,6 +102,10 @@ pub struct Service {
 	device_list_mutex: MutexMap<OwnedUserId, ()>,
 	login_token_mutex: MutexMap<LoginTokenId, ()>,
 	changing_password: MutexMap<OwnedUserId, ()>,
+
+	/// Bounds the checks of imported password hashes running at once.
+	checking_imported_password: Arc<Semaphore>,
+
 	/// Serializes the uploads and claims of one device's one-time and
 	/// fallback keys.
 	///
@@ -157,6 +162,7 @@ impl crate::Service for Service {
 			device_list_mutex: MutexMap::new(),
 			login_token_mutex: MutexMap::new(),
 			changing_password: MutexMap::new(),
+			checking_imported_password: Semaphore::new(available_parallelism()).into(),
 			updating_one_time_keys: MutexMap::new(),
 			updating_device: MutexMap::new(),
 			db: Data {

@@ -96,6 +96,22 @@ pub struct Authentication {
 	/// legacy: emergency_password
 	pub emergency_password: Option<String>,
 
+	/// Synapse's `password_config.pepper`, for accounts imported with their
+	/// bcrypt password hashes.
+	///
+	/// Such a hash is checked with the pepper. A successful check replaces it
+	/// with an Argon2id hash, which uses no pepper. The imported hash stays if
+	/// the new one cannot be made, or if the password is `*`, contains
+	/// characters outside ASCII, or reaches 72 bytes together with the pepper.
+	/// Keep this set while any account still has an imported hash, or its owner
+	/// may be unable to sign in. A hash made at a bcrypt cost above 16 is never
+	/// accepted. Leave this unset if Synapse had no pepper.
+	///
+	/// reloadable: yes
+	///
+	/// display: sensitive
+	pub imported_bcrypt_pepper: Option<String>,
+
 	/// Controls password-hashing memory, passes, and lanes.
 	///
 	/// display: section
@@ -670,6 +686,7 @@ impl Default for Authentication {
 			openid_token_ttl: default_openid_token_ttl(),
 			access_token_ttl: default_access_token_ttl(),
 			emergency_password: None,
+			imported_bcrypt_pepper: None,
 			argon2: Argon2::default(),
 			login: Login::default(),
 			oidc: Oidc::default(),

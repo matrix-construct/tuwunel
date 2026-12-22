@@ -153,6 +153,13 @@ const ED25519_PKCS8_HEAD: [u8; 16] = [
 	0x20,
 ];
 
+/// A bcrypt hash of `temp123` as Synapse writes one, at cost 4.
+///
+/// Made by Python bcrypt 3.2 running Synapse's `_do_hash`, as the fixtures in
+/// `tuwunel_core::utils::hash::bcrypt` are.
+pub(crate) const SYNAPSE_TEMP123: &str =
+	"$2b$04$i5HtYTXiQ1Z84wjDcUZ8desol8lW.3WfqH6/m7wM5wkGR1ABftZAy";
+
 const CHILD_TEST_ENV: &str = "SERVICE_TEST_CHILD";
 const CHILD_DATABASE_ENV: &str = "SERVICE_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "SERVICE_TEST_PHASE";
@@ -665,6 +672,21 @@ pub(crate) async fn create_devices(
 
 		users.create_device(user_id, new_device).await?;
 	}
+
+	Ok(())
+}
+
+/// Creates a local account holding a password hash imported from Synapse.
+///
+/// The account is created with a placeholder password whose hash is then
+/// overwritten in place, since no account API stores a hash it did not make.
+pub(crate) async fn imported_user(services: &Services, user_id: &UserId, hash: &str) -> Result {
+	services
+		.users
+		.create(user_id, Some("placeholder"), None)
+		.await?;
+
+	services.db["userid_password"].insert(user_id, hash);
 
 	Ok(())
 }

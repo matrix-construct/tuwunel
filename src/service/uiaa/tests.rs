@@ -1,21 +1,28 @@
-use std::{any::TypeId, thread::scope};
+use std::{
+	any::TypeId,
+	net::{IpAddr, Ipv4Addr},
+	ops::ControlFlow,
+	thread::scope,
+};
 
 use ruma::{
 	CanonicalJsonValue,
 	api::client::{
 		device::delete_devices::v3::Request as DeleteRequest,
-		keys::upload_signing_keys::v3::Request as SigningRequest, uiaa::UiaaInfo,
+		keys::upload_signing_keys::v3::Request as SigningRequest,
+		uiaa::{MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier},
 	},
 	device_id, user_id,
 };
 use serde_json::json;
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, utils::hash::verify_password};
 
 use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service};
-use crate::test_utils::fixture;
+use crate::test_utils::{SYNAPSE_TEMP123, fixture, imported_user};
 
 const DELETE: TypeId = TypeId::of::<DeleteRequest>();
 const SIGNING: TypeId = TypeId::of::<SigningRequest>();
+const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 #[tokio::test]
 async fn request_body_matches_opening_operation() -> Result {
@@ -83,6 +90,36 @@ async fn request_bodies_are_bounded_and_released() -> Result {
 	structured_and_concurrent(uiaa);
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn password_reentry_upgrades_an_imported_bcrypt_hash() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let user_id = user_id!("@imported:localhost");
+	let reenter = async |password: &str| {
+		let identifier = MatrixUserIdentifier::new(user_id.localpart().to_owned());
+		let password = Password::new(UserIdentifier::Matrix(identifier), password.to_owned());
+
+		services
+			.uiaa
+			.verify_password(user_id, &mut UiaaInfo::default(), &password, CLIENT)
+			.await
+	};
+
+	imported_user(services, user_id, SYNAPSE_TEMP123).await?;
+
+	assert_eq!(reenter("temp321").await?, ControlFlow::Break(false));
+	assert_eq!(services.users.password_hash(user_id).await?, SYNAPSE_TEMP123);
+	assert_eq!(reenter("temp123").await?, ControlFlow::Continue(()));
+
+	let upgraded = services.users.password_hash(user_id).await?;
+
+	assert!(upgraded.starts_with("$argon2id$"), "{upgraded}");
+	verify_password("temp123", &upgraded)
 }
 
 fn byte_boundaries(uiaa: &Service) {
