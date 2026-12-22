@@ -2,14 +2,13 @@
 #![cfg(feature = "jwt_login")]
 
 use std::{
-	fmt::Display,
 	iter::{once, repeat_n},
 	net::{IpAddr, Ipv4Addr},
 	time::Duration,
 };
 
 use futures::{StreamExt, TryStreamExt, future::join_all};
-use reqwest::{Client, RequestBuilder, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::IterStream};
@@ -22,6 +21,7 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	fixture::boot,
 	jwt::mint,
+	login::{expect_error, expect_signed_in, login, password_body, password_login, post, send},
 };
 
 mod appservice;
@@ -32,6 +32,8 @@ mod appservice;
 mod client;
 mod fixture;
 mod jwt;
+#[path = "fixture/login.rs"]
+mod login;
 
 const JWT_SECRET: &str = "jwt-login-deactivated-test-secret";
 const PASSWORD: &str = "test-password";
@@ -727,72 +729,4 @@ async fn jwt_login(
 
 fn jwt_auth(user_id: &UserId) -> Result<Value> {
 	mint(JWT_SECRET, user_id).map(|token| json!({"type": "org.matrix.login.jwt", "token": token}))
-}
-
-async fn password_login(
-	services: &Services,
-	base: &str,
-	user_id: &UserId,
-	password: &str,
-) -> Result<(StatusCode, Value)> {
-	let body = password_body(user_id, password);
-
-	login(services, base, &body).await
-}
-
-fn password_body(user_id: &UserId, password: &str) -> Value {
-	json!({
-		"type": "m.login.password",
-		"identifier": {"type": "m.id.user", "user": user_id.localpart()},
-		"password": password,
-	})
-}
-
-async fn login(services: &Services, base: &str, body: &Value) -> Result<(StatusCode, Value)> {
-	send(post(services, base, "login", body)).await
-}
-
-fn post(services: &Services, base: &str, path: &str, body: &Value) -> RequestBuilder {
-	services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/{path}"))
-		.json(body)
-}
-
-async fn send(request: RequestBuilder) -> Result<(StatusCode, Value)> {
-	let response = request.send().await?;
-	let status = response.status();
-	let body: Value = response.json().await?;
-
-	Ok((status, body))
-}
-
-fn expect_signed_in<Context>(context: Context, status: StatusCode, body: &Value) -> Result
-where
-	Context: Display,
-{
-	if status != StatusCode::OK || body["access_token"].as_str().is_none() {
-		return Err!("{context}: expected 200 with an access token, got {status}: {body}");
-	}
-
-	Ok(())
-}
-
-fn expect_error<Context>(
-	context: Context,
-	status: StatusCode,
-	body: &Value,
-	expected: StatusCode,
-	errcode: &str,
-) -> Result
-where
-	Context: Display,
-{
-	if status != expected || body["errcode"] != errcode {
-		return Err!("{context}: expected {expected} {errcode}, got {status}: {body}");
-	}
-
-	Ok(())
 }

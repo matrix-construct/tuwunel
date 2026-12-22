@@ -1,17 +1,6 @@
 #![cfg(test)]
 #![cfg(feature = "ldap")]
 
-use std::{
-	io::ErrorKind,
-	net::TcpListener,
-	sync::{
-		Arc,
-		atomic::{AtomicBool, AtomicUsize, Ordering},
-	},
-	thread,
-	time::Duration,
-};
-
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
@@ -21,8 +10,10 @@ use tuwunel_core::{
 };
 use tuwunel_service::Services;
 
-use self::maintain::maintain;
+use self::{directory::Directory, maintain::maintain};
 
+#[path = "fixture/directory.rs"]
+mod directory;
 #[path = "fixture/maintain.rs"]
 mod maintain;
 
@@ -31,41 +22,13 @@ mod maintain;
 /// search against the configured server (matrix-construct/tuwunel#255).
 #[test]
 fn uiaa_password_account_skips_ldap() -> Result {
-	// A throwaway listener stands in for the LDAP server. Any connection it
-	// accepts is recorded; a non-LDAP account must leave the count at zero.
-	let listener = TcpListener::bind("127.0.0.1:0")?;
-	let port = listener.local_addr()?.port();
-	listener.set_nonblocking(true)?;
+	let directory = Directory::start()?;
+	let uri = directory.uri_option();
 
-	let hits = Arc::new(AtomicUsize::new(0));
-	let stop = Arc::new(AtomicBool::new(false));
-	let probe = thread::spawn({
-		let hits = hits.clone();
-		let stop = stop.clone();
-		move || {
-			while !stop.load(Ordering::Relaxed) {
-				match listener.accept() {
-					| Ok(_) => {
-						hits.fetch_add(1, Ordering::Relaxed);
-					},
-					| Err(e) if e.kind() == ErrorKind::WouldBlock => {
-						thread::sleep(Duration::from_millis(10));
-					},
-					| Err(_) => break,
-				}
-			}
-		}
-	});
+	maintain("uiaa-ldap", ["ldap.enable=true", uri.as_str()], reauth)?;
 
-	let uri = format!("ldap.uri=\"ldap://127.0.0.1:{port}\"");
-	let result = maintain("uiaa-ldap", ["ldap.enable=true", uri.as_str()], reauth);
+	let hits = directory.connections();
 
-	stop.store(true, Ordering::Relaxed);
-	probe.join().ok();
-
-	result?;
-
-	let hits = hits.load(Ordering::Relaxed);
 	if hits != 0 {
 		return Err!("LDAP was contacted {hits} time(s) for a password-origin account");
 	}
