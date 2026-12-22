@@ -219,33 +219,6 @@ impl Service {
 			.ok()
 	}
 
-	/// Create a new user account on this homeserver.
-	///
-	/// User origin is by default "password" (meaning that it will login using
-	/// its user_id/password). Users with other origins (currently only "ldap"
-	/// is available) have special login processes.
-	#[inline]
-	pub async fn create(
-		&self,
-		user_id: &UserId,
-		password: Option<&str>,
-		origin: Option<&str>,
-	) -> Result {
-		let _password_guard = self.changing_password.lock(user_id).await;
-
-		self.check_creation(user_id).await?;
-
-		let origin = origin.unwrap_or("password");
-
-		if password.is_none() {
-			self.create_disabled(user_id, origin);
-			return Ok(());
-		}
-
-		self.db.userid_origin.insert(user_id, origin);
-		self.set_password_locked(user_id, password).await
-	}
-
 	/// Refuses a local user ID that once joined the admin room but has no account.
 	///
 	/// Refusals return `M_USER_IN_USE` and log the user ID without changing account

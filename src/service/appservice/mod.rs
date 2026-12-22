@@ -516,22 +516,10 @@ async fn admit_registration(
 		return Err!("Duplicate as_token: {holder} {id}");
 	}
 
-	let appservice_user = &registration_info.sender;
-
-	if self
-		.services
+	self.services
 		.users
-		.exists(appservice_user)
+		.create_if_absent(&registration_info.sender, None, None)
 		.await
-		.is_false()
-	{
-		self.services
-			.users
-			.create(appservice_user, None, None)
-			.await?;
-	}
-
-	Ok(())
 }
 
 /// Warns that native LiveKit answers requests the proxy claim covers.

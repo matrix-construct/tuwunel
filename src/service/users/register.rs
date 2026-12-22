@@ -61,10 +61,6 @@ pub async fn full_register<'a>(
 		return Err!("Cannot register remote user");
 	}
 
-	if self.services.users.exists(user_id).await {
-		return Err!(Request(UserInUse("User ID is not available.")));
-	}
-
 	// Create user
 	self.services
 		.users

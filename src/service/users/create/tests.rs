@@ -6,16 +6,19 @@ use std::{
 	task::{Wake, Waker},
 };
 
-use futures::pin_mut;
-use ruma::{UserId, user_id};
-use tuwunel_core::{Result, config::Figment};
+use futures::{future::join, pin_mut};
+use ruma::{UserId, api::error::ErrorKind, user_id};
+use tuwunel_core::{Result, config::Figment, utils::hash::verify_password};
 use tuwunel_database::Engine;
 
 use crate::{
 	Services,
-	test_utils::{fixture, poll_once},
+	test_utils::{fixture, poll_once, released_by},
 	users::PASSWORD_SENTINEL,
 };
+
+const FIRST_PASSWORD: &str = "first-password";
+const SECOND_PASSWORD: &str = "second-password";
 
 struct Sequence {
 	engine: Arc<Engine>,
@@ -98,6 +101,64 @@ async fn sentinel_creation_keeps_its_active_external_identity() -> Result {
 	assert!(users.exists(user).await);
 	assert!(!users.is_deactivated(user).await?);
 	assert!(!users.has_password(user).await?);
+	Ok(())
+}
+
+#[tokio::test]
+async fn only_the_first_of_two_creations_succeeds() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let users = &services.users;
+	let user = user_id!("@race:localhost");
+	let password_guard = users.changing_password.lock(user).await;
+	let creations = join(
+		users.create(user, Some(FIRST_PASSWORD), None),
+		users.create(user, Some(SECOND_PASSWORD), None),
+	);
+
+	let (first, second) = released_by(password_guard, creations).await;
+
+	first?;
+	let error = second.expect_err("a second creation of one user succeeded");
+
+	assert_eq!(error.kind(), ErrorKind::UserInUse);
+
+	let hash = first_password_hash(services, user).await?;
+
+	assert!(verify_password(SECOND_PASSWORD, &hash).is_err());
+	Ok(())
+}
+
+async fn first_password_hash(services: &Services, user: &UserId) -> Result<String> {
+	let hash = services.users.password_hash(user).await?;
+
+	verify_password(FIRST_PASSWORD, &hash).map(|()| hash)
+}
+
+#[tokio::test]
+async fn creating_if_absent_keeps_the_account_created_first() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let users = &services.users;
+	let user = user_id!("@ensured:localhost");
+	let password_guard = users.changing_password.lock(user).await;
+	let creations = join(
+		users.create(user, Some(FIRST_PASSWORD), None),
+		users.create_if_absent(user, None, None),
+	);
+
+	let (created, ensured) = released_by(password_guard, creations).await;
+
+	created?;
+	ensured?;
+	assert!(!users.is_deactivated(user).await?);
+	first_password_hash(services, user).await?;
 	Ok(())
 }
 

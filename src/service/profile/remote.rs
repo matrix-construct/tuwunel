@@ -62,12 +62,10 @@ pub(super) async fn merge_profile(&self, user_id: &UserId, response: Response) -
 		)));
 	}
 
-	if !self.services.users.exists(user_id).await {
-		self.services
-			.users
-			.create(user_id, None, None)
-			.await?;
-	}
+	self.services
+		.users
+		.create_if_absent(user_id, None, None)
+		.await?;
 
 	let fields: Fields = response
 		.into_iter()

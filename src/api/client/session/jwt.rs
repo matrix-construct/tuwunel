@@ -14,17 +14,17 @@ pub(super) async fn handle_login(
 ) -> Result<OwnedUserId> {
 	let user_id = validate_user(services, &info.token)?;
 
-	if !services.users.exists(&user_id).await {
-		let config = &services.config.jwt;
-
-		if !config.register_user {
-			return Err!(Request(NotFound("User {user_id} is not registered on this server.")));
-		}
-
+	if services.config.jwt.register_user {
 		services
 			.users
-			.create(&user_id, Some("*"), Some("jwt"))
+			.create_if_absent(&user_id, Some("*"), Some("jwt"))
 			.await?;
+
+		return Ok(user_id);
+	}
+
+	if !services.users.exists(&user_id).await {
+		return Err!(Request(NotFound("User {user_id} is not registered on this server.")));
 	}
 
 	Ok(user_id)

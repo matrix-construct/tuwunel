@@ -110,13 +110,13 @@ pub(crate) async fn prepare_membership<'a, Count>(
 #[implement(super::super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 async fn ensure_remote_user(&self, user_id: &UserId) -> Result {
-	if self.services.globals.user_is_local(user_id) || self.services.users.exists(user_id).await {
+	if self.services.globals.user_is_local(user_id) {
 		return Ok(());
 	}
 
 	self.services
 		.users
-		.create(user_id, None, None)
+		.create_if_absent(user_id, None, None)
 		.await
 }
 
