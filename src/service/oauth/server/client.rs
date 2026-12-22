@@ -10,15 +10,21 @@ use tuwunel_database::{Cbor, Deserialized};
 // evict every other client from the FIFO cache with one huge record.
 const MAX_REGISTRATION_BYTES: usize = 4096;
 
+/// The device authorization grant type (RFC 8628).
+///
+/// A client registering it with `refresh_token`, and without the authorization
+/// code grant, needs no redirect URI.
+pub const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
 /// Grant types the server understands, as advertised in its metadata.
 ///
 /// MSC2966 requires dropping any other grant type from a registration before
 /// it is stored and echoed.
-pub const KNOWN_GRANT_TYPES: [&str; 3] = [
-	"authorization_code",
-	"refresh_token",
-	"urn:ietf:params:oauth:grant-type:device_code",
-];
+pub const KNOWN_GRANT_TYPES: [&str; 3] =
+	["authorization_code", "refresh_token", DEVICE_CODE_GRANT];
+
+// RFC 7591 defaults to `authorization_code`; Matrix adds the refresh grant.
+const DEFAULT_GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
 
 /// Response types the server understands, as advertised in its metadata.
 ///
@@ -28,6 +34,8 @@ pub const KNOWN_RESPONSE_TYPES: [&str; 1] = ["code"];
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DcrRequest {
+	/// Where the authorization code grant may return; needed only with it.
+	#[serde(default)]
 	pub redirect_uris: Vec<String>,
 	pub client_name: Option<String>,
 	pub client_uri: Option<String>,
@@ -90,7 +98,7 @@ pub async fn register_client(&self, request: DcrRequest) -> Result<ClientRegistr
 
 	let grant_types = request
 		.grant_types
-		.unwrap_or_else(|| vec!["authorization_code".to_owned(), "refresh_token".to_owned()]);
+		.unwrap_or_else(|| DEFAULT_GRANT_TYPES.map(ToOwned::to_owned).into());
 
 	let registration = ClientRegistration {
 		client_id,
@@ -134,6 +142,11 @@ fn normalize(mut request: DcrRequest) -> DcrRequest {
 	prune(&mut request.grant_types, &KNOWN_GRANT_TYPES);
 	prune(&mut request.response_types, &KNOWN_RESPONSE_TYPES);
 
+	// RFC 7591 §2.1: the default `code` response type serves only the code grant.
+	if request.response_types.is_none() && !request.grants("authorization_code") {
+		request.response_types = Some(Vec::new());
+	}
+
 	request
 }
 
@@ -146,11 +159,26 @@ fn prune(types: &mut Option<Vec<String>>, known: &[&str]) {
 	types.sort();
 }
 
+impl DcrRequest {
+	/// Whether the registration carries `grant`, counting the default grants
+	/// when it names none.
+	///
+	/// An absent `grant_types` carries `authorization_code` and
+	/// `refresh_token`; an explicitly empty one carries no grant.
+	#[must_use]
+	pub fn grants(&self, grant: &str) -> bool {
+		match &self.grant_types {
+			| None => DEFAULT_GRANT_TYPES.contains(&grant),
+			| Some(types) => types.iter().any(|ty| ty == grant),
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
-	use serde_json::{from_value, json};
+	use serde_json::{from_value, json, to_vec};
 
-	use super::{DcrRequest, normalize};
+	use super::{DEVICE_CODE_GRANT, DcrRequest, normalize};
 
 	#[test]
 	fn normalize_keeps_known_types_drops_unknown() {
@@ -176,5 +204,47 @@ mod tests {
 		]);
 
 		assert_eq!(response_types.unwrap_or_default(), ["code"]);
+	}
+
+	#[test]
+	fn device_only_registration_defaults() {
+		let body = json!({
+			"grant_types": [DEVICE_CODE_GRANT, "refresh_token"],
+			"client_name": "Device",
+		});
+
+		let device: DcrRequest =
+			from_value(body.clone()).expect("registration request without redirect_uris");
+
+		assert_eq!(device.redirect_uris, Vec::<String>::new());
+		assert!(device.grants(DEVICE_CODE_GRANT));
+		assert!(!device.grants("authorization_code"));
+
+		let device = normalize(device);
+
+		assert_eq!(device.response_types, Some(Vec::new()));
+
+		let explicit = DcrRequest {
+			response_types: Some(Vec::new()),
+			..from_value(body).expect("registration request without redirect_uris")
+		};
+
+		// Absent and explicitly empty response types register one client_id.
+		assert_eq!(
+			to_vec(&normalize(explicit)).expect("serializable"),
+			to_vec(&device).expect("serializable")
+		);
+
+		let default: DcrRequest =
+			from_value(json!({ "redirect_uris": ["https://example.com/cb"] }))
+				.expect("valid registration request");
+
+		assert!(default.grants("authorization_code"));
+		assert!(default.grants("refresh_token"));
+		assert!(!default.grants(DEVICE_CODE_GRANT));
+
+		let DcrRequest { response_types, .. } = normalize(default);
+
+		assert_eq!(response_types, None);
 	}
 }

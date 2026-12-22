@@ -2,7 +2,7 @@ use axum::{Json, body::Body, extract::State, response::IntoResponse};
 use http::{HeaderMap, Response, StatusCode, header::AUTHORIZATION};
 use serde_json::json;
 use tuwunel_core::{Err, Result, info, utils::url::is_loopback};
-use tuwunel_service::oauth::server::DcrRequest;
+use tuwunel_service::oauth::server::{DEVICE_CODE_GRANT, DcrRequest};
 use url::Url;
 
 use super::oauth_error;
@@ -110,8 +110,13 @@ pub(crate) async fn registration_route(
 }
 
 fn validate_client_metadata(body: &DcrRequest, require_client_uri: bool) -> Result<(), DcrError> {
-	if body.redirect_uris.is_empty() {
-		return Err(DcrError::RedirectUri("redirect_uris must not be empty"));
+	// MSC2966: redirect URIs and the `code` response type serve the code grant.
+	let code_grant = body.grants("authorization_code");
+
+	if code_grant && body.redirect_uris.is_empty() {
+		return Err(DcrError::RedirectUri(
+			"redirect_uris must not be empty for the authorization_code grant",
+		));
 	}
 
 	let client_url = match body.client_uri.as_deref() {
@@ -140,20 +145,24 @@ fn validate_client_metadata(body: &DcrRequest, require_client_uri: bool) -> Resu
 		validate_redirect_uri(uri, native, base)?;
 	}
 
-	if body
-		.response_types
-		.as_ref()
-		.is_some_and(|types| !types.iter().any(|ty| ty == "code"))
-	{
-		return Err(DcrError::Metadata("response_types must include \"code\""));
-	}
-
-	if body.grant_types.as_ref().is_some_and(|types| {
-		!types.iter().any(|ty| ty == "authorization_code")
-			|| !types.iter().any(|ty| ty == "refresh_token")
+	if body.response_types.as_ref().is_some_and(|types| {
+		types
+			.iter()
+			.any(|ty| ty == "code")
+			.ne(&code_grant)
 	}) {
 		return Err(DcrError::Metadata(
-			"grant_types must include \"authorization_code\" and \"refresh_token\"",
+			"response_types must include \"code\" exactly when grant_types includes \
+			 \"authorization_code\"",
+		));
+	}
+
+	let first_grant = code_grant || body.grants(DEVICE_CODE_GRANT);
+
+	if !first_grant || !body.grants("refresh_token") {
+		return Err(DcrError::Metadata(
+			"grant_types must include \"refresh_token\" and either \"authorization_code\" or \
+			 the device grant",
 		));
 	}
 
@@ -235,11 +244,7 @@ mod tests {
 
 	fn request(client_uri: Option<&str>, redirect_uris: &[&str]) -> DcrRequest {
 		DcrRequest {
-			redirect_uris: redirect_uris
-				.iter()
-				.copied()
-				.map(ToOwned::to_owned)
-				.collect(),
+			redirect_uris: owned(redirect_uris),
 			client_name: None,
 			client_uri: client_uri.map(ToOwned::to_owned),
 			logo_uri: None,
@@ -253,6 +258,14 @@ mod tests {
 			software_id: None,
 			software_version: None,
 		}
+	}
+
+	fn owned(items: &[&str]) -> Vec<String> {
+		items
+			.iter()
+			.copied()
+			.map(ToOwned::to_owned)
+			.collect()
 	}
 
 	fn native(mut request: DcrRequest) -> DcrRequest {
@@ -375,6 +388,51 @@ mod tests {
 			"urn:custom".to_owned(),
 		]);
 		validate_client_metadata(&ok_grant, true).unwrap();
+	}
+
+	#[test]
+	fn device_grant_rules() {
+		let device = |redirect_uris: &[&str], grant_types: &[&str]| DcrRequest {
+			grant_types: Some(owned(grant_types)),
+			..request(Some("https://example.com"), redirect_uris)
+		};
+
+		let redirectless = device(&[], &[DEVICE_CODE_GRANT, "refresh_token"]);
+
+		validate_client_metadata(&redirectless, true).unwrap();
+
+		let off_base = device(&["https://evil.com/cb"], &[DEVICE_CODE_GRANT, "refresh_token"]);
+
+		assert!(matches!(
+			validate_client_metadata(&off_base, true),
+			Err(DcrError::RedirectUri(_))
+		));
+
+		let code_response = DcrRequest {
+			response_types: Some(vec!["code".to_owned()]),
+			..device(&[], &[DEVICE_CODE_GRANT, "refresh_token"])
+		};
+
+		assert!(matches!(
+			validate_client_metadata(&code_response, true),
+			Err(DcrError::Metadata(_))
+		));
+
+		for grant_types in [[DEVICE_CODE_GRANT], ["refresh_token"]] {
+			let incomplete = device(&[], &grant_types);
+
+			assert!(matches!(
+				validate_client_metadata(&incomplete, true),
+				Err(DcrError::Metadata(_))
+			));
+		}
+
+		let with_code = device(&[], &["authorization_code", "refresh_token", DEVICE_CODE_GRANT]);
+
+		assert!(matches!(
+			validate_client_metadata(&with_code, true),
+			Err(DcrError::RedirectUri(_))
+		));
 	}
 
 	#[test]

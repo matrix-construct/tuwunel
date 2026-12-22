@@ -151,7 +151,10 @@ required by default; see `oidc_require_pkce`.
 ### Device authorization grant (RFC 8628)
 
 For clients that cannot easily host a browser redirect (a TV app, a CLI, a
-constrained device), Tuwunel supports the device grant. The flow:
+constrained device), Tuwunel supports the device grant. A client that uses only
+this grant registers `grant_types` of
+`urn:ietf:params:oauth:grant-type:device_code` and `refresh_token`. It needs no
+`redirect_uris`. The flow:
 
 1. The device calls `POST /_tuwunel/oidc/device_authorization` with its
    `client_id` (and optional `scope`). Tuwunel responds with a `device_code`, a
@@ -274,8 +277,8 @@ before starting the authorization flow, using RFC 7591 at
 is required: any client that supports dynamic registration can authenticate.
 
 To bound which clients may register, use
-`oidc_registration_allowed_redirect_hosts`. It restricts registration to clients
-whose `redirect_uri` you list, and ordinary Matrix clients keep working so long
+`oidc_registration_allowed_redirect_hosts`. It refuses a registration naming any
+`redirect_uri` you do not list, and ordinary Matrix clients keep working so long
 as they appear in it. List a web client by host and a mobile client by its
 private-use scheme with a trailing colon, so a deployment serving Element X on
 both platforms reads:
@@ -295,6 +298,13 @@ An entry without the colon names a host and a scheme alike. `io.element.android`
 alone also trusts an `https` site of that name, which belongs to whoever owns
 that domain, and `element.io` also names a URI scheme of that spelling. Add the
 colon to every scheme entry.
+
+The list checks only the redirect URIs a client registers. A client that
+registers none, because it signs in through the device grant alone, is not
+turned away by it. Such a client cannot use the authorization-code flow, and
+each of its sign-ins asks for the user's approval on the consent page, which
+neither `oidc_registration_allowed_redirect_hosts` nor
+`authentication.oidc.approved_redirect_hosts` waives.
 
 ### Accepted redirect URIs
 
@@ -349,11 +359,12 @@ about the clients that were already registered when you closed it.
 
 List the clients you serve to restore a sign-in with no extra step. Which list
 to use depends on whether registration stays open. The registration allowlist
-turns away every client it does not name, so use it only on a server that
-serves just the clients it lists. A server that stays open to every Matrix
-client lists the clients it serves in `authentication.oidc.approved_redirect_hosts`
-instead, which places no limit on registration. For example, a server that
-serves Element Web on its own host, `matrix.example.com`, sets:
+turns away every client whose redirect URI it does not name, so use it only on
+a server that serves just the clients it lists. A server that stays open to
+every Matrix client lists the clients it serves in
+`authentication.oidc.approved_redirect_hosts` instead, which places no limit on
+registration. For example, a server that serves Element Web on its own host,
+`matrix.example.com`, sets:
 
 ```toml
 [global.authentication.oidc]

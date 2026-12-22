@@ -17,7 +17,7 @@ use tuwunel_core::{Err, Error, Result, err, info, utils::time::now, warn};
 use tuwunel_service::{
 	Services,
 	antispam::Login,
-	oauth::server::{DeviceGrantPoll, IdTokenClaims, Server, narrow_scope},
+	oauth::server::{DEVICE_CODE_GRANT, DeviceGrantPoll, IdTokenClaims, Server, narrow_scope},
 	users::{NewDevice, device::generate_refresh_token},
 };
 
@@ -82,10 +82,9 @@ pub(crate) async fn token_route(
 				.await
 				.unwrap_or_else(token_error_response),
 
-			| "urn:ietf:params:oauth:grant-type:device_code" =>
-				token_device_code(&services, &body, requester)
-					.await
-					.unwrap_or_else(token_error_response),
+			| DEVICE_CODE_GRANT => token_device_code(&services, &body, requester)
+				.await
+				.unwrap_or_else(token_error_response),
 
 			| _ => oauth_error(
 				StatusCode::BAD_REQUEST,
