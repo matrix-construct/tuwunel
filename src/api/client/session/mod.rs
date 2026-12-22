@@ -35,10 +35,8 @@ use tuwunel_service::{
 #[cfg(feature = "jwt_login")]
 use self::jwt::handle_login as jwt_handle_login;
 use self::{
-	appservice::handle_login as appservice_handle_login,
-	ldap::ldap_login,
-	password::{handle_login as password_handle_login, password_login},
-	token::handle_login as token_handle_login,
+	appservice::handle_login as appservice_handle_login, ldap::ldap_login,
+	password::handle_login as password_handle_login, token::handle_login as token_handle_login,
 };
 pub(crate) use self::{
 	logout::{logout_all_route, logout_route},

@@ -30,6 +30,11 @@ LDAP search returns zero matches — useful for the bootstrap admin account or
 for service users that should not exist in the directory. If the LDAP search
 returns two or more matches the login is rejected.
 
+LDAP sign-ins count against the [login rate limits](legacy.md#login-rate-limits)
+like local ones. An attempt over its budget is refused before Tuwunel contacts
+the directory, and an account that has signed in too often is refused even
+when the directory accepts its password.
+
 ## Bind modes
 
 Tuwunel supports three bind strategies, selected by what you put in `bind_dn`
@@ -75,14 +80,17 @@ uri = "ldaps://ldap.example.org:636"
 bind_dn = "cn={username},ou=users,dc=example,dc=org"
 ```
 
-This is the simplest mode but has three limitations. It cannot apply a search
-filter, so anyone in the bind DN's subtree can log in. **Admin
-synchronization does not work**, because Tuwunel never gets a chance to query
-the directory under a service account. And there is **no local-password
-fallback**: that fallback is triggered by a search returning no matches, and
-this mode runs no search, so every `m.login.password` request is decided by
-the directory alone. An account that must keep a working local password, such
-as a bootstrap admin, cannot log in while direct-bind mode is active.
+This is the simplest mode, with three limitations:
+
+- **No search filter.** Anyone in the bind DN's subtree can log in.
+- **No admin synchronization.** Tuwunel never queries the directory under a
+  service account, so it cannot tell who is an LDAP admin. Leave `admin_filter`
+  empty in this mode; see [admin synchronization](#admin-synchronization) for
+  what happens when it is set.
+- **No local-password fallback.** The fallback happens when a search returns no
+  matches, and this mode runs no search. Only the directory decides whether a
+  password is correct, so an account that must keep a working local password,
+  such as a bootstrap admin, cannot log in while direct-bind mode is active.
 
 ## Configuration reference
 
@@ -132,10 +140,12 @@ admin_base_dn = "ou=admins,dc=example,dc=org"
 admin_filter = "(uid={username})"
 ```
 
-Admin synchronization only runs in the search-then-bind modes. In direct-bind
-mode the admin search is silently skipped; manage admins manually with
-`!admin users make-user-admin` and `!admin users revoke-admin` if you need that
-combination.
+Admin synchronization only works in the search-then-bind modes. Direct-bind
+mode runs no search, so every LDAP user counts as outside the admin set. With
+`admin_filter` set in that mode, each admin who signs in through LDAP has admin
+revoked, and the last admin cannot sign in at all, since the last admin cannot
+be removed. Leave `admin_filter` empty in direct-bind mode and manage admins
+manually with `!admin users make-user-admin` and `!admin users revoke-admin`.
 
 ## Account lifecycle
 

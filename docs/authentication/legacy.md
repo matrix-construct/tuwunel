@@ -156,8 +156,12 @@ address budgets with the same settings, so public login attempts cannot
 exhaust its allowance. The successful-sign-in budget does not apply to UIAA.
 Unlike sign-in, re-entry returns the failed-attempt token when there is no
 password to check, meaning no local password and no LDAP account to bind.
-LDAP binds made by `/login` remain outside these limits; an account not found
-in LDAP that falls back to local password checking is limited.
+
+LDAP sign-ins at `/login` count against all three budgets like any other
+password sign-in. Each attempt takes its failed-attempt token before Tuwunel
+contacts the directory. If the directory does not find the name, Tuwunel checks
+the local password instead, and that check uses the same token, so the attempt
+counts once.
 
 IPv4 addresses have individual budgets. IPv4-mapped IPv6 addresses use their
 IPv4 identity, and other IPv6 addresses share budgets within each /64.

@@ -4,12 +4,15 @@ use ruma::{OwnedUserId, UserId};
 use tuwunel_core::{Err, Result, debug};
 use tuwunel_service::{Services, users::Register};
 
-use super::password_login;
+use super::password::password_login_reserved;
 
 /// Authenticates the given user through the configured LDAP server.
 ///
 /// Creates the user if the user is found in the LDAP and do not already have an
 /// account. A deactivated local account is refused after a successful bind.
+/// Each attempt takes the password sign-in limits before the directory is
+/// contacted, and a name the directory does not find is checked locally under
+/// the same reservation.
 #[tracing::instrument(skip_all, fields(%user_id), name = "ldap")]
 pub(super) async fn ldap_login(
 	services: &Services,
@@ -18,6 +21,11 @@ pub(super) async fn ldap_login(
 	password: &str,
 	client: IpAddr,
 ) -> Result<OwnedUserId> {
+	// Before the directory is contacted, so every search and bind is counted.
+	let reservation = services
+		.login_ratelimit
+		.reserve_login_attempt(user_id, client)?;
+
 	let bind_dn = services
 		.users
 		.ldap_bind_dn(lowercased_user_id.localpart());
@@ -33,7 +41,7 @@ pub(super) async fn ldap_login(
 			}
 
 			let Some((user_dn, is_admin)) = dns.first() else {
-				return password_login(services, user_id, password, client).await;
+				return password_login_reserved(services, user_id, password, reservation).await;
 			};
 
 			(user_dn.clone(), *is_admin)
@@ -45,6 +53,10 @@ pub(super) async fn ldap_login(
 		.auth_ldap(&user_dn, password)
 		.await
 		.map(|()| lowercased_user_id.to_owned())?;
+
+	services
+		.login_ratelimit
+		.record_login(reservation)?;
 
 	services
 		.users

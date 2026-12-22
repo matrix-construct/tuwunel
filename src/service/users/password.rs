@@ -8,6 +8,7 @@ use tuwunel_core::{
 };
 
 use super::is_password_hash;
+use crate::login_ratelimit::Reservation;
 
 /// Checks a password sign-in to a local account.
 ///
@@ -30,6 +31,28 @@ pub async fn password_login(
 		.login_ratelimit
 		.reserve_login_attempt(user_id, client)?;
 
+	self.password_login_reserved(user_id, password, reservation)
+		.await
+}
+
+/// Checks a password sign-in under a reservation the caller has taken.
+///
+/// An attempt that reserved before it knew its password was local is charged
+/// once. Otherwise as `password_login`.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn password_login_reserved(
+	&self,
+	user_id: &UserId,
+	password: &str,
+	reservation: Reservation,
+) -> Result<(OwnedUserId, String)> {
 	let invalid = || err!(Request(Forbidden("Invalid username or password.")));
 	let lowercased = async |error| -> Result<_> {
 		let lowercased = lowercase_localpart(user_id)?;

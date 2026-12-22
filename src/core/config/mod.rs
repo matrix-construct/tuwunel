@@ -1473,8 +1473,8 @@ pub struct RateLimits {
 ///   Without it, password checks use the TCP peer address: a proxy on the
 ///   same host (or the Unix socket) gets no per-address limit, and every
 ///   user behind a proxy on another host shares one address.
-/// - Sign-ins that `[global.ldap]` decides by binding to the directory are
-///   not counted; its fallback to the local password is.
+/// - Sign-ins through `[global.ldap]` count like local ones, once each, even
+///   when one falls back to the local password.
 /// - Buckets are kept in memory and reset on restart.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[config_example_generator(
@@ -1503,13 +1503,11 @@ pub struct LoginRateLimits {
 ///
 /// Throttles password guessing against one account from one client address.
 /// The allowance is `burst_count` attempts at once, then one more every
-/// 1/`per_second` seconds. A public sign-in that reaches local password
-/// checking uses one attempt unless its password verifies, including one for a
-/// name that matches no account, for an account with no password to sign in
-/// with, or for an LDAP sign-in that falls back after the directory finds no
-/// account. A sign-in for a user of another server, or one checked by an LDAP
-/// bind, uses none. Other addresses keep their own allowance for the same
-/// account.
+/// 1/`per_second` seconds. A public password sign-in, local or through LDAP,
+/// uses one attempt unless its password verifies, including one for a name
+/// that matches no account or for an account with no password to sign in
+/// with. A sign-in for a user of another server uses none. Other addresses
+/// keep their own allowance for the same account.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -1519,11 +1517,11 @@ pub struct LoginFailedRateLimit {
 	/// Token-bucket refill rate for wrong passwords per account and client
 	/// address.
 	///
-	/// Every attempt that reaches local password checking reserves a token
-	/// before verification; a correct password returns it, while a wrong
-	/// password keeps it. A public sign-in keeps it for any password that does
-	/// not verify, including one for a name that matches no account or for an
-	/// account with no password. A direct LDAP bind reserves none.
+	/// Every password attempt for a user of this server reserves a token
+	/// before verification, and before any LDAP search or bind; a correct
+	/// password returns it, while a wrong password keeps it. A public sign-in
+	/// keeps it for any password that does not verify, including one for a name
+	/// that matches no account or for an account with no password.
 	/// An empty bucket refuses even a correct password from that address,
 	/// without blocking the account from other addresses.
 	/// IPv6 addresses share a bucket within each /64, and authenticated
@@ -1605,10 +1603,10 @@ pub struct LoginAccountRateLimit {
 	/// Token-bucket refill rate (sign-ins per second) for successful password
 	/// logins to one account.
 	///
-	/// Applies to `/login` with `m.login.password` (but not to the LDAP binds it
-	/// makes) and to the built-in OIDC login page, keyed on the account rather
-	/// than the client IP. Mirrors Synapse's `rc_login.account` and its default
-	/// of `burst_count` sign-ins, then about one every five and a half minutes;
+	/// Applies to `/login` with `m.login.password`, LDAP sign-ins included, and
+	/// to the built-in OIDC login page, keyed on the account rather than the
+	/// client IP. Mirrors Synapse's `rc_login.account` and its default of
+	/// `burst_count` sign-ins, then about one every five and a half minutes;
 	/// once those are used up, a correct password is refused with
 	/// `M_LIMIT_EXCEEDED`.
 	///

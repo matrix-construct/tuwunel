@@ -9,7 +9,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{Err, Result, debug_warn, err};
-use tuwunel_service::{Services, users::lowercase_localpart};
+use tuwunel_service::{Services, login_ratelimit::Reservation, users::lowercase_localpart};
 
 use super::ldap_login;
 use crate::Ruma;
@@ -64,7 +64,7 @@ pub(super) async fn handle_login(
 /// Returns the user ID if successful. A wrong password, a name matching no
 /// account and an account that cannot sign in by password all get one error.
 #[tracing::instrument(skip_all, fields(%user_id), name = "password")]
-pub(super) async fn password_login(
+async fn password_login(
 	services: &Services,
 	user_id: &UserId,
 	password: &str,
@@ -73,6 +73,34 @@ pub(super) async fn password_login(
 	services
 		.users
 		.password_login(user_id, password, client)
-		.map_ok(|(user_id, _hash)| user_id)
+		.map_ok(signed_in)
 		.await
 }
+
+/// Authenticates the given user by its password under a reservation taken
+/// before the password was known to be local.
+///
+/// Returns the user ID if successful, refusing as `password_login` does.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+	name = "password",
+)]
+pub(super) async fn password_login_reserved(
+	services: &Services,
+	user_id: &UserId,
+	password: &str,
+	reservation: Reservation,
+) -> Result<OwnedUserId> {
+	services
+		.users
+		.password_login_reserved(user_id, password, reservation)
+		.map_ok(signed_in)
+		.await
+}
+
+/// The account a verified password signed in to, without its hash.
+fn signed_in((user_id, _hash): (OwnedUserId, String)) -> OwnedUserId { user_id }
