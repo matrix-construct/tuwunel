@@ -8,8 +8,8 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::serialize_key;
+use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
+use tuwunel_database::{Deserialized, serialize_key};
 
 use super::Revision;
 use crate::test_utils::{fixture, put_disabled_room_rules};
@@ -410,6 +410,84 @@ async fn tag_write_keeps_an_undecodable_value() -> Result {
 		.await?;
 
 	assert_eq!(&*stored, TRUNCATED);
+
+	Ok(())
+}
+
+/// A read follows a moved pointer to the revision that replaced its own.
+///
+/// The update deletes the revision the pointer named in the transaction that
+/// moves it, so a read stopping at the first miss would report an item that is
+/// stored as missing.
+#[tokio::test]
+async fn a_read_racing_a_replacement_follows_the_moved_pointer() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let user_id = user_id!("@reader:localhost");
+	let pointer = serialize_key((None::<&RoomId>, user_id, KIND))?;
+	let (one, two) = (revision(1), revision(2));
+
+	account_data
+		.update(None, user_id, KIND.into(), &one)
+		.await?;
+
+	let superseded = account_data
+		.db
+		.roomusertype_roomuserdataid
+		.get(&pointer)
+		.await?;
+
+	account_data
+		.update(None, user_id, KIND.into(), &two)
+		.await?;
+
+	let read = account_data
+		.follow(&pointer, superseded)
+		.await
+		.deserialized::<JsonValue>()
+		.map_err(|e| e.to_string());
+
+	assert_eq!(read, Ok(two), "the read did not follow the pointer");
+
+	Ok(())
+}
+
+/// A pointer naming a revision that storage lacks reads as missing.
+///
+/// No update moves it, so a read that kept following it would never end.
+#[tokio::test]
+async fn a_pointer_to_a_missing_revision_reads_as_missing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let user_id = user_id!("@orphan:localhost");
+
+	account_data
+		.update(None, user_id, KIND.into(), &revision(1))
+		.await?;
+
+	let blob = account_data
+		.db
+		.roomusertype_roomuserdataid
+		.qry(&(None::<&RoomId>, user_id, KIND))
+		.await?;
+
+	account_data
+		.db
+		.roomuserdataid_accountdata
+		.remove(&blob);
+
+	let read = timeout(WATCH_WINDOW, account_data.get_raw(None, user_id, KIND)).await;
+
+	assert!(
+		matches!(&read, Ok(read) if read.is_missing()),
+		"a pointer to a missing revision did not read as missing: {read:?}"
+	);
 
 	Ok(())
 }

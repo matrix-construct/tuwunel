@@ -9,7 +9,11 @@ mod room_tags;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, sync::Arc};
+use std::{
+	borrow::Cow,
+	ops::ControlFlow::{self, Break, Continue},
+	sync::Arc,
+};
 
 use futures::{Stream, StreamExt, TryFutureExt, pin_mut};
 use ruma::{
@@ -124,6 +128,9 @@ type Pointer<'a> = (Option<&'a RoomId>, &'a UserId, &'a RoomAccountDataEventType
 ///
 /// Only the [`Pointer`] naming it marks the revision current.
 type Blob<'a> = (Option<&'a RoomId>, &'a UserId, u64, &'a RoomAccountDataEventType);
+
+/// One step of a lookup: the event found, or the event key its pointer moved to.
+type LookupStep<'a> = ControlFlow<Handle<'a>, Handle<'a>>;
 
 /// A revision's encoded [`Pointer`] and [`Blob`] keys.
 struct RevisionKeys<'a> {
@@ -488,7 +495,9 @@ where
 /// Loads a stored account data event without deserializing it.
 ///
 /// The optional room ID selects room-scoped or global account data. The lookup resolves the
-/// current secondary index entry before borrowing the raw event from storage.
+/// current secondary index entry before borrowing the raw event from storage. An update landing
+/// between those two reads deletes the event the first one named, so the lookup follows the entry
+/// to the event that replaced it. An entry naming an event that storage lacks reads as missing.
 #[implement(Service)]
 pub async fn get_raw(
 	&self,
@@ -496,16 +505,64 @@ pub async fn get_raw(
 	user_id: &UserId,
 	kind: &str,
 ) -> Result<Handle<'_>> {
-	let key = (room_id, user_id, kind.to_owned());
-	self.db
+	let pointer = serialize_key((room_id, user_id, kind))?;
+	let event_key = self
+		.db
 		.roomusertype_roomuserdataid
-		.qry(&key)
-		.and_then(|roomuserdataid| {
-			self.db
-				.roomuserdataid_accountdata
-				.get(&roomuserdataid)
-		})
-		.await
+		.get(&pointer)
+		.await?;
+
+	self.follow(&pointer, event_key).await
+}
+
+/// Reads the event a pointer named, or the one it names by now.
+///
+/// An update moves the pointer and deletes the superseded event in one
+/// transaction, so a missing event under a moved pointer was replaced, and each
+/// further step takes another update.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn follow<'a>(&'a self, pointer: &[u8], mut event_key: Handle<'a>) -> Result<Handle<'a>> {
+	loop {
+		match self.event_or_moved(pointer, event_key).await? {
+			| Break(event) => return Ok(event),
+			| Continue(moved) => event_key = moved,
+		}
+	}
+}
+
+/// Reads the event under a key, or the key its pointer has moved to since.
+///
+/// A missing event whose pointer has not moved is returned as the error, since
+/// no update accounts for it.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn event_or_moved<'a>(
+	&'a self,
+	pointer: &[u8],
+	event_key: Handle<'a>,
+) -> Result<LookupStep<'a>> {
+	let event = self
+		.db
+		.roomuserdataid_accountdata
+		.get(&event_key)
+		.await;
+
+	if !event.is_missing() {
+		return event.map(Break);
+	}
+
+	let current = self
+		.db
+		.roomusertype_roomuserdataid
+		.get(pointer)
+		.await?;
+
+	if *current == *event_key {
+		return event.map(Break);
+	}
+
+	Ok(Continue(current))
 }
 
 /// Streams account data changes after a counter value.
