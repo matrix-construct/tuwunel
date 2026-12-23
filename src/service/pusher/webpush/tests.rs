@@ -483,20 +483,20 @@ async fn only_a_current_registration_can_evict() -> Result {
 		|sender, user, token| pushers.evict_webpush_candidate(sender, user, &pusher, Some(token));
 
 	let completions = async {
-		evict(alice, bob, "old").await;
+		evict(alice, bob, "old").await?;
 		assert!(rows.qry(&(bob, PUSHKEY)).await.is_ok(), "stale token evicted bob");
 
 		let appended = with(pending("current"), "append", json!(true));
 
 		rows.put_raw((alice, PUSHKEY), to_vec(&appended)?);
-		evict(alice, bob, "current").await;
+		evict(alice, bob, "current").await?;
 		assert!(rows.qry(&(bob, PUSHKEY)).await.is_ok(), "append evicted bob");
 
 		let acked = with(row(), "webpush_acked", json!(true));
 
 		rows.put_raw((alice, PUSHKEY), to_vec(&acked)?);
-		evict(alice, bob, "current").await;
-		evict(bob, alice, "other").await;
+		evict(alice, bob, "current").await?;
+		evict(bob, alice, "other").await?;
 
 		Ok::<_, Error>(())
 	};
@@ -515,6 +515,39 @@ async fn only_a_current_registration_can_evict() -> Result {
 		.qry(&(PUSHKEY, alice))
 		.await
 		.expect("alice remains indexed");
+
+	Ok(())
+}
+
+/// An eviction that cannot judge the sender's own registration fails and
+/// deletes nothing.
+///
+/// The sender's row names no device, so it cannot say whether it is current.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_faulty_sender_row_stops_eviction() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let alice = alice();
+	let bob = bob();
+	let pushers = &fixture.services.pusher;
+	let rows = &fixture.services.db["senderkey_pusher"];
+	let data = json!({ "url": PUSH, "auth": "secret" });
+	let row = with(pusher_json("webpush", PUSHKEY, &data), "webpush_token", json!("current"));
+
+	rows.put_raw((alice, PUSHKEY), to_vec(&row)?);
+	rows.put_raw((bob, PUSHKEY), to_vec(&with_device(row))?);
+	fixture.services.db["pushkeysender_pusher"].put_raw((PUSHKEY, bob), []);
+
+	let pusher = pushers.get_pusher(alice, PUSHKEY).await?;
+	let evicted = pushers
+		.evict_pushkey(alice, &pusher, Some("current"))
+		.await;
+
+	assert!(evicted.is_err(), "the faulty row read as a registration that cannot evict");
+	assert!(rows.qry(&(bob, PUSHKEY)).await.is_ok(), "bob's pusher was deleted");
 
 	Ok(())
 }

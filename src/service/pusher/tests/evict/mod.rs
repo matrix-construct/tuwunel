@@ -44,6 +44,8 @@ const APP_ID: &str = "org.example.app";
 
 const UNINDEXED_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
 
+const INCOMPLETE_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app"}"#;
+
 /// Another user's registration of the same pushkey, app and kind deletes the
 /// first user's pusher.
 ///
@@ -210,6 +212,62 @@ async fn a_refused_registration_evicts_nothing() -> Result {
 	Ok(())
 }
 
+/// Another user's row that does not decode is kept, and the registration
+/// stands.
+///
+/// Nothing is delivered through such a row, so it must not refuse the
+/// registrant.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn an_undecodable_candidate_is_kept() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let rows = &services.db["senderkey_pusher"];
+
+	create_users(services).await?;
+	rows.put_raw((alice(), PUSHKEY), INCOMPLETE_ROW);
+	services.db["pushkeysender_pusher"].put_raw((PUSHKEY, alice()), []);
+
+	let registered = post(services, bob(), http(PUSHKEY)).await;
+
+	assert!(registered.is_ok(), "alice's row refused bob: {registered:?}");
+	assert_eq!(&*rows.qry(&(alice(), PUSHKEY)).await?, INCOMPLETE_ROW, "alice's row is kept");
+	assert!(indexed(services, alice()).await, "alice stays indexed");
+	assert!(has_pusher(services, bob(), PUSHKEY).await, "bob's was stored");
+
+	Ok(())
+}
+
+/// A registration fails when the pushkey's index cannot be read, before it
+/// deletes or stores a pusher.
+///
+/// Passing over the row could leave another user's pusher active beside the
+/// new one.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn an_unreadable_index_row_fails_the_registration() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	create_users(services).await?;
+	post(services, alice(), http(PUSHKEY)).await?;
+	services.db["pushkeysender_pusher"].put_raw((PUSHKEY, "not a user"), []);
+
+	let registered = post(services, bob(), http(PUSHKEY)).await;
+
+	assert!(registered.is_err(), "the unreadable index row was passed over");
+	assert!(has_pusher(services, alice(), PUSHKEY).await, "alice's was deleted");
+	assert!(!has_pusher(services, bob(), PUSHKEY).await, "bob's was stored");
+
+	Ok(())
+}
+
 /// A registration without `append` never deletes the registrant's own pusher.
 ///
 /// A suppressed push must remain queued across the re-registration, which
@@ -331,13 +389,14 @@ async fn eviction_checks_the_locked_replacement() -> Result {
 	let finished = timeout(Duration::from_secs(5), eviction).await;
 	let kept = pusher.get_pusher(alice, PUSHKEY).await?;
 
-	assert!(finished.is_ok(), "eviction never took the lock");
+	finished.expect("eviction takes the lock once released")?;
 	assert_eq!(kept.ids.app_id, other_app, "the replacement was kept");
 	assert!(indexed(services, alice).await, "its index row was kept");
 
-	let evicted = timeout(Duration::from_secs(5), pusher.evict_candidate(alice, &kept)).await;
+	timeout(Duration::from_secs(5), pusher.evict_candidate(alice, &kept))
+		.await
+		.expect("eviction does not wait on its own lock")?;
 
-	assert!(evicted.is_ok(), "eviction waited on its own lock");
 	assert!(!has_pusher(services, alice, PUSHKEY).await, "the locked match was deleted");
 
 	Ok(())

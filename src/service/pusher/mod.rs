@@ -23,7 +23,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{Stream, StreamExt, TryFutureExt};
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
 	DeviceId, EventId, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt,
 	UserId,
@@ -49,8 +49,12 @@ use tuwunel_core::{
 		BoolExt, MutexMap, MutexMapGuard,
 		future::{OptionFutureExt, TryExtExt},
 		result::{ErrLog, NotFound},
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, WidebandExt, automatic_width},
+		stream::{
+			BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, WidebandExt,
+			automatic_width,
+		},
 	},
+	warn,
 };
 use tuwunel_database::{Database, Deserialized, Ignore, Interfix, Map, deserialize_from_slice};
 use tuwunel_matrix::Event;
@@ -80,6 +84,8 @@ type RelatedEvents = BTreeMap<String, FlattenedJson>;
 /// (redaction) or reset (receipt, local send) in flight. A reset holds the
 /// notification class's entry, through [`Counters`].
 type CountMutex = MutexMap<(OwnedRoomId, OwnedUserId), ()>;
+
+type Candidates = SmallVec<[OwnedUserId; 1]>;
 
 type EvictionGuards = SmallVec<[MutexMapGuard<PusherKey, ()>; 2]>;
 
@@ -232,6 +238,12 @@ impl crate::Service for Service {
 /// pushers of the same pushkey, app and kind before storing the new pusher,
 /// except for Web Push. Web Push waits until registration succeeds, including
 /// the attempt to push an activation token for an unacknowledged subscription.
+///
+/// # Errors
+///
+/// The registration is refused, a row cannot be read or written, or the
+/// activation push fails. A failed eviction can come after a Web Push pusher is
+/// stored, and posting the registration again completes it.
 #[implement(Service)]
 pub async fn set_pusher(
 	&self,
@@ -319,11 +331,12 @@ async fn set_pusher_post(
 		.then_async(async || {
 			let guard = self.registration_locks.lock(pushkey).await;
 
-			self.evict_pushkey(sender, pusher, None).await;
-
-			guard
+			self.evict_pushkey(sender, pusher, None)
+				.map_ok(|()| guard)
+				.await
 		})
-		.await;
+		.await
+		.transpose()?;
 
 	let token = self
 		.put_pusher(sender, sender_device, pushkey, &action)
@@ -344,7 +357,7 @@ async fn set_pusher_post(
 	}
 
 	if !data.append {
-		self.evict_pushkey(sender, pusher, token).await;
+		self.evict_pushkey(sender, pusher, token).await?;
 	}
 
 	Ok(token.is_some())
@@ -374,29 +387,46 @@ fn stored_action<'a>(action: &'a PusherAction, data: &PusherPostData) -> Cow<'a,
 /// app or kind is kept. Matching the kind keeps a
 /// registration of one kind from deleting an email pusher, whose address is
 /// checked against the account only for its own kind.
+///
+/// # Errors
+///
+/// The index, a candidate's row, or the sender's own Web Push row cannot be
+/// read. The index is read whole first, so a fault there deletes nothing. A
+/// later one is returned once every candidate is judged and every removal is
+/// finished: a removed pusher has left the index, so a retry would not find
+/// what an interrupted removal left.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug",
 	skip_all,
 	fields(%sender),
 )]
-async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher, token: Option<&str>) {
+async fn evict_pushkey(&self, sender: &UserId, pusher: &Pusher, token: Option<&str>) -> Result {
 	let pushkey = pusher.ids.pushkey.as_str();
 	let prefix = (pushkey, Interfix);
 	let web_push = pusher.kind.web_push().is_some();
 
-	self.db
+	let candidates: Candidates = self
+		.db
 		.pushkeysender_pusher
 		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_filter_map(|(_, user): (Ignore, &UserId)| user.ne(sender).then(|| user.to_owned()))
-		.for_each_concurrent(automatic_width(), async |user| {
-			web_push
-				.then_async(|| self.evict_webpush_candidate(sender, &user, pusher, token))
-				.unwrap_or_else_async(|| self.evict_candidate(&user, pusher))
-				.await;
+		.ready_try_filter_map(|(_, user): (Ignore, &UserId)| {
+			Ok(user.ne(sender).then(|| user.to_owned()))
 		})
-		.await;
+		.try_collect()
+		.await?;
+
+	candidates
+		.iter()
+		.stream()
+		.broad_then(async |user| {
+			web_push
+				.then_async(|| self.evict_webpush_candidate(sender, user, pusher, token))
+				.unwrap_or_else_async(|| self.evict_candidate(user, pusher))
+				.await
+		})
+		.ready_fold(Ok(()), Result::and)
+		.await
 }
 
 /// Evicts a matching pusher only while the sender's registration is current.
@@ -410,17 +440,19 @@ async fn evict_webpush_candidate(
 	user: &UserId,
 	pusher: &Pusher,
 	token: Option<&str>,
-) {
+) -> Result {
 	let pushkey = pusher.ids.pushkey.as_str();
 	let keys = [sender, user].map(|owner| pusher_key(owner, pushkey));
 	let _guards: EvictionGuards = self.email_locks.lock_all(keys).await;
 
 	if self
 		.current_registration(sender, pusher, token)
-		.await
+		.await?
 	{
-		self.evict_locked(user, pusher).await;
+		self.evict_locked(user, pusher).await?;
 	}
+
+	Ok(())
 }
 
 /// Deletes another user's pusher of the pushkey if it is of the registration's
@@ -429,22 +461,38 @@ async fn evict_webpush_candidate(
 /// The row is read under the pusher's email lock, as `delete_pusher` deletes,
 /// so a registration stored meanwhile is judged as it now stands.
 #[implement(Service)]
-async fn evict_candidate(&self, user: &UserId, pusher: &Pusher) {
+async fn evict_candidate(&self, user: &UserId, pusher: &Pusher) -> Result {
 	let pushkey = pusher.ids.pushkey.as_str();
 	let _lock = self.email_lock(user, pushkey).await;
 
-	self.evict_locked(user, pusher).await;
+	self.evict_locked(user, pusher).await
 }
 
+/// Deletes a candidate's pusher if it matches, under the locks its callers
+/// hold.
+///
+/// A row that does not decode is kept: nothing is delivered through it, and
+/// failing here would block the registrant for another user's damaged row.
 #[implement(Service)]
-async fn evict_locked(&self, user: &UserId, pusher: &Pusher) {
+#[tracing::instrument(level = "trace", skip_all)]
+async fn evict_locked(&self, user: &UserId, pusher: &Pusher) -> Result {
 	let pushkey = pusher.ids.pushkey.as_str();
 
-	self.get_pusher(user, pushkey)
+	self.db
+		.senderkey_pusher
+		.qry(&(user, pushkey))
 		.await
-		.is_ok_and(|other| same_app_and_kind(&other, pusher))
+		.present()?
+		.and_then(|row| {
+			decode_pusher(&row)
+				.inspect_err(|e| warn!(%user, %pushkey, %e, "Keeping an unreadable pusher"))
+				.ok()
+		})
+		.is_some_and(|other| same_app_and_kind(&other, pusher))
 		.then_async(|| self.remove_pusher(user, pushkey))
 		.await;
+
+	Ok(())
 }
 
 fn same_app_and_kind(other: &Pusher, pusher: &Pusher) -> bool {

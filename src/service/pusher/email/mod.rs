@@ -260,6 +260,11 @@ pub(super) async fn acknowledge_pusher(
 /// Checks under the sender's lock whether this registration can still evict.
 ///
 /// An acknowledgement can consume the token before the activation push returns.
+/// A registration deleted meanwhile cannot evict.
+///
+/// # Errors
+///
+/// The sender's row cannot be read, or does not decode.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn current_registration(
@@ -267,24 +272,34 @@ pub(super) async fn current_registration(
 	sender: &UserId,
 	pusher: &Pusher,
 	token: Option<&str>,
-) -> bool {
+) -> Result<bool> {
 	let key = (sender, pusher.ids.pushkey.as_str());
-	let Ok(row) = self.db.senderkey_pusher.qry(&key).await else {
-		return false;
+	let Some(row) = self
+		.db
+		.senderkey_pusher
+		.qry(&key)
+		.await
+		.present()?
+	else {
+		return Ok(false);
 	};
 
-	deserialize_from_slice(&row).is_ok_and(|posted: Posted| !posted.append)
-		&& deserialize_from_slice(&row).is_ok_and(|activation: Activation| {
-			activation.acked || token.is_some() && activation.token.as_deref() == token
-		})
-		&& deserialize_from_slice(&row).is_ok_and(|stored: Pusher| {
-			stored.ids.app_id == pusher.ids.app_id
-				&& stored
-					.kind
-					.web_push()
-					.zip(pusher.kind.web_push())
-					.is_some_and(|(a, b)| same_binding(a, b))
-		})
+	let posted: Posted = deserialize_from_slice(&row)?;
+	let activation: Activation = deserialize_from_slice(&row)?;
+	let stored: Pusher = deserialize_from_slice(&row)?;
+	let awaited = token.is_some() && activation.token.as_deref() == token;
+	let bound = stored
+		.kind
+		.web_push()
+		.zip(pusher.kind.web_push())
+		.is_some_and(|(a, b)| same_binding(a, b));
+
+	let current = !posted.append
+		&& (activation.acked || awaited)
+		&& stored.ids.app_id == pusher.ids.app_id
+		&& bound;
+
+	Ok(current)
 }
 
 /// Writes a pusher's row with its pushkey's index row.
