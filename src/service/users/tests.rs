@@ -15,6 +15,7 @@ use ruma::{
 		},
 	},
 	device_id,
+	events::invite_permission_config::InvitePermission,
 	serde::{Base64, base64::Standard},
 	signatures::{Ed25519KeyPair, KeyPair, to_canonical_json_string_for_signing},
 	user_id,
@@ -642,6 +643,66 @@ async fn browser_session_waits_out_a_password_write() -> Result {
 		.expect("the current password starts a session");
 
 	assert_eq!(users.find_browser_session(&session.token).await, Some(owner));
+
+	Ok(())
+}
+
+/// A bad entry drops out of an ignore list and the rest stay in force.
+///
+/// Each list is stored as a client's would be. The bad key is one that Element
+/// Web and Cinny accept, and a cleared list or one that is no map ignores nobody.
+#[tokio::test]
+async fn a_bad_ignore_entry_drops_out_alone() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let user = user_id!("@ignorer:localhost");
+	let good = user_id!("@good:example.org");
+	let kind = "m.ignored_user_list";
+	let unset = services.users.try_ignored_users(user).await?;
+
+	assert!(unset.is_none(), "a list never set: {unset:?}");
+
+	let lists: [(Value, &[&UserId]); 5] = [
+		(json!({}), &[]),
+		(json!({"ignored_users": []}), &[]),
+		(json!({"ignored_users": {"@good:example.org": null}}), &[good]),
+		(json!({"ignored_users": {"@good:example.org": {}}}), &[good]),
+		(
+			json!({"ignored_users": {"@good:example.org": {}, "@typo:example.org,": {}}}),
+			&[good],
+		),
+	];
+
+	for (content, expected) in lists {
+		let event = json!({"type": kind, "content": content});
+
+		services
+			.account_data
+			.update(None, user, kind.into(), &event)
+			.await?;
+
+		let ignored = services
+			.users
+			.try_ignored_users(user)
+			.await
+			.map_err(|error| error.to_string())
+			.map(|list| list.map(|list| list.ignored_users.into_keys().collect::<Vec<_>>()));
+
+		let expected = expected
+			.iter()
+			.copied()
+			.map(ToOwned::to_owned)
+			.collect();
+
+		assert_eq!(ignored, Ok(Some(expected)), "{event}");
+	}
+
+	let permission = services.users.invite_permission(good, user).await;
+
+	assert_eq!(permission, InvitePermission::Ignore, "an invite past the bad entry");
 
 	Ok(())
 }

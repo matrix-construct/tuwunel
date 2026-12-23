@@ -11,7 +11,7 @@ mod server_user;
 #[cfg(test)]
 mod tests;
 
-use std::{future::ready, sync::Arc};
+use std::{collections::BTreeMap, future::ready, sync::Arc};
 
 use futures::{Stream, StreamExt, TryFutureExt};
 use ruma::{
@@ -23,6 +23,7 @@ use ruma::{
 	},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{from_slice, value::RawValue as RawJsonValue};
 use tokio::sync::Semaphore;
 use tuwunel_core::{
 	Err, Result, debug_warn, err, implement, is_equal_to,
@@ -41,6 +42,19 @@ use tuwunel_matrix::pdu::PduCount;
 
 pub type LoginProviderId = SmallString<[u8; 32]>;
 type LoginTokenId = SmallString<[u8; 48]>;
+
+/// An ignore list event read for its keys, whatever the values beside them.
+#[derive(Default, Deserialize)]
+struct IgnoredKeysEvent<'a> {
+	#[serde(borrow)]
+	content: IgnoredKeys<'a>,
+}
+
+#[derive(Default, Deserialize)]
+struct IgnoredKeys<'a> {
+	#[serde(borrow)]
+	ignored_users: BTreeMap<String, &'a RawJsonValue>,
+}
 
 /// A stored login token: its expiry, owner, provider and purpose.
 type LoginTokenRow<'a> = (u64, OwnedUserId, Option<LoginProviderId>, Option<&'a str>);
@@ -216,14 +230,39 @@ impl Service {
 	/// The users a user ignores account-wide.
 	///
 	/// Callers testing one list against many users take this rather than
-	/// [`Self::user_is_ignored`], which re-reads the list per test.
+	/// [`Self::user_is_ignored`], which re-reads the list per test. A list that
+	/// storage fails to read ignores nobody, since the alternative is to treat
+	/// everyone as ignored; [`Self::try_ignored_users`] reports the failure.
 	pub async fn ignored_users(&self, user_id: &UserId) -> Option<IgnoredUserListEventContent> {
-		self.services
-			.account_data
-			.get_global(user_id, GlobalAccountDataEventType::IgnoredUserList)
+		self.try_ignored_users(user_id)
+			.inspect_err(
+				|error| warn!(%user_id, %error, "Ignore list unreadable, ignoring nobody"),
+			)
 			.await
-			.map(|ignored: IgnoredUserListEvent| ignored.content)
 			.ok()
+			.flatten()
+	}
+
+	/// The users a user ignores account-wide, or the error that kept the list
+	/// from being read.
+	///
+	/// A list never set is `None`. Whatever a client stored is no error: the
+	/// entries that name a user stay in force and the rest drop out.
+	pub async fn try_ignored_users(
+		&self,
+		user_id: &UserId,
+	) -> Result<Option<IgnoredUserListEventContent>> {
+		let kind = GlobalAccountDataEventType::IgnoredUserList;
+		let event = self
+			.services
+			.account_data
+			.get_raw(None, user_id, &kind.to_cow_str())
+			.await
+			.present()?;
+
+		let ignored = event.as_deref().map(decode_ignored_users);
+
+		Ok(ignored)
 	}
 
 	/// Refuses a local user ID that once joined the admin room but has no account.
@@ -900,6 +939,30 @@ async fn set_password_locked(&self, user_id: &UserId, password: Option<&str>) ->
 #[must_use]
 pub fn is_password_hash(value: &str) -> bool {
 	value != PASSWORD_DISABLED && value != PASSWORD_SENTINEL
+}
+
+/// The ignore list in a stored account data event.
+///
+/// One bad entry fails the typed decode of the whole list, so a list that fails
+/// it is read back entry by entry.
+fn decode_ignored_users(event: &[u8]) -> IgnoredUserListEventContent {
+	from_slice(event)
+		.map(|event: IgnoredUserListEvent| event.content)
+		.unwrap_or_else(|_| salvage_ignored_users(event))
+}
+
+/// The entries of a malformed ignore list that name a user.
+///
+/// Only the key has to be valid; the value beside it is ignored, as on Synapse.
+fn salvage_ignored_users(event: &[u8]) -> IgnoredUserListEventContent {
+	let event: IgnoredKeysEvent<'_> = from_slice(event).unwrap_or_default();
+	let users = event
+		.content
+		.ignored_users
+		.into_keys()
+		.filter_map(|user_id| UserId::parse(user_id).ok());
+
+	IgnoredUserListEventContent::users(users)
 }
 
 /// Whether an ignored-user list names `user_id`.

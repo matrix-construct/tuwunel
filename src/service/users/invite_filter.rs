@@ -3,7 +3,7 @@ use ruma::{
 	UserId,
 	events::{
 		GlobalAccountDataEventType,
-		ignored_user_list::{IgnoredUserListEvent, IgnoredUserListEventContent},
+		ignored_user_list::IgnoredUserListEventContent,
 		invite_permission_config::{
 			InvitePermission, InvitePermissionAction, InvitePermissionConfigEvent,
 			InvitePermissionConfigEventContent, UnstableInvitePermissionConfigEvent,
@@ -46,16 +46,11 @@ const LISTS_TYPE: &str = "org.matrix.msc4155.invite_permission_config";
 /// Fetch the invite filtering state a recipient has configured.
 ///
 /// The four account data slots are read concurrently, and a slot that is
-/// absent or malformed drops out rather than failing the others.
+/// absent or malformed drops out rather than failing the others. The ignore
+/// list loses only its malformed entries.
 #[implement(super::Service)]
 pub async fn invite_filter(&self, recipient: &UserId) -> InviteFilter {
-	let ignored = self
-		.services
-		.account_data
-		.get_global(recipient, GlobalAccountDataEventType::IgnoredUserList)
-		.map_ok(|event: IgnoredUserListEvent| event.content)
-		.ok();
-
+	let ignored = self.ignored_users(recipient);
 	let stable = self.stable_config(recipient);
 
 	let unstable_blanket = self

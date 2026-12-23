@@ -7,10 +7,7 @@ use ruma::{
 		appservice::event::push_events::v1::EphemeralData,
 		federation::transactions::edu::{Edu, TypingContent},
 	},
-	events::{
-		EphemeralRoomEvent, GlobalAccountDataEventType, ignored_user_list::IgnoredUserListEvent,
-		typing::TypingEventContent,
-	},
+	events::{EphemeralRoomEvent, typing::TypingEventContent},
 };
 use tokio::sync::{
 	RwLock,
@@ -23,7 +20,7 @@ use tuwunel_core::{
 	utils::{BoolExt, IterStream, millis_since_unix_epoch},
 };
 
-use crate::sending::EduBuf;
+use crate::{sending::EduBuf, users::is_ignored};
 
 pub struct Service {
 	server: Arc<Server>,
@@ -379,23 +376,15 @@ impl Service {
 			return user_ids;
 		}
 
-		let ignored: Option<IgnoredUserListEvent> = self
+		let ignored = self
 			.services
-			.account_data
-			.get_global(sender_user, GlobalAccountDataEventType::IgnoredUserList)
-			.await
-			.ok();
+			.users
+			.ignored_users(sender_user)
+			.await;
 
 		user_ids
 			.into_iter()
-			.filter(|user_id| {
-				ignored.as_ref().is_none_or(|ignored| {
-					!ignored
-						.content
-						.ignored_users
-						.contains_key::<UserId>(user_id.as_ref())
-				})
-			})
+			.filter(|user_id| !is_ignored(ignored.as_ref(), user_id))
 			.collect()
 	}
 
