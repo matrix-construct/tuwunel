@@ -22,7 +22,7 @@ use tuwunel_core::{
 		},
 	},
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::pdu::{PduBuilder, SENDER_DEVICE};
 use tuwunel_service::Services;
 
 use self::{
@@ -100,6 +100,7 @@ struct Bridged<'a> {
 	base: &'a str,
 	author: Client<'a>,
 	author_id: &'a UserId,
+	bridged: Client<'a>,
 	room_id: &'a RoomId,
 }
 
@@ -108,7 +109,9 @@ struct Bridged<'a> {
 /// A local message and an event a peer pushes each reach the appservice
 /// bridged into their room, and so does a threaded reply to a root the server
 /// lacks, whose thread effect fails after the event is stored. A retried local
-/// send of such a reply answers the stored event and delivers it once.
+/// send of such a reply answers the stored event and delivers it once. An
+/// event keeps the `transaction_id` its client sent it under only when the
+/// appservice's own user sent it.
 #[test]
 fn stored_events_reach_their_appservice() -> Result {
 	boot("appservice-delivery", ["logging.enable=false"], exercise)
@@ -146,6 +149,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		base,
 		author,
 		author_id: &author_id,
+		bridged,
 		room_id: &room_id,
 	};
 
@@ -159,6 +163,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 #[implement(Bridged, params = "<'_>")]
 async fn cases(&self, transactions: &mut Transactions) -> Result {
 	self.local_message(transactions).await?;
+	self.transaction_ids(transactions).await?;
 	self.pushed_message(transactions).await?;
 	self.pushed_orphan(transactions).await?;
 	self.retried_orphan(transactions).await?;
@@ -177,6 +182,34 @@ async fn local_message(&self, transactions: &mut Transactions) -> Result {
 		.await?;
 
 	delivered(transactions, &event_id).await?;
+
+	Ok(())
+}
+
+/// Sends a message from the appservice's own user, then one from another user.
+///
+/// Only the first arrives with the `transaction_id` its client sent it under,
+/// and neither names the device that sent it.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn transaction_ids(&self, transactions: &mut Transactions) -> Result {
+	let sends = [(&self.bridged, "own", Some(json!("own"))), (&self.author, "foreign", None)];
+
+	for (sender, txn_id, served) in sends {
+		let event_id = sender
+			.send_text(self.room_id, txn_id, "transaction ID")
+			.await?;
+
+		let events = delivered(transactions, &event_id).await?;
+		let unsigned = events
+			.iter()
+			.find(|event| event["event_id"] == event_id.as_str())
+			.map(|event| &event["unsigned"])
+			.expect("the delivered event");
+
+		assert_eq!(unsigned.get("transaction_id"), served.as_ref(), "{txn_id}: {unsigned}");
+		assert_eq!(unsigned.get(SENDER_DEVICE), None, "{txn_id}: {unsigned}");
+	}
 
 	Ok(())
 }
