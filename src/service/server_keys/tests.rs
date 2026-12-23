@@ -2,13 +2,13 @@ use ruma::{
 	CanonicalJsonObject, RoomVersionId, ServerSigningKeyId, server_name,
 	signatures::{Verified, sign_event},
 };
-use serde_json::{from_value, json};
+use serde_json::{Value, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::room_version::rules;
 
 use crate::{
 	Services,
-	test_utils::{bob, fixture},
+	test_utils::{bob, fixture, remote_key, with_field},
 };
 
 /// Only this server's active key is held without a stored copy.
@@ -68,6 +68,48 @@ async fn hash_failing_third_party_invite_needs_its_sender_signature() -> Result 
 	let verified = verify(&unsigned, RoomVersionId::V11).await?;
 
 	assert_eq!(verified, Verified::Signatures, "unsigned in version 11");
+
+	Ok(())
+}
+
+/// The check acquisition makes and the keys verification loads agree on which
+/// stored keys are held.
+///
+/// Both accept current and retired keys, and refuse a key listed by a document
+/// that does not decode. Were such a key reported as held, acquisition would
+/// never fetch the document that replaces it.
+#[tokio::test]
+async fn acquisition_and_verification_agree_on_the_held_keys() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let server_keys = &services.server_keys;
+	let remote = server_name!("remote.test");
+	let key = remote_key(services, remote)?;
+	let key_id = format!("ed25519:{}", key.version());
+	let key_id = <&ServerSigningKeyId>::try_from(key_id.as_str())?;
+	let current = to_value(server_keys.signing_keys_for(remote).await?)?;
+	let public_key = &current["verify_keys"][key_id.as_str()]["key"];
+	let old_keys = json!({ key_id: { "key": public_key, "expired_ts": 1 } });
+	let retired = with_field(current.clone(), "old_verify_keys", old_keys);
+	let retired = with_field(retired, "verify_keys", json!({}));
+	let undecodable = with_field(current.clone(), "valid_until_ts", json!("never"));
+	let held_in = async |document: &Value| {
+		services.db["server_signingkeys"].insert(remote.as_bytes(), document.to_string());
+
+		let loaded = server_keys.verify_keys_for(remote).await;
+		let exists = server_keys
+			.verify_key_exists(remote, key_id)
+			.await;
+
+		(exists, loaded.contains_key(key_id))
+	};
+
+	assert_eq!(held_in(&current).await, (true, true), "a current key");
+	assert_eq!(held_in(&retired).await, (true, true), "a retired key");
+	assert_eq!(held_in(&undecodable).await, (false, false), "an undecodable document");
 
 	Ok(())
 }

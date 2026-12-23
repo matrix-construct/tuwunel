@@ -13,7 +13,7 @@ mod sign;
 mod tests;
 mod verify;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, mem::take, sync::Arc, time::Duration};
 
 use futures::StreamExt;
 use ruma::{
@@ -21,10 +21,8 @@ use ruma::{
 	ServerSigningKeyId,
 	api::federation::discovery::{ServerSigningKeys, VerifyKey},
 	room_version_rules::RoomVersionRules,
-	serde::Raw,
 	signatures::{Ed25519KeyPair, PublicKeyMap, PublicKeySet},
 };
-use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Result, implement,
 	utils::{IterStream, timepoint_from_now},
@@ -174,41 +172,21 @@ pub async fn required_keys_exist(
 
 /// Checks whether a server's current or retired verify key is held locally.
 ///
-/// This server's active key counts without a stored copy, as
-/// [`Self::verify_keys_for`] adds it for signature verification. Any other key
-/// counts only when stored, by key ID alone, without evaluating the stored
-/// document's validity interval. Read or decoding errors produce `false`.
+/// This server's active key counts without a stored copy, and any other key
+/// only when stored, without evaluating the stored document's validity
+/// interval. A document that cannot be read or decoded holds no key, as for
+/// [`Self::verify_keys_for`], so acquisition and verification agree on which
+/// keys are held.
 #[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
 pub async fn verify_key_exists(&self, origin: &ServerName, key_id: &ServerSigningKeyId) -> bool {
-	type KeysMap<'a> = BTreeMap<&'a ServerSigningKeyId, &'a RawJsonValue>;
+	let ours =
+		self.services.globals.server_is_ours(origin) && self.verify_keys.contains_key(key_id);
 
-	if self.services.globals.server_is_ours(origin) && self.verify_keys.contains_key(key_id) {
-		return true;
-	}
-
-	let Ok(keys) = self
-		.db
-		.server_signingkeys
-		.get(origin)
+	ours || self
+		.signing_keys_for(origin)
 		.await
-		.deserialized::<Raw<ServerSigningKeys>>()
-	else {
-		return false;
-	};
-
-	if let Ok(Some(verify_keys)) = keys.get_field::<KeysMap<'_>>("verify_keys")
-		&& verify_keys.contains_key(key_id)
-	{
-		return true;
-	}
-
-	if let Ok(Some(old_verify_keys)) = keys.get_field::<KeysMap<'_>>("old_verify_keys")
-		&& old_verify_keys.contains_key(key_id)
-	{
-		return true;
-	}
-
-	false
+		.is_ok_and(|keys| key_exists(&keys, key_id))
 }
 
 /// Returns all cached verify keys usable for a server.
@@ -253,12 +231,11 @@ fn minimum_valid_ts(&self) -> MilliSecondsSinceUnixEpoch {
 }
 
 fn merge_old_keys(mut keys: ServerSigningKeys) -> ServerSigningKeys {
-	keys.verify_keys.extend(
-		keys.old_verify_keys
-			.clone()
-			.into_iter()
-			.map(|(key_id, old)| (key_id, VerifyKey::new(old.key))),
-	);
+	let old_keys = take(&mut keys.old_verify_keys)
+		.into_iter()
+		.map(|(key_id, old)| (key_id, VerifyKey::new(old.key)));
+
+	keys.verify_keys.extend(old_keys);
 
 	keys
 }
