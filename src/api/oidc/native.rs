@@ -403,15 +403,6 @@ async fn do_register(
 		)));
 	}
 
-	if services
-		.config
-		.registration
-		.forbidden_usernames
-		.is_match(&username)
-	{
-		return Err!(Request(Forbidden("That username is not allowed.")));
-	}
-
 	let user_id = UserId::parse_with_server_name(&username, &services.config.server_name)
 		.map_err(|_| err!(Request(InvalidUsername("That username is not valid."))))?;
 
@@ -420,6 +411,15 @@ async fn do_register(
 	})?;
 
 	services.users.require_local(&user_id)?;
+
+	if services
+		.config
+		.registration
+		.forbidden_usernames
+		.is_match(user_id.localpart())
+	{
+		return Err!(Request(Forbidden("That username is not allowed.")));
+	}
 
 	if services
 		.appservice

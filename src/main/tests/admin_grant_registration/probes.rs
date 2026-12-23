@@ -17,11 +17,12 @@ use super::{MembershipState, boot, member, register};
 const PASSWORD: &str = "registration-test-password";
 const TOKEN: &str = "admin-name-one-use";
 const REQ_ID: &str = "registration-test";
-const OPTIONS: [&str; 7] = [
+const OPTIONS: [&str; 8] = [
 	"admin.room.create=true",
 	"registration.grant_admin_to_first_user=true",
 	"logging.enable=false",
 	"registration.enable=true",
+	"registration.forbidden_usernames=[\"^barred$\"]",
 	"registration.yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse=true",
 	"well_known.client=\"https://localhost\"",
 	"authentication.oidc.native_auth=true",
@@ -105,6 +106,13 @@ async fn native(services: &Services, base: &str) -> Result {
 		assert!(text.contains("Username names another server."), "{name}: {text}");
 		unspent(services).await;
 	}
+
+	let barred = local(services, "barred")?;
+	let response = post_form(&client, &url, barred.as_str(), StatusCode::FORBIDDEN).await?;
+	let text = response.text().await?;
+
+	assert!(text.contains("That username is not allowed."), "{barred}: {text}");
+	unspent(services).await;
 
 	post_form(&client, &url, "fresh", StatusCode::SEE_OTHER).await?;
 	registered(services).await
