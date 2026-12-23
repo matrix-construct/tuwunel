@@ -121,9 +121,35 @@ fn only_a_three_segment_token_is_read() {
 	}
 }
 
-fn token(claims: &JsonValue) -> String {
+#[test]
+fn only_a_json_object_is_read() {
+	let values = json!([ISSUER, "alice", CLIENT, null, NOW + 300, NOW, NONCE]);
+
+	for claims in [values, json!(null)] {
+		assert_eq!(check_claims(&token(&claims), &expected()), Err("format"), "{claims}");
+	}
+}
+
+#[test]
+fn a_repeated_claim_counts_as_its_last_value() {
+	let claims = claims().to_string();
+	let elsewhere = r#""iss":"https://elsewhere.example""#;
+	let first = claims.replacen('{', &format!("{{{elsewhere},"), 1);
+	let last = claims.replace('}', &format!(",{elsewhere}}}"));
+
+	for (claims, checked) in [(first, Ok(())), (last, Err("iss"))] {
+		assert_eq!(check_claims(&encoded(&claims), &expected()), checked, "{claims}");
+	}
+}
+
+fn token(claims: &JsonValue) -> String { encoded(&claims.to_string()) }
+
+/// The token whose payload is this text.
+///
+/// Serializing a JSON object instead would drop a repeated claim.
+fn encoded(claims: &str) -> String {
 	let header = segment(&json!({"alg": "RS256"}));
-	let claims = segment(claims);
+	let claims = b64.encode(claims);
 
 	format!("{header}.{claims}.signature")
 }

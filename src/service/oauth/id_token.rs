@@ -6,6 +6,7 @@ mod tests;
 use std::{slice::from_ref, time::Duration};
 
 use serde::Deserialize;
+use serde_json::Value as JsonValue;
 use tuwunel_core::{jwt::dangerous::insecure_decode_claims, utils::BoolExt};
 
 use super::providers::trim_issuer;
@@ -138,6 +139,9 @@ impl Audience {
 
 /// Read the claims of a compact JWS, whose three segments are its header,
 /// claims and signature.
+///
+/// Only a JSON object holds claims. An array of their values in order would
+/// otherwise decode as well.
 fn decode(token: &str) -> Option<Claims> {
 	token
 		.split('.')
@@ -145,4 +149,8 @@ fn decode(token: &str) -> Option<Claims> {
 		.eq(&3)
 		.then(|| insecure_decode_claims(token).ok())
 		.flatten()
+		.and_then(|claims| match claims {
+			| JsonValue::Object(claims) => Claims::deserialize(claims).ok(),
+			| _ => None,
+		})
 }
