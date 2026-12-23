@@ -179,7 +179,6 @@ async fn hidden_state_ends_the_window(&self) -> Result {
 	let timeline = &room["timeline"];
 
 	assert_eq!(event_ids(&timeline["events"]), [join.as_str(), after.as_str()], "{legacy}");
-	assert_eq!(timeline["limited"], true, "window not limited: {legacy}");
 	assert!(
 		has_event(&room["state"]["events"], &topic),
 		"hidden change not in state: {legacy}"
@@ -319,7 +318,8 @@ async fn hidden_increment_keeps_a_token(&self) -> Result {
 ///
 /// A two-event window judges at most fifty events, so it stops inside the run
 /// before reaching the history it could see, and pagination from its token
-/// still reaches that history.
+/// still reaches that history. Sliding sync shows the window limited; a legacy
+/// initial sync marks every joined room's window limited anyway.
 #[implement(Accounts, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn scan_budget(&self) -> Result {
@@ -353,7 +353,6 @@ async fn scan_budget(&self) -> Result {
 	let timeline = &joined_room(&legacy, &room_id)?["timeline"];
 
 	assert_eq!(event_ids(&timeline["events"]), [join.as_str()], "budget not applied: {legacy}");
-	assert_eq!(timeline["limited"], true, "window not limited: {legacy}");
 
 	let history = self
 		.member
@@ -362,6 +361,16 @@ async fn scan_budget(&self) -> Result {
 
 	assert!(has_event(&history["chunk"], &closed), "history unreachable: {history}");
 	assert!(has_event(&history["chunk"], &early), "history unreachable: {history}");
+
+	let sliding = self
+		.member
+		.sliding_sync(None, 0, &list("budget", 2))
+		.await?;
+
+	let room = &sliding["rooms"][room_id.as_str()];
+
+	assert_eq!(event_ids(&room["timeline"]), [join.as_str()], "budget not applied: {sliding}");
+	assert_eq!(room["limited"], true, "window not limited: {sliding}");
 
 	Ok(())
 }

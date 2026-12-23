@@ -531,8 +531,6 @@ async fn thread_views(
 
 	let timeline = &joined_room(&sync, &room)?["timeline"];
 
-	assert_eq!(timeline["limited"], true, "the sync timeline was not limited");
-
 	let synced = find(&timeline["events"], &root)?;
 
 	assert_summary(synced, &shown, 1, "/sync");
