@@ -1,16 +1,20 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
 use ruma::{
-	CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedServerName,
+	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedServerName,
+	ServerName,
 	api::federation::transactions::{edu::Edu, send_transaction_message::v1::Request},
 	serde::Raw,
 };
 use serde_json::{Error as JsonError, Result as JsonResult, from_slice, from_str};
 use tuwunel_core::{
 	debug_warn, extract_variant, implement,
-	utils::{IterStream, budget, calculate_hash, future::TryExtExt, stream::WidebandExt},
+	utils::{
+		IterStream, ReadyExt, budget, calculate_hash, future::TryExtExt, stream::WidebandExt,
+	},
 	warn,
 };
+use tuwunel_matrix::pdu::nests_to_sign;
 
 use super::SendingResult;
 use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYTES_LIMIT};
@@ -18,10 +22,11 @@ use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYT
 /// Send a federation transaction, reporting whether one went out at all.
 ///
 /// Rows that all fail to load leave nothing to send; they still succeed, so
-/// their keys are acknowledged. An EDU the transaction could not be signed
-/// with is left out and acknowledged the same way, as are EDUs past
+/// their keys are acknowledged. An EDU or event the transaction could not be
+/// signed with is left out and acknowledged the same way, as are EDUs past
 /// `EDU_BYTES_LIMIT`. Kept, it would fail this and every later transaction to
-/// the server.
+/// the server; a peer missing a left-out event asks for it once a later one
+/// refers to it.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "federation",
@@ -51,6 +56,7 @@ pub(super) async fn send_events_dest_federation(
 				.state_accessor
 				.erased_for_server(&server, pdu)
 		})
+		.ready_filter(|pdu| sendable(&server, pdu))
 		.wide_then(|pdu| {
 			self.services
 				.federation
@@ -124,6 +130,20 @@ pub(super) async fn send_events_dest_federation(
 	};
 
 	(result, true)
+}
+
+fn sendable(server: &ServerName, pdu: &CanonicalJsonObject) -> bool {
+	if nests_to_sign(pdu) {
+		return true;
+	}
+
+	let event_id = pdu
+		.get("event_id")
+		.and_then(CanonicalJsonValue::as_str);
+
+	debug_warn!(%server, ?event_id, "Leaving out an event nested too deeply to sign.");
+
+	false
 }
 
 /// Parses an EDU as signing the transaction parses it.

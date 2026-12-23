@@ -1,8 +1,10 @@
-use ruma::{CanonicalJsonObject, RoomVersionId, api::error::ErrorKind, server_name};
-use serde_json::{Value, from_value, json, to_value, to_vec};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, api::error::ErrorKind, server_name,
+};
+use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
 use tuwunel_core::Result;
 
-use super::{check_local_size, into_outgoing_federation, with_server_signatures};
+use super::{check_local_size, into_outgoing_federation, nests_to_sign, with_server_signatures};
 
 #[test]
 fn added_signatures_join_the_held_ones() {
@@ -103,4 +105,63 @@ fn check_boundary(version: &RoomVersionId, kind: &str) -> Result {
 	}
 
 	Ok(())
+}
+
+/// The nesting check agrees with the parser that signing a transaction runs.
+///
+/// Its own limit falls at 124 containers of content, whichever containers they
+/// are, and deep unsigned data does not count.
+#[test]
+fn nesting_matches_the_signing_parser() -> Result {
+	for version in [RoomVersionId::V1, RoomVersionId::V11] {
+		for levels in 123..=126 {
+			check_nesting(&version, levels, objects(levels))?;
+			check_nesting(&version, levels, arrays(levels))?;
+		}
+	}
+
+	Ok(())
+}
+
+fn check_nesting(version: &RoomVersionId, levels: usize, content: CanonicalJsonValue) -> Result {
+	let event = object(json!({
+		"event_id": "$id:example.org", "room_id": "!room:example.org",
+		"type": "m.test", "content": {}, "depth": 1,
+		"prev_events": ["$prev:example.org"], "auth_events": ["$auth:example.org"],
+		"signatures": {"example.org": {"ed25519:a": "sig"}},
+	}));
+
+	let event = with_field(event, "content", content);
+	let unsigned = with_field(event.clone(), "unsigned", objects(200));
+	let body = to_vec(&[[into_outgoing_federation(event.clone(), version)]])?;
+	let signs = from_slice::<CanonicalJsonValue>(&body).is_ok();
+
+	assert_eq!(signs, levels <= 124, "the parser's own limit at {levels}");
+	assert_eq!(nests_to_sign(&event), signs, "{version} at {levels}");
+	assert_eq!(nests_to_sign(&unsigned), signs, "unsigned data counted");
+
+	Ok(())
+}
+
+fn objects(levels: usize) -> CanonicalJsonValue {
+	let wrapped = 1..levels;
+
+	wrapped.fold(CanonicalJsonObject::new().into(), |inner, _| {
+		CanonicalJsonObject::from([("n".into(), inner)]).into()
+	})
+}
+
+fn arrays(levels: usize) -> CanonicalJsonValue {
+	let wrapped = 1..levels;
+
+	wrapped.fold(Vec::new().into(), |inner, _| vec![inner].into())
+}
+
+fn with_field(
+	mut event: CanonicalJsonObject,
+	key: &str,
+	value: CanonicalJsonValue,
+) -> CanonicalJsonObject {
+	event.insert(key.into(), value);
+	event
 }

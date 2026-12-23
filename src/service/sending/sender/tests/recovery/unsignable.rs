@@ -1,6 +1,7 @@
 use std::iter::once;
 
-use serde_json::{Value, json, to_vec};
+use ruma::{CanonicalJsonObject, room_id};
+use serde_json::{Value, from_value, json, to_value, to_vec};
 use tuwunel_core::{Err, Error, Result, config::Figment};
 
 use super::{
@@ -10,7 +11,7 @@ use super::{
 use crate::{
 	Services,
 	sending::{Destination, EduBuf, SendingEvent},
-	test_utils::{fixture, nested},
+	test_utils::{alice, fixture, invite_only, nested, send, with_field},
 };
 
 /// A queued EDU its transaction could not be signed with is acknowledged
@@ -44,6 +45,54 @@ async fn unsignable_edus_are_acknowledged_without_a_send() -> Result {
 		let error = attempt(services, port, edu(content)?).await?;
 
 		assert_unreachable(error.as_ref());
+	}
+
+	Ok(())
+}
+
+/// A queued event nested too deeply to sign is acknowledged without a send.
+///
+/// The event is stored as an older version could have left it. One container
+/// less is sent, as is an event whose unsigned data alone nests that deep,
+/// since no peer is sent it.
+#[tokio::test]
+async fn an_unsignable_event_is_acknowledged_without_a_send() -> Result {
+	let Some(fixture) = fixture(unfiltered()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!deep:localhost");
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, alice(), &state_lock).await?;
+
+	let cases = [
+		(1, "content", nested(125), false),
+		(2, "content", nested(124), true),
+		(3, "unsigned", json!({ "prev_content": nested(125) }), true),
+	];
+
+	for (port, field, value, sends) in cases {
+		let content = json!({ "msgtype": "m.text", "body": "shallow" });
+		let event_id = send(services, room, alice(), content, &state_lock).await?;
+		let pdu_id = services.timeline.get_pdu_id(&event_id).await?;
+		let stored = services.timeline.get_pdu_json(&event_id).await?;
+		let deep = with_field(to_value(stored)?, field, value);
+		let deep: CanonicalJsonObject = from_value(deep)?;
+
+		services
+			.timeline
+			.replace_pdu(&pdu_id, &deep)
+			.await?;
+
+		let error = attempt(services, port, SendingEvent::Pdu(pdu_id)).await?;
+
+		if sends {
+			assert_unreachable(error.as_ref());
+		} else {
+			assert!(error.is_none(), "an unsignable event was sent: {error:?}");
+		}
 	}
 
 	Ok(())

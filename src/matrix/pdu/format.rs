@@ -18,6 +18,12 @@ struct Outgoing<'a> {
 	omit_room: bool,
 }
 
+/// Containers one field of an event may nest inside a signed transaction.
+///
+/// Signing parses the whole body, where an event's fields sit three containers
+/// deep, and the parser stops at 127.
+const SIGNED_NESTING: usize = 124;
+
 /// Converts a stored PDU object to its federation wire representation.
 ///
 /// Unsigned data is never sent: the signatures do not cover it, no peer reads
@@ -73,6 +79,33 @@ pub fn check_local_size(event: &CanonicalJsonObject, version: &RoomVersionId) ->
 	let (omit_event, omit_room) = omitted_ids(event, &rules);
 
 	check_size(&Outgoing { event, omit_event, omit_room })
+}
+
+/// Reports whether a transaction carrying this event can be signed.
+///
+/// Nesting is all that can stop it, an event being canonical JSON already.
+/// Unsigned data is ignored because it is never sent.
+#[must_use]
+pub fn nests_to_sign(event: &CanonicalJsonObject) -> bool {
+	event
+		.iter()
+		.filter(|(key, _)| *key != "unsigned")
+		.all(|(_, value)| nests_within(value, SIGNED_NESTING))
+}
+
+fn nests_within(value: &CanonicalJsonValue, levels: usize) -> bool {
+	let below = levels.saturating_sub(1);
+
+	match value {
+		| CanonicalJsonValue::Array(_) | CanonicalJsonValue::Object(_) if levels == 0 => false,
+		| CanonicalJsonValue::Array(values) => values
+			.iter()
+			.all(|value| nests_within(value, below)),
+		| CanonicalJsonValue::Object(values) => values
+			.values()
+			.all(|value| nests_within(value, below)),
+		| _ => true,
+	}
 }
 
 fn omitted_ids(event: &CanonicalJsonObject, rules: &RoomVersionRules) -> (bool, bool) {

@@ -19,7 +19,7 @@ use axum::{
 };
 use futures::TryStreamExt;
 use reqwest::Method;
-use serde_json::{Value, from_str, json, value::to_raw_value};
+use serde_json::{Value, from_str, json, to_vec, value::to_raw_value};
 use tokio::sync::Notify;
 use tuwunel_core::{
 	Err, Result, implement,
@@ -41,7 +41,7 @@ use tuwunel_matrix::{
 	pdu::{PduBuilder, into_outgoing_federation},
 	room_version::rules,
 };
-use tuwunel_service::Services;
+use tuwunel_service::{Services, sending::EduBuf};
 
 use self::{
 	client::{Client, poll_until, register},
@@ -149,7 +149,8 @@ struct Peer {
 /// the membership routes reach the room's servers, as does a countersigned
 /// invite. The invitee's server receives no second copy of the invite. A
 /// threaded reply to an unknown root reaches them although its thread effect
-/// fails, and its retry sends no other event.
+/// fails, and its retry sends no other event. An unsignable event or EDU does
+/// not delay the other events queued with it.
 #[test]
 fn events_reach_the_servers_their_producers_name() -> Result {
 	boot("federation-fanout", OPTIONS, fan_out)
@@ -189,7 +190,8 @@ async fn fan_out(services: &Services, base: &str) -> Result {
 	a_kick_reaches_the_kicked_members_server(&alice, [&room_peer, &other], &room_id).await?;
 	the_membership_routes_reach_the_room(&alice, &room_peer, &carol_id, &room_id).await?;
 	an_invite_reaches_the_room_alone(&alice, [&room_peer, &other], &room_id).await?;
-	a_reply_whose_thread_fails_is_sent_once(&alice, &room_peer, &room_id).await
+	a_reply_whose_thread_fails_is_sent_once(&alice, &room_peer, &room_id).await?;
+	what_cannot_be_signed_holds_nothing_back(&alice, &room_peer, &room_id).await
 }
 
 /// A peer's join, delivered in its transaction, is stored and queued for no
@@ -368,6 +370,83 @@ async fn a_reply_whose_thread_fails_is_sent_once(
 	assert_eq!(peer.distinct_since(mark), [stored], "the peer got another event");
 
 	Ok(())
+}
+
+/// An event nested too deeply to sign and an EDU with a fractional number are
+/// left out of the transaction that carries what was queued beside them.
+///
+/// Both are queued as an older version could have left them, behind a
+/// transaction held in flight, so one transaction takes up all three.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn what_cannot_be_signed_holds_nothing_back(
+	alice: &Client<'_>,
+	peer: &Peer,
+	room_id: &RoomId,
+) -> Result {
+	let services = alice.services;
+	let mark = peer.mark();
+
+	peer.park.store(true, Ordering::Release);
+
+	let held = alice
+		.send_text(room_id, "unsigned-held", "held in flight")
+		.await?;
+
+	within(DELIVERY_TIMEOUT, peer.arrived.notified(), "no transaction reached the peer").await?;
+
+	let deep = alice
+		.send_text(room_id, "unsigned-deep", "deep")
+		.await?;
+
+	let last = alice
+		.send_text(room_id, "unsigned-last", "last")
+		.await?;
+
+	drained(services).await;
+
+	let pdu_id = services.timeline.get_pdu_id(&deep).await?;
+	let stored = services.timeline.get_pdu_json(&deep).await?;
+
+	services
+		.timeline
+		.replace_pdu(&pdu_id, &with_content(stored, nested(125)))
+		.await?;
+
+	let edu = json!({ "edu_type": "m.test", "content": { "n": 1.5 } });
+	let edu = to_vec(&edu).map(EduBuf::from_vec)?;
+
+	services
+		.sending
+		.send_edu_server(&peer.name, edu)?;
+
+	peer.release.notify_one();
+	peer.delivered(&last, 1).await?;
+
+	let expected: Vec<_> = [held, last]
+		.into_iter()
+		.sorted_unstable()
+		.collect();
+
+	assert_eq!(peer.distinct_since(mark), expected, "the peer got another event");
+
+	Ok(())
+}
+
+fn with_content(
+	mut event: CanonicalJsonObject,
+	content: CanonicalJsonObject,
+) -> CanonicalJsonObject {
+	event.insert("content".into(), content.into());
+	event
+}
+
+/// Builds an object nesting `levels` containers, counting itself.
+///
+/// The least it builds is an empty object, one container, for zero as for one.
+fn nested(levels: usize) -> CanonicalJsonObject {
+	let wrapped = 1..levels;
+
+	wrapped.fold(CanonicalJsonObject::new(), |inner, _| [("n".into(), inner.into())].into())
 }
 
 /// The last local member's leave is queued for the room's servers by the time
