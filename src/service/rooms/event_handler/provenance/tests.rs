@@ -2,8 +2,9 @@ use std::{fmt::Debug, iter::once, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
-	api::error::ErrorKind, event_id, events::StateEventType, room_id, server_name, user_id,
+	CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
+	RoomVersionId, ServerName, UInt, api::error::ErrorKind, event_id, events::StateEventType,
+	room_id, server_name, user_id,
 };
 use serde_json::{Value, from_value, json, to_value, to_vec};
 use tuwunel_core::{Error, Result, config::Figment, utils::future::within};
@@ -513,6 +514,52 @@ async fn signed_outlier_size_survives_promotion() -> Result {
 
 	assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
 	assert!(!services.timeline.pdu_exists(&id).await);
+	Ok(())
+}
+
+/// An oversized outlier stored by an earlier release is not reused as a
+/// previous event.
+///
+/// The limit is on the event's federation form, so one of exactly 65,536 bytes
+/// passes though its stored form also holds the event ID.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_stored_outlier_over_the_limit_is_not_reused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!stored-size:localhost");
+	let ids = existing_room(services, room).await?;
+	let (fit_id, fit) = sized_state(services, room, &ids, 65_536)?;
+	let (big_id, big) = sized_state(services, room, &ids, 65_537)?;
+
+	store(services, &StateEventType::RoomName, "", &fit_id, fit).await?;
+	store(services, &StateEventType::RoomName, "", &big_id, big).await?;
+
+	let eval = Eval {
+		origin: server_name!("localhost"),
+		room_id: room,
+		event_id: event_id!("$incoming"),
+		room_version: &RoomVersionId::V11,
+		create_event_id: &ids[0],
+		recursion_level: 0,
+		auth_events_known: true,
+	};
+
+	// Later than both events, so their own prev events are not walked.
+	let cutoff = MilliSecondsSinceUnixEpoch(UInt::MAX);
+	let held = [&*fit_id, &*big_id].into_iter();
+	let fetched = services
+		.event_handler
+		.fetch_prev(eval, cutoff, held)
+		.boxed() // size firewall
+		.await?;
+
+	assert!(fetched.pdus.contains_key(&fit_id), "an event at the limit was dropped");
+	assert!(!fetched.pdus.contains_key(&big_id), "an event over the limit was reused");
+
 	Ok(())
 }
 

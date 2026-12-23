@@ -59,7 +59,7 @@ pub fn into_outgoing_federation(
 	pdu_json
 }
 
-/// Checks the complete signed federation size of a locally built event.
+/// Checks the complete signed federation size of an event in its stored form.
 ///
 /// Legacy references need expansion. Modern events can be measured directly
 /// through a borrowed view that omits private unsigned data and derived IDs.

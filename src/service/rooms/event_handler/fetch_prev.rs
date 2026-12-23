@@ -6,12 +6,12 @@ use futures::{
 };
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	int, uint,
+	RoomVersionId, int, uint,
 };
 use serde_json::value::RawValue as RawJsonValue;
 use tokio::time::{Instant, timeout_at};
 use tuwunel_core::{
-	Result, err, implement,
+	Result, debug_warn, err, implement,
 	utils::{
 		BoolExt,
 		stream::{IterStream, automatic_width},
@@ -20,7 +20,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event, PduEvent,
 	event::gen_event_id,
-	pdu::{MAX_PREV_EVENTS, check_room_id},
+	pdu::{MAX_PREV_EVENTS, check_local_size, check_room_id},
 	room::state::resolution::topological_sort,
 };
 
@@ -61,7 +61,7 @@ pub(super) struct PrevFetch {
 )]
 pub(super) async fn fetch_prev<'a, Events>(
 	&self,
-	eval @ Eval { origin, room_id, .. }: Eval<'_>,
+	eval @ Eval { origin, room_id, room_version, .. }: Eval<'_>,
 	first_normal_ts: MilliSecondsSinceUnixEpoch,
 	initial_set: Events,
 ) -> Result<PrevFetch>
@@ -150,15 +150,12 @@ where
 
 		if json_opt.is_none() {
 			json_opt = self
-				.services
-				.timeline
-				.get_outlier_pdu_json(&prev_event_id)
-				.await
-				.ok();
+				.held_outlier_json(&prev_event_id, room_version)
+				.await;
 		}
 
 		let Some(json) = json_opt else {
-			// Get json failed, so this was not fetched over federation
+			// No held copy to reuse, and this was not fetched over federation
 			graph.insert(prev_event_id.clone(), Default::default());
 			continue;
 		};
@@ -261,6 +258,31 @@ where
 	timeout_at(deadline, pending.count())
 		.await
 		.is_err()
+}
+
+/// Reads a held outlier's stored JSON, unless its federation form exceeds the
+/// event size limit.
+///
+/// Receipt measures every event, but a release before 2.1.1 could store one
+/// unmeasured.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn held_outlier_json(
+	&self,
+	event_id: &EventId,
+	room_version: &RoomVersionId,
+) -> Option<CanonicalJsonObject> {
+	let fits = |json: &CanonicalJsonObject| {
+		check_local_size(json, room_version)
+			.inspect_err(|error| debug_warn!(%event_id, %error, "Held outlier not reused"))
+			.is_ok()
+	};
+
+	self.services
+		.timeline
+		.get_outlier_pdu_json(event_id)
+		.map(|json| json.ok().filter(fits))
+		.await
 }
 
 /// Fill the prev gap below `incoming_event_id` with one `/get_missing_events`
