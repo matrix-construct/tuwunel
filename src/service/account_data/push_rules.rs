@@ -1,18 +1,81 @@
 //! Push-rule account data helpers.
 //!
-//! The module edits a user's `m.push_rules` under their update lock, so a rule saved meanwhile is
-//! kept, and carries a room's rule to a successor room.
+//! The module edits, seeds and upgrades a user's `m.push_rules` under their update lock, so a rule
+//! saved meanwhile is kept, and carries a room's rule to a successor room. Only a user without
+//! stored rules is given the server's defaults: rules that cannot be read are refused, not replaced.
 
 use std::borrow::Cow;
 
 use ruma::{
 	RoomId, UserId,
-	events::{GlobalAccountDataEventType, RoomAccountDataEventType, push_rules::PushRulesEvent},
-	push::{Action, Actions, AnyPushRuleRef, NewPushRule, NewSimplePushRule, RuleKind, Ruleset},
+	events::{
+		GlobalAccountDataEventType, RoomAccountDataEventType,
+		push_rules::{PushRulesEvent, PushRulesEventContent},
+	},
+	push::{
+		Action, Actions, AnyPushRuleRef, NewPushRule, NewSimplePushRule, PredefinedContentRuleId,
+		PredefinedOverrideRuleId, RuleKind, Ruleset,
+	},
 };
 use tuwunel_core::{Error, Result, debug_warn, err, implement, utils::json::serialized_len};
 
 use super::{MAX_RULE_BYTES, MergedRevision, Revision, Updating, admits_rule};
+
+/// The user's push rules, seeded or upgraded when what is stored calls for it.
+///
+/// A user without stored rules is given the server's defaults, and rules from before MSC4210 lose
+/// the mention rules it deprecates and gain the current defaults. Either is decided again under
+/// the user's update lock, so rules written meanwhile are kept.
+///
+/// # Errors
+///
+/// Returns a database error, without replacing them, when the stored rules cannot be read. Returns
+/// a not-found request error when they are erased while this call runs.
+///
+/// # Panics
+///
+/// Panics when dispatching the global sequence number for the changed ruleset fails.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn current_push_rules(&self, user_id: &UserId) -> Result<Ruleset> {
+	if let Some(ruleset) = self.stored_push_rules(user_id).await?
+		&& !is_outdated(&ruleset)
+	{
+		return Ok(ruleset);
+	}
+
+	self.modify(None, user_id, event_type(), |stored| {
+		stored
+			.map(|event| refreshed(event, user_id))
+			.map_err(|e| unreadable(user_id, &e))
+	})
+	.await?;
+
+	self.stored_push_rules(user_id)
+		.await?
+		.ok_or_else(no_rules)
+}
+
+#[implement(super::Service)]
+async fn stored_push_rules(&self, user_id: &UserId) -> Result<Option<Ruleset>> {
+	self.stored_event(None, user_id, &GlobalAccountDataEventType::PushRules.to_cow_str())
+		.await
+		.map(|event| event.map(|event: PushRulesEvent| event.content.global))
+		.map_err(|e| unreadable(user_id, &e))
+}
+
+fn refreshed(stored: Option<PushRulesEvent>, user_id: &UserId) -> Option<PushRulesEvent> {
+	match stored {
+		| None => Some(seeded(user_id)),
+		| Some(event) => is_outdated(&event.content.global).then(|| upgraded(event, user_id)),
+	}
+}
 
 /// Edits the user's push rules under their update lock.
 ///
@@ -56,6 +119,57 @@ where
 	edit(&mut event.content.global)?;
 
 	Ok(event)
+}
+
+fn seeded(user_id: &UserId) -> PushRulesEvent {
+	PushRulesEvent {
+		content: PushRulesEventContent { global: Ruleset::server_default(user_id) },
+	}
+}
+
+/// Whether a ruleset was stored before the current server defaults.
+///
+/// It then still holds a mention rule MSC4210 deprecates, or lacks the default
+/// reply rule.
+#[expect(deprecated)]
+fn is_outdated(ruleset: &Ruleset) -> bool {
+	ruleset
+		.get(RuleKind::Override, PredefinedOverrideRuleId::ContainsDisplayName)
+		.is_some()
+		|| ruleset
+			.get(RuleKind::Override, PredefinedOverrideRuleId::RoomNotif)
+			.is_some()
+		|| ruleset
+			.get(RuleKind::Content, PredefinedContentRuleId::ContainsUserName)
+			.is_some()
+		|| ruleset
+			.get(RuleKind::Override, PredefinedOverrideRuleId::Reply)
+			.is_none()
+}
+
+/// Brings an event's server-default rules up to date.
+///
+/// The mention rules MSC4210 deprecates go, while the user's own rules and
+/// their choices on the remaining defaults are kept.
+#[expect(deprecated)]
+fn upgraded(mut event: PushRulesEvent, user_id: &UserId) -> PushRulesEvent {
+	let ruleset = &mut event.content.global;
+
+	ruleset
+		.remove(RuleKind::Override, PredefinedOverrideRuleId::ContainsDisplayName)
+		.ok();
+
+	ruleset
+		.remove(RuleKind::Override, PredefinedOverrideRuleId::RoomNotif)
+		.ok();
+
+	ruleset
+		.remove(RuleKind::Content, PredefinedContentRuleId::ContainsUserName)
+		.ok();
+
+	ruleset.update_with_server_default(Ruleset::server_default(user_id));
+
+	event
 }
 
 fn no_rules() -> Error { err!(Request(NotFound("PushRules event not found."))) }

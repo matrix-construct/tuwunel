@@ -7,12 +7,14 @@ use ruma::{
 		GlobalAccountDataEventType::PushRules, RoomAccountDataEventType,
 		push_rules::PushRulesEvent, tag::TagName,
 	},
-	push::{Actions, NewPushRule, NewSimplePushRule, RuleKind, Ruleset},
+	push::{
+		Actions, NewPushRule, NewSimplePushRule, PredefinedOverrideRuleId, RuleKind, Ruleset,
+	},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, err, utils::result::NotFound};
+use tuwunel_core::{Error, Result, config::Figment, err, utils::result::NotFound};
 use tuwunel_database::{Deserialized, serialize_key};
 
 use super::Revision;
@@ -582,6 +584,90 @@ async fn a_rule_edit_without_stored_rules_is_refused() -> Result {
 
 	assert!(edited.is_missing(), "an edit without stored rules answered {edited:?}");
 	assert!(stored.is_missing(), "a refused edit stored rules");
+
+	Ok(())
+}
+
+/// A read that finds no rules keeps the ones written before it could seed.
+///
+/// The read decides again under the lock. The rules it finds there lack the
+/// default reply rule, so it upgrades them rather than storing the defaults
+/// over them.
+#[tokio::test]
+async fn a_ruleset_seeded_on_read_keeps_the_rules_written_meanwhile() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let user_id = user_id!("@seeded:localhost");
+	let room_id = room_id!("!meanwhile:localhost");
+	let updating = account_data.lock(user_id).await;
+	let mut read = pin!(account_data.current_push_rules(user_id));
+
+	assert!(
+		timeout(WATCH_WINDOW, read.as_mut())
+			.await
+			.is_err(),
+		"a read seeded rules while its user's lock was held"
+	);
+
+	let rules = disabled_room_rules([room_id]);
+
+	write_holding(services, updating, user_id, &PushRules, &rules).await?;
+
+	let served = read.await?;
+	let stored: PushRulesEvent = account_data
+		.get_global(user_id, PushRules)
+		.await?;
+
+	for ruleset in [&served, &stored.content.global] {
+		assert!(has_room_rule(ruleset, room_id), "the rule was lost: {ruleset:?}");
+		assert!(
+			ruleset
+				.get(RuleKind::Override, PredefinedOverrideRuleId::Reply)
+				.is_some(),
+			"the ruleset was not upgraded: {ruleset:?}"
+		);
+	}
+
+	Ok(())
+}
+
+/// Stored rules that do not decode are refused by a read and an edit, and stay
+/// in place.
+///
+/// Only the user could write them again, so neither may put the server's
+/// defaults over them.
+#[tokio::test]
+async fn unreadable_push_rules_are_kept() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let user_id = user_id!("@corrupted:localhost");
+	let kind = "m.push_rules";
+	let unreadable = json!({ "type": kind, "content": { "global": "unreadable" } });
+
+	account_data
+		.update(None, user_id, kind.into(), &unreadable)
+		.await?;
+
+	let read = account_data.current_push_rules(user_id).await;
+	let edited = account_data
+		.modify_push_rules(user_id, |_| Ok(()))
+		.await;
+
+	assert!(matches!(read, Err(Error::Database(_))), "a read answered {read:?}");
+	assert!(matches!(edited, Err(Error::Database(_))), "an edit answered {edited:?}");
+
+	let stored: JsonValue = account_data
+		.get_global(user_id, PushRules)
+		.await?;
+
+	assert_eq!(stored, unreadable);
 
 	Ok(())
 }
