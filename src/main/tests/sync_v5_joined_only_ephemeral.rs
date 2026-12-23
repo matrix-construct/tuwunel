@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
-	ruma::{EventId, OwnedEventId, OwnedUserId, RoomId, UserId},
+	ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId},
 };
 use tuwunel_service::Services;
 
@@ -34,6 +34,14 @@ const BANNED_TOKEN: &str = "sync-v5-joined-only-banned-access-token";
 const KICKED_TOKEN: &str = "sync-v5-joined-only-kicked-access-token";
 const INVITED_TOKEN: &str = "sync-v5-joined-only-invited-access-token";
 
+// Both tests boot at once, so each caps its workers under the shared thread limit.
+const POOL_CAP: &str = "database.pool.max_workers=64";
+
+// The trailing comma passes a client's loose check but is no part of a user ID.
+const TYPO: &str = "@typo:example.org,";
+
+type User<'a> = (OwnedUserId, Client<'a>);
+
 /// Receipts and typing reach a room subscription only while its user is joined.
 ///
 /// A banned, a kicked and an invited user subscribe to the room with both
@@ -46,21 +54,28 @@ const INVITED_TOKEN: &str = "sync-v5-joined-only-invited-access-token";
 fn receipts_and_typing_need_a_join() -> Result {
 	boot(
 		"sync-v5-joined-only-ephemeral",
-		["logging.enable=false", "rooms.forget_forced_upon_leave=false"],
+		["logging.enable=false", "rooms.forget_forced_upon_leave=false", POOL_CAP],
 		exercise,
 	)
 }
 
+/// A bad entry in an ignore list neither hides a room nor lifts the list.
+///
+/// A member whose list holds only the bad entry opens a connection and gets the
+/// room with the owner's receipt. Once the list names the owner beside it, a
+/// new connection still carries the room, without that receipt.
+#[test]
+fn a_bad_ignore_entry_keeps_the_room() -> Result {
+	boot("sync-v5-bad-ignore-entry", ["logging.enable=false", POOL_CAP], bad_ignore_entry)
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	let (owner_id, owner) = user(services, base, "owner", OWNER_TOKEN).await?;
-	let (member_id, member) = user(services, base, "member", MEMBER_TOKEN).await?;
+	let ((owner_id, owner), (member_id, member), room) = shared_room(services, base).await?;
 	let (banned_id, banned) = user(services, base, "banned", BANNED_TOKEN).await?;
 	let (kicked_id, kicked) = user(services, base, "kicked", KICKED_TOKEN).await?;
 	let (invited_id, invited) = user(services, base, "invited", INVITED_TOKEN).await?;
-	let room = owner.create_private_room().await?;
 
-	owner.admit(&room, &member, &member_id).await?;
 	owner.admit(&room, &banned, &banned_id).await?;
 	owner.admit(&room, &kicked, &kicked_id).await?;
 	owner.act_on(&room, "invite", &invited_id).await?;
@@ -109,12 +124,57 @@ async fn exercise(services: &Services, base: &str) -> Result {
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
+async fn bad_ignore_entry(services: &Services, base: &str) -> Result {
+	let ((owner_id, owner), (member_id, member), room) = shared_room(services, base).await?;
+	let marked = owner.send_text(&room, "marked", "marked").await?;
+
+	mark(&owner, &room, "m.read", &marked).await?;
+
+	let subscription = subscription(&room);
+	let id = room.as_str();
+	let list = format!("user/{member_id}/account_data/m.ignored_user_list");
+
+	member
+		.put(&list, &json!({"ignored_users": {TYPO: {}}}))
+		.await?;
+
+	let reply = open(&member, &subscription, id).await?;
+
+	assert_receipt(&reply, id, &marked, "member");
+
+	member
+		.put(&list, &json!({"ignored_users": {TYPO: {}, owner_id.as_str(): {}}}))
+		.await?;
+
+	let reply = open(&member, &subscription, id).await?;
+
+	assert_withheld(&reply, id, "member ignoring the owner");
+
+	Ok(())
+}
+
+/// An owner's private room with a member joined to it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn shared_room<'a>(
+	services: &'a Services,
+	base: &'a str,
+) -> Result<(User<'a>, User<'a>, OwnedRoomId)> {
+	let (owner_id, owner) = user(services, base, "owner", OWNER_TOKEN).await?;
+	let (member_id, member) = user(services, base, "member", MEMBER_TOKEN).await?;
+	let room = owner.create_private_room().await?;
+
+	owner.admit(&room, &member, &member_id).await?;
+
+	Ok(((owner_id, owner), (member_id, member), room))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
 async fn user<'a>(
 	services: &'a Services,
 	base: &'a str,
 	localpart: &str,
 	token: &'a str,
-) -> Result<(OwnedUserId, Client<'a>)> {
+) -> Result<User<'a>> {
 	let user_id = register(services, localpart, token).await?;
 
 	Ok((user_id, Client { services, base, token }))

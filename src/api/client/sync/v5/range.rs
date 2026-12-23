@@ -6,20 +6,20 @@ use ruma::{
 	api::client::sync::sync_events::v5::response,
 	events::{
 		AnyRawAccountDataEvent, AnyRoomAccountDataEvent, AnySyncEphemeralRoomEvent,
-		GlobalAccountDataEventType, ignored_user_list::IgnoredUserListEvent,
-		receipt::SyncReceiptEvent,
+		ignored_user_list::IgnoredUserListEventContent, receipt::SyncReceiptEvent,
 	},
 	serde::Raw,
 };
 use tokio::sync::OnceCell;
 use tuwunel_core::{
 	Error, Result, at, err, error, extract_variant, implement,
-	result::NotFound,
 	utils::{BoolExt, IterStream, OptionExt, TryReadyExt, stream::BroadbandExt},
+	warn,
 };
 use tuwunel_service::{
 	rooms::read_receipt::{PrivateReadEvents, pack_receipts_fallible},
 	sync::{Connection, DeliveredConfig, Room, RoomUpdate},
+	users::is_ignored,
 };
 
 use super::{
@@ -35,6 +35,7 @@ use crate::is_empty_account_data_event;
 
 type Receipt = Raw<AnySyncEphemeralRoomEvent>;
 type Receipts = Vec<(OwnedUserId, Receipt)>;
+type IgnoredUsers = OnceCell<Option<IgnoredUserListEventContent>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Domain {
@@ -178,7 +179,7 @@ async fn collect_room(
 	window_room: &WindowRoom,
 	room: &Room,
 	room_details: RoomDetails,
-	ignored: &OnceCell<Option<IgnoredUserListEvent>>,
+	ignored: &IgnoredUsers,
 ) -> Result<CompleteRange, Failure> {
 	let room_id = &window_room.room_id;
 	let (config_hash, required_state) = room_config(&room_details);
@@ -276,6 +277,10 @@ async fn receipts_since(
 		.await
 }
 
+/// The room's public receipts since `roomsince`, excluding ignored users.
+///
+/// When the ignore list cannot be read the receipts are withheld and the room is
+/// served without them, since any of them could be an ignored user's.
 // Capturing no input lifetime keeps the gated read in `collect_room` Send for
 // every lifetime.
 async fn public_receipts(
@@ -283,7 +288,7 @@ async fn public_receipts(
 	conn: &Connection,
 	room_id: &RoomId,
 	roomsince: u64,
-	ignored: &OnceCell<Option<IgnoredUserListEvent>>,
+	ignored: &IgnoredUsers,
 ) -> Result<impl Iterator<Item = Receipt> + use<>> {
 	let receipts: Receipts = services
 		.read_receipt
@@ -292,35 +297,26 @@ async fn public_receipts(
 		.try_collect()
 		.await?;
 
-	let ignored = if receipts.is_empty() {
-		None
+	let receipts = if receipts.is_empty() {
+		receipts
 	} else {
 		ignored
-			.get_or_try_init(async || {
-				services
-					.account_data
-					.get_global(sender_user, GlobalAccountDataEventType::IgnoredUserList)
-					.await
-					.optional()
+			.get_or_try_init(|| services.users.try_ignored_users(sender_user))
+			.inspect_err(|error| {
+				warn!(%sender_user, %room_id, %error, "Ignore list unreadable, withholding receipts");
 			})
-			.await?
-			.as_ref()
+			.map_ok(|ignored| unignored(receipts, ignored.as_ref()))
+			.unwrap_or_else(|_| Receipts::default())
+			.await
 	};
-
-	let receipts = unignored(receipts, ignored);
 
 	Ok(receipts.into_iter().map(at!(1)))
 }
 
 /// The receipts whose senders the user does not ignore.
-fn unignored(mut receipts: Receipts, ignored: Option<&IgnoredUserListEvent>) -> Receipts {
-	if let Some(ignored) = ignored {
-		receipts.retain(|(user_id, _)| {
-			!ignored
-				.content
-				.ignored_users
-				.contains_key(user_id)
-		});
+fn unignored(mut receipts: Receipts, ignored: Option<&IgnoredUserListEventContent>) -> Receipts {
+	if ignored.is_some() {
+		receipts.retain(|(user_id, _)| !is_ignored(ignored, user_id));
 	}
 
 	receipts
