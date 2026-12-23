@@ -31,6 +31,7 @@ use tuwunel_matrix::{
 use super::{
 	RoomMutexGuard, SendGuard,
 	append::{Append, Install},
+	redact::Arrival,
 };
 use crate::{
 	antispam::EventCheck,
@@ -74,6 +75,13 @@ struct Signed<'a> {
 	json: CanonicalJsonObject,
 	redacts: Option<&'a EventId>,
 	client_txn: Option<ClientTxn<'a>>,
+
+	/// The pending redactions the event met, when its room was unlocked while it
+	/// was signed.
+	///
+	/// An event signed under the guard has none: a redaction of it waits for the
+	/// guard and finds it placed.
+	arrival: Option<&'a Arrival>,
 }
 
 /// Names who builds a local event, where, under which guard, which client
@@ -235,7 +243,8 @@ pub async fn build_and_store_pdu(
 /// the signing and the receivers' round trips and taken again to store the
 /// event beside whatever landed meanwhile; a receiver's refusal stores nothing
 /// of the send, though a copy the policy server relayed back meanwhile stays
-/// as any received event does.
+/// as any received event does. A redaction of the event accepted meanwhile
+/// applies as the event is stored.
 ///
 /// A change of room state or of its policy server in that window discards the
 /// event, which is built and signed again under the new guard without asking
@@ -371,16 +380,21 @@ pub async fn build_and_append_message(
 		.compute_remaining_extremities(room_id, &pdu)
 		.await?;
 
+	// MSC1659: a redaction stored while the room was unlocked applies as the event
+	// is placed.
+	let (json, arrival) = self.redaction_on_arrival(&pdu, pdu_json).await?;
+
 	let leaves = remaining
 		.iter()
 		.map(Borrow::borrow)
 		.chain(once(pdu.event_id()));
 
 	let signed = Signed {
-		pdu: &pdu,
-		json: pdu_json,
+		pdu: arrival.redacted().unwrap_or(&pdu),
+		json,
 		redacts: redacts.as_deref(),
 		client_txn,
+		arrival: Some(&arrival),
 	};
 
 	self.store_signed_pdu(signed, leaves, &state_lock)
@@ -604,6 +618,7 @@ async fn append_signed_pdu<'a>(
 		json: pdu_json,
 		redacts: redacts.as_deref(),
 		client_txn,
+		arrival: None,
 	};
 
 	// The event cites the room's forward extremities and takes their place.
@@ -674,7 +689,13 @@ async fn ask_receivers(&self, check: EventCheck, sender: &UserId, pdu: &PduEvent
 #[tracing::instrument(level = "debug", skip_all)]
 async fn store_signed_pdu<'a, Leaves>(
 	&'a self,
-	Signed { pdu, json: pdu_json, redacts, client_txn }: Signed<'a>,
+	Signed {
+		pdu,
+		json: pdu_json,
+		redacts,
+		client_txn,
+		arrival,
+	}: Signed<'a>,
 	leaves: Leaves,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result<OwnedEventId>
@@ -712,7 +733,7 @@ where
 		client_txn,
 		audience: Some(Audience::RoomAndTarget),
 		state_lock,
-		arrival: None,
+		arrival,
 	};
 
 	self.append_pdu_with(append)

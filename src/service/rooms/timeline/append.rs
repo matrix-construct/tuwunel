@@ -155,8 +155,7 @@ pub(super) struct Append<'a, Leafs> {
 	/// Guard serializing the room's state transition.
 	pub(super) state_lock: &'a RoomMutexGuard,
 
-	/// A federated event's pending redactions, whose rows the event's write
-	/// deletes.
+	/// The pending redactions the event met, whose rows its write deletes.
 	pub(super) arrival: Option<&'a Arrival>,
 }
 

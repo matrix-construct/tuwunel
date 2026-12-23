@@ -55,6 +55,7 @@ use self::{
 	},
 	policy::{KEY_ID, Mode, Policy, serve},
 	queue::handed_off,
+	redaction::a_redaction_during_the_window_applies,
 	server_keys::key_pair,
 	state_cache::membership_update,
 	sticky::a_refused_withheld_event_loses_its_visibility,
@@ -68,6 +69,8 @@ mod exchange;
 #[expect(dead_code)] // Membership routes are not driven here.
 mod federation;
 mod fixture;
+#[path = "client/get.rs"]
+mod get;
 #[path = "fixture/obligations.rs"]
 mod obligations;
 #[path = "policy_sign_window/placement.rs"]
@@ -76,6 +79,10 @@ mod placement;
 mod policy;
 #[path = "fixture/queue.rs"]
 mod queue;
+#[path = "policy_sign_window/redaction.rs"]
+mod redaction;
+#[path = "client/room_event.rs"]
+mod room_event;
 #[path = "fixture/server_keys.rs"]
 mod server_keys;
 #[path = "fixture/sign.rs"]
@@ -139,7 +146,8 @@ type Sent = (StatusCode, Value);
 /// send appends. Backfill and a send of one event store it once, and a send or
 /// a remote invite whose event backfill stored first fails with a conflict. A
 /// sticky event withheld by the room's state loses its visibility once the
-/// policy server refuses it.
+/// policy server refuses it. A redaction of a message still being signed applies
+/// when the message is stored.
 #[test]
 fn policy_signing_leaves_the_room_unlocked() -> Result {
 	let options = stub_options().chain(["rooms.policy_server.request_timeout=60"]);
@@ -204,6 +212,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_send_backfilled_first_was_not_stored(&h, &h.room(16).await?).await?;
 	an_invite_backfilled_first_is_refused(&h, &h.room(17).await?).await?;
 	a_refused_withheld_event_loses_its_visibility(&h, &h.room(10).await?).await?;
+	a_redaction_during_the_window_applies(&h, &h.room(19).await?).await?;
 
 	policy.all_authorized()
 }
