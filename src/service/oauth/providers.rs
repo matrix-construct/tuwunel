@@ -1,10 +1,14 @@
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Map as JsonObject, Value as JsonValue};
 use tokio::sync::RwLock;
 pub use tuwunel_core::config::IdentityProvider as Provider;
 use tuwunel_core::{
-	Err, Result, config::SSO_CALLBACK_PATH, debug, debug::INFO_SPAN_LEVEL, err, implement,
+	Err, Error, Result, config::SSO_CALLBACK_PATH, debug, debug::INFO_SPAN_LEVEL, err, implement,
+	itertools::Itertools,
 };
 use url::Url;
 
@@ -32,22 +36,35 @@ pub(super) fn build(args: &crate::Args<'_>) -> Self {
 }
 
 /// Get the Provider configuration after any discovery and adjustments
-/// made on top of the admin's configuration. This incurs network-based
-/// discovery on the first call but responds from cache on subsequent calls.
+/// made on top of the admin's configuration.
+///
+/// `find_config` documents how `id` resolves. This incurs network-based
+/// discovery on the first call for a provider, but later calls respond from a
+/// cache keyed by its client ID.
 #[implement(Providers)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn get(&self, id: &str) -> Result<Provider> {
-	if let Some(provider) = self.get_cached(id).await {
-		return Ok(provider);
+	let client_id = self.find_config(id)?.id().to_owned();
+
+	if let Some(provider) = self.providers.read().await.get(&client_id) {
+		return Ok(provider.clone());
 	}
 
-	let config = self.get_config(id)?;
-	let id = config.id().to_owned();
-	let mut map = self.providers.write().await;
+	let mut providers = self.providers.write().await;
+
+	if let Some(provider) = providers.get(&client_id) {
+		return Ok(provider.clone());
+	}
+
+	let config = self
+		.find_client(&client_id)
+		.cloned()
+		.ok_or_else(unrecognized)?;
+
 	let provider = self.configure(config).await?;
 
-	debug!(?id, ?provider);
-	_ = map.insert(id, provider.clone());
+	debug!(?client_id, ?provider);
+	_ = providers.insert(client_id, provider.clone());
 
 	Ok(provider)
 }
@@ -68,19 +85,32 @@ pub fn get_config(&self, id: &str) -> Result<Provider> { self.find_config(id).cl
 #[implement(Providers)]
 pub fn find_config(&self, id: &str) -> Result<&Provider> {
 	let providers = &self.services.config.identity_provider;
-	let brand = |config: &&Provider| config.brand.eq_ignore_ascii_case(id);
 
-	providers
-		.values()
-		.find(|config| config.id() == id)
+	self.find_client(id)
 		.or_else(|| {
 			providers
 				.values()
-				.find(brand)
-				.filter(|_| providers.values().filter(brand).count().eq(&1))
+				.filter(|config| config.brand.eq_ignore_ascii_case(id))
+				.exactly_one()
+				.ok()
 		})
-		.ok_or_else(|| err!(Request(NotFound("Unrecognized Identity Provider"))))
+		.ok_or_else(unrecognized)
 }
+
+/// Borrow the admin-configured Provider with this client ID, never by brand.
+///
+/// A provider already chosen is looked up again this way, so that a reload in
+/// between cannot put another one in its place.
+#[implement(Providers)]
+fn find_client(&self, client_id: &str) -> Option<&Provider> {
+	self.services
+		.config
+		.identity_provider
+		.values()
+		.find(|config| config.id() == client_id)
+}
+
+fn unrecognized() -> Error { err!(Request(NotFound("Unrecognized Identity Provider"))) }
 
 /// Get the ID of the provider considered "default" as selected by the admin or
 /// by fallback.
@@ -123,29 +153,6 @@ pub fn find_default_config(&self) -> Option<&Provider> {
 		.values()
 		.find(|idp| idp.default)
 		.or_else(|| providers.values().next())
-}
-
-/// Get the discovered provider from the runtime cache. ID may be client_id or
-/// brand if brand is unique among provider configurations.
-#[implement(Providers)]
-async fn get_cached(&self, id: &str) -> Option<Provider> {
-	let providers = self.providers.read().await;
-
-	if let Some(provider) = providers.get(id).cloned() {
-		return Some(provider);
-	}
-
-	providers
-		.values()
-		.find(|provider| provider.brand.eq_ignore_ascii_case(id))
-		.filter(|_| {
-			providers
-				.values()
-				.filter(|provider| provider.brand.eq_ignore_ascii_case(id))
-				.count()
-				.eq(&1)
-		})
-		.cloned()
 }
 
 /// Configure an identity provider; takes the admin-configured instance from the
