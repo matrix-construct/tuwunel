@@ -18,11 +18,11 @@ use std::{
 
 use futures::{StreamExt, future::join3};
 use reqwest::{Method, Response, StatusCode, header::RETRY_AFTER};
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tokio::time::sleep;
 use tuwunel::Args;
 use tuwunel_core::{
-	Err, Result, err, implement, is_equal_to,
+	Err, Result, implement, is_equal_to,
 	ruma::{
 		OwnedRoomId, RoomAliasId, RoomId, UserId,
 		events::{
@@ -36,6 +36,7 @@ use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
 use self::{
+	answered::answered,
 	client::{Client, accepted, field, poll_until, register},
 	fixture::{boot, boot_at},
 	refused::refused,
@@ -363,11 +364,11 @@ async fn tokenless_send_on_unstable_only(
 
 	let unstable = alice.client_url(UNSTABLE, &action);
 
-	accepted(tokenless(services, &unstable).await?).await?;
+	acted(tokenless(services, &unstable).await?).await?;
 
 	let sent = call_member_id(services, room, &state_key).await?;
 
-	accepted(tokenless(services, &unstable).await?).await?;
+	acted(tokenless(services, &unstable).await?).await?;
 
 	let cancel = alice.client_url(UNSTABLE, &format!("delayed_events/{delay_id}/cancel"));
 
@@ -379,6 +380,16 @@ async fn tokenless_send_on_unstable_only(
 	let event = alice.delayed(delay_id).await?;
 
 	assert_eq!(event["finalised"]["event_id"], sent.as_str(), "{event}");
+
+	Ok(())
+}
+
+// MSC4140: an action that succeeds answers 200 with an empty object.
+async fn acted(response: Response) -> Result {
+	let body = answered(response, StatusCode::OK).await?;
+	let body: Value = from_str(&body)?;
+
+	assert_eq!(body, json!({}), "an action answered with content");
 
 	Ok(())
 }
@@ -998,10 +1009,7 @@ async fn delayed(&self, delay_id: &str) -> Result<Value> {
 
 #[implement(Client, params = "<'_>")]
 async fn act(&self, delay_id: &str, action: &str) -> Result {
-	accepted(self.attempt(delay_id, action).await?)
-		.await
-		.map(|_| ())
-		.map_err(|e| err!("{action} {delay_id}: {e}"))
+	acted(self.attempt(delay_id, action).await?).await
 }
 
 #[implement(Client, params = "<'_>")]
