@@ -18,7 +18,8 @@ use futures::{
 };
 use ruma::{
 	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
-	api::client::delayed_events::get_delayed_event::v1::Finalized, events::TimelineEventType,
+	api::client::delayed_events::get_delayed_event::v1::Finalized,
+	events::{TimelineEventType, room::member::MembershipState},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Notify, time::timeout};
@@ -42,7 +43,7 @@ use tuwunel_matrix::{
 };
 
 use crate::{
-	membership::RemoteInvite,
+	membership::{RemoteInvite, content_membership},
 	rooms::timeline::Local,
 	service::make_name,
 	transaction_ids::{RoomScope, RoomTxn},
@@ -527,9 +528,12 @@ async fn send_and_finalise(&self, delay_id: &str, event: Event) -> Result<OwnedE
 /// Appends an event through the ordinary local send path.
 ///
 /// A suspended sender is refused here, since the suspension may postdate the
-/// scheduling. A member invite to a user on another server goes through the
-/// invite handshake, as an immediate send does, so a refusal from that server,
-/// or no answer within `INVITE_ANSWER_WITHIN`, becomes the outcome.
+/// scheduling. So is a join to a room the server has banned since, checked
+/// under the room's lock, which a ban takes too: the join is either refused or
+/// stored in time for the ban to undo it. A member invite to a user on another
+/// server goes through the invite handshake, as an immediate send does, so a
+/// refusal from that server, or no answer within `INVITE_ANSWER_WITHIN`,
+/// becomes the outcome.
 ///
 /// The event names its delay ID in its unsigned data, under the unstable and
 /// the stable key, which the serving paths show to its sender alone (MSC4140).
@@ -556,6 +560,14 @@ async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
 	};
 
 	let state_lock = self.services.state.mutex.lock(room_id).await;
+
+	if event.is_own_join() {
+		self.services
+			.membership
+			.check_room_ban(user_id, room_id)
+			.await?;
+	}
+
 	let (event_id, appended) = match self.services.membership.remote_invitee(&pdu) {
 		| Some(invitee) =>
 			self.services
@@ -601,6 +613,16 @@ async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
 pub fn sticky(&self) -> Option<Sticky> {
 	self.sticky_duration_ms
 		.map(|duration_ms| Sticky { duration_ms })
+}
+
+/// Whether the event joins its own sender to the room.
+///
+/// A joined user's profile change is such an event too.
+#[implement(Event)]
+fn is_own_join(&self) -> bool {
+	self.event_type == TimelineEventType::RoomMember
+		&& self.state_key.as_deref() == Some(self.user_id.as_str())
+		&& content_membership(&self.content) == Some(MembershipState::Join)
 }
 
 /// Logs a failed send, at warning level only when the server is at fault.

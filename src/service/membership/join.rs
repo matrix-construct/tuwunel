@@ -262,8 +262,11 @@ async fn merged_join_content(
 	merge_member_content(max_bytes, content, extra_content)
 }
 
+/// Refuses a user joining a room this server has banned.
+///
+/// Server admins may still join it.
 #[implement(Service)]
-async fn check_room_ban(&self, sender_user: &UserId, room_id: &RoomId) -> Result {
+pub(crate) async fn check_room_ban(&self, sender_user: &UserId, room_id: &RoomId) -> Result {
 	if self.services.metadata.is_banned(room_id).await
 		&& !self
 			.services

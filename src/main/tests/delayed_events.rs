@@ -142,6 +142,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	refused_before_storage(&alice, &bob).await?;
 	room_auth_checked_at_schedule(&bob, &room).await?;
 	delay_id_reaches_only_its_sender(services, &alice, &bob, &alice_id).await?;
+	banned_room_refuses_a_delayed_join(services, &alice, &bob, &bob_id).await?;
 	deactivation_removes_scheduled(services, &bob, &bob_id).await
 }
 
@@ -688,6 +689,49 @@ async fn displayname(services: &Services, room: &RoomId, user_id: &UserId) -> Op
 		.await
 		.ok()
 		.and_then(|content: RoomMemberEventContent| content.displayname)
+}
+
+/// A join scheduled before its room was banned is refused when it is sent.
+///
+/// The ban leaves scheduled events in place, and a leave sent after it still
+/// goes through.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn banned_room_refuses_a_delayed_join(
+	services: &Services,
+	alice: &Client<'_>,
+	bob: &Client<'_>,
+	bob_id: &UserId,
+) -> Result {
+	let room = shared_room(alice, bob).await?;
+	let path =
+		format!("rooms/{room}/state/m.room.member/{bob_id}?org.matrix.msc4140.delay={LONG}");
+
+	let url = bob.url(&path);
+
+	let leave = bob
+		.put_json(&url, &json!({ "membership": "leave" }))
+		.await?;
+
+	let join = bob
+		.put_json(&url, &json!({ "membership": "join" }))
+		.await?;
+
+	services.metadata.ban_room(&room);
+	bob.act(field(&leave, "delay_id")?, "send")
+		.await?;
+
+	let refusal = bob
+		.attempt(field(&join, "delay_id")?, "send")
+		.await?;
+
+	refused(refusal, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+
+	let joined = services
+		.state_cache
+		.is_joined(bob_id, &room)
+		.await;
+
+	require(joined.is_false(), "a delayed join entered a banned room")
 }
 
 async fn deactivation_removes_scheduled(

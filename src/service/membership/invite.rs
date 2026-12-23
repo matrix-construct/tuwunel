@@ -458,7 +458,7 @@ pub fn remote_invitee(&self, pdu: &PduBuilder) -> Option<OwnedUserId> {
 		.filter(|_| pdu.event_type == TimelineEventType::RoomMember)
 		.and_then(|state_key| <&UserId>::try_from(state_key).ok())
 		.filter(|user_id| !self.services.globals.user_is_local(user_id))
-		.filter(|_| is_invite(&pdu.content))
+		.filter(|_| content_membership(&pdu.content) == Some(MembershipState::Invite))
 		.map(ToOwned::to_owned)
 }
 
@@ -527,10 +527,9 @@ async fn local_invite(
 	Ok(())
 }
 
-fn is_invite(content: &Content) -> bool {
-	content
-		.get_field("membership")
-		.ok()
-		.flatten()
-		.is_some_and(|membership: MembershipState| membership == MembershipState::Invite)
+/// The membership a member event's content names.
+///
+/// An absent or malformed `membership` field yields `None`.
+pub(crate) fn content_membership(content: &Content) -> Option<MembershipState> {
+	content.get_field("membership").ok().flatten()
 }

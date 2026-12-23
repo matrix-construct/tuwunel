@@ -24,6 +24,7 @@ use tuwunel_core::{Err, Result, err, implement};
 use tuwunel_matrix::pdu::{Pdu, check_local_size};
 
 use self::auto_accept::Pending;
+pub(crate) use self::invite::content_membership;
 pub use self::{
 	invite::RemoteInvite,
 	join::{Join, is_reserved_join_key},
