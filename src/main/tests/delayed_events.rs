@@ -39,6 +39,7 @@ use self::{
 	answered::answered,
 	client::{Client, accepted, field, poll_until, register},
 	fixture::{boot, boot_at},
+	query::query_path,
 	refused::refused,
 	require::require,
 };
@@ -52,6 +53,9 @@ mod answered;
 #[expect(dead_code, reason = "Only the raw GET is used.")]
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "client/query.rs"]
+mod query;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -69,6 +73,7 @@ const FLAGS: [&str; 2] = ["org.matrix.msc4140", "org.matrix.msc4140.stable"];
 const CAPABILITIES: [&str; 2] = ["m.delayed_events", "org.matrix.msc4140.delayed_events"];
 const CHILD_DATABASE_ENV: &str = "DELAYED_EVENTS_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "DELAYED_EVENTS_TEST_PHASE";
+const TIMELINE_ONE: &str = r#"{"room":{"timeline":{"limit":1}}}"#;
 const FIRE_DEADLINE: Duration = Duration::from_secs(10);
 
 // Long enough that nothing fires while a case inspects it.
@@ -640,13 +645,22 @@ async fn delay_id_reaches_only_its_sender(
 		.await?
 		.event_id;
 
-	let named = format!(r#""{DELAY_ID}":"{delay_id}""#);
+	// The timeline of one below holds this message, so the member event reaches
+	// that sync through its state section.
+	let after = alice.url(&format!("rooms/{room}/send/m.room.message/after"));
+
+	alice
+		.put_json(&after, &json!({ "body": "x" }))
+		.await?;
+
+	let named = [DELAY_ID, "delay_id"].map(|key| format!(r#""{key}":"{delay_id}""#));
 	let paths = [
 		format!("rooms/{room}/event/{event_id}"),
 		format!("rooms/{room}/state/m.room.member/{alice_id}?format=event"),
 		format!("rooms/{room}/state"),
 		format!("rooms/{room}/members"),
 		format!("rooms/{room}/messages?dir=b"),
+		query_path("sync", &[("filter", TIMELINE_ONE)])?,
 	];
 
 	for path in &paths {
@@ -659,8 +673,8 @@ async fn delay_id_reaches_only_its_sender(
 
 		assert!(sender.contains(event_id.as_str()), "{path}: {sender}");
 		assert!(member.contains(event_id.as_str()), "{path}: {member}");
-		assert!(sender.contains(&named), "{path}: {sender}");
-		assert!(!member.contains(DELAY_ID), "{path}: {member}");
+		assert!(named.iter().all(|named| sender.contains(named)), "{path}: {sender}");
+		assert!(!member.contains(delay_id), "{path}: {member}");
 	}
 
 	Ok(())

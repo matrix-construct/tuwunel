@@ -529,10 +529,12 @@ async fn send_and_finalise(&self, delay_id: &str, event: Event) -> Result<OwnedE
 /// A suspended sender is refused here, since the suspension may postdate the
 /// scheduling. A member invite to a user on another server goes through the
 /// invite handshake, as an immediate send does, so a refusal from that server,
-/// or no answer within `INVITE_ANSWER_WITHIN`, becomes the outcome. The event
-/// names its delay ID in its unsigned data, which the serving paths show to its
-/// sender alone (MSC4140). Once the event is stored, the append succeeds even
-/// if a later step, such as thread indexing, fails.
+/// or no answer within `INVITE_ANSWER_WITHIN`, becomes the outcome.
+///
+/// The event names its delay ID in its unsigned data, under the unstable and
+/// the stable key, which the serving paths show to its sender alone (MSC4140).
+/// Once the event is stored, the append succeeds even if a later step, such as
+/// thread indexing, fails.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
@@ -542,10 +544,11 @@ async fn append(&self, delay_id: &str, event: &Event) -> Result<OwnedEventId> {
 		return Err!(Request(UserSuspended("Cannot send delayed events while suspended.")));
 	}
 
+	let unsigned = [DELAY_ID, "delay_id"].map(|key| (key.to_owned(), delay_id.into()));
 	let pdu = PduBuilder {
 		event_type: event.event_type.clone(),
 		content: event.content.clone(),
-		unsigned: Some(BTreeMap::from([(DELAY_ID.to_owned(), delay_id.into())])),
+		unsigned: Some(BTreeMap::from(unsigned)),
 		state_key: event.state_key.clone(),
 		redacts: event.redacts.clone(),
 		timestamp: event.timestamp,
