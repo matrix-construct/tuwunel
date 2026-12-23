@@ -14,7 +14,7 @@ use super::compute::available_parallelism;
 #[cfg(target_arch = "x86_64")]
 use super::isa::{AVX, Cpu, FEATURES, Feature, cpu_runs_build, detect, missing, refuse};
 use super::{
-	compute::{cores_available, get_affinity, set_affinity},
+	compute::{CORES_MAX, cores_available, get_affinity, set_affinity},
 	storage::available_space,
 };
 
@@ -30,6 +30,19 @@ fn available_space_reads_a_directory_and_fails_on_a_missing_one() {
 #[test]
 fn set_affinity_records_mask() {
 	on_last_core(|id| assert_eq!(get_affinity().collect::<Vec<_>>(), [id]));
+}
+
+#[test]
+fn set_affinity_ignores_unavailable_cores() {
+	on_last_core(|id| {
+		let next = id.saturating_add(1).min(CORES_MAX - 1);
+
+		for ids in [[id, next], [next, next]] {
+			set_affinity(ids.into_iter());
+
+			assert_eq!(get_affinity().collect::<Vec<_>>(), [id], "{ids:?}");
+		}
+	});
 }
 
 // A fresh thread starts with no recorded affinity, and its pin stays off the harness thread.

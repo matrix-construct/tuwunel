@@ -53,10 +53,10 @@ thread_local! {
 
 /// Sets the core affinity for this thread.
 ///
-/// The IDs should be listed in `CORES_AVAILABLE`; empty input is a no-op that
-/// leaves the prior affinity unchanged. The mask is always recorded for
-/// `get_affinity`, but the thread is pinned only in builds with the
-/// `cpu_affinity` feature.
+/// IDs not listed in `CORES_AVAILABLE` are ignored, so a thread never leaves the
+/// cores the process was given; input with none left is a no-op that leaves the
+/// prior affinity unchanged. The mask is always recorded for `get_affinity`, but
+/// the thread is pinned only in builds with the `cpu_affinity` feature.
 #[tracing::instrument(
 	level = "debug",
 	skip_all,
@@ -72,9 +72,7 @@ pub fn set_affinity<I>(ids: I)
 where
 	I: Iterator<Item = Id> + Clone + Debug,
 {
-	let mask = into_mask(ids.inspect(|&id| {
-		debug_assert!(is_core_available(id), "setting affinity to unavailable core");
-	}));
+	let mask = into_mask(ids) & *CORES_AVAILABLE;
 
 	if mask != 0 {
 		pin(mask);
