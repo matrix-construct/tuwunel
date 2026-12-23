@@ -8,6 +8,7 @@ use serde_json::{Value, from_value, json, to_value, value::to_raw_value};
 use tuwunel_core::{Result, at, config::Figment};
 use tuwunel_matrix::room_version::rules;
 
+use super::keypair::{KEY, init};
 use crate::test_utils::{
 	alice, bob, fixture, key_pair, member_event, public_room, remote_key, remote_signed, signed,
 	with_field,
@@ -33,6 +34,36 @@ async fn only_the_active_local_key_is_held_without_a_stored_copy() -> Result {
 	assert!(held(ours, active).await, "our active key");
 	assert!(!held(ours, retired).await, "our retired key");
 	assert!(!held(remote, active).await, "a remote's key");
+
+	Ok(())
+}
+
+/// A stored keypair that does not decode fails the load and stays stored.
+///
+/// A new keypair would change the server's signing identity, so the stored
+/// one is never replaced.
+#[tokio::test]
+async fn an_undecodable_keypair_fails_and_stays_stored() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let global = &services.db["global"];
+	let (_, verify_keys) = init(&services.db)?;
+
+	// A UTF-8 version and a separator, so the row reaches the DER decoder.
+	let planted = b"planted\xFFnot a der";
+
+	assert!(
+		verify_keys.contains_key(services.server_keys.active_key_id()),
+		"the stored keypair loads"
+	);
+
+	global.insert(KEY, planted);
+
+	assert!(init(&services.db).is_err(), "an undecodable keypair fails");
+	assert_eq!(&*global.get_blocking(KEY)?, planted, "and stays stored");
 
 	Ok(())
 }

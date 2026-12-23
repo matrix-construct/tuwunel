@@ -1,25 +1,32 @@
 //! Local Ed25519 keypair persistence and initialization.
 //!
-//! A missing database entry is generated and stored. An invalid stored entry is
-//! deleted and reported as an error so a later service start can regenerate it.
+//! A missing database entry is generated and stored. A stored entry that does
+//! not decode is kept as it is and fails the start: a new keypair would change
+//! the server's signing identity.
 
 use std::sync::Arc;
 
 use ruma::{api::federation::discovery::VerifyKey, serde::Base64, signatures::Ed25519KeyPair};
-use tuwunel_core::{Result, debug, debug_info, err, error, utils, utils::string_from_bytes};
+use tuwunel_core::{
+	Result, debug, debug_info, err, utils,
+	utils::{result::NotFound, string_from_bytes},
+};
 use tuwunel_database::Database;
 
 use super::VerifyKeys;
 
+/// The `global` key holding the local keypair.
+///
+/// Its value is the keypair's version, `0xFF`, then its DER.
+pub(super) const KEY: &[u8] = b"keypair";
+
 /// Initializes the local keypair and its active verify-key map.
 ///
-/// A missing keypair is generated immediately. If a stored keypair cannot be
-/// decoded, its row is removed but the current call still returns that error.
+/// A missing keypair is generated immediately. A stored keypair that cannot be
+/// read or decoded is left in place and fails the call, so the server does not
+/// start until the keypair loads again or is deliberately removed.
 pub(super) fn init(db: &Arc<Database>) -> Result<(Box<Ed25519KeyPair>, VerifyKeys)> {
-	let keypair = load(db).inspect_err(|_e| {
-		error!("Keypair invalid. Deleting...");
-		remove(db);
-	})?;
+	let keypair = load(db)?;
 
 	let verify_key = VerifyKey {
 		key: Base64::new(keypair.public_key().to_vec()),
@@ -33,7 +40,8 @@ pub(super) fn init(db: &Arc<Database>) -> Result<(Box<Ed25519KeyPair>, VerifyKey
 
 fn load(db: &Arc<Database>) -> Result<Box<Ed25519KeyPair>> {
 	let (version, key) = db["global"]
-		.get_blocking(b"keypair")
+		.get_blocking(KEY)
+		.present()?
 		.map(|ref val| {
 			// database deserializer is having trouble with this so it's manual for now
 			let mut elems = val.split(|&b| b == b'\xFF');
@@ -43,13 +51,16 @@ fn load(db: &Arc<Database>) -> Result<Box<Ed25519KeyPair>> {
 			debug!("Found existing Ed25519 keypair: {ver:?}");
 			(ver, der)
 		})
-		.or_else(|e| {
-			assert!(e.is_missing(), "unexpected error fetching keypair");
-			create(db)
-		})?;
+		.map_or_else(|| create(db), Ok)?;
 
-	let key = Ed25519KeyPair::from_der(&key, version)
-		.map_err(|e| err!("Failed to load ed25519 keypair from der: {e:?}"))?;
+	let key = Ed25519KeyPair::from_der(&key, version).map_err(|e| {
+		err!(Database(
+			"The server signing keypair stored in the database does not decode ({e}). It was \
+			 left in place and the server will not start with it, since a new keypair would \
+			 change this server's signing identity. Run a build that decodes it, or restore the \
+			 database from a backup."
+		))
+	})?;
 
 	Ok(Box::new(key))
 }
@@ -61,13 +72,8 @@ fn create(db: &Arc<Database>) -> Result<(String, Vec<u8>)> {
 	debug_info!("Generated new Ed25519 keypair: {id:?}");
 
 	let value: (String, Vec<u8>) = (id, keypair.to_vec());
-	db["global"].raw_put(b"keypair", &value);
+
+	db["global"].raw_put(KEY, &value);
 
 	Ok(value)
-}
-
-#[inline]
-fn remove(db: &Arc<Database>) {
-	let global = &db["global"];
-	global.remove(b"keypair");
 }
