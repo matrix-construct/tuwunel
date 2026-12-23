@@ -2,6 +2,7 @@ use std::{
 	borrow::Cow,
 	fmt::Error as FmtError,
 	io::Error as IoError,
+	sync::{Arc, Mutex},
 	time::{Duration, SystemTime},
 };
 
@@ -17,8 +18,13 @@ use ruma::{
 		},
 	},
 };
+use tracing::{Level, subscriber::set_default};
+use tracing_subscriber::{layer::SubscriberExt, registry};
 
 use super::{Error, error_chain, response::ruma_error_kind};
+use crate::log::capture::{Capture, Data, Layer, State, Value};
+
+type Logged = Arc<Mutex<Vec<Value>>>;
 
 const REMOTE_MESSAGE: &str = "your session was revoked";
 
@@ -130,6 +136,52 @@ fn a_withheld_error_does_not_quote_the_remote() {
 
 	assert!(!message.contains(REMOTE_MESSAGE), "the remote's own text is not repeated");
 	assert!(message.contains("remote.example"), "the origin is still named");
+}
+
+#[test]
+fn a_withheld_error_is_logged() {
+	let error = remote(unknown_token(), StatusCode::UNAUTHORIZED);
+	let ((status, kind), logged) = errors_logged_by(|| client_response(error));
+
+	assert_eq!(status, StatusCode::BAD_GATEWAY, "the client is still answered 502");
+	assert_eq!(kind, ErrorKind::Unknown, "the client still reads no remote errcode");
+
+	let quotes_the_remote = |(name, text): &Value| {
+		*name == "error" && text.contains(REMOTE_MESSAGE) && text.contains("remote.example")
+	};
+
+	assert!(
+		logged.iter().any(quotes_the_remote),
+		"the remote's answer is logged: {logged:?}"
+	);
+}
+
+/// Runs `f` and returns its output with the fields of every ERROR event it
+/// emitted.
+///
+/// The capture's subscriber is the calling thread's default only while `f`
+/// runs, so an event logged on another thread is not seen.
+fn errors_logged_by<T>(f: impl FnOnce() -> T) -> (T, Vec<Value>) {
+	let state = Arc::new(State::new());
+	let logged: Logged = Arc::default();
+	let sink = logged.clone();
+	let is_error = |data: Data<'_>| data.level() == Level::ERROR;
+	let capture = Capture::new(&state, Some(is_error), move |data: Data<'_>| {
+		sink.lock()
+			.expect("locked")
+			.extend_from_slice(data.values);
+	});
+
+	let output = {
+		let _capture = capture.start();
+		let _subscriber = set_default(registry().with(Layer::new(&state)));
+
+		f()
+	};
+
+	let logged = logged.lock().expect("locked").clone();
+
+	(output, logged)
 }
 
 #[test]

@@ -38,8 +38,7 @@ impl From<Error> for UiaaResponse {
 		}
 
 		let status = match &error {
-			| _ if withheld_origin(&error).is_some() =>
-				return matrix_response(StatusCode::BAD_GATEWAY, error.client_body()),
+			| _ if withheld_origin(&error).is_some() => StatusCode::BAD_GATEWAY,
 
 			// A remote's 401 reads to a client as its own session failing.
 			| Error::Federation(..) if error.status_code() == StatusCode::UNAUTHORIZED =>
