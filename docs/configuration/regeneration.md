@@ -127,8 +127,27 @@ systemctl show tuwunel -p ReadWritePaths -p SystemCallFilter -p User
 - Headerless input is normalized into `[global]`. Named profiles other than
   `default` and `global` are refused.
 - Multiple input files lose their layer boundaries in the combined output.
+- Named identity provider tables, such as `[global.identity_provider.google]`,
+  come out as `[[global.identity_provider]]` tables, ordered by name. The names
+  are not kept.
 - Regeneration uses the schema of the binary that runs the command. Canonical output from a 2.x binary is intended for 2.x; it is not promised to load on 1.x. Retain the original configuration or its backup if you need to roll back to 1.x.
 - The generated file is not reloaded or adopted automatically.
+
+### Errors that stop regeneration
+
+Tuwunel writes no file when it reports either of these errors.
+
+An empty header for a dynamic section, or an empty list of tables, stops
+regeneration with `Regenerated configuration failed its semantic round-trip
+check.` Look for a header with no entries under it, such as
+`[global.registration_terms]`, or a list such as `rooms = []` under an
+appservice. Remove it and run the command again.
+
+`Identity providers are set both by tables in the configuration file and by
+environment variables.` means that your file has named provider tables, such as
+`[global.identity_provider.google]`, and environment variables set providers
+too. Move every [identity provider](../authentication/providers.md) into the
+file, or every one into environment variables. Then run the command again.
 
 ## Review and adopt the result
 
