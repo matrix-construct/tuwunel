@@ -6,6 +6,9 @@
 
 pub mod compute;
 
+#[cfg(target_arch = "x86_64")]
+mod isa;
+
 pub mod limits;
 
 pub mod storage;
