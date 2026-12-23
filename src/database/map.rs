@@ -135,8 +135,10 @@ impl Map {
 
 	/// Reads a string RocksDB property for this map.
 	///
-	/// The property query is scoped to this map's column family. Engine errors
-	/// are returned to the caller.
+	/// The property query is scoped to this map's column family. Database-wide
+	/// statistics, such as `rocksdb.dbstats`, read as zeros here;
+	/// [`Engine::db_property`] reads them. Engine errors are returned to the
+	/// caller.
 	#[inline]
 	pub fn property(&self, name: &str) -> Result<String> {
 		self.engine.property(&self.cf(), name)

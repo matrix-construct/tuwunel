@@ -25,6 +25,7 @@ use tuwunel_core::{
 	log::{LogLevelReloadHandles, Logging, capture::State},
 	metrics::Metrics,
 	ruma::{EventId, RoomId, UserId, serde::Raw},
+	utils::sys::maximize_fd_limit,
 };
 
 use crate::{
@@ -51,6 +52,34 @@ async fn catalog_handles_match_names() -> Result {
 	}
 
 	assert!(Arc::ptr_eq(&db[map!("pduid_pdu")], db.get("pduid_pdu")?));
+	Ok(())
+}
+
+/// The database's own statistics are read without a map's handle.
+///
+/// RocksDB keeps them with the default column family, which no map uses.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn database_statistics_are_kept_outside_the_maps() -> Result {
+	const DB_STATS: &str = "rocksdb.dbstats";
+	const NO_WRITES: &str = "Cumulative writes: 0 writes";
+
+	let db = open_database("database-statistics").await?;
+	let map = db.get("global")?;
+
+	map.insert(b"statistics", b"one write");
+
+	let database = db.engine.db_property(DB_STATS)?;
+	let column = map.property(DB_STATS)?;
+
+	assert!(database.contains("Cumulative writes: "), "{database}");
+	assert!(!database.contains(NO_WRITES), "the write was not counted: {database}");
+	assert!(
+		column.contains(NO_WRITES),
+		"RocksDB now counts writes in a map's family; `Map::property`'s doc and the split in \
+		 `debug database-stats` can be revisited: {column}"
+	);
+
 	Ok(())
 }
 
@@ -1509,6 +1538,9 @@ fn base_config(path: &Path) -> Figment {
 }
 
 fn new_server(raw_config: &Figment) -> Result<Arc<Server>> {
+	// Concurrent database tests can exhaust the process's descriptor limit.
+	maximize_fd_limit()?;
+
 	let config = Config::new(raw_config)?;
 	let runtime = Handle::current();
 	let logging = Logging {

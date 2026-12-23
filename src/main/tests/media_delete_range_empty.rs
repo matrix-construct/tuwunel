@@ -6,7 +6,7 @@ use futures::TryStreamExt;
 use serde_json::{from_value, json};
 use tuwunel_admin::{fini, init};
 use tuwunel_core::{
-	Err, Result,
+	Err, Result, err,
 	ruma::{
 		CanonicalJsonObject, EventId, Mxc, OwnedMxcUri, OwnedUserId, UserId,
 		events::StateEventType, room_id, user_id,
@@ -19,10 +19,13 @@ use tuwunel_core::{
 use tuwunel_database::Txn;
 use tuwunel_service::{Services, rooms::state_compressor::Delta, users::Register};
 
-use self::maintain::maintain;
+use self::{maintain::maintain, reply::replied};
 
 #[path = "fixture/maintain.rs"]
 mod maintain;
+
+#[path = "admin/reply.rs"]
+mod reply;
 
 type Row<'a> = (&'a str, &'a [u8], &'a [u8]);
 
@@ -36,6 +39,9 @@ const DANGLING_EVENT: &str = "$media-delete-dangling:localhost";
 /// With `keep_profiles`, the date and size delete spares the avatars of
 /// passwordless local accounts such as bridge users. An account, avatar or room
 /// row it cannot read fails that delete.
+///
+/// The same boot checks that `debug database-stats` prints the database's own
+/// statistics once.
 #[test]
 fn media_delete_range_empty_set() -> Result {
 	maintain(
@@ -51,7 +57,8 @@ async fn exercise(services: &Services) -> Result {
 	let outcome = async {
 		empty_delete_range_is_zero(services).await?;
 		delete_by_event_uses_retained_original(services).await?;
-		date_size_delete_spares_passwordless_avatars(services).await
+		date_size_delete_spares_passwordless_avatars(services).await?;
+		database_statistics_print_once(services).await
 	}
 	.await;
 
@@ -333,6 +340,32 @@ async fn refused_over(services: &Services, avatar: &Mxc<'_>, rows: &[Row<'_>]) -
 			"a delete over unreadable {rows:?} must fail and keep the avatar: {refused:?}"
 		);
 	}
+
+	Ok(())
+}
+
+/// `debug database-stats` prints the statistics RocksDB keeps for the whole
+/// database once, with real counts, and the per-map part under each map.
+///
+/// Asked for the database's statistics alone, it prints no map, even one named.
+async fn database_statistics_print_once(services: &Services) -> Result {
+	const HEADING: &str = "** DB Stats **";
+
+	let report = replied(services, "debug database-stats").await?;
+	let (database, maps) = report
+		.strip_prefix("##### database:\n")
+		.and_then(|report| report.split_once("#####"))
+		.ok_or_else(|| err!("the database's statistics do not come first: {report}"))?;
+
+	assert!(database.contains("Cumulative writes: "), "{database}");
+	assert!(!database.contains("Cumulative writes: 0 writes"), "{database}");
+	assert_eq!(report.matches(HEADING).count(), 1, "database statistics repeated");
+	assert!(maps.contains(" global:\n"), "no block for the global map");
+
+	let database = replied(services, "debug database-stats rocksdb.dbstats --map global").await?;
+
+	assert_eq!(database.matches(HEADING).count(), 1, "{database}");
+	assert!(!database.contains("##### global:"), "{database}");
 
 	Ok(())
 }
