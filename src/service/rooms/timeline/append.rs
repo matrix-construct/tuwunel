@@ -21,7 +21,7 @@ use tuwunel_core::{
 		result::{LogErr, NotFound},
 	},
 };
-use tuwunel_database::{Json, Txn};
+use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
@@ -898,7 +898,7 @@ fn stage_row(
 	mut txn: Txn,
 	&Placement { pdu_id, pdu, json, client_txn, .. }: &Placement<'_>,
 ) -> Txn {
-	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(json));
+	self.stage_json(&mut txn, pdu_id, json);
 	txn.insert_raw(&self.db.eventid_pduid, pdu.event_id.as_bytes(), pdu_id);
 	txn.del_raw(&self.db.eventid_outlierpdu, pdu.event_id.as_bytes());
 	txn.put_raw(

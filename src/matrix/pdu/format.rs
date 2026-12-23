@@ -2,6 +2,8 @@ pub(super) mod check;
 #[cfg(test)]
 pub(super) mod tests;
 
+use std::borrow::Cow;
+
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, RoomVersionId, ServerName,
 	room_version_rules::{EventsReferenceFormatVersion, RoomVersionRules},
@@ -112,11 +114,57 @@ pub fn nests_to_sign(event: &CanonicalJsonObject) -> bool {
 		.all(|(_, value)| nests_within(value, SIGNED_NESTING))
 }
 
+/// Returns the form of a row that is stored, which can be read back.
+///
+/// The server copies other events into a row's unsigned data, where each nests
+/// deeper than it did on its own. A container too deep to be parsed there is
+/// replaced with `null`, so the copy keeps its shallower fields. Content is left
+/// as it is, and a row that needs no cut is borrowed.
+#[must_use]
+pub fn storable(row: &CanonicalJsonObject) -> Cow<'_, CanonicalJsonObject> {
+	let Some(unsigned) = row
+		.get("unsigned")
+		.filter(|unsigned| !nests_as_unsigned(unsigned))
+	else {
+		return Cow::Borrowed(row);
+	};
+
+	let unsigned = ("unsigned".into(), cut_below(unsigned, UNSIGNED_NESTING));
+	let row = row
+		.iter()
+		.filter(|(key, _)| key.as_str().ne("unsigned"))
+		.map(|(key, value)| (key.clone(), value.clone()))
+		.chain([unsigned])
+		.collect();
+
+	Cow::Owned(row)
+}
+
 /// Reports whether an event carrying this unsigned data can be parsed.
 ///
 /// The event is a container around it, which takes one of the parser's levels.
 pub(crate) fn nests_as_unsigned(unsigned: &CanonicalJsonValue) -> bool {
 	nests_within(unsigned, UNSIGNED_NESTING)
+}
+
+fn cut_below(value: &CanonicalJsonValue, levels: usize) -> CanonicalJsonValue {
+	let below = levels.saturating_sub(1);
+
+	match value {
+		| CanonicalJsonValue::Array(_) | CanonicalJsonValue::Object(_) if levels == 0 =>
+			CanonicalJsonValue::Null,
+		| CanonicalJsonValue::Array(values) => values
+			.iter()
+			.map(|value| cut_below(value, below))
+			.collect::<Vec<_>>()
+			.into(),
+		| CanonicalJsonValue::Object(values) => values
+			.iter()
+			.map(|(key, value)| (key.clone(), cut_below(value, below)))
+			.collect::<CanonicalJsonObject>()
+			.into(),
+		| value => value.clone(),
+	}
 }
 
 fn nests_within(value: &CanonicalJsonValue, levels: usize) -> bool {

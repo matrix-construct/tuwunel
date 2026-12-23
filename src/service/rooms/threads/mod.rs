@@ -664,9 +664,7 @@ pub(crate) fn stage_redacted_root(&self, txn: &mut Txn, root: &RedactedRoot) {
 		restart_sender,
 	} = root;
 
-	self.services
-		.timeline
-		.stage_replace_pdu(txn, id, pdu);
+	self.services.timeline.stage_json(txn, id, pdu);
 
 	if *emptied {
 		txn.del_raw(&self.db.threadid_userids, id);

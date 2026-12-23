@@ -745,7 +745,7 @@ async fn a_redaction_refunds_by_the_stamp_its_lock_guards() -> Result {
 }
 
 /// Creates a v11 room `alice` created and `bob` joined, both local accounts.
-async fn joined(services: &Services, room: &RoomId) -> Result {
+pub(super) async fn joined(services: &Services, room: &RoomId) -> Result {
 	for user in [alice(), bob()] {
 		services
 			.users

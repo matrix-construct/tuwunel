@@ -36,7 +36,7 @@ use tuwunel_core::{
 	},
 	validated, warn,
 };
-use tuwunel_database::{Json, Txn};
+use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	PduEvent,
 	event::Event,
@@ -1001,7 +1001,7 @@ pub(super) fn backfill_txn(
 	let mut txn = self.db.db.txn();
 	let event_id = pdu.event_id();
 
-	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(json));
+	self.stage_json(&mut txn, pdu_id, json);
 	txn.insert_raw(&self.db.eventid_pduid, event_id, pdu_id);
 	txn.del_raw(&self.db.eventid_outlierpdu, event_id);
 

@@ -50,7 +50,7 @@ use tuwunel_database::{Database, Deserialized, Json, Map, Txn};
 pub use tuwunel_matrix::pdu::{PduId, RawPduId};
 use tuwunel_matrix::{
 	ShortEventId,
-	pdu::{PduCount, PduEvent},
+	pdu::{PduCount, PduEvent, storable},
 	room::state::resolution::FetchEvent,
 };
 
@@ -360,7 +360,9 @@ pub async fn lock_event_and_target(
 pub async fn replace_pdu(&self, pdu_id: &RawPduId, pdu_json: &CanonicalJsonObject) -> Result {
 	self.require_pdu(pdu_id).await?;
 
-	self.db.pduid_pdu.raw_put(pdu_id, Json(pdu_json));
+	self.db
+		.pduid_pdu
+		.raw_put(pdu_id, Json(storable(pdu_json)));
 
 	Ok(())
 }
@@ -427,7 +429,7 @@ pub(super) fn stage_rewrite(
 		staging.stage_adoption(txn, pdu_id);
 	}
 
-	self.stage_replace_pdu(txn, pdu_id, pdu);
+	self.stage_json(txn, pdu_id, pdu);
 }
 
 #[implement(Service)]
@@ -440,17 +442,17 @@ async fn require_pdu(&self, pdu_id: &RawPduId) -> Result {
 	Ok(())
 }
 
-/// Stage replacement of a PDU already loaded under its room's guard.
+/// Stages the JSON of an accepted PDU, new or replaced.
 ///
-/// The caller retains the guard until the transaction commits.
+/// The caller retains the room's guard until the transaction commits.
 #[implement(Service)]
-pub(super) fn stage_replace_pdu(
+pub(super) fn stage_json(
 	&self,
 	txn: &mut Txn,
 	pdu_id: &RawPduId,
 	pdu_json: &CanonicalJsonObject,
 ) {
-	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(pdu_json));
+	txn.raw_put(&self.db.pduid_pdu, pdu_id, Json(storable(pdu_json)));
 }
 
 /// Stores a verified federation event as an outlier unless this server's copy

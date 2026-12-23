@@ -407,7 +407,7 @@ pub(crate) fn stage_recording(&self, txn: &mut Txn, recording: Recording<'_>) {
 	if rewritten {
 		self.services
 			.timeline
-			.stage_replace_pdu(txn, &root_id, &root);
+			.stage_json(txn, &root_id, &root);
 	}
 }
 

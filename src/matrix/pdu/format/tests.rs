@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, api::error::ErrorKind, server_name,
 };
@@ -5,7 +7,7 @@ use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
 use tuwunel_core::{Result, utils::BoolExt};
 
 use super::{
-	check_local_nesting, check_local_size, into_outgoing_federation, nests_to_sign,
+	check_local_nesting, check_local_size, into_outgoing_federation, nests_to_sign, storable,
 	with_server_signatures,
 };
 
@@ -150,18 +152,61 @@ fn check_nesting(version: &RoomVersionId, levels: usize, content: CanonicalJsonV
 	Ok(())
 }
 
-pub(in crate::pdu) fn objects(levels: usize) -> CanonicalJsonValue {
-	let wrapped = 1..levels;
+/// A stored row reads back however deep its unsigned data nests.
+///
+/// Only the containers past the parser's limit become `null`; content is never
+/// cut, and a row within the limit is borrowed.
+#[test]
+fn a_stored_row_reads_back() -> Result {
+	let row = |unsigned: CanonicalJsonValue| {
+		let row = object(json!({ "type": "m.test", "content": {}, "depth": 1 }));
+		let unsigned =
+			CanonicalJsonObject::from([("kept".into(), "beside".into()), ("n".into(), unsigned)]);
 
-	wrapped.fold(CanonicalJsonObject::new().into(), |inner, _| {
-		CanonicalJsonObject::from([("n".into(), inner)]).into()
-	})
+		with_field(with_field(row, "content", objects(126)), "unsigned", unsigned.into())
+	};
+
+	let null = || CanonicalJsonValue::Null;
+	let cases = [
+		(row(objects(125)), row(objects(125))),
+		(row(arrays(125)), row(arrays(125))),
+		(row(objects(126)), row(in_objects(null(), 125))),
+		(row(arrays(127)), row(in_arrays(null(), 125))),
+	];
+
+	for (row, expected) in &cases {
+		let stored = storable(row);
+		let read: CanonicalJsonObject = from_slice(&to_vec(&stored)?)?;
+
+		assert_eq!(&read, expected);
+		assert_eq!(
+			matches!(stored, Cow::Borrowed(_)),
+			row == expected,
+			"cut rows alone are copied"
+		);
+	}
+
+	Ok(())
+}
+
+pub(in crate::pdu) fn objects(levels: usize) -> CanonicalJsonValue {
+	in_objects(CanonicalJsonObject::new().into(), levels.saturating_sub(1))
+}
+
+fn in_objects(value: CanonicalJsonValue, levels: usize) -> CanonicalJsonValue {
+	let wrapped = 0..levels;
+
+	wrapped.fold(value, |inner, _| CanonicalJsonObject::from([("n".into(), inner)]).into())
 }
 
 fn arrays(levels: usize) -> CanonicalJsonValue {
-	let wrapped = 1..levels;
+	in_arrays(Vec::new().into(), levels.saturating_sub(1))
+}
 
-	wrapped.fold(Vec::new().into(), |inner, _| vec![inner].into())
+fn in_arrays(value: CanonicalJsonValue, levels: usize) -> CanonicalJsonValue {
+	let wrapped = 0..levels;
+
+	wrapped.fold(value, |inner, _| vec![inner].into())
 }
 
 fn with_field(
