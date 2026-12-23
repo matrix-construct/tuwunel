@@ -1546,7 +1546,8 @@ where
 
 /// Reads a user's master key through its pointer row.
 ///
-/// An absent pointer errs as not found. Signatures narrow as in `get_key`.
+/// An absent pointer errs as not found, and a pointer naming a missing key as
+/// a database error. Signatures narrow as in `get_key`.
 #[implement(super::Service)]
 pub async fn get_master_key<F>(
 	&self,
@@ -1557,15 +1558,14 @@ pub async fn get_master_key<F>(
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	let row_key = self.db.userid_masterkeyid.get(user_id).await?;
-
-	self.get_key(&row_key, sender_user, user_id, allowed_signatures)
+	self.get_pointed_key(&self.db.userid_masterkeyid, sender_user, user_id, allowed_signatures)
 		.await
 }
 
 /// Reads a user's self-signing key through its pointer row.
 ///
-/// An absent pointer errs as not found. Signatures narrow as in `get_key`.
+/// An absent pointer errs as not found, and a pointer naming a missing key as
+/// a database error. Signatures narrow as in `get_key`.
 #[implement(super::Service)]
 pub async fn get_self_signing_key<F>(
 	&self,
@@ -1576,28 +1576,69 @@ pub async fn get_self_signing_key<F>(
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	let row_key = self
-		.db
-		.userid_selfsigningkeyid
-		.get(user_id)
-		.await?;
-
-	self.get_key(&row_key, sender_user, user_id, allowed_signatures)
-		.await
+	self.get_pointed_key(
+		&self.db.userid_selfsigningkeyid,
+		sender_user,
+		user_id,
+		allowed_signatures,
+	)
+	.await
 }
 
 /// Reads a user's user-signing key through its pointer row.
 ///
-/// An absent pointer errs as not found. The stored signatures come back whole,
-/// unlike the master and self-signing readers.
+/// An absent pointer errs as not found, and a pointer naming a missing key as
+/// a database error. The stored signatures come back whole, unlike those
+/// `get_master_key` and `get_self_signing_key` return.
 #[implement(super::Service)]
 pub async fn get_user_signing_key(&self, user_id: &UserId) -> Result<Raw<CrossSigningKey>> {
-	self.db
+	let row_key = self
+		.db
 		.userid_usersigningkeyid
 		.get(user_id)
-		.and_then(|row_key| self.db.keyid_key.get(&*row_key))
+		.await?;
+
+	self.db
+		.keyid_key
+		.get(&*row_key)
+		.map_err(dangling)
 		.await
 		.deserialized()
+}
+
+/// Reads the key a user's row in `pointers` names.
+///
+/// An absent pointer errs as not found, and a pointer naming a missing key as
+/// a database error. Signatures narrow as in `get_key`.
+#[implement(super::Service)]
+async fn get_pointed_key<F>(
+	&self,
+	pointers: &Arc<Map>,
+	sender_user: Option<&UserId>,
+	user_id: &UserId,
+	allowed_signatures: &F,
+) -> Result<Raw<CrossSigningKey>>
+where
+	F: Fn(&UserId) -> bool + Send + Sync,
+{
+	let row_key = pointers.get(user_id).await?;
+
+	self.get_key(&row_key, sender_user, user_id, allowed_signatures)
+		.map_err(dangling)
+		.await
+}
+
+/// Reads a missing key row behind a present pointer as damage.
+///
+/// The pointer says the user has the key, so its row's absence must not read
+/// as a user without one: the cross-signing upload skips authentication for
+/// that.
+fn dangling(error: Error) -> Error {
+	match error {
+		| error if error.is_missing() =>
+			err!(Database("A cross-signing key pointer names a missing key row.")),
+		| error => error,
+	}
 }
 
 /// Parses a master key, refusing a key carrying no public key or several.

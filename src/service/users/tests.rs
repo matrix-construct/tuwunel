@@ -267,6 +267,41 @@ async fn signature_merge_waits_for_the_key_row() -> Result {
 	Ok(())
 }
 
+/// A cross-signing pointer naming a missing key row reads as damage.
+///
+/// The cross-signing upload skips authentication for a user without keys, so
+/// only an absent pointer may read as no key.
+#[tokio::test]
+async fn dangling_signing_key_pointer_is_not_absent() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let (users, db) = (&fixture.services.users, &fixture.services.db);
+	let user_id = user_id!("@signing:localhost");
+	let row = serialize_key((user_id, "MISSING"))?;
+	let all = |_: &UserId| true;
+	let absent = users.get_master_key(None, user_id, &all).await;
+
+	assert!(absent.is_err_and(|error| error.is_missing()), "no pointer is absent");
+
+	for pointers in ["userid_masterkeyid", "userid_selfsigningkeyid", "userid_usersigningkeyid"] {
+		db[pointers].insert(user_id, &row);
+	}
+
+	let root = users.get_master_key(None, user_id, &all).await;
+	let user_signing = users.get_user_signing_key(user_id).await;
+	let self_signing = users
+		.get_self_signing_key(None, user_id, &all)
+		.await;
+
+	for (key, usage) in [(root, "root"), (self_signing, "self"), (user_signing, "user")] {
+		assert!(key.is_err_and(|error| !error.is_missing()), "{usage} pointer is damage");
+	}
+
+	Ok(())
+}
+
 #[tokio::test]
 async fn device_key_upload_holds_the_device_lock() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
