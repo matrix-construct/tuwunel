@@ -9,7 +9,7 @@
 use futures::future::join_all;
 use reqwest::{Error as ReqwestError, RequestBuilder, Response};
 use serde_json::{Value, json};
-use tuwunel_core::{Config, Result, itertools::Itertools};
+use tuwunel_core::{Config, Result, itertools::Itertools, ruma::UserId};
 use tuwunel_service::Services;
 
 use super::{
@@ -54,7 +54,8 @@ const NAMES: [&str; 5] = ["owner", "gone", "free", "not a name", "forbidden"];
 /// An appservice's token still gets each name's own answer, a free name in its
 /// shared namespace included, and once registration opens an anonymous caller
 /// gets a taken name's and a free name's own answers. The token validity check
-/// follows the same rule.
+/// follows the same rule, and a user ID on another server is an invalid
+/// username whether or not this server has seen that user.
 #[test]
 fn refused_alike_while_registration_is_closed() -> Result {
 	boot("appservice-user-join-available", OPTIONS, exercise)
@@ -77,6 +78,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let in_use = refusal(400, "M_USER_IN_USE", "User ID is not available.");
 	let outside = refusal(400, "M_EXCLUSIVE", "Username is not in an appservice namespace.");
 	let reserved = refusal(400, "M_EXCLUSIVE", "Username is reserved by an appservice.");
+	let elsewhere = refusal(400, "M_INVALID_USERNAME", "Username names another server.");
 
 	refused_alike(services, base, "Registration has been disabled.").await?;
 
@@ -110,6 +112,22 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(ask(None, "free").await?, free, "a free name, registration open");
 	assert_eq!(token_validity(services, base, None).await?, valid, "registration open");
 
+	let seen = UserId::parse("@seen:remote.example")?;
+
+	services
+		.users
+		.create_if_absent(&seen, None, None)
+		.await?;
+
+	for name in ["@unseen:remote.example", seen.as_str()] {
+		assert_eq!(ask(None, name).await?, elsewhere, "{name}, the availability check");
+		assert_eq!(
+			register_name(services, base, name).await?,
+			elsewhere,
+			"{name}, POST /register"
+		);
+	}
+
 	Ok(())
 }
 
@@ -130,7 +148,7 @@ async fn refused_alike(services: &Services, base: &str, message: &str) -> Result
 
 	assert!(answers.iter().all_equal(), "{message:?} differs by name: {answers:#?}");
 	assert_eq!(answers.first(), Some(&expected), "the availability check");
-	assert_eq!(register_free(services, base).await?, expected, "POST /register");
+	assert_eq!(register_name(services, base, "free").await?, expected, "POST /register");
 	assert_eq!(
 		token_validity(services, base, None).await?,
 		expected,
@@ -183,8 +201,8 @@ async fn probe(
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn register_free(services: &Services, base: &str) -> Result<Answer> {
-	let body = json!({ "username": "free", "password": "appservice-user-join-free-password" });
+async fn register_name(services: &Services, base: &str, username: &str) -> Result<Answer> {
+	let body = json!({ "username": username, "password": "appservice-user-join-free-password" });
 	let response = services
 		.client
 		.clients

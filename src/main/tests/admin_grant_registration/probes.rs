@@ -90,6 +90,22 @@ async fn native(services: &Services, base: &str) -> Result {
 
 	assert!(text.contains("User ID is not available."));
 	unspent(services).await;
+
+	let seen = UserId::parse("@seen:remote.example")?;
+
+	services
+		.users
+		.create_if_absent(&seen, None, None)
+		.await?;
+
+	for name in ["@unseen:remote.example", seen.as_str()] {
+		let response = post_form(&client, &url, name, StatusCode::BAD_REQUEST).await?;
+		let text = response.text().await?;
+
+		assert!(text.contains("Username names another server."), "{name}: {text}");
+		unspent(services).await;
+	}
+
 	post_form(&client, &url, "fresh", StatusCode::SEE_OTHER).await?;
 	registered(services).await
 }

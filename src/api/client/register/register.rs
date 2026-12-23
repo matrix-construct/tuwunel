@@ -274,6 +274,8 @@ async fn resolve_registration_user_id(
 			},
 		};
 
+	services.users.require_local(&proposed_user_id)?;
+
 	if services.users.exists(&proposed_user_id).await {
 		return Err!(Request(UserInUse("User ID is not available.")));
 	}

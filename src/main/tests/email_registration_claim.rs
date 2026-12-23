@@ -11,7 +11,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, err,
-	ruma::{DeviceId, OwnedUserId, UserId, thirdparty::Medium},
+	ruma::{DeviceId, OwnedUserId, UserId, api::error::ErrorKind, thirdparty::Medium},
 };
 use tuwunel_service::{Services, threepid::UiaaKey, users::Register};
 
@@ -547,7 +547,14 @@ async fn service_level_spent_claim_survives_full_register_failure(services: &Ser
 		})
 		.await;
 
-	register_result.expect_err("registration for a remote user must fail");
+	let error = register_result.expect_err("registration for a remote user must fail");
+
+	assert_eq!(
+		error.kind(),
+		ErrorKind::InvalidUsername,
+		"a remote user must be refused as an invalid username"
+	);
+
 	assert!(
 		!services.users.exists(&remote_user).await,
 		"failed registration must not create the remote user"

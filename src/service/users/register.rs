@@ -57,9 +57,7 @@ pub async fn full_register<'a>(
 		.transpose()?
 		.expect("Caller failed to supply either user_id or username parameter");
 
-	if !self.services.globals.user_is_local(user_id) {
-		return Err!("Cannot register remote user");
-	}
+	self.require_local(user_id)?;
 
 	// Create user
 	self.services
@@ -171,6 +169,19 @@ pub async fn full_register<'a>(
 				info!("Automatically joined room {room} for user {user_id}");
 			},
 		}
+	}
+
+	Ok(())
+}
+
+/// Refuses a user ID on another server as an invalid username.
+///
+/// Registration routes check this before they look up the name or consume a
+/// registration token, and [`Self::full_register`] checks it for every caller.
+#[implement(super::Service)]
+pub fn require_local(&self, user_id: &UserId) -> Result {
+	if !self.services.globals.user_is_local(user_id) {
+		return Err!(Request(InvalidUsername("Username names another server.")));
 	}
 
 	Ok(())

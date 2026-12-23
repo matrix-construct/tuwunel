@@ -419,6 +419,8 @@ async fn do_register(
 		err!(Request(InvalidUsername("That username contains disallowed characters.")))
 	})?;
 
+	services.users.require_local(&user_id)?;
+
 	if services
 		.appservice
 		.is_exclusive_user_id(&user_id)
