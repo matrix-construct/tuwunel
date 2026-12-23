@@ -1,6 +1,6 @@
 pub(super) mod check;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, RoomId, RoomVersionId, ServerName,
@@ -23,6 +23,11 @@ struct Outgoing<'a> {
 /// Signing parses the whole body, where an event's fields sit three containers
 /// deep, and the parser stops at 127.
 const SIGNED_NESTING: usize = 124;
+
+/// Containers an event's unsigned data may nest for the event to be parsed.
+///
+/// The event is a container itself, and the parser stops at 127.
+const UNSIGNED_NESTING: usize = 126;
 
 /// Converts a stored PDU object to its federation wire representation.
 ///
@@ -105,6 +110,13 @@ pub fn nests_to_sign(event: &CanonicalJsonObject) -> bool {
 		.iter()
 		.filter(|(key, _)| *key != "unsigned")
 		.all(|(_, value)| nests_within(value, SIGNED_NESTING))
+}
+
+/// Reports whether an event carrying this unsigned data can be parsed.
+///
+/// The event is a container around it, which takes one of the parser's levels.
+pub(crate) fn nests_as_unsigned(unsigned: &CanonicalJsonValue) -> bool {
+	nests_within(unsigned, UNSIGNED_NESTING)
 }
 
 fn nests_within(value: &CanonicalJsonValue, levels: usize) -> bool {

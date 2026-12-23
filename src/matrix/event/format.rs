@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use ruma::{
 	CanonicalJsonMemberOptional as JsonMember, CanonicalJsonMembersOptional as JsonMembers,
 	CanonicalJsonObject, CanonicalJsonValue, Int, RoomId,
@@ -8,15 +10,21 @@ use ruma::{
 	},
 	serde::Raw,
 };
-use serde_json::value::to_raw_value;
-use tuwunel_core::utils::{BoolExt, time::now_millis};
+use serde_json::{
+	from_str,
+	value::{RawValue as RawJsonValue, to_raw_value},
+};
+use tuwunel_core::{
+	debug_warn,
+	utils::{BoolExt, time::now_millis},
+};
 
 use super::{
 	Event,
 	redact::copy,
 	sticky::{STICKY_KEY, STICKY_TTL_KEY, nested_remaining},
 };
-use crate::pdu::PRIVATE_UNSIGNED;
+use crate::pdu::{PRIVATE_UNSIGNED, nests_as_unsigned};
 
 /// Owns an event for conversion into a Ruma event envelope.
 ///
@@ -95,9 +103,25 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnySyncTimelineEvent> {
 /// Serializes the sync timeline form push rule conditions evaluate.
 ///
 /// The unsigned fields private to the event's sender are left out whoever owns
-/// the rule, so no condition can match them; the rest of `unsigned` stays.
+/// the rule, so no condition can match them; the rest of `unsigned` stays. The
+/// evaluator parses the event whole and panics on one it cannot parse, so
+/// `unsigned` is left out when it nests too deeply for that.
 pub(super) fn to_push_format<E: Event>(event: &E) -> Raw<AnySyncTimelineEvent> {
-	sync_timeline(event, sync_unsigned(event, None).map(without_private))
+	let unsigned = sync_unsigned(event, None)
+		.map(without_private)
+		.filter(|unsigned| evaluable(event, unsigned));
+
+	sync_timeline(event, unsigned)
+}
+
+fn evaluable<E: Event>(event: &E, unsigned: &CanonicalJsonValue) -> bool {
+	let parses = nests_as_unsigned(unsigned);
+
+	if !parses {
+		warn_omitted(event, "nested too deeply for push rules");
+	}
+
+	parses
 }
 
 fn sync_timeline<E: Event>(
@@ -136,9 +160,26 @@ fn without_private(mut unsigned: CanonicalJsonValue) -> CanonicalJsonValue {
 }
 
 fn sync_unsigned<E: Event>(event: &E, now: Option<u64>) -> Option<CanonicalJsonValue> {
-	let unsigned = event.unsigned().map(CanonicalJsonValue::from);
+	sticky_unsigned(parsed_unsigned(event), event, now)
+}
 
-	sticky_unsigned(unsigned, event, now)
+/// Parses an event's `unsigned`, when it can be parsed.
+///
+/// One that cannot is logged and left out, so the event is still served.
+fn parsed_unsigned<E: Event>(event: &E) -> Option<CanonicalJsonValue> {
+	event
+		.unsigned()
+		.map(RawJsonValue::get)
+		.map(from_str)
+		.transpose()
+		.inspect_err(|error| warn_omitted(event, error))
+		.ok()
+		.flatten()
+}
+
+// A remote event can cause this on demand, with nothing for an operator to fix.
+fn warn_omitted<E: Event, Reason: Display>(event: &E, reason: Reason) {
+	debug_warn!(event_id = %event.event_id(), %reason, "Omitting unreadable unsigned data.");
 }
 
 /// Sets MSC4354's remaining sticky time in a copy of `unsigned`, for the event
@@ -254,14 +295,11 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnyTimelineEvent> {
 /// already names a room keeps it.
 fn room_unsigned<E: Event>(event: &E, now: Option<u64>) -> Option<CanonicalJsonValue> {
 	let room_id = event.room_id();
-	let unsigned = event
-		.unsigned()
-		.map(CanonicalJsonValue::from)
-		.map(|unsigned| {
-			ROOM_BUNDLES
-				.iter()
-				.fold(unsigned, |unsigned, path| name_room(unsigned, path, room_id))
-		});
+	let unsigned = parsed_unsigned(event).map(|unsigned| {
+		ROOM_BUNDLES
+			.iter()
+			.fold(unsigned, |unsigned, path| name_room(unsigned, path, room_id))
+	});
 
 	sticky_unsigned(unsigned, event, now)
 }

@@ -18,7 +18,9 @@ use serde_json::{
 };
 use tuwunel_core::Error;
 
-use super::{Content, Count, DELAY_ID, Pdu, Unsigned, into_outgoing_federation};
+use super::{
+	Content, Count, DELAY_ID, Pdu, Unsigned, format::tests::objects, into_outgoing_federation,
+};
 use crate::{
 	Event,
 	event::{STICKY_KEY, STICKY_TTL_KEY, Sticky},
@@ -107,6 +109,25 @@ fn room_formats_name_the_thread_latest_room() {
 	let bare: Raw<AnyTimelineEvent> = message_pdu_with(&json!({ "age": 4 })).to_format();
 
 	assert_eq!(formatted_unsigned(bare.json()), json!({ "age": 4 }));
+}
+
+/// No format of an event panics on unsigned data nested past the parser's limit.
+///
+/// The client formats omit what cannot be parsed. Push rules parse the event
+/// whole, one container deeper, so their form omits it one level sooner.
+#[test]
+fn deep_unsigned_never_panics() {
+	for (levels, served, pushed) in [(126, true, true), (127, true, false), (128, false, false)] {
+		let pdu = message_pdu_with(&objects(levels).into());
+		let sync: Raw<AnySyncTimelineEvent> = pdu.to_format();
+		let room: Raw<AnyTimelineEvent> = pdu.to_format();
+		let push = pdu.to_push_format();
+		let evaluated = serde_json::to_value(&push).expect("push rules parse the event");
+
+		assert_eq!(sync.json().get().contains("unsigned"), served, "sync form at {levels}");
+		assert_eq!(room.json().get().contains("unsigned"), served, "room form at {levels}");
+		assert_eq!(evaluated.get("unsigned").is_some(), pushed, "push form at {levels}");
+	}
 }
 
 fn message_pdu_with(unsigned: &serde_json::Value) -> Pdu {

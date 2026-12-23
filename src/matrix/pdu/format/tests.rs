@@ -150,7 +150,7 @@ fn check_nesting(version: &RoomVersionId, levels: usize, content: CanonicalJsonV
 	Ok(())
 }
 
-fn objects(levels: usize) -> CanonicalJsonValue {
+pub(in crate::pdu) fn objects(levels: usize) -> CanonicalJsonValue {
 	let wrapped = 1..levels;
 
 	wrapped.fold(CanonicalJsonObject::new().into(), |inner, _| {

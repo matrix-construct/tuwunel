@@ -29,6 +29,7 @@ use serde_json::value::RawValue as RawJsonValue;
 use smallvec::SmallVec;
 use tuwunel_core::{Err, Result, err};
 
+pub(crate) use self::format::nests_as_unsigned;
 pub use self::{
 	Count as PduCount, Id as PduId, Pdu as PduEvent, RawId as RawPduId,
 	builder::{Builder, Builder as PduBuilder},
