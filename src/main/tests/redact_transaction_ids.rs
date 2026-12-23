@@ -57,11 +57,15 @@ mod room_event;
 const TOKEN: &str = "redact-transaction-ids-author-token-0";
 const SECOND_TOKEN: &str = "redact-transaction-ids-author-token-1";
 const MEMBER_TOKEN: &str = "redact-transaction-ids-member-token-0";
+const OUTSIDER_TOKEN: &str = "redact-transaction-ids-outsider-token-0";
 
 /// The unsigned key recording the sending device.
 ///
 /// No reply may carry it, not even one to the device it names.
 const SENDER_DEVICE: &str = "org.tuwunel.device_id";
+
+const UNREDACTED: &str = "fi.mau.msc2815.include_unredacted_content";
+const STICKY_MS: &str = "org.matrix.msc4354.sticky_duration_ms";
 
 // The redaction and the later send share this transaction ID on purpose.
 const TXN_ID: &str = "redact";
@@ -132,7 +136,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 async fn readers(services: &Services, base: &str) -> Result {
 	let author_id = register(services, "author", TOKEN).await?;
 
-	register(services, "member", MEMBER_TOKEN).await?;
+	let member_id = register(services, "member", MEMBER_TOKEN).await?;
+
+	register(services, "outsider", OUTSIDER_TOKEN).await?;
 
 	let second_device = NewDevice {
 		access_token: Some(SECOND_TOKEN),
@@ -147,6 +153,7 @@ async fn readers(services: &Services, base: &str) -> Result {
 	let author = Client { services, base, token: TOKEN };
 	let second = Client { services, base, token: SECOND_TOKEN };
 	let member = Client { services, base, token: MEMBER_TOKEN };
+	let outsider = Client { services, base, token: OUTSIDER_TOKEN };
 	let room = author
 		.create_room(&json!({"preset": "public_chat"}))
 		.await?;
@@ -164,6 +171,9 @@ async fn readers(services: &Services, base: &str) -> Result {
 	let redaction = author
 		.redact(&room, &target, "redaction-txn")
 		.await?;
+
+	original_reaches_only_a_moderator(&author, &member, &room, &target).await?;
+	redacted_event_is_unknown_to_an_outsider(&outsider, &room, &target).await?;
 
 	for (event_id, txn) in [(&message, "message-txn"), (&redaction, "redaction-txn")] {
 		let context = format!("rooms/{room}/context/{event_id}");
@@ -223,7 +233,105 @@ async fn readers(services: &Services, base: &str) -> Result {
 	assert!(!text.contains("transaction_id"), "{reply}");
 	assert_unmarked(&reply);
 
-	push_rules_see_no_marker(&author, &member, &room).await
+	push_rules_see_no_marker(&author, &member, &room).await?;
+	ignored_sticky_original_is_refused(&author, &author_id, &member, &member_id, &room).await
+}
+
+/// The retained original of a redacted event reaches only a moderator (MSC2815).
+///
+/// The member shares the room and sees the redacted event, so the redact level
+/// alone separates the two answers.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn original_reaches_only_a_moderator(
+	author: &Client<'_>,
+	member: &Client<'_>,
+	room: &RoomId,
+	target: &EventId,
+) -> Result {
+	let path = format!("rooms/{room}/event/{target}?{UNREDACTED}=true");
+	let original = author.get(&path).await?;
+
+	assert_eq!(original["content"]["body"], "target", "not the original: {original}");
+
+	let response = member.get_url(&member.url(&path)).await?;
+
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+
+	Ok(())
+}
+
+/// A user outside the room is answered as if the redacted event did not exist.
+///
+/// The reply is the one an unknown ID gets, whether or not the request asks for
+/// the original, so neither tells them that the ID names an event.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn redacted_event_is_unknown_to_an_outsider(
+	outsider: &Client<'_>,
+	room: &RoomId,
+	target: &EventId,
+) -> Result {
+	let not_found = async |event: &str, original: bool| {
+		event_not_found(outsider, room, event, original, "M_NOT_FOUND").await
+	};
+
+	let unknown = not_found("$unknown", true).await?;
+
+	for original in [false, true] {
+		let reply = not_found(target.as_str(), original).await?;
+
+		assert_eq!(reply, unknown, "asking for the original: {original}");
+	}
+
+	Ok(())
+}
+
+/// A moderator who ignores a sender is refused the original of their sticky
+/// event.
+///
+/// Only the sticky field brings a custom type under the ignore list (MSC4480),
+/// and redaction drops it, so the redacted event is still served.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn ignored_sticky_original_is_refused(
+	moderator: &Client<'_>,
+	moderator_id: &UserId,
+	sender: &Client<'_>,
+	sender_id: &UserId,
+	room: &RoomId,
+) -> Result {
+	let send = format!("rooms/{room}/send/org.example.custom/sticky-txn?{STICKY_MS}=60000");
+	let sticky = sender.put_event(&send, &json!({})).await?;
+	let ignore_path = format!("user/{moderator_id}/account_data/m.ignored_user_list");
+	let ignored_users = json!({"ignored_users": {sender_id.as_str(): {}}});
+
+	moderator
+		.redact(room, &sticky, "sticky-redaction")
+		.await?;
+
+	moderator
+		.put(&ignore_path, &ignored_users)
+		.await?;
+
+	moderator.event(room, &sticky).await?;
+
+	event_not_found(moderator, room, sticky.as_str(), true, "UK.TIMEDOUT.MSC4406.SENDER_IGNORED")
+		.await
+		.map(drop)
+}
+
+/// Asserts that a request for an event, or for its retained original, is
+/// refused as not found, and returns the refusal.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn event_not_found(
+	client: &Client<'_>,
+	room: &RoomId,
+	event: &str,
+	original: bool,
+	errcode: &str,
+) -> Result<Value> {
+	let path = format!("rooms/{room}/event/{event}?{UNREDACTED}={original}");
+	let response = client.get_url(&client.url(&path)).await?;
+
+	refused(response, StatusCode::NOT_FOUND, errcode).await
 }
 
 fn assert_unmarked(reply: &Value) {

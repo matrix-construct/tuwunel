@@ -40,6 +40,7 @@ use self::{
 		erased_sender_leaves_the_section, forbidden_server_leaves_the_section,
 		sticky_root_bundles_only_seen_replies,
 	},
+	sign::sign,
 	sign_pdu::sign_pdu,
 	sync::joined_room,
 	timeline::timelined,
@@ -100,6 +101,7 @@ const DURATION: &str = "org.matrix.msc4354.sticky_duration_ms";
 const STICKY_KEY: &str = "msc4354_sticky";
 const TTL: &str = "msc4354_sticky_duration_ttl_ms";
 const EXTENSION: &str = "org.matrix.msc4354.sticky_events";
+const UNREDACTED: &str = "fi.mau.msc2815.include_unredacted_content";
 const DURATION_MS: u64 = 600_000;
 const UNSTABLE: &str = "unstable/org.matrix.msc4140/";
 
@@ -907,6 +909,9 @@ async fn lapsed_and_redacted_events_lose_stickiness(
 /// A sticky event refused only by the room's current state is accepted once
 /// that state lets its sender back in, unless it was redacted meanwhile.
 ///
+/// Until then it cannot be fetched by its ID. Nor can an event never evaluated,
+/// even by a moderator asking for its retained original.
+///
 /// Carol's events are built while she is joined and delivered after Alice bans
 /// her; her return is the state change that weighs them again. An ordinary
 /// message in between leaves the state as it was and weighs nothing.
@@ -919,6 +924,8 @@ async fn waits_for_its_sender(&self, room: &RoomId) -> Result {
 
 	let kept = self.signed_sticky(room, "kept").await?;
 	let redacted = self.signed_sticky(room, "redacted").await?;
+	let (held, held_json) = sign(services, carol_id, room, sticky_text("held")?).await?;
+	let held = &held.event_id;
 
 	alice.act_on(room, "ban", carol_id).await?;
 
@@ -936,14 +943,35 @@ async fn waits_for_its_sender(&self, room: &RoomId) -> Result {
 		)?;
 	}
 
-	let fetched = alice
-		.get(&format!("rooms/{room}/event/{}", kept.0))
-		.await?;
+	services
+		.timeline
+		.add_pdu_outlier(held, &held_json);
 
-	require(
-		fetched.get(STICKY_KEY).is_none() && fetched["unsigned"].get(TTL).is_none(),
-		"a withheld event was served as sticky",
-	)?;
+	let state_lock = services.state.mutex.lock(room).await;
+
+	services
+		.retention
+		.save_original_pdu(held, &held_json, &state_lock)
+		.await;
+
+	drop(state_lock);
+
+	let status = async |event: String| {
+		alice
+			.get_url(&alice.url(&format!("rooms/{room}/event/{event}")))
+			.await
+			.map(|response| response.status())
+	};
+
+	let unaccepted = [
+		(kept.0.to_string(), "a withheld event was served by its ID"),
+		(held.to_string(), "an event never weighed was served by its ID"),
+		(format!("{held}?{UNREDACTED}=true"), "an unaccepted event's original was served"),
+	];
+
+	for (event, served) in unaccepted {
+		require(status(event).await? == StatusCode::NOT_FOUND, served)?;
+	}
 
 	let weighed = services
 		.event_handler
