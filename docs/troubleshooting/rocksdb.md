@@ -106,27 +106,25 @@ room.
 
 ## Server restarts endlessly without an error (exit code 132)
 
-The server exits a few seconds into every start without logging an error, and
-Docker or systemd restarts it in a loop. On a new install it can begin as soon
-as the first account is created. Check how the process exits and whether the
-CPU has the `pclmulqdq` instruction:
+The server exits at every start without logging an error, at once or within a
+few seconds, and Docker or systemd restarts it in a loop. On a new install it
+can begin as soon as the first account is created. Check how the process exits:
 
 ```
 docker inspect -f '{{.State.ExitCode}}' <container>
-grep -c pclmulqdq /proc/cpuinfo
 ```
 
 With systemd, `systemctl status tuwunel` shows `status=4/ILL` in place of exit
 code 132.
 
-Exit code 132 (or `status=4/ILL`) together with a count of `0` means the CPU
-cannot run the build you installed. This applies to x86_64 CPUs only. If the
-count is above `0` or the exit code differs, the cause is something else, so
-ask in the Tuwunel support room. The `x86_64-v2` and `x86_64-v3` builds
-compute RocksDB's checksums with that instruction without checking for it
-first, so the process crashes the first time it writes a large enough record.
-Switch to the `x86_64-v1` build of the same version, which runs on any 64-bit
-x86 CPU. For Docker, that is the tag ending in
+Exit code 132 (or `status=4/ILL`) means the process ran an instruction your CPU
+could not execute. It happens when the build you installed needs instructions
+your CPU lacks. This applies to x86_64 CPUs only. If the exit code differs and
+the server prints no error about processor instructions, the cause is something
+else, so ask in the Tuwunel support room.
+
+To fix it, switch to the `x86_64-v1` build of the same version, which runs on
+any 64-bit x86 CPU. For Docker, that is the tag ending in
 `-release-default-x86_64-v1-linux-gnu`, for example (use your own version in
 place of `v2.1.0`):
 
@@ -137,11 +135,37 @@ image: jevolk/tuwunel:v2.1.0-release-default-x86_64-v1-linux-gnu
 If you use `latest` or another tag without a CPU level in its name, change the
 image to the `x86_64-v1` tag instead. For packages and binaries, download the
 release files with `x86_64-v1` in their name.
+[Older CPUs and virtual machines](../deploying/docker.md#older-cpus-and-virtual-machines)
+describes the levels. If the `x86_64-v1` build exits the same way, the cause
+is something else, so ask in the Tuwunel support room.
 
-If the crash happened during the server's very first start, setup did not
-finish: the admin room was never created, and the first account does not
-become an admin. On a new install, start the `x86_64-v1` build with an empty
-database and register again.
+In a virtual machine, you can instead set the machine's CPU type to pass
+through the host CPU, if the host CPU has the instructions.
+
+> [!IMPORTANT]
+> If the crash happened during the server's very first start, setup did not
+> finish. The admin room was never created, and the first account does not
+> become an admin. On a new install, start the `x86_64-v1` build with an empty
+> database and register again.
+
+The `x86_64-v2` and `x86_64-v3` builds need instructions that older and
+low-power CPUs lack, and that a virtual machine can hide. In Tuwunel 2.1.1 and
+earlier, they also use the `pclmulqdq` instruction for RocksDB's checksums
+without checking for it. Those builds can crash on a CPU that otherwise meets
+their level, the first time the server writes a large enough record. To check
+for that case, run:
+
+```
+grep -c pclmulqdq /proc/cpuinfo
+```
+
+A count of `0` means your CPU lacks it.
+
+Releases after 2.1.1 do not use `pclmulqdq`. They also check the CPU when they
+start. If the CPU lacks an instruction, they stop with an error that begins
+`This build uses processor instructions that this CPU does not support` and
+names the missing instructions. Part of the program runs before that check, so
+a build that is too new for the CPU can still exit with code 132 and no error.
 
 ## Database corruption
 

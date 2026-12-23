@@ -24,6 +24,43 @@ OCI images for tuwunel are available in the registries listed below.
 [shield-preview]: https://img.shields.io/docker/image-size/jevolk/tuwunel/preview
 [shield-main]: https://img.shields.io/docker/image-size/jevolk/tuwunel/main
 
+### Older CPUs and virtual machines
+
+This applies to x86_64 machines. Use the `x86_64-v1` image if the server stops
+at startup with an error that begins `This build uses processor instructions
+that this CPU does not support`, or if it restarts in a loop with exit code 132.
+[Server restarts endlessly without an error (exit code 132)](../troubleshooting/rocksdb.md#server-restarts-endlessly-without-an-error-exit-code-132)
+covers both.
+
+The tags in the table above do not name a CPU level, and each one covers more
+than one. Every build also has its own tag, which names the release and the
+level. For example:
+
+```
+docker.io/jevolk/tuwunel:v2.1.0-release-default-x86_64-v1-linux-gnu
+```
+
+Change `v2.1.0` to your version. Use that tag as the image name in your
+`docker run` command or your Compose file, then create the container again. A
+tag like this stays on one release, so change the version in it each time you
+upgrade.
+
+A higher level is faster but needs a newer CPU.
+
+| Level | CPU age | Needs, for example |
+|---|---|---|
+| `x86_64-v1` | Any x86_64 CPU | No extra instructions |
+| `x86_64-v2` | CPUs from about 2009 | SSE4.2 |
+| `x86_64-v3` | CPUs from about 2013 | AVX2 |
+
+The years are a rough guide. Many low-power CPUs lack these instructions even
+when they are newer, and a virtual machine can hide instructions that its host
+CPU has. To see which levels you can use, run the command under
+[Static prebuilt binary](generic.md#static-prebuilt-binary) on the machine that
+runs the container. In a virtual machine, run it in the guest. The command
+checks only one instruction for each level. If the server does not start with the
+highest level it shows, use the next level down.
+
 ### Run
 
 When you have the image you can simply run it with
