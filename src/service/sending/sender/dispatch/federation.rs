@@ -1,10 +1,11 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
 use ruma::{
-	MilliSecondsSinceUnixEpoch, OwnedServerName,
+	CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedServerName,
 	api::federation::transactions::{edu::Edu, send_transaction_message::v1::Request},
 	serde::Raw,
 };
+use serde_json::{Error as JsonError, Result as JsonResult, from_slice, from_str};
 use tuwunel_core::{
 	debug_warn, extract_variant, implement,
 	utils::{IterStream, budget, calculate_hash, future::TryExtExt, stream::WidebandExt},
@@ -17,8 +18,10 @@ use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYT
 /// Send a federation transaction, reporting whether one went out at all.
 ///
 /// Rows that all fail to load leave nothing to send; they still succeed, so
-/// their keys are acknowledged. EDUs past `EDU_BYTES_LIMIT` are left out and
-/// acknowledged the same way.
+/// their keys are acknowledged. An EDU the transaction could not be signed
+/// with is left out and acknowledged the same way, as are EDUs past
+/// `EDU_BYTES_LIMIT`. Kept, it would fail this and every later transaction to
+/// the server.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "federation",
@@ -56,12 +59,17 @@ pub(super) async fn send_events_dest_federation(
 		.collect()
 		.await;
 
+	let unsignable = |error: &JsonError| {
+		debug_warn!(%server, %error, "Dropping an EDU that cannot be signed.");
+	};
+
 	let edus = events
 		.iter()
 		.filter_map(|event| extract_variant!(event, SendingEvent::Edu))
 		.map(EduBuf::as_slice)
-		.map(serde_json::from_slice)
-		.filter_map(Result::ok);
+		.map(from_slice)
+		.filter_map(Result::ok)
+		.filter(|edu| signable(edu).inspect_err(unsignable).is_ok());
 
 	let size = |edu: &Raw<Edu>| edu.json().get().len();
 	let dropped = |edu: &Raw<Edu>| {
@@ -116,4 +124,14 @@ pub(super) async fn send_events_dest_federation(
 	};
 
 	(result, true)
+}
+
+/// Parses an EDU as signing the transaction parses it.
+///
+/// Signing refuses numbers canonical JSON lacks and bounds the nesting of the
+/// whole body, in which an EDU sits two containers deep.
+fn signable(edu: &Raw<Edu>) -> JsonResult<()> {
+	let body: Raw<[[&Raw<Edu>; 1]; 1]> = Raw::new(&[[edu]])?;
+
+	from_str::<[[CanonicalJsonValue; 1]; 1]>(body.json().get()).map(drop)
 }

@@ -669,5 +669,5 @@ where
 
 	request
 		.try_into_http_request::<Vec<u8>>(actual.to_string().as_str(), auth, path)
-		.map_err(|e| err!(BadServerResponse("Invalid destination: {e:?}")))
+		.map_err(|e| err!(BadServerResponse("Failed to build or sign the request: {e:?}")))
 }

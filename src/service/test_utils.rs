@@ -333,6 +333,15 @@ where
 	})
 }
 
+/// Builds an object nesting `levels` containers, counting itself.
+///
+/// The least it builds is an empty object, one container, for zero as for one.
+pub(crate) fn nested(levels: usize) -> JsonValue {
+	let wrapped = 1..levels;
+
+	wrapped.fold(json!({}), |inner, _| once(("n", inner)).collect())
+}
+
 /// Sets the state key of an event built by [`pdu_json`].
 ///
 /// Panics if the event is neither a JSON object nor null.
