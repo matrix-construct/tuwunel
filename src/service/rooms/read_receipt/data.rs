@@ -17,7 +17,7 @@ use tuwunel_core::{
 	trace,
 	utils::{ReadyExt, TryReadyExt, stream::TryIgnore},
 };
-use tuwunel_database::{Deserialized, Interfix, Json, KeyBuf, Map, Txn, serialize_key};
+use tuwunel_database::{Deserialized, Interfix, Json, KeyBuf, Map, SEP, Txn, serialize_key};
 use tuwunel_matrix::pdu::PduCount;
 
 use super::{PrivateRead, ThreadKind};
@@ -45,6 +45,8 @@ type Superseded = SmallVec<[KeyBuf; 1]>;
 /// Announced snapshot rows an announced write replaces: one per thread context
 /// the user has announced, usually one.
 type SyncRows = SmallVec<[KeyBuf; 1]>;
+
+const COUNT_BYTES: usize = size_of::<u64>();
 
 /// One private read marker's key parts and value, `(count, ts millis)`.
 #[derive(Clone, Copy)]
@@ -110,17 +112,8 @@ impl Data {
 		};
 
 		let thread_kind = event_thread_kind(event);
-		// MSC3771: storage key suffix is `user_id || 0xFF || thread_kind` so
-		// each (user, thread-context) tuple lives in its own row. Pre-MSC3771
-		// rows have no kind tail; on an Unthreaded sweep also match the
-		// bare-user-id ending so legacy rows are superseded rather than
-		// orphaned. Kind tails ("main", `$root`) never end in `@user:host`,
-		// so the legacy match cannot collide with thread-aware rows.
-		let suffix = serialize_key((user_id, thread_kind))
-			.expect("failed to serialize receipt key suffix");
-
-		let user_id_bytes = user_id.as_bytes();
-		let legacy_match = thread_kind.is_empty();
+		let context = serialize_key((user_id, thread_kind))
+			.expect("failed to serialize receipt thread context");
 
 		// A bare room-id prefix also matches longer room ids, whose rows sort
 		// below ours in reverse iteration and would be reaped by the sweep.
@@ -133,11 +126,7 @@ impl Data {
 			.rev_stream_from_raw(&last_possible_key)
 			.ignore_err()
 			.ready_take_while(|(key, _)| key.starts_with(room_prefix.as_slice()))
-			.ready_filter_map(|(key, val)| {
-				(key.ends_with(suffix.as_slice())
-					|| (legacy_match && key.ends_with(user_id_bytes)))
-				.then_some((key, val))
-			})
+			.ready_filter(|(key, _)| supersedes(&context, key, &room_prefix))
 			.ready_fold((Superseded::new(), None), |(mut superseded, current), (key, val)| {
 				let current = superseded
 					.is_empty()
@@ -639,6 +628,19 @@ fn event_thread_kind(event: &ReceiptEvent) -> &str {
 		.and_then(|by_user| by_user.values().next())
 		.and_then(|receipt| receipt.thread.as_str())
 		.unwrap_or_default()
+}
+
+/// Whether a receipt for `context` replaces the row stored under `key`.
+///
+/// `context` is a serialized user and thread kind, which end a key after its
+/// room and stream count. A row from before MSC3771 ends at its user, and only
+/// an unthreaded receipt replaces it. The whole field is compared, because a
+/// thread kind or a historical user ID may itself end in another user's ID.
+pub(super) fn supersedes(context: &[u8], key: &[u8], room_prefix: &[u8]) -> bool {
+	key.strip_prefix(room_prefix)
+		.and_then(<[u8]>::split_first_chunk)
+		.and_then(|(_count, rest): (&[u8; COUNT_BYTES], &[u8])| rest.strip_prefix(&[SEP]))
+		.is_some_and(|held| held == context || context.strip_suffix(&[SEP]) == Some(held))
 }
 
 /// First event id named by a stored receipt row.

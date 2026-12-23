@@ -1,21 +1,25 @@
 use std::{collections::BTreeMap, sync::OnceLock};
 
+use futures::StreamExt;
 use ruma::{
 	MilliSecondsSinceUnixEpoch, RoomId, UserId,
 	events::{
 		AnySyncEphemeralRoomEvent,
-		receipt::{ReceiptThread, ReceiptType},
+		receipt::{ReceiptEvent, ReceiptThread, ReceiptType},
 	},
 	owned_event_id,
 	serde::Raw,
+	user_id,
 };
-use serde_json::json;
+use serde_json::{from_value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Interfix, SEP, serialize_to_vec};
 use tuwunel_matrix::pdu::PduCount;
 
 use super::{
-	Marked, PrivateRead, data::position_advances, pack_receipts_fallible, thread_kind_to_receipt,
+	Marked, PrivateRead,
+	data::{position_advances, supersedes},
+	pack_receipts_fallible, thread_kind_to_receipt,
 };
 use crate::test_utils::{fixture, released_after};
 
@@ -27,14 +31,6 @@ const COUNT: u64 = 42;
 fn room() -> &'static RoomId { ROOM.try_into().unwrap() }
 fn user() -> &'static UserId { USER.try_into().unwrap() }
 
-fn legacy_key() -> Vec<u8> {
-	serialize_to_vec((room(), COUNT, user())).expect("serialize legacy key")
-}
-
-fn new_key(kind: &str) -> Vec<u8> {
-	serialize_to_vec((room(), COUNT, user(), kind)).expect("serialize new key")
-}
-
 #[test]
 fn unthreaded_new_key_is_legacy_plus_separator() {
 	let legacy = legacy_key();
@@ -43,6 +39,18 @@ fn unthreaded_new_key_is_legacy_plus_separator() {
 	assert_eq!(&new[..legacy.len()], &*legacy);
 	assert_eq!(new.len(), legacy.len() + 1);
 	assert_eq!(*new.last().unwrap(), SEP);
+}
+
+fn legacy_key() -> Vec<u8> { row_key(COUNT, user(), None) }
+
+fn new_key(kind: &str) -> Vec<u8> { row_key(COUNT, user(), Some(kind)) }
+
+fn row_key(count: u64, user: &UserId, kind: Option<&str>) -> Vec<u8> {
+	match kind {
+		| Some(kind) => serialize_to_vec((room(), count, user, kind)),
+		| None => serialize_to_vec((room(), count, user)),
+	}
+	.expect("serialize receipt key")
 }
 
 #[test]
@@ -66,54 +74,113 @@ fn thread_key_appends_root_after_separator() {
 }
 
 /// Sweep filter behavior under each (stored_kind, sweep_kind) pairing.
-/// Mirrors the `key.ends_with(suffix) || (legacy_match && key.ends_with(user))`
-/// check in `data::readreceipt_update`.
 #[test]
 fn sweep_filter_matrix() {
-	let user_bytes = user().as_bytes();
-	let suffix = |kind: &str| serialize_to_vec((user(), kind)).expect("serialize suffix");
-
-	let matches = |stored: &[u8], sweep_kind: &str| -> bool {
-		let s = suffix(sweep_kind);
-		let legacy_match = sweep_kind.is_empty();
-
-		stored.ends_with(&s) || (legacy_match && stored.ends_with(user_bytes))
-	};
-
 	let legacy = legacy_key();
 	let empty = new_key("");
 	let main = new_key("main");
 	let thread_a = new_key(THREAD_ROOT);
 	let thread_b = new_key("$other_root");
 
-	assert!(matches(&legacy, ""), "Unthreaded sweep catches legacy 3-tuple row");
-	assert!(matches(&empty, ""), "Unthreaded sweep catches own-shape row");
-	assert!(!matches(&main, ""), "Unthreaded sweep skips Main row");
-	assert!(!matches(&thread_a, ""), "Unthreaded sweep skips Thread row");
+	assert!(replaces(&legacy, ""), "Unthreaded sweep catches legacy 3-tuple row");
+	assert!(replaces(&empty, ""), "Unthreaded sweep catches own-shape row");
+	assert!(!replaces(&main, ""), "Unthreaded sweep skips Main row");
+	assert!(!replaces(&thread_a, ""), "Unthreaded sweep skips Thread row");
 
-	assert!(!matches(&legacy, "main"), "Main sweep does not touch legacy row");
-	assert!(!matches(&empty, "main"), "Main sweep does not touch Unthreaded row");
-	assert!(matches(&main, "main"), "Main sweep catches Main row");
-	assert!(!matches(&thread_a, "main"), "Main sweep does not touch Thread row");
+	assert!(!replaces(&legacy, "main"), "Main sweep does not touch legacy row");
+	assert!(!replaces(&empty, "main"), "Main sweep does not touch Unthreaded row");
+	assert!(replaces(&main, "main"), "Main sweep catches Main row");
+	assert!(!replaces(&thread_a, "main"), "Main sweep does not touch Thread row");
 
-	assert!(!matches(&legacy, THREAD_ROOT), "Thread sweep does not touch legacy row");
-	assert!(!matches(&empty, THREAD_ROOT), "Thread sweep does not touch Unthreaded row");
-	assert!(!matches(&main, THREAD_ROOT), "Thread sweep does not touch Main row");
-	assert!(matches(&thread_a, THREAD_ROOT), "Thread sweep catches matching root");
-	assert!(!matches(&thread_b, THREAD_ROOT), "Thread sweep does not touch other root");
+	assert!(!replaces(&legacy, THREAD_ROOT), "Thread sweep does not touch legacy row");
+	assert!(!replaces(&empty, THREAD_ROOT), "Thread sweep does not touch Unthreaded row");
+	assert!(!replaces(&main, THREAD_ROOT), "Thread sweep does not touch Main row");
+	assert!(replaces(&thread_a, THREAD_ROOT), "Thread sweep catches matching root");
+	assert!(!replaces(&thread_b, THREAD_ROOT), "Thread sweep does not touch other root");
 }
 
-/// `user_id` ends with `:example.com`; the bare-user-id `ends_with` check
-/// must not collide with kind tails. Encoded `"main"` and event-id roots
-/// (`$...`) end in different bytes than a server-name suffix.
-#[test]
-fn legacy_match_does_not_collide_with_kind_tails() {
-	let user_bytes = user().as_bytes();
+fn replaces(stored: &[u8], kind: &str) -> bool {
+	let context = serialize_to_vec((user(), kind)).expect("serialize context");
+	let room_prefix = serialize_to_vec((room(), Interfix)).expect("serialize room prefix");
 
-	assert!(!new_key("main").ends_with(user_bytes));
-	assert!(!new_key(THREAD_ROOT).ends_with(user_bytes));
-	assert!(!new_key("").ends_with(user_bytes), "empty kind ends with SEP, not user_id");
-	assert!(legacy_key().ends_with(user_bytes));
+	supersedes(&context, stored, &room_prefix)
+}
+
+/// A receipt replaces only rows of its own user, whatever another row ends in.
+///
+/// A thread kind from another server holds any text and a historical localpart
+/// may hold an `@`, so both can end in this user's ID. A count's bytes can equal
+/// the separator, so the user's own rows are read at the highest one.
+#[test]
+fn another_users_row_is_never_superseded() {
+	let mallory = user_id!("@mallory:remote.example");
+	let eve = user_id!("@eve@user:example.com");
+	let others = [
+		(mallory, Some(USER), ""),
+		(mallory, Some("$x@user:example.com"), ""),
+		(eve, None, ""),
+		(eve, Some(""), ""),
+		(eve, Some("main"), "main"),
+	];
+
+	for (user, stored, kind) in others {
+		assert!(!replaces(&row_key(COUNT, user, stored), kind), "{user} {stored:?}");
+	}
+
+	for (stored, kind) in [(None, ""), (Some(""), ""), (Some("main"), "main")] {
+		assert!(replaces(&row_key(u64::MAX, user(), stored), kind), "{stored:?}");
+	}
+}
+
+/// Another user's receipt in a thread named after a user leaves that user's
+/// receipts alone.
+///
+/// The first of the user's receipts names the same event, so it is refused if
+/// the other row is taken for theirs. The second replaces the first and no
+/// other row.
+#[tokio::test]
+async fn a_thread_named_after_a_user_leaves_their_receipt_alone() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let receipts = &fixture.services.read_receipt;
+	let (alice, mallory) = (user(), user_id!("@mallory:remote.example"));
+	let updates = [
+		(mallory, "$latest", Some(USER)),
+		(alice, "$latest", None),
+		(alice, "$next", None),
+	];
+
+	for (user, event, thread) in updates {
+		let receipt = receipt(user, event, thread)?;
+		let stored = receipts
+			.readreceipt_update(user, room(), &receipt)
+			.await;
+
+		assert!(stored, "{user} at {event}");
+	}
+
+	let rows: Vec<_> = receipts
+		.readreceipts_since(room(), 0, None)
+		.map(|(user, ..)| user.to_owned())
+		.collect()
+		.await;
+
+	assert_eq!(rows, [mallory, alice]);
+
+	Ok(())
+}
+
+fn receipt(user: &UserId, event: &str, thread: Option<&str>) -> Result<ReceiptEvent> {
+	let receipt = match thread {
+		| Some(thread) => json!({ "ts": 1, "thread_id": thread }),
+		| None => json!({ "ts": 1 }),
+	};
+
+	let content = from_value(json!({ event: { "m.read": { user.as_str(): receipt } } }))?;
+
+	Ok(ReceiptEvent { content, room_id: room().to_owned() })
 }
 
 /// Position comparison behind the public receipt gate.
