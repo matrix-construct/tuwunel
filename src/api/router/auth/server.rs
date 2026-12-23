@@ -1,67 +1,58 @@
 use axum::RequestPartsExt;
 use axum_extra::{TypedHeader, headers::Authorization, typed_header::TypedHeaderRejectionReason};
-use http::uri::PathAndQuery;
+use http::{request::Parts, uri::PathAndQuery};
 use ruma::{
-	CanonicalJsonName, CanonicalJsonObject, CanonicalJsonValue,
-	api::federation::authentication::XMatrix,
+	CanonicalJsonName, CanonicalJsonObject, CanonicalJsonValue, ServerName,
+	api::federation::{authentication::XMatrix, discovery::VerifyKey},
+	signatures::{VerificationError, verify_canonical_json_bytes, verify_json},
 };
-use tuwunel_core::{Err, Result, debug_error, err, warn};
+use serde::Serialize;
+use serde_json::to_vec;
+use tuwunel_core::{Err, Result, debug_error, debug_warn, err, warn};
 use tuwunel_service::{
 	Services,
 	server_keys::{PubKeyMap, PubKeys},
 };
 
-use super::{Auth, Request};
+use super::{Auth, Request, transaction::Transaction};
+use crate::router::args::serialize_body;
 
+type Member = (CanonicalJsonName, CanonicalJsonValue);
+type Value = CanonicalJsonValue;
+
+/// The object an X-Matrix signature covers, for a transaction read item by item.
+///
+/// It is signed as canonical JSON, whose keys are sorted, and fields serialize
+/// in the order they are declared: keep that order alphabetical.
+#[derive(Serialize)]
+struct SignedRequest<'a> {
+	content: &'a Transaction<'a>,
+	destination: &'a ServerName,
+	method: &'a str,
+	origin: &'a ServerName,
+	uri: &'a str,
+}
+
+/// Authenticates the server that signed a request.
+///
+/// A body that is present but was not parsed is a transaction holding an item
+/// that cannot be. It is verified whole, then replaced by one without the item.
 pub(super) async fn auth_server(
 	services: &Services,
 	request: &mut Request,
 	body: Option<&CanonicalJsonValue>,
 ) -> Result<Auth> {
-	type Member = (CanonicalJsonName, CanonicalJsonValue);
-	type Object = CanonicalJsonObject;
-	type Value = CanonicalJsonValue;
+	let unparsed = body.is_none() && !request.body.is_empty();
+	let transaction = unparsed
+		.then(|| Transaction::parse(&request.body))
+		.transpose()?;
 
-	let x_matrix = parse_x_matrix(request).await?;
+	let x_matrix = parse_x_matrix(&mut request.parts).await?;
+
 	auth_server_checks(services, &x_matrix)?;
 
 	let destination = services.globals.server_name();
 	let origin = &x_matrix.origin;
-	let signature_uri = request
-		.parts
-		.uri
-		.path_and_query()
-		.map(PathAndQuery::as_str)
-		.unwrap_or("/");
-
-	let signature: [Member; 1] =
-		[(x_matrix.key.as_str().into(), Value::String(x_matrix.sig.to_string()))];
-
-	let signatures: [Member; 1] = [(origin.as_str().into(), Value::Object(signature.into()))];
-
-	let authorization: Object = if let Some(body) = body.cloned() {
-		let authorization: [Member; 6] = [
-			("content".into(), body),
-			("destination".into(), Value::String(destination.into())),
-			("method".into(), Value::String(request.parts.method.as_str().into())),
-			("origin".into(), Value::String(origin.as_str().into())),
-			("signatures".into(), Value::Object(signatures.into())),
-			("uri".into(), Value::String(signature_uri.into())),
-		];
-
-		authorization.into()
-	} else {
-		let authorization: [Member; 5] = [
-			("destination".into(), Value::String(destination.into())),
-			("method".into(), Value::String(request.parts.method.as_str().into())),
-			("origin".into(), Value::String(origin.as_str().into())),
-			("signatures".into(), Value::Object(signatures.into())),
-			("uri".into(), Value::String(signature_uri.into())),
-		];
-
-		authorization.into()
-	};
-
 	let key = services
 		.server_keys
 		.get_verify_key(origin, &x_matrix.key)
@@ -70,9 +61,12 @@ pub(super) async fn auth_server(
 			err!(Request(Forbidden(debug_warn!("Failed to fetch signing keys: {e}"))))
 		})?;
 
-	let keys: PubKeys = [(x_matrix.key.as_str().into(), key.key)].into();
-	let keys: PubKeyMap = [(origin.as_str().into(), keys)].into();
-	if let Err(e) = ruma::signatures::verify_json(&keys, &authorization) {
+	let verified = match transaction.as_ref() {
+		| Some(content) => verify_transaction(request, destination, &x_matrix, &key, content),
+		| None => verify_canonical(request, destination, &x_matrix, key, body),
+	};
+
+	if let Err(e) = verified {
 		debug_error!("Failed to verify federation request from {origin}: {e}");
 		if request.parts.uri.to_string().contains('@') {
 			warn!(
@@ -82,6 +76,16 @@ pub(super) async fn auth_server(
 		}
 
 		return Err!(Request(Forbidden("Failed to verify X-Matrix signatures.")));
+	}
+
+	if let Some(transaction) = transaction {
+		debug_warn!(
+			%origin,
+			dropped = transaction.quoted(),
+			"Transaction is not canonical JSON, so its items were parsed one by one"
+		);
+
+		request.body = serialize_body(&transaction.without_quoted());
 	}
 
 	Ok(Auth {
@@ -105,9 +109,8 @@ fn auth_server_checks(services: &Services, x_matrix: &XMatrix) -> Result {
 		.require_remote_permitted(&x_matrix.origin)
 }
 
-async fn parse_x_matrix(request: &mut Request) -> Result<XMatrix> {
-	let TypedHeader(Authorization(x_matrix)) = request
-		.parts
+async fn parse_x_matrix(parts: &mut Parts) -> Result<XMatrix> {
+	let TypedHeader(Authorization(x_matrix)) = parts
 		.extract::<TypedHeader<Authorization<XMatrix>>>()
 		.await
 		.map_err(|e| {
@@ -121,4 +124,74 @@ async fn parse_x_matrix(request: &mut Request) -> Result<XMatrix> {
 		})?;
 
 	Ok(x_matrix)
+}
+
+/// Verifies the signature over a transaction with items that cannot be parsed.
+///
+/// Those items are covered in the text they came in, so none can be changed,
+/// added or removed. The signature holds if the sender wrote them canonically.
+fn verify_transaction(
+	request: &Request,
+	destination: &ServerName,
+	x_matrix: &XMatrix,
+	key: &VerifyKey,
+	content: &Transaction<'_>,
+) -> Result<(), VerificationError> {
+	let signed = to_vec(&SignedRequest {
+		content,
+		destination,
+		method: request.parts.method.as_str(),
+		origin: &x_matrix.origin,
+		uri: signature_uri(request),
+	})?;
+
+	verify_canonical_json_bytes(
+		&x_matrix.key.algorithm(),
+		key.key.as_bytes(),
+		x_matrix.sig.as_bytes(),
+		&signed,
+	)
+}
+
+/// Verifies the signature over a request whose body, if any, is canonical.
+///
+/// A request with no body is signed without content, so the signed object must
+/// not mention any.
+fn verify_canonical(
+	request: &Request,
+	destination: &ServerName,
+	x_matrix: &XMatrix,
+	key: VerifyKey,
+	body: Option<&CanonicalJsonValue>,
+) -> Result<(), VerificationError> {
+	let origin = x_matrix.origin.as_str();
+	let key_id = x_matrix.key.as_str();
+	let signature: [Member; 1] = [(key_id.into(), Value::String(x_matrix.sig.to_string()))];
+
+	let signatures: [Member; 1] = [(origin.into(), Value::Object(signature.into()))];
+	let content = body.cloned().map(|body| ("content".into(), body));
+
+	let authorization: [Member; 5] = [
+		("destination".into(), Value::String(destination.into())),
+		("method".into(), Value::String(request.parts.method.as_str().into())),
+		("origin".into(), Value::String(origin.into())),
+		("signatures".into(), Value::Object(signatures.into())),
+		("uri".into(), Value::String(signature_uri(request).into())),
+	];
+
+	let authorization: CanonicalJsonObject = authorization.into_iter().chain(content).collect();
+
+	let keys: PubKeys = [(key_id.into(), key.key)].into();
+	let keys: PubKeyMap = [(origin.into(), keys)].into();
+
+	verify_json(&keys, &authorization)
+}
+
+fn signature_uri(request: &Request) -> &str {
+	request
+		.parts
+		.uri
+		.path_and_query()
+		.map(PathAndQuery::as_str)
+		.unwrap_or("/")
 }

@@ -18,8 +18,10 @@ use ruma::{
 			membership::is_joined::unstable::Request as IsJoinedRequest,
 		},
 		error::{DeserializationError, FromHttpRequestError},
+		federation::transactions::send_transaction_message::v1::Request as TransactionRequest,
 	},
 };
+use serde::Serialize;
 use serde_json::{Value as JsonValue, from_slice};
 use tuwunel_core::{
 	Err, Error, Result, err, implement, smallvec::SmallVec, utils::string::EMPTY,
@@ -220,6 +222,8 @@ pub(super) fn record_auth_context(span: &tracing::Span, auth: &Auth) {
 /// POST and DELETE bodies on other routes become objects for UIA.
 /// A server-signed body must be canonical JSON because its signature covers only
 /// the canonical form; only a zero-byte body is authenticated without content.
+/// A transaction that is not canonical comes back absent: authentication parses
+/// each of its items alone and verifies the signature over the whole body.
 pub(super) fn parse_json(
 	request: &Request,
 	route: TypeId,
@@ -246,9 +250,12 @@ pub(super) fn parse_json(
 		| false => request.body.iter().all(u8::is_ascii_whitespace),
 	};
 
+	if signed && !empty && is_transaction(route) {
+		return Ok(None);
+	}
+
 	if !empty {
-		from_slice::<JsonValue>(&request.body)
-			.map_err(|_| err!(Request(NotJson("Request body is not valid JSON."))))?;
+		require_json(&request.body)?;
 
 		if signed {
 			return Err!(Request(BadJson("Request body is not canonical JSON.")));
@@ -261,6 +268,13 @@ pub(super) fn parse_json(
 	Ok(empty_object)
 }
 
+/// Refuses a body that is not JSON, whether or not it is canonical.
+pub(super) fn require_json(body: &[u8]) -> Result {
+	from_slice(body)
+		.map(|_: JsonValue| ())
+		.map_err(|_| err!(Request(NotJson("Request body is not valid JSON."))))
+}
+
 /// Identifies the routes whose request body is an uploaded file, not JSON.
 ///
 /// These are the media uploads the specification exempts from JSON request
@@ -269,6 +283,8 @@ pub(super) fn parse_json(
 fn takes_raw_body(route: TypeId) -> bool {
 	route == TypeId::of::<UploadRequest>() || route == TypeId::of::<AsyncUploadRequest>()
 }
+
+fn is_transaction(route: TypeId) -> bool { route == TypeId::of::<TransactionRequest>() }
 
 /// Authenticates a request while retaining the headers consumed by extraction.
 ///
@@ -377,8 +393,10 @@ fn restore_body(
 
 /// Serializes a canonical body directly into the HTTP byte buffer.
 ///
-/// Canonical JSON values are always serializable, including restored UIA bodies.
-pub(super) fn serialize_body(json_body: &CanonicalJsonValue) -> Bytes {
+/// Canonical JSON values are always serializable, including restored UIA bodies
+/// and a transaction whose bad items were dropped. The caller passes nothing
+/// else: a value that cannot be serialized panics.
+pub(super) fn serialize_body<T: Serialize>(json_body: &T) -> Bytes {
 	let mut buf = BytesMut::new().writer();
 
 	serde_json::to_writer(&mut buf, json_body).expect("value serialization can't fail");
@@ -430,7 +448,7 @@ mod tests {
 	use http::{Method, Request as HttpRequest, StatusCode};
 	use ruma::{CanonicalJsonValue, api::error::ErrorKind};
 
-	use super::{Request, Scheme, parse_json};
+	use super::{Request, Scheme, TransactionRequest, parse_json};
 	use crate::router::request::{PathParams, QueryParams};
 
 	#[test]
@@ -445,6 +463,25 @@ mod tests {
 				assert_eq!(error.kind(), ErrorKind::BadJson);
 			}
 		}
+	}
+
+	#[test]
+	fn only_a_transaction_is_left_unparsed() {
+		let transaction = TypeId::of::<TransactionRequest>();
+		let scheme = Scheme::ServerSignatures;
+		let fraction = request(Method::PUT, r#"{"pdus":[0.5]}"#);
+		let canonical = request(Method::PUT, r#"{"pdus":[]}"#);
+
+		assert_eq!(parse_json(&fraction, transaction, scheme).unwrap(), None);
+		assert!(
+			parse_json(&canonical, transaction, scheme)
+				.unwrap()
+				.is_some()
+		);
+
+		let error = parse_json(&fraction, TypeId::of::<()>(), scheme).unwrap_err();
+
+		assert_eq!(error.kind(), ErrorKind::BadJson);
 	}
 
 	#[test]

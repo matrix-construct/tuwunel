@@ -4,6 +4,7 @@ mod dispatch;
 #[cfg(feature = "jwt_login")]
 pub(crate) mod jwt;
 mod server;
+mod transaction;
 mod uiaa;
 
 use std::{any::TypeId, fmt::Debug, time::SystemTime};
