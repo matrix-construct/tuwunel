@@ -1,7 +1,7 @@
 use axum::extract::State;
 use futures::{FutureExt, StreamExt, pin_mut};
 use ruma::{
-	UserId,
+	OwnedUserId, UserId,
 	api::client::user_directory::search_users::v3::{Request, Response, User},
 	events::room::join_rules::JoinRule,
 };
@@ -10,7 +10,7 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, FutureBoolExt,
 		math::usize_from_ruma_bounded,
-		stream::{BroadbandExt, ReadyExt, WidebandExt},
+		stream::{BroadbandExt, IterStream, ReadyExt, WidebandExt},
 	},
 };
 use tuwunel_service::Services;
@@ -27,6 +27,9 @@ const LIMIT_DEFAULT: usize = 10;
 /// share a room with the sender unless `directory.users.show_all_local` is
 /// enabled. Hides appservice senders and users in exclusive appservice user
 /// namespaces unless `directory.users.show_appservice` is enabled.
+///
+/// The user whose full ID or local name is the search term comes first, and the
+/// rest follow in user ID order.
 pub(crate) async fn search_users_route(
 	State(services): State<crate::State>,
 	body: Ruma<Request>,
@@ -35,9 +38,17 @@ pub(crate) async fn search_users_route(
 	let limit = usize_from_ruma_bounded(body.limit, LIMIT_DEFAULT, LIMIT_MAX);
 
 	let search_term = body.search_term.to_lowercase();
-	let users = services
+	let exact = exact_match(&services, &search_term).await;
+	let exact = exact.as_deref();
+	let others = services
 		.users
 		.stream()
+		.ready_filter(|&user_id| Some(user_id) != exact);
+
+	let users = exact
+		.into_iter()
+		.stream()
+		.chain(others)
 		.ready_filter(|&user_id| user_id != sender_user)
 		.map(ToOwned::to_owned)
 		.wide_filter_map(async |user_id| {
@@ -62,6 +73,23 @@ pub(crate) async fn search_users_route(
 	let limited = users.next().await.is_some();
 
 	Ok(Response { results, limited })
+}
+
+/// Finds the account a search term names, by full user ID or by local name on
+/// this server.
+///
+/// If the account is missing or its lookup fails, the scan alone serves the
+/// search.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn exact_match(services: &Services, search_term: &str) -> Option<OwnedUserId> {
+	let server_name = services.globals.server_name();
+	let user_id = UserId::parse_with_server_name(search_term, server_name).ok()?;
+
+	services
+		.users
+		.exists(&user_id)
+		.await
+		.then_some(user_id)
 }
 
 fn matches_term(user_id: &UserId, display_name: Option<&str>, search_term: &str) -> bool {

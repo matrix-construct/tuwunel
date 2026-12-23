@@ -21,6 +21,10 @@ const HUMAN: &str = "@directory_human:localhost";
 const AGENT: &str = "@directory_agent:localhost";
 const SENDER: &str = "@directory_sender:localhost";
 
+const FIRST: &str = "@aa_mike:localhost";
+const SECOND: &str = "@ab_mike:localhost";
+const MIKE: &str = "@mike:localhost";
+
 /// One visibility case for the prefix search.
 ///
 /// The two knobs set the server config; `visible` and `visible_shared` list
@@ -73,6 +77,42 @@ const CASES: [Case; 4] = [
 /// once per process.
 #[test]
 fn appservice_users_follow_the_directory_knob() -> Result { CASES.iter().try_for_each(run_case) }
+
+/// Serves the user a search term names ahead of users who sort before them.
+///
+/// `limited` counts that user once, so a page they fill alone is complete.
+#[test]
+fn exact_match_leads_the_page() -> Result {
+	let options = ["logging.enable=false", "directory.users.show_all_local=true"];
+
+	boot("user-directory-exact", options, async |services, base| {
+		register(services, "searcher", SEARCHER_TOKEN).await?;
+
+		for user in [FIRST, SECOND, MIKE] {
+			services
+				.users
+				.create(user.try_into()?, None, None)
+				.await?;
+		}
+
+		let client = Client { services, base, token: SEARCHER_TOKEN };
+		let cases = [
+			("mike", 1, &[MIKE][..], true),
+			("mike", 3, &[MIKE, FIRST, SECOND], false),
+			(MIKE, 1, &[MIKE], false),
+			("MIKE", 1, &[MIKE], true),
+		];
+
+		for (term, limit, expected, limited) in cases {
+			let (users, cut) = search(&client, term, limit).await?;
+
+			assert_eq!(users, expected, "{term} at {limit}");
+			assert_eq!(cut, limited, "{term} at {limit}");
+		}
+
+		Ok(())
+	})
+}
 
 fn run_case(case: &Case) -> Result {
 	let name = case.name;
@@ -130,6 +170,7 @@ async fn exercise(services: &Services, base: &str, case: &Case) -> Result {
 	let client = Client { services, base, token: SEARCHER_TOKEN };
 
 	assert_visible(&client, "directory_", case.visible).await?;
+	assert_visible_by_id(&client, case.visible).await?;
 	assert_visible(&client, "no-matching-account", &[]).await?;
 	assert_visible(&client, searcher.as_str(), &[]).await?;
 
@@ -143,6 +184,7 @@ async fn exercise(services: &Services, base: &str, case: &Case) -> Result {
 		.await?;
 
 	assert_visible(&client, "directory_", case.visible_shared).await?;
+	assert_visible_by_id(&client, case.visible_shared).await?;
 	assert_exclusive(services, agent, "lost the agent's exclusive namespace").await
 }
 
@@ -157,27 +199,57 @@ async fn assert_exclusive(services: &Services, agent: &UserId, failure: &str) ->
 		.ok_or_else(|| err!("{failure}"))
 }
 
+/// Checks that a search for the agent's or the human's full ID finds them only
+/// where `visible` lists them.
+///
+/// An exact match is served ahead of the scan, and must pass the same
+/// visibility rules.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_visible_by_id(client: &Client<'_>, visible: &[&str]) -> Result {
+	for user in [AGENT, HUMAN] {
+		let expected = visible.contains(&user).then_some(user);
+
+		assert_visible(client, user, expected.as_slice()).await?;
+	}
+
+	Ok(())
+}
+
 async fn assert_visible(client: &Client<'_>, term: &str, expected: &[&str]) -> Result {
-	let body = client
-		.post("user_directory/search", &json!({"search_term": term, "limit": 100}))
-		.await?;
-
-	let results = body["results"]
-		.as_array()
-		.ok_or_else(|| err!("search for {term} omitted results"))?;
-
-	let users: Vec<_> = results
-		.iter()
-		.map(|user| field(user, "user_id"))
-		.process_results(|users| users.sorted_unstable().collect())?;
+	let (users, limited) = search(client, term, 100).await?;
+	let users: Vec<_> = users.iter().sorted_unstable().collect();
 
 	if users != expected {
 		return Err!("search for {term} returned {users:?}, expected {expected:?}");
 	}
 
-	if body["limited"] != false {
+	if limited {
 		return Err!("search for {term} reported limited results");
 	}
 
 	Ok(())
+}
+
+/// Searches the directory for the users found and whether more were left out.
+///
+/// The users keep the order they were served in, since the exact match comes
+/// first and a sorted list would hide its place.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn search(client: &Client<'_>, term: &str, limit: u64) -> Result<(Vec<String>, bool)> {
+	let body = client
+		.post("user_directory/search", &json!({"search_term": term, "limit": limit}))
+		.await?;
+
+	let users = body["results"]
+		.as_array()
+		.ok_or_else(|| err!("search for {term} omitted results"))?
+		.iter()
+		.map(|user| field(user, "user_id").map(ToOwned::to_owned))
+		.try_collect()?;
+
+	let limited = body["limited"]
+		.as_bool()
+		.ok_or_else(|| err!("search for {term} omitted limited"))?;
+
+	Ok((users, limited))
 }
