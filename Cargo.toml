@@ -420,6 +420,7 @@ features = [
     "unstable-msc4380",
     "unstable-msc4383",
     "unstable-msc4388",
+    "unstable-msc4406", # M_SENDER_IGNORED
     "unstable-msc4429", # profile updates for legacy sync
     "unstable-msc4437",
     "unstable-msc4439",

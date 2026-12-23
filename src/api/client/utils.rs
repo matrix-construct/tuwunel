@@ -10,7 +10,7 @@ use ruma::{
 use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 use tuwunel_core::{
-	Err, Result, err,
+	Err, Error, Result, err,
 	utils::{string::str_from_bytes, time::millis},
 	warn,
 };
@@ -21,7 +21,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
 
-use crate::Ruma;
+use crate::{Ruma, message::is_ignored_pdu};
 
 pub(crate) fn normalize_profile_fields(mut filter: FilterDefinition) -> FilterDefinition {
 	filter.profile_fields.ids.sort_unstable();
@@ -54,6 +54,36 @@ pub(crate) async fn is_self_redaction(
 		.get_pdu(event_id)
 		.await
 		.is_ok_and(|target| target.sender() == user_id)
+}
+
+/// Refuses an event requested by its ID when it is kept from `user_id`.
+///
+/// MSC4406's error names the sender only when the requester ignores them. An
+/// event kept back for another reason (its sender's server, its type) reads as
+/// absent.
+pub(crate) async fn check_ignored_pdu<Pdu>(
+	services: &Services,
+	event: &Pdu,
+	user_id: &UserId,
+) -> Result
+where
+	Pdu: Event,
+{
+	if !is_ignored_pdu(services, event, user_id).await {
+		return Ok(());
+	}
+
+	let sender = event.sender();
+
+	if !services
+		.users
+		.user_is_ignored(sender, user_id)
+		.await
+	{
+		return Err!(Request(NotFound("Event not found.")));
+	}
+
+	Err(Error::sender_ignored(sender))
 }
 
 /// Whether events from `sender` are kept from `user_id`, because the sender's

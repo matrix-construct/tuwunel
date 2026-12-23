@@ -19,7 +19,7 @@ use ruma::{
 	events::{TimelineEventType, relation::RelationType},
 };
 use tuwunel_core::{
-	Err, Result, at, err,
+	Result, at, err,
 	utils::{
 		extended,
 		math::usize_from_ruma_bounded,
@@ -34,7 +34,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{Services, rooms::pdu_metadata::RequesterQuery};
 
-use crate::{RumaInline, is_ignored_pdu};
+use crate::{RumaInline, utils::check_ignored_pdu};
 
 /// The next level's targets and the events retained so far in a recursive walk.
 type Level = (Vec<PduCount>, Vec<(PduCount, Pdu)>);
@@ -183,13 +183,7 @@ async fn paginate_relations_with_filter(
 			.await
 			.ok_or_else(|| err!(Request(NotFound("Event not found."))))?;
 
-		if is_ignored_pdu(services, &parent, sender_user).await {
-			return Err!(HttpJson(NOT_FOUND, {
-				"errcode": "M_SENDER_IGNORED",
-				"error": "You have ignored the user that sent this event",
-				"sender": parent.sender().as_str(),
-			}));
-		}
+		check_ignored_pdu(services, &parent, sender_user).await?;
 
 		(target, access)
 	};

@@ -8,14 +8,14 @@
 use std::iter::once;
 
 use reqwest::StatusCode;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 use tuwunel_core::{
 	Result,
 	ruma::{CanonicalJsonObject, CanonicalJsonValue, EventId, UserId, event_id},
 };
 use tuwunel_service::Services;
 
-use super::{Client, chunk_ids, find, refused, room_with_history};
+use super::{Client, SENDER_IGNORED, chunk_ids, find, refused, room_with_history};
 
 /// The parent's own visibility decides, under the history visibility it was
 /// sent with.
@@ -28,6 +28,7 @@ use super::{Client, chunk_ids, find, refused, room_with_history};
 pub(super) async fn requester_visibility(
 	reader: &Client<'_>,
 	ignored: &Client<'_>,
+	ignored_id: &UserId,
 	visible: &Client<'_>,
 	stranger: &Client<'_>,
 ) -> Result {
@@ -108,21 +109,9 @@ pub(super) async fn requester_visibility(
 		.try_relations(&joined, &late_ignored, "")
 		.await?;
 
-	assert_eq!(late_ignored.status(), not_found, "a readable ignored parent was served");
+	let late_ignored = refused(late_ignored, not_found, SENDER_IGNORED).await?;
 
-	let late_ignored: Value = late_ignored.json().await?;
-	let errcode = late_ignored["errcode"]
-		.as_str()
-		.unwrap_or_default();
-
-	let error = late_ignored["error"].as_str().unwrap_or_default();
-
-	// An M_UNKNOWN response can carry the MSC4406 code in its message.
-	assert!(
-		matches!(errcode, "M_SENDER_IGNORED" | "UK.TIMEDOUT.MSC4406.SENDER_IGNORED")
-			|| (errcode == "M_UNKNOWN" && error.contains("M_SENDER_IGNORED")),
-		"a readable ignored parent was not refused as ignored: {late_ignored}"
-	);
+	assert_eq!(late_ignored["sender"], ignored_id.as_str(), "the refusal named another sender");
 
 	let served = stranger.relations(&opened, &readable, "").await?;
 

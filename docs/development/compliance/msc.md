@@ -426,7 +426,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4420 | 🟥 ● | 0/0 | Duplicate one-time key error response for /keys/upload | add_one_time_key silently overwrites; no M_DUPLICATE_ONE_TIME_KEY emitted. |
 | MSC4417 | 🟥 ● | 0/0 | URL Previews via Appservices | client preview_url exists; no appservice fan-out or namespace check. |
 | MSC4416 | 🟥 ● | 0/0 | Optionally requiring policy server signatures in a room | depends on MSC4284; no policy-server signature checks anywhere. |
-| MSC4406 | 🟨 ● | 50/55 | `M_SENDER_IGNORED` error code | src/api/client/{room/event.rs:74,context.rs:86,relations.rs:175}; M_SENDER_IG... |
+| MSC4406 | 🟨 ● | 40/70 | `M_SENDER_IGNORED` error code | UK.TIMEDOUT.MSC4406.SENDER_IGNORED with sender on /event,/context,/relations |
 | MSC4401 | 🟥 ◐ | 0/0 | Publishing client capabilities via profiles | generic profile keys exist; logout cleanup of client_capability missing. |
 | MSC4397 | ✅ ● | 100/100 | Tags as Spaces | global account-data passthrough (2026-06-22 ruling); m.tag_space round-trips |
 | MSC4396 | 🟥 ● | 0/0 | Inline linked media | no multipart/mixed event-with-media; no m.media mixin or M_GONE wired. |

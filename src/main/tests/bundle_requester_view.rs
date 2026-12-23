@@ -17,6 +17,7 @@ use self::{
 	fixture::boot,
 	refused::refused,
 	relations_parent::{membership_visibility, requester_visibility, unfolded_view},
+	sender_ignored::refusals as sender_ignored_refusals,
 	sync::joined_room,
 };
 
@@ -54,6 +55,9 @@ mod relations_parent;
 #[path = "client/room_event.rs"]
 mod room_event;
 
+#[path = "bundle_requester_view/sender_ignored.rs"]
+mod sender_ignored;
+
 #[path = "client/state.rs"]
 mod state;
 
@@ -72,6 +76,12 @@ const VISIBLE_TOKEN: &str = "bundle-requester-view-visible-token";
 const LEAVER_TOKEN: &str = "bundle-requester-view-leaver-token";
 const REJOINER_TOKEN: &str = "bundle-requester-view-rejoiner-token";
 const ERASED_TOKEN: &str = "bundle-requester-view-erased-token";
+
+/// MSC4406's unstable errcode for an ignored sender's event.
+///
+/// It is written out rather than taken from ruma, so the wire spelling is
+/// pinned by this test.
+const SENDER_IGNORED: &str = "UK.TIMEDOUT.MSC4406.SENDER_IGNORED";
 
 /// The summary search limit the budget roots are built around.
 ///
@@ -107,7 +117,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	relations_view(&reader, &ignored, &visible).await?;
 	relations_recursion(&visible).await?;
-	requester_visibility(&reader, &ignored, &visible, &leaver).await?;
+	requester_visibility(&reader, &ignored, &ignored_id, &visible, &leaver).await?;
+	sender_ignored_refusals(&reader, &ignored, &ignored_id, &visible).await?;
 	membership_visibility(&visible, &leaver, &leaver_id).await?;
 	unfolded_view(&visible, &erased, &erased_id, &leaver).await?;
 	thread_views(&reader, &reader_id, &ignored, &visible).await?;

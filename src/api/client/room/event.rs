@@ -8,7 +8,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, Pdu};
 
-use crate::{RumaInline, is_ignored_pdu, with_membership};
+use crate::{RumaInline, utils::check_ignored_pdu, with_membership};
 
 /// # `GET /_matrix/client/r0/rooms/{roomId}/event/{eventId}`
 ///
@@ -75,13 +75,7 @@ pub(crate) async fn get_room_event_route(
 		return Err!(Request(NotFound("Event not found.")));
 	}
 
-	if is_ignored_pdu(&services, &event, sender_user).await {
-		return Err!(HttpJson(NOT_FOUND, {
-			"errcode": "M_SENDER_IGNORED",
-			"error": "You have ignored the user that sent this event",
-			"sender": event.sender().as_str(),
-		}));
-	}
+	check_ignored_pdu(&services, &event, sender_user).await?;
 
 	debug_assert!(event.event_id() == event_id, "Fetched PDU must match requested");
 

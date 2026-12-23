@@ -34,12 +34,12 @@ use tuwunel_service::{
 };
 
 use crate::{
-	RumaInline, is_ignored_pdu,
+	RumaInline,
 	message::{
 		add_membership_unsigned, event_filter, event_filters, ignored_filter,
 		lazy_loading_witness, related_by_filter, with_membership,
 	},
-	utils::{bundled, context_tokens},
+	utils::{bundled, check_ignored_pdu, context_tokens},
 };
 
 const LIMIT_MAX: usize = 100;
@@ -317,12 +317,8 @@ async fn resolve_base_event(
 		return Err!(Request(NotFound("Event not found.")));
 	}
 
-	if !bypass_visibility && is_ignored_pdu(services, &base_pdu, sender_user).await {
-		return Err!(HttpJson(NOT_FOUND, {
-			"errcode": "M_SENDER_IGNORED",
-			"error": "You have ignored the user that sent this event",
-			"sender": base_pdu.sender().as_str(),
-		}));
+	if !bypass_visibility {
+		check_ignored_pdu(services, &base_pdu, sender_user).await?;
 	}
 
 	Ok((base_id, base_pdu.without_private_unless_sender(Some(requester))))

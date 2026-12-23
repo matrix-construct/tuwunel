@@ -22,8 +22,12 @@ use std::{
 
 // Aliased so the qualified spellings stay clean under unused_qualifications.
 use http::StatusCode as HttpStatusCode;
-use ruma::api::error::{
-	ErrorKind as MatrixErrorKind, LimitExceededErrorData, RetryAfter, UnknownTokenErrorData,
+use ruma::{
+	UserId,
+	api::error::{
+		ErrorKind as MatrixErrorKind, LimitExceededErrorData, RetryAfter, SenderIgnoredErrorData,
+		UnknownTokenErrorData,
+	},
 };
 
 use self::response::ruma_error_kind;
@@ -711,6 +715,21 @@ impl Error {
 	pub fn is_interrupted(&self) -> bool {
 		matches!(self, Self::Io(error) if error.kind() == IoErrorKind::Interrupted)
 	}
+}
+
+/// Constructs MSC4406's error refusing an event whose sender the requester
+/// ignores.
+///
+/// The error names the sender and carries a 404, the status of an event the
+/// requester may not see.
+#[implement(Error)]
+#[must_use]
+pub fn sender_ignored(sender: &UserId) -> Self {
+	let data = SenderIgnoredErrorData::with_sender(sender.to_owned());
+	let kind = MatrixErrorKind::SenderIgnored(data);
+	let message = "You have ignored the user that sent this event";
+
+	Self::Request(kind, message.into(), HttpStatusCode::NOT_FOUND)
 }
 
 /// Returns the Matrix error kind this error was built or received with.
