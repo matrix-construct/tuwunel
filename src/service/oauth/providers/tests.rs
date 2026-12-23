@@ -51,6 +51,44 @@ async fn a_brand_resolves_among_configured_providers() -> Result {
 	Ok(())
 }
 
+/// Only a provider on github.com reads its users from GitHub's API.
+///
+/// Another host under the brand is asked itself, so access tokens stay with the
+/// host that issued them.
+#[tokio::test]
+async fn github_api_answers_only_github_com() -> Result {
+	let rows = [
+		("implied", "github", None),
+		("named", "github", Some("https://github.com/login/oauth")),
+		("private", "github", Some("https://ghe.example/login/oauth")),
+	];
+
+	let Some(fixture) = with_providers(rows).await? else {
+		return Ok(());
+	};
+
+	let providers = &fixture.services.oauth.providers;
+	let endpoints = async |id| {
+		providers.get(id).await.map(|provider| {
+			[provider.userinfo_url, provider.token_url]
+				.map(|url| url.expect("configured endpoint").to_string())
+		})
+	};
+
+	let public = ["https://api.github.com/user", "https://github.com/login/oauth/access_token"];
+
+	let private = [
+		"https://ghe.example/login/oauth/userinfo",
+		"https://ghe.example/login/oauth/access_token",
+	];
+
+	assert_eq!(endpoints("implied").await?, public, "no issuer configured");
+	assert_eq!(endpoints("named").await?, public, "github.com configured");
+	assert_eq!(endpoints("private").await?, private, "another host configured");
+
+	Ok(())
+}
+
 /// Builds services with a provider for each row.
 ///
 /// Discovery is turned off, so configuring a provider sends no request and every

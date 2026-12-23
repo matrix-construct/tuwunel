@@ -224,10 +224,7 @@ async fn configure(&self, mut provider: Provider) -> Result<Provider> {
 			.and_then(JsonValue::as_str)
 			.map(Url::parse)
 			.transpose()?
-			.or_else(|| match provider.brand.as_str() {
-				| "github" => "https://api.github.com/user".try_into().ok(),
-				| _ => make_url(&provider, "userinfo").ok(),
-			})
+			.or_else(|| default_userinfo_url(&provider))
 			.map(|url| provider.userinfo_url.replace(url));
 	}
 
@@ -260,10 +257,31 @@ async fn configure(&self, mut provider: Provider) -> Result<Provider> {
 	Ok(provider)
 }
 
+/// The userinfo endpoint of a provider that names none.
+///
+/// GitHub's API has a host of its own, which answers only for github.com. Any
+/// other issuer under that brand is asked at its own path, as every other brand
+/// is.
+fn default_userinfo_url(provider: &Provider) -> Option<Url> {
+	match provider.brand.as_str() {
+		| "github" if is_public_github(provider) => "https://api.github.com/user".try_into().ok(),
+		| _ => make_url(provider, "userinfo").ok(),
+	}
+}
+
+fn is_public_github(provider: &Provider) -> bool {
+	provider
+		.issuer_url
+		.as_ref()
+		.and_then(Url::host_str)
+		.is_some_and(|host| host == "github.com")
+}
+
 /// The discovery document a provider's endpoints are read from.
 ///
 /// With discovery turned off this is empty, so every endpoint comes from its
-/// configured override or its default path under the issuer.
+/// configured override or its default, which is a path under the issuer except
+/// for public GitHub's userinfo.
 #[implement(Providers)]
 async fn discovered(&self, provider: &Provider) -> Result<Discovery> {
 	if !provider.discovery {
