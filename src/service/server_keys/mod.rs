@@ -15,18 +15,12 @@ mod verify;
 
 use std::{collections::BTreeMap, mem::take, sync::Arc, time::Duration};
 
-use futures::StreamExt;
 use ruma::{
-	CanonicalJsonObject, MilliSecondsSinceUnixEpoch, OwnedServerSigningKeyId, ServerName,
-	ServerSigningKeyId,
+	MilliSecondsSinceUnixEpoch, OwnedServerSigningKeyId, ServerName, ServerSigningKeyId,
 	api::federation::discovery::{ServerSigningKeys, VerifyKey},
-	room_version_rules::RoomVersionRules,
 	signatures::{Ed25519KeyPair, PublicKeyMap, PublicKeySet},
 };
-use tuwunel_core::{
-	Result, implement,
-	utils::{IterStream, timepoint_from_now},
-};
+use tuwunel_core::{Result, implement, utils::timepoint_from_now};
 use tuwunel_database::{Deserialized, Json, Map};
 
 /// Manages the local signing identity and cached remote verification keys.
@@ -144,30 +138,6 @@ async fn add_signing_keys(&self, new_keys: ServerSigningKeys) {
 	self.db
 		.server_signingkeys
 		.raw_put(origin, Json(&keys));
-}
-
-/// Checks whether every signature key required by an event is held locally.
-///
-/// Invalid signature metadata, database errors, and malformed stored key data
-/// all produce `false`; this method never fetches missing keys.
-#[implement(Service)]
-pub async fn required_keys_exist(
-	&self,
-	object: &CanonicalJsonObject,
-	rules: &RoomVersionRules,
-) -> bool {
-	use ruma::signatures::required_keys;
-
-	let Ok(required_keys) = required_keys(object, &rules.signatures) else {
-		return false;
-	};
-
-	required_keys
-		.iter()
-		.flat_map(|(server, key_ids)| key_ids.iter().map(move |key_id| (server, key_id)))
-		.stream()
-		.all(|(server, key_id)| self.verify_key_exists(server, key_id))
-		.await
 }
 
 /// Checks whether a server's current or retired verify key is held locally.

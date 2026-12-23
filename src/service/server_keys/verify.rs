@@ -12,37 +12,38 @@ use ruma::{
 	signatures::{Verified, required_server_signatures_to_verify_event, verify_event},
 };
 use serde_json::value::RawValue as RawJsonValue;
-use tuwunel_core::{Err, Result, err, implement};
+use tuwunel_core::{Result, err, implement};
 use tuwunel_matrix::{event::gen_event_id_canonical_json, pdu::check_size, room_version};
+
+use super::PubKeyMap;
 
 /// An event's derived ID, its stored form, and how it verified.
 ///
 /// The stored form of a [`Verified::Signatures`] event is its redaction.
 type Validated = (OwnedEventId, CanonicalJsonObject, Verified);
 
-/// Where verification takes the keys a hash-failing event's redacted form
-/// needs beyond those of its received form.
+/// Where verification takes the keys an event is signed with.
 ///
-/// The validator using only stored keys runs after its callers acquired every
-/// key their events carry in one batch, so a key still missing there fails the
-/// event rather than being fetched for it alone.
+/// The validator using only stored keys runs after its callers tried to acquire
+/// every key their events are signed with, in one batch. A key still missing
+/// there is not fetched again for each event signed with it.
 #[derive(Clone, Copy)]
 enum Keys {
 	/// Loaded from local storage, or fetched when absent.
 	Fetched,
 
-	/// Loaded from local storage only; an absent key fails verification.
+	/// Loaded from local storage only; a signature by an absent key is skipped.
 	Stored,
 }
 
 /// Derives and checks an event using only keys already in local storage.
 ///
-/// The method rejects the event before verification when any required key is
-/// absent, and a hash-failing event when its redacted form needs a signature
-/// whose key is absent (see [`Self::verify_event`]). The stored form drops the
-/// sender's `unsigned` data and is redacted when the content hash does not
-/// match, as for any other received event; newer room versions then receive
-/// the derived `event_id`.
+/// A signature by a key not held here is skipped, so every server whose
+/// signature the event needs must also have signed it with a key that is held.
+/// A hash-failing event must satisfy this in its redacted form too (see
+/// [`Self::verify_event`]). The stored form drops the sender's `unsigned` data
+/// and is redacted when the content hash does not match, as for any other
+/// received event; newer room versions then receive the derived `event_id`.
 #[implement(super::Service)]
 pub async fn validate_and_add_event_id_no_fetch(
 	&self,
@@ -52,15 +53,6 @@ pub async fn validate_and_add_event_id_no_fetch(
 	let (event_id, value) = gen_event_id_canonical_json(pdu, room_version_id)?;
 	check_size(&value)?;
 	let room_version_rules = room_version::rules(room_version_id)?;
-
-	if !self
-		.required_keys_exist(&value, &room_version_rules)
-		.await
-	{
-		return Err!(BadServerResponse(debug_warn!(
-			"Event {event_id} cannot be verified: missing keys."
-		)));
-	}
 
 	let verified = self
 		.verify_event_with(&value, &room_version_rules, Keys::Stored)
@@ -102,7 +94,7 @@ async fn verify_event_with(
 	keys: Keys,
 ) -> Result<Verified> {
 	let event_keys = self
-		.get_event_keys(event, room_version_rules)
+		.event_keys(event, room_version_rules, keys)
 		.await?;
 
 	let verified = verify_event(&event_keys, event, room_version_rules)?;
@@ -113,6 +105,23 @@ async fn verify_event_with(
 	}
 
 	Ok(verified)
+}
+
+#[implement(super::Service)]
+async fn event_keys(
+	&self,
+	event: &CanonicalJsonObject,
+	room_version_rules: &RoomVersionRules,
+	keys: Keys,
+) -> Result<PubKeyMap> {
+	match keys {
+		| Keys::Fetched =>
+			self.get_event_keys(event, room_version_rules)
+				.await,
+		| Keys::Stored =>
+			self.stored_event_keys(event, room_version_rules)
+				.await,
+	}
 }
 
 /// Verifies the signatures a hash-failing event needs in its redacted form.
@@ -142,18 +151,8 @@ async fn verify_redacted_form(
 		return Ok(());
 	}
 
-	if matches!(keys, Keys::Stored)
-		&& !self
-			.required_keys_exist(&redacted, room_version_rules)
-			.await
-	{
-		return Err!(BadServerResponse(debug_warn!(
-			"Event cannot be verified in its redacted form: missing keys."
-		)));
-	}
-
 	let event_keys = self
-		.get_event_keys(&redacted, room_version_rules)
+		.event_keys(&redacted, room_version_rules, keys)
 		.await?;
 
 	verify_event(&event_keys, &redacted, room_version_rules)?;

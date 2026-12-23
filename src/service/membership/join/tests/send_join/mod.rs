@@ -17,8 +17,9 @@ use crate::{
 	Services,
 	rooms::state::IdMapState,
 	test_utils::{
-		StateEvent, creator_join, fixture, other_create, pdu_id, remote_key, remote_signed, room,
-		signed, signed_event, signed_state, state_event, with_field,
+		StateEvent, creator_join, fixture, key_pair, member_event, other_create, pdu_id,
+		public_room, remote_key, remote_signed, room, signed, signed_event, signed_state,
+		state_event, with_field,
 	},
 };
 
@@ -531,6 +532,48 @@ async fn a_create_event_of_another_room_version_fails_the_send_join() -> Result 
 	let refused = ingest_response(services, room_id, &[], &[create]).await;
 
 	assert!(matches!(refused, Err(Error::BadServerResponse(_))), "the response fails");
+
+	Ok(())
+}
+
+/// An event its server also signed with a key not held here is admitted, and so
+/// is an event citing it.
+///
+/// Mallory's server signs her join with both its keys. A server that is also
+/// the room's policy server does this, and publishes only one of them. Her
+/// rename cites that join. Eve's join is signed with the unheld key alone, so
+/// it is dropped.
+#[tokio::test]
+async fn a_send_join_event_also_signed_by_an_unheld_key_is_admitted() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!unheld:localhost");
+	let remote = server_name!("remote.example");
+	let mallory = user_id!("@mallory:remote.example");
+	let eve = user_id!("@eve:remote.example");
+	let held = remote_key(services, remote)?;
+	let unheld = key_pair("policy_server")?;
+	let [(create_id, create), (bob_id, bob), (rules_id, rules)] = public_room(services, room_id)?;
+	let sign = |key, event| remote_signed(remote, key, &RoomVersionId::V11, event);
+	let member = |user_id| member_event(room_id, user_id, "join", &create_id, &rules_id);
+	let (_, join) = sign(&held, member(mallory))?;
+	let (join_id, join) = sign(&unheld, join)?;
+	let (eve_id, eve) = sign(&unheld, member(eve))?;
+	let content = json!({ "membership": "join", "displayname": "renamed" });
+	let renamed = with_field(member(mallory), "content", content);
+	let renamed = with_field(renamed, "auth_events", json!([create_id, rules_id, join_id]));
+	let (renamed_id, renamed) = sign(&held, renamed)?;
+	let response = [create, bob, rules, renamed, eve];
+	let state = ingest_response(services, room_id, &[join], &response).await?;
+
+	assert!(services.timeline.pdu_exists(&join_id).await, "the join signed with both keys");
+	assert!(state.values().any(|id| id == &renamed_id), "the event citing it");
+	assert!(state.values().any(|id| id == &bob_id));
+	assert!(!services.timeline.pdu_exists(&eve_id).await, "signed with the unheld key alone");
+	assert!(state.values().all(|id| id != &eve_id), "it is no part of the state");
 
 	Ok(())
 }

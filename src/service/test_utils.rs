@@ -567,6 +567,15 @@ pub(crate) fn remote_key(services: &Services, origin: &ServerName) -> Result<Ed2
 	Ok(key)
 }
 
+/// Generates a signing key under the given key version, storing nothing.
+///
+/// Events signed with it name the key `ed25519:` followed by that version. No
+/// server is recorded as holding it.
+pub(crate) fn key_pair(version: &str) -> Result<Ed25519KeyPair> {
+	Ed25519KeyPair::from_der(&Ed25519KeyPair::generate(), version.into())
+		.map_err(|e| err!("{version} key: {e}"))
+}
+
 /// Signs an event as another server and derives its ID, both under the given
 /// room version.
 ///

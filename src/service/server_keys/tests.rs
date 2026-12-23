@@ -1,14 +1,16 @@
 use ruma::{
-	CanonicalJsonObject, RoomVersionId, ServerSigningKeyId, server_name,
-	signatures::{Verified, sign_event},
+	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId, room_id,
+	server_name,
+	signatures::{Ed25519KeyPair, Verified, sign_event},
+	user_id,
 };
-use serde_json::{Value, from_value, json, to_value};
-use tuwunel_core::{Result, config::Figment};
+use serde_json::{Value, from_value, json, to_value, value::to_raw_value};
+use tuwunel_core::{Result, at, config::Figment};
 use tuwunel_matrix::room_version::rules;
 
-use crate::{
-	Services,
-	test_utils::{bob, fixture, remote_key, with_field},
+use crate::test_utils::{
+	alice, bob, fixture, key_pair, member_event, public_room, remote_key, remote_signed, signed,
+	with_field,
 };
 
 /// Only this server's active key is held without a stored copy.
@@ -55,8 +57,9 @@ async fn hash_failing_third_party_invite_needs_its_sender_signature() -> Result 
 			.await
 	};
 
-	let unsigned = third_party_invite()?;
-	let signed = signed_by_us(services, unsigned.clone())?;
+	let ours = services.globals.server_name();
+	let unsigned = third_party_invite(bob())?;
+	let signed = signed_as(ours, services.server_keys.keypair(), unsigned.clone())?;
 	let refused = verify(&unsigned, RoomVersionId::V10).await;
 
 	assert!(refused.is_err(), "unsigned in version 10: {refused:?}");
@@ -114,17 +117,97 @@ async fn acquisition_and_verification_agree_on_the_held_keys() -> Result {
 	Ok(())
 }
 
-/// A third-party invite of a remote user from `@bob:localhost`, carrying a
-/// wrong content hash and no signatures.
+/// A signature by a key not held here is skipped, and the key is not fetched.
 ///
-/// Its sender is local, so once redaction leaves a plain invite only this
-/// server's signature can vouch for it.
-fn third_party_invite() -> Result<CanonicalJsonObject> {
+/// Each server whose signature the event needs must still have signed with a
+/// key that is held, and a bad signature by a held key fails the event.
+#[tokio::test]
+async fn a_signature_by_an_unheld_key_is_skipped_without_a_fetch() -> Result {
+	let config = Figment::new()
+		.merge(("network.http.ip_range_denylist", Vec::<String>::new()))
+		.merge(("federation.keys.trusted_servers", Vec::<String>::new()));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let server_keys = &services.server_keys;
+	let room_id = room_id!("!unheld:localhost");
+	let remote = server_name!("127.0.0.1:6");
+	let mallory = user_id!("@mallory:127.0.0.1:6");
+	let held = &remote_key(services, remote)?;
+	let unheld = &key_pair("policy_server")?;
+	let forged = &key_pair(held.version())?;
+	let [(create_id, _), _, (rules_id, _)] = public_room(services, room_id)?;
+	let join = |user_id| member_event(room_id, user_id, "join", &create_id, &rules_id);
+	let signed_by = |event: Value, keys: &[&Ed25519KeyPair]| {
+		keys.iter().try_fold(event, |event, key| {
+			remote_signed(remote, key, &RoomVersionId::V11, event).map(at!(1))
+		})
+	};
+
+	let verify = async |event: &Value, version: RoomVersionId| {
+		server_keys
+			.validate_and_add_event_id_no_fetch(&to_raw_value(event)?, &version)
+			.await
+			.map(at!(2))
+	};
+
+	let joined = signed_by(join(mallory), &[held, unheld])?;
+	let verified = verify(&joined, RoomVersionId::V11).await?;
+
+	assert_eq!(verified, Verified::All, "the sender's server signed with both keys");
+
+	let content = json!({ "membership": "join", "join_authorised_via_users_server": mallory });
+	let restricted = with_field(join(alice()), "content", content);
+	let (_, restricted) = signed(services, &RoomVersionId::V11, restricted)?;
+	let restricted = signed_by(restricted, &[held, unheld])?;
+	let verified = verify(&restricted, RoomVersionId::V11).await?;
+
+	assert_eq!(verified, Verified::All, "the authorising server signed with both keys");
+
+	let invite = signed_as(remote, held, third_party_invite(mallory)?)?;
+	let invite = to_value(signed_as(remote, unheld, invite)?)?;
+	let verified = verify(&invite, RoomVersionId::V10).await?;
+
+	assert_eq!(verified, Verified::Signatures, "the redacted form is signed with both keys");
+
+	let unknown = signed_by(join(mallory), &[unheld])?;
+	let refused = verify(&unknown, RoomVersionId::V11).await;
+
+	assert!(refused.is_err(), "signed with the unheld key only: {refused:?}");
+
+	let bad = signed_by(join(mallory), &[forged, unheld])?;
+	let refused = verify(&bad, RoomVersionId::V11).await;
+
+	assert!(refused.is_err(), "a bad signature by the held key: {refused:?}");
+
+	let federation = &services.federation;
+
+	assert!(!federation.peer_has_failures(remote).await, "no key is fetched");
+
+	// Fetching the unheld key fails and is recorded, so its absence above is evidence.
+	server_keys
+		.verify_event(&from_value(joined)?, Some(&RoomVersionId::V11))
+		.await?;
+
+	assert!(federation.peer_has_failures(remote).await, "a fetch is recorded");
+
+	Ok(())
+}
+
+/// Builds an unsigned third-party invite of a remote user from `sender`, with a
+/// wrong content hash.
+///
+/// Once redaction leaves a plain invite, only a signature of the sender's
+/// server can vouch for it.
+fn third_party_invite(sender: &UserId) -> Result<CanonicalJsonObject> {
 	let invitee = "@carol:remote.test";
 	let event = json!({
 		"type": "m.room.member",
 		"state_key": invitee,
-		"sender": bob(),
+		"sender": sender,
 		"room_id": "!room:localhost",
 		"content": {
 			"membership": "invite",
@@ -144,19 +227,18 @@ fn third_party_invite() -> Result<CanonicalJsonObject> {
 	Ok(from_value(event)?)
 }
 
-/// Signs a version 10 event with this server's key, its content hash left as
-/// it is.
+/// Signs a version 10 event as `origin`, its content hash left as it is.
 ///
 /// The signature covers the redacted form, so it holds whether or not the hash
 /// matches.
-fn signed_by_us(
-	services: &Services,
+fn signed_as(
+	origin: &ServerName,
+	key: &Ed25519KeyPair,
 	mut event: CanonicalJsonObject,
 ) -> Result<CanonicalJsonObject> {
 	let redaction = rules(&RoomVersionId::V10)?.redaction;
-	let origin = services.globals.server_name().as_str();
 
-	sign_event(origin, services.server_keys.keypair(), &mut event, &redaction)?;
+	sign_event(origin.as_str(), key, &mut event, &redaction)?;
 
 	Ok(event)
 }

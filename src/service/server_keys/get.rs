@@ -9,7 +9,7 @@ use std::borrow::Borrow;
 use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, ServerName, ServerSigningKeyId, api::federation::discovery::VerifyKey,
-	room_version_rules::RoomVersionRules,
+	room_version_rules::RoomVersionRules, signatures::required_keys,
 };
 use tuwunel_core::{Err, Result, implement, utils::IterStream};
 
@@ -25,8 +25,6 @@ pub async fn get_event_keys(
 	object: &CanonicalJsonObject,
 	version: &RoomVersionRules,
 ) -> Result<PubKeyMap> {
-	use ruma::signatures::required_keys;
-
 	let required = match required_keys(object, &version.signatures) {
 		| Ok(required) => required,
 		| Err(e) => {
@@ -39,6 +37,51 @@ pub async fn get_event_keys(
 		.map(|(s, ids)| (s.borrow(), ids.iter().map(Borrow::borrow)));
 
 	Ok(self.get_pubkeys(batch).await)
+}
+
+/// Resolves the public keys held locally among those an event is signed with.
+///
+/// Unlike [`Self::get_event_keys`], this never fetches. A required server that
+/// signed the event keeps its entry even when none of its keys is held, so
+/// verification fails naming that server.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn stored_event_keys(
+	&self,
+	object: &CanonicalJsonObject,
+	version: &RoomVersionRules,
+) -> Result<PubKeyMap> {
+	let keys = required_keys(object, &version.signatures)?
+		.iter()
+		.stream()
+		.then(async |(server, key_ids)| {
+			let pubkeys = self
+				.stored_pubkeys_for(server, key_ids.iter().map(Borrow::borrow))
+				.await;
+
+			(server.to_string(), pubkeys)
+		})
+		.collect()
+		.await;
+
+	Ok(keys)
+}
+
+/// Selects the requested public keys of one server that are held locally.
+///
+/// The server's stored document is read once, however many keys are requested.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn stored_pubkeys_for<'a, I>(&self, origin: &ServerName, key_ids: I) -> PubKeys
+where
+	I: Iterator<Item = &'a ServerSigningKeyId> + Send,
+{
+	let held = self.verify_keys_for(origin).await;
+
+	key_ids
+		.filter_map(|key_id| held.get_key_value(key_id))
+		.map(|(key_id, verify_key)| (key_id.to_string(), verify_key.key.clone()))
+		.collect()
 }
 
 /// Resolves public-key sets for a batch of servers and key IDs.
