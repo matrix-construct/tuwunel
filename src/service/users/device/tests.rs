@@ -5,7 +5,7 @@ use tuwunel_core::{config::Figment, debug::logging};
 
 use super::*;
 use crate::{
-	test_utils::{Logs, fixture},
+	test_utils::{Logs, fixture, released_after},
 	users::Service,
 };
 
@@ -71,6 +71,43 @@ async fn refused_refresh_grant_names_its_device() -> Result {
 
 	// `debug_warn!` compiles out of builds without extra debug logging.
 	assert_eq!(logs.logged(Level::WARN, &refused), usize::from(logging()));
+
+	Ok(())
+}
+
+/// A waiting refresh returns the successor stored by the refresh ahead of it.
+///
+/// Acting on what it read before the wait, it would replace that successor, and
+/// the client holding it would later be refused for reuse.
+#[tokio::test]
+async fn refresh_behind_another_keeps_its_successor() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let user = user_id!("@member:localhost");
+	let device = device_id!("DEVICE");
+	let presented = open_refreshable_session(users, user, device).await?;
+	let successor = generate_refresh_token();
+	let (first, _) = users.generate_access_token(false);
+	let (second, _) = users.generate_access_token(false);
+	let seen = users.classify_refresh_token(&presented).await;
+	let lock = users.lock_device(user, device).await;
+	let ahead = async {
+		users
+			.issue_tokens(&lock, user, device, (&first, None), Some(&successor))
+			.await
+			.expect("the refresh ahead stores its tokens");
+
+		drop(lock);
+	};
+
+	let behind = users.rotate_refresh_token(&seen, &presented, (&second, None), ready(Ok(())));
+
+	let kept = released_after((), ahead, behind).await?;
+
+	assert_eq!(kept, successor);
 
 	Ok(())
 }
