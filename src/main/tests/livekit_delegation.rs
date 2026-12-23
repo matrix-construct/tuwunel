@@ -64,6 +64,9 @@ const MIN_DELAY_MS: u64 = 60_000;
 // Ample for one poll that asks LiveKit nothing, and short of a held answer.
 const POLL_DEADLINE: Duration = Duration::from_secs(5);
 
+// A restart in the millisecond a due time was set would leave it unchanged.
+const CLOCK_GAP: Duration = Duration::from_millis(20);
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Answer {
 	/// A participant in this LiveKit state.
@@ -232,6 +235,7 @@ async fn follows_the_participant(case: &Case<'_>, seen: &mut UnboundedReceiver<S
 
 	let due = case.event(&delay_id).await?.due_ms;
 
+	sleep(CLOCK_GAP).await;
 	drain(seen);
 	case.answer.send_replace(Answer::State("ACTIVE"));
 	case.poll(now_millis()).await;
@@ -272,8 +276,7 @@ async fn restarts_near_due(case: &Case<'_>) -> Result {
 
 	let due = case.event(&delay_id).await?.due_ms;
 
-	// A restart in the schedule's millisecond would leave its due time unchanged.
-	sleep(Duration::from_millis(20)).await;
+	sleep(CLOCK_GAP).await;
 	case.answer.send_replace(Answer::State("ACTIVE"));
 	case.poll(now_millis()).await;
 
@@ -287,6 +290,7 @@ async fn restarts_near_due(case: &Case<'_>) -> Result {
 
 	assert!(restarted > due, "an event near due was not restarted");
 
+	sleep(CLOCK_GAP).await;
 	case.poll(now_millis()).await;
 
 	assert_eq!(case.event(&delay_id).await?.due_ms, restarted, "a fresh restart restarted");
@@ -504,6 +508,7 @@ async fn another_sfus_delegation_is_let_go(
 
 	let legacy = without(&moved, "url");
 
+	sleep(CLOCK_GAP).await;
 	drain(seen);
 	case.answer.send_replace(Answer::Unknown);
 
