@@ -7,7 +7,8 @@ use tuwunel_matrix::pdu::PduCount;
 
 use super::{
 	ADOPT_MODERATION, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS,
-	Stamp, fresh, local_user_id, marker_present,
+	SERVER_NAME_KEY, Stamp, check_server_name, fresh, is_foreign_lineage, local_user_id,
+	marker_present,
 	markers::{remove as remove_marker, remove_each as remove_markers},
 	migrate,
 	migrate_profile_keys::repair as repair_profile_value,
@@ -22,7 +23,7 @@ use crate::{
 		moderation::{Source, scan as moderation},
 		useridprofilekey_value::Finding,
 	},
-	test_utils::{fixture, pdu_id},
+	test_utils::{alice, fixture, pdu_id},
 	users::Moderation,
 };
 
@@ -376,6 +377,36 @@ async fn rerun_refuses_a_check_without_a_safe_step() -> Result {
 	for marker in MARKERS {
 		assert!(marker_present(services, marker).await?, "{marker} must stay stamped");
 	}
+
+	Ok(())
+}
+
+/// Only an absent server name marker is backfilled.
+///
+/// A marker that does not decode refuses the start and is kept, so a fault
+/// never stamps the configured name over it.
+#[tokio::test]
+async fn only_an_absent_server_name_marker_is_backfilled() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let global = &services.db["global"];
+
+	services.users.create(alice(), None, None).await?;
+
+	assert!(is_foreign_lineage(services).await?, "an unstamped database is foreign");
+
+	check_server_name(services).await?;
+
+	assert_eq!(&*global.get(SERVER_NAME_KEY).await?, b"localhost", "the marker is backfilled");
+	assert!(!is_foreign_lineage(services).await?, "and the database is ours");
+
+	global.insert(SERVER_NAME_KEY, [0x80_u8]);
+
+	assert!(check_server_name(services).await.is_err(), "an undecodable marker refuses");
+	assert_eq!(&*global.get(SERVER_NAME_KEY).await?, [0x80_u8], "and is kept");
 
 	Ok(())
 }

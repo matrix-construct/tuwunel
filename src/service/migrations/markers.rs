@@ -604,7 +604,10 @@ fn switched(db: &Database, txn: Txn) -> Txn {
 	staged(txn, &db["global"], LAYOUT, [LAYOUT_VERSION])
 }
 
-async fn loose_present(db: &Database, name: &[u8]) -> Result<bool> {
+/// Reports whether `name` is stored in the global column.
+///
+/// Only a missing record is absence; any other read error propagates.
+pub(super) async fn loose_present(db: &Database, name: &[u8]) -> Result<bool> {
 	db["global"]
 		.get(name)
 		.await
