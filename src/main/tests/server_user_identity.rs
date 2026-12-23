@@ -92,7 +92,11 @@ fn seed_phase(database: &Path) -> Result {
 		let (human, room_id) = rebuild_admin_room(services).await?;
 
 		services.alias.remove_alias(admin_alias).await?;
-		services.alias.set_alias(admin_alias, &room_id)?;
+		services
+			.alias
+			.set_alias(admin_alias, &room_id)
+			.await?;
+
 		services.db["global"].remove(SERVER_USER_KEY);
 		services.users.validate_server_user().await?;
 		assert_eq!(established(services).await?, None);

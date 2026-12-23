@@ -442,6 +442,10 @@ where
 				return true;
 			}
 
+			if appservice.aliases.is_empty() {
+				return false;
+			}
+
 			self.services
 				.alias
 				.local_aliases_for_room(room_id)

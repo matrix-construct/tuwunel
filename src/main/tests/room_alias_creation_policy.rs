@@ -117,7 +117,8 @@ async fn removal_by_an_unjoined_admin(
 	// made before the policy closed.
 	services
 		.alias
-		.set_alias_by(&alias, &room_id, user_id)?;
+		.set_alias_by(&alias, &room_id, user_id)
+		.await?;
 
 	delete_accepted(admin, &name).await
 }

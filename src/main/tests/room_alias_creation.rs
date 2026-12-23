@@ -3,7 +3,8 @@
 //!
 //! One receiver `c` is asked about each alias a plain user creates and, with
 //! no answer queued, allows it, so each case also checks whether `c` was asked.
-//! Holding one ask orders the race between two creations.
+//! Holding one ask orders the race between two creations. An upgrade moves a
+//! room's aliases to its replacement.
 
 #![cfg(test)]
 
@@ -25,7 +26,7 @@ use tuwunel_service::Services;
 use self::{
 	answered::answered,
 	appservice::{Bridge, register_appservice},
-	client::{Client, register},
+	client::{Client, field, register},
 	fixture::boot,
 	receiver::{Answer, Receivers, serve},
 	refused::refused,
@@ -105,7 +106,8 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 
 	h.memberships().await?;
 	h.reserved_alias().await?;
-	h.concurrent_creation().await
+	h.concurrent_creation().await?;
+	h.upgrade().await
 }
 
 /// Bob is refused an alias for a room he is not joined to, before `c` is
@@ -208,6 +210,33 @@ async fn concurrent_creation(&self) -> Result {
 	receivers.quiet()
 }
 
+/// Upgrading a room moves its alias, which the old room then no longer lists.
+///
+/// `c` is never asked about aliases the admin creates, nor about moved ones.
+#[implement(Harness, params = "<'_>")]
+async fn upgrade(&self) -> Result {
+	let Self { receivers, admin, .. } = self;
+	let old = admin
+		.create_room(&json!({ "preset": "private_chat", "room_version": "11" }))
+		.await?;
+
+	let alias = self
+		.accepted_alias(admin, "upgraded", &old)
+		.await?;
+
+	let response = admin
+		.post(&format!("rooms/{old}/upgrade"), &json!({ "new_version": "12" }))
+		.await?;
+
+	let new: OwnedRoomId = field(&response, "replacement_room")?.try_into()?;
+
+	assert_eq!(self.resolved(&alias).await?.as_deref(), Some(&*new), "{alias} did not move");
+	assert_eq!(self.listed(&new).await, [&*alias], "the new room does not list {alias}");
+	assert!(self.listed(&old).await.is_empty(), "the old room still lists {alias}");
+
+	receivers.quiet()
+}
+
 #[implement(Harness, params = "<'_>")]
 async fn refused_alias(&self, client: &Client<'_>, name: &str, room: &RoomId) -> Result {
 	let (alias, response) = self.create_alias(client, name, room).await?;
@@ -259,6 +288,16 @@ async fn resolved(&self, alias: &RoomAliasId) -> Result<Option<OwnedRoomId>> {
 		.resolve_local_alias(alias)
 		.await
 		.present()
+}
+
+#[implement(Harness, params = "<'_>")]
+async fn listed(&self, room: &RoomId) -> Vec<OwnedRoomAliasId> {
+	self.services
+		.alias
+		.local_aliases_for_room(room)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await
 }
 
 #[implement(Harness, params = "<'_>")]

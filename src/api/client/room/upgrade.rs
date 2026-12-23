@@ -23,7 +23,6 @@ use tuwunel_core::{
 	Err, Result, debug_info, err, error, implement, info, is_less_than,
 	itertools::Itertools,
 	utils::{
-		ReadyExt,
 		future::TryExtExt,
 		stream::{IterStream, TryIgnore, WidebandExt},
 	},
@@ -338,8 +337,6 @@ async fn transfer_room(&self) -> Result {
 
 	self.move_push_rules().await?;
 
-	self.move_local_aliases().await?;
-
 	self.tombstone_old_room().await?;
 
 	// After commitment to the tombstone above no more errors can propagate.
@@ -347,6 +344,9 @@ async fn transfer_room(&self) -> Result {
 		.await
 		.inspect_err(|e| error!(?self, "Failed to lockdown old room: {e}"))
 		.ok();
+
+	// Last, so an appservice that knows the old room by its alias can get the tombstone.
+	self.move_local_aliases().await;
 
 	Ok(())
 }
@@ -651,19 +651,19 @@ fn promote_creators(
 // Moves any local aliases to the new room
 #[implement(RoomUpgradeContext, params = "<'_>")]
 #[tracing::instrument(level = "debug")]
-async fn move_local_aliases(&self) -> Result {
+async fn move_local_aliases(&self) {
 	self.services
 		.alias
 		.local_aliases_for_room(self.old_room_id)
-		.ready_for_each(|alias| {
+		.for_each(async |alias| {
 			self.services
 				.alias
 				.set_alias_by(alias, self.new_room_id, self.creator)
 				.inspect_err(|e| error!(?self, "Failed to add alias: {e}"))
+				.await
 				.ok();
 		})
-		.map(Ok)
-		.await
+		.await;
 }
 
 // Send a m.room.tombstone event to the old room to indicate that it is not

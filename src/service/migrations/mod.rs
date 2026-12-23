@@ -734,8 +734,8 @@ where
 /// The patterns are advisory rather than enforced retroactively, so a match
 /// only names the user or the alias in the log, as the forbidden name checks
 /// report them. The aliases are walked room by room, as listed in
-/// `roomid_shortroomid`, with no read for each alias. Neither walk runs when its
-/// own pattern list is empty or once shutdown begins.
+/// `roomid_shortroomid`, each read once to confirm its room. Neither walk runs
+/// when its own pattern list is empty or once shutdown begins.
 async fn warn_forbidden_names(services: &Services) -> Result {
 	let progress = &services.server.progress;
 

@@ -90,7 +90,8 @@ async fn a_record_queues_its_event_for_each_appservice_it_concerns() -> Result {
 	set_membership(services, joined_room, member, MembershipState::Join).await?;
 	services
 		.alias
-		.set_alias(room_alias_id!("#aliased_d:localhost"), aliased_room)?;
+		.set_alias(room_alias_id!("#aliased_d:localhost"), aliased_room)
+		.await?;
 
 	for id in [sent, targeted, joined, aliased, matched] {
 		assert_eq!(
@@ -278,7 +279,8 @@ async fn a_failed_read_of_one_appservices_interest_queues_the_event_for_none() -
 	seed_message(services, room, id, user_id!("@sent_a:localhost"))?;
 	services
 		.alias
-		.set_alias(room_alias_id!("#aliased_d:localhost"), room)?;
+		.set_alias(room_alias_id!("#aliased_d:localhost"), room)
+		.await?;
 
 	// An alias no read decodes, sorting before the room's real one.
 	let unreadable = [room.as_bytes(), &[0xFF], &0_u64.to_be_bytes()].concat();
@@ -339,7 +341,8 @@ async fn a_held_run_reads_the_registry_as_it_is_when_it_runs() -> Result {
 
 		services
 			.alias
-			.set_alias(room_alias_id!("#late_x:localhost"), room)?;
+			.set_alias(room_alias_id!("#late_x:localhost"), room)
+			.await?;
 
 		drop(park);
 

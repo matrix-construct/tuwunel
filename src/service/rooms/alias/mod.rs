@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{iter::once, sync::Arc};
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use http::StatusCode;
@@ -18,10 +18,10 @@ use ruma::{
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
 	result::NotFound,
-	utils::{MutexMap, MutexMapGuard, ReadyExt, stream::TryIgnore},
+	utils::{IterStream, MutexMap, MutexMapGuard, TryReadyExt, stream::TryIgnore},
 	warn,
 };
-use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
+use tuwunel_database::{Deserialized, Handle, Ignore, Interfix, Map, Txn, serialize_key};
 use tuwunel_matrix::Event;
 
 use crate::appservice::RegistrationInfo;
@@ -137,8 +137,9 @@ pub async fn create_alias_by(
 		return Ok(false);
 	};
 
-	self.set_alias_by(alias, room_id, user_id)
-		.map(|()| true)
+	self.set_alias_by(alias, room_id, user_id).await?;
+
+	Ok(true)
 }
 
 /// Reserves a free local alias until the returned guard drops, or returns
@@ -159,14 +160,25 @@ pub async fn reserve_alias(&self, alias: &RoomAliasId) -> Result<Option<Reservat
 }
 
 impl Service {
-	pub fn set_alias(&self, alias: &RoomAliasId, room_id: &RoomId) -> Result {
+	/// Maps a local alias to a room as the server user.
+	///
+	/// See [`Service::set_alias_by`] for what it replaces.
+	pub async fn set_alias(&self, alias: &RoomAliasId, room_id: &RoomId) -> Result {
 		self.check_alias_local(alias)?;
 
 		self.set_alias_by(alias, room_id, &self.services.globals.server_user)
+			.await
 	}
 
+	/// Maps a local alias to a room, moving it from any room it maps already.
+	///
+	/// One write maps the alias and removes it from the listing of the room it
+	/// leaves. It also removes the alias from the listing of the room it joins,
+	/// where an older version may have left it, so it is listed there once. A
+	/// mapping that cannot be decoded is replaced; one that cannot be read
+	/// refuses.
 	#[tracing::instrument(skip(self))]
-	pub fn set_alias_by(
+	pub async fn set_alias_by(
 		&self,
 		alias: &RoomAliasId,
 		room_id: &RoomId,
@@ -180,16 +192,37 @@ impl Service {
 			return Err!(Request(Forbidden("Only the server user can set this alias")));
 		}
 
+		let left: Option<OwnedRoomId> = self
+			.mapping(alias)
+			.await?
+			.as_ref()
+			.and_then(|mapping| mapping.deserialized().ok());
+
+		let txn = left
+			.as_deref()
+			.filter(|&left| left != room_id)
+			.into_iter()
+			.chain(once(room_id))
+			.try_stream()
+			.try_fold(self.services.db.txn(), |txn, room_id| self.unlist(txn, alias, room_id))
+			.await?;
+
+		// Taken after the reads, so nothing is awaited while the count is held.
 		let count = self.services.globals.next_count();
 
 		let localpart = alias.alias().as_bytes();
 		let key = serialize_key((room_id, *count))?;
 
-		Txn::insert_each_slice(&[
+		[
 			(&self.db.alias_userid, localpart, user_id.as_bytes()),
 			(&self.db.alias_roomid, localpart, room_id.as_bytes()),
 			(&self.db.aliasid_alias, key.as_slice(), alias.as_bytes()),
-		])
+		]
+		.into_iter()
+		.fold(txn, |mut txn, (map, key, val)| {
+			txn.insert_raw(map, key, val);
+			txn
+		})
 		.execute();
 
 		Ok(())
@@ -215,11 +248,12 @@ impl Service {
 	///
 	/// The returned id names the room the removed mapping pointed at, which a
 	/// caller cannot recover afterwards because the alias no longer resolves.
-	/// It comes back whether or not the alias was that room's canonical one.
+	/// It comes back whether or not the alias was that room's canonical one. One
+	/// write removes the mapping, its creator and its listing.
 	#[tracing::instrument(skip(self))]
 	pub async fn remove_alias(&self, alias: &RoomAliasId) -> Result<OwnedRoomId> {
 		let localpart = alias.alias();
-		let Ok(room_id) = self
+		let Ok(room_id): Result<OwnedRoomId> = self
 			.db
 			.alias_roomid
 			.get(&localpart)
@@ -229,20 +263,17 @@ impl Service {
 			return Err!(Request(NotFound("Alias does not exist or is invalid.")));
 		};
 
-		let prefix = (&room_id, Interfix);
+		let txn = self
+			.unlist(self.services.db.txn(), alias, &room_id)
+			.await?;
 
-		// The row key carries the counter it was written under, so the row to drop is
-		// found by its value; deleting the prefix would take the room's other aliases.
-		self.db
-			.aliasid_alias
-			.stream_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_filter_map(|(key, stored)| stored.eq(alias.as_bytes()).then_some(key))
-			.ready_for_each(|key| self.db.aliasid_alias.remove(key))
-			.await;
-
-		self.db.alias_roomid.remove(localpart.as_bytes());
-		self.db.alias_userid.remove(localpart.as_bytes());
+		[&self.db.alias_roomid, &self.db.alias_userid]
+			.into_iter()
+			.fold(txn, |mut txn, map| {
+				txn.del_raw(map, localpart);
+				txn
+			})
+			.execute();
 
 		Ok(room_id)
 	}
@@ -463,10 +494,33 @@ impl Service {
 	}
 }
 
+/// Queues the removal of every row listing an alias under a room.
+///
+/// A row's key carries the counter it was written under, so its rows are
+/// found by value; deleting the prefix would take the room's other aliases. If
+/// the scan fails, the caller abandons the transaction.
+#[implement(Service)]
+#[tracing::instrument(skip(self, txn), level = "trace")]
+async fn unlist(&self, txn: Txn, alias: &RoomAliasId, room_id: &RoomId) -> Result<Txn> {
+	let prefix = (room_id, Interfix);
+
+	self.db
+		.aliasid_alias
+		.stream_prefix_raw(&prefix)
+		.ready_try_filter_map(|(key, stored)| Ok(stored.eq(alias.as_bytes()).then_some(key)))
+		.ready_try_fold(txn, |mut txn, key| {
+			txn.del_raw(&self.db.aliasid_alias, key);
+			Ok(txn)
+		})
+		.await
+}
+
 /// Returns a room's local aliases, each failed read in its place.
 ///
-/// An alias row that does not decode yields its error where the alias would
-/// be, so a caller resolving every alias sees the failure;
+/// An alias is listed only while it maps to the room: older versions left a row
+/// under each room an alias moved from. An alias row that does not decode, or an
+/// alias whose room cannot be read, yields its error where the alias would be,
+/// so a caller resolving every alias sees the failure;
 /// [`Service::local_aliases_for_room`] skips such rows.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
@@ -480,6 +534,41 @@ pub fn try_local_aliases_for_room<'a>(
 		.aliasid_alias
 		.stream_prefix(&prefix)
 		.map_ok(|(_, alias): (Ignore, &RoomAliasId)| alias)
+		.try_filter_map(move |alias| self.mapped(alias, room_id))
+}
+
+/// Passes an alias through while it maps to a room.
+///
+/// Older versions left a listing row under each room an alias moved from, so a
+/// row alone does not show where its alias resolves.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn mapped<'a>(
+	&self,
+	alias: &'a RoomAliasId,
+	room_id: &RoomId,
+) -> Result<Option<&'a RoomAliasId>> {
+	let alias = self
+		.mapping(alias)
+		.await?
+		.is_some_and(|mapping| mapping.eq(room_id.as_bytes()))
+		.then_some(alias);
+
+	Ok(alias)
+}
+
+/// Reads the stored room of a local alias, undecoded.
+///
+/// Only a missing row is `None`, so a failed read never passes for a free
+/// alias.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn mapping(&self, alias: &RoomAliasId) -> Result<Option<Handle<'_>>> {
+	self.db
+		.alias_roomid
+		.get(alias.alias())
+		.await
+		.present()
 }
 
 /// Maps a failed alias query to the error its client is answered with.

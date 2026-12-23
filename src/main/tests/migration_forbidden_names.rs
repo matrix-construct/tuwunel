@@ -109,7 +109,7 @@ async fn seed_records(services: &Services) -> Result {
 	for index in 0..RECORD_COUNT {
 		let alias = RoomAliasId::parse(format!("#scanalias{index:04}:{server_name}"))?;
 
-		services.alias.set_alias(&alias, &room_id)?;
+		services.alias.set_alias(&alias, &room_id).await?;
 	}
 
 	Ok(())

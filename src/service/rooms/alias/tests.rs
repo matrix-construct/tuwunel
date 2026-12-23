@@ -31,6 +31,7 @@ use tuwunel_core::{
 	smallvec::SmallVec,
 	utils::{IterStream, random_string, result::NotFound, stream::WidebandExt},
 };
+use tuwunel_database::Interfix;
 
 use super::{Service, gateway_error};
 use crate::{
@@ -79,9 +80,7 @@ async fn room_authority_requires_membership_but_alias_ownership_does_not() -> Re
 		(StateEventType::RoomPowerLevels, power_levels),
 	];
 
-	seed_room(services, room, creator, events).await?;
-
-	services.alias.set_alias_by(alias, room, owner)?;
+	seed_aliased(services, room, creator, events, alias, owner).await?;
 
 	let can_remove = async |user: &UserId| {
 		services
@@ -141,9 +140,7 @@ async fn joined_members_need_the_canonical_alias_level() -> Result {
 		(StateEventType::RoomPowerLevels, power_levels),
 	];
 
-	seed_room(services, room, creator, events).await?;
-
-	services.alias.set_alias_by(alias, room, owner)?;
+	seed_aliased(services, room, creator, events, alias, owner).await?;
 
 	for user in [member, moderator, senior] {
 		transition(services, room, user, MembershipState::Join).await?;
@@ -188,9 +185,7 @@ async fn alias_owner_removes_after_leaving_and_after_a_ban() -> Result {
 
 	let events = [(StateEventType::RoomCreate, json!({ "room_version": "11" }))];
 
-	seed_room(services, room, creator, events).await?;
-
-	services.alias.set_alias_by(alias, room, owner)?;
+	seed_aliased(services, room, creator, events, alias, owner).await?;
 
 	for membership in [MembershipState::Join, MembershipState::Leave, MembershipState::Ban] {
 		transition(services, room, owner, membership.clone()).await?;
@@ -229,11 +224,7 @@ async fn creator_power_over_aliases_requires_membership() -> Result {
 		let alias = RoomAliasId::parse(format!("#v{version}:localhost"))?;
 		let events = [(StateEventType::RoomCreate, create)];
 
-		seed_room(services, &room, creator, events).await?;
-
-		services
-			.alias
-			.set_alias_by(&alias, &room, owner)?;
+		seed_aliased(services, &room, creator, events, &alias, owner).await?;
 
 		let can_remove = async || {
 			services
@@ -267,9 +258,12 @@ async fn selective_deletion_preserves_other_aliases() -> Result {
 	let alice = user_id!("@alice:localhost");
 	let bob = user_id!("@bob:localhost");
 
-	service.set_alias_by(removed, room, alice)?;
-	service.set_alias_by(survivor, room, bob)?;
-	service.set_alias_by(unrelated, other, alice)?;
+	service.set_alias_by(removed, room, alice).await?;
+	service.set_alias_by(survivor, room, bob).await?;
+	service
+		.set_alias_by(unrelated, other, alice)
+		.await?;
+
 	listing(service, room, &[removed, survivor]).await;
 	listing(service, other, &[unrelated]).await;
 	present(service, removed, room, alice).await?;
@@ -299,8 +293,11 @@ async fn last_alias_and_missing_deletions_preserve_other_rooms() -> Result {
 	let never = room_alias_id!("#never:localhost");
 	let creator = user_id!("@creator:localhost");
 
-	service.set_alias_by(last, room, creator)?;
-	service.set_alias_by(unrelated, other, creator)?;
+	service.set_alias_by(last, room, creator).await?;
+	service
+		.set_alias_by(unrelated, other, creator)
+		.await?;
+
 	listing(service, room, &[last]).await;
 	listing(service, other, &[unrelated]).await;
 	present(service, last, room, creator).await?;
@@ -339,8 +336,11 @@ async fn deleted_alias_can_be_recreated_in_another_room() -> Result {
 	let alice = user_id!("@alice:localhost");
 	let bob = user_id!("@bob:localhost");
 
-	service.set_alias_by(moved, room, alice)?;
-	service.set_alias_by(unrelated, other, alice)?;
+	service.set_alias_by(moved, room, alice).await?;
+	service
+		.set_alias_by(unrelated, other, alice)
+		.await?;
+
 	listing(service, room, &[moved]).await;
 	listing(service, other, &[unrelated]).await;
 	present(service, moved, room, alice).await?;
@@ -348,7 +348,7 @@ async fn deleted_alias_can_be_recreated_in_another_room() -> Result {
 	assert_eq!(service.remove_alias(moved).await?, room);
 	listing(service, room, &[]).await;
 	absent(service, moved).await?;
-	service.set_alias_by(moved, other, bob)?;
+	service.set_alias_by(moved, other, bob).await?;
 	listing(service, room, &[]).await;
 	listing(service, other, &[moved, unrelated]).await;
 	present(service, moved, other, bob).await?;
@@ -374,10 +374,15 @@ async fn deletion_removes_every_matching_legacy_row() -> Result {
 	let survivor = room_alias_id!("#survivor:localhost");
 	let creator = user_id!("@creator:localhost");
 
-	service.set_alias_by(duplicated, room, creator)?;
-	// Reassignment reproduces legacy duplicate reverse rows.
-	service.set_alias_by(duplicated, room, creator)?;
-	service.set_alias_by(survivor, room, creator)?;
+	service
+		.set_alias_by(duplicated, room, creator)
+		.await?;
+
+	plant(service, duplicated, room);
+	service
+		.set_alias_by(survivor, room, creator)
+		.await?;
+
 	listing(service, room, &[duplicated, duplicated, survivor]).await;
 	present(service, duplicated, room, creator).await?;
 	present(service, survivor, room, creator).await?;
@@ -385,6 +390,102 @@ async fn deletion_removes_every_matching_legacy_row() -> Result {
 	listing(service, room, &[survivor]).await;
 	absent(service, duplicated).await?;
 	present(service, survivor, room, creator).await?;
+
+	Ok(())
+}
+
+/// Moving an alias removes it from its old room's listing.
+///
+/// Setting it again on its own room lists it there once, and so does setting it
+/// on a room where an older version left a row for it.
+#[tokio::test]
+async fn an_overwritten_alias_leaves_its_old_room() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.alias;
+	let (moved, room, other, alice) = moving();
+	let returning = room_alias_id!("#returning:localhost");
+	let bob = user_id!("@bob:localhost");
+
+	service.set_alias_by(moved, room, alice).await?;
+	service.set_alias_by(moved, other, bob).await?;
+	present(service, moved, other, bob).await?;
+	listing(service, room, &[]).await;
+	listing(service, other, &[moved]).await;
+	assert_eq!(rows(service, room).await, 0, "the old room keeps a row");
+
+	service.set_alias_by(moved, other, bob).await?;
+	assert_eq!(rows(service, other).await, 1, "setting it again added a row");
+
+	plant(service, returning, room);
+	service
+		.set_alias_by(returning, room, alice)
+		.await?;
+
+	listing(service, room, &[returning]).await;
+
+	Ok(())
+}
+
+/// A row left under a room its alias moved from lists nothing there.
+///
+/// So shutting that room down leaves the alias on the room it maps to.
+#[tokio::test]
+async fn a_stale_row_is_never_listed() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let service = &services.alias;
+	let (moved, room, other, alice) = moving();
+
+	service.set_alias_by(moved, other, alice).await?;
+	plant(service, moved, room);
+	listing(service, room, &[]).await;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let shutdown = services
+		.delete
+		.shutdown_room(room, &state_lock)
+		.await;
+
+	assert!(shutdown.local_aliases.is_empty(), "the shutdown reports the moved alias");
+	present(service, moved, other, alice).await?;
+	listing(service, other, &[moved]).await;
+
+	Ok(())
+}
+
+/// Setting an alias replaces a mapping no read decodes.
+///
+/// No removal finds such a mapping, so this is its only repair.
+#[tokio::test]
+async fn an_unreadable_mapping_can_be_replaced() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.alias;
+	let room = room_id!("!room:localhost");
+	let alias = room_alias_id!("#broken:localhost");
+	let alice = user_id!("@alice:localhost");
+
+	service
+		.db
+		.alias_roomid
+		.insert(alias.alias(), b"\xFF\xFE");
+
+	service
+		.remove_alias(alias)
+		.await
+		.expect_err("the mapping does not decode");
+
+	service.set_alias_by(alias, room, alice).await?;
+	present(service, alias, room, alice).await?;
+	listing(service, room, &[alias]).await;
 
 	Ok(())
 }
@@ -410,7 +511,7 @@ async fn a_taken_alias_is_never_replaced() -> Result {
 		service.create_alias_by(alias, room, alice).await
 	};
 
-	service.set_alias_by(taken, room, bob)?;
+	service.set_alias_by(taken, room, bob).await?;
 	assert!(!create(taken, other).await?, "a taken alias was replaced");
 	present(service, taken, room, bob).await?;
 	listing(service, room, &[taken]).await;
@@ -447,7 +548,7 @@ async fn a_creation_waits_for_the_reservation() -> Result {
 	let creation = pin!(service.create_alias_by(alias, other, alice));
 	let creation = pending(creation).await;
 
-	service.set_alias_by(alias, room, bob)?;
+	service.set_alias_by(alias, room, bob).await?;
 	drop(reservation);
 	assert!(service.reservations.contains(&alias.to_owned()), "the creation is not queued");
 	assert!(!creation.await?, "the creation replaced the reserved alias");
@@ -500,7 +601,8 @@ async fn a_reload_never_waits_on_an_alias_query() -> Result {
 
 		services
 			.alias
-			.set_alias_by(alias, room, user_id!("@bridge_bot:localhost"))?;
+			.set_alias_by(alias, room, user_id!("@bridge_bot:localhost"))
+			.await?;
 
 		stream.write_all(ALIAS_RESPONSE).await?;
 
@@ -640,6 +742,29 @@ async fn denied_alias_server_is_refused() -> Result {
 	Ok(())
 }
 
+/// Saves a room's state from its state events, then maps an alias to it.
+///
+/// The alias is the owner's; `sender` sends the events.
+async fn seed_aliased<Events>(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	events: Events,
+	alias: &RoomAliasId,
+	owner: &UserId,
+) -> Result
+where
+	Events: IntoIterator<Item = (StateEventType, JsonValue)> + Send,
+	Events::IntoIter: Send,
+{
+	seed_room(services, room, sender, events).await?;
+
+	services
+		.alias
+		.set_alias_by(alias, room, owner)
+		.await
+}
+
 /// Saves a room's state from its state events.
 ///
 /// Each event takes an empty state key and `sender` as its sender.
@@ -690,6 +815,35 @@ async fn pending<F: Future>(mut future: Pin<&mut F>) -> Pin<&mut F> {
 	assert!(poll!(future.as_mut()).is_pending(), "the future did not wait");
 
 	future
+}
+
+/// The alias that moves, the room it leaves, the room it joins and its owner.
+fn moving() -> (&'static RoomAliasId, &'static RoomId, &'static RoomId, &'static UserId) {
+	(
+		room_alias_id!("#moved:localhost"),
+		room_id!("!room:localhost"),
+		room_id!("!other:localhost"),
+		user_id!("@alice:localhost"),
+	)
+}
+
+/// Inserts a listing row alone.
+///
+/// Older versions left such a row under each room an alias moved from.
+fn plant(service: &Service, alias: &RoomAliasId, room: &RoomId) {
+	service
+		.db
+		.aliasid_alias
+		.put_raw((room, 0_u64), alias.as_bytes());
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn rows(service: &Service, room: &RoomId) -> usize {
+	service
+		.db
+		.aliasid_alias
+		.count_prefix(&(room, Interfix))
+		.await
 }
 
 async fn listing(service: &Service, room: &RoomId, expected: &[&RoomAliasId]) {

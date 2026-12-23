@@ -204,7 +204,7 @@ pub async fn create_admin_room(services: &Services) -> Result {
 		.boxed() // size firewall
 		.await?;
 
-	services.alias.set_alias(alias, &room_id)?;
+	services.alias.set_alias(alias, &room_id).await?;
 
 	// 7. (ad-hoc) Disable room URL previews for everyone by default
 	services

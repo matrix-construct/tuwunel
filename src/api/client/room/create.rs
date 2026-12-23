@@ -578,7 +578,8 @@ async fn finalize_alias_and_directory(
 	if let Some(alias) = alias {
 		services
 			.alias
-			.set_alias_by(alias, room_id, sender_user)?;
+			.set_alias_by(alias, room_id, sender_user)
+			.await?;
 	}
 
 	// The alias is written, so its reservation ends before the publication ask.

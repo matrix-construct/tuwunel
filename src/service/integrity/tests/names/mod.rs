@@ -40,9 +40,14 @@ async fn forbidden_names_stay_reported() -> Result {
 
 	let directory = &services.alias;
 
-	directory.set_alias(alias, room)?;
-	directory.set_alias(room_alias_id!("#goodalias:localhost"), room)?;
-	directory.set_alias(room_alias_id!("#badorphan:localhost"), room_id!("!orphan:localhost"))?;
+	directory.set_alias(alias, room).await?;
+	directory
+		.set_alias(room_alias_id!("#goodalias:localhost"), room)
+		.await?;
+
+	directory
+		.set_alias(room_alias_id!("#badorphan:localhost"), room_id!("!orphan:localhost"))
+		.await?;
 
 	let usernames = run(services, "forbidden-usernames").await?;
 	let aliases = run(services, "forbidden-aliases").await?;
