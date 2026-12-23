@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use ruma::{
 	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId,
 	api::federation::discovery::ServerSigningKeys,
@@ -106,6 +108,36 @@ async fn fetched_keys_join_the_stored_document() -> Result {
 		.await?;
 
 	assert!(held(damaged, first).await, "an undecodable document is replaced");
+
+	Ok(())
+}
+
+/// A notary's answer is cached only for the servers it was asked about.
+///
+/// Every document naming such a server counts, though the first one holds all
+/// the keys that were missing.
+#[tokio::test]
+async fn a_notary_answer_is_cached_only_for_the_servers_asked_about() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let server_keys = &fixture.services.server_keys;
+	let asked = server_name!("asked.test");
+	let stray = server_name!("stray.test");
+	let held = |server, key_id| server_keys.verify_key_exists(server, key_id);
+	let [first, second] = key_ids()?;
+	let missing = BTreeMap::from([(asked.to_owned(), vec![first.to_owned()])]);
+	let answer = [document(stray, first)?, document(asked, first)?, document(asked, second)?];
+
+	let missing = server_keys
+		.acquire_notary_result(missing, answer)
+		.await;
+
+	assert!(!held(stray, first).await, "a server not asked about");
+	assert!(held(asked, first).await, "the missing key");
+	assert!(held(asked, second).await, "a further document for the same server");
+	assert!(missing.is_empty(), "nothing is missing any more: {missing:?}");
 
 	Ok(())
 }
