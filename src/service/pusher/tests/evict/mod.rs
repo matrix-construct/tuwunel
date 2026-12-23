@@ -11,12 +11,11 @@ use std::{
 };
 
 use futures::FutureExt;
+#[cfg(feature = "email")]
+use ruma::api::error::ErrorKind;
 use ruma::{
 	UserId,
-	api::{
-		client::push::{Pusher, set_pusher::v3::PusherAction},
-		error::ErrorKind,
-	},
+	api::client::push::{Pusher, set_pusher::v3::PusherAction},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, from_slice, from_value, json};
@@ -43,11 +42,7 @@ const PUSHKEY: &str = "shared-pushkey";
 
 const APP_ID: &str = "org.example.app";
 
-const ADDRESS: &str = "alice@example.org";
-
 const UNINDEXED_ROW: &[u8] = br#"{"pushkey":"shared-pushkey","app_id":"org.example.app","kind":"http","data":{"url":"https://push.example.org/_matrix/push/v1/notify"},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
-
-const EMAIL_ROW: &[u8] = br#"{"pushkey":"alice@example.org","app_id":"org.example.app","kind":"email","data":{},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
 
 /// Another user's registration of the same pushkey, app and kind deletes the
 /// first user's pusher.
@@ -175,10 +170,19 @@ async fn only_the_same_app_and_kind_is_evicted() -> Result {
 /// A registration refused by its own checks evicts nothing.
 ///
 /// Mail is enabled, so Bob's registration of Alice's address is refused as
-/// unbound, and Alice's email pusher survives.
+/// unbound, and Alice's email pusher survives. A build without the `email`
+/// feature refuses the mail settings.
+#[cfg(feature = "email")]
 #[tokio::test]
 async fn a_refused_registration_evicts_nothing() -> Result {
-	let Some(fixture) = fixture(mail()).await? else {
+	const ADDRESS: &str = "alice@example.org";
+	const ROW: &[u8] = br#"{"pushkey":"alice@example.org","app_id":"org.example.app","kind":"email","data":{},"app_display_name":"Tuwunel Test","device_display_name":"Phone","lang":"en"}"#;
+
+	let mail = Figment::new()
+		.merge(("smtp.connection_uri", "smtp://127.0.0.1:9"))
+		.merge(("smtp.sender", "noreply@localhost"));
+
+	let Some(fixture) = fixture(mail).await? else {
 		return Ok(());
 	};
 
@@ -191,7 +195,7 @@ async fn a_refused_registration_evicts_nothing() -> Result {
 		..http(ADDRESS)
 	};
 
-	services.db["senderkey_pusher"].put_raw((alice(), ADDRESS), EMAIL_ROW);
+	services.db["senderkey_pusher"].put_raw((alice(), ADDRESS), ROW);
 	services.db["pushkeysender_pusher"].put_raw((ADDRESS, alice()), []);
 
 	let refused = post(services, bob(), email).await;
@@ -204,12 +208,6 @@ async fn a_refused_registration_evicts_nothing() -> Result {
 	assert!(has_pusher(services, alice(), ADDRESS).await, "alice's email pusher stays");
 
 	Ok(())
-}
-
-fn mail() -> Figment {
-	Figment::new()
-		.merge(("smtp.connection_uri", "smtp://127.0.0.1:9"))
-		.merge(("smtp.sender", "noreply@localhost"))
 }
 
 /// A registration without `append` never deletes the registrant's own pusher.
