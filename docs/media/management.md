@@ -29,13 +29,12 @@ is not flooded. Default timeout is 10 000 ms.
 ### get-remote-thumbnail
 
 ```
-!admin media get-remote-thumbnail <mxc_uri> \
-  [-s <server>] [-t <timeout_ms>] [--width <px>] [--height <px>]
+!admin media get-remote-thumbnail <mxc_uri> [-s <server>] [-t <timeout_ms>] [--width <px>] [--height <px>]
 ```
 
 Like `get-remote-file` but requests a thumbnail at the given dimensions
-(default 800×800). Useful for confirming what a thumbnail looks like without
-sending it to a client.
+(default 800×800). The reply shows the thumbnail's metadata and size in bytes.
+It does not show the image.
 
 ## Deleting media
 
@@ -136,12 +135,18 @@ files are ignored.
 ```
 
 Deletes every cached copy of remote media originating from the given server.
-This only affects remotely-fetched media by default. To also remove local
-uploads that somehow reference the server, add the confirmation flag:
+The reply reads `Deleted <count> total files.` The count is of media items. Each
+item's thumbnails are deleted with it and are not counted separately.
+
+If you enter your own server's name, the command refuses with
+`This command only works for remote media by default.` To delete your local
+media anyway, add the confirmation flag.
+
+> [!WARNING]
+> This deletes every media file your users have uploaded. You cannot undo it.
 
 ```
-!admin media delete-all-from-server <server_name> \
-  --yes-i-want-to-delete-local-media
+!admin media delete-all-from-server <your_server_name> --yes-i-want-to-delete-local-media
 ```
 
 ## Responding to a spam incident
