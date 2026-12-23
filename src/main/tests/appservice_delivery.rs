@@ -12,12 +12,18 @@ use tuwunel_core::{
 	Result, implement,
 	ruma::{
 		EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedServerName, RoomId,
-		TransactionId, UserId,
-		api::federation::transactions::send_transaction_message::v1::Request as TransactionRequest,
+		RoomVersionId, TransactionId, UserId,
+		api::federation::{
+			membership::create_invite::v2::Request as InviteRequest,
+			transactions::send_transaction_message::v1::Request as TransactionRequest,
+		},
 		events::{
 			relation::Thread,
-			room::message::{
-				Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+			room::{
+				member::{MembershipState, RoomMemberEventContent},
+				message::{
+					Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+				},
 			},
 		},
 	},
@@ -101,6 +107,7 @@ struct Bridged<'a> {
 	author: Client<'a>,
 	author_id: &'a UserId,
 	bridged: Client<'a>,
+	bridged_id: &'a UserId,
 	room_id: &'a RoomId,
 }
 
@@ -109,9 +116,10 @@ struct Bridged<'a> {
 /// A local message and an event a peer pushes each reach the appservice
 /// bridged into their room, and so does a threaded reply to a root the server
 /// lacks, whose thread effect fails after the event is stored. A retried local
-/// send of such a reply answers the stored event and delivers it once. An
-/// event keeps the `transaction_id` its client sent it under only when the
-/// appservice's own user sent it.
+/// send of such a reply answers the stored event and delivers it once. Each
+/// invite a peer sends to a room this server is not in arrives in its own
+/// appservice transaction. An event keeps the `transaction_id` its client sent
+/// it under only when the appservice's own user sent it.
 #[test]
 fn stored_events_reach_their_appservice() -> Result {
 	boot("appservice-delivery", ["logging.enable=false"], exercise)
@@ -120,7 +128,7 @@ fn stored_events_reach_their_appservice() -> Result {
 async fn exercise(services: &Services, base: &str) -> Result {
 	let author_id = register(services, "author", AUTHOR_TOKEN).await?;
 
-	register(services, "_delivery_bridged", BRIDGED_TOKEN).await?;
+	let bridged_id = register(services, "_delivery_bridged", BRIDGED_TOKEN).await?;
 
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let url = format!("http://{}", listener.local_addr()?);
@@ -150,6 +158,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		author,
 		author_id: &author_id,
 		bridged,
+		bridged_id: &bridged_id,
 		room_id: &room_id,
 	};
 
@@ -167,6 +176,7 @@ async fn cases(&self, transactions: &mut Transactions) -> Result {
 	self.pushed_message(transactions).await?;
 	self.pushed_orphan(transactions).await?;
 	self.retried_orphan(transactions).await?;
+	self.remote_invites(transactions).await?;
 
 	drained(self.services).await;
 
@@ -301,6 +311,65 @@ async fn retried_orphan(&self, transactions: &mut Transactions) -> Result {
 	assert_eq!(copies, [stored.as_str()], "the reply did not arrive once");
 
 	Ok(())
+}
+
+/// Receives two invites to rooms the server is not in.
+///
+/// An appservice discards a transaction whose ID it has seen, so the two
+/// invites must arrive under different ones.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn remote_invites(&self, transactions: &mut Transactions) -> Result {
+	let first = self.remote_invite(transactions).await?;
+	let second = self.remote_invite(transactions).await?;
+
+	assert_ne!(first, second, "both invites arrived under one transaction ID");
+
+	Ok(())
+}
+
+/// Invites the appservice's user to a room the server left, and returns the ID
+/// of the transaction it arrives in.
+///
+/// The transaction holds the invite alone, under its own event ID. Were the
+/// server still in the room, no transaction would come.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn remote_invite(&self, transactions: &mut Transactions) -> Result<String> {
+	let room_id = self
+		.author
+		.create_room(&json!({ "room_version": "11" }))
+		.await?;
+
+	let content = RoomMemberEventContent::new(MembershipState::Invite);
+	let builder = PduBuilder::state(self.bridged_id.to_string(), &content);
+	let (event_id, event) = sign_pdu(self.services, self.author_id, &room_id, builder).await?;
+
+	self.author.act(&room_id, "leave").await?;
+
+	let request = InviteRequest {
+		room_id,
+		event_id: event_id.clone(),
+		room_version: RoomVersionId::V11,
+		event,
+		invite_room_state: Vec::new(),
+		via: None,
+	};
+
+	let (status, body) = send(self.services, self.base, request).await?;
+
+	assert_eq!(status, 200, "the invite was refused: {body}");
+
+	let (txn_id, body) = recv_txn(transactions).await?;
+	let events = carried(&parse(&body)?);
+	let ids: Vec<_> = events
+		.iter()
+		.map(|event| event["event_id"].as_str())
+		.collect();
+
+	assert_eq!(ids, [Some(event_id.as_str())], "not the invite alone");
+
+	Ok(txn_id)
 }
 
 /// Builds a message from the author, signed as the server.

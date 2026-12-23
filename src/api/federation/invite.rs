@@ -46,7 +46,6 @@ struct LocalInvite<'a> {
 	sender: &'a UserId,
 	invite_state: Vec<Raw<AnyStrippedStateEvent>>,
 	pdu: &'a PduEvent,
-	invite_event: &'a EventId,
 }
 
 /// # `PUT /_matrix/federation/v2/invite/{roomId}/{eventId}`
@@ -78,13 +77,12 @@ pub(crate) async fn create_invite_route(
 
 	check_invite_permitted(&services, &body, &invited_user, sender).await?;
 
-	let pdu = build_pdu(&body)?;
+	let pdu = build_pdu(&body, &invite_event)?;
 
 	services
 		.antispam
 		.federated_user_may_invite(InboundInvite {
 			pdu: &pdu,
-			event_id: &invite_event,
 			invitee: &invited_user,
 			invite_room_state: &stripped_state,
 		})
@@ -109,7 +107,6 @@ pub(crate) async fn create_invite_route(
 		sender,
 		invite_state,
 		pdu: &pdu,
-		invite_event: &invite_event,
 	};
 
 	record_local_invite(&services, &body, invite).await?;
@@ -315,11 +312,11 @@ async fn check_invite_permitted(
 	Ok(())
 }
 
-fn build_pdu(body: &Ruma<create_invite::v2::Request>) -> Result<PduEvent> {
+fn build_pdu(body: &Ruma<create_invite::v2::Request>, event_id: &EventId) -> Result<PduEvent> {
 	let mut event: JsonObject = serde_json::from_str(body.event.get())
 		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))?;
 
-	event.insert("event_id".into(), "$placeholder".into());
+	event.insert("event_id".into(), event_id.as_str().into());
 
 	serde_json::from_value(event.into())
 		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))
@@ -334,13 +331,7 @@ fn build_pdu(body: &Ruma<create_invite::v2::Request>) -> Result<PduEvent> {
 async fn record_local_invite(
 	services: &Services,
 	body: &Ruma<create_invite::v2::Request>,
-	LocalInvite {
-		invited_user,
-		sender,
-		invite_state,
-		pdu,
-		invite_event,
-	}: LocalInvite<'_>,
+	LocalInvite { invited_user, sender, invite_state, pdu }: LocalInvite<'_>,
 ) -> Result {
 	let state_lock = services.state.mutex.lock(&body.room_id).await;
 
@@ -379,7 +370,7 @@ async fn record_local_invite(
 			sender,
 			last_state: Some(invite_state),
 			invite_via: body.via.clone(),
-			invite_event: Some(invite_event),
+			invite_event: Some(&pdu.event_id),
 			update_joined_count: true,
 			replaced_join: None,
 			copy_push_rule: false,

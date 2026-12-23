@@ -145,17 +145,11 @@ enum Unsigned<'a> {
 
 /// An inbound invite, with the room's stripped state.
 ///
-/// The event ID is passed apart because the federation route's PDU carries a
-/// placeholder until it is signed.
+/// Its event ID is the PDU's own, the ID of the signed invite.
 #[implement(EventBody, generics = "<'a>", params = "<'a>")]
 #[must_use]
-pub fn invite(
-	pdu: &'a PduEvent,
-	event_id: &'a EventId,
-	invite_room_state: &'a [RawStrippedState],
-) -> Self {
+pub fn invite(pdu: &'a PduEvent, invite_room_state: &'a [RawStrippedState]) -> Self {
 	Self {
-		event_id,
 		unsigned: Unsigned::Invite { invite_room_state },
 		..Self::new(pdu)
 	}

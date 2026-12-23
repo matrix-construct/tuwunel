@@ -310,20 +310,16 @@ fn bodies_carry_the_contract_keys() {
 		json!({"user": invitee, "room": room_id})
 	);
 
-	let placeholder = event_id!("$placeholder");
 	let signed = event_id!("$Signed1234567890abcdefghijklmnopqrstuvwxyz0");
 	let content = json!({"membership": "invite"});
-	let member =
-		pdu_json(placeholder, room_id, inviter, &TimelineEventType::RoomMember, &content);
+	let member = pdu_json(signed, room_id, inviter, &TimelineEventType::RoomMember, &content);
 
 	let pdu: PduEvent = from_value(with_state_key(member, invitee.as_str())).expect("PDU");
 	let stripped = r#"{"type":"m.room.create","state_key":"","sender":"@a:remote.test","content":{"room_version":"11"}}"#;
 	let state: Vec<RawStrippedState> =
 		from_str(&format!("[{stripped}]")).expect("stripped state");
 
-	let event = Body::Event {
-		event: EventBody::invite(&pdu, signed, &state),
-	};
+	let event = Body::Event { event: EventBody::invite(&pdu, &state) };
 
 	let expected = json!({"event": {
 		"content": content,
@@ -347,7 +343,7 @@ fn bodies_carry_the_contract_keys() {
 	let checked = to_value(&checked).expect("serialized");
 
 	assert_eq!(checked["event"]["unsigned"], json!({}));
-	assert_eq!(checked["event"]["event_id"], json!(placeholder));
+	assert_eq!(checked["event"]["event_id"], json!(signed));
 }
 
 /// The room callbacks send the module's keys and no others.

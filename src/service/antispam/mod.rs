@@ -108,14 +108,10 @@ pub struct Refusal {
 
 /// An invite a remote server sends to a local user.
 ///
-/// The event ID is passed apart because the federation route's PDU carries a
-/// placeholder until it is signed.
+/// The PDU carries the ID of the invite this server has signed.
 pub struct InboundInvite<'a> {
 	/// The invite event as received.
 	pub pdu: &'a PduEvent,
-
-	/// The signed event's ID.
-	pub event_id: &'a EventId,
 
 	/// The local user invited.
 	pub invitee: &'a UserId,
@@ -433,26 +429,22 @@ pub async fn confirm_join(&self, vetted: Vetted, user: &UserId, room_id: &RoomId
 /// A receiver's refusal, as the origin server's 403.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub async fn federated_user_may_invite(&self, invite: InboundInvite<'_>) -> Result {
-	let InboundInvite {
-		pdu,
-		event_id,
-		invitee,
-		invite_room_state,
-	} = invite;
-
+pub async fn federated_user_may_invite(
+	&self,
+	InboundInvite { pdu, invitee, invite_room_state }: InboundInvite<'_>,
+) -> Result {
 	if !self.asks(&[Callback::FederatedUserMayInvite, Callback::UserMayInvite]) {
 		return Ok(());
 	}
 
 	let (inviter, room_id) = (&pdu.sender, &pdu.room_id);
-	let event = EventBody::invite(pdu, event_id, invite_room_state);
+	let event = EventBody::invite(pdu, invite_room_state);
 	let federated = Question {
 		callback: Callback::FederatedUserMayInvite,
 		body: Body::Event { event },
 		user: inviter,
 		room_id: Some(room_id),
-		event_id: Some(event_id),
+		event_id: Some(&pdu.event_id),
 		faults_admit: false,
 	};
 
