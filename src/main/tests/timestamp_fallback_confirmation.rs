@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::{
+	collections::BTreeMap,
 	convert::identity,
+	iter::once,
 	net::TcpListener,
 	sync::{
 		Arc,
@@ -17,13 +19,14 @@ use axum::{
 	response::{IntoResponse, Response},
 	routing::any,
 };
-use serde_json::{Value, json, value::RawValue as RawJsonValue};
-use serde_urlencoded::from_str;
+use serde_json::{Value, from_str, json, value::RawValue as RawJsonValue};
+use serde_urlencoded::from_str as from_query;
 use tuwunel_core::{
 	Result,
+	result::NotFound,
 	ruma::{
-		MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
-		RoomVersionId, UInt, UserId,
+		CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId,
+		OwnedServerName, RoomId, RoomVersionId, UInt, UserId,
 		events::room::{member::MembershipState, message::RoomMessageEventContent},
 	},
 	utils::future::within,
@@ -66,10 +69,14 @@ const ADMIN_MISMATCH_QUERY_TS: u64 = 20;
 const DIRECTION_QUERY_TS: u64 = 50;
 const CLIENT_OMISSION_QUERY_TS: u64 = 75;
 const CLIENT_DECOY_TS: u64 = 80;
-const ADMIN_OMISSION_QUERY_TS: u64 = 65;
+const ADMIN_MISDATED_QUERY_TS: u64 = 65;
+const ADMIN_MISDATED_TS: u64 = 67;
 const ADMIN_DECOY_TS: u64 = 70;
 const REMOTE_QUERY_TS: u64 = 55;
 const REMOTE_TS: u64 = 60;
+const FAR_QUERY_TS: u64 = 40;
+const FAR_TS: u64 = 45;
+const NEAR_TS: u64 = 50;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct PeerState {
@@ -78,16 +85,16 @@ struct PeerState {
 	existing_ts: u64,
 	mismatch: OwnedEventId,
 	client_missing: OwnedEventId,
-	admin_missing: OwnedEventId,
 	client_decoy: OwnedEventId,
+	admin_decoy: OwnedEventId,
 	remote: OwnedEventId,
-	remote_ts: u64,
+	near: OwnedEventId,
+	far: OwnedEventId,
 	foreign: OwnedEventId,
 	foreign_ts: u64,
-	pdu: Box<RawJsonValue>,
-	client_decoy_pdu: Box<RawJsonValue>,
-	admin_decoy_pdu: Box<RawJsonValue>,
-	remote_pdu: Box<RawJsonValue>,
+
+	/// Backfill responses keyed by the event a request starts from.
+	history: BTreeMap<OwnedEventId, Value>,
 	timestamps: AtomicUsize,
 	backfills: AtomicUsize,
 }
@@ -96,7 +103,9 @@ enum Expected {
 	NotFound,
 	Local,
 	ClientDecoy,
+	AdminDecoy,
 	Remote,
+	Near,
 }
 
 struct Case<'a> {
@@ -104,7 +113,8 @@ struct Case<'a> {
 	path: &'a str,
 	ts: u64,
 	dir: &'a str,
-	requests: usize,
+	timestamps: usize,
+	backfills: usize,
 	label: &'a str,
 	expected: Expected,
 }
@@ -175,7 +185,7 @@ async fn exercise(
 
 	services
 		.timeline
-		.backfill_pdu(&room_id, services.globals.server_name(), pdu.clone())
+		.backfill_pdu(&room_id, services.globals.server_name(), pdu)
 		.await?;
 
 	let mismatch_ts = UInt::try_from(MISMATCH_TS).expect("test timestamp fits Matrix UInt");
@@ -196,12 +206,36 @@ async fn exercise(
 		make_pdu(services, &user_id, &room_id, &room_version, CLIENT_DECOY_TS, "client decoy")
 			.await?;
 
-	let (_, admin_decoy_pdu) =
+	let (admin_decoy, admin_decoy_pdu) =
 		make_pdu(services, &user_id, &room_id, &room_version, ADMIN_DECOY_TS, "admin decoy")
 			.await?;
 
 	let (remote, remote_pdu) =
 		make_pdu(services, &user_id, &room_id, &room_version, REMOTE_TS, "remote").await?;
+
+	let (near, near_pdu) =
+		make_pdu(services, &user_id, &room_id, &room_version, NEAR_TS, "near").await?;
+
+	let (far, far_pdu) =
+		make_pdu(services, &user_id, &room_id, &room_version, FAR_TS, "far").await?;
+
+	// A remote join holds the create event the same way: stored, outside the timeline.
+	let outlier = from_str::<CanonicalJsonObject>(far_pdu.get())?
+		.into_iter()
+		.chain(once(("event_id".into(), far.as_str().into())))
+		.collect();
+
+	services.timeline.add_pdu_outlier(&far, &outlier);
+
+	let history = [
+		(&existing, json!([&client_decoy_pdu])),
+		(&client_decoy, json!([&admin_decoy_pdu])),
+		(&admin_decoy, json!([{}, &remote_pdu])),
+		(&remote, json!([&near_pdu])),
+		(&far, json!([&far_pdu])),
+	]
+	.map(|(event_id, pdus)| (event_id.clone(), pdus))
+	.into();
 
 	let foreign_room_id = create_room(services, base, token).await?;
 	let foreign_ts = 8_000_000_000_000_u64
@@ -224,7 +258,6 @@ async fn exercise(
 	drop(state_lock);
 
 	let client_missing = format!("$timestamp-client-missing:{peer}").try_into()?;
-	let admin_missing = format!("$timestamp-admin-missing:{peer}").try_into()?;
 	let counter = || AtomicUsize::new(0);
 	let state = PeerState {
 		origin: peer.clone(),
@@ -232,16 +265,14 @@ async fn exercise(
 		existing_ts: EDGE_TS,
 		mismatch,
 		client_missing,
-		admin_missing,
 		client_decoy,
+		admin_decoy,
 		remote,
-		remote_ts: REMOTE_TS,
+		near,
+		far,
 		foreign,
 		foreign_ts: u64::from(foreign_ts.0),
-		pdu,
-		client_decoy_pdu,
-		admin_decoy_pdu,
-		remote_pdu,
+		history,
 		timestamps: counter(),
 		backfills: counter(),
 	};
@@ -339,8 +370,9 @@ async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response 
 			| CLIENT_MISMATCH_QUERY_TS | ADMIN_MISMATCH_QUERY_TS | DIRECTION_QUERY_TS =>
 				&state.mismatch,
 			| CLIENT_OMISSION_QUERY_TS => &state.client_missing,
-			| ADMIN_OMISSION_QUERY_TS => &state.admin_missing,
+			| ADMIN_MISDATED_QUERY_TS => &state.admin_decoy,
 			| REMOTE_QUERY_TS => &state.remote,
+			| FAR_QUERY_TS => &state.far,
 			| _ =>
 				return (StatusCode::BAD_REQUEST, "unexpected timestamp query").into_response(),
 		};
@@ -348,8 +380,9 @@ async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response 
 		let origin_server_ts = match query_ts {
 			| DIRECTION_QUERY_TS => MISMATCH_TS,
 			| CLIENT_OMISSION_QUERY_TS => CLIENT_DECOY_TS,
-			| ADMIN_OMISSION_QUERY_TS => ADMIN_DECOY_TS,
-			| REMOTE_QUERY_TS => state.remote_ts,
+			| ADMIN_MISDATED_QUERY_TS => ADMIN_MISDATED_TS,
+			| REMOTE_QUERY_TS => REMOTE_TS,
+			| FAR_QUERY_TS => FAR_TS,
 			| _ => query_ts,
 		};
 
@@ -366,23 +399,14 @@ async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response 
 			return (StatusCode::BAD_REQUEST, "backfill query omitted v").into_response();
 		};
 
-		if anchor != state.mismatch.as_str()
-			&& anchor != state.client_missing.as_str()
-			&& anchor != state.admin_missing.as_str()
-			&& anchor != state.remote.as_str()
-			&& anchor != state.foreign.as_str()
-		{
+		state.backfills.fetch_add(1, SeqCst);
+
+		let Some(pdus) = <&EventId>::try_from(anchor.as_str())
+			.ok()
+			.and_then(|anchor| state.history.get(anchor))
+		else {
 			return (StatusCode::BAD_REQUEST, "backfill query used an unexpected anchor")
 				.into_response();
-		}
-
-		state.backfills.fetch_add(1, SeqCst);
-		let pdus = match anchor.as_str() {
-			| anchor if anchor == state.client_missing.as_str() =>
-				json!([&state.client_decoy_pdu]),
-			| anchor if anchor == state.admin_missing.as_str() => json!([&state.admin_decoy_pdu]),
-			| anchor if anchor == state.remote.as_str() => json!([{}, &state.remote_pdu]),
-			| _ => json!([&state.pdu]),
 		};
 
 		let payload = json!({
@@ -398,7 +422,7 @@ async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response 
 }
 
 fn query_value(uri: &Uri, name: &str) -> Option<String> {
-	from_str::<Vec<(String, String)>>(uri.query()?)
+	from_query::<Vec<(String, String)>>(uri.query()?)
 		.ok()?
 		.into_iter()
 		.find_map(|(key, value)| (key == name).then_some(value))
@@ -420,7 +444,8 @@ async fn exercise_routes(
 		path: &client_path,
 		ts: CLIENT_MISMATCH_QUERY_TS,
 		dir: "f",
-		requests: 1,
+		timestamps: 1,
+		backfills: 0,
 		label: "client mismatch preserves local",
 		expected: Expected::Local,
 	})
@@ -431,7 +456,8 @@ async fn exercise_routes(
 		path: &admin_path,
 		ts: ADMIN_MISMATCH_QUERY_TS,
 		dir: "f",
-		requests: 2,
+		timestamps: 2,
+		backfills: 0,
 		label: "admin mismatch preserves local",
 		expected: Expected::Local,
 	})
@@ -442,7 +468,8 @@ async fn exercise_routes(
 		path: &client_path,
 		ts: DIRECTION_QUERY_TS,
 		dir: "b",
-		requests: 3,
+		timestamps: 3,
+		backfills: 0,
 		label: "client direction mismatch",
 		expected: Expected::NotFound,
 	})
@@ -453,20 +480,22 @@ async fn exercise_routes(
 		path: &client_path,
 		ts: CLIENT_OMISSION_QUERY_TS,
 		dir: "f",
-		requests: 4,
-		label: "client omission preserves local",
-		expected: Expected::Local,
+		timestamps: 4,
+		backfills: 1,
+		label: "client omission answers from the round",
+		expected: Expected::ClientDecoy,
 	})
 	.await?;
 
 	assert_case(services, base, peer, Case {
 		token: admin_token,
 		path: &admin_path,
-		ts: ADMIN_OMISSION_QUERY_TS,
+		ts: ADMIN_MISDATED_QUERY_TS,
 		dir: "f",
-		requests: 5,
-		label: "admin omission preserves local",
-		expected: Expected::ClientDecoy,
+		timestamps: 5,
+		backfills: 2,
+		label: "admin misdated claim answers the stored timestamp",
+		expected: Expected::AdminDecoy,
 	})
 	.await?;
 
@@ -475,7 +504,8 @@ async fn exercise_routes(
 		path: &admin_path,
 		ts: peer.foreign_ts,
 		dir: "f",
-		requests: 6,
+		timestamps: 6,
+		backfills: 2,
 		label: "admin cross-room target",
 		expected: Expected::NotFound,
 	})
@@ -486,11 +516,32 @@ async fn exercise_routes(
 		path: &client_path,
 		ts: REMOTE_QUERY_TS,
 		dir: "f",
-		requests: 7,
+		timestamps: 7,
+		backfills: 3,
 		label: "client confirmed remote target",
 		expected: Expected::Remote,
 	})
 	.await?;
+
+	assert_case(services, base, peer, Case {
+		token,
+		path: &client_path,
+		ts: FAR_QUERY_TS,
+		dir: "f",
+		timestamps: 8,
+		backfills: 4,
+		label: "a target past one round answers the nearest event held",
+		expected: Expected::Near,
+	})
+	.await?;
+
+	let far = services
+		.timeline
+		.get_pdu_count(&peer.far)
+		.await
+		.present()?;
+
+	assert!(far.is_none(), "the far target was placed apart from the history held");
 
 	Ok(())
 }
@@ -510,11 +561,14 @@ async fn assert_case(
 			assert_hit(status, &body, &peer.existing, peer.existing_ts, case.label),
 		| Expected::ClientDecoy =>
 			assert_hit(status, &body, &peer.client_decoy, CLIENT_DECOY_TS, case.label),
-		| Expected::Remote => assert_hit(status, &body, &peer.remote, peer.remote_ts, case.label),
+		| Expected::AdminDecoy =>
+			assert_hit(status, &body, &peer.admin_decoy, ADMIN_DECOY_TS, case.label),
+		| Expected::Remote => assert_hit(status, &body, &peer.remote, REMOTE_TS, case.label),
+		| Expected::Near => assert_hit(status, &body, &peer.near, NEAR_TS, case.label),
 	}
 
-	assert_eq!(peer.timestamps.load(SeqCst), case.requests, "{}", case.label);
-	assert_eq!(peer.backfills.load(SeqCst), case.requests, "{}", case.label);
+	assert_eq!(peer.timestamps.load(SeqCst), case.timestamps, "{}", case.label);
+	assert_eq!(peer.backfills.load(SeqCst), case.backfills, "{}", case.label);
 
 	Ok(())
 }

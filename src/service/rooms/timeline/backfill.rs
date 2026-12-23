@@ -1,8 +1,9 @@
 //! Retrieves older room history from federation and inserts validated events.
 //!
 //! Candidate servers are selected from trusted and room-related origins, while
-//! remote timestamp claims are checked against the ingested event. Backfilled
-//! events receive negative stream counts so they sort before normal history.
+//! a remote timestamp claim only prompts a request and is never the answer.
+//! Backfilled events receive negative stream counts so they sort before normal
+//! history.
 
 use std::{
 	cmp::Reverse,
@@ -26,7 +27,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Result, at, debug, debug_warn, implement, is_false,
+	Result, at, debug, debug_warn, implement, is_false,
 	itertools::Itertools,
 	smallvec::SmallVec,
 	utils::{
@@ -679,9 +680,11 @@ fn ask(mut asked: Passed, seed: OwnedEventId) -> Passed {
 #[implement(super::Service)]
 /// Finds the nearest event to a timestamp with a federation fallback.
 ///
-/// The local answer is retained unless a closer remote claim can be ingested.
-/// The ingested event must belong to this room and its actual timestamp must
-/// remain on the requested side of the query.
+/// A remote claim of a closer event this server lacks prompts one ordinary
+/// backfill, which asks from the room's oldest event so that history grows
+/// without a gap. The answer is then the nearest event held, whatever the
+/// claim said: for a target further back than that backfill reached, a forward
+/// search answers with an event past it and a backward search may find none.
 pub async fn get_event_id_near_ts_with_fallback(
 	&self,
 	room_id: &RoomId,
@@ -727,35 +730,16 @@ pub async fn get_event_id_near_ts_with_fallback(
 		return Ok((*local_ts, local_id.clone()));
 	}
 
-	// Fail closed: an un-ingested event can't be visibility-checked, so keep local.
-	let Ok(pdu) = self
-		.backfill_event(room_id, &event_id, &outcome.origin)
-		.inspect_err(|e| debug_warn!(%room_id, error = ?e, "timestamp fallback backfill failed"))
-		.await
-	else {
-		return local;
-	};
-
-	let actual_ts = pdu.origin_server_ts();
-	let matches_direction = match dir {
-		| Direction::Forward => actual_ts >= ts,
-		| Direction::Backward => actual_ts <= ts,
-	};
-
-	if actual_ts != origin_server_ts || !matches_direction {
-		debug_warn!(
-			%room_id,
-			%event_id,
-			?dir,
-			?ts,
-			?origin_server_ts,
-			?actual_ts,
-			"timestamp fallback claim was inconsistent with the ingested event"
-		);
-		return local;
+	// Asked from the room's oldest event, never from the claimed one: a stretch
+	// placed apart from the history held strands every event between the two.
+	if self.get_pdu_count(&event_id).await.is_err() {
+		self.backfill_if_required(room_id, PduCount::min())
+			.inspect_err(|error| debug_warn!(%room_id, ?error, "timestamp backfill failed"))
+			.await
+			.ok();
 	}
 
-	Ok((actual_ts, event_id))
+	self.get_event_id_near_ts(room_id, ts, dir).await
 }
 
 #[implement(super::Service)]
@@ -772,38 +756,6 @@ fn nearer(dir: Direction, a: MilliSecondsSinceUnixEpoch, b: MilliSecondsSinceUni
 		| Direction::Forward => a < b,
 		| Direction::Backward => a > b,
 	}
-}
-
-#[implement(super::Service)]
-async fn backfill_event(
-	&self,
-	room_id: &RoomId,
-	event_id: &EventId,
-	origin: &ServerName,
-) -> Result<PduEvent> {
-	let opts = Opts::new(Op::Backfill, room_id.to_owned())
-		.event_id(event_id.to_owned())
-		.candidates([origin.to_owned()])
-		.backfill_limit(BACKFILL_LIMIT);
-
-	let outcome = self.services.fetcher.fetch(opts).await?;
-
-	let pdus: Vec<Box<RawJsonValue>> = serde_json::from_slice(&outcome.bytes)?;
-
-	// The target counts only once prepended, whatever else the batch held.
-	self.backfill_pdus(room_id, &outcome.origin, pdus)
-		.await
-		.ok();
-
-	self.get_pdu_count(event_id).await?;
-
-	let pdu = self.get_pdu(event_id).await?;
-
-	if pdu.room_id() != room_id {
-		return Err!(Request(NotFound("Timestamp fallback target belongs to another room.")));
-	}
-
-	Ok(pdu)
 }
 
 /// Fetches one remote event and persists it through the backfill path.
