@@ -654,18 +654,17 @@ async fn reclaim_orphans(&self, user_id: &UserId) -> usize {
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip(self))]
 async fn next_due_after(&self, now: u64) -> Option<u64> {
-	pin!(
-		self.db
-			.dueat_delayid
-			.keys_from(&(now.saturating_add(1),))
-	)
-	.next()
-	.await
-	.and_then(|key| {
-		key.inspect_err(|e| error!(%e, "Unreadable delayed event index entry"))
-			.ok()
-	})
-	.map(|(due, _): (u64, Ignore)| due)
+	let keys = self
+		.db
+		.dueat_delayid
+		.keys_from(&(now.saturating_add(1),))
+		.map(|key| {
+			key.inspect_err(|e| error!(%e, "Unreadable delayed event index entry"))
+				.map(|(due, _): (u64, Ignore)| due)
+				.ok()
+		});
+
+	pin!(keys).next().await.flatten()
 }
 
 /// Returns when the user's next event falls due.
