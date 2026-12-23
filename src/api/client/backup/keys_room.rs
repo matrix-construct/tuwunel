@@ -47,7 +47,7 @@ pub(crate) async fn get_backup_keys_for_room_route(
 	let sessions = services
 		.key_backups
 		.get_room(body.sender_user(), &body.version, &body.room_id)
-		.await;
+		.await?;
 
 	Ok(GetResponse { sessions })
 }

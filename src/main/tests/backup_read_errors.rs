@@ -82,6 +82,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let user: &UserId = &user_id;
 	let client = Client { services, base, token: ACCESS_TOKEN };
 	let room = format!("!backup:{}", services.globals.server_name());
+	let room_keys = format!("room_keys/keys/{room}");
+	let key_paths = ["room_keys/keys", room_keys.as_str()];
 	let keys = json!({ "rooms": { room: { "sessions": { "session": key_data() } } } });
 
 	let (status, body) = call(&client, Method::GET, "room_keys/version", None).await?;
@@ -93,6 +95,13 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let (status, body) =
 		call(&client, Method::PUT, "room_keys/keys?version=1", Some(&keys)).await?;
 	assert_not_found(status, &body);
+
+	for path in key_paths {
+		let path = format!("{path}?version=1");
+		let (status, body) = call(&client, Method::GET, &path, None).await?;
+
+		assert_not_found(status, &body);
+	}
 
 	let update = serde_json::to_value(algorithm())?;
 	let (status, body) = call(&client, Method::PUT, "room_keys/version/1", Some(&update)).await?;
@@ -106,6 +115,16 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let path = format!("room_keys/version/{version}");
 	let (status, body) = call(&client, Method::GET, &path, None).await?;
 	assert_eq!(status, StatusCode::OK, "{body}");
+
+	// An empty version answers the empty result, not a missing backup.
+	let empty_results = [json!({ "rooms": {} }), json!({ "sessions": {} })];
+
+	for (path, empty) in key_paths.into_iter().zip(empty_results) {
+		let path = format!("{path}?version={version}");
+		let (status, body) = call(&client, Method::GET, &path, None).await?;
+
+		assert_eq!((status, body), (StatusCode::OK, empty), "{path}");
+	}
 
 	let backupid_algorithm = &services.db["backupid_algorithm"];
 	let mut failures = Vec::new();

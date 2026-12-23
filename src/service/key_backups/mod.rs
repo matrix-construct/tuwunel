@@ -29,6 +29,8 @@ type StoredKey<'a> = (Ignore, Ignore, &'a RoomId, &'a str);
 type StoredKeyVal<'a> = (StoredKey<'a>, Raw<KeyBackupData>);
 type StoredRoomKeyVal<'a> = ((Ignore, Ignore, Ignore, &'a str), Raw<KeyBackupData>);
 type VersionKey<'a> = (&'a UserId, &'a str);
+type Rooms = BTreeMap<OwnedRoomId, RoomKeyBackup>;
+type Sessions = BTreeMap<String, Raw<KeyBackupData>>;
 
 /// Stores and mutates versioned room key backups.
 ///
@@ -403,14 +405,12 @@ pub async fn get_etag(&self, user_id: &UserId, version: &str) -> Result<u64> {
 
 /// Loads every session key in a backup version, grouped by room.
 ///
-/// Session identifiers map to their raw key backup data within each room. Unreadable rows are
-/// omitted from the result.
+/// Session identifiers map to their raw key backup data within each room. Answers
+/// `M_NOT_FOUND` when the version does not exist. Unreadable rows are omitted.
 #[implement(Service)]
-pub async fn get_all(
-	&self,
-	user_id: &UserId,
-	version: &str,
-) -> BTreeMap<OwnedRoomId, RoomKeyBackup> {
+pub async fn get_all(&self, user_id: &UserId, version: &str) -> Result<Rooms> {
+	self.check_backup_exists(user_id, version).await?;
+
 	let default = || RoomKeyBackup { sessions: BTreeMap::new() };
 	let prefix = (user_id, version, Interfix);
 
@@ -429,20 +429,23 @@ pub async fn get_all(
 
 			rooms
 		})
+		.map(Ok)
 		.await
 }
 
 /// Loads every backed-up session key for one room.
 ///
-/// The returned map is keyed by session ID and retains each value as raw key backup data.
-/// Unreadable rows are omitted.
+/// The returned map is keyed by session ID and retains each value as raw key backup data. Answers
+/// `M_NOT_FOUND` when the version does not exist. Unreadable rows are omitted.
 #[implement(Service)]
 pub async fn get_room(
 	&self,
 	user_id: &UserId,
 	version: &str,
 	room_id: &RoomId,
-) -> BTreeMap<String, Raw<KeyBackupData>> {
+) -> Result<Sessions> {
+	self.check_backup_exists(user_id, version).await?;
+
 	let prefix = (user_id, version, room_id, Interfix);
 
 	self.db
@@ -453,6 +456,7 @@ pub async fn get_room(
 			(session_id.to_owned(), key_backup_data)
 		})
 		.collect()
+		.map(Ok)
 		.await
 }
 

@@ -52,7 +52,7 @@ pub(crate) async fn get_backup_keys_route(
 	let rooms = services
 		.key_backups
 		.get_all(body.sender_user(), &body.version)
-		.await;
+		.await?;
 
 	Ok(GetResponse { rooms })
 }
