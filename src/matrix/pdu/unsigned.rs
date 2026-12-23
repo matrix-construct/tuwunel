@@ -19,7 +19,10 @@ use serde_json::value::{RawValue as RawJsonValue, Value as JsonValue, to_raw_val
 use tuwunel_core::{
 	Error, Result, err, implement,
 	result::LogErr,
-	utils::{BoolExt, json::raw_as},
+	utils::{
+		BoolExt,
+		json::{may_contain_key, raw_as},
+	},
 	warn,
 };
 
@@ -186,7 +189,7 @@ pub fn remove_private_unless_sender(&mut self, requester: Option<Requester<'_>>)
 ///
 /// Other unsigned properties are retained and the object is re-encoded. An
 /// event without unsigned data, or without the keys, is left unchanged. Unsigned
-/// data that holds a key but cannot be parsed is logged and dropped whole, so
+/// data that may hold a key but cannot be parsed is logged and dropped whole, so
 /// the event is still served.
 #[implement(Pdu)]
 pub fn remove_private(&mut self) { self.remove_unsigned(&PRIVATE); }
@@ -198,9 +201,9 @@ fn remove_unsigned(&mut self, keys: &[&str]) {
 
 /// Rewrites unsigned event metadata that may hold one of `keys`.
 ///
-/// Unsigned data whose raw text holds none of them is left unchanged unparsed.
-/// Data that holds one but cannot be parsed is logged and dropped whole, so the
-/// event is still served.
+/// Unsigned data whose raw text holds none of them and no backslash is left
+/// unchanged unparsed. Data that may hold one but cannot be parsed is logged and
+/// dropped whole, so the event is still served.
 #[implement(Pdu)]
 fn rewrite_unsigned(
 	&mut self,
@@ -213,7 +216,7 @@ fn rewrite_unsigned(
 
 	let raw = unsigned.json();
 
-	if !keys.iter().any(|key| raw.get().contains(key)) {
+	if !may_contain_key(raw.get(), keys) {
 		return;
 	}
 
@@ -319,10 +322,7 @@ pub fn remove_aggregations(&mut self) {
 		return;
 	};
 
-	let raw = unsigned.json().get();
-
-	// An escaped key spelling needs a backslash, so it cannot pass this guard.
-	if !raw.contains("m.relations") && !raw.contains('\\') {
+	if !may_contain_key(unsigned.json().get(), &["m.relations"]) {
 		return;
 	}
 

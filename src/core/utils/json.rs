@@ -3,7 +3,8 @@
 //! The conversion functions bridge Serde values to Ruma's raw and canonical
 //! representations. A generic deserializer adapts string-backed fields to types
 //! implementing `FromStr`, and a lenient one reads a boolean that may arrive
-//! spelled as a string. An empty-object test reads raw JSON without parsing it.
+//! spelled as a string. An empty-object test and a key prefilter read raw JSON
+//! without parsing it.
 
 use std::{borrow::Cow, fmt, io, marker::PhantomData, str::FromStr};
 
@@ -68,6 +69,17 @@ pub fn to_canonical_object<T: Serialize>(
 		| serde_json::Value::Object(map) => try_from_json_map(map),
 		| _ => Err(SerDe(serde_json::Error::custom("Value must be an object"))),
 	}
+}
+
+/// Reports whether JSON text may contain one of `keys`, without parsing it.
+///
+/// `false` is certain, so a caller can skip a parse. `true` also covers a key's
+/// text inside a value, and any text with an escape.
+#[inline]
+#[must_use]
+pub fn may_contain_key(json: &str, keys: &[&str]) -> bool {
+	// A backslash can hide a key from the literal search.
+	keys.iter().any(|key| json.contains(key)) || json.contains('\\')
 }
 
 /// Measures the length of a value's JSON serialization.

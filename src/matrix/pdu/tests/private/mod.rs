@@ -4,7 +4,7 @@ use serde_json::json;
 use super::{formatted_unsigned, member_pdu, member_pdu_with_raw_unsigned};
 use crate::{
 	Event,
-	pdu::{DELAY_ID, Pdu, Requester, SENDER_DEVICE},
+	pdu::{DELAY_ID, PRIVATE_UNSIGNED, Pdu, Requester, SENDER_DEVICE},
 };
 
 #[test]
@@ -23,6 +23,43 @@ fn private_removal_keeps_other_unsigned_fields() {
 	let escaped = unsigned_json(escaped.without_private_unless_sender(Some(bob)));
 
 	assert_eq!(escaped, json!({ "age": 1 }), "an escaped key was not decoded");
+}
+
+#[test]
+fn escaped_private_keys_are_removed() {
+	let alice = Requester {
+		user_id: user_id!("@alice:example.com"),
+		device_id: Some(device_id!("DEV_B")),
+	};
+
+	let bob = device_less(user_id!("@bob:example.com"));
+	let served = |unsigned: &str, requester| {
+		let pdu = member_pdu_with_raw_unsigned(unsigned);
+
+		unsigned_json(pdu.without_private_unless_sender(Some(requester)))
+	};
+
+	let escaped = |key: &str| key.replacen('_', r"\u005f", 1);
+
+	for key in PRIVATE_UNSIGNED {
+		let unsigned = format!(r#"{{ "age": 1, "{}": "secret" }}"#, escaped(key));
+
+		assert!(!unsigned.contains(key), "{key} was not escaped");
+		assert_eq!(served(&unsigned, bob), json!({ "age": 1 }), "another user saw {key}");
+	}
+
+	let marker = escaped(SENDER_DEVICE);
+	let marked = format!(r#"{{ "age": 1, "transaction_id": "txn", "{marker}": "DEV_A" }}"#);
+	let marker_only = format!(r#"{{ "age": 1, "{marker}": "DEV_A" }}"#);
+	let form = member_pdu_with_raw_unsigned(&marker_only).without_sender_device();
+
+	assert_eq!(served(&marked, alice), json!({ "age": 1 }), "another device saw the echo");
+	assert_eq!(unsigned_json(form), json!({ "age": 1 }), "the appservice form kept the marker");
+
+	let public = r#"{ "age": 1, "prev_content": { "topic": "a\nb" } }"#;
+	let kept = json!({ "age": 1, "prev_content": { "topic": "a\nb" } });
+
+	assert_eq!(served(public, bob), kept, "a backslash cost a public field");
 }
 
 fn device_less(user_id: &UserId) -> Requester<'_> { Requester { user_id, device_id: None } }
