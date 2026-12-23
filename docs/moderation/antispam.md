@@ -213,15 +213,20 @@ signatures, hashes and graph fields (`auth_events`, `prev_events`, `depth`).
 
 An invite from another server first asks every receiver that enables
 `federated_user_may_invite`, then, if none refused, every receiver that
-enables `user_may_invite`, as Synapse does. A delayed invite is asked when it
-is scheduled. An invite in a `createRoom` request that a receiver refuses is
-left out, and the room is still created.
+enables `user_may_invite`, as Synapse does. An invite in a `createRoom`
+request that a receiver refuses is left out, and the room is still created.
 
 A join is asked before Tuwunel checks for a ban or an existing membership, and
 again on each retry of a failed join, so one join request can make several
 asks. A user who changes their own nickname or avatar in one room sends a new
-join to it, so that change is asked `user_may_join_room` too, even though the
-user is already joined; the join veto skips it.
+join to it. That change is therefore asked `user_may_join_room` too, even
+though the user is already joined. [The join veto](#the-join-veto) skips it.
+
+A client can also schedule an invite or a join for the server to send later,
+called a *delayed* invite or join. Tuwunel asks about it when it is scheduled
+and does not ask again when it is sent. A delayed join scheduled while the
+user is in the room skips the join veto, as a nickname change does. This holds
+even if the user has left the room by the time the join is sent.
 
 ### Messages and other events
 
