@@ -51,6 +51,70 @@ fn array_environment_keeps_its_assignment_boundary() {
 }
 
 #[test]
+fn numbered_environment_keeps_its_assignment_boundary() {
+	let environment = [
+		("TUWUNEL_IDENTITY_PROVIDER__0__BRAND", "generic"),
+		("TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID", "demo"),
+	];
+
+	if !isolated(
+		"config::tests::hierarchy::aggregate::numbered_environment_keeps_its_assignment_boundary",
+		&environment,
+	) {
+		return;
+	}
+
+	assert_annotation("TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID", "TUWUNEL_IDENTITY_PROVIDER.");
+}
+
+/// Provider tables beside provider variables are refused, and nothing is
+/// written.
+///
+/// Both load today. The variables would replace the array the tables become, so
+/// the file's provider would be gone at the next load.
+#[test]
+fn provider_tables_beside_provider_variables_are_refused() {
+	let environment = [
+		("TUWUNEL_IDENTITY_PROVIDER__0__BRAND", "generic"),
+		("TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID", "demo"),
+	];
+
+	if !isolated(
+		"config::tests::hierarchy::aggregate::provider_tables_beside_provider_variables_are_refused",
+		&environment,
+	) {
+		return;
+	}
+
+	let files = Files::new();
+	let input = files.write(
+		"input.toml",
+		"[global.identity_provider.github]\nbrand = 'github'\nclient_id = 'octo'\n",
+	);
+
+	let raw = Config::load([input.as_path()].into_iter()).expect("both sources load");
+	let config = Config::new(&raw).expect("both sources extract");
+
+	assert!(
+		config
+			.identity_provider
+			.keys()
+			.eq(["0", "github"])
+	);
+
+	let output = files.0.join("output.toml");
+	let sources = Sources { paths: vec![input], overrides: None };
+
+	for include_env in [false, true] {
+		let selected = RegenerateOptions { include_env, ..options(&output) };
+		let error = rejection(regenerate_config(&sources, selected));
+
+		assert!(error.contains("Identity providers are set both"), "{error}");
+		assert!(!output.exists(), "refused output was written");
+	}
+}
+
+#[test]
 fn malformed_dictionary_leaf_names_the_supplied_variable() {
 	if !isolated(
 		"config::tests::hierarchy::aggregate::malformed_dictionary_leaf_names_the_supplied_variable",

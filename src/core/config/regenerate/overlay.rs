@@ -7,7 +7,7 @@ use figment::{
 use itertools::Itertools as _;
 use regex::RegexSet;
 
-use super::super::KNOWN_KEYS;
+use super::super::{Config, KNOWN_KEYS};
 use crate::{Err, Result, err};
 
 static NONCONFIG_KEYS: LazyLock<Result<RegexSet, regex::Error>> =
@@ -34,6 +34,36 @@ pub(super) fn validate_file_overlay(figment: &Figment) -> Result {
 
 	if !valid {
 		return Err!("The regeneration overlay contains a value not sourced from a file.");
+	}
+
+	Ok(())
+}
+
+/// Refuses identity providers given as a map by both the files and the
+/// environment.
+///
+/// The two maps join at load. The regenerated file holds its providers in an
+/// array, which the environment's map would replace, so the server would lose
+/// the providers defined only in the files.
+pub(super) fn validate_provider_sources(files: &Figment) -> Result {
+	let mapped = |source: &Figment| {
+		source
+			.find_value("identity_provider")
+			.is_ok_and(|value| value.as_dict().is_some())
+	};
+
+	if !mapped(files) {
+		return Ok(());
+	}
+
+	let environment = Config::merge_environment(Figment::new())?;
+
+	if mapped(&environment) {
+		return Err!(
+			"Identity providers are set both by tables in the configuration file and by \
+			 environment variables. The variables would replace the regenerated providers, so \
+			 set every identity provider in one place and regenerate again."
+		);
 	}
 
 	Ok(())

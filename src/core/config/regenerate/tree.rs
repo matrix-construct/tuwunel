@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use figment::value::{Dict, Value};
 use smallstr::SmallString;
 use smallvec::SmallVec;
@@ -245,6 +247,8 @@ fn normalize_dict(values: &mut Dict, parts: &[&str], shape: SectionShape, spec: 
 
 fn normalize_value(value: &mut Value, parts: &[&str], shape: SectionShape, spec: &SectionSpec) {
 	if parts.is_empty() {
+		normalize_shape(value, shape);
+
 		match (shape, value) {
 			| (SectionShape::Table, Value::Dict(_, values)) => normalize_fields(values, spec),
 			| (SectionShape::Array, Value::Array(_, values)) => values
@@ -262,6 +266,17 @@ fn normalize_value(value: &mut Value, parts: &[&str], shape: SectionShape, spec:
 
 	if let Value::Dict(_, values) = value {
 		normalize_dict(values, parts, shape, spec);
+	}
+}
+
+/// Rewrites a repeatable section given as a map to the array it renders as.
+///
+/// Numbered environment variables and named tables both load as a map, whose
+/// names mean nothing once loaded. The entries follow in key order and keep the
+/// source each value was read from.
+fn normalize_shape(value: &mut Value, shape: SectionShape) {
+	if let (SectionShape::Array, Value::Dict(tag, values)) = (shape, &mut *value) {
+		*value = Value::Array(*tag, take(values).into_values().collect());
 	}
 }
 

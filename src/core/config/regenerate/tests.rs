@@ -374,6 +374,38 @@ fn dynamic_sections_keep_namespaces_and_repeatable_identity_providers() {
 }
 
 #[test]
+fn identity_provider_tables_regenerate_as_repeatable_sections() {
+	let temp = TempDir::new("provider-tables");
+	let input = temp.join("input.toml");
+	let first = temp.join("first.toml");
+	let second = temp.join("second.toml");
+	let document = concat!(
+		"[global]\n",
+		"server_name = \"tables.example\"\n",
+		"[global.identity_provider.google]\n",
+		"brand = \"google\"\n",
+		"client_id = \"google-id\"\n",
+		"[global.identity_provider.github]\n",
+		"brand = \"github\"\n",
+		"client_id = \"github-id\"\n",
+	);
+
+	write(&input, document).expect("provider tables written");
+
+	let rendered = regenerate(from_ref(&input), &first);
+	let parsed = parse(&rendered);
+	let clients: Vec<_> = global(&parsed)["identity_provider"]
+		.as_array()
+		.expect("identity provider array")
+		.iter()
+		.map(|provider| provider["client_id"].as_str())
+		.collect();
+
+	assert_eq!(clients, [Some("github-id"), Some("google-id")]);
+	assert_eq!(regenerate(from_ref(&first), &second), rendered);
+}
+
+#[test]
 fn layered_inputs_require_an_output_and_collapse_in_order() {
 	let temp = TempDir::new("layered");
 	let base = temp.join("base.toml");

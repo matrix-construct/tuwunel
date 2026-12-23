@@ -25,7 +25,10 @@ use toml::{Value as TomlValue, ser::ValueSerializer};
 use toml_writer::TomlWrite as _;
 
 use self::{
-	overlay::{filter_nonconfig_environment, is_file_value, validate_file_overlay},
+	overlay::{
+		filter_nonconfig_environment, is_file_value, validate_file_overlay,
+		validate_provider_sources,
+	},
 	tree::{
 		ConfigPath, Instance, PathPart, find_path, normalize_aliases, remove_path,
 		resolve_instances,
@@ -267,6 +270,7 @@ pub fn regenerate_config(
 
 	let files = Config::load_files(paths.iter().map(PathBuf::as_path))?;
 	validate_file_overlay(&files)?;
+	validate_provider_sources(&files)?;
 
 	let file_values = options
 		.include_env
