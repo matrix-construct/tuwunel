@@ -29,6 +29,7 @@ use tuwunel_core::{
 	Err, Error, Result, err, implement,
 	smallstr::SmallString,
 	utils::{
+		BoolExt,
 		hash::sha256,
 		result::{LogErr, NotFound},
 		stream::{ReadyExt, TryReadyExt},
@@ -40,7 +41,7 @@ use tuwunel_core::{
 use url::Url;
 
 use self::{
-	id_token::{Expected, check_claims},
+	id_token::{Expected, Issuer, check_claims},
 	providers::{Providers, configured_issuer},
 	sessions::Sessions,
 };
@@ -400,10 +401,19 @@ pub async fn request_token(
 		.clone()
 		.ok_or_else(|| err!(Config("token_url", "Missing token URL in config")))?;
 
+	let issuer = provider
+		.check_id_token
+		.then_async(|| self.providers.published_issuer(provider))
+		.await
+		.transpose()?
+		.flatten();
+
 	self.request((Some(provider), Some(session)), Method::POST, url, Some(query))
 		.await
 		.and_then(|value| serde_json::from_value(value).map_err(Into::into))
-		.and_then(|response| check_id_token(provider, session, &response).map(|()| response))
+		.and_then(|response| {
+			check_id_token((provider, issuer.as_deref()), session, &response).map(|()| response)
+		})
 		.log_err()
 }
 
@@ -411,8 +421,14 @@ pub async fn request_token(
 /// this sign-in.
 ///
 /// A response without an ID token passes, as does any response from a provider
-/// with `check_id_token` turned off.
-fn check_id_token(provider: &Provider, session: &Session, response: &TokenResponse) -> Result {
+/// with `check_id_token` turned off. The token has to name the issuer the
+/// provider's discovery document publishes, or the configured one when discovery
+/// is turned off.
+fn check_id_token(
+	(provider, published): (&Provider, Option<&str>),
+	session: &Session,
+	response: &TokenResponse,
+) -> Result {
 	let Some(id_token) = response
 		.id_token
 		.as_deref()
@@ -421,8 +437,14 @@ fn check_id_token(provider: &Provider, session: &Session, response: &TokenRespon
 		return Ok(());
 	};
 
+	let issuer = if provider.discovery {
+		published.map(Issuer::Published)
+	} else {
+		configured_issuer(provider).map(Issuer::Configured)
+	};
+
 	let expected = Expected {
-		issuer: configured_issuer(provider),
+		issuer,
 		client_id: &provider.client_id,
 		nonce: session.query_nonce.as_deref(),
 		now: now(),

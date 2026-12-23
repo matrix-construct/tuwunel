@@ -1,6 +1,7 @@
 use serde_json::json;
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 
+use super::Provider;
 use crate::test_utils::{Fixture, fixture};
 
 /// A provider's client ID, brand and configured issuer.
@@ -85,6 +86,35 @@ async fn github_api_answers_only_github_com() -> Result {
 	assert_eq!(endpoints("implied").await?, public, "no issuer configured");
 	assert_eq!(endpoints("named").await?, public, "github.com configured");
 	assert_eq!(endpoints("private").await?, private, "another host configured");
+
+	Ok(())
+}
+
+/// The issuer of a provider already chosen is found by its client ID alone.
+///
+/// The provider here is no longer configured, and its client ID is another
+/// one's brand, by which `get` would find that one.
+#[tokio::test]
+async fn an_issuer_is_never_found_by_brand() -> Result {
+	let rows = [("staff", "staffing", Some("https://idp.example"))];
+	let Some(fixture) = with_providers(rows).await? else {
+		return Ok(());
+	};
+
+	let providers = &fixture.services.oauth.providers;
+	let staff = providers.get("staffing").await?;
+	let removed = Provider {
+		client_id: "staffing".to_owned(),
+		..staff.clone()
+	};
+
+	assert_eq!(providers.published_issuer(&staff).await?, None, "discovery is off");
+	assert!(
+		providers
+			.published_issuer(&removed)
+			.await
+			.is_not_found()
+	);
 
 	Ok(())
 }

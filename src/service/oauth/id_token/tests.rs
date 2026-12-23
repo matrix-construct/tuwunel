@@ -3,7 +3,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use serde_json::{Value as JsonValue, json};
 
-use super::{Expected, check_claims};
+use super::{Expected, Issuer, check_claims};
 
 const ISSUER: &str = "https://idp.example";
 const CLIENT: &str = "tuwunel";
@@ -19,6 +19,7 @@ fn a_conforming_token_is_accepted() {
 fn each_refusal_names_its_claim() {
 	let cases = [
 		("iss", with("iss", json!("https://elsewhere.example"))),
+		("iss", with("iss", json!("https://idp.example/"))),
 		("iss", without("iss")),
 		("sub", with("sub", json!(null))),
 		("sub", without("sub")),
@@ -45,7 +46,6 @@ fn each_refusal_names_its_claim() {
 #[test]
 fn spellings_a_conforming_provider_uses_are_accepted() {
 	let cases = [
-		with("iss", json!("https://idp.example/")),
 		with("aud", json!([CLIENT])),
 		with("azp", json!(CLIENT)),
 		set(with("aud", json!(["another-client", CLIENT])), "azp", json!(CLIENT)),
@@ -56,6 +56,36 @@ fn spellings_a_conforming_provider_uses_are_accepted() {
 
 	for claims in cases {
 		assert_eq!(check_claims(&token(&claims), &expected()), Ok(()), "{claims}");
+	}
+}
+
+#[test]
+fn a_published_issuer_is_named_exactly() {
+	let slashed = "https://idp.example/";
+	let expected = Expected {
+		issuer: Some(Issuer::Published(slashed)),
+		..expected()
+	};
+
+	assert_eq!(check_claims(&token(&with("iss", json!(slashed))), &expected), Ok(()));
+	assert_eq!(check_claims(&token(&claims()), &expected), Err("iss"));
+}
+
+#[test]
+fn a_configured_issuer_is_named_up_to_a_trailing_slash() {
+	let expected = Expected {
+		issuer: Some(Issuer::Configured(ISSUER)),
+		..expected()
+	};
+
+	let cases = [
+		(ISSUER, Ok(())),
+		("https://idp.example/", Ok(())),
+		("https://elsewhere.example", Err("iss")),
+	];
+
+	for (iss, checked) in cases {
+		assert_eq!(check_claims(&token(&with("iss", json!(iss))), &expected), checked, "{iss}");
 	}
 }
 
@@ -113,7 +143,7 @@ fn claims() -> JsonValue {
 
 fn expected() -> Expected<'static> {
 	Expected {
-		issuer: Some(ISSUER),
+		issuer: Some(Issuer::Published(ISSUER)),
 		client_id: CLIENT,
 		nonce: Some(NONCE),
 		now: Duration::from_secs(NOW),

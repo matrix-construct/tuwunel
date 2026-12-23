@@ -3,12 +3,13 @@ mod tests;
 
 use std::collections::BTreeMap;
 
+use futures::FutureExt;
 use serde_json::{Map as JsonObject, Value as JsonValue};
 use tokio::sync::RwLock;
 pub use tuwunel_core::config::IdentityProvider as Provider;
 use tuwunel_core::{
 	Err, Error, Result, config::SSO_CALLBACK_PATH, debug, debug::INFO_SPAN_LEVEL, err, implement,
-	itertools::Itertools,
+	itertools::Itertools, smallstr::SmallString,
 };
 use url::Url;
 
@@ -18,8 +19,25 @@ use crate::{SelfServices, client::read_response_capped};
 #[derive(Default)]
 pub struct Providers {
 	services: SelfServices,
-	providers: RwLock<BTreeMap<ProviderId, Provider>>,
+	providers: RwLock<BTreeMap<ProviderId, Configured>>,
 }
+
+/// A provider as reconciled with its discovery document.
+///
+/// It is cached at the first use of the provider and kept until a restart.
+#[derive(Debug)]
+struct Configured {
+	provider: Provider,
+
+	/// The issuer exactly as the document publishes it, which is absent only
+	/// with discovery turned off.
+	issuer: Option<PublishedIssuer>,
+}
+
+/// An issuer as its provider spells it, inline when it is as short as most are.
+///
+/// Only the ID token check reads it, so it stays text and is never parsed.
+type PublishedIssuer = SmallString<[u8; 48]>;
 
 /// Identity Provider ID
 pub type ProviderId = String;
@@ -46,27 +64,58 @@ pub(super) fn build(args: &crate::Args<'_>) -> Self {
 pub async fn get(&self, id: &str) -> Result<Provider> {
 	let client_id = self.find_config(id)?.id().to_owned();
 
-	if let Some(provider) = self.providers.read().await.get(&client_id) {
-		return Ok(provider.clone());
+	self.configured(&client_id, |configured| configured.provider.clone())
+		.await
+}
+
+/// Get the issuer the provider's discovery document publishes, spelled as it is
+/// there.
+///
+/// `None` means discovery is turned off for the provider.
+#[implement(Providers)]
+pub(super) async fn published_issuer(
+	&self,
+	provider: &Provider,
+) -> Result<Option<PublishedIssuer>> {
+	self.configured(provider.id(), |configured| configured.issuer.clone())
+		.await
+}
+
+/// Read from the configured provider with this client ID, configuring it on the
+/// first call.
+///
+/// `read` borrows the cached provider, so a caller clones only what it needs.
+#[implement(Providers)]
+async fn configured<T, Read>(&self, client_id: &str, read: Read) -> Result<T>
+where
+	Read: Fn(&Configured) -> T + Send,
+{
+	if let Some(configured) = self.providers.read().await.get(client_id) {
+		return Ok(read(configured));
 	}
 
 	let mut providers = self.providers.write().await;
 
-	if let Some(provider) = providers.get(&client_id) {
-		return Ok(provider.clone());
+	if let Some(configured) = providers.get(client_id) {
+		return Ok(read(configured));
 	}
 
 	let config = self
-		.find_client(&client_id)
+		.find_client(client_id)
 		.cloned()
 		.ok_or_else(unrecognized)?;
 
-	let provider = self.configure(config).await?;
+	let configured = self
+		.configure(config)
+		.boxed() // cold arm
+		.await?;
 
-	debug!(?client_id, ?provider);
-	_ = providers.insert(client_id, provider.clone());
+	let value = read(&configured);
 
-	Ok(provider)
+	debug!(?client_id, ?configured);
+	_ = providers.insert(client_id.to_owned(), configured);
+
+	Ok(value)
 }
 
 /// Clone the admin-configured Provider matching `id`.
@@ -165,7 +214,19 @@ pub fn find_default_config(&self) -> Option<&Provider> {
 	ret(level = "debug"),
 	skip(self),
 )]
-async fn configure(&self, mut provider: Provider) -> Result<Provider> {
+async fn configure(&self, provider: Provider) -> Result<Configured> {
+	let provider = with_defaults(provider)?;
+	let discovery = self.discovered(&provider).await?;
+	let issuer = document_issuer(&discovery).map(PublishedIssuer::from);
+	let provider = self.reconcile(provider, &discovery)?;
+
+	Ok(Configured { provider, issuer })
+}
+
+/// Fill in what a brand leaves unsaid before discovery.
+///
+/// The issuer comes first because the discovery document is found under it.
+fn with_defaults(mut provider: Provider) -> Result<Provider> {
 	_ = provider
 		.name
 		.get_or_insert_with(|| provider.brand.clone());
@@ -186,8 +247,107 @@ async fn configure(&self, mut provider: Provider) -> Result<Provider> {
 		provider.scope = ["openid".to_owned()].into();
 	}
 
-	let discovery = self.discovered(&provider).await?;
+	Ok(provider)
+}
 
+/// The discovery document a provider's endpoints are read from.
+///
+/// With discovery turned off this is empty, so every endpoint comes from its
+/// configured override or its default, which is a path under the issuer except
+/// for public GitHub's userinfo.
+#[implement(Providers)]
+async fn discovered(&self, provider: &Provider) -> Result<Discovery> {
+	if !provider.discovery {
+		return Ok(Discovery::new());
+	}
+
+	self.discover(provider)
+		.await
+		.and_then(|response| match response {
+			| JsonValue::Object(discovery) => Ok(discovery),
+			| _ => Err!(Request(NotJson("Expecting JSON object for discovery response"))),
+		})
+		.and_then(|discovery| check_issuer(discovery, provider))
+}
+
+/// Send a network request to a provider at the computed location of the
+/// `.well-known/openid-configuration`, returning the configuration.
+#[implement(Providers)]
+#[tracing::instrument(level = "debug", ret(level = "trace"), skip(self))]
+pub async fn discover(&self, provider: &Provider) -> Result<JsonValue> {
+	let limit = self
+		.services
+		.config
+		.network
+		.http
+		.max_response_size;
+
+	let response = self
+		.services
+		.client
+		.oauth
+		.get(discovery_url(provider)?)
+		.send()
+		.await?
+		.error_for_status()?;
+
+	let body = read_response_capped(response, limit).await?;
+
+	serde_json::from_slice(&body).map_err(Into::into)
+}
+
+/// Compute the location of the `/.well-known/openid-configuration` based on the
+/// local provider config.
+fn discovery_url(provider: &Provider) -> Result<Url> {
+	let default_url = provider
+		.discovery
+		.then(|| make_url(provider, ".well-known/openid-configuration"))
+		.transpose()?;
+
+	let Some(url) = provider
+		.discovery_url
+		.clone()
+		.filter(|_| provider.discovery)
+		.or(default_url)
+	else {
+		return Err!(Config(
+			"discovery_url",
+			"Failed to determine URL for discovery of provider {}",
+			provider.id()
+		));
+	};
+
+	Ok(url)
+}
+
+/// Validate that the locally configured `issuer_url` matches the issuer claimed
+/// in any response. todo: cryptographic validation is not yet implemented here.
+fn check_issuer(discovery: Discovery, provider: &Provider) -> Result<Discovery> {
+	let expected = configured_issuer(provider);
+	let responded = document_issuer(&discovery).map(trim_issuer);
+
+	if expected != responded {
+		return Err!(Request(Unauthorized(
+			"Configured issuer_url {expected:?} does not match discovered {responded:?}",
+		)));
+	}
+
+	Ok(discovery)
+}
+
+fn document_issuer(discovery: &Discovery) -> Option<&str> {
+	discovery
+		.get("issuer")
+		.and_then(JsonValue::as_str)
+}
+
+/// Fill in each endpoint the configuration leaves out, from the discovery
+/// document or its default.
+///
+/// A configured endpoint wins over the document's, so an operator can correct a
+/// provider that publishes a wrong one.
+#[implement(Providers)]
+fn reconcile(&self, mut provider: Provider, discovery: &Discovery) -> Result<Provider> {
 	if provider.authorization_url.is_none() {
 		discovery
 			.get("authorization_endpoint")
@@ -275,94 +435,6 @@ fn is_public_github(provider: &Provider) -> bool {
 		.as_ref()
 		.and_then(Url::host_str)
 		.is_some_and(|host| host == "github.com")
-}
-
-/// The discovery document a provider's endpoints are read from.
-///
-/// With discovery turned off this is empty, so every endpoint comes from its
-/// configured override or its default, which is a path under the issuer except
-/// for public GitHub's userinfo.
-#[implement(Providers)]
-async fn discovered(&self, provider: &Provider) -> Result<Discovery> {
-	if !provider.discovery {
-		return Ok(Discovery::new());
-	}
-
-	self.discover(provider)
-		.await
-		.and_then(|response| match response {
-			| JsonValue::Object(discovery) => Ok(discovery),
-			| _ => Err!(Request(NotJson("Expecting JSON object for discovery response"))),
-		})
-		.and_then(|discovery| check_issuer(discovery, provider))
-}
-
-/// Send a network request to a provider at the computed location of the
-/// `.well-known/openid-configuration`, returning the configuration.
-#[implement(Providers)]
-#[tracing::instrument(level = "debug", ret(level = "trace"), skip(self))]
-pub async fn discover(&self, provider: &Provider) -> Result<JsonValue> {
-	let limit = self
-		.services
-		.config
-		.network
-		.http
-		.max_response_size;
-
-	let response = self
-		.services
-		.client
-		.oauth
-		.get(discovery_url(provider)?)
-		.send()
-		.await?
-		.error_for_status()?;
-
-	let body = read_response_capped(response, limit).await?;
-
-	serde_json::from_slice(&body).map_err(Into::into)
-}
-
-/// Compute the location of the `/.well-known/openid-configuration` based on the
-/// local provider config.
-fn discovery_url(provider: &Provider) -> Result<Url> {
-	let default_url = provider
-		.discovery
-		.then(|| make_url(provider, ".well-known/openid-configuration"))
-		.transpose()?;
-
-	let Some(url) = provider
-		.discovery_url
-		.clone()
-		.filter(|_| provider.discovery)
-		.or(default_url)
-	else {
-		return Err!(Config(
-			"discovery_url",
-			"Failed to determine URL for discovery of provider {}",
-			provider.id()
-		));
-	};
-
-	Ok(url)
-}
-
-/// Validate that the locally configured `issuer_url` matches the issuer claimed
-/// in any response. todo: cryptographic validation is not yet implemented here.
-fn check_issuer(discovery: Discovery, provider: &Provider) -> Result<Discovery> {
-	let expected = configured_issuer(provider);
-	let responded = discovery
-		.get("issuer")
-		.and_then(JsonValue::as_str)
-		.map(trim_issuer);
-
-	if expected != responded {
-		return Err!(Request(Unauthorized(
-			"Configured issuer_url {expected:?} does not match discovered {responded:?}",
-		)));
-	}
-
-	Ok(discovery)
 }
 
 /// The issuer a provider is configured with, its trailing slash trimmed for

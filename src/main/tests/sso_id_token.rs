@@ -70,7 +70,9 @@ const CALLBACK: &str = "_tuwunel/sso/callback";
 /// brand, whose identity comes from the token itself, is held to the same
 /// checks, and a trusted one adopts no account by an email its token reports
 /// unverified. A provider with discovery turned off signs in on its default
-/// endpoints, with no discovery document to fetch.
+/// endpoints, with no discovery document to fetch. Its token may add a trailing
+/// slash to the issuer, which a token from a provider with discovery has to
+/// spell as the document does.
 #[test]
 fn sso_id_token() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -160,9 +162,14 @@ async fn token(State(issuer): State<String>, Form(form): Form<TokenForm>) -> Jso
 		.split_once('.')
 		.expect("subject and nonce");
 
+	let iss = match mode {
+		| "slash" => format!("{issuer}/"),
+		| _ => issuer,
+	};
+
 	let now = now_secs();
 	let claims = json!({
-		"iss": issuer,
+		"iss": iss,
 		"sub": sub,
 		"email": format!("{sub}@example.org"),
 		"aud": form["client_id"],
@@ -219,8 +226,10 @@ async fn exercise(site: Site<'_>) -> Result {
 	accepted(site, UNCHECKED, "opaque", "unchecked").await?;
 	accepted(site, APPLE, "valid", "apple").await?;
 	accepted(site, MANUAL, "valid", "manual").await?;
+	accepted(site, MANUAL, "slash", "slashed").await?;
 	refused(site, CHECKED, "opaque").await?;
 	refused(site, CHECKED, "iss").await?;
+	refused(site, CHECKED, "slash").await?;
 	refused(site, CHECKED, "aud").await?;
 	refused(site, CHECKED, "exp").await?;
 	refused(site, CHECKED, "nonce").await?;
