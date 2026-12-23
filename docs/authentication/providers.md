@@ -45,8 +45,8 @@ please refer to the section on [environment variables](#configuring-via-environm
 
 | Field | Default | Description |
 |---|---|---|
-| `issuer_url` | brand default | Provider's OIDC issuer URL. Pre-supplied for well-known public providers. Required for self-hosted providers. Must match exactly what the provider expects and **must never change**. |
-| `base_path` | brand default | Extra path after `issuer_url` leading to the `.well-known` directory. GitHub uses `login/oauth/`, for example. Pre-populated for known brands. |
+| `issuer_url` | brand default | Provider's OIDC issuer URL. Pre-supplied for GitHub, GitLab, and Google. Required for every other provider. Must match exactly what the provider expects and **must never change**. |
+| `base_path` | none | Extra path after `issuer_url` leading to the `.well-known` directory. Set it if discovery does not find the document directly under `issuer_url`. End it with `/`. A path that starts with `/` replaces any path in `issuer_url`. |
 | `discovery_url` | none | Fully overrides the `.well-known/openid-configuration` location. For developers or non-standard providers. |
 | `discovery` | `true` | Whether to perform OIDC discovery at all. When `false`, each endpoint comes from its URL override, or else from its default, which for most endpoints is a path under `issuer_url`. |
 
@@ -300,8 +300,8 @@ client_secret = "your_github_client_secret"
 callback_url = "https://matrix.example.com/_tuwunel/sso/callback/Ov23liYourGitHubClientId"
 ```
 
-GitHub's `issuer_url` and `base_path` are pre-configured. `client_id` doubles
-as the provider ID in the callback URL.
+GitHub's `issuer_url` is pre-configured. `client_id` doubles as the provider ID
+in the callback URL.
 
 ### Google
 
