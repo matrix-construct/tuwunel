@@ -462,7 +462,9 @@ async fn malformed_and_legacy_invite_tails(accounts: &Accounts<'_>) -> Result {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn unservable_create_refuses_the_invite(accounts: &Accounts<'_>) -> Result {
 	let &Accounts { services, owner_id, member_id, .. } = accounts;
-	let room = accounts.room().await?;
+	let version = RoomVersionId::V12;
+	let options = json!({ "preset": "public_chat", "room_version": version });
+	let room = accounts.room_with(&options).await?;
 	let membership = async || {
 		services
 			.state_cache
@@ -480,13 +482,13 @@ async fn unservable_create_refuses_the_invite(accounts: &Accounts<'_>) -> Result
 		json!({
 			"type": "m.room.create",
 			"state_key": "",
-			"content": {"room_version": "12"},
+			"content": {"room_version": version},
 		}),
 		json!({
 			"type": "m.room.create",
 			"state_key": "",
 			"sender": "alice",
-			"content": {"room_version": "12"},
+			"content": {"room_version": version},
 		}),
 	];
 
@@ -504,7 +506,7 @@ async fn unservable_create_refuses_the_invite(accounts: &Accounts<'_>) -> Result
 		"type": "m.room.create",
 		"state_key": "",
 		"sender": owner_id,
-		"content": {"room_version": "12"},
+		"content": {"room_version": version},
 	});
 
 	let (status, body) = accounts
@@ -589,10 +591,14 @@ fn sign_rescission(
 
 #[implement(Accounts, params = "<'_>")]
 async fn room(&self) -> Result<OwnedRoomId> {
-	let room_id = self
-		.owner
-		.create_room(&json!({ "preset": "public_chat" }))
-		.await?;
+	self.room_with(&json!({ "preset": "public_chat" }))
+		.await
+}
+
+#[implement(Accounts, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn room_with(&self, options: &Value) -> Result<OwnedRoomId> {
+	let room_id = self.owner.create_room(options).await?;
 
 	self.member.act(&room_id, "join").await?;
 
