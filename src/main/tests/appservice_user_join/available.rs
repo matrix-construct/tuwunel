@@ -54,8 +54,12 @@ const NAMES: [&str; 5] = ["owner", "gone", "free", "not a name", "forbidden"];
 /// An appservice's token still gets each name's own answer, a free name in its
 /// shared namespace included, and once registration opens an anonymous caller
 /// gets a taken name's and a free name's own answers. The token validity check
-/// follows the same rule, and a user ID on another server is an invalid
-/// username whether or not this server has seen that user.
+/// follows the same rule.
+///
+/// Once registration is open, a user ID on another server is an invalid
+/// username whether or not this server has seen that user. Both routes refuse a
+/// forbidden name in capitals and as a full user ID too, though emergency mode
+/// lets it through `POST /register`.
 #[test]
 fn refused_alike_while_registration_is_closed() -> Result {
 	boot("appservice-user-join-available", OPTIONS, exercise)
@@ -127,6 +131,37 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			"{name}, POST /register"
 		);
 	}
+
+	forbidden_however_spelled(services, base).await
+}
+
+/// Asserts that no spelling of a forbidden name gets past either route.
+///
+/// Emergency mode lifts the check for `POST /register`, which then asks for
+/// authentication as it does for any free name.
+async fn forbidden_however_spelled(services: &Services, base: &str) -> Result {
+	let full = format!("@forbidden:{}", services.globals.server_name());
+	let expected = refusal(403, "M_FORBIDDEN", "Username is forbidden");
+
+	for name in ["forbidden", "Forbidden", &full] {
+		assert_eq!(
+			available(services, base, "v3", None, name).await?,
+			expected,
+			"{name}, the availability check"
+		);
+
+		assert_eq!(
+			register_name(services, base, name).await?,
+			expected,
+			"{name}, POST /register"
+		);
+	}
+
+	amend(services, emergency)?;
+
+	let (status, body) = register_name(services, base, "forbidden").await?;
+
+	assert_eq!(status, 401, "a forbidden name, emergency mode: {body}");
 
 	Ok(())
 }
@@ -233,6 +268,13 @@ fn refusal(status: u16, errcode: &str, message: &str) -> Answer {
 
 fn opened(mut config: Config) -> Config {
 	config.registration.enable = true;
+	config
+}
+
+fn emergency(mut config: Config) -> Config {
+	config.authentication.emergency_password =
+		Some("appservice-user-join-emergency-password".to_owned());
+
 	config
 }
 

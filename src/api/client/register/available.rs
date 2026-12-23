@@ -32,15 +32,6 @@ pub(crate) async fn get_register_available_route(
 
 	let is_irc = is_matrix_appservice_irc(appservice_info);
 
-	if services
-		.config
-		.registration
-		.forbidden_usernames
-		.is_match(&body.username)
-	{
-		return Err!(Request(Forbidden("Username is forbidden")));
-	}
-
 	// don't force the username lowercase if it's from matrix-appservice-irc
 	let body_username = if is_irc {
 		body.username.clone()
@@ -74,6 +65,15 @@ pub(crate) async fn get_register_available_route(
 		};
 
 	services.users.require_local(&user_id)?;
+
+	if services
+		.config
+		.registration
+		.forbidden_usernames
+		.is_match(user_id.localpart())
+	{
+		return Err!(Request(Forbidden("Username is forbidden")));
+	}
 
 	// Check if username is creative enough
 	if services.users.exists(&user_id).await {

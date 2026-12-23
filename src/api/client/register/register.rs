@@ -233,16 +233,6 @@ async fn resolve_registration_user_id(
 
 	let is_irc = is_matrix_appservice_irc(body.appservice_info.as_ref());
 
-	if services
-		.config
-		.registration
-		.forbidden_usernames
-		.is_match(username)
-		&& !emergency_mode_enabled
-	{
-		return Err!(Request(Forbidden("Username is forbidden")));
-	}
-
 	// don't force the username lowercase if it's from matrix-appservice-irc
 	let body_username = if is_irc {
 		username.clone()
@@ -275,6 +265,16 @@ async fn resolve_registration_user_id(
 		};
 
 	services.users.require_local(&proposed_user_id)?;
+
+	if services
+		.config
+		.registration
+		.forbidden_usernames
+		.is_match(proposed_user_id.localpart())
+		&& !emergency_mode_enabled
+	{
+		return Err!(Request(Forbidden("Username is forbidden")));
+	}
 
 	if services.users.exists(&proposed_user_id).await {
 		return Err!(Request(UserInUse("User ID is not available.")));
