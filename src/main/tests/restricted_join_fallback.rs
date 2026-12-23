@@ -17,6 +17,7 @@ use axum::{
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
+	itertools::Itertools,
 	ruma::{
 		OwnedServerName, OwnedUserId, RoomId, ServerName, UserId,
 		events::room::member::{MembershipState, RoomMemberEventContent},
@@ -47,6 +48,14 @@ const ALICE_TOKEN: &str = "restricted-join-fallback-alice-access-token";
 const BOB_TOKEN: &str = "restricted-join-fallback-bob-access-token";
 const MAKE_JOIN: &str = "/make_join/";
 const SEND_JOIN: &str = "/send_join/";
+const FIRST: &str = "127.0.0.1";
+const LAST: &str = "127.0.0.2";
+
+/// Has a resident bound to [`LAST`] asked after every other.
+///
+/// The servers a request names are otherwise asked in random order, which would
+/// let the good resident answer before the refused one is reached.
+const LAST_ASKED: &str = r#"rooms.joins.deprioritize_servers=["^127\\.0\\.0\\.2$"]"#;
 
 /// A resident server whose join template names one authoriser, or none.
 ///
@@ -65,30 +74,39 @@ struct Resident {
 /// template naming a local user as its authoriser ends it with that refusal,
 /// unchanged, before any send_join. A template naming one of the resident's
 /// own users, or no authoriser at all, is still sent back as a send_join, which
-/// shows the stub sees one when it comes.
+/// shows the stub sees one when it comes. A template for another user's join is
+/// refused, and the join goes on to the next resident.
 #[test]
 fn local_authority_stays_out_of_remote_join_fallbacks() -> Result {
-	boot("restricted-join-fallback", stub::OPTIONS, exercise)
+	let options = stub::OPTIONS.into_iter().chain([LAST_ASKED]);
+
+	boot("restricted-join-fallback", options, exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
 	let alice = register(services, "alice", ALICE_TOKEN).await?;
 
-	register(services, "bob", BOB_TOKEN).await?;
-
+	let bob = register(services, "bob", BOB_TOKEN).await?;
 	let owner = Client { services, base, token: ALICE_TOKEN };
 	let joiner = Client { services, base, token: BOB_TOKEN };
 	let allowed = owner.create_private_room().await?;
 
 	let room_id = owner.create_room(&restricted(&allowed)).await?;
-	let (local_authority, _local_stub) = resident(services, |_| Ok(Some(alice))).await?;
-	let (remote_authority, _remote_stub) =
-		resident(services, |name| Ok(Some(UserId::parse_with_server_name("member", name)?)))
-			.await?;
+	let (local_authority, _local_stub) =
+		resident(services, &room_id, &bob, FIRST, |_| Ok(Some(alice.clone()))).await?;
 
-	let (no_authority, _no_stub) = resident(services, |_| Ok(None)).await?;
-	let refusal = join(&joiner, &room_id, None).await?;
-	let fallback = join(&joiner, &room_id, Some(&local_authority.name)).await?;
+	let (remote_authority, _remote_stub) = resident(services, &room_id, &bob, FIRST, |name| {
+		Ok(Some(UserId::parse_with_server_name("member", name)?))
+	})
+	.await?;
+
+	let (refused, _refused_stub) =
+		resident(services, &room_id, &alice, FIRST, |_| Ok(None)).await?;
+
+	let (no_authority, _no_stub) = resident(services, &room_id, &bob, LAST, |_| Ok(None)).await?;
+
+	let refusal = join(&joiner, &room_id, &[]).await?;
+	let fallback = join(&joiner, &room_id, &[&local_authority]).await?;
 
 	assert_eq!(refusal.0, StatusCode::FORBIDDEN, "{}", refusal.1);
 	assert_eq!(fallback, refusal);
@@ -102,14 +120,24 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		"a join a local user authorised was sent"
 	);
 
-	join(&joiner, &room_id, Some(&remote_authority.name)).await?;
+	join(&joiner, &room_id, &[&remote_authority]).await?;
 
 	assert!(
 		remote_authority.send_join.load(Ordering::Relaxed),
 		"a join the resident's own user authorised was not sent"
 	);
 
-	join(&joiner, &room_id, Some(&no_authority.name)).await?;
+	join(&joiner, &room_id, &[&no_authority, &refused]).await?;
+
+	assert!(
+		refused.make_join.load(Ordering::Relaxed),
+		"the resident with another user's template was not asked first"
+	);
+
+	assert!(
+		!refused.send_join.load(Ordering::Relaxed),
+		"a join was sent on another user's template"
+	);
 
 	assert!(
 		no_authority.send_join.load(Ordering::Relaxed),
@@ -119,20 +147,23 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
-/// Starts a resident whose template names the authoriser chosen for its name,
-/// if any.
+/// Starts a resident on a loopback address, whose template is the user's join
+/// of the room.
 ///
-/// Its server name is the listener's loopback address. The template carries
-/// only what building the join needs, in the room version rooms here default
-/// to.
+/// The authoriser the template names, if any, is chosen from the resident's own
+/// server name, known only once its listener is bound. The template carries only what building the join needs, in the room version
+/// rooms here default to.
 async fn resident<Authoriser>(
 	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	address: &str,
 	authoriser: Authoriser,
 ) -> Result<(Arc<Resident>, Stub)>
 where
 	Authoriser: FnOnce(&ServerName) -> Result<Option<OwnedUserId>>,
 {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let listener = TcpListener::bind((address, 0))?;
 	let name = server_name(&listener)?;
 	let content = RoomMemberEventContent {
 		join_authorized_via_users_server: authoriser(&name)?,
@@ -143,6 +174,9 @@ where
 		"room_version": services.server.config.rooms.default_version,
 		"event": {
 			"type": "m.room.member",
+			"room_id": room_id,
+			"sender": user_id,
+			"state_key": user_id,
 			"content": content,
 			"prev_events": [],
 			"auth_events": [],
@@ -185,20 +219,21 @@ async fn answer(State(resident): State<Arc<Resident>>, uri: Uri) -> Response {
 	Json(json!({})).into_response()
 }
 
-/// Joins the room as the client, through the given server or through none.
+/// Joins the room as the client, through the given residents if any.
 ///
 /// The status and body come back for the case to compare, since a refusal is
 /// the outcome under test.
 async fn join(
 	client: &Client<'_>,
 	room_id: &RoomId,
-	via: Option<&ServerName>,
+	via: &[&Resident],
 ) -> Result<(StatusCode, Value)> {
-	let path = match via {
-		| Some(via) => format!("join/{room_id}?via={via}"),
-		| None => format!("join/{room_id}"),
-	};
+	let query = via
+		.iter()
+		.map(|resident| format!("via={}", resident.name))
+		.join("&");
 
+	let path = format!("join/{room_id}?{query}");
 	let response = client
 		.post_url(&client.url(&path), &json!({}))
 		.await?;

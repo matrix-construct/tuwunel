@@ -16,11 +16,11 @@ use async_trait::async_trait;
 use loole::{Receiver, Sender, unbounded};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, Int, OwnedEventId, OwnedServerName, RoomId,
-	RoomVersionId, UserId, events::room::member::MembershipState,
+	RoomVersionId, ServerName, UserId, events::room::member::MembershipState,
 	room_version_rules::RoomVersionRules, signatures::Verified,
 };
 use serde_json::value::RawValue as RawJsonValue;
-use tuwunel_core::{Result, err, implement};
+use tuwunel_core::{Err, Result, err, implement};
 use tuwunel_matrix::pdu::{Pdu, check_local_size};
 
 use self::auto_accept::Pending;
@@ -37,6 +37,12 @@ pub use self::{
 ///
 /// It carries the event ID, the parsed PDU, the stored form and how it verified.
 type VerifiedPdu = (OwnedEventId, Pdu, CanonicalJsonObject, Verified);
+
+/// What a make_join, make_knock or make_leave answer gives: the room version,
+/// the checked template and the server that answered.
+///
+/// The version is optional except in a make_knock answer, which must name it.
+type Answer<Version> = (Version, CanonicalJsonObject, OwnedServerName);
 
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
@@ -168,17 +174,84 @@ fn signed_event(
 	Ok((event, event_id))
 }
 
-/// Parses a resident's make_join, make_knock or make_leave template.
+/// Checks the template `origin` answered with, before its answer is accepted.
 ///
-/// The template's `unsigned` is dropped, so nothing the resident put there
-/// reaches the event this server signs and stores.
-fn template_event(route: &str, template: &RawJsonValue) -> Result<CanonicalJsonObject> {
-	serde_json::from_str(template.get())
+/// A refused template is then that server's failure, so the caller can try the
+/// next one.
+fn checked_answer<Version>(
+	(room_version, template): (Version, &RawJsonValue),
+	origin: &ServerName,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: &MembershipState,
+) -> Result<Answer<Version>> {
+	template_event(template, origin, room_id, user_id, membership)
+		.map(|template| (room_version, template, origin.to_owned()))
+}
+
+/// Parses the make_join, make_knock or make_leave template `origin` answered
+/// with.
+///
+/// The spec has a template discarded when it is not the user's `membership`
+/// event in the room, so that one is refused. The template's `unsigned` is
+/// dropped, so nothing the resident put there reaches the event this server
+/// signs and stores.
+fn template_event(
+	template: &RawJsonValue,
+	origin: &ServerName,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: &MembershipState,
+) -> Result<CanonicalJsonObject> {
+	let event = serde_json::from_str(template.get())
 		.map(|mut event: CanonicalJsonObject| {
 			event.remove("unsigned");
 			event
 		})
 		.map_err(|e| {
-			err!(BadServerResponse("Invalid {route} event json received from server: {e:?}"))
-		})
+			err!(BadServerResponse(
+				"Invalid make_{membership} event json received from {origin}: {e:?}"
+			))
+		})?;
+
+	if !is_member_event(&event, room_id, user_id, membership) {
+		return Err!(BadServerResponse(
+			"make_{membership} template from {origin} is not a {membership} event for {user_id} \
+			 in {room_id}"
+		));
+	}
+
+	Ok(event)
 }
+
+/// Whether the event sets the user's own membership in the room to
+/// `membership`.
+///
+/// A field that is absent or not a string matches nothing.
+fn is_member_event(
+	event: &CanonicalJsonObject,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: &MembershipState,
+) -> bool {
+	let user_id = user_id.as_str();
+	let content = event
+		.get("content")
+		.and_then(CanonicalJsonValue::as_object);
+
+	let holds = |object: &CanonicalJsonObject, key, expected| {
+		object
+			.get(key)
+			.and_then(CanonicalJsonValue::as_str)
+			.is_some_and(|value| value == expected)
+	};
+
+	holds(event, "type", "m.room.member")
+		&& holds(event, "room_id", room_id.as_str())
+		&& holds(event, "sender", user_id)
+		&& holds(event, "state_key", user_id)
+		&& content.is_some_and(|content| holds(content, "membership", membership.as_str()))
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,7 +8,9 @@ use std::{
 };
 
 use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::join, stream::try_unfold,
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt,
+	future::{join, ready},
+	stream::try_unfold,
 };
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedServerName, OwnedUserId,
@@ -45,10 +47,10 @@ use tuwunel_matrix::{
 	event::gen_event_id_canonical_json,
 	pdu::{Pdu, PduBuilder, check_fields, into_outgoing_federation},
 	room::state::resolution::{self as state_res, AuthCheckOutcome, events::RoomCreateEvent},
-	room_version,
+	room_version::rules as room_version_rules,
 };
 
-use super::{Service, VerifiedPdu, template_event};
+use super::{Answer, Service, VerifiedPdu, checked_answer};
 use crate::{
 	Services,
 	federation::{Candidates, WhenAllBackedOff},
@@ -75,6 +77,9 @@ type Candidate = (VerifiedPdu, bool);
 /// Pairs an admitted send_join event and its parsed form with whether the
 /// `state` list carried it.
 type Admitted = (OwnedEventId, Pdu, bool);
+
+/// What a make_join answer gives, whose room version the spec makes optional.
+type MadeJoin = Answer<Option<RoomVersionId>>;
 
 /// Holds the two event lists of one send_join response for ingestion.
 struct SendJoinEvents<'a> {
@@ -365,21 +370,20 @@ async fn join_remote(
 
 	info!("Joining {room_id} over federation.");
 
-	let (make_join_response, remote_server) = self
+	let (room_version_id, template, remote_server) = self
 		.make_join_request(sender_user, room_id, servers)
 		.await?;
 
 	info!("make_join finished");
 
-	let room_version_id = self.require_supported_remote_room_version(&make_join_response)?;
-	let room_version_rules = room_version::rules(&room_version_id)?;
+	let room_version_id = self.require_supported_remote_room_version(room_version_id)?;
+	let room_version_rules = room_version_rules(&room_version_id)?;
 	let (mut join_event, event_id, join_authorized_via_users_server) = self
 		.create_join_event(
 			room_id,
 			sender_user,
-			&make_join_response.event,
+			template,
 			&room_version_id,
-			&room_version_rules,
 			reason,
 			extra_content,
 		)
@@ -511,9 +515,9 @@ async fn serverless_refusal(&self, room_id: &RoomId) -> Error {
 #[implement(Service)]
 fn require_supported_remote_room_version(
 	&self,
-	make_join_response: &federation::membership::prepare_join_event::v1::Response,
+	room_version_id: Option<RoomVersionId>,
 ) -> Result<RoomVersionId> {
-	let Some(room_version_id) = make_join_response.room_version.clone() else {
+	let Some(room_version_id) = room_version_id else {
 		return Err!(BadServerResponse("Remote room version is not supported by tuwunel"));
 	};
 
@@ -1197,22 +1201,20 @@ async fn join_local(
 	self.check_room_ban(sender_user, room_id).await?;
 	drop(state_lock);
 
-	let Ok((make_join_response, remote_server)) = self
+	let Ok((room_version_id, template, remote_server)) = self
 		.make_join_request(sender_user, room_id, servers)
 		.await
 	else {
 		return Err(error);
 	};
 
-	let room_version_id = self.require_supported_remote_room_version(&make_join_response)?;
-	let room_version_rules = room_version::rules(&room_version_id)?;
+	let room_version_id = self.require_supported_remote_room_version(room_version_id)?;
 	let (join_event, event_id, authoriser) = self
 		.create_join_event(
 			room_id,
 			sender_user,
-			&make_join_response.event,
+			template,
 			&room_version_id,
-			&room_version_rules,
 			reason,
 			extra_content,
 		)
@@ -1266,20 +1268,17 @@ fn fallback_authoriser_allowed(&self, authoriser: Option<OwnedUserId>) -> bool {
 }
 
 #[implement(Service)]
-#[expect(clippy::too_many_arguments)]
 #[tracing::instrument(name = "make_join", level = "debug", skip_all)]
 async fn create_join_event(
 	&self,
 	room_id: &RoomId,
 	sender_user: &UserId,
-	join_event_stub: &RawJsonValue,
+	template: CanonicalJsonObject,
 	room_version_id: &RoomVersionId,
-	room_version_rules: &RoomVersionRules,
 	reason: Option<String>,
 	extra_content: Option<CanonicalJsonObject>,
 ) -> Result<(CanonicalJsonObject, OwnedEventId, Option<OwnedUserId>)> {
-	let template = template_event("make_join", join_event_stub)?;
-
+	let room_version_rules = room_version_rules(room_version_id)?;
 	let join_authorized_via_users_server = room_version_rules
 		.authorization
 		.restricted_join_rule
@@ -1391,9 +1390,8 @@ async fn make_join_request(
 	sender_user: &UserId,
 	room_id: &RoomId,
 	servers: &[OwnedServerName],
-) -> Result<(federation::membership::prepare_join_event::v1::Response, OwnedServerName)> {
-	let mut make_join_response_and_server =
-		Err!(BadServerResponse("No server available to assist in joining."));
+) -> Result<MadeJoin> {
+	let mut made_join = Err!(BadServerResponse("No server available to assist in joining."));
 
 	let mut make_join_counter: usize = 0;
 	let mut incompatible_room_version_count: usize = 0;
@@ -1420,6 +1418,12 @@ async fn make_join_request(
 					.map(at!(0))
 					.collect(),
 			})
+			.and_then(|response| {
+				let answer = (response.room_version, &*response.event);
+				let membership = &MembershipState::Join;
+
+				ready(checked_answer(answer, remote_server, room_id, sender_user, membership))
+			})
 			.await;
 
 		trace!("make_join response: {make_join_response:?}");
@@ -1441,7 +1445,7 @@ async fn make_join_request(
 					 room version {room_id}: {e}"
 				);
 
-				return make_join_response.map(|r| (r, remote_server.clone()));
+				return make_join_response;
 			}
 
 			let max_attempts = self
@@ -1458,21 +1462,18 @@ async fn make_join_request(
 					 assuming no server can assist in joining."
 				);
 
-				make_join_response_and_server =
-					Err!(BadServerResponse("No server available to assist in joining."));
-
-				return make_join_response_and_server;
+				return Err!(BadServerResponse("No server available to assist in joining."));
 			}
 		}
 
-		make_join_response_and_server = make_join_response.map(|r| (r, remote_server.clone()));
+		made_join = make_join_response;
 
-		if make_join_response_and_server.is_ok() {
+		if made_join.is_ok() {
 			break;
 		}
 	}
 
-	make_join_response_and_server
+	made_join
 }
 
 pub(super) async fn get_servers_for_room(

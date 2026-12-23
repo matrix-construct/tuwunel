@@ -57,6 +57,14 @@ const KNOCKER_TOKEN: &str = "knock-fallback-knocker-access-token";
 const MAKE_KNOCK: &str = "/make_knock/";
 const SEND_KNOCK: &str = "/send_knock/";
 const PUSHKEY: &str = "knock-fallback";
+const FIRST: &str = "127.0.0.1";
+const LAST: &str = "127.0.0.2";
+
+/// Has a resident bound to [`LAST`] asked after every other.
+///
+/// The servers a request names are otherwise asked in random order, which would
+/// let the good resident answer before the refused one is reached.
+const LAST_ASKED: &str = r#"rooms.joins.deprioritize_servers=["^127\\.0\\.0\\.2$"]"#;
 
 /// A resident server that accepts knocks.
 ///
@@ -85,13 +93,16 @@ struct KnockedAtRow {
 /// A knock this server refuses to build, which a resident then accepts, writes
 /// neither its knock row nor its badge ahead of the knock's event.
 ///
-/// The room's invite rule refuses the local knock, so it goes through the
-/// resident and is appended here. A watcher on each of the two rows, when it
-/// first wakes, finds a timeline row at the knock row's count. The user keeps
-/// the room's own summary.
+/// The room's invite rule refuses the local knock, so it goes through a
+/// resident and is appended here. The first resident asked answers with a
+/// template for a join, so the knock passes it by for the next. A watcher on
+/// each of the two rows, when it first wakes, finds a timeline row at the knock
+/// row's count. The user keeps the room's own summary.
 #[test]
 fn a_fallback_knock_writes_nothing_ahead_of_its_event() -> Result {
-	boot("knock-fallback", stub::OPTIONS, exercise)
+	let options = stub::OPTIONS.into_iter().chain([LAST_ASKED]);
+
+	boot("knock-fallback", options, exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -102,7 +113,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let knocker = Client { services, base, token: KNOCKER_TOKEN };
 	let room_id = owner.create_private_room().await?;
 
-	let (resident, _stub) = resident(services, &room_id).await?;
+	let (refused, _refused_stub) = resident(services, &room_id, &bob, FIRST, "join").await?;
+	let (accepting, _stub) = resident(services, &room_id, &bob, LAST, "knock").await?;
 
 	set_pusher(services, &bob).await?;
 
@@ -119,12 +131,23 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	arm(knock_watcher, &knocked);
 	arm(badge_watcher, &badged);
 
-	let path = format!("knock/{room_id}?via={}", resident.name);
+	let path = format!("knock/{room_id}?via={}&via={}", accepting.name, refused.name);
 
 	knocker.post(&path, &json!({})).await?;
 
-	assert!(resident.make_knock.load(Ordering::Relaxed), "the knock reached the resident");
-	assert!(resident.send_knock.load(Ordering::Relaxed), "which accepted it");
+	assert!(
+		refused.make_knock.load(Ordering::Relaxed),
+		"the refused resident was asked first"
+	);
+
+	assert!(!refused.send_knock.load(Ordering::Relaxed), "and was sent no knock");
+
+	assert!(
+		accepting.make_knock.load(Ordering::Relaxed),
+		"the knock reached the next resident"
+	);
+
+	assert!(accepting.send_knock.load(Ordering::Relaxed), "which accepted it");
 	assert_eq!(knocked.found.get(), Some(&true), "no knock row ahead of the event");
 	assert_eq!(badged.found.get(), Some(&true), "nor the badge");
 
@@ -146,12 +169,19 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
-/// Starts a resident that accepts knocks on `room_id`, its template following
+/// Starts a resident of `room_id` on a loopback address, its template following
 /// the room's current leaves.
 ///
-/// Its server name is the listener's loopback address.
-async fn resident(services: &Services, room_id: &RoomId) -> Result<(Arc<Resident>, Stub)> {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+/// The template is the user's own member event with the given membership, so
+/// only `knock` makes it one for a knock.
+async fn resident(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	address: &str,
+	membership: &str,
+) -> Result<(Arc<Resident>, Stub)> {
+	let listener = TcpListener::bind((address, 0))?;
 	let name = server_name(&listener)?;
 	let leaves: Vec<OwnedEventId> = services
 		.state
@@ -169,7 +199,10 @@ async fn resident(services: &Services, room_id: &RoomId) -> Result<(Arc<Resident
 		"room_version": services.server.config.rooms.default_version,
 		"event": {
 			"type": "m.room.member",
-			"content": { "membership": "knock" },
+			"room_id": room_id,
+			"sender": user_id,
+			"state_key": user_id,
+			"content": { "membership": membership },
 			"prev_events": leaves,
 			"auth_events": [create],
 			"depth": 100,

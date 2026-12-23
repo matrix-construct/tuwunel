@@ -1,7 +1,6 @@
 use ruma::{
-	RoomId, RoomVersionId, UserId,
-	api::federation::membership::{RawStrippedState, prepare_knock_event::v1::Response},
-	event_id, room_id, user_id,
+	RoomId, RoomVersionId, UserId, api::federation::membership::RawStrippedState, event_id,
+	events::room::member::MembershipState, room_id, user_id,
 };
 use serde_json::{Value, from_str, from_value, json, value::to_raw_value};
 use tuwunel_core::{Result, config::Figment};
@@ -9,7 +8,7 @@ use tuwunel_matrix::PduEvent;
 
 use crate::{
 	Services,
-	membership::test_utils::templates_with_unsigned,
+	membership::test_utils::{parsed_template, templates_with_unsigned},
 	test_utils::{fixture, json_events, pdu_json, signed_state, with_field, with_state_key},
 };
 
@@ -221,9 +220,9 @@ async fn a_make_knock_template_leaves_no_unsigned_on_the_knock() -> Result {
 	let version = RoomVersionId::V11;
 
 	for template in templates_with_unsigned(room_id, alice, "knock") {
-		let response = Response::new(version.clone(), to_raw_value(&template)?);
+		let parsed = parsed_template(&template, room_id, alice, &MembershipState::Knock)?;
 		let (event, _) = membership
-			.build_knock_event(alice, room_id, None, &response, &version)
+			.build_knock_event(alice, room_id, None, parsed, &version)
 			.await?;
 
 		assert!(!event.contains_key("unsigned"), "{template}");

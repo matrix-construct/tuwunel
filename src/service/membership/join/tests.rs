@@ -24,7 +24,7 @@ use tuwunel_matrix::{
 use super::{Join, merge_member_content, merge_restricted_signature, parse_join};
 use crate::{
 	Services,
-	membership::test_utils::templates_with_unsigned,
+	membership::test_utils::{parsed_template, templates_with_unsigned},
 	test_utils::{fixture, remote_key, remote_signed, signed_state, with_field},
 };
 
@@ -255,15 +255,14 @@ async fn a_make_join_template_leaves_no_unsigned_on_the_join() -> Result {
 	let room_id = room_id!("!template:example.test");
 	let joiner = user_id!("@joiner:localhost");
 	let version = RoomVersionId::V11;
-	let rules = room_version_rules(&version)?;
 
 	for template in templates_with_unsigned(room_id, joiner, "join") {
-		let template = to_raw_value(&template)?;
+		let parsed = parsed_template(&template, room_id, joiner, &MembershipState::Join)?;
 		let (event, ..) = membership
-			.create_join_event(room_id, joiner, &template, &version, &rules, None, None)
+			.create_join_event(room_id, joiner, parsed, &version, None, None)
 			.await?;
 
-		assert!(!event.contains_key("unsigned"), "{}", template.get());
+		assert!(!event.contains_key("unsigned"), "{template}");
 	}
 
 	Ok(())

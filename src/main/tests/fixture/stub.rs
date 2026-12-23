@@ -55,11 +55,12 @@ pub(crate) async fn serve(
 	Ok(spawned(remote, services.server.runtime()))
 }
 
-/// A stub's server name.
+/// A stub's server name, the address its listener is bound to.
 ///
-/// Its host is always `127.0.0.1`, with the listener's port.
+/// Stubs bound to different loopback addresses have different hosts, which a
+/// boot option matching on the host can tell apart.
 pub(crate) fn server_name(listener: &TcpListener) -> Result<OwnedServerName> {
-	Ok(ServerName::parse(format!("127.0.0.1:{}", listener.local_addr()?.port()))?)
+	Ok(ServerName::parse(listener.local_addr()?.to_string())?)
 }
 
 fn spawned<Remote>(remote: Remote, runtime: &Handle) -> Stub

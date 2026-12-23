@@ -1,6 +1,6 @@
 use std::{borrow::Borrow, iter::once};
 
-use futures::{FutureExt, StreamExt, TryFutureExt};
+use futures::{FutureExt, StreamExt, TryFutureExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, OwnedEventId, OwnedServerName, RoomId, RoomOrAliasId, RoomVersionId,
 	UserId,
@@ -36,8 +36,8 @@ use tuwunel_matrix::{
 };
 
 use super::{
-	Service, StrippedCreateVerdict, dedup_stripped_state, enforce_stripped_create,
-	into_client_stripped, stripped_state::occupies_cell, template_event, v12_room_ids,
+	Answer, Service, StrippedCreateVerdict, checked_answer, dedup_stripped_state,
+	enforce_stripped_create, into_client_stripped, stripped_state::occupies_cell, v12_room_ids,
 	without_member,
 };
 use crate::{
@@ -281,20 +281,18 @@ async fn knock_over_federation(
 	reason: Option<String>,
 	servers: &[OwnedServerName],
 ) -> Result<Knocked> {
-	let (make_knock_response, remote_server) = self
+	let (room_version_id, template, remote_server) = self
 		.make_knock_request(sender_user, room_id, servers)
 		.await?;
 
 	info!("make_knock finished");
-
-	let room_version_id = make_knock_response.room_version.clone();
 
 	self.services
 		.config
 		.require_supported_room_version(&room_version_id)?;
 
 	let (knock_event, event_id) = self
-		.build_knock_event(sender_user, room_id, reason, &make_knock_response, &room_version_id)
+		.build_knock_event(sender_user, room_id, reason, template, &room_version_id)
 		.await?;
 
 	let send_knock_response = self
@@ -324,11 +322,9 @@ async fn build_knock_event(
 	sender_user: &UserId,
 	room_id: &RoomId,
 	reason: Option<String>,
-	make_knock_response: &federation::membership::prepare_knock_event::v1::Response,
+	template: CanonicalJsonObject,
 	room_version_id: &RoomVersionId,
 ) -> Result<(CanonicalJsonObject, OwnedEventId)> {
-	let template = template_event("make_knock", &make_knock_response.event)?;
-
 	let content = self
 		.services
 		.profile
@@ -405,9 +401,8 @@ async fn make_knock_request(
 	sender_user: &UserId,
 	room_id: &RoomId,
 	servers: &[OwnedServerName],
-) -> Result<(federation::membership::prepare_knock_event::v1::Response, OwnedServerName)> {
-	let mut make_knock_response_and_server =
-		Err!(BadServerResponse("No server available to assist in knocking."));
+) -> Result<Answer<RoomVersionId>> {
+	let mut made_knock = Err!(BadServerResponse("No server available to assist in knocking."));
 
 	let mut make_knock_counter: usize = 0;
 
@@ -435,14 +430,20 @@ async fn make_knock_request(
 					.map(at!(0))
 					.collect(),
 			})
+			.and_then(|response| {
+				let answer = (response.room_version, &*response.event);
+				let membership = &MembershipState::Knock;
+
+				ready(checked_answer(answer, remote_server, room_id, sender_user, membership))
+			})
 			.await;
 
 		trace!("make_knock response: {make_knock_response:?}");
 		make_knock_counter = make_knock_counter.saturating_add(1);
 
-		make_knock_response_and_server = make_knock_response.map(|r| (r, remote_server.clone()));
+		made_knock = make_knock_response;
 
-		if make_knock_response_and_server.is_ok() {
+		if made_knock.is_ok() {
 			break;
 		}
 
@@ -451,14 +452,12 @@ async fn make_knock_request(
 				"50 servers failed to provide valid make_knock response, assuming no server can \
 				 assist in knocking."
 			);
-			make_knock_response_and_server =
-				Err!(BadServerResponse("No server available to assist in knocking."));
 
-			return make_knock_response_and_server;
+			return Err!(BadServerResponse("No server available to assist in knocking."));
 		}
 	}
 
-	make_knock_response_and_server
+	made_knock
 }
 
 /// Builds the room summary a knock records for the knocking user.

@@ -15,7 +15,7 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Error, Result, boxed, debug_info, debug_warn, err, implement,
+	Err, Error, Result, boxed, debug_info, debug_warn, implement,
 	utils::{FutureBoolExt, future::ReadyBoolExt, millis_since_unix_epoch},
 	warn,
 };
@@ -25,7 +25,7 @@ use tuwunel_matrix::{
 	room_version,
 };
 
-use super::{Service, template_event};
+use super::{Service, checked_answer};
 use crate::rooms::{state_cache::MembershipUpdate, timeline::RoomMutexGuard};
 
 /// Leaves a room for a local user, or withdraws the user's invite or knock.
@@ -276,9 +276,6 @@ async fn remote_leave(
 	room_id: &RoomId,
 	reason: Option<String>,
 ) -> Result {
-	let mut make_leave_response_and_server =
-		Err!(BadServerResponse("No remote server available to assist in leaving {room_id}."));
-
 	let invite_servers = self
 		.services
 		.state_cache
@@ -336,6 +333,9 @@ async fn remote_leave(
 
 	debug_info!("servers in remote_leave_room: {servers:?}");
 
+	let mut made_leave =
+		Err!(BadServerResponse("No remote server available to assist in leaving {room_id}."));
+
 	for remote_server in servers
 		.into_iter()
 		.filter(|server| !self.services.globals.server_is_ours(server))
@@ -347,18 +347,24 @@ async fn remote_leave(
 				room_id: room_id.to_owned(),
 				user_id: user_id.to_owned(),
 			})
+			.and_then(|response| {
+				let answer = (response.room_version, &*response.event);
+				let membership = &MembershipState::Leave;
+
+				ready(checked_answer(answer, &remote_server, room_id, user_id, membership))
+			})
 			.await;
 
-		make_leave_response_and_server = make_leave_response.map(|r| (r, remote_server));
+		made_leave = make_leave_response;
 
-		if make_leave_response_and_server.is_ok() {
+		if made_leave.is_ok() {
 			break;
 		}
 	}
 
-	let (make_leave_response, remote_server) = make_leave_response_and_server?;
+	let (room_version_id, template, remote_server) = made_leave?;
 
-	let Some(room_version_id) = make_leave_response.room_version else {
+	let Some(room_version_id) = room_version_id else {
 		return Err!(BadServerResponse(warn!(
 			"No room version was returned by {remote_server} for {room_id}, room version is \
 			 likely not supported by tuwunel"
@@ -376,12 +382,6 @@ async fn remote_leave(
 	}
 
 	let room_version_rules = room_version::rules(&room_version_id)?;
-
-	let template = template_event("make_leave", &make_leave_response.event).map_err(|e| {
-		err!(BadServerResponse(
-			"Bad make_leave template from {remote_server} for {room_id}: {e}"
-		))
-	})?;
 
 	let content = self
 		.services
