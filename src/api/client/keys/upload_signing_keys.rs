@@ -244,7 +244,7 @@ async fn check_for_new_keys(
 	if let Some(new_user_signing) = user_signing_key {
 		let fetched = services.users.get_user_signing_key(user_id).await;
 
-		if fetched.is_not_found() {
+		if fetched.is_missing() {
 			if !empty {
 				return Err!(Request(Forbidden(
 					"Tried to update an existing user signing key, UIA required"
@@ -263,7 +263,7 @@ async fn check_for_new_keys(
 			.get_self_signing_key(None, user_id, &|_| true)
 			.await;
 
-		if fetched.is_not_found() {
+		if fetched.is_missing() {
 			if !empty {
 				return Err!(Request(Forbidden(
 					"Tried to add a new signing key independently from the master key"
@@ -296,7 +296,7 @@ async fn master_key_matches(
 		.get_master_key(None, user_id, &|_| true)
 		.await;
 
-	if existing.is_not_found() {
+	if existing.is_missing() {
 		return Ok(false);
 	}
 

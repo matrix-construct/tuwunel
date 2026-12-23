@@ -44,7 +44,7 @@ fn load(db: &Arc<Database>) -> Result<Box<Ed25519KeyPair>> {
 			(ver, der)
 		})
 		.or_else(|e| {
-			assert!(e.is_not_found(), "unexpected error fetching keypair");
+			assert!(e.is_missing(), "unexpected error fetching keypair");
 			create(db)
 		})?;
 

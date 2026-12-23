@@ -138,7 +138,7 @@ async fn adopt_foreign_subject(
 	let unique_id = unique_id_sub((provider, sub))?;
 	let _write_guard = self.write_locks.lock(&unique_id).await;
 	match self.get_sess_id_by_unique_id(&unique_id).await {
-		| Err(e) if e.is_not_found() => (),
+		| Err(e) if e.is_missing() => (),
 		| Err(e) => return Err(e),
 		| Ok(sess_id) => {
 			match self.get(&sess_id).await {

@@ -281,7 +281,7 @@ pub async fn refresh_claim(&self, claim: &UiaaKey) -> Result<bool> {
 
 	let pending = match self.get_pending(&sid).await {
 		| Ok(pending) => pending,
-		| Err(error) if error.is_not_found() => {
+		| Err(error) if error.is_missing() => {
 			self.delete_claim_index(claim);
 
 			return Ok(false);
@@ -342,7 +342,7 @@ pub async fn redeem_claim(&self, claim: &UiaaKey) -> Result<Association> {
 
 	let pending = match self.get_pending(&sid).await {
 		| Ok(pending) => pending,
-		| Err(error) if error.is_not_found() => {
+		| Err(error) if error.is_missing() => {
 			self.delete_claim_index(claim);
 
 			return Err(error);
