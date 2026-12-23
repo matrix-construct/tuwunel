@@ -3,7 +3,7 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	RoomId, ServerName, UserId,
 	events::{
-		AnyStrippedStateEvent, StateEventType,
+		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
 };
@@ -35,7 +35,10 @@ use super::{
 	prev_walk::PrevWalk,
 	room_version_of,
 };
-use crate::rooms::{state_cache::MembershipUpdate, timeline::RawPduId};
+use crate::rooms::{
+	state_cache::{MembershipUpdate, invite_sender},
+	timeline::RawPduId,
+};
 
 #[cfg(test)]
 mod tests;
@@ -571,13 +574,7 @@ async fn handle_rescinded_invite<'a>(
 		.invite_state(&target, room_id)
 		.await?;
 
-	let inviter = invite_state
-		.iter()
-		.find_map(|event| match event.deserialize() {
-			| Ok(AnyStrippedStateEvent::RoomMember(member)) if member.state_key == target =>
-				Some(member.sender),
-			| _ => None,
-		});
+	let inviter = invite_sender(&target, &invite_state);
 
 	// Honor the rescission only from the original inviter.
 	if inviter.as_ref() != Some(&sender) {
