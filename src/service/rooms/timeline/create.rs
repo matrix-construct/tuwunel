@@ -24,7 +24,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	event::Event,
-	pdu::{EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_size},
+	pdu::{
+		EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_nesting,
+		check_local_size,
+	},
 	room::state::resolution::auth_check,
 	room_version,
 };
@@ -196,6 +199,7 @@ pub async fn create_hash_and_sign_event<'a>(
 	}
 
 	check_local_size(&pdu_json, &room_version)?;
+	check_local_nesting(&pdu_json)?;
 	check_fields(&pdu_json, &version_rules.event_format)?;
 
 	Ok((pdu, pdu_json))

@@ -7,7 +7,7 @@ use ruma::{
 	room_version_rules::{EventsReferenceFormatVersion, RoomVersionRules},
 };
 use serde::{Serialize, Serializer};
-use tuwunel_core::{Result, extract_variant, is_equal_to};
+use tuwunel_core::{Err, Result, extract_variant, is_equal_to};
 
 use self::check::check_size;
 use crate::room_version::rules as room_version_rules;
@@ -79,6 +79,20 @@ pub fn check_local_size(event: &CanonicalJsonObject, version: &RoomVersionId) ->
 	let (omit_event, omit_room) = omitted_ids(event, &rules);
 
 	check_size(&Outgoing { event, omit_event, omit_room })
+}
+
+/// Refuses a locally built event nested too deeply to send in a transaction.
+///
+/// Events received from other servers are never held to this, since the rest of
+/// the room has accepted them.
+pub fn check_local_nesting(event: &CanonicalJsonObject) -> Result {
+	if !nests_to_sign(event) {
+		return Err!(Request(BadJson(
+			"Event content is nested too deeply to send to other servers."
+		)));
+	}
+
+	Ok(())
 }
 
 /// Reports whether a transaction carrying this event can be signed.

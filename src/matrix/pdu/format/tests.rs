@@ -2,9 +2,12 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, api::error::ErrorKind, server_name,
 };
 use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, utils::BoolExt};
 
-use super::{check_local_size, into_outgoing_federation, nests_to_sign, with_server_signatures};
+use super::{
+	check_local_nesting, check_local_size, into_outgoing_federation, nests_to_sign,
+	with_server_signatures,
+};
 
 #[test]
 fn added_signatures_join_the_held_ones() {
@@ -135,10 +138,14 @@ fn check_nesting(version: &RoomVersionId, levels: usize, content: CanonicalJsonV
 	let unsigned = with_field(event.clone(), "unsigned", objects(200));
 	let body = to_vec(&[[into_outgoing_federation(event.clone(), version)]])?;
 	let signs = from_slice::<CanonicalJsonValue>(&body).is_ok();
+	let refusal = check_local_nesting(&event)
+		.err()
+		.map(|error| error.kind());
 
 	assert_eq!(signs, levels <= 124, "the parser's own limit at {levels}");
 	assert_eq!(nests_to_sign(&event), signs, "{version} at {levels}");
 	assert_eq!(nests_to_sign(&unsigned), signs, "unsigned data counted");
+	assert_eq!(refusal, signs.is_false().then_some(ErrorKind::BadJson));
 
 	Ok(())
 }
