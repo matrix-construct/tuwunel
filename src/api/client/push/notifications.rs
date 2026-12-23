@@ -66,7 +66,8 @@ pub(crate) async fn get_notifications_route(
 				.await
 				.ok()
 				.filter(|event| !event.is_redacted())?
-				.served_unfolded_to(Some(requester));
+				.without_aggregations()
+				.served_to(Some(requester));
 
 			let read = services
 				.pusher

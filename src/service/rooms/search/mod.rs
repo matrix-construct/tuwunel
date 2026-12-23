@@ -192,6 +192,8 @@ fn decoded_text(
 ///
 /// The total is computed before the cursor and event filters. The stream yields
 /// visible matches in descending count order, up to the requested room limit.
+/// Each gains its current age, and loses the fields private to its sender unless
+/// the requester is that sender.
 #[implement(Service)]
 pub async fn search_pdus<'a>(
 	&'a self,
@@ -226,7 +228,7 @@ pub async fn search_pdus<'a>(
 				.await
 				.then_some((count, pdu))
 		})
-		.map(|(count, pdu)| (count, pdu.without_private_unless_sender(query.requester)))
+		.map(|(count, pdu)| (count, pdu.served_to(query.requester)))
 		.take(query.limit);
 
 	Ok((count, pdus))

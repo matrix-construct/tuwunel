@@ -208,18 +208,26 @@ async fn readers(services: &Services, base: &str) -> Result {
 
 	let reply = author.post("search", &search).await?;
 
-	assert_eq!(hit(&reply)["unsigned"]["transaction_id"], "message-txn", "{reply}");
+	let found = hit(&reply);
+
+	assert_eq!(found["unsigned"]["transaction_id"], "message-txn", "{reply}");
 	assert_unmarked(&reply);
+	assert_aged(&found);
 
 	for reader in [&second, &member] {
 		let reply = reader.post("search", &search).await?;
+		let found = hit(&reply);
 
-		assert_stripped(&reply, &hit(&reply), &message);
+		assert_stripped(&reply, &found, &message);
+		assert_aged(&found);
 	}
 
 	let reply = member.get("notifications").await?;
 
-	assert_stripped(&reply, &reply["notifications"][0]["event"], &message);
+	let notified = &reply["notifications"][0]["event"];
+
+	assert_stripped(&reply, notified, &message);
+	assert_aged(notified);
 
 	let reply = synced(&author, &author_id).await?;
 
@@ -336,6 +344,10 @@ async fn event_not_found(
 
 fn assert_unmarked(reply: &Value) {
 	assert!(!reply.to_string().contains(SENDER_DEVICE), "{reply}");
+}
+
+fn assert_aged(served: &Value) {
+	assert!(served["unsigned"]["age"].is_i64(), "served without its age: {served}");
 }
 
 /// Asserts the reply serves this event, no transaction ID and no device marker.
