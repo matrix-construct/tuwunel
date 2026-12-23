@@ -137,7 +137,7 @@ async fn concurrent_claims_consume_one_otk_once(client: &Client<'_>, user_id: &U
 	claims.spawn_on(
 		async move {
 			let algorithm = OneTimeKeyAlgorithm::from("curve25519");
-			let claim = || users.take_one_time_key(&claimant, device_id!(DEVICE), &algorithm);
+			let claim = || users.claim_one_time_key(&claimant, device_id!(DEVICE), &algorithm);
 			let first = claim();
 			let second = claim();
 
@@ -171,7 +171,7 @@ async fn concurrent_claims_consume_one_otk_once(client: &Client<'_>, user_id: &U
 	let remaining = client
 		.services
 		.users
-		.take_one_time_key(user_id, device_id!(DEVICE), &OneTimeKeyAlgorithm::from("curve25519"))
+		.claim_one_time_key(user_id, device_id!(DEVICE), &OneTimeKeyAlgorithm::from("curve25519"))
 		.await;
 
 	assert!(remaining.is_err(), "the one-time key pool is depleted");

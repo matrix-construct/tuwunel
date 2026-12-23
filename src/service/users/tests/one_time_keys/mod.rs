@@ -5,9 +5,9 @@
 //! on keys another is changing, and a claim marks the keys as changed only when
 //! it changes them.
 
-use std::{collections::BTreeMap, iter::once, sync::Arc};
+use std::{collections::BTreeMap, iter::once, pin::pin, slice::from_ref, sync::Arc};
 
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, future::join3};
 use ruma::{
 	DeviceId, OneTimeKeyAlgorithm, OneTimeKeyId, OwnedOneTimeKeyId, UInt, UserId, device_id,
 	encryption::OneTimeKey, serde::Raw, user_id,
@@ -17,7 +17,7 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Deserialized, Json, Map};
 
 use crate::{
-	test_utils::{create_devices, fixture, released_after},
+	test_utils::{assert_pending, create_devices, fixture, released_after},
 	users::Service,
 };
 
@@ -44,23 +44,29 @@ async fn unused_fallback_keys_stay_with_their_device() -> Result {
 		.add_fallback_keys(user_id, longer_id, once((key_id, &key)))
 		.await?;
 
-	let unused = async |device_id| {
-		users
-			.unused_fallback_key_algorithms(user_id, device_id)
-			.collect::<Vec<_>>()
-			.await
-	};
-
-	assert_eq!(unused(device_id).await, []);
-	assert_eq!(unused(longer_id).await, [OneTimeKeyAlgorithm::SignedCurve25519]);
+	assert_eq!(unused_algorithms(users, user_id, device_id).await, []);
+	assert_eq!(unused_algorithms(users, user_id, longer_id).await, [
+		OneTimeKeyAlgorithm::SignedCurve25519
+	]);
 
 	users
-		.take_fallback_key(user_id, longer_id, &OneTimeKeyAlgorithm::SignedCurve25519)
+		.claim_one_time_key(user_id, longer_id, &OneTimeKeyAlgorithm::SignedCurve25519)
 		.await?;
 
-	assert_eq!(unused(longer_id).await, []);
+	assert_eq!(unused_algorithms(users, user_id, longer_id).await, []);
 
 	Ok(())
+}
+
+async fn unused_algorithms(
+	users: &Service,
+	user_id: &UserId,
+	device_id: &DeviceId,
+) -> Vec<OneTimeKeyAlgorithm> {
+	users
+		.unused_fallback_key_algorithms(user_id, device_id)
+		.collect()
+		.await
 }
 
 /// A cleared pool issues none of the keys a restore put back.
@@ -100,12 +106,12 @@ async fn cleared_pool_issues_no_restored_key() -> Result {
 	let otk = pool(users);
 	let backup = rows(otk).await?;
 	let (claimed, _) = users
-		.take_one_time_key(alice, phone, &curve25519)
+		.claim_one_time_key(alice, phone, &curve25519)
 		.await?;
 
 	restore(otk, &backup);
 	let (again, _) = users
-		.take_one_time_key(alice, phone, &curve25519)
+		.claim_one_time_key(alice, phone, &curve25519)
 		.await?;
 
 	assert_eq!(again, claimed, "a restored pool issues a claimed key again");
@@ -124,21 +130,16 @@ async fn cleared_pool_issues_no_restored_key() -> Result {
 		assert!(counts.values().all(|&count| count == UInt::MIN), "{device_id}: {counts:?}");
 	}
 
-	users
-		.take_one_time_key(alice, phone, &curve25519)
-		.await
-		.expect_err("a cleared pool issues no one-time key");
-
 	let (served, _) = users
-		.take_fallback_key(alice, phone, &curve25519)
+		.claim_one_time_key(alice, phone, &curve25519)
 		.await?;
 
-	assert_eq!(served, fallback_id);
+	assert_eq!(served, fallback_id, "a cleared pool issues only the fallback key");
 
 	upload_one_time_keys(users, alice, phone, &["AAAAAg"]).await?;
 
 	let (fresh, _) = users
-		.take_one_time_key(alice, phone, &curve25519)
+		.claim_one_time_key(alice, phone, &curve25519)
 		.await?;
 
 	assert_eq!(fresh.as_str(), "curve25519:AAAAAg");
@@ -268,7 +269,7 @@ async fn reupload_counts_duplicates_against_the_limit() -> Result {
 		.add_one_time_keys(alice, phone, &keys, 2)
 		.await?;
 
-	let claim = || users.take_one_time_key(alice, phone, &curve25519);
+	let claim = || users.claim_one_time_key(alice, phone, &curve25519);
 
 	assert_eq!(claim().await?.0.as_str(), "curve25519:AAAAAA");
 	assert_eq!(claim().await?.0.as_str(), "curve25519:AAAAAQ");
@@ -375,7 +376,7 @@ async fn fallback_claim_takes_the_key_uploaded_meanwhile() -> Result {
 
 	let lock = users.lock_one_time_keys(alice, phone).await;
 	let uploaded_meanwhile = async { fallback.put(row, fallback_entry(second, false)) };
-	let claim = users.take_fallback_key(alice, phone, &curve25519);
+	let claim = users.claim_one_time_key(alice, phone, &curve25519);
 	let (served, _) = released_after(lock, uploaded_meanwhile, claim).await?;
 
 	assert_eq!(served.as_str(), second);
@@ -443,6 +444,91 @@ async fn fallback_upload_waits_for_a_claim() -> Result {
 	Ok(())
 }
 
+/// A claim finding the pool empty serves no fallback key uploaded after that.
+///
+/// The claim holds the device's key lock from its pool read through its
+/// fallback read. Were it to let go between them, a one-time key upload and a
+/// fallback key upload queued behind it could both land in the gap, and the
+/// claim would serve the new fallback key while the one-time key stayed unused.
+#[tokio::test]
+async fn missed_claim_serves_no_fallback_uploaded_meanwhile() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+
+	create_devices(users, alice, &[phone]).await?;
+
+	// Each waits on the lock, queued in this order.
+	let lock = users.lock_one_time_keys(alice, phone).await;
+	let claim = pin!(users.claim_one_time_key(alice, phone, &curve25519));
+	let claim = assert_pending(claim);
+	let upload = pin!(upload_one_time_keys(users, alice, phone, &["AAAAAA"]));
+	let upload = assert_pending(upload);
+	let fallback = pin!(upload_fallback_key(users, alice, phone, "curve25519:AAAAAQ"));
+	let fallback = assert_pending(fallback);
+
+	drop(lock);
+
+	let (claimed, uploaded, fallback_uploaded) = join3(claim, upload, fallback).await;
+
+	uploaded?;
+	fallback_uploaded?;
+
+	let error = claimed.expect_err("the pool and the fallback key were both empty");
+
+	assert!(error.is_missing(), "{error}");
+
+	let counts = users.count_one_time_keys(alice, phone).await;
+	let unused = unused_algorithms(users, alice, phone).await;
+
+	assert_eq!(counts.get(&curve25519), Some(&UInt::from(1_u32)));
+	assert_eq!(
+		unused,
+		from_ref(&curve25519),
+		"the fallback key uploaded meanwhile stays unused"
+	);
+
+	Ok(())
+}
+
+/// A claim whose read of the pool fails serves no fallback key.
+///
+/// A claim reading the failure as an empty pool would serve the fallback key,
+/// and mark it used, while the device still held a one-time key.
+#[tokio::test]
+async fn failed_pool_read_serves_no_fallback_key() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
+	upload_fallback_key(users, alice, phone, "curve25519:AAAAAQ").await?;
+	put_unreadable_row(users, alice, phone);
+
+	users
+		.claim_one_time_key(alice, phone, &curve25519)
+		.await
+		.expect_err("the pool read fails");
+
+	let unused = unused_algorithms(users, alice, phone).await;
+
+	assert_eq!(unused, [curve25519], "the fallback key stays unused");
+	assert_eq!(rows(pool(users)).await?.len(), 2);
+
+	Ok(())
+}
+
 /// A one-time key claim marks the device's keys as changed only when it removes
 /// a key.
 ///
@@ -458,7 +544,7 @@ async fn claim_marks_only_a_removal() -> Result {
 	let alice = user_id!("@alice:localhost");
 	let phone = device_id!("PHONE");
 	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
-	let claim = || users.take_one_time_key(alice, phone, &curve25519);
+	let claim = || users.claim_one_time_key(alice, phone, &curve25519);
 
 	create_devices(users, alice, &[phone]).await?;
 	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
@@ -495,7 +581,7 @@ async fn fallback_flip_marks_once() -> Result {
 	let alice = user_id!("@alice:localhost");
 	let phone = device_id!("PHONE");
 	let curve25519 = OneTimeKeyAlgorithm::from("curve25519");
-	let claim = || users.take_fallback_key(alice, phone, &curve25519);
+	let claim = || users.claim_one_time_key(alice, phone, &curve25519);
 
 	create_devices(users, alice, &[phone]).await?;
 	upload_fallback_key(users, alice, phone, "curve25519:AAAAAA").await?;
@@ -503,10 +589,7 @@ async fn fallback_flip_marks_once() -> Result {
 	let uploaded = users.last_one_time_keys_update(alice).await;
 	let (served, _) = claim().await?;
 	let flipped = users.last_one_time_keys_update(alice).await;
-	let unused = users
-		.unused_fallback_key_algorithms(alice, phone)
-		.collect::<Vec<_>>()
-		.await;
+	let unused = unused_algorithms(users, alice, phone).await;
 
 	assert!(flipped > uploaded, "the first claim is marked");
 	assert_eq!(unused, []);
@@ -518,10 +601,7 @@ async fn fallback_flip_marks_once() -> Result {
 
 	upload_fallback_key(users, alice, phone, "curve25519:AAAAAA").await?;
 
-	let unused = users
-		.unused_fallback_key_algorithms(alice, phone)
-		.collect::<Vec<_>>()
-		.await;
+	let unused = unused_algorithms(users, alice, phone).await;
 
 	assert_eq!(unused, [], "an identical upload keeps the key used");
 	assert_eq!(users.last_one_time_keys_update(alice).await, flipped);
@@ -533,10 +613,7 @@ async fn fallback_flip_marks_once() -> Result {
 		.add_fallback_keys(alice, phone, once((key_id, &rotated)))
 		.await?;
 
-	let unused = users
-		.unused_fallback_key_algorithms(alice, phone)
-		.collect::<Vec<_>>()
-		.await;
+	let unused = unused_algorithms(users, alice, phone).await;
 
 	assert_eq!(unused, [curve25519], "new JSON under the same ID replaces the key");
 

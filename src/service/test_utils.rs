@@ -998,7 +998,11 @@ where
 	future.await
 }
 
-fn assert_pending<F: Future>(mut future: Pin<&mut F>) -> Pin<&mut F> {
+/// Asserts that a future waits on its first poll, and returns it to be awaited.
+///
+/// The first poll passes a waker that does nothing, so nothing wakes the
+/// future: the caller awaits the returned future to drive it on.
+pub(crate) fn assert_pending<F: Future>(mut future: Pin<&mut F>) -> Pin<&mut F> {
 	assert!(
 		poll_once(future.as_mut(), Waker::noop()).is_pending(),
 		"must wait for the guard"

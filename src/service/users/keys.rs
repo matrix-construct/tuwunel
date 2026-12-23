@@ -10,9 +10,8 @@ use futures::{
 	pin_mut,
 };
 use ruma::{
-	AnyKeyName, DeviceId, OneTimeKeyAlgorithm, OneTimeKeyId, OneTimeKeyName, OwnedDeviceId,
-	OwnedKeyId, OwnedOneTimeKeyId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId,
-	SigningKeyId, UInt, UserId,
+	AnyKeyName, DeviceId, OneTimeKeyAlgorithm, OneTimeKeyId, OwnedDeviceId, OwnedOneTimeKeyId,
+	OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, SigningKeyId, UInt, UserId,
 	encryption::{CrossSigningKey, DeviceKeys, OneTimeKey},
 	serde::{Base64, Raw, base64::Standard},
 	signatures::{
@@ -49,6 +48,7 @@ type ParsedKey<'a> = (&'a Raw<CrossSigningKey>, String, &'a Arc<Map>);
 type ParsedKeys<'a> = SmallVec<[ParsedKey<'a>; 3]>;
 type FallbackUpload<'a> = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>);
 type FallbackUploads<'a> = SmallVec<[FallbackUpload<'a>; 1]>;
+type ClaimedKey = (OwnedOneTimeKeyId, Raw<OneTimeKey>);
 
 /// Mutation announced to clients and federation peers.
 ///
@@ -392,22 +392,94 @@ fn stage_fallback_key(
 	);
 }
 
-/// Serves a device's fallback key for one algorithm and marks it used.
+/// Claims a device's key of one algorithm: its oldest one-time key, or its
+/// fallback key when the pool holds none.
 ///
-/// MSC2732: the key stays to be served again until the device replaces it. Only
-/// the first claim rewrites it, together with the mark that wakes the device's
-/// syncs. The read and the rewrite hold the device's key lock, so a claim never
-/// puts back a key an upload replaced meanwhile.
+/// MSC2732: only an empty pool falls back, and a failed read of the pool fails
+/// the claim. The device's key lock is held from the pool read through the
+/// fallback read, so an upload cannot land between them and leave a one-time
+/// key behind a served fallback key. With neither key the claim errs as not
+/// found.
 #[implement(super::Service)]
-pub async fn take_fallback_key(
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn claim_one_time_key(
 	&self,
 	user_id: &UserId,
 	device_id: &DeviceId,
 	algorithm: &OneTimeKeyAlgorithm,
-) -> Result<(OwnedKeyId<OneTimeKeyAlgorithm, OneTimeKeyName>, Raw<OneTimeKey>)> {
+) -> Result<ClaimedKey> {
+	let lock = self.lock_one_time_keys(user_id, device_id).await;
+
+	match self
+		.take_one_time_key(&lock, user_id, device_id, algorithm)
+		.await
+	{
+		| Err(e) if e.is_missing() =>
+			self.take_fallback_key(&lock, user_id, device_id, algorithm)
+				.await,
+		| claimed => claimed,
+	}
+}
+
+/// Takes a device's oldest one-time key of one algorithm, removing it from the
+/// pool.
+///
+/// The caller holds the device's key lock. An empty pool errs as not found,
+/// and any other read error is returned as it is. The removal commits together
+/// with the mark that wakes the device's syncs, and a claim that finds no key
+/// writes neither. If the stored key fails to decode, the claim returns an
+/// error and the row stays deleted.
+#[implement(super::Service)]
+async fn take_one_time_key(
+	&self,
+	_lock: &OneTimeKeysLock,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	algorithm: &OneTimeKeyAlgorithm,
+) -> Result<ClaimedKey> {
+	let Some(otk) = self.db.onetimekeyid4225_otk.as_ref() else {
+		return Err!(Request(NotFound("No one-time-key found")));
+	};
+
+	// Taken before the scan, so the pool read is never older than the mark's count.
+	let mark = self.services.globals.next_count();
+	let prefix = (user_id, device_id, Interfix);
+	let one_time_keys = otk
+		.stream_prefix(&prefix)
+		.ready_try_filter(|(row, _): &(OtkRowKey<'_>, &[u8])| row.3.algorithm() == *algorithm);
+
+	pin_mut!(one_time_keys);
+	let (row, val) = one_time_keys
+		.try_next()
+		.await?
+		.ok_or_else(|| err!(Request(NotFound("No one-time-key found"))))?;
+
+	self.claim_txn(user_id, *mark, |txn| txn.del(otk, row))
+		.execute();
+
+	drop(mark);
+
+	let (.., id) = row;
+
+	Ok((id.into(), serde_json::from_slice(val)?))
+}
+
+/// Serves a device's fallback key for one algorithm and marks it used.
+///
+/// MSC2732: the key stays to be served again until the device replaces it. Only
+/// the first claim rewrites it, together with the mark that wakes the device's
+/// syncs. The caller holds the device's key lock through the read and the
+/// rewrite, so a claim never puts back a key an upload replaced meanwhile.
+#[implement(super::Service)]
+async fn take_fallback_key(
+	&self,
+	_lock: &OneTimeKeysLock,
+	user_id: &UserId,
+	device_id: &DeviceId,
+	algorithm: &OneTimeKeyAlgorithm,
+) -> Result<ClaimedKey> {
 	let key = (user_id, device_id, algorithm);
 	let fallback = &self.db.userdeviceidalgorithm_fallback;
-	let _lock = self.lock_one_time_keys(user_id, device_id).await;
 	let entry: FallbackEntry = fallback
 		.qry(&key)
 		.await
@@ -476,49 +548,6 @@ pub async fn last_one_time_keys_update(&self, user_id: &UserId) -> u64 {
 		.await
 		.deserialized()
 		.unwrap_or(0)
-}
-
-/// Claims a device's oldest one-time key of one algorithm, removing it from the
-/// pool.
-///
-/// The removal commits together with the mark that wakes the device's syncs,
-/// and a claim that finds no key writes neither. If the stored key fails to
-/// decode, the claim returns an error and the row stays deleted.
-#[implement(super::Service)]
-pub async fn take_one_time_key(
-	&self,
-	user_id: &UserId,
-	device_id: &DeviceId,
-	key_algorithm: &OneTimeKeyAlgorithm,
-) -> Result<(OwnedKeyId<OneTimeKeyAlgorithm, OneTimeKeyName>, Raw<OneTimeKey>)> {
-	let Some(otk) = self.db.onetimekeyid4225_otk.as_ref() else {
-		return Err!(Request(NotFound("No one-time-key found")));
-	};
-
-	let _lock = self.lock_one_time_keys(user_id, device_id).await;
-
-	// Taken before the scan, so the pool read is never older than the mark's count.
-	let mark = self.services.globals.next_count();
-	let prefix = (user_id, device_id, Interfix);
-	let one_time_keys = otk
-		.stream_prefix(&prefix)
-		.ignore_err()
-		.ready_filter(|(row, _): &(OtkRowKey<'_>, &[u8])| row.3.algorithm() == *key_algorithm);
-
-	pin_mut!(one_time_keys);
-	let (row, val) = one_time_keys
-		.next()
-		.await
-		.ok_or_else(|| err!(Request(NotFound("No one-time-key found"))))?;
-
-	self.claim_txn(user_id, *mark, |txn| txn.del(otk, row))
-		.execute();
-
-	drop(mark);
-
-	let (.., id) = row;
-
-	Ok((id.into(), serde_json::from_slice(val)?))
 }
 
 #[implement(super::Service)]

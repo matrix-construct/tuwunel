@@ -15,7 +15,8 @@ use ruma::{
 };
 use tuwunel_core::{
 	Result,
-	utils::{IterStream, stream::BroadbandExt},
+	utils::{IterStream, result::NotFound, stream::BroadbandExt},
+	warn,
 };
 use tuwunel_service::{
 	Services,
@@ -83,24 +84,18 @@ pub async fn claim_keys_helper(
 }
 
 async fn collect_local_one_time_keys(services: &Services, users: &[LocalClaim<'_>]) -> Claims {
-	let take_one_time_key = async |(user_id, device_id, algorithm)| {
-		let key = services
+	let claim_one_time_key = async |(user_id, device_id, algorithm)| {
+		services
 			.users
-			.take_one_time_key(user_id, device_id, algorithm)
+			.claim_one_time_key(user_id, device_id, algorithm)
 			.await
-			.ok();
-
-		// MSC2732: serve the fallback key when the one-time pool is empty.
-		let key = match key {
-			| Some(key) => Some(key),
-			| None => services
-				.users
-				.take_fallback_key(user_id, device_id, algorithm)
-				.await
-				.ok(),
-		};
-
-		key.map(|key| (device_id.to_owned(), [key].into()))
+			.present()
+			.inspect_err(|error| {
+				warn!(%user_id, %device_id, %error, "Omitting a device whose key claim failed.");
+			})
+			.ok()
+			.flatten()
+			.map(|key| (device_id.to_owned(), [key].into()))
 	};
 
 	let one_time_keys = users
@@ -112,7 +107,7 @@ async fn collect_local_one_time_keys(services: &Services, users: &[LocalClaim<'_
 				.iter()
 				.stream()
 				.map(|(device_id, algorithm)| (user_id, device_id.as_ref(), algorithm))
-				.filter_map(take_one_time_key)
+				.filter_map(claim_one_time_key)
 				.collect()
 				.await;
 
