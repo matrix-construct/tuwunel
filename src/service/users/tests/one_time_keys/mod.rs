@@ -314,6 +314,44 @@ async fn a_held_key_past_the_limit_does_not_end_the_scan() -> Result {
 	Ok(())
 }
 
+/// An upload whose read of the pool fails stores none of its keys.
+///
+/// An upload reading the failure as an empty pool would store a held key a
+/// second time, and two claims could each be issued it.
+#[tokio::test]
+async fn failed_pool_read_fails_the_upload() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let alice = user_id!("@alice:localhost");
+	let phone = device_id!("PHONE");
+
+	create_devices(users, alice, &[phone]).await?;
+	upload_one_time_keys(users, alice, phone, &["AAAAAA"]).await?;
+	put_unreadable_row(users, alice, phone);
+
+	upload_one_time_keys(users, alice, phone, &["AAAAAA", "AAAAAQ"])
+		.await
+		.expect_err("the pool read fails");
+
+	assert_eq!(rows(pool(users)).await?.len(), 2);
+
+	Ok(())
+}
+
+/// Puts a row in the device's pool that sorts ahead of its keys and does not
+/// read as one.
+///
+/// Its count is one byte where a `u64` takes eight, so a scan of the pool
+/// yields an error before any key the device holds.
+fn put_unreadable_row(users: &Service, user_id: &UserId, device_id: &DeviceId) {
+	let key = [user_id.as_bytes(), device_id.as_bytes(), &[0]].join(&0xFF);
+
+	pool(users).insert(&key, b"one-time key");
+}
+
 /// A fallback claim waiting on an upload serves and marks the key it stored.
 ///
 /// A claim reading the key before the lock would serve the replaced key and

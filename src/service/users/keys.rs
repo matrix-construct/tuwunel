@@ -1,13 +1,12 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	convert::identity,
 	mem,
 	sync::Arc,
 };
 
 use futures::{
 	Stream, StreamExt, TryFutureExt, TryStreamExt,
-	future::{join, try_join3},
+	future::{join, ready, try_join3},
 	pin_mut,
 };
 use ruma::{
@@ -141,8 +140,9 @@ type OtkRowKey<'a> = (&'a UserId, &'a DeviceId, u64, &'a OneTimeKeyId);
 ///
 /// Keys are taken in the map's order up to `limit`, an already held one counting
 /// toward it. The device's key lock is held from the duplicate check through the
-/// commit, so concurrent uploads of one key store it once. Without the MSC4225
-/// pool column nothing is stored.
+/// commit, so concurrent uploads of one key store it once. A failed read of the
+/// pool fails the upload with nothing stored, so a held key is never stored
+/// twice. Without the MSC4225 pool column nothing is stored.
 #[implement(super::Service)]
 pub async fn add_one_time_keys(
 	&self,
@@ -167,18 +167,21 @@ pub async fn add_one_time_keys(
 	let prefix = (user_id, device_id, Interfix);
 	let held = otk
 		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_filter(|(.., id): &OtkRowKey<'_>| *id <= &**window_end)
-		.ready_filter_map(|(.., id)| keys.get_key_value(id).map(|(id, _)| id))
-		.map(Ok)
+		.ready_try_filter(|(.., id): &OtkRowKey<'_>| *id <= &**window_end)
+		.ready_try_filter_map(|(.., id)| Ok(keys.get_key_value(id).map(|(id, _)| id)))
+		.map_err(Err)
 		.ready_try_fold(BTreeSet::new(), |mut held, id| {
 			held.insert(id);
 
-			// The window's last distinct key ends the scan with the set as the error.
-			if held.len() < window_len { Ok(held) } else { Err(held) }
+			// The window's last distinct key ends the scan as `Err(Ok(set))`.
+			if held.len() < window_len {
+				Ok(held)
+			} else {
+				Err(Ok(held))
+			}
 		})
-		.unwrap_or_else(identity)
-		.await;
+		.or_else(ready)
+		.await?;
 
 	let mut txn = self.services.db.txn();
 	// Hold the oldest permit so the retirement frontier cannot pass this batch
