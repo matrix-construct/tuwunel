@@ -48,8 +48,10 @@ pub(super) async fn startup_netburst<'a>(
 ) {
 	let netburst = self.server.config.sending.startup_netburst;
 	let keep = usize::try_from(self.server.config.sending.startup_netburst_keep).ok();
+	// A read-only engine cannot drop or demote a row, so nothing is trimmed there.
+	let trim = keep.filter(|_| self.db.db.is_read_only().is_false());
 	// Only an overflow consults it, and nothing overflows without a limit.
-	let sticky: StickyIds = keep
+	let sticky: StickyIds = trim
 		.is_some()
 		.then_async(|| {
 			self.services
@@ -67,7 +69,7 @@ pub(super) async fn startup_netburst<'a>(
 		.ready_fold(Txns::new(), |txns, (key, event, dest)| {
 			let len = txns.get(&dest).map_or(0, Vec::len);
 
-			match keep {
+			match trim {
 				// MSC4354: an unexpired sticky event is never dropped for volume.
 				| Some(limit) if len >= limit && is_sticky(&event, &sticky) => {
 					self.db.demote(once(&(key, event)), None);
