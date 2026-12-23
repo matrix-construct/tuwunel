@@ -1056,6 +1056,54 @@ async fn dropping_connections_deletes_only_the_matches() -> Result {
 	Ok(())
 }
 
+/// Only the handle the cache holds stores its connection, and an emptied cache
+/// reloads what it stored.
+///
+/// A request can outlive the drop of the connection it holds; storing through
+/// that handle would undo the drop, or overwrite the connection's replacement.
+#[tokio::test]
+async fn a_dropped_connection_is_not_stored_again() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let (users, sync) = (&fixture.services.users, &fixture.services.sync);
+	let [key, ..] = &connection_keys();
+
+	create_devices(users, user_id!("@alice:localhost"), &[device_id!("PHONE")]).await?;
+
+	let held = sync.load_or_init_connection(key).await?;
+
+	assert_eq!(sync.clear_connections(None, None, None).await, 1);
+
+	let refused = async |cached: &str| -> Result {
+		sync.store_connection(key, &held, &*held.lock().await)
+			.await?;
+
+		assert!(!sync.is_connection_stored(key).await, "{cached} is cached");
+
+		Ok(())
+	};
+
+	refused("nothing").await?;
+
+	let current = sync.load_or_init_connection(key).await?;
+
+	refused("a replacement").await?;
+
+	current.lock().await.next_batch = 42;
+	sync.store_connection(key, &current, &*current.lock().await)
+		.await?;
+
+	sync.connections.lock().await.clear();
+
+	let reloaded = sync.load_or_init_connection(key).await?;
+
+	assert_eq!(reloaded.lock().await.next_batch, 42);
+
+	Ok(())
+}
+
 #[test]
 fn device_removal_needs_a_confirmed_absence() {
 	assert!(matches!(confirmed_removed(None), Ok(false)));
