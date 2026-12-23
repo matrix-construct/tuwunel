@@ -19,6 +19,7 @@ use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
 	result::NotFound,
 	utils::{MutexMap, MutexMapGuard, ReadyExt, stream::TryIgnore},
+	warn,
 };
 use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
 use tuwunel_matrix::Event;
@@ -510,7 +511,7 @@ fn gateway_error(server: &ServerName, error: Error) -> Error {
 			)))
 		},
 		| Error::Reqwest(_) | Error::Err(_) | Error::BadServerResponse(_) => {
-			debug_warn!(%server, %error, "Alias query failed without a usable answer.");
+			warn!(%server, %error, "Alias query failed without a usable answer.");
 
 			err!(Request(ConnectionFailed("Failed to fetch alias from {server}.")))
 		},

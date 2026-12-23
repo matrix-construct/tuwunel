@@ -37,8 +37,8 @@ use crate::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
 	test_utils::{
-		appservice_registration, as_token_accepted, fixture, loaded_fixture, membership_update,
-		namespace, pdu_json, save_room_state, store_outlier, with_state_key,
+		Warnings, appservice_registration, as_token_accepted, fixture, loaded_fixture,
+		membership_update, namespace, pdu_json, save_room_state, store_outlier, with_state_key,
 	},
 };
 
@@ -758,8 +758,18 @@ fn remote_answer(status: StatusCode, body: &str) -> Error {
 }
 
 fn reports_a_gateway(error: Error) {
+	let cause = error.to_string();
+	let warnings = Warnings::capture();
 	let error = gateway_error(server_name!("remote.example"), error);
 
+	assert!(
+		warnings.warned("message", "Alias query failed without a usable answer.")
+			&& warnings.warned("server", "remote.example")
+			&& warnings.warned("error", &cause),
+		"the cause is logged with its server"
+	);
+
+	assert!(!warnings.warned("_debug", "true"), "a release build keeps the cause");
 	assert!(matches!(error, Error::Request(ErrorKind::ConnectionFailed, ..)), "{error:?}");
 	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY, "{error:?}");
 	assert_eq!(
