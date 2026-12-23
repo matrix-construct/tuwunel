@@ -6,6 +6,7 @@ use std::{
 	time::{Duration, SystemTime},
 };
 
+use axum::Json;
 use http::StatusCode;
 use ruma::{
 	OwnedServerName, RoomVersionId,
@@ -18,6 +19,7 @@ use ruma::{
 		},
 	},
 };
+use serde_json::json;
 use tracing::{Level, subscriber::set_default};
 use tracing_subscriber::{layer::SubscriberExt, registry};
 
@@ -200,6 +202,25 @@ fn a_relayed_error_attributes_the_remote() {
 		message.contains("remote.example"),
 		"a relayed message carries the remote's own text, so it must name whose it is"
 	);
+}
+
+#[test]
+fn a_json_error_reaches_the_client_as_written() {
+	let body = json!({
+		"errcode": "UK.TIMEDOUT.MSC4406.SENDER_IGNORED",
+		"error": "You have ignored the user that sent this event",
+		"sender": "@ignored:example.com",
+	});
+
+	let error = matrix_error(Error::HttpJson(StatusCode::NOT_FOUND, Json(body.clone())));
+
+	assert_eq!(error.status_code, StatusCode::NOT_FOUND, "the caller's status is kept");
+
+	let ErrorBody::Json(sent) = error.body else {
+		panic!("the response carries the caller's JSON body")
+	};
+
+	assert_eq!(sent, body, "the body is sent unchanged");
 }
 
 #[test]

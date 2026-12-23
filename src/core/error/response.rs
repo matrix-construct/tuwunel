@@ -1,3 +1,4 @@
+use axum::Json;
 use bytes::BytesMut;
 use http::StatusCode;
 use http_body_util::Full;
@@ -51,16 +52,22 @@ impl From<Error> for UiaaResponse {
 			.is_server_error()
 			.then(|| error!(?error, "request failed"));
 
-		matrix_response(status, error.client_body())
+		match error {
+			| Error::HttpJson(_, Json(body)) =>
+				Self::MatrixError(RumaError::new(status, ErrorBody::Json(body))),
+
+			| error => matrix_response(status, error.client_body()),
+		}
 	}
 }
 
 impl Error {
-	/// The error body a local client is answered with.
+	/// The standard error body a local client is answered with.
 	///
 	/// A remote's error of a kind we do not relay becomes an `M_UNKNOWN` body
 	/// naming the remote. A body kept for a client to read later withholds the
-	/// same detail the live response does.
+	/// same detail the live response does. An `HttpJson` error is answered with
+	/// its own JSON instead, which this standard form does not carry.
 	#[must_use]
 	pub fn client_body(&self) -> StandardErrorBody {
 		withheld_origin(self)

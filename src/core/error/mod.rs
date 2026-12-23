@@ -420,8 +420,8 @@ pub enum Error {
 
 	/// Carries a preconstructed HTTP status and JSON response body.
 	///
-	/// Response mapping preserves the caller-selected status. The formatted
-	/// JSON becomes the message of a standard Matrix error response.
+	/// Response mapping preserves the caller-selected status and sends the JSON
+	/// as the response body unchanged.
 	#[error("{0}: {1:#?}")]
 	HttpJson(http::StatusCode, axum::Json<serde_json::Value>),
 
