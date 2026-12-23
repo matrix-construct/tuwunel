@@ -38,10 +38,11 @@ type PathArgs<'a> = SmallVec<[&'a str; 8]>;
 
 /// Extracts a typed Ruma request and its authentication context.
 ///
-/// Administrator-only routes defer JSON errors until authorization succeeds.
-/// Ordinary routes reject malformed JSON before authentication. A route that is
-/// not `BOXED` keeps its request future unboxed when debug assertions are
-/// disabled.
+/// Administrator-only routes defer JSON errors until authorization succeeds, and
+/// appservice-only routes until the token is accepted, so a refused credential
+/// is reported ahead of a malformed body. Ordinary routes reject malformed JSON
+/// before authentication. A route that is not `BOXED` keeps its request future
+/// unboxed when debug assertions are disabled.
 #[derive(Debug)]
 pub struct Args<T, const ADMIN: bool = false, const BOXED: bool = true> {
 	/// Request struct body
@@ -71,7 +72,8 @@ pub struct Args<T, const ADMIN: bool = false, const BOXED: bool = true> {
 
 /// Requires administrator authorization before returning request body errors.
 ///
-/// Routes opt in through this alias; the default extractor retains its ordering.
+/// Routes opt in through this alias; the default extractor defers those errors
+/// only on appservice-only routes.
 pub type ArgsAdmin<T> = Args<T, true>;
 
 /// Keeps a high-rate route's request future unboxed when debug assertions are off.
@@ -166,7 +168,7 @@ where
 		let route = TypeId::of::<T>();
 		let scheme = T::Authentication::SCHEME;
 		let request = request_from(services, request).await?;
-		let json_body = match ADMIN {
+		let json_body = match ADMIN || scheme == Scheme::AppserviceToken {
 			| true => parse_json(&request, route, scheme),
 			| false => Ok(parse_json(&request, route, scheme)?),
 		};

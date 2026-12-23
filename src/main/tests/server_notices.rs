@@ -121,7 +121,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	transactions(services, &admin).await
 }
 
-/// Check that only notice routes defer body failures until authorization.
+/// Check that notice routes defer body failures until authorization.
 ///
 /// Each credential class is tested against both JSON syntax and missing-field
 /// failures, while registration retains its ordinary extractor behavior.

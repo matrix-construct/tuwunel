@@ -9,7 +9,7 @@ use axum::{
 	http::{StatusCode, header::CONTENT_TYPE},
 	response::IntoResponse,
 };
-use reqwest::{Method, Response};
+use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tuwunel_core::{
@@ -228,6 +228,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(refused(anonymous).await?, (401, "M_MISSING_TOKEN".into()));
 
+	unparsable_bodies(services, base).await?;
+
 	assert!(seen.try_recv().is_err(), "a refused request reached the peer");
 
 	Ok(())
@@ -362,6 +364,45 @@ fn signature(services: &Services, peer: &ServerName, seen: &Seen) -> Result<Head
 		.map_err(|e| err!("signing the received request failed: {e}"))?;
 
 	Ok(HeaderValue::from(&signature))
+}
+
+/// Both appservice-only routes refuse any other caller as such, even when the
+/// body is not JSON.
+///
+/// The body's own error reaches only a caller whose token was accepted.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn unparsable_bodies(services: &Services, base: &str) -> Result {
+	let client = Client { services, base, token: "" };
+	let ping = client.client_url("v1/", "appservice/lk/ping");
+	let fed_proxy = fed_proxy_url(&client);
+	let cases = [
+		(Some(USER_TOKEN), &fed_proxy, (403, "M_FORBIDDEN")),
+		(Some(USER_TOKEN), &ping, (403, "M_FORBIDDEN")),
+		(None, &fed_proxy, (401, "M_MISSING_TOKEN")),
+		(Some(AS_TOKEN), &fed_proxy, (400, "M_NOT_JSON")),
+	];
+
+	for (token, url, expected) in cases {
+		let request = services
+			.client
+			.clients
+			.default
+			.post(url)
+			.header(CONTENT_TYPE, "application/json")
+			.body("{");
+
+		let response = token
+			.into_iter()
+			.fold(request, RequestBuilder::bearer_auth)
+			.send()
+			.await?;
+
+		let (status, errcode) = refused(response).await?;
+
+		assert_eq!((status, errcode.as_str()), expected, "{url} with token {token:?}");
+	}
+
+	Ok(())
 }
 
 /// Register an appservice shaped like lk-jwt-service's registration.
