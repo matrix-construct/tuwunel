@@ -6,20 +6,26 @@ use std::time::Duration;
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result,
+	Config, Result,
 	ruma::{UserId, thirdparty::Medium},
 };
 use tuwunel_service::Services;
 
 #[expect(dead_code)]
 mod client;
+#[path = "fixture/config.rs"]
+mod config;
 mod fixture;
 
-use self::{client::register, fixture::boot};
+use self::{client::register, config::amend, fixture::boot};
 
 const ACCESS_TOKEN: &str = "email-domain-owner-access-token-at-least-32";
 const SECRET: &str = "email-domain-test-secret";
 
+/// The email domain policy applies before a token is sent or an address bound.
+///
+/// While registration is closed, unbound, bound and forbidden addresses get the
+/// same refusal before any token is sent.
 #[test]
 fn email_domain_policy_applies_before_sending_and_binding() -> Result {
 	let config = [
@@ -46,14 +52,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			("c@straße.test", 403, "M_THREEPID_DENIED"),
 			("a b@blocked.test", 400, "M_INVALID_PARAM"),
 		] {
-			let body = json!({"email": email, "client_secret": SECRET, "send_attempt": 1});
-			let response = http
-				.post(format!("{base}/_matrix/client/v3/{path}"))
-				.json(&body)
-				.send()
-				.await?;
-
-			let (status, response) = decode(response).await?;
+			let (status, response) = request_token(&http, base, path, email).await?;
 
 			assert_eq!(status, expected_status, "{response}");
 			assert_eq!(response["errcode"], expected_code);
@@ -132,7 +131,34 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			.is_some()
 	);
 
+	amend(services, closed)?;
+
+	for email in ["free@notblocked.test", "allowed@notblocked.test", "d@blocked.test"] {
+		let path = "register/email/requestToken";
+		let (status, response) = request_token(&http, base, path, email).await?;
+
+		assert_eq!(status, 403, "{email}: {response}");
+		assert_eq!(response["error"], "M_FORBIDDEN: Registration has been disabled.");
+	}
+
 	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn request_token(
+	http: &Client,
+	base: &str,
+	path: &str,
+	email: &str,
+) -> Result<(u16, Value)> {
+	let body = json!({"email": email, "client_secret": SECRET, "send_attempt": 1});
+	let response = http
+		.post(format!("{base}/_matrix/client/v3/{path}"))
+		.json(&body)
+		.send()
+		.await?;
+
+	decode(response).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -161,4 +187,9 @@ async fn seed(services: &Services, email: &str) -> Result<String> {
 		.await?;
 
 	Ok(pending.sid)
+}
+
+fn closed(mut config: Config) -> Config {
+	config.registration.enable = false;
+	config
 }

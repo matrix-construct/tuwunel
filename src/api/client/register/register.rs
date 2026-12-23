@@ -16,10 +16,10 @@ use tuwunel_service::{
 	users::{NewDevice, Register, device::generate_refresh_token},
 };
 
-use super::{Closed, SESSION_ID_LENGTH, check_registration_open, is_matrix_appservice_irc};
+use super::{SESSION_ID_LENGTH, is_matrix_appservice_irc};
 use crate::{
 	ClientIp, Ruma,
-	utils::{bind_new_account_email, check_email_domain},
+	utils::{Closed, bind_new_account_email, check_email_domain, check_registration_open},
 };
 
 const RANDOM_USER_ID_LENGTH: usize = 10;
@@ -176,7 +176,7 @@ fn gate_registration_allowed(
 		.as_deref()
 		.unwrap_or("");
 
-	match check_registration_open(services, body.appservice_info.as_ref()) {
+	match check_registration_open(&services, body.appservice_info.as_ref()) {
 		| Ok(()) => {},
 		| Err(Closed::Password) if is_guest => {},
 		| Err(closed @ Closed::Registration) => {

@@ -1,11 +1,13 @@
-//! The username availability check against the registration gate.
+//! The username availability and token validity checks against the
+//! registration gate.
 //!
 //! A caller who cannot register a name must learn nothing about one, so while
 //! registration is closed to it a taken, a deactivated, a free, an invalid and
-//! a forbidden name all get the one refusal `POST /register` gives.
+//! a forbidden name all get the one refusal `POST /register` gives. The same
+//! refusal applies to registration token checks.
 
 use futures::future::join_all;
-use reqwest::{RequestBuilder, Response};
+use reqwest::{Error as ReqwestError, RequestBuilder, Response};
 use serde_json::{Value, json};
 use tuwunel_core::{Config, Result, itertools::Itertools};
 use tuwunel_service::Services;
@@ -20,6 +22,7 @@ type Answer = (u16, Value);
 
 const GONE_TOKEN: &str = "appservice-user-join-gone-account-token";
 const SHARED_TOKEN: &str = "appservice-user-join-shared-token";
+const REGISTRATION_TOKEN: &str = "appservice-user-join-registration-token";
 
 /// An appservice claiming a namespace it does not hold exclusively.
 ///
@@ -32,10 +35,11 @@ const SHARED: Bridge<'static> = Bridge {
 	aliases: None,
 };
 
-const OPTIONS: [&str; 4] = [
+const OPTIONS: [&str; 5] = [
 	"logging.enable=false",
 	POOL_CAP,
 	"registration.forbidden_usernames=[\"^forbidden$\"]",
+	"registration.token=\"appservice-user-join-registration-token\"",
 	"registration.yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse=true",
 ];
 
@@ -49,7 +53,8 @@ const NAMES: [&str; 5] = ["owner", "gone", "free", "not a name", "forbidden"];
 /// other kinds of login, on both API versions, with no token and with a user's.
 /// An appservice's token still gets each name's own answer, a free name in its
 /// shared namespace included, and once registration opens an anonymous caller
-/// gets a taken name's and a free name's own answers.
+/// gets a taken name's and a free name's own answers. The token validity check
+/// follows the same rule.
 #[test]
 fn refused_alike_while_registration_is_closed() -> Result {
 	boot("appservice-user-join-available", OPTIONS, exercise)
@@ -68,6 +73,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let bridge = Some(BRIDGE_TOKEN);
 	let shared = Some(SHARED_TOKEN);
 	let free = (200, json!({ "available": true }));
+	let valid = (200, json!({ "valid": true }));
 	let in_use = refusal(400, "M_USER_IN_USE", "User ID is not available.");
 	let outside = refusal(400, "M_EXCLUSIVE", "Username is not in an appservice namespace.");
 	let reserved = refusal(400, "M_EXCLUSIVE", "Username is reserved by an appservice.");
@@ -75,6 +81,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	refused_alike(services, base, "Registration has been disabled.").await?;
 
 	assert_eq!(ask(shared, "shared_free").await?, free, "a free name in a shared namespace");
+	assert_eq!(token_validity(services, base, bridge).await?, valid, "an appservice's check");
 
 	// An exclusive namespace answers even its own appservice that a name is reserved.
 	assert_eq!(ask(bridge, "join_bot").await?, reserved, "the bridge's own free name");
@@ -101,6 +108,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(ask(None, "owner").await?, in_use, "an account, registration open");
 	assert_eq!(ask(None, "free").await?, free, "a free name, registration open");
+	assert_eq!(token_validity(services, base, None).await?, valid, "registration open");
 
 	Ok(())
 }
@@ -108,7 +116,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 /// Asserts one refusal carrying `message` for every name.
 ///
 /// Each of `NAMES` gets it on both API versions, with no token and with a
-/// user's, and `POST /register` refuses a free name with the same answer.
+/// user's. `POST /register` for a free name and the validity check of the
+/// configured registration token get the same answer.
 async fn refused_alike(services: &Services, base: &str, message: &str) -> Result {
 	let probes = ["v3", "r0"]
 		.into_iter()
@@ -122,6 +131,11 @@ async fn refused_alike(services: &Services, base: &str, message: &str) -> Result
 	assert!(answers.iter().all_equal(), "{message:?} differs by name: {answers:#?}");
 	assert_eq!(answers.first(), Some(&expected), "the availability check");
 	assert_eq!(register_free(services, base).await?, expected, "POST /register");
+	assert_eq!(
+		token_validity(services, base, None).await?,
+		expected,
+		"the token validity check"
+	);
 
 	Ok(())
 }
@@ -134,22 +148,41 @@ async fn available(
 	username: &str,
 ) -> Result<Answer> {
 	let url = format!("{base}/_matrix/client/{version}/register/available");
+
+	probe(services, &url, ("username", username), token).await
+}
+
+async fn token_validity(services: &Services, base: &str, token: Option<&str>) -> Result<Answer> {
+	let url = format!("{base}/_matrix/client/v1/register/m.login.registration_token/validity");
+
+	probe(services, &url, ("token", REGISTRATION_TOKEN), token).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn probe(
+	services: &Services,
+	url: &str,
+	query: (&str, &str),
+	token: Option<&str>,
+) -> Result<Answer> {
 	let request = services
 		.client
 		.clients
 		.default
 		.get(url)
-		.query(&[("username", username)]);
+		.query(&[query]);
 
 	let response = token
 		.into_iter()
 		.fold(request, RequestBuilder::bearer_auth)
 		.send()
-		.await?;
+		.await
+		.map_err(ReqwestError::without_url)?;
 
 	answer(response).await
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn register_free(services: &Services, base: &str) -> Result<Answer> {
 	let body = json!({ "username": "free", "password": "appservice-user-join-free-password" });
 	let response = services
@@ -167,7 +200,12 @@ async fn register_free(services: &Services, base: &str) -> Result<Answer> {
 async fn answer(response: Response) -> Result<Answer> {
 	let status = response.status().as_u16();
 
-	Ok((status, response.json().await?))
+	let body = response
+		.json()
+		.await
+		.map_err(ReqwestError::without_url)?;
+
+	Ok((status, body))
 }
 
 // The server prefixes an error's message with its code.

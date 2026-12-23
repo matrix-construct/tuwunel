@@ -19,9 +19,29 @@ use tuwunel_matrix::{
 	event::{STICKY_DURATION_MAX, Sticky},
 	pdu::SENDER_DEVICE,
 };
-use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
+use tuwunel_service::{Services, appservice::RegistrationInfo, rooms::timeline::PdusIterItem};
 
 use crate::{Ruma, message::is_ignored_pdu};
+
+/// Why a caller cannot register an account by name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Closed {
+	/// Registration is disabled.
+	Registration,
+
+	/// Registration is enabled, but not with a password.
+	Password,
+}
+
+impl From<Closed> for Error {
+	fn from(closed: Closed) -> Self {
+		match closed {
+			| Closed::Registration => err!(Request(Forbidden("Registration has been disabled."))),
+			| Closed::Password =>
+				err!(Request(Forbidden("Password registration has been disabled."))),
+		}
+	}
+}
 
 pub(crate) fn normalize_profile_fields(mut filter: FilterDefinition) -> FilterDefinition {
 	filter.profile_fields.ids.sort_unstable();
@@ -186,6 +206,23 @@ pub(crate) fn poll_deadline(timeout: u64) -> Instant {
 	Instant::now()
 		.checked_add(Duration::from_millis(timeout))
 		.expect("configuration must limit maximum timeout")
+}
+
+/// Refuses a caller to whom registration is closed.
+///
+/// `POST /register` applies this check to named accounts. The availability,
+/// registration email and token validity routes apply it before they examine
+/// the name, address or token, so their refusal says nothing about one. A
+/// caller holding an appservice token is exempt.
+pub(crate) fn check_registration_open(
+	services: &Services,
+	appservice_info: Option<&RegistrationInfo>,
+) -> Result<(), Closed> {
+	match appservice_info {
+		| None if !services.config.registration.enable => Err(Closed::Registration),
+		| None if !services.config.allows_password_registration() => Err(Closed::Password),
+		| _ => Ok(()),
+	}
 }
 
 /// Bind a new account's canonical email address unless another account holds
