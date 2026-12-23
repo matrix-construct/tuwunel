@@ -33,7 +33,7 @@ use tuwunel_core::{
 	utils::{BoolExt, future::pending_after, stream::ReadyExt, time::now_millis},
 };
 use tuwunel_matrix::Event;
-use tuwunel_service::Services;
+use tuwunel_service::{Services, delayed_events::Event as DelayedEvent};
 
 use self::{
 	answered::answered,
@@ -480,21 +480,22 @@ async fn failed_sends_are_kept(
 		.schedule_dedicated(room, "m.room.message", "explicit", &json!({ "body": "x" }))
 		.await?;
 
-	// Long enough that the sender is suspended before this falls due.
-	let path = format!("rooms/{room}/send/m.room.message/fails?org.matrix.msc4140.delay=3000");
-	let reply = alice
-		.put_json(&alice.url(&path), &json!({ "body": "x" }))
+	let scheduled = services
+		.delayed_events
+		.get(&explicit, None)
 		.await?;
-
-	let due = field(&reply, "delay_id")?;
 
 	services
 		.users
 		.set_suspended(alice_id, &services.globals.server_user);
 
+	// The route refuses a suspended sender, so the event due now is stored past it.
+	let overdue = DelayedEvent { due_ms: now_millis(), ..scheduled };
+	let due = services.delayed_events.schedule(&overdue, None);
+
 	let fired = poll_until(FIRE_DEADLINE, async || {
 		alice
-			.delayed(due)
+			.delayed(&due)
 			.await
 			.is_ok_and(|event| event.get("finalised").is_some())
 	})
@@ -506,7 +507,7 @@ async fn failed_sends_are_kept(
 	require(fired, "the suspended sender's event was never finalised")?;
 	refused(refusal?, StatusCode::FORBIDDEN, "M_USER_SUSPENDED").await?;
 
-	for delay_id in [due, explicit.as_str()] {
+	for delay_id in [due.as_str(), explicit.as_str()] {
 		let event = alice.delayed(delay_id).await?;
 		let finalised = &event["finalised"];
 
