@@ -1,18 +1,78 @@
-//! Room push-rule migration helpers.
+//! Push-rule account data helpers.
 //!
-//! The module carries a room-specific push rule to a successor room while preserving user choices.
-//! Shared account-data limits are enforced before the replacement ruleset is stored.
+//! The module edits a user's `m.push_rules` under their update lock, so a rule saved meanwhile is
+//! kept, and carries a room's rule to a successor room.
 
 use std::borrow::Cow;
 
 use ruma::{
 	RoomId, UserId,
-	events::{GlobalAccountDataEventType, push_rules::PushRulesEvent},
-	push::{Action, Actions, AnyPushRuleRef, NewPushRule, NewSimplePushRule, RuleKind},
+	events::{GlobalAccountDataEventType, RoomAccountDataEventType, push_rules::PushRulesEvent},
+	push::{Action, Actions, AnyPushRuleRef, NewPushRule, NewSimplePushRule, RuleKind, Ruleset},
 };
-use tuwunel_core::{Result, debug_warn, err, implement, utils::json::serialized_len};
+use tuwunel_core::{Error, Result, debug_warn, err, implement, utils::json::serialized_len};
 
 use super::{MAX_RULE_BYTES, MergedRevision, Revision, Updating, admits_rule};
+
+/// Edits the user's push rules under their update lock.
+///
+/// `edit` changes the stored ruleset in place, and an error from it is returned without a write.
+/// No other write for the user lands between the read and the write, so concurrent edits all land.
+///
+/// # Errors
+///
+/// Returns a not-found request error when the user has no stored rules, a database error when they
+/// cannot be read, or the error from `edit`.
+///
+/// # Panics
+///
+/// Panics when dispatching the global sequence number for the changed ruleset fails.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn modify_push_rules<F>(&self, user_id: &UserId, edit: F) -> Result
+where
+	F: FnOnce(&mut Ruleset) -> Result + Send,
+{
+	self.modify(None, user_id, event_type(), |stored| {
+		stored
+			.map_err(|e| unreadable(user_id, &e))?
+			.ok_or_else(no_rules)
+			.and_then(|event| edited(event, edit))
+			.map(Some)
+	})
+	.await
+}
+
+fn edited<F>(mut event: PushRulesEvent, edit: F) -> Result<PushRulesEvent>
+where
+	F: FnOnce(&mut Ruleset) -> Result,
+{
+	edit(&mut event.content.global)?;
+
+	Ok(event)
+}
+
+fn no_rules() -> Error { err!(Request(NotFound("PushRules event not found."))) }
+
+fn unreadable(user_id: &UserId, e: &Error) -> Error {
+	err!(Database(warn!(
+		%user_id,
+		error = %e,
+		"Invalid push rules account data event in database"
+	)))
+}
+
+fn event_type() -> RoomAccountDataEventType {
+	GlobalAccountDataEventType::PushRules
+		.to_cow_str()
+		.into()
+}
 
 /// Copies a room's push rule to a successor room.
 ///
@@ -92,12 +152,8 @@ pub async fn copied_room_push_rule<'a>(
 	let copied = NewPushRule::Room(NewSimplePushRule::new(to_room.to_owned(), actions));
 	let event = with_room_rule(event, copied, to_room, enabled)?;
 	let data = serde_json::to_value(event)?;
-	let event_type = GlobalAccountDataEventType::PushRules
-		.to_cow_str()
-		.as_ref()
-		.into();
 
-	Revision::new(None, user_id, event_type, Cow::Owned(data)).map(Some)
+	Revision::new(None, user_id, event_type(), Cow::Owned(data)).map(Some)
 }
 
 fn same_actions(left: &Actions, right: &Actions) -> bool {

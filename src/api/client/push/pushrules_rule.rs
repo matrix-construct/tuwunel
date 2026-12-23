@@ -1,14 +1,15 @@
 use axum::extract::State;
 use ruma::{
 	api::client::push::{
-		delete_pushrule,
+		delete_pushrule::{self, v3::Response as DeleteResponse},
 		get_pushrule::{self, v3::Response},
-		set_pushrule,
+		set_pushrule::{self, v3::Response as SetResponse},
 	},
 	push::{InsertPushRuleError, RemovePushRuleError},
 };
-use tuwunel_core::{Err, Result};
+use tuwunel_core::{Err, Error, Result, err};
 
+use super::{check_rule_admission, check_rule_size};
 use crate::Ruma;
 
 /// # `GET /_matrix/client/r0/pushrules/{scope}/{kind}/{ruleId}`
@@ -46,44 +47,43 @@ pub(crate) async fn get_pushrule_route(
 pub(crate) async fn set_pushrule_route(
 	State(services): State<crate::State>,
 	body: Ruma<set_pushrule::v3::Request>,
-) -> Result<set_pushrule::v3::Response> {
+) -> Result<SetResponse> {
 	let sender_user = body.sender_user();
-	let mut account_data = super::load_push_rules(&services, sender_user).await?;
+	let (rule, after, before) = (&body.rule, body.after.as_deref(), body.before.as_deref());
 
-	super::check_rule_admission(&account_data.content.global, &body.rule)?;
+	services
+		.account_data
+		.modify_push_rules(sender_user, |ruleset| {
+			check_rule_admission(ruleset, rule)?;
 
-	if let Err(error) = account_data.content.global.insert(
-		body.rule.clone(),
-		body.after.as_deref(),
-		body.before.as_deref(),
-	) {
-		use InsertPushRuleError::*;
+			ruleset
+				.insert(rule.clone(), after, before)
+				.map_err(|e| insertion_refused(&e))?;
 
-		return match error {
-			| ServerDefaultRuleId => Err!(Request(InvalidParam(
-				"Rule IDs starting with a dot are reserved for server-default rules."
-			))),
-			| RelativeToServerDefaultRule => Err!(Request(InvalidParam(
-				"Can't place a push rule relatively to a server-default rule."
-			))),
-			| BeforeHigherThanAfter => Err!(Request(InvalidParam(
-				"The before rule has a higher priority than the after rule."
-			))),
-			| InvalidRuleId =>
-				Err!(Request(InvalidParam("Rule ID containing invalid characters."))),
+			check_rule_size(ruleset, rule.kind(), rule.rule_id())
+		})
+		.await?;
 
-			| UnknownRuleId =>
-				Err!(Request(NotFound("The before or after rule could not be found."))),
+	Ok(SetResponse {})
+}
 
-			| _ => Err!(Request(InvalidParam("Invalid data."))),
-		};
+fn insertion_refused(error: &InsertPushRuleError) -> Error {
+	match error {
+		| InsertPushRuleError::ServerDefaultRuleId => err!(Request(InvalidParam(
+			"Rule IDs starting with a dot are reserved for server-default rules."
+		))),
+		| InsertPushRuleError::RelativeToServerDefaultRule => err!(Request(InvalidParam(
+			"Can't place a push rule relatively to a server-default rule."
+		))),
+		| InsertPushRuleError::BeforeHigherThanAfter => err!(Request(InvalidParam(
+			"The before rule has a higher priority than the after rule."
+		))),
+		| InsertPushRuleError::InvalidRuleId =>
+			err!(Request(InvalidParam("Rule ID containing invalid characters."))),
+		| InsertPushRuleError::UnknownRuleId =>
+			err!(Request(NotFound("The before or after rule could not be found."))),
+		| _ => err!(Request(InvalidParam("Invalid data."))),
 	}
-
-	super::check_rule_size(&account_data.content.global, body.rule.kind(), body.rule.rule_id())?;
-
-	super::save_push_rules(&services, sender_user, &account_data).await?;
-
-	Ok(set_pushrule::v3::Response {})
 }
 
 /// # `DELETE /_matrix/client/r0/pushrules/global/{kind}/{ruleId}`
@@ -92,26 +92,26 @@ pub(crate) async fn set_pushrule_route(
 pub(crate) async fn delete_pushrule_route(
 	State(services): State<crate::State>,
 	body: Ruma<delete_pushrule::v3::Request>,
-) -> Result<delete_pushrule::v3::Response> {
+) -> Result<DeleteResponse> {
 	let sender_user = body.sender_user();
-	let mut account_data = super::load_push_rules(&services, sender_user).await?;
 
-	if let Err(error) = account_data
-		.content
-		.global
-		.remove(body.kind.clone(), &body.rule_id)
-	{
-		return match error {
-			| RemovePushRuleError::ServerDefault =>
-				Err!(Request(InvalidParam("Cannot delete a server-default pushrule."))),
+	services
+		.account_data
+		.modify_push_rules(sender_user, |ruleset| {
+			ruleset
+				.remove(body.kind.clone(), &body.rule_id)
+				.map_err(|e| removal_refused(&e))
+		})
+		.await?;
 
-			| RemovePushRuleError::NotFound => Err!(Request(NotFound("Push rule not found."))),
+	Ok(DeleteResponse {})
+}
 
-			| _ => Err!(Request(InvalidParam("Invalid data."))),
-		};
+fn removal_refused(error: &RemovePushRuleError) -> Error {
+	match error {
+		| RemovePushRuleError::ServerDefault =>
+			err!(Request(InvalidParam("Cannot delete a server-default pushrule."))),
+		| RemovePushRuleError::NotFound => err!(Request(NotFound("Push rule not found."))),
+		| _ => err!(Request(InvalidParam("Invalid data."))),
 	}
-
-	super::save_push_rules(&services, sender_user, &account_data).await?;
-
-	Ok(delete_pushrule::v3::Response {})
 }

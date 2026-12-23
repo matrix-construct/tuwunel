@@ -1,6 +1,6 @@
 use axum::extract::State;
 use ruma::api::client::push::{get_pushrule_enabled, set_pushrule_enabled};
-use tuwunel_core::{Err, Result, err};
+use tuwunel_core::{Result, err};
 
 use crate::Ruma;
 
@@ -37,18 +37,15 @@ pub(crate) async fn set_pushrule_enabled_route(
 	body: Ruma<set_pushrule_enabled::v3::Request>,
 ) -> Result<set_pushrule_enabled::v3::Response> {
 	let sender_user = body.sender_user();
-	let mut account_data = super::load_push_rules(&services, sender_user).await?;
 
-	if account_data
-		.content
-		.global
-		.set_enabled(body.kind.clone(), &body.rule_id, body.enabled)
-		.is_err()
-	{
-		return Err!(Request(NotFound("Push rule not found.")));
-	}
-
-	super::save_push_rules(&services, sender_user, &account_data).await?;
+	services
+		.account_data
+		.modify_push_rules(sender_user, |ruleset| {
+			ruleset
+				.set_enabled(body.kind.clone(), &body.rule_id, body.enabled)
+				.map_err(|_| err!(Request(NotFound("Push rule not found."))))
+		})
+		.await?;
 
 	Ok(set_pushrule_enabled::v3::Response {})
 }

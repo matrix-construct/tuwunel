@@ -44,19 +44,6 @@ async fn load_push_rules(services: &Services, sender_user: &UserId) -> Result<Pu
 		.map_err(|_| err!(Request(NotFound("PushRules event not found."))))
 }
 
-async fn save_push_rules(
-	services: &Services,
-	sender_user: &UserId,
-	event: &PushRulesEvent,
-) -> Result {
-	let ty = GlobalAccountDataEventType::PushRules;
-
-	services
-		.account_data
-		.update(None, sender_user, ty.to_string().into(), &serde_json::to_value(event)?)
-		.await
-}
-
 fn check_rule_admission(ruleset: &Ruleset, rule: &NewPushRule) -> Result {
 	let rule_id = rule.rule_id();
 

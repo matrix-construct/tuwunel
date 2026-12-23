@@ -3,16 +3,20 @@ use std::{borrow::Cow, pin::pin, time::Duration};
 use futures::{StreamExt, future::join};
 use ruma::{
 	RoomId,
-	events::{RoomAccountDataEventType, tag::TagName},
+	events::{
+		GlobalAccountDataEventType::PushRules, RoomAccountDataEventType,
+		push_rules::PushRulesEvent, tag::TagName,
+	},
+	push::{Actions, NewPushRule, NewSimplePushRule, RuleKind, Ruleset},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
+use tuwunel_core::{Result, config::Figment, err, utils::result::NotFound};
 use tuwunel_database::{Deserialized, serialize_key};
 
 use super::Revision;
-use crate::test_utils::{fixture, put_disabled_room_rules};
+use crate::test_utils::{disabled_room_rules, fixture, put_disabled_room_rules, write_holding};
 
 const WATCH_WINDOW: Duration = Duration::from_millis(500);
 
@@ -488,6 +492,96 @@ async fn a_pointer_to_a_missing_revision_reads_as_missing() -> Result {
 		matches!(&read, Ok(read) if read.is_missing()),
 		"a pointer to a missing revision did not read as missing: {read:?}"
 	);
+
+	Ok(())
+}
+
+/// A rule edit waiting on its user's lock keeps the rules written before it.
+///
+/// The edit reads the ruleset once it holds the lock, so it adds its rule to
+/// the one stored meanwhile instead of saving the one it would have read before
+/// waiting.
+#[tokio::test]
+async fn a_rule_edit_waiting_on_the_lock_keeps_the_rules_written_before_it() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let user_id = user_id!("@editor:localhost");
+	let (stored, edited, meanwhile) = (
+		room_id!("!stored:localhost"),
+		room_id!("!edited:localhost"),
+		room_id!("!meanwhile:localhost"),
+	);
+
+	put_disabled_room_rules(services, user_id, [stored]).await?;
+
+	let updating = account_data.lock(user_id).await;
+	let edit = account_data.modify_push_rules(user_id, |rules| insert_room_rule(rules, edited));
+	let mut edit = pin!(edit);
+
+	assert!(
+		timeout(WATCH_WINDOW, edit.as_mut())
+			.await
+			.is_err(),
+		"an edit finished while its user's lock was held"
+	);
+
+	let rules = disabled_room_rules([stored, meanwhile]);
+
+	write_holding(services, updating, user_id, &PushRules, &rules).await?;
+	edit.await?;
+
+	let rules: PushRulesEvent = account_data
+		.get_global(user_id, PushRules)
+		.await?;
+
+	assert!(
+		[stored, edited, meanwhile]
+			.into_iter()
+			.all(|room_id| has_room_rule(&rules.content.global, room_id)),
+		"a rule was lost: {rules:?}"
+	);
+
+	Ok(())
+}
+
+fn insert_room_rule(ruleset: &mut Ruleset, room_id: &RoomId) -> Result {
+	let rule = NewSimplePushRule::new(room_id.to_owned(), Actions::new());
+
+	ruleset
+		.insert(NewPushRule::Room(rule), None, None)
+		.map_err(|e| err!("{e}"))
+}
+
+fn has_room_rule(ruleset: &Ruleset, room_id: &RoomId) -> bool {
+	ruleset.get(RuleKind::Room, room_id).is_some()
+}
+
+/// A rule edit for a user without stored rules is refused as not found.
+///
+/// The routes answer 404 for it, and nothing is stored that the user's next
+/// read would take for their rules.
+#[tokio::test]
+async fn a_rule_edit_without_stored_rules_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let user_id = user_id!("@ruleless:localhost");
+	let edited = account_data
+		.modify_push_rules(user_id, |_| Ok(()))
+		.await;
+
+	let stored = account_data
+		.get_raw(None, user_id, "m.push_rules")
+		.await;
+
+	assert!(edited.is_missing(), "an edit without stored rules answered {edited:?}");
+	assert!(stored.is_missing(), "a refused edit stored rules");
 
 	Ok(())
 }

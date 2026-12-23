@@ -2,6 +2,7 @@ use axum::extract::State;
 use ruma::api::client::push::{get_pushrule_actions, set_pushrule_actions};
 use tuwunel_core::{Err, Result, err};
 
+use super::check_rule_size;
 use crate::Ruma;
 
 /// # `GET /_matrix/client/r0/pushrules/global/{kind}/{ruleId}/actions`
@@ -37,20 +38,17 @@ pub(crate) async fn set_pushrule_actions_route(
 	body: Ruma<set_pushrule_actions::v3::Request>,
 ) -> Result<set_pushrule_actions::v3::Response> {
 	let sender_user = body.sender_user();
-	let mut account_data = super::load_push_rules(&services, sender_user).await?;
 
-	if account_data
-		.content
-		.global
-		.set_actions(body.kind.clone(), &body.rule_id, body.actions.clone().into())
-		.is_err()
-	{
-		return Err!(Request(NotFound("Push rule not found.")));
-	}
+	services
+		.account_data
+		.modify_push_rules(sender_user, |ruleset| {
+			ruleset
+				.set_actions(body.kind.clone(), &body.rule_id, body.actions.clone().into())
+				.map_err(|_| err!(Request(NotFound("Push rule not found."))))?;
 
-	super::check_rule_size(&account_data.content.global, body.kind.clone(), &body.rule_id)?;
-
-	super::save_push_rules(&services, sender_user, &account_data).await?;
+			check_rule_size(ruleset, body.kind.clone(), &body.rule_id)
+		})
+		.await?;
 
 	Ok(set_pushrule_actions::v3::Response {})
 }
