@@ -22,7 +22,7 @@ use serde_json::{Value as JsonValue, json};
 use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
 	net::TcpListener,
-	time::timeout,
+	time::{Instant, pause, timeout},
 };
 use tuwunel_core::{
 	Error, Result,
@@ -33,7 +33,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::Interfix;
 
-use super::{Service, gateway_error};
+use super::{QUERY_LIMIT, Service, gateway_error};
 use crate::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
@@ -738,6 +738,45 @@ async fn denied_alias_server_is_refused() -> Result {
 		assert_eq!(error.status_code(), StatusCode::FORBIDDEN, "{error:?}");
 		assert_eq!(error.client_body().message, refusal);
 	}
+
+	Ok(())
+}
+
+/// A query to an alias's server ends at the query limit.
+///
+/// The server accepts the connection and never answers, and the connect and
+/// transport timeouts are far longer, so only that limit ends the query. The
+/// clock is paused, so it jumps to the limit once the query is idle.
+#[tokio::test]
+async fn an_alias_query_ends_at_its_limit() -> Result {
+	let config = Figment::new()
+		.merge(("network.http.ip_range_denylist", Vec::<String>::new()))
+		.merge(("network.http.conn_timeout", 60))
+		.merge(("federation.transport.timeout", 60));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+	let alias = RoomAliasId::parse(format!("#room:{}", listener.local_addr()?))?;
+
+	pause();
+
+	let started = Instant::now();
+	let error = fixture
+		.services
+		.alias
+		.resolve_alias(&alias)
+		.await
+		.expect_err("the server never answers");
+
+	let elapsed = started.elapsed();
+
+	assert!(matches!(error, Error::Request(ErrorKind::ConnectionFailed, ..)), "{error:?}");
+	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY, "{error:?}");
+	assert!(elapsed >= QUERY_LIMIT, "the query ended early, after {elapsed:?}");
+	assert!(elapsed < QUERY_LIMIT * 2, "the query outlasted its limit: {elapsed:?}");
 
 	Ok(())
 }

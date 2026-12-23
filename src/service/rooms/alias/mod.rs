@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{iter::once, sync::Arc};
+use std::{iter::once, sync::Arc, time::Duration};
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use http::StatusCode;
@@ -25,6 +25,9 @@ use tuwunel_database::{Deserialized, Handle, Ignore, Interfix, Map, Txn, seriali
 use tuwunel_matrix::Event;
 
 use crate::appservice::RegistrationInfo;
+
+/// How long a remote alias's server has to be found and to answer.
+const QUERY_LIMIT: Duration = Duration::from_secs(15);
 
 /// An alias held free for one creation until the guard drops.
 ///
@@ -302,7 +305,7 @@ impl Service {
 	/// For a local alias the alias table is checked first, and when that lookup
 	/// fails any appservice whose namespace claims the alias is queried; a local
 	/// result carries no servers. A remote alias is queried from its server over
-	/// federation.
+	/// federation, within `QUERY_LIMIT`.
 	// cross-crate codegen firewall
 	#[boxed]
 	#[tracing::instrument(skip(self), name = "resolve")]
@@ -336,7 +339,7 @@ impl Service {
 		let response = self
 			.services
 			.federation
-			.execute(server, request)
+			.execute_within(server, request, QUERY_LIMIT)
 			.await
 			.map_err(|error| gateway_error(server, error))?;
 
@@ -584,7 +587,8 @@ async fn mapping(&self, alias: &RoomAliasId) -> Result<Option<Handle<'_>>> {
 /// through unchanged.
 ///
 /// For an alias naming another server, `Error::Err` comes only from the
-/// resolver, for a failed address lookup.
+/// resolver, for a failed address lookup, and from a query that ran out of
+/// time.
 fn gateway_error(server: &ServerName, error: Error) -> Error {
 	match error {
 		| Error::Federation(..) if answers_absent(&error) => {

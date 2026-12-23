@@ -7,6 +7,7 @@
 
 use std::{
 	io::{Error as IoError, ErrorKind::Interrupted},
+	net::{TcpListener, UdpSocket},
 	sync::{Arc, atomic::Ordering},
 	time::{Duration, UNIX_EPOCH},
 };
@@ -26,6 +27,7 @@ use ruma::{
 	},
 };
 use serde_json::Value;
+use tokio::time::timeout;
 use tuwunel_core::{
 	Error, Result,
 	config::Figment,
@@ -549,6 +551,64 @@ async fn failed_request_records_peer_status() -> Result {
 
 	assert!(federation.peer_has_failures(&standard).await);
 	assert!(federation.peer_has_failures(&allow_self).await);
+
+	Ok(())
+}
+
+/// A request that runs out of time forgets the route and records a failure.
+///
+/// Its server accepts the connection and never answers. A server that moved is
+/// then found by the next request.
+#[tokio::test]
+async fn a_bounded_request_gives_up_and_forgets_the_route() -> Result {
+	let config = Figment::new().merge(("network.http.ip_range_denylist", Vec::<String>::new()));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let silent: OwnedServerName = listener.local_addr()?.to_string().try_into()?;
+	let resolver = &fixture.services.resolver;
+
+	resolver.get_actual_dest(&silent).await?;
+	assert!(resolver.cache.has_destination(&silent).await, "the route is cached");
+
+	assert_gives_up(&fixture, &silent).await;
+	assert!(!resolver.cache.has_destination(&silent).await, "the route outlived the request");
+
+	Ok(())
+}
+
+async fn assert_gives_up(fixture: &Fixture, dest: &ServerName) {
+	const LIMIT: Duration = Duration::from_millis(200);
+	const PATIENCE: Duration = Duration::from_secs(5);
+
+	let federation = &fixture.services.federation;
+	let request = federation.execute_within(dest, VersionRequest {}, LIMIT);
+	let error = timeout(PATIENCE, request)
+		.await
+		.expect("the request ends near its limit")
+		.expect_err("nothing answers");
+
+	let message = error.to_string();
+
+	assert!(message.contains("did not answer within 200ms"), "{message}");
+	assert!(federation.peer_has_failures(dest).await, "no failure was recorded");
+}
+
+/// The limit covers finding the server, not only asking it.
+///
+/// The name server never answers, so the request never gets as far as sending.
+#[tokio::test]
+async fn the_bound_covers_discovery() -> Result {
+	let nameserver = UdpSocket::bind(("127.0.0.1", 0))?;
+	let address = nameserver.local_addr()?.to_string();
+	let config = Figment::new().merge(("network.dns.servers", [address]));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	assert_gives_up(&fixture, "remote.example".try_into()?).await;
 
 	Ok(())
 }

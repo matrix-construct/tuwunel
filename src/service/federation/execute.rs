@@ -36,6 +36,37 @@ use crate::{
 
 type RawRequest = HttpRequest<Vec<u8>>;
 
+/// Sends a federation request as [`super::Service::execute`] does, within a
+/// limit that covers resolution too.
+///
+/// Running out of time drops the destination's cached route, so the next request
+/// resolves it anew, and records a transient failure, as a timed-out send does.
+#[implement(super::Service)]
+#[tracing::instrument(skip_all, name = "within", level = "debug")]
+pub async fn execute_within<T>(
+	&self,
+	dest: &ServerName,
+	request: T,
+	limit: Duration,
+) -> Result<T::IncomingResponse>
+where
+	T: OutgoingRequest + Debug + Send,
+	T::Authentication: FedAuth,
+	T::PathBuilder: FedPath,
+{
+	match timeout(limit, self.execute(dest, request)).await {
+		| Ok(result) => result,
+		| Err(_elapsed) => {
+			let error = err!("{dest} did not answer within {limit:?}");
+
+			self.evict_cached(dest).await;
+			self.record_error(dest, &error);
+
+			Err(error)
+		},
+	}
+}
+
 /// Sends a federation request with the standard federation client.
 ///
 /// The destination is validated and resolved before the request is signed and
@@ -627,6 +658,21 @@ fn evict_misrouted(&self, dest: &ServerName, actual: &ActualDest, error: &Error)
 
 	if matches!(response.body, ErrorBody::NotJson { .. }) {
 		self.evict_route(dest, actual);
+	}
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(skip_all, level = "debug")]
+async fn evict_cached(&self, dest: &ServerName) {
+	let cached = self
+		.services
+		.resolver
+		.cache
+		.get_destination(dest)
+		.await;
+
+	if let Ok(cached) = cached {
+		self.evict_route(dest, &cached.into());
 	}
 }
 
