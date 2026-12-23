@@ -272,7 +272,7 @@ Should CI ever gain a RISC-V runner, the changes to `docker/bake.hcl` are small:
 - `-C link-arg=-l:libatomic.a` in the static rustflags, as the RISC-V analogue
   of the `libgcc.a` entry that ARM64 carries
 - plain `-ftls-model=initial-exec` in `rocksdb_cxx_flags`, with neither ARM64's
-  `-mno-outline-atomics` nor x86_64's `-mpclmul`
+  `-mno-outline-atomics` nor x86_64's `-DNO_PCLMUL`
 - no `-C target-cpu=`, which is set for x86_64 only
 
 The base layers would also need every apt package they install to exist for

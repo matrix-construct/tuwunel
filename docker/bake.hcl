@@ -2216,6 +2216,8 @@ target "rocksdb-build" {
         # Bitcode only where the Rust side links with linker-plugin-lto; any
         # other link would run ThinLTO over all of RocksDB, every test binary.
         rocksdb_lto = lto_profile(cargo_profile)? "-flto=thin": ""
+        # RocksDB assumes PCLMUL wherever AVX is on (port/lang.h), and no psABI
+        # level has it; NO_PCLMUL keeps the x86_64 levels to their level.
         rocksdb_cxx_flags = (
             cargo_profile == "release-native" && sys_target_triple(sys_target) == "aarch64-linux-gnu"?
                 "-ftls-model=local-exec -mno-outline-atomics":
@@ -2224,7 +2226,7 @@ target "rocksdb-build" {
             sys_target_triple(sys_target) == "aarch64-linux-gnu"?
                 "-ftls-model=initial-exec -mno-outline-atomics":
             sys_target_triple(sys_target) == "x86_64-linux-gnu" && sys_target != "x86_64-v1-linux-gnu"?
-                "-ftls-model=initial-exec -mpclmul":
+                "-ftls-model=initial-exec -DNO_PCLMUL":
                 "-ftls-model=initial-exec"
         )
         rocksdb_portable = (

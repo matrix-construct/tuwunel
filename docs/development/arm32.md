@@ -370,7 +370,7 @@ Should CI ever gain a 32-bit ARM runner, the changes to `docker/bake.hcl` follow
 the shape the ARM64 entries already have: an `armv7-v7-linux-gnu` value for
 `sys_target`, a `["linux/arm/v7"]` branch in the `platforms` expression on the
 `system` target, and `-ftls-model=initial-exec` in `rocksdb_cxx_flags` without
-ARM64's `-mno-outline-atomics` or x86_64's `-mpclmul`. The `-l:libgcc.a` entry
+ARM64's `-mno-outline-atomics` or x86_64's `-DNO_PCLMUL`. The `-l:libgcc.a` entry
 ARM64 carries is needed here too, since 32-bit ARM resolves helper routines
 through libgcc that the hardware has no instruction for, `__aeabi_uldivmod` and
 the rest of the integer division family among them.
