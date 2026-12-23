@@ -10,7 +10,7 @@ use tuwunel_core::{
 	utils::{
 		ReadyExt, TryFutureExtExt,
 		math::{ruma_from_usize, usize_from_ruma},
-		stream::WidebandExt,
+		stream::{TryIgnore, WidebandExt},
 	},
 };
 
@@ -118,8 +118,8 @@ async fn list_users(
 
 	let mut matched: Vec<UserMinorDetails> = services
 		.users
-		.stream()
-		.ready_filter(|user_id| services.globals.user_is_local(user_id))
+		.stream_local()
+		.ignore_err()
 		.map(ToOwned::to_owned)
 		.wide_filter_map(async |user_id| {
 			user_minor_details(

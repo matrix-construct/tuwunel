@@ -100,8 +100,20 @@ pub fn ids_prefix<'a>(&'a self, prefix: &'a str) -> impl Stream<Item = &RoomId> 
 /// Indexed rooms need not still contain timeline events. Each borrowed ID is
 /// valid only until the next poll, and unparsable rows are skipped.
 #[implement(Service)]
+#[inline]
 pub fn iter_ids(&self) -> impl Stream<Item = &RoomId> + Send + '_ {
-	self.db.roomid_shortroomid.keys().ignore_err()
+	self.try_iter_ids().ignore_err()
+}
+
+/// Streams every room ID present in the short-room-ID index, read errors
+/// included.
+///
+/// For a caller that must not mistake an unreadable row for an absent room,
+/// such as one that deletes whatever the walk does not name.
+#[implement(Service)]
+#[inline]
+pub fn try_iter_ids(&self) -> impl Stream<Item = Result<&RoomId>> + Send + '_ {
+	self.db.roomid_shortroomid.keys()
 }
 
 /// Reports whether a room is publicly discoverable or joinable.

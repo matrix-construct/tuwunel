@@ -1,25 +1,41 @@
 #![cfg(test)]
 
+use std::{collections::BTreeSet, sync::Arc};
+
+use futures::TryStreamExt;
 use serde_json::{from_value, json};
 use tuwunel_admin::{fini, init};
 use tuwunel_core::{
 	Err, Result,
-	ruma::{CanonicalJsonObject, EventId, Mxc, room_id},
+	ruma::{
+		CanonicalJsonObject, EventId, Mxc, OwnedMxcUri, OwnedUserId, UserId,
+		events::StateEventType, room_id, user_id,
+	},
 	utils::{
 		BoolExt,
 		time::{now, timepoint_from_epoch},
 	},
 };
-use tuwunel_service::Services;
+use tuwunel_database::Txn;
+use tuwunel_service::{Services, rooms::state_compressor::Delta, users::Register};
 
 use self::maintain::maintain;
 
 #[path = "fixture/maintain.rs"]
 mod maintain;
 
+type Row<'a> = (&'a str, &'a [u8], &'a [u8]);
+
+const DANGLING_HASH: [u8; 32] = [0xA7; 32];
+const DANGLING_EVENT: &str = "$media-delete-dangling:localhost";
+
 /// An empty eligible set is zero deletions, not an error: `delete_range` with
 /// the purge_media_cache argument shape returns Ok(0), and the `media
 /// delete-range` admin command reports zero deleted files.
+///
+/// With `keep_profiles`, the date and size delete spares the avatars of
+/// passwordless local accounts such as bridge users. An account, avatar or room
+/// row it cannot read fails that delete.
 #[test]
 fn media_delete_range_empty_set() -> Result {
 	maintain(
@@ -34,7 +50,8 @@ async fn exercise(services: &Services) -> Result {
 
 	let outcome = async {
 		empty_delete_range_is_zero(services).await?;
-		delete_by_event_uses_retained_original(services).await
+		delete_by_event_uses_retained_original(services).await?;
+		date_size_delete_spares_passwordless_avatars(services).await
 	}
 	.await;
 
@@ -143,6 +160,178 @@ async fn delete_by_event_uses_retained_original(services: &Services) -> Result {
 			| Ok(_) if !deleted => {},
 			| result => return Err!("unexpected media state for {case}: {result:?}"),
 		}
+	}
+
+	Ok(())
+}
+
+async fn date_size_delete_spares_passwordless_avatars(services: &Services) -> Result {
+	let server_name = services.globals.server_name();
+	let bridge = UserId::parse_with_server_name("media-delete-bridge", server_name)?;
+	let remote = user_id!("@media-delete:remote.test");
+
+	services
+		.users
+		.full_register(Register {
+			user_id: Some(&bridge),
+			is_appservice: true,
+			..Default::default()
+		})
+		.await?;
+
+	services
+		.users
+		.create_if_absent(remote, None, None)
+		.await?;
+
+	let local: BTreeSet<OwnedUserId> = services
+		.users
+		.stream_local()
+		.map_ok(ToOwned::to_owned)
+		.try_collect()
+		.await?;
+
+	if !local.contains(&bridge) || local.contains(remote) {
+		return Err!("bridge user unlisted or remote user listed: {local:?}");
+	}
+
+	let [avatar, stray]: [OwnedMxcUri; 2] =
+		["bridge-avatar", "stray"].map(|name| format!("mxc://{server_name}/{name}").into());
+
+	for url in [&avatar, &stray] {
+		let mxc: Mxc<'_> = url.as_str().try_into()?;
+
+		services
+			.media
+			.create(&mxc, None, None, Some("text/plain"), b"media-delete")
+			.await?;
+	}
+
+	services
+		.profile
+		.set_avatar_url(&bridge, Some(&avatar), None)
+		.await?;
+
+	let deleted = services
+		.media
+		.delete_by_date_size(u64::MAX, 0, true)
+		.await?;
+
+	if deleted.contains(&avatar) || !deleted.contains(&stray) {
+		return Err!("avatar deleted or stray upload kept: {deleted:?}");
+	}
+
+	let dangling = dangling_avatar_state(services)
+		.await?
+		.to_be_bytes();
+
+	let avatar_row = [bridge.as_bytes(), b"\xffavatar_url"].concat();
+	let room = b"!media-delete-avatar:localhost";
+	let faults: [&[Row<'_>]; 6] = [
+		&[("userid_password", b"\xff", b"")],
+		&[("roomid_shortroomid", b"\xff", &[0; 8])],
+		&[
+			("roomid_shortroomid", room, &[0xFF; 8]),
+			("roomid_shortstatehash", room, &[0; 4]),
+		],
+		&[
+			("roomid_shortroomid", room, &[0xFF; 8]),
+			("roomid_shortstatehash", room, &dangling),
+		],
+		&[
+			("roomid_shortroomid", room, &[0xFF; 8]),
+			("roomid_shortstatehash", room, &dangling),
+			("eventid_pduid", DANGLING_EVENT.as_bytes(), &[0; 3]),
+		],
+		&[("useridprofilekey_value", &avatar_row, b"\xff")],
+	];
+
+	let mxc: Mxc<'_> = avatar.as_str().try_into()?;
+
+	for rows in faults {
+		refused_over(services, &mxc, rows).await?;
+	}
+
+	services
+		.profile
+		.set_avatar_url(&bridge, Some(&avatar), None)
+		.await?;
+
+	let deleted = services
+		.media
+		.delete_by_date_size(u64::MAX, 0, false)
+		.await?;
+
+	if !deleted.contains(&avatar) {
+		return Err!("without keep_profiles the avatar must be deleted: {deleted:?}");
+	}
+
+	Ok(())
+}
+
+/// Saves a state snapshot whose room avatar names an event no row holds,
+/// returning its short state hash.
+///
+/// The snapshot loads and its avatar entry resolves to an event ID, so only
+/// the event read fails: a reader taking that missing event for a missing
+/// avatar would drop the avatar from the spare set.
+async fn dangling_avatar_state(services: &Services) -> Result<u64> {
+	let shortstatekey = services
+		.short
+		.get_or_create_shortstatekey(&StateEventType::RoomAvatar, "")
+		.await?;
+
+	let avatar = services
+		.state_compressor
+		.compress_state_event(shortstatekey, DANGLING_EVENT.try_into()?)
+		.await?;
+
+	let delta = Delta {
+		added: Arc::new([avatar].into()),
+		removed: Arc::default(),
+		diff_to_sibling: 1,
+	};
+
+	let save = |txn: &mut Txn, shortstatehash| {
+		services
+			.state_compressor
+			.save_state_from_diff(txn, shortstatehash, delta, &[])
+	};
+
+	let (shortstatehash, _) = services
+		.short
+		.get_or_create_shortstatehash(&DANGLING_HASH, save)
+		.await?;
+
+	Ok(shortstatehash)
+}
+
+/// A `keep_profiles` delete over rows it cannot read fails and keeps the
+/// avatar.
+///
+/// Each row is written raw as (column, key, value) and removed again before
+/// judging, so one case's fault never reaches the next. The avatar still being
+/// stored shows the delete refused before deleting it.
+async fn refused_over(services: &Services, avatar: &Mxc<'_>, rows: &[Row<'_>]) -> Result {
+	for &(map, key, val) in rows {
+		services.db[map].insert(key, val);
+	}
+
+	let refused = services
+		.media
+		.delete_by_date_size(u64::MAX, 0, true)
+		.await;
+
+	for &(map, key, _) in rows {
+		services.db[map].remove(key);
+	}
+
+	let kept = services.media.get_stored(avatar).await;
+
+	if refused.is_ok() || kept.is_err() {
+		return Err!(
+			"a delete over unreadable {rows:?} must fail and keep the avatar: {refused:?}"
+		);
 	}
 
 	Ok(())

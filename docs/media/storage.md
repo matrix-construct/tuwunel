@@ -251,9 +251,7 @@ storage.
 - `POST /_synapse/admin/v1/media/delete?before_ts=<ms>` permanently deletes
   local uploads. It checks only the object of each upload's original file and
   skips an upload whose original is already missing. By default it keeps
-  every room's avatar and each local user's current avatar. The exceptions
-  are accounts with no password at all, such as the users an appservice
-  registers for a bridge, and guests. It deletes their avatars.
+  every room's avatar and each local user's current avatar.
 - `POST /_synapse/admin/v1/purge_media_cache?before_ts=<ms>` deletes cached
   remote media. It checks the original and each stored thumbnail separately,
   skipping any whose object is missing. When any one of them is old enough,

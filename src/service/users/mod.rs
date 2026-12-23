@@ -30,7 +30,9 @@ use tuwunel_core::{
 	trace,
 	utils::{
 		self, BoolExt, MutexMap, ReadyExt, available_parallelism,
-		hash::password as hash_password, result::NotFound, stream::TryIgnore,
+		hash::password as hash_password,
+		result::NotFound,
+		stream::{TryIgnore, TryReadyExt},
 	},
 	warn,
 };
@@ -498,6 +500,18 @@ impl Service {
 	/// Returns an iterator over all users on this homeserver.
 	pub fn stream(&self) -> impl Stream<Item = &UserId> + Send {
 		self.db.userid_password.keys().ignore_err()
+	}
+
+	/// Returns every local account, those without a password included.
+	///
+	/// Unlike `list_local_users`, which keeps only accounts with a stored
+	/// password, this includes appservice users, guests, the server user and
+	/// deactivated accounts. A row that fails to read is yielded as an error.
+	pub fn stream_local(&self) -> impl Stream<Item = Result<&UserId>> + Send {
+		self.db
+			.userid_password
+			.keys()
+			.ready_try_filter(|user_id: &&UserId| self.services.globals.user_is_local(user_id))
 	}
 
 	/// Returns a list of local users as list of usernames.

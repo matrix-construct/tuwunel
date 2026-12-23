@@ -20,10 +20,12 @@ use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, pin_mut}
 use http::StatusCode;
 use object_store::ObjectMeta;
 use ruma::{
-	Mxc, OwnedMxcUri, OwnedUserId, UserId,
+	Mxc, OwnedMxcUri, OwnedUserId, RoomId, UserId,
 	api::error::{ErrorKind, RetryAfter},
+	events::StateEventType,
 	http_headers::ContentDisposition,
 };
+use serde::Deserialize;
 #[cfg(feature = "media_thumbnail")]
 use tokio::sync::Semaphore;
 use tokio::{fs, sync::Notify};
@@ -33,8 +35,8 @@ use tuwunel_core::{
 	debug, debug_error, debug_info, debug_warn, err, implement, trace,
 	utils::{
 		self, BoolExt, MutexMap,
-		result::LogDebugErr,
-		stream::{BroadbandExt, IterStream, ReadyExt, TryReadyExt},
+		result::{LogDebugErr, NotFound},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, TryReadyExt},
 		time::now_millis,
 	},
 	warn,
@@ -116,6 +118,14 @@ pub struct Service {
 	video_thumbnail_slots: Semaphore,
 	#[cfg(feature = "media_thumbnail")]
 	video_thumbnail_failures: Mutex<Failures>,
+}
+
+/// The one field of a room avatar event the spare set reads.
+///
+/// Decoding the URL alone keeps a malformed `info` beside it from hiding it.
+#[derive(Deserialize)]
+struct RoomAvatar {
+	url: Option<OwnedMxcUri>,
 }
 
 /// generated MXC ID (`media-id`) length
@@ -731,9 +741,12 @@ impl Service {
 
 	/// Deletes local media older than `before_ts` (by storage-provider mtime)
 	/// and strictly larger than `size_gt` bytes, sparing profile and
-	/// room-avatar media when `keep_profiles`. Returns the deleted MXCs, empty
-	/// when none match. Quarantine and protection flags are not tracked, so no
-	/// media is spared on those grounds.
+	/// room-avatar media when `keep_profiles`.
+	///
+	/// Returns the deleted MXCs, empty when none match. An avatar that cannot
+	/// be read fails the call before anything is deleted. Quarantine and
+	/// protection flags are not tracked, so no media is spared on those
+	/// grounds.
 	#[tracing::instrument(level = "debug", skip(self))]
 	pub async fn delete_by_date_size(
 		&self,
@@ -744,6 +757,7 @@ impl Service {
 		let spared = keep_profiles
 			.then_async(|| self.avatar_mxcs())
 			.await
+			.transpose()?
 			.unwrap_or_default();
 
 		let candidates = self.get_all_mxcs().await?;
@@ -773,29 +787,36 @@ impl Service {
 
 	/// The MXCs of every local user's profile avatar and every room's avatar,
 	/// the spare-set honoured by `keep_profiles`.
-	async fn avatar_mxcs(&self) -> HashSet<OwnedMxcUri> {
+	///
+	/// A missing avatar adds nothing, but any other read error fails the set,
+	/// since the caller deletes whatever the set lacks. A room avatar event
+	/// whose content does not decode names nothing.
+	async fn avatar_mxcs(&self) -> Result<HashSet<OwnedMxcUri>> {
 		let user_avatars = self
 			.services
 			.users
-			.list_local_users()
-			.map(ToOwned::to_owned)
-			.broad_filter_map(async |user| self.services.profile.avatar_url(&user).await.ok());
+			.stream_local()
+			.map_ok(ToOwned::to_owned)
+			.broad_and_then(async |user| {
+				self.services
+					.profile
+					.avatar_url(&user)
+					.map(NotFound::present)
+					.await
+			});
 
 		let room_avatars = self
 			.services
 			.metadata
-			.iter_ids()
-			.map(ToOwned::to_owned)
-			.broad_filter_map(async |room_id| {
-				self.services
-					.state_accessor
-					.get_avatar(&room_id)
-					.await
-					.ok()
-					.and_then(|avatar| avatar.url)
-			});
+			.try_iter_ids()
+			.map_ok(ToOwned::to_owned)
+			.broad_and_then(async |room_id| self.room_avatar_url(&room_id).await);
 
-		user_avatars.chain(room_avatars).collect().await
+		user_avatars
+			.chain(room_avatars)
+			.ready_try_filter_map(Ok)
+			.try_collect()
+			.await
 	}
 
 	fn is_local(&self, mxc: &OwnedMxcUri) -> bool {
@@ -1038,6 +1059,32 @@ impl Service {
 			.database_path
 			.join("media")
 	}
+}
+
+/// The URL a room's current avatar event names, if it has one.
+///
+/// A room without state or without an avatar has none, but an avatar event the
+/// state names and storage cannot load fails, since the spare set must not lose
+/// what it names. Content that does not decode, which any remote can send,
+/// names none.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn room_avatar_url(&self, room_id: &RoomId) -> Result<Option<OwnedMxcUri>> {
+	let Some(shortstatehash) = self
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.map(NotFound::present)
+		.await?
+	else {
+		return Ok(None);
+	};
+
+	self.services
+		.state_accessor
+		.try_state_get_content(shortstatehash, &StateEventType::RoomAvatar, "")
+		.map_ok(|avatar: Option<RoomAvatar>| avatar.and_then(|avatar| avatar.url))
+		.await
 }
 
 /// Storage providers media is read from.
