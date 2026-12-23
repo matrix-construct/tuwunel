@@ -204,12 +204,18 @@ where
 async fn acquire_origin(
 	&self,
 	origin: OwnedServerName,
-	mut key_ids: Vec<OwnedServerSigningKeyId>,
+	key_ids: Vec<OwnedServerSigningKeyId>,
 	timeout: Instant,
 ) -> (OwnedServerName, Vec<OwnedServerSigningKeyId>) {
-	match timeout_at(timeout, self.server_request(&origin)).await {
-		| Err(e) => debug_warn!(?origin, "timed out: {e}"),
-		| Ok(Err(e)) => debug_error!(?origin, "{e}"),
+	let key_ids = match timeout_at(timeout, self.server_request(&origin)).await {
+		| Err(e) => {
+			debug_warn!(?origin, error = %e, "Request for server keys timed out");
+			key_ids
+		},
+		| Ok(Err(e)) => {
+			debug_error!(?origin, error = %e, "Request for server keys failed");
+			key_ids
+		},
 		| Ok(Ok(server_keys)) => {
 			trace!(
 				%origin,
@@ -218,10 +224,15 @@ async fn acquire_origin(
 				"received server_keys"
 			);
 
-			self.add_signing_keys(server_keys.clone()).await;
-			key_ids.retain(|key_id| !key_exists(&server_keys, key_id));
+			let key_ids = key_ids
+				.into_iter()
+				.filter(|key_id| !key_exists(&server_keys, key_id))
+				.collect();
+
+			self.cache_signing_keys(server_keys).await;
+			key_ids
 		},
-	}
+	};
 
 	(origin, key_ids)
 }
@@ -267,7 +278,7 @@ where
 #[implement(super::Service)]
 async fn acquire_notary_result(&self, missing: &mut Batch, server_keys: ServerSigningKeys) {
 	let server = &server_keys.server_name;
-	self.add_signing_keys(server_keys.clone()).await;
+	self.cache_signing_keys(server_keys.clone()).await;
 
 	if let Some(key_ids) = missing.get_mut(server) {
 		key_ids.retain(|key_id| !key_exists(&server_keys, key_id));

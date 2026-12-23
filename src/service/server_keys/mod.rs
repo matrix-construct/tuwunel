@@ -17,10 +17,14 @@ use std::{collections::BTreeMap, mem::take, sync::Arc, time::Duration};
 
 use ruma::{
 	MilliSecondsSinceUnixEpoch, OwnedServerSigningKeyId, ServerName, ServerSigningKeyId,
-	api::federation::discovery::{ServerSigningKeys, VerifyKey},
+	api::federation::discovery::{OldVerifyKey, ServerSigningKeys, VerifyKey},
 	signatures::{Ed25519KeyPair, PublicKeyMap, PublicKeySet},
 };
-use tuwunel_core::{Result, implement, utils::timepoint_from_now};
+use tuwunel_core::{
+	Result, err, implement,
+	result::{LogErr, NotFound},
+	utils::timepoint_from_now,
+};
 use tuwunel_database::{Deserialized, Json, Map};
 
 /// Manages the local signing identity and cached remote verification keys.
@@ -44,6 +48,8 @@ struct Data {
 /// Current and retired keys can be merged into this representation for event
 /// verification.
 pub type VerifyKeys = BTreeMap<OwnedServerSigningKeyId, VerifyKey>;
+
+type OldVerifyKeys = BTreeMap<OwnedServerSigningKeyId, OldVerifyKey>;
 
 /// Public keys grouped first by server name and then by key ID.
 ///
@@ -110,34 +116,67 @@ pub fn active_verify_key(&self) -> (&ServerSigningKeyId, &VerifyKey) {
 		.expect("missing active verify_key")
 }
 
+/// Caches a fetched signing-key document as far as the database allows.
+///
+/// A failed merge is logged and the caller carries on. A lookup of one key still
+/// returns the key it fetched, but a key fetched in a batch is lost with the
+/// merge, since batch verification reads only stored keys.
+#[implement(Service)]
+async fn cache_signing_keys(&self, new_keys: ServerSigningKeys) {
+	self.add_signing_keys(new_keys)
+		.await
+		.log_err()
+		.ok();
+}
+
 /// Merges a fetched signing-key document into the local cache.
 ///
 /// Only current and old verify-key maps are retained from the incoming document;
 /// its signatures and validity timestamp are not preserved. The read, merge,
 /// and write sequence is not atomic.
+///
+/// A new document is started when none is stored or the stored one does not
+/// decode. A failed read fails the merge and leaves the stored keys in place.
 #[implement(Service)]
-async fn add_signing_keys(&self, new_keys: ServerSigningKeys) {
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		origin = %new_keys.server_name,
+	),
+)]
+async fn add_signing_keys(&self, new_keys: ServerSigningKeys) -> Result {
 	let origin = &new_keys.server_name;
-
-	// (timo) Not atomic, but this is not critical
-	let mut keys: ServerSigningKeys = self
+	let stored = self
 		.db
 		.server_signingkeys
 		.get(origin)
 		.await
-		.deserialized()
-		.unwrap_or_else(|_| {
-			// Just insert "now", it doesn't matter
-			ServerSigningKeys::new(origin.to_owned(), MilliSecondsSinceUnixEpoch::now())
+		.present()
+		.map_err(|error| err!("Reading the stored signing keys of {origin}: {error}"))?
+		.and_then(|stored| stored.deserialized().ok())
+		.unwrap_or_else(|| {
+			ServerSigningKeys::new(origin.clone(), MilliSecondsSinceUnixEpoch::now())
 		});
 
-	keys.verify_keys.extend(new_keys.verify_keys);
-	keys.old_verify_keys
-		.extend(new_keys.old_verify_keys);
+	let keys = merge_keys(stored, new_keys.verify_keys, new_keys.old_verify_keys);
 
 	self.db
 		.server_signingkeys
 		.raw_put(origin, Json(&keys));
+
+	Ok(())
+}
+
+fn merge_keys(
+	mut keys: ServerSigningKeys,
+	verify_keys: VerifyKeys,
+	old_verify_keys: OldVerifyKeys,
+) -> ServerSigningKeys {
+	keys.verify_keys.extend(verify_keys);
+	keys.old_verify_keys.extend(old_verify_keys);
+
+	keys
 }
 
 /// Checks whether a server's current or retired verify key is held locally.

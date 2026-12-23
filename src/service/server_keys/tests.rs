@@ -1,6 +1,7 @@
 use ruma::{
-	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId, room_id,
-	server_name,
+	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId,
+	api::federation::discovery::ServerSigningKeys,
+	room_id, server_name,
 	signatures::{Ed25519KeyPair, Verified, sign_event},
 	user_id,
 };
@@ -64,6 +65,47 @@ async fn an_undecodable_keypair_fails_and_stays_stored() -> Result {
 
 	assert!(init(&services.db).is_err(), "an undecodable keypair fails");
 	assert_eq!(&*global.get_blocking(KEY)?, planted, "and stays stored");
+
+	Ok(())
+}
+
+/// Fetched keys join the ones stored for their server.
+///
+/// They start a new document when none is stored or the stored one does not
+/// decode.
+#[tokio::test]
+async fn fetched_keys_join_the_stored_document() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let server_keys = &fixture.services.server_keys;
+	let remote = server_name!("remote.test");
+	let damaged = server_name!("damaged.test");
+	let held = |server, key_id| server_keys.verify_key_exists(server, key_id);
+	let [first, second] = key_ids()?;
+
+	server_keys
+		.add_signing_keys(document(remote, first)?)
+		.await?;
+
+	server_keys
+		.add_signing_keys(document(remote, second)?)
+		.await?;
+
+	assert!(held(remote, first).await, "the key stored first stays");
+	assert!(held(remote, second).await, "the key fetched later joins it");
+
+	server_keys
+		.db
+		.server_signingkeys
+		.insert(damaged, b"{");
+
+	server_keys
+		.add_signing_keys(document(damaged, first)?)
+		.await?;
+
+	assert!(held(damaged, first).await, "an undecodable document is replaced");
 
 	Ok(())
 }
@@ -226,6 +268,25 @@ async fn a_signature_by_an_unheld_key_is_skipped_without_a_fetch() -> Result {
 	assert!(federation.peer_has_failures(remote).await, "a fetch is recorded");
 
 	Ok(())
+}
+
+fn key_ids() -> Result<[&'static ServerSigningKeyId; 2]> {
+	Ok(["ed25519:first".try_into()?, "ed25519:second".try_into()?])
+}
+
+/// The key document of `server`, holding one current key.
+///
+/// The key itself is arbitrary, since these tests look keys up only by ID.
+fn document(server: &ServerName, key_id: &ServerSigningKeyId) -> Result<ServerSigningKeys> {
+	let document = json!({
+		"server_name": server,
+		"valid_until_ts": 0,
+		"verify_keys": { key_id.as_str(): { "key": "AAAA" } },
+		"old_verify_keys": {},
+		"signatures": {},
+	});
+
+	Ok(from_value(document)?)
 }
 
 /// Builds an unsigned third-party invite of a remote user from `sender`, with a
