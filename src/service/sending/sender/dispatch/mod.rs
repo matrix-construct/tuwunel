@@ -55,10 +55,14 @@ pub(super) fn send_events(
 			}
 		}
 		.boxed(),
-		| Destination::Appservice(id) => self
-			.send_events_dest_appservice(id, events)
-			.map(|result| Completion { result, keys, split })
-			.boxed(),
+		| Destination::Appservice(id) => async move {
+			let result = self
+				.send_events_dest_appservice(id, &keys, events)
+				.await;
+
+			Completion { result, keys, split }
+		}
+		.boxed(),
 	}
 }
 

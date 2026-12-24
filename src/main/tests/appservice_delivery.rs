@@ -140,6 +140,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		sender_localpart: "_delivery_bot",
 		users: "@_delivery_.*",
 		msc3202: false,
+		ephemeral: false,
 	};
 
 	register_stub(services, &bridge).await?;

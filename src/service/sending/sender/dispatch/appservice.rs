@@ -25,10 +25,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::Event;
 
-use super::SendingResult;
+use super::{SendingResult, edu_keys};
 use crate::{
 	appservice::RegistrationInfo,
-	sending::{Destination, SendingEvent, Service, TAG_PREFIX_LEN},
+	sending::{Destination, SendingEvent, Service, TAG_PREFIX_LEN, data::Key},
 };
 
 /// The appservice-injected recipient fields of a queued to-device event
@@ -92,11 +92,18 @@ type FallbackTypes = BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, Vec<OneTimeKe
 /// Sorted and deduplicated before the per-device key lookups fan out.
 type Devices = SmallVec<[UserDevice; 1]>;
 
+/// Sends one appservice transaction, built from the queued `events`.
+///
+/// `keys` are the queue keys of `events`, in the same order. The transaction's
+/// ID covers every room event, EDU, to-device message and device-list change
+/// queued, rendered or not, and the keys of the EDUs. A room event enters it by
+/// its timeline ID alone, so one queued again repeats the ID an appservice may
+/// have seen.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "appservice",
 	level = "debug",
-	skip(self, events),
+	skip(self, keys, events),
 	fields(
 		events = %events.len(),
 	),
@@ -104,6 +111,7 @@ type Devices = SmallVec<[UserDevice; 1]>;
 pub(super) async fn send_events_dest_appservice(
 	&self,
 	id: String,
+	keys: &[Key],
 	events: Vec<SendingEvent>,
 ) -> SendingResult {
 	let Some(info) = self
@@ -142,13 +150,15 @@ pub(super) async fn send_events_dest_appservice(
 		.ready_fold(parts, Parts::merge)
 		.await;
 
-	let txn_hash = calculate_hash(events.iter().filter_map(|e| match e {
+	let contents = events.iter().filter_map(|e| match e {
 		| SendingEvent::Edu(b)
 		| SendingEvent::ToDevice(b)
 		| SendingEvent::DeviceListChanged(b) => Some(b.as_ref()),
 		| SendingEvent::Pdu(b) => Some(b.as_ref()),
 		| SendingEvent::BadgeRefresh | SendingEvent::Flush => None,
-	}));
+	});
+
+	let txn_hash = calculate_hash(contents.chain(edu_keys(keys, &events)));
 
 	let (device_lists, device_one_time_keys_count, device_unused_fallback_key_types) = if msc3202
 	{

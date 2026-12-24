@@ -320,6 +320,7 @@ async fn verify_cold_drain(services: &Services, cold: &mut ColdDrain) -> Result 
 		sender_localpart: "_cold",
 		users: "@_cold_.*",
 		msc3202: false,
+		ephemeral: false,
 	};
 
 	register(services, &stub).await?;

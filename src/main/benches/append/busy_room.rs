@@ -337,6 +337,7 @@ impl<'a> Fixture<'a> {
 			sender_localpart: "bench_bridge",
 			users: "@bench_bridge_.*",
 			msc3202: false,
+			ephemeral: false,
 		};
 
 		register_stub(services, &stub).await?;

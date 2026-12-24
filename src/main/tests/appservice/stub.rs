@@ -38,6 +38,9 @@ pub(crate) struct Stub<'a> {
 
 	/// Whether it opts into the MSC3202 transaction extensions.
 	pub(crate) msc3202: bool,
+
+	/// Whether it receives EDUs such as typing notices.
+	pub(crate) ephemeral: bool,
 }
 
 /// Register a stub appservice directly with the running server.
@@ -53,6 +56,7 @@ pub(crate) async fn register(
 		sender_localpart,
 		users,
 		msc3202,
+		ephemeral,
 	}: &Stub<'_>,
 ) -> Result {
 	let namespaces = Namespaces {
@@ -74,6 +78,7 @@ pub(crate) async fn register(
 
 	let registration = Registration {
 		msc3202_transaction_extensions: msc3202,
+		receive_ephemeral: ephemeral,
 		..registration
 	};
 

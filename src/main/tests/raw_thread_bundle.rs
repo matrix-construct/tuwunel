@@ -368,6 +368,7 @@ async fn appservice_receives_no_bundle(services: &Services, root: &EventId) -> R
 		sender_localpart: "_rawbundle",
 		users: "@_rawbundle_.*",
 		msc3202: false,
+		ephemeral: false,
 	};
 
 	register_stub(services, &bridge).await?;
