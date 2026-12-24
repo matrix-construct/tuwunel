@@ -50,6 +50,11 @@ pub(crate) async fn migrate_sha256_media(services: &Services) -> Result {
 
 	// move the file to the new location
 	for (old_path, path) in changes {
+		// A link an earlier run left; renaming it would replace the file it names.
+		if old_path.is_symlink() && path.exists() {
+			continue;
+		}
+
 		if old_path.exists() {
 			tokio::fs::rename(&old_path, &path).await?;
 			if config.media.compat_file_link {

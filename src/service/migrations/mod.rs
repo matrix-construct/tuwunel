@@ -305,7 +305,7 @@ const MEDIA_CHECKUP: &str =
 	"its repair keeps no stamp and runs at every start while media.startup_check is set";
 
 const MEDIA_RENAME: &str =
-	"a second run of its repair can lose media files when media.compat_file_link is set";
+	"a second run would also bring back imported Conduit media deleted here since";
 
 const PROFILE_COPY: &str =
 	"its step also copies profile fields from older columns over the current ones";
