@@ -673,25 +673,25 @@ pub async fn can_prune_room(&self, room_id: &RoomId, require_forgotten: bool) ->
 		.await
 }
 
-/// Streams user identifiers from the once-joined index under a room prefix.
+/// Streams the users who have ever joined a room.
 ///
-/// Once-joined rows are currently written with user-first keys, while this
-/// accessor probes a room-first prefix, so the stored layout can yield no
-/// matches. Yielded user identifiers borrow the database cursor and are invalid
-/// after the next poll; consume or own each item before advancing. Storage and
-/// decoding failures are skipped.
+/// The index is keyed by user first, so this reads the whole of it and suits
+/// only an admin's query. Each user identifier borrows the cursor and must be
+/// consumed or owned before the stream advances. Storage and decoding failures
+/// are skipped.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub fn room_useroncejoined<'a>(
 	&'a self,
 	room_id: &'a RoomId,
 ) -> impl Stream<Item = &UserId> + Send + 'a {
-	let prefix = (room_id, Interfix);
 	self.db
 		.roomuseroncejoinedids
-		.keys_prefix(&prefix)
+		.keys()
 		.ignore_err()
-		.map(|(_, user_id): (Ignore, &UserId)| user_id)
+		.ready_filter_map(move |(user_id, joined): (&UserId, &RoomId)| {
+			joined.eq(room_id).then_some(user_id)
+		})
 }
 
 /// Streams all users currently indexed as invited to a room.

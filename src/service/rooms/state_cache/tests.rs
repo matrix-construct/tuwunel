@@ -120,6 +120,37 @@ async fn room_lists_stop_at_the_user_id_boundary() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn once_joined_users_are_found_by_room() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+	let stayed = user_id!("@alice:localhost");
+	let left = user_id!("@bob:localhost");
+	let elsewhere = user_id!("@carol:localhost");
+
+	for (room, user) in [(room, stayed), (room, left), (room_id!("!other:localhost"), elsewhere)]
+	{
+		set_membership(services, room, user, MembershipState::Join).await?;
+	}
+
+	set_membership(services, room, left, MembershipState::Leave).await?;
+
+	let joined: Vec<_> = services
+		.state_cache
+		.room_useroncejoined(room)
+		.map(ToOwned::to_owned)
+		.collect()
+		.await;
+
+	assert_eq!(joined, [stayed, left]);
+
+	Ok(())
+}
+
 /// A room's invite routing hints come from the row keyed by that exact room ID,
 /// not from a room whose server name extends it.
 ///
