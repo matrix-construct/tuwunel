@@ -29,7 +29,6 @@ use ruma::{
 	events::{AnyStrippedStateEvent, AnySyncStateEvent, room::member::MembershipState},
 	serde::Raw,
 };
-use serde::de::DeserializeOwned;
 use tuwunel_core::{
 	Err, Result, at, debug_warn, err, implement, trace,
 	utils::{
@@ -42,7 +41,7 @@ use tuwunel_core::{
 use tuwunel_database::{
 	Deserialized, Ignore, IgnoreAll, Interfix, Map, SEP, deserialize_from_slice,
 };
-use tuwunel_matrix::{Event, Pdu, event::Owned};
+use tuwunel_matrix::{Event, Pdu};
 use update::EMPTY_INVITE_STATE;
 /// Input types for applying membership-cache transitions.
 ///
@@ -1216,34 +1215,6 @@ fn without_superseded_membership(state: StrippedState, user_id: &UserId) -> Stri
 		.collect()
 }
 
-/// Returns the cached state for a room a user has left.
-///
-/// Native state arrays and compatible single-event rows are normalized into
-/// one vector. Forgotten, missing or unreadable rows return an error. An
-/// unusable stored JSON shape is logged and becomes an empty vector.
-#[implement(Service)]
-#[tracing::instrument(skip(self), level = "trace")]
-pub async fn left_state(
-	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-) -> Result<Vec<Raw<AnyStrippedStateEvent>>> {
-	let key = (user_id, room_id);
-	self.db
-		.userroomid_leftstate
-		.qry(&key)
-		.await
-		.and_then(|state| {
-			if state.as_ref().eq(FORGOTTEN_STATE) {
-				return Err!(Request(NotFound("Room has been forgotten")));
-			}
-
-			Ok(state)
-		})
-		.deserialized()
-		.map(|state: Raw<Vec<AnyStrippedStateEvent>>| state_events(room_id, &state))
-}
-
 /// Infers a user's cached membership state for one room.
 ///
 /// Current indexes take precedence in join, leave, knock, then invite order.
@@ -1520,10 +1491,10 @@ pub async fn delete_room_join_counts(&self, room_id: &RoomId, force: bool) -> Re
 /// Imported databases can contain one leave event where this service writes an
 /// array of state events. Both shapes are read without rewriting the row, and
 /// malformed values are logged before producing an empty vector.
-fn state_events<T, U>(room_id: &RoomId, state: &Raw<T>) -> Vec<U>
-where
-	U: DeserializeOwned + From<Owned<Pdu>>,
-{
+fn state_events(
+	room_id: &RoomId,
+	state: &Raw<Vec<AnySyncStateEvent>>,
+) -> Vec<Raw<AnySyncStateEvent>> {
 	match state.json().get().trim_start().as_bytes().first() {
 		| Some(b'[') => state
 			.deserialize_as_unchecked()

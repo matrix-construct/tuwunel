@@ -174,21 +174,6 @@ async fn assert_service_readers(
 			.first()
 			.map(|event| assert_lifted_leave(room_id, event))
 			.transpose()?;
-
-		// The stripped projection drops event_id and unsigned, so only the count
-		// is comparable with the sync-format reader above.
-		let stripped = services
-			.state_cache
-			.left_state(user_id, room_id)
-			.await
-			.map_err(|e| err!("left_state failed for {room_id}: {e}"))?;
-
-		if stripped.len() != events {
-			return Err!(
-				"left_state returned {} cached events for {room_id}, expected {events}",
-				stripped.len()
-			);
-		}
 	}
 
 	Ok(())

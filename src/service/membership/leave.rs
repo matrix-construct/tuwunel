@@ -9,10 +9,9 @@ use ruma::{
 	api::federation,
 	canonical_json::to_canonical_value,
 	events::{
-		AnyStrippedStateEvent, StateEventType,
+		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
-	serde::Raw,
 };
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug_info, debug_warn,
@@ -126,7 +125,7 @@ async fn leave_via_remote(
 
 	if is_banned.or(is_disabled).await {
 		return self
-			.clear_local_leave(user_id, room_id, leave_content, None)
+			.clear_local_leave(user_id, room_id, leave_content)
 			.await;
 	}
 
@@ -143,35 +142,8 @@ async fn leave_via_remote(
 		warn!(%user_id, "Failed to leave room {room_id} remotely: {e}");
 	}
 
-	let last_state = self
-		.last_known_strip_state(user_id, room_id)
-		.await;
-
-	self.clear_local_leave(user_id, room_id, leave_content, last_state)
+	self.clear_local_leave(user_id, room_id, leave_content)
 		.await
-}
-
-#[implement(Service)]
-async fn last_known_strip_state(
-	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-) -> Option<Vec<Raw<AnyStrippedStateEvent>>> {
-	self.services
-		.state_cache
-		.invite_state(user_id, room_id)
-		.or_else(|_| {
-			self.services
-				.state_cache
-				.knock_state(user_id, room_id)
-		})
-		.or_else(|_| {
-			self.services
-				.state_cache
-				.left_state(user_id, room_id)
-		})
-		.await
-		.ok()
 }
 
 #[implement(Service)]
@@ -190,7 +162,7 @@ async fn leave_locally(
 		);
 
 		return self
-			.clear_local_leave(user_id, room_id, leave_content, None)
+			.clear_local_leave(user_id, room_id, leave_content)
 			.await;
 	};
 
@@ -201,7 +173,7 @@ async fn leave_locally(
 		);
 
 		return self
-			.clear_local_leave(user_id, room_id, leave_content, None)
+			.clear_local_leave(user_id, room_id, leave_content)
 			.await;
 	}
 
@@ -252,7 +224,7 @@ async fn leave_locally(
 				"Auth refused self-leave PDU; clearing local caches.",
 			);
 
-			self.clear_local_leave(user_id, room_id, leave_content, None)
+			self.clear_local_leave(user_id, room_id, leave_content)
 				.await
 		},
 		| Err(e) => Err(e),
@@ -265,7 +237,6 @@ async fn clear_local_leave(
 	user_id: &UserId,
 	room_id: &RoomId,
 	leave_content: RoomMemberEventContent,
-	last_state: Option<Vec<Raw<AnyStrippedStateEvent>>>,
 ) -> Result {
 	// Preserve the departure position used for history visibility.
 	if self
@@ -283,15 +254,12 @@ async fn clear_local_leave(
 
 	self.services
 		.state_cache
-		.update_membership(MembershipUpdate {
-			last_state,
-			..MembershipUpdate::self_sent(
-				room_id,
-				user_id,
-				leave_content,
-				PduCount::Normal(*count),
-			)
-		})
+		.update_membership(MembershipUpdate::self_sent(
+			room_id,
+			user_id,
+			leave_content,
+			PduCount::Normal(*count),
+		))
 		.await
 }
 
