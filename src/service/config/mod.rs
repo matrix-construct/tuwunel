@@ -123,13 +123,14 @@ fn one_line(status: &str) -> String {
 		.collect()
 }
 
-/// Loads, validates, and publishes a replacement configuration, then reloads
-/// the appservice registrations it names.
+/// Loads, validates, and publishes a replacement configuration, then forgets
+/// the cached identity providers and reloads the appservice registrations.
 ///
 /// The stored startup sources are replayed together with `paths`. A loading or
 /// reload validation failure leaves the active configuration unchanged; an
 /// appservice refusal leaves the new configuration published and the previous
-/// registrations in service. Either error's text says which happened.
+/// registrations in service. Either error's text says which happened. Each
+/// identity provider is configured anew at its next use, after a refusal too.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn reload<'a, I>(&'a self, paths: I) -> Result<Arc<Config>>
@@ -144,6 +145,9 @@ where
 		.and_then(|raw| Config::new(&raw))
 		.and_then(|new| self.replace(new))
 		.map_err(|e| err!("Configuration rejected: {e}"))?;
+
+	// The appservice reload may refuse; the new configuration is live by now.
+	self.services.oauth.providers.clear().await;
 
 	self.services
 		.appservice

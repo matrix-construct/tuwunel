@@ -24,7 +24,8 @@ pub struct Providers {
 
 /// A provider as reconciled with its discovery document.
 ///
-/// It is cached at the first use of the provider and kept until a restart.
+/// It is cached at the first use of the provider and kept until a configuration
+/// reload.
 #[derive(Debug)]
 struct Configured {
 	provider: Provider,
@@ -57,8 +58,8 @@ pub(super) fn build(args: &crate::Args<'_>) -> Self {
 /// made on top of the admin's configuration.
 ///
 /// `find_config` documents how `id` resolves. This incurs network-based
-/// discovery on the first call for a provider, but later calls respond from a
-/// cache keyed by its client ID.
+/// discovery on the first call for a provider since startup or the last reload,
+/// but later calls respond from a cache keyed by its client ID.
 #[implement(Providers)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn get(&self, id: &str) -> Result<Provider> {
@@ -81,10 +82,12 @@ pub(super) async fn published_issuer(
 		.await
 }
 
-/// Read from the configured provider with this client ID, configuring it on the
-/// first call.
+/// Read from the configured provider with this client ID, configuring it when it
+/// is not cached.
 ///
 /// `read` borrows the cached provider, so a caller clones only what it needs.
+/// The write lock is held from the config lookup to the insert, so a provider
+/// read from the previous config is cached before [`Providers::clear`] runs.
 #[implement(Providers)]
 async fn configured<T, Read>(&self, client_id: &str, read: Read) -> Result<T>
 where
@@ -117,6 +120,14 @@ where
 
 	Ok(value)
 }
+
+/// Forget every provider's reconciled configuration.
+///
+/// Each is configured and discovered again at its next use. A config reload
+/// calls this once the new config is published, so none outlives its edit.
+#[implement(Providers)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn clear(&self) { self.providers.write().await.clear(); }
 
 /// Clone the admin-configured Provider matching `id`.
 ///
@@ -207,7 +218,7 @@ pub fn find_default_config(&self) -> Option<&Provider> {
 /// Configure an identity provider; takes the admin-configured instance from the
 /// server's config, queries the provider for discovery, and then returns an
 /// updated config based on the proper reconciliation. This final config is then
-/// cached in memory to avoid repeating this process.
+/// cached in memory to avoid repeating this process until a config reload.
 #[implement(Providers)]
 #[tracing::instrument(
 	level = INFO_SPAN_LEVEL,

@@ -61,17 +61,15 @@ The callback URL is where the provider returns the browser after sign-in.
 > several), or set `callback_url` to the old URL. Otherwise sign-in through
 > that provider fails on the provider's page.
 
-> [!IMPORTANT]
-> Changes to `callback_url` require a Tuwunel restart. Reloading the
-> configuration does not apply them.
-
 1. Your reverse proxy must forward `/_tuwunel/` to Tuwunel.
 2. Register `https://<your-matrix-server>/_tuwunel/sso/callback/<client_id>`
    as the callback URL in the provider's OAuth application settings. Replace
    `<your-matrix-server>` with your Matrix server's public hostname and
    `<client_id>` with this provider's configured `client_id`.
 3. Set `callback_url` in the provider's `[[global.identity_provider]]` table
-   to exactly the same URL, then restart Tuwunel.
+   to exactly the same URL.
+4. [Reload the configuration](../deploying/configuration-reload.md) or restart
+   Tuwunel.
 
 The legacy path `/_matrix/client/unstable/login/sso/callback/<client_id>`
 keeps working until `3.0` in either of these cases:
@@ -82,6 +80,11 @@ keeps working until `3.0` in either of these cases:
 
 Tuwunel logs a warning at startup in both cases. Follow the steps above to
 switch to the new URL.
+
+> [!IMPORTANT]
+> If you change your settings so that either case applies, restart Tuwunel.
+> It adds the legacy path only at startup, when some provider needs it then, so
+> a reload may not be enough. A reload applies other changes to `callback_url`.
 
 ### Login behavior
 

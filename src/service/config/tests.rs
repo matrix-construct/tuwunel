@@ -1,6 +1,6 @@
 use std::{fs::write, iter::once, path::Path, sync::Arc};
 
-use tuwunel_core::{Config, Result, config::Figment, utils::BoolExt};
+use tuwunel_core::{Config, Error, Result, config::Figment, utils::BoolExt};
 
 use crate::test_utils::{as_token_accepted, loaded_fixture};
 
@@ -125,6 +125,63 @@ async fn a_reload_applies_its_appservices_or_keeps_the_previous_ones() -> Result
 	Ok(())
 }
 
+/// A provider edited in the configuration answers with its new settings after a
+/// reload, though its old ones were cached.
+///
+/// It does so too when the same reload refuses the appservice registrations,
+/// since the new configuration is published by then.
+#[tokio::test]
+async fn a_reload_applies_an_edited_identity_provider() -> Result {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.config;
+	let providers = &fixture.services.oauth.providers;
+	let path = service
+		.server
+		.config
+		.database_path
+		.join("provider-reload.toml");
+
+	let header = header(&service.server.config);
+	let settings = async || {
+		let provider = providers.get("idp").await?;
+		let callback = provider.callback_url.map(String::from);
+
+		Ok::<_, Error>((callback, provider.trusted))
+	};
+
+	let applied = async |callback_url: &str, trusted| {
+		write_config(&path, &header, &identity_provider(callback_url, trusted))?;
+		service.reload(once(path.as_path())).await?;
+
+		assert_eq!(settings().await?, (Some(callback_url.to_owned()), trusted));
+
+		Ok::<_, Error>(())
+	};
+
+	applied("https://first.example/", false).await?;
+	applied("https://second.example/", true).await?;
+
+	let refused = format!(
+		"{}{}id = \"other\"\n",
+		identity_provider("https://third.example/", false),
+		inline_appservice("bridge", "as_token"),
+	);
+
+	write_config(&path, &header, &refused)?;
+	service
+		.reload(once(path.as_path()))
+		.await
+		.err()
+		.expect("a mismatched id must refuse the appservices");
+
+	assert_eq!(settings().await?, (Some("https://third.example/".to_owned()), false));
+
+	Ok(())
+}
+
 fn header(config: &Config) -> String {
 	format!(
 		"[global]\nserver_name = {:?}\ndatabase_path = {:?}\nerror_on_unknown_config_opts = \
@@ -142,4 +199,13 @@ fn write_config(path: &Path, header: &str, body: &str) -> Result {
 
 fn inline_appservice(id: &str, as_token: &str) -> String {
 	format!("[global.appservice.{id}]\nas_token = {as_token:?}\nhs_token = \"{id}_hs_token\"\n")
+}
+
+fn identity_provider(callback_url: &str, trusted: bool) -> String {
+	// Discovery is off, so configuring the provider sends no request.
+	format!(
+		"[[global.identity_provider]]\nbrand = \"keycloak\"\nclient_id = \"idp\"\nclient_secret = \
+		 \"secret\"\nissuer_url = \"https://idp.example\"\ndiscovery = false\ncallback_url = \
+		 {callback_url:?}\ntrusted = {trusted}\n"
+	)
 }

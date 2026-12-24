@@ -1770,6 +1770,8 @@ pub struct SmtpConfig {
 ///   one that differs from the issuer the provider reports, fails sign-in.
 /// - New accounts from a provider follow its `registration` key, not
 ///   `registration.enable`.
+/// - A configuration reload applies changes to these entries from the next
+///   sign-in on.
 #[derive(Clone, Debug, Deserialize)]
 #[config_example_generator(
 	filename = "tuwunel-example.toml",
@@ -1843,8 +1845,9 @@ pub struct IdentityProvider {
 	/// old derived URL rejects until the new one is registered there. A
 	/// `callback_url` naming the legacy path
 	/// `/_matrix/client/unstable/login/sso/callback/<client_id>` keeps working
-	/// until 3.0 with a startup warning. A change takes effect on restart, not
-	/// on reload.
+	/// until 3.0 with a startup warning. Its route is mounted at startup only
+	/// if a provider needs it then, so changing `callback_url` to the legacy
+	/// path may take a restart; a reload applies any other change.
 	pub callback_url: Option<Url>,
 
 	/// When more than one identity_provider has been configured and

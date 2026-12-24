@@ -12,6 +12,7 @@ use std::{
 	time::Instant,
 };
 
+use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64encode};
 use futures::{Stream, StreamExt, TryStreamExt};
 use http::StatusCode;
@@ -72,6 +73,7 @@ pub struct Service {
 	device_ratelimiter: Ratelimiter,
 }
 
+#[async_trait]
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		let providers = Arc::new(Providers::build(args));
@@ -87,6 +89,8 @@ impl crate::Service for Service {
 			device_ratelimiter: Mutex::new(HashMap::new()),
 		}))
 	}
+
+	async fn clear_cache(&self) { self.providers.clear().await; }
 
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
 }

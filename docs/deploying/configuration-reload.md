@@ -116,6 +116,22 @@ Listening sockets are the case worth knowing. `address`, `port`,
 `unix_socket_path` and the `[global.tls]` settings are read once during
 startup, so changing them needs a restart. None of them are marked reloadable.
 
+### Identity providers
+
+A change to an [identity provider](../authentication/providers.md) applies from
+the next sign-in. The first sign-in through each provider after a reload runs
+discovery again, which reads the provider's published settings. A provider with
+`discovery` turned off skips that step. A sign-in under way during the reload
+may still use some of the earlier settings, or fail if the provider changed or
+was removed.
+
+The built-in [OIDC server](../authentication/oidc-server.md) is created only at
+startup. It needs `well_known.client`, plus an identity provider or
+`native_auth`. If the server started without them, restart it after you add
+them.
+
+### Appservice registrations
+
 A reload rebuilds the registrations of your [appservices](../appservices.md),
 such as bridges, from three places:
 
