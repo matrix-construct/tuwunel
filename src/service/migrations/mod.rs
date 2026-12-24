@@ -281,6 +281,7 @@ static RERUNS: &[(&str, Rerun)] = &[
 	("sentinel-passwords", Refuse(UNVERIFIED)),
 	("forbidden-usernames", Refuse(NO_REPAIR)),
 	("forbidden-aliases", Refuse(NO_REPAIR)),
+	("alias-listing", Refuse(RELIST)),
 	("joined-members", Refuse(UNVERIFIED)),
 	("foreign-moderation", Refuse(ADOPTION)),
 	("foreign-account-status", Refuse(ADOPTION)),
@@ -298,6 +299,9 @@ static RERUNS: &[(&str, Rerun)] = &[
 ];
 
 const NO_REPAIR: &str = "it has no repair";
+
+const RELIST: &str = "it has no repair; `!admin rooms alias set --force` lists an alias again, \
+                      and makes the server user its creator";
 
 const UNVERIFIED: &str = "a second run of its repair has not been verified safe";
 

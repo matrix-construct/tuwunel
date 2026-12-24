@@ -7,6 +7,7 @@
 //! finding calls for, re-deciding anything a write may have changed.
 
 pub mod account_status;
+pub mod alias_listing;
 pub mod columns;
 pub mod email_bindings;
 pub mod forbidden_names;
@@ -83,6 +84,7 @@ static CHECKS: &[&Check] = &[
 	&userid_password::CHECK,
 	&forbidden_names::USERNAMES,
 	&forbidden_names::ALIASES,
+	&alias_listing::CHECK,
 	&joined_members::CHECK,
 	&moderation::CHECK,
 	&account_status::CHECK,

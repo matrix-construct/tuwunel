@@ -33,6 +33,7 @@ use crate::{
 	users::PASSWORD_SENTINEL,
 };
 
+mod aliases;
 mod foreign;
 mod mappings;
 mod markers;
