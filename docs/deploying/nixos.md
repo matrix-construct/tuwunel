@@ -80,7 +80,10 @@ available in 25.11 and unstable. It generates `tuwunel.toml` from a `settings` a
 and runs the server under a hardened systemd unit (`DynamicUser`, `ProtectSystem=strict`,
 strict `SystemCallFilter`).
 
-Minimal configuration:
+Add this minimal configuration to your NixOS configuration, such as
+`/etc/nixos/configuration.nix`. Replace `example.com` with your server name, the
+part after the colon in user IDs such as `@alice:example.com`. You cannot change
+it later without starting over with an empty database.
 
 ```nix
 {
@@ -88,13 +91,26 @@ Minimal configuration:
     enable = true;
     settings.global = {
       server_name = "example.com";
-      address = [ "127.0.0.1" "::1" ];
       port = [ 6167 ];
       allow_federation = true;
     };
   };
 }
 ```
+
+Apply it, then check that the service is running:
+
+```bash
+sudo nixos-rebuild switch
+systemctl status tuwunel
+```
+
+If it is not running, read its log with `journalctl -u tuwunel`.
+
+The server listens for plain HTTP on this machine only. Put a
+[reverse proxy](../deploying.md#choosing-a-reverse-proxy) in front of it so that
+clients and other servers can reach it over HTTPS. `allow_federation = true` lets
+your server talk to other Matrix servers.
 
 Notable defaults:
 
@@ -107,7 +123,8 @@ Anything placed under `settings.global` is written verbatim into the `[global]` 
 
 #### UNIX sockets
 
-The module exposes `unix_socket_path` and `unix_socket_perms` directly:
+To have your reverse proxy connect through a UNIX socket instead of a port, set
+`unix_socket_path` and `unix_socket_perms`:
 
 ```nix
 services.matrix-tuwunel.settings.global = {
@@ -116,21 +133,27 @@ services.matrix-tuwunel.settings.global = {
 };
 ```
 
-Leave `address` unset (or `null`) when using a socket. The systemd unit already permits
-`AF_UNIX`, so no further overrides are needed.
+Leave `address` unset (or `null`) when using a socket. With these permissions the
+reverse proxy's user must be in the `tuwunel` group. The systemd unit already
+permits `AF_UNIX`, so no further overrides are needed.
 
 #### Migrating from `services.matrix-conduit`
 
 `services.matrix-tuwunel` replaces the legacy [`services.matrix-conduit`][conduit-module]
 module that older guides reference. Most settings carry over because both render the
-same TOML schema. When migrating:
+same TOML schema.
 
-* Disable `services.matrix-conduit` and enable `services.matrix-tuwunel`.
-* Confirm the database is RocksDB. Tuwunel dropped SQLite in favor of RocksDB; if you
-  ran a SQLite Conduit, migrate first with
-  [conduit_toolbox](https://github.com/ShadowJonathan/conduit_toolbox/).
-* Either set `services.matrix-tuwunel.stateDirectory` to match your existing
-  `database_path`, or move the database under `/var/lib/tuwunel/`.
+1. Check that your database is RocksDB. Tuwunel dropped SQLite in favor of
+   RocksDB. If you ran a SQLite Conduit, migrate it first with
+   [conduit_toolbox](https://github.com/ShadowJonathan/conduit_toolbox/).
+2. Stop the server and back up its database and media.
+3. Point the new module at your data. Either set
+   `services.matrix-tuwunel.stateDirectory` to the name of your existing
+   directory under `/var/lib/` (such as `matrix-conduit`), or move the database
+   under `/var/lib/tuwunel/`. Do this before the first start, because
+   `stateDirectory` cannot be changed once the service has created it.
+4. Disable `services.matrix-conduit`, enable `services.matrix-tuwunel`, and apply
+   with `sudo nixos-rebuild switch`.
 
 
 [tuwunel-module]: https://search.nixos.org/options?channel=unstable&query=services.matrix-tuwunel
