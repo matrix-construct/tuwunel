@@ -8,7 +8,7 @@ use std::{
 };
 
 use rocksdb::{
-	Cache, DB, Env as RocksEnv, Options,
+	Cache, DB, DBCompactionStyle as CompactionStyle, Env as RocksEnv, Options,
 	backup::{BackupEngine, BackupEngineOptions, RestoreOptions},
 };
 use tuwunel_core::err;
@@ -311,5 +311,26 @@ fn preview_columns_cover_configured_lifetime() {
 
 		assert!(preview.ttl >= ttl, "url_preview ttl below the configured lifetime");
 		assert!(lazy_media.ttl >= preview.ttl, "mediaid_lazy ttl below url_preview ttl");
+	}
+}
+
+/// The columns holding single-use sign-in rows evict their oldest by FIFO
+/// compaction past a configured size.
+///
+/// None expires a row by age within an hour, the longest default lifetime of
+/// what they hold.
+#[test]
+fn single_use_columns_are_bounded() {
+	for name in [
+		"logintoken_expiresatuserid",
+		"oidccode_authsession",
+		"oidcreqid_authrequest",
+		"openidtoken_expiresatuserid",
+	] {
+		let column = descriptor(name);
+
+		assert!(matches!(column.compaction, CompactionStyle::Fifo), "{name}: evicts the oldest");
+		assert!(column.limit_size > 0, "{name}: past a size");
+		assert!(column.ttl >= 60 * 60, "{name}: keeps a row for its lifetime");
 	}
 }

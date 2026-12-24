@@ -234,7 +234,7 @@ pub(super) static MAPS: &[Descriptor] = &[
 	},
 	Descriptor {
 		name: "logintoken_expiresatuserid",
-		..descriptor::RANDOM_SMALL
+		..descriptor::RANDOM_SMALL_CACHE
 	},
 	Descriptor {
 		name: "mediaid_file",
@@ -284,7 +284,8 @@ pub(super) static MAPS: &[Descriptor] = &[
 	},
 	Descriptor {
 		name: "oidccode_authsession",
-		..descriptor::RANDOM_SMALL
+		ttl: 60 * 60 * 24, // minutes to exchange
+		..descriptor::RANDOM_SMALL_CACHE
 	},
 	Descriptor {
 		name: "oidcdevice_userdeviceid",
@@ -306,7 +307,9 @@ pub(super) static MAPS: &[Descriptor] = &[
 	},
 	Descriptor {
 		name: "oidcreqid_authrequest",
-		..descriptor::RANDOM_SMALL
+		ttl: 60 * 60 * 24,             // minutes to complete
+		limit_size: 1024 * 1024 * 512, // a flood of requests evicts sign-ins in progress
+		..descriptor::RANDOM_SMALL_CACHE
 	},
 	Descriptor {
 		name: "onetimekeyid_onetimekeys",
@@ -318,7 +321,7 @@ pub(super) static MAPS: &[Descriptor] = &[
 	},
 	Descriptor {
 		name: "openidtoken_expiresatuserid",
-		..descriptor::RANDOM_SMALL
+		..descriptor::RANDOM_SMALL_CACHE
 	},
 	Descriptor {
 		name: "origin_vapidtoken",
