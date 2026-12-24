@@ -216,6 +216,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	accounts.left_visibility(Opened::Renamed).await?;
+	accounts.departure_beside_a_fork().await?;
 	accounts.moved_rejection_keeps_leave().await?;
 	accounts
 		.replayed_rejection(Replay::Earlier)
@@ -464,16 +465,77 @@ async fn left_visibility(&self, opened: Opened) -> Result {
 #[implement(Accounts, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn record_later_snapshot(&self, room_id: &RoomId, event_id: &EventId) -> Result {
-	let services = self.services;
 	let later = self
 		.inviter_client
 		.send_text(room_id, "later", "after the fork")
 		.await?;
 
-	let event = services.short.get_shorteventid(event_id).await?;
-	let later = services.state.pdu_shortstatehash(&later).await?;
+	self.record_snapshot_of(event_id, &later).await
+}
 
-	services.db["shorteventid_shortstatehash"].put(event, later);
+#[implement(Accounts, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn record_snapshot_of(&self, event_id: &EventId, other: &EventId) -> Result {
+	let services = self.services;
+	let event = services.short.get_shorteventid(event_id).await?;
+	let snapshot = services.state.pdu_shortstatehash(other).await?;
+
+	services.db["shorteventid_shortstatehash"].put(event, snapshot);
+
+	Ok(())
+}
+
+/// A former member's `state_after` is the state their leave left behind.
+///
+/// The event after the leave records an earlier snapshot, as one from a server
+/// that had not yet seen the leave does. The legacy field carries no leave when
+/// the timeline sends it.
+#[implement(Accounts, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn departure_beside_a_fork(&self) -> Result {
+	let &Self { invitee, .. } = self;
+	let owner = &self.inviter_client;
+	let client = &self.invitee_client;
+	let room_id = self.joined_room().await?;
+	let stale = owner.set_name(&room_id, "stale").await?;
+	let earlier = owner
+		.send_text(&room_id, "earlier", "before the leave")
+		.await?;
+
+	let last = owner.set_name(&room_id, "last").await?;
+	let before = self.position().await?;
+
+	client.act(&room_id, "leave").await?;
+
+	let leave = self.member_event_id(&room_id, invitee).await?;
+	let fork = owner
+		.send_text(&room_id, "fork", "beside the leave")
+		.await?;
+
+	self.record_snapshot_of(&fork, &earlier).await?;
+
+	let after = format!("{before}&org.matrix.msc4222.use_state_after=true");
+	let changed = client.sync_v3(Some(&after)).await?;
+	let state = state_after_events(&changed, &room_id);
+
+	assert!(has_event(state, &leave), "the leave: {changed}");
+	assert!(!has_event(state, &stale), "the stale name: {changed}");
+
+	let full = client
+		.sync_v3(Some(&format!("{after}&full_state=true")))
+		.await?;
+
+	let state = state_after_events(&full, &room_id);
+
+	assert_eq!(own_member(state, invitee)["event_id"], leave.as_str(), "full leave: {full}");
+	assert!(has_event(state, &last), "the last name: {full}");
+	assert!(!has_event(state, &stale), "the stale name: {full}");
+
+	let legacy = client.sync_v3(Some(&before)).await?;
+	let room = &legacy["rooms"]["leave"][room_id.as_str()];
+
+	assert!(has_event(&room["timeline"]["events"], &leave), "the legacy timeline: {legacy}");
+	assert!(!has_event(&room["state"]["events"], &leave), "the legacy state: {legacy}");
 
 	Ok(())
 }

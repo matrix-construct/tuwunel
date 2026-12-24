@@ -54,9 +54,9 @@ type TimelineEventIds = SmallVec<[OwnedEventId; 1]>;
 /// Carries the requester's departure and the snapshots its state is judged by.
 ///
 /// `after` is the snapshot `state_after` is served from and `left` the one the
-/// legacy field falls back to. For a user who never joined, both refer to the
-/// snapshot recorded before the departure event, and the caller applies that
-/// event.
+/// legacy field falls back to. Both are normally recorded before the departure
+/// event, which the caller applies. A former member's `after` comes from the next
+/// event when the departure has no event or snapshot of its own.
 struct Departure {
 	once_joined: bool,
 	event: Option<PduEvent>,
@@ -380,8 +380,8 @@ async fn load_left_room(
 
 	let in_timeline = in_timeline(&timeline_pdus);
 
-	// A never-member's departure applies to `state_after`, and to the legacy field
-	// when the timeline does not send it.
+	// A departure applies to `state_after`; a never-member's applies to the legacy
+	// field only when the timeline does not send it.
 	let rejected_after = !once_joined && after_requested;
 	let departure = departure.filter(|departure| {
 		once_joined
@@ -519,8 +519,8 @@ async fn window_snapshots(
 
 /// Resolves the requester's departure and the snapshots tied to it.
 ///
-/// For a former member the departure count selects both snapshots, and the
-/// `state_after` lookup uses the timeline position. For a user who never
+/// For a former member the departure count selects both snapshots, and
+/// `state_after` starts from the one `/state` serves them. For a user who never
 /// joined, the caller supplies the departure it verified in current state, and
 /// both fields use that event's snapshot regardless of any recorded count.
 #[tracing::instrument(level = "trace", skip_all)]
@@ -569,8 +569,9 @@ async fn resolve_departure(
 	let after = after_requested
 		.then_async(|| {
 			services
-				.timeline
-				.shortstatehash_after(room_id, PduCount::Normal(horizon))
+				.state_accessor
+				.departure_state(room_id, PduCount::Normal(horizon))
+				.map_ok(|view| view.base())
 				.inspect_err(inspect_debug_log)
 		})
 		.map(FlatOk::flat_ok);
@@ -581,7 +582,8 @@ async fn resolve_departure(
 		.inspect_err(inspect_debug_log)
 		.ok();
 
-	let event = departure_event(services, sender_user, room_id, horizon, since >= horizon);
+	let overlaid = after_requested || since >= horizon;
+	let event = departure_event(services, sender_user, room_id, horizon, overlaid);
 
 	let (after, left, event) = join3(after, left, event).await;
 
