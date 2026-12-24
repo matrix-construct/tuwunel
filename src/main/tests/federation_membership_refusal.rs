@@ -10,6 +10,7 @@ use serde_json::{
 use tuwunel_core::{
 	Result,
 	debug::logging,
+	itertools::Itertools,
 	log::{Capture, Level, capture::Data},
 	ruma::{
 		CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -119,6 +120,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let replaying = register(services, "replaying-refusal").await?;
 
 	assert_replay_needs_membership(services, base, &admin, &replay_room, &replaying).await?;
+
+	let retried_room = create_room(services, base, token).await?;
+
+	assert_replay_answers_the_stored_join(services, base, &admin, &retried_room).await?;
 
 	let disabled_room = create_room(services, base, token).await?;
 	let outsider = register(services, "joining-disabled").await?;
@@ -358,6 +363,138 @@ async fn assert_replay_needs_membership(
 
 	ban(services, admin, user_id, room_id).await?;
 	assert_replay_refused(services, base, room_id, &join_event).await
+}
+
+/// A join replayed through `send_join` is answered from the stored join and the
+/// state before it.
+///
+/// Before the replay the room's state moves on, and the replayed copy gains a
+/// key its event ID does not cover, so an answer built from either one differs.
+/// A join without a recorded state is answered with the room's present state,
+/// and one stored without this server's signature gains it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_replay_answers_the_stored_join(
+	services: &Services,
+	base: &str,
+	admin: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	let user_id = register(services, "retried-join").await?;
+	let join_event = prepare(services, &user_id, room_id, MembershipState::Join).await?;
+	let retry = with_displayname(&join_event)?;
+	let first =
+		answered(services, base, Route::Join, room_id, &join_event, StatusCode::OK).await?;
+
+	set_knock_rule(services, admin, room_id).await?;
+
+	let stored = &first["event"];
+	let state = events(&first["state"]);
+	let replay = replayed(services, base, room_id, &retry, stored).await?;
+
+	assert!(!state.is_empty(), "{first}");
+	assert_eq!(events(&replay["state"]), state, "not the state before the join");
+
+	let cites_join_rule = events(&replay["auth_chain"])
+		.iter()
+		.any(|event| event.contains("m.room.join_rules"));
+
+	assert!(cites_join_rule, "the chain lacks the join rule the join cites: {replay}");
+
+	let shorteventid = services
+		.short
+		.get_shorteventid(&join_event.event_id)
+		.await?;
+
+	services.db["shorteventid_shortstatehash"].remove(&shorteventid.to_be_bytes());
+
+	let replay = replayed(services, base, room_id, &retry, stored).await?;
+
+	assert_ne!(events(&replay["state"]), state, "the join still has a recorded state");
+
+	let pdu_id = services
+		.timeline
+		.get_pdu_id(&join_event.event_id)
+		.await?;
+
+	let pdu = services
+		.timeline
+		.get_pdu_json_from_id(&pdu_id)
+		.await?;
+
+	let elsewhere = serde_json::to_vec(&redacted_elsewhere(pdu))?;
+
+	services.db["pduid_pdu"].insert(&pdu_id, elsewhere);
+
+	let replay = answered(services, base, Route::Join, room_id, &retry, StatusCode::OK).await?;
+	let ours = services.globals.server_name().as_str();
+	let signature = &stored["signatures"][ours];
+
+	for key in ["content", "hashes"] {
+		assert_eq!(replay["event"][key], stored[key], "{key} of another event: {replay}");
+	}
+
+	assert!(signature.is_object(), "{first}");
+	assert_eq!(
+		&replay["event"]["signatures"][ours], signature,
+		"not our signature of the stored join: {replay}"
+	);
+
+	Ok(())
+}
+
+/// Adds a display name to a join, leaving its hashes, signatures and ID as
+/// they were.
+///
+/// The ID covers the redacted event, and redaction drops the name.
+fn with_displayname(event: &Prepared) -> Result<Prepared> {
+	let mut pdu: Value = serde_json::from_str(event.pdu.get())?;
+
+	pdu["content"]["displayname"] = json!("Retried");
+
+	Ok(Prepared {
+		event_id: event.event_id.clone(),
+		pdu: to_raw_value(&pdu)?,
+	})
+}
+
+async fn replayed(
+	services: &Services,
+	base: &str,
+	room_id: &RoomId,
+	retry: &Prepared,
+	stored: &Value,
+) -> Result<Value> {
+	let replay = answered(services, base, Route::Join, room_id, retry, StatusCode::OK).await?;
+
+	assert_eq!(&replay["event"], stored, "the replayed copy came back");
+
+	Ok(replay)
+}
+
+/// The events of a response's list as sorted JSON text.
+///
+/// The route answers them in no fixed order.
+fn events(list: &Value) -> Vec<String> {
+	list.as_array()
+		.into_iter()
+		.flatten()
+		.map(ToString::to_string)
+		.sorted_unstable()
+		.collect()
+}
+
+/// Makes a join one that came through another resident and was then redacted.
+///
+/// It lacks this server's signature, and its content hash no longer matches,
+/// since redaction dropped its `origin`.
+fn redacted_elsewhere(mut pdu: CanonicalJsonObject) -> CanonicalJsonObject {
+	let signature = CanonicalJsonValue::String("signature".into());
+	let keys = CanonicalJsonValue::Object([("ed25519:1".into(), signature)].into());
+	let signatures = CanonicalJsonValue::Object([(DENIED_ORIGIN.into(), keys)].into());
+
+	pdu.remove("origin");
+	pdu.insert("signatures".into(), signatures);
+	pdu
 }
 
 async fn accepted(

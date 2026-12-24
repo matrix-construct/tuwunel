@@ -3,9 +3,13 @@
 //! Events are content-hashed and signed with the server's active Ed25519 key.
 //! Event-ID placement follows the selected room version's event format.
 
-use ruma::{CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, RoomVersionId};
-use tuwunel_core::{Result, err, implement};
-use tuwunel_matrix::{event::gen_event_id, room_version};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, RoomVersionId,
+	room_version_rules::RedactionRules,
+	signatures::{JsonError, add_content_hash_to_event, sign_event},
+};
+use tuwunel_core::{Error, Result, err, implement};
+use tuwunel_matrix::{event::gen_event_id, room_version::rules};
 
 /// Generates an event ID, content hash, and local signature in place.
 ///
@@ -20,7 +24,7 @@ pub fn gen_id_hash_and_sign_event(
 ) -> Result<OwnedEventId> {
 	object.remove("event_id");
 
-	if room_version::rules(room_version_id)?
+	if rules(room_version_id)?
 		.event_format
 		.require_event_id
 	{
@@ -83,24 +87,40 @@ pub fn hash_and_sign_event(
 	object: &mut CanonicalJsonObject,
 	room_version_id: &RoomVersionId,
 ) -> Result {
-	use ruma::signatures::{add_content_hash_to_event, sign_event};
+	let redaction = rules(room_version_id)?.redaction;
 
-	let server_name = &self.services.server.name;
-	let room_version_rules = room_version::rules(room_version_id)?;
+	add_content_hash_to_event(object).map_err(signing_error)?;
+	self.sign_redacted(object, &redaction)
+}
 
-	let map_err = |e: ruma::signatures::JsonError| {
-		use ruma::signatures::JsonError::PduTooLarge;
-		match e {
-			| PduTooLarge => {
-				err!(Request(TooLarge("PDU exceeds 65535 bytes")))
-			},
-			| _ => err!(Request(Unknown(warn!("Signing event failed: {e}")))),
-		}
-	};
+/// Adds a local server signature to an event object, keeping its content hash.
+///
+/// This is for an event whose ID is settled: the ID covers the hash, and a
+/// redacted event's hash can no longer be computed. The object must be in its
+/// federation form, without an `event_id` the room version omits.
+#[implement(super::Service)]
+pub fn sign_event(
+	&self,
+	object: &mut CanonicalJsonObject,
+	room_version_id: &RoomVersionId,
+) -> Result {
+	let redaction = rules(room_version_id)?.redaction;
 
-	add_content_hash_to_event(object).map_err(map_err)?;
-	sign_event(server_name.as_str(), self.keypair(), object, &room_version_rules.redaction)
-		.map_err(map_err)
+	self.sign_redacted(object, &redaction)
+}
+
+#[implement(super::Service)]
+fn sign_redacted(&self, object: &mut CanonicalJsonObject, redaction: &RedactionRules) -> Result {
+	let server_name = self.services.server.name.as_str();
+
+	sign_event(server_name, self.keypair(), object, redaction).map_err(signing_error)
+}
+
+fn signing_error(error: JsonError) -> Error {
+	match error {
+		| JsonError::PduTooLarge => err!(Request(TooLarge("PDU exceeds 65535 bytes"))),
+		| error => err!(Request(Unknown(warn!("Signing event failed: {error}")))),
+	}
 }
 
 /// Signs an arbitrary canonical JSON object with the local server key.

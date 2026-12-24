@@ -1,9 +1,16 @@
 use std::borrow::Borrow;
 
 use axum::extract::State;
-use futures::{FutureExt, StreamExt, future::join4};
+use futures::{
+	FutureExt, StreamExt,
+	future::{
+		Either::{Left, Right},
+		join, join4,
+	},
+};
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, ServerName, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
+	ServerName, UserId,
 	api::federation::membership::create_join_event,
 	events::{
 		StateEventType,
@@ -22,11 +29,17 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_matrix::{RoomVersionRules, event::gen_event_id_canonical_json, room_version};
-use tuwunel_service::Services;
+use tuwunel_matrix::{
+	RoomVersionRules,
+	event::gen_event_id_canonical_json,
+	pdu::{RawPduId, into_outgoing_federation},
+	room_version,
+};
+use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
 use super::utils::{
 	auth_chain_pdu, check_origin_field, require_known_room, state_pdu, walk_auth_chain,
+	walk_state_auth_chain,
 };
 use crate::Ruma;
 
@@ -90,8 +103,7 @@ async fn create_join_event(
 ) -> Result<create_join_event::v2::RoomState> {
 	require_known_room(services, room_id, origin).await?;
 
-	// The response carries this snapshot, taken before the join is handled; a
-	// retry gets the state now, not the state before its original join.
+	// A new join is answered from this snapshot, taken before it is handled.
 	let shortstatehash = services
 		.state
 		.get_room_shortstatehash(room_id)
@@ -152,28 +164,6 @@ async fn create_join_event(
 		.await
 		.unwrap_or_default();
 
-	// Prestart state gather here since it doesn't involve the new join event.
-	let state_ids = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.broad_filter_map(async |(ssk, event_id)| {
-			// Filter state: keep all non-member events, the joining user's
-			// member event, and hero member events. If get_statekey_from_short
-			// fails, keep the event (safe default, matching original behavior).
-			if omit_members
-				&& let Ok((kind, sk)) = services.short.get_statekey_from_short(ssk).await
-				&& kind == StateEventType::RoomMember
-				&& let Ok(user_id) = sk.as_str().try_into()
-				&& joining_user != user_id
-				&& !heroes.contains(&user_id)
-			{
-				return None;
-			}
-
-			Some(event_id)
-		})
-		.collect::<Vec<_>>();
-
 	let mutex_lock = services
 		.event_handler
 		.mutex_federation
@@ -196,8 +186,31 @@ async fn create_join_event(
 
 	drop(mutex_lock);
 
-	// Wait for state gather which the remaining operations depend on.
-	let state_ids = state_ids
+	// A retry is answered from the join it repeats, not from the copy it sent.
+	let (shortstatehash, value) = if appended {
+		(shortstatehash, value)
+	} else {
+		stored_join(services, &event_id, &pdu_id, &room_version_id, shortstatehash, value).await
+	};
+
+	let state_ids = services
+		.state_accessor
+		.state_full_ids(shortstatehash)
+		.broad_filter_map(async |(ssk, event_id)| {
+			// An event whose state key cannot be read is kept.
+			if omit_members
+				&& let Ok((kind, sk)) = services.short.get_statekey_from_short(ssk).await
+				&& kind == StateEventType::RoomMember
+				&& let Ok(user_id) = sk.as_str().try_into()
+				&& joining_user != user_id
+				&& !heroes.contains(&user_id)
+			{
+				return None;
+			}
+
+			Some(event_id)
+		})
+		.collect::<Vec<_>>()
 		.await
 		.into_iter()
 		.sorted_unstable()
@@ -207,9 +220,23 @@ async fn create_join_event(
 	let include_auth_event =
 		|event_id: &OwnedEventId| !omit_members || state_ids.binary_search(event_id).is_err();
 
-	let auth_heads = state_ids.iter().map(Borrow::borrow);
+	// A retry's walk starts from the stored join too: the state before it can lack
+	// what only the join cites.
+	let auth_chain = if appended {
+		let heads = state_ids.iter().map(Borrow::borrow);
 
-	let auth_chain = walk_auth_chain(services, room_id, &room_version_id, auth_heads)
+		Left(walk_auth_chain(services, room_id, &room_version_id, heads))
+	} else {
+		Right(walk_state_auth_chain(
+			services,
+			room_id,
+			&room_version_id,
+			&state_ids,
+			&event_id,
+		))
+	};
+
+	let auth_chain = auth_chain
 		.ready_filter(include_auth_event)
 		.broad_filter_map(async |event_id| {
 			auth_chain_pdu(services, &event_id, &room_version_id).await
@@ -393,6 +420,53 @@ async fn check_join_result(appended: bool, joined: impl Future<Output = Result<b
 	}
 
 	Ok(())
+}
+
+/// Reads the join a retry repeats: the state before it, and the event as this
+/// server stored it.
+///
+/// The event is signed again without a new content hash, since one that came
+/// through another resident lacks this server's signature. A read or signing that
+/// fails leaves the retry's own snapshot or event in its place, so the response
+/// still goes out. A backfilled join has no recorded state.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn stored_join(
+	services: &Services,
+	event_id: &EventId,
+	pdu_id: &RawPduId,
+	room_version: &RoomVersionId,
+	snapshot: ShortStateHash,
+	submitted: CanonicalJsonObject,
+) -> (ShortStateHash, CanonicalJsonObject) {
+	let before = services
+		.state
+		.pdu_shortstatehash(event_id)
+		.map(|before| before.unwrap_or(snapshot));
+
+	let stored = services
+		.timeline
+		.get_pdu_json_from_id(pdu_id)
+		.map(|stored| {
+			stored
+				.and_then(|stored| signed(services, stored, room_version))
+				.unwrap_or(submitted)
+		});
+
+	join(before, stored).await
+}
+
+fn signed(
+	services: &Services,
+	stored: CanonicalJsonObject,
+	room_version: &RoomVersionId,
+) -> Result<CanonicalJsonObject> {
+	let mut event = into_outgoing_federation(stored, room_version); // sign_event takes &mut
+
+	services
+		.server_keys
+		.sign_event(&mut event, room_version)?;
+
+	Ok(event)
 }
 
 #[cfg(test)]
