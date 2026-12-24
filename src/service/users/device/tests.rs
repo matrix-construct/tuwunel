@@ -189,6 +189,73 @@ async fn access_lookup_only_returns_access_tokens() -> Result {
 	Ok(())
 }
 
+/// A device seen again at its recorded address within the interval is not
+/// recorded again.
+///
+/// A new address is recorded at once. A recorded time ahead of the clock is
+/// replaced.
+#[tokio::test]
+async fn a_repeat_sighting_is_recorded_once_a_minute() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let user = user_id!("@member:localhost");
+	let device = device_id!("DEVICE");
+	let (same, new) = (IpAddr::from([192, 0, 2, 1]), IpAddr::from([192, 0, 2, 2]));
+	let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+	let window = now..now.saturating_add(60_000);
+	let ago = |secs: u64| Some(now.saturating_sub(secs.saturating_mul(1000)));
+	let ahead = Some(now.saturating_add(3_600_000));
+
+	open_refreshable_session(users, user, device).await?;
+	users
+		.rename_device(user, device, "Kitchen")
+		.await?;
+
+	for (stored, ip, should_record) in [
+		(ago(30), Some(same), false),
+		(ago(30), None, false),
+		(ago(30), Some(new), true),
+		(ago(120), Some(same), true),
+		(None, Some(same), true),
+		(ahead, Some(same), true),
+	] {
+		let last_seen_ts = stored
+			.map(|ts| MilliSecondsSinceUnixEpoch(ts.try_into().expect("a time in milliseconds")));
+
+		let last_seen_ip = Some(to_small_string(same));
+		let seen_before = |device| (Device { last_seen_ip, last_seen_ts, ..device }, false);
+
+		users
+			.update_device_metadata(user, device, seen_before)
+			.await?;
+
+		users
+			.update_device_last_seen(user, device, ip)
+			.await?;
+
+		let seen = users.get_device_metadata(user, device).await?;
+		let case = format!("recorded at {stored:?}, seen at {ip:?}");
+		let at = if should_record { ip.unwrap_or(same) } else { same };
+		let ts = seen
+			.last_seen_ts
+			.map(|ts| u64::from(ts.get()))
+			.expect("a last-seen time");
+
+		assert_eq!(seen.last_seen_ip, Some(to_small_string(at)), "{case}: the address");
+		assert_eq!(seen.display_name.as_deref(), Some("Kitchen"), "{case}: the name kept");
+
+		match should_record {
+			| true => assert!(window.contains(&ts), "{case}: recorded now"),
+			| false => assert_eq!(Some(ts), stored, "{case}: not recorded"),
+		}
+	}
+
+	Ok(())
+}
+
 #[test]
 fn absent_device_id_is_generated() {
 	let device_id = resolve_device_id(None);

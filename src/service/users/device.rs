@@ -65,6 +65,12 @@ pub struct NewDevice<'a> {
 	pub client_ip: Option<IpAddr>,
 }
 
+/// The least time between two records of a device seen at one address.
+///
+/// The time a device shows can lag by this much, which the specification
+/// allows "for efficiency reasons".
+const LAST_SEEN_INTERVAL: Duration = Duration::from_mins(1);
+
 /// generated device ID length
 const DEVICE_ID_LENGTH: usize = 10;
 
@@ -1207,33 +1213,53 @@ pub async fn remove_to_device_events<Until>(
 		.await;
 }
 
-/// Records when and from where a device was last seen.
+/// Records that a device was seen now, and from where.
 ///
-/// An address is kept from an earlier sighting when none is given, and the
-/// time defaults to now. The device list is not notified.
+/// An address is kept from an earlier sighting when none is given. A sighting
+/// that names no new address within `LAST_SEEN_INTERVAL` of the last one
+/// recorded is not recorded, so a device's polls neither write nor wait for its
+/// lock each time. The device list is not notified.
 #[implement(super::Service)]
 pub async fn update_device_last_seen(
 	&self,
 	user_id: &UserId,
 	device_id: &DeviceId,
 	last_seen_ip: Option<IpAddr>,
-	last_seen_ts: Option<MilliSecondsSinceUnixEpoch>,
 ) -> Result {
+	let last_seen_ip = last_seen_ip.map(to_small_string);
+	let recorded = self
+		.get_device_metadata(user_id, device_id)
+		.await?;
+
+	if recorded_lately(&recorded, last_seen_ip.as_deref()) {
+		return Ok(());
+	}
+
 	self.update_device_metadata(user_id, device_id, |device| {
-		let last_seen_ip = last_seen_ip
-			.map(to_small_string)
-			.or(device.last_seen_ip);
-
-		let last_seen_ts = last_seen_ts
-			.unwrap_or_else(MilliSecondsSinceUnixEpoch::now)
-			.into();
-
+		let last_seen_ip = last_seen_ip.or(device.last_seen_ip);
+		let last_seen_ts = Some(MilliSecondsSinceUnixEpoch::now());
 		let device = Device { last_seen_ip, last_seen_ts, ..device };
 		let notify = false;
 
 		(device, notify)
 	})
 	.await
+}
+
+/// Whether a device's record already stands for a sighting now.
+///
+/// After the clock is set back, a recorded time more than the interval ahead of
+/// it is replaced without waiting for the clock to catch up.
+fn recorded_lately(Device { last_seen_ip, last_seen_ts, .. }: &Device, ip: Option<&str>) -> bool {
+	let now = MilliSecondsSinceUnixEpoch::now();
+	let same_address = ip.is_none() || ip == last_seen_ip.as_deref();
+	let seen_lately = last_seen_ts.is_some_and(|seen| {
+		let apart = u64::from(now.get()).abs_diff(seen.get().into());
+
+		Duration::from_millis(apart) < LAST_SEEN_INTERVAL
+	});
+
+	same_address && seen_lately
 }
 
 /// Renames an existing device, notifying its device list only when the name
