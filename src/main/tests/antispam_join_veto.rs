@@ -30,7 +30,7 @@ use self::{
 	federation::send,
 	fixture::boot,
 	membership::room_path,
-	receiver::{Answer, Receivers, serve},
+	receiver::{Answer, Receivers, loopback, serve},
 	refused::refused,
 };
 
@@ -93,8 +93,7 @@ struct Ids {
 
 #[test]
 fn receivers_veto_joins_under_check_all_joins() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let stub = format!("http://{}", listener.local_addr()?);
+	let (listener, stub) = loopback()?;
 	let options = [
 		format!("antispam.g.base_url=\"{stub}/g\""),
 		"antispam.g.authorization=\"g-secret\"".to_owned(),
@@ -119,7 +118,7 @@ fn receivers_veto_joins_under_check_all_joins() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
-	let (receivers, _stub) = serve(services, listener).await?;
+	let (receivers, _stub) = serve(services, listener)?;
 
 	register(services, "alice", ALICE).await?;
 

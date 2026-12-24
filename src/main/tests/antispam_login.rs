@@ -31,7 +31,7 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	client::{PASSWORD, field, register_account},
 	fixture::boot,
-	receiver::{Answer, Receivers, serve},
+	receiver::{Answer, Receivers, loopback, serve},
 	refused::refused,
 };
 
@@ -81,8 +81,7 @@ struct Device<'a> {
 
 #[test]
 fn receivers_are_asked_before_a_login_issues_a_token() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let stub = format!("http://{}", listener.local_addr()?);
+	let (listener, stub) = loopback()?;
 	let options = [
 		format!("antispam.l.base_url=\"{stub}/l\""),
 		"antispam.l.authorization=\"l-secret\"".to_owned(),
@@ -105,7 +104,7 @@ fn receivers_are_asked_before_a_login_issues_a_token() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
-	let (receivers, _stub) = serve(services, listener).await?;
+	let (receivers, _stub) = serve(services, listener)?;
 	let bob_id = register_account(services, "bob", PASSWORD).await?;
 	let carol_id = register_account(services, "carol", PASSWORD).await?;
 	let admin_id = register_account(services, "admin", PASSWORD).await?;

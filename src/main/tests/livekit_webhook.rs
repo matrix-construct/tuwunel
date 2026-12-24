@@ -21,7 +21,6 @@ use axum::{
 	http::{StatusCode, request::Parts},
 	response::{IntoResponse, Response as AxumResponse},
 };
-use axum_server::from_tcp;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::future::join;
 use reqwest::{Method, Response};
@@ -31,7 +30,6 @@ use tokio::{
 		mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 		watch::{Receiver, Sender, channel},
 	},
-	task::JoinSet,
 	time::{sleep, timeout},
 };
 use tuwunel_core::{
@@ -48,9 +46,10 @@ use tuwunel_service::{Services, delayed_events::Event};
 
 use self::{
 	client::{Client, accepted, field, register},
-	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal},
+	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, ws_loopback},
 	fixture::boot,
 	jwt::sign,
+	plain_stub::serve,
 };
 
 mod client;
@@ -62,6 +61,9 @@ mod fixture;
 )]
 #[path = "livekit/common.rs"]
 mod common;
+
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 
 #[expect(
 	dead_code,
@@ -131,8 +133,7 @@ struct Removal {
 
 #[test]
 fn receives_webhooks() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let url = format!("ws://{}", listener.local_addr()?);
+	let (listener, url) = ws_loopback()?;
 	let options = [
 		format!(r#"livekit.url="{url}""#),
 		format!(r#"livekit.api_key="{API_KEY}""#),
@@ -148,8 +149,6 @@ fn receives_webhooks() -> Result {
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &str) -> Result {
-	listener.set_nonblocking(true)?;
-
 	let (requests, mut asked) = unbounded_channel();
 	let (removals, mut seen) = unbounded_channel();
 	let (set_presence, presence) = channel(Presence::Unknown);
@@ -157,10 +156,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &
 		.fallback(stand_in)
 		.with_state(StandIn { requests, removals, presence });
 
-	let serving = from_tcp(listener)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the stand-in when the exercise exits.
-
-	tasks.spawn_on(serving, services.server.runtime());
+	let _stand_in = serve(services, listener, app)?;
 
 	let owner_id = register(services, "lkowner", OWNER_TOKEN).await?;
 	let owner = Client { services, base, token: OWNER_TOKEN };

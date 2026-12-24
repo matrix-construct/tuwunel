@@ -9,14 +9,12 @@ use axum::{
 	http::{HeaderMap, StatusCode},
 	response::IntoResponse,
 };
-use axum_server::from_tcp;
 use reqwest::{Method, Response};
 use serde_json::Value;
 use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
 	net::TcpStream,
 	sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-	task::JoinSet,
 };
 use tuwunel_core::{
 	Result, err,
@@ -35,6 +33,7 @@ use self::{
 	bridge::Bridge,
 	client::{field, register},
 	fixture::boot,
+	plain_stub::{loopback, serve},
 };
 
 #[expect(dead_code)] // Only registration is used from the client harness.
@@ -43,6 +42,9 @@ mod fixture;
 
 #[path = "appservice/bridge.rs"]
 mod bridge;
+
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 
 const USER_TOKEN: &str = "appservice-proxy-user-access-token-0001";
 const AS_TOKEN: &str = "appservice-proxy-as-token";
@@ -93,17 +95,12 @@ fn claimed_paths_reach_the_appservice() -> Result { boot("appservice-proxy", [],
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let user_id = register(services, "proxy_user", USER_TOKEN).await?;
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let stand_in_url = format!("http://{}/", listener.local_addr()?);
-
-	listener.set_nonblocking(true)?;
+	let (listener, origin) = loopback()?;
+	let stand_in_url = format!("{origin}/");
 
 	let (tx, mut seen) = unbounded_channel();
 	let app = Router::new().fallback(stand_in).with_state(tx);
-	let stand_in = from_tcp(listener)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the stand-in when the exercise exits.
-
-	tasks.spawn_on(stand_in, services.server.runtime());
+	let _stand_in = serve(services, listener, app)?;
 
 	let probe = format!("{base}{PROBE}");
 

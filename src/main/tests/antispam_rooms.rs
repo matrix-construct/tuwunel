@@ -29,7 +29,7 @@ use self::{
 	answered::answered,
 	client::{Client, accepted, field, poll_until, register},
 	fixture::boot,
-	receiver::{Answer, Receivers, serve},
+	receiver::{Answer, Receivers, loopback, serve},
 	refused::refused,
 };
 
@@ -73,8 +73,7 @@ struct Harness<'a> {
 
 #[test]
 fn receivers_are_asked_before_rooms_are_created_named_or_published() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let stub = format!("http://{}", listener.local_addr()?);
+	let (listener, stub) = loopback()?;
 	let options = [
 		format!("antispam.c.base_url=\"{stub}/c\""),
 		"antispam.c.authorization=\"c-secret\"".to_owned(),
@@ -96,7 +95,7 @@ fn receivers_are_asked_before_rooms_are_created_named_or_published() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
-	let (receivers, _stub) = serve(services, listener).await?;
+	let (receivers, _stub) = serve(services, listener)?;
 	let alice_id = register(services, "alice", ALICE).await?;
 	let bob_id = register(services, "bob", BOB).await?;
 	let admin_id = register(services, "admin", ADMIN).await?;

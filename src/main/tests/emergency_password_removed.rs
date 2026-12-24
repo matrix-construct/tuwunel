@@ -1,14 +1,12 @@
 #![cfg(test)]
 
-use std::{future::ready, net::TcpListener, path::Path, pin::pin, sync::Arc, time::Duration};
+use std::{future::ready, path::Path, sync::Arc, time::Duration};
 
 use axum::{
 	Json, Router,
 	extract::State,
 	routing::{get, post},
 };
-use axum_server::from_tcp;
-use futures::future::select;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::{Notify, Semaphore};
 use tuwunel::Args;
@@ -24,6 +22,7 @@ use self::{
 	client::poll_until,
 	fixture::{DatabasePath, boot_at},
 	phases::{child_phase, run_phases},
+	plain_stub::{loopback, serve},
 };
 
 #[expect(
@@ -35,6 +34,8 @@ mod client;
 mod fixture;
 #[path = "fixture/phases.rs"]
 mod phases;
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 
 const EMERGENCY_PASSWORD: &str = "emergency-password-test-secret";
 const SESSION_TOKEN: &str = "emergency-password-test-access-token";
@@ -177,9 +178,9 @@ async fn open_provider_session(services: &Services) {
 /// The provider session's revocation must arrive while the password stands,
 /// and afterwards the password and the session must both be gone.
 fn removed_phase(database: &Path) -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let (listener, origin) = loopback()?;
 	let provider = Arc::new(Provider {
-		issuer: format!("http://{}", listener.local_addr()?),
+		issuer: origin,
 		revoking: Notify::new(),
 		answer: Semaphore::new(0),
 	});
@@ -194,33 +195,16 @@ fn removed_phase(database: &Path) -> Result {
 		issuer.as_str(),
 	];
 
-	listener.set_nonblocking(true)?;
-
 	boot_at(database, &[], options, async |services, _| {
-		let serve = serve_provider(listener, Arc::clone(&provider));
-		let removal = check_removal(services, &provider);
+		let app = Router::new()
+			.route(DISCOVERY_PATH, get(discover))
+			.route(REVOCATION_PATH, post(revoke))
+			.with_state(Arc::clone(&provider));
 
-		select(pin!(serve), pin!(removal))
-			.await
-			.factor_first()
-			.0
+		let _stand_in = serve(services, listener, app)?;
+
+		check_removal(services, &provider).await
 	})
-}
-
-/// Serves discovery and revocation until the test is done.
-///
-/// The server stopping first is an error, never a pass.
-async fn serve_provider(listener: TcpListener, provider: Arc<Provider>) -> Result {
-	let app = Router::new()
-		.route(DISCOVERY_PATH, get(discover))
-		.route(REVOCATION_PATH, post(revoke))
-		.with_state(provider);
-
-	from_tcp(listener)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Err!("the identity provider stand-in stopped serving")
 }
 
 async fn discover(State(provider): State<Arc<Provider>>) -> Json<JsonValue> {

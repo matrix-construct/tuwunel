@@ -4,6 +4,8 @@
 //! The derivations are computed here, apart from the server's own code, so a
 //! server deriving the wrong room or identity fails the tests.
 
+use std::net::TcpListener;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use reqwest::Response;
 use serde_json::Value;
@@ -13,7 +15,7 @@ use tuwunel_core::{
 	utils::hash::sha256::hash as sha256,
 };
 
-use super::client::field;
+use super::{client::field, plain_stub::loopback};
 
 pub(crate) const API_KEY: &str = "livekit-boot-key";
 pub(crate) const SECRET: &str = "livekit-boot-secret";
@@ -21,6 +23,17 @@ pub(crate) const SECRET: &str = "livekit-boot-secret";
 // Element Call's spelling of the call slot, which shares a room with MSC4196's.
 pub(crate) const SLOT: &str = "m.call#ROOM";
 pub(crate) const FOLDED_SLOT: &str = "m.call#room";
+
+/// Binds a stand-in's listener, returned with its `ws://` URL.
+///
+/// The server takes a LiveKit URL in that scheme and reaches the same listener
+/// over plain HTTP.
+pub(crate) fn ws_loopback() -> Result<(TcpListener, String)> {
+	let (listener, _) = loopback()?;
+	let url = format!("ws://{}", listener.local_addr()?);
+
+	Ok((listener, url))
+}
 
 pub(crate) fn claims(jwt: &str) -> Result<Value> {
 	DecodingKey::from_secret(SECRET.as_bytes())

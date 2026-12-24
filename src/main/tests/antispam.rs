@@ -42,7 +42,7 @@ use self::{
 	federation::send,
 	fixture::boot,
 	membership::room_path,
-	receiver::{Answer, Receivers, serve},
+	receiver::{Answer, Receivers, loopback, serve},
 	refused::refused,
 	sign_pdu::sign_pdu,
 };
@@ -116,8 +116,7 @@ struct Ids {
 
 #[test]
 fn receivers_are_asked_before_invites_and_joins() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let stub = format!("http://{}", listener.local_addr()?);
+	let (listener, stub) = loopback()?;
 	let options = options(&stub);
 
 	boot(
@@ -152,7 +151,7 @@ fn options(stub: &str) -> [String; 17] {
 }
 
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
-	let (receivers, _stub) = serve(services, listener).await?;
+	let (receivers, _stub) = serve(services, listener)?;
 	let alice = register(services, "alice", ALICE).await?;
 	let bob = register(services, "bob", BOB).await?;
 	let carol = register(services, "carol", CAROL).await?;

@@ -18,7 +18,6 @@ use axum::{
 	http::StatusCode,
 	response::{IntoResponse, Response as AxumResponse},
 };
-use axum_server::from_tcp;
 use futures::future::join;
 use reqwest::{Method, Response};
 use serde_json::{Map, Value, from_slice, json};
@@ -27,7 +26,6 @@ use tokio::{
 		mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 		watch::{Receiver, Sender, channel},
 	},
-	task::JoinSet,
 	time::{sleep, timeout},
 };
 use tuwunel_core::{
@@ -41,8 +39,9 @@ use tuwunel_service::{Services, delayed_events::Event};
 
 use self::{
 	client::{Client, accepted, field, register},
-	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with},
+	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with, ws_loopback},
 	fixture::boot,
+	plain_stub::serve,
 };
 
 mod client;
@@ -50,6 +49,9 @@ mod fixture;
 
 #[path = "livekit/common.rs"]
 mod common;
+
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 
 const CALLER_TOKEN: &str = "livekit-delegation-caller-token-01";
 const OTHER_TOKEN: &str = "livekit-delegation-other-token-001";
@@ -105,8 +107,7 @@ struct Seen {
 
 #[test]
 fn follows_delegated_leaves() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let url = format!("ws://{}", listener.local_addr()?);
+	let (listener, url) = ws_loopback()?;
 	let options = [
 		format!(r#"livekit.url="{url}""#),
 		format!(r#"livekit.api_key="{API_KEY}""#),
@@ -122,18 +123,13 @@ fn follows_delegated_leaves() -> Result {
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &str) -> Result {
-	listener.set_nonblocking(true)?;
-
 	let (tx, mut seen) = unbounded_channel();
 	let (answer, answers) = channel(Answer::Unknown);
 	let app = Router::new()
 		.fallback(stand_in)
 		.with_state(StandIn { seen: tx, answer: answers });
 
-	let serving = from_tcp(listener)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the stand-in when the exercise exits.
-
-	tasks.spawn_on(serving, services.server.runtime());
+	let _stand_in = serve(services, listener, app)?;
 
 	let user_id = register(services, "lkcaller", CALLER_TOKEN).await?;
 

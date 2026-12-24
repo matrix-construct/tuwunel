@@ -28,7 +28,7 @@ use self::{
 	appservice::{Bridge, register_appservice},
 	client::{Client, field, register},
 	fixture::boot,
-	receiver::{Answer, Receivers, serve},
+	receiver::{Answer, Receivers, loopback, serve},
 	refused::refused,
 };
 
@@ -71,8 +71,8 @@ struct Harness<'a> {
 
 #[test]
 fn aliases_need_membership_and_are_never_replaced() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let base_url = format!("antispam.c.base_url=\"http://{}/c\"", listener.local_addr()?);
+	let (listener, stub) = loopback()?;
+	let base_url = format!("antispam.c.base_url=\"{stub}/c\"");
 	let options = [
 		base_url.as_str(),
 		"antispam.c.authorization=\"c-secret\"",
@@ -85,7 +85,7 @@ fn aliases_need_membership_and_are_never_replaced() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Result {
-	let (receivers, _stub) = serve(services, listener).await?;
+	let (receivers, _stub) = serve(services, listener)?;
 	let admin_id = register(services, "admin", ADMIN).await?;
 	let alice_id = register(services, "alice", ALICE).await?;
 

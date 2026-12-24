@@ -8,7 +8,6 @@
 use std::{
 	collections::{BTreeMap, VecDeque},
 	future::ready,
-	io,
 	net::TcpListener,
 	sync::{
 		Arc, Mutex,
@@ -27,16 +26,17 @@ use axum::{
 	},
 	response::{IntoResponse, Response},
 };
-use axum_server::from_tcp;
 use serde_json::{Value, from_slice, json};
-use tokio::{sync::Notify, task::JoinSet};
+use tokio::sync::Notify;
 use tuwunel_core::{Err, Result, err, implement, itertools::Itertools};
 use tuwunel_service::Services;
 
+pub(crate) use self::plain_stub::loopback;
+use self::plain_stub::{Stub, serve as serve_app};
 use super::client::poll_until;
 
-/// Owns the task serving the stub; dropping it aborts the listener task.
-pub(crate) type Stub = JoinSet<io::Result<()>>;
+#[path = "../fixture/plain_stub.rs"]
+mod plain_stub;
 
 /// Values queued per receiver, oldest first.
 type Queues<T> = Mutex<BTreeMap<String, VecDeque<T>>>;
@@ -87,7 +87,7 @@ pub(crate) enum Answer {
 ///
 /// The stub answers until the caller drops the returned set.
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn serve(
+pub(crate) fn serve(
 	services: &Services,
 	listener: TcpListener,
 ) -> Result<(Arc<Receivers>, Stub)> {
@@ -103,12 +103,7 @@ pub(crate) async fn serve(
 		.fallback(answer)
 		.with_state(Arc::clone(&receivers));
 
-	listener.set_nonblocking(true)?;
-
-	let serving = from_tcp(listener)?.serve(app.into_make_service());
-	let mut stub = Stub::new(); // The set aborts the stub when the exercise exits.
-
-	stub.spawn_on(serving, services.server.runtime());
+	let stub = serve_app(services, listener, app)?;
 
 	Ok((receivers, stub))
 }

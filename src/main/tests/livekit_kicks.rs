@@ -19,7 +19,6 @@ use axum::{
 	http::{StatusCode, request::Parts},
 	response::{IntoResponse, Response as AxumResponse},
 };
-use axum_server::from_tcp;
 use futures::{
 	StreamExt, TryStreamExt,
 	future::{join, ready},
@@ -32,7 +31,6 @@ use tokio::{
 		mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 		watch::{Receiver, Sender, channel},
 	},
-	task::JoinSet,
 	time::timeout,
 };
 use tuwunel_core::{
@@ -47,8 +45,9 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, accepted, field, poll_until, register},
-	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal},
+	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, ws_loopback},
 	fixture::boot,
+	plain_stub::serve,
 };
 
 mod client;
@@ -60,6 +59,9 @@ mod fixture;
 )]
 #[path = "livekit/common.rs"]
 mod common;
+
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 
 #[path = "client/membership.rs"]
 mod membership;
@@ -125,8 +127,7 @@ struct Removal {
 
 #[test]
 fn kicks_departed_users() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let url = format!("ws://{}", listener.local_addr()?);
+	let (listener, url) = ws_loopback()?;
 	let options = [
 		format!(r#"livekit.url="{url}""#),
 		format!(r#"livekit.api_key="{API_KEY}""#),
@@ -142,8 +143,6 @@ fn kicks_departed_users() -> Result {
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &str) -> Result {
-	listener.set_nonblocking(true)?;
-
 	let (created, mut creations) = unbounded_channel();
 	let (removals, mut seen) = unbounded_channel();
 	let (creation, creation_answers) = channel(Answer::Success);
@@ -157,10 +156,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &
 
 	let app = Router::new().fallback(stand_in).with_state(state);
 
-	let serving = from_tcp(listener)?.serve(app.into_make_service());
-	let mut tasks = JoinSet::new(); // The set aborts the stand-in when the exercise exits.
-
-	tasks.spawn_on(serving, services.server.runtime());
+	let _stand_in = serve(services, listener, app)?;
 
 	register(services, "lkowner", OWNER_TOKEN).await?;
 
