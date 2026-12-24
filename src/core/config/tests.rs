@@ -38,6 +38,14 @@ use crate::{
 	utils::hash::{password, verify_password},
 };
 
+const INVALID_LIVEKIT_URLS: [&str; 5] = [
+	"livekit.example.org",
+	"https:livekit.example.org",
+	"http://livekit.example.org",
+	"https://",
+	"",
+];
+
 thread_local! {
 	static CAPTURE: RefCell<Option<Arc<Mutex<Vec<u8>>>>> = const { RefCell::new(None) };
 }
@@ -1354,15 +1362,8 @@ fn livekit_url_accepts_https_or_an_unset_option() {
 #[test]
 fn livekit_url_rejects_invalid_addresses_on_startup_and_reload() {
 	let unset = default_config();
-	let values = [
-		"livekit.example.org",
-		"https:livekit.example.org",
-		"http://livekit.example.org",
-		"https://",
-		"",
-	];
 
-	for value in values {
+	for value in INVALID_LIVEKIT_URLS {
 		let toml = format!("[global.well_known]\nlivekit_url = \"{value}\"\n");
 		let config = config_from_toml(&toml).expect("LiveKit URL config should parse");
 
@@ -1384,10 +1385,104 @@ fn rtc_transports_accept_a_livekit_entry() {
 	.expect("a livekit transport should be accepted");
 }
 
-fn check_rtc_transport(entry: &str) -> Result {
-	let toml = format!("[global.well_known]\nrtc_transports = [{entry}]\n");
+fn check_rtc_transport(entry: &str) -> Result { check_rtc_transports(entry).0 }
 
-	check_toml(&toml).0
+fn check_rtc_transports(entries: &str) -> (Result, String) {
+	let toml = format!("[global.well_known]\nrtc_transports = [{entries}]\n");
+
+	check_toml(&toml)
+}
+
+/// A LiveKit entry's keys that clients are never sent are warned about by
+/// name, without their values, which may be secrets.
+///
+/// A custom type keeps every key, so none of its keys is named.
+#[test]
+fn rtc_transports_warn_about_keys_clients_are_not_sent() {
+	const WARNING: &str = "keys that clients are never sent";
+
+	let logs = rtc_transport_logs(
+		r#"
+		{ type = "org.example.sfu", server_name = "custom.example.org", region = "eu" },
+		{ type = "livekit", livekit_service_uri = "https://misspelled.example.org" },
+		{ type = "m.livekit", url = "wss://lk.example.org", server_name = "sfu.example.org" }
+		"#,
+	);
+
+	assert_eq!(logs.matches(WARNING).count(), 2, "one warning per LiveKit entry: {logs}");
+	assert!(logs.contains("keys=livekit_service_uri"), "the misspelled key: {logs}");
+	assert!(logs.contains("keys=server_name"), "the key LiveKit entries lack: {logs}");
+
+	for value in ["misspelled.example.org", "sfu.example.org", "custom.example.org"] {
+		assert!(!logs.contains(value), "{value} is not logged: {logs}");
+	}
+
+	assert_documented_entries_lack(WARNING);
+}
+
+fn rtc_transport_logs(entries: &str) -> String {
+	let (result, logs) = check_rtc_transports(entries);
+
+	result.expect("the transports should be accepted");
+	logs
+}
+
+/// Asserts that no `rtc_transports` entry the documentation gives draws a
+/// warning.
+///
+/// Each is checked alone, so a failure names the entry that drew it.
+#[track_caller]
+fn assert_documented_entries_lack(warning: &str) {
+	let entries = [
+		r#"{ type = "livekit", url = "wss://lk.example.org" }"#,
+		r#"{ type = "m.livekit", url = "wss://lk.example.org" }"#,
+		r#"{ type = "livekit", livekit_service_url = "https://lk.example.org" }"#,
+	];
+
+	for entry in entries {
+		let logs = rtc_transport_logs(entry);
+
+		assert!(!logs.contains(warning), "{entry} is as documented: {logs}");
+	}
+}
+
+/// A LiveKit entry's token service URL that is not an absolute `https://` one
+/// with a host is warned about.
+///
+/// Both LiveKit types are checked, since each holds the URL in its own struct.
+#[test]
+fn rtc_transports_warn_about_a_service_url_that_is_not_https() {
+	const WARNING: &str = "livekit_service_url is not an absolute https:// URL";
+
+	let entries = |value: &str| {
+		let service = format!(r#"livekit_service_url = "{value}""#);
+		let legacy = format!(r#"{{ type = "livekit", {service} }}"#);
+		let current =
+			format!(r#"{{ type = "m.livekit", url = "wss://lk.example.org", {service} }}"#);
+
+		[legacy, current]
+	};
+
+	for value in INVALID_LIVEKIT_URLS {
+		let field = format!("livekit_service_url=\"{value}\"");
+
+		for entry in entries(value) {
+			let logs = rtc_transport_logs(&entry);
+
+			assert!(logs.contains(WARNING), "{entry} is warned about: {logs}");
+			assert!(logs.contains(&field), "{entry} is warned about by its URL: {logs}");
+		}
+	}
+
+	for value in ["https://lk.example.org", "Https://lk.example.org/jwt"] {
+		for entry in entries(value) {
+			let logs = rtc_transport_logs(&entry);
+
+			assert!(!logs.contains(WARNING), "{entry} is usable: {logs}");
+		}
+	}
+
+	assert_documented_entries_lack(WARNING);
 }
 
 #[test]

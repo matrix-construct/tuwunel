@@ -32,6 +32,19 @@ pub fn url_encode(s: &str) -> String {
 		})
 }
 
+/// Whether a URL is an absolute `https://` one with a host, as written.
+///
+/// Parsing alone also accepts a slashless `https:host`, which a browser
+/// resolves against the page it is on.
+#[must_use]
+pub fn is_https_url(value: &str) -> bool {
+	let has_https_prefix = value
+		.split_once("://")
+		.is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
+
+	has_https_prefix && Url::parse(value).is_ok_and(|url| url.has_host())
+}
+
 /// Whether a redirect URI is named by an entry in `allowed`.
 ///
 /// An `https` URI is named by its host, as is an `http` one to a loopback host;

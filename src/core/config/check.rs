@@ -16,7 +16,8 @@ use either::Either;
 use http::HeaderValue;
 use itertools::Itertools;
 use regex::RegexSet;
-use ruma::api::client::rtc::RtcTransport;
+use ruma::{api::client::rtc::RtcTransport, serde::JsonObject};
+use serde_json::Value as JsonValue;
 use url::Url;
 
 use super::{
@@ -30,6 +31,7 @@ use crate::{
 		string::{equals_any, is_namespaced_id, is_opaque_id},
 		sys::storage::{Filesystem, filesystem_from_path},
 		time::timepoint_from_now,
+		url::is_https_url,
 	},
 	warn,
 };
@@ -1257,19 +1259,18 @@ fn check_well_known_support_contact_validity(config: &Config) -> Result {
 }
 
 fn check_well_known_rtc_transports(config: &Config) -> Result {
-	if let Some(value) = config.well_known.livekit_url.as_deref() {
-		// Clients get the url as written, and a browser resolves a bare host or a
-		// slashless `https:host` against the client's page, sending the token there.
-		let has_https_prefix = value
-			.split_once("://")
-			.is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
-
-		if !has_https_prefix || !Url::parse(value).is_ok_and(|url| url.has_host()) {
-			return Err!(Config(
-				"well_known.livekit_url",
-				"LiveKit JWT service URL must be an absolute https:// URL with a host."
-			));
-		}
+	// Clients get the url as written, and a browser resolves a bare host or a
+	// slashless `https:host` against the client's page, sending the token there.
+	if config
+		.well_known
+		.livekit_url
+		.as_deref()
+		.is_some_and(|url| !is_https_url(url))
+	{
+		return Err!(Config(
+			"well_known.livekit_url",
+			"LiveKit JWT service URL must be an absolute https:// URL with a host."
+		));
 	}
 
 	let transports = config.rtc_transports()?;
@@ -1289,6 +1290,7 @@ fn check_well_known_rtc_transports(config: &Config) -> Result {
 	}
 
 	warn_misdirecting_transports(config, &transports);
+	warn_unusable_livekit_entries(config, &transports);
 
 	Ok(())
 }
@@ -1307,6 +1309,72 @@ fn warn_misdirecting_transports(config: &Config, transports: &[RtcTransport]) {
 				 issues its tokens, or remove it."
 			);
 		});
+}
+
+/// Warns about each `rtc_transports` entry holding what LiveKit clients cannot
+/// use: a key they are never sent, or a token service URL that misleads them.
+///
+/// The configured entries lead `transports`, in their order, so each is paired
+/// with the transport built from it.
+fn warn_unusable_livekit_entries<'a, Transports>(config: &Config, transports: Transports)
+where
+	Transports: IntoIterator<Item = &'a RtcTransport>,
+{
+	config
+		.well_known
+		.rtc_transports
+		.iter()
+		.filter_map(JsonValue::as_object)
+		.zip(transports)
+		.for_each(|(entry, transport)| {
+			warn_unserved_keys(entry, transport);
+			warn_livekit_service_url(transport);
+		});
+}
+
+/// Warns about the keys of an entry that its transport leaves out.
+///
+/// Only the names are logged: a misplaced value may be a secret.
+fn warn_unserved_keys(entry: &JsonObject, transport: &RtcTransport) {
+	let served = transport.data();
+	let keys = entry
+		.keys()
+		.filter(|&key| key != "type" && !served.contains_key(key))
+		.join(", ");
+
+	if !keys.is_empty() {
+		warn!(
+			transport_type = transport.transport_type(),
+			%keys,
+			"well_known.rtc_transports has a LiveKit entry with keys that clients are never \
+			 sent. A livekit or m.livekit entry carries only url and livekit_service_url. \
+			 Correct the spelling of each key named here, or remove it."
+		);
+	}
+}
+
+fn warn_livekit_service_url(transport: &RtcTransport) {
+	if let Some(livekit_service_url) =
+		livekit_service_url(transport).filter(|url| !is_https_url(url))
+	{
+		warn!(
+			transport_type = transport.transport_type(),
+			livekit_service_url,
+			"well_known.rtc_transports has a LiveKit entry whose livekit_service_url is not an \
+			 absolute https:// URL with a host. Clients use the value as written, and a web \
+			 client resolves one without a scheme against its own page, which then receives the \
+			 user's OpenID token. Set the full https:// URL of the service that issues tokens."
+		);
+	}
+}
+
+#[expect(deprecated)]
+fn livekit_service_url(transport: &RtcTransport) -> Option<&str> {
+	match transport {
+		| RtcTransport::LiveKit(livekit) => livekit.service_url.as_deref(),
+		| RtcTransport::LegacyLiveKit(livekit) => livekit.service_url.as_deref(),
+		| _ => None,
+	}
 }
 
 fn check_email(config: &Config) -> Result {
