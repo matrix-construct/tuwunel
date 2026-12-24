@@ -1,7 +1,10 @@
 #![cfg(test)]
 
 use serde_json::{Value, json};
-use tuwunel_core::{Result, ruma::RoomId};
+use tuwunel_core::{
+	Result,
+	ruma::{OwnedRoomId, OwnedUserId, RoomId, events::StateEventType},
+};
 use tuwunel_service::Services;
 
 use self::{
@@ -29,20 +32,30 @@ mod state;
 const TOKEN: &str = "sync-v5-required-state-test-access-token";
 const BEACON: &str = "org.matrix.msc3672.beacon_info";
 const PINNED: &str = "m.room.pinned_events";
+const MEMBER: &str = "m.room.member";
+const LOGGING_OFF: [&str; 1] = ["logging.enable=false"];
 
 #[test]
 #[tracing::instrument(level = "debug", skip_all)]
 fn configuration_changes_only_deliver_newly_required_state() -> Result {
-	boot("sync-v5-required-state", [], exercise)
+	boot("sync-v5-required-state", LOGGING_OFF, exercise)
+}
+
+/// A member event reached by a selector and lazy-loaded from the timeline is
+/// sent once, on a room's first delivery and on a later one.
+///
+/// State of another type under the member's own ID is still sent, as is the
+/// member when the timeline is empty.
+#[test]
+#[tracing::instrument(level = "debug", skip_all)]
+fn a_member_two_selectors_reach_is_sent_once() -> Result {
+	boot("sync-v5-required-member", LOGGING_OFF, exercise_member)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user = register(services, "requiredstate", TOKEN).await?;
 	let client = Client { services, base, token: TOKEN };
-	let room = client
-		.create_room(&json!({ "preset": "public_chat" }))
-		.await?;
+	let (user, room) = user_in_room(&client, "requiredstate").await?;
 
 	let beacon_id = client
 		.put_state(&room, BEACON, user.as_str(), &json!({ "live": true }))
@@ -128,6 +141,69 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let wildcard = client.sync(Some(&consumed), &opened).await?;
 
 	expect_state(&wildcard, &room, &[other_id.as_str()], "exact key widened to wildcard")
+}
+
+/// Registers a user under the client's token and creates their public room.
+///
+/// The user is its only member.
+async fn user_in_room(
+	client: &Client<'_>,
+	localpart: &str,
+) -> Result<(OwnedUserId, OwnedRoomId)> {
+	let user = register(client.services, localpart, client.token).await?;
+	let room = client
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	Ok((user, room))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn exercise_member(services: &Services, base: &str) -> Result {
+	let client = Client { services, base, token: TOKEN };
+	let (user, room) = user_in_room(&client, "requiredmember").await?;
+	let user = user.as_str();
+	let beacon_id = client
+		.put_state(&room, BEACON, user, &json!({ "live": true }))
+		.await?;
+
+	let join_id = services
+		.state_accessor
+		.room_state_get_id(&room, &StateEventType::RoomMember, user)
+		.await?;
+
+	let expected = [join_id.as_str(), beacon_id.as_str()];
+	let own = member_config("own", "$ME", 20);
+	let opens_with = async |config: &Value, context| {
+		let opened = client.sync(None, config).await?;
+
+		expect_state(&opened, &room, &expected, context).map(|()| opened)
+	};
+
+	let opened = opens_with(&own, "own member beside lazy members").await?;
+
+	opens_with(&member_config("listed", "*", 20), "every member beside lazy members").await?;
+	opens_with(&member_config("empty", "$ME", 0), "own member with an empty timeline").await?;
+
+	let renamed = json!({ "membership": "join", "displayname": "renamed" });
+	let renamed_id = client
+		.put_state(&room, MEMBER, user, &renamed)
+		.await?;
+
+	let resumed = client.sync(Some(&opened), &own).await?;
+
+	expect_state(&resumed, &room, &[renamed_id.as_str()], "changed own member")
+}
+
+fn member_config(conn_id: &str, key: &str, limit: u64) -> Value {
+	json!({
+		"conn_id": conn_id,
+		"lists": { "all": {
+			"ranges": [[0, 9]],
+			"required_state": [[MEMBER, key], [MEMBER, "$LAZY"], [BEACON, "*"]],
+			"timeline_limit": limit,
+		} },
+	})
 }
 
 fn config(room: &RoomId, limit: u64, key: &str, subscribed: bool) -> Value {

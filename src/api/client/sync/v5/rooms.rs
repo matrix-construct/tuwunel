@@ -745,9 +745,14 @@ async fn collect_required_state(
 	timeline_members.sort_unstable();
 	timeline_members.dedup();
 
-	let timeline_members = timeline_members
-		.into_iter()
-		.map(|sender| (StateEventType::RoomMember, StateKey::from_str(sender)));
+	let lazy_members = timeline_members
+		.iter()
+		.map(|&member| (StateEventType::RoomMember, StateKey::from_str(member)));
+
+	let is_lazy_member = |event_type: &StateEventType, state_key: &str| {
+		*event_type == StateEventType::RoomMember
+			&& timeline_members.binary_search(&state_key).is_ok()
+	};
 
 	let in_timeline = |event: &PduEvent| {
 		timeline_pdus
@@ -767,7 +772,7 @@ async fn collect_required_state(
 		.stream()
 		.chain(wildcard_state(services, room_id, required_state, evaluated))
 		.chain(
-			timeline_members
+			lazy_members
 				.map(|state| Ok((state, None, true)))
 				.stream(),
 		)
@@ -778,6 +783,11 @@ async fn collect_required_state(
 				| "$ME" => sender_user.as_str().into(),
 				| _ => state_key,
 			};
+
+			// A member of the timeline is always sent once, by its lazy candidate.
+			if !lazy && is_lazy_member(&event_type, &state_key) {
+				return Ok(None);
+			}
 
 			let state_mode = previous
 				.as_ref()
