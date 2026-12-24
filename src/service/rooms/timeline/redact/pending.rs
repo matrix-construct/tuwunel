@@ -12,7 +12,11 @@ use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, canonical_json::RedactedBecause,
 	room_version_rules::RedactionRules,
 };
-use tuwunel_core::{Result, debug, debug_warn, implement, smallvec::SmallVec, utils::IterStream};
+use tuwunel_core::{
+	Result, debug, debug_warn, implement,
+	smallvec::SmallVec,
+	utils::{IterStream, stream::TryWidebandExt},
+};
 use tuwunel_database::{Ignore, Interfix, Txn};
 use tuwunel_matrix::{event::Event, pdu::PduEvent};
 
@@ -73,14 +77,7 @@ pub(crate) async fn redaction_on_arrival(
 	pdu: &PduEvent,
 	json: CanonicalJsonObject,
 ) -> Result<(CanonicalJsonObject, Arrival)> {
-	let prefix = (pdu.room_id(), pdu.event_id(), Interfix);
-	let reasons: Reasons = self
-		.db
-		.pendingredactions
-		.keys_prefix(&prefix)
-		.map_ok(|(_, _, reason): (Ignore, Ignore, &EventId)| reason.to_owned())
-		.try_collect()
-		.await?;
+	let reasons = self.pending_reasons(pdu).await?;
 
 	if reasons.is_empty() {
 		return Ok((json, Arrival { reasons, redacted: None }));
@@ -92,6 +89,83 @@ pub(crate) async fn redaction_on_arrival(
 		.await?;
 
 	Ok((json, Arrival { reasons, redacted }))
+}
+
+/// An event outside the timeline with its pending redaction applied, for
+/// another event that copies its content.
+///
+/// `None` when none applies. Nothing is written, so the event still meets its
+/// pending redactions when it arrives. An arrival passes over a redaction it
+/// cannot read; here a failed read of the rows, or of any redaction they name,
+/// is an error, so the caller never takes the event for one without any.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(in super::super) async fn redacted_by_pending(
+	&self,
+	pdu: &PduEvent,
+) -> Result<Option<PduEvent>> {
+	let reasons = self.pending_reasons(pdu).await?;
+
+	if reasons.is_empty() {
+		return Ok(None);
+	}
+
+	self.first_redacted_form(pdu, &reasons)
+		.boxed() // cold arm
+		.await
+}
+
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn pending_reasons(&self, pdu: &PduEvent) -> Result<Reasons> {
+	let prefix = (pdu.room_id(), pdu.event_id(), Interfix);
+
+	self.db
+		.pendingredactions
+		.keys_prefix(&prefix)
+		.map_ok(|(_, _, reason): (Ignore, Ignore, &EventId)| reason.to_owned())
+		.try_collect()
+		.await
+}
+
+/// The event as the first of `reasons` that applies redacts it.
+///
+/// Every redaction is read before any is judged, so a failed read aborts the
+/// copy. So does a redaction the event does not take.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn first_redacted_form(
+	&self,
+	pdu: &PduEvent,
+	reasons: &[OwnedEventId],
+) -> Result<Option<PduEvent>> {
+	let reasons: Vec<_> = reasons
+		.iter()
+		.try_stream()
+		.wide_and_then(|reason| self.get_pdu(reason))
+		.try_collect()
+		.await?;
+
+	let applying = reasons
+		.into_iter()
+		.stream()
+		.filter_map(|reason| self.applying(pdu, reason));
+
+	let Some(reason) = pin!(applying).next().await else {
+		return Ok(None);
+	};
+
+	let rules = self
+		.services
+		.state
+		.get_room_version_rules(pdu.room_id())
+		.await?;
+
+	let because = redacted_because(reason.to_canonical_object());
+	let (redacted, _) =
+		redacted_event(pdu, pdu.to_canonical_object(), &rules.redaction, because)?;
+
+	Ok(Some(redacted))
 }
 
 /// The arriving event's JSON as the first of `reasons` that applies leaves it,
@@ -126,6 +200,18 @@ async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Option<PduEvent
 		.await
 		.inspect_err(|error| debug_warn!(%id, %error, "Unreadable pending redaction"))
 		.ok()?;
+
+	self.applying(target, reason).await
+}
+
+/// The pending redaction `reason` itself, when its sender may redact `target`
+/// now.
+///
+/// The federation rule judges it, against the room's current state.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn applying(&self, target: &PduEvent, reason: PduEvent) -> Option<PduEvent> {
+	let id = reason.event_id();
 
 	self.services
 		.state_accessor

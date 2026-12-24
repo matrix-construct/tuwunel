@@ -9,9 +9,10 @@ mod departure;
 mod pending;
 mod recount;
 mod refund;
+mod replaced;
 
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id};
-use serde_json::{Value as JsonValue, from_value, json, to_value};
+use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_value};
 use tuwunel_core::{
 	Result,
 	config::Figment,
@@ -23,6 +24,7 @@ use tuwunel_matrix::PduEvent;
 use super::{SignedEvent, bob, remote};
 use crate::{
 	Services,
+	rooms::timeline::Backfilled,
 	test_utils::{
 		aggregate_count, alice, failed_read, fixture, leaves, one_write, pdu_json,
 		put_member_count_rule, put_predecessor_data, readable, receive, remote_create,
@@ -663,6 +665,27 @@ fn join_rules(
 		"prev_events": [prev],
 		"auth_events": auth,
 	})
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn backfill(
+	services: &Services,
+	room: &RoomId,
+	(_, event): SignedEvent,
+) -> Result<Backfilled> {
+	let pdu = to_raw_value(&event)?;
+
+	services
+		.timeline
+		.backfill_pdu(room, remote(), pdu)
+		.await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn stored(services: &Services, event_id: &EventId) -> Result<JsonValue> {
+	let json = services.timeline.get_pdu_json(event_id).await?;
+
+	Ok(to_value(json)?)
 }
 
 /// The room's current snapshot, as its state pointer stores it.

@@ -52,6 +52,7 @@ use crate::{
 };
 
 mod policy;
+mod replaced;
 #[cfg(test)]
 mod tests;
 
@@ -794,7 +795,8 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// timestamp and ID indexes, and adds searchable message or topic content, in
 /// one write. One whose room was deleted while it was checked is skipped. A
 /// stored redaction of the event applies in that write, and a redaction of an
-/// event outside the timeline is recorded there for that event (MSC1659).
+/// event outside the timeline is recorded there for that event (MSC1659). A
+/// membership change is stored naming the membership it replaced.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -864,6 +866,9 @@ pub async fn backfill_pdu(
 	let Some(event) = self.lock_unplaced(&event_id).await? else {
 		return Ok(Backfilled::Skipped);
 	};
+
+	// Ahead of the event's own redaction, which drops what is filled here.
+	let value = self.with_replaced_member(&pdu, value).await?;
 
 	// MSC1659: newest first, a redaction usually arrives before its target.
 	let (value, arrival) = self.redaction_on_arrival(&pdu, value).await?;

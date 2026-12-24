@@ -6,10 +6,12 @@
 //! Erin, on another server, may not.
 
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, room_id, server_name, user_id};
-use serde_json::{Value as JsonValue, json, to_value, value::to_raw_value};
+use serde_json::{Value as JsonValue, json, to_value};
 use tuwunel_core::{Result, config::Figment};
 
-use super::{SignedEvent, bob, carol, created, member, message, redaction, remote};
+use super::{
+	SignedEvent, backfill, bob, carol, created, member, message, redaction, remote, stored,
+};
 use crate::{
 	Services,
 	rooms::timeline::Backfilled,
@@ -227,13 +229,6 @@ async fn a_backfilled_redaction_from_another_server_stays_refused() -> Result {
 	Ok(())
 }
 
-#[tracing::instrument(level = "debug", skip_all)]
-async fn stored(services: &Services, event_id: &EventId) -> Result<JsonValue> {
-	let json = services.timeline.get_pdu_json(event_id).await?;
-
-	Ok(to_value(json)?)
-}
-
 /// Signs `joiner`'s join after the room's public join rules, then Bob's message
 /// after that join.
 ///
@@ -281,19 +276,6 @@ async fn backfill_newest_first(
 	assert!(matches!(backfill(services, room, target).await?, Backfilled::Prepended));
 
 	Ok(())
-}
-
-async fn backfill(
-	services: &Services,
-	room: &RoomId,
-	(_, event): SignedEvent,
-) -> Result<Backfilled> {
-	let pdu = to_raw_value(&event)?;
-
-	services
-		.timeline
-		.backfill_pdu(room, remote(), pdu)
-		.await
 }
 
 fn erin() -> &'static UserId { user_id!("@erin:other.example") }
