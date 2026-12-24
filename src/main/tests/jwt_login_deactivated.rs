@@ -11,7 +11,12 @@ use futures::{StreamExt, TryStreamExt, future::join_all};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::sleep;
-use tuwunel_core::{Err, Result, err, itertools::Itertools, ruma::UserId, utils::IterStream};
+use tuwunel_core::{
+	Err, Result, err,
+	itertools::Itertools,
+	ruma::{OwnedUserId, UserId},
+	utils::IterStream,
+};
 use tuwunel_service::{
 	Services,
 	users::{LoginTokenPurpose, PASSWORD_SENTINEL},
@@ -36,6 +41,7 @@ mod jwt;
 mod login;
 
 const JWT_SECRET: &str = "jwt-login-deactivated-test-secret";
+const JWT_SECRET_BASE64: &str = "and0LWxvZ2luLWRlYWN0aXZhdGVkLXRlc3Qtc2VjcmV0";
 const PASSWORD: &str = "test-password";
 const WRONG_PASSWORD: &str = "not-the-test-password";
 const DEACTIVATED: &str = "M_USER_DEACTIVATED";
@@ -83,9 +89,12 @@ struct Grant {
 /// and authenticated password re-entry usable, without trusting forged headers.
 /// A loopback peer has no address budget, while a non-loopback address shares
 /// one budget across accounts and leaves password re-entry its own.
+///
+/// A key given in base64 is accepted under both names of its format.
 #[test]
 fn login_enforces_account_state_password_limits_and_jwt_expiry() -> Result {
 	let jwt_key = format!("jwt.key=\"{JWT_SECRET}\"");
+	let base64_key = format!("jwt.key=\"{JWT_SECRET_BASE64}\"");
 	let common = [
 		"logging.global_default=false",
 		"jwt.enable=true",
@@ -105,8 +114,43 @@ fn login_enforces_account_state_password_limits_and_jwt_expiry() -> Result {
 	// Expiry floors to whole seconds, so this lifetime leaves a slow runner a margin.
 	let expiry = ["jwt.expire_access_token=true", "authentication.access_token_ttl=5"];
 
+	for format in ["B64HMAC", "HMACB64"] {
+		let name = format!("jwt-login-{format}");
+		let key_format = format!("jwt.format=\"{format}\"");
+		let options = common
+			.into_iter()
+			.chain([base64_key.as_str(), &key_format]);
+
+		boot(&name, options, async |services, base| {
+			exercise_base64_key(services, base, format).await
+		})?;
+	}
+
 	boot("jwt-login-limits", common.into_iter().chain(limits), exercise)?;
 	boot("jwt-login-expiry", common.into_iter().chain(expiry), exercise_expiry)
+}
+
+/// A base64 key verifies a token signed with the decoded one.
+///
+/// `B64HMAC` is the documented name for the format, and `HMACB64` an older one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn exercise_base64_key(services: &Services, base: &str, format: &str) -> Result {
+	let user_id = create_account(services, "keyformat").await?;
+	let (status, body) = jwt_login(services, base, &user_id).await?;
+
+	expect_signed_in(format, status, &body)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn create_account(services: &Services, localpart: &str) -> Result<OwnedUserId> {
+	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
+
+	services
+		.users
+		.create(&user_id, Some(PASSWORD), None)
+		.await?;
+
+	Ok(user_id)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -342,12 +386,7 @@ fn answer(status: StatusCode, errcode: &str, message: &str) -> Answer {
 ///
 /// Removing the origin row leaves the account as an older database holds it.
 async fn legacy_account_signs_in(services: &Services, base: &str) -> Result {
-	let legacy = UserId::parse_with_server_name("legacy", services.globals.server_name())?;
-
-	services
-		.users
-		.create(&legacy, Some(PASSWORD), None)
-		.await?;
+	let legacy = create_account(services, "legacy").await?;
 
 	services.db["userid_origin"].remove(&legacy);
 
@@ -436,12 +475,7 @@ async fn loopback_peer_has_no_address_budget(
 	user_id: &UserId,
 ) -> Result {
 	let server_name = services.globals.server_name();
-	let untouched = UserId::parse_with_server_name("address-victim", server_name)?;
-
-	services
-		.users
-		.create(&untouched, Some(PASSWORD), None)
-		.await?;
+	let untouched = create_account(services, "address-victim").await?;
 
 	for attempt in 0..=address_burst(services) {
 		let unknown = UserId::parse_with_server_name(format!("spray-{attempt}"), server_name)?;
@@ -521,16 +555,10 @@ async fn correct_password_inside_the_burst(
 /// lasting or refreshing login leaves working, and an expired token can still
 /// log out.
 async fn exercise_expiry(services: &Services, base: &str) -> Result {
-	let server_name = services.globals.server_name();
-	let user_id = UserId::parse_with_server_name("expiring", server_name)?;
+	let user_id = create_account(services, "expiring").await?;
 	let lifetime = Some(lifetime_ms(services));
 	let expiring = Grant { lifetime, refreshable: false };
 	let refreshable = Grant { lifetime, refreshable: true };
-
-	services
-		.users
-		.create(&user_id, Some(PASSWORD), None)
-		.await?;
 
 	let password_auth = password_body(&user_id, PASSWORD);
 	let password_session = expect_login(services, base, &password_auth, LASTING).await?;
