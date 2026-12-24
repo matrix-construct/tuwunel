@@ -1,24 +1,25 @@
 #![cfg(test)]
 
-use std::iter::once;
-
 use serde_json::{Value, json, to_vec};
 use tokio::{net::TcpListener, spawn, sync::mpsc::unbounded_channel};
 use tuwunel_core::{
 	Err, Result, err,
-	ruma::{DeviceId, UserId, device_id},
+	ruma::{DeviceId, UserId, device_id, to_device::DeviceIdOrAllDevices},
 };
 use tuwunel_service::{Services, sending::EduBuf, users::DeviceListChange};
 
 use self::{
 	maintain::maintain,
 	stub::{Stub, parse, recv_txn, register, serve},
+	to_device::stored,
 };
 
 #[path = "fixture/maintain.rs"]
 mod maintain;
 #[path = "appservice/stub.rs"]
 mod stub;
+#[path = "fixture/to_device.rs"]
+mod to_device;
 
 const TO_DEVICE: &str = "de.sorunome.msc2409.to_device";
 const DEVICE_LISTS: &str = "org.matrix.msc3202.device_lists";
@@ -31,7 +32,8 @@ const FALLBACK: &str = "org.matrix.msc3202.device_unused_fallback_key_types";
 /// They cover to-device delivery (MSC4203) and the MSC3202 transaction
 /// extensions, gated on the registration opt-in. An appservice drops a
 /// transaction whose ID it has seen, so a to-device message or a typing notice
-/// repeated byte for byte goes out under an ID of its own.
+/// repeated byte for byte goes out under an ID of its own. A bridge gets the
+/// messages for a device this server does not know, though none is stored.
 #[test]
 fn appservice_e2ee_transactions() -> Result { maintain("appservice-txn", [], run_cases) }
 
@@ -103,6 +105,10 @@ async fn run_cases(services: &Services) -> Result {
 		return Err!("identical consecutive transactions shared txn id {first_txn_id}");
 	}
 
+	let rows = stored(services, &on_ghost, device).await;
+
+	assert_eq!(rows, 0, "the ghost's device does not exist here");
+
 	// So does a repeated typing notice, whose bytes hold nothing unique.
 	let typing = json!({
 		"type": "m.typing",
@@ -140,20 +146,11 @@ async fn send_to_device(
 	device: &DeviceId,
 	content: &Value,
 ) -> Result {
-	let count =
-		services
-			.users
-			.add_to_device_event(sender, target, device, "m.room.encrypted", content);
+	let device = DeviceIdOrAllDevices::DeviceId(device.to_owned());
 
 	services
 		.sending
-		.send_to_device_appservices(
-			sender,
-			target,
-			once((device, count)),
-			"m.room.encrypted",
-			content,
-		)
+		.send_to_device_local(sender, target, &device, "m.room.encrypted", content)
 		.await
 }
 

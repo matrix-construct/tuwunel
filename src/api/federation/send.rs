@@ -711,7 +711,7 @@ async fn handle_edu_direct_to_device(
 /// Qualifying accounts are active, the server user once its account exists, or
 /// an existing account claimed by an appservice namespace so its puppet events
 /// reach the bridge. Without the existence check a broad namespace would let
-/// any peer write rows for local ids nobody holds.
+/// any peer queue events to the bridge for local ids nobody holds.
 async fn to_device_deliverable(services: &Services, user_id: &UserId) -> bool {
 	services.globals.user_is_local(user_id)
 		&& ((user_id == services.globals.server_user && services.users.exists(user_id).await)

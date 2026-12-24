@@ -12,6 +12,7 @@ use tuwunel_service::{Services, users::NewDevice};
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	to_device::stored,
 };
 
 #[expect(
@@ -22,6 +23,9 @@ mod client;
 
 mod fixture;
 
+#[path = "fixture/to_device.rs"]
+mod to_device;
+
 const TOKEN: &str = "edu-size-limits-test-access-token";
 
 const MAS_SECRET: &str = "edu-size-limits-test-mas-secret";
@@ -31,7 +35,9 @@ const MAS_SECRET: &str = "edu-size-limits-test-mas-secret";
 ///
 /// A to-device message's content is capped at 64 KiB and device IDs, chosen or
 /// addressed, at 512 bytes, so no local user can make an EDU that a peer
-/// refuses and that would then ride along with every later transaction.
+/// refuses and that would then ride along with every later transaction. A
+/// message within them to a local device that does not exist is answered alike
+/// and stores nothing.
 #[test]
 fn edu_size_limits() -> Result {
 	let options = [
@@ -56,6 +62,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(send_to_device(&client, &user_id, all, 65_536).await?, ok);
 	assert_eq!(send_to_device(&client, &user_id, all, 65_537).await?, refused);
 	assert_eq!(send_to_device(&client, &user_id, &fits, 16).await?, ok);
+	assert_eq!(stored(services, &user_id, fits.as_str().into()).await, 0, "no such device yet");
 	assert_eq!(send_to_device(&client, &user_id, &too_long, 17).await?, refused);
 
 	let create = async |len: usize| {
@@ -73,6 +80,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	};
 
 	create(512).await?;
+
+	assert_eq!(send_to_device(&client, &user_id, &fits, 18).await?, ok);
+	assert_eq!(stored(services, &user_id, fits.as_str().into()).await, 1, "the device exists");
+
+	let nobody = UserId::parse(format!("@nobody:{}", user_id.server_name()))?;
+
+	assert_eq!(send_to_device(&client, &nobody, "DEVICE", 19).await?, ok);
+	assert_eq!(stored(services, &nobody, "DEVICE".into()).await, 0, "no such account");
 
 	let error = create(513)
 		.await

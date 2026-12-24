@@ -1,27 +1,41 @@
 #![cfg(test)]
 
-use futures::StreamExt;
+use futures::{
+	StreamExt, TryStreamExt,
+	future::ready,
+	stream::{iter, try_unfold},
+};
 use reqwest::Response;
 use serde_json::{Value, json};
+use tokio::{
+	net::TcpListener,
+	spawn,
+	sync::mpsc::{UnboundedReceiver, unbounded_channel},
+};
 use tuwunel_core::{
-	Result, err,
+	Error, Result, err,
 	http::{HeaderValue, Request, header::AUTHORIZATION},
+	itertools::Itertools,
 	ruma::{
 		RoomId, UserId,
 		api::{
 			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
+		device_id,
 		events::room::member::MembershipState,
+		to_device::DeviceIdOrAllDevices,
 	},
 };
-use tuwunel_service::{Services, appservice::IS_JOINED_SCOPE};
+use tuwunel_service::{Services, appservice::IS_JOINED_SCOPE, users::NewDevice};
 
 use self::{
 	bridge::Bridge,
 	client::{Client, accepted, field, register},
 	fixture::boot,
 	state_cache::membership_update,
+	stub::{Stub, parse, recv_txn, register as register_stub, serve},
+	to_device::stored,
 };
 
 mod client;
@@ -36,6 +50,15 @@ mod get;
 
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
+
+#[path = "appservice/stub.rs"]
+mod stub;
+
+#[path = "fixture/to_device.rs"]
+mod to_device;
+
+/// The transactions a stub bridge received, as their IDs and bodies.
+type Transactions = UnboundedReceiver<(String, Vec<u8>)>;
 
 const OWNER_TOKEN: &str = "appservice-is-joined-owner-token";
 const OUTSIDER_TOKEN: &str = "appservice-is-joined-outsider-token";
@@ -54,7 +77,7 @@ const STABLE_SCOPE: &str = "urn:matrix:client:rooms:is_joined";
 /// parameter. Once this server leaves, a query for a remote member
 /// still recorded as joined answers `false`. An unknown scope is ignored at
 /// load and refused at registration, and the `.*` namespace these
-/// registrations claim admits federated to-device only for existing accounts.
+/// registrations claim admits federated to-device only for devices that exist.
 #[test]
 fn scoped_appservice_queries_room_membership() -> Result {
 	let token = format!(r#"appservice.inline.as_token="{INLINE_TOKEN}""#);
@@ -159,23 +182,72 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert!(advertised, "/versions does not advertise io.element.msc4502");
 
-	federated_to_device(services, base, &owner_id).await
+	federated_to_device(services, base, &owner_id, &outsider_id).await
 }
 
-/// Deliver one federated to-device event to three local ids and count the
-/// rows each got.
+/// Deliver federated to-device events to named devices of local ids, and count
+/// the rows each got.
 ///
 /// The transaction comes from this server itself, signed with its own key as a
-/// peer would sign it. Every id matches the `.*` namespace; only the one with
-/// no account gets nothing.
-async fn federated_to_device(services: &Services, base: &str, owner_id: &UserId) -> Result {
+/// peer would sign it. Every id matches the `.*` namespace; only a device that
+/// exists gets its event, whether or not its account has a password. A device
+/// made up, removed or lost to a deactivation gets nothing, and neither does an
+/// id with no account.
+///
+/// A bridge claiming the same namespace receives the events of every account
+/// that exists, whatever its devices, and none of the id without one.
+async fn federated_to_device(
+	services: &Services,
+	base: &str,
+	owner_id: &UserId,
+	outsider_id: &UserId,
+) -> Result {
+	let users = &services.users;
 	let ours = services.globals.server_name();
 	let ghost = UserId::parse(format!("@is_joined_ghost:{ours}"))?;
 	let bot = UserId::parse(format!("@scoped_bot:{ours}"))?;
+
+	for (user_id, device_id) in [
+		(owner_id, device_id!("OWNER")),
+		(owner_id, device_id!("REMOVED")),
+		(&bot, device_id!("BOT")),
+		(outsider_id, device_id!("OUTSIDER")),
+	] {
+		let new_device = NewDevice {
+			device_id: Some(device_id),
+			..Default::default()
+		};
+
+		users.create_device(user_id, new_device).await?;
+	}
+
+	users
+		.remove_device(owner_id, device_id!("REMOVED"))
+		.await;
+
+	users.deactivate_account(outsider_id).await?;
+
+	let listener = TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	let (tx, mut rx) = unbounded_channel();
+	let stub = spawn(serve(listener, tx));
+
+	register_stub(services, &Stub {
+		id: "receiving",
+		url: &url,
+		sender_localpart: "receiving_bot",
+		users: ".*",
+		msc3202: false,
+		ephemeral: false,
+	})
+	.await?;
+
+	let event = json!({ "n": 1 });
 	let messages = json!({
-		ghost.as_str(): { "GHOST": { "n": 1 } },
-		bot.as_str(): { "BOT": { "n": 1 } },
-		owner_id.as_str(): { "OWNER": { "n": 1 } },
+		owner_id.as_str(): { "OWNER": event, "UNKNOWN": event, "REMOVED": event },
+		bot.as_str(): { "BOT": event },
+		outsider_id.as_str(): { "OUTSIDER": event },
+		ghost.as_str(): { "GHOST": event },
 	});
 
 	let edu = json!({
@@ -217,19 +289,61 @@ async fn federated_to_device(services: &Services, base: &str, owner_id: &UserId)
 
 	accepted(response).await?;
 
-	for (user_id, device_id, expected) in
-		[(&*ghost, "GHOST", 0), (&*bot, "BOT", 1), (owner_id, "OWNER", 1)]
-	{
-		let rows = services
-			.users
-			.get_to_device_events(user_id, device_id.into(), None, None)
-			.count()
-			.await;
+	for (user_id, device_id, expected) in [
+		(owner_id, "OWNER", 1),
+		(owner_id, "UNKNOWN", 0),
+		(owner_id, "REMOVED", 0),
+		(&bot, "BOT", 1),
+		(outsider_id, "OUTSIDER", 0),
+		(&ghost, "GHOST", 0),
+	] {
+		let rows = stored(services, user_id, device_id.into()).await;
 
-		assert_eq!(rows, expected, "{user_id}");
+		assert_eq!(rows, expected, "{user_id} {device_id}");
 	}
 
+	// Queued behind the transaction's events, so the bridge gets it last.
+	let last = DeviceIdOrAllDevices::DeviceId(device_id!("LAST").to_owned());
+
+	services
+		.sending
+		.send_to_device_local(owner_id, owner_id, &last, "org.example.is_joined", &event)
+		.await?;
+
+	let received = devices_until(&mut rx, "LAST").await?;
+
+	stub.abort();
+
+	assert_eq!(received, ["BOT", "OUTSIDER", "OWNER", "REMOVED", "UNKNOWN"]);
+
 	Ok(())
+}
+
+/// The devices named by the to-device events a bridge receives before the one
+/// for `last`, sorted.
+async fn devices_until(rx: &mut Transactions, last: &str) -> Result<Vec<String>> {
+	let devices: Vec<String> = try_unfold(rx, async |rx| {
+		let (_, body) = recv_txn(rx).await?;
+
+		Ok::<_, Error>(Some((named_devices(&parse(&body)?), rx)))
+	})
+	.map_ok(|devices| iter(devices).map(Ok::<_, Error>))
+	.try_flatten()
+	.try_take_while(|device| ready(Ok(device != last)))
+	.try_collect()
+	.await?;
+
+	Ok(devices.into_iter().sorted_unstable().collect())
+}
+
+fn named_devices(txn: &Value) -> Vec<String> {
+	txn["de.sorunome.msc2409.to_device"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|event| event["to_device_id"].as_str())
+		.map(ToOwned::to_owned)
+		.collect()
 }
 
 /// Register an appservice shaped like lk-jwt-service's registration.

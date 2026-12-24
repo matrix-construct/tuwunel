@@ -1110,8 +1110,12 @@ pub fn generate_refresh_token() -> String {
 	format!("{REFRESH_TOKEN_PREFIX}{}", string_array::<TOKEN_LENGTH>())
 }
 
+/// Writes a to-device event to a device's inbox and returns its count.
+///
+/// The device is not checked: a row for one that does not exist is never
+/// removed, so the sending service looks the device up first.
 #[implement(super::Service)]
-pub fn add_to_device_event(
+pub(crate) fn add_to_device_event(
 	&self,
 	sender: &UserId,
 	target_user_id: &UserId,
