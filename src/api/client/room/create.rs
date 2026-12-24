@@ -70,6 +70,10 @@ pub(crate) async fn create_room_route(
 
 	check_initial_member_content(&services, &initial_events)?;
 
+	if initial_events.iter().any(is_member_invite) {
+		invite_check(&services, body.sender_user(), None).await?;
+	}
+
 	// Figure out preset. We need it for preset specific events
 	let preset = body
 		.preset
@@ -215,7 +219,7 @@ pub(crate) async fn create_room_route(
 
 	// if inviting anyone with room creation and invite check passes
 	if (!body.invite.is_empty() || !body.invite_3pid.is_empty())
-		&& invite_check(&services, sender_user, &room_id)
+		&& invite_check(&services, sender_user, Some(&room_id))
 			.await
 			.is_ok()
 	{
@@ -1136,6 +1140,17 @@ async fn can_create_room_check(
 	}
 
 	Ok(())
+}
+
+fn is_member_invite(event: &InitialEvent) -> bool {
+	let membership = || {
+		event
+			.content
+			.get_field::<MembershipState>("membership")
+	};
+
+	event.event_type == StateEventType::RoomMember
+		&& matches!(membership(), Ok(Some(MembershipState::Invite)))
 }
 
 #[derive(Deserialize)]

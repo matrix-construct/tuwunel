@@ -618,7 +618,7 @@ async fn validate_member(
 	let invite = membership_content.membership == MembershipState::Invite;
 
 	if invite {
-		invite_check(services, sender, room_id).await?;
+		invite_check(services, sender, Some(room_id)).await?;
 	}
 
 	if invite

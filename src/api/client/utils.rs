@@ -49,15 +49,18 @@ pub(crate) fn normalize_profile_fields(mut filter: FilterDefinition) -> FilterDe
 	filter
 }
 
+/// Refuses an invite by a non-admin while the server blocks them.
+///
+/// There is no room ID yet when the invite comes with the room's creation.
 pub(crate) async fn invite_check(
 	services: &Services,
 	sender_user: &UserId,
-	room_id: &RoomId,
+	room_id: Option<&RoomId>,
 ) -> Result {
 	if services.config.rooms.invites.block_non_admin
 		&& !services.admin.user_is_admin(sender_user).await
 	{
-		warn!("{sender_user} is not an admin and attempted to send an invite to {room_id}");
+		warn!(%sender_user, ?room_id, "User is not an admin and attempted to send an invite");
 		return Err!(Request(Forbidden("Invites are not allowed on this server.")));
 	}
 
