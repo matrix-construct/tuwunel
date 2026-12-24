@@ -11,7 +11,7 @@
 
 use std::{
 	env::{current_exe, var},
-	fs::{OpenOptions, remove_dir_all},
+	fs::OpenOptions,
 	io::{Seek, SeekFrom, Write},
 	path::{Path, PathBuf},
 	process::Command,
@@ -23,7 +23,11 @@ use tuwunel::{Args, Runtime, Server, async_exec};
 use tuwunel_core::{Error, Result, err};
 use tuwunel_service::Services;
 
-use self::{admin::refused, fixture::boot_at, reply::replied};
+use self::{
+	admin::refused,
+	fixture::{DatabasePath, boot_at},
+	reply::replied,
+};
 
 #[expect(dead_code)] // Only refusals go through the shared admin assertions.
 mod admin;
@@ -58,12 +62,6 @@ const OFFLINE_RUN: [&str; 6] = [
 // Where the damage lands, inside the first data block of the family's table.
 const DAMAGE_OFFSET: u64 = 64;
 const DAMAGE: [u8; 32] = [0xA5; 32];
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 /// The offline run walks a foreign family and runs the quiescent checks.
 ///

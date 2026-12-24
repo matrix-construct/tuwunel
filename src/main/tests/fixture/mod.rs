@@ -15,7 +15,7 @@ use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::Result;
 use tuwunel_service::Services;
 
-use self::database_path::DatabasePath;
+pub(crate) use self::database_path::DatabasePath;
 use super::client::wait_until_ready;
 
 mod database_path;

@@ -2,7 +2,6 @@
 
 use std::{
 	env::{current_exe, var},
-	fs::remove_dir_all,
 	path::{Path, PathBuf},
 	process::Command,
 	sync::Arc,
@@ -29,7 +28,7 @@ use tuwunel_database::Deserialized;
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::{Services, rooms::state::RoomMutexGuard, users::SERVER_USER_KEY};
 
-use self::fixture::boot_at;
+use self::fixture::{DatabasePath, boot_at};
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
 mod client;
@@ -38,12 +37,6 @@ mod fixture;
 
 const CHILD_DATABASE_ENV: &str = "SERVER_USER_IDENTITY_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "SERVER_USER_IDENTITY_TEST_PHASE";
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 /// The identity is stamped on the first boot and compared exactly afterwards.
 ///

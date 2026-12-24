@@ -2,7 +2,6 @@
 
 use std::{
 	env::{current_exe, var},
-	fs::remove_dir_all,
 	future::ready,
 	net::TcpListener,
 	path::{Path, PathBuf},
@@ -30,7 +29,10 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, oauth::Session, users::NewDevice};
 
-use self::{client::poll_until, fixture::boot_at};
+use self::{
+	client::poll_until,
+	fixture::{DatabasePath, boot_at},
+};
 
 #[expect(
 	dead_code,
@@ -50,8 +52,6 @@ const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
 const REVOCATION_PATH: &str = "/revoke";
 const DEADLINE: Duration = Duration::from_secs(10);
 
-struct DatabasePath(PathBuf);
-
 /// Identity provider stand-in holding each revocation open until the test has
 /// read the server user's password.
 ///
@@ -65,10 +65,6 @@ struct Provider {
 
 	/// Holds revocations unanswered until the test adds a permit.
 	answer: Semaphore,
-}
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
 }
 
 /// Removing `authentication.emergency_password` undoes what setting it did: the

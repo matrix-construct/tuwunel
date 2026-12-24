@@ -22,7 +22,7 @@ mod media;
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::{fmt::Display, fs::remove_dir_all, net::SocketAddr, path::PathBuf, time::Duration};
+	use std::{fmt::Display, net::SocketAddr, path::PathBuf, time::Duration};
 
 	use futures::{StreamExt, TryStreamExt};
 	use insta::{assert_snapshot, with_settings};
@@ -42,19 +42,9 @@ mod tests {
 	use tuwunel_service::Services;
 
 	use super::{
-		fixture::boot_with,
+		fixture::{DatabasePath, boot_with},
 		media::{Answer, Ask, CORPUS, Source, asks, describe, register, row, thumbnail, upload},
 	};
-
-	/// The database directory a media test boots against.
-	///
-	/// Removed on drop rather than at the end of a test body, so a case that
-	/// panics still removes it, best effort.
-	struct DatabasePath(PathBuf);
-
-	impl Drop for DatabasePath {
-		fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-	}
 
 	const TOKEN: &str = "media-federation-harness-access-token";
 

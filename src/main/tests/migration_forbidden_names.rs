@@ -2,7 +2,6 @@
 
 use std::{
 	env::{current_exe, var},
-	fs::remove_dir_all,
 	path::{Path, PathBuf},
 	process::Command,
 	sync::{
@@ -21,7 +20,7 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
 
-use self::fixture::boot_at;
+use self::fixture::{DatabasePath, boot_at};
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
 mod client;
@@ -31,12 +30,6 @@ mod fixture;
 const CHILD_DATABASE_ENV: &str = "MIGRATION_SCAN_TEST_DATABASE";
 const CHILD_PHASE_ENV: &str = "MIGRATION_SCAN_TEST_PHASE";
 const RECORD_COUNT: usize = 4_096;
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { drop(remove_dir_all(&self.0)); }
-}
 
 /// A synchronous stop on the first matching warning leaves 4,095 matching
 /// records unvisited. Separate child processes exercise both lazy scan layers.

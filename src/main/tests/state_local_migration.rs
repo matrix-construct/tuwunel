@@ -2,7 +2,6 @@
 
 use std::{
 	env::{current_exe, var},
-	fs::remove_dir_all,
 	future::ready,
 	path::{Path, PathBuf},
 	process::Command,
@@ -18,7 +17,10 @@ use tuwunel_core::{
 use tuwunel_database::Deserialized;
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
 
-use self::{fixture::boot_at, markers::stamped};
+use self::{
+	fixture::{DatabasePath, boot_at},
+	markers::stamped,
+};
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
 mod client;
@@ -35,12 +37,6 @@ const NEW_MEMO: &[u8] = b"$new-state-local-memo";
 const SENTINEL: &[u8] = b"state_local_authoritative_sentinel";
 const AUTHORITATIVE_ROOM: &str = "!state-local-migration:tuwunel.invalid";
 const AUTHORITATIVE_STATE_HASH: u64 = 0x5A7E_10CA1;
-
-struct DatabasePath(PathBuf);
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-}
 
 #[test]
 fn migration_gates_hold_across_boots() -> Result {

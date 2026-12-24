@@ -8,14 +8,14 @@ mod fixture;
 #[cfg(test)]
 mod tests {
 
-	use std::{fs::remove_dir_all, net::SocketAddr, path::PathBuf};
+	use std::{net::SocketAddr, path::PathBuf};
 
 	use tuwunel::Args;
 	use tuwunel_admin::{fini, init};
 	use tuwunel_core::{Err, Result, err, ruma::ServerName};
 	use tuwunel_service::{Services, admin::CommandOutput};
 
-	use super::fixture::boot_with;
+	use super::fixture::{DatabasePath, boot_with};
 
 	const CERTIFICATE: &str = "../../nix/pkgs/complement/certificate.crt";
 	const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
@@ -24,12 +24,6 @@ mod tests {
 	const ORIGIN_HEADER: &str = "| origin | name | version | elapsed | fault |";
 	const PING_HEADER: &str = "| origin | elapsed | class | newest | oldest | retry | fault |";
 	const PING_RESPONDED: &str = "| responded | 1 | 100.0% |";
-
-	struct DatabasePath(PathBuf);
-
-	impl Drop for DatabasePath {
-		fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
-	}
 
 	/// Exercises wired feds queries through the local federation
 	/// listener.
