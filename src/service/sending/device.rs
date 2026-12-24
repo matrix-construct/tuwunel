@@ -1,9 +1,13 @@
 use std::iter::once;
 
 use futures::StreamExt;
-use ruma::{DeviceId, OwnedRoomId, UserId};
+use ruma::{DeviceId, OwnedDeviceId, OwnedRoomId, UserId, to_device::DeviceIdOrAllDevices};
 use serde::Serialize;
-use tuwunel_core::{Result, implement, utils::stream::BroadbandExt};
+use tuwunel_core::{
+	Result, implement,
+	smallvec::SmallVec,
+	utils::stream::{BroadbandExt, ReadyExt},
+};
 
 use super::{Destination, EduBuf, SendingEvent, Service, TAG_DEVICE_LIST_CHANGED, TAG_TO_DEVICE};
 use crate::appservice::{RegistrationInfo, receivers};
@@ -12,6 +16,13 @@ use crate::appservice::{RegistrationInfo, receivers};
 ///
 /// The count uniquifies the appservice transaction hash.
 type Delivery<'a> = (&'a DeviceId, u64);
+
+/// Recipient devices of one `AllDevices` to-device event paired with their
+/// inbox counts.
+///
+/// The IDs are owned, since the scan that lists the devices borrows each only
+/// until it advances.
+type Deliveries = SmallVec<[(OwnedDeviceId, u64); 1]>;
 
 /// Wire shape of one `de.sorunome.msc2409.to_device` entry (MSC4203).
 ///
@@ -26,6 +37,71 @@ struct AsToDeviceEvent<'a> {
 	content: &'a serde_json::Value,
 	to_user_id: &'a UserId,
 	to_device_id: &'a DeviceId,
+}
+
+/// Deliver a to-device event to one device of a local user, or to all of them.
+///
+/// Each recipient device gets the event in its inbox, and each appservice
+/// interested in the user gets a copy per device (MSC4203). The error returned
+/// is from queueing those copies; the inbox writes stand.
+#[implement(Service)]
+#[tracing::instrument(
+	skip(self, target, content),
+	level = "debug",
+	fields(
+		%target_user,
+	),
+)]
+pub async fn send_to_device_local(
+	&self,
+	sender: &UserId,
+	target_user: &UserId,
+	target: &DeviceIdOrAllDevices,
+	event_type: &str,
+	content: &serde_json::Value,
+) -> Result {
+	let users = &self.services.users;
+	let store = |device_id: &DeviceId| {
+		users.add_to_device_event(sender, target_user, device_id, event_type, content)
+	};
+
+	match target {
+		| DeviceIdOrAllDevices::DeviceId(device_id) => {
+			let count = store(device_id);
+			let delivery = once((&**device_id, count));
+
+			self.send_to_device_appservices(sender, target_user, delivery, event_type, content)
+				.await
+		},
+
+		| DeviceIdOrAllDevices::AllDevices => {
+			let interested = self
+				.services
+				.appservice
+				.is_interested_in_user(target_user)
+				.await;
+
+			let deliveries: Deliveries = users
+				.all_device_ids(target_user)
+				.map(|device_id| (device_id, store(device_id)))
+				.ready_filter_map(|(device_id, count)| {
+					interested.then(|| (device_id.to_owned(), count))
+				})
+				.collect()
+				.await;
+
+			if deliveries.is_empty() {
+				return Ok(());
+			}
+
+			let deliveries = deliveries
+				.iter()
+				.map(|(device_id, count)| (&**device_id, *count));
+
+			self.send_to_device_appservices(sender, target_user, deliveries, event_type, content)
+				.await
+		},
+	}
 }
 
 /// Queue stored to-device events for delivery to interested appservices

@@ -1,9 +1,8 @@
-use std::{collections::BTreeMap, iter::once};
+use std::collections::BTreeMap;
 
 use axum::extract::State;
-use futures::StreamExt;
 use ruma::{
-	DeviceId, OwnedDeviceId,
+	DeviceId,
 	api::{
 		client::to_device::send_event_to_device,
 		error::ErrorKind,
@@ -13,18 +12,10 @@ use ruma::{
 	serde::Raw,
 	to_device::DeviceIdOrAllDevices,
 };
-use tuwunel_core::{
-	Err, Error, Result,
-	smallvec::SmallVec,
-	utils::{ReadyExt, result::LogErr},
-};
+use tuwunel_core::{Err, Error, Result, utils::result::LogErr};
 use tuwunel_service::{sending::EduBuf, users::device::MAX_DEVICE_ID_LENGTH};
 
 use crate::RumaInline;
-
-/// Recipient devices of one `AllDevices` to-device send paired with their
-/// inbox counts.
-type Deliveries = SmallVec<[(OwnedDeviceId, u64); 1]>;
 
 /// Largest serialized content of one to-device message.
 ///
@@ -95,74 +86,18 @@ pub(crate) async fn send_event_to_device_route(
 				.deserialize_as()
 				.map_err(|_| Error::BadRequest(ErrorKind::InvalidParam, "Event is invalid"))?;
 
-			match target_device_id_maybe {
-				| DeviceIdOrAllDevices::DeviceId(target_device_id) => {
-					let count = services.users.add_to_device_event(
-						sender_user,
-						target_user_id,
-						target_device_id,
-						event_type,
-						&event,
-					);
-
-					services
-						.sending
-						.send_to_device_appservices(
-							sender_user,
-							target_user_id,
-							once((&**target_device_id, count)),
-							event_type,
-							&event,
-						)
-						.await
-						.log_err()
-						.ok();
-				},
-
-				| DeviceIdOrAllDevices::AllDevices => {
-					let interested = services
-						.appservice
-						.is_interested_in_user(target_user_id)
-						.await;
-
-					let deliveries: Deliveries = services
-						.users
-						.all_device_ids(target_user_id)
-						.map(|target_device_id| {
-							let count = services.users.add_to_device_event(
-								sender_user,
-								target_user_id,
-								target_device_id,
-								event_type,
-								&event,
-							);
-
-							(target_device_id, count)
-						})
-						.ready_filter_map(|(target_device_id, count)| {
-							interested.then(|| (target_device_id.to_owned(), count))
-						})
-						.collect()
-						.await;
-
-					if !deliveries.is_empty() {
-						services
-							.sending
-							.send_to_device_appservices(
-								sender_user,
-								target_user_id,
-								deliveries
-									.iter()
-									.map(|(device_id, count)| (&**device_id, *count)),
-								event_type,
-								&event,
-							)
-							.await
-							.log_err()
-							.ok();
-					}
-				},
-			}
+			services
+				.sending
+				.send_to_device_local(
+					sender_user,
+					target_user_id,
+					target_device_id_maybe,
+					event_type,
+					&event,
+				)
+				.await
+				.log_err()
+				.ok();
 		}
 	}
 

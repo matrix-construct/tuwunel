@@ -1,6 +1,5 @@
 use std::{
 	collections::BTreeMap,
-	iter::once,
 	net::IpAddr,
 	sync::atomic::{AtomicBool, Ordering},
 	time::{Duration, Instant},
@@ -9,8 +8,8 @@ use std::{
 use axum::extract::State;
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedDeviceId,
-	OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, ServerName, TransactionId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedEventId,
+	OwnedRoomId, OwnedUserId, RoomId, ServerName, TransactionId, UserId,
 	api::{
 		error::ErrorKind,
 		federation::transactions::{
@@ -60,10 +59,6 @@ type RoomsPdus = SmallVec<[RoomPdus; 1]>;
 type RoomPdus = (OwnedRoomId, TxnPdus);
 type TxnPdus = SmallVec<[(usize, Pdu); 1]>;
 type Pdu = (OwnedRoomId, OwnedEventId, CanonicalJsonObject);
-
-/// Recipient devices of one `AllDevices` to-device send paired with their
-/// inbox counts.
-type Deliveries = SmallVec<[(OwnedDeviceId, u64); 1]>;
 
 /// # `PUT /_matrix/federation/v1/send/{txnId}`
 ///
@@ -745,88 +740,15 @@ async fn handle_edu_direct_to_device_user<Event: Send + Sync>(
 				.ok()
 				.map(|ev| (tid, ev))
 		})
-		.for_each_concurrent(automatic_width(), |(tid, ev)| {
-			handle_edu_direct_to_device_event(services, &target_user_id, sender, tid, ev_type, ev)
-		})
-		.await;
-}
-
-async fn handle_edu_direct_to_device_event(
-	services: &Services,
-	target_user_id: &UserId,
-	sender: &UserId,
-	target_device_id_maybe: DeviceIdOrAllDevices,
-	ev_type: &str,
-	event: serde_json::Value,
-) {
-	match target_device_id_maybe {
-		| DeviceIdOrAllDevices::DeviceId(ref target_device_id) => {
-			let count = services.users.add_to_device_event(
-				sender,
-				target_user_id,
-				target_device_id,
-				ev_type,
-				&event,
-			);
-
+		.for_each_concurrent(automatic_width(), async |(target, event)| {
 			services
 				.sending
-				.send_to_device_appservices(
-					sender,
-					target_user_id,
-					once((&**target_device_id, count)),
-					ev_type,
-					&event,
-				)
+				.send_to_device_local(sender, &target_user_id, &target, ev_type, &event)
 				.await
 				.log_err()
 				.ok();
-		},
-
-		| DeviceIdOrAllDevices::AllDevices => {
-			let interested = services
-				.appservice
-				.is_interested_in_user(target_user_id)
-				.await;
-
-			let deliveries: Deliveries = services
-				.users
-				.all_device_ids(target_user_id)
-				.map(|target_device_id| {
-					let count = services.users.add_to_device_event(
-						sender,
-						target_user_id,
-						target_device_id,
-						ev_type,
-						&event,
-					);
-
-					(target_device_id, count)
-				})
-				.ready_filter_map(|(target_device_id, count)| {
-					interested.then(|| (target_device_id.to_owned(), count))
-				})
-				.collect()
-				.await;
-
-			if !deliveries.is_empty() {
-				services
-					.sending
-					.send_to_device_appservices(
-						sender,
-						target_user_id,
-						deliveries
-							.iter()
-							.map(|(device_id, count)| (&**device_id, *count)),
-						ev_type,
-						&event,
-					)
-					.await
-					.log_err()
-					.ok();
-			}
-		},
-	}
+		})
+		.await;
 }
 
 async fn handle_edu_signing_key_update(
