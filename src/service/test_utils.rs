@@ -26,6 +26,7 @@ use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
 	RoomVersionId, ServerName, UserId,
 	api::appservice::{Namespace, Namespaces, Registration, RegistrationInit},
+	event_id,
 	events::{
 		AnyStrippedStateEvent, StateEventType, TimelineEventType,
 		room::{
@@ -78,7 +79,8 @@ pub(crate) use self::{
 	crash::{Crash, crash_at_write, view},
 	faults::{Fault, failed_read},
 	federation::{
-		alice_join, member_event, public_room, public_room_created, receive, timeline_room,
+		alice_join, asked, loopback, member_event, public_room, public_room_created, receive,
+		timeline_room,
 	},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
@@ -309,6 +311,29 @@ pub(crate) fn pdu_id(count: u64) -> RawPduId {
 		count: PduCount::Normal(count),
 	}
 	.into()
+}
+
+/// Makes one member event, stored as an outlier, the whole of a room's current
+/// state.
+///
+/// The state cache is left as it was.
+pub(crate) async fn save_member_state(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	membership: &str,
+) -> Result {
+	let event_id = event_id!("$member:localhost");
+	let state_key = user_id.as_str();
+	let content = json!({ "membership": membership });
+	let pdu = pdu_json(event_id, room_id, user_id, "m.room.member", &content);
+	let pdu = with_state_key(pdu, state_key);
+	let kind = StateEventType::RoomMember;
+	let entry = store_outlier(services, &kind, state_key, event_id, pdu).await?;
+
+	save_room_state(services, room_id, Arc::new([entry].into())).await?;
+
+	Ok(())
 }
 
 /// Builds a minimal PDU as JSON for seeding storage.

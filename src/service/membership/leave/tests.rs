@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::net::TcpListener;
 
 use ruma::{
-	OwnedServerName, RoomId, UserId, event_id,
+	OwnedServerName, RoomId, UserId,
 	events::{
 		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -15,10 +15,10 @@ use tuwunel_core::{Result, config::Figment};
 
 use crate::{
 	Services,
+	federation::Classification,
 	rooms::state_cache::MembershipUpdate,
 	test_utils::{
-		Fixture, fixture, membership_update, pdu_json, save_room_state, store_outlier,
-		with_state_key,
+		asked, fixture, loopback, membership_update, save_member_state, set_membership,
 	},
 };
 
@@ -29,7 +29,7 @@ use crate::{
 /// that server's recorded failure.
 #[tokio::test]
 async fn withdrawing_a_remote_knock_asks_the_room() -> Result {
-	let Some(fixture) = loopback_fixture().await? else {
+	let Some(fixture) = fixture(loopback()).await? else {
 		return Ok(());
 	};
 
@@ -56,7 +56,7 @@ async fn withdrawing_a_remote_knock_asks_the_room() -> Result {
 /// not a knock's withdrawal through the room as well.
 #[tokio::test]
 async fn rejecting_a_remote_invite_asks_the_room() -> Result {
-	let Some(fixture) = loopback_fixture().await? else {
+	let Some(fixture) = fixture(loopback()).await? else {
 		return Ok(());
 	};
 
@@ -83,26 +83,20 @@ async fn rejecting_a_remote_invite_asks_the_room() -> Result {
 /// stored only as a summary does not replace.
 #[tokio::test]
 async fn withdrawing_a_knock_after_this_server_left_asks_the_room() -> Result {
-	let Some(fixture) = loopback_fixture().await? else {
+	let Some(fixture) = fixture(loopback()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let room_id = room_id!("!left:127.0.0.1:4");
 	let user_id = user_id!("@alice:localhost");
-	let state_key = user_id.as_str();
-	let event_id = event_id!("$leave:localhost");
-	let content = json!({ "membership": "leave" });
-	let pdu = pdu_json(event_id, room_id, user_id, "m.room.member", &content);
-	let pdu = with_state_key(pdu, state_key);
 	let member = StateEventType::RoomMember;
-	let entry = store_outlier(services, &member, state_key, event_id, pdu).await?;
 
-	save_room_state(services, room_id, Arc::new([entry].into())).await?;
+	save_member_state(services, room_id, user_id, "leave").await?;
 
 	let membership = services
 		.state_accessor
-		.room_state_get_content::<RoomMemberEventContent>(room_id, &member, state_key)
+		.room_state_get_content::<RoomMemberEventContent>(room_id, &member, user_id.as_str())
 		.await?
 		.membership;
 
@@ -122,7 +116,7 @@ async fn withdrawing_a_knock_after_this_server_left_asks_the_room() -> Result {
 /// ask.
 #[tokio::test]
 async fn withdrawing_a_knock_in_a_resident_room_stays_local() -> Result {
-	let Some(fixture) = loopback_fixture().await? else {
+	let Some(fixture) = fixture(loopback()).await? else {
 		return Ok(());
 	};
 
@@ -156,9 +150,7 @@ async fn withdrawing_a_knock_in_a_resident_room_stays_local() -> Result {
 /// event, recording the departure, its forced forget and the room's counts.
 #[tokio::test]
 async fn a_failed_remote_withdrawal_records_the_departure_and_its_forget() -> Result {
-	let config = Figment::new()
-		.merge(("network.http.ip_range_denylist", Vec::<String>::new()))
-		.merge(("rooms.forget_forced_upon_leave", true));
+	let config = loopback().merge(("rooms.forget_forced_upon_leave", true));
 
 	let Some(fixture) = fixture(config).await? else {
 		return Ok(());
@@ -212,6 +204,116 @@ async fn a_stale_resident_membership_clears_without_an_event() -> Result {
 	Ok(())
 }
 
+/// While this server is in the room, its leave passes over a server known to be
+/// down.
+///
+/// The one in backoff listens, so asking it would leave a connection waiting.
+#[tokio::test]
+async fn a_residents_leave_passes_over_a_server_in_backoff() -> Result {
+	let Some(fixture) = fixture(loopback()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!resident:localhost");
+	let user_id = user_id!("@alice:localhost");
+	let (listener, backed_off) = backed_off(services)?;
+	let member = UserId::parse(format!("@bob:{backed_off}"))?;
+
+	for joined in [user_id, &member, user_id!("@carol:127.0.0.1:2")] {
+		set_membership(services, room_id, joined, MembershipState::Join).await?;
+	}
+
+	leave_now(services, room_id, user_id).await?;
+
+	let connected = listener.accept().is_ok();
+
+	assert!(asked(services, "127.0.0.1:2").await?, "the other server was not asked");
+	assert!(!connected, "the server in backoff was asked");
+
+	Ok(())
+}
+
+/// Listens at a server this one holds in backoff, and never answers there.
+///
+/// The listener does not block, so a connection it accepts is one already made.
+fn backed_off(services: &Services) -> Result<(TcpListener, OwnedServerName)> {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let server = OwnedServerName::try_from(listener.local_addr()?.to_string())?;
+
+	listener.set_nonblocking(true)?;
+	services
+		.federation
+		.record_failure(&server, Classification::Permanent);
+
+	Ok((listener, server))
+}
+
+/// Leaves through another server although this one is in the room.
+///
+/// Deleting the room asks for this, since it would destroy a leave queued here.
+async fn leave_now(services: &Services, room_id: &RoomId, user_id: &UserId) -> Result {
+	let remote_leave_now = true;
+
+	leave_with(services, room_id, user_id, remote_leave_now).await
+}
+
+/// While this server is in the room, its leave asks the one other member's
+/// server though it is in backoff.
+///
+/// The server named by the room's ID is up but has left the room, so it could
+/// not take the leave and must not displace the one that can.
+#[tokio::test]
+async fn a_residents_leave_asks_no_server_that_left() -> Result {
+	let config = loopback().merge(("network.http.conn_timeout", 1));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!founded:127.0.0.1:2");
+	let user_id = user_id!("@alice:localhost");
+	let (listener, backed_off) = backed_off(services)?;
+	let member = UserId::parse(format!("@bob:{backed_off}"))?;
+
+	for joined in [user_id, &member] {
+		set_membership(services, room_id, joined, MembershipState::Join).await?;
+	}
+
+	leave_now(services, room_id, user_id).await?;
+
+	assert!(listener.accept().is_ok(), "the member's server was not asked");
+	assert!(!asked(services, "127.0.0.1:2").await?, "a server that left was asked");
+
+	Ok(())
+}
+
+/// Rejecting an invite asks a server in backoff as well.
+///
+/// A reachable server may know nothing of the invite, so the one in backoff may
+/// be the only one able to withdraw it.
+#[tokio::test]
+async fn rejecting_a_remote_invite_asks_a_server_in_backoff() -> Result {
+	let config = loopback().merge(("network.http.conn_timeout", 1));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!invite:127.0.0.1:2");
+	let user_id = user_id!("@alice:localhost");
+	let (listener, backed_off) = backed_off(services)?;
+	let creator = format!("@creator:{backed_off}");
+
+	pending(services, room_id, user_id, MembershipState::Invite, &creator).await?;
+	leave(services, room_id, user_id).await?;
+
+	assert!(asked(services, "127.0.0.1:2").await?, "the room's server was not asked");
+	assert!(listener.accept().is_ok(), "the inviter's server was not asked");
+
+	Ok(())
+}
+
 /// Asserts a local departure was recorded with no member event in the room's
 /// state and, under a forced forget, the room forgotten.
 ///
@@ -246,12 +348,6 @@ async fn departed_and_forgotten(
 	Ok(())
 }
 
-async fn loopback_fixture() -> Result<Option<Fixture>> {
-	let config = Figment::new().merge(("network.http.ip_range_denylist", Vec::<String>::new()));
-
-	fixture(config).await
-}
-
 /// Records a knock or an invite the way one from a remote server arrives.
 ///
 /// Only the room's summary is stored, with no room state and no change to the
@@ -282,25 +378,21 @@ async fn pending(
 }
 
 async fn leave(services: &Services, room_id: &RoomId, user_id: &UserId) -> Result {
+	let remote_leave_now = false;
+
+	leave_with(services, room_id, user_id, remote_leave_now).await
+}
+
+async fn leave_with(
+	services: &Services,
+	room_id: &RoomId,
+	user_id: &UserId,
+	remote_leave_now: bool,
+) -> Result {
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
 		.membership
-		.leave(user_id, room_id, None, false, &state_lock)
+		.leave(user_id, room_id, None, remote_leave_now, &state_lock)
 		.await
-}
-
-/// Tells whether a request to `server` failed.
-///
-/// Nothing listens at the servers these tests name, so a recorded failure is
-/// the trace a make_leave attempt leaves.
-async fn asked(services: &Services, server: &str) -> Result<bool> {
-	let server: OwnedServerName = server.try_into()?;
-
-	let failed = services
-		.federation
-		.peer_has_failures(&server)
-		.await;
-
-	Ok(failed)
 }

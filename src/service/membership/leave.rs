@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use futures::{
 	FutureExt, StreamExt, TryFutureExt,
@@ -15,8 +15,14 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Error, Result, boxed, debug_info, debug_warn, implement,
-	utils::{FutureBoolExt, future::ReadyBoolExt, millis_since_unix_epoch},
+	Err, Error, Result, boxed, debug_info, debug_warn,
+	either::{Left, Right},
+	implement,
+	utils::{
+		FutureBoolExt, ReadyExt,
+		future::{ReadyBoolExt, within},
+		millis_since_unix_epoch,
+	},
 	warn,
 };
 use tuwunel_matrix::{
@@ -26,14 +32,25 @@ use tuwunel_matrix::{
 };
 
 use super::{Service, checked_answer};
-use crate::rooms::{state_cache::MembershipUpdate, timeline::RoomMutexGuard};
+use crate::{
+	federation::{Candidates, WhenAllBackedOff},
+	rooms::{state_cache::MembershipUpdate, timeline::RoomMutexGuard},
+};
+
+/// How long the room's other servers have to take a leave from this server while
+/// it is in the room itself.
+///
+/// They are asked one at a time while the caller holds the room's state lock and
+/// a client waits, and each unresponsive one costs a timeout.
+const RESIDENT_LEAVE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Leaves a room for a local user, or withdraws the user's invite or knock.
 ///
 /// When `remote_leave_now` is set, or this server is not in the room and the
 /// user has a knock or no member event readable from its state, a resident
 /// server is asked to make the leave, best effort, and the membership is then
-/// cleared here. Otherwise the leave is handled locally.
+/// cleared here. Otherwise the leave is handled locally. While this server is
+/// in the room, the asking ends within `RESIDENT_LEAVE_LIMIT`.
 #[implement(Service)]
 // cross-crate codegen firewall
 #[boxed]
@@ -72,11 +89,11 @@ pub async fn leave<'a>(
 		)
 		.await;
 
-	let not_resident = self
+	let resident = self
 		.services
 		.state_cache
 		.server_in_room(self.services.globals.server_name(), room_id)
-		.is_false();
+		.await;
 
 	// A remote knock stores only its summary, so room state never shows it.
 	let knocked = self
@@ -86,8 +103,8 @@ pub async fn leave<'a>(
 
 	let no_local_membership = ready(member_event.is_err()).or(knocked);
 
-	if remote_leave_now || not_resident.and(no_local_membership).await {
-		self.leave_via_remote(user_id, room_id, reason, leave_content)
+	if remote_leave_now || (!resident && no_local_membership.await) {
+		self.leave_via_remote(user_id, room_id, reason, leave_content, resident)
 			.await
 	} else {
 		self.leave_locally(user_id, room_id, reason, leave_content, member_event, state_lock)
@@ -102,6 +119,7 @@ async fn leave_via_remote(
 	room_id: &RoomId,
 	reason: Option<String>,
 	leave_content: RoomMemberEventContent,
+	resident: bool,
 ) -> Result {
 	let is_banned = self.services.metadata.is_banned(room_id);
 	let is_disabled = self.services.metadata.is_disabled(room_id);
@@ -112,7 +130,16 @@ async fn leave_via_remote(
 			.await;
 	}
 
-	if let Err(e) = self.remote_leave(user_id, room_id, reason).await {
+	let handshake = self.remote_leave(user_id, room_id, reason, resident);
+	let left = if resident {
+		within(RESIDENT_LEAVE_LIMIT, handshake, "no server took the leave in time")
+			.map(Result::flatten)
+			.await
+	} else {
+		handshake.await
+	};
+
+	if let Err(e) = left {
 		warn!(%user_id, "Failed to leave room {room_id} remotely: {e}");
 	}
 
@@ -268,6 +295,11 @@ async fn clear_local_leave(
 		.await
 }
 
+/// Leaves through the first remote server that accepts the request.
+///
+/// While this server is in the room, the room's other servers are asked, each of
+/// which can take the leave. Otherwise every server that might withdraw the
+/// invite or the knock is asked.
 #[implement(Service)]
 #[tracing::instrument(name = "remote", level = "debug", skip_all)]
 async fn remote_leave(
@@ -275,71 +307,18 @@ async fn remote_leave(
 	user_id: &UserId,
 	room_id: &RoomId,
 	reason: Option<String>,
+	resident: bool,
 ) -> Result {
-	let invite_servers = self
-		.services
-		.state_cache
-		.servers_invite_via(room_id);
-
-	let room_servers = self
-		.services
-		.state_cache
-		.room_servers(room_id)
-		.map(ToOwned::to_owned);
-
-	let servers = invite_servers
-		.chain(room_servers)
-		.collect::<HashSet<OwnedServerName>>();
-
-	let invite_state = self
-		.services
-		.state_cache
-		.invite_state(user_id, room_id);
-
-	let (servers, invite_state) = join(servers, invite_state).await;
-
-	let (state, is_knock) = match invite_state {
-		| Ok(state) => (state, false),
-		| _ =>
-			self.services
-				.state_cache
-				.knock_state(user_id, room_id)
-				.map(Result::unwrap_or_default)
-				.map(|state| (state, true))
-				.await,
+	let servers = if resident {
+		Left(self.resident_servers(room_id).await)
+	} else {
+		Right(self.withdrawal_servers(user_id, room_id).await)
 	};
-
-	let extend_servers = |mut servers: HashSet<OwnedServerName>| {
-		servers.extend(
-			state
-				.iter()
-				.filter_map(|event| event.get_field("sender").ok().flatten())
-				.filter_map(|sender: &str| UserId::parse(sender).ok())
-				.filter(|sender| !is_knock || !self.services.globals.user_is_local(sender))
-				.map(|sender| sender.server_name().to_owned()),
-		);
-
-		servers.insert(user_id.server_name().to_owned());
-		if let Some(room_id_server_name) = room_id.server_name() {
-			servers.insert(room_id_server_name.to_owned());
-		}
-
-		servers
-	};
-
-	let servers = extend_servers(servers);
-
-	drop(state);
-
-	debug_info!("servers in remote_leave_room: {servers:?}");
 
 	let mut made_leave =
 		Err!(BadServerResponse("No remote server available to assist in leaving {room_id}."));
 
-	for remote_server in servers
-		.into_iter()
-		.filter(|server| !self.services.globals.server_is_ours(server))
-	{
+	for remote_server in servers {
 		let make_leave_response = self
 			.services
 			.federation
@@ -415,6 +394,98 @@ async fn remote_leave(
 		.await?;
 
 	Ok(())
+}
+
+/// The room's other servers, those known to be reachable first.
+///
+/// One in backoff is passed over while others remain. A server that has left the
+/// room is never among them, even the one its ID names: it could not take the
+/// leave, and being reachable it would displace a member in backoff.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn resident_servers(&self, room_id: &RoomId) -> impl Iterator<Item = OwnedServerName> {
+	let servers: Candidates = self
+		.services
+		.state_cache
+		.room_servers(room_id)
+		.ready_filter(|server| !self.services.globals.server_is_ours(server))
+		.map(ToOwned::to_owned)
+		.collect()
+		.await;
+
+	self.services
+		.federation
+		.rank_candidates(servers, WhenAllBackedOff::Attempt)
+		.await
+		.into_iter()
+}
+
+/// Every other server that may be able to withdraw the user's invite or knock.
+///
+/// Only one may know of it, so none is passed over, one in backoff included.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn withdrawal_servers(
+	&self,
+	user_id: &UserId,
+	room_id: &RoomId,
+) -> impl Iterator<Item = OwnedServerName> {
+	let invite_servers = self
+		.services
+		.state_cache
+		.servers_invite_via(room_id);
+
+	let room_servers = self
+		.services
+		.state_cache
+		.room_servers(room_id)
+		.map(ToOwned::to_owned);
+
+	let servers = invite_servers.chain(room_servers).collect();
+
+	let invite_state = self
+		.services
+		.state_cache
+		.invite_state(user_id, room_id);
+
+	let (servers, invite_state) = join(servers, invite_state).await;
+
+	let (state, is_knock) = match invite_state {
+		| Ok(state) => (state, false),
+		| _ =>
+			self.services
+				.state_cache
+				.knock_state(user_id, room_id)
+				.map(Result::unwrap_or_default)
+				.map(|state| (state, true))
+				.await,
+	};
+
+	let extend_servers = |mut servers: HashSet<OwnedServerName>| {
+		servers.extend(
+			state
+				.iter()
+				.filter_map(|event| event.get_field("sender").ok().flatten())
+				.filter_map(|sender: &str| UserId::parse(sender).ok())
+				.filter(|sender| !is_knock || !self.services.globals.user_is_local(sender))
+				.map(|sender| sender.server_name().to_owned()),
+		);
+
+		servers.insert(user_id.server_name().to_owned());
+		if let Some(room_id_server_name) = room_id.server_name() {
+			servers.insert(room_id_server_name.to_owned());
+		}
+
+		servers
+	};
+
+	let servers = extend_servers(servers);
+
+	debug_info!(?servers, "Servers to ask for the withdrawal.");
+
+	servers
+		.into_iter()
+		.filter(|server| !self.services.globals.server_is_ours(server))
 }
 
 /// Membership states permitted to transition to `Leave` via a self-leave PDU.

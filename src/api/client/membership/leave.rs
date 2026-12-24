@@ -27,17 +27,17 @@ pub(crate) async fn leave_room_route(
 		return Err!(Request(CannotLeaveServerNoticeRoom("You cannot reject this invite")));
 	}
 
-	services
-		.membership
-		.leave(sender, &body.room_id, body.reason, false, &state_lock)
-		.await?;
-
 	if services.config.rooms.delete_after_leave {
 		services
 			.delete
-			.delete_if_empty_local(&body.room_id, state_lock)
+			.leave_and_delete_if_last(sender, &body.room_id, body.reason, state_lock)
 			.boxed() // cold arm
-			.await;
+			.await?;
+	} else {
+		services
+			.membership
+			.leave(sender, &body.room_id, body.reason, false, &state_lock)
+			.await?;
 	}
 
 	Ok(Response {})

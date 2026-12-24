@@ -242,9 +242,10 @@ pub async fn delete_room(&self, room_id: &RoomId) -> Result {
 /// Runs a room's outstanding records of a handoff `effect` ahead of its purge,
 /// as the runner would, each under its event's lock after its recheck.
 ///
-/// The room's final events, its last leave among them, get their queue rows
-/// before the purge begins; a sender reaching a row after the purge deleted
-/// its event drops it. Every producer has finished under the state lock the
+/// The room's final events get their queue rows before the purge begins, the
+/// last leave among them when it was made here rather than through another
+/// server; a sender reaching a row after the purge deleted its event drops
+/// it. Every producer has finished under the state lock the
 /// caller holds, so each record's count has retired. A run that fails parks
 /// its record, as an appservice one does before the registry has loaded, and
 /// a failed read ends the handoff; the sweep that follows deletes what is left

@@ -9,7 +9,7 @@ use std::{iter::once, sync::Arc, time::Duration};
 use futures::FutureExt;
 use ruma::{OwnedEventId, RoomId, RoomVersionId, ServerName, UserId};
 use serde_json::{Value as JsonValue, from_value, json};
-use tuwunel_core::{Result, utils::future::within};
+use tuwunel_core::{Result, config::Figment, utils::future::within};
 use tuwunel_matrix::{PduEvent, RawPduId, room_version::rules as room_version_rules};
 
 use super::{StateEvent, alice, room_created, save_room_state, signed, state_event};
@@ -76,6 +76,28 @@ where
 	}
 	.boxed()
 	.await
+}
+
+/// A configuration under which this server may contact loopback addresses.
+///
+/// It empties the denylist, so every other address is open to it too.
+pub(crate) fn loopback() -> Figment {
+	Figment::new().merge(("network.http.ip_range_denylist", Vec::<String>::new()))
+}
+
+/// Tells whether a request to `server` failed.
+///
+/// Tests name servers nothing listens at, so a recorded failure is the trace an
+/// attempt to contact one leaves.
+pub(crate) async fn asked(services: &Services, server: &str) -> Result<bool> {
+	let server: &ServerName = server.try_into()?;
+
+	let failed = services
+		.federation
+		.peer_has_failures(server)
+		.await;
+
+	Ok(failed)
 }
 
 /// Hands a timeline event to the federation receive path as another server's
