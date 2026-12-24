@@ -289,6 +289,10 @@ A used token sent again outside the grace window removes the device when
 request and leaves the device in place. You may prefer that if you use
 another OAuth client.
 
+Tuwunel remembers only one used token for each device, the most recent. It
+rejects any older token as unknown and leaves the device in place, whether
+`refresh_token_reuse_revoke` is `true` or `false`.
+
 Two requests can also try to refresh the same token at the same time. The
 request that loses that race can be rejected without revoking the device, even
 when `refresh_token_reuse_grace` is `0`.

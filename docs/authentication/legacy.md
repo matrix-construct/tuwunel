@@ -265,14 +265,26 @@ Table exhaustion logs a warning.
 
 ## Emergency password
 
-The emergency password lets you log in to the server bot account
-(`@conduit:<server_name>`) when normal access is unavailable — for example,
-if you have lost access to your admin room.
+If you can no longer use your admin room, the emergency password lets you log
+in to the server bot account. By default that account is
+`@conduit:<server_name>`.
+
+Add this line under `[global]` in your configuration file, with a long password
+you choose. Then restart the server, log in to the account from a web client
+with that password, and invite yourself back to the admin room.
 
 ```toml
-emergency_password = "F670$2CP@Hw8mG7RY1$%!#Ic7YA"
+emergency_password = "<a long password you generate>"
 ```
 
-Remove this option and restart the server once you have regained access — all
-sessions for the bot account are logged out when it is unset. See the
-[troubleshooting guide](../troubleshooting.md) for other recovery methods.
+Tuwunel does not start if the value is empty, is `*`, or is the example password
+shown in `tuwunel-example.toml`. While LDAP is enabled, Tuwunel ignores this
+option and logs a warning.
+
+> [!IMPORTANT]
+> Once you have regained access, remove this option and restart the server. The
+> restart logs out every session of the bot account. A configuration reload does
+> not.
+
+See the [troubleshooting guide](../troubleshooting.md) for other recovery
+methods.

@@ -47,10 +47,14 @@ needed for your web server.
 ## Things to know before getting started
 
 **Pick the right binary.** Prebuilt binaries for `x86_64` come in `-v1-`, `-v2-`,
-and `-v3-` variants, each built for a different CPU level. Running the wrong one
-produces an `Illegal Instruction` crash. The generic guide includes a command to
-check which variant your CPU supports. We recommend `-v2-` or better for
-RocksDB's CRC32 performance.
+and `-v3-` variants, each built for a different CPU level. A higher number needs
+a newer CPU. Before you download, check which variants your CPU supports with the
+command in the [generic guide](deploying/generic.md). We recommend `-v2-` or
+better for RocksDB's CRC32 performance.
+
+If the variant is too new for your CPU, Tuwunel stops at startup. You see an
+error that names the missing instructions, or an `Illegal Instruction` crash.
+Download a lower-numbered variant.
 
 **Debian and Ubuntu have an `apt` repository.** Follow the
 [Debian guide](deploying/debian.md) to add it, then install Tuwunel with
