@@ -18,8 +18,14 @@ pub(crate) trait Service: Any + Send + Sync {
 	where
 		Self: Sized;
 
-	/// Implement the service's worker loop. The service manager spawns a
-	/// task and calls this function after all services have been built.
+	/// Implement the service's worker loop.
+	///
+	/// The service manager spawns a task and calls this function after all
+	/// services have been built.
+	///
+	/// A worker that panics is restarted after a delay. One that returns an
+	/// error is logged and stays ended until the next start. Neither affects
+	/// the workers of other services.
 	async fn worker(self: Arc<Self>) -> Result { Ok(()) }
 
 	/// Interrupt the service. This is sent to initiate a graceful shutdown.

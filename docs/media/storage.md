@@ -43,10 +43,10 @@ startup_check = true
 
 | Field | Default | Description |
 |---|---|---|
-| `base_path` | required | Absolute path to the storage directory. |
-| `create_if_missing` | `false` | Create the directory if it does not exist. Disabled by default to surface misconfiguration rather than silently creating a wrong path. |
+| `base_path` | required | Absolute path to the storage directory. The directory must exist, or Tuwunel does not start, unless `create_if_missing` is `true`. |
+| `create_if_missing` | `false` | Create the directory if it does not exist. It is off by default so that a mistyped path stops startup instead of creating a new directory in the wrong place. |
 | `delete_empty_directories` | `true` | Remove directories that become empty after a file is deleted. |
-| `startup_check` | `true` | Verify the directory is accessible at startup. If it fails, the server logs an error and keeps running, then exits with status 1 when stopped, unless the failure coincides with shutdown. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
+| `startup_check` | `true` | Check at startup that the directory is accessible. A passing check logs `Connected to storage provider`. A failing check logs `Failed to connect to storage provider`, and the server keeps running. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
 ### S3 and S3-compatible storage
 
@@ -86,7 +86,7 @@ secret    = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 | `use_bucket_key` | none | Enable S3 Bucket Keys for KMS encryption. Should match the bucket setting. |
 | `use_vhost_request` | none | Turn virtual-hosted-style requests on or off. A virtual-hosted AWS `url` (`https://<bucket>.s3.<region>.amazonaws.com`) turns them on regardless. |
 | `use_https` | `true` | Require HTTPS. Set `false` only for local development with HTTP-only test endpoints. |
-| `startup_check` | `true` | Ping the bucket at startup to confirm connectivity. If it fails, the server logs an error and keeps running, then exits with status 1 when stopped, unless the failure coincides with shutdown. Set `false` if the provider may be unavailable during startup. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
+| `startup_check` | `true` | Contact the bucket at startup to check the connection. A passing check logs `Connected to storage provider`. A failing check logs `Failed to connect to storage provider`, and the server keeps running. Set `false` if the provider may be unavailable during startup. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
 ### Google Cloud Storage
 
@@ -128,18 +128,17 @@ not be applied as a prefix.
 | `bucket` | None | Bucket name. Required; an unset bucket disables the provider. |
 | `base_path` | None | Object prefix within the bucket. Alias: `path`. |
 | `service_account_path` | None | Path to a service account key file. Leave unset to use the environment, which on GCE/GKE ends at the metadata server, the keyless and recommended configuration. |
-| `application_credentials_path` | None | Path to an application default credentials file. Only service-account and authorized-user documents are recognised. |
+| `application_credentials_path` | None | Path to an application default credentials file. Only service-account and authorized-user documents are recognized. |
 | `multipart_threshold` | 100 MiB | Upload size above which multipart upload is used. |
 | `multipart_part_size` | 10 MiB | Size of each part within a multipart upload. |
-| `startup_check` | true | Ping the provider at startup. If it fails, the server logs an error and keeps running, then exits with status 1 when stopped, unless the failure coincides with shutdown. The probe is a listing operation, so it requires `storage.objects.list`, passes on an empty bucket, and proves neither write nor delete. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
+| `startup_check` | true | Contact the provider at startup. A passing check logs `Connected to storage provider`. A failing check logs `Failed to connect to storage provider`, and the server keeps running. The check lists the bucket, so it requires `storage.objects.list`, passes on an empty bucket, and proves neither write nor delete. Skipped in maintenance mode (`--maintenance` or `--read-only`). |
 
-Credential file settings are applied to the environment-derived builder. Do not
-combine `service_account_path` with `GOOGLE_SERVICE_ACCOUNT_KEY`; the underlying
-client rejects simultaneous service-account path and inline-key credentials.
-Environment service-account credentials take priority over
+Do not combine `service_account_path` with `GOOGLE_SERVICE_ACCOUNT_KEY`. The
+storage client rejects a service account key file and an inline key together.
+Service account credentials from the environment take priority over
 `application_credentials_path`.
 
-Media redirects (`media_allow_redirect`) work without a key as well: with no
+Media redirects (`media_allow_redirect`) also work without a key. With no
 private key configured, signing goes through the IAM `signBlob` API, where
 Google holds the key. That path additionally needs the IAM Service Account
 Credentials API enabled and `iam.serviceAccounts.signBlob` on the service

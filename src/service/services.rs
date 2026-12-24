@@ -291,16 +291,6 @@ pub(crate) async fn interrupt(&self) {
 }
 
 #[implement(Services)]
-pub async fn poll(&self) -> Result {
-	if let Some(manager) = self.manager.lock().await.as_ref() {
-		trace!("Polling service manager...");
-		return manager.poll().await;
-	}
-
-	Ok(())
-}
-
-#[implement(Services)]
 pub async fn clear_cache(&self) {
 	// Uncorked, every per-key delete in a database-backed cache flushes the
 	// write-ahead log; the rows are reconstructible, so no fsync is owed.

@@ -2255,9 +2255,8 @@ pub struct StorageProviderLocal {
 	/// local directory.
 	///
 	/// The check runs in the background while the server starts. If it fails,
-	/// the server logs an error and keeps running, then exits with status 1
-	/// when stopped, unless the failure coincides with shutdown. Checks are
-	/// skipped in maintenance mode (`--maintenance` or `--read-only`).
+	/// the server logs an error and keeps running. Checks are skipped in
+	/// maintenance mode (`--maintenance` or `--read-only`).
 	///
 	/// default: true
 	#[serde(default = "true_fn")]
@@ -2425,9 +2424,8 @@ pub struct StorageProviderS3 {
 	/// provider.
 	///
 	/// The check runs in the background while the server starts. If it fails,
-	/// the server logs an error and keeps running, then exits with status 1
-	/// when stopped, unless the failure coincides with shutdown. With the check
-	/// disabled, a provider error surfaces only when an operation hits it.
+	/// the server logs an error and keeps running. With the check disabled, a
+	/// provider error surfaces only when an operation hits it.
 	///
 	/// Only set this to false if you expect a provider to be down at startup or
 	/// for development/testing purposes. Checks are skipped in maintenance mode
@@ -2531,9 +2529,8 @@ pub struct StorageProviderGcs {
 	/// provider.
 	///
 	/// The check runs in the background while the server starts. If it fails,
-	/// the server logs an error and keeps running, then exits with status 1
-	/// when stopped, unless the failure coincides with shutdown. With the check
-	/// disabled, a provider error surfaces only when an operation hits it.
+	/// the server logs an error and keeps running. With the check disabled, a
+	/// provider error surfaces only when an operation hits it.
 	/// Checks are skipped in maintenance mode (`--maintenance` or
 	/// `--read-only`).
 	///

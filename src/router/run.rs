@@ -5,13 +5,14 @@ use std::{
 	time::Duration,
 };
 
-use futures::{FutureExt, future::join, pin_mut};
+use futures::{FutureExt, future::join};
 #[cfg(all(feature = "systemd", target_os = "linux"))]
 use sd_notify::{NotifyState, notify, notify_and_unset_env, watchdog_enabled};
 use tokio::time::{MissedTickBehavior, interval};
+#[cfg(all(feature = "systemd", target_os = "linux"))]
+use tuwunel_core::error;
 use tuwunel_core::{
-	Error, Result, Server, debug, debug_error, debug_info, defer, error, info, utils::BoolExt,
-	warn,
+	Error, Result, Server, debug, debug_error, debug_info, defer, info, utils::BoolExt, warn,
 };
 use tuwunel_service::Services;
 
@@ -59,16 +60,9 @@ pub(crate) async fn run(services: Arc<Services>) -> Result {
 
 	// Focal point
 	debug!("Running");
-	pin_mut!(listener, non_listener);
-	let res = tokio::select! {
-		res = join(&mut listener, &mut non_listener) => {
-			res.0.unwrap_or(res.1.unwrap_or(Ok(())))
-		},
-		res = services.poll() => {
-			server.until_shutdown().await;
-			handle_services_finish(server, res, listener.await)
-		},
-	};
+	let res = join(listener, non_listener)
+		.map(|(listener, non_listener)| listener.or(non_listener).unwrap_or(Ok(())))
+		.await;
 
 	// Join watchdog and the signal handler before we leave.
 	#[cfg(all(feature = "systemd", target_os = "linux"))]
@@ -194,26 +188,6 @@ fn handle_shutdown(server: &Arc<Server>, handle: &ServerHandle) {
 	);
 
 	handle.graceful_shutdown(Some(timeout));
-}
-
-fn handle_services_finish(
-	server: &Arc<Server>,
-	result: Result,
-	listener: Option<Result>,
-) -> Result {
-	debug!("Service manager finished: {result:?}");
-
-	if server.is_running()
-		&& let Err(e) = server.shutdown()
-	{
-		error!("Failed to send shutdown signal: {e}");
-	}
-
-	if let Some(Err(e)) = listener {
-		error!("Client listener task finished with error: {e}");
-	}
-
-	result
 }
 
 #[cfg(all(feature = "systemd", target_os = "linux"))]

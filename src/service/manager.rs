@@ -21,18 +21,22 @@ use tuwunel_core::{
 use crate::{Services, service::Service};
 
 pub(crate) struct Manager {
-	manager: Mutex<Option<JoinHandle<Result>>>,
+	manager: Mutex<Supervisor>,
 	workers: Mutex<Workers>,
 	active: AtomicUsize,
 	server: Arc<Server>,
 	services: Arc<Services>,
 }
 
+type Supervisor = Option<JoinHandle<()>>;
 type Workers = JoinSet<WorkerResult>;
 type WorkerResult = (Arc<dyn Service>, Result);
 type WorkersLocked<'a> = MutexGuard<'a, Workers>;
 
 const RESTART_DELAY_MS: u64 = 2500;
+
+#[cfg(test)]
+mod tests;
 
 impl Manager {
 	pub(super) fn new(services: &Arc<Services>) -> Arc<Self> {
@@ -43,15 +47,6 @@ impl Manager {
 			server: services.server.clone(),
 			services: services.clone(),
 		})
-	}
-
-	pub(super) async fn poll(&self) -> Result {
-		if let Some(manager) = &mut *self.manager.lock().await {
-			debug!("Polling service manager...");
-			return manager.await?;
-		}
-
-		Ok(())
 	}
 
 	#[tracing::instrument(
@@ -105,64 +100,38 @@ impl Manager {
 		Ok(())
 	}
 
+	/// Joins the service workers until the last one ends.
+	///
+	/// No worker's outcome ends the supervision of the others.
 	#[tracing::instrument(
 		name = "manager",
 		level = INFO_SPAN_LEVEL,
 		skip_all,
-		err,
 	)]
-	async fn worker(self: &Arc<Self>) -> Result {
-		loop {
-			let mut workers = self.workers.lock().await;
-			tokio::select! {
-				result = workers.join_next() => match result {
-					Some(Ok(result)) => self.handle_result(&mut workers, result).await?,
-					Some(Err(error)) => self.handle_abort(&mut workers, &Error::from(error))?,
-					None => break,
-				}
+	async fn worker(self: &Arc<Self>) {
+		let mut workers = self.workers.lock().await;
+
+		while let Some(finished) = workers.join_next().await {
+			match finished {
+				| Ok((service, Ok(()))) => {
+					debug!(name = service.name(), "Service worker finished...");
+				},
+				| Ok((service, Err(error))) =>
+					self.handle_error(&mut workers, &service, &error)
+						.await,
+				| Err(error) => error!(?error, "Service worker task aborted"),
 			}
 		}
 
 		debug!("Worker manager finished");
-		Ok(())
 	}
 
-	fn handle_abort(&self, _workers: &mut WorkersLocked<'_>, error: &Error) -> Result {
-		// not supported until service can be associated with abort
-		unimplemented!("unexpected worker task abort {error:?}");
-	}
-
-	async fn handle_result(
-		self: &Arc<Self>,
-		workers: &mut WorkersLocked<'_>,
-		result: WorkerResult,
-	) -> Result {
-		let (service, result) = result;
-		match result {
-			| Ok(()) => self.handle_finished(workers, &service),
-			| Err(error) => self.handle_error(workers, &service, error).await,
-		}
-	}
-
-	#[tracing::instrument(
-		name = "finished",
-		level = "trace",
-		skip_all,
-		fields(
-			service = ?service.name(),
-			active = self.active.load(Ordering::Acquire),
-		),
-	)]
-	fn handle_finished(
-		self: &Arc<Self>,
-		_workers: &mut WorkersLocked<'_>,
-		service: &Arc<dyn Service>,
-	) -> Result {
-		debug!(name = service.name(), "Service worker finished...");
-
-		Ok(())
-	}
-
+	/// Logs a worker's error and attempts a restart after a panic, unless
+	/// shutdown has begun.
+	///
+	/// An error is not retried. Most workers that return one do a one-time job at
+	/// startup, which a second run would repeat on top of what the first left. The
+	/// hourly retention sweep then stays off until the next start.
 	#[tracing::instrument(
 		name = "error",
 		level = "error",
@@ -176,18 +145,18 @@ impl Manager {
 		self: &Arc<Self>,
 		workers: &mut WorkersLocked<'_>,
 		service: &Arc<dyn Service>,
-		error: Error,
-	) -> Result {
+		error: &Error,
+	) {
 		let name = service.name();
 		error!("service {name:?} aborted: {error}");
 
 		if !self.server.is_running() {
 			debug_warn!("service {name:?} error ignored on shutdown.");
-			return Ok(());
+			return;
 		}
 
 		if !error.is_panic() {
-			return Err(error);
+			return;
 		}
 
 		let delay = Duration::from_millis(RESTART_DELAY_MS);
@@ -198,6 +167,8 @@ impl Manager {
 
 		sleep(delay).await;
 		self.start_worker(workers, service)
+			.inspect_err(|error| debug!(name, %error, "Service worker not restarted"))
+			.ok();
 	}
 
 	/// Start the worker in a task for the service.

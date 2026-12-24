@@ -105,6 +105,41 @@ async fn expect_federation_disabled(services: &Services, url: &str) -> Result {
 	Ok(())
 }
 
+/// A failed appservice load leaves the server serving, and its stop clean.
+///
+/// Two configured appservices share a token, which the load refuses. `boot`
+/// returns the error of any stage of the run or the stop.
+#[test]
+fn a_failed_service_leaves_the_stop_clean() -> Result {
+	let options = [
+		r#"appservice.first.as_token="smoke-shared-as-token""#,
+		r#"appservice.first.hs_token="smoke-first-hs-token""#,
+		r#"appservice.first.sender_localpart="smoke_first""#,
+		r#"appservice.second.as_token="smoke-shared-as-token""#,
+		r#"appservice.second.hs_token="smoke-second-hs-token""#,
+		r#"appservice.second.sender_localpart="smoke_second""#,
+		"logging.enable=false",
+		POOL_CAP,
+	];
+
+	boot("failed-service", options, async |services, base| {
+		services.appservice.loaded().await;
+		assert!(!services.appservice.ready(), "the shared token was accepted");
+
+		let versions = format!("{base}/_matrix/client/versions");
+		let response = services
+			.client
+			.clients
+			.default
+			.get(&versions)
+			.send()
+			.await?;
+
+		assert_eq!(response.status(), StatusCode::OK);
+		Ok(())
+	})
+}
+
 /// An alias server that refuses the connection, and one that accepts it and
 /// never answers, each read as a gateway error rather than a server fault.
 ///
