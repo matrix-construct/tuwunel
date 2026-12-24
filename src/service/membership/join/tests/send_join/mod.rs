@@ -8,6 +8,7 @@ use serde_json::{
 	Value, from_value, json, to_vec,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
+use tracing::Level;
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
 	PduEvent,
@@ -20,7 +21,7 @@ use crate::{
 	Services,
 	rooms::state::IdMapState,
 	test_utils::{
-		StateEvent, creator_join, fixture, key_pair, member_event, other_create, pdu_id,
+		Logs, StateEvent, creator_join, fixture, key_pair, member_event, other_create, pdu_id,
 		public_room, remote_key, remote_signed, room, signed, signed_event, signed_state,
 		state_event, with_field,
 	},
@@ -147,7 +148,8 @@ async fn a_send_join_event_replaces_only_an_altered_outlier() -> Result {
 /// A send_join response admits a room name even when its auth events come
 /// later in the response.
 ///
-/// Receiving the name on its own does not admit it to outlier storage.
+/// Receiving the name on its own does not admit it to outlier storage. That
+/// join warns of one state event left waiting, and the complete one logs none.
 #[tokio::test]
 async fn a_send_join_event_needs_its_auth_chain() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -166,14 +168,20 @@ async fn a_send_join_event_needs_its_auth_chain() -> Result {
 		auth_events: &auth,
 	})?;
 
-	ingest(services, room_id, from_ref(&name)).await?;
+	let logs = Logs::capture(&[Level::INFO, Level::WARN]);
+	let left_waiting = [("received", "1"), ("left_out", "1"), ("waiting", "1")];
+
+	ingest_response(services, room_id, &[], from_ref(&name)).await?;
 
 	assert!(!services.timeline.pdu_exists(&name_id).await);
+	assert_eq!(logs.logged(Level::WARN, &left_waiting), 1);
 
 	let state = ingest_response(services, room_id, &[], &[name, join, create]).await?;
 
 	assert!(state.values().any(|id| id == &name_id));
 	assert!(services.timeline.pdu_exists(&name_id).await);
+	assert_eq!(logs.logged(Level::WARN, &[]), 1, "the complete response warns of nothing");
+	assert_eq!(logs.logged(Level::INFO, &[("received", "3")]), 0, "nor counts anything");
 
 	Ok(())
 }
@@ -182,7 +190,8 @@ async fn a_send_join_event_needs_its_auth_chain() -> Result {
 /// response is still admitted.
 ///
 /// The name cites only the create event, so its sender's membership is absent
-/// from the state it is checked against.
+/// from the state it is checked against. It is counted as left out, without a
+/// warning.
 #[tokio::test]
 async fn a_denied_send_join_event_is_dropped() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -210,8 +219,12 @@ async fn a_denied_send_join_event_is_dropped() -> Result {
 		auth_events: &joined,
 	})?;
 
+	let logs = Logs::capture(&[Level::INFO, Level::WARN]);
+	let denied = [("received", "4"), ("left_out", "1"), ("waiting", "0")];
 	let state = ingest_response(services, room_id, &[], &[create, join, name, topic]).await?;
 
+	assert_eq!(logs.logged(Level::INFO, &denied), 1);
+	assert_eq!(logs.logged(Level::WARN, &denied), 0, "a denied event is no warning");
 	assert!(!state.values().any(|id| id == &name_id), "a denied event is not state");
 	assert!(!services.timeline.pdu_exists(&name_id).await, "a denied event is not stored");
 	assert!(state.values().any(|id| id == &topic_id));

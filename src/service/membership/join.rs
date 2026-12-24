@@ -40,7 +40,7 @@ use tuwunel_core::{
 	result::NotFound,
 	trace,
 	utils::{
-		BoolExt, IterStream, ReadyExt,
+		BoolExt, IterStream, OptionExt, ReadyExt,
 		future::ExtExt,
 		json::serialized_len,
 		math::Expected,
@@ -79,6 +79,11 @@ const RESERVED_JOIN_KEYS: [&str; 3] =
 /// Pairs a verified send_join event with whether the response's `state` list
 /// carried it.
 type Candidate = (VerifiedPdu, bool);
+
+/// The admitted state events of a send_join response, by short state key.
+///
+/// A join replaces the room's state with them.
+type Snapshot = HashMap<u64, OwnedEventId>;
 
 /// Pairs an admitted send_join event and its parsed form with whether the
 /// `state` list carried it.
@@ -761,7 +766,8 @@ fn merge_restricted_signature(
 /// chain, and the lists need not be in dependency order. An event naming a
 /// different create event than the room's, or a local user's join sent by
 /// someone else, is dropped before admission, as are the events depending on
-/// it. Two admitted state events for one state key fail the response.
+/// it. Two admitted state events for one state key fail the response. State
+/// events left out of a successful response are counted in the log.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%room_id))]
 async fn ingest_send_join_events(
@@ -770,9 +776,11 @@ async fn ingest_send_join_events(
 	room_version_id: &RoomVersionId,
 	room_version_rules: &RoomVersionRules,
 	SendJoinEvents { auth_chain, state }: SendJoinEvents<'_>,
-) -> Result<HashMap<u64, OwnedEventId>> {
+) -> Result<Snapshot> {
+	let received = state.len();
+
 	info!(
-		state = state.len(),
+		state = received,
 		auth_chain = auth_chain.len(),
 		"Going through send_join response events..."
 	);
@@ -816,17 +824,44 @@ async fn ingest_send_join_events(
 
 	let _cork = self.services.db.cork_and_flush();
 
-	try_unfold(admission, async |mut admission| {
+	let (snapshot, waiting) = self
+		.admit_all(admission, room_version_id, room_version_rules, implicit_create.as_ref())
+		.boxed() // query-depth firewall
+		.await?;
+
+	let left_out = received.saturating_sub(snapshot.len());
+
+	log_left_out(room_id, received, left_out, waiting);
+
+	Ok(snapshot)
+}
+
+/// Admits a response's events until none is left to read or wake.
+///
+/// Returns the state its `state` list names and how many events of that list
+/// were still waiting for another at the end.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn admit_all<Incoming>(
+	&self,
+	mut admission: Admission<Incoming>,
+	room_version_id: &RoomVersionId,
+	room_version_rules: &RoomVersionRules,
+	implicit_create: Option<&OwnedEventId>,
+) -> Result<(Snapshot, usize)>
+where
+	Incoming: Stream<Item = Candidate> + Send + Unpin,
+{
+	let snapshot = try_unfold(&mut admission, async |admission| {
 		let Some(candidate) = admission.next().await else {
 			return Ok(None);
 		};
 
-		let admitted = match admission.admissible(candidate, implicit_create.as_ref()) {
-			| None => None,
-			| Some(candidate) =>
-				self.admit(candidate, room_version_id, room_version_rules)
-					.await?,
-		};
+		let admitted = admission
+			.admissible(candidate, implicit_create)
+			.map_async(|candidate| self.admit(candidate, room_version_id, room_version_rules))
+			.map(|admitted| admitted.transpose().map(Option::flatten))
+			.await?;
 
 		if let Some((event_id, ..)) = &admitted {
 			admission.accept(event_id);
@@ -852,8 +887,9 @@ async fn ingest_send_join_events(
 		Ok((shortstatekey, event_id))
 	})
 	.ready_try_fold(HashMap::new(), insert_state)
-	.boxed() // query-depth firewall
-	.await
+	.await?;
+
+	Ok((snapshot, admission.waiting_state()))
 }
 
 /// Takes a woken candidate first, then the next event of the response.
@@ -972,15 +1008,43 @@ fn accept(&mut self, event_id: &EventId) {
 	self.accepted.insert(event_id);
 }
 
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn waiting_state(&self) -> usize {
+	self.waiting
+		.values()
+		.flatten()
+		.filter(|(_, in_state)| *in_state)
+		.count()
+}
+
+/// Logs how many of a response's state events a join left out, if any.
+///
+/// It is a warning only when some still lack an admitted dependency. An old room
+/// ordinarily has some that no longer verify.
+fn log_left_out(room_id: &RoomId, received: usize, left_out: usize, waiting: usize) {
+	match (left_out, waiting) {
+		| (0, _) => {},
+		| (_, 0) => info!(
+			%room_id, received, left_out, waiting,
+			"The join left out some of the state events it received."
+		),
+		| _ => warn!(
+			%room_id, received, left_out, waiting,
+			"The join left out state events whose auth events were not all admitted. Members may \
+			 be missing from the room here."
+		),
+	}
+}
+
 /// Adds an admitted state event to the snapshot, failing when a different
 /// event already holds its state key.
 ///
 /// The same event again is no conflict: an honest response can list one event
 /// in both lists.
 fn insert_state(
-	mut state: HashMap<u64, OwnedEventId>,
+	mut state: Snapshot,
 	(shortstatekey, event_id): (u64, OwnedEventId),
-) -> Result<HashMap<u64, OwnedEventId>> {
+) -> Result<Snapshot> {
 	match state.entry(shortstatekey) {
 		| Entry::Occupied(entry) if *entry.get() == event_id => {},
 		| Entry::Vacant(entry) => {

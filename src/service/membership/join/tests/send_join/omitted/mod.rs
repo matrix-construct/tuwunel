@@ -2,6 +2,7 @@ use std::slice::from_ref;
 
 use ruma::{RoomVersionId, room_id, server_name, user_id};
 use serde_json::{json, value::RawValue as RawJsonValue};
+use tracing::Level;
 use tuwunel_core::{Result, config::Figment};
 
 use super::{
@@ -9,7 +10,7 @@ use super::{
 	ingest_events, raw_events,
 };
 use crate::test_utils::{
-	StateEvent, fixture, member_event, public_room, remote_key, remote_signed, state_event,
+	Logs, StateEvent, fixture, member_event, public_room, remote_key, remote_signed, state_event,
 	with_field,
 };
 
@@ -52,6 +53,8 @@ async fn omitted_members_are_admitted_from_either_auth_chain() -> Result {
 		("/state", without_invite, with_invite),
 	];
 
+	let logs = Logs::capture(&[Level::WARN]);
+
 	for (holder, send_join_chain, state_chain) in chains {
 		let reduced = RoomState {
 			members_omitted: true,
@@ -75,6 +78,7 @@ async fn omitted_members_are_admitted_from_either_auth_chain() -> Result {
 
 		assert!(state.values().any(|id| id == &join_id), "{holder}: carol's join is state");
 		assert!(state.values().all(|id| id != &invite_id), "{holder}: her invite is not");
+		assert_eq!(logs.logged(Level::WARN, &[]), 0, "{holder}: nothing is left waiting");
 	}
 
 	Ok(())
