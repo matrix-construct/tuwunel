@@ -1,12 +1,10 @@
 #![cfg(test)]
 
 use std::{
-	env::{current_exe, var},
-	fs::remove_dir_all,
+	fs::{read_to_string, write},
 	iter::once,
 	net::TcpListener,
-	path::{Path, PathBuf},
-	process::Command,
+	path::Path,
 	sync::{
 		Arc,
 		atomic::{AtomicUsize, Ordering},
@@ -20,7 +18,8 @@ use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_service::Services;
 
 use self::{
-	fixture::boot_at,
+	fixture::{DatabasePath, boot_at},
+	phases::{child_phase, run_phases},
 	stub::{serve, server_name},
 };
 
@@ -31,61 +30,59 @@ use self::{
 mod client;
 #[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
 mod fixture;
+#[path = "fixture/phases.rs"]
+mod phases;
 #[path = "fixture/stub.rs"]
 mod stub;
 
-const PHASE: &str = "PROFILE_NULL_TEST_PHASE";
-const DATABASE: &str = "PROFILE_NULL_TEST_DATABASE";
-const PEER: &str = "PROFILE_NULL_TEST_PEER";
+const PEER_FILE: &str = "peer";
 
 /// Legacy null profile rows remain refreshable across a process restart.
 ///
 /// Full and field client reads publish valid replacements fetched from a peer.
 #[test]
 fn remote_null_profiles_survive_refresh_and_reopen() -> Result {
-	if let Ok(phase) = var(PHASE) {
-		let database = PathBuf::from(var(DATABASE).expect("child database is configured"));
-		let peer = var(PEER).expect("child peer is configured");
-
-		return boot(&database, &peer, phase == "seed");
+	if let Some((phase, database)) = child_phase() {
+		return boot(&database, phase == "seed");
 	}
 
-	let database = Args::test_database_path("remote-profile-null");
-	let reservation = TcpListener::bind(("127.0.0.1", 0))?;
-	let peer = server_name(&reservation)?;
+	let database = DatabasePath(Args::test_database_path("remote-profile-null"));
 
-	drop(reservation);
-
-	let outcome = ["seed", "reopen"]
-		.into_iter()
-		.try_for_each(|phase| {
-			let status = Command::new(current_exe()?)
-				.env(PHASE, phase)
-				.env(DATABASE, &database)
-				.env(PEER, peer.as_str())
-				.status()?;
-
-			assert!(status.success(), "{phase} process failed: {status}");
-
-			Ok(())
-		});
-
-	remove_dir_all(database).ok();
-
-	outcome
+	run_phases(&database.0, &["seed", "reopen"]).map(drop)
 }
 
-fn boot(database: &Path, peer: &str, seed: bool) -> Result {
+fn boot(database: &Path, seed: bool) -> Result {
 	let tests: &[&str] = if seed { &["fresh"] } else { &[] };
 	let options = once("federation.loopback=true").chain(stub::OPTIONS);
 
 	boot_at(database, tests, options, async |services, base| {
-		exercise(services, base, peer, seed).await
+		let listener = peer_listener(database, seed)?;
+
+		exercise(services, base, listener, seed).await
 	})
 }
 
-async fn exercise(services: &Services, base: &str, peer: &str, seed: bool) -> Result {
-	let user = UserId::parse(format!("@remote:{peer}"))?;
+/// Binds the peer's listener.
+///
+/// The seeded user is named for its address, so the reopening phase binds the
+/// one the seeding phase wrote down.
+#[tracing::instrument(level = "debug")]
+fn peer_listener(database: &Path, seed: bool) -> Result<TcpListener> {
+	let path = database.join(PEER_FILE);
+
+	if !seed {
+		return Ok(TcpListener::bind(read_to_string(path)?)?);
+	}
+
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+
+	write(path, listener.local_addr()?.to_string())?;
+
+	Ok(listener)
+}
+
+async fn exercise(services: &Services, base: &str, listener: TcpListener, seed: bool) -> Result {
+	let user = UserId::parse(format!("@remote:{}", server_name(&listener)?))?;
 	let rows = &services.db["useridprofilekey_value"];
 
 	if seed {
@@ -100,8 +97,6 @@ async fn exercise(services: &Services, base: &str, peer: &str, seed: bool) -> Re
 		.await?;
 
 	assert_eq!(avatar, Value::Null, "legacy null must survive reopening");
-
-	let listener = TcpListener::bind(peer)?;
 
 	let requests = Arc::new(AtomicUsize::new(0));
 	let app = Router::new()

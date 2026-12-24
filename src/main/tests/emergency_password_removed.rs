@@ -1,15 +1,6 @@
 #![cfg(test)]
 
-use std::{
-	env::{current_exe, var},
-	future::ready,
-	net::TcpListener,
-	path::{Path, PathBuf},
-	pin::pin,
-	process::Command,
-	sync::Arc,
-	time::Duration,
-};
+use std::{future::ready, net::TcpListener, path::Path, pin::pin, sync::Arc, time::Duration};
 
 use axum::{
 	Json, Router,
@@ -32,6 +23,7 @@ use tuwunel_service::{Services, oauth::Session, users::NewDevice};
 use self::{
 	client::poll_until,
 	fixture::{DatabasePath, boot_at},
+	phases::{child_phase, run_phases},
 };
 
 #[expect(
@@ -41,9 +33,9 @@ use self::{
 mod client;
 #[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
 mod fixture;
+#[path = "fixture/phases.rs"]
+mod phases;
 
-const CHILD_DATABASE_ENV: &str = "EMERGENCY_PASSWORD_TEST_DATABASE";
-const CHILD_PHASE_ENV: &str = "EMERGENCY_PASSWORD_TEST_PHASE";
 const EMERGENCY_PASSWORD: &str = "emergency-password-test-secret";
 const SESSION_TOKEN: &str = "emergency-password-test-access-token";
 const PROVIDER_CLIENT_ID: &str = "emergency-password-test-idp";
@@ -81,11 +73,7 @@ struct Provider {
 /// retries.
 #[test]
 fn removing_the_emergency_password_signs_the_server_user_out() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		let database: PathBuf = var(CHILD_DATABASE_ENV)
-			.expect("emergency password child database is configured")
-			.into();
-
+	if let Some((phase, database)) = child_phase() {
 		return match phase.as_str() {
 			| "never_set" => never_set_phase(&database),
 			| "restart" => restart_phase(&database),
@@ -97,10 +85,9 @@ fn removing_the_emergency_password_signs_the_server_user_out() -> Result {
 	}
 
 	let database = DatabasePath(Args::test_database_path("emergency-password-removed"));
+	let phases = ["never_set", "restart", "untouched", "set", "removed"];
 
-	["never_set", "restart", "untouched", "set", "removed"]
-		.into_iter()
-		.try_for_each(|phase| run_child(&database.0, phase))
+	run_phases(&database.0, &phases).map(drop)
 }
 
 /// Boots a fresh database that never set the option and opens a session for
@@ -325,24 +312,4 @@ async fn has_push_rules(services: &Services) -> Result<bool> {
 		.await
 		.optional()
 		.map(|raw| raw.is_some())
-}
-
-fn run_child(database: &Path, phase: &str) -> Result {
-	let output = Command::new(current_exe()?)
-		.env(CHILD_DATABASE_ENV, database)
-		.env(CHILD_PHASE_ENV, phase)
-		.output()?;
-
-	if !output.status.success() {
-		let stdout = String::from_utf8_lossy(&output.stdout);
-		let stderr = String::from_utf8_lossy(&output.stderr);
-
-		return Err!(
-			"emergency password {phase} child failed with \
-			 {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-			output.status,
-		);
-	}
-
-	Ok(())
 }

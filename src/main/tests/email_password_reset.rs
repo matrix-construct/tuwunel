@@ -17,6 +17,8 @@ mod harness;
 #[path = "email_password_reset/http.rs"]
 mod http;
 mod jwt;
+#[path = "fixture/phases.rs"]
+mod phases;
 #[path = "email_password_reset/scenarios.rs"]
 mod scenarios;
 mod smtp;

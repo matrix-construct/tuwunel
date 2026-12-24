@@ -5,14 +5,13 @@
 //! The cases boot in turn, and each restart phase boots in a child process,
 //! since a database closed by this process stays locked to it.
 
-use std::env::var;
-
 use tuwunel_core::Result;
 
 use self::{
 	ack::acknowledgement,
-	advertise::{PHASE_ENV, advertisement, phase},
+	advertise::{advertisement, phase},
 	deliver::delivery,
+	phases::child_phase,
 	register::registration,
 	transport::transport,
 };
@@ -31,6 +30,9 @@ mod membership;
 
 #[path = "fixture/obligations.rs"]
 mod obligations;
+
+#[path = "fixture/phases.rs"]
+mod phases;
 
 #[path = "fixture/push_service.rs"]
 mod push_service;
@@ -66,8 +68,8 @@ mod transport;
 /// in this binary.
 #[test]
 fn webpush() -> Result {
-	if let Ok(name) = var(PHASE_ENV) {
-		return phase(&name);
+	if let Some((name, database)) = child_phase() {
+		return phase(&name, &database);
 	}
 
 	registration()?;

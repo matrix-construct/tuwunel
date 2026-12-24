@@ -17,11 +17,9 @@
 #![cfg(test)]
 
 use std::{
-	env::{current_exe, var},
-	fs::{read_to_string, remove_dir_all, remove_file, write},
+	fs::{read_to_string, write},
 	iter::once,
 	path::{Path, PathBuf},
-	process::Command,
 };
 
 use futures::{TryFutureExt, future::try_join};
@@ -38,8 +36,9 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
-	fixture::boot_at,
+	fixture::{DatabasePath, boot_at},
 	markers::stamped,
+	phases::{child_phase, run_phases},
 };
 
 #[expect(
@@ -56,9 +55,9 @@ mod fixture;
 #[path = "client/get.rs"]
 mod get;
 mod markers;
+#[path = "fixture/phases.rs"]
+mod phases;
 
-const CHILD_DATABASE_ENV: &str = "TOKEN_EXPIRY_TEST_DATABASE";
-const CHILD_PHASE_ENV: &str = "TOKEN_EXPIRY_TEST_PHASE";
 const FOREIGN_TOKEN: &str = "token-expiry-adoption-foreign-access-token";
 const NATIVE_TOKEN: &str = "token-expiry-adoption-native-access-token";
 const ADOPT_MARKER: &str = "adopt_foreign_token_expiry";
@@ -67,8 +66,6 @@ const ORIGIN_COLUMN: &str = "userdeviceid_tokenexpires";
 const PAST_EXPIRY_SECS: u64 = 1_600_000_000;
 
 type Session = (OwnedUserId, OwnedDeviceId);
-
-struct ScratchDatabase(PathBuf);
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -95,11 +92,7 @@ enum Seed {
 
 #[test]
 fn foreign_expiry_adoption_waits_for_a_provider() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		let database = PathBuf::from(
-			var(CHILD_DATABASE_ENV).expect("token expiry child database is configured"),
-		);
-
+	if let Some((phase, database)) = child_phase() {
 		return match phase.as_str() {
 			| "register" => boot(&database, Phase::Register, register_phase),
 			| "without-provider" => boot(&database, Phase::WithoutProvider, unadopted_phase),
@@ -120,26 +113,13 @@ fn foreign_expiry_adoption_waits_for_a_provider() -> Result {
 }
 
 fn run_case(name: &str, seed: Seed, phases: &[&str]) -> Result {
-	let database = ScratchDatabase(Args::test_database_path(name));
+	let database = DatabasePath(Args::test_database_path(name));
 
-	run_child(database.path(), "register")?;
-	seed_origin_column(database.path(), &read_session(database.path())?, seed)?;
+	let path = &database.0;
 
-	phases
-		.iter()
-		.try_for_each(|phase| run_child(database.path(), phase))
-}
-
-impl ScratchDatabase {
-	#[inline]
-	fn path(&self) -> &Path { &self.0 }
-}
-
-impl Drop for ScratchDatabase {
-	fn drop(&mut self) {
-		remove_dir_all(&self.0).ok();
-		remove_file(sidecar(&self.0)).ok();
-	}
+	run_phases(path, &["register"])?;
+	seed_origin_column(path, &read_session(path)?, seed)?;
+	run_phases(path, phases).map(drop)
 }
 
 /// Boots the server on the fixture database and runs one phase against it.
@@ -345,25 +325,6 @@ async fn tokens_live(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
-fn run_child(database: &Path, phase: &str) -> Result {
-	let output = Command::new(current_exe()?)
-		.env(CHILD_DATABASE_ENV, database)
-		.env(CHILD_PHASE_ENV, phase)
-		.output()?;
-
-	if !output.status.success() {
-		let stdout = String::from_utf8_lossy(&output.stdout);
-		let stderr = String::from_utf8_lossy(&output.stderr);
-
-		return Err!(
-			"token expiry {phase} child failed with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-			output.status,
-		);
-	}
-
-	Ok(())
-}
-
 fn read_session(database: &Path) -> Result<Session> {
 	let device = read_to_string(sidecar(database))?;
 	let (user_id, device_id) = device
@@ -373,7 +334,7 @@ fn read_session(database: &Path) -> Result<Session> {
 	Ok((user_id.try_into()?, device_id.into()))
 }
 
-fn sidecar(database: &Path) -> PathBuf { database.with_extension("device") }
+fn sidecar(database: &Path) -> PathBuf { database.join("device") }
 
 /// Writes what a migrated origin database holds in the origin's expiry column.
 ///

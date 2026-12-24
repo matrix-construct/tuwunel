@@ -1,123 +1,96 @@
 use std::{
-	env::{current_exe, var},
-	fs::{read, remove_dir_all, remove_file, write},
+	fs::{read, write},
 	net::{SocketAddr, TcpListener},
-	path::{Path, PathBuf},
-	process::Command,
+	path::Path,
 };
 
 use reqwest::Client;
 use tuwunel::Args;
-use tuwunel_core::{Err, Result, err};
+use tuwunel_core::{Err, Result};
 use tuwunel_service::Services;
 
 use super::{
 	RestartState,
-	fixture::boot_with,
+	fixture::{DatabasePath, boot_with},
+	phases::{child_phase, run_phases},
 	scenarios::{JWT_SECRET, first_phase, second_phase, verify_spent_after_restart},
 };
-
-struct TestPaths {
-	database: PathBuf,
-	state: PathBuf,
-}
 
 #[derive(Clone, Copy)]
 struct ServerConfig {
 	smtp_port: u16,
 }
 
-const TEST_DATABASE_ENV: &str = "EMAIL_PASSWORD_RESET_DATABASE";
-const TEST_PHASE_ENV: &str = "EMAIL_PASSWORD_RESET_PHASE";
-const TEST_STATE_ENV: &str = "EMAIL_PASSWORD_RESET_STATE";
-
-impl Drop for TestPaths {
-	fn drop(&mut self) {
-		remove_dir_all(&self.database).ok();
-		remove_file(&self.state).ok();
-	}
-}
+/// Names the file holding the state for the next phase.
+///
+/// It lies in the database directory, so the database guard removes it too.
+const STATE_FILE: &str = "restart-state.json";
 
 pub(super) fn run() -> Result {
-	match var(TEST_PHASE_ENV).ok().as_deref() {
-		| Some("prepare") => prepare_restart_state(),
-		| Some("redeem") => redeem_after_restart(),
-		| Some("verify") => verify_after_second_restart(),
-		| _ => run_restart_pair(),
-	}
-}
-
-fn run_restart_pair() -> Result {
-	let database = Args::test_database_path("email-password-reset");
-	let state = database.with_extension("json");
-	let paths = TestPaths { database, state };
-
-	let executable = current_exe()?;
-
-	for phase in ["prepare", "redeem", "verify"] {
-		let status = Command::new(&executable)
-			.env(TEST_PHASE_ENV, phase)
-			.env(TEST_DATABASE_ENV, &paths.database)
-			.env(TEST_STATE_ENV, &paths.state)
-			.status()?;
-
-		if !status.success() {
-			return Err!("password-reset {phase} child failed with {status}");
-		}
+	if let Some((phase, database)) = child_phase() {
+		return match phase.as_str() {
+			| "prepare" => prepare_restart_state(&database),
+			| "redeem" => redeem_after_restart(&database),
+			| "verify" => verify_after_second_restart(&database),
+			| _ => Err!("unknown password-reset phase: {phase}"),
+		};
 	}
 
-	Ok(())
+	let database = DatabasePath(Args::test_database_path("email-password-reset"));
+
+	run_phases(&database.0, &["prepare", "redeem", "verify"]).map(drop)
 }
 
-fn prepare_restart_state() -> Result {
-	let smtp_listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let smtp_port = smtp_listener.local_addr()?.port();
-	let database = child_path(TEST_DATABASE_ENV)?;
-	let state_path = child_path(TEST_STATE_ENV)?;
-	let config = ServerConfig { smtp_port };
+fn prepare_restart_state(database: &Path) -> Result {
+	let (smtp_listener, config) = smtp()?;
 
-	let state = run_server(&database, &["fresh"], config, async |services, client, base| {
+	let state = run_server(database, &["fresh"], config, async |services, client, base| {
 		first_phase(services, client, base, smtp_listener).await
 	})?;
 
-	write(state_path, serde_json::to_vec(&state)?)?;
+	write_state(database, &state)
+}
+
+/// Binds an SMTP listener and configures the server to use its port.
+///
+/// The listener is held through the phase, so the port stays the test's own.
+fn smtp() -> Result<(TcpListener, ServerConfig)> {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let smtp_port = listener.local_addr()?.port();
+
+	Ok((listener, ServerConfig { smtp_port }))
+}
+
+fn write_state(database: &Path, state: &RestartState) -> Result {
+	write(database.join(STATE_FILE), serde_json::to_vec(state)?)?;
 
 	Ok(())
 }
 
-fn redeem_after_restart() -> Result {
-	let smtp_listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let smtp_port = smtp_listener.local_addr()?.port();
-	let database = child_path(TEST_DATABASE_ENV)?;
-	let state_path = child_path(TEST_STATE_ENV)?;
-	let state = serde_json::from_slice::<RestartState>(&read(&state_path)?)?;
-	let config = ServerConfig { smtp_port };
+fn redeem_after_restart(database: &Path) -> Result {
+	let (_smtp_listener, config) = smtp()?;
+	let state = read_state(database)?;
 
-	let state = run_server(&database, &[], config, async |services, client, base| {
+	let state = run_server(database, &[], config, async |services, client, base| {
 		second_phase(services, client, base, state).await
 	})?;
 
-	write(state_path, serde_json::to_vec(&state)?)?;
-	Ok(())
+	write_state(database, &state)
 }
 
-fn verify_after_second_restart() -> Result {
-	let smtp_listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let smtp_port = smtp_listener.local_addr()?.port();
-	let database = child_path(TEST_DATABASE_ENV)?;
-	let state_path = child_path(TEST_STATE_ENV)?;
-	let state = serde_json::from_slice::<RestartState>(&read(state_path)?)?;
-	let config = ServerConfig { smtp_port };
+fn read_state(database: &Path) -> Result<RestartState> {
+	let state = read(database.join(STATE_FILE))?;
 
-	run_server(&database, &[], config, async |services, client, base| {
+	Ok(serde_json::from_slice(&state)?)
+}
+
+fn verify_after_second_restart(database: &Path) -> Result {
+	let (_smtp_listener, config) = smtp()?;
+	let state = read_state(database)?;
+
+	run_server(database, &[], config, async |services, client, base| {
 		verify_spent_after_restart(services, client, base, state).await
 	})
-}
-
-fn child_path(name: &str) -> Result<PathBuf> {
-	var(name)
-		.map(PathBuf::from)
-		.map_err(|error| err!("missing child-process path {name}: {error}"))
 }
 
 fn run_server<T, Exercise>(

@@ -4,12 +4,7 @@
 //! Every boot shares one database and runs in a child process, since a
 //! database closed by a process stays locked to it.
 
-use std::{
-	env::{current_exe, var},
-	fs::remove_dir_all,
-	path::{Path, PathBuf},
-	process::Command,
-};
+use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use serde_json::json;
@@ -19,12 +14,9 @@ use tuwunel_service::Services;
 
 use super::{
 	client::{Client, accepted, register},
-	fixture::boot_at,
+	fixture::{DatabasePath, boot_at},
+	phases::run_phases,
 };
-
-pub(super) const PHASE_ENV: &str = "WEBPUSH_TEST_PHASE";
-
-const DATABASE_ENV: &str = "WEBPUSH_TEST_DATABASE";
 
 const QUIET: [&str; 1] = ["logging.enable=false"];
 
@@ -46,44 +38,17 @@ const AS_PUBLIC: &str =
 /// The phases run in order on one database, each child booting on the key the
 /// one before it stored.
 pub(super) fn advertisement() -> Result {
-	let database = Args::test_database_path("webpush-advertise");
-	let outcome = ["generated", "seeded", "restarted", "spoiled"]
-		.into_iter()
-		.try_for_each(|phase| run_child(&database, phase));
+	let database = DatabasePath(Args::test_database_path("webpush-advertise"));
 
-	remove_dir_all(database).ok();
-
-	outcome
+	run_phases(&database.0, &["generated", "seeded", "restarted", "spoiled"]).map(drop)
 }
 
-fn run_child(database: &Path, phase: &str) -> Result {
-	let output = Command::new(current_exe()?)
-		.env(DATABASE_ENV, database)
-		.env(PHASE_ENV, phase)
-		.output()?;
-
-	if !output.status.success() {
-		let stdout = String::from_utf8_lossy(&output.stdout);
-		let stderr = String::from_utf8_lossy(&output.stderr);
-
-		return Err!(
-			"Web Push {phase} child failed with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-			output.status,
-		);
-	}
-
-	Ok(())
-}
-
-pub(super) fn phase(name: &str) -> Result {
-	let database = var(DATABASE_ENV).expect("the Web Push child database is set");
-	let database = PathBuf::from(database);
-
+pub(super) fn phase(name: &str, database: &Path) -> Result {
 	match name {
-		| "generated" => boot_at(&database, &["fresh"], QUIET, generated),
-		| "seeded" => boot_at(&database, &[], QUIET, seeded),
-		| "restarted" => boot_at(&database, &[], QUIET, restarted),
-		| "spoiled" => boot_at(&database, &[], QUIET, spoiled),
+		| "generated" => boot_at(database, &["fresh"], QUIET, generated),
+		| "seeded" => boot_at(database, &[], QUIET, seeded),
+		| "restarted" => boot_at(database, &[], QUIET, restarted),
+		| "spoiled" => boot_at(database, &[], QUIET, spoiled),
 		| _ => Err!("unknown Web Push phase: {name}"),
 	}
 }

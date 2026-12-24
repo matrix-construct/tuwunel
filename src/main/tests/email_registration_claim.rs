@@ -4,20 +4,25 @@
 	reason = "this integration target requires one top-level test entry point"
 )]
 
-use std::{env::var, path::PathBuf, time::Duration};
+use std::{path::Path, time::Duration};
 
 use futures::future::join;
 use reqwest::Client;
 use serde_json::{Value, json};
+use tuwunel::Args;
 use tuwunel_core::{
 	Result, err,
 	ruma::{DeviceId, OwnedUserId, UserId, api::error::ErrorKind, thirdparty::Medium},
 };
 use tuwunel_service::{Services, threepid::UiaaKey, users::Register};
 
-use self::harness::{
-	CHILD_DB_ENV, CHILD_PHASE_ENV, ClaimState, DatabasePath, Registration, RegistrationConfig,
-	read_claim_state, run_child, run_server, write_claim_state,
+use self::{
+	fixture::DatabasePath,
+	harness::{
+		ClaimState, Registration, RegistrationConfig, read_claim_state, run_server,
+		write_claim_state,
+	},
+	phases::{child_phase, run_phases},
 };
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
@@ -26,6 +31,8 @@ mod client;
 mod fixture;
 #[path = "email_registration_claim/harness.rs"]
 mod harness;
+#[path = "fixture/phases.rs"]
+mod phases;
 
 const BURN_ATTEMPTS: usize = 5;
 const CLIENT_SECRET: &str = "email-registration-claim-secret";
@@ -59,49 +66,42 @@ struct ExternalFailure {
 /// database is reopened, then only the owner can register and bind the address.
 #[test]
 fn one_email_proof_has_one_registration_owner_across_restart() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		return email_registration_claim_child(&phase);
+	if let Some((phase, database)) = child_phase() {
+		return run_child(&phase, &database);
 	}
 
-	let claim_db = DatabasePath::new("restart");
-	let state_path = claim_db.0.with_extension("state.json");
-
-	run_child(&claim_db.0, "restart-first", Some(&state_path))?;
-	run_child(&claim_db.0, "restart-second", Some(&state_path))?;
-
-	let email_only_db = DatabasePath::new("email-only");
-
-	run_child(&email_only_db.0, "email-only", None)?;
-
-	let token_terms_db = DatabasePath::new("token-terms");
-
-	run_child(&token_terms_db.0, "token-terms", None)
+	run_case("restart", &["restart-first", "restart-second"])?;
+	run_case("email-only", &["email-only"])?;
+	run_case("token-terms", &["token-terms"])
 }
 
-fn email_registration_claim_child(phase: &str) -> Result {
-	let db_path = var(CHILD_DB_ENV)
-		.map(PathBuf::from)
-		.map_err(|e| err!("child database path is unavailable: {e}"))?;
-
+fn run_child(phase: &str, db_path: &Path) -> Result {
 	match phase {
-		| "email-only" => run_server(&db_path, &["fresh"], EMAIL_ONLY_CONFIG, email_only_phase),
+		| "email-only" => run_server(db_path, &["fresh"], EMAIL_ONLY_CONFIG, email_only_phase),
+		| "token-terms" =>
+			run_server(db_path, &["fresh"], EMAIL_TOKEN_TERMS_CONFIG, token_terms_phase),
 		| "restart-first" => {
-			let claim = run_server(&db_path, &["fresh"], EMAIL_TERMS_CONFIG, first_phase)?;
+			let claim = run_server(db_path, &["fresh"], EMAIL_TERMS_CONFIG, first_phase)?;
 
-			write_claim_state(&claim)
+			write_claim_state(db_path, &claim)
 		},
 		| "restart-second" => {
-			let claim = read_claim_state()?;
+			let claim = read_claim_state(db_path)?;
 			let exercise = async |services: &Services, client, base| {
 				second_phase(services, client, base, claim).await
 			};
 
-			run_server(&db_path, &[], EMAIL_TERMS_CONFIG, exercise)
+			run_server(db_path, &[], EMAIL_TERMS_CONFIG, exercise)
 		},
-		| "token-terms" =>
-			run_server(&db_path, &["fresh"], EMAIL_TOKEN_TERMS_CONFIG, token_terms_phase),
 		| phase => Err(err!("unknown email registration claim child phase: {phase}")),
 	}
+}
+
+fn run_case(label: &str, phases: &[&str]) -> Result {
+	let path = Args::test_database_path(format_args!("email-registration-claim-{label}"));
+	let database = DatabasePath(path);
+
+	run_phases(&database.0, phases).map(drop)
 }
 
 async fn first_phase(services: &Services, client: Client, base: String) -> Result<ClaimState> {

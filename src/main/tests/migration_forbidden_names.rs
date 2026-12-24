@@ -1,9 +1,7 @@
 #![cfg(test)]
 
 use std::{
-	env::{current_exe, var},
-	path::{Path, PathBuf},
-	process::Command,
+	path::Path,
 	sync::{
 		Arc,
 		atomic::{AtomicUsize, Ordering::SeqCst},
@@ -20,26 +18,25 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, users::PASSWORD_SENTINEL};
 
-use self::fixture::{DatabasePath, boot_at};
+use self::{
+	fixture::{DatabasePath, boot_at},
+	phases::{child_phase, run_phases},
+};
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
 mod client;
 #[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
 mod fixture;
+#[path = "fixture/phases.rs"]
+mod phases;
 
-const CHILD_DATABASE_ENV: &str = "MIGRATION_SCAN_TEST_DATABASE";
-const CHILD_PHASE_ENV: &str = "MIGRATION_SCAN_TEST_PHASE";
 const RECORD_COUNT: usize = 4_096;
 
 /// A synchronous stop on the first matching warning leaves 4,095 matching
 /// records unvisited. Separate child processes exercise both lazy scan layers.
 #[test]
 fn forbidden_name_scans_stop_within_one_item() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		let database = PathBuf::from(
-			var(CHILD_DATABASE_ENV).expect("migration scan child database is configured"),
-		);
-
+	if let Some((phase, database)) = child_phase() {
 		return match phase.as_str() {
 			| "seed" => seed_phase(&database),
 			| "users" => scan_phase(&database, "users"),
@@ -50,30 +47,7 @@ fn forbidden_name_scans_stop_within_one_item() -> Result {
 
 	let database = DatabasePath(Args::test_database_path("migration-scan"));
 
-	for phase in ["seed", "users", "aliases"] {
-		run_child(&database.0, phase)?;
-	}
-
-	Ok(())
-}
-
-fn run_child(database: &Path, phase: &str) -> Result {
-	let output = Command::new(current_exe()?)
-		.env(CHILD_DATABASE_ENV, database)
-		.env(CHILD_PHASE_ENV, phase)
-		.output()?;
-
-	if !output.status.success() {
-		let stdout = String::from_utf8_lossy(&output.stdout);
-		let stderr = String::from_utf8_lossy(&output.stderr);
-
-		return Err!(
-			"migration scan {phase} child failed with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-			output.status,
-		);
-	}
-
-	Ok(())
+	run_phases(&database.0, &["seed", "users", "aliases"]).map(drop)
 }
 
 fn seed_phase(database: &Path) -> Result {

@@ -1,8 +1,6 @@
 use std::{
-	env::{current_exe, var},
-	fs::{read, remove_dir_all, remove_file, write},
-	path::{Path, PathBuf},
-	process::Command,
+	fs::{read, write},
+	path::Path,
 };
 
 use reqwest::Client;
@@ -13,17 +11,16 @@ use tuwunel_service::Services;
 
 use super::{FIRST_USERNAME, SECOND_USERNAME, fixture::boot_with};
 
-pub(super) const CHILD_DB_ENV: &str = "TUWUNEL_EMAIL_REGISTRATION_CLAIM_DB";
-pub(super) const CHILD_PHASE_ENV: &str = "TUWUNEL_EMAIL_REGISTRATION_CLAIM_PHASE";
-const CHILD_STATE_ENV: &str = "TUWUNEL_EMAIL_REGISTRATION_CLAIM_STATE";
+/// Names the file holding the claim for the next phase.
+///
+/// It lies in the database directory, so the database guard removes it too.
+const STATE_FILE: &str = "claim-state.json";
 
 #[derive(Clone, Copy)]
 pub(super) struct RegistrationConfig {
 	pub(super) terms: bool,
 	pub(super) token: Option<&'static str>,
 }
-
-pub(super) struct DatabasePath(pub(super) PathBuf);
 
 pub(super) struct Registration {
 	pub(super) username: &'static str,
@@ -34,19 +31,6 @@ pub(super) struct ClaimState {
 	pub(super) sid: String,
 	pub(super) owner: Registration,
 	pub(super) loser: Registration,
-}
-
-impl DatabasePath {
-	pub(super) fn new(label: &str) -> Self {
-		Self(Args::test_database_path(format_args!("email-registration-claim-{label}")))
-	}
-}
-
-impl Drop for DatabasePath {
-	fn drop(&mut self) {
-		remove_dir_all(&self.0).ok();
-		remove_file(self.0.with_extension("state.json")).ok();
-	}
 }
 
 pub(super) fn run_server<T, Exercise>(
@@ -97,50 +81,18 @@ fn configure(mut args: Args, config: RegistrationConfig) -> Args {
 	args
 }
 
-pub(super) fn run_child(db_path: &Path, phase: &str, state_path: Option<&Path>) -> Result {
-	let mut command = Command::new(current_exe()?);
-
-	command
-		.env(CHILD_DB_ENV, db_path)
-		.env(CHILD_PHASE_ENV, phase);
-
-	if let Some(state_path) = state_path {
-		command.env(CHILD_STATE_ENV, state_path);
-	}
-
-	let output = command.output()?;
-
-	if !output.status.success() {
-		return Err(err!(
-			"email registration claim child {phase} failed with {}\nstdout:\n{}\nstderr:\n{}",
-			output.status,
-			String::from_utf8_lossy(&output.stdout),
-			String::from_utf8_lossy(&output.stderr),
-		));
-	}
-
-	Ok(())
-}
-
-pub(super) fn write_claim_state(claim: &ClaimState) -> Result {
-	let state_path = child_state_path()?;
+pub(super) fn write_claim_state(database: &Path, claim: &ClaimState) -> Result {
 	let state = claim_state_json(claim);
 
-	write(state_path, serde_json::to_vec(&state)?)?;
+	write(database.join(STATE_FILE), serde_json::to_vec(&state)?)?;
 
 	Ok(())
 }
 
-pub(super) fn read_claim_state() -> Result<ClaimState> {
-	let state = serde_json::from_slice(&read(child_state_path()?)?)?;
+pub(super) fn read_claim_state(database: &Path) -> Result<ClaimState> {
+	let state = serde_json::from_slice(&read(database.join(STATE_FILE))?)?;
 
 	claim_state_from_json(&state)
-}
-
-fn child_state_path() -> Result<PathBuf> {
-	var(CHILD_STATE_ENV)
-		.map(PathBuf::from)
-		.map_err(|e| err!("child state path is unavailable: {e}"))
 }
 
 fn claim_state_json(claim: &ClaimState) -> Value {

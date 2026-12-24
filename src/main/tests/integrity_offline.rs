@@ -10,11 +10,9 @@
 //! seeded before the read-only boots must abort no delivery worker there.
 
 use std::{
-	env::{current_exe, var},
 	fs::OpenOptions,
 	io::{Seek, SeekFrom, Write},
-	path::{Path, PathBuf},
-	process::Command,
+	path::Path,
 };
 
 use clap::Parser;
@@ -26,6 +24,7 @@ use tuwunel_service::Services;
 use self::{
 	admin::refused,
 	fixture::{DatabasePath, boot_at},
+	phases::{child_phase, run_phases},
 	reply::replied,
 };
 
@@ -38,11 +37,11 @@ mod admin;
 mod client;
 #[expect(dead_code)] // Every phase reopens one database, so only `boot_at` is used.
 mod fixture;
+#[path = "fixture/phases.rs"]
+mod phases;
 #[path = "admin/reply.rs"]
 mod reply;
 
-const CHILD_DATABASE_ENV: &str = "INTEGRITY_OFFLINE_TEST_DATABASE";
-const CHILD_PHASE_ENV: &str = "INTEGRITY_OFFLINE_TEST_PHASE";
 const FOREIGN: &str = "foreign_leftover";
 const FOREIGN_ROWS: u32 = 4096;
 const DELAY_ID: &str = "0123456789abcdefghijklmnopqrstuv";
@@ -72,10 +71,7 @@ const DAMAGE: [u8; 32] = [0xA5; 32];
 /// a worker abort over the overdue delayed event seeded before them.
 #[test]
 fn integrity_check_offline_walks_a_foreign_family() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		let database = var(CHILD_DATABASE_ENV).expect("integrity offline child database is set");
-		let database = PathBuf::from(database);
-
+	if let Some((phase, database)) = child_phase() {
 		return match phase.as_str() {
 			| "build" => boot_at(&database, &["fresh"], [], build),
 			| "refuse" => boot_at(&database, &[], READ_ONLY, refuse),
@@ -86,15 +82,15 @@ fn integrity_check_offline_walks_a_foreign_family() -> Result {
 
 	let database = DatabasePath(Args::test_database_path("integrity-offline"));
 
-	run_child(&database.0, "build")?;
+	run_phases(&database.0, &["build"])?;
 	seed_delayed_event(&database.0)?;
 	seed_damaged_family(&database.0)?;
 
-	let output = run_child(&database.0, "refuse")?;
+	let output = run_phases(&database.0, &["refuse"])?;
 
 	assert!(!output.contains(" aborted: "), "{output}");
 
-	let output = run_child(&database.0, "offline")?;
+	let output = run_phases(&database.0, &["offline"])?;
 
 	assert!(!output.contains(" aborted: "), "{output}");
 	assert!(output.contains(&format!("column {FOREIGN} failed a full read")), "{output}");
@@ -136,29 +132,6 @@ fn offline(database: &Path) -> Result {
 	drop(runtime);
 
 	outcome
-}
-
-/// Runs one phase in a child process, returning everything the child printed.
-///
-/// The child's harness capture is off, so the findings the offline run prints
-/// reach the parent.
-fn run_child(database: &Path, phase: &str) -> Result<String> {
-	let output = Command::new(current_exe()?)
-		.env(CHILD_DATABASE_ENV, database)
-		.env(CHILD_PHASE_ENV, phase)
-		.env("RUST_TEST_NOCAPTURE", "1")
-		.output()?;
-
-	let stdout = String::from_utf8_lossy(&output.stdout);
-	let stderr = String::from_utf8_lossy(&output.stderr);
-
-	assert!(
-		output.status.success(),
-		"integrity offline {phase} child failed with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-		output.status,
-	);
-
-	Ok(format!("{stdout}{stderr}"))
 }
 
 fn seed_delayed_event(database: &Path) -> Result {

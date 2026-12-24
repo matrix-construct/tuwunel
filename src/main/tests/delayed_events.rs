@@ -8,13 +8,7 @@
 //! to the sender alone, limits, deactivation, and a scheduled event surviving
 //! a restart.
 
-use std::{
-	env::{current_exe, var},
-	fs::remove_dir_all,
-	path::{Path, PathBuf},
-	process::Command,
-	time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use futures::{StreamExt, future::join3};
 use reqwest::{Method, Response, StatusCode, header::RETRY_AFTER};
@@ -38,7 +32,8 @@ use tuwunel_service::{Services, delayed_events::Event as DelayedEvent};
 use self::{
 	answered::answered,
 	client::{Client, accepted, field, poll_until, register},
-	fixture::{boot, boot_at},
+	fixture::{DatabasePath, boot, boot_at},
+	phases::{child_phase, run_phases},
 	query::query_path,
 	refused::refused,
 	require::require,
@@ -53,6 +48,9 @@ mod answered;
 #[expect(dead_code, reason = "Only the raw GET is used.")]
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "fixture/phases.rs"]
+mod phases;
 
 #[path = "client/query.rs"]
 mod query;
@@ -71,8 +69,6 @@ const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
 const DELAY_ID: &str = "org.matrix.msc4140.delay_id";
 const FLAGS: [&str; 2] = ["org.matrix.msc4140", "org.matrix.msc4140.stable"];
 const CAPABILITIES: [&str; 2] = ["m.delayed_events", "org.matrix.msc4140.delayed_events"];
-const CHILD_DATABASE_ENV: &str = "DELAYED_EVENTS_TEST_DATABASE";
-const CHILD_PHASE_ENV: &str = "DELAYED_EVENTS_TEST_PHASE";
 const TIMELINE_ONE: &str = r#"{"room":{"timeline":{"limit":1}}}"#;
 const FIRE_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -85,8 +81,8 @@ const LONG: u64 = 60_000;
 /// since a database closed by this process stays locked to it.
 #[test]
 fn delayed_events() -> Result {
-	if let Ok(phase) = var(CHILD_PHASE_ENV) {
-		return restart_phase(&phase);
+	if let Some((phase, database)) = child_phase() {
+		return restart_phase(&phase, &database);
 	}
 
 	let limited = QUIET
@@ -104,18 +100,15 @@ fn delayed_events() -> Result {
 	survive_a_restart()
 }
 
-fn restart_phase(phase: &str) -> Result {
-	let database = var(CHILD_DATABASE_ENV).expect("delayed events child database is set");
-	let database = PathBuf::from(database);
-
+fn restart_phase(phase: &str, database: &Path) -> Result {
 	match phase {
-		| "schedule" => boot_at(&database, &["fresh"], QUIET, schedule_before_restart),
+		| "schedule" => boot_at(database, &["fresh"], QUIET, schedule_before_restart),
 		| "fire" => {
 			let started = now_millis();
+			let fire =
+				async |services: &Services, _: &str| fired_after_restart(services, started).await;
 
-			boot_at(&database, &[], QUIET, async |services: &Services, _: &str| {
-				fired_after_restart(services, started).await
-			})
+			boot_at(database, &[], QUIET, fire)
 		},
 		| _ => Err!("unknown delayed events phase: {phase}"),
 	}
@@ -929,31 +922,9 @@ async fn disabled(services: &Services, base: &str) -> Result {
 }
 
 fn survive_a_restart() -> Result {
-	let database = Args::test_database_path("delayed-events-restart");
-	let outcome = run_child(&database, "schedule").and_then(|()| run_child(&database, "fire"));
+	let database = DatabasePath(Args::test_database_path("delayed-events-restart"));
 
-	remove_dir_all(database).ok();
-
-	outcome
-}
-
-fn run_child(database: &Path, phase: &str) -> Result {
-	let output = Command::new(current_exe()?)
-		.env(CHILD_DATABASE_ENV, database)
-		.env(CHILD_PHASE_ENV, phase)
-		.output()?;
-
-	if !output.status.success() {
-		let stdout = String::from_utf8_lossy(&output.stdout);
-		let stderr = String::from_utf8_lossy(&output.stderr);
-
-		return Err!(
-			"delayed events {phase} child failed with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-			output.status,
-		);
-	}
-
-	Ok(())
+	run_phases(&database.0, &["schedule", "fire"]).map(drop)
 }
 
 async fn schedule_before_restart(services: &Services, base: &str) -> Result {
