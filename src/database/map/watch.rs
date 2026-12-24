@@ -150,7 +150,6 @@ fn subscribe(&self, key: KeyBuf) -> Receiver<()> {
 	skip_all,
 	fields(
 		map = self.name(),
-		key = str::from_utf8(key.as_ref()).unwrap_or("<binary>"),
 	)
 )]
 pub(crate) fn notify<K>(&self, key: &K)

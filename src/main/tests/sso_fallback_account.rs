@@ -460,6 +460,11 @@ async fn reauthenticate(services: &Services, base: &str, client: &Client) -> Res
 
 	assert_eq!(completed.as_deref(), Some(&[AuthType::Sso][..]), "dave's sign-in completes it");
 
+	let logs = String::from_utf8_lossy(&LOGS.lock().expect("log capture")).into_owned();
+	let leak = logs.lines().find(|line| line.contains(token));
+
+	assert_eq!(leak, None, "a device's access token reached the log output");
+
 	Ok(())
 }
 
