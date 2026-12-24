@@ -121,7 +121,8 @@ connection is encrypted:
 
 Verification requests are limited per client address and per email address to
 five at once, then one every five seconds. Opening the emailed link also counts
-against the client address.
+against the client address. As with the login rate limits, IPv6 addresses in the
+same /64 share one client-address allowance.
 
 The client address comes from `http.ip_source`, as it does for the
 [login rate limits](#login-rate-limits). Without that setting, Tuwunel uses the

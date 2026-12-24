@@ -310,7 +310,11 @@ fn reserve_at(
 	Ok(Reservation { key, hold, scope })
 }
 
-fn address_key(address: IpAddr) -> IpAddr {
+/// The identity of a client address for a limit counted per address.
+///
+/// An IPv4 address, mapped into IPv6 or not, stands for itself, and any other
+/// IPv6 address for its /64, which one client commonly holds whole.
+pub(crate) fn address_key(address: IpAddr) -> IpAddr {
 	match address.to_canonical() {
 		| IpAddr::V4(address) => address.into(),
 		| IpAddr::V6(address) => {

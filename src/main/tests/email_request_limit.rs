@@ -125,15 +125,17 @@ async fn socket_source(services: &Services, base: &str) -> Result {
 	join_all(pages).await.into_iter().collect()
 }
 
-/// Spends the burst of one `X-Real-IP` on management requests, then probes.
+/// Spends the burst of one /64 on management requests, then probes from it.
 ///
-/// Each management request passes both limits and fails at the mail relay,
-/// which the fixture leaves unreachable.
+/// Each request names its own address in the prefix through `X-Real-IP`, and
+/// each probe has its own /64. A management request passes both limits and
+/// fails at the mail relay, which the fixture leaves unreachable.
 #[tracing::instrument(level = "debug", skip(services, base))]
 async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: Route) -> Result {
-	let real_ip = format!("192.0.2.{probe}");
+	let real_ip = |host: u8| format!("2001:db8:0:{probe}::{host}");
 	let requests = 1..=BURST;
 	let burst = requests.map(async |n| {
+		let real_ip = real_ip(n);
 		let tag = format!("{probe}{n}");
 		let (status, text) =
 			request(services, base, Route::Management, Some(&real_ip), &tag).await?;
@@ -151,7 +153,7 @@ async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: 
 		.collect::<Result>()?;
 
 	let tag = format!("{probe}0");
-	let (status, text) = request(services, base, route, Some(&real_ip), &tag).await?;
+	let (status, text) = request(services, base, route, Some(&real_ip(0)), &tag).await?;
 	let expected = match route {
 		| Route::PageGet | Route::PagePost => PAGE_LIMITED,
 		| _ => LIMITED,
