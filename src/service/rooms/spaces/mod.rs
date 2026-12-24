@@ -162,7 +162,10 @@ fn get_space_child_events<'a>(
 		})
 }
 
-/// With the given identifier, checks if a room is accessible
+/// Checks whether the sender can access the child room.
+///
+/// A restricted room whose rule names no room admits nobody uninvited, so it is
+/// hidden as an invite-only room is.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -213,10 +216,6 @@ async fn is_accessible_child(
 		| JoinRuleSummary::Public
 		| JoinRuleSummary::Knock
 		| JoinRuleSummary::KnockRestricted(_) => true,
-
-		| JoinRuleSummary::Restricted(RestrictedSummary { allowed_room_ids })
-			if allowed_room_ids.is_empty() =>
-			true,
 
 		| JoinRuleSummary::Restricted(RestrictedSummary { allowed_room_ids }) =>
 			allowed_room_ids

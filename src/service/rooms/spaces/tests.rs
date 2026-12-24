@@ -447,7 +447,7 @@ async fn child_access_respects_join_rule_and_membership() -> Result {
 	);
 
 	assert!(
-		services
+		!services
 			.spaces
 			.is_accessible_child(room, &JoinRuleSummary::Restricted(empty_restriction), &sender,)
 			.await
