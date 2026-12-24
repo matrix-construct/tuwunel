@@ -8,6 +8,9 @@
 //! reset can reach before the room's first snapshot. A forward extremity row
 //! that does not decode reads back as an error beside the rows that do, and an
 //! event's state over a room pointer that does not decode is refused.
+//!
+//! A room's version is stored by the first read that finds it, and answers later
+//! ones until the room's state is forced or the caches are cleared.
 
 use std::{iter::once, sync::Arc};
 
@@ -26,10 +29,11 @@ use tuwunel_database::SEP;
 use tuwunel_matrix::PduEvent;
 
 use crate::{
-	Services,
+	Service, Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, compress_state, fixture, json_events, pdu_json, store_outlier, with_state_key,
+		Warnings, compress_state, fixture, json_events, pdu_json, save_room_state, store_outlier,
+		with_state_key,
 	},
 };
 
@@ -141,6 +145,131 @@ async fn event_state_over_an_unreadable_pointer_is_refused() -> Result {
 	assert_eq!(refused.to_string(), unreadable.to_string(), "the pointer's read error");
 	assert!(association.is_missing(), "with no association");
 	assert!(mapping.is_missing(), "and no snapshot");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_stored_version_answers_without_the_rooms_state() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	save_created_room(services).await?;
+
+	let loaded = services.state.get_room_version(room()).await?;
+
+	services.db["roomid_shortstatehash"].remove(room());
+
+	let stored = services.state.get_room_version(room()).await?;
+
+	services.state.clear_cache().await;
+
+	let cleared = services.state.get_room_version(room()).await;
+
+	assert_eq!(loaded, RoomVersionId::V11);
+	assert_eq!(stored, RoomVersionId::V11, "the stored version needs no state");
+	assert!(cleared.is_not_found(), "clearing the caches drops it");
+
+	Ok(())
+}
+
+async fn save_created_room(services: &Services) -> Result {
+	let state = created(services, event_id!("$create:localhost"), "11").await?;
+
+	save_room_state(services, room(), state).await?;
+
+	Ok(())
+}
+
+async fn created(
+	services: &Services,
+	event_id: &EventId,
+	version: &str,
+) -> Result<Arc<CompressedState>> {
+	let content = json!({ "room_version": version });
+	let create = store(services, &StateEventType::RoomCreate, event_id, &content).await?;
+
+	Ok(Arc::new([create].into()))
+}
+
+#[tokio::test]
+async fn an_unknown_room_stores_no_version() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let unknown = services.state.get_room_version(room()).await;
+	let row = services.db["roomid_version"].get(room()).await;
+
+	save_created_room(services).await?;
+
+	let version = services.state.get_room_version(room()).await?;
+
+	assert!(unknown.is_not_found(), "a room without state has no version");
+	assert!(row.is_missing(), "and none is stored for it");
+	assert_eq!(version, RoomVersionId::V11, "its state then gives one");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_version_row_is_read_again_and_replaced() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	save_created_room(services).await?;
+	services.db["roomid_version"].insert(room(), b"\xC3\x28");
+
+	let version = services.state.get_room_version(room()).await?;
+	let row = services.db["roomid_version"].get(room()).await?;
+
+	assert_eq!(version, RoomVersionId::V11, "the create event gives the version");
+	assert_eq!(&*row, b"11", "which replaces the row");
+
+	Ok(())
+}
+
+/// A room whose state is forced takes the version of the forced create event.
+///
+/// A dishonest server can send another create event than the one held, and the
+/// old version would give the room's later events the wrong IDs and signatures.
+#[tokio::test]
+async fn forcing_a_rooms_state_drops_its_stored_version() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let before = created(services, event_id!("$create:localhost"), "10").await?;
+	let after = created(services, event_id!("$other-create:localhost"), "11").await?;
+
+	save_room_state(services, room(), before).await?;
+
+	let replaced = services.state.get_room_version(room()).await?;
+	let forced = services
+		.state_compressor
+		.save_state(room(), after)
+		.await?
+		.shortstatehash;
+
+	let lock = services.state.mutex.lock(room()).await;
+
+	services
+		.state
+		.force_state(room(), forced, &Default::default(), &lock)
+		.await?;
+
+	let version = services.state.get_room_version(room()).await?;
+
+	assert_eq!(replaced, RoomVersionId::V10);
+	assert_eq!(version, RoomVersionId::V11, "the forced create event's version");
 
 	Ok(())
 }

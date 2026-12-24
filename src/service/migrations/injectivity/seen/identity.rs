@@ -23,6 +23,8 @@ const CACHE_BATCH: usize = 64;
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn repair(services: &Services) -> Result<Identities> {
 	clear_cache(services, "authchainkey_authchain").await?;
+	// A version read through a damaged mapping would outlast its repair.
+	clear_cache(services, "roomid_version").await?;
 	let identities = census(services).await?;
 	let identities = match heal(services, &identities).await? {
 		| false => identities,

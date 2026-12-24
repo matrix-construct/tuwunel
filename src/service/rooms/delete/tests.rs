@@ -1,14 +1,15 @@
 use ruma::{CanonicalJsonObject, event_id, room_id, user_id};
 use serde_json::{from_value, json, to_vec};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::serialize_to_vec;
 
 use crate::test_utils::{fixture, pdu_id, pdu_json, readable};
 
 const PENDING: &str = "pendingredactions";
+const VERSION: &str = "roomid_version";
 
 #[tokio::test]
-async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
+async fn purge_clears_the_rooms_markers_and_version() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -48,6 +49,10 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 		services.db[PENDING].insert(&serialize_to_vec(key)?, []);
 	}
 
+	for room in [room, foreign_room] {
+		services.db[VERSION].insert(room, b"11");
+	}
+
 	let lock = services.state.mutex.lock(room).await;
 
 	services
@@ -79,6 +84,11 @@ async fn purge_clears_the_rooms_soft_fail_markers() -> Result {
 	);
 
 	assert!(readable(services, PENDING, foreign_pending), "and keeps another room's");
+	let version = services.db[VERSION].get(room).await;
+	let foreign_version = services.db[VERSION].get(foreign_room).await;
+
+	assert!(version.is_missing(), "purge deletes the room's stored version");
+	assert!(foreign_version.is_ok(), "and keeps another room's");
 
 	Ok(())
 }

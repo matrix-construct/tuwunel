@@ -667,8 +667,9 @@ async fn unredactable_missing_event_is_omitted(
 /// A room whose auth chain cannot be walked is served without one.
 ///
 /// Its create event is rewritten to name a room version this server does not
-/// support, which fails every walk of the room's auth chain. Each route still
-/// answers, with the state it serves and an empty auth chain.
+/// support. Clearing the room's cached version makes each walk of its auth chain
+/// read that version, and fail. Each route still answers, with the state it
+/// serves and an empty auth chain.
 async fn failed_walk_omits_the_auth_chain(owner: &Client<'_>) -> Result {
 	let services = owner.services;
 	let room_id = owner.create_room(&json!({})).await?;
@@ -688,6 +689,8 @@ async fn failed_walk_omits_the_auth_chain(owner: &Client<'_>) -> Result {
 		.timeline
 		.replace_pdu(&pdu_id, &unsupported)
 		.await?;
+
+	services.db["roomid_version"].remove(&room_id);
 
 	for route in ROUTES {
 		let body = route

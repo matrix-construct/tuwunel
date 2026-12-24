@@ -106,6 +106,9 @@ struct Data {
 	shorteventid_shortstatehash: Arc<Map>,
 	roomid_shortstatehash: Arc<Map>,
 	roomid_pduleaves: Arc<Map>,
+
+	/// Each room's version, stored by the first read of its create event.
+	roomid_version: Arc<Map>,
 }
 
 type RoomMutexMap = MutexMap<OwnedRoomId, ()>;
@@ -175,11 +178,15 @@ impl crate::Service for Service {
 				shorteventid_shortstatehash: args.db["shorteventid_shortstatehash"].clone(),
 				roomid_shortstatehash: args.db["roomid_shortstatehash"].clone(),
 				roomid_pduleaves: args.db["roomid_pduleaves"].clone(),
+				roomid_version: args.db["roomid_version"].clone(),
 			},
 			#[cfg(test)]
 			leaf_scan: Fault::default(),
 		}))
 	}
+
+	#[tracing::instrument(level = "debug", skip(self))]
+	async fn clear_cache(&self) { self.db.roomid_version.clear().await; }
 
 	async fn memory_usage(&self, out: &mut (dyn Write + Send)) -> Result {
 		let mutex = self.mutex.len();
@@ -194,10 +201,10 @@ impl crate::Service for Service {
 /// Forces a room to use an existing state snapshot.
 ///
 /// The membership events among the snapshot's `added` cells replay, and the
-/// room's rebuilt counts and its state pointer commit with them in one write,
-/// even when no member changes. After the commit the room's cached appservice
-/// answers and space summary are dropped and withheld sticky events are queued
-/// to be weighed again. It then attempts a badge refresh for each departed
+/// room's rebuilt counts, its state pointer and the removal of its stored version
+/// commit with them in one write, even when no member changes. After the commit
+/// the room's cached appservice answers and space summary are dropped and withheld
+/// sticky events are queued to be weighed again. It then attempts a badge refresh for each departed
 /// local user and logs any refresh error. The caller holds the room state guard
 /// throughout.
 ///
@@ -241,6 +248,7 @@ pub async fn force_state<'a>(
 
 	let state_cache = &self.services.state_cache;
 	let txn = state_cache.stage_joined_count(txn, room_id).await;
+	let txn = self.stage_version_removal(txn, room_id);
 
 	self.stage_room_state(txn, room_id, shortstatehash, state_lock)
 		.execute();
@@ -270,6 +278,17 @@ pub async fn force_state<'a>(
 		.await;
 
 	Ok(())
+}
+
+/// Stages into `txn` the removal of the room's stored version.
+///
+/// A forced state can hold another create event, and a purged room can come back
+/// with one, whose version may differ. In the same write as the state pointer's
+/// change, no crash leaves the old version behind.
+#[implement(Service)]
+fn stage_version_removal(&self, mut txn: Txn, room_id: &RoomId) -> Txn {
+	txn.del_raw(&self.db.roomid_version, room_id);
+	txn
 }
 
 fn with_departed<'a>(mut departed: Departed<'a>, user_id: &'a UserId) -> Departed<'a> {
@@ -1053,11 +1072,36 @@ pub async fn get_room_version_rules(&self, room_id: &RoomId) -> Result<RoomVersi
 )]
 /// Returns the room version declared by the room's create event.
 ///
+/// The first read stores the version, and later reads return it without the
+/// room's state. A purge, a forced state, the short-ID repair and a clearing of
+/// the caches each drop it. A stored version that cannot be read is loaded
+/// again.
+pub async fn get_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> {
+	let stored = self
+		.db
+		.roomid_version
+		.get(room_id)
+		.await
+		.deserialized();
+
+	if let Ok(version) = stored {
+		return Ok(version);
+	}
+
+	self.load_room_version(room_id).await
+}
+
+/// Loads the room version from the room's create event and stores it.
+///
 /// Only the event's content is decoded, so a create event stored without its
 /// room ID still yields the version. An unreadable accepted event falls back
 /// to outlier storage. Transient storage errors are preserved when neither
-/// copy can be read.
-pub async fn get_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> {
+/// copy can be read, and a failure stores nothing.
+#[implement(Service)]
+// cold arm
+#[boxed]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn load_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> {
 	self.services
 		.state_accessor
 		.room_state_get_id(room_id, &StateEventType::RoomCreate, "")
@@ -1080,6 +1124,7 @@ pub async fn get_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> 
 				.await
 		})
 		.map_ok(|create: CreateEvent| create.content.room_version)
+		.inspect_ok(|version| self.store_room_version(room_id, version))
 		.map_err(|error| match error {
 			| Error::Io(_) if !error.is_not_found() => error,
 			| error => err!(Request(NotFound("No create event found: {error:?}"))),
@@ -1087,8 +1132,20 @@ pub async fn get_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> 
 		.await
 }
 
-/// Returns the room version as [`Service::get_room_version`] does, resolving the
-/// room's state and the create event's timeline mapping untrusted.
+#[implement(Service)]
+fn store_room_version(&self, room_id: &RoomId, version: &RoomVersionId) {
+	// A read-only engine panics on insert; the version is read again next time.
+	if self.services.db.is_read_only() {
+		return;
+	}
+
+	self.db
+		.roomid_version
+		.insert(room_id, version.as_str());
+}
+
+/// Returns the room version as [`Service::get_room_version`] loads it, resolving
+/// the room's state and the create event's timeline mapping untrusted.
 ///
 /// Damage from the room's state pointer to the create event's timeline mapping is
 /// `Mapped::Damaged` where that function panics, fails or reads a prefix, and the
@@ -1195,7 +1252,7 @@ pub async fn get_shortstatehash(&self, shorteventid: ShortEventId) -> Result<Sho
 		.deserialized()
 }
 
-/// Deletes a room's current state-hash mapping.
+/// Deletes a room's current state-hash mapping and its stored version.
 ///
 /// The supplied guard proves exclusive access to the room state mutation path;
 /// compressed snapshots and event associations remain stored.
@@ -1205,7 +1262,11 @@ pub(super) fn delete_room_shortstatehash(
 	room_id: &RoomId,
 	_mutex_lock: &Guard<OwnedRoomId, ()>,
 ) -> Result {
-	self.db.roomid_shortstatehash.remove(room_id);
+	let mut txn = self.services.db.txn();
+
+	txn.del_raw(&self.db.roomid_shortstatehash, room_id);
+
+	self.stage_version_removal(txn, room_id).execute();
 
 	Ok(())
 }

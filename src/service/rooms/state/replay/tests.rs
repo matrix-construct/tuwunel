@@ -168,19 +168,33 @@ async fn a_forced_state_without_members_rebuilds_the_aggregate() -> Result {
 	);
 
 	cache.mark_as_joined(bridged, room(), PduCount::Normal(1));
+	services.db["roomid_version"].insert(room(), b"10");
 
 	let saved = saved(services, room(), [topic(services).await?]).await?;
 	let snapshot = saved.shortstatehash;
 	let room_key = || KeyBuf::from_slice(room().as_bytes());
-	let rows = [("roomid_joinedcount", room_key()), ("roomid_shortstatehash", room_key())];
+	let rows = [
+		("roomid_joinedcount", room_key()),
+		("roomid_shortstatehash", room_key()),
+		("roomid_version", room_key()),
+	];
+
 	let forced = force(services, room(), saved);
 	let seen = one_write(services, &rows, forced, move |services| {
 		aggregate_count(services, "roomid_joinedcount", room()) == Some(1)
 			&& points_at(services, room(), snapshot)
+			&& services.db["roomid_version"]
+				.get_blocking(room())
+				.is_err()
 	})
 	.await?;
 
-	assert_eq!(seen, [Some(true); 2], "the counts or the pointer outside the force's write");
+	assert_eq!(
+		seen,
+		[Some(true); 3],
+		"the counts, the pointer or the version's removal outside the force's write"
+	);
+
 	assert!(
 		cache
 			.appservice_in_room(room(), &appservice)

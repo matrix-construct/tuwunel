@@ -855,6 +855,7 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 	db["shortstatehash_statediff"].insert(&41_u64.to_be_bytes(), words(&[0, 21, 31]));
 	db["roomid_shortstatehash"].insert(space, 41_u64.to_be_bytes());
 	db["roomid_spacehierarchy"].insert(space, b"cached summary");
+	db["roomid_version"].insert(space, b"1");
 	assert_eq!(
 		space_child_counts(services, space).await,
 		(0, 1),
@@ -863,6 +864,7 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 
 	repair_identities(services).await?;
 	assert_absent(db, "roomid_spacehierarchy", space, "heal-only repair clears summaries").await;
+	assert_absent(db, "roomid_version", space, "and stored room versions").await;
 	assert_stored(db, "shorteventid_eventid", &31_u64.to_be_bytes(), b"$child:example.org")
 		.await?;
 
