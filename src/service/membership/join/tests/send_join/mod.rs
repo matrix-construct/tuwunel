@@ -16,7 +16,7 @@ use tuwunel_matrix::{
 	room_version::rules as room_version_rules,
 };
 
-use super::super::SendJoinEvents;
+use super::super::admission::SendJoinEvents;
 use crate::{
 	Services,
 	rooms::state::IdMapState,

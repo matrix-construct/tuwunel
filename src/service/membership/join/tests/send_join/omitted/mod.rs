@@ -6,7 +6,7 @@ use tracing::Level;
 use tuwunel_core::{Result, config::Figment};
 
 use super::{
-	super::super::{RoomState, SendJoinEvents, StateResponse, complete_state},
+	super::super::{RoomState, StateResponse, admission::SendJoinEvents, complete_state},
 	ingest_events, raw_events,
 };
 use crate::test_utils::{
