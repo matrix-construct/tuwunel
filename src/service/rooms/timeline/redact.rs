@@ -516,9 +516,11 @@ async fn redacted_root<E: Event + Send + Sync>(
 /// Stages a redaction's writes to an accepted target, once its redacted form
 /// is computed.
 ///
-/// The retained original, the typed relation's delete, the refund and the
-/// sticky row's removal go first, then the rewrite, which stages the target's
-/// row last.
+/// The retained original, the typed relation's delete, the refund, the sticky
+/// row's removal and the delete of any outlier copy go first.
+///
+/// The rewrite stages the target's row last, so the redacted form wins over a
+/// row staged for the target as its own thread root.
 #[implement(super::Service)]
 async fn stage_redacted(
 	&self,
@@ -555,6 +557,9 @@ async fn stage_redacted(
 	}
 
 	self.services.sticky.unindex(&mut txn, pdu_id);
+
+	// A read could still serve the original from a copy left by an old rejoin.
+	txn.del_raw(&self.db.eventid_outlierpdu, target.as_bytes());
 	self.stage_rewrite(&mut txn, pdu_id, redacted, rewrite);
 
 	txn

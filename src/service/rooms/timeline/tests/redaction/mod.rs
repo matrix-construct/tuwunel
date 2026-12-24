@@ -350,6 +350,46 @@ async fn a_repeated_redaction_changes_nothing_the_first_settled() -> Result {
 	Ok(())
 }
 
+/// A redaction deletes an outlier copy left beside its accepted target.
+///
+/// The copy holds the content as it was, and with the target's mapping on disk
+/// alone a read would find the copy first.
+#[tokio::test]
+async fn a_redaction_deletes_its_targets_leftover_outlier() -> Result {
+	let config = Figment::new()
+		.merge(("cache.eventid_pdu_capacity", 0))
+		.merge(("rocksdb.cache_capacity_mb", 0.0));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, alice) = (room_id!("!leftover:localhost"), alice());
+
+	joined(services, room).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let target = send(services, room, alice, text("secret"), &state_lock).await?;
+	let original = services.timeline.get_pdu_json(&target).await?;
+
+	services
+		.timeline
+		.add_pdu_outlier(&target, &original);
+
+	redact(services, redaction(room, alice, &target), &state_lock).await?;
+
+	services.db["eventid_pduid"].sort()?;
+
+	let served = services.timeline.get_pdu_json(&target).await?;
+	let served = to_value(served)?;
+
+	assert!(!readable(services, "eventid_outlierpdu", target.as_bytes()), "the copy is kept");
+	assert_eq!(served["content"], json!({}), "the original is served");
+
+	Ok(())
+}
+
 /// With retention off, a redaction keeps no original and no expiry row.
 ///
 /// It still rewrites and deindexes its target as with retention on.
