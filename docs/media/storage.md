@@ -421,8 +421,16 @@ where the implicit `media` provider keeps its files, whatever providers you
 configure. The former top-level names `media_startup_check`,
 `prune_missing_media` and `media_compat_file_link` are still accepted.
 
+> [!WARNING]
+> `prune_missing` deletes database records for good. Tuwunel deletes nothing at a
+> start that finds none of the recorded files in `<database_path>/media`, as when
+> the volume is not mounted. That protects one start only. A server left running
+> without its volume stores new files in the empty directory, and the next start
+> then deletes the metadata of everything else. If only some of the files are
+> missing, their metadata is deleted for good.
+
 | Option | Default | Description |
 |---|---|---|
 | `startup_check` | `true` | Scan `<database_path>/media` at startup. Removes database entries for files that no longer exist there (when `prune_missing` is enabled), and upgrades Conduit-era symlinks (when `compat_file_link` is enabled). Disable if startup is slow due to a large media directory and neither check applies to you. |
-| `prune_missing` | `false` | During the startup scan, delete database metadata for any media file that is missing from `<database_path>/media`. **Do not enable it if your media is stored anywhere else**, such as in an S3 or GCS bucket or under a local provider with another `base_path`: it would delete the metadata of every file not in that directory. **Caution:** if the directory is temporarily inaccessible or miss-mounted, this will permanently destroy metadata for all affected files. |
+| `prune_missing` | `false` | During the startup scan, delete database metadata for any media file that is missing from `<database_path>/media`. Requires `startup_check = true`. It does nothing while media is read from anywhere else, such as an S3 or GCS bucket or a local provider with another `base_path`. Tuwunel logs a warning instead. |
 | `compat_file_link` | `false` | Create Conduit-compatible symlinks alongside Tuwunel's media files. Only needed if you intend to switch back to Conduit. Requires `startup_check = true` to take effect. |

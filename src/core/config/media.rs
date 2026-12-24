@@ -205,6 +205,12 @@ pub struct Media {
 	/// accidentally moving the directory or making it inaccessible would
 	/// otherwise lose database metadata.
 	///
+	/// Nothing is removed at a start that finds none of the recorded files in
+	/// `<database_path>/media`, or while `media.storage_providers` selects
+	/// anything other than that directory. This protects only the first start
+	/// without the directory's volume: files stored after it land in the empty
+	/// directory, and the next start removes the metadata of everything else.
+	///
 	/// legacy: prune_missing_media
 	#[serde(default)]
 	pub prune_missing: bool,

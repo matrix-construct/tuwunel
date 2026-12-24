@@ -137,8 +137,8 @@ pub fn scan(services: &Services) -> impl Stream<Item = Result<Finding>> + Send +
 /// Lists the media directory, naming each entry by `dir` joined with its name.
 ///
 /// The startup media check and [`scan`] test a row's two names against this
-/// listing, so both read the directory alike. The startup check drops whatever
-/// fails to read, where [`scan`] fails on it.
+/// listing, so both read the directory alike. If any entry is unreadable, the
+/// startup check treats the whole directory as empty, where [`scan`] fails.
 pub(crate) fn listing(dir: &Path) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
 	read_dir(dir).map(|entries| entries.map_ok(|entry| entry.path().into_os_string()))
 }

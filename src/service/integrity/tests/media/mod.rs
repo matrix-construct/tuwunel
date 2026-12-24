@@ -4,6 +4,7 @@
 //! test writes files there beside the rows naming them.
 
 use std::{
+	env::temp_dir,
 	fs::{create_dir_all, read, read_link, remove_dir, remove_dir_all, symlink_metadata, write},
 	io::{self, ErrorKind},
 	os::unix::fs::symlink,
@@ -197,7 +198,93 @@ async fn files_check_fails_on_an_unreadable_directory() -> Result {
 	// The startup check reads a directory that does not list as an empty one.
 	checkup_sha256_media(services).await?;
 
-	assert!(!present(rows, MISSING).await);
+	assert!(present(rows, MISSING).await);
+
+	Ok(())
+}
+
+/// Nothing is pruned from a directory holding none of the recorded files.
+///
+/// An unmounted media volume reads as such an empty directory, and its files
+/// return with it.
+#[tokio::test]
+async fn startup_check_keeps_rows_without_any_file() -> Result {
+	let config = config().merge(("media.prune_missing", true));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let rows = &services.db["mediaid_file"];
+
+	fresh(services).await?;
+	rows.insert(MISSING, []);
+	checkup_sha256_media(services).await?;
+
+	assert!(present(rows, MISSING).await);
+
+	Ok(())
+}
+
+/// A file missing from the media directory may be held by another provider, so
+/// nothing is pruned while media is read from one.
+///
+/// The second provider only has to exist; nothing is written to it.
+#[tokio::test]
+async fn startup_check_keeps_rows_stored_elsewhere() -> Result {
+	let elsewhere = temp_dir().to_string_lossy().into_owned();
+	let config = config()
+		.merge(("media.prune_missing", true))
+		.merge(("media.storage_providers", ["media", "elsewhere"]))
+		.merge(("storage_provider.elsewhere.local.base_path", elsewhere));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let rows = &services.db["mediaid_file"];
+
+	fresh(services).await?;
+	rows.insert(MISSING, []);
+	rows.insert(UNLINKED, []);
+	sha256_file(services, UNLINKED)?;
+	checkup_sha256_media(services).await?;
+
+	assert!(present(rows, MISSING).await);
+
+	Ok(())
+}
+
+/// The startup check moves a file left under its legacy name, never a link.
+///
+/// The file is linked from its legacy name. A link to nothing stays as it is,
+/// since moving it would make it name itself.
+#[tokio::test]
+async fn startup_check_renames_a_legacy_file() -> Result {
+	let config = config().merge(("media.compat_file_link", true));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let rows = &services.db["mediaid_file"];
+	let media = &services.media;
+
+	fresh(services).await?;
+	for key in [UNMIGRATED, LINKED] {
+		rows.insert(key, []);
+	}
+
+	legacy_file(services, UNMIGRATED)?;
+	legacy_link(services, LINKED)?;
+	checkup_sha256_media(services).await?;
+
+	assert_renamed(services, UNMIGRATED, "the legacy file");
+	assert!(absent(media.get_media_path_sha256(LINKED)), "the dangling link was moved");
+	assert!(!absent(media.get_media_path_b64(LINKED)), "the dangling link is gone");
 
 	Ok(())
 }
