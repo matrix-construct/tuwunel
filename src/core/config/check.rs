@@ -144,6 +144,7 @@ pub fn check(config: &Config) -> Result {
 	warn_oidc_registration_token(config);
 	warn_oidc_client_approval(config);
 	warn_native_auth_without_sign_in(config);
+	warn_short_refresh_token_ttl(config);
 	check_media_providers(config)?;
 	check_well_known_support_contact_validity(config)?;
 	check_well_known_rtc_transports(config)?;
@@ -1142,6 +1143,31 @@ fn warn_native_auth_without_sign_in(config: &Config) {
 			"authentication.oidc.native_auth is enabled, but authentication.login.with_password \
 			 is false and no identity_provider is configured, so the native login page offers \
 			 no way to sign in. Enable password login or configure an identity provider."
+		);
+	}
+}
+
+/// Warns when the configured refresh-token lifetime is raised.
+///
+/// The operator typed a shorter limit than sessions get, so the warning gives
+/// both the lifetime in force and the way to keep the short one.
+fn warn_short_refresh_token_ttl(config: &Config) {
+	let authentication = &config.authentication;
+	let access_token_ttl = authentication.access_token_ttl;
+	let ttl = authentication.refresh_token.ttl;
+	let in_force = authentication.refresh_token_ttl();
+
+	if in_force != ttl {
+		warn!(
+			ttl,
+			access_token_ttl,
+			in_force,
+			"authentication.refresh_token.ttl is too short beside \
+			 authentication.access_token_ttl: a client may refresh only once its access token \
+			 has expired, so a lifetime this short signs out sessions that are still in use. \
+			 Refresh tokens get the lifetime in force shown here instead, in seconds. Raise \
+			 authentication.refresh_token.ttl to at least that, or lower \
+			 authentication.access_token_ttl to half of the idle limit you want."
 		);
 	}
 }

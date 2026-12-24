@@ -3,6 +3,7 @@ mod baseline;
 mod encryption;
 mod hierarchy;
 mod livekit;
+mod refresh_token;
 mod sso_callback;
 
 use std::{

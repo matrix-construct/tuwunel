@@ -112,6 +112,32 @@ async fn refresh_behind_another_keeps_its_successor() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn a_raised_idle_lifetime_reaches_the_stored_token() -> Result {
+	let config = Figment::new().join(("authentication.refresh_token.ttl", 2));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let access_token_ttl = fixture
+		.services
+		.config
+		.authentication
+		.access_token_ttl;
+
+	let outlived = timepoint_from_now(Duration::from_secs(access_token_ttl))?;
+	let refresh =
+		open_refreshable_session(users, user_id!("@member:localhost"), device_id!("DEVICE"))
+			.await?;
+
+	let (.., expires_at) = users.find_from_token(&refresh).await?;
+
+	assert!(expires_at.is_some_and(|deadline| deadline > outlived));
+
+	Ok(())
+}
+
 #[test]
 fn unrecognized_refresh_token_is_logged() {
 	let logs = Logs::capture(&[Level::WARN]);

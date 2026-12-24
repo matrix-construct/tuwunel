@@ -5,10 +5,17 @@
 //! the emergency password grants access to the server bot account.
 
 use serde::Deserialize;
-use tuwunel_macros::config_example_generator;
+use tuwunel_macros::{config_example_generator, implement};
 
 use super::true_fn;
 use crate::utils::url::redirect_allowlisted;
+
+/// Largest margin, in seconds, by which the minimum idle lifetime of a refresh
+/// token exceeds the access-token lifetime.
+///
+/// Three days covers a client closed over a weekend, where the access token
+/// itself lasts that long.
+const MAX_REFRESH_MARGIN: u64 = 60 * 60 * 24 * 3;
 
 /// Authentication and sessions
 ///
@@ -74,7 +81,8 @@ pub struct Authentication {
 	/// For clients supporting refresh tokens, the access token supplied at
 	/// login is invalidated after this interval, soft-logging out the client
 	/// until it refreshes. Under `jwt.expire_access_token`, a JWT login expires
-	/// the same way and needs a fresh JWT instead.
+	/// the same way and needs a fresh JWT instead. A refresh does not end the
+	/// earlier access token, so this also bounds how long a leaked one works.
 	///
 	/// reloadable: yes
 	/// default: 604800
@@ -593,8 +601,20 @@ pub struct RefreshToken {
 	/// Tokens are rejected after this interval;
 	/// `authentication.refresh_token.idle_only` determines whether the
 	/// deadline slides with use or stays fixed at issuance. The default 0
-	/// disables refresh-token expiry entirely. A typical enabled value is
-	/// 259200, or three days.
+	/// disables refresh-token expiry entirely.
+	///
+	/// A client may refresh only once its access token has expired, so an idle
+	/// lifetime has to exceed `authentication.access_token_ttl`. Twice as long
+	/// is always enough: 1209600, or 14 days, beside the default access token.
+	/// A lifetime too short to keep a session in use alive is raised, with a
+	/// warning. To keep a short idle limit, set
+	/// `authentication.access_token_ttl` to half of it or less. An idle session
+	/// ends between this lifetime less `authentication.access_token_ttl` and
+	/// this lifetime after its last use.
+	///
+	/// With `authentication.refresh_token.idle_only` false the value is used as
+	/// written, and the session ends at the first refresh after it, up to
+	/// `authentication.access_token_ttl` late.
 	///
 	/// reloadable: yes
 	/// default: 0
@@ -767,6 +787,22 @@ fn default_p_cost() -> u32 { 1 }
 fn default_token_ttl() -> u64 { 2 * 60 * 1000 }
 
 fn default_reuse_grace() -> u64 { 15 }
+
+/// The refresh-token lifetime in force, in seconds; zero never expires.
+///
+/// A client may present its refresh token only once its access token has
+/// expired, so an idle lifetime is raised to outlast that by a margin: the
+/// access-token lifetime again, up to three days. An absolute lifetime is used
+/// as configured.
+#[implement(Authentication)]
+#[must_use]
+pub fn refresh_token_ttl(&self) -> u64 {
+	let RefreshToken { ttl, idle_only, .. } = self.refresh_token;
+	let margin = self.access_token_ttl.min(MAX_REFRESH_MARGIN);
+	let minimum = self.access_token_ttl.saturating_add(margin);
+
+	if ttl == 0 || !idle_only { ttl } else { ttl.max(minimum) }
+}
 
 impl Oidc {
 	/// Whether the operator vouches for a sign-in bound for `redirect_uri`.

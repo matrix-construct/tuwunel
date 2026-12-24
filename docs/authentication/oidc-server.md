@@ -193,28 +193,98 @@ behavior, so an existing deployment is unaffected until you opt in.
 
 ### Token and session lifetimes
 
-| Option | Default | Description |
-|---|---|---|
-| `access_token_ttl` | `604800` | Access-token lifetime in seconds (7 days). After expiry a refresh-capable client is soft-logged-out until it refreshes. Shared with legacy refresh-token logins, and with JWT logins under [`jwt.expire_access_token`](jwt.md#session-lifetime). |
-| `refresh_token_ttl` | `0` | Refresh-token lifetime in seconds. `0` disables refresh-token expiry entirely. A typical enabled value is `259200` (three days). |
-| `refresh_token_idle_only` | `true` | When `true`, each successful refresh slides the deadline forward, so a session in continuous use never expires. When `false`, the deadline is fixed at first issuance and the user must re-authenticate after `refresh_token_ttl` regardless of activity. |
-| `refresh_token_hard_logout` | `false` | What happens to the session when its refresh token expires. When `false`, the device stays and only its refresh token is removed, so the client keeps its E2EE keys and can resume the same device after the user logs in again. When `true`, expiry deletes the device, so the next session is a fresh device. A refresh through `POST /_matrix/client/v3/refresh` is rejected with `M_UNKNOWN_TOKEN`, which carries `soft_logout: true` only when the device stays. The OAuth token endpoint answers `400 invalid_grant` under either setting and sends no `soft_logout` field. |
-| `refresh_token_reuse_grace` | `15` | Time in seconds during which a client can retry a refresh after losing the response. Set to `0` to disable this grace window. See the retry behavior below. |
-| `refresh_token_reuse_revoke` | `true` | When `true`, a refresh token replayed outside the grace window removes the device. When `false`, the replay is rejected but the device is left intact, which an operator fronting another OAuth client may prefer. |
+A signed-in client sends an access token with each request. When that token
+expires, the client trades its refresh token for a new pair. The options below
+set how long each one lasts and what happens when a refresh token expires or is
+used twice.
 
-When a client retries with a refresh token that has already been used, Tuwunel
-can issue a fresh access token and keep the replacement refresh token. This
-requires the retry to arrive within `refresh_token_reuse_grace` and the
-replacement token to still be current and unexpired.
+Set them under `[global]` in your configuration file. Log messages use longer
+names for the same settings: `authentication.access_token_ttl`, and
+`authentication.refresh_token.ttl` (likewise `idle_only`, `hard_logout`,
+`reuse_grace` and `reuse_revoke`) for the `refresh_token_*` options.
+
+| Option | Default | What it sets |
+|---|---|---|
+| `access_token_ttl` | `604800` | Access-token lifetime in seconds (7 days). |
+| `refresh_token_ttl` | `0` | Refresh-token lifetime in seconds. `0` disables refresh-token expiry entirely. |
+| `refresh_token_idle_only` | `true` | Whether that lifetime limits idle time (`true`) or the age of the session (`false`). |
+| `refresh_token_hard_logout` | `false` | Whether an expired refresh token also deletes the device. |
+| `refresh_token_reuse_grace` | `15` | Time in seconds during which a client can retry a refresh after losing the response. `0` disables this grace window. |
+| `refresh_token_reuse_revoke` | `true` | Whether a used refresh token sent again outside the grace window removes the device. |
+
+#### Access token lifetime
+
+`access_token_ttl` applies to sessions that hold a refresh token. After the
+access token expires, a refresh-capable client is soft-logged-out until it
+refreshes. A soft logout tells the client that it can keep its device and
+encryption keys.
+
+A refresh does not end the earlier access token. `access_token_ttl` therefore
+also bounds how long a leaked access token works. The setting is shared with
+legacy (non-OAuth) logins that use refresh tokens, and with JWT logins under
+[`jwt.expire_access_token`](jwt.md#session-lifetime).
+
+#### Idle and fixed expiry
+
+With `refresh_token_idle_only = true`, each successful refresh moves the
+deadline forward, so a session in continuous use never expires.
+
+In this mode `refresh_token_ttl` has to exceed `access_token_ttl`, because a
+client may refresh only once its access token has expired. Twice as long is
+always enough. Beside the default access-token lifetime, that is `1209600`
+(14 days).
+
+Tuwunel raises a value that is too short to keep a session in use alive. The
+minimum is `access_token_ttl` plus the same amount again, where the added part
+is at most `259200` (3 days). With the default `access_token_ttl`, the minimum
+is `864000` (10 days). When Tuwunel raises your value, the log warns that
+`authentication.refresh_token.ttl is too short beside
+authentication.access_token_ttl`.
+
+An idle session ends some time after its last use. The earliest is
+`refresh_token_ttl` less `access_token_ttl`, and the latest is
+`refresh_token_ttl`, counting the raised value if Tuwunel raised yours. To keep
+a short idle limit, set `access_token_ttl` to half of it or less.
+
+With `refresh_token_idle_only = false`, the deadline is fixed when the first
+refresh token is issued. The user must sign in again after `refresh_token_ttl`,
+however active they are. Tuwunel uses your value as written. The session ends at
+the first refresh after the deadline, which can be up to `access_token_ttl`
+late.
+
+#### When a refresh token expires
+
+With `refresh_token_hard_logout = false`, Tuwunel removes only the refresh
+token. The device stays, so the client keeps its end-to-end encryption keys and
+can resume the same device after the user logs in again.
+
+With `refresh_token_hard_logout = true`, expiry deletes the device. The next
+session is a new device.
+
+A refresh with the expired token through `POST /_matrix/client/v3/refresh` is
+rejected with `M_UNKNOWN_TOKEN`. The error carries `soft_logout: true` only when
+the device stays. The OAuth token endpoint answers `400 invalid_grant` under
+either setting and sends no `soft_logout` field.
+
+#### Retries and reused refresh tokens
+
+A client that loses the response to a refresh may send the same refresh token
+again. Tuwunel can then issue a fresh access token and keep the replacement
+refresh token. The retry must arrive within `refresh_token_reuse_grace`, and the
+replacement token must still be current and unexpired.
 
 If the replacement token has expired, a retry within the grace window triggers
-the logout behavior selected by `refresh_token_hard_logout`. If Tuwunel can no
-longer look up the replacement token, it rejects the retry without changing
-anything.
+the logout that `refresh_token_hard_logout` selects. If Tuwunel can no longer
+look up the replacement token, it rejects the retry without changing anything.
+
+A used token sent again outside the grace window removes the device when
+`refresh_token_reuse_revoke` is `true`. When it is `false`, Tuwunel rejects the
+request and leaves the device in place. You may prefer that if you use
+another OAuth client.
 
 Two requests can also try to refresh the same token at the same time. The
-request that loses that race can be rejected without revoking the device,
-even when `refresh_token_reuse_grace` is `0`.
+request that loses that race can be rejected without revoking the device, even
+when `refresh_token_reuse_grace` is `0`.
 
 ### Native authentication
 

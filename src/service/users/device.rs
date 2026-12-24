@@ -866,7 +866,7 @@ async fn set_refresh_token(
 	);
 
 	let config = &self.services.server.config;
-	let ttl = config.authentication.refresh_token.ttl;
+	let ttl = config.authentication.refresh_token_ttl();
 	let idle_only = config.authentication.refresh_token.idle_only;
 	let userdeviceid = (user_id, device_id);
 	let outgoing = self

@@ -705,7 +705,8 @@
 # For clients supporting refresh tokens, the access token supplied at
 # login is invalidated after this interval, soft-logging out the client
 # until it refreshes. Under `jwt.expire_access_token`, a JWT login expires
-# the same way and needs a fresh JWT instead.
+# the same way and needs a fresh JWT instead. A refresh does not end the
+# earlier access token, so this also bounds how long a leaked one works.
 #
 # reloadable: yes
 #
@@ -1136,8 +1137,20 @@
 # Tokens are rejected after this interval;
 # `authentication.refresh_token.idle_only` determines whether the
 # deadline slides with use or stays fixed at issuance. The default 0
-# disables refresh-token expiry entirely. A typical enabled value is
-# 259200, or three days.
+# disables refresh-token expiry entirely.
+#
+# A client may refresh only once its access token has expired, so an idle
+# lifetime has to exceed `authentication.access_token_ttl`. Twice as long
+# is always enough: 1209600, or 14 days, beside the default access token.
+# A lifetime too short to keep a session in use alive is raised, with a
+# warning. To keep a short idle limit, set
+# `authentication.access_token_ttl` to half of it or less. An idle session
+# ends between this lifetime less `authentication.access_token_ttl` and
+# this lifetime after its last use.
+#
+# With `authentication.refresh_token.idle_only` false the value is used as
+# written, and the session ends at the first refresh after it, up to
+# `authentication.access_token_ttl` late.
 #
 # reloadable: yes
 #
