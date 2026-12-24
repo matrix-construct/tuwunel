@@ -101,7 +101,7 @@ This is the simplest mode, with three limitations:
 | `base_dn` | `""` | Subtree under which user searches are rooted. |
 | `bind_dn` | none | Distinguished name (DN), the full path of a directory entry, used for the initial bind. Contains `{username}` for direct-bind mode; otherwise identifies a service account. Omit for anonymous search. |
 | `bind_password_file` | none | Path to a file containing the password for `bind_dn`. Ignored in direct-bind mode (the user's login password is used). |
-| `filter` | `"(objectClass=*)"` | LDAP search filter applied during user lookup. Supports `{username}` substitution. |
+| `filter` | `"(objectClass=*)"` | LDAP search filter for the user lookup. Tuwunel adds the match on `uid_attribute` to it, so the filter does not need to name the user. Supports `{username}` substitution. |
 | `uid_attribute` | `"uid"` | Attribute that uniquely identifies the user. Returned entries must contain the user's localpart in this attribute. |
 | `admin_base_dn` | `""` | Subtree for the admin search. Falls back to `base_dn` when empty. |
 | `admin_filter` | `""` | Filter that selects administrative users. Empty disables admin synchronization entirely. Supports `{username}` substitution. |

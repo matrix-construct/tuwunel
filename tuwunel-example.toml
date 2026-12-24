@@ -2980,6 +2980,9 @@
 
 # Search filter to limit user searches.
 #
+# The server adds the match on `uid_attribute`, so the filter need not
+# name the user.
+#
 # You can use the variable `{username}` that will be replaced by the
 # entered username for more complex filters.
 #

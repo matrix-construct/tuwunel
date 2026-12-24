@@ -11,7 +11,7 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
-	directory::{Directory, PASSWORD as DIRECTORY_PASSWORD},
+	directory::{Directory, LISTED, PASSWORD as DIRECTORY_PASSWORD},
 	fixture::boot,
 	login::{expect_error, expect_signed_in, password_login},
 };
@@ -68,7 +68,7 @@ fn ldap_sign_in_takes_the_login_limits() -> Result {
 		direct_bind(services, base, &directory).await
 	})?;
 
-	// The directory finds nobody, so every name falls back to a local password.
+	// Only the listed name is found; the others fall back to a local password.
 	boot("ldap-login-search", common, async |services, base| {
 		search(services, base, &directory).await
 	})
@@ -95,14 +95,18 @@ async fn direct_bind(services: &Services, base: &str, directory: &Directory) -> 
 async fn search(services: &Services, base: &str, directory: &Directory) -> Result {
 	let nobody = local_user(services, "nobody")?;
 	let local = local_user(services, "local")?;
+	let listed = local_user(services, LISTED)?;
 
-	services
-		.users
-		.create(&local, Some(PASSWORD), None)
-		.await?;
+	for user_id in [&local, &listed] {
+		services
+			.users
+			.create(user_id, Some(PASSWORD), None)
+			.await?;
+	}
 
 	limited_past_the_burst(services, base, directory, &nobody).await?;
-	signs_in_inside_the_burst(services, base, &local, PASSWORD).await
+	signs_in_inside_the_burst(services, base, &local, PASSWORD).await?;
+	signs_in_inside_the_burst(services, base, &listed, DIRECTORY_PASSWORD).await
 }
 
 fn local_user(services: &Services, localpart: &str) -> Result<OwnedUserId> {

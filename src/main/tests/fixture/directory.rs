@@ -1,9 +1,9 @@
 //! A stand-in LDAP directory for the boot tests.
 //!
 //! It speaks just enough LDAPv3 for the server's client: a simple bind
-//! succeeds when its request ends with [`PASSWORD`], a search finds nobody,
-//! and an unbind ends the connection. Only a binary declaring it by path
-//! compiles it.
+//! succeeds when its request ends with [`PASSWORD`], a search finds nobody
+//! unless it asks for [`LISTED`], and an unbind ends the connection. Only a
+//! binary declaring it by path compiles it.
 
 use std::{
 	io::{self, ErrorKind, Read, Write},
@@ -17,9 +17,7 @@ use std::{
 	time::Duration,
 };
 
-use tuwunel_core::{
-	Result, arrayvec::ArrayString, format_array_string, implement, smallvec::SmallVec,
-};
+use tuwunel_core::{Result, arrayvec::ArrayString, format_array_string, implement};
 
 /// The `ldap.uri` boot option.
 ///
@@ -31,16 +29,22 @@ type UriOption = ArrayString<40>;
 /// The SEQUENCE tag and length that frame it are read and dropped.
 type Message = Vec<u8>;
 
-/// One reply message, framing included.
+/// The reply messages to one request, framing included.
 ///
-/// A reply to a message with a one-byte id is 14 bytes.
-type Reply = SmallVec<[u8; 16]>;
+/// A search that finds an entry is answered with the entry, then its end.
+type Reply = Vec<u8>;
 
 /// The password a bind succeeds with.
 ///
 /// A simple bind carries its password last, so the directory accepts a
 /// request that ends with it; the tests' wrong passwords never do.
 pub(crate) const PASSWORD: &str = "directory-secret";
+
+/// The one name a search finds.
+///
+/// Only a request that carries the name finds it, so a search for every entry
+/// answers with nobody.
+pub(crate) const LISTED: &str = "listed";
 
 const POLL: Duration = Duration::from_millis(10);
 
@@ -56,6 +60,7 @@ enum Universal {
 	OctetString = 0x04,
 	Enumerated = 0x0A,
 	Sequence = 0x30,
+	Set = 0x31,
 }
 
 /// The LDAP operations the directory reads or writes.
@@ -67,6 +72,7 @@ enum Operation {
 	BindRequest = 0x60,
 	BindResponse = 0x61,
 	SearchRequest = 0x63,
+	SearchResultEntry = 0x64,
 	SearchResultDone = 0x65,
 }
 
@@ -91,7 +97,7 @@ pub(crate) struct Directory {
 /// Starts a directory on an ephemeral loopback port.
 ///
 /// Its thread answers one connection at a time, which suits a server that
-/// contacts the directory once per sign-in attempt.
+/// opens the next only once it is done with the last.
 #[implement(Directory)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) fn start() -> Result<Self> {
@@ -204,7 +210,7 @@ fn read_length(stream: &TcpStream) -> io::Result<usize> {
 	})
 }
 
-/// The reply to one message, or `None` to close the connection.
+/// The messages answering one message, or `None` to close the connection.
 ///
 /// A message is its id then its operation; the reply echoes the id's encoding,
 /// so its length need not be assumed.
@@ -218,30 +224,79 @@ fn reply(message: &[u8]) -> Option<Reply> {
 	let (&id_len, rest) = rest.split_first()?;
 	let (id, rest) = rest.split_at_checked(usize::from(id_len))?;
 	let (&operation, _) = rest.split_first()?;
-	let (response, code) = match Operation::try_from(operation).ok()? {
-		| Operation::BindRequest if message.ends_with(PASSWORD.as_bytes()) =>
-			(Operation::BindResponse, Code::Success),
-		| Operation::BindRequest => (Operation::BindResponse, Code::InvalidCredentials),
-		| Operation::SearchRequest => (Operation::SearchResultDone, Code::Success),
-		| Operation::UnbindRequest | Operation::BindResponse | Operation::SearchResultDone =>
-			return None,
+	let answer = |operation, contents: &[&[u8]]| {
+		let id = element(Universal::Integer, &[id]);
+		let operation = element(operation, contents);
+
+		element(Universal::Sequence, &[&id, &operation])
 	};
 
-	let id_header = [u8::from(Universal::Integer), id_len];
-	let empty = [u8::from(Universal::OctetString), 0];
-	let code = [u8::from(Universal::Enumerated), 1, u8::from(code)];
+	// The result code, then an empty matched DN and an empty message.
+	let result = |operation, code| {
+		let code = element(Universal::Enumerated, &[&[u8::from(code)]]);
+		let empty = element(Universal::OctetString, &[]);
 
-	// The result code, then an empty matched DN and an empty message: seven bytes.
-	let operation = [u8::from(response), 7];
-	let parts = [&id_header[..], id, &operation, &code, &empty, &empty];
-	let len: usize = parts.into_iter().map(<[u8]>::len).sum();
-	let header = [u8::from(Universal::Sequence), u8::try_from(len).ok()?];
-	let reply: Reply = header
-		.into_iter()
-		.chain(parts.into_iter().flatten().copied())
-		.collect();
+		answer(operation, &[&code, &empty, &empty])
+	};
+
+	let reply = match Operation::try_from(operation).ok()? {
+		| Operation::UnbindRequest
+		| Operation::BindResponse
+		| Operation::SearchResultEntry
+		| Operation::SearchResultDone => return None,
+		| Operation::BindRequest if message.ends_with(PASSWORD.as_bytes()) =>
+			result(Operation::BindResponse, Code::Success),
+		| Operation::BindRequest => result(Operation::BindResponse, Code::InvalidCredentials),
+		| Operation::SearchRequest => {
+			let entry = asks_for_listed(message)
+				.then(|| answer(Operation::SearchResultEntry, &[&listed_dn(), &listed_uid()]))
+				.unwrap_or_default();
+
+			[entry, result(Operation::SearchResultDone, Code::Success)].concat()
+		},
+	};
 
 	Some(reply)
+}
+
+fn asks_for_listed(message: &[u8]) -> bool {
+	message
+		.windows(LISTED.len())
+		.any(|window| window == LISTED.as_bytes())
+}
+
+fn listed_dn() -> Vec<u8> {
+	let dn = format!("uid={LISTED},dc=example,dc=org");
+
+	element(Universal::OctetString, &[dn.as_bytes()])
+}
+
+fn listed_uid() -> Vec<u8> {
+	let kind = element(Universal::OctetString, &[b"uid"]);
+	let value = element(Universal::OctetString, &[LISTED.as_bytes()]);
+	let values = element(Universal::Set, &[&value]);
+	let attribute = element(Universal::Sequence, &[&kind, &values]);
+
+	element(Universal::Sequence, &[&attribute])
+}
+
+/// Writes one element: its tag, its length and its contents.
+///
+/// The length takes the short form, which holds at most 127; every reply here is
+/// shorter.
+fn element<Tag: Into<u8>>(tag: Tag, contents: &[&[u8]]) -> Vec<u8> {
+	let len = contents
+		.iter()
+		.copied()
+		.map(<[u8]>::len)
+		.sum::<usize>();
+
+	let len = u8::try_from(len).expect("a reply fits the short form");
+
+	[tag.into(), len]
+		.into_iter()
+		.chain(contents.iter().copied().flatten().copied())
+		.collect()
 }
 
 #[tracing::instrument(level = "trace", skip_all)]
@@ -272,6 +327,7 @@ impl From<Universal> for u8 {
 			| Universal::OctetString => 0x04,
 			| Universal::Enumerated => 0x0A,
 			| Universal::Sequence => 0x30,
+			| Universal::Set => 0x31,
 		}
 	}
 }
@@ -283,6 +339,7 @@ impl From<Operation> for u8 {
 			| Operation::BindRequest => 0x60,
 			| Operation::BindResponse => 0x61,
 			| Operation::SearchRequest => 0x63,
+			| Operation::SearchResultEntry => 0x64,
 			| Operation::SearchResultDone => 0x65,
 		}
 	}
@@ -297,6 +354,7 @@ impl TryFrom<u8> for Operation {
 			| 0x60 => Ok(Self::BindRequest),
 			| 0x61 => Ok(Self::BindResponse),
 			| 0x63 => Ok(Self::SearchRequest),
+			| 0x64 => Ok(Self::SearchResultEntry),
 			| 0x65 => Ok(Self::SearchResultDone),
 			| unrecognized => Err(unrecognized),
 		}
