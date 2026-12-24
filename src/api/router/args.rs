@@ -219,7 +219,10 @@ pub(super) fn record_auth_context(span: &tracing::Span, auth: &Auth) {
 /// Parses canonical JSON while retaining ordinary JSON for typed deserialization.
 ///
 /// A raw-body route's bytes are never parsed and pass through unchanged. Empty
-/// POST and DELETE bodies on other routes become objects for UIA.
+/// POST and DELETE bodies on other routes become objects for UIA. An unsigned
+/// PUT must carry a body: its request type would read an absent one as an empty
+/// object, which can clear what is stored.
+///
 /// A server-signed body must be canonical JSON because its signature covers only
 /// the canonical form; only a zero-byte body is authenticated without content.
 /// A transaction that is not canonical comes back absent: authentication parses
@@ -245,9 +248,10 @@ pub(super) fn parse_json(
 		return Ok(json_body);
 	}
 
+	let may_omit = matches!(request.parts.method, Method::POST | Method::DELETE);
 	let empty = match signed {
 		| true => request.body.is_empty(),
-		| false => request.body.iter().all(u8::is_ascii_whitespace),
+		| false => may_omit && request.body.iter().all(u8::is_ascii_whitespace),
 	};
 
 	if signed && !empty && is_transaction(route) {
@@ -262,8 +266,8 @@ pub(super) fn parse_json(
 		}
 	}
 
-	let empty_object = (empty && matches!(request.parts.method, Method::POST | Method::DELETE))
-		.then(|| CanonicalJsonValue::Object(CanonicalJsonObject::new()));
+	let synthesize = empty && may_omit;
+	let empty_object = synthesize.then(|| CanonicalJsonValue::Object(CanonicalJsonObject::new()));
 
 	Ok(empty_object)
 }
@@ -501,6 +505,28 @@ mod tests {
 				parse_json(&request, TypeId::of::<()>(), scheme).unwrap(),
 				Some(CanonicalJsonValue::Object(Default::default()))
 			);
+		}
+	}
+
+	#[test]
+	fn only_a_put_needs_a_body() {
+		for scheme in [Scheme::AccessToken, Scheme::None] {
+			for body in ["", " \t\r\n"] {
+				let put = request(Method::PUT, body);
+				let error = parse_json(&put, TypeId::of::<()>(), scheme).unwrap_err();
+
+				assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+				assert_eq!(error.kind(), ErrorKind::NotJson);
+			}
+
+			for method in [Method::POST, Method::DELETE] {
+				let request = request(method, "");
+
+				assert_eq!(
+					parse_json(&request, TypeId::of::<()>(), scheme).unwrap(),
+					Some(CanonicalJsonValue::Object(Default::default()))
+				);
+			}
 		}
 	}
 

@@ -25,12 +25,6 @@ pub(crate) async fn replace_profile_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<Request>,
 ) -> Result<Response> {
-	// An absent body parses as an empty profile, which would clear every field;
-	// a body that is valid JSON but not canonical also has no `json_body`.
-	if body.json_body.is_none() && body.profile.iter().next().is_none() {
-		return Err!(Request(NotJson("Replacing a profile needs a JSON object body.")));
-	}
-
 	if sender_is_guest(&services, &body).await {
 		return Err!(Request(GuestAccessForbidden("Guests cannot replace a profile.")));
 	}

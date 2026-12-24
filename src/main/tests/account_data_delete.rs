@@ -52,17 +52,25 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		owned(&ordinary, &owner, room).await?;
 		owned(&appservice, &bridged, room).await?;
 
-		refused(&ordinary, &bridged, room, KIND, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
-		refused(&appservice, &owner, room, KIND, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+		let forbidden = (StatusCode::FORBIDDEN, "M_FORBIDDEN");
+
+		refused(&ordinary, &bridged, room, Method::DELETE, KIND, forbidden).await?;
+		refused(&appservice, &owner, room, Method::DELETE, KIND, forbidden).await?;
 	}
 
 	Ok(())
 }
 
 async fn owned(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> Result {
+	let protected = (StatusCode::BAD_REQUEST, "M_BAD_JSON");
+
 	for kind in ["m.fully_read", "m.push_rules"] {
-		refused(client, user, room, kind, StatusCode::BAD_REQUEST, "M_BAD_JSON").await?;
+		refused(client, user, room, Method::DELETE, kind, protected).await?;
 	}
+
+	// Read as an empty object, a PUT without a body would delete the item too.
+	refused(client, user, room, Method::PUT, KIND, (StatusCode::BAD_REQUEST, "M_NOT_JSON"))
+		.await?;
 
 	allowed(client, user, room).await
 }
@@ -71,9 +79,9 @@ async fn refused(
 	client: &Client<'_>,
 	user: &UserId,
 	room: Option<&RoomId>,
+	method: Method,
 	kind: &str,
-	status: StatusCode,
-	code: &str,
+	(status, code): (StatusCode, &str),
 ) -> Result {
 	seed(client.services, user, room, kind).await?;
 
@@ -81,7 +89,7 @@ async fn refused(
 	let before = data.get_raw(room, user, kind).await?.to_vec();
 	let count = data.last_count(room, user, None).await?;
 	let path = path(user, room, kind);
-	let (actual, body) = request(client, Method::DELETE, &path).await?;
+	let (actual, body) = request(client, method, &path).await?;
 
 	assert_eq!(actual, status, "{path}: {body}");
 	assert_eq!(body["errcode"], code, "{path}");
