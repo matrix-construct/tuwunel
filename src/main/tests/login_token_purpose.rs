@@ -3,7 +3,7 @@
 
 #[expect(
 	dead_code,
-	reason = "Only listener readiness is shared with the client API harness."
+	reason = "Only registration and listener readiness are shared with the client API harness."
 )]
 mod client;
 
@@ -17,14 +17,13 @@ use reqwest::{
 	redirect::Policy,
 };
 use serde_json::{Map, Value, from_value, json};
-use tuwunel_core::{
-	Result, err,
-	ruma::{OwnedUserId, UserId},
-	utils::BoolExt,
-};
-use tuwunel_service::{Services, users::Register};
+use tuwunel_core::{Result, err, ruma::UserId, utils::BoolExt};
+use tuwunel_service::Services;
 
-use self::fixture::boot;
+use self::{
+	client::{PASSWORD, register_account},
+	fixture::boot,
+};
 
 /// Each case runs against this server, at this address, with a client that
 /// does not follow redirects, so a case reads each redirect's `Location`
@@ -35,8 +34,6 @@ struct Site<'a> {
 	base: &'a str,
 	client: &'a Client,
 }
-
-const PASSWORD: &str = "login-token-purpose-password";
 
 const DEACTIVATE: &str = "org.matrix.account_deactivate";
 
@@ -77,7 +74,7 @@ fn login_token_purpose() -> Result {
 }
 
 async fn get_token_at_account_page(site: Site<'_>) -> Result {
-	let user = register(site, "purposeclient").await?;
+	let user = register_account(site.services, "purposeclient", PASSWORD).await?;
 	let access_token = password_login(site, &user).await?;
 	let token = get_token(site, &access_token, &user).await?;
 	let status = deactivate(site, &token).await?;
@@ -94,7 +91,7 @@ async fn get_token_at_account_page(site: Site<'_>) -> Result {
 }
 
 async fn session_token_at_account_page(site: Site<'_>) -> Result {
-	let user = register(site, "purposesession").await?;
+	let user = register_account(site.services, "purposesession", PASSWORD).await?;
 	let client_id = register_client(site).await?;
 	let user_code = site
 		.services
@@ -138,7 +135,7 @@ async fn session_token_at_account_page(site: Site<'_>) -> Result {
 }
 
 async fn account_token_at_login(site: Site<'_>) -> Result {
-	let user = register(site, "purposeaccount").await?;
+	let user = register_account(site.services, "purposeaccount", PASSWORD).await?;
 	let fields = [("action", PROFILE), ("username", user.localpart()), ("password", PASSWORD)];
 	let signed_in = post_form(site, "native", &fields).await?;
 	let account = callback(site, &signed_in)?;
@@ -156,21 +153,6 @@ async fn account_token_at_login(site: Site<'_>) -> Result {
 		status == StatusCode::OK,
 		"an account page token no longer opens the account page",
 	)
-}
-
-async fn register(site: Site<'_>, localpart: &str) -> Result<OwnedUserId> {
-	let user = UserId::parse_with_server_name(localpart, site.services.globals.server_name())?;
-
-	site.services
-		.users
-		.full_register(Register {
-			user_id: Some(&user),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
-
-	Ok(user)
 }
 
 async fn password_login(site: Site<'_>, user: &UserId) -> Result<String> {

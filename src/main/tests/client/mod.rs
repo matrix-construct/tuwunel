@@ -19,11 +19,11 @@ use tuwunel_service::{
 	users::{NewDevice, Register},
 };
 
-/// Password every harness account registers with.
+/// Password of an account `register` makes.
 ///
-/// No test authenticates through it, since `register` installs the device
+/// Most tests never sign in with it, since `register` also installs the device
 /// token each request then carries.
-const PASSWORD: &str = "tuwunel-test-harness-password";
+pub(crate) const PASSWORD: &str = "tuwunel-test-harness-password";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -180,16 +180,7 @@ pub(crate) async fn register(
 	localpart: &str,
 	token: &str,
 ) -> Result<OwnedUserId> {
-	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
+	let user_id = register_account(services, localpart, PASSWORD).await?;
 
 	let new_device = NewDevice {
 		access_token: Some(token),
@@ -199,6 +190,28 @@ pub(crate) async fn register(
 	services
 		.users
 		.create_device(&user_id, new_device)
+		.await?;
+
+	Ok(user_id)
+}
+
+/// Register a local user with a password and no device.
+///
+/// It suits a test that signs in itself or gives the user a device of its own.
+pub(crate) async fn register_account(
+	services: &Services,
+	localpart: &str,
+	password: &str,
+) -> Result<OwnedUserId> {
+	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
+
+	services
+		.users
+		.full_register(Register {
+			user_id: Some(&user_id),
+			password: Some(password),
+			..Default::default()
+		})
 		.await?;
 
 	Ok(user_id)

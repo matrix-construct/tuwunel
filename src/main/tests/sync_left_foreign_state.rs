@@ -6,14 +6,13 @@ use tuwunel_core::{
 	Err, Result, err,
 	ruma::{OwnedRoomId, RoomId, UserId, events::AnySyncStateEvent, serde::Raw},
 };
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
+use tuwunel_service::Services;
+
+use self::{
+	client::{Client, register},
+	fixture::boot,
 };
 
-use self::{client::Client, fixture::boot};
-
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod fixture;
 
@@ -23,27 +22,8 @@ fn left_rooms_survive_foreign_leftstate() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name("leftalice", services.globals.server_name())?;
 	let token = "sync-left-foreign-leftstate-regression-token";
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("sync-left-foreign-state-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
+	let user_id = register(services, "leftalice", token).await?;
 
 	let object_room = create_room(services, base, token).await?;
 	let partial_room = create_room(services, base, token).await?;

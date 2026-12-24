@@ -12,15 +12,17 @@ use serde_json::{Value, from_str};
 use tokio::time::sleep;
 use tuwunel_core::{
 	Config, Result,
-	ruma::{OwnedDeviceId, OwnedUserId, UserId},
+	ruma::{OwnedDeviceId, UserId},
 };
 use tuwunel_database::Interfix;
-use tuwunel_service::{
-	Services,
-	users::{LoginTokenPurpose, Register},
-};
+use tuwunel_service::{Services, users::LoginTokenPurpose};
 
-use super::{PASSWORD, USERNAME, config::amend, location, parameter, post_form, register_client};
+use super::{
+	USERNAME,
+	client::{PASSWORD, register_account},
+	config::amend,
+	location, parameter, post_form, register_client,
+};
 
 type Row = (Vec<u8>, Vec<u8>);
 
@@ -73,7 +75,7 @@ pub(super) async fn browser_session(services: &Services, base: &str, user: &User
 
 	let client_id = register_client(services, "https://trusted.example/browser-session").await?;
 	let harness = Harness { services, client, base, client_id };
-	let other = register(services, OTHER).await?;
+	let other = register_account(services, OTHER, PASSWORD).await?;
 	let cookie = sign_in_sets_cookie(&harness, user).await?;
 
 	approve_with_session(&harness, user, &cookie).await?;
@@ -541,7 +543,7 @@ async fn sign_out_everywhere_ends_sessions(
 /// whether or not its session survives.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn deactivation_ends_sessions(harness @ Harness { services, .. }: &Harness<'_>) -> Result {
-	let gone = register(services, GONE).await?;
+	let gone = register_account(services, GONE, PASSWORD).await?;
 	let response = sign_in(harness, &user_code(harness)?, GONE).await?;
 
 	assert!(set_cookie(&response).is_some());
@@ -572,22 +574,6 @@ fn callback_url(harness: &Harness<'_>, user_code: &str, login_token: &str) -> Re
 	let params = [("user_code", user_code), ("loginToken", login_token)];
 
 	Url::parse_with_params(&callback, params).map_err(Into::into)
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn register(services: &Services, username: &str) -> Result<OwnedUserId> {
-	let user = UserId::parse_with_server_name(username, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
-
-	Ok(user)
 }
 
 fn user_code(harness: &Harness<'_>) -> Result<String> {

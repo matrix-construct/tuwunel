@@ -11,13 +11,10 @@ use tuwunel_core::{
 		serde::{Base64, base64::Standard},
 	},
 };
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
-};
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
-	client::{Client, field},
+	client::{Client, PASSWORD, field, register_account},
 	fixture::boot,
 };
 
@@ -29,7 +26,6 @@ mod client;
 mod fixture;
 
 const LOCALPART: &str = "keyholder";
-const PASSWORD: &str = "device-key-removal-password";
 const ACCESS_TOKEN: &str = "device-key-removal-test-access-token";
 const DEVICE: &str = "REMOVEDKEYS";
 
@@ -42,16 +38,7 @@ const DEVICE: &str = "REMOVEDKEYS";
 fn device_removal_drops_its_identity_keys() -> Result { boot("device-key-removal", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name(LOCALPART, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
+	let user_id = register_account(services, LOCALPART, PASSWORD).await?;
 
 	let new_device = NewDevice {
 		device_id: Some(device_id!(DEVICE)),

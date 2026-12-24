@@ -14,7 +14,8 @@
 //! loudly and names the case.
 
 mod appservice;
-#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+#[expect(dead_code)]
+// Only registration and the readiness probe are used from the client harness.
 mod client;
 mod fixture;
 mod media;
@@ -29,8 +30,9 @@ mod tests {
 
 	use super::{
 		appservice::{Bridge, register_appservice},
+		client::register,
 		fixture::boot,
-		media::{Ask, CORPUS, Source, asks, register, row, thumbnail, upload},
+		media::{Ask, CORPUS, Source, asks, row, thumbnail, upload},
 	};
 
 	const USER_TOKEN: &str = "media-appservice-user-access-token";

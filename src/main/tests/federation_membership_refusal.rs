@@ -13,7 +13,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	log::{Capture, Level, capture::Data},
 	ruma::{
-		CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+		CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, RoomId,
 		RoomVersionId, UserId,
 		api::federation::membership::{
 			create_join_event::v2::Request as JoinRequest,
@@ -34,21 +34,16 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{event::gen_event_id, pdu::PduBuilder};
-use tuwunel_service::{
-	Services,
-	membership::Join,
-	users::{NewDevice, Register},
-};
+use tuwunel_service::{Services, membership::Join};
 
 use self::{
-	client::Client,
+	client::{Client, PASSWORD, register, register_account},
 	federation::{send, submit},
 	fixture::boot,
 	membership_pdu::{Prepared, prepare},
 	timeline::timelined,
 };
 
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod federation;
 mod fixture;
@@ -75,29 +70,19 @@ enum Route {
 fn membership_nonacceptance_is_forbidden() -> Result { boot("membership-refusal", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let admin = register(services, "membership-admin").await?;
 	let token = "membership-refusal-regression-token";
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&admin, new_device)
-		.await?;
+	let admin = register(services, "membership-admin", token).await?;
 
 	let room_id = create_room(services, base, token).await?;
 
-	let joining = register(services, "joining-refusal").await?;
+	let joining = register_account(services, "joining-refusal", PASSWORD).await?;
 	let join_event = prepare(services, &joining, &room_id, MembershipState::Join).await?;
 
 	assert_malformed(services, base, Route::Join, &room_id, &join_event).await?;
 	ban(services, &admin, &joining, &room_id).await?;
 	assert_refused(services, base, Route::Join, &room_id, &join_event).await?;
 
-	let leaving = register(services, "leaving-refusal").await?;
+	let leaving = register_account(services, "leaving-refusal", PASSWORD).await?;
 
 	join_room(services, &leaving, &room_id).await?;
 	let leave_event = prepare(services, &leaving, &room_id, MembershipState::Leave).await?;
@@ -109,7 +94,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	set_knock_rule(services, &admin, &room_id).await?;
 
-	let knocking = register(services, "knocking-refusal").await?;
+	let knocking = register_account(services, "knocking-refusal", PASSWORD).await?;
 	let knock_event = prepare(services, &knocking, &room_id, MembershipState::Knock).await?;
 
 	assert_malformed(services, base, Route::Knock, &room_id, &knock_event).await?;
@@ -117,7 +102,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_refused(services, base, Route::Knock, &room_id, &knock_event).await?;
 
 	let replay_room = create_room(services, base, token).await?;
-	let replaying = register(services, "replaying-refusal").await?;
+	let replaying = register_account(services, "replaying-refusal", PASSWORD).await?;
 
 	assert_replay_needs_membership(services, base, &admin, &replay_room, &replaying).await?;
 
@@ -126,7 +111,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_replay_answers_the_stored_join(services, base, &admin, &retried_room).await?;
 
 	let disabled_room = create_room(services, base, token).await?;
-	let outsider = register(services, "joining-disabled").await?;
+	let outsider = register_account(services, "joining-disabled", PASSWORD).await?;
 	let outsider_join =
 		prepare(services, &outsider, &disabled_room, MembershipState::Join).await?;
 
@@ -140,21 +125,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let template_room = create_room(services, base, token).await?;
 
 	assert_templates_unsigned(services, base, &admin, &template_room).await
-}
-
-async fn register(services: &Services, localpart: &str) -> Result<OwnedUserId> {
-	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("membership-refusal-password"),
-			..Default::default()
-		})
-		.await?;
-
-	Ok(user_id)
 }
 
 async fn create_room(services: &Services, base: &str, token: &str) -> Result<OwnedRoomId> {
@@ -379,7 +349,7 @@ async fn assert_replay_answers_the_stored_join(
 	admin: &UserId,
 	room_id: &RoomId,
 ) -> Result {
-	let user_id = register(services, "retried-join").await?;
+	let user_id = register_account(services, "retried-join", PASSWORD).await?;
 	let join_event = prepare(services, &user_id, room_id, MembershipState::Join).await?;
 	let retry = with_displayname(&join_event)?;
 	let first =
@@ -668,7 +638,7 @@ async fn submission(
 	localpart: &str,
 	origin: Option<CanonicalJsonValue>,
 ) -> Result<Prepared> {
-	let user_id = register(services, localpart).await?;
+	let user_id = register_account(services, localpart, PASSWORD).await?;
 	let event = prepare(services, &user_id, room_id, route.membership()).await?;
 
 	with_origin(services, room_id, &event, origin).await
@@ -723,7 +693,7 @@ async fn assert_templates_unsigned(
 	admin: &UserId,
 	room_id: &RoomId,
 ) -> Result {
-	let user_id = register(services, "template-user").await?;
+	let user_id = register_account(services, "template-user", PASSWORD).await?;
 	let ver = vec![services.state.get_room_version(room_id).await?];
 	let mut join = MakeJoinRequest::new(room_id.to_owned(), user_id.clone()); // non_exhaustive
 	let mut knock = MakeKnockRequest::new(room_id.to_owned(), user_id); // non_exhaustive

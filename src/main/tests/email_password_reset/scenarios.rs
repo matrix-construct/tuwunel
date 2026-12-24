@@ -16,6 +16,7 @@ use tuwunel_service::{
 
 use super::{
 	Reset, RestartState, Substitution,
+	client::register_account,
 	http::{
 		AuthenticatedPasswordChange, PasswordTokenRequest, authenticated_password_change,
 		confirm_email, jwt_password_change, password_login, password_uiaa_session,
@@ -79,26 +80,8 @@ pub(super) async fn first_phase(
 	base: String,
 	smtp_listener: TcpListener,
 ) -> Result<RestartState> {
-	let user_a = UserId::parse_with_server_name("email-reset-a", services.globals.server_name())?;
-	let user_b = UserId::parse_with_server_name("email-reset-b", services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_a),
-			password: Some(A_OLD_PASSWORD),
-			..Default::default()
-		})
-		.await?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_b),
-			password: Some(B_PASSWORD),
-			..Default::default()
-		})
-		.await?;
+	let user_a = register_account(services, "email-reset-a", A_OLD_PASSWORD).await?;
+	let user_b = register_account(services, "email-reset-b", B_PASSWORD).await?;
 
 	create_devices(services, &user_a, &A_INITIAL_TOKENS).await?;
 	let new_device = NewDevice {

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
 	ruma::{
-		MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UserId,
+		MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
 		api::{
 			Direction, OutgoingRequest, OutgoingRequestExt,
 			federation::{
@@ -15,14 +15,13 @@ use tuwunel_core::{
 		},
 	},
 };
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
+use tuwunel_service::Services;
+
+use self::{
+	client::{Client, register},
+	fixture::boot,
 };
 
-use self::{client::Client, fixture::boot};
-
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod fixture;
 
@@ -30,27 +29,9 @@ mod fixture;
 fn timestamp_route_requires_room_access() -> Result { boot("timestamp-access", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name("timestamp", services.globals.server_name())?;
 	let token = "timestamp-access-regression-token";
 
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("timestamp-access-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
+	register(services, "timestamp", token).await?;
 
 	let room_id = create_room(services, base, token).await?;
 	let response = timestamp(services, base, &room_id).await?;
@@ -59,26 +40,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	// A knock is only a request to join, so a pending one must not keep the
 	// room open to this server once none of its users is joined.
-	let knocker = UserId::parse_with_server_name("knocker", services.globals.server_name())?;
 	let knocker_token = "timestamp-access-knocker-access-token";
 
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&knocker),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(knocker_token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&knocker, new_device)
-		.await?;
+	register(services, "knocker", knocker_token).await?;
 
 	let knock_url = format!("{base}/_matrix/client/v3/knock/{room_id}");
 

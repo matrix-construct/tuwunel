@@ -18,20 +18,8 @@ use image::{
 };
 use reqwest::{RequestBuilder, Response};
 use serde_json::Value;
-use tuwunel_core::{
-	Result, err,
-	ruma::{OwnedUserId, UserId},
-};
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
-};
-
-/// Password every harness account registers with.
-///
-/// No binary authenticates through it, since [`register`] installs the device
-/// token each request then carries.
-const PASSWORD: &str = "tuwunel-test-harness-password";
+use tuwunel_core::{Result, err};
+use tuwunel_service::Services;
 
 /// A source picture, with the content type it is uploaded under.
 ///
@@ -210,39 +198,6 @@ pub(crate) fn asks() -> impl Iterator<Item = Ask> {
 			.iter()
 			.map(move |&animated| Ask { width, height, method: "scale", animated })
 	})
-}
-
-/// Register a local user and give it a device holding `token`.
-///
-/// The device is created directly rather than through the client API so the
-/// token is known up front and every later request can carry it.
-pub(crate) async fn register(
-	services: &Services,
-	localpart: &str,
-	token: &str,
-) -> Result<OwnedUserId> {
-	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
-
-	Ok(user_id)
 }
 
 /// Upload one source under a fresh media id and return that id.

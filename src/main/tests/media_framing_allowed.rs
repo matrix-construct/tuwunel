@@ -5,7 +5,8 @@
 //! Each non-default combination boots sequentially with logging disabled.
 //! The baseline separately covers the default policy.
 
-#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+#[expect(dead_code)]
+// Only registration and the readiness probe are used from the client harness.
 mod client;
 mod fixture;
 #[expect(dead_code)] // This probe uses the shared fixtures without the thumbnail sweep.
@@ -18,8 +19,8 @@ mod tests {
 	use tuwunel_core::Result;
 
 	use super::{
+		client::register,
 		fixture::boot,
-		media::register,
 		policy::{TOKEN, check},
 	};
 

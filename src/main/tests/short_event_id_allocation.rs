@@ -3,17 +3,16 @@
 use serde_json::json;
 use tuwunel_core::{
 	Err, Result,
-	ruma::{OwnedRoomId, UserId, events::room::message::RoomMessageEventContent},
+	ruma::{OwnedRoomId, events::room::message::RoomMessageEventContent},
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
+use tuwunel_service::Services;
+
+use self::{
+	client::{Client, register},
+	fixture::boot,
 };
 
-use self::{client::Client, fixture::boot};
-
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod fixture;
 
@@ -23,27 +22,8 @@ fn discarded_build_allocates_no_short_id() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name("shortid", services.globals.server_name())?;
 	let token = "short-event-id-allocation-token-00000000";
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("short-event-id-allocation-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
+	let user_id = register(services, "shortid", token).await?;
 
 	let room_id = create_room(services, base, token).await?;
 	let state_lock = services.state.mutex.lock(&room_id).await;

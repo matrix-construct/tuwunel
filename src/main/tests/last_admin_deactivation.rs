@@ -11,14 +11,14 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result,
-	ruma::{OwnedUserId, UserId, api::error::ErrorKind},
+	ruma::{UserId, api::error::ErrorKind},
 };
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
-};
+use tuwunel_service::Services;
 
-use self::fixture::boot;
+use self::{
+	client::{PASSWORD, register},
+	fixture::boot,
+};
 
 #[expect(
 	dead_code,
@@ -27,7 +27,6 @@ use self::fixture::boot;
 mod client;
 mod fixture;
 
-const PASSWORD: &str = "last-admin-deactivation-password";
 const FIRST_TOKEN: &str = "last-admin-deactivation-first-access-token";
 const SECOND_TOKEN: &str = "last-admin-deactivation-second-access-token";
 const THIRD_TOKEN: &str = "last-admin-deactivation-third-access-token";
@@ -46,8 +45,8 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 fn last_admin_cannot_be_deactivated() -> Result { boot("last-admin-deactivation", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let first = local_user(services, "first-admin", FIRST_TOKEN).await?;
-	let second = local_user(services, "second-admin", SECOND_TOKEN).await?;
+	let first = register(services, "first-admin", FIRST_TOKEN).await?;
+	let second = register(services, "second-admin", SECOND_TOKEN).await?;
 
 	services.admin.make_user_admin(&first).await?;
 
@@ -125,7 +124,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	expect_intact_admin(services, &second).await?;
 
-	let third = local_user(services, "third-admin", THIRD_TOKEN).await?;
+	let third = register(services, "third-admin", THIRD_TOKEN).await?;
 
 	services.admin.make_user_admin(&third).await?;
 
@@ -140,31 +139,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.deactivate_account(&services.globals.server_user)
 		.boxed() // size firewall
 		.await
-}
-
-async fn local_user(services: &Services, localpart: &str, token: &str) -> Result<OwnedUserId> {
-	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
-
-	Ok(user_id)
 }
 
 /// Deactivate an account through the client API, answering the password stage.

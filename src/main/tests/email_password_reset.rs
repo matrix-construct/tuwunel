@@ -8,7 +8,8 @@ use tuwunel_core::{
 	ruma::exports::serde::{Deserialize, Serialize},
 };
 
-#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+#[expect(dead_code)]
+// Only registration and the readiness probe are used from the client harness.
 mod client;
 #[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
 mod fixture;

@@ -9,12 +9,12 @@ use tuwunel_core::{
 		serde::{Base64, base64::Standard},
 	},
 };
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
-};
+use tuwunel_service::{Services, users::NewDevice};
 
-use self::{client::Client, fixture::boot};
+use self::{
+	client::{Client, PASSWORD, register_account},
+	fixture::boot,
+};
 
 #[expect(
 	dead_code,
@@ -34,16 +34,8 @@ fn device_key_read_errors_preserve_stored_bytes() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name("keyreader", services.globals.server_name())?;
+	let user_id = register_account(services, "keyreader", PASSWORD).await?;
 	let device_id = device_id!(DEVICE);
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("device-key-read-errors-password"),
-			..Default::default()
-		})
-		.await?;
 
 	let new_device = NewDevice {
 		device_id: Some(device_id),

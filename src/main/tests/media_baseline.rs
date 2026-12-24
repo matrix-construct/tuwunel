@@ -13,7 +13,8 @@
 //! Regenerate deliberately, never to make a red run green:
 //! `INSTA_FORCE_UPDATE=1 cargo +nightly test --test media_baseline`.
 
-#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+#[expect(dead_code)]
+// Only registration and the readiness probe are used from the client harness.
 mod client;
 mod fixture;
 mod media;
@@ -30,8 +31,9 @@ mod tests {
 	use tuwunel_service::Services;
 
 	use super::{
+		client::register,
 		fixture::boot,
-		media::{Ask, CORPUS, Source, asks, register, row, thumbnail, upload},
+		media::{Ask, CORPUS, Source, asks, row, thumbnail, upload},
 		policy::{TOKEN, check},
 	};
 

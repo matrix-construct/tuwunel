@@ -2,7 +2,7 @@
 
 #[expect(
 	dead_code,
-	reason = "Only listener readiness is shared with the client API harness."
+	reason = "Only registration and listener readiness are shared with the client API harness."
 )]
 mod client;
 mod fixture;
@@ -41,12 +41,16 @@ use tuwunel_core::{Config, Result, itertools::Itertools, ruma::UserId, utils::It
 use tuwunel_service::{
 	Services,
 	oauth::server::AuthRequest,
-	users::{LoginTokenPurpose, PASSWORD_SENTINEL, Register},
+	users::{LoginTokenPurpose, PASSWORD_SENTINEL},
 };
 
 use self::{
-	browser_session::browser_session, config::amend, device_registration::device_registration,
-	fixture::boot, session_selection::session_selection,
+	browser_session::browser_session,
+	client::{PASSWORD, register_account},
+	config::amend,
+	device_registration::device_registration,
+	fixture::boot,
+	session_selection::session_selection,
 };
 
 struct Case<'a> {
@@ -60,7 +64,6 @@ struct Case<'a> {
 type Attempts = Vec<(StatusCode, String)>;
 
 const USERNAME: &str = "oidccompletion";
-const PASSWORD: &str = "oidc-completion-test-password";
 const REGISTRATION_TOKEN: &str = "oidc-registration-test";
 const STATE: &str = "state&<quoted>\"'";
 
@@ -110,16 +113,7 @@ fn provider((brand, name): (&str, &str)) -> [String; 5] {
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user = UserId::parse_with_server_name(USERNAME, services.globals.server_name())?;
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user),
-			password: Some(PASSWORD),
-			..Default::default()
-		})
-		.await?;
+	let user = register_account(services, USERNAME, PASSWORD).await?;
 
 	let client = Client::builder()
 		.redirect(Policy::none())

@@ -32,13 +32,10 @@ use tuwunel_core::{
 	utils::future::within,
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
-};
+use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
-	client::Client,
+	client::{Client, register},
 	finish_stub::finish,
 	fixture::boot,
 	sign::sign,
@@ -46,7 +43,6 @@ use self::{
 	stub::{Stub, serve, server_name},
 };
 
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod fixture;
 
@@ -143,30 +139,9 @@ async fn exercise(
 	peer: OwnedServerName,
 	peer_listener: TcpListener,
 ) -> Result {
-	let user_id =
-		UserId::parse_with_server_name("timestamp-confirmation", services.globals.server_name())?;
-
 	let token = "timestamp-confirmation-token-000000000001";
 	let admin_token = "timestamp-confirmation-admin-token-00000001";
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("timestamp-confirmation-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
+	let user_id = register(services, "timestamp-confirmation", token).await?;
 
 	let new_device = NewDevice {
 		access_token: Some(admin_token),

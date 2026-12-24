@@ -2,10 +2,6 @@
 #![recursion_limit = "256"]
 
 #[path = "client/mod.rs"]
-#[expect(
-	dead_code,
-	reason = "Only readiness polling and room creation are used."
-)]
 mod client;
 #[path = "fixture/mod.rs"]
 mod fixture;
@@ -43,11 +39,10 @@ use tuwunel_database::Json as DbJson;
 use tuwunel_service::{
 	Services,
 	rooms::spaces::{Accessibility, Identifier},
-	users::{NewDevice, Register},
 };
 
 use self::{
-	client::Client,
+	client::{Client, register},
 	fixture::boot,
 	state_cache::membership_update,
 	stub::{Stub, serve, server_name},
@@ -127,27 +122,8 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		good,
 		failed,
 	} = args;
-	let user = UserId::parse_with_server_name("hierarchy", services.globals.server_name())?;
 	let token = "hierarchy-cache-authority-token-0000000001";
-
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user),
-			password: Some("hierarchy-cache-authority-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user, new_device)
-		.await?;
+	let user = register(services, "hierarchy", token).await?;
 
 	let room_id = create_room(services, base, token).await?;
 	let identifier = Identifier::UserId(&user);

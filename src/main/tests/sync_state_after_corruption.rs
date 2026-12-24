@@ -1,18 +1,15 @@
 #![cfg(test)]
 
 use serde_json::{Value, json};
-use tuwunel_core::{
-	Err, Result, err,
-	ruma::{OwnedRoomId, UserId},
-};
-use tuwunel_service::{
-	Services,
-	users::{NewDevice, Register},
+use tuwunel_core::{Err, Result, err, ruma::OwnedRoomId};
+use tuwunel_service::Services;
+
+use self::{
+	client::{Client, register},
+	fixture::boot,
+	sync::joined_room,
 };
 
-use self::{client::Client, fixture::boot, sync::joined_room};
-
-#[expect(dead_code)] // Only room creation and the readiness probe are used from the harness.
 mod client;
 mod fixture;
 
@@ -30,27 +27,9 @@ fn corrupt_state_after_is_scoped_to_one_joined_room() -> Result {
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let user_id = UserId::parse_with_server_name("syncalice", services.globals.server_name())?;
 	let token = "sync-state-after-corruption-token";
 
-	services
-		.users
-		.full_register(Register {
-			user_id: Some(&user_id),
-			password: Some("sync-state-after-test-password"),
-			..Default::default()
-		})
-		.await?;
-
-	let new_device = NewDevice {
-		access_token: Some(token),
-		..Default::default()
-	};
-
-	services
-		.users
-		.create_device(&user_id, new_device)
-		.await?;
+	register(services, "syncalice", token).await?;
 
 	let healthy_room = create_room(services, base, token).await?;
 	let corrupt_room = create_room(services, base, token).await?;
