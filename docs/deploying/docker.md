@@ -72,7 +72,7 @@ Before you run the command below, replace two values in it:
   with an empty database.
 
 ```bash
-docker run -d -p 8448:8008 \
+docker run -d -p 127.0.0.1:8008:8008 \
     -v db:/var/lib/tuwunel/ \
     -e TUWUNEL_SERVER_NAME="your.server.name" \
     -e TUWUNEL_ADDRESS=0.0.0.0 \
@@ -84,18 +84,34 @@ docker run -d -p 8448:8008 \
 | Option | What it does |
 |---|---|
 | `-d` | Runs the container in the background. |
-| `-p 8448:8008` | Connects port 8448 on your machine to the server. |
+| `-p 127.0.0.1:8008:8008` | Connects port 8008 on your machine to the server. Only programs on the same machine can reach it. |
 | `-v db:/var/lib/tuwunel/` | Keeps the database and media in a Docker volume named `db`. |
 | `TUWUNEL_ADDRESS=0.0.0.0` | Lets the published port reach the server. By default it listens only inside the container. |
 | `TUWUNEL_ALLOW_REGISTRATION=false` | Stops people from signing up. |
 | `--stop-timeout 1800` | Gives an upgrade time to finish its database migration before Docker kills the server. See [Stopping during a migration](#stopping-during-a-migration). |
 
-The published port serves plain HTTP. Clients and other servers need HTTPS, so
-put a [reverse proxy](../deploying.md#choosing-a-reverse-proxy) in front of it.
-
 To check that the server started, run `docker ps`. The status shows
 `health: starting` at first and then `healthy`. If the container stops or
 restarts, run `docker logs tuwunel` to read why.
+
+The published port serves plain HTTP. Clients and other servers need HTTPS, so
+put a [reverse proxy](../deploying.md#choosing-a-reverse-proxy) in front of the
+server. Set up the proxy to listen on ports 443 and 8448 and to forward to
+`127.0.0.1:8008`.
+
+That address works for a proxy installed directly on the same machine. In these
+two cases, change the setup. If you already started the container, run
+`docker stop tuwunel` and then `docker rm tuwunel` before you run the changed
+command. Your data stays in the `db` volume.
+
+- If the proxy runs in another container, put both containers on one Docker
+  network. First create it with `docker network create matrix`. In the command
+  above, replace the `-p` option with `--network matrix`. Start the proxy
+  container with `--network matrix` too, and keep its own `-p` options. Set it
+  to forward to `http://tuwunel:8008`.
+- If the proxy runs on another machine, replace `127.0.0.1` in the `-p` option
+  with the private network address of the machine that runs Tuwunel. Set the
+  proxy to forward to port 8008 on that address.
 
 You can set any config value with an environment variable, and you can configure
 Tuwunel entirely that way. The [`docker-compose.yml`](docker-compose.yml) file
