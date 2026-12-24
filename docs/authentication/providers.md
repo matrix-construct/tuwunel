@@ -243,11 +243,19 @@ them for non-standard or undiscoverable providers.
 
 ### Session
 
+Set these fields in the provider's `[[global.identity_provider]]` table.
+
 | Field | Default | Description |
 |---|---|---|
 | `grant_session_duration` | `300` | Seconds the authorization session stays valid before expiring (default: 5 minutes). |
 | `check_cookie` | `true` | Verify the redirect cookie during the callback for CSRF protection. Disable only if a reverse proxy strips cookies. |
 | `check_id_token` | `true` | Check the subject, issue time, issuer, audience, authorized party, expiry and nonce of the ID token the provider returns at sign-in. Disable only for a provider whose ID token does not conform. |
+
+> [!WARNING]
+> Give the provider's URLs as `https`. The ID token check does not verify the
+> token's signature and relies on TLS to the provider. Over plain HTTP, anyone
+> able to alter the connection can forge a sign-in. Tuwunel logs a warning for
+> each provider URL that uses `http`.
 
 
 ## Configuring via environment variables

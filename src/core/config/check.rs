@@ -140,6 +140,7 @@ pub fn check(config: &Config) -> Result {
 	check_url_previews(config)?;
 	check_room_version(config)?;
 	check_identity_providers(config)?;
+	warn_unencrypted_identity_providers(config);
 	check_antispam(config)?;
 	warn_oidc_registration_token(config);
 	warn_oidc_client_approval(config);
@@ -1087,6 +1088,44 @@ fn check_identity_provider_secret(i: &str, provider: &IdentityProvider) -> Resul
 	}
 
 	Ok(())
+}
+
+/// Warns about each identity provider URL that uses plain HTTP.
+///
+/// The connection alone vouches for what a provider answers, since the ID token
+/// check verifies no signature. The URL stays out of the log because it can
+/// carry a password.
+fn warn_unencrypted_identity_providers(config: &Config) {
+	config
+		.identity_provider
+		.values()
+		.flat_map(provider_urls)
+		.filter(|(.., url)| url.scheme() == "http")
+		.for_each(|(provider, setting, _)| {
+			warn!(
+				provider,
+				setting,
+				"This identity provider is reached over plain HTTP, so anyone able to alter \
+				 that connection can forge a sign-in through it. Use an https URL unless the \
+				 connection stays on this host or on a private network you trust."
+			);
+		});
+}
+
+fn provider_urls(
+	provider: &IdentityProvider,
+) -> impl Iterator<Item = (&str, &'static str, &Url)> {
+	[
+		("issuer_url", &provider.issuer_url),
+		("discovery_url", &provider.discovery_url),
+		("authorization_url", &provider.authorization_url),
+		("token_url", &provider.token_url),
+		("revocation_url", &provider.revocation_url),
+		("introspection_url", &provider.introspection_url),
+		("userinfo_url", &provider.userinfo_url),
+	]
+	.into_iter()
+	.filter_map(|(setting, url)| Some((provider.id(), setting, url.as_ref()?)))
 }
 
 fn check_antispam(config: &Config) -> Result {

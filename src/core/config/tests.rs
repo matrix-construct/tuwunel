@@ -2,6 +2,7 @@ mod antispam;
 mod baseline;
 mod encryption;
 mod hierarchy;
+mod identity_provider;
 mod livekit;
 mod refresh_token;
 mod sso_callback;
