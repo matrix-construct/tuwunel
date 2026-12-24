@@ -37,7 +37,7 @@ mod stand_in;
 use std::{sync::Arc, time::Duration};
 
 use futures::future::join;
-use reqwest::{Client, Response, redirect::Policy};
+use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::json;
 use tuwunel_core::{
 	Result, err,
@@ -400,7 +400,7 @@ async fn locked_sign_in(site: Site<'_>) -> Result {
 
 	let refused = sign_in(site, SYNC, "jo").await?.status();
 
-	BoolExt::ok_or_else(!refused.is_success(), || err!("locked sign-in answered {refused}"))?;
+	expect_eq("locked sign-in", refused, StatusCode::UNAUTHORIZED)?;
 	expect_name(site, &user_id, "jo 💕").await?;
 
 	site.services.users.clear_locked(&user_id);
