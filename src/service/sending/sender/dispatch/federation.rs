@@ -16,8 +16,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::pdu::nests_to_sign;
 
-use super::SendingResult;
-use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYTES_LIMIT};
+use super::{SendingResult, edu_keys};
+use crate::sending::{
+	Destination, EduBuf, SendingEvent, Service, data::Key, sender::EDU_BYTES_LIMIT,
+};
 
 /// Send a federation transaction, reporting whether one went out at all.
 ///
@@ -27,11 +29,15 @@ use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYT
 /// `EDU_BYTES_LIMIT`. Kept, it would fail this and every later transaction to
 /// the server; a peer missing a left-out event asks for it once a later one
 /// refers to it.
+///
+/// `keys` are the queue keys of `events`, in the same order. The transaction's
+/// ID covers its body and the keys of its EDUs, so a replay of the same rows
+/// repeats it and a later EDU with the same bytes does not.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "federation",
 	level = "debug",
-	skip(self, events),
+	skip(self, keys, events),
 	fields(
 		events = %events.len(),
 	),
@@ -39,6 +45,7 @@ use crate::sending::{Destination, EduBuf, SendingEvent, Service, sender::EDU_BYT
 pub(super) async fn send_events_dest_federation(
 	&self,
 	server: OwnedServerName,
+	keys: &[Key],
 	events: Vec<SendingEvent>,
 ) -> (SendingResult, bool) {
 	let pdus: Vec<_> = events
@@ -93,7 +100,8 @@ pub(super) async fn send_events_dest_federation(
 	let preimage = pdus
 		.iter()
 		.map(|raw| raw.get().as_bytes())
-		.chain(edus.iter().map(|raw| raw.json().get().as_bytes()));
+		.chain(edus.iter().map(|raw| raw.json().get().as_bytes()))
+		.chain(edu_keys(keys, &events));
 
 	let txn_hash = calculate_hash(preimage);
 	let txn_id = &*URL_SAFE_NO_PAD.encode(txn_hash);

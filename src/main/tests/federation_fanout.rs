@@ -13,7 +13,7 @@ use std::{
 use axum::{
 	Json, Router,
 	body::Bytes,
-	extract::State,
+	extract::{Path, State},
 	http::StatusCode,
 	routing::{get, put},
 };
@@ -57,6 +57,10 @@ use self::{
 	sign::sign,
 	state_cache::membership_update,
 	stub::{Stub, serve},
+	typing::{
+		Transaction, a_refused_transaction_is_retried_under_its_id,
+		a_repeated_typing_notice_gets_its_own_transaction,
+	},
 };
 
 mod client;
@@ -107,6 +111,9 @@ mod state_cache;
 #[path = "fixture/stub.rs"]
 mod stub;
 
+#[path = "federation_fanout/typing.rs"]
+mod typing;
+
 /// An event's timeline key, as a queue row ends with it.
 type TimelineKey = Vec<u8>;
 
@@ -126,16 +133,19 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A federation peer the test plays.
 ///
-/// It serves its key, records each event a transaction to it carries, and
-/// countersigns the invites sent to its users. It accepts every other request.
-/// Once parked, it holds the next transaction until the test releases it, so
-/// later events wait queued behind the one in flight.
+/// It serves its key, records each transaction to it and each event one
+/// carries, and countersigns the invites sent to its users. It accepts every
+/// other request. Once parked, it holds the next transaction until the test
+/// releases it, so later events wait queued behind the one in flight. Told to
+/// refuse, it answers the next transaction with a server error.
 struct Peer {
 	name: OwnedServerName,
 	key: Ed25519KeyPair,
 	keys: CanonicalJsonObject,
 	room_version: RoomVersionId,
 	received: Mutex<Vec<Carried>>,
+	transactions: Mutex<Vec<Transaction>>,
+	refuse: AtomicBool,
 	park: AtomicBool,
 	arrived: Notify,
 	release: Notify,
@@ -150,7 +160,8 @@ struct Peer {
 /// invite. The invitee's server receives no second copy of the invite. A
 /// threaded reply to an unknown root reaches them although its thread effect
 /// fails, and its retry sends no other event. An unsignable event or EDU does
-/// not delay the other events queued with it.
+/// not delay the other events queued with it. A repeated typing notice goes out
+/// under an ID of its own, and a retried one under the ID it had.
 #[test]
 fn events_reach_the_servers_their_producers_name() -> Result {
 	boot("federation-fanout", OPTIONS, fan_out)
@@ -177,8 +188,7 @@ async fn fan_out(services: &Services, base: &str) -> Result {
 	let (other, _other_stub) = peer(services, "other").await?;
 	let carol_id = register(services, "carol", CAROL_TOKEN).await?;
 
-	register(services, "alice", ALICE_TOKEN).await?;
-
+	let alice_id = register(services, "alice", ALICE_TOKEN).await?;
 	let alice = Client { services, base, token: ALICE_TOKEN };
 	let room_id = alice
 		.create_room(&json!({ "preset": "public_chat" }))
@@ -191,7 +201,11 @@ async fn fan_out(services: &Services, base: &str) -> Result {
 	the_membership_routes_reach_the_room(&alice, &room_peer, &carol_id, &room_id).await?;
 	an_invite_reaches_the_room_alone(&alice, [&room_peer, &other], &room_id).await?;
 	a_reply_whose_thread_fails_is_sent_once(&alice, &room_peer, &room_id).await?;
-	what_cannot_be_signed_holds_nothing_back(&alice, &room_peer, &room_id).await
+	what_cannot_be_signed_holds_nothing_back(&alice, &room_peer, &room_id).await?;
+	a_repeated_typing_notice_gets_its_own_transaction(services, &room_peer, &alice_id, &room_id)
+		.await?;
+
+	a_refused_transaction_is_retried_under_its_id(services, &room_peer, &alice_id, &room_id).await
 }
 
 /// A peer's join, delivered in its transaction, is stored and queued for no
@@ -593,6 +607,8 @@ async fn peer(services: &Services, version: &str) -> Result<(Arc<Peer>, Stub)> {
 		key,
 		room_version,
 		received: Mutex::default(),
+		transactions: Mutex::default(),
+		refuse: AtomicBool::new(false),
 		park: AtomicBool::new(false),
 		arrived: Notify::new(),
 		release: Notify::new(),
@@ -711,11 +727,25 @@ async fn server_keys(State(peer): State<Arc<Peer>>) -> Json<CanonicalJsonObject>
 	Json(peer.keys.clone())
 }
 
-/// Records the events a transaction to the peer carries and accepts them.
+/// Records a transaction to the peer with the events it carries, and accepts
+/// it unless told to refuse.
 ///
 /// When parked, it records the events and signals their arrival before it
 /// waits for the test's release, and answers only after that.
-async fn receive(State(peer): State<Arc<Peer>>, body: Bytes) -> Json<Value> {
+async fn receive(
+	State(peer): State<Arc<Peer>>,
+	Path(id): Path<String>,
+	body: Bytes,
+) -> (StatusCode, Json<Value>) {
+	peer.transactions
+		.lock()
+		.expect("received transactions")
+		.push(Transaction::new(id, &body));
+
+	if peer.refuse.swap(false, Ordering::AcqRel) {
+		return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+	}
+
 	peer.received
 		.lock()
 		.expect("received events")
@@ -726,7 +756,7 @@ async fn receive(State(peer): State<Arc<Peer>>, body: Bytes) -> Json<Value> {
 		peer.release.notified().await;
 	}
 
-	accept().await
+	(StatusCode::OK, accept().await)
 }
 
 async fn countersign(State(peer): State<Arc<Peer>>, body: Bytes) -> (StatusCode, Json<Value>) {

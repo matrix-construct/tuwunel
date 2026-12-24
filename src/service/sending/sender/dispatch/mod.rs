@@ -7,8 +7,8 @@ use tuwunel_core::{Error, Result, implement};
 
 use super::split::Split;
 use crate::sending::{
-	Destination, Service,
-	data::{Keys, QueueItem},
+	Destination, SendingEvent, Service,
+	data::{Key, Keys, QueueItem},
 };
 
 pub(super) type SendingError = (Destination, Error);
@@ -37,20 +37,39 @@ pub(super) fn send_events(
 	debug_assert!(!items.is_empty(), "sending empty transaction");
 
 	let (keys, events): (Keys, Vec<_>) = items.into_iter().unzip();
-	let complete = |result, split| Completion { result, keys, split };
 
 	match dest {
-		| Destination::Federation(server) => self
-			.send_events_dest_federation(server, events)
-			.map(|(result, sent)| complete(result, split.filter(|_| sent)))
-			.boxed(), // heterogeneous SendingFutures
-		| Destination::Appservice(id) => self
-			.send_events_dest_appservice(id, events)
-			.map(|result| complete(result, split))
-			.boxed(),
 		| Destination::Push(user_id, pushkey) => self
 			.send_events_dest_push(user_id, pushkey, events)
-			.map(|result| complete(result, split))
+			.map(|result| Completion { result, keys, split })
+			.boxed(), // heterogeneous SendingFutures
+		| Destination::Federation(server) => async move {
+			let (result, sent) = self
+				.send_events_dest_federation(server, &keys, events)
+				.await;
+
+			Completion {
+				result,
+				keys,
+				split: split.filter(|_| sent),
+			}
+		}
+		.boxed(),
+		| Destination::Appservice(id) => self
+			.send_events_dest_appservice(id, events)
+			.map(|result| Completion { result, keys, split })
 			.boxed(),
 	}
+}
+
+/// Returns the queue keys of a transaction's EDUs, in their order.
+///
+/// Two EDUs can hold the same bytes, as two typing notices do, but never the
+/// same key, and a replay reads each back under its own. Hashed into the
+/// transaction's ID, the keys tell a later EDU from a retried one.
+fn edu_keys<'a>(keys: &'a [Key], events: &'a [SendingEvent]) -> impl Iterator<Item = &'a [u8]> {
+	keys.iter()
+		.zip(events)
+		.filter(|(_, event)| matches!(event, SendingEvent::Edu(_)))
+		.map(|(key, _)| key.as_slice())
 }
