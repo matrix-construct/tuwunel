@@ -32,10 +32,13 @@ use tokio::{fs, sync::Notify};
 use tuwunel_core::{
 	Err, Error, Result, boxed,
 	config::Media as MediaConfig,
-	debug, debug_error, debug_info, debug_warn, err, implement, trace,
+	debug, debug_error, debug_info, err, implement,
+	itertools::Itertools,
+	trace,
 	utils::{
-		self, BoolExt, MutexMap,
+		BoolExt, MutexMap,
 		result::{LogDebugErr, NotFound},
+		str_from_bytes,
 		stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, TryReadyExt},
 		time::now_millis,
 	},
@@ -45,11 +48,16 @@ use url::Url;
 
 #[cfg(feature = "media_thumbnail")]
 use self::video::{FAILURES, Failures, sweep_staging_dir};
-use self::{data::Data, preview::Agent, remote::Fetch, thumbnail::sequence};
 pub use self::{
 	data::Metadata,
 	preview::UrlPreviewData,
 	thumbnail::{Animate, Dim},
+};
+use self::{
+	data::{Data, key_mxc},
+	preview::Agent,
+	remote::Fetch,
+	thumbnail::sequence,
 };
 use crate::storage::Provider;
 
@@ -627,46 +635,19 @@ impl Service {
 		Ok(urls.next().await)
 	}
 
-	/// Gets all the MXC URIs in our media database
+	/// Gets the MXC URI of every item in our media database, each once.
+	///
+	/// Text that is not an MXC URI is skipped, and bytes that are not text fail
+	/// the call.
 	pub async fn get_all_mxcs(&self) -> Result<Vec<OwnedMxcUri>> {
-		let all_keys = self.db.get_all_media_keys().await;
+		let keys = self.db.get_all_media_keys().await;
 
-		let mut mxcs = Vec::with_capacity(all_keys.len());
-
-		for key in all_keys {
-			trace!("Full MXC key from database: {key:?}");
-
-			let mut parts = key.split(|&b| b == 0xFF);
-			let mxc = parts
-				.next()
-				.map(|bytes| {
-					utils::string_from_bytes(bytes).map_err(|e| {
-						err!(Database(error!(
-							"Failed to parse MXC unicode bytes from our database: {e}"
-						)))
-					})
-				})
-				.transpose()?;
-
-			let Some(mxc_s) = mxc else {
-				debug_warn!(
-					?mxc,
-					"Parsed MXC URL unicode bytes from database but is still invalid"
-				);
-				continue;
-			};
-
-			trace!("Parsed MXC key to URL: {mxc_s}");
-			let mxc = OwnedMxcUri::from(mxc_s);
-
-			if mxc.is_valid() {
-				mxcs.push(mxc);
-			} else {
-				debug_warn!("{mxc:?} from database was found to not be valid");
-			}
-		}
-
-		Ok(mxcs)
+		keys.iter()
+			.map(|key| key_mxc(key))
+			.dedup() // an item's rows are adjacent
+			.map(parse_mxc)
+			.filter_ok(|mxc| mxc.is_valid())
+			.try_collect()
 	}
 
 	/// Every media item uploaded by a local user, carrying the fields tuwunel
@@ -839,8 +820,11 @@ impl Service {
 		stream.next().await
 	}
 
-	/// Deletes all media files before or after the given time. Returns a usize
-	/// with the number of media files deleted.
+	/// Deletes the media items stored up to, or since, the given time.
+	///
+	/// An item is as old as its original file, whatever thumbnails it has gained
+	/// since. Items of local users are spared unless the caller opts in. Returns
+	/// the number of items deleted.
 	pub async fn delete_range(
 		&self,
 		time: SystemTime,
@@ -848,110 +832,44 @@ impl Service {
 		newer_than: bool,
 		yes_i_want_to_delete_local_media: bool,
 	) -> Result<usize> {
-		let all_keys = self.db.get_all_media_keys().await;
-		let mut remote_mxcs = Vec::with_capacity(all_keys.len());
+		let is_selected = |created: SystemTime| {
+			(older_than && created <= time) || (newer_than && created >= time)
+		};
 
-		for key in all_keys {
-			trace!("Full MXC key from database: {key:?}");
-			let mut parts = key.split(|&b| b == 0xFF);
-			let mxc = parts
-				.next()
-				.map(|bytes| {
-					utils::string_from_bytes(bytes).map_err(|e| {
-						err!(Database(error!(
-							"Failed to parse MXC unicode bytes from our database: {e}"
-						)))
-					})
-				})
-				.transpose()?;
+		let keys = self.db.get_all_media_keys().await;
+		let selected: Vec<_> = keys
+			.chunk_by(|a, b| key_mxc(a) == key_mxc(b))
+			.filter_map(|rows| {
+				rows.first()
+					.map(|key| parse_mxc(key_mxc(key)).map(|mxc| (mxc, rows)))
+			})
+			.filter_ok(|(mxc, _)| {
+				mxc.is_valid() && (yes_i_want_to_delete_local_media || !self.is_local(mxc))
+			})
+			.stream()
+			.broad_and_then(async |(mxc, rows)| {
+				let selected = self
+					.item_created_at(rows)
+					.await
+					.is_some_and(is_selected)
+					.then_some(mxc);
 
-			let Some(mxc_s) = mxc else {
-				debug_warn!(
-					?mxc,
-					"Parsed MXC URL unicode bytes from database but is still invalid"
-				);
-				continue;
-			};
-
-			trace!("Parsed MXC key to URL: {mxc_s}");
-			let mxc = OwnedMxcUri::from(mxc_s);
-			if (mxc.server_name() == Ok(self.services.globals.server_name())
-				&& !yes_i_want_to_delete_local_media)
-				|| !mxc.is_valid()
-			{
-				debug!("Ignoring local or broken media MXC: {mxc}");
-				continue;
-			}
-
-			let file_created_at = if let Some(file_metadata) = self
-				.storage_providers()
-				.stream()
-				.filter_map(async |provider| {
-					let path = self.get_media_name_sha256(&key);
-					match provider.head(&path).await {
-						| Ok(file_metadata) => {
-							trace!(%mxc, ?path, "Provider file metadata: {file_metadata:?}");
-							Some(file_metadata)
-						},
-						| Err(e) => {
-							debug_warn!(
-								"Failed to obtain {:?} file metadata for MXC {mxc} at file path \
-								 {path:?}\", skipping: {e}",
-								provider.name,
-							);
-							None
-						},
-					}
-				})
-				.boxed() // Unpin for next
-				.next()
-				.await
-			{
-				SystemTime::from(file_metadata.last_modified)
-			} else {
-				continue;
-			};
-
-			debug!("File created at: {file_created_at:?}");
-
-			if file_created_at <= time && older_than {
-				debug!(
-					"File is older than user duration, pushing to list of file paths and keys \
-					 to delete."
-				);
-				remote_mxcs.push(mxc.to_string());
-			} else if file_created_at >= time && newer_than {
-				debug!(
-					"File is newer than user duration, pushing to list of file paths and keys \
-					 to delete."
-				);
-				remote_mxcs.push(mxc.to_string());
-			}
-		}
+				Ok(selected)
+			})
+			.ready_try_filter_map(Ok)
+			.try_collect()
+			.await?;
 
 		debug_info!("Deleting media now in the past {time:?}");
 
-		let mut deletion_count: usize = 0;
+		let deleted = selected
+			.iter()
+			.stream()
+			.broad_filter_map(|mxc| self.delete_selected(mxc))
+			.count()
+			.await;
 
-		for mxc in remote_mxcs {
-			let Ok(mxc) = mxc.as_str().try_into() else {
-				debug_warn!("Invalid MXC in database, skipping");
-				continue;
-			};
-
-			debug_info!("Deleting MXC {mxc} from database and filesystem");
-
-			match self.delete(&mxc).await {
-				| Ok(()) => {
-					deletion_count = deletion_count.saturating_add(1);
-				},
-				| Err(e) => {
-					warn!("Failed to delete {mxc}, ignoring error and skipping: {e}");
-				},
-			}
-		}
-
-		Ok(deletion_count)
+		Ok(deleted)
 	}
 
 	pub async fn create_media_dir(&self) -> Result {
@@ -1059,6 +977,42 @@ impl Service {
 			.database_path
 			.join("media")
 	}
+}
+
+/// When an item was stored, given its rows in key order.
+///
+/// The original's row comes first, so its file's time decides. An item without
+/// its original goes by the first thumbnail a provider still holds.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn item_created_at(&self, rows: &[Vec<u8>]) -> Option<SystemTime> {
+	let times = rows
+		.iter()
+		.stream()
+		.filter_map(|key| self.head_meta(key))
+		.map(|object| object.last_modified.into());
+
+	pin_mut!(times);
+	times.next().await
+}
+
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn delete_selected(&self, mxc: &OwnedMxcUri) -> Option<()> {
+	debug_info!(%mxc, "Deleting media from database and filesystem");
+
+	self.delete(&mxc.parts().ok()?)
+		.await
+		.inspect_err(|e| warn!(%mxc, %e, "Failed to delete media, skipping"))
+		.ok()
+}
+
+fn parse_mxc(bytes: &[u8]) -> Result<OwnedMxcUri> {
+	str_from_bytes(bytes)
+		.map(Into::into)
+		.map_err(|e| {
+			err!(Database(error!(%e, "Failed to parse MXC unicode bytes from our database")))
+		})
 }
 
 /// The URL a room's current avatar event names, if it has one.

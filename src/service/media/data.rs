@@ -424,6 +424,16 @@ impl Data {
 	}
 }
 
+/// The MXC URI at the head of a `mediaid_file` key.
+///
+/// An MXC URI holds no `0xFF`, so the rows of one item are adjacent, and its
+/// original comes first, since the original's dimensions are zero.
+pub(super) fn key_mxc(key: &[u8]) -> &[u8] {
+	key.split(|&b| b == 0xFF)
+		.next()
+		.unwrap_or_default()
+}
+
 /// Components of a `mediaid_file` key, innermost first.
 ///
 /// The key is joined on `0xFF` with the content type last and the content

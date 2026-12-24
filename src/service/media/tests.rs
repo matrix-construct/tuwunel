@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod bulk_delete;
+
 use ruma::media::Method;
 
 use super::{Dim, space::is_short_of_space};
