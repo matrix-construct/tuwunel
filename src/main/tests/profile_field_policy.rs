@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use reqwest::{Method, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedUserId, UserId},
@@ -17,10 +17,6 @@ use self::{
 };
 
 mod appservice;
-#[expect(
-	dead_code,
-	reason = "Only registration and the request helpers are shared with the client API harness."
-)]
 mod client;
 
 mod fixture;
@@ -44,6 +40,7 @@ struct Field {
 
 const USER_TOKEN: &str = "profile-field-write-policy-user-token";
 const ADMIN_TOKEN: &str = "profile-field-write-policy-admin-token";
+const REQUESTER_TOKEN: &str = "profile-lookup-requester-access-token";
 const BRIDGE_TOKEN: &str = "profile-field-write-policy-bridge-token";
 const PAGE_DISPLAYNAME: &str = "Account Page Name";
 const SMUGGLED_DISPLAYNAME: &str = "{avatar_field} {tok}";
@@ -90,6 +87,20 @@ fn profile_writes_follow_the_policy() -> Result {
 		["logging.enable=false", DISPLAYNAME.option, AVATAR_URL.option],
 		all_disabled,
 	)
+}
+
+/// Profile reads are refused with 403 to users who share no room with the owner.
+///
+/// The owner, users sharing a room, and appservices can still read them.
+#[test]
+fn profile_lookups_require_a_shared_room() -> Result {
+	let options = [
+		"logging.enable=false",
+		"profile.require_auth=true",
+		"profile.limit_requests_to_users_who_share_rooms=true",
+	];
+
+	boot("profile-lookup-shared-rooms", options, lookups)
 }
 
 async fn enabled(services: &Services, base: &str) -> Result {
@@ -168,6 +179,51 @@ async fn all_disabled(services: &Services, base: &str) -> Result {
 
 	assert_field(&client, &user_id, &DISPLAYNAME, StatusCode::FORBIDDEN).await?;
 	assert_field(&client, &user_id, &AVATAR_URL, StatusCode::FORBIDDEN).await
+}
+
+async fn lookups(services: &Services, base: &str) -> Result {
+	let (owner_id, owner) = account(services, base, "profile_owner", USER_TOKEN).await?;
+	let (requester_id, requester) =
+		account(services, base, "profile_requester", REQUESTER_TOKEN).await?;
+
+	assert_reads(&requester, &owner_id, StatusCode::FORBIDDEN).await?;
+	assert_read(&owner, &profile_path(&owner_id), StatusCode::OK).await?;
+
+	register_appservice(services, &BRIDGE).await?;
+
+	let bridge = Client { services, base, token: BRIDGE_TOKEN };
+
+	assert_reads(&bridge, &owner_id, StatusCode::OK).await?;
+
+	let room_id = owner
+		.create_room(&json!({ "preset": "private_chat", "invite": [&requester_id] }))
+		.await?;
+
+	requester
+		.post(&format!("rooms/{room_id}/join"), &json!({}))
+		.await?;
+
+	assert_reads(&requester, &owner_id, StatusCode::OK).await
+}
+
+/// The profile route and the display name route answer with the expected status.
+///
+/// The two are separate routes, each with its own check.
+async fn assert_reads(client: &Client<'_>, user_id: &UserId, expected: StatusCode) -> Result {
+	assert_read(client, &profile_path(user_id), expected).await?;
+	assert_read(client, &field_path(user_id, &DISPLAYNAME), expected).await
+}
+
+async fn assert_read(client: &Client<'_>, path: &str, expected: StatusCode) -> Result {
+	let response = client
+		.request(Method::GET, &client.url(path), &json!({}))
+		.await?;
+
+	let body = answered(response, expected).await?;
+
+	from_str::<Value>(&body)?; // A refusal must be JSON too.
+
+	Ok(())
 }
 
 async fn account<'a>(
