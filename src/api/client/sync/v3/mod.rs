@@ -53,6 +53,7 @@ struct StateChanges {
 	lazy_members: Vec<PduEvent>,
 }
 
+#[derive(Clone, Copy)]
 struct StateChangeParams<'a> {
 	full_state: bool,
 	state_after: StateAfter,

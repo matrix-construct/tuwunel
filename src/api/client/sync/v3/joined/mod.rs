@@ -25,10 +25,10 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Result, at, extract_variant, is_equal_to, pair_of, ref_at,
+	Error, Result, at, extract_variant, is_equal_to, pair_of, ref_at,
 	utils::{
-		BoolExt, IterStream, ReadyExt, TryFutureExtExt, math::ruma_from_u64, result::MapExpect,
-		stream::WidebandExt,
+		BoolExt, IterStream, ReadyExt, TryFutureExtExt, math::ruma_from_u64, option::OptionExt,
+		result::MapExpect, stream::WidebandExt,
 	},
 	warn,
 };
@@ -39,7 +39,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{
 	Services,
-	rooms::{lazy_loading::Witness, read_receipt::PrivateReadEvents, short::ShortStateHash},
+	rooms::{read_receipt::PrivateReadEvents, short::ShortStateHash},
 };
 
 use self::notifications::{
@@ -124,6 +124,7 @@ struct JoinAggregates {
 	left_encrypted_users: HashSet<OwnedUserId>,
 }
 
+#[derive(Clone, Copy)]
 struct FinalizeJoinFlags {
 	encrypted: bool,
 	full_state: bool,
@@ -214,19 +215,23 @@ pub(super) async fn load_room(
 			mut state_events,
 			lazy_members,
 		},
-	) = compute_join_state_changes(
-		services,
-		requester.user_id,
-		room_id,
-		full_state || initial,
-		state_after,
-		since_shortstatehash,
-		horizon_shortstatehash,
-		current_shortstatehash,
-		joined_since_last_sync,
-		witness.as_ref(),
-	)
-	.await?;
+	) = current_shortstatehash
+		.map(|current_shortstatehash| StateChangeParams {
+			full_state: full_state || initial,
+			state_after,
+			since_shortstatehash,
+			horizon_shortstatehash,
+			after_shortstatehash: Some(current_shortstatehash),
+			current_shortstatehash,
+			joined_since_last_sync,
+			witness: witness.as_ref(),
+			include_heroes: true,
+		})
+		.try_map_async(|changes| {
+			compute_join_state_changes(services, requester.user_id, room_id, changes)
+		})
+		.map_ok(|changes| changes.unwrap_or_else(|| (state_after, StateChanges::default())))
+		.await?;
 
 	let quiet_round = window.pdus.is_empty();
 
@@ -329,37 +334,23 @@ where
 		.any(|event| !filter.room.timeline.matches(event) && filter.room.state.matches(event))
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn compute_join_state_changes(
 	services: &Services,
 	sender_user: &UserId,
 	room_id: &RoomId,
-	full_state: bool,
-	state_after: StateAfter,
-	since_shortstatehash: Option<ShortStateHash>,
-	horizon_shortstatehash: Option<ShortStateHash>,
-	current_shortstatehash: Option<ShortStateHash>,
-	joined_since_last_sync: bool,
-	witness: Option<&Witness>,
+	changes: StateChangeParams<'_>,
 ) -> Result<(StateAfter, StateChanges)> {
-	let Some(current_shortstatehash) = current_shortstatehash else {
-		return Ok((state_after, StateChanges::default()));
-	};
+	let StateChangeParams {
+		full_state,
+		state_after,
+		since_shortstatehash,
+		horizon_shortstatehash,
+		current_shortstatehash,
+		joined_since_last_sync,
+		..
+	} = changes;
 
-	let after_shortstatehash = Some(current_shortstatehash);
-	let state_changes =
-		calculate_state_changes(services, sender_user, room_id, StateChangeParams {
-			full_state,
-			state_after,
-			since_shortstatehash,
-			horizon_shortstatehash,
-			after_shortstatehash,
-			current_shortstatehash,
-			joined_since_last_sync,
-			witness,
-			include_heroes: true,
-		})
-		.await;
+	let state_changes = calculate_state_changes(services, sender_user, room_id, changes).await;
 
 	let incremental = !full_state && !joined_since_last_sync && since_shortstatehash.is_some();
 
@@ -380,19 +371,13 @@ async fn compute_join_state_changes(
 				"Failed to load requested state-after boundary; retrying legacy state."
 			);
 
-			calculate_state_changes(services, sender_user, room_id, StateChangeParams {
-				full_state,
+			let legacy = StateChangeParams {
 				state_after: StateAfter::Off,
-				since_shortstatehash,
-				horizon_shortstatehash,
-				after_shortstatehash,
-				current_shortstatehash,
-				joined_since_last_sync,
-				witness,
 				include_heroes: false,
-			})
-			.await
-			.inspect_err(|legacy_error| {
+				..changes
+			};
+
+			let warn_legacy = |legacy_error: &Error| {
 				warn!(target: "tuwunel_api_client::sync::v3",
 					%room_id,
 					%after_boundary,
@@ -401,8 +386,12 @@ async fn compute_join_state_changes(
 					?legacy_error,
 					"Failed to load state-after and legacy state boundaries."
 				);
-			})
-			.map(|state_changes| (StateAfter::Off, state_changes))
+			};
+
+			calculate_state_changes(services, sender_user, room_id, legacy)
+				.inspect_err(warn_legacy)
+				.map_ok(|state_changes| (StateAfter::Off, state_changes))
+				.await
 		},
 	}
 }
@@ -419,44 +408,6 @@ fn compute_join_prev_batch(
 			.then_some(since)
 			.map(Into::into)
 	})
-}
-
-#[expect(clippy::too_many_arguments)]
-async fn assemble_join_state_events(
-	services: &Services,
-	state_events: impl Iterator<Item = PduEvent> + Send,
-	requester: Requester<'_>,
-	encrypted: bool,
-	room_events: &[PduEvent],
-	filter: &FilterDefinition,
-	full_state: bool,
-	state_after: StateAfter,
-) -> Vec<Raw<AnySyncStateEvent>> {
-	let is_in_timeline = |event: &PduEvent| {
-		room_events
-			.iter()
-			.map(Event::event_id)
-			.any(is_equal_to!(event.event_id()))
-	};
-
-	// MSC4222: when the client opts into `state_after`, state events that
-	// took effect within the timeline appear in both the timeline and the
-	// state section, so the in-timeline exclusion is bypassed.
-	let include_in_state = |event: &PduEvent| {
-		let filter = &filter.room.state;
-		filter.matches(event) && (full_state || state_after.requested() || !is_in_timeline(event))
-	};
-
-	assemble_state_events(
-		services,
-		state_events,
-		requester,
-		encrypted,
-		include_in_state,
-		&is_in_timeline,
-		filter.event_fields.as_deref(),
-	)
-	.await
 }
 
 async fn load_join_timeline(
@@ -603,28 +554,20 @@ where
 
 	let FinalizeJoinFlags {
 		encrypted,
-		full_state,
 		state_after,
 		limited,
 		joined_since_last_sync,
 		initial,
 		now,
+		..
 	} = flags;
 
 	let want_thread_unread = filter.room.timeline.unread_thread_notifications;
 	let event_fields = filter.event_fields.as_deref();
 
 	let sender_user = requester.user_id;
-	let state_events = assemble_join_state_events(
-		services,
-		state_events,
-		requester,
-		encrypted,
-		&room_events,
-		filter,
-		full_state,
-		state_after,
-	);
+	let state_events =
+		assemble_state_events(services, state_events, requester, &room_events, filter, flags);
 
 	// MSC4354: the timeline's own copy of a sticky event stands for it.
 	let in_timeline = |pdu: &PduEvent| {
@@ -705,6 +648,41 @@ where
 	};
 
 	(joined_room, device_list_updates, left_encrypted_users)
+}
+
+async fn assemble_state_events(
+	services: &Services,
+	state_events: impl Iterator<Item = PduEvent> + Send,
+	requester: Requester<'_>,
+	room_events: &[PduEvent],
+	filter: &FilterDefinition,
+	FinalizeJoinFlags { encrypted, full_state, state_after, .. }: FinalizeJoinFlags,
+) -> Vec<Raw<AnySyncStateEvent>> {
+	let is_in_timeline = |event: &PduEvent| {
+		room_events
+			.iter()
+			.map(Event::event_id)
+			.any(is_equal_to!(event.event_id()))
+	};
+
+	// MSC4222: when the client opts into `state_after`, state events that
+	// took effect within the timeline appear in both the timeline and the
+	// state section, so the in-timeline exclusion is bypassed.
+	let include_in_state = |event: &PduEvent| {
+		let filter = &filter.room.state;
+		filter.matches(event) && (full_state || state_after.requested() || !is_in_timeline(event))
+	};
+
+	let event_fields = filter.event_fields.as_deref();
+
+	state_events
+		.filter(include_in_state)
+		.stream()
+		.wide_then(|pdu| with_membership(services, pdu, requester.user_id, encrypted))
+		.map(|pdu| strip_state_unsigned(pdu, requester, is_in_timeline))
+		.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
+		.collect()
+		.await
 }
 
 fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> JoinedRoom {
@@ -917,23 +895,4 @@ async fn gather_device_list_updates(
 
 			(dlu, leu)
 		})
-}
-
-async fn assemble_state_events(
-	services: &Services,
-	state_events: impl Iterator<Item = PduEvent> + Send,
-	requester: Requester<'_>,
-	encrypted: bool,
-	include_in_state: impl Fn(&PduEvent) -> bool + Send + Sync,
-	in_timeline: impl Fn(&PduEvent) -> bool + Send + Sync,
-	event_fields: Option<&[String]>,
-) -> Vec<Raw<AnySyncStateEvent>> {
-	state_events
-		.filter(include_in_state)
-		.stream()
-		.wide_then(|pdu| with_membership(services, pdu, requester.user_id, encrypted))
-		.map(|pdu| strip_state_unsigned(pdu, requester, &in_timeline))
-		.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
-		.collect()
-		.await
 }
