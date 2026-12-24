@@ -3,6 +3,7 @@
 //! Room defaults select when encryption is enabled automatically. Key
 //! limits and update-recipient policy govern device encryption data.
 
+use ruma::api::client::room::create_room::v3::RoomPreset;
 use serde::Deserialize;
 use tuwunel_macros::config_example_generator;
 
@@ -109,6 +110,26 @@ impl Default for Encryption {
 			device_key_update_encrypted_rooms_only: Default::default(),
 			limit_inbound_federation_key_queries_to_shared_rooms: Default::default(),
 		}
+	}
+}
+
+impl Encryption {
+	/// Whether this server encrypts every room created with `preset`, whatever
+	/// the client asked for.
+	///
+	/// Room creation and the features advertised to clients both ask this one
+	/// predicate. Rooms are never encrypted this way while encryption is not
+	/// allowed.
+	#[must_use]
+	pub fn forces(&self, preset: &RoomPreset) -> bool {
+		let selected = match self.enabled_by_default_for_room_type.as_deref() {
+			| Some("all") => true,
+			| Some("invite") =>
+				matches!(preset, RoomPreset::PrivateChat | RoomPreset::TrustedPrivateChat),
+			| _ => false,
+		};
+
+		self.allow && selected
 	}
 }
 

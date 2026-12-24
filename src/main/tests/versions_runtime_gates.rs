@@ -1,19 +1,18 @@
 #![cfg(test)]
 
-#[expect(
-	dead_code,
-	reason = "Only listener readiness is shared with the client API harness."
-)]
 mod client;
 
 mod fixture;
 
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tuwunel_core::Result;
 use tuwunel_service::Services;
 
-use self::fixture::boot;
+use self::{
+	client::{Client, register},
+	fixture::boot,
+};
 
 const OIDC_FEATURES: [&str; 6] = [
 	"org.matrix.msc3861",
@@ -22,6 +21,14 @@ const OIDC_FEATURES: [&str; 6] = [
 	"org.matrix.msc2966",
 	"org.matrix.msc2967",
 	"org.matrix.msc3824",
+];
+
+const TOKEN: &str = "versions-runtime-gates-test-access-token";
+
+const FORCED_ENCRYPTION_FEATURES: [&str; 3] = [
+	"io.element.e2ee_forced.private",
+	"io.element.e2ee_forced.trusted_private",
+	"io.element.e2ee_forced.public",
 ];
 
 const UNSERVED_FEATURES: [&str; 2] = ["org.matrix.msc2836", "org.matrix.msc3575"];
@@ -59,23 +66,80 @@ fn unstable_features_follow_runtime_state() -> Result {
 	})
 }
 
-async fn check_features(services: &Services, base: &str, enabled: bool) -> Result {
-	let client = &services.client.clients.default;
-	let versions: Value = client
+/// A server told to encrypt private rooms announces those presets alone, and
+/// encrypts what it announces.
+///
+/// The client sends no encryption event for any preset.
+#[test]
+fn forced_encryption_is_announced_and_applied() -> Result {
+	let options =
+		["logging.enable=false", "encryption.enabled_by_default_for_room_type=\"invite\""];
+
+	boot("versions-gates-encryption", options, check_forced_encryption)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn check_forced_encryption(services: &Services, base: &str) -> Result {
+	let versions = versions(services, base).await?;
+	let announced = FORCED_ENCRYPTION_FEATURES.map(|feature| {
+		versions["unstable_features"]
+			.get(feature)
+			.and_then(Value::as_bool)
+	});
+
+	assert_eq!(announced, [Some(true), Some(true), None], "{versions}");
+
+	register(services, "forced", TOKEN).await?;
+
+	let client = Client { services, base, token: TOKEN };
+
+	for (preset, forced) in
+		[("private_chat", true), ("trusted_private_chat", true), ("public_chat", false)]
+	{
+		let room = client
+			.create_room(&json!({ "preset": preset }))
+			.await?;
+
+		let encrypted = services
+			.state_accessor
+			.is_encrypted_room(&room)
+			.await;
+
+		assert_eq!(encrypted, forced, "{preset}");
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn versions(services: &Services, base: &str) -> Result<Value> {
+	let versions = services
+		.client
+		.clients
+		.default
 		.get(format!("{base}/_matrix/client/versions"))
 		.send()
 		.await?
 		.json()
 		.await?;
 
+	Ok(versions)
+}
+
+async fn check_features(services: &Services, base: &str, enabled: bool) -> Result {
+	let client = &services.client.clients.default;
+	let versions = versions(services, base).await?;
 	let features = &versions["unstable_features"];
 
 	assert_eq!(features["org.matrix.simplified_msc3575"], true, "{versions}");
 	assert_eq!(features["org.matrix.msc4538"], true, "{versions}");
 
-	for feature in UNSERVED_FEATURES {
-		assert_eq!(features.get(feature), None, "{feature}: {versions}");
-	}
+	UNSERVED_FEATURES
+		.into_iter()
+		.chain(FORCED_ENCRYPTION_FEATURES)
+		.for_each(|feature| {
+			assert_eq!(features.get(feature), None, "{feature}: {versions}");
+		});
 
 	for feature in OIDC_FEATURES {
 		let advertised = features.get(feature).and_then(Value::as_bool);

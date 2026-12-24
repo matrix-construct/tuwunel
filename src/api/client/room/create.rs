@@ -478,24 +478,7 @@ async fn apply_initial_state_pdus(
 			.await?;
 	}
 
-	if !services.config.encryption.allow || is_encrypted {
-		return Ok(());
-	}
-
-	let config = services
-		.config
-		.encryption
-		.enabled_by_default_for_room_type
-		.as_deref();
-
-	let should_encrypt = match config {
-		| Some("all") => true,
-		| Some("invite") =>
-			matches!(preset, RoomPreset::PrivateChat | RoomPreset::TrustedPrivateChat),
-		| _ => false,
-	};
-
-	if !should_encrypt {
+	if is_encrypted || !services.config.encryption.forces(preset) {
 		return Ok(());
 	}
 

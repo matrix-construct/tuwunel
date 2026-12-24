@@ -1,5 +1,6 @@
 mod antispam;
 mod baseline;
+mod encryption;
 mod hierarchy;
 mod livekit;
 mod sso_callback;

@@ -1,7 +1,10 @@
 use std::iter::once;
 
 use axum::extract::State;
-use ruma::api::client::discovery::get_supported_versions::{self, Server};
+use ruma::api::client::{
+	discovery::get_supported_versions::{self, Server},
+	room::create_room::v3::RoomPreset,
+};
 use tuwunel_core::{
 	Result,
 	info::rustc::version as rustc_version,
@@ -38,6 +41,11 @@ pub(crate) async fn get_supported_versions_route(
 		.is_some()
 		.then_some("org.matrix.msc4174");
 
+	let forced_encryption = FORCED_ENCRYPTION_FEATURES
+		.iter()
+		.filter(|(_, preset)| services.config.encryption.forces(preset))
+		.map(|(feature, _)| *feature);
+
 	let unstable_features = UNSTABLE_FEATURES
 		.into_iter()
 		.chain(
@@ -73,6 +81,7 @@ pub(crate) async fn get_supported_versions_route(
 				.then_some("org.matrix.msc4195.stable"),
 		)
 		.chain(webpush)
+		.chain(forced_encryption)
 		.map(Into::into)
 		.zip(once(true).cycle())
 		.collect();
@@ -208,4 +217,14 @@ static DELAYED_EVENTS_FEATURES: [&str; 2] = [
 	"org.matrix.msc4140",
 	// Delayed events on their stable endpoints, ahead of a spec version
 	"org.matrix.msc4140.stable",
+];
+
+/// The presets whose rooms this server may encrypt whatever the client asks,
+/// each under the flag that announces it.
+///
+/// Element Web locks its encryption toggle on for a flag it is sent.
+static FORCED_ENCRYPTION_FEATURES: [(&str, RoomPreset); 3] = [
+	("io.element.e2ee_forced.private", RoomPreset::PrivateChat),
+	("io.element.e2ee_forced.trusted_private", RoomPreset::TrustedPrivateChat),
+	("io.element.e2ee_forced.public", RoomPreset::PublicChat),
 ];
