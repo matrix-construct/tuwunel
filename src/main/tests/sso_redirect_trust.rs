@@ -8,40 +8,31 @@ mod client;
 
 mod fixture;
 
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
+
 #[expect(
 	dead_code,
 	reason = "Provider flags and the account checks serve the other SSO tests."
 )]
 mod sso;
 
-use std::{collections::HashMap, net::TcpListener, pin::pin, time::Duration};
+use std::time::Duration;
 
-use axum::{
-	Form, Json, Router,
-	extract::State,
-	http::HeaderMap,
-	routing::{get, post},
-};
-use axum_server::from_tcp;
-use futures::{TryStreamExt, future::select};
-use reqwest::{
-	Client, Response, StatusCode, Url,
-	header::{AUTHORIZATION, LOCATION},
-	redirect::Policy,
-};
-use serde_json::{Value, json};
+use futures::TryStreamExt;
+use reqwest::{Client, Response, StatusCode, Url, header::LOCATION, redirect::Policy};
+use serde_json::json;
 use tuwunel_core::{
-	Err, Result, at,
+	Result, at,
 	utils::{BoolExt, IterStream, future::OptionFutureExt},
 };
 use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
 	fixture::boot,
-	sso::{authorize, complete, location, parameter, provider},
+	plain_stub::{loopback, serve},
+	sso::{authorize, complete, location, parameter, provider, stand_in::endpoints},
 };
-
-type TokenForm = HashMap<String, String>;
 
 #[derive(Clone, Copy)]
 struct Site<'a> {
@@ -92,8 +83,7 @@ const OWN_PAGES: bool = cfg!(feature = "oidc");
 /// `/login`.
 #[test]
 fn sso_redirect_trust() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let issuer = format!("http://{}", listener.local_addr()?);
+	let (listener, issuer) = loopback()?;
 	let options: Vec<_> = provider(IDP, "trust", &issuer)
 		.into_iter()
 		.chain([
@@ -109,57 +99,16 @@ fn sso_redirect_trust() -> Result {
 
 	let options = options.iter().map(String::as_str);
 
-	listener.set_nonblocking(true)?;
-
 	boot("sso-redirect-trust", options, async move |services, base| {
 		let client = Client::builder()
 			.redirect(Policy::none())
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
-		let serve = serve_provider(listener, issuer);
-		let exercise = exercise(Site { services, base, client: &client });
+		let _stand_in = serve(services, listener, endpoints(issuer))?;
 
-		select(pin!(serve), pin!(exercise))
-			.await
-			.factor_first()
-			.0
+		exercise(Site { services, base, client: &client }).await
 	})
-}
-
-/// Serve the identity provider endpoints until the test is done.
-///
-/// A callback's code is the subject, which the token endpoint returns as the
-/// access token and userinfo reports back. Serving stops only on failure.
-async fn serve_provider(listener: TcpListener, issuer: String) -> Result {
-	let app = Router::new()
-		.route("/.well-known/openid-configuration", get(discover))
-		.route("/token", post(token))
-		.route("/userinfo", get(userinfo))
-		.with_state(issuer);
-
-	from_tcp(listener)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Err!("the identity provider stand-in stopped serving")
-}
-
-async fn discover(State(issuer): State<String>) -> Json<Value> {
-	Json(json!({ "issuer": issuer }))
-}
-
-async fn token(Form(form): Form<TokenForm>) -> Json<Value> {
-	Json(json!({ "access_token": form["code"], "token_type": "Bearer" }))
-}
-
-async fn userinfo(headers: HeaderMap) -> Json<Value> {
-	let sub = headers[AUTHORIZATION]
-		.to_str()
-		.expect("bearer token")
-		.trim_start_matches("Bearer ");
-
-	Json(json!({ "sub": sub, "preferred_username": sub }))
 }
 
 async fn exercise(site: Site<'_>) -> Result {
@@ -287,6 +236,7 @@ async fn sign_in(site: Site<'_>, destination: &str) -> Result<Response> {
 	let Site { base, client, .. } = site;
 	let grant = authorize(client, base, IDP, destination).await?;
 	let callback = format!("{base}/{CALLBACK}/{IDP}");
+	let code = format!("{SUB}.{}", grant.nonce);
 
-	complete(client, &callback, &grant, SUB).await
+	complete(client, &callback, &grant, &code).await
 }

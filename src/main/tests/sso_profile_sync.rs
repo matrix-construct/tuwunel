@@ -15,12 +15,6 @@ mod fixture;
 
 #[expect(
 	dead_code,
-	reason = "Minting by user serves the JWT login tests."
-)]
-mod jwt;
-
-#[expect(
-	dead_code,
 	reason = "Checking that an account exists serves the other SSO tests."
 )]
 mod sso;
@@ -33,14 +27,16 @@ mod flows;
 mod get;
 #[path = "client/member_events.rs"]
 mod member_events;
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
 #[path = "client/query.rs"]
 mod query;
 #[path = "sso_profile_sync/stand_in/mod.rs"]
 mod stand_in;
 
-use std::{net::TcpListener, pin::pin, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use futures::future::{join, select};
+use futures::future::join;
 use reqwest::{Client, Response, redirect::Policy};
 use serde_json::json;
 use tuwunel_core::{
@@ -65,8 +61,9 @@ use self::{
 	expect::expect_eq,
 	fixture::boot,
 	flows::{chain_waits_for_last_provider, uiaa_refresh_requires_owner},
+	plain_stub::{loopback, serve},
 	sso::{CLIENT, Grant, authorize, complete, flag, option, provider, signed_in},
-	stand_in::{Claims, StandIn, serve_provider},
+	stand_in::{Claims, StandIn, endpoints, pictures},
 };
 
 type AvatarBytes = Option<Vec<u8>>;
@@ -183,24 +180,11 @@ where
 			stand_in: &stand_in,
 		};
 
-		let serve = serve_provider(listener, elsewhere, Arc::clone(&stand_in));
-		let exercise = exercise(site);
+		let _provider = serve(services, listener, endpoints(&stand_in))?;
+		let _elsewhere = serve(services, elsewhere, pictures(&stand_in))?;
 
-		select(pin!(serve), pin!(exercise))
-			.await
-			.factor_first()
-			.0
+		exercise(site).await
 	})
-}
-
-#[tracing::instrument(level = "debug")]
-fn loopback() -> Result<(TcpListener, String)> {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let origin = format!("http://{}", listener.local_addr()?);
-
-	listener.set_nonblocking(true)?;
-
-	Ok((listener, origin))
 }
 
 /// Run every case, then fail naming each case that failed.

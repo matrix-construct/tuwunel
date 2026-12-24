@@ -4,15 +4,12 @@
 //! provider's origin, and pictures and picture redirects on a second loopback
 //! origin, reporting for each subject the claims the exercise last set.
 
-mod discover;
 mod picture;
 mod redirect;
-mod token;
 mod userinfo;
 
 use std::{
 	collections::BTreeMap,
-	net::TcpListener,
 	sync::{Arc, Mutex},
 };
 
@@ -21,13 +18,10 @@ use axum::{
 	extract::State,
 	routing::{get, post},
 };
-use axum_server::from_tcp;
-use futures::future::try_join;
-use tuwunel_core::{Err, Result, implement};
+use tuwunel_core::implement;
 
-use self::{
-	discover::discover, picture::picture, redirect::redirect, token::token, userinfo::userinfo,
-};
+use self::{picture::picture, redirect::redirect, userinfo::userinfo};
+use super::sso::stand_in::{discover, token};
 
 type Subjects = BTreeMap<String, Claims>;
 type Pictures = BTreeMap<String, Vec<u8>>;
@@ -64,36 +58,31 @@ pub(crate) struct Claims {
 	pub(crate) picture: Option<String>,
 }
 
-/// Serve the stand-in until the test is done.
+/// The provider's endpoints, pictures and picture redirects.
 ///
-/// A callback's code is `sub.nonce`. The token endpoint returns `sub` as the
-/// access token with an ID token answering the nonce, and userinfo reports
-/// the claims last set for `sub`. Serving stops only on failure.
-#[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn serve_provider(
-	listener: TcpListener,
-	elsewhere: TcpListener,
-	stand_in: Arc<StandIn>,
-) -> Result {
-	let provider = Router::new()
+/// A callback's code is `sub.nonce`, and userinfo reports the claims last set
+/// for `sub`.
+pub(crate) fn endpoints(stand_in: &Arc<StandIn>) -> Router {
+	let profiles = Router::new()
+		.route("/userinfo", get(userinfo))
+		.with_state(Arc::clone(stand_in));
+
+	Router::new()
 		.route("/.well-known/openid-configuration", get(discover))
 		.route("/token", post(token))
-		.route("/userinfo", get(userinfo))
+		.with_state(stand_in.issuer.clone())
+		.merge(profiles)
+		.merge(pictures(stand_in))
+}
+
+/// The pictures and picture redirects.
+///
+/// Both origins serve them, so a test can point a picture off the provider's.
+pub(crate) fn pictures(stand_in: &Arc<StandIn>) -> Router {
+	Router::new()
 		.route("/picture/{key}", get(picture))
 		.route("/redirect/{key}", get(redirect))
-		.with_state(Arc::clone(&stand_in));
-
-	let pictures = Router::new()
-		.route("/picture/{key}", get(picture))
-		.route("/redirect/{key}", get(redirect))
-		.with_state(stand_in);
-
-	let provider = from_tcp(listener)?.serve(provider.into_make_service());
-	let pictures = from_tcp(elsewhere)?.serve(pictures.into_make_service());
-
-	try_join(provider, pictures).await?;
-
-	Err!("the identity provider stand-in stopped serving")
+		.with_state(Arc::clone(stand_in))
 }
 
 /// Stand in for a provider at `issuer`, serving pictures at `elsewhere` too.

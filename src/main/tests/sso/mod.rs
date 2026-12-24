@@ -6,6 +6,14 @@
 //! nonce, returns to the server with [`complete`], and reads the outcome with
 //! [`signed_in`] or from the response itself.
 
+#[path = "../jwt/mod.rs"]
+#[expect(
+	dead_code,
+	reason = "Minting by user serves the JWT login tests."
+)]
+pub(crate) mod jwt;
+pub(crate) mod stand_in;
+
 use reqwest::{
 	Client, Response, StatusCode, Url,
 	header::{COOKIE, LOCATION, SET_COOKIE},

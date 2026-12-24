@@ -8,31 +8,25 @@ mod client;
 
 mod fixture;
 
+#[path = "fixture/plain_stub.rs"]
+mod plain_stub;
+
 #[expect(
 	dead_code,
-	reason = "Minting by user serves the JWT login tests."
+	reason = "This test's own token endpoint spoils the ID token it returns."
 )]
-mod jwt;
-
 mod sso;
 
-use std::{collections::HashMap, net::TcpListener, pin::pin, time::Duration};
+use std::time::Duration;
 
 use axum::{
 	Form, Json, Router,
 	extract::State,
-	http::HeaderMap,
 	routing::{get, post},
 };
-use axum_server::from_tcp;
-use futures::future::select;
-use reqwest::{
-	Client, Response, StatusCode,
-	header::{AUTHORIZATION, LOCATION},
-	redirect::Policy,
-};
+use reqwest::{Client, Response, StatusCode, header::LOCATION, redirect::Policy};
 use serde_json::{Value, json};
-use tuwunel_core::{Err, Result, utils::time::now_secs};
+use tuwunel_core::Result;
 use tuwunel_service::{
 	Services,
 	oauth::{fallback_localpart, unique_id_sub},
@@ -40,11 +34,14 @@ use tuwunel_service::{
 
 use self::{
 	fixture::boot,
-	jwt::sign,
-	sso::{CLIENT, authorize, complete, exists, flag, provider, signed_in},
+	plain_stub::{loopback, serve},
+	sso::{
+		CLIENT, authorize, complete, exists, flag,
+		jwt::sign,
+		provider, signed_in,
+		stand_in::{TokenForm, discover, id_claims, userinfo},
+	},
 };
-
-type TokenForm = HashMap<String, String>;
 
 /// The server under test and the browser signing in to it.
 #[derive(Clone, Copy)]
@@ -75,8 +72,7 @@ const CALLBACK: &str = "_tuwunel/sso/callback";
 /// spell as the document does.
 #[test]
 fn sso_id_token() -> Result {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let issuer = format!("http://{}", listener.local_addr()?);
+	let (listener, issuer) = loopback()?;
 	let options: Vec<_> = [
 		provider(CHECKED, "checked", &issuer),
 		provider(UNCHECKED, "unchecked", &issuer),
@@ -98,32 +94,25 @@ fn sso_id_token() -> Result {
 
 	let options = options.iter().map(String::as_str);
 
-	listener.set_nonblocking(true)?;
-
 	boot("sso-id-token", options, async move |services, base| {
 		let client = Client::builder()
 			.redirect(Policy::none())
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
-		let serve = serve_provider(listener, issuer);
-		let exercise = exercise(Site { services, base, client: &client });
+		let _stand_in = serve(services, listener, mounts(issuer))?;
 
-		select(pin!(serve), pin!(exercise))
-			.await
-			.factor_first()
-			.0
+		exercise(Site { services, base, client: &client }).await
 	})
 }
 
-/// Serve the identity provider endpoints until the test is done.
+/// The provider's endpoints at its own root and on the two mounts.
 ///
 /// A callback's code is `mode.sub.nonce`. The token endpoint returns `sub` as
 /// the access token, which userinfo reports back, and an ID token for `sub`
 /// answering that nonce, in the shape `mode` names. The Apple mount has no
-/// userinfo endpoint and the manual mount no discovery document. Serving stops
-/// only on failure.
-async fn serve_provider(listener: TcpListener, issuer: String) -> Result {
+/// userinfo endpoint and the manual mount no discovery document.
+fn mounts(issuer: String) -> Router {
 	let apple = Router::new()
 		.route("/.well-known/openid-configuration", get(discover))
 		.route("/token", post(token))
@@ -134,23 +123,13 @@ async fn serve_provider(listener: TcpListener, issuer: String) -> Result {
 		.route("/userinfo", get(userinfo))
 		.with_state(format!("{issuer}/manual"));
 
-	let app = Router::new()
+	Router::new()
 		.route("/.well-known/openid-configuration", get(discover))
 		.route("/token", post(token))
 		.route("/userinfo", get(userinfo))
 		.with_state(issuer)
 		.nest("/apple", apple)
-		.nest("/manual", manual);
-
-	from_tcp(listener)?
-		.serve(app.into_make_service())
-		.await?;
-
-	Err!("the identity provider stand-in stopped serving")
-}
-
-async fn discover(State(issuer): State<String>) -> Json<Value> {
-	Json(json!({ "issuer": issuer }))
+		.nest("/manual", manual)
 }
 
 async fn token(State(issuer): State<String>, Form(form): Form<TokenForm>) -> Json<Value> {
@@ -167,37 +146,31 @@ async fn token(State(issuer): State<String>, Form(form): Form<TokenForm>) -> Jso
 		| _ => issuer,
 	};
 
-	let now = now_secs();
-	let claims = json!({
-		"iss": iss,
-		"sub": sub,
-		"email": format!("{sub}@example.org"),
-		"aud": form["client_id"],
-		"azp": form["client_id"],
-		"exp": now.saturating_add(300),
-		"iat": now,
-		"nonce": nonce,
-	});
+	let client_id = &form["client_id"];
+	let claims = [("email", json!(format!("{sub}@example.org"))), ("azp", json!(client_id))]
+		.into_iter()
+		.fold(id_claims(&iss, client_id, sub, nonce), with_claim);
 
 	let id_token = match mode {
-		| "absent" => Value::Null,
-		| "opaque" => format!("id.{sub}").into(),
+		| "absent" => None,
+		| "opaque" => Some(format!("id.{sub}")),
 		| _ => sign("stand-in", &spoiled(claims, mode))
 			.expect("signed ID token")
 			.into(),
 	};
 
-	json!({
-		"access_token": sub,
-		"id_token": id_token,
-		"token_type": "Bearer",
-	})
-	.into()
+	let response = [("access_token", json!(sub)), ("token_type", json!("Bearer"))]
+		.into_iter()
+		.chain(id_token.map(|id_token| ("id_token", json!(id_token))))
+		.map(|(name, value)| (name.to_owned(), value))
+		.collect();
+
+	Json(Value::Object(response))
 }
 
 /// The claims with the one `mode` names replaced by a value no check accepts,
 /// or unchanged when `mode` names no claim.
-fn spoiled(mut claims: Value, mode: &str) -> Value {
+fn spoiled(claims: Value, mode: &str) -> Value {
 	let wrong = match mode {
 		| "iss" => json!("https://elsewhere.example"),
 		| "aud" => json!("another-client"),
@@ -207,17 +180,12 @@ fn spoiled(mut claims: Value, mode: &str) -> Value {
 		| _ => return claims,
 	};
 
-	claims[mode] = wrong;
-	claims
+	with_claim(claims, (mode, wrong))
 }
 
-async fn userinfo(headers: HeaderMap) -> Json<Value> {
-	let sub = headers[AUTHORIZATION]
-		.to_str()
-		.expect("bearer token")
-		.trim_start_matches("Bearer ");
-
-	Json(json!({ "sub": sub, "preferred_username": sub }))
+fn with_claim(mut claims: Value, (name, value): (&str, Value)) -> Value {
+	claims[name] = value;
+	claims
 }
 
 async fn exercise(site: Site<'_>) -> Result {

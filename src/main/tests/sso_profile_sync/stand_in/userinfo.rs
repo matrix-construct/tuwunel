@@ -1,14 +1,11 @@
 use axum::{Json, extract::State, http::HeaderMap};
-use reqwest::header::AUTHORIZATION;
 use serde_json::{Value, json};
 
 use super::{Claims, Shared};
+use crate::sso::stand_in::bearer;
 
 pub(super) async fn userinfo(State(stand_in): Shared, headers: HeaderMap) -> Json<Value> {
-	let sub = headers[AUTHORIZATION]
-		.to_str()
-		.expect("bearer token")
-		.trim_start_matches("Bearer ");
+	let sub = bearer(&headers);
 
 	let Claims { username, name, picture } = stand_in
 		.claims
