@@ -1,4 +1,8 @@
-use std::collections::BTreeMap;
+use std::{
+	collections::BTreeMap,
+	iter::{empty, once},
+	time::Duration,
+};
 
 use ruma::{
 	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId,
@@ -8,10 +12,14 @@ use ruma::{
 	user_id,
 };
 use serde_json::{Value, from_value, json, to_value, value::to_raw_value};
+use tokio::time::timeout;
 use tuwunel_core::{Result, at, config::Figment};
 use tuwunel_matrix::room_version::rules;
 
-use super::keypair::{KEY, init};
+use super::{
+	keypair::{KEY, init},
+	request::{NotaryBatch, split_batch},
+};
 use crate::test_utils::{
 	alice, bob, fixture, key_pair, member_event, public_room, remote_key, remote_signed, signed,
 	with_field,
@@ -67,6 +75,100 @@ async fn an_undecodable_keypair_fails_and_stays_stored() -> Result {
 
 	assert!(init(&services.db).is_err(), "an undecodable keypair fails");
 	assert_eq!(&*global.get_blocking(KEY)?, planted, "and stays stored");
+
+	Ok(())
+}
+
+/// A notary request is split into batches of the configured size.
+///
+/// A size of zero counts as one, the batches together ask for exactly the
+/// servers of the request, and a request for nothing has no batch.
+#[test]
+fn a_notary_request_is_split_by_the_configured_size() {
+	let batch: NotaryBatch =
+		[server_name!("a.test"), server_name!("b.test"), server_name!("c.test")]
+			.into_iter()
+			.map(|server| (server.to_owned(), BTreeMap::new()))
+			.collect();
+
+	for (size, expected) in [
+		(0, &[1, 1, 1][..]),
+		(1, &[1, 1, 1]),
+		(2, &[2, 1]),
+		(3, &[3]),
+		(192, &[3]),
+		(usize::MAX, &[3]),
+	] {
+		// Bounded, so a split that never ends fails here.
+		let batches: Vec<NotaryBatch> = split_batch(batch.clone(), size).take(8).collect();
+		let sizes: Vec<usize> = batches.iter().map(BTreeMap::len).collect();
+		let servers = batches.iter().flat_map(BTreeMap::keys);
+		let empty = split_batch(NotaryBatch::new(), size)
+			.take(8)
+			.count();
+
+		assert_eq!(sizes, expected, "size {size}");
+		assert!(servers.eq(batch.keys()), "size {size} asks for other servers");
+		assert_eq!(empty, 0, "size {size} makes a batch of nothing");
+	}
+}
+
+/// Every trusted server is asked for a missing key, though the configured batch
+/// size and concurrency are zero.
+///
+/// With nothing missing none is asked.
+#[tokio::test]
+async fn a_notary_is_asked_whatever_the_batch_settings() -> Result {
+	let notaries = [server_name!("127.0.0.1:6"), server_name!("127.0.0.1:7")];
+	let config = Figment::new()
+		.merge(("network.http.ip_range_denylist", Vec::<String>::new()))
+		.merge(("federation.keys.trusted_servers", notaries))
+		.merge(("federation.keys.only_query_trusted_servers", true))
+		.merge(("federation.keys.trusted_server_batch_size", 0))
+		.merge(("federation.keys.trusted_server_batch_concurrency", 0));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let server_keys = &services.server_keys;
+	let nothing = server_keys.acquire_notary(empty()).await;
+
+	assert!(nothing.is_empty(), "nothing was asked for");
+
+	for notary in notaries {
+		let asked = services
+			.federation
+			.peer_has_failures(notary)
+			.await;
+
+		assert!(!asked, "{notary} was asked for nothing");
+	}
+
+	let event = json!({
+		"signatures": {
+			"a.test": { "ed25519:key": "" },
+			"b.test": { "ed25519:key": "" },
+			"c.test": { "ed25519:key": "" },
+		},
+	});
+
+	let event = to_raw_value(&event)?;
+	let acquisition = server_keys.acquire_events_pubkeys(once(&event));
+
+	timeout(Duration::from_secs(30), acquisition)
+		.await
+		.expect("the acquisition ends");
+
+	for notary in notaries {
+		let asked = services
+			.federation
+			.peer_has_failures(notary)
+			.await;
+
+		assert!(asked, "{notary} was not asked");
+	}
 
 	Ok(())
 }

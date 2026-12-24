@@ -407,7 +407,10 @@ pub struct Keys {
 	#[serde(default)]
 	pub only_query_trusted_servers: bool,
 
-	/// Limits keys requested in each trusted-server batch query.
+	/// Limits how many servers' keys are requested in each trusted-server batch
+	/// query.
+	///
+	/// A value of 0 is treated as 1.
 	///
 	/// reloadable: yes
 	/// default: 192
@@ -416,6 +419,8 @@ pub struct Keys {
 	pub trusted_server_batch_size: usize,
 
 	/// Limits simultaneous request batches when querying a trusted server.
+	///
+	/// A value of 0 is treated as 1.
 	///
 	/// reloadable: yes
 	/// default: 2

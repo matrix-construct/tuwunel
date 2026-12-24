@@ -238,8 +238,12 @@ async fn acquire_origin(
 	(origin, key_ids)
 }
 
+/// Asks trusted servers in turn for the keys in `batch` and returns any keys
+/// still missing.
+///
+/// The servers after one that answers for the last missing key are not asked.
 #[implement(super::Service)]
-async fn acquire_notary<I>(&self, batch: I) -> Batch
+pub(super) async fn acquire_notary<I>(&self, batch: I) -> Batch
 where
 	I: Iterator<Item = (OwnedServerName, Vec<OwnedServerSigningKeyId>)> + Send,
 {
@@ -252,6 +256,10 @@ where
 		.keys
 		.trusted_servers
 	{
+		if missing.is_empty() {
+			break;
+		}
+
 		let missing_keys = keys_count(&missing);
 		let missing_servers = missing.len();
 		debug!(

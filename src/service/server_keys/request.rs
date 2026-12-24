@@ -4,7 +4,7 @@
 //! split across bounded concurrent batches. Origin responses are checked to
 //! ensure the returned server name matches the requested target.
 
-use std::{collections::BTreeMap, convert::identity, fmt::Debug};
+use std::{collections::BTreeMap, fmt::Debug, iter::from_fn, mem::replace};
 
 use futures::{StreamExt, TryFutureExt};
 use ruma::{
@@ -17,13 +17,20 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Result, error, implement, info, trace,
-	utils::stream::{IterStream, ReadyExt, TryBroadbandExt, TryReadyExt},
+	utils::stream::{IterStream, TryBroadbandExt, TryReadyExt},
 };
+
+/// The keys asked of a notary, by the server that signs with them.
+///
+/// Each server's key IDs map to how long the notary's copy must stay valid.
+pub(super) type NotaryBatch =
+	BTreeMap<OwnedServerName, BTreeMap<OwnedServerSigningKeyId, QueryCriteria>>;
 
 /// Requests a batch of signing-key documents from one trusted notary.
 ///
-/// The request is split by configured batch size and concurrency. Malformed
-/// individual documents are skipped, while a failed batch aborts the operation.
+/// The request is split by configured batch size and concurrency, of which a
+/// zero counts as one. Malformed individual documents are skipped, while a
+/// failed batch aborts the operation.
 #[implement(super::Service)]
 pub(super) async fn batch_notary_request<'a, S, K>(
 	&self,
@@ -35,13 +42,12 @@ where
 	K: Iterator<Item = &'a ServerSigningKeyId> + Send,
 {
 	use get_remote_server_keys_batch::v2::Request;
-	type RumaBatch = BTreeMap<OwnedServerName, BTreeMap<OwnedServerSigningKeyId, QueryCriteria>>;
 
 	let criteria = QueryCriteria {
 		minimum_valid_until_ts: Some(self.minimum_valid_ts()),
 	};
 
-	let mut server_keys = batch.fold(RumaBatch::new(), |mut batch, (server, key_ids)| {
+	let server_keys = batch.fold(NotaryBatch::new(), |mut batch, (server, key_ids)| {
 		batch
 			.entry(server.into())
 			.or_default()
@@ -71,47 +77,27 @@ where
 		.config
 		.federation
 		.keys
-		.trusted_server_batch_concurrency;
+		.trusted_server_batch_concurrency
+		.max(1);
 
-	let batches: Vec<_> = server_keys
-		.keys()
-		.rev()
-		.step_by(batch_max.saturating_sub(1))
-		.skip(1)
-		.chain(server_keys.keys().next())
-		.cloned()
-		.collect();
-
-	batches
-		.iter()
+	split_batch(server_keys, batch_max)
 		.stream()
 		.enumerate()
-		.map(|(i, batch)| {
-			let request = Request {
-				server_keys: server_keys.split_off(batch),
-			};
-
-			if request.server_keys.is_empty() {
-				return None;
-			}
-
+		.map(|(i, server_keys)| {
 			trace!(
-				%i, %notary, ?batch,
-				remaining = ?server_keys,
-				requesting = ?request.server_keys.keys(),
+				%i, %notary,
+				requesting = ?server_keys.keys(),
 				"Request to notary server."
 			);
 
 			info!(
 				%notary,
-				remaining = %server_keys.len(),
-				requesting = %request.server_keys.len(),
+				requesting = %server_keys.len(),
 				"Sending request to notary server..."
 			);
 
-			Some(Ok(request))
+			Ok(Request { server_keys })
 		})
-		.ready_filter_map(identity)
 		.broadn_and_then(batch_concurrency, |request| {
 			self.services
 				.federation
@@ -146,6 +132,25 @@ where
 			);
 		})
 		.await
+}
+
+/// Splits a notary request into batches of at most `size` servers.
+///
+/// A size of zero counts as one, and an empty request yields no batch.
+pub(super) fn split_batch(
+	mut batch: NotaryBatch,
+	size: usize,
+) -> impl Iterator<Item = NotaryBatch> + Send {
+	from_fn(move || {
+		let rest = batch
+			.keys()
+			.nth(size.max(1))
+			.cloned()
+			.map(|server| batch.split_off(&server))
+			.unwrap_or_default();
+
+		Some(replace(&mut batch, rest)).filter(|next| !next.is_empty())
+	})
 }
 
 /// Requests signing-key documents for one target from a trusted notary.
