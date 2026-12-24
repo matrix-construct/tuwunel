@@ -3,7 +3,7 @@ use ruma::{OwnedUserId, UserId};
 use tuwunel_core::{
 	Err, Result, apply, err, implement,
 	itertools::Itertools,
-	utils::{OptionExt, stream::WidebandExt},
+	utils::{BoolExt, OptionExt, stream::WidebandExt},
 };
 use tuwunel_service::oauth::{
 	Provider, Session, UserInfo,
@@ -26,6 +26,20 @@ pub(super) async fn oauth_associate(
 
 	if !self.services.users.exists(&user_id).await {
 		return Err!(Request(NotFound("User {user_id:?} is not registered")));
+	}
+
+	if self
+		.services
+		.users
+		.is_active_local(&user_id)
+		.await
+		.is_false()
+	{
+		return Err!(
+			"User {user_id} is deactivated or was created without a password, so a provider \
+			 sign-in to it would be refused. If it was deactivated, run `users reactivate \
+			 {user_id}` first."
+		);
 	}
 
 	let provider = self

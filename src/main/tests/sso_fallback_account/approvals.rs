@@ -292,9 +292,10 @@ pub(super) async fn linked_elsewhere(services: &Services, base: &str, client: &C
 /// Reactivating a deactivated account brings its linked identity back to it.
 ///
 /// Nina's active account is not reactivated. Once it is deactivated and erased,
-/// her sign-in is refused. Reactivated, it keeps the erasure mark, which the
-/// reply names, and her next sign-in reaches it. With the mark cleared, a second
-/// reactivation says nothing of it.
+/// no approval is recorded for it, forced or not, and her sign-in is refused.
+/// Reactivated, it keeps the erasure mark, which the reply names, and her next
+/// sign-in reaches it. With the mark cleared, a second reactivation says nothing
+/// of it.
 pub(super) async fn reactivated(services: &Services, base: &str, client: &Client) -> Result {
 	let attempt = || sign_in(client, base, CALLBACK, "nina", "nina");
 	let sign_in_nina = async || {
@@ -306,6 +307,8 @@ pub(super) async fn reactivated(services: &Services, base: &str, client: &Client
 	let (erase, keep_data) = (true, false);
 	let nina = sign_in_nina().await?;
 	let reactivate = format!("users reactivate {nina}");
+	let associate = format!("query oauth associate {IDP} {nina} --claim sub=another");
+	let forced = format!("{associate} --force");
 
 	refused(services, &reactivate, "is not deactivated").await?;
 	services
@@ -313,11 +316,21 @@ pub(super) async fn reactivated(services: &Services, base: &str, client: &Client
 		.full_deactivate(&nina, erase)
 		.await?;
 
+	for associate in [&associate, &forced] {
+		refused(services, associate, &reactivate).await?;
+	}
+
+	let pending = services
+		.oauth
+		.sessions
+		.is_user_association_pending(&nina);
+
 	let error: Value = attempt().await?.json().await?;
 	let erased = replied(services, &reactivate).await?;
 	let marked = services.users.is_erased(&nina).await;
 	let owner = sign_in_nina().await?;
 
+	assert!(!pending, "the refused associations add no approval");
 	assert_eq!(error["errcode"], "M_USER_DEACTIVATED");
 	assert!(erased.contains("users unerase"), "the reply names the mark: {erased}");
 	assert!(marked, "reactivating keeps the mark");
