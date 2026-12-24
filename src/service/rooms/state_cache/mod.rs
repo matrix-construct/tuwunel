@@ -641,7 +641,8 @@ pub fn local_users_invited_to_room<'a>(
 ///
 /// Joins, invites, and knocks always protect the room. When required,
 /// departures protect it until forgotten; read failures propagate.
-/// Callers must hold the room state lock through this check and deletion.
+/// A caller that deletes the room must hold its state lock through this check
+/// and the deletion.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn can_prune_room(&self, room_id: &RoomId, require_forgotten: bool) -> Result<bool> {

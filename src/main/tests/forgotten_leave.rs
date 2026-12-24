@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "synapse_admin")]
+use reqwest::Method;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
@@ -21,6 +23,10 @@ mod client;
 mod fixture;
 mod sliding_sync;
 
+#[cfg(feature = "synapse_admin")]
+#[path = "client/admin_api.rs"]
+mod admin_api;
+
 #[path = "client/query.rs"]
 mod query;
 
@@ -39,6 +45,9 @@ mod put;
 const OWNER_TOKEN: &str = "forgotten-leave-owner-access-token";
 const ALICE_TOKEN: &str = "forgotten-leave-alice-a-access-token";
 const SECOND_TOKEN: &str = "forgotten-leave-alice-b-access-token";
+#[cfg(feature = "synapse_admin")]
+const ADMIN_TOKEN: &str = "forgotten-leave-admin-access-token-0";
+
 const MARKER: &[u8] = &[0xCA, 0xF6];
 const ACCOUNT_DATA: &str = "org.tuwunel.test.forgotten";
 const RECEIPTS: &str = "readreceiptid_readreceipt";
@@ -84,6 +93,24 @@ fn unforgotten_departure_keeps_extensions() -> Result {
 		["logging.enable=false", "rooms.forget_forced_upon_leave=false"],
 		retained,
 	)
+}
+
+/// The admin room details call a room forgotten once each local member forgot
+/// it.
+///
+/// Leaving it does not forget it, and one member's forgetting says nothing of
+/// another's.
+#[cfg(feature = "synapse_admin")]
+#[test]
+fn room_details_report_a_forgotten_room() -> Result {
+	let options = [
+		"logging.enable=false",
+		"rooms.forget_forced_upon_leave=false",
+		"admin.room.create=true",
+		"registration.grant_admin_to_first_user=false",
+	];
+
+	boot("forgotten-leave-details", options, details)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -249,6 +276,51 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert!(next > count, "a new departure reused the old cursor");
 
 	Ok(())
+}
+
+#[cfg(feature = "synapse_admin")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn details(services: &Services, base: &str) -> Result {
+	let Members { owner, first, room, .. } = members(services, base).await?;
+	let admin_id = register(services, "forgotten-admin", ADMIN_TOKEN).await?;
+
+	services.admin.make_user_admin(&admin_id).await?;
+
+	let admin = Client { services, base, token: ADMIN_TOKEN };
+	let act = async |member: &Client<'_>, action: &str| {
+		member
+			.post(&format!("rooms/{room}/{action}"), &json!({}))
+			.await
+			.map(drop)
+	};
+
+	assert!(!is_reported_forgotten(&admin, &room).await?, "a joined room");
+
+	act(&owner, "leave").await?;
+	act(&first, "leave").await?;
+	assert!(!is_reported_forgotten(&admin, &room).await?, "a room both left");
+
+	act(&owner, "forget").await?;
+	assert!(!is_reported_forgotten(&admin, &room).await?, "a room one forgot");
+
+	act(&first, "forget").await?;
+	assert!(is_reported_forgotten(&admin, &room).await?, "a room both forgot");
+
+	Ok(())
+}
+
+#[cfg(feature = "synapse_admin")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn is_reported_forgotten(admin: &Client<'_>, room: &RoomId) -> Result<bool> {
+	let details = admin
+		.admin_api(Method::GET, &format!("v1/rooms/{room}"), &json!({}), 200)
+		.await?;
+
+	let details: Value = serde_json::from_str(&details)?;
+
+	details["forgotten"]
+		.as_bool()
+		.ok_or_else(|| err!("the details lack the forgotten flag: {details}"))
 }
 
 async fn retained(services: &Services, base: &str) -> Result {

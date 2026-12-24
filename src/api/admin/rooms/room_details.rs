@@ -3,7 +3,6 @@ use futures::{FutureExt, StreamExt, TryFutureExt, future::join4};
 use ruma::{
 	RoomId, UInt,
 	events::{StateEventType, room::tombstone::RoomTombstoneEventContent},
-	uint,
 };
 use synapse_admin_api::rooms::room_details::v1::{Request, Response};
 use tuwunel_core::{
@@ -57,12 +56,11 @@ pub(crate) async fn admin_room_details_route(
 
 	let joined_local_devices = local_device_count(&services, room_id).await;
 
-	let forgotten = row.joined_local_members == uint!(0)
-		&& services
-			.state_cache
-			.room_useroncejoined(room_id)
-			.ready_any(|user_id| services.globals.user_is_local(user_id))
-			.await;
+	let require_forgotten = true;
+	let forgotten = services
+		.state_cache
+		.can_prune_room(room_id, require_forgotten)
+		.await?;
 
 	let (tombstoned, replacement_room) = tombstone
 		.map(|content| (true, Some(content.replacement_room)))
