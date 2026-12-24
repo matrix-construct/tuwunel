@@ -63,33 +63,55 @@ highest level it shows, use the next level down.
 
 ### Run
 
-When you have the image you can simply run it with
+Before you run the command below, replace two values in it:
+
+- `$LINK` is the image to run, such as
+  `ghcr.io/matrix-construct/tuwunel:latest`.
+- `your.server.name` is your server name, the part after the colon in user IDs
+  such as `@alice:example.com`. You cannot change it later without starting over
+  with an empty database.
 
 ```bash
 docker run -d -p 8448:8008 \
     -v db:/var/lib/tuwunel/ \
     -e TUWUNEL_SERVER_NAME="your.server.name" \
+    -e TUWUNEL_ADDRESS=0.0.0.0 \
     -e TUWUNEL_ALLOW_REGISTRATION=false \
     --stop-timeout 1800 \
     --name tuwunel $LINK
 ```
 
-The `--stop-timeout` is what lets an upgrade finish its database migration
-instead of being killed part way through; see [Stopping during a
-migration](#stopping-during-a-migration).
+| Option | What it does |
+|---|---|
+| `-d` | Runs the container in the background. |
+| `-p 8448:8008` | Connects port 8448 on your machine to the server. |
+| `-v db:/var/lib/tuwunel/` | Keeps the database and media in a Docker volume named `db`. |
+| `TUWUNEL_ADDRESS=0.0.0.0` | Lets the published port reach the server. By default it listens only inside the container. |
+| `TUWUNEL_ALLOW_REGISTRATION=false` | Stops people from signing up. |
+| `--stop-timeout 1800` | Gives an upgrade time to finish its database migration before Docker kills the server. See [Stopping during a migration](#stopping-during-a-migration). |
 
-or you can use [docker compose](#docker-compose).
+The published port serves plain HTTP. Clients and other servers need HTTPS, so
+put a [reverse proxy](../deploying.md#choosing-a-reverse-proxy) in front of it.
 
-The `-d` flag lets the container run in detached mode. You may supply an
-optional `tuwunel.toml` config file, the example config can be found
-[here](../configuration/examples.md). You can pass in different env vars to
-change config values on the fly. You can even configure tuwunel completely by
-using env vars. For an overview of possible values, please take a look at the
-[`docker-compose.yml`](docker-compose.yml) file.
+To check that the server started, run `docker ps`. The status shows
+`health: starting` at first and then `healthy`. If the container stops or
+restarts, run `docker logs tuwunel` to read why.
 
-If you just want to test tuwunel for a short time, you can use the `--rm`
-flag, which will clean up everything related to your container after you stop
-it.
+You can set any config value with an environment variable, and you can configure
+Tuwunel entirely that way. The [`docker-compose.yml`](docker-compose.yml) file
+shows a range of them. To use a `tuwunel.toml` config file as well, add these
+options before `$LINK`, with the path to your file. Environment variables
+override the file. The [example config](../configuration/examples.md) lists the
+settings.
+
+```bash
+-v /path/to/tuwunel.toml:/etc/tuwunel.toml -e TUWUNEL_CONFIG=/etc/tuwunel.toml
+```
+
+To test Tuwunel for a short time, add the `--rm` flag. Docker then removes the
+container when you stop it. The `db` volume stays.
+
+To use Docker Compose instead, see [Docker-compose](#docker-compose).
 
 ### Health check
 

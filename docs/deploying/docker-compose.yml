@@ -11,7 +11,9 @@ services:
         # short; this waits instead of killing the server part way through.
         stop_grace_period: 30m
         ports:
-            - 8008:6167
+            # Reachable from this host only, for a reverse proxy running on it. To reach
+            # it from another machine, drop the address and firewall the port.
+            - 127.0.0.1:8008:6167
         volumes:
             - db:/var/lib/tuwunel
             #- ./tuwunel.toml:/etc/tuwunel.toml
