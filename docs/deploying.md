@@ -47,10 +47,10 @@ needed for your web server.
 ## Things to know before getting started
 
 **Pick the right binary.** Prebuilt binaries for `x86_64` come in `-v1-`, `-v2-`,
-and `-v3-` CPU-optimized variants. Running the wrong one produces an
-`Illegal Instruction` crash. The generic guide includes a command to check which
-variant your CPU supports; `-v2-` or better is recommended for RocksDB's CRC32
-performance.
+and `-v3-` variants, each built for a different CPU level. Running the wrong one
+produces an `Illegal Instruction` crash. The generic guide includes a command to
+check which variant your CPU supports. We recommend `-v2-` or better for
+RocksDB's CRC32 performance.
 
 **Debian and Ubuntu have an `apt` repository.** Follow the
 [Debian guide](deploying/debian.md) to add it, then install Tuwunel with
@@ -59,31 +59,22 @@ the package also adopts an existing conduwuit or Conduit database automatically.
 
 **RocksDB is the only supported database.** SQLite databases are not
 supported. A RocksDB database from Conduit or a fork of conduwuit migrates in
-place on first boot. Stop the source server, back up its data directory and
-media, then start Tuwunel against it. Tuwunel reconciles the schema version, room
-history, account data, and media automatically; no flags are required.
+place on first boot:
 
-A Conduit source may need media settings, all in the
-`[global.media.import.conduit]` section of your configuration file:
+1. Stop the source server.
+2. Back up its data directory and media.
+3. If you are coming from Conduit, check the
+   [media settings](#media-settings-for-a-conduit-database) below.
+4. Start Tuwunel against the data directory.
 
-- If Conduit used the content-addressed media layout, set `directory_depth` and
-  `directory_length` to match where it stored its files. Before the first boot,
-  look at one file in Conduit's media directory. The import runs once and skips
-  any file it does not find at the expected path.
-  - A file named by its whole digest, directly in the media directory, needs
-    `directory_depth = 0`.
-  - A file under nested folders, such as `ab/cd/<rest of the digest>`, needs the
-    number of folders as `directory_depth` and the length of each folder name as
-    `directory_length`. The default is two folders of two characters, which
-    matches Conduit's default.
-- If media lived outside `<database_path>/media`, set `source_path`. If it lived
-  in an S3 bucket, see
-  [importing media from a Conduit S3 bucket](media/storage.md#importing-media-from-a-conduit-s3-bucket).
+Tuwunel reconciles the schema version, room history, account data, and media
+automatically. You do not need any flags.
 
-**Port 8448 matters for federation.** Clients connect on port 443, but other
-Matrix homeservers connect on port 8448. Both must be reachable for a fully
-functional server. NAT hairpinning or split-horizon DNS may be needed for
-internal clients that need to reach the same domain.
+**Port 8448 matters for federation**, the traffic between your server and other
+Matrix homeservers. Clients connect on port 443, but other homeservers connect on
+port 8448. Both must be reachable for a fully functional server. If devices on
+your own network need to reach the same domain, you may need NAT hairpinning (a
+router feature) or split-horizon DNS (a local DNS answer for that domain).
 
 **Container images are minimal.** Docker and Podman images contain only the
 binary, a minimal init (tini), and CA certificates. They have no shell. To
@@ -93,7 +84,41 @@ inspect a running container, `exec` into it using the binary directly.
 containers stop when the user logs out. The [Podman guide](deploying/podman-systemd.md)
 uses quadlet files and user-level systemd to handle this correctly.
 
-**NixOS has platform-specific workarounds.** The community `services.matrix-conduit`
-NixOS module defaults to SQLite, requires a manual workaround for UNIX socket
-support, and conflicts with jemalloc when a hardened profile is enabled. The
-[NixOS guide](deploying/nixos.md) covers all three.
+**On NixOS, use `services.matrix-tuwunel`.** The older community
+`services.matrix-conduit` module defaults to SQLite, requires a manual workaround
+for UNIX socket support, and conflicts with jemalloc when a hardened profile is
+enabled. The [NixOS guide](deploying/nixos.md) covers the newer module and how to
+move to it from the older one.
+
+### Media settings for a Conduit database
+
+This applies only if you are moving from Conduit. Put these settings in the
+`[global.media.import.conduit]` section of your Tuwunel configuration file before
+the first boot.
+
+| Where Conduit kept its media | What to set |
+|---|---|
+| `<database_path>/media` | Nothing for the location |
+| Another local directory | `source_path` to that directory |
+| An S3 bucket | See [importing media from a Conduit S3 bucket](media/storage.md#importing-media-from-a-conduit-s3-bucket) |
+
+If Conduit used the content-addressed media layout (files named by a digest of
+their content), Tuwunel also needs to know how the files are nested. Look at one
+file in Conduit's media directory, then set `directory_depth` and
+`directory_length` to match:
+
+- A file named by its whole digest, directly in the media directory, needs
+  `directory_depth = 0`.
+- A file under nested folders, such as `ab/cd/<rest of the digest>`, needs the
+  number of folders as `directory_depth` and the length of each folder name as
+  `directory_length`. The default is two folders of two characters, which
+  matches Conduit's default.
+
+Then start Tuwunel and read its log:
+
+- `Imported Conduit media originals` means the import is done. It does not run
+  again. If the line ends in `some files were skipped`, the skipped files are not
+  tried again either.
+- `None of the Conduit media originals was found` means the settings point at the
+  wrong place. Tuwunel starts without the old media and runs the import again at
+  each start until it finds a file. Correct the settings and restart.

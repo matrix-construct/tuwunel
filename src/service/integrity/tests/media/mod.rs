@@ -310,3 +310,38 @@ async fn rename_again_keeps_linked_files() -> Result {
 
 	Ok(())
 }
+
+/// The rename waits while it finds none of the files its rows name.
+///
+/// Media that is not mounted yet looks the same, so the step stays unrecorded
+/// until a start sees a file. Without any row there is nothing to wait for.
+#[tokio::test]
+async fn rename_waits_for_its_files() -> Result {
+	let config = config();
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let content = || read(services.media.get_media_path_sha256(LEGACY)).ok();
+
+	fresh(services).await?;
+	remove_marker(&services.db, SHA256_MEDIA)?;
+	migrate_again(services).await?;
+
+	assert!(marker_present(services, SHA256_MEDIA).await?, "no rows");
+
+	remove_marker(&services.db, SHA256_MEDIA)?;
+	services.db["mediaid_file"].insert(LEGACY, []);
+	migrate_again(services).await?;
+
+	assert!(!marker_present(services, SHA256_MEDIA).await?, "no file");
+
+	legacy_file(services, LEGACY)?;
+	migrate_again(services).await?;
+
+	assert!(marker_present(services, SHA256_MEDIA).await?, "a file");
+	assert_eq!(content().as_deref(), Some(CONTENT));
+
+	Ok(())
+}

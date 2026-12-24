@@ -26,9 +26,12 @@ struct MediaStorage<'a> {
 
 /// Migrates a media directory from legacy base64 file names to sha2 file names.
 ///
-/// All errors are fatal. The caller stamps the database only once this
-/// succeeds, so a pass that fails runs again on the next boot.
-pub(crate) async fn migrate_sha256_media(services: &Services) -> Result {
+/// Returns whether the pass finished. It waits, renaming nothing, while none of
+/// the recorded files is found, since their volume may not be mounted yet. All
+/// errors are fatal. The caller stamps the database only once this finishes, so
+/// a pass that fails or waits runs again on the next boot.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn migrate_sha256_media(services: &Services) -> Result<bool> {
 	let db = &services.db;
 	let config = &services.server.config;
 
@@ -48,6 +51,21 @@ pub(crate) async fn migrate_sha256_media(services: &Services) -> Result {
 		})
 		.await;
 
+	let found = changes
+		.iter()
+		.any(|(old_path, path)| path.exists() || old_path.exists());
+
+	if !found && !changes.is_empty() {
+		warn!(
+			dir = ?services.media.get_media_dir(),
+			rows = changes.len(),
+			"None of the recorded media files was found, so none was renamed. The next start \
+			 tries again."
+		);
+
+		return Ok(false);
+	}
+
 	// move the file to the new location
 	for (old_path, path) in changes {
 		// A link an earlier run left; renaming it would replace the file it names.
@@ -64,7 +82,7 @@ pub(crate) async fn migrate_sha256_media(services: &Services) -> Result {
 	}
 
 	info!("Finished applying sha256_media");
-	Ok(())
+	Ok(true)
 }
 
 /// Check is run on startup for prior-migrated media directories. This handles:

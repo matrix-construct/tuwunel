@@ -342,8 +342,9 @@ pub struct Import {
 /// ```
 ///
 /// Tips:
-/// - The import runs once and is then recorded as done; changing these
-///   keys afterwards has no effect.
+/// - The import is recorded as done once it has found at least one file;
+///   changing these keys after that has no effect. An import that found
+///   none of the files logs a warning and runs again at the next start.
 /// - The source provider needs no entry in `media.storage_providers`.
 ///   Keep it out of that list, and keep the list non-empty, so imported
 ///   files are not also written back into the source.

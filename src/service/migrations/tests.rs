@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod adoption;
+mod conduit_media;
 mod prev_content;
 
 const CLEAN: [&str; 0] = [];

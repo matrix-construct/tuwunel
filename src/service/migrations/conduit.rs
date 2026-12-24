@@ -41,6 +41,40 @@ enum MediaSource {
 	Provider(Arc<Provider>),
 }
 
+/// Where every entry's original and owner are looked up.
+struct Origin<'a> {
+	owners: Option<&'a Arc<Map>>,
+	source: MediaSource,
+	depth: u8,
+	length: u8,
+}
+
+/// What became of one `servernamemediaid_metadata` entry.
+///
+/// Only a missing original can still turn up at a later boot, so only that end
+/// holds the import back.
+enum Import {
+	/// The original was stored.
+	Stored,
+
+	/// The source holds no readable original where the settings place it.
+	Missing,
+
+	/// The entry does not parse, so no setting can find its original.
+	Malformed,
+
+	/// A moderator blocked the media in Conduit.
+	Blocked,
+}
+
+#[derive(Default)]
+struct Imports {
+	stored: usize,
+	missing: usize,
+	malformed: usize,
+	blocked: usize,
+}
+
 /// One parsed `servernamemediaid_metadata` entry, borrowing the raw key/value.
 struct ConduitMediaEntry<'a> {
 	server_name: &'a ServerName,
@@ -93,55 +127,56 @@ const PROVIDER_READ_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// Imports the original media files of a Conduit database, re-uploading each
 /// `servernamemediaid_metadata` entry through `media.create`.
 ///
+/// Returns `false` if at least one original was missing and none was stored, as
+/// with a wrong path or layout. The next boot then tries again with its own
+/// settings.
+///
 /// Malformed entries, unreadable filesystem files, missing provider objects,
 /// and moderator-blocked media are skipped. Persistent source-provider faults,
 /// blocklist read errors, and destination creation failures abort without
 /// setting the completion marker; a restart safely overwrites deterministic
 /// partial metadata and provider objects.
-pub(super) async fn migrate_conduit_media(services: &Services) -> Result {
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn migrate_conduit_media(
+	services: &Services,
+	metadata: &Arc<Map>,
+) -> Result<bool> {
 	let db = &services.db;
 	let config = &services.server.config;
 
-	let Some(metadata) = db.open_cf("servernamemediaid_metadata")? else {
-		warn!("Conduit database has no media metadata; nothing to import.");
-		return Ok(());
-	};
-
 	let owners = db.open_cf("servernamemediaid_userlocalpart")?;
-	let owners = owners.as_ref();
 
 	let blocklist = db.open_cf("blocked_servername_mediaid")?;
 	let blocklist = blocklist.as_ref();
 
-	let depth = config.media.import.conduit.directory_depth;
-	let length = config.media.import.conduit.directory_length;
-	let source = media_source(services)?;
+	let origin = Origin {
+		owners: owners.as_ref(),
+		source: media_source(services)?,
+		depth: config.media.import.conduit.directory_depth,
+		length: config.media.import.conduit.directory_length,
+	};
 
 	warn!("Importing Conduit media originals into tuwunel's key-addressed store...");
 
 	let cork = db.cork_and_sync();
-	let (imported, skipped, blocked) = metadata
+	let Imports {
+		stored: imported,
+		missing,
+		malformed,
+		blocked,
+	} = metadata
 		.raw_stream()
 		.ignore_err()
 		.map(Ok::<_, Error>)
-		.try_fold(
-			(0_usize, 0_usize, 0_usize),
-			async |(imported, skipped, blocked), (key, value)| {
-				if conduit_media_blocked(blocklist, key).await? {
-					return Ok((imported, skipped, blocked.saturating_add(1)));
-				}
+		.try_fold(Imports::default(), async |imports, (key, value)| {
+			if conduit_media_blocked(blocklist, key).await? {
+				return Ok(imports.record(&Import::Blocked));
+			}
 
-				let imported_entry =
-					import_conduit_original(services, owners, &source, depth, length, key, value)
-						.await?;
-
-				Ok(if imported_entry {
-					(imported.saturating_add(1), skipped, blocked)
-				} else {
-					(imported, skipped.saturating_add(1), blocked)
-				})
-			},
-		)
+			import_conduit_original(services, &origin, key, value)
+				.await
+				.map(|import| imports.record(&import))
+		})
 		.await?;
 
 	drop(cork);
@@ -150,43 +185,75 @@ pub(super) async fn migrate_conduit_media(services: &Services) -> Result {
 		warn!(%blocked, "Skipped Conduit media blocked by a moderator; not imported");
 	}
 
+	if imported == 0 && missing > 0 {
+		let source = match &origin.source {
+			| MediaSource::Filesystem(media_dir) => media_dir.to_string_lossy(),
+			| MediaSource::Provider(provider) => provider.name.as_str().into(),
+		};
+
+		warn!(
+			%source,
+			directory_depth = origin.depth,
+			directory_length = origin.length,
+			%missing,
+			"None of the Conduit media originals was found, so none was imported. Correct the \
+			 settings in [global.media.import.conduit]; the next start tries again."
+		);
+
+		return Ok(false);
+	}
+
+	let skipped = missing.saturating_add(malformed);
+
 	if skipped > 0 {
 		warn!(%imported, %skipped, "Imported Conduit media originals; some files were skipped");
 	} else {
 		info!(%imported, "Imported Conduit media originals");
 	}
 
-	Ok(())
+	Ok(true)
 }
 
-/// Imports one `servernamemediaid_metadata` entry and reports whether it was
-/// stored.
+impl Imports {
+	fn record(mut self, import: &Import) -> Self {
+		let count = match import {
+			| Import::Stored => &mut self.stored,
+			| Import::Missing => &mut self.missing,
+			| Import::Malformed => &mut self.malformed,
+			| Import::Blocked => &mut self.blocked,
+		};
+
+		*count = count.saturating_add(1);
+		self
+	}
+}
+
+/// Imports one `servernamemediaid_metadata` entry and reports what became of
+/// it.
 ///
-/// `false` denotes an intentional source-entry skip. Destination creation
+/// An entry that does not parse is malformed whatever the settings are, while a
+/// missing original may be found by the next boot's. Destination creation
 /// errors propagate so the caller can withhold the completion marker.
 async fn import_conduit_original(
 	services: &Services,
-	owners: Option<&Arc<Map>>,
-	source: &MediaSource,
-	depth: u8,
-	length: u8,
+	Origin { owners, source, depth, length }: &Origin<'_>,
 	key: &[u8],
 	value: &[u8],
-) -> Result<bool> {
+) -> Result<Import> {
 	let entry = match parse_conduit_media_entry(key, value) {
 		| Ok(entry) => entry,
 		| Err(e) => {
 			debug_warn!(error = %e, "skipping unimportable Conduit media entry");
-			return Ok(false);
+			return Ok(Import::Malformed);
 		},
 	};
 
-	let Some(file) = read_conduit_original(source, depth, length, entry.sha256).await? else {
-		return Ok(false);
+	let Some(file) = read_conduit_original(source, *depth, *length, entry.sha256).await? else {
+		return Ok(Import::Missing);
 	};
 
 	let content_disposition = make_content_disposition(None, entry.content_type, entry.filename);
-	let owner = conduit_media_owner(owners, key, entry.server_name).await;
+	let owner = conduit_media_owner(*owners, key, entry.server_name).await;
 	let mxc = Mxc {
 		server_name: entry.server_name,
 		media_id: entry.media_id,
@@ -197,7 +264,7 @@ async fn import_conduit_original(
 		.create(&mxc, owner.as_deref(), Some(&content_disposition), entry.content_type, &file)
 		.await?;
 
-	Ok(true)
+	Ok(Import::Stored)
 }
 
 /// Parses a `servernamemediaid_metadata` entry: the key is
