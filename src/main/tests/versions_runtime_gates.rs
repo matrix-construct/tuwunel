@@ -24,6 +24,8 @@ const OIDC_FEATURES: [&str; 6] = [
 	"org.matrix.msc3824",
 ];
 
+const UNSERVED_FEATURES: [&str; 2] = ["org.matrix.msc2836", "org.matrix.msc3575"];
+
 #[test]
 fn unstable_features_follow_runtime_state() -> Result {
 	// One OIDC input alone leaves the server unbuilt, so the flags stay absent.
@@ -70,6 +72,10 @@ async fn check_features(services: &Services, base: &str, enabled: bool) -> Resul
 
 	assert_eq!(features["org.matrix.simplified_msc3575"], true, "{versions}");
 	assert_eq!(features["org.matrix.msc4538"], true, "{versions}");
+
+	for feature in UNSERVED_FEATURES {
+		assert_eq!(features.get(feature), None, "{feature}: {versions}");
+	}
 
 	for feature in OIDC_FEATURES {
 		let advertised = features.get(feature).and_then(Value::as_bool);

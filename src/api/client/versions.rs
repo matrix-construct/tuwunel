@@ -114,7 +114,7 @@ static VERSIONS: [&str; 27] = [
 	"v1.19",  /* mutual rooms (MSC2666) */
 ];
 
-static UNSTABLE_FEATURES: [&str; 41] = [
+static UNSTABLE_FEATURES: [&str; 39] = [
 	"org.matrix.e2e_cross_signing",
 	// private read receipts (https://github.com/matrix-org/matrix-spec-proposals/pull/2285)
 	"org.matrix.msc2285.stable",
@@ -123,16 +123,12 @@ static UNSTABLE_FEATURES: [&str; 41] = [
 	// query mutual rooms (https://github.com/matrix-org/matrix-spec-proposals/pull/2666)
 	"uk.half-shot.msc2666.query_mutual_rooms",
 	"uk.half-shot.msc2666.query_mutual_rooms.stable",
-	// threading/threads (https://github.com/matrix-org/matrix-spec-proposals/pull/2836)
-	"org.matrix.msc2836",
 	// jump to date (https://github.com/matrix-org/matrix-spec-proposals/pull/3030)
 	"org.matrix.msc3030",
 	// spaces/hierarchy summaries (https://github.com/matrix-org/matrix-spec-proposals/pull/2946)
 	"org.matrix.msc2946",
 	// busy presence status (https://github.com/matrix-org/matrix-spec-proposals/pull/3026)
 	"org.matrix.msc3026.busy_presence",
-	// sliding sync (https://github.com/matrix-org/matrix-spec-proposals/pull/3575/files#r1588877046)
-	"org.matrix.msc3575",
 	// dehydrated devices
 	"org.matrix.msc3814",
 	// filtering of /publicRooms by room type (https://github.com/matrix-org/matrix-spec-proposals/pull/3827)
