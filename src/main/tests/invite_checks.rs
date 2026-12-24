@@ -18,7 +18,7 @@ use tuwunel_core::{
 		serde::Raw,
 	},
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{event::gen_event_id, pdu::PduBuilder};
 use tuwunel_service::Services;
 
 use self::{
@@ -81,10 +81,11 @@ struct Room<'a> {
 /// An invite is recorded only as its sender's server signed it.
 ///
 /// Each case offers one invite over the federation route: signed for another
-/// event, sent for another server's user, changed after it was signed, and
-/// naming an empty list of servers. The unchanged invite comes after them, so a
-/// refusal before it is the change's doing. Sent with a forged state event, it is
-/// refused only while the server enforces their validation.
+/// event, sent for another server's user, changed after it was signed, naming an
+/// empty list of servers, and pairing an event reference with hashes. The
+/// unchanged invite comes after them, so a refusal before it is the change's
+/// doing. Sent with a forged state event, it is refused only while the server
+/// enforces their validation.
 #[test]
 fn an_invite_is_checked_before_it_is_recorded() -> Result { boot("invite-checks", [], exercise) }
 
@@ -127,9 +128,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.offer(invite.clone(), Some(Vec::new()))
 		.await?;
 
+	let reference = json!([["$prev", { "sha256": "hash" }]]);
+	let hashed = signed_again(services, &changed(&invite, "prev_events", reference))?;
+	let hashed = room.offer(hashed, None).await?;
+
 	let refused = || (400, Some("M_INVALID_PARAM".to_owned()), false);
 
-	assert_eq!([&forged.0, &foreign.0, &nowhere.0], [&refused(), &refused(), &refused()]);
+	for (outcome, answer) in [forged, foreign, nowhere, hashed] {
+		assert_eq!(outcome, refused(), "{answer}");
+	}
 
 	let content = json!({ "membership": "invite", "reason": "changed on the way" });
 	let (altered, answer) = room
@@ -203,6 +210,17 @@ async fn sent_state(
 		.await;
 
 	Ok(serde_json::from_str(pdu.get())?)
+}
+
+/// Signs a changed event as its own server would, under the ID it then has.
+fn signed_again(services: &Services, (_, event): &Signed) -> Result<Signed> {
+	let mut event = serde_json::from_value(event.clone())?;
+
+	services
+		.server_keys
+		.hash_and_sign_event(&mut event, &RoomVersionId::V12)?;
+
+	Ok((gen_event_id(&event, &RoomVersionId::V12)?, serde_json::to_value(event)?))
 }
 
 fn changed((event_id, event): &Signed, key: &str, value: Value) -> Signed {

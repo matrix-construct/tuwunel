@@ -31,7 +31,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event, PduCount,
 	event::gen_event_id,
-	pdu::{PduBuilder, PduEvent},
+	pdu::{PduBuilder, PduEvent, check_references},
 	room_version::rules as room_version_rules,
 };
 
@@ -352,6 +352,10 @@ fn signed_knock(
 	let event_id = gen_event_id(&event, room_version_id)?;
 
 	event.insert("event_id".into(), event_id.as_str().into());
+
+	let rules = room_version_rules(room_version_id)?;
+
+	check_references(&event, &rules.event_format)?;
 
 	Ok((event, event_id))
 }

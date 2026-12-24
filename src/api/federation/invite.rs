@@ -26,7 +26,8 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event, PduCount, PduEvent, event::gen_event_id, room_version::rules as room_version_rules,
+	Event, PduCount, PduEvent, event::gen_event_id, pdu::check_references,
+	room_version::rules as room_version_rules,
 };
 use tuwunel_service::{
 	Services,
@@ -93,6 +94,10 @@ pub(crate) async fn create_invite_route(
 	let (signed_event, event_id) = sign_event(&services, event, &body.room_version)?;
 
 	check_invite_permitted(&services, &body, &invited_user, sender).await?;
+
+	let rules = room_version_rules(&body.room_version)?;
+
+	check_references(&signed_event, &rules.event_format)?;
 
 	let pdu = PduEvent::from_object_and_eventid(&event_id, signed_event.clone())
 		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))?;

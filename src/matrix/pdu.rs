@@ -10,6 +10,7 @@ mod format;
 mod hashes;
 mod id;
 mod raw_id;
+mod references;
 #[cfg(test)]
 mod tests;
 mod unsigned;
@@ -35,7 +36,7 @@ pub use self::{
 	builder::{Builder, Builder as PduBuilder},
 	count::Count,
 	format::{
-		check::{check_fields, check_room_id, check_rules, check_size},
+		check::{check_fields, check_references, check_room_id, check_rules, check_size},
 		check_local_nesting, check_local_size, from_incoming_federation,
 		into_outgoing_federation, nests_to_sign, server_signatures, storable,
 		with_only_server_signatures, with_server_signatures, with_unsigned,
@@ -43,6 +44,7 @@ pub use self::{
 	hashes::EventHashes as EventHash,
 	id::Id,
 	raw_id::*,
+	references::{deserialize as deserialize_references, reference_ids},
 	unsigned::{DELAY_ID, PRIVATE as PRIVATE_UNSIGNED, Requester, SENDER_DEVICE},
 };
 use super::{
@@ -103,12 +105,14 @@ pub struct Pdu {
 	/// Events declared as direct predecessors of this event.
 	///
 	/// The sequence is stored inline for the common single-predecessor case.
+	#[serde(deserialize_with = "deserialize_references")]
 	pub prev_events: PrevEvents,
 
 	/// Events used to authorize this event.
 	///
 	/// These identifiers form the event's explicit authorization dependency
 	/// set.
+	#[serde(deserialize_with = "deserialize_references")]
 	pub auth_events: AuthEvents,
 
 	/// Millisecond timestamp supplied by the originating server.

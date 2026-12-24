@@ -51,7 +51,9 @@ fn a_new_server_gets_the_added_set() {
 	assert_eq!(merged["signatures"]["origin.example"], json!({ "ed25519:a": "origin" }));
 }
 
-fn object(value: Value) -> CanonicalJsonObject { from_value(value).expect("canonical object") }
+pub(in crate::pdu) fn object(value: Value) -> CanonicalJsonObject {
+	from_value(value).expect("canonical object")
+}
 
 fn signed(pdu: CanonicalJsonObject, added: Value) -> Value {
 	let merged = with_server_signatures(pdu, server_name!("invitee.example"), object(added));

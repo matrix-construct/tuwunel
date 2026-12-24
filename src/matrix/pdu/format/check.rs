@@ -94,6 +94,8 @@ pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Resu
 	// Check the presence, type and length of the `auth_events` field.
 	let auth_events = extract_required_array_field(pdu, "auth_events", MAX_AUTH_EVENTS)?;
 
+	check_references(pdu, rules)?;
+
 	if !rules.allow_room_create_in_auth_events {
 		// The only case where the room ID should be missing is for m.room.create which
 		// shouldn't have any auth_events.
@@ -102,14 +104,10 @@ pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Resu
 				.map_err(|e| err!("invalid `room_id` field in PDU: {e}"))?
 				.strip_sigil();
 
-			for event_id in auth_events {
-				let CanonicalJsonValue::String(event_id) = event_id else {
-					return Err!(Request(InvalidParam(
-						"unexpected format of array item in `auth_events` field in PDU: \
-						 expected string, got {event_id:?}"
-					)));
-				};
-
+			for event_id in auth_events
+				.iter()
+				.filter_map(CanonicalJsonValue::as_str)
+			{
 				let reference_hash =
 					event_id
 						.strip_prefix('$')
@@ -142,6 +140,31 @@ pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Resu
 			)));
 		},
 		| None => return Err!(Request(InvalidParam("missing `depth` field in PDU"))),
+	}
+
+	Ok(())
+}
+
+/// Refuses event references that carry hashes, except in room versions 1 and 2,
+/// whose events also carry their ID.
+pub fn check_references(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Result {
+	if rules.require_event_id {
+		return Ok(());
+	}
+
+	for field in ["prev_events", "auth_events"] {
+		if let Some(value) = pdu
+			.get(field)
+			.and_then(CanonicalJsonValue::as_array)
+			.into_iter()
+			.flatten()
+			.find(|reference| reference.as_str().is_none())
+		{
+			return Err!(Request(InvalidParam(
+				"unexpected format of array item in `{field}` field in PDU: expected string, \
+				 got {value:?}"
+			)));
+		}
 	}
 
 	Ok(())
@@ -504,6 +527,23 @@ mod tests {
 				repeat_n(CanonicalJsonValue::from("$eventid".to_owned()), 30).collect();
 
 			pdu.insert((*field).into(), value.into());
+			check_pdu_format(&pdu, &EventFormatRules::V3).unwrap_err();
+		}
+	}
+
+	#[test]
+	fn check_pdu_format_references_with_hashes() {
+		for field in &["prev_events", "auth_events"] {
+			let hashes: CanonicalJsonObject = [("sha256".into(), "hash".into())].into();
+			let reference: CanonicalJsonValue = vec!["$eventid".into(), hashes.into()].into();
+			let references: CanonicalJsonValue = vec![reference].into();
+
+			let mut legacy = pdu_v1();
+			legacy.insert((*field).into(), references.clone());
+			check_pdu_format(&legacy, &EventFormatRules::V1).expect("legacy reference");
+
+			let mut pdu = pdu_v3();
+			pdu.insert((*field).into(), references);
 			check_pdu_format(&pdu, &EventFormatRules::V3).unwrap_err();
 		}
 	}

@@ -231,6 +231,32 @@ async fn a_make_knock_template_leaves_no_unsigned_on_the_knock() -> Result {
 	Ok(())
 }
 
+/// A make_knock template that pairs an event reference with hashes, as only
+/// room versions 1 and 2 do, is refused before the knock is sent.
+#[tokio::test]
+async fn a_make_knock_template_with_reference_hashes_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let membership = &fixture.services.membership;
+	let room_id = room_id!("!template:example.test");
+	let alice = user_id!("@alice:localhost");
+	let reference = json!([["$prev", { "sha256": "hash" }]]);
+
+	for template in templates_with_unsigned(room_id, alice, "knock") {
+		let template = with_field(template, "prev_events", reference.clone());
+		let parsed = parsed_template(&template, room_id, alice, &MembershipState::Knock)?;
+
+		membership
+			.build_knock_event(alice, room_id, None, parsed, &RoomVersionId::V11)
+			.await
+			.expect_err("a reference with hashes is refused");
+	}
+
+	Ok(())
+}
+
 fn legacy(kind: &str, state_key: &str, content: &Value) -> Result<RawStrippedState> {
 	let event = json!({
 		"type": kind, "state_key": state_key, "sender": "@bob:localhost", "content": content,
