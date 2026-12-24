@@ -54,7 +54,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4538 | ✅ ● | 90/100 | Sliding Sync Extensions: To-Device messages | Limit, ack, drain and flag per MSC; numeric since above position: 200, not 400 |
 | MSC4508 | 🟨 ◐ | 70/80 | Sliding Sync Extensions: Common format and Typing | Joined-only typing met; deferred first delivery and scope reentry remain. |
 | MSC4492 | ✅ ◐ | 90/100 | Clarify that pagination tokens are directionless | One position reading for all tokens; negative tokens miss in /relations |
-| MSC4458 | ✅ ● | 90/100 | Handling incoming JSON in the server-server API | Signed bodies parsed canonically before auth; refuses -0, which spec maps to 0 |
+| MSC4458 | ✅ ● | 80/100 | Handling incoming JSON in the server-server API | Canonical parse before auth; -0 refused; bad transaction items verified as sent |
 | MSC4452 | ✅ ● | 100/100 | Preview URL capabilities API | Stable m.preview_url and unstable alias from one gate; disabled routes 403 |
 | MSC4437 | ✅ ● | 90/100 | Endpoint to replace entire profile | Whole-profile PUT on v3 and unstable paths; a stored invalid key blocks it |
 | MSC4436 | ✅ ● | 100/100 | Make server ACLs case insensitive | acl_check.rs:39 uses ruma is_allowed, which matches case insensitively |
@@ -273,7 +273,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC1501 | ✅ ● | 90/90 | Room version upgrades | upgrade endpoint present; tombstone, predecessor, PL freeze all implemented |
 | MSC1466 | ✅ ● | 100/100 | Soft Remote Logout Proposal | soft_logout=true returned for expired tokens in 401 responses |
 | MSC1442 | ✅ ● | 90/100 | State Resolution: Reloaded | state res v2 implemented in src/service/rooms/state_res/resolve.rs |
-| MSC1219 | ✅ ● | 82/100 | Storing megolm keys serverside | better-key compare in add_key (all PUT routes); 403 M_WRONG_ROOM_KEYS_VERSION |
+| MSC1219 | ✅ ● | 90/100 | Storing megolm keys serverside | All routes, better-key rule; version PUT does not refuse a changed algorithm |
 
 ## Spec compliance gaps
 
