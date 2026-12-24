@@ -3,7 +3,9 @@
 //!
 //! Such a redaction leaves a row keyed by its room, its target and itself. The
 //! write that places the target reads the rows, applies the first redaction
-//! whose sender may redact the target then, and deletes them all.
+//! whose sender may redact the target then, and deletes them all. A state event
+//! held outside the timeline is served from there, so its copy is redacted at
+//! once.
 
 use std::pin::pin;
 
@@ -15,12 +17,15 @@ use ruma::{
 use tuwunel_core::{
 	Result, debug, debug_warn, implement,
 	smallvec::SmallVec,
-	utils::{IterStream, stream::TryWidebandExt},
+	utils::{IterStream, result::NotFound, stream::TryWidebandExt},
 };
-use tuwunel_database::{Ignore, Interfix, Txn};
-use tuwunel_matrix::{event::Event, pdu::PduEvent};
+use tuwunel_database::{Ignore, Interfix, Json, Txn};
+use tuwunel_matrix::{
+	event::Event,
+	pdu::{PduEvent, storable},
+};
 
-use super::{redact_keeping_thread, redacted_because};
+use super::{redact_keeping_thread, redacted_because, restorable};
 
 /// A pending row's key: the room, the target and the redaction.
 ///
@@ -58,6 +63,17 @@ struct Redacted {
 
 	/// The event's original, when it is retained: retention is on, none is
 	/// saved yet, and redaction removes some of its content.
+	original: Option<CanonicalJsonObject>,
+}
+
+/// A state event held outside the timeline, as a redaction leaves it.
+///
+/// It is written at once, since state reads serve the held copy for as long as
+/// the event has no place in the timeline.
+pub(super) struct Held {
+	json: CanonicalJsonObject,
+
+	/// The event's original, when it is retained, as [`Redacted`] has it.
 	original: Option<CanonicalJsonObject>,
 }
 
@@ -183,7 +199,7 @@ async fn first_applying(
 		.filter_map(|reason| self.valid_reason(pdu, reason));
 
 	match pin!(valid).next().await {
-		| Some(reason) => self.redacted_form(pdu, json, reason).await,
+		| Some(reason) => self.redacted_form(pdu, json, &reason).await,
 		| None => Ok((json, None)),
 	}
 }
@@ -222,6 +238,46 @@ async fn applying(&self, target: &PduEvent, reason: PduEvent) -> Option<PduEvent
 		.then_some(reason)
 }
 
+/// The redacted form of a state event held outside the timeline, as `reason`
+/// redacts it.
+///
+/// `None` when none is held, or the held copy does not take the redaction. Only
+/// state is redacted there: clients read no other held event, and a held
+/// redaction in a room before version 11 would lose its `redacts`. A copy that
+/// does not parse as an event, such as stripped state an earlier release
+/// stored, is served to nobody and passed over. The copy's room and type are
+/// checked here as well, since it can arrive after the redaction's sender was
+/// judged without it. Sticky state withheld from the
+/// timeline is redacted too, since the redaction's marker already refuses its
+/// promotion.
+#[implement(super::super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn redacted_outlier(
+	&self,
+	target: &EventId,
+	reason: &PduEvent,
+) -> Result<Option<Held>> {
+	let copy = self
+		.get_outlier_pdu_json(target)
+		.await
+		.present()?
+		.filter(|json| json.contains_key("state_key") && restorable(json, reason.room_id()))
+		.and_then(|json| {
+			PduEvent::from_object_and_eventid(target, json.clone())
+				.ok()
+				.map(|pdu| (json, pdu))
+		});
+
+	let Some((json, pdu)) = copy else {
+		return Ok(None);
+	};
+
+	let (json, redacted) = self.redacted_form(&pdu, json, reason).await?;
+	let held = redacted.map(|redacted| Held { json, original: redacted.original });
+
+	Ok(held)
+}
+
 /// The arriving event's JSON as `reason` redacts it, and the event redacted.
 ///
 /// Its original is retained only when redaction removes content, since a peer
@@ -233,7 +289,7 @@ async fn redacted_form(
 	&self,
 	pdu: &PduEvent,
 	json: CanonicalJsonObject,
-	reason: PduEvent,
+	reason: &PduEvent,
 ) -> Result<Applied> {
 	let (room_id, event_id) = (pdu.room_id(), pdu.event_id());
 	let rules = self
@@ -305,14 +361,11 @@ pub(in super::super) fn stage_arrival(
 ) -> Txn {
 	let (room_id, event_id) = (pdu.room_id(), pdu.event_id());
 
-	if let Some(original) = redacted
+	let original = redacted
 		.as_ref()
-		.and_then(|redacted| redacted.original.as_ref())
-	{
-		self.services
-			.retention
-			.stage_original(&mut txn, event_id, original);
-	}
+		.and_then(|redacted| redacted.original.as_ref());
+
+	self.stage_retained(&mut txn, event_id, original);
 
 	for reason in reasons {
 		let key: Key<'_> = (room_id, event_id, reason);
@@ -321,6 +374,31 @@ pub(in super::super) fn stage_arrival(
 	}
 
 	txn
+}
+
+/// Stages, in a redaction's write, the redacted copy of its target held outside
+/// the timeline, and the original when retention keeps it.
+///
+/// One write carries both, so the original is never lost to a redaction that
+/// commits without it.
+#[implement(super::super::Service)]
+pub(super) fn stage_held(&self, txn: &mut Txn, target: &EventId, Held { json, original }: &Held) {
+	self.stage_retained(txn, target, original.as_ref());
+	txn.raw_put(&self.db.eventid_outlierpdu, target, Json(storable(json)));
+}
+
+#[implement(super::super::Service)]
+fn stage_retained(
+	&self,
+	txn: &mut Txn,
+	event_id: &EventId,
+	original: Option<&CanonicalJsonObject>,
+) {
+	if let Some(original) = original {
+		self.services
+			.retention
+			.stage_original(txn, event_id, original);
+	}
 }
 
 /// Stages, in a redaction's write, the pending row of its target outside the

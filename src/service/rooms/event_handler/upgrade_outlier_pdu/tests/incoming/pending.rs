@@ -5,9 +5,15 @@
 //! Carol, on his server, may redact his events under the federation rule;
 //! Erin, on another server, may not.
 
-use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, room_id, server_name, user_id};
-use serde_json::{Value as JsonValue, json, to_value};
+use std::sync::Arc;
+
+use ruma::{
+	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
+	room_id, server_name, user_id,
+};
+use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment};
+use tuwunel_matrix::{Event, PduEvent};
 
 use super::{
 	SignedEvent, backfill, bob, carol, created, member, message, redaction, remote, stored,
@@ -16,7 +22,8 @@ use crate::{
 	Services,
 	rooms::timeline::Backfilled,
 	test_utils::{
-		alice, fixture, readable, receive, remote_key, remote_signed, signed, timeline_room,
+		alice, fixture, pdu_json, readable, receive, remote_key, remote_signed, signed,
+		store_outlier, timeline_room, with_field, with_state_key,
 	},
 };
 
@@ -225,6 +232,200 @@ async fn a_backfilled_redaction_from_another_server_stays_refused() -> Result {
 
 	assert!(redacted_by(services, &target_id).await?.is_null(), "which arrives kept");
 	assert!(!row(), "its row gone");
+
+	Ok(())
+}
+
+/// Bob's redaction of Carol's join, held from the room's state and not in the
+/// timeline, applies to the held copy at once.
+///
+/// State reads then serve the join without her display name, and its original
+/// is retained. The pending row stays, so a whole copy backfilled later is
+/// placed redacted as well.
+#[tokio::test]
+async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!state:remote.example");
+	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
+	let creator_auth = [&create.0, &creator_join.0];
+	let joined = member(room, carol(), &public.0, &[&create.0, &public.0], (4, 4));
+	let content = json!({ "membership": "join", "displayname": "abuse" });
+	let joined = sign(with_field(joined, "content", content))?;
+	let joined_id = joined.0.clone();
+	let later = sign(redaction(room, bob(), &joined_id, &public.0, &creator_auth, (4, 5)))?;
+	let later_id = later.0.clone();
+
+	timeline_room(services, room, [create, creator_join, public]).await?;
+
+	let kind = StateEventType::RoomMember;
+	let user = carol().as_str();
+	let entry = store_outlier(services, &kind, user, &joined_id, held(&joined)).await?;
+	let snapshot = services
+		.state_compressor
+		.save_state(room, Arc::new([entry].into()))
+		.await?
+		.shortstatehash;
+
+	receive(services, remote(), room, later).await?;
+
+	let served = services
+		.state_accessor
+		.state_get(snapshot, &kind, user)
+		.await?;
+
+	let row = || readable(services, PENDING, (room, &joined_id, &later_id));
+	let by = redacted_by(services, &joined_id).await?;
+
+	assert_eq!(
+		served.get_content_as_value(),
+		json!({ "membership": "join" }),
+		"served redacted"
+	);
+	assert_eq!(by, later_id.as_str(), "naming the redaction");
+	assert_eq!(original_name(services, &joined_id).await?, "abuse", "keeping its original");
+	assert!(row(), "the row waits for the join's placement");
+
+	assert!(matches!(backfill(services, room, joined).await?, Backfilled::Prepended));
+
+	let placed = stored(services, &joined_id).await?;
+
+	assert_eq!(
+		placed["content"],
+		json!({ "membership": "join" }),
+		"a whole copy placed redacted"
+	);
+	assert_eq!(
+		original_name(services, &joined_id).await?,
+		"abuse",
+		"keeping the original saved"
+	);
+	assert!(!row(), "taking the row");
+
+	Ok(())
+}
+
+/// Signs the opening of a room Bob created, with the signer for his server's
+/// later events.
+///
+/// The signer owns the key, so a test signs its own events in the room with it.
+fn signed_opening(
+	services: &Services,
+	room: &RoomId,
+) -> Result<(impl Fn(JsonValue) -> Result<SignedEvent> + use<>, [SignedEvent; 3])> {
+	let origin = remote();
+	let key = remote_key(services, origin)?;
+	let sign = move |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
+	let opening = created(&sign, room)?;
+
+	Ok((sign, opening))
+}
+
+fn held((event_id, event): &SignedEvent) -> JsonValue {
+	with_field(event.clone(), "event_id", json!(event_id))
+}
+
+async fn original_name(services: &Services, event_id: &EventId) -> Result<JsonValue> {
+	let original = services
+		.retention
+		.get_original_pdu_json(event_id)
+		.await?;
+
+	let name = to_value(original)?["content"]["displayname"].clone();
+
+	Ok(name)
+}
+
+/// Bob's redaction of his message leaves a held copy of it as it is.
+///
+/// Clients never read a held message. Its placement applies the pending row, and
+/// until then it stays whole, as a held redaction must to keep its target.
+#[tokio::test]
+async fn a_redaction_leaves_a_held_message_alone() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!held:remote.example");
+	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
+	let creator_auth = [&create.0, &creator_join.0];
+	let target = sign(message(room, bob(), &public.0, &creator_auth, (4, 4)))?;
+	let target_id = target.0.clone();
+	let later = sign(redaction(room, bob(), &target_id, &public.0, &creator_auth, (4, 5)))?;
+	let later_id = later.0.clone();
+
+	timeline_room(services, room, [create, creator_join, public]).await?;
+	services
+		.timeline
+		.add_pdu_outlier(&target_id, &from_value(held(&target))?);
+
+	receive(services, remote(), room, later).await?;
+
+	let copy = stored(services, &target_id).await?;
+
+	assert_eq!(copy["content"]["body"], "hello", "the held copy is untouched");
+	assert!(
+		readable(services, PENDING, (room, &target_id, &later_id)),
+		"the row waits for it"
+	);
+
+	Ok(())
+}
+
+/// A held copy that no redaction may touch is left alone, whatever was decided
+/// before the copy arrived.
+///
+/// The permission check passes a powerful sender while the target is missing, so
+/// another room's event, a create event or a server ACL can turn up afterwards.
+/// The topic is the control: the same call redacts it.
+#[tokio::test]
+async fn a_redaction_leaves_a_forbidden_held_copy_alone() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, other) = (room_id!("!here:localhost"), room_id!("!there:localhost"));
+	let content = json!({ "kept": true });
+	let reason = event_id!("$redaction:localhost");
+	let reason: PduEvent =
+		from_value(pdu_json(reason, room, alice(), "m.room.redaction", &json!({})))?;
+
+	services.db["roomid_version"].insert(room, b"11");
+
+	let shortroomid = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+
+	for (target, owner, kind, redacted) in [
+		(event_id!("$topic:localhost"), room, "m.room.topic", true),
+		(event_id!("$foreign:localhost"), other, "m.room.topic", false),
+		(event_id!("$create:localhost"), room, "m.room.create", false),
+		(event_id!("$acl:localhost"), room, "m.room.server_acl", false),
+	] {
+		let copy = with_state_key(pdu_json(target, owner, bob(), kind, &content), "");
+		let staging = &mut services.obligations.staging(None);
+
+		services
+			.timeline
+			.add_pdu_outlier(target, &from_value(copy)?);
+
+		services
+			.timeline
+			.redact_pdu(target, &reason, shortroomid, &state_lock, staging)
+			.await?;
+
+		let by = redacted_by(services, target).await?;
+
+		assert_eq!(!by.is_null(), redacted, "{target}");
+	}
 
 	Ok(())
 }
