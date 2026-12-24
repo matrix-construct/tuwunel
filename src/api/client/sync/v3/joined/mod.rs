@@ -65,7 +65,6 @@ pub(super) mod notifications;
 pub(super) struct RoomMetadata {
 	pub(super) since_shortstatehash: Option<ShortStateHash>,
 	pub(super) horizon_shortstatehash: Option<ShortStateHash>,
-	pub(super) after_shortstatehash: Option<ShortStateHash>,
 	pub(super) current_shortstatehash: Option<ShortStateHash>,
 	pub(super) receipt_events: Vec<(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)>,
 	pub(super) encrypted_room: Option<bool>,
@@ -169,7 +168,6 @@ pub(super) async fn load_room(
 	let RoomMetadata {
 		since_shortstatehash,
 		horizon_shortstatehash,
-		after_shortstatehash,
 		current_shortstatehash,
 		receipt_events,
 		encrypted_room,
@@ -185,7 +183,6 @@ pub(super) async fn load_room(
 		&window.pdus,
 		window.last_count,
 		timeline_changed || full_state || initial,
-		state_after,
 	)
 	.boxed() // size firewall
 	.await?;
@@ -228,7 +225,6 @@ pub(super) async fn load_room(
 		state_after,
 		since_shortstatehash,
 		horizon_shortstatehash,
-		after_shortstatehash,
 		current_shortstatehash,
 		joined_since_last_sync,
 		witness.as_ref(),
@@ -330,7 +326,6 @@ async fn compute_join_state_changes(
 	state_after: StateAfter,
 	since_shortstatehash: Option<ShortStateHash>,
 	horizon_shortstatehash: Option<ShortStateHash>,
-	after_shortstatehash: Option<ShortStateHash>,
 	current_shortstatehash: Option<ShortStateHash>,
 	joined_since_last_sync: bool,
 	witness: Option<&Witness>,
@@ -339,6 +334,7 @@ async fn compute_join_state_changes(
 		return Ok((state_after, StateChanges::default()));
 	};
 
+	let after_shortstatehash = Some(current_shortstatehash);
 	let state_changes =
 		calculate_state_changes(services, sender_user, room_id, StateChangeParams {
 			full_state,
@@ -362,7 +358,7 @@ async fn compute_join_state_changes(
 	match state_changes {
 		| Ok(state_changes) => Ok((state_after, state_changes)),
 		| Err(after_error) => {
-			let after_boundary = after_shortstatehash.unwrap_or(current_shortstatehash);
+			let after_boundary = current_shortstatehash;
 			let legacy_boundary = horizon_shortstatehash.unwrap_or(current_shortstatehash);
 
 			warn!(target: "tuwunel_api_client::sync::v3",

@@ -7,6 +7,7 @@ use tuwunel_core::{
 	Err, Result, err,
 	ruma::{RoomId, UserId},
 };
+use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 use tuwunel_service::Services;
 
 use self::{
@@ -27,8 +28,14 @@ mod get;
 #[path = "client/private_room.rs"]
 mod private_room;
 
+#[path = "client/name.rs"]
+mod name;
+
 #[path = "client/state.rs"]
 mod state;
+
+#[path = "client/topic.rs"]
+mod topic;
 
 const ACCESS_TOKEN: &str = "sync-full-state-test-access-token";
 const EMPTY_TIMELINE: &str = r#"{"room":{"timeline":{"limit":0}}}"#;
@@ -165,7 +172,68 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		}
 	}
 
+	a_row_past_the_window_does_not_set_the_state(&client).await
+}
+
+/// A room's state is current state, whatever a row past the window recorded.
+///
+/// A remote event stored while the sync gathers its rooms can carry a snapshot
+/// from a branch that lacks the latest change. The planted row is such an event:
+/// a copy of the name event, whose snapshot lacks the topic.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_row_past_the_window_does_not_set_the_state(client: &Client<'_>) -> Result {
+	let services = client.services;
+	let room = client.create_private_room().await?;
+	let name = client
+		.set_name(&room, "before the change")
+		.await?;
+
+	let before = sync(client, &[]).await?;
+	let since = field(&before, "next_batch")?;
+	let topic = client.set_topic(&room, "the change").await?;
+
+	let shortroomid = services.short.get_shortroomid(&room).await?;
+	let count = PduCount::Normal(u64::from(u32::MAX));
+	let racing: RawPduId = PduId { shortroomid, count }.into();
+
+	let pduid_pdu = services.db.get("pduid_pdu")?;
+	let name_id = services.timeline.get_pdu_id(&name).await?;
+	let stored = pduid_pdu.get(&name_id).await?;
+
+	pduid_pdu.insert(&racing, stored.as_ref());
+
+	let after = sync(client, &[("since", since), ("use_state_after", "true")]).await?;
+	let quiet = field(&after, "next_batch")?;
+	let query = [("since", quiet), ("full_state", "true"), ("filter", EMPTY_TIMELINE)];
+	let legacy = sync(client, &query).await?;
+
+	pduid_pdu.remove(&racing);
+	for (response, section) in [(&after, "state_after"), (&legacy, "state")] {
+		let events = section_events(response, &room, section)?;
+
+		assert_eq!(
+			state_event(events, "m.room.topic", "")?["event_id"],
+			topic.as_str(),
+			"{section}: {response}"
+		);
+	}
+
 	Ok(())
+}
+
+/// One section's events of a joined room.
+///
+/// A section the response leaves out has none.
+fn section_events<'a>(response: &'a Value, room: &RoomId, section: &str) -> Result<&'a [Value]> {
+	let joined = response["rooms"]["join"]
+		.get(room.as_str())
+		.ok_or_else(|| err!("room missing from the response"))?;
+
+	let events: &[Value] = joined[section]["events"]
+		.as_array()
+		.map_or(&[], Vec::as_slice);
+
+	Ok(events)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

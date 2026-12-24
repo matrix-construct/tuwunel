@@ -16,9 +16,7 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Result, at,
-	error::inspect_debug_log,
-	is_false, ref_at,
+	Result, at, is_false, ref_at,
 	result::FlatOk,
 	utils::{
 		BoolExt, FutureBoolExt, IterStream, ReadyExt, TryFutureExtExt,
@@ -43,7 +41,7 @@ use tuwunel_service::{
 
 use super::{
 	super::{joined_since, load_sticky_events},
-	StateAfter, StateChangeParams, StateChanges,
+	StateChangeParams, StateChanges,
 	joined::RoomMetadata,
 	left::log_horizon_error,
 	missing_room_state,
@@ -80,7 +78,6 @@ pub(super) async fn gather_room_metadata(
 	timeline_pdus: &[(PduCount, PduEvent)],
 	last_timeline_count: PduCount,
 	include_state: bool,
-	state_after: StateAfter,
 ) -> Result<RoomMetadata> {
 	let since_shortstatehash = include_state.then_async(|| {
 		services
@@ -99,32 +96,12 @@ pub(super) async fn gather_room_metadata(
 				.inspect_err(log_horizon_error)
 		});
 
-	// MSC4222 `state_after` describes the state at the end of the timeline.
-	let after_shortstatehash = state_after.requested().then_async(|| {
-		services
-			.timeline
-			.shortstatehash_after(room_id, last_timeline_count)
-			.inspect_err(inspect_debug_log)
-	});
-
+	// Current state may run ahead of the window, so a change racing this read is
+	// sent early and again next round, never lost.
 	let current_shortstatehash = include_state.then_async(|| {
-		// An empty timeline needs state after the last event, not before it.
-		timeline_pdus
-			.is_empty()
-			.then(|| {
-				services
-					.timeline
-					.next_shortstatehash(room_id, last_timeline_count)
-					.left_future()
-			})
-			.unwrap_or_else(|| {
-				services
-					.timeline
-					.get_shortstatehash(room_id, last_timeline_count)
-					.inspect_err(inspect_debug_log)
-					.right_future()
-			})
-			.or_else(|_| services.state.get_room_shortstatehash(room_id))
+		services
+			.state
+			.get_room_shortstatehash(room_id)
 			.map_err(|_| missing_room_state(room_id))
 	});
 
@@ -165,22 +142,12 @@ pub(super) async fn gather_room_metadata(
 		.collect::<Vec<(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)>>();
 
 	let (
-		(
-			since_shortstatehash,
-			horizon_shortstatehash,
-			after_shortstatehash,
-			current_shortstatehash,
-		),
+		(since_shortstatehash, horizon_shortstatehash, current_shortstatehash),
 		receipt_events,
 		encrypted_room,
 		(joined_since_last_sync, sticky_pdus),
 	) = join4(
-		join4(
-			since_shortstatehash,
-			horizon_shortstatehash,
-			after_shortstatehash,
-			current_shortstatehash,
-		),
+		join3(since_shortstatehash, horizon_shortstatehash, current_shortstatehash),
 		receipt_events,
 		encrypted_room,
 		sticky,
@@ -191,7 +158,6 @@ pub(super) async fn gather_room_metadata(
 	Ok(RoomMetadata {
 		since_shortstatehash: since_shortstatehash.flatten(),
 		horizon_shortstatehash: horizon_shortstatehash.flat_ok(),
-		after_shortstatehash: after_shortstatehash.flat_ok(),
 		current_shortstatehash: current_shortstatehash.transpose()?,
 		receipt_events,
 		encrypted_room,
