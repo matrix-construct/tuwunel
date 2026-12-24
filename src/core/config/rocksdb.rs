@@ -298,13 +298,14 @@ pub struct Rocksdb {
 	#[serde(default = "true_fn")]
 	pub compaction: bool,
 
-	/// Sets the level of database statistics collection from 0 to 6.
+	/// Sets the RocksDB statistics level from 0 to 6.
 	///
-	/// Some admin commands that display database statistics require this setting;
-	/// higher levels may affect performance. Level 0 disables statistics, level 1
-	/// disables them in release mode and is the default, levels 2 to 3 have no
-	/// performance impact, levels 3 to 5 may affect performance, and level 6 collects
-	/// all statistics.
+	/// Only one effect is implemented. At level 2 or higher, RocksDB times the
+	/// file writes and syncs of each flush and compaction and adds the figures
+	/// to its log. To see them, set `rocksdb.log_level` to "info" and enable
+	/// `rocksdb.log_stderr`. Levels 0 and 1 measure nothing, and levels 2 to 6
+	/// behave alike. No level collects RocksDB's tickers or histograms, so
+	/// admin commands cannot show those.
 	///
 	/// default: 1
 	/// legacy: rocksdb_stats_level
