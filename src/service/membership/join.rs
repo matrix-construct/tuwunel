@@ -2,7 +2,6 @@ use std::{
 	borrow::Borrow,
 	collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
 	iter::once,
-	mem::take,
 	pin::pin,
 	sync::Arc,
 };
@@ -15,7 +14,14 @@ use futures::{
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedServerName, OwnedUserId,
 	RoomId, RoomOrAliasId, RoomVersionId, UserId,
-	api::{error::ErrorKind, federation},
+	api::{
+		error::ErrorKind,
+		federation,
+		federation::{
+			event::get_room_state::v1::{Request as StateRequest, Response as StateResponse},
+			membership::create_join_event::v2::RoomState,
+		},
+	},
 	canonical_json::to_canonical_value,
 	events::{
 		StateEventType, TimelineEventType,
@@ -392,7 +398,7 @@ async fn join_remote(
 		)
 		.await?;
 
-	let mut response = self
+	let response = self
 		.execute_send_join(
 			&remote_server,
 			room_id,
@@ -402,10 +408,16 @@ async fn join_remote(
 		)
 		.await?;
 
-	if response.members_omitted {
-		self.fetch_omitted_state(&remote_server, room_id, &event_id, servers, &mut response)
+	let response = if response.members_omitted {
+		let known = response.servers_in_room.as_deref();
+		let full = self
+			.fetch_omitted_state(&remote_server, room_id, &event_id, servers, known)
 			.await?;
-	}
+
+		complete_state(response, full)
+	} else {
+		response
+	};
 
 	if join_authorized_via_users_server.is_some() {
 		merge_restricted_signature(
@@ -539,7 +551,7 @@ async fn execute_send_join(
 	event_id: &OwnedEventId,
 	join_event: CanonicalJsonObject,
 	room_version_id: &RoomVersionId,
-) -> Result<federation::membership::create_join_event::v2::RoomState> {
+) -> Result<RoomState> {
 	let send_join_request = federation::membership::create_join_event::v2::Request {
 		room_id: room_id.to_owned(),
 		event_id: event_id.clone(),
@@ -582,12 +594,9 @@ async fn fetch_omitted_state(
 	room_id: &RoomId,
 	event_id: &OwnedEventId,
 	servers: &[OwnedServerName],
-	response: &mut federation::membership::create_join_event::v2::RoomState,
-) -> Result {
-	use federation::event::get_room_state::v1::{Request, Response};
-
-	let eligible =
-		self.omitted_state_servers(remote_server, servers, response.servers_in_room.as_deref());
+	servers_in_room: Option<&[String]>,
+) -> Result<StateResponse> {
+	let eligible = self.omitted_state_servers(remote_server, servers, servers_in_room);
 
 	let candidates = self
 		.services
@@ -598,13 +607,15 @@ async fn fetch_omitted_state(
 	let mut last_error = Err!(BadServerResponse("No server provided omitted send_join state."));
 	for server in candidates {
 		info!("Asking {server} for state in room {room_id}");
+		let request = StateRequest {
+			room_id: room_id.to_owned(),
+			event_id: event_id.clone(),
+		};
+
 		let result = self
 			.services
 			.federation
-			.execute(&server, Request {
-				room_id: room_id.to_owned(),
-				event_id: event_id.clone(),
-			})
+			.execute(&server, request)
 			.await;
 
 		match result {
@@ -612,17 +623,14 @@ async fn fetch_omitted_state(
 				debug_warn!(?server, "state fetch failed: {e}");
 				last_error = Err(e);
 			},
-			| Ok(Response { mut auth_chain, mut pdus }) => {
-				response.auth_chain = take(&mut auth_chain);
-				response.state = take(&mut pdus);
-
+			| Ok(full) => {
 				info!(
-					auth_chain = response.auth_chain.len(),
-					state = response.state.len(),
+					auth_chain = full.auth_chain.len(),
+					state = full.pdus.len(),
 					"state finished"
 				);
 
-				return Ok(());
+				return Ok(full);
 			},
 		}
 	}
@@ -659,6 +667,20 @@ fn omitted_state_servers(
 		.collect()
 }
 
+/// Completes a send_join response whose members were omitted.
+///
+/// The state is replaced by the full one. The auth chains are joined, as either
+/// may be the short one: send_join's covers only the reduced state, and some
+/// residents walk the other from the requested event alone.
+fn complete_state(
+	mut response: RoomState,
+	StateResponse { auth_chain, pdus }: StateResponse,
+) -> RoomState {
+	response.auth_chain.extend(auth_chain);
+	response.state = pdus;
+	response
+}
+
 fn parse_join(
 	room_id: &RoomId,
 	event_id: &EventId,
@@ -675,7 +697,7 @@ fn merge_restricted_signature(
 	remote_server: &OwnedServerName,
 	event_id: &OwnedEventId,
 	room_version_id: &RoomVersionId,
-	response: &federation::membership::create_join_event::v2::RoomState,
+	response: &RoomState,
 	join_event: &mut CanonicalJsonObject,
 ) -> Result {
 	let Some(signed_raw) = &response.event else {

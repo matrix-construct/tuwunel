@@ -4,7 +4,10 @@ use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
 	events::StateEventType, room_id, server_name, user_id,
 };
-use serde_json::{Value, from_value, json, to_vec, value::to_raw_value};
+use serde_json::{
+	Value, from_value, json, to_vec,
+	value::{RawValue as RawJsonValue, to_raw_value},
+};
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
 	PduEvent,
@@ -24,6 +27,9 @@ use crate::{
 };
 
 mod completion;
+mod omitted;
+
+type RawEvents = Vec<Box<RawJsonValue>>;
 
 /// A send_join event is stored without its `unsigned` data, and redacted when
 /// its content no longer matches its hash.
@@ -883,21 +889,31 @@ async fn ingest_as(
 	auth_chain: &[Value],
 	state: &[Value],
 ) -> Result<HashMap<u64, OwnedEventId>> {
-	let raw = |events: &[Value]| {
-		events
-			.iter()
-			.map(to_raw_value)
-			.collect::<Result<Vec<_>, _>>()
-	};
-
-	let auth_chain = raw(auth_chain)?;
-	let state = raw(state)?;
+	let auth_chain = raw_events(auth_chain)?;
+	let state = raw_events(state)?;
 	let events = SendJoinEvents { auth_chain: &auth_chain, state: &state };
 
+	ingest_events(services, room_id, version, events).await
+}
+
+async fn ingest_events(
+	services: &Services,
+	room_id: &RoomId,
+	version: &RoomVersionId,
+	events: SendJoinEvents<'_>,
+) -> Result<HashMap<u64, OwnedEventId>> {
 	services
 		.membership
 		.ingest_send_join_events(room_id, version, &room_version_rules(version)?, events)
 		.await
+}
+
+fn raw_events(events: &[Value]) -> Result<RawEvents> {
+	events
+		.iter()
+		.map(to_raw_value)
+		.collect::<Result<_, _>>()
+		.map_err(Into::into)
 }
 
 /// Writes an accepted copy of an event straight to storage.
