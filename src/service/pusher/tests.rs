@@ -37,7 +37,7 @@ use tuwunel_database::{
 };
 use tuwunel_matrix::pdu::{PduBuilder, PduEvent, PduId, RawPduId};
 
-use super::{Data, ExtractRelatesTo, Notified, send::priority};
+use super::{Data, ExtractRelatesTo, Notified, notification::UNTHREADED, send::priority};
 use crate::{
 	Services,
 	rooms::read_receipt::PrivateRead,
@@ -371,8 +371,11 @@ async fn an_append_resets_its_senders_counts_in_the_events_write() -> Result {
 	let thread_notifications = notifications.qry(&(sender, room, root)).await;
 	let thread_highlights = highlights.qry(&(sender, room, root)).await;
 	let thread_stamp = last_reads.qry(&(room, sender, root)).await;
+	let kept_stamp = last_reads.qry(&(room, sender, UNTHREADED)).await;
 	let thread_marker = markers.qry(&(room, sender, "main")).await;
-	let thread_rows = [thread_notifications, thread_highlights, thread_stamp, thread_marker];
+	let thread_rows =
+		[thread_notifications, thread_highlights, thread_stamp, kept_stamp, thread_marker];
+
 	let stamp = pusher
 		.last_notification_read(sender, room)
 		.await?;
@@ -613,7 +616,6 @@ impl Wake for AtCommit {
 	}
 }
 
-/// Gives the sender counts, thread counts and a thread stamp to clear.
 fn seed_counts(
 	Data {
 		userroomid_notificationcount: notifications,
@@ -630,6 +632,7 @@ fn seed_counts(
 	highlights.put((user, room), 1_u64);
 	highlights.put((user, room, root), 1_u64);
 	last_reads.put((room, user, root), 1_u64);
+	last_reads.put((room, user, UNTHREADED), 1_u64);
 }
 
 fn queued(services: &Services, user: &UserId, room: &RoomId) -> Vec<RawPduId> {

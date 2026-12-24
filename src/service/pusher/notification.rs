@@ -6,7 +6,9 @@ use serde::Serialize;
 use tuwunel_core::{
 	Error, Result, implement, trace,
 	utils::{
+		BoolExt,
 		bytes::{escape_bytes, u64_from_bytes},
+		result::NotFound,
 		stream::{BroadbandExt, ReadyExt, TryIgnore},
 	},
 	warn,
@@ -27,6 +29,15 @@ type ThreadCounts = BTreeMap<OwnedEventId, (u64, u64)>;
 /// Sync compares each count against its window to tell whether a thread's zero
 /// is news to the client.
 type ThreadLastReads = BTreeMap<OwnedEventId, u64>;
+
+/// Stands in a thread's place in the key of the stamp that keeps a user's last
+/// unthreaded reset of a room, once a main-timeline one has moved the room's
+/// stamp past it.
+///
+/// It is no event ID, so it never names a thread. An unthreaded reset, which
+/// makes the room's stamp the last unthreaded one again, sweeps it with the
+/// threads' stamps.
+pub(super) const UNTHREADED: &str = "unthreaded";
 
 /// One user's counts in one room, cleared by a write through a position.
 ///
@@ -97,9 +108,10 @@ pub async fn reset_notification_counts_for_thread(
 /// counter lock.
 ///
 /// The counts zero and the stamp moves in that write, so they commit with
-/// whatever else it carries; an unthreaded reset also deletes every thread's
-/// counts and stamp. A thread key that fails to read is skipped, as a prefix
-/// delete skips it.
+/// whatever else it carries. A main-timeline reset first keeps the last
+/// unthreaded one's stamp, which still dates the threads it leaves alone; an
+/// unthreaded reset also deletes that stamp and every thread's counts and stamp.
+/// A thread key that fails to read is skipped, as a prefix delete skips it.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, txn, counters))]
 pub async fn stage_reset(
@@ -111,12 +123,61 @@ pub async fn stage_reset(
 	debug_assert!(counters.covers(room_id, user_id), "the reset holds its counters");
 
 	match thread {
-		| ReceiptThread::Main => self.stage_room_reset(txn, reset),
 		| ReceiptThread::Thread(root) => self.stage_thread_reset(txn, reset, root),
+		| ReceiptThread::Main => {
+			let txn = self.keep_unthreaded_stamp(txn, reset).await;
+
+			self.stage_room_reset(txn, reset)
+		},
 		| _ =>
 			self.stage_thread_sweeps(self.stage_room_reset(txn, reset), user_id, room_id)
 				.await,
 	}
+}
+
+/// Keeps the user's last unthreaded reset of the room before a main-timeline
+/// one moves the room's stamp.
+///
+/// The room's stamp is the last unthreaded one until the first main-timeline
+/// reset after it, which copies it aside, zero for a user without one; later
+/// ones find it kept. A stamp older than this row may record a main-timeline
+/// reset, which leaves earlier redacted thread events counted. A stamp that
+/// fails to read is not an absent one, so nothing is kept over or from it.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn keep_unthreaded_stamp(
+	&self,
+	txn: Txn,
+	Reset { user_id, room_id, .. }: Reset<'_>,
+) -> Txn {
+	let reads = &self.db.roomuserid_lastnotificationread;
+
+	if !txn
+		.qry(reads, &(room_id, user_id, UNTHREADED))
+		.await
+		.is_missing()
+	{
+		return txn;
+	}
+
+	let stamp: Result<Option<u64>> = txn
+		.qry(reads, &(room_id, user_id))
+		.await
+		.deserialized()
+		.present();
+
+	match stamp {
+		| Ok(stamp) => self.stage_kept_stamp(txn, user_id, room_id, stamp.unwrap_or(0)),
+		| Err(_) => txn,
+	}
+}
+
+#[implement(super::Service)]
+fn stage_kept_stamp(&self, mut txn: Txn, user_id: &UserId, room_id: &RoomId, stamp: u64) -> Txn {
+	let key = (room_id, user_id, UNTHREADED);
+
+	txn.put(&self.db.roomuserid_lastnotificationread, key, stamp);
+	txn
 }
 
 #[implement(super::Service)]
@@ -145,7 +206,7 @@ fn stage_thread_reset(
 }
 
 /// Stages the deletion of every thread's counts and stamp for this user and
-/// room.
+/// room, and of the kept unthreaded stamp.
 ///
 /// The `Interfix` prefix excludes the main rows.
 #[implement(super::Service)]
@@ -374,9 +435,12 @@ pub async fn last_thread_notification_read(
 		.deserialized()
 }
 
-/// Per-thread last-read counts for one room and user. `Interfix` keeps the
-/// scan to 3-tuple `(room, user, root)` rows; the legacy 2-tuple main row
-/// is excluded by construction and lives behind `last_notification_read`.
+/// Per-thread last-read counts for one room and user.
+///
+/// `Interfix` keeps the scan to 3-tuple `(room, user, root)` rows; the legacy
+/// 2-tuple main row is excluded by construction and lives behind
+/// `last_notification_read`.
+/// The kept unthreaded stamp shares the prefix and is passed over.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn thread_last_notification_reads(
@@ -389,7 +453,11 @@ pub async fn thread_last_notification_reads(
 		.roomuserid_lastnotificationread
 		.stream_prefix(&prefix)
 		.ignore_err()
-		.map(|((_, _, root), count): ((Ignore, Ignore, OwnedEventId), u64)| (root, count))
+		.ready_filter_map(|((_, _, root), count): ((Ignore, Ignore, &str), u64)| {
+			root.ne(UNTHREADED)
+				.and_then(|| OwnedEventId::try_from(root).ok())
+				.map(|root| (root, count))
+		})
 		.collect()
 		.await
 }
