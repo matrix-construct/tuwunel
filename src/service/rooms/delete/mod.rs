@@ -47,7 +47,9 @@ impl Service {
 	/// the room destroys a leave event still queued for its servers, so the last
 	/// member leaves through another server in the room, which sends the leave
 	/// on. When none takes it, the room is deleted without the others hearing
-	/// of the leave.
+	/// of the leave, as when the room is banned or disabled here and none is
+	/// asked. A leave too large to send, or refused by the room's policy
+	/// server, is an error, and the room stays.
 	#[tracing::instrument(
 		level = "debug",
 		skip_all,
@@ -85,13 +87,32 @@ impl Service {
 				.ready_any(|server| !self.services.globals.server_is_ours(server))
 		};
 
-		let through_room =
-			last && state_cache.is_joined(user_id, room_id).await && is_shared().await;
+		// No other server is asked about a room that is banned or disabled here.
+		let metadata = &self.services.metadata;
+		let is_barred = || {
+			metadata
+				.is_banned(room_id)
+				.or(metadata.is_disabled(room_id))
+		};
 
-		self.services
-			.membership
-			.leave(user_id, room_id, reason, through_room, &state_lock)
-			.await?;
+		let through_room = last
+			&& state_cache.is_joined(user_id, room_id).await
+			&& !is_barred().await
+			&& is_shared().await;
+
+		let membership = &self.services.membership;
+
+		if through_room {
+			membership
+				.leave_through_room(user_id, room_id, reason, &state_lock)
+				.await?;
+		} else {
+			let remote_leave_now = false;
+
+			membership
+				.leave(user_id, room_id, reason, remote_leave_now, &state_lock)
+				.await?;
+		}
 
 		if !last {
 			trace!(?room_id, "Not deleting with local joined or invited");

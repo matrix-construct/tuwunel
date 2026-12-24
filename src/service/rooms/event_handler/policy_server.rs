@@ -91,6 +91,18 @@ pub enum PolicyCheck {
 pub struct OutgoingPolicy {
 	policy: RoomPolicyEventContent,
 	room_version: RoomVersionId,
+
+	/// A shorter wait for the answer than the configured one.
+	limit: Option<Duration>,
+}
+
+impl OutgoingPolicy {
+	/// Gives the policy server no longer than this to answer.
+	///
+	/// The configured `request_timeout` still ends a longer wait. An answer that
+	/// comes too late is no verdict, as after that timeout.
+	#[must_use]
+	pub fn answer_within(self, limit: Duration) -> Self { Self { limit: Some(limit), ..self } }
 }
 
 /// Outcome of a `/sign` round-trip to the policy server.
@@ -330,7 +342,7 @@ pub async fn outgoing_policy(
 		.await
 		.ok()?;
 
-	Some(OutgoingPolicy { policy, room_version })
+	Some(OutgoingPolicy { policy, room_version, limit: None })
 }
 
 /// MSC4284: ask a room's policy server to sign an outgoing event.
@@ -369,7 +381,7 @@ where
 #[implement(super::Service)]
 async fn outbound_verdict<E>(
 	&self,
-	OutgoingPolicy { policy, room_version }: &OutgoingPolicy,
+	OutgoingPolicy { policy, room_version, limit }: &OutgoingPolicy,
 	pdu_json: &CanonicalJsonObject,
 	pdu: &E,
 ) -> Result<Option<String>>
@@ -383,7 +395,7 @@ where
 	}
 
 	let outcome = self
-		.fetch_policy_signature(policy, pdu_json, room_version)
+		.fetch_policy_signature(policy, pdu_json, room_version, *limit)
 		.await;
 
 	if let FetchOutcome::Refused(remote) = &outcome {
@@ -413,7 +425,7 @@ where
 
 fn folded(
 	mut pdu_json: CanonicalJsonObject,
-	OutgoingPolicy { policy, room_version }: &OutgoingPolicy,
+	OutgoingPolicy { policy, room_version, .. }: &OutgoingPolicy,
 	signature: String,
 ) -> Result<CanonicalJsonObject> {
 	insert_policy_signature(&mut pdu_json, &policy.via, signature);
@@ -503,6 +515,7 @@ async fn fetch_policy_signature(
 	policy: &RoomPolicyEventContent,
 	pdu_json: &CanonicalJsonObject,
 	room_version: &RoomVersionId,
+	limit: Option<Duration>,
 ) -> FetchOutcome {
 	let via = &policy.via;
 	let attempt = self.services.federation.should_attempt(via).await;
@@ -526,7 +539,8 @@ async fn fetch_policy_signature(
 		.policy_server
 		.request_timeout;
 
-	let limit = Duration::from_secs(timeout_secs);
+	let configured = Duration::from_secs(timeout_secs);
+	let limit = limit.map_or(configured, |limit| limit.min(configured));
 
 	// query-depth firewall
 	let request = self
@@ -904,7 +918,7 @@ where
 	}
 
 	let outcome = self
-		.fetch_policy_signature(&policy, pdu_json, &room_version)
+		.fetch_policy_signature(&policy, pdu_json, &room_version, None)
 		.await;
 
 	if let FetchOutcome::Refused(remote) = &outcome {

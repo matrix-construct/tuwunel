@@ -15,7 +15,7 @@ use axum::{
 	body::Bytes,
 	extract::{Path, State},
 	http::StatusCode,
-	routing::{get, put},
+	routing::{get, post, put},
 };
 use reqwest::Method;
 use serde_json::{Value, from_str, json, to_vec, value::to_raw_value};
@@ -47,7 +47,7 @@ use self::{
 	exchange::{Carried, accept, carried, invite_answer, transaction},
 	federation::{send_as, submit},
 	fixture::boot,
-	last_leave::{Leaves, last_leave, make_leave, send_leave},
+	last_leave::{Leaves, last_leave, make_leave, policy_sign, send_leave},
 	latest::latest,
 	membership_pdu::prepare,
 	obligations::drained,
@@ -522,7 +522,7 @@ async fn peer(services: &Services, version: &str) -> Result<(Arc<Peer>, Stub)> {
 		room_version,
 		received: Mutex::default(),
 		transactions: Mutex::default(),
-		leaves: Leaves::default(),
+		leaves: Leaves::new()?,
 		refuse: AtomicBool::new(false),
 		park: AtomicBool::new(false),
 		arrived: Notify::new(),
@@ -535,6 +535,7 @@ async fn peer(services: &Services, version: &str) -> Result<(Arc<Peer>, Stub)> {
 		.route("/_matrix/federation/v2/invite/{*rest}", put(countersign))
 		.route("/_matrix/federation/v1/make_leave/{room_id}/{user_id}", get(make_leave))
 		.route("/_matrix/federation/v2/send_leave/{room_id}/{event_id}", put(send_leave))
+		.route("/_matrix/policy/v1/sign", post(policy_sign))
 		.fallback(accept)
 		.with_state(peer.clone());
 

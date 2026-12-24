@@ -1,7 +1,9 @@
 use std::net::TcpListener;
 
+use http::StatusCode;
 use ruma::{
 	OwnedServerName, RoomId, UserId,
+	api::error::{Error as RumaError, ErrorBody, ErrorKind, StandardErrorBody},
 	events::{
 		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -11,8 +13,10 @@ use ruma::{
 	user_id,
 };
 use serde_json::json;
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Error, Result, config::Figment, err};
+use tuwunel_matrix::pdu::{MAX_PDU_BYTES, check_size};
 
+use super::{Untaken, untaken};
 use crate::{
 	Services,
 	federation::Classification,
@@ -21,6 +25,22 @@ use crate::{
 		asked, fixture, loopback, membership_update, save_member_state, set_membership,
 	},
 };
+
+/// An error relayed from the policy server refuses the leave, whatever its code.
+///
+/// A remote template can leave too little space for the signature. That failure
+/// says nothing about the policy server's verdict.
+#[test]
+fn only_a_relayed_error_refuses_a_leave_for_its_size() {
+	let no_room = check_size(&"a".repeat(MAX_PDU_BYTES)).expect_err("over the size limit");
+	let body = StandardErrorBody::new(ErrorKind::TooLarge, "Refused.".into());
+	let relayed = RumaError::new(StatusCode::PAYLOAD_TOO_LARGE, ErrorBody::Standard(body));
+	let withheld = err!(Request(Forbidden("Refused.")));
+
+	assert!(matches!(untaken(no_room), Untaken::Failed(_)));
+	assert!(matches!(untaken(Error::Ruma(relayed)), Untaken::Refused(_)));
+	assert!(matches!(untaken(withheld), Untaken::Refused(_)));
+}
 
 /// Withdrawing a knock on a room this server is not in tries make_leave at
 /// the room's server, then clears the knock here.

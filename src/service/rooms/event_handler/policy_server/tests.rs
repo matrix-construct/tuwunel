@@ -136,7 +136,7 @@ fn policy_signature_must_fit_federation_event() {
 	let fixtures = signature_fixtures();
 	let policy = fixture_policy(&fixtures);
 	let [SignatureVector { room_version, signature, pdu }, _] = fixtures.vectors;
-	let outgoing = OutgoingPolicy { policy, room_version };
+	let outgoing = OutgoingPolicy { policy, room_version, limit: None };
 	let stored = stored_copy(pdu, &fixtures.negative_event_id);
 
 	for target in [65_536, 65_537] {
@@ -362,7 +362,12 @@ async fn a_backed_off_policy_server_is_not_asked() -> Result {
 
 		services
 			.event_handler
-			.fetch_policy_signature(&policy, &CanonicalJsonObject::new(), &RoomVersionId::V12)
+			.fetch_policy_signature(
+				&policy,
+				&CanonicalJsonObject::new(),
+				&RoomVersionId::V12,
+				None,
+			)
 			.await
 	};
 
