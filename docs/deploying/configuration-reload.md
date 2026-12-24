@@ -159,6 +159,14 @@ in the log and in the unit's status line. The admin command replies with it:
 Configuration reloaded, but kept the previous appservice registrations: ...
 ```
 
+The same mistakes at startup do not stop the server, but they leave some
+registrations out. The log reports `service "appservice" aborted:` with the
+reason. Tuwunel then holds room events for every appservice, including those
+that did load. Correct the mistake, then reload or restart. Once every
+registration has loaded, each held event goes to the registrations it matches
+at that time. Other traffic, such as to-device messages, is not held, so a
+left-out registration misses it.
+
 ## Secrets kept in their own files
 
 Several secrets can live in a file of their own rather than inline in the

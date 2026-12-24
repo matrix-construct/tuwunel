@@ -29,9 +29,8 @@ pub type Ids<'a> = SmallVec<[&'a str; 1]>;
 /// caller holds; holding it through the commit that queues the event for them
 /// orders that commit wholly before or after an unregister, which deletes the
 /// appservice's rows under the write guard. A failed read is returned, so the caller
-/// queues the event for every one of them or for none. Until the boot-time load
-/// has succeeded the registry may lack registrations, so the call fails then
-/// too.
+/// queues the event for every one of them or for none. Until every registration
+/// has been loaded the registry may lack some, so the call fails then too.
 #[implement(Service)]
 pub(crate) async fn interested<'a>(
 	&self,

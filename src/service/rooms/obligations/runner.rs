@@ -183,7 +183,7 @@ enum Signal {
 	/// A sweep of the parked records finished.
 	Swept,
 
-	/// The appservice registry's boot-time load ended.
+	/// The appservice registry holds every registration.
 	Loaded,
 }
 
@@ -196,9 +196,9 @@ impl From<(Lane, Outcome)> for Signal {
 /// It returns once the hint channel closes. Up to [`DRAINS`] drains run at
 /// once, one per lane, so a lane's records run in key order, and memory is
 /// bounded by the table's limits, never by the backlog. A sweep of the parked
-/// records runs beside the drains, polled on the same task. A successful end
-/// of the appservice registry's load rescans the map, since the appservice
-/// records found before it waited without a hint to come.
+/// records runs beside the drains, polled on the same task. Once the appservice
+/// registry has loaded every registration the map is rescanned, since the
+/// appservice records found before then waited without a hint to come.
 #[implement(Service)]
 #[tracing::instrument(name = "obligations", level = "debug", skip_all)]
 pub(super) async fn run_lanes(&self) {
@@ -236,9 +236,7 @@ pub(super) async fn run_lanes(&self) {
 				.chain(receiver.drain())
 				.for_each(|key| table.hint(key)),
 
-			| Signal::Loaded if self.services.appservice.ready() => table.rescan(),
-
-			| Signal::Loaded => {},
+			| Signal::Loaded => table.rescan(),
 
 			| Signal::Swept => {
 				table.swept();
@@ -303,11 +301,13 @@ async fn rescan_lane(&self, from: &[u8]) -> Result<Option<Lane>> {
 /// sweep's end, or else a hint, in that order.
 ///
 /// The tick, due once a minute, comes first, so a busy worker still sweeps.
-/// The appservice registry's load ends once, and its wait then stays ready, so
-/// it is left out once its end is `load_seen`. Steps come before hints, so a flood of hints cannot stall the
-/// drains; the worker takes the hints waiting behind a step before the step
-/// itself, so no hint waits longer than one step. `None` once the channel
-/// closes.
+/// The appservice registry's load completes once, and its wait then stays
+/// ready, so it is left out once it is `load_seen`. After a failed boot-time
+/// load the wait goes on until a reload completes it.
+///
+/// Steps come before hints, so a flood of hints cannot stall the drains; the
+/// worker takes the hints waiting behind a step before the step itself, so no
+/// hint waits longer than one step. `None` once the channel closes.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn next_signal<Work>(
@@ -324,7 +324,7 @@ where
 	let load = if load_seen {
 		Right(pending())
 	} else {
-		Left(self.services.appservice.loaded())
+		Left(self.services.appservice.completed())
 	};
 
 	let load = pin!(load);
@@ -683,9 +683,9 @@ pub(super) fn runnable(&self, lane: Lane, pdu_id: &RawPduId) -> Option<Effect> {
 
 /// Tests whether an effect's records can run yet.
 ///
-/// An appservice handoff waits for the registry's boot-time load to succeed,
-/// since the registry may lack a registration until then; its records wait
-/// outstanding or parked, holding nothing. Readiness, once come, stays.
+/// An appservice handoff waits until the registry has loaded every
+/// registration; its records wait outstanding or parked, holding nothing.
+/// Readiness, once come, stays.
 #[implement(Service)]
 pub(super) fn ready(&self, effect: Effect) -> bool {
 	match effect {

@@ -8,7 +8,7 @@
 
 use std::sync::atomic::Ordering;
 
-use futures::{TryStreamExt, future::join};
+use futures::{FutureExt, TryStreamExt, future::join};
 use ruma::{
 	RoomId, UserId,
 	api::appservice::{Namespaces, Registration},
@@ -255,6 +255,77 @@ async fn parked_records_waiting_on_a_failed_load_take_no_place_in_the_sweep() ->
 		waiting.iter().map(|&id| (id, 0, 1)).collect_vec(),
 		"which wait still due, unchanged"
 	);
+
+	Ok(())
+}
+
+/// A reload that loads every registration releases what a failed startup load
+/// held.
+///
+/// The waiting record runs then with no hint, and its event is queued for the
+/// registration the reload corrected. A reload that is refused releases
+/// nothing.
+#[tokio::test]
+async fn a_reload_after_a_failed_load_runs_the_waiting_records() -> Result {
+	let broken = json!({
+		"id": "other",
+		"url": "http://senders.test",
+		"as_token": "senders_as_token",
+		"hs_token": "senders_hs_token",
+		"users": [{"regex": "@sent_.*:localhost"}],
+	});
+
+	let config = Figment::new().merge(("appservice.senders", broken));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let appservice = &services.appservice;
+
+	appservice
+		.clone()
+		.worker()
+		.await
+		.expect_err("a registration whose id differs from its table's fails the load");
+
+	let id = normal(SHORT_ROOM_ID, retired(services));
+
+	seed_message(services, room_id!("!sent:localhost"), id, user_id!("@sent_a:localhost"))?;
+
+	let reloads = async {
+		idle(&services.obligations.hooks.reads).await;
+
+		appservice
+			.reload()
+			.await
+			.expect_err("the registration is still broken");
+
+		assert!(!appservice.ready(), "a refused reload completes nothing");
+		assert!(queued(services, id).await?.is_empty(), "the record still waits");
+
+		amend(services, |mut config| {
+			config
+				.appservice
+				.get_mut("senders")
+				.expect("inline appservice")
+				.id = "senders".to_owned();
+
+			config
+		})?;
+
+		appservice.reload().await?;
+
+		let runs = ran(services, 1).await;
+
+		Ok::<_, Error>(runs)
+	};
+
+	let runs = with_worker(services, reloads.boxed()).await?; // size firewall
+
+	assert!(appservice.ready(), "the reload loaded every registration");
+	assert_eq!(runs, [id], "which runs the record, with no hint");
+	assert_eq!(queued(services, id).await?, ["senders"], "queueing its event");
 
 	Ok(())
 }

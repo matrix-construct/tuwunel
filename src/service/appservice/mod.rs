@@ -68,8 +68,11 @@ pub struct Service {
 	#[cfg(unix)]
 	unix_clients: Mutex<BTreeMap<SocketPath, Client>>,
 
-	/// Whether the boot-time load succeeded, set once it ends.
-	loaded: SetOnce<bool>,
+	/// Set once the boot-time load ends, however it ends.
+	loaded: SetOnce<()>,
+
+	/// Set once a load, at startup or by a reload, has taken every registration.
+	complete: SetOnce<()>,
 
 	/// Whether the registry holds a registration with a URL, stored under its
 	/// write guard.
@@ -85,8 +88,8 @@ struct Data {
 /// The registry: each loaded registration by its id.
 ///
 /// While the boot-time load runs, or after it failed, the registry may hold
-/// only some of the registrations; [`Service::ready`] reports whether the load
-/// succeeded.
+/// only some of the registrations; [`Service::ready`] reports whether a load
+/// has taken them all.
 pub type Registrations = BTreeMap<String, RegistrationInfo>;
 
 const KNOWN_SCOPES: [&str; 1] = [IS_JOINED_SCOPE];
@@ -110,6 +113,7 @@ impl crate::Service for Service {
 			#[cfg(unix)]
 			unix_clients: Mutex::default(),
 			loaded: SetOnce::new(),
+			complete: SetOnce::new(),
 			receiving: AtomicBool::new(false),
 			services: args.services.clone(),
 			db: Data {
@@ -120,13 +124,13 @@ impl crate::Service for Service {
 
 	async fn worker(self: Arc<Self>) -> Result {
 		defer! {{
-			self.loaded.set(false).ok();
+			self.loaded.set(()).ok();
 		}}
 
-		let loaded = self.load().await;
+		self.load().await?;
+		self.complete.set(()).ok();
 
-		self.loaded.set(loaded.is_ok()).ok();
-		loaded
+		Ok(())
 	}
 
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
@@ -331,16 +335,25 @@ impl Service {
 	/// will not complete.
 	#[inline]
 	pub async fn loaded(&self) { self.loaded.wait().await; }
-
-	/// Tests whether the boot-time registration load has finished without
-	/// error.
-	///
-	/// Until it has, the registry may lack registrations this start would
-	/// load; after a failed load it lacks them until a later start.
-	#[inline]
-	#[must_use]
-	pub fn ready(&self) -> bool { self.loaded.get().is_some_and(|loaded| *loaded) }
 }
+
+/// Waits until every registration has been loaded.
+///
+/// The boot-time load ends the wait when it succeeds. After it failed, the
+/// wait goes on until a reload succeeds.
+#[implement(Service)]
+#[inline]
+pub async fn completed(&self) { self.complete.wait().await; }
+
+/// Tests whether every registration has been loaded, by the boot-time load
+/// or by a later reload.
+///
+/// Until then the registry may lack registrations the configuration names.
+/// Once true, it stays true.
+#[implement(Service)]
+#[inline]
+#[must_use]
+pub fn ready(&self) -> bool { self.complete.initialized() }
 
 /// Snapshots the registrations `matches` selects, in the registry's order.
 ///
@@ -411,7 +424,8 @@ pub async fn load_appservice(&self, registration: Registration) -> Result {
 /// The new set is built in full before it replaces the live one, so a
 /// refusal returns its error and leaves the previous registrations in
 /// service. A swap drops every memoized room participation, and the queued
-/// traffic of each registration that left the registry.
+/// traffic of each registration that left the registry. After a failed
+/// boot-time load, the first swap also releases the events held until then.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn reload(&self) -> Result {
@@ -422,6 +436,7 @@ pub async fn reload(&self) -> Result {
 	let previous = replace(&mut *registrations, next);
 
 	self.note_receivers(&registrations);
+	self.complete.set(()).ok();
 
 	// Room participation lookups run under a registry read guard, so none
 	// built on a replaced registration outlives this write guard.
@@ -598,7 +613,7 @@ async fn prepare_registration(
 
 /// Tests whether an event appended now may concern a registration.
 ///
-/// Until the boot-time load has succeeded the registry may lack one, so it may;
+/// Until every registration has been loaded the registry may lack one, so it may;
 /// after that, only while some registration has a URL. An event appended while
 /// this is false stages no handoff, so no later registration receives it; a
 /// staged handoff reaches whichever registrations match when the runner reads
