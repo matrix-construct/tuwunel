@@ -1,8 +1,12 @@
 # Protocol Implementation
 
-## [Specification Compliance](compliance/msc.md)
+## [Specification Compliance](compliance/spec.md)
 
-_Todo_
+The [specification page](compliance/spec.md) scores Tuwunel against Matrix
+v1.20. Each API endpoint, event type and section of the specification gets a
+row that says how much of it Tuwunel implements and what is missing. The
+[gaps page](compliance/spec/gaps.md) collects the rows that are partial or
+not implemented.
 
 ## [MSC Implementation Status](compliance/msc.md)
 
