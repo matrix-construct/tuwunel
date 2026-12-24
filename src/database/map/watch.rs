@@ -135,11 +135,12 @@ fn subscribe(&self, key: KeyBuf) -> Receiver<()> {
 	}
 }
 
-/// Notifies subscriptions whose prefixes match a mutated raw key.
+/// Notifies subscriptions whose prefixes match a raw key, written or not.
 ///
 /// Closed subscriptions discovered during the ordered prefix walk are removed
 /// in the same critical section. Live subscriptions remain available for later
-/// mutations.
+/// mutations. A caller that mutated nothing may use this only where every
+/// watcher of the map takes a wake as a hint to look again.
 ///
 /// # Panics
 ///
@@ -152,7 +153,7 @@ fn subscribe(&self, key: KeyBuf) -> Receiver<()> {
 		map = self.name(),
 	)
 )]
-pub(crate) fn notify<K>(&self, key: &K)
+pub fn notify<K>(&self, key: &K)
 where
 	K: AsRef<[u8]> + Ord + ?Sized,
 {

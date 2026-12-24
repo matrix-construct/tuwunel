@@ -16,8 +16,11 @@ use std::{
 	pin::{Pin, pin},
 	process::{Command as StdCommand, ExitStatus},
 	slice::from_ref,
-	sync::{Arc, Mutex},
-	task::{Context, Poll, Waker},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicUsize, Ordering},
+	},
+	task::{Context, Poll, Wake, Waker},
 	thread::current as current_thread,
 };
 
@@ -126,6 +129,12 @@ pub(crate) struct Logs {
 	_capture: Guard,
 	_subscriber: DefaultGuard,
 }
+
+/// Counts how often a task polled with it was woken.
+///
+/// `Waker::from` takes it behind an `Arc`.
+#[derive(Default)]
+pub(crate) struct Wakes(AtomicUsize);
 
 /// Describes one v11 state event for `state_event` to sign.
 ///
@@ -1001,6 +1010,17 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>, waker: &Waker) -> Poll<F
 	pin!(unconstrained(future)).poll(&mut Context::from_waker(waker))
 }
 
+impl Wakes {
+	#[inline]
+	pub(crate) fn count(&self) -> usize { self.0.load(Ordering::SeqCst) }
+}
+
+impl Wake for Wakes {
+	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+
+	fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+}
+
 /// Asserts that a future waits while a guard is held, then releases the guard
 /// and awaits the future.
 ///
@@ -1122,24 +1142,14 @@ impl Drop for DatabasePath {
 }
 
 mod tests {
-	use std::{
-		pin::pin,
-		sync::{
-			Arc,
-			atomic::{AtomicUsize, Ordering},
-		},
-		task::{Wake, Waker},
-	};
+	use std::{pin::pin, sync::Arc, task::Waker};
 
 	use tokio::{
 		sync::watch::channel,
 		task::{consume_budget, coop::has_budget_remaining},
 	};
 
-	use super::poll_once;
-
-	#[derive(Default)]
-	struct Wakes(AtomicUsize);
+	use super::{Wakes, poll_once};
 
 	#[tokio::test]
 	async fn poll_once_registers_a_watch_with_the_budget_spent() {
@@ -1156,13 +1166,7 @@ mod tests {
 		assert!(!has_budget_remaining(), "the probe must leave the spent budget spent");
 
 		sender.send_replace(1);
-		assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "the send must wake the probe");
+		assert_eq!(wakes.count(), 1, "the send must wake the probe");
 		assert!(poll_once(changed, &waker).is_ready());
-	}
-
-	impl Wake for Wakes {
-		fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-
-		fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
 	}
 }

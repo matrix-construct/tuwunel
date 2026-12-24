@@ -95,9 +95,6 @@ where
 		);
 	}
 
-	// Every count up to this point is covered by the pass after this call.
-	let typing_since = self.services.globals.current_count();
-
 	// Drive the rooms stream during phase 1 so per-room watchers register
 	// before this fn returns. Stream items are not retained across cursor
 	// advances; the rocksdb slice contract forbids stashing them.
@@ -141,18 +138,12 @@ where
 				.watch_prefix(short_roomid)
 				.boxed(),
 		);
-		// EDUs
+
+		// Also signalled by `wake_room`, for typing, which writes no row.
 		futures.push(
 			self.db
 				.readreceiptid_readreceipt
 				.watch_prefix((room_id, Interfix))
-				.boxed(),
-		);
-
-		futures.push(
-			self.services
-				.typing
-				.wait_for_update(room_id.to_owned(), typing_since)
 				.boxed(),
 		);
 	}
@@ -169,4 +160,18 @@ where
 		futures.next().await;
 		trace!(futures = futures.len(), "watch finished");
 	}
+}
+
+/// Wakes every watch that covers this room.
+///
+/// It serves a change that writes no row, such as typing. Every watch registers
+/// the receipt prefix of each of its rooms, so this signals that prefix. The
+/// caller first drops the lock on what it changed and retires the change's
+/// count, so that a woken sync reads the change rather than past it.
+#[implement(super::Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+pub fn wake_room(&self, room_id: &RoomId) {
+	let prefix = serialize_key((room_id, Interfix)).expect("failed to serialize watch prefix");
+
+	self.db.readreceiptid_readreceipt.notify(&prefix);
 }

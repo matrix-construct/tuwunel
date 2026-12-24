@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use futures::{FutureExt, StreamExt, TryStreamExt, future::try_join, stream::unfold};
+use futures::{FutureExt, TryStreamExt, future::try_join};
 use ruma::{
 	OwnedRoomId, OwnedUserId, RoomId, UserId,
 	api::{
@@ -9,14 +9,11 @@ use ruma::{
 	},
 	events::{EphemeralRoomEvent, typing::TypingEventContent},
 };
-use tokio::sync::{
-	RwLock,
-	broadcast::{self, error::RecvError},
-};
+use tokio::sync::RwLock;
 use tuwunel_core::{
 	Result, Server,
 	debug::INFO_SPAN_LEVEL,
-	debug_info, trace,
+	debug_info,
 	utils::{BoolExt, IterStream, millis_since_unix_epoch},
 };
 
@@ -26,7 +23,6 @@ pub struct Service {
 	server: Arc<Server>,
 	services: Arc<crate::services::OnceServices>,
 	typing: RwLock<BTreeMap<OwnedRoomId, RoomTyping>>,
-	pub typing_update_sender: broadcast::Sender<OwnedRoomId>,
 }
 
 #[derive(Default)]
@@ -44,7 +40,6 @@ impl crate::Service for Service {
 			server: args.server.clone(),
 			services: args.services.clone(),
 			typing: RwLock::new(BTreeMap::new()),
-			typing_update_sender: broadcast::channel(100).0,
 		}))
 	}
 
@@ -79,13 +74,7 @@ impl Service {
 		drop(typing);
 		drop(count);
 
-		if self
-			.typing_update_sender
-			.send(room_id.to_owned())
-			.is_err()
-		{
-			trace!("receiver found what it was looking for and is no longer interested");
-		}
+		self.services.sync.wake_room(room_id);
 
 		// update appservices
 		let appservice_send = self.appservice_send(room_id);
@@ -128,13 +117,7 @@ impl Service {
 		drop(typing);
 		drop(count);
 
-		if self
-			.typing_update_sender
-			.send(room_id.to_owned())
-			.is_err()
-		{
-			trace!("receiver found what it was looking for and is no longer interested");
-		}
+		self.services.sync.wake_room(room_id);
 
 		// update appservices
 		let appservice_send = self.appservice_send(room_id);
@@ -150,52 +133,6 @@ impl Service {
 		try_join(appservice_send, federation_send)
 			.await
 			.map(|_| ())
-	}
-
-	/// Returns a future that resolves on the next typing update in this room.
-	///
-	/// The receiver subscribes before this returns, so the update is seen however
-	/// late the future is first polled. A lagged receiver has lost the messages it
-	/// would have matched, so it asks the room instead. Callers pass a retired
-	/// count as `since` and run `wait_pending` after registering, so an update at
-	/// or below it needs no wake.
-	pub fn wait_for_update(
-		&self,
-		room_id: OwnedRoomId,
-		since: u64,
-	) -> impl Future<Output = ()> + Send + '_ {
-		let receiver = self.typing_update_sender.subscribe();
-
-		// Not an `async fn`, which would defer the subscribe to the first poll.
-		// The block owns `room_id`: `any` rejects an async closure owning it.
-		async move {
-			unfold(receiver, async |mut receiver| Some((receiver.recv().await, receiver)))
-				.any(async |update| match update {
-					| Ok(next) => next == room_id,
-					| Err(RecvError::Lagged(_)) => self.lag_wakes(&room_id, since).await,
-					| Err(RecvError::Closed) => true,
-				})
-				.await;
-		}
-	}
-
-	/// Returns whether a receiver that lagged should wake for this room.
-	///
-	/// It should for an update past `since`, and for a typist past their timeout,
-	/// whom only a pass removes. This reads and leaves the removal to that pass: a
-	/// sibling's wake can drop the watcher at any await, and expiry removes typists
-	/// before it tells federation, so a drop there would lose the stop for good.
-	async fn lag_wakes(&self, room_id: &RoomId, since: u64) -> bool {
-		let now = millis_since_unix_epoch();
-
-		self.typing
-			.read()
-			.map(|typing| {
-				typing
-					.get(room_id)
-					.is_some_and(|room| room.update > since || room.has_expired(now))
-			})
-			.await
 	}
 
 	/// Makes sure that typing events with old timestamps get removed.
@@ -244,13 +181,7 @@ impl Service {
 			debug_info!("typing timeout {user:?} in {room_id:?}");
 		}
 
-		if self
-			.typing_update_sender
-			.send(room_id.to_owned())
-			.is_err()
-		{
-			trace!("receiver found what it was looking for and is no longer interested");
-		}
+		self.services.sync.wake_room(room_id);
 
 		// update appservices
 		let appservice_send = self.appservice_send(room_id);

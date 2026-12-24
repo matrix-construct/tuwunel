@@ -27,7 +27,7 @@ use super::{
 };
 use crate::test_utils::{create_devices, fixture};
 
-mod typing_lag;
+mod typing_wake;
 
 type Filters<'a> = (Option<&'a UserId>, Option<&'a DeviceId>, Option<&'a str>);
 
