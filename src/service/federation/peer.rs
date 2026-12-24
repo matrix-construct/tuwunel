@@ -196,7 +196,8 @@ pub async fn note_peer_alive(&self, server: &ServerName) -> bool {
 ///
 /// A deadline still running stays, since reachability says nothing of when the
 /// peer asked to be retried. Only rows read are removed, so a peer with none
-/// writes nothing.
+/// writes nothing. Removal by key also deletes a failure or deadline written
+/// since the read, which can end a deadline less than one bucket early.
 #[implement(super::Service)]
 async fn clear_failures(&self, server: &ServerName) -> bool {
 	let now = now_secs();
@@ -273,9 +274,12 @@ pub fn record_failure(&self, server: &ServerName, classification: Classification
 ///
 /// The deadline is a row of its own, keyed by the first bucket that starts after
 /// it: a failure is written to that bucket only once the deadline has passed,
-/// so no failure write drops a deadline still running. It holds back every
-/// request to the peer until it passes. The peer chose it, so it is clamped to
-/// [`MAX_BACKOFF`] from now.
+/// so no failure write drops a deadline still running. The peer chose it, so it
+/// is clamped to [`MAX_BACKOFF`] from now.
+///
+/// It holds back every request to the peer until it passes. A later write naming
+/// a sooner deadline in the same bucket replaces it, so the peer may be asked
+/// again less than one bucket early.
 #[implement(super::Service)]
 pub fn record_retry_after(&self, server: &ServerName, retry_until: u64) {
 	let now = now_secs();
