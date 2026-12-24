@@ -44,7 +44,7 @@ use super::{
 		TimelineQuery, TimelineWindow, is_departure, load_timeline, own_departure,
 		stand_in_leave, strip_state_unsigned, timeline_prev_batch,
 	},
-	StateAfter, StateChangeParams, missing_room_state,
+	Params, StateAfter, StateChangeParams, missing_room_state,
 	state::calculate_state_changes,
 };
 use crate::{ignored_filter, is_empty_account_data_event, with_membership};
@@ -62,17 +62,6 @@ struct Departure {
 	event: Option<PduEvent>,
 	after: Option<ShortStateHash>,
 	left: Option<ShortStateHash>,
-}
-
-struct LoadParams<'a> {
-	requester: Requester<'a>,
-	room_id: &'a RoomId,
-	since: u64,
-	horizon: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &'a FilterDefinition,
-	departure: Option<PduEvent>,
 }
 
 struct DepartureParams<'a> {
@@ -101,33 +90,18 @@ struct TimelineParams<'a> {
 	encrypted: bool,
 }
 
-pub(super) fn collect_rooms<'a>(
-	services: &'a Services,
-	requester: Requester<'a>,
-	since: u64,
-	next_batch: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &'a FilterDefinition,
-) -> impl Future<Output = BTreeMap<OwnedRoomId, LeftRoom>> + Send + 'a {
+pub(super) fn collect_rooms(
+	params @ Params { services, requester, filter, .. }: Params<'_>,
+) -> impl Future<Output = BTreeMap<OwnedRoomId, LeftRoom>> + Send + '_ {
 	services
 		.state_cache
 		.rooms_departed(requester.user_id)
 		.ready_filter(|room_id| filter.room.matches(room_id))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(move |room_id| {
-			handle_left_room(
-				services,
-				since,
-				room_id.clone(),
-				requester,
-				next_batch,
-				full_state,
-				state_after,
-				filter,
-			)
-			.map_ok(move |left_room| (room_id, left_room))
-			.ok()
+			handle_left_room(params, room_id.clone())
+				.map_ok(move |left_room| (room_id, left_room))
+				.ok()
 		})
 		.ready_filter_map(|(room_id, left_room)| left_room.map(|left_room| (room_id, left_room)))
 		.collect()
@@ -143,16 +117,18 @@ pub(super) fn collect_rooms<'a>(
 		full = %full_state,
 	),
 )]
-#[expect(clippy::too_many_arguments)]
 async fn handle_left_room(
-	services: &Services,
-	since: u64,
+	params @ Params {
+		services,
+		requester,
+		since,
+		next_batch,
+		full_state,
+		state_after,
+		filter,
+		..
+	}: Params<'_>,
 	ref room_id: OwnedRoomId,
-	requester: Requester<'_>,
-	next_batch: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &FilterDefinition,
 ) -> Result<Option<LeftRoom>> {
 	let sender_user = requester.user_id;
 	let left_count = services
@@ -239,17 +215,7 @@ async fn handle_left_room(
 		.map(PduCount::into_unsigned)
 		.unwrap_or(left_count);
 
-	load_left_room(services, LoadParams {
-		requester,
-		room_id,
-		since,
-		horizon,
-		full_state,
-		state_after,
-		filter,
-		departure,
-	})
-	.await
+	load_left_room(params, room_id, horizon, departure).await
 }
 
 /// Whether the room holds no departure event this sync can send.
@@ -288,17 +254,18 @@ async fn departed_out_of_band(
 	skip_all
 )]
 async fn load_left_room(
-	services: &Services,
-	LoadParams {
+	Params {
+		services,
 		requester,
-		room_id,
 		since,
-		horizon,
 		full_state,
 		state_after,
 		filter,
-		departure,
-	}: LoadParams<'_>,
+		..
+	}: Params<'_>,
+	room_id: &RoomId,
+	horizon: u64,
+	departure: Option<PduEvent>,
 ) -> Result<Option<LeftRoom>> {
 	let sender_user = requester.user_id;
 	let initial = since == 0;

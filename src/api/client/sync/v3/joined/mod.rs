@@ -52,10 +52,10 @@ use super::{
 	super::{
 		TimelineQuery, TimelineWindow, load_timeline, strip_state_unsigned, timeline_prev_batch,
 	},
-	StateAfter, StateChangeParams, StateChanges,
+	Params, StateAfter, StateChangeParams, StateChanges,
 	state::{
-		UserMetadata, UserMetadataParams, calculate_state_changes, gather_room_metadata,
-		gather_user_metadata, typings_event_for_user,
+		UserMetadata, calculate_state_changes, gather_room_metadata, gather_user_metadata,
+		typings_event_for_user,
 	},
 };
 use crate::{ignored_filter, is_empty_account_data_event, with_membership};
@@ -143,16 +143,18 @@ struct FinalizeJoinFlags {
 		room_id = ?room_id,
 	),
 )]
-#[expect(clippy::too_many_arguments)]
 pub(super) async fn load_room(
-	services: &Services,
-	requester: Requester<'_>,
+	params @ Params {
+		services,
+		requester,
+		since,
+		next_batch,
+		full_state,
+		state_after,
+		filter,
+		..
+	}: Params<'_>,
 	ref room_id: OwnedRoomId,
-	since: u64,
-	next_batch: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &FilterDefinition,
 ) -> Result<(JoinedRoom, HashSet<OwnedUserId>, HashSet<OwnedUserId>)> {
 	let initial = since == 0;
 	let window =
@@ -165,6 +167,7 @@ pub(super) async fn load_room(
 		"if timeline events, last_timeline_count must be in the since window."
 	);
 
+	let include_state = timeline_changed || full_state || initial;
 	let RoomMetadata {
 		since_shortstatehash,
 		horizon_shortstatehash,
@@ -174,18 +177,9 @@ pub(super) async fn load_room(
 		joined_since_last_sync,
 		sticky_pdus,
 		now,
-	} = gather_room_metadata(
-		services,
-		requester,
-		room_id,
-		since,
-		next_batch,
-		&window.pdus,
-		window.last_count,
-		timeline_changed || full_state || initial,
-	)
-	.boxed() // size firewall
-	.await?;
+	} = gather_room_metadata(params, room_id, &window, include_state)
+		.boxed() // size firewall
+		.await?;
 
 	// With state hidden the section runs to the window's end, less what is shown.
 	let hides_state =
@@ -200,19 +194,14 @@ pub(super) async fn load_room(
 		last_notification_read,
 		thread_last_reads,
 		last_privateread_update,
-	} = gather_user_metadata(UserMetadataParams {
-		services,
-		sender_user: requester.user_id,
-		sender_device: requester.device_id,
+	} = gather_user_metadata(
+		params,
 		room_id,
-		filter,
-		timeline_pdus: &window.pdus,
-		sticky_pdus: &sticky_pdus,
-		receipt_events: &receipt_events,
-		since,
-		initial,
+		&window,
+		&sticky_pdus,
+		&receipt_events,
 		encrypted_room,
-	})
+	)
 	.boxed() // size firewall
 	.await;
 

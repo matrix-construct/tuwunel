@@ -1,10 +1,16 @@
 use ruma::{
 	OwnedUserId, RoomId,
-	api::client::sync::sync_events::v3::{State as RoomState, StateEvents},
+	api::client::{
+		filter::FilterDefinition,
+		sync::sync_events::v3::{State as RoomState, StateEvents},
+	},
 };
 use tuwunel_core::{Error, debug_error, err};
-use tuwunel_matrix::pdu::PduEvent;
-use tuwunel_service::rooms::{lazy_loading::Witness, short::ShortStateHash};
+use tuwunel_matrix::pdu::{PduEvent, Requester};
+use tuwunel_service::{
+	Services,
+	rooms::{lazy_loading::Witness, short::ShortStateHash},
+};
 
 pub use self::state::calculate_heroes;
 pub(crate) use self::sync_events::sync_events_route;
@@ -16,6 +22,24 @@ mod sync_events;
 
 #[cfg(test)]
 mod tests;
+
+/// Carries one sync pass's inputs to every room it loads.
+///
+/// They are the same for every room; what a loader reads for its own room is
+/// passed beside them.
+#[derive(Clone, Copy)]
+struct Params<'a> {
+	services: &'a Services,
+	requester: Requester<'a>,
+	since: u64,
+
+	/// Tells a sync that named no position from one that named zero.
+	profile_since: Option<u64>,
+	next_batch: u64,
+	full_state: bool,
+	state_after: StateAfter,
+	filter: &'a FilterDefinition,
+}
 
 #[derive(Default)]
 struct StateChanges {

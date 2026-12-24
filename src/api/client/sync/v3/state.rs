@@ -5,8 +5,7 @@ use futures::{
 	future::{join, join3, join4, try_join},
 };
 use ruma::{
-	DeviceId, OwnedEventId, OwnedUserId, RoomId, UserId,
-	api::client::filter::FilterDefinition,
+	OwnedEventId, OwnedUserId, RoomId, UserId,
 	events::{
 		AnySyncEphemeralRoomEvent, StateEventType, SyncEphemeralRoomEvent,
 		TimelineEventType::*,
@@ -28,7 +27,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
-	pdu::{PduCount, PduEvent, Requester},
+	pdu::{PduCount, PduEvent},
 };
 use tuwunel_service::{
 	Services,
@@ -40,8 +39,8 @@ use tuwunel_service::{
 };
 
 use super::{
-	super::{joined_since, load_sticky_events},
-	StateChangeParams, StateChanges,
+	super::{TimelineWindow, joined_since, load_sticky_events},
+	Params, StateChangeParams, StateChanges,
 	joined::RoomMetadata,
 	left::log_horizon_error,
 	missing_room_state,
@@ -54,29 +53,12 @@ pub(super) struct UserMetadata {
 	pub(super) last_privateread_update: u64,
 }
 
-pub(super) struct UserMetadataParams<'a> {
-	pub(super) services: &'a Services,
-	pub(super) sender_user: &'a UserId,
-	pub(super) sender_device: Option<&'a DeviceId>,
-	pub(super) room_id: &'a RoomId,
-	pub(super) filter: &'a FilterDefinition,
-	pub(super) timeline_pdus: &'a [(PduCount, PduEvent)],
-	pub(super) sticky_pdus: &'a [(PduCount, PduEvent)],
-	pub(super) receipt_events: &'a [(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)],
-	pub(super) since: u64,
-	pub(super) initial: bool,
-	pub(super) encrypted_room: Option<bool>,
-}
-
-#[expect(clippy::too_many_arguments)]
 pub(super) async fn gather_room_metadata(
-	services: &Services,
-	requester: Requester<'_>,
+	Params {
+		services, requester, since, next_batch, ..
+	}: Params<'_>,
 	room_id: &RoomId,
-	since: u64,
-	next_batch: u64,
-	timeline_pdus: &[(PduCount, PduEvent)],
-	last_timeline_count: PduCount,
+	window: &TimelineWindow,
 	include_state: bool,
 ) -> Result<RoomMetadata> {
 	let since_shortstatehash = include_state.then_async(|| {
@@ -86,7 +68,8 @@ pub(super) async fn gather_room_metadata(
 			.ok()
 	});
 
-	let horizon_shortstatehash = timeline_pdus
+	let horizon_shortstatehash = window
+		.pdus
 		.first()
 		.map(at!(0))
 		.map_async(|count| {
@@ -111,7 +94,7 @@ pub(super) async fn gather_room_metadata(
 	// MSC4354: a sticky event is a timeline event, so an unchanged timeline holds
 	// none past an initial sync; a fresh join is owed every unexpired one.
 	let now = now_millis();
-	let timeline_changed = last_timeline_count.into_unsigned() > since;
+	let timeline_changed = window.last_count.into_unsigned().gt(&since);
 	let read_sticky = timeline_changed || since == 0;
 	let load_sticky =
 		|since| load_sticky_events(services, requester, room_id, since, next_batch, now);
@@ -168,20 +151,15 @@ pub(super) async fn gather_room_metadata(
 }
 
 pub(super) async fn gather_user_metadata(
-	UserMetadataParams {
-		services,
-		sender_user,
-		sender_device,
-		room_id,
-		filter,
-		timeline_pdus,
-		sticky_pdus,
-		receipt_events,
-		since,
-		initial,
-		encrypted_room,
-	}: UserMetadataParams<'_>,
+	Params { services, requester, since, filter, .. }: Params<'_>,
+	room_id: &RoomId,
+	window: &TimelineWindow,
+	sticky_pdus: &[(PduCount, PduEvent)],
+	receipt_events: &[(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)],
+	encrypted_room: Option<bool>,
 ) -> UserMetadata {
+	let sender_user = requester.user_id;
+	let initial = since == 0;
 	let lazy_load_options =
 		[&filter.room.state.lazy_load_options, &filter.room.timeline.lazy_load_options];
 
@@ -192,7 +170,7 @@ pub(super) async fn gather_user_metadata(
 
 	let lazy_loading_context = &lazy_loading::Context {
 		user_id: sender_user,
-		device_id: sender_device,
+		device_id: requester.device_id,
 		room_id,
 		token: Some(since),
 		options: Some(&filter.room.state.lazy_load_options),
@@ -206,7 +184,8 @@ pub(super) async fn gather_user_metadata(
 	lazy_load_reset.await;
 	let witness = lazy_loading_enabled.then_async(|| {
 		// MSC4354: the senders of sticky events are lazy-loaded as well.
-		let witness: Witness = timeline_pdus
+		let witness: Witness = window
+			.pdus
 			.iter()
 			.chain(sticky_pdus)
 			.map(ref_at!(1))

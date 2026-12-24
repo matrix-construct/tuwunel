@@ -38,12 +38,12 @@ use tuwunel_core::{
 		stream::{BroadbandExt, Tools},
 	},
 };
-use tuwunel_matrix::{Requester, event::Matches};
+use tuwunel_matrix::event::Matches;
 use tuwunel_service::{Services, presence::Ping, users::InviteFilter};
 
 use super::{
 	super::{invite_permitted, profiles::collect as collect_profiles, share_encrypted_room},
-	StateAfter,
+	Params, StateAfter,
 	joined::load_room as load_joined_room,
 	left::collect_rooms as collect_left_rooms,
 	log_future_since,
@@ -52,17 +52,6 @@ use crate::{
 	ClientIp, RumaInline, is_empty_account_data_event,
 	utils::{normalize_profile_fields, sync_deadline},
 };
-
-struct Params<'a> {
-	services: &'a Services,
-	sender_user: &'a UserId,
-	sender_device: Option<&'a DeviceId>,
-	since: Option<u64>,
-	next_batch: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &'a FilterDefinition,
-}
 
 type PresenceUpdates = HashMap<OwnedUserId, PresenceEventContent>;
 
@@ -192,9 +181,9 @@ pub(crate) async fn sync_events_route(
 		if since.is_none_or(|since| since < next_batch) || full_state {
 			let response = build_sync_events(Params {
 				services: &services,
-				sender_user,
-				sender_device,
-				since,
+				requester: body.requester(),
+				since: since.unwrap_or(0),
+				profile_since: since,
 				next_batch,
 				full_state,
 				state_after,
@@ -270,54 +259,31 @@ async fn build_empty_response(
 	level = INFO_SPAN_LEVEL,
 	skip_all,
 	fields(
-		?since,
+		since = ?profile_since,
 		%next_batch,
 		count = ?services.globals.pending_count(),
     )
 )]
 async fn build_sync_events(
-	Params {
+	params @ Params {
 		services,
-		sender_user,
-		sender_device,
+		requester,
 		since,
+		profile_since,
 		next_batch,
-		full_state,
-		state_after,
 		filter,
+		..
 	}: Params<'_>,
 ) -> Result<Response> {
-	let profile_since = since;
-	let since = since.unwrap_or(0);
+	let sender_user = requester.user_id;
+	let sender_device = requester.device_id;
 
 	// MSC4155: a stored invite whose sender the recipient ignores or blocks is
 	// withheld here, and relaxing the configuration re-exposes it.
 	let invite_filter = services.users.invite_filter(sender_user).await;
 
-	let requester = Requester {
-		user_id: sender_user,
-		device_id: sender_device,
-	};
-
-	let joined_rooms = collect_joined_rooms(
-		services,
-		requester,
-		since,
-		next_batch,
-		full_state,
-		state_after,
-		filter,
-	);
-
-	let left_rooms = collect_left_rooms(
-		services,
-		requester,
-		since,
-		next_batch,
-		full_state,
-		state_after,
-		filter,
-	);
+	let joined_rooms = collect_joined_rooms(params);
+	let left_rooms = collect_left_rooms(params);
 
 	let invited_rooms =
 		collect_invited_rooms(services, sender_user, since, next_batch, filter, &invite_filter);
@@ -433,36 +399,21 @@ async fn build_sync_events(
 	})
 }
 
-fn collect_joined_rooms<'a>(
-	services: &'a Services,
-	requester: Requester<'a>,
-	since: u64,
-	next_batch: u64,
-	full_state: bool,
-	state_after: StateAfter,
-	filter: &'a FilterDefinition,
+fn collect_joined_rooms(
+	params @ Params { services, requester, filter, .. }: Params<'_>,
 ) -> impl Future<
 	Output = (BTreeMap<OwnedRoomId, JoinedRoom>, HashSet<OwnedUserId>, HashSet<OwnedUserId>),
 > + Send
-+ 'a {
++ '_ {
 	services
 		.state_cache
 		.rooms_joined(requester.user_id)
 		.ready_filter(|&room_id| filter.room.matches(room_id))
 		.map(ToOwned::to_owned)
 		.broad_filter_map(move |room_id| {
-			load_joined_room(
-				services,
-				requester,
-				room_id.clone(),
-				since,
-				next_batch,
-				full_state,
-				state_after,
-				filter,
-			)
-			.map_ok(move |(joined_room, dlu, jeu)| (room_id, joined_room, dlu, jeu))
-			.ok()
+			load_joined_room(params, room_id.clone())
+				.map_ok(move |(joined_room, dlu, jeu)| (room_id, joined_room, dlu, jeu))
+				.ok()
 		})
 		.ready_fold(
 			(BTreeMap::new(), HashSet::new(), HashSet::new()),
