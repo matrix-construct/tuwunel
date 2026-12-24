@@ -27,7 +27,7 @@
   in the [Spec compliance gaps](#spec-compliance-gaps) section
   only. `1.0` is the spec before `1.1`, when each API carried its
   own version. `next` is merged but in no release yet; the newest
-  release is `1.19`. `none` was merged before `1.1` and has
+  release is `1.20`. `none` was merged before `1.1` and has
   been in no release since.
 
 ## Counts
