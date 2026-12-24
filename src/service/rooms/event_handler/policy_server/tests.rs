@@ -1,7 +1,7 @@
 use http::Response;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, Int, OwnedEventId, OwnedServerName,
-	RoomVersionId, ServerName, UserId,
+	RoomVersionId, ServerName, SigningKeyAlgorithm, UserId,
 	api::{
 		EndpointError, OutgoingResponseExt,
 		client::uiaa::UiaaResponse,
@@ -10,7 +10,7 @@ use ruma::{
 	event_id,
 	events::room::{member::MembershipState, policy::RoomPolicyEventContent},
 	room_id,
-	serde::Base64,
+	serde::{Base64, Raw},
 	server_name, user_id,
 };
 use serde::{Deserialize, Serialize};
@@ -23,13 +23,14 @@ use tuwunel_core::{
 	utils::{result::NotFound, time::now_secs},
 };
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
-use tuwunel_matrix::pdu::{PduEvent, into_outgoing_federation};
+use tuwunel_matrix::pdu::{PduBuilder, PduEvent, into_outgoing_federation};
 
 use super::{
 	FetchOutcome, NoVerdict, OutgoingPolicy, POLICY_REFUSAL_TTL, PolicyCheck, PolicySigState,
-	Removal, check_policy_signature, classify_fetch_error, current_policy_state, folded,
-	inbound_check, insert_policy_signature, is_kick, outbound_signature, relayed, removal,
-	retry_until, settle_signature, signature_outcome, standard_body, standardized, takes_part,
+	Removal, UNSTABLE_POLICY_TYPE, check_policy_signature, classify_fetch_error,
+	current_policy_state, folded, inbound_check, insert_policy_signature, is_kick,
+	outbound_signature, relayed, removal, retry_until, settle_signature, signature_outcome,
+	standard_body, standardized, takes_part,
 };
 use crate::{
 	Services,
@@ -506,6 +507,65 @@ fn a_message_less_error_is_still_a_matrix_error() {
 	assert!(matches!(unknown, FetchOutcome::NoVerdict(NoVerdict::Unavailable)));
 	assert_eq!(retry_until(&standard_body(remote(429, &limited)), 1_000), Some(1_120));
 	assert_eq!(rejection(refused, true), (400, json!({"errcode": "M_FORBIDDEN", "error": ""})));
+}
+
+/// A stable policy event decides alone, whether or not it is valid.
+///
+/// The cases run in one room, so the last unstable event stays in its state while
+/// the stable cases run.
+#[tokio::test]
+async fn a_stable_policy_event_governs_alone() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, alice) = (room_id!("!governed:localhost"), alice());
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, alice, &state_lock).await?;
+
+	let via = "localhost";
+	let (old, new) = (Base64::new(vec![1; 32]), Base64::new(vec![2; 32]));
+	let extra = json!({ "ed25519": new, "ed448": "not base64!", "curve25519": 5 });
+	let (unstable, stable) = (UNSTABLE_POLICY_TYPE, "m.room.policy");
+	let cases = [
+		(unstable, json!({ "via": via, "public_key": old }), Some(&old)),
+		(unstable, json!({ "via": via, "public_keys": { "ed25519": old } }), Some(&old)),
+		(stable, json!({}), None),
+		(stable, json!({ "via": via, "public_key": new }), None),
+		(stable, json!({ "via": via, "public_keys": [new] }), None),
+		(stable, json!({ "via": via, "public_keys": extra }), Some(&new)),
+	];
+
+	for (event_type, content, expected) in cases {
+		let builder = PduBuilder {
+			event_type: event_type.into(),
+			content: Raw::new(&from_value(content.clone())?)?,
+			state_key: Some("".into()),
+			..PduBuilder::default()
+		};
+
+		services
+			.timeline
+			.build_and_append_pdu(builder, alice, room, &state_lock)
+			.await?;
+
+		let policy = services
+			.event_handler
+			.lookup_policy_server(room)
+			.await;
+
+		let key = policy.as_ref().and_then(|policy| {
+			policy
+				.public_keys
+				.get(&SigningKeyAlgorithm::Ed25519)
+		});
+
+		assert_eq!(key, expected, "after {event_type} {content}");
+	}
+
+	Ok(())
 }
 
 #[tokio::test]

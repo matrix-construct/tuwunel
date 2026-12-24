@@ -1,20 +1,27 @@
 # Policy servers
 
-If a room uses a *policy server*, its moderators delegate event signing to
-that server under MSC4284. Its ed25519 signature must be present on every
-non-policy event in the room. Tuwunel adds the signature to
-`event.signatures` and passes it to other servers through federation, which is
-how servers exchange room events. For local sends, Tuwunel asks the
-policy server to sign through `/sign`. For incoming events, it verifies the
-signature and requests a new one if it is missing or invalid.
+A *policy server* is a server that a room's moderators appoint to approve
+what is sent to the room, as described in MSC4284. It approves an *event* (a
+message or any other change in the room) by signing it. Its ed25519
+signature must be present on every non-policy event in the room.
 
-Tuwunel first looks for the room's policy in the `m.room.policy` state
-event. If that event is missing or unusable, Tuwunel checks the older
-`org.matrix.msc4284.policy` state event. Without a usable event of either
-type, Tuwunel applies no policy.
+Tuwunel follows a room's policy server by default, so you do not need to
+configure anything. When your users send an event, Tuwunel asks the policy
+server to sign it through `/sign`. Tuwunel adds the signature to
+`event.signatures`, and the signature travels with the event to other servers
+through federation, which is how Matrix servers exchange events. For incoming
+events, Tuwunel verifies the signature and requests a new one if it is
+missing or invalid.
 
-The selected event's `via` field names the policy server. The policy applies
-only while at least one user from that server has joined the room.
+Tuwunel reads the room's policy from the `m.room.policy` state event, a
+room setting stored as an event. If the room has no such event, Tuwunel
+checks the older `org.matrix.msc4284.policy` state event instead. An
+`m.room.policy` event that is empty, redacted or invalid turns the policy
+off, even when the older event is still there. A room with neither event has
+no policy.
+
+The `via` field of the event in use names the policy server. The policy
+applies only while at least one user from that server has joined the room.
 
 ## Policy server settings
 
@@ -26,7 +33,8 @@ Set these options in your Tuwunel configuration file under
 - `advisory_room_versions`: applies policy servers in room versions where
   the signature is advisory rather than an authorization rule (default
   `true`). This includes version `12` and every earlier version, covering
-  every room version Tuwunel currently supports.
+  every room version Tuwunel currently supports, so `false` turns policy
+  servers off in every room.
 - `fail_open`: lets events through when the policy server gives no verdict
   (default `false`, the behavior the specification requires).
 - `request_timeout`: time limit in seconds (default `30`; legacy key

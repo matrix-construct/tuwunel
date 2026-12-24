@@ -328,11 +328,11 @@ async fn a_state_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId) 
 	Ok(())
 }
 
-/// A change of policy server while the message waits is honoured.
+/// Disabling the policy while a message waits lets it proceed unsigned.
 ///
-/// Redacting the room's policy event leaves room state as it was and brings back
-/// an older policy naming another key, so the message is built again and fails
-/// verification under that key rather than going out.
+/// Redacting the room's policy event leaves room state as it was. The older
+/// unstable event does not take over, so the message is built again and goes out
+/// without the policy server's signature.
 async fn a_policy_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId) -> Result {
 	let other = key_pair("other")?;
 	let public_key: Base64 = Base64::new(other.public_key().to_vec());
@@ -366,17 +366,25 @@ async fn a_policy_change_rebuilds_the_message(h: &Harness<'_>, room_id: &RoomId)
 
 	h.policy.release.notify_one();
 
-	let (status, body) = sent.await?;
+	let sent = sent.await?;
 
 	redacted??;
 
-	assert_eq!(
-		status,
-		StatusCode::SERVICE_UNAVAILABLE,
-		"sent under the redacted policy: {body}"
-	);
+	let event_id = sent_event(sent)?;
+	let asked = h.asked(room_id, &h.bob_id);
+	let stored = h
+		.services
+		.timeline
+		.get_pdu_json(&event_id)
+		.await?;
 
-	assert_eq!(h.asked_count(room_id, &h.bob_id), 2, "the message was not built again");
+	let signed = stored["signatures"]
+		.as_object()
+		.is_some_and(|signatures| signatures.contains_key(h.policy.name.as_str()));
+
+	assert_eq!(asked.len(), 1, "asked under a policy that is off");
+	assert_ne!(event_id, h.event_id(&asked[0])?, "the message was not built again");
+	assert!(!signed, "sent with the signature of a policy that is off");
 
 	Ok(())
 }

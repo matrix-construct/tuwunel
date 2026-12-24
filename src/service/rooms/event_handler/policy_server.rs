@@ -25,7 +25,7 @@ use ruma::{
 	signatures::{to_canonical_json_string_for_signing, verify_canonical_json_bytes},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, value::to_raw_value};
+use serde_json::{Map as JsonObject, Value as JsonValue, value::to_raw_value};
 use tokio::time::timeout;
 use tuwunel_core::{
 	Error, Result, at,
@@ -37,7 +37,7 @@ use tuwunel_core::{
 use tuwunel_database::{Cbor, Deserialized};
 use tuwunel_matrix::{
 	Event,
-	pdu::{check_local_size, into_outgoing_federation},
+	pdu::{PduEvent, check_local_size, into_outgoing_federation},
 	room_version::rules as room_version_rules,
 };
 
@@ -46,10 +46,12 @@ use crate::federation::{Classification, ShouldAttempt, is_local_refusal};
 #[cfg(test)]
 mod tests;
 
-/// MSC4284 unstable state event type. The merged spec stabilised this to
-/// `m.room.policy`, but the reference policy server (and Element's default
-/// deployments as of 2026-05) still write the unstable type with the singular
-/// `public_key` field; reading both keeps the gate live for those rooms.
+/// MSC4284 unstable state event type.
+///
+/// The merged spec stabilised this to `m.room.policy`, but the reference policy
+/// server (and Element's default deployments as of 2026-05) still write the
+/// unstable type with the singular `public_key` field; reading it in a room
+/// without the stable event keeps the gate live there.
 const UNSTABLE_POLICY_TYPE: &str = "org.matrix.msc4284.policy";
 const POLICY_REFUSAL_TTL: Duration = Duration::from_hours(24);
 
@@ -158,33 +160,20 @@ enum PolicySigState {
 	},
 }
 
-/// Lenient deserialiser that accepts either the stable
-/// `public_keys: { ed25519: ... }` shape or the MSC4284 unstable singular
-/// `public_key: <ed25519>` shape, and folds the latter into the former.
+/// Content of an `m.room.policy` event, as far as it is read.
+///
+/// Only the ed25519 key is read, so another algorithm's malformed key does not
+/// turn the policy server off.
 #[derive(Deserialize)]
-struct UnstablePolicyContent {
+struct Content {
 	via: OwnedServerName,
-
-	#[serde(default)]
-	public_keys: BTreeMap<SigningKeyAlgorithm, Base64>,
-
-	#[serde(default)]
-	public_key: Option<Base64>,
+	public_keys: JsonObject<String, JsonValue>,
 }
 
-#[implement(UnstablePolicyContent)]
-fn into_stable(
-	Self { via, mut public_keys, public_key }: Self,
-) -> Option<RoomPolicyEventContent> {
-	if let Some(key) = public_key {
-		public_keys
-			.entry(SigningKeyAlgorithm::Ed25519)
-			.or_insert(key);
-	}
-
-	let ed25519 = public_keys.remove(&SigningKeyAlgorithm::Ed25519)?;
-
-	Some(RoomPolicyEventContent::new(via, ed25519))
+#[derive(Deserialize)]
+struct UnstableContent {
+	via: OwnedServerName,
+	public_key: Base64,
 }
 
 impl PartialEq for OutgoingPolicy {
@@ -235,34 +224,55 @@ fn current_policy_state(
 		.filter(|&PolicySigState::Refused { until_secs }| until_secs > current_secs)
 }
 
-/// Returns the room's policy event content when a policy server is in effect:
-/// state event present (stable `m.room.policy`, falling back to MSC4284's
-/// unstable `org.matrix.msc4284.policy`), parses cleanly under either the
-/// stable `public_keys` map or the unstable singular `public_key` field, and
-/// the `via` server has a joined user in the room. Any failure returns `None`,
-/// signalling "no policy server configured" so the caller skips the gate
-/// entirely.
+/// Returns the room's policy when a policy server is in effect.
+///
+/// A stable `m.room.policy` event governs alone, valid or not, so emptying or
+/// redacting it turns the policy off. MSC4284's unstable event is read only in a
+/// room without a stable one. A policy that does not parse, or whose `via`
+/// server has no joined user in the room, is `None`, and the caller skips the
+/// gate entirely.
 #[implement(super::Service)]
 pub async fn lookup_policy_server(&self, room_id: &RoomId) -> Option<RoomPolicyEventContent> {
 	let read = async |event_type: &StateEventType| {
 		self.services
 			.state_accessor
-			.room_state_get_content::<UnstablePolicyContent>(room_id, event_type, "")
+			.room_state_get(room_id, event_type, "")
 			.await
 			.ok()
-			.and_then(UnstablePolicyContent::into_stable)
 	};
 
-	let content = match read(&StateEventType::RoomPolicy).await {
-		| Some(content) => content,
-		| None => read(&StateEventType::from(UNSTABLE_POLICY_TYPE.to_owned())).await?,
-	};
+	let policy = match read(&StateEventType::RoomPolicy).await {
+		| Some(event) => stable_policy(&event),
+		| None =>
+			read(&UNSTABLE_POLICY_TYPE.to_owned().into())
+				.map(|event| event.as_ref().and_then(unstable_policy))
+				.await,
+	}?;
 
 	self.services
 		.state_cache
-		.server_in_room(&content.via, room_id)
+		.server_in_room(&policy.via, room_id)
 		.await
-		.then_some(content)
+		.then_some(policy)
+}
+
+fn stable_policy(event: &PduEvent) -> Option<RoomPolicyEventContent> {
+	let Content { via, public_keys } = event.get_content().ok()?;
+	let ed25519 = Base64::deserialize(public_keys.get("ed25519")?).ok()?;
+
+	Some(RoomPolicyEventContent::new(via, ed25519))
+}
+
+/// Reads the unstable event, whose key has either the stable shape or the
+/// singular one.
+///
+/// The stable shape wins where an event carries both.
+fn unstable_policy(event: &PduEvent) -> Option<RoomPolicyEventContent> {
+	stable_policy(event).or_else(|| {
+		let UnstableContent { via, public_key } = event.get_content().ok()?;
+
+		Some(RoomPolicyEventContent::new(via, public_key))
+	})
 }
 
 /// MSC4284: ask the room's policy server to sign an outgoing event.
