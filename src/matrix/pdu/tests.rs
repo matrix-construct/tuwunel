@@ -130,6 +130,31 @@ fn deep_unsigned_never_panics() {
 	}
 }
 
+/// No format of an event panics on content outside canonical JSON.
+///
+/// A fraction fails the canonical conversion and deep nesting the parser before
+/// it. Each format serves the event without its content.
+#[test]
+fn unreadable_content_never_panics() {
+	let fraction = json!({ "body": 1.5 });
+
+	for content in [fraction, objects(128).into()] {
+		let content = Content::from_json_string(content.to_string()).expect("valid raw content");
+		let pdu = Pdu { content, ..message_pdu() };
+		let sync: Raw<AnySyncTimelineEvent> = pdu.to_format();
+		let room: Raw<AnyTimelineEvent> = pdu.to_format();
+		let push = pdu.to_push_format();
+
+		for event in [sync.json(), room.json(), push.json()] {
+			let event: serde_json::Value =
+				serde_json::from_str(event.get()).expect("formatted event should be valid JSON");
+
+			assert_eq!(event.get("content"), None);
+			assert_eq!(event["event_id"], "$event:example.com");
+		}
+	}
+}
+
 fn message_pdu_with(unsigned: &serde_json::Value) -> Pdu {
 	let unsigned =
 		Unsigned::from_json_string(unsigned.to_string()).expect("valid raw unsigned object");

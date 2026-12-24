@@ -306,36 +306,12 @@ impl Pdu {
 		Self::from_value(json)
 	}
 
-	/// Deserializes raw JSON through a canonical JSON value.
-	///
-	/// Canonical conversion normalizes integer and object representation before
-	/// the PDU fields are decoded. No room-version format checks are
-	/// performed.
-	///
-	/// # Panics
-	///
-	/// Panics if the raw JSON contains a value outside canonical JSON, such as
-	/// a floating-point value or an integer outside the canonical range.
-	pub fn from_raw_value(json: &RawJsonValue) -> Result<Self> {
-		let json: CanonicalJsonValue = json.into();
-		Self::from_value(json)
-	}
-
 	/// Deserializes a canonical JSON value into a stored PDU.
 	///
 	/// The input must contain the fields required by `Pdu`. No room-version
 	/// format checks are performed before deserialization.
 	pub fn from_value(json: CanonicalJsonValue) -> Result<Self> {
 		serde_json::from_value(json.into()).map_err(Into::into)
-	}
-
-	/// Deserializes raw JSON directly into a stored PDU.
-	///
-	/// This path uses `Pdu`'s Serde representation without first canonicalizing
-	/// the input. Callers that require canonical validation should use a
-	/// checked constructor.
-	pub fn from_raw_json(json: &RawJsonValue) -> Result<Self> {
-		Self::deserialize(json).map_err(Into::into)
 	}
 
 	/// MSC4025: a pruned clone per the redaction rules, carrying no
