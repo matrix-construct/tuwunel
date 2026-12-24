@@ -1,11 +1,11 @@
 #![cfg(test)]
 
-use reqwest::StatusCode;
+use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, implement,
 	itertools::Itertools,
-	ruma::{RoomId, UserId},
+	ruma::{RoomId, UserId, room_id},
 };
 use tuwunel_service::Services;
 
@@ -52,7 +52,8 @@ const MARKER_PATH: &str = "state/org.example.marker/";
 /// before the kick shows the kicked member joined, and one after it reads no
 /// further than the kick. The forgetter, a stranger and a never-member who was
 /// banned are refused, as is the kicked member for the summary and aliases,
-/// which show the room as it is now.
+/// which show the room as it is now. A refused summary reads as an unknown
+/// room's.
 #[test]
 fn departed_member_reads_state_at_departure() -> Result {
 	boot("state-departed-member", [], exercise)
@@ -157,7 +158,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(membership(&kicked_members_at_joined, &kicked_id), Some("join"));
 	assert_eq!(kicked_aliases, StatusCode::FORBIDDEN, "kicked member reads the aliases");
-	assert_eq!(kicked_summary, StatusCode::FORBIDDEN, "kicked member reads the summary");
+	assert_eq!(kicked_summary, StatusCode::NOT_FOUND, "kicked member reads the summary");
 
 	assert_eq!(banned_name["name"], "before", "banned member reads the new name");
 	assert_eq!(banned_marker["body"], "before", "banned member reads the new state");
@@ -177,6 +178,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(owner_summary["name"], "after", "owner's summary: {owner_summary}");
 	assert_eq!(newcomer_summary["membership"], "invite", "{newcomer_summary}");
 
+	hidden_summary(&stranger, &room_id).await?;
+
 	world_readable(&owner, (&kicked, &kicked_id), (&forgetter, &forgetter_id), &stranger).await
 }
 
@@ -194,6 +197,46 @@ async fn set_marker(client: &Client<'_>, room_id: &RoomId, body: &str) -> Result
 #[implement(Client, params = "<'_>")]
 async fn status(&self, path: &str) -> Result<StatusCode> {
 	Ok(self.get_url(&self.url(path)).await?.status())
+}
+
+/// A hidden room's summary answers exactly as an unknown room's.
+///
+/// Neither a stranger nor a caller without an access token learns from the
+/// status or the body that this server knows the room.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn hidden_summary(stranger: &Client<'_>, hidden: &RoomId) -> Result {
+	let unknown = room_id!("!unknown:localhost");
+	let anonymous = |room_id: &RoomId| {
+		let url = stranger.client_url("v1/", &format!("room_summary/{room_id}"));
+
+		stranger
+			.services
+			.client
+			.clients
+			.default
+			.get(url)
+			.send()
+	};
+
+	let hidden_reply = refusal(stranger.summary(hidden).await?).await?;
+	let unknown_reply = refusal(stranger.summary(unknown).await?).await?;
+	let hidden_anonymous = refusal(anonymous(hidden).await?).await?;
+	let unknown_anonymous = refusal(anonymous(unknown).await?).await?;
+
+	assert_eq!(unknown_reply.0, StatusCode::NOT_FOUND, "{unknown_reply:?}");
+	assert_eq!(hidden_reply, unknown_reply, "a stranger can tell the hidden room");
+	assert_eq!(unknown_anonymous.0, StatusCode::NOT_FOUND, "{unknown_anonymous:?}");
+	assert_eq!(hidden_anonymous, unknown_anonymous, "without a token the hidden room shows");
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refusal(response: Response) -> Result<(StatusCode, Value)> {
+	let status = response.status();
+	let body = response.json().await?;
+
+	Ok((status, body))
 }
 
 /// In a world-readable room, only a departed member reads the old state.

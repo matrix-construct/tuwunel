@@ -13,7 +13,7 @@ use ruma::{
 	room::{JoinRuleSummary, RoomSummary},
 };
 use tuwunel_core::{
-	Err, Result, debug_warn, err, trace,
+	Err, Error, Result, debug_warn, err, trace,
 	utils::{
 		BoolExt, FutureBoolExt, IterStream,
 		future::{OptionFutureExt, TryExtExt},
@@ -213,10 +213,7 @@ async fn remote_room_summary_hierarchy_response(
 	}
 
 	if servers.is_empty() {
-		return Err!(Request(NotFound(
-			"Room is unknown to this server and no servers were provided to fetch it over \
-			 federation."
-		)));
+		return Err(not_accessible());
 	}
 
 	let request = get_hierarchy::v1::Request::new(room_id.to_owned());
@@ -256,10 +253,7 @@ async fn remote_room_summary_hierarchy_response(
 		.await;
 
 	let Some((_, response)) = response else {
-		return Err!(Request(NotFound(
-			"Room is unknown to this server and was unable to fetch over federation with the \
-			 provided servers available"
-		)));
+		return Err(not_accessible());
 	};
 
 	let room = response.room;
@@ -277,6 +271,12 @@ async fn remote_room_summary_hierarchy_response(
 	.await
 	.map(|()| room.summary)
 }
+
+/// The one refusal for an unknown room and for one hidden from the caller.
+///
+/// Neither its status nor its text may tell the two apart, since a caller
+/// without access must not learn that the room exists (MSC3266).
+fn not_accessible() -> Error { err!(Request(NotFound("Room not found or not accessible."))) }
 
 async fn user_can_see_summary<'a, I>(
 	services: &Services,
@@ -300,12 +300,7 @@ where
 	}
 
 	let Some(sender_user) = sender_user else {
-		return BoolExt::ok_or_else(world_readable, || {
-			err!(Request(Forbidden(
-				"Room is not world readable or publicly accessible/joinable, authentication is \
-				 required"
-			)))
-		});
+		return BoolExt::ok_or_else(world_readable, not_accessible);
 	};
 
 	// The summary shows the room as it is now, which a former member may not see.
@@ -333,11 +328,5 @@ where
 	// The allowed-room scan trails; any cheaper check can admit first.
 	let can_see = is_invited.or3(user_can_peek, guest_admitted, user_in_allowed_restricted_room);
 
-	BoolExt::ok_or_else(can_see.await, || {
-		err!(Request(Forbidden(
-			"Room is not world readable, not publicly accessible/joinable, restricted room \
-			 conditions not met, and guest access is forbidden. Not allowed to see details of \
-			 this room."
-		)))
-	})
+	BoolExt::ok_or_else(can_see.await, not_accessible)
 }
