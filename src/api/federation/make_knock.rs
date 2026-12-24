@@ -7,10 +7,10 @@ use ruma::{
 	},
 	events::room::member::{MembershipState, RoomMemberEventContent},
 };
-use tuwunel_core::{Err, Error, Result, at, debug_warn};
+use tuwunel_core::{Err, Error, Result, debug_warn};
 use tuwunel_matrix::{pdu::PduBuilder, room_version};
 
-use super::utils::{lock_known_room, require_known_room};
+use super::utils::{lock_known_room, require_known_room, unsigned_template};
 use crate::Ruma;
 
 /// # `GET /_matrix/federation/v1/make_knock/{roomId}/{userId}`
@@ -87,7 +87,7 @@ pub(crate) async fn create_knock_event_template_route(
 			&body.room_id,
 			&state_lock,
 		)
-		.map_ok(at!(1))
+		.map_ok(|(_, event)| unsigned_template(event))
 		.await?;
 
 	drop(state_lock);

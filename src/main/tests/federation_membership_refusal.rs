@@ -18,6 +18,9 @@ use tuwunel_core::{
 			create_join_event::v2::Request as JoinRequest,
 			create_knock_event::v1::Request as KnockRequest,
 			create_leave_event::v2::Request as LeaveRequest,
+			prepare_join_event::v1::Request as MakeJoinRequest,
+			prepare_knock_event::v1::Request as MakeKnockRequest,
+			prepare_leave_event::v1::Request as MakeLeaveRequest,
 		},
 		events::{
 			StateEventContent,
@@ -38,7 +41,7 @@ use tuwunel_service::{
 
 use self::{
 	client::Client,
-	federation::submit,
+	federation::{send, submit},
 	fixture::boot,
 	membership_pdu::{Prepared, prepare},
 	timeline::timelined,
@@ -127,7 +130,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let origin_room = create_room(services, base, token).await?;
 
-	assert_origin_authenticated(services, base, &admin, &origin_room).await
+	assert_origin_authenticated(services, base, &admin, &origin_room).await?;
+
+	let template_room = create_room(services, base, token).await?;
+
+	assert_templates_unsigned(services, base, &admin, &template_room).await
 }
 
 async fn register(services: &Services, localpart: &str) -> Result<OwnedUserId> {
@@ -565,6 +572,48 @@ fn resigned(
 		.hash_and_sign_event(&mut pdu, room_version)?;
 
 	Ok(pdu)
+}
+
+/// A membership template is served without a signature or a content hash on
+/// all three routes.
+///
+/// This server's signature on a restricted join is its authorisation, which
+/// only `send_join` gives.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_templates_unsigned(
+	services: &Services,
+	base: &str,
+	admin: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	let user_id = register(services, "template-user").await?;
+	let ver = vec![services.state.get_room_version(room_id).await?];
+	let mut join = MakeJoinRequest::new(room_id.to_owned(), user_id.clone()); // non_exhaustive
+	let mut knock = MakeKnockRequest::new(room_id.to_owned(), user_id); // non_exhaustive
+	let leave = MakeLeaveRequest::new(room_id.to_owned(), admin.to_owned());
+
+	join.ver.clone_from(&ver);
+	knock.ver = ver;
+
+	assert_unsigned(Route::Join, send(services, base, join).await?)?;
+	assert_unsigned(Route::Leave, send(services, base, leave).await?)?;
+	set_knock_rule(services, admin, room_id).await?;
+	assert_unsigned(Route::Knock, send(services, base, knock).await?)
+}
+
+fn assert_unsigned(route: Route, (status, body): (u16, String)) -> Result {
+	let answer: Value = serde_json::from_str(&body)?;
+	let event = &answer["event"];
+
+	assert_eq!(status, 200, "{route:?}: {body}");
+	assert_eq!(event["type"], "m.room.member", "{route:?}: {body}");
+	assert!(event.get("signatures").is_none(), "{route:?}: the template is signed: {body}");
+	assert!(
+		event.get("hashes").is_none(),
+		"{route:?}: the template has a content hash: {body}"
+	);
+
+	Ok(())
 }
 
 /// Submits the event through the route and asserts a 403 `M_FORBIDDEN`.

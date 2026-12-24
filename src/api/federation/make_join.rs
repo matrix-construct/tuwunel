@@ -14,11 +14,11 @@ use ruma::{
 		},
 	},
 };
-use tuwunel_core::{Err, Error, Result, at, debug_info, utils::IterStream};
+use tuwunel_core::{Err, Error, Result, debug_info, utils::IterStream};
 use tuwunel_matrix::{RoomVersionRules, pdu::PduBuilder, room_version};
 use tuwunel_service::Services;
 
-use super::utils::{lock_known_room, require_known_room};
+use super::utils::{lock_known_room, require_known_room, unsigned_template};
 use crate::RumaInline;
 
 /// # `GET /_matrix/federation/v1/make_join/{roomId}/{userId}`
@@ -112,7 +112,7 @@ pub(crate) async fn create_join_event_template_route(
 			&body.room_id,
 			&state_lock,
 		)
-		.map_ok(at!(1))
+		.map_ok(|(_, event)| unsigned_template(event))
 		.await?;
 
 	drop(state_lock);

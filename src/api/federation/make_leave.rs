@@ -4,10 +4,10 @@ use ruma::{
 	api::federation::membership::prepare_leave_event,
 	events::room::member::{MembershipState, RoomMemberEventContent},
 };
-use tuwunel_core::{Err, Result, at};
+use tuwunel_core::{Err, Result};
 use tuwunel_matrix::pdu::PduBuilder;
 
-use super::utils::{lock_known_room, require_known_room};
+use super::utils::{lock_known_room, require_known_room, unsigned_template};
 use crate::Ruma;
 
 /// # `GET /_matrix/federation/v1/make_leave/{roomId}/{eventId}`
@@ -44,7 +44,7 @@ pub(crate) async fn create_leave_event_template_route(
 			&body.room_id,
 			&state_lock,
 		)
-		.map_ok(at!(1))
+		.map_ok(|(_, event)| unsigned_template(event))
 		.await?;
 
 	drop(state_lock);

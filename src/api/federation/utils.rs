@@ -120,6 +120,17 @@ pub(super) async fn lock_known_room(
 		.ok_or_else(unknown_room)
 }
 
+/// Removes this server's signature and content hash from a membership event it
+/// serves as a template.
+///
+/// The joining server completes the event with its own. This server's signature
+/// on a restricted join is what other servers accept as its authorisation, so
+/// only `send_join` gives it, after checking the join rule itself.
+pub(super) fn unsigned_template(mut event: CanonicalJsonObject) -> CanonicalJsonObject {
+	event.retain(|key, _| !matches!(key.as_str(), "signatures" | "hashes"));
+	event
+}
+
 fn unknown_room() -> Error { err!(Request(NotFound("Room is unknown to this server."))) }
 
 /// Reads the state of a room at an event for a federation response.
