@@ -713,7 +713,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2848 | 🟥 ● | 0/10 | Globally unique event IDs | only legacy GET /event/:eventId; new room-scoped path absent |
 | MSC2846 | 🟥 ● | 0/0 | Decentralizing media through CIDs | open; CID-based MXC URLs not implemented |
 | MSC2845 | 🟥 ◐ | 0/5 | Thirdparty Lookup API for Telephone Numbers | src/api/client/thirdparty.rs returns empty protocols TODO |
-| MSC2836 | 🟥 ● | 0/0 | Threading | advertises org.matrix.msc2836 in /versions but no event_relationships |
+| MSC2836 | 🟥 ● | 0/0 | Threading | no event_relationships endpoint |
 | MSC2828 | 🟥 ◐ | 0/0 | Proposal to restrict allowed user IDs over federation | no extended_user_id_char auth rule restriction |
 | MSC2815 | 🟨 ◐ | 75/75 | Proposal to allow room moderators to view redacted event content | Unstable flag honored; redact PL or admin gates; no UNREDACTED errcodes |
 | MSC2812 | 🟥 ● | 0/0 | Role-based power structures | role-based power proposal still draft; no m.role events |
