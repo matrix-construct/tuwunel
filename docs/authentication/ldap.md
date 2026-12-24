@@ -96,26 +96,31 @@ This is the simplest mode, with three limitations:
 
 | Field | Default | Description |
 |---|---|---|
-| `enable` | `false` | Master switch for LDAP login. Has no effect unless the binary was built with the `ldap` feature (on by default). |
-| `uri` | — | LDAP server URI. `ldap://host:389` for plaintext, `ldaps://host:636` for TLS. |
+| `enable` | `false` | Turns LDAP login on. Has no effect unless the binary was built with the `ldap` feature (on by default). |
+| `uri` | none | LDAP server URI. `ldap://host:389` for plaintext, `ldaps://host:636` for TLS. |
 | `base_dn` | `""` | Subtree under which user searches are rooted. |
-| `bind_dn` | — | DN used for the initial bind. Contains `{username}` for direct-bind mode; otherwise identifies a service account. Omit for anonymous search. |
-| `bind_password_file` | — | Path to a file containing the password for `bind_dn`. Ignored in direct-bind mode (the user's login password is used). |
+| `bind_dn` | none | Distinguished name (DN), the full path of a directory entry, used for the initial bind. Contains `{username}` for direct-bind mode; otherwise identifies a service account. Omit for anonymous search. |
+| `bind_password_file` | none | Path to a file containing the password for `bind_dn`. Ignored in direct-bind mode (the user's login password is used). |
 | `filter` | `"(objectClass=*)"` | LDAP search filter applied during user lookup. Supports `{username}` substitution. |
 | `uid_attribute` | `"uid"` | Attribute that uniquely identifies the user. Returned entries must contain the user's localpart in this attribute. |
 | `admin_base_dn` | `""` | Subtree for the admin search. Falls back to `base_dn` when empty. |
 | `admin_filter` | `""` | Filter that selects administrative users. Empty disables admin synchronization entirely. Supports `{username}` substitution. |
 
-The localpart match is case-insensitive — Tuwunel sends a lowercased version
-of the localpart through `{username}` substitution and accepts an entry if
-either the original or lowercased form appears in `uid_attribute`.
+Tuwunel puts the lowercased localpart (the `alice` in `@alice:example.org`)
+in place of `{username}`. In the search modes, it accepts an entry only if
+`uid_attribute` holds the localpart exactly as typed or its lowercased form. An
+entry stored as `Alice` does not match a login typed as `alice`. Store the names
+in `uid_attribute` in lowercase, because a
+[password confirmation](#password-confirmation) matches only the lowercase form.
 
-Certificate verification for `ldaps://` follows the server-wide
-`allow_invalid_tls_certificates` setting rather than any LDAP-specific option.
-That setting is meant for development and disables verification on every
-outbound TLS connection, the directory connection included, so an unvalidated
-certificate is accepted whenever it is on. Leave it off in production: an LDAP
-simple bind carries the user's password over that connection.
+> [!WARNING]
+> Leave `allow_invalid_tls_certificates` off in production. An LDAP simple bind
+> carries the user's password over the directory connection.
+
+No LDAP-specific option controls certificate verification for `ldaps://`. It
+follows the server-wide `allow_invalid_tls_certificates` setting, which is meant
+for development. When that setting is on, Tuwunel accepts an unvalidated
+certificate on every outbound TLS connection, the directory included.
 
 ## Admin synchronization
 
@@ -149,47 +154,64 @@ manually with `!admin users make-user-admin` and `!admin users revoke-admin`.
 
 ## Account lifecycle
 
-The first time a user successfully authenticates against LDAP, Tuwunel
-auto-creates a local Matrix account for them (the same way Synapse,
-Nextcloud, and Jellyfin behave). The account is registered with origin
-`"ldap"` and a placeholder password value — the local password field is
-never consulted for an LDAP user, so they can only log in by re-authenticating
-against the directory.
+The first time a user signs in successfully through LDAP, Tuwunel creates a
+local Matrix account for them. The account has the origin `"ldap"` and a
+placeholder password value. LDAP login never checks that value, so these users
+sign in with their directory password.
 
-Subsequent logins reuse the existing account and only update admin status
-if `admin_filter` is configured.
+Later logins reuse the account. They update its admin status only if
+`admin_filter` is set.
+
+### Password confirmation
+
+Some actions, such as removing a device, make the client ask for the password
+again. For an account that LDAP created, Tuwunel checks that password against
+the directory the same way it checks a login, in every bind mode. Direct-bind
+mode applies no `filter` at login, so it applies none here either.
+
+An account that had a local password before LDAP is different. The confirmation
+checks its local password and does not contact the directory.
 
 ### Accounts that already existed locally
 
-A directory entry claims any local account sharing its localpart, whatever
-that account's origin. If `alice` registered with a local password before
-LDAP was enabled, and the directory also holds an entry for `alice`, her
-logins are verified by binding against the directory from then on and her
-local password is no longer consulted. An account created through SSO behaves
-the same way.
+> [!WARNING]
+> A directory entry claims any local account with the same localpart, whatever
+> that account's origin. Whoever administers the directory can sign in as any
+> Tuwunel user whose localpart they can add or control.
 
-This is deliberate. A directory configured here is treated as an authority on
-identity, so a successful bind for a localpart establishes that the caller is
-that user. It also means whoever administers the directory can authenticate
-as any Tuwunel user whose localpart they are able to add or control. Where
-directory administrators are not also homeserver administrators, or where
-`filter` is scoped more widely than your homeserver's own user base, narrow
-`filter` before enabling LDAP on a server that already has accounts.
+Say `alice` registered with a local password before you enabled LDAP, and the
+directory also holds an entry for `alice`. From then on, her logins are verified
+by binding against the directory, and login no longer consults her local
+password. An account created through SSO is claimed the same way.
+
+This is deliberate. Tuwunel treats the directory you configure as an authority
+on identity, so a successful bind for a localpart proves that the caller is that
+user. Before you enable LDAP on a server that already has accounts, narrow
+`filter` if either of these is true:
+
+- Your directory administrators are not also homeserver administrators.
+- `filter` matches more people than your homeserver's own users.
+
+Direct-bind mode does not apply `filter`, so it cannot limit who claims an
+account there.
 
 ### Deactivation
 
-Deactivation does not propagate between the two systems in either direction,
-but it is enforced on both sides at login.
+Deactivation does not carry over between the directory and Tuwunel in either
+direction.
 
-Removing or disabling a user in LDAP prevents future logins and does **not**
-deactivate or delete the corresponding Matrix account. Use
-`!admin users deactivate` if you also want to remove access to existing
-sessions and devices.
+Removing or disabling a user in LDAP does **not** deactivate or delete their
+Matrix account, and their existing sessions and devices stay. To remove that
+access, run `!admin users deactivate`.
 
-A Matrix account deactivated with `!admin users deactivate` is refused at
-login even when its directory entry is still present and its password still
-binds successfully. Deactivation also revokes every existing session, so a
-deactivated user cannot keep using tokens issued before it.
+The directory change stops future logins, with one exception. In the search
+modes, an account that had a local password before LDAP can still sign in with
+that password once the search no longer finds its entry. Deactivate that account
+to block it.
+
+A deactivated Matrix account is refused at login, even if its directory entry
+still exists and its password still binds. Deactivation also revokes every
+existing session, so tokens issued before it stop working.
 
 ## Admin commands for testing
 

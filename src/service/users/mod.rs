@@ -839,21 +839,32 @@ impl Service {
 			.await
 	}
 
+	/// Refuses to find a user in the directory, in a build without LDAP.
+	///
+	/// Every call answers that the feature is disabled.
+	#[cfg(not(feature = "ldap"))]
+	#[expect(clippy::unused_async)]
+	pub async fn find_ldap_user(&self, _user_id: &UserId) -> Result<Option<(String, bool)>> {
+		Err!(FeatureDisabled("ldap"))
+	}
+
+	/// Refuses to search the directory, in a build without LDAP.
+	///
+	/// Every call answers that the feature is disabled.
 	#[cfg(not(feature = "ldap"))]
 	#[expect(clippy::unused_async)]
 	pub async fn search_ldap(&self, _user_id: &UserId) -> Result<Vec<(String, bool)>> {
 		Err!(FeatureDisabled("ldap"))
 	}
 
+	/// Refuses to bind to the directory, in a build without LDAP.
+	///
+	/// Every call answers that the feature is disabled.
 	#[cfg(not(feature = "ldap"))]
 	#[expect(clippy::unused_async)]
 	pub async fn auth_ldap(&self, _user_dn: &str, _password: &str) -> Result {
 		Err!(FeatureDisabled("ldap"))
 	}
-
-	#[cfg(not(feature = "ldap"))]
-	#[must_use]
-	pub fn ldap_bind_dn(&self, _localpart: &str) -> Option<String> { None }
 }
 
 /// A user authenticated without a provider.

@@ -413,8 +413,8 @@ async fn verify_password(
 		})
 		.await;
 
-	// Only LDAP-origin accounts fall back to LDAP; others would trigger a
-	// directory-wide search.
+	// Only LDAP-origin accounts fall back to LDAP; others would contact the
+	// directory for nothing.
 	#[cfg(feature = "ldap")]
 	let verified = if verified != Some(true)
 		&& self.services.server.config.ldap.enable
@@ -424,13 +424,12 @@ async fn verify_password(
 			.origin(user_id)
 			.await
 			.is_ok_and(|origin| origin == "ldap")
-		&& let Ok(dns) = self.services.users.search_ldap(user_id).await
-		&& let Some((user_dn, _is_admin)) = dns.first()
+		&& let Ok(Some((user_dn, _is_admin))) = self.services.users.find_ldap_user(user_id).await
 	{
 		let bound = self
 			.services
 			.users
-			.auth_ldap(user_dn, password)
+			.auth_ldap(&user_dn, password)
 			.await
 			.is_ok();
 

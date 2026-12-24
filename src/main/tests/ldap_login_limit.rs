@@ -77,9 +77,17 @@ fn ldap_sign_in_takes_the_login_limits() -> Result {
 #[tracing::instrument(level = "debug", skip(services, directory))]
 async fn direct_bind(services: &Services, base: &str, directory: &Directory) -> Result {
 	let owner = local_user(services, "owner")?;
+	let migrated = local_user(services, "migrated")?;
 	let guessed = local_user(services, "guessed")?;
 
+	// An account that had a local password first signs in with the directory's.
+	services
+		.users
+		.create(&migrated, Some(PASSWORD), None)
+		.await?;
+
 	signs_in_inside_the_burst(services, base, &owner, DIRECTORY_PASSWORD).await?;
+	signs_in_inside_the_burst(services, base, &migrated, DIRECTORY_PASSWORD).await?;
 	limited_past_the_burst(services, base, directory, &guessed).await
 }
 

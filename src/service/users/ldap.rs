@@ -8,7 +8,7 @@ use ldap3::{
 };
 use ruma::UserId;
 use tokio::{fs::read as read_file, task::JoinHandle};
-use tuwunel_core::{Result, debug, defer, err, error, implement, result::LogErr, trace};
+use tuwunel_core::{Err, Result, debug, defer, err, error, implement, result::LogErr, trace};
 
 /// Cap LDAP connection setup so a hung directory cannot pin a login attempt.
 const CONN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -16,6 +16,38 @@ const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap a directory search (in seconds) so a broad filter cannot make one login
 /// scan the whole subtree unbounded.
 const SEARCH_TIMELIMIT: i32 = 10;
+
+/// Finds the DN a user binds as, and whether the directory calls the user an
+/// admin.
+///
+/// A `{username}` template in `bind_dn` gives the DN without a search, and the
+/// admin flag is then always false. Otherwise the directory is searched: nobody
+/// by the name is `None`, and more than one match is an error.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	)
+)]
+pub async fn find_ldap_user(&self, user_id: &UserId) -> Result<Option<(String, bool)>> {
+	if let Some(user_dn) = self.ldap_bind_dn(user_id.localpart()) {
+		return Ok(Some((user_dn, false)));
+	}
+
+	debug!("Searching user in LDAP");
+
+	let dns = self.search_ldap(user_id).await?;
+
+	if dns.len() >= 2 {
+		return Err!(Ldap("LDAP search returned two or more results"));
+	}
+
+	let entry = dns.into_iter().next();
+
+	Ok(entry)
+}
 
 /// Performs a LDAP search for the given user.
 ///
@@ -201,12 +233,12 @@ async fn ldap_connect(&self, principal: &str) -> Result<(JoinHandle<()>, Ldap)> 
 	Ok((driver, ldap))
 }
 
-/// Builds the user bind DN by substituting the escaped localpart into the
-/// configured `bind_dn` template, or `None` when no `{username}` template is
-/// set.
+/// Builds a user's bind DN from the configured `bind_dn` template.
+///
+/// The localpart is lowercased, escaped and put in place of `{username}`. It
+/// is `None` when `bind_dn` lacks the variable.
 #[implement(super::Service)]
-#[must_use]
-pub fn ldap_bind_dn(&self, localpart: &str) -> Option<String> {
+fn ldap_bind_dn(&self, localpart: &str) -> Option<String> {
 	self.services
 		.server
 		.config
@@ -214,5 +246,5 @@ pub fn ldap_bind_dn(&self, localpart: &str) -> Option<String> {
 		.bind_dn
 		.as_ref()
 		.filter(|template| template.contains("{username}"))
-		.map(|template| template.replace("{username}", &dn_escape(localpart)))
+		.map(|template| template.replace("{username}", &dn_escape(localpart.to_lowercase())))
 }

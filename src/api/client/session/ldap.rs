@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use ruma::{OwnedUserId, UserId};
-use tuwunel_core::{Err, Result, debug};
+use tuwunel_core::Result;
 use tuwunel_service::{Services, users::Register};
 
 use super::password::password_login_reserved;
@@ -26,26 +26,8 @@ pub(super) async fn ldap_login(
 		.login_ratelimit
 		.reserve_login_attempt(user_id, client)?;
 
-	let bind_dn = services
-		.users
-		.ldap_bind_dn(lowercased_user_id.localpart());
-
-	let (user_dn, is_ldap_admin) = match bind_dn {
-		| Some(user_dn) => (user_dn, false),
-		| None => {
-			debug!("Searching user in LDAP");
-
-			let dns = services.users.search_ldap(user_id).await?;
-			if dns.len() >= 2 {
-				return Err!(Ldap("LDAP search returned two or more results"));
-			}
-
-			let Some((user_dn, is_admin)) = dns.first() else {
-				return password_login_reserved(services, user_id, password, reservation).await;
-			};
-
-			(user_dn.clone(), *is_admin)
-		},
+	let Some((user_dn, is_ldap_admin)) = services.users.find_ldap_user(user_id).await? else {
+		return password_login_reserved(services, user_id, password, reservation).await;
 	};
 
 	let user_id = services
