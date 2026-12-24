@@ -6,6 +6,7 @@ mod invite_filter;
 mod keys;
 mod ldap;
 mod password;
+mod reactivate;
 mod register;
 mod server_user;
 #[cfg(test)]

@@ -12,12 +12,18 @@ use tuwunel_service::{
 };
 
 use self::{
+	admin::refused,
 	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, field, register},
 	fixture::boot,
 };
 
+#[expect(
+	dead_code,
+	reason = "Every command here is expected to be refused."
+)]
+mod admin;
 mod appservice;
 #[path = "appservice_user_join/available.rs"]
 mod available;
@@ -53,7 +59,8 @@ const BRIDGE: Bridge<'static> = Bridge {
 /// It shares the empty password marker with guests, yet with its own access
 /// token it joins a room that forbids guests, and whoami does not call it a
 /// guest. A guest invited to the same room is still refused and still reported
-/// as one.
+/// as one. None of them reads as deactivated to `users reactivate`, and neither
+/// does the appservice's own sender, which has no device.
 #[test]
 fn appservice_users_are_not_guests() -> Result {
 	boot(
@@ -86,6 +93,20 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		services.users.is_deactivated(&bot_id).await?,
 		"the appservice user has no password, like a guest"
 	);
+
+	let sender_id =
+		UserId::parse_with_server_name(BRIDGE.sender_localpart, services.globals.server_name())?;
+
+	for user_id in [&bot_id, &guest_id, &sender_id] {
+		let reactivate = format!("users reactivate {user_id}");
+
+		refused(services, &reactivate, "is not deactivated").await?;
+
+		assert!(
+			services.users.is_deactivated(user_id).await?,
+			"the refused command gives {user_id} no marker"
+		);
+	}
 
 	let room_id = owner
 		.create_room(&json!({

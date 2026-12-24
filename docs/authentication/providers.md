@@ -489,7 +489,8 @@ another provider in a sequence (the first case in the
 Changing `trusted` or `userid_claims` does not move it, and neither does an
 approval. Deactivating the account does not unlink the identity either. Its
 sign-ins are refused with `M_USER_DEACTIVATED`, so a deactivated user cannot
-sign straight back in.
+sign straight back in. `!admin users reactivate` brings the account back with
+its link, so to give the identity another account, move it instead.
 
 #### Move the identity with an approval
 

@@ -22,6 +22,7 @@ mod list_joined_rooms;
 mod list_users;
 mod make_user_admin;
 mod put_room_tag;
+mod reactivate;
 mod redact_event;
 mod redact_recent;
 mod refresh_profile;
@@ -141,6 +142,14 @@ pub(super) enum UserCommand {
 		#[arg(short, long)]
 		/// Also deactivate admin accounts and will assume leave all rooms too
 		force: bool,
+	},
+
+	/// - Reactivate a deactivated user, without a password
+	///
+	/// Devices, rooms, the profile and admin rights that deactivation removed
+	/// do not come back.
+	Reactivate {
+		user_id: String,
 	},
 
 	/// - Show the MSC4025 erasure state of a local user

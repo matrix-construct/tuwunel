@@ -16,8 +16,7 @@ mod maintain;
 ///
 /// A localpart with no local account passes, a password-origin account holding
 /// a real local hash passes, and a sentinel account passes. A deactivated
-/// account is rejected whatever its origin, and resetting its password to the
-/// sentinel reactivates it.
+/// account is rejected whatever its origin, until it is reactivated.
 #[test]
 fn ldap_login_gate_rejects_only_deactivated_accounts() -> Result {
 	maintain("ldap-login-gate", [], exercise)
@@ -58,10 +57,7 @@ async fn exercise(services: &Services) -> Result {
 
 	expect_deactivated(services, &bob).await?;
 
-	services
-		.users
-		.set_password(&bob, Some(PASSWORD_SENTINEL))
-		.await?;
+	services.users.reactivate_account(&bob).await?;
 
 	services.users.check_ldap_login(&bob).await?;
 

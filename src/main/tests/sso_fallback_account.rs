@@ -61,7 +61,7 @@ use tuwunel_service::{
 
 use self::{
 	admin::{accepted, refused},
-	approvals::{associations, linked_elsewhere, vouched_addresses},
+	approvals::{associations, linked_elsewhere, reactivated, vouched_addresses},
 	appservice::{Bridge, register_appservice, register_appservice_with_exclusivity},
 	fixture::boot,
 	jwt::sign,
@@ -114,7 +114,8 @@ static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// strict syntax rejects or another server owns. Last, an admin's approval links
 /// only the first identity it matches. One naming an email address also needs
 /// the provider to vouch for that address. An identity linked to a deactivated
-/// account reaches an approval only once the admin unlinks it.
+/// account reaches an approval only once the admin unlinks it, or its account
+/// again once the admin reactivates that.
 #[test]
 fn sso_fallback_account() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -155,12 +156,13 @@ fn sso_fallback_account() -> Result {
 			.timeout(Duration::from_secs(10))
 			.build()?;
 
-		// One link for four steps: in debug builds each link adds a chain-sized frame.
+		// One link for five steps: in debug builds each link adds a chain-sized frame.
 		let last_steps = || {
 			skipped_usernames(services, base, &client)
 				.and_then(|()| associations(services, base, &client))
 				.and_then(|()| vouched_addresses(services, base, &client))
 				.and_then(|()| linked_elsewhere(services, base, &client))
+				.and_then(|()| reactivated(services, base, &client))
 		};
 
 		let serve = serve_provider(listener, issuer);

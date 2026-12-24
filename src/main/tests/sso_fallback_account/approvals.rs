@@ -289,6 +289,53 @@ pub(super) async fn linked_elsewhere(services: &Services, base: &str, client: &C
 	Ok(())
 }
 
+/// Reactivating a deactivated account brings its linked identity back to it.
+///
+/// Nina's active account is not reactivated. Once it is deactivated and erased,
+/// her sign-in is refused. Reactivated, it keeps the erasure mark, which the
+/// reply names, and her next sign-in reaches it. With the mark cleared, a second
+/// reactivation says nothing of it.
+pub(super) async fn reactivated(services: &Services, base: &str, client: &Client) -> Result {
+	let attempt = || sign_in(client, base, CALLBACK, "nina", "nina");
+	let sign_in_nina = async || {
+		let response = attempt().await?;
+
+		signed_in(services, &response).await
+	};
+
+	let (erase, keep_data) = (true, false);
+	let nina = sign_in_nina().await?;
+	let reactivate = format!("users reactivate {nina}");
+
+	refused(services, &reactivate, "is not deactivated").await?;
+	services
+		.deactivate
+		.full_deactivate(&nina, erase)
+		.await?;
+
+	let error: Value = attempt().await?.json().await?;
+	let erased = replied(services, &reactivate).await?;
+	let marked = services.users.is_erased(&nina).await;
+	let owner = sign_in_nina().await?;
+
+	assert_eq!(error["errcode"], "M_USER_DEACTIVATED");
+	assert!(erased.contains("users unerase"), "the reply names the mark: {erased}");
+	assert!(marked, "reactivating keeps the mark");
+	assert_eq!(owner, nina, "her identity reaches the same account");
+
+	accepted(services, &format!("users unerase {nina}")).await?;
+	services
+		.deactivate
+		.full_deactivate(&nina, keep_data)
+		.await?;
+
+	let unerased = replied(services, &reactivate).await?;
+
+	assert!(!unerased.contains("erase"), "there is no mark to name: {unerased}");
+
+	Ok(())
+}
+
 async fn local_account(services: &Services, localpart: &str) -> Result<OwnedUserId> {
 	let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
 

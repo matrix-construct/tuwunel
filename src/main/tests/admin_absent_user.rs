@@ -32,7 +32,8 @@ const ABSENT: &str = "does not exist on this server";
 /// membership or a power level for whoever registers the name later. Once
 /// every command has been refused, registering the name finds nothing waiting
 /// for it, while an existing account without a password, the server user's,
-/// is still joined to a room admitting guests.
+/// is still joined to a room admitting guests. That account is not a deactivated
+/// one, so it is not reactivated.
 #[test]
 fn user_commands_refuse_an_absent_user() -> Result {
 	let options = ["admin.room.create=true", "registration.grant_admin_to_first_user=false"];
@@ -63,6 +64,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	refused(services, &format!("users force-promote ghost {public_room}"), ABSENT).await?;
 	refused(services, "users reset-password ghost not-a-real-password", ABSENT).await?;
 	refused(services, "users deactivate ghost", ABSENT).await?;
+	refused(services, "users reactivate ghost", ABSENT).await?;
+	refused(services, &format!("users reactivate {server_user}"), "is not deactivated").await?;
 	accepted(services, &format!("users force-join-room {server_user} {public_room}")).await?;
 
 	let ghost_id = UserId::parse_with_server_name("ghost", services.globals.server_name())?;

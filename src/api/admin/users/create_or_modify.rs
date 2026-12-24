@@ -14,7 +14,6 @@ use tuwunel_core::{
 use tuwunel_service::{
 	profile::{ProfileValue, string_field},
 	threepid::canonicalize_email,
-	users::PASSWORD_SENTINEL,
 };
 
 use super::user_details;
@@ -87,21 +86,9 @@ pub(crate) async fn admin_create_or_modify_route(
 				.deactivate
 				.full_deactivate(user_id, false)
 				.await?,
-		| Some(false)
-			if services
-				.users
-				.is_deactivated(user_id)
-				.await
-				.unwrap_or(false) =>
-		{
-			// Reactivation writes a sentinel so a delegated-auth user can sign in again;
-			// a caller supplying a password has already reactivated the account above.
-			if body.password.is_none() {
-				services
-					.users
-					.set_password(user_id, Some(PASSWORD_SENTINEL))
-					.await?;
-			}
+		// A caller supplying a password has already reactivated the account above.
+		| Some(false) if body.password.is_none() => {
+			services.users.reactivate_account(user_id).await?;
 		},
 		| _ => {},
 	}

@@ -98,3 +98,8 @@ trigger deactivation.
 
 If `notices` under `[global.admin.room]` is enabled, Tuwunel posts a notice
 in the admin room before it deactivates the account.
+
+To reactivate an account deactivated this way, send
+`!admin users reactivate <user>` in the admin room. The account comes back
+without a password, and its devices, rooms and profile do not come back. See
+[Users](admin-commands.md#users) for how the user signs in again.

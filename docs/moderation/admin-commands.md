@@ -73,9 +73,22 @@ admin room, or to the room named by `report_room` under `[global.admin]`.
 
 - `!admin users deactivate <user>`: deactivates a local account; by default
   also leaves all rooms. The last active admin cannot be deactivated, by this
-  command or any other route: make another user an admin first.
+  command or any other route. Make another user an admin first.
 - `!admin users deactivate-all`: bulk variant accepting a code block of
   usernames. Admin accounts are skipped unless `--force` is given.
+- `!admin users reactivate <user>`: reactivates a deactivated account, and
+  refuses one that is not deactivated. The account comes back without a
+  password. Devices, rooms, the profile and admin rights that deactivation
+  removed do not come back. To sign in, the user needs a linked identity
+  provider, LDAP, JWT, or a password that you set with
+  `!admin users reset-password <user>`. That command refuses accounts created
+  through LDAP or JWT.
+
+  An account that was also erased (MSC4025) has lost its email addresses and
+  account data, and stays marked as erased. Its messages, new ones included,
+  stay hidden from anyone who was not in the room at the time. To clear the
+  mark, run `!admin users unerase <user>` (see
+  [Erasure](redactions.md#erasure)).
 - `!admin users reject-invites <user>`: rejects all pending invites, with
   an optional reason. Useful when an account has been targeted by an invite
   flood.

@@ -1,7 +1,6 @@
 use axum::extract::State;
 use synapse_admin_api::mas::reactivate_user::{Request, Response};
 use tuwunel_core::Result;
-use tuwunel_service::users::PASSWORD_SENTINEL;
 
 use super::{Mas, existing_user};
 use crate::Ruma;
@@ -16,7 +15,7 @@ pub(crate) async fn reactivate_user_route(
 
 	services
 		.users
-		.set_password(&user_id, Some(PASSWORD_SENTINEL))
+		.reactivate_account(&user_id)
 		.await?;
 
 	Ok(Response::new())
