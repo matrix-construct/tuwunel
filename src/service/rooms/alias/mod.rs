@@ -187,48 +187,8 @@ impl Service {
 		room_id: &RoomId,
 		user_id: &UserId,
 	) -> Result {
-		self.check_alias_local(alias)?;
-
-		if alias == self.services.admin.admin_alias
-			&& user_id != self.services.globals.server_user
-		{
-			return Err!(Request(Forbidden("Only the server user can set this alias")));
-		}
-
-		let left: Option<OwnedRoomId> = self
-			.mapping(alias)
-			.await?
-			.as_ref()
-			.and_then(|mapping| mapping.deserialized().ok());
-
-		let txn = left
-			.as_deref()
-			.filter(|&left| left != room_id)
-			.into_iter()
-			.chain(once(room_id))
-			.try_stream()
-			.try_fold(self.services.db.txn(), |txn, room_id| self.unlist(txn, alias, room_id))
-			.await?;
-
-		// Taken after the reads, so nothing is awaited while the count is held.
-		let count = self.services.globals.next_count();
-
-		let localpart = alias.alias().as_bytes();
-		let key = serialize_key((room_id, *count))?;
-
-		[
-			(&self.db.alias_userid, localpart, user_id.as_bytes()),
-			(&self.db.alias_roomid, localpart, room_id.as_bytes()),
-			(&self.db.aliasid_alias, key.as_slice(), alias.as_bytes()),
-		]
-		.into_iter()
-		.fold(txn, |mut txn, (map, key, val)| {
-			txn.insert_raw(map, key, val);
-			txn
-		})
-		.execute();
-
-		Ok(())
+		self.map_alias(alias, room_id, user_id, Some(user_id))
+			.await
 	}
 
 	/// Removes a local alias on a user's behalf and returns its room.
@@ -495,6 +455,79 @@ impl Service {
 
 		Ok(())
 	}
+}
+
+/// Moves a local alias to a room on a user's behalf, keeping its creator.
+///
+/// `user_id` is who moves the alias, not its new creator: only the server
+/// user may move the admin room's. An alias stored without a creator stays
+/// without one. See [`Service::set_alias_by`] for what the move replaces.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn move_alias_by(
+	&self,
+	alias: &RoomAliasId,
+	room_id: &RoomId,
+	user_id: &UserId,
+) -> Result {
+	self.map_alias(alias, room_id, user_id, None)
+		.await
+}
+
+/// Maps a local alias to a room on behalf of `user_id`.
+///
+/// `creator` is recorded as the alias's creator; without one, whatever creator
+/// is stored stays.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn map_alias(
+	&self,
+	alias: &RoomAliasId,
+	room_id: &RoomId,
+	user_id: &UserId,
+	creator: Option<&UserId>,
+) -> Result {
+	self.check_alias_local(alias)?;
+
+	if alias == self.services.admin.admin_alias && user_id != self.services.globals.server_user {
+		return Err!(Request(Forbidden("Only the server user can set this alias")));
+	}
+
+	let left: Option<OwnedRoomId> = self
+		.mapping(alias)
+		.await?
+		.as_ref()
+		.and_then(|mapping| mapping.deserialized().ok());
+
+	let txn = left
+		.as_deref()
+		.filter(|&left| left != room_id)
+		.into_iter()
+		.chain(once(room_id))
+		.try_stream()
+		.try_fold(self.services.db.txn(), |txn, room_id| self.unlist(txn, alias, room_id))
+		.await?;
+
+	// Taken after the reads, so nothing is awaited while the count is held.
+	let count = self.services.globals.next_count();
+
+	let localpart = alias.alias().as_bytes();
+	let key = serialize_key((room_id, *count))?;
+	let creator = creator.map(|creator| (&self.db.alias_userid, localpart, creator.as_bytes()));
+
+	[
+		(&self.db.alias_roomid, localpart, room_id.as_bytes()),
+		(&self.db.aliasid_alias, key.as_slice(), alias.as_bytes()),
+	]
+	.into_iter()
+	.chain(creator)
+	.fold(txn, |mut txn, (map, key, val)| {
+		txn.insert_raw(map, key, val);
+		txn
+	})
+	.execute();
+
+	Ok(())
 }
 
 /// Queues the removal of every row listing an alias under a room.

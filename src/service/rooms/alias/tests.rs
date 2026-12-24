@@ -429,6 +429,87 @@ async fn an_overwritten_alias_leaves_its_old_room() -> Result {
 	Ok(())
 }
 
+/// An alias moved on another user's behalf keeps its creator, who alone may
+/// still delete it when neither has joined the room.
+///
+/// The move changes the listings as setting the alias does, and an alias stored
+/// without a creator stays without one.
+#[tokio::test]
+async fn a_moved_alias_keeps_its_creator() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let service = &fixture.services.alias;
+	let (moved, room, other, alice) = moving();
+	let unowned = room_alias_id!("#unowned:localhost");
+	let bob = user_id!("@bob:localhost");
+
+	service.set_alias_by(moved, room, alice).await?;
+	service.move_alias_by(moved, other, bob).await?;
+
+	present(service, moved, other, alice).await?;
+	listing(service, room, &[]).await;
+	listing(service, other, &[moved]).await;
+	assert_eq!(rows(service, room).await, 0, "the old room keeps a row");
+	assert_eq!(rows(service, other).await, 1, "the new room lists it once");
+
+	let creator_can = service
+		.user_can_remove_alias(moved, alice)
+		.await?;
+
+	let mover_can = service.user_can_remove_alias(moved, bob).await?;
+
+	assert!(creator_can, "the creator lost the alias");
+	assert!(!mover_can, "whoever moved it gained the alias");
+
+	service.set_alias_by(unowned, room, alice).await?;
+	service.db.alias_userid.remove(unowned.alias());
+	service.move_alias_by(unowned, other, bob).await?;
+
+	let creator = service
+		.who_created_alias(unowned)
+		.await
+		.optional()?;
+
+	assert_eq!(service.resolve_local_alias(unowned).await?, other);
+	assert_eq!(creator, None, "the move gave it a creator");
+
+	Ok(())
+}
+
+/// Only the server user moves the admin room's alias.
+///
+/// A refused move leaves both the room it maps to and its creator as they were.
+#[tokio::test]
+async fn only_the_server_user_moves_the_admin_alias() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let service = &services.alias;
+	let admins = &services.admin.admin_alias;
+	let server_user = &services.globals.server_user;
+	let (_, room, other, alice) = moving();
+
+	service.set_alias(admins, room).await?;
+
+	let error = service
+		.move_alias_by(admins, other, alice)
+		.await
+		.expect_err("a user must not move the admin room's alias");
+
+	assert_eq!(error.kind(), ErrorKind::Forbidden);
+	present(service, admins, room, server_user).await?;
+
+	service
+		.move_alias_by(admins, other, server_user)
+		.await?;
+
+	present(service, admins, other, server_user).await
+}
+
 /// A row left under a room its alias moved from lists nothing there.
 ///
 /// So shutting that room down leaves the alias on the room it maps to.

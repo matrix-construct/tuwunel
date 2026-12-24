@@ -4,7 +4,7 @@
 //! One receiver `c` is asked about each alias a plain user creates and, with
 //! no answer queued, allows it, so each case also checks whether `c` was asked.
 //! Holding one ask orders the race between two creations. An upgrade moves a
-//! room's aliases to its replacement.
+//! room's aliases to its replacement, and each keeps its creator.
 
 #![cfg(test)]
 
@@ -39,7 +39,6 @@ mod fixture;
 #[path = "client/answered.rs"]
 mod answered;
 #[path = "client/membership.rs"]
-#[expect(dead_code)] // Only the self-actions are used.
 mod membership;
 #[path = "client/private_room.rs"]
 mod private_room;
@@ -212,17 +211,22 @@ async fn concurrent_creation(&self) -> Result {
 
 /// Upgrading a room moves its alias, which the old room then no longer lists.
 ///
-/// `c` is never asked about aliases the admin creates, nor about moved ones.
+/// Alice made the alias and still deletes it from outside the new room, though
+/// the admin moved it. `c` is asked about her alias, never about its move.
 #[implement(Harness, params = "<'_>")]
 async fn upgrade(&self) -> Result {
-	let Self { receivers, admin, .. } = self;
+	let Self { receivers, alice, admin, alice_id, .. } = self;
 	let old = admin
 		.create_room(&json!({ "preset": "private_chat", "room_version": "11" }))
 		.await?;
 
+	admin.admit(&old, alice, alice_id).await?;
+
 	let alias = self
-		.accepted_alias(admin, "upgraded", &old)
+		.accepted_alias(alice, "upgraded", &old)
 		.await?;
+
+	self.asked().await?;
 
 	let response = admin
 		.post(&format!("rooms/{old}/upgrade"), &json!({ "new_version": "12" }))
@@ -233,6 +237,14 @@ async fn upgrade(&self) -> Result {
 	assert_eq!(self.resolved(&alias).await?.as_deref(), Some(&*new), "{alias} did not move");
 	assert_eq!(self.listed(&new).await, [&*alias], "the new room does not list {alias}");
 	assert!(self.listed(&old).await.is_empty(), "the old room still lists {alias}");
+
+	let url = alice.url(&format!("directory/room/%23upgraded:{}", alias.server_name()));
+	let response = alice
+		.request(Method::DELETE, &url, &json!({}))
+		.await?;
+
+	answered(response, StatusCode::OK).await?;
+	assert_eq!(self.resolved(&alias).await?, None, "the deleted {alias} resolves");
 
 	receivers.quiet()
 }

@@ -648,7 +648,7 @@ fn promote_creators(
 	content
 }
 
-// Moves any local aliases to the new room
+// Moves any local aliases to the new room, each keeping its creator
 #[implement(RoomUpgradeContext, params = "<'_>")]
 #[tracing::instrument(level = "debug")]
 async fn move_local_aliases(&self) {
@@ -658,8 +658,8 @@ async fn move_local_aliases(&self) {
 		.for_each(async |alias| {
 			self.services
 				.alias
-				.set_alias_by(alias, self.new_room_id, self.creator)
-				.inspect_err(|e| error!(?self, "Failed to add alias: {e}"))
+				.move_alias_by(alias, self.new_room_id, self.creator)
+				.inspect_err(|e| error!(?self, %e, "Failed to move alias"))
 				.await
 				.ok();
 		})
