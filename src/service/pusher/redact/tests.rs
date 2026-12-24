@@ -1,24 +1,22 @@
-use std::{fmt::Debug, iter::once, sync::Arc};
+use std::{fmt::Debug, sync::Arc};
 
 use ruma::{
 	EventId, RoomId, UserId, event_id,
+	events::receipt::ReceiptThread,
 	push::{Action, HighlightTweakValue, Tweak},
 	room_id, user_id,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_database::{Deserialized, Json, Map};
-use tuwunel_matrix::pdu::{Count, PduId, RawPduId};
 
-use super::{Redacted, Refund, Replies, Scope};
+use super::Refund;
 use crate::{
-	Services,
-	pusher::{Data, Notified, Service},
+	pusher::{Data, Notified, Reset, Service, notification::UNTHREADED},
 	test_utils::fixture,
 };
 
-const SHORTROOMID: u64 = 1;
+type Redacted<'a> = (u64, Option<&'a EventId>);
 
 /// Redacting an unread thread reply lowers the thread count once.
 ///
@@ -46,81 +44,13 @@ async fn redaction_uncounts_an_unread_thread_reply_once() -> Result {
 	notify(notified, user, 10, &[Action::Notify]);
 	notify(notified, user, 20, &[Action::Notify]);
 
-	for (count, expected) in [(20, 1), (20, 1), (10, 1)] {
-		refund_one(&fixture.services, user, redacted(room_id, count, Some(root)), None).await;
-
-		assert_eq!(stored(notifications, thread).await?, expected, "after {count}");
-	}
+	assert_refunds(pusher, thread, &[(20, 1), (20, 1), (10, 1)]).await?;
 
 	for count in [10_u64, 20] {
 		assert!(notified.qry(&(user, count)).await.is_err(), "record {count} kept");
 	}
 
 	Ok(())
-}
-
-/// Refunds one member as a redaction does: prepared before its locks and
-/// staged under them.
-///
-/// `redaction_count` is the redaction's position when push counted it in the
-/// thread.
-async fn refund_one(
-	services: &Services,
-	user: &UserId,
-	redacted: Redacted<'_>,
-	redaction_count: Option<u64>,
-) {
-	let pusher = &services.pusher;
-	let root = pusher
-		.thread_root_count(redacted.thread_root)
-		.await;
-
-	let refund = prepare_one(pusher, user, Redacted { root, ..redacted }).await;
-
-	stage_one(pusher, &refund, redaction_count).await;
-}
-
-/// Prepares one member's refund of `redacted`, reading as `prepare_refund`
-/// does.
-///
-/// When the member has no record, this helper still returns a refund, unlike
-/// `prepare_refund`. Its candidate list is empty, so staging it writes nothing.
-async fn prepare_one(pusher: &Service, user: &UserId, redacted: Redacted<'_>) -> Refund {
-	let candidates = pusher
-		.candidate(user.to_owned(), redacted)
-		.await
-		.into_iter()
-		.collect();
-
-	Refund {
-		room_id: redacted.room_id.to_owned(),
-		shortroomid: redacted.shortroomid,
-		count: redacted.count,
-		thread_root: redacted.thread_root.map(ToOwned::to_owned),
-		root: redacted.root,
-		candidates,
-	}
-}
-
-/// Stages and commits a refund under the counter locks it names.
-///
-/// `redaction_count` is the redaction's position when push counted it in the
-/// thread.
-async fn stage_one(pusher: &Service, refund: &Refund, redaction_count: Option<u64>) {
-	let counters = pusher
-		.lock_counter_classes(refund.notified(), refund.highlighted())
-		.await;
-
-	let scope = Scope {
-		counters: &counters,
-		redacted: refund.redacted(),
-		redaction_count,
-	};
-
-	pusher
-		.stage_candidates(pusher.db.db.txn(), scope, refund)
-		.await
-		.execute();
 }
 
 /// A room event past the room's stamp comes off both room counters.
@@ -153,8 +83,8 @@ async fn redaction_uncounts_room_counts_past_the_room_stamp() -> Result {
 	notify(notified, user, 20, &[Action::Notify, highlight]);
 	notify(notified, user, 30, &[Action::Notify]);
 
-	for redaction in [redacted(room_id, 20, None), redacted(room_id, 30, Some(root))] {
-		refund_one(&fixture.services, user, redaction, None).await;
+	for redacted in [(20, None), (30, Some(root))] {
+		refund_one(pusher, user, room_id, redacted).await;
 	}
 
 	assert_eq!(stored(notifications, room).await?, 0);
@@ -164,189 +94,23 @@ async fn redaction_uncounts_room_counts_past_the_room_stamp() -> Result {
 	Ok(())
 }
 
-/// A thread reply behind a main-timeline receipt is judged by later replies.
-///
-/// An unthreaded receipt at 25 cleared the thread and deleted its stamp,
-/// and a main-timeline receipt at 40 then moved the room stamp past the
-/// replies. The cleared reply at 20 stays out of the count, which the two
-/// later notifying replies account for, and each of those comes off in
-/// turn. A reply that only highlighted, a notifying reaction to the root,
-/// and a notifying event outside the thread are not counted.
-#[tokio::test]
-async fn redaction_behind_a_main_receipt_counts_later_replies() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let pusher = &services.pusher;
-	let Data {
-		useridcount_notification: notified,
-		userroomid_notificationcount: notifications,
-		roomuserid_lastnotificationread: last_reads,
-		..
-	} = &pusher.db;
-
-	let (user, room_id, root) = ids();
-	let thread = (user, room_id, root);
-	let root_count = 10;
-	let (notifies, highlights) =
-		([Action::Notify], [Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes))]);
-
-	let relations = [
-		(20, event_id!("$first:localhost"), "m.thread", &notifies),
-		(30, event_id!("$second:localhost"), "m.thread", &notifies),
-		(35, event_id!("$third:localhost"), "m.thread", &notifies),
-		(36, event_id!("$reaction:localhost"), "m.annotation", &notifies),
-		(37, event_id!("$mention:localhost"), "m.thread", &highlights),
-	];
-
-	let text = json!({ "msgtype": "m.text", "body": "root" });
-	store_pdu(services, room_id, root_count, root, &text);
-
-	for (count, event_id, rel_type, actions) in relations {
-		store_reply(services, (root, root_count), (event_id, count), rel_type, actions);
-	}
-
-	notify(notified, user, 45, &[Action::Notify]);
-	notifications.put(thread, 2_u64);
-	last_reads.put((room_id, user), 40_u64);
-
-	for (count, expected) in [(20, 2), (30, 1), (35, 0)] {
-		refund_one(&fixture.services, user, redacted(room_id, count, Some(root)), None).await;
-
-		assert_eq!(stored(notifications, thread).await?, expected, "after {count}");
-	}
-
-	Ok(())
-}
-
-/// A reply walk cut short by the row budget keeps the count it could not settle.
-///
-/// With a three-row budget, a highlighted reply followed by four or by
-/// exactly three notifying but unhighlighted replies keeps its highlight,
-/// since the rows read reach no verdict. Two later replies clear the
-/// highlight, and a redaction that also replies in the thread leaves that
-/// outcome unchanged, because its own row spends none of the budget. A
-/// redaction whose own reply raised the highlight is a later reply that
-/// raised it, so the highlight it may account for stays.
-#[tokio::test]
-async fn redaction_keeps_a_count_the_reply_budget_cannot_settle() -> Result {
-	let config = Figment::new().merge(("rooms.redaction.thread_latest_reply_search_limit", 3));
-
-	let Some(fixture) = fixture(config).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let pusher = &services.pusher;
-	let Data {
-		userroomid_highlightcount: highlights,
-		roomuserid_lastnotificationread: last_reads,
-		..
-	} = &pusher.db;
-
-	let (user, room_id, long_root) = ids();
-	let exact_root = event_id!("$exact:localhost");
-	let short_root = event_id!("$short:localhost");
-	let notifies = [Action::Notify];
-	let highlight =
-		[Action::Notify, Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes))];
-
-	// (root, root count, highlighted reply, later replies, highlights left)
-	let text = json!({ "msgtype": "m.text", "body": "root" });
-	let threads = [
-		(long_root, 10, 20, [30, 31, 32, 33].as_slice(), 1),
-		(exact_root, 50, 60, [70, 71, 72].as_slice(), 1),
-		(short_root, 80, 90, [100, 101].as_slice(), 0),
-	];
-
-	for (root, root_count, highlighted, later, _) in threads {
-		store_pdu(services, room_id, root_count, root, &text);
-		highlights.put((user, room_id, root), 1_u64);
-
-		let later = later
-			.iter()
-			.map(|&count| (count, notifies.as_slice()));
-
-		for (count, actions) in once((highlighted, highlight.as_slice())).chain(later) {
-			let event_id = EventId::parse(format!("$reply{count}:localhost")).expect("reply id");
-
-			store_reply(services, (root, root_count), (&event_id, count), "m.thread", actions);
-		}
-	}
-
-	let own_root = event_id!("$own:localhost");
-
-	store_pdu(services, room_id, 110, own_root, &text);
-	highlights.put((user, room_id, own_root), 1_u64);
-
-	for (count, event_id, actions) in [
-		(120, event_id!("$reply120:localhost"), highlight.as_slice()),
-		(130, event_id!("$reply130:localhost"), notifies.as_slice()),
-		(131, event_id!("$reply131:localhost"), notifies.as_slice()),
-	] {
-		store_reply(services, (own_root, 110), (event_id, count), "m.thread", actions);
-	}
-
-	// The redaction's own reply is not yet committed when its refund reads.
-	notify(&pusher.db.useridcount_notification, user, 132, &notifies);
-
-	let raising_root = event_id!("$raising:localhost");
-
-	store_pdu(services, room_id, 160, raising_root, &text);
-	highlights.put((user, room_id, raising_root), 1_u64);
-
-	for (count, event_id, actions) in [
-		(170, event_id!("$reply170:localhost"), highlight.as_slice()),
-		(180, event_id!("$reply180:localhost"), notifies.as_slice()),
-	] {
-		store_reply(services, (raising_root, 160), (event_id, count), "m.thread", actions);
-	}
-
-	notify(&pusher.db.useridcount_notification, user, 182, &highlight);
-
-	last_reads.put((room_id, user), 200_u64);
-
-	for (root, _, highlighted, _, expected) in threads {
-		refund_one(services, user, redacted(room_id, highlighted, Some(root)), None).await;
-
-		let count = stored(highlights, (user, room_id, root)).await?;
-
-		assert_eq!(count, expected, "after {highlighted}");
-	}
-
-	refund_one(services, user, redacted(room_id, 120, Some(own_root)), Some(132)).await;
-
-	let count = stored(highlights, (user, room_id, own_root)).await?;
-
-	assert_eq!(count, 0, "the redaction's own row is read without using the budget");
-
-	refund_one(services, user, redacted(room_id, 170, Some(raising_root)), Some(182)).await;
-
-	let count = stored(highlights, (user, room_id, raising_root)).await?;
-
-	assert_eq!(count, 1, "a redaction whose reply raised the highlight keeps it");
-
-	Ok(())
-}
-
 /// A refund lowering only a highlight counter holds the notification lock too.
 ///
 /// A receipt resets both counters and moves the stamps under the notification
 /// lock, so a member whose record raised only the highlight counter is locked
-/// in the notification class as well, which staging asserts.
+/// in the notification class as well. Staging asserts it.
 #[tokio::test]
 async fn a_highlight_only_refund_holds_the_notification_lock() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
+	let pusher = &fixture.services.pusher;
 	let Data {
 		useridcount_notification: notified,
 		userroomid_highlightcount: highlights,
 		..
-	} = &fixture.services.pusher.db;
+	} = &pusher.db;
 
 	let (user, room_id, _) = ids();
 	let room = (user, room_id);
@@ -354,7 +118,7 @@ async fn a_highlight_only_refund_holds_the_notification_lock() -> Result {
 
 	highlights.put(room, 1_u64);
 	notify(notified, user, 20, &[highlight]);
-	refund_one(&fixture.services, user, redacted(room_id, 20, None), None).await;
+	refund_one(pusher, user, room_id, (20, None)).await;
 
 	assert_eq!(stored(highlights, room).await?, 0, "the highlight refunded");
 	assert!(notified.qry(&(user, 20_u64)).await.is_err(), "its record gone");
@@ -362,21 +126,72 @@ async fn a_highlight_only_refund_holds_the_notification_lock() -> Result {
 	Ok(())
 }
 
-/// A walk read before the counter's lock reaches one past the value it read.
+/// A redacted thread reply comes off the thread's count when it is later than
+/// the thread's last reset.
 ///
-/// An unthreaded receipt at 25 cleared the reply at 20, and the reply at 30
-/// raised the thread's count to one. The walk reads one; the test then raises
-/// the count to two, as the redaction's own increment would under the lock,
-/// and the prefetched walk still settles it: one later reply, fewer than two,
-/// so the count drops.
+/// An unthreaded reset at 25 clears the thread. The main-timeline ones at 40 and
+/// 45 move the room's stamp past later replies without clearing them, one of
+/// them between a refund's preparation and its staging. A reset of the thread
+/// itself at 50 clears it again. A member whose only reset is a main-timeline
+/// one never cleared the thread.
 #[tokio::test]
-async fn redaction_walks_to_one_past_the_count_read_before_its_lock() -> Result {
+async fn a_redacted_thread_reply_is_judged_by_its_threads_last_reset() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
-	let services = &fixture.services;
-	let pusher = &services.pusher;
+	let pusher = &fixture.services.pusher;
+	let Data {
+		useridcount_notification: notified,
+		userroomid_notificationcount: notifications,
+		..
+	} = &pusher.db;
+
+	let (user, room_id, root) = ids();
+	let thread = (user, room_id, root);
+
+	notify_each(notified, user, &[20, 30, 35, 42, 47, 60]);
+
+	reset(pusher, user, room_id, (&ReceiptThread::Unthreaded, 25)).await;
+	notifications.put(thread, 3_u64);
+	reset(pusher, user, room_id, (&ReceiptThread::Main, 40)).await;
+
+	let refund = prepare_one(pusher, user, room_id, (42, Some(root))).await;
+
+	reset(pusher, user, room_id, (&ReceiptThread::Main, 45)).await;
+	stage_one(pusher, &refund).await;
+
+	assert_eq!(stored(notifications, thread).await?, 2, "42, prepared before the last reset");
+
+	assert_refunds(pusher, thread, &[(20, 2), (30, 1), (35, 0)]).await?;
+
+	reset(pusher, user, room_id, (&ReceiptThread::Thread(root.to_owned()), 50)).await;
+	notifications.put(thread, 1_u64);
+
+	assert_refunds(pusher, thread, &[(47, 1), (60, 0)]).await?;
+
+	let other = user_id!("@bob:localhost");
+	let thread = (other, room_id, root);
+
+	notify(notified, other, 30, &[Action::Notify]);
+	notifications.put(thread, 1_u64);
+	reset(pusher, other, room_id, (&ReceiptThread::Main, 40)).await;
+	assert_refunds(pusher, thread, &[(30, 0)]).await
+}
+
+/// A thread reply behind a room stamp of unknown origin stays counted.
+///
+/// Up to v2.1.1 a main-timeline receipt moved the room's stamp and kept nothing
+/// aside, so such a stamp may or may not have cleared the thread. The next
+/// main-timeline reset keeps it as it stands, which changes nothing for the
+/// replies before it. A later reply comes off.
+#[tokio::test]
+async fn a_stamp_from_before_the_kept_row_keeps_older_replies() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let pusher = &fixture.services.pusher;
 	let Data {
 		useridcount_notification: notified,
 		userroomid_notificationcount: notifications,
@@ -386,46 +201,33 @@ async fn redaction_walks_to_one_past_the_count_read_before_its_lock() -> Result 
 
 	let (user, room_id, root) = ids();
 	let thread = (user, room_id, root);
-	let text = json!({ "msgtype": "m.text", "body": "root" });
-	let later = event_id!("$later:localhost");
 
-	store_pdu(services, room_id, 10, root, &text);
-	store_reply(services, (root, 10), (later, 30), "m.thread", &[Action::Notify]);
-	notify(notified, user, 20, &[Action::Notify]);
-	last_reads.put((room_id, user), 25_u64);
-	notifications.put(thread, 1_u64);
-
-	let redacted = Redacted {
-		root: Some(Count::Normal(10)),
-		..redacted(room_id, 20, Some(root))
-	};
-
-	let refund = prepare_one(pusher, user, redacted).await;
+	notify_each(notified, user, &[30, 31, 45]);
 
 	notifications.put(thread, 2_u64);
-	stage_one(pusher, &refund, None).await;
+	last_reads.put((room_id, user), 40_u64);
+	assert_refunds(pusher, thread, &[(30, 2)]).await?;
 
-	assert_eq!(stored(notifications, thread).await?, 1, "the walk settled the higher count");
+	reset(pusher, user, room_id, (&ReceiptThread::Main, 50)).await;
 
-	Ok(())
+	assert_refunds(pusher, thread, &[(31, 2), (45, 1)]).await
 }
 
-/// A thread reply the member has not read past in the room is refunded unwalked.
+/// An unthreaded reset drops the kept stamp, and the room's stamp again dates
+/// the threads' last reset.
 ///
-/// With no room stamp, and then with one behind the reply, no receipt has
-/// cleared the count since the reply, so staging refunds it and preparation
-/// walks none of the later replies. A main-timeline receipt moving the room
-/// stamp past the reply between preparation and staging keeps the count, one
-/// too high. A room stamp that fails to read, or one at the reply, is walked.
+/// Sync's read of the thread stamps leaves the kept one out. A room stamp that
+/// cannot be read leaves a redacted reply counted, and a main-timeline reset does
+/// not copy it aside.
 #[tokio::test]
-async fn an_unread_thread_reply_refunds_without_a_walk() -> Result {
+async fn an_unthreaded_reset_drops_the_kept_row() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
-	let services = &fixture.services;
-	let pusher = &services.pusher;
+	let pusher = &fixture.services.pusher;
 	let Data {
+		useridcount_notification: notified,
 		userroomid_notificationcount: notifications,
 		roomuserid_lastnotificationread: last_reads,
 		..
@@ -433,62 +235,38 @@ async fn an_unread_thread_reply_refunds_without_a_walk() -> Result {
 
 	let (user, room_id, root) = ids();
 	let thread = (user, room_id, root);
-	let text = json!({ "msgtype": "m.text", "body": "root" });
+	let kept = (room_id, user, UNTHREADED);
 
-	store_pdu(services, room_id, 10, root, &text);
+	notify_each(notified, user, &[50, 80]);
+	reset(pusher, user, room_id, (&ReceiptThread::Unthreaded, 25)).await;
+	reset(pusher, user, room_id, (&ReceiptThread::Thread(root.to_owned()), 30)).await;
+	reset(pusher, user, room_id, (&ReceiptThread::Main, 40)).await;
 
-	for (count, event_id) in [
-		(20, event_id!("$reply20:localhost")),
-		(30, event_id!("$reply30:localhost")),
-		(40, event_id!("$reply40:localhost")),
-		(50, event_id!("$reply50:localhost")),
-	] {
-		store_reply(services, (root, 10), (event_id, count), "m.thread", &[Action::Notify]);
-	}
+	let threads = pusher
+		.thread_last_notification_reads(user, room_id)
+		.await;
 
-	notifications.put(thread, 4_u64);
+	assert!(<&EventId>::try_from(UNTHREADED).is_err(), "its key names no thread");
+	assert_eq!(stored(last_reads, kept).await?, 25, "the unthreaded stamp kept");
+	assert!(threads.into_iter().eq([(root.to_owned(), 30)]), "only the thread's stamp read");
 
-	let reply = |count| Redacted {
-		root: Some(Count::Normal(10)),
-		..redacted(room_id, count, Some(root))
-	};
+	reset(pusher, user, room_id, (&ReceiptThread::Unthreaded, 60)).await;
+	notifications.put(thread, 1_u64);
 
-	let prepared = async |count, replies: Replies| {
-		let refund = prepare_one(pusher, user, reply(count)).await;
-		let walks = refund
-			.candidates
-			.iter()
-			.map(|candidate| candidate.notifications);
+	assert!(last_reads.qry(&kept).await.is_missing(), "the kept stamp dropped");
 
-		assert!(walks.eq([Some(replies)]), "{count} not prepared {replies:?}");
-		refund
-	};
-
-	stage_one(pusher, &prepared(20, Replies::Unwalked).await, None).await;
-
-	assert_eq!(stored(notifications, thread).await?, 3, "no room stamp");
-
-	last_reads.put((room_id, user), 25_u64);
-	stage_one(pusher, &prepared(30, Replies::Unwalked).await, None).await;
-
-	assert_eq!(stored(notifications, thread).await?, 2, "a room stamp behind");
-
-	let refund = prepared(40, Replies::Unwalked).await;
-
-	// A main-timeline receipt after preparation moves only the room stamp.
-	last_reads.put((room_id, user), 45_u64);
-	stage_one(pusher, &refund, None).await;
-
-	assert_eq!(stored(notifications, thread).await?, 2, "a room stamp passing it");
+	// The reply at 50 was cleared at 60.
+	assert_refunds(pusher, thread, &[(50, 1)]).await?;
 
 	// A stamp shorter than a count fails to decode, which is not its absence.
 	last_reads.put_raw((room_id, user), [0_u8; 4]);
-	prepared(50, Replies::Raised(0)).await;
+	assert_refunds(pusher, thread, &[(80, 1)]).await?;
+	reset(pusher, user, room_id, (&ReceiptThread::Main, 70)).await;
 
-	last_reads.put((room_id, user), 50_u64);
-	stage_one(pusher, &prepared(50, Replies::Raised(0)).await, None).await;
-
-	assert_eq!(stored(notifications, thread).await?, 1, "a room stamp at it");
+	assert!(
+		last_reads.qry(&kept).await.is_missing(),
+		"nothing kept from an unreadable stamp"
+	);
 
 	Ok(())
 }
@@ -504,7 +282,7 @@ fn ids() -> (&'static UserId, &'static RoomId, &'static EventId) {
 fn notify(notified: &Arc<Map>, user: &UserId, count: u64, actions: &[Action]) {
 	let record = Notified {
 		ts: 0,
-		sroomid: SHORTROOMID,
+		sroomid: 1,
 		tag: None,
 		actions: actions.into(),
 	};
@@ -512,23 +290,74 @@ fn notify(notified: &Arc<Map>, user: &UserId, count: u64, actions: &[Action]) {
 	notified.put((user, count), Json(record));
 }
 
-fn redacted<'a>(
-	room_id: &'a RoomId,
-	count: u64,
-	thread_root: Option<&'a EventId>,
-) -> Redacted<'a> {
-	Redacted {
-		room_id,
-		shortroomid: SHORTROOMID,
-		count,
-		thread_root,
-		root: None,
+/// Refunds each reply of the thread in turn, asserting the thread's count after
+/// each.
+///
+/// Each pair is the reply's count in the timeline and the count left.
+async fn assert_refunds(
+	pusher: &Service,
+	thread @ (user, room_id, root): (&UserId, &RoomId, &EventId),
+	refunds: &[(u64, u64)],
+) -> Result {
+	for &(count, expected) in refunds {
+		refund_one(pusher, user, room_id, (count, Some(root))).await;
+
+		let left = stored(&pusher.db.userroomid_notificationcount, thread).await?;
+
+		assert_eq!(left, expected, "after {count}");
 	}
+
+	Ok(())
+}
+
+/// Refunds one member as a redaction does.
+///
+/// The refund is prepared before its locks and staged under them.
+async fn refund_one(pusher: &Service, user: &UserId, room_id: &RoomId, redacted: Redacted<'_>) {
+	let refund = prepare_one(pusher, user, room_id, redacted).await;
+
+	stage_one(pusher, &refund).await;
+}
+
+/// Prepares one member's refund, reading as `prepare_refund` does.
+///
+/// When the member has no record, this helper still returns a refund, unlike
+/// `prepare_refund`. Its candidate list is empty, so staging it writes nothing.
+async fn prepare_one(
+	pusher: &Service,
+	user: &UserId,
+	room_id: &RoomId,
+	(count, thread_root): Redacted<'_>,
+) -> Refund {
+	let candidates = pusher
+		.candidate(user.to_owned(), count)
+		.await
+		.into_iter()
+		.collect();
+
+	Refund {
+		room_id: room_id.to_owned(),
+		count,
+		thread_root: thread_root.map(ToOwned::to_owned),
+		candidates,
+	}
+}
+
+async fn stage_one(pusher: &Service, refund: &Refund) {
+	let counters = pusher
+		.lock_counter_classes(refund.notified(), refund.highlighted())
+		.await;
+
+	pusher
+		.stage_refund(pusher.db.db.txn(), &counters, refund)
+		.await
+		.execute();
 }
 
 /// A counter's stored value, zero when absent.
 ///
 /// Any other read error fails the test rather than reading as zero.
+#[tracing::instrument(level = "trace", skip_all)]
 async fn stored<K>(counter: &Arc<Map>, key: K) -> Result<u64>
 where
 	K: Serialize + Debug,
@@ -541,54 +370,25 @@ where
 		.map(Option::unwrap_or_default)
 }
 
-/// Store a reply to a root where the relation walk reads it.
-///
-/// The relation row and the user's notification record are written with it.
-fn store_reply(
-	services: &Services,
-	(root, root_count): (&EventId, u64),
-	(event_id, count): (&EventId, u64),
-	rel_type: &str,
-	actions: &[Action],
-) {
-	let (user, room_id, _) = ids();
-	let content = json!({
-		"msgtype": "m.text", "body": "reply",
-		"m.relates_to": { "rel_type": rel_type, "event_id": root },
-	});
-
-	store_pdu(services, room_id, count, event_id, &content);
-	services
-		.pdu_metadata
-		.add_relation(Count::Normal(count), Count::Normal(root_count));
-
-	notify(&services.pusher.db.useridcount_notification, user, count, actions);
+fn notify_each(notified: &Arc<Map>, user: &UserId, counts: &[u64]) {
+	for &count in counts {
+		notify(notified, user, count, &[Action::Notify]);
+	}
 }
 
-/// Store an event where the timeline and the relation walk read it.
-///
-/// Only the event-id and PDU rows are written, as backfill would; the
-/// caller adds any relation.
-fn store_pdu(
-	services: &Services,
+async fn reset(
+	pusher: &Service,
+	user_id: &UserId,
 	room_id: &RoomId,
-	count: u64,
-	event_id: &EventId,
-	content: &Value,
+	(thread, stamp): (&ReceiptThread, u64),
 ) {
-	let pdu_id: RawPduId = PduId {
-		shortroomid: SHORTROOMID,
-		count: Count::Normal(count),
-	}
-	.into();
+	let reset = Reset { user_id, room_id, thread, stamp };
+	let counters = pusher
+		.lock_counters([(room_id.to_owned(), user_id.to_owned())])
+		.await;
 
-	let pdu = json!({
-		"type": "m.room.message", "event_id": event_id, "room_id": room_id,
-		"sender": "@bob:localhost", "origin_server_ts": 1, "depth": 1,
-		"hashes": { "sha256": "hash" }, "prev_events": [], "auth_events": [],
-		"content": content,
-	});
-
-	services.db["eventid_pduid"].insert(event_id.as_bytes(), pdu_id.as_bytes());
-	services.db["pduid_pdu"].raw_put(pdu_id, Json(&pdu));
+	pusher
+		.stage_reset(pusher.db.db.txn(), &counters, reset)
+		.await
+		.execute();
 }

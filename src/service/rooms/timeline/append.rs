@@ -441,7 +441,7 @@ where
 		.await;
 
 	let redaction = self
-		.prepare_redaction(pdu, shortroomid, push.thread_root(), install.joins())
+		.prepare_redaction(pdu, shortroomid, install.joins())
 		.await;
 
 	// Lock before taking the count, so each pair's resets, notifications and
@@ -521,10 +521,9 @@ where
 		| None => txn,
 	};
 
-	let placed = Placed { pdu, pdu_id };
 	let (txn, staging, redacted) = match redaction {
 		| Ok(Some(redaction)) =>
-			self.stage_prepared_redaction(txn, redaction, &counters, staging, placed)
+			self.stage_prepared_redaction(txn, redaction, &counters, staging, pdu)
 				.await,
 		| prepared => (txn, staging, prepared.map(|_| None)),
 	};
@@ -791,14 +790,9 @@ async fn stage_prepared_redaction<'a>(
 	redaction: Redaction,
 	counters: &Counters,
 	mut staging: Staging<'a>,
-	placed: Placed<'_>,
+	reason: &PduEvent,
 ) -> (Txn, Staging<'a>, Result<Option<RawPduId>>) {
-	let context = StagingContext {
-		counters,
-		staging: &mut staging,
-		reason: placed.pdu,
-		placed: Some(placed),
-	};
+	let context = StagingContext { counters, staging: &mut staging, reason };
 
 	let (txn, redacted) = self
 		.stage_redaction(txn, redaction, context)

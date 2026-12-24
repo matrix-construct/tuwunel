@@ -594,14 +594,10 @@ pub struct PolicyServer {
 	group = "true"
 )]
 pub struct Redaction {
-	/// Limits relation rows read by each thread scan during redaction.
+	/// Limits relation rows read to replace a redacted latest thread reply.
 	///
-	/// Replacing a redacted latest thread reply, and correcting each of a
-	/// member's unread counters after a redacted reply, each read at most this
-	/// many rows; missing, malformed, unrelated, and redacted events consume
-	/// the budget before event filtering. When it runs out, the thread summary
-	/// is omitted and the thread's unread count may stay one too high until a
-	/// thread or unthreaded receipt clears it.
+	/// Missing, malformed, unrelated, and redacted events consume the budget
+	/// before event filtering. When it runs out, the thread summary is omitted.
 	///
 	/// reloadable: yes
 	/// default: 1024

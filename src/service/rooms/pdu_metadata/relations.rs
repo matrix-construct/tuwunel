@@ -293,28 +293,12 @@ pub fn try_get_relations_limited<'a>(
 		limit,
 	}: RelationQuery<'a>,
 ) -> impl Stream<Item = Result<(PduCount, Pdu)>> + Send + '_ {
-	self.relation_counts(target, from, dir, limit)
-		.wide_and_then(move |count| self.related_pdu(requester, shortroomid, count))
-		.ready_try_filter_map(Ok)
-}
-
-/// Walks the positions of at most `limit` events related to a target.
-///
-/// `from` is exclusive, and without one the walk starts at the end `dir` leads
-/// away from. A position is yielded whether or not its event is still stored,
-/// so `limit` counts index rows rather than loaded events.
-#[implement(Service)]
-pub fn relation_counts(
-	&self,
-	target: PduCount,
-	from: Option<PduCount>,
-	dir: Direction,
-	limit: usize,
-) -> impl Stream<Item = Result<PduCount>> + Send + '_ {
 	self.relation_keys(target, from, dir)
 		.take(limit)
 		.map_ok(|to_from| u64_from_u8(&to_from[8..16]))
 		.map_ok(PduCount::from_unsigned)
+		.wide_and_then(move |count| self.related_pdu(requester, shortroomid, count))
+		.ready_try_filter_map(Ok)
 }
 
 /// Walks every event related to a target, reading each index key fallibly.

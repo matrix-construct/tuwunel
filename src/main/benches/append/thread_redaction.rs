@@ -8,8 +8,7 @@
 //!
 //! The load redacts the 32 oldest replies in turn, so each target keeps at
 //! least 992 later replies, just under the default budget of a redaction's
-//! thread scans. Each redaction scans those replies for every walker and skips
-//! the scan for the unread members; the thread counts of the walkers and of
+//! latest-reply search. The thread counts of the walkers and of
 //! one unread member must each fall by one per target. Beside each redaction a
 //! reader of its own posts a read receipt for the room's latest event. After
 //! the load the obligation backlog, if the server keeps one, drains; the
@@ -70,7 +69,7 @@ const READERS: usize = 32;
 /// The plain accounts that read the room past every reply before the load.
 ///
 /// Each holds a main-timeline stamp and no thread stamp, so every redaction
-/// walks the thread's later replies for it.
+/// judges its thread count by the kept unthreaded stamp.
 const WALKERS: usize = 32;
 
 /// The index of the plain account whose thread count stands for the unread
@@ -85,8 +84,10 @@ const REPLIES: usize = 1024;
 /// The load redacts the oldest replies, one beside each reader's receipt.
 const TARGETS: usize = READERS;
 
-/// Every target keeps at least this many later replies, just under the
-/// default budget of each thread scan a redaction runs.
+/// Every target keeps at least this many later replies.
+///
+/// It is just under the default budget of a redaction's latest-reply search, so
+/// that search never runs out.
 const FEWEST_LATER: usize = REPLIES - TARGETS;
 
 /// An account's localpart.
@@ -306,8 +307,8 @@ fn account_id(services: &Services, index: usize) -> Result<OwnedUserId> {
 /// Checks that every walker read the room past `newest`, the newest target's
 /// count, and holds no stamp for the thread.
 ///
-/// Each redaction then settles a walker's thread count by walking the later
-/// replies, on either side of the comparison.
+/// Such a receipt cleared nothing in the thread, so every redaction still takes
+/// its target off the walker's thread count.
 async fn walkers_read(fixture: &Fixture<'_>, newest: u64) -> bool {
 	let Fixture { services, room_id, root, walkers, .. } = fixture;
 	let pusher = &services.pusher;
@@ -356,9 +357,9 @@ fn thread_counts<'a>(fixture: &'a Fixture<'_>) -> impl Stream<Item = u64> + Send
 
 /// Checks that each thread count fell by exactly one per target.
 ///
-/// A walker's count falls so only when each walk settled within its budget,
-/// and the unread account's by its room stamp alone. Both sides stream the
-/// fixture's members in order, so they are the same length.
+/// A walker's count falls by its kept unthreaded stamp, and the unread
+/// account's by its room stamp. Both sides stream the fixture's members in
+/// order, so they are the same length.
 async fn fell_by_targets<After>(before: &[u64], after: After) -> bool
 where
 	After: Stream<Item = u64>,

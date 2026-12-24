@@ -512,14 +512,6 @@ pub(crate) fn notified<'a>(
 		.map(move |recipient| (room_id.to_owned(), recipient.user.clone()))
 }
 
-/// Returns the thread push counted the event in, if any.
-///
-/// A redaction counted in its target's thread is one of that thread's later
-/// events for the refund.
-#[implement(Push)]
-#[inline]
-pub(crate) fn thread_root(&self) -> Option<&EventId> { self.thread_root.as_deref() }
-
 /// Yields the pairs whose highlight counter the event's write locks: every
 /// recipient it highlights.
 ///

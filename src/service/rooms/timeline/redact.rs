@@ -37,7 +37,7 @@ use self::pending::Held;
 use super::{Position, Rewrite};
 use crate::{
 	integrity::leading_json,
-	pusher::{Counters, Placed, Refund},
+	pusher::{Counters, Refund},
 	rooms::{
 		obligations::Staging,
 		search::stored_indexed_text,
@@ -81,10 +81,6 @@ struct Accepted {
 	/// itself as its thread root.
 	keep_thread: bool,
 
-	/// Push counted the redaction in the target's thread, where its own
-	/// notification is one of the thread's later events.
-	own_in_thread: bool,
-
 	/// The unread counts the target raised, which the redaction takes back.
 	refund: Option<Refund>,
 
@@ -110,8 +106,8 @@ struct Writes<'a, 'b> {
 
 /// What a redaction's staging takes from the write it joins.
 ///
-/// The redaction's position lets the refund weigh the notification push
-/// counted for it in the target's thread.
+/// The counter guards show that the caller took the refund's locks before the
+/// event's count.
 pub(super) struct StagingContext<'a, 'b, E> {
 	pub(super) counters: &'a Counters,
 
@@ -120,25 +116,18 @@ pub(super) struct StagingContext<'a, 'b, E> {
 
 	/// The redaction event.
 	pub(super) reason: &'a E,
-
-	/// The redaction's placed row, when its append stages it; `None` for a
-	/// redaction applied without its event.
-	pub(super) placed: Option<Placed<'a>>,
 }
 
 /// What a read of a redaction's target takes besides the target, each part
 /// optional.
 ///
 /// A stored reason bounds the latest-reply search, and an appended one brings
-/// the thread push counted it in and its replay's joined-member changes.
+/// its replay's joined-member changes.
 #[derive(Clone, Copy, Default)]
 struct TargetContext<'a, 'j> {
 	/// The stored reason's position, immediately above where the latest-reply
 	/// search starts.
 	below: Option<PduCount>,
-
-	/// The thread push counted the redaction in.
-	pushed_in: Option<&'a EventId>,
 
 	/// The joined-member changes of a replay staged with the redaction.
 	joins: Option<&'a Joins<'j>>,
@@ -174,15 +163,14 @@ pub(crate) enum Restoration {
 /// own row is not yet in the timeline for it to find.
 ///
 /// Eligibility is read from the room's current state, before the event's write
-/// installs any state it adopts. `pushed_in` is the thread push counted the
-/// redaction in. The refund reads the room's members with `joins`, the
-/// joined-member changes of a replay staged with the redaction, applied.
+/// installs any state it adopts. The refund reads the room's members with
+/// `joins`, the joined-member changes of a replay staged with the redaction,
+/// applied.
 #[implement(super::Service)]
 pub(super) async fn prepare_redaction(
 	&self,
 	pdu: &PduEvent,
 	shortroomid: ShortRoomId,
-	pushed_in: Option<&EventId>,
 	joins: Option<&Joins<'_>>,
 ) -> Result<Option<Redaction>> {
 	if *pdu.kind() != TimelineEventType::RoomRedaction {
@@ -209,7 +197,7 @@ pub(super) async fn prepare_redaction(
 		.user_can_redact(&redacts_id, pdu.sender(), pdu.room_id(), true)
 		.await?;
 
-	let context = TargetContext { pushed_in, joins, ..Default::default() };
+	let context = TargetContext { joins, ..Default::default() };
 
 	may_redact
 		.then_async(|| self.prepare_target(redacts_id, pdu, shortroomid, context))
@@ -220,9 +208,8 @@ pub(super) async fn prepare_redaction(
 /// Applies a redaction without appending the redaction event, in a write of
 /// its own.
 ///
-/// No reply of the reason's own counts among the target's thread's later
-/// replies, and a stored reason's position bounds the latest-reply search.
-/// Returns the target's PDU ID when it stages the adoption record.
+/// A stored reason's position bounds the latest-reply search. Returns the
+/// target's PDU ID when it stages the adoption record.
 #[cfg(test)]
 #[implement(super::Service)]
 pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
@@ -250,12 +237,7 @@ pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 		.lock_counter_classes(redaction.notified(), redaction.highlighted())
 		.await;
 
-	let context = StagingContext {
-		counters: &counters,
-		staging,
-		reason,
-		placed: None,
-	};
+	let context = StagingContext { counters: &counters, staging, reason };
 
 	let (txn, redacted) = self
 		.stage_redaction(self.db.db.txn(), redaction, context)
@@ -288,7 +270,7 @@ async fn prepare_target(
 	target: OwnedEventId,
 	reason: &PduEvent,
 	shortroomid: ShortRoomId,
-	TargetContext { below, pushed_in, joins }: TargetContext<'_, '_>,
+	TargetContext { below, joins }: TargetContext<'_, '_>,
 ) -> Result<Redaction> {
 	let pdu_id = self.get_pdu_id(&target).await;
 
@@ -345,16 +327,11 @@ async fn prepare_target(
 	)
 	.await;
 
-	let own_in_thread = refund
-		.as_ref()
-		.is_some_and(|refund| refund.counted_in(pushed_in));
-
 	let accepted = Accepted {
 		pdu_id,
 		rules: rules.redaction,
 		retains,
 		keep_thread,
-		own_in_thread,
 		refund,
 		root: root.flatten(),
 	};
@@ -409,7 +386,7 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 	&self,
 	txn: Txn,
 	Redaction { target, shortroomid, accepted, held }: Redaction,
-	StagingContext { counters, staging, reason, placed }: StagingContext<'_, '_, E>,
+	StagingContext { counters, staging, reason }: StagingContext<'_, '_, E>,
 ) -> (Txn, Result<Option<RawPduId>>) {
 	let Some(accepted) = accepted else {
 		let txn = self.stage_unknown(txn, shortroomid, &target, reason, held);
@@ -422,7 +399,6 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 		rules,
 		retains,
 		keep_thread,
-		own_in_thread,
 		refund,
 		root,
 	} = accepted;
@@ -458,10 +434,6 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 		adoption: adopts.then_some(staging),
 	};
 
-	let redaction_position = placed
-		.filter(|_| own_in_thread)
-		.map(|placed| placed.pdu_id);
-
 	let writes = Writes {
 		target: &target,
 		pdu_id: &pdu_id,
@@ -472,9 +444,7 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 		rewrite,
 	};
 
-	let txn = self
-		.stage_redacted(txn, writes, counters, redaction_position)
-		.await;
+	let txn = self.stage_redacted(txn, writes, counters).await;
 
 	(txn, Ok(adopts.then_some(pdu_id)))
 }
@@ -566,7 +536,6 @@ async fn stage_redacted(
 		rewrite,
 	}: Writes<'_, '_>,
 	counters: &Counters,
-	redaction_position: Option<RawPduId>,
 ) -> Txn {
 	if retain {
 		self.services
@@ -583,7 +552,7 @@ async fn stage_redacted(
 		txn = self
 			.services
 			.pusher
-			.stage_refund(txn, counters, refund, redaction_position)
+			.stage_refund(txn, counters, refund)
 			.await;
 	}
 
