@@ -15,12 +15,15 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Result, at, is_false, ref_at,
+	Result, at,
+	error::inspect_debug_log,
+	is_equal_to, is_false, ref_at,
 	result::FlatOk,
 	utils::{
 		BoolExt, FutureBoolExt, IterStream, ReadyExt, TryFutureExtExt,
 		future::{OptionStream, ReadyBoolExt},
 		option::OptionExt,
+		result::NotFound,
 		stream::{BroadbandExt, TryBroadbandExt, TryReadyExt},
 		time::now_millis,
 	},
@@ -34,7 +37,7 @@ use tuwunel_service::{
 	rooms::{
 		lazy_loading,
 		lazy_loading::{Options, Witness},
-		short::{ShortEventId, ShortStateKey},
+		short::{ShortEventId, ShortStateHash, ShortStateKey},
 	},
 };
 
@@ -79,13 +82,8 @@ pub(super) async fn gather_room_metadata(
 				.inspect_err(log_horizon_error)
 		});
 
-	// Current state may run ahead of the window, so a change racing this read is
-	// sent early and again next round, never lost.
 	let current_shortstatehash = include_state.then_async(|| {
-		services
-			.state
-			.get_room_shortstatehash(room_id)
-			.map_err(|_| missing_room_state(room_id))
+		joined_shortstatehash(services, requester.user_id, room_id, window.last_count)
 	});
 
 	let encrypted_room =
@@ -141,13 +139,59 @@ pub(super) async fn gather_room_metadata(
 	Ok(RoomMetadata {
 		since_shortstatehash: since_shortstatehash.flatten(),
 		horizon_shortstatehash: horizon_shortstatehash.flat_ok(),
-		current_shortstatehash: current_shortstatehash.transpose()?,
+		current_shortstatehash: current_shortstatehash.transpose()?.flatten(),
 		receipt_events,
 		encrypted_room,
 		joined_since_last_sync,
 		sticky_pdus,
 		now,
 	})
+}
+
+/// Returns the state snapshot a joined room's entry is served from.
+///
+/// Current state may run ahead of the window, so a change racing this read is
+/// sent early and again next round, never lost. A user removed meanwhile is owed
+/// nothing later than the removal: they get the state at the window's end, or
+/// none when that does not show them joined either. A snapshot whose membership
+/// cannot be read stands, so a damaged one still reaches the caller's fallback.
+async fn joined_shortstatehash(
+	services: &Services,
+	user_id: &UserId,
+	room_id: &RoomId,
+	last_count: PduCount,
+) -> Result<Option<ShortStateHash>> {
+	let unless_left = |shortstatehash: ShortStateHash| {
+		services
+			.state_accessor
+			.try_user_membership(shortstatehash, user_id)
+			.inspect_err(inspect_debug_log)
+			.map_ok_or(true, is_equal_to!(MembershipState::Join))
+			.map(move |stands| stands.then_some(shortstatehash))
+	};
+
+	let current = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.map_err(|_| missing_room_state(room_id))
+		.and_then(|current| unless_left(current).map(Ok))
+		.await?;
+
+	if current.is_some() {
+		return Ok(current);
+	}
+
+	services
+		.timeline
+		.shortstatehash_after(room_id, last_count)
+		.map(NotFound::present)
+		.and_then(|window_end| {
+			window_end
+				.map_async(unless_left)
+				.map(Option::flatten)
+				.map(Ok)
+		})
+		.await
 }
 
 pub(super) async fn gather_user_metadata(

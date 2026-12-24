@@ -5,12 +5,13 @@ use std::iter::once;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result, err,
-	ruma::{RoomId, UserId},
+	ruma::{EventId, RoomId, UserId, events::StateEventType},
 };
 use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 use tuwunel_service::Services;
 
 use self::{
+	account::account,
 	client::{Client, field, register},
 	fixture::boot,
 	query::query_path,
@@ -19,11 +20,17 @@ use self::{
 mod client;
 mod fixture;
 
+#[path = "client/account.rs"]
+mod account;
+
 #[path = "client/query.rs"]
 mod query;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "client/membership.rs"]
+mod membership;
 
 #[path = "client/private_room.rs"]
 mod private_room;
@@ -38,6 +45,7 @@ mod state;
 mod topic;
 
 const ACCESS_TOKEN: &str = "sync-full-state-test-access-token";
+const REMOVED_TOKEN: &str = "sync-full-state-test-removed-token";
 const EMPTY_TIMELINE: &str = r#"{"room":{"timeline":{"limit":0}}}"#;
 
 // Full-state responses carry quiet rooms even when the timeline is empty.
@@ -173,7 +181,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	}
 
 	a_row_past_the_window_does_not_set_the_state(&client).await?;
-	state_the_timeline_filter_hides_reaches_the_state_section(&client).await
+	state_the_timeline_filter_hides_reaches_the_state_section(&client).await?;
+	a_removal_mid_sync_hides_later_state(&client).await
 }
 
 /// A room's state is current state, whatever a row past the window recorded.
@@ -193,22 +202,13 @@ async fn a_row_past_the_window_does_not_set_the_state(client: &Client<'_>) -> Re
 	let since = field(&before, "next_batch")?;
 	let topic = client.set_topic(&room, "the change").await?;
 
-	let shortroomid = services.short.get_shortroomid(&room).await?;
-	let count = PduCount::Normal(u64::from(u32::MAX));
-	let racing: RawPduId = PduId { shortroomid, count }.into();
-
-	let pduid_pdu = services.db.get("pduid_pdu")?;
-	let name_id = services.timeline.get_pdu_id(&name).await?;
-	let stored = pduid_pdu.get(&name_id).await?;
-
-	pduid_pdu.insert(&racing, stored.as_ref());
-
+	let copy = copy_past_the_window(services, &room, &name, 0).await?;
 	let after = sync(client, &[("since", since), ("use_state_after", "true")]).await?;
 	let quiet = field(&after, "next_batch")?;
 	let query = [("since", quiet), ("full_state", "true"), ("filter", EMPTY_TIMELINE)];
 	let legacy = sync(client, &query).await?;
 
-	pduid_pdu.remove(&racing);
+	services.db.get("pduid_pdu")?.remove(&copy);
 	for (response, section) in [(&after, "state_after"), (&legacy, "state")] {
 		let events = section_events(response, &room, section)?;
 
@@ -220,6 +220,28 @@ async fn a_row_past_the_window_does_not_set_the_state(client: &Client<'_>) -> Re
 	}
 
 	Ok(())
+}
+
+/// Copies an event's timeline row to a count no sync's position reaches.
+///
+/// The copy is the `nth` row there. The event's ID still names the original.
+async fn copy_past_the_window(
+	services: &Services,
+	room: &RoomId,
+	event_id: &EventId,
+	nth: u64,
+) -> Result<RawPduId> {
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let count = PduCount::Normal(u64::from(u32::MAX).saturating_add(nth));
+	let copy: RawPduId = PduId { shortroomid, count }.into();
+
+	let pduid_pdu = services.db.get("pduid_pdu")?;
+	let original = services.timeline.get_pdu_id(event_id).await?;
+	let stored = pduid_pdu.get(&original).await?;
+
+	pduid_pdu.insert(&copy, stored.as_ref());
+
+	Ok(copy)
 }
 
 /// Legacy state carries the state events the timeline filter hides.
@@ -265,6 +287,89 @@ async fn state_the_timeline_filter_hides_reaches_the_state_section(
 
 		assert!(state_event(state, "m.room.name", "").is_err(), "{case} repeat: {response}");
 	}
+
+	Ok(())
+}
+
+/// A user removed while a sync gathers the room gets no state set afterwards.
+///
+/// The joined row put back after the kick stands for a room list read before
+/// it. With the kick inside the window, no snapshot shows the user joined, so no
+/// state is served. Moved past the sync's position, where a racing sync finds
+/// it, the kick still records the state the user was owed.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_removal_mid_sync_hides_later_state(client: &Client<'_>) -> Result {
+	let services = client.services;
+	let (user_id, removed) = account(services, client.base, "removed", REMOVED_TOKEN).await?;
+	let room = client.create_private_room().await?;
+
+	client.admit(&room, &removed, &user_id).await?;
+
+	let before = sync(&removed, &[]).await?;
+	let since = field(&before, "next_batch")?;
+	let name = client.set_name(&room, "while joined").await?;
+
+	let userroomid_joined = services.db.get("userroomid_joined")?;
+	let joined = userroomid_joined.qry(&(&user_id, &room)).await?;
+
+	client.act_on(&room, "kick", &user_id).await?;
+
+	let topic = client.set_topic(&room, "after the kick").await?;
+	let kick = services
+		.state_accessor
+		.room_state_get_id(&room, &StateEventType::RoomMember, user_id.as_str())
+		.await?;
+
+	userroomid_joined.put_raw((&user_id, &room), &joined);
+
+	let hidden = r#"{"room":{"timeline":{"not_types":["m.room.name"]}}}"#;
+	let after = [("since", since), ("use_state_after", "true")];
+	let legacy = [("since", since), ("filter", hidden)];
+	let cases = [("state_after", after), ("state", legacy)];
+
+	for (section, query) in &cases {
+		let response = sync(&removed, query).await?;
+		let events = section_events(&response, &room, section)?;
+
+		assert!(events.is_empty(), "{section} with the kick in the window: {response}");
+	}
+
+	move_past_the_window(services, &room, &kick, 0).await?;
+	move_past_the_window(services, &room, &topic, 1).await?;
+
+	for (section, query) in &cases {
+		let response = sync(&removed, query).await?;
+		let events = section_events(&response, &room, section)?;
+
+		assert_eq!(topics(events).count(), 0, "{section} after the kick: {response}");
+		assert_eq!(
+			state_event(events, "m.room.name", "")?["event_id"],
+			name.as_str(),
+			"{section} before the kick: {response}"
+		);
+	}
+
+	Ok(())
+}
+
+/// Moves an event's timeline row to a count no sync's position reaches.
+///
+/// The event's ID points to the new row, so the event stays readable.
+async fn move_past_the_window(
+	services: &Services,
+	room: &RoomId,
+	event_id: &EventId,
+	nth: u64,
+) -> Result {
+	let original = services.timeline.get_pdu_id(event_id).await?;
+	let copy = copy_past_the_window(services, room, event_id, nth).await?;
+
+	services
+		.db
+		.get("eventid_pduid")?
+		.insert(event_id.as_bytes(), copy);
+
+	services.db.get("pduid_pdu")?.remove(&original);
 
 	Ok(())
 }
