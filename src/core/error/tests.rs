@@ -98,6 +98,14 @@ fn a_suspended_account_error_carries_a_403() {
 }
 
 #[test]
+fn a_denied_destination_is_forbidden() {
+	let (status, kind) = client_response(Error::DeniedDestination("10.0.0.1 is denied".into()));
+
+	assert_eq!(status, StatusCode::FORBIDDEN, "the configuration refused the destination");
+	assert_eq!(kind, ErrorKind::Forbidden);
+}
+
+#[test]
 fn a_remote_uri_bearing_error_is_withheld() {
 	let user_limit = ErrorKind::UserLimitExceeded(UserLimitExceededErrorData {
 		info_uri: "https://remote.example/pay".to_owned(),

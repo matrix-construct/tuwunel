@@ -398,8 +398,8 @@ pub enum Error {
 	/// Reports a destination the IP range denylist refuses before any request.
 	///
 	/// The server name, or the route it resolved to, is a denied address, so
-	/// nothing was sent. Response mapping treats it as an internal failure;
-	/// a caller with the request's context can classify the refusal.
+	/// nothing was sent. Response mapping answers it as forbidden, since this
+	/// server's configuration refused.
 	#[error("{0}")]
 	DeniedDestination(Cow<'static, str>),
 
@@ -617,7 +617,7 @@ impl Error {
 			.unwrap_or_else(|| match self {
 				| Self::FeatureDisabled(..) => FeatureDisabled,
 				| Self::CanonicalJson(..) | Self::Json(..) => NotJson,
-				| Self::AuthCheck(..) => ErrorKind::forbidden(),
+				| Self::AuthCheck(..) | Self::DeniedDestination(..) => ErrorKind::forbidden(),
 				| Self::Path(rejection) if rejection.status().is_client_error() => InvalidParam,
 				| _ => Unknown,
 			})
@@ -632,7 +632,7 @@ impl Error {
 		use http::StatusCode;
 
 		match self {
-			| Self::AuthCheck(..) => StatusCode::FORBIDDEN,
+			| Self::AuthCheck(..) | Self::DeniedDestination(..) => StatusCode::FORBIDDEN,
 			| Self::Conflict(_) => StatusCode::CONFLICT,
 			| Self::Federation(_, error) | Self::Ruma(error) => error.status_code,
 			| Self::FeatureDisabled(..)
