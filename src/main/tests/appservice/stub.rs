@@ -119,8 +119,10 @@ pub(crate) fn parse(body: &[u8]) -> Result<Value> {
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn serve(listener: TcpListener, tx: UnboundedSender<(String, Vec<u8>)>) {
 	while let Ok((mut socket, _)) = listener.accept().await {
-		if let Some((txn_id, body)) = read_request(&mut socket).await {
-			tx.send((txn_id, body)).ok();
+		if let Some((path, body)) = read_request(&mut socket).await {
+			let txn_id = path.rsplit('/').next().unwrap_or_default();
+
+			tx.send((txn_id.to_owned(), body)).ok();
 		}
 
 		socket
@@ -134,8 +136,11 @@ pub(crate) async fn serve(listener: TcpListener, tx: UnboundedSender<(String, Ve
 	}
 }
 
+/// Read one HTTP request and return its path, without the query, and its body.
+///
+/// A connection that closes early gives nothing.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn read_request(socket: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+pub(crate) async fn read_request(socket: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 	let mut buf = Vec::new();
 	let mut chunk = [0_u8; 4096];
 
@@ -146,10 +151,10 @@ async fn read_request(socket: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 			let body_end = body_start.checked_add(content_length)?;
 
 			if buf.len() >= body_end {
-				let txn_id = txn_id(&buf[..head_end])?;
+				let path = request_path(&buf[..head_end])?;
 				let body = buf[body_start..body_end].to_vec();
 
-				return Some((txn_id, body));
+				return Some((path, body));
 			}
 		}
 
@@ -180,15 +185,13 @@ fn content_length(head: &[u8]) -> Option<usize> {
 		.and_then(|(_, value)| value.trim().parse().ok())
 }
 
-fn txn_id(head: &[u8]) -> Option<String> {
+fn request_path(head: &[u8]) -> Option<String> {
 	from_utf8(head)
 		.ok()?
 		.lines()
 		.next()?
 		.split(' ')
 		.nth(1)?
-		.rsplit('/')
-		.next()?
 		.split('?')
 		.next()
 		.map(ToOwned::to_owned)

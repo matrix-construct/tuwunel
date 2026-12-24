@@ -1,11 +1,11 @@
 #![cfg(test)]
 
-use std::{fs::remove_dir_all, str::from_utf8, time::Duration};
+use std::{fs::remove_dir_all, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::{
-	io::{AsyncReadExt, AsyncWriteExt},
-	net::{TcpListener, TcpStream},
+	io::AsyncWriteExt,
+	net::TcpListener,
 	spawn,
 	sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError, unbounded_channel},
 	task::JoinHandle,
@@ -39,7 +39,7 @@ use tuwunel_service::{
 
 use self::{
 	rules::{legacy_actions, private_unsigned_unmatched},
-	stub::{Stub, parse, recv_txn, register, serve},
+	stub::{Stub, parse, read_request, recv_txn, register, serve},
 };
 
 #[path = "pusher_notify/rules.rs"]
@@ -1457,60 +1457,6 @@ fn http_response(status: &str, body: &str) -> String {
 		 {}\r\nConnection: close\r\n\r\n{body}",
 		body.len(),
 	)
-}
-
-async fn read_request(socket: &mut TcpStream) -> Option<(String, Vec<u8>)> {
-	let mut buf = Vec::new();
-	let mut chunk = [0_u8; 4096];
-	loop {
-		if let Some(head_end) = find(&buf, b"\r\n\r\n") {
-			let content_length = content_length(&buf[..head_end])?;
-			let body_start = head_end.checked_add(4)?;
-			let body_end = body_start.checked_add(content_length)?;
-			if buf.len() >= body_end {
-				let path = request_path(&buf[..head_end])?;
-				let body = buf[body_start..body_end].to_vec();
-
-				return Some((path, body));
-			}
-		}
-
-		let read = socket.read(&mut chunk).await.ok()?;
-		if read == 0 {
-			return None;
-		}
-
-		buf.extend_from_slice(&chunk[..read]);
-	}
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-	haystack
-		.windows(needle.len())
-		.position(|window| window == needle)
-}
-
-fn content_length(head: &[u8]) -> Option<usize> {
-	from_utf8(head)
-		.ok()?
-		.lines()
-		.find_map(|line| {
-			line.split_once(':')
-				.filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-		})
-		.and_then(|(_, value)| value.trim().parse().ok())
-}
-
-fn request_path(head: &[u8]) -> Option<String> {
-	from_utf8(head)
-		.ok()?
-		.lines()
-		.next()?
-		.split(' ')
-		.nth(1)?
-		.split('?')
-		.next()
-		.map(ToOwned::to_owned)
 }
 
 fn notification(body: &Value) -> Result<&Value> {
