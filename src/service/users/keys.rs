@@ -28,7 +28,7 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, IterStream, MutexMapGuard, ReadyExt,
 		result::{LogErr, NotFound},
-		stream::{BroadbandExt, TryIgnore, TryReadyExt, WidebandExt},
+		stream::{BroadbandExt, TryIgnore, TryReadyExt, TryWidebandExt, WidebandExt},
 		to_canonical_object,
 	},
 	warn,
@@ -748,7 +748,9 @@ pub async fn add_device_keys(
 /// Stores a user's cross-signing keys and points the user at them.
 ///
 /// Every key given is parsed before any is written, and a key not given keeps
-/// the one stored. `notify` announces the keys on the device list once written.
+/// the one stored. A local user's upload is refused whole when a key has the ID
+/// of one of their devices. `notify` announces the keys on the device list once
+/// written.
 #[implement(super::Service)]
 pub async fn add_cross_signing_keys(
 	&self,
@@ -774,7 +776,7 @@ pub async fn add_cross_signing_keys(
 	.collect::<Result<_>>()?;
 
 	self.store_cross_signing_keys(user_id, &keys)
-		.await;
+		.await?;
 
 	if notify {
 		self.mark_device_key_update(user_id, DeviceListChange::CrossSigning)
@@ -862,17 +864,34 @@ fn with_our_signatures(
 
 /// Writes parsed cross-signing keys while their rows are locked.
 ///
-/// The rows are locked against signature merges, in public key order, until
-/// the keys are written.
+/// The rows are locked against signature merges and against a device created
+/// under the same ID, in public key order, until the keys are written. A device
+/// and a cross-signing key share a row by ID, so a local user's keys are
+/// refused before any write when one names a device of theirs; a device lookup
+/// that fails refuses them too.
 #[implement(super::Service)]
-async fn store_cross_signing_keys(&self, user_id: &UserId, keys: &[ParsedKey<'_>]) {
+async fn store_cross_signing_keys(&self, user_id: &UserId, keys: &[ParsedKey<'_>]) -> Result {
 	let public_keys = keys
 		.iter()
 		.map(|(_, public_key, _)| public_key.as_str());
 
-	let _locks = self.lock_keys(user_id, public_keys).await;
+	let _locks = self.lock_keys(user_id, public_keys.clone()).await;
+
+	let device_ids = public_keys.map(<&DeviceId>::from);
+
+	if self.services.globals.user_is_local(user_id)
+		&& device_ids
+			.try_stream()
+			.wide_and_then(|device_id| self.try_device_exists(user_id, device_id))
+			.try_any(ready)
+			.await?
+	{
+		return Err!(Request(Forbidden("Key ID in use")));
+	}
 
 	self.put_cross_signing_keys(user_id, keys);
+
+	Ok(())
 }
 
 /// Locks one user's cross-signing key rows, named by their public keys.

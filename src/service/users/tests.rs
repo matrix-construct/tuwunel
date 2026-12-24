@@ -6,13 +6,14 @@ use std::time::Duration;
 use futures::{future::join, pin_mut, poll};
 use http::Request as HttpRequest;
 use ruma::{
-	UserId,
+	DeviceId, UserId,
 	api::{
 		IncomingRequestExt,
 		client::{
 			filter::FilterDefinition,
 			sync::sync_events::v3::{Filter, Request as SyncRequest},
 		},
+		error::ErrorKind,
 	},
 	device_id,
 	events::invite_permission_config::InvitePermission,
@@ -335,6 +336,96 @@ async fn device_key_upload_holds_the_device_lock() -> Result {
 	released_after(device_lock, removed_meanwhile, upload).await?;
 
 	assert!(!keyid_key.contains(&(user_id, removed_id)).await);
+
+	Ok(())
+}
+
+/// A device ID collision rejects the entire cross-signing upload.
+///
+/// The device's keys and the user's pointers stay as they were. Keys that name
+/// no device are stored, however often they are uploaded. A device created
+/// under a key's ID while the upload waits for that key's row collides too.
+#[tokio::test]
+async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (users, keyid_key) = (&services.users, &services.db["keyid_key"]);
+	let user_id = user_id!("@key-id-in-use:localhost");
+	let key_ids = |versions: [&str; 3]| versions.map(|version| public_key(&key_pair(version)));
+
+	let upload = async |[root, self_signing, user_signing]: &[String; 3]| {
+		let key = |usage, key_id: &str| from_value(cross_signing_key(user_id, usage, key_id));
+
+		users
+			.add_cross_signing_keys(
+				user_id,
+				&Some(key("master", root)?),
+				&Some(key("self_signing", self_signing)?),
+				&Some(key("user_signing", user_signing)?),
+				false,
+			)
+			.await
+	};
+
+	let assert_refused = |result: Result, reason: &str| {
+		let error = result.expect_err(reason);
+
+		assert_eq!(error.kind(), ErrorKind::Forbidden, "{reason}");
+	};
+
+	let taken = key_ids(["ROOT", "SELF", "USER"]);
+	let [root, device_id, user_signing] = &taken;
+	let row = (user_id, device_id);
+	let device_id: &DeviceId = device_id.as_str().into();
+	let device_keys =
+		from_value(json!({"user_id": user_id, "device_id": device_id, "keys": {}}))?;
+
+	create_devices(users, user_id, &[device_id]).await?;
+	users
+		.add_device_keys(user_id, device_id, &device_keys)
+		.await?;
+
+	let before = keyid_key.qry(&row).await?.to_vec();
+
+	assert_refused(upload(&taken).await, "a key names a device");
+	assert_eq!(*keyid_key.qry(&row).await?, *before, "the device's keys changed");
+
+	let pointed_at = async |key_id| {
+		users
+			.is_cross_signing_key_id(user_id, key_id)
+			.await
+	};
+
+	for key_id in &taken {
+		assert!(!pointed_at(key_id).await?, "{key_id} was pointed at");
+	}
+
+	for key_id in [root, user_signing] {
+		assert!(!keyid_key.contains(&(user_id, key_id)).await, "{key_id} was stored");
+	}
+
+	let free = key_ids(["ROOT2", "SELF2", "USER2"]);
+
+	for _ in 0..2 {
+		upload(&free).await?;
+
+		for key_id in &free {
+			assert!(pointed_at(key_id).await?, "{key_id} was not stored");
+		}
+	}
+
+	let raced = key_ids(["ROOT3", "SELF3", "USER3"]);
+	let raced_id = raced[0].as_str();
+	let row_lock = lock_key_row(users, (user_id, raced_id)).await;
+	let created_meanwhile =
+		async { services.db["userdeviceid_metadata"].put((user_id, raced_id), Json(json!({}))) };
+
+	let result = released_after(row_lock, created_meanwhile, upload(&raced)).await;
+
+	assert_refused(result, "a key names a device created meanwhile");
 
 	Ok(())
 }
