@@ -1149,8 +1149,8 @@
 # this lifetime after its last use.
 #
 # With `authentication.refresh_token.idle_only` false the value is used as
-# written, and the session ends at the first refresh after it, up to
-# `authentication.access_token_ttl` late.
+# written. An access token issued before the deadline can still work until
+# it expires, up to `authentication.access_token_ttl` after it.
 #
 # reloadable: yes
 #

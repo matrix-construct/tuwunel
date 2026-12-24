@@ -226,13 +226,20 @@ legacy (non-OAuth) logins that use refresh tokens, and with JWT logins under
 
 #### Idle and fixed expiry
 
-With `refresh_token_idle_only = true`, each successful refresh moves the
-deadline forward, so a session in continuous use never expires.
+A nonzero `refresh_token_ttl` gives each refresh token a deadline, the time at
+which it expires. `refresh_token_idle_only` sets whether that deadline moves
+when the client refreshes. With the default `refresh_token_ttl = 0`, there is no
+deadline.
+
+With `refresh_token_idle_only = true`, each new refresh token moves the deadline
+forward, so a session in continuous use never expires. A
+[retry](#retries-and-reused-refresh-tokens) that returns the same replacement
+token leaves the deadline where it was.
 
 In this mode `refresh_token_ttl` has to exceed `access_token_ttl`, because a
 client may refresh only once its access token has expired. Twice as long is
-always enough. Beside the default access-token lifetime, that is `1209600`
-(14 days).
+always enough. With the default access-token lifetime, twice as long is
+`1209600` (14 days).
 
 Tuwunel raises a value that is too short to keep a session in use alive. The
 minimum is `access_token_ttl` plus the same amount again, where the added part
@@ -242,15 +249,15 @@ is `864000` (10 days). When Tuwunel raises your value, the log warns that
 authentication.access_token_ttl`.
 
 An idle session ends some time after its last use. The earliest is
-`refresh_token_ttl` less `access_token_ttl`, and the latest is
+`refresh_token_ttl` minus `access_token_ttl`, and the latest is
 `refresh_token_ttl`, counting the raised value if Tuwunel raised yours. To keep
 a short idle limit, set `access_token_ttl` to half of it or less.
 
 With `refresh_token_idle_only = false`, the deadline is fixed when the first
 refresh token is issued. The user must sign in again after `refresh_token_ttl`,
-however active they are. Tuwunel uses your value as written. The session ends at
-the first refresh after the deadline, which can be up to `access_token_ttl`
-late.
+however active they are. Tuwunel uses your value as written. An access token
+issued before the deadline can still work until it expires, so the user may stay
+signed in for up to `access_token_ttl` after the deadline.
 
 #### When a refresh token expires
 

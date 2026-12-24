@@ -71,10 +71,14 @@ Tuwunel reconciles the schema version, room history, account data, and media
 automatically. You do not need any flags.
 
 **Port 8448 matters for federation**, the traffic between your server and other
-Matrix homeservers. Clients connect on port 443, but other homeservers connect on
-port 8448. Both must be reachable for a fully functional server. If devices on
-your own network need to reach the same domain, you may need NAT hairpinning (a
-router feature) or split-horizon DNS (a local DNS answer for that domain).
+Matrix homeservers. Clients connect on port 443. Other homeservers connect on
+port 8448 by default. Both ports must be reachable, unless
+[delegation](deploying/root-domain-delegation.md) sends the other homeservers to
+another port, such as 443. Then you can leave port 8448 closed.
+
+If devices on your own network need to reach the same domain, you may need NAT
+hairpinning (a router feature) or split-horizon DNS (a local DNS answer for that
+domain).
 
 **Container images are minimal.** Docker and Podman images contain only the
 binary, a minimal init (tini), and CA certificates. They have no shell. To
@@ -92,7 +96,27 @@ move to it from the older one.
 
 ### Media settings for a Conduit database
 
-This applies only if you are moving from Conduit. Put these settings in the
+This applies only if you are moving from Conduit. What you do depends on the
+Conduit version you ran. In both cases, `<database_path>` is the data directory
+that your Tuwunel `database_path` setting names.
+
+**Before Conduit 0.10**, media is always in `<database_path>/media`, and there is
+nothing to set. Check that the files are there, then start Tuwunel. It renames
+them where they are. The log line `Finished applying sha256_media` means the
+rename is done.
+
+If the log says `None of the recorded media files was found`, the files are not
+in that directory.
+
+> [!WARNING]
+> Stop Tuwunel as soon as you see that message, and put the files in
+> `<database_path>/media` before you start it again. Tuwunel tries the rename at
+> each start until it finds a file. A file stored in the meantime, such as a new
+> upload, counts too. If your old files are still missing at the next start,
+> Tuwunel then marks the rename as done, and by default it never renames them.
+
+**From Conduit 0.10 on**, files are named by a digest (a hash) of their content,
+and Conduit could keep them elsewhere. Put the settings below in the
 `[global.media.import.conduit]` section of your Tuwunel configuration file before
 the first boot.
 
@@ -102,8 +126,7 @@ the first boot.
 | Another local directory | `source_path` to that directory |
 | An S3 bucket | See [importing media from a Conduit S3 bucket](media/storage.md#importing-media-from-a-conduit-s3-bucket) |
 
-If Conduit used the content-addressed media layout (files named by a digest of
-their content), Tuwunel also needs to know how the files are nested. Look at one
+Tuwunel also needs to know how the files are nested. Look at one
 file in Conduit's media directory, then set `directory_depth` and
 `directory_length` to match:
 
