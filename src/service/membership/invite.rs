@@ -348,8 +348,8 @@ async fn handshake(
 ///
 /// A signature the event already holds under that server's name (the room's
 /// policy signature, when that server is the room's policy server) is kept as
-/// built and its key is never looked up, so every countersignature that
-/// verifies survives the merge.
+/// built and its key is never looked up. A countersignature is dropped if its key
+/// is unknown but another key of that server it signed with is held.
 #[implement(Service)]
 async fn countersigned(
 	&self,

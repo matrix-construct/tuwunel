@@ -9,7 +9,7 @@ use std::borrow::Borrow;
 use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, ServerName, ServerSigningKeyId, api::federation::discovery::VerifyKey,
-	room_version_rules::RoomVersionRules, signatures::required_keys,
+	room_version_rules::RoomVersionRules, serde::Base64, signatures::required_keys,
 };
 use tuwunel_core::{Err, Result, implement, utils::IterStream};
 
@@ -17,8 +17,9 @@ use super::{PubKeyMap, PubKeys, extract_key};
 
 /// Resolves the public keys required to verify an event.
 ///
-/// Invalid signature metadata returns an error. Fetch failures for individual
-/// keys are omitted, so a successful result can still be a partial key map.
+/// Invalid signature metadata returns an error. A server's keys are fetched only
+/// when the event lists none that is held, and a key that is not found is
+/// omitted, so a successful result can still be a partial key map.
 #[implement(super::Service)]
 pub async fn get_event_keys(
 	&self,
@@ -86,13 +87,13 @@ where
 
 /// Resolves public-key sets for a batch of servers and key IDs.
 ///
-/// Every requested server is inserted, even when its key set is empty.
-/// Individual key errors are suppressed by [`Self::get_pubkeys_for`].
+/// Every requested server is inserted, even when its key set is empty. Each
+/// server uses the lookup policy of [`Self::get_pubkeys_for`].
 #[implement(super::Service)]
 pub async fn get_pubkeys<'a, S, K>(&self, batch: S) -> PubKeyMap
 where
 	S: Iterator<Item = (&'a ServerName, K)> + Send,
-	K: Iterator<Item = &'a ServerSigningKeyId> + Send,
+	K: Iterator<Item = &'a ServerSigningKeyId> + Clone + Send,
 {
 	let mut keys = PubKeyMap::new();
 	for (server, key_ids) in batch {
@@ -105,20 +106,41 @@ where
 
 /// Resolves the requested public keys for one server.
 ///
-/// Keys that cannot be loaded or fetched are omitted, making the returned set
-/// intentionally partial rather than failing the whole request.
+/// The keys held locally are returned alone, since one good signature from a
+/// server is enough. Only when none is held are the server's keys fetched, once
+/// for the whole request, as every answer brings all the keys the server
+/// publishes. Keys not found are omitted, making the returned set intentionally
+/// partial rather than failing the whole request.
 #[implement(super::Service)]
 pub async fn get_pubkeys_for<'a, I>(&self, origin: &ServerName, key_ids: I) -> PubKeys
 where
-	I: Iterator<Item = &'a ServerSigningKeyId> + Send,
+	I: Iterator<Item = &'a ServerSigningKeyId> + Clone + Send,
 {
-	let mut keys = PubKeys::new();
-	for key_id in key_ids {
-		if let Ok(verify_key) = self.get_verify_key(origin, key_id).await {
-			keys.insert(key_id.as_str().into(), verify_key.key);
-		}
+	let held = self
+		.stored_pubkeys_for(origin, key_ids.clone())
+		.await;
+
+	if !held.is_empty() {
+		return held;
 	}
 
+	let Some(first) = key_ids.clone().next() else {
+		return held;
+	};
+
+	// Added by hand, so a key whose cache write failed still counts.
+	let fetched = self
+		.get_verify_key(origin, first)
+		.await
+		.map(|verify_key| (first.to_string(), verify_key.key));
+
+	let stored = self.stored_pubkeys_for(origin, key_ids).await;
+
+	with_fetched(stored, fetched)
+}
+
+fn with_fetched(mut keys: PubKeys, fetched: Result<(String, Base64)>) -> PubKeys {
+	keys.extend(fetched);
 	keys
 }
 

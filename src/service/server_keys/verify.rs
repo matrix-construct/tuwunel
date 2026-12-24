@@ -29,7 +29,8 @@ type Validated = (OwnedEventId, CanonicalJsonObject, Verified);
 /// there is not fetched again for each event signed with it.
 #[derive(Clone, Copy)]
 enum Keys {
-	/// Loaded from local storage, or fetched when absent.
+	/// Loaded from local storage, or fetched for a server when none of the keys
+	/// it signed with is held.
 	Fetched,
 
 	/// Loaded from local storage only; a signature by an absent key is skipped.
@@ -67,8 +68,9 @@ pub async fn validate_and_add_event_id_no_fetch(
 
 /// Verifies an event and returns ruma's verification classification.
 ///
-/// Required keys are loaded or fetched through [`Self::get_event_keys`]. When
-/// no room version is supplied, version 11 rules are used. Callers must inspect
+/// Required keys are loaded or fetched through [`Self::get_event_keys`], and a
+/// signature by a key that is not found is skipped. When no room version is
+/// supplied, version 11 rules are used. Callers must inspect
 /// [`Verified`] to distinguish complete verification from signatures only; a
 /// [`Verified::Signatures`] event is redacted before use, and its signatures
 /// are checked for that redacted form too.

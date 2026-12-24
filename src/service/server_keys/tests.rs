@@ -327,7 +327,9 @@ async fn acquisition_and_verification_agree_on_the_held_keys() -> Result {
 /// A signature by a key not held here is skipped, and the key is not fetched.
 ///
 /// Each server whose signature the event needs must still have signed with a
-/// key that is held, and a bad signature by a held key fails the event.
+/// key that is held, and a bad signature by a held key fails the event. The
+/// check that may fetch asks only for a server none of whose listed keys is
+/// held.
 #[tokio::test]
 async fn a_signature_by_an_unheld_key_is_skipped_without_a_fetch() -> Result {
 	let config = Figment::new()
@@ -368,8 +370,8 @@ async fn a_signature_by_an_unheld_key_is_skipped_without_a_fetch() -> Result {
 
 	let content = json!({ "membership": "join", "join_authorised_via_users_server": mallory });
 	let restricted = with_field(join(alice()), "content", content);
-	let (_, restricted) = signed(services, &RoomVersionId::V11, restricted)?;
-	let restricted = signed_by(restricted, &[held, unheld])?;
+	let (_, authorised) = signed(services, &RoomVersionId::V11, restricted)?;
+	let restricted = signed_by(authorised.clone(), &[held, unheld])?;
 	let verified = verify(&restricted, RoomVersionId::V11).await?;
 
 	assert_eq!(verified, Verified::All, "the authorising server signed with both keys");
@@ -391,14 +393,20 @@ async fn a_signature_by_an_unheld_key_is_skipped_without_a_fetch() -> Result {
 	assert!(refused.is_err(), "a bad signature by the held key: {refused:?}");
 
 	let federation = &services.federation;
+	let version = Some(&RoomVersionId::V11);
+	let joined = from_value(joined)?;
+	let verified = server_keys.verify_event(&joined, version).await?;
 
+	assert_eq!(verified, Verified::All, "the check that may fetch agrees");
 	assert!(!federation.peer_has_failures(remote).await, "no key is fetched");
 
-	// Fetching the unheld key fails and is recorded, so its absence above is evidence.
-	server_keys
-		.verify_event(&from_value(joined)?, Some(&RoomVersionId::V11))
-		.await?;
+	// The fetch fails and is recorded, so its absence above is evidence.
+	let unheld_only = from_value(signed_by(authorised, &[unheld])?)?;
+	let refused = server_keys
+		.verify_event(&unheld_only, version)
+		.await;
 
+	assert!(refused.is_err(), "the authorising server's key is not held: {refused:?}");
 	assert!(federation.peer_has_failures(remote).await, "a fetch is recorded");
 
 	Ok(())

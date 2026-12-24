@@ -134,7 +134,8 @@ fn member_invites_sent_as_state() -> Result {
 
 /// Member invites sent as state to users on the stub reach it as invites.
 ///
-/// The state route asks the invitee's server before storing such an invite,
+/// The first case must run before the stub's key is cached. The state route
+/// asks the invitee's server before storing such an invite,
 /// since that server drops a copy it gets in a transaction while it is not in
 /// the room. An accepted invite is stored as this server built it with the
 /// stub's signature added, and a refusal reaches the client with nothing
@@ -145,6 +146,7 @@ async fn remote_invites(services: &Services, base: &str, listener: TcpListener) 
 	let alice = register(services, "alice", ALICE_TOKEN).await?;
 	let client = Client { services, base, token: ALICE_TOKEN };
 
+	listed_keys(services, &peer).await?;
 	unverified_invite(&client, &peer, UNSIGNED, "lacks the invitee server's signature").await?;
 	unverified_invite(&client, &peer, FORGED, "countersignature failed verification").await?;
 	ordinary_invite(&client, &alice, &peer).await?;
@@ -188,6 +190,37 @@ async fn notarized_invite(services: &Services, base: &str, listener: TcpListener
 
 	assert!(unlisted_key.is_err(), "{UNLISTED} got the decoy's key");
 	assert!(!decoy_cached, "the decoy's document was cached");
+
+	Ok(())
+}
+
+/// A server's key document is fetched once for a set of key IDs, and only when
+/// none of them is held.
+///
+/// The set holds the keys of the document that are listed, whichever ID is
+/// first. A set naming no held key fetches again, though another key of the
+/// server is held.
+async fn listed_keys(services: &Services, peer: &Peer) -> Result {
+	let key_id = <&ServerSigningKeyId>::try_from;
+	let (policy, unpublished) = (key_id(POLICY_KEY_ID)?, key_id(UNPUBLISHED_KEY_ID)?);
+	let published = key_id(KEY_ID)?;
+	let cases = [
+		(&[policy, unpublished, published][..], &[KEY_ID][..], 1),
+		(&[policy, published], &[KEY_ID], 1),
+		(&[policy, unpublished], &[], 2),
+	];
+
+	for (listed, expected, fetches) in cases {
+		let keys = services
+			.server_keys
+			.get_pubkeys_for(&peer.name, listed.iter().copied())
+			.await;
+
+		let fetched = peer.key_fetches.load(Ordering::Relaxed);
+
+		assert!(keys.keys().eq(expected), "{listed:?} gave {keys:?}");
+		assert_eq!(fetched, fetches, "fetches after {listed:?}");
+	}
 
 	Ok(())
 }
