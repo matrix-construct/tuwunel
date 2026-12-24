@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::extract::State;
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::join};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	OwnedRoomId, OwnedUserId, RoomId, ServerName, TransactionId, UserId,
@@ -385,12 +385,102 @@ async fn handle_edus(
 	txn_id: &TransactionId,
 	edus: impl Stream<Item = (usize, Edu)> + Send,
 ) -> Result {
-	edus.for_each_concurrent(automatic_width(), |(i, edu)| {
-		handle_edu(services, client, origin, txn_id, i, edu)
-	})
-	.await;
+	let split = |(mut messages, mut edus): (Vec<_>, Vec<_>), (i, edu)| {
+		match edu {
+			| Edu::DirectToDevice(content) =>
+				messages.extend(is_sent_by(origin, &content).then_some(content)),
+			| edu => edus.push((i, edu)),
+		}
+
+		(messages, edus)
+	};
+
+	let (messages, edus) = edus.ready_fold(Default::default(), split).await;
+	let messages = handle_direct_to_device(services, client, origin, messages);
+	let edus = edus
+		.into_iter()
+		.stream()
+		.for_each_concurrent(automatic_width(), |(i, edu)| {
+			handle_edu(services, client, origin, txn_id, i, edu)
+		});
+
+	join(messages, edus)
+		.boxed() // erase region
+		.await;
 
 	Ok(())
+}
+
+/// Delivers a transaction's to-device messages, less those already received.
+///
+/// A message is skipped when the origin's recorded transaction held it, or when
+/// this one repeats it. The record is replaced after delivery, so an interruption
+/// can repeat messages but loses none. It is replaced only when something was
+/// new, so a shorter resend keeps it.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		messages = messages.len(),
+	)
+)]
+async fn handle_direct_to_device(
+	services: &Services,
+	client: &IpAddr,
+	origin: &ServerName,
+	messages: Vec<DirectDeviceContent>,
+) {
+	if messages.is_empty() {
+		return;
+	}
+
+	let message_ids: Vec<_> = messages
+		.iter()
+		.map(|content| content.message_id.clone())
+		.collect();
+
+	let record = services
+		.transaction_ids
+		.to_device_record(origin)
+		.await;
+
+	let fresh: Vec<_> = messages
+		.into_iter()
+		.filter(move |content| !record.contains(&content.message_id))
+		.unique_by(|content| content.message_id.clone())
+		.collect();
+
+	if fresh.is_empty() {
+		return;
+	}
+
+	fresh
+		.into_iter()
+		.stream()
+		.for_each_concurrent(automatic_width(), |content| {
+			handle_edu_direct_to_device(services, client, content)
+		})
+		.await;
+
+	services
+		.transaction_ids
+		.set_to_device_record(origin, message_ids.iter().map(AsRef::as_ref));
+}
+
+fn is_sent_by(
+	origin: &ServerName,
+	DirectDeviceContent { sender, .. }: &DirectDeviceContent,
+) -> bool {
+	let is_sent = sender.server_name() == origin;
+
+	if !is_sent {
+		debug_warn!(
+			%sender, %origin,
+			"received direct to device EDU for user not belonging to origin"
+		);
+	}
+
+	is_sent
 }
 
 #[tracing::instrument(
@@ -424,9 +514,6 @@ async fn handle_edu(
 
 		| Edu::DeviceListUpdate(content) =>
 			handle_edu_device_list_update(services, client, origin, content).await,
-
-		| Edu::DirectToDevice(content) =>
-			handle_edu_direct_to_device(services, client, origin, content).await,
 
 		| Edu::SigningKeyUpdate(content) =>
 			handle_edu_signing_key_update(services, client, origin, content).await,
@@ -657,33 +744,9 @@ async fn handle_edu_device_list_update(
 async fn handle_edu_direct_to_device(
 	services: &Services,
 	_client: &IpAddr,
-	origin: &ServerName,
 	content: DirectDeviceContent,
 ) {
-	let DirectDeviceContent {
-		ref sender,
-		ref ev_type,
-		ref message_id,
-		messages,
-	} = content;
-
-	if sender.server_name() != origin {
-		debug_warn!(
-			%sender, %origin,
-			"received direct to device EDU for user not belonging to origin"
-		);
-		return;
-	}
-
-	// Check if this is a new transaction id
-	if services
-		.transaction_ids
-		.existing_txnid(sender, None, message_id)
-		.await
-		.is_ok()
-	{
-		return;
-	}
+	let DirectDeviceContent { ref sender, ref ev_type, messages, .. } = content;
 
 	let ev_type = ev_type.to_string();
 
@@ -699,11 +762,6 @@ async fn handle_edu_direct_to_device(
 			handle_edu_direct_to_device_user(services, target_user_id, sender, &ev_type, map)
 		})
 		.await;
-
-	// Save transaction id with empty data
-	services
-		.transaction_ids
-		.add_txnid(sender, None, message_id, &[]);
 }
 
 /// A local account we store or forward to-device events for.

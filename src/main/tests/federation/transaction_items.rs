@@ -3,7 +3,7 @@
 //! Ruma refuses to sign such a body, so these tests write the text themselves
 //! and sign it as Synapse does.
 
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json, value::RawValue as RawJsonValue};
 use tuwunel_core::{
 	Result,
@@ -78,7 +78,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	messages_are_judged_alone(&peer).await?;
 	events_are_judged_alone(&peer, &room_id).await?;
-	every_item_is_signed(&peer).await
+	every_item_is_signed(&peer).await?;
+	a_resent_message_arrives_once(&peer).await
 }
 
 /// A to-device message arrives if its EDU parses alone.
@@ -186,6 +187,56 @@ async fn every_item_is_signed(peer: &Peer<'_>) -> Result {
 
 	assert_eq!(status, 200, "{answer}");
 	assert_eq!(peer.received(name).await, [WITNESS]);
+
+	Ok(())
+}
+
+/// A message arrives once, however its server's resends are cut.
+///
+/// The server keeps one record per sending server, with the IDs of its latest
+/// transaction that brought a new message. An ID too long for the record still
+/// arrives, and one sent twice at once arrives once.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_resent_message_arrives_once(peer: &Peer<'_>) -> Result {
+	let name = "resent";
+	let long = "x".repeat(256);
+	let steps: [(&str, &[&str], &[&str]); 6] = [
+		("first", &["a", "b", "c"], &["a", "b", "c"]),
+		("shorter", &["a"], &["a", "b", "c"]),
+		("longer", &["b", "c", "d", "d"], &["a", "b", "c", "d"]),
+		("empty", &[], &["a", "b", "c", "d"]),
+		("after-empty", &["d"], &["a", "b", "c", "d"]),
+		("long", &["e", &long], &["a", "b", "c", "d", "e", &long]),
+	];
+
+	for (step, sent, arrived) in steps {
+		let content = |role: &&str| format!(r#"{{"n":"{role}"}}"#);
+		let messages: Vec<_> = sent
+			.iter()
+			.map(|role| peer.message(name, role, &content(role)))
+			.collect();
+
+		let messages: Vec<_> = messages.iter().map(String::as_str).collect();
+		let body = peer.transaction(&[], &messages);
+		let (status, answer) = peer
+			.send(&format!("{name}-{step}"), Some(&body), &body)
+			.await?;
+
+		let expected: Vec<_> = arrived.iter().map(content).collect();
+
+		assert_eq!(status, 200, "{step}: {answer}");
+		assert_eq!(peer.received(name).await, expected, "{step}");
+	}
+
+	let rows: Vec<_> = peer.services.db["userdevicetxnid_response"]
+		.raw_stream()
+		.map_ok(|(key, ids)| (key.to_vec(), ids.to_vec()))
+		.try_collect()
+		.await?;
+
+	let key = [peer.services.globals.server_name().as_bytes(), b"\xFFto-device"].concat();
+
+	assert_eq!(rows, [(key, b"resent-e".to_vec())], "one row, without the long ID");
 
 	Ok(())
 }

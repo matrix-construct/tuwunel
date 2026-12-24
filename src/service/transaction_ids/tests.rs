@@ -3,12 +3,15 @@
 //! The cases preserve the original legacy key bytes. They also prove that the
 //! room tag, room identifier, and scope (an event type for a send or a delayed
 //! event, a target for a redaction) independently separate room keys, and pin
-//! the to-device key's tag and event type.
+//! the to-device key's tag and event type. A server's to-device record has a key
+//! of its own, pinned as well.
 
-use ruma::{DeviceId, EventId, RoomId, TransactionId, UserId};
+use ruma::{DeviceId, EventId, RoomId, TransactionId, UserId, server_name};
 use tuwunel_database::serialize_to_vec;
 
-use super::{RoomScope, RoomTxn, room_txnid_key, to_device_txnid_key, txnid_key};
+use super::{
+	RoomScope, RoomTxn, room_txnid_key, to_device_record_key, to_device_txnid_key, txnid_key,
+};
 
 const USER: &str = "@user:example.com";
 const DEVICE: &str = "DEVICE";
@@ -94,6 +97,16 @@ fn to_device_key_appends_tag_and_event_type() {
 	assert_eq!(
 		to_device_key("m.room_key_request"),
 		b"@user:example.com\xFFDEVICE\xFFtransaction\xFFto-device\xFFm.room_key_request",
+	);
+}
+
+#[test]
+fn to_device_record_key_is_the_server_and_tag() {
+	let key = to_device_record_key(server_name!("example.com"));
+
+	assert_eq!(
+		serialize_to_vec(key).expect("serialize record key"),
+		b"example.com\xFFto-device",
 	);
 }
 

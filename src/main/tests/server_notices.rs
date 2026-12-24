@@ -8,10 +8,11 @@ use tuwunel_core::{
 	ruma::{EventId, TransactionId, UserId},
 };
 use tuwunel_matrix::Event;
-use tuwunel_service::{Services, users::NewDevice};
+use tuwunel_service::{Services, transaction_ids::ClientTxn, users::NewDevice};
 
 use self::{
 	client::{Client, field, register},
+	client_txn::record_client_txn,
 	fixture::boot,
 	latest::latest,
 	wait::waiting,
@@ -19,6 +20,9 @@ use self::{
 
 mod client;
 mod fixture;
+
+#[path = "fixture/client_txn.rs"]
+mod client_txn;
 
 #[path = "fixture/latest.rs"]
 mod latest;
@@ -251,10 +255,13 @@ async fn transactions(services: &Services, admin: &Client<'_>) -> Result {
 		return Err!("the request did not wait for its transaction");
 	};
 
-	services
-		.transaction_ids
-		.add_txnid(&admin_id, Some(&device), txn_id, notice.as_bytes());
+	let transaction = ClientTxn::Legacy {
+		user_id: &admin_id,
+		device_id: Some(&device),
+		txn_id,
+	};
 
+	record_client_txn(services, transaction, &notice);
 	drop(held);
 
 	let answered = pending.await?;

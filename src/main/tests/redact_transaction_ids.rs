@@ -8,12 +8,13 @@ use tuwunel_core::{
 };
 use tuwunel_service::{
 	Services,
-	transaction_ids::{RoomScope, RoomTxn},
+	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 	users::NewDevice,
 };
 
 use self::{
 	client::{Client, field, register},
+	client_txn::record_client_txn,
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
@@ -34,6 +35,9 @@ mod event;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "fixture/client_txn.rs"]
+mod client_txn;
 
 #[path = "fixture/latest.rs"]
 mod latest;
@@ -524,10 +528,13 @@ async fn sends(services: &Services, base: &str) -> Result {
 
 	for txn_id in ["legacy", "mismatch"] {
 		let txn_id: &TransactionId = txn_id.into();
+		let transaction = ClientTxn::Legacy {
+			user_id: &author,
+			device_id: Some(&device),
+			txn_id,
+		};
 
-		services
-			.transaction_ids
-			.add_txnid(&author, Some(&device), txn_id, message.as_bytes());
+		record_client_txn(services, transaction, &message);
 	}
 
 	let legacy = client
