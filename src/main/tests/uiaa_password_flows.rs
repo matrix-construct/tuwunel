@@ -132,7 +132,7 @@ async fn exercise(services: &Services, base: &str, ldap_enabled: bool) -> Result
 		("ldap", PASSWORD_SENTINEL, "ldap", ldap),
 		("sso", PASSWORD_SENTINEL, "sso", &sso),
 		("sso-local", "test-password", "sso", &password_and_sso),
-		("passwordless", PASSWORD_SENTINEL, "password", &no_flows),
+		("passwordless", "test-password", "password", &no_flows),
 	] {
 		let user_id = UserId::parse_with_server_name(localpart, services.globals.server_name())?;
 		services
@@ -144,6 +144,19 @@ async fn exercise(services: &Services, base: &str, ldap_enabled: bool) -> Result
 		// SSO origin here to cover accounts with both persisted credentials.
 		if origin == "sso" && credential != PASSWORD_SENTINEL {
 			services.db["userid_origin"].insert(&user_id, origin);
+		}
+
+		// Only a reactivation leaves a password-origin account without a password.
+		if localpart == "passwordless" {
+			services
+				.users
+				.set_password(&user_id, None)
+				.await?;
+
+			services
+				.users
+				.reactivate_account(&user_id)
+				.await?;
 		}
 
 		let challenge = deactivate_challenge(services, base, &user_id, None).await?;

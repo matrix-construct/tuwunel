@@ -665,9 +665,9 @@
 # `[global.ldap]`.
 #
 # Tips:
-# - Startup refuses an empty `emergency_password` and the example value
-#   shown below; while `ldap.enable` is true the emergency password is
-#   ignored with a warning.
+# - Startup refuses an `emergency_password` that is empty, `*` or the
+#   example value shown below; while `ldap.enable` is true the emergency
+#   password is ignored with a warning.
 # - `mas_secret` only authorizes Matrix Authentication Service provisioning
 #   calls under `/_synapse/mas/`. Signing in through MAS also needs an
 #   `[[global.identity_provider]]` entry with `brand = "MAS"`; startup warns

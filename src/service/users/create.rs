@@ -1,7 +1,7 @@
 use ruma::UserId;
 use tuwunel_core::{Err, Result, implement, utils::result::NotFound};
 
-use super::PASSWORD_DISABLED;
+use super::{PASSWORD_DISABLED, refuse_sentinel};
 
 /// Creates a new account on this homeserver.
 ///
@@ -76,7 +76,8 @@ async fn account_exists(&self, user_id: &UserId) -> Result<bool> {
 /// Writes a new account's origin and password.
 ///
 /// The caller holds the user's password lock and found no account under it. A
-/// name once joined to the admin room is still refused.
+/// name once joined to the admin room is still refused, and so is the sentinel
+/// as the password of a password-origin account.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, password))]
 async fn create_locked(
@@ -88,6 +89,10 @@ async fn create_locked(
 	self.check_creation(user_id).await?;
 
 	let origin = origin.unwrap_or("password");
+
+	if origin == "password" {
+		refuse_sentinel(password)?;
+	}
 
 	if password.is_none() {
 		self.create_disabled(user_id, origin);

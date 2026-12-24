@@ -175,6 +175,52 @@ async fn rejected_password_change_releases_lock() -> Result {
 	Ok(())
 }
 
+/// The no-password marker is refused as a password somebody chose.
+///
+/// A password-origin account is not created with it, and neither password
+/// change stores it over a password. An account of another origin still starts
+/// on it.
+#[tokio::test]
+async fn the_sentinel_is_refused_as_a_chosen_password() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let absent = user_id!("@sentinel-chosen:localhost");
+	let provider = user_id!("@sentinel-provider:localhost");
+	let user_id = user_id!("@sentinel-change:localhost");
+	let sentinel = Some(PASSWORD_SENTINEL);
+
+	users
+		.create(user_id, Some(OLD_PASSWORD), None)
+		.await?;
+
+	users
+		.create(provider, sentinel, Some("sso"))
+		.await?;
+
+	let hash = users.password_hash(user_id).await?;
+	let created = users.create(absent, sentinel, None).await;
+	let set = users.set_password(user_id, sentinel).await;
+	let changed = users
+		.set_password_if_active(user_id, sentinel)
+		.await;
+
+	for refused in [created, set, changed] {
+		let error = refused.expect_err("the sentinel must be refused");
+
+		assert_eq!(error.kind(), ErrorKind::WeakPassword);
+	}
+
+	assert!(!users.exists(absent).await, "the refused creation leaves no account");
+	assert!(users.origin(absent).await.is_err(), "nor its origin");
+	assert_eq!(users.password_hash(user_id).await?, hash, "the password stays");
+	assert_eq!(users.password_hash(provider).await?, PASSWORD_SENTINEL);
+
+	Ok(())
+}
+
 /// Each new filter gets an ID of its own, which `/sync` reads as a filter ID.
 ///
 /// The IDs are all digits, which `/sync` must still take for a stored filter's

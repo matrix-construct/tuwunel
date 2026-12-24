@@ -570,6 +570,20 @@ fn assert_warns(toml: &str, needle: &str) {
 	assert!(logs.contains(needle), "{logs}");
 }
 
+#[test]
+fn an_emergency_password_that_is_no_password_is_refused() {
+	for value in ["", "*"] {
+		let toml = format!("[global.authentication]\nemergency_password = \"{value}\"\n");
+
+		assert_refused(&toml, "authentication.emergency_password");
+	}
+
+	let toml = "[global.authentication]\nemergency_password = \"**\"\n";
+	let config = config_from_toml(toml).expect("the config should parse");
+
+	check(&config).expect("any other password should pass");
+}
+
 // A pattern of bare dots is the any-character idiom, not a name typed by mistake.
 #[test]
 fn an_any_character_pattern_is_left_alone() {

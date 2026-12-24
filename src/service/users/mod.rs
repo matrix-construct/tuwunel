@@ -593,14 +593,16 @@ impl Service {
 
 	/// Hashes and stores the user's password.
 	///
-	/// A real password is hashed at the configured Argon2id cost and marks the
-	/// account as password-origin. `None` stores the disabled marker and the
-	/// sentinel is stored verbatim; neither is hashed. Changing the password of
-	/// an account whose origin is neither password nor SSO is rejected. Setting
-	/// a password or the sentinel first ends the user's browser sessions, and
-	/// failing to end them fails the call; disabling leaves them to be refused
-	/// at use.
+	/// The password is hashed at the configured Argon2id cost and marks the
+	/// account as password-origin; `None` stores the disabled marker instead.
+	/// The sentinel is refused, since [`Self::reactivate_account`] is what stores
+	/// it. Changing the password of an account whose origin is neither password
+	/// nor SSO is rejected. Setting a password first ends the user's browser
+	/// sessions, and failing to end them fails the call; disabling leaves them to
+	/// be refused at use.
 	pub async fn set_password(&self, user_id: &UserId, password: Option<&str>) -> Result {
+		refuse_sentinel(password)?;
+
 		let _password_guard = self.changing_password.lock(user_id).await;
 
 		self.set_password_locked(user_id, password).await
@@ -875,6 +877,17 @@ impl LoginTokenPurpose {
 	}
 }
 
+/// Refuses the sentinel as a password somebody chose.
+///
+/// It is stored verbatim, so it would leave the account without a password.
+fn refuse_sentinel(password: Option<&str>) -> Result {
+	if password == Some(PASSWORD_SENTINEL) {
+		return Err!(Request(WeakPassword("This password is reserved. Choose another.")));
+	}
+
+	Ok(())
+}
+
 #[implement(Service)]
 async fn set_password_if_active_after(
 	&self,
@@ -882,6 +895,8 @@ async fn set_password_if_active_after(
 	password: Option<&str>,
 	after_check: impl Future<Output = ()>,
 ) -> Result {
+	refuse_sentinel(password)?;
+
 	let _password_guard = self.changing_password.lock(user_id).await;
 
 	self.deactivated_check(user_id).await?;

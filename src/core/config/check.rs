@@ -468,12 +468,12 @@ fn check_registration(config: &Config) -> Result {
 	if config
 		.authentication
 		.emergency_password
-		.as_ref()
-		.is_some_and(String::is_empty)
+		.as_deref()
+		.is_some_and(|emergency_password| matches!(emergency_password, "" | "*"))
 	{
 		return Err!(Config(
 			"authentication.emergency_password",
-			"Emergency password was set to an empty string, this is not valid. Unset \
+			"Emergency password was set to an empty string or \"*\", which is not valid. Unset \
 			 authentication.emergency_password to disable it or set it to a real password."
 		));
 	}
