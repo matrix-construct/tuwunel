@@ -609,7 +609,13 @@ async fn expect_refresh(services: &Services, base: &str, session: &Value) -> Res
 async fn expect_retired(services: &Services, base: &str, session: &Value) -> Result {
 	let (status, body) = refresh(services, base, session).await?;
 
-	expect_error("a retired refresh token", status, &body, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+	expect_error(
+		"a retired refresh token",
+		status,
+		&body,
+		StatusCode::UNAUTHORIZED,
+		"M_UNKNOWN_TOKEN",
+	)
 }
 
 async fn refresh(

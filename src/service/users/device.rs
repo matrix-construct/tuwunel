@@ -10,7 +10,7 @@ use ruma::{
 };
 use serde_json::json;
 use tuwunel_core::{
-	Err, Error, Result, at, boxed, debug_warn, err, implement, info,
+	Err, Error, Result, at, boxed, debug_warn, implement, info,
 	smallstr::SmallString,
 	smallvec::SmallVec,
 	trace,
@@ -82,6 +82,8 @@ pub const TOKEN_LENGTH: usize = 32;
 /// Refresh and access tokens share one token map, and a bearer lookup refuses
 /// a token by this prefix, so no access token may start with it.
 pub const REFRESH_TOKEN_PREFIX: &str = "refresh_";
+
+const UNRECOGNIZED: &str = "Refresh token is unrecognized.";
 
 /// Adds a new device to a user.
 ///
@@ -468,7 +470,8 @@ pub async fn set_access_token(
 /// inside the grace window keeps its successor, each once `gate`, the caller's
 /// account check, passes. One found expired, or spent inside the grace window
 /// with an expired successor, is refused with the configured logout, and one
-/// spent meanwhile by a concurrent exchange is refused alone.
+/// spent meanwhile by a concurrent exchange is refused alone. Both that refusal
+/// and an unrecognized token's ask for a soft logout while the device remains.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn rotate_refresh_token<Gate>(
@@ -499,9 +502,14 @@ where
 	let refused =
 		|error: &Error| debug_warn!(%user_id, %device_id, %error, "Refresh token refused.");
 
+	let device_kept = self.try_device_exists(user_id, device_id).await?;
+
 	let exchangeable = token.exchangeable();
 	let kept = match token {
-		| RefreshToken::Unknown => Err!(Request(Forbidden("Refresh token is unrecognized."))),
+		// Ahead of the rest: a token row can outlive its device.
+		| _ if !device_kept => Err(Error::unknown_token(false, UNRECOGNIZED)),
+
+		| RefreshToken::Unknown => Err(Error::unknown_token(true, UNRECOGNIZED)),
 
 		| RefreshToken::Current { .. } | RefreshToken::Replayed { grace: true, .. }
 			if !exchangeable =>
@@ -511,7 +519,7 @@ where
 				.await,
 
 		| RefreshToken::Replayed { .. } if !exchangeable =>
-			Err!(Request(Forbidden("Refresh token has already been used."))),
+			Err(Error::unknown_token(true, "Refresh token has already been used.")),
 
 		| RefreshToken::Current { .. } => Ok(None),
 		| RefreshToken::Replayed { current, .. } => Ok(Some(current)),
@@ -532,15 +540,19 @@ where
 	Ok(refresh_token)
 }
 
-/// Returns the user and device a refresh token belongs to, or a forbidden error
-/// for a token with no owner.
+/// Returns the user and device a refresh token belongs to, or refuses a token
+/// with no owner.
 ///
-/// The refusal is logged only where debug logging is built in, since any client
-/// can present a token the server never issued.
+/// The refusal asks for no soft logout, since no device is known to remain. It
+/// is logged only where debug logging is built in, since any client can present
+/// a token the server never issued.
 #[implement(RefreshToken)]
 pub fn recognized_owner(&self) -> Result<(&UserId, &DeviceId)> {
-	self.owner()
-		.ok_or_else(|| err!(Request(Forbidden(debug_warn!("Refresh token is unrecognized.")))))
+	self.owner().ok_or_else(|| {
+		debug_warn!("Refresh token is unrecognized.");
+
+		Error::unknown_token(false, UNRECOGNIZED)
+	})
 }
 
 /// The user and device a recognized refresh token belongs to.

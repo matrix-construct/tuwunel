@@ -8,7 +8,7 @@ use futures::{
 	future::{Either, join, select},
 };
 use reqwest::{Response, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result, err,
@@ -71,6 +71,7 @@ fn refresh_device_lock() -> Result {
 
 async fn with_grace(services: &Services, base: &str) -> Result {
 	removed_device_is_issued_no_tokens(services).await?;
+	leftover_refresh_token_is_refused(services).await?;
 	concurrent_refreshes_keep_one_successor(services).await?;
 	stale_grace_is_refused(services).await?;
 	grace_without_successor_is_refused(services).await?;
@@ -82,6 +83,7 @@ async fn with_grace(services: &Services, base: &str) -> Result {
 	issuing_forgets_older_expired_tokens(services).await?;
 	refresh_token_is_no_bearer(services, base).await?;
 	no_refresh_string_is_a_bearer(services, base).await?;
+	unrecognized_strings_are_unknown_tokens(services, base).await?;
 	expired_access_token_keeps_soft_logout(services, base).await?;
 	refresh_token_still_revokes(services, base).await?;
 	prefixed_appservice_token_authenticates(services, base).await
@@ -98,10 +100,8 @@ async fn removed_device_is_issued_no_tokens(services: &Services) -> Result {
 
 	services.users.remove_device(&user, device).await;
 
-	let (access, refreshed) = exchange(services, &seen, &original).await?;
-
-	if !seen.exchangeable() || refreshed.is_ok() || resolves(services, &access).await {
-		return Err!("a refresh issued tokens to a removed device");
+	if !refused_without_device(services, &seen, &original).await? {
+		return Err!("a refresh for a removed device issued tokens or asked for a soft logout");
 	}
 
 	let (access, expires_in) = services.users.generate_access_token(true);
@@ -116,6 +116,48 @@ async fn removed_device_is_issued_no_tokens(services: &Services) -> Result {
 	}
 
 	Ok(())
+}
+
+/// A token row that outlived its device is refused without a soft logout.
+///
+/// A soft logout invites the client to log in again on the same device, and none
+/// remains. Rows of this kind were left by older versions.
+async fn leftover_refresh_token_is_refused(services: &Services) -> Result {
+	let device = device_id!("LEFTOVERDEVICE");
+	let (user, original, seen) = classified_session(services, "leftover", device).await?;
+
+	services.db["userdeviceid_metadata"].del((&user, device));
+
+	if !refused_without_device(services, &seen, &original).await? {
+		return Err!("a token without its device was exchanged or asked for a soft logout");
+	}
+
+	Ok(())
+}
+
+async fn refused_without_device(
+	services: &Services,
+	seen: &RefreshToken,
+	presented: &str,
+) -> Result<bool> {
+	let (access, refreshed) = exchange(services, seen, presented).await?;
+
+	Ok(seen.exchangeable() && refused_outright(&refreshed) && !resolves(services, &access).await)
+}
+
+fn refused_outright(outcome: &Result<String>) -> bool { soft_logout(outcome) == Some(false) }
+
+/// Whether a refused refresh asked for a soft logout.
+///
+/// `None` covers an exchange that succeeded and any refusal but an unknown
+/// token's.
+fn soft_logout(outcome: &Result<String>) -> Option<bool> {
+	let error = outcome.as_ref().err()?;
+
+	match error.kind() {
+		| ErrorKind::UnknownToken(data) => Some(data.soft_logout),
+		| _ => None,
+	}
 }
 
 /// Two refreshes that both found the same refresh token current rotate it
@@ -153,10 +195,7 @@ async fn stale_grace_is_refused(services: &Services) -> Result {
 	let latest = refreshed_token(services, &successor).await?;
 	let (access, kept) = exchange(services, &seen, &original).await?;
 
-	if !seen.exchangeable()
-		|| !refused_with(&kept, &ErrorKind::forbidden())
-		|| resolves(services, &access).await
-	{
+	if !seen.exchangeable() || !refused_softly(&kept) || resolves(services, &access).await {
 		return Err!("a stale grace classification was exchanged");
 	}
 
@@ -166,6 +205,8 @@ async fn stale_grace_is_refused(services: &Services) -> Result {
 
 	Ok(())
 }
+
+fn refused_softly(outcome: &Result<String>) -> bool { soft_logout(outcome) == Some(true) }
 
 /// A spent token presented again inside the grace window is refused as
 /// unrecognized once its successor no longer resolves, as presenting the
@@ -185,8 +226,8 @@ async fn grace_without_successor_is_refused(services: &Services) -> Result {
 	let (_, successor_outcome) = refresh(services, &successor).await?;
 
 	if !matches!(seen, RefreshToken::Unknown)
-		|| !refused_with(&replay, &ErrorKind::forbidden())
-		|| !refused_with(&successor_outcome, &ErrorKind::forbidden())
+		|| !refused_outright(&replay)
+		|| !refused_outright(&successor_outcome)
 		|| resolves(services, &access).await
 		|| !services.users.device_exists(&user, device).await
 	{
@@ -331,7 +372,7 @@ async fn expiring_login_refuses_a_refresh_in_flight(services: &Services) -> Resu
 	let (offered, refreshed) = exchange(services, &seen, &original).await?;
 
 	if !seen.exchangeable()
-		|| !refused_with(&refreshed, &ErrorKind::forbidden())
+		|| !refused_softly(&refreshed)
 		|| resolves(services, &offered).await
 		|| resolves(services, &original).await
 	{
@@ -608,6 +649,36 @@ async fn no_refresh_string_is_a_bearer(services: &Services, base: &str) -> Resul
 	Ok(())
 }
 
+/// A string that is no refresh token of ours reads as an unknown token at the
+/// refresh endpoint, whatever its shape.
+///
+/// It names no device the client could log in again on, so the refusal asks for
+/// no soft logout.
+async fn unrecognized_strings_are_unknown_tokens(services: &Services, base: &str) -> Result {
+	let device = device_id!("UNRECOGNIZEDDEVICE");
+	let (_, original) = session(services, "unrecognized", device).await?;
+	let (access, _) = refresh(services, &original).await?;
+	let unissued = generate_refresh_token();
+	let url = format!("{base}/_matrix/client/v3/refresh");
+
+	for token in ["", "garbage", access.as_str(), unissued.as_str()] {
+		let refused = services
+			.client
+			.clients
+			.default
+			.post(&url)
+			.json(&json!({ "refresh_token": token }))
+			.send()
+			.await?;
+
+		if unknown_token(refused).await? {
+			return Err!("the refresh token {token:?} was refused with a soft logout");
+		}
+	}
+
+	Ok(())
+}
+
 /// An expired access token still reads as a soft logout on the client API,
 /// while OIDC userinfo refuses it.
 ///
@@ -723,7 +794,7 @@ async fn reuse_without_grace(services: &Services, _base: &str) -> Result {
 	let successor = successor?;
 	let (access, waited) = exchange(services, &seen, &original).await?;
 
-	if !refused_with(&waited, &ErrorKind::forbidden())
+	if !refused_softly(&waited)
 		|| resolves(services, &access).await
 		|| !is_current(services, &successor).await
 	{
@@ -732,7 +803,7 @@ async fn reuse_without_grace(services: &Services, _base: &str) -> Result {
 
 	let (access, reused) = refresh(services, &original).await?;
 
-	if !refused(&reused, false)
+	if !refused_outright(&reused)
 		|| resolves(services, &access).await
 		|| resolves(services, &successor).await
 		|| services.users.device_exists(&user, device).await
@@ -756,7 +827,9 @@ async fn hard_expiry(services: &Services, _base: &str) -> Result {
 /// A refresh that found its token current is refused when the token has
 /// expired by the time it holds the device lock.
 ///
-/// Soft logout retires only the refresh token and hard logout the device.
+/// Soft logout retires only the refresh token and hard logout the device. Either
+/// way a second try no longer finds the token, so its refusal asks for no soft
+/// logout.
 async fn expiry_while_waiting(services: &Services, hard: bool) -> Result {
 	let device = device_id!("EXPIRYDEVICE");
 	let (_, original, seen) = classified_session(services, "expiry", device).await?;
@@ -766,6 +839,12 @@ async fn expiry_while_waiting(services: &Services, hard: bool) -> Result {
 
 	if !exchangeable || !logged_out(services, &seen, &original, &original, hard).await? {
 		return Err!("an expired refresh token was exchanged or left in place");
+	}
+
+	let (_, retried) = refresh(services, &original).await?;
+
+	if !refused_outright(&retried) {
+		return Err!("a retired refresh token was exchanged or asked for a soft logout");
 	}
 
 	Ok(())
@@ -831,7 +910,7 @@ async fn logged_out(
 
 	let (access, outcome) = exchange(services, seen, presented).await?;
 	let kept = services.users.device_exists(user, device).await;
-	let refused_and_retired = refused(&outcome, !hard)
+	let refused_and_retired = soft_logout(&outcome) == Some(!hard)
 		&& !resolves(services, &access).await
 		&& !resolves(services, retired).await
 		&& kept != hard;
@@ -948,10 +1027,4 @@ async fn is_current(services: &Services, token: &str) -> bool {
 	let token = classify(services, token).await;
 
 	matches!(token, RefreshToken::Current { .. })
-}
-
-fn refused(outcome: &Result<String>, soft_logout: bool) -> bool {
-	outcome.as_ref().is_err_and(|error| {
-		matches!(error.kind(), ErrorKind::UnknownToken(data) if data.soft_logout == soft_logout)
-	})
 }

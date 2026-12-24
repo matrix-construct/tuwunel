@@ -121,7 +121,7 @@ fn unrecognized_refresh_token_is_logged() {
 
 	let refused = [("message", "Refresh token is unrecognized.")];
 
-	assert_eq!(refusal.sanitized_message(), "M_FORBIDDEN: Refresh token is unrecognized.");
+	assert_eq!(refusal.sanitized_message(), "M_UNKNOWN_TOKEN: Refresh token is unrecognized.");
 	assert_eq!(logs.logged(Level::WARN, &refused), usize::from(logging()));
 }
 
