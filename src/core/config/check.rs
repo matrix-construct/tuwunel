@@ -78,6 +78,14 @@ pub fn reload(old: &Config, new: &Config) -> Result {
 		));
 	}
 
+	if new.smtp.connection_uri != old.smtp.connection_uri || new.smtp.sender != old.smtp.sender {
+		return Err!(Config(
+			"smtp",
+			"The SMTP relay and sender cannot be changed at runtime; restart the server to \
+			 apply this change."
+		));
+	}
+
 	let old = &old.telemetry.sentry;
 	let new = &new.telemetry.sentry;
 

@@ -5955,6 +5955,8 @@
 #   `well_known.client`; the reverse proxy must forward that path.
 # - The built-in OIDC sign-up page cannot collect an email address, so it
 #   refuses registration while an email is required.
+# - Changing `connection_uri` or `sender` requires a restart. Until then the
+#   change prevents the entire configuration from reloading.
 #
 #[global.smtp]
 
@@ -5977,6 +5979,7 @@
 # characters in the username or password are percent-encoded the same
 # way.
 #
+# reloadable: no
 # example: "smtps://user:pass@mail.example.com:465"
 #
 #connection_uri =
@@ -5984,6 +5987,7 @@
 # The mailbox that outbound verification messages are sent from. Accepts
 # either a bare address or a display-name form.
 #
+# reloadable: no
 # example: "Example <noreply@example.com>"
 #
 #sender =

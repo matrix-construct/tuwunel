@@ -134,6 +134,57 @@ fn smtp_password_over_bare_smtp_is_warned() {
 	}
 }
 
+/// A reload may not add, change or remove the SMTP relay, nor change its sender.
+///
+/// The mail transport is built once at startup. The section's other settings
+/// are read live, so they reload, and the refusal never repeats the password.
+#[test]
+fn smtp_relay_change_needs_a_restart() {
+	const SECRET: &str = "smtp-secret-sentinel";
+
+	let config = |smtp: &str| {
+		let well_known = "[global.well_known]\nclient = \"https://matrix.example.com\"\n";
+		let toml = format!("{well_known}[global.smtp]\n{smtp}");
+
+		config_from_toml(&toml).expect("the config should parse")
+	};
+
+	let relay = |host: &str, sender: &str| {
+		format!(
+			"connection_uri = \"smtps://user:{SECRET}@{host}\"\nsender = \
+			 \"{sender}@example.com\"\n"
+		)
+	};
+
+	let none = config("");
+	let relayed = config(&relay("mail.example.com", "noreply"));
+	let moved = config(&relay("other.example.com", "noreply"));
+	let renamed = config(&relay("mail.example.com", "matrix"));
+	let filtered = config(&format!(
+		"{}forbidden_email_domains = [\"^example[.]org$\"]\nrequire_email_for_registration = \
+		 true\n",
+		relay("mail.example.com", "noreply")
+	));
+
+	for (row, old, new, valid) in [
+		("added", &none, &relayed, false),
+		("removed", &relayed, &none, false),
+		("another relay", &relayed, &moved, false),
+		("another sender", &relayed, &renamed, false),
+		("unchanged", &relayed, &relayed, true),
+		("never set", &none, &none, true),
+		("live settings", &relayed, &filtered, true),
+	] {
+		let result = reload(old, new);
+
+		if let Err(error) = &result {
+			assert!(!error.to_string().contains(SECRET), "{row} leaked the password");
+		}
+
+		assert_verdict(row, result, valid, "smtp");
+	}
+}
+
 fn config_from_toml(toml: &str) -> Result<Config> {
 	Config::new(&Figment::new().merge(Config::normalize(Data::nested(Toml::string(toml)))?))
 }

@@ -96,23 +96,36 @@ line unchanged. A freshly started server reads `Running`.
 ## What a reload applies
 
 Options documented `reloadable: yes` in `tuwunel-example.toml` take effect
-immediately. Three are rejected outright, failing the whole reload:
+immediately. A change to any of these is rejected outright, failing the whole
+reload:
 
 - `server_name`
 - `ip_source`
 - any `[global.storage_provider.<ID>]` section, whether added, removed or
   changed
+- `connection_uri` and `sender` in `[global.smtp]`
+- `url`, `api_key` and `api_secret` in `[global.livekit]`
+- the `[global.telemetry.sentry]` settings
 
-Two more are refused outright rather than merely ignored, because the server
-would refuse to start with them set in a file: `maintenance` and
-`database_restore_backup`. Either one fails the whole reload, not just its own
-key.
+A reload also refuses `maintenance` and `database_restore_backup`, because the
+server would refuse to start with them set in a file. Either one fails the
+whole reload, not just its own key.
 
-A reload also rebuilds the appservice registrations from three places: the
-inline `[global.appservice]` tables, every YAML file under `appservice_dir`, and
-the registrations stored by `!admin appservices register`. A registration that
-is gone from the new set stops receiving events, and the transactions queued for
-it are dropped. A failure to drop them is logged and does not fail the reload.
+Anything else is accepted, but only takes effect where the server reads it.
+Listening sockets are the case worth knowing. `address`, `port`,
+`unix_socket_path` and the `[global.tls]` settings are read once during
+startup, so changing them needs a restart. None of them are marked reloadable.
+
+A reload rebuilds the registrations of your [appservices](../appservices.md),
+such as bridges, from three places:
+
+- the inline `[global.appservice]` tables
+- every YAML file under `appservice_dir`
+- the registrations stored by `!admin appservices register`
+
+A registration that is gone from the new set stops receiving events, and the
+transactions queued for it are dropped. A failure to drop them is logged and
+does not fail the reload.
 
 One registration that cannot be loaded refuses the whole new set. These cause
 that:
@@ -129,11 +142,6 @@ in the log and in the unit's status line. The admin command replies with it:
 ```
 Configuration reloaded, but kept the previous appservice registrations: ...
 ```
-
-Anything else is accepted, but only takes effect where the server reads it.
-Listening sockets are the case worth knowing: `address`, `port`,
-`unix_socket_path` and the `[global.tls]` settings are consumed once during
-startup, so changing them needs a restart. None of them are marked reloadable.
 
 ## Secrets kept in their own files
 

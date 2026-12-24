@@ -1663,6 +1663,8 @@ pub struct LoginAccountRateLimit {
 ///   `well_known.client`; the reverse proxy must forward that path.
 /// - The built-in OIDC sign-up page cannot collect an email address, so it
 ///   refuses registration while an email is required.
+/// - Changing `connection_uri` or `sender` requires a restart. Until then the
+///   change prevents the entire configuration from reloading.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[config_example_generator(filename = "tuwunel-example.toml", section = "global.smtp")]
 pub struct SmtpConfig {
@@ -1686,12 +1688,14 @@ pub struct SmtpConfig {
 	/// way.
 	///
 	/// display: uri-userinfo
+	/// reloadable: no
 	/// example: "smtps://user:pass@mail.example.com:465"
 	pub connection_uri: Option<String>,
 
 	/// The mailbox that outbound verification messages are sent from. Accepts
 	/// either a bare address or a display-name form.
 	///
+	/// reloadable: no
 	/// example: "Example <noreply@example.com>"
 	pub sender: Option<String>,
 

@@ -67,17 +67,17 @@ registration or SSO providers instead.
 
 ## Email verification
 
-Tuwunel can verify that a user controls an email address by emailing a
-single-use confirmation link through your own SMTP relay. No external identity
-server is involved; each verified address binds locally to one account. Email is
-the only supported medium (phone-number verification is not supported). Verified
-email is used for adding an address to an account, resetting a forgotten
-password, and optionally [requiring email at
-registration](#requiring-email-at-registration).
+Tuwunel can check that a user controls an email address. It sends a single-use
+confirmation link through your own SMTP relay, the mail server that delivers
+outgoing messages for you. No external identity server is involved, and each
+verified address belongs to one local account. Email is the only supported
+medium, so phone numbers cannot be verified. Tuwunel uses verification to add
+an address to an account and to reset a forgotten password. You can also
+[require email at registration](#requiring-email-at-registration).
 
-Point Tuwunel at an SMTP relay and set the sender mailbox. The confirmation link
-is built from `well_known.client`, so that must also be set and reachable by
-your users in a browser:
+Add your SMTP relay and sender mailbox to your configuration file. Also set
+`well_known.client` to an address your users can open in a browser, because the
+confirmation link is built from it:
 
 ```toml
 [global.smtp]
@@ -88,25 +88,48 @@ sender = "Example <noreply@example.com>"
 client = "https://matrix.example.com"
 ```
 
+> [!IMPORTANT]
+> Restart Tuwunel after you add or change `connection_uri` or `sender`. A
+> configuration reload that changes either one is refused, and nothing else in
+> that reload applies.
+
 | Option | Default | Description |
 |---|---|---|
-| `connection_uri` | (unset) | Connection URL for the outbound SMTP relay. Setting it enables the email subsystem; without it, no mail is sent. Credentials and host go inline (`smtps://user:pass@host:port`). Use `smtps://` for implicit TLS (default port 465), or `smtp://` with `?tls=required` for STARTTLS (default port 587), as in `smtp://user:pass@host:587?tls=required`. A bare `smtp://` URL (default port 25) is never encrypted. Relays that require TLS refuse to log in over it, and others may receive the password in the clear, so use it only for a relay on the same host. Tuwunel warns at startup when a bare `smtp://` URL carries a password. The userinfo is URL-encoded, so an `@` in the username must be written as `%40`. Restart Tuwunel after you change `connection_uri`, because a configuration reload does not reconnect the relay. |
+| `connection_uri` | (unset) | Connection URL for the outbound SMTP relay. Setting it turns email verification on. |
 | `sender` | (unset) | The mailbox verification messages are sent from. Accepts a bare address or a display-name form (`Example <noreply@example.com>`). Required whenever `connection_uri` is set. |
 
-The subsystem is disabled by default and stays inert until `connection_uri` is
-set. If a client asks to verify an email while it is disabled, the request is
-rejected with `M_THREEPID_DENIED`.
+Email verification is off by default, and Tuwunel sends no mail until
+`connection_uri` is set. While it is off, a client's request to verify an email
+is rejected with `M_THREEPID_DENIED`.
 
-Verification requests are limited per client address and per email address:
+Put the relay's host and your login inside `connection_uri`, as in
+`smtps://user:pass@host:port`. The user name and password are URL-encoded, so
+write an `@` in the user name as `%40`. The form of the URL decides how the
+connection is encrypted:
+
+| URL form | Default port | Encryption |
+|---|---|---|
+| `smtps://` | 465 | Implicit TLS |
+| `smtp://` with `?tls=required`, as in `smtp://user:pass@host:587?tls=required` | 587 | STARTTLS |
+| bare `smtp://` | 25 | None |
+
+> [!WARNING]
+> A bare `smtp://` URL is never encrypted. Use it only for a relay on the same
+> host. Relays that require TLS refuse to log in over it, and others may receive
+> your password in the clear. Tuwunel warns at startup when a bare `smtp://` URL
+> carries a password.
+
+Verification requests are limited per client address and per email address to
 five at once, then one every five seconds. Opening the emailed link also counts
-against the client address. The client address comes from `http.ip_source`, as
-it does for the [login rate limits](#login-rate-limits). Without that setting,
-Tuwunel uses the TCP peer address. A reverse proxy connecting over loopback,
-or any client of the Unix socket, is then not limited per client address, only
-per email address. Every user behind a proxy that connects from another
-address, such as a proxy on another host or in a container on a bridge
-network, shares one client-address allowance. When the selected forwarding
-header is missing, the request is refused.
+against the client address.
+
+The client address comes from `http.ip_source`, as it does for the
+[login rate limits](#login-rate-limits). Without that setting, Tuwunel uses the
+TCP peer address. A reverse proxy connecting over loopback, or any client of
+the Unix socket, is then limited only per email address. Every user behind a
+proxy that connects from another address shares one client-address allowance.
+This includes a proxy on another host or in a container on a bridge network.
+When the selected forwarding header is missing, the request is refused.
 
 ## Requiring email at registration
 
