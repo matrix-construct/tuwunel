@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use std::{path::Path, sync::Arc};
+use std::{future::ready, path::Path};
 
-use tuwunel::{Args, Runtime, Server, async_start};
+use tuwunel::Args;
 use tuwunel_core::{
 	Err, Result,
 	config::ServerUserLocalpart,
@@ -244,31 +244,15 @@ fn changed_phase(database: &Path) -> Result {
 
 /// Starts the server under the given identity expecting the guard to refuse it.
 ///
-/// Startup itself fails, so the shutdown ladder of `boot` never runs here.
+/// A server that starts all the same is stopped at once, and the test fails.
 fn refused(database: &Path, localpart: &str, refusal: &str) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option(format!("admin.server_user_localpart={localpart:?}"));
-
-	let (runtime, server) = start(&args)?;
-	let result = runtime.block_on(async_start(&server));
-
-	drop(runtime);
-
-	let error = result
-		.map(drop)
+	let option = format!("admin.server_user_localpart={localpart:?}");
+	let error = boot_at(database, &[], [option.as_str()], |_: &Services, _: &str| ready(Ok(())))
 		.expect_err("a refused identity must not start");
 
 	assert!(error.to_string().contains(refusal), "{error}");
 
 	Ok(())
-}
-
-fn start(args: &Args) -> Result<(Runtime, Arc<Server>)> {
-	let runtime = Runtime::new(Some(args))?;
-	let server = Server::new(Some(args), Some(&runtime))?;
-
-	Ok((runtime, server))
 }
 
 async fn established(services: &Services) -> Result<Option<ServerUserLocalpart>> {

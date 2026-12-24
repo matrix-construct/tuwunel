@@ -3,7 +3,7 @@
 use std::{future::ready, path::Path};
 
 use rust_rocksdb::{DB, Error as EngineError, Options};
-use tuwunel::{Args, Runtime, Server, async_exec};
+use tuwunel::Args;
 use tuwunel_core::{
 	Error, Result, err,
 	result::NotFound,
@@ -117,22 +117,25 @@ fn restart_phase(database: &Path) -> Result {
 }
 
 fn reject_phase(database: &Path) -> Result {
-	let args = Args::default_test(&[])
-		.with_database_path(database)
-		.with_option("database_migrations=false");
-
-	let runtime = Runtime::new(Some(&args))?;
-	let server = Server::new(Some(&args), Some(&runtime))?;
-	let result = runtime.block_on(async_exec(&server));
-
-	drop(runtime);
+	let migrations = false;
+	let started = start(database, migrations);
 
 	assert!(
-		matches!(result, Err(Error::Config(key, ..)) if key == "database_migrations"),
-		"missing memo-migration marker did not refuse startup: {result:?}",
+		matches!(&started, Err(Error::Config(key, ..)) if *key == "database_migrations"),
+		"missing memo-migration marker did not refuse startup: {started:?}",
 	);
 
 	Ok(())
+}
+
+/// Boots with migrations on or off.
+///
+/// A server that starts is stopped at once, so a missing refusal fails the test
+/// instead of hanging it.
+fn start(database: &Path, migrations: bool) -> Result {
+	let option = format!("database_migrations={migrations}");
+
+	boot_at(database, &[], [option.as_str()], |_: &Services, _: &str| ready(Ok(())))
 }
 
 fn restore_phase(database: &Path) -> Result {
@@ -162,9 +165,7 @@ fn marker_seed_phase(database: &Path) -> Result {
 }
 
 fn marker_refusal_phase(database: &Path, migrations: bool) -> Result {
-	let option = format!("database_migrations={migrations}");
-	let started =
-		boot_at(database, &[], [option.as_str()], |_: &Services, _: &str| ready(Ok(())));
+	let started = start(database, migrations);
 
 	assert!(
 		matches!(&started, Err(Error::Database(message)) if message.contains(UNKNOWN_MARKER)),
