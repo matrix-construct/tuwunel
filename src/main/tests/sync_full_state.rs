@@ -172,7 +172,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		}
 	}
 
-	a_row_past_the_window_does_not_set_the_state(&client).await
+	a_row_past_the_window_does_not_set_the_state(&client).await?;
+	state_the_timeline_filter_hides_reaches_the_state_section(&client).await
 }
 
 /// A room's state is current state, whatever a row past the window recorded.
@@ -219,6 +220,60 @@ async fn a_row_past_the_window_does_not_set_the_state(client: &Client<'_>) -> Re
 	}
 
 	Ok(())
+}
+
+/// Legacy state carries the state events the timeline filter hides.
+///
+/// Only the latest event of a key is sent, and only when the state filter
+/// accepts it. The timeline limit keeps the window clear of the room's creation,
+/// before which there is no state to start from.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn state_the_timeline_filter_hides_reaches_the_state_section(
+	client: &Client<'_>,
+) -> Result {
+	let room = client.create_private_room().await?;
+	let before = sync(client, &[]).await?;
+	let since = field(&before, "next_batch")?;
+
+	client.set_topic(&room, "one").await?;
+	let topic = client.set_topic(&room, "two").await?;
+	let name = client.set_name(&room, "shown").await?;
+
+	let latest = Some(topic.as_str());
+	let hidden = r#"{"room":{"timeline":{"limit":3,"not_types":["m.room.topic"]}}}"#;
+	let unwanted = r#"{"room":{
+		"timeline":{"limit":3,"not_types":["m.room.topic"]},
+		"state":{"not_types":["m.room.topic"]}
+	}}"#;
+
+	for (case, query, expected) in [
+		("incremental", [("since", since), ("filter", hidden)].as_slice(), latest),
+		("initial", [("filter", hidden)].as_slice(), latest),
+		("unwanted", [("since", since), ("filter", unwanted)].as_slice(), None),
+	] {
+		let response = sync(client, query).await?;
+		let state = section_events(&response, &room, "state")?;
+		let timeline = section_events(&response, &room, "timeline")?;
+
+		assert!(topics(state).eq(expected), "{case} state: {response}");
+		assert_eq!(topics(timeline).count(), 0, "{case} timeline: {response}");
+		assert_eq!(
+			state_event(timeline, "m.room.name", "")?["event_id"],
+			name.as_str(),
+			"{case} name: {response}"
+		);
+
+		assert!(state_event(state, "m.room.name", "").is_err(), "{case} repeat: {response}");
+	}
+
+	Ok(())
+}
+
+fn topics(events: &[Value]) -> impl Iterator<Item = &str> {
+	events
+		.iter()
+		.filter(|event| event["type"] == "m.room.topic")
+		.filter_map(|event| event["event_id"].as_str())
 }
 
 /// One section's events of a joined room.

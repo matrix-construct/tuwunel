@@ -187,6 +187,14 @@ pub(super) async fn load_room(
 	.boxed() // size firewall
 	.await?;
 
+	// With state hidden the section runs to the window's end, less what is shown.
+	let hides_state =
+		!state_after.requested() && hides_state(window.pdus.iter().map(ref_at!(1)), filter);
+
+	let horizon_shortstatehash = hides_state
+		.then_some(current_shortstatehash)
+		.unwrap_or(horizon_shortstatehash);
+
 	let UserMetadata {
 		witness,
 		last_notification_read,
@@ -315,6 +323,21 @@ pub(super) async fn load_room(
 		finalize_joined_room(finalize).await;
 
 	Ok((joined_room, device_list_updates, left_encrypted_users))
+}
+
+/// Reports whether the timeline filter hides a state event the state filter
+/// accepts.
+///
+/// Legacy state ends where the timeline starts, so the client would get such an
+/// event in neither.
+fn hides_state<'a, Events>(timeline: Events, filter: &FilterDefinition) -> bool
+where
+	Events: IntoIterator<Item = &'a PduEvent>,
+{
+	timeline
+		.into_iter()
+		.filter(|event| event.state_key().is_some())
+		.any(|event| !filter.room.timeline.matches(event) && filter.room.state.matches(event))
 }
 
 #[expect(clippy::too_many_arguments)]
