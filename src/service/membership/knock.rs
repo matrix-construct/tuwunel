@@ -106,11 +106,7 @@ pub async fn knock<'a>(
 		return Err!(Request(Forbidden("You cannot knock on a room you are already joined in.")));
 	}
 
-	let server_in_room = self
-		.services
-		.state_cache
-		.server_in_room(self.services.globals.server_name(), room_id)
-		.await;
+	let server_in_room = self.services.state_cache.resident(room_id).await;
 
 	// Trust a local knock; re-drive a remote one in case we missed a kick.
 	if server_in_room

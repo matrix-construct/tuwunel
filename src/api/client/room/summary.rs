@@ -75,11 +75,7 @@ async fn room_summary_response(
 	servers: &[OwnedServerName],
 	sender_user: Option<&UserId>,
 ) -> Result<Response> {
-	if services
-		.state_cache
-		.server_in_room(services.globals.server_name(), room_id)
-		.await
-	{
+	if services.state_cache.resident(room_id).await {
 		return local_room_summary_response(services, room_id, sender_user)
 			.boxed() // size firewall
 			.await;

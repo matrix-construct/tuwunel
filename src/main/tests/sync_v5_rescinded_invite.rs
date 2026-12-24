@@ -969,10 +969,7 @@ async fn abandon(&self, room_id: &RoomId) -> Result {
 
 	self.inviter_client.act(room_id, "leave").await?;
 
-	let resident = services
-		.state_cache
-		.server_in_room(services.globals.server_name(), room_id)
-		.await;
+	let resident = services.state_cache.resident(room_id).await;
 
 	assert!(!resident, "every local user left, so the server is not in the room");
 	assert!(services.metadata.exists(room_id).await, "a left room keeps its events");

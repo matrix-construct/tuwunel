@@ -414,6 +414,15 @@ pub async fn server_in_room_result<'a>(
 	}
 }
 
+/// Tests whether this server participates in a room.
+///
+/// As [`Self::server_in_room`], for our own server name.
+#[implement(Service)]
+pub async fn resident(&self, room_id: &RoomId) -> bool {
+	self.server_in_room(self.services.globals.server_name(), room_id)
+		.await
+}
+
 /// Streams all rooms recorded for a participating server.
 ///
 /// Storage and key-decoding failures are skipped. Each room identifier borrows

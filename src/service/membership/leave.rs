@@ -88,11 +88,7 @@ pub async fn leave<'a>(
 		)
 		.await;
 
-	let resident = self
-		.services
-		.state_cache
-		.server_in_room(self.services.globals.server_name(), room_id)
-		.await;
+	let resident = self.services.state_cache.resident(room_id).await;
 
 	// A remote knock stores only its summary, so room state never shows it.
 	let knocked = self

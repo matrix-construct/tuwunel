@@ -87,7 +87,7 @@ pub async fn token_for_remote(
 	let (user_id, room_id) = (&request.user_id, &request.room_id);
 	let state_cache = &self.services.state_cache;
 	let joined = state_cache
-		.server_in_room(self.services.globals.server_name(), room_id)
+		.resident(room_id)
 		.and(state_cache.is_joined(user_id, room_id));
 
 	// The ACL check reads and parses a state event, so it runs only after both joins.

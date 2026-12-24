@@ -27,11 +27,7 @@ pub(crate) async fn report_room_route(
 		)));
 	}
 
-	if !services
-		.state_cache
-		.server_in_room(&services.server.name, &body.room_id)
-		.await
-	{
+	if !services.state_cache.resident(&body.room_id).await {
 		return Err!(Request(NotFound(
 			"Room does not exist to us, no local users have joined at all"
 		)));

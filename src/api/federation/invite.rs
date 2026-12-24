@@ -335,11 +335,7 @@ async fn record_local_invite(
 ) -> Result {
 	let state_lock = services.state.mutex.lock(&body.room_id).await;
 
-	if services
-		.state_cache
-		.server_in_room(services.globals.server_name(), &body.room_id)
-		.await
-	{
+	if services.state_cache.resident(&body.room_id).await {
 		return Ok(());
 	}
 

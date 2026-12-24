@@ -302,11 +302,7 @@ async fn is_local_join(&self, room_id: &RoomId, servers: &[OwnedServerName]) -> 
 			.inspect_err(|error| warn!(%room_id, %error, "Unreadable forward extremities."))
 			.unwrap_or_else(|_| true)
 			.await)
-		|| self
-			.services
-			.state_cache
-			.server_in_room(self.services.globals.server_name(), room_id)
-			.await
+		|| self.services.state_cache.resident(room_id).await
 }
 
 #[implement(Service)]

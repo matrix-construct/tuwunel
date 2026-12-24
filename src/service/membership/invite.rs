@@ -99,10 +99,7 @@ pub async fn invite(
 /// be stale or absent, so the remote join is left to decide.
 #[implement(Service)]
 pub async fn join_needs_invite(&self, room_id: &RoomId, user_id: &UserId) -> bool {
-	let server_in_room = self
-		.services
-		.state_cache
-		.server_in_room(self.services.globals.server_name(), room_id);
+	let server_in_room = self.services.state_cache.resident(room_id);
 
 	let joined = self
 		.services

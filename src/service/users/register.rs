@@ -136,12 +136,7 @@ pub async fn full_register<'a>(
 			continue;
 		};
 
-		if !self
-			.services
-			.state_cache
-			.server_in_room(self.services.globals.server_name(), &room_id)
-			.await
-		{
+		if !self.services.state_cache.resident(&room_id).await {
 			warn!("Skipping room {room} to automatically join as we have never joined before.");
 
 			continue;

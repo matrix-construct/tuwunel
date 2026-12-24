@@ -25,12 +25,7 @@ pub(super) async fn force_join_all_local_users(
 		.maybe_resolve_with_servers(&room, None)
 		.await?;
 
-	if !self
-		.services
-		.state_cache
-		.server_in_room(self.services.globals.server_name(), &room_id)
-		.await
-	{
+	if !self.services.state_cache.resident(&room_id).await {
 		return Err!("We are not joined in this room.");
 	}
 

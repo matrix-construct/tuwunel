@@ -31,12 +31,7 @@ pub(super) async fn force_set_room_state_from_server(
 ) -> Result {
 	// TODO: diverged from join remote
 
-	if !self
-		.services
-		.state_cache
-		.server_in_room(&self.services.server.name, &room_id)
-		.await
-	{
+	if !self.services.state_cache.resident(&room_id).await {
 		return Err!("We are not participating in the room / we don't know about the room ID.");
 	}
 

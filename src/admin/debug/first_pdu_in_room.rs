@@ -6,12 +6,7 @@ use crate::admin_command;
 #[admin_command]
 #[tracing::instrument(level = "debug", skip(self))]
 pub(super) async fn first_pdu_in_room(&self, room_id: OwnedRoomId) -> Result {
-	if !self
-		.services
-		.state_cache
-		.server_in_room(&self.services.server.name, &room_id)
-		.await
-	{
+	if !self.services.state_cache.resident(&room_id).await {
 		return Err!("We are not participating in the room / we don't know about the room ID.",);
 	}
 

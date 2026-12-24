@@ -133,9 +133,7 @@ async fn withdrawing_a_knock_in_a_resident_room_stays_local() -> Result {
 
 	drop(count);
 
-	let ours = services.globals.server_name();
-
-	assert!(state_cache.server_in_room(ours, room_id).await, "not resident");
+	assert!(state_cache.resident(room_id).await, "not resident");
 
 	pending(services, room_id, user_id, MembershipState::Knock, "@creator:127.0.0.1:3").await?;
 	leave(services, room_id, user_id).await?;

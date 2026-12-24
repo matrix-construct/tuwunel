@@ -66,8 +66,7 @@ pub async fn server_shares_room_with(&self, server: &ServerName, user_id: &UserI
 /// false without reading the membership it last saw.
 #[implement(super::Service)]
 async fn resident_joined_or_invited(&self, server: &ServerName, room_id: &RoomId) -> bool {
-	self.server_in_room(self.services.globals.server_name(), room_id)
-		.await
+	self.resident(room_id).await
 		&& self
 			.server_joined_or_invited(server, room_id)
 			.await

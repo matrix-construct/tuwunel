@@ -136,10 +136,7 @@ async fn a_join_without_a_remote_server_builds_on_held_state() -> Result {
 		leave(services, room_id, user_id).await?;
 	}
 
-	let resident = services
-		.state_cache
-		.server_in_room(services.globals.server_name(), room_id)
-		.await;
+	let resident = services.state_cache.resident(room_id).await;
 
 	assert!(!resident, "every member has left");
 
