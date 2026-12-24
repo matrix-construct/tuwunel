@@ -101,6 +101,16 @@ type NewEvents = SmallVec<[QueueItem; 1]>;
 /// waiting one. Multiple entries may therefore remain for one destination.
 type WakeQueue = BinaryHeap<Reverse<(TokioInstant, Destination)>>;
 
+/// One sender worker's transactions in flight, their bookkeeping and its timers.
+///
+/// Only that worker's task holds it, so no phase takes a lock on it.
+#[derive(Default)]
+struct Worker<'a> {
+	futures: SendingFutures<'a>,
+	statuses: TransactionStatuses,
+	wakes: WakeQueue,
+}
+
 const DEQUEUE_LIMIT: usize = 48;
 
 /// Most PDUs one federation transaction may carry.
@@ -126,20 +136,16 @@ pub(super) const EDU_BYTES_LIMIT: usize = (200 - PDU_LIMIT - 1) * 65_536;
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub(super) async fn sender(self: Arc<Self>, id: usize) -> Result {
-	// The worker's state, threaded as &mut through every phase.
-	let mut statuses = TransactionStatuses::new();
-	let mut futures = SendingFutures::new();
-	let mut wakes = WakeQueue::new();
+	let mut worker = Worker::default(); // every phase takes &mut
 
-	self.startup_netburst(id, &mut futures, &mut statuses, &mut wakes)
+	self.startup_netburst(id, &mut worker)
 		.boxed() // size firewall
 		.await;
 
-	self.work_loop(id, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	self.work_loop(id, &mut worker).await;
 
-	if !futures.is_empty() {
-		self.finish_responses(&mut futures)
+	if !worker.futures.is_empty() {
+		self.finish_responses(&mut worker.futures)
 			.boxed() // size firewall
 			.await;
 	}
@@ -153,17 +159,11 @@ pub(super) async fn sender(self: Arc<Self>, id: usize) -> Result {
 	level = "trace",
 	skip_all,
 	fields(
-		futures = %futures.len(),
-		statuses = %statuses.len(),
+		futures = %worker.futures.len(),
+		statuses = %worker.statuses.len(),
 	),
 )]
-async fn work_loop<'a>(
-	&'a self,
-	id: usize,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
+async fn work_loop<'a>(&'a self, id: usize, worker: &mut Worker<'a>) {
 	let receiver = &self
 		.channels
 		.get(id)
@@ -177,24 +177,25 @@ async fn work_loop<'a>(
 		.1;
 
 	while !receiver.is_closed() {
-		let next_due = wakes
+		let next_due = worker
+			.wakes
 			.peek()
 			.map_or_else(TokioInstant::now, |Reverse((instant, _))| *instant);
 
 		select! {
-			Some(response) = futures.next() => {
-				self.handle_response(response, futures, statuses, wakes).await;
+			Some(response) = worker.futures.next() => {
+				self.handle_response(response, worker).await;
 			},
 			control = controls.recv_async() => match control {
-				Ok(control) => self.handle_control(control, futures, statuses, wakes).await,
+				Ok(control) => self.handle_control(control, worker).await,
 				Err(_) => return,
 			},
 			request = receiver.recv_async() => match request {
-				Ok(request) => self.handle_request(request, futures, statuses, wakes).await,
+				Ok(request) => self.handle_request(request, worker).await,
 				Err(_) => return,
 			},
-			() = sleep_until(next_due), if !wakes.is_empty() => {
-				self.drain_due_wakes(futures, statuses, wakes).await;
+			() = sleep_until(next_due), if !worker.wakes.is_empty() => {
+				self.drain_due_wakes(worker).await;
 			},
 		}
 	}
@@ -202,17 +203,11 @@ async fn work_loop<'a>(
 
 #[implement(Service)]
 #[tracing::instrument(name = "request", level = "debug", skip_all)]
-async fn handle_request<'a>(
-	&'a self,
-	msg: Msg,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
+async fn handle_request<'a>(&'a self, msg: Msg, worker: &mut Worker<'a>) {
 	let synthetic_badge =
 		msg.queue_id.is_empty() && matches!(&msg.event, SendingEvent::BadgeRefresh);
 
-	let new_events = match (synthetic_badge, statuses.contains_key(&msg.dest)) {
+	let new_events = match (synthetic_badge, worker.statuses.contains_key(&msg.dest)) {
 		| (false, _) => smallvec![(msg.queue_id, msg.event)],
 		| (true, true) => NewEvents::new(),
 		| (true, false) =>
@@ -224,25 +219,19 @@ async fn handle_request<'a>(
 	};
 
 	if let Ok(selection) = self
-		.select_events(&msg.dest, new_events, statuses)
+		.select_events(&msg.dest, new_events, &mut worker.statuses)
 		.await
 	{
-		self.schedule_events(msg.dest, selection, futures, statuses, wakes);
+		self.schedule_events(msg.dest, selection, worker);
 	}
 }
 
 #[implement(Service)]
-#[expect(
-	clippy::needless_pass_by_ref_mut,
-	reason = "mutable reference avoids requiring SendingFutures to be Sync"
-)]
 fn schedule_events<'a>(
 	&'a self,
 	dest: Destination,
 	selection: Selection,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
+	Worker { futures, statuses, wakes }: &mut Worker<'a>,
 ) {
 	match selection {
 		| Selection::Events(items) if items.is_empty() => {

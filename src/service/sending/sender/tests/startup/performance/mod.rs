@@ -8,13 +8,10 @@ use tokio::time::Instant as TokioInstant;
 use tuwunel_core::{Result, format_small_string};
 use tuwunel_database::Txn;
 
-use super::{
-	SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, config, destination,
-	fixture, pdu_id,
-};
+use super::{TransactionStatus, WakeQueue, Worker, booted, config, destination, fixture, pdu_id};
 use crate::{
 	resolver::DestString,
-	sending::{Destination, Service, data::Key, dest::DestinationRef},
+	sending::{Destination, data::Key, dest::DestinationRef},
 };
 
 #[tokio::test]
@@ -30,11 +27,8 @@ async fn real_boot_cost_at_representative_destination_scale() -> Result {
 	for depth in [1, 64] {
 		Txn::insert(queued, rows(destinations, depth)).execute();
 
-		let mut futures = SendingFutures::new(); // startup state out-param
-		let statuses = TransactionStatuses::new();
-		let wakes = WakeQueue::new();
 		let started = Instant::now();
-		let (statuses, wakes) = startup(sending, &mut futures, statuses, wakes).await;
+		let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 		let elapsed = started.elapsed();
 		let comparisons = destinations * (destinations - 1) / 2;
 
@@ -76,20 +70,6 @@ fn rows(destinations: usize, depth: usize) -> impl Iterator<Item = (Key, &'stati
 }
 
 fn name(index: usize) -> DestString { format_small_string!("scale{index:05}.example") }
-
-#[tracing::instrument(level = "trace", skip_all)]
-async fn startup<'a>(
-	sending: &'a Service,
-	futures: &mut SendingFutures<'a>,
-	mut statuses: TransactionStatuses,
-	mut wakes: WakeQueue,
-) -> (TransactionStatuses, WakeQueue) {
-	sending
-		.startup_netburst(0, futures, &mut statuses, &mut wakes)
-		.await;
-
-	(statuses, wakes)
-}
 
 #[test]
 fn aggregate_boot_heap_comparisons_are_measured_separately() {

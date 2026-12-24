@@ -13,10 +13,10 @@ use crate::{
 		Destination, EduBuf, SendingEvent, Service,
 		data::{Park, QueueItem},
 		sender::{
-			NewEvents, SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue,
+			NewEvents, TransactionStatus, TransactionStatuses, Worker,
 			dispatch::Completion,
 			select::Selection,
-			tests::{delivered, enqueue},
+			tests::{delivered, enqueue, tracking},
 		},
 	},
 	test_utils::{Fixture, fixture},
@@ -80,24 +80,20 @@ async fn rooms_go_out_apart_until_one_is_parked() -> Result {
 	let first = active(sending, &dest, room_pdu(1, 1));
 	let second = active(sending, &dest, room_pdu(2, 2));
 	let edu = active(sending, &dest, SendingEvent::Edu(EduBuf::from_slice(b"{}")));
-	let mut futures = SendingFutures::new(); // handle_response out-param
-	let mut statuses: TransactionStatuses =
-		[(dest.clone(), TransactionStatus::Running { tries: 3 })].into();
-
-	let mut wakes = WakeQueue::new(); // handle_response out-param
+	let mut worker = tracking(&dest, TransactionStatus::Running { tries: 3 }); // every phase takes &mut
 
 	sending
-		.handle_response(failed(&server, None), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(failed(&server, None), &mut worker)
 		.await;
 
 	assert!(matches!(
-		statuses.get(&dest),
+		worker.statuses.get(&dest),
 		Some(TransactionStatus::Splitting { tries: 0, .. })
 	));
 
-	assert_eq!(wakes.len(), 1);
+	assert_eq!(worker.wakes.len(), 1);
 
-	let (items, split) = selected(sending, &dest, &mut statuses).await?;
+	let (items, split) = selected(sending, &dest, &mut worker.statuses).await?;
 
 	assert_eq!(items.len(), 2);
 	assert!(items.contains(&first) && items.contains(&edu));
@@ -105,7 +101,7 @@ async fn rooms_go_out_apart_until_one_is_parked() -> Result {
 	let completion = advanced(&dest, (items, split));
 
 	sending
-		.handle_response(completion, &mut futures, &mut statuses, &mut wakes)
+		.handle_response(completion, &mut worker)
 		.await;
 
 	let active: Vec<_> = sending
@@ -114,12 +110,12 @@ async fn rooms_go_out_apart_until_one_is_parked() -> Result {
 		.collect()
 		.await;
 
-	assert_eq!((futures.len(), active), (1, vec![second.clone()]));
+	assert_eq!((worker.futures.len(), active), (1, vec![second.clone()]));
 
 	let split = Split::new([1, 2].into()).delivered();
 
 	sending
-		.handle_response(failed(&server, Some(split)), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(failed(&server, Some(split)), &mut worker)
 		.await;
 
 	let queued: Vec<_> = sending.db.queued_requests(&dest).collect().await;
@@ -129,7 +125,7 @@ async fn rooms_go_out_apart_until_one_is_parked() -> Result {
 	assert!(matches!(parks[..], [Park { room: 2, count: 1, .. }]));
 
 	let selection = sending
-		.select_events(&dest, NewEvents::new(), &mut statuses)
+		.select_events(&dest, NewEvents::new(), &mut worker.statuses)
 		.await?;
 
 	assert!(matches!(selection, Selection::Parked { .. }));
@@ -148,39 +144,32 @@ async fn an_expired_park_retries_its_room_alone() -> Result {
 	let dest = Destination::Federation(server.clone());
 	let parked = enqueue(sending, &dest, room_pdu(1, 1));
 	let healthy = enqueue(sending, &dest, room_pdu(2, 2));
-	let mut futures = SendingFutures::new(); // handle_response out-param
-	let mut statuses = TransactionStatuses::new(); // handle_response out-param
-	let mut wakes = WakeQueue::new(); // handle_response out-param
+	let mut worker = Worker::default(); // every phase takes &mut
 
 	park(sending, &server, 1, now_secs().saturating_add(3600));
 
 	let selection = sending
-		.select_events(&dest, [parked.clone()].into(), &mut statuses)
+		.select_events(&dest, [parked.clone()].into(), &mut worker.statuses)
 		.await?;
 
 	assert_eq!(selection, Selection::Events(vec![healthy.clone()]));
 
 	sending
-		.handle_response(
-			delivered(&dest, vec![healthy.0]),
-			&mut futures,
-			&mut statuses,
-			&mut wakes,
-		)
+		.handle_response(delivered(&dest, vec![healthy.0]), &mut worker)
 		.await;
 
-	assert!(statuses.is_empty());
-	assert_eq!(wakes.len(), 1);
+	assert!(worker.statuses.is_empty());
+	assert_eq!(worker.wakes.len(), 1);
 
 	park(sending, &server, 0, 0);
 	park(sending, &server, 1, 0);
 
-	let (items, split) = selected(sending, &dest, &mut statuses).await?;
+	let (items, split) = selected(sending, &dest, &mut worker.statuses).await?;
 
 	assert_eq!(items, from_ref(&parked));
 
 	sending
-		.handle_response(failed(&server, Some(split)), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(failed(&server, Some(split)), &mut worker)
 		.await;
 
 	let parks: Vec<_> = sending.db.parks(&server).collect().await;
@@ -192,10 +181,10 @@ async fn an_expired_park_retries_its_room_alone() -> Result {
 
 	park(sending, &server, 1, 0);
 
-	let (items, split) = selected(sending, &dest, &mut statuses).await?;
+	let (items, split) = selected(sending, &dest, &mut worker.statuses).await?;
 
 	sending
-		.handle_response(advanced(&dest, (items, split)), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(advanced(&dest, (items, split)), &mut worker)
 		.await;
 
 	assert_eq!(sending.db.parks(&server).count().await, 0);

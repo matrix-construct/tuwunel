@@ -5,8 +5,8 @@ use serde_json::{from_value, json};
 use tuwunel_core::{Result, utils::result::NotFound};
 
 use super::{
-	Destination, Selection, SendingEvent, SendingFutures, TransactionStatus, TransactionStatuses,
-	WakeQueue, enqueue, fixture, pdu_id,
+	Destination, Selection, SendingEvent, TransactionStatus, Worker, booted, enqueue, fixture,
+	pdu_id,
 };
 use crate::test_utils::{alice, create_devices};
 
@@ -26,13 +26,9 @@ async fn reused_destination_promotes_first_request_after_cleanup() -> Result {
 
 	for dest in destinations {
 		let old = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
-		let mut futures = SendingFutures::new();
-		let mut statuses = TransactionStatuses::new();
 
 		sending.db.mark_as_active(once(&old));
-		sending
-			.startup_netburst(0, &mut futures, &mut statuses, &mut WakeQueue::new())
-			.await;
+		let Worker { futures, mut statuses, .. } = booted(sending, 0).await;
 
 		assert!(futures.is_empty());
 		assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Pending)));

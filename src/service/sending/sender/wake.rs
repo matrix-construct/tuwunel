@@ -19,7 +19,7 @@ use tuwunel_core::{
 	warn,
 };
 
-use super::{SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue};
+use super::{TransactionStatus, WakeQueue, Worker};
 use crate::{
 	federation::ShouldAttempt,
 	sending::{Destination, Msg, SendingEvent, Service},
@@ -31,35 +31,24 @@ const APPSERVICE_RETRY_MAX_SECS: u64 = 512;
 const WAKE_OVERFLOW_DELAY: Duration = Duration::from_hours(365 * 24);
 
 #[implement(Service)]
-pub(super) async fn drain_due_wakes<'a>(
-	&'a self,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
+pub(super) async fn drain_due_wakes<'a>(&'a self, worker: &mut Worker<'a>) {
 	let now = Instant::now();
 
-	while wakes
+	while worker
+		.wakes
 		.peek()
 		.is_some_and(|Reverse((due, _))| *due <= now)
 	{
-		let Reverse((_, dest)) = wakes.pop().expect("peeked entry");
+		let Reverse((_, dest)) = worker.wakes.pop().expect("peeked entry");
 
-		self.handle_wake(dest, futures, statuses, wakes)
-			.await;
+		self.handle_wake(dest, worker).await;
 	}
 }
 
 #[implement(Service)]
 #[tracing::instrument(name = "wake", level = "debug", skip_all)]
-async fn handle_wake<'a>(
-	&'a self,
-	dest: Destination,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
-	let status = statuses.get(&dest);
+async fn handle_wake<'a>(&'a self, dest: Destination, worker: &mut Worker<'a>) {
+	let status = worker.statuses.get(&dest);
 
 	if matches!(
 		status,
@@ -78,11 +67,11 @@ async fn handle_wake<'a>(
 
 	if let (Destination::Push(..), Some(remaining)) = (&dest, self.push_backoff_remaining(status))
 	{
-		if is_armed(wakes, &dest) {
+		if is_armed(&worker.wakes, &dest) {
 			trace!(?dest, "Dropping stale push wake");
 		} else {
 			trace!(?dest, ?remaining, "Re-arming early push wake");
-			arm_wake_in(wakes, dest, remaining);
+			arm_wake_in(&mut worker.wakes, dest, remaining);
 		}
 
 		return;
@@ -90,11 +79,8 @@ async fn handle_wake<'a>(
 
 	match dest {
 		| dest @ (Destination::Appservice(_) | Destination::Push(..)) =>
-			self.handle_force_retry(dest, futures, statuses, wakes)
-				.await,
-		| Destination::Federation(server) =>
-			self.handle_federation_wake(server, futures, statuses, wakes)
-				.await,
+			self.handle_force_retry(dest, worker).await,
+		| Destination::Federation(server) => self.handle_federation_wake(server, worker).await,
 	}
 }
 
@@ -120,13 +106,7 @@ fn appservice_delay(tries: u32) -> Duration {
 }
 
 #[implement(Service)]
-async fn handle_federation_wake<'a>(
-	&'a self,
-	server: OwnedServerName,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
+async fn handle_federation_wake<'a>(&'a self, server: OwnedServerName, worker: &mut Worker<'a>) {
 	let should_attempt = self
 		.services
 		.federation
@@ -136,7 +116,8 @@ async fn handle_federation_wake<'a>(
 	let dest = Destination::Federation(server);
 
 	match should_attempt {
-		| ShouldAttempt::No { earliest_retry } => arm_wake(wakes, dest, earliest_retry),
+		| ShouldAttempt::No { earliest_retry } =>
+			arm_wake(&mut worker.wakes, dest, earliest_retry),
 		| _ => {
 			let msg = Msg {
 				dest,
@@ -144,8 +125,7 @@ async fn handle_federation_wake<'a>(
 				queue_id: Vec::new(),
 			};
 
-			self.handle_request(msg, futures, statuses, wakes)
-				.await;
+			self.handle_request(msg, worker).await;
 		},
 	}
 }
@@ -182,14 +162,9 @@ pub(super) async fn arm_federation_wake(
 }
 
 #[implement(Service)]
-pub(super) fn arm_push_wake(
-	&self,
-	dest: Destination,
-	error: &Error,
-	statuses: &TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
-	let Some(status @ TransactionStatus::Failed { tries, .. }) = statuses.get(&dest) else {
+pub(super) fn arm_push_wake(&self, dest: Destination, error: &Error, worker: &mut Worker<'_>) {
+	let Some(status @ TransactionStatus::Failed { tries, .. }) = worker.statuses.get(&dest)
+	else {
 		return;
 	};
 
@@ -200,7 +175,7 @@ pub(super) fn arm_push_wake(
 	let (deadline, retry_in) = wake_deadline(delay);
 
 	record_push_failure(&dest, error, *tries, retry_in);
-	wakes.push(Reverse((deadline, dest)));
+	worker.wakes.push(Reverse((deadline, dest)));
 }
 
 #[implement(Service)]

@@ -18,7 +18,7 @@ use crate::{
 		Destination, SendingEvent,
 		data::{Keys, Park},
 		sender::{
-			DEQUEUE_LIMIT, SendingFutures, TransactionStatuses, WakeQueue,
+			DEQUEUE_LIMIT, TransactionStatuses, Worker,
 			select::{Selection, edu_buf},
 		},
 	},
@@ -44,12 +44,10 @@ async fn queued_signing_keys_precede_fresh_selection() -> Result {
 
 	let count = key_change(&fixture, server, user).await?;
 	let before = sending.db.get_latest_educount(server).await;
-	let mut futures = SendingFutures::new(); // handle_response out-param
-	let mut statuses = TransactionStatuses::new(); // handle_response out-param
-	let mut wakes = WakeQueue::new(); // handle_response out-param
+	let mut worker = Worker::default(); // every phase takes &mut
 
 	sending
-		.handle_response(delivered(&dest, Keys::new()), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(delivered(&dest, Keys::new()), &mut worker)
 		.await;
 
 	let (keys, active): (Keys, Vec<_>) = sending
@@ -62,9 +60,9 @@ async fn queued_signing_keys_precede_fresh_selection() -> Result {
 	assert_eq!(sending.db.queued_requests(&dest).count().await, 1);
 	assert_eq!(sending.db.get_latest_educount(server).await, before);
 	// Sends stay unpolled; the test inspects composition and simulates ACKs without network I/O.
-	futures.clear();
+	worker.futures.clear();
 	sending
-		.handle_response(delivered(&dest, keys), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(delivered(&dest, keys), &mut worker)
 		.await;
 
 	let active: Vec<_> = sending
@@ -134,10 +132,10 @@ async fn success_acknowledges_only_carried_rows() -> Result {
 	sending.db.mark_as_active(once(&old));
 	key_change(&fixture, server, user).await?;
 
-	let mut statuses = TransactionStatuses::new(); // select_events out-param
+	let mut worker = Worker::default(); // every phase takes &mut
 	let flush = [(Vec::new(), SendingEvent::Flush)].into();
 	let Selection::Events(items) = sending
-		.select_events(&dest, flush, &mut statuses)
+		.select_events(&dest, flush, &mut worker.statuses)
 		.await?
 	else {
 		return Err!("flush composes the fresh key update");
@@ -154,12 +152,7 @@ async fn success_acknowledges_only_carried_rows() -> Result {
 	let keys = items.into_iter().map(|(key, _)| key).collect();
 
 	sending
-		.handle_response(
-			delivered(&dest, keys),
-			&mut SendingFutures::new(),
-			&mut statuses,
-			&mut WakeQueue::new(),
-		)
+		.handle_response(delivered(&dest, keys), &mut worker)
 		.await;
 
 	let active: Vec<_> = sending

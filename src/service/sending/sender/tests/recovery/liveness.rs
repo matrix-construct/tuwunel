@@ -5,10 +5,7 @@ use ruma::{OwnedServerName, api::error::ErrorBody};
 use serde_json::Value;
 use tuwunel_core::{Error, Result};
 
-use super::{
-	SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, completion, enqueue,
-	fixture, pdu_id,
-};
+use super::{TransactionStatus, completion, enqueue, fixture, pdu_id, tracking};
 use crate::{
 	federation::Classification,
 	sending::{Destination, Msg, SendingEvent},
@@ -25,11 +22,7 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 	let dest = Destination::Federation(server.clone());
 	let receiver = &sending.channels[0].1;
 	let old = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
-	let mut futures = SendingFutures::new(); // sender state out-param
-	let mut statuses: TransactionStatuses =
-		[(dest.clone(), TransactionStatus::Running { tries: 0 })].into();
-
-	let mut wakes = WakeQueue::new(); // sender state out-param
+	let mut worker = tracking(&dest, TransactionStatus::Running { tries: 0 }); // every phase takes &mut
 
 	assert!(!sending.notify_peer_alive(&server).await);
 	receiver
@@ -45,7 +38,7 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 	};
 
 	sending
-		.handle_response(response(), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(response(), &mut worker)
 		.await;
 
 	let last = sending.stalled.lock().expect("locked")[&server].expect("failure clock");
@@ -75,7 +68,7 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 	assert_eq!(admitted.event, SendingEvent::Flush);
 
 	sending
-		.handle_response(response(), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(response(), &mut worker)
 		.await;
 
 	let refreshed = sending.stalled.lock().expect("locked")[&server].expect("refreshed clock");
@@ -87,11 +80,15 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 		.expect_err("no replay admitted");
 
 	sending
-		.handle_request(admitted, &mut futures, &mut statuses, &mut wakes)
+		.handle_request(admitted, &mut worker)
 		.await;
 
-	assert_eq!(futures.len(), 1);
-	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 2 })));
+	assert_eq!(worker.futures.len(), 1);
+	assert!(matches!(
+		worker.statuses.get(&dest),
+		Some(TransactionStatus::Running { tries: 2 })
+	));
+
 	assert!(
 		!sending
 			.stalled
@@ -100,9 +97,9 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 			.contains_key(&server)
 	);
 
-	futures.clear();
+	worker.futures.clear();
 	sending
-		.handle_response(response(), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(response(), &mut worker)
 		.await;
 
 	fixture
@@ -119,9 +116,7 @@ async fn inbound_admission_and_delayed_consumption_preserve_stalled_lifecycle() 
 		queue_id: Vec::new(),
 	};
 
-	sending
-		.handle_request(msg, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.handle_request(msg, &mut worker).await;
 
 	assert!(
 		!sending

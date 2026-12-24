@@ -5,10 +5,7 @@ use ruma::{room_id, user_id};
 use tokio::sync::oneshot::channel;
 use tuwunel_core::{Error, Result, err, itertools::Itertools};
 
-use super::{
-	Destination, SendingEvent, SendingFutures, TransactionStatus, WakeQueue, enqueue, fixture,
-	pdu_id,
-};
+use super::{Destination, SendingEvent, TransactionStatus, enqueue, fixture, pdu_id, tracking};
 use crate::sending::{Msg, queue::Control};
 
 #[tokio::test]
@@ -29,9 +26,7 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 
 	let (queue_id, event) = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(2)));
 	let retained = enqueue(sending, &other, SendingEvent::Pdu(pdu_id(3)));
-	let mut futures = SendingFutures::new();
-	let mut statuses = [(dest.clone(), TransactionStatus::Pending)].into();
-	let mut wakes = WakeQueue::new();
+	let mut worker = tracking(&dest, TransactionStatus::Pending); // every phase takes &mut
 	let (done, response) = channel();
 	let control = Control { dest: dest.clone(), drop: true, done };
 
@@ -39,9 +34,7 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 
 	assert!(pusher.queue_suppressed_push(user, "keep", room, pdu_id(5)));
 
-	sending
-		.handle_control(control, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.handle_control(control, &mut worker).await;
 
 	response.await.expect("drop acknowledged")?;
 
@@ -73,11 +66,9 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 
 	let stale = Msg { dest: dest.clone(), event, queue_id };
 
-	sending
-		.handle_request(stale, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.handle_request(stale, &mut worker).await;
 
-	assert!(futures.is_empty());
+	assert!(worker.futures.is_empty());
 
 	let active = sending
 		.db
@@ -87,7 +78,7 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 
 	assert_eq!(active, 0);
 
-	assert!(!statuses.contains_key(&dest));
+	assert!(!worker.statuses.contains_key(&dest));
 
 	let retry = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(6)));
 
@@ -95,13 +86,11 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 		let (done, response) = channel();
 		let control = Control { dest: dest.clone(), drop: false, done };
 
-		sending
-			.handle_control(control, &mut futures, &mut statuses, &mut wakes)
-			.await;
+		sending.handle_control(control, &mut worker).await;
 
 		response.await.expect("retry acknowledged")?;
 
-		assert_eq!(futures.len(), 1);
+		assert_eq!(worker.futures.len(), 1);
 		let queued = sending.db.queued_requests(&dest).count().await;
 
 		assert_eq!(queued, 0);
@@ -117,9 +106,12 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 	let waking = Destination::Push(user.to_owned(), "wake".into());
 	let pending = enqueue(sending, &waking, SendingEvent::Pdu(pdu_id(7)));
 
-	statuses.insert(waking.clone(), TransactionStatus::Pending);
+	worker
+		.statuses
+		.insert(waking.clone(), TransactionStatus::Pending);
+
 	sending
-		.handle_force_retry(waking.clone(), &mut futures, &mut statuses, &mut wakes)
+		.handle_force_retry(waking.clone(), &mut worker)
 		.await;
 
 	let active = sending
@@ -129,7 +121,7 @@ async fn push_queue_controls_drop_and_retry_without_duplicate_delivery() -> Resu
 		.await;
 
 	assert_eq!(active, vec![pending]);
-	assert_eq!(futures.len(), 2);
+	assert_eq!(worker.futures.len(), 2);
 
 	let (done, response) = channel();
 	let queued = sending.controls[0]

@@ -6,7 +6,7 @@ use tuwunel_core::{Result, ruma::user_id};
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
 use super::{
-	SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, config, deadline,
+	super::due_now, TransactionStatus, WakeQueue, Worker, assert_sends, booted, config, deadline,
 	destination, enqueue, fixture, pdu_id,
 };
 use crate::sending::{
@@ -34,33 +34,24 @@ async fn netburst_off_arms_push_alerts_and_appservices_but_leaves_badges() -> Re
 	enqueue(sending, &mixed, SendingEvent::Pdu(trailing_pdu_id(2)));
 
 	let bridge_row = enqueue(sending, &bridge, SendingEvent::Pdu(pdu_id(3)));
-	let mut futures = SendingFutures::new(); // startup and wake state out-param
-	let mut statuses = TransactionStatuses::new(); // startup and wake state out-param
-	let mut wakes = WakeQueue::new(); // startup and wake state out-param
 	let started = Instant::now();
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let mut worker = booted(sending, 0).await; // every phase takes &mut
 
 	let finished = Instant::now();
 
-	assert!(futures.is_empty());
-	assert!(statuses.is_empty());
-	assert_eq!(wakes.len(), 3);
-	assert!(!is_armed(&wakes, &badge));
-	assert_paced(&wakes, &alert, 0, started, finished);
-	assert_paced(&wakes, &mixed, 1, started, finished);
-	assert_paced(&wakes, &bridge, 2, started, finished);
+	assert!(worker.futures.is_empty());
+	assert!(worker.statuses.is_empty());
+	assert_eq!(worker.wakes.len(), 3);
+	assert!(!is_armed(&worker.wakes, &badge));
+	assert_paced(&worker.wakes, &alert, 0, started, finished);
+	assert_paced(&worker.wakes, &mixed, 1, started, finished);
+	assert_paced(&worker.wakes, &bridge, 2, started, finished);
 
-	let mut wakes = due_now(wakes); // wake state out-param
+	worker.wakes = due_now(worker.wakes);
 
-	sending
-		.drain_due_wakes(&mut futures, &mut statuses, &mut wakes)
-		.await;
+	assert_sends(sending, &mut worker, &bridge, 3).await;
 
-	assert_eq!(futures.len(), 3);
-	assert!(matches!(statuses.get(&bridge), Some(TransactionStatus::Running { tries: 0 })));
 	assert_eq!(active(sending, &alert).await, [alert_row]);
 	assert_eq!(active(sending, &mixed).await.len(), 2);
 	assert_eq!(active(sending, &bridge).await, [bridge_row]);
@@ -94,14 +85,9 @@ async fn netburst_wakes_badges_at_once_and_arms_only_the_rest() -> Result {
 	sending.db.mark_as_active(once(&old));
 	enqueue(sending, &running, SendingEvent::Pdu(pdu_id(5)));
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
 	let started = Instant::now();
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	let finished = Instant::now();
 
@@ -147,14 +133,9 @@ async fn zero_keep(netburst: bool) -> Result {
 	enqueue(sending, &alert, SendingEvent::Pdu(pdu_id(3)));
 
 	let badge_row = enqueue(sending, &badge, SendingEvent::BadgeRefresh);
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
 	let started = Instant::now();
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	let finished = Instant::now();
 
@@ -201,13 +182,7 @@ async fn maintenance(netburst: bool) -> Result {
 	enqueue(sending, &mixed, SendingEvent::BadgeRefresh);
 	enqueue(sending, &mixed, SendingEvent::Pdu(trailing_pdu_id(4)));
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
-
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	assert_eq!(wakes.peek(), None);
 	assert!(!statuses.contains_key(&alert));
@@ -254,27 +229,18 @@ async fn pending_generations_replay_before_their_queued_successors() -> Result {
 
 	let next_alert = enqueue(sending, &alert, SendingEvent::Pdu(pdu_id(3)));
 	let next_bridge = enqueue(sending, &bridge, SendingEvent::Pdu(pdu_id(4)));
-	let mut futures = SendingFutures::new(); // startup and wake state out-param
-	let mut statuses = TransactionStatuses::new(); // startup and wake state out-param
-	let mut wakes = WakeQueue::new(); // startup and wake state out-param
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let mut worker = booted(sending, 0).await; // every phase takes &mut
 
-	assert!(futures.is_empty());
-	assert!(matches!(statuses.get(&alert), Some(TransactionStatus::Pending)));
-	assert!(matches!(statuses.get(&bridge), Some(TransactionStatus::Pending)));
-	assert_eq!(wakes.len(), 2);
+	assert!(worker.futures.is_empty());
+	assert!(matches!(worker.statuses.get(&alert), Some(TransactionStatus::Pending)));
+	assert!(matches!(worker.statuses.get(&bridge), Some(TransactionStatus::Pending)));
+	assert_eq!(worker.wakes.len(), 2);
 
-	let mut wakes = due_now(wakes); // wake state out-param
+	worker.wakes = due_now(worker.wakes);
 
-	sending
-		.drain_due_wakes(&mut futures, &mut statuses, &mut wakes)
-		.await;
+	assert_sends(sending, &mut worker, &bridge, 2).await;
 
-	assert_eq!(futures.len(), 2);
-	assert!(matches!(statuses.get(&bridge), Some(TransactionStatus::Running { tries: 0 })));
 	assert_eq!(active(sending, &alert).await, [old_alert]);
 	assert_eq!(active(sending, &bridge).await, [old_bridge]);
 	assert_eq!(queued(sending, &alert).await, [next_alert]);
@@ -302,21 +268,17 @@ async fn an_armed_destination_keeps_its_wake_and_its_pace() -> Result {
 	// `bridge` would take the third, whose window does not overlap the first's.
 	let existing = Instant::now() + Duration::from_secs(100);
 	let armed = [alert.clone(), badge.clone()].map(|dest| Reverse((existing, dest)));
-	let mut wakes = armed.into(); // startup state out-param
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
+	let mut worker = Worker { wakes: armed.into(), ..Worker::default() }; // every phase takes &mut
 	let started = Instant::now();
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.startup_netburst(0, &mut worker).await;
 
 	let finished = Instant::now();
 
-	assert_eq!(wakes.len(), 3);
-	assert_eq!(deadline(&wakes, &alert), existing);
-	assert_eq!(deadline(&wakes, &badge), existing);
-	assert_paced(&wakes, &bridge, 0, started, finished);
+	assert_eq!(worker.wakes.len(), 3);
+	assert_eq!(deadline(&worker.wakes, &alert), existing);
+	assert_eq!(deadline(&worker.wakes, &badge), existing);
+	assert_paced(&worker.wakes, &bridge, 0, started, finished);
 
 	Ok(())
 }
@@ -337,14 +299,9 @@ async fn local_pace_starts_apart_from_federation() -> Result {
 
 	enqueue(sending, &bridge, SendingEvent::Pdu(pdu_id(5)));
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
 	let started = Instant::now();
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { wakes, .. } = booted(sending, 0).await;
 
 	let finished = Instant::now();
 
@@ -395,15 +352,6 @@ fn assert_paced(
 
 	assert!(due >= earliest, "{dest:?} index={index} due={due:?}");
 	assert!(due <= latest, "{dest:?} index={index} due={due:?}");
-}
-
-fn due_now(wakes: WakeQueue) -> WakeQueue {
-	let now = Instant::now();
-
-	wakes
-		.into_iter()
-		.map(|Reverse((_, dest))| Reverse((now, dest)))
-		.collect()
 }
 
 async fn active(sending: &Service, dest: &Destination) -> Vec<QueueItem> {

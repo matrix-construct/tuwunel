@@ -1,16 +1,14 @@
 use futures::StreamExt;
 use tuwunel_core::implement;
 
-use super::{DEQUEUE_LIMIT, SendingFutures, TransactionStatuses, WakeQueue};
+use super::{DEQUEUE_LIMIT, Worker};
 use crate::sending::{Destination, Service, queue::Control};
 
 #[implement(Service)]
 pub(super) async fn handle_control<'a>(
 	&'a self,
 	Control { dest, drop, done }: Control,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
+	worker: &mut Worker<'a>,
 ) {
 	let result = if drop {
 		let result = self.db.delete_all_requests_for(&dest).await;
@@ -30,9 +28,9 @@ pub(super) async fn handle_control<'a>(
 			.collect()
 			.await;
 
-		self.select_events(&dest, events, statuses)
+		self.select_events(&dest, events, &mut worker.statuses)
 			.await
-			.map(|selection| self.schedule_events(dest, selection, futures, statuses, wakes))
+			.map(|selection| self.schedule_events(dest, selection, worker))
 	};
 
 	done.send(result).ok();

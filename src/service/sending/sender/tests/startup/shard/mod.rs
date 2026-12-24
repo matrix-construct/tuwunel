@@ -1,9 +1,7 @@
 use futures::StreamExt;
 use tuwunel_core::{Result, utils::IterStream};
 
-use super::{
-	SendingFutures, TransactionStatuses, WakeQueue, config, destination, enqueue, fixture, pdu_id,
-};
+use super::{Worker, booted, config, destination, enqueue, fixture, pdu_id};
 use crate::sending::{Destination, SendingEvent};
 
 #[tokio::test]
@@ -37,13 +35,7 @@ async fn startup_discovery_arms_each_destination_only_on_its_worker() -> Result 
 	let (armed, ..) = (0..sending.channels.len())
 		.stream()
 		.fold((0, sending, owns), async move |(total, sending, owns), id| {
-			let mut futures = SendingFutures::new(); // startup state out-param
-			let mut statuses = TransactionStatuses::new(); // startup state out-param
-			let mut wakes = WakeQueue::new(); // startup state out-param
-
-			sending
-				.startup_netburst(id, &mut futures, &mut statuses, &mut wakes)
-				.await;
+			let Worker { futures, statuses, wakes } = booted(sending, id).await;
 
 			assert!(futures.is_empty());
 			assert!(statuses.is_empty());
@@ -57,13 +49,7 @@ async fn startup_discovery_arms_each_destination_only_on_its_worker() -> Result 
 
 	assert_eq!(armed, count * 2);
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
-
-	sending
-		.startup_netburst(sending.channels.len(), &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, sending.channels.len()).await;
 
 	assert!(futures.is_empty());
 	assert!(statuses.is_empty());

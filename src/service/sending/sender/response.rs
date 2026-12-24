@@ -3,7 +3,7 @@ use std::time::Instant;
 use tuwunel_core::{Error, debug, debug_info, error::error_chain, implement, warn};
 
 use super::{
-	NewEvents, RetryAction, SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue,
+	NewEvents, RetryAction, TransactionStatus, TransactionStatuses, Worker,
 	dispatch::{Completion, SendingError},
 	select::Selection,
 	split::Split,
@@ -19,21 +19,18 @@ use crate::{
 pub(super) async fn handle_response<'a>(
 	&'a self,
 	Completion { result, keys, split }: Completion,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
+	worker: &mut Worker<'a>,
 ) {
 	match result {
+		| Err(error) =>
+			self.handle_response_err(error, split, worker)
+				.await,
 		| Ok(dest) => {
 			let _cork = self.db.db.cork();
 
 			self.db.delete_active_requests(&keys);
-			self.handle_response_ok(dest, split, futures, statuses, wakes)
-				.await;
+			self.handle_response_ok(dest, split, worker).await;
 		},
-		| Err(error) =>
-			self.handle_response_err(error, split, futures, statuses, wakes)
-				.await,
 	}
 }
 
@@ -42,17 +39,18 @@ async fn handle_response_ok<'a>(
 	&'a self,
 	dest: Destination,
 	split: Option<Split>,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
+	worker: &mut Worker<'a>,
 ) {
-	log_recovery(&dest, statuses);
+	log_recovery(&dest, &worker.statuses);
 
 	if let Some(split) = split
 		&& let Some((items, split)) = self.split_delivered(&dest, split).await
 	{
-		run_status(&dest, statuses);
-		futures.push(self.send_events(dest, items, Some(split)));
+		run_status(&dest, &mut worker.statuses);
+		worker
+			.futures
+			.push(self.send_events(dest, items, Some(split)));
+
 		return;
 	}
 
@@ -63,8 +61,8 @@ async fn handle_response_ok<'a>(
 		| _ => Selection::Events(self.resume_queued(&dest, &[]).await),
 	};
 
-	run_status(&dest, statuses);
-	self.schedule_events(dest, next, futures, statuses, wakes);
+	run_status(&dest, &mut worker.statuses);
+	self.schedule_events(dest, next, worker);
 }
 
 /// Log a delivery that ends a destination's streak of failed transactions.
@@ -93,28 +91,25 @@ async fn handle_response_err<'a>(
 	&'a self,
 	(dest, error): SendingError,
 	split: Option<Split>,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
+	worker: &mut Worker<'a>,
 ) {
-	let retry_action = fail_status(&dest, &error, statuses);
+	let retry_action = fail_status(&dest, &error, &mut worker.statuses);
 
-	log_failure(&dest, &error, statuses);
+	log_failure(&dest, &error, &worker.statuses);
 
-	let tries = match statuses.get(&dest) {
+	let tries = match worker.statuses.get(&dest) {
 		| Some(TransactionStatus::Retrying { tries }) => *tries,
 		| _ => 0,
 	};
 
 	match dest {
-		| dest @ Destination::Push(..) => self.arm_push_wake(dest, &error, statuses, wakes),
+		| dest @ Destination::Push(..) => self.arm_push_wake(dest, &error, worker),
 		| dest @ Destination::Appservice(_) => {
 			let forced = matches!(retry_action, RetryAction::Force).then(|| dest.clone());
 
-			arm_appservice_wake(wakes, dest, tries);
+			arm_appservice_wake(&mut worker.wakes, dest, tries);
 			if let Some(dest) = forced {
-				self.handle_force_retry(dest, futures, statuses, wakes)
-					.await;
+				self.handle_force_retry(dest, worker).await;
 			}
 		},
 		| Destination::Federation(server) => {
@@ -132,10 +127,12 @@ async fn handle_response_err<'a>(
 			if let Some(split) = split {
 				let status = TransactionStatus::Splitting { tries, split };
 
-				statuses.insert(Destination::Federation(server.clone()), status);
+				worker
+					.statuses
+					.insert(Destination::Federation(server.clone()), status);
 			}
 
-			self.arm_federation_wake(server, tries, wakes)
+			self.arm_federation_wake(server, tries, &mut worker.wakes)
 				.await;
 		},
 	}
@@ -193,19 +190,13 @@ fn log_failure(dest: &Destination, error: &Error, statuses: &TransactionStatuses
 }
 
 #[implement(Service)]
-pub(super) async fn handle_force_retry<'a>(
-	&'a self,
-	dest: Destination,
-	futures: &mut SendingFutures<'a>,
-	statuses: &mut TransactionStatuses,
-	wakes: &mut WakeQueue,
-) {
+pub(super) async fn handle_force_retry<'a>(&'a self, dest: Destination, worker: &mut Worker<'a>) {
 	let Ok(selection) = self
-		.select_events(&dest, NewEvents::new(), statuses)
+		.select_events(&dest, NewEvents::new(), &mut worker.statuses)
 		.await
 	else {
 		return;
 	};
 
-	self.schedule_events(dest, selection, futures, statuses, wakes);
+	self.schedule_events(dest, selection, worker);
 }

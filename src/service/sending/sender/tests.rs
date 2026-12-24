@@ -20,7 +20,7 @@ use tuwunel_core::{Err, Error, Result};
 
 use self::fixture::fixture;
 use super::{
-	NewEvents, SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue,
+	NewEvents, SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, Worker,
 	dispatch::{Completion, SendingResult},
 	select::Selection,
 };
@@ -54,26 +54,26 @@ async fn restart_replays_active_before_queued_successors() -> Result {
 		sending.db.mark_as_active(once(&old));
 
 		let successor = enqueue(sending, &dest, SendingEvent::Pdu(new_id));
-		let mut futures = SendingFutures::new();
-		let mut statuses = TransactionStatuses::new();
 
-		sending
-			.startup_netburst(0, &mut futures, &mut statuses, &mut WakeQueue::new())
-			.await;
+		let mut worker = booted(sending, 0).await; // every phase takes &mut
 
-		assert!(futures.is_empty());
-		assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Pending)));
+		assert!(worker.futures.is_empty());
+		assert!(matches!(worker.statuses.get(&dest), Some(TransactionStatus::Pending)));
 
 		let payload = || [successor.clone()].into();
 		let events = sending
-			.select_events(&dest, payload(), &mut statuses)
+			.select_events(&dest, payload(), &mut worker.statuses)
 			.await?;
 
 		assert_eq!(events, Selection::Events(vec![old.clone()]));
-		assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 0 })));
+		assert!(matches!(
+			worker.statuses.get(&dest),
+			Some(TransactionStatus::Running { tries: 0 })
+		));
+
 		assert!(
 			sending
-				.select_events(&dest, payload(), &mut statuses)
+				.select_events(&dest, payload(), &mut worker.statuses)
 				.await?
 				.eq(&Selection::Busy)
 		);
@@ -82,15 +82,10 @@ async fn restart_replays_active_before_queued_successors() -> Result {
 		active.exists(&old.0).await?;
 
 		sending
-			.handle_response(
-				delivered(&dest, vec![old.0.clone()]),
-				&mut futures,
-				&mut statuses,
-				&mut WakeQueue::new(),
-			)
+			.handle_response(delivered(&dest, vec![old.0.clone()]), &mut worker)
 			.await;
 
-		assert_eq!(futures.len(), 1);
+		assert_eq!(worker.futures.len(), 1);
 		assert!(
 			active
 				.get(&old.0)
@@ -112,6 +107,13 @@ async fn restart_replays_active_before_queued_successors() -> Result {
 	Ok(())
 }
 
+async fn booted(sending: &Service, id: usize) -> Worker<'_> {
+	let mut worker = Worker::default(); // startup_netburst takes &mut
+
+	sending.startup_netburst(id, &mut worker).await;
+	worker
+}
+
 #[tokio::test]
 async fn restart_retains_the_configured_active_limit() -> Result {
 	let Some(fixture) = fixture(false, 1).await? else {
@@ -125,16 +127,11 @@ async fn restart_retains_the_configured_active_limit() -> Result {
 	let second = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(2)));
 	let active = &sending.db.db["servercurrentevent_data"];
 
-	let mut futures = SendingFutures::new();
-	let mut statuses = TransactionStatuses::new();
-
 	sending
 		.db
 		.mark_as_active([first.clone(), second.clone()].iter());
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut WakeQueue::new())
-		.await;
+	let Worker { futures, mut statuses, .. } = booted(sending, 0).await;
 
 	assert!(futures.is_empty());
 	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Pending)));
@@ -164,13 +161,9 @@ async fn enabled_netburst_keeps_active_ownership() -> Result {
 	let sending = &fixture.services.sending;
 	let dest = Destination::Appservice("netburst".into());
 	let old = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(1)));
-	let mut futures = SendingFutures::new();
-	let mut statuses = TransactionStatuses::new();
 
 	sending.db.mark_as_active(once(&old));
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut WakeQueue::new())
-		.await;
+	let Worker { futures, mut statuses, .. } = booted(sending, 0).await;
 
 	assert_eq!(futures.len(), 1);
 	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 0 })));
@@ -206,13 +199,8 @@ async fn zero_keep_drops_every_active_row_without_redelivery() -> Result {
 		.map(|dest| enqueue(sending, dest, SendingEvent::Pdu(pdu_id(1))))
 		.collect();
 
-	let mut futures = SendingFutures::new(); // startup_netburst &mut out-param
-	let mut statuses = TransactionStatuses::new(); // startup_netburst &mut out-param
-
 	sending.db.mark_as_active(rows.iter());
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut WakeQueue::new())
-		.await;
+	let Worker { futures, statuses, .. } = booted(sending, 0).await;
 
 	assert!(futures.is_empty());
 	assert!(statuses.is_empty());
@@ -238,19 +226,17 @@ async fn failure_streak_survives_replays() -> Result {
 	let server: OwnedServerName = "remote.example".try_into()?;
 	let dest = Destination::Federation(server.clone());
 	let head = SendingEvent::Pdu(pdu_id(1));
-	let mut futures = SendingFutures::new();
-	let mut statuses = TransactionStatuses::new(); // handle_response takes &mut state
-	let mut wakes = WakeQueue::new(); // handle_response takes &mut state
+	let mut worker = Worker::default(); // every phase takes &mut
 
 	for (before, after, id) in [(0, 1, 1), (1, 2, 2), (2, 3, 3)] {
 		let queued = enqueue(sending, &dest, SendingEvent::Pdu(pdu_id(id)));
 		let events = sending
-			.select_events(&dest, [queued].into(), &mut statuses)
+			.select_events(&dest, [queued].into(), &mut worker.statuses)
 			.await?;
 
 		assert!(matches!(events, Selection::Events(items) if carries(&items, &head)));
 		assert!(matches!(
-			statuses.get(&dest),
+			worker.statuses.get(&dest),
 			Some(&TransactionStatus::Running { tries }) if tries == before
 		));
 
@@ -258,29 +244,32 @@ async fn failure_streak_survives_replays() -> Result {
 		let rejected = Err((dest.clone(), Error::Federation(server.clone(), rejection)));
 
 		sending
-			.handle_response(completion(rejected), &mut futures, &mut statuses, &mut wakes)
+			.handle_response(completion(rejected), &mut worker)
 			.await;
 
 		assert!(matches!(
-			statuses.get(&dest),
+			worker.statuses.get(&dest),
 			Some(&TransactionStatus::Retrying { tries }) if tries == after
 		));
 	}
 
 	let Selection::Events(items) = sending
-		.select_events(&dest, NewEvents::new(), &mut statuses)
+		.select_events(&dest, NewEvents::new(), &mut worker.statuses)
 		.await?
 	else {
 		return Err!("the rejected batch replays");
 	};
 
 	assert!(carries(&items, &head));
-	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 3 })));
+	assert!(matches!(
+		worker.statuses.get(&dest),
+		Some(TransactionStatus::Running { tries: 3 })
+	));
 
 	let keys = items.into_iter().map(|(key, _)| key).collect();
 
 	sending
-		.handle_response(delivered(&dest, keys), &mut futures, &mut statuses, &mut wakes)
+		.handle_response(delivered(&dest, keys), &mut worker)
 		.await;
 
 	let active: Vec<_> = sending
@@ -290,7 +279,10 @@ async fn failure_streak_survives_replays() -> Result {
 		.await;
 
 	assert!(!carries(&active, &head));
-	assert!(matches!(statuses.get(&dest), Some(TransactionStatus::Running { tries: 0 })));
+	assert!(matches!(
+		worker.statuses.get(&dest),
+		Some(TransactionStatus::Running { tries: 0 })
+	));
 
 	Ok(())
 }
@@ -314,7 +306,9 @@ async fn push_failure_keeps_the_retry_hold() -> Result {
 	let throttled = Error::Request(kind, "Slow down.".into(), StatusCode::TOO_MANY_REQUESTS);
 	let started = Instant::now();
 	let statuses = select_queued(sending, &dest, queued).await?;
-	let (statuses, wakes) = fail_transaction(sending, &dest, statuses, throttled).await;
+	let Worker { statuses, wakes, .. } =
+		fail_transaction(sending, &dest, statuses, throttled).await;
+
 	let due = wakes.peek().map(|Reverse((due, _))| *due);
 
 	assert!(matches!(
@@ -347,22 +341,34 @@ async fn select_queued(
 
 /// Fails a destination's selected transaction with `error`.
 ///
-/// Returns the statuses and wakes the failure leaves behind.
-async fn fail_transaction(
-	sending: &Service,
+/// Returns the worker state the failure leaves behind.
+async fn fail_transaction<'a>(
+	sending: &'a Service,
 	dest: &Destination,
-	mut statuses: TransactionStatuses,
+	statuses: TransactionStatuses,
 	error: Error,
-) -> (TransactionStatuses, WakeQueue) {
-	let mut futures = SendingFutures::new();
-	let mut wakes = WakeQueue::new();
+) -> Worker<'a> {
+	let mut worker = Worker { statuses, ..Worker::default() }; // every phase takes &mut
 	let failed = completion(Err((dest.clone(), error)));
 
-	sending
-		.handle_response(failed, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.handle_response(failed, &mut worker).await;
+	worker
+}
 
-	(statuses, wakes)
+pub(super) fn tracking<'a>(dest: &Destination, status: TransactionStatus) -> Worker<'a> {
+	Worker {
+		statuses: [(dest.clone(), status)].into(),
+		..Worker::default()
+	}
+}
+
+fn due_now(wakes: WakeQueue) -> WakeQueue {
+	let now = Instant::now();
+
+	wakes
+		.into_iter()
+		.map(|Reverse((_, dest))| Reverse((now, dest)))
+		.collect()
 }
 
 pub(super) fn enqueue(sending: &Service, dest: &Destination, event: SendingEvent) -> QueueItem {

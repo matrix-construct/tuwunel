@@ -6,7 +6,7 @@ use tuwunel_core::{Err, Error, Result, config::Figment};
 
 use super::{
 	super::{delivered, enqueue},
-	SendingFutures, TransactionStatus, WakeQueue,
+	TransactionStatus, tracking,
 };
 use crate::{
 	Services,
@@ -124,17 +124,10 @@ async fn attempt(services: &Services, port: u16, event: SendingEvent) -> Result<
 		return Ok(Some(error));
 	}
 
-	let mut futures = SendingFutures::new(); // response state out-param
-	let mut statuses = [(dest.clone(), TransactionStatus::Running { tries: 0 })].into();
-	let mut wakes = WakeQueue::new(); // response state out-param
+	let mut worker = tracking(&dest, TransactionStatus::Running { tries: 0 }); // every phase takes &mut
 
 	sending
-		.handle_response(
-			delivered(&dest, completion.keys),
-			&mut futures,
-			&mut statuses,
-			&mut wakes,
-		)
+		.handle_response(delivered(&dest, completion.keys), &mut worker)
 		.await;
 
 	match active.exists(&key).await {

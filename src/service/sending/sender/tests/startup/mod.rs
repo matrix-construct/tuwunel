@@ -12,10 +12,10 @@ use std::{
 use tokio::time::Instant;
 use tuwunel_core::{Result, config::Figment};
 
-use super::{SendingFutures, TransactionStatus, TransactionStatuses, WakeQueue, enqueue, pdu_id};
+use super::{TransactionStatus, WakeQueue, Worker, booted, enqueue, pdu_id};
 use crate::{
 	federation::{Classification, ShouldAttempt},
-	sending::{Destination, SendingEvent, sender::wake::is_armed},
+	sending::{Destination, SendingEvent, Service, sender::wake::is_armed},
 	test_utils::{fixture, phased_fixture},
 };
 
@@ -69,44 +69,46 @@ async fn boot_arms_pending_and_queued_work_without_losing_active_ownership() -> 
 		.unwrap_or_default();
 
 	let existing = Instant::now() + Duration::from_secs(100);
-	let mut wakes = [Reverse((existing, armed.clone()))].into();
-	let mut futures = SendingFutures::new(); // startup and wake state out-param
-	let mut statuses = TransactionStatuses::new(); // startup and wake state out-param
 	let started = Instant::now();
+	let mut worker = Worker {
+		wakes: [Reverse((existing, armed.clone()))].into(),
+		..Worker::default()
+	};
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	sending.startup_netburst(0, &mut worker).await;
 
 	let finished = Instant::now();
 
-	assert!(futures.is_empty());
-	assert_eq!(wakes.len(), 5);
-	assert!(is_armed(&wakes, &bridge));
-	assert!(!is_armed(&wakes, &badge));
-	assert!(matches!(statuses.get(&pending), Some(TransactionStatus::Pending)));
-	assert!(!statuses.contains_key(&queued));
-	assert!(!statuses.contains_key(&blocked));
-	assert!(!statuses.contains_key(&armed));
-	assert_eq!(deadline(&wakes, &armed), existing);
-	assert!(deadline(&wakes, &pending) >= started + Duration::from_secs(1));
-	assert!(deadline(&wakes, &pending) < finished + Duration::from_secs(4));
-	assert!(deadline(&wakes, &queued) >= started + Duration::from_secs(2));
-	assert!(deadline(&wakes, &queued) < finished + Duration::from_secs(5));
-	assert!(deadline(&wakes, &blocked) >= started + remaining.saturating_sub(finished - started));
+	assert!(worker.futures.is_empty());
+	assert_eq!(worker.wakes.len(), 5);
+	assert!(is_armed(&worker.wakes, &bridge));
+	assert!(!is_armed(&worker.wakes, &badge));
+	assert!(matches!(worker.statuses.get(&pending), Some(TransactionStatus::Pending)));
+	assert!(!worker.statuses.contains_key(&queued));
+	assert!(!worker.statuses.contains_key(&blocked));
+	assert!(!worker.statuses.contains_key(&armed));
+	assert_eq!(deadline(&worker.wakes, &armed), existing);
+	assert!(deadline(&worker.wakes, &pending) >= started + Duration::from_secs(1));
+	assert!(deadline(&worker.wakes, &pending) < finished + Duration::from_secs(4));
+	assert!(deadline(&worker.wakes, &queued) >= started + Duration::from_secs(2));
+	assert!(deadline(&worker.wakes, &queued) < finished + Duration::from_secs(5));
 	assert!(
-		deadline(&wakes, &blocked)
+		deadline(&worker.wakes, &blocked)
+			>= started + remaining.saturating_sub(finished - started)
+	);
+
+	assert!(
+		deadline(&worker.wakes, &blocked)
 			< finished + remaining.saturating_mul(2) + Duration::from_secs(3)
 	);
 
-	wakes.clear();
-	wakes.push(Reverse((Instant::now(), queued.clone())));
-	sending
-		.drain_due_wakes(&mut futures, &mut statuses, &mut wakes)
-		.await;
+	worker.wakes.clear();
+	worker
+		.wakes
+		.push(Reverse((Instant::now(), queued.clone())));
 
-	assert_eq!(futures.len(), 1);
-	assert!(matches!(statuses.get(&queued), Some(TransactionStatus::Running { tries: 0 })));
+	assert_sends(sending, &mut worker, &queued, 1).await;
+
 	sending.db.db["servercurrentevent_data"]
 		.exists(&queued_row.0)
 		.await?;
@@ -119,14 +121,13 @@ async fn boot_arms_pending_and_queued_work_without_losing_active_ownership() -> 
 		.exists(&successor.0)
 		.await?;
 
-	futures.clear();
-	wakes.push(Reverse((Instant::now(), pending.clone())));
-	sending
-		.drain_due_wakes(&mut futures, &mut statuses, &mut wakes)
-		.await;
+	worker.futures.clear();
+	worker
+		.wakes
+		.push(Reverse((Instant::now(), pending.clone())));
 
-	assert_eq!(futures.len(), 1);
-	assert!(matches!(statuses.get(&pending), Some(TransactionStatus::Running { tries: 0 })));
+	assert_sends(sending, &mut worker, &pending, 1).await;
+
 	sending.db.db["servercurrentevent_data"]
 		.exists(&old.0)
 		.await?;
@@ -136,6 +137,21 @@ async fn boot_arms_pending_and_queued_work_without_losing_active_ownership() -> 
 		.await?;
 
 	Ok(())
+}
+
+async fn assert_sends<'a>(
+	sending: &'a Service,
+	worker: &mut Worker<'a>,
+	dest: &Destination,
+	sends: usize,
+) {
+	sending.drain_due_wakes(worker).await;
+
+	assert_eq!(worker.futures.len(), sends);
+	assert!(matches!(
+		worker.statuses.get(dest),
+		Some(TransactionStatus::Running { tries: 0 })
+	));
 }
 
 #[tokio::test]
@@ -176,13 +192,7 @@ async fn netburst_keeps_active_generations_and_arms_only_queued_federation() -> 
 		assert!(matches!(verdict, ShouldAttempt::No { .. }));
 	}
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
-
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	assert_eq!(futures.len(), 1);
 	assert!(matches!(statuses.get(&running), Some(TransactionStatus::Running { tries: 0 })));
@@ -243,13 +253,8 @@ async fn zero_keep(netburst: bool) -> Result {
 
 	let push = Destination::Push("@user:localhost".try_into()?, "key".into());
 	let badge = enqueue(sending, &push, SendingEvent::BadgeRefresh);
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	assert!(futures.is_empty());
 	assert!(statuses.is_empty());
@@ -284,13 +289,8 @@ async fn maintenance_preserves_rows_without_arming_or_sending() -> Result {
 	sending.db.mark_as_active(once(&old));
 
 	let new = enqueue(sending, &queued, SendingEvent::Pdu(pdu_id(2)));
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
 
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	assert!(futures.is_empty());
 	assert_eq!(wakes.peek(), None);
@@ -341,13 +341,7 @@ async fn read_only_boot_keeps_active_rows_past_the_keep() -> Result {
 
 	assert!(services.db.is_read_only(), "the second phase opens read-only");
 
-	let mut futures = SendingFutures::new(); // startup state out-param
-	let mut statuses = TransactionStatuses::new(); // startup state out-param
-	let mut wakes = WakeQueue::new(); // startup state out-param
-
-	sending
-		.startup_netburst(0, &mut futures, &mut statuses, &mut wakes)
-		.await;
+	let Worker { futures, statuses, wakes } = booted(sending, 0).await;
 
 	assert!(futures.is_empty());
 	assert_eq!(wakes.peek(), None);
