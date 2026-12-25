@@ -39,9 +39,11 @@ and the space left on it. Its `admin_contact` is the server's support address:
 `support_page` if set, otherwise the email address or Matrix ID of the first
 support contact. With none configured it is empty.
 
-Nothing else is refused. Messages are sent and read as before, existing media
-is served, and media fetched from other servers, URL previews and thumbnails
-are still stored. Uploads resume as soon as the space is back, with nothing
+Nothing else is refused. Messages are sent and read as before, and existing
+media is served. Media fetched from other servers is served too, but not kept
+until the space is back, except what is downloaded through the
+[legacy endpoints](#legacy-media-endpoints). URL previews and thumbnails made
+here are still stored. Uploads resume as soon as the space is back, with nothing
 restarted. A storage provider that is not a directory is never the reason for
 a refusal, and neither is a filesystem whose available space cannot be read,
 though the server logs a warning when it cannot read one. Set the option to `0` to turn the check off, for instance on a network mount

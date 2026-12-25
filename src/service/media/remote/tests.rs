@@ -7,9 +7,69 @@ use tokio::{
 use tuwunel_core::{Result, config::Figment};
 
 use super::Fetch;
-use crate::{media::Fetched, test_utils::fixture};
+use crate::{
+	media::{Dim, Fetched},
+	test_utils::fixture,
+};
 
 const CONTENT: &[u8] = b"media";
+
+/// The most a configuration can ask for, which no filesystem has.
+const NEVER_ENOUGH: i64 = i64::MAX;
+
+enum Space {
+	Ample,
+	Short,
+}
+
+#[tokio::test]
+async fn a_peers_file_is_kept_while_there_is_space() -> Result { fetch_with(Space::Ample).await }
+
+/// Hands a server a peer's file and a peer's thumbnail, and checks whether it
+/// stores them.
+///
+/// Both are served either way. Only what was stored says whether it animates.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn fetch_with(space: Space) -> Result {
+	let (config, kept) = match space {
+		| Space::Ample => (Figment::new(), true),
+		| Space::Short =>
+			(Figment::new().merge(("media.upload_min_free_space", NEVER_ENOUGH)), false),
+	};
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let media = &fixture.services.media;
+	let original = Dim::default();
+	let size = Dim::new(320, 240, None);
+	let (file, thumbnail) = (mxc("file"), mxc("thumbnail"));
+	let fetched_file = media
+		.handle_content_file(&file, content())
+		.await?;
+
+	let fetched_thumbnail = media
+		.handle_thumbnail_file(&thumbnail, &size, content())
+		.await?;
+
+	for (mxc, dim, fetched) in
+		[(&file, &original, fetched_file), (&thumbnail, &size, fetched_thumbnail)]
+	{
+		let is_stored = media.db.file_metadata_exists(mxc, dim).await;
+
+		assert_eq!(fetched.media.content, CONTENT, "{mxc}");
+		assert_eq!(fetched.animates.is_some(), kept, "{mxc}");
+		assert_eq!(is_stored, kept, "{mxc}");
+	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_peers_file_is_served_but_not_kept_while_storage_is_short() -> Result {
+	fetch_with(Space::Short).await
+}
 
 #[tokio::test]
 async fn a_peers_empty_type_is_no_type() -> Result {

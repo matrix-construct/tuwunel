@@ -3,6 +3,7 @@ mod tests;
 
 use std::{fmt::Debug, time::Duration};
 
+use futures::TryFutureExt;
 use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue};
 use ruma::{
 	Mxc, MxcUri, ServerName,
@@ -17,7 +18,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Error, Result, debug_warn, err, implement,
-	utils::content_disposition::make_content_disposition,
+	utils::{BoolExt, content_disposition::make_content_disposition},
 };
 use url::Url;
 
@@ -237,16 +238,36 @@ async fn handle_thumbnail_file(
 		None,
 	);
 
-	let walk = sequence(&content.file);
-	let content_type = walk.stored_type(content.content_type.as_deref());
+	let animates = self
+		.keeps_remote()
+		.await
+		.then_async(async || {
+			let file = &content.file;
+			let walk = sequence(file);
+			let content_type = walk.stored_type(content.content_type.as_deref());
 
-	self.upload_thumbnail(mxc, Some(&content_disposition), content_type, dim, &content.file)
-		.await?;
+			self.upload_thumbnail(mxc, Some(&content_disposition), content_type, dim, file)
+				.map_ok(|()| walk.animates())
+				.await
+		})
+		.await
+		.transpose()?;
 
-	let animates = Some(walk.animates());
 	let media = fetched_media(content, content_disposition);
 
 	Ok(Fetched { media, animates })
+}
+
+/// Whether media from other servers is stored once fetched.
+///
+/// It is served either way. Only a check that finds storage short of space
+/// keeps it from being stored.
+#[implement(super::Service)]
+async fn keeps_remote(&self) -> bool {
+	self.storage_is_short()
+		.unwrap_or_else(|_| false)
+		.await
+		.is_false()
 }
 
 #[implement(super::Service)]
@@ -258,15 +279,19 @@ async fn handle_content_file(&self, mxc: &Mxc<'_>, content: Content) -> Result<F
 	);
 
 	let animates = self
-		.create(
-			mxc,
-			None,
-			Some(&content_disposition),
-			content.content_type.as_deref(),
-			&content.file,
-		)
+		.keeps_remote()
 		.await
-		.map(Some)?;
+		.then_async(|| {
+			self.create(
+				mxc,
+				None,
+				Some(&content_disposition),
+				content.content_type.as_deref(),
+				&content.file,
+			)
+		})
+		.await
+		.transpose()?;
 
 	let media = fetched_media(content, content_disposition);
 

@@ -3308,7 +3308,9 @@
 # blocks reserved for privileged processes. Media is stored beside the
 # database by default, and a full disk prevents database writes, so
 # uploads stop first with M_RESOURCE_LIMIT_EXCEEDED and resume when space
-# returns. Remote media, URL previews, and thumbnails are never refused.
+# returns. While space is short, remote media is served without being
+# stored, except through the legacy endpoints. URL previews and thumbnails
+# are made and stored regardless.
 # Accepts an integer byte count or an SI/IEC string such as "10 GiB"; 0
 # disables the check for cases such as a network mount reporting no free
 # space.
