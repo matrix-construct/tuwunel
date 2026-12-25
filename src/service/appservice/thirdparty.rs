@@ -1,15 +1,18 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use futures::StreamExt;
 use ruma::{
 	api::appservice::{
 		Registration,
-		thirdparty::{get_location_for_protocol, get_protocol, get_user_for_protocol},
+		thirdparty::{
+			get_location_for_protocol, get_protocol::v1::Request as ProtocolRequest,
+			get_user_for_protocol,
+		},
 	},
 	serde::Raw,
 	thirdparty::{Location, Protocol, User},
 };
-use serde_json::{Value, value::to_raw_value};
+use serde_json::{Map, Value, value::to_raw_value};
 use tuwunel_core::{
 	implement,
 	utils::stream::{IterStream, ReadyExt, WidebandExt},
@@ -17,16 +20,23 @@ use tuwunel_core::{
 
 type Protocols = BTreeMap<String, Raw<Protocol>>;
 
-/// Fetches third-party protocol metadata from the registered appservices and
-/// keys each response by protocol id. `only` restricts the fan-out to a single
-/// protocol.
+/// How many requests to bridges one client request has in flight.
 ///
-/// Metadata remains opaque JSON so fields unknown to this server survive the
-/// forwarding path. When several appservices advertise the same protocol, the
-/// first response supplies the metadata. Later responses append array-valued
-/// `instances` only when both documents expose that shape. Appservices without
-/// a usable destination and failed or undecodable responses contribute nothing
-/// rather than failing the client request.
+/// A bridge asked about several protocols takes a place for each.
+const BRIDGE_WIDTH: usize = 8;
+
+/// Fetches third-party protocol metadata from the registered appservices, keyed
+/// by protocol id.
+///
+/// `only` restricts the fan-out to a single protocol. Metadata remains opaque
+/// JSON so fields unknown to this server survive the forwarding path; the
+/// server sets only the `instance_id` of each instance.
+///
+/// When several appservices advertise the same protocol, the first response
+/// supplies the metadata. Later responses append array-valued `instances` only
+/// when both documents expose that shape. Appservices without a usable
+/// destination and failed or undecodable responses contribute nothing rather
+/// than failing the client request.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub async fn thirdparty_protocols(&self, only: Option<&str>) -> Protocols {
@@ -50,14 +60,18 @@ pub async fn thirdparty_protocols(&self, only: Option<&str>) -> Protocols {
 
 	jobs.into_iter()
 		.stream()
-		.wide_filter_map(async |(registration, protocol)| {
-			let request = get_protocol::v1::Request { protocol: protocol.clone() };
-
-			self.send_request(registration, request)
+		.widen_filter_map(BRIDGE_WIDTH, async |(registration, protocol)| {
+			let request = ProtocolRequest { protocol: protocol.clone() };
+			let id = registration.id.clone();
+			let response = self
+				.send_request(registration, request)
 				.await
 				.ok()
-				.flatten()
-				.map(|response| (protocol, Raw::from_json(response.protocol.into_json())))
+				.flatten()?;
+
+			let metadata = identified(response.protocol.cast_ref_unchecked(), &id)?;
+
+			Some((protocol, metadata))
 		})
 		.ready_fold(Protocols::new(), |mut protocols, (protocol, metadata)| {
 			protocols
@@ -68,6 +82,66 @@ pub async fn thirdparty_protocols(&self, only: Option<&str>) -> Protocols {
 			protocols
 		})
 		.await
+}
+
+/// Gives each of one appservice's instances its `instance_id`.
+///
+/// Metadata without instances is served as the appservice sent it. Metadata
+/// that cannot be read, or whose instances are no list, gives none, since it
+/// might carry identifiers this server did not set.
+fn identified(metadata: &Raw<Protocol>, id: &str) -> Option<Raw<Protocol>> {
+	let document: Value = metadata.deserialize_as().ok()?;
+
+	match document.get("instances").map(Value::as_array) {
+		| Some(None) => None,
+		| None => Some(metadata.clone()),
+		| Some(Some(instances)) if instances.is_empty() => Some(metadata.clone()),
+		| Some(Some(_)) => Raw::new(&with_identifiers(document, &escaped(id)))
+			.ok()
+			.map(|document| document.cast_ref_unchecked().clone()),
+	}
+}
+
+/// Escapes the identifier's separator in a registration's id.
+///
+/// Without it two pairs of ids could make one identifier. Most ids hold no
+/// separator and are kept.
+fn escaped(id: &str) -> Cow<'_, str> {
+	if id.contains(['%', '|']) {
+		id.replace('%', "%25").replace('|', "%7C").into()
+	} else {
+		id.into()
+	}
+}
+
+fn with_identifiers(mut document: Value, id: &str) -> Value {
+	document
+		.get_mut("instances")
+		.and_then(Value::as_array_mut)
+		.into_iter()
+		.flatten()
+		.filter_map(Value::as_object_mut)
+		.for_each(|instance| identify(instance, id));
+
+	document
+}
+
+/// Sets the instance's `instance_id`, unique on this server.
+///
+/// Two appservices may name the same network, so the identifier holds the
+/// appservice's id as well. The field is this server's to set: a value the
+/// appservice sent is replaced, or removed where the instance names no
+/// network.
+fn identify(instance: &mut Map<String, Value>, id: &str) {
+	let instance_id = instance
+		.get("network_id")
+		.and_then(Value::as_str)
+		.map(|network_id| format!("{id}|{network_id}"));
+
+	match instance_id {
+		| Some(instance_id) => instance.insert("instance_id".into(), instance_id.into()),
+		| None => instance.remove("instance_id"),
+	};
 }
 
 /// Concatenates the `instances` of `addition` onto `base`, keeping every other
