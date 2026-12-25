@@ -1,10 +1,34 @@
 #![cfg(test)]
 
-use axum::{Json, Router, routing::get};
+use std::net::TcpListener;
+
+use axum::{
+	Json, Router,
+	routing::{get, post},
+};
 use futures::future::ready;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use tokio::sync::mpsc::unbounded_channel;
+use tuwunel_core::{
+	Result,
+	ruma::{
+		RoomId,
+		api::{
+			OutgoingRequest,
+			federation::{
+				authentication::ServerSignatures,
+				directory::{
+					get_public_rooms::v1::Request as ListRequest,
+					get_public_rooms_filtered::v1::Request as SearchRequest,
+				},
+			},
+			path_builder::SinglePath,
+		},
+		directory::RoomNetwork,
+		uint,
+	},
+};
 use tuwunel_service::Services;
 
 use self::{
@@ -12,7 +36,9 @@ use self::{
 	bridge::Bridge,
 	client::{Client, register},
 	declaring::declare,
+	federation::send,
 	fixture::boot,
+	stub::{serve, server_name},
 };
 
 #[expect(
@@ -20,6 +46,11 @@ use self::{
 	reason = "Only registration and requests are used from the client harness."
 )]
 mod client;
+#[expect(
+	dead_code,
+	reason = "Only plain sends are used from the federation harness."
+)]
+mod federation;
 mod fixture;
 
 #[path = "client/answered.rs"]
@@ -34,11 +65,36 @@ mod declaring;
 #[path = "fixture/plain_stub.rs"]
 mod plain_stub;
 
+#[path = "fixture/stub.rs"]
+mod stub;
+
+/// What one page of a directory held.
+///
+/// The number of rooms listed, the tokens of the pages before and after, and
+/// the estimated total. The last three are as sent, since a page without a
+/// neighbour leaves its token out rather than sending a null.
+type Page = (usize, Option<Value>, Option<Value>, Option<Value>);
+
 const TOKEN: &str = "bridged-networks-user-access-token";
 
-/// The networks bridges declare can be told apart.
+/// How many rooms the directory lists.
+///
+/// It is one more than a page holds, so a page and the whole directory differ.
+const PUBLISHED: usize = 101;
+
+/// The networks bridges declare can be told apart and chosen in the directory.
+///
+/// Each network carries an identifier of its own. The room directory answers
+/// for the network a request names, here or on the server the request is sent
+/// on to; no bridge can publish a room, so a bridge's network has none.
 #[test]
-fn bridged_networks() -> Result { boot("bridged-networks", [], exercise) }
+fn bridged_networks() -> Result {
+	let options = stub::OPTIONS
+		.into_iter()
+		.chain(["directory.rooms.allow_over_federation=true", "federation.loopback=true"]);
+
+	boot("bridged-networks", options, exercise)
+}
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -46,7 +102,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let client = Client { services, base, token: TOKEN };
 
-	networks_are_identified(&client).await
+	networks_are_identified(&client).await?;
+	publish(services)?;
+	named_network_is_empty(&client).await?;
+	choice_is_sent_on(&client).await
 }
 
 /// The server identifies each network by its bridge and its network ID.
@@ -151,4 +210,121 @@ async fn networks_are_identified(client: &Client<'_>) -> Result {
 	}
 
 	Ok(())
+}
+
+/// Lists more rooms in the directory than one page holds.
+///
+/// A listed room need not exist, so each is its directory row alone.
+fn publish(services: &Services) -> Result {
+	(0..PUBLISHED).try_for_each(|n| {
+		let room_id = RoomId::parse(format!("!listed{n}:localhost"))?;
+
+		services.directory.set_public(&room_id, None);
+
+		Ok(())
+	})
+}
+
+/// A bridge's network lists no room, and every other choice lists them all.
+///
+/// The client's search and both federated forms agree, for a network a bridge
+/// declares and for one nobody does.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn named_network_is_empty(client: &Client<'_>) -> Result {
+	let named = |id: &str| {
+		let chosen = json!({ "limit": 200, "third_party_instance_id": id });
+
+		(RoomNetwork::ThirdParty(id.to_owned()), chosen, 0)
+	};
+
+	for (network, chosen, listed) in [
+		(RoomNetwork::Matrix, json!({ "limit": 200 }), PUBLISHED),
+		(
+			RoomNetwork::All,
+			json!({ "limit": 200, "include_all_networks": true }),
+			PUBLISHED,
+		),
+		named("a|libera"),
+		named("unheard|of"),
+	] {
+		let searched = client.post("publicRooms", &chosen).await?;
+		let query = ListRequest {
+			limit: Some(uint!(200)),
+			since: None,
+			room_network: network.clone(),
+		};
+
+		let filtered = SearchRequest {
+			limit: Some(uint!(200)),
+			room_network: network,
+			..Default::default()
+		};
+
+		let expected = (listed, None, None, Some(listed.into()));
+
+		assert_eq!(page(&searched), expected, "client search: {chosen}");
+		assert_eq!(federated(client, query).await?, expected, "federated GET: {chosen}");
+		assert_eq!(federated(client, filtered).await?, expected, "federated POST: {chosen}");
+	}
+
+	Ok(())
+}
+
+/// A search on another server asks it for the network the client chose.
+///
+/// The peer's copy of the search holds that choice and nothing else, so a
+/// client that chose none sends neither parameter.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn choice_is_sent_on(client: &Client<'_>) -> Result {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let peer = server_name(&listener)?;
+	let (tx, mut searches) = unbounded_channel();
+	let search = move |Json(search): Json<Value>| {
+		tx.send(search).ok();
+
+		ready(Json(json!({ "chunk": [] })))
+	};
+
+	let app = Router::new().route("/_matrix/federation/v1/publicRooms", post(search));
+	let _peer = serve(client.services, listener, app).await?;
+
+	for chosen in [
+		json!({ "third_party_instance_id": "theirs|libera" }),
+		json!({ "include_all_networks": true }),
+		json!({}),
+	] {
+		client
+			.post(&format!("publicRooms?server={peer}"), &chosen)
+			.await?;
+
+		assert_eq!(searches.recv().await, Some(chosen));
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn federated<T>(client: &Client<'_>, request: T) -> Result<Page>
+where
+	T: OutgoingRequest<Authentication = ServerSignatures, PathBuilder = SinglePath>,
+{
+	let (status, body) = send(client.services, client.base, request).await?;
+
+	assert_eq!(status, 200, "{body}");
+
+	Ok(page(&serde_json::from_str(&body)?))
+}
+
+fn page(body: &Value) -> Page {
+	let sent = |name: &str| body.get(name).cloned();
+
+	(
+		body["chunk"]
+			.as_array()
+			.expect("a page has a list of rooms")
+			.len(),
+		sent("prev_batch"),
+		sent("next_batch"),
+		sent("total_room_count_estimate"),
+	)
 }

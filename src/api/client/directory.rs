@@ -10,12 +10,13 @@ use ruma::{
 	api::{
 		client::{
 			directory::{
-				get_public_rooms, get_public_rooms_filtered, get_room_visibility,
-				set_room_visibility,
+				get_public_rooms,
+				get_public_rooms_filtered::{self, v3::Response as FilteredResponse},
+				get_room_visibility, set_room_visibility,
 			},
 			room,
 		},
-		federation,
+		federation::directory::get_public_rooms_filtered::v1::Request as RemoteRequest,
 	},
 	directory::{Filter, PublicRoomsChunk, RoomNetwork, RoomTypeFilter},
 	events::StateEventType,
@@ -209,30 +210,30 @@ pub(crate) async fn get_room_visibility_route(
 ///
 /// A remote server is queried when specified; otherwise the local directory is
 /// used. A local query with a zero or absent `limit` takes a page of 100, as
-/// Synapse does.
+/// Synapse does, and one for a bridge's network finds no room.
+#[tracing::instrument(level = "debug", skip_all)]
 pub async fn get_public_rooms_filtered_helper(
 	services: &Services,
 	server: Option<&ServerName>,
 	limit: Option<UInt>,
 	since: Option<&str>,
 	filter: &Filter,
-	_network: &RoomNetwork,
+	network: &RoomNetwork,
 ) -> Result<get_public_rooms_filtered::v3::Response> {
 	if let Some(other_server) = remote_server(services, server) {
+		let request = RemoteRequest {
+			limit,
+			since: since.map(ToOwned::to_owned),
+			filter: Filter {
+				generic_search_term: filter.generic_search_term.clone(),
+				room_types: filter.room_types.clone(),
+			},
+			room_network: network.clone(),
+		};
+
 		let response = services
 			.federation
-			.execute(
-				other_server,
-				federation::directory::get_public_rooms_filtered::v1::Request {
-					limit,
-					since: since.map(ToOwned::to_owned),
-					filter: Filter {
-						generic_search_term: filter.generic_search_term.clone(),
-						room_types: filter.room_types.clone(),
-					},
-					room_network: RoomNetwork::Matrix,
-				},
-			)
+			.execute(other_server, request)
 			.await?;
 
 		return Ok(get_public_rooms_filtered::v3::Response {
@@ -267,6 +268,14 @@ pub async fn get_public_rooms_filtered_helper(
 		if backwards {
 			num_since = num_since.saturating_sub(limit);
 		}
+	}
+
+	// No bridge can publish a room here, so its network lists none.
+	if matches!(network, RoomNetwork::ThirdParty(_)) {
+		return Ok(FilteredResponse {
+			total_room_count_estimate: Some(uint!(0)),
+			..Default::default()
+		});
 	}
 
 	let search_term = filter
