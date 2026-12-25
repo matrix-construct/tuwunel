@@ -14,7 +14,12 @@ use ruma::{
 	},
 };
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use tuwunel_core::{Result, err, implement};
+use tuwunel_core::{Err, Result, err, implement};
+
+/// Longest tag name, in bytes.
+///
+/// Matrix v1.20 §Room Tagging: "The name of a tag MUST NOT exceed 255 bytes."
+const MAX_TAG_LENGTH: usize = 255;
 
 /// Add a tag to the room in the user's account data.
 ///
@@ -22,6 +27,7 @@ use tuwunel_core::{Result, err, implement};
 /// only the named tag changes, so other tags and fields the server does not model are kept. Given
 /// `info` replaces a tag already present; without it, a present tag keeps its own and nothing is
 /// written. A stored event whose tags cannot be read fails the call rather than being replaced.
+/// A name over `MAX_TAG_LENGTH` is refused, but one already stored can be removed.
 ///
 /// # Panics
 ///
@@ -34,6 +40,8 @@ pub async fn set_room_tag(
 	tag: TagName,
 	info: Option<TagInfo>,
 ) -> Result {
+	check_tag_name(tag.as_ref())?;
+
 	self.modify(Some(room_id), user_id, RoomAccountDataEventType::Tag, |event| {
 		with_tag(event?.unwrap_or_else(untagged), &tag, info)
 	})
@@ -67,6 +75,30 @@ pub async fn get_room_tags(&self, user_id: &UserId, room_id: &RoomId) -> Result<
 		.get_room(room_id, user_id, RoomAccountDataEventType::Tag)
 		.map_ok(|event: TagEvent| event.content.tags)
 		.await
+}
+
+/// Refuses `m.tag` content that names a tag over the length limit.
+///
+/// The account data routes store such content whole, so no tag in it passes
+/// [`Service::set_room_tag`](super::Service::set_room_tag).
+pub fn check_tag_names(content: &JsonMap<String, JsonValue>) -> Result {
+	content
+		.get("tags")
+		.and_then(JsonValue::as_object)
+		.into_iter()
+		.flat_map(JsonMap::keys)
+		.map(String::as_str)
+		.try_for_each(check_tag_name)
+}
+
+fn check_tag_name(name: &str) -> Result {
+	if name.len() > MAX_TAG_LENGTH {
+		return Err!(Request(InvalidParam(
+			"A tag name cannot be longer than {MAX_TAG_LENGTH} bytes."
+		)));
+	}
+
+	Ok(())
 }
 
 fn untagged() -> JsonValue { json!({ "type": RoomAccountDataEventType::Tag, "content": {} }) }

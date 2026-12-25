@@ -40,6 +40,8 @@ use tuwunel_database::{
 	Deserialized, Handle, Ignore, Interfix, Json, Map, Txn, keyval::KeyBuf, serialize_key,
 };
 
+pub use self::room_tags::check_tag_names;
+
 /// Maximum number of push rules one account may hold.
 ///
 /// The ruleset is a single account-data blob rewritten in full on every

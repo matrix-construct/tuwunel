@@ -14,7 +14,10 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, value::RawValue as RawJsonValue};
 use tuwunel_core::{Err, Result, err, utils::json::is_empty_object};
-use tuwunel_service::{Services, account_data::is_tombstone, appservice::RegistrationInfo};
+use tuwunel_service::{
+	Services,
+	account_data::{check_tag_names, is_tombstone},
+};
 
 pub(crate) use self::{
 	delete_global_account_data::delete_global_account_data_route,
@@ -24,21 +27,7 @@ pub(crate) use self::{
 	set_global_account_data::set_global_account_data_route,
 	set_room_account_data::set_room_account_data_route,
 };
-
-fn assert_account_data_owner(
-	sender_user: &UserId,
-	user_id: &UserId,
-	appservice_info: Option<&RegistrationInfo>,
-	message: &str,
-) -> Result {
-	if sender_user != user_id
-		&& !appservice_info.is_some_and(|registration| registration.is_user_match(user_id))
-	{
-		return Err!(Request(Forbidden("{message}")));
-	}
-
-	Ok(())
-}
+use crate::utils::assert_account_data_owner;
 
 async fn set_account_data(
 	services: &Services,
@@ -51,6 +40,10 @@ async fn set_account_data(
 
 	let content: JsonObject = serde_json::from_str(data.get())
 		.map_err(|e| err!(Request(BadJson(debug_warn!(%e, "Invalid JSON object provided")))))?;
+
+	if event_type_s == RoomAccountDataEventType::Tag.to_cow_str() {
+		check_tag_names(&content)?;
+	}
 
 	let event: JsonValue = [("type", JsonValue::from(event_type_s)), ("content", content.into())]
 		.into_iter()

@@ -10,7 +10,7 @@ use ruma::{
 };
 use tuwunel_core::Result;
 
-use crate::{Ruma, RumaInline};
+use crate::{Ruma, RumaInline, utils::assert_account_data_owner};
 
 /// # `PUT /_matrix/client/r0/user/{userId}/rooms/{roomId}/tags/{tag}`
 ///
@@ -21,11 +21,18 @@ pub(crate) async fn update_tag_route(
 	State(services): State<crate::State>,
 	body: Ruma<create_tag::v3::Request>,
 ) -> Result<create_tag::v3::Response> {
+	assert_account_data_owner(
+		body.sender_user(),
+		&body.user_id,
+		body.appservice_info.as_ref(),
+		"You cannot set tags for other users.",
+	)?;
+
 	let tag_info = Some(body.tag_info.clone());
 
 	services
 		.account_data
-		.set_room_tag(body.sender_user(), &body.room_id, body.tag.as_str().into(), tag_info)
+		.set_room_tag(&body.user_id, &body.room_id, body.tag.as_str().into(), tag_info)
 		.await?;
 
 	Ok(create_tag::v3::Response {})
@@ -40,9 +47,16 @@ pub(crate) async fn delete_tag_route(
 	State(services): State<crate::State>,
 	body: Ruma<delete_tag::v3::Request>,
 ) -> Result<delete_tag::v3::Response> {
+	assert_account_data_owner(
+		body.sender_user(),
+		&body.user_id,
+		body.appservice_info.as_ref(),
+		"You cannot delete tags for other users.",
+	)?;
+
 	services
 		.account_data
-		.remove_room_tag(body.sender_user(), &body.room_id, &body.tag.as_str().into())
+		.remove_room_tag(&body.user_id, &body.room_id, &body.tag.as_str().into())
 		.await?;
 
 	Ok(delete_tag::v3::Response {})
@@ -57,11 +71,16 @@ pub(crate) async fn get_tags_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_tags::v3::Request>,
 ) -> Result<get_tags::v3::Response> {
-	let sender_user = body.sender_user();
+	assert_account_data_owner(
+		body.sender_user(),
+		&body.user_id,
+		body.appservice_info.as_ref(),
+		"You cannot get tags of other users.",
+	)?;
 
 	let tags_event = services
 		.account_data
-		.get_room(&body.room_id, sender_user, RoomAccountDataEventType::Tag)
+		.get_room(&body.room_id, &body.user_id, RoomAccountDataEventType::Tag)
 		.await
 		.unwrap_or(TagEvent {
 			content: TagEventContent { tags: BTreeMap::new() },

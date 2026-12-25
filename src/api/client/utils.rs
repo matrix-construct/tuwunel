@@ -173,6 +173,38 @@ pub(crate) fn txnid_event_id(response: &[u8]) -> Result<OwnedEventId> {
 		.ok_or_else(|| err!(Database("Invalid event_id in txn_id data: {response:?}.")))
 }
 
+/// Refuses a request on the account data or tags of a user it may not act as.
+///
+/// An appservice may act as any user in its namespace, whichever user the
+/// request is sent as.
+pub(crate) fn assert_account_data_owner(
+	sender_user: &UserId,
+	user_id: &UserId,
+	appservice_info: Option<&RegistrationInfo>,
+	message: &str,
+) -> Result {
+	if !is_owner(Some(sender_user), user_id, appservice_info) {
+		return Err!(Request(Forbidden("{message}")));
+	}
+
+	Ok(())
+}
+
+/// Whether a request may act on what belongs to a user.
+///
+/// Either the sender is that user, or the request carries the token of an
+/// appservice whose own user or namespace covers it. A route without required
+/// authentication gives an appservice's request no sender, so the second holds
+/// without the first.
+pub(crate) fn is_owner(
+	sender_user: Option<&UserId>,
+	user_id: &UserId,
+	appservice_info: Option<&RegistrationInfo>,
+) -> bool {
+	sender_user == Some(user_id)
+		|| appservice_info.is_some_and(|registration| registration.is_user_match(user_id))
+}
+
 /// Whether the sender of a request is a guest.
 ///
 /// A request on an appservice's own token is never a guest's, whichever user

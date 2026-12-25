@@ -4,19 +4,34 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
-	ruma::{RoomId, UserId},
+	ruma::{
+		RoomId, UserId,
+		events::{
+			RoomAccountDataEventType,
+			tag::{TagName, Tags},
+		},
+	},
+	utils::result::NotFound,
 };
 use tuwunel_service::Services;
 
 use self::{
+	answered::answered,
 	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
+	refused::refused,
 };
 
 mod appservice;
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 struct Refusal<'a> {
 	method: Method,
@@ -73,7 +88,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		untouched(&appservice, &owner, room, forbidden()).await?;
 	}
 
-	Ok(())
+	tagged(&ordinary, &owner, &bridged, &room).await?;
+	tagged(&appservice, &bridged, &owner, &room).await?;
+	bounds_tag_names(&ordinary, &owner, &room).await
 }
 
 async fn owned(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> Result {
@@ -232,4 +249,150 @@ async fn request(
 	let body = response.json().await?;
 
 	Ok((status, body))
+}
+
+/// The caller tags a room for a user it may act as, and for no other.
+///
+/// A refused request leaves the tags of both users as they were.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn tagged(client: &Client<'_>, own: &UserId, other: &UserId, room: &RoomId) -> Result {
+	let services = client.services;
+	let order = json!({ "order": 0.25 });
+	let work = tag_url(client, own, room, "u.work");
+	let tagged = client.request(Method::PUT, &work, &order).await?;
+
+	answered(tagged, StatusCode::OK).await?;
+	services
+		.account_data
+		.set_room_tag(other, room, "u.kept".into(), None)
+		.await?;
+
+	let mine = tags(services, own, room).await?;
+	let before = tag_rows(services, [own, other], room).await?;
+
+	assert!(mine.contains_key(&TagName::from("u.work")), "{own} has {mine:?}");
+
+	for (method, tag) in [(Method::PUT, "u.kept"), (Method::DELETE, "u.kept"), (Method::GET, "")]
+	{
+		let url = tag_url(client, other, room, tag);
+		let reply = client.request(method, &url, &order).await?;
+
+		refused(reply, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
+
+		let after = tag_rows(services, [own, other], room).await?;
+
+		assert_eq!(after, before, "a refused request for {other}'s tags changed one");
+	}
+
+	let read = client
+		.request(Method::GET, &tag_url(client, own, room, ""), &json!({}))
+		.await?;
+
+	let read: Value = serde_json::from_str(&answered(read, StatusCode::OK).await?)?;
+
+	assert_eq!(read["tags"]["u.work"], order, "{read}");
+
+	let untagged = client
+		.request(Method::DELETE, &work, &json!({}))
+		.await?;
+
+	answered(untagged, StatusCode::OK).await?;
+
+	let mine = tags(services, own, room).await?;
+
+	assert!(!mine.contains_key(&TagName::from("u.work")), "{own} still has {mine:?}");
+
+	Ok(())
+}
+
+/// A tag name takes 255 bytes and no more, however few characters it has.
+///
+/// The limit holds for `m.tag` written whole as account data too. A name stored
+/// over it can still be deleted.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn bounds_tag_names(client: &Client<'_>, user: &UserId, room: &RoomId) -> Result {
+	let services = client.services;
+	let longest = format!("u.x{}", "\u{e9}".repeat(126));
+	let over = format!("u.{}", "\u{e9}".repeat(127));
+
+	assert_eq!((longest.len(), over.len(), over.chars().count()), (255, 256, 129));
+
+	let whole = client.url(&path(user, Some(room), "m.tag"));
+	let content = |name: &str| json!({ "tags": { name: {} } });
+	let reply = client
+		.request(Method::PUT, &whole, &content(&over))
+		.await?;
+
+	refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
+	let reply = client
+		.request(Method::PUT, &whole, &content(&longest))
+		.await?;
+
+	answered(reply, StatusCode::OK).await?;
+
+	let [longest, over_url] = [&longest, &over].map(|tag| tag_url(client, user, room, tag));
+	let reply = client
+		.request(Method::PUT, &over_url, &json!({}))
+		.await?;
+
+	refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
+	let reply = client
+		.request(Method::PUT, &longest, &json!({}))
+		.await?;
+
+	answered(reply, StatusCode::OK).await?;
+
+	let kind = RoomAccountDataEventType::Tag;
+	let event = json!({ "type": kind, "content": { "tags": { over: {} } } });
+
+	services
+		.account_data
+		.update(Some(room), user, kind, &event)
+		.await?;
+
+	let reply = client
+		.request(Method::DELETE, &over_url, &json!({}))
+		.await?;
+
+	answered(reply, StatusCode::OK).await?;
+
+	assert!(tags(services, user, room).await?.is_empty(), "the long name was kept");
+
+	Ok(())
+}
+
+/// The URL of one tag, or of the user's whole list when the tag is empty.
+///
+/// The list has no trailing slash of its own, which the router would not match.
+fn tag_url(client: &Client<'_>, user: &UserId, room: &RoomId, tag: &str) -> String {
+	let path = format!("user/{user}/rooms/{room}/tags/{tag}");
+
+	client.url(path.trim_end_matches('/'))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn tags(services: &Services, user: &UserId, room: &RoomId) -> Result<Tags> {
+	services
+		.account_data
+		.get_room_tags(user, room)
+		.await
+		.optional()
+		.map(Option::unwrap_or_default)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn tag_rows(
+	services: &Services,
+	[own, other]: [&UserId; 2],
+	room: &RoomId,
+) -> Result<[Value; 2]> {
+	let data = &services.account_data;
+	let kind = RoomAccountDataEventType::Tag;
+
+	let own = data.get_room(room, own, kind.clone()).await?;
+	let other = data.get_room(room, other, kind).await?;
+
+	Ok([own, other])
 }
