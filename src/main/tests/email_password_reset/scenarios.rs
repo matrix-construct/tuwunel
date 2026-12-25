@@ -23,7 +23,7 @@ use super::{
 		request_password_token, request_token_failure, reset_password, view_confirmation,
 	},
 	jwt::mint,
-	requests::{dropped_send_is_not_sent, repeats_without_mail},
+	requests::{asks_for_a_proof, dropped_send_is_not_sent, offers_email, repeats_without_mail},
 };
 
 const A_OLD_PASSWORD: &str = "email-reset-a-old-password";
@@ -181,8 +181,10 @@ pub(super) async fn first_phase(
 	let masked = reset_password(&client, &base, unconfirmed).await?;
 	let masked_body = serde_json::from_str::<Value>(&masked.1)?;
 
-	assert_eq!(masked.0, 403, "unconfirmed password reset: {}", masked.1);
-	assert_eq!(masked_body.get("errcode").and_then(Value::as_str), Some("M_FORBIDDEN"));
+	assert_eq!(masked.0, 401, "unconfirmed password reset: {}", masked.1);
+	assert_eq!(masked_body["errcode"], "M_UNAUTHORIZED");
+	offers_email(&masked_body);
+	asks_for_a_proof(&client, &base).await?;
 
 	let unknown = Reset {
 		sid: "email-reset-unknown-sid",
@@ -806,6 +808,7 @@ async fn verify_authenticated_changes(phase: Phase<'_>) -> Result {
 
 	assert_eq!(response.0, 401, "tokenless JWT password change: {}", response.1);
 	assert_eq!(body.get("errcode").and_then(Value::as_str), Some("M_MISSING_TOKEN"));
+	offers_email(&body);
 	assert_password(phase.services, phase.user_b, B_NEW_PASSWORD, true).await?;
 	assert_password(phase.services, phase.user_b, B_TOKENLESS_JWT_PASSWORD, false).await?;
 
