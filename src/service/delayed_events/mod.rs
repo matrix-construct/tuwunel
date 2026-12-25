@@ -31,7 +31,7 @@ use tuwunel_core::{
 		MutexMap, MutexMapGuard,
 		rand::string_array,
 		stream::{BroadbandExt, ReadyExt, TryIgnore, WidebandExt, automatic_width},
-		time::now_millis,
+		time::{now_millis, until},
 	},
 	warn,
 };
@@ -215,7 +215,7 @@ pub fn limits(&self) -> Option<Limits> {
 /// Callers hold the user's lock through the insert, so the count cannot be
 /// overshot. At the cap, entries left by dropped records are reclaimed before
 /// refusing. The refusal's `Retry-After` is the time until the user's next
-/// event falls due, rounded up to a second.
+/// event falls due, or one second when no event of theirs can be read.
 #[implement(Service)]
 pub async fn check_capacity(&self, user_id: &UserId, max_scheduled: usize) -> Result {
 	let scheduled = self
@@ -228,15 +228,15 @@ pub async fn check_capacity(&self, user_id: &UserId, max_scheduled: usize) -> Re
 		return Ok(());
 	}
 
-	let retry_after = self
+	let due = self
 		.next_due_of(user_id)
 		.await
-		.map(|due| due.saturating_sub(now_millis()).div_ceil(1000))
-		.map(Duration::from_secs);
+		.unwrap_or_default();
 
-	let message = "The maximum number of delayed events has been reached.";
-
-	Err(Error::limit_exceeded(retry_after, message))
+	Err(Error::limit_exceeded(
+		until(Duration::from_millis(due)),
+		"The maximum number of delayed events has been reached.",
+	))
 }
 
 /// Returns the `delay_id` an earlier scheduling with this transaction stored.

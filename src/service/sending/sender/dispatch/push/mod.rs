@@ -198,10 +198,12 @@ impl Failures {
 /// wait longer before the retry.
 ///
 /// The longest `Retry-After` a push service sent holds the whole transaction's
-/// retry back.
+/// retry back. An error that asks for no wait never replaces the first.
 fn reported(kept: Option<Error>, error: Error) -> Error {
+	let wait = |error: &Error| error.retry_after().unwrap_or_default();
+
 	match kept {
-		| Some(kept) if error.retry_after() <= kept.retry_after() => kept,
+		| Some(kept) if wait(&error) <= wait(&kept) => kept,
 		| _ => error,
 	}
 }

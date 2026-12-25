@@ -16,13 +16,10 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use http::StatusCode;
-use ruma::{
-	UserId,
-	api::error::{ErrorKind, LimitExceededErrorData, RetryAfter},
-};
+use ruma::UserId;
 use tuwunel_core::{
-	Error, Result, Server, implement, smallstr::SmallString, smallvec::SmallVec, warn,
+	Error, Result, Server, implement, smallstr::SmallString, smallvec::SmallVec,
+	utils::time::until_token, warn,
 };
 
 /// Password login and reauthentication throttles.
@@ -102,8 +99,7 @@ const RATELIMIT_MAP_CAP: usize = 1 << 16;
 /// How many entries one admission inspects when the table is full.
 const PRUNE_SAMPLE: usize = 64;
 
-/// The longest `retry_after` a refusal will state, whatever the rate.
-const MAX_RETRY_AFTER: Duration = Duration::from_hours(24);
+const REFUSED: &str = "Too many password authentication attempts.";
 
 /// How often each table's full-table warning may repeat while it stays full.
 const FULL_WARNING_INTERVAL: Duration = Duration::from_mins(1);
@@ -162,10 +158,16 @@ enum Axis {
 }
 
 impl Axis {
-	fn when_full(self) -> Result<Hold> {
+	/// Admits or refuses a key the full table has no place for.
+	///
+	/// A refusal names the time one token takes at `rate`, a day at most. Unless
+	/// the cap shortens it, an account debited once can be pruned by then. A
+	/// place may come free sooner, but a shorter wait would be a guess that
+	/// brings every caller back to a full table.
+	fn when_full(self, rate: f64) -> Result<Hold> {
 		match self {
 			| Self::Failed | Self::Address => Ok(Hold::Untracked),
-			| Self::Account => Err(limit_exceeded(None)),
+			| Self::Account => Err(Error::limit_exceeded(until_token(rate, 0.0), REFUSED)),
 		}
 	}
 
@@ -374,7 +376,7 @@ where
 		if buckets.len() >= cap {
 			drop(table);
 			warn_table_full(axis, now);
-			return axis.when_full();
+			return axis.when_full(rate);
 		}
 
 		buckets.insert(key.to_owned(), (now, burst - 1.0));
@@ -385,7 +387,7 @@ where
 	let refilled = refill(*last_time, *tokens, rate, burst, now);
 
 	if refilled < 1.0 {
-		return Err(limit_exceeded(retry_after(rate, refilled)));
+		return Err(Error::limit_exceeded(until_token(rate, refilled), REFUSED));
 	}
 
 	*last_time = now;
@@ -512,24 +514,4 @@ fn warn_table_full(axis: Axis, now: Instant) {
 			 accounts not already in it are refused."
 		),
 	}
-}
-
-/// Seconds until one token is back, rounded up and capped. `None` when it
-/// cannot be stated, which the error then simply omits.
-fn retry_after(rate: f64, tokens: f64) -> Option<Duration> {
-	let secs = ((1.0 - tokens) / rate).ceil();
-
-	// Capped before converting: a tiny rate gives a figure too large for a
-	// `Duration`, and the cap is the honest answer to it, not an omission.
-	Duration::try_from_secs_f64(secs.min(MAX_RETRY_AFTER.as_secs_f64())).ok()
-}
-
-fn limit_exceeded(retry_after: Option<Duration>) -> Error {
-	Error::Request(
-		ErrorKind::LimitExceeded(LimitExceededErrorData {
-			retry_after: retry_after.map(RetryAfter::Delay),
-		}),
-		"Too many password authentication attempts.".into(),
-		StatusCode::TOO_MANY_REQUESTS,
-	)
 }

@@ -36,7 +36,7 @@ use crate::{
 	implement,
 	utils::{
 		assert_ref_unwind_safe, assert_send, assert_sync, assert_unwind_safe,
-		time::retry_after_delay,
+		time::{retry_after_delay, whole_seconds},
 	},
 };
 
@@ -573,11 +573,13 @@ impl Error {
 
 	/// Constructs the `M_LIMIT_EXCEEDED` error asking the sender to wait.
 	///
-	/// A `retry_after` becomes the error's `Retry-After` delay, which
-	/// [`Error::retry_after`] reads back.
+	/// The wait goes out in `Retry-After` and in the body, rounded up to whole
+	/// seconds, and [`Error::retry_after`] reads it back. `Duration::ZERO` asks
+	/// for no wait, which suits a remote service that named none and never a
+	/// limit of our own.
 	#[must_use]
-	pub fn limit_exceeded(retry_after: Option<Duration>, message: &'static str) -> Self {
-		let retry_after = retry_after.map(RetryAfter::Delay);
+	pub fn limit_exceeded(wait: Duration, message: &'static str) -> Self {
+		let retry_after = Some(RetryAfter::Delay(whole_seconds(wait)));
 		let kind = MatrixErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
 
 		Self::Request(kind, message.into(), HttpStatusCode::TOO_MANY_REQUESTS)

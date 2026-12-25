@@ -61,6 +61,20 @@ fn rate_limiter_evicts_oldest_without_exceeding_cap() {
 }
 
 #[test]
+fn a_refusal_names_the_wait_for_one_token() {
+	let limiter = Ratelimiter::default();
+	let now = Instant::now();
+	let client = IpAddr::V4(Ipv4Addr::LOCALHOST);
+	let request = || check_bucket_at(&limiter, client, 0.5, 1.0, now, 2);
+
+	request().expect("first request should be accepted");
+
+	let limited = request().expect_err("spent bucket should refuse");
+
+	assert_eq!(limited.retry_after(), Some(Duration::from_secs(2)));
+}
+
+#[test]
 fn session_debug_masks_credentials() {
 	let secrets = [
 		"access_token",

@@ -1,11 +1,12 @@
 //! Tests for the threepid token-bucket capacity policy.
 //!
 //! The coverage verifies that insertion beyond the fixed map capacity evicts
-//! an old bucket. It also confirms that the table does not grow past its bound.
+//! an old bucket, that the table does not grow past its bound, and that a
+//! refusal names the time until its next token.
 
 use std::time::{Duration, Instant};
 
-use super::{EmailKey, Ratelimiter, check_bucket_at};
+use super::{EmailKey, RC_BURST, RC_PER_SECOND, Ratelimiter, check_bucket_at, debit_bucket};
 
 #[test]
 fn rate_limiter_evicts_oldest_without_exceeding_cap() {
@@ -52,4 +53,19 @@ fn rate_limiter_evicts_oldest_without_exceeding_cap() {
 
 	assert_eq!(buckets.len(), 2, "existing key must not grow the table");
 	assert!(buckets.contains_key("retained"), "existing hit must not evict another bucket");
+}
+
+#[test]
+fn a_refusal_names_the_wait_for_one_token() {
+	let now = Instant::now();
+	let refused_after = |seconds| {
+		let later = now + Duration::from_secs(seconds);
+
+		debit_bucket(&mut (now, 0.0), RC_PER_SECOND, RC_BURST, later)
+			.expect_err("spent bucket should refuse")
+			.retry_after()
+	};
+
+	assert_eq!(refused_after(0), Some(Duration::from_secs(5)));
+	assert_eq!(refused_after(2), Some(Duration::from_secs(3)));
 }

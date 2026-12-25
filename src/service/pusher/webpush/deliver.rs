@@ -74,8 +74,10 @@ pub(in super::super) async fn deliver(
 
 	match self.push(pushkey, binding, message).await? {
 		| Verdict::Refused => Ok(()),
-		| Verdict::Throttled(retry_after) =>
-			Err(Error::limit_exceeded(retry_after, "The push service asked to slow down.")),
+		| Verdict::Throttled(retry_after) => Err(Error::limit_exceeded(
+			retry_after.unwrap_or_default(),
+			"The push service asked to slow down.",
+		)),
 		| Verdict::Failed(status) =>
 			Err!(BadServerResponse("The push service answered {status}.")),
 		| Verdict::Delivered => {

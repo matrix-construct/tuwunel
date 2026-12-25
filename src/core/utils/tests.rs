@@ -39,7 +39,7 @@ use crate::{
 		},
 		stream::TryTools,
 		sys::page_size,
-		time::{parse_retry_after, pretty},
+		time::{now, parse_retry_after, pretty, until, until_token, whole_seconds},
 		two_phase_counter::Counter,
 		url::{hostname_matches_domain, is_loopback},
 	},
@@ -757,6 +757,34 @@ fn template_values_cannot_carry_a_placeholder() {
 	assert_eq!(escape_template_value("<b>{tok}</b>"), "&lt;b&gt;&#123;tok&#125;&lt;/b&gt;");
 	assert_eq!(escape(r#"&amp;<>"'`{}"#), "&amp;amp;&lt;&gt;&quot;&#x27;&#x60;{}");
 	assert!(matches!(escape_template_value("plain"), Cow::Borrowed("plain")));
+}
+
+#[test]
+fn a_bucket_names_the_wait_for_its_next_token() {
+	let day = Duration::from_hours(24);
+
+	assert_eq!(until_token(0.17, 0.0), Duration::from_secs(6));
+	assert_eq!(until_token(0.17, 0.5), Duration::from_secs(3));
+	assert_eq!(until_token(10.0, 0.999), Duration::from_secs(1));
+	assert_eq!(until_token(10.0, 50.0), Duration::from_secs(1));
+	assert_eq!(until_token(1e-12, 0.0), day);
+	assert_eq!(until_token(f64::MIN_POSITIVE, 0.0), day);
+	assert_eq!(until_token(0.0, 0.0), day);
+	assert_eq!(until_token(0.0, 1.0), day);
+}
+
+#[test]
+fn a_deadline_names_at_least_a_second() {
+	let ahead = until(now() + Duration::from_millis(60_500));
+
+	let minute = 60..=61;
+
+	assert!(minute.contains(&ahead.as_secs()), "{ahead:?}");
+	assert_eq!(ahead.subsec_nanos(), 0);
+	assert_eq!(until(Duration::ZERO), Duration::from_secs(1));
+	assert_eq!(whole_seconds(Duration::from_millis(2_001)), Duration::from_secs(3));
+	assert_eq!(whole_seconds(Duration::from_secs(2)), Duration::from_secs(2));
+	assert_eq!(whole_seconds(Duration::ZERO), Duration::ZERO);
 }
 
 #[test]

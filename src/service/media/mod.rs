@@ -17,12 +17,9 @@ use std::{
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, pin_mut};
-use http::StatusCode;
 use object_store::ObjectMeta;
 use ruma::{
-	Mxc, OwnedMxcUri, OwnedUserId, RoomId, UserId,
-	api::error::{ErrorKind, RetryAfter},
-	events::StateEventType,
+	Mxc, OwnedMxcUri, OwnedUserId, RoomId, UserId, events::StateEventType,
 	http_headers::ContentDisposition,
 };
 use serde::Deserialize;
@@ -40,7 +37,7 @@ use tuwunel_core::{
 		result::{LogDebugErr, NotFound},
 		str_from_bytes,
 		stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, TryReadyExt},
-		time::now_millis,
+		time::{now_millis, until, until_token},
 	},
 	warn,
 };
@@ -213,36 +210,7 @@ impl Service {
 	) -> Result {
 		let config = &self.services.server.config;
 
-		// Rate limiting (rc_media_create)
-		let rate = f64::from(config.media.rc_create_per_second);
-		let burst = f64::from(config.media.rc_create_burst_count);
-
-		// Check rate limiting
-		if rate > 0.0 && burst > 0.0 {
-			let now = Instant::now();
-			let mut ratelimiter = self.mxc_state.ratelimiter.lock()?;
-
-			let (last_time, tokens) = ratelimiter
-				.entry(user.to_owned())
-				.or_insert_with(|| (now, burst));
-
-			let elapsed = now.duration_since(*last_time).as_secs_f64();
-			let new_tokens = elapsed.mul_add(rate, *tokens).min(burst);
-
-			if new_tokens >= 1.0 {
-				*last_time = now;
-				*tokens = new_tokens - 1.0;
-			} else {
-				return Err(Error::Request(
-					ErrorKind::LimitExceeded(ruma::api::error::LimitExceededErrorData {
-						retry_after: None,
-					}),
-					"Too many pending media creation requests.".into(),
-					StatusCode::TOO_MANY_REQUESTS,
-				));
-			}
-		}
-
+		self.check_create_rate(user)?;
 		self.check_upload_space().await?;
 
 		let max_uploads = config.media.max_pending_uploads;
@@ -251,13 +219,9 @@ impl Service {
 
 		// Check if the user has reached the maximum number of pending media uploads
 		if current_uploads >= max_uploads {
-			let retry_after = earliest_expiration.saturating_sub(now_millis());
-			return Err(Error::Request(
-				ErrorKind::LimitExceeded(ruma::api::error::LimitExceededErrorData {
-					retry_after: Some(RetryAfter::Delay(Duration::from_millis(retry_after))),
-				}),
-				"Maximum number of pending media uploads reached.".into(),
-				StatusCode::TOO_MANY_REQUESTS,
+			return Err(Error::limit_exceeded(
+				until(Duration::from_millis(earliest_expiration)),
+				"Maximum number of pending media uploads reached.",
 			));
 		}
 
@@ -266,7 +230,43 @@ impl Service {
 
 		Ok(())
 	}
+}
 
+/// Spends one request of the user's create rate.
+///
+/// A rate or a burst of zero turns the limit off.
+#[implement(Service)]
+fn check_create_rate(&self, user: &UserId) -> Result {
+	let config = &self.services.server.config.media;
+	let rate = f64::from(config.rc_create_per_second);
+	let burst = f64::from(config.rc_create_burst_count);
+
+	if rate <= 0.0 || burst <= 0.0 {
+		return Ok(());
+	}
+
+	let now = Instant::now();
+	let mut ratelimiter = self.mxc_state.ratelimiter.lock()?;
+	let (last_time, tokens) = ratelimiter
+		.entry(user.to_owned())
+		.or_insert_with(|| (now, burst));
+
+	let elapsed = now.duration_since(*last_time).as_secs_f64();
+	let new_tokens = elapsed.mul_add(rate, *tokens).min(burst);
+
+	if new_tokens < 1.0 {
+		let wait = until_token(rate, new_tokens);
+
+		return Err(Error::limit_exceeded(wait, "Too many pending media creation requests."));
+	}
+
+	*last_time = now;
+	*tokens = new_tokens - 1.0;
+
+	Ok(())
+}
+
+impl Service {
 	/// Uploads content to a pending media ID.
 	#[tracing::instrument(level = "debug", skip(self))]
 	pub async fn upload_pending(

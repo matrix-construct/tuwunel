@@ -251,6 +251,20 @@ fn rate_limiter_refills_and_stays_bounded() {
 }
 
 #[test]
+fn a_refusal_names_the_wait_for_one_token() {
+	let limiter = Ratelimiter::default();
+	let now = Instant::now();
+	let client = IpAddr::V4(Ipv4Addr::LOCALHOST);
+	let request = || check_bucket_at(&limiter, client, 0.5, 1.0, now);
+
+	request().expect("first request should be accepted");
+
+	let limited = request().expect_err("spent bucket should refuse");
+
+	assert_eq!(limited.retry_after(), Some(Duration::from_secs(2)));
+}
+
+#[test]
 fn expiry_is_lazy_and_put_refreshes_it() {
 	let Fixture { service, now, id, created } = fixture(40, b"");
 	let Put::Accepted(updated) = service.put_at(

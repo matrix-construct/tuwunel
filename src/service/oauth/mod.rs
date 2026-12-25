@@ -15,15 +15,11 @@ use std::{
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64encode};
 use futures::{Stream, StreamExt, TryStreamExt};
-use http::StatusCode;
 use reqwest::{
 	Method,
 	header::{ACCEPT, CONTENT_TYPE},
 };
-use ruma::{
-	OwnedUserId, UserId,
-	api::error::{ErrorKind, LimitExceededErrorData},
-};
+use ruma::{OwnedUserId, UserId};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use tuwunel_core::{
@@ -35,7 +31,7 @@ use tuwunel_core::{
 		result::{LogErr, NotFound},
 		stream::{ReadyExt, TryReadyExt},
 		string::truncate_deterministic,
-		time::now,
+		time::{now, until_token},
 	},
 	warn,
 };
@@ -236,11 +232,9 @@ fn check_bucket_at(
 		.min(burst);
 
 	if new_tokens < 1.0 {
-		return Err(Error::Request(
-			ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after: None }),
-			"Too many OIDC requests.".into(),
-			StatusCode::TOO_MANY_REQUESTS,
-		));
+		let wait = until_token(rate, new_tokens);
+
+		return Err(Error::limit_exceeded(wait, "Too many OIDC requests."));
 	}
 
 	*last_time = now;

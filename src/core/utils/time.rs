@@ -15,6 +15,9 @@ use ruma::api::error::RetryAfter;
 
 use crate::{Result, err};
 
+const MIN_WAIT: Duration = Duration::from_secs(1);
+const MAX_TOKEN_WAIT: Duration = Duration::from_hours(24);
+
 /// Returns the current wall-clock time as whole milliseconds since the Unix
 /// epoch.
 ///
@@ -140,6 +143,42 @@ pub fn retry_after_delay(retry_after: RetryAfter) -> Duration {
 		| RetryAfter::Delay(delay) => delay,
 		| RetryAfter::DateTime(time) => duration_since_epoch(time).saturating_sub(now()),
 	}
+}
+
+/// Returns the wait until a time counted from the Unix epoch.
+///
+/// It is in whole seconds, rounded up, and at least one, so a refusal can name
+/// it even when the time is due now.
+#[must_use]
+pub fn until(deadline: Duration) -> Duration {
+	whole_seconds(deadline.saturating_sub(now())).max(MIN_WAIT)
+}
+
+/// Rounds a duration up to whole seconds, as `Retry-After` counts them.
+///
+/// `Duration::ZERO` stays zero.
+#[must_use]
+pub fn whole_seconds(duration: Duration) -> Duration {
+	let partial = u64::from(duration.subsec_nanos() > 0);
+
+	Duration::from_secs(duration.as_secs().saturating_add(partial))
+}
+
+/// Returns the wait until a token bucket holds one whole token.
+///
+/// The bucket holds `tokens` now and refills at `rate` a second. The wait is in
+/// whole seconds, rounded up, at least one and at most a day, which also stands
+/// for a rate that never refills it.
+#[must_use]
+pub fn until_token(rate: f64, tokens: f64) -> Duration {
+	let secs = (1.0 - tokens) / rate;
+
+	// Clamped before converting: a tiny rate gives a figure too large for a `Duration`.
+	let secs = secs
+		.ceil()
+		.clamp(MIN_WAIT.as_secs_f64(), MAX_TOKEN_WAIT.as_secs_f64());
+
+	Duration::try_from_secs_f64(secs).unwrap_or(MAX_TOKEN_WAIT)
 }
 
 /// Checks whether an optional deadline has passed.

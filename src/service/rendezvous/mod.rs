@@ -15,16 +15,16 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use bytes::Bytes;
-use http::StatusCode;
-use ruma::{
-	OwnedTransactionId, TransactionId,
-	api::error::{ErrorKind, LimitExceededErrorData},
-};
+use ruma::{OwnedTransactionId, TransactionId};
 use tuwunel_core::{
 	Error, Result,
 	arrayvec::ArrayString,
 	implement,
-	utils::{hash::sha256::concat, rand::string_array, time::duration_since_epoch},
+	utils::{
+		hash::sha256::concat,
+		rand::string_array,
+		time::{duration_since_epoch, until_token},
+	},
 };
 
 /// Fixed-capacity identifier for a rendezvous session.
@@ -159,7 +159,8 @@ impl crate::Service for Service {
 /// Charges one request against a client's rendezvous rate-limit bucket.
 ///
 /// Buckets refill at the configured rate up to the configured burst size. A depleted bucket returns
-/// a limit-exceeded request error, and the per-client table remains bounded.
+/// a limit-exceeded request error naming the wait for its next token, and the per-client table
+/// remains bounded.
 #[implement(Service)]
 pub fn check_rate_limit(&self, client: IpAddr) -> Result {
 	let config = &self.services.server.config;
@@ -210,11 +211,9 @@ fn check_bucket_at(
 		.min(burst);
 
 	if new_tokens < 1.0 {
-		return Err(Error::Request(
-			ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after: None }),
-			"Too many rendezvous requests.".into(),
-			StatusCode::TOO_MANY_REQUESTS,
-		));
+		let wait = until_token(rate, new_tokens);
+
+		return Err(Error::limit_exceeded(wait, "Too many rendezvous requests."));
 	}
 
 	*last_time = now;

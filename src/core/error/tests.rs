@@ -281,22 +281,26 @@ fn retry_hold_from_error() {
 
 /// The rate-limit constructor answers 429 `M_LIMIT_EXCEEDED`.
 ///
-/// It carries its wait as a `Retry-After` delay, which `retry_after` reads
-/// back.
+/// It carries its wait as a `Retry-After` delay in whole seconds, rounded up,
+/// which `retry_after` reads back. A zero delay stays zero.
 #[test]
 fn limit_exceeded_carries_its_wait() {
-	let hour = Duration::from_hours(1);
-	let error = Error::limit_exceeded(Some(hour), "slow down");
+	let error = Error::limit_exceeded(Duration::from_millis(2_400), "slow down");
 	let retry_after = error.retry_after();
+	let wait = Duration::from_secs(3);
 	let expected = LimitExceededErrorData {
-		retry_after: Some(RetryAfter::Delay(hour)),
+		retry_after: Some(RetryAfter::Delay(wait)),
 	};
 
-	assert_eq!(retry_after, Some(hour));
+	assert_eq!(retry_after, Some(wait));
 	assert_eq!(
 		client_response(error),
 		(StatusCode::TOO_MANY_REQUESTS, ErrorKind::LimitExceeded(expected))
 	);
+
+	let unheld = Error::limit_exceeded(Duration::ZERO, "slow down");
+
+	assert_eq!(unheld.retry_after(), Some(Duration::ZERO));
 }
 
 fn unknown_token() -> ErrorKind {

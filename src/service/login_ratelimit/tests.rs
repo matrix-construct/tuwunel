@@ -16,8 +16,8 @@ use ruma::{
 use tuwunel_core::{Error, Result};
 
 use super::{
-	Attempts, Axis, Hold, Limit, MAX_RETRY_AFTER, PRUNE_SAMPLE, Ratelimiter, Scope, Table,
-	account_key, address_key, debit_at, refund_at, reserve_at, retry_after,
+	Attempts, Axis, Hold, Limit, PRUNE_SAMPLE, Ratelimiter, Scope, Table, account_key,
+	address_key, debit_at, refund_at, reserve_at,
 };
 
 const CAP: usize = 16;
@@ -257,9 +257,10 @@ fn full_account_table_never_evicts_a_limiting_bucket() {
 	let refusal = debit_at(&table, "@one-more:x", slow, Axis::Account, at(start, 2.0), CAP)
 		.expect_err("a full account table of limiting buckets refuses a new account");
 
-	assert!(
-		stated_retry_after(&refusal).is_none(),
-		"a full-table refusal states no delay it cannot know"
+	assert_eq!(
+		stated_retry_after(&refusal),
+		Some(Duration::from_secs(334)),
+		"a full-table refusal states the time an account's one token takes"
 	);
 
 	debit_at(&table, "@victim:x", slow, Axis::Account, at(start, 2.0), CAP)
@@ -439,13 +440,6 @@ fn refusal_states_when_to_retry() {
 		Some(Duration::from_secs(2)),
 		"at half a token per second, the next token is two seconds away"
 	);
-}
-
-#[test]
-fn retry_after_is_capped_and_never_panics() {
-	assert_eq!(retry_after(f64::MIN_POSITIVE, 0.0), Some(MAX_RETRY_AFTER));
-	assert_eq!(retry_after(1e-12, 0.0), Some(MAX_RETRY_AFTER));
-	assert_eq!(retry_after(0.17, 0.0), Some(Duration::from_secs(6)));
 }
 
 #[test]

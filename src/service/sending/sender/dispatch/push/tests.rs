@@ -23,13 +23,18 @@ fn retain_keeps_the_longest_retry_hint() {
 
 /// Without a hint the first error is the one reported.
 ///
-/// A later error replaces it only by asking to wait longer.
+/// A later error replaces it only by asking to wait longer, which a rate limit
+/// that names no wait does not.
 #[test]
 fn retain_keeps_the_first_error_without_hints() {
-	let failures = retained([unavailable(), err!(BadServerResponse("second"))]);
-	let message = failures.error.map(|error| error.message());
+	let first = |second| {
+		retained([unavailable(), second])
+			.error
+			.map(|error| error.message())
+	};
 
-	assert_eq!(message.as_deref(), Some("first"));
+	assert_eq!(first(err!(BadServerResponse("second"))).as_deref(), Some("first"));
+	assert_eq!(first(throttled(0)).as_deref(), Some("first"));
 }
 
 fn retained<const N: usize>(errors: [Error; N]) -> Failures {
@@ -45,7 +50,7 @@ fn retained<const N: usize>(errors: [Error; N]) -> Failures {
 fn unavailable() -> Error { err!(BadServerResponse("first")) }
 
 fn throttled(seconds: u64) -> Error {
-	Error::limit_exceeded(Some(Duration::from_secs(seconds)), "slow down")
+	Error::limit_exceeded(Duration::from_secs(seconds), "slow down")
 }
 
 fn pdu_id(count: u64) -> RawPduId {

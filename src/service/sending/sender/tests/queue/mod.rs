@@ -155,8 +155,8 @@ async fn suppressed_requeue_holds_for_retry_after() -> Result {
 	let pusher = &fixture.services.pusher;
 	let user = user_id!("@u:localhost");
 	let room = room_id!("!room:localhost");
-	let throttled = Error::limit_exceeded(Some(Duration::from_secs(30)), "slow down");
-	let lapsed = Error::limit_exceeded(Some(Duration::ZERO), "slow down");
+	let throttled = Error::limit_exceeded(Duration::from_secs(30), "slow down");
+	let lapsed = Error::limit_exceeded(Duration::ZERO, "slow down");
 	let unavailable = err!(BadServerResponse("unavailable"));
 
 	assert!(pusher.requeue_suppressed_push(user, "held", room, pdu_id(1), &throttled));
