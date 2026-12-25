@@ -1,13 +1,22 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Debug};
 
 use futures::StreamExt;
 use ruma::{
-	api::appservice::{
-		Registration,
-		thirdparty::{
-			get_location_for_protocol, get_protocol::v1::Request as ProtocolRequest,
-			get_user_for_protocol,
+	RoomAliasId, UserId,
+	api::{
+		OutgoingRequest,
+		appservice::{
+			Registration,
+			thirdparty::{
+				get_location_for_protocol::v1::Request as LocationRequest,
+				get_location_for_room_alias::v1::Request as AliasRequest,
+				get_protocol::v1::Request as ProtocolRequest,
+				get_user_for_protocol::v1::Request as UserRequest,
+				get_user_for_user_id::v1::Request as UserIdRequest,
+			},
 		},
+		auth_scheme::AuthScheme,
+		path_builder::PathBuilder,
 	},
 	serde::Raw,
 	thirdparty::{Location, Protocol, User},
@@ -15,8 +24,13 @@ use ruma::{
 use serde_json::{Map, Value, value::to_raw_value};
 use tuwunel_core::{
 	implement,
-	utils::stream::{IterStream, ReadyExt, WidebandExt},
+	utils::{
+		BoolExt,
+		stream::{IterStream, ReadyExt, WidebandExt},
+	},
 };
+
+use super::RegistrationInfo;
 
 type Protocols = BTreeMap<String, Raw<Protocol>>;
 
@@ -179,23 +193,17 @@ pub async fn thirdparty_users(
 	protocol: &str,
 	fields: &BTreeMap<String, String>,
 ) -> Vec<User> {
-	self.declaring(protocol)
-		.await
-		.stream()
-		.wide_filter_map(async |registration| {
-			let request = get_user_for_protocol::v1::Request {
-				protocol: protocol.to_owned(),
-				fields: forwarded_fields(fields).collect(),
-			};
+	let request = || UserRequest {
+		protocol: protocol.to_owned(),
+		fields: forwarded_fields(fields).collect(),
+	};
 
-			self.send_request(registration, request)
-				.await
-				.ok()
-				.flatten()
-		})
-		.map(|response| response.users)
-		.concat()
-		.await
+	self.lookup(
+		|info| declares(&info.registration, protocol),
+		request,
+		|response| response.users,
+	)
+	.await
 }
 
 /// Looks up third-party locations on `protocol` via the appservices declaring
@@ -207,28 +215,83 @@ pub async fn thirdparty_locations(
 	protocol: &str,
 	fields: &BTreeMap<String, String>,
 ) -> Vec<Location> {
-	self.declaring(protocol)
+	let request = || LocationRequest {
+		protocol: protocol.to_owned(),
+		fields: forwarded_fields(fields).collect(),
+	};
+
+	self.lookup(
+		|info| declares(&info.registration, protocol),
+		request,
+		|response| response.locations,
+	)
+	.await
+}
+
+/// Looks up the third-party users a Matrix user stands for.
+///
+/// Asks each appservice that declares a protocol and whose namespace holds
+/// the user, and concatenates their results.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn thirdparty_users_of(&self, user_id: &UserId) -> Vec<User> {
+	self.lookup(
+		|info| declares_any(&info.registration) && info.is_user_match(user_id),
+		|| UserIdRequest { userid: user_id.to_owned() },
+		|response| response.users,
+	)
+	.await
+}
+
+/// Looks up the third-party locations a room alias leads to.
+///
+/// Asks each appservice that declares a protocol and whose namespace holds
+/// the alias, and concatenates their results.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn thirdparty_locations_of(&self, alias: &RoomAliasId) -> Vec<Location> {
+	self.lookup(
+		|info| declares_any(&info.registration) && info.aliases.is_match(alias.as_str()),
+		|| AliasRequest { alias: alias.to_owned() },
+		|response| response.locations,
+	)
+	.await
+}
+
+/// Sends a `request` to every appservice `matches` selects and concatenates what
+/// `found` takes from each answer.
+///
+/// The results keep the registry's order. An appservice without a usable destination, or whose answer fails or does
+/// not decode, contributes nothing.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn lookup<T, Matches, Request, Found, Entry>(
+	&self,
+	matches: Matches,
+	request: Request,
+	found: Found,
+) -> Vec<Entry>
+where
+	T: OutgoingRequest + Debug + Send,
+	T::IncomingResponse: Send,
+	for<'a> T::Authentication: AuthScheme<Input<'a> = &'a str>,
+	for<'a> T::PathBuilder: PathBuilder<Input<'a> = ()>,
+	Matches: Fn(&RegistrationInfo) -> bool + Send,
+	Request: Fn() -> T + Send + Sync,
+	Found: Fn(T::IncomingResponse) -> Vec<Entry> + Send,
+	Entry: Send,
+{
+	self.registrations_matching(matches)
 		.await
 		.stream()
-		.wide_filter_map(async |registration| {
-			let request = get_location_for_protocol::v1::Request {
-				protocol: protocol.to_owned(),
-				fields: forwarded_fields(fields).collect(),
-			};
-
-			self.send_request(registration, request)
+		.widen_filter_map(BRIDGE_WIDTH, async |registration| {
+			self.send_request(registration, request())
 				.await
 				.ok()
 				.flatten()
 		})
-		.map(|response| response.locations)
+		.map(found)
 		.concat()
-		.await
-}
-
-#[implement(super::Service)]
-async fn declaring(&self, protocol: &str) -> impl Iterator<Item = Registration> + Send {
-	self.registrations_matching(|info| declares(&info.registration, protocol))
 		.await
 }
 
@@ -252,4 +315,11 @@ fn declares(registration: &Registration, protocol: &str) -> bool {
 				.iter()
 				.any(|declared| declared == protocol)
 		})
+}
+
+fn declares_any(registration: &Registration) -> bool {
+	registration
+		.protocols
+		.as_ref()
+		.is_some_and(|protocols| protocols.is_empty().is_false())
 }

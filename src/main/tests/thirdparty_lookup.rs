@@ -52,8 +52,10 @@ const TOKEN: &str = "thirdparty-lookup-user-access-token";
 
 /// Third-party lookups join what the bridges find, and finding nothing is 404.
 ///
-/// A lookup asks the bridges declaring its protocol. The fields of a result keep
-/// numbers and nested values, since the text gives them no type.
+/// A lookup by protocol asks the bridges declaring it; a lookup by Matrix ID
+/// asks those declaring any protocol whose namespace holds the ID. The fields
+/// of a result keep numbers and nested values, since the text gives them no
+/// type.
 #[test]
 fn thirdparty_lookup() -> Result { boot("thirdparty-lookup", [], exercise) }
 
@@ -64,15 +66,22 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let fields = json!({ "channel_id": 42, "nested": { "topic": null }, "nick": "robin" });
 	let user = json!({ "userid": "@irc_robin:localhost", "protocol": "irc", "fields": fields });
 	let room = json!({ "alias": "#irc_a:localhost", "protocol": "irc", "fields": fields });
+	let twin = json!({ "userid": "@irc_robin:localhost", "protocol": "gitter", "fields": {} });
 
-	let first_answers =
-		Answers::from([("user/irc nick=robin", json!([user])), ("location/irc", json!([room]))]);
+	let first_answers = Answers::from([
+		("user/irc nick=robin", json!([user])),
+		("location/irc", json!([room])),
+		("user userid=@irc_robin:localhost", json!([user])),
+		("location alias=#irc_a:localhost", json!([room])),
+	]);
 
 	let second_answers = Answers::from([
 		("user/irc nick=robin", json!([])),
 		("location/irc", json!([])),
 		("user/gitter", json!([])),
 		("location/gitter", json!([])),
+		("user userid=@irc_robin:localhost", json!([twin])),
+		("user userid=@irc_nobody:localhost", json!([])),
 	]);
 
 	let (tx, mut asked) = unbounded_channel();
@@ -81,15 +90,16 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			id,
 			token: id,
 			sender_localpart,
-			users: None,
-			aliases: None,
+			users: Some("@irc_.*"),
+			aliases: Some("#irc_.*"),
 		};
 
 		declare(services, &bridge, protocols, stand_in(id, answers, tx.clone())).await
 	};
 
-	let _a = declared("a", "a_bot", &["irc"], first_answers).await?;
+	let _a = declared("a", "a_bot", &["irc"], first_answers.clone()).await?;
 	let _b = declared("b", "b_bot", &["irc", "gitter", "slack"], second_answers).await?;
+	let _c = declared("c", "c_bot", &[], first_answers).await?;
 
 	let client = Client { services, base, token: TOKEN };
 
@@ -102,6 +112,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		("location/slack", None, "b"),
 		("user/xmpp", None, ""),
 		("location/xmpp", None, ""),
+		("user?userid=@irc_robin:localhost", Some(json!([user, twin])), "ab"),
+		("location?alias=%23irc_a:localhost", Some(json!([room])), "ab"),
+		("user?userid=@irc_nobody:localhost", None, "ab"),
+		("location?alias=%23irc_nowhere:localhost", None, "ab"),
+		("user?userid=@asker:localhost", None, ""),
+		("location?alias=%23lounge:localhost", None, ""),
+		("user?userid=@a_bot:localhost", None, "a"),
+		("user?userid=@irc_robin:remote.example", None, ""),
 	] {
 		let url = client.url(&format!("thirdparty/{lookup}"));
 		let reply = client
