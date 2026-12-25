@@ -137,6 +137,15 @@ pub(crate) async fn put_retired_mention_rules(services: &Services, user_id: &Use
 	put_override(services, user_id, display_name_rule(RETIRED_RULE)).await
 }
 
+/// Replaces `user_id`'s push rules with the server's defaults and a rule of
+/// their own that highlights any message holding their display name.
+///
+/// It has the condition of the retired rule, but as the user's own it stays.
+#[tracing::instrument(level = "debug", skip(services))]
+pub(crate) async fn put_display_name_rule(services: &Services, user_id: &UserId) -> Result {
+	put_override(services, user_id, display_name_rule("display_name")).await
+}
+
 fn display_name_rule(rule_id: &str) -> JsonValue {
 	json!({
 		"rule_id": rule_id,

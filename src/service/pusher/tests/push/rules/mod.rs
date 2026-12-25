@@ -1,4 +1,7 @@
-//! Push evaluation uses current rules, and old ones stay stored as they are.
+//! Push evaluation uses current rules and the reader's display name in the room.
+//!
+//! Old rules stay stored as they are, and the name in the reader's profile
+//! counts for nothing where the room has another.
 
 use ruma::{
 	RoomId, UserId,
@@ -16,7 +19,10 @@ use tuwunel_matrix::pdu::PduBuilder;
 use super::{mention, room_with, text};
 use crate::{
 	Services,
-	test_utils::{Fixture, RETIRED_RULE, alice, bob, fixture, put_retired_mention_rules, send},
+	test_utils::{
+		Fixture, RETIRED_RULE, alice, bob, fixture, put_display_name_rule,
+		put_retired_mention_rules, send,
+	},
 };
 
 /// Rules that still hold a retired mention rule are judged without it.
@@ -68,6 +74,39 @@ async fn retired_mention_rules_judge_no_event() -> Result {
 	let judged = services.pusher.ruleset(bob).await;
 
 	assert!(judged.iter().next().is_none(), "an empty ruleset gained rules: {judged:?}");
+
+	Ok(())
+}
+
+/// A rule on the reader's display name goes by their name in that room.
+///
+/// Without one there, no text matches, their name elsewhere included.
+#[tokio::test]
+async fn a_display_name_rule_reads_the_name_in_the_room() -> Result {
+	let (room, bob) = (room_id!("!named:localhost"), bob());
+	let Some(fixture) = shared_room(room).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	services
+		.profile
+		.set_displayname(bob, Some("Global"), None)
+		.await?;
+
+	put_display_name_rule(services, bob).await?;
+	rename(services, room, bob, Some("Robin")).await?;
+
+	assert_eq!(highlights_after(services, room, text("hello Global")).await?, 0);
+	assert_eq!(highlights_after(services, room, text("hello Robin")).await?, 1);
+
+	// An event of Bob's own clears his counts.
+	rename(services, room, bob, None).await?;
+
+	for body in ["hello Robin", "hello Global", "hello bob", ""] {
+		assert_eq!(highlights_after(services, room, text(body)).await?, 0, "{body:?}");
+	}
 
 	Ok(())
 }

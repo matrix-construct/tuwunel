@@ -1,6 +1,7 @@
 //! Push rule evaluation: which of a user's rules an event meets.
 //!
-//! Stored rules are read without the mention rules MSC4210 deprecates.
+//! Stored rules are read without the mention rules MSC4210 deprecates, and the
+//! user's display name only when one of their rules asks for it.
 
 use std::sync::Arc;
 
@@ -11,11 +12,14 @@ use ruma::{
 		AnySyncTimelineEvent, GlobalAccountDataEventType, push_rules::PushRulesEvent,
 		room::power_levels::RoomPowerLevels,
 	},
-	push::{Action, PushConditionPowerLevelsCtx, PushConditionRoomCtx, Ruleset},
+	push::{Action, PushCondition, PushConditionPowerLevelsCtx, PushConditionRoomCtx, Ruleset},
 	serde::Raw,
 };
 use tracing::Level;
-use tuwunel_core::{implement, utils::result::ErrLog};
+use tuwunel_core::{
+	implement,
+	utils::{BoolExt, future::OptionFutureExt, result::ErrLog},
+};
 
 use super::RelatedEvents;
 use crate::account_data::judged_rules;
@@ -66,8 +70,9 @@ pub async fn ruleset(&self, user_id: &UserId) -> Ruleset {
 
 /// The actions of the user's first push rule that applies to the event.
 ///
-/// None apply to an event of the user's own. The actions live as long as the
-/// ruleset.
+/// None apply to an event of the user's own. The user's display name is looked
+/// up only when one of their rules asks for it, and the actions live as long as
+/// the ruleset.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn get_actions<'a>(
@@ -82,11 +87,9 @@ pub async fn get_actions<'a>(
 		room_joined_count,
 	}: Evaluate<'a, '_>,
 ) -> &'a [Action] {
-	let user_display_name = self
-		.services
-		.profile
-		.displayname(user)
-		.unwrap_or_else(|_| user.localpart().to_owned())
+	let user_display_name = reads_display_name(ruleset)
+		.then_async(|| self.display_name_in(room_id, user))
+		.unwrap_or_default()
 		.await;
 
 	let power_levels = power_levels.map(|power_levels| PushConditionPowerLevelsCtx {
@@ -113,4 +116,34 @@ pub async fn get_actions<'a>(
 		.fold(ctx, PushConditionRoomCtx::with_power_levels);
 
 	ruleset.get_actions(pdu, &ctx).await
+}
+
+/// Whether an enabled rule asks for the user's display name.
+///
+/// None of the server's defaults does, so for most users nothing is read.
+#[expect(deprecated)]
+fn reads_display_name(ruleset: &Ruleset) -> bool {
+	ruleset
+		.override_
+		.iter()
+		.chain(&ruleset.underride)
+		.filter(|rule| rule.enabled)
+		.flat_map(|rule| &rule.conditions)
+		.any(|condition| matches!(condition, PushCondition::ContainsDisplayName))
+}
+
+/// The user's display name in the room, empty when they have none there.
+///
+/// Without a member event to read, as for an invite to a room this server is
+/// not in, it is the name of their profile or else their localpart.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn display_name_in(&self, room_id: &RoomId, user: &UserId) -> String {
+	self.services
+		.state_accessor
+		.get_member(room_id, user)
+		.map_ok(|member| member.displayname.unwrap_or_default())
+		.or_else(|_| self.services.profile.displayname(user))
+		.unwrap_or_else(|_| user.localpart().to_owned())
+		.await
 }
