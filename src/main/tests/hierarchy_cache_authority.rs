@@ -1,10 +1,17 @@
 #![cfg(test)]
 #![recursion_limit = "256"]
 
+#[path = "client/answered.rs"]
+mod answered;
+#[path = "appservice/mod.rs"]
+mod appservice;
 #[path = "client/mod.rs"]
 mod client;
 #[path = "fixture/mod.rs"]
 mod fixture;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 #[path = "fixture/state_cache.rs"]
 mod state_cache;
@@ -23,9 +30,14 @@ use std::{
 };
 
 use axum::{
-	Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::any,
+	Json, Router,
+	extract::{Path, State},
+	http::StatusCode,
+	response::IntoResponse,
+	routing::{any, get},
 };
 use futures::future::join;
+use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tuwunel_core::{
@@ -42,13 +54,26 @@ use tuwunel_service::{
 };
 
 use self::{
+	answered::answered,
+	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
+	refused::refused,
 	state_cache::membership_update,
 	stub::{Stub, serve, server_name},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+const USER_TOKEN: &str = "remote-summary-user-token-0000000000001";
+
+const BRIDGE: Bridge<'static> = Bridge {
+	id: "remote-summary",
+	token: "remote-summary-bridge-token-00000000001",
+	sender_localpart: "remote_summary_bridge",
+	users: None,
+	aliases: None,
+};
 
 struct Peer {
 	arrived: Arc<Notify>,
@@ -88,7 +113,7 @@ fn hierarchy_rejects_wrong_root_and_prefers_joined_local_state() -> Result {
 
 	let options = stub::OPTIONS
 		.into_iter()
-		.chain(["federation.loopback=true", "logging.filter=\"error\""]);
+		.chain(["federation.loopback=true", "logging.enable=false"]);
 
 	boot("hierarchy-cache-authority", options, async move |services, base| {
 		// size firewall
@@ -104,6 +129,64 @@ fn hierarchy_rejects_wrong_root_and_prefers_joined_local_state() -> Result {
 		}))
 		.await
 	})
+}
+
+/// An invite-only room this server is not in shows its summary to everyone
+/// while its history is world readable, and to nobody without that.
+///
+/// The three callers are an appservice, a user, and one without a token.
+#[test]
+fn remote_summary_follows_history_visibility() -> Result {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let via = server_name(&listener)?;
+	let options = stub::OPTIONS
+		.into_iter()
+		.chain(["logging.enable=false"]);
+
+	boot("remote-summary-visibility", options, async move |services, base| {
+		let app = Router::new()
+			.route("/_matrix/federation/v1/hierarchy/{room_id}", get(answer_invite_only));
+
+		let _stub = serve(services, listener, app).await?;
+
+		register(services, "summary_user", USER_TOKEN).await?;
+		register_appservice(services, &BRIDGE).await?;
+
+		let summary = async |token: Option<&str>, room_id| {
+			let url = format!("{base}/_matrix/client/v1/room_summary/{room_id}?via={via}");
+			let request = services.client.clients.default.get(url);
+
+			token
+				.into_iter()
+				.fold(request, RequestBuilder::bearer_auth)
+				.send()
+				.await
+		};
+
+		for token in [Some(BRIDGE.token), Some(USER_TOKEN), None] {
+			let readable = summary(token, "!readable:example.org").await?;
+			let hidden = summary(token, "!hidden:example.org").await?;
+
+			answered(readable, StatusCode::OK).await?;
+			refused(hidden, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+		}
+
+		Ok(())
+	})
+}
+
+async fn answer_invite_only(Path(room_id): Path<String>) -> Json<Value> {
+	let room = json!({
+		"room_id": room_id,
+		"join_rule": "invite",
+		"world_readable": room_id.starts_with("!readable"),
+		"guest_can_join": false,
+		"num_joined_members": 1,
+		"children_state": [],
+		"name": "invite only",
+	});
+
+	Json(json!({ "room": room, "children": [], "inaccessible_children": [] }))
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

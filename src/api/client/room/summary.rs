@@ -14,11 +14,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Error, Result, debug_warn, err, trace,
-	utils::{
-		BoolExt, FutureBoolExt, IterStream,
-		future::{OptionFutureExt, TryExtExt},
-		option::OptionExt,
-	},
+	utils::{BoolExt, FutureBoolExt, IterStream, future::TryExtExt, option::OptionExt},
 };
 use tuwunel_service::{
 	Services,
@@ -116,7 +112,6 @@ async fn local_room_summary_response(
 		services,
 		room_id,
 		&join_rule.clone().into(),
-		guest_can_join,
 		world_readable,
 		join_rule.allowed_room_ids(),
 		sender_user,
@@ -259,7 +254,6 @@ async fn remote_room_summary_hierarchy_response(
 		services,
 		room_id,
 		&summary.join_rule,
-		summary.guest_can_join,
 		summary.world_readable,
 		summary.join_rule.allowed_room_ids(),
 		sender_user,
@@ -278,7 +272,6 @@ async fn user_can_see_summary<'a, I>(
 	services: &Services,
 	room_id: &RoomId,
 	join_rule: &JoinRuleSummary,
-	guest_can_join: bool,
 	world_readable: bool,
 	allowed_room_ids: I,
 	sender_user: Option<&UserId>,
@@ -291,13 +284,11 @@ where
 		JoinRuleSummary::Public | JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)
 	);
 
-	if is_public_room {
+	if is_public_room || world_readable {
 		return Ok(());
 	}
 
-	let Some(sender_user) = sender_user else {
-		return BoolExt::ok_or_else(world_readable, not_accessible);
-	};
+	let sender_user = sender_user.ok_or_else(not_accessible)?;
 
 	// The summary shows the room as it is now, which a former member may not see.
 	let is_invited = services
@@ -308,21 +299,12 @@ where
 		.state_accessor
 		.user_can_peek(sender_user, room_id);
 
-	let guest_admitted = guest_can_join
-		.then_async(|| {
-			services
-				.users
-				.is_deactivated(sender_user)
-				.unwrap_or(false)
-		})
-		.unwrap_or_default();
-
 	let user_in_allowed_restricted_room = services
 		.state_cache
 		.is_joined_any(sender_user, allowed_room_ids);
 
 	// The allowed-room scan trails; any cheaper check can admit first.
-	let can_see = is_invited.or3(user_can_peek, guest_admitted, user_in_allowed_restricted_room);
+	let can_see = is_invited.or2(user_can_peek, user_in_allowed_restricted_room);
 
 	BoolExt::ok_or_else(can_see.await, not_accessible)
 }

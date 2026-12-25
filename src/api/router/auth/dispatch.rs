@@ -8,7 +8,10 @@ use ruma::{
 			AuthScheme, NoAccessToken, NoAuthentication,
 		},
 		client::{
-			account::change_password,
+			account::{
+				change_password::{self, v3::Request as ChangePasswordRequest},
+				deactivate::v3::Request as DeactivateRequest,
+			},
 			delayed_events::update_delayed_event,
 			directory::get_public_rooms::v3::Request as PublicRoomsRequest,
 			profile::{
@@ -161,11 +164,11 @@ impl AuthDispatch for AccessTokenOptional {
 	const SCHEME: Scheme = Scheme::AccessTokenOptional;
 
 	async fn dispatch(
-		_services: &Services,
-		_request: &mut Request,
+		services: &Services,
+		request: &mut Request,
 		_json_body: Option<&CanonicalJsonValue>,
 		token: Token,
-		_route: TypeId,
+		route: TypeId,
 	) -> Result<Auth> {
 		match token {
 			| Token::Invalid => unknown_token(),
@@ -176,13 +179,23 @@ impl AuthDispatch for AccessTokenOptional {
 				_expires_at: user.2,
 				..Auth::default()
 			}),
-			| Token::Appservice(info) => Ok(Auth {
+			| Token::Appservice(info) if is_account_management(route) => Ok(Auth {
 				appservice_info: Some(*info),
 				..Auth::default()
 			}),
+			| Token::Appservice(info) => auth_appservice(services, request, info).await,
 			| Token::None => Ok(Auth::default()),
 		}
 	}
+}
+
+/// Whether the route manages an account, which an appservice may not do as its
+/// user.
+///
+/// The request keeps its registration and names no user, so the route refuses
+/// it as one without a token.
+fn is_account_management(route: TypeId) -> bool {
+	route == TypeId::of::<ChangePasswordRequest>() || route == TypeId::of::<DeactivateRequest>()
 }
 
 impl AuthDispatch for AppserviceToken {

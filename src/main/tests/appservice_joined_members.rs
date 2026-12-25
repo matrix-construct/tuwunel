@@ -1,12 +1,15 @@
 #![cfg(test)]
 
 use reqwest::{Response, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tuwunel_core::{
 	Result, err,
-	ruma::{OwnedUserId, RoomId, UserId},
+	ruma::{DeviceId, OwnedUserId, RoomId, UserId},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 use self::{
 	answered::answered,
@@ -49,12 +52,13 @@ struct Participants {
 const OWNER_TOKEN: &str = "appservice-joined-members-owner-token";
 const OUTSIDER_TOKEN: &str = "appservice-joined-members-outsider-token";
 const BRIDGE_TOKEN: &str = "appservice-joined-members-bridge-token";
+const GUEST_TOKEN: &str = "appservice-joined-members-guest-token";
 
 const BRIDGE: Bridge<'static> = Bridge {
 	id: "appservice-joined-members",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "members_bridge",
-	users: Some("^@members_bot:.*$"),
+	users: Some("^@members_(bot|unborn):.*$"),
 	aliases: None,
 };
 
@@ -69,10 +73,15 @@ fn appservice_lists_joined_members_through_its_user() -> Result {
 	boot_quietly("appservice-joined-members", exercise)
 }
 
-/// An appservice acts as a device of its user only where the user has it.
+/// An appservice acts as its user on the routes that serve a request without a
+/// token too.
+///
+/// Those are the room summary and the version list. The refusals are the ones
+/// its requests get elsewhere: a user outside its namespace, a device the user
+/// does not have, a locked user. Account management takes no appservice token.
 #[test]
-fn appservice_names_its_users_device() -> Result {
-	boot_quietly("appservice-user-device", device)
+fn appservice_acts_as_its_user_where_a_token_is_optional() -> Result {
+	boot_quietly("appservice-optional-token", optional)
 }
 
 fn boot_quietly<Exercise>(name: &str, exercise: Exercise) -> Result
@@ -135,13 +144,43 @@ async fn register_all(bridge: &Client<'_>) -> Result<Participants> {
 	Ok(Participants { owner_id, bot_id, registered })
 }
 
-async fn device(services: &Services, base: &str) -> Result {
+async fn optional(services: &Services, base: &str) -> Result {
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
-	let Participants { bot_id, registered, .. } = register_all(&bridge).await?;
+	let Participants { owner_id, bot_id, registered } = register_all(&bridge).await?;
+
+	register_guest(services).await?;
 
 	let device_id = field(&registered, "device_id")?;
 
-	names_an_unknown_device(&bridge, &bot_id, device_id).await
+	names_an_unknown_device(&bridge, &bot_id, device_id).await?;
+	summarizes_as_its_user(&bridge, &bot_id).await?;
+	lists_versions_as_its_user(&bridge, &bot_id, &owner_id).await?;
+	leaves_accounts_alone(&bridge, &bot_id, device_id.into()).await
+}
+
+/// Register an account without a password and give it a device.
+///
+/// That is what a guest registration makes.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn register_guest(services: &Services) -> Result {
+	let guest_id =
+		UserId::parse_with_server_name("members_guest", services.globals.server_name())?;
+	let account = Register {
+		user_id: Some(&guest_id),
+		..Default::default()
+	};
+
+	let device = NewDevice {
+		access_token: Some(GUEST_TOKEN),
+		..Default::default()
+	};
+
+	services.users.full_register(account).await?;
+	services
+		.users
+		.create_device(&guest_id, device)
+		.await
+		.map(drop)
 }
 
 /// A device its user does not have is refused with `M_UNKNOWN_DEVICE`.
@@ -161,6 +200,117 @@ async fn names_an_unknown_device(bridge: &Client<'_>, bot_id: &UserId, known: &s
 
 		answered(named, StatusCode::OK).await?;
 	}
+
+	Ok(())
+}
+
+/// The summary of a private room is for its members, one of them a user of the
+/// appservice.
+///
+/// Its guest access is open, as the preset has it, which shows the room to
+/// neither a guest nor the appservice's own user, whose account has no password
+/// either.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn summarizes_as_its_user(bridge: &Client<'_>, bot_id: &UserId) -> Result {
+	let owner = Client { token: OWNER_TOKEN, ..*bridge };
+	let guest = Client { token: GUEST_TOKEN, ..*bridge };
+	let private = owner
+		.create_room(&json!({ "preset": "private_chat", "invite": [bot_id] }))
+		.await?;
+
+	let public = owner
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	let join = bridge.url(&format!("{}?user_id={bot_id}", room_path(&private, "join")));
+	let joined = bridge.post_url(&join, &json!({})).await?;
+
+	answered(joined, StatusCode::OK).await?;
+
+	let member = summary(bridge, &private, &format!("?user_id={bot_id}")).await?;
+	let member: Value = from_str(&answered(member, StatusCode::OK).await?)?;
+
+	assert_eq!(member["membership"], "join", "{member}");
+
+	for client in [bridge, &guest] {
+		let hidden = summary(client, &private, "").await?;
+
+		refused(hidden, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+
+		let shown = summary(client, &public, "").await?;
+
+		answered(shown, StatusCode::OK).await?;
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn summary(client: &Client<'_>, room_id: &RoomId, query: &str) -> Result<Response> {
+	let url = client.client_url("v1/", &format!("room_summary/{room_id}{query}"));
+
+	client.get_url(&url).await
+}
+
+/// Bridges ask for the version list as their own user when they start.
+///
+/// The user need not be registered yet. A lock ends the answers and its removal
+/// brings them back.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn lists_versions_as_its_user(
+	bridge: &Client<'_>,
+	bot_id: &UserId,
+	owner_id: &UserId,
+) -> Result {
+	let unborn = UserId::parse_with_server_name("members_unborn", bot_id.server_name())?;
+	let versions = async |user_id: &UserId| {
+		let url = bridge.client_url("versions", &format!("?user_id={user_id}"));
+
+		bridge.get_url(&url).await
+	};
+
+	let users = &bridge.services.users;
+	let sender = bridge
+		.get_url(&bridge.client_url("versions", ""))
+		.await?;
+
+	answered(sender, StatusCode::OK).await?;
+	answered(versions(bot_id).await?, StatusCode::OK).await?;
+	answered(versions(&unborn).await?, StatusCode::OK).await?;
+	refused(versions(owner_id).await?, StatusCode::BAD_REQUEST, "M_EXCLUSIVE").await?;
+
+	users.set_locked(bot_id, owner_id);
+	refused(versions(bot_id).await?, StatusCode::UNAUTHORIZED, "M_USER_LOCKED").await?;
+
+	users.clear_locked(bot_id);
+	answered(versions(bot_id).await?, StatusCode::OK)
+		.await
+		.map(drop)
+}
+
+/// An appservice may neither change its user's password nor deactivate it.
+///
+/// Both routes answer as they do without a token and leave the account as it
+/// was.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn leaves_accounts_alone(
+	bridge: &Client<'_>,
+	bot_id: &UserId,
+	device_id: &DeviceId,
+) -> Result {
+	let users = &bridge.services.users;
+	let password = json!({ "new_password": "chosen-by-the-bridge" });
+	let nothing = json!({});
+
+	for (path, body) in [("account/password", &password), ("account/deactivate", &nothing)] {
+		let url = bridge.url(&format!("{path}?user_id={bot_id}"));
+		let reply = bridge.post_url(&url, body).await?;
+
+		refused(reply, StatusCode::UNAUTHORIZED, "M_MISSING_TOKEN").await?;
+	}
+
+	assert!(!users.has_password(bot_id).await?, "the bridge gave {bot_id} a password");
+	assert!(users.device_exists(bot_id, device_id).await, "the bridge deactivated {bot_id}");
 
 	Ok(())
 }

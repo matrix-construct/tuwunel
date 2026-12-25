@@ -12,10 +12,12 @@ use tuwunel_core::Result;
 use tuwunel_service::Services;
 
 use self::{
+	appservice::{Bridge, register_appservice},
 	client::{Client, accepted, field, register},
 	fixture::boot,
 };
 
+mod appservice;
 #[expect(
 	dead_code,
 	reason = "Only part of the client API harness is used here."
@@ -26,6 +28,7 @@ mod fixture;
 const ROUTE: &str = "io.element.msc4388/rendezvous";
 const TOKEN: &str = "rendezvous-msc4388-test-token-0123456789";
 const BAD_TOKEN: &str = "rendezvous-msc4388-bad-token";
+const BRIDGE_TOKEN: &str = "rendezvous-msc4388-bridge-token";
 const PAYLOAD: &str = "second";
 const QUIET: &str = "logging.enable=false";
 const MALFORMED: [(&str, &str); 4] = [
@@ -41,6 +44,14 @@ const OIDC: [&str; 4] = [
 	"rendezvous.rc_burst_count=1000",
 	QUIET,
 ];
+
+const BRIDGE: Bridge<'static> = Bridge {
+	id: "rendezvous-msc4388",
+	token: BRIDGE_TOKEN,
+	sender_localpart: "rendezvous_bridge",
+	users: None,
+	aliases: None,
+};
 
 #[test]
 fn send_and_discovery_routes() -> Result {
@@ -60,6 +71,7 @@ fn send_and_discovery_routes() -> Result {
 
 async fn exercise(services: &Services, base: &str) -> Result {
 	register(services, "rendezvous_device", TOKEN).await?;
+	register_appservice(services, &BRIDGE).await?;
 
 	let user = Client { services, base, token: TOKEN };
 	let url = route_url(services, base);
@@ -87,9 +99,13 @@ async fn discovery(services: &Services, user: &Client<'_>, url: &str) -> Result 
 
 	assert_eq!(accepted(unauthenticated).await?, json!({ "create_available": false }));
 
-	let authenticated = user.request(Method::GET, url, &nothing).await?;
+	let bridge = Client { token: BRIDGE_TOKEN, ..*user };
 
-	assert_eq!(accepted(authenticated).await?, json!({ "create_available": true }));
+	for client in [user, &bridge] {
+		let authenticated = client.request(Method::GET, url, &nothing).await?;
+
+		assert_eq!(accepted(authenticated).await?, json!({ "create_available": true }));
+	}
 
 	let stranger = Client { token: BAD_TOKEN, ..*user };
 	let unknown = stranger
