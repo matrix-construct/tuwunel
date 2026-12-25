@@ -10,9 +10,9 @@ mod tests;
 use ruma::{
 	RoomId, UserId,
 	events::{GlobalAccountDataEventType, RoomAccountDataEventType},
-	serde::Raw,
+	serde::{JsonObject, Raw},
 };
-use serde_json::{json, value::RawValue as RawJsonValue};
+use serde_json::{Value as JsonValue, value::RawValue as RawJsonValue};
 use tuwunel_core::{Err, Result, err, utils::json::is_empty_object};
 use tuwunel_service::{Services, account_data::is_tombstone, appservice::RegistrationInfo};
 
@@ -49,35 +49,35 @@ async fn set_account_data(
 ) -> Result {
 	validate_event_type(event_type_s)?;
 
-	let data: serde_json::Value = serde_json::from_str(data.get())
-		.map_err(|e| err!(Request(BadJson(warn!("Invalid JSON provided: {e}")))))?;
+	let content: JsonObject = serde_json::from_str(data.get())
+		.map_err(|e| err!(Request(BadJson(debug_warn!(%e, "Invalid JSON object provided")))))?;
+
+	let event: JsonValue = [("type", JsonValue::from(event_type_s)), ("content", content.into())]
+		.into_iter()
+		.collect();
 
 	services
 		.account_data
-		.update(
-			room_id,
-			sender_user,
-			event_type_s.into(),
-			&json!({
-				"type": event_type_s,
-				"content": data,
-			}),
-		)
+		.update(room_id, sender_user, event_type_s.into(), &event)
 		.await
 }
 
+/// Refuses a type the server manages, as MSC4010 asks.
+///
+/// The 405 tells a client that no content would be taken here, where a 400
+/// would blame the content it sent.
 fn validate_event_type(event_type: &str) -> Result {
+	let managed = |message: &str| Err!(RequestStatus(METHOD_NOT_ALLOWED, BadJson("{message}")));
+
 	if event_type == RoomAccountDataEventType::FullyRead.to_cow_str() {
-		return Err!(Request(BadJson(
+		return managed(
 			"This endpoint cannot be used for marking a room as fully read (setting \
-			 m.fully_read)"
-		)));
+			 m.fully_read)",
+		);
 	}
 
 	if event_type == GlobalAccountDataEventType::PushRules.to_cow_str() {
-		return Err!(Request(BadJson(
-			"This endpoint cannot be used for setting/configuring push rules."
-		)));
+		return managed("This endpoint cannot be used for setting/configuring push rules.");
 	}
 
 	Ok(())

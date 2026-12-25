@@ -18,9 +18,19 @@ mod appservice;
 mod client;
 mod fixture;
 
+struct Refusal<'a> {
+	method: Method,
+	kind: &'a str,
+	body: Option<&'static str>,
+	answer: (StatusCode, &'a str),
+}
+
 const OWNER_TOKEN: &str = "account-data-delete-owner-token-00";
 const BRIDGE_TOKEN: &str = "account-data-delete-bridge-token-0";
 const KIND: &str = "org.example.deletable";
+
+// The types a client may neither set nor delete.
+const MANAGED: [&str; 2] = ["m.fully_read", "m.push_rules"];
 
 #[test]
 fn deletion_respects_protected_types_and_ownership() -> Result {
@@ -52,36 +62,67 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		owned(&ordinary, &owner, room).await?;
 		owned(&appservice, &bridged, room).await?;
 
-		let forbidden = (StatusCode::FORBIDDEN, "M_FORBIDDEN");
+		let forbidden = || Refusal {
+			method: Method::DELETE,
+			kind: KIND,
+			body: None,
+			answer: (StatusCode::FORBIDDEN, "M_FORBIDDEN"),
+		};
 
-		refused(&ordinary, &bridged, room, Method::DELETE, KIND, forbidden).await?;
-		refused(&appservice, &owner, room, Method::DELETE, KIND, forbidden).await?;
+		untouched(&ordinary, &bridged, room, forbidden()).await?;
+		untouched(&appservice, &owner, room, forbidden()).await?;
 	}
 
 	Ok(())
 }
 
 async fn owned(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> Result {
-	let protected = (StatusCode::BAD_REQUEST, "M_BAD_JSON");
+	let answer = (StatusCode::METHOD_NOT_ALLOWED, "M_BAD_JSON");
 
-	for kind in ["m.fully_read", "m.push_rules"] {
-		refused(client, user, room, Method::DELETE, kind, protected).await?;
+	for kind in MANAGED {
+		for (method, body) in [(Method::DELETE, None), (Method::PUT, Some("{}"))] {
+			untouched(client, user, room, Refusal { method, kind, body, answer }).await?;
+		}
 	}
 
 	// Read as an empty object, a PUT without a body would delete the item too.
-	refused(client, user, room, Method::PUT, KIND, (StatusCode::BAD_REQUEST, "M_NOT_JSON"))
-		.await?;
+	for (body, errcode) in [
+		(None, "M_NOT_JSON"),
+		(Some("[1]"), "M_BAD_JSON"),
+		(Some(r#""x""#), "M_BAD_JSON"),
+		(Some("1"), "M_BAD_JSON"),
+		(Some("true"), "M_BAD_JSON"),
+		(Some("null"), "M_BAD_JSON"),
+	] {
+		let refusal = Refusal {
+			method: Method::PUT,
+			kind: KIND,
+			body,
+			answer: (StatusCode::BAD_REQUEST, errcode),
+		};
 
+		untouched(client, user, room, refusal).await?;
+	}
+
+	stored(client, user, room).await?;
 	allowed(client, user, room).await
 }
 
-async fn refused(
+/// A refused request leaves the stored item and its position as they were.
+///
+/// The position is compared as well, since a write of the same content would
+/// still send the item to every device again.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn untouched(
 	client: &Client<'_>,
 	user: &UserId,
 	room: Option<&RoomId>,
-	method: Method,
-	kind: &str,
-	(status, code): (StatusCode, &str),
+	Refusal {
+		method,
+		kind,
+		body,
+		answer: (status, code),
+	}: Refusal<'_>,
 ) -> Result {
 	seed(client.services, user, room, kind).await?;
 
@@ -89,12 +130,30 @@ async fn refused(
 	let before = data.get_raw(room, user, kind).await?.to_vec();
 	let count = data.last_count(room, user, None).await?;
 	let path = path(user, room, kind);
-	let (actual, body) = request(client, method, &path).await?;
+	let (actual, reply) = request(client, method, &path, body).await?;
 
-	assert_eq!(actual, status, "{path}: {body}");
-	assert_eq!(body["errcode"], code, "{path}");
+	assert_eq!(actual, status, "{path} with {body:?}: {reply}");
+	assert_eq!(reply["errcode"], code, "{path} with {body:?}");
 	assert_eq!(data.get_raw(room, user, kind).await?.as_ref(), before, "{path}");
 	assert_eq!(data.last_count(room, user, None).await?, count, "{path}");
+
+	Ok(())
+}
+
+/// Any JSON object is stored.
+///
+/// A fraction is ordinary JSON that canonical JSON refuses, so it would show a
+/// check borrowed from event content.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn stored(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> Result {
+	let path = path(user, room, KIND);
+	let (status, reply) = request(client, Method::PUT, &path, Some(r#"{"a":1.5}"#)).await?;
+
+	assert_eq!((status, reply), (StatusCode::OK, json!({})), "{path}");
+
+	let (status, reply) = request(client, Method::GET, &path, None).await?;
+
+	assert_eq!((status, reply), (StatusCode::OK, json!({ "a": 1.5 })), "{path}");
 
 	Ok(())
 }
@@ -105,12 +164,12 @@ async fn allowed(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> R
 	let path = path(user, room, KIND);
 
 	for _ in 0..2 {
-		let (status, body) = request(client, Method::DELETE, &path).await?;
+		let (status, body) = request(client, Method::DELETE, &path, None).await?;
 
 		assert_eq!(status, StatusCode::OK, "{path}: {body}");
 		assert_eq!(body, json!({}), "{path}");
 
-		let (status, body) = request(client, Method::GET, &path).await?;
+		let (status, body) = request(client, Method::GET, &path, None).await?;
 
 		assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
 		assert_eq!(body["errcode"], "M_NOT_FOUND", "{path}");
@@ -145,7 +204,13 @@ fn path(user: &UserId, room: Option<&RoomId>, kind: &str) -> String {
 	}
 }
 
-async fn request(client: &Client<'_>, method: Method, path: &str) -> Result<(StatusCode, Value)> {
+#[tracing::instrument(level = "debug", skip_all)]
+async fn request(
+	client: &Client<'_>,
+	method: Method,
+	path: &str,
+	body: Option<&'static str>,
+) -> Result<(StatusCode, Value)> {
 	let version = if method == Method::DELETE {
 		"unstable/org.matrix.msc3391"
 	} else {
@@ -159,6 +224,7 @@ async fn request(client: &Client<'_>, method: Method, path: &str) -> Result<(Sta
 		.default
 		.request(method, url)
 		.bearer_auth(client.token)
+		.body(body.unwrap_or_default())
 		.send()
 		.await?;
 
