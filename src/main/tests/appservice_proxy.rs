@@ -315,7 +315,12 @@ async fn refused_requests(
 	.await?;
 
 	assert_eq!(refusal(trace).await?, (404, "M_UNRECOGNIZED".into()));
-	assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+	assert_eq!(
+		header(wrong_method.headers(), "access-control-allow-origin"),
+		Some("*"),
+		"a browser cannot read the refusal"
+	);
+	assert_eq!(refusal(wrong_method).await?, (405, "M_UNRECOGNIZED".into()));
 
 	for path in [
 		"/_matrix/client/v1/rtc/livekit/../x",

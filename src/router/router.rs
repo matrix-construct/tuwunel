@@ -6,7 +6,6 @@ use axum::{
 	response::{IntoResponse, Response},
 	routing::get,
 };
-use http::StatusCode;
 use tuwunel_api::router::{proxy, state, state::Guard};
 #[cfg(feature = "synapse_admin")]
 use tuwunel_api_admin::routes::build as admin_routes;
@@ -16,6 +15,7 @@ use tuwunel_api_federation::routes::build as server_routes;
 use tuwunel_api_mas::routes::build as mas_routes;
 #[cfg(feature = "oidc")]
 use tuwunel_api_oidc::routes::build as oidc_routes;
+use tuwunel_core::{Error, err};
 use tuwunel_service::Services;
 
 pub(crate) fn build(services: &Arc<Services>) -> (Router, Guard) {
@@ -46,7 +46,8 @@ async fn not_found(State(services): State<state::State>, request: Request) -> Re
 	proxy(&services, request).await.into_response()
 }
 
-// Bare 405; request::handle_result formats the M_UNRECOGNIZED body.
-async fn method_not_allowed() -> StatusCode { StatusCode::METHOD_NOT_ALLOWED }
+async fn method_not_allowed() -> Error {
+	err!(RequestStatus(METHOD_NOT_ALLOWED, Unrecognized("Method Not Allowed")))
+}
 
 async fn it_works() -> &'static str { "hewwo from tuwunel woof!" }

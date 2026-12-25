@@ -11,12 +11,11 @@ use axum::{
 };
 use futures::FutureExt;
 use http::{Method, StatusCode, Uri};
-use ruma::api::error::ErrorKind;
 use tokio::{sync::Notify, task, time::sleep};
 use tower::{Service, ServiceExt};
 use tracing::{Span, field::Empty};
 use tuwunel_core::{
-	Error, Result, debug, debug_error, debug_warn, defer, error, trace, utils::SanitizedUri,
+	Result, debug, debug_error, debug_warn, defer, error, trace, utils::SanitizedUri,
 };
 use tuwunel_service::Services;
 
@@ -75,7 +74,9 @@ where
 		| _ => execute(&services, req, inner, &parent).await,
 	};
 
-	handle_result(&method, &uri, matched_path.as_ref(), response)
+	log_result(&method, &uri, matched_path.as_ref(), response.status());
+
+	Ok(response)
 }
 
 async fn spawn_execute<S>(
@@ -173,13 +174,12 @@ where
 		.await
 }
 
-fn handle_result(
+fn log_result(
 	method: &Method,
 	uri: &Uri,
 	matched_path: Option<&MatchedPath>,
-	result: Response,
-) -> Result<Response, StatusCode> {
-	let status = result.status();
+	status: StatusCode,
+) {
 	let code = status.as_u16();
 	let reason = status
 		.canonical_reason()
@@ -200,17 +200,6 @@ fn handle_result(
 		},
 		| _ => trace!(method = ?method, %uri, status = code, %reason, "request complete"),
 	}
-
-	if status == StatusCode::METHOD_NOT_ALLOWED {
-		return Ok(Error::Request(
-			ErrorKind::Unrecognized,
-			"Method Not Allowed".into(),
-			StatusCode::METHOD_NOT_ALLOWED,
-		)
-		.into_response());
-	}
-
-	Ok(result)
 }
 
 #[cold]
