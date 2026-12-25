@@ -18,7 +18,7 @@ pub(super) async fn add_email(&self, username: String, address: String) -> Resul
 
 	self.services
 		.threepid
-		.bind_unclaimed(&user_id, &email_canon, Medium::Email, now)
+		.bind_unclaimed(&user_id, &email_canon, Medium::Email, now, now)
 		.await?
 		.into_option()
 		.ok_or_else(|| err!("Email {email_canon} is already bound to another user."))?;

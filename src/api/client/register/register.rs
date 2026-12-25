@@ -497,7 +497,11 @@ async fn bind_registration_email(
 		return;
 	};
 
-	if let Err(error) = bind_new_account_email(&services, user_id, &association.address).await {
+	let validated_at = Some(association.validated_at);
+
+	if let Err(error) =
+		bind_new_account_email(&services, user_id, &association.address, validated_at).await
+	{
 		warn!(%user_id, %error, "Skipping registration email binding");
 	}
 }

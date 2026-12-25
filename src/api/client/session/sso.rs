@@ -975,7 +975,7 @@ async fn register_user(
 async fn bind_email(services: &Services, user_id: &UserId, email: &str) -> Result {
 	let email = canonicalize_email(email)?;
 
-	bind_new_account_email(services, user_id, &email).await
+	bind_new_account_email(services, user_id, &email, None).await
 }
 
 #[tracing::instrument(

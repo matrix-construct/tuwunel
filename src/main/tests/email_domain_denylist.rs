@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
+use futures::StreamExt;
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
+use tokio::time::sleep;
 use tuwunel_core::{
 	Config, Result,
 	ruma::{UserId, thirdparty::Medium},
@@ -21,6 +23,11 @@ use self::{client::register, config::amend, fixture::boot};
 
 const ACCESS_TOKEN: &str = "email-domain-owner-access-token-at-least-32";
 const SECRET: &str = "email-domain-test-secret";
+
+/// How long an address waits between its validation and its use.
+///
+/// The two times are stored in milliseconds and must differ.
+const PAUSE: Duration = Duration::from_millis(20);
 
 /// The email domain policy applies before a token is sent or an address bound.
 ///
@@ -80,6 +87,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(response["errcode"], "M_THREEPID_DENIED");
 	assert!(!services.users.exists(&denied).await);
 
+	adds_with_its_validation_time(services, &http, base, &owner).await?;
+
 	let sid = seed(services, "add@blocked.test").await?;
 	let body = json!({
 		"sid": sid, "client_secret": SECRET,
@@ -107,6 +116,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	);
 
 	let sid = seed(services, "allowed@notblocked.test").await?;
+
+	sleep(PAUSE).await;
+
 	let body = json!({
 		"username": "allowed_registration", "password": "registration-test-password",
 		"inhibit_login": true,
@@ -131,6 +143,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			.is_some()
 	);
 
+	let registered =
+		UserId::parse_with_server_name("allowed_registration", services.globals.server_name())?;
+
+	assert_validated_earlier(services, &registered).await;
+
 	amend(services, closed)?;
 
 	for email in ["free@notblocked.test", "allowed@notblocked.test", "d@blocked.test"] {
@@ -142,6 +159,56 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	}
 
 	Ok(())
+}
+
+/// An address added to an account keeps the time its link was opened.
+///
+/// The account's list tells that time apart from the time of adding.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn adds_with_its_validation_time(
+	services: &Services,
+	http: &Client,
+	base: &str,
+	owner: &UserId,
+) -> Result {
+	let sid = seed(services, "added@notblocked.test").await?;
+
+	sleep(PAUSE).await;
+
+	let body = json!({
+		"sid": sid, "client_secret": SECRET,
+		"auth": {"type": "m.login.password", "password": "tuwunel-test-harness-password",
+			"identifier": {"type": "m.id.user", "user": owner}},
+	});
+
+	let response = http
+		.post(format!("{base}/_matrix/client/v3/account/3pid/add"))
+		.bearer_auth(ACCESS_TOKEN)
+		.json(&body)
+		.send()
+		.await?;
+
+	let (status, response) = decode(response).await?;
+
+	assert_eq!(status, 200, "{response}");
+	assert_validated_earlier(services, owner).await;
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_validated_earlier(services: &Services, user_id: &UserId) {
+	let bindings: Vec<_> = services
+		.threepid
+		.get_bindings(user_id)
+		.collect()
+		.await;
+
+	assert_eq!(bindings.len(), 1, "{bindings:?}");
+
+	for binding in bindings {
+		assert!(binding.validated_at < binding.added_at, "{binding:?}");
+	}
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

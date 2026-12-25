@@ -110,6 +110,9 @@ pub struct Association {
 
 	/// Address exactly as stored by the verification session.
 	pub address: String,
+
+	/// When the address was validated.
+	pub validated_at: MilliSecondsSinceUnixEpoch,
 }
 
 impl crate::Service for Service {

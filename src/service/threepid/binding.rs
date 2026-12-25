@@ -17,7 +17,8 @@ use super::{Binding, EmailKey, canonicalize_email};
 /// Persists a canonical email binding unless another account holds it.
 ///
 /// Returns whether `user_id` now holds the address; an address bound to a
-/// different account is left with it. Calls are serialized per address, so of
+/// different account is left with it. A caller without a proof of its own passes
+/// the time of adding for both times. Calls are serialized per address, so of
 /// two concurrent calls for different accounts only the first binds it; direct
 /// `put_binding` and `del_binding` writers do not take that lock. Storage and
 /// decoding failures from the ownership lookup are propagated.
@@ -34,7 +35,8 @@ pub async fn bind_unclaimed(
 	user_id: &UserId,
 	email_canon: &str,
 	medium: Medium,
-	bound_at: MilliSecondsSinceUnixEpoch,
+	validated_at: MilliSecondsSinceUnixEpoch,
+	added_at: MilliSecondsSinceUnixEpoch,
 ) -> Result<bool> {
 	let _binding = self
 		.binding_mutex
@@ -45,7 +47,7 @@ pub async fn bind_unclaimed(
 		return Ok(false);
 	}
 
-	self.put_binding(user_id, email_canon, medium, bound_at, bound_at)
+	self.put_binding(user_id, email_canon, medium, validated_at, added_at)
 		.await;
 
 	Ok(true)

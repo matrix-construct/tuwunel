@@ -264,16 +264,18 @@ pub(crate) fn check_registration_open(
 /// it.
 ///
 /// An address held elsewhere is skipped with a warning rather than failing the
-/// registration that brought it.
+/// registration that brought it. Without a time of validation, the address
+/// counts as validated when it is added.
 pub(crate) async fn bind_new_account_email(
 	services: &Services,
 	user_id: &UserId,
 	email_canon: &str,
+	validated_at: Option<MilliSecondsSinceUnixEpoch>,
 ) -> Result {
 	let now = MilliSecondsSinceUnixEpoch::now();
 	let bound = services
 		.threepid
-		.bind_unclaimed(user_id, email_canon, Medium::Email, now)
+		.bind_unclaimed(user_id, email_canon, Medium::Email, validated_at.unwrap_or(now), now)
 		.await?;
 
 	if !bound {

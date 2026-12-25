@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64encode};
-use ruma::thirdparty::Medium;
+use ruma::{MilliSecondsSinceUnixEpoch, thirdparty::Medium};
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
 	Err, Result,
@@ -428,8 +428,15 @@ pub async fn redeem_claim(&self, claim: &UiaaKey) -> Result<Association> {
 	Ok(association(pending))
 }
 
-fn association(Pending { medium, address, .. }: Pending) -> Association {
-	Association { medium, address }
+/// The association a validated session proved.
+///
+/// Redemption takes only validated sessions, so the time is always there.
+fn association(Pending { medium, address, validated_at, .. }: Pending) -> Association {
+	let validated_at = validated_at
+		.and_then(MilliSecondsSinceUnixEpoch::from_system_time)
+		.unwrap_or_else(MilliSecondsSinceUnixEpoch::now);
+
+	Association { medium, address, validated_at }
 }
 
 /// Spends an unclaimed validated session directly, returning its association.

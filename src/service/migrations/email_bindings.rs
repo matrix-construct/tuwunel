@@ -98,7 +98,7 @@ async fn adopt_one(
 
 	services
 		.threepid
-		.bind_unclaimed(&user_id, &email_canon, Medium::Email, bound_at)
+		.bind_unclaimed(&user_id, &email_canon, Medium::Email, bound_at, bound_at)
 		.await
 }
 

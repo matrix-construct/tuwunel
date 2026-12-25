@@ -31,11 +31,15 @@ pub(crate) async fn add_3pid_route(
 
 	check_email_domain(&services, &association.address)?;
 
-	let now = MilliSecondsSinceUnixEpoch::now();
-
 	services
 		.threepid
-		.bind_unclaimed(sender_user, &association.address, association.medium, now)
+		.bind_unclaimed(
+			sender_user,
+			&association.address,
+			association.medium,
+			association.validated_at,
+			MilliSecondsSinceUnixEpoch::now(),
+		)
 		.await?
 		.into_option()
 		.ok_or_else(|| err!(Request(ThreepidInUse("That email address is already in use"))))?;
