@@ -185,6 +185,7 @@ async fn busy_under_its_unstable_name(services: &Services) -> Result {
 		let row: Value = serde_json::from_slice(&row)?;
 
 		assert_eq!(served.content.presence.as_str(), UNSTABLE, "set as {name}");
+		assert_eq!(served.content.currently_active, Some(true), "set as {name}");
 		assert_eq!(row["state"], UNSTABLE, "set as {name}");
 	}
 

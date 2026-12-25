@@ -133,6 +133,11 @@ impl PresenceAggregator {
 			let last_active_age = now_ms.saturating_sub(device.last_active_ts);
 			let last_update_age = now_ms.saturating_sub(device.last_update_ts);
 
+			// A device that sent nothing for this long is gone, and its state with it.
+			if last_update_age >= offline_timeout_ms {
+				return false;
+			}
+
 			let effective_state = effective_device_state(
 				&device.state,
 				last_active_age,
@@ -146,11 +151,8 @@ impl PresenceAggregator {
 				best_state = effective_state.clone();
 			}
 
-			if (effective_state == PresenceState::Online
-				|| effective_state == PresenceState::Busy)
-				&& device.currently_active
-				&& last_active_age < idle_timeout_ms
-			{
+			// Past the idle time only a busy device still counts, whose user is on a call or the like.
+			if is_active(&effective_state) && device.currently_active {
 				any_currently_active = true;
 			}
 
@@ -174,8 +176,7 @@ impl PresenceAggregator {
 				last_active_ts = device.last_active_ts;
 			}
 
-			// Drop devices that haven't updated in a long time to keep the map small.
-			last_update_age < offline_timeout_ms
+			true
 		});
 
 		let device_count = devices.len();
@@ -219,11 +220,11 @@ fn effective_device_state(
 	offline_timeout_ms: u64,
 ) -> PresenceState {
 	match state {
-		| PresenceState::Busy | PresenceState::Online =>
+		| PresenceState::Online =>
 			if last_active_age >= idle_timeout_ms {
 				PresenceState::Unavailable
 			} else {
-				state.clone()
+				PresenceState::Online
 			},
 		| PresenceState::Unavailable =>
 			if last_active_age >= offline_timeout_ms {
@@ -234,6 +235,13 @@ fn effective_device_state(
 		| PresenceState::Offline => PresenceState::Offline,
 		| _ => state.clone(),
 	}
+}
+
+/// Whether the state is one of a user who is online and active.
+///
+/// MSC3026 defines `busy` as such a state too.
+pub(super) fn is_active(state: &PresenceState) -> bool {
+	matches!(state, PresenceState::Online | PresenceState::Busy)
 }
 
 fn state_rank(state: &PresenceState) -> u8 {
@@ -247,7 +255,7 @@ fn state_rank(state: &PresenceState) -> u8 {
 
 #[cfg(test)]
 mod tests {
-	use ruma::{device_id, uint, user_id};
+	use ruma::{DeviceId, device_id, uint, user_id};
 
 	use super::*;
 
@@ -314,6 +322,44 @@ mod tests {
 			.await;
 
 		assert_eq!(aggregated.state, PresenceState::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn keeps_a_busy_device_busy_until_it_is_dropped() {
+		let aggregator = PresenceAggregator::new();
+		let user = user_id!("@busy:example.com");
+		let set = async |device: &DeviceId, state: PresenceState, now: u64| {
+			aggregator
+				.update(
+					user,
+					DeviceKey::Device(device.to_owned()),
+					&state,
+					Some(true),
+					None,
+					StatusMsg::Unchanged,
+					now,
+				)
+				.await;
+		};
+
+		let aggregated = async |now: u64| aggregator.aggregate(user, now, 100, 1_000).await;
+
+		set(device_id!("BUSY"), PresenceState::Busy, 0).await;
+
+		let idle = aggregated(500).await;
+
+		assert_eq!(idle.state, PresenceState::Busy);
+		assert!(idle.currently_active, "a busy user is active");
+
+		set(device_id!("ONLINE"), PresenceState::Online, 500).await;
+
+		assert_eq!(aggregated(510).await.state, PresenceState::Busy);
+
+		let left = aggregated(1_000).await;
+
+		assert_eq!(left.device_count, 1);
+		assert_eq!(left.state, PresenceState::Unavailable);
+		assert!(!left.currently_active);
 	}
 
 	#[tokio::test]

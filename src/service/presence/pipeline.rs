@@ -22,7 +22,7 @@ use tuwunel_core::{
 
 use super::{
 	Ping, Service, TimerFired,
-	aggregate::{self, StatusMsg},
+	aggregate::{self, StatusMsg, is_active},
 };
 
 impl Service {
@@ -261,7 +261,7 @@ impl Service {
 		});
 
 		let new_state = args.new_state.unwrap_or(&PresenceState::Online);
-		let currently_active = *new_state == PresenceState::Online;
+		let currently_active = is_active(new_state);
 		let set_presence = self.apply_device_presence_update(
 			user_id,
 			Self::device_key(args.device_id, false),
@@ -287,7 +287,8 @@ impl Service {
 		state: &PresenceState,
 		status_msg: Option<String>,
 	) -> Result {
-		let currently_active = *state == PresenceState::Online;
+		let currently_active = is_active(state);
+
 		self.apply_device_presence_update(
 			user_id,
 			Self::device_key(device_id, false),
@@ -379,13 +380,9 @@ impl Service {
 				Some(UInt::new_saturating(now.saturating_sub(presence.last_active_ts)));
 			let status_msg = presence.status_msg;
 
-			let new_state = match (&presence_state, last_active_ago.map(u64::from)) {
-				| (PresenceState::Online, Some(ago)) if ago >= self.idle_timeout =>
-					Some(PresenceState::Unavailable),
-				| (PresenceState::Unavailable, Some(ago)) if ago >= self.offline_timeout =>
-					Some(PresenceState::Offline),
-				| _ => None,
-			};
+			let new_state = last_active_ago.map(u64::from).and_then(|ago| {
+				timed_out_state(&presence_state, ago, self.idle_timeout, self.offline_timeout)
+			});
 
 			debug!(
 				"Processed presence timer for user '{user_id}': Old state = {presence_state}, \
@@ -435,6 +432,26 @@ impl Service {
 		.await?;
 
 		Ok(())
+	}
+}
+
+/// The next presence state for a user without devices.
+///
+/// With no device left to report a change, the stored state expires on its
+/// timer. `None` means the timeout has not elapsed or the state never expires.
+fn timed_out_state(
+	state: &PresenceState,
+	last_active_ago: u64,
+	idle_timeout: u64,
+	offline_timeout: u64,
+) -> Option<PresenceState> {
+	match state {
+		| PresenceState::Online if last_active_ago >= idle_timeout =>
+			Some(PresenceState::Unavailable),
+		| PresenceState::Busy | PresenceState::Unavailable
+			if last_active_ago >= offline_timeout =>
+			Some(PresenceState::Offline),
+		| _ => None,
 	}
 }
 
@@ -493,6 +510,21 @@ mod tests {
 
 		let decision = Service::refresh_skip_decision(Some(20), None, Some(5));
 		assert_eq!(decision, None);
+	}
+
+	#[test]
+	fn each_state_times_out_into_the_next() {
+		let after = |state: PresenceState, ago| timed_out_state(&state, ago, 100, 300);
+
+		assert_eq!(after(PresenceState::Online, 99), None);
+		assert_eq!(after(PresenceState::Online, 100), Some(PresenceState::Unavailable));
+
+		for state in [PresenceState::Unavailable, PresenceState::Busy] {
+			assert_eq!(after(state.clone(), 299), None, "{state}");
+			assert_eq!(after(state.clone(), 300), Some(PresenceState::Offline), "{state}");
+		}
+
+		assert_eq!(after(PresenceState::Offline, 300), None);
 	}
 
 	#[test]
