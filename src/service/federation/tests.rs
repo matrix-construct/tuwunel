@@ -14,12 +14,13 @@ use std::{
 
 use bytes::Bytes;
 use futures::StreamExt;
-use http::StatusCode;
+use http::{Response, StatusCode};
 use reqwest::{Request, Url};
 use ruma::{
 	OwnedEventId, OwnedServerName, ServerName,
 	api::{
-		error::ErrorBody,
+		EndpointError,
+		error::{Error as RumaError, ErrorBody},
 		federation::{
 			discovery::get_server_version::v1::Request as VersionRequest,
 			event::get_event::v1::Request as EventRequest,
@@ -707,6 +708,42 @@ fn content_4xx_notjson_is_transient() {
 
 		assert!(matches!(verdict, Some(Classification::Transient)), "{status} not transient");
 	}
+}
+
+/// What a peer says about its own media is an answer, though its status is 5xx.
+///
+/// The same status without such a code still counts against the peer, and no
+/// code excuses a rate limit or a peer that is gone.
+#[test]
+fn a_media_answer_is_not_a_peer_failure() {
+	for (status, errcode) in [
+		(StatusCode::GATEWAY_TIMEOUT, "M_NOT_YET_UPLOADED"),
+		(StatusCode::BAD_GATEWAY, "M_TOO_LARGE"),
+	] {
+		let answer = classify_error(&federation_errcode(status, errcode));
+		let failure = classify_error(&federation_errcode(status, "M_UNKNOWN"));
+
+		assert!(answer.is_none(), "{errcode}");
+		assert!(matches!(failure, Some(Classification::Transient)), "{status}");
+	}
+
+	let limited = federation_errcode(StatusCode::TOO_MANY_REQUESTS, "M_TOO_LARGE");
+	let gone = federation_errcode(StatusCode::GONE, "M_TOO_LARGE");
+
+	assert!(matches!(classify_error(&limited), Some(Classification::Transient)));
+	assert!(matches!(classify_error(&gone), Some(Classification::Permanent)));
+	assert!(classify_error(&err!(ResponseTooLarge("too large"))).is_none());
+}
+
+fn federation_errcode(status: StatusCode, errcode: &str) -> Error {
+	let server = OwnedServerName::try_from("remote.example").expect("valid server name");
+	let body = format!(r#"{{"errcode": "{errcode}", "error": "About the media."}}"#);
+	let response = Response::builder()
+		.status(status)
+		.body(body.as_bytes())
+		.expect("test response builds");
+
+	Error::Federation(server, RumaError::from_http_response(response))
 }
 
 #[test]

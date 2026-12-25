@@ -494,7 +494,7 @@ pub async fn read_response_capped(mut response: Response, limit: usize) -> Resul
 	let mut body = match response.content_length() {
 		| Some(len) if len > u64_from_usize_saturating(limit) => {
 			debug!(%len, %limit, "rejecting response: advertised body exceeds limit");
-			return Err!(BadServerResponse(
+			return Err!(ResponseTooLarge(
 				"Response body length {len} exceeds the {limit} byte limit"
 			));
 		},
@@ -504,7 +504,7 @@ pub async fn read_response_capped(mut response: Response, limit: usize) -> Resul
 	while let Some(chunk) = response.chunk().await? {
 		if body.len().saturating_add(chunk.len()) > limit {
 			debug!(%limit, "rejecting response: streamed body exceeds limit");
-			return Err!(BadServerResponse("Response body exceeds the {limit} byte limit"));
+			return Err!(ResponseTooLarge("Response body exceeds the {limit} byte limit"));
 		}
 
 		body.extend_from_slice(&chunk);

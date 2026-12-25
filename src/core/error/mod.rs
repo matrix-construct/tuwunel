@@ -362,6 +362,13 @@ pub enum Error {
 	#[error("{0}")]
 	BadServerResponse(Cow<'static, str>),
 
+	/// Reports a response body larger than this server reads.
+	///
+	/// The server that sent it answered, so the error does not count against
+	/// its availability.
+	#[error("{0}")]
+	ResponseTooLarge(Cow<'static, str>),
+
 	/// Reports invalid canonical JSON.
 	///
 	/// Automatic conversion preserves the original canonicalization error.

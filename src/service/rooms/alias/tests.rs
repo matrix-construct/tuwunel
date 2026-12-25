@@ -770,7 +770,7 @@ fn gateway_error_reports_an_unusable_answer() {
 		"Server returned bad 200 response: missing field `room_id`"
 	)));
 
-	reports_a_gateway(err!(BadServerResponse("Response body exceeds the 1 byte limit")));
+	reports_a_gateway(err!(ResponseTooLarge("Response body exceeds the 1 byte limit")));
 }
 
 /// A server the IP range denylist covers is refused as forbidden.

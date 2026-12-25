@@ -16,7 +16,10 @@ use std::{
 
 use futures::{Stream, StreamExt};
 use http::StatusCode;
-use ruma::{OwnedServerName, ServerName, api::error::ErrorBody};
+use ruma::{
+	OwnedServerName, ServerName,
+	api::error::{ErrorBody, ErrorKind},
+};
 use tuwunel_core::{
 	Error,
 	arrayvec::ArrayVec,
@@ -632,19 +635,24 @@ pub fn is_content_rejection(error: &Error) -> bool { classify_error(error).is_no
 ///
 /// A content-level 4xx proves the peer reachable and returns `None`; 5xx, 429,
 /// non-JSON responses, and transport failures are transient. A received 410 is
-/// treated as a permanent proxy-level signal that the peer is gone.
+/// treated as a permanent proxy-level signal that the peer is gone. A 5xx that
+/// calls media too large or not uploaded yet proves the peer reachable, and so
+/// does a body too large to read.
 #[must_use]
 pub(super) fn classify_error(error: &Error) -> Option<Classification> {
-	let Error::Federation(_, response) = error else {
-		return Some(Classification::Transient);
+	let response = match error {
+		| Error::Federation(_, response) => response,
+		| Error::ResponseTooLarge(_) => return None,
+		| _ => return Some(Classification::Transient),
 	};
 
 	let status = response.status_code;
 
 	match status {
 		| _ if status == StatusCode::GONE => Some(Classification::Permanent),
-		| _ if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS =>
-			Some(Classification::Transient),
+		| _ if status == StatusCode::TOO_MANY_REQUESTS => Some(Classification::Transient),
+		| _ if matches!(error.kind(), ErrorKind::NotYetUploaded | ErrorKind::TooLarge) => None,
+		| _ if status.is_server_error() => Some(Classification::Transient),
 		| _ if matches!(response.body, ErrorBody::NotJson { .. }) =>
 			Some(Classification::Transient),
 		| _ => None,

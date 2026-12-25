@@ -636,7 +636,10 @@ fn gateway_error(server: &ServerName, error: Error) -> Error {
 				"This server's configuration does not permit contacting {server}."
 			)))
 		},
-		| Error::Reqwest(_) | Error::Err(_) | Error::BadServerResponse(_) => {
+		| Error::Reqwest(_)
+		| Error::Err(_)
+		| Error::BadServerResponse(_)
+		| Error::ResponseTooLarge(_) => {
 			warn!(%server, %error, "Alias query failed without a usable answer.");
 
 			err!(Request(ConnectionFailed("Failed to fetch alias from {server}.")))

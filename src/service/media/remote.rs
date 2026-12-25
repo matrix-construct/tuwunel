@@ -6,7 +6,7 @@ use ruma::{
 	api::{
 		OutgoingRequest,
 		client::media,
-		error::ErrorKind::{NotFound, Unrecognized},
+		error::ErrorKind::{NotFound, NotYetUploaded, TooLarge, Unrecognized},
 		federation,
 		federation::authenticated_media::{Content, FileOrLocation},
 	},
@@ -283,11 +283,10 @@ async fn handle_location(&self, mxc: &Mxc<'_>, location: &str) -> Result<Fetched
 	let media = self
 		.location_request(Fetch::Extern, location, limit)
 		.await
-		.map_err(|error| {
-			err!(Request(NotFound(
-				debug_warn!(%mxc, ?location, ?error, "Fetching media from location failed")
-			)))
-		})?;
+		.inspect_err(|error| {
+			debug_warn!(%mxc, ?location, ?error, "Fetching media from location failed");
+		})
+		.map_err(|error| handle_federation_error(mxc, None, error))?;
 
 	// nothing files a redirected object, so no walk of it has happened and the
 	// one caller that asks pays for its own
@@ -398,23 +397,25 @@ fn handle_federation_error(mxc: &Mxc<'_>, server: Option<&ServerName>, error: Er
 	let fallback =
 		|| err!(Request(NotFound(debug_error!(%mxc, ?server, ?error, "Remote media not found"))));
 
-	// Matrix server responses for fallback always taken.
-	if error.kind() == NotFound || error.kind() == Unrecognized {
-		return fallback();
-	}
+	let kind = error.kind();
+	let status = error.status_code();
 
-	// If we get these from any middleware we'll try the other endpoint rather than
-	// giving up too early.
-	if error.status_code().is_redirection()
-		|| error.status_code().is_client_error()
-		|| error.status_code().is_server_error()
-	{
-		return fallback();
-	}
+	match kind {
+		// The peer has the media, or will, so its other endpoint is not asked.
+		| NotYetUploaded => err!(Request(NotYetUploaded("Media has not been uploaded yet."))),
 
-	// Reached for 5xx errors. This is where we don't fallback given the likelihood
-	// the other endpoint will also be a 5xx and we're wasting time.
-	error
+		| _ if kind == TooLarge || matches!(error, Error::ResponseTooLarge(_)) =>
+			err!(RequestStatus(BAD_GATEWAY, TooLarge("The remote media is too large."))),
+
+		| NotFound | Unrecognized => fallback(),
+
+		// If we get these from any middleware we'll try the other endpoint rather than
+		// giving up too early.
+		| _ if status.is_redirection() || status.is_client_error() || status.is_server_error() =>
+			fallback(),
+
+		| _ => error,
+	}
 }
 
 /// Fetches a thumbnail from the origin server over the legacy media API.
