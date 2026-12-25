@@ -5,6 +5,7 @@
 mod crash;
 mod departure;
 mod replay;
+mod rules;
 
 use std::{
 	iter::once,

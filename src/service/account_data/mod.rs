@@ -41,6 +41,7 @@ use tuwunel_database::{
 	keyval::KeyBuf, serialize_key,
 };
 
+pub(crate) use self::push_rules::judged_rules;
 pub use self::room_tags::check_tag_names;
 
 /// Maximum number of push rules one account may hold.

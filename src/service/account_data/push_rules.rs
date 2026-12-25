@@ -99,6 +99,22 @@ pub async fn seed_push_rules(&self, user_id: &UserId) -> Result {
 	.await
 }
 
+/// The ruleset that a user's events are judged by.
+///
+/// It is the stored one, unless that still holds a mention rule MSC4210
+/// deprecates. Such rules are judged as if they had been upgraded, and what is
+/// stored stays: the caller may hold the user's update lock, which an upgrade
+/// takes.
+pub(crate) fn judged_rules(event: PushRulesEvent, user_id: &UserId) -> Ruleset {
+	let event = if holds_retired_rules(&event.content.global) {
+		upgraded(event, user_id)
+	} else {
+		event
+	};
+
+	event.content.global
+}
+
 /// The stored push rules, if they needed no change.
 ///
 /// Otherwise they are seeded or upgraded under the user's update lock, and a
@@ -193,8 +209,15 @@ fn seeded(user_id: &UserId) -> PushRulesEvent {
 ///
 /// It then still holds a mention rule MSC4210 deprecates, or lacks the default
 /// reply rule.
-#[expect(deprecated)]
 fn is_outdated(ruleset: &Ruleset) -> bool {
+	holds_retired_rules(ruleset)
+		|| ruleset
+			.get(RuleKind::Override, PredefinedOverrideRuleId::Reply)
+			.is_none()
+}
+
+#[expect(deprecated)]
+fn holds_retired_rules(ruleset: &Ruleset) -> bool {
 	ruleset
 		.get(RuleKind::Override, PredefinedOverrideRuleId::ContainsDisplayName)
 		.is_some()
@@ -204,9 +227,6 @@ fn is_outdated(ruleset: &Ruleset) -> bool {
 		|| ruleset
 			.get(RuleKind::Content, PredefinedContentRuleId::ContainsUserName)
 			.is_some()
-		|| ruleset
-			.get(RuleKind::Override, PredefinedOverrideRuleId::Reply)
-			.is_none()
 }
 
 /// Brings an event's server-default rules up to date.

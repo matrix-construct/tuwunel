@@ -1,6 +1,6 @@
 //! Push rule evaluation: which of a user's rules an event meets.
 //!
-//! A user without stored rules is judged by the server's defaults.
+//! Stored rules are read without the mention rules MSC4210 deprecates.
 
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use tracing::Level;
 use tuwunel_core::{implement, utils::result::ErrLog};
 
 use super::RelatedEvents;
+use crate::account_data::judged_rules;
 
 /// The inputs for evaluating one user's push rules against one event.
 ///
@@ -48,16 +49,19 @@ pub struct Evaluate<'a, 'b> {
 
 /// The push ruleset a user's notifications are evaluated against.
 ///
-/// A user without stored rules gets the server default ruleset.
+/// A user without stored rules gets the server default ruleset, and stored
+/// rules that still hold a mention rule MSC4210 deprecates are read without
+/// it.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn ruleset(&self, user_id: &UserId) -> Ruleset {
 	self.services
 		.account_data
 		.get_global(user_id, GlobalAccountDataEventType::PushRules)
+		.map_ok(|event: PushRulesEvent| judged_rules(event, user_id))
 		.await
 		.log_err(Level::TRACE)
-		.map_or_else(|_| Ruleset::server_default(user_id), |ev: PushRulesEvent| ev.content.global)
+		.unwrap_or_else(|_| Ruleset::server_default(user_id))
 }
 
 /// The actions of the user's first push rule that applies to the event.
