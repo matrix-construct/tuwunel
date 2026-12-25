@@ -1,11 +1,10 @@
 //! Routes thumbnail requests through stored and generated media.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::{StreamExt, pin_mut};
 use ruma::{Mxc, UserId, http_headers::ContentDisposition};
-use tokio::{sync::Notify, time::timeout};
 use tuwunel_core::{
 	Err, Result, boxed, err, implement,
 	utils::{result::LogDebugErr, stream::IterStream},
@@ -68,11 +67,12 @@ impl super::super::Service {
 		timeout_ms: Duration,
 		user: &UserId,
 	) -> Result<Media> {
-		if let Ok(media) = self
+		match self
 			.get_thumbnail(mxc, dim, animate, Some(timeout_ms))
 			.await
 		{
-			return Ok(media);
+			| Err(error) if error.is_not_found() => (),
+			| answer => return answer,
 		}
 
 		if self
@@ -141,25 +141,7 @@ impl super::super::Service {
 			return Err!(Request(NotFound("Media thumbnail not found.")));
 		};
 
-		let Ok(_pending) = self.db.search_pending_mxc(mxc).await else {
-			return Err!(Request(NotFound("Media thumbnail not found.")));
-		};
-
-		let notifier = self
-			.mxc_state
-			.notifiers
-			.lock()?
-			.entry(mxc.to_string().into())
-			.or_insert_with(|| Arc::new(Notify::new()))
-			.clone();
-
-		if timeout(timeout_duration, notifier.notified())
-			.await
-			.is_err()
-		{
-			return Err!(Request(NotYetUploaded("Media has not been uploaded yet.")));
-		}
-
+		self.wait_pending(mxc, timeout_duration).await?;
 		self.get_stored_thumbnail(mxc, dim, animate).await
 	}
 

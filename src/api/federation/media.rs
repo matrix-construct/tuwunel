@@ -1,11 +1,14 @@
 use axum::extract::State;
 use ruma::{
 	Mxc,
-	api::federation::authenticated_media::{
-		Content, ContentMetadata, FileOrLocation, get_content, get_content_thumbnail,
+	api::{
+		error::ErrorKind,
+		federation::authenticated_media::{
+			Content, ContentMetadata, FileOrLocation, get_content, get_content_thumbnail,
+		},
 	},
 };
-use tuwunel_core::{Result, utils::content_disposition::make_content_disposition};
+use tuwunel_core::{Error, Result, err, utils::content_disposition::make_content_disposition};
 use tuwunel_service::media::{Animate, Dim, Media};
 
 use crate::{ClientIp, RumaInline};
@@ -33,7 +36,11 @@ pub(crate) async fn get_content_route(
 		content,
 		content_type,
 		content_disposition,
-	} = services.media.get(&mxc, None).await?;
+	} = services
+		.media
+		.get(&mxc, Some(body.timeout_ms))
+		.await
+		.map_err(pending_as_absent)?;
 
 	let content_disposition =
 		make_content_disposition(content_disposition.as_ref(), content_type.as_deref(), None);
@@ -48,6 +55,18 @@ pub(crate) async fn get_content_route(
 		content: FileOrLocation::File(content),
 		metadata: ContentMetadata::new(),
 	})
+}
+
+/// Answers media that is not uploaded yet with a `404`, keeping its errcode.
+///
+/// The text asks for a `504`, which Synapse counts as this server being down,
+/// and stops sending to it for ten minutes.
+fn pending_as_absent(error: Error) -> Error {
+	match error.kind() {
+		| ErrorKind::NotYetUploaded =>
+			err!(RequestStatus(NOT_FOUND, NotYetUploaded("Media has not been uploaded yet."))),
+		| _ => error,
+	}
 }
 
 /// # `GET /_matrix/federation/v1/media/thumbnail/{mediaId}`
@@ -77,7 +96,7 @@ pub(crate) async fn get_content_thumbnail_route(
 		content_disposition,
 	} = services
 		.media
-		.get_thumbnail(&mxc, &dim, animate, None)
+		.get_thumbnail(&mxc, &dim, animate, Some(body.timeout_ms))
 		.await?;
 
 	let content_disposition =

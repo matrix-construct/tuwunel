@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod bulk_delete;
+mod pending;
 
 use ruma::media::Method;
 

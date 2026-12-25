@@ -28,7 +28,7 @@ use ruma::{
 use serde::Deserialize;
 #[cfg(feature = "media_thumbnail")]
 use tokio::sync::Semaphore;
-use tokio::{fs, sync::Notify};
+use tokio::{fs, sync::Notify, time::timeout as time_limit};
 use tuwunel_core::{
 	Err, Error, Result, boxed,
 	config::Media as MediaConfig,
@@ -147,6 +147,12 @@ pub const CORP_CROSS_ORIGIN: &str = "cross-origin";
 
 /// Validity window for a presigned media download redirect (MSC3860).
 const REDIRECT_TTL: Duration = Duration::from_mins(5);
+
+/// Longest wait for media that is not uploaded yet, whatever is asked for.
+///
+/// A peer may wait as long for an upload of its own, so this stays below the
+/// time a federation request may take.
+const MAX_UPLOAD_WAIT: Duration = Duration::from_secs(20);
 
 #[async_trait]
 impl crate::Service for Service {
@@ -409,8 +415,9 @@ impl Service {
 		skip(self),
 	)]
 	pub async fn get_or_fetch(&self, mxc: &Mxc<'_>, timeout_ms: Duration) -> Result<Media> {
-		if let Ok(media) = self.get(mxc, Some(timeout_ms)).await {
-			return Ok(media);
+		match self.get(mxc, Some(timeout_ms)).await {
+			| Err(error) if error.is_not_found() => (),
+			| answer => return answer,
 		}
 
 		if self
@@ -437,8 +444,9 @@ impl Service {
 			.await
 	}
 
-	/// Get file from local storage while waiting up to a timeout_ms if it is
-	/// pending.
+	/// Get file from local storage, waiting for its upload while it is pending.
+	///
+	/// Without a timeout, a pending file counts as missing.
 	#[tracing::instrument(
 		level = "debug",
 		err(level = "trace")
@@ -453,9 +461,27 @@ impl Service {
 			return Err!(Request(NotFound("Media not found.")));
 		};
 
-		let Ok(_pending) = self.db.search_pending_mxc(mxc).await else {
+		self.wait_pending(mxc, timeout).await?;
+		self.get_stored(mxc).await
+	}
+
+	/// Waits for the upload a reserved media ID still lacks.
+	///
+	/// The wait ends with the upload, or as not yet uploaded after `timeout`
+	/// and never later than [`MAX_UPLOAD_WAIT`]. No upload can fill an ID that
+	/// nobody reserved or whose reservation has expired, so one of those counts
+	/// as missing without a wait.
+	#[tracing::instrument(level = "debug", skip(self))]
+	async fn wait_pending(&self, mxc: &Mxc<'_>, timeout: Duration) -> Result {
+		let is_pending = self
+			.db
+			.search_pending_mxc(mxc)
+			.await
+			.is_ok_and(|(_, expires_at)| expires_at >= now_millis());
+
+		if !is_pending {
 			return Err!(Request(NotFound("Media not found.")));
-		};
+		}
 
 		let notifier = self
 			.mxc_state
@@ -465,14 +491,9 @@ impl Service {
 			.or_insert_with(|| Arc::new(Notify::new()))
 			.clone();
 
-		if tokio::time::timeout(timeout, notifier.notified())
+		time_limit(timeout.min(MAX_UPLOAD_WAIT), notifier.notified())
+			.map_err(|_| err!(Request(NotYetUploaded("Media has not been uploaded yet."))))
 			.await
-			.is_err()
-		{
-			return Err!(Request(NotYetUploaded("Media has not been uploaded yet")));
-		}
-
-		self.get_stored(mxc).await
 	}
 
 	/// Get file from local storage.

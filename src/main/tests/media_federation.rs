@@ -30,13 +30,19 @@ mod tests {
 	use tuwunel::Args;
 	use tuwunel_core::{
 		Result,
+		http::StatusCode,
 		ruma::{
-			ServerName, UInt,
-			api::federation::authenticated_media::{
-				FileOrLocation,
-				get_content_thumbnail::v1::{Request, Response},
+			Mxc, ServerName, UInt,
+			api::{
+				error::ErrorKind,
+				federation::authenticated_media::{
+					FileOrLocation,
+					get_content::v1::Request as DownloadRequest,
+					get_content_thumbnail::v1::{Request, Response},
+				},
 			},
 			media::Method,
+			uint, user_id,
 		},
 		utils::stream::IterStream,
 	};
@@ -81,7 +87,15 @@ mod tests {
 				.with_option("logging.filter=\"error\"")
 		};
 
-		let report = boot_with(&db_path.0, &["fresh", "cleanup"], configure, sweep)?;
+		let exercise = async |services: &Services, base: &str| {
+			let report = sweep(services, base).await?;
+
+			pending_media_is_not_yet_uploaded(services).await?;
+
+			Ok(report)
+		};
+
+		let report = boot_with(&db_path.0, &["fresh", "cleanup"], configure, exercise)?;
 
 		with_settings!({
 			description => "Federation thumbnail baseline",
@@ -99,6 +113,7 @@ mod tests {
 	/// Each surface gets its own upload of the same picture, so neither can
 	/// observe a thumbnail variant the other's request stored, and the two rows
 	/// stay a comparison of handlers rather than of cache states.
+	#[tracing::instrument(level = "debug", skip_all)]
 	async fn sweep(services: &Services, base: &str) -> Result<String> {
 		register(services, "mediafederation", TOKEN).await?;
 
@@ -129,6 +144,7 @@ mod tests {
 	/// The resize method is pinned rather than taken from the ask, because
 	/// `asks()` pins that axis too; should it ever vary, this has to follow or
 	/// the paired rows stop being comparable.
+	#[tracing::instrument(level = "debug", skip_all)]
 	async fn over_federation(
 		services: &Services,
 		base: &str,
@@ -158,6 +174,7 @@ mod tests {
 	///
 	/// The client arm reuses the shared HTTP helper the other media binaries
 	/// drive, where the federation arm has to build a ruma request of its own.
+	#[tracing::instrument(level = "debug", skip_all)]
 	async fn over_client(
 		services: &Services,
 		base: &str,
@@ -171,6 +188,58 @@ mod tests {
 
 		// "v1" must match media_baseline.rs, so the two snapshots read together
 		Ok(row("v1", source, ask, &answer))
+	}
+
+	/// A peer asking for media that is still uploading learns so after its
+	/// wait.
+	///
+	/// The download answers `404` where the text says `504`, which Synapse takes
+	/// for this server being down.
+	#[tracing::instrument(level = "debug", skip_all)]
+	async fn pending_media_is_not_yet_uploaded(services: &Services) -> Result {
+		let dest = services.globals.server_name();
+		let media_id = "reservedforafederatedread0000000";
+		let mxc = Mxc { server_name: dest, media_id };
+		let user = user_id!("@mediafederation:localhost");
+		let timeout_ms = Duration::from_millis(10);
+
+		services
+			.media
+			.create_pending(&mxc, user, u64::MAX)
+			.await?;
+
+		let download = DownloadRequest { media_id: media_id.into(), timeout_ms };
+		let thumbnail = Request {
+			media_id: media_id.into(),
+			method: Some(Method::Scale),
+			width: uint!(96),
+			height: uint!(96),
+			animated: None,
+			timeout_ms,
+		};
+
+		let download = services
+			.federation
+			.execute(dest, download)
+			.await
+			.map(drop);
+
+		let thumbnail = services
+			.federation
+			.execute(dest, thumbnail)
+			.await
+			.map(drop);
+
+		for (answer, status) in
+			[(download, StatusCode::NOT_FOUND), (thumbnail, StatusCode::GATEWAY_TIMEOUT)]
+		{
+			let error = answer.expect_err("nothing is uploaded");
+
+			assert_eq!(error.kind(), ErrorKind::NotYetUploaded, "{error}");
+			assert_eq!(error.status_code(), status, "{error}");
+		}
+
+		Ok(())
 	}
 
 	/// Renders a federation response as the answer a peer observed.

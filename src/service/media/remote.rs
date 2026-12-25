@@ -18,7 +18,7 @@ use tuwunel_core::{
 };
 use url::Url;
 
-use super::{Animate, Dim, Fetched, Media, preview::Agent, thumbnail::sequence};
+use super::{Animate, Dim, Fetched, MAX_UPLOAD_WAIT, Media, preview::Agent, thumbnail::sequence};
 use crate::{
 	client::read_response_capped,
 	federation::scheme::{FedAuth, FedPath},
@@ -52,6 +52,7 @@ pub async fn fetch_remote_thumbnail(
 ) -> Result<Fetched> {
 	self.check_fetch_authorized(mxc)?;
 
+	let timeout_ms = timeout_ms.min(MAX_UPLOAD_WAIT);
 	let result = self
 		.fetch_thumbnail_authenticated(mxc, server, timeout_ms, dim, animate)
 		.await;
@@ -83,6 +84,7 @@ pub async fn fetch_remote_content(
 ) -> Result<Fetched> {
 	self.check_fetch_authorized(mxc)?;
 
+	let timeout_ms = timeout_ms.min(MAX_UPLOAD_WAIT);
 	let result = self
 		.fetch_content_authenticated(mxc, server, timeout_ms)
 		.await;
