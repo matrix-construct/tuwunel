@@ -6,7 +6,10 @@ use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedUserId, UserId},
 };
-use tuwunel_service::{Services, users::LoginTokenPurpose};
+use tuwunel_service::{
+	Services,
+	users::{LoginTokenPurpose, NewDevice, PASSWORD_DISABLED, Register},
+};
 
 use self::{
 	answered::answered,
@@ -42,6 +45,7 @@ const USER_TOKEN: &str = "profile-field-write-policy-user-token";
 const ADMIN_TOKEN: &str = "profile-field-write-policy-admin-token";
 const REQUESTER_TOKEN: &str = "profile-lookup-requester-access-token";
 const BRIDGE_TOKEN: &str = "profile-field-write-policy-bridge-token";
+const PASSWORDLESS_TOKEN: &str = "profile-field-passwordless-user-token";
 const PAGE_DISPLAYNAME: &str = "Account Page Name";
 const SMUGGLED_DISPLAYNAME: &str = "{avatar_field} {tok}";
 const SMUGGLED_SHOWN: &str = "&#123;avatar_field&#125; &#123;tok&#125;";
@@ -114,7 +118,43 @@ async fn enabled(services: &Services, base: &str) -> Result {
 		AVATAR_URL.name: AVATAR_URL.value,
 	});
 
-	assert_replace(&client, &profile_path(&user_id), &both).await
+	assert_replace(&client, &profile_path(&user_id), &both).await?;
+	passwordless(services, base).await
+}
+
+/// With guest registration off, an account without a password may change its
+/// avatar.
+///
+/// A bot is often made that way. Its empty password is also what marks a guest,
+/// so the limit on guests must not reach it on a server that takes none.
+async fn passwordless(services: &Services, base: &str) -> Result {
+	let server_name = services.globals.server_name();
+	let user_id = UserId::parse_with_server_name("profile_passwordless", server_name)?;
+	let registration = Register {
+		user_id: Some(&user_id),
+		..Default::default()
+	};
+
+	let device = NewDevice {
+		access_token: Some(PASSWORDLESS_TOKEN),
+		..Default::default()
+	};
+
+	services.users.full_register(registration).await?;
+	services
+		.users
+		.create_device(&user_id, device)
+		.await?;
+
+	assert_eq!(services.users.password_hash(&user_id).await?, PASSWORD_DISABLED);
+
+	let client = Client {
+		services,
+		base,
+		token: PASSWORDLESS_TOKEN,
+	};
+
+	assert_field(&client, &user_id, &AVATAR_URL, StatusCode::OK).await
 }
 
 fn boot_disabled(blocked: &Field, open: &Field) -> Result {

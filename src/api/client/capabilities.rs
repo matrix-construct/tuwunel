@@ -19,7 +19,7 @@ use serde_json::json;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_service::{Services, delayed_events::Limits};
 
-use crate::RumaInline;
+use crate::{RumaInline, profile::is_limited_guest};
 
 /// # `GET /_matrix/client/v3/capabilities`
 ///
@@ -44,11 +44,55 @@ pub(crate) async fn get_capabilities_route(
 			.await
 	};
 
+	let limited_guest = is_limited_guest(&services, &body).await;
 	let set_displayname = may_set(ProfileFieldName::DisplayName).await;
-	let set_avatar_url = may_set(ProfileFieldName::AvatarUrl).await;
+	let set_avatar_url = !limited_guest && may_set(ProfileFieldName::AvatarUrl).await;
+	let profile_fields = profile_fields(set_displayname, set_avatar_url, limited_guest);
 
-	capabilities(&services, set_displayname, set_avatar_url, account_moderation)
+	capabilities(&services, set_displayname, set_avatar_url, profile_fields, account_moderation)
 		.map(Response::new)
+}
+
+/// The profile field policy, which Matrix 1.16 clients read in place of the
+/// two older capabilities.
+///
+/// A limited guest is told that it may change its display name alone, or no
+/// field while the server's option closes that one too. Anyone else is told the
+/// fields those options close.
+fn profile_fields(
+	set_displayname: bool,
+	set_avatar_url: bool,
+	limited_guest: bool,
+) -> ProfileFieldsCapability {
+	let displayname = ProfileFieldName::DisplayName;
+	let avatar_url = ProfileFieldName::AvatarUrl;
+
+	if limited_guest {
+		let allowed = set_displayname
+			.then_some(displayname)
+			.into_iter()
+			.collect();
+
+		return ProfileFieldsCapability {
+			allowed: Some(allowed),
+			..ProfileFieldsCapability::new(true)
+		};
+	}
+
+	let disallowed: Vec<_> = [(set_displayname, displayname), (set_avatar_url, avatar_url)]
+		.into_iter()
+		.filter_map(|(allowed, field)| allowed.is_false().then_some(field))
+		.collect();
+
+	let disallowed = disallowed
+		.is_empty()
+		.is_false()
+		.then_some(disallowed);
+
+	ProfileFieldsCapability {
+		disallowed,
+		..ProfileFieldsCapability::new(true)
+	}
 }
 
 #[expect(deprecated)]
@@ -56,6 +100,7 @@ fn capabilities(
 	services: &Services,
 	set_displayname: bool,
 	set_avatar_url: bool,
+	profile_fields: ProfileFieldsCapability,
 	account_moderation: bool,
 ) -> Result<Capabilities> {
 	let available = services
@@ -69,20 +114,6 @@ fn capabilities(
 		.rooms
 		.default_version
 		.clone();
-
-	// Matrix 1.16 clients read the profile field policy from m.profile_fields.
-	let disallowed: Vec<_> = [
-		(set_displayname, ProfileFieldName::DisplayName),
-		(set_avatar_url, ProfileFieldName::AvatarUrl),
-	]
-	.into_iter()
-	.filter_map(|(allowed, field)| allowed.is_false().then_some(field))
-	.collect();
-
-	let disallowed = disallowed
-		.is_empty()
-		.is_false()
-		.then_some(disallowed);
 
 	let mut capabilities = Capabilities::default(); // non_exhaustive: no struct literal
 
@@ -105,11 +136,7 @@ fn capabilities(
 
 	capabilities.get_login_token = GetLoginTokenCapability { enabled };
 
-	capabilities.profile_fields = ProfileFieldsCapability {
-		disallowed,
-		..ProfileFieldsCapability::new(true)
-	}
-	.into();
+	capabilities.profile_fields = profile_fields.into();
 
 	let enabled = services
 		.server
@@ -185,7 +212,16 @@ fn delayed_events_capability(
 mod tests {
 	use serde_json::to_value;
 
-	use super::{Capabilities, json, set_preview_url};
+	use super::{Capabilities, ProfileFieldName, json, profile_fields, set_preview_url};
+
+	#[test]
+	fn a_limited_guest_is_told_what_it_may_change() {
+		let policy = |set_displayname| profile_fields(set_displayname, false, true);
+
+		assert_eq!(policy(true).allowed, Some(vec![ProfileFieldName::DisplayName]));
+		assert_eq!(policy(false).allowed, Some(Vec::new()));
+		assert_eq!(policy(true).disallowed, None);
+	}
 
 	#[test]
 	fn preview_url_capability_names_agree() {

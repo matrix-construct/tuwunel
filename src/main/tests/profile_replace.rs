@@ -19,9 +19,11 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	profile::{ProfileChange, Propagation, string_field},
+	users::{NewDevice, PASSWORD_SENTINEL, Register},
 };
 
 use self::{
+	answered::answered,
 	client::{Client, accepted, field, register},
 	fixture::boot,
 	refused::refused,
@@ -57,6 +59,8 @@ mod state;
 
 const OWNER_TOKEN: &str = "profile-replace-owner-access-token";
 const OTHER_TOKEN: &str = "profile-replace-other-access-token";
+const SSO_TOKEN: &str = "profile-replace-single-sign-on-token";
+const CUSTOM: &str = "com.example.x";
 const OPTIONS: [&str; 4] = [
 	"logging.enable=false",
 	"registration.enable=true",
@@ -81,6 +85,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	refuses_invalid(&owner, &owner_id, &room).await?;
 	answers_unstable(&owner, &owner_id).await?;
 	refuses_others(services, base, &owner_id).await?;
+	limits_guests(services, base).await?;
 	clears(&owner, &owner_id, &room).await?;
 	advertises(&owner).await
 }
@@ -196,7 +201,7 @@ async fn refuses_invalid(owner: &Client<'_>, owner_id: &UserId, room: &RoomId) -
 	let long_key = format!("com.example.{}", "k".repeat(244));
 	let large = "x".repeat(65_536);
 	let cases = [
-		(json!({ "displayname": "Bad", "Bad.Key": 1 }), "M_BAD_JSON"),
+		(json!({ "displayname": "Bad", "Bad.Key": 1 }), "M_INVALID_PARAM"),
 		(json!({ "displayname": "Bad", long_key: 1 }), "M_KEY_TOO_LARGE"),
 		(
 			json!({ "displayname": "Bad", "com.example.large": large }),
@@ -225,6 +230,15 @@ async fn refuses_invalid(owner: &Client<'_>, owner_id: &UserId, room: &RoomId) -
 		.await?;
 
 	refused(bodiless, StatusCode::BAD_REQUEST, "M_NOT_JSON").await?;
+
+	for method in [Method::PUT, Method::DELETE] {
+		let url = format!("{url}/Bad.Key");
+		let reply = owner
+			.request(method, &url, &json!({ "Bad.Key": 1 }))
+			.await?;
+
+		refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+	}
 
 	assert_unchanged(owner, owner_id, room, &before, "an absent body").await
 }
@@ -296,6 +310,84 @@ async fn refuses_others(services: &Services, base: &str, owner_id: &UserId) -> R
 	let url = guest.url(&profile_path(&guest_id));
 
 	put_refused(&guest, &url, &body, StatusCode::FORBIDDEN, "M_GUEST_ACCESS_FORBIDDEN").await
+}
+
+/// A guest may change its display name and no other field, and its
+/// capabilities say so.
+///
+/// A single sign-on account has no password either, but its marker is another
+/// one, so it keeps every field.
+async fn limits_guests(services: &Services, base: &str) -> Result {
+	let (guest_id, guest_token) = register_guest(services, base).await?;
+	let guest = Client { services, base, token: &guest_token };
+
+	changes_field(&guest, &guest_id, "displayname", StatusCode::OK).await?;
+	changes_field(&guest, &guest_id, "avatar_url", StatusCode::FORBIDDEN).await?;
+	changes_field(&guest, &guest_id, CUSTOM, StatusCode::FORBIDDEN).await?;
+
+	let capabilities = guest.get("capabilities").await?;
+	let capabilities = &capabilities["capabilities"];
+
+	assert_eq!(
+		capabilities["m.profile_fields"],
+		json!({ "enabled": true, "allowed": ["displayname"] })
+	);
+
+	assert_eq!(capabilities["m.set_displayname"]["enabled"], true, "{capabilities}");
+	assert_eq!(capabilities["m.set_avatar_url"]["enabled"], false, "{capabilities}");
+
+	let sso_id = UserId::parse_with_server_name("replacesso", guest_id.server_name())?;
+	let registration = Register {
+		user_id: Some(&sso_id),
+		password: Some(PASSWORD_SENTINEL),
+		origin: Some("sso"),
+		..Default::default()
+	};
+
+	let device = NewDevice {
+		access_token: Some(SSO_TOKEN),
+		..Default::default()
+	};
+
+	services.users.full_register(registration).await?;
+	services
+		.users
+		.create_device(&sso_id, device)
+		.await?;
+
+	let sso = Client { services, base, token: SSO_TOKEN };
+	let capabilities = sso.get("capabilities").await?;
+
+	assert_eq!(
+		capabilities["capabilities"]["m.profile_fields"],
+		json!({ "enabled": true }),
+		"{capabilities}"
+	);
+
+	changes_field(&sso, &sso_id, "avatar_url", StatusCode::OK).await?;
+	changes_field(&sso, &sso_id, CUSTOM, StatusCode::OK).await
+}
+
+async fn changes_field(
+	client: &Client<'_>,
+	user_id: &UserId,
+	name: &str,
+	status: StatusCode,
+) -> Result {
+	let url = client.url(&format!("{}/{name}", profile_path(user_id)));
+	let body = json!({ name: "mxc://localhost/guest" });
+
+	for method in [Method::PUT, Method::DELETE] {
+		let reply = client.request(method, &url, &body).await?;
+
+		if status == StatusCode::OK {
+			answered(reply, status).await?;
+		} else {
+			refused(reply, status, "M_GUEST_ACCESS_FORBIDDEN").await?;
+		}
+	}
+
+	Ok(())
 }
 
 /// An empty object is a valid profile, so replacing with it clears every

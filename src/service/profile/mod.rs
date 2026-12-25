@@ -1342,7 +1342,7 @@ fn check_profile_key(name: &str) -> Result {
 	}
 
 	if !is_namespaced_id(name) {
-		return Err!(Request(BadJson(
+		return Err!(Request(InvalidParam(
 			"Profile key names must follow the Common Namespaced Identifier Grammar."
 		)));
 	}

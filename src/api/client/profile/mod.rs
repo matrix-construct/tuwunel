@@ -15,7 +15,7 @@ pub(crate) use self::{
 	get_profile_field::get_profile_field_route, replace_profile::replace_profile_route,
 	set_profile_field::set_profile_field_route,
 };
-use crate::Ruma;
+use crate::{Ruma, utils::sender_is_guest};
 
 /// Resolve a `PropagateTo` request value against the server default.
 ///
@@ -79,8 +79,8 @@ fn invalid_value(user_id: &UserId, field: &ProfileFieldName) -> Error {
 	)))
 }
 
-/// Refuses a profile field change withheld by `profile.enable_set_displayname`
-/// or `profile.enable_set_avatar_url`.
+/// Refuses a profile field change withheld from guests, or by
+/// `profile.enable_set_displayname` or `profile.enable_set_avatar_url`.
 ///
 /// The profile service's `may_set_field` decides which fields are gated and who
 /// is exempt.
@@ -88,6 +88,10 @@ async fn field_check<T>(services: &Services, body: &Ruma<T>, field: &ProfileFiel
 where
 	T: Sync,
 {
+	if *field != ProfileFieldName::DisplayName && is_limited_guest(services, body).await {
+		return Err!(Request(GuestAccessForbidden("Guests can only change their display name.")));
+	}
+
 	let appservice = body.appservice_info.is_some();
 	let is_admin = || services.admin.user_is_admin(body.sender_user());
 
@@ -100,6 +104,22 @@ where
 	}
 
 	Err!(Request(Forbidden("Setting the {field} field has been disabled.")))
+}
+
+/// Whether the sender is a guest, who may change no profile field but the
+/// display name.
+///
+/// The limit holds only while guest registration is on: the guest test also
+/// matches ordinary accounts that have no password, and a server without
+/// guests has no reason to limit those.
+pub(super) async fn is_limited_guest<T, const ADMIN: bool, const BOXED: bool>(
+	services: &Services,
+	body: &Ruma<T, ADMIN, BOXED>,
+) -> bool
+where
+	T: Sync,
+{
+	services.config.registration.guests.enable && sender_is_guest(services, body).await
 }
 
 /// Refuses a write to another user's profile.
