@@ -31,7 +31,7 @@ pub(super) async fn auth_appservice(
 			.device_exists(&user_id, device_id)
 			.await
 	{
-		return Err!(Request(InvalidParam("Unknown device for user.")));
+		return Err!(Request(UnknownDevice("Unknown device for user.")));
 	}
 
 	Ok(Auth {

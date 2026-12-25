@@ -4,7 +4,7 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, err,
-	ruma::{OwnedUserId, RoomId},
+	ruma::{OwnedUserId, RoomId, UserId},
 };
 use tuwunel_service::Services;
 
@@ -14,6 +14,7 @@ use self::{
 	client::{Client, field, register},
 	fixture::boot,
 	membership::room_path,
+	refused::refused,
 };
 
 mod appservice;
@@ -32,6 +33,18 @@ mod get;
 	reason = "Only the self-action and the room path are used."
 )]
 mod membership;
+
+#[path = "client/refused.rs"]
+mod refused;
+
+/// The accounts every case needs.
+///
+/// The reply to the bot's registration also holds its token and its device.
+struct Participants {
+	owner_id: OwnedUserId,
+	bot_id: OwnedUserId,
+	registered: Value,
+}
 
 const OWNER_TOKEN: &str = "appservice-joined-members-owner-token";
 const OUTSIDER_TOKEN: &str = "appservice-joined-members-outsider-token";
@@ -53,28 +66,27 @@ const BRIDGE: Bridge<'static> = Bridge {
 /// the room stays refused.
 #[test]
 fn appservice_lists_joined_members_through_its_user() -> Result {
-	boot(
-		"appservice-joined-members",
-		["registration.grant_admin_to_first_user=false"],
-		exercise,
-	)
+	boot_quietly("appservice-joined-members", exercise)
+}
+
+/// An appservice acts as a device of its user only where the user has it.
+#[test]
+fn appservice_names_its_users_device() -> Result {
+	boot_quietly("appservice-user-device", device)
+}
+
+fn boot_quietly<Exercise>(name: &str, exercise: Exercise) -> Result
+where
+	Exercise: AsyncFnOnce(&Services, &str) -> Result,
+{
+	let options = ["logging.enable=false", "registration.grant_admin_to_first_user=false"];
+
+	boot(name, options, exercise)
 }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	let owner_id = register(services, "members_owner", OWNER_TOKEN).await?;
-
-	register(services, "members_outsider", OUTSIDER_TOKEN).await?;
-	register_appservice(services, &BRIDGE).await?;
-
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
-	let registered = bridge
-		.post(
-			"register",
-			&json!({ "type": "m.login.application_service", "username": "members_bot" }),
-		)
-		.await?;
-
-	let bot_id: OwnedUserId = field(&registered, "user_id")?.try_into()?;
+	let Participants { owner_id, bot_id, registered } = register_all(&bridge).await?;
 	let bot_token = field(&registered, "access_token")?;
 	let bot = Client { services, base, token: bot_token };
 	let owner = Client { services, base, token: OWNER_TOKEN };
@@ -105,6 +117,50 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	forbidden(&outsider, &room_id).await?;
 	bot.act(&room_id, "leave").await?;
 	forbidden(&bridge, &room_id).await?;
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn register_all(bridge: &Client<'_>) -> Result<Participants> {
+	let owner_id = register(bridge.services, "members_owner", OWNER_TOKEN).await?;
+
+	register(bridge.services, "members_outsider", OUTSIDER_TOKEN).await?;
+	register_appservice(bridge.services, &BRIDGE).await?;
+
+	let bot = json!({ "type": "m.login.application_service", "username": "members_bot" });
+	let registered = bridge.post("register", &bot).await?;
+	let bot_id = field(&registered, "user_id")?.try_into()?;
+
+	Ok(Participants { owner_id, bot_id, registered })
+}
+
+async fn device(services: &Services, base: &str) -> Result {
+	let bridge = Client { services, base, token: BRIDGE_TOKEN };
+	let Participants { bot_id, registered, .. } = register_all(&bridge).await?;
+
+	let device_id = field(&registered, "device_id")?;
+
+	names_an_unknown_device(&bridge, &bot_id, device_id).await
+}
+
+/// A device its user does not have is refused with `M_UNKNOWN_DEVICE`.
+///
+/// That holds under both names of the parameter, and under each a device the
+/// user does have is accepted.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn names_an_unknown_device(bridge: &Client<'_>, bot_id: &UserId, known: &str) -> Result {
+	for name in ["device_id", "org.matrix.msc3202.device_id"] {
+		let url =
+			|device| bridge.url(&format!("account/whoami?user_id={bot_id}&{name}={device}"));
+		let unknown = bridge.get_url(&url("NOSUCHDEVICE")).await?;
+
+		refused(unknown, StatusCode::BAD_REQUEST, "M_UNKNOWN_DEVICE").await?;
+
+		let named = bridge.get_url(&url(known)).await?;
+
+		answered(named, StatusCode::OK).await?;
+	}
 
 	Ok(())
 }

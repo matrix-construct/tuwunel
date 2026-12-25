@@ -7,7 +7,15 @@ use ruma::{
 			AccessToken, AccessTokenOptional, AppserviceToken, AppserviceTokenOptional,
 			AuthScheme, NoAccessToken, NoAuthentication,
 		},
-		client::{account::change_password, delayed_events::update_delayed_event},
+		client::{
+			account::change_password,
+			delayed_events::update_delayed_event,
+			directory::get_public_rooms::v3::Request as PublicRoomsRequest,
+			profile::{
+				get_profile::v3::Request as GetProfileRequest,
+				get_profile_field::v3::Request as GetProfileFieldRequest,
+			},
+		},
 		federation::authentication::ServerSignatures,
 	},
 };
@@ -20,8 +28,7 @@ use super::{Auth, Request, Token, appservice::auth_appservice, server::auth_serv
 ///
 /// Ruma's `AuthScheme` is a trait, so endpoint-specific bypasses cannot be
 /// expressed as enum match arms anymore. This tag is the value-side handle
-/// used to route through `auth()` and to identify the unauthenticated case
-/// inside `check_auth_still_required`.
+/// that tells how a request's body is read before it is authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::router) enum Scheme {
 	None,
@@ -68,17 +75,13 @@ impl AuthDispatch for NoAuthentication {
 	const SCHEME: Scheme = Scheme::None;
 
 	async fn dispatch(
-		_services: &Services,
+		services: &Services,
 		_request: &mut Request,
 		_json_body: Option<&CanonicalJsonValue>,
 		token: Token,
-		_route: TypeId,
+		route: TypeId,
 	) -> Result<Auth> {
 		match token {
-			// check_auth_still_required already enforced any auth-required config for
-			// these no-auth routes, so a stale or unknown token serves anonymously.
-			| Token::Invalid | Token::Expired | Token::None => Ok(Auth::default()),
-
 			| Token::User(user) => Ok(Auth {
 				sender_user: Some(user.0),
 				sender_device: Some(user.1),
@@ -90,8 +93,30 @@ impl AuthDispatch for NoAuthentication {
 				appservice_info: Some(*info),
 				..Auth::default()
 			}),
+
+			// Where no setting asks for a token, a stale or unknown one serves anonymously.
+			| _ if !asks_for_access_token(services, route) => Ok(Auth::default()),
+			| Token::Invalid => unknown_token(),
+			| Token::Expired => expired_token(),
+			| Token::None => Err!(Request(MissingToken("Missing access token."))),
 		}
 	}
+}
+
+/// Whether a setting asks for an access token on a route that needs none by
+/// the specification.
+///
+/// Ruma declares such a route without authentication, so only the running
+/// configuration can tell.
+fn asks_for_access_token(services: &Services, route: TypeId) -> bool {
+	let config = &services.server.config;
+	let is_profile = route == TypeId::of::<GetProfileRequest>()
+		|| route == TypeId::of::<GetProfileFieldRequest>();
+
+	let is_public_rooms = route == TypeId::of::<PublicRoomsRequest>();
+
+	(is_profile && config.profile.require_auth)
+		|| (is_public_rooms && !config.directory.rooms.allow_without_auth)
 }
 
 impl AuthDispatch for AccessToken {
@@ -107,7 +132,7 @@ impl AuthDispatch for AccessToken {
 		match token {
 			| Token::Invalid => unknown_token(),
 			| Token::Expired => expired_token(),
-			| Token::Appservice(info) => Ok(auth_appservice(services, request, info).await?),
+			| Token::Appservice(info) => auth_appservice(services, request, info).await,
 			| Token::User(user) => Ok(Auth {
 				sender_user: Some(user.0),
 				sender_device: Some(user.1),

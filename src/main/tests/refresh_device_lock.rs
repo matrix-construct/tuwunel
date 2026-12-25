@@ -85,6 +85,7 @@ async fn with_grace(services: &Services, base: &str) -> Result {
 	no_refresh_string_is_a_bearer(services, base).await?;
 	unrecognized_strings_are_unknown_tokens(services, base).await?;
 	expired_access_token_keeps_soft_logout(services, base).await?;
+	directory_names_the_refused_token(services, base).await?;
 	refresh_token_still_revokes(services, base).await?;
 	prefixed_appservice_token_authenticates(services, base).await
 }
@@ -711,6 +712,55 @@ async fn expired_access_token_keeps_soft_logout(services: &Services, base: &str)
 	let accepted = get_as(services, &userinfo, &lasting).await?;
 
 	identifies(accepted, "sub", &user).await
+}
+
+/// The room directory asks for a token by its default setting, and tells an
+/// expired or unknown one from a missing one.
+///
+/// A client refreshes an expired token and takes an unknown one for a logout. A
+/// missing token tells it neither.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn directory_names_the_refused_token(services: &Services, base: &str) -> Result {
+	let device = device_id!("DIRECTORYDEVICE");
+	let (user, _) = session(services, "directory", device).await?;
+	let deadline = now_secs().saturating_sub(60);
+	let expired = issue_expiring_at(services, &user, device, Some(deadline)).await?;
+	let url = format!("{base}/_matrix/client/v3/publicRooms");
+	let refused = get_as(services, &url, &expired).await?;
+
+	if !unknown_token(refused).await? {
+		return Err!("the directory refused an expired access token without a soft logout");
+	}
+
+	let refused = get_as(services, &url, "nobody-was-given-this-token").await?;
+
+	if unknown_token(refused).await? {
+		return Err!("the directory asked for a soft logout of an unknown token");
+	}
+
+	let refused = services
+		.client
+		.clients
+		.default
+		.get(&url)
+		.send()
+		.await?;
+
+	let status = refused.status();
+	let body: Value = refused.json().await?;
+
+	if status != StatusCode::UNAUTHORIZED || body["errcode"] != "M_MISSING_TOKEN" {
+		return Err!("expected 401 M_MISSING_TOKEN without a token, got {status}: {body}");
+	}
+
+	let lasting = issue_expiring_at(services, &user, device, None).await?;
+	let status = get_as(services, &url, &lasting).await?.status();
+
+	if status != StatusCode::OK {
+		return Err!("the directory refused a good access token: {status}");
+	}
+
+	Ok(())
 }
 
 /// Revoking a refresh token also ends the access token issued alongside it.

@@ -247,12 +247,15 @@ async fn lookups(services: &Services, base: &str) -> Result {
 	assert_read(&owner, &profile_path(&owner_id), StatusCode::OK).await?;
 
 	let unset = client_url(base, "v3", &field_path(&owner_id, &AVATAR_URL));
+	let whole = client_url(base, "v3", &profile_path(&owner_id));
 
 	for (token, status, errcode) in [
 		(None, StatusCode::UNAUTHORIZED, "M_MISSING_TOKEN"),
+		(Some(UNKNOWN_TOKEN), StatusCode::UNAUTHORIZED, "M_UNKNOWN_TOKEN"),
 		(Some(REQUESTER_TOKEN), StatusCode::FORBIDDEN, "M_FORBIDDEN"),
 	] {
 		assert_refused(services, &unset, token, status, errcode).await?;
+		assert_refused(services, &whole, token, status, errcode).await?;
 	}
 
 	register_appservice(services, &BRIDGE).await?;
