@@ -66,6 +66,9 @@ Thumbnails are generated on demand from the original and cached. A request for
 a picture larger than the original is answered with the original itself rather
 than an upscale.
 
+`scale` keeps the picture's proportions; `crop` cuts it to the proportions asked
+for; under load, or for a very long picture, it can come back uncut.
+
 | Option | Default | Description |
 |---|---|---|
 | `media_thumbnail_max_pixels` | `50000000` | Largest picture the thumbnailer will decode, in pixels. Anything larger is served without a thumbnail. Applies to uploaded pictures and to frames extracted from video. |

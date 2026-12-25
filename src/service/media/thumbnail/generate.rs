@@ -44,7 +44,7 @@ pub(super) fn picture_dim(bytes: &[u8]) -> Dim { header_dim(bytes).unwrap_or_els
 /// A header that will not read, or that reads as having no extent, answers
 /// `None` rather than a size nothing could be encoded at. Callers that must
 /// name a size regardless take [`picture_dim`] instead.
-fn header_dim(bytes: &[u8]) -> Option<Dim> {
+pub(super) fn header_dim(bytes: &[u8]) -> Option<Dim> {
 	reader(bytes)
 		.ok()
 		.and_then(|reader| reader.into_decoder().ok())
@@ -269,7 +269,7 @@ pub(super) async fn store_thumbnail(
 /// Encodes one still thumbnail into a PNG buffer.
 ///
 /// The buffer and writer remain confined to this synchronous kernel.
-fn encode_png(thumbnail: DynamicImage) -> Result<Vec<u8>> {
+pub(super) fn encode_png(thumbnail: DynamicImage) -> Result<Vec<u8>> {
 	let mut content = Vec::new();
 	let () = {
 		let mut cursor = Cursor::new(&mut content);
@@ -299,39 +299,54 @@ pub(super) async fn store_encoded(
 	content_type: &str,
 	filename: &str,
 ) -> Result<Media> {
+	let media = encoded(content, content_type, filename);
+	let key = self.db.create_file_metadata(
+		mxc,
+		None,
+		dim,
+		media.content_disposition.as_ref(),
+		media.content_type.as_deref(),
+	)?;
+
+	self.create_media_file(&key, &media.content)
+		.await?;
+
+	Ok(media)
+}
+
+/// An encoded still as the media answering a request.
+///
+/// It carries the type and the name of a stored still, but nothing stores it.
+pub(super) fn still(content: Vec<u8>) -> Media { encoded(content, PNG, STILL_NAME) }
+
+fn encoded(content: Vec<u8>, content_type: &str, filename: &str) -> Media {
 	let content_disposition = ContentDisposition {
 		disposition_type: ContentDispositionType::Inline,
 		filename: Some(filename.to_owned()),
 	};
 
-	let key = self.db.create_file_metadata(
-		mxc,
-		None,
-		dim,
-		Some(&content_disposition),
-		Some(content_type),
-	)?;
-
-	self.create_media_file(&key, &content).await?;
-
-	let media = Media {
+	Media {
 		content,
 		content_type: Some(content_type.to_owned()),
 		content_disposition: Some(content_disposition),
-	};
-
-	Ok(media)
+	}
 }
 
 /// Decode a picture whose header declares no more than the configured pixel
 /// count.
-///
-/// The dimensions are checked before any decoder allocates, since
-/// `Limits` enforces only a byte budget and leaves a decoder free to ignore it.
 #[implement(super::super::Service)]
 #[tracing::instrument(name = "decode", level = "trace", skip_all)]
 pub(super) fn decode(&self, bytes: &[u8]) -> Result<DynamicImage> {
 	let budget = self.services.config.media.thumbnail.max_pixels;
+
+	decode_within(bytes, budget)
+}
+
+/// Decode a picture whose header declares no more pixels than the budget.
+///
+/// The dimensions are checked before any decoder allocates, since
+/// `Limits` enforces only a byte budget and leaves a decoder free to ignore it.
+pub(super) fn decode_within(bytes: &[u8], budget: u64) -> Result<DynamicImage> {
 	let (width, height) = reader(bytes)?
 		.into_dimensions()
 		.map_err(|error| err!(debug_warn!(?error, "Failed to read picture dimensions.")))?;

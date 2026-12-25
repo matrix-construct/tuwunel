@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod finish;
+
 use std::{
 	cell::Cell,
 	env::temp_dir,
@@ -93,11 +95,22 @@ struct OpenOnDrop(Arc<BlockingGate>);
 
 struct DatabasePath(PathBuf);
 
+/// Holds every cut a test starts until the test lets them go.
+///
+/// A cut counts itself once it is on its worker, so the count is of those that
+/// were admitted.
+#[derive(Default)]
+pub(super) struct CutControl {
+	started: AtomicUsize,
+	gate: Arc<BlockingGate>,
+}
+
 impl Drop for DatabasePath {
 	fn drop(&mut self) { remove_dir_all(&self.0).ok(); }
 }
 
 task_local! {
+	static CUT_CONTROL: Arc<CutControl>;
 	static SOURCE_FETCHES: Cell<usize>;
 	static ANIMATION_CONTROL: Arc<AnimationControl>;
 }
@@ -106,6 +119,15 @@ pub(super) fn source_fetched() {
 	SOURCE_FETCHES
 		.try_with(|fetches| fetches.set(fetches.get().saturating_add(1)))
 		.ok();
+}
+
+pub(super) fn cut_control() -> Option<Arc<CutControl>> { CUT_CONTROL.try_with(Arc::clone).ok() }
+
+impl CutControl {
+	pub(super) fn hold(&self) {
+		self.started.fetch_add(1, SeqCst);
+		self.gate.wait();
+	}
 }
 
 pub(super) async fn before_animation_submit() {

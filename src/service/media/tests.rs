@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod bulk_delete;
+mod dimension;
 mod pending;
 #[cfg(feature = "url_preview")]
 mod preview;

@@ -8,6 +8,8 @@ mod dimension;
 #[cfg(feature = "media_thumbnail")]
 mod encode;
 #[cfg(feature = "media_thumbnail")]
+mod finish;
+#[cfg(feature = "media_thumbnail")]
 mod generate;
 mod request;
 mod sniff;
@@ -20,6 +22,8 @@ pub use animate::Animate;
 pub use dimension::Dim;
 #[cfg(all(test, feature = "media_thumbnail"))]
 pub(super) use encode::encode_frames;
+#[cfg(feature = "media_thumbnail")]
+pub(super) use finish::CUTS;
 #[cfg(all(test, feature = "media_thumbnail"))]
 pub(super) use generate::thumbnail_generate;
 #[cfg(test)]

@@ -99,20 +99,33 @@ impl super::super::Service {
 		let fetched = match normalized.is_original() {
 			| true =>
 				self.fetch_remote_content(mxc, None, timeout_ms)
-					.await?,
+					.await,
 			| false =>
 				self.fetch_remote_thumbnail(mxc, None, timeout_ms, &normalized, animate)
-					.await?,
+					.await,
+		};
+
+		let fetched = match fetched {
+			| Ok(fetched) => fetched,
+			| Err(error) if error.is_not_found() => {
+				return self
+					.answer_from_before(mxc, dim, animate)
+					.await
+					.ok_or(error);
+			},
+			| Err(error) => return Err(error),
 		};
 
 		// a peer may ignore the parameter and this answers the caller directly,
 		// so the variant is repaired before it leaves rather than one request on
-		if animate.accepts_fetched(&fetched) {
-			return Ok(fetched.media);
-		}
+		let media = match animate.accepts_fetched(&fetched) {
+			| true => fetched.media,
+			| false =>
+				self.store_still(mxc, &normalized, fetched.media)
+					.await?,
+		};
 
-		self.store_still(mxc, &normalized, fetched.media)
-			.await
+		self.finish(dim, media).await
 	}
 
 	/// Downloads a thumbnail, waiting for a pending upload when requested.
@@ -148,9 +161,8 @@ impl super::super::Service {
 
 	/// Downloads a stored or generated thumbnail.
 	///
-	/// Requests normalize to a bounded storage bucket. An existing variant is
-	/// returned directly; a missing variant is generated from the original or
-	/// answered from promoted storage when the original row is absent.
+	/// Requests normalize to a bounded storage bucket, and a crop of other
+	/// proportions is cut from what the bucket holds.
 	#[tracing::instrument(
 		name = "thumbnail",
 		level = "debug",
@@ -163,31 +175,67 @@ impl super::super::Service {
 		dim: &Dim,
 		animate: Animate,
 	) -> Result<Media> {
-		let dim = dim.normalized();
+		let media = self
+			.answer_bucket(mxc, &dim.normalized(), animate)
+			.await?;
 
-		// the sentinel is the key the original is stored under rather than a
-		// size, so a request reaching it is answered from the original itself
-		if dim.is_original() {
-			return self.answer_original(mxc, animate).await;
-		}
-
-		if let Ok(metadata) = self
-			.db
-			.search_file_metadata(mxc, &dim, animate)
-			.await
-		{
-			return self
-				.answer_stored(mxc, &dim, animate, metadata)
-				.await;
-		}
-
-		let Ok(metadata) = self.original_metadata(mxc).await else {
-			return self.answer_promoted(mxc, animate).await;
-		};
-
-		self.get_thumbnail_generate(mxc, &dim, animate, metadata)
-			.await
+		self.finish(dim, media).await
 	}
+}
+
+/// Answers from the square crop that small requests were stored as before.
+///
+/// A peer that is gone cannot be asked again, so a picture already cached
+/// from it must not be lost to a change of the sizes kept here. Only media that
+/// is not found is answered for this way.
+#[implement(super::super::Service)]
+#[tracing::instrument(name = "before", level = "debug", skip(self))]
+async fn answer_from_before(&self, mxc: &Mxc<'_>, dim: &Dim, animate: Animate) -> Option<Media> {
+	let before = dim.normalized_before()?;
+	let metadata = self
+		.db
+		.search_file_metadata(mxc, &before, animate)
+		.await
+		.ok()?;
+
+	let media = self
+		.answer_stored(mxc, &before, animate, metadata)
+		.await
+		.ok()?;
+
+	self.finish(dim, media).await.ok()
+}
+
+/// Answers with what a bucket holds.
+///
+/// An existing variant is returned directly; a missing variant is generated
+/// from the original or answered from promoted storage when the original row
+/// is absent.
+#[implement(super::super::Service)]
+#[tracing::instrument(name = "bucket", level = "debug", skip(self))]
+async fn answer_bucket(&self, mxc: &Mxc<'_>, dim: &Dim, animate: Animate) -> Result<Media> {
+	// the sentinel is the key the original is stored under rather than a
+	// size, so a request reaching it is answered from the original itself
+	if dim.is_original() {
+		return self.answer_original(mxc, animate).await;
+	}
+
+	if let Ok(metadata) = self
+		.db
+		.search_file_metadata(mxc, dim, animate)
+		.await
+	{
+		return self
+			.answer_stored(mxc, dim, animate, metadata)
+			.await;
+	}
+
+	let Ok(metadata) = self.original_metadata(mxc).await else {
+		return self.answer_promoted(mxc, animate).await;
+	};
+
+	self.get_thumbnail_generate(mxc, dim, animate, metadata)
+		.await
 }
 
 /// Answers a request past every bucket, which names the original file.
@@ -384,6 +432,14 @@ pub(in super::super) async fn store_still(
 ) -> Result<Media> {
 	Ok(animated)
 }
+
+/// Hands the picture back as it stands, there being no thumbnailer to cut it.
+///
+/// A crop then keeps the proportions of what is stored.
+#[cfg(not(feature = "media_thumbnail"))]
+#[implement(super::super::Service)]
+#[tracing::instrument(name = "finish", level = "debug", skip_all)]
+async fn finish(&self, _dim: &Dim, media: Media) -> Result<Media> { Ok(media) }
 
 /// Hands the original back in place of the thumbnail it cannot generate.
 ///

@@ -144,9 +144,8 @@ mod tests {
 
 	/// Uploads one source and asks ourselves for its thumbnail over federation.
 	///
-	/// The resize method is pinned rather than taken from the ask, because
-	/// `asks()` pins that axis too; should it ever vary, this has to follow or
-	/// the paired rows stop being comparable.
+	/// Every parameter follows the ask, or the paired rows would not be
+	/// comparable.
 	#[tracing::instrument(level = "debug", skip_all)]
 	async fn over_federation(
 		services: &Services,
@@ -158,7 +157,7 @@ mod tests {
 		let media_id = upload(services, base, TOKEN, source, None).await?;
 		let request = Request {
 			media_id,
-			method: Some(Method::Scale),
+			method: Some(ask.method.into()),
 			width: UInt::from(ask.width),
 			height: UInt::from(ask.height),
 			animated: ask.animated,

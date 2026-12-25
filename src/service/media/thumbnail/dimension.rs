@@ -3,7 +3,10 @@
 //! A dimension carries the requested extent and resize method, then normalizes
 //! them to the bounded variants stored by the media service.
 
-use std::{cmp::min, num::Saturating as Sat};
+use std::{
+	cmp::{max, min},
+	num::Saturating as Sat,
+};
 
 use ruma::{UInt, media::Method};
 use tuwunel_core::{Result, checked, err, implement};
@@ -12,7 +15,7 @@ use tuwunel_core::{Result, checked, err, implement};
 ///
 /// Width and height describe the requested output extent. The method selects
 /// proportional scaling or cropping to fill that extent.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Dim {
 	/// Requested output width in pixels.
 	pub width: u32,
@@ -113,20 +116,62 @@ pub fn is_passthrough(&self, source: &Self) -> Result<bool> {
 
 /// The size a requested one is answered at.
 ///
-/// Bucketing keeps the number of stored variants bounded, so the requested
-/// method is discarded along with the requested size. A request above every
-/// bucket answers the sentinel, which stands for the original file.
+/// Bucketing keeps the number of stored variants bounded. The two smallest
+/// buckets hold square crops, and the others hold scaled pictures, from which
+/// any other crop is cut on its way out. A request above every bucket answers
+/// the sentinel, which stands for the original file.
 #[implement(Dim)]
 #[must_use]
 pub fn normalized(&self) -> Self {
+	let square = self.crop() && self.width == self.height;
+
 	match (self.width, self.height) {
-		| (0..=32, 0..=32) => Self::new(32, 32, Some(Method::Crop)),
-		| (0..=96, 0..=96) => Self::new(96, 96, Some(Method::Crop)),
+		| (0..=32, 0..=32) if square => Self::new(32, 32, Some(Method::Crop)),
+		| (0..=96, 0..=96) if square => Self::new(96, 96, Some(Method::Crop)),
+		| (0..=128, 0..=96) => Self::smallest_scaled(),
 		| (0..=320, 0..=240) => Self::new(320, 240, Some(Method::Scale)),
 		| (0..=640, 0..=480) => Self::new(640, 480, Some(Method::Scale)),
 		| (0..=800, 0..=600) => Self::largest(),
 		| _ => Self::default(),
 	}
+}
+
+/// The smallest size a scaled thumbnail is generated at.
+///
+/// Its proportions are those of the larger sizes. A size of 96 by 96 would
+/// share its key with the square crop.
+#[implement(Dim)]
+#[inline]
+#[must_use]
+fn smallest_scaled() -> Self { Self::new(128, 96, Some(Method::Scale)) }
+
+/// The bucket this request was answered from before
+/// [`Self::smallest_scaled`] was one.
+///
+/// Every small thumbnail was a square crop then, and those are still stored.
+/// A request that any other bucket answers was answered from it all along.
+#[implement(Dim)]
+pub(in super::super) fn normalized_before(&self) -> Option<Self> {
+	let side = max(self.width, self.height);
+
+	self.normalized()
+		.eq(&Self::smallest_scaled())
+		.then(|| Self::new(side, side, Some(Method::Crop)).normalized())
+}
+
+/// Whether a crop at this size takes something off a picture of that size.
+///
+/// A picture that already has the proportions is left as it is, and so is one
+/// smaller than the crop, since filling the crop would enlarge it.
+#[implement(Dim)]
+#[must_use]
+pub fn cuts(&self, picture: &Self) -> bool {
+	let has_area = self.width > 0 && self.height > 0;
+	let fits = self.width <= picture.width && self.height <= picture.height;
+	let has_proportions = u64::from(self.width).saturating_mul(picture.height.into())
+		== u64::from(self.height).saturating_mul(picture.width.into());
+
+	self.crop() && has_area && fits && !has_proportions
 }
 
 /// The largest size a thumbnail is generated at.
@@ -137,6 +182,14 @@ pub fn normalized(&self) -> Self {
 #[inline]
 #[must_use]
 pub fn largest() -> Self { Self::new(800, 600, Some(Method::Scale)) }
+
+/// The number of pixels a picture of this size holds.
+///
+/// Two sides of 32 bits each can multiply past 32 bits.
+#[implement(Dim)]
+#[inline]
+#[must_use]
+pub(super) fn pixels(&self) -> u64 { u64::from(self.width).saturating_mul(self.height.into()) }
 
 /// Returns whether the method crops.
 ///

@@ -47,6 +47,7 @@ use self::{
 	maintain::maintain,
 	refusals::{RESPONSE_LIMIT, answer as refusal, exercise as exercise_refusals},
 	stub::{Stub, serve, server_name},
+	thumbnails::{answer as thumbnail, exercise as exercise_thumbnails},
 };
 
 #[path = "fixture/finish_stub.rs"]
@@ -57,6 +58,8 @@ mod maintain;
 mod refusals;
 #[path = "fixture/stub.rs"]
 mod stub;
+#[path = "media_peer/thumbnails.rs"]
+mod thumbnails;
 
 /// A one-by-one GIF carrying two frames.
 ///
@@ -248,10 +251,12 @@ async fn authenticated(uri: Uri, State(address): State<Arc<str>>) -> Response {
 
 	let path = uri.path();
 
-	refusal(path).unwrap_or_else(|| match path.contains(LOCATION_MEDIA_ID) {
-		| true => enveloped(redirect_body(&address)),
-		| false => multipart(DECLARED, GIF),
-	})
+	refusal(path)
+		.or_else(|| thumbnail(path))
+		.unwrap_or_else(|| match path.contains(LOCATION_MEDIA_ID) {
+			| true => enveloped(redirect_body(&address)),
+			| false => multipart(DECLARED, GIF),
+		})
 }
 
 fn multipart(content_type: &str, content: &[u8]) -> Response {
@@ -302,10 +307,11 @@ fn redirect_body(address: &str) -> Vec<u8> {
 ///
 /// The unauthenticated endpoint predates the multipart envelope, so the
 /// picture is the whole body and the type it is declared under is a header.
-async fn legacy(uri: Uri) -> impl IntoResponse {
+/// Media the peer refuses to thumbnail it refuses here too.
+async fn legacy(uri: Uri) -> Response {
 	record(&uri);
 
-	([(CONTENT_TYPE, DECLARED)], GIF)
+	thumbnail(uri.path()).unwrap_or_else(|| ([(CONTENT_TYPE, DECLARED)], GIF).into_response())
 }
 
 /// Records what the peer was asked for, whichever endpoint answered it.
@@ -342,7 +348,8 @@ async fn exercises(services: &Services, peer: &ServerName) -> Result {
 	exercise_withheld(services, peer).await?;
 	exercise_location(services, peer).await?;
 	exercise_bucket(services, peer).await?;
-	exercise_refusals(services, peer).await
+	exercise_refusals(services, peer).await?;
+	exercise_thumbnails(services, peer).await
 }
 
 async fn exercise_authenticated(services: &Services, peer: &ServerName) -> Result {
@@ -453,9 +460,9 @@ async fn exercise_legacy(services: &Services, peer: &ServerName) -> Result {
 		.fetch_remote_thumbnail_legacy(&mxc, TIMEOUT, &dim, Animate::Allowed)
 		.await?;
 
-	// the 96x96 rung crops where the request asked to scale, and the row key
-	// holds no method, so what shape the peer returns has to be ours to choose
-	asked_with(96, 96, "crop")?;
+	// 96x96 is the size of a stored crop, so a scaled request of that size has a
+	// bucket of its own
+	asked_with(128, 96, "scale")?;
 
 	let stored = services
 		.media

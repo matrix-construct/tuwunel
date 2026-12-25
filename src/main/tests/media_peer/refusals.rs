@@ -11,7 +11,7 @@ use axum::{
 };
 use tuwunel_core::{
 	Err, Error, Result, err,
-	ruma::{Mxc, ServerName, api::error::ErrorKind},
+	ruma::{Mxc, ServerName, api::error::ErrorKind, media::Method},
 };
 use tuwunel_service::{
 	Services,
@@ -106,7 +106,8 @@ pub(super) async fn exercise(services: &Services, peer: &ServerName) -> Result {
 /// The peer's reason reaches the caller, for a file and a thumbnail alike.
 ///
 /// The peer is asked once each, and not on its old endpoint, since it answered
-/// for media it knows. Its answer does not count as the peer being down.
+/// for media it knows. Its answer does not count as the peer being down, and a
+/// square crop stored before must not be served in its place.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn is_relayed(services: &Services, peer: &ServerName, refusal: &Refusal) -> Result {
 	let mxc = Mxc {
@@ -119,6 +120,13 @@ async fn is_relayed(services: &Services, peer: &ServerName, refusal: &Refusal) -
 	let file = file(services, &mxc).await?;
 
 	not_asked_to_wait()?;
+
+	let before_scaling = Dim::new(96, 96, Some(Method::Crop));
+
+	services
+		.media
+		.upload_thumbnail(&mxc, None, Some("image/png"), &before_scaling, b"old")
+		.await?;
 
 	let thumbnail = thumbnail(services, &mxc).await?;
 

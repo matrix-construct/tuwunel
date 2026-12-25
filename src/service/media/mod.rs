@@ -46,8 +46,6 @@ use tuwunel_core::{
 };
 use url::Url;
 
-#[cfg(feature = "media_thumbnail")]
-use self::video::{FAILURES, Failures, sweep_staging_dir};
 pub use self::{
 	data::Metadata,
 	preview::UrlPreviewData,
@@ -58,6 +56,11 @@ use self::{
 	preview::Agent,
 	remote::Fetch,
 	thumbnail::animates,
+};
+#[cfg(feature = "media_thumbnail")]
+use self::{
+	thumbnail::CUTS,
+	video::{FAILURES, Failures, sweep_staging_dir},
 };
 use crate::storage::Provider;
 
@@ -123,6 +126,8 @@ pub struct Service {
 	#[cfg(feature = "media_thumbnail")]
 	animated_thumbnail_slots: Arc<Semaphore>,
 	#[cfg(feature = "media_thumbnail")]
+	thumbnail_cut_slots: Arc<Semaphore>,
+	#[cfg(feature = "media_thumbnail")]
 	video_thumbnail_slots: Semaphore,
 	#[cfg(feature = "media_thumbnail")]
 	video_thumbnail_failures: Mutex<Failures>,
@@ -177,6 +182,8 @@ impl crate::Service for Service {
 			video_thumbnail_failures: Failures::new(FAILURES).into(),
 			#[cfg(feature = "media_thumbnail")]
 			animated_thumbnail_slots,
+			#[cfg(feature = "media_thumbnail")]
+			thumbnail_cut_slots: Arc::new(Semaphore::new(CUTS)),
 			#[cfg(feature = "media_thumbnail")]
 			video_thumbnail_slots: Semaphore::new(media.video_thumbnail.concurrency.max(1)),
 		});

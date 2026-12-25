@@ -187,16 +187,33 @@ pub(crate) const SIZES: &[(u32, u32)] =
 /// because a handler can easily honor one and drop the other.
 pub(crate) const ANIMATED: &[Option<bool>] = &[None, Some(false), Some(true)];
 
+/// The crops requested, one for each way a crop is answered.
+///
+/// The first two are the square crops that are stored. The others are cut from
+/// a scaled thumbnail, from the smallest one up, and the last has the
+/// proportions of its bucket.
+pub(crate) const CROPS: &[(u32, u32)] = &[(16, 16), (96, 96), (96, 48), (200, 200), (640, 480)];
+
 /// Every request shape the sweep covers, in report order.
 ///
-/// `Dim::normalized` replaces the requested method with its bucket's own
-/// before any lookup, so the requested method cannot reach the answer and is
-/// pinned rather than swept.
+/// An explicit `animated=false` is swept for one method alone, since it takes
+/// the same path as an absent one.
 pub(crate) fn asks() -> impl Iterator<Item = Ask> {
-	SIZES.iter().flat_map(|&(width, height)| {
-		ANIMATED
+	let scales = asks_with("scale", SIZES, ANIMATED);
+	let crops = asks_with("crop", CROPS, &[None, Some(true)]);
+
+	scales.chain(crops)
+}
+
+fn asks_with(
+	method: &'static str,
+	sizes: &'static [(u32, u32)],
+	animated: &'static [Option<bool>],
+) -> impl Iterator<Item = Ask> {
+	sizes.iter().flat_map(move |&(width, height)| {
+		animated
 			.iter()
-			.map(move |&animated| Ask { width, height, method: "scale", animated })
+			.map(move |&animated| Ask { width, height, method, animated })
 	})
 }
 

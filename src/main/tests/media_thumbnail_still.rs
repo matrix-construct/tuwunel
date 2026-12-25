@@ -1,7 +1,10 @@
 #![cfg(test)]
 #![cfg(feature = "media_thumbnail")]
 
-use tuwunel_core::{Err, Result, ruma::Mxc};
+use tuwunel_core::{
+	Err, Result,
+	ruma::{Mxc, media::Method},
+};
 use tuwunel_service::{
 	Services,
 	media::{Animate, Dim},
@@ -156,7 +159,7 @@ async fn a_row_is_judged_by_its_picture(services: &Services) -> Result {
 		media_id: MISLABELED_ID,
 	};
 
-	let dim = Dim::new(32, 32, None);
+	let dim = Dim::new(32, 32, Some(Method::Crop));
 
 	services
 		.media
