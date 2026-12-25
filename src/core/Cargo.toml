@@ -109,7 +109,6 @@ rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 ruma.workspace = true
-sanitize-filename.workspace = true
 semver.workspace = true
 serde_core.workspace = true
 serde_html_form.workspace = true

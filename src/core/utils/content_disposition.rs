@@ -1,11 +1,12 @@
 //! HTTP content-disposition selection and filename sanitization.
 //!
 //! Media types are checked against the safe-inline list before selecting a
-//! disposition. Optional filenames are sanitized before header construction.
+//! disposition. Optional filenames lose their control characters before header
+//! construction.
 
 use ruma::http_headers::{ContentDisposition, ContentDispositionType};
 
-use crate::debug_info;
+use crate::{debug_info, utils::BoolExt};
 
 /// as defined by MSC2702
 const ALLOWED_INLINE_CONTENT_TYPES: [&str; 26] = [
@@ -141,16 +142,6 @@ pub fn content_type_essence(content_type: &str) -> &str {
 		.trim()
 }
 
-/// sanitises the file name for the Content-Disposition using
-/// `sanitize_filename` crate
-#[tracing::instrument(level = "debug")]
-pub fn sanitise_filename(filename: &str) -> String {
-	sanitize_filename::sanitize_with_options(filename, sanitize_filename::Options {
-		truncate: false,
-		..Default::default()
-	})
-}
-
 /// creates the final Content-Disposition based on whether the filename exists
 /// or not, or if a requested filename was specified (media download with
 /// filename)
@@ -170,47 +161,62 @@ pub fn make_content_disposition(
 				content_disposition
 					.and_then(|content_disposition| content_disposition.filename.as_deref())
 			})
-			.map(sanitise_filename),
+			.and_then(sanitise_filename),
 	)
+}
+
+/// The file name without its control characters, or none if nothing is left.
+///
+/// Everything else is the uploader's to choose. Quoting and encoding belong to
+/// the header, and whoever saves the file decides what its system can store.
+fn sanitise_filename(filename: &str) -> Option<String> {
+	let name: String = filename
+		.chars()
+		.filter(|c| !c.is_control())
+		.collect();
+
+	name.is_empty().is_false().then_some(name)
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{content_type_class_is, content_type_lowercase};
+	use ruma::http_headers::ContentDisposition;
 
+	use super::{content_type_class_is, content_type_lowercase, make_content_disposition};
+
+	/// A name survives being stored, read back and served.
+	///
+	/// The stored key and the served header are both the written form.
 	#[test]
-	fn string_sanitisation() {
-		const SAMPLE: &str = "🏳️‍⚧️this\\r\\n įs \r\\n ä \\r\nstrïng 🥴that\n\r \
-		                      ../../../../../../../may be\r\n malicious🏳️‍⚧️";
-		const SANITISED: &str = "🏳️‍⚧️thisrn įs n ä rstrïng 🥴that ..............may be malicious🏳️‍⚧️";
+	fn a_file_name_is_kept_whole() {
+		for name in [
+			"Report 10:30?.pdf",
+			"a/b\\c \"d\" <e>|*.txt",
+			"CON",
+			" .hidden. ",
+			"\u{5831}\u{544A}: 10%.pdf",
+		] {
+			let stored = make_content_disposition(None, None, Some(name)).to_string();
+			let stored: ContentDisposition = stored.parse().expect("the stored form parses");
+			let served = make_content_disposition(Some(&stored), None, None).to_string();
+			let served: ContentDisposition = served.parse().expect("the served form parses");
 
-		let options = sanitize_filename::Options {
-			windows: true,
-			truncate: true,
-			replacement: "",
-		};
-
-		// cargo test -- --nocapture
-		println!("{SAMPLE}");
-		println!("{}", sanitize_filename::sanitize_with_options(SAMPLE, options.clone()));
-		println!("{SAMPLE:?}");
-		println!("{:?}", sanitize_filename::sanitize_with_options(SAMPLE, options.clone()));
-
-		assert_eq!(SANITISED, sanitize_filename::sanitize_with_options(SAMPLE, options.clone()));
+			assert_eq!(served.filename.as_deref(), Some(name));
+		}
 	}
 
 	#[test]
-	fn empty_sanitisation() {
-		use crate::utils::string::EMPTY;
+	fn a_file_name_loses_its_control_characters() {
+		for (name, kept) in [
+			("a\r\nb\t.txt", Some("ab.txt")),
+			("\u{7F}\u{85}c", Some("c")),
+			("\r\n", None),
+			("", None),
+		] {
+			let disposition = make_content_disposition(None, None, Some(name));
 
-		let result =
-			sanitize_filename::sanitize_with_options(EMPTY, sanitize_filename::Options {
-				windows: true,
-				truncate: true,
-				replacement: "",
-			});
-
-		assert_eq!(EMPTY, result);
+			assert_eq!(disposition.filename.as_deref(), kept, "{name:?}");
+		}
 	}
 
 	#[test]
