@@ -50,8 +50,8 @@ fn a_fixed_create_timestamp_is_honoured_and_never_reused() -> Result {
 /// one the request sets for the room's name.
 ///
 /// Other mistakes keep their own codes: `M_INVALID_PARAM` for power levels that
-/// cannot be read and `M_TOO_LARGE` for an oversized topic. A room with nothing
-/// to refuse is made.
+/// cannot be read, `M_BAD_JSON` for an event without a type and `M_TOO_LARGE`
+/// for an oversized topic. A room with nothing to refuse is made.
 #[test]
 fn an_initial_state_the_room_refuses_is_invalid() -> Result {
 	boot("create-room-invalid-state", ["logging.enable=false"], invalid_state)
@@ -89,6 +89,10 @@ async fn invalid_state(services: &Services, base: &str) -> Result {
 	let malformed = json!({ "power_level_content_override": { "events": 5 } });
 
 	refused(create(malformed).await?, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
+	let untyped = json!({ "initial_state": [{ "content": {} }] });
+
+	refused(create(untyped).await?, StatusCode::BAD_REQUEST, "M_BAD_JSON").await?;
 
 	let oversized = json!({ "topic": "t".repeat(70_000) });
 

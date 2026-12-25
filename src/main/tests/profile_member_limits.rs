@@ -129,6 +129,11 @@ async fn member_event_limit(owner: &Client<'_>, user_id: &UserId) -> Result {
 
 	expect_member_refused(owner, &room, user_id, &oversized).await?;
 
+	// Valid JSON, though not the canonical form an event takes.
+	let fraction = json!({ "membership": "join", PAD: 0.5 });
+
+	expect_member_refused(owner, &room, user_id, &fraction).await?;
+
 	let after = owner.member_content(&room, user_id).await?;
 
 	BoolExt::ok_or_else(after == before, || {
@@ -303,6 +308,8 @@ async fn create_initial_member_limit(owner: &Client<'_>, user_id: &UserId) -> Re
 	for key in ["displayname", "avatar_url"] {
 		expect_refused(member(key, json!(123))).await?;
 	}
+
+	expect_refused(member(PAD, json!(0.5))).await?;
 
 	BoolExt::ok_or_else(joined_room_count(owner).await? == rooms_before, || {
 		err!("refused createRoom left a room behind")

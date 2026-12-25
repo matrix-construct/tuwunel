@@ -302,7 +302,10 @@ pub(crate) async fn check_member_content_size(
 	state_key: &str,
 	json: &Raw<AnyStateEventContent>,
 ) -> Result {
-	let content = json.deserialize_as_unchecked::<CanonicalJsonObject>()?;
+	let content = json
+		.deserialize_as_unchecked::<CanonicalJsonObject>()
+		.map_err(|e| err!(Request(BadJson("Invalid member event content: {e}"))))?;
+
 	let max_bytes = services.config.profile.member_event_max_bytes;
 	let length = serialized_len(&content)?;
 

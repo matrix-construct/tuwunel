@@ -1106,8 +1106,14 @@ async fn can_publish_directory_check(
 fn parse_initial_state(body: &Ruma<create_room::v3::Request>) -> Result<Vec<InitialEvent>> {
 	body.initial_state
 		.iter()
-		.map(|state| Ok(state.deserialize_as_unchecked::<InitialEvent>()?))
-		.filter_ok(|event| body.name.is_none() || event.event_type != StateEventType::RoomName)
+		.map(|state| {
+			state
+				.deserialize_as_unchecked()
+				.map_err(|e| err!(Request(BadJson("Invalid initial state event: {e}"))))
+		})
+		.filter_ok(|event: &InitialEvent| {
+			body.name.is_none() || event.event_type != StateEventType::RoomName
+		})
 		.filter_ok(|event| body.topic.is_none() || event.event_type != StateEventType::RoomTopic)
 		.collect::<Result<Vec<_>>>()
 }
@@ -1120,13 +1126,16 @@ fn check_initial_member_content(services: &Services, initial_events: &[InitialEv
 		.filter(|event| event.event_type == StateEventType::RoomMember)
 		.filter(|event| !is_empty_content(event))
 		.try_for_each(|event| {
+			let invalid = |e| err!(Request(BadJson("Invalid initial member event: {e}")));
+
 			// Appending parses this too, but by then the room exists.
 			event
 				.content
 				.deserialize_as_unchecked::<RoomMemberEventContent>()
-				.map_err(|e| err!(Request(BadJson("Invalid initial member event: {e}"))))?;
+				.map_err(invalid)?;
 
-			let content = event.content.deserialize()?;
+			let content = event.content.deserialize().map_err(invalid)?;
+
 			let displayname = content
 				.get("displayname")
 				.and_then(CanonicalJsonValue::as_str);
