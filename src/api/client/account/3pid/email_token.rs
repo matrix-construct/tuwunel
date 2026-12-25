@@ -1,7 +1,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use ruma::{OwnedSessionId, thirdparty::Medium};
-use tuwunel_core::{Result, err, utils::html::escape as html_escape, warn};
+use tuwunel_core::{Err, Result, err, utils::html::escape as html_escape, warn};
 use tuwunel_service::Services;
 use url::form_urlencoded;
 
@@ -71,6 +71,18 @@ pub(super) async fn send_email_token(
 		.sid
 		.parse()
 		.map_err(|_| err!("Generated an invalid session id"))
+}
+
+/// Refuses a request that needs email while none can be sent.
+///
+/// The code tells a client that this server takes no email addresses at all,
+/// where a denial would be about the one address (MSC4178).
+pub(super) fn require_email(services: &Services) -> Result {
+	if !services.sendmail.is_enabled() {
+		return Err!(Request(ThreepidMediumNotSupported("Email verification is not configured")));
+	}
+
+	Ok(())
 }
 
 fn validate_link(

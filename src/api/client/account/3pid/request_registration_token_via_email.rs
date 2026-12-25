@@ -3,7 +3,7 @@ use ruma::api::client::account::request_registration_token_via_email::{self, v3:
 use tuwunel_core::{Err, Result};
 use tuwunel_service::threepid::canonicalize_email;
 
-use super::email_token::send_email_token;
+use super::email_token::{require_email, send_email_token};
 use crate::{
 	Ruma,
 	utils::{check_email_domain, check_registration_open},
@@ -19,9 +19,7 @@ pub(crate) async fn request_registration_token_via_email_route(
 	State(services): State<crate::State>,
 	body: Ruma<request_registration_token_via_email::v3::Request>,
 ) -> Result<Response> {
-	if !services.sendmail.is_enabled() {
-		return Err!(Request(ThreepidDenied("Email verification is not configured")));
-	}
+	require_email(&services)?;
 
 	check_registration_open(&services, body.appservice_info.as_ref())?;
 

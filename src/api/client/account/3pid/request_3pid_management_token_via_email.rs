@@ -3,7 +3,7 @@ use ruma::api::client::account::request_3pid_management_token_via_email::{self, 
 use tuwunel_core::{Err, Result};
 use tuwunel_service::threepid::canonicalize_email;
 
-use super::email_token::send_email_token;
+use super::email_token::{require_email, send_email_token};
 use crate::{Ruma, utils::check_email_domain};
 
 /// # `POST /_matrix/client/v3/account/3pid/email/requestToken`
@@ -13,9 +13,7 @@ pub(crate) async fn request_3pid_management_token_via_email_route(
 	State(services): State<crate::State>,
 	body: Ruma<request_3pid_management_token_via_email::v3::Request>,
 ) -> Result<Response> {
-	if !services.sendmail.is_enabled() {
-		return Err!(Request(ThreepidDenied("Email verification is not configured")));
-	}
+	require_email(&services)?;
 
 	let email_canon = canonicalize_email(&body.email)?;
 

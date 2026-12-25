@@ -3,8 +3,9 @@ use ruma::{
 	MilliSecondsSinceUnixEpoch,
 	api::client::account::add_3pid::{self, v3::Response},
 };
-use tuwunel_core::{Err, Result, err, utils::BoolExt};
+use tuwunel_core::{Result, err, utils::BoolExt};
 
+use super::email_token::require_email;
 use crate::{ClientIp, Ruma, router::auth_uiaa, utils::check_email_domain};
 
 /// # `POST /_matrix/client/v3/account/3pid/add`
@@ -19,9 +20,7 @@ pub(crate) async fn add_3pid_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<add_3pid::v3::Request>,
 ) -> Result<Response> {
-	if !services.sendmail.is_enabled() {
-		return Err!(Request(ThreepidDenied("Email verification is not configured")));
-	}
+	require_email(&services)?;
 
 	let ref sender_user = auth_uiaa(&services, &body).await?;
 
