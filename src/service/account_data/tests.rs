@@ -300,6 +300,52 @@ async fn tag_write_after_deletion_starts_empty() -> Result {
 	Ok(())
 }
 
+/// A tag counts as placed whatever its value holds.
+///
+/// A server notices room is known by its tag, so a damaged value must not make
+/// it an ordinary room, and a damaged set must not read as an empty one.
+#[tokio::test]
+async fn a_damaged_tag_still_counts_as_placed() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let user_id = user_id!("@noticed:localhost");
+	let room_id = room_id!("!notices:localhost");
+	let tag = &TagName::ServerNotice;
+
+	let placed = account_data
+		.has_room_tag(user_id, room_id, tag)
+		.await?;
+
+	assert!(!placed, "a room without tags has one");
+
+	for (content, placed) in [
+		(json!({ "tags": { "m.server_notice": {} } }), Some(true)),
+		(json!({ "tags": { "m.server_notice": { "order": [] } } }), Some(true)),
+		(json!({ "tags": { "u.other": {} } }), Some(false)),
+		(json!({}), Some(false)),
+		(json!({ "tags": null }), Some(false)),
+		(json!({ "tags": 5 }), None),
+	] {
+		let event = json!({ "type": "m.tag", "content": content });
+
+		account_data
+			.update(Some(room_id), user_id, RoomAccountDataEventType::Tag, &event)
+			.await?;
+
+		let found = account_data
+			.has_room_tag(user_id, room_id, tag)
+			.await
+			.ok();
+
+		assert_eq!(found, placed, "{content}");
+	}
+
+	Ok(())
+}
+
 /// Tag writes change only the named tag and keep fields the server does not model.
 ///
 /// The stored event is edited as JSON, so another tag's extra metadata and a

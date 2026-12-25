@@ -90,6 +90,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	tagged(&ordinary, &owner, &bridged, &room).await?;
 	tagged(&appservice, &bridged, &owner, &room).await?;
+	tag_keeps_its_fields(&ordinary, &owner, &room).await?;
+	an_unreadable_tag_hides_no_other(&ordinary, &owner, &room).await?;
 	bounds_tag_names(&ordinary, &owner, &room).await
 }
 
@@ -303,6 +305,84 @@ async fn tagged(client: &Client<'_>, own: &UserId, other: &UserId, room: &RoomId
 	assert!(!mine.contains_key(&TagName::from("u.work")), "{own} still has {mine:?}");
 
 	Ok(())
+}
+
+// The specification calls a tag's value extra data, of which the order is one example.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn tag_keeps_its_fields(client: &Client<'_>, user: &UserId, room: &RoomId) -> Result {
+	let info = json!({ "order": 0.5, "org.example.color": "blue", "org.example.shape": null });
+	let url = tag_url(client, user, room, "u.colored");
+	let reply = client.request(Method::PUT, &url, &info).await?;
+
+	answered(reply, StatusCode::OK).await?;
+
+	assert_eq!(listed_tags(client, user, room).await?["u.colored"], info);
+
+	let reply = client
+		.request(Method::GET, &client.url("sync?timeout=0"), &json!({}))
+		.await?;
+
+	let sync: Value = serde_json::from_str(&answered(reply, StatusCode::OK).await?)?;
+	let events = &sync["rooms"]["join"][room.as_str()]["account_data"]["events"];
+	let synced = events
+		.as_array()
+		.into_iter()
+		.flatten()
+		.find(|event| event["type"] == "m.tag")
+		.map(|event| &event["content"]["tags"]["u.colored"]);
+
+	assert_eq!(synced, Some(&info), "{events}");
+
+	let reply = client
+		.request(Method::DELETE, &url, &json!({}))
+		.await?;
+
+	answered(reply, StatusCode::OK).await?;
+
+	Ok(())
+}
+
+// A client can store the whole event through its account data, unreadable tags included.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn an_unreadable_tag_hides_no_other(
+	client: &Client<'_>,
+	user: &UserId,
+	room: &RoomId,
+) -> Result {
+	let kind = RoomAccountDataEventType::Tag;
+	let kept = json!({ "order": 0.25 });
+	let stored = |tags: Value| json!({ "type": kind, "content": { "tags": tags } });
+	let data = &client.services.account_data;
+
+	let mixed = stored(json!({ "u.broken": { "order": [] }, "u.kept": kept, "u.text": "x" }));
+
+	data.update(Some(room), user, kind.clone(), &mixed)
+		.await?;
+
+	assert_eq!(listed_tags(client, user, room).await?, json!({ "u.kept": kept }));
+
+	let none = stored(json!({}));
+
+	data.update(Some(room), user, kind.clone(), &none)
+		.await?;
+
+	assert_eq!(listed_tags(client, user, room).await?, json!({}));
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn listed_tags(client: &Client<'_>, user: &UserId, room: &RoomId) -> Result<Value> {
+	let url = tag_url(client, user, room, "");
+	let reply = client
+		.request(Method::GET, &url, &json!({}))
+		.await?;
+
+	let body = answered(reply, StatusCode::OK).await?;
+	let listed: Value = serde_json::from_str(&body)?;
+	let tags = listed["tags"].clone();
+
+	Ok(tags)
 }
 
 /// A tag name takes 255 bytes and no more, however few characters it has.

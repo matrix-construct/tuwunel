@@ -1,9 +1,9 @@
-use futures::{TryFutureExt, future::ready};
+use futures::TryFutureExt;
 use ruma::{
 	RoomId, UserId,
 	events::{StateEventType, tag::TagName},
 };
-use tuwunel_core::{Result, utils::BoolExt};
+use tuwunel_core::Result;
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
@@ -47,9 +47,7 @@ pub async fn room_is_notice(
 
 	let tagged = services
 		.account_data
-		.get_room_tags(target, room_id)
-		.map_ok(|tags| tags.contains_key(&TagName::ServerNotice))
-		.or_else(|error| ready(error.is_not_found().then_ok_or(false, error)))
+		.has_room_tag(target, room_id, &TagName::ServerNotice)
 		.await?;
 
 	if !tagged {

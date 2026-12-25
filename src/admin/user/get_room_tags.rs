@@ -1,13 +1,5 @@
-use std::collections::BTreeMap;
-
-use ruma::{
-	OwnedRoomId,
-	events::{
-		RoomAccountDataEventType,
-		tag::{TagEvent, TagEventContent},
-	},
-};
-use tuwunel_core::Result;
+use ruma::OwnedRoomId;
+use tuwunel_core::{Result, utils::result::NotFound};
 
 use crate::{admin_command, utils::parse_active_local_user_id};
 
@@ -15,14 +7,13 @@ use crate::{admin_command, utils::parse_active_local_user_id};
 pub(super) async fn get_room_tags(&self, user_id: String, room_id: OwnedRoomId) -> Result {
 	let user_id = parse_active_local_user_id(self.services, &user_id).await?;
 
-	let tags_event = self
+	let tags = self
 		.services
 		.account_data
-		.get_room(&room_id, &user_id, RoomAccountDataEventType::Tag)
+		.get_room_tags(&user_id, &room_id)
 		.await
-		.unwrap_or(TagEvent {
-			content: TagEventContent { tags: BTreeMap::new() },
-		});
+		.present()?
+		.unwrap_or_default();
 
-	write!(self, "```\n{:#?}\n```", tags_event.content.tags).await
+	write!(self, "```\n{tags:#?}\n```").await
 }

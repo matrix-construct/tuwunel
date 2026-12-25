@@ -1,14 +1,9 @@
-use std::collections::BTreeMap;
-
 use axum::extract::State;
-use ruma::{
-	api::client::tag::{create_tag, delete_tag, get_tags},
-	events::{
-		RoomAccountDataEventType,
-		tag::{TagEvent, TagEventContent},
-	},
+use ruma::api::client::tag::{
+	create_tag, delete_tag,
+	get_tags::{self, v3::Response as GetResponse},
 };
-use tuwunel_core::Result;
+use tuwunel_core::{Result, utils::result::NotFound};
 
 use crate::{Ruma, RumaInline, utils::assert_account_data_owner};
 
@@ -70,7 +65,7 @@ pub(crate) async fn delete_tag_route(
 pub(crate) async fn get_tags_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_tags::v3::Request>,
-) -> Result<get_tags::v3::Response> {
+) -> Result<GetResponse> {
 	assert_account_data_owner(
 		body.sender_user(),
 		&body.user_id,
@@ -78,13 +73,12 @@ pub(crate) async fn get_tags_route(
 		"You cannot get tags of other users.",
 	)?;
 
-	let tags_event = services
+	let tags = services
 		.account_data
-		.get_room(&body.room_id, &body.user_id, RoomAccountDataEventType::Tag)
+		.get_room_tags(&body.user_id, &body.room_id)
 		.await
-		.unwrap_or(TagEvent {
-			content: TagEventContent { tags: BTreeMap::new() },
-		});
+		.present()?
+		.unwrap_or_default();
 
-	Ok(get_tags::v3::Response { tags: tags_event.content.tags })
+	Ok(GetResponse { tags })
 }
