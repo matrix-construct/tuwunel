@@ -13,10 +13,15 @@ use tuwunel_service::{Services, rooms::timeline::Collision};
 use self::{
 	client::{Client, field, register},
 	fixture::boot,
+	refused::refused,
 };
 
+#[path = "client/answered.rs"]
+mod answered;
 mod client;
 mod fixture;
+#[path = "client/refused.rs"]
+mod refused;
 
 const TOKEN: &str = "create-room-fixed-timestamp-test-access-token";
 
@@ -35,7 +40,70 @@ const FUTURE: u64 = 32_503_680_000_000;
 /// that lands on a taken ID is rehashed with a nonce instead.
 #[test]
 fn a_fixed_create_timestamp_is_honoured_and_never_reused() -> Result {
-	boot("create-room-fixed-timestamp", [], exercise)
+	boot("create-room-fixed-timestamp", ["logging.enable=false"], exercise)
+}
+
+/// A room whose own rules refuse its initial state answers
+/// `M_INVALID_ROOM_STATE`.
+///
+/// The first is the specification's example: the creator's level is below the
+/// one the request sets for the room's name.
+///
+/// Other mistakes keep their own codes: `M_INVALID_PARAM` for power levels that
+/// cannot be read and `M_TOO_LARGE` for an oversized topic. A room with nothing
+/// to refuse is made.
+#[test]
+fn an_initial_state_the_room_refuses_is_invalid() -> Result {
+	boot("create-room-invalid-state", ["logging.enable=false"], invalid_state)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn invalid_state(services: &Services, base: &str) -> Result {
+	register(services, "invalidstate", TOKEN).await?;
+
+	let client = Client { services, base, token: TOKEN };
+	let url = client.url("createRoom");
+	let create = async |body: Value| {
+		client
+			.post_url(&url, &with_version(body, "11"))
+			.await
+	};
+	let above = |event_type: &str| json!({ "events": { event_type: 101 } });
+	let topic_type = "m.room.topic";
+	let topic = json!([{ "type": topic_type, "content": { "topic": "t" } }]);
+	let bodies = [
+		json!({ "name": "n", "power_level_content_override": above("m.room.name") }),
+		json!({ "topic": "t", "power_level_content_override": above(topic_type) }),
+		json!({ "initial_state": topic, "power_level_content_override": above(topic_type) }),
+		json!({ "power_level_content_override": above("m.room.join_rules") }),
+		json!({
+			"room_alias_name": "refused",
+			"power_level_content_override": above("m.room.canonical_alias"),
+		}),
+	];
+
+	for body in bodies {
+		refused(create(body).await?, StatusCode::BAD_REQUEST, "M_INVALID_ROOM_STATE").await?;
+	}
+
+	let malformed = json!({ "power_level_content_override": { "events": 5 } });
+
+	refused(create(malformed).await?, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
+	let oversized = json!({ "topic": "t".repeat(70_000) });
+
+	refused(create(oversized).await?, StatusCode::PAYLOAD_TOO_LARGE, "M_TOO_LARGE").await?;
+
+	let accepted = create(json!({ "name": "n", "topic": "t" })).await?;
+
+	assert_eq!(accepted.status(), StatusCode::OK);
+
+	Ok(())
+}
+
+fn with_version(mut body: Value, version: &str) -> Value {
+	body["room_version"] = version.into();
+	body
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

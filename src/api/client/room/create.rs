@@ -172,7 +172,8 @@ pub(crate) async fn create_room_route(
 	if let Some(room_alias_id) = &alias {
 		apply_canonical_alias_pdu(&services, room_alias_id, sender_user, &room_id, &state_lock)
 			.boxed() // cold arm
-			.await?;
+			.await
+			.map_err(refused_state)?;
 	}
 
 	// 5. Events set by preset
@@ -185,7 +186,8 @@ pub(crate) async fn create_room_route(
 		&state_lock,
 	)
 	.boxed() // size firewall
-	.await?;
+	.await
+	.map_err(refused_state)?;
 
 	// 6. Events listed in initial_state
 	apply_initial_state_pdus(
@@ -197,12 +199,14 @@ pub(crate) async fn create_room_route(
 		&state_lock,
 	)
 	.boxed() // size firewall
-	.await?;
+	.await
+	.map_err(refused_state)?;
 
 	// 7. Events implied by name and topic
 	apply_name_and_topic_pdus(&services, &body, sender_user, &room_id, &state_lock)
 		.boxed() // size firewall
-		.await?;
+		.await
+		.map_err(refused_state)?;
 
 	drop(next_count);
 	drop(state_lock);
@@ -247,6 +251,18 @@ async fn reserve_alias(services: &Services, alias: &RoomAliasId) -> Result<Reser
 		.reserve_alias(alias)
 		.await?
 		.ok_or_else(|| err!(Request(RoomInUse("Room alias already exists."))))
+}
+
+/// Names a refusal by the new room's own rules as a mistake in the request.
+///
+/// The request asked for state its own power levels do not allow, so no other
+/// permission would help. The first power levels are refused only for what they
+/// say, which has a code of its own. Any other error is passed on.
+fn refused_state(error: Error) -> Error {
+	match error {
+		| Error::AuthCheck(_) => err!(Request(InvalidRoomState("{error}"))),
+		| error => error,
+	}
 }
 
 async fn apply_creator_join_pdu(
