@@ -67,7 +67,10 @@ a picture larger than the original is answered with the original itself rather
 than an upscale.
 
 `scale` keeps the picture's proportions; `crop` cuts it to the proportions asked
-for; under load, or for a very long picture, it can come back uncut.
+for; under load, or for a very long picture, it can come back uncut. A file that
+is not a picture gets no thumbnail, and the request is answered `400`. So is a
+video when no program is set to read it. A picture in a format Tuwunel cannot
+read, such as AVIF or SVG, is served as it is.
 
 | Option | Default | Description |
 |---|---|---|
@@ -121,8 +124,8 @@ The frame comes back at the video's full resolution; feed `{width}` and
 `{height}` to a `scale` filter if your users post video large enough for that
 to matter.
 
-A video whose frame cannot be produced is served whole, as it was before any of
-this, so a failure costs a preview and nothing else. Failures are logged with
+A video whose frame cannot be produced gets no thumbnail, and the request is
+answered `400`, so a failure costs a preview and nothing else. Failures are logged with
 the program's own standard error, which is where a misconfigured command
 reports itself.
 
@@ -131,7 +134,7 @@ reports itself.
 | `media_video_thumbnail_command` | `[]` | Argument vector of the frame-extraction program. Empty leaves videos without thumbnails. |
 | `media_video_thumbnail_timeout` | `30` | Seconds allowed per request, counted from the request rather than the spawn so a queue cannot compound the wait. On expiry the program and anything it spawned are killed. |
 | `media_video_thumbnail_concurrency` | `1` | Programs permitted to run at once. Requests past this wait for a slot. Raise it where cores are spare; a restart is required to apply a change. |
-| `media_video_thumbnail_max_size` | `128 MiB` | Largest video staged for the program. A larger one is served without a thumbnail. |
+| `media_video_thumbnail_max_size` | `128 MiB` | Largest video staged for the program. A larger one gets no thumbnail. |
 | `media_video_thumbnail_path` | `<database_path>/tmp` | Directory a video is staged in, one file per running program. |
 
 ### Bounding what a video can cost

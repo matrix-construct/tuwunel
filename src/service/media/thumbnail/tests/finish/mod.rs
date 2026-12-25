@@ -1,7 +1,7 @@
 //! What a thumbnail request is answered with once its picture is in hand.
 //!
 //! A stored size answers most requests as it is. A crop of other proportions is
-//! cut from one and not stored.
+//! cut from one and not stored, and a file that is no picture is refused.
 
 use std::{
 	io::Cursor,
@@ -15,9 +15,9 @@ use image::{
 	DynamicImage, Frame, GrayImage, ImageFormat, ImageReader, Luma, Rgb, RgbImage, RgbaImage,
 	codecs::gif::GifEncoder, load_from_memory,
 };
-use ruma::{Mxc, media::Method};
+use ruma::{Mxc, api::error::ErrorKind, media::Method};
 use tokio::time::timeout;
-use tuwunel_core::{Error, Result, config::Figment};
+use tuwunel_core::{Error, Result, config::Figment, http::StatusCode};
 
 use super::{
 	super::{
@@ -35,6 +35,13 @@ use crate::{
 const WIDE: (u32, u32) = (1000, 500);
 
 const PNG: &str = "image/png";
+
+// The stand-in for a video program gives this frame, 1000 by 800 pixels.
+#[cfg(unix)]
+const FRAME: &str =
+	concat!(env!("CARGO_MANIFEST_DIR"), "/../main/tests/media/fixtures/still_1000x800.png");
+
+const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
 /// Each method is honoured at every size, and only the buckets are stored.
 ///
@@ -236,6 +243,106 @@ async fn what_cannot_be_cut_is_served_whole() -> Result {
 	assert_eq!(moving.content_type.as_deref(), Some("image/gif"));
 	assert_eq!(dimensions(&moving.content), (480, 240));
 	assert_eq!(broken.content, truncated);
+
+	Ok(())
+}
+
+/// A file that is no picture has no thumbnail, at any size.
+///
+/// A type naming a picture is taken at its word, since a client may show a
+/// format this server cannot read, and a readable picture needs no such type.
+#[tokio::test]
+async fn only_a_picture_has_a_thumbnail() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let wide = blank(WIDE);
+	let truncated = &wide[..60];
+
+	store(services, "text", "text/plain", b"text").await?;
+	store(services, "video", "video/mp4", b"video").await?;
+	store(services, "unknown", "application/octet-stream", b"\x00\x01").await?;
+	store(services, "svg", "image/svg+xml", SVG).await?;
+	store(services, "truncated", PNG, truncated).await?;
+	store(services, "mistyped", "text/plain", &wide).await?;
+
+	services
+		.media
+		.upload_thumbnail(&mxc(services, "row"), None, Some("text/plain"), &crop(96, 96), b"text")
+		.await?;
+
+	for asked in [crop(96, 96), scale(1600, 1200)] {
+		for media_id in ["text", "video", "unknown"] {
+			unsupported(services, media_id, &asked).await;
+		}
+
+		for (media_id, content) in [("svg", SVG), ("truncated", truncated)] {
+			let media = thumbnail(services, media_id, &asked).await?;
+
+			assert_eq!(media.content, content, "{media_id} {asked:?}");
+		}
+	}
+
+	unsupported(services, "row", &crop(96, 96)).await;
+
+	let small = thumbnail(services, "mistyped", &crop(96, 96)).await?;
+	let original = thumbnail(services, "mistyped", &scale(1600, 1200)).await?;
+
+	assert_eq!(dimensions(&small.content), (96, 96));
+	assert_eq!(original.content, wide);
+
+	Ok(())
+}
+
+async fn unsupported(services: &Services, media_id: &str, dim: &Dim) {
+	let error = services
+		.media
+		.get_thumbnail(&mxc(services, media_id), dim, Animate::Never, None)
+		.await
+		.expect_err("no thumbnail is made");
+
+	assert_eq!(error.status_code(), StatusCode::BAD_REQUEST, "{media_id} {dim:?}: {error}");
+	assert_eq!(error.kind(), ErrorKind::Unknown, "{media_id} {dim:?}: {error}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_is_answered_with_its_frame() -> Result {
+	let config = Figment::new().merge(("media.video_thumbnail.command", ["cat", FRAME]));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	store(services, "clip", "video/mp4", b"video").await?;
+
+	let media = thumbnail(services, "clip", &scale(1600, 1200)).await?;
+
+	assert_eq!(media.content_type.as_deref(), Some(PNG));
+	assert_eq!(dimensions(&media.content), (800, 640));
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_broken_animation_has_no_still() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let header = b"GIF89a\x01\x00\x01\x00\x00\x00\x00";
+	let frame = b"\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x00";
+	let animation = [header.as_slice(), frame, frame, b"\x3B"].concat();
+
+	store(services, "broken", "image/gif", &animation).await?;
+
+	for asked in [scale(96, 96), scale(1600, 1200)] {
+		unsupported(services, "broken", &asked).await;
+	}
 
 	Ok(())
 }

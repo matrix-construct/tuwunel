@@ -6,14 +6,17 @@ use bytes::Bytes;
 use futures::{StreamExt, pin_mut};
 use ruma::{Mxc, UserId, http_headers::ContentDisposition};
 use tuwunel_core::{
-	Err, Result, boxed, err, implement,
+	Err, Error, Result, boxed, err, implement,
 	utils::{result::LogDebugErr, stream::IterStream},
 };
 
-#[cfg(feature = "media_thumbnail")]
-use super::generate::picture_dim;
 #[cfg(all(test, feature = "media_thumbnail"))]
 use super::tests::source_fetched;
+#[cfg(feature = "media_thumbnail")]
+use super::{
+	super::video::is_video,
+	generate::{picture_dim, undecoded},
+};
 use super::{
 	super::{Media, data::Metadata},
 	Animate, Dim,
@@ -116,6 +119,16 @@ impl super::super::Service {
 			| Err(error) => return Err(error),
 		};
 
+		// the frame standing in for a video is made from the file, once stored
+		#[cfg(feature = "media_thumbnail")]
+		if normalized.is_original()
+			&& fetched.animates.is_some()
+			&& is_video(fetched.media.content_type.as_deref())
+		{
+			drop(lock);
+			return self.get_thumbnail(mxc, dim, animate, None).await;
+		}
+
 		// a peer may ignore the parameter and this answers the caller directly,
 		// so the variant is repaired before it leaves rather than one request on
 		let media = match animate.accepts_fetched(&fetched) {
@@ -147,8 +160,9 @@ impl super::super::Service {
 		animate: Animate,
 		timeout_duration: Option<Duration>,
 	) -> Result<Media> {
-		if let Ok(media) = self.get_stored_thumbnail(mxc, dim, animate).await {
-			return Ok(media);
+		match self.get_stored_thumbnail(mxc, dim, animate).await {
+			| Err(error) if error.is_not_found() => (),
+			| answer => return answer,
 		}
 
 		let Some(timeout_duration) = timeout_duration else {
@@ -257,6 +271,11 @@ async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Re
 		return self.answer_promoted(mxc, animate).await;
 	};
 
+	// a video never stands in for its thumbnail, so its largest frame does
+	if is_video(data.content_type.as_deref()) {
+		return Box::pin(self.answer_bucket(mxc, &Dim::largest(), animate)).await; // recursion cycle
+	}
+
 	let bytes = self.fetch_bytes(&data.key).await?;
 	let walk = sequence(&bytes);
 
@@ -278,15 +297,10 @@ async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Re
 			.await;
 	}
 
-	// no still can be derived from a picture that will not decode, and every
-	// bucket answers that with the original rather than refusing
 	let Ok(image) = self.decode(&bytes) else {
 		let accepted = animate.accepts_fallback_walk(Some(walk.names_animation()), &bytes);
 
-		return match accepted {
-			| true => Ok(into_media(data, walk, bytes.into())),
-			| false => Err!(Request(NotFound("Media thumbnail not found."))),
-		};
+		return undecoded(accepted, || into_media(data, walk, bytes.into()));
 	};
 
 	drop((bytes, data));
@@ -471,6 +485,14 @@ pub(super) async fn get_thumbnail_saved(&self, data: Metadata) -> Result<Media> 
 	let walk = sequence(&bytes);
 
 	Ok(into_media(data, walk, bytes.into()))
+}
+
+/// The refusal of media that no thumbnail can be made of.
+///
+/// It is the request's fault and final, so neither a pending upload nor a peer
+/// is asked after it.
+pub(in super::super) fn unsupported() -> Error {
+	err!(Request(Unknown("Cannot generate thumbnails for the requested content.")))
 }
 
 /// Transfers stored metadata and content into a thumbnail response.

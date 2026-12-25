@@ -26,6 +26,7 @@ pub(super) use encode::encode_frames;
 pub(super) use finish::CUTS;
 #[cfg(all(test, feature = "media_thumbnail"))]
 pub(super) use generate::thumbnail_generate;
+pub(super) use request::unsupported;
 #[cfg(test)]
 pub(super) use sniff::animated_type;
 pub(super) use sniff::{animates, sequence};

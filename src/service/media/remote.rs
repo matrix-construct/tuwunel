@@ -4,13 +4,16 @@ mod tests;
 use std::{fmt::Debug, time::Duration};
 
 use futures::TryFutureExt;
-use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue};
+use http::{
+	StatusCode,
+	header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue},
+};
 use ruma::{
 	Mxc, MxcUri, ServerName,
 	api::{
 		OutgoingRequest,
 		client::media,
-		error::ErrorKind::{NotFound, NotYetUploaded, TooLarge, Unrecognized},
+		error::ErrorKind::{NotFound, NotYetUploaded, TooLarge, Unknown, Unrecognized},
 		federation,
 		federation::authenticated_media::{Content, FileOrLocation},
 	},
@@ -22,7 +25,11 @@ use tuwunel_core::{
 };
 use url::Url;
 
-use super::{Animate, Dim, Fetched, MAX_UPLOAD_WAIT, Media, preview::Agent, thumbnail::sequence};
+use super::{
+	Animate, Dim, Fetched, MAX_UPLOAD_WAIT, Media,
+	preview::Agent,
+	thumbnail::{sequence, unsupported},
+};
 use crate::{
 	client::read_response_capped,
 	federation::scheme::{FedAuth, FedPath},
@@ -126,7 +133,8 @@ async fn fetch_thumbnail_authenticated(
 
 	let Response { content, .. } = self
 		.federation_request(mxc, server, request)
-		.await?;
+		.await
+		.map_err(|error| handle_thumbnail_error(mxc, server, error))?;
 
 	match content {
 		| FileOrLocation::File(content) =>
@@ -152,7 +160,8 @@ async fn fetch_content_authenticated(
 
 	let Response { content, .. } = self
 		.federation_request(mxc, server, request)
-		.await?;
+		.await
+		.map_err(|error| handle_federation_error(mxc, server, error))?;
 
 	match content {
 		| FileOrLocation::File(content) => self.handle_content_file(mxc, content).await,
@@ -188,7 +197,8 @@ async fn fetch_thumbnail_unauthenticated(
 		file, content_type, content_disposition, ..
 	} = self
 		.federation_request(mxc, server, request)
-		.await?;
+		.await
+		.map_err(|error| handle_thumbnail_error(mxc, server, error))?;
 
 	let content = Content { file, content_type, content_disposition };
 
@@ -218,7 +228,8 @@ async fn fetch_content_unauthenticated(
 		file, content_type, content_disposition, ..
 	} = self
 		.federation_request(mxc, server, request)
-		.await?;
+		.await
+		.map_err(|error| handle_federation_error(mxc, server, error))?;
 
 	let content = Content { file, content_type, content_disposition };
 
@@ -421,9 +432,22 @@ where
 			.execute(server.unwrap_or(mxc.server_name), request),
 	);
 
-	fetch
-		.await
-		.map_err(|error| handle_federation_error(mxc, server, error))
+	fetch.await
+}
+
+// A peer that refuses a thumbnail answers for its media on every endpoint.
+fn handle_thumbnail_error(mxc: &Mxc<'_>, server: Option<&ServerName>, error: Error) -> Error {
+	let is_refusal = matches!(
+		&error,
+		Error::Federation(_, response)
+			if response.status_code == StatusCode::BAD_REQUEST
+				&& response.error_kind() == Some(&Unknown)
+	);
+
+	match is_refusal {
+		| true => unsupported(),
+		| false => handle_federation_error(mxc, server, error),
+	}
 }
 
 // Handles and adjusts the error for the caller to determine if they should

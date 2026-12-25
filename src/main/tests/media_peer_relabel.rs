@@ -43,13 +43,16 @@ use tuwunel_service::{
 };
 
 use self::{
+	config::amend,
 	finish_stub::finish,
 	maintain::maintain,
 	refusals::{RESPONSE_LIMIT, answer as refusal, exercise as exercise_refusals},
 	stub::{Stub, serve, server_name},
-	thumbnails::{answer as thumbnail, exercise as exercise_thumbnails},
+	thumbnails::{EXTRACTOR, answer as thumbnail, exercise as exercise_thumbnails},
 };
 
+#[path = "fixture/config.rs"]
+mod config;
 #[path = "fixture/finish_stub.rs"]
 mod finish_stub;
 #[path = "fixture/maintain.rs"]
@@ -177,6 +180,7 @@ fn a_peers_mislabelled_thumbnail_is_cached_under_its_container() -> Result {
 		"federation.loopback=true",
 		"logging.filter=\"error\"",
 		"media.request_legacy=true",
+		EXTRACTOR,
 		&limit,
 	]);
 

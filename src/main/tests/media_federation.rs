@@ -23,13 +23,13 @@ mod media;
 // test module, so the wrapper is load-bearing rather than ceremony
 #[cfg(test)]
 mod tests {
-	use std::{fmt::Display, net::SocketAddr, path::PathBuf, time::Duration};
+	use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 	use futures::{StreamExt, TryStreamExt};
 	use insta::{assert_snapshot, with_settings};
 	use tuwunel::Args;
 	use tuwunel_core::{
-		Err, Result,
+		Err, Error, Result,
 		http::StatusCode,
 		ruma::{
 			Mxc, ServerName, UInt,
@@ -312,16 +312,22 @@ mod tests {
 		})
 	}
 
-	/// An answer standing for a request that never produced one.
+	/// A refusal, or an answer standing for a request that never produced one.
 	///
-	/// The status is zero because no response carried a status, which keeps it
-	/// distinct from every real one rather than borrowing a plausible code.
-	fn failed(reason: impl Display) -> Answer {
+	/// The status is zero when no response carried one, which keeps it distinct
+	/// from every real one rather than borrowing a plausible code. A refusal's
+	/// text names the port served on, so only its status is kept.
+	fn failed(error: Error) -> Answer {
+		let (status, body) = match error {
+			| Error::Federation(_, refusal) => (refusal.status_code.as_u16(), "-".to_owned()),
+			| error => (0, format!("failed: {error}")),
+		};
+
 		Answer {
-			status: 0,
+			status,
 			content_type: None,
 			disposition: None,
-			body: format!("failed: {reason}"),
+			body,
 		}
 	}
 }

@@ -5,7 +5,9 @@
 //! cost together is bounded here.
 
 use ruma::media::Method;
-use tuwunel_core::{Result, boxed, defer, implement};
+use tuwunel_core::{
+	Result, boxed, defer, implement, utils::content_disposition::content_type_class_is,
+};
 
 #[cfg(test)]
 use super::tests::cut_control;
@@ -13,6 +15,7 @@ use super::{
 	super::Media,
 	Dim,
 	generate::{decode_within, encode_png, header_dim, still, thumbnail_generate},
+	request::unsupported,
 	sniff::animates,
 };
 
@@ -30,21 +33,29 @@ pub(in super::super) const CUTS: usize = 4;
 /// own holds for a cut as well.
 const CUT_PIXELS: u64 = 8 * 800 * 600;
 
-/// Cuts a picture to the proportions a crop asks for.
+/// Refuses what is no picture, and cuts a picture to the proportions a crop
+/// asks for.
 ///
-/// Every thumbnail leaves through here. A picture that needs no cut, does not
-/// decode or holds too many pixels is handed back as it is. So is one that finds
-/// every cut taken, since a request never waits for one.
+/// Every thumbnail leaves through here, so a file that is no picture is
+/// refused whether it was uploaded here, sent by a peer or stored by an
+/// earlier version. A picture that needs no cut, does not decode or holds too
+/// many pixels is handed back as it is. So is one that finds every cut taken,
+/// since a request never waits for one.
 #[implement(super::super::Service)]
 #[boxed] // size firewall
 #[tracing::instrument(name = "finish", level = "debug", skip(self, media))]
 pub(super) async fn finish<'a>(&'a self, dim: &'a Dim, media: Media) -> Result<Media> {
 	let max_pixels = self.services.config.media.thumbnail.max_pixels;
 	let budget = CUT_PIXELS.min(max_pixels);
-	let size = dim
-		.crop()
+	let is_declared = declares_picture(&media);
+	let needs_size = !is_declared || dim.crop();
+	let size = needs_size
 		.then(|| header_dim(&media.content))
 		.flatten();
+
+	if !is_declared && size.is_none() {
+		return Err(unsupported());
+	}
 
 	if !size.is_some_and(|size| wants_cut(dim, &size, budget, &media.content)) {
 		return Ok(media);
@@ -86,6 +97,17 @@ pub(super) async fn finish<'a>(&'a self, dim: &'a Dim, media: Media) -> Result<M
 	defer! {{ abort.abort(); }}
 
 	task.await.map_err(Into::into)
+}
+
+/// Whether the type this media was declared under names a picture.
+///
+/// That is enough for it to be served, since a client may show a format this
+/// server cannot read.
+fn declares_picture(media: &Media) -> bool {
+	media
+		.content_type
+		.as_deref()
+		.is_some_and(|content_type| content_type_class_is(content_type, "image"))
 }
 
 /// Whether a request is owed a cut of this picture, and one within bounds.

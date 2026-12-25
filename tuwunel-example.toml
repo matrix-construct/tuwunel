@@ -3786,7 +3786,7 @@
 # external program named in `command`, such as `ffmpeg`, which must be
 # installed where the server runs; the frame it writes is then
 # thumbnailed under the limits of `[global.media.thumbnail]`. With
-# `command` empty (the default), videos are served without a thumbnail.
+# `command` empty (the default), videos have no thumbnail.
 #
 # Tips:
 # - The published container images hold only the `tuwunel` binary and a
@@ -3812,7 +3812,7 @@
 # substitutes `{input}` with the temporary source-video path and
 # `{width}` and `{height}` with the requested dimensions. The program
 # writes one frame to standard output as PNG, JPEG, WebP, or GIF; an
-# empty list serves videos without thumbnails.
+# empty list leaves videos without thumbnails.
 #
 # reloadable: yes
 # example: [
@@ -3827,8 +3827,8 @@
 #
 # One deadline covers waiting for a slot, staging the video, and running
 # the program, preventing queueing from multiplying the timeout. Expiry
-# kills the program and anything it spawned, then serves the video
-# without a thumbnail. Extraction requires a nonempty
+# kills the program and anything it spawned, then refuses the
+# thumbnail. Extraction requires a nonempty
 # `media.video_thumbnail.command`.
 #
 # reloadable: yes
@@ -3847,7 +3847,7 @@
 
 # Limits the byte size of staged videos and extracted frames.
 #
-# Oversized videos are served without thumbnails rather than staged, and
+# Oversized videos get no thumbnail rather than being staged, and
 # oversized frames are refused rather than decoded from truncated data.
 # Accepts an integer byte count or an SI/IEC string such as "128 MiB".
 # Extraction requires a nonempty `media.video_thumbnail.command`.

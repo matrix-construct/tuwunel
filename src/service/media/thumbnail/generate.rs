@@ -18,7 +18,7 @@ use super::tests::caller_after_animation;
 use super::{
 	super::{Media, data::Metadata},
 	Animate, Dim,
-	request::into_media,
+	request::{into_media, unsupported},
 	sniff::{Sequence, sequence},
 };
 
@@ -79,16 +79,6 @@ pub(super) fn orientation(decoder: &mut impl ImageDecoder) -> Orientation {
 		.unwrap_or(Orientation::NoTransforms)
 }
 
-/// Decodes a picture that may not be served in the state it is held in.
-///
-/// Serving it is what the request forbade, so a decode that fails leaves
-/// nothing answerable and the caller has no fallback to offer.
-#[implement(super::super::Service)]
-pub(super) fn decode_still(&self, bytes: &[u8]) -> Result<DynamicImage> {
-	self.decode(bytes)
-		.map_err(|_| err!(Request(NotFound("Media thumbnail not found."))))
-}
-
 /// Re-encode a fetched picture as a still thumbnail and store it.
 ///
 /// A peer that ignores the parameter answers a cold fetch with animation, and
@@ -114,6 +104,14 @@ pub(in super::super) async fn store_still(
 
 	self.store_thumbnail(mxc, standin.as_ref().unwrap_or(dim), image)
 		.await
+}
+
+/// Decodes a picture that may not be served in the state it is held in.
+///
+/// The request forbids falling back to the original when the decode fails.
+#[implement(super::super::Service)]
+pub(super) fn decode_still(&self, bytes: &[u8]) -> Result<DynamicImage> {
+	self.decode(bytes).map_err(|_| unsupported())
 }
 
 /// Generate a thumbnail.
@@ -179,19 +177,12 @@ pub(super) async fn get_thumbnail_generate(
 			self.remember_failure(mxc);
 		}
 
-		if let Some(animated) = animated {
-			return Ok(animated);
-		}
+		let accepted =
+			animate.accepts_fallback_walk(Some(walk.names_animation()), &media.content);
 
-		// no still can be derived from a picture that will not decode, and the
-		// original answers in its place unless it is the animation the request
-		// forbade
-		let named = Some(walk.names_animation());
-
-		return match animate.accepts_fallback_walk(named, &media.content) {
-			| true => Ok(media),
-			| false => Err!(Request(NotFound("Media thumbnail not found."))),
-		};
+		return animated
+			.map(Ok)
+			.unwrap_or_else(|| undecoded(accepted, || media));
 	};
 
 	drop(frame);
@@ -240,6 +231,20 @@ fn animates_at(dim: &Dim, walk: Option<Sequence>, content: &[u8]) -> Result<bool
 
 	dim.is_passthrough(&source)
 		.map(|through| !through)
+}
+
+/// What a request is answered with when its picture will not decode.
+///
+/// The picture stands in for its own thumbnail where the request accepts it,
+/// since a client may read what this server cannot.
+pub(super) fn undecoded<Original>(accepted: bool, original: Original) -> Result<Media>
+where
+	Original: FnOnce() -> Media,
+{
+	match accepted {
+		| true => Ok(original()),
+		| false => Err(unsupported()),
+	}
 }
 
 /// Encode a still PNG thumbnail at these dimensions and store it.

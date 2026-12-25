@@ -102,21 +102,20 @@ pub(super) async fn video_frame(
 ) -> Option<Vec<u8>> {
 	let config = &self.services.config;
 
-	let is_video = media
-		.content_type
-		.as_deref()
-		.is_some_and(|content_type| content_type.starts_with(VIDEO));
-
 	let workable = !config.media.video_thumbnail.command.is_empty()
 		&& media.content.len() <= config.media.video_thumbnail.max_size
 		&& !self.failed_recently(mxc);
 
-	is_video
+	is_video(media.content_type.as_deref())
 		.and_is(workable)
 		.then_async(|| self.extract_frame(mxc, dim, &media.content))
 		.await?
 		.inspect_err(|e| debug_warn!(%e, "Failed to extract a video frame."))
 		.ok()
+}
+
+pub(super) fn is_video(content_type: Option<&str>) -> bool {
+	content_type.is_some_and(|content_type| content_type.starts_with(VIDEO))
 }
 
 /// Whether this video failed within the cooldown, where trying again would
