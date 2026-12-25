@@ -14,6 +14,8 @@ use tuwunel_service::{
 	users::{NewDevice, PASSWORD_SENTINEL},
 };
 
+#[cfg(feature = "oidc")]
+use self::uiaa_signing::approval::exercise as exercise_approval;
 use self::{
 	Link::{Missing, Pending, Resolved, Unreadable},
 	fixture::boot,
@@ -95,6 +97,32 @@ fn uiaa_sso_binds_a_linked_provider() -> Result {
 	.collect();
 
 	boot("uiaa-linked-provider", options.iter().map(String::as_str), exercise_linked)
+}
+
+/// The approval of a key reset counts for the key upload alone.
+///
+/// Other endpoints refuse both the stage the client sends and the one the
+/// single sign-on callback completes. Once the approval has run out, the upload
+/// asks for authentication again.
+#[cfg(feature = "oidc")]
+#[test]
+fn uiaa_key_reset_approval_passes_the_upload_alone() -> Result {
+	let options = [
+		"logging.global_default=false",
+		"well_known.client=\"https://localhost\"",
+		"authentication.oidc.native_auth=true",
+	];
+
+	let email =
+		["smtp.connection_uri=\"smtp://127.0.0.1:1\"", "smtp.sender=\"server@localhost\""];
+
+	let options = options.into_iter().chain(
+		email
+			.into_iter()
+			.filter(|_| cfg!(feature = "email")),
+	);
+
+	boot("uiaa-key-reset-approval", options, exercise_approval)
 }
 
 fn exercise_server(ldap_enabled: bool) -> Result {

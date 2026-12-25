@@ -1,3 +1,6 @@
+#[cfg(feature = "oidc")]
+pub(super) mod approval;
+
 use std::any::TypeId;
 
 use reqwest::{Response, StatusCode};

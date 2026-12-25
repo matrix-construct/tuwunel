@@ -179,6 +179,11 @@ async fn try_auth_inner(&self, request: Request<'_>) -> Result<(bool, UiaaInfo)>
 		uiaainfo.session = Some(utils::random_string(SESSION_ID_LENGTH));
 	}
 
+	// `m.oauth` counts for the key upload alone, and an approved one never gets here.
+	uiaainfo
+		.completed
+		.retain(|stage| *stage != AuthType::OAuth);
+
 	match auth {
 		// Find out what the user completed
 		| AuthData::Password(password) => {
@@ -218,26 +223,12 @@ async fn try_auth_inner(&self, request: Request<'_>) -> Result<(bool, UiaaInfo)>
 			// web handler (e.g. the SSO callback) is what records completion.
 		},
 		| AuthData::OAuth(_) => {
-			// MSC4312: OAuth cross-signing reset uses SSO re-authentication.
-			// If a bypass was granted via SSO re-auth, mark OAuth as completed.
-			if !uiaainfo.completed.contains(&AuthType::OAuth) {
-				if self
-					.services
-					.users
-					.can_replace_cross_signing_keys(user_id)
-					.await
-				{
-					uiaainfo.completed.push(AuthType::OAuth);
-				} else {
-					uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-						kind: ErrorKind::forbidden(),
-						message: "OAuth cross-signing reset not approved for this session."
-							.to_owned(),
-					}));
+			uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
+				kind: ErrorKind::forbidden(),
+				message: "OAuth cross-signing reset not approved for this session.".to_owned(),
+			}));
 
-					return Ok((false, uiaainfo));
-				}
-			}
+			return Ok((false, uiaainfo));
 		},
 		| AuthData::Dummy(_) => {
 			uiaainfo.completed.push(AuthType::Dummy);
