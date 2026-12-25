@@ -2,6 +2,7 @@
 
 mod bulk_delete;
 mod pending;
+mod types;
 
 use ruma::media::Method;
 

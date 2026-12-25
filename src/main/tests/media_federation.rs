@@ -29,7 +29,7 @@ mod tests {
 	use insta::{assert_snapshot, with_settings};
 	use tuwunel::Args;
 	use tuwunel_core::{
-		Result,
+		Err, Result,
 		http::StatusCode,
 		ruma::{
 			Mxc, ServerName, UInt,
@@ -51,7 +51,7 @@ mod tests {
 	use super::{
 		client::register,
 		fixture::{DatabasePath, boot_with},
-		media::{Answer, Ask, CORPUS, Source, asks, describe, row, thumbnail, upload},
+		media::{Answer, Ask, CORPUS, Source, asks, describe, header, row, thumbnail, upload},
 	};
 
 	const TOKEN: &str = "media-federation-harness-access-token";
@@ -61,6 +61,8 @@ mod tests {
 	const PRIVATE_KEY: &str = "../../nix/pkgs/complement/private_key.key";
 
 	const TIMEOUT: Duration = Duration::from_secs(10);
+
+	const PLAIN_FILE: &str = "application/octet-stream";
 
 	/// Sweeps the corpus over the federation and client thumbnail endpoints.
 	///
@@ -91,6 +93,7 @@ mod tests {
 			let report = sweep(services, base).await?;
 
 			pending_media_is_not_yet_uploaded(services).await?;
+			untyped_media_is_a_plain_file(services, base).await?;
 
 			Ok(report)
 		};
@@ -238,6 +241,50 @@ mod tests {
 			assert_eq!(error.kind(), ErrorKind::NotYetUploaded, "{error}");
 			assert_eq!(error.status_code(), status, "{error}");
 		}
+
+		Ok(())
+	}
+
+	/// Media uploaded without a type is served as a plain file.
+	///
+	/// A peer reads the type in a part of the body and a client in a header, and
+	/// each is written by a handler of its own.
+	#[tracing::instrument(level = "debug", skip_all)]
+	async fn untyped_media_is_a_plain_file(services: &Services, base: &str) -> Result {
+		let dest = services.globals.server_name();
+		let media_id = "uploadedwithoutatype000000000000";
+		let mxc = Mxc { server_name: dest, media_id };
+
+		services
+			.media
+			.create(&mxc, None, None, Some(""), b"untyped")
+			.await?;
+
+		let request = DownloadRequest {
+			media_id: media_id.into(),
+			timeout_ms: TIMEOUT,
+		};
+
+		let answer = services.federation.execute(dest, request).await?;
+
+		let FileOrLocation::File(content) = answer.content else {
+			return Err!("the peer was sent elsewhere");
+		};
+
+		assert_eq!(content.content_type.as_deref(), Some(PLAIN_FILE));
+
+		let url = format!("{base}/_matrix/client/v1/media/download/{dest}/{media_id}");
+		let answer = services
+			.client
+			.clients
+			.default
+			.get(url)
+			.bearer_auth(TOKEN)
+			.send()
+			.await?
+			.error_for_status()?;
+
+		assert_eq!(header(&answer, "content-type"), Some(PLAIN_FILE));
 
 		Ok(())
 	}

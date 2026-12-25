@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::{fmt::Debug, time::Duration};
 
 use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue};
@@ -297,11 +300,17 @@ async fn handle_location(&self, mxc: &Mxc<'_>, location: &str) -> Result<Fetched
 /// filed with.
 ///
 /// The type reported is the one the peer declared, where the row it was filed
-/// under carries whatever its own container named instead.
+/// under carries whatever its own container named instead. An empty type declares
+/// nothing.
 fn fetched_media(content: Content, content_disposition: ContentDisposition) -> Media {
+	let content_type = content
+		.content_type
+		.map(Into::into)
+		.filter(|content_type: &String| !content_type.is_empty());
+
 	Media {
 		content: content.file,
-		content_type: content.content_type.map(Into::into),
+		content_type,
 		content_disposition: Some(content_disposition),
 	}
 }
@@ -345,6 +354,7 @@ pub(super) async fn location_request(
 		.get(CONTENT_TYPE)
 		.map(HeaderValue::to_str)
 		.and_then(Result::ok)
+		.filter(|content_type| !content_type.is_empty())
 		.map(str::to_owned);
 
 	let content_disposition = response

@@ -8,7 +8,7 @@ use serde::Serialize;
 use tuwunel_core::{
 	Err, Result, at, debug, debug_info, err,
 	utils::{
-		ReadyExt, str_from_bytes,
+		BoolExt, ReadyExt, str_from_bytes,
 		stream::{TryExpect, TryIgnore},
 		string_from_bytes,
 		time::now_millis,
@@ -341,16 +341,14 @@ impl Data {
 
 			let content_type = parts
 				.next()
-				.map(string_from_bytes)
+				.and_then(key_text)
 				.transpose()
 				.map_err(|e| err!(Database(error!(?mxc, "Content-type is invalid: {e}"))))?;
 
 			let content_disposition = parts
 				.next()
-				.map(Some)
+				.map(key_text)
 				.ok_or_else(|| err!(Database(error!(?mxc, "Media ID in db is invalid."))))?
-				.filter(|bytes| !bytes.is_empty())
-				.map(string_from_bytes)
 				.transpose()
 				.map_err(|e| err!(Database(error!(?mxc, "Content-disposition is invalid: {e}"))))?
 				.as_deref()
@@ -447,6 +445,15 @@ pub(super) fn key_mxc(key: &[u8]) -> &[u8] {
 /// disposition before it, so splitting from the right yields the two the
 /// caller wants without walking the mxc and dimensions ahead of them.
 fn key_parts(key: &[u8]) -> impl Iterator<Item = &[u8]> { key.rsplit(|&b| b == 0xFF) }
+
+/// The text of a key's component, or none where the component is empty.
+///
+/// A row stored without a type or a disposition leaves its component empty.
+fn key_text(part: &[u8]) -> Option<Result<String>> {
+	part.is_empty()
+		.is_false()
+		.then(|| string_from_bytes(part))
+}
 
 fn key_content_type(key: &[u8]) -> Option<&str> {
 	key_parts(key)
