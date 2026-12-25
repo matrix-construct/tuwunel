@@ -23,31 +23,39 @@ all of these features, as well as the storage backends that back them.
 
 ### Refusing uploads when storage is short of space
 
-Media is what fills a disk, and by default it is stored beside the database,
-which cannot be written once the disk is full. So an upload is refused while
-the filesystem of any [local storage provider](media/storage.md) it would be
-written to has less space available than `media_upload_min_free_space`. The
-space counted is what an unprivileged process may still write, which leaves
-out the blocks a filesystem reserves for privileged ones; on Unix, per-user
-quotas are not counted. The size of the upload itself is not counted either:
-an upload is taken whenever the space available is at least the option's
-value, so keep it well above `max_request_size`.
+Media is what fills a disk. By default it is stored beside the database, and
+the database cannot be written once the disk is full. So Tuwunel refuses
+uploads while the filesystem of any [local storage provider](media/storage.md)
+they would be written to has less space available than
+`media_upload_min_free_space`.
+
+Available space means what an unprivileged process can still write. It leaves
+out the blocks a filesystem reserves for privileged processes. On Unix,
+per-user quotas are not counted. The size of the upload is not counted either.
+An upload is accepted whenever the available space is at least the option's
+value, so keep that value well above `max_request_size`.
 
 A refused upload is answered `403` with `M_RESOURCE_LIMIT_EXCEEDED` before
-anything is written, and the server logs a warning naming the storage path
-and the space left on it. Its `admin_contact` is the server's support address:
-`support_page` if set, otherwise the email address or Matrix ID of the first
-support contact. With none configured it is empty.
+anything is written. The server logs a warning that names the storage path and
+the space left on it.
 
-Nothing else is refused. Messages are sent and read as before, and existing
-media is served. Media fetched from other servers is served too, but not kept
-until the space is back, except what is downloaded through the
-[legacy endpoints](#legacy-media-endpoints). URL previews and thumbnails made
-here are still stored. Uploads resume as soon as the space is back, with nothing
-restarted. A storage provider that is not a directory is never the reason for
-a refusal, and neither is a filesystem whose available space cannot be read,
-though the server logs a warning when it cannot read one. Set the option to `0` to turn the check off, for instance on a network mount
-that reports no free space.
+The error's `admin_contact` field holds your server's support address. That is
+`support_page` from `[global.well_known]` if you set it. Otherwise it is a
+`mailto:` link to the first support contact's email address, or a `matrix.to`
+link to their Matrix ID. With no contact configured, the field is empty.
+
+Only uploads are refused. Messages are sent and read as before, and existing
+media is served. URL previews and thumbnails made here are still stored.
+
+Media from other servers is still served, but it is not kept until the space is
+back. The exception is whole files downloaded through the [legacy download
+endpoints](#legacy-media-endpoints), which are stored.
+
+Uploads resume as soon as the space is back. You do not need to restart
+anything. A storage provider that is not a directory never causes a refusal.
+Neither does a filesystem whose available space cannot be read, though the
+server logs a warning about it. Set the option to `0` to turn the check off,
+for instance on a network mount that reports no free space.
 
 ## Legacy media endpoints
 
@@ -62,39 +70,45 @@ use them.
 
 ## Thumbnails
 
-Thumbnails are generated on demand from the original and cached. A request for
-a picture larger than the original is answered with the original itself rather
-than an upscale.
+Tuwunel makes a thumbnail from the original when one is first requested, then
+caches it. It does not enlarge pictures. A request for a picture larger than
+the original is answered with the original.
 
-`scale` keeps the picture's proportions; `crop` cuts it to the proportions asked
-for; under load, or for a very long picture, it can come back uncut. A file that
-is not a picture gets no thumbnail, and the request is answered `400`. So is a
-video when no program is set to read it. A picture in a format Tuwunel cannot
+A request names a size and a method. `scale` keeps the picture's proportions.
+`crop` cuts the picture to the proportions of the requested size. A crop can
+come back uncut when the server is busy, when the picture is very long, or when
+it is animated.
+
+A file that is not a picture gets no thumbnail, and the request is answered
+`400`. A video is answered the same way when no program is set to read it (see
+[Video thumbnails](#video-thumbnails)). A picture in a format Tuwunel cannot
 read, such as AVIF or SVG, is served as it is.
 
 | Option | Default | Description |
 |---|---|---|
-| `media_thumbnail_max_pixels` | `50000000` | Largest picture the thumbnailer will decode, in pixels. A thumbnail request for anything larger is answered `413`. Applies to uploaded pictures and to frames extracted from video. |
+| `media_thumbnail_max_pixels` | `50000000` | Largest picture the thumbnailer will decode, in pixels. Applies to uploaded pictures and to frames extracted from video. When a thumbnail needs a larger one decoded, the request is answered `413`, or `502` for another server's media. |
 | `media_thumbnail_animated` | `true` | Whether an animated thumbnail is generated for a picture that carries a frame sequence. Disabled, none is generated; a source served whole in a thumbnail's place, one cached while it was on, or a peer's own answer can still animate. |
 | `media_thumbnail_max_frames` | `50` | Frames an animated thumbnail carries at most. A longer source is truncated and loops short rather than being refused one. |
 | `media_thumbnail_animated_concurrency` | `4` | Source jobs admitted for animated thumbnail generation. A job waits for a slot before reading the complete source. On a live request, it remains occupied through source I/O, animated storage, and subsequent still or video work until generation returns. A running blocking worker retains it after request cancellation. Static images and videos enter the same limit because their bytes determine whether animation work is needed. A restart is required to apply a change. |
 
-A still thumbnail is a PNG, and is served as `image/png` under the filename
-`thumbnail.png` rather than the content type or name of the file it came from.
-A request that permits animation, against a picture that carries a frame
-sequence, is answered with a GIF instead, served as `image/gif` under
-`thumbnail.gif`. Thumbnails already cached before this was true keep the
-labelling they were stored with; only newly generated ones are relabelled.
+A still thumbnail is a PNG, served as `image/png` under the filename
+`thumbnail.png`, whatever the type and name of the original. If the request
+permits animation and the picture has a frame sequence, the answer is a GIF,
+served as `image/gif` under `thumbnail.gif`. Thumbnails cached by an earlier
+version keep the type and filename they were stored with. Only newly generated
+ones get these names.
 
 ## Video thumbnails
 
-Image thumbnails need no further configuration. Video thumbnails do: tuwunel
-decodes no video itself, so an external program supplies the still frame it
-thumbnails. Clients that upload a video without a thumbnail of their own
-otherwise leave nothing to preview.
+Image thumbnails need no setup. Video thumbnails do, because Tuwunel decodes no
+video itself. An external program supplies a still frame, and Tuwunel makes the
+thumbnail from it. Without one, a video that a client uploads without its own
+thumbnail has no preview.
 
-Point `media_video_thumbnail_command` at a program that reads a video and
-writes one frame to standard output. With ffmpeg installed:
+In the `[global]` section of your configuration file, set
+`media_video_thumbnail_command` to a program that reads a video and writes one
+frame to standard output. The program must be installed where Tuwunel runs.
+With ffmpeg:
 
 ```toml
 media_video_thumbnail_command = [
@@ -106,9 +120,9 @@ media_video_thumbnail_command = [
 ]
 ```
 
-The list is an argument vector, not a shell line: the first entry is the
-program and the rest are its arguments, passed through without a shell. Every
-argument has these tokens substituted before each call.
+The list is an argument vector. The first entry is the program and the rest are
+its arguments, passed to it without a shell. Tuwunel replaces these tokens in
+every argument before each call.
 
 | Token | Value |
 |---|---|
@@ -116,134 +130,125 @@ argument has these tokens substituted before each call.
 | `{width}` | Requested thumbnail width. |
 | `{height}` | Requested thumbnail height. |
 
-The frame may be PNG, JPEG, WebP or GIF; tuwunel scales and crops it exactly as
-it would an uploaded picture, and caches the result, so the program runs once
-per video and size rather than once per request. The ffmpeg `thumbnail` filter
-above picks a representative frame rather than the first, which is often black.
-The frame comes back at the video's full resolution; feed `{width}` and
-`{height}` to a `scale` filter if your users post video large enough for that
-to matter.
+The frame may be PNG, JPEG, WebP or GIF. Tuwunel scales and crops it like an
+uploaded picture and caches the result, so the program runs once per video and
+size. The ffmpeg `thumbnail` filter above picks a representative frame, because
+the first frame is often black. The frame comes back at the video's full
+resolution. If your users post video large enough for that to matter, pass
+`{width}` and `{height}` to a `scale` filter.
 
-A video whose frame cannot be produced gets no thumbnail, and the request is
-answered `400`, so a failure costs a preview and nothing else. Failures are logged with
-the program's own standard error, which is where a misconfigured command
-reports itself.
+When the program cannot produce a frame, the video gets no thumbnail and the
+request is answered `400`. Only the preview is lost.
+
+A default build does not log why. To find the cause, run your command by hand
+with the path of a video file in place of `{input}`. You can also use a
+[release-logging build](troubleshooting/debugging.md#debugtrace-log-level),
+which logs the program's standard error. If the command works by hand and you
+run Tuwunel under systemd, see [systemd](#systemd).
 
 | Option | Default | Description |
 |---|---|---|
 | `media_video_thumbnail_command` | `[]` | Argument vector of the frame-extraction program. Empty leaves videos without thumbnails. |
-| `media_video_thumbnail_timeout` | `30` | Seconds allowed per request, counted from the request rather than the spawn so a queue cannot compound the wait. On expiry the program and anything it spawned are killed. |
-| `media_video_thumbnail_concurrency` | `1` | Programs permitted to run at once. Requests past this wait for a slot. Raise it where cores are spare; a restart is required to apply a change. |
+| `media_video_thumbnail_timeout` | `30` | Seconds allowed per request. Time spent waiting for a slot counts. On expiry the program and anything it spawned are killed. |
+| `media_video_thumbnail_concurrency` | `1` | Programs permitted to run at once. Requests past this wait for a slot. Raise it where cores are spare. A restart is required to apply a change. |
 | `media_video_thumbnail_max_size` | `128 MiB` | Largest video staged for the program. A larger one gets no thumbnail. |
 | `media_video_thumbnail_path` | `<database_path>/tmp` | Directory a video is staged in, one file per running program. |
 
 ### Bounding what a video can cost
 
-Everything the program sees comes from an upload, so three limits stand between
-a crafted file and the host.
+Everything the program reads comes from an upload. Three kinds of limit protect
+the host from a crafted file.
 
-`media_video_thumbnail_max_size` decides which videos are staged at all, and
-bounds the frame read back: a program offering more is refused rather than
-truncated into a decode failure. The staged copy is written mode `0600` into
-`media_video_thumbnail_path` and removed as soon as the program exits, on the
-deadline and on a cancelled request alike. That path defaults to a `tmp`
-subdirectory of the database rather than the system temporary directory: `/tmp`
-is frequently a tmpfs, where staging a large video spends memory rather than
-disk.
+`media_video_thumbnail_max_size` sets the largest video that is copied to disk
+for the program. It also caps the frame read back, and a frame larger than that
+is refused. The copy is written with mode `0600` into
+`media_video_thumbnail_path`. It is removed as soon as the program exits, and
+also when the deadline passes or the request is cancelled. The default path is
+a `tmp` subdirectory of the database. The system `/tmp` is often held in memory
+(tmpfs), where a large video would use up RAM.
 
-`media_thumbnail_max_pixels` bounds the decode. A video's frame arrives at the
-video's own resolution, so a file declaring 100000x100000 would otherwise ask
-the thumbnailer for the memory to hold it. The dimensions are read from the
-header and checked before any decoder allocates. The default of 50 megapixels
-is about four 8K frames, budgeted at four bytes per pixel, and the budget is
-per in-flight request rather than per server, since thumbnail requests are not
-otherwise limited in number.
+`media_thumbnail_max_pixels` limits the decode. A video's frame arrives at the
+video's own resolution, so a file declaring 100000x100000 would otherwise take
+the memory to hold it. Tuwunel checks the dimensions before decoding. At four
+bytes per pixel, the default of 50 megapixels (about four 8K frames) allows
+about 200 MiB per request in progress. The number of thumbnail requests is not
+otherwise limited.
 
-The same limit applies to uploaded pictures, where the equivalent file is a
-decompression bomb, and there it is a tightening: before this existed the
-effective ceiling was the image decoder's own 512 MiB allocation default,
-around 128 megapixels. A picture past the limit gets no thumbnail; most clients
-then show the original. Raise the value if your users share pictures that large.
+The same limit covers uploaded pictures, where a small file can expand into a
+huge image (a decompression bomb). A picture past the limit gets no thumbnail,
+and most clients then show the original. Raise the value if your users share
+pictures that large.
 
 `media_video_thumbnail_timeout` and `media_video_thumbnail_concurrency` bound
-time and parallelism. On expiry the whole process group is killed, not merely
-the program tuwunel started, so a wrapper script cannot leave its own decoder
-running. The same happens when the request is cancelled or the server shuts
-down.
+time and parallelism. When the deadline passes, the whole process group is
+killed, so a wrapper script cannot leave its own decoder running. The same
+happens when the request is cancelled or the server shuts down.
 
-A video the program fails on, or whose frame the thumbnailer then refuses, is
-left alone for five minutes rather than retried on the next request. Without
-that, one upload the decoder chokes on would spend a slot on every thumbnail
-request it received, at any size, and at the default concurrency of one that is
-the slot every other video is waiting for. Only the program's own verdict
-counts: a request that gave up waiting for a slot, or that reached the front of
-the queue with too little of its deadline left to give the program a fair run,
-says nothing about the video and is not remembered. The cost is that fixing a
-misconfigured command does not take effect for already-failed videos until the
-interval passes.
+A video that the program fails on, or whose frame the thumbnailer then refuses,
+is not retried for five minutes. Otherwise one bad upload could take the only
+slot on every request for it, at any size, and hold up every other video. A
+request that gave up waiting for a slot, or had too little of its deadline left
+to run the program fairly, does not count as a failure. If you fix a
+misconfigured command, videos that already failed are retried after the five
+minutes.
 
-The decoder's memory is not tuwunel's to cap: it is a separate process. Under
-systemd it is spawned into the service's cgroup, so a `MemoryMax=` on the unit
-covers it. Note what else that covers, though: the cgroup holds tuwunel too,
-and tuwunel's own footprint is dominated by the RocksDB block cache, so a limit
-chosen for the decoder alone will be far below what the server needs and will
-get the server killed instead. Size `MemoryMax=` for the whole service, or
-leave it unset and rely on the limits above.
+Tuwunel cannot cap the decoder's memory, because the decoder is a separate
+process. Under systemd it runs in the service's cgroup, so a `MemoryMax=` on
+the unit covers it. That limit covers Tuwunel too, and Tuwunel's own memory use
+is mostly the RocksDB block cache. A limit sized for the decoder alone is far
+below what the server needs and gets the server killed. Size `MemoryMax=` for
+the whole service, or leave it unset and rely on the limits above.
 
 ### Shutdown, reload and restart
 
 A running extraction never delays a shutdown past its own deadline, and never
 outlives the server that started it.
 
-The program runs inside the request that asked for the thumbnail. On shutdown
-that request is given the `client_shutdown_timeout` grace period and is then
-dropped, which kills the program's process group, releases its slot and unlinks
-the staged video. A client that disconnects mid-request has the same effect at
-once. Nothing waits on the program itself, so the stop time is bounded by the
-grace period rather than by `media_video_thumbnail_timeout`.
+The program runs inside the request that asked for the thumbnail. On shutdown,
+that request gets the `client_shutdown_timeout` grace period and is then
+dropped. This kills the program's process group, frees its slot and deletes the
+staged video. A client that disconnects has the same effect at once. The stop
+time is therefore bounded by the grace period, whatever
+`media_video_thumbnail_timeout` is.
 
-A configuration reload does not disturb work in flight. An extraction already
-under way keeps the deadline it computed at entry and finishes under it; the
-next request reads the new values. The two concurrency settings are the
-exception, as each sizes a semaphore built at startup.
+A configuration reload does not disturb work in progress. A running extraction
+keeps the deadline it started with, and the next request reads the new values.
+The two concurrency settings are the exception and need a restart.
 
-Two cases skip the orderly path. An in-place restart replaces the running image
-without unwinding, and a `SIGKILL` gives nothing a chance to run, so either can
-leave a staged video behind. Tuwunel reclaims those at startup by sweeping its
-staging directory, which is why that directory should hold nothing else. Under
-systemd the decoder is in the unit's cgroup, so stopping the service kills it
-along with everything else in the unit.
+An in-place restart or a `SIGKILL` stops the server without any cleanup, so
+either can leave a staged video behind. Tuwunel deletes these at startup by
+sweeping its staging directory, so keep nothing else in that directory. Under
+systemd the decoder is in the unit's cgroup, and stopping the service kills it
+too.
 
 ### What the program is exposed to
 
-The video handed to the program is whatever someone uploaded, on your server or
-on any server you federate with, since a remote original cached locally is
-thumbnailed the same way. That is the point of the feature and it cannot be
-otherwise, so it is worth being precise about what does and does not stand
-behind it.
+The program reads whatever someone uploaded, on your server or on any server
+you federate with (that is, exchange messages with), because videos fetched
+from those servers are thumbnailed the same way.
 
-Nothing uploaded is ever executed. The staged file is written without an
-execute bit, given a random name and no extension, and passed to the program as
-a path argument; the program itself comes from your configuration and nowhere
-else. Renaming an executable to `.png`, or to anything, changes none of that.
-There is no shell, so no argument in the video's name or type can be
-interpreted as one.
+Nothing uploaded is ever executed. The staged file has no execute bit, a random
+name and no extension, and the program receives its path as an argument. The
+program itself comes only from your configuration. Renaming an executable to
+`.png`, or to anything else, changes none of that. There is no shell, so
+nothing in a video's name or type can be run as a command.
 
-What remains is the decoder's own parsing of hostile input, which is the same
-exposure ffmpeg carries anywhere it is pointed at untrusted media. Note that
-the `video/` check is on the content type the *uploader* declared, so it
-selects which media are worth trying, not which are safe; assume anything can
-reach the program. Tuwunel keeps it at arm's length: a separate process, so a
-crash or a corrupted heap is not in the server's address space; a deadline; a
-process group killed as a unit; one slot at a time by default; and a size limit
-before anything is staged. Under the packaged units the program also inherits
-the service sandbox, which is the substantial part of this: no capabilities,
+The remaining risk is the decoder parsing hostile input, the same risk ffmpeg
+carries anywhere it reads untrusted media. The `video/` check uses the content
+type the *uploader* declared. It selects which media are worth trying and says
+nothing about which are safe, so assume anything can reach the program.
+
+Tuwunel keeps the program at arm's length. It is a separate process, so a crash
+or a corrupted heap stays out of the server's memory. It has a deadline, its
+process group is killed as a unit, one runs at a time by default, and a size
+limit applies before anything is staged. Under the packaged units it also
+inherits the service sandbox, which does most of the work: no capabilities,
 `NoNewPrivileges=yes`, the unit's syscall allow-list, `ProtectSystem=strict`,
-`PrivateDevices=yes` and `MemoryDenyWriteExecute=yes`, that last one frustrating
-the usual step from a memory-safety bug to executing anything.
+`PrivateDevices=yes` and `MemoryDenyWriteExecute=yes`. The last one blocks the
+usual step from a memory-safety bug to running code.
 
-Choose the decoder accordingly, keep it patched, and prefer a build with only
-the demuxers you need if you have one.
+Keep your decoder patched, and if you have the choice, use a build with only
+the demuxers you need.
 
 ### systemd
 
@@ -256,7 +261,7 @@ back:
 SystemCallFilter=pipe pipe2
 ```
 
-A unit predating this, including one you have customised yourself, does not
+A unit predating this, including one you have customized yourself, does not
 carry that line, and the spawn fails with `EPERM` until it does. Add it as a
 drop-in rather than editing the unit:
 
@@ -270,24 +275,22 @@ Nothing else in the shipped hardening obstructs the program: `/usr` stays
 readable and executable under `ProtectSystem=strict`, and `PrivateDevices=yes`
 still provides the `/dev/null` the program's standard input is bound to. The
 staging directory is already writable, through `ReadWritePaths` on the Debian
-and RPM units and through `StateDirectory=` on the Arch one; point
-`media_video_thumbnail_path` somewhere else and you must grant that path
-yourself.
+and RPM units and through `StateDirectory=` on the Arch one. If you point
+`media_video_thumbnail_path` somewhere else, you must grant that path yourself.
 
 Prefer a decoder you would already trust with remote media. Nothing about the
-mechanism is specific to ffmpeg: any program that reads a video and writes one
+mechanism is specific to ffmpeg. Any program that reads a video and writes one
 frame will do.
 
 ### Containers
 
-The published images carry no decoder. Installing ffmpeg from Debian, with
-`--no-install-recommends`, adds about 470 MB of codec libraries, and bundling
-that would charge every deployment for a feature that is off by default. So the
-program is yours to supply. Two ways, and the second needs no image of your
-own.
+The published images carry no decoder, so you supply the program. Installing
+ffmpeg from Debian, with `--no-install-recommends`, adds about 470 MB of codec
+libraries, too much to bundle for a feature that is off by default. You have
+two ways to add it, and the second needs no image of your own.
 
-Build an image. The published image is built `FROM scratch`: it holds the
-tuwunel binary and a CA bundle, and no shell or package manager to install
+Build an image. The published image is built `FROM scratch`. It holds the
+Tuwunel binary and a CA bundle, and no shell or package manager to install
 anything with. The binary is statically linked, so start from Debian and copy
 it in:
 
@@ -304,12 +307,12 @@ HEALTHCHECK --interval=30s --timeout=15s --start-period=1800s CMD ["tuwunel", "-
 
 The last three lines restate what the published image declares, which a new
 base does not inherit, and `ca-certificates` stands in for its CA bundle.
-Podman keeps the `HEALTHCHECK` only when it builds with `--format docker`;
-otherwise pass the probe when you run the container, as [Health checking
+Podman keeps the `HEALTHCHECK` only when it builds with `--format docker`.
+Otherwise pass the probe when you run the container, as [Health checking
 outside a quadlet](deploying/podman-systemd.md#health-checking-outside-a-quadlet)
 shows.
 
-Or mount a decoder in. Because tuwunel runs a program rather than linking a
+Or mount a decoder in. Because Tuwunel runs a program rather than linking a
 library, a statically linked ffmpeg build is just a file the container needs to
 see:
 
@@ -318,7 +321,7 @@ see:
 ```
 
 with `media_video_thumbnail_command` pointing at `/usr/local/bin/ffmpeg`. It
-must be a static build; one taken from the host will look for libraries the
+must be a static build. One taken from the host will look for libraries the
 image does not have. This keeps you on the published image and adds one file
 instead of a dependency tree.
 
