@@ -99,7 +99,8 @@ pub(super) async fn exercise(services: &Services, peer: &ServerName) -> Result {
 		is_relayed(services, peer, refusal).await?;
 	}
 
-	an_absent_file_is_sought_on_the_old_endpoint(services, peer).await
+	an_absent_file_is_sought_on_the_old_endpoint(services, peer).await?;
+	a_malformed_id_is_not_asked_for(services, peer).await
 }
 
 /// The peer's reason reaches the caller, for a file and a thumbnail alike.
@@ -157,6 +158,44 @@ async fn an_absent_file_is_sought_on_the_old_endpoint(
 	match asked(before) {
 		| 2 => Ok(()),
 		| times => Err!("the peer was asked {times} times for media it has moved"),
+	}
+}
+
+/// An ID outside the grammar is not found, unless a file is stored under it.
+///
+/// Nothing can store such a file any more, but one stored before is still owed
+/// to whoever holds its address.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_malformed_id_is_not_asked_for(services: &Services, peer: &ServerName) -> Result {
+	let before = answered();
+
+	for media_id in ["a.b", "a=b", ""] {
+		let mxc = Mxc { server_name: peer, media_id };
+		let unexpected = [file(services, &mxc).await?, thumbnail(services, &mxc).await?]
+			.into_iter()
+			.find(|error| error.kind() != ErrorKind::NotFound);
+
+		if let Some(error) = unexpected {
+			return Err!("{media_id:?} is refused with {error}");
+		}
+	}
+
+	let stored = Mxc { server_name: peer, media_id: "a.b" };
+
+	services
+		.media
+		.create(&stored, None, None, None, b"stored")
+		.await?;
+
+	let served = services.media.get_or_fetch(&stored, HOUR).await?;
+
+	if served.content != b"stored" {
+		return Err!("a stored file is not served under its malformed ID");
+	}
+
+	match asked(before) {
+		| 0 => Ok(()),
+		| times => Err!("the peer was asked {times} times for malformed IDs"),
 	}
 }
 

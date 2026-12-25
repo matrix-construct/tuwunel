@@ -2,7 +2,7 @@ use std::{fmt::Debug, time::Duration};
 
 use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue};
 use ruma::{
-	Mxc, ServerName,
+	Mxc, MxcUri, ServerName,
 	api::{
 		OutgoingRequest,
 		client::media,
@@ -513,6 +513,11 @@ fn check_fetch_authorized(&self, mxc: &Mxc<'_>) -> Result {
 		// we'll lie to the client and say the blocked server's media was not found and
 		// log. the client has no way of telling anyways so this is a security bonus.
 		debug_warn!(%mxc, "Received request for media on blocklisted server");
+		return Err!(Request(NotFound("Media not found.")));
+	}
+
+	// only a fetch needs a valid ID; a stored file is served whatever its own is
+	if !<&MxcUri>::from(mxc.to_string().as_str()).is_valid() {
 		return Err!(Request(NotFound("Media not found.")));
 	}
 
