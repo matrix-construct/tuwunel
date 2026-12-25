@@ -1,6 +1,6 @@
 # Matrix Specification Compliance
 
-How much of [Matrix v1.20](https://spec.matrix.org/v1.20/) Tuwunel implements, one row for each API endpoint, event type and section of the specification. Headings and background text with nothing to score are left out. Scored 2026-12-24 at Tuwunel commit [`b6d3c94b53`](https://github.com/matrix-construct/tuwunel/commit/b6d3c94b53).
+How much of [Matrix v1.20](https://spec.matrix.org/v1.20/) Tuwunel implements, one row for each API endpoint, event type and section of the specification. Headings and background text with nothing to score are left out. Scored 2026-12-25 at Tuwunel commit [`b6d3c94b53`](https://github.com/matrix-construct/tuwunel/commit/b6d3c94b53).
 
 ## Columns
 
@@ -12,23 +12,24 @@ These rules keep the scores comparable:
 
 - Optional and deprecated features that Tuwunel lacks count as `no`, and their notes say so.
 - The default of a setting never changes a score. ⚙️ marks a row where a default turns off, or changes, something the text asks for, and its note names the setting. The scores say what the server does once that is set to follow the specification.
+- 🤝 marks a row where doing what the text says would break software in use. The row is scored on what that software needs, and its note says what would break.
 - A feature that works only under an unstable name counts towards `impl` and not `correct`.
 - Rules that cover every endpoint, such as rate limiting, are scored once in their own section and not again on each endpoint.
 
 ## Counts
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 282 | 81 | 20 | 100 | 0 | 483 | 40 |
-| Server-Server API | 60 | 18 | 10 | 0 | 0 | 88 | 10 |
-| Application Service API | 15 | 4 | 5 | 3 | 0 | 27 | 3 |
-| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 |
-| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 |
-| Room versions | 78 | 27 | 19 | 9 | 0 | 133 | 19 |
-| Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 |
-| Appendices | 20 | 3 | 1 | 8 | 0 | 32 | 0 |
-| Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 |
-| **All** | 471 | 135 | 69 | 193 | 0 | 868 | 74 |
+| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Client-Server API | 282 | 81 | 20 | 100 | 0 | 483 | 40 | 0 |
+| Server-Server API | 60 | 18 | 10 | 0 | 0 | 88 | 10 | 0 |
+| Application Service API | 15 | 4 | 5 | 3 | 0 | 27 | 3 | 0 |
+| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
+| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
+| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 11 |
+| Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
+| Appendices | 20 | 3 | 1 | 8 | 0 | 32 | 0 | 0 |
+| Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
+| **All** | 470 | 136 | 69 | 193 | 0 | 868 | 74 | 11 |
 
 ## Pages
 
@@ -36,7 +37,7 @@ These rules keep the scores comparable:
 - [Server-Server API](spec/federation.md): 88 rows
 - [Application Service, Push and Identity APIs](spec/services.md): 70 rows
 - [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 204 rows that are not `yes`, from every part
+- [Gaps](spec/gaps.md): the 205 rows that are not `yes`, from every part
 
 ## Common Sections
 
