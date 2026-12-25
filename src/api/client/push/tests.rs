@@ -2,11 +2,14 @@ use std::iter::once;
 
 use ruma::{
 	OwnedRoomId, RoomId, UserId,
+	api::error::ErrorKind,
 	push::{
 		Action, Actions, EventMatchConditionData, NewConditionalPushRule, NewPatternedPushRule,
 		NewPushRule, NewSimplePushRule, PushCondition, RuleKind, Ruleset, SimplePushRule,
 	},
+	user_id,
 };
+use tuwunel_core::config::WellKnownConfig;
 use tuwunel_service::account_data::{MAX_RULE_BYTES, MAX_RULE_ID_BYTES, MAX_RULES, admits_rule};
 
 use super::{check_rule_admission, check_rule_size};
@@ -16,7 +19,8 @@ fn admission_refuses_an_overlong_rule_id() {
 	let ruleset = Ruleset::new();
 	let rule = content_rule(&"r".repeat(MAX_RULE_ID_BYTES + 1), "cat");
 
-	check_rule_admission(&ruleset, &rule).expect_err("an overlong rule id is refused");
+	check_rule_admission(&ruleset, &rule, &WellKnownConfig::default())
+		.expect_err("an overlong rule id is refused");
 }
 
 #[test]
@@ -24,15 +28,54 @@ fn admission_takes_a_rule_id_at_the_limit() {
 	let ruleset = Ruleset::new();
 	let rule = content_rule(&"r".repeat(MAX_RULE_ID_BYTES), "cat");
 
-	check_rule_admission(&ruleset, &rule).expect("a rule id at the limit is taken");
+	check_rule_admission(&ruleset, &rule, &WellKnownConfig::default())
+		.expect("a rule id at the limit is taken");
 }
 
 #[test]
 fn admission_refuses_a_new_rule_on_a_full_ruleset() {
-	let ruleset = full_ruleset();
-	let rule = content_rule("late", "cat");
+	assert_eq!(refused(&WellKnownConfig::default()), ErrorKind::InvalidParam);
+}
 
-	check_rule_admission(&ruleset, &rule).expect_err("a full ruleset takes no further rule");
+/// The refusal on a full ruleset names the operator's support page, or else a
+/// contact.
+///
+/// An email address comes before a Matrix ID. With neither configured, the code
+/// is the one that needs no address.
+#[test]
+fn a_full_ruleset_names_who_can_help() {
+	let paged = WellKnownConfig {
+		support_page: "https://example.com/support".parse().ok(),
+		support_role: Some("m.role.admin".into()),
+		support_email: Some("admin@example.com".into()),
+		..Default::default()
+	};
+
+	let mailed = WellKnownConfig { support_page: None, ..paged.clone() };
+	let matrix = WellKnownConfig {
+		support_email: None,
+		support_mxid: Some(user_id!("@admin:example.com").to_owned()),
+		..mailed.clone()
+	};
+
+	for (well_known, expected) in [
+		(&paged, "https://example.com/support"),
+		(&mailed, "mailto:admin@example.com"),
+		(&matrix, "https://matrix.to/#/@admin:example.com"),
+	] {
+		let ErrorKind::UserLimitExceeded(limit) = refused(well_known) else {
+			panic!("no limit was named for {expected}");
+		};
+
+		assert_eq!(limit.info_uri, expected);
+		assert!(!limit.can_upgrade);
+	}
+}
+
+fn refused(well_known: &WellKnownConfig) -> ErrorKind {
+	check_rule_admission(&full_ruleset(), &content_rule("late", "cat"), well_known)
+		.expect_err("a full ruleset takes no further rule")
+		.kind()
 }
 
 #[test]
@@ -40,7 +83,8 @@ fn admission_takes_a_replacement_on_a_full_ruleset() {
 	let ruleset = full_ruleset();
 	let rule = NewPushRule::Room(NewSimplePushRule::new(room_id(0), notify()));
 
-	check_rule_admission(&ruleset, &rule).expect("replacing a rule adds none");
+	check_rule_admission(&ruleset, &rule, &WellKnownConfig::default())
+		.expect("replacing a rule adds none");
 }
 
 #[test]

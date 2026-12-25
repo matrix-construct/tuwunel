@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use ruma::UserId;
 #[expect(deprecated)]
 use ruma::api::{
 	client::{
@@ -38,6 +39,40 @@ pub fn get_contacts(&self) -> Vec<Contact> {
 		.map(Into::into);
 
 	contacts.chain(single_contact).collect()
+}
+
+/// The address a user can turn to for help from the operator.
+///
+/// It is the support page, else the first contact that has an email address or
+/// a Matrix ID, as a `mailto:` or `matrix.to` link. Contacts come in the order
+/// [`Self::get_contacts`] lists them.
+#[implement(super::WellKnownConfig)]
+#[must_use]
+pub fn support_uri(&self) -> Option<String> {
+	let named = self
+		.support_contact
+		.values()
+		.map(|contact| (&contact.email_address, &contact.matrix_id));
+
+	let single = self
+		.support_role
+		.is_some()
+		.then_some((&self.support_email, &self.support_mxid));
+
+	self.support_page
+		.as_ref()
+		.map(ToString::to_string)
+		.or_else(|| {
+			named
+				.chain(single)
+				.find_map(|(email, user_id)| contact_uri(email.as_deref(), user_id.as_deref()))
+		})
+}
+
+fn contact_uri(email: Option<&str>, user_id: Option<&UserId>) -> Option<String> {
+	email
+		.map(|address| format!("mailto:{address}"))
+		.or_else(|| user_id.map(|user_id| user_id.matrix_to_uri().to_string()))
 }
 
 /// Builds the localized support policies advertised through discovery.

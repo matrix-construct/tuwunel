@@ -45,7 +45,7 @@ pub(crate) async fn set_pushrule_route(
 	services
 		.account_data
 		.modify_push_rules(sender_user, |ruleset| {
-			check_rule_admission(ruleset, rule)?;
+			check_rule_admission(ruleset, rule, &services.config.well_known)?;
 
 			ruleset
 				.insert(rule.clone(), after, before)
@@ -69,7 +69,7 @@ fn insertion_refused(error: &InsertPushRuleError) -> Error {
 		| InsertPushRuleError::InvalidRuleId =>
 			err!(Request(InvalidParam("Rule ID containing invalid characters."))),
 		| InsertPushRuleError::UnknownRuleId =>
-			err!(Request(NotFound("The before or after rule could not be found."))),
+			err!(Request(Unknown("The before or after rule could not be found."))),
 		| _ => err!(Request(InvalidParam("Invalid data."))),
 	}
 }
