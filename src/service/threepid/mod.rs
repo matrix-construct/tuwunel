@@ -18,7 +18,12 @@ use std::{
 
 use ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, thirdparty::Medium};
 use serde::{Deserialize, Serialize};
-use tuwunel_core::{Result, config::IpSource, smallstr::SmallString, utils::MutexMap};
+use tuwunel_core::{
+	Result,
+	config::IpSource,
+	smallstr::SmallString,
+	utils::{MutexMap, hash::sha256::Digest},
+};
 use tuwunel_database::{Database, Map};
 
 /// Public helpers and result types exposed by the threepid service.
@@ -43,6 +48,11 @@ type EmailKey = SmallString<[u8; 48]>;
 /// canonical email address.
 pub struct Service {
 	db: Data,
+
+	/// Held over a session's send, which `pending_mutex` is not, so the session
+	/// can still be read and validated meanwhile.
+	send_mutex: MutexMap<Digest, ()>,
+
 	pending_mutex: MutexMap<String, ()>,
 	claim_mutex: MutexMap<UiaaKey, ()>,
 
@@ -114,6 +124,7 @@ impl crate::Service for Service {
 				threepidsid_pending: args.db["threepidsid_pending"].clone(),
 				userdevicesessionid_threepid: args.db["userdevicesessionid_threepid"].clone(),
 			},
+			send_mutex: MutexMap::new(),
 			pending_mutex: MutexMap::new(),
 			claim_mutex: MutexMap::new(),
 			binding_mutex: MutexMap::new(),

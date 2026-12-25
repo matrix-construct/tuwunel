@@ -12,12 +12,15 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64encode}
 use ruma::thirdparty::Medium;
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Result, implement,
+	Err, Result,
+	arrayvec::ArrayString,
+	implement,
 	result::NotFound,
 	smallstr::SmallString,
 	utils::{
-		self,
-		hash::sha256,
+		MutexMapGuard,
+		hash::sha256::{self, Digest},
+		rand::string_array,
 		time::{deadline_has_passed, timepoint_from_now},
 	},
 };
@@ -26,6 +29,11 @@ use tuwunel_database::{Cbor, Deserialized};
 use super::{Association, UiaaKey};
 
 type ClaimSid = SmallString<[u8; 43]>;
+
+/// Single-use token of a verification message.
+///
+/// Every minted token fills it, so its capacity is also its length.
+type Token = ArrayString<TOKEN_LENGTH>;
 
 /// Characters minted for the single-use, server-private validation token.
 const TOKEN_LENGTH: usize = 48;
@@ -58,35 +66,58 @@ struct Pending {
 	client_secret: String,
 	medium: Medium,
 	address: String,
-	token: String,
+	token: Token,
 	send_attempt: u64,
 	attempts: u32,
 	validated_at: Option<SystemTime>,
 	expires_at: Option<SystemTime>,
 	#[serde(default)]
 	use_state: PendingUse,
+
+	/// Set until the mail relay takes the message carrying the token.
+	#[serde(default)]
+	unsent: bool,
 }
 
 /// Outcome of creating or reusing a pending verification session.
 ///
-/// The session identifier is always returned to the client. A newly minted
-/// token is present only when the caller must send another verification
-/// message.
+/// The session identifier is always returned to the client. A token is present
+/// only when the caller must send a verification message, which
+/// `Service::mark_sent` then records as sent.
 #[derive(Clone, Debug)]
 pub struct PendingOutcome {
 	/// Deterministic identifier of the pending verification session.
 	pub sid: String,
 
-	/// New token to deliver, or `None` when an existing send is reused.
-	pub freshly_minted_token: Option<String>,
+	/// Token to deliver, or `None` when its message was already sent.
+	pub token_to_send: Option<Token>,
+}
+
+/// Lets one request at a time send for a session.
+///
+/// A repeated attempt waits for the outcome of the one before it, so it neither
+/// sends the message twice nor reports a send that then fails. The caller takes
+/// this before it opens the session and holds it until the message is sent.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn lock_send(
+	&self,
+	client_secret: &str,
+	medium: &Medium,
+	address: &str,
+) -> MutexMapGuard<Digest, ()> {
+	self.send_mutex
+		.lock(&digest(medium, address, client_secret))
+		.await
 }
 
 /// Opens or reuses a pending verification for one request identity.
 ///
 /// The session identifier is derived from the medium, address, and client
-/// secret. A live unvalidated session with no greater send attempt is reused
-/// without minting another token; other accepted attempts replace the pending
-/// proof and restart its expiry.
+/// secret. An attempt no greater than the live session's last one answers that
+/// session whatever became of it, handing its token back only while no message
+/// carried it. A greater attempt replaces an unused proof and restarts its
+/// expiry.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, client_secret))]
 pub async fn create_or_reuse_pending(
@@ -106,36 +137,57 @@ pub async fn create_or_reuse_pending(
 		| Ok(existing) if expired(&existing) => {
 			self.delete_pending_state(&sid, &existing).await?;
 		},
-		| Ok(existing) => {
-			if !matches!(existing.use_state, PendingUse::Available) {
-				return Err!(Request(ThreepidAuthFailed(
-					"The verification session has already been used"
-				)));
-			}
+		| Ok(existing) if send_attempt <= existing.send_attempt => {
+			let token_to_send = existing.unsent.then_some(existing.token);
 
-			if existing.validated_at.is_none() && send_attempt <= existing.send_attempt {
-				return Ok(PendingOutcome { sid, freshly_minted_token: None });
-			}
+			return Ok(PendingOutcome { sid, token_to_send });
 		},
+		| Ok(existing) if !matches!(existing.use_state, PendingUse::Available) => {
+			return Err!(Request(ThreepidAuthFailed(
+				"The verification session has already been used"
+			)));
+		},
+		| Ok(_) => (),
 	}
 
-	let token = utils::random_string(TOKEN_LENGTH);
+	let token = string_array::<TOKEN_LENGTH>();
 	let expires_at = Some(timepoint_from_now(ttl)?);
 	let pending = Pending {
 		client_secret: client_secret.to_owned(),
 		medium,
 		address: address.to_owned(),
-		token: token.clone(),
+		token,
 		send_attempt,
 		attempts: 0,
 		validated_at: None,
 		expires_at,
 		use_state: PendingUse::Available,
+		unsent: true,
 	};
 
 	self.persist_pending(&sid, &pending);
 
-	Ok(PendingOutcome { sid, freshly_minted_token: Some(token) })
+	Ok(PendingOutcome { sid, token_to_send: Some(token) })
+}
+
+/// Records that the relay took the message carrying a session's token.
+///
+/// Until then the same attempt hands the token out again, also when the send
+/// was cut off before it could report. A session that is gone or has moved on
+/// to another token is left alone.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self, token))]
+pub async fn mark_sent(&self, sid: &str, token: &str) -> Result {
+	let _pending_lock = self.pending_mutex.lock(sid).await;
+	let Some(pending) = self.get_pending(sid).await.optional()? else {
+		return Ok(());
+	};
+
+	if pending.unsent && ct_eq(&pending.token, token) {
+		self.persist_pending(sid, &Pending { unsent: false, ..pending });
+	}
+
+	Ok(())
 }
 
 /// Validates a submitted secret and token against a pending session.
@@ -185,8 +237,10 @@ pub async fn validate_pending_token(
 		return Err!(Request(ThreepidAuthFailed("Invalid verification token")));
 	}
 
+	// The token came back, so its message arrived whatever the relay answered.
 	let validated_at = Some(SystemTime::now());
-	self.persist_pending(sid, &Pending { validated_at, ..pending });
+
+	self.persist_pending(sid, &Pending { validated_at, unsent: false, ..pending });
 
 	Ok(())
 }
@@ -364,11 +418,6 @@ pub async fn redeem_claim(&self, claim: &UiaaKey) -> Result<Association> {
 		)));
 	}
 
-	let association = Association {
-		medium: pending.medium.clone(),
-		address: pending.address.clone(),
-	};
-
 	let pending = Pending { use_state: PendingUse::Spent, ..pending };
 	let mut txn = self.db.database.txn();
 
@@ -376,7 +425,11 @@ pub async fn redeem_claim(&self, claim: &UiaaKey) -> Result<Association> {
 	txn.del(&self.db.userdevicesessionid_threepid, claim);
 	txn.execute();
 
-	Ok(association)
+	Ok(association(pending))
+}
+
+fn association(Pending { medium, address, .. }: Pending) -> Association {
+	Association { medium, address }
 }
 
 /// Spends an unclaimed validated session directly, returning its association.
@@ -412,14 +465,11 @@ pub async fn redeem_validated(&self, sid: &str, client_secret: &str) -> Result<A
 		)));
 	}
 
-	let association = Association {
-		medium: pending.medium.clone(),
-		address: pending.address.clone(),
-	};
+	let pending = Pending { use_state: PendingUse::Spent, ..pending };
 
-	self.persist_pending(sid, &Pending { use_state: PendingUse::Spent, ..pending });
+	self.persist_pending(sid, &pending);
 
-	Ok(association)
+	Ok(association(pending))
 }
 
 /// Reports whether an unclaimed pending session is ready for UIAA.
@@ -506,10 +556,13 @@ async fn get_pending(&self, sid: &str) -> Result<Pending> {
 
 /// Deterministic session id binding the request identity to one storage key.
 fn derive_sid(medium: &Medium, address: &str, client_secret: &str) -> String {
-	let parts = [medium.as_str().as_bytes(), address.as_bytes(), client_secret.as_bytes()];
-	let digest = sha256::delimited(parts.into_iter());
+	b64encode.encode(digest(medium, address, client_secret))
+}
 
-	b64encode.encode(digest)
+fn digest(medium: &Medium, address: &str, client_secret: &str) -> Digest {
+	let parts = [medium.as_str().as_bytes(), address.as_bytes(), client_secret.as_bytes()];
+
+	sha256::delimited(parts.into_iter())
 }
 
 fn expired(pending: &Pending) -> bool { deadline_has_passed(pending.expires_at) }
@@ -518,13 +571,17 @@ fn ct_eq(a: &str, b: &str) -> bool { verify_slices_are_equal(a.as_bytes(), b.as_
 
 #[cfg(test)]
 mod tests {
-	use std::time::SystemTime;
+	use std::time::{Duration, SystemTime};
 
-	use ruma::{device_id, thirdparty::Medium, user_id};
+	use ruma::{api::error::ErrorKind, device_id, thirdparty::Medium, user_id};
 	use serde::Serialize;
+	use tuwunel_core::{Result, config::Figment};
 	use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 
-	use super::{Pending, PendingUse};
+	use super::{Pending, PendingOutcome, PendingUse, Token};
+	use crate::{test_utils::fixture, threepid::Service};
+
+	const SECRET: &str = "pending-secret";
 
 	#[derive(Serialize)]
 	struct LegacyPending {
@@ -543,12 +600,13 @@ mod tests {
 			client_secret: "secret".into(),
 			medium: Medium::Email,
 			address: "user@example.com".into(),
-			token: "token".into(),
+			token: Token::from("token").expect("a short token"),
 			send_attempt: 1,
 			attempts: 0,
 			validated_at: None,
 			expires_at: None,
 			use_state,
+			unsent: true,
 		}
 	}
 
@@ -560,8 +618,110 @@ mod tests {
 		pending
 	}
 
+	/// A send that reported nothing, failed or cut off, leaves the token to be
+	/// sent again.
+	///
+	/// Only a report for the session's current token stops that, so a late report
+	/// for an earlier attempt's token does not.
+	#[tokio::test]
+	async fn an_unsent_token_is_handed_out_again() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let threepid = &fixture.services.threepid;
+		let (sid, first) = issued(threepid, 1).await?;
+
+		let (same_sid, repeated) = issued(threepid, 1).await?;
+
+		assert_eq!(same_sid, sid);
+		assert_eq!(repeated, first);
+
+		let (_, second) = issued(threepid, 2).await?;
+
+		assert_ne!(second, first);
+		threepid.mark_sent(&sid, &first).await?;
+
+		let (_, repeated) = issued(threepid, 2).await?;
+
+		assert_eq!(repeated, second);
+
+		threepid.mark_sent(&sid, &second).await?;
+		assert_eq!(request(threepid, 2).await?.token_to_send, None);
+		assert_eq!(request(threepid, 1).await?.token_to_send, None);
+
+		threepid
+			.mark_sent("no-such-session", &second)
+			.await
+	}
+
+	async fn issued(threepid: &Service, send_attempt: u64) -> Result<(String, Token)> {
+		request(threepid, send_attempt)
+			.await
+			.map(|PendingOutcome { sid, token_to_send }| {
+				(sid, token_to_send.expect("the attempt hands out a token"))
+			})
+	}
+
+	async fn request(threepid: &Service, send_attempt: u64) -> Result<PendingOutcome> {
+		threepid
+			.create_or_reuse_pending(
+				SECRET,
+				Medium::Email,
+				"user@example.com",
+				send_attempt,
+				Duration::from_mins(5),
+			)
+			.await
+	}
+
+	/// The same attempt answers its session whatever became of it, and changes
+	/// nothing.
+	///
+	/// A greater attempt replaces a session whose proof is unused, and is refused
+	/// once the proof was redeemed.
+	#[tokio::test]
+	async fn a_repeated_attempt_leaves_its_session_alone() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let threepid = &fixture.services.threepid;
+		let (sid, token) = issued(threepid, 1).await?;
+
+		// The relay never reported, yet the link was opened.
+		threepid
+			.validate_pending_token(&sid, SECRET, &token)
+			.await?;
+
+		assert_eq!(request(threepid, 1).await?.token_to_send, None);
+		assert!(threepid.session_validated(&sid, SECRET).await);
+
+		let (_, token) = issued(threepid, 2).await?;
+
+		assert!(!threepid.session_validated(&sid, SECRET).await);
+		threepid
+			.validate_pending_token(&sid, SECRET, &token)
+			.await?;
+
+		threepid.redeem_validated(&sid, SECRET).await?;
+
+		let spent = request(threepid, 2).await?;
+
+		assert_eq!(spent.sid, sid);
+		assert_eq!(spent.token_to_send, None);
+
+		let replayed = threepid.redeem_validated(&sid, SECRET).await;
+		let refused = request(threepid, 3).await;
+
+		assert_eq!(replayed.unwrap_err().kind(), ErrorKind::ThreepidAuthFailed);
+		assert_eq!(refused.unwrap_err().kind(), ErrorKind::ThreepidAuthFailed);
+
+		Ok(())
+	}
+
 	#[test]
-	fn legacy_pending_defaults_to_available() {
+	fn legacy_pending_defaults_to_available_and_sent() {
 		let legacy = LegacyPending {
 			client_secret: "secret".into(),
 			medium: Medium::Email,
@@ -580,6 +740,7 @@ mod tests {
 			deserialize_from_slice(&encoded).expect("legacy pending row should deserialize");
 
 		assert_eq!(pending.use_state, PendingUse::Available);
+		assert!(!pending.unsent);
 	}
 
 	#[test]

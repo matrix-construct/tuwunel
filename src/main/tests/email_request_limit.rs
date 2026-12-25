@@ -1,16 +1,19 @@
 #![cfg(test)]
 #![cfg(feature = "email")]
 
-use futures::future::join_all;
+use std::net::TcpListener;
+
+use futures::future::{join_all, try_join};
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::json;
+use tokio::net::{TcpListener as TokioTcpListener, TcpStream};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{MilliSecondsSinceUnixEpoch, UserId, thirdparty::Medium},
 };
 use tuwunel_service::Services;
 
-use self::fixture::boot;
+use self::{fixture::boot, smtp::capture_email};
 
 #[expect(
 	dead_code,
@@ -18,6 +21,7 @@ use self::fixture::boot;
 )]
 mod client;
 mod fixture;
+mod smtp;
 
 const SECRET: &str = "email-request-limit-secret";
 
@@ -37,6 +41,7 @@ const VALIDATE: &str = "_tuwunel/3pid/email/validate";
 const LIMITED: &str = "M_LIMIT_EXCEEDED";
 const PAGE_LIMITED: &str = "Too many requests";
 const SEND_FAILED: &str = "Failed to send email";
+const RELAY_FAILURE: &str = "Connection";
 const NO_ADDRESS: &str = "Can't extract authentication rate-limit IP";
 
 /// A route the client-address limit covers.
@@ -75,6 +80,60 @@ fn email_requests_take_the_rate_limit_address() -> Result {
 	boot("email-request-limit-socket", common, socket_source)
 }
 
+/// A timed-out email request leaves the same attempt free to send again.
+///
+/// The relay accepts the first connection and says nothing. The repeat then
+/// sends, so the request that timed out no longer holds the session either.
+#[test]
+#[tracing::instrument(level = "debug")]
+fn a_stalled_send_is_retried() -> Result {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let relay = format!("smtp.connection_uri='smtp://{}'", listener.local_addr()?);
+	let options = [
+		"logging.enable=false",
+		relay.as_str(),
+		"smtp.sender='test@example.test'",
+		"well_known.client='https://example.test'",
+		"http.request_timeout=2",
+	];
+
+	boot("email-stalled-send", options, async |services, base| {
+		let attempt = || request(services, base, Route::Management, None, "stalled");
+		let relay = silent_connection(&listener);
+		let ((status, _), stream) = try_join(attempt(), relay).await?;
+
+		if status != StatusCode::REQUEST_TIMEOUT {
+			return Err!("expected 408 from the stalled send, got {status}");
+		}
+
+		drop(stream);
+
+		let ((status, text), message) = try_join(attempt(), capture_email(listener)).await?;
+
+		if status != StatusCode::OK || !message.contains("request-stalled@example.test") {
+			return Err!("expected 200 and a message on the retry, got {status}: {text}");
+		}
+
+		Ok(())
+	})
+}
+
+/// Accepts one connection and keeps it open without a greeting.
+///
+/// The listener stays open for the next one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn silent_connection(listener: &TcpListener) -> Result<TcpStream> {
+	let listener = listener.try_clone()?;
+
+	listener.set_nonblocking(true)?;
+
+	let (stream, _) = TokioTcpListener::from_std(listener)?
+		.accept()
+		.await?;
+
+	Ok(stream)
+}
+
 /// Each route is refused from an address whose burst is spent.
 ///
 /// Every request also carries a fresh `X-Forwarded-For`, so a limit keyed on
@@ -95,6 +154,7 @@ async fn header_source(services: &Services, base: &str) -> Result {
 	limited_after_burst(services, base, 3, Route::PasswordChange).await?;
 	limited_after_burst(services, base, 4, Route::PageGet).await?;
 	limited_after_burst(services, base, 5, Route::PagePost).await?;
+	failed_send_fails_again(services, base).await?;
 
 	let (status, text) = request(services, base, Route::Management, None, "6").await?;
 
@@ -161,6 +221,27 @@ async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: 
 
 	if status != StatusCode::TOO_MANY_REQUESTS || !text.contains(expected) {
 		return Err!("{route:?} past the burst: expected 429 {expected:?}, got {status}: {text}");
+	}
+
+	Ok(())
+}
+
+/// A message the relay never took is sent again when the same attempt repeats.
+///
+/// A success would leave the client waiting for a mail that never comes.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn failed_send_fails_again(services: &Services, base: &str) -> Result {
+	for repeat in 0..3 {
+		let real_ip = Some("2001:db8:0:7::1");
+		let (status, text) = request(services, base, Route::Management, real_ip, "7").await?;
+
+		if status != StatusCode::BAD_REQUEST || !text.contains(SEND_FAILED) {
+			return Err!("repeat {repeat}: expected 400 {SEND_FAILED:?}, got {status}: {text}");
+		}
+
+		if text.contains(RELAY_FAILURE) {
+			return Err!("repeat {repeat}: the relay's own error reached the caller: {text}");
+		}
 	}
 
 	Ok(())

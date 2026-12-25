@@ -177,7 +177,7 @@ async fn seed(services: &Services, email: &str) -> Result<String> {
 		.await?;
 
 	let token = pending
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.expect("fresh token");
 

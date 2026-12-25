@@ -23,6 +23,7 @@ use super::{
 		request_password_token, request_token_failure, reset_password, view_confirmation,
 	},
 	jwt::mint,
+	requests::{dropped_send_is_not_sent, repeats_without_mail},
 };
 
 const A_OLD_PASSWORD: &str = "email-reset-a-old-password";
@@ -42,7 +43,7 @@ const A_NON_EMAIL_PASSWORD: &str = "email-reset-non-email-password";
 const B_FINAL_PASSWORD: &str = "email-reset-b-final-password";
 const B_FINAL_SECRET: &str = "email-reset-b-final-secret";
 const A_EMAIL: &str = "strass-reset@example.org";
-const A_EMAIL_VARIANT: &str = "Straß-Reset@Example.Org";
+pub(super) const A_EMAIL_VARIANT: &str = "Straß-Reset@Example.Org";
 const A_INITIAL_TOKENS: [&str; 2] = [
 	"email-reset-user-a-device-token-one-0001",
 	"email-reset-user-a-device-token-two-0002",
@@ -60,7 +61,7 @@ const B_TOKEN: &str = "email-reset-user-b-device-token-0001";
 const C_EMAIL: &str = "reset-non-password@example.org";
 const C_FAILED_PASSWORD: &str = "email-reset-c-failed-password";
 const C_REPLAY_PASSWORD: &str = "email-reset-c-replay-password";
-const CLIENT_SECRET: &str = "email-reset-client-secret";
+pub(super) const CLIENT_SECRET: &str = "email-reset-client-secret";
 pub(super) const JWT_SECRET: &str = "email-reset-jwt-secret";
 
 #[derive(Clone, Copy)]
@@ -141,6 +142,8 @@ pub(super) async fn first_phase(
 		device: b_device.as_str(),
 	};
 
+	dropped_send_is_not_sent(&client, &base, &smtp_listener).await?;
+
 	let (sid, token) = request_password_token(PasswordTokenRequest {
 		client: &client,
 		smtp_listener,
@@ -150,6 +153,8 @@ pub(super) async fn first_phase(
 		client_secret: CLIENT_SECRET,
 	})
 	.await?;
+
+	repeats_without_mail(&client, &base, &sid).await?;
 
 	let confirmation = view_confirmation(&client, &base, &sid, CLIENT_SECRET, &token).await?;
 
@@ -224,6 +229,16 @@ pub(super) async fn first_phase(
 			.session_validated(&sid, CLIENT_SECRET)
 			.await,
 		"the confirmation replay destroyed the validated proof"
+	);
+
+	repeats_without_mail(&client, &base, &sid).await?;
+
+	assert!(
+		services
+			.threepid
+			.session_validated(&sid, CLIENT_SECRET)
+			.await,
+		"repeating the request undid the validation"
 	);
 
 	Ok(RestartState {
@@ -341,7 +356,7 @@ pub(super) async fn verify_spent_after_restart(
 		.await?;
 
 	let token = pending
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("active control did not mint a token"))?;
 
@@ -491,6 +506,8 @@ async fn complete_persisted_reset(phase: Phase<'_>) -> Result {
 		substitution: phase.substitution,
 	};
 
+	repeats_without_mail(phase.client, phase.base, &phase.state.sid).await?;
+
 	let response = reset_password(phase.client, phase.base, replay).await?;
 
 	assert_eq!(response, phase.state.masked, "proof replay exposed a different failure");
@@ -513,7 +530,7 @@ async fn reject_unbound_reset(phase: Phase<'_>) -> Result {
 		.await?;
 
 	let unbound_token = unbound
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("unbound password-reset proof did not mint a token"))?;
 
@@ -595,7 +612,7 @@ async fn failed_password_write(
 		.await?;
 
 	let token = pending
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("failed-write password-reset proof did not mint a token"))?;
 
@@ -661,7 +678,7 @@ async fn verify_device_modes(phase: Phase<'_>) -> Result {
 		.await?;
 
 	let keep_token = keep
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("keep-devices password-reset proof did not mint a token"))?;
 
@@ -826,7 +843,7 @@ async fn reject_deactivated_reset(phase: Phase<'_>) -> Result<String> {
 		.await?;
 
 	let token = pending
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("deactivated password-reset proof did not mint a token"))?;
 
@@ -855,7 +872,7 @@ async fn reject_deactivated_reset(phase: Phase<'_>) -> Result<String> {
 		.await?;
 
 	let token = non_email
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("non-email proof did not mint a token"))?;
 
@@ -995,7 +1012,7 @@ async fn concurrent_completion(
 		.await?;
 
 	let token = pending
-		.freshly_minted_token
+		.token_to_send
 		.as_deref()
 		.ok_or_else(|| err!("concurrent password-reset proof did not mint a token"))?;
 

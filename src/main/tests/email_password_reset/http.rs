@@ -1,16 +1,18 @@
-use std::{borrow::Cow, net::TcpListener};
+use std::{borrow::Cow, net::TcpListener, time::Duration};
 
-use futures::future::join;
+use futures::future::join3;
 use quoted_printable::{ParseMode, decode};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use serde_urlencoded::from_str;
+use tokio::net::TcpListener as TokioTcpListener;
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{
 		UserId,
 		exports::serde::{Deserialize, Serialize},
 	},
+	utils::future::within,
 };
 
 use super::{Reset, smtp::capture_email};
@@ -152,15 +154,24 @@ pub(super) async fn request_password_token(
 		"send_attempt": 1,
 	});
 
-	let request = client
-		.post(format!("{base}/_matrix/client/v3/account/password/email/requestToken"))
-		.header("connection", "close")
-		.json(&body)
-		.send();
+	let request = || {
+		client
+			.post(format!("{base}/_matrix/client/v3/account/password/email/requestToken"))
+			.header("connection", "close")
+			.json(&body)
+			.send()
+	};
 
-	let (response, message) = join(request, capture_email(smtp_listener)).await;
+	// The relay takes one message, so the second request must not send its own.
+	let (response, repeated, message) =
+		join3(request(), request(), capture_email(smtp_listener)).await;
+
 	let response = response?;
+	let repeated = repeated?.status().as_u16();
 	let message = message?;
+
+	assert_eq!(repeated, 200, "a password requestToken beside the first");
+
 	let status = response.status().as_u16();
 	let response = response.text().await?;
 
@@ -197,6 +208,25 @@ pub(super) async fn request_password_token(
 	assert!(!token.is_empty(), "verification email carried an empty token");
 
 	Ok((sid, token))
+}
+
+/// Accepts one SMTP connection and closes it without a greeting.
+///
+/// The listener stays open for the next one. No connection within ten seconds
+/// is an error.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn drop_connection(listener: &TcpListener) -> Result {
+	let listener = listener.try_clone()?;
+
+	listener.set_nonblocking(true)?;
+
+	let listener = TokioTcpListener::from_std(listener)?;
+	let (stream, _) =
+		within(Duration::from_secs(10), listener.accept(), "no SMTP connection arrived")
+			.await??;
+
+	drop(stream);
+	Ok(())
 }
 
 fn validation_link(message: &str) -> Result<Url> {

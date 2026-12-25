@@ -1,7 +1,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use ruma::{OwnedSessionId, thirdparty::Medium};
-use tuwunel_core::{Result, err, utils::html::escape as html_escape};
+use tuwunel_core::{Result, err, utils::html::escape as html_escape, warn};
 use tuwunel_service::Services;
 use url::form_urlencoded;
 
@@ -11,7 +11,7 @@ const PENDING_TTL: Duration = Duration::from_hours(1);
 /// Shared requestToken spine for the email medium.
 ///
 /// Throttles both axes, opens or reuses a pending verification, and sends the
-/// magic-link message when a token is freshly minted. The client address is
+/// magic-link message unless the attempt already sent one. The client address is
 /// the router's rate-limit address, and a request without one is refused. The
 /// caller supplies the already-canonicalized email address and performs its
 /// own directional in-use / not-found check beforehand.
@@ -32,6 +32,11 @@ pub(super) async fn send_email_token(
 		.threepid
 		.check_address_rate_limit(email_canon)?;
 
+	let _sending = services
+		.threepid
+		.lock_send(client_secret, &Medium::Email, email_canon)
+		.await;
+
 	let outcome = services
 		.threepid
 		.create_or_reuse_pending(
@@ -43,13 +48,22 @@ pub(super) async fn send_email_token(
 		)
 		.await?;
 
-	if let Some(token) = outcome.freshly_minted_token {
+	if let Some(token) = outcome.token_to_send {
 		let link = validate_link(services, &outcome.sid, client_secret, &token)?;
 		let body = verification_html(&link);
 
 		services
 			.sendmail
 			.send_to(email_canon, "Verify your email address", body)
+			.await
+			.map_err(|error| {
+				warn!(%error, "Could not send a verification email");
+				err!(Request(Unknown("Failed to send email.")))
+			})?;
+
+		services
+			.threepid
+			.mark_sent(&outcome.sid, &token)
 			.await?;
 	}
 
