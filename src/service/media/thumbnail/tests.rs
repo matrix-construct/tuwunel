@@ -563,12 +563,21 @@ async fn decode_applies_exif_orientation() -> Result {
 	let db_path = database_path("exif-orientation");
 	let services = build_services(&db_path.0).await?;
 
-	let upright = services.media.decode(&landscape_jpeg(None))?;
+	let mxc = Mxc {
+		server_name: services.globals.server_name(),
+		media_id: "exif",
+	};
+
+	let upright = services
+		.media
+		.decode(&mxc, &landscape_jpeg(None))?;
 
 	assert_eq!((upright.width(), upright.height()), (4, 2));
 
 	// orientation 6 asks a viewer to turn the stored picture 90 degrees clockwise
-	let rotated = services.media.decode(&landscape_jpeg(Some(6)))?;
+	let rotated = services
+		.media
+		.decode(&mxc, &landscape_jpeg(Some(6)))?;
 
 	assert_eq!((rotated.width(), rotated.height()), (2, 4));
 

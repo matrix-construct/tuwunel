@@ -15,7 +15,7 @@ use image::{
 	DynamicImage, Frame, GrayImage, ImageFormat, ImageReader, Luma, Rgb, RgbImage, RgbaImage,
 	codecs::gif::GifEncoder, load_from_memory,
 };
-use ruma::{Mxc, api::error::ErrorKind, media::Method};
+use ruma::{Mxc, api::error::ErrorKind, media::Method, server_name};
 use tokio::time::timeout;
 use tuwunel_core::{Error, Result, config::Figment, http::StatusCode};
 
@@ -297,14 +297,9 @@ async fn only_a_picture_has_a_thumbnail() -> Result {
 }
 
 async fn unsupported(services: &Services, media_id: &str, dim: &Dim) {
-	let error = services
-		.media
-		.get_thumbnail(&mxc(services, media_id), dim, Animate::Never, None)
-		.await
-		.expect_err("no thumbnail is made");
+	let mxc = mxc(services, media_id);
 
-	assert_eq!(error.status_code(), StatusCode::BAD_REQUEST, "{media_id} {dim:?}: {error}");
-	assert_eq!(error.kind(), ErrorKind::Unknown, "{media_id} {dim:?}: {error}");
+	refused(services, &mxc, dim, StatusCode::BAD_REQUEST, ErrorKind::Unknown).await;
 }
 
 #[cfg(unix)]
@@ -327,6 +322,33 @@ async fn a_video_is_answered_with_its_frame() -> Result {
 	Ok(())
 }
 
+/// The first request runs the program, and the others are refused from memory.
+///
+/// All of them hear that the frame is too large, not that there is none.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_videos_oversized_frame_is_too_large_each_time() -> Result {
+	let config = Figment::new()
+		.merge(("media.video_thumbnail.command", ["cat", FRAME]))
+		.merge(("media.thumbnail.max_pixels", 700_000));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let clip = mxc(services, "clip");
+	let status = StatusCode::PAYLOAD_TOO_LARGE;
+
+	store(services, "clip", "video/mp4", b"video").await?;
+
+	for asked in [scale(320, 240), scale(320, 240), scale(1600, 1200)] {
+		refused(services, &clip, &asked, status, ErrorKind::TooLarge).await;
+	}
+
+	Ok(())
+}
+
 #[tokio::test]
 async fn a_broken_animation_has_no_still() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -343,6 +365,62 @@ async fn a_broken_animation_has_no_still() -> Result {
 	for asked in [scale(96, 96), scale(1600, 1200)] {
 		unsupported(services, "broken", &asked).await;
 	}
+
+	Ok(())
+}
+
+async fn refused(
+	services: &Services,
+	mxc: &Mxc<'_>,
+	dim: &Dim,
+	status: StatusCode,
+	kind: ErrorKind,
+) {
+	let error = services
+		.media
+		.get_thumbnail(mxc, dim, Animate::Never, None)
+		.await
+		.expect_err("no thumbnail is made");
+
+	assert_eq!((error.status_code(), error.kind()), (status, kind), "{mxc} {dim:?}: {error}");
+}
+
+/// A picture past the pixel limit is refused as too large, not served whole.
+///
+/// Another server's picture is that server's fault. A request past every size
+/// is owed the original, which is no thumbnail.
+#[tokio::test]
+async fn a_picture_past_the_limit_is_too_large() -> Result {
+	let config = Figment::new().merge(("media.thumbnail.max_pixels", 400_000));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let wide = blank(WIDE);
+	let remote = Mxc {
+		server_name: server_name!("remote.test"),
+		media_id: "wide",
+	};
+
+	store(services, "wide", PNG, &wide).await?;
+
+	services
+		.media
+		.create(&remote, None, None, Some(PNG), &wide)
+		.await?;
+
+	let local = mxc(services, "wide");
+	let (ours, theirs) = (StatusCode::PAYLOAD_TOO_LARGE, StatusCode::BAD_GATEWAY);
+
+	for asked in [crop(96, 96), scale(320, 240)] {
+		refused(services, &local, &asked, ours, ErrorKind::TooLarge).await;
+		refused(services, &remote, &asked, theirs, ErrorKind::TooLarge).await;
+	}
+
+	let original = thumbnail(services, "wide", &scale(1600, 1200)).await?;
+
+	assert_eq!(original.content, wide);
 
 	Ok(())
 }

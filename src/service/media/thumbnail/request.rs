@@ -297,10 +297,13 @@ async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Re
 			.await;
 	}
 
-	let Ok(image) = self.decode(&bytes) else {
-		let accepted = animate.accepts_fallback_walk(Some(walk.names_animation()), &bytes);
+	let image = match self.decode(mxc, &bytes) {
+		| Ok(image) => image,
+		| Err(error) => {
+			let accepted = animate.accepts_fallback_walk(Some(walk.names_animation()), &bytes);
 
-		return undecoded(accepted, || into_media(data, walk, bytes.into()));
+			return undecoded(error, accepted, || into_media(data, walk, bytes.into()));
+		},
 	};
 
 	drop((bytes, data));
@@ -407,7 +410,7 @@ async fn answer_stored(
 		return Ok(into_media(data, walk, bytes.into()));
 	}
 
-	let image = self.decode_still(&bytes)?;
+	let image = self.decode_still(mxc, &bytes)?;
 
 	drop((bytes, data));
 

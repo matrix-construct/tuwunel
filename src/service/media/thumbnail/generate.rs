@@ -8,15 +8,16 @@ use image::{
 };
 use ruma::{
 	Mxc,
+	api::error::ErrorKind,
 	http_headers::{ContentDisposition, ContentDispositionType},
 	media::Method,
 };
-use tuwunel_core::{Err, Result, err, implement, utils::BoolExt};
+use tuwunel_core::{Err, Error, Result, debug_warn, err, implement, utils::BoolExt};
 
 #[cfg(test)]
 use super::tests::caller_after_animation;
 use super::{
-	super::{Media, data::Metadata},
+	super::{Media, data::Metadata, video::Reason},
 	Animate, Dim,
 	request::{into_media, unsupported},
 	sniff::{Sequence, sequence},
@@ -27,6 +28,8 @@ const PNG: &str = "image/png";
 
 /// Bytes the decoder is budgeted per pixel of the picture it is asked for.
 pub(super) const BYTES_PER_PIXEL: u64 = 4;
+
+const TOO_LARGE: &str = "The picture is too large to make a thumbnail of.";
 
 /// Filename a generated still thumbnail is disposed under, per the media
 /// repository specification, rather than the source filename.
@@ -98,7 +101,7 @@ pub(in super::super) async fn store_still(
 		.is_original()
 		.then(|| picture_dim(&animated.content));
 
-	let image = self.decode_still(&animated.content)?;
+	let image = self.decode_still(mxc, &animated.content)?;
 
 	drop(animated);
 
@@ -110,8 +113,19 @@ pub(in super::super) async fn store_still(
 ///
 /// The request forbids falling back to the original when the decode fails.
 #[implement(super::super::Service)]
-pub(super) fn decode_still(&self, bytes: &[u8]) -> Result<DynamicImage> {
-	self.decode(bytes).map_err(|_| unsupported())
+pub(super) fn decode_still(&self, mxc: &Mxc<'_>, bytes: &[u8]) -> Result<DynamicImage> {
+	self.decode(mxc, bytes).map_err(refusal)
+}
+
+fn refusal(error: Error) -> Error {
+	match is_too_large(&error) {
+		| true => error,
+		| false => unsupported(),
+	}
+}
+
+pub(in super::super) fn is_too_large(error: &Error) -> bool {
+	error.kind() == ErrorKind::TooLarge
 }
 
 /// Generate a thumbnail.
@@ -167,22 +181,30 @@ pub(super) async fn get_thumbnail_generate(
 	let animated = animate.allowed().and(encoded);
 
 	let media = into_media(data, walk, bytes.into());
-	let frame = self.video_frame(mxc, dim, &media).await;
+	let frame = self.video_frame(mxc, dim, &media).await?;
 	let from_video = frame.is_some();
 
-	let Ok(image) = self.decode(frame.as_deref().unwrap_or(&media.content)) else {
-		// a frame the thumbnailer refuses is this video's verdict too; without
-		// it the program would run again on the next request for any size
-		if from_video {
-			self.remember_failure(mxc);
-		}
+	let image = match self.decode(mxc, frame.as_deref().unwrap_or(&media.content)) {
+		| Ok(image) => image,
+		| Err(error) => {
+			// a frame the thumbnailer refuses is this video's verdict too; without
+			// it the program would run again on the next request for any size
+			if from_video {
+				let reason = match is_too_large(&error) {
+					| true => Reason::TooLarge,
+					| false => Reason::NoFrame,
+				};
 
-		let accepted =
-			animate.accepts_fallback_walk(Some(walk.names_animation()), &media.content);
+				self.remember_failure(mxc, reason);
+			}
 
-		return animated
-			.map(Ok)
-			.unwrap_or_else(|| undecoded(accepted, || media));
+			let accepted =
+				animate.accepts_fallback_walk(Some(walk.names_animation()), &media.content);
+
+			return animated
+				.map(Ok)
+				.unwrap_or_else(|| undecoded(error, accepted, || media));
+		},
 	};
 
 	drop(frame);
@@ -235,15 +257,20 @@ fn animates_at(dim: &Dim, walk: Option<Sequence>, content: &[u8]) -> Result<bool
 
 /// What a request is answered with when its picture will not decode.
 ///
-/// The picture stands in for its own thumbnail where the request accepts it,
-/// since a client may read what this server cannot.
-pub(super) fn undecoded<Original>(accepted: bool, original: Original) -> Result<Media>
+/// A picture past the pixel limit is refused. Any other stands in for its own
+/// thumbnail where the request accepts it, since a client may read what this
+/// server cannot.
+pub(super) fn undecoded<Original>(
+	error: Error,
+	accepted: bool,
+	original: Original,
+) -> Result<Media>
 where
 	Original: FnOnce() -> Media,
 {
-	match accepted {
+	match accepted && !is_too_large(&error) {
 		| true => Ok(original()),
-		| false => Err(unsupported()),
+		| false => Err(refusal(error)),
 	}
 }
 
@@ -339,12 +366,34 @@ fn encoded(content: Vec<u8>, content_type: &str, filename: &str) -> Media {
 
 /// Decode a picture whose header declares no more than the configured pixel
 /// count.
+///
+/// A larger one is refused with a 413, or with a 502 when it is another
+/// server's.
 #[implement(super::super::Service)]
 #[tracing::instrument(name = "decode", level = "trace", skip_all)]
-pub(super) fn decode(&self, bytes: &[u8]) -> Result<DynamicImage> {
+pub(super) fn decode(&self, mxc: &Mxc<'_>, bytes: &[u8]) -> Result<DynamicImage> {
 	let budget = self.services.config.media.thumbnail.max_pixels;
 
-	decode_within(bytes, budget)
+	decode_within(bytes, budget).map_err(|error| match is_too_large(&error) {
+		| true => self.too_large(mxc),
+		| false => error,
+	})
+}
+
+/// The refusal of a picture past the pixel limit.
+///
+/// Our own media answers 413, and another server's 502.
+#[implement(super::super::Service)]
+pub(in super::super) fn too_large(&self, mxc: &Mxc<'_>) -> Error {
+	let is_ours = self
+		.services
+		.globals
+		.server_is_ours(mxc.server_name);
+
+	match is_ours {
+		| true => err!(Request(TooLarge("{TOO_LARGE}"))),
+		| false => err!(RequestStatus(BAD_GATEWAY, TooLarge("{TOO_LARGE}"))),
+	}
 }
 
 /// Decode a picture whose header declares no more pixels than the budget.
@@ -359,7 +408,9 @@ pub(super) fn decode_within(bytes: &[u8], budget: u64) -> Result<DynamicImage> {
 	let pixels = u64::from(width).saturating_mul(u64::from(height));
 
 	if pixels > budget {
-		return Err!(debug_warn!(%width, %height, "Picture is past the {budget} pixel budget."));
+		debug_warn!(%width, %height, %budget, "Picture is past the pixel budget.");
+
+		return Err!(Request(TooLarge("{TOO_LARGE}")));
 	}
 
 	limited_reader(bytes, budget)?

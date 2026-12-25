@@ -24,6 +24,8 @@ pub use dimension::Dim;
 pub(super) use encode::encode_frames;
 #[cfg(feature = "media_thumbnail")]
 pub(super) use finish::CUTS;
+#[cfg(feature = "media_thumbnail")]
+pub(super) use generate::is_too_large;
 #[cfg(all(test, feature = "media_thumbnail"))]
 pub(super) use generate::thumbnail_generate;
 pub(super) use request::unsupported;

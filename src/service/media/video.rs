@@ -28,7 +28,7 @@ use tuwunel_core::{
 	utils::{BoolExt, math::u64_from_usize_saturating, random_string},
 };
 
-use super::{Dim, Media};
+use super::{Dim, Media, thumbnail::is_too_large};
 
 /// Tokens replaced in every configured argument before each call.
 const INPUT: &str = "{input}";
@@ -58,9 +58,31 @@ pub(super) const FAILURES: usize = 1024;
 /// and to be answerable for missing.
 const FAIR_SHARE: f64 = 4.0;
 
-/// Videos whose frame extraction failed, against the time it last did.
+/// Videos whose frame extraction failed, against how it last did.
+///
 /// Bounded, since forgetting an entry early only costs a retry.
-pub(super) type Failures = LruCache<String, Instant>;
+pub(super) type Failures = LruCache<String, Failure>;
+
+/// When a video last gave no thumbnail, and why.
+///
+/// A request within the cooldown is refused for the same reason as the one that
+/// ran the program.
+#[derive(Clone, Copy)]
+pub(super) struct Failure {
+	at: Instant,
+	reason: Reason,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Reason {
+	/// The program failed, or wrote what does not decode.
+	NoFrame,
+
+	/// The frame is past the pixel limit.
+	TooLarge,
+}
+
+type Frame = Vec<u8>;
 
 /// Kills the program's process group on every exit that leaves it running, so
 /// that a shutdown or a disconnected client takes a wrapper's descendants with
@@ -84,6 +106,9 @@ impl Drop for Reaper {
 
 /// Still frame standing in for a video, or `None` when the media is not a
 /// video, no program is configured, or extraction failed.
+///
+/// A video whose frame was too large is refused as that until the cooldown
+/// ends.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "video",
@@ -99,50 +124,31 @@ pub(super) async fn video_frame(
 	mxc: &Mxc<'_>,
 	dim: &Dim,
 	media: &Media,
-) -> Option<Vec<u8>> {
+) -> Result<Option<Frame>> {
 	let config = &self.services.config;
 
-	let workable = !config.media.video_thumbnail.command.is_empty()
-		&& media.content.len() <= config.media.video_thumbnail.max_size
-		&& !self.failed_recently(mxc);
+	let workable = is_video(media.content_type.as_deref())
+		&& !config.media.video_thumbnail.command.is_empty()
+		&& media.content.len() <= config.media.video_thumbnail.max_size;
 
-	is_video(media.content_type.as_deref())
-		.and_is(workable)
+	workable
 		.then_async(|| self.extract_frame(mxc, dim, &media.content))
-		.await?
+		.await
+		.transpose()
 		.inspect_err(|e| debug_warn!(%e, "Failed to extract a video frame."))
-		.ok()
+		.or_else(|error| match is_too_large(&error) {
+			| true => Err(error),
+			| false => Ok(None),
+		})
 }
 
 pub(super) fn is_video(content_type: Option<&str>) -> bool {
 	content_type.is_some_and(|content_type| content_type.starts_with(VIDEO))
 }
 
-/// Whether this video failed within the cooldown, where trying again would
-/// spend a slot to reach the same failure.
-#[implement(super::Service)]
-fn failed_recently(&self, mxc: &Mxc<'_>) -> bool {
-	let Some(cooldown) = Instant::now().checked_sub(FAILURE_COOLDOWN) else {
-		return false;
-	};
-
-	self.video_thumbnail_failures
-		.lock()
-		.ok()
-		.and_then(|mut failures| failures.get_mut(&mxc.to_string()).copied())
-		.is_some_and(|failed| failed > cooldown)
-}
-
-#[implement(super::Service)]
-pub(super) fn remember_failure(&self, mxc: &Mxc<'_>) {
-	if let Ok(mut failures) = self.video_thumbnail_failures.lock() {
-		failures.insert(mxc.to_string(), Instant::now());
-	}
-}
-
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, content))]
-async fn extract_frame(&self, mxc: &Mxc<'_>, dim: &Dim, content: &[u8]) -> Result<Vec<u8>> {
+async fn extract_frame(&self, mxc: &Mxc<'_>, dim: &Dim, content: &[u8]) -> Result<Frame> {
 	let config = &self.services.config;
 	let timeout = Duration::from_secs(config.media.video_thumbnail.timeout);
 
@@ -158,9 +164,14 @@ async fn extract_frame(&self, mxc: &Mxc<'_>, dim: &Dim, content: &[u8]) -> Resul
 		return Err!(Config("media.video_thumbnail.command", "No program is configured."));
 	};
 
+	self.check_failure(mxc)?;
+
 	let Ok(Ok(_slot)) = timeout_at(deadline, self.video_thumbnail_slots.acquire()).await else {
 		return Err!("Timed out waiting for a video thumbnail slot.");
 	};
+
+	// the request ahead in the queue may have tried this very video
+	self.check_failure(mxc)?;
 
 	let path = staging_dir(config).join(format!("{STAGED}{}", random_string(NAME_LENGTH)));
 
@@ -190,10 +201,41 @@ async fn extract_frame(&self, mxc: &Mxc<'_>, dim: &Dim, content: &[u8]) -> Resul
 	// the program reached a verdict on this video, so a failure is the video's
 	// and worth remembering; the paths above are contention and say nothing
 	if frame.is_err() {
-		self.remember_failure(mxc);
+		self.remember_failure(mxc, Reason::NoFrame);
 	}
 
 	frame
+}
+
+/// Fails if this video did within the cooldown, and for the same reason.
+///
+/// Trying again would spend a slot to reach the same failure.
+#[implement(super::Service)]
+fn check_failure(&self, mxc: &Mxc<'_>) -> Result {
+	let cooldown = Instant::now().checked_sub(FAILURE_COOLDOWN);
+	let key = mxc.to_string();
+	let failure = self
+		.video_thumbnail_failures
+		.lock()
+		.ok()
+		.and_then(|mut failures| failures.get_mut(&key).copied())
+		.filter(|failure| cooldown.is_some_and(|cooldown| failure.at > cooldown));
+
+	match failure.map(|failure| failure.reason) {
+		| None => Ok(()),
+		| Some(Reason::TooLarge) => Err(self.too_large(mxc)),
+		| Some(Reason::NoFrame) => Err!("The video gave no frame a short while ago."),
+	}
+}
+
+#[implement(super::Service)]
+pub(super) fn remember_failure(&self, mxc: &Mxc<'_>, reason: Reason) {
+	let failure = Failure { at: Instant::now(), reason };
+	let key = mxc.to_string();
+
+	if let Ok(mut failures) = self.video_thumbnail_failures.lock() {
+		failures.insert(key, failure);
+	}
 }
 
 /// Videos are staged beside the database rather than in the system temporary

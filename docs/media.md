@@ -74,7 +74,7 @@ read, such as AVIF or SVG, is served as it is.
 
 | Option | Default | Description |
 |---|---|---|
-| `media_thumbnail_max_pixels` | `50000000` | Largest picture the thumbnailer will decode, in pixels. Anything larger is served without a thumbnail. Applies to uploaded pictures and to frames extracted from video. |
+| `media_thumbnail_max_pixels` | `50000000` | Largest picture the thumbnailer will decode, in pixels. A thumbnail request for anything larger is answered `413`. Applies to uploaded pictures and to frames extracted from video. |
 | `media_thumbnail_animated` | `true` | Whether an animated thumbnail is generated for a picture that carries a frame sequence. Disabled, none is generated; a source served whole in a thumbnail's place, one cached while it was on, or a peer's own answer can still animate. |
 | `media_thumbnail_max_frames` | `50` | Frames an animated thumbnail carries at most. A longer source is truncated and loops short rather than being refused one. |
 | `media_thumbnail_animated_concurrency` | `4` | Source jobs admitted for animated thumbnail generation. A job waits for a slot before reading the complete source. On a live request, it remains occupied through source I/O, animated storage, and subsequent still or video work until generation returns. A running blocking worker retains it after request cancellation. Static images and videos enter the same limit because their bytes determine whether animation work is needed. A restart is required to apply a change. |
@@ -162,9 +162,8 @@ otherwise limited in number.
 The same limit applies to uploaded pictures, where the equivalent file is a
 decompression bomb, and there it is a tightening: before this existed the
 effective ceiling was the image decoder's own 512 MiB allocation default,
-around 128 megapixels. A picture between that and the new limit will now be
-served whole instead of thumbnailed. Raise the value if you serve originals
-that large.
+around 128 megapixels. A picture past the limit gets no thumbnail; most clients
+then show the original. Raise the value if your users share pictures that large.
 
 `media_video_thumbnail_timeout` and `media_video_thumbnail_concurrency` bound
 time and parallelism. On expiry the whole process group is killed, not merely
