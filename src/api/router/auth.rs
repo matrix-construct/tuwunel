@@ -45,7 +45,7 @@ use tuwunel_core::{Err, Result, debug, utils::deadline_has_passed};
 use tuwunel_service::{Services, appservice::RegistrationInfo};
 
 pub(super) use self::dispatch::{AuthDispatch, Scheme};
-pub use self::uiaa::auth_uiaa;
+pub use self::uiaa::{auth_uiaa, uiaa_stages};
 use super::request::Request;
 
 pub(super) enum Token {

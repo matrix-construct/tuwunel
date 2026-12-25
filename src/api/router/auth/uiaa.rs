@@ -28,57 +28,15 @@ pub async fn auth_uiaa<T>(services: &Services, body: &Ruma<T>) -> Result<OwnedUs
 where
 	T: IncomingRequest + Send + Sync + 'static,
 {
-	let sender_user = body.sender_user.as_deref();
+	let (stages, bound_idp) =
+		uiaa_stages(services, body.sender_user.as_deref(), body.sender_device.as_deref()).await;
 
-	let password_flow = [AuthType::Password];
-	let user_origin = sender_user
-		.map_async(|sender_user| services.users.origin(sender_user).ok())
-		.unwrap_or(None)
-		.await;
+	let flows = stages
+		.map(|stage| AuthFlow::new(vec![stage]))
+		.collect();
 
-	let ldap_origin = cfg!(feature = "ldap")
-		&& services.config.ldap.enable
-		&& user_origin.as_deref() == Some("ldap");
-
-	let has_password = ldap_origin
-		|| sender_user
-			.map_async(|sender_user| {
-				services
-					.users
-					.has_password(sender_user)
-					.unwrap_or(false)
-			})
-			.unwrap_or(false)
-			.await;
-
-	let sso_flow = [AuthType::Sso];
-	let bound_idp = sender_user
-		.map_async(|sender_user| {
-			select_idp(
-				services,
-				sender_user,
-				body.sender_device.as_deref(),
-				user_origin.as_deref(),
-			)
-		})
-		.await
-		.flatten();
-
-	let has_sso = bound_idp.is_some();
-
-	let jwt_flow = [AuthType::Jwt];
-	let has_jwt = cfg!(feature = "jwt_login") && services.config.jwt.enable;
-
-	let mut uiaainfo = UiaaInfo {
-		flows: has_password
-			.then_some(password_flow)
-			.into_iter()
-			.chain(has_sso.then_some(sso_flow))
-			.chain(has_jwt.then_some(jwt_flow))
-			.map(Vec::from)
-			.map(AuthFlow::new)
-			.collect(),
-
+	let challenge = UiaaInfo {
+		flows,
 		params: to_raw_value(&json!({})).ok(),
 		..Default::default()
 	};
@@ -118,13 +76,13 @@ where
 				.ok_or_else(|| err!(Request(MissingToken("Missing access token."))))?;
 
 			let sender_device = body.sender_device()?;
-			let (worked, uiaainfo) = services
+			let (worked, challenge) = services
 				.uiaa
-				.try_auth(sender_user, sender_device, auth, &uiaainfo, body.rate_limit_ip.ok())
+				.try_auth(sender_user, sender_device, auth, &challenge, body.rate_limit_ip.ok())
 				.await?;
 
 			if !worked {
-				return Err(Error::Uiaa(uiaainfo));
+				return Err(Error::Uiaa(challenge));
 			}
 
 			// Success!
@@ -138,31 +96,73 @@ where
 					.ok_or_else(|| err!(Request(MissingToken("Missing access token."))))?;
 
 				let sender_device = body.sender_device()?;
-				uiaainfo.session = Some(utils::random_string(SESSION_ID_LENGTH));
-
-				// The SSO fallback page routes re-authentication to the provider bound here.
-				if let Some(ref idp) = bound_idp {
-					uiaainfo.params = to_raw_value(&json!({
-						"m.login.sso": {
-							"identity_providers": [{"id": idp}]
-						}
-					}))
-					.ok();
-				}
+				let challenge = with_session(challenge, bound_idp.as_deref());
 
 				services.uiaa.create(
 					sender_user,
 					sender_device,
-					&uiaainfo,
+					&challenge,
 					json,
 					TypeId::of::<T>(),
 				);
 
-				Err(Error::Uiaa(uiaainfo))
+				Err(Error::Uiaa(challenge))
 			},
 			| _ => Err!(Request(NotJson("JSON body is not valid"))),
 		},
 	}
+}
+
+/// Returns the stages a user can authenticate again with, and the identity
+/// provider bound to the SSO one.
+///
+/// Each stage is a flow of its own. A user without any cannot complete a
+/// request that asks for authentication again.
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn uiaa_stages<'a>(
+	services: &'a Services,
+	sender_user: Option<&UserId>,
+	sender_device: Option<&DeviceId>,
+) -> (impl Iterator<Item = AuthType> + use<>, Option<Cow<'a, str>>) {
+	let user_origin = sender_user
+		.map_async(|sender_user| services.users.origin(sender_user).ok())
+		.unwrap_or(None)
+		.await;
+
+	let ldap_origin = cfg!(feature = "ldap")
+		&& services.config.ldap.enable
+		&& user_origin.as_deref() == Some("ldap");
+
+	let has_password = |sender_user| {
+		services
+			.users
+			.has_password(sender_user)
+			.unwrap_or(false)
+	};
+
+	let has_password = ldap_origin
+		|| sender_user
+			.map_async(has_password)
+			.unwrap_or(false)
+			.await;
+
+	let bound_idp = sender_user
+		.map_async(|sender_user| {
+			select_idp(services, sender_user, sender_device, user_origin.as_deref())
+		})
+		.await
+		.flatten();
+
+	let has_jwt = cfg!(feature = "jwt_login") && services.config.jwt.enable;
+	let stages = [
+		(has_password, AuthType::Password),
+		(bound_idp.is_some(), AuthType::Sso),
+		(has_jwt, AuthType::Jwt),
+	]
+	.into_iter()
+	.filter_map(|(offered, stage)| offered.then_some(stage));
+
+	(stages, bound_idp)
 }
 
 /// Choose the identity provider to bind to the UIAA session's SSO stage.
@@ -208,4 +208,23 @@ async fn select_idp<'a>(
 		.flatten()
 		.map(Cow::Borrowed)
 		.or(tagged)
+}
+
+/// Gives a challenge the session its stages complete in.
+///
+/// The SSO fallback page routes re-authentication to the provider bound here.
+fn with_session(challenge: UiaaInfo, bound_idp: Option<&str>) -> UiaaInfo {
+	let session = Some(utils::random_string(SESSION_ID_LENGTH));
+	let Some(idp) = bound_idp else {
+		return UiaaInfo { session, ..challenge };
+	};
+
+	let params = to_raw_value(&json!({
+		"m.login.sso": {
+			"identity_providers": [{"id": idp}]
+		}
+	}))
+	.ok();
+
+	UiaaInfo { session, params, ..challenge }
 }

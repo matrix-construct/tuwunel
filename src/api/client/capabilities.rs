@@ -7,11 +7,14 @@ use ruma::api::client::discovery::get_capabilities::v3::{
 };
 use ruma::{
 	UInt,
-	api::client::discovery::get_capabilities::v3::{
-		AccountModerationCapability, Capabilities, ChangePasswordCapability,
-		DelayedEventsCapability, ForgetForcedUponLeaveCapability, GetLoginTokenCapability,
-		ProfileFieldsCapability, Request, Response, RoomVersionsCapability,
-		ThirdPartyIdChangesCapability, WebPushCapability,
+	api::client::{
+		discovery::get_capabilities::v3::{
+			AccountModerationCapability, Capabilities, ChangePasswordCapability,
+			DelayedEventsCapability, ForgetForcedUponLeaveCapability, GetLoginTokenCapability,
+			ProfileFieldsCapability, Request, Response, RoomVersionsCapability,
+			ThirdPartyIdChangesCapability, WebPushCapability,
+		},
+		uiaa::AuthType,
 	},
 	profile::ProfileFieldName,
 };
@@ -19,7 +22,18 @@ use serde_json::json;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_service::{Services, delayed_events::Limits};
 
-use crate::{RumaInline, profile::is_limited_guest};
+use crate::{RumaInline, profile::is_limited_guest, router::uiaa_stages};
+
+/// The capabilities that depend on the user who asks.
+///
+/// The rest follow from the configuration alone.
+struct UserCapabilities {
+	set_displayname: bool,
+	set_avatar_url: bool,
+	profile_fields: ProfileFieldsCapability,
+	get_login_token: GetLoginTokenCapability,
+	account_moderation: bool,
+}
 
 /// # `GET /_matrix/client/v3/capabilities`
 ///
@@ -49,8 +63,39 @@ pub(crate) async fn get_capabilities_route(
 	let set_avatar_url = !limited_guest && may_set(ProfileFieldName::AvatarUrl).await;
 	let profile_fields = profile_fields(set_displayname, set_avatar_url, limited_guest);
 
-	capabilities(&services, set_displayname, set_avatar_url, profile_fields, account_moderation)
-		.map(Response::new)
+	let get_login_token = GetLoginTokenCapability {
+		enabled: may_get_login_token(&services, &body).await,
+	};
+
+	let user = UserCapabilities {
+		set_displayname,
+		set_avatar_url,
+		profile_fields,
+		get_login_token,
+		account_moderation,
+	};
+
+	capabilities(&services, user).map(Response::new)
+}
+
+/// Whether `POST /login/get_token` can answer this user with a token.
+///
+/// Both settings must allow it, and the user must have a way to authenticate
+/// again. Without a device, as an appservice may act, only a JWT serves, since
+/// the other stages keep a session for the device. The settings come first, so
+/// a server without them reads nothing.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn may_get_login_token(services: &Services, body: &RumaInline<Request>) -> bool {
+	let login = &services.config.authentication.login;
+	let sender_user = body.sender_user();
+
+	login.via_existing_session
+		&& login.via_token
+		&& services.users.is_active_local(sender_user).await
+		&& uiaa_stages(services, Some(sender_user), body.sender_device.as_deref())
+			.await
+			.0
+			.any(|stage| body.sender_device.is_some() || stage == AuthType::Jwt)
 }
 
 /// The profile field policy, which Matrix 1.16 clients read in place of the
@@ -98,10 +143,13 @@ fn profile_fields(
 #[expect(deprecated)]
 fn capabilities(
 	services: &Services,
-	set_displayname: bool,
-	set_avatar_url: bool,
-	profile_fields: ProfileFieldsCapability,
-	account_moderation: bool,
+	UserCapabilities {
+		set_displayname,
+		set_avatar_url,
+		profile_fields,
+		get_login_token,
+		account_moderation,
+	}: UserCapabilities,
 ) -> Result<Capabilities> {
 	let available = services
 		.config
@@ -127,14 +175,7 @@ fn capabilities(
 	capabilities.thirdparty_id_changes =
 		ThirdPartyIdChangesCapability { enabled: services.sendmail.is_enabled() };
 
-	let enabled = services
-		.server
-		.config
-		.authentication
-		.login
-		.via_existing_session;
-
-	capabilities.get_login_token = GetLoginTokenCapability { enabled };
+	capabilities.get_login_token = get_login_token;
 
 	capabilities.profile_fields = profile_fields.into();
 
