@@ -1,4 +1,5 @@
 mod admin_notice;
+mod advance_count;
 mod backup_database;
 mod checkpoint_database;
 mod clear_caches;
@@ -116,6 +117,22 @@ pub(super) enum ServerCommand {
 	DeleteBackups {
 		/// Number of most-recent backups to retain; zero deletes every backup.
 		keep: usize,
+	},
+
+	/// - Advance the global count past every token clients may hold
+	///
+	/// Run it after restoring the database from a backup: the restored count
+	/// is older than the sync tokens clients were issued since the backup was
+	/// taken, so events numbered after the restore would sort beneath those
+	/// tokens and never reach them, to-device messages included. Without a
+	/// value the count is raised to the current time in milliseconds since
+	/// the Unix epoch, which is past every earlier count unless the server
+	/// dispatched more counts than milliseconds have passed since it was last
+	/// advanced. A count already past the value is left as it is.
+	AdvanceCount {
+		/// The count to advance to; the current time in milliseconds when
+		/// omitted.
+		floor: Option<u64>,
 	},
 
 	/// - Send a message to the admin room.

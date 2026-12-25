@@ -661,6 +661,79 @@ fn two_phase_counter_reports_timed_holds() {
 	);
 }
 
+/// An advanced counter dispatches past the floor and never goes back.
+///
+/// The floor is committed as a dispatch commits a number, and released at once
+/// when nothing is pending. A floor at or below the counter changes nothing.
+#[test]
+fn two_phase_counter_advances_past_a_floor() {
+	let commits: Observations<u64> = Arc::default();
+	let releases: Observations<u64> = Arc::default();
+	let (committed, released) = (commits.clone(), releases.clone());
+	let commit: CounterCallback = Box::new(move |count| {
+		committed.lock().expect("locked").push(count);
+		Ok(())
+	});
+
+	let release: CounterCallback = Box::new(move |count| {
+		released.lock().expect("locked").push(count);
+		Ok(())
+	});
+
+	let counter = Counter::new(5, commit, release);
+
+	assert_eq!(counter.advance(100).expect("advanced"), 5, "the value before is returned");
+	assert_eq!(counter.current(), 100, "with nothing pending the floor retires at once");
+	assert_eq!(counter.dispatched(), 100);
+
+	let next = counter.next().expect("next sequence number");
+
+	assert_eq!(*next, 101, "the next number dispatched is past the floor");
+	drop(next);
+
+	assert_eq!(counter.advance(50).expect("left"), 101, "a lower floor is left alone");
+	assert_eq!(counter.advance(101).expect("left"), 101, "an equal floor is left alone");
+	assert_eq!(counter.dispatched(), 101);
+	assert_eq!(*commits.lock().expect("locked"), [100, 101], "only raises are committed");
+	assert_eq!(*releases.lock().expect("locked"), [100, 101]);
+}
+
+/// Numbers pending when the counter advances still hold the retirement value
+/// beneath them, and once the last of them retires it reaches past the floor.
+#[test]
+fn two_phase_counter_advances_over_pending_numbers() {
+	let releases: Observations<u64> = Arc::default();
+	let released = releases.clone();
+	let commit: CounterCallback = Box::new(|_| Ok(()));
+	let release: CounterCallback = Box::new(move |count| {
+		released.lock().expect("locked").push(count);
+		Ok(())
+	});
+
+	let counter = Counter::new(0, commit, release);
+	let pending = counter.next().expect("pending sequence number");
+
+	assert_eq!(counter.advance(100).expect("advanced"), 1);
+	assert_eq!(counter.current(), 0, "a pending number holds the retirement value");
+	assert!(releases.lock().expect("locked").is_empty(), "nothing is released yet");
+	assert!(counter.is_retired(50), "a skipped number has no write to wait for");
+
+	let next = counter.next().expect("next sequence number");
+
+	assert_eq!(*next, 101);
+	drop(pending);
+
+	assert_eq!(counter.current(), 100, "the floor retires with the older number");
+	drop(next);
+
+	assert_eq!(counter.current(), 101);
+	assert_eq!(
+		releases.lock().expect("locked").last(),
+		Some(&101),
+		"the last number to retire releases the frontier past the floor"
+	);
+}
+
 #[test]
 fn hostname_domain_matching_is_case_insensitive_and_label_bounded() {
 	for (hostname, domain, expected) in [
