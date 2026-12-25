@@ -31,7 +31,11 @@ use tuwunel_core::{
 	Error, Result, at,
 	config::rooms::PolicyServer,
 	debug, err, implement, trace,
-	utils::{BoolExt as _, result::LogErr, time::now_secs},
+	utils::{
+		BoolExt as _,
+		result::LogErr,
+		time::{duration_since_epoch, now_secs, until},
+	},
 	warn,
 };
 use tuwunel_database::{Cbor, Deserialized};
@@ -41,8 +45,10 @@ use tuwunel_matrix::{
 	room_version::rules as room_version_rules,
 };
 
+use self::relay::{relayed, relayed_limit};
 use crate::federation::{Classification, ShouldAttempt, is_local_refusal};
 
+mod relay;
 #[cfg(test)]
 mod tests;
 
@@ -130,6 +136,10 @@ enum FetchOutcome {
 enum NoVerdict {
 	/// It answered with an error other than a refusal.
 	Failed(RumaError),
+
+	/// It limited this server's requests and named no wait, so this server's own
+	/// pause stands in for it.
+	Limited(RumaError, Duration),
 
 	/// This server's configuration forbids contacting it.
 	NotPermitted,
@@ -455,49 +465,6 @@ fn refusal_error(remote: Option<RumaError>) -> Error {
 	})
 }
 
-/// Relays a policy server's error answer to the client.
-///
-/// The answer goes out verbatim, except where it would speak for the user's
-/// own login or account: a 401 goes out as 403, and an errcode describing the
-/// user's session, account or homeserver as 403 `M_FORBIDDEN`, keeping only
-/// the policy server's message.
-fn relayed(remote: RumaError) -> Error {
-	let status = if remote.status_code == StatusCode::UNAUTHORIZED {
-		StatusCode::FORBIDDEN
-	} else {
-		remote.status_code
-	};
-
-	let error = match remote.body {
-		| ErrorBody::Standard(StandardErrorBody { kind, message })
-			if describes_client_session(&kind) =>
-		{
-			let body = StandardErrorBody::new(ErrorKind::forbidden(), message);
-
-			RumaError::new(StatusCode::FORBIDDEN, ErrorBody::Standard(body))
-		},
-		| body => RumaError::new(status, body),
-	};
-
-	Error::Ruma(error)
-}
-
-/// Whether an errcode speaks of the user's own session, account or homeserver.
-///
-/// These describe the user's own session, account or homeserver, which a third
-/// party cannot speak for.
-fn describes_client_session(kind: &ErrorKind) -> bool {
-	matches!(
-		kind,
-		ErrorKind::UnknownToken(_)
-			| ErrorKind::MissingToken
-			| ErrorKind::UserDeactivated
-			| ErrorKind::UserLocked
-			| ErrorKind::UserSuspended
-			| ErrorKind::ResourceLimitExceeded(_)
-	) || kind.errcode().as_str() == "M_CONSENT_NOT_GIVEN"
-}
-
 /// Asks the room's policy server to sign an event, unless it is backed off.
 ///
 /// The answer is classified for each caller to react to; a returned signature
@@ -550,7 +517,7 @@ async fn fetch_policy_signature(
 		.boxed();
 
 	match timeout(limit, request).await {
-		| Ok(Err(error)) => self.failed_fetch(via, error),
+		| Ok(Err(error)) => self.failed_fetch(via, error).await,
 		| Ok(Ok(response)) => {
 			let signature = response.ed25519_signature(via);
 			let outcome = signature_outcome(pdu_json, room_version, policy, signature);
@@ -642,9 +609,10 @@ fn verify_policy_signature(
 /// Logs and classifies a failed `/sign` request.
 ///
 /// A deadline a rate-limiting policy server names is recorded as its backoff.
-/// A refusal is left to the caller to log with the event it concerns.
+/// A rate limit that names none takes this server's own pause along for the
+/// client. A refusal is left to the caller to log with the event it concerns.
 #[implement(super::Service)]
-fn failed_fetch(&self, via: &ServerName, error: Error) -> FetchOutcome {
+async fn failed_fetch(&self, via: &ServerName, error: Error) -> FetchOutcome {
 	let error = standardized(error);
 
 	if let Error::Federation(_, remote) = &error
@@ -667,7 +635,34 @@ fn failed_fetch(&self, via: &ServerName, error: Error) -> FetchOutcome {
 		| _ => warn!(%via, %error, "policy server /sign failed"),
 	}
 
-	classify_fetch_error(error)
+	match classify_fetch_error(error) {
+		| FetchOutcome::NoVerdict(NoVerdict::Failed(remote)) if names_no_wait(&remote) => {
+			let pause = self.pause(via).await;
+
+			FetchOutcome::NoVerdict(NoVerdict::Limited(remote, pause))
+		},
+		| outcome => outcome,
+	}
+}
+
+fn names_no_wait(remote: &RumaError) -> bool {
+	match remote.error_kind() {
+		| Some(ErrorKind::LimitExceeded(limit)) => limit.retry_after.is_none(),
+		| _ => remote.status_code == StatusCode::TOO_MANY_REQUESTS,
+	}
+}
+
+/// The time until this server's own backoff lets it ask `via` again.
+///
+/// It is a second when no backoff runs, as zero would invite a retry at once.
+#[implement(super::Service)]
+async fn pause(&self, via: &ServerName) -> Duration {
+	let earliest_retry = match self.services.federation.should_attempt(via).await {
+		| ShouldAttempt::No { earliest_retry } => duration_since_epoch(earliest_retry),
+		| _ => Duration::ZERO,
+	};
+
+	until(earliest_retry)
 }
 
 /// Sorts a failed `/sign` request by what answered it.
@@ -843,6 +838,7 @@ fn outbound_signature(
 fn into_error(self, via: &ServerName) -> Error {
 	match self {
 		| Self::Failed(remote) => relayed(remote),
+		| Self::Limited(remote, pause) => relayed_limit(remote, pause),
 		| Self::NotPermitted => err!(Request(Forbidden(
 			"This server's configuration does not permit contacting the room's policy server."
 		))),

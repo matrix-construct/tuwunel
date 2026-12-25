@@ -16,8 +16,9 @@ use crate::{error, implement, utils::time::whole_seconds};
 
 impl axum::response::IntoResponse for Error {
 	fn into_response(self) -> axum::response::Response {
+		let retry_after = self.retry_after_header();
 		let response: UiaaResponse = self.into();
-		response
+		let response = response
 			.try_into_http_response::<BytesMut>()
 			.inspect_err(|e| error!("error response error: {e}"))
 			.map_or_else(
@@ -27,7 +28,13 @@ impl axum::response::IntoResponse for Error {
 						.map(Full::new)
 						.into_response()
 				},
-			)
+			);
+
+		// Ruma cuts off the fraction of a remote's wait, which would end it early.
+		let retry_after =
+			retry_after.filter(|_| response.status() == StatusCode::TOO_MANY_REQUESTS);
+
+		(retry_after, response).into_response()
 	}
 }
 

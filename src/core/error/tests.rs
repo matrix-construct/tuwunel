@@ -321,6 +321,30 @@ fn a_page_names_the_wait_of_its_error() {
 	assert!(unlimited.retry_after_header().is_none());
 }
 
+/// A remote's wait goes out in whole seconds, never sooner than it asked.
+///
+/// The body keeps the remote's own figure. An errcode without a field for a wait
+/// goes out unchanged beside the header, and a remote's limit withheld from the
+/// client names no wait at all.
+#[test]
+fn a_remote_wait_is_rounded_up_in_the_header() {
+	let retry_after = Some(RetryAfter::Delay(Duration::from_millis(500)));
+	let limited = || ErrorKind::LimitExceeded(LimitExceededErrorData { retry_after });
+	let body = ErrorBody::Standard(StandardErrorBody::new(limited(), "Slow down".into()));
+	let relayed = || Error::Ruma(RumaError::new(StatusCode::TOO_MANY_REQUESTS, body.clone()));
+	let withheld = remote(limited(), StatusCode::TOO_MANY_REQUESTS).into_response();
+	let busy = ErrorBody::Standard(StandardErrorBody::new(ErrorKind::Unknown, "Busy".into()));
+	let busy = RumaError::new(StatusCode::TOO_MANY_REQUESTS, busy);
+	let paused = || Error::Relayed(busy.clone(), Duration::from_secs(15));
+
+	assert_eq!(relayed().into_response().headers()[RETRY_AFTER], "1");
+	assert_eq!(client_response(relayed()).1, limited());
+	assert_eq!(paused().into_response().headers()[RETRY_AFTER], "15");
+	assert_eq!(client_response(paused()), (StatusCode::TOO_MANY_REQUESTS, ErrorKind::Unknown));
+	assert_eq!(withheld.status(), StatusCode::BAD_GATEWAY);
+	assert!(!withheld.headers().contains_key(RETRY_AFTER));
+}
+
 /// A remote's rate limit is on this server, not on the client.
 ///
 /// The 429 of an identity provider, or of a homeserver whose error is relayed,

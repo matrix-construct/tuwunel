@@ -25,12 +25,12 @@ use http::StatusCode as HttpStatusCode;
 use ruma::{
 	UserId,
 	api::error::{
-		ErrorKind as MatrixErrorKind, LimitExceededErrorData, RetryAfter, SenderIgnoredErrorData,
-		UnknownTokenErrorData,
+		Error as RumaError, ErrorKind as MatrixErrorKind, LimitExceededErrorData, RetryAfter,
+		SenderIgnoredErrorData, UnknownTokenErrorData,
 	},
 };
 
-use self::response::ruma_error_kind;
+use self::response::{ruma_error_kind, ruma_error_message};
 pub use self::{err::visit, log::*};
 use crate::{
 	implement,
@@ -503,6 +503,13 @@ pub enum Error {
 	#[error(transparent)]
 	Ruma(#[from] ruma::api::error::Error),
 
+	/// Relays a remote's error with a wait that this server names.
+	///
+	/// It suits a rate limit whose errcode has no field for a wait, which goes
+	/// out in `Retry-After` alone. The remote's own answer stays as it was.
+	#[error("{0}")]
+	Relayed(RumaError, Duration),
+
 	/// Reports a Matrix signature verification failure.
 	///
 	/// Automatic conversion preserves the original verification error. Its
@@ -605,7 +612,7 @@ impl Error {
 	pub fn message(&self) -> String {
 		match self {
 			| Self::Federation(origin, error) => format!("Answer from {origin}: {error}"),
-			| Self::Ruma(error) => response::ruma_error_message(error),
+			| Self::Ruma(error) | Self::Relayed(error, _) => ruma_error_message(error),
 			| _ => format!("{self}"),
 		}
 	}
@@ -643,7 +650,8 @@ impl Error {
 		match self {
 			| Self::AuthCheck(..) | Self::DeniedDestination(..) => StatusCode::FORBIDDEN,
 			| Self::Conflict(_) => StatusCode::CONFLICT,
-			| Self::Federation(_, error) | Self::Ruma(error) => error.status_code,
+			| Self::Federation(_, error) | Self::Ruma(error) | Self::Relayed(error, _) =>
+				error.status_code,
 			| Self::FeatureDisabled(..)
 			| Self::CanonicalJson(..)
 			| Self::Json(..)
@@ -701,10 +709,15 @@ impl Error {
 
 	/// Returns the wait a rate-limited error asks for, counted from now.
 	///
-	/// Only the `LimitExceeded` kind carrying a `Retry-After` has one, whether
-	/// raised here or decoded from a remote's response. A date already past
-	/// asks for `Duration::ZERO`.
+	/// The `LimitExceeded` kind carrying a `Retry-After` has one, whether raised
+	/// here or decoded from a remote's response, and so does a remote's error
+	/// relayed with a wait of ours. A date already past asks for
+	/// `Duration::ZERO`.
 	pub fn retry_after(&self) -> Option<Duration> {
+		if let Self::Relayed(_, wait) = self {
+			return Some(*wait);
+		}
+
 		let MatrixErrorKind::LimitExceeded(data) = self.carried_kind()? else {
 			return None;
 		};
@@ -751,7 +764,8 @@ fn carried_kind(&self) -> Option<&MatrixErrorKind> {
 		| Self::BadRequest(kind, ..)
 		| Self::Request(kind, ..)
 		| Self::RequestStatus(kind, ..) => Some(kind),
-		| Self::Federation(_, error) | Self::Ruma(error) => Some(ruma_error_kind(error)),
+		| Self::Federation(_, error) | Self::Ruma(error) | Self::Relayed(error, _) =>
+			Some(ruma_error_kind(error)),
 		| _ => None,
 	}
 }
