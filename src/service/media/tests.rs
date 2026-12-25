@@ -2,6 +2,8 @@
 
 mod bulk_delete;
 mod pending;
+#[cfg(feature = "url_preview")]
+mod preview;
 mod types;
 
 use ruma::media::Method;

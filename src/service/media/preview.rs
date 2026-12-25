@@ -8,6 +8,8 @@
 use std::time::{Duration, SystemTime};
 
 #[cfg(feature = "url_preview")]
+use futures::TryFutureExt;
+#[cfg(feature = "url_preview")]
 use reqwest::header::CONTENT_DISPOSITION;
 use reqwest::{
 	RequestBuilder, Response,
@@ -506,35 +508,24 @@ async fn oembed_image(&self, thumbnail_url: Option<&str>) -> UrlPreviewData {
 		return UrlPreviewData::default();
 	};
 
-	self.preview_image(&thumbnail)
-		.await
-		.unwrap_or_default()
+	self.preview_image(&thumbnail).await
 }
 
-/// Fetch and measure a preview image, keeping the textual preview when the
-/// origin refuses it.
+/// Fetch and measure a preview image, yielding an empty preview when that
+/// fails.
 ///
 /// The measurement is a media fetch: it carries the media agent, or the
 /// origin could serve the measurement different content than it serves the
-/// relayed mxc.
+/// relayed mxc. Whatever goes wrong costs the picture alone, never the text
+/// beside it.
 #[cfg(feature = "url_preview")]
 #[implement(Service)]
-async fn preview_image(&self, image_url: &Url) -> Result<UrlPreviewData> {
-	let response = self.send_preview(image_url, Agent::Media).await?;
-
-	// a failing preview image must not become a preview mxc the relay is
-	// guaranteed to reject; skip it and keep the textual preview
-	if !response.status().is_success() {
-		debug!(
-			%image_url,
-			status = ?response.status(),
-			"Skipping preview image with unsuccessful response"
-		);
-
-		return Ok(UrlPreviewData::default());
-	}
-
-	self.download_image(response).await
+async fn preview_image(&self, image_url: &Url) -> UrlPreviewData {
+	self.media_response(image_url)
+		.and_then(|response| self.download_image(response))
+		.inspect_err(|error| debug!(%image_url, %error, "Skipping preview image"))
+		.await
+		.unwrap_or_default()
 }
 
 /// Download an image for URL preview metadata.
@@ -823,14 +814,12 @@ async fn download_html(&self, url: &Url, response: Response) -> Result<UrlPrevie
 		.filter(|image| !image.is_empty())
 		.or_else(|| twitter("twitter:image"))
 		.or_else(|| twitter("twitter:image:src"))
-		.map(|image| url.join(image))
-		.transpose()
-		.map_err(|e| err!(Request(Unknown("Invalid preview image URL: {e}"))))?
+		.and_then(|image| url.join(image).ok())
 		.filter(|image_url| ["http", "https"].contains(&image_url.scheme()));
 
 	let mut data = match image_url {
 		| None => UrlPreviewData::default(),
-		| Some(image_url) => self.preview_image(&image_url).await?,
+		| Some(image_url) => self.preview_image(&image_url).await,
 	};
 
 	if let Some(obj) = html.opengraph.videos.first()
