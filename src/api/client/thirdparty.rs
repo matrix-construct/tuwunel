@@ -3,7 +3,7 @@ use ruma::api::client::thirdparty::{
 	get_location_for_protocol, get_location_for_room_alias, get_protocol, get_protocols,
 	get_user_for_protocol, get_user_for_user_id,
 };
-use tuwunel_core::{Result, err};
+use tuwunel_core::{Err, Result, err};
 
 use crate::Ruma;
 
@@ -47,8 +47,11 @@ pub(crate) async fn get_protocol_route(
 /// # `GET /_matrix/client/v3/thirdparty/user/{protocol}`
 ///
 /// Looks up third-party users through every appservice declaring `protocol`.
+///
 /// Query fields are forwarded without the client's access token, and one
-/// bridge's failure does not discard results supplied by another.
+/// bridge's failure does not discard results supplied by another. The route
+/// returns `M_NOT_FOUND` when no bridge finds a user.
+#[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn get_user_for_protocol_route(
 	State(services): State<crate::State>,
 	body: Ruma<get_user_for_protocol::v3::Request>,
@@ -58,14 +61,19 @@ pub(crate) async fn get_user_for_protocol_route(
 		.thirdparty_users(&body.protocol, &body.fields)
 		.await;
 
+	refuse_empty(&users, "No third-party user was found.")?;
+
 	Ok(get_user_for_protocol::v3::Response { users })
 }
 
 /// # `GET /_matrix/client/v3/thirdparty/location/{protocol}`
 ///
 /// Looks up third-party locations on a protocol via the registered appservices.
+///
 /// Successful bridge responses retain appservice-id order and the order of the
-/// locations within each response.
+/// locations within each response. The route returns `M_NOT_FOUND` when no
+/// bridge finds a location.
+#[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn get_location_for_protocol_route(
 	State(services): State<crate::State>,
 	body: Ruma<get_location_for_protocol::v3::Request>,
@@ -74,6 +82,8 @@ pub(crate) async fn get_location_for_protocol_route(
 		.appservice
 		.thirdparty_locations(&body.protocol, &body.fields)
 		.await;
+
+	refuse_empty(&locations, "No portal room was found.")?;
 
 	Ok(get_location_for_protocol::v3::Response { locations })
 }
@@ -96,4 +106,12 @@ pub(crate) async fn get_location_for_room_alias_route(
 	_body: Ruma<get_location_for_room_alias::v3::Request>,
 ) -> Result<get_location_for_room_alias::v3::Response> {
 	Ok(get_location_for_room_alias::v3::Response { locations: Vec::new() })
+}
+
+fn refuse_empty<T>(found: &[T], message: &'static str) -> Result {
+	if found.is_empty() {
+		return Err!(Request(NotFound("{message}")));
+	}
+
+	Ok(())
 }

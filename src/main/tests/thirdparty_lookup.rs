@@ -1,18 +1,26 @@
 #![cfg(test)]
 
-use axum::{Json, Router, routing::get};
+use std::{collections::BTreeMap, iter::from_fn};
+
+use axum::{
+	Json, Router,
+	http::{StatusCode, Uri},
+	routing::get,
+};
 use futures::future::ready;
-use reqwest::{Method, StatusCode};
+use reqwest::Method;
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use serde_urlencoded::from_str;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_service::Services;
 
 use self::{
 	answered::answered,
 	bridge::Bridge,
 	client::{Client, register},
+	declaring::declare,
 	fixture::boot,
-	plain_stub::{loopback, serve},
 };
 
 #[expect(
@@ -28,15 +36,24 @@ mod answered;
 #[path = "appservice/bridge.rs"]
 mod bridge;
 
+#[path = "appservice/declaring.rs"]
+mod declaring;
+
 #[path = "fixture/plain_stub.rs"]
 mod plain_stub;
 
+/// A bridge's answer to each lookup it knows, keyed as [`lookup_of`] names it.
+///
+/// An empty array is an answer that finds nothing; a lookup without a key is
+/// refused.
+type Answers = BTreeMap<&'static str, Value>;
+
 const TOKEN: &str = "thirdparty-lookup-user-access-token";
 
-/// A bridge's lookup results reach the client whatever JSON their fields hold.
+/// Third-party lookups join what the bridges find, and finding nothing is 404.
 ///
-/// Both the user and the location lookup must keep numbers and nested values,
-/// since the text gives the fields no type.
+/// A lookup asks the bridges declaring its protocol. The fields of a result keep
+/// numbers and nested values, since the text gives them no type.
 #[test]
 fn thirdparty_lookup() -> Result { boot("thirdparty-lookup", [], exercise) }
 
@@ -45,51 +62,98 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	register(services, "asker", TOKEN).await?;
 
 	let fields = json!({ "channel_id": 42, "nested": { "topic": null }, "nick": "robin" });
-	let user = json!([{ "userid": "@irc_robin:localhost", "protocol": "irc", "fields": fields }]);
-	let location = json!([{ "alias": "#irc_a:localhost", "protocol": "irc", "fields": fields }]);
-	let (listener, origin) = loopback()?;
-	let answer = |found: &Value| {
-		let found = found.clone();
+	let user = json!({ "userid": "@irc_robin:localhost", "protocol": "irc", "fields": fields });
+	let room = json!({ "alias": "#irc_a:localhost", "protocol": "irc", "fields": fields });
 
-		get(move || ready(Json(found)))
+	let first_answers =
+		Answers::from([("user/irc nick=robin", json!([user])), ("location/irc", json!([room]))]);
+
+	let second_answers = Answers::from([
+		("user/irc nick=robin", json!([])),
+		("location/irc", json!([])),
+		("user/gitter", json!([])),
+		("location/gitter", json!([])),
+	]);
+
+	let (tx, mut asked) = unbounded_channel();
+	let declared = async |id, sender_localpart, protocols: &[&str], answers| {
+		let bridge = Bridge {
+			id,
+			token: id,
+			sender_localpart,
+			users: None,
+			aliases: None,
+		};
+
+		declare(services, &bridge, protocols, stand_in(id, answers, tx.clone())).await
 	};
 
-	let app = Router::new()
-		.route("/_matrix/app/v1/thirdparty/user/irc", answer(&user))
-		.route("/_matrix/app/v1/thirdparty/location/irc", answer(&location));
-
-	let _bridge = serve(services, listener, app)?;
-	let bridge = Bridge {
-		id: "thirdparty-lookup",
-		token: "thirdparty-lookup-as-token",
-		sender_localpart: "irc_bot",
-		users: None,
-		aliases: None,
-	};
-
-	let exclusive = true;
-	let mut registration = bridge.registration(exclusive); // no setter for either field
-
-	registration.url = Some(origin);
-	registration.protocols = Some(vec!["irc".to_owned()]);
-
-	services
-		.appservice
-		.register_appservice(registration)
-		.await?;
+	let _a = declared("a", "a_bot", &["irc"], first_answers).await?;
+	let _b = declared("b", "b_bot", &["irc", "gitter", "slack"], second_answers).await?;
 
 	let client = Client { services, base, token: TOKEN };
 
-	for (kind, found) in [("user", user), ("location", location)] {
-		let url = client.url(&format!("thirdparty/{kind}/irc"));
+	for (lookup, found, expected_bridges) in [
+		("user/irc?nick=robin", Some(json!([user])), "ab"),
+		("location/irc", Some(json!([room])), "ab"),
+		("user/gitter", None, "b"),
+		("location/gitter", None, "b"),
+		("user/slack", None, "b"),
+		("location/slack", None, "b"),
+		("user/xmpp", None, ""),
+		("location/xmpp", None, ""),
+	] {
+		let url = client.url(&format!("thirdparty/{lookup}"));
 		let reply = client
 			.request(Method::GET, &url, &json!({}))
 			.await?;
 
-		let listed: Value = serde_json::from_str(&answered(reply, StatusCode::OK).await?)?;
+		let status = found
+			.as_ref()
+			.map_or(StatusCode::NOT_FOUND, |_| StatusCode::OK);
 
-		assert_eq!(listed, found, "{kind}");
+		let body: Value = serde_json::from_str(&answered(reply, status).await?)?;
+		let bridges: String = from_fn(|| asked.try_recv().ok())
+			.sorted()
+			.collect();
+
+		assert_eq!(bridges, expected_bridges, "bridges asked for {lookup}");
+
+		match found {
+			| Some(found) => assert_eq!(body, found, "{lookup}"),
+			| None => assert_eq!(body["errcode"], "M_NOT_FOUND", "{lookup}"),
+		}
 	}
 
 	Ok(())
+}
+
+/// A bridge that answers the lookups it knows and refuses any other.
+///
+/// Each `GET` hands the bridge's id on through `asked`.
+fn stand_in(id: &'static str, answers: Answers, asked: UnboundedSender<&'static str>) -> Router {
+	let answer = move |uri: Uri| {
+		asked.send(id).ok();
+
+		let found = answers.get(lookup_of(&uri).as_str()).cloned();
+
+		ready(found.map(Json).ok_or(StatusCode::NOT_FOUND))
+	};
+
+	Router::new().fallback_service(get(answer))
+}
+
+/// Names a lookup by its path below `thirdparty/` and its query.
+///
+/// The credential the server adds to the query is left out.
+fn lookup_of(uri: &Uri) -> String {
+	let path = uri
+		.path()
+		.trim_start_matches("/_matrix/app/v1/thirdparty/");
+
+	from_str::<Vec<(String, String)>>(uri.query().unwrap_or_default())
+		.unwrap_or_default()
+		.into_iter()
+		.filter(|(name, _)| name.ne("access_token"))
+		.fold(path.to_owned(), |lookup, (name, value)| format!("{lookup} {name}={value}"))
 }
