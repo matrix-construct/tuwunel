@@ -11,6 +11,7 @@ use tuwunel_core::{
 		ReadyExt, str_from_bytes,
 		stream::{TryExpect, TryIgnore},
 		string_from_bytes,
+		time::now_millis,
 	},
 };
 use tuwunel_database::{Cbor, Database, Deserialized, Ignore, Interfix, Map, Txn, serialize_key};
@@ -129,14 +130,20 @@ impl Data {
 		self.mediaid_pending.remove(&mxc.to_string());
 	}
 
-	/// Count the number of pending MXC URIs for a specific user
+	/// Counts a user's pending MXC URIs that have not expired.
+	///
+	/// The earliest expiry among them comes with the count.
 	pub(super) async fn count_pending_mxc_for_user(&self, user_id: &UserId) -> (usize, u64) {
 		type KeyVal<'a> = (Ignore, (u64, &'a UserId));
+
+		let now = now_millis();
 
 		self.mediaid_pending
 			.stream()
 			.expect_ok()
-			.ready_filter(|(_, (_, pending_user_id)): &KeyVal<'_>| user_id == *pending_user_id)
+			.ready_filter(|(_, (expires_at, pending_user_id)): &KeyVal<'_>| {
+				user_id == *pending_user_id && *expires_at >= now
+			})
 			.ready_fold(
 				(0_usize, u64::MAX),
 				|(count, earliest_expiration), (_, (expires_at, _))| {

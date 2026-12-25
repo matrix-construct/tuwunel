@@ -1,8 +1,8 @@
-//! Reads of media whose upload has not arrived.
+//! Reads of media whose upload has not arrived, and the count of such media.
 //!
 //! A read waits for the upload for as long as it asked, up to a maximum. An ID
-//! whose reservation has expired can no longer be filled, so it is not waited
-//! for.
+//! whose reservation has expired can no longer be filled, so it is neither
+//! waited for nor counted.
 
 use std::time::Duration;
 
@@ -105,15 +105,46 @@ async fn no_request_waits_past_the_maximum() -> Result {
 	Ok(())
 }
 
-fn reserve<'a>(services: &'a Services, media_id: &'a str, expires_at: u64) -> Mxc<'a> {
-	let mxc = mxc(services, media_id);
+#[tokio::test]
+async fn only_unexpired_ids_count_as_pending() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
 
+	let services = &fixture.services;
+	let media = &services.media;
+	let max = services.config.media.max_pending_uploads;
+	let expired = now_millis().saturating_sub(1);
+	let live = from_now(HOUR);
+
+	for index in 0..max {
+		reserve_named(services, &format!("expired-{index}"), expired);
+	}
+
+	reserve(services, "live", live);
+
+	let pending = media
+		.db
+		.count_pending_mxc_for_user(uploader())
+		.await;
+
+	assert_eq!(pending, (1, live));
+
+	media
+		.create_pending(&mxc(services, "next"), uploader(), live)
+		.await
+}
+
+fn reserve<'a>(services: &'a Services, media_id: &'a str, expires_at: u64) -> Mxc<'a> {
+	reserve_named(services, media_id, expires_at);
+	mxc(services, media_id)
+}
+
+fn reserve_named(services: &Services, media_id: &str, expires_at: u64) {
 	services
 		.media
 		.db
-		.insert_pending_mxc(&mxc, uploader(), expires_at);
-
-	mxc
+		.insert_pending_mxc(&mxc(services, media_id), uploader(), expires_at);
 }
 
 fn mxc<'a>(services: &'a Services, media_id: &'a str) -> Mxc<'a> {
