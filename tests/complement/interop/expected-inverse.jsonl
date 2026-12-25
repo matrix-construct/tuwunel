@@ -6,3 +6,16 @@
 {"Action":"pass","Test":"TestRemotePresence"}
 {"Action":"pass","Test":"TestRemotePresence/Presence_changes_are_also_reported_to_remote_room_members"}
 {"Action":"pass","Test":"TestRemotePresence/Presence_changes_to_UNAVAILABLE_are_reported_to_remote_room_members"}
+{"Action":"pass","Test":"TestRoomVersion1"}
+{"Action":"pass","Test":"TestRoomVersion1/advertised"}
+{"Action":"pass","Test":"TestRoomVersion1/parallel"}
+{"Action":"pass","Test":"TestRoomVersion11/parallel/redacts_for_other_clients/redacted_because"}
+{"Action":"fail","Test":"TestRoomVersion11/parallel/redacts_for_other_clients/send"}
+{"Action":"pass","Test":"TestRoomVersion2"}
+{"Action":"pass","Test":"TestRoomVersion2/advertised"}
+{"Action":"pass","Test":"TestRoomVersion5/parallel/key_expiry_enforced"}
+{"Action":"pass","Test":"TestRoomVersion5/parallel/key_expiry_enforced/v5"}
+{"Action":"pass","Test":"TestRoomVersion6"}
+{"Action":"pass","Test":"TestRoomVersion6/parallel"}
+{"Action":"pass","Test":"TestRoomVersion6/parallel/strict_canonical_json"}
+{"Action":"pass","Test":"TestRoomVersion6/parallel/strict_canonical_json/v5"}
