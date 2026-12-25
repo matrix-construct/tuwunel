@@ -666,6 +666,7 @@ async fn served_state(
 			after_shortstatehash: after,
 			current_shortstatehash: served().await?,
 			joined_since_last_sync: false,
+			hidden: &[],
 			witness: None,
 			include_heroes: true,
 		};

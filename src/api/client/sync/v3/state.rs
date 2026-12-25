@@ -297,6 +297,7 @@ pub(super) async fn calculate_state_changes<'a>(
 		after_shortstatehash,
 		current_shortstatehash,
 		joined_since_last_sync,
+		hidden,
 		witness,
 		include_heroes,
 	}: StateChangeParams<'a>,
@@ -385,6 +386,7 @@ pub(super) async fn calculate_state_changes<'a>(
 	let send_member_counts = state_events
 		.iter()
 		.chain(lazy_members.iter())
+		.chain(hidden)
 		.any(|event| *event.kind() == RoomMember);
 
 	let member_counts = send_member_counts

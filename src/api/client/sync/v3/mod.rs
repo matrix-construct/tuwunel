@@ -62,6 +62,10 @@ struct StateChangeParams<'a> {
 	after_shortstatehash: Option<ShortStateHash>,
 	current_shortstatehash: ShortStateHash,
 	joined_since_last_sync: bool,
+
+	/// Current state events the caller sends beside these; a membership among
+	/// them needs the member counts.
+	hidden: &'a [PduEvent],
 	witness: Option<&'a Witness>,
 	include_heroes: bool,
 }

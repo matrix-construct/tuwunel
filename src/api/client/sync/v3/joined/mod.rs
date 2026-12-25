@@ -4,8 +4,9 @@ use futures::{
 	FutureExt, StreamExt, TryFutureExt,
 	future::{join, join3, join4},
 };
+use itertools::Itertools;
 use ruma::{
-	OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
+	EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
 	api::client::{
 		filter::FilterDefinition,
 		sync::sync_events::{
@@ -25,16 +26,18 @@ use ruma::{
 	serde::Raw,
 };
 use tuwunel_core::{
-	Error, Result, at, extract_variant, is_equal_to, pair_of, ref_at,
+	Error, Result, at,
+	error::inspect_debug_log,
+	extract_variant, is_equal_to, pair_of, ref_at,
 	utils::{
-		BoolExt, IterStream, ReadyExt, TryFutureExtExt, math::ruma_from_u64, option::OptionExt,
-		result::MapExpect, stream::WidebandExt,
+		BoolExt, IterStream, ReadyExt, TryFutureExtExt, future::OptionFutureExt,
+		math::ruma_from_u64, option::OptionExt, result::MapExpect, stream::WidebandExt,
 	},
 	warn,
 };
 use tuwunel_matrix::{
 	Event,
-	event::{Matches, trim_event_fields},
+	event::{Matches, TypeExt, trim_event_fields},
 	pdu::{PduCount, PduEvent, Requester},
 };
 use tuwunel_service::{
@@ -182,13 +185,11 @@ pub(super) async fn load_room(
 		.boxed() // size firewall
 		.await?;
 
-	// With state hidden the section runs to the window's end, less what is shown.
-	let hides_state =
-		!state_after.requested() && hides_state(window.pdus.iter().map(ref_at!(1)), filter);
-
-	let horizon_shortstatehash = hides_state
-		.then_some(current_shortstatehash)
-		.unwrap_or(horizon_shortstatehash);
+	let hidden = current_shortstatehash
+		.filter(|_| !state_after.requested())
+		.map_async(|current| hidden_state(services, current, &window.pdus, filter))
+		.unwrap_or_default()
+		.await;
 
 	let UserMetadata {
 		witness,
@@ -224,6 +225,7 @@ pub(super) async fn load_room(
 			after_shortstatehash: Some(current_shortstatehash),
 			current_shortstatehash,
 			joined_since_last_sync,
+			hidden: &hidden,
 			witness: witness.as_ref(),
 			include_heroes: true,
 		})
@@ -282,7 +284,11 @@ pub(super) async fn load_room(
 	)
 	.await;
 
-	let state_events = state_events.into_iter().chain(lazy_members);
+	// The device lists above still needed a replaced membership.
+	let state_events = without_keys_of(&hidden, state_events)
+		.into_iter()
+		.chain(without_keys_of(&hidden, lazy_members))
+		.chain(hidden);
 
 	let flags = FinalizeJoinFlags {
 		encrypted,
@@ -319,19 +325,59 @@ pub(super) async fn load_room(
 	Ok((joined_room, device_list_updates, left_encrypted_users))
 }
 
-/// Reports whether the timeline filter hides a state event the state filter
-/// accepts.
+/// Reads the state a legacy client would miss because its timeline filter hides
+/// the change.
 ///
-/// Legacy state ends where the timeline starts, so the client would get such an
-/// event in neither.
-fn hides_state<'a, Events>(timeline: Events, filter: &FilterDefinition) -> bool
-where
-	Events: IntoIterator<Item = &'a PduEvent>,
-{
-	timeline
-		.into_iter()
-		.filter(|event| event.state_key().is_some())
-		.any(|event| !filter.room.timeline.matches(event) && filter.room.state.matches(event))
+/// Legacy state ends where the timeline starts, so the client would get such a
+/// change in neither. Each key is read from current state, since state
+/// resolution can drop the hidden event itself. A key whose current event the
+/// timeline shows, or the state filter rejects, keeps its earlier state.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn hidden_state(
+	services: &Services,
+	current_shortstatehash: ShortStateHash,
+	window: &[(PduCount, PduEvent)],
+	filter: &FilterDefinition,
+) -> Vec<PduEvent> {
+	let events = || window.iter().map(ref_at!(1));
+	let wants = |event: &PduEvent| filter.room.state.matches(event);
+	let shows = |event: &PduEvent| filter.room.timeline.matches(event);
+	let shown =
+		|event_id: &EventId| events().any(|event| event.event_id() == event_id && shows(event));
+
+	events()
+		.filter_map(|event| {
+			event
+				.state_key()
+				.map(|state_key| (event, state_key))
+		})
+		.filter(|&(event, _)| !shows(event) && wants(event))
+		.map(|(event, state_key)| event.kind().with_state_key(state_key))
+		.sorted_unstable()
+		.dedup()
+		.stream()
+		.filter_map(async |(event_type, state_key)| {
+			services
+				.state_accessor
+				.state_get(current_shortstatehash, &event_type, &state_key)
+				.inspect_err(inspect_debug_log)
+				.ok()
+				.await
+		})
+		.ready_filter(|event| wants(event) && !shown(event.event_id()))
+		.collect()
+		.await
+}
+
+/// Drops the events whose key one of the hidden events replaces.
+fn without_keys_of(hidden: &[PduEvent], mut events: Vec<PduEvent>) -> Vec<PduEvent> {
+	events.retain(|event| {
+		!hidden.iter().any(|hidden| {
+			hidden.kind() == event.kind() && hidden.state_key() == event.state_key()
+		})
+	});
+
+	events
 }
 
 async fn compute_join_state_changes(
