@@ -151,9 +151,14 @@ async fn write_credentials(
 	let user_id = &body.user_id;
 
 	if created {
-		return services
+		services
 			.users
 			.create(user_id, body.password.as_deref(), None)
+			.await?;
+
+		return services
+			.account_data
+			.seed_push_rules(user_id)
 			.await;
 	}
 

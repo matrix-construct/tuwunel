@@ -74,8 +74,9 @@ use tuwunel_matrix::{
 
 pub(crate) use self::{
 	account_data::{
-		direct, disabled_room_rules, put_direct, put_disabled_room_rules, put_member_count_rule,
-		put_power_rule, put_predecessor_data, successor, tags_event, write_holding,
+		RETIRED_RULE, direct, disabled_room_rules, put_direct, put_disabled_room_rules,
+		put_member_count_rule, put_power_rule, put_predecessor_data, put_retired_mention_rules,
+		successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
 	config::amend,

@@ -149,12 +149,33 @@ fn login_enforces_account_state_password_limits_and_jwt_expiry() -> Result {
 /// A base64 key verifies a token signed with the decoded one.
 ///
 /// `B64HMAC` is the documented name for the format, and `HMACB64` an older one.
+/// The account has no push rules until this login stores the defaults.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise_base64_key(services: &Services, base: &str, format: &str) -> Result {
 	let user_id = create_account(services, "keyformat").await?;
+
+	if has_push_rules(services, &user_id).await {
+		return Err!("the account has push rules before its login");
+	}
+
 	let (status, body) = jwt_login(services, base, &user_id).await?;
 
-	expect_signed_in(format, status, &body)
+	expect_signed_in(format, status, &body)?;
+
+	if !has_push_rules(services, &user_id).await {
+		return Err!("the login gave the account no push rules");
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn has_push_rules(services: &Services, user_id: &UserId) -> bool {
+	services
+		.account_data
+		.get_raw(None, user_id, "m.push_rules")
+		.await
+		.is_ok()
 }
 
 /// A token issued more than a minute ahead, or whose issue time is malformed, is
@@ -223,6 +244,12 @@ async fn refuses_foreign_subjects(services: &Services, base: &str) -> Result {
 	let (status, body) = login_claiming(services, base, &local).await?;
 
 	expect_signed_in("a subject spelling a user of this server", status, &body)?;
+
+	let spelled = UserId::parse_with_server_name("spelled", server_name)?;
+
+	if !has_push_rules(services, &spelled).await {
+		return Err!("the login made an account without push rules");
+	}
 
 	let foreign = UserId::parse("@spelled:elsewhere.example")?;
 	let long = UserId::parse_with_server_name("x".repeat(255), server_name)?;

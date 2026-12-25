@@ -2,25 +2,29 @@ use std::{borrow::Cow, pin::pin, time::Duration};
 
 use futures::{StreamExt, TryStreamExt, future::join};
 use ruma::{
-	RoomId,
+	RoomId, UserId,
 	events::{
 		GlobalAccountDataEventType::PushRules, RoomAccountDataEventType,
 		push_rules::PushRulesEvent, tag::TagName,
 	},
 	push::{
-		Actions, NewPushRule, NewSimplePushRule, PredefinedOverrideRuleId, RuleKind, Ruleset,
+		Actions, AnyPushRuleRef, NewPushRule, NewSimplePushRule, PredefinedOverrideRuleId,
+		RuleKind, Ruleset,
 	},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{
-	Error, Result, config::Figment, err, itertools::Itertools, utils::result::NotFound,
+	Err, Error, Result, config::Figment, err, itertools::Itertools, utils::result::NotFound,
 };
 use tuwunel_database::{Deserialized, serialize_key};
 
-use super::Revision;
-use crate::test_utils::{disabled_room_rules, fixture, put_disabled_room_rules, write_holding};
+use super::{Revision, Service};
+use crate::test_utils::{
+	RETIRED_RULE, disabled_room_rules, fixture, put_disabled_room_rules,
+	put_retired_mention_rules, write_holding,
+};
 
 const WATCH_WINDOW: Duration = Duration::from_millis(500);
 
@@ -685,28 +689,136 @@ fn has_room_rule(ruleset: &Ruleset, room_id: &RoomId) -> bool {
 	ruleset.get(RuleKind::Room, room_id).is_some()
 }
 
-/// A rule edit for a user without stored rules is refused as not found.
+/// An edit for a user without stored rules starts from the server's defaults.
 ///
-/// The routes answer 404 for it, and nothing is stored that the user's next
-/// read would take for their rules.
+/// A refused edit still stores nothing.
 #[tokio::test]
-async fn a_rule_edit_without_stored_rules_is_refused() -> Result {
+async fn a_rule_edit_without_stored_rules_starts_from_the_defaults() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let account_data = &fixture.services.account_data;
 	let user_id = user_id!("@ruleless:localhost");
-	let edited = account_data
-		.modify_push_rules(user_id, |_| Ok(()))
+	let room_id = room_id!("!edited:localhost");
+	let refused = account_data
+		.modify_push_rules(user_id, |_| Err!(Request(NotFound("no such rule"))))
 		.await;
 
 	let stored = account_data
 		.get_raw(None, user_id, "m.push_rules")
 		.await;
 
-	assert!(edited.is_missing(), "an edit without stored rules answered {edited:?}");
+	assert!(refused.is_missing(), "a refused edit answered {refused:?}");
 	assert!(stored.is_missing(), "a refused edit stored rules");
+
+	account_data
+		.modify_push_rules(user_id, |rules| insert_room_rule(rules, room_id))
+		.await?;
+
+	let rules = stored_defaults(account_data, user_id).await?;
+
+	assert!(has_room_rule(&rules, room_id), "the edit was lost: {rules:?}");
+
+	Ok(())
+}
+
+/// Reads the user's stored rules, which must hold the server's defaults.
+///
+/// The default reply rule stands for them all, as it does for the upgrade.
+async fn stored_defaults(account_data: &Service, user_id: &UserId) -> Result<Ruleset> {
+	let rules: PushRulesEvent = account_data
+		.get_global(user_id, PushRules)
+		.await?;
+
+	let rules = rules.content.global;
+	let reply = rules.get(RuleKind::Override, PredefinedOverrideRuleId::Reply);
+
+	assert!(reply.is_some(), "the defaults are missing: {rules:?}");
+
+	Ok(rules)
+}
+
+/// An edit leaves the retired mention rules in place.
+///
+/// No event is judged by them any more, but a client that still holds one may
+/// switch it off, and that request must not fail.
+#[tokio::test]
+async fn a_rule_edit_keeps_the_retired_mention_rules() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let user_id = user_id!("@retired:localhost");
+
+	put_retired_mention_rules(services, user_id).await?;
+	account_data
+		.modify_push_rules(user_id, |rules| {
+			rules
+				.set_enabled(RuleKind::Override, RETIRED_RULE, false)
+				.map_err(|e| err!("{e}"))
+		})
+		.await?;
+
+	let rules: PushRulesEvent = account_data
+		.get_global(user_id, PushRules)
+		.await?;
+
+	let enabled = rules
+		.content
+		.global
+		.get(RuleKind::Override, RETIRED_RULE)
+		.map(AnyPushRuleRef::enabled);
+
+	assert_eq!(enabled, Some(false));
+
+	Ok(())
+}
+
+/// Seeding gives the defaults to a user who has no rules and to nobody else.
+///
+/// Rules that cannot be read stay as they are, and are no error.
+#[tokio::test]
+async fn seeding_stores_the_defaults_only_where_no_rules_are() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let account_data = &services.account_data;
+	let without = user_id!("@without:localhost");
+	let holding = user_id!("@holding:localhost");
+	let damaged = user_id!("@damaged:localhost");
+	let unreadable = json!({ "type": PushRules, "content": { "global": "none" } });
+
+	put_disabled_room_rules(services, holding, [room_id!("!kept:localhost")]).await?;
+	account_data
+		.update(None, damaged, "m.push_rules".into(), &unreadable)
+		.await?;
+
+	let rows = async || {
+		let held = account_data
+			.get_raw(None, holding, "m.push_rules")
+			.await?;
+
+		let damaged = account_data
+			.get_raw(None, damaged, "m.push_rules")
+			.await?;
+
+		Ok::<_, Error>((held.to_vec(), damaged.to_vec()))
+	};
+
+	let before = rows().await?;
+
+	for user_id in [without, holding, damaged] {
+		account_data.seed_push_rules(user_id).await?;
+	}
+
+	assert_eq!(rows().await?, before, "seeding wrote over stored rules");
+
+	stored_defaults(account_data, without).await?;
 
 	Ok(())
 }

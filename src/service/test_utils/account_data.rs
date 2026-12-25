@@ -24,6 +24,11 @@ use crate::{
 	rooms::state_compressor::CompressedStateEvent,
 };
 
+/// The display name mention rule, one of the three MSC4210 retired.
+///
+/// The server's defaults no longer hold it, so a ruleset with it is an old one.
+pub(crate) const RETIRED_RULE: &str = ".m.rule.contains_display_name";
+
 /// Makes `room_id`'s current state a lone create event naming `predecessor`,
 /// returning the create's state entry.
 ///
@@ -120,6 +125,26 @@ where
 		.account_data
 		.update(None, user_id, event_type, &disabled_room_rules(rooms))
 		.await
+}
+
+/// Replaces `user_id`'s push rules with the server's defaults and the display
+/// name rule that MSC4210 retired.
+///
+/// A build older than that stored it as one of the defaults, so an upgrade
+/// drops it.
+#[tracing::instrument(level = "debug", skip(services))]
+pub(crate) async fn put_retired_mention_rules(services: &Services, user_id: &UserId) -> Result {
+	put_override(services, user_id, display_name_rule(RETIRED_RULE)).await
+}
+
+fn display_name_rule(rule_id: &str) -> JsonValue {
+	json!({
+		"rule_id": rule_id,
+		"default": rule_id.starts_with('.'),
+		"enabled": true,
+		"conditions": [{ "kind": "contains_display_name" }],
+		"actions": ["notify", { "set_tweak": "highlight" }],
+	})
 }
 
 /// Gives `user_id` the server's default push rules and one more override, of

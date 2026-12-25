@@ -175,6 +175,12 @@ pub(crate) async fn sync_events_v5_route(
 			.store_connection(&conn_key, &conn_val, &conn)
 			.await?;
 
+		// A first sync serves the rules that events are judged by.
+		services
+			.account_data
+			.refresh_push_rules(sender_user)
+			.await;
+
 		debug_warn!(?conn_key, "Client cleared cache and reloaded.");
 	}
 

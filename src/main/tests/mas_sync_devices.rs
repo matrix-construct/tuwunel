@@ -113,6 +113,30 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert!(exists(device_id!(MAS_DEVICE)).await, "an unreadable check removed a device");
 	assert!(exists(device_id!(DEHYDRATED)).await, "an unreadable check removed a device");
 
+	provisioning_gives_push_rules(&mas).await
+}
+
+// The older account is made without rules, as provisioning itself used to.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn provisioning_gives_push_rules(mas: &Client<'_>) -> Result {
+	let services = mas.services;
+	let server_name = services.globals.server_name();
+	let older = UserId::parse_with_server_name("older", server_name)?;
+
+	services.users.create(&older, None, None).await?;
+
+	for (localpart, status) in [("newer", StatusCode::CREATED), ("older", StatusCode::OK)] {
+		let user_id = UserId::parse_with_server_name(localpart, server_name)?;
+		let body = json!({ "localpart": localpart, "sub": localpart });
+
+		assert_eq!(post(mas, "provision_user", &body).await?, status, "{localpart}");
+
+		services
+			.account_data
+			.get_raw(None, &user_id, "m.push_rules")
+			.await?;
+	}
+
 	Ok(())
 }
 

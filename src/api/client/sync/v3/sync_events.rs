@@ -161,6 +161,14 @@ pub(crate) async fn sync_events_route(
 
 	let stop_at = sync_deadline(&services, body.body.timeout);
 
+	// A first sync serves the rules that events are judged by.
+	if since.unwrap_or(0) == 0 {
+		services
+			.account_data
+			.refresh_push_rules(sender_user)
+			.await;
+	}
+
 	loop {
 		let watch_rooms = services
 			.state_cache

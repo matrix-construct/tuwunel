@@ -129,13 +129,16 @@ async fn fitted_displayname<'a>(
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn create_account(services: crate::State, user_id: &UserId, created: bool) -> Result {
-	if !created {
-		return Ok(());
+	if created {
+		services
+			.users
+			.create(user_id, Some(PASSWORD_SENTINEL), Some("oidc"))
+			.await?;
 	}
 
 	services
-		.users
-		.create(user_id, Some(PASSWORD_SENTINEL), Some("oidc"))
+		.account_data
+		.seed_push_rules(user_id)
 		.await
 }
 

@@ -1,6 +1,7 @@
 use axum::extract::State;
 use ruma::{
-	api::client::config::get_global_account_data, events::AnyGlobalAccountDataEventContent,
+	api::client::config::get_global_account_data,
+	events::{AnyGlobalAccountDataEventContent, GlobalAccountDataEventType},
 	serde::Raw,
 };
 use serde::Deserialize;
@@ -29,6 +30,13 @@ pub(crate) async fn get_global_account_data_route(
 		body.appservice_info.as_ref(),
 		"You cannot get account data of other users.",
 	)?;
+
+	if body.event_type == GlobalAccountDataEventType::PushRules {
+		services
+			.account_data
+			.refresh_push_rules(&body.user_id)
+			.await;
+	}
 
 	let account_data: ExtractGlobalEventContent = services
 		.account_data

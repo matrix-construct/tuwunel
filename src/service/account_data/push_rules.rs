@@ -21,6 +21,23 @@ use tuwunel_core::{Error, Result, debug_warn, err, implement, utils::json::seria
 
 use super::{MAX_RULE_BYTES, MergedRevision, Revision, Updating, admits_rule};
 
+/// Brings the user's stored push rules up to date, as [`Self::current_push_rules`] reads them.
+///
+/// Call this before reading the stored event itself. Unreadable rules remain unchanged.
+///
+/// # Panics
+///
+/// Panics when dispatching the global sequence number for the changed ruleset fails.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn refresh_push_rules(&self, user_id: &UserId) { self.up_to_date(user_id).await.ok(); }
+
 /// The user's push rules, seeded or upgraded when what is stored calls for it.
 ///
 /// A user without stored rules is given the server's defaults, and rules from before MSC4210 lose
@@ -44,10 +61,55 @@ use super::{MAX_RULE_BYTES, MergedRevision, Revision, Updating, admits_rule};
 	),
 )]
 pub async fn current_push_rules(&self, user_id: &UserId) -> Result<Ruleset> {
+	if let Some(ruleset) = self.up_to_date(user_id).await? {
+		return Ok(ruleset);
+	}
+
+	self.stored_push_rules(user_id)
+		.await?
+		.ok_or_else(no_rules)
+}
+
+/// Stores the server's default push rules for a user who has none.
+///
+/// Stored rules are kept as they are, and so are rules that cannot be read. Those are logged and
+/// are no error, so that a sign-in never fails over them.
+///
+/// # Errors
+///
+/// Returns an error when the defaults cannot be encoded.
+///
+/// # Panics
+///
+/// Panics when dispatching the global sequence number for the new ruleset fails.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+	),
+)]
+pub async fn seed_push_rules(&self, user_id: &UserId) -> Result {
+	self.modify(None, user_id, event_type(), |stored: Result<Option<PushRulesEvent>>| {
+		let stored = stored.map_err(|e| unreadable(user_id, &e));
+
+		Ok(matches!(stored, Ok(None)).then(|| seeded(user_id)))
+	})
+	.await
+}
+
+/// The stored push rules, if they needed no change.
+///
+/// Otherwise they are seeded or upgraded under the user's update lock, and a
+/// caller that wants them reads them again.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn up_to_date(&self, user_id: &UserId) -> Result<Option<Ruleset>> {
 	if let Some(ruleset) = self.stored_push_rules(user_id).await?
 		&& !is_outdated(&ruleset)
 	{
-		return Ok(ruleset);
+		return Ok(Some(ruleset));
 	}
 
 	self.modify(None, user_id, event_type(), |stored| {
@@ -57,12 +119,11 @@ pub async fn current_push_rules(&self, user_id: &UserId) -> Result<Ruleset> {
 	})
 	.await?;
 
-	self.stored_push_rules(user_id)
-		.await?
-		.ok_or_else(no_rules)
+	Ok(None)
 }
 
 #[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
 async fn stored_push_rules(&self, user_id: &UserId) -> Result<Option<Ruleset>> {
 	self.stored_event(None, user_id, &GlobalAccountDataEventType::PushRules.to_cow_str())
 		.await
@@ -79,13 +140,14 @@ fn refreshed(stored: Option<PushRulesEvent>, user_id: &UserId) -> Option<PushRul
 
 /// Edits the user's push rules under their update lock.
 ///
-/// `edit` changes the stored ruleset in place, and an error from it is returned without a write.
-/// No other write for the user lands between the read and the write, so concurrent edits all land.
+/// `edit` changes the stored ruleset in place, or the server's defaults for a user without stored
+/// rules, and an error from it is returned without a write. No other write for the user lands
+/// between the read and the write, so concurrent edits all land. The mention rules MSC4210
+/// deprecates are left in place, since a client that still holds one may switch it off.
 ///
 /// # Errors
 ///
-/// Returns a not-found request error when the user has no stored rules, a database error when they
-/// cannot be read, or the error from `edit`.
+/// Returns a database error when the stored rules cannot be read, or the error from `edit`.
 ///
 /// # Panics
 ///
@@ -103,11 +165,11 @@ where
 	F: FnOnce(&mut Ruleset) -> Result + Send,
 {
 	self.modify(None, user_id, event_type(), |stored| {
-		stored
+		let event = stored
 			.map_err(|e| unreadable(user_id, &e))?
-			.ok_or_else(no_rules)
-			.and_then(|event| edited(event, edit))
-			.map(Some)
+			.unwrap_or_else(|| seeded(user_id));
+
+		edited(event, edit).map(Some)
 	})
 	.await
 }

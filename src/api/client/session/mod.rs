@@ -188,9 +188,18 @@ pub(crate) async fn login_route(
 		.check_login_for_spam(login, usable)
 		.await?;
 
+	let by_jwt = matches!(body.login_info, LoginInfo::Jwt(_));
+
+	// This login makes accounts without the rest of a registration.
+	if by_jwt {
+		services
+			.account_data
+			.seed_push_rules(&user_id)
+			.await?;
+	}
+
 	// Only another JWT extends an expiring session, so the issuer decides how long it lasts.
-	let expiring =
-		matches!(body.login_info, LoginInfo::Jwt(_)) && services.config.jwt.expire_access_token;
+	let expiring = by_jwt && services.config.jwt.expire_access_token;
 
 	let refreshable = body.body.refresh_token && !expiring;
 	let (access_token, expires_in) = services
