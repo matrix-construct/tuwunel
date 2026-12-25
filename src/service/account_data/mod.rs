@@ -33,11 +33,12 @@ use tuwunel_core::{
 		MutexMap, MutexMapGuard, ReadyExt, TryFutureExtExt, TryReadyExt,
 		json::is_empty_object,
 		result::{LogErr, NotFound},
-		stream::TryIgnore,
+		stream::{BroadbandExt, TryIgnore},
 	},
 };
 use tuwunel_database::{
-	Deserialized, Handle, Ignore, Interfix, Json, Map, Txn, keyval::KeyBuf, serialize_key,
+	Deserialized, Handle, Ignore, Interfix, Json, Map, Txn, deserialize_from_slice,
+	keyval::KeyBuf, serialize_key,
 };
 
 pub use self::room_tags::check_tag_names;
@@ -617,6 +618,64 @@ pub fn changes_since_fallible<'a>(
 			}
 			.map_err(|e| err!(Database("Database contains invalid account data: {e}")))
 		})
+}
+
+/// Streams a user's current account data on a room, one event of each type.
+///
+/// The pointers name what is current, so a revision an old write race left
+/// behind never shows. One replaced during the read is left out, and the next
+/// sync delivers its replacement. A deletion is given only after `since`, when
+/// the client may still hold the value from before it. A failed scan is logged
+/// and ends the stream.
+#[implement(Service)]
+pub fn current_in_room<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+	user_id: &'a UserId,
+	since: u64,
+) -> impl Stream<Item = Raw<AnyRoomAccountDataEvent>> + Send + 'a {
+	self.db
+		.roomusertype_roomuserdataid
+		.stream_prefix(&(Some(room_id), user_id, Interfix))
+		.map(LogErr::log_err)
+		.ready_take_while(Result::is_ok) // a failed cursor repeats its error without end
+		.ready_filter_map(|row| {
+			let (_, key): (Ignore, &[u8]) = row.ok()?;
+			let (_, _, count, _): (Ignore, Ignore, u64, Ignore) =
+				deserialize_from_slice(key).log_err().ok()?;
+
+			Some((count, KeyBuf::from_slice(key)))
+		})
+		.broad_filter_map(async |(count, key)| {
+			let event = self.room_event(&key).await?;
+
+			Some((count, event))
+		})
+		.ready_filter(move |(count, event)| {
+			*count > since || !is_tombstone(event.json().get().as_bytes())
+		})
+		.map(at!(1))
+}
+
+/// Reads one revision of a room's account data.
+///
+/// A missing revision is skipped silently, and any other read error is logged.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn room_event(&self, key: &[u8]) -> Option<Raw<AnyRoomAccountDataEvent>> {
+	let event = self
+		.db
+		.roomuserdataid_accountdata
+		.get(key)
+		.await
+		.optional()
+		.log_err()
+		.ok()??;
+
+	serde_json::from_slice(&event)
+		.map_err(|e| err!(Database("Database contains invalid account data: {e}")))
+		.log_err()
+		.ok()
 }
 
 /// Erases a user's account data within one MSC4025 namespace.

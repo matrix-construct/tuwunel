@@ -115,6 +115,23 @@ struct FinalizeJoinedRoom<'a, S, F, W> {
 
 pub(super) type ThreadCounts = BTreeMap<OwnedEventId, (u64, u64)>;
 
+struct LoadAggregates<'a> {
+	services: &'a Services,
+	requester: Requester<'a>,
+	room_id: &'a RoomId,
+	state_events: &'a [PduEvent],
+	timeline_pdus: Vec<(PduCount, PduEvent)>,
+	joined_sender_member: Option<PduEvent>,
+	encrypted: bool,
+	initial: bool,
+	joined_since_last_sync: bool,
+	since: u64,
+	next_batch: u64,
+	last_privateread_update: u64,
+	send_notification_counts: bool,
+	filter: &'a FilterDefinition,
+}
+
 struct JoinAggregates {
 	room_events: Vec<PduEvent>,
 	account_data_events: Vec<Raw<AnyRoomAccountDataEvent>>,
@@ -267,21 +284,22 @@ pub(super) async fn load_room(
 	// `encrypted_room` is `Some` whenever timeline or state events are emitted.
 	let encrypted = encrypted_room.unwrap_or(false);
 
-	let aggregates = await_join_aggregates(
+	let aggregates = await_join_aggregates(LoadAggregates {
 		services,
 		requester,
 		room_id,
-		&state_events,
-		window.pdus,
+		state_events: &state_events,
+		timeline_pdus: window.pdus,
 		joined_sender_member,
 		encrypted,
 		initial,
+		joined_since_last_sync,
 		since,
 		next_batch,
 		last_privateread_update,
 		send_notification_counts,
 		filter,
-	)
+	})
 	.await;
 
 	// The device lists above still needed a replaced membership.
@@ -484,21 +502,23 @@ async fn load_join_timeline(
 	load_timeline(services, query).await
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn await_join_aggregates(
-	services: &Services,
-	requester: Requester<'_>,
-	room_id: &RoomId,
-	state_events: &[PduEvent],
-	timeline_pdus: Vec<(PduCount, PduEvent)>,
-	joined_sender_member: Option<PduEvent>,
-	encrypted: bool,
-	initial: bool,
-	since: u64,
-	next_batch: u64,
-	last_privateread_update: u64,
-	send_notification_counts: bool,
-	filter: &FilterDefinition,
+	LoadAggregates {
+		services,
+		requester,
+		room_id,
+		state_events,
+		timeline_pdus,
+		joined_sender_member,
+		encrypted,
+		initial,
+		joined_since_last_sync,
+		since,
+		next_batch,
+		last_privateread_update,
+		send_notification_counts,
+		filter,
+	}: LoadAggregates<'_>,
 ) -> JoinAggregates {
 	let sender_user = requester.user_id;
 	let (notification_count, highlight_count, thread_counts) =
@@ -532,7 +552,8 @@ async fn await_join_aggregates(
 		filter,
 	);
 
-	let account_data_events = collect_room_account_data(services, sender_user, room_id, since);
+	let account_data_events =
+		collect_room_account_data(services, sender_user, room_id, joined_since_last_sync, since);
 
 	let (
 		(room_events, account_data_events),
@@ -816,18 +837,37 @@ fn collect_room_events<'a>(
 		.collect::<Vec<_>>()
 }
 
-fn collect_room_account_data<'a>(
-	services: &'a Services,
-	sender_user: &'a UserId,
-	room_id: &'a RoomId,
+/// Collects the user's account data on a room that the client is due.
+///
+/// That is what changed after `since`. A room joined since then also gives what
+/// the user had stored on it before, such as a tag set at the invite.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn collect_room_account_data(
+	services: &Services,
+	sender_user: &UserId,
+	room_id: &RoomId,
+	joined_since_last_sync: bool,
 	since: u64,
-) -> impl Future<Output = Vec<Raw<AnyRoomAccountDataEvent>>> + Send + 'a {
-	services
-		.account_data
-		.changes_since(Some(room_id), sender_user, since, None)
-		.ready_filter_map(|e| extract_variant!(e, AnyRawAccountDataEvent::Room))
-		.ready_filter(move |e| since != 0 || !is_empty_account_data_event(e))
-		.collect()
+) -> Vec<Raw<AnyRoomAccountDataEvent>> {
+	let account_data = &services.account_data;
+
+	// An initial sync reads from the start in any case.
+	let fresh_join = joined_since_last_sync && since != 0;
+
+	fresh_join
+		.then_async(|| {
+			account_data
+				.current_in_room(room_id, sender_user, since)
+				.collect()
+		})
+		.unwrap_or_else_async(|| {
+			account_data
+				.changes_since(Some(room_id), sender_user, since, None)
+				.ready_filter_map(|e| extract_variant!(e, AnyRawAccountDataEvent::Room))
+				.ready_filter(|e| since != 0 || !is_empty_account_data_event(e))
+				.collect()
+		})
+		.await
 }
 
 /// Gives the timeline the requester's own join when it joined since the last

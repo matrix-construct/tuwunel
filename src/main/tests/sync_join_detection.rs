@@ -94,6 +94,8 @@ struct Restorable<'a> {
 	joined_state: u64,
 }
 
+const DELETED: &str = "org.example.deleted";
+const DELETED_LATER: &str = "org.example.deleted-later";
 const READER_TOKEN: &str = "sync-join-detection-reader-token";
 const JOINER_TOKEN: &str = "sync-join-detection-joiner-token";
 const INVITER_TOKEN: &str = "sync-join-detection-own-inviter-token";
@@ -175,7 +177,11 @@ async fn joiners_sharing_another_encrypted_room(services: &Services, base: &str)
 ///
 /// The join is the user's own membership transition, so `/sync` sends the
 /// room's full state and both surfaces list the room's other member in
-/// `device_lists.changed`.
+/// `device_lists.changed`. It also sends the account data the user had on the
+/// room before, as when a server notices room is tagged ahead of its invite.
+///
+/// An entry deleted before the first of the two syncs is left out. One deleted
+/// between them is sent as deleted, since the client may still hold it.
 async fn own_join(services: &Services, base: &str) -> Result {
 	let (inviter_id, inviter) = account(services, base, "owninviter", INVITER_TOKEN).await?;
 	let (invitee_id, invitee) = account(services, base, "owninvitee", INVITEE_TOKEN).await?;
@@ -185,8 +191,21 @@ async fn own_join(services: &Services, base: &str) -> Result {
 		.act_on(&room, "invite", &invitee_id)
 		.await?;
 
+	let on_room = format!("user/{invitee_id}/rooms/{room}");
+	let deleted = format!("{on_room}/account_data/{DELETED}");
+	let deleted_later = format!("{on_room}/account_data/{DELETED_LATER}");
+
+	invitee.tag(&invitee_id, &room).await?;
+
+	for path in [&deleted, &deleted_later] {
+		invitee.put(path, &json!({ "a": 1 })).await?;
+	}
+
+	invitee.put(&deleted, &json!({})).await?;
+
 	let tokens = invitee.open_syncs("").await?;
 
+	invitee.put(&deleted_later, &json!({})).await?;
 	invitee.act(&room, "join").await?;
 
 	let (sync, listed, e2ee_listed) = invitee
@@ -194,6 +213,20 @@ async fn own_join(services: &Services, base: &str) -> Result {
 		.await?;
 
 	let joined = joined_room(&sync, &room)?;
+
+	let account_data = &joined["account_data"];
+	let deletion = json!({ "type": DELETED_LATER, "content": {} });
+
+	require(carries(account_data, "m.tag"), "/sync withheld the tag set before the join")?;
+	require(
+		carries(account_data, DELETED).is_false(),
+		"/sync sent account data long deleted",
+	)?;
+
+	require(
+		events(account_data).any(|event| *event == deletion),
+		"/sync withheld a deletion made before the join",
+	)?;
 
 	require(resends_state(joined), "/sync sent a delta for the user's own join")?;
 	require(listed, "/sync withheld the room's member after the user's own join")?;
@@ -205,8 +238,9 @@ async fn own_join(services: &Services, base: &str) -> Result {
 ///
 /// The rename writes a member event into the shared encrypted room without
 /// changing the user's membership. `/sync` must answer with an unlimited
-/// timeline and a state delta, and neither v3 `/sync` nor the sliding sync
-/// e2ee extension may list the room's other member in `device_lists.changed`.
+/// timeline, a state delta and none of the account data it sent before, and
+/// neither v3 `/sync` nor the sliding sync e2ee extension may list the room's
+/// other member in `device_lists.changed`.
 async fn own_profile_change(services: &Services, base: &str) -> Result {
 	let (renamer_id, renamer) = account(services, base, "renamer", RENAMER_TOKEN).await?;
 	let (peer_id, peer) = account(services, base, "renamerpeer", RENAMER_PEER_TOKEN).await?;
@@ -219,6 +253,7 @@ async fn own_profile_change(services: &Services, base: &str) -> Result {
 
 	// The next delta starts from the state at `since`, which must not rest on the third's join.
 	peer.send_text(&room, "settle", "joined").await?;
+	renamer.tag(&renamer_id, &room).await?;
 
 	let tokens = renamer.open_syncs("").await?;
 	let displayname = "renamed";
@@ -237,6 +272,11 @@ async fn own_profile_change(services: &Services, base: &str) -> Result {
 	require(renamed, "the rename missed the timeline")?;
 	require(timeline["limited"] != true, "the rename limited the timeline")?;
 	require(resends_state(joined).is_false(), "the rename resent all state")?;
+	require(
+		carries(&joined["account_data"], "m.tag").is_false(),
+		"the rename resent the tag",
+	)?;
+
 	require(listed.is_false(), "/sync read the rename as a join")?;
 	require(e2ee_listed.is_false(), "sliding sync read the rename as a join")
 }
@@ -579,6 +619,13 @@ async fn resume_syncs(&self, tokens: &Tokens, query: &str) -> Result<(Value, Val
 	require(extended, "sliding sync answered without the e2ee extension")?;
 
 	Ok((sync, sliding))
+}
+
+#[implement(Client, params = "<'_>")]
+async fn tag(&self, user_id: &UserId, room_id: &RoomId) -> Result {
+	let path = format!("user/{user_id}/rooms/{room_id}/tags/u.before");
+
+	self.put(&path, &json!({})).await.map(drop)
 }
 
 /// Whether a joined room's `/sync` state section resends the room's full state.

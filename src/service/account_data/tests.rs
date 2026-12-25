@@ -1,6 +1,6 @@
 use std::{borrow::Cow, pin::pin, time::Duration};
 
-use futures::{StreamExt, future::join};
+use futures::{StreamExt, TryStreamExt, future::join};
 use ruma::{
 	RoomId,
 	events::{
@@ -14,7 +14,9 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
-use tuwunel_core::{Error, Result, config::Figment, err, utils::result::NotFound};
+use tuwunel_core::{
+	Error, Result, config::Figment, err, itertools::Itertools, utils::result::NotFound,
+};
 use tuwunel_database::{Deserialized, serialize_key};
 
 use super::Revision;
@@ -457,6 +459,81 @@ async fn a_read_racing_a_replacement_follows_the_moved_pointer() -> Result {
 		.map_err(|e| e.to_string());
 
 	assert_eq!(read, Ok(two), "the read did not follow the pointer");
+
+	Ok(())
+}
+
+/// A room returns the current revision of each type, and a deletion only when it
+/// came after `since`.
+///
+/// Each type starts with a revision that an old write race left behind on
+/// either side of its current count. Neither may appear in the result.
+#[tokio::test]
+async fn a_room_returns_the_current_revision_of_each_type() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let account_data = &fixture.services.account_data;
+	let globals = &fixture.services.globals;
+	let rows = &account_data.db.roomuserdataid_accountdata;
+	let user_id = user_id!("@joiner:localhost");
+	let room_id = room_id!("!joined:localhost");
+	let [kept, deleted, deleted_later] = ["a.kept", "b.deleted", "c.deleted-later"];
+	let revision = |kind, n| json!({ "type": kind, "content": { "n": n } });
+	let deletion = |kind| json!({ "type": kind, "content": {} });
+	let update = async |event: &JsonValue| {
+		let kind = event["type"].as_str().expect("a type").into();
+
+		account_data
+			.update(Some(room_id), user_id, kind, event)
+			.await
+	};
+
+	for (kind, next) in [
+		(kept, revision(kept, 2)),
+		(deleted, deletion(deleted)),
+		(deleted_later, revision(deleted_later, 2)),
+	] {
+		update(&revision(kind, 1)).await?;
+
+		let lower: Vec<u8> = account_data
+			.db
+			.roomusertype_roomuserdataid
+			.qry(&(Some(room_id), user_id, kind))
+			.await?
+			.into();
+
+		update(&next).await?;
+
+		let count = globals.next_count();
+		let higher = serialize_key((Some(room_id), user_id, *count, kind))?;
+
+		rows.insert(&lower, revision(kind, 1).to_string());
+		rows.insert(&higher, revision(kind, 3).to_string());
+	}
+
+	let since = globals.current_count();
+
+	update(&deletion(deleted_later)).await?;
+
+	let current: Vec<JsonValue> = account_data
+		.current_in_room(room_id, user_id, since)
+		.map(|event| serde_json::from_str(event.json().get()))
+		.try_collect()
+		.await?;
+
+	// The reads finish in any order.
+	let current = current
+		.into_iter()
+		.sorted_unstable_by_key(|event| event["type"].to_string());
+
+	assert!(
+		current
+			.clone()
+			.eq([revision(kept, 2), deletion(deleted_later)]),
+		"the room gave {current:?}"
+	);
 
 	Ok(())
 }
