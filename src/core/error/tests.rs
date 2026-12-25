@@ -6,8 +6,8 @@ use std::{
 	time::{Duration, SystemTime},
 };
 
-use axum::Json;
-use http::StatusCode;
+use axum::{Json, response::IntoResponse};
+use http::{StatusCode, header::RETRY_AFTER};
 use ruma::{
 	OwnedServerName, RoomVersionId,
 	api::{
@@ -301,6 +301,23 @@ fn limit_exceeded_carries_its_wait() {
 	let unheld = Error::limit_exceeded(Duration::ZERO, "slow down");
 
 	assert_eq!(unheld.retry_after(), Some(Duration::ZERO));
+}
+
+/// An answer built by hand carries the header the error itself would send.
+///
+/// An error without a wait adds no header.
+#[test]
+fn a_page_names_the_wait_of_its_error() {
+	let limited = || Error::limit_exceeded(Duration::from_millis(2_400), "slow down");
+	let page = (limited().retry_after_header(), "page").into_response();
+	let own = limited().into_response();
+	let unlimited = Error::BadRequest(ErrorKind::forbidden(), "no");
+
+	let delay = &page.headers()[RETRY_AFTER];
+
+	assert_eq!(delay, "3");
+	assert_eq!(delay, own.headers()[RETRY_AFTER]);
+	assert!(unlimited.retry_after_header().is_none());
 }
 
 fn unknown_token() -> ErrorKind {

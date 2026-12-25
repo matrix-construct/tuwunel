@@ -21,7 +21,7 @@ use tuwunel_service::{
 	users::{NewDevice, device::generate_refresh_token},
 };
 
-use super::{oauth_error, require_account_usable};
+use super::{oauth_error, oauth_limited, require_account_usable};
 use crate::{ClientIp, UserAgent};
 
 #[derive(Debug, Deserialize)]
@@ -70,8 +70,8 @@ pub(crate) async fn token_route(
 
 	// RFC 6749 §5.1 and §5.2 require Cache-Control: no-store and Pragma: no-cache
 	// on all token endpoint responses (success and error).
-	let inner = if services.oauth.check_rate_limit(client).is_err() {
-		oauth_error(StatusCode::TOO_MANY_REQUESTS, "slow_down", "Too many token requests")
+	let inner = if let Err(limited) = services.oauth.check_rate_limit(client) {
+		oauth_limited(&limited, "Too many token requests")
 	} else {
 		match body.grant_type.as_str() {
 			| "authorization_code" => token_authorization_code(&services, &body, requester)

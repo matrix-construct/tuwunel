@@ -4,8 +4,8 @@
 use std::net::TcpListener;
 
 use futures::future::{join_all, try_join};
-use reqwest::{RequestBuilder, StatusCode};
-use serde_json::json;
+use reqwest::{RequestBuilder, StatusCode, header::RETRY_AFTER};
+use serde_json::{Value, from_str, json};
 use tokio::net::{TcpListener as TokioTcpListener, TcpStream};
 use tuwunel_core::{
 	Err, Result,
@@ -36,6 +36,11 @@ const BOUND: &str = "bound@example.test";
 /// The server fixes it at five requests at once, then one every five seconds,
 /// so a probe sent within a second of its burst finds no token left.
 const BURST: u8 = 5;
+
+/// The seconds needed to replenish one token.
+///
+/// The probe may name fewer, since the bucket refills while its burst is sent.
+const REFILL: u64 = 5;
 
 const VALIDATE: &str = "_tuwunel/3pid/email/validate";
 const LIMITED: &str = "M_LIMIT_EXCEEDED";
@@ -189,7 +194,8 @@ async fn socket_source(services: &Services, base: &str) -> Result {
 ///
 /// Each request names its own address in the prefix through `X-Real-IP`, and
 /// each probe has its own /64. A management request passes both limits and
-/// fails at the mail relay, which the fixture leaves unreachable.
+/// fails at the mail relay, which the fixture leaves unreachable. The refusal
+/// names the wait in `Retry-After`, and a Matrix error in its body too.
 #[tracing::instrument(level = "debug", skip(services, base))]
 async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: Route) -> Result {
 	let real_ip = |host: u8| format!("2001:db8:0:{probe}::{host}");
@@ -213,7 +219,19 @@ async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: 
 		.collect::<Result>()?;
 
 	let tag = format!("{probe}0");
-	let (status, text) = request(services, base, route, Some(&real_ip(0)), &tag).await?;
+	let response = build(services, base, route, Some(&real_ip(0)), &tag)
+		.send()
+		.await?;
+
+	let status = response.status();
+	let retry_after = response
+		.headers()
+		.get(RETRY_AFTER)
+		.and_then(|value| value.to_str().ok())
+		.and_then(|value| value.parse().ok())
+		.unwrap_or_default();
+
+	let text = response.text().await?;
 	let expected = match route {
 		| Route::PageGet | Route::PagePost => PAGE_LIMITED,
 		| _ => LIMITED,
@@ -223,7 +241,52 @@ async fn limited_after_burst(services: &Services, base: &str, probe: u8, route: 
 		return Err!("{route:?} past the burst: expected 429 {expected:?}, got {status}: {text}");
 	}
 
+	if !(1..=REFILL).contains(&retry_after) {
+		return Err!("{route:?} past the burst: Retry-After is {retry_after}: {text}");
+	}
+
+	if expected == LIMITED {
+		let body: Value = from_str(&text)?;
+
+		assert_eq!(body["retry_after_ms"], retry_after.saturating_mul(1000), "{route:?}");
+	}
+
 	Ok(())
+}
+
+/// Builds one request with a fresh `X-Forwarded-For`.
+///
+/// The `tag` makes that header unique, and the email address of a token request
+/// too, except that a password-change request names the bound address.
+fn build(
+	services: &Services,
+	base: &str,
+	route: Route,
+	real_ip: Option<&str>,
+	tag: &str,
+) -> RequestBuilder {
+	let http = &services.client.clients.default;
+	let email = format!("request-{tag}@example.test");
+	let token = |path: &str, email: &str| {
+		let body = json!({"email": email, "client_secret": SECRET, "send_attempt": 1});
+
+		http.post(format!("{base}/_matrix/client/v3/{path}"))
+			.json(&body)
+	};
+
+	let empty: [(&str, &str); 0] = [];
+	let request = match route {
+		| Route::Registration => token("register/email/requestToken", &email),
+		| Route::Management => token("account/3pid/email/requestToken", &email),
+		| Route::PasswordChange => token("account/password/email/requestToken", BOUND),
+		| Route::PageGet => http.get(page(base)),
+		| Route::PagePost => http.post(page(base)).form(&empty),
+	};
+
+	real_ip
+		.into_iter()
+		.fold(request, |request, real_ip| request.header("X-Real-IP", real_ip))
+		.header("X-Forwarded-For", format!("198.51.100.{tag}"))
 }
 
 /// A message the relay never took is sent again when the same attempt repeats.
@@ -247,10 +310,6 @@ async fn failed_send_fails_again(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
-/// Sends one request with a fresh `X-Forwarded-For`.
-///
-/// The `tag` makes that header unique, and the email address of a token request
-/// too, except that a password-change request names the bound address.
 #[tracing::instrument(level = "debug", skip(services, base))]
 async fn request(
 	services: &Services,
@@ -259,30 +318,7 @@ async fn request(
 	real_ip: Option<&str>,
 	tag: &str,
 ) -> Result<(StatusCode, String)> {
-	let http = &services.client.clients.default;
-	let email = format!("request-{tag}@example.test");
-	let token = |path: &str, email: &str| {
-		let body = json!({"email": email, "client_secret": SECRET, "send_attempt": 1});
-
-		http.post(format!("{base}/_matrix/client/v3/{path}"))
-			.json(&body)
-	};
-
-	let empty: [(&str, &str); 0] = [];
-	let request = match route {
-		| Route::Registration => token("register/email/requestToken", &email),
-		| Route::Management => token("account/3pid/email/requestToken", &email),
-		| Route::PasswordChange => token("account/password/email/requestToken", BOUND),
-		| Route::PageGet => http.get(page(base)),
-		| Route::PagePost => http.post(page(base)).form(&empty),
-	};
-
-	let request = real_ip
-		.into_iter()
-		.fold(request, |request, real_ip| request.header("X-Real-IP", real_ip))
-		.header("X-Forwarded-For", format!("198.51.100.{tag}"));
-
-	send(request).await
+	send(build(services, base, route, real_ip, tag)).await
 }
 
 fn page(base: &str) -> String { format!("{base}/{VALIDATE}") }

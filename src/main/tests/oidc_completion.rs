@@ -31,7 +31,7 @@ use futures::{
 };
 use reqwest::{
 	Client, Response, StatusCode, Url,
-	header::{HeaderName, HeaderValue, SET_COOKIE},
+	header::{HeaderName, HeaderValue, RETRY_AFTER, SET_COOKIE},
 	redirect::Policy,
 };
 use serde_json::{Value, from_value, json};
@@ -291,6 +291,9 @@ async fn check_password_limits(services: &Services, client: &Client, base: &str)
 			.await?;
 
 		assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+		// A token takes eleven days at this test's rate; the wait stated stops at one.
+		assert_eq!(response.headers()[RETRY_AFTER], "86400");
 
 		let response = post_form(&missing, base, "native", &fields).await?;
 

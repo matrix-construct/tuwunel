@@ -167,58 +167,21 @@ accounts were created.
 
 ## Login rate limits
 
-Password sign-in uses three token buckets. A refused attempt gets
-`M_LIMIT_EXCEEDED`, with a `retry_after_ms` unless a limit's table is full.
+Tuwunel limits password attempts to slow down guessing. Each limit is a budget
+of tokens that refills over time. A refused attempt gets `M_LIMIT_EXCEEDED`,
+with the time to wait in the `Retry-After` header (in seconds) and in
+`retry_after_ms` (in milliseconds). The built-in OIDC login page shows the
+refusal as a message on the page, with the same `Retry-After` header. Existing
+sessions and non-password login methods (`m.login.token`, SSO and JWT) are
+unaffected.
 
-- **Wrong passwords:** each account and client address pair has its own budget.
-  An attempt reserves a token before the password is checked. A correct
-  password returns the token. Any attempt whose password does not verify keeps
-  it, including one for an unknown account or an account with no password. Once
-  the budget is exhausted, that pair is refused until a token refills, even with
-  the correct password. Attempts from another address still have their own
-  allowance. Concurrent attempts each reserve a token, so they cannot bypass the
-  limit.
-- **Client addresses:** all password attempts from one address share a broader
-  budget across accounts, charged before verification and kept on success too.
-  This bounds password spraying and password-verification work.
-- **Successful sign-ins:** only a verified password consumes the account's
-  sign-in budget. Wrong guesses never consume it, but an account that has
-  signed in too often is refused even with the correct password.
+Password sign-in has three limits:
 
-Public `/login` and the built-in OIDC login page share the first two budgets.
-Password re-entry for sensitive actions (UIAA) has separate failed-attempt and
-address budgets with the same settings, so public login attempts cannot
-exhaust its allowance. The successful-sign-in budget does not apply to UIAA.
-Unlike sign-in, re-entry returns the failed-attempt token when there is no
-password to check, meaning no local password and no LDAP account to bind.
-
-LDAP sign-ins at `/login` count against all three budgets like any other
-password sign-in. Each attempt takes its failed-attempt token before Tuwunel
-contacts the directory. If the directory does not find the name, Tuwunel checks
-the local password instead, and that check uses the same token, so the attempt
-counts once.
-
-IPv4 addresses have individual budgets. IPv4-mapped IPv6 addresses use their
-IPv4 identity, and other IPv6 addresses share budgets within each /64.
-Clients sharing a NAT address also share its address budget. By default the
-address comes from the socket peer. A loopback peer, such as a reverse proxy
-connecting over loopback or any client of the Unix socket, stands for every
-client behind it, so its attempts are not limited per address and keep only
-the failed-attempt and successful-sign-in limits.
-
-If you run Tuwunel behind a reverse proxy, configure `http.ip_source`, restrict
-backend access to trusted proxies, and have the proxy replace the selected
-forwarding header with a verified address. This also applies the address budget
-behind a local proxy or the Unix socket. Do not accept client-supplied
-forwarding headers unchanged. A proxy that connects from a non-loopback address,
-including a container on a bridge network, gives all its users one address and
-allowance unless it forwards the client address.
-
-Password login and password UIAA require the selected source even for loopback
-peers and peers listed in `http.ip_source_trusted_subnets`. They do not use
-those peers' usual extraction bypass. A missing or invalid selected source
-refuses authentication. At startup and on reload, a warning says when a Unix
-socket or loopback listener is not limited per client address.
+| Limit | What it counts | Default allowance |
+|---|---|---|
+| `failed` | Wrong passwords, for each pair of account and client address | 3 at once, then about one every six seconds |
+| `address` | All password attempts from one client address, across accounts | 20 at once, then one per second |
+| `account` | Successful sign-ins to one account, from any address | 5 at once, then about one every five and a half minutes |
 
 Each limit has its own config section, shown here with its defaults:
 
@@ -236,24 +199,86 @@ per_second = 1.0
 burst_count = 20
 ```
 
-The failed-attempt budget allows three wrong passwords per account/address
-pair, then about one attempt every six seconds. The address budget allows
-20 attempts across accounts, then one per second. The account budget allows
-five successful sign-ins, then about one every five and a half minutes.
-Setting either `burst_count` or `per_second` to `0` disables that limit.
+Setting either `burst_count` or `per_second` to `0` disables that limit. A
+configuration reload applies changes to these values.
 
-Separating addresses prevents guesses from one address from exhausting an
-account's allowance at another address. It also means distributed guesses
-from different addresses have separate failed-attempt budgets. Users sharing
-an address or IPv6 /64 can still affect one another. Existing sessions and
-non-password login methods (`m.login.token`, SSO and JWT) are unaffected.
+### How each limit counts
 
-Each table holds at most 65536 entries in memory and resets on restart.
-Fully refilled buckets can be removed to make room; buckets still limiting
-are retained. Full failed-attempt and address tables admit untracked pairs
-and addresses until room frees up, while retaining limits for existing
-entries. A full successful-sign-in table refuses untracked accounts.
-Table exhaustion logs a warning.
+The `failed` limit reserves a token before the password is checked. A correct
+password returns the token. Any attempt whose password does not verify keeps
+it, including one for an unknown account or an account with no password. Once
+the budget is exhausted, that account and address pair is refused until a token
+refills, even with the correct password. Attempts from another address still
+have their own allowance. Concurrent attempts each reserve a token, so they
+cannot bypass the limit.
+
+The `address` limit is charged before verification, and a successful attempt
+does not return the token. It bounds password spraying (trying one password
+against many accounts) and the work of checking passwords.
+
+Only a verified password consumes the `account` budget. Wrong guesses never
+consume it, but an account that has signed in too often is refused even with
+the correct password.
+
+Separate budgets for each address stop guesses from one address from using up
+an account's allowance at another. It also means guesses spread over many
+addresses have separate `failed` budgets.
+
+The public `/login` endpoint and the built-in OIDC login page share the
+`failed` and `address` budgets. Password re-entry for sensitive actions (UIAA)
+has its own `failed` and `address` budgets with the same settings, so public
+login attempts cannot exhaust its allowance. The `account` limit does not apply
+to UIAA. Unlike sign-in, re-entry returns the `failed` token when there is no
+password to check, meaning no local password and no LDAP account to bind.
+
+LDAP sign-ins at `/login` count against all three limits like any other
+password sign-in. Each attempt takes its `failed` token before Tuwunel contacts
+the directory. If the directory does not find the name, Tuwunel checks the
+local password instead, and that check uses the same token, so the attempt
+counts once.
+
+### Client addresses and reverse proxies
+
+If you run Tuwunel behind a reverse proxy, do all of these:
+
+1. Under `[global.http]` in your configuration file, set `ip_source` to match
+   the header your proxy controls. [Client IP source](../deploying/generic.md#client-ip-source)
+   lists the value for common proxies.
+2. Restrict access to Tuwunel to trusted proxies, so clients cannot connect to
+   it directly.
+3. Have the proxy replace that forwarding header with a verified address. Do
+   not accept client-supplied forwarding headers unchanged.
+4. Restart Tuwunel. A configuration reload cannot change `ip_source`.
+
+This also applies the `address` limit behind a local proxy or the Unix socket.
+
+By default the address comes from the socket peer, the machine or process that
+connects to Tuwunel. A loopback peer, such as a reverse proxy connecting over
+loopback or any client of the Unix socket, stands for every client behind it.
+Its attempts are not limited per address and keep only the `failed` and
+`account` limits. At startup and on reload, a warning says when a Unix socket
+or loopback listener is not limited per client address. A proxy that connects
+from a non-loopback address, including a container on a bridge network, gives
+all its users one address and allowance unless you set it up as above.
+
+Once `http.ip_source` is set, password login and password UIAA require the
+selected source even for loopback peers and peers listed in
+`http.ip_source_trusted_subnets`, which skip it for other requests. A missing
+or invalid selected source refuses authentication.
+
+IPv4 addresses have individual budgets. IPv4-mapped IPv6 addresses use their
+IPv4 identity, and other IPv6 addresses share budgets within each /64. Clients
+sharing a NAT address also share its `address` budget. Users who share an
+address or IPv6 /64 can affect one another.
+
+### When a limit's memory is full
+
+Tuwunel keeps the budgets in memory, and a restart resets them. Each table of
+budgets holds at most 65536 entries. Fully refilled entries can be removed to
+make room, and entries still limiting are retained. When a `failed` or
+`address` table is full, Tuwunel admits untracked pairs and addresses until
+room frees up, while existing entries stay limited. When the `account` table is
+full, Tuwunel refuses untracked accounts. A full table logs a warning.
 
 ## Token and session lifetimes
 

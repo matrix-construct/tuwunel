@@ -1,6 +1,6 @@
 use axum::Json;
 use bytes::BytesMut;
-use http::StatusCode;
+use http::{HeaderName, HeaderValue, StatusCode, header::RETRY_AFTER};
 use http_body_util::Full;
 use ruma::{
 	ServerName,
@@ -12,7 +12,7 @@ use ruma::{
 };
 
 use super::Error;
-use crate::error;
+use crate::{error, implement, utils::time::whole_seconds};
 
 impl axum::response::IntoResponse for Error {
 	fn into_response(self) -> axum::response::Response {
@@ -75,6 +75,18 @@ impl Error {
 			.map(|message| StandardErrorBody::new(ErrorKind::Unknown, message))
 			.unwrap_or_else(|| StandardErrorBody::new(self.kind(), self.sanitized_message()))
 	}
+}
+
+/// The `Retry-After` header for an answer built by hand from this error.
+///
+/// Standard error responses already include it; a page or an OAuth answer must
+/// attach it. An error that names no wait has none.
+#[implement(Error)]
+#[must_use]
+pub fn retry_after_header(&self) -> Option<[(HeaderName, HeaderValue); 1]> {
+	self.retry_after()
+		.map(whole_seconds)
+		.map(|wait| [(RETRY_AFTER, wait.as_secs().into())])
 }
 
 /// The remote whose error a local client is not shown, when this is one.

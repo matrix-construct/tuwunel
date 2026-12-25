@@ -384,9 +384,17 @@ pub(super) fn account_html_response(status: StatusCode, html: String) -> Respons
 
 pub(super) fn account_error_response(error: &Error) -> Response {
 	let msg = error.sanitized_message();
-	let code = error.status_code();
 
-	account_html_response(code, account_error_page(&msg))
+	account_refusal(error, account_error_page(&msg))
+}
+
+/// Answers a failed request with a page, under the error's status.
+///
+/// A rate limit's page carries `Retry-After` too, as its API answer would.
+pub(super) fn account_refusal(error: &Error, html: String) -> Response {
+	let page = account_html_response(error.status_code(), html);
+
+	(error.retry_after_header(), page).into_response()
 }
 
 fn account_error_page(message: &str) -> String {

@@ -86,16 +86,19 @@ pub(crate) async fn post_email_validate_route(
 }
 
 fn rate_limited(services: crate::State, client: IpAddr) -> Option<Response> {
-	services
+	let limited = services
 		.threepid
 		.check_ip_rate_limit(client)
-		.is_err()
-		.then(|| {
-			validate_html(
-				StatusCode::TOO_MANY_REQUESTS,
-				error_html("Too many requests. Please wait and try again."),
-			)
-		})
+		.err()?;
+
+	let page = validate_html(
+		StatusCode::TOO_MANY_REQUESTS,
+		error_html("Too many requests. Please wait and try again."),
+	);
+
+	(limited.retry_after_header(), page)
+		.into_response()
+		.into()
 }
 
 fn confirm_html(params: &ValidateParams) -> String {

@@ -29,7 +29,7 @@ use tuwunel_service::{Services, oauth::server::ReturnPage, users::Register};
 use super::{
 	account::{
 		account_error_response, account_html_response, account_redirect_response,
-		account_sso_redirect, validate_account_action,
+		account_refusal, account_sso_redirect, validate_account_action,
 	},
 	authorization_sso_url,
 	browser_session::{session_cookie, session_token},
@@ -289,7 +289,7 @@ async fn render_submit_error(
 
 	render_page(services, view, context, Some(&msg))
 		.await
-		.map(|html| account_html_response(error.status_code(), html))
+		.map(|html| account_refusal(error, html))
 		.unwrap_or_else(|e| account_error_response(&e))
 }
 

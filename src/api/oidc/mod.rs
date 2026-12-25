@@ -26,11 +26,11 @@ use axum::{Json, body::Body, response::IntoResponse};
 use http::{Response, StatusCode};
 use log as _;
 use ruma::{OwnedUserId, UserId};
-use serde_json::json;
+use serde::Serialize;
 use tuwunel_api::router::{ClientIp, RateLimitIp, State, UserAgent};
 pub(crate) use tuwunel_core::utils::url::url_encode;
 use tuwunel_core::{
-	Result, err, mod_ctor, mod_dtor,
+	Error, Result, err, mod_ctor, mod_dtor,
 	utils::{html::escape as html_escape, random_string},
 };
 use tuwunel_service::{Services, oauth::server::ReturnPage, users::LoginToken};
@@ -61,11 +61,23 @@ const OIDC_REQ_ID_LENGTH: usize = 32;
 
 const LOGIN_TOKEN_LENGTH: usize = 32;
 
+#[derive(Serialize)]
+struct OauthError<'a> {
+	error: &'a str,
+	error_description: &'a str,
+}
+
+/// Asks a client past a rate limit to slow down.
+///
+/// An OAuth error has no field for the wait, so only `Retry-After` names it.
+fn oauth_limited(limited: &Error, description: &str) -> Response<Body> {
+	let refusal = oauth_error(StatusCode::TOO_MANY_REQUESTS, "slow_down", description);
+
+	(limited.retry_after_header(), refusal).into_response()
+}
+
 fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response<Body> {
-	let body = json!({
-		"error": error,
-		"error_description": description,
-	});
+	let body = OauthError { error, error_description: description };
 
 	(status, Json(body)).into_response()
 }
