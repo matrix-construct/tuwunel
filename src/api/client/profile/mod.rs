@@ -15,7 +15,10 @@ pub(crate) use self::{
 	get_profile_field::get_profile_field_route, replace_profile::replace_profile_route,
 	set_profile_field::set_profile_field_route,
 };
-use crate::{Ruma, utils::sender_is_guest};
+use crate::{
+	Ruma,
+	utils::{is_owner, sender_is_guest},
+};
 
 /// Resolve a `PropagateTo` request value against the server default.
 ///
@@ -126,13 +129,7 @@ where
 ///
 /// An appservice may write the profile of any user in its namespace.
 fn owner_check<T>(body: &Ruma<T>, user_id: &UserId) -> Result {
-	let owner = body.sender_user() == user_id
-		|| body
-			.appservice_info
-			.as_ref()
-			.is_some_and(|registration| registration.is_user_match(user_id));
-
-	owner
+	is_owner(body.sender_user.as_deref(), user_id, body.appservice_info.as_ref())
 		.into_option()
 		.ok_or_else(|| err!(Request(Forbidden("You cannot update the profile of another user"))))
 }

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, from_str, json};
 use tuwunel_core::{
 	Err, Result,
@@ -14,8 +14,9 @@ use tuwunel_service::{
 use self::{
 	answered::answered,
 	appservice::{Bridge, register_appservice},
-	client::{Client, accepted, register},
+	client::{Client, PASSWORD, accepted, field, register, register_account},
 	fixture::boot,
+	login::{expect_signed_in, password_login},
 	refused::refused,
 };
 
@@ -29,6 +30,10 @@ mod answered;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[expect(dead_code, reason = "only a password sign-in is needed here")]
+#[path = "fixture/login.rs"]
+mod login;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -46,6 +51,8 @@ const ADMIN_TOKEN: &str = "profile-field-write-policy-admin-token";
 const REQUESTER_TOKEN: &str = "profile-lookup-requester-access-token";
 const BRIDGE_TOKEN: &str = "profile-field-write-policy-bridge-token";
 const PASSWORDLESS_TOKEN: &str = "profile-field-passwordless-user-token";
+const UNKNOWN_TOKEN: &str = "profile-field-token-nobody-was-given";
+const CUSTOM: &str = "com.example.x";
 const PAGE_DISPLAYNAME: &str = "Account Page Name";
 const SMUGGLED_DISPLAYNAME: &str = "{avatar_field} {tok}";
 const SMUGGLED_SHOWN: &str = "&#123;avatar_field&#125; &#123;tok&#125;";
@@ -60,7 +67,7 @@ const BRIDGE: Bridge<'static> = Bridge {
 	id: "profile-field-policy",
 	token: BRIDGE_TOKEN,
 	sender_localpart: "profile_bridge",
-	users: Some("^@profile_(policy_user|bridge):.*$"),
+	users: Some("^@profile_(policy_user|absent):.*$"),
 	aliases: None,
 };
 
@@ -105,6 +112,16 @@ fn profile_lookups_require_a_shared_room() -> Result {
 	];
 
 	boot("profile-lookup-shared-rooms", options, lookups)
+}
+
+/// An unset display name or avatar is an empty 200 for the profile's owner and
+/// a 404 for everyone else.
+///
+/// The specification asks for the 404. The owner's two reads are the ones that
+/// clients and bridges in use take an error from as the end of their work.
+#[test]
+fn unset_fields_answer_by_owner() -> Result {
+	boot("profile-field-unset", ["logging.enable=false"], unset)
 }
 
 async fn enabled(services: &Services, base: &str) -> Result {
@@ -229,6 +246,15 @@ async fn lookups(services: &Services, base: &str) -> Result {
 	assert_reads(&requester, &owner_id, StatusCode::FORBIDDEN).await?;
 	assert_read(&owner, &profile_path(&owner_id), StatusCode::OK).await?;
 
+	let unset = client_url(base, "v3", &field_path(&owner_id, &AVATAR_URL));
+
+	for (token, status, errcode) in [
+		(None, StatusCode::UNAUTHORIZED, "M_MISSING_TOKEN"),
+		(Some(REQUESTER_TOKEN), StatusCode::FORBIDDEN, "M_FORBIDDEN"),
+	] {
+		assert_refused(services, &unset, token, status, errcode).await?;
+	}
+
 	register_appservice(services, &BRIDGE).await?;
 
 	let bridge = Client { services, base, token: BRIDGE_TOKEN };
@@ -244,6 +270,229 @@ async fn lookups(services: &Services, base: &str) -> Result {
 		.await?;
 
 	assert_reads(&requester, &owner_id, StatusCode::OK).await
+}
+
+async fn unset(services: &Services, base: &str) -> Result {
+	let owner_id = register_account(services, "profile_owner", PASSWORD).await?;
+	let (status, login) = password_login(services, base, &owner_id, PASSWORD).await?;
+
+	expect_signed_in(&owner_id, status, &login)?;
+
+	let owner = Client {
+		services,
+		base,
+		token: field(&login, "access_token")?,
+	};
+
+	let (ghost_id, _) = account(services, base, "profile_policy_user", ADMIN_TOKEN).await?;
+	let (bot_id, _) = account(services, base, "profile_bridge", PASSWORDLESS_TOKEN).await?;
+
+	register(services, "profile_requester", REQUESTER_TOKEN).await?;
+	register_appservice(services, &BRIDGE).await?;
+
+	starts_a_session(&owner, &owner_id).await?;
+
+	let bridge = Client { services, base, token: BRIDGE_TOKEN };
+	let masquerade = format!("?user_id={ghost_id}");
+
+	sets_an_avatar(&bridge, &ghost_id, &masquerade).await?;
+	sets_an_avatar(&bridge, &ghost_id, "").await?;
+	sets_an_avatar(&bridge, &bot_id, "").await?;
+
+	hides_from_others(&owner, &owner_id).await?;
+	reads_null_as_unset(&owner, &owner_id).await?;
+	shows_to_everyone(&owner, &owner_id).await
+}
+
+/// Element Classic iOS reads its own name and avatar before its first sync.
+///
+/// An error from either ends the start of the session, whether or not the
+/// account still has the name it was registered with.
+async fn starts_a_session(owner: &Client<'_>, owner_id: &UserId) -> Result {
+	let registered = owner
+		.services
+		.profile
+		.displayname(owner_id)
+		.await?;
+
+	reads_own_fields(owner, owner_id, &json!({ DISPLAYNAME.name: registered })).await?;
+	clear(owner, owner_id, "").await?;
+	reads_own_fields(owner, owner_id, &json!({})).await
+}
+
+/// The owner reads its name, then its unset avatar, on both released paths.
+///
+/// Element Classic iOS still uses the older one.
+async fn reads_own_fields(owner: &Client<'_>, owner_id: &UserId, name: &Value) -> Result {
+	for version in ["r0", "v3"] {
+		for (field, expected) in [(&DISPLAYNAME, name), (&AVATAR_URL, &json!({}))] {
+			let url = client_url(owner.base, version, &field_path(owner_id, field));
+
+			assert_shown(owner.services, &url, Some(owner.token), expected).await?;
+		}
+	}
+
+	Ok(())
+}
+
+/// A bridge on mautrix-go before v0.32.0 reads its ghost's avatar before
+/// setting it.
+///
+/// An error from the read ends the update, and the ghost never gets an avatar.
+async fn sets_an_avatar(bridge: &Client<'_>, user_id: &UserId, query: &str) -> Result {
+	let token = Some(bridge.token);
+	let url = |field| bridge.url(&format!("{}{query}", field_path(user_id, field)));
+
+	clear(bridge, user_id, query).await?;
+
+	for field in [&DISPLAYNAME, &AVATAR_URL] {
+		assert_shown(bridge.services, &url(field), token, &json!({})).await?;
+	}
+
+	let url = url(&AVATAR_URL);
+	let avatar = json!({ AVATAR_URL.name: AVATAR_URL.value });
+	let set = bridge.request(Method::PUT, &url, &avatar).await?;
+
+	answered(set, StatusCode::OK).await?;
+
+	assert_shown(bridge.services, &url, token, &avatar).await
+}
+
+/// Another user, a bridge outside its namespace, a caller without a token and
+/// one whose token is not accepted all get the 404 for an unset field.
+///
+/// The last pins that the route serves a refused token as anonymous, so an
+/// owner whose token has died gets the 404 as well. A field that never had the
+/// 200 gives its owner the 404 too.
+async fn hides_from_others(owner: &Client<'_>, owner_id: &UserId) -> Result {
+	let missing = async |token, name| assert_missing(owner, owner_id, token, name).await;
+
+	for token in [Some(REQUESTER_TOKEN), Some(BRIDGE_TOKEN), Some(UNKNOWN_TOKEN), None] {
+		missing(token, DISPLAYNAME.name).await?;
+		missing(token, AVATAR_URL.name).await?;
+	}
+
+	missing(Some(owner.token), "m.tz").await?;
+	missing(Some(owner.token), CUSTOM).await
+}
+
+/// A stored null reads as an unset field where the field cannot hold one.
+///
+/// A custom field may hold any JSON, so its null is a value.
+async fn reads_null_as_unset(owner: &Client<'_>, owner_id: &UserId) -> Result {
+	let services = owner.services;
+	let rows = &services.db["useridprofilekey_value"];
+	let url = |name| owner.url(&format!("{}/{name}", profile_path(owner_id)));
+
+	for name in [DISPLAYNAME.name, AVATAR_URL.name, "m.tz", CUSTOM] {
+		rows.put_raw((owner_id, name), b"null");
+	}
+
+	for name in [DISPLAYNAME.name, AVATAR_URL.name] {
+		assert_shown(services, &url(name), Some(owner.token), &json!({})).await?;
+		assert_missing(owner, owner_id, Some(REQUESTER_TOKEN), name).await?;
+	}
+
+	assert_missing(owner, owner_id, Some(owner.token), "m.tz").await?;
+
+	assert_shown(services, &url(CUSTOM), Some(REQUESTER_TOKEN), &json!({ CUSTOM: null })).await
+}
+
+/// A set field reads the same for every caller, and an unknown user is a 404.
+///
+/// The five callers are the owner, another user, a bridge outside its
+/// namespace, one whose token is not accepted and one without a token. The
+/// unknown user is in the bridge's namespace, where an existing one's unset
+/// field would be a 200.
+async fn shows_to_everyone(owner: &Client<'_>, owner_id: &UserId) -> Result {
+	let services = owner.services;
+	let nobody = UserId::parse_with_server_name("profile_absent", owner_id.server_name())?;
+
+	for field in [&DISPLAYNAME, &AVATAR_URL] {
+		let url = owner.url(&field_path(owner_id, field));
+		let value = json!({ field.name: field.value });
+		let set = owner.request(Method::PUT, &url, &value).await?;
+
+		answered(set, StatusCode::OK).await?;
+
+		for token in [
+			Some(owner.token),
+			Some(REQUESTER_TOKEN),
+			Some(BRIDGE_TOKEN),
+			Some(UNKNOWN_TOKEN),
+			None,
+		] {
+			assert_shown(services, &url, token, &value).await?;
+			assert_missing(owner, &nobody, token, field.name).await?;
+		}
+	}
+
+	Ok(())
+}
+
+async fn clear(client: &Client<'_>, user_id: &UserId, query: &str) -> Result {
+	for field in [&DISPLAYNAME, &AVATAR_URL] {
+		let url = client.url(&format!("{}{query}", field_path(user_id, field)));
+		let cleared = client
+			.request(Method::DELETE, &url, &json!({}))
+			.await?;
+
+		answered(cleared, StatusCode::OK).await?;
+	}
+
+	Ok(())
+}
+
+async fn assert_missing(
+	client: &Client<'_>,
+	user_id: &UserId,
+	token: Option<&str>,
+	name: &str,
+) -> Result {
+	let url = client.url(&format!("{}/{name}", profile_path(user_id)));
+
+	assert_refused(client.services, &url, token, StatusCode::NOT_FOUND, "M_NOT_FOUND").await
+}
+
+async fn assert_refused(
+	services: &Services,
+	url: &str,
+	token: Option<&str>,
+	status: StatusCode,
+	errcode: &str,
+) -> Result {
+	let reply = read(services, url, token).await?;
+
+	refused(reply, status, errcode).await.map(drop)
+}
+
+async fn assert_shown(
+	services: &Services,
+	url: &str,
+	token: Option<&str>,
+	expected: &Value,
+) -> Result {
+	let reply = read(services, url, token).await?;
+	let shown: Value = from_str(&answered(reply, StatusCode::OK).await?)?;
+
+	assert_eq!(&shown, expected, "{url} with {token:?}");
+
+	Ok(())
+}
+
+async fn read(services: &Services, url: &str, token: Option<&str>) -> Result<Response> {
+	let request = services.client.clients.default.get(url);
+	let response = token
+		.into_iter()
+		.fold(request, RequestBuilder::bearer_auth)
+		.send()
+		.await?;
+
+	Ok(response)
+}
+
+fn client_url(base: &str, version: &str, path: &str) -> String {
+	format!("{base}/_matrix/client/{version}/{path}")
 }
 
 /// The profile route and the display name route answer with the expected status.
