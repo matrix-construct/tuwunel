@@ -7,7 +7,7 @@ use ruma::{
 	},
 	push::{InsertPushRuleError, RemovePushRuleError},
 };
-use tuwunel_core::{Err, Error, Result, err};
+use tuwunel_core::{Error, Result, err};
 
 use super::{check_rule_admission, check_rule_size};
 use crate::Ruma;
@@ -19,26 +19,17 @@ pub(crate) async fn get_pushrule_route(
 	State(services): State<crate::State>,
 	body: Ruma<get_pushrule::v3::Request>,
 ) -> Result<Response> {
-	let sender_user = body
-		.sender_user
-		.as_ref()
-		.expect("user is authenticated");
+	let ruleset = services
+		.account_data
+		.current_push_rules(body.sender_user())
+		.await?;
 
-	if super::is_deprecated_mention_rule(body.rule_id.as_str()) {
-		return Err!(Request(NotFound("Push rule not found.")));
-	}
-
-	let event = super::load_push_rules(&services, sender_user).await?;
-
-	event
-		.content
-		.global
+	let rule = ruleset
 		.get(body.kind.clone(), &body.rule_id)
 		.map(Into::into)
-		.map_or_else(
-			|| Err!(Request(NotFound("Push rule not found."))),
-			|rule| Ok(Response { rule }),
-		)
+		.ok_or_else(|| err!(Request(NotFound("Push rule not found."))))?;
+
+	Ok(Response { rule })
 }
 
 /// # `PUT /_matrix/client/r0/pushrules/global/{kind}/{ruleId}`

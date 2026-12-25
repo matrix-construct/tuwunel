@@ -1,6 +1,6 @@
 use axum::extract::State;
 use ruma::api::client::push::{get_pushrule_actions, set_pushrule_actions};
-use tuwunel_core::{Err, Result, err};
+use tuwunel_core::{Result, err};
 
 use super::check_rule_size;
 use crate::Ruma;
@@ -12,17 +12,12 @@ pub(crate) async fn get_pushrule_actions_route(
 	State(services): State<crate::State>,
 	body: Ruma<get_pushrule_actions::v3::Request>,
 ) -> Result<get_pushrule_actions::v3::Response> {
-	let sender_user = body.sender_user();
+	let ruleset = services
+		.account_data
+		.current_push_rules(body.sender_user())
+		.await?;
 
-	if super::is_deprecated_mention_rule(body.rule_id.as_str()) {
-		return Err!(Request(NotFound("Push rule not found.")));
-	}
-
-	let event = super::load_push_rules(&services, sender_user).await?;
-
-	let actions = event
-		.content
-		.global
+	let actions = ruleset
 		.get(body.kind.clone(), &body.rule_id)
 		.map(|rule| rule.actions().to_owned())
 		.ok_or_else(|| err!(Request(NotFound("Push rule not found."))))?;
