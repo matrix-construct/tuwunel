@@ -4696,6 +4696,11 @@
 # Separate multiple tokens with whitespace. The file must be nonempty and
 # accessible to the server.
 #
+# While the file yields no token, registration still asks for one and
+# accepts only `registration.token` or a token issued by an administrator.
+# Consent to open registration does not lift this. Put a token in the file
+# or remove this setting.
+#
 # reloadable: yes
 # example: "/etc/tuwunel/.reg_token"
 #

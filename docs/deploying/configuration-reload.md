@@ -184,6 +184,33 @@ Each of these is read at the point it is used, so replacing the contents of the
 file takes effect on the next request that needs it. No reload and no restart
 is required. A reload is only needed to change *which* path an option names.
 
+### A registration token file with no token
+
+The file gives no token when it is empty, holds only whitespace, is missing or
+cannot be read. Registration then still asks for a token. It accepts only
+`registration_token` from the configuration, or a token issued by an
+administrator, for example with `!admin token issue`. Setting
+`yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse`
+does not lift this requirement. The log reports either
+`The registration token file holds no token.` or
+`Failed to read the registration token file`.
+
+Startup and reload both refuse a file that is empty, missing or unreadable,
+so no other change reloads until you fix it. A file that holds only whitespace
+passes with a warning.
+
+> [!WARNING]
+> Removing the option can open registration. With registration enabled, no
+> `registration_token` and no required email verification, the result depends
+> on `yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse`.
+> If it is set, anyone can register without a token, unless a token issued by
+> an administrator is still valid. If it is not set, the reload is refused.
+
+To fix it, do one of these:
+
+- Put a token in the file. This needs no reload.
+- Remove `registration_token_file` from the configuration, then reload.
+
 ## Systemd credentials
 
 Secrets can be handed to the service by systemd rather than left readable on

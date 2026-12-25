@@ -17,6 +17,7 @@ use futures::{Stream, StreamExt, pin_mut};
 use tuwunel_core::{
 	Err, Result, error,
 	utils::{IterStream, random_string},
+	warn,
 };
 
 const RANDOM_TOKEN_LENGTH: usize = 16;
@@ -141,28 +142,40 @@ impl Service {
 		self.db.update_token(token, expires).await
 	}
 
-	/// Reports whether at least one valid registration token is available.
+	/// Reports whether registration asks for a token.
 	///
-	/// The check stops at the first configured or valid stored token. Invalid database entries
-	/// encountered before that result are removed as the stream advances.
+	/// A configured token or token file always does, even while the file yields no token. Without
+	/// either, one valid stored token is enough, and invalid entries met before it are removed.
 	pub async fn is_enabled(&self) -> bool {
-		let stream = self.iterate_tokens().await;
+		if self
+			.services
+			.config
+			.registration
+			.has_token_source()
+		{
+			return true;
+		}
 
-		pin_mut!(stream);
+		let stored = self.db.iterate_and_clean_tokens();
 
-		stream.next().await.is_some()
+		pin_mut!(stored);
+
+		stored.next().await.is_some()
 	}
 
 	/// Loads every registration token supplied by configuration.
 	///
 	/// Whitespace-delimited tokens are read from the optional token file and combined with the inline
-	/// token. Failure to read the file is logged and leaves only other configured tokens.
+	/// token. A file that cannot be read or holds no token is logged and leaves only other
+	/// configured tokens.
 	pub async fn get_config_tokens(&self) -> HashSet<String> {
 		let mut tokens = HashSet::new();
 
 		if let Some(file) = &self.services.config.registration.token_file {
 			match tokio::fs::read_to_string(file).await {
 				| Err(e) => error!("Failed to read the registration token file: {e}"),
+				| Ok(text) if text.trim_ascii().is_empty() =>
+					warn!("The registration token file holds no token."),
 				| Ok(text) => tokens.extend(
 					text.split_ascii_whitespace()
 						.map(ToOwned::to_owned),

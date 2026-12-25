@@ -9,9 +9,12 @@ mod sso_callback;
 
 use std::{
 	cell::RefCell,
+	env::temp_dir,
 	fmt::Debug,
+	fs::{remove_file, write},
 	io::{Result as IoResult, Write},
 	net::IpAddr,
+	process::id,
 	sync::{Arc, Mutex, Once},
 };
 
@@ -584,6 +587,25 @@ fn an_emergency_password_that_is_no_password_is_refused() {
 	let config = config_from_toml(toml).expect("the config should parse");
 
 	check(&config).expect("any other password should pass");
+}
+
+#[test]
+fn a_blank_registration_token_file_is_warned() {
+	let path = temp_dir().join(format!("tuwunel-registration-token-file.{}", id()));
+	let toml = format!("[global.registration]\ntoken_file = '{}'\n", path.display());
+
+	for (text, warned) in [("\n", true), (" \t\r\n", true), ("token\n", false)] {
+		write(&path, text).expect("token file written");
+
+		let (result, logs) = check_toml(&toml);
+
+		result.expect("a token file with any text passes");
+		assert_eq!(logs.contains("holds only whitespace"), warned, "{text:?}: {logs}");
+	}
+
+	write(&path, "").expect("token file written");
+	assert_refused(&toml, "registration.token_file");
+	remove_file(&path).expect("token file removed");
 }
 
 // A pattern of bare dots is the any-character idiom, not a name typed by mistake.

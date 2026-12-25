@@ -8,6 +8,7 @@ use std::{
 	env::consts::OS,
 	fs::read_to_string,
 	net::{IpAddr, SocketAddr},
+	path::Path,
 	time::Duration,
 };
 
@@ -372,8 +373,6 @@ where
 }
 
 fn warn_loopback_in_container(addr: &SocketAddr) {
-	use std::path::Path;
-
 	if !addr.ip().is_loopback() {
 		return;
 	}
@@ -492,28 +491,19 @@ fn check_registration(config: &Config) -> Result {
 		));
 	}
 
-	// check if we can read the token file path, and check if the file is empty
 	if config
 		.registration
 		.token_file
-		.as_ref()
-		.is_some_and(|path| {
-			let Ok(token) = read_to_string(path).inspect_err(|e| {
-				error!("Failed to read the registration token file: {e}");
-			}) else {
-				return true;
-			};
-
-			token == String::new()
-		}) {
+		.as_deref()
+		.is_some_and(refuses_token_file)
+	{
 		return Err!(Config(
 			"registration.token_file",
 			"Registration token file was specified but is empty or failed to be read"
 		));
 	}
 
-	let no_token =
-		config.registration.token.is_none() && config.registration.token_file.is_none();
+	let no_token = !config.registration.has_token_source();
 
 	let email_required =
 		config.smtp.connection_uri.is_some() && config.smtp.require_email_for_registration;
@@ -556,6 +546,28 @@ fn check_registration(config: &Config) -> Result {
 	}
 
 	Ok(())
+}
+
+/// Whether the registration token file cannot be read or is empty.
+///
+/// One of whitespace alone passes with a warning, since registration goes on
+/// asking for a token and the file is read again at each use.
+fn refuses_token_file(path: &Path) -> bool {
+	let Ok(text) = read_to_string(path).inspect_err(|e| {
+		error!("Failed to read the registration token file: {e}");
+	}) else {
+		return true;
+	};
+
+	if !text.is_empty() && text.trim_ascii().is_empty() {
+		warn!(
+			"`registration.token_file` holds only whitespace, so it yields no token. \
+			 Registration still asks for one, which consent to open registration does not lift. \
+			 Put a token in the file or remove `registration.token_file`."
+		);
+	}
+
+	text.is_empty()
 }
 
 fn check_registration_terms(config: &Config) -> Result {
