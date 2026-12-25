@@ -45,6 +45,11 @@ impl From<Error> for UiaaResponse {
 			| Error::Federation(..) if error.status_code() == StatusCode::UNAUTHORIZED =>
 				StatusCode::BAD_REQUEST,
 
+			// A remote's rate limit is on this server, so it gives the client no wait.
+			| Error::Federation(..) | Error::Reqwest(..)
+				if error.status_code() == StatusCode::TOO_MANY_REQUESTS =>
+				StatusCode::BAD_GATEWAY,
+
 			| _ => error.status_code(),
 		};
 

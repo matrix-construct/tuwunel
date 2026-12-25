@@ -7,7 +7,8 @@ use std::{
 };
 
 use axum::{Json, response::IntoResponse};
-use http::{StatusCode, header::RETRY_AFTER};
+use http::{Response as HttpResponse, StatusCode, header::RETRY_AFTER};
+use reqwest::Response as ReqwestResponse;
 use ruma::{
 	OwnedServerName, RoomVersionId,
 	api::{
@@ -318,6 +319,33 @@ fn a_page_names_the_wait_of_its_error() {
 	assert_eq!(delay, "3");
 	assert_eq!(delay, own.headers()[RETRY_AFTER]);
 	assert!(unlimited.retry_after_header().is_none());
+}
+
+/// A remote's rate limit is on this server, not on the client.
+///
+/// The 429 of an identity provider, or of a homeserver whose error is relayed,
+/// goes out as a bad gateway; other statuses are unchanged.
+#[test]
+fn a_remote_rate_limit_is_a_bad_gateway() {
+	let answered = |status| {
+		let answer = HttpResponse::builder()
+			.status(status)
+			.body(String::new())
+			.expect("a status alone makes a response");
+
+		let refusal = ReqwestResponse::from(answer)
+			.error_for_status()
+			.expect_err("an error status");
+
+		client_response(refusal.into()).0
+	};
+
+	assert_eq!(answered(StatusCode::TOO_MANY_REQUESTS), StatusCode::BAD_GATEWAY);
+	assert_eq!(answered(StatusCode::NOT_FOUND), StatusCode::NOT_FOUND);
+
+	let relayed = remote(ErrorKind::forbidden(), StatusCode::TOO_MANY_REQUESTS);
+
+	assert_eq!(client_response(relayed), (StatusCode::BAD_GATEWAY, ErrorKind::forbidden()));
 }
 
 fn unknown_token() -> ErrorKind {
