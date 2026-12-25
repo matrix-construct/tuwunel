@@ -542,6 +542,7 @@ mod tests {
 				},
 				config::get_room_account_data::v3::Request as GetRoomAccountData,
 				delayed_events::send_delayed_event::v3::Request as SendDelayedEvent,
+				directory::set_room_visibility::v3::Request as SetVisibility,
 				membership::{
 					get_mutual_rooms::{
 						msc2666::Request as UnstableMutualRooms, v1::Request as MutualRooms,
@@ -556,13 +557,16 @@ mod tests {
 				},
 				receipt::create_receipt::v3::Request as CreateReceipt,
 				room::{
-					aliases::v3::Request as Aliases, create_room::v3::Request as CreateRoom,
+					Visibility, aliases::v3::Request as Aliases,
+					create_room::v3::Request as CreateRoom,
 					get_event_by_timestamp::v1::Request as GetEventByTimestamp,
 				},
+				session::login::v3::Request as Login,
 			},
 			error::ErrorKind::{self, InvalidParam, MissingParam},
 			federation::event::get_room_state::v1::Request as GetRoomState,
 		},
+		profile::ProfileFieldValue,
 	};
 
 	use super::{
@@ -756,6 +760,7 @@ mod tests {
 		}"#;
 
 		assert_eq!(pusher(no_app_id), MissingParam);
+		assert_eq!(pusher(r#"{"app_id":"a","pushkey":"key"}"#), MissingParam);
 		assert_eq!(pusher(numeric_app_id), InvalidParam);
 		assert_eq!(receipt(r#"{"thread_id":5}"#), InvalidParam);
 
@@ -775,7 +780,37 @@ mod tests {
 		let set = |body| refusal::<SetProfileField>(&[USER, "displayname"], "/", body);
 
 		assert_eq!(set("{}"), MissingParam);
+		assert_eq!(set(r#"{"avatar_url":"mxc://a/b"}"#), MissingParam);
 		assert_eq!(set(r#"{"displayname":5}"#), ErrorKind::BadJson);
+	}
+
+	#[test]
+	fn bodies_may_leave_optional_keys_out() {
+		let listed: SetVisibility = parsed(&[ROOM], "{}");
+		let field: SetProfileField =
+			parsed(&[USER, "displayname"], r#"{"avatar_url":{"a":1},"displayname":"Alice"}"#);
+
+		assert_eq!(listed.visibility, Visibility::Public);
+		assert_eq!(field.value, ProfileFieldValue::DisplayName("Alice".into()));
+
+		for kind in ["override", "underride"] {
+			let request: SetPushRule = parsed(&[kind, "custom"], r#"{"actions":["notify"]}"#);
+
+			assert_eq!(request.rule.rule_id(), "custom");
+		}
+	}
+
+	fn parsed<T>(path: &[&str], body: &str) -> T
+	where
+		T: IncomingRequestExt,
+	{
+		let request = HttpRequest::builder()
+			.method(T::METHOD)
+			.uri("/")
+			.body(body.as_bytes())
+			.expect("the request is well formed");
+
+		T::try_from_http_request(request, path).expect("the request parses")
 	}
 
 	#[test]
@@ -784,6 +819,7 @@ mod tests {
 
 		assert_eq!(refusal::<CreateRoom>(&[], "/", version), ErrorKind::BadJson);
 		assert_eq!(refusal::<CreateAlias>(&["#a:example.org"], "/", "{}"), ErrorKind::BadJson);
+		assert_eq!(refusal::<Login>(&[], "/", "{}"), ErrorKind::BadJson);
 	}
 
 	fn request(method: Method, body: &'static str) -> Request {

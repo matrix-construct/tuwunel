@@ -2,15 +2,14 @@ use serde_json::{Value, json};
 use tuwunel_core::{Result, err, ruma::push::Ruleset};
 
 use super::{
-	CaptureRx, EVENT_ID, Fixture, StubPusherConfig, decoded, expect_quiescent, expect_str,
-	message_event_with, notification, recv, stub_pusher,
+	CaptureRx, EVENT_ID, Fixture, StubPusher, StubPusherConfig, decoded, expect_quiescent,
+	expect_str, first_device, message_event_with, notification, recv, stub_pusher,
 };
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn legacy_actions(fixture: &Fixture<'_>) -> Result {
 	let pushkey = "pk-legacy-actions";
-	let config = StubPusherConfig::new(r#"{"rejected":[]}"#);
-	let (pusher, _action, mut rx, _stub) = stub_pusher(fixture, pushkey, config).await?;
+	let (pusher, _action, mut rx, _stub) = accepting_pusher(fixture, pushkey).await?;
 
 	let notify_ruleset = legacy_ruleset(&json!(["notify", "dont_notify"]))?;
 
@@ -33,6 +32,41 @@ pub(super) async fn legacy_actions(fixture: &Fixture<'_>) -> Result {
 	expect_quiescent(&mut rx, "quiet legacy actions")
 }
 
+async fn accepting_pusher(fixture: &Fixture<'_>, pushkey: &str) -> Result<StubPusher> {
+	let config = StubPusherConfig::new(r#"{"rejected":[]}"#);
+
+	stub_pusher(fixture, pushkey, config).await
+}
+
+/// A custom tweak set without a value reaches the gateway as `true`.
+///
+/// One set with a value keeps it.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn tweak_without_a_value(fixture: &Fixture<'_>) -> Result {
+	let pushkey = "pk-valueless-tweak";
+	let (pusher, _action, mut rx, _stub) = accepting_pusher(fixture, pushkey).await?;
+	let ruleset = legacy_ruleset(&json!([
+		"notify",
+		{ "set_tweak": "org.example.flash" },
+		{ "set_tweak": "org.example.color", "value": "blue" },
+	]))?;
+
+	fixture
+		.services
+		.pusher
+		.send_push_notice(fixture.user, &pusher, &ruleset, fixture.pdu)
+		.await?;
+
+	let (_path, body) = recv(&mut rx).await?;
+	let body = decoded(&body, "a tweak without a value")?;
+	let tweaks = &first_device(notification(&body)?)?["tweaks"];
+
+	assert_eq!(tweaks["org.example.flash"], json!(true));
+	assert_eq!(tweaks["org.example.color"], json!("blue"));
+
+	Ok(())
+}
+
 fn legacy_ruleset(actions: &Value) -> Result<Ruleset> { override_ruleset(&json!([]), actions) }
 
 async fn expect_event_notice(rx: &mut CaptureRx, what: &str) -> Result {
@@ -50,8 +84,7 @@ async fn expect_event_notice(rx: &mut CaptureRx, what: &str) -> Result {
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn private_unsigned_unmatched(fixture: &Fixture<'_>) -> Result {
 	let pushkey = "pk-private-unsigned";
-	let config = StubPusherConfig::new(r#"{"rejected":[]}"#);
-	let (pusher, _action, mut rx, _stub) = stub_pusher(fixture, pushkey, config).await?;
+	let (pusher, _action, mut rx, _stub) = accepting_pusher(fixture, pushkey).await?;
 	let unsigned = json!({
 		"transaction_id": "txn",
 		"org.tuwunel.device_id": "PUSHDEV",

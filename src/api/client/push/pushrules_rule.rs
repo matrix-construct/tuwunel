@@ -75,9 +75,6 @@ fn insertion_refused(error: &InsertPushRuleError) -> Error {
 		| InsertPushRuleError::RelativeToServerDefaultRule => err!(Request(InvalidParam(
 			"Can't place a push rule relatively to a server-default rule."
 		))),
-		| InsertPushRuleError::BeforeHigherThanAfter => err!(Request(InvalidParam(
-			"The before rule has a higher priority than the after rule."
-		))),
 		| InsertPushRuleError::InvalidRuleId =>
 			err!(Request(InvalidParam("Rule ID containing invalid characters."))),
 		| InsertPushRuleError::UnknownRuleId =>

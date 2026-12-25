@@ -38,7 +38,7 @@ use tuwunel_service::{
 };
 
 use self::{
-	rules::{legacy_actions, private_unsigned_unmatched},
+	rules::{legacy_actions, private_unsigned_unmatched, tweak_without_a_value},
 	stub::{Stub, parse, read_request, recv_txn, register, serve},
 };
 
@@ -732,6 +732,7 @@ async fn run_cases(services: &Services) -> Result {
 	rejected_pushkey_removed(&fixture).await?;
 	foreign_rejected_key_noop(&fixture).await?;
 	legacy_actions(&fixture).await?;
+	tweak_without_a_value(&fixture).await?;
 	private_unsigned_unmatched(&fixture).await?;
 	counts_only_delivery(&fixture, &room_id, &other_room_id).await?;
 	account_wide_count_delivery(&fixture, &room_id).await?;
