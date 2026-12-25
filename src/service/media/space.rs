@@ -3,8 +3,8 @@ use std::{path::Path, sync::Arc};
 use http::StatusCode;
 use ruma::api::error::{ErrorKind, ResourceLimitExceededErrorData};
 use tuwunel_core::{
-	Error, Result, config::StorageProvider, defer, extract_variant, implement,
-	smallvec::SmallVec, utils::sys::storage::available_space, warn,
+	Err, Result, config::StorageProvider, defer, extract_variant, implement, smallvec::SmallVec,
+	utils::sys::storage::available_space, warn,
 };
 
 use crate::storage::Provider;
@@ -18,6 +18,8 @@ type Providers = SmallVec<[Arc<Provider>; 1]>;
 /// available on its filesystem, and the upload is refused while any of them
 /// has less than `media.upload_min_free_space`. A provider that is not a
 /// directory has no such figure, and one that cannot be read refuses nothing.
+/// The refusal names the server's support address, or nothing when none is
+/// configured.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub async fn check_upload_space(&self) -> Result {
@@ -52,12 +54,19 @@ pub async fn check_upload_space(&self) -> Result {
 		return Ok(());
 	}
 
-	Err(Error::Request(
-		// the spec requires admin_contact; clients use support discovery
-		ErrorKind::ResourceLimitExceeded(ResourceLimitExceededErrorData::new(String::new())),
-		"The server is short of storage space and is not accepting uploads.".into(),
-		StatusCode::FORBIDDEN,
-	))
+	let admin_contact = self
+		.services
+		.config
+		.well_known
+		.support_uri()
+		.unwrap_or_default();
+
+	let data = ResourceLimitExceededErrorData::new(admin_contact);
+	let kind = ErrorKind::ResourceLimitExceeded(data);
+	let message = "The server is short of storage space and is not accepting uploads.".into();
+	let status = StatusCode::FORBIDDEN;
+
+	Err!(Request(kind, message, status))
 }
 
 /// Whether any local provider's filesystem is short of space.

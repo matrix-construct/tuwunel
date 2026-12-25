@@ -42,6 +42,8 @@ const FILES: [(&[u8], &str); 4] = [
 	(b"\x00\xFF\x80\r\nbinary\x00", "application/octet-stream"),
 ];
 
+const SUPPORT: &str = "https://example.com/support";
+
 // two servers boot in this binary and only one may install the logger
 const QUIET: &str = "logging.enable=false";
 
@@ -53,7 +55,9 @@ const QUIET: &str = "logging.enable=false";
 /// byte for byte.
 #[test]
 fn uploads_are_refused_while_storage_is_short_of_space() -> Result {
-	let short = [QUIET, &format!("media.upload_min_free_space={}", i64::MAX)];
+	let minimum = format!("media.upload_min_free_space={}", i64::MAX);
+	let support = format!("well_known.support_page=\"{SUPPORT}\"");
+	let short = [QUIET, &minimum, &support];
 	let off = [QUIET, "media.upload_min_free_space=0"];
 
 	boot("media-upload-free-space-short", short, uploads_are_refused)?;
@@ -102,10 +106,10 @@ async fn uploader<'a>(services: &'a Services, base: &'a str) -> Result<Client<'a
 	Ok(Client { services, base, token: TOKEN })
 }
 
-/// Expect the resource-limit refusal, with its contact field present and empty.
+/// Expect the resource-limit refusal, naming where the server gives support.
 ///
 /// The specification requires `admin_contact` on `M_RESOURCE_LIMIT_EXCEEDED`,
-/// and clients find a server's contacts through support discovery instead.
+/// and a client may make it a link.
 async fn expect_refused(response: Response, route: &str) -> Result {
 	let status = response.status();
 	let body: Value = response.json().await?;
@@ -113,7 +117,7 @@ async fn expect_refused(response: Response, route: &str) -> Result {
 	let admin_contact = body.get("admin_contact").and_then(Value::as_str);
 
 	match (status, errcode, admin_contact) {
-		| (StatusCode::FORBIDDEN, Some("M_RESOURCE_LIMIT_EXCEEDED"), Some("")) => Ok(()),
+		| (StatusCode::FORBIDDEN, Some("M_RESOURCE_LIMIT_EXCEEDED"), Some(SUPPORT)) => Ok(()),
 		| _ => Err!("{route} was not refused for want of space: {status} {body}"),
 	}
 }

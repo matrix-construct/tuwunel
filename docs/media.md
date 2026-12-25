@@ -35,9 +35,9 @@ value, so keep it well above `max_request_size`.
 
 A refused upload is answered `403` with `M_RESOURCE_LIMIT_EXCEEDED` before
 anything is written, and the server logs a warning naming the storage path
-and the space left on it. The `admin_contact` the specification requires that
-error to carry is empty; clients find the server's contacts through
-[support discovery](https://spec.matrix.org/latest/client-server-api/#getwell-knownmatrixsupport).
+and the space left on it. Its `admin_contact` is the server's support address:
+`support_page` if set, otherwise the email address or Matrix ID of the first
+support contact. With none configured it is empty.
 
 Nothing else is refused. Messages are sent and read as before, existing media
 is served, and media fetched from other servers, URL previews and thumbnails
