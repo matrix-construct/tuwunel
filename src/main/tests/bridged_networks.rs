@@ -105,6 +105,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	networks_are_identified(&client).await?;
 	publish(services)?;
 	named_network_is_empty(&client).await?;
+	only_a_federated_get_is_unlimited(&client).await?;
 	choice_is_sent_on(&client).await
 }
 
@@ -266,6 +267,61 @@ async fn named_network_is_empty(client: &Client<'_>) -> Result {
 		assert_eq!(federated(client, query).await?, expected, "federated GET: {chosen}");
 		assert_eq!(federated(client, filtered).await?, expected, "federated POST: {chosen}");
 	}
+
+	Ok(())
+}
+
+/// Another server's `GET` that names no limit is given the whole directory.
+///
+/// Zero is no limit as well, and a named limit is kept. Going back, a page
+/// ends where the one before it began, whatever the limit. The federated
+/// `POST` and both client forms go on giving a page.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn only_a_federated_get_is_unlimited(client: &Client<'_>) -> Result {
+	let total = Some(PUBLISHED.into());
+	let paged: Page = (100, None, Some("n100".into()), total.clone());
+	let whole: Page = (PUBLISHED, None, None, total.clone());
+	let ask = |limit, since: Option<&str>| ListRequest {
+		limit,
+		since: since.map(ToOwned::to_owned),
+		room_network: RoomNetwork::Matrix,
+	};
+
+	for (limit, since, expected) in [
+		(None, None, whole.clone()),
+		(Some(uint!(0)), None, whole),
+		(Some(uint!(10)), None, (10, None, Some("n10".into()), total.clone())),
+		(None, Some("n100"), (1, Some("p100".into()), None, total.clone())),
+		(None, Some("p100"), paged.clone()),
+		(Some(uint!(0)), Some("p100"), paged.clone()),
+		(Some(uint!(200)), Some("p100"), paged.clone()),
+		(
+			Some(uint!(10)),
+			Some("p100"),
+			(10, Some("p90".into()), Some("n100".into()), total),
+		),
+	] {
+		let found = federated(client, ask(limit, since)).await?;
+
+		assert_eq!(found, expected, "federated GET: {limit:?} {since:?}");
+	}
+
+	let filtered = SearchRequest::default();
+
+	assert_eq!(federated(client, filtered).await?, paged, "federated POST");
+
+	let searched = client.post("publicRooms", &json!({})).await?;
+
+	assert_eq!(page(&searched), paged, "client search");
+
+	let url = client.url("publicRooms");
+	let listed = client
+		.request(Method::GET, &url, &json!({}))
+		.await?;
+
+	let listed = answered(listed, StatusCode::OK).await?;
+
+	assert_eq!(page(&serde_json::from_str(&listed)?), paged, "client list");
 
 	Ok(())
 }

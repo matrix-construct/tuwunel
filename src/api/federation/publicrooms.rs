@@ -1,7 +1,9 @@
 use axum::extract::State;
 use ruma::{
+	UInt,
 	api::federation::directory::{get_public_rooms, get_public_rooms_filtered},
 	directory::Filter,
+	uint,
 };
 use tuwunel_api_client::get_public_rooms_filtered_helper;
 use tuwunel_core::{Err, Result, err};
@@ -49,6 +51,8 @@ pub(crate) async fn get_public_rooms_filtered_route(
 /// # `GET /_matrix/federation/v1/publicRooms`
 ///
 /// Lists the public rooms on this server.
+///
+/// A request without a limit, or with a limit of zero, is given all of them.
 #[tracing::instrument(name = "publicrooms", level = "debug", skip_all, fields(%client))]
 pub(crate) async fn get_public_rooms_route(
 	State(services): State<crate::State>,
@@ -64,10 +68,15 @@ pub(crate) async fn get_public_rooms_route(
 		return Err!(Request(Forbidden("Room directory is not public")));
 	}
 
+	let limit = body
+		.limit
+		.filter(|&limit| limit > uint!(0))
+		.unwrap_or(UInt::MAX);
+
 	let response = get_public_rooms_filtered_helper(
 		&services,
 		None,
-		body.limit,
+		Some(limit),
 		body.since.as_deref(),
 		&Filter::default(),
 		&body.room_network,

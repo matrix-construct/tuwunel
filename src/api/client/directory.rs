@@ -248,27 +248,10 @@ pub async fn get_public_rooms_filtered_helper(
 		.filter(|&limit| limit > uint!(0))
 		.map_or(DEFAULT_LIMIT, |limit| usize_from_ruma_bounded(limit, usize::MAX, usize::MAX));
 
-	let mut num_since: usize = 0;
-
-	if let Some(s) = &since {
-		let mut characters = s.chars();
-		let backwards = match characters.next() {
-			| Some('n') => false,
-			| Some('p') => true,
-			| _ => {
-				return Err!(Request(InvalidParam("Invalid `since` token")));
-			},
-		};
-
-		num_since = characters
-			.collect::<String>()
-			.parse()
-			.map_err(|_| err!(Request(InvalidParam("Invalid `since` token."))))?;
-
-		if backwards {
-			num_since = num_since.saturating_sub(limit);
-		}
-	}
+	let (num_since, limit) = since
+		.map(|since| page_bounds(since, limit))
+		.transpose()?
+		.unwrap_or((0, limit));
 
 	// No bridge can publish a room here, so its network lists none.
 	if matches!(network, RoomNetwork::ThirdParty(_)) {
@@ -387,6 +370,22 @@ pub async fn get_public_rooms_filtered_helper(
 		next_batch,
 		total_room_count_estimate,
 	})
+}
+
+/// Returns the starting offset of the page a token names and its room limit.
+///
+/// A backward token holds the start of the page being left, so the page before
+/// it ends there, however large the limit is.
+fn page_bounds(since: &str, limit: usize) -> Result<(usize, usize)> {
+	let invalid = || err!(Request(InvalidParam("Invalid `since` token.")));
+	let (direction, offset) = since.split_at_checked(1).ok_or_else(invalid)?;
+	let offset: usize = offset.parse().map_err(|_| invalid())?;
+
+	match direction {
+		| "n" => Ok((offset, limit)),
+		| "p" => Ok((offset.saturating_sub(limit), offset.min(limit))),
+		| _ => Err(invalid()),
+	}
 }
 
 /// Checks whether a user may change the room's listing in the room directory.
