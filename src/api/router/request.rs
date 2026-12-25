@@ -72,7 +72,7 @@ pub(super) async fn from_parts(
 
 	let query = parts.uri.query().unwrap_or_default();
 	let query = serde_html_form::from_str(query)
-		.map_err(|e| err!(Request(Unknown("Failed to read query parameters: {e}"))))?;
+		.map_err(|e| err!(Request(InvalidParam("Failed to read query parameters: {e}"))))?;
 
 	let body = read_body(services, body).await?;
 

@@ -103,10 +103,36 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 		alice_id,
 	};
 
+	h.malformed_alias().await?;
 	h.memberships().await?;
 	h.reserved_alias().await?;
 	h.concurrent_creation().await?;
 	h.upgrade().await
+}
+
+/// A malformed or over-long alias is a bad parameter, whether looked up or
+/// created.
+///
+/// It is refused before `c` is asked.
+#[implement(Harness, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn malformed_alias(&self) -> Result {
+	let room = self.alice.create_private_room().await?;
+	let body = json!({ "room_id": room });
+	let server_name = self.services.globals.server_name();
+	let long = format!("%23{}:{server_name}", "x".repeat(255));
+
+	for alias in ["nonsense", &long] {
+		let url = self.alice.url(&format!("directory/room/{alias}"));
+
+		for method in [Method::GET, Method::PUT] {
+			let reply = self.alice.request(method, &url, &body).await?;
+
+			refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+		}
+	}
+
+	self.receivers.quiet()
 }
 
 /// Bob is refused an alias for a room he is not joined to, before `c` is

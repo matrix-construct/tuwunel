@@ -4,14 +4,23 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::Result;
 
-use self::client::{Client, accepted, register};
+use self::{
+	client::{Client, accepted, register},
+	refused::refused,
+};
 
 mod client;
 mod fixture;
 
+#[path = "client/answered.rs"]
+mod answered;
+
 #[expect(dead_code, reason = "Only the raw GET is used.")]
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "client/refused.rs"]
+mod refused;
 
 const ALICE_TOKEN: &str = "mutual-rooms-alice-token-0000000000";
 const BOB_TOKEN: &str = "mutual-rooms-bob-token-000000000000";
@@ -45,6 +54,15 @@ fn stable_and_unstable_mutual_rooms() -> Result {
 			let empty_from = get_json(&alice, &format!("{url}&from=")).await?;
 
 			assert_eq!(body, empty_from);
+
+			let repeated = format!("?user_id={bob}&user_id={carol}");
+
+			for query in ["", "?user_id=nobody", &repeated] {
+				let url = alice.client_url(prefix, &format!("mutual_rooms{query}"));
+				let reply = alice.get_url(&url).await?;
+
+				refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+			}
 		}
 
 		let url = alice.client_url("v1/", &format!("mutual_rooms?user_id={carol}"));
