@@ -15,7 +15,7 @@ use tuwunel_core::{
 	Err, Result, err,
 	itertools::Itertools,
 	ruma::{OwnedUserId, UserId},
-	utils::IterStream,
+	utils::{IterStream, time::now_secs},
 };
 use tuwunel_service::{
 	Services,
@@ -25,7 +25,7 @@ use tuwunel_service::{
 use self::{
 	appservice::{Bridge, register_appservice},
 	fixture::boot,
-	jwt::mint,
+	jwt::{mint, sign},
 	login::{expect_error, expect_signed_in, login, password_body, password_login, post, send},
 };
 
@@ -91,6 +91,9 @@ struct Grant {
 /// one budget across accounts and leaves password re-entry its own.
 ///
 /// A key given in base64 is accepted under both names of its format.
+///
+/// With `nbf` validation on, a token issued more than a minute ahead is refused.
+/// Tokens for another server's users are always refused.
 #[test]
 fn login_enforces_account_state_password_limits_and_jwt_expiry() -> Result {
 	let jwt_key = format!("jwt.key=\"{JWT_SECRET}\"");
@@ -126,6 +129,19 @@ fn login_enforces_account_state_password_limits_and_jwt_expiry() -> Result {
 		})?;
 	}
 
+	for checked in [true, false] {
+		let name = format!("jwt-login-claims-{checked}");
+		let validate = format!("jwt.validate_nbf={checked}");
+		let options = common
+			.into_iter()
+			.chain(["jwt.register_user=true", &validate]);
+
+		boot(&name, options, async |services, base| {
+			judges_the_issue_time(services, base, checked).await?;
+			refuses_foreign_subjects(services, base).await
+		})?;
+	}
+
 	boot("jwt-login-limits", common.into_iter().chain(limits), exercise)?;
 	boot("jwt-login-expiry", common.into_iter().chain(expiry), exercise_expiry)
 }
@@ -139,6 +155,93 @@ async fn exercise_base64_key(services: &Services, base: &str, format: &str) -> R
 	let (status, body) = jwt_login(services, base, &user_id).await?;
 
 	expect_signed_in(format, status, &body)
+}
+
+/// A token issued more than a minute ahead, or whose issue time is malformed, is
+/// refused unless the check on the start of its validity is off.
+///
+/// The minute is for clocks that disagree. A token may leave the issue time out
+/// or give it as null.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn judges_the_issue_time(services: &Services, base: &str, checked: bool) -> Result {
+	let now = now_secs();
+	let ahead = |secs| json!(now.saturating_add(secs));
+	let fraction: Value = serde_json::from_str(&format!("{now}.5"))?;
+
+	for issued in [None, Some(Value::Null), Some(ahead(0)), Some(ahead(30)), Some(fraction)] {
+		let (status, body) = login_issued(services, base, issued.as_ref()).await?;
+
+		expect_signed_in(format_args!("iat {issued:?}"), status, &body)?;
+	}
+
+	for issued in [ahead(3600), json!(now.to_string()), json!([now])] {
+		let (status, body) = login_issued(services, base, Some(&issued)).await?;
+		let context = format_args!("iat {issued} with the check on: {checked}");
+
+		if checked {
+			expect_error(context, status, &body, StatusCode::FORBIDDEN, "M_FORBIDDEN")?;
+		} else {
+			expect_signed_in(context, status, &body)?;
+		}
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn login_issued(
+	services: &Services,
+	base: &str,
+	issued: Option<&Value>,
+) -> Result<(StatusCode, Value)> {
+	let claims = [("sub", json!("issued")), ("iat", json!(issued))]
+		.into_iter()
+		.filter(|(name, _)| *name != "iat" || issued.is_some());
+
+	login_claiming(services, base, &claims.collect()).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn login_claiming(
+	services: &Services,
+	base: &str,
+	claims: &Value,
+) -> Result<(StatusCode, Value)> {
+	let token = sign(JWT_SECRET, claims)?;
+
+	login(services, base, &json!({"type": "org.matrix.login.jwt", "token": token})).await
+}
+
+/// A subject may spell out a user of this server, never one of another.
+///
+/// A subject too long for a user ID is refused as well, and neither refusal
+/// leaves an account behind.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuses_foreign_subjects(services: &Services, base: &str) -> Result {
+	let server_name = services.globals.server_name();
+	let local = json!({"sub": format!("@spelled:{server_name}")});
+	let (status, body) = login_claiming(services, base, &local).await?;
+
+	expect_signed_in("a subject spelling a user of this server", status, &body)?;
+
+	let foreign = UserId::parse("@spelled:elsewhere.example")?;
+	let long = UserId::parse_with_server_name("x".repeat(255), server_name)?;
+
+	for (user_id, status, errcode) in [
+		(&foreign, StatusCode::FORBIDDEN, "M_FORBIDDEN"),
+		(&long, StatusCode::BAD_REQUEST, "M_INVALID_USERNAME"),
+	] {
+		let claims = json!({"sub": user_id});
+		let (found, body) = login_claiming(services, base, &claims).await?;
+
+		expect_error(user_id, found, &body, status, errcode)?;
+
+		if services.users.exists(user_id).await {
+			return Err!("the refused sign-in made an account for {user_id}");
+		}
+	}
+
+	Ok(())
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

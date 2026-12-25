@@ -1430,9 +1430,10 @@ pub struct JwtConfig {
 	#[serde(default = "true_fn")]
 	pub validate_exp: bool,
 
-	/// Validate not-before time of the token when present. Whether or not it is
-	/// required depends on require_nbf, but when present this ensures the token
-	/// is not used before a time.
+	/// Validate the not-before and issued-at times of the token when present.
+	///
+	/// This ensures the token is not used before either time. Whether or not a
+	/// not-before time is required depends on require_nbf.
 	///
 	/// reloadable: yes
 	/// default: true
