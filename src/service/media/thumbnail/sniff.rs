@@ -127,7 +127,7 @@ pub(in super::super) fn stored_type(self, declared: Option<&str>) -> Option<&str
 /// fact.
 #[implement(Sequence)]
 #[inline]
-fn animated_type(self) -> Option<&'static str> {
+pub(super) fn animated_type(self) -> Option<&'static str> {
 	match self {
 		| Self::Present(content_type) => Some(content_type),
 		| Self::Absent | Self::Unsettled => None,

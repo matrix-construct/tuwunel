@@ -57,7 +57,7 @@ use self::{
 	data::{Data, key_mxc},
 	preview::Agent,
 	remote::Fetch,
-	thumbnail::sequence,
+	thumbnail::animates,
 };
 use crate::storage::Provider;
 
@@ -304,11 +304,9 @@ impl Service {
 
 	/// Uploads a file and reports whether its own bytes carry a sequence.
 	///
-	/// The declared type is whoever uploaded it saying so, and a picture that
-	/// animates is stored under the type its own container names instead. That
-	/// is the only record of whether the media animates that a later lookup can
-	/// read without fetching the whole of it. The disposition is left as the
-	/// caller computed it, so a file already bound for download stays there.
+	/// The type is stored as the uploader declared it, since a download is owed
+	/// the type it was uploaded with. Only the bytes say whether an original
+	/// animates.
 	pub async fn create(
 		&self,
 		mxc: &Mxc<'_>,
@@ -317,20 +315,18 @@ impl Service {
 		content_type: Option<&str>,
 		file: &[u8],
 	) -> Result<bool> {
-		let walk = sequence(file);
-
 		// Width, Height = 0 if it's not a thumbnail
 		let key = self.db.create_file_metadata(
 			mxc,
 			user,
 			&Dim::default(),
 			content_disposition,
-			walk.stored_type(content_type),
+			content_type,
 		)?;
 
 		//TODO: Dangling metadata in database if creation fails
 		self.create_media_file(&key, file)
-			.map_ok(|()| walk.animates())
+			.map_ok(|()| animates(file))
 			.await
 	}
 
@@ -610,8 +606,8 @@ impl Service {
 	///
 	/// Returns the first configured provider's signed URL for the object, or
 	/// `None` when redirects are disabled, the media is unknown, or no
-	/// provider can presign it (filesystem-only media). A stored file that
-	/// animates also answers `None` to a request forbidding animation, since
+	/// provider can presign it (filesystem-only media). A request forbidding
+	/// animation also gets `None` for a stored file that may animate, since
 	/// handing over the object as it stands cannot re-encode it.
 	#[tracing::instrument(level = "debug", skip(self))]
 	pub async fn redirect_url(
@@ -632,9 +628,7 @@ impl Service {
 			return Ok(None);
 		};
 
-		// a redirect hands over the stored object as it is, so a variant the
-		// request forbids has to fall through to the re-encoding path
-		if !animate.accepts_type(content_type.as_deref()) {
+		if !may_redirect(dim, animate, content_type.as_deref()) {
 			return Ok(None);
 		}
 
@@ -997,6 +991,18 @@ impl Service {
 			.config
 			.database_path
 			.join("media")
+	}
+}
+
+/// Whether a stored object may answer this request without being read.
+///
+/// The type of a thumbnail's row names its container, so it tells whether the
+/// thumbnail may animate. An original's type is only what its uploader
+/// declared, so it proves nothing to a request that forbids animation.
+fn may_redirect(dim: &Dim, animate: Animate, content_type: Option<&str>) -> bool {
+	match dim.is_original() {
+		| true => animate.allowed(),
+		| false => animate.accepts_type(content_type),
 	}
 }
 

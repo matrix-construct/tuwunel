@@ -299,8 +299,8 @@ async fn handle_location(&self, mxc: &Mxc<'_>, location: &str) -> Result<Fetched
 /// Assembles what a peer answered into media under the disposition it was
 /// filed with.
 ///
-/// The type reported is the one the peer declared, where the row it was filed
-/// under carries whatever its own container named instead. An empty type declares
+/// The type reported is the one the peer declared, where a thumbnail's row
+/// carries whatever its own container named instead. An empty type declares
 /// nothing.
 fn fetched_media(content: Content, content_disposition: ContentDisposition) -> Media {
 	let content_type = content

@@ -146,10 +146,11 @@ pub(super) async fn get_thumbnail_generate(
 
 	let bytes = self.fetch_bytes(&data.key).await?;
 
-	// the gates below read this walk too, so it is taken at most once
-	let walk = animation_enabled.then(|| sequence(&bytes));
+	// the gates below read this walk too, so it is taken once
+	let walk = sequence(&bytes);
+	let is_animated = animates_at(dim, animation_enabled.then_some(walk), &bytes)?;
 
-	let (encoded, admission, bytes) = if animates_at(dim, walk, &bytes)? {
+	let (encoded, admission, bytes) = if is_animated {
 		let permit = admission.expect("animation work has source admission");
 		let output = self
 			.store_animated(mxc, dim, bytes, permit)
@@ -167,7 +168,7 @@ pub(super) async fn get_thumbnail_generate(
 	// so its buffer is not carried across the still encode below
 	let animated = animate.allowed().and(encoded);
 
-	let media = into_media(data, bytes.into());
+	let media = into_media(data, walk, bytes.into());
 	let frame = self.video_frame(mxc, dim, &media).await;
 	let from_video = frame.is_some();
 
@@ -185,7 +186,7 @@ pub(super) async fn get_thumbnail_generate(
 		// no still can be derived from a picture that will not decode, and the
 		// original answers in its place unless it is the animation the request
 		// forbade
-		let named = walk.map(Sequence::names_animation);
+		let named = Some(walk.names_animation());
 
 		return match animate.accepts_fallback_walk(named, &media.content) {
 			| true => Ok(media),
@@ -198,11 +199,10 @@ pub(super) async fn get_thumbnail_generate(
 	// a video is never servable in place of its own thumbnail, so its frame is
 	// re-encoded however small it is
 	let source = Dim::new(image.width(), image.height(), None);
-	let animates = walk.map(Sequence::animates);
 
 	if !from_video
 		&& dim.is_passthrough(&source)?
-		&& animate.accepts_walk(animates, &media.content)
+		&& animate.accepts_walk(Some(walk.animates()), &media.content)
 	{
 		return Ok(media);
 	}

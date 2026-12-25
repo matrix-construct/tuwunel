@@ -17,6 +17,7 @@ use super::tests::source_fetched;
 use super::{
 	super::{Media, data::Metadata},
 	Animate, Dim,
+	sniff::{Sequence, sequence},
 };
 
 impl super::super::Service {
@@ -209,9 +210,10 @@ async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Re
 	};
 
 	let bytes = self.fetch_bytes(&data.key).await?;
+	let walk = sequence(&bytes);
 
-	if animate.accepts_picture(&bytes) {
-		return Ok(into_media(data, bytes.into()));
+	if animate.accepts_walk(Some(walk.animates()), &bytes) {
+		return Ok(into_media(data, walk, bytes.into()));
 	}
 
 	let dim = picture_dim(&bytes);
@@ -231,8 +233,10 @@ async fn answer_original<'a>(&'a self, mxc: &'a Mxc<'_>, animate: Animate) -> Re
 	// no still can be derived from a picture that will not decode, and every
 	// bucket answers that with the original rather than refusing
 	let Ok(image) = self.decode(&bytes) else {
-		return match animate.accepts_fallback(&bytes) {
-			| true => Ok(into_media(data, bytes.into())),
+		let accepted = animate.accepts_fallback_walk(Some(walk.names_animation()), &bytes);
+
+		return match accepted {
+			| true => Ok(into_media(data, walk, bytes.into())),
 			| false => Err!(Request(NotFound("Media thumbnail not found."))),
 		};
 	};
@@ -335,9 +339,10 @@ async fn answer_stored(
 	data: Metadata,
 ) -> Result<Media> {
 	let bytes = self.fetch_bytes(&data.key).await?;
+	let walk = sequence(&bytes);
 
-	if animate.accepts_picture(&bytes) {
-		return Ok(into_media(data, bytes.into()));
+	if animate.accepts_walk(Some(walk.animates()), &bytes) {
+		return Ok(into_media(data, walk, bytes.into()));
 	}
 
 	let image = self.decode_still(&bytes)?;
@@ -407,16 +412,24 @@ pub(super) async fn get_thumbnail_generate(
 #[tracing::instrument(name = "saved", level = "debug", skip_all)]
 pub(super) async fn get_thumbnail_saved(&self, data: Metadata) -> Result<Media> {
 	let bytes = self.fetch_bytes(&data.key).await?;
+	let walk = sequence(&bytes);
 
-	Ok(into_media(data, bytes.into()))
+	Ok(into_media(data, walk, bytes.into()))
 }
-/// Transfers stored metadata and content into a media response.
+
+/// Transfers stored metadata and content into a thumbnail response.
 ///
-/// Content type and disposition move out of the metadata row without cloning.
-pub(super) fn into_media(data: Metadata, content: Vec<u8>) -> Media {
+/// A picture that animates is answered under the type its container names,
+/// since the row of an original holds only what its uploader declared.
+pub(super) fn into_media(data: Metadata, walk: Sequence, content: Vec<u8>) -> Media {
+	let content_type = walk
+		.animated_type()
+		.map(ToOwned::to_owned)
+		.or(data.content_type);
+
 	Media {
 		content,
-		content_type: data.content_type,
+		content_type,
 		content_disposition: data.content_disposition,
 	}
 }
