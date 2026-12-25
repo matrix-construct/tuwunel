@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::admin::suspend_user;
 use tuwunel_core::Result;
 
-use super::authorize;
+use super::authorize_change;
 use crate::Ruma;
 
 /// # `PUT /_matrix/client/v1/admin/suspend/{userId}`
@@ -13,7 +13,7 @@ pub(crate) async fn suspend_user_route(
 	let sender_user = body.sender_user();
 	let user_id = &body.user_id;
 
-	authorize(&services, sender_user, user_id).await?;
+	authorize_change(&services, sender_user, user_id).await?;
 
 	if services.users.is_suspended(user_id).await == body.suspended {
 		return Ok(suspend_user::v1::Response::new(body.suspended));

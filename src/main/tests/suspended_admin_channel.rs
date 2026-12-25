@@ -2,20 +2,26 @@
 #![cfg(feature = "synapse_admin")]
 
 use reqwest::{Method, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tuwunel_core::{
 	Result,
 	ruma::{RoomId, UserId},
 };
-use tuwunel_service::Services;
+use tuwunel_service::{
+	Services,
+	users::{NewDevice, Register},
+};
 
 use self::{
+	answered::answered,
+	appservice::{Bridge, register_appservice},
 	client::{Client, register},
 	fixture::boot,
 	membership::room_path,
 	refused::refused,
 };
 
+mod appservice;
 mod client;
 mod fixture;
 
@@ -45,7 +51,25 @@ const ADMIN_TOKEN: &str = "suspended-admin-channel-admin-token";
 const STAFF_TOKEN: &str = "suspended-admin-channel-staff-token";
 const USER_TOKEN: &str = "suspended-admin-channel-user-token";
 const OTHER_TOKEN: &str = "suspended-admin-channel-other-token";
+const GUEST_TOKEN: &str = "suspended-admin-channel-guest-token";
+const BRIDGE_TOKEN: &str = "suspended-admin-channel-bridge-token";
 const SUSPENDED: &str = "M_USER_SUSPENDED";
+
+const BRIDGE: Bridge<'static> = Bridge {
+	id: "suspended-admin-channel",
+	token: BRIDGE_TOKEN,
+	sender_localpart: "channelbridge",
+	users: Some("^@channelghost:.*$"),
+	aliases: None,
+};
+
+const STATES: [(&str, &str); 2] = [("lock", "locked"), ("suspend", "suspended")];
+
+const OPTIONS: [&str; 3] = [
+	"logging.enable=false",
+	"admin.room.create=true",
+	"registration.grant_admin_to_first_user=false",
+];
 
 /// Drives a suspended user's sends through the HTTP router (MSC3823).
 ///
@@ -57,9 +81,210 @@ const SUSPENDED: &str = "M_USER_SUSPENDED";
 /// first room while a non-admin's invite is pending and once they join. Each transaction ID, or the state endpoint, names its case.
 #[test]
 fn messages_only_a_room_shared_with_admins() -> Result {
-	let options = ["admin.room.create=true", "registration.grant_admin_to_first_user=false"];
+	boot("suspended-admin-channel", OPTIONS, exercise)
+}
 
-	boot("suspended-admin-channel", options, exercise)
+/// An administrator locks and suspends accounts of every kind (MSC4323).
+///
+/// An account without a password counts as one too, whether a guest's or an
+/// appservice user's. An unknown or deactivated account is a 404, another
+/// administrator's a 403, and an administrator may read the state of their own
+/// but not set it. Anyone else gets the same 403 whatever account they name.
+#[test]
+fn administrators_lock_and_suspend_accounts() -> Result {
+	boot("lock-and-suspend", OPTIONS, moderation)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn moderation(services: &Services, base: &str) -> Result {
+	let admin_id = register(services, "channeladmin", ADMIN_TOKEN).await?;
+	let staff_id = register(services, "channelstaff", STAFF_TOKEN).await?;
+	let user_id = register(services, "channeluser", USER_TOKEN).await?;
+	let gone_id = register(services, "channelgone", OTHER_TOKEN).await?;
+	let server_name = services.globals.server_name();
+	let ghost_id = UserId::parse_with_server_name("channelghost", server_name)?;
+	let guest_id = UserId::parse_with_server_name("channelguest", server_name)?;
+	let nobody_id = UserId::parse_with_server_name("channelnobody", server_name)?;
+	let remote_id = UserId::parse("@channelremote:elsewhere.example")?;
+
+	services.admin.make_user_admin(&admin_id).await?;
+	services.admin.make_user_admin(&staff_id).await?;
+	services
+		.deactivate
+		.full_deactivate(&gone_id, false)
+		.await?;
+
+	register_appservice(services, &BRIDGE).await?;
+	register_without_password(services, &ghost_id, None).await?;
+	register_without_password(services, &guest_id, Some(GUEST_TOKEN)).await?;
+
+	let client = |token| Client { services, base, token };
+	let admin = client(ADMIN_TOKEN);
+	let user = client(USER_TOKEN);
+	let server_user = &services.globals.server_user;
+
+	for state in STATES {
+		for target in [&user_id, &guest_id, &ghost_id] {
+			sets_and_clears(&admin, state, target).await?;
+		}
+
+		for target in [&gone_id, &nobody_id] {
+			refuses_both(&admin, state, target, StatusCode::NOT_FOUND).await?;
+		}
+
+		moderates(&admin, state, Method::GET, &remote_id, StatusCode::BAD_REQUEST).await?;
+
+		for target in [&staff_id, server_user] {
+			refuses_both(&admin, state, target, StatusCode::FORBIDDEN).await?;
+		}
+
+		let own = moderates(&admin, state, Method::GET, &admin_id, StatusCode::OK).await?;
+
+		assert_eq!(own[state.1], false, "{own}");
+		moderates(&admin, state, Method::PUT, &admin_id, StatusCode::FORBIDDEN).await?;
+
+		for target in [&guest_id, &nobody_id, &gone_id, &remote_id, &user_id, &admin_id] {
+			refuses_both(&user, state, target, StatusCode::FORBIDDEN).await?;
+		}
+	}
+
+	assert!(!services.users.is_locked(&admin_id).await, "an administrator locked themself");
+	assert!(
+		!services.users.is_suspended(&admin_id).await,
+		"an administrator suspended themself"
+	);
+
+	locks_out_an_appservice_user(&admin, &ghost_id).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn register_without_password(
+	services: &Services,
+	user_id: &UserId,
+	token: Option<&str>,
+) -> Result {
+	let account = Register {
+		user_id: Some(user_id),
+		..Default::default()
+	};
+
+	services.users.full_register(account).await?;
+
+	let Some(token) = token else {
+		return Ok(());
+	};
+
+	let device = NewDevice {
+		access_token: Some(token),
+		..Default::default()
+	};
+
+	services
+		.users
+		.create_device(user_id, device)
+		.await
+		.map(drop)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn sets_and_clears(
+	admin: &Client<'_>,
+	state @ (route, field): (&str, &str),
+	target: &UserId,
+) -> Result {
+	let read = async |expected: bool| -> Result {
+		let body = moderates(admin, state, Method::GET, target, StatusCode::OK).await?;
+
+		assert_eq!(body[field], expected, "{route} {target}: {body}");
+
+		Ok(())
+	};
+
+	read(false).await?;
+
+	for value in [true, false] {
+		let url = moderation_url(admin, route, target);
+		let set = admin
+			.request(Method::PUT, &url, &json!({ field: value }))
+			.await?;
+
+		answered(set, StatusCode::OK).await?;
+		read(value).await?;
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuses_both(
+	client: &Client<'_>,
+	state: (&str, &str),
+	target: &UserId,
+	status: StatusCode,
+) -> Result {
+	moderates(client, state, Method::GET, target, status).await?;
+	moderates(client, state, Method::PUT, target, status)
+		.await
+		.map(drop)
+}
+
+/// Send one request for an account's state and require the status, returning
+/// the reply's body.
+///
+/// The body of a `PUT` would set the state, and a refusal must be JSON with an
+/// errcode of its own.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn moderates(
+	client: &Client<'_>,
+	(route, field): (&str, &str),
+	method: Method,
+	target: &UserId,
+	status: StatusCode,
+) -> Result<Value> {
+	let url = moderation_url(client, route, target);
+	let response = client
+		.request(method, &url, &json!({ field: true }))
+		.await?;
+
+	let errcode = match status {
+		| StatusCode::FORBIDDEN => "M_FORBIDDEN",
+		| StatusCode::NOT_FOUND => "M_NOT_FOUND",
+		| StatusCode::BAD_REQUEST => "M_INVALID_PARAM",
+		| _ => return Ok(from_str(&answered(response, status).await?)?),
+	};
+
+	refused(response, status, errcode).await
+}
+
+fn moderation_url(client: &Client<'_>, route: &str, target: &UserId) -> String {
+	client.client_url("v1/", &format!("admin/{route}/{target}"))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn locks_out_an_appservice_user(admin: &Client<'_>, ghost_id: &UserId) -> Result {
+	let bridge = Client { token: BRIDGE_TOKEN, ..*admin };
+	let whoami = bridge.url(&format!("account/whoami?user_id={ghost_id}"));
+	let lock = moderation_url(admin, "lock", ghost_id);
+	let nothing = json!({});
+	let acts = async || {
+		bridge
+			.request(Method::GET, &whoami, &nothing)
+			.await
+	};
+	let set_locked = async |locked: bool| {
+		let response = admin
+			.request(Method::PUT, &lock, &json!({ "locked": locked }))
+			.await?;
+
+		answered(response, StatusCode::OK).await
+	};
+
+	set_locked(true).await?;
+	refused(acts().await?, StatusCode::UNAUTHORIZED, "M_USER_LOCKED").await?;
+	set_locked(false).await?;
+	answered(acts().await?, StatusCode::OK)
+		.await
+		.map(drop)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

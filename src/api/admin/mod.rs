@@ -20,7 +20,6 @@ pub mod routes;
 pub(crate) mod tokens;
 pub(crate) mod users;
 
-use futures::future::join3;
 use log as _;
 use ruma::UserId;
 pub(crate) use tuwunel_api::router::require_admin;
@@ -33,33 +32,40 @@ pub(crate) use self::{
 	register::admin_register_route, suspend_user::suspend_user_route,
 };
 
-/// MSC4323: authorization is checked before account lookups
-/// (anti-enumeration) per spec.
-async fn authorize(services: &State, caller: &UserId, target: &UserId) -> Result {
+/// Lets only server administrators change another account's state (MSC4323).
+///
+/// Administrators may read the state of their own account.
+async fn authorize_change(services: &State, caller: &UserId, target: &UserId) -> Result {
 	if caller == target {
 		return Err!(Request(Forbidden("You cannot suspend or lock your own account")));
+	}
+
+	authorize(services, caller, target).await
+}
+
+/// Refuses a caller who may not read an account's state (MSC4323).
+///
+/// The caller is judged before anything is looked up about the account, so the
+/// refusal says nothing about it. An account without a password counts as
+/// unknown only once it was deactivated.
+async fn authorize(services: &State, caller: &UserId, target: &UserId) -> Result {
+	if !services.admin.user_is_admin(caller).await {
+		return Err!(Request(Forbidden("Only server administrators can use this endpoint")));
 	}
 
 	if !services.globals.user_is_local(target) {
 		return Err!(Request(InvalidParam("User is not local to this server")));
 	}
 
-	let (caller_admin, target_active, target_admin) = join3(
-		services.admin.user_is_admin(caller),
-		services.users.is_active(target),
-		services.admin.user_is_admin(target),
-	)
-	.await;
-
-	if !caller_admin {
-		return Err!(Request(Forbidden("Only server administrators can use this endpoint")));
+	if caller == target {
+		return Ok(());
 	}
 
-	if !target_active {
+	if !services.users.exists(target).await || services.users.was_deactivated(target).await {
 		return Err!(Request(NotFound("Unknown user")));
 	}
 
-	if target_admin {
+	if services.admin.user_is_admin(target).await {
 		return Err!(Request(Forbidden(
 			"You cannot suspend or lock another server administrator"
 		)));
