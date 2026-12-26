@@ -201,8 +201,8 @@ fn validate_redirect_uri(uri: &str, native: bool, base: Option<&str>) -> Result<
 		| "https" => validate_web_redirect(&url, base),
 		// RFC 8252 §7.3: native loopback http with no registered port.
 		| "http" if native && is_loopback(&url) && url.port().is_none() => Ok(()),
-		// RFC 8252 §7.1: native private-use scheme, reverse-DNS, no authority.
-		| scheme if native && url.host().is_none() && is_reverse_dns(scheme, base) => Ok(()),
+		// RFC 8252 §7.1: a private-use scheme is reverse-DNS, without even an empty authority.
+		| scheme if native && !url.has_authority() && is_reverse_dns(scheme, base) => Ok(()),
 		| _ => Err(DcrError::RedirectUri(
 			"redirect_uri scheme is not permitted for this application_type",
 		)),
@@ -332,8 +332,20 @@ mod tests {
 		let ported = native(request(Some("https://example.com"), &["http://127.0.0.1:8080/cb"]));
 		assert!(matches!(validate_client_metadata(&ported, true), Err(DcrError::RedirectUri(_))));
 
-		let private = native(request(Some("https://example.com"), &["com.example.app:/cb"]));
-		validate_client_metadata(&private, true).unwrap();
+		for redirect_uri in ["com.example.app:/cb", "com.example.app:cb", "com.example.app:/"] {
+			let private = native(request(Some("https://example.com"), &[redirect_uri]));
+
+			validate_client_metadata(&private, true).unwrap();
+		}
+
+		for redirect_uri in ["com.example.app:///cb", "com.example.app://cb"] {
+			let authority = native(request(Some("https://example.com"), &[redirect_uri]));
+
+			assert!(matches!(
+				validate_client_metadata(&authority, true),
+				Err(DcrError::RedirectUri(_))
+			));
+		}
 
 		for (client_uri, redirect_uri) in [
 			("https://javascript", "javascript:alert(1)"),
@@ -342,6 +354,7 @@ mod tests {
 			("https://myapp", "myapp:/cb"),
 		] {
 			let dotless = native(request(Some(client_uri), &[redirect_uri]));
+
 			assert!(matches!(
 				validate_client_metadata(&dotless, true),
 				Err(DcrError::RedirectUri(_))
