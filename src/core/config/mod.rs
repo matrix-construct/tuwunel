@@ -1771,8 +1771,9 @@ pub struct SmtpConfig {
 /// ```
 ///
 /// Tips:
-/// - With several providers, mark one `default = true`; otherwise the first
-///   entry serves the bare SSO redirect, and startup warns unless
+/// - With several providers, mark one `default = true`; otherwise startup warns
+///   and the bare SSO redirect asks the user to choose one, unless
+///   `authentication.login.single_sso` or
 ///   `authentication.login.sso_custom_providers_page` is set.
 /// - Discovery runs on first use, not at startup: a missing `issuer_url`, or
 ///   one that differs from the issuer the provider reports, fails sign-in.
@@ -1865,11 +1866,11 @@ pub struct IdentityProvider {
 	/// endpoint (note the url lacks a trailing `client_id`).
 	///
 	/// When only one identity_provider is configured it will be interpreted
-	/// as the default and this does not need to be set. Otherwise a default
-	/// *must* be selected for some clients (e.g. fluffychat) to work properly
-	/// when the above conditions require it. To operate out-of-the-box we
-	/// default to one configured provider if none are explicitly default; a
-	/// warning will be logged on startup for this condition.
+	/// as the default and this does not need to be set. With several and none
+	/// marked, that endpoint shows a page where the user chooses one. A flow
+	/// that cannot ask takes the first configured provider, such as an OAuth
+	/// sign-in without the built-in login page. A warning is logged on startup
+	/// for this condition.
 	///
 	/// (EXPERIMENTAL) Multiple providers can be set to default. All providers
 	/// configured with this option set to `true` will associate with the same
@@ -3012,6 +3013,21 @@ pub fn lists_identity_providers(&self) -> bool {
 		.sso_custom_providers_page
 		.is_false()
 		&& !self.authentication.login.single_sso
+}
+
+/// Returns whether a sign-in that names no provider lets the user choose one.
+///
+/// It does where login screens list several providers and none of them is marked
+/// `default`.
+#[implement(Config)]
+#[must_use]
+pub fn offers_provider_choice(&self) -> bool {
+	self.lists_identity_providers()
+		&& self.identity_provider.len() > 1
+		&& !self
+			.identity_provider
+			.values()
+			.any(|provider| provider.default)
 }
 
 /// Returns whether the legacy callback route for identity providers is mounted.

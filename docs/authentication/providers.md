@@ -90,7 +90,7 @@ switch to the new URL.
 
 | Field | Default | Description |
 |---|---|---|
-| `default` | `false` | Mark this provider as the default for `/_matrix/client/v3/login/sso/redirect` (the endpoint without a provider ID). Required when multiple providers are configured and some clients (e.g. FluffyChat) need a single redirect target. If exactly one provider is configured it is implicitly the default. |
+| `default` | `false` | Set to `true` to make this the provider that `/_matrix/client/v3/login/sso/redirect` (the endpoint without a provider ID) sends users to. If exactly one provider is configured it is implicitly the default. With several and none marked, that endpoint shows a page where the user chooses one, with the exceptions under [Multiple providers](#multiple-providers). |
 | `name` | `brand` | Display name shown on the login page. Useful when multiple providers share the same brand. |
 | `icon` | brand default | MXC URI for the provider's icon. Known brands have built-in icons. |
 | `scope` | `openid email profile`; MAS: `openid` | List of OAuth scopes to request. An empty array uses the default shown here. Users can further restrict scopes during authorization. |
@@ -670,9 +670,10 @@ defaults to off. Enable it only after confirming your provider advertises
 ## Multiple providers
 
 When multiple providers are configured, each appears separately on the
-client's login page (unless `single_sso = true`). The `default` field controls
-which provider `/_matrix/client/v3/login/sso/redirect` (without a provider ID)
-redirects to:
+client's login page, unless `single_sso` or `sso_custom_providers_page`
+replaces the list with one button (see [Global SSO options](#global-sso-options)).
+The `default` field controls which provider
+`/_matrix/client/v3/login/sso/redirect` (without a provider ID) redirects to:
 
 ```toml
 [[global.identity_provider]]
@@ -687,7 +688,20 @@ client_id = "google_client_id"
 # ...
 ```
 
-If no provider is marked `default`, the first provider handles that redirect.
+If no provider is marked `default`, that endpoint shows a page where the user
+chooses one. There are two exceptions:
+
+- With `single_sso = true`, it starts the sequence at the first provider.
+- With `sso_custom_providers_page = true`, the page is yours to serve from your
+  reverse proxy.
+
+A next-generation (OAuth) sign-in can show a choice only on Tuwunel's
+[built-in login page](oidc-server.md). If that page is off
+(`authentication.oidc.native_auth = false`, the default), an OAuth sign-in that
+names no provider goes to the first provider.
+
+When several providers are configured and none is marked `default`, Tuwunel logs
+a warning at startup, unless `sso_custom_providers_page` is on.
 
 Providers are ordered by key, compared as text rather than as numbers. In the
 configuration file, an entry's key is its position among the

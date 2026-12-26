@@ -994,10 +994,16 @@ fn check_identity_providers(config: &Config) -> Result {
 			.map(IdentityProvider::id)
 			.expect("Check at least one provider is configured to reach here");
 
+		let picks = config.offers_provider_choice();
+
 		warn!(
+			default,
+			picks,
 			"More than one identity_provider has been configured without any default selected. \
-			 To prevent this warning set `default = true` for one provider. Considering \
-			 {default} the default for now..."
+			 A sign-in link that names no provider shows a page to pick one, or starts at the \
+			 `default` shown here where `picks` is false. An OAuth sign-in without the built-in \
+			 login page goes to that `default`. To prevent this warning set `default = true` \
+			 for one provider."
 		);
 	}
 

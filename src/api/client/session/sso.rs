@@ -1,3 +1,4 @@
+mod page;
 mod profile;
 #[cfg(test)]
 mod tests;
@@ -7,14 +8,15 @@ use std::{borrow::Cow, collections::BTreeMap, net::IpAddr, time::Duration};
 
 use axum::{
 	extract::State,
-	response::{Html, IntoResponse, Response},
+	response::{IntoResponse, Response},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use const_str::format as const_format;
 use futures::{TryFutureExt, future::try_join};
-use reqwest::header::{
-	CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderValue, REFERRER_POLICY, SET_COOKIE,
+use http::{
+	StatusCode,
+	header::{HeaderValue, SET_COOKIE},
 };
 use ruma::{
 	OwnedUserId, UserId,
@@ -63,11 +65,14 @@ use tuwunel_service::{
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
-use self::profile::{
-	Completion, Picture, carried_profile, complete_profile, prefetched_picture,
-	registered_profile,
-};
 pub(crate) use self::uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route};
+use self::{
+	page::{choice, refusal, respond},
+	profile::{
+		Completion, Picture, carried_profile, complete_profile, prefetched_picture,
+		registered_profile,
+	},
+};
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, RumaResponse, router::ACCOUNT_HEAD, utils::bind_new_account_email};
 
@@ -217,6 +222,10 @@ fn decode_apple_userinfo_from_id_token(session: &Session) -> Result<UserInfo> {
 ///
 /// A web-based Matrix client should instruct the user’s browser to navigate to
 /// this endpoint in order to log in via SSO.
+///
+/// Where several providers are configured and none is the default, the browser
+/// gets a page to choose one. It goes out in place of an error, since the
+/// response type can only redirect.
 #[tracing::instrument(
 	name = "sso_login",
 	level = "debug",
@@ -227,28 +236,36 @@ pub(crate) async fn sso_login_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
 	body: Ruma<sso_login::v3::Request>,
-) -> Result<sso_login::v3::Response> {
+) -> Result<sso_login::v3::Response, Response> {
 	if services
 		.config
 		.authentication
 		.login
 		.sso_custom_providers_page
 	{
-		return Err!(Request(NotImplemented(
+		let error = Err!(Request(NotImplemented(
 			"authentication.login.sso_custom_providers_page has been enabled but this URL has \
 			 not been overridden with any custom page listing the available providers..."
 		)));
+
+		return error.map_err(IntoResponse::into_response);
 	}
 
-	let redirect_url = body.body.redirect_url;
+	let redirect_url =
+		parse_redirect_url(&body.body.redirect_url).map_err(IntoResponse::into_response)?;
 	let action = body.body.action;
+
+	if services.config.offers_provider_choice() {
+		return Err(choice(&services, &redirect_url, action.as_ref()));
+	}
+
 	let default_idp_id = services
 		.oauth
 		.providers
 		.get_default_id()
 		.unwrap_or_default();
 
-	handle_sso_login(&services, &client, default_idp_id, redirect_url, None, action)
+	start_login(&services, &client, default_idp_id, redirect_url, action)
 		.map_ok(|response| sso_login::v3::Response {
 			location: response.location,
 			cookie: response.cookie,
@@ -265,7 +282,6 @@ pub(crate) async fn sso_login_route(
 	name = "sso_login_with_provider",
 	level = "info",
 	skip_all,
-	err(level = "debug"),
 	fields(
 		%client,
 		idp_id = body.body.idp_id,
@@ -275,32 +291,62 @@ pub(crate) async fn sso_login_with_provider_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
 	body: Ruma<sso_login_with_provider::v3::Request>,
-) -> Result<sso_login_with_provider::v3::Response> {
+) -> Result<sso_login_with_provider::v3::Response, Response> {
 	let idp_id = body.body.idp_id;
-	let redirect_url = body.body.redirect_url;
+	let redirect_url =
+		parse_redirect_url(&body.body.redirect_url).map_err(IntoResponse::into_response)?;
 	let action = body.body.action;
 
-	handle_sso_login(&services, &client, idp_id, redirect_url, None, action).await
+	start_login(&services, &client, idp_id, redirect_url, action).await
+}
+
+fn parse_redirect_url(redirect_url: &str) -> Result<Url> {
+	redirect_url
+		.parse()
+		.map_err(|e| {
+			err!(Request(InvalidParam(debug_warn!(
+				?e,
+				?redirect_url,
+				"Failed to parse redirect_url.",
+			))))
+		})
+		.and_then(|url| validate_redirect_url(&url).map(|()| url))
+}
+
+/// Sends the browser to a provider, or shows it that there is no such one.
+///
+/// Any other failure keeps its JSON answer.
+async fn start_login(
+	services: &Services,
+	client: &IpAddr,
+	idp_id: String,
+	redirect_url: Url,
+	action: Option<SsoRedirectAction>,
+) -> Result<sso_login_with_provider::v3::Response, Response> {
+	if services
+		.oauth
+		.providers
+		.find_config(&idp_id)
+		.is_err()
+	{
+		let message = "This server has no such sign-in provider.";
+
+		return Err(refusal(StatusCode::NOT_FOUND, message));
+	}
+
+	handle_sso_login(services, client, idp_id, redirect_url, None, action)
+		.map_err(IntoResponse::into_response)
+		.await
 }
 
 async fn handle_sso_login(
 	services: &Services,
 	_client: &IpAddr,
 	idp_id: String,
-	redirect_url: String,
+	redirect_url: Url,
 	continuation: Option<(OwnedUserId, Vec<SessionId>)>,
 	action: Option<SsoRedirectAction>,
 ) -> Result<sso_login_with_provider::v3::Response> {
-	let redirect_url: Url = redirect_url.parse().map_err(|e| {
-		err!(Request(InvalidParam(debug_warn!(
-			?e,
-			?redirect_url,
-			"Failed to parse redirect_url.",
-		))))
-	})?;
-
-	validate_redirect_url(&redirect_url)?;
-
 	let provider = services.oauth.providers.get(&idp_id).await?;
 	let sess_id = utils::random_string(SESSION_ID_LENGTH);
 	let query_nonce = utils::random_string(CODE_VERIFIER_LENGTH);
@@ -607,9 +653,9 @@ pub(crate) async fn sso_callback_route(
 		};
 
 		let continuation = Some((user_id, append(pending)));
-		let url = redirect_url.into();
 		let next =
-			handle_sso_login(&services, &client, next_idp_id, url, continuation, None).await?;
+			handle_sso_login(&services, &client, next_idp_id, redirect_url, continuation, None)
+				.await?;
 
 		return Ok(RumaResponse(next).into_response());
 	}
@@ -850,19 +896,10 @@ fn confirm_login_redirect(
 		.replace("{location}", &location);
 
 	let cookie = HeaderValue::from_str(cookie)?;
-	let headers = [
-		(SET_COOKIE, cookie),
-		(CACHE_CONTROL, HeaderValue::from_static("no-store")),
-		(REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
-		(
-			CONTENT_SECURITY_POLICY,
-			HeaderValue::from_static(
-				"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-			),
-		),
-	];
+	let page = respond(StatusCode::OK, html);
+	let response = ([(SET_COOKIE, cookie)], page).into_response();
 
-	Ok((headers, Html(html)).into_response())
+	Ok(response)
 }
 
 fn display_login_target(mut target: Url) -> String {

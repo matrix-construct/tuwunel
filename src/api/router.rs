@@ -18,7 +18,7 @@ pub use self::{
 	auth::{admin::require_admin, auth_uiaa, uiaa_stages},
 	client_ip::{ClientIp, RateLimitIp},
 	handler::{Boxed, RouterExt, RumaHandler},
-	html::ACCOUNT_HEAD,
+	html::{ACCOUNT_HEAD, provider_links},
 	proxy::proxy,
 	request::{read_body, read_body_limited},
 	response::RumaResponse,

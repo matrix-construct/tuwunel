@@ -11,17 +11,13 @@ use itertools::Either::{Left, Right};
 use ruma::{OwnedUserId, UserId};
 use serde::Deserialize;
 use serde_json::json;
-use tuwunel_api::router::ACCOUNT_HEAD;
+use tuwunel_api::router::{ACCOUNT_HEAD, provider_links};
 use tuwunel_core::{
 	Err, Error, Result,
 	config::IdentityProvider,
 	err,
 	smallstr::SmallString,
-	utils::{
-		BoolExt,
-		hash::verify_password,
-		html::{escape as html_escape, escape_template_value},
-	},
+	utils::{hash::verify_password, html::escape as html_escape},
 	warn,
 };
 use tuwunel_service::{Services, oauth::server::ReturnPage, users::Register};
@@ -730,10 +726,6 @@ fn sso_choices(services: &Services) -> impl Iterator<Item = ProviderChoice<'_>> 
 	}
 }
 
-/// List each provider as a link that preserves the authentication flow.
-///
-/// Names are HTML-escaped with braces encoded too, since the result is filled in
-/// before the error and context placeholders.
 fn render_sso_options<'a, I>(heading: &str, context: Flow<'_>, providers: I) -> String
 where
 	I: IntoIterator<Item = ProviderChoice<'a>>,
@@ -741,36 +733,17 @@ where
 	let query = match context {
 		| Flow::Authorization(req_id) => format!("oidc_req_id={}", url_encode(req_id)),
 		| Flow::Account { action, device_id } =>
-			format!("action={}&amp;device_id={}", url_encode(action), url_encode(device_id)),
+			format!("action={}&device_id={}", url_encode(action), url_encode(device_id)),
 		| Flow::Device(user_code) => format!("user_code={}", url_encode(user_code)),
 	};
 
-	let options = providers
-		.into_iter()
-		.map(|(id, name)| {
-			let name = escape_template_value(name);
+	let links = providers.into_iter().map(|(id, name)| {
+		let address = format!("/_tuwunel/oidc/native?{query}&idp_id={}", url_encode(id));
 
-			(url_encode(id), name)
-		})
-		.fold(String::new(), |mut out, (id, name)| {
-			write!(
-				out,
-				r#"<li><a href="/_tuwunel/oidc/native?{query}&amp;idp_id={id}">{name}</a></li>"#,
-			)
-			.ok();
+		(address, name)
+	});
 
-			out
-		});
-
-	options
-		.is_empty()
-		.is_false()
-		.then(|| {
-			format!(
-				r#"<section class="sso-options"><h2>{heading}</h2><ul>{options}</ul></section>"#
-			)
-		})
-		.unwrap_or_default()
+	provider_links(heading, links)
 }
 
 fn error_block(error: Option<&str>) -> String {
