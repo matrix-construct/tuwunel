@@ -4,9 +4,12 @@ mod keys_session;
 mod version;
 mod version_id;
 
-use ruma::{CanonicalJsonValue, UInt, UserId, serde::Raw};
+use std::{borrow::Cow, collections::BTreeMap};
+
+use ruma::{CanonicalJsonValue, UInt, UserId, api::client::backup::BackupAlgorithm, serde::Raw};
 use serde::Deserialize;
-use tuwunel_core::{Error, Result};
+use serde_json::value::RawValue as RawJsonValue;
+use tuwunel_core::{Err, Error, Result, err};
 use tuwunel_service::Services;
 
 pub(crate) use self::{
@@ -35,9 +38,34 @@ struct AlgorithmShape {
 	auth_data: Raw<CanonicalJsonValue>,
 }
 
+#[derive(Deserialize)]
+#[expect(unused)]
+struct MetadataShape<'a> {
+	#[serde(borrow)]
+	algorithm: Cow<'a, str>,
+	#[serde(borrow)]
+	auth_data: BTreeMap<Cow<'a, str>, &'a RawJsonValue>,
+}
+
 pub(super) fn validate_algorithm_shape<T>(raw: &Raw<T>) -> Result {
 	raw.deserialize_as_unchecked::<AlgorithmShape>()
 		.map_err(Into::into)
+		.map(drop)
+}
+
+/// Refuses metadata a client sends without its fields or with other types.
+///
+/// Stored metadata is served by the looser `AlgorithmShape`, whatever an
+/// earlier release accepted.
+pub(super) fn validate_metadata(metadata: &Raw<BackupAlgorithm>) -> Result {
+	// An array would pass as the fields in order.
+	if !metadata.json().get().starts_with('{') {
+		return Err!(Request(BadJson("Backup metadata must be an object.")));
+	}
+
+	metadata
+		.deserialize_as_unchecked::<MetadataShape<'_>>()
+		.map_err(|e| err!(Request(BadJson("Invalid backup metadata: {e}"))))
 		.map(drop)
 }
 

@@ -3,7 +3,7 @@
 //! The service stores encrypted session keys by user, backup version, room, and session. Backup
 //! metadata and change tags are maintained alongside the key rows for client synchronization.
 
-use std::{cmp::Ordering, collections::BTreeMap, module_path, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, collections::BTreeMap, module_path, sync::Arc};
 
 use futures::{FutureExt, Stream, StreamExt, TryStreamExt, future::try_join};
 use http::StatusCode;
@@ -15,10 +15,13 @@ use ruma::{
 	},
 	serde::Raw,
 };
+use serde::Deserialize;
+use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Err, Result, err, implement,
+	result::NotFound,
 	utils::{
-		MutexMap,
+		BoolExt, MutexMap,
 		stream::{ReadyExt, TryIgnore, TryReadyExt},
 	},
 };
@@ -40,6 +43,25 @@ pub struct Service {
 	db: Data,
 	mutex: MutexMap<OwnedUserId, ()>,
 	services: Arc<crate::services::OnceServices>,
+}
+
+#[derive(Deserialize)]
+struct Metadata<'a> {
+	#[serde(borrow)]
+	algorithm: Cow<'a, str>,
+}
+
+/// The fields a client must send with each key.
+///
+/// The form of `session_data` depends on the backup's algorithm.
+#[derive(Deserialize)]
+#[expect(unused)]
+struct KeyShape<'a> {
+	first_message_index: UInt,
+	forwarded_count: UInt,
+	is_verified: bool,
+	#[serde(borrow)]
+	session_data: BTreeMap<Cow<'a, str>, &'a RawJsonValue>,
 }
 
 struct Data {
@@ -93,16 +115,20 @@ pub async fn create_backup(
 	Ok(version_string)
 }
 
-/// Deletes a backup version and its stored session keys.
+/// Deletes a backup version and its stored session keys; returns whether the user ever had it.
 ///
-/// Metadata and the change tag are removed before the version's key rows are scanned. Missing
-/// versions are accepted, and unreadable key rows are skipped during cleanup.
+/// The metadata goes before the version's key rows are scanned, and unreadable key rows are
+/// skipped. The change tag survives the deletion, so a retry returns true and finishes any
+/// interrupted cleanup.
 #[implement(Service)]
-pub async fn delete_backup(&self, user_id: &UserId, version: &str) {
+pub async fn delete_backup(&self, user_id: &UserId, version: &str) -> bool {
 	let _backup_lock = self.mutex.lock(user_id).await;
-	let key = (user_id, version);
-	self.db.backupid_algorithm.del(key);
-	self.db.backupid_etag.del(key);
+	let existed = self
+		.get_etag(user_id, version)
+		.map(|etag| etag.is_missing().is_false())
+		.await;
+
+	self.db.backupid_algorithm.del((user_id, version));
 
 	let key = (user_id, version, Interfix);
 
@@ -114,12 +140,15 @@ pub async fn delete_backup(&self, user_id: &UserId, version: &str) {
 			self.db.backupkeyid_backup.remove(outdated_key);
 		})
 		.await;
+
+	existed
 }
 
 /// Replaces a backup version's metadata and advances its change tag.
 ///
-/// The version must already exist; read errors are returned as-is. Its metadata and fresh change
-/// tag are committed together while the user's backup lock is held.
+/// The version must already exist and keep its algorithm; read errors are returned as-is. A
+/// stored algorithm that cannot be read allows any, so an update can repair it. The metadata and
+/// fresh change tag are committed together while the user's backup lock is held.
 ///
 /// # Panics
 ///
@@ -133,7 +162,9 @@ pub async fn update_backup<'a>(
 ) -> Result<&'a str> {
 	let _backup_lock = self.mutex.lock(user_id).await;
 	let key = (user_id, version);
-	self.db
+	let metadata = backup_metadata.json().get();
+	let stored = self
+		.db
 		.backupid_algorithm
 		.qry(&key)
 		.await
@@ -145,14 +176,24 @@ pub async fn update_backup<'a>(
 			}
 		})?;
 
+	if algorithm(&stored).is_some_and(|stored| algorithm(metadata.as_bytes()) != Some(stored)) {
+		return Err!(Request(InvalidParam("The algorithm of a backup cannot be changed.")));
+	}
+
 	let count = self.services.globals.next_count();
 	let mut txn = self.services.db.txn();
 
 	txn.put(&self.db.backupid_etag, key, *count);
-	txn.put_raw(&self.db.backupid_algorithm, key, backup_metadata.json().get());
+	txn.put_raw(&self.db.backupid_algorithm, key, metadata);
 	txn.execute();
 
 	Ok(version)
+}
+
+fn algorithm(metadata: &[u8]) -> Option<Cow<'_, str>> {
+	serde_json::from_slice(metadata)
+		.map(|metadata: Metadata<'_>| metadata.algorithm)
+		.ok()
 }
 
 /// Returns a user's latest numeric backup version.
@@ -294,6 +335,15 @@ async fn add_key(
 	session_id: &str,
 	key_data: &Raw<KeyBackupData>,
 ) -> Result {
+	// An array would pass as the fields in order.
+	if !key_data.json().get().starts_with('{') {
+		return Err!(Request(BadJson("A backup key must be an object.")));
+	}
+
+	key_data
+		.deserialize_as_unchecked::<KeyShape<'_>>()
+		.map_err(|e| err!(Request(BadJson("Invalid backup key: {e}"))))?;
+
 	// Keep the existing key unless the incoming one is preferable per MSC1219.
 	let replace = match self
 		.get_session(user_id, version, room_id, session_id)
@@ -391,7 +441,8 @@ pub async fn count_keys(&self, user_id: &UserId, version: &str) -> usize {
 
 /// Returns the current change tag for a backup version.
 ///
-/// The tag advances whenever accepted key data or metadata changes.
+/// The tag advances whenever accepted key data or metadata changes. It outlives the version, so a
+/// tag alone tells that the version existed, not that it still does.
 #[implement(Service)]
 pub async fn get_etag(&self, user_id: &UserId, version: &str) -> Result<u64> {
 	let key = (user_id, version);

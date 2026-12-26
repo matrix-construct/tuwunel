@@ -300,10 +300,11 @@ async fn put_first_delete_waits(services: &Services) -> Result {
 		.send(())
 		.expect("delete release receiver disappeared");
 
-	let (upload_result, ()) =
+	let (upload_result, existed) =
 		watch(join(upload, delete), "PUT and version delete did not finish").await;
 
 	upload_result?;
+	assert!(existed, "the deleted version was not known");
 	assert_missing_backup(services, &user_id, &version).await;
 	assert_missing_key(services, &user_id, &version, &room, "first").await;
 	assert_missing_key(services, &user_id, &version, &room, "second").await;
@@ -1211,7 +1212,7 @@ async fn assert_missing_backup(services: &Services, user_id: &UserId, version: &
 		.get_etag(user_id, version)
 		.await;
 
-	assert!(etag.is_err(), "deleted etag remains");
+	assert!(etag.is_ok(), "nothing records that the deleted version existed");
 
 	let count = services
 		.key_backups

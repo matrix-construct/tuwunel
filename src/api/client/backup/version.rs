@@ -5,7 +5,7 @@ use ruma::api::client::backup::{
 };
 use tuwunel_core::{Result, err};
 
-use super::{get_count_etag, validate_algorithm_shape};
+use super::{get_count_etag, validate_algorithm_shape, validate_metadata};
 use crate::{Ruma, RumaInline};
 
 /// # `POST /_matrix/client/r0/room_keys/version`
@@ -15,8 +15,7 @@ pub(crate) async fn create_backup_version_route(
 	State(services): State<crate::State>,
 	body: Ruma<create_backup_version::v3::Request>,
 ) -> Result<create_backup_version::v3::Response> {
-	validate_algorithm_shape(&body.algorithm)
-		.map_err(|e| err!(Request(BadJson("Invalid backup metadata: {e}"))))?;
+	validate_metadata(&body.algorithm)?;
 
 	let version = services
 		.key_backups
