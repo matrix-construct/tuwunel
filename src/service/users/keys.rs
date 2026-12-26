@@ -875,9 +875,10 @@ fn with_signatures<T>(
 /// Stores a user's cross-signing keys and points the user at them.
 ///
 /// Every key given is parsed before any is written, and a key not given keeps
-/// the one stored. A local user's upload is refused whole when a key has the ID
-/// of one of their devices. `notify` announces the keys on the device list once
-/// written.
+/// the one stored. A local user's upload is refused whole when a key is not
+/// named by its public key, has the ID of one of their devices, or lacks the
+/// signature it needs from the master key. `notify` announces the keys on the
+/// device list once written.
 #[implement(super::Service)]
 pub async fn add_cross_signing_keys(
 	&self,
@@ -887,7 +888,10 @@ pub async fn add_cross_signing_keys(
 	user_signing_key: &Option<Raw<CrossSigningKey>>,
 	notify: bool,
 ) -> Result {
-	// TODO: Check signatures
+	let is_local = self.services.globals.user_is_local(user_id);
+
+	// Held from the check to the write, so no root key is replaced in between.
+	let _lock = self.replacing_keys.lock(user_id).await;
 	let keys: ParsedKeys<'_> = [
 		(master_key, "Master", &self.db.userid_masterkeyid),
 		(self_signing_key, "Self-signing", &self.db.userid_selfsigningkeyid),
@@ -896,11 +900,23 @@ pub async fn add_cross_signing_keys(
 	.into_iter()
 	.filter_map(|(key, label, pointers)| Some((key.as_ref()?, label, pointers)))
 	.map(|(key, label, pointers)| {
-		parse_cross_signing_key(key, label)
-			.and_then(|parsed| single_public_key(parsed.keys.into_values(), label))
-			.map(|public_key| (key, public_key, pointers))
+		let parsed = parse_cross_signing_key(key, label)?;
+		let (key_id, public_key) = single_public_key(parsed.keys.into_iter(), label)?;
+
+		if is_local && key_id.as_str().strip_prefix("ed25519:") != Some(public_key.as_str()) {
+			return Err!(Request(InvalidParam("{label} key is not named by its public key.")));
+		}
+
+		Ok((key, public_key, pointers))
 	})
 	.collect::<Result<_>>()?;
+
+	if is_local {
+		let signed = [self_signing_key, user_signing_key];
+
+		self.check_signed_by_master_key(user_id, master_key.as_ref(), signed)
+			.await?;
+	}
 
 	self.store_cross_signing_keys(user_id, &keys)
 		.await?;
@@ -911,6 +927,65 @@ pub async fn add_cross_signing_keys(
 	}
 
 	Ok(())
+}
+
+/// Refuses uploaded keys that the user's master key did not sign.
+///
+/// The master key is the one uploaded with them, else the one stored, and needs
+/// no signature itself. A signature covers a key's JSON as it was sent.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn check_signed_by_master_key(
+	&self,
+	user_id: &UserId,
+	master_key: Option<&Raw<CrossSigningKey>>,
+	keys: [&Option<Raw<CrossSigningKey>>; 2],
+) -> Result {
+	if keys.iter().all(|key| key.is_none()) {
+		return Ok(());
+	}
+
+	let stored = match master_key {
+		| Some(_) => None,
+		| None => self
+			.get_master_key(user_id, &|_| false)
+			.await
+			.present()?,
+	};
+
+	let master_key = master_key
+		.or(stored.as_ref())
+		.ok_or_else(|| err!(Request(MissingParam("No master signing key is available."))))?;
+
+	let parsed = parse_cross_signing_key(master_key, "Master")?;
+	let (key_id, public_key) = single_public_key(parsed.keys.into_iter(), "Master")?;
+
+	keys.into_iter()
+		.flatten()
+		.try_for_each(|key| check_key_signature(user_id, key_id.as_str(), &public_key, key))
+		.map_err(|e| {
+			err!(Request(InvalidSignature("A key is not signed by the master key: {e}")))
+		})
+}
+
+fn check_key_signature(
+	user_id: &UserId,
+	key_id: &str,
+	public_key: &str,
+	key: &Raw<CrossSigningKey>,
+) -> Result {
+	let key: serde_json::Value = key.deserialize_as_unchecked()?;
+	let signature = key
+		.get("signatures")
+		.and_then(|signatures| signatures.get(user_id.as_str()))
+		.and_then(|signatures| signatures.get(key_id))
+		.and_then(serde_json::Value::as_str)
+		.ok_or_else(|| err!("no signature by {key_id}"))?;
+
+	let key_id = <&SigningKeyId<AnyKeyName>>::try_from(key_id)?;
+	let canonical = canonical_key(&key)?;
+
+	verify_signature(user_id, key_id, public_key, signature, canonical.as_bytes()).map(drop)
 }
 
 /// Stores a remote user's master key, keeping the signatures our copy carries.

@@ -27,6 +27,8 @@ use self::{
 	reason = "Only listener readiness is shared with the client API harness."
 )]
 mod client;
+#[path = "fixture/cross_signing.rs"]
+mod cross_signing;
 mod fixture;
 mod uiaa_signing;
 

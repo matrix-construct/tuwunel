@@ -35,6 +35,7 @@ use tuwunel_service::{
 use self::{
 	client::{Client, register},
 	config::amend,
+	cross_signing::signing_keys,
 	federation::send_as,
 	fixture::boot,
 	origin::{Origin, origin},
@@ -49,6 +50,8 @@ use self::{
 mod client;
 #[path = "fixture/config.rs"]
 mod config;
+#[path = "fixture/cross_signing.rs"]
+mod cross_signing;
 #[expect(dead_code)] // Only `send_as` is used here.
 mod federation;
 mod fixture;
@@ -122,6 +125,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.await?;
 
 	let open = stranger.answers(&alice, &device).await?;
+	let nobody = user_id!("@nobody:localhost");
+	let open_unknown = stranger.answers(nobody, &device).await?;
 
 	amend(services, |config| with_limit(config, true))?;
 
@@ -139,7 +144,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		departed,
 	} = observations?;
 
-	let nobody = user_id!("@nobody:localhost");
+	assert_eq!(
+		open_unknown.keys["device_keys"],
+		json!({nobody.as_str(): {}}),
+		"another server's answer leaves an unknown user out"
+	);
 
 	assert_answered(&open, &alice, &device, "an unshared server with the option off");
 	assert_eq!(withheld, unknown(&alice), "an unshared server learned of an existing user");
@@ -291,19 +300,8 @@ async fn upload_keys(services: &Services, base: &str, alice: &UserId) -> Result<
 
 	client.post("keys/upload", &upload).await?;
 
-	let cross_signing = |usage: &str, seed: u8| {
-		let key = encoded(seed);
-
-		json!({"user_id": alice, "usage": [usage], "keys": {format!("ed25519:{key}"): key}})
-	};
-
-	let signing = json!({
-		"master_key": cross_signing("master", 100),
-		"self_signing_key": cross_signing("self_signing", 101),
-	});
-
 	client
-		.post("keys/device_signing/upload", &signing)
+		.post("keys/device_signing/upload", &signing_keys(alice)?)
 		.await?;
 
 	Ok(device)

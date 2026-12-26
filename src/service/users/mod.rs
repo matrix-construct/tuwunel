@@ -130,6 +130,7 @@ pub struct Service {
 	db: Data,
 	device_list_mutex: MutexMap<OwnedUserId, ()>,
 	login_token_mutex: MutexMap<LoginTokenId, ()>,
+	replacing_keys: MutexMap<OwnedUserId, ()>,
 	changing_password: MutexMap<OwnedUserId, ()>,
 
 	/// Bounds the checks of imported password hashes running at once.
@@ -189,6 +190,7 @@ impl crate::Service for Service {
 			services: args.services.clone(),
 			device_list_mutex: MutexMap::new(),
 			login_token_mutex: MutexMap::new(),
+			replacing_keys: MutexMap::new(),
 			changing_password: MutexMap::new(),
 			checking_imported_password: Semaphore::new(available_parallelism()).into(),
 			updating_one_time_keys: MutexMap::new(),

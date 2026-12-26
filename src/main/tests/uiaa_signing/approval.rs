@@ -17,7 +17,7 @@ use tuwunel_service::{
 	users::{NewDevice, PASSWORD_SENTINEL},
 };
 
-use super::{assert_keys, authenticated, keys, upload};
+use super::{assert_keys, authenticated, signing_keys, upload};
 
 type Endpoint = (Method, String, Value);
 
@@ -72,8 +72,8 @@ async fn exercise_case(services: &Services, base: &str, approved: Approved) -> R
 		.mark_oidc_device(&user, &device, "test");
 
 	let url = format!("{base}/_matrix/client/v3/keys/device_signing/upload");
-	let replacement = keys(&user, "B", 0);
-	let response = upload(services, &url, &token, &keys(&user, "A", 0)).await?;
+	let replacement = signing_keys(&user)?;
+	let response = upload(services, &url, &token, &signing_keys(&user)?).await?;
 
 	assert_eq!(response.status(), StatusCode::OK);
 
@@ -152,7 +152,7 @@ async fn exercise_case(services: &Services, base: &str, approved: Approved) -> R
 	services.db["oidccskeybypass_userid"].raw_put(&user, Cbor(SystemTime::UNIX_EPOCH));
 
 	// The approval has run out, so the same session asks for the stage once more.
-	let later = authenticated(keys(&user, "C", 0), json!({"session": session}));
+	let later = authenticated(signing_keys(&user)?, json!({"session": session}));
 	let asked = challenge(services, &url, &token, &later).await?;
 	let stored = services
 		.uiaa

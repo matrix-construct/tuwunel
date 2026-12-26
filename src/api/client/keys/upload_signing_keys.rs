@@ -236,9 +236,15 @@ async fn check_for_new_keys(
 ) -> Result<Option<upload_signing_keys::v3::Response>> {
 	debug!("checking for existing keys");
 
+	// Without a `master_key` sent or stored the upload is refused, so it needs no UIA.
 	let empty = match master_signing_key {
 		| Some(new_master) => !master_key_matches(services, user_id, new_master).await?,
-		| None => false,
+		| None if self_signing_key.or(user_signing_key).is_none() => false,
+		| None => services
+			.users
+			.get_master_key(user_id, &|_| true)
+			.await
+			.is_missing(),
 	};
 
 	if let Some(new_user_signing) = user_signing_key {

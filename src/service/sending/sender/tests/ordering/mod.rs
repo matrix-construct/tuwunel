@@ -237,6 +237,6 @@ fn key(user: &UserId, material: &str) -> Result<Raw<CrossSigningKey>> {
 	Ok(from_value(json!({
 		"user_id": user,
 		"usage": ["master"],
-		"keys": {"ed25519:key": material}
+		"keys": {format!("ed25519:{material}"): material}
 	}))?)
 }

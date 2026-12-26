@@ -1,3 +1,4 @@
+mod cross_signing;
 mod login_token;
 mod one_time_keys;
 
@@ -16,6 +17,7 @@ use ruma::{
 		error::ErrorKind,
 	},
 	device_id,
+	encryption::CrossSigningKey,
 	events::invite_permission_config::InvitePermission,
 	serde::{Base64, Raw, base64::Standard},
 	signatures::{Ed25519KeyPair, KeyPair, to_canonical_json_string_for_signing},
@@ -31,6 +33,8 @@ use crate::{
 	sync::{Connection, into_connection_key},
 	test_utils::{amend, create_devices, fixture, released_after, released_by},
 };
+
+type SignedUpload = [Option<Raw<CrossSigningKey>>; 3];
 
 const OLD_PASSWORD: &str = "old password";
 const NEW_PASSWORD: &str = "new password";
@@ -428,19 +432,11 @@ async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
 	let services = &fixture.services;
 	let (users, keyid_key) = (&services.users, &services.db["keyid_key"]);
 	let user_id = user_id!("@key-id-in-use:localhost");
-	let key_ids = |versions: [&str; 3]| versions.map(|version| public_key(&key_pair(version)));
-
-	let upload = async |[root, self_signing, user_signing]: &[String; 3]| {
-		let key = |usage, key_id: &str| from_value(cross_signing_key(user_id, usage, key_id));
+	let upload = async |pairs: &[Ed25519KeyPair; 3]| {
+		let [root, self_signing, user_signing] = signed_upload(user_id, pairs)?;
 
 		users
-			.add_cross_signing_keys(
-				user_id,
-				&Some(key("master", root)?),
-				&Some(key("self_signing", self_signing)?),
-				&Some(key("user_signing", user_signing)?),
-				false,
-			)
+			.add_cross_signing_keys(user_id, &root, &self_signing, &user_signing, false)
 			.await
 	};
 
@@ -450,7 +446,8 @@ async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
 		assert_eq!(error.kind(), ErrorKind::Forbidden, "{reason}");
 	};
 
-	let taken = key_ids(["ROOT", "SELF", "USER"]);
+	let pairs = ["ROOT", "SELF", "USER"].map(key_pair);
+	let taken = pairs.each_ref().map(public_key);
 	let [root, device_id, user_signing] = &taken;
 	let row = (user_id, device_id);
 	let device_id: &DeviceId = device_id.as_str().into();
@@ -464,7 +461,7 @@ async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
 
 	let before = keyid_key.qry(&row).await?.to_vec();
 
-	assert_refused(upload(&taken).await, "a key names a device");
+	assert_refused(upload(&pairs).await, "a key names a device");
 	assert_eq!(*keyid_key.qry(&row).await?, *before, "the device's keys changed");
 
 	let pointed_at = async |key_id| {
@@ -481,18 +478,19 @@ async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
 		assert!(!keyid_key.contains(&(user_id, key_id)).await, "{key_id} was stored");
 	}
 
-	let free = key_ids(["ROOT2", "SELF2", "USER2"]);
+	let pairs = ["ROOT2", "SELF2", "USER2"].map(key_pair);
+	let free = pairs.each_ref().map(public_key);
 
 	for _ in 0..2 {
-		upload(&free).await?;
+		upload(&pairs).await?;
 
 		for key_id in &free {
 			assert!(pointed_at(key_id).await?, "{key_id} was not stored");
 		}
 	}
 
-	let raced = key_ids(["ROOT3", "SELF3", "USER3"]);
-	let raced_id = raced[0].as_str();
+	let raced = ["ROOT3", "SELF3", "USER3"].map(key_pair);
+	let raced_id = &public_key(&raced[0]);
 	let row_lock = lock_key_row(users, (user_id, raced_id)).await;
 	let created_meanwhile =
 		async { services.db["userdeviceid_metadata"].put((user_id, raced_id), Json(json!({}))) };
@@ -504,6 +502,37 @@ async fn a_cross_signing_key_naming_a_device_is_refused() -> Result {
 	Ok(())
 }
 
+fn signed_upload(
+	user_id: &UserId,
+	[root, self_signing, user_signing]: &[Ed25519KeyPair; 3],
+) -> Result<SignedUpload> {
+	let signed = |usage, pair| {
+		let key = cross_signing_key(user_id, usage, &public_key(pair));
+
+		signed_by(root, user_id, key)
+	};
+
+	let keys = [
+		cross_signing_key(user_id, "master", &public_key(root)),
+		signed("self_signing", self_signing)?,
+		signed("user_signing", user_signing)?,
+	];
+
+	let upload = keys.map(|key| Some(Raw::from_json_value(&key)));
+
+	Ok(upload)
+}
+
+fn signed_by(signer: &Ed25519KeyPair, user_id: &UserId, mut key: Value) -> Result<Value> {
+	let canonical = to_canonical_json_string_for_signing(&to_canonical_object(&key)?)?;
+	let signature = signer.sign(canonical.as_bytes()).base64();
+	let key_id = format!("ed25519:{}", public_key(signer));
+
+	key["signatures"] = json!({user_id: {key_id: signature}});
+
+	Ok(key)
+}
+
 #[tokio::test]
 async fn cross_signing_upload_waits_for_its_key_rows() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -513,12 +542,10 @@ async fn cross_signing_upload_waits_for_its_key_rows() -> Result {
 	let services = &fixture.services;
 	let (users, keyid_key) = (&services.users, &services.db["keyid_key"]);
 	let user_id = user_id!("@cross-signing:localhost");
-	let key_ids = ["ROOT", "SELF", "USER"].map(|version| public_key(&key_pair(version)));
-	let [root_key, self_key, user_key] = &key_ids;
-	let key = |usage, key_id: &str| from_value(cross_signing_key(user_id, usage, key_id));
-	let root = Some(key("master", root_key)?);
-	let self_signing = Some(key("self_signing", self_key)?);
-	let user_signing = Some(key("user_signing", user_key)?);
+	let pairs = ["ROOT", "SELF", "USER"].map(key_pair);
+	let key_ids = pairs.each_ref().map(public_key);
+	let [_, self_key, _] = &key_ids;
+	let [root, self_signing, user_signing] = signed_upload(user_id, &pairs)?;
 
 	users.create(user_id, None, None).await?;
 
