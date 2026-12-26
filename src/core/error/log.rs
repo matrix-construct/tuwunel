@@ -17,6 +17,18 @@ pub fn error_chain(e: &dyn StdError) -> String {
 	successors(Some(e), |&e| e.source()).join("; caused by: ")
 }
 
+/// Tests whether an error, or anything in its `source()` chain, is a `Cause`.
+///
+/// Middleware wraps the error of the layer it surrounds, so the type that says
+/// what happened can sit at any depth.
+#[must_use]
+pub fn is_caused_by<Cause>(e: &(dyn StdError + 'static)) -> bool
+where
+	Cause: StdError + 'static,
+{
+	successors(Some(e), |&e| e.source()).any(<dyn StdError>::is::<Cause>)
+}
+
 /// Logs an error and recovers with a default value in an infallible result.
 ///
 /// The input is converted to [`Error`] and emitted through display formatting.

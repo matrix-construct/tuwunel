@@ -1,15 +1,19 @@
 use std::str;
 
 use axum::{
-	RequestExt, RequestPartsExt,
+	Error as AxumError, RequestExt, RequestPartsExt,
 	body::{Body, to_bytes},
 	extract::Path,
 };
 use axum_extra::extract::cookie::CookieJar;
 use bytes::Bytes;
 use http::request::Parts;
+use http_body_util::LengthLimitError;
 use serde::Deserialize;
-use tuwunel_core::{Result, err, smallstr::SmallString, smallvec::SmallVec};
+use tower_http::timeout::TimeoutError;
+use tuwunel_core::{
+	Error, Result, err, error::is_caused_by, smallstr::SmallString, smallvec::SmallVec,
+};
 use tuwunel_service::Services;
 
 #[derive(Debug, Deserialize)]
@@ -81,10 +85,28 @@ pub(super) async fn from_parts(
 
 /// Reads a request body up to the configured request size.
 ///
-/// A longer body is refused as too large.
+/// See [`read_body_limited`] for how read errors are classified.
 #[tracing::instrument(level = "trace", skip_all, err(level = "debug"))]
 pub async fn read_body(services: &Services, body: Body) -> Result<Bytes> {
-	to_bytes(body, services.server.config.http.max_request_size)
-		.await
-		.map_err(|e| err!(Request(TooLarge("Request body too large: {e}"))))
+	read_body_limited(body, services.server.config.http.max_request_size).await
+}
+
+/// Reads a request body up to `limit` bytes.
+///
+/// A longer body is refused as too large, one that stops arriving for
+/// `http.receive_timeout` as timed out, and any other failure as a bad request.
+/// Some clients take "too large" as final and never send the body again.
+#[tracing::instrument(level = "trace", skip_all, err(level = "debug"))]
+pub async fn read_body_limited(body: Body, limit: usize) -> Result<Bytes> {
+	to_bytes(body, limit).await.map_err(unreadable)
+}
+
+fn unreadable(e: AxumError) -> Error {
+	match e {
+		| e if is_caused_by::<LengthLimitError>(&e) =>
+			err!(Request(TooLarge("Request body too large: {e}"))),
+		| e if is_caused_by::<TimeoutError>(&e) =>
+			err!(RequestStatus(GATEWAY_TIMEOUT, Unknown("The request body stopped arriving."))),
+		| e => err!(Request(Unknown("The request body could not be read: {e}"))),
+	}
 }

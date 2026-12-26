@@ -4,10 +4,7 @@ mod get;
 mod msc4388;
 mod put;
 
-use axum::{
-	body::{Body, to_bytes},
-	response::Response,
-};
+use axum::{body::Body, response::Response};
 use bytes::Bytes;
 use http::{
 	HeaderMap, HeaderValue, StatusCode,
@@ -27,6 +24,7 @@ pub(crate) use self::{
 	},
 	put::put_rendezvous_route,
 };
+use crate::router::read_body_limited;
 
 pub(super) const TEXT_PLAIN: &str = "text/plain";
 
@@ -57,9 +55,7 @@ pub(super) async fn read_plain_body(
 		return Err!(Request(TooLarge("Rendezvous payload is too large")));
 	}
 
-	to_bytes(body, max_bytes)
-		.await
-		.map_err(|e| err!(Request(TooLarge("Rendezvous payload is too large: {e}"))))
+	read_body_limited(body, max_bytes).await
 }
 
 fn validate_content_type(headers: &HeaderMap) -> Result {

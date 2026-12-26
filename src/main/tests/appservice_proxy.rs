@@ -94,6 +94,11 @@ const ORIGIN: &str = "https://client.invalid";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The lowest limit the server starts with, which keeps the refused body small.
+const MAX_REQUEST_SIZE: usize = 10_000_000;
+
+const LOGIN: &str = "/_matrix/client/v3/login";
+
 struct Seen {
 	method: Method,
 	uri: String,
@@ -123,7 +128,13 @@ fn claimed_paths_reach_the_appservice() -> Result {
 #[test]
 fn errors_made_outside_a_handler_reach_a_browser() -> Result {
 	let request_timeout = format!("http.request_timeout={}", REQUEST_TIMEOUT.as_secs());
-	let options = ["logging.global_default=false", request_timeout.as_str()];
+	let max_request_size = format!("http.max_request_size={MAX_REQUEST_SIZE}");
+	let options = [
+		"logging.global_default=false",
+		"http.receive_timeout=1",
+		request_timeout.as_str(),
+		max_request_size.as_str(),
+	];
 
 	boot("appservice-proxy-errors", options, async |services, base| {
 		register(services, "proxy_user", USER_TOKEN).await?;
@@ -136,6 +147,7 @@ fn errors_made_outside_a_handler_reach_a_browser() -> Result {
 
 		ordinary_answers(services, base).await?;
 		timed_out_requests(services, base).await?;
+		unreadable_bodies(services, base).await?;
 		requests_while_stopping(services, base).await
 	})
 }
@@ -504,6 +516,35 @@ async fn assert_unknown(response: Response, status: u16) -> Result {
 	Ok(())
 }
 
+/// Body read failures distinguish stalled, malformed and oversized requests.
+///
+/// Only a body over the size limit is too large. The Rust SDK gives up on an
+/// upload refused as too large, and that holds up the room's later messages.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn unreadable_bodies(services: &Services, base: &str) -> Result {
+	let stalled = raw_login(base, "Content-Length: 10\r\n\r\n{").await?;
+	let malformed = raw_login(base, "Transfer-Encoding: chunked\r\n\r\nno-size\r\n").await?;
+	let too_large = services
+		.client
+		.clients
+		.default
+		.post(format!("{base}{LOGIN}"))
+		.body(vec![b' '; MAX_REQUEST_SIZE.saturating_add(1)])
+		.send()
+		.await?;
+
+	assert_raw_unknown(&stalled, 504);
+	assert_raw_unknown(&malformed, 400);
+	assert_eq!(refusal(too_large).await?, (413, "M_TOO_LARGE".into()));
+
+	Ok(())
+}
+
+fn assert_raw_unknown((status, response): &(u16, String), expected: u16) {
+	assert_eq!(*status, expected, "{response}");
+	assert!(response.contains(r#"{"errcode":"M_UNKNOWN","error":""#), "{response}");
+}
+
 /// A request that comes while the server is stopping is a readable 503.
 ///
 /// A preflight still succeeds then, or the browser would never send the
@@ -714,17 +755,36 @@ async fn federation_post(
 /// is appended to that header after `close`.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn raw_post(base: &str, path: &str, connection: &str) -> Result<(u16, String)> {
-	let address = base
-		.strip_prefix("http://")
-		.ok_or_else(|| err!("the base is not plain HTTP"))?;
-
+	let address = raw_address(base)?;
 	let request = format!(
 		"POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer \
 		 {USER_TOKEN}\r\nAccept-Language: en\r\nContent-Type: \
 		 application/json\r\nContent-Length: 2\r\nConnection: close{connection}\r\n\r\n{{}}"
 	);
 
-	let response = exchange(TcpStream::connect(address).await?, &request).await?;
+	raw_request(address, &request).await
+}
+
+fn raw_address(base: &str) -> Result<&str> {
+	base.strip_prefix("http://")
+		.ok_or_else(|| err!("the base is not plain HTTP"))
+}
+
+/// Post to [`LOGIN`] with a body no HTTP client would send.
+///
+/// `framing` is the rest of the request, from the header that frames the body.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn raw_login(base: &str, framing: &str) -> Result<(u16, String)> {
+	let address = raw_address(base)?;
+	let request =
+		format!("POST {LOGIN} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{framing}");
+
+	raw_request(address, &request).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn raw_request(address: &str, request: &str) -> Result<(u16, String)> {
+	let response = exchange(TcpStream::connect(address).await?, request).await?;
 	let status = response
 		.split(' ')
 		.nth(1)
