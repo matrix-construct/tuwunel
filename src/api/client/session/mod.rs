@@ -86,7 +86,7 @@ fn login_types(services: &Services) -> impl Iterator<Item = LoginType> + use<> {
 			.identity_provider
 			.values()
 			.map(|config| IdentityProvider {
-				id: config.id().to_owned(),
+				id: config.published_id().into_owned(),
 				brand: is_namespaced_id(&config.brand).then(|| config.brand.as_str().into()),
 				icon: config.icon.clone(),
 				name: config.display_name().to_owned(),

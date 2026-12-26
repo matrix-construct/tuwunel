@@ -26,7 +26,7 @@ use super::{
 	turn::{Provider, Turn},
 };
 use crate::{
-	Config, Err, Result, debug, debug_info, err, error,
+	Config, Err, Result, debug, debug_info, err, error, info,
 	utils::{
 		BoolExt, is_secret_set,
 		string::{equals_any, is_namespaced_id, is_opaque_id, is_registration_token},
@@ -1046,6 +1046,22 @@ fn check_identity_providers(config: &Config) -> Result {
 				 only letters, digits, `.`, `_` and `-`."
 			);
 		});
+
+	for provider in config.identity_provider.values() {
+		let id = provider.id();
+		let published = provider.published_id();
+
+		if published != id {
+			info!(
+				provider = id,
+				%published,
+				"This identity provider is listed to clients under the `published` ID, because \
+				 its `client_id` does not fit the form the Matrix specification allows for a \
+				 provider ID. Nothing has to be changed: sign-ins, links and the callback URL \
+				 keep the `client_id`."
+			);
+		}
+	}
 
 	let mas_active = config
 		.authentication

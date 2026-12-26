@@ -62,6 +62,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use bytesize::ByteSize;
 use derive_more::Debug;
 use figment::{
@@ -134,7 +135,8 @@ use crate::{
 	utils::{
 		self, BoolExt,
 		bytes::{deserialize_bytesize_u64, deserialize_bytesize_usize},
-		hash::Cost,
+		hash::{Cost, sha256::hash as sha256},
+		string::is_opaque_id,
 		sys,
 	},
 };
@@ -1812,6 +1814,12 @@ pub struct IdentityProvider {
 	/// there is a single provider configured for a `brand`. Note carefully that
 	/// multiple providers configured with the same `brand` is not an error and
 	/// this provider will simply not be found when querying by `brand`.
+	///
+	/// Clients are given this ID when it is 1 to 255 characters from `0-9 a-z
+	/// A-Z . _ ~ -`, the set the Matrix specification allows. Otherwise they are
+	/// given its SHA-256 digest in URL-safe base64. Links, sessions and the
+	/// callback URL keep the `client_id`, and a sign-in that names either one
+	/// finds this provider.
 	pub client_id: String,
 
 	/// Secret key the provider generated for you along with the `client_id`
@@ -2151,6 +2159,23 @@ impl IdentityProvider {
 
 		Ok(client_secret.trim().to_owned())
 	}
+}
+
+/// Returns the identifier clients are given for this provider.
+///
+/// It is the client ID when that is a valid opaque identifier, otherwise the
+/// client ID's SHA-256 digest in URL-safe base64. It changes only when the
+/// client ID does.
+#[implement(IdentityProvider)]
+#[must_use]
+pub fn published_id(&self) -> Cow<'_, str> {
+	let id = self.id();
+
+	if is_opaque_id(id) {
+		return id.into();
+	}
+
+	b64.encode(sha256(id.as_bytes())).into()
 }
 
 /// Returns the name shown to a user choosing between providers.

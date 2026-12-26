@@ -15,7 +15,7 @@ use tuwunel_core::{
 		future::{OptionFutureExt, TryExtExt},
 	},
 };
-use tuwunel_service::{Services, uiaa::SESSION_ID_LENGTH};
+use tuwunel_service::{Services, oauth::Provider, uiaa::SESSION_ID_LENGTH};
 
 #[cfg(feature = "jwt_login")]
 use super::jwt::validate_user;
@@ -96,7 +96,7 @@ where
 					.ok_or_else(|| err!(Request(MissingToken("Missing access token."))))?;
 
 				let sender_device = body.sender_device()?;
-				let challenge = with_session(challenge, bound_idp.as_deref());
+				let challenge = with_session(services, challenge, bound_idp.as_deref());
 
 				services.uiaa.create(
 					sender_user,
@@ -213,11 +213,19 @@ async fn select_idp<'a>(
 /// Gives a challenge the session its stages complete in.
 ///
 /// The SSO fallback page routes re-authentication to the provider bound here.
-fn with_session(challenge: UiaaInfo, bound_idp: Option<&str>) -> UiaaInfo {
+/// It is named by its published ID, or as bound when none is configured for it.
+fn with_session(services: &Services, challenge: UiaaInfo, bound_idp: Option<&str>) -> UiaaInfo {
 	let session = Some(utils::random_string(SESSION_ID_LENGTH));
 	let Some(idp) = bound_idp else {
 		return UiaaInfo { session, ..challenge };
 	};
+
+	let idp = services
+		.oauth
+		.providers
+		.find_config(idp)
+		.map(Provider::published_id)
+		.unwrap_or_else(|_| idp.into());
 
 	let params = to_raw_value(&json!({
 		"m.login.sso": {

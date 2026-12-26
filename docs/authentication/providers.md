@@ -32,7 +32,7 @@ please refer to the section on [environment variables](#configuring-via-environm
 | Field | Description |
 |---|---|
 | `brand` | Brand name of the provider: `Apple`, `Facebook`, `GitHub`, `GitLab`, `Google`, `Keycloak`, `MAS`, `Twitter`, or any custom string. Case-insensitive. Known brands get built-in defaults and workarounds. |
-| `client_id` | The OAuth application ID issued by the provider. This becomes the provider's unique ID within Tuwunel and **must never change**: Tuwunel associates stored identities to it. |
+| `client_id` | The OAuth application ID issued by the provider. This becomes the provider's unique ID within Tuwunel and **must never change**: Tuwunel associates stored identities to it. Clients see it as the provider's ID, or a digest of it if it holds characters other than `0-9 a-z A-Z . _ ~ -` or is longer than 255 characters. |
 
 ### Authentication
 
@@ -741,7 +741,7 @@ These admin room commands help manage OAuth state:
 1. The client fetches `/_matrix/client/v3/login` and finds an `m.login.sso`
    entry listing configured providers.
 2. The user selects a provider; the client redirects to
-   `/_matrix/client/v3/login/sso/redirect/<client_id>`.
+   `/_matrix/client/v3/login/sso/redirect/<id>`, with the ID from that list.
 3. Tuwunel redirects the user to the provider's authorization endpoint.
 4. The provider authenticates the user and redirects back to
    `/_tuwunel/sso/callback/<client_id>`.

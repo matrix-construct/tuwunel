@@ -20,7 +20,7 @@ use reqwest::{
 	header::{CONTENT_TYPE, LOCATION, SET_COOKIE},
 	redirect::Policy,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tuwunel_core::{Config, Result};
 use tuwunel_service::Services;
 
@@ -61,6 +61,11 @@ const PROVIDERS: [[&str; 4]; 2] = [["alpha", "alpha", "my-corp", "Alpha"], [
 	"my corp",
 	"Beta <b> {providers}",
 ]];
+
+/// The ID clients are given for `beta/idp`.
+///
+/// It is the SHA-256 digest of that client ID in URL-safe base64.
+const BETA: &str = "ewn9X8U0MMII4zD-KzS6A1tVM9K9EYOE6l91SwKlm04";
 
 /// A sign-in that names no provider asks the user, unless the configuration
 /// answers already.
@@ -157,6 +162,8 @@ async fn goes_to(site: Site<'_>, link: &Url, key: &str) -> Result {
 
 /// A brand outside its grammar is left out of the login flows, not its
 /// provider.
+///
+/// A client ID outside the grammar is listed as its digest.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn brands(site: Site<'_>) -> Result {
 	let flows: Value = open(site, "/_matrix/client/v3/login", [])
@@ -175,12 +182,16 @@ async fn brands(site: Site<'_>) -> Result {
 		.and_then(Value::as_array)
 		.into_iter()
 		.flatten()
-		.map(|provider| (&provider["id"], &provider["name"], provider.get("brand")))
+		.map(|provider| {
+			let sent = |field| provider.get(field).and_then(Value::as_str);
+
+			(sent("id"), sent("name"), sent("brand"))
+		})
 		.collect();
 
 	let expected = [
-		(&json!("alpha"), &json!("Alpha"), Some(&json!("my-corp"))),
-		(&json!("beta/idp"), &json!("Beta <b> {providers}"), None),
+		(Some("alpha"), Some("Alpha"), Some("my-corp")),
+		(Some(BETA), Some("Beta <b> {providers}"), None),
 	];
 
 	assert_eq!(listed, expected);

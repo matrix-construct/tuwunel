@@ -1,5 +1,8 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use serde_json::json;
-use tuwunel_core::{Result, config::Figment, result::NotFound};
+use tuwunel_core::{
+	Result, config::Figment, result::NotFound, utils::hash::sha256::hash as sha256,
+};
 
 use super::Provider;
 use crate::test_utils::{Fixture, fixture};
@@ -48,6 +51,39 @@ async fn a_brand_resolves_among_configured_providers() -> Result {
 	assert!(found("shared").await.is_not_found(), "a brand two providers share");
 
 	assert_eq!(found("staffing").await?, "staff", "a brand one provider has");
+
+	Ok(())
+}
+
+/// A provider listed under a digest is found by it, by its client ID and by its
+/// brand.
+///
+/// A client ID that reads like another provider's digest wins over it, as one
+/// that reads like a brand does.
+#[tokio::test]
+async fn a_published_id_resolves_after_client_ids() -> Result {
+	let issuer = Some("https://idp.example");
+	let digest = |id: &str| b64.encode(sha256(id.as_bytes()));
+	let [staff, taken] = [digest("staff:1@idp"), digest("taken/idp")];
+	let configured = [
+		("staff:1@idp", "staffing", issuer),
+		("taken/idp", "taking", issuer),
+		(&taken, "claiming", issuer),
+		("branded", &staff, issuer),
+	];
+
+	let Some(fixture) = with_providers(configured).await? else {
+		return Ok(());
+	};
+
+	let providers = &fixture.services.oauth.providers;
+	let found = |id| providers.find_config(id).map(Provider::id);
+
+	assert_eq!(found(&staff)?, "staff:1@idp", "its published ID, which is also a brand");
+	assert_eq!(found("staff:1@idp")?, "staff:1@idp", "its client ID");
+	assert_eq!(found("staffing")?, "staff:1@idp", "its brand");
+	assert_eq!(found(&taken)?, taken, "a client ID before a published one");
+	assert!(found(&digest("unknown")).is_err(), "no such provider");
 
 	Ok(())
 }

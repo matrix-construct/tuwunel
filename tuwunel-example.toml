@@ -2494,6 +2494,12 @@
 # multiple providers configured with the same `brand` is not an error and
 # this provider will simply not be found when querying by `brand`.
 #
+# Clients are given this ID when it is 1 to 255 characters from `0-9 a-z
+# A-Z . _ ~ -`, the set the Matrix specification allows. Otherwise they are
+# given its SHA-256 digest in URL-safe base64. Links, sessions and the
+# callback URL keep the `client_id`, and a sign-in that names either one
+# finds this provider.
+#
 #client_id =
 
 # Secret key the provider generated for you along with the `client_id`
@@ -4864,9 +4870,6 @@
 # require an `m.login.terms` stage listing every such document; the
 # `<ID>` is the policy id sent to clients.
 #
-# example: "1.2"
-# reloadable: yes
-#
 #version =
 
 
@@ -7043,8 +7046,6 @@
 #
 # As this is a spec proposal (MSC4439), the identifier/prefix for this
 # field is currently "dev.zirco.msc4439.pgp_key"
-#
-# example: "openpgp4fpr:8B77919975EAFA5E2456EE03665FE73077489DB0"
 #
 #pgp_key =
 

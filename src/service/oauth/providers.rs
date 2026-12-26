@@ -138,15 +138,20 @@ pub fn get_config(&self, id: &str) -> Result<Provider> { self.find_config(id).cl
 
 /// Borrow the admin-configured Provider matching `id`.
 ///
-/// A provider whose client_id matches wins; otherwise `id` is taken as a brand,
-/// which resolves only when exactly one provider carries it. Anything else is
-/// `NotFound`, and a caller that only reads a field avoids cloning the whole
-/// configuration.
+/// A provider whose client_id matches wins, then one whose published ID does;
+/// otherwise `id` is taken as a brand, which resolves only when exactly one
+/// provider carries it. Anything else is `NotFound`, and a caller that only
+/// reads a field avoids cloning the whole configuration.
 #[implement(Providers)]
 pub fn find_config(&self, id: &str) -> Result<&Provider> {
 	let providers = &self.services.config.identity_provider;
 
 	self.find_client(id)
+		.or_else(|| {
+			providers
+				.values()
+				.find(|config| config.published_id().eq(id))
+		})
 		.or_else(|| {
 			providers
 				.values()

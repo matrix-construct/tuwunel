@@ -313,7 +313,7 @@ async fn start_login(
 		return Err(refusal(StatusCode::NOT_FOUND, message));
 	}
 
-	handle_sso_login(services, client, idp_id, redirect_url, None, action)
+	handle_sso_login(services, client, &idp_id, redirect_url, None, action)
 		.map_err(IntoResponse::into_response)
 		.await
 }
@@ -321,12 +321,12 @@ async fn start_login(
 async fn handle_sso_login(
 	services: &Services,
 	_client: &IpAddr,
-	idp_id: String,
+	idp_id: &str,
 	redirect_url: Url,
 	continuation: Option<(OwnedUserId, Vec<SessionId>)>,
 	action: Option<SsoRedirectAction>,
 ) -> Result<sso_login_with_provider::v3::Response> {
-	let provider = services.oauth.providers.get(&idp_id).await?;
+	let provider = services.oauth.providers.get(idp_id).await?;
 	let sess_id = utils::random_string(SESSION_ID_LENGTH);
 	let query_nonce = utils::random_string(CODE_VERIFIER_LENGTH);
 	let cookie_nonce = utils::random_string(CODE_VERIFIER_LENGTH);
@@ -392,7 +392,8 @@ async fn handle_sso_login(
 	let (user_id, pending_refreshes) = continuation.unzip();
 
 	let session = Session {
-		idp_id: Some(idp_id),
+		// The callback accepts the client ID alone, whichever ID the request named.
+		idp_id: provider.id().to_owned().into(),
 		sess_id: Some(sess_id.clone()),
 		redirect_url: Some(redirect_url),
 		code_verifier: Some(code_verifier),
@@ -633,7 +634,7 @@ pub(crate) async fn sso_callback_route(
 
 		let continuation = Some((user_id, append(pending)));
 		let next =
-			handle_sso_login(&services, &client, next_idp_id, redirect_url, continuation, None)
+			handle_sso_login(&services, &client, &next_idp_id, redirect_url, continuation, None)
 				.await?;
 
 		return Ok(RumaResponse(next).into_response());
