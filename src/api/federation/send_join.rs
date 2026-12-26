@@ -1,12 +1,7 @@
-use std::borrow::Borrow;
-
 use axum::extract::State;
 use futures::{
 	FutureExt, StreamExt,
-	future::{
-		Either::{Left, Right},
-		join, join4,
-	},
+	future::{join, join4},
 };
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
@@ -40,7 +35,7 @@ use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
 use super::utils::{
 	auth_chain_pdu, check_origin_field, joins_by_condition, require_known_room, state_pdu,
-	walk_auth_chain, walk_state_auth_chain,
+	walk_state_auth_chain,
 };
 use crate::Ruma;
 
@@ -230,28 +225,14 @@ async fn create_join_event(
 	let include_auth_event =
 		|event_id: &OwnedEventId| !omit_members || state_ids.binary_search(event_id).is_err();
 
-	// A retry's walk starts from the stored join too: the state before it can lack
-	// what only the join cites.
-	let auth_chain = if appended {
-		let heads = state_ids.iter().map(Borrow::borrow);
-
-		Left(walk_auth_chain(services, room_id, &room_version_id, heads))
-	} else {
-		Right(walk_state_auth_chain(
-			services,
-			room_id,
-			&room_version_id,
-			&state_ids,
-			&event_id,
-		))
-	};
-
-	let auth_chain = auth_chain
-		.ready_filter(include_auth_event)
-		.broad_filter_map(async |event_id| {
-			auth_chain_pdu(services, &event_id, &room_version_id).await
-		})
-		.collect();
+	// The join is walked too: it can cite what the state lacks or leaves out.
+	let auth_chain =
+		walk_state_auth_chain(services, room_id, &room_version_id, &state_ids, &event_id)
+			.ready_filter(include_auth_event)
+			.broad_filter_map(async |event_id| {
+				auth_chain_pdu(services, &event_id, &room_version_id).await
+			})
+			.collect();
 
 	let state = state_ids
 		.iter()

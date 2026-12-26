@@ -6,19 +6,26 @@
 //! whose join arrives over federation, and each case can name an authorising
 //! user that no template offered.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json, value::to_raw_value};
 use tuwunel_core::{
-	Result, implement,
+	Result, err, implement,
 	ruma::{
-		OwnedRoomId, OwnedUserId, RoomId, UserId,
+		CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
+		UserId,
 		api::federation::membership::{
 			create_join_event::v2::Request as JoinRequest,
 			prepare_join_event::v1::Request as MakeJoinRequest,
 		},
-		events::room::member::{MembershipState, RoomMemberEventContent},
+		events::{
+			StateEventType,
+			room::member::{MembershipState, RoomMemberEventContent},
+		},
 		room_id,
 	},
 };
+use tuwunel_matrix::event::gen_event_id;
 use tuwunel_service::{Services, rooms::state_cache::MembershipUpdate};
 
 use self::{
@@ -76,6 +83,14 @@ type Code = (u16, &'static str);
 /// It is the status, the error code, and whether the join is in the timeline
 /// afterwards.
 type Outcome = (u16, String, bool);
+
+type Served = BTreeMap<OwnedEventId, Vec<OwnedEventId>>;
+
+struct Slim {
+	state: Served,
+	chain: Served,
+	join: Served,
+}
 
 /// The accounts and rooms every case shares.
 ///
@@ -151,7 +166,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.a_known_membership_neither_bars_nor_admits()
 		.await?;
 
-	cases.a_repeated_join_is_not_signed_again().await
+	cases
+		.a_repeated_join_is_not_signed_again()
+		.await?;
+
+	cases.a_slim_answer_is_complete().await
 }
 
 /// Both routes judge each allow list alike.
@@ -404,6 +423,104 @@ async fn a_repeated_join_is_not_signed_again(&self) -> Result {
 	Ok(())
 }
 
+/// An answer without the members still authorises the join it returns.
+///
+/// The authorising user sent nothing the state holds, so only the join's own
+/// auth chain brings their membership. For a room without a name the state also
+/// holds the membership events of its joined and invited heroes.
+#[implement(Cases, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_slim_answer_is_complete(&self) -> Result {
+	let (unnamed, members) = self.slim_join(&json!({})).await?;
+
+	let heroes = members.map(|event_id| unnamed.state.contains_key(&event_id));
+
+	assert_eq!(heroes, [true; 2], "the joined, then the invited member of an unnamed room");
+
+	let (Slim { state, chain, join }, [granter_event, _]) = self
+		.slim_join(&json!({ "name": "Named" }))
+		.await?;
+
+	let twice: Vec<_> = state
+		.keys()
+		.filter(|event_id| chain.contains_key(*event_id))
+		.collect();
+
+	let missing: Vec<_> = [&state, &chain, &join]
+		.into_iter()
+		.flat_map(BTreeMap::values)
+		.flatten()
+		.filter(|cited| !state.contains_key(*cited) && !chain.contains_key(*cited))
+		.collect();
+
+	assert!(!state.contains_key(&granter_event), "a named room's members are not left out");
+	assert!(
+		missing.is_empty(),
+		"cited but not served: {missing:?} (granter {granter_event})"
+	);
+	assert!(twice.is_empty(), "served twice: {twice:?}");
+
+	Ok(())
+}
+
+/// Sends a join, asking for no members, to a new room where the granter is the
+/// authorising user.
+///
+/// The guest is invited there. What the answer serves comes back with the IDs of
+/// the granter's and the guest's memberships.
+#[implement(Cases, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn slim_join(&self, options: &Value) -> Result<(Slim, [OwnedEventId; 2])> {
+	let Self {
+		services,
+		granter_id,
+		member_id,
+		guest_id,
+		..
+	} = self;
+
+	let room_id = self.room(options, &self.condition()).await?;
+
+	self.owner
+		.admit(&room_id, &self.granter, granter_id)
+		.await?;
+
+	self.owner
+		.act_on(&room_id, "invite", guest_id)
+		.await?;
+
+	let room_version = services.state.get_room_version(&room_id).await?;
+	let (event_id, join) = self
+		.join_naming(&room_id, member_id, granter_id)
+		.await?;
+
+	let request = JoinRequest {
+		omit_members: true,
+		..JoinRequest::new(room_id.clone(), event_id, to_raw_value(&join)?)
+	};
+
+	let (status, answer) = send(services, self.base, request).await?;
+
+	assert_eq!(status, 200, "{answer}");
+
+	let answer: Value = serde_json::from_str(&answer)?;
+	let membership = async |user_id: &UserId| {
+		services
+			.state_accessor
+			.room_state_get_id(&room_id, &StateEventType::RoomMember, user_id.as_str())
+			.await
+	};
+
+	let members = [membership(granter_id).await?, membership(guest_id).await?];
+	let slim = Slim {
+		state: served(&answer["state"], &room_version)?,
+		chain: served(&answer["auth_chain"], &room_version)?,
+		join: served(&json!([answer["event"]]), &room_version)?,
+	};
+
+	Ok((slim, members))
+}
+
 /// Creates a private room under a restricted join rule with this allow list.
 ///
 /// The options join the `createRoom` body.
@@ -491,6 +608,20 @@ fn join_rule(rule: &str, allow: &Value) -> Value {
 		"state_key": "",
 		"content": { "join_rule": rule, "allow": allow },
 	})
+}
+
+fn served(events: &Value, room_version: &RoomVersionId) -> Result<Served> {
+	events
+		.as_array()
+		.ok_or_else(|| err!("the answer lacks a list of events: {events}"))?
+		.iter()
+		.map(|event| {
+			let object: CanonicalJsonObject = serde_json::from_value(event.clone())?;
+			let auth_events = serde_json::from_value(event["auth_events"].clone())?;
+
+			Ok((gen_event_id(&object, room_version)?, auth_events))
+		})
+		.collect()
 }
 
 fn errcode(body: &Value) -> String {
