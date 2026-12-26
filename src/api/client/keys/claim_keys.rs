@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use axum::extract::State;
 use futures::{StreamExt, future::join};
@@ -46,15 +46,17 @@ pub(crate) async fn claim_keys_route(
 	State(services): State<crate::State>,
 	body: RumaInline<claim_keys::v3::Request>,
 ) -> Result<claim_keys::v3::Response> {
-	claim_keys_helper(&services, &body.one_time_keys).await
+	claim_keys_helper(&services, &body.one_time_keys, body.timeout).await
 }
 
 /// Claims one-time keys for the requested users and devices.
 ///
-/// Local claims and federated claims are combined into one response.
+/// Local claims and federated claims are combined into one response. A timeout
+/// shortens the wait for each remote server.
 pub async fn claim_keys_helper(
 	services: &Services,
 	one_time_keys_input: &RequestClaims,
+	timeout: Option<Duration>,
 ) -> Result<claim_keys::v3::Response> {
 	let (local_users, remote_users): (Vec<_>, Vec<_>) = one_time_keys_input
 		.iter()
@@ -72,7 +74,7 @@ pub async fn claim_keys_helper(
 			});
 
 	let local = collect_local_one_time_keys(services, &local_users);
-	let federation = collect_federation_one_time_keys(services, server);
+	let federation = collect_federation_one_time_keys(services, server, timeout);
 
 	let (local, federation) = join(local, federation).await;
 	let merged = local.merge(federation);
@@ -123,6 +125,7 @@ async fn collect_local_one_time_keys(services: &Services, users: &[LocalClaim<'_
 async fn collect_federation_one_time_keys(
 	services: &Services,
 	server: ServerClaims<'_>,
+	timeout: Option<Duration>,
 ) -> Claims {
 	let requests = server
 		.into_iter()
@@ -139,7 +142,7 @@ async fn collect_federation_one_time_keys(
 
 			Ok(retain_origin_users(&server, response))
 		},
-		federation_opts(services),
+		federation_opts(services, timeout),
 	);
 
 	let (claims, faults) = outcomes

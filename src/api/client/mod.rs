@@ -196,7 +196,7 @@ pub(crate) use self::{
 pub use self::{
 	context::{ContextArgs, event_context},
 	directory::get_public_rooms_filtered_helper,
-	keys::{claim_keys_helper, get_keys_helper},
+	keys::{KeyQuery, claim_keys_helper, get_keys_helper},
 	message::{MessagesArgs, get_messages, with_membership},
 	notice::{notice_create_event, room_is_notice},
 	space::{HierarchyArgs, get_client_hierarchy},

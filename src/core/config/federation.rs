@@ -454,15 +454,14 @@ pub struct Transport {
 	#[serde(default = "default_timeout")]
 	pub timeout: u64,
 
-	/// Sets the timeout in seconds for client-initiated federation key
-	/// lookups.
+	/// Sets the longest time, in seconds, that a client's key lookup waits for
+	/// another server.
 	///
-	/// This covers `/keys/query` and `/keys/claim` against remote servers and
-	/// should be well below `federation.transport.timeout`, so an unresponsive
-	/// server does not outlast the requesting client's send deadline.
-	/// Exceeding this bound records a transient federation failure for the
-	/// remote server, making subsequent lookups back off instead of blocking
-	/// again.
+	/// This covers `/keys/query` and `/keys/claim`. A client may ask for a
+	/// shorter wait. Keep it well below `federation.transport.timeout`, so an
+	/// unresponsive server does not outlast the requesting client's send
+	/// deadline. A server that exceeds it is reported to the client as
+	/// unreachable, and nothing is recorded against it.
 	///
 	/// default: 8
 	/// legacy: federation_keys_timeout

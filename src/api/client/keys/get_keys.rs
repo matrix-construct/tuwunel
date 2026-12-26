@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+	collections::{BTreeMap, HashMap},
+	time::Duration,
+};
 
 use axum::extract::State;
 use futures::{
@@ -36,6 +39,26 @@ use tuwunel_service::{
 use super::{FailureMap, federation_failures, federation_opts};
 use crate::RumaInline;
 
+/// A query for the keys of any users.
+///
+/// One of our users asks, or another server.
+pub struct Query<'a, F> {
+	/// The local user asking, or none for another server.
+	pub sender_user: Option<&'a UserId>,
+
+	/// The devices asked about, all of a user's where the list is empty.
+	pub device_keys: &'a DeviceLists,
+
+	/// Whose signatures the answer includes beside each key owner's.
+	pub allowed_signatures: F,
+
+	/// Adds device names, which local users always see of each other.
+	pub include_display_names: bool,
+
+	/// Shortens the wait for each other server.
+	pub timeout: Option<Duration>,
+}
+
 #[derive(Default)]
 struct Keys {
 	device_keys: DeviceKeyMap,
@@ -65,32 +88,35 @@ pub(crate) async fn get_keys_route(
 ) -> Result<get_keys::v3::Response> {
 	let sender_user = body.sender_user();
 
-	get_keys_helper(
-		&services,
-		Some(sender_user),
-		&body.device_keys,
-		|u| u == sender_user,
-		true, // Always allow local users to see device names of other local users
-	)
-	.await
+	let query = Query {
+		sender_user: Some(sender_user),
+		device_keys: &body.device_keys,
+		allowed_signatures: |u: &UserId| u == sender_user,
+		include_display_names: true,
+		timeout: body.timeout,
+	};
+
+	get_keys_helper(&services, query).await
 }
 
 /// Queries device and cross-signing keys for the requested users.
 ///
-/// A user's own signatures on their keys are returned, and of anyone else's
-/// those the predicate accepts. A device's display name
-/// is left out unless the switch includes it.
+/// Local users' keys are read here, and those of others asked of their servers
+/// at the same time.
 pub async fn get_keys_helper<F>(
 	services: &Services,
-	sender_user: Option<&UserId>,
-	device_keys_input: &DeviceLists,
-	allowed_signatures: F,
-	include_display_names: bool,
+	Query {
+		sender_user,
+		device_keys,
+		allowed_signatures,
+		include_display_names,
+		timeout,
+	}: Query<'_, F>,
 ) -> Result<get_keys::v3::Response>
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	let (local_users, remote_users): (Vec<LocalDeviceUser<'_>>, Vec<_>) = device_keys_input
+	let (local_users, remote_users): (Vec<LocalDeviceUser<'_>>, Vec<_>) = device_keys
 		.iter()
 		.map(|(uid, dids)| (uid.as_ref(), dids))
 		.partition(|(user_id, _)| services.globals.user_is_local(user_id));
@@ -113,7 +139,7 @@ where
 		include_display_names,
 	);
 
-	let federation = collect_federation_keys(services, server, &allowed_signatures);
+	let federation = collect_federation_keys(services, server, &allowed_signatures, timeout);
 
 	let (local, federation) = join(local, federation).await;
 	Ok(local.merge(federation).into_response())
@@ -257,6 +283,7 @@ async fn collect_federation_keys<F>(
 	services: &Services,
 	server: ServerDevices<'_>,
 	allowed_signatures: &F,
+	timeout: Option<Duration>,
 ) -> Keys
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
@@ -274,7 +301,7 @@ where
 				.execute_keys(&server, request)
 				.await
 		},
-		federation_opts(services),
+		federation_opts(services, timeout),
 	)
 	.broad_then(async |outcome| {
 		process_federation_outcome(services, allowed_signatures, outcome).await
