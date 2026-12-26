@@ -109,6 +109,7 @@ futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 ipnet.workspace = true
+itertools.workspace = true
 log.workspace = true
 ruma.workspace = true
 rustls.workspace = true

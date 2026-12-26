@@ -19,11 +19,13 @@ use futures::{FutureExt, future::Map};
 use http::{
 	HeaderValue, Method, StatusCode,
 	header::{
-		self, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HeaderName, IF_MATCH, IF_NONE_MATCH,
+		self, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+		CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HeaderName, IF_MATCH, IF_NONE_MATCH,
 		RETRY_AFTER, X_FRAME_OPTIONS,
 	},
 };
 use ipnet::IpNet;
+use itertools::Itertools;
 #[cfg(feature = "sentry_telemetry")]
 use sentry_tower::NewSentryLayer;
 use tower::{
@@ -64,6 +66,16 @@ pub(crate) struct Handle<S, F> {
 	handler: F,
 	inner: S,
 }
+
+const ALLOWED_METHODS: [Method; 7] = [
+	Method::DELETE,
+	Method::GET,
+	Method::HEAD,
+	Method::OPTIONS,
+	Method::PATCH,
+	Method::POST,
+	Method::PUT,
+];
 
 const TUWUNEL_CSP: &[&str] = &[
 	"default-src 'none'",
@@ -106,6 +118,15 @@ pub(crate) fn build(services: &Arc<Services>) -> Result<(Router, Guard)> {
 				.on_request(DefaultOnRequest::new().level(Level::TRACE))
 				.on_response(DefaultOnResponse::new().level(Level::DEBUG)),
 		)
+		// These set headers, so they stay outside every layer that can answer.
+		.layer(SetResponseHeaderLayer::if_not_present(
+			header::X_CONTENT_TYPE_OPTIONS,
+			HeaderValue::from_static("nosniff"),
+		))
+		.layer(html_layer())
+		.layer(cors_layer(server))
+		.layer(allowed_layer(ACCESS_CONTROL_ALLOW_METHODS, &ALLOWED_METHODS)?)
+		.layer(allowed_layer(ACCESS_CONTROL_ALLOW_HEADERS, &allowed_headers())?)
 		.layer(HandleLayer {
 			services: Arc::clone(services),
 			handler: request::handle,
@@ -122,12 +143,6 @@ pub(crate) fn build(services: &Arc<Services>) -> Result<(Router, Guard)> {
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(server.config.http.request_timeout),
 		))
-		.layer(SetResponseHeaderLayer::if_not_present(
-			header::X_CONTENT_TYPE_OPTIONS,
-			HeaderValue::from_static("nosniff"),
-		))
-		.layer(html_layer())
-		.layer(cors_layer(server))
 		.layer(body_limit_layer(server))
 		.layer(CatchPanicLayer::custom(move |panic| catch_panic(panic, services_.clone())));
 
@@ -209,26 +224,6 @@ fn compression_layer(server: &Server) -> tower_http::compression::CompressionLay
 }
 
 fn cors_layer(server: &Server) -> CorsLayer {
-	const METHODS: [Method; 7] = [
-		Method::DELETE,
-		Method::GET,
-		Method::HEAD,
-		Method::OPTIONS,
-		Method::PATCH,
-		Method::POST,
-		Method::PUT,
-	];
-
-	let headers: [HeaderName; 7] = [
-		header::ACCEPT,
-		header::AUTHORIZATION,
-		CONTENT_TYPE,
-		IF_MATCH,
-		IF_NONE_MATCH,
-		header::ORIGIN,
-		HeaderName::from_static("x-requested-with"),
-	];
-
 	let allow_origin_list = server
 		.config
 		.http
@@ -251,10 +246,35 @@ fn cors_layer(server: &Server) -> CorsLayer {
 
 	CorsLayer::new()
 		.max_age(Duration::from_hours(24))
-		.allow_methods(METHODS)
-		.allow_headers(headers)
+		.allow_methods(ALLOWED_METHODS)
+		.allow_headers(allowed_headers())
 		.expose_headers([ETAG, RETRY_AFTER])
 		.allow_origin(allow_origin)
+}
+
+/// Sets one CORS list on every answer, joined as the CORS layer joins it.
+///
+/// That layer sends its lists on a preflight alone, which it answers itself,
+/// while the specification recommends them on every answer.
+fn allowed_layer<Name: AsRef<str>>(
+	header: HeaderName,
+	allowed: &[Name],
+) -> Result<SetResponseHeaderLayer<HeaderValue>> {
+	let allowed = allowed.iter().map(AsRef::as_ref).join(",");
+
+	Ok(SetResponseHeaderLayer::overriding(header, allowed.try_into()?))
+}
+
+fn allowed_headers() -> [HeaderName; 7] {
+	[
+		header::ACCEPT,
+		header::AUTHORIZATION,
+		CONTENT_TYPE,
+		IF_MATCH,
+		IF_NONE_MATCH,
+		header::ORIGIN,
+		HeaderName::from_static("x-requested-with"),
+	]
 }
 
 fn body_limit_layer(server: &Server) -> DefaultBodyLimit {

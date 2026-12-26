@@ -5705,6 +5705,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ipnet",
+ "itertools 0.15.0",
  "log",
  "ruma",
  "rustls",

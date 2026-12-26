@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
+use std::{future::pending, net::TcpListener};
 
 use axum::{
 	Router,
@@ -74,6 +74,18 @@ const STAND_IN_HEADERS: [(&str, &str); 8] = [
 	("x-hop", "1"),
 ];
 
+/// The CORS headers of an answer, each sent once.
+///
+/// The preflight's own `access-control-max-age` is the only other one.
+const CORS_HEADERS: [&str; 4] = [
+	"access-control-allow-origin",
+	"access-control-allow-methods",
+	"access-control-allow-headers",
+	"access-control-expose-headers",
+];
+
+const ORIGIN: &str = "https://client.invalid";
+
 struct Seen {
 	method: Method,
 	uri: String,
@@ -90,7 +102,31 @@ struct Seen {
 /// Unclaimed paths stay a plain 404 before authentication, and a claimed path
 /// without a token is 401, which Element Call reads as support.
 #[test]
-fn claimed_paths_reach_the_appservice() -> Result { boot("appservice-proxy", [], exercise) }
+fn claimed_paths_reach_the_appservice() -> Result {
+	boot("appservice-proxy", ["logging.global_default=false"], exercise)
+}
+
+/// An answer the server makes without a handler is a Matrix error with CORS
+/// headers.
+///
+/// A web client can then read why a request failed when it named no endpoint.
+/// The stand-in here never answers, so a preflight that reached it would hang.
+#[test]
+fn errors_made_outside_a_handler_reach_a_browser() -> Result {
+	let options = ["logging.global_default=false"];
+
+	boot("appservice-proxy-errors", options, async |services, base| {
+		register(services, "proxy_user", USER_TOKEN).await?;
+
+		let (listener, origin) = loopback()?;
+		let app = Router::new().fallback(pending::<StatusCode>);
+		let _stand_in = serve(services, listener, app)?;
+
+		register_appservice(services, "lk", AS_TOKEN, "rtc/livekit", &origin).await?;
+
+		ordinary_answers(services, base).await
+	})
+}
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
@@ -378,6 +414,88 @@ async fn federation_requests(
 	Ok(())
 }
 
+/// Every answer carries the CORS headers a preflight names, each once.
+///
+/// A preflight reaches no handler, on a path with an endpoint or without one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn ordinary_answers(services: &Services, base: &str) -> Result {
+	let versions = format!("{base}/_matrix/client/versions");
+	let unknown = format!("{base}/_matrix/client/v3/no_such_endpoint");
+	let create_room = format!("{base}/_matrix/client/v3/createRoom");
+	let hanging = format!("{base}{GET_TOKEN}");
+
+	let supported = send(services, Method::GET, &versions, None).await?;
+	let missing = send(services, Method::GET, &unknown, None).await?;
+	let wrong_method = send(services, Method::DELETE, &create_room, Some(USER_TOKEN)).await?;
+
+	for url in [&versions, &unknown, &create_room, &hanging] {
+		let preflight = preflight(services, url).await?;
+		let headers = preflight.headers();
+
+		assert_permitted(&preflight);
+
+		for name in ["access-control-allow-methods", "access-control-allow-headers"] {
+			assert_eq!(headers.get_all(name).iter().count(), 1, "{url}: {name}");
+			assert_eq!(
+				header(headers, name),
+				header(supported.headers(), name),
+				"{url}: {name} differs from an ordinary answer's"
+			);
+		}
+
+		assert!(preflight.bytes().await?.is_empty(), "{url}: a preflight has a body");
+	}
+
+	assert_eq!(supported.status(), StatusCode::OK);
+	assert_cors(&supported);
+	assert_cors(&missing);
+	assert_cors(&wrong_method);
+	assert_eq!(refusal(missing).await?, (404, "M_UNRECOGNIZED".into()));
+	assert_eq!(refusal(wrong_method).await?, (405, "M_UNRECOGNIZED".into()));
+
+	Ok(())
+}
+
+/// Asks what a browser asks before a request that carries a token.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn preflight(services: &Services, url: &str) -> Result<Response> {
+	let response = services
+		.client
+		.clients
+		.default
+		.request(Method::OPTIONS, url)
+		.header("origin", ORIGIN)
+		.header("access-control-request-method", "POST")
+		.header("access-control-request-headers", "authorization,content-type")
+		.send()
+		.await?;
+
+	Ok(response)
+}
+
+/// Asserts that a browser goes on to send the request it asked about.
+fn assert_permitted(preflight: &Response) {
+	let url = preflight.url();
+	let headers = preflight.headers();
+	let permits = |name: &str, item: &str| {
+		header(headers, name).is_some_and(|list| list.split(',').any(|listed| listed == item))
+	};
+
+	assert_eq!(preflight.status(), StatusCode::OK, "{url}");
+	assert!(permits("access-control-allow-origin", "*"), "{url}: {headers:?}");
+	assert!(permits("access-control-allow-methods", "POST"), "{url}: {headers:?}");
+	assert!(permits("access-control-allow-headers", "authorization"), "{url}: {headers:?}");
+	assert!(permits("access-control-allow-headers", "content-type"), "{url}: {headers:?}");
+}
+
+fn assert_cors(response: &Response) {
+	for name in CORS_HEADERS {
+		let sent = response.headers().get_all(name).iter().count();
+
+		assert_eq!(sent, 1, "{} sent {name} {sent} times", response.status());
+	}
+}
+
 /// Records the request and answers with [`STAND_IN_HEADERS`].
 ///
 /// A path ending in `teapot` answers 418, so a refusal's status can be seen
@@ -455,6 +573,7 @@ async fn send(
 		.clients
 		.default
 		.request(method, url)
+		.header("origin", ORIGIN)
 		.header("content-type", "application/json")
 		.body(CLIENT_BODY);
 
@@ -550,6 +669,8 @@ async fn exchange(mut stream: TcpStream, request: &str) -> Result<String> {
 async fn refusal(response: Response) -> Result<(u16, String)> {
 	let status = response.status().as_u16();
 	let body: Value = response.json().await?;
+
+	field(&body, "error")?;
 
 	Ok((status, field(&body, "errcode")?.to_owned()))
 }
