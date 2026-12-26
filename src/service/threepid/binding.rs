@@ -7,6 +7,7 @@
 use futures::{Stream, StreamExt};
 use ruma::{
 	MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
+	api::client::uiaa::UserIdentifier,
 	thirdparty::{Medium, ThirdPartyIdentifier, ThirdPartyIdentifierInit},
 };
 use tuwunel_core::{Result, implement, result::NotFound, utils::stream::TryIgnore};
@@ -183,6 +184,36 @@ pub async fn address_bound_to(&self, user_id: &UserId, address: &str) -> Result<
 	self.user_id_for_email(&email_canon)
 		.await
 		.map(|bound| bound.is_some_and(|bound| bound == user_id))
+}
+
+/// Returns the user a third-party identifier stands for.
+///
+/// Only email addresses are bound here. One that does not canonicalize, a phone
+/// number and an identifier of any other kind name nobody. Storage and decoding
+/// failures from the lookup are propagated.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn user_id_for_identifier(
+	&self,
+	identifier: &UserIdentifier,
+) -> Result<Option<OwnedUserId>> {
+	let Some(email_canon) = identifier
+		.as_third_party_id()
+		.filter(|(medium, _)| **medium == Medium::Email)
+		.and_then(|(_, address)| canonicalize_email(address).ok())
+	else {
+		return Ok(None);
+	};
+
+	self.user_id_for_email(&email_canon).await
+}
+
+/// Whether an identifier names a user by an address and not by a user ID.
+///
+/// A phone number does too, though no account is found by one.
+#[must_use]
+pub fn is_third_party(identifier: &UserIdentifier) -> bool {
+	matches!(identifier.identifier_type(), "m.id.thirdparty" | "m.id.phone")
 }
 
 /// Returns the user bound to a canonical email address.

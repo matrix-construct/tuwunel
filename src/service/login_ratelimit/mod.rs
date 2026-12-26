@@ -186,7 +186,18 @@ impl Axis {
 /// prevent simultaneous guesses from sharing the last failure token.
 #[implement(Service)]
 pub fn reserve_login_attempt(&self, user_id: &UserId, address: IpAddr) -> Result<Reservation> {
-	self.reserve_attempt(user_id, address, Scope::Login)
+	self.reserve_attempt(user_id.as_str(), address, Scope::Login)
+}
+
+/// Counts a login attempt under a name that stands for no account.
+///
+/// An unknown name uses up the same allowance as a wrong password for an unknown
+/// user ID, so the limits do not tell the two apart. Names without a canonical
+/// form are passed as empty and share one allowance.
+#[implement(Service)]
+pub fn count_unknown_login(&self, name: &str, address: IpAddr) -> Result {
+	self.reserve_attempt(name, address, Scope::Login)
+		.map(drop)
 }
 
 /// Reserve a password reauthentication attempt independently of public login.
@@ -194,19 +205,14 @@ pub fn reserve_login_attempt(&self, user_id: &UserId, address: IpAddr) -> Result
 /// Both the address and failed-attempt budgets are separate from sign-in budgets.
 #[implement(Service)]
 pub fn reserve_uiaa_attempt(&self, user_id: &UserId, address: IpAddr) -> Result<Reservation> {
-	self.reserve_attempt(user_id, address, Scope::Uiaa)
+	self.reserve_attempt(user_id.as_str(), address, Scope::Uiaa)
 }
 
 #[implement(Service)]
-fn reserve_attempt(
-	&self,
-	user_id: &UserId,
-	address: IpAddr,
-	scope: Scope,
-) -> Result<Reservation> {
+fn reserve_attempt(&self, name: &str, address: IpAddr, scope: Scope) -> Result<Reservation> {
 	reserve_at(
 		self.attempts(scope),
-		(user_id, address),
+		(name, address),
 		(self.failed_limit(), self.address_limit(address)),
 		scope,
 		Instant::now(),
@@ -297,7 +303,7 @@ fn address_limit(&self, address: IpAddr) -> Limit {
 
 fn reserve_at(
 	attempts: &Attempts,
-	(user_id, address): (&UserId, IpAddr),
+	(name, address): (impl AsRef<str>, IpAddr),
 	(failed, limit): (Limit, Limit),
 	scope: Scope,
 	now: Instant,
@@ -306,7 +312,7 @@ fn reserve_at(
 
 	debit_at(&attempts.address, &address, limit, Axis::Address, now, RATELIMIT_MAP_CAP)?;
 
-	let key = (account_key(user_id), address);
+	let key = (account_key(name), address);
 	let hold = debit_at(&attempts.failed, &key, failed, Axis::Failed, now, RATELIMIT_MAP_CAP)?;
 
 	Ok(Reservation { key, hold, scope })
@@ -327,8 +333,8 @@ pub(crate) fn address_key(address: IpAddr) -> IpAddr {
 	}
 }
 
-fn account_key(user_id: &UserId) -> AccountKey {
-	let account = user_id.as_str();
+fn account_key(name: impl AsRef<str>) -> AccountKey {
+	let account = name.as_ref();
 
 	if account.is_ascii() {
 		account

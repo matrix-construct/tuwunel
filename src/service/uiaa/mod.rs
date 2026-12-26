@@ -10,8 +10,8 @@ use ruma::{
 	CanonicalJsonValue, DeviceId, OwnedDeviceId, OwnedUserId, UserId,
 	api::{
 		client::uiaa::{
-			AuthData, AuthType, EmailIdentity, Password, ThirdpartyIdCredentials, UiaaInfo,
-			UserIdentifier,
+			AuthData, AuthType, EmailIdentity, MatrixUserIdentifier, Password,
+			ThirdpartyIdCredentials, UiaaInfo, UserIdentifier,
 		},
 		error::{ErrorKind, StandardErrorBody},
 	},
@@ -23,7 +23,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Deserialized, Json, Map};
 
-use crate::users::is_password_hash;
+use crate::{threepid::is_third_party, users::is_password_hash};
 
 pub struct Service {
 	userdevicesessionid_uiaarequest: Mutex<Requests>,
@@ -421,7 +421,8 @@ async fn authenticate_email_identity(
 
 /// Whether the password is that of `user_id`, the user the access token names.
 ///
-/// Another user's name is refused before an attempt is counted.
+/// A name that stands for nobody is refused as another user's is, before an
+/// attempt is counted.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn verify_password(
@@ -432,16 +433,29 @@ async fn verify_password(
 ) -> Result<bool> {
 	let Password { identifier, password, user, .. } = password;
 
-	let username = extract!(identifier, x in Some(UserIdentifier::Matrix(ruma::api::client::uiaa::MatrixUserIdentifier { user: x, .. })))
-		.or_else(|| cfg!(feature = "element_hacks").and(user.as_ref()))
-		.ok_or(err!(Request(Unrecognized("Identifier type not recognized."))))?;
+	// A phone number finds nobody, so a user name sent beside it still counts.
+	let legacy = cfg!(feature = "element_hacks").and(user.as_ref());
+	let named = match identifier {
+		| Some(id)
+			if is_third_party(id)
+				&& (legacy.is_none() || matches!(id, UserIdentifier::Email(_))) =>
+			self.services
+				.threepid
+				.user_id_for_identifier(id)
+				.await?,
 
-	let user_id_from_username =
-		UserId::parse_with_server_name(username.clone(), self.services.globals.server_name())
-			.map_err(|_| err!(Request(InvalidParam("User ID is invalid."))))?;
+		| _ => {
+			let username = extract!(identifier, x in Some(UserIdentifier::Matrix(MatrixUserIdentifier { user: x, .. })))
+				.or(legacy)
+				.ok_or(err!(Request(Unrecognized("Identifier type not recognized."))))?;
 
-	// Check if the access token being used matches the credentials used for UIAA
-	if user_id.localpart() != user_id_from_username.localpart() {
+			UserId::parse_with_server_name(username.as_str(), self.services.globals.server_name())
+				.map(Some)
+				.map_err(|_| err!(Request(InvalidParam("User ID is invalid."))))?
+		},
+	};
+
+	if named.is_none_or(|named| named.localpart() != user_id.localpart()) {
 		return Err!(Request(Forbidden("User ID and access token mismatch.")));
 	}
 

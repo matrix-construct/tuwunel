@@ -29,9 +29,9 @@ use tuwunel_database::{Database, Map};
 /// Public helpers and result types exposed by the threepid service.
 ///
 /// Email canonicalization produces storage keys, while pending outcomes tell
-/// callers whether a verification message must be sent.
-/// Both APIs preserve the service's canonical addressing rules.
-pub use self::{canonical::canonicalize_email, pending::PendingOutcome};
+/// callers whether a verification message must be sent. [`is_third_party`]
+/// tells an address or a phone number from a user ID.
+pub use self::{binding::is_third_party, canonical::canonicalize_email, pending::PendingOutcome};
 
 /// Token-bucket table keyed on a throttle axis: last-refill instant and
 /// remaining tokens per key.

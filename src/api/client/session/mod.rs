@@ -166,7 +166,7 @@ pub(crate) async fn login_route(
 				.rate_limit_ip
 				.map_err(|message| err!("{message}"))?;
 
-			password_handle_login(&services, &body, info, client)
+			password_handle_login(&services, info, client)
 				.await?
 				.into()
 		},

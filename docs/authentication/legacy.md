@@ -75,8 +75,9 @@ confirmation link through your own SMTP relay, the mail server that delivers
 outgoing messages for you. No external identity server is involved, and each
 verified address belongs to one local account. Email is the only supported
 medium, so phone numbers cannot be verified. Tuwunel uses verification to add
-an address to an account and to reset a forgotten password. You can also
-[require email at registration](#requiring-email-at-registration).
+an address to an account and to reset a forgotten password. Users can also sign
+in with a verified address in place of their user name, if their app offers it.
+You can also [require email at registration](#requiring-email-at-registration).
 
 Add your SMTP relay and sender mailbox to your configuration file. Also set
 `well_known.client` to an address your users can open in a browser, because the
@@ -226,6 +227,10 @@ the correct password.
 Separate budgets for each address stop guesses from one address from using up
 an account's allowance at another. It also means guesses spread over many
 addresses have separate `failed` budgets.
+
+A sign-in by email address counts against the account the address belongs to. An
+address that belongs to nobody gets the same answers and limits as an unknown
+user name.
 
 The public `/login` endpoint and the built-in OIDC login page share the
 `failed` and `address` budgets. Password re-entry for sensitive actions (UIAA)
