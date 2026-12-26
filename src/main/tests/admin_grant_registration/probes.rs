@@ -208,6 +208,17 @@ async fn uiaa(services: &Services, base: &str) -> Result {
 
 	let client = Client::new();
 	let url = format!("{base}/_matrix/client/v3/register");
+
+	for (name, status) in [("ghost", StatusCode::BAD_REQUEST), ("fresh", StatusCode::OK)] {
+		let available = client
+			.get(format!("{url}/available"))
+			.query(&[("username", name)]);
+
+		let response: Value = send(available, status).await?.json().await?;
+
+		assert_eq!(response["errcode"] == "M_USER_IN_USE", name == "ghost", "{response}");
+	}
+
 	let body = json!({"username": "ghost", "password": PASSWORD});
 	let response = post_json(&client, &url, &body, StatusCode::BAD_REQUEST).await?;
 

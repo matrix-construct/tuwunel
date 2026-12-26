@@ -273,7 +273,7 @@ async fn resolve_registration_user_id(
 		.is_match(proposed_user_id.localpart())
 		&& !emergency_mode_enabled
 	{
-		return Err!(Request(Forbidden("Username is forbidden")));
+		return Err!(Request(InvalidUsername("Username is forbidden")));
 	}
 
 	if services.users.exists(&proposed_user_id).await {

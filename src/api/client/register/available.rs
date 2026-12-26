@@ -17,6 +17,7 @@ use crate::{ClientIp, RumaInline, utils::check_registration_open};
 /// - The user id is not historical
 /// - The server name of the user id matches this server
 /// - No user or appservice on this server already claimed this username
+/// - Registration would accept the username
 ///
 /// Note: This will not reserve the username, so the username might become
 /// invalid when trying to register
@@ -72,13 +73,15 @@ pub(crate) async fn get_register_available_route(
 		.forbidden_usernames
 		.is_match(user_id.localpart())
 	{
-		return Err!(Request(Forbidden("Username is forbidden")));
+		return Err!(Request(InvalidUsername("Username is forbidden")));
 	}
 
 	// Check if username is creative enough
 	if services.users.exists(&user_id).await {
 		return Err!(Request(UserInUse("User ID is not available.")));
 	}
+
+	services.users.check_creation(&user_id).await?;
 
 	if let Some(info) = appservice_info
 		&& !info.is_user_match(&user_id)

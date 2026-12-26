@@ -141,7 +141,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 /// authentication as it does for any free name.
 async fn forbidden_however_spelled(services: &Services, base: &str) -> Result {
 	let full = format!("@forbidden:{}", services.globals.server_name());
-	let expected = refusal(403, "M_FORBIDDEN", "Username is forbidden");
+	let expected = refusal(400, "M_INVALID_USERNAME", "Username is forbidden");
 
 	for name in ["forbidden", "Forbidden", &full] {
 		assert_eq!(
