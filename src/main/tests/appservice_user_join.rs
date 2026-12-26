@@ -29,6 +29,8 @@ mod appservice;
 mod available;
 mod client;
 mod fixture;
+#[path = "appservice_user_join/login.rs"]
+mod login;
 
 #[path = "client/answered.rs"]
 mod answered;
@@ -43,7 +45,7 @@ const OWNER_TOKEN: &str = "appservice-user-join-owner-token";
 const GUEST_TOKEN: &str = "appservice-user-join-guest-token";
 const BRIDGE_TOKEN: &str = "appservice-user-join-bridge-token";
 
-// Both tests boot at once, so each caps its workers under the shared thread limit.
+// The tests boot at once, so each caps its workers under the shared thread limit.
 const POOL_CAP: &str = "database.pool.max_workers=64";
 
 const BRIDGE: Bridge<'static> = Bridge {

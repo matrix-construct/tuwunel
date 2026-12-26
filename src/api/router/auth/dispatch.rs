@@ -18,11 +18,12 @@ use ruma::{
 				get_profile::v3::Request as GetProfileRequest,
 				get_profile_field::v3::Request as GetProfileFieldRequest,
 			},
+			session::login::v3::Request as LoginRequest,
 		},
 		federation::authentication::ServerSignatures,
 	},
 };
-use tuwunel_core::{Err, Error, Result};
+use tuwunel_core::{Err, Error, Result, is_equal_to};
 use tuwunel_service::Services;
 
 use super::{Auth, Request, Token, appservice::auth_appservice, server::auth_server};
@@ -228,26 +229,43 @@ impl AuthDispatch for AppserviceTokenOptional {
 	async fn dispatch(
 		_services: &Services,
 		_request: &mut Request,
-		_json_body: Option<&CanonicalJsonValue>,
+		json_body: Option<&CanonicalJsonValue>,
 		token: Token,
-		_route: TypeId,
+		route: TypeId,
 	) -> Result<Auth> {
+		let is_login = route == TypeId::of::<LoginRequest>();
+
 		match token {
+			| Token::Appservice(info) => Ok(Auth {
+				appservice_info: Some(*info),
+				..Auth::default()
+			}),
+			| _ if is_login && !is_appservice_login(json_body) => Ok(Auth::default()),
 			| Token::Invalid => unknown_token(),
 			| Token::Expired => expired_token(),
+			| Token::User(_) if is_login => unknown_token(),
 			| Token::User(user) => Ok(Auth {
 				sender_user: Some(user.0),
 				sender_device: Some(user.1),
 				_expires_at: user.2,
 				..Auth::default()
 			}),
-			| Token::Appservice(info) => Ok(Auth {
-				appservice_info: Some(*info),
-				..Auth::default()
-			}),
 			| Token::None => Ok(Auth::default()),
 		}
 	}
+}
+
+/// Whether a login is an appservice's own, the one kind that reads the request's
+/// token.
+///
+/// A client that signs a user in again may still send the token of the ended
+/// session, which must not stop it.
+fn is_appservice_login(json_body: Option<&CanonicalJsonValue>) -> bool {
+	json_body
+		.and_then(CanonicalJsonValue::as_object)
+		.and_then(|body| body.get("type"))
+		.and_then(CanonicalJsonValue::as_str)
+		.is_some_and(is_equal_to!("m.login.application_service"))
 }
 
 impl AuthDispatch for ServerSignatures {
