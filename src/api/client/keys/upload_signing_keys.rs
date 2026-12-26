@@ -260,7 +260,7 @@ async fn check_for_new_keys(
 	if let Some(new_self_signing) = self_signing_key {
 		let fetched = services
 			.users
-			.get_self_signing_key(None, user_id, &|_| true)
+			.get_self_signing_key(user_id, &|_| true)
 			.await;
 
 		if fetched.is_missing() {
@@ -293,7 +293,7 @@ async fn master_key_matches(
 	let (new_row_key, new_value) = parse_master_key(user_id, new_master_key)?;
 	let existing = services
 		.users
-		.get_master_key(None, user_id, &|_| true)
+		.get_master_key(user_id, &|_| true)
 		.await;
 
 	if existing.is_missing() {

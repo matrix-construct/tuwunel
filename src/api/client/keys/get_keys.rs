@@ -31,7 +31,7 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	federation::feds::{Outcome, OutcomeExt, fanout_with},
-	users::parse_master_key,
+	users::{parse_master_key, visible_signatures},
 };
 
 use super::{FailureMap, federation_failures, federation_opts};
@@ -78,7 +78,8 @@ pub(crate) async fn get_keys_route(
 
 /// Queries device and cross-signing keys for the requested users.
 ///
-/// The signature predicate filters returned signatures. A device's display name
+/// A user's own signatures on their keys are returned, and of anyone else's
+/// those the predicate accepts. A device's display name
 /// is left out unless the switch includes it.
 pub async fn get_keys_helper<F>(
 	services: &Services,
@@ -113,7 +114,7 @@ where
 		include_display_names,
 	);
 
-	let federation = collect_federation_keys(services, server, sender_user, &allowed_signatures);
+	let federation = collect_federation_keys(services, server, &allowed_signatures);
 
 	let (local, federation) = join(local, federation).await;
 	Ok(local.merge(federation).into_response())
@@ -164,12 +165,12 @@ where
 
 	let master_key = services
 		.users
-		.get_master_key(sender_user, user_id, allowed_signatures)
+		.get_master_key(user_id, allowed_signatures)
 		.ok();
 
 	let self_signing_key = services
 		.users
-		.get_self_signing_key(sender_user, user_id, allowed_signatures)
+		.get_self_signing_key(user_id, allowed_signatures)
 		.ok();
 
 	let user_signing_key = (Some(user_id) == sender_user)
@@ -256,7 +257,6 @@ async fn get_local_device_keys(
 async fn collect_federation_keys<F>(
 	services: &Services,
 	server: ServerDevices<'_>,
-	sender_user: Option<&UserId>,
 	allowed_signatures: &F,
 ) -> Keys
 where
@@ -278,7 +278,7 @@ where
 		federation_opts(services),
 	)
 	.broad_then(async |outcome| {
-		process_federation_outcome(services, sender_user, allowed_signatures, outcome).await
+		process_federation_outcome(services, allowed_signatures, outcome).await
 	});
 
 	let (keys, faults) = outcomes.merge(Keys::default(), Keys::merge).await;
@@ -291,7 +291,6 @@ where
 
 async fn process_federation_outcome<F>(
 	services: &Services,
-	sender_user: Option<&UserId>,
 	allowed_signatures: &F,
 	outcome: Outcome<FederationResponse>,
 ) -> Outcome<Keys>
@@ -303,9 +302,7 @@ where
 		| Err(fault) => Err(fault),
 		| Ok(response) => {
 			let response = retain_origin_users(&origin, response);
-			let keys =
-				process_federation_response(services, sender_user, allowed_signatures, response)
-					.await;
+			let keys = process_federation_response(services, allowed_signatures, response).await;
 
 			Ok(keys)
 		},
@@ -339,7 +336,6 @@ fn retain_origin_users(
 
 async fn process_federation_response<F>(
 	services: &Services,
-	sender_user: Option<&UserId>,
 	allowed_signatures: &F,
 	response: FederationResponse,
 ) -> Keys
@@ -356,7 +352,7 @@ where
 		.into_iter()
 		.stream()
 		.broad_filter_map(async |(user, master_key)| {
-			merge_remote_master_key(services, sender_user, allowed_signatures, &user, master_key)
+			merge_remote_master_key(services, allowed_signatures, &user, master_key)
 				.await
 				.inspect_err(|e| debug_warn!(?user, "skipping master key from federation: {e}"))
 				.map(|raw| (user, raw))
@@ -364,6 +360,21 @@ where
 		})
 		.collect()
 		.await;
+
+	let self_signing_keys = retain_visible(self_signing_keys, |user, key| {
+		visible_signatures(key, user, allowed_signatures).ok()
+	});
+
+	let device_keys = device_keys
+		.into_iter()
+		.map(|(user, devices)| {
+			let devices = retain_visible(devices, |_, key| {
+				visible_signatures(key, &user, allowed_signatures).ok()
+			});
+
+			(user, devices)
+		})
+		.collect();
 
 	Keys {
 		device_keys,
@@ -374,14 +385,30 @@ where
 	}
 }
 
+fn retain_visible<Id, T, Visible>(
+	mut keys: BTreeMap<Id, Raw<T>>,
+	visible: Visible,
+) -> BTreeMap<Id, Raw<T>>
+where
+	Id: Ord,
+	Visible: Fn(&Id, &Raw<T>) -> Option<Raw<T>>,
+{
+	keys.retain(|id, key| {
+		visible(id, key)
+			.map(|visible| *key = visible)
+			.is_some()
+	});
+
+	keys
+}
+
 /// Merges our cached signatures onto a remote-supplied master key.
 ///
-/// The returned copy carries only the cached signatures the requester may see,
-/// while the stored copy carries every signature of our cached key. A failed
-/// store is logged and leaves the returned copy as it is.
+/// The requester sees only the signatures they may, from either server. The
+/// stored copy keeps every signature of our cached key. A failed store is
+/// logged and leaves the returned copy as it is.
 async fn merge_remote_master_key<F>(
 	services: &Services,
-	sender_user: Option<&UserId>,
 	allowed_signatures: &F,
 	user: &UserId,
 	master_key_raw: Raw<CrossSigningKey>,
@@ -389,14 +416,11 @@ async fn merge_remote_master_key<F>(
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	let (row_key, master_key) = parse_master_key(user, &master_key_raw)?;
-	let our_raw = services
+	let (row_key, _) = parse_master_key(user, &master_key_raw)?;
+	let ours = services
 		.users
-		.get_key(&row_key, sender_user, user, allowed_signatures)
+		.get_key(&row_key, user, allowed_signatures)
 		.await;
-
-	let master_key = merge_signatures(user, master_key, our_raw);
-	let raw = json::to_raw(&master_key)?;
 
 	services
 		.users
@@ -405,7 +429,10 @@ where
 		.inspect_err(|error| warn!(%user, %error, "Not storing a master key from federation."))
 		.ok();
 
-	Ok(raw)
+	let visible = visible_signatures(&master_key_raw, user, allowed_signatures)?;
+	let (_, visible) = parse_master_key(user, &visible)?;
+
+	json::to_raw(merge_signatures(user, visible, ours))
 }
 
 fn merge_signatures(

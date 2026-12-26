@@ -58,12 +58,12 @@ pub(crate) async fn get_devices_route(
 
 	let master_key = services
 		.users
-		.get_master_key(None, user_id, &allowed_signatures)
+		.get_master_key(user_id, &allowed_signatures)
 		.ok();
 
 	let self_signing_key = services
 		.users
-		.get_self_signing_key(None, user_id, &allowed_signatures)
+		.get_self_signing_key(user_id, &allowed_signatures)
 		.ok();
 
 	let devices = services

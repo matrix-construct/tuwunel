@@ -205,12 +205,12 @@ async fn upload(services: &Services, url: &str, token: &str, body: &Value) -> Re
 async fn assert_keys(services: &Services, user: &UserId, expected: &Value) -> Result {
 	let primary = services
 		.users
-		.get_master_key(Some(user), user, &|_| true)
+		.get_master_key(user, &|_| true)
 		.await?;
 
 	let own = services
 		.users
-		.get_self_signing_key(Some(user), user, &|_| true)
+		.get_self_signing_key(user, &|_| true)
 		.await?;
 
 	let others = services.users.get_user_signing_key(user).await?;

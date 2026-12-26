@@ -65,7 +65,7 @@ pub use self::{
 	dehydrated_device::DehydratedDevice,
 	device::NewDevice,
 	invite_filter::InviteFilter,
-	keys::{DeviceListChange, DeviceListRecord, parse_master_key},
+	keys::{DeviceListChange, DeviceListRecord, parse_master_key, visible_signatures},
 	password::lowercase_localpart,
 	register::Register,
 	server_user::SERVER_USER_KEY,

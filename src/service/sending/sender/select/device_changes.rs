@@ -242,10 +242,10 @@ async fn signing_key_edu(&self, user_id: &UserId, server_name: &ServerName) -> O
 	let (master_key, self_signing_key) = join(
 		self.services
 			.users
-			.get_master_key(None, user_id, &allowed),
+			.get_master_key(user_id, &allowed),
 		self.services
 			.users
-			.get_self_signing_key(None, user_id, &allowed),
+			.get_self_signing_key(user_id, &allowed),
 	)
 	.await;
 

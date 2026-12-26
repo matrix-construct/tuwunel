@@ -329,7 +329,7 @@ async fn dangling_signing_key_pointer_is_not_absent() -> Result {
 	let user_id = user_id!("@signing:localhost");
 	let row = serialize_key((user_id, "MISSING"))?;
 	let all = |_: &UserId| true;
-	let absent = users.get_master_key(None, user_id, &all).await;
+	let absent = users.get_master_key(user_id, &all).await;
 
 	assert!(absent.is_err_and(|error| error.is_missing()), "no pointer is absent");
 
@@ -337,11 +337,9 @@ async fn dangling_signing_key_pointer_is_not_absent() -> Result {
 		db[pointers].insert(user_id, &row);
 	}
 
-	let root = users.get_master_key(None, user_id, &all).await;
+	let root = users.get_master_key(user_id, &all).await;
 	let user_signing = users.get_user_signing_key(user_id).await;
-	let self_signing = users
-		.get_self_signing_key(None, user_id, &all)
-		.await;
+	let self_signing = users.get_self_signing_key(user_id, &all).await;
 
 	for (key, usage) in [(root, "root"), (self_signing, "self"), (user_signing, "user")] {
 		assert!(key.is_err_and(|error| !error.is_missing()), "{usage} pointer is damage");

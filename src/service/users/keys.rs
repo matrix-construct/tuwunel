@@ -1,6 +1,6 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	mem,
+	mem::take,
 	sync::Arc,
 };
 
@@ -1568,31 +1568,27 @@ pub async fn get_device_keys<'a>(
 /// Reads the cross-signing key stored at one row of the key table.
 ///
 /// `row_key` is the serialized user ID and public key naming the row, the form
-/// the user's pointer rows store, never a key ID. The sender sees every
-/// signature on their own key; anyone else sees only the owner's and those
-/// `allowed_signatures` accepts.
+/// the user's pointer rows store, never a key ID. The key comes back with its
+/// owner's signatures and those `allowed_signatures` accepts, whoever asks, so
+/// not even the owner learns of the others.
 #[implement(super::Service)]
 pub async fn get_key<F>(
 	&self,
 	row_key: &[u8],
-	sender_user: Option<&UserId>,
 	user_id: &UserId,
 	allowed_signatures: &F,
 ) -> Result<Raw<CrossSigningKey>>
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	let key: serde_json::Value = self
+	let key: Raw<CrossSigningKey> = self
 		.db
 		.keyid_key
 		.get(row_key)
 		.await
 		.deserialized()?;
 
-	let cleaned = clean_signatures(key, sender_user, user_id, allowed_signatures)?;
-	let raw_value = serde_json::value::to_raw_value(&cleaned)?;
-
-	Ok(Raw::from_json(raw_value))
+	visible_signatures(&key, user_id, allowed_signatures)
 }
 
 /// Reads a user's master key through its pointer row.
@@ -1602,14 +1598,13 @@ where
 #[implement(super::Service)]
 pub async fn get_master_key<F>(
 	&self,
-	sender_user: Option<&UserId>,
 	user_id: &UserId,
 	allowed_signatures: &F,
 ) -> Result<Raw<CrossSigningKey>>
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	self.get_pointed_key(&self.db.userid_masterkeyid, sender_user, user_id, allowed_signatures)
+	self.get_pointed_key(&self.db.userid_masterkeyid, user_id, allowed_signatures)
 		.await
 }
 
@@ -1620,20 +1615,14 @@ where
 #[implement(super::Service)]
 pub async fn get_self_signing_key<F>(
 	&self,
-	sender_user: Option<&UserId>,
 	user_id: &UserId,
 	allowed_signatures: &F,
 ) -> Result<Raw<CrossSigningKey>>
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
-	self.get_pointed_key(
-		&self.db.userid_selfsigningkeyid,
-		sender_user,
-		user_id,
-		allowed_signatures,
-	)
-	.await
+	self.get_pointed_key(&self.db.userid_selfsigningkeyid, user_id, allowed_signatures)
+		.await
 }
 
 /// Reads a user's user-signing key through its pointer row.
@@ -1665,7 +1654,6 @@ pub async fn get_user_signing_key(&self, user_id: &UserId) -> Result<Raw<CrossSi
 async fn get_pointed_key<F>(
 	&self,
 	pointers: &Arc<Map>,
-	sender_user: Option<&UserId>,
 	user_id: &UserId,
 	allowed_signatures: &F,
 ) -> Result<Raw<CrossSigningKey>>
@@ -1674,7 +1662,7 @@ where
 {
 	let row_key = pointers.get(user_id).await?;
 
-	self.get_key(&row_key, sender_user, user_id, allowed_signatures)
+	self.get_key(&row_key, user_id, allowed_signatures)
 		.map_err(dangling)
 		.await
 }
@@ -1706,33 +1694,47 @@ pub fn parse_master_key(
 	Ok((row, master_key))
 }
 
-/// Ensure that a user only sees signatures from themselves and the target user
+/// Returns a key with its owner's signatures and those `allowed_signatures`
+/// accepts.
+///
+/// The owner gets no exception, or they would learn who verified them. The
+/// key's other fields stay as they are.
+pub fn visible_signatures<F, T>(
+	key: &Raw<T>,
+	user_id: &UserId,
+	allowed_signatures: &F,
+) -> Result<Raw<T>>
+where
+	F: Fn(&UserId) -> bool + Send + Sync,
+{
+	let key = key.deserialize_as_unchecked()?;
+
+	clean_signatures(key, user_id, allowed_signatures).map(|key| Raw::from_json_value(&key))
+}
+
 fn clean_signatures<F>(
 	mut cross_signing_key: serde_json::Value,
-	sender_user: Option<&UserId>,
 	user_id: &UserId,
 	allowed_signatures: &F,
 ) -> Result<serde_json::Value>
 where
 	F: Fn(&UserId) -> bool + Send + Sync,
 {
+	let is_shown = |signer: &str| {
+		<&UserId>::try_from(signer)
+			.map(|signer| signer == user_id || allowed_signatures(signer))
+			.map_err(|e| err!(Database("Invalid user ID in database: {e}")))
+	};
+
 	if let Some(signatures) = cross_signing_key
 		.get_mut("signatures")
 		.and_then(|v| v.as_object_mut())
 	{
-		// Don't allocate for the full size of the current signatures, but require
-		// at most one resize if nothing is dropped
-		let new_capacity = signatures.len() / 2;
-		for (user, signature) in
-			mem::replace(signatures, serde_json::Map::with_capacity(new_capacity))
-		{
-			let sid = <&UserId>::try_from(user.as_str())
-				.map_err(|e| err!(Database("Invalid user ID in database: {e}")))?;
-
-			if sender_user == Some(user_id) || sid == user_id || allowed_signatures(sid) {
-				signatures.insert(user, signature);
-			}
-		}
+		*signatures = take(signatures)
+			.into_iter()
+			.map(|(signer, signature)| Ok(is_shown(&signer)?.then_some((signer, signature))))
+			.filter_map(Result::transpose)
+			.collect::<Result<_>>()?;
 	}
 
 	Ok(cross_signing_key)
