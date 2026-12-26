@@ -36,12 +36,18 @@ pub(crate) async fn openid_configuration_route(
 	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let base = issuer.trim_end_matches('/').to_owned();
 
-	// MSC2964: advertise `create` only when a client can act on it, i.e. native
-	// auth is serving local registration.
+	// MSC2964: advertise `create` when a client can act on it, either via
+	// native auth serving local registration or an upstream provider configured
+	// to forward registration prompts.
 	let native_registration = services.config.authentication.oidc.native_auth
 		&& services.config.allows_password_registration();
+	let provider_registration = services
+		.oauth
+		.providers
+		.find_preferred_config(|p| p.registration && p.forward_action_prompt)
+		.is_some();
 
-	let prompt_values: Vec<String> = native_registration
+	let prompt_values: Vec<String> = (native_registration || provider_registration)
 		.then(|| "create".to_owned())
 		.into_iter()
 		.collect();

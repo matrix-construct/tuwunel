@@ -200,7 +200,7 @@ async fn provider_redirect(
 		},
 	};
 
-	let sso_url = authorization_sso_url(&oidc.issuer_url()?, provider_id, req_id)?;
+	let sso_url = authorization_sso_url(&oidc.issuer_url()?, provider_id, req_id, false)?;
 
 	oidc.bind_auth_request_to_provider(req_id, provider_id)
 		.await?;

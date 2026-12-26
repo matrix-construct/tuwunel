@@ -135,7 +135,8 @@ pub(crate) async fn authorize_route(
 		return Ok(Redirect::temporary(native_url.as_str()));
 	};
 
-	let sso_url = authorization_sso_url(base, idp_id, &req_id)?;
+	let prompt_create = params.prompt.as_deref() == Some("create");
+	let sso_url = authorization_sso_url(base, idp_id, &req_id, prompt_create)?;
 
 	Ok(Redirect::temporary(sso_url.as_str()))
 }

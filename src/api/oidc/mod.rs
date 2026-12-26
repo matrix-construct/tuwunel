@@ -165,13 +165,25 @@ async fn peek_login_token_with_provider(
 /// The provider hands the browser back to the completion route carrying the
 /// request id, where the authorization code is minted. A trailing slash on the
 /// issuer is ignored.
-fn authorization_sso_url(issuer: &str, idp_id: &str, req_id: &str) -> Result<Url> {
+fn authorization_sso_url(
+	issuer: &str,
+	idp_id: &str,
+	req_id: &str,
+	prompt_create: bool,
+) -> Result<Url> {
 	let base = issuer.trim_end_matches('/');
 	let callback = ReturnPage::Complete
 		.url(base, [("oidc_req_id", req_id)])
 		.map_err(|_| err!(error!("Failed to build complete URL")))?;
 
-	sso_redirect_url(base, idp_id, &callback)
+	let mut sso_url = sso_redirect_url(base, idp_id, &callback)?;
+	if prompt_create {
+		sso_url
+			.query_pairs_mut()
+			.append_pair("action", "register");
+	}
+
+	Ok(sso_url)
 }
 
 fn sso_redirect_url(base: &str, idp_id: &str, callback: &Url) -> Result<Url> {
