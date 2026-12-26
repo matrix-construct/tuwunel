@@ -1,20 +1,26 @@
 use std::{fmt::Debug, pin::pin, time::Duration};
 
 use futures::{
-	FutureExt,
+	FutureExt, StreamExt,
 	future::{Either, select},
 };
 use ruma::{
-	RoomAliasId,
+	RoomAliasId, UserId,
 	api::{
 		OutgoingRequest,
-		appservice::{Registration, query::query_room_alias::v1::Request as AliasRequest},
+		appservice::{
+			Registration,
+			query::{
+				query_room_alias::v1::Request as AliasRequest,
+				query_user_id::v1::Request as UserRequest,
+			},
+		},
 		auth_scheme::AuthScheme,
 		path_builder::PathBuilder,
 	},
 };
 use tokio::time::{sleep, timeout};
-use tuwunel_core::{Error, implement};
+use tuwunel_core::{Error, implement, utils::stream::IterStream};
 
 use super::RegistrationInfo;
 
@@ -50,6 +56,17 @@ const PAUSES: [Duration; 3] = [Duration::ZERO, Duration::from_secs(1), Duration:
 /// The pauses come out of the last attempt's share.
 const SHARE: f64 = 1.0 / 3.0;
 
+/// How long an appservice has to create a user, in all.
+///
+/// An invite from another server waits for it, and some servers give up on
+/// their invite after 25 seconds.
+const USER_LIMIT: Duration = Duration::from_secs(10);
+
+/// How many appservices that claim one user are asked at once.
+///
+/// Any past these may go unasked when the others are silent.
+const CLAIMANT_WIDTH: usize = 8;
+
 /// Asks an appservice about a room alias in its namespace, and returns whether
 /// it answered within `appservice_client.timeout`.
 ///
@@ -81,6 +98,52 @@ pub async fn query_alias(&self, registration: &Registration, alias: &RoomAliasId
 		limit: Duration::from_secs(self.services.config.appservice_client.timeout),
 	})
 	.await
+}
+
+/// Asks the appservices whose namespace holds a user without an account about
+/// them.
+///
+/// Up to eight are asked at once. It returns when all have answered, or after ten
+/// seconds, which may leave some unasked.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn query_claimants(&self, user_id: &UserId) {
+	let queries = async {
+		self.registrations_matching(|info| info.is_user_match(user_id))
+			.await
+			.stream()
+			.for_each_concurrent(CLAIMANT_WIDTH, async |registration| {
+				self.query_user(&registration, user_id).await;
+			})
+			.await;
+	};
+
+	timeout(USER_LIMIT, queries).map(Result::ok).await;
+}
+
+/// Asks an appservice about a user in its namespace who has no account, so that
+/// it may create one.
+///
+/// It returns within ten seconds, and never says how the query went: an
+/// appservice that answers no such query must still receive its events.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%user_id,
+		id = %registration.id,
+	),
+)]
+pub async fn query_user(&self, registration: &Registration, user_id: &UserId) {
+	self.query(&Query {
+		id: &registration.id,
+		claims: |info: &RegistrationInfo| info.is_user_match(user_id),
+		request: || UserRequest { user_id: user_id.to_owned() },
+		exists: || self.services.users.exists(user_id),
+		limit: USER_LIMIT,
+	})
+	.await;
 }
 
 /// Asks an appservice about an entity it may create, until it answers or the

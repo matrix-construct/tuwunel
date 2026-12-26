@@ -112,6 +112,13 @@ pub(crate) async fn create_invite_route(
 		.chain([pdu.to_format()])
 		.collect();
 
+	// After every check that may refuse the invite, and above the room lock, since
+	// an appservice may take seconds to answer.
+	services
+		.appservice
+		.query_claimants(&invited_user)
+		.await;
+
 	// Block on the inbound /send applying the departure that removes our last
 	// member, so the residency check observes it rather than stale state.
 	let _federation_lock = services

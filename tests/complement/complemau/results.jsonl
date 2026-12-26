@@ -42,9 +42,9 @@
 {"Action":"pass","Test":"TestComplemauAppserviceThirdPartyProtocols"}
 {"Action":"pass","Test":"TestComplemauAppserviceThirdPartyProtocols/all_protocols"}
 {"Action":"pass","Test":"TestComplemauAppserviceThirdPartyProtocols/selected_protocol"}
-{"Action":"fail","Test":"TestComplemauAppserviceUserQueries"}
-{"Action":"fail","Test":"TestComplemauAppserviceUserQueries/known_user_is_skipped_before_marker_query"}
-{"Action":"fail","Test":"TestComplemauAppserviceUserQueries/unknown_namespace_user"}
+{"Action":"pass","Test":"TestComplemauAppserviceUserQueries"}
+{"Action":"pass","Test":"TestComplemauAppserviceUserQueries/known_user_is_skipped_before_marker_query"}
+{"Action":"pass","Test":"TestComplemauAppserviceUserQueries/unknown_namespace_user"}
 {"Action":"pass","Test":"TestComplemauDeviceListsRegistrationGateAndDeviceChanges"}
 {"Action":"pass","Test":"TestComplemauDeviceListsRemoteRoomSharer"}
 {"Action":"pass","Test":"TestComplemauDirectoryExcludesAppserviceUsers"}

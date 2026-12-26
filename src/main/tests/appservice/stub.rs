@@ -2,8 +2,8 @@
 //!
 //! It stands apart from the appservice registration add-on, so only the
 //! binaries that read transactions compile it. The stub answers every
-//! `PUT /transactions/{txnId}` with an empty `200` and hands on the
-//! transaction ID and the body.
+//! request with an empty `200` and hands on the ID and the body of each
+//! `PUT /transactions/{txnId}`.
 
 use std::{str::from_utf8, time::Duration};
 
@@ -112,16 +112,17 @@ pub(crate) fn parse(body: &[u8]) -> Result<Value> {
 		.map_err(|e| err!("appservice transaction body was not json: {e}"))
 }
 
-/// Serve the stub's transaction endpoint on `listener`.
+/// Serve the stub on `listener`.
 ///
 /// Each `PUT /transactions/{txnId}` has its `{txnId}` path segment and body
-/// handed to `tx`, then gets an empty `200`.
+/// handed to `tx`. It gets an empty `200`, as does any other request, such as a
+/// query for a user the stub has not created.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn serve(listener: TcpListener, tx: UnboundedSender<(String, Vec<u8>)>) {
 	while let Ok((mut socket, _)) = listener.accept().await {
-		if let Some((path, body)) = read_request(&mut socket).await {
-			let txn_id = path.rsplit('/').next().unwrap_or_default();
-
+		if let Some((path, body)) = read_request(&mut socket).await
+			&& let Some(txn_id) = path.strip_prefix("/_matrix/app/v1/transactions/")
+		{
 			tx.send((txn_id.to_owned(), body)).ok();
 		}
 

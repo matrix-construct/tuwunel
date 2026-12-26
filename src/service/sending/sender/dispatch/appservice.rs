@@ -221,8 +221,23 @@ async fn txn_part(&self, info: &RegistrationInfo, msc3202: bool, event: &Sending
 				return Part::None;
 			};
 
-			let own_user = info.is_user_match(pdu.sender());
-			let sender = (msc3202 && own_user).then(|| pdu.sender().to_owned());
+			let sender = pdu.sender();
+
+			// A user's own membership shows the appservice already acts as them.
+			let target = pdu
+				.member_target()
+				.filter(|&target| target != sender && info.is_user_match(target));
+
+			if let Some(target) = target {
+				self.services
+					.appservice
+					.query_user(&info.registration, target)
+					.await;
+			}
+
+			let own_user = info.is_user_match(sender);
+			let counts_keys = msc3202 && own_user;
+			let sender = counts_keys.then(|| sender.to_owned());
 
 			// The appservice is the client that sent its own users' events.
 			let pdu = if own_user {
