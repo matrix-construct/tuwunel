@@ -73,7 +73,8 @@ pub(crate) async fn register_route(
 	let user_id =
 		resolve_registration_user_id(services, &body, is_guest, emergency_mode_enabled).await?;
 
-	check_appservice_namespace(services, &body, &user_id, emergency_mode_enabled).await?;
+	check_appservice_namespace(services, &body, &user_id, is_guest, emergency_mode_enabled)
+		.await?;
 
 	let device_id = body
 		.device_id
@@ -128,7 +129,7 @@ pub(crate) async fn register_route(
 	// Generate new token for the device
 	let (access_token, expires_in) = services
 		.users
-		.generate_access_token(body.refresh_token);
+		.generate_access_token(body.refresh_token && !is_guest);
 
 	// Generate a new refresh_token if requested by client
 	let refresh_token = expires_in.is_some().then(generate_refresh_token);
@@ -288,13 +289,18 @@ async fn resolve_registration_user_id(
 	Ok(proposed_user_id)
 }
 
+/// Refuses a name that belongs to an appservice other than the caller.
+///
+/// A guest's login type is ignored, as everything it sends but a display name
+/// for its device is.
 async fn check_appservice_namespace(
 	services: crate::State,
 	body: &Ruma<register::v3::Request>,
 	user_id: &UserId,
+	is_guest: bool,
 	emergency_mode_enabled: bool,
 ) -> Result {
-	if body.body.login_type == Some(LoginType::ApplicationService) {
+	if !is_guest && body.body.login_type == Some(LoginType::ApplicationService) {
 		match body.appservice_info {
 			| Some(ref info) =>
 				if !info.is_user_match(user_id) && !emergency_mode_enabled {
