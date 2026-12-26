@@ -1,11 +1,14 @@
 #![cfg(test)]
-use std::pin::pin;
+use std::{pin::pin, slice::from_ref};
 
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result,
-	ruma::{EventId, RoomId, TransactionId, UserId},
+	ruma::{
+		EventId, OwnedEventId, RoomId, TransactionId, UserId,
+		events::{StateEventType, room::pinned_events::RoomPinnedEventsEventContent},
+	},
 };
 use tuwunel_matrix::Event;
 use tuwunel_service::{Services, transaction_ids::ClientTxn, users::NewDevice};
@@ -117,6 +120,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(rejected["errcode"], "M_CANNOT_LEAVE_SERVER_NOTICE_ROOM");
 	assert!(services.state_cache.is_invited(&user, room).await, "the invite was rejected");
+	assert_eq!(pinned(services, room).await?, from_ref(&event));
 
 	request(&user_client, Method::POST, &join, "{}", 200).await?;
 	request(&user_client, Method::POST, &leave, "{}", 200).await?;
@@ -130,6 +134,18 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(sent["event_id"], replay["event_id"]);
 	assert_eq!(sent_pdu.room_id(), room);
 	assert!(services.state_cache.is_invited(&user, room).await);
+	assert_eq!(pinned(services, room).await?, from_ref(&event), "not the latest notice alone");
+
+	let named = json!({
+		"user_id": user,
+		"type": "m.room.name",
+		"state_key": "",
+		"content": { "name": "Notices" },
+	});
+
+	request(&admin, Method::POST, NOTICE, &named.to_string(), 200).await?;
+	assert_eq!(pinned(services, room).await?, [event], "a state event was pinned");
+
 	request(&user_client, Method::POST, &join, "{}", 200).await?;
 	request(&user_client, Method::PUT, &own_state, left, 200).await?;
 	ordinary_invite(&server_client, &user_client, &user).await?;
@@ -139,6 +155,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 fn member_state_path(room: &RoomId, user: &UserId) -> String {
 	room_path(room, &format!("state/m.room.member/{user}"))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn pinned(services: &Services, room_id: &RoomId) -> Result<Vec<OwnedEventId>> {
+	services
+		.state_accessor
+		.room_state_get_content(room_id, &StateEventType::RoomPinnedEvents, "")
+		.await
+		.map(|content: RoomPinnedEventsEventContent| content.pinned)
 }
 
 /// Check that notice routes defer body failures until authorization.
@@ -253,6 +278,7 @@ async fn transactions(services: &Services, admin: &Client<'_>) -> Result {
 	let sent = request(admin, Method::PUT, FRESH, &body, 200).await?;
 	let notice = EventId::parse(field(&sent, "event_id")?)?;
 	let room = services.timeline.get_pdu(&notice).await?.room_id;
+	let last = latest(services, &room).await?;
 	let replay = request(admin, Method::PUT, FRESH, &body, 200).await?;
 
 	let invited = services
@@ -262,7 +288,8 @@ async fn transactions(services: &Services, admin: &Client<'_>) -> Result {
 
 	assert_eq!(replay["event_id"], sent["event_id"], "the replay answered another notice");
 	assert!(invited, "the notice invited no one");
-	assert_eq!(latest(services, &room).await?, notice, "the replay sent another notice");
+	assert_eq!(pinned(services, &room).await?, from_ref(&notice));
+	assert_eq!(latest(services, &room).await?, last, "the replay sent another notice");
 
 	let (admin_id, device, _) = services
 		.users
@@ -289,7 +316,7 @@ async fn transactions(services: &Services, admin: &Client<'_>) -> Result {
 	let answered = pending.await?;
 
 	assert_eq!(answered["event_id"], notice.as_str(), "the request sent a notice of its own");
-	assert_eq!(latest(services, &room).await?, notice, "a notice was sent meanwhile");
+	assert_eq!(latest(services, &room).await?, last, "a notice was sent meanwhile");
 
 	Ok(())
 }

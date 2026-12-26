@@ -11,6 +11,7 @@ use ruma::{
 			member::{MembershipState, RoomMemberEventContent},
 			message::RoomMessageEventContent,
 			name::RoomNameEventContent,
+			pinned_events::RoomPinnedEventsEventContent,
 			power_levels::RoomPowerLevelsEventContent,
 		},
 		tag::TagName,
@@ -34,15 +35,22 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::{Services, rooms::timeline::Local, transaction_ids::ClientTxn};
+use tuwunel_service::{
+	Services,
+	rooms::timeline::{Local, RoomMutexGuard},
+	transaction_ids::ClientTxn,
+};
 
 use crate::RumaAdmin;
+
+/// The type of a notice that names none.
+const MESSAGE: &str = "m.room.message";
 
 struct Notice<'a> {
 	/// The local user the notice is for.
 	target: &'a UserId,
 
-	/// The notice's event type, `m.room.message` when absent.
+	/// The notice's event type, [`MESSAGE`] when absent.
 	event_type: Option<&'a str>,
 
 	/// The notice's state key, which makes it a state event.
@@ -201,9 +209,10 @@ async fn send_notice(
 	}
 
 	let content = Raw::from_raw_value(content.json());
+	let is_message = state_key.is_none() && event_type.is_none_or(|kind| kind == MESSAGE);
 
 	let pdu = PduBuilder {
-		event_type: event_type.unwrap_or("m.room.message").into(),
+		event_type: event_type.unwrap_or(MESSAGE).into(),
 		content,
 		state_key: state_key.map(Into::into),
 		..Default::default()
@@ -222,9 +231,43 @@ async fn send_notice(
 		.build_and_append_pdu_with(pdu, local)
 		.await?;
 
+	if is_message {
+		pin(services, &room_id, event_id.clone(), &state_lock)
+			.inspect_err(|error| warn!(%room_id, %error, "Failed to pin a server notice."))
+			.await
+			.ok();
+	}
+
 	drop(state_lock);
 
 	Ok(event_id)
+}
+
+/// Makes a notice the room's one pinned event.
+///
+/// Clients take the pinned events of a notice room for its active notices, so
+/// the latest notice replaces the one before it.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+		%event_id,
+	),
+)]
+async fn pin(
+	services: &Services,
+	room_id: &RoomId,
+	event_id: OwnedEventId,
+	state_lock: &RoomMutexGuard,
+) -> Result<OwnedEventId> {
+	let pinned = RoomPinnedEventsEventContent::new(vec![event_id]);
+	let server_user = services.globals.server_user.as_ref();
+
+	services
+		.timeline
+		.build_and_append_pdu(PduBuilder::state("", &pinned), server_user, room_id, state_lock)
+		.await
 }
 
 /// Finds the first marked room in joined, invited, then left membership order.
