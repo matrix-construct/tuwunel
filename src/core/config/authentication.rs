@@ -219,7 +219,8 @@ pub struct Argon2 {
 ///
 /// Tips:
 /// - `with_password = false` also turns off `[global.ldap]` sign-in, which
-///   arrives as a password login, and refuses password registration.
+///   arrives as a password login, and refuses password registration and
+///   password changes.
 /// - JWT login is switched on by `jwt.enable`, not here; password attempt
 ///   limits live in `[global.rate_limiting.login]`.
 #[expect(rustdoc::broken_intra_doc_links, rustdoc::bare_urls)]
@@ -262,7 +263,9 @@ pub struct Login {
 	/// Disable this to allow only other mechanisms, such as SSO. Disabling it
 	/// also refuses password registration, at `/register` and on the native
 	/// OIDC login page, which then offers only the identity providers;
-	/// appservice and guest registration are unaffected.
+	/// appservice and guest registration are unaffected. Users can no longer
+	/// change or reset their own password either, though an administrator still
+	/// can reset it.
 	///
 	/// reloadable: yes
 	/// default: true

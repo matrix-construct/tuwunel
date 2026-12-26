@@ -48,25 +48,39 @@ impl From<Closed> for Error {
 
 /// Whether `POST /login/get_token` can answer this user with a token.
 ///
-/// Both settings must allow it, and the user must have a way to authenticate
-/// again. Without a device, as an appservice may act, only a JWT serves, since
-/// the other stages keep a session for the device. The settings come first, so
-/// a server without them reads nothing.
+/// Both settings must allow it, and the user must be able to authenticate
+/// again. The settings are checked first, so a server without them reads
+/// nothing from the database.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn may_get_login_token(
 	services: &Services,
 	sender_user: &UserId,
-	sender_device: Option<&DeviceId>,
+	can_reauthenticate: impl Future<Output = bool> + Send,
 ) -> bool {
 	let login = &services.config.authentication.login;
 
 	login.via_existing_session
 		&& login.via_token
 		&& services.users.is_active_local(sender_user).await
-		&& uiaa_stages(services, Some(sender_user), sender_device)
-			.await
-			.0
-			.any(|stage| sender_device.is_some() || stage == AuthType::Jwt)
+		&& can_reauthenticate.await
+}
+
+/// Whether the user has a way to complete a request that asks them to
+/// authenticate again.
+///
+/// Without a device, as an appservice may act, only a JWT serves, since the
+/// other stages keep a session for the device.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn can_reauthenticate(
+	services: &Services,
+	sender_user: &UserId,
+	sender_device: Option<&DeviceId>,
+) -> bool {
+	uiaa_stages(services, Some(sender_user), sender_device)
+		.map(|(mut stages, _)| {
+			stages.any(|stage| sender_device.is_some() || stage == AuthType::Jwt)
+		})
+		.await
 }
 
 pub(crate) fn normalize_profile_fields(mut filter: FilterDefinition) -> FilterDefinition {

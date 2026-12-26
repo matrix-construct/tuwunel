@@ -12,7 +12,11 @@ use tuwunel_service::{
 };
 
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma, router::auth_uiaa, utils::may_get_login_token};
+use crate::{
+	ClientIp, Ruma,
+	router::auth_uiaa,
+	utils::{can_reauthenticate, may_get_login_token},
+};
 
 pub(super) async fn handle_login(
 	services: &Services,
@@ -46,7 +50,11 @@ pub(crate) async fn login_token_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<get_login_token::v1::Request>,
 ) -> Result<get_login_token::v1::Response> {
-	if !may_get_login_token(&services, body.sender_user(), body.sender_device.as_deref()).await {
+	let sender_user = body.sender_user();
+	let can_reauthenticate =
+		can_reauthenticate(&services, sender_user, body.sender_device.as_deref());
+
+	if !may_get_login_token(&services, sender_user, can_reauthenticate).await {
 		return Err!(RequestStatus(
 			BAD_REQUEST,
 			Forbidden("This account cannot make login tokens on this server.")

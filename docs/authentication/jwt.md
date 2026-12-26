@@ -192,7 +192,8 @@ account. This restriction prevents an account-override flow from
 accidentally creating new accounts when an operator intends only to
 substitute identity for an existing one.
 
-A typical operator workflow for a forced password reset:
+A typical operator workflow for a forced password reset, which needs
+password login enabled (`login_with_password`, the default):
 
 1. Sign a JWT with `sub` set to the target user's localpart.
 2. Submit it as the `auth` field of `POST /_matrix/client/v3/account/password`.

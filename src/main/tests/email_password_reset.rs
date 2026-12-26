@@ -11,6 +11,8 @@ use tuwunel_core::{
 #[expect(dead_code)]
 // Only registration and the readiness probe are used from the client harness.
 mod client;
+#[path = "fixture/config.rs"]
+mod config;
 #[expect(dead_code)] // Only `boot_with` is used from the boot fixture.
 mod fixture;
 #[path = "email_password_reset/harness.rs"]

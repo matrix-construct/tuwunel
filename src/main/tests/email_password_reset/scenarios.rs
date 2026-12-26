@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde_json::Value;
 use tokio::time::sleep;
 use tuwunel_core::{
-	Result, err,
+	Config, Result, err,
 	ruma::{MilliSecondsSinceUnixEpoch, UserId, thirdparty::Medium},
 	utils::hash::verify_password,
 };
@@ -17,6 +17,7 @@ use tuwunel_service::{
 use super::{
 	Reset, RestartState, Substitution,
 	client::register_account,
+	config::amend,
 	http::{
 		AuthenticatedPasswordChange, PasswordTokenRequest, authenticated_password_change,
 		confirm_email, jwt_password_change, password_login, password_uiaa_session,
@@ -30,6 +31,7 @@ const A_OLD_PASSWORD: &str = "email-reset-a-old-password";
 const A_NEW_PASSWORD: &str = "email-reset-a-new-password";
 const A_UNCONFIRMED_PASSWORD: &str = "email-reset-a-unconfirmed-password";
 const A_UNKNOWN_PASSWORD: &str = "email-reset-a-unknown-password";
+const A_REFUSED_PASSWORD: &str = "email-reset-a-refused-password";
 const A_EXPIRED_PASSWORD: &str = "email-reset-a-expired-password";
 const A_WRONG_SECRET_PASSWORD: &str = "email-reset-a-wrong-secret-password";
 const A_UNBOUND_PASSWORD: &str = "email-reset-a-unbound-password";
@@ -281,6 +283,8 @@ pub(super) async fn second_phase(
 
 	verify_restart_state(phase).await?;
 
+	refuse_without_password_login(phase).await?;
+
 	complete_persisted_reset(phase).await?;
 
 	reject_unbound_reset(phase).await?;
@@ -444,13 +448,48 @@ async fn verify_restart_state(phase: Phase<'_>) -> Result {
 	Ok(())
 }
 
-async fn complete_persisted_reset(phase: Phase<'_>) -> Result {
-	let wrong_secret = Reset {
-		sid: &phase.state.sid,
-		client_secret: "email-reset-wrong-client-secret",
-		new_password: A_WRONG_SECRET_PASSWORD,
+/// A server without password login refuses the reset and leaves the proof valid.
+///
+/// The same proof resets the password in the next step, once the setting is
+/// back.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuse_without_password_login(phase: Phase<'_>) -> Result {
+	let original = amend(phase.services, |mut config| {
+		config.authentication.login.with_password = false;
+		config
+	})?;
+
+	let reset = persisted_reset(phase, A_REFUSED_PASSWORD);
+	let (status, body) = reset_password(phase.client, phase.base, reset).await?;
+
+	phase
+		.services
+		.config
+		.replace(Config::clone(&original))?;
+
+	assert_eq!(status, 403, "reset without password login: {body}");
+
+	let body: Value = serde_json::from_str(&body)?;
+
+	assert_eq!(body["errcode"], "M_FORBIDDEN", "{body}");
+
+	verify_restart_state(phase).await
+}
+
+const fn persisted_reset<'a>(phase: Phase<'a>, new_password: &'a str) -> Reset<'a> {
+	Reset {
+		sid: phase.state.sid.as_str(),
+		client_secret: CLIENT_SECRET,
+		new_password,
 		logout_devices: Some(true),
 		substitution: phase.substitution,
+	}
+}
+
+async fn complete_persisted_reset(phase: Phase<'_>) -> Result {
+	let wrong_secret = Reset {
+		client_secret: "email-reset-wrong-client-secret",
+		..persisted_reset(phase, A_WRONG_SECRET_PASSWORD)
 	};
 
 	let response = reset_password(phase.client, phase.base, wrong_secret).await?;
@@ -476,14 +515,7 @@ async fn complete_persisted_reset(phase: Phase<'_>) -> Result {
 
 	assert_password(phase.services, phase.user_a, A_WRONG_SECRET_PASSWORD, false).await?;
 
-	let reset = Reset {
-		sid: &phase.state.sid,
-		client_secret: CLIENT_SECRET,
-		new_password: A_NEW_PASSWORD,
-		logout_devices: Some(true),
-		substitution: phase.substitution,
-	};
-
+	let reset = persisted_reset(phase, A_NEW_PASSWORD);
 	let response = reset_password(phase.client, phase.base, reset).await?;
 
 	assert_eq!(response.0, 200, "logged-out password reset: {}", response.1);
@@ -500,13 +532,7 @@ async fn complete_persisted_reset(phase: Phase<'_>) -> Result {
 		"logout_devices retained a user A device"
 	);
 
-	let replay = Reset {
-		sid: &phase.state.sid,
-		client_secret: CLIENT_SECRET,
-		new_password: A_REPLAY_PASSWORD,
-		logout_devices: Some(true),
-		substitution: phase.substitution,
-	};
+	let replay = persisted_reset(phase, A_REPLAY_PASSWORD);
 
 	repeats_without_mail(phase.client, phase.base, &phase.state.sid).await?;
 

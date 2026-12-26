@@ -1,6 +1,7 @@
 use std::future::ready;
 
 use axum::extract::State;
+use futures::FutureExt;
 #[expect(deprecated)]
 use ruma::api::client::discovery::get_capabilities::v3::{
 	SetAvatarUrlCapability, SetDisplayNameCapability,
@@ -16,10 +17,15 @@ use ruma::{
 	profile::ProfileFieldName,
 };
 use serde_json::json;
+use tokio::sync::OnceCell;
 use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_service::{Services, delayed_events::Limits};
 
-use crate::{RumaInline, profile::is_limited_guest, utils::may_get_login_token};
+use crate::{
+	RumaInline,
+	profile::is_limited_guest,
+	utils::{can_reauthenticate, may_get_login_token},
+};
 
 /// The capabilities that depend on the user who asks.
 ///
@@ -29,6 +35,7 @@ struct UserCapabilities {
 	set_avatar_url: bool,
 	profile_fields: ProfileFieldsCapability,
 	get_login_token: GetLoginTokenCapability,
+	change_password: ChangePasswordCapability,
 	account_moderation: bool,
 }
 
@@ -40,12 +47,11 @@ pub(crate) async fn get_capabilities_route(
 	State(services): State<crate::State>,
 	body: RumaInline<Request>,
 ) -> Result<Response> {
+	let sender_user = body.sender_user();
+
 	// MSC4323: advertise admin moderation only to admins; absence implies
 	// neither suspend nor lock is available to the caller.
-	let account_moderation = services
-		.admin
-		.user_is_admin(body.sender_user())
-		.await;
+	let account_moderation = services.admin.user_is_admin(sender_user).await;
 
 	let appservice = body.appservice_info.is_some();
 	let may_set = async |field| {
@@ -60,16 +66,34 @@ pub(crate) async fn get_capabilities_route(
 	let set_avatar_url = !limited_guest && may_set(ProfileFieldName::AvatarUrl).await;
 	let profile_fields = profile_fields(set_displayname, set_avatar_url, limited_guest);
 
-	let enabled =
-		may_get_login_token(&services, body.sender_user(), body.sender_device.as_deref()).await;
+	// Both answers below cost at most one look at the user's stages.
+	let sender_device = body.sender_device.as_deref();
+	let answer = OnceCell::new();
+	let can_reauthenticate = || {
+		answer
+			.get_or_init(|| can_reauthenticate(&services, sender_user, sender_device))
+			.map(|&can| can)
+	};
 
+	let enabled = may_get_login_token(&services, sender_user, can_reauthenticate()).await;
 	let get_login_token = GetLoginTokenCapability { enabled };
+
+	// The endpoint serves no appservice acting as a user.
+	let enabled = !appservice
+		&& services
+			.users
+			.may_change_password(sender_user)
+			.await
+		&& can_reauthenticate().await;
+
+	let change_password = ChangePasswordCapability { enabled };
 
 	let user = UserCapabilities {
 		set_displayname,
 		set_avatar_url,
 		profile_fields,
 		get_login_token,
+		change_password,
 		account_moderation,
 	};
 
@@ -126,6 +150,7 @@ fn capabilities(
 		set_avatar_url,
 		profile_fields,
 		get_login_token,
+		change_password,
 		account_moderation,
 	}: UserCapabilities,
 ) -> Result<Capabilities> {
@@ -157,14 +182,7 @@ fn capabilities(
 
 	capabilities.profile_fields = profile_fields.into();
 
-	let enabled = services
-		.server
-		.config
-		.authentication
-		.login
-		.with_password;
-
-	capabilities.change_password = ChangePasswordCapability { enabled };
+	capabilities.change_password = change_password;
 
 	capabilities.forget_forced_upon_leave =
 		ForgetForcedUponLeaveCapability::new(services.config.rooms.forget_forced_upon_leave);

@@ -8,7 +8,7 @@ use ruma::{
 	thirdparty::Medium,
 };
 use serde_json::{json, value::to_raw_value};
-use tuwunel_core::{Error, Result, err, info, utils::OptionExt};
+use tuwunel_core::{Err, Error, Result, err, info, utils::OptionExt};
 
 use crate::{ClientIp, Ruma, router::auth_uiaa};
 
@@ -21,6 +21,8 @@ use crate::{ClientIp, Ruma, router::auth_uiaa};
 ///   from its reverse binding; without one, the answer names it as the way to
 ///   authenticate
 /// - Changes the password of the authenticated or proof-bound user
+/// - Refused while password login is off, since the new password could not sign
+///   in
 /// - The password hash is calculated using argon2 with 32 character salt, the
 ///   plain password is
 /// not saved
@@ -39,6 +41,11 @@ pub(crate) async fn change_password_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<change_password::v3::Request>,
 ) -> Result<change_password::v3::Response> {
+	// Ahead of the match, which spends an emailed proof.
+	if !services.config.authentication.login.with_password {
+		return Err!(Request(Forbidden("Password login is disabled on this server.")));
+	}
+
 	let sender_user = match (body.sender_user.as_ref(), body.auth.as_ref()) {
 		| (None, Some(AuthData::EmailIdentity(EmailIdentity { thirdparty_id_creds, .. }))) =>
 			redeem_password_reset(services, thirdparty_id_creds).await?,

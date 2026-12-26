@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{from_slice, value::RawValue as RawJsonValue};
 use tokio::sync::Semaphore;
 use tuwunel_core::{
-	Err, Error, Result, at, debug_warn, err, implement, is_equal_to,
+	Err, Error, Result, at, debug_warn, err, implement,
 	smallstr::SmallString,
 	trace,
 	utils::{
@@ -630,6 +630,26 @@ impl Service {
 			.await
 	}
 
+	/// Whether `POST /account/password` changes the password of this account.
+	///
+	/// It answers as [`Self::set_password_if_active`] would, and the endpoint
+	/// refuses everyone while password login is off. Whether the user can
+	/// authenticate again, which the endpoint also asks, is for the caller.
+	#[tracing::instrument(level = "debug", skip_all)]
+	pub async fn may_change_password(&self, user_id: &UserId) -> bool {
+		self.services
+			.config
+			.authentication
+			.login
+			.with_password
+			&& self.is_active(user_id).await
+			&& self
+				.origin(user_id)
+				.await
+				.as_deref()
+				.map_or(true, takes_password)
+	}
+
 	/// Creates a sync filter and returns its ID.
 	///
 	/// The ID is a count the server issues once, so a new filter never replaces
@@ -993,13 +1013,11 @@ async fn set_password_if_active_after(
 #[implement(Service)]
 async fn set_password_locked(&self, user_id: &UserId, password: Option<&str>) -> Result {
 	// Non-password origins may only be disabled or assigned the active sentinel.
-	let allowed_origins = ["password", "sso"];
-
 	if password.is_some() && password != Some(PASSWORD_SENTINEL) {
 		let origin = self.origin(user_id).await;
 		let origin = origin.as_deref().unwrap_or("password");
 
-		if !allowed_origins.iter().any(is_equal_to!(&origin)) {
+		if !takes_password(origin) {
 			return Err!(Request(InvalidParam("Cannot change password of an {origin:?} user.")));
 		}
 	}
@@ -1034,6 +1052,8 @@ async fn set_password_locked(&self, user_id: &UserId, password: Option<&str>) ->
 
 	Ok(())
 }
+
+fn takes_password(origin: &str) -> bool { matches!(origin, "password" | "sso") }
 
 /// Whether a stored password value is a real hash rather than a marker.
 ///
