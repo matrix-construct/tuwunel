@@ -1,53 +1,83 @@
 //! Routing-server hints derived from membership and invitation state.
 //!
 //! Power levels and joined-member distribution produce prospective routing
-//! servers, while inbound invite hints are kept in a compact aggregate row.
-//! The aggregate reader exposes only the final server stored for the room.
+//! servers, while the servers inbound invites name are kept in one row per
+//! room, the newest invite's first.
 
-use std::{cmp::Reverse, pin::pin};
+use std::cmp::Reverse;
 
-use futures::{FutureExt, Stream, StreamExt, stream::iter};
+use futures::{FutureExt, Stream, stream::iter};
 use ruma::{
 	OwnedServerName, RoomId, ServerName,
 	events::{StateEventType, room::power_levels::RoomPowerLevelsEventContent},
 	int,
 };
 use tuwunel_core::{
-	Result, err, implement, itertools::Itertools, result::NotFound, utils::StreamTools, warn,
+	Err, Result, implement, itertools::Itertools, result::NotFound, utils::StreamTools, warn,
 };
-use tuwunel_database::{Handle, deserialize_from_slice};
+use tuwunel_database::deserialize_from_slice;
+
+use crate::federation::Candidates;
 
 type Hints<'a> = Vec<&'a ServerName>;
 
-/// Merges invitation routing hints with the room's stored row, for the caller's
-/// membership write.
+/// How many servers a room's invites are kept to name.
 ///
-/// The existing reader exposes only the aggregate row's final server, so older
-/// hints before that tail are not retained by this rewrite. Concurrent callers
-/// are not serialized and can overwrite one another's read-modify-write result.
+/// An invite may list any number, and each may be asked when it is answered.
+const MAX_INVITE_SERVERS: usize = 10;
+
+/// Merges the servers an invite names with those the room's row holds, for the
+/// caller's membership write.
+///
+/// The invite's own come first, each server is kept once, and those past
+/// `MAX_INVITE_SERVERS` are dropped. The caller holds the room's state lock, so
+/// no other invite is merged in between. A row that cannot be decoded is
+/// replaced.
+///
+/// # Errors
+///
+/// A failed read of the row, which may hold servers the write would drop.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, servers))]
 pub(super) async fn invite_via_row(
 	&self,
 	room_id: &RoomId,
 	servers: Vec<OwnedServerName>,
-) -> Vec<u8> {
-	let stored = pin!(self.servers_invite_via(room_id))
-		.next()
-		.await;
+) -> Result<Vec<u8>> {
+	let stored = self.stored_via(room_id).await?;
+	let row = servers
+		.into_iter()
+		.chain(stored)
+		.unique()
+		.take(MAX_INVITE_SERVERS)
+		.fold(Vec::new(), |row, server| with_server(row, &server));
 
-	sorted_with(servers, stored)
-		.dedup()
-		.fold(Vec::new(), |row, server| with_server(row, &server))
+	Ok(row)
 }
 
-fn sorted_with(
-	mut servers: Vec<OwnedServerName>,
-	stored: Option<OwnedServerName>,
-) -> impl Iterator<Item = OwnedServerName> {
-	servers.extend(stored);
-	servers.sort_unstable();
-	servers.into_iter()
+/// Reads the servers stored for a room, none when it has no row.
+///
+/// A row that cannot be decoded is logged and holds none; only a failed read is
+/// an error.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn stored_via(&self, room_id: &RoomId) -> Result<Candidates> {
+	let row = self
+		.db
+		.roomid_inviteviaservers
+		.get(room_id)
+		.map(NotFound::present)
+		.await?;
+
+	let servers = row
+		.map(|row| named_servers(&row))
+		.transpose()
+		.inspect_err(|error| warn!(%room_id, %error, "Unreadable invite routing hints."))
+		.ok()
+		.flatten()
+		.unwrap_or_default();
+
+	Ok(servers)
 }
 
 /// Appends a server to a routing row.
@@ -120,39 +150,40 @@ pub async fn popular_servers(&self, room_id: &RoomId) -> Vec<OwnedServerName> {
 		.collect()
 }
 
-/// Streams the final routing hint stored under exactly this room's key.
+/// Streams the servers the room's invites name, the newest invite's first.
 ///
-/// The row stores several servers in one value, but this accessor exposes only
-/// the last decoded server and therefore at most one item. A missing row yields
-/// nothing, and a storage or decoding failure is logged and yields nothing.
+/// They come from the row under exactly this room's key, at most
+/// `MAX_INVITE_SERVERS` of them; a row an older version wrote is sorted by name.
+/// A missing row yields nothing, and a storage or decoding failure is logged and
+/// yields nothing.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub fn servers_invite_via<'a>(
 	&'a self,
 	room_id: &'a RoomId,
 ) -> impl Stream<Item = OwnedServerName> + Send + 'a {
-	let last_hint = move |servers: Result<Handle<'_>>| {
-		servers
-			.and_then(|servers| last_server(&servers))
-			.present()
-			.inspect_err(|error| warn!(%room_id, %error, "Unreadable invite routing hints."))
-			.ok()
-			.flatten()
-	};
-
-	self.db
-		.roomid_inviteviaservers
-		.get(room_id)
-		.map(last_hint)
+	self.stored_via(room_id)
+		.map(move |servers| {
+			servers
+				.inspect_err(|error| warn!(%room_id, %error, "Failed to read routing hints."))
+				.unwrap_or_default()
+		})
 		.map(iter)
 		.flatten_stream()
 }
 
-fn last_server(servers: &[u8]) -> Result<OwnedServerName> {
-	let servers: Hints<'_> = deserialize_from_slice(servers)?;
+fn named_servers(row: &[u8]) -> Result<Candidates> {
+	let servers: Hints<'_> = deserialize_from_slice(row)?;
 
-	servers
-		.last()
-		.map(|&server| server.to_owned())
-		.ok_or_else(|| err!(Database("Invite routing hints hold no server.")))
+	if servers.is_empty() {
+		return Err!(Database("Invite routing hints hold no server."));
+	}
+
+	let servers = servers
+		.into_iter()
+		.take(MAX_INVITE_SERVERS)
+		.map(ToOwned::to_owned)
+		.collect();
+
+	Ok(servers)
 }

@@ -138,6 +138,11 @@ async fn validate_request(
 		return Err!(Request(Forbidden("Server is banned on this homeserver.")));
 	}
 
+	// The list tells the invitee's server whom to answer the invite through.
+	if body.via.as_ref().is_some_and(Vec::is_empty) {
+		return Err!(Request(InvalidParam("The invite's via names no server.")));
+	}
+
 	Ok(())
 }
 

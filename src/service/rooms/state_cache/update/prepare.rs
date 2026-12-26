@@ -210,7 +210,7 @@ async fn prepare_invite<'a>(
 		.filter(is_not_empty!())
 		.map_async(|servers| self.invite_via_row(room_id, servers));
 
-	let (state, via) = try_join(state, via.map(Ok)).await?;
+	let (state, via) = try_join(state, via.map(Option::transpose)).await?;
 
 	Ok(Rows::Invited(Invited { state, event: invite_event, via }))
 }

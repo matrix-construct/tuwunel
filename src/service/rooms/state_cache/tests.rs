@@ -5,8 +5,8 @@ use std::{pin::pin, time::Duration};
 use futures::StreamExt;
 use minicbor_serde::tag::Required;
 use ruma::{
-	OwnedRoomId, event_id, events::room::member::MembershipState, room_id, serde::Raw,
-	server_name, user_id,
+	OwnedRoomId, OwnedServerName, ServerName, event_id, events::room::member::MembershipState,
+	room_id, serde::Raw, server_name, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
@@ -147,6 +147,67 @@ async fn once_joined_users_are_found_by_room() -> Result {
 		.await;
 
 	assert_eq!(joined, [stayed, left]);
+
+	Ok(())
+}
+
+/// Invites name the servers to answer them through, the newest invite's first.
+///
+/// Each server is named once, ten at most. A row an older version wrote, sorted
+/// by name, is read whole.
+#[tokio::test]
+async fn invites_keep_every_server_they_name() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let room = room_id!("!many:example.test");
+	let named = |names: &[&str]| -> Vec<OwnedServerName> {
+		names
+			.iter()
+			.map(|name| ServerName::parse(name).expect("a server name"))
+			.collect()
+	};
+
+	services.db["roomid_inviteviaservers"]
+		.insert(room.as_bytes(), b"a.example\xFFm.example\xFFz.example");
+
+	let holds = async |expected: Vec<OwnedServerName>| {
+		let stored: Vec<_> = cache.servers_invite_via(room).collect().await;
+
+		assert_eq!(stored, expected);
+	};
+
+	holds(named(&["a.example", "m.example", "z.example"])).await;
+
+	let numbers = 0..9;
+	let many: Vec<_> = numbers.map(|n| format!("n{n}.example")).collect();
+	let many: Vec<_> = many.iter().map(String::as_str).collect();
+	let invites = [
+		(user_id!("@alice:localhost"), named(&["y.example", "m.example", "b.example"])),
+		(user_id!("@bob:localhost"), named(&many)),
+	];
+
+	let expected = [
+		named(&["y.example", "m.example", "b.example", "a.example", "z.example"]),
+		named(&[many.as_slice(), &["y.example"]].concat()),
+	];
+
+	let counts = 1..;
+
+	for ((count, (user, via)), expected) in counts.zip(invites).zip(expected) {
+		cache
+			.update_membership(MembershipUpdate {
+				invite_via: Some(via),
+				update_joined_count: false,
+				..membership_update(room, user, MembershipState::Invite, count)
+			})
+			.await?;
+
+		holds(expected).await;
+	}
 
 	Ok(())
 }
