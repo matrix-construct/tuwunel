@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use tuwunel_core::{Err, Result, config::Figment, utils::hash::verify_password};
 
 use self::AuthType::{EmailIdentity, RegistrationToken, Terms};
-use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service, SessionKey};
+use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service, SessionKey, UNVALIDATED_EMAIL, refused};
 use crate::{
 	Services,
 	registration_tokens::{TokenExpires, TokenInfo},
@@ -39,6 +39,7 @@ const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const SECRET: &str = "uiaa-order-client-secret";
 const TOKEN: &str = "uiaa-order-token";
 const OUT_OF_ORDER: &str = "Complete the stages of a flow in order.";
+const UNVALIDATED: &str = "Email address has not been validated.";
 
 /// Whether the request may go on, the stages completed, and the refusal.
 ///
@@ -258,6 +259,101 @@ where
 	let waited = timeout(Duration::from_millis(100), waiting).await;
 
 	assert!(waited.is_err(), "the session is held by another request");
+}
+
+/// An unopened link is answered with `M_UNAUTHORIZED`, and so is a lost proof.
+///
+/// Only the request that finds the proof gone reports it, and the stage is then
+/// asked for again.
+#[tokio::test]
+async fn email_stage_waits_for_the_link() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let waiting = || Some(("M_UNAUTHORIZED".to_owned(), UNVALIDATED.to_owned()));
+	let terms = json!({"type": "m.login.terms"});
+	let alone = json!({});
+	let register = async |auth: &Value| {
+		let (user, device) = (user_id!("@alice:localhost"), device_id!("ALICEDEVICE"));
+		let auth = auth_data("mail", auth)?;
+		let info = UiaaInfo::default();
+		let answer = services
+			.uiaa
+			.try_auth_registration(user, device, &auth, &info, Some(CLIENT))
+			.await?;
+
+		Ok::<_, tuwunel_core::Error>(readable(answer))
+	};
+
+	open(services, "mail", &[&[EmailIdentity, Terms]], &[]);
+
+	let pending = services
+		.threepid
+		.create_or_reuse_pending(
+			SECRET,
+			Medium::Email,
+			"unopened@example.test",
+			1,
+			Duration::from_mins(10),
+		)
+		.await?;
+
+	assert_eq!(register(&proof(&pending.sid)).await?, (false, vec![], waiting()));
+	assert_eq!(register(&alone).await?, (false, vec![], None));
+
+	let claim = (
+		user_id!("@alice:localhost").to_owned(),
+		device_id!("ALICEDEVICE").to_owned(),
+		"mail".into(),
+	);
+
+	let claimed_then_spent = async |address: &str| {
+		let sid = validated(services, address).await?;
+
+		assert_eq!(register(&proof(&sid)).await?, (false, vec![EmailIdentity], None));
+		services.threepid.redeem_claim(&claim).await?;
+
+		Ok::<_, tuwunel_core::Error>(sid)
+	};
+
+	let sid = claimed_then_spent("spent@example.test").await?;
+
+	assert_eq!(register(&proof(&sid)).await?, (false, vec![], waiting()));
+	assert_eq!(register(&alone).await?, (false, vec![], None));
+	claimed_then_spent("opened@example.test").await?;
+	assert_eq!(register(&terms).await?, (false, vec![Terms], waiting()));
+	assert_eq!(register(&alone).await?, (false, vec![Terms], None));
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn stored_refusal_is_not_repeated() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let info = UiaaInfo {
+		flows: vec![AuthFlow::new(vec![EmailIdentity])],
+		..Default::default()
+	};
+
+	// Older versions stored the refusal with the session.
+	let info = refused(info, UNVALIDATED_EMAIL);
+
+	services.uiaa.update_uiaa_session(
+		user_id!("@alice:localhost"),
+		device_id!("ALICEDEVICE"),
+		"older",
+		Some(&info),
+	);
+
+	assert_eq!(send(services, "older", &json!({})).await?, (false, vec![], None));
+
+	Ok(())
 }
 
 /// A password sent where none is offered is not checked.

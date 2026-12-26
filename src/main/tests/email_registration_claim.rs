@@ -180,6 +180,8 @@ async fn second_phase(
 	);
 	let claimed_failure = external_failure(retry_status, &retry_response)?;
 
+	assert_eq!(claimed_failure.errcode, "M_UNAUTHORIZED", "{claimed_failure:?}");
+
 	assert_invalid_proof_liveness(services, &client, &base, &claimed_failure).await?;
 
 	let owner_user = registration_user_id(services, claim.owner.username)?;

@@ -72,8 +72,9 @@ const INVALID_TOKEN: Refusal = (ErrorKind::Forbidden, "Invalid registration toke
 const UNAPPROVED_RESET: Refusal =
 	(ErrorKind::Forbidden, "OAuth cross-signing reset not approved for this session.");
 
+/// Clients wait for the emailed link on this code and give up on `M_FORBIDDEN`.
 const UNVALIDATED_EMAIL: Refusal =
-	(ErrorKind::Forbidden, "Email address has not been validated.");
+	(ErrorKind::Unauthorized, "Email address has not been validated.");
 
 #[cfg(test)]
 mod tests;
