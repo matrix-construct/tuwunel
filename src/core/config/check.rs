@@ -6,6 +6,7 @@
 
 use std::{
 	env::consts::OS,
+	fmt,
 	fs::read_to_string,
 	net::{IpAddr, SocketAddr},
 	path::Path,
@@ -17,13 +18,17 @@ use either::Either;
 use http::HeaderValue;
 use itertools::Itertools;
 use regex::RegexSet;
-use ruma::{api::client::rtc::RtcTransport, serde::JsonObject};
+use ruma::{
+	api::client::{discovery::discover_support::ContactRole, rtc::RtcTransport},
+	serde::JsonObject,
+};
 use serde_json::Value as JsonValue;
 use url::Url;
 
 use super::{
 	DEPRECATED_KEYS, IdentityProvider, KNOWN_KEYS, SmtpConfig,
 	turn::{Provider, Turn},
+	well_known::is_publishable_key,
 };
 use crate::{
 	Config, Err, Result, debug, debug_info, err, error, info,
@@ -1402,6 +1407,15 @@ fn check_well_known_support_contact_validity(config: &Config) -> Result {
 		validate_pgp_key(pgp_key).map_err(|e| err!("well_known.support_pgp_key: {e}"))?;
 	}
 
+	if let Some(role) = &well_known.support_role {
+		warn_support_contact(
+			format_args!("well_known.support_role"),
+			role,
+			well_known.support_pgp_key.as_deref(),
+			well_known.support_email.as_deref(),
+		);
+	}
+
 	for (id, contact) in &well_known.support_contact {
 		if contact.email_address.is_none() && contact.matrix_id.is_none() {
 			return Err!(
@@ -1414,9 +1428,55 @@ fn check_well_known_support_contact_validity(config: &Config) -> Result {
 			validate_pgp_key(pgp_key)
 				.map_err(|e| err!("well_known.support_contact.{id}.pgp_key: {e}"))?;
 		}
+
+		warn_support_contact(
+			format_args!("well_known.support_contact.{id}"),
+			&contact.role,
+			contact.pgp_key.as_deref(),
+			contact.email_address.as_deref(),
+		);
 	}
 
 	Ok(())
+}
+
+/// Warns about what `WellKnownConfig::get_contacts` corrects in a contact, and
+/// about a key without the address it is meant for.
+///
+/// None of it is refused, so a server that starts today still starts.
+fn warn_support_contact(
+	contact: fmt::Arguments<'_>,
+	role: &ContactRole,
+	pgp_key: Option<&str>,
+	email_address: Option<&str>,
+) {
+	if !is_namespaced_id(role.as_str()) {
+		warn!(
+			%contact,
+			"This contact's `role` is not a valid name, so it is published as `m.role.admin`. \
+			 Use `m.role.admin`, `m.role.security`, or a name from [a-z0-9._-] that starts with \
+			 a letter."
+		);
+	}
+
+	let withheld = pgp_key
+		.and_then(|key| Url::parse(key).ok())
+		.is_some_and(|key| !is_publishable_key(&key));
+
+	if withheld {
+		warn!(
+			%contact,
+			"This contact's `pgp_key` is an `http:` or `data:` address, so it is left out of \
+			 `/.well-known/matrix/support`. Publish the key over `https://`."
+		);
+	}
+
+	if pgp_key.is_some() && email_address.is_none() {
+		warn!(
+			%contact,
+			"This contact has a `pgp_key` but no `email_address`. MSC4439 asks for both."
+		);
+	}
 }
 
 fn check_well_known_rtc_transports(config: &Config) -> Result {

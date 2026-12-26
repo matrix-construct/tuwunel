@@ -44,7 +44,7 @@ pub(crate) async fn well_known_support(
 		.as_ref()
 		.map(ToString::to_string);
 
-	let contacts = config.get_contacts();
+	let contacts = config.get_contacts().collect::<Vec<_>>();
 
 	let policies = config.get_policies();
 

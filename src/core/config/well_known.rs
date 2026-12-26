@@ -9,36 +9,84 @@ use ruma::UserId;
 #[expect(deprecated)]
 use ruma::api::{
 	client::{
-		discovery::discover_support::Contact,
+		discovery::discover_support::{Contact, ContactRole},
 		rtc::{LegacyLiveKitRtcTransport, RtcTransport},
 		uiaa::{LoginTermsParams, PolicyDefinition, PolicyTranslation},
 	},
 	identity_service::tos::get_terms_of_service::v2::{LocalizedPolicy, Policies},
 };
 use tuwunel_macros::implement;
+use url::Url;
 
-use crate::{Result, err, error::inspect_log, utils::string::to_opaque_id};
+use crate::{
+	Result, err,
+	error::inspect_log,
+	utils::string::{is_namespaced_id, to_opaque_id},
+};
 
 /// Builds the support contacts advertised through well-known discovery.
 ///
-/// Named contact entries are converted first. Legacy single-contact fields
-/// append one additional contact when a support role is configured.
+/// Named contact entries come first. Legacy single-contact fields append one
+/// additional contact when a support role is configured. A role or a key that
+/// breaks its rules is corrected as [`published`] describes.
 #[implement(super::WellKnownConfig)]
-pub fn get_contacts(&self) -> Vec<Contact> {
-	let single_contact = self.support_role.clone().map(|role| Contact {
-		role,
-		email_address: self.support_email.clone(),
-		matrix_id: self.support_mxid.clone(),
-		pgp_key: self.support_pgp_key.clone(),
+pub fn get_contacts(&self) -> impl Iterator<Item = Contact> + '_ {
+	let single = self.support_role.iter().map(|role| {
+		published(
+			role,
+			self.support_email.as_deref(),
+			self.support_mxid.as_deref(),
+			self.support_pgp_key.as_deref(),
+		)
 	});
 
-	let contacts = self
-		.support_contact
-		.clone()
-		.into_values()
+	self.support_contact
+		.values()
+		.map(|contact| {
+			published(
+				&contact.role,
+				contact.email_address.as_deref(),
+				contact.matrix_id.as_deref(),
+				contact.pgp_key.as_deref(),
+			)
+		})
+		.chain(single)
+}
+
+/// Builds a contact as clients are given it.
+///
+/// A role outside its grammar becomes the catch-all `m.role.admin`. A key is
+/// given as its parsed address, or left out when that cannot be published.
+fn published(
+	role: &ContactRole,
+	email_address: Option<&str>,
+	matrix_id: Option<&UserId>,
+	pgp_key: Option<&str>,
+) -> Contact {
+	let role = Some(role)
+		.filter(|role| is_namespaced_id(role.as_str()))
+		.cloned()
+		.unwrap_or(ContactRole::Admin);
+
+	let pgp_key = pgp_key
+		.and_then(|key| Url::parse(key).ok())
+		.filter(is_publishable_key)
 		.map(Into::into);
 
-	contacts.chain(single_contact).collect()
+	Contact {
+		role,
+		email_address: email_address.map(ToOwned::to_owned),
+		matrix_id: matrix_id.map(ToOwned::to_owned),
+		pgp_key,
+	}
+}
+
+/// Whether a support contact's key address can be given to clients.
+///
+/// A key fetched over plain `http` can be replaced on the way, and a `data:`
+/// address holds the key itself, which MSC4439 forbids.
+pub(super) fn is_publishable_key(address: &Url) -> bool {
+	!matches!(address.scheme(), "http" | "data")
 }
 
 /// The address a user can turn to for help from the operator.

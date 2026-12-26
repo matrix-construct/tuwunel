@@ -7,6 +7,7 @@ mod livekit;
 mod refresh_token;
 mod registration_terms;
 mod sso_callback;
+mod support_contact;
 
 use std::{
 	cell::RefCell,

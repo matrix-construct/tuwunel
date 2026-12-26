@@ -1129,6 +1129,10 @@ impl From<SupportPolicyTranslation>
 pub struct SupportContact {
 	/// The name of the support role.
 	///
+	/// Another role is 1 to 255 characters from `a-z 0-9 . _ -`, starting with a
+	/// letter. A role that breaks this is published as `m.role.admin`, with a
+	/// warning at startup and at a configuration reload.
+	///
 	/// example: "m.role.admin"
 	pub role: ContactRole,
 
@@ -1152,19 +1156,14 @@ pub struct SupportContact {
 	/// As this is a spec proposal (MSC4439), the identifier/prefix for this
 	/// field is currently "dev.zirco.msc4439.pgp_key"
 	///
+	/// A web address must use `https://`: a key fetched over `http://` can be
+	/// replaced on the way, so such an address is left out of the published
+	/// contact, with a warning. So is a `data:` address, which holds the key
+	/// itself. Set `email_address` too, since the key is meant
+	/// for mail.
+	///
 	/// example: "openpgp4fpr:8B77919975EAFA5E2456EE03665FE73077489DB0"
 	pub pgp_key: Option<String>,
-}
-
-impl From<SupportContact> for ruma::api::client::discovery::discover_support::Contact {
-	fn from(conf: SupportContact) -> Self {
-		Self {
-			role: conf.role,
-			matrix_id: conf.matrix_id,
-			email_address: conf.email_address,
-			pgp_key: conf.pgp_key,
-		}
-	}
 }
 
 /// LDAP login

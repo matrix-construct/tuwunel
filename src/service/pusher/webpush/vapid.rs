@@ -276,7 +276,6 @@ fn sign(&self, aud: &str, exp: u64, sub: &str) -> Result<String> {
 pub(super) fn subject(well_known: &WellKnownConfig, server_name: &ServerName) -> String {
 	well_known
 		.get_contacts()
-		.into_iter()
 		.filter(|contact| contact.role == ContactRole::Admin)
 		.find_map(|contact| {
 			contact
