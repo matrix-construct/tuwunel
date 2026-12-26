@@ -6,7 +6,12 @@
 
 mod data;
 
-use std::{collections::HashSet, fmt::Display, sync::Arc};
+use std::{
+	collections::{HashMap, HashSet},
+	fmt::Display,
+	net::IpAddr,
+	sync::{Arc, Mutex},
+};
 
 use data::Data;
 /// Database-backed registration token metadata and expiration policy.
@@ -15,12 +20,24 @@ use data::Data;
 pub use data::{DatabaseTokenInfo, TokenExpires};
 use futures::{Stream, StreamExt, pin_mut};
 use tuwunel_core::{
-	Err, Result, error,
+	Err, Result,
+	config::IpSource,
+	error,
 	utils::{IterStream, random_string},
 	warn,
 };
 
+use crate::{
+	login_ratelimit::address_key,
+	threepid::{Ratelimiter, ratelimit::check_bucket},
+};
+
 const RANDOM_TOKEN_LENGTH: usize = 16;
+
+/// Refills per second, and the burst, of each address's questions about a
+/// token's validity: Synapse's figures for the same route.
+const VALIDITY_RC_PER_SECOND: f64 = 0.1;
+const VALIDITY_RC_BURST: f64 = 5.0;
 
 /// Manages configured and database-backed registration tokens.
 ///
@@ -29,6 +46,16 @@ const RANDOM_TOKEN_LENGTH: usize = 16;
 pub struct Service {
 	db: Data,
 	services: Arc<crate::services::OnceServices>,
+
+	/// One bucket for each address, at most 65536 of them.
+	///
+	/// At capacity the table drops refilled buckets or, if none has refilled, the
+	/// one used longest ago. A restart empties it.
+	validity_ratelimiter: Ratelimiter<IpAddr>,
+
+	/// Source of the addresses the validity limit receives; fixed at startup,
+	/// since a reload cannot change it.
+	ip_source: IpSource,
 }
 
 /// Registration token returned by the valid-token stream.
@@ -78,9 +105,18 @@ impl Display for TokenInfo {
 
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
+		let ip_source = args
+			.server
+			.config
+			.http
+			.ip_source
+			.unwrap_or_default();
+
 		Ok(Arc::new(Self {
 			db: Data::new(args.db),
 			services: args.services.clone(),
+			validity_ratelimiter: Mutex::new(HashMap::new()),
+			ip_source,
 		}))
 	}
 
@@ -188,6 +224,24 @@ impl Service {
 		}
 
 		tokens
+	}
+
+	/// Applies the limit on asking whether a token is valid, for one client
+	/// address.
+	///
+	/// It keeps a caller from finding a short token by trying many. A loopback peer
+	/// with no header source configured may stand for every client of a local proxy
+	/// and is not limited. IPv6 clients in one /64 share an allowance. An exhausted
+	/// one's error names the wait for its next question.
+	pub fn check_validity_rate_limit(&self, client: IpAddr) -> Result {
+		if !self.ip_source.identifies_client(client) {
+			return Ok(());
+		}
+
+		let client = address_key(client);
+		let (rate, burst) = (VALIDITY_RC_PER_SECOND, VALIDITY_RC_BURST);
+
+		check_bucket(&self.validity_ratelimiter, &client, || client, rate, burst)
 	}
 
 	/// Validates a registration token without consuming a use.

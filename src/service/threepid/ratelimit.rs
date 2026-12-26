@@ -58,7 +58,11 @@ pub fn check_address_rate_limit(&self, address: &str) -> Result {
 	)
 }
 
-fn check_bucket<K, Q>(
+/// Takes one request from the bucket of `key`.
+///
+/// A key without a bucket gets a full one under the owned key `make_key` returns.
+/// An empty bucket refuses, with an error that names the wait for its next token.
+pub(crate) fn check_bucket<K, Q>(
 	table: &Ratelimiter<K>,
 	key: &Q,
 	make_key: impl FnOnce() -> K,
@@ -141,7 +145,7 @@ fn debit_bucket(bucket: &mut (Instant, f64), rate: f64, burst: f64, now: Instant
 	if new_tokens < 1.0 {
 		let wait = until_token(rate, new_tokens);
 
-		return Err(Error::limit_exceeded(wait, "Too many verification requests."));
+		return Err(Error::limit_exceeded(wait, "Too many requests."));
 	}
 
 	*last_time = now;

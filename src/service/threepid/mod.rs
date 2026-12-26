@@ -7,7 +7,7 @@
 mod binding;
 mod canonical;
 mod pending;
-mod ratelimit;
+pub(crate) mod ratelimit;
 
 use std::{
 	collections::HashMap,
@@ -35,7 +35,7 @@ pub use self::{canonical::canonicalize_email, pending::PendingOutcome};
 
 /// Token-bucket table keyed on a throttle axis: last-refill instant and
 /// remaining tokens per key.
-type Ratelimiter<K> = Mutex<HashMap<K, (Instant, f64)>>;
+pub(crate) type Ratelimiter<K> = Mutex<HashMap<K, (Instant, f64)>>;
 
 /// Stack-string key for the per-address throttle bucket; the modal email
 /// canonical address fits inline.
