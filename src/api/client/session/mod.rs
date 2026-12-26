@@ -128,7 +128,8 @@ pub(crate) async fn get_login_types_route(
 ///
 /// - The user needs to authenticate using their password (or if enabled using a
 ///   JSON Web Token)
-/// - If `device_id` is known: issues an additional access token for that device
+/// - If `device_id` is known: issues a new access token for that device, whose
+///   earlier tokens stop working
 /// - If `device_id` is unknown: creates a new device
 /// - Returns access token that is associated with the user and device
 ///

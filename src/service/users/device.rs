@@ -96,8 +96,7 @@ const UNRECOGNIZED: &str = "Refresh token is unrecognized.";
 /// Without a device ID one is generated. A chosen ID is refused when longer
 /// than `MAX_DEVICE_ID_LENGTH` bytes or when it matches one of the user's
 /// cross-signing key IDs. The device is written and given its tokens under the
-/// device lock, where an expiring token without a refresh token retires any the
-/// ID already holds.
+/// device lock, where they replace any tokens the ID already holds.
 #[implement(super::Service)]
 // cross-crate codegen firewall
 #[boxed]
@@ -196,13 +195,14 @@ pub(super) async fn lock_device(&self, user_id: &UserId, device_id: &DeviceId) -
 	self.updating_device.lock(&key).await
 }
 
-/// Issues the tokens that open a session on one device.
+/// Issues the tokens that open a session on one device, ending any session it
+/// already has.
 ///
-/// An expiring token given without a refresh token ends the session at its
-/// expiry, so any refresh token the device holds retires first. A rotation
-/// continues a session and keeps its refresh token on the grace path, so it
-/// never comes through here.
+/// The access and refresh tokens issued to the device before are removed first.
+/// A rotation continues a session and leaves its earlier access token to expire,
+/// so it never comes through here.
 #[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
 async fn open_session(
 	&self,
 	lock: &DeviceLock,
@@ -211,12 +211,14 @@ async fn open_session(
 	access: (&str, Option<Duration>),
 	refresh_token: Option<&str>,
 ) -> Result {
-	let (_, expires_in) = access;
+	// Neither removal is cut short by the other's failure.
+	let (access_removed, refresh_removed) = join(
+		self.remove_access_token(user_id, device_id),
+		self.remove_refresh_token(user_id, device_id),
+	)
+	.await;
 
-	if expires_in.is_some() && refresh_token.is_none() {
-		self.remove_refresh_token(user_id, device_id)
-			.await?;
-	}
+	access_removed.and(refresh_removed)?;
 
 	self.issue_tokens(lock, user_id, device_id, access, refresh_token)
 		.await
@@ -256,6 +258,50 @@ pub async fn remove_device(&self, user_id: &UserId, device_id: &DeviceId) {
 
 	self.remove_device_locked(&lock, user_id, device_id)
 		.await;
+}
+
+/// Removes the device whose session a token belongs to, if it still has one.
+///
+/// An expired access token still counts, and an exchanged refresh token counts
+/// during its grace window. Reading the token again under the device lock protects
+/// a newer session on the same device.
+///
+/// # Errors
+///
+/// Returns an error if the token lookup fails. The session may remain active.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn revoke_session(&self, token: &str) -> Result {
+	let Some((user_id, device_id)) = self.session_owner(token).await? else {
+		return Ok(());
+	};
+
+	let lock = self.lock_device(&user_id, &device_id).await;
+
+	if self.session_owner(token).await?.is_some() {
+		self.remove_device_locked(&lock, &user_id, &device_id)
+			.await;
+	}
+
+	Ok(())
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn session_owner(&self, token: &str) -> Result<Option<(OwnedUserId, OwnedDeviceId)>> {
+	match self.find_from_token(token).await {
+		| Ok((user_id, device_id, _)) => return Ok(Some((user_id, device_id))),
+		| Err(error) if !error.is_missing() => return Err(error),
+		| Err(_) => {},
+	}
+
+	let spent = self.classify_refresh_token(token).await;
+	let owner = spent
+		.owner()
+		.filter(|_| spent.exchangeable())
+		.map(|(user_id, device_id)| (user_id.to_owned(), device_id.to_owned()));
+
+	Ok(owner)
 }
 
 /// Removes a device for an external provisioner unless it holds an access
@@ -444,12 +490,11 @@ pub async fn remove_tokens(&self, user_id: &UserId, device_id: &DeviceId) {
 	join(remove_access, remove_refresh).await;
 }
 
-/// Replaces the access token of one device, and its refresh token when one is
-/// given.
+/// Opens a new session on one device, ending the one it has.
 ///
 /// The tokens are issued under the device lock, and refused when the device no
-/// longer exists. An expiring token given without a refresh token is meant to
-/// end the session, so the device's own refresh token retires under that lock.
+/// longer exists. Every access and refresh token the device held before stops
+/// working, whether or not a refresh token is given.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, access_token, refresh_token))]
 pub async fn set_access_token(

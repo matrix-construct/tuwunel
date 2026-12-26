@@ -8,7 +8,7 @@ ARG CARGO_HOME
 ARG rust_toolchain
 # matrix-sdk-ffi-0.19.1 release; the SDK renames complement-crypto's rust.go follows.
 ARG mrsdk_ref="b18166c68bb958a21f0bca8b2d8320cb53583362"
-ARG complement_crypto_ref="d6225af49e84d700ad6208b77afc9899f0f03bfb"
+ARG complement_crypto_ref="e74b42400669fe6b8af05213025ac2c1e36e595b"
 ARG MRSDK_TARGET_DIR="/usr/src/matrix-rust-sdk/target"
 # Building the FFI crate and the bindgen tool are compile jobs.
 ARG sched_policy="--batch"

@@ -697,9 +697,10 @@ async fn exercise_expiry(services: &Services, base: &str) -> Result {
 	let first_session = expect_login(services, base, &refreshing_auth, refreshable).await?;
 
 	expect_login(services, base, &device_auth, LASTING).await?;
+	expect_retired(services, base, &first_session).await?;
 
-	let spent_session = expect_refresh(services, base, &first_session).await?;
-	let current_session = expect_login(services, base, &refreshing_auth, refreshable).await?;
+	let spent_session = expect_login(services, base, &refreshing_auth, refreshable).await?;
+	let current_session = expect_refresh(services, base, &spent_session).await?;
 
 	// Inside the reuse grace window a spent token still exchanges until retired.
 	expect_refresh(services, base, &spent_session).await?;

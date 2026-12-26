@@ -15,6 +15,7 @@ use tuwunel_core::{
 	ruma::{DeviceId, OwnedUserId, UserId, api::error::ErrorKind, device_id},
 	utils::{future::within, time::now_secs},
 };
+use tuwunel_database::Deserialized;
 use tuwunel_service::{
 	Services,
 	users::{
@@ -26,6 +27,10 @@ use tuwunel_service::{
 use self::{
 	appservice::{Bridge, register_appservice},
 	fixture::boot,
+	new_login::{
+		a_late_revocation_spares_the_new_session, new_login_ends_the_session,
+		new_login_starts_a_new_deadline,
+	},
 };
 
 #[expect(
@@ -36,6 +41,9 @@ mod client;
 
 mod appservice;
 mod fixture;
+
+#[path = "refresh_device_lock/new_login.rs"]
+mod new_login;
 
 /// How long a request contending for a held device lock is watched for
 /// finishing early.
@@ -79,6 +87,8 @@ async fn with_grace(services: &Services, base: &str) -> Result {
 	contenders_wait_for_the_device_lock(services).await?;
 	expiring_login_refuses_a_refresh_in_flight(services).await?;
 	expiring_login_retires_the_refresh_it_waited_for(services).await?;
+	new_login_ends_the_session(services).await?;
+	a_late_revocation_spares_the_new_session(services).await?;
 	metadata_updates_keep_removal(services).await?;
 	issuing_forgets_older_expired_tokens(services).await?;
 	refresh_token_is_no_bearer(services, base).await?;
@@ -516,19 +526,25 @@ async fn issuing_forgets_older_expired_tokens(services: &Services) -> Result {
 	Ok(())
 }
 
+/// Issues an access token by refreshing and gives it the expiry a scenario needs.
+///
+/// A refresh keeps the earlier access tokens, which a new login would end. The expiry is
+/// written over the one a lifetime setting would give every token alike.
 async fn issue_expiring_at(
 	services: &Services,
 	user: &UserId,
 	device: &DeviceId,
 	expires_at: Option<u64>,
 ) -> Result<String> {
-	let (token, _) = services.users.generate_access_token(false);
+	let current: String = services.db["userdeviceid_refresh"]
+		.qry(&(user, device))
+		.await
+		.deserialized()?;
 
-	services
-		.users
-		.set_access_token(user, device, &token, None, None)
-		.await?;
+	let seen = classify(services, &current).await;
+	let (token, refreshed) = exchange(services, &seen, &current).await?;
 
+	refreshed?;
 	services.db["token_userdeviceid"].raw_put(&token, (user, device, expires_at));
 
 	Ok(token)
@@ -865,6 +881,8 @@ async fn reuse_without_grace(services: &Services, _base: &str) -> Result {
 }
 
 async fn soft_expiry(services: &Services, _base: &str) -> Result {
+	new_login_starts_a_new_deadline(services).await?;
+
 	expiry_while_waiting(services, false).await?;
 	grace_after_deadline(services, false).await
 }
