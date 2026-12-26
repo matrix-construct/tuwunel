@@ -166,6 +166,7 @@ pub(super) fn bad_request_code(kind: &ErrorKind) -> StatusCode {
 		| NotFound | NotImplemented | FeatureDisabled | Unrecognized => StatusCode::NOT_FOUND,
 
 		// 403
+		| BadState
 		| GuestAccessForbidden
 		| ThreepidAuthFailed
 		| UserDeactivated

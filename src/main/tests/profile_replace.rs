@@ -14,7 +14,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
-	ruma::{OwnedUserId, RoomId, UserId, profile::ProfileFieldName},
+	ruma::{RoomId, UserId, profile::ProfileFieldName},
 };
 use tuwunel_service::{
 	Services,
@@ -24,13 +24,18 @@ use tuwunel_service::{
 
 use self::{
 	answered::answered,
-	client::{Client, accepted, field, register},
+	client::{Client, accepted, register},
 	fixture::boot,
+	guest::register_guest,
 	refused::refused,
 	require::require,
 };
 
 mod client;
+
+#[path = "client/guest.rs"]
+mod guest;
+
 mod fixture;
 
 #[path = "client/answered.rs"]
@@ -415,26 +420,6 @@ async fn advertises(owner: &Client<'_>) -> Result {
 	assert_eq!(features["com.beeper.msc4437.stable"], true, "{features}");
 
 	Ok(())
-}
-
-async fn register_guest(services: &Services, base: &str) -> Result<(OwnedUserId, String)> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/register?kind=guest"))
-		.json(&json!({}))
-		.send()
-		.await?;
-
-	let body = accepted(response).await?;
-	let user_id: OwnedUserId = field(&body, "user_id")?.try_into()?;
-
-	require(services.users.is_guest(&user_id).await, "a guest registration made no guest")?;
-
-	let token = field(&body, "access_token")?.to_owned();
-
-	Ok((user_id, token))
 }
 
 // Keeps the avatar the room shows, so the override changes the name alone.

@@ -9,19 +9,21 @@
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::{
-	Result,
-	ruma::{OwnedUserId, events::StateEventType},
-};
+use tuwunel_core::{Result, ruma::events::StateEventType};
 use tuwunel_service::Services;
 
 use self::{
-	client::{Client, accepted, field, register},
+	client::{Client, accepted, register},
 	fixture::boot,
+	guest::register_guest,
 	require::require,
 };
 
 mod client;
+
+#[path = "client/guest.rs"]
+mod guest;
+
 mod fixture;
 
 #[expect(
@@ -58,7 +60,7 @@ fn rtc_transports() -> Result { boot("rtc-transports", OPTIONS, exercise) }
 async fn exercise(services: &Services, base: &str) -> Result {
 	register(services, "rtcmember", TOKEN).await?;
 
-	let guest_token = register_guest(services, base).await?;
+	let (_, guest_token) = register_guest(services, base).await?;
 	let member = Client { services, base, token: TOKEN };
 	let guest = Client { services, base, token: &guest_token };
 
@@ -72,31 +74,6 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	advertises_both_paths(&member).await?;
 	creates_a_room_with_a_slot(services, &member).await
-}
-
-/// Register a guest through the client API and return its access token.
-///
-/// The account is checked to be a guest, so the discovery cases run with a
-/// guest's token and not a member's.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn register_guest(services: &Services, base: &str) -> Result<String> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/register?kind=guest"))
-		.json(&json!({}))
-		.send()
-		.await?;
-
-	let body = accepted(response).await?;
-	let user_id: OwnedUserId = field(&body, "user_id")?.try_into()?;
-
-	require(services.users.is_guest(&user_id).await, "a guest registration made no guest")?;
-
-	let token = field(&body, "access_token")?.to_owned();
-
-	Ok(token)
 }
 
 /// A caller receives every configured transport, the custom one ahead of

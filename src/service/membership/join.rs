@@ -163,7 +163,7 @@ pub async fn join<'a>(
 			.guest_can_join(room_id)
 			.await
 	{
-		return Err!(Request(Forbidden("Guests are not allowed to join this room")));
+		return Err!(Request(GuestAccessForbidden("Guests are not allowed to join this room")));
 	}
 
 	if self

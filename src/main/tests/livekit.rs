@@ -34,7 +34,7 @@ use tuwunel_core::{
 	http::{HeaderValue, Request as HttpRequest, header::AUTHORIZATION},
 	implement,
 	ruma::{
-		OwnedUserId, RoomId, ServerName, UserId,
+		RoomId, ServerName, UserId,
 		api::{
 			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
@@ -52,12 +52,17 @@ use self::{
 	common::{API_KEY, FOLDED_SLOT, SECRET, SLOT, claims, derive, refusal, with, ws_loopback},
 	config::amend,
 	fixture::boot,
+	guest::register_guest,
 	origin::{Origin, origin},
 	plain_stub::serve,
 	state_cache::membership_update,
 };
 
 mod client;
+
+#[path = "client/guest.rs"]
+mod guest;
+
 mod fixture;
 
 #[path = "appservice/bridge.rs"]
@@ -195,7 +200,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, url: &
 
 	let member_user_id = register(services, "lkmember", MEMBER_TOKEN).await?;
 	let outsider_user_id = register(services, "lkoutsider", OUTSIDER_TOKEN).await?;
-	let guest_token = register_guest(services, base).await?;
+	let (_, guest_token) = register_guest(services, base).await?;
 	let client = |token| Client { services, base, token };
 	let callers = Callers {
 		member: client(MEMBER_TOKEN),
@@ -700,29 +705,6 @@ async fn post(
 		.await?;
 
 	Ok(response)
-}
-
-/// Register a guest through the client API and return its access token.
-///
-/// The account is checked to be a guest, so the guest case runs with a
-/// guest's token and not a member's.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn register_guest(services: &Services, base: &str) -> Result<String> {
-	let response = services
-		.client
-		.clients
-		.default
-		.post(format!("{base}/_matrix/client/v3/register?kind=guest"))
-		.json(&json!({}))
-		.send()
-		.await?;
-
-	let body = accepted(response).await?;
-	let user_id: OwnedUserId = field(&body, "user_id")?.try_into()?;
-
-	assert!(services.users.is_guest(&user_id).await, "a guest registration made no guest");
-
-	Ok(field(&body, "access_token")?.to_owned())
 }
 
 /// Register an appservice claiming the `rtc/livekit` proxy prefix.

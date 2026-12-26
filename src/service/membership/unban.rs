@@ -31,7 +31,7 @@ pub async fn unban(
 		.unwrap_or_else(|_| RoomMemberEventContent::new(MembershipState::Leave));
 
 	if current_member_content.membership != MembershipState::Ban {
-		return Err!(Request(Forbidden(
+		return Err!(Request(BadState(
 			"Cannot unban a user who is not banned (current membership: {})",
 			current_member_content.membership
 		)));
