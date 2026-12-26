@@ -150,15 +150,16 @@ required by default; see `oidc_require_pkce`.
 
 ### Device authorization grant (RFC 8628)
 
-For clients that cannot easily host a browser redirect (a TV app, a CLI, a
-constrained device), Tuwunel supports the device grant. A client that uses only
-this grant registers `grant_types` of
+The device grant is for clients that have no good way to receive a browser
+redirect, such as a TV app, a command-line tool or a constrained device. A
+client that uses only this grant registers `grant_types` of
 `urn:ietf:params:oauth:grant-type:device_code` and `refresh_token`. It needs no
-`redirect_uris`. The flow:
+`redirect_uris`.
 
 1. The device calls `POST /_tuwunel/oidc/device_authorization` with its
-   `client_id` (and optional `scope`). Tuwunel responds with a `device_code`, a
-   short human-readable `user_code`, a `verification_uri`
+   `client_id` and `scope`. The scope must ask for API access (see
+   [Authorization hardening](#authorization-hardening)). Tuwunel responds with a
+   `device_code`, a short human-readable `user_code`, a `verification_uri`
    (`/_tuwunel/oidc/device`), a `verification_uri_complete` that embeds the
    user code, an `expires_in`, and a polling `interval`.
 2. The device shows the user the `user_code` and asks them to visit the
@@ -171,9 +172,14 @@ this grant registers `grant_types` of
 4. Tuwunel checks the code after sign-in. The user then approves the request
    on the consent page.
 5. Meanwhile the device polls `POST /_tuwunel/oidc/token` with
-   `grant_type=urn:ietf:params:oauth:grant-type:device_code` and its
-   `device_code`. Until the user approves, the token endpoint answers
-   `authorization_pending`; once approved it returns the tokens.
+   `grant_type=urn:ietf:params:oauth:grant-type:device_code`, its
+   `device_code` and its `client_id`. Once the user approves, the endpoint
+   returns the tokens.
+
+Until then, the token endpoint answers `authorization_pending`. A device that
+polls again less than four seconds later gets `slow_down`. The endpoint answers
+`access_denied` if the user refuses the request, and `expired_token` once the
+grant has expired.
 
 User codes are ten characters drawn from a twenty-letter consonant alphabet and
 displayed grouped with a single hyphen (for example `BCDFG-HJKLM`). Input is
@@ -259,6 +265,16 @@ however active they are. Tuwunel uses your value as written. An access token
 issued before the deadline can still work until it expires, so the user may stay
 signed in for up to `access_token_ttl` after the deadline.
 
+#### Signing in again on a device
+
+When a new sign-in names the ID of an existing device, Tuwunel ends the session
+that device had. All access and refresh tokens issued to it before stop working
+at once. The device keeps its encryption keys. This applies to OAuth and legacy
+logins alike.
+
+Two programs that sign in as the same user with the same device ID therefore
+sign each other out. Give each program its own device ID.
+
 #### When a refresh token expires
 
 With `refresh_token_hard_logout = false`, Tuwunel removes only the refresh
@@ -307,18 +323,33 @@ With native auth enabled, an authorization request that selects no provider is
 served `GET /_tuwunel/oidc/native` instead of an automatic SSO redirect. With
 `single_sso` or `sso_custom_providers_page` set, the page offers one single
 sign-on entry for the default provider in place of the provider list. Once a
-provider is chosen, the request can only finish through that provider. A
-request with `prompt=create` opens the registration view. Registration there
-enforces the same `allow_registration`,
-registration-token, and `registration_terms` policy as the Matrix registration
-endpoint, and the metadata document advertises `prompt_values_supported =
-["create"]` so clients can offer account creation. With
-`login_with_password = false` the page drops its password form and registration
-view, offering only the configured providers, and `create` is not advertised.
-Enabling this knob where the OIDC server was not already running takes effect
-on the next restart.
+provider is chosen, the request can only finish through that provider.
+
+A request with `prompt=create` opens the registration view. Registration there
+enforces the same `allow_registration`, registration-token, and
+`registration_terms` policy as the Matrix registration endpoint. The metadata
+document advertises `prompt_values_supported = ["create"]` so clients can offer
+account creation.
+
+The page offers no registration, and `create` is not advertised, in these cases:
+
+- Registration is disabled (`allow_registration`).
+- Registration requires an email address, which the page cannot collect. The
+  settings are `require_email_for_registration` and, when registration uses
+  tokens, `require_email_for_token_registration`. Both are under
+  `[global.smtp]` and apply once `connection_uri` is set there.
+- `login_with_password` is `false`. The page also drops its password form and
+  offers only the configured providers.
+
+> [!NOTE]
+> If the OIDC server was not already running, enabling `oidc_native_auth` takes
+> effect on the next restart.
 
 ### Authorization hardening
+
+Every sign-in must ask for the `urn:matrix:client:api:*` scope, or its older
+spelling `urn:matrix:org.matrix.msc2967.client:api:*`. Tuwunel refuses one that
+does not with `invalid_scope`, whatever the settings below say.
 
 | Option | Default | Description |
 |---|---|---|
@@ -430,21 +461,39 @@ one: they only require a client's own metadata to be self-consistent, and an
 attacker's metadata describes an attacker's domain consistently.
 
 So by default Tuwunel asks. When the redirect target of a sign-in is not vetted,
-the user is shown a page naming the client, its website, and where the sign-in
-is about to be handed, with Continue and Cancel buttons; the authorization code
-is minted only on Continue. A client counts as vetted when its redirect URI
-matches `oidc_registration_allowed_redirect_hosts` or
-`authentication.oidc.approved_redirect_hosts`. An initial access token
-deliberately does not vet anything, because closing registration says nothing
-about the clients that were already registered when you closed it.
+the user sees a page naming the client, its website, and where the sign-in is
+about to be handed, with Continue and Cancel buttons. Tuwunel creates the
+authorization code only on Continue. Cancel shows a "Sign-in cancelled" page,
+with a link that takes the refusal back to the application.
 
-List the clients you serve to restore a sign-in with no extra step. Which list
-to use depends on whether registration stays open. The registration allowlist
-turns away every client whose redirect URI it does not name, so use it only on
-a server that serves just the clients it lists. A server that stays open to
-every Matrix client lists the clients it serves in
-`authentication.oidc.approved_redirect_hosts` instead, which places no limit on
-registration. For example, a server that serves Element Web on its own host,
+A client counts as vetted when its redirect URI matches
+`oidc_registration_allowed_redirect_hosts` or
+`authentication.oidc.approved_redirect_hosts`. An initial access token (see
+[Closing registration entirely](#closing-registration-entirely)) deliberately
+does not vet anything. Closing registration says nothing about the clients that
+were already registered when you closed it.
+
+To remove the extra step, list the clients you serve. Which list to use depends
+on whether registration stays open:
+
+- If your server serves only the clients you list, use
+  `oidc_registration_allowed_redirect_hosts`. It turns away every client whose
+  redirect URI it does not name.
+- If your server stays open to every Matrix client, use
+  `authentication.oidc.approved_redirect_hosts`. It places no limit on
+  registration.
+
+> [!WARNING]
+> An entry in either list vouches for more than it may appear to. A scheme entry
+> covers any app on the device that claims that scheme (RFC 8252 §8.6). A host
+> entry covers every path and port on that exact host, an open redirector or a
+> page of user content included, but none of its subdomains. Listing the
+> server's own host vouches for everything served there, so list it only when no
+> path on it serves content that untrusted users can script or redirects to an
+> address taken from the request. See the warning under
+> [Protocol flow reference](providers.md#protocol-flow-reference).
+
+For example, a server that stays open and serves Element Web on its own host,
 `matrix.example.com`, sets:
 
 ```toml
@@ -457,24 +506,15 @@ stays open, and every sign-in whose redirect URI matches neither list shows the
 prompt, each time, as Matrix Authentication Service does for every
 authorization-code sign-in.
 
-An entry in either list vouches for more than it may appear to. A scheme entry
-covers any app on the device that claims that scheme (RFC 8252 §8.6). A host
-entry covers every path and port on that exact host, an open redirector or a
-page of user content included, but none of its subdomains. Listing the server's
-own host vouches for everything served there, so list it only when no path on
-it serves content that untrusted users can script or redirects to an address
-taken from the request. See the warning under
-[Protocol flow reference](providers.md#protocol-flow-reference).
+The user has `login_token_ttl` to answer the prompt, two minutes by default.
+Someone who leaves the page open longer has to start the sign-in again. Raise
+the setting on a server that shows the prompt routinely.
 
-The prompt is a step a person takes, inside a window sized for a machine:
-`login_token_ttl` defaults to two minutes, and a user who leaves the page
-sitting past it has to start the sign-in again. Raise it on a server that shows
-the prompt routinely.
-
-Set `oidc_require_client_approval` to `false` only if you accept that any
-registered client can be handed a user's authorization code on a single click.
-Tuwunel logs a warning naming the option at startup and on every configuration
-reload while it is disabled.
+> [!WARNING]
+> Set `oidc_require_client_approval` to `false` only if you accept that any
+> registered client can be handed a user's authorization code on a single click.
+> Tuwunel logs a warning naming the option at startup and on every configuration
+> reload while it is disabled.
 
 ### Closing registration entirely
 

@@ -135,7 +135,7 @@ so a login can far outlast the token that opened it.
 > This is why `expire_access_token` is off by default.
 >
 > When you enable the option, remove the devices of earlier sessions once.
-> With the option enabled, a JWT login retires its device's refresh token.
+> A new login ends the earlier tokens of its own device only.
 > A client that only refreshes never logs in again and can keep refreshing.
 > An access token issued without an expiry also keeps working.
 
