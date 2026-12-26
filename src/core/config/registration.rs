@@ -95,8 +95,11 @@ pub struct Registration {
 	/// `registration.yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse`
 	/// to be true.
 	///
+	/// Use 1 to 64 letters, digits and `.`, `_`, `~` or `-`. Clients need not
+	/// accept another token, so startup warns about one.
+	///
 	/// reloadable: yes
-	/// example: "o&^uCtes4HPf0Vu@F20jQeeWE7"
+	/// example: "o.uCtes4HPf0Vu~F20jQeeWE7"
 	///
 	/// display: sensitive
 	/// legacy: registration_token

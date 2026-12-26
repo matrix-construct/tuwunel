@@ -36,6 +36,11 @@ use crate::{Result, arrayvec::ArrayString, smallstr::SmallString};
 /// references. It is identical to the empty string literal.
 pub const EMPTY: &str = "";
 
+/// The most characters a registration token may have.
+///
+/// The grammar permits only ASCII, so the same limit applies in bytes.
+pub const REGISTRATION_TOKEN_MAX_LENGTH: usize = 64;
+
 const OPAQUE_ID_LENGTHS: RangeInclusive<usize> = 1..=255;
 
 const NAMESPACED_ID_LENGTHS: RangeInclusive<usize> = 1..=255;
@@ -432,6 +437,15 @@ pub fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
 #[must_use]
 pub fn is_opaque_id(value: &str) -> bool {
 	OPAQUE_ID_LENGTHS.contains(&value.len()) && is_unreserved(value)
+}
+
+/// Reports whether a string is a registration token clients can be expected to
+/// accept.
+///
+/// The grammar is that of an opaque identifier with at most 64 characters.
+#[must_use]
+pub fn is_registration_token(value: &str) -> bool {
+	value.len() <= REGISTRATION_TOKEN_MAX_LENGTH && is_opaque_id(value)
 }
 
 /// Reports whether every byte of a string is unreserved.

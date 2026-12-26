@@ -589,6 +589,39 @@ fn an_emergency_password_that_is_no_password_is_refused() {
 	check(&config).expect("any other password should pass");
 }
 
+/// A configured token outside the specification's grammar works.
+///
+/// The warning names its setting and never the token, which is a secret.
+#[test]
+fn a_registration_token_outside_the_grammar_is_warned() {
+	const WARNING: &str = "some clients may not accept";
+
+	let path = temp_dir().join(format!("tuwunel-registration-token-grammar.{}", id()));
+	let long = "a".repeat(65);
+	let toml = format!("[global.registration]\ntoken_file = '{}'\n", path.display());
+
+	for (token, warned) in [("a.b_c~d-9", false), ("hunter&2", true), (&long, true)] {
+		let inline = format!("[global.registration]\ntoken = '{token}'\n");
+		let (result, logs) = check_toml(&inline);
+
+		result.expect("any token but an empty one passes");
+		assert_eq!(logs.contains(WARNING), warned, "{token}: {logs}");
+		assert_eq!(logs.contains("`registration.token`"), warned, "{token}: {logs}");
+		assert!(!logs.contains(token), "{logs}");
+
+		write(&path, format!("fine {token}\n")).expect("token file written");
+
+		let (result, logs) = check_toml(&toml);
+
+		result.expect("a token file with any text passes");
+		assert_eq!(logs.contains("holds tokens that work"), warned, "{token}: {logs}");
+		assert!(!warned || logs.contains("irregular=1"), "{token}: {logs}");
+		assert!(!logs.contains(token), "{logs}");
+	}
+
+	remove_file(&path).expect("token file removed");
+}
+
 #[test]
 fn a_blank_registration_token_file_is_warned() {
 	let path = temp_dir().join(format!("tuwunel-registration-token-file.{}", id()));

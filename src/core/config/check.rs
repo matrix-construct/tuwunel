@@ -29,7 +29,7 @@ use crate::{
 	Config, Err, Result, debug, debug_info, err, error,
 	utils::{
 		BoolExt, is_secret_set,
-		string::{equals_any, is_namespaced_id, is_opaque_id},
+		string::{equals_any, is_namespaced_id, is_opaque_id, is_registration_token},
 		sys::storage::{Filesystem, filesystem_from_path},
 		time::timepoint_from_now,
 		url::is_https_url,
@@ -503,6 +503,18 @@ fn check_registration(config: &Config) -> Result {
 		));
 	}
 
+	if config
+		.registration
+		.token
+		.as_deref()
+		.is_some_and(|token| !is_registration_token(token))
+	{
+		warn!(
+			"`registration.token` works, but some clients may not accept it. The specification \
+			 allows a token 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`."
+		);
+	}
+
 	let no_token = !config.registration.has_token_source();
 
 	let email_required =
@@ -564,6 +576,20 @@ fn refuses_token_file(path: &Path) -> bool {
 			"`registration.token_file` holds only whitespace, so it yields no token. \
 			 Registration still asks for one, which consent to open registration does not lift. \
 			 Put a token in the file or remove `registration.token_file`."
+		);
+	}
+
+	let irregular = text
+		.split_ascii_whitespace()
+		.filter(|token| !is_registration_token(token))
+		.count();
+
+	if irregular > 0 {
+		warn!(
+			irregular,
+			"`registration.token_file` holds tokens that work, but that some clients may not \
+			 accept. The specification allows a token 1 to 64 characters from `A-Z`, `a-z`, \
+			 `0-9`, `.`, `_`, `~` and `-`."
 		);
 	}
 

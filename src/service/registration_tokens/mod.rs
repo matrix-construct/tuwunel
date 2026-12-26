@@ -5,6 +5,8 @@
 //! revocation share one interface.
 
 mod data;
+#[cfg(test)]
+mod tests;
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -23,7 +25,10 @@ use tuwunel_core::{
 	Err, Result,
 	config::IpSource,
 	error,
-	utils::{IterStream, random_string},
+	utils::{
+		IterStream, random_string,
+		string::{REGISTRATION_TOKEN_MAX_LENGTH, is_registration_token},
+	},
 	warn,
 };
 
@@ -127,18 +132,22 @@ impl Service {
 	/// Creates a database-backed registration token.
 	///
 	/// A supplied token is stored verbatim; otherwise a random token of `length` characters is
-	/// generated, defaulting to the service length. Existing database tokens are rejected.
+	/// generated, defaulting to the service length. Existing database tokens are rejected, as are
+	/// a token outside the specification's grammar and a length it does not allow.
 	pub async fn create_token(
 		&self,
 		token: Option<&str>,
 		length: Option<usize>,
 		expires: TokenExpires,
 	) -> Result<(String, DatabaseTokenInfo)> {
-		let token = token.map(ToOwned::to_owned).unwrap_or_else(|| {
-			let length = length.unwrap_or(RANDOM_TOKEN_LENGTH);
+		let length = length.unwrap_or(RANDOM_TOKEN_LENGTH);
+		let lengths = 1..=REGISTRATION_TOKEN_MAX_LENGTH;
+		let token = match token {
+			| Some(token) if is_registration_token(token) => token.to_owned(),
+			| None if lengths.contains(&length) => random_string(length),
 
-			random_string(length)
-		});
+			| _ => return outside_grammar(),
+		};
 
 		let info = self.db.save_token(&token, expires).await?;
 
@@ -304,4 +313,11 @@ impl Service {
 
 		config_tokens.chain(db_tokens)
 	}
+}
+
+fn outside_grammar<T>() -> Result<T> {
+	Err!(Request(InvalidParam(
+		"A registration token has 1 to {REGISTRATION_TOKEN_MAX_LENGTH} characters from \
+		 [0-9a-zA-Z._~-]."
+	)))
 }

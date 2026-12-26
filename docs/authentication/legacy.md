@@ -27,8 +27,11 @@ or invite-only servers.
 
 ```toml
 allow_registration = true
-registration_token = "o&^uCtes4HPf0Vu@F20jQeeWE7"
+registration_token = "o.uCtes4HPf0Vu~F20jQeeWE7"
 ```
+
+Use 1 to 64 letters, digits and `.`, `_`, `~` or `-`. The specification allows no other
+characters, so a client may refuse a token that has them; Tuwunel accepts it and warns at startup.
 
 **File-based tokens** — read tokens from a file, one per line or separated by
 whitespace. Useful for rotating tokens without restarting the server:
