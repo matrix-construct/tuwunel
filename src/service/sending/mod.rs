@@ -408,14 +408,20 @@ where
 /// An appservice is interested when it has a URL and receives ephemeral
 /// events, and the room matches it: the room is in its namespace, the
 /// appservice is present in the room, or one of the room's local aliases
-/// matches. The serializer writes `EphemeralData`, not a federation `Edu`,
-/// once per matching appservice.
+/// matches. For a private receipt, its users namespace must also hold the
+/// reader. The serializer writes `EphemeralData`, not a federation `Edu`, once
+/// per matching appservice.
 #[implement(Service)]
 // Stream::filter names one future type independent of the item borrow, which
 // an async closure's future would capture.
 #[expect(closure_returning_async_block)]
 #[tracing::instrument(skip(self, serializer), level = "debug")]
-pub async fn send_edu_room_appservices<'a, F>(&self, room_id: &RoomId, serializer: F) -> Result
+pub async fn send_edu_room_appservices<'a, F>(
+	&self,
+	room_id: &RoomId,
+	reader: Option<&UserId>,
+	serializer: F,
+) -> Result
 where
 	F: Fn(&mut dyn Write) -> Result + Send + 'a,
 	&'a F: Send + Sync,
@@ -429,6 +435,10 @@ where
 		.filter(receives_ephemeral)
 		.stream()
 		.filter(|&appservice| async move {
+			if reader.is_some_and(|reader| !appservice.is_user_match(reader)) {
+				return false;
+			}
+
 			if appservice.rooms.is_match(room_id.as_str()) {
 				return true;
 			}

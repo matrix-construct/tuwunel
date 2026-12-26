@@ -7,6 +7,7 @@ use tokio::{
 	net::TcpListener,
 	spawn,
 	sync::mpsc::{UnboundedReceiver, unbounded_channel},
+	task::JoinSet,
 };
 use tuwunel_core::{
 	Result, implement,
@@ -36,6 +37,7 @@ use self::{
 	federation::send,
 	fixture::boot,
 	latest::latest,
+	membership::room_path,
 	obligations::drained,
 	refused::refused,
 	sign_pdu::sign_pdu,
@@ -101,6 +103,11 @@ const THREAD_ERROR: &str =
 
 type Transactions = UnboundedReceiver<(String, Vec<u8>)>;
 
+/// One receipt: the event it names, its kind and its reader.
+///
+/// Its time is checked when it is read and left out, since no test knows it.
+type Receipt = (String, String, String);
+
 struct Bridged<'a> {
 	services: &'a Services,
 	base: &'a str,
@@ -119,7 +126,8 @@ struct Bridged<'a> {
 /// send of such a reply answers the stored event and delivers it once. Each
 /// invite a peer sends to a room this server is not in arrives in its own
 /// appservice transaction. An event keeps the `transaction_id` its client sent
-/// it under only when the appservice's own user sent it.
+/// it under only when the appservice's own user sent it. A private read receipt
+/// goes only to the appservice that claims its reader.
 #[test]
 fn stored_events_reach_their_appservice() -> Result {
 	boot("appservice-delivery", ["logging.enable=false"], exercise)
@@ -178,6 +186,7 @@ async fn cases(&self, transactions: &mut Transactions) -> Result {
 	self.pushed_orphan(transactions).await?;
 	self.retried_orphan(transactions).await?;
 	self.remote_invites(transactions).await?;
+	self.private_receipts().await?;
 
 	drained(self.services).await;
 
@@ -371,6 +380,147 @@ async fn remote_invite(&self, transactions: &mut Transactions) -> Result<String>
 	assert_eq!(ids, [Some(event_id.as_str())], "not the invite alone");
 
 	Ok(txn_id)
+}
+
+/// Reads the room privately through each route, then publicly.
+///
+/// Two more appservices follow the room. The one that claims the reader gets all
+/// three receipts, and the one that claims the author only the public one.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn private_receipts(&self) -> Result {
+	let first = self
+		.author
+		.send_text(self.room_id, "first", "read by receipt")
+		.await?;
+
+	let second = self
+		.author
+		.send_text(self.room_id, "second", "read by marker")
+		.await?;
+
+	let mut stubs = JoinSet::new(); // aborts the stubs on every way out
+	let mut reads = self
+		.follower(&mut stubs, "reader", "@_delivery_bridged:.*")
+		.await?;
+
+	let mut others = self
+		.follower(&mut stubs, "other", "@author:.*")
+		.await?;
+
+	let receipt = |kind: &str, event_id: &EventId| {
+		room_path(self.room_id, &format!("receipt/{kind}/{event_id}"))
+	};
+
+	self.bridged
+		.post(&receipt("m.read.private", &first), &json!({}))
+		.await?;
+
+	self.bridged
+		.post(&room_path(self.room_id, "read_markers"), &json!({ "m.read.private": second }))
+		.await?;
+
+	self.bridged
+		.post(&receipt("m.read", &second), &json!({}))
+		.await?;
+
+	let reader = self.bridged_id;
+	let read = |event_id: &EventId, kind: &str| {
+		(event_id.to_string(), kind.to_owned(), reader.to_string())
+	};
+
+	let all = [
+		read(&first, "m.read.private"),
+		read(&second, "m.read.private"),
+		read(&second, "m.read"),
+	];
+
+	let received = self.receipts(&mut reads, all.len()).await?;
+
+	assert_eq!(received, all, "not what the reader's appservice gets");
+
+	let received = self.receipts(&mut others, 1).await?;
+
+	assert_eq!(received, all[2..], "not what the other appservice gets");
+
+	Ok(())
+}
+
+/// Registers an appservice that receives ephemeral events.
+///
+/// Its stub joins the set, and the transactions sent to it come back.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn follower(&self, stubs: &mut JoinSet<()>, id: &str, users: &str) -> Result<Transactions> {
+	let listener = TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	let (sender, transactions) = unbounded_channel();
+	let bridge = Stub {
+		id,
+		url: &url,
+		sender_localpart: id,
+		users,
+		msc3202: false,
+		ephemeral: true,
+	};
+
+	stubs.spawn(serve(listener, sender));
+	register_stub(self.services, &bridge).await?;
+
+	Ok(transactions)
+}
+
+/// Receives transactions until they carry this many receipts for the room.
+///
+/// All receipts of the last transaction are returned, so one too many shows. Any
+/// other ephemeral event fails the test, and room events are passed over.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn receipts(&self, transactions: &mut Transactions, count: usize) -> Result<Vec<Receipt>> {
+	try_unfold((transactions, 0_usize), async |(transactions, found)| {
+		if found >= count {
+			return Ok(None);
+		}
+
+		let (_, body) = recv_txn(transactions).await?;
+		let receipts: Vec<_> = parse(&body)?["ephemeral"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.inspect(|event| {
+				assert_eq!(event["type"], "m.receipt", "{event}");
+				assert_eq!(event["room_id"], self.room_id.as_str(), "{event}");
+				assert!(receipts_in(event).next().is_some(), "an empty receipt: {event}");
+			})
+			.flat_map(receipts_in)
+			.collect();
+
+		let found = found.saturating_add(receipts.len());
+
+		Ok(Some((receipts, (transactions, found))))
+	})
+	.try_concat()
+	.await
+}
+
+/// Every receipt an ephemeral event holds, whoever's and of whatever kind.
+///
+/// One the appservice should not have must show, so none is passed over. A receipt
+/// without a time fails the test.
+fn receipts_in(event: &Value) -> impl Iterator<Item = Receipt> {
+	entries(&event["content"])
+		.flat_map(|(event_id, kinds)| entries(kinds).map(move |kind| (event_id, kind)))
+		.flat_map(|(event_id, (kind, readers))| {
+			entries(readers).map(move |(reader, receipt)| {
+				assert!(receipt["ts"].is_u64(), "no time in {receipt}");
+
+				(event_id.to_owned(), kind.to_owned(), reader.to_owned())
+			})
+		})
+}
+
+fn entries(object: &Value) -> impl Iterator<Item = (&String, &Value)> {
+	object.as_object().into_iter().flatten()
 }
 
 /// Builds a message from the author, signed as the server.

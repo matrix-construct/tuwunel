@@ -10,7 +10,10 @@ use ruma::{
 	api::appservice::event::push_events::v1::{
 		AnyAppserviceToDeviceEvent, DeviceLists, EphemeralData, Request as PushEventsRequest,
 	},
-	events::AnyTimelineEvent,
+	events::{
+		AnyTimelineEvent,
+		receipt::{ReceiptEvent, ReceiptType},
+	},
 	serde::Raw,
 };
 use serde::Deserialize;
@@ -254,7 +257,9 @@ async fn txn_part(&self, info: &RegistrationInfo, msc3202: bool, event: &Sending
 			}
 
 			serde_json::from_slice::<EphemeralData>(edu)
-				.and_then(|edu| Raw::new(&edu))
+				.ok()
+				.filter(|edu| claims_readers(info, edu))
+				.and_then(|edu| Raw::new(&edu).ok())
 				.map_or(Part::None, Part::Edu)
 		},
 		| SendingEvent::ToDevice(buf) => {
@@ -288,6 +293,24 @@ async fn txn_part(&self, info: &RegistrationInfo, msc3202: bool, event: &Sending
 		},
 		| SendingEvent::BadgeRefresh | SendingEvent::Flush => Part::None,
 	}
+}
+
+/// Whether an appservice holds the reader of every private receipt in its users
+/// namespace.
+///
+/// They were checked when the receipt was queued, but the registration may have
+/// changed since.
+fn claims_readers(info: &RegistrationInfo, edu: &EphemeralData) -> bool {
+	let EphemeralData::Receipt(ReceiptEvent { content, .. }) = edu else {
+		return true;
+	};
+
+	content
+		.0
+		.values()
+		.filter_map(|receipts| receipts.get(&ReceiptType::ReadPrivate))
+		.flat_map(BTreeMap::keys)
+		.all(|reader| info.is_user_match(reader))
 }
 
 impl Parts {

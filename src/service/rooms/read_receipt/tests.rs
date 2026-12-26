@@ -1,3 +1,5 @@
+mod private;
+
 use std::{collections::BTreeMap, sync::OnceLock};
 
 use futures::StreamExt;

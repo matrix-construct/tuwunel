@@ -230,7 +230,7 @@ impl Service {
 
 		self.services
 			.sending
-			.send_edu_room_appservices(room_id, |buf| {
+			.send_edu_room_appservices(room_id, None, |buf| {
 				let edu = EphemeralData::Typing(EphemeralRoomEvent {
 					room_id: room_id.to_owned(),
 					content: content.clone(),

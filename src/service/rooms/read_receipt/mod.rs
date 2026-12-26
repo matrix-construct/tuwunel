@@ -20,7 +20,7 @@ use serde_json::value::to_raw_value;
 use tuwunel_core::{
 	Result, debug,
 	debug::INFO_SPAN_LEVEL,
-	err,
+	err, implement,
 	result::NotFound,
 	smallstr::SmallString,
 	smallvec::SmallVec,
@@ -123,16 +123,7 @@ impl Service {
 			return false;
 		}
 
-		self.services
-			.sending
-			.send_edu_room_appservices(room_id, |buf| {
-				let edu = EphemeralData::Receipt(ReceiptEvent {
-					content: event.content.clone(),
-					room_id: room_id.to_owned(),
-				});
-
-				Ok(serde_json::to_writer(buf, &edu)?)
-			})
+		self.send_to_appservices(room_id, None, &event.content)
 			.await
 			.expect("edu serialization or flush failed");
 
@@ -348,28 +339,10 @@ impl Service {
 		user_id: &UserId,
 		thread: ReceiptThread,
 	) -> Result<Raw<AnySyncEphemeralRoomEvent>> {
-		let pdu_id: RawPduId = PduId {
-			shortroomid,
-			count: PduCount::Normal(count),
-		}
-		.into();
-		let pdu = self
-			.services
-			.timeline
-			.get_pdu_from_id(&pdu_id)
+		let receipt_event_content = self
+			.private_read_content(shortroomid, count, ts, user_id, thread)
 			.await?;
 
-		let event_id: OwnedEventId = pdu.event_id().to_owned();
-		let user_id: OwnedUserId = user_id.to_owned();
-		let content: BTreeMap<OwnedEventId, Receipts> = BTreeMap::from_iter([(
-			event_id,
-			BTreeMap::from_iter([(
-				ReceiptType::ReadPrivate,
-				BTreeMap::from_iter([(user_id, Receipt { ts, thread })]),
-			)]),
-		)]);
-
-		let receipt_event_content = ReceiptEventContent(content);
 		let receipt_sync_event = SyncEphemeralRoomEvent { content: receipt_event_content };
 		let event = to_raw_value(&receipt_sync_event)?;
 
@@ -409,33 +382,25 @@ impl Service {
 	///
 	/// Unthreaded writes supersede prior per-thread rows so the room-wide
 	/// receipt subsumes thread state. Returns whether the marker advanced; a
-	/// position at or behind the stored one writes nothing. The comparison and
-	/// the write run under the user's notification counter lock, which an
-	/// append holds while it stages its sender's marker, so neither writer
-	/// overwrites a marker the other wrote after its read.
+	/// position at or behind the stored one writes nothing. An announced marker
+	/// that advanced is sent to the user's appservices once it is stored.
 	#[tracing::instrument(skip(self), level = "debug", name = "set_private")]
 	pub async fn private_read_set(
 		&self,
-		private_read @ PrivateRead { room_id, user_id, .. }: PrivateRead<'_>,
+		private_read @ PrivateRead { announce, .. }: PrivateRead<'_>,
 	) -> bool {
-		let _counters = self
-			.services
-			.pusher
-			.lock_counters([(room_id.to_owned(), user_id.to_owned())])
-			.await;
+		let advanced = self.private_read_advance(private_read).await;
 
-		let Some(advance) = self.db.private_read_advance(private_read).await else {
-			return false;
-		};
+		if advanced && announce {
+			self.private_read_send(private_read)
+				.await
+				.inspect_err(
+					|error| warn!(%error, "Failed to send a private receipt to appservices."),
+				)
+				.ok();
+		}
 
-		let (txn, _permit) = self
-			.db
-			.stage_private_read(self.services.db.txn(), private_read, advance)
-			.await;
-
-		txn.execute();
-
-		true
+		advanced
 	}
 
 	/// Stages a private read marker into a write whose caller holds the user's
@@ -545,6 +510,125 @@ impl Service {
 	pub async fn delete_all_read_receipts(&self, room_id: &RoomId) -> Result {
 		self.db.delete_all_read_receipts(room_id).await
 	}
+}
+
+/// Sends a receipt to the appservices interested in the room.
+///
+/// A reader narrows them to those with that user in their users namespace, as a
+/// private receipt requires.
+#[implement(Service)]
+async fn send_to_appservices(
+	&self,
+	room_id: &RoomId,
+	reader: Option<&UserId>,
+	content: &ReceiptEventContent,
+) -> Result {
+	self.services
+		.sending
+		.send_edu_room_appservices(room_id, reader, |buf| {
+			let edu = EphemeralData::Receipt(ReceiptEvent {
+				content: content.clone(),
+				room_id: room_id.to_owned(),
+			});
+
+			Ok(serde_json::to_writer(buf, &edu)?)
+		})
+		.await
+}
+
+#[implement(Service)]
+async fn private_read_content(
+	&self,
+	shortroomid: u64,
+	count: u64,
+	ts: Option<MilliSecondsSinceUnixEpoch>,
+	user_id: &UserId,
+	thread: ReceiptThread,
+) -> Result<ReceiptEventContent> {
+	let pdu_id: RawPduId = PduId {
+		shortroomid,
+		count: PduCount::Normal(count),
+	}
+	.into();
+	let pdu = self
+		.services
+		.timeline
+		.get_pdu_from_id(&pdu_id)
+		.await?;
+
+	let event_id: OwnedEventId = pdu.event_id().to_owned();
+	let user_id: OwnedUserId = user_id.to_owned();
+	let content: BTreeMap<OwnedEventId, Receipts> = BTreeMap::from_iter([(
+		event_id,
+		BTreeMap::from_iter([(
+			ReceiptType::ReadPrivate,
+			BTreeMap::from_iter([(user_id, Receipt { ts, thread })]),
+		)]),
+	)]);
+
+	Ok(ReceiptEventContent(content))
+}
+
+/// Writes a private read marker if it advances, and returns whether it did.
+///
+/// The comparison and the write run under the user's notification counter
+/// lock, which an append holds while it stages its sender's marker, so
+/// neither writer overwrites a marker the other wrote after its read.
+#[implement(Service)]
+async fn private_read_advance(
+	&self,
+	private_read @ PrivateRead { room_id, user_id, .. }: PrivateRead<'_>,
+) -> bool {
+	let _counters = self
+		.services
+		.pusher
+		.lock_counters([(room_id.to_owned(), user_id.to_owned())])
+		.await;
+
+	let Some(advance) = self.db.private_read_advance(private_read).await else {
+		return false;
+	};
+
+	let (txn, _permit) = self
+		.db
+		.stage_private_read(self.services.db.txn(), private_read, advance)
+		.await;
+
+	txn.execute();
+
+	true
+}
+
+/// Sends a private receipt to the appservices of its reader.
+///
+/// They hold the reader in their users namespace, and as for any receipt they
+/// follow the room and take ephemeral events. No other appservice may learn of it.
+#[implement(Service)]
+async fn private_read_send(
+	&self,
+	PrivateRead { room_id, user_id, count, ts, thread, .. }: PrivateRead<'_>,
+) -> Result {
+	if !self
+		.services
+		.appservice
+		.is_interested_in_user(user_id)
+		.await
+	{
+		return Ok(());
+	}
+
+	let shortroomid = self
+		.services
+		.short
+		.get_shortroomid(room_id)
+		.await?;
+
+	let content = self
+		.private_read_content(shortroomid, count, Some(ts), user_id, thread.clone())
+		.await?;
+
+	self.send_to_appservices(room_id, Some(user_id), &content)
+		.await
 }
 
 /// Reverse of `ReceiptThread::as_str`: parse a stored thread tag into the
