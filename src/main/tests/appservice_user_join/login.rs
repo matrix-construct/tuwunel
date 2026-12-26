@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, ruma::UserId, utils::stream::ReadyExt};
 use tuwunel_service::{Services, users::NewDevice};
 
 use super::{
-	POOL_CAP, boot,
+	BRIDGE, BRIDGE_TOKEN, POOL_CAP, boot,
 	client::{PASSWORD, register},
+	register_appservice,
 };
 
 const USER_TOKEN: &str = "appservice-user-join-login-user-token";
@@ -41,7 +42,8 @@ fn sign_in_beside_a_token() -> Result {
 
 	boot("appservice-user-join-login", options, async |services, base| {
 		prepare(services).await?;
-		by_password(services, base).await
+		by_password(services, base).await?;
+		as_an_appservice(services, base).await
 	})
 }
 
@@ -60,8 +62,7 @@ async fn prepare(services: &Services) -> Result {
 		.create_device(&user, expired)
 		.await?;
 	services.users.set_locked(&locked, &user);
-
-	Ok(())
+	register_appservice(services, &BRIDGE).await
 }
 
 /// A password sign-in answers for its password alone.
@@ -105,6 +106,66 @@ async fn by_password(services: &Services, base: &str) -> Result {
 }
 
 fn identifier(user: &str) -> Value { json!({ "type": "m.id.user", "user": user }) }
+
+/// An appservice signs in as a user it registered, and as itself.
+///
+/// A user it has not registered is refused with `M_FORBIDDEN`, which leaves no
+/// device, and one outside its namespace with `M_EXCLUSIVE`. Without an
+/// appservice's token the sign-in is refused as any request with a bad token is.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn as_an_appservice(services: &Services, base: &str) -> Result {
+	let sign_in = |token, user| {
+		let body = json!({
+			"type": "m.login.application_service",
+			"identifier": identifier(user),
+		});
+
+		answer(services, base, "login", token, body)
+	};
+
+	let bridge = Some(BRIDGE_TOKEN);
+	let bot = UserId::parse_with_server_name("join_bot", services.globals.server_name())?;
+	let forbidden = (403, json!("M_FORBIDDEN"));
+
+	assert_eq!(refusal(sign_in(bridge, "join_bot").await?), forbidden, "never registered");
+
+	let devices = services
+		.users
+		.all_device_ids(&bot)
+		.ready_fold(0_usize, |devices, _| devices.saturating_add(1))
+		.await;
+
+	assert_eq!(devices, 0, "a refused sign-in left a device");
+
+	let body = json!({ "type": "m.login.application_service", "username": "join_bot" });
+	let (status, body) = answer(services, base, "register", bridge, body).await?;
+
+	assert_eq!(status, 200, "{body}");
+
+	for user in ["join_bot", BRIDGE.sender_localpart] {
+		let (status, body) = sign_in(bridge, user).await?;
+
+		assert_eq!(status, 200, "{user}: {body}");
+	}
+
+	for token in TOKENS {
+		let errcode = token.map_or("M_MISSING_TOKEN", |_| "M_UNKNOWN_TOKEN");
+
+		assert_eq!(
+			refusal(sign_in(token, "join_bot").await?),
+			(401, json!(errcode)),
+			"{token:?}"
+		);
+	}
+
+	for user in ["login_user", "@join_bot:elsewhere.example"] {
+		let outside = refusal(sign_in(bridge, user).await?);
+
+		assert_eq!(outside, (400, json!("M_EXCLUSIVE")), "{user}, outside the namespace");
+	}
+
+	Ok(())
+}
 
 fn refusal((status, body): (u16, Value)) -> (u16, Value) { (status, body["errcode"].clone()) }
 

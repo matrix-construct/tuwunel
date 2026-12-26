@@ -158,8 +158,9 @@ pub(crate) async fn login_route(
 			jwt_handle_login(&services, &body, info)
 				.await?
 				.into(),
-		| LoginInfo::ApplicationService(info) =>
-			appservice_handle_login(&services, &body, info)?.into(),
+		| LoginInfo::ApplicationService(info) => appservice_handle_login(&services, &body, info)
+			.await?
+			.into(),
 		| LoginInfo::Password(info) if services.config.authentication.login.with_password => {
 			let client = body
 				.rate_limit_ip

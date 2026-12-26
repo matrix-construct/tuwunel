@@ -10,7 +10,11 @@ use tuwunel_service::Services;
 
 use crate::Ruma;
 
-pub(super) fn handle_login(
+/// Signs an appservice in as a user it has registered.
+///
+/// A user it has not registered is refused with `M_FORBIDDEN`. Authentication
+/// rejects tokens that belong to no appservice before calling this handler.
+pub(super) async fn handle_login(
 	services: &Services,
 	body: &Ruma<Request>,
 	info: &ApplicationService,
@@ -46,7 +50,7 @@ pub(super) fn handle_login(
 		.map_err(|e| err!(Request(InvalidUsername(warn!("Username is invalid: {e}")))))?;
 
 	if !services.globals.user_is_local(&user_id) {
-		return Err!(Request(Unknown("User ID does not belong to this homeserver")));
+		return Err!(Request(Exclusive("User ID does not belong to this homeserver")));
 	}
 
 	let emergency_mode_enabled = services
@@ -57,6 +61,10 @@ pub(super) fn handle_login(
 
 	if !info.is_user_match(&user_id) && !emergency_mode_enabled {
 		return Err!(Request(Exclusive("Username is not in an appservice namespace.")));
+	}
+
+	if !services.users.exists(&user_id).await {
+		return Err!(Request(Forbidden("User is not registered.")));
 	}
 
 	Ok(user_id)
