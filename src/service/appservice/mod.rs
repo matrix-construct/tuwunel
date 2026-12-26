@@ -2,6 +2,7 @@ mod interest;
 mod namespace_regex;
 mod ping;
 pub mod proxy;
+mod query;
 mod registration_info;
 pub(crate) mod request;
 #[cfg(test)]

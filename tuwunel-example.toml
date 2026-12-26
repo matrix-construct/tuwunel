@@ -644,6 +644,9 @@
 # Sets appservice URL read and total timeouts in seconds, defaulting to
 # 35 because appservices are generally hosted on the same network.
 #
+# A query for a room alias in an appservice's namespace gets up to three
+# attempts within this time.
+#
 #timeout = 35
 
 # Sets the appservice URL idle connection-pool timeout in seconds.

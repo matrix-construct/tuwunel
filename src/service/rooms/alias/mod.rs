@@ -9,7 +9,6 @@ use ruma::{
 	OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId,
 	RoomOrAliasId, ServerName, UserId,
 	api::{
-		appservice::query::query_room_alias::v1::Request as QueryAlias,
 		error::{ErrorBody, ErrorKind},
 		federation::query::get_room_information::v1::Request,
 	},
@@ -262,10 +261,12 @@ impl Service {
 
 	/// Resolves a room alias to its room ID and the servers to join it through.
 	///
-	/// For a local alias the alias table is checked first, and when that lookup
-	/// fails any appservice whose namespace claims the alias is queried; a local
-	/// result carries no servers. A remote alias is queried from its server over
-	/// federation, within `QUERY_LIMIT`.
+	/// For a local alias the alias table is checked first. When that lookup fails,
+	/// each appservice whose namespace claims the alias is queried in turn, each for
+	/// up to `appservice_client.timeout`. A local result carries no servers.
+	///
+	/// A remote alias is queried from its server over federation, within
+	/// `QUERY_LIMIT`.
 	// cross-crate codegen firewall
 	#[boxed]
 	#[tracing::instrument(skip(self), name = "resolve")]
@@ -278,11 +279,9 @@ impl Service {
 				return Ok((room_id, Vec::new()));
 			}
 
-			if let Ok(room_id) = self.resolve_appservice_alias(room_alias).await {
-				return Ok((room_id, Vec::new()));
-			}
+			let room_id = self.resolve_appservice_alias(room_alias).await?;
 
-			return Err!(Request(NotFound("Room with alias not found.")));
+			return Ok((room_id, Vec::new()));
 		}
 
 		return self.remote_resolve(room_alias).await;
@@ -397,6 +396,12 @@ impl Service {
 			.deserialized()
 	}
 
+	/// Resolves a local alias through the appservices whose namespace claims it.
+	///
+	/// They are asked in turn until the alias maps a room. When none maps it, one
+	/// that did not answer makes this a gateway error, since it may have a room
+	/// for the alias.
+	#[tracing::instrument(skip(self), level = "trace")]
 	async fn resolve_appservice_alias(&self, room_alias: &RoomAliasId) -> Result<OwnedRoomId> {
 		self.check_alias_local(room_alias)?;
 
@@ -406,23 +411,30 @@ impl Service {
 			.registrations_matching(|info| info.aliases.is_match(room_alias.as_str()))
 			.await;
 
-		for registration in claimants {
-			let request = QueryAlias { room_alias: room_alias.to_owned() };
-			let answer = self
-				.services
-				.appservice
-				.send_request(registration, request)
-				.await;
-
-			if matches!(answer, Ok(Some(_))) {
-				return self
-					.resolve_local_alias(room_alias)
+		let asked = claimants
+			.stream()
+			.map(Ok)
+			.try_fold(true, async |answered, registration| {
+				let answered = self
+					.services
+					.appservice
+					.query_alias(&registration, room_alias)
 					.await
-					.map_err(|_| err!(Request(NotFound("Room does not exist."))));
-			}
-		}
+					&& answered;
 
-		Err!(Request(NotFound("Room does not exist.")))
+				match self.resolve_local_alias(room_alias).await {
+					| Ok(room_id) => Err(room_id),
+					| Err(_) => Ok(answered),
+				}
+			})
+			.await;
+
+		match asked {
+			| Err(room_id) => Ok(room_id),
+			| Ok(true) => Err!(Request(NotFound("Room with alias not found."))),
+			| Ok(false) =>
+				Err!(Request(ConnectionFailed("The bridge for this alias did not answer."))),
+		}
 	}
 
 	fn check_alias_local(&self, alias: &RoomAliasId) -> Result {

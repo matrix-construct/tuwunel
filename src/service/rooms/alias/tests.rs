@@ -1,3 +1,5 @@
+mod bridges;
+
 use std::{
 	io::ErrorKind as IoErrorKind,
 	mem::discriminant,

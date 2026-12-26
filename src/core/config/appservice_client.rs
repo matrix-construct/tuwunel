@@ -24,6 +24,9 @@ pub struct Client {
 	/// Sets appservice URL read and total timeouts in seconds, defaulting to
 	/// 35 because appservices are generally hosted on the same network.
 	///
+	/// A query for a room alias in an appservice's namespace gets up to three
+	/// attempts within this time.
+	///
 	/// default: 35
 	/// legacy: appservice_timeout
 	#[serde(default = "default_timeout")]
