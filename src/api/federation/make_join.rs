@@ -24,6 +24,11 @@ pub(crate) async fn create_join_event_template_route(
 ) -> Result<prepare_join_event::v1::Response> {
 	require_known_room(&services, &body.room_id, body.origin()).await?;
 
+	// A template would build on the room as it was when this server left it.
+	if !services.state_cache.resident(&body.room_id).await {
+		return Err!(Request(NotFound("This server is no longer in the room.")));
+	}
+
 	if body.user_id.server_name() != body.origin() {
 		return Err!(Request(BadJson("Not allowed to join on behalf of another server/user.")));
 	}

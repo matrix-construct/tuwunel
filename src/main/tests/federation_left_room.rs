@@ -13,7 +13,11 @@ use tuwunel_core::{
 		api::{
 			error::ErrorKind,
 			federation::{
-				membership::{RawStrippedState, create_invite::v2::Request as InviteRequest},
+				membership::{
+					RawStrippedState, create_invite::v2::Request as InviteRequest,
+					prepare_join_event::v1::Request as MakeJoinRequest,
+					prepare_leave_event::v1::Request as MakeLeaveRequest,
+				},
 				transactions::send_transaction_message::v1::Request as TransactionRequest,
 			},
 		},
@@ -122,7 +126,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	rescissions_follow_the_invite(&accounts, true).await?;
 	rescissions_follow_the_invite(&accounts, false).await?;
 	malformed_and_legacy_invite_tails(&accounts).await?;
-	unservable_create_refuses_the_invite(&accounts).await
+	unservable_create_refuses_the_invite(&accounts).await?;
+	only_a_leave_goes_through_a_left_room(&accounts).await
 }
 
 /// An old join replayed into a left room writes nothing.
@@ -590,6 +595,44 @@ fn sign_rescission(
 		.gen_id_hash_and_sign_event(&mut event, version)?;
 
 	Ok((id, event))
+}
+
+/// A room this server left gives no join template, while a leave still passes.
+///
+/// The join would build on the room as it was when this server left, and the
+/// joining server can ask another. An invited user's decline has to get through,
+/// since their server may know no other.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn only_a_leave_goes_through_a_left_room(accounts: &Accounts<'_>) -> Result {
+	let Accounts { services, base, owner, member_id, .. } = accounts;
+	let member_id: &UserId = member_id;
+	let room_id = owner
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	let ver = vec![services.state.get_room_version(&room_id).await?];
+	let mut join = MakeJoinRequest::new(room_id.clone(), member_id.to_owned()); // non_exhaustive
+
+	join.ver = ver;
+
+	let resident = send(services, base, join.clone()).await?;
+
+	owner
+		.act_on(&room_id, "invite", member_id)
+		.await?;
+
+	accounts.abandon(&room_id).await?;
+
+	let left = send(services, base, join).await?;
+	let leave = MakeLeaveRequest::new(room_id, member_id.to_owned());
+	let decline = send(services, base, leave).await?;
+
+	assert_eq!(resident.0, 200, "{}", resident.1);
+	assert_eq!(left.0, 404, "{}", left.1);
+	assert!(left.1.contains("M_NOT_FOUND"), "{}", left.1);
+	assert_eq!(decline.0, 200, "{}", decline.1);
+
+	Ok(())
 }
 
 #[implement(Accounts, params = "<'_>")]
