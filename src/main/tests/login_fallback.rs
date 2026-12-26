@@ -33,7 +33,7 @@ use tuwunel_service::Services;
 
 use self::{
 	config::amend,
-	confirm::proceed,
+	confirm::{confirmation, press, sent_on},
 	fixture::boot,
 	markup::attributes,
 	plain_stub::{loopback, serve},
@@ -174,7 +174,8 @@ async fn signs_in_through_a_provider(site: Site<'_>) -> Result {
 
 	assert_eq!(asked.headers().get(LOCATION), None);
 
-	let page = proceed(asked).await?;
+	let form = confirmation(asked, "fallback-user").await?;
+	let page = sent_on(press(client, &form).await?).await?;
 
 	assert_eq!(page.path(), PAGE);
 

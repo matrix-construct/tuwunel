@@ -745,19 +745,27 @@ These admin room commands help manage OAuth state:
 3. Tuwunel redirects the user to the provider's authorization endpoint.
 4. The provider authenticates the user and redirects back to
    `/_tuwunel/sso/callback/<client_id>`.
-5. Tuwunel exchanges the code for tokens, fetches user claims, maps them to a
-   Matrix user ID, and issues a login token back to the client. Tuwunel's own
+5. Tuwunel exchanges the code for tokens, fetches user claims, and maps them to
+   a Matrix user ID.
+6. Tuwunel sends the browser back to the client with a login token. Its own
    sign-in pages, and destinations matching
    [`oidc_registration_allowed_redirect_hosts` or `authentication.oidc.approved_redirect_hosts`](oidc-server.md#dynamic-registration-controls),
    continue directly. Every other destination, including other addresses on the
-   server's own origin, asks the user to confirm it first.
+   server's own origin, first shows a **Continue sign-in** page that asks the
+   user to confirm it.
+
+The login token is issued when the user continues from that page, so time spent
+reading it does not count against `authentication.login.token_ttl`. The page
+itself lasts 10 minutes, or `authentication.login.token_ttl` if that is longer.
+After that it answers `This page has expired. Go back to your app and sign in
+again.`
 
 > [!WARNING]
 > Never serve content that untrusted users can script from the homeserver's own
 > origin. The confirmation page cannot protect a sign-in from script running
 > there.
 
-The public SSO redirect endpoint ignores `loginToken`. Provider chains carry
-the authenticated account internally and require the browser grant cookie at
-every chained step, even when ordinary single-provider cookie checks are
-disabled for that provider.
+The public SSO redirect endpoint ignores `loginToken`. When providers authorize
+in sequence, Tuwunel itself carries the signed-in account from one provider to
+the next. Every step of the sequence requires the browser's grant cookie, even
+for a provider with `check_cookie = false`.

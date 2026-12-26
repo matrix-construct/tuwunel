@@ -274,7 +274,9 @@ pub struct Login {
 	///
 	/// These short-lived tokens serve `m.login.token`, allowing existing
 	/// sessions to create new sessions. See
-	/// `authentication.login.via_existing_session`.
+	/// `authentication.login.via_existing_session`. Time a user spends on the
+	/// single sign-on confirmation page does not count: the token is issued
+	/// when they continue.
 	///
 	/// reloadable: yes
 	/// default: 120000

@@ -1,3 +1,4 @@
+mod confirm;
 mod page;
 mod profile;
 #[cfg(test)]
@@ -12,12 +13,8 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
-use const_str::format as const_format;
 use futures::{TryFutureExt, future::try_join};
-use http::{
-	StatusCode,
-	header::{HeaderValue, SET_COOKIE},
-};
+use http::StatusCode;
 use ruma::{
 	OwnedUserId, UserId,
 	api::{
@@ -46,7 +43,6 @@ use tuwunel_core::{
 		cookie::removal,
 		deadline_has_passed, deserialize_lenient_bool,
 		hash::sha256,
-		html::escape_template_value,
 		result::{FlatOk, LogErr},
 		stream::ReadyExt,
 		string::lowercase,
@@ -65,16 +61,20 @@ use tuwunel_service::{
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
-pub(crate) use self::uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route};
 use self::{
-	page::{choice, refusal, respond},
+	confirm::confirm_login_redirect,
+	page::{choice, refusal},
 	profile::{
 		Completion, Picture, carried_profile, complete_profile, prefetched_picture,
 		registered_profile,
 	},
 };
+pub(crate) use self::{
+	confirm::sso_continue_route,
+	uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route},
+};
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma, RumaResponse, router::ACCOUNT_HEAD, utils::bind_new_account_email};
+use crate::{ClientIp, Ruma, RumaResponse, utils::bind_new_account_email};
 
 /// Grant phase query string.
 #[derive(Debug, Serialize)]
@@ -130,27 +130,6 @@ struct Selected {
 }
 
 static GRANT_SESSION_COOKIE: &str = "tuwunel_grant_session";
-
-static CONFIRM_HTML: &str = const_format!(
-	r#"
-<!DOCTYPE html>
-<html lang="en">
-	<head>
-		{ACCOUNT_HEAD}
-		<title>Continue sign-in · Tuwunel</title>
-	</head>
-	<body class="auth-page">
-		<main class="auth-card auth-complete" aria-labelledby="auth-title">
-			<h1 id="auth-title">Continue sign-in</h1>
-			<p class="auth-description">
-				You are signing in as <strong>{{user}}</strong> to <strong>{{target}}</strong>.
-			</p>
-			<p class="auth-description">Continue only if you started this sign-in.</p>
-			<a class="auth-continue-link" href="{{location}}">Continue</a>
-		</main>
-	</body>
-</html>"#
-);
 
 fn decode_apple_userinfo_from_id_token(session: &Session) -> Result<UserInfo> {
 	let id_token = session.id_token.as_deref().ok_or_else(|| {
@@ -667,7 +646,7 @@ pub(crate) async fn sso_callback_route(
 		return Ok(RumaResponse(response).into_response());
 	}
 
-	confirm_login_redirect(&services, redirect_url, &user_id, &cookie, idp_id)
+	confirm_login_redirect(&services, &redirect_url, &user_id, &cookie, idp_id)
 }
 
 fn validate_session_cookie(
@@ -876,36 +855,6 @@ fn redirect_trusted(services: &Services, redirect_url: &Url) -> bool {
 			.authentication
 			.oidc
 			.vouches_for(redirect_url.as_str())
-}
-
-fn confirm_login_redirect(
-	services: &Services,
-	redirect_url: Url,
-	user_id: &UserId,
-	cookie: &str,
-	provider_id: &str,
-) -> Result<Response> {
-	let user = escape_template_value(user_id.as_str());
-	let login_target = display_login_target(redirect_url.clone());
-	let target = escape_template_value(&login_target);
-	let location = finalize_login_redirect(services, redirect_url, user_id, Some(provider_id));
-	let location = escape_template_value(&location);
-	let html = CONFIRM_HTML
-		.replace("{user}", &user)
-		.replace("{target}", &target)
-		.replace("{location}", &location);
-
-	let cookie = HeaderValue::from_str(cookie)?;
-	let page = respond(StatusCode::OK, html);
-	let response = ([(SET_COOKIE, cookie)], page).into_response();
-
-	Ok(response)
-}
-
-fn display_login_target(mut target: Url) -> String {
-	target.set_query(None);
-	target.set_fragment(None);
-	target.into()
 }
 
 async fn handle_uiaa(

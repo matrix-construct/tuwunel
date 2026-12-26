@@ -6,7 +6,12 @@
 )]
 mod client;
 
+#[path = "sso/confirm.rs"]
+mod confirm;
 mod fixture;
+
+#[path = "fixture/markup.rs"]
+mod markup;
 
 #[path = "fixture/plain_stub.rs"]
 mod plain_stub;
@@ -27,12 +32,13 @@ use reqwest::{
 };
 use serde_json::json;
 use tuwunel_core::{
-	Result, at,
+	Result,
 	utils::{BoolExt, IterStream, future::OptionFutureExt},
 };
 use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
+	confirm::{Confirmation, assert_policy, confirmation, press, sent_on},
 	fixture::boot,
 	plain_stub::{loopback, serve},
 	sso::{authorize, complete, location, parameter, provider, stand_in::endpoints},
@@ -53,11 +59,12 @@ const LISTED_SCHEME: &str = "element";
 const SCHEME_ONLY: &str = "com.example.client";
 const APPROVED: &str = "approved.example";
 
-const PURPOSES: [LoginTokenPurpose; 4] = [
+const PURPOSES: [LoginTokenPurpose; 5] = [
 	LoginTokenPurpose::Login,
 	LoginTokenPurpose::Complete,
 	LoginTokenPurpose::Account,
 	LoginTokenPurpose::Device,
+	LoginTokenPurpose::Confirm,
 ];
 
 /// The server's own public base URL, which is also the OIDC issuer.
@@ -204,24 +211,7 @@ async fn direct(site: Site<'_>, destination: &str, purpose: LoginTokenPurpose) -
 
 	assert_eq!(response.status(), StatusCode::FOUND, "{destination}");
 	assert_eq!(redirect, expected, "{destination}");
-
-	PURPOSES
-		.into_iter()
-		.filter(|receiver| receiver.ne(&purpose))
-		.filter(|receiver| OWN_PAGES || receiver.eq(&LoginTokenPurpose::Login))
-		.try_stream()
-		.try_for_each(async |receiver| {
-			let status = present(site, &token, receiver).await?;
-			let refusal = match receiver {
-				| LoginTokenPurpose::Complete => StatusCode::OK,
-				| _ => StatusCode::FORBIDDEN,
-			};
-
-			assert_eq!(status, refusal, "{destination}: presented at {receiver:?}");
-
-			Ok(())
-		})
-		.await?;
+	accepted_only(site, destination, &token, purpose).await?;
 
 	let user_id = site
 		.services
@@ -234,10 +224,41 @@ async fn direct(site: Site<'_>, destination: &str, purpose: LoginTokenPurpose) -
 	Ok(())
 }
 
+/// Every receiver but the one `purpose` names refuses `token`.
+///
+/// Without the OIDC pages, only `/login` and the confirmation form receive one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn accepted_only(
+	site: Site<'_>,
+	destination: &str,
+	token: &str,
+	purpose: LoginTokenPurpose,
+) -> Result {
+	let elsewhere = [LoginTokenPurpose::Login, LoginTokenPurpose::Confirm];
+
+	PURPOSES
+		.into_iter()
+		.filter(|receiver| receiver.ne(&purpose))
+		.filter(|receiver| OWN_PAGES || elsewhere.contains(receiver))
+		.try_stream()
+		.try_for_each(async |receiver| {
+			let status = present(site, token, receiver).await?;
+			let refusal = match receiver {
+				| LoginTokenPurpose::Complete => StatusCode::OK,
+				| _ => StatusCode::FORBIDDEN,
+			};
+
+			assert_eq!(status, refusal, "{destination}: presented at {receiver:?}");
+
+			Ok(())
+		})
+		.await
+}
+
 /// Presents `token` where `receiver` names and returns the response status.
 ///
-/// `/login`, the account page and the consent page refuse a token issued for
-/// another page with `403`. A refusal at the completion page answers `200`
+/// `/login`, the account page, the consent page and the confirmation form refuse
+/// a token issued for another page with `403`. A refusal at the completion page answers `200`
 /// whether or not it could spend the token, so only the token surviving shows
 /// that it was refused.
 async fn present(site: Site<'_>, token: &str, receiver: LoginTokenPurpose) -> Result<StatusCode> {
@@ -258,6 +279,9 @@ async fn present(site: Site<'_>, token: &str, receiver: LoginTokenPurpose) -> Re
 			("loginToken", token),
 			("action", "deny"),
 		]),
+		| LoginTokenPurpose::Confirm => client
+			.post(format!("{base}/{CALLBACK}/{IDP}"))
+			.form(&[("ticket", token), ("redirectUrl", "https://elsewhere.example/")]),
 	};
 
 	Ok(request.send().await?.status())
@@ -266,7 +290,9 @@ async fn present(site: Site<'_>, token: &str, receiver: LoginTokenPurpose) -> Re
 /// A sign-in bound for `destination` stops at the confirmation page.
 ///
 /// The response carries no `Location` header, and the page names the
-/// destination the user would continue to, without its query.
+/// destination the user would continue to, without its query. Its ticket signs in
+/// nowhere. Continuing leads to the destination with a login token for `/login`
+/// alone.
 async fn confirmed(site: Site<'_>, destination: &str) -> Result {
 	let response = sign_in(site, destination).await?;
 	let status = response.status();
@@ -275,13 +301,44 @@ async fn confirmed(site: Site<'_>, destination: &str) -> Result {
 	assert_eq!(redirect, None, "{destination} redirected without confirmation");
 	assert_eq!(status, StatusCode::OK, "{destination}");
 
-	let page = response.text().await?;
-	let target = destination
-		.split_once('?')
-		.map_or(destination, at!(0));
+	let form = confirmation(response, SUB).await?;
 
-	assert!(page.contains("Continue sign-in"), "{destination}: {page}");
-	assert!(page.contains(target), "{destination}: {page}");
+	assert_eq!(form.action.path(), format!("/{CALLBACK}/{IDP}"), "{destination}");
+	assert_eq!(form.action.query().unwrap_or_default(), "", "{destination}");
+	assert_eq!(Url::parse(&form.address)?, Url::parse(destination)?);
+	accepted_only(site, destination, &form.ticket, LoginTokenPurpose::Confirm).await?;
+	own_pages_get_no_token(site, &form).await?;
+
+	let returned = sent_on(press(site.client, &form).await?).await?;
+	let token = parameter(&returned, "loginToken");
+	let expected = Url::parse_with_params(destination, [("loginToken", &token)])?;
+
+	assert_eq!(returned, expected, "{destination}");
+	accepted_only(site, destination, &token, LoginTokenPurpose::Login).await?;
+
+	let status = present(site, &token, LoginTokenPurpose::Login).await?;
+
+	assert_eq!(status, StatusCode::OK, "{destination}: signing in");
+
+	Ok(())
+}
+
+/// A ticket posted with the address of one of the server's own pages is refused
+/// and stays good.
+///
+/// A token for such a page can do more than sign in.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn own_pages_get_no_token(site: Site<'_>, form: &Confirmation) -> Result {
+	let account = format!("{ORIGIN}/_tuwunel/oidc/account_callback?action=profile");
+	let answer = press(site.client, &Confirmation { address: account, ..form.clone() }).await?;
+
+	if !OWN_PAGES {
+		return Ok(());
+	}
+
+	assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+	assert_policy(&answer);
+	assert!(!answer.text().await?.contains("loginToken"));
 
 	Ok(())
 }

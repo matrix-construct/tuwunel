@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use reqwest::header::{COOKIE, HeaderMap};
 use serde_json::json;
 

@@ -8,11 +8,11 @@ use http::{
 	StatusCode,
 	header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderValue, REFERRER_POLICY},
 };
-use ruma::api::client::session::SsoRedirectAction;
+use ruma::{UserId, api::client::session::SsoRedirectAction};
 use serde_html_form::to_string as to_form_string;
 use tuwunel_core::utils::{html::escape_template_value as escape, url::url_encode};
 use tuwunel_service::Services;
-use url::Url;
+use url::{Position, Url};
 
 use crate::router::{ACCOUNT_HEAD, provider_links};
 
@@ -67,6 +67,68 @@ pub(super) fn choice(
 	respond(StatusCode::OK, html)
 }
 
+/// Asks the user to confirm that the sign-in may go on to `redirect_url`.
+///
+/// The form goes to the page's own path, which a proxy serving the page also
+/// forwards.
+pub(super) fn confirmation(user_id: &UserId, redirect_url: &Url, ticket: &str) -> Response {
+	let user = escape(user_id.as_str());
+	let target = escape(&redirect_url[..Position::AfterPath]);
+	let address = escape(redirect_url.as_str());
+	let html = format!(
+		r#"<!DOCTYPE html>
+<html lang="en">
+	<head>
+		{ACCOUNT_HEAD}
+		<title>Continue sign-in · Tuwunel</title>
+	</head>
+	<body class="auth-page">
+		<main class="auth-card auth-complete" aria-labelledby="auth-title">
+			<h1 id="auth-title">Continue sign-in</h1>
+			<p class="auth-description">
+				You are signing in as <strong>{user}</strong> to <strong>{target}</strong>.
+			</p>
+			<p class="auth-description">Continue only if you started this sign-in.</p>
+			<form class="auth-form" method="POST" action="?">
+				<input type="hidden" name="ticket" value="{ticket}">
+				<input type="hidden" name="redirectUrl" value="{address}">
+				<button type="submit">Continue</button>
+			</form>
+		</main>
+	</body>
+</html>"#
+	);
+
+	respond(StatusCode::OK, html)
+}
+
+/// Sends the browser on to `address` by refresh.
+///
+/// The link lets users continue if their browser ignores the refresh, as it may
+/// for an app's own scheme.
+pub(super) fn way_back(address: &str) -> Response {
+	let address = escape(address);
+	let html = format!(
+		r#"<!DOCTYPE html>
+<html lang="en">
+	<head>
+		{ACCOUNT_HEAD}
+		<meta http-equiv="refresh" content="0; URL={address}">
+		<title>Finish signing in · Tuwunel</title>
+	</head>
+	<body class="auth-page">
+		<main class="auth-card auth-complete" aria-labelledby="auth-title">
+			<h1 id="auth-title">Finish signing in</h1>
+			<p class="auth-description">Continue to your app to complete sign-in.</p>
+			<a class="auth-continue-link" href="{address}">Continue</a>
+		</main>
+	</body>
+</html>"#
+	);
+
+	respond(StatusCode::OK, html)
+}
+
 /// Shows that a sign-in cannot go on, and why.
 ///
 /// The browser is at this server and not at the client, so nothing else would
@@ -97,7 +159,7 @@ pub(super) fn refusal(status: StatusCode, message: &str) -> Response {
 ///
 /// Its policy names no `form-action`: browsers hold a form's later navigations to
 /// it too, which would stop the way back to the client.
-pub(super) fn respond(status: StatusCode, html: String) -> Response {
+fn respond(status: StatusCode, html: String) -> Response {
 	let headers = [
 		(CACHE_CONTROL, HeaderValue::from_static("no-store")),
 		(REFERRER_POLICY, HeaderValue::from_static("no-referrer")),

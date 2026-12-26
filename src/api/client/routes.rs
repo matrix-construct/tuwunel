@@ -21,7 +21,7 @@ use tuwunel_core::{
 use crate::{
 	self as client, State, is_joined_route, login_fallback_js_route, login_fallback_route,
 	put_msc4388_route, replace_profile_route, send_message_event_or_delayed_route,
-	send_state_event_or_delayed_route, sso_callback_route,
+	send_state_event_or_delayed_route, sso_callback_route, sso_continue_route,
 };
 #[cfg(feature = "livekit")]
 use crate::{delegate_delayed_leave_route, get_livekit_token_route, livekit_webhook_route};
@@ -41,7 +41,7 @@ pub fn build(server: &Server) -> Router<State> {
 	let router = Router::new();
 	let router = register_client_auth_routes(router);
 	let router = if config.mounts_legacy_sso_callback() {
-		router.route(concat!("/", LEGACY_SSO_CALLBACK_PATH, "/{idp_id}"), get(sso_callback_route))
+		router.route(concat!("/", LEGACY_SSO_CALLBACK_PATH, "/{idp_id}"), sso_callback())
 	} else {
 		router
 	};
@@ -95,7 +95,7 @@ fn register_client_auth_routes(router: Router<State>) -> Router<State> {
 		.ruma_route(&client::refresh_token_route)
 		.ruma_route(&client::sso_login_route)
 		.ruma_route(&client::sso_login_with_provider_route)
-		.route(concat!("/", SSO_CALLBACK_PATH, "/{idp_id}"), get(sso_callback_route))
+		.route(concat!("/", SSO_CALLBACK_PATH, "/{idp_id}"), sso_callback())
 		.ruma_route(&client::sso_fallback_route)
 		.ruma_route(&client::whoami_route)
 		.ruma_route(&client::logout_route)
@@ -117,6 +117,11 @@ fn register_client_auth_routes(router: Router<State>) -> Router<State> {
 		.route("/_tuwunel/sso/complete.js", get(client::sso_complete_js_route))
 		.route("/_tuwunel/sso/sso.css", get(client::sso_css_route))
 }
+
+/// Handles the provider's return and the confirmation page's form.
+///
+/// The page posts to its own path, so every callback path takes both.
+fn sso_callback() -> MethodRouter<State> { get(sso_callback_route).post(sso_continue_route) }
 
 fn register_client_profile_and_data_routes(router: Router<State>) -> Router<State> {
 	router

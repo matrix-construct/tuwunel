@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{from_slice, value::RawValue as RawJsonValue};
 use tokio::sync::Semaphore;
 use tuwunel_core::{
-	Err, Error, Result, debug_warn, err, implement, is_equal_to,
+	Err, Error, Result, at, debug_warn, err, implement, is_equal_to,
 	smallstr::SmallString,
 	trace,
 	utils::{
@@ -111,7 +111,16 @@ pub enum LoginTokenPurpose {
 
 	/// Approving a device grant.
 	Device,
+
+	/// Continuing from the single sign-on confirmation page.
+	///
+	/// Such a token is a ticket: it signs in nowhere, and is exchanged there for
+	/// one that does.
+	Confirm,
 }
+
+/// The least time in milliseconds a person has to read the confirmation page.
+const CONFIRM_TTL_MIN: u64 = 10 * 60 * 1000;
 
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
@@ -730,6 +739,9 @@ impl Service {
 	/// Native authentication passes no provider. SSO callers preserve the
 	/// provider selected in the server-side SSO session. Only the page
 	/// `purpose` names accepts the token.
+	///
+	/// A ticket for the confirmation page lives ten minutes at least, since a
+	/// person reads that page. Every other token lives for the configured time.
 	#[must_use]
 	pub fn create_login_token_with_provider(
 		&self,
@@ -740,21 +752,16 @@ impl Service {
 	) -> u64 {
 		use std::num::Saturating as Sat;
 
-		let expires_in = self
-			.services
-			.server
-			.config
-			.authentication
-			.login
-			.token_ttl;
+		let token_ttl = self.login_token_ttl();
+
+		let expires_in = match purpose {
+			| LoginTokenPurpose::Confirm => token_ttl.max(CONFIRM_TTL_MIN),
+			| _ => token_ttl,
+		};
 
 		let expires_at = Sat(utils::millis_since_unix_epoch()) + Sat(expires_in);
 
-		// Additive under the KV codec evolution rule: older rows read no purpose.
-		let value = (expires_at.0, user_id, idp_id, purpose.as_str());
-		self.db
-			.logintoken_expiresatuserid
-			.raw_put(token, value);
+		self.put_login_token(token, expires_at.0, user_id, idp_id, purpose);
 
 		expires_in
 	}
@@ -785,29 +792,9 @@ impl Service {
 		token: &str,
 		purpose: LoginTokenPurpose,
 	) -> Result<LoginToken> {
-		let Ok(value) = self
-			.db
-			.logintoken_expiresatuserid
-			.get(token)
+		self.read_login_token(token, purpose)
+			.map_ok(at!(1))
 			.await
-		else {
-			return Err!(Request(Forbidden("Login token is unrecognised")));
-		};
-
-		let (expires_at, user_id, idp_id, issued_for): LoginTokenRow<'_> =
-			deserialize_from_slice(&value)?;
-
-		if issued_for != Some(purpose.as_str()) {
-			return Err!(Request(Forbidden("Login token is unrecognised")));
-		}
-
-		if expires_at < utils::millis_since_unix_epoch() {
-			trace!(?user_id, ?token, "Removing expired login token");
-			self.db.logintoken_expiresatuserid.remove(token);
-			return Err!(Request(Forbidden("Login token is expired")));
-		}
-
-		Ok(LoginToken { user_id, idp_id })
 	}
 
 	/// Consumes a login token issued for `purpose` and returns its owner.
@@ -887,8 +874,93 @@ impl LoginTokenPurpose {
 			| Self::Complete => "complete",
 			| Self::Account => "account",
 			| Self::Device => "device",
+			| Self::Confirm => "confirm",
 		}
 	}
+}
+
+#[implement(Service)]
+#[inline]
+fn login_token_ttl(&self) -> u64 {
+	self.services
+		.server
+		.config
+		.authentication
+		.login
+		.token_ttl
+}
+
+#[implement(Service)]
+fn put_login_token(
+	&self,
+	token: &str,
+	expires_at: u64,
+	user_id: &UserId,
+	idp_id: Option<&str>,
+	purpose: LoginTokenPurpose,
+) {
+	// Additive under the KV codec evolution rule: older rows read no purpose.
+	let value = (expires_at, user_id, idp_id, purpose.as_str());
+
+	self.db
+		.logintoken_expiresatuserid
+		.raw_put(token, value);
+}
+
+/// Accepts a confirmation page's ticket and returns whom it signs in.
+///
+/// The ticket stays valid for one login token lifetime after this, up to its
+/// original expiry, so a second press works too. Refusals are those of
+/// [`Service::peek_login_token_with_provider`].
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn release_login_ticket(&self, ticket: &str) -> Result<LoginToken> {
+	let ticket_id: LoginTokenId = ticket.into();
+	let _lock = self.login_token_mutex.lock(&ticket_id).await;
+
+	let purpose = LoginTokenPurpose::Confirm;
+	let (expires_at, login) = self.read_login_token(ticket, purpose).await?;
+	let token_ttl = self.login_token_ttl();
+
+	let expires_at = utils::millis_since_unix_epoch()
+		.saturating_add(token_ttl)
+		.min(expires_at);
+
+	self.put_login_token(ticket, expires_at, &login.user_id, login.idp_id.as_deref(), purpose);
+
+	Ok(login)
+}
+
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn read_login_token(
+	&self,
+	token: &str,
+	purpose: LoginTokenPurpose,
+) -> Result<(u64, LoginToken)> {
+	let Ok(value) = self
+		.db
+		.logintoken_expiresatuserid
+		.get(token)
+		.await
+	else {
+		return Err!(Request(Forbidden("Login token is unrecognised")));
+	};
+
+	let (expires_at, user_id, idp_id, issued_for): LoginTokenRow<'_> =
+		deserialize_from_slice(&value)?;
+
+	if issued_for != Some(purpose.as_str()) {
+		return Err!(Request(Forbidden("Login token is unrecognised")));
+	}
+
+	if expires_at < utils::millis_since_unix_epoch() {
+		trace!(?user_id, "Removing expired login token");
+		self.db.logintoken_expiresatuserid.remove(token);
+		return Err!(Request(Forbidden("Login token is expired")));
+	}
+
+	Ok((expires_at, LoginToken { user_id, idp_id }))
 }
 
 /// Refuses the sentinel as a password somebody chose.
