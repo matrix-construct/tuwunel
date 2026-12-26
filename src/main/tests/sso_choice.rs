@@ -51,16 +51,18 @@ const REDIRECT: &str = "/_matrix/client/v3/login/sso/redirect";
 
 const ADDRESS: &str = "https://client.example/callback?a=1&b=%22two%22&c={query}#part";
 
-/// The configured providers: key, client ID, brand and name.
+/// The configured providers: key, client ID, brand, name and icon.
 ///
 /// The second one's client ID needs encoding in a path, and its name escaping
-/// in a page.
-const PROVIDERS: [[&str; 4]; 2] = [["alpha", "alpha", "my-corp", "Alpha"], [
-	"beta",
-	"beta/idp",
-	"my corp",
-	"Beta <b> {providers}",
-]];
+/// in a page. Its icon is no `mxc://` address, so clients are not given it.
+const PROVIDERS: [[&str; 5]; 2] =
+	[["alpha", "alpha", "my-corp", "Alpha", "mxc://alpha.example/icon"], [
+		"beta",
+		"beta/idp",
+		"my corp",
+		"Beta <b> {providers}",
+		"https://beta.example/icon.png",
+	]];
 
 /// The ID clients are given for `beta/idp`.
 ///
@@ -73,7 +75,7 @@ const BETA: &str = "ewn9X8U0MMII4zD-KzS6A1tVM9K9EYOE6l91SwKlm04";
 fn sso_choice() -> Result {
 	let options: Vec<_> = PROVIDERS
 		.into_iter()
-		.flat_map(|[key, client_id, brand, name]| {
+		.flat_map(|[key, client_id, brand, name, icon]| {
 			let option =
 				|field: &str, value: &str| format!("identity_provider.{key}.{field}=\"{value}\"");
 
@@ -82,6 +84,7 @@ fn sso_choice() -> Result {
 				option("client_secret", "test-secret"),
 				option("brand", brand),
 				option("name", name),
+				option("icon", icon),
 				option("issuer_url", &format!("https://{key}.example")),
 				option("authorization_url", &format!("https://{key}.example/authorize")),
 				format!("identity_provider.{key}.discovery=false"),
@@ -163,7 +166,8 @@ async fn goes_to(site: Site<'_>, link: &Url, key: &str) -> Result {
 /// A brand outside its grammar is left out of the login flows, not its
 /// provider.
 ///
-/// A client ID outside the grammar is listed as its digest.
+/// A client ID outside the grammar is listed as its digest, and an icon at
+/// another address than `mxc://` is left out too.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn brands(site: Site<'_>) -> Result {
 	let flows: Value = open(site, "/_matrix/client/v3/login", [])
@@ -185,13 +189,13 @@ async fn brands(site: Site<'_>) -> Result {
 		.map(|provider| {
 			let sent = |field| provider.get(field).and_then(Value::as_str);
 
-			(sent("id"), sent("name"), sent("brand"))
+			(sent("id"), sent("name"), sent("brand"), sent("icon"))
 		})
 		.collect();
 
 	let expected = [
-		(Some("alpha"), Some("Alpha"), Some("my-corp")),
-		(Some(BETA), Some("Beta <b> {providers}"), None),
+		(Some("alpha"), Some("Alpha"), Some("my-corp"), Some("mxc://alpha.example/icon")),
+		(Some(BETA), Some("Beta <b> {providers}"), None, None),
 	];
 
 	assert_eq!(listed, expected);

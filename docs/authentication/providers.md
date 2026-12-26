@@ -92,7 +92,7 @@ switch to the new URL.
 |---|---|---|
 | `default` | `false` | Set to `true` to make this the provider that `/_matrix/client/v3/login/sso/redirect` (the endpoint without a provider ID) sends users to. If exactly one provider is configured it is implicitly the default. With several and none marked, that endpoint shows a page where the user chooses one, with the exceptions under [Multiple providers](#multiple-providers). |
 | `name` | `brand` | Display name shown on the login page. Useful when multiple providers share the same brand. |
-| `icon` | brand default | MXC URI for the provider's icon. Known brands have built-in icons. |
+| `icon` | *(none)* | `mxc://` address of the provider's icon. An address in another form is not sent to clients. |
 | `scope` | `openid email profile`; MAS: `openid` | List of OAuth scopes to request. An empty array uses the default shown here. Users can further restrict scopes during authorization. |
 | `forward_action_prompt` | `false` | Forward the `action` query parameter from the SSO redirect endpoints to this provider as an OpenID Connect `prompt`. When enabled, `action=register` makes the upstream authorization request carry `prompt=create` so the provider shows its registration screen; `action=login` is left unforwarded. Only enable it for providers that support the OIDC `prompt=create` ("Initiating User Registration") extension. See [Registration hints](#registration-hints-for-oauth-aware-clients). |
 

@@ -74,7 +74,7 @@ use itertools::Itertools;
 use regex::RegexSet;
 pub use rocksdb::Rocksdb;
 use ruma::{
-	OwnedMxcUri, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId,
+	MxcUri, OwnedMxcUri, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId,
 	api::client::discovery::discover_support::ContactRole,
 };
 use serde::{Deserialize, de::IgnoredAny};
@@ -1896,10 +1896,11 @@ pub struct IdentityProvider {
 	/// using the same `brand` this can be set to distinguish them.
 	pub name: Option<String>,
 
-	/// Optional icon for the provider. The canonical providers have a default
-	/// icon based on the `brand` supplied above when this is not supplied. Note
-	/// that it uses an MXC url which is curious in the auth-media era and may
-	/// not be reliable.
+	/// Optional icon for the provider, as the `mxc://` address of an image.
+	///
+	/// Clients get no icon without one. An address in another form is left out,
+	/// with a warning at startup and at a configuration reload. Clients that
+	/// load media only once signed in may not show it.
 	pub icon: Option<OwnedMxcUri>,
 
 	/// Optional list of scopes to authorize.
@@ -2176,6 +2177,17 @@ pub fn published_id(&self) -> Cow<'_, str> {
 	}
 
 	b64.encode(sha256(id.as_bytes())).into()
+}
+
+/// Returns the icon clients are given for this provider.
+///
+/// They can only load an `mxc://` address, so any other is left out.
+#[implement(IdentityProvider)]
+#[must_use]
+pub fn published_icon(&self) -> Option<&MxcUri> {
+	self.icon
+		.as_deref()
+		.filter(|icon| icon.is_valid())
 }
 
 /// Returns the name shown to a user choosing between providers.

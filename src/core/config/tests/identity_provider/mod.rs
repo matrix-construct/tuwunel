@@ -95,6 +95,35 @@ fn a_client_id_outside_the_grammar_is_listed_as_its_digest() {
 	}
 }
 
+#[test]
+fn an_icon_that_is_no_mxc_address_is_left_out() {
+	const WARNING: &str = "`icon` is not sent to clients";
+
+	for (icon, sent) in [
+		("mxc://example.com/icon", true),
+		("https://example.com/icon.png", false),
+		("mxc://example.com", false),
+		("", false),
+	] {
+		let toml = format!(
+			"[[global.identity_provider]]\nbrand = \"keycloak\"\nclient_id = \"idp\"\nicon = \
+			 \"{icon}\"\nclient_secret = \"secret\"\nissuer_url = \"https://sso.example\"\n"
+		);
+
+		let config = config_from_toml(&toml).expect("the provider loads");
+		let (result, logs) = check_with_captured_logs(&config);
+		let provider = config
+			.identity_provider
+			.values()
+			.next()
+			.expect("the provider is configured");
+
+		result.expect("any icon is accepted");
+		assert_eq!(provider.published_icon().is_some(), sent, "{icon}");
+		assert_eq!(logs.contains(WARNING), !sent, "{icon}: {logs}");
+	}
+}
+
 fn logs_with(plain: Option<&str>) -> String {
 	let urls = SETTINGS.map(|setting| {
 		let scheme = if plain == Some(setting) { "http" } else { "https" };

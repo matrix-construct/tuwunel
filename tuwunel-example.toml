@@ -2578,10 +2578,11 @@
 #
 #name =
 
-# Optional icon for the provider. The canonical providers have a default
-# icon based on the `brand` supplied above when this is not supplied. Note
-# that it uses an MXC url which is curious in the auth-media era and may
-# not be reliable.
+# Optional icon for the provider, as the `mxc://` address of an image.
+#
+# Clients get no icon without one. An address in another form is left out,
+# with a warning at startup and at a configuration reload. Clients that
+# load media only once signed in may not show it.
 #
 #icon =
 

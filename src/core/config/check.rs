@@ -1061,6 +1061,15 @@ fn check_identity_providers(config: &Config) -> Result {
 				 keep the `client_id`."
 			);
 		}
+
+		if provider.icon.is_some() && provider.published_icon().is_none() {
+			warn!(
+				provider = id,
+				"This identity provider's `icon` is not sent to clients, because it is not an \
+				 `mxc://` address. Upload the image to a Matrix server and use the address it \
+				 answers with."
+			);
+		}
 	}
 
 	let mas_active = config
