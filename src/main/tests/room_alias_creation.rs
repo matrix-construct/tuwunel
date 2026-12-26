@@ -15,11 +15,11 @@ use futures::{
 	future::{Either, select},
 };
 use reqwest::{Method, Response, StatusCode};
-use serde_json::json;
+use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result, implement,
 	result::NotFound,
-	ruma::{OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomAliasId, RoomId},
+	ruma::{ID_MAX_BYTES, OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomAliasId, RoomId},
 };
 use tuwunel_service::Services;
 
@@ -110,10 +110,11 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 	h.upgrade().await
 }
 
-/// A malformed or over-long alias is a bad parameter, whether looked up or
-/// created.
+/// A malformed or over-long alias is a bad parameter, whether looked up,
+/// created or named by a new room.
 ///
-/// It is refused before `c` is asked.
+/// It is refused before `c` is asked and before a room is built. The limit
+/// counts bytes, and an alias right at it is made and found again.
 #[implement(Harness, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn malformed_alias(&self) -> Result {
@@ -131,6 +132,41 @@ async fn malformed_alias(&self) -> Result {
 			refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
 		}
 	}
+
+	let affixes = format!("#:{server_name}").len();
+	let longest = "x".repeat(ID_MAX_BYTES.saturating_sub(affixes));
+	let over = longest.replacen('x', "\u{e9}", 1);
+	let rooms = self.joined().await;
+	let url = self.alice.url("createRoom");
+	let reply = self
+		.alice
+		.post_url(&url, &json!({ "room_alias_name": over }))
+		.await?;
+
+	refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+	assert_eq!(self.joined().await, rooms, "the refused creation left a room");
+
+	self.receivers.quiet()?;
+
+	let room = self
+		.alice
+		.create_room(&json!({ "room_alias_name": longest }))
+		.await?;
+
+	self.asked().await?;
+
+	let url = self
+		.alice
+		.url(&format!("directory/room/%23{longest}:{server_name}"));
+
+	let reply = self
+		.alice
+		.request(Method::GET, &url, &json!({}))
+		.await?;
+
+	let found: Value = serde_json::from_str(&answered(reply, StatusCode::OK).await?)?;
+
+	assert_eq!(field(&found, "room_id")?, room, "the longest alias names another room");
 
 	self.receivers.quiet()
 }

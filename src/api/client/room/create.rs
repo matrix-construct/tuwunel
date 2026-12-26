@@ -4,8 +4,8 @@ use axum::extract::State;
 use futures::{FutureExt, StreamExt};
 use itertools::Itertools;
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventEncryptionAlgorithm, Int, OwnedRoomAliasId,
-	OwnedRoomId, OwnedUserId, RoomAliasId, RoomId, RoomVersionId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventEncryptionAlgorithm, ID_MAX_BYTES, Int,
+	OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomAliasId, RoomId, RoomVersionId, UserId,
 	api::client::room::{
 		Visibility,
 		create_room::{
@@ -1002,6 +1002,10 @@ async fn room_alias_check(
 				"Failed to parse room alias.",
 			))))
 		})?;
+
+	if full_room_alias.as_bytes().len().gt(&ID_MAX_BYTES) {
+		return Err!(Request(InvalidParam("Room alias is longer than {ID_MAX_BYTES} bytes.")));
+	}
 
 	if services
 		.alias
