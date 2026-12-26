@@ -36,7 +36,7 @@ use tuwunel_core::{
 	Err, Result, debug, err,
 	error::default_log,
 	implement,
-	utils::{ReadyExt, future::TryExtExt},
+	utils::{MutexMap, ReadyExt, future::TryExtExt},
 	warn,
 };
 use tuwunel_matrix::{Event, event::MsgType};
@@ -49,6 +49,8 @@ pub struct Service {
 	pub command: StdRwLock<Option<Arc<dyn Command>>>,
 	pub admin_alias: OwnedRoomAliasId,
 	register_nonces: StdMutex<BTreeMap<String, Instant>>,
+	/// One entry per recipient of a server notice being sent or waiting.
+	notice_locks: MutexMap<OwnedUserId, ()>,
 	#[cfg(feature = "console")]
 	pub console: Arc<console::Console>,
 }
@@ -142,6 +144,7 @@ impl crate::Service for Service {
 			admin_alias: OwnedRoomAliasId::try_from(format!("#admins:{}", args.server.name))
 				.expect("#admins:server_name is valid alias name"),
 			register_nonces: StdMutex::new(BTreeMap::new()),
+			notice_locks: MutexMap::new(),
 			#[cfg(feature = "console")]
 			console: console::Console::new(args),
 		}))

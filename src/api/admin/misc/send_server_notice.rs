@@ -1,10 +1,9 @@
 use axum::extract::State;
 use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{
-	DeviceId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, TransactionId, UserId,
+	DeviceId, OwnedEventId, OwnedRoomId, RoomId, TransactionId, UserId,
 	events::{
 		room::{
-			create::RoomCreateEventContent,
 			guest_access::{GuestAccess, RoomGuestAccessEventContent},
 			history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
 			join_rules::{JoinRule, RoomJoinRulesEventContent},
@@ -22,7 +21,7 @@ use synapse_admin_api::server_notices::send::{
 	by_txn::{self, Request as TxnRequest},
 	v1::{self, Response},
 };
-use tuwunel_api_client::room_is_notice;
+use tuwunel_api_client::{notice_create_event, room_is_notice};
 use tuwunel_core::{
 	Err, Result, err,
 	result::NotFound,
@@ -160,6 +159,9 @@ async fn send_notice_txn(
 /// Sends an event from the server identity into the target's notice room.
 ///
 /// Reuses prior rooms and invites recipients who are neither joined nor invited.
+/// The recipient's lock is held from the search to the end, since a new room is
+/// found only once they are invited to it. A missing `m.server_notice` tag is
+/// put back, and one that cannot be written does not hold back the notice.
 /// Membership and notice events are appended under the same room lock, and the
 /// notice event alone answers the request's client transaction, if any.
 async fn send_notice(
@@ -180,6 +182,7 @@ async fn send_notice(
 		return Err!(Request(NotFound("User not found")));
 	}
 
+	let notice_lock = services.admin.lock_notices(target).await;
 	let room_id = match find_notice_room(services, target).await {
 		| Some(room_id) => room_id,
 		| None =>
@@ -187,6 +190,13 @@ async fn send_notice(
 				.boxed() // cold arm
 				.await?,
 	};
+
+	services
+		.account_data
+		.set_room_tag(target, &room_id, TagName::ServerNotice, None)
+		.inspect_err(|error| warn!(%room_id, %error, "Failed to tag a server notice room."))
+		.await
+		.ok();
 
 	let server_user = services.globals.server_user.as_ref();
 	let state_lock = services.state.mutex.lock(&room_id).await;
@@ -239,6 +249,7 @@ async fn send_notice(
 	}
 
 	drop(state_lock);
+	drop(notice_lock);
 
 	Ok(event_id)
 }
@@ -316,8 +327,9 @@ async fn find_notice_room(services: &Services, target: &UserId) -> Option<OwnedR
 
 /// Creates a private room whose recipient can read notices but cannot post.
 ///
-/// Initial state is appended in authorization order before the target's room tag
-/// is written. Invitation is left to the caller after the room lock is released.
+/// The creation event names the recipient, which marks the room as theirs.
+/// Initial state is appended in authorization order. The tag and the invitation
+/// are left to the caller after the room lock is released.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn create_notice_room(services: &Services, target: &UserId) -> Result<OwnedRoomId> {
 	let room_id = RoomId::new_v1(services.globals.server_name());
@@ -330,13 +342,8 @@ async fn create_notice_room(services: &Services, target: &UserId) -> Result<Owne
 	let state_lock = services.state.mutex.lock(&room_id).await;
 	let server_user: &UserId = services.globals.server_user.as_ref();
 
-	let content = RoomCreateEventContent {
-		room_version: RoomVersionId::V11,
-		..RoomCreateEventContent::new_v11()
-	};
-
 	[
-		PduBuilder::state(String::new(), &content),
+		notice_create_event(target)?,
 		PduBuilder::state(
 			server_user.as_str(),
 			&RoomMemberEventContent::new(MembershipState::Join),
@@ -361,11 +368,6 @@ async fn create_notice_room(services: &Services, target: &UserId) -> Result<Owne
 	.await?;
 
 	drop(state_lock);
-
-	services
-		.account_data
-		.set_room_tag(target, &room_id, TagName::ServerNotice, None)
-		.await?;
 
 	Ok(room_id)
 }

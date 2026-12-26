@@ -1,6 +1,15 @@
 use futures::FutureExt;
-use ruma::{RoomId, events::room::message::RoomMessageEventContent};
-use tuwunel_core::{Result, implement};
+use ruma::{OwnedUserId, RoomId, UserId, events::room::message::RoomMessageEventContent};
+use tuwunel_core::{Result, implement, utils::MutexMapGuard};
+
+/// Locks a user's server notices against another one sent to them.
+///
+/// Held from the search for their notice room until they are invited to it, so
+/// two first notices share the room the earlier one makes.
+#[implement(super::Service)]
+pub async fn lock_notices(&self, recipient: &UserId) -> MutexMapGuard<OwnedUserId, ()> {
+	self.notice_locks.lock(recipient).await
+}
 
 /// Sends a notice gated on `admin.room.notices`.
 ///
