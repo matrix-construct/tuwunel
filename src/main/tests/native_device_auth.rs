@@ -35,7 +35,7 @@ async fn round_trip(services: &Services) -> Result {
 
 	let oidc = services.oauth.get_server()?;
 	let client_id = "native-device-client";
-	let grant = oidc.create_device_grant(client_id, "openid");
+	let grant = oidc.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 	let user_id = UserId::parse_with_server_name("nativealice", services.globals.server_name())?;
 	let token = "native-device-login-token";
 	let _expires_in =
@@ -101,7 +101,7 @@ async fn round_trip(services: &Services) -> Result {
 		err!("native device grant unexpectedly carried an identity provider")
 	})?;
 
-	let grant = oidc.create_device_grant(client_id, "openid");
+	let grant = oidc.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 	let token = "sso-device-login-token";
 	let provider = "selected-provider";
 	let _expires_in = services.users.create_login_token_with_provider(

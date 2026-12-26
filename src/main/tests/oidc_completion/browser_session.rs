@@ -162,7 +162,7 @@ async fn approve_with_session(
 	let grant = services
 		.oauth
 		.get_server()?
-		.create_device_grant(client_id, "openid");
+		.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 
 	let stored = rows(harness, user).await?;
 	let response = verify(harness, &grant.user_code, Some(cookie)).await?;
@@ -223,7 +223,7 @@ async fn cookie_opens_no_other_page(
 			("client_id", client_id.as_str()),
 			("redirect_uri", "https://trusted.example/browser-session"),
 			("response_type", "code"),
-			("scope", "openid"),
+			("scope", "urn:matrix:client:api:*"),
 		])
 		.send()
 		.await?;
@@ -311,7 +311,7 @@ async fn switch_account(
 	cookie: &str,
 ) -> Result<(String, String)> {
 	let server = services.oauth.get_server()?;
-	let grant = server.create_device_grant(client_id, "openid");
+	let grant = server.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 	let response = verify(harness, &grant.user_code, Some(cookie)).await?;
 	let callback = redirect(harness, &response)?;
 
@@ -395,7 +395,7 @@ async fn switch_releases_only_its_binding(
 	let grant = services
 		.oauth
 		.get_server()?
-		.create_device_grant(client_id, "openid");
+		.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 
 	let response = sign_in(harness, &grant.user_code, USERNAME).await?;
 	let cookie = pair(&set_cookie(&response).expect("fresh cookie"));
@@ -581,7 +581,7 @@ fn user_code(harness: &Harness<'_>) -> Result<String> {
 		.services
 		.oauth
 		.get_server()?
-		.create_device_grant(&harness.client_id, "openid");
+		.create_device_grant(&harness.client_id, "openid urn:matrix:client:api:*");
 
 	Ok(grant.user_code)
 }

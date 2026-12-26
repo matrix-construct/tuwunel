@@ -232,16 +232,18 @@ impl From<ReturnPage> for LoginTokenPurpose {
 const DEVICE_SCOPE_PREFIXES: [&str; 2] =
 	["urn:matrix:client:device:", "urn:matrix:org.matrix.msc2967.client:device:"];
 
-/// MSC2967 API-scope prefixes, stable spelling first.
-const API_SCOPE_PREFIXES: [&str; 2] =
-	["urn:matrix:client:api:", "urn:matrix:org.matrix.msc2967.client:api:"];
+/// MSC2967 scopes for the whole Client-Server API, stable spelling first.
+const API_SCOPES: [&str; 2] =
+	["urn:matrix:client:api:*", "urn:matrix:org.matrix.msc2967.client:api:*"];
 
 /// Restricts a requested OAuth scope to supported tokens per RFC 6749 §3.3.
 ///
 /// Recognized tokens retain their request order, with an MSC2967 device ID
 /// returned separately when present. Unknown tokens are dropped unless `strict`
 /// is set. Multiple device scopes, empty device IDs, and IDs outside the RFC
-/// 6749 scope-token character set return an error.
+/// 6749 scope-token character set return an error. So does a request without the
+/// API scope: every token issued here opens the whole Client-Server API, so none
+/// is issued to a client that did not ask for that.
 pub fn narrow_scope(requested: &str, strict: bool) -> Result<(String, Option<String>)> {
 	let mut granted = String::new();
 	let mut device_id: Option<&str> = None;
@@ -261,10 +263,7 @@ pub fn narrow_scope(requested: &str, strict: bool) -> Result<(String, Option<Str
 			device_id = Some(id);
 			true
 		} else {
-			token == "openid"
-				|| API_SCOPE_PREFIXES
-					.iter()
-					.any(|prefix| token.starts_with(prefix))
+			token == "openid" || API_SCOPES.contains(&token)
 		};
 
 		if keep {
@@ -276,6 +275,13 @@ pub fn narrow_scope(requested: &str, strict: bool) -> Result<(String, Option<Str
 		} else if strict {
 			return Err!(Request(InvalidParam("unsupported scope requested")));
 		}
+	}
+
+	if !requested
+		.split_whitespace()
+		.any(|token| API_SCOPES.contains(&token))
+	{
+		return Err!(Request(InvalidParam("the scope must include urn:matrix:client:api:*")));
 	}
 
 	Ok((granted, device_id.map(ToOwned::to_owned)))

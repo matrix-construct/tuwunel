@@ -326,7 +326,7 @@ fn pending_request(services: &Services) -> Result {
 	let request = AuthRequest {
 		client_id: "registration-probe".to_owned(),
 		redirect_uri: "https://localhost/callback".to_owned(),
-		scope: "openid".to_owned(),
+		scope: "openid urn:matrix:client:api:*".to_owned(),
 		state: None,
 		nonce: None,
 		code_challenge: None,

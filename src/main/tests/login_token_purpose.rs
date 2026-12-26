@@ -328,7 +328,7 @@ async fn session_token_at_account_page(site: Site<'_>) -> Result {
 		.services
 		.oauth
 		.get_server()?
-		.create_device_grant(&client_id, "openid")
+		.create_device_grant(&client_id, "openid urn:matrix:client:api:*")
 		.user_code;
 
 	let fields = [

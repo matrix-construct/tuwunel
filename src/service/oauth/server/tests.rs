@@ -24,13 +24,17 @@ fn narrow_scope_keeps_known_drops_unknown() {
 
 #[test]
 fn narrow_scope_strict_rejects_unknown() {
-	narrow_scope("openid custom:x", true).unwrap_err();
-	narrow_scope("openid custom:x", false).unwrap();
+	let scope = "openid urn:matrix:client:api:* custom:x";
+
+	narrow_scope(scope, true).unwrap_err();
+	narrow_scope(scope, false).unwrap();
 }
 
 #[test]
 fn narrow_scope_accepts_unstable_device_spelling() {
-	let scope = "urn:matrix:org.matrix.msc2967.client:device:DEV0123456";
+	let scope = "urn:matrix:org.matrix.msc2967.client:api:* \
+	             urn:matrix:org.matrix.msc2967.client:device:DEV0123456";
+
 	let (_granted, device) = narrow_scope(scope, false).expect("narrows");
 
 	assert_eq!(device.as_deref(), Some("DEV0123456"));
@@ -38,14 +42,17 @@ fn narrow_scope_accepts_unstable_device_spelling() {
 
 #[test]
 fn narrow_scope_rejects_two_device_scopes() {
-	let two = "urn:matrix:client:device:AAAAAAAAAA urn:matrix:client:device:BBBBBBBBBB";
+	let two = "urn:matrix:client:api:* urn:matrix:client:device:AAAAAAAAAA \
+	           urn:matrix:client:device:BBBBBBBBBB";
 
 	narrow_scope(two, false).unwrap_err();
 }
 
 #[test]
 fn narrow_scope_accepts_base64_device_id() {
-	let scope = "urn:matrix:client:device:wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/V+afGmU5+0";
+	let scope = "urn:matrix:client:api:* \
+	             urn:matrix:client:device:wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/V+afGmU5+0";
+
 	let (_granted, device) = narrow_scope(scope, false).expect("narrows");
 
 	assert_eq!(device.as_deref(), Some("wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/V+afGmU5+0"));
@@ -53,8 +60,39 @@ fn narrow_scope_accepts_base64_device_id() {
 
 #[test]
 fn narrow_scope_rejects_invalid_device_id() {
-	narrow_scope("urn:matrix:client:device:bad\"id", false).unwrap_err();
-	narrow_scope("urn:matrix:client:device:bad\\id", false).unwrap_err();
+	for id in ["", "bad\"id", "bad\\id"] {
+		let scope = format!("urn:matrix:client:api:* urn:matrix:client:device:{id}");
+
+		narrow_scope(&scope, false).unwrap_err();
+	}
+}
+
+#[test]
+fn narrow_scope_requires_the_whole_client_api() {
+	for scope in [
+		"",
+		"openid",
+		"urn:matrix:client:device:ABCDEFGHIJ",
+		"urn:matrix:client:api:",
+		"urn:matrix:client:api:read:*",
+	] {
+		narrow_scope(scope, false).unwrap_err();
+	}
+
+	for scope in ["urn:matrix:client:api:*", "urn:matrix:org.matrix.msc2967.client:api:*"] {
+		let (granted, _) = narrow_scope(scope, true).expect("one spelling is enough");
+
+		assert_eq!(granted, scope);
+	}
+}
+
+#[test]
+fn narrow_scope_drops_a_partial_api_scope() {
+	let scope = "urn:matrix:client:api:read:* urn:matrix:client:api:*";
+	let (granted, _) = narrow_scope(scope, false).expect("narrows");
+
+	assert_eq!(granted, "urn:matrix:client:api:*");
+	narrow_scope(scope, true).unwrap_err();
 }
 
 #[test]

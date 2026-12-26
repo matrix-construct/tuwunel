@@ -412,7 +412,7 @@ async fn grant(&self, client_id: &str, device: &str, provider: Option<&str>) -> 
 	let request = AuthRequest {
 		client_id: client_id.to_owned(),
 		redirect_uri: REDIRECT.to_owned(),
-		scope: format!("openid urn:matrix:client:device:{device}"),
+		scope: format!("openid urn:matrix:client:api:* urn:matrix:client:device:{device}"),
 		state: None,
 		nonce: None,
 		code_challenge: None,
