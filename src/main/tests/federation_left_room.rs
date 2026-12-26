@@ -73,6 +73,12 @@ mod sign_pdu;
 #[path = "federation/transaction_items.rs"]
 mod transaction_items;
 
+#[path = "fixture/overlap.rs"]
+mod overlap;
+
+#[path = "fixture/wait.rs"]
+mod wait;
+
 const JOIN_REFUSAL: &str = "You are banned from the room.";
 const KNOCK_REFUSAL: &str = "You cannot knock on a room you are banned from.";
 

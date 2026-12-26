@@ -3,10 +3,12 @@
 //! Ruma refuses to sign such a body, so these tests write the text themselves
 //! and sign it as Synapse does.
 
-use futures::{StreamExt, TryStreamExt};
+use std::{iter::repeat_with, pin::pin};
+
+use futures::{StreamExt, TryStreamExt, future::join_all};
 use serde_json::{Value, json, value::RawValue as RawJsonValue};
 use tuwunel_core::{
-	Result,
+	Err, Result,
 	http::{HeaderValue, header::AUTHORIZATION},
 	implement, is_equal_to,
 	itertools::Itertools,
@@ -23,6 +25,7 @@ use tuwunel_service::Services;
 use super::{
 	client::{Client, register},
 	fixture::boot,
+	overlap::overlapped,
 	sign::sign,
 };
 
@@ -79,7 +82,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	messages_are_judged_alone(&peer).await?;
 	events_are_judged_alone(&peer, &room_id).await?;
 	every_item_is_signed(&peer).await?;
-	a_resent_message_arrives_once(&peer).await
+	a_resent_message_arrives_once(&peer).await?;
+	an_overlapping_resend_arrives_once(&peer).await
 }
 
 /// A to-device message arrives if its EDU parses alone.
@@ -237,6 +241,38 @@ async fn a_resent_message_arrives_once(peer: &Peer<'_>) -> Result {
 	let key = [peer.services.globals.server_name().as_bytes(), b"\xFFto-device"].concat();
 
 	assert_eq!(rows, [(key, b"resent-e".to_vec())], "one row, without the long ID");
+
+	Ok(())
+}
+
+/// Copies of one transaction deliver its message once, however they overlap.
+///
+/// The sending server's record stays locked from the lookup to its replacement,
+/// so the first copy delivers and the others find its record.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn an_overlapping_resend_arrives_once(peer: &Peer<'_>) -> Result {
+	let services = peer.services;
+	let name = "overlap";
+	let message = peer.message(name, "copied", WITNESS);
+	let body = peer.transaction(&[], &[&message]);
+	let copy = || peer.send(name, Some(&body), &body);
+	let copies = pin!(join_all(repeat_with(copy).take(8)));
+	let held = services
+		.transaction_ids
+		.lock_to_device_record(services.globals.server_name())
+		.await;
+
+	let Some(answers) = overlapped(services, copies, held).await else {
+		return Err!("the copies did not wait for their server's record");
+	};
+
+	for answer in answers {
+		let (status, answer) = answer?;
+
+		assert_eq!(status, 200, "{answer}");
+	}
+
+	assert_eq!(peer.received(name).await, [WITNESS]);
 
 	Ok(())
 }

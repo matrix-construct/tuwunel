@@ -416,7 +416,8 @@ async fn handle_edus(
 /// A message is skipped when the origin's recorded transaction held it, or when
 /// this one repeats it. The record is replaced after delivery, so an interruption
 /// can repeat messages but loses none. It is replaced only when something was
-/// new, so a shorter resend keeps it.
+/// new, so a shorter resend keeps it. It stays locked meanwhile, so a resend
+/// that overlaps the first copy waits and finds what that one delivered.
 #[tracing::instrument(
 	level = "debug",
 	skip_all,
@@ -438,6 +439,11 @@ async fn handle_direct_to_device(
 		.iter()
 		.map(|content| content.message_id.clone())
 		.collect();
+
+	let _record_lock = services
+		.transaction_ids
+		.lock_to_device_record(origin)
+		.await;
 
 	let record = services
 		.transaction_ids

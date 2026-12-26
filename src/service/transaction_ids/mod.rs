@@ -9,7 +9,10 @@
 
 use std::sync::Arc;
 
-use ruma::{DeviceId, EventId, OwnedTransactionId, RoomId, ServerName, TransactionId, UserId};
+use ruma::{
+	DeviceId, EventId, OwnedServerName, OwnedTransactionId, RoomId, ServerName, TransactionId,
+	UserId,
+};
 use tuwunel_core::{
 	Result, implement, is_equal_to,
 	utils::{MutexMap, MutexMapGuard},
@@ -22,13 +25,18 @@ use tuwunel_database::{Handle, Map, SEP, Txn};
 /// expiry. Adding a response for an existing key replaces the stored bytes.
 /// Lookup and insertion are separate operations; a route whose lookup is not
 /// already serialized by a room lock holds [`Service::lock`] from its lookup
-/// through its response.
+/// through its response. A server's to-device record has a lock of its own,
+/// [`Service::lock_to_device_record`].
 pub struct Service {
 	db: Data,
 
 	/// Serializes requests under one transaction identifier; an entry lives
 	/// only while held.
 	locks: MutexMap<OwnedTransactionId, ()>,
+
+	/// Serializes the to-device messages of one server; an entry lives only
+	/// while held.
+	record_locks: MutexMap<OwnedServerName, ()>,
 }
 
 /// A client transaction against one room.
@@ -145,6 +153,7 @@ impl crate::Service for Service {
 				userdevicetxnid_response: args.db["userdevicetxnid_response"].clone(),
 			},
 			locks: MutexMap::new(),
+			record_locks: MutexMap::new(),
 		}))
 	}
 
@@ -275,15 +284,28 @@ pub async fn existing_to_device_txnid(
 	self.db.userdevicetxnid_response.qry(&key).await
 }
 
+/// Locks a server's record against its other transactions.
+///
+/// Held from the lookup of the record to its replacement, so a resend arriving
+/// meanwhile finds what the first copy delivered.
+#[implement(Service)]
+pub async fn lock_to_device_record(
+	&self,
+	origin: &ServerName,
+) -> MutexMapGuard<OwnedServerName, ()> {
+	self.record_locks.lock(origin).await
+}
+
 /// Reads the message IDs of a server's latest to-device transaction.
 ///
-/// The latest one is enough because a server must have its answer before it
-/// sends another, and resends from the oldest unanswered message until then. A
-/// server that breaks that rule, or whose first copy is still being handled or
-/// was cut short, can have a transaction's messages delivered again: at most 100
-/// each time, where a row per message repeated one. A first copy that finishes
-/// late also puts its older record back, so the next resend can repeat too. A
-/// failed read counts as no record, which repeats messages and never loses one.
+/// The latest one is enough for a server that waits for its answer before it
+/// sends another, as it must, and resends from the oldest unanswered message
+/// until then, as servers are seen to do. One that does not, or whose first copy
+/// was cut short or reaches its messages only after a later transaction, can have
+/// a transaction's messages delivered again: at most its 100 EDUs each time, where
+/// a row per message repeated one. Such a late copy also puts its older record
+/// back, so the next resend can repeat too. A failed read counts as no record,
+/// which repeats messages and never loses one.
 #[implement(Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub async fn to_device_record(&self, origin: &ServerName) -> ToDeviceRecord<'_> {
