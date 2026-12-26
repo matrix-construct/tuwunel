@@ -3,7 +3,10 @@ use futures::future::{join, try_join3};
 use ruma::{
 	EventId, OwnedEventId, RoomId, UserId,
 	api::client::message::{
-		send_message_event, send_message_event::v3::Response as SendMessageResponse,
+		send_message_event,
+		send_message_event::v3::{
+			Request as SendMessageRequest, Response as SendMessageResponse,
+		},
 	},
 	events::{
 		AnyMessageLikeEventContent, MessageLikeEventType,
@@ -64,14 +67,14 @@ pub(crate) async fn send_message_event_route(
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();
 	let appservice_info = body.appservice_info.as_ref();
-	let Policy { redacts, admin_channel } = check_send_policy(
+	let policy = check_send_policy(
 		&services,
 		sender_user,
 		&body.room_id,
 		&body.event_type,
 		&body.body.body,
 	)
-	.await?;
+	.await;
 
 	let send_lock = services.timeline.lock_send(&body.room_id).await;
 	let state_lock = services.state.mutex.lock(&body.room_id).await;
@@ -83,26 +86,17 @@ pub(crate) async fn send_message_event_route(
 		room_id: &body.room_id,
 	};
 
-	let content_checks = check_send_content(
-		&services,
-		sender_user,
-		&body.room_id,
-		&body.event_type,
-		&body.body.body,
-		admin_channel,
-	);
+	let checks = confirm_policy(&services, sender_user, &body.body, policy);
 
-	// A verified retry is answered before a content check that its own event
-	// would now fail, such as a duplicate reaction.
-	let (existing_txnid, content_check) =
-		join(check_existing_txnid(&services, txn, &event_type), content_checks).await;
+	// A verified retry takes precedence over a suspension or a duplicate reaction.
+	let (existing_txnid, checked) =
+		join(check_existing_txnid(&services, txn, &event_type), checks).await;
 
 	if let Some(existing_txnid) = existing_txnid? {
 		return Ok(existing_txnid);
 	}
 
-	content_check?;
-
+	let Policy { redacts, admin_channel } = checked?;
 	let sticky = requested_sticky(body.sticky_duration_ms)?;
 	let content = from_str(body.body.body.json().get())
 		.map_err(|e| err!(Request(BadJson("Invalid JSON body: {e}"))))?;
@@ -232,6 +226,25 @@ async fn check_suspended_send(
 			Ok(false),
 		| _ => Err!(Request(UserSuspended("Can only redact own events while suspended."))),
 	}
+}
+
+/// Returns the policy verdict once the content also passes, under the room lock.
+///
+/// A refusal by the policy comes back as it is, so the caller can answer a retry
+/// first.
+async fn confirm_policy(
+	services: &Services,
+	sender_user: &UserId,
+	request: &SendMessageRequest,
+	policy: Result<Policy>,
+) -> Result<Policy> {
+	let SendMessageRequest { room_id, event_type, body, .. } = request;
+	let policy = policy?;
+	let admin_channel = policy.admin_channel;
+
+	check_send_content(services, sender_user, room_id, event_type, body, admin_channel)
+		.await
+		.map(|()| policy)
 }
 
 /// Applies the room's content rules for sending a message event, under the

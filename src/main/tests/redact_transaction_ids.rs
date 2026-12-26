@@ -1,9 +1,10 @@
 #![cfg(test)]
 
+use futures::TryFutureExt;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result,
+	Config, Result,
 	ruma::{EventId, RoomId, TransactionId, UserId},
 };
 use tuwunel_service::{
@@ -15,6 +16,7 @@ use tuwunel_service::{
 use self::{
 	client::{Client, field, register},
 	client_txn::record_client_txn,
+	config::amend,
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
@@ -38,6 +40,9 @@ mod get;
 
 #[path = "fixture/client_txn.rs"]
 mod client_txn;
+
+#[path = "fixture/config.rs"]
+mod config;
 
 #[path = "fixture/latest.rs"]
 mod latest;
@@ -134,7 +139,18 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(event["unsigned"]["transaction_id"], TXN_ID, "{event}");
 
-	Ok(())
+	// A retry is recognised before the server's policy, which has changed since.
+	amend(services, |mut config: Config| {
+		config.rooms.redaction.disable_local = true;
+		config
+	})?;
+
+	let retry = client.redact(&room, &target, TXN_ID).await?;
+	let path = format!("rooms/{room}/redact/{other}/refused");
+
+	assert_eq!(retry, first, "the retry was judged as a new redaction");
+
+	forbidden(&client, &path, &json!({}), "M_FORBIDDEN").await
 }
 
 async fn readers(services: &Services, base: &str) -> Result {
@@ -558,5 +574,29 @@ async fn sends(services: &Services, base: &str) -> Result {
 	assert_ne!(sent, message, "an unscoped response for another type was answered");
 	assert_eq!(latest(services, &room).await?, sent, "the mismatched send appended nothing");
 
-	Ok(())
+	// A retry is recognised before the sender's policy, which has changed since.
+	services.users.set_suspended(&author, &author);
+
+	let retry = client
+		.send_text(&room, "message", "message")
+		.await?;
+
+	let path = format!("rooms/{room}/send/m.room.message/refused");
+	let new = json!({"msgtype": "m.text", "body": "new"});
+
+	assert_eq!(retry, message, "the retry was judged as a new message");
+
+	forbidden(&client, &path, &new, "M_USER_SUSPENDED").await
+}
+
+/// Asserts that a PUT is refused with 403 and this errcode.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn forbidden(client: &Client<'_>, path: &str, body: &Value, errcode: &str) -> Result {
+	let response = client
+		.request(Method::PUT, &client.url(path), body)
+		.await?;
+
+	refused(response, StatusCode::FORBIDDEN, errcode)
+		.map_ok(|_| ())
+		.await
 }

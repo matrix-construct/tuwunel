@@ -29,23 +29,6 @@ pub(crate) async fn redact_event_route(
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();
 
-	if services.config.rooms.redaction.disable_local
-		&& !services.admin.user_is_admin(sender_user).await
-	{
-		warn!(
-			%sender_user,
-			event_id = %body.event_id,
-			"Local redactions are disabled, non-admin user attempted to redact an event"
-		);
-		return Err!(Request(Forbidden("Redactions are disabled on this server.")));
-	}
-
-	if services.users.is_suspended(sender_user).await
-		&& !is_self_redaction(&services, sender_user, &body.event_id).await
-	{
-		return Err!(Request(UserSuspended("Account is suspended.")));
-	}
-
 	let state_lock = services.state.mutex.lock(&body.room_id).await;
 	let scope = RoomScope::Redact(&body.event_id);
 	let txn = RoomTxn {
@@ -63,6 +46,24 @@ pub(crate) async fn redact_event_route(
 
 	if let Some(response) = existing {
 		return txnid_event_id(&response).map(Response::new);
+	}
+
+	if services.config.rooms.redaction.disable_local
+		&& !services.admin.user_is_admin(sender_user).await
+	{
+		warn!(
+			%sender_user,
+			event_id = %body.event_id,
+			"Local redactions are disabled, non-admin user attempted to redact an event"
+		);
+
+		return Err!(Request(Forbidden("Redactions are disabled on this server.")));
+	}
+
+	if services.users.is_suspended(sender_user).await
+		&& !is_self_redaction(&services, sender_user, &body.event_id).await
+	{
+		return Err!(Request(UserSuspended("Account is suspended.")));
 	}
 
 	let redacts = || Some(body.event_id.clone());
