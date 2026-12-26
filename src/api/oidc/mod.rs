@@ -22,7 +22,12 @@ pub mod routes;
 
 use std::iter::once;
 
-use axum::{Json, body::Body, response::IntoResponse};
+use axum::{
+	Json,
+	body::Body,
+	extract::{Form, rejection::FormRejection},
+	response::IntoResponse,
+};
 use http::{Response, StatusCode};
 use log as _;
 use ruma::{OwnedUserId, UserId};
@@ -30,10 +35,14 @@ use serde::Serialize;
 use tuwunel_api::router::{ClientIp, RateLimitIp, State, UserAgent};
 pub(crate) use tuwunel_core::utils::url::url_encode;
 use tuwunel_core::{
-	Error, Result, err, mod_ctor, mod_dtor,
+	Err, Error, Result, err, mod_ctor, mod_dtor,
 	utils::{html::escape as html_escape, random_string},
 };
-use tuwunel_service::{Services, oauth::server::ReturnPage, users::LoginToken};
+use tuwunel_service::{
+	Services,
+	oauth::server::{ReturnPage, narrow_scope},
+	users::LoginToken,
+};
 use url::{ParseError, Url};
 
 pub(crate) use self::{
@@ -65,6 +74,43 @@ const LOGIN_TOKEN_LENGTH: usize = 32;
 struct OauthError<'a> {
 	error: &'a str,
 	error_description: &'a str,
+}
+
+/// Takes the form an OAuth endpoint was sent, or answers as RFC 6749 §5.2 asks.
+///
+/// Only a body that could not be read keeps its own status, such as one over the
+/// size limit.
+fn oauth_form<T>(form: Result<Form<T>, FormRejection>) -> Result<T, Response<Body>> {
+	form.map(|Form(body)| body).map_err(|rejection| {
+		let status = match &rejection {
+			| FormRejection::BytesRejection(unread) => unread.status(),
+			| _ => StatusCode::BAD_REQUEST,
+		};
+
+		oauth_error(status, "invalid_request", &rejection.body_text())
+	})
+}
+
+/// Narrows a requested scope to what this server grants, returning any device
+/// ID apart.
+///
+/// Each step of a sign-in judges the scope here under the settings of that
+/// moment, so a client learns of a refusal at the first of them.
+fn requested_scope(services: &Services, scope: &str) -> Result<(String, Option<String>)> {
+	let config = &services.config.authentication.oidc;
+	let (granted, device_id) = narrow_scope(scope, config.strict_scope)?;
+
+	if device_id.is_none() && config.require_device_scope {
+		return Err!(Request(InvalidParam(
+			"a device scope (urn:matrix:client:device:<id>) is required"
+		)));
+	}
+
+	Ok((granted, device_id))
+}
+
+fn invalid_scope(error: &Error) -> Response<Body> {
+	oauth_error(StatusCode::BAD_REQUEST, "invalid_scope", &error.sanitized_message())
 }
 
 /// Asks a client past a rate limit to slow down.

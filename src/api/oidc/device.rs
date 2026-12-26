@@ -7,7 +7,7 @@ use std::net::IpAddr;
 
 use axum::{
 	Json,
-	extract::{Form, Request, State},
+	extract::{Form, Request, State, rejection::FormRejection},
 	response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::cookie::CookieJar;
@@ -31,9 +31,9 @@ use url::Url;
 use self::{consent::consent_html, entry::entry_html, error::error_html, result::result_html};
 use super::{
 	browser_session::{removal_cookie, session_token, session_user},
-	consume_login_token_with_provider, login_token_url, oauth_error, oauth_limited,
-	peek_login_token_with_provider, refresh_html, require_account_usable, sso_redirect_url,
-	url_encode,
+	consume_login_token_with_provider, invalid_scope, login_token_url, oauth_error, oauth_form,
+	oauth_limited, peek_login_token_with_provider, refresh_html, requested_scope,
+	require_account_usable, sso_redirect_url, url_encode,
 };
 use crate::ClientIp;
 
@@ -70,14 +70,18 @@ pub(crate) struct DeviceCallbackParams {
 pub(crate) async fn device_authorization_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	Form(body): Form<DeviceAuthRequest>,
+	form: Result<Form<DeviceAuthRequest>, FormRejection>,
 ) -> impl IntoResponse {
 	let inner = if let Err(limited) = services.oauth.check_device_rate_limit(client) {
 		oauth_limited(&limited, "Too many requests")
 	} else {
-		device_authorization(&services, &body)
-			.await
-			.unwrap_or_else(device_authorization_error)
+		match oauth_form(form) {
+			| Ok(body) => device_authorization(&services, &body)
+				.await
+				.unwrap_or_else(device_authorization_error),
+
+			| Err(refusal) => refusal,
+		}
 	};
 
 	([(CACHE_CONTROL, "no-store"), (PRAGMA, "no-cache")], inner).into_response()
@@ -95,6 +99,11 @@ async fn device_authorization(services: &Services, body: &DeviceAuthRequest) -> 
 	}
 
 	let scope = body.scope.as_deref().unwrap_or_default();
+
+	if let Err(error) = requested_scope(services, scope) {
+		return Ok(invalid_scope(&error));
+	}
+
 	let grant = server.create_device_grant(client_id, scope);
 	let user_code = format_user_code(&grant.user_code);
 

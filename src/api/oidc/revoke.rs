@@ -1,6 +1,6 @@
 use axum::{
 	body::Body,
-	extract::{Form, State},
+	extract::{Form, State, rejection::FormRejection},
 	response::{IntoResponse, Response},
 };
 use http::{
@@ -8,22 +8,21 @@ use http::{
 	header::{CACHE_CONTROL, PRAGMA},
 };
 use serde::Deserialize;
+use tuwunel_core::error;
 use tuwunel_service::Services;
 
-use super::oauth_error;
+use super::{oauth_error, oauth_form};
 
 /// MSC4254 / RFC7009 token revocation request body
 /// (`application/x-www-form-urlencoded`).
 ///
-/// `client_id` is accepted but not validated: per MSC4254 the server SHOULD
+/// A `token_type_hint` is ignored, as RFC 7009 §2.1 allows: a token is found
+/// whatever its type. `client_id` is accepted but not validated: per MSC4254 the server SHOULD
 /// revoke even when `client_id` is missing or does not match, since
 /// secret-scanning tools rely on this to neutralise leaked tokens.
 #[derive(Debug, Deserialize)]
 pub(crate) struct RevokeRequest {
 	token: Option<String>,
-
-	#[serde(default)]
-	token_type_hint: Option<String>,
 
 	#[serde(default, rename = "client_id")]
 	_client_id: Option<String>,
@@ -36,11 +35,15 @@ pub(crate) struct RevokeRequest {
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn revoke_route(
 	State(services): State<crate::State>,
-	Form(body): Form<RevokeRequest>,
+	form: Result<Form<RevokeRequest>, FormRejection>,
 ) -> impl IntoResponse {
-	let response = revoke(&services, body)
-		.await
-		.unwrap_or_else(|err| err);
+	let response = match oauth_form(form) {
+		| Ok(body) => revoke(&services, body)
+			.await
+			.unwrap_or_else(|err| err),
+
+		| Err(refusal) => refusal,
+	};
 
 	with_cache_headers(response)
 }
@@ -53,24 +56,21 @@ async fn revoke(services: &Services, body: RevokeRequest) -> Result<Response, Re
 			oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "token parameter is required")
 		})?;
 
-	if let Some(hint) = body.token_type_hint.as_deref()
-		&& !matches!(hint, "access_token" | "refresh_token")
-	{
-		return Err(oauth_error(
-			StatusCode::BAD_REQUEST,
-			"unsupported_token_type",
-			"token_type_hint must be access_token or refresh_token",
-		));
-	}
-
 	// RFC7009 §2.2: invalid or unknown tokens still produce a 200 OK.
 	// An expired token still revokes: a client may log out with that alone.
-	if let Ok((user_id, device_id, _)) = services.users.find_from_token(&token).await {
-		services
-			.users
-			.remove_device(&user_id, &device_id)
-			.await;
-	}
+	let unread = |error| {
+		error!(%error, "Failed to revoke a token");
+
+		let description = "An internal error occurred";
+
+		oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", description)
+	};
+
+	services
+		.users
+		.revoke_session(&token)
+		.await
+		.map_err(unread)?;
 
 	Ok(Response::builder()
 		.status(StatusCode::OK)

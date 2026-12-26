@@ -13,13 +13,16 @@ use serde_json::{Value, from_value, json};
 use tuwunel_core::{Result, implement, ruma::OwnedUserId};
 use tuwunel_service::Services;
 
-use self::{client::register_account, fixture::boot, polling::polling};
+use self::{client::register_account, errors::errors, fixture::boot, polling::polling};
 
 #[expect(
 	dead_code,
 	reason = "Only registration is used from the client harness."
 )]
 mod client;
+
+#[path = "oidc_refusals/errors.rs"]
+mod errors;
 
 mod fixture;
 
@@ -59,6 +62,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let site = Site { services, base, client, user };
 
+	errors(&site).await?;
 	polling(&site).await
 }
 
