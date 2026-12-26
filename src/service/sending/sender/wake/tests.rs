@@ -7,23 +7,16 @@ use crate::sending::Destination;
 
 #[test]
 fn appservice_curve_clamps_before_exponentiation() {
-	for (tries, seconds) in [
-		(0, 1),
-		(1, 2),
-		(2, 4),
-		(8, 256),
-		(9, 512),
-		(10, 512),
-		(32, 512),
-		(u32::MAX, 512),
-	] {
+	for (tries, seconds) in
+		[(0, 1), (1, 2), (2, 4), (4, 16), (5, 32), (6, 32), (32, 32), (u32::MAX, 32)]
+	{
 		assert_eq!(appservice_delay(tries), Duration::from_secs(seconds));
 	}
 }
 
 #[test]
 fn appservice_failure_wakes_use_jitter_and_dedupe_existing_entries() {
-	for (tries, seconds) in [(1, 2), (2, 4), (9, 512), (u32::MAX, 512)] {
+	for (tries, seconds) in [(1, 2), (2, 4), (5, 32), (u32::MAX, 32)] {
 		let dest = Destination::Appservice(format!("bridge{tries}"));
 		let mut wakes = WakeQueue::new(); // wake arming state out-param
 		let started = Instant::now();

@@ -1,17 +1,15 @@
 use std::{cmp::Reverse, iter::once, time::Duration};
 
-use futures::StreamExt;
 use tokio::time::Instant;
 use tuwunel_core::{Result, ruma::user_id};
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
 use super::{
-	super::due_now, TransactionStatus, WakeQueue, Worker, assert_sends, booted, config, deadline,
-	destination, enqueue, fixture, pdu_id,
+	super::{active, due_now, queued},
+	TransactionStatus, WakeQueue, Worker, assert_sends, booted, config, deadline, destination,
+	enqueue, fixture, pdu_id,
 };
-use crate::sending::{
-	Destination, SendingEvent, Service, data::QueueItem, sender::wake::is_armed,
-};
+use crate::sending::{Destination, SendingEvent, data::QueueItem, sender::wake::is_armed};
 
 const NONE: [QueueItem; 0] = [];
 
@@ -352,16 +350,4 @@ fn assert_paced(
 
 	assert!(due >= earliest, "{dest:?} index={index} due={due:?}");
 	assert!(due <= latest, "{dest:?} index={index} due={due:?}");
-}
-
-async fn active(sending: &Service, dest: &Destination) -> Vec<QueueItem> {
-	sending
-		.db
-		.active_requests_for(dest)
-		.collect()
-		.await
-}
-
-async fn queued(sending: &Service, dest: &Destination) -> Vec<QueueItem> {
-	sending.db.queued_requests(dest).collect().await
 }

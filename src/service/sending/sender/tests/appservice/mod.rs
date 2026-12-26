@@ -1,3 +1,5 @@
+mod waiting;
+
 use std::{cmp::Reverse, iter::once, time::Duration};
 
 use futures::StreamExt;
@@ -212,8 +214,8 @@ async fn very_large_appservice_failure_streak_is_capped_and_deduped() -> Result 
 	let due = *due;
 
 	assert_eq!(armed, &dest);
-	assert!(due >= started + Duration::from_secs(512));
-	assert!(due <= finished + Duration::from_secs(1023));
+	assert!(due >= started + Duration::from_secs(32));
+	assert!(due <= finished + Duration::from_secs(63));
 	assert!(matches!(
 		worker.statuses.get(&dest),
 		Some(TransactionStatus::Retrying { tries: u32::MAX })

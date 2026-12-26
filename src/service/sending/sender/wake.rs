@@ -27,7 +27,14 @@ use crate::{
 
 const PUSH_FAILURE_STREAK: u32 = 4;
 const APPSERVICE_RETRY_BASE: u64 = 2;
-const APPSERVICE_RETRY_MAX_SECS: u64 = 512;
+
+/// The longest delay before an appservice's failed transaction is retried,
+/// without its random part.
+///
+/// New events wait for the retry, so an appservice that comes back without a
+/// ping receives nothing until then.
+const APPSERVICE_RETRY_MAX_SECS: u64 = 32;
+
 const WAKE_OVERFLOW_DELAY: Duration = Duration::from_hours(365 * 24);
 
 #[implement(Service)]

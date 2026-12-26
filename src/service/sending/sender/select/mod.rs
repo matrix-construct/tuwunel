@@ -96,10 +96,12 @@ pub(super) async fn select_events(
 	new_events: NewEvents,
 	statuses: &mut TransactionStatuses,
 ) -> Result<Selection> {
+	// An appservice's retry comes with its timer, which brings no event, or its ping.
 	let retry_action = if matches!(dest, Destination::Appservice(_))
-		&& new_events
-			.iter()
-			.any(|(_, event)| matches!(event, SendingEvent::Flush))
+		&& (new_events.is_empty()
+			|| new_events
+				.iter()
+				.any(|(_, event)| matches!(event, SendingEvent::Flush)))
 	{
 		RetryAction::Force
 	} else {
@@ -219,7 +221,9 @@ pub(super) async fn refused_recheck(&self, server: &ServerName) -> Option<System
 
 /// Advance a destination's status for a new selection.
 ///
-/// Distinguishes busy destinations from permitted selection and active replay.
+/// Distinguishes busy destinations from permitted selection and active replay. An
+/// appservice waiting for its retry is busy unless the retry is forced, so a new
+/// event stays queued until then.
 #[implement(Service)]
 fn transition(
 	&self,
@@ -228,10 +232,14 @@ fn transition(
 	retry_action: RetryAction,
 ) -> Current {
 	let remaining = self.push_backoff_remaining(Some(&*status));
+	let waits = match dest {
+		| Destination::Push(..) => true,
+		| Destination::Appservice(_) => matches!(retry_action, RetryAction::None),
+		| Destination::Federation(_) => false,
+	};
 
 	match status {
-		| TransactionStatus::Retrying { .. } if matches!(dest, Destination::Push(..)) =>
-			Current::Busy,
+		| TransactionStatus::Retrying { .. } if waits => Current::Busy,
 		| TransactionStatus::Running { tries }
 		| TransactionStatus::RunningForceRetry { tries } => {
 			if matches!(retry_action, RetryAction::Force) {

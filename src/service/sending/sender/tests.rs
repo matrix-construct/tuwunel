@@ -381,6 +381,18 @@ pub(super) fn enqueue(sending: &Service, dest: &Destination, event: SendingEvent
 	(key, event)
 }
 
+async fn active(sending: &Service, dest: &Destination) -> Vec<QueueItem> {
+	sending
+		.db
+		.active_requests_for(dest)
+		.collect()
+		.await
+}
+
+async fn queued(sending: &Service, dest: &Destination) -> Vec<QueueItem> {
+	sending.db.queued_requests(dest).collect().await
+}
+
 pub(super) fn delivered(dest: &Destination, keys: Keys) -> Completion {
 	Completion { keys, ..completion(Ok(dest.clone())) }
 }
