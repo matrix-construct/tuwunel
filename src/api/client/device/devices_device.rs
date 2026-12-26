@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use axum::extract::State;
 use ruma::{
 	MilliSecondsSinceUnixEpoch,
@@ -32,6 +34,8 @@ pub(crate) async fn get_device_route(
 /// Updates the metadata on a given device of the sender user, or creates the
 /// device when called by an appservice with MSC4190 enabled, returning 201 on
 /// creation and 200 on update.
+///
+/// Only the device itself moves its last-seen data.
 #[tracing::instrument(skip_all, fields(%client), name = "update_device")]
 pub(crate) async fn update_device_route(
 	State(services): State<crate::State>,
@@ -40,6 +44,7 @@ pub(crate) async fn update_device_route(
 ) -> Result<UpdateDeviceResponse> {
 	let sender_user = body.sender_user();
 	let appservice = body.appservice_info.as_ref();
+	let is_own = body.sender_device.as_ref() == Some(&body.device_id);
 	let update = |device: Device| {
 		// An omitted name leaves the device's own in place.
 		let renamed = body
@@ -50,10 +55,10 @@ pub(crate) async fn update_device_route(
 		let notify = renamed.is_some();
 		let device = Device {
 			display_name: renamed.or(device.display_name),
-			last_seen_ip: Some(to_small_string(client)),
-			last_seen_ts: Some(MilliSecondsSinceUnixEpoch::now()),
 			..device
 		};
+
+		let device = if is_own { seen(device, client) } else { device };
 
 		(device, notify)
 	};
@@ -93,6 +98,14 @@ pub(crate) async fn update_device_route(
 
 			Ok(UpdateDeviceResponse::created())
 		},
+	}
+}
+
+fn seen(device: Device, client: IpAddr) -> Device {
+	Device {
+		last_seen_ip: Some(to_small_string(client)),
+		last_seen_ts: Some(MilliSecondsSinceUnixEpoch::now()),
+		..device
 	}
 }
 
