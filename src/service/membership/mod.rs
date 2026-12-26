@@ -30,8 +30,8 @@ pub use self::{
 	invite::RemoteInvite,
 	join::{Join, is_reserved_join_key},
 	stripped_state::{
-		StrippedCreateVerdict, dedup_stripped_state, enforce_stripped_create,
-		into_client_stripped, v12_room_ids, without_member,
+		StrippedVerdict, dedup_stripped_state, enforce_stripped, into_client_stripped,
+		v12_room_ids, without_member,
 	},
 };
 

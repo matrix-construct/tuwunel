@@ -23,6 +23,7 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
+	config::amend,
 	federation::send,
 	fixture::boot,
 	sign_pdu::sign_pdu,
@@ -37,6 +38,9 @@ mod federation;
 #[expect(dead_code)] // Only the direct action is used from the add-on.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "fixture/config.rs"]
+mod config;
 
 #[path = "fixture/sign.rs"]
 mod sign;
@@ -79,7 +83,8 @@ struct Room<'a> {
 /// Each case offers one invite over the federation route: signed for another
 /// event, sent for another server's user, changed after it was signed, and
 /// naming an empty list of servers. The unchanged invite comes after them, so a
-/// refusal before it is the change's doing.
+/// refusal before it is the change's doing. Sent with a forged state event, it is
+/// refused only while the server enforces their validation.
 #[test]
 fn an_invite_is_checked_before_it_is_recorded() -> Result { boot("invite-checks", [], exercise) }
 
@@ -99,6 +104,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let invite = signed(services, &owner_id, &id, member(MembershipState::Invite)).await?;
 	let ban = signed(services, &owner_id, &id, member(MembershipState::Ban)).await?;
 	let create = sent_state(services, &id, &StateEventType::RoomCreate).await?;
+	let rules = sent_state(services, &id, &StateEventType::RoomJoinRules).await?;
 	let room = Room {
 		services,
 		base,
@@ -134,9 +140,31 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(answer["event"]["hashes"], invite.1["hashes"], "the event has another ID");
 	assert_eq!(room.stored_content().await?, json!({ "membership": "invite" }));
 
-	let (unchanged, answer) = room.offer(invite, None).await?;
+	let (unchanged, answer) = room.offer(invite.clone(), None).await?;
 
 	assert_eq!(unchanged, (200, None, true), "{answer}");
+
+	let mut forged = rules.clone();
+
+	forged["signatures"] = create["signatures"].clone();
+
+	// The invitee is shown the genuine event alone, and the forged one counts all the same.
+	let state = vec![to_raw_value(&create)?, to_raw_value(&rules)?, to_raw_value(&forged)?];
+	let room = Room { state, ..room };
+	let (tolerated, answer) = room.offer(invite.clone(), None).await?;
+
+	amend(services, |mut config| {
+		config
+			.federation
+			.enforce_stripped_state_pdu_validation = true;
+
+		config
+	})?;
+
+	let (enforced, refusal) = room.offer(invite, None).await?;
+
+	assert_eq!(tolerated.0, 200, "{answer}");
+	assert_eq!((enforced.0, enforced.1.as_deref()), (400, Some("M_INVALID_PARAM")), "{refusal}");
 
 	Ok(())
 }

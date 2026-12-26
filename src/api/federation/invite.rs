@@ -23,6 +23,7 @@ use serde::Deserialize;
 use tuwunel_core::{
 	Err, Result, debug_warn, err,
 	utils::{hash::sha256::hash as sha256, to_canonical_object},
+	warn,
 };
 use tuwunel_matrix::{
 	Event, PduCount, PduEvent, event::gen_event_id, room_version::rules as room_version_rules,
@@ -31,8 +32,8 @@ use tuwunel_service::{
 	Services,
 	antispam::InboundInvite,
 	membership::{
-		StrippedCreateVerdict, dedup_stripped_state, enforce_stripped_create,
-		into_client_stripped, v12_room_ids, without_member,
+		StrippedVerdict, dedup_stripped_state, enforce_stripped, into_client_stripped,
+		v12_room_ids, without_member,
 	},
 	rooms::state_cache::MembershipUpdate,
 };
@@ -60,7 +61,7 @@ struct LocalInvite<'a> {
 pub(crate) async fn create_invite_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
-	mut body: Ruma<create_invite::v2::Request>,
+	body: Ruma<create_invite::v2::Request>,
 ) -> Result<create_invite::v2::Response> {
 	services
 		.sending
@@ -75,10 +76,19 @@ pub(crate) async fn create_invite_route(
 
 	let event = verified_event(&services, event, &body.room_version).await?;
 
-	// Settled before any reader, so validation and the invitee agree.
-	let stripped_state = dedup_stripped_state(take(&mut body.body.invite_room_state));
+	let enforce = services
+		.config
+		.federation
+		.enforce_stripped_state_pdu_validation;
 
-	enforce_stripped_state(&services, &body, &stripped_state).await?;
+	// Before any entry is dropped, so that a faulty one is not passed over.
+	enforce_stripped_entries(&services, &body, enforce).await?;
+
+	// The create event is judged as the invitee is shown it.
+	let (body, state) = split_state(body);
+	let stripped_state = dedup_stripped_state(state);
+
+	enforce_stripped_create(&services, &body, &stripped_state, enforce).await?;
 
 	let (signed_event, event_id) = sign_event(&services, event, &body.room_version)?;
 
@@ -264,41 +274,85 @@ async fn verified_event(
 		.map_err(|e| err!(Request(InvalidParam("Invite event cannot be redacted: {e}"))))
 }
 
-/// Validate the create event in the invite's stripped state (MSC4311) and
-/// reject the invite when the operator's policy requires it.
-async fn enforce_stripped_state(
+/// Validate the state events sent with the invite, but for the create event
+/// (MSC4311).
+///
+/// Every one is judged as it was sent, those the invitee is not shown included.
+async fn enforce_stripped_entries(
+	services: &Services,
+	body: &Ruma<create_invite::v2::Request>,
+	enforce: bool,
+) -> Result {
+	let verdict = services.membership.validate_stripped_entries(
+		&body.invite_room_state,
+		&body.room_id,
+		&body.room_version,
+		enforce,
+	);
+
+	// query-depth firewall
+	if is_refused(body, Box::pin(verdict).await?, enforce) {
+		return Err!(Request(InvalidParam(
+			"A state event sent with the invite does not validate for this room."
+		)));
+	}
+
+	Ok(())
+}
+
+fn split_state(
+	mut body: Ruma<create_invite::v2::Request>,
+) -> (Ruma<create_invite::v2::Request>, Vec<RawStrippedState>) {
+	let state = take(&mut body.body.invite_room_state);
+
+	(body, state)
+}
+
+/// Validate the create event sent with the invite (MSC4311).
+///
+/// It is the one the invitee is shown, so the state comes with its duplicates
+/// dropped.
+async fn enforce_stripped_create(
 	services: &Services,
 	body: &Ruma<create_invite::v2::Request>,
 	stripped_state: &[RawStrippedState],
+	enforce: bool,
 ) -> Result {
-	// query-depth firewall
-	let verdict = Box::pin(services.membership.validate_stripped_create(
+	let verdict = services.membership.validate_stripped_create(
 		stripped_state,
 		&body.room_id,
 		&body.room_version,
-	))
-	.await?;
+	);
 
-	if verdict != StrippedCreateVerdict::Valid {
-		debug_warn!(
-			?verdict,
-			room_id = %body.room_id,
-			"MSC4311 invite create-event validation failed",
-		);
-	}
-
-	let enforce = services
-		.config
-		.federation
-		.enforce_stripped_state_pdu_validation;
-
-	if enforce_stripped_create(verdict, v12_room_ids(&body.room_version), enforce) {
+	// query-depth firewall
+	if is_refused(body, Box::pin(verdict).await?, enforce) {
 		return Err!(Request(MissingParam(
 			"The invite's m.room.create event is missing or does not validate for this room."
 		)));
 	}
 
 	Ok(())
+}
+
+/// Whether a verdict on the invite's state refuses the invite.
+///
+/// A failure is logged as a warning, which the text asks of servers. It refuses
+/// the invite when the room version or the operator's policy requires it.
+fn is_refused(
+	body: &Ruma<create_invite::v2::Request>,
+	verdict: StrippedVerdict,
+	enforce: bool,
+) -> bool {
+	if verdict != StrippedVerdict::Valid {
+		warn!(
+			?verdict,
+			origin = %body.origin(),
+			room_id = %body.room_id,
+			"The state sent with an invite failed validation (MSC4311).",
+		);
+	}
+
+	enforce_stripped(verdict, v12_room_ids(&body.room_version), enforce)
 }
 
 fn sign_event(

@@ -36,9 +36,8 @@ use tuwunel_matrix::{
 };
 
 use super::{
-	Answer, Service, StrippedCreateVerdict, checked_answer, dedup_stripped_state,
-	enforce_stripped_create, into_client_stripped, stripped_state::occupies_cell, v12_room_ids,
-	without_member,
+	Answer, Service, StrippedVerdict, checked_answer, dedup_stripped_state, enforce_stripped,
+	into_client_stripped, stripped_state::occupies_cell, v12_room_ids, without_member,
 };
 use crate::rooms::{state::RoomMutexGuard, state_cache::MembershipUpdate};
 
@@ -496,9 +495,9 @@ async fn knock_summary(
 		.federation
 		.enforce_stripped_state_pdu_validation;
 
-	let drop_create = enforce_stripped_create(verdict, v12_room_ids(room_version_id), enforce);
+	let drop_create = enforce_stripped(verdict, v12_room_ids(room_version_id), enforce);
 
-	if verdict != StrippedCreateVerdict::Valid {
+	if verdict != StrippedVerdict::Valid {
 		debug_warn!(?verdict, %room_id, drop_create, "MSC4311 knock create-event validation failed");
 	}
 

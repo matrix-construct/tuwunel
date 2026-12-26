@@ -1,21 +1,39 @@
 use std::{
 	borrow::Cow,
 	collections::{HashMap, hash_map::Entry},
+	pin::pin,
+	time::Duration,
 };
 
+use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, OwnedRoomId, RoomId, RoomVersionId, UserId,
 	api::federation::membership::RawStrippedState,
 	events::{AnyStrippedStateEvent, StateEventType, StateKey},
-	room_version_rules::RoomIdFormatVersion,
+	room_version_rules::{RoomIdFormatVersion, RoomVersionRules},
 	serde::{JsonObject, Raw},
+	signatures::VerificationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue as RawJsonValue;
-use tuwunel_core::{Result, implement, utils::json::raw_as};
-use tuwunel_matrix::{Event, PduEvent, event::gen_event_id};
+use tuwunel_core::{
+	Error, Result, implement,
+	utils::{
+		BoolExt, ReadyExt,
+		future::{OptionFutureExt, within},
+		json::raw_as,
+		stream::IterStream,
+	},
+};
+use tuwunel_matrix::{
+	Event, PduEvent, event::gen_event_id, pdu::Pdu, room_version::rules as room_version_rules,
+};
 
 use super::Service;
+
+/// How long fetching the signing keys of an invite's state events may take, for
+/// all of them together.
+const ENTRIES_LIMIT: Duration = Duration::from_secs(10);
 
 /// The `(type, state_key)` pair naming one cell of a room's state.
 type StateCell = (StateEventType, StateKey);
@@ -31,6 +49,12 @@ struct Cell<'a> {
 
 	#[serde(borrow)]
 	state_key: Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+struct Placed<'a> {
+	#[serde(borrow)]
+	room_id: Cow<'a, str>,
 }
 
 /// The four keys a client's stripped state event carries, read out of a legacy
@@ -53,34 +77,38 @@ struct Pruned<'a> {
 	kind: Cow<'a, str>,
 }
 
-/// MSC4311 verdict for the create event carried in federated stripped state.
+/// MSC4311 verdict on the events carried in federated stripped state.
+///
+/// The create event has one of its own, and the other entries of an invite share
+/// one, that of the first to fail. Only the create event can be missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StrippedCreateVerdict {
-	/// A full create PDU bound to the room with valid signatures.
+pub enum StrippedVerdict {
+	/// Every event judged is a full PDU bound to the room, whose signatures hold or
+	/// could not be checked for want of a key held here.
 	Valid,
 
 	/// No `m.room.create` event that clients can be served was present.
 	Missing,
 
-	/// A create event was present only in the legacy stripped form.
+	/// An event was present only in the legacy stripped form, or not in the room
+	/// version's format.
 	NotPdu,
 
-	/// A create PDU was present but does not bind to the room.
+	/// A PDU was present but does not bind to the room.
 	WrongRoom,
 
-	/// A create PDU was present but failed signature or hash checks.
+	/// A PDU was present but its signatures failed the check.
 	BadSignature,
 }
 
-/// Whether a non-`Valid` verdict warrants rejecting an invite or dropping the
-/// event from knock state, given the room version and operator policy.
+/// Whether a non-`Valid` verdict warrants rejecting an invite or dropping a
+/// create event from knock state, given the room version and operator policy.
+///
+/// The policy refuses every fault. Without it a room version whose IDs are create
+/// events still refuses a missing create event and an event of another room.
 #[must_use]
-pub fn enforce_stripped_create(
-	verdict: StrippedCreateVerdict,
-	v12_room_ids: bool,
-	enforce: bool,
-) -> bool {
-	use StrippedCreateVerdict::*;
+pub fn enforce_stripped(verdict: StrippedVerdict, v12_room_ids: bool, enforce: bool) -> bool {
+	use StrippedVerdict::*;
 
 	match verdict {
 		| Valid => false,
@@ -247,7 +275,7 @@ impl Pruned<'_> {
 /// A create counts only if [`into_client_stripped`] can serve it, so the verdict
 /// judges the create the invitee is shown. A legacy create must also be
 /// canonical JSON, as any create from room version 6 on is. Any other reads as
-/// [`StrippedCreateVerdict::Missing`].
+/// [`StrippedVerdict::Missing`].
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%room_id))]
 pub async fn validate_stripped_create(
@@ -255,7 +283,7 @@ pub async fn validate_stripped_create(
 	state: &[RawStrippedState],
 	room_id: &RoomId,
 	room_version_id: &RoomVersionId,
-) -> Result<StrippedCreateVerdict> {
+) -> Result<StrippedVerdict> {
 	let create = state.iter().find_map(|event| match event {
 		| RawStrippedState::Pdu(raw) if serves_create(room_id, event) =>
 			serde_json::from_str::<CanonicalJsonObject>(raw.get()).ok(),
@@ -269,8 +297,8 @@ pub async fn validate_stripped_create(
 			.any(|event| serves_create(room_id, event) && is_canonical(event));
 
 		return Ok(match stripped {
-			| true => StrippedCreateVerdict::NotPdu,
-			| false => StrippedCreateVerdict::Missing,
+			| true => StrippedVerdict::NotPdu,
+			| false => StrippedVerdict::Missing,
 		});
 	};
 
@@ -291,7 +319,7 @@ pub async fn validate_stripped_create(
 	};
 
 	if !bound {
-		return Ok(StrippedCreateVerdict::WrongRoom);
+		return Ok(StrippedVerdict::WrongRoom);
 	}
 
 	if self
@@ -301,10 +329,121 @@ pub async fn validate_stripped_create(
 		.await
 		.is_err()
 	{
-		return Ok(StrippedCreateVerdict::BadSignature);
+		return Ok(StrippedVerdict::BadSignature);
 	}
 
-	Ok(StrippedCreateVerdict::Valid)
+	Ok(StrippedVerdict::Valid)
+}
+
+/// Validate the entries beside the create event in a federated invite's stripped
+/// state (MSC4311), up to the first that fails.
+///
+/// An event of another room is looked for in all of them first, since a room
+/// version can refuse it while the policy tolerates the other faults. With
+/// `fetch`, missing signing keys are fetched, within `ENTRIES_LIMIT` for all
+/// entries, and running out of time is a failure. Without it nobody is contacted,
+/// and an event signed with keys not held here passes unverified.
+#[implement(Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+	),
+)]
+pub async fn validate_stripped_entries(
+	&self,
+	state: &[RawStrippedState],
+	room_id: &RoomId,
+	room_version_id: &RoomVersionId,
+	fetch: bool,
+) -> Result<StrippedVerdict> {
+	let rules = room_version_rules(room_version_id)?;
+
+	if state
+		.iter()
+		.any(|entry| is_elsewhere(entry, room_id))
+	{
+		return Ok(StrippedVerdict::WrongRoom);
+	}
+
+	let failures = state
+		.iter()
+		.filter(|entry| !occupies_cell(entry, &StateEventType::RoomCreate, ""))
+		.stream()
+		.then(|entry| self.entry_verdict(entry, room_id, room_version_id, &rules, fetch))
+		.ready_filter(|verdict| verdict.ne(&StrippedVerdict::Valid));
+
+	// In turn, so that a server's keys are fetched once for all its entries.
+	let verdict = within(ENTRIES_LIMIT, pin!(failures).next(), "keys took too long")
+		.await
+		.map_or(StrippedVerdict::BadSignature, |failure| {
+			failure.unwrap_or(StrippedVerdict::Valid)
+		});
+
+	Ok(verdict)
+}
+
+/// Whether a full event names another room than the invite does.
+///
+/// The create event of a room version whose IDs are create events names none, and
+/// is checked against the ID by itself.
+fn is_elsewhere(entry: &RawStrippedState, room_id: &RoomId) -> bool {
+	!is_legacy(entry)
+		&& !occupies_cell(entry, &StateEventType::RoomCreate, "")
+		&& serde_json::from_str(entry_json(entry))
+			.is_ok_and(|placed: Placed<'_>| placed.room_id != room_id.as_str())
+}
+
+/// A redacted event passes: its signatures hold although its content hash does
+/// not match.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn entry_verdict(
+	&self,
+	entry: &RawStrippedState,
+	room_id: &RoomId,
+	room_version_id: &RoomVersionId,
+	rules: &RoomVersionRules,
+	fetch: bool,
+) -> StrippedVerdict {
+	let pdu = match entry {
+		| RawStrippedState::Pdu(raw) =>
+			serde_json::from_str::<CanonicalJsonObject>(raw.get()).ok(),
+		| _ => None,
+	};
+
+	// Only an event with a type can be put into the room version's format.
+	let Some(pdu) = pdu.filter(|_| cell(entry).is_some()) else {
+		return StrippedVerdict::NotPdu;
+	};
+
+	let server_keys = &self.services.server_keys;
+	let verified = fetch
+		.then_async(|| server_keys.verify_event(&pdu, Some(room_version_id)))
+		.unwrap_or_else_async(|| server_keys.verify_event_no_fetch(&pdu, room_version_id))
+		.await;
+
+	if verified.is_err_and(|error| fetch || !is_unknown_key(&error)) {
+		return StrippedVerdict::BadSignature;
+	}
+
+	gen_event_id(&pdu, room_version_id)
+		.and_then(|event_id| Pdu::from_measured_federation(room_id, &event_id, pdu, rules))
+		.map_or(StrippedVerdict::NotPdu, |_| StrippedVerdict::Valid)
+}
+
+/// Whether an event could not be verified for want of a key.
+///
+/// That says nothing against the event while nobody is asked for the key. Once
+/// keys are fetched, a server that gives none has not vouched for it.
+fn is_unknown_key(error: &Error) -> bool {
+	use VerificationError::{NoPublicKeysForEntity, NoSupportedSignatureForEntity};
+
+	matches!(
+		error,
+		Error::Signatures(NoPublicKeysForEntity(_) | NoSupportedSignatureForEntity(_))
+	)
 }
 
 fn serves_create(room_id: &RoomId, state: &RawStrippedState) -> bool {
@@ -324,25 +463,28 @@ fn is_canonical(state: &RawStrippedState) -> bool {
 )]
 mod tests {
 	use ruma::{
-		api::federation::membership::RawStrippedState, event_id, events::StateEventType, room_id,
-		serde::Raw, user_id,
+		RoomVersionId, api::federation::membership::RawStrippedState, event_id,
+		events::StateEventType, room_id, serde::Raw, user_id,
 	};
 	use serde_json::{Value as JsonValue, json, value::RawValue as RawJsonValue};
+	use tuwunel_core::{Result, at};
 
 	use super::{
-		StrippedCreateVerdict::{Missing, NotPdu, WrongRoom},
-		dedup_stripped_state, enforce_stripped_create, entry_json, into_client_stripped,
-		is_legacy, occupies_cell, serves_create, state_cell, without_member,
+		StrippedVerdict::{BadSignature, Missing, NotPdu, Valid, WrongRoom},
+		dedup_stripped_state, enforce_stripped, entry_json, into_client_stripped, is_legacy,
+		occupies_cell, serves_create, state_cell, without_member,
 	};
-	use crate::test_utils::{pdu_json, with_state_key};
+	use crate::test_utils::{
+		fixture, loopback, pdu_json, signed_state, with_field, with_state_key,
+	};
 
 	#[test]
 	fn a_missing_create_rejects_in_v12_rooms_without_enforcement() {
-		assert!(enforce_stripped_create(Missing, true, false));
-		assert!(enforce_stripped_create(WrongRoom, true, false));
-		assert!(!enforce_stripped_create(NotPdu, true, false));
-		assert!(!enforce_stripped_create(Missing, false, false));
-		assert!(enforce_stripped_create(Missing, false, true));
+		assert!(enforce_stripped(Missing, true, false));
+		assert!(enforce_stripped(WrongRoom, true, false));
+		assert!(!enforce_stripped(NotPdu, true, false));
+		assert!(!enforce_stripped(Missing, false, false));
+		assert!(enforce_stripped(Missing, false, true));
 	}
 
 	#[test]
@@ -567,6 +709,65 @@ mod tests {
 			assert!(client(&entry).is_none(), "{content}");
 			assert!(!serves_create(room_id, &entry), "{content}");
 		}
+	}
+
+	/// Each entry beside the create event is a full PDU of the room, signed by its
+	/// sender's server.
+	///
+	/// A redacted entry passes, its signatures being those of the redacted form.
+	/// So does one signed with a key not held here, unless keys are fetched. The
+	/// create event is judged elsewhere, and the first failure is the verdict.
+	#[tokio::test]
+	async fn entries_are_checked_beside_the_create() -> Result {
+		let Some(fixture) = fixture(loopback()).await? else {
+			return Ok(());
+		};
+
+		let services = &fixture.services;
+		let room_id = room_id!("!room:localhost");
+		let signed = |room_id, topic: &str| {
+			let content = json!({"topic": topic});
+
+			signed_state(services, room_id, "m.room.topic", "", &content).map(at!(1))
+		};
+
+		let good = signed(room_id, "good")?;
+		let other = signed(room_id, "other")?;
+		let elsewhere = signed(room_id!("!other:localhost"), "good")?;
+		let redacted = with_field(good.clone(), "content", json!({}));
+		let forged = with_field(good.clone(), "signatures", other["signatures"].clone());
+		let no_type = with_field(good.clone(), "type", json!(null));
+		let unknown = with_field(
+			with_field(good.clone(), "sender", json!("@carol:127.0.0.1:2")),
+			"signatures",
+			json!({"127.0.0.1:2": {"ed25519:unknown": "c2lnbmF0dXJl"}}),
+		);
+
+		let verdict = async |entries: &[RawStrippedState], fetch: bool| {
+			services
+				.membership
+				.validate_stripped_entries(entries, room_id, &RoomVersionId::V11, fetch)
+				.await
+		};
+
+		for fetch in [false, true] {
+			for passes in [&good, &redacted] {
+				let entries = [legacy(&create("@bob:localhost")), pdu(passes)];
+
+				assert_eq!(verdict(&entries, fetch).await?, Valid, "{passes}");
+			}
+
+			assert_eq!(verdict(&[pdu(&good), pdu(&elsewhere)], fetch).await?, WrongRoom);
+			assert_eq!(verdict(&[pdu(&good), pdu(&forged)], fetch).await?, BadSignature);
+			assert_eq!(verdict(&[legacy(&good), pdu(&forged)], fetch).await?, NotPdu);
+			assert_eq!(verdict(&[legacy(&good), pdu(&elsewhere)], fetch).await?, WrongRoom);
+			assert_eq!(verdict(&[pdu(&no_type)], fetch).await?, NotPdu);
+		}
+
+		assert_eq!(verdict(&[pdu(&unknown)], false).await?, Valid);
+		assert_eq!(verdict(&[pdu(&unknown)], true).await?, BadSignature);
+
+		Ok(())
 	}
 
 	fn legacy(event: &JsonValue) -> RawStrippedState {

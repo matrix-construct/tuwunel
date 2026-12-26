@@ -139,18 +139,18 @@ pub struct Federation {
 
 	/// Enforces
 	/// [MSC4311](https://github.com/matrix-org/matrix-spec-proposals/pull/4311)
-	/// create-event validation in federated invite and knock stripped state.
+	/// validation of the state events sent with federated invites and knocks.
 	///
 	/// When enabled, an invite is rejected if its `m.room.create` event is
-	/// missing, not a full PDU, bound to a different room, or fails signature
-	/// checks, and such events are dropped from knock stripped state. When
-	/// disabled, as by default, failures are logged but tolerated for
+	/// missing, or if any of its state events is not a full PDU, belongs to a
+	/// different room, or fails signature checks, for which missing signing keys
+	/// are fetched. Such create events are dropped from knock stripped state.
+	/// When disabled, as by default, failures are logged but tolerated for
 	/// ecosystem interoperability, except that for room versions 12 and later
 	/// a create event that is missing or that clients cannot be served, or a
-	/// full PDU bound cryptographically to a different room, is always
-	/// rejected. A full PDU in knock stripped state that fails validation is
-	/// always omitted, so this setting governs only legacy stripped creates
-	/// for knocks.
+	/// full PDU of a different room, is always rejected. A full PDU in knock
+	/// stripped state that fails validation is always omitted, so this setting
+	/// governs only legacy stripped creates for knocks.
 	///
 	/// reloadable: yes
 	/// legacy: enforce_stripped_state_pdu_validation
