@@ -245,8 +245,9 @@ pub struct Login {
 
 	/// Enables the login-token route to accept tokens.
 	///
-	/// The server can generate tokens for authorization flows such as SSO,
-	/// which disabling this may break. This differs from
+	/// A legacy single sign-on ends with such a token, so disabling this also
+	/// stops clients from being offered single sign-on at `/login`; signing in
+	/// through OAuth is unaffected. This differs from
 	/// `authentication.login.via_existing_session` and lacks that setting's
 	/// security implications: keep this enabled while disabling the other to
 	/// prevent clients from commanding token creation without preventing the

@@ -70,14 +70,15 @@ pub(crate) async fn get_login_types_route(
 	Ok(LoginTypes { flows })
 }
 
+/// The login types this server accepts.
+///
+/// A single sign-on ends with a token login, so neither is listed while token
+/// login is off.
 fn login_types(services: &Services) -> impl Iterator<Item = LoginType> + use<> {
-	let get_login_token = services
-		.config
-		.authentication
-		.login
-		.via_existing_session;
+	let config = &services.config.authentication.login;
+	let get_login_token = config.via_existing_session;
 
-	let list_idps = services.config.lists_identity_providers();
+	let list_idps = config.via_token && services.config.lists_identity_providers();
 
 	let identity_providers: Option<Vec<_>> = list_idps.then(|| {
 		services
@@ -93,31 +94,25 @@ fn login_types(services: &Services) -> impl Iterator<Item = LoginType> + use<> {
 			.collect()
 	});
 
-	let show_sso = identity_providers
-		.as_ref()
-		.is_none_or(|providers| !providers.is_empty());
+	let show_sso = config.via_token
+		&& identity_providers
+			.as_ref()
+			.is_none_or(|providers| !providers.is_empty());
 
 	let appservice = Some(LoginType::ApplicationService(ApplicationServiceLoginType::default()));
 
-	let token = Some(LoginType::Token(TokenLoginType { get_login_token }));
+	let token = config
+		.via_token
+		.then(|| LoginType::Token(TokenLoginType { get_login_token }));
 
-	let password = services
-		.config
-		.authentication
-		.login
+	let password = config
 		.with_password
 		.then(|| LoginType::Password(PasswordLoginType::default()));
 
 	let sso = show_sso.then(|| {
-		let oauth_aware_preferred = services
-			.config
-			.authentication
-			.login
-			.oidc_aware_preferred;
-
 		LoginType::Sso(SsoLoginType {
 			identity_providers: identity_providers.unwrap_or_default(),
-			oauth_aware_preferred,
+			oauth_aware_preferred: config.oidc_aware_preferred,
 		})
 	});
 

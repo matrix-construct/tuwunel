@@ -47,7 +47,11 @@ struct Site<'a> {
 	client: &'a Client,
 }
 
-type Case<'a> = (&'a str, fn(Config) -> Config, bool, Option<&'a str>);
+/// A configuration and what it leaves to sign in with.
+///
+/// The two flags say whether a token and a password are accepted. The last
+/// field is the link to a provider, if the page has one.
+type Case<'a> = (&'a str, fn(Config) -> Config, bool, bool, Option<&'a str>);
 
 const IDP: &str = "fallback-idp";
 const PAGE: &str = "/_matrix/static/client/login/";
@@ -130,17 +134,28 @@ async fn page_and_script(site: Site<'_>) -> Result {
 	Ok(())
 }
 
+/// `GET /login` and the page offer the same ways to sign in.
+///
+/// Without token sign-in there is no provider to offer either, since such a
+/// sign-in ends with a token.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn follows_the_flows(site: Site<'_>) -> Result {
 	let named = format!("{REDIRECT}/{IDP}");
-	let cases: [Case<'_>; 4] = [
-		("as configured", identity, true, Some(&named)),
-		("no password login", without_password, false, Some(&named)),
-		("a single button", single_sso, true, Some(REDIRECT)),
-		("nothing", |config| without_password(without_providers(config)), false, None),
+	let cases: [Case<'_>; 5] = [
+		("as configured", identity, true, true, Some(&named)),
+		("no password login", without_password, true, false, Some(&named)),
+		("no token login", without_token, false, true, None),
+		("a single button", single_sso, true, true, Some(REDIRECT)),
+		(
+			"nothing",
+			|config| without_password(without_providers(config)),
+			true,
+			false,
+			None,
+		),
 	];
 
-	for (case, change, password, link) in cases {
+	for (case, change, token, password, link) in cases {
 		let original = amend(site.services, change)?;
 		let html = get(site, PAGE).await?.text().await?;
 		let links: Vec<_> = attributes(&html, "href")
@@ -150,6 +165,27 @@ async fn follows_the_flows(site: Site<'_>) -> Result {
 		assert_eq!(html.contains("<form"), password, "{case}: {html}");
 		assert!(links.iter().map(String::as_str).eq(link), "{case}: {links:?}");
 		assert_eq!(html.contains("offers no way"), !password && link.is_none(), "{case}");
+
+		let listed: Value = get(site, "/_matrix/client/v3/login")
+			.await?
+			.json()
+			.await?;
+
+		let types: Vec<_> = listed["flows"]
+			.as_array()
+			.expect("login flows")
+			.iter()
+			.map(|flow| flow["type"].as_str().expect("login type"))
+			.collect();
+
+		for (login_type, expected) in [
+			("m.login.application_service", true),
+			("m.login.token", token),
+			("m.login.password", password),
+			("m.login.sso", link.is_some()),
+		] {
+			assert_eq!(types.contains(&login_type), expected, "{case}: {types:?}");
+		}
 
 		site.services
 			.config
@@ -217,6 +253,11 @@ async fn get(site: Site<'_>, path: &str) -> Result<Response> {
 
 fn without_password(mut config: Config) -> Config {
 	config.authentication.login.with_password = false;
+	config
+}
+
+fn without_token(mut config: Config) -> Config {
+	config.authentication.login.via_token = false;
 	config
 }
 
