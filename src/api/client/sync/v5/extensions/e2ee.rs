@@ -24,7 +24,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, pdu::PduCount};
 use tuwunel_service::sync::Connection;
 
-use super::{SyncInfo, joined_since, share_encrypted_room};
+use super::{SyncInfo, joined_since, listable, share_encrypted_room};
 
 #[tracing::instrument(name = "e2ee", level = "trace", skip_all)]
 pub(super) async fn collect(sync_info: SyncInfo<'_>, conn: &Connection) -> Result<(E2EE, bool)> {
@@ -103,6 +103,7 @@ async fn device_lists(sync_info: SyncInfo<'_>, conn: &Connection) -> DeviceLists
 
 	let left = left
 		.into_iter()
+		.filter(|user_id| listable(services, user_id))
 		.stream()
 		.broad_filter_map(async |user_id| {
 			share_encrypted_room(services, sender_user, &user_id)
@@ -113,10 +114,12 @@ async fn device_lists(sync_info: SyncInfo<'_>, conn: &Connection) -> DeviceLists
 		.collect()
 		.await;
 
-	DeviceLists {
-		changed: changed.into_iter().collect(),
-		left,
-	}
+	let changed = changed
+		.into_iter()
+		.filter(|user_id| listable(services, user_id))
+		.collect();
+
+	DeviceLists { changed, left }
 }
 
 #[tracing::instrument(level = "trace", skip_all, fields(room_id), ret)]

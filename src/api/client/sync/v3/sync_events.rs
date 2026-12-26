@@ -42,7 +42,9 @@ use tuwunel_matrix::event::Matches;
 use tuwunel_service::{Services, presence::Ping, users::InviteFilter};
 
 use super::{
-	super::{invite_permitted, profiles::collect as collect_profiles, share_encrypted_room},
+	super::{
+		invite_permitted, listable, profiles::collect as collect_profiles, share_encrypted_room,
+	},
 	Params, StateAfter,
 	joined::load_room as load_joined_room,
 	left::collect_rooms as collect_left_rooms,
@@ -385,10 +387,12 @@ async fn build_sync_events(
 	.await;
 
 	let presence_events = build_presence_events(presence_updates);
-	let device_lists = DeviceLists {
-		left: device_list_left,
-		changed: device_list_updates.into_iter().collect(),
-	};
+	let changed = device_list_updates
+		.into_iter()
+		.filter(|user_id| listable(services, user_id))
+		.collect();
+
+	let device_lists = DeviceLists { left: device_list_left, changed };
 
 	let to_device = ToDevice {
 		events: to_device_events.unwrap_or_default(),
@@ -529,6 +533,7 @@ fn collect_device_list_left<'a>(
 ) -> impl Future<Output = Vec<OwnedUserId>> + Send + 'a {
 	left_encrypted_users
 		.into_iter()
+		.filter(|user_id| listable(services, user_id))
 		.stream()
 		.broad_filter_map(async |user_id: OwnedUserId| {
 			share_encrypted_room(services, sender_user, &user_id)

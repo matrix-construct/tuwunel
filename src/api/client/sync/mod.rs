@@ -361,6 +361,14 @@ fn timeline_prev_batch(
 		.or_else(|| resume.map(before))
 }
 
+/// Whether a sync's device lists may name a user.
+///
+/// An ID that breaks even the historical grammar should reach clients in events
+/// alone, unless the account is this server's own.
+fn listable(services: &Services, user_id: &UserId) -> bool {
+	user_id.validate_historical().is_ok() || services.globals.user_is_local(user_id)
+}
+
 async fn share_encrypted_room(
 	services: &Services,
 	sender_user: &UserId,

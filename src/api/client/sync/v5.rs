@@ -55,7 +55,7 @@ use self::{
 	range::collect as collect_ranges,
 	selector::selector,
 };
-use super::{joined_since, share_encrypted_room};
+use super::{joined_since, listable, share_encrypted_room};
 use crate::{ClientIp, RumaInline, utils::poll_deadline};
 
 #[derive(Copy, Clone)]

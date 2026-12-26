@@ -39,7 +39,8 @@ pub(super) use self::{
 	},
 };
 use super::{
-	SyncInfo, Window, WindowRoom, joined, joined_since, range::Results, share_encrypted_room,
+	SyncInfo, Window, WindowRoom, joined, joined_since, listable, range::Results,
+	share_encrypted_room,
 };
 
 pub(super) struct Collected {

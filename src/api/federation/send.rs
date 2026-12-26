@@ -545,11 +545,7 @@ async fn handle_edu_presence_update(
 	origin: &ServerName,
 	update: PresenceUpdate,
 ) {
-	if update.user_id.server_name() != origin {
-		debug_warn!(
-			%update.user_id, %origin,
-			"received presence EDU for user not belonging to origin"
-		);
+	if !accepts_update(origin, &update.user_id) {
 		return;
 	}
 
@@ -565,6 +561,24 @@ async fn handle_edu_presence_update(
 		.await
 		.log_err()
 		.ok();
+}
+
+/// Whether this server accepts an update a peer sends about a user.
+///
+/// A peer speaks only for its own users. An ID that breaks even the historical
+/// grammar should reach clients in events alone, so an update about one is
+/// dropped too.
+fn accepts_update(origin: &ServerName, user_id: &UserId) -> bool {
+	let accepted = user_id.server_name() == origin && user_id.validate_historical().is_ok();
+
+	if !accepted {
+		debug_warn!(
+			%user_id, %origin,
+			"Ignoring an update about a malformed user ID or another server's user"
+		);
+	}
+
+	accepted
 }
 
 async fn handle_edu_receipt(
@@ -620,11 +634,7 @@ async fn handle_edu_receipt_room_user(
 	user_id: &UserId,
 	user_updates: ReceiptData,
 ) {
-	if user_id.server_name() != origin {
-		debug_warn!(
-			%user_id, %origin,
-			"received read receipt EDU for user not belonging to origin"
-		);
+	if !accepts_update(origin, user_id) {
 		return;
 	}
 
@@ -666,11 +676,7 @@ async fn handle_edu_typing(
 	origin: &ServerName,
 	typing: TypingContent,
 ) {
-	if typing.user_id.server_name() != origin {
-		debug_warn!(
-			%typing.user_id, %origin,
-			"received typing EDU for user not belonging to origin"
-		);
+	if !accepts_update(origin, &typing.user_id) {
 		return;
 	}
 
@@ -727,11 +733,7 @@ async fn handle_edu_device_list_update(
 ) {
 	let DeviceListUpdateContent { user_id, .. } = content;
 
-	if user_id.server_name() != origin {
-		debug_warn!(
-			%user_id, %origin,
-			"received device list update EDU for user not belonging to origin"
-		);
+	if !accepts_update(origin, &user_id) {
 		return;
 	}
 
@@ -817,11 +819,7 @@ async fn handle_edu_signing_key_update(
 ) {
 	let SigningKeyUpdateContent { user_id, master_key, self_signing_key } = content;
 
-	if user_id.server_name() != origin {
-		debug_warn!(
-			%user_id, %origin,
-			"received signing key update EDU from server that does not belong to user's server"
-		);
+	if !accepts_update(origin, &user_id) {
 		return;
 	}
 
