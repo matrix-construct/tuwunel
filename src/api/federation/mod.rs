@@ -45,7 +45,7 @@ pub(crate) use self::{
 	hierarchy::get_hierarchy_route,
 	invite::create_invite_route,
 	key::get_server_keys_route,
-	make_join::{create_join_event_template_route, user_can_perform_restricted_join},
+	make_join::create_join_event_template_route,
 	make_knock::create_knock_event_template_route,
 	make_leave::create_leave_event_template_route,
 	media::{get_content_route, get_content_thumbnail_route},

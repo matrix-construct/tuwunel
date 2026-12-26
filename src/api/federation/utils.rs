@@ -7,7 +7,11 @@ use futures::{
 use itertools::Itertools;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, RoomId,
-	RoomVersionId, ServerName,
+	RoomVersionId, ServerName, UserId,
+	events::{
+		StateEventType,
+		room::join_rules::{AllowRule, JoinRule, RoomJoinRulesEventContent},
+	},
 };
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
@@ -16,9 +20,11 @@ use tuwunel_core::{
 	result::NotFound,
 	utils::{
 		BoolExt, FutureBoolExt, IterStream, ReadyExt, future::ReadyBoolExt, option::OptionExt,
+		stream::BroadbandExt,
 	},
 	warn,
 };
+use tuwunel_matrix::{Event, RoomVersionRules};
 use tuwunel_service::{
 	Services,
 	rooms::{short::ShortEventId, state::RoomMutexGuard},
@@ -31,6 +37,17 @@ pub(super) struct AccessCheck<'a> {
 	pub(super) origin: &'a ServerName,
 	pub(super) room_id: &'a RoomId,
 	pub(super) event_id: Option<&'a EventId>,
+}
+
+/// How a user stands to one condition of a restricted join rule.
+///
+/// The order is that of the outcome: one condition met admits the user, and one
+/// this server cannot check keeps it from saying that every condition failed.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Standing {
+	Fails,
+	Unknown,
+	Meets,
 }
 
 #[implement(AccessCheck, params = "<'_>")]
@@ -304,6 +321,95 @@ pub(super) async fn state_pdu(
 		.await
 		.inspect_err(|error| warn!(%event_id, %error, "Omitting unreadable state event."))
 		.ok()
+}
+
+/// Whether a user would join by meeting a condition of the room's restricted
+/// join rule.
+///
+/// It is false under any other join rule, which the auth rules judge by
+/// themselves. They never read the conditions, so a user who meets none is
+/// refused here, and so is everyone while the rule cannot be read. A user this
+/// server cannot judge gets an error of its own, at which the joining server
+/// may ask another server.
+#[tracing::instrument(level = "debug", skip(services, room_version_rules), ret)]
+pub(super) async fn joins_by_condition(
+	services: &Services,
+	user_id: &UserId,
+	room_id: &RoomId,
+	room_version_rules: &RoomVersionRules,
+) -> Result<bool> {
+	let rules = &room_version_rules.authorization;
+
+	if !rules.restricted_join_rule {
+		return Ok(false);
+	}
+
+	let Some(event) = services
+		.state_accessor
+		.room_state_get(room_id, &StateEventType::RoomJoinRules, "")
+		.await
+		.present()?
+	else {
+		return Ok(false);
+	};
+
+	let content: RoomJoinRulesEventContent = event
+		.get_content()
+		.map_err(|_| err!(Request(Forbidden("The room's join rule cannot be read."))))?;
+
+	let allow = match content.join_rule {
+		| JoinRule::Restricted(restricted) => restricted.allow,
+		| JoinRule::KnockRestricted(restricted) if rules.knock_restricted_join_rule =>
+			restricted.allow,
+		| _ => return Ok(false),
+	};
+
+	let standing = allow
+		.iter()
+		.stream()
+		.broad_then(|rule| standing(services, user_id, rule))
+		.ready_fold(Standing::Fails, Ord::max)
+		.await;
+
+	match standing {
+		| Standing::Meets => Ok(true),
+		| Standing::Unknown => Err!(Request(UnableToAuthorizeJoin(
+			"This server cannot check every condition for joining the room."
+		))),
+		| Standing::Fails =>
+			Err!(Request(Forbidden("The joining user meets no condition for joining the room."))),
+	}
+}
+
+/// Judges one condition by the rooms this server is in.
+///
+/// Once it has left a room, its record of the members is out of date. A failed
+/// read is logged and leaves the condition unknown as well, so another one that
+/// is met still counts.
+#[tracing::instrument(level = "trace", skip(services))]
+async fn standing(services: &Services, user_id: &UserId, rule: &AllowRule) -> Standing {
+	let AllowRule::RoomMembership(membership) = rule else {
+		return Standing::Unknown;
+	};
+
+	let room_id = &membership.room_id;
+
+	if !services.state_cache.resident(room_id).await {
+		return Standing::Unknown;
+	}
+
+	match services
+		.state_cache
+		.try_is_joined(user_id, room_id)
+		.await
+	{
+		| Ok(true) => Standing::Meets,
+		| Ok(false) => Standing::Fails,
+		| Err(error) => {
+			warn!(%user_id, %room_id, %error, "Failed to read a joining user's membership.");
+			Standing::Unknown
+		},
+	}
 }
 
 /// Refuses an event whose `origin` key is present but names no server.
