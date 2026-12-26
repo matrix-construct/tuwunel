@@ -26,6 +26,10 @@ pub struct DeviceGrant {
 	pub attempts: u32,
 	pub created_at: SystemTime,
 	pub expires_at: SystemTime,
+
+	/// When the device was last told that the grant is pending.
+	#[serde(default)]
+	polled_at: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,6 +60,10 @@ pub struct ApprovedDeviceGrant {
 /// codes by the caller.
 pub enum DeviceGrantPoll {
 	Pending,
+
+	/// The device asked again too soon after hearing that the grant is pending.
+	SlowDown,
+
 	Approved(ApprovedDeviceGrant),
 	Denied,
 	Expired,
@@ -83,6 +91,12 @@ type ProviderId = SmallString<[u8; 32]>;
 pub const DEVICE_GRANT_LIFETIME: Duration = Duration::from_mins(30);
 pub const DEVICE_GRANT_INTERVAL_SECS: u64 = 5;
 
+/// The least time between two polls of a pending grant.
+///
+/// It is a second short of the interval asked for, so that a punctual device is
+/// never refused.
+const MIN_POLL_INTERVAL: Duration = Duration::from_secs(DEVICE_GRANT_INTERVAL_SECS - 1);
+
 #[implement(super::Server)]
 #[must_use]
 pub fn create_device_grant(&self, client_id: &str, scope: &str) -> DeviceGrant {
@@ -101,6 +115,7 @@ pub fn create_device_grant(&self, client_id: &str, scope: &str) -> DeviceGrant {
 		expires_at: now
 			.checked_add(DEVICE_GRANT_LIFETIME)
 			.unwrap_or(now),
+		polled_at: None,
 	};
 
 	self.db
@@ -308,8 +323,12 @@ pub async fn release_device_grant(
 	Ok(())
 }
 
-/// Poll a device grant by its `device_code` (RFC 8628 §3.4). A terminal outcome
-/// consumes the grant; a pending grant is left in place for the next poll.
+/// Poll a device grant by its `device_code` (RFC 8628 §3.4).
+///
+/// A terminal outcome consumes the grant and is given however soon it is asked
+/// for. A pending grant is left in place and marked with the time of the poll. A
+/// poll that follows too soon is told to slow down and writes nothing, so a
+/// device cannot make this server write as fast as it asks.
 #[implement(super::Server)]
 pub async fn poll_device_grant(
 	&self,
@@ -326,14 +345,27 @@ pub async fn poll_device_grant(
 		return Err!(Request(Forbidden("client_id mismatch")));
 	}
 
-	if SystemTime::now() > grant.expires_at {
+	let now = SystemTime::now();
+
+	if now > grant.expires_at {
 		self.remove_device_grant(&grant.device_code, &grant.user_code);
 
 		return Ok(DeviceGrantPoll::Expired);
 	}
 
 	match grant.status {
-		| DeviceGrantStatus::Pending => Ok(DeviceGrantPoll::Pending),
+		| DeviceGrantStatus::Pending if polled_lately(grant.polled_at, now) =>
+			Ok(DeviceGrantPoll::SlowDown),
+
+		| DeviceGrantStatus::Pending => {
+			let grant = DeviceGrant { polled_at: Some(now), ..grant };
+
+			self.db
+				.oidcdevicecode_devicegrant
+				.raw_put(&*grant.device_code, Cbor(&grant));
+
+			Ok(DeviceGrantPoll::Pending)
+		},
 		| DeviceGrantStatus::Denied => {
 			self.remove_device_grant(&grant.device_code, &grant.user_code);
 
@@ -350,6 +382,15 @@ pub async fn poll_device_grant(
 			}))
 		},
 	}
+}
+
+/// Whether a poll at `now` comes too soon after the one before.
+///
+/// A clock set back since then makes no poll too soon.
+fn polled_lately(polled_at: Option<SystemTime>, now: SystemTime) -> bool {
+	polled_at
+		.and_then(|polled_at| now.duration_since(polled_at).ok())
+		.is_some_and(|elapsed| elapsed < MIN_POLL_INTERVAL)
 }
 
 #[implement(super::Server)]
@@ -400,7 +441,7 @@ mod tests {
 
 	use super::{
 		DeviceGrant, DeviceGrantStatus, USER_CODE_CHARSET, USER_CODE_LENGTH, format_user_code,
-		normalize_user_code,
+		normalize_user_code, polled_lately,
 	};
 
 	#[derive(Serialize)]
@@ -434,6 +475,19 @@ mod tests {
 			deserialize_from_slice(&bytes).expect("deserialize legacy grant");
 
 		assert!(grant.authentication.is_none());
+		assert!(grant.polled_at.is_none());
+	}
+
+	#[test]
+	fn a_poll_is_too_soon_only_within_four_seconds() {
+		let polled = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+		let after = |millis| polled + Duration::from_millis(millis);
+
+		assert!(!polled_lately(None, polled));
+		assert!(polled_lately(Some(polled), polled));
+		assert!(polled_lately(Some(polled), after(3999)));
+		assert!(!polled_lately(Some(polled), after(4000)));
+		assert!(!polled_lately(Some(after(1)), polled), "a clock set back");
 	}
 
 	#[test]

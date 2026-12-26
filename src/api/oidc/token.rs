@@ -180,6 +180,12 @@ async fn token_device_code(
 			"The user has not yet completed authorization",
 		)),
 
+		| DeviceGrantPoll::SlowDown => Ok(oauth_error(
+			StatusCode::BAD_REQUEST,
+			"slow_down",
+			"Polling too often; wait five seconds longer between requests",
+		)),
+
 		| DeviceGrantPoll::Denied => Ok(oauth_error(
 			StatusCode::BAD_REQUEST,
 			"access_denied",
