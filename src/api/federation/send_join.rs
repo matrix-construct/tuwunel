@@ -4,13 +4,9 @@ use futures::{
 	future::{join, join4},
 };
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
-	ServerName, UserId,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId,
 	api::federation::membership::create_join_event,
-	events::{
-		StateEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
+	events::{StateEventType, room::member::MembershipState},
 };
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_api_client::calculate_heroes;
@@ -35,7 +31,7 @@ use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
 use super::utils::{
 	auth_chain_pdu, check_origin_field, joins_by_condition, require_known_room, state_pdu,
-	walk_state_auth_chain,
+	submitted_membership, walk_state_auth_chain,
 };
 use crate::Ruma;
 
@@ -109,7 +105,9 @@ async fn create_join_event(
 	};
 
 	let (content, joining_user) =
-		validate_join_event_shape(services, &value, origin, room_id).await?;
+		submitted_membership(pdu, origin, room_id, &MembershipState::Join)?;
+
+	check_origin_field(&value)?;
 
 	let room_version_rules = rules(&room_version_id)?;
 
@@ -261,93 +259,6 @@ async fn create_join_event(
 		event,
 		..Default::default()
 	})
-}
-
-async fn validate_join_event_shape(
-	services: &Services,
-	value: &CanonicalJsonObject,
-	origin: &ServerName,
-	room_id: &RoomId,
-) -> Result<(RoomMemberEventContent, OwnedUserId)> {
-	let event_room_id: OwnedRoomId = serde_json::from_value(
-		value
-			.get("room_id")
-			.ok_or_else(|| err!(Request(BadJson("Event missing room_id property."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson(warn!("room_id field is not a valid room ID: {e}")))))?;
-
-	if event_room_id != room_id {
-		return Err!(Request(BadJson("Event room_id does not match request path room ID.")));
-	}
-
-	let event_type: StateEventType = serde_json::from_value(
-		value
-			.get("type")
-			.ok_or_else(|| err!(Request(BadJson("Event missing type property."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson(warn!("Event has invalid state event type: {e}")))))?;
-
-	if event_type != StateEventType::RoomMember {
-		return Err!(Request(BadJson(
-			"Not allowed to send non-membership state event to join endpoint."
-		)));
-	}
-
-	let content: RoomMemberEventContent = serde_json::from_value(
-		value
-			.get("content")
-			.ok_or_else(|| err!(Request(BadJson("Event missing content property"))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson(warn!("Event content is empty or invalid: {e}")))))?;
-
-	if content.membership != MembershipState::Join {
-		return Err!(Request(BadJson(
-			"Not allowed to send a non-join membership event to join endpoint."
-		)));
-	}
-
-	// ACL check sender user server name
-	let sender: OwnedUserId = serde_json::from_value(
-		value
-			.get("sender")
-			.ok_or_else(|| err!(Request(BadJson("Event missing sender property."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson(warn!("sender property is not a valid user ID: {e}")))))?;
-
-	services
-		.event_handler
-		.acl_check(sender.server_name(), room_id)
-		.await?;
-
-	// check if origin server is trying to send for another server
-	if sender.server_name() != origin {
-		return Err!(Request(Forbidden("Not allowed to join on behalf of another server.")));
-	}
-
-	let joining_user: OwnedUserId = serde_json::from_value(
-		value
-			.get("state_key")
-			.ok_or_else(|| err!(Request(BadJson("Event missing state_key property."))))?
-			.clone()
-			.into(),
-	)
-	.map_err(|e| err!(Request(BadJson(warn!("State key is not a valid user ID: {e}")))))?;
-
-	if joining_user != sender {
-		return Err!(Request(BadJson("State key does not match sender user.")));
-	}
-
-	check_origin_field(value)?;
-
-	Ok((content, joining_user))
 }
 
 /// Refuses a join whose authorising user cannot vouch for it.

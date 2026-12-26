@@ -6,11 +6,14 @@ use futures::{
 };
 use itertools::Itertools;
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, RoomId,
-	RoomVersionId, ServerName, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+	RoomId, RoomVersionId, ServerName, UserId,
 	events::{
 		StateEventType,
-		room::join_rules::{AllowRule, JoinRule, RoomJoinRulesEventContent},
+		room::{
+			join_rules::{AllowRule, JoinRule, RoomJoinRulesEventContent},
+			member::{MembershipState, RoomMemberEventContent},
+		},
 	},
 };
 use serde::Deserialize;
@@ -48,6 +51,19 @@ enum Standing {
 	Fails,
 	Unknown,
 	Meets,
+}
+
+/// The fields of a membership event that decide whether its route takes it.
+///
+/// The event handler checks everything else.
+#[derive(Deserialize)]
+struct SubmittedMembership {
+	room_id: OwnedRoomId,
+	#[serde(rename = "type")]
+	event_type: StateEventType,
+	content: RoomMemberEventContent,
+	sender: OwnedUserId,
+	state_key: OwnedUserId,
 }
 
 #[implement(AccessCheck, params = "<'_>")]
@@ -410,6 +426,47 @@ async fn standing(services: &Services, user_id: &UserId, rule: &AllowRule) -> St
 			Standing::Unknown
 		},
 	}
+}
+
+/// Reads the membership event a server submits, refusing one its route does not
+/// take.
+///
+/// The event must set the route's membership for one of the origin's own users,
+/// in the room the path names. The room's ACL has admitted the origin, and so
+/// that user's server. The content and the user are returned.
+pub(super) fn submitted_membership(
+	pdu: &RawJsonValue,
+	origin: &ServerName,
+	room_id: &RoomId,
+	membership: &MembershipState,
+) -> Result<(RoomMemberEventContent, OwnedUserId)> {
+	let event: SubmittedMembership = serde_json::from_str(pdu.get()).map_err(|e| {
+		err!(Request(InvalidParam(
+			debug_warn!(error = %e, "Event is not a readable membership event.")
+		)))
+	})?;
+
+	if event.room_id != room_id {
+		return Err!(Request(InvalidParam("Event is for another room than the request.")));
+	}
+
+	if event.event_type != StateEventType::RoomMember {
+		return Err!(Request(InvalidParam("Event type is not m.room.member.")));
+	}
+
+	if event.content.membership != *membership {
+		return Err!(Request(InvalidParam("Event does not set the membership {membership}.")));
+	}
+
+	if event.sender.server_name() != origin {
+		return Err!(Request(InvalidParam("Event sender is not a user of the origin server.")));
+	}
+
+	if event.state_key != event.sender {
+		return Err!(Request(InvalidParam("Event state_key does not match its sender.")));
+	}
+
+	Ok((event.content, event.sender))
 }
 
 /// Refuses an event whose `origin` key is present but names no server.

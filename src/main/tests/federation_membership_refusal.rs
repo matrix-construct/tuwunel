@@ -182,6 +182,11 @@ where
 		.map(drop)
 }
 
+/// Refuses a signed event with one field that does not fit the route.
+///
+/// Each case changes one field and signs the event again, so only the check of
+/// that field can refuse it, and the answer names the fault.
+#[tracing::instrument(level = "debug", skip_all)]
 async fn assert_malformed(
 	services: &Services,
 	base: &str,
@@ -189,15 +194,38 @@ async fn assert_malformed(
 	room_id: &RoomId,
 	event: &Prepared,
 ) -> Result {
-	let mut pdu: Value = serde_json::from_str(event.pdu.get())?;
+	let text = |value: &str| Some(CanonicalJsonValue::String(value.into()));
+	let ban = CanonicalJsonObject::from([("membership".into(), "ban".to_owned().into())]);
+	let cases = [
+		("room_id", text("!another:localhost"), "for another room"),
+		("type", text("m.room.topic"), "type"),
+		("content", Some(ban.into()), "membership"),
+		("sender", text("@someone:elsewhere.example"), "server"),
+		("state_key", text("@someone:localhost"), "state_key"),
+		("state_key", text("nobody"), "readable"),
+		("sender", None, "sender"),
+	];
 
-	pdu["type"] = json!("m.room.topic");
+	let mut answers = Vec::new();
 
-	let response = route
-		.send(services, base, room_id, &event.event_id, to_raw_value(&pdu)?)
-		.await?;
+	for (key, value, fault) in cases {
+		let altered = with_field(services, room_id, event, key, value.clone()).await?;
+		let (status, body) = route
+			.send(services, base, room_id, &altered.event_id, altered.pdu)
+			.await?;
 
-	assert_eq!(response.0, 400, "{route:?}: {}", response.1);
+		let named = body["error"]
+			.as_str()
+			.is_some_and(|error| error.contains(fault));
+
+		answers.push((key, value.is_some(), status, body["errcode"].clone(), named, body));
+	}
+
+	let refused = |(_, _, status, errcode, named, _): &(_, _, u16, Value, bool, Value)| {
+		*status == 400 && errcode == "M_INVALID_PARAM" && *named
+	};
+
+	assert!(answers.iter().all(refused), "{route:?}: {answers:#?}");
 
 	Ok(())
 }
@@ -641,22 +669,24 @@ async fn submission(
 	let user_id = register_account(services, localpart, PASSWORD).await?;
 	let event = prepare(services, &user_id, room_id, route.membership()).await?;
 
-	with_origin(services, room_id, &event, origin).await
+	with_field(services, room_id, &event, "origin", origin).await
 }
 
-/// Rebuilds the event with `origin` set to the given value, or removed.
+/// Rebuilds the event with a field set to the given value, or removed.
 ///
 /// The content hash, signature and event ID are computed again after the
 /// change, so the route receives a validly signed event.
-async fn with_origin(
+#[tracing::instrument(level = "debug", skip_all)]
+async fn with_field(
 	services: &Services,
 	room_id: &RoomId,
 	event: &Prepared,
-	origin: Option<CanonicalJsonValue>,
+	key: &str,
+	value: Option<CanonicalJsonValue>,
 ) -> Result<Prepared> {
 	let room_version = services.state.get_room_version(room_id).await?;
 	let pdu: CanonicalJsonObject = serde_json::from_str(event.pdu.get())?;
-	let pdu = resigned(services, pdu, origin, &room_version)?;
+	let pdu = resigned(services, pdu, key, value, &room_version)?;
 	let event_id = gen_event_id(&pdu, &room_version)?;
 	let pdu = to_raw_value(&pdu)?;
 
@@ -666,12 +696,13 @@ async fn with_origin(
 fn resigned(
 	services: &Services,
 	mut pdu: CanonicalJsonObject,
-	origin: Option<CanonicalJsonValue>,
+	key: &str,
+	value: Option<CanonicalJsonValue>,
 	room_version: &RoomVersionId,
 ) -> Result<CanonicalJsonObject> {
-	match origin {
-		| Some(origin) => pdu.insert("origin".into(), origin),
-		| None => pdu.remove("origin"),
+	match value {
+		| Some(value) => pdu.insert(key.into(), value),
+		| None => pdu.remove(key),
 	};
 
 	services
