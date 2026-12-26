@@ -40,10 +40,7 @@ use super::{
 	enforce_stripped_create, into_client_stripped, stripped_state::occupies_cell, v12_room_ids,
 	without_member,
 };
-use crate::{
-	membership::join::get_servers_for_room,
-	rooms::{state::RoomMutexGuard, state_cache::MembershipUpdate},
-};
+use crate::rooms::{state::RoomMutexGuard, state_cache::MembershipUpdate};
 
 /// The stripped state a knock records as the room's summary for its user.
 ///
@@ -80,10 +77,6 @@ pub async fn knock<'a>(
 	servers: &'a [OwnedServerName],
 	state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	let servers =
-		get_servers_for_room(&self.services, sender_user, room_id, orig_server_name, servers)
-			.await?;
-
 	if self
 		.services
 		.state_cache
@@ -127,6 +120,11 @@ pub async fn knock<'a>(
 		debug_warn!(%sender_user, %room_id, "Banned user attempted to knock.");
 		return Err!(Request(Forbidden("You cannot knock on a room you are banned from.")));
 	}
+
+	let servers = self
+		.join_route(sender_user, room_id, orig_server_name, servers)
+		.await
+		.servers;
 
 	if server_in_room || self.no_remote_server(&servers) {
 		self.knock_room_helper_local(sender_user, room_id, reason, &servers, state_lock)

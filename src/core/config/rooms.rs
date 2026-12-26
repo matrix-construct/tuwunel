@@ -473,9 +473,12 @@ pub struct Joins {
 	/// Limits join attempts per client join request.
 	///
 	/// Each attempt contains one or more `make_join` requests bounded by
-	/// `rooms.joins.max_make_join_per_attempt` and one `send_join` request.
+	/// `rooms.joins.max_make_join_per_attempt` and one `send_join` request, which
+	/// a join through an invite sends on to the invite's other servers when it
+	/// fails.
 	/// Additional attempts let more servers act as the join server before
-	/// returning the last error to the client.
+	/// returning the last error to the client. None is made once another server
+	/// has refused the user, or 30 seconds after the first attempt began.
 	/// The default exceeds one while limiting the risk of exceeding the
 	/// client's request timeout, although exceeding it may sometimes be
 	/// unavoidable.

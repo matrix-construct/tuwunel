@@ -59,11 +59,11 @@ const LAST_ASKED: &str = r#"rooms.joins.deprioritize_servers=["^127\\.0\\.0\\.2$
 
 /// A resident server whose join template names one authoriser, or none.
 ///
-/// It answers a make_join with its template and any other request with an
-/// empty success, and notes whether a make_join or a send_join ever reached it.
+/// It answers a make_join with its template, or a refusal when it has none, and
+/// any other request with an empty success. It notes whether a make_join or a send_join ever reached it.
 struct Resident {
 	name: OwnedServerName,
-	template: Value,
+	template: Option<Value>,
 	make_join: AtomicBool,
 	send_join: AtomicBool,
 }
@@ -75,7 +75,8 @@ struct Resident {
 /// unchanged, before any send_join. A template naming one of the resident's
 /// own users, or no authoriser at all, is still sent back as a send_join, which
 /// shows the stub sees one when it comes. A template for another user's join is
-/// refused, and the join goes on to the next resident.
+/// refused, and the join goes on to the next resident. A resident's own refusal
+/// of the user is what the user reads.
 #[test]
 fn local_authority_stays_out_of_remote_join_fallbacks() -> Result {
 	let options = stub::OPTIONS.into_iter().chain([LAST_ASKED]);
@@ -103,6 +104,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let (refused, _refused_stub) =
 		resident(services, &room_id, &alice, FIRST, |_| Ok(None)).await?;
 
+	let (refuses, _refuses_stub) = refusing(services).await?;
 	let (no_authority, _no_stub) = resident(services, &room_id, &bob, LAST, |_| Ok(None)).await?;
 
 	let refusal = join(&joiner, &room_id, &[]).await?;
@@ -119,6 +121,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		!local_authority.send_join.load(Ordering::Relaxed),
 		"a join a local user authorised was sent"
 	);
+
+	let refused_there = join(&joiner, &room_id, &[&refuses]).await?;
+
+	assert_eq!(refused_there.0, StatusCode::FORBIDDEN, "{}", refused_there.1);
+	assert_ne!(refused_there, refusal, "the resident's refusal was withheld");
 
 	join(&joiner, &room_id, &[&remote_authority]).await?;
 
@@ -163,8 +170,7 @@ async fn resident<Authoriser>(
 where
 	Authoriser: FnOnce(&ServerName) -> Result<Option<OwnedUserId>>,
 {
-	let listener = TcpListener::bind((address, 0))?;
-	let name = server_name(&listener)?;
+	let (listener, name) = bound(address)?;
 	let content = RoomMemberEventContent {
 		join_authorized_via_users_server: authoriser(&name)?,
 		..RoomMemberEventContent::new(MembershipState::Join)
@@ -184,6 +190,31 @@ where
 		},
 	});
 
+	serving(services, listener, name, Some(template)).await
+}
+
+#[tracing::instrument(level = "debug")]
+fn bound(address: &str) -> Result<(TcpListener, OwnedServerName)> {
+	let listener = TcpListener::bind((address, 0))?;
+	let name = server_name(&listener)?;
+
+	Ok((listener, name))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refusing(services: &Services) -> Result<(Arc<Resident>, Stub)> {
+	let (listener, name) = bound(FIRST)?;
+
+	serving(services, listener, name, None).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn serving(
+	services: &Services,
+	listener: TcpListener,
+	name: OwnedServerName,
+	template: Option<Value>,
+) -> Result<(Arc<Resident>, Stub)> {
 	let resident = Arc::new(Resident {
 		name,
 		template,
@@ -213,7 +244,12 @@ async fn answer(State(resident): State<Arc<Resident>>, uri: Uri) -> Response {
 		.fetch_or(path.contains(SEND_JOIN), Ordering::Relaxed);
 
 	if make_join {
-		return Json(&resident.template).into_response();
+		let refusal = json!({ "errcode": "M_FORBIDDEN", "error": "You are not wanted here." });
+
+		return match &resident.template {
+			| Some(template) => Json(template).into_response(),
+			| None => (StatusCode::FORBIDDEN, Json(refusal)).into_response(),
+		};
 	}
 
 	Json(json!({})).into_response()

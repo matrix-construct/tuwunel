@@ -1,13 +1,26 @@
+use std::{convert::identity, time::Duration};
+
 use axum::extract::State;
+use futures::{StreamExt, TryStreamExt, stream::iter};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, RoomId,
 	api::client::membership::{join_room_by_id, join_room_by_id_or_alias},
 };
-use tuwunel_core::{Result, warn};
-use tuwunel_service::membership::{Join, is_reserved_join_key};
+use tokio::time::Instant;
+use tuwunel_core::{Result, debug_warn, warn};
+use tuwunel_service::{
+	Services,
+	federation::is_peer_refusal,
+	membership::{Join, is_reserved_join_key},
+};
 
 use super::banned_room_check;
 use crate::{ClientIp, Ruma};
+
+/// How long after the first round began another may still begin.
+///
+/// A round that has begun is not cut short.
+const ROUNDS_LIMIT: Duration = Duration::from_secs(30);
 
 /// # `POST /_matrix/client/r0/rooms/{roomId}/join`
 ///
@@ -36,35 +49,17 @@ pub(crate) async fn join_room_by_id_route(
 		.check_extra_content(sender_user, room_id, extra_content.as_ref())
 		.await?;
 
-	let mut errors = 0_usize;
-	while let Err(e) = services
-		.membership
-		.join(Join {
-			sender_user,
-			room_id,
-			orig_room_id: None,
-			reason: body.reason.clone(),
-			servers: &[],
-			is_appservice: body.appservice_info.is_some(),
-			extra_content: extra_content.clone(),
-		})
-		.await
-	{
-		errors = errors.saturating_add(1);
-		if services
-			.config
-			.rooms
-			.joins
-			.max_attempts_per_request
-			.le(&errors)
-		{
-			warn!(
-				"Several servers failed. Giving up for this request. Try again for different \
-				 server selection."
-			);
-			return Err(e);
-		}
-	}
+	let join = || Join {
+		sender_user,
+		room_id,
+		orig_room_id: None,
+		reason: body.reason.clone(),
+		servers: &[],
+		is_appservice: body.appservice_info.is_some(),
+		extra_content: extra_content.as_ref(),
+	};
+
+	join_in_rounds(&services, join).await?;
 
 	Ok(join_room_by_id::v3::Response { room_id: room_id.to_owned() })
 }
@@ -102,37 +97,59 @@ pub(crate) async fn join_room_by_id_or_alias_route(
 		.check_extra_content(sender_user, &room_id, extra_content.as_ref())
 		.await?;
 
-	let mut errors = 0_usize;
-	while let Err(e) = services
-		.membership
-		.join(Join {
-			sender_user,
-			room_id: &room_id,
-			orig_room_id: Some(&body.room_id_or_alias),
-			reason: body.reason.clone(),
-			servers: &servers,
-			is_appservice: appservice_info.is_some(),
-			extra_content: extra_content.clone(),
-		})
-		.await
-	{
-		errors = errors.saturating_add(1);
-		if services
-			.config
-			.rooms
-			.joins
-			.max_attempts_per_request
-			.le(&errors)
-		{
-			warn!(
-				"Several servers failed. Giving up for this request. Try again for different \
-				 server selection."
-			);
-			return Err(e);
-		}
-	}
+	let join = || Join {
+		sender_user,
+		room_id: &room_id,
+		orig_room_id: Some(&body.room_id_or_alias),
+		reason: body.reason.clone(),
+		servers: &servers,
+		is_appservice: appservice_info.is_some(),
+		extra_content: extra_content.as_ref(),
+	};
+
+	join_in_rounds(&services, join).await?;
 
 	Ok(join_room_by_id_or_alias::v3::Response { room_id: room_id.clone() })
+}
+
+/// Joins the room, starting over when no server could help.
+///
+/// A further round asks the same servers again, so none is made once a server
+/// has refused the user, or when the last one took long enough that the client
+/// might stop waiting.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn join_in_rounds<'a, New>(services: &Services, join: New) -> Result
+where
+	New: Fn() -> Join<'a> + Send + Sync,
+{
+	let began = Instant::now();
+	let rounds = services
+		.config
+		.rooms
+		.joins
+		.max_attempts_per_request;
+
+	let round = async || services.membership.join(join()).await;
+	let first = round().await;
+
+	// The fold goes on past an error and stops at an answer, so the two trade places.
+	iter(1..rounds)
+		.map(Ok)
+		.try_fold(first, async |outcome, _| match outcome {
+			| Err(error) if !is_peer_refusal(&error) && began.elapsed() < ROUNDS_LIMIT => {
+				debug_warn!(%error, "No server could assist in joining. Trying again.");
+
+				Ok(round().await)
+			},
+			| outcome => Err(outcome),
+		})
+		.await
+		.unwrap_or_else(identity)
+		.inspect_err(|error| match error {
+			| error if is_peer_refusal(error) =>
+				debug_warn!(%error, "A server refused the join."),
+			| error => warn!(%error, "Giving up on joining for this request."),
+		})
 }
 
 // Drop recognized and server-owned keys the client must not set.

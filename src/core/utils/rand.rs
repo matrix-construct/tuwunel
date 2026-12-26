@@ -13,14 +13,24 @@ use arrayvec::ArrayString;
 use rand::{RngExt, rng, seq::SliceRandom};
 use ruma::OwnedEventId;
 
+/// Returns a copy of a slice's items in random order.
+///
+/// The permutation is chosen as by [`shuffle`], and the slice stays as it is.
+pub fn shuffled<T: Clone>(items: &[T]) -> impl Iterator<Item = T> + use<T> {
+	let mut items = items.to_vec();
+
+	shuffle(&mut items);
+	items.into_iter()
+}
+
 /// Randomly permutes a slice in place.
 ///
 /// The thread-local generator chooses the permutation without changing the
 /// slice's contents or length. Empty and single-element slices remain
 /// unchanged.
-pub fn shuffle<T>(vec: &mut [T]) {
+pub fn shuffle<T>(items: &mut [T]) {
 	let mut rng = rng();
-	vec.shuffle(&mut rng);
+	items.shuffle(&mut rng);
 }
 
 /// Chooses a uniformly random index below `len`.

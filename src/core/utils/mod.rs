@@ -51,7 +51,7 @@ pub use self::{
 	mutex::MutexExt,
 	mutex_map::{Guard as MutexMapGuard, MutexMap},
 	option::OptionExt,
-	rand::{shuffle, string as random_string, string_from as random_string_from},
+	rand::{shuffle, shuffled, string as random_string, string_from as random_string_from},
 	secret::{Secret, is_set as is_secret_set, resolve as resolve_secret},
 	stream::{IterStream, ReadyExt, Tools as StreamTools, TryReadyExt},
 	string::{str_from_bytes, string_from_bytes},

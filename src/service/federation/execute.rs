@@ -293,6 +293,17 @@ pub fn is_local_refusal(error: &Error) -> bool {
 	matches!(error, Error::Request(ErrorKind::Forbidden, ..))
 }
 
+/// Whether a peer answered a request with `403 M_FORBIDDEN`.
+///
+/// A refusal of this server's own is none; see [`is_local_refusal`].
+#[must_use]
+pub fn is_peer_refusal(error: &Error) -> bool {
+	matches!(
+		error,
+		Error::Federation(_, refusal) if refusal.status_code == StatusCode::FORBIDDEN
+	) && matches!(error.kind(), ErrorKind::Forbidden)
+}
+
 /// Sends through a supplied client without changing peer status.
 ///
 /// Callers that gate separately can honor existing backoff without adding

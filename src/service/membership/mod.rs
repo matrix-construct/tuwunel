@@ -5,6 +5,7 @@ mod join;
 mod kick;
 mod knock;
 mod leave;
+mod route;
 mod stripped_state;
 #[cfg(test)]
 mod test_utils;

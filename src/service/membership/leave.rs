@@ -1,10 +1,6 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
-use futures::{
-	FutureExt, StreamExt, TryFutureExt, TryStreamExt,
-	future::{join, ready},
-	stream::iter,
-};
+use futures::{FutureExt, StreamExt, TryFutureExt, future::ready};
 use ruma::{
 	CanonicalJsonObject, OwnedServerName, RoomId, RoomVersionId, ServerName, UserId,
 	api::{
@@ -21,10 +17,7 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Err, Error, Result, boxed, debug_info, debug_warn,
-	either::{Left, Right},
-	err, implement,
-	itertools::Itertools,
+	Err, Error, Result, boxed, debug_warn, implement,
 	utils::{
 		FutureBoolExt, ReadyExt,
 		future::{ReadyBoolExt, within},
@@ -376,9 +369,10 @@ async fn clear_local_leave(
 /// Leaves through the first remote server that accepts the request.
 ///
 /// While this server is in the room, the room's other servers are asked, each of
-/// which can take the leave. Otherwise every server that might withdraw the
-/// invite or the knock is asked. The room's policy server is asked to sign the
-/// last local member's leave, as it is for a leave made here.
+/// which can take the leave. Otherwise those that might withdraw the invite or
+/// the knock are asked, and a declined invite is sent on to the others it names
+/// when the first does not take it. The room's policy server is asked to sign
+/// the last local member's leave, as it is for a leave made here.
 #[implement(Service)]
 #[tracing::instrument(name = "remote", level = "debug", skip_all)]
 async fn remote_leave(
@@ -395,13 +389,21 @@ async fn remote_leave(
 		check_size(content).map_err(Untaken::Refused)?;
 	}
 
-	let servers = match through {
-		| Through::Withdrawal => Left(self.withdrawal_servers(user_id, room_id).await),
-		| Through::Eviction | Through::LastLeave => Right(self.resident_servers(room_id).await),
+	let route = match through {
+		| Through::Withdrawal => self.withdrawal_route(user_id, room_id).await,
+		| Through::Eviction | Through::LastLeave =>
+			self.resident_servers(room_id)
+				.map(Into::into)
+				.await,
 	};
 
-	let (room_version_id, template, remote_server) = self
-		.leave_template(user_id, room_id, servers, limit)
+	let ((room_version_id, template, remote_server), _) = route
+		.search(&route.servers, always, async |server| {
+			let limit = turn(&route.servers, server, limit);
+
+			self.make_leave(user_id, room_id, server, limit)
+				.await
+		})
 		.await?;
 
 	let (event, pdu) = self.leave_event(user_id, room_id, content, template, &room_version_id)?;
@@ -423,47 +425,35 @@ async fn remote_leave(
 		pdu: event,
 	};
 
-	self.services
-		.federation
-		.execute(&remote_server, request)
+	let receivers = route.receivers(&remote_server);
+
+	route
+		.search(&receivers, always, async |server| {
+			let limit = turn(&receivers, server, limit);
+
+			self.services
+				.federation
+				.execute_within(server, request.clone(), limit)
+				.await
+		})
 		.await?;
 
 	Ok(())
 }
 
-/// Finds a server that gives a usable template of the user's leave.
+// The time limit alone ends a search for a server to take a leave.
+fn always() -> bool { true }
+
+/// How long a server has to answer.
 ///
-/// The servers are asked in turn, up to the first usable answer. When none
-/// gives one, the last failure is the error. Every server but the last has only
-/// its share of `limit`, so a silent one leaves time to ask the next.
-#[implement(Service)]
-#[tracing::instrument(level = "debug", skip_all)]
-async fn leave_template<Servers>(
-	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-	servers: Servers,
-	limit: Duration,
-) -> Result<Answer<RoomVersionId>>
-where
-	Servers: Iterator<Item = OwnedServerName> + Send,
-{
-	let share = limit.checked_div(TURNS).unwrap_or(limit);
-	let nobody =
-		err!(BadServerResponse("No remote server available to assist in leaving {room_id}."));
-
-	// The fold goes on past an error and stops at an answer, so the two trade places.
-	iter(servers.with_position())
-		.map(Ok)
-		.try_fold(nobody, async |_, (position, server)| {
-			let limit = if position.is_last { limit } else { share };
-
-			self.make_leave(user_id, room_id, &server, limit)
-				.await
-				.map_or_else(Ok, Err)
-		})
-		.map(|found| found.map_or_else(Ok, Err))
-		.await
+/// It is a share of the limit while another server is left to ask, so a silent
+/// one leaves time for the next, and otherwise all of it.
+fn turn(servers: &[OwnedServerName], server: &ServerName, limit: Duration) -> Duration {
+	servers
+		.last()
+		.filter(|last| *last != server)
+		.and_then(|_| limit.checked_div(TURNS))
+		.unwrap_or(limit)
 }
 
 /// Asks one server for a template of the user's leave, and checks the answer.
@@ -586,7 +576,7 @@ fn untaken(error: Error) -> Untaken {
 /// leave, and being reachable it would displace a member in backoff.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
-async fn resident_servers(&self, room_id: &RoomId) -> impl Iterator<Item = OwnedServerName> {
+async fn resident_servers(&self, room_id: &RoomId) -> Candidates {
 	let servers: Candidates = self
 		.services
 		.state_cache
@@ -600,75 +590,6 @@ async fn resident_servers(&self, room_id: &RoomId) -> impl Iterator<Item = Owned
 		.federation
 		.rank_candidates(servers, WhenAllBackedOff::Attempt)
 		.await
-		.into_iter()
-}
-
-/// Every other server that may be able to withdraw the user's invite or knock.
-///
-/// Only one may know of it, so none is passed over, one in backoff included.
-#[implement(Service)]
-#[tracing::instrument(level = "debug", skip(self))]
-async fn withdrawal_servers(
-	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-) -> impl Iterator<Item = OwnedServerName> {
-	let invite_servers = self
-		.services
-		.state_cache
-		.servers_invite_via(room_id);
-
-	let room_servers = self
-		.services
-		.state_cache
-		.room_servers(room_id)
-		.map(ToOwned::to_owned);
-
-	let servers = invite_servers.chain(room_servers).collect();
-
-	let invite_state = self
-		.services
-		.state_cache
-		.invite_state(user_id, room_id);
-
-	let (servers, invite_state) = join(servers, invite_state).await;
-
-	let (state, is_knock) = match invite_state {
-		| Ok(state) => (state, false),
-		| _ =>
-			self.services
-				.state_cache
-				.knock_state(user_id, room_id)
-				.map(Result::unwrap_or_default)
-				.map(|state| (state, true))
-				.await,
-	};
-
-	let extend_servers = |mut servers: HashSet<OwnedServerName>| {
-		servers.extend(
-			state
-				.iter()
-				.filter_map(|event| event.get_field("sender").ok().flatten())
-				.filter_map(|sender: &str| UserId::parse(sender).ok())
-				.filter(|sender| !is_knock || !self.services.globals.user_is_local(sender))
-				.map(|sender| sender.server_name().to_owned()),
-		);
-
-		servers.insert(user_id.server_name().to_owned());
-		if let Some(room_id_server_name) = room_id.server_name() {
-			servers.insert(room_id_server_name.to_owned());
-		}
-
-		servers
-	};
-
-	let servers = extend_servers(servers);
-
-	debug_info!(?servers, "Servers to ask for the withdrawal.");
-
-	servers
-		.into_iter()
-		.filter(|server| !self.services.globals.server_is_ours(server))
 }
 
 /// Turns a member's own content into that of their leave.
