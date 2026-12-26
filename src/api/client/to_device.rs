@@ -27,6 +27,10 @@ const MAX_CONTENT_BYTES: usize = 65_536;
 /// # `PUT /_matrix/client/r0/sendToDevice/{eventType}/{txnId}`
 ///
 /// Send a to-device event to a set of client devices.
+///
+/// The transaction ID stays locked from the lookup to the record, so a
+/// simultaneous retry waits and is answered from the record. The ID is recorded
+/// last, so an interruption can repeat messages but loses none.
 pub(crate) async fn send_event_to_device_route(
 	State(services): State<crate::State>,
 	body: RumaInline<send_event_to_device::v3::Request>,
@@ -34,6 +38,7 @@ pub(crate) async fn send_event_to_device_route(
 	let sender_user = body.sender_user();
 	let sender_device = body.sender_device.as_deref();
 	let event_type: &str = &body.event_type.to_cow_str();
+	let _txn_lock = services.transaction_ids.lock(&body.txn_id).await;
 
 	// Check if this is a new transaction id
 	if services

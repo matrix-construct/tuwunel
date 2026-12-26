@@ -1,10 +1,12 @@
 #![cfg(test)]
 
-use futures::StreamExt;
+use std::{iter::repeat_with, pin::pin};
+
+use futures::{StreamExt, future::join_all};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use tuwunel_core::{
-	Result,
+	Err, Result,
 	ruma::{OwnedDeviceId, UserId, api::error::ErrorKind},
 };
 use tuwunel_service::{Services, users::NewDevice};
@@ -12,6 +14,7 @@ use tuwunel_service::{Services, users::NewDevice};
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	overlap::overlapped,
 	to_device::stored,
 };
 
@@ -23,8 +26,14 @@ mod client;
 
 mod fixture;
 
+#[path = "fixture/overlap.rs"]
+mod overlap;
+
 #[path = "fixture/to_device.rs"]
 mod to_device;
+
+#[path = "fixture/wait.rs"]
+mod wait;
 
 const TOKEN: &str = "edu-size-limits-test-access-token";
 
@@ -37,7 +46,8 @@ const MAS_SECRET: &str = "edu-size-limits-test-mas-secret";
 /// addressed, at 512 bytes, so no local user can make an EDU that a peer
 /// refuses and that would then ride along with every later transaction. A
 /// message within them to a local device that does not exist is answered alike
-/// and stores nothing.
+/// and stores nothing. Overlapping copies of one request to an existing device
+/// deliver its message once.
 #[test]
 fn edu_size_limits() -> Result {
 	let options = [
@@ -89,6 +99,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(send_to_device(&client, &nobody, "DEVICE", 19).await?, ok);
 	assert_eq!(stored(services, &nobody, "DEVICE".into()).await, 0, "no such account");
 
+	assert_overlap_delivers_once(&client, &user_id).await?;
+
 	let error = create(513)
 		.await
 		.expect_err("a 513-byte device ID is refused");
@@ -97,6 +109,31 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_registration_keeps_name(services, base).await?;
 	assert_sync_keeps_devices(services, base, &user_id).await
+}
+
+/// Copies of one request deliver its message once, however they overlap.
+///
+/// The transaction stays locked from the lookup to the record, so the first copy
+/// delivers and the others are answered from its record.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_overlap_delivers_once(client: &Client<'_>, user_id: &UserId) -> Result {
+	let Client { services, token, .. } = client;
+	let (_, device_id, _) = services.users.find_from_token(token).await?;
+	let before = stored(services, user_id, &device_id).await;
+	let copy = || send_to_device(client, user_id, device_id.as_str(), 20);
+	let copies = pin!(join_all(repeat_with(copy).take(8)));
+	let held = services.transaction_ids.lock("20".into()).await;
+
+	let Some(statuses) = overlapped(services, copies, held).await else {
+		return Err!("the copies did not wait for their transaction");
+	};
+
+	let statuses: Vec<_> = statuses.into_iter().collect::<Result<_>>()?;
+
+	assert_eq!(statuses, [StatusCode::OK; 8]);
+	assert_eq!(stored(services, user_id, &device_id).await, before.saturating_add(1));
+
+	Ok(())
 }
 
 /// Send the user's `device` one to-device message whose content is `len` bytes.
