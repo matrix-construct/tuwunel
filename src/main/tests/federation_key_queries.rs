@@ -10,6 +10,7 @@ use tuwunel_core::{
 		UserId,
 		api::{
 			OutgoingRequest,
+			client::device::Device,
 			federation::{
 				authentication::ServerSignatures,
 				device::get_devices::v1::Request as DevicesRequest,
@@ -115,6 +116,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let alice = register(services, "alice", ALICE_TOKEN).await?;
 	let device = upload_keys(services, base, &alice).await?;
 	let stranger = peer(services, base).await?;
+
+	stranger
+		.names_only_what_is_shared(&alice, &device)
+		.await?;
+
 	let open = stranger.answers(&alice, &device).await?;
 
 	amend(services, |config| with_limit(config, true))?;
@@ -315,6 +321,56 @@ fn user(&self, localpart: &str) -> Result<OwnedUserId> {
 	Ok(UserId::parse_with_server_name(localpart, &self.name)?)
 }
 
+/// A device's name goes out only if it has one and names are shared.
+///
+/// Both endpoints otherwise leave the field out, and never put the device's ID
+/// in its place.
+#[implement(Peer, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn names_only_what_is_shared(&self, user_id: &UserId, device: &DeviceId) -> Result {
+	let mut answers = Vec::new();
+	let cases = [(false, Some("Phone")), (true, Some("Phone")), (true, None), (false, None)];
+
+	for (shared, name) in cases {
+		amend(self.services, |config| with_names(config, shared))?;
+
+		let rename = |mut metadata: Device| {
+			metadata.display_name = name.map(Into::into);
+			(metadata, false)
+		};
+
+		self.services
+			.users
+			.update_device_metadata(user_id, device, rename)
+			.await?;
+
+		let devices = self
+			.send(DevicesRequest::new(user_id.to_owned()))
+			.await?;
+
+		let keys = self
+			.send(KeysRequest::new([(user_id.to_owned(), Vec::new())].into()))
+			.await?;
+
+		let keys = &keys["device_keys"][user_id.as_str()][device.as_str()];
+		let named = |device: &Value| device.get("device_display_name").cloned();
+		let answer = [named(&devices["devices"][0]), named(&keys["unsigned"])];
+		let expected = name.filter(|_| shared).map(Value::from);
+
+		assert!(keys.is_object(), "the device is missing: {keys}");
+		answers.push(((shared, name), answer, [expected.clone(), expected]));
+	}
+
+	assert!(
+		answers
+			.iter()
+			.all(|(_, answer, expected)| answer == expected),
+		"{answers:#?}"
+	);
+
+	Ok(())
+}
+
 /// Asks this server about a user through the three endpoints, as the peer.
 ///
 /// The claim names one of the user's devices, which need not exist.
@@ -449,6 +505,11 @@ fn with_limit(mut config: Config, on: bool) -> Config {
 		.encryption
 		.limit_inbound_federation_key_queries_to_shared_rooms = on;
 
+	config
+}
+
+fn with_names(mut config: Config, on: bool) -> Config {
+	config.profile.allow_device_name_federation = on;
 	config
 }
 

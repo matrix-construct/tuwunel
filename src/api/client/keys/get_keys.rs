@@ -78,8 +78,8 @@ pub(crate) async fn get_keys_route(
 
 /// Queries device and cross-signing keys for the requested users.
 ///
-/// The signature predicate filters returned signatures, and the display-name
-/// switch selects configured device names rather than device IDs.
+/// The signature predicate filters returned signatures. A device's display name
+/// is left out unless the switch includes it.
 pub async fn get_keys_helper<F>(
 	services: &Services,
 	sender_user: Option<&UserId>,
@@ -427,7 +427,10 @@ fn add_unsigned_device_display_name(
 	metadata: Device,
 	include_display_names: bool,
 ) -> Result {
-	let Some(display_name) = metadata.display_name else {
+	let Some(display_name) = metadata
+		.display_name
+		.filter(|_| include_display_names)
+	else {
 		return Ok(());
 	};
 
@@ -437,11 +440,7 @@ fn add_unsigned_device_display_name(
 		.entry("unsigned".into())
 		.or_insert_with(|| CanonicalJsonObject::default().into())
 	{
-		let display_name = if include_display_names {
-			CanonicalJsonValue::String(display_name.to_string())
-		} else {
-			CanonicalJsonValue::String(metadata.device_id.into())
-		};
+		let display_name = CanonicalJsonValue::String(display_name.to_string());
 
 		unsigned.insert("device_display_name".into(), display_name);
 	}

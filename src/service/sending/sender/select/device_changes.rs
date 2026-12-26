@@ -288,8 +288,7 @@ async fn device_delta_edu(&self, user_id: &UserId, delta: Delta<'_>) -> EduBuf {
 		let display_name = metadata
 			.and_then(Result::ok)
 			.and_then(|device| device.display_name)
-			.map(SmallString::into_string)
-			.or_else(|| Some(delta.device_id.as_str().into()));
+			.map(SmallString::into_string);
 
 		(keys.ok(), display_name)
 	};
@@ -314,8 +313,78 @@ async fn device_delta_edu(&self, user_id: &UserId, delta: Delta<'_>) -> EduBuf {
 #[cfg(test)]
 mod tests {
 	use DeviceListChange::{CrossSigning, Deleted, Device, Resync};
+	use ruma::{device_id, user_id};
+	use serde_json::{Value, from_slice};
+	use tuwunel_core::{Result, config::Figment};
 
-	use super::{DeviceListChange, DeviceListRecord, K, Plan, plan_device_list_edus};
+	use super::{Delta, DeviceListChange, DeviceListRecord, K, Plan, plan_device_list_edus};
+	use crate::{
+		test_utils::{amend, fixture},
+		users::NewDevice,
+	};
+
+	/// An update names a device only if it has a name and names are shared.
+	///
+	/// It otherwise leaves the name out, and never puts the ID in its place.
+	#[tokio::test]
+	async fn an_update_names_only_what_is_shared() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let services = &fixture.services;
+		let user_id = user_id!("@alice:localhost");
+		let (named, unnamed) = (device_id!("NAMED"), device_id!("UNNAMED"));
+
+		services.users.create(user_id, None, None).await?;
+		for (device_id, name) in [(named, Some("Phone")), (unnamed, None)] {
+			let device = NewDevice {
+				device_id: Some(device_id),
+				initial_device_display_name: name,
+				..Default::default()
+			};
+
+			services
+				.users
+				.create_device(user_id, device)
+				.await?;
+		}
+
+		let cases = [
+			(false, named, None),
+			(false, unnamed, None),
+			(true, named, Some("Phone")),
+			(true, unnamed, None),
+		];
+
+		for (shared, device_id, expected) in cases {
+			amend(services, |mut config| {
+				config.profile.allow_device_name_federation = shared;
+				config
+			})?;
+
+			let delta = Delta {
+				device_id,
+				stream_id: 1,
+				prev_id: None,
+				deleted: false,
+			};
+
+			let edu = services
+				.sending
+				.device_delta_edu(user_id, delta)
+				.await;
+
+			let edu: Value = from_slice(&edu)?;
+			let name = edu["content"]
+				.get("device_display_name")
+				.map(|name| name.as_str().expect("a name is text"));
+
+			assert_eq!(name, expected, "{device_id}, shared: {shared}");
+		}
+
+		Ok(())
+	}
 
 	#[test]
 	fn plans_dense_chains() {

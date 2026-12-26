@@ -75,8 +75,7 @@ pub(crate) async fn get_devices_route(
 				.profile
 				.allow_device_name_federation
 				.then_some(display_name)
-				.flatten()
-				.or_else(|| Some(device_id.as_str().into()));
+				.flatten();
 
 			services
 				.users
