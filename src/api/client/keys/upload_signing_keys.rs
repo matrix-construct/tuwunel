@@ -19,7 +19,7 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, uiaa::SESSION_ID_LENGTH, users::is_same_upload};
 
-use crate::{Ruma, router::auth_uiaa};
+use crate::{Ruma, router::auth_uiaa, utils::cross_signing_reset_url};
 
 struct Keys<'a> {
 	user_id: &'a UserId,
@@ -203,10 +203,7 @@ fn create_oauth_uiaa(
 	body: &Ruma<upload_signing_keys::v3::Request>,
 ) -> Result<UiaaInfo> {
 	let session = utils::random_string(SESSION_ID_LENGTH);
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-	let url = format!("{base}/_tuwunel/oidc/account?action=org.matrix.cross_signing_reset");
-
+	let url = cross_signing_reset_url(services)?;
 	let uiaainfo = UiaaInfo {
 		flows: vec![AuthFlow { stages: vec![AuthType::OAuth] }],
 		params: Some(to_raw_value(&json!({"m.oauth": { "url": url }}))?),

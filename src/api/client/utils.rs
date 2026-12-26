@@ -283,6 +283,16 @@ pub(crate) fn poll_deadline(timeout: u64) -> Instant {
 		.expect("configuration must limit maximum timeout")
 }
 
+/// The page on which a user approves the reset of their cross-signing keys.
+///
+/// Fails if the server does not provide OAuth, since it then has no such page.
+pub(crate) fn cross_signing_reset_url(services: &Services) -> Result<String> {
+	let issuer = services.oauth.get_server()?.issuer_url()?;
+	let base = issuer.trim_end_matches('/');
+
+	Ok(format!("{base}/_tuwunel/oidc/account?action=org.matrix.cross_signing_reset"))
+}
+
 /// Refuses a caller to whom registration is closed.
 ///
 /// `POST /register` applies this check to named accounts. The availability,

@@ -33,6 +33,10 @@ use reqwest::{
 use serde_json::json;
 use tuwunel_core::{
 	Result,
+	ruma::{
+		UserId,
+		api::client::uiaa::{AuthFlow, AuthType, UiaaInfo},
+	},
 	utils::{BoolExt, IterStream, future::OptionFutureExt},
 };
 use tuwunel_service::{Services, users::LoginTokenPurpose};
@@ -135,6 +139,11 @@ async fn exercise(site: Site<'_>) -> Result {
 	own_page("_complete?oidc_req_id=request", LoginTokenPurpose::Complete).await?;
 	own_page("account_callback?action=profile", LoginTokenPurpose::Account).await?;
 	own_page("device_callback?user_code=BCDF-GHJK", LoginTokenPurpose::Device).await?;
+	OWN_PAGES
+		.then_async(|| key_reset(site))
+		.unwrap_or(Ok(()))
+		.await?;
+
 	refused(site).await?;
 	direct(site, &format!("https://{LISTED}/callback"), LoginTokenPurpose::Login).await?;
 	confirmed(site, &format!("http://{LISTED}/callback")).await?;
@@ -146,6 +155,37 @@ async fn exercise(site: Site<'_>) -> Result {
 	confirmed(site, &format!("http://{APPROVED}/callback")).await?;
 	confirmed(site, &format!("{ORIGIN}/reports/authored.html")).await?;
 	confirmed(site, "https://elsewhere.example/callback").await
+}
+
+/// A sign-in for a key reset's session leads to the account page, and approves
+/// nothing.
+///
+/// Only that page asks whether to reset the keys. The browser needs no login
+/// token there, since the page signs the user in itself.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn key_reset(site: Site<'_>) -> Result {
+	let users = &site.services.users;
+	let uiaa = &site.services.uiaa;
+	let user = UserId::parse_with_server_name(SUB, site.services.globals.server_name())?;
+	let session = "redirect-trust-key-reset-session";
+	let info = UiaaInfo {
+		flows: vec![AuthFlow::new(vec![AuthType::OAuth])],
+		session: Some(session.to_owned()),
+		..Default::default()
+	};
+
+	uiaa.update_uiaa_session(&user, "RESETDEVICE".into(), session, Some(&info));
+
+	let response = sign_in(site, &format!("uiaa:{session}")).await?;
+	let page = format!("{ORIGIN}/_tuwunel/oidc/account?action=org.matrix.cross_signing_reset");
+	let stored = uiaa.get_uiaa_session_by_session_id(session).await;
+
+	assert_eq!(response.status(), StatusCode::FOUND);
+	assert!(!users.can_replace_cross_signing_keys(&user).await, "nobody approved the reset");
+	assert!(stored.is_some_and(|(.., info)| info.completed.is_empty()));
+	assert_eq!(response.headers()[LOCATION], page.as_str());
+
+	Ok(())
 }
 
 /// A sign-in the provider refused returns to the page that can tell the client,

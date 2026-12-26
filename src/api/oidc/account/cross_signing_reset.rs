@@ -24,6 +24,8 @@ pub(super) async fn cross_signing_reset_confirm_html(
 
 /// Opens the ten-minute window during which the user's client may upload a new
 /// cross-signing identity without further interactive authentication (MSC4312).
+///
+/// The page tells a client that opened it in a window of its own to go on.
 pub(super) async fn cross_signing_reset_execute_html(
 	services: &Services,
 	user_id: &UserId,
@@ -90,6 +92,7 @@ static EXECUTE_HTML: &str = const_format!(
 				Back to sessions
 			</a>
 		</div>
+		<script src="/_tuwunel/sso/complete.js"></script>
 	</body>
 </html>"#
 );

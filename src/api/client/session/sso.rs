@@ -74,7 +74,10 @@ pub(crate) use self::{
 	uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route},
 };
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma, RumaResponse, utils::bind_new_account_email};
+use crate::{
+	ClientIp, Ruma, RumaResponse,
+	utils::{bind_new_account_email, cross_signing_reset_url},
+};
 
 /// Grant phase query string.
 #[derive(Debug, Serialize)]
@@ -875,23 +878,18 @@ async fn handle_uiaa(
 		.filter(|(db_user_id, ..)| user_id.eq(db_user_id))
 		.ok_or_else(|| err!(Request(Forbidden("UIAA session not found."))))?;
 
-	// MSC4312 m.oauth flow → mark OAuth.
 	let has_oauth_flow = uiaainfo
 		.flows
 		.iter()
 		.any(|f| f.stages.contains(&AuthType::OAuth));
 
-	// Mark the completed step based on the UIAA session's flow.
-	if has_oauth_flow && !uiaainfo.completed.contains(&AuthType::OAuth) {
-		// Grant 10-minute bypass for cross-signing key replacement (like Synapse).
-		services
-			.users
-			.allow_cross_signing_replacement(&user_id);
+	// Only the account page asks the user whether to reset the keys.
+	if has_oauth_flow {
+		let location = cross_signing_reset_url(services)?;
 
-		uiaainfo.completed.push(AuthType::OAuth);
+		return Ok(sso_callback::unstable::Response { location, cookie: Some(cookie) });
 	}
 
-	// Legacy m.login.sso flow → mark Sso.
 	let has_sso_flow = uiaainfo
 		.flows
 		.iter()
