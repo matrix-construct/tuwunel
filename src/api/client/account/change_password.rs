@@ -23,6 +23,8 @@ use crate::{ClientIp, Ruma, router::auth_uiaa};
 /// - Changes the password of the authenticated or proof-bound user
 /// - Refused while password login is off, since the new password could not sign
 ///   in
+/// - Refuses a new password that is too short before it asks for the old one or
+///   spends a proof
 /// - The password hash is calculated using argon2 with 32 character salt, the
 ///   plain password is
 /// not saved
@@ -47,13 +49,24 @@ pub(crate) async fn change_password_route(
 	}
 
 	let sender_user = match (body.sender_user.as_ref(), body.auth.as_ref()) {
-		| (None, Some(AuthData::EmailIdentity(EmailIdentity { thirdparty_id_creds, .. }))) =>
-			redeem_password_reset(services, thirdparty_id_creds).await?,
+		| (None, Some(AuthData::EmailIdentity(EmailIdentity { thirdparty_id_creds, .. }))) => {
+			services
+				.users
+				.check_chosen_password(&body.new_password)?;
+
+			redeem_password_reset(services, thirdparty_id_creds).await?
+		},
 		// With no mail relay there is no proof to ask for.
 		| (None, _) if !services.sendmail.is_enabled() => return Err(missing_token()),
 		| (None, auth) =>
 			return Err(ask_for_email_proof(auth.map(|_| missing_token()).as_ref())),
-		| (Some(_), _) => auth_uiaa(&services, &body).await?,
+		| (Some(_), _) => {
+			services
+				.users
+				.check_chosen_password(&body.new_password)?;
+
+			auth_uiaa(&services, &body).await?
+		},
 	};
 
 	services

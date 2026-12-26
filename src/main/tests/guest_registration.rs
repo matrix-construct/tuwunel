@@ -38,7 +38,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let body = json!({
 		"type": "m.login.application_service",
 		"username": "chosen",
-		"password": "guest-registration-password",
+		"password": "abc",
 		"device_id": "CHOSEN",
 		"initial_device_display_name": "Visitor",
 		"refresh_token": true,

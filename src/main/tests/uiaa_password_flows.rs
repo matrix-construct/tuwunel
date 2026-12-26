@@ -5,7 +5,7 @@ use std::any::TypeId;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Err, Result,
+	Config, Err, Result,
 	ruma::{UserId, api::client::device::delete_devices::v3::Request as DeleteRequest},
 };
 use tuwunel_service::{
@@ -19,6 +19,7 @@ use tuwunel_service::{
 use self::uiaa_signing::approval::exercise as exercise_approval;
 use self::{
 	Link::{Missing, Pending, Resolved, Unreadable},
+	config::amend,
 	fixture::boot,
 	uiaa_signing::exercise as exercise_signing,
 };
@@ -28,6 +29,8 @@ use self::{
 	reason = "Only listener readiness is shared with the client API harness."
 )]
 mod client;
+#[path = "fixture/config.rs"]
+mod config;
 #[path = "fixture/cross_signing.rs"]
 mod cross_signing;
 mod fixture;
@@ -223,6 +226,11 @@ async fn exercise(services: &Services, base: &str, ldap_enabled: bool) -> Result
 
 	exercise_retention(services, base).await?;
 	registration_stages_stay_there(services, base).await?;
+
+	// With LDAP on, `/login` asks a directory, which this server does not have.
+	if !ldap_enabled {
+		short_password_changes(services, base).await?;
+	}
 
 	exercise_signing(services, base).await
 }
@@ -438,6 +446,105 @@ async fn registration_stages_stay_there(services: &Services, base: &str) -> Resu
 
 	assert!(matches!(info, TokenInfo::Database(info) if info.uses == 0));
 	assert!(services.users.is_active_local(&user_id).await);
+
+	Ok(())
+}
+
+/// A short password still signs in and confirms, but cannot be chosen anew.
+///
+/// The refusal comes before the old password is asked for, and again when a
+/// request under way swaps its password for a short one. With the minimum at
+/// zero the same password is taken.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn short_password_changes(services: &Services, base: &str) -> Result {
+	const OLD: &str = "abc";
+	const SHORT: &str = "seven77";
+	const LONG: &str = "eight888";
+
+	let user_id = UserId::parse_with_server_name("short", services.globals.server_name())?;
+
+	services
+		.users
+		.create(&user_id, Some(OLD), None)
+		.await?;
+
+	let client = &services.client.clients.default;
+	let confirm = |password: &str, session: &Value| {
+		json!({
+			"type": "m.login.password",
+			"identifier": {"type": "m.id.user", "user": user_id},
+			"password": password,
+			"session": session,
+		})
+	};
+
+	let login: Value = client
+		.post(format!("{base}/_matrix/client/v3/login"))
+		.json(&confirm(OLD, &Value::Null))
+		.send()
+		.await?
+		.json()
+		.await?;
+
+	let token = login["access_token"]
+		.as_str()
+		.expect("a short password signs in");
+
+	let change = async |body: Value| -> Result<(StatusCode, Value)> {
+		let response = client
+			.post(format!("{base}/_matrix/client/v3/account/password"))
+			.bearer_auth(token)
+			.json(&body)
+			.send()
+			.await?;
+
+		let status = response.status();
+		let answer = response.json().await?;
+
+		Ok((status, answer))
+	};
+
+	let assert_weak = |status, answer: &Value| {
+		assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+		assert_eq!(answer["errcode"], "M_WEAK_PASSWORD", "{answer}");
+	};
+
+	let (status, answer) = change(json!({"new_password": SHORT})).await?;
+
+	assert_weak(status, &answer);
+	assert_eq!(answer.get("session"), None, "{answer}");
+
+	let (status, challenge) = change(json!({"new_password": LONG})).await?;
+	let session = &challenge["session"];
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED, "{challenge}");
+
+	let auth = confirm(OLD, session);
+	let (status, answer) = change(json!({"new_password": SHORT, "auth": auth})).await?;
+
+	assert_weak(status, &answer);
+
+	let (status, answer) = change(json!({"new_password": LONG, "auth": auth})).await?;
+
+	assert_eq!(status, StatusCode::OK, "{answer}");
+
+	let original = amend(services, |mut config| {
+		config.authentication.password_min_length = 0;
+		config
+	})?;
+
+	let (status, challenge) = change(json!({"new_password": SHORT})).await?;
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED, "{challenge}");
+
+	let auth = confirm(LONG, &challenge["session"]);
+	let (status, answer) = change(json!({"new_password": SHORT, "auth": auth})).await?;
+
+	assert_eq!(status, StatusCode::OK, "{answer}");
+
+	services
+		.config
+		.replace(Config::clone(&original))?;
 
 	Ok(())
 }

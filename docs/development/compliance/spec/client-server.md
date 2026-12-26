@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 306 | 58 | 18 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 306 | 58 | 18 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 307 | 58 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 307 | 58 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -208,7 +208,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 80/90 | [Client Authentication: Account management](https://spec.matrix.org/v1.20/client-server-api/#account-management) | Clients can manage accounts, or users can on a web page. That page cannot change a password, avatar or email address. |
 | ✅&nbsp;◐ | 80/90 | [Client Authentication: User-Interactive Authentication API](https://spec.matrix.org/v1.20/client-server-api/#user-interactive-authentication-api) | Works. No ReCaptcha or phone stage, no fallback page for password or email, and an approved key reset skips the `401`. |
 | ✅&nbsp;◐ | 90/90 | [Client Authentication: Login](https://spec.matrix.org/v1.20/client-server-api/#legacy-login) | Works, fallback page included. No login by phone number, and a bad appservice token gets `M_UNKNOWN_TOKEN`, not `M_FORBIDDEN`. |
-| 🟥&nbsp;● | 0/0 | [Client Authentication: Account management](https://spec.matrix.org/v1.20/client-server-api/#legacy-account-management) | Optional: weak passwords are never refused, so `M_WEAK_PASSWORD` is never sent. Checking strength is left to the client. |
+| ✅&nbsp;◐ | 100/100 | [Client Authentication: Account management](https://spec.matrix.org/v1.20/client-server-api/#legacy-account-management) | Passwords under a set length are refused with `M_WEAK_PASSWORD`. Missing letters, digits or symbols are not. |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Client Authentication: OAuth 2.0 aware clients](https://spec.matrix.org/v1.20/client-server-api/#oauth-20-aware-clients) | Works with an identity provider. By default clients are not told to prefer this login, and `action=register` is not passed on. ⚙️ `authentication.login.oidc_aware_preferred`, `identity_provider.forward_action_prompt` |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Client Authentication: OAuth 2.0 API](https://spec.matrix.org/v1.20/client-server-api/#oauth-20-api) | All steps work. The account page cannot change a password or email address. OAuth sessions can still use calls that ask to sign in again. ⚙️ `authentication.oidc.native_auth` |
 | ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [Client Authentication: Login flows](https://spec.matrix.org/v1.20/client-server-api/#login-flows) | Browser and device sign-in both work. A refused browser sign-in shows a link back to the client instead of redirecting. ⚙️ `authentication.oidc.native_auth` |

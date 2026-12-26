@@ -122,6 +122,19 @@ pub struct Authentication {
 	/// display: sensitive
 	pub imported_bcrypt_pepper: Option<String>,
 
+	/// Sets the fewest characters a password may have when a person chooses it.
+	///
+	/// Applies when people register, on the built-in sign-up page too, and when
+	/// they change or reset their own password. A shorter one is refused with
+	/// `M_WEAK_PASSWORD`. Existing passwords keep working. Passwords set by an
+	/// administrator, by a bridge or in `emergency_password` are not checked.
+	/// Set to 0 to accept any length.
+	///
+	/// reloadable: yes
+	/// default: 8
+	#[serde(default = "default_password_min_length")]
+	pub password_min_length: usize,
+
 	/// Controls password-hashing memory, passes, and lanes.
 	///
 	/// display: section
@@ -715,6 +728,7 @@ impl Default for Authentication {
 			access_token_ttl: default_access_token_ttl(),
 			emergency_password: None,
 			imported_bcrypt_pepper: None,
+			password_min_length: default_password_min_length(),
 			argon2: Argon2::default(),
 			login: Login::default(),
 			oidc: Oidc::default(),
@@ -781,6 +795,8 @@ impl Default for RefreshToken {
 fn default_openid_token_ttl() -> u64 { 60 * 60 }
 
 fn default_access_token_ttl() -> u64 { 604_800 }
+
+fn default_password_min_length() -> usize { 8 }
 
 fn default_browser_session_ttl() -> u64 { 60 * 60 * 24 * 30 }
 

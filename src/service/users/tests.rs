@@ -225,6 +225,51 @@ async fn the_sentinel_is_refused_as_a_chosen_password() -> Result {
 	Ok(())
 }
 
+/// A password that a person chooses has a minimum length, in characters.
+///
+/// The reserved marker still gets its own refusal. The service stores a shorter
+/// password all the same, since administrators and bridges set theirs this way.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_chosen_password_has_a_minimum_length() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let user_id = user_id!("@short-password:localhost");
+	let refusal = |password| {
+		let error = users
+			.check_chosen_password(password)
+			.expect_err("the password must be refused");
+
+		assert_eq!(error.kind(), ErrorKind::WeakPassword);
+		error.sanitized_message()
+	};
+
+	for short in ["", "seven77", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"] {
+		let message = refusal(short);
+
+		assert!(message.contains("at least 8 characters"), "{short:?}: {message}");
+	}
+
+	let reserved = refusal(PASSWORD_SENTINEL);
+
+	assert!(reserved.contains("reserved"), "{reserved}");
+
+	for long in ["eight888", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"] {
+		users.check_chosen_password(long)?;
+	}
+
+	users.create(user_id, Some("abc"), None).await?;
+	users.set_password(user_id, Some("abcd")).await?;
+	users
+		.set_password_if_active(user_id, Some("abcde"))
+		.await?;
+
+	Ok(())
+}
+
 /// Each new filter gets an ID of its own, which `/sync` reads as a filter ID.
 ///
 /// The IDs are all digits, which `/sync` must still take for a stored filter's

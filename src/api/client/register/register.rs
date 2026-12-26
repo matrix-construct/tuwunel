@@ -87,13 +87,18 @@ pub(crate) async fn register_route(
 		.check_device_id(&user_id, device_id)
 		.await?;
 
+	let password = body.password.as_deref().filter(|_| !is_guest);
+
+	// On every request, since a later one may replace the password a session kept.
+	if let Some(password) = password.filter(|_| body.appservice_info.is_none()) {
+		services.users.check_chosen_password(password)?;
+	}
+
 	let email_association = enforce_uiaa(services, &body, is_guest).await?;
 
 	if let Some(ref association) = email_association {
 		check_email_domain(&services, &association.address)?;
 	}
-
-	let password = if is_guest { None } else { body.password.as_deref() };
 
 	services
 		.users

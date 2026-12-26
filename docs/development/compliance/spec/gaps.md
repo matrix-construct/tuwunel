@@ -42,7 +42,6 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 | Status | Impl | Section | Note |
 |---|---:|---|---|
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | [API Standards: Rate limiting](https://spec.matrix.org/v1.20/client-server-api/#rate-limiting) | Limits password checks, new media IDs, emails and delayed events, with `Retry-After`. No limit on sending, joining, `/register` or `/sync`. ⚙️ `authentication.oidc.rc_per_second` |
-| 🟥&nbsp;● | 0/0 | [Client Authentication: Account management](https://spec.matrix.org/v1.20/client-server-api/#legacy-account-management) | Optional: weak passwords are never refused, so `M_WEAK_PASSWORD` is never sent. Checking strength is left to the client. |
 | 🟨&nbsp;◐ | 50/50 | [Client Authentication: Adding Account Administrative Contact Information](https://spec.matrix.org/v1.20/client-server-api/#adding-account-administrative-contact-information) | Keeps email addresses once an SMTP server is set. Phone numbers are refused, and identity servers are never contacted. |
 | 🟨&nbsp;◐ | 70/90 | [Filtering: Lazy-loading room members](https://spec.matrix.org/v1.20/client-server-api/#lazy-loading-room-members) | Works in `/sync`, `/messages` and `/context`. Encrypted rooms get every member; in others, `/sync` gaps can miss member changes. |
 | 🟨&nbsp;◐ | 70/100 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works, but not on state from before this server joined, and a state event's removed text stays in the next one's `prev_content`. |

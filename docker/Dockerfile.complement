@@ -165,7 +165,7 @@ ENTRYPOINT exec /complement/provision_complement.sh sched_wrap.sh valgrind \
 FROM input AS complement-base
 ARG var_cache
 ARG var_lib_apt
-ARG complement_ref="3a2194f7f64f0c2d56b4f96d46a7f6093c66c79b"
+ARG complement_ref="6cd9f3317f95704ba73cf3d0d490f1fa21346688"
 ARG complement_tags="conduwuit_blacklist,complemau"
 ARG complement_tests="./tests/..."
 ARG complement_run=".*"

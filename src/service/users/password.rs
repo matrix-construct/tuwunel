@@ -15,7 +15,7 @@ use tuwunel_core::{
 	warn,
 };
 
-use super::{PASSWORD_SENTINEL, is_password_hash};
+use super::{PASSWORD_SENTINEL, is_password_hash, refuse_sentinel};
 use crate::login_ratelimit::Reservation;
 
 type Secret = SmallString<[u8; 32]>;
@@ -113,6 +113,31 @@ pub async fn password_login_reserved(
 		.record_login(reservation)?;
 
 	Ok((user_id, hash))
+}
+
+/// Refuses a password that a person may not choose.
+///
+/// Such a password has fewer characters than `password_min_length`, or is the
+/// reserved sentinel. A route asks before it spends a registration token or an
+/// emailed proof. What an administrator or a bridge sets is not checked.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub fn check_chosen_password(&self, password: &str) -> Result {
+	refuse_sentinel(Some(password))?;
+
+	let min = self
+		.services
+		.config
+		.authentication
+		.password_min_length;
+
+	if password.chars().take(min).count().lt(&min) {
+		return Err!(Request(WeakPassword(
+			"The password must be at least {min} characters long."
+		)));
+	}
+
+	Ok(())
 }
 
 /// Lowercases a user ID's localpart, keeping its server name.

@@ -32,6 +32,7 @@ const A_NEW_PASSWORD: &str = "email-reset-a-new-password";
 const A_UNCONFIRMED_PASSWORD: &str = "email-reset-a-unconfirmed-password";
 const A_UNKNOWN_PASSWORD: &str = "email-reset-a-unknown-password";
 const A_REFUSED_PASSWORD: &str = "email-reset-a-refused-password";
+const A_SHORT_PASSWORD: &str = "seven77";
 const A_EXPIRED_PASSWORD: &str = "email-reset-a-expired-password";
 const A_WRONG_SECRET_PASSWORD: &str = "email-reset-a-wrong-secret-password";
 const A_UNBOUND_PASSWORD: &str = "email-reset-a-unbound-password";
@@ -285,6 +286,8 @@ pub(super) async fn second_phase(
 
 	refuse_without_password_login(phase).await?;
 
+	refuse_short_password(phase).await?;
+
 	complete_persisted_reset(phase).await?;
 
 	reject_unbound_reset(phase).await?;
@@ -472,6 +475,24 @@ async fn refuse_without_password_login(phase: Phase<'_>) -> Result {
 	let body: Value = serde_json::from_str(&body)?;
 
 	assert_eq!(body["errcode"], "M_FORBIDDEN", "{body}");
+
+	verify_restart_state(phase).await
+}
+
+/// A password that is too short is refused and leaves the proof valid.
+///
+/// The same proof resets the password in the next step, once a longer one is
+/// sent.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuse_short_password(phase: Phase<'_>) -> Result {
+	let reset = persisted_reset(phase, A_SHORT_PASSWORD);
+	let (status, body) = reset_password(phase.client, phase.base, reset).await?;
+
+	assert_eq!(status, 400, "reset to a short password: {body}");
+
+	let body: Value = serde_json::from_str(&body)?;
+
+	assert_eq!(body["errcode"], "M_WEAK_PASSWORD", "{body}");
 
 	verify_restart_state(phase).await
 }

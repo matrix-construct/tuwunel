@@ -744,6 +744,18 @@
 #
 #imported_bcrypt_pepper =
 
+# Sets the fewest characters a password may have when a person chooses it.
+#
+# Applies when people register, on the built-in sign-up page too, and when
+# they change or reset their own password. A shorter one is refused with
+# `M_WEAK_PASSWORD`. Existing passwords keep working. Passwords set by an
+# administrator, by a bridge or in `emergency_password` are not checked.
+# Set to 0 to accept any length.
+#
+# reloadable: yes
+#
+#password_min_length = 8
+
 
 ################################################################################
 # Password hashing cost

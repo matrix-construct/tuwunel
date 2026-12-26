@@ -168,6 +168,7 @@ accounts were created.
 | `login_with_password` | `true` | Accept username and password login. Set to `false` to enforce SSO-only login; password registration is then refused too, and so are password changes and resets by the users themselves, while identity providers can still register new accounts. |
 | `login_via_token` | `true` | Accept `m.login.token` login tokens. Legacy SSO completes with such a token, so with this disabled clients are no longer offered SSO at `/login` either. Sign-in through [OAuth](oidc-server.md) is unaffected. |
 | `login_via_existing_session` | `true` | Allow an authenticated session to mint a login token that a second client can use to log in. Requires interactive re-authentication. Disable if you want to prevent clients from spawning additional sessions this way. |
+| `authentication.password_min_length` | `8` | Fewest characters in a password that a person chooses when registering, or when changing or resetting their own. A shorter one is refused. Existing passwords, and those an administrator sets, are not checked. Set to `0` to accept any length. |
 
 ## Login rate limits
 

@@ -55,13 +55,14 @@ pub(super) async fn repeats_without_mail(client: &Client, base: &str, sid: &str)
 
 /// A signed-out password change without a proof receives the email flow.
 ///
-/// Nothing has failed yet, so the answer carries no error code.
+/// Nothing has failed yet, so the answer carries no error code. The password is
+/// too short, which nobody is told before the proof.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn asks_for_a_proof(client: &Client, base: &str) -> Result {
 	let response = client
 		.post(format!("{base}/_matrix/client/v3/account/password"))
 		.header("connection", "close")
-		.json(&json!({ "new_password": "email-reset-unproven-password" }))
+		.json(&json!({ "new_password": "seven77" }))
 		.send()
 		.await?;
 

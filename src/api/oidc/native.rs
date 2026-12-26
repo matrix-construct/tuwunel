@@ -15,7 +15,7 @@ use tuwunel_api::router::{ACCOUNT_HEAD, TOKEN_FIELD, error_block, provider_links
 use tuwunel_core::{
 	Err, Error, Result,
 	config::IdentityProvider,
-	err,
+	err, format_small_string,
 	smallstr::SmallString,
 	utils::{hash::verify_password, html::escape as html_escape},
 	warn,
@@ -39,6 +39,7 @@ type LoginAddress = Result<RateLimitIp, (StatusCode, &'static str)>;
 type AccountAction = SmallString<[u8; 32]>;
 type DeviceId = SmallString<[u8; 24]>;
 type IdpId = SmallString<[u8; 32]>;
+type PasswordRule = SmallString<[u8; 64]>;
 type ProviderChoice<'a> = (&'a str, &'a str);
 
 #[derive(Debug, Default, Deserialize)]
@@ -385,6 +386,10 @@ async fn do_register(
 		return Err!(Request(InvalidParam("A password is required.")));
 	}
 
+	services
+		.users
+		.check_chosen_password(&body.password)?;
+
 	// This page cannot collect a 3PID, so refuse rather than silently bypass a
 	// mandatory-email policy.
 	let token_required = services.registration_tokens.is_enabled().await;
@@ -676,13 +681,28 @@ async fn render_register(services: &Services, req_id: &str, error: Option<&str>)
 		.then_some(TOKEN_FIELD)
 		.unwrap_or_default();
 
+	let min = services.config.authentication.password_min_length;
+
 	REGISTER_HTML
+		.replace("{password_rule}", &password_rule(min))
 		.replace("{token_field}", token_field)
 		.replace("{req_id_enc}", &url_encode(req_id))
 		.replace("{terms}", &terms_block(services.config.registration_terms.values()))
 		.replace("{error}", &error_block(error))
 		// Fill the caller-supplied {req_id} last so it cannot smuggle a placeholder.
 		.replace("{req_id}", &html_escape(req_id))
+}
+
+/// Tells the browser and the reader the fewest characters a password may have.
+///
+/// The browser counts UTF-16 units, so under the same minimum it never refuses
+/// what the server takes. A page already open keeps the minimum it was sent.
+fn password_rule(min: usize) -> PasswordRule {
+	if min < 2 {
+		return PasswordRule::new();
+	}
+
+	format_small_string!(r#" minlength="{min}" placeholder="At least {min} characters""#)
 }
 
 fn provider_choice(provider: &IdentityProvider) -> ProviderChoice<'_> {
@@ -786,7 +806,7 @@ static REGISTER_HTML: &str = const_format!(
 				<label for="auth-username">Username</label>
 				<input id="auth-username" type="text" name="username" autocomplete="username" autofocus required>
 				<label for="auth-password">Password</label>
-				<input id="auth-password" type="password" name="password" autocomplete="new-password" required>
+				<input id="auth-password" type="password" name="password" autocomplete="new-password"{{password_rule}} required>
 				{{token_field}}
 				{{terms}}
 				<button type="submit">Create account</button>
@@ -831,8 +851,8 @@ mod tests {
 	use serde_html_form::from_str;
 
 	use super::{
-		Flow, NativeQuery, PasswordAuth, error_block, parse_flow, render_bound, render_login,
-		render_sso_options,
+		Flow, NativeQuery, PasswordAuth, error_block, parse_flow, password_rule, render_bound,
+		render_login, render_sso_options,
 	};
 
 	#[test]
@@ -1082,6 +1102,20 @@ mod tests {
 				None,
 			)
 			.is_err()
+		);
+	}
+
+	#[test]
+	fn password_rule_renders_only_when_it_asks_for_more_than_a_character() {
+		for min in [0, 1] {
+			let rule = password_rule(min);
+
+			assert!(rule.is_empty(), "{rule:?}");
+		}
+
+		assert_eq!(
+			password_rule(2).as_str(),
+			r#" minlength="2" placeholder="At least 2 characters""#
 		);
 	}
 

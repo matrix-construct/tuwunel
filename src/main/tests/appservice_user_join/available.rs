@@ -93,11 +93,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(ask(bridge, "join_bot").await?, reserved, "the bridge's own free name");
 	assert_eq!(ask(bridge, "free").await?, outside, "a free name outside the bridge");
 
+	// No minimum length applies to the password a bridge sends.
+	let bot = json!({
+		"type": "m.login.application_service",
+		"username": "join_bot",
+		"password": "abc",
+	});
+
 	Client { services, base, token: BRIDGE_TOKEN }
-		.post(
-			"register",
-			&json!({ "type": "m.login.application_service", "username": "join_bot" }),
-		)
+		.post("register", &bot)
 		.await?;
 
 	assert_eq!(ask(bridge, "join_bot").await?, in_use, "the bridge's own taken name");

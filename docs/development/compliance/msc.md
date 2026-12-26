@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 317 | 56 | 441 | 316 | 1130 |
+| 317 | 57 | 440 | 316 | 1130 |
 
 37 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -48,7 +48,7 @@ default before the server does all that the row scores.
 |---|---|---|---|---|---|
 | merged | 200 | 17 | 10 | 58 | 285 |
 | open | 80 | 26 | 342 | 181 | 629 |
-| closed | 37 | 13 | 89 | 77 | 216 |
+| closed | 37 | 14 | 88 | 77 | 216 |
 
 ## Merged
 
@@ -902,7 +902,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2233 | 🟥 ● | 0/0 | Unauthenticated Capabilities API | no /capabilities/server unauthenticated endpoint |
 | MSC2153 | ✅ ● | 100/100 | Add a default push rule to ignore m.reaction events | Ruleset::server_default() includes .m.rule.reaction via Ruma |
 | MSC2061 | ✅ ● | 100/100 | make the trailing slash on `GET /_matrix/key/v2/server/` optional | Signing keys are served at /_matrix/key/v2/server, with no trailing slash |
-| MSC2000 | 🟥 ● | 0/0 | MSC 2000: Proposal for server-side password policies | branch; no /password_policy endpoint or password validation |
+| MSC2000 | 🟨 ● | 10/20 | MSC 2000: Proposal for server-side password policies | Minimum length only, refused as M_WEAK_PASSWORD. No password_policy endpoint |
 | MSC1998 | 🟥 ● | 0/0 | Two-Factor Authentication Providers | closed; TOTP/recovery 2FA never adopted by spec |
 | MSC1958 | ✅ ● | 100/100 | Widget architecture changes | revised m.widgets stored verbatim; client widget rendering and OpenID excluded |
 | MSC1953 | ✅ ● | 100/100 | Remove prev_content from the essential keys list | ruma redact() does not retain prev_content |

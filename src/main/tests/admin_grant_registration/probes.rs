@@ -22,6 +22,7 @@ use tuwunel_service::{
 use super::{MembershipState, boot, fixture::DatabasePath, member, register};
 
 const PASSWORD: &str = "registration-test-password";
+const SHORT: &str = "seven77";
 const TOKEN: &str = "admin-name-one-use";
 const REQ_ID: &str = "registration-test";
 const CONSENT: &str =
@@ -237,11 +238,31 @@ async fn uiaa(services: &Services, base: &str) -> Result {
 	assert_eq!(response["errcode"], "M_USER_IN_USE");
 	unspent(services).await;
 
+	let body = json!({"username": "ghost", "password": SHORT});
+	let response = post_json(&client, &url, &body, StatusCode::BAD_REQUEST).await?;
+
+	assert_eq!(response["errcode"], "M_USER_IN_USE", "the name is refused first");
+
+	let stage = json!({"type": "m.login.registration_token", "token": TOKEN});
+	let body = json!({"username": "fresh", "password": SHORT});
+
+	refuses_short(services, &client, &url, &body).await?;
+
+	let body = json!({"username": "fresh", "password": SHORT, "auth": stage});
+
+	refuses_short(services, &client, &url, &body).await?;
+	offers(&client, &url, &json!({"username": "fresh"}), "m.login.registration_token").await?;
+
 	let body = json!({"username": "fresh", "password": PASSWORD});
 	let response = post_json(&client, &url, &body, StatusCode::UNAUTHORIZED).await?;
 	let session = response["session"]
 		.as_str()
 		.expect("UIAA session");
+
+	let stage = json!({"type": "m.login.registration_token", "token": TOKEN, "session": session});
+	let body = json!({"username": "fresh", "password": SHORT, "auth": stage});
+
+	refuses_short(services, &client, &url, &body).await?;
 
 	let body = json!({
 		"username": "fresh",
@@ -256,6 +277,22 @@ async fn uiaa(services: &Services, base: &str) -> Result {
 	let body = json!({"username": "later", "password": PASSWORD});
 
 	offers(&client, &url, &body, "m.login.dummy").await
+}
+
+/// Asserts that a short password is refused before anything is spent.
+///
+/// The refusal opens no session, and the token stays good for the next attempt.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuses_short(services: &Services, client: &Client, url: &str, body: &Value) -> Result {
+	let response = post_json(client, url, body, StatusCode::BAD_REQUEST).await?;
+	let fresh = local(services, "fresh")?;
+
+	assert_eq!(response["errcode"], "M_WEAK_PASSWORD", "{response}");
+	assert!(response.get("session").is_none(), "{response}");
+	assert!(!services.users.exists(&fresh).await);
+	unspent(services).await;
+
+	Ok(())
 }
 
 async fn native(services: &Services, base: &str) -> Result {
@@ -295,8 +332,37 @@ async fn native(services: &Services, base: &str) -> Result {
 	assert!(text.contains("That username is not allowed."), "{barred}: {text}");
 	unspent(services).await;
 
+	let form = registration_form("fresh", SHORT);
+	let response = send(client.post(&url).form(&form), StatusCode::BAD_REQUEST).await?;
+	let text = response.text().await?;
+
+	assert!(text.contains("must be at least 8 characters long"), "{text}");
+	assert!(text.contains(r#"minlength="8" placeholder="At least 8 characters""#), "{text}");
+	unspent(services).await;
+
+	let pending = services
+		.oauth
+		.get_server()?
+		.peek_auth_request(REQ_ID)
+		.await?;
+
+	assert!(!pending.local_auth_selected, "the refusal claimed the sign-in");
+
 	post_form(&client, &url, "fresh", StatusCode::SEE_OTHER).await?;
 	registered(services).await
+}
+
+const fn registration_form<'a>(
+	username: &'a str,
+	password: &'a str,
+) -> [(&'static str, &'a str); 5] {
+	[
+		("oidc_req_id", REQ_ID),
+		("mode", "register"),
+		("username", username),
+		("password", password),
+		("registration_token", TOKEN),
+	]
 }
 
 async fn prepare(services: &Services) -> Result {
@@ -374,13 +440,7 @@ async fn post_form(
 	username: &str,
 	status: StatusCode,
 ) -> Result<Response> {
-	let form = [
-		("oidc_req_id", REQ_ID),
-		("mode", "register"),
-		("username", username),
-		("password", PASSWORD),
-		("registration_token", TOKEN),
-	];
+	let form = registration_form(username, PASSWORD);
 
 	send(client.post(url).form(&form), status).await
 }
