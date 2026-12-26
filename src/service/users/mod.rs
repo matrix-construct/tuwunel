@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{from_slice, value::RawValue as RawJsonValue};
 use tokio::sync::Semaphore;
 use tuwunel_core::{
-	Err, Result, debug_warn, err, implement, is_equal_to,
+	Err, Error, Result, debug_warn, err, implement, is_equal_to,
 	smallstr::SmallString,
 	trace,
 	utils::{
@@ -676,6 +676,9 @@ impl Service {
 	}
 
 	/// Find out which user an OpenID access token belongs to.
+	///
+	/// An unknown token and an expired one, which is removed, are both refused with
+	/// `M_UNKNOWN_TOKEN`.
 	pub async fn find_from_openid_token(&self, token: &str) -> Result<OwnedUserId> {
 		let Ok(value) = self
 			.db
@@ -683,7 +686,7 @@ impl Service {
 			.get(token)
 			.await
 		else {
-			return Err!(Request(Unauthorized("OpenID token is unrecognised")));
+			return Err(Error::unknown_token(false, "OpenID token is unrecognised"));
 		};
 
 		let (expires_at_bytes, user_bytes) = value.split_at(0_u64.to_be_bytes().len());
@@ -698,7 +701,7 @@ impl Service {
 				.openidtoken_expiresatuserid
 				.remove(token.as_bytes());
 
-			return Err!(Request(Unauthorized("OpenID token is expired")));
+			return Err(Error::unknown_token(false, "OpenID token is expired"));
 		}
 
 		let user_string = utils::string_from_bytes(user_bytes)
