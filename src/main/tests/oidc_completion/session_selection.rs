@@ -167,7 +167,7 @@ async fn get_callback(client: &Client, base: &str, fields: &[(&str, &str)]) -> R
 		.map_err(Into::into)
 }
 
-fn hidden_fields(html: &str) -> Vec<(&str, &str)> {
+pub(super) fn hidden_fields(html: &str) -> Vec<(&str, &str)> {
 	html.split(r#"<input type="hidden" name=""#)
 		.skip(1)
 		.filter_map(|field| field.split_once(r#"" value=""#))

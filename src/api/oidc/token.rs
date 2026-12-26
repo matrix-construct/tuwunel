@@ -319,13 +319,9 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		.create_device(user_id, new_device)
 		.await?;
 
-	// Tag the device with the IdP that authenticated it; a native (local
-	// account) grant carries no provider, so the device stays untagged.
-	if let Some(idp_id) = idp_id {
-		services
-			.users
-			.mark_oidc_device(user_id, &device_id, &idp_id);
-	}
+	services
+		.users
+		.mark_oidc_device(user_id, &device_id, idp_id.as_deref().unwrap_or_default());
 
 	info!("{user_id} logged in via OIDC on {device_id} ({device_display_name})");
 

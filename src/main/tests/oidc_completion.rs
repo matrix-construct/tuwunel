@@ -10,8 +10,12 @@ mod fixture;
 #[path = "oidc_completion/browser_session.rs"]
 mod browser_session;
 
+#[path = "fixture/cross_signing.rs"]
+mod cross_signing;
 #[path = "oidc_completion/device_registration.rs"]
 mod device_registration;
+#[path = "oidc_completion/key_reset.rs"]
+mod key_reset;
 
 #[path = "fixture/config.rs"]
 mod config;
@@ -50,6 +54,7 @@ use self::{
 	config::amend,
 	device_registration::device_registration,
 	fixture::boot,
+	key_reset::key_reset,
 	session_selection::session_selection,
 };
 
@@ -138,6 +143,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	account_state(services, &client, base, &user).await?;
 	session_selection(services, &client, base, &user).await?;
 	browser_session(services, base, &user).await?;
+	key_reset(services, &client, base, &user).await?;
 	device_registration(&client, base).await?;
 
 	for (redirect, native, waived, automatic) in [

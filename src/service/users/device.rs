@@ -1418,6 +1418,9 @@ pub async fn try_device_exists(&self, user_id: &UserId, device_id: &DeviceId) ->
 		.await
 }
 
+/// Whether the device's session comes from the OAuth API.
+///
+/// A sign-in on the built-in page counts, though no provider vouched for it.
 #[implement(super::Service)]
 pub async fn is_oidc_device(&self, user_id: &UserId, device_id: &DeviceId) -> bool {
 	self.db
@@ -1427,7 +1430,9 @@ pub async fn is_oidc_device(&self, user_id: &UserId, device_id: &DeviceId) -> bo
 }
 
 /// Returns the IdP that originally authenticated this device, if known.
-/// Returns `None` for devices predating the idp_id field or non-OIDC devices.
+///
+/// Returns `None` for a device that signed in through the built-in page, one
+/// predating the idp_id field, and one with no session from the OAuth API.
 #[implement(super::Service)]
 pub async fn get_oidc_device_idp(
 	&self,
@@ -1444,6 +1449,9 @@ pub async fn get_oidc_device_idp(
 		.filter(|idp| !idp.is_empty())
 }
 
+/// Records that the device's session comes from the OAuth API.
+///
+/// `idp_id` is the provider the user signed in with, empty for the built-in page.
 #[implement(super::Service)]
 pub fn mark_oidc_device(&self, user_id: &UserId, device_id: &DeviceId, idp_id: &str) {
 	self.db
