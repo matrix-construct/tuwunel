@@ -127,16 +127,12 @@ async fn capability(services: &Services, base: &str) -> Result {
 
 	let users = [password_token.as_str(), provided.as_str(), disabled.as_str()];
 
-	let expected = [(true, true), (false, false), (false, false)];
-
-	offers(site, "both settings on", users, expected).await?;
+	offers(site, "both settings on", users, [true, false, false]).await?;
 	follows_the_device(site, "both settings on", &password_token, false).await?;
 
 	amend(services, |config| with_jwt(config, true))?;
 
-	let expected = [(true, true), (jwt, jwt), (false, jwt)];
-
-	offers(site, "JWT sign-in on", users, expected).await?;
+	offers(site, "JWT sign-in on", users, [true, jwt, false]).await?;
 	follows_the_device(site, "JWT sign-in on", &password_token, jwt).await?;
 
 	amend(services, |config| with_login(with_jwt(config, false), false, true))?;
@@ -167,22 +163,10 @@ async fn signed_in(
 	Ok(access_token)
 }
 
-/// Checks each user's capability, and whether the endpoint names them a flow.
-///
-/// The two differ for an account that is not in use: a flow it can complete
-/// still ends in a refusal.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn offers(
-	site: Site<'_>,
-	case: &str,
-	users: [&str; 3],
-	expected: [(bool, bool); 3],
-) -> Result {
-	for (access_token, (enabled, flow)) in users.into_iter().zip(expected) {
-		let caller = (access_token, "");
-
-		told(site, case, caller, enabled).await?;
-		names_a_flow(site, case, caller, flow).await?;
+async fn offers(site: Site<'_>, case: &str, users: [&str; 3], expected: [bool; 3]) -> Result {
+	for (access_token, enabled) in users.into_iter().zip(expected) {
+		agrees(site, case, (access_token, ""), enabled).await?;
 	}
 
 	Ok(())
@@ -209,30 +193,37 @@ async fn follows_the_device(
 	let device = format!("{user}&device_id={device_id}");
 	let named = (BRIDGE.token, device.as_str());
 
-	told(site, case, named, true).await?;
-	names_a_flow(site, case, named, true).await?;
+	let enabled = true;
+
+	agrees(site, case, named, enabled).await?;
 	told(site, case, (BRIDGE.token, &user), without).await
 }
 
-/// Checks that a setting closes the endpoint and the capability to everyone.
-///
-/// The endpoint refuses before it asks for authentication.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn refuses(site: Site<'_>, case: &str, users: [&str; 3]) -> Result {
-	for access_token in users {
-		let caller = (access_token, "");
+	offers(site, case, users, [false; 3]).await
+}
 
-		told(site, case, caller, false).await?;
+/// Checks what the capability tells a caller, and that the endpoint does as it
+/// says.
+///
+/// A caller who can get a token is asked to authenticate, with a flow to do it
+/// by. Any other is refused before that.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn agrees(site: Site<'_>, case: &str, caller: Caller<'_>, enabled: bool) -> Result {
+	told(site, case, caller, enabled).await?;
 
-		let (status, body) = get_token_unproven(site, caller).await?;
+	let (status, body) = get_token_unproven(site, caller).await?;
+	let holds = if enabled {
+		status == StatusCode::UNAUTHORIZED
+			&& body["flows"]
+				.as_array()
+				.is_some_and(|flows| flows.is_empty().is_false())
+	} else {
+		status == StatusCode::BAD_REQUEST && body["errcode"] == "M_FORBIDDEN"
+	};
 
-		check(
-			status == StatusCode::FORBIDDEN && body["errcode"] == "M_FORBIDDEN",
-			&format!("{case}: get_token answered {caller:?} with {status}: {body}"),
-		)?;
-	}
-
-	Ok(())
+	check(holds, &format!("{case}: get_token answered {caller:?} with {status}: {body}"))
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -257,19 +248,6 @@ async fn told(
 	check(
 		*enabled == expected,
 		&format!("{case}: {access_token}{query} was told {enabled}, expected {expected}"),
-	)
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn names_a_flow(site: Site<'_>, case: &str, caller: Caller<'_>, expected: bool) -> Result {
-	let (status, body) = get_token_unproven(site, caller).await?;
-	let offered = body["flows"]
-		.as_array()
-		.is_some_and(|flows| flows.is_empty().is_false());
-
-	check(
-		status == StatusCode::UNAUTHORIZED && offered == expected,
-		&format!("{case}: get_token answered {caller:?} with {status}: {body}"),
 	)
 }
 

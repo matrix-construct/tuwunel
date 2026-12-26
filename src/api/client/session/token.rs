@@ -12,7 +12,7 @@ use tuwunel_service::{
 };
 
 use super::TOKEN_LENGTH;
-use crate::{ClientIp, Ruma, router::auth_uiaa};
+use crate::{ClientIp, Ruma, router::auth_uiaa, utils::may_get_login_token};
 
 pub(super) async fn handle_login(
 	services: &Services,
@@ -36,6 +36,9 @@ pub(super) async fn handle_login(
 /// Allows a logged-in user to get a short-lived token which can be used
 /// to log in with the m.login.token flow.
 ///
+/// If the account lacks this capability, the server returns 400 before
+/// authentication.
+///
 /// <https://spec.matrix.org/v1.13/client-server-api/#post_matrixclientv1loginget_token>
 #[tracing::instrument(skip_all, fields(%client), name = "login_token")]
 pub(crate) async fn login_token_route(
@@ -43,14 +46,11 @@ pub(crate) async fn login_token_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<get_login_token::v1::Request>,
 ) -> Result<get_login_token::v1::Response> {
-	if !services
-		.config
-		.authentication
-		.login
-		.via_existing_session
-		|| !services.config.authentication.login.via_token
-	{
-		return Err!(Request(Forbidden("Login via an existing session is not enabled")));
+	if !may_get_login_token(&services, body.sender_user(), body.sender_device.as_deref()).await {
+		return Err!(RequestStatus(
+			BAD_REQUEST,
+			Forbidden("This account cannot make login tokens on this server.")
+		));
 	}
 
 	let sender_user = auth_uiaa(&services, &body).await?;

@@ -3,7 +3,10 @@ use std::{collections::BTreeMap, time::Duration};
 use futures::FutureExt;
 use ruma::{
 	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
-	api::{Direction, client::filter::FilterDefinition},
+	api::{
+		Direction,
+		client::{filter::FilterDefinition, uiaa::AuthType},
+	},
 	events::sticky::StickyDurationMs,
 	thirdparty::Medium,
 };
@@ -21,7 +24,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{Services, appservice::RegistrationInfo, rooms::timeline::PdusIterItem};
 
-use crate::{Ruma, message::is_ignored_pdu};
+use crate::{Ruma, message::is_ignored_pdu, router::uiaa_stages};
 
 /// Why a caller cannot register an account by name.
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +44,29 @@ impl From<Closed> for Error {
 				err!(Request(Forbidden("Password registration has been disabled."))),
 		}
 	}
+}
+
+/// Whether `POST /login/get_token` can answer this user with a token.
+///
+/// Both settings must allow it, and the user must have a way to authenticate
+/// again. Without a device, as an appservice may act, only a JWT serves, since
+/// the other stages keep a session for the device. The settings come first, so
+/// a server without them reads nothing.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn may_get_login_token(
+	services: &Services,
+	sender_user: &UserId,
+	sender_device: Option<&DeviceId>,
+) -> bool {
+	let login = &services.config.authentication.login;
+
+	login.via_existing_session
+		&& login.via_token
+		&& services.users.is_active_local(sender_user).await
+		&& uiaa_stages(services, Some(sender_user), sender_device)
+			.await
+			.0
+			.any(|stage| sender_device.is_some() || stage == AuthType::Jwt)
 }
 
 pub(crate) fn normalize_profile_fields(mut filter: FilterDefinition) -> FilterDefinition {
