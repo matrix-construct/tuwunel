@@ -6,7 +6,7 @@ use futures::{
 	stream::iter,
 };
 use ruma::{
-	CanonicalJsonObject, OwnedServerName, RoomId, RoomVersionId, UserId,
+	CanonicalJsonObject, OwnedServerName, RoomId, RoomVersionId, ServerName, UserId,
 	api::{
 		error::ErrorKind,
 		federation::membership::{
@@ -24,6 +24,7 @@ use tuwunel_core::{
 	Err, Error, Result, boxed, debug_info, debug_warn,
 	either::{Left, Right},
 	err, implement,
+	itertools::Itertools,
 	utils::{
 		FutureBoolExt, ReadyExt,
 		future::{ReadyBoolExt, within},
@@ -43,16 +44,21 @@ use crate::{
 	rooms::{state_cache::MembershipUpdate, timeline::RoomMutexGuard},
 };
 
-/// How long the room's other servers have to take a leave from this server while
-/// it is in the room itself.
+/// How long the other servers have to take a leave from this server, all of them
+/// together.
 ///
 /// They are asked one at a time while the caller holds the room's state lock and
 /// a client waits, and each unresponsive one costs a timeout.
-const RESIDENT_LEAVE_LIMIT: Duration = Duration::from_secs(30);
+const REMOTE_LEAVE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How many servers get their turn within the limit, even when each is silent.
+///
+/// The last one to ask may use all that is left, since nobody waits behind it.
+const TURNS: u32 = 3;
 
 /// How long the room's policy server has to sign the last local member's leave.
 ///
-/// It is part of `RESIDENT_LEAVE_LIMIT`, and leaves time to send the event on.
+/// It is part of `REMOTE_LEAVE_LIMIT`, and leaves time to send the event on.
 const POLICY_LIMIT: Duration = Duration::from_secs(10);
 
 /// Why a leave goes through another server.
@@ -70,6 +76,19 @@ enum Through {
 
 	/// The user is the last local member, and the room is deleted next.
 	LastLeave,
+}
+
+/// One leave through another server.
+///
+/// `member` is the user's own content in the room, when it could be read, and
+/// `limit` is the time all servers have together.
+struct RemoteLeave<'a> {
+	user_id: &'a UserId,
+	room_id: &'a RoomId,
+	reason: Option<String>,
+	member: Option<RoomMemberEventContent>,
+	through: Through,
+	limit: Duration,
 }
 
 /// Why no other server took a leave.
@@ -92,10 +111,10 @@ impl From<Error> for Untaken {
 /// Leaves a room for a local user, or withdraws the user's invite or knock.
 ///
 /// When `remote_leave_now` is set, or this server is not in the room and the
-/// user has a knock or no member event readable from its state, a resident
-/// server is asked to make the leave, best effort, and the membership is then
-/// cleared here. Otherwise the leave is handled locally. While this server is
-/// in the room, the asking ends within `RESIDENT_LEAVE_LIMIT`.
+/// user has a pending invite or knock, or no member event readable from its
+/// state, another server is asked to make the leave, best effort and within
+/// `REMOTE_LEAVE_LIMIT`, and the membership is then cleared here. Otherwise the
+/// leave is handled locally.
 #[implement(Service)]
 // cross-crate codegen firewall
 #[boxed]
@@ -116,13 +135,13 @@ pub async fn leave<'a>(
 	let member_event = self.room_member(user_id, room_id).await;
 	let resident = self.services.state_cache.resident(room_id).await;
 
-	// A remote knock stores only its summary, so room state never shows it.
-	let knocked = self
-		.services
-		.state_cache
-		.is_knocked(user_id, room_id);
+	// Old room state can hide a pending invite or knock, which is stored as a summary.
+	let state_cache = &self.services.state_cache;
+	let pending = state_cache
+		.is_invited(user_id, room_id)
+		.or(state_cache.is_knocked(user_id, room_id));
 
-	let no_local_membership = ready(member_event.is_err()).or(knocked);
+	let no_local_membership = ready(member_event.is_err()).or(pending);
 
 	if remote_leave_now || (!resident && no_local_membership.await) {
 		let member = member_event.ok().filter(|_| resident);
@@ -131,8 +150,15 @@ pub async fn leave<'a>(
 			| false => Through::Withdrawal,
 		};
 
-		self.leave_via_remote(user_id, room_id, reason, member, through)
-			.await
+		self.leave_via_remote(RemoteLeave {
+			user_id,
+			room_id,
+			reason,
+			member,
+			through,
+			limit: REMOTE_LEAVE_LIMIT,
+		})
+		.await
 	} else {
 		self.leave_locally(user_id, room_id, reason, member_event, state_lock)
 			.await
@@ -144,7 +170,7 @@ pub async fn leave<'a>(
 ///
 /// A leave too large to send, or refused by the room's policy server, is an
 /// error and changes nothing, as when the leave is made here. That no server takes it within
-/// `RESIDENT_LEAVE_LIMIT` is only logged, and the membership is cleared here all
+/// `REMOTE_LEAVE_LIMIT` is only logged, and the membership is cleared here all
 /// the same. The caller holds the room's state lock.
 #[implement(Service)]
 // size firewall
@@ -169,8 +195,15 @@ pub async fn leave_through_room<'a>(
 		.map(Result::ok)
 		.await;
 
-	self.leave_via_remote(user_id, room_id, reason, member, Through::LastLeave)
-		.await
+	self.leave_via_remote(RemoteLeave {
+		user_id,
+		room_id,
+		reason,
+		member,
+		through: Through::LastLeave,
+		limit: REMOTE_LEAVE_LIMIT,
+	})
+	.await
 }
 
 #[implement(Service)]
@@ -189,11 +222,14 @@ async fn room_member(
 #[implement(Service)]
 async fn leave_via_remote(
 	&self,
-	user_id: &UserId,
-	room_id: &RoomId,
-	reason: Option<String>,
-	member: Option<RoomMemberEventContent>,
-	through: Through,
+	RemoteLeave {
+		user_id,
+		room_id,
+		reason,
+		member,
+		through,
+		limit,
+	}: RemoteLeave<'_>,
 ) -> Result {
 	let is_banned = self.services.metadata.is_banned(room_id);
 	let is_disabled = self.services.metadata.is_disabled(room_id);
@@ -215,15 +251,11 @@ async fn leave_via_remote(
 				.await,
 	};
 
-	let handshake = self.remote_leave(user_id, room_id, &content, through);
-	let left = match through {
-		| Through::Withdrawal => handshake.await,
-		| Through::Eviction | Through::LastLeave =>
-			within(RESIDENT_LEAVE_LIMIT, handshake, "no server took the leave in time")
-				.map_err(Untaken::Failed)
-				.map(Result::flatten)
-				.await,
-	};
+	let handshake = self.remote_leave(user_id, room_id, &content, through, limit);
+	let left = within(limit, handshake, "no server took the leave in time")
+		.map_err(Untaken::Failed)
+		.map(Result::flatten)
+		.await;
 
 	match left {
 		| Ok(()) => {},
@@ -355,6 +387,7 @@ async fn remote_leave(
 	room_id: &RoomId,
 	content: &RoomMemberEventContent,
 	through: Through,
+	limit: Duration,
 ) -> Result<(), Untaken> {
 	// Measured before a server's template can add to it, so none can hold the
 	// user in the room.
@@ -368,7 +401,7 @@ async fn remote_leave(
 	};
 
 	let (room_version_id, template, remote_server) = self
-		.leave_template(user_id, room_id, servers)
+		.leave_template(user_id, room_id, servers, limit)
 		.await?;
 
 	let (event, pdu) = self.leave_event(user_id, room_id, content, template, &room_version_id)?;
@@ -401,7 +434,8 @@ async fn remote_leave(
 /// Finds a server that gives a usable template of the user's leave.
 ///
 /// The servers are asked in turn, up to the first usable answer. When none
-/// gives one, the last failure is the error.
+/// gives one, the last failure is the error. Every server but the last has only
+/// its share of `limit`, so a silent one leaves time to ask the next.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn leave_template<Servers>(
@@ -409,19 +443,24 @@ async fn leave_template<Servers>(
 	user_id: &UserId,
 	room_id: &RoomId,
 	servers: Servers,
+	limit: Duration,
 ) -> Result<Answer<RoomVersionId>>
 where
 	Servers: Iterator<Item = OwnedServerName> + Send,
 {
+	let share = limit.checked_div(TURNS).unwrap_or(limit);
 	let nobody =
 		err!(BadServerResponse("No remote server available to assist in leaving {room_id}."));
 
 	// The fold goes on past an error and stops at an answer, so the two trade places.
-	iter(servers)
+	iter(servers.with_position())
 		.map(Ok)
-		.try_fold(nobody, |_, server| {
-			self.make_leave(user_id, room_id, server)
-				.map(|answer| answer.map_or_else(Ok, Err))
+		.try_fold(nobody, async |_, (position, server)| {
+			let limit = if position.is_last { limit } else { share };
+
+			self.make_leave(user_id, room_id, &server, limit)
+				.await
+				.map_or_else(Ok, Err)
 		})
 		.map(|found| found.map_or_else(Ok, Err))
 		.await
@@ -430,7 +469,7 @@ where
 /// Asks one server for a template of the user's leave, and checks the answer.
 ///
 /// An answer without a room version this server supports is an error, as is a
-/// template of any other event.
+/// template of any other event, or no answer within `limit`.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -443,7 +482,8 @@ async fn make_leave(
 	&self,
 	user_id: &UserId,
 	room_id: &RoomId,
-	server: OwnedServerName,
+	server: &ServerName,
+	limit: Duration,
 ) -> Result<Answer<RoomVersionId>> {
 	let request = MakeLeave {
 		room_id: room_id.to_owned(),
@@ -453,7 +493,7 @@ async fn make_leave(
 	let response = self
 		.services
 		.federation
-		.execute(&server, request)
+		.execute_within(server, request, limit)
 		.await?;
 
 	let supported = |version: &RoomVersionId| {
@@ -470,7 +510,7 @@ async fn make_leave(
 
 	let answer = (room_version_id, &*response.event);
 
-	checked_answer(answer, &server, room_id, user_id, &MembershipState::Leave)
+	checked_answer(answer, server, room_id, user_id, &MembershipState::Leave)
 }
 
 /// Completes and signs the user's leave from a server's template.

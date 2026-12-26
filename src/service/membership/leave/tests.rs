@@ -1,4 +1,4 @@
-use std::net::TcpListener;
+use std::{net::TcpListener, time::Duration};
 
 use http::StatusCode;
 use ruma::{
@@ -13,10 +13,10 @@ use ruma::{
 	user_id,
 };
 use serde_json::json;
-use tuwunel_core::{Error, Result, config::Figment, err};
+use tuwunel_core::{Error, Result, config::Figment, err, utils::future::within};
 use tuwunel_matrix::pdu::{MAX_PDU_BYTES, check_size};
 
-use super::{Untaken, untaken};
+use super::{RemoteLeave, Through, Untaken, untaken};
 use crate::{
 	Services,
 	federation::Classification,
@@ -96,38 +96,133 @@ async fn rejecting_a_remote_invite_asks_the_room() -> Result {
 	Ok(())
 }
 
-/// A knock sent after this server left the room still withdraws through the
-/// room.
+/// Leaving a room this server knows nothing of tries make_leave at its server.
 ///
-/// The room state kept from before shows the user's old leave, which a knock
-/// stored only as a summary does not replace.
+/// A decline that reached nobody has already cleared the invite here, so this is
+/// how the user can still tell the inviter.
 #[tokio::test]
-async fn withdrawing_a_knock_after_this_server_left_asks_the_room() -> Result {
+async fn leaving_an_unknown_room_asks_the_room() -> Result {
 	let Some(fixture) = fixture(loopback()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let room_id = room_id!("!left:127.0.0.1:4");
+	let room_id = room_id!("!unknown:127.0.0.1:7");
+
+	leave(services, room_id, user_id!("@alice:localhost")).await?;
+
+	assert!(asked(services, "127.0.0.1:7").await?, "the room was not asked");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn withdrawing_a_knock_after_this_server_left_asks_the_room() -> Result {
+	withdrawal_after_this_server_left(MembershipState::Knock, "127.0.0.1:4").await
+}
+
+/// Withdraws a former member's knock or invite, and expects the room asked.
+///
+/// The room state kept from before shows the user's old leave, which a knock or
+/// an invite stored only as a summary does not replace.
+async fn withdrawal_after_this_server_left(membership: MembershipState, server: &str) -> Result {
+	let Some(fixture) = fixture(loopback()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = &RoomId::parse(format!("!left:{server}"))?;
 	let user_id = user_id!("@alice:localhost");
 	let member = StateEventType::RoomMember;
 
 	save_member_state(services, room_id, user_id, "leave").await?;
 
-	let membership = services
+	let held = services
 		.state_accessor
 		.room_state_get_content::<RoomMemberEventContent>(room_id, &member, user_id.as_str())
 		.await?
 		.membership;
 
-	assert_eq!(membership, MembershipState::Leave, "room state lacks the old leave");
+	assert_eq!(held, MembershipState::Leave, "room state lacks the old leave");
 
-	pending(services, room_id, user_id, MembershipState::Knock, "@creator:127.0.0.1:4").await?;
+	pending(services, room_id, user_id, membership, &format!("@creator:{server}")).await?;
 	leave(services, room_id, user_id).await?;
 
-	assert!(asked(services, "127.0.0.1:4").await?, "the room was not asked");
+	let state_cache = &services.state_cache;
+
+	assert!(asked(services, server).await?, "the room was not asked");
+	assert!(state_cache.is_left(user_id, room_id).await, "the room is not left");
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn rejecting_an_invite_after_this_server_left_asks_the_room() -> Result {
+	withdrawal_after_this_server_left(MembershipState::Invite, "127.0.0.1:6").await
+}
+
+/// A server that takes the connection and never answers delays a declined
+/// invite only up to the limit.
+///
+/// It is given its share of the limit while another is left to ask, which gets
+/// its turn within the same limit.
+#[tokio::test]
+async fn a_silent_server_does_not_hold_up_a_declined_invite() -> Result {
+	let Some(fixture) = fixture(loopback()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let user_id = user_id!("@alice:localhost");
+	let alone = silent()?;
+	let first = silent()?;
+	let second = silent()?;
+	let rooms = [
+		(RoomId::parse(format!("!alone:{}", alone.1))?, &alone),
+		(RoomId::parse(format!("!shared:{}", first.1))?, &second),
+	];
+
+	for (room_id, (_, inviter)) in &rooms {
+		let creator = format!("@creator:{inviter}");
+
+		pending(services, room_id, user_id, MembershipState::Invite, &creator).await?;
+
+		let leave = services.membership.leave_via_remote(RemoteLeave {
+			user_id,
+			room_id,
+			reason: None,
+			member: None,
+			through: Through::Withdrawal,
+			limit: Duration::from_secs(3),
+		});
+
+		within(Duration::from_secs(10), leave, "the invite outlasted the limit").await??;
+
+		let left = services
+			.state_cache
+			.is_left(user_id, room_id)
+			.await;
+
+		assert!(left, "the invite remains");
+	}
+
+	for (listener, server) in [&alone, &first, &second] {
+		assert!(listener.accept().is_ok(), "{server} was not asked");
+	}
+
+	Ok(())
+}
+
+/// Listens at a server that never answers.
+///
+/// The listener does not block, so a connection it accepts is one already made.
+fn silent() -> Result<(TcpListener, OwnedServerName)> {
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let server = OwnedServerName::try_from(listener.local_addr()?.to_string())?;
+
+	listener.set_nonblocking(true)?;
+
+	Ok((listener, server))
 }
 
 /// Withdrawing a knock on a room this server is in stays local.
@@ -252,14 +347,9 @@ async fn a_residents_leave_passes_over_a_server_in_backoff() -> Result {
 	Ok(())
 }
 
-/// Listens at a server this one holds in backoff, and never answers there.
-///
-/// The listener does not block, so a connection it accepts is one already made.
 fn backed_off(services: &Services) -> Result<(TcpListener, OwnedServerName)> {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
-	let server = OwnedServerName::try_from(listener.local_addr()?.to_string())?;
+	let (listener, server) = silent()?;
 
-	listener.set_nonblocking(true)?;
 	services
 		.federation
 		.record_failure(&server, Classification::Permanent);
