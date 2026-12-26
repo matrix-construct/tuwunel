@@ -392,12 +392,11 @@ async fn do_register(
 	// This page cannot collect a 3PID, so refuse rather than silently bypass a
 	// mandatory-email policy.
 	let token_required = services.registration_tokens.is_enabled().await;
-	let smtp = &services.config.smtp;
-	let email_required = smtp.connection_uri.is_some()
-		&& (smtp.require_email_for_registration
-			|| (token_required && smtp.require_email_for_token_registration));
 
-	if email_required {
+	if services
+		.config
+		.registration_requires_email(token_required)
+	{
 		return Err!(Request(Forbidden(
 			"This server requires an email to register, which this page cannot collect."
 		)));
@@ -551,7 +550,7 @@ async fn render_page(
 	context: Flow<'_>,
 	error: Option<&str>,
 ) -> Result<String> {
-	let password_auth = configured_password_auth(services);
+	let password_auth = configured_password_auth(services).await;
 	let Flow::Authorization(req_id) = context else {
 		let sso_options = match context {
 			| Flow::Account { .. } | Flow::Device(_) =>
@@ -590,14 +589,27 @@ async fn render_page(
 	Ok(page)
 }
 
-fn configured_password_auth(services: &Services) -> PasswordAuth {
+async fn configured_password_auth(services: &Services) -> PasswordAuth {
+	match services.config.authentication.login.with_password {
+		| false => PasswordAuth::Disabled,
+		| true if offers_registration(services).await => PasswordAuth::Register,
+		| true => PasswordAuth::Login,
+	}
+}
+
+/// Whether this page can take a registration to its end.
+///
+/// It cannot collect an email address, so a server that requires one offers no
+/// sign-up here. The registration tokens are read only when the email requirement
+/// depends on them.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn offers_registration(services: &Services) -> bool {
 	let config = &services.config;
 
-	match (config.authentication.login.with_password, config.allows_password_registration()) {
-		| (false, _) => PasswordAuth::Disabled,
-		| (true, false) => PasswordAuth::Login,
-		| (true, true) => PasswordAuth::Register,
-	}
+	config.allows_password_registration()
+		&& !config.registration_requires_email(false)
+		&& (!config.registration_requires_email(true)
+			|| !services.registration_tokens.is_enabled().await)
 }
 
 fn render_login(

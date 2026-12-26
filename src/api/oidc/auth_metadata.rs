@@ -3,7 +3,7 @@ use serde::Serialize;
 use tuwunel_core::Result;
 use tuwunel_service::oauth::server::{KNOWN_GRANT_TYPES, KNOWN_RESPONSE_TYPES};
 
-use super::ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED;
+use super::{ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED, native::offers_registration};
 
 #[derive(Debug, Serialize)]
 struct ProviderMetadata {
@@ -38,8 +38,8 @@ pub(crate) async fn openid_configuration_route(
 
 	// MSC2964: advertise `create` only when a client can act on it, i.e. native
 	// auth is serving local registration.
-	let native_registration = services.config.authentication.oidc.native_auth
-		&& services.config.allows_password_registration();
+	let native_registration =
+		services.config.authentication.oidc.native_auth && offers_registration(&services).await;
 
 	let prompt_values: Vec<String> = native_registration
 		.then(|| "create".to_owned())

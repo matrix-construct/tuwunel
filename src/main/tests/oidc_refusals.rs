@@ -15,7 +15,7 @@ use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
 	authorization::authorization, client::register_account, errors::errors, fixture::boot,
-	polling::polling,
+	polling::polling, sign_up::sign_up,
 };
 
 #[path = "oidc_refusals/authorization.rs"]
@@ -27,6 +27,9 @@ mod authorization;
 )]
 mod client;
 
+#[path = "fixture/config.rs"]
+mod config;
+
 #[path = "oidc_refusals/errors.rs"]
 mod errors;
 
@@ -34,6 +37,9 @@ mod fixture;
 
 #[path = "oidc_refusals/polling.rs"]
 mod polling;
+
+#[path = "oidc_refusals/sign_up.rs"]
+mod sign_up;
 
 struct Site<'a> {
 	services: &'a Services,
@@ -47,7 +53,7 @@ const REDIRECT: &str = "https://app.example/callback?existing=a%26b";
 const STATE: &str = "state&<quoted>\"'";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-const OPTIONS: [&str; 7] = [
+const OPTIONS: [&str; 9] = [
 	"logging.enable=false",
 	"well_known.client=\"https://localhost\"",
 	"registration.enable=true",
@@ -55,6 +61,8 @@ const OPTIONS: [&str; 7] = [
 	"authentication.oidc.native_auth=true",
 	"authentication.oidc.require_client_approval=true",
 	"authentication.oidc.rc_per_second=0",
+	"smtp.connection_uri=\"smtp://127.0.0.1:1\"",
+	"smtp.sender=\"Test <test@localhost>\"",
 ];
 
 #[test]
@@ -72,6 +80,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	authorization(&site).await?;
 	errors(&site).await?;
+	sign_up(&site).await?;
 	polling(&site).await
 }
 

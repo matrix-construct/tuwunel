@@ -3089,6 +3089,22 @@ pub fn allows_password_registration(&self) -> bool {
 	self.registration.enable && self.authentication.login.with_password
 }
 
+/// Returns whether a new account must bring a verified email address.
+///
+/// `token_required` says whether registration asks for a token, which some
+/// servers accept only together with an email. Without a mail server no address
+/// can be verified, so none is required.
+#[implement(Config)]
+#[inline]
+#[must_use]
+pub fn registration_requires_email(&self, token_required: bool) -> bool {
+	let smtp = &self.smtp;
+
+	smtp.connection_uri.is_some()
+		&& (smtp.require_email_for_registration
+			|| (token_required && smtp.require_email_for_token_registration))
+}
+
 /// Lists the storage provider sections the storage service builds from.
 ///
 /// These are the configured sections plus the built-in local `media`
