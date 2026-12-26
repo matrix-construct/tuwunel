@@ -1,5 +1,4 @@
 use bytes::BytesMut;
-use reqwest::Request;
 use ruma::api::{
 	OutgoingRequestExt,
 	appservice::{Registration, ping::send_ping},
@@ -9,7 +8,7 @@ use tuwunel_core::{
 	Error, Result, err, http::StatusCode, implement, utils::string_from_bytes, warn,
 };
 
-use super::request::add_access_token_query;
+use super::request::with_access_token;
 use crate::client::read_response_capped;
 
 /// Pings an appservice per MSC2659, surfacing the spec's failure error codes.
@@ -31,21 +30,19 @@ pub async fn ping(
 
 	let (base, client) = self.transport(&dest)?;
 	let hs_token = registration.hs_token.as_str();
-	let mut http_request = request
+	let http_request = request
 		.try_into_http_request::<BytesMut>(base, hs_token, ())
 		.map_err(|e| {
 			err!(Request(ConnectionFailed(warn!(
 				appservice = %registration.id,
 				%dest,
 				?e,
-				"Failed to find appservice destination"
+				"Cannot build a request to appservice"
 			))))
 		})?
 		.map(BytesMut::freeze);
 
-	add_access_token_query(&mut http_request, hs_token);
-
-	let reqwest_request = Request::try_from(http_request)?;
+	let reqwest_request = with_access_token(http_request, hs_token)?;
 
 	let response = client
 		.execute(reqwest_request)

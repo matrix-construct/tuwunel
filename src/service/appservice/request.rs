@@ -36,18 +36,19 @@ where
 
 	let (base, client) = self.transport(dest)?;
 	let hs_token = registration.hs_token.as_str();
-	let mut http_request = request
+	let http_request = request
 		.try_into_http_request::<BytesMut>(base, hs_token, ())
 		.map_err(|e| {
-			err!(BadServerResponse(
-				warn!(appservice = %registration.id, "Failed to find destination {dest}: {e:?}")
-			))
+			err!(BadServerResponse(warn!(
+				appservice = %registration.id,
+				%dest,
+				?e,
+				"Cannot build a request to appservice"
+			)))
 		})?
 		.map(BytesMut::freeze);
 
-	add_access_token_query(&mut http_request, hs_token);
-
-	let reqwest_request = Request::try_from(http_request)?;
+	let reqwest_request = with_access_token(http_request, hs_token)?;
 
 	let mut response = client
 		.execute(reqwest_request)
@@ -114,25 +115,20 @@ where
 	})
 }
 
-/// Appends the `hs_token` as an `access_token` query parameter, the legacy
-/// authentication scheme some appservices still require.
-pub(super) fn add_access_token_query(request: &mut http::Request<Bytes>, hs_token: &str) {
-	let mut parts = request.uri().clone().into_parts();
-	let old_path_and_query = parts
-		.path_and_query
-		.expect("valid request uri path and query")
-		.as_str()
-		.to_owned();
+/// Builds the request sent to an appservice, with its token in the query too.
+///
+/// Appservices written for older versions of the specification read the token
+/// there. The query is encoded, so a token of any characters arrives whole.
+pub(super) fn with_access_token(
+	request: http::Request<Bytes>,
+	hs_token: &str,
+) -> Result<Request> {
+	let mut request = Request::try_from(request)?;
 
-	let symbol = if old_path_and_query.contains('?') { "&" } else { "?" };
+	request
+		.url_mut()
+		.query_pairs_mut()
+		.append_pair("access_token", hs_token);
 
-	parts.path_and_query = Some(
-		format!("{old_path_and_query}{symbol}access_token={hs_token}")
-			.parse()
-			.expect("valid path and query"),
-	);
-
-	*request.uri_mut() = parts
-		.try_into()
-		.expect("our manipulation is always valid");
+	Ok(request)
 }

@@ -2,6 +2,7 @@ mod account_data;
 mod at_write;
 mod config;
 mod crash;
+mod exchange;
 mod faults;
 mod federation;
 mod pusher;
@@ -81,6 +82,7 @@ pub(crate) use self::{
 	at_write::{Append, sampled_at_write},
 	config::amend,
 	crash::{Crash, crash_at_write, view},
+	exchange::{exchange, listen},
 	faults::{Fault, failed_read},
 	federation::{
 		alice_join, asked, loopback, member_event, public_room, public_room_created, receive,
@@ -1090,6 +1092,21 @@ pub(crate) fn warned(&self, name: &str, value: &str) -> bool {
 		.expect("locked")
 		.iter()
 		.any(|(_, fields)| carries(fields, (name, value)))
+}
+
+/// Reports whether the text occurs anywhere in a recorded warning.
+///
+/// Unlike [`warned`](Warnings::warned) it searches within every field, the message
+/// included, so a test can show that a secret was never logged.
+#[implement(Warnings)]
+pub(crate) fn contain(&self, text: &str) -> bool {
+	self.0
+		.recorded
+		.lock()
+		.expect("locked")
+		.iter()
+		.flat_map(|(_, fields)| fields)
+		.any(|(_, value)| value.contains(text))
 }
 
 /// Starts recording the calling thread's events at the given levels.

@@ -1,3 +1,5 @@
+mod token;
+
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::{
