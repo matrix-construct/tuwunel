@@ -774,19 +774,12 @@ async fn handle_edu_direct_to_device(
 
 /// A local account we store or forward to-device events for.
 ///
-/// Qualifying accounts are active, the server user once its account exists, or
-/// an existing account claimed by an appservice namespace so its puppet events
-/// reach the bridge. Without the existence check a broad namespace would let
-/// any peer queue events to the bridge for local ids nobody holds.
+/// Any account qualifies. A guest and a bridge's user have no password, which is
+/// also how a deactivated account is stored; that one has no device left, so
+/// nothing is stored for it. Without the check a broad appservice namespace would
+/// let any peer queue events to the bridge for local ids nobody holds.
 async fn to_device_deliverable(services: &Services, user_id: &UserId) -> bool {
-	services.globals.user_is_local(user_id)
-		&& ((user_id == services.globals.server_user && services.users.exists(user_id).await)
-			|| services.users.is_active(user_id).await
-			|| (services
-				.appservice
-				.is_interested_in_user(user_id)
-				.await
-				&& services.users.exists(user_id).await))
+	services.globals.user_is_local(user_id) && services.users.exists(user_id).await
 }
 
 async fn handle_edu_direct_to_device_user<Event: Send + Sync>(

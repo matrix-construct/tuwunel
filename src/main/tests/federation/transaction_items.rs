@@ -20,7 +20,7 @@ use tuwunel_core::{
 	utils::stream::ReadyExt,
 };
 use tuwunel_matrix::pdu::PduBuilder;
-use tuwunel_service::Services;
+use tuwunel_service::{Services, users::NewDevice};
 
 use super::{
 	client::{Client, register},
@@ -82,6 +82,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	messages_are_judged_alone(&peer).await?;
 	events_are_judged_alone(&peer, &room_id).await?;
 	every_item_is_signed(&peer).await?;
+	an_account_without_a_password_is_reached(&peer).await?;
 	a_resent_message_arrives_once(&peer).await?;
 	an_overlapping_resend_arrives_once(&peer).await
 }
@@ -188,6 +189,37 @@ async fn every_item_is_signed(peer: &Peer<'_>) -> Result {
 	}
 
 	let (status, answer) = peer.send(name, Some(&signed), &signed).await?;
+
+	assert_eq!(status, 200, "{answer}");
+	assert_eq!(peer.received(name).await, [WITNESS]);
+
+	Ok(())
+}
+
+/// A message reaches a device of an account that has no password.
+///
+/// A guest's account is stored like that, and so is a deactivated one, which has
+/// no device left.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn an_account_without_a_password_is_reached(peer: &Peer<'_>) -> Result {
+	let name = "passwordless";
+	let users = &peer.services.users;
+	let user_id = UserId::parse_with_server_name(name, peer.services.globals.server_name())?;
+
+	users.create(&user_id, None, None).await?;
+
+	let device_id = users
+		.create_device(&user_id, NewDevice::default())
+		.await?;
+
+	let peer = Peer {
+		user_id: &user_id,
+		device_id: &device_id,
+		..*peer
+	};
+
+	let body = peer.transaction(&[], &[&peer.message(name, "item", WITNESS)]);
+	let (status, answer) = peer.send(name, Some(&body), &body).await?;
 
 	assert_eq!(status, 200, "{answer}");
 	assert_eq!(peer.received(name).await, [WITNESS]);
