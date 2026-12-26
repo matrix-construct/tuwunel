@@ -20,7 +20,11 @@ mod sso;
 use std::time::Duration;
 
 use futures::TryStreamExt;
-use reqwest::{Client, Response, StatusCode, Url, header::LOCATION, redirect::Policy};
+use reqwest::{
+	Client, Response, StatusCode, Url,
+	header::{COOKIE, LOCATION, SET_COOKIE},
+	redirect::Policy,
+};
 use serde_json::json;
 use tuwunel_core::{
 	Result, at,
@@ -124,6 +128,7 @@ async fn exercise(site: Site<'_>) -> Result {
 	own_page("_complete?oidc_req_id=request", LoginTokenPurpose::Complete).await?;
 	own_page("account_callback?action=profile", LoginTokenPurpose::Account).await?;
 	own_page("device_callback?user_code=BCDF-GHJK", LoginTokenPurpose::Device).await?;
+	refused(site).await?;
 	direct(site, &format!("https://{LISTED}/callback"), LoginTokenPurpose::Login).await?;
 	confirmed(site, &format!("http://{LISTED}/callback")).await?;
 	confirmed(site, &format!("{LISTED_SCHEME}x://{LISTED}/callback")).await?;
@@ -134,6 +139,55 @@ async fn exercise(site: Site<'_>) -> Result {
 	confirmed(site, &format!("http://{APPROVED}/callback")).await?;
 	confirmed(site, &format!("{ORIGIN}/reports/authored.html")).await?;
 	confirmed(site, "https://elsewhere.example/callback").await
+}
+
+/// A sign-in the provider refused returns to the page that can tell the client,
+/// with an error in place of a login token.
+///
+/// Only the completion page takes an error, so the callback refuses any other
+/// destination itself. Without the browser's cookie it refuses them all.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refused(Site { base, client, .. }: Site<'_>) -> Result {
+	let callback = format!("{base}/{CALLBACK}/{IDP}");
+	let completion = format!("{ORIGIN}/_tuwunel/oidc/_complete?oidc_req_id=request");
+	let account = format!("{ORIGIN}/_tuwunel/oidc/account_callback?action=profile");
+	let listed = format!("https://{LISTED}/callback");
+
+	for (destination, reported) in [(&completion, OWN_PAGES), (&account, false), (&listed, false)]
+	{
+		let grant = authorize(client, base, IDP, destination).await?;
+		let request = client
+			.get(&callback)
+			.query(&[("state", grant.state.as_str()), ("error", "access_denied")]);
+
+		let forged = request
+			.try_clone()
+			.expect("a request without a body")
+			.send()
+			.await?;
+
+		assert!(forged.status().is_client_error(), "{destination}: without the cookie");
+		assert_eq!(forged.headers().get(LOCATION), None, "{destination}: without the cookie");
+
+		let response = request
+			.header(COOKIE, &grant.cookie)
+			.send()
+			.await?;
+
+		if !reported {
+			assert_eq!(response.status(), StatusCode::FORBIDDEN, "{destination}");
+			assert_eq!(response.headers().get(LOCATION), None, "{destination}");
+			continue;
+		}
+
+		let expected = Url::parse_with_params(destination, [("error", "access_denied")])?;
+
+		assert_eq!(response.status(), StatusCode::FOUND, "{destination}");
+		assert_eq!(location(&response)?, expected, "{destination}");
+		assert!(response.headers().contains_key(SET_COOKIE), "{destination}");
+	}
+
+	Ok(())
 }
 
 /// A sign-in bound for `destination` returns there directly.

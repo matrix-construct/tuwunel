@@ -212,15 +212,19 @@ pub async fn take_auth_request(
 	Ok(request)
 }
 
-/// Retire a pending request under its lock without reading it.
+/// Retire a pending request under its lock, returning it if it was still good.
 ///
-/// A refusal needs nothing from the request, and holding the lock keeps a
+/// A refusal ends the request whatever it holds, and holding the lock keeps a
 /// concurrent provider selection from writing it back.
 #[implement(super::Server)]
-pub async fn retire_auth_request(&self, req_id: &str) {
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn retire_auth_request(&self, req_id: &str) -> Option<AuthRequest> {
 	let _lock = self.auth_request_locks.lock(req_id).await;
+	let request = self.peek_auth_request(req_id).await.ok();
 
 	self.remove_auth_request(req_id);
+
+	request
 }
 
 /// Remove a pending authorization request without taking its lock.

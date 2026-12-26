@@ -10,6 +10,7 @@ pub(crate) mod complete;
 pub(crate) mod device;
 pub(crate) mod jwks;
 pub(crate) mod native;
+mod refusal;
 pub(crate) mod registration;
 pub(crate) mod revoke;
 pub(crate) mod token;

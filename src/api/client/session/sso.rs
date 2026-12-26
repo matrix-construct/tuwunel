@@ -56,7 +56,7 @@ use tuwunel_service::{
 	Services,
 	oauth::{
 		CODE_VERIFIER_LENGTH, Provider, SESSION_ID_LENGTH, Session, SessionId, TokenResponse,
-		UserInfo, fallback_localpart, unique_id_sub,
+		UserInfo, fallback_localpart, server::ReturnPage, unique_id_sub,
 	},
 	threepid::canonicalize_email,
 	users::{LoginTokenPurpose, PASSWORD_SENTINEL, Register},
@@ -443,11 +443,6 @@ pub(crate) async fn sso_callback_route(
 		.as_deref()
 		.ok_or_else(|| err!(Request(Forbidden("Missing sess_id in callback."))))?;
 
-	let code = request
-		.code
-		.as_deref()
-		.ok_or_else(|| err!(Request(Forbidden("Missing code in callback."))))?;
-
 	let oauth = &services.oauth;
 	let session = oauth
 		.sessions
@@ -477,6 +472,10 @@ pub(crate) async fn sso_callback_route(
 	if provider.check_cookie || session.user_id.is_some() || next_idp_id.is_some() {
 		validate_session_cookie(&body.cookie, &provider, &session, sess_id)?;
 	}
+
+	let Some(code) = request.code.as_deref() else {
+		return refused_by_provider(&services, &provider, session);
+	};
 
 	let token_response = oauth
 		.request_token((&provider, &session), code)
@@ -654,6 +653,43 @@ fn validate_session_cookie(
 	Ok(())
 }
 
+/// Returns a sign-in the provider refused to the page that can tell the client.
+///
+/// Only the completion page of an authorization request takes an error. A
+/// sign-in bound anywhere else ends here.
+fn refused_by_provider(
+	services: &Services,
+	provider: &Provider,
+	session: Session,
+) -> Result<Response> {
+	let completion = session
+		.redirect_url
+		.filter(|url| own_page(services, url) == Some(ReturnPage::Complete))
+		.ok_or_else(|| err!(Request(Forbidden("Missing code in callback."))))?;
+
+	let cookie = grant_session_removal_cookie(provider)
+		.to_string()
+		.into();
+
+	let response = SsoCallbackResponse {
+		location: with_refusal(completion).into(),
+		cookie: Some(cookie),
+	};
+
+	Ok(RumaResponse(response).into_response())
+}
+
+fn own_page(services: &Services, url: &Url) -> Option<ReturnPage> {
+	services.oauth.get_server().ok()?.return_page(url)
+}
+
+fn with_refusal(mut url: Url) -> Url {
+	url.query_pairs_mut()
+		.append_pair("error", "access_denied");
+
+	url
+}
+
 fn apply_token_response(session: Session, token: TokenResponse) -> Result<Session> {
 	let expires_at = token
 		.expires_in
@@ -720,12 +756,7 @@ fn finalize_login_redirect(
 	user_id: &UserId,
 	provider_id: Option<&str>,
 ) -> String {
-	let purpose = services
-		.oauth
-		.get_server()
-		.ok()
-		.and_then(|server| server.return_page(&redirect_url))
-		.map_or(LoginTokenPurpose::Login, Into::into);
+	let purpose = own_page(services, &redirect_url).map_or(LoginTokenPurpose::Login, Into::into);
 
 	let login_token = utils::random_string(TOKEN_LENGTH);
 	let _login_token_expires_in = services.users.create_login_token_with_provider(
@@ -793,12 +824,7 @@ fn validate_redirect_url(redirect_url: &Url) -> Result {
 }
 
 fn redirect_trusted(services: &Services, redirect_url: &Url) -> bool {
-	let own_page = services
-		.oauth
-		.get_server()
-		.is_ok_and(|server| server.return_page(redirect_url).is_some());
-
-	own_page
+	own_page(services, redirect_url).is_some()
 		|| services
 			.config
 			.authentication

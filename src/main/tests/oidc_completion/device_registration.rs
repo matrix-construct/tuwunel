@@ -32,7 +32,7 @@ pub(super) async fn device_registration(client: &Client, base: &str) -> Result {
 
 	let device = client
 		.post(format!("{base}/_tuwunel/oidc/device_authorization"))
-		.form(&[("client_id", client_id), ("scope", "openid")])
+		.form(&[("client_id", client_id), ("scope", "urn:matrix:client:api:*")])
 		.send()
 		.await?;
 
@@ -45,7 +45,7 @@ pub(super) async fn device_registration(client: &Client, base: &str) -> Result {
 				("client_id", client_id),
 				("redirect_uri", redirect),
 				("response_type", "code"),
-				("scope", "openid"),
+				("scope", "urn:matrix:client:api:*"),
 			])
 			.send()
 			.await?;
@@ -53,12 +53,10 @@ pub(super) async fn device_registration(client: &Client, base: &str) -> Result {
 		assert_eq!(authorize.status(), StatusCode::BAD_REQUEST);
 		assert!(!authorize.headers().contains_key("location"));
 
-		let refusal: Value = authorize.json().await?;
+		let refusal = authorize.text().await?;
 
-		assert_eq!(
-			refusal["error"],
-			"M_INVALID_PARAM: redirect_uri not registered for this client"
-		);
+		assert!(refusal.contains("redirect_uri not registered for this client"), "{refusal}");
+		assert!(!refusal.contains(redirect), "{refusal}");
 	}
 
 	let response = register(client, base, &json!({ "client_name": "No redirect" })).await?;

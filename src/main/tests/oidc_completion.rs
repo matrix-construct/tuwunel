@@ -172,7 +172,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		let html = response.text().await?;
 
 		assert!(!html.contains("http-equiv=\"refresh\""));
-		assert!(!html.contains(redirect));
+		assert!(html.contains("Sign-in cancelled"));
+		assert!(html.contains(&format!("href=\"{redirect}?error=access_denied&amp;")));
 		assert_eq!(
 			client
 				.get(completion.as_str())
@@ -250,7 +251,7 @@ async fn check_password_limits(services: &Services, client: &Client, base: &str)
 	let grant = services
 		.oauth
 		.get_server()?
-		.create_device_grant(&client_id, "openid");
+		.create_device_grant(&client_id, "openid urn:matrix:client:api:*");
 
 	let missing = Client::builder()
 		.redirect(Policy::none())
@@ -645,7 +646,7 @@ async fn device_account_state(
 	let grant = services
 		.oauth
 		.get_server()?
-		.create_device_grant(client_id, "openid");
+		.create_device_grant(client_id, "openid urn:matrix:client:api:*");
 
 	let token = "account-state-device-login";
 	let fields = [
@@ -812,7 +813,7 @@ async fn new_native_request(
 			("client_id", client_id),
 			("redirect_uri", redirect),
 			("response_type", "code"),
-			("scope", "openid"),
+			("scope", "openid urn:matrix:client:api:*"),
 		])
 		.send()
 		.await?

@@ -654,6 +654,7 @@ impl Error {
 				error.status_code,
 			| Self::FeatureDisabled(..)
 			| Self::CanonicalJson(..)
+			| Self::HtmlFormDe(..)
 			| Self::Json(..)
 			| Self::JsParseInt(..)
 			| Self::JsTryFromInt(..) => response::bad_request_code(&self.kind()),

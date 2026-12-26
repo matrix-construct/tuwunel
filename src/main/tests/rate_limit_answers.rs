@@ -79,7 +79,6 @@ async fn matrix_answers(services: &Services, base: &str) -> Result {
 
 	let requests = [
 		("media ID", create_media(services, base)),
-		("authorize", http.get(format!("{base}/_tuwunel/oidc/authorize"))),
 		("client registration", register_client),
 		("QR session", create_session),
 	];
@@ -104,9 +103,11 @@ async fn oauth_answers(services: &Services, base: &str) -> Result {
 			.form(form)
 	};
 
+	let authorize = http.get(format!("{base}/_tuwunel/oidc/authorize"));
 	let approval = [("oidc_req_id", "none"), ("loginToken", "none")];
 	let requests = [
 		("token", post("token", &[("grant_type", "none")]), "slow_down"),
+		("authorize", authorize, "Too many OIDC requests"),
 		("approval page", post("_complete", &approval), "Too many OIDC requests"),
 	];
 
