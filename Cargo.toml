@@ -377,7 +377,7 @@ features = [
 
 [workspace.dependencies.ruma]
 git = "https://github.com/matrix-construct/ruma"
-rev = "5a07e24c46ff86beb257a02229000377a7583406"
+rev = "95ea620182cbb5b2c704514c78c306d35a3178a0"
 features = [
     "__compat",
     "appservice-api-c",
@@ -433,7 +433,7 @@ features = [
 
 [workspace.dependencies.synapse-admin-api]
 git = "https://github.com/matrix-construct/synapse-admin-api"
-rev = "86eaf01b53ff42a66bb6f80f4722634111d93c96"
+rev = "c7a47c4d25b126aee0f3cb68904ce4d6627af8e4"
 features = ["server"]
 
 [workspace.dependencies.rustls]
