@@ -11,11 +11,15 @@ use axum::{
 };
 use futures::FutureExt;
 use http::{Method, StatusCode, Uri};
-use tokio::{sync::Notify, task, time::sleep};
+use tokio::{
+	sync::Notify,
+	task,
+	time::{sleep, timeout},
+};
 use tower::{Service, ServiceExt};
 use tracing::{Span, field::Empty};
 use tuwunel_core::{
-	Result, debug, debug_error, debug_warn, defer, error, trace, utils::SanitizedUri,
+	Error, Result, debug, debug_error, debug_warn, defer, err, error, trace, utils::SanitizedUri,
 };
 use tuwunel_service::Services;
 
@@ -40,7 +44,7 @@ pub(crate) async fn handle<S>(
 	services: Arc<Services>,
 	mut req: Request,
 	inner: S,
-) -> Result<Response, StatusCode>
+) -> Result<Response>
 where
 	S: Service<Request, Error = Infallible> + Send + 'static,
 	S::Response: IntoResponse,
@@ -60,7 +64,7 @@ where
 			"unavailable pending shutdown"
 		);
 
-		return Err(StatusCode::SERVICE_UNAVAILABLE);
+		return Err(unavailable());
 	}
 
 	let uri = req.uri().clone();
@@ -79,12 +83,16 @@ where
 	Ok(response)
 }
 
+fn unavailable() -> Error {
+	err!(RequestStatus(SERVICE_UNAVAILABLE, Unknown("Server is shutting down.")))
+}
+
 async fn spawn_execute<S>(
 	services: Arc<Services>,
 	mut req: Request,
 	inner: S,
 	parent: Span,
-) -> Result<Response, StatusCode>
+) -> Result<Response>
 where
 	S: Service<Request, Error = Infallible> + Send + 'static,
 	S::Response: IntoResponse,
@@ -106,8 +114,7 @@ where
 
 						sleep(Duration::from_secs(timeout))
 					})
-					.map(|()| StatusCode::SERVICE_UNAVAILABLE)
-					.map(IntoResponse::into_response) => response,
+					.map(|()| unavailable().into_response()) => response,
 			}
 		});
 
@@ -135,7 +142,6 @@ where
 		task = %task::id(),
 	)
 )]
-#[cfg_attr(not(debug_assertions), expect(unused_variables))]
 async fn execute<S>(
 	// we made a safety contract that Services will not go out of scope
 	// during the request; this ensures a reference is accounted for at
@@ -168,10 +174,21 @@ where
 			.fetch_sub(1, Ordering::Relaxed);
 	}};
 
-	inner
-		.oneshot(req)
-		.map(IntoResponse::into_response)
+	let limit = Duration::from_secs(services.config.http.request_timeout);
+
+	timeout(limit, inner.oneshot(req))
 		.await
+		.map(IntoResponse::into_response)
+		.unwrap_or_else(|_| timed_out().into_response())
+}
+
+/// The answer to a request that ran past `http.request_timeout`.
+///
+/// It is not a 408. Firefox sends a request again on its own after a 408 and
+/// hides that answer from the page. Another Tuwunel reads a 408 with a body as a
+/// refusal of the content it sent.
+fn timed_out() -> Error {
+	err!(RequestStatus(GATEWAY_TIMEOUT, Unknown("The request took too long to process.")))
 }
 
 fn log_result(
@@ -203,8 +220,8 @@ fn log_result(
 }
 
 #[cold]
-fn unhandled<Error: Debug>(e: Error) -> StatusCode {
+fn unhandled<E: Debug>(e: E) -> Error {
 	error!(error = ?e, "unhandled error or panic during request");
 
-	StatusCode::INTERNAL_SERVER_ERROR
+	err!("Internal server error.")
 }

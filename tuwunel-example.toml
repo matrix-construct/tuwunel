@@ -2249,6 +2249,10 @@
 
 # Sets the maximum time in seconds to process a client request.
 #
+# A request over the limit is dropped and answered with `504`.
+#
+# reloadable: yes
+#
 #request_timeout = 240
 
 # Sets the maximum time in seconds to transmit a client response.

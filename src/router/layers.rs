@@ -38,7 +38,7 @@ use tower_http::{
 	cors::{AllowOrigin, CorsLayer},
 	sensitive_headers::SetSensitiveHeadersLayer,
 	set_header::SetResponseHeaderLayer,
-	timeout::{RequestBodyTimeoutLayer, ResponseBodyTimeoutLayer, TimeoutLayer},
+	timeout::{RequestBodyTimeoutLayer, ResponseBodyTimeoutLayer},
 	trace::{DefaultOnFailure, DefaultOnRequest, DefaultOnResponse, TraceLayer},
 };
 use tracing::Level;
@@ -50,7 +50,7 @@ use tuwunel_service::Services;
 
 use crate::{request, router};
 
-type Convert = fn(Result<Response, StatusCode>) -> Result<Response, Infallible>;
+type Convert = fn(Result<Response>) -> Result<Response, Infallible>;
 
 /// Bespoke `axum::middleware::from_fn`: threading the handler's future type
 /// through `F` spares the boxes the generic middleware allocates per request.
@@ -139,10 +139,6 @@ pub(crate) fn build(services: &Arc<Services>) -> Result<(Router, Guard)> {
 		.layer(RequestBodyTimeoutLayer::new(Duration::from_secs(
 			server.config.http.receive_timeout,
 		)))
-		.layer(TimeoutLayer::with_status_code(
-			StatusCode::REQUEST_TIMEOUT,
-			Duration::from_secs(server.config.http.request_timeout),
-		))
 		.layer(body_limit_layer(server))
 		.layer(CatchPanicLayer::custom(move |panic| catch_panic(panic, services_.clone())));
 
@@ -166,7 +162,7 @@ impl<S, F, Fut> Service<Request> for Handle<S, F>
 where
 	S: Service<Request, Error = Infallible> + Clone,
 	F: FnMut(Arc<Services>, Request, S) -> Fut,
-	Fut: Future<Output = Result<Response, StatusCode>>,
+	Fut: Future<Output = Result<Response>>,
 {
 	type Error = Infallible;
 	type Future = Map<Fut, Convert>;

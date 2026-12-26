@@ -1,6 +1,11 @@
 #![cfg(test)]
 
-use std::{future::pending, net::TcpListener};
+use std::{
+	future::pending,
+	net::TcpListener,
+	sync::atomic::Ordering,
+	time::{Duration, Instant},
+};
 
 use axum::{
 	Router,
@@ -9,6 +14,7 @@ use axum::{
 	http::{HeaderMap, StatusCode},
 	response::IntoResponse,
 };
+use futures::future::join3;
 use reqwest::{Method, Response};
 use serde_json::Value;
 use tokio::{
@@ -86,6 +92,8 @@ const CORS_HEADERS: [&str; 4] = [
 
 const ORIGIN: &str = "https://client.invalid";
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct Seen {
 	method: Method,
 	uri: String,
@@ -109,11 +117,13 @@ fn claimed_paths_reach_the_appservice() -> Result {
 /// An answer the server makes without a handler is a Matrix error with CORS
 /// headers.
 ///
-/// A web client can then read why a request failed when it named no endpoint.
-/// The stand-in here never answers, so a preflight that reached it would hang.
+/// A web client can then read why a request failed when it ran out of time,
+/// came while the server was stopping, or named no endpoint. The stand-in here
+/// never answers, so a claimed path is a request that hangs.
 #[test]
 fn errors_made_outside_a_handler_reach_a_browser() -> Result {
-	let options = ["logging.global_default=false"];
+	let request_timeout = format!("http.request_timeout={}", REQUEST_TIMEOUT.as_secs());
+	let options = ["logging.global_default=false", request_timeout.as_str()];
 
 	boot("appservice-proxy-errors", options, async |services, base| {
 		register(services, "proxy_user", USER_TOKEN).await?;
@@ -124,7 +134,9 @@ fn errors_made_outside_a_handler_reach_a_browser() -> Result {
 
 		register_appservice(services, "lk", AS_TOKEN, "rtc/livekit", &origin).await?;
 
-		ordinary_answers(services, base).await
+		ordinary_answers(services, base).await?;
+		timed_out_requests(services, base).await?;
+		requests_while_stopping(services, base).await
 	})
 }
 
@@ -452,6 +464,73 @@ async fn ordinary_answers(services: &Services, base: &str) -> Result {
 	assert_cors(&wrong_method);
 	assert_eq!(refusal(missing).await?, (404, "M_UNRECOGNIZED".into()));
 	assert_eq!(refusal(wrong_method).await?, (405, "M_UNRECOGNIZED".into()));
+
+	Ok(())
+}
+
+/// A request past `http.request_timeout` is a 504 and not a 408.
+///
+/// Firefox sends a request answered 408 again by itself and hides the answer
+/// from the page.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn timed_out_requests(services: &Services, base: &str) -> Result {
+	let url = format!("{base}{GET_TOKEN}");
+	let started = Instant::now();
+	let (get, post, federation) = join3(
+		send(services, Method::GET, &url, Some(USER_TOKEN)),
+		send(services, Method::POST, &url, Some(USER_TOKEN)),
+		federation_post(services, base, FEDERATION_BODY, FEDERATION_BODY),
+	)
+	.await;
+
+	let elapsed = started.elapsed();
+	let expected = REQUEST_TIMEOUT..REQUEST_TIMEOUT.saturating_mul(10);
+
+	assert!(expected.contains(&elapsed), "the hanging requests ended after {elapsed:?}");
+
+	for response in [get?, post?, federation?] {
+		assert_unknown(response, 504).await?;
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_unknown(response: Response, status: u16) -> Result {
+	assert_cors(&response);
+	assert_eq!(header(response.headers(), "content-type"), Some("application/json"));
+	assert_eq!(refusal(response).await?, (status, "M_UNKNOWN".into()));
+
+	Ok(())
+}
+
+/// A request that comes while the server is stopping is a readable 503.
+///
+/// A preflight still succeeds then, or the browser would never send the
+/// request. The flag is set without the signal that stops the listener, and is
+/// put back before anything is judged, since the fixture claims it to shut
+/// down.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn requests_while_stopping(services: &Services, base: &str) -> Result {
+	let url = format!("{base}/_matrix/client/versions");
+	let stopping = &services.server.stopping;
+
+	stopping.store(true, Ordering::Release);
+
+	let (get, post, preflight) = join3(
+		send(services, Method::GET, &url, None),
+		send(services, Method::POST, &url, None),
+		preflight(services, &url),
+	)
+	.await;
+
+	stopping.store(false, Ordering::Release);
+
+	assert_permitted(&preflight?);
+
+	for response in [get?, post?] {
+		assert_unknown(response, 503).await?;
+	}
 
 	Ok(())
 }

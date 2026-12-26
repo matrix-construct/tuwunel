@@ -62,6 +62,9 @@ pub struct Http {
 
 	/// Sets the maximum time in seconds to process a client request.
 	///
+	/// A request over the limit is dropped and answered with `504`.
+	///
+	/// reloadable: yes
 	/// default: 240
 	/// legacy: client_request_timeout
 	#[serde(default = "default_request_timeout")]

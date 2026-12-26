@@ -1,13 +1,12 @@
 use axum::response::{IntoResponse, Response};
 use bytes::BytesMut;
-use http::StatusCode;
 use http_body_util::Full;
 use ruma::api::{OutgoingResponse, OutgoingResponseExt, client::uiaa::UiaaResponse};
-use tuwunel_core::{Error, error};
+use tuwunel_core::Error;
 
 /// Converts a typed Ruma response into an HTTP response.
 ///
-/// Conversion failures produce an internal server error response.
+/// Conversion failures return a Matrix error with HTTP status 500.
 pub struct RumaResponse<T>(
 	/// Typed response to serialize.
 	pub T,
@@ -26,14 +25,8 @@ where
 	fn into_response(self) -> Response {
 		self.0
 			.try_into_http_response::<BytesMut>()
-			.inspect_err(|e| error!("response error: {e}"))
-			.map_or_else(
-				|_| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-				|r| {
-					r.map(BytesMut::freeze)
-						.map(Full::new)
-						.into_response()
-				},
-			)
+			.map(|response| response.map(BytesMut::freeze).map(Full::new))
+			.map_err(Error::from)
+			.into_response()
 	}
 }

@@ -18,7 +18,7 @@ use std::{
 use axum::extract::{ConnectInfo, FromRequestParts};
 use http::{Extensions, HeaderMap, StatusCode, request::Parts};
 use ipnet::IpNet;
-use tuwunel_core::config::IpSource;
+use tuwunel_core::{Error, Result, config::IpSource, err};
 
 /// Resolves the client IP address from request metadata.
 ///
@@ -59,22 +59,20 @@ impl<S> FromRequestParts<S> for ClientIp
 where
 	S: Sync,
 {
-	type Rejection = (StatusCode, &'static str);
+	type Rejection = Error;
 
-	async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-		const ERROR: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
-
+	async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
 		if let Some(&ConfiguredIpSource(source)) = parts.extensions.get::<ConfiguredIpSource>()
 			&& !peer_is_trusted(&parts.extensions)
 		{
 			return secure_extract(source, &parts.headers, &parts.extensions)
 				.map(Self)
-				.ok_or((ERROR, "Can't extract client IP from configured http.ip_source"));
+				.ok_or_else(|| err!("Can't extract client IP from configured http.ip_source"));
 		}
 
 		insecure_fallback(&parts.headers, &parts.extensions)
 			.map(Self)
-			.ok_or((ERROR, "Can't extract `ClientIp`, provide `axum::extract::ConnectInfo`"))
+			.ok_or_else(|| err!("Can't extract `ClientIp`, provide `axum::extract::ConnectInfo`"))
 	}
 }
 
@@ -239,13 +237,21 @@ mod tests {
 	};
 
 	use axum::{
+		body::to_bytes,
 		extract::{ConnectInfo, FromRequestParts},
-		http::{Request, StatusCode, request::Parts},
+		http::{Request, StatusCode, header::CONTENT_TYPE, request::Parts},
+		response::IntoResponse,
 	};
 	use ipnet::IpNet;
-	use tuwunel_core::config::{IpSource, UNIX_SOCKET_PEER};
+	use serde_json::{Value, from_slice, json};
+	use tuwunel_core::{
+		Result,
+		config::{IpSource, UNIX_SOCKET_PEER},
+	};
 
 	use super::{ClientIp, ConfiguredIpSource, TrustedPeerSubnets, rate_limit_ip};
+
+	const NO_ADDRESS: &str = "Can't extract client IP from configured http.ip_source";
 
 	#[test]
 	fn rate_limit_default_ignores_forwarded_headers() {
@@ -335,17 +341,15 @@ mod tests {
 		parts
 	}
 
-	async fn extract_client_ip(
-		parts: &mut Parts,
-	) -> Result<ClientIp, (StatusCode, &'static str)> {
-		ClientIp::from_request_parts(parts, &()).await
-	}
-
 	#[tokio::test]
 	async fn x_forwarded_for_uses_leftmost_ip() {
 		let mut parts = parts([("X-Forwarded-For", "1.1.1.1, 2.2.2.2")]);
 		let ClientIp(ip) = extract_client_ip(&mut parts).await.unwrap();
 		assert_eq!(ip.to_string(), "1.1.1.1");
+	}
+
+	async fn extract_client_ip(parts: &mut Parts) -> Result<ClientIp> {
+		ClientIp::from_request_parts(parts, &()).await
 	}
 
 	#[tokio::test]
@@ -386,8 +390,9 @@ mod tests {
 	async fn no_headers_or_connect_info_rejects() {
 		let mut parts = parts(iter::empty());
 		let err = extract_client_ip(&mut parts).await.unwrap_err();
-		assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
-		assert!(err.1.contains("ConnectInfo"), "{err:?}");
+
+		assert_eq!(err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+		assert!(err.to_string().contains("ConnectInfo"), "{err:?}");
 	}
 
 	#[tokio::test]
@@ -406,9 +411,42 @@ mod tests {
 		parts
 			.extensions
 			.insert(ConfiguredIpSource(IpSource::RightmostXForwardedFor));
-		let err = extract_client_ip(&mut parts).await.unwrap_err();
-		assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
-		assert_eq!(err.1, "Can't extract client IP from configured http.ip_source");
+
+		assert_refused(&mut parts).await;
+	}
+
+	async fn assert_refused(parts: &mut Parts) {
+		let err = extract_client_ip(parts).await.unwrap_err();
+
+		assert_eq!(err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+		assert_eq!(err.to_string(), NO_ADDRESS);
+	}
+
+	#[tokio::test]
+	async fn a_missing_address_is_answered_with_a_matrix_error() {
+		let response = extract_client_ip(&mut configured(parts([])))
+			.await
+			.unwrap_err()
+			.into_response();
+
+		assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+		assert_eq!(response.headers().get(CONTENT_TYPE).unwrap(), "application/json");
+
+		let body = to_bytes(response.into_body(), usize::MAX)
+			.await
+			.unwrap();
+
+		let body: Value = from_slice(&body).unwrap();
+
+		assert_eq!(body, json!({ "errcode": "M_UNKNOWN", "error": NO_ADDRESS }));
+	}
+
+	fn configured(mut parts: Parts) -> Parts {
+		parts
+			.extensions
+			.insert(ConfiguredIpSource(IpSource::RightmostXForwardedFor));
+
+		parts
 	}
 
 	#[tokio::test]
@@ -487,9 +525,7 @@ mod tests {
 			.extensions
 			.insert(ConfiguredIpSource(IpSource::RightmostXForwardedFor));
 
-		let err = extract_client_ip(&mut parts).await.unwrap_err();
-		assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
-		assert_eq!(err.1, "Can't extract client IP from configured http.ip_source");
+		assert_refused(&mut parts).await;
 	}
 
 	#[tokio::test]
@@ -536,9 +572,7 @@ mod tests {
 			.extensions
 			.insert(trusted(&["172.18.0.0/16"]));
 
-		let err = extract_client_ip(&mut parts).await.unwrap_err();
-		assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
-		assert_eq!(err.1, "Can't extract client IP from configured http.ip_source");
+		assert_refused(&mut parts).await;
 	}
 
 	#[tokio::test]
@@ -583,7 +617,8 @@ mod tests {
 		let err = extract_client_ip(&mut neighbour)
 			.await
 			.unwrap_err();
-		assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+		assert_eq!(err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
 	}
 
 	#[tokio::test]

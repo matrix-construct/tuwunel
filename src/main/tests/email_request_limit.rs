@@ -107,8 +107,8 @@ fn a_stalled_send_is_retried() -> Result {
 		let relay = silent_connection(&listener);
 		let ((status, _), stream) = try_join(attempt(), relay).await?;
 
-		if status != StatusCode::REQUEST_TIMEOUT {
-			return Err!("expected 408 from the stalled send, got {status}");
+		if status != StatusCode::GATEWAY_TIMEOUT {
+			return Err!("expected 504 from the stalled send, got {status}");
 		}
 
 		drop(stream);
