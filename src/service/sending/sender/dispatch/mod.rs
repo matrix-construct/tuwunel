@@ -5,6 +5,7 @@ mod push;
 use futures::{FutureExt, future::BoxFuture};
 use tuwunel_core::{Error, Result, implement};
 
+pub use self::federation::is_signable_edu;
 use super::split::Split;
 use crate::sending::{
 	Destination, SendingEvent, Service,

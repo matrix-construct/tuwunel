@@ -2,9 +2,12 @@
 
 use std::{iter::repeat_with, pin::pin};
 
-use futures::{StreamExt, future::join_all};
+use futures::{
+	StreamExt, TryStreamExt,
+	future::{join_all, ready},
+};
 use reqwest::{Method, StatusCode};
-use serde_json::json;
+use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result,
 	ruma::{OwnedDeviceId, UserId, api::error::ErrorKind},
@@ -39,6 +42,8 @@ const TOKEN: &str = "edu-size-limits-test-access-token";
 
 const MAS_SECRET: &str = "edu-size-limits-test-mas-secret";
 
+const PEER_USER: &str = "@peer:127.0.0.1:1";
+
 /// Payloads that other servers receive inside an EDU stay within Synapse's
 /// limits.
 ///
@@ -46,7 +51,8 @@ const MAS_SECRET: &str = "edu-size-limits-test-mas-secret";
 /// addressed, at 512 bytes, so no local user can make an EDU that a peer
 /// refuses and that would then ride along with every later transaction. A
 /// message within them to a local device that does not exist is answered alike
-/// and stores nothing. Overlapping copies of one request to an existing device
+/// and stores nothing. Content that cannot be signed is refused when it is for
+/// another server. Overlapping copies of one request to an existing device
 /// deliver its message once.
 #[test]
 fn edu_size_limits() -> Result {
@@ -100,6 +106,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(stored(services, &nobody, "DEVICE".into()).await, 0, "no such account");
 
 	assert_overlap_delivers_once(&client, &user_id).await?;
+	assert_remote_content_is_signable(&client, &user_id).await?;
 
 	let error = create(513)
 		.await
@@ -134,6 +141,114 @@ async fn assert_overlap_delivers_once(client: &Client<'_>, user_id: &UserId) -> 
 	assert_eq!(stored(services, user_id, &device_id).await, before.saturating_add(1));
 
 	Ok(())
+}
+
+/// A message for another server is refused when it cannot be signed.
+///
+/// Signing needs canonical JSON, without a fraction or an integer past
+/// 2^53 - 1, and a transaction holds content of up to 121 levels. A refused
+/// request delivers nothing, to local devices either, and is refused again when
+/// repeated. A request for local devices alone needs no signing check.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_remote_content_is_signable(client: &Client<'_>, user_id: &UserId) -> Result {
+	let Client { services, token, .. } = client;
+	let (_, device_id, _) = services.users.find_from_token(token).await?;
+	let n = |n: Value| json!({ "n": n });
+	let nested = |levels: usize| {
+		let wraps = 1..levels;
+
+		wraps.fold(json!({}), |inner, _| n(inner))
+	};
+
+	let local = |content: Value| json!({ user_id: { &device_id: content } });
+	let remote = |content: Value| json!({ PEER_USER: { "DEVICE": content } });
+	let both = |ours: Value, theirs: Value| json!({ user_id: { &device_id: ours }, PEER_USER: { "DEVICE": theirs } });
+
+	// The one that can be signed is built first.
+	let peers = json!({
+		"@first:127.0.0.1:1": { "DEVICE": n(json!(1)) },
+		PEER_USER: { "DEVICE": n(json!(1.5)) },
+	});
+
+	let refused = Some("M_BAD_JSON");
+	let cases = [
+		("fraction", remote(n(json!(1.5))), refused, 0),
+		("integer", remote(n(json!(9_007_199_254_740_992_u64))), refused, 0),
+		("largest", remote(n(json!(9_007_199_254_740_991_u64))), None, 0),
+		("deepest", remote(nested(121)), None, 0),
+		("deeper", remote(nested(122)), refused, 0),
+		("local", local(n(json!(1.5))), None, 1),
+		("both", both(n(json!(1.5)), n(json!(1))), None, 1),
+		("mixed", both(n(json!(1)), n(json!(1.5))), refused, 0),
+		("peers", peers, refused, 0),
+	];
+
+	for (case, messages, errcode, arrived) in cases {
+		let before = stored(services, user_id, &device_id).await;
+		let first = put_messages(client, case, &messages).await?;
+		let second = put_messages(client, case, &messages).await?;
+		let after = stored(services, user_id, &device_id).await;
+		let is_sent = errcode.is_none() && case != "local";
+
+		let status = errcode.map_or(StatusCode::OK, |_| StatusCode::BAD_REQUEST);
+		let expected = (status, errcode.map(ToOwned::to_owned));
+
+		assert_eq!(first, expected, "{case}");
+		assert_eq!(second, expected, "{case} again");
+		assert_eq!(after.saturating_sub(before), arrived, "{case}: local messages");
+		assert_eq!(is_queued(services, case).await?, is_sent, "{case}: queued for the peer");
+	}
+
+	let changed = put_messages(client, "both", &remote(n(json!(1.5)))).await?;
+
+	assert_eq!(
+		changed,
+		(StatusCode::OK, None),
+		"a recorded transaction is answered from its record"
+	);
+
+	Ok(())
+}
+
+/// Sends messages whose type and transaction ID name the case.
+///
+/// The status and the reply's error code come back, without a code when the
+/// request was accepted.
+#[tracing::instrument(level = "debug", skip_all, fields(%case))]
+async fn put_messages(
+	client: &Client<'_>,
+	case: &str,
+	messages: &Value,
+) -> Result<(StatusCode, Option<String>)> {
+	let url = client.url(&format!("sendToDevice/org.example.{case}/{case}"));
+	let body = json!({ "messages": messages });
+	let response = client.request(Method::PUT, &url, &body).await?;
+	let status = response.status();
+	let reply: Value = response.json().await?;
+	let errcode = reply["errcode"].as_str().map(ToOwned::to_owned);
+
+	Ok((status, errcode))
+}
+
+/// Whether the federation queue holds a message of the case, waiting or claimed.
+///
+/// The peer cannot be reached, so a queued message stays.
+#[tracing::instrument(level = "debug", skip_all, fields(%case))]
+async fn is_queued(services: &Services, case: &str) -> Result<bool> {
+	let kind = format!("org.example.{case}\"");
+	let has_kind = |edu: &[u8]| {
+		edu.windows(kind.len())
+			.any(|part| part == kind.as_bytes())
+	};
+
+	let holds = async |map: &str| {
+		services.db[map]
+			.raw_stream()
+			.try_any(|(_, edu)| ready(has_kind(edu)))
+			.await
+	};
+
+	Ok(holds("servernameevent_data").await? || holds("servercurrentevent_data").await?)
 }
 
 /// Send the user's `device` one to-device message whose content is `len` bytes.

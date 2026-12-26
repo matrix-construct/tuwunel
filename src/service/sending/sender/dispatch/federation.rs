@@ -28,7 +28,7 @@ use crate::sending::{
 /// signed with is left out and acknowledged the same way, as are EDUs past
 /// `EDU_BYTES_LIMIT`. Kept, it would fail this and every later transaction to
 /// the server; a peer missing a left-out event asks for it once a later one
-/// refers to it.
+/// refers to it. A client's to-device message is refused before it is queued.
 ///
 /// `keys` are the queue keys of `events`, in the same order. The transaction's
 /// ID covers its body and the keys of its EDUs, so a replay of the same rows
@@ -138,6 +138,17 @@ pub(super) async fn send_events_dest_federation(
 	};
 
 	(result, true)
+}
+
+/// Whether a transaction can be signed with this EDU in it.
+///
+/// An EDU that fails this is left out when its transaction is built. The test is
+/// for a caller that can still tell the sender.
+#[must_use]
+pub fn is_signable_edu(serialized: &EduBuf) -> bool {
+	from_slice(serialized)
+		.and_then(|edu: Raw<Edu>| signable(&edu))
+		.is_ok()
 }
 
 fn sendable(server: &ServerName, pdu: &CanonicalJsonObject) -> bool {

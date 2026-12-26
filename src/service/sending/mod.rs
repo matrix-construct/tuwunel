@@ -30,7 +30,7 @@ use tuwunel_database::Txn;
 pub use self::{
 	data::{Data, Park},
 	dest::Destination,
-	sender::{EDU_LIMIT, PDU_LIMIT},
+	sender::{EDU_LIMIT, PDU_LIMIT, is_signable_edu},
 };
 use self::{queue::Control, worker::num_senders};
 use crate::{

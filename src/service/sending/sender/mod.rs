@@ -27,6 +27,7 @@ use tuwunel_core::{
 	utils::BoolExt,
 };
 
+pub use self::dispatch::is_signable_edu;
 use self::{
 	dispatch::{Completion, SendingFuture},
 	select::Selection,
