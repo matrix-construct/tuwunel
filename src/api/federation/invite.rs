@@ -4,22 +4,29 @@ use axum::extract::State;
 use base64::{Engine as _, engine::general_purpose};
 use futures::StreamExt;
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
-	RoomId, RoomVersionId, ServerName, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+	RoomVersionId, ServerName, UserId,
 	api::{
 		appservice::event::push_events::v1::{DeviceLists, Request as PushEvents},
 		federation::membership::{RawStrippedState, create_invite},
 	},
+	canonical_json::redact,
 	events::{
 		AnyStrippedStateEvent, StateEventType,
 		invite_permission_config::InvitePermission,
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
-	serde::{JsonObject, Raw},
+	serde::Raw,
+	signatures::Verified,
 };
 use serde::Deserialize;
-use tuwunel_core::{Err, Result, debug_warn, err, utils, utils::hash::sha256::hash as sha256};
-use tuwunel_matrix::{Event, PduCount, PduEvent, event::gen_event_id};
+use tuwunel_core::{
+	Err, Result, debug_warn, err,
+	utils::{hash::sha256::hash as sha256, to_canonical_object},
+};
+use tuwunel_matrix::{
+	Event, PduCount, PduEvent, event::gen_event_id, room_version::rules as room_version_rules,
+};
 use tuwunel_service::{
 	Services,
 	antispam::InboundInvite,
@@ -62,20 +69,23 @@ pub(crate) async fn create_invite_route(
 
 	validate_request(&services, &body).await?;
 
+	let (event, invited_user) = parse_and_validate_event(&services, &body).await?;
+
+	let sender = &validate_origins(&event, body.origin())?;
+
+	let event = verified_event(&services, event, &body.room_version).await?;
+
 	// Settled before any reader, so validation and the invitee agree.
 	let stripped_state = dedup_stripped_state(take(&mut body.body.invite_room_state));
 
 	enforce_stripped_state(&services, &body, &stripped_state).await?;
 
-	let (mut signed_event, invited_user) = parse_and_validate_event(&services, &body).await?;
-
-	let invite_event = sign_event(&services, &mut signed_event, &body.room_version)?;
-
-	let sender = validate_origins(&signed_event, body.origin())?;
+	let (signed_event, event_id) = sign_event(&services, event, &body.room_version)?;
 
 	check_invite_permitted(&services, &body, &invited_user, sender).await?;
 
-	let pdu = build_pdu(&body, &invite_event)?;
+	let pdu = PduEvent::from_object_and_eventid(&event_id, signed_event.clone())
+		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))?;
 
 	services
 		.antispam
@@ -146,6 +156,114 @@ async fn validate_request(
 	Ok(())
 }
 
+async fn parse_and_validate_event(
+	services: &Services,
+	body: &Ruma<create_invite::v2::Request>,
+) -> Result<(CanonicalJsonObject, OwnedUserId)> {
+	let event = to_canonical_object(&body.event)
+		.map_err(|_| err!(Request(InvalidParam("Invite event is invalid."))))?;
+
+	let room_id: OwnedRoomId = event
+		.get("room_id")
+		.try_into()
+		.map(RoomId::to_owned)
+		.map_err(|e| err!(Request(InvalidParam("Invalid room_id property: {e}"))))?;
+
+	if body.room_id != room_id {
+		return Err!(Request(InvalidParam("Event room_id does not match the request path.")));
+	}
+
+	let kind: StateEventType = event
+		.get("type")
+		.and_then(CanonicalJsonValue::as_str)
+		.ok_or_else(|| err!(Request(BadJson("Missing type in event."))))?
+		.into();
+
+	if kind != StateEventType::RoomMember {
+		return Err!(Request(InvalidParam("Event must be m.room.member type.")));
+	}
+
+	let invited_user: OwnedUserId = event
+		.get("state_key")
+		.try_into()
+		.map(UserId::to_owned)
+		.map_err(|e| err!(Request(InvalidParam("Invalid state_key property: {e}"))))?;
+
+	if !services.globals.user_is_local(&invited_user) {
+		return Err!(Request(InvalidParam("User does not belong to this homeserver.")));
+	}
+
+	let content: RoomMemberEventContent = event
+		.get("content")
+		.cloned()
+		.map(Into::into)
+		.map(serde_json::from_value)
+		.transpose()
+		.map_err(|e| err!(Request(InvalidParam("Invalid content object in event: {e}"))))?
+		.ok_or_else(|| err!(Request(BadJson("Missing content in event."))))?;
+
+	if content.membership != MembershipState::Invite {
+		return Err!(Request(InvalidParam("Event membership must be invite.")));
+	}
+
+	services
+		.event_handler
+		.acl_check(invited_user.server_name(), &body.room_id)
+		.await?;
+
+	Ok((event, invited_user))
+}
+
+fn validate_origins(
+	event: &CanonicalJsonObject,
+	body_origin: &ServerName,
+) -> Result<OwnedUserId> {
+	let origin: Option<&str> = event
+		.get("origin")
+		.and_then(CanonicalJsonValue::as_str);
+
+	let sender: &UserId = event
+		.get("sender")
+		.try_into()
+		.map_err(|e| err!(Request(InvalidParam("Invalid sender property: {e}"))))?;
+
+	if sender.server_name() != body_origin {
+		return Err!(Request(InvalidParam("Can only send invites on behalf of your users.")));
+	}
+
+	if origin.is_some_and(|origin| origin != body_origin) {
+		return Err!(Request(Forbidden("Can only send events from your origin.")));
+	}
+
+	Ok(sender.to_owned())
+}
+
+/// Checks that the sender's server signed the event, and returns the event to
+/// record and sign.
+///
+/// One changed after it was signed is redacted, as any other received event is.
+/// Its hash stays as sent, so its ID does too.
+async fn verified_event(
+	services: &Services,
+	event: CanonicalJsonObject,
+	room_version: &RoomVersionId,
+) -> Result<CanonicalJsonObject> {
+	let verified = services
+		.server_keys
+		.verify_event(&event, Some(room_version))
+		.await
+		.map_err(|e| err!(Request(InvalidParam("Invite event failed verification: {e}"))))?;
+
+	if verified == Verified::All {
+		return Ok(event);
+	}
+
+	let rules = room_version_rules(room_version)?.redaction;
+
+	redact(event, &rules, None)
+		.map_err(|e| err!(Request(InvalidParam("Invite event cannot be redacted: {e}"))))
+}
+
 /// Validate the create event in the invite's stripped state (MSC4311) and
 /// reject the invite when the operator's policy requires it.
 async fn enforce_stripped_state(
@@ -183,102 +301,19 @@ async fn enforce_stripped_state(
 	Ok(())
 }
 
-async fn parse_and_validate_event(
-	services: &Services,
-	body: &Ruma<create_invite::v2::Request>,
-) -> Result<(CanonicalJsonObject, OwnedUserId)> {
-	let signed_event = utils::to_canonical_object(&body.event)
-		.map_err(|_| err!(Request(InvalidParam("Invite event is invalid."))))?;
-
-	let room_id: OwnedRoomId = signed_event
-		.get("room_id")
-		.try_into()
-		.map(RoomId::to_owned)
-		.map_err(|e| err!(Request(InvalidParam("Invalid room_id property: {e}"))))?;
-
-	if body.room_id != room_id {
-		return Err!(Request(InvalidParam("Event room_id does not match the request path.")));
-	}
-
-	let kind: StateEventType = signed_event
-		.get("type")
-		.and_then(CanonicalJsonValue::as_str)
-		.ok_or_else(|| err!(Request(BadJson("Missing type in event."))))?
-		.into();
-
-	if kind != StateEventType::RoomMember {
-		return Err!(Request(InvalidParam("Event must be m.room.member type.")));
-	}
-
-	let invited_user: OwnedUserId = signed_event
-		.get("state_key")
-		.try_into()
-		.map(UserId::to_owned)
-		.map_err(|e| err!(Request(InvalidParam("Invalid state_key property: {e}"))))?;
-
-	if !services.globals.user_is_local(&invited_user) {
-		return Err!(Request(InvalidParam("User does not belong to this homeserver.")));
-	}
-
-	let content: RoomMemberEventContent = signed_event
-		.get("content")
-		.cloned()
-		.map(Into::into)
-		.map(serde_json::from_value)
-		.transpose()
-		.map_err(|e| err!(Request(InvalidParam("Invalid content object in event: {e}"))))?
-		.ok_or_else(|| err!(Request(BadJson("Missing content in event."))))?;
-
-	if content.membership != MembershipState::Invite {
-		return Err!(Request(InvalidParam("Event membership must be invite.")));
-	}
-
-	services
-		.event_handler
-		.acl_check(invited_user.server_name(), &body.room_id)
-		.await?;
-
-	Ok((signed_event, invited_user))
-}
-
 fn sign_event(
 	services: &Services,
-	signed_event: &mut CanonicalJsonObject,
+	mut event: CanonicalJsonObject,
 	room_version: &RoomVersionId,
-) -> Result<OwnedEventId> {
+) -> Result<(CanonicalJsonObject, OwnedEventId)> {
 	services
 		.server_keys
-		.hash_and_sign_event(signed_event, room_version)
+		.sign_event(&mut event, room_version)
 		.map_err(|e| err!(Request(InvalidParam("Failed to sign event: {e}"))))?;
 
-	let event_id = gen_event_id(signed_event, room_version)?;
-	signed_event.insert("event_id".into(), CanonicalJsonValue::String(event_id.to_string()));
+	let event_id = gen_event_id(&event, room_version)?;
 
-	Ok(event_id)
-}
-
-fn validate_origins<'a>(
-	signed_event: &'a CanonicalJsonObject,
-	body_origin: &ServerName,
-) -> Result<&'a UserId> {
-	let origin: Option<&str> = signed_event
-		.get("origin")
-		.and_then(CanonicalJsonValue::as_str);
-
-	let sender: &UserId = signed_event
-		.get("sender")
-		.try_into()
-		.map_err(|e| err!(Request(InvalidParam("Invalid sender property: {e}"))))?;
-
-	if sender.server_name() != body_origin {
-		return Err!(Request(Forbidden("Can only send invites on behalf of your users.")));
-	}
-
-	if origin.is_some_and(|origin| origin != body_origin) {
-		return Err!(Request(Forbidden("Can only send events from your origin.")));
-	}
-
-	Ok(sender)
+	Ok((event, event_id))
 }
 
 async fn check_invite_permitted(
@@ -313,16 +348,6 @@ async fn check_invite_permitted(
 	}
 
 	Ok(())
-}
-
-fn build_pdu(body: &Ruma<create_invite::v2::Request>, event_id: &EventId) -> Result<PduEvent> {
-	let mut event: JsonObject = serde_json::from_str(body.event.get())
-		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))?;
-
-	event.insert("event_id".into(), event_id.as_str().into());
-
-	serde_json::from_value(event.into())
-		.map_err(|e| err!(Request(BadJson("Invalid invite event PDU: {e}"))))
 }
 
 /// Record an invite for a room we are not currently in.
