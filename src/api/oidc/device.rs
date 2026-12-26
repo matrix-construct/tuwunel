@@ -28,11 +28,16 @@ use tuwunel_service::{
 };
 use url::Url;
 
-use self::{consent::consent_html, entry::entry_html, error::error_html, result::result_html};
+use self::{
+	consent::{Consent, consent_html},
+	entry::entry_html,
+	error::error_html,
+	result::result_html,
+};
 use super::{
 	browser_session::{removal_cookie, session_token, session_user},
 	consume_login_token_with_provider, invalid_scope, login_token_url, oauth_error, oauth_form,
-	oauth_limited, peek_login_token_with_provider, refresh_html, requested_scope,
+	oauth_limited, peek_login_token_with_provider, policy_links, refresh_html, requested_scope,
 	require_account_usable, sso_redirect_url, url_encode,
 };
 use crate::ClientIp;
@@ -337,22 +342,23 @@ async fn handle_device_callback_get(
 		},
 	};
 
-	let client_name = server
-		.get_client(&grant.client_id)
-		.await
-		.ok()
-		.and_then(|client| client.client_name);
+	let client = server.get_client(&grant.client_id).await.ok();
+	let client_label = client
+		.as_ref()
+		.and_then(|client| client.client_name.as_deref())
+		.unwrap_or(&grant.client_id);
 
-	let client_label = client_name.as_deref().unwrap_or(&grant.client_id);
-
-	Ok(consent_html(
-		&user_id,
+	let consent = Consent {
+		user_id: &user_id,
 		client_label,
-		&grant.user_code,
-		&grant.scope,
-		token.unwrap_or_default(),
-		services.config.authentication.oidc.native_auth,
-	))
+		user_code: &grant.user_code,
+		scope: &grant.scope,
+		links: &policy_links(client.as_ref()),
+		login_token: token.unwrap_or_default(),
+		switch: services.config.authentication.oidc.native_auth,
+	};
+
+	Ok(consent_html(consent))
 }
 
 pub(crate) async fn post_device_callback_route(

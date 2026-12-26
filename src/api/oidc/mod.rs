@@ -36,12 +36,17 @@ use serde::Serialize;
 use tuwunel_api::router::{ClientIp, RateLimitIp, State, UserAgent};
 pub(crate) use tuwunel_core::utils::url::url_encode;
 use tuwunel_core::{
-	Err, Error, Result, err, mod_ctor, mod_dtor,
-	utils::{html::escape as html_escape, random_string},
+	Err, Error, Result, err,
+	itertools::Itertools,
+	mod_ctor, mod_dtor,
+	utils::{
+		html::{escape as html_escape, escape_template_value},
+		random_string,
+	},
 };
 use tuwunel_service::{
 	Services,
-	oauth::server::{ReturnPage, narrow_scope},
+	oauth::server::{ClientRegistration, ReturnPage, narrow_scope},
 	users::LoginToken,
 };
 use url::{ParseError, Url};
@@ -61,7 +66,7 @@ pub(crate) use self::{
 	},
 	jwks::jwks_route,
 	native::{native_get_route, native_submit_route},
-	registration::registration_route,
+	registration::{parse_https, registration_route},
 	revoke::revoke_route,
 	token::token_route,
 	userinfo::userinfo_route,
@@ -231,6 +236,37 @@ fn authorization_sso_url(issuer: &str, idp_id: &str, req_id: &str) -> Result<Url
 		.map_err(|_| err!(error!("Failed to build complete URL")))?;
 
 	sso_redirect_url(base, idp_id, &callback)
+}
+
+/// Links to a client's own terms and privacy policy, for a page that asks a
+/// user to approve it.
+///
+/// The client chose the addresses. Registration takes only `https` ones, which
+/// is checked again here for a client registered before that was so.
+fn policy_links(client: Option<&ClientRegistration>) -> String {
+	let link = |(name, uri): (&str, Option<&String>)| {
+		let url = uri.map(String::as_str).and_then(parse_https)?;
+		let href = escape_template_value(url.as_str());
+
+		let html =
+			format!(r#"<a href="{href}" target="_blank" rel="noopener noreferrer">{name}</a>"#);
+
+		Some(html)
+	};
+
+	let links = [
+		("Terms of service", client.and_then(|client| client.tos_uri.as_ref())),
+		("Privacy policy", client.and_then(|client| client.policy_uri.as_ref())),
+	]
+	.into_iter()
+	.filter_map(link)
+	.join(" · ");
+
+	if links.is_empty() {
+		return links;
+	}
+
+	format!(r#"<p class="auth-nav">{links}</p>"#)
 }
 
 fn sso_redirect_url(base: &str, idp_id: &str, callback: &Url) -> Result<Url> {

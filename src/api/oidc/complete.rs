@@ -18,7 +18,7 @@ use url::Url;
 
 use super::{
 	account::{account_error_response, account_html_response},
-	consume_login_token, peek_login_token, refresh_html,
+	consume_login_token, peek_login_token, policy_links, refresh_html,
 	refusal::{ClientReturn, Refusal, cancelled_page},
 	require_account_usable,
 };
@@ -49,6 +49,7 @@ struct Approval<'a> {
 	client_uri: &'a str,
 	redirect_uri: &'a str,
 	scope: &'a str,
+	links: &'a str,
 	req_id: &'a str,
 	login_token: &'a str,
 }
@@ -112,6 +113,7 @@ async fn complete(services: &Services, query: &str) -> Result<Response> {
 		client_uri: website,
 		redirect_uri: &auth_req.redirect_uri,
 		scope: &auth_req.scope,
+		links: &policy_links(client.as_ref()),
 		req_id: &params.oidc_req_id,
 		login_token: login_token.unwrap_or_default(),
 	};
@@ -164,9 +166,11 @@ impl Approval<'_> {
 	/// Every field is escaped with its braces encoded, the client-supplied ones
 	/// included, since a client names itself at registration and nothing there
 	/// constrains the text. No value can therefore carry a placeholder into a
-	/// later replacement; the token-bearing fields still go last.
+	/// later replacement; the token-bearing fields still go last. The links are
+	/// markup that `policy_links` escaped the same way.
 	fn render(&self) -> String {
 		APPROVAL_HTML
+			.replace("{links}", self.links)
 			.replace("{user}", &escape_template_value(self.user_id.as_str()))
 			.replace("{client}", &escape_template_value(self.client_name))
 			.replace("{redirect}", &escape_template_value(self.redirect_uri))
@@ -201,6 +205,7 @@ static APPROVAL_HTML: &str = const_format!(
 				<dt>Access</dt>
 				<dd><code>{{scope}}</code></dd>
 			</dl>
+			{{links}}
 			<form class="auth-form" method="POST" action="/_tuwunel/oidc/_complete">
 				<input type="hidden" name="oidc_req_id" value="{{req_id}}">
 				<input type="hidden" name="loginToken" value="{{token}}">
@@ -366,6 +371,7 @@ mod tests {
 			client_uri: "https://attacker.example/app",
 			redirect_uri: "https://attacker.example/callback",
 			scope: "urn:matrix:org.matrix.msc2967.client:api:*",
+			links: "",
 			req_id: "reqid",
 			login_token,
 		}

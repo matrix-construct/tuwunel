@@ -169,7 +169,7 @@ fn validate_client_metadata(body: &DcrRequest, require_client_uri: bool) -> Resu
 	Ok(())
 }
 
-fn parse_https(uri: &str) -> Option<Url> {
+pub(super) fn parse_https(uri: &str) -> Option<Url> {
 	let url = Url::parse(uri).ok()?;
 	let clean = url.scheme() == "https"
 		&& url.host().is_some()
