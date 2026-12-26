@@ -1541,7 +1541,12 @@ fn new_server(raw_config: &Figment) -> Result<Arc<Server>> {
 	// Concurrent database tests can exhaust the process's descriptor limit.
 	maximize_fd_limit()?;
 
-	let config = Config::new(raw_config)?;
+	// Uncapped, the worker pools of concurrent database tests stall each other.
+	let raw_config = raw_config
+		.clone()
+		.join(("database.pool.max_workers", 64));
+
+	let config = Config::new(&raw_config)?;
 	let runtime = Handle::current();
 	let logging = Logging {
 		subscriber: Arc::new(NoSubscriber::new()),
