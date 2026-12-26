@@ -907,9 +907,11 @@ async fn disabled(services: &Services, base: &str) -> Result {
 		assert_eq!(versions["unstable_features"].get(flag), None, "{flag}: {versions}");
 	}
 
-	for name in CAPABILITIES {
-		assert_eq!(capabilities["capabilities"].get(name), None, "{name}: {capabilities}");
-	}
+	// Trixnity schedules a delayed leave wherever it finds the unstable name.
+	let zeros = json!({ "max_delay_ms": 0, "max_scheduled": 0 });
+	let told = CAPABILITIES.map(|name| capabilities["capabilities"].get(name));
+
+	assert_eq!(told, [Some(&zeros), None], "{capabilities}");
 
 	let path = format!("rooms/{room}/send/m.room.message/off?org.matrix.msc4140.delay=1000");
 	let response = alice

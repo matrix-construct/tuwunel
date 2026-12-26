@@ -137,8 +137,9 @@ pub struct Event {
 /// The limits a client is told about and held to.
 ///
 /// Both come from the server configuration, and [`Service::limits`] reports
-/// none while either is zero.
-#[derive(Clone, Copy, Debug)]
+/// none while either is zero. The default, both zero, is how clients are told
+/// that delayed events are disabled.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Limits {
 	/// The longest delay a client may request, in milliseconds.
 	pub max_delay_ms: u64,

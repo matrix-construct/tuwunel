@@ -205,15 +205,15 @@ fn capabilities(
 		capabilities.account_moderation = AccountModerationCapability::new(true, true);
 	}
 
-	// MSC4140: absent while disabled; current clients skip a delayed leave
-	// without one of the two names.
-	let delayed_events = services
-		.delayed_events
-		.limits()
-		.map(|limits| delayed_events_capability(DelayedEventsCapability::default(), limits));
+	// MSC4140: current clients skip a delayed leave without one of the two names.
+	// While disabled the unstable one is absent, since Trixnity takes its presence
+	// for support whatever the limits.
+	let limits = services.delayed_events.limits();
+	let capability =
+		|limits| delayed_events_capability(DelayedEventsCapability::default(), limits);
 
-	capabilities.delayed_events = delayed_events;
-	capabilities.unstable_delayed_events = delayed_events;
+	capabilities.delayed_events = Some(capability(limits.unwrap_or_default()));
+	capabilities.unstable_delayed_events = limits.map(capability);
 
 	// MSC4174: absent while Web Push is off; the stable name waits for the merge.
 	capabilities.unstable_webpush = services
