@@ -201,8 +201,8 @@ async fn second_phase(
 
 	assert_eq!(loser_status, 401, "loser terms response: {loser_response}");
 	assert!(
-		completed(&loser_response, TERMS_STAGE),
-		"losing UIAA session must retain its terms stage: {loser_response}"
+		!completed(&loser_response, TERMS_STAGE),
+		"terms wait for the email stage: {loser_response}"
 	);
 	assert!(
 		!completed(&loser_response, EMAIL_STAGE),
@@ -244,7 +244,7 @@ async fn second_phase(
 		"verified email must bind to the claim owner"
 	);
 
-	assert_terms_first_registration(services, &client, &base).await?;
+	assert_terms_wait_for_email(services, &client, &base).await?;
 	assert_claim_boundary_failure(services, &client, &base).await?;
 
 	Ok(())
@@ -362,34 +362,44 @@ async fn invalid_proof_failure(
 	external_failure(status, &response)
 }
 
-async fn assert_terms_first_registration(
-	services: &Services,
-	client: &Client,
-	base: &str,
-) -> Result {
-	let username = "email_claim_terms_first";
-	let email = "terms-first@example.test";
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_terms_wait_for_email(services: &Services, client: &Client, base: &str) -> Result {
+	let username = "email_claim_terms_early";
+	let email = "terms-early@example.test";
 	let sid = seed_validated(services, CLIENT_SECRET, email, 1).await?;
 	let session = begin_registration(client, base, username).await?;
 	let terms_request = registration_body(username, Some(terms_auth(&session)));
 	let (terms_status, terms_response) = post_registration(client, base, &terms_request).await?;
 
-	assert_eq!(terms_status, 401, "terms-first response: {terms_response}");
-	assert!(
-		completed(&terms_response, TERMS_STAGE),
-		"terms-first flow must retain the terms stage: {terms_response}"
-	);
-	assert!(
-		!completed(&terms_response, EMAIL_STAGE),
-		"terms-first flow must still require email: {terms_response}"
-	);
+	let refused = external_failure(terms_status, &terms_response)?;
+
+	assert_eq!(terms_status, 401, "early terms: {terms_response}");
+	assert_eq!(refused.errcode, "M_FORBIDDEN", "early terms: {terms_response}");
+	assert!(!completed(&terms_response, TERMS_STAGE), "early terms: {terms_response}");
 
 	let email_request =
 		registration_body(username, Some(email_auth(&sid, CLIENT_SECRET, Some(&session))));
 
-	let (status, response) = post_registration(client, base, &email_request).await?;
+	assert_stage_completes(client, base, EMAIL_STAGE, &email_request).await?;
+
+	let (status, response) = post_registration(client, base, &terms_request).await?;
 
 	assert_registered_and_bound(services, username, email, status, &response).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_stage_completes(
+	client: &Client,
+	base: &str,
+	stage: &str,
+	request: &Value,
+) -> Result {
+	let (status, response) = post_registration(client, base, request).await?;
+
+	assert_eq!(status, 401, "{stage}: {response}");
+	assert!(completed(&response, stage), "{stage}: {response}");
+
+	Ok(())
 }
 
 async fn assert_claim_boundary_failure(
@@ -476,34 +486,18 @@ async fn token_terms_phase(services: &Services, client: Client, base: String) ->
 
 	let session = response_session(&initial_response)?;
 
-	let terms_request = registration_body(username, Some(terms_auth(&session)));
-	let (terms_status, terms_response) =
-		post_registration(&client, &base, &terms_request).await?;
-
-	assert_eq!(terms_status, 401, "token terms stage: {terms_response}");
-	assert!(
-		completed(&terms_response, TERMS_STAGE),
-		"token terms flow must retain the terms stage: {terms_response}"
-	);
-
 	let token_request = registration_body(username, Some(registration_token_auth(&session)));
-	let (token_status, token_response) =
-		post_registration(&client, &base, &token_request).await?;
-
-	assert_eq!(token_status, 401, "registration token stage: {token_response}");
-	assert!(
-		completed(&token_response, TERMS_STAGE),
-		"registration-token response must retain terms: {token_response}"
-	);
-	assert!(
-		completed(&token_response, REGISTRATION_TOKEN_STAGE),
-		"registration-token response must complete the token stage: {token_response}"
-	);
-
 	let email_request =
 		registration_body(username, Some(email_auth(&sid, CLIENT_SECRET, Some(&session))));
 
-	let (status, response) = post_registration(&client, &base, &email_request).await?;
+	for (stage, request) in
+		[(REGISTRATION_TOKEN_STAGE, &token_request), (EMAIL_STAGE, &email_request)]
+	{
+		assert_stage_completes(&client, &base, stage, request).await?;
+	}
+
+	let terms_request = registration_body(username, Some(terms_auth(&session)));
+	let (status, response) = post_registration(&client, &base, &terms_request).await?;
 
 	assert_registered_and_bound(services, username, email, status, &response).await
 }

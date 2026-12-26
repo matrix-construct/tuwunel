@@ -31,7 +31,7 @@ async fn exercise(services: &Services) -> Result {
 		.await?;
 
 	let info = UiaaInfo {
-		flows: vec![AuthFlow::new(vec![AuthType::Sso])],
+		flows: vec![AuthFlow::new(vec![AuthType::Password])],
 		..Default::default()
 	};
 

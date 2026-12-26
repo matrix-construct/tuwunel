@@ -1,28 +1,49 @@
 use std::{
 	any::TypeId,
 	net::{IpAddr, Ipv4Addr},
-	ops::ControlFlow,
+	pin::Pin,
 	thread::scope,
+	time::Duration,
 };
 
+use futures::pin_mut;
 use ruma::{
 	CanonicalJsonValue,
 	api::client::{
 		device::delete_devices::v3::Request as DeleteRequest,
 		keys::upload_signing_keys::v3::Request as SigningRequest,
-		uiaa::{MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier},
+		uiaa::{
+			AuthData, AuthFlow, AuthType, MatrixUserIdentifier, Password, UiaaInfo,
+			UserIdentifier,
+		},
 	},
-	device_id, user_id,
+	device_id,
+	thirdparty::Medium,
+	user_id,
 };
-use serde_json::json;
-use tuwunel_core::{Result, config::Figment, utils::hash::verify_password};
+use serde_json::{Value, from_value, json};
+use tokio::time::timeout;
+use tuwunel_core::{Err, Result, config::Figment, utils::hash::verify_password};
 
-use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service};
-use crate::test_utils::{SYNAPSE_TEMP123, fixture, imported_user};
+use self::AuthType::{EmailIdentity, RegistrationToken, Terms};
+use super::{MAX_REQUEST_BYTES, MAX_REQUESTS, Service, SessionKey};
+use crate::{
+	Services,
+	registration_tokens::{TokenExpires, TokenInfo},
+	test_utils::{SYNAPSE_TEMP123, fixture, imported_user},
+};
 
 const DELETE: TypeId = TypeId::of::<DeleteRequest>();
 const SIGNING: TypeId = TypeId::of::<SigningRequest>();
 const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const SECRET: &str = "uiaa-order-client-secret";
+const TOKEN: &str = "uiaa-order-token";
+const OUT_OF_ORDER: &str = "Complete the stages of a flow in order.";
+
+/// Whether the request may go on, the stages completed, and the refusal.
+///
+/// A refusal is its `errcode` and its `error`, as the client reads them.
+type Answer = (bool, Vec<AuthType>, Option<(String, String)>);
 
 #[tokio::test]
 async fn request_body_matches_opening_operation() -> Result {
@@ -106,20 +127,260 @@ async fn password_reentry_upgrades_an_imported_bcrypt_hash() -> Result {
 
 		services
 			.uiaa
-			.verify_password(user_id, &mut UiaaInfo::default(), &password, CLIENT)
+			.verify_password(user_id, &password, CLIENT)
 			.await
 	};
 
 	imported_user(services, user_id, SYNAPSE_TEMP123).await?;
 
-	assert_eq!(reenter("temp321").await?, ControlFlow::Break(false));
+	assert!(!reenter("temp321").await?);
 	assert_eq!(services.users.password_hash(user_id).await?, SYNAPSE_TEMP123);
-	assert_eq!(reenter("temp123").await?, ControlFlow::Continue(()));
+	assert!(reenter("temp123").await?);
 
 	let upgraded = services.users.password_hash(user_id).await?;
 
 	assert!(upgraded.starts_with("$argon2id$"), "{upgraded}");
 	verify_password("temp123", &upgraded)
+}
+
+/// A stage counts in its flow's turn alone, and once.
+///
+/// One sent early is refused before anything about it is checked, so it spends
+/// no use of a token and tests no password. One sent again changes nothing. A
+/// session that has a later stage already, as older versions recorded it, goes on
+/// with the ones before it.
+#[tokio::test]
+async fn stages_are_taken_in_order_and_once() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let expires = TokenExpires { max_uses: Some(8), max_age: None };
+
+	services
+		.registration_tokens
+		.create_token(Some(TOKEN), None, expires)
+		.await?;
+
+	let early = || Some(("M_FORBIDDEN".to_owned(), OUT_OF_ORDER.to_owned()));
+	let sid = validated(services, "order@example.test").await?;
+	let email = proof(&sid);
+	let token = json!({"type": "m.login.registration_token", "token": TOKEN});
+	let terms = json!({"type": "m.login.terms"});
+	let whole = [RegistrationToken, EmailIdentity, Terms];
+
+	open(services, "whole", &[&whole], &[]);
+	assert_eq!(send(services, "whole", &terms).await?, (false, vec![], early()));
+	assert_eq!(send(services, "whole", &email).await?, (false, vec![], early()));
+
+	for _ in 0..2 {
+		let answer = send(services, "whole", &token).await?;
+
+		assert_eq!(answer, (false, vec![RegistrationToken], None));
+		assert_eq!(uses(services).await?, 1, "one stage spends one use");
+	}
+
+	assert_eq!(
+		send(services, "whole", &terms).await?,
+		(false, vec![RegistrationToken], early())
+	);
+
+	assert_eq!(
+		send(services, "whole", &email).await?,
+		(false, vec![RegistrationToken, EmailIdentity], None)
+	);
+
+	assert_eq!(send(services, "whole", &terms).await?, (true, whole.to_vec(), None));
+
+	// Either flow may go on from the stage they share, and neither before it.
+	open(services, "forked", &[&[Terms, EmailIdentity], &[Terms, RegistrationToken]], &[]);
+	assert_eq!(send(services, "forked", &token).await?, (false, vec![], early()));
+	assert_eq!(uses(services).await?, 1, "a token sent early is not spent");
+	assert_eq!(send(services, "forked", &terms).await?, (false, vec![Terms], None));
+	assert_eq!(
+		send(services, "forked", &token).await?,
+		(true, vec![Terms, RegistrationToken], None)
+	);
+
+	open(services, "recorded", &[&whole], &[Terms]);
+	assert_eq!(
+		send(services, "recorded", &token).await?,
+		(false, vec![Terms, RegistrationToken], None)
+	);
+
+	assert_eq!(
+		send(services, "recorded", &email).await?,
+		(true, vec![Terms, RegistrationToken, EmailIdentity], None)
+	);
+
+	password_not_offered(services).await
+}
+
+/// Requests for one session wait for each other, so no two perform a stage at
+/// once.
+///
+/// Another session goes on meanwhile.
+#[tokio::test]
+async fn one_session_is_changed_by_one_request_at_a_time() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let dummy = json!({"type": "m.login.dummy"});
+
+	open(services, "held", &[&[AuthType::Dummy]], &[]);
+	open(services, "free", &[&[AuthType::Dummy]], &[]);
+
+	let held = services
+		.uiaa
+		.session_mutex
+		.lock(&SessionKey::from("held"))
+		.await;
+
+	let waiting = send(services, "held", &dummy);
+
+	pin_mut!(waiting);
+	assert_pending(waiting.as_mut()).await;
+
+	assert!(send(services, "free", &dummy).await?.0);
+	drop(held);
+	assert!(waiting.await?.0);
+
+	Ok(())
+}
+
+async fn assert_pending<Fut>(waiting: Pin<&mut Fut>)
+where
+	Fut: Future,
+{
+	let waited = timeout(Duration::from_millis(100), waiting).await;
+
+	assert!(waited.is_err(), "the session is held by another request");
+}
+
+/// A password sent where none is offered is not checked.
+///
+/// Every guess gets the one answer, however many were made before it.
+async fn password_not_offered(services: &Services) -> Result {
+	let user = user_id!("@alice:localhost");
+	let password = json!({
+		"type": "m.login.password",
+		"identifier": {"type": "m.id.user", "user": "alice"},
+		"password": "wrong-password",
+	});
+
+	services
+		.users
+		.create(user, Some("a-password"), None)
+		.await?;
+
+	open(services, "terms", &[&[Terms]], &[]);
+
+	for _ in 0..20 {
+		let (worked, completed, refusal) = send(services, "terms", &password).await?;
+
+		assert!(!worked);
+		assert_eq!(completed, []);
+		assert_eq!(refusal, Some(("M_FORBIDDEN".to_owned(), OUT_OF_ORDER.to_owned())));
+	}
+
+	Ok(())
+}
+
+fn open(services: &Services, session: &str, flows: &[&[AuthType]], completed: &[AuthType]) {
+	let flows = flows
+		.iter()
+		.map(|stages| AuthFlow::new(stages.to_vec()))
+		.collect();
+
+	let info = UiaaInfo {
+		flows,
+		completed: completed.to_vec(),
+		session: Some(session.to_owned()),
+		..Default::default()
+	};
+
+	services.uiaa.update_uiaa_session(
+		user_id!("@alice:localhost"),
+		device_id!("ALICEDEVICE"),
+		session,
+		Some(&info),
+	);
+}
+
+async fn send(services: &Services, session: &str, auth: &Value) -> Result<Answer> {
+	let auth = auth_data(session, auth)?;
+	let info = UiaaInfo::default();
+
+	services
+		.uiaa
+		.try_auth(
+			user_id!("@alice:localhost"),
+			device_id!("ALICEDEVICE"),
+			&auth,
+			&info,
+			Some(CLIENT),
+		)
+		.await
+		.map(readable)
+}
+
+fn auth_data(session: &str, auth: &Value) -> Result<AuthData> {
+	let auth = with_session(auth.clone(), session);
+
+	from_value(auth).map_err(Into::into)
+}
+
+fn with_session(mut auth: Value, session: &str) -> Value {
+	auth["session"] = session.into();
+	auth
+}
+
+fn readable((worked, info): (bool, UiaaInfo)) -> Answer {
+	let refusal = info
+		.auth_error
+		.map(|error| (error.kind.errcode().to_string(), error.message));
+
+	(worked, info.completed, refusal)
+}
+
+fn proof(sid: &str) -> Value {
+	json!({
+		"type": "m.login.email.identity",
+		"threepid_creds": {"sid": sid, "client_secret": SECRET},
+	})
+}
+
+async fn uses(services: &Services) -> Result<u64> {
+	match services
+		.registration_tokens
+		.get_token_info(TOKEN)
+		.await?
+	{
+		| TokenInfo::Database(info) => Ok(info.uses),
+		| TokenInfo::Config => Err!("the token is not a configured one"),
+	}
+}
+
+async fn validated(services: &Services, address: &str) -> Result<String> {
+	let pending = services
+		.threepid
+		.create_or_reuse_pending(SECRET, Medium::Email, address, 1, Duration::from_mins(10))
+		.await?;
+
+	let token = pending
+		.token_to_send
+		.as_deref()
+		.expect("a new proof has a token");
+
+	services
+		.threepid
+		.validate_pending_token(&pending.sid, SECRET, token)
+		.await?;
+
+	Ok(pending.sid)
 }
 
 fn byte_boundaries(uiaa: &Service) {

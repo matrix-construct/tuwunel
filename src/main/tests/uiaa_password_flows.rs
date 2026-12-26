@@ -11,6 +11,7 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	oauth::{Session, UserInfo},
+	registration_tokens::{TokenExpires, TokenInfo},
 	users::{NewDevice, PASSWORD_SENTINEL},
 };
 
@@ -215,6 +216,7 @@ async fn exercise(services: &Services, base: &str, ldap_enabled: bool) -> Result
 	}
 
 	exercise_retention(services, base).await?;
+	registration_stages_stay_there(services, base).await?;
 
 	exercise_signing(services, base).await
 }
@@ -360,6 +362,76 @@ async fn exercise_retention(services: &Services, base: &str) -> Result {
 				.is_none()
 		);
 	}
+
+	Ok(())
+}
+
+/// A signed-in user's request takes no stage of a registration.
+///
+/// The refusal records nothing and spends no use of the token, whether or not the
+/// client sends the session it was given.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn registration_stages_stay_there(services: &Services, base: &str) -> Result {
+	let user_id = UserId::parse_with_server_name("stages", services.globals.server_name())?;
+	let access_token = "uiaa-registration-stages-test-access-token";
+	let expires = TokenExpires { max_uses: Some(8), max_age: None };
+	let (token, _) = services
+		.registration_tokens
+		.create_token(None, None, expires)
+		.await?;
+
+	services
+		.users
+		.create(&user_id, Some("stages-password"), None)
+		.await?;
+
+	let new_device = NewDevice {
+		access_token: Some(access_token),
+		..Default::default()
+	};
+
+	services
+		.users
+		.create_device(&user_id, new_device)
+		.await?;
+
+	let deactivate = async |body: &Value| {
+		services
+			.client
+			.clients
+			.default
+			.post(format!("{base}/_matrix/client/v3/account/deactivate"))
+			.bearer_auth(access_token)
+			.json(body)
+			.send()
+			.await
+	};
+
+	let challenge: Value = deactivate(&json!({})).await?.json().await?;
+	let session = &challenge["session"];
+
+	for auth in [
+		json!({"type": "m.login.registration_token", "token": token}),
+		json!({"type": "m.login.registration_token", "token": token, "session": session}),
+		json!({"type": "m.login.terms", "session": session}),
+		json!({"type": "m.login.dummy", "session": session}),
+	] {
+		let response = deactivate(&json!({"auth": auth})).await?;
+		let status = response.status();
+		let answer: Value = response.json().await?;
+
+		assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth}: {answer}");
+		assert_eq!(answer["errcode"], "M_FORBIDDEN", "{auth}: {answer}");
+		assert_eq!(answer["completed"], Value::Null, "{auth}: {answer}");
+	}
+
+	let info = services
+		.registration_tokens
+		.get_token_info(&token)
+		.await?;
+
+	assert!(matches!(info, TokenInfo::Database(info) if info.uses == 0));
+	assert!(services.users.is_active_local(&user_id).await);
 
 	Ok(())
 }

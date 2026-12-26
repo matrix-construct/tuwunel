@@ -1,7 +1,6 @@
 use std::{
 	any::TypeId,
 	net::IpAddr,
-	ops::ControlFlow,
 	sync::{Arc, Mutex},
 };
 
@@ -18,8 +17,9 @@ use ruma::{
 	},
 };
 use tuwunel_core::{
-	Err, Result, err, error, extract, implement,
-	utils::{self, BoolExt, OptionExt, json::serialized_len, string::EMPTY},
+	Err, Result, err, extract, implement,
+	smallstr::SmallString,
+	utils::{BoolExt, MutexMap, OptionExt, json::serialized_len, random_string, string::EMPTY},
 };
 use tuwunel_database::{Deserialized, Json, Map};
 
@@ -27,6 +27,9 @@ use crate::users::is_password_hash;
 
 pub struct Service {
 	userdevicesessionid_uiaarequest: Mutex<Requests>,
+
+	/// Held by a session's ID from the reading of its stages to their storing.
+	session_mutex: MutexMap<SessionKey, ()>,
 	db: Data,
 	services: Arc<crate::services::OnceServices>,
 }
@@ -42,6 +45,11 @@ struct Data {
 type Requests = LruCache<RequestKey, (TypeId, CanonicalJsonValue)>;
 type RequestKey = (OwnedUserId, OwnedDeviceId, String);
 
+type SessionKey = SmallString<[u8; SESSION_ID_LENGTH]>;
+
+/// Why a stage was not performed, as the session's `errcode` and `error`.
+type Refusal = (ErrorKind, &'static str);
+
 pub const SESSION_ID_LENGTH: usize = 32;
 
 /// Maximum number of retained UIAA request bodies.
@@ -55,6 +63,18 @@ const MAX_REQUESTS: usize = 1024;
 /// are not retained, so the client must resend the request fields.
 const MAX_REQUEST_BYTES: usize = 4_096;
 
+const OUT_OF_ORDER: Refusal = (ErrorKind::Forbidden, "Complete the stages of a flow in order.");
+
+const INVALID_PASSWORD: Refusal = (ErrorKind::Forbidden, "Invalid username or password.");
+
+const INVALID_TOKEN: Refusal = (ErrorKind::Forbidden, "Invalid registration token.");
+
+const UNAPPROVED_RESET: Refusal =
+	(ErrorKind::Forbidden, "OAuth cross-signing reset not approved for this session.");
+
+const UNVALIDATED_EMAIL: Refusal =
+	(ErrorKind::Forbidden, "Email address has not been validated.");
+
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +82,21 @@ mod tests;
 enum EmailIdentityMode {
 	Validate,
 	Claim,
+}
+
+/// What a request did to its session.
+///
+/// A refusal leaves the stored session as it was, and the other two are stored.
+#[derive(Clone, Copy)]
+enum Step {
+	/// The stage was performed and recorded.
+	Performed,
+
+	/// No stage was named, or one that is completed or performed elsewhere.
+	Unchanged,
+
+	/// The stage was refused.
+	Refused,
 }
 
 struct Request<'a> {
@@ -77,6 +112,7 @@ impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		Ok(Arc::new(Self {
 			userdevicesessionid_uiaarequest: Requests::new(MAX_REQUESTS).into(),
+			session_mutex: MutexMap::new(),
 			db: Data {
 				userdevicesessionid_uiaainfo: args.db["userdevicesessionid_uiaainfo"].clone(),
 			},
@@ -163,130 +199,39 @@ async fn try_auth_inner(&self, request: Request<'_>) -> Result<(bool, UiaaInfo)>
 		user_id,
 		device_id,
 		auth,
-		uiaainfo,
 		email_identity_mode,
-		client_ip,
+		..
 	} = request;
 
-	let mut uiaainfo = if let Some(session) = auth.session() {
-		self.get_uiaa_session(user_id, device_id, session)
-			.await?
-	} else {
-		uiaainfo.clone()
-	};
+	// Two copies of one request must not both perform its stage.
+	let _session_lock = auth
+		.session()
+		.map(SessionKey::from)
+		.map_async(async |session| self.session_mutex.lock(&session).await)
+		.await;
 
-	if uiaainfo.session.is_none() {
-		uiaainfo.session = Some(utils::random_string(SESSION_ID_LENGTH));
-	}
+	let uiaainfo = self.load_session(&request).await?;
+	let (step, uiaainfo) = self.perform_stage(&request, uiaainfo).await?;
 
-	// `m.oauth` counts for the key upload alone, and an approved one never gets here.
-	uiaainfo
-		.completed
-		.retain(|stage| *stage != AuthType::OAuth);
-
-	match auth {
-		// Find out what the user completed
-		| AuthData::Password(password) => {
-			let client_ip = client_ip
-				.ok_or_else(|| err!("Missing client address for password authentication."))?;
-
-			if let ControlFlow::Break(authed) = self
-				.verify_password(user_id, &mut uiaainfo, password, client_ip)
-				.await?
-			{
-				return Ok((authed, uiaainfo));
-			}
-		},
-		| AuthData::RegistrationToken(t) => {
-			let token = t.token.trim();
-			if self
-				.services
-				.registration_tokens
-				.try_consume(token)
-				.await
-				.is_ok()
-			{
-				uiaainfo
-					.completed
-					.push(AuthType::RegistrationToken);
-			} else {
-				uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-					kind: ErrorKind::forbidden(),
-					message: "Invalid registration token.".to_owned(),
-				}));
-
-				return Ok((false, uiaainfo));
-			}
-		},
-		| AuthData::FallbackAcknowledgement(_session) => {
-			// A fallback acknowledgement is a session re-poll. The fallback
-			// web handler (e.g. the SSO callback) is what records completion.
-		},
-		| AuthData::OAuth(_) => {
-			uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-				kind: ErrorKind::forbidden(),
-				message: "OAuth cross-signing reset not approved for this session.".to_owned(),
-			}));
-
-			return Ok((false, uiaainfo));
-		},
-		| AuthData::Dummy(_) => {
-			uiaainfo.completed.push(AuthType::Dummy);
-		},
-		| AuthData::Terms(_) => {
-			// MSC1692: an empty auth dict accepts every presented policy.
-			uiaainfo.completed.push(AuthType::Terms);
-		},
-		| AuthData::EmailIdentity(EmailIdentity { thirdparty_id_creds, .. }) => {
-			// A stray id_server is tolerated and id_access_token is never required.
-			let validated = self
-				.authenticate_email_identity(
-					user_id,
-					device_id,
-					&uiaainfo,
-					thirdparty_id_creds,
-					email_identity_mode,
-				)
-				.await?;
-
-			if !validated {
-				uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-					kind: ErrorKind::forbidden(),
-					message: "Email address has not been validated.".to_owned(),
-				}));
-
-				return Ok((false, uiaainfo));
-			}
-
-			uiaainfo.completed.push(AuthType::EmailIdentity);
-		},
-		| auth => error!("AuthData type not supported: {auth:?}"),
-	}
-
-	// Check if a flow now succeeds
-	let mut completed = false;
-	'flows: for flow in &mut uiaainfo.flows {
-		for stage in &flow.stages {
-			if !uiaainfo.completed.contains(stage) {
-				continue 'flows;
-			}
-		}
-		// We didn't break, so this flow succeeded!
-		completed = true;
+	if matches!(step, Step::Refused) {
+		return Ok((false, uiaainfo));
 	}
 
 	let session = uiaainfo
 		.session
-		.as_ref()
+		.as_deref()
 		.expect("session is always set");
 
-	if matches!(email_identity_mode, EmailIdentityMode::Claim)
-		&& !matches!(auth, AuthData::EmailIdentity(_))
+	let claimed = matches!(email_identity_mode, EmailIdentityMode::Claim)
 		&& uiaainfo
 			.completed
-			.contains(&AuthType::EmailIdentity)
-	{
-		let claim = (user_id.to_owned(), device_id.to_owned(), session.as_str().into());
+			.contains(&AuthType::EmailIdentity);
+
+	let just_claimed =
+		matches!(auth, AuthData::EmailIdentity(_)) && matches!(step, Step::Performed);
+
+	if claimed && !just_claimed {
+		let claim = (user_id.to_owned(), device_id.to_owned(), session.into());
 
 		if !self
 			.services
@@ -294,48 +239,164 @@ async fn try_auth_inner(&self, request: Request<'_>) -> Result<(bool, UiaaInfo)>
 			.refresh_claim(&claim)
 			.await?
 		{
-			uiaainfo
-				.completed
-				.retain(|stage| stage != &AuthType::EmailIdentity);
+			let uiaainfo = without_stage(uiaainfo, &AuthType::EmailIdentity);
 
-			uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-				kind: ErrorKind::forbidden(),
-				message: "Email address has not been validated.".to_owned(),
-			}));
+			// Stored without the refusal, which answers this request alone.
+			self.update_uiaa_session(user_id, device_id, &claim.2, Some(&uiaainfo));
 
-			self.update_uiaa_session(user_id, device_id, session, Some(&uiaainfo));
-
-			return Ok((false, uiaainfo));
+			return Ok((false, refused(uiaainfo, UNVALIDATED_EMAIL)));
 		}
 	}
 
-	if !completed {
-		self.update_uiaa_session(user_id, device_id, session, Some(&uiaainfo));
-
-		return Ok((false, uiaainfo));
-	}
+	let completed = uiaainfo.flows.iter().any(|flow| {
+		flow.stages
+			.iter()
+			.all(|stage| uiaainfo.completed.contains(stage))
+	});
 
 	// Retain the session until registration spends its email claim.
-	let retain_session = matches!(email_identity_mode, EmailIdentityMode::Claim)
-		&& uiaainfo
-			.completed
-			.contains(&AuthType::EmailIdentity);
+	let retain = !completed || claimed;
+	let retained = retain.then_some(&uiaainfo);
 
-	self.update_uiaa_session(user_id, device_id, session, retain_session.then_some(&uiaainfo));
+	self.update_uiaa_session(user_id, device_id, session, retained);
 
-	Ok((true, uiaainfo))
+	Ok((completed, uiaainfo))
+}
+
+/// Loads the session a request names, or starts one from the endpoint's flows.
+///
+/// A session it starts is stored only once a stage of it is performed.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn load_session(
+	&self,
+	&Request { user_id, device_id, auth, uiaainfo, .. }: &Request<'_>,
+) -> Result<UiaaInfo> {
+	let uiaainfo = match auth.session() {
+		| None => uiaainfo.clone(),
+		| Some(session) =>
+			self.get_uiaa_session(user_id, device_id, session)
+				.await?,
+	};
+
+	// `m.oauth` counts for the key upload alone, and an approved one never gets here.
+	let uiaainfo = without_stage(uiaainfo, &AuthType::OAuth);
+	let session = uiaainfo
+		.session
+		.unwrap_or_else(|| random_string(SESSION_ID_LENGTH));
+
+	// Older versions stored the refusal of a lost email proof with the session.
+	Ok(UiaaInfo {
+		session: Some(session),
+		auth_error: None,
+		..uiaainfo
+	})
+}
+
+/// Performs the stage a request names, when a flow asks for it next.
+///
+/// A stage sent early is refused before anything about it is checked, so it
+/// spends no token and tests no password. One already completed is not performed
+/// again. A refusal comes with the session's stages as they were.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn perform_stage(
+	&self,
+	request: &Request<'_>,
+	uiaainfo: UiaaInfo,
+) -> Result<(Step, UiaaInfo)> {
+	let Request { user_id, auth, client_ip, .. } = *request;
+
+	// Naming no stage asks how far the session is; the web handlers record theirs.
+	let Some(stage) = auth
+		.auth_type()
+		.filter(|stage| !uiaainfo.completed.contains(stage))
+	else {
+		return Ok((Step::Unchanged, uiaainfo));
+	};
+
+	if !is_next(&uiaainfo, &stage) {
+		return Ok((Step::Refused, refused(uiaainfo, OUT_OF_ORDER)));
+	}
+
+	let refusal = match auth {
+		// MSC1692: an empty auth dict accepts every presented policy.
+		| AuthData::Dummy(_) | AuthData::Terms(_) => None,
+
+		| AuthData::OAuth(_) => Some(UNAPPROVED_RESET),
+		| AuthData::RegistrationToken(t) => self
+			.services
+			.registration_tokens
+			.try_consume(t.token.trim())
+			.await
+			.is_err()
+			.then_some(INVALID_TOKEN),
+
+		// A stray id_server is tolerated and id_access_token is never required.
+		| AuthData::EmailIdentity(EmailIdentity { thirdparty_id_creds, .. }) => self
+			.authenticate_email_identity(request, &uiaainfo, thirdparty_id_creds)
+			.await?
+			.is_false()
+			.then_some(UNVALIDATED_EMAIL),
+
+		| AuthData::Password(password) => {
+			let client_ip = client_ip
+				.ok_or_else(|| err!("Missing client address for password authentication."))?;
+
+			self.verify_password(user_id, password, client_ip)
+				.await?
+				.is_false()
+				.then_some(INVALID_PASSWORD)
+		},
+
+		// Performed elsewhere, as single sign-on is.
+		| _ => return Ok((Step::Unchanged, uiaainfo)),
+	};
+
+	Ok(match refusal {
+		| None => (Step::Performed, with_stage(uiaainfo, stage)),
+		| Some(refusal) => (Step::Refused, refused(uiaainfo, refusal)),
+	})
+}
+
+fn is_next(uiaainfo: &UiaaInfo, stage: &AuthType) -> bool {
+	uiaainfo.flows.iter().any(|flow| {
+		flow.stages
+			.iter()
+			.find(|stage| !uiaainfo.completed.contains(stage))
+			.is_some_and(|next| next == stage)
+	})
+}
+
+fn with_stage(mut uiaainfo: UiaaInfo, stage: AuthType) -> UiaaInfo {
+	uiaainfo.completed.push(stage);
+	uiaainfo
+}
+
+fn without_stage(mut uiaainfo: UiaaInfo, stage: &AuthType) -> UiaaInfo {
+	uiaainfo.completed.retain(|other| other != stage);
+	uiaainfo
+}
+
+fn refused(uiaainfo: UiaaInfo, (kind, message): Refusal) -> UiaaInfo {
+	let error = StandardErrorBody { kind, message: message.to_owned() };
+
+	UiaaInfo {
+		auth_error: Some(error.into()),
+		..uiaainfo
+	}
 }
 
 #[implement(Service)]
 async fn authenticate_email_identity(
 	&self,
-	user_id: &UserId,
-	device_id: &DeviceId,
+	&Request {
+		user_id, device_id, email_identity_mode, ..
+	}: &Request<'_>,
 	uiaainfo: &UiaaInfo,
 	creds: &ThirdpartyIdCredentials,
-	mode: EmailIdentityMode,
 ) -> Result<bool> {
-	match mode {
+	match email_identity_mode {
 		| EmailIdentityMode::Validate => Ok(self
 			.services
 			.threepid
@@ -357,14 +418,17 @@ async fn authenticate_email_identity(
 	}
 }
 
+/// Whether the password is that of `user_id`, the user the access token names.
+///
+/// Another user's name is refused before an attempt is counted.
 #[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
 async fn verify_password(
 	&self,
 	user_id: &UserId,
-	uiaainfo: &mut UiaaInfo,
 	password: &Password,
 	client_ip: IpAddr,
-) -> Result<ControlFlow<bool>> {
+) -> Result<bool> {
 	let Password { identifier, password, user, .. } = password;
 
 	let username = extract!(identifier, x in Some(UserIdentifier::Matrix(ruma::api::client::uiaa::MatrixUserIdentifier { user: x, .. })))
@@ -437,18 +501,7 @@ async fn verify_password(
 			.refund_login_attempt(reservation)?;
 	}
 
-	if verified != Some(true) {
-		uiaainfo.auth_error = Some(Box::new(StandardErrorBody {
-			kind: ErrorKind::forbidden(),
-			message: "Invalid username or password.".to_owned(),
-		}));
-
-		return Ok(ControlFlow::Break(false));
-	}
-
-	uiaainfo.completed.push(AuthType::Password);
-
-	Ok(ControlFlow::Continue(()))
+	Ok(verified == Some(true))
 }
 
 #[implement(Service)]
