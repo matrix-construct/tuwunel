@@ -220,7 +220,7 @@ fn sign_in_url(
 	let base = issuer.trim_end_matches('/');
 
 	if let Some(idp_id) = request.idp_id.as_deref() {
-		return authorization_sso_url(base, idp_id, req_id);
+		return authorization_sso_url(base, idp_id, req_id, create);
 	}
 
 	let view = if create { "register" } else { "login" };
