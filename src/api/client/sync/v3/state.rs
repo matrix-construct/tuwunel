@@ -20,8 +20,8 @@ use tuwunel_core::{
 	is_equal_to, is_false, ref_at,
 	result::FlatOk,
 	utils::{
-		BoolExt, FutureBoolExt, IterStream, ReadyExt, TryFutureExtExt,
-		future::{OptionStream, ReadyBoolExt},
+		BoolExt, IterStream, ReadyExt, TryFutureExtExt,
+		future::OptionStream,
 		option::OptionExt,
 		result::NotFound,
 		stream::{BroadbandExt, TryBroadbandExt, TryReadyExt},
@@ -509,11 +509,13 @@ async fn filter_hero<Pdu: Event>(
 	let is_hero = services
 		.state_cache
 		.is_joined(user_id, room_id)
-		.is_false()
-		.and(services.state_cache.is_invited(user_id, room_id))
-		.is_false();
+		.await
+		|| services
+			.state_cache
+			.is_invited(user_id, room_id)
+			.await;
 
-	is_hero.await.then(|| user_id.to_owned())
+	is_hero.then(|| user_id.to_owned())
 }
 
 pub(super) async fn typings_event_for_user(
