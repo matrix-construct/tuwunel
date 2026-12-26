@@ -7,6 +7,7 @@ use tuwunel_core::{Error, Result, config::Figment};
 use self::stand_in::{Reply, claim, lookup};
 use crate::test_utils::loaded_fixture;
 
+mod servers;
 mod stand_in;
 
 const AT_ONCE: Reply = Reply::Map(Duration::ZERO);

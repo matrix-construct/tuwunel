@@ -14,6 +14,7 @@ use ruma::{
 	},
 	events::StateEventType,
 };
+use tokio::time::timeout;
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
 	result::NotFound,
@@ -27,6 +28,12 @@ use crate::appservice::RegistrationInfo;
 
 /// How long a remote alias's server has to be found and to answer.
 const QUERY_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long an appservice has to make a room for another server's lookup.
+///
+/// Some servers give up on their lookup after ten seconds, and a late answer
+/// counts to them as a failure of this server.
+const SERVER_LIMIT: Duration = Duration::from_secs(8);
 
 /// An alias held free for one creation until the guard drops.
 ///
@@ -476,6 +483,31 @@ impl Service {
 		}
 
 		Ok(())
+	}
+}
+
+/// Resolves a local alias for another server that looks it up.
+///
+/// The appservices that claim the alias have eight seconds in all to make a
+/// room for it. A failed lookup is a `404`, since the asking server would count
+/// a gateway error against this one. An alias of a third server is a `404` too,
+/// without a lookup.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "debug")]
+pub async fn resolve_for_server(&self, alias: &RoomAliasId) -> Result<OwnedRoomId> {
+	self.lookup_for_server(alias)
+		.await
+		.map_err(|_| err!(Request(NotFound("Room alias not found."))))
+}
+
+#[implement(Service)]
+async fn lookup_for_server(&self, alias: &RoomAliasId) -> Result<OwnedRoomId> {
+	self.check_alias_local(alias)?;
+
+	match timeout(SERVER_LIMIT, self.resolve_alias(alias)).await {
+		| Ok(resolved) => resolved.map(|(room_id, _)| room_id),
+		// The appservice may have made the room without an answer.
+		| Err(_) => self.resolve_local_alias(alias).await,
 	}
 }
 

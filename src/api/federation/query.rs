@@ -13,15 +13,16 @@ use crate::RumaInline;
 /// # `GET /_matrix/federation/v1/query/directory`
 ///
 /// Resolve a room alias to a room id.
+///
+/// An appservice that claims the alias is asked when no room has it yet.
 pub(crate) async fn get_room_information_route(
 	State(services): State<crate::State>,
 	body: RumaInline<get_room_information::v1::Request>,
 ) -> Result<get_room_information::v1::Response> {
 	let room_id = services
 		.alias
-		.resolve_local_alias(&body.room_alias)
-		.await
-		.map_err(|_| err!(Request(NotFound("Room alias not found."))))?;
+		.resolve_for_server(&body.room_alias)
+		.await?;
 
 	let mut servers: Vec<OwnedServerName> = services
 		.state_cache

@@ -82,18 +82,44 @@ pub(super) struct Lookup {
 	elapsed: Duration,
 }
 
+#[derive(Clone, Copy)]
+enum Asker {
+	Client,
+	Server,
+}
+
 const BRIDGED: &str = "!bridged:localhost";
 
-/// Looks up a new alias that one stand-in bridge per script claims.
-///
-/// The bridges are asked in the scripts' order, and one whose script is empty
-/// is stopped. When the lookup ends, the bridges drop all unfinished work. The
-/// time runs from the lookup's start, after every bridge is registered.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn lookup(
 	services: &Services,
 	name: &str,
 	scripts: &[&[Reply]],
+) -> Result<Lookup> {
+	look_up(services, name, scripts, Asker::Client).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn server_lookup(
+	services: &Services,
+	name: &str,
+	scripts: &[&[Reply]],
+) -> Result<Lookup> {
+	look_up(services, name, scripts, Asker::Server).await
+}
+
+/// Looks up a new alias that one stand-in bridge per script claims.
+///
+/// The bridges are asked in the scripts' order, and one whose script is empty
+/// is stopped. When the lookup ends, the bridges drop all unfinished work. The
+/// time runs from the lookup's start, after every bridge is registered. A client
+/// and another server each have a lookup of their own.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn look_up(
+	services: &Services,
+	name: &str,
+	scripts: &[&[Reply]],
+	asker: Asker,
 ) -> Result<Lookup> {
 	let alias = &RoomAliasId::parse(format!("#{name}:localhost"))?;
 	let bridges = scripts
@@ -103,11 +129,21 @@ pub(super) async fn lookup(
 
 	let bridges = try_join_all(bridges).await?;
 	let started = Instant::now();
-	let resolving = services.alias.resolve_alias(alias);
+	let resolving = async {
+		match asker {
+			| Asker::Server => services.alias.resolve_for_server(alias).await,
+			| Asker::Client => services
+				.alias
+				.resolve_alias(alias)
+				.await
+				.map(|(room, _)| room),
+		}
+	};
+
 	let serving = try_join_all(bridges.iter().map(Bridge::serve));
 
-	let outcome = match select(resolving, pin!(serving)).await {
-		| Either::Left((outcome, _)) => outcome.map(|(room, _)| room),
+	let outcome = match select(pin!(resolving), pin!(serving)).await {
+		| Either::Left((outcome, _)) => outcome,
 		| Either::Right((served, _)) => return Err(served.expect_err("bridges never end")),
 	};
 
