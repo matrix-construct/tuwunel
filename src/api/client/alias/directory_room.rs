@@ -36,7 +36,7 @@ pub(crate) async fn create_alias_route(
 	// Ahead of the membership check, since a reserved alias has its own errcode.
 	services
 		.alias
-		.appservice_checks(&body.room_alias, &body.appservice_info)
+		.appservice_checks(&body.room_alias, appservice_info)
 		.await?;
 
 	services
@@ -87,7 +87,7 @@ pub(crate) async fn delete_alias_route(
 	let sender_user = body.sender_user();
 	services
 		.alias
-		.appservice_checks(&body.room_alias, &body.appservice_info)
+		.appservice_checks(&body.room_alias, body.appservice_info.as_ref())
 		.await?;
 
 	let room_id = services

@@ -445,22 +445,32 @@ impl Service {
 		Ok(())
 	}
 
+	/// Checks that the caller may use a local alias.
+	///
+	/// An appservice may name only what its namespace holds, and nothing in
+	/// another's exclusive namespace unless its own claim is exclusive too. Anyone
+	/// else is kept out of every exclusive namespace.
 	#[tracing::instrument(skip(self, appservice_info), level = "trace")]
 	pub async fn appservice_checks(
 		&self,
 		room_alias: &RoomAliasId,
-		appservice_info: &Option<RegistrationInfo>,
+		appservice_info: Option<&RegistrationInfo>,
 	) -> Result {
 		self.check_alias_local(room_alias)?;
-		if let Some(info) = appservice_info {
-			if !info.aliases.is_match(room_alias.as_str()) {
-				return Err!(Request(Exclusive("Room alias is not in namespace.")));
-			}
-		} else if self
-			.services
-			.appservice
-			.is_exclusive_alias(room_alias)
-			.await
+
+		let namespace = appservice_info.map(|info| &info.aliases);
+		let alias = room_alias.as_str();
+
+		if namespace.is_some_and(|namespace| !namespace.is_match(alias)) {
+			return Err!(Request(Exclusive("Room alias is not in namespace.")));
+		}
+
+		if !namespace.is_some_and(|namespace| namespace.is_exclusive_match(alias))
+			&& self
+				.services
+				.appservice
+				.is_exclusive_alias(room_alias)
+				.await
 		{
 			return Err!(Request(Exclusive("Room alias reserved by appservice.")));
 		}

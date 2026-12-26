@@ -1012,17 +1012,10 @@ async fn room_alias_check(
 		return Err!(Request(RoomInUse("Room alias already exists.")));
 	}
 
-	if let Some(info) = appservice_info {
-		if !info.aliases.is_match(full_room_alias.as_str()) {
-			return Err!(Request(Exclusive("Room alias is not in namespace.")));
-		}
-	} else if services
-		.appservice
-		.is_exclusive_alias(&full_room_alias)
-		.await
-	{
-		return Err!(Request(Exclusive("Room alias reserved by appservice.",)));
-	}
+	services
+		.alias
+		.appservice_checks(&full_room_alias, appservice_info)
+		.await?;
 
 	debug_info!("Full room alias: {full_room_alias}");
 

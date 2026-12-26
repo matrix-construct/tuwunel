@@ -143,6 +143,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	host.a_lookup_never_asks(room, &mut made).await?;
 	host.a_stopped_bridge_is_a_bad_gateway().await?;
+	host.a_shared_claim_yields_to_an_exclusive_one()
+		.await?;
 
 	let (told, invite) = next(&mut muted).await?;
 	let held = told.duration_since(asked).as_secs();

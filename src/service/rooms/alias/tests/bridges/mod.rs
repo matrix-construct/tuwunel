@@ -1,9 +1,10 @@
 use std::{ops::Range, time::Duration};
 
+use ruma::{RoomAliasId, api::error::ErrorKind, room_alias_id};
 use tokio::time::pause;
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Error, Result, config::Figment};
 
-use self::stand_in::{Reply, lookup};
+use self::stand_in::{Reply, claim, lookup};
 use crate::test_utils::loaded_fixture;
 
 mod stand_in;
@@ -170,4 +171,59 @@ async fn a_stopped_bridge_leaves_the_others_to_answer() -> Result {
 	mapped.resolved(&[0, 1], 3..5);
 
 	Ok(())
+}
+
+/// A bridge whose own claim is shared is kept out of another's exclusive one.
+///
+/// Two exclusive claims both stand, since nothing says which of them wins.
+#[tokio::test]
+async fn an_exclusive_alias_keeps_other_bridges_out() -> Result {
+	let Some(fixture) = loaded_fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let owned = room_alias_id!("#owned:localhost");
+	let contested = room_alias_id!("#contested:localhost");
+	let open = room_alias_id!("#open:localhost");
+
+	let (exclusive, shared) = (true, false);
+
+	claim(services, "owner", exclusive, "#(owned|contested):localhost").await?;
+	claim(services, "rival", exclusive, "#contested:localhost").await?;
+	claim(services, "guest", shared, "#.*:localhost").await?;
+
+	let check = async |id: &str, alias: &RoomAliasId| {
+		let info = services
+			.appservice
+			.get_registration_info(id)
+			.await
+			.expect("the bridge is registered");
+
+		services
+			.alias
+			.appservice_checks(alias, Some(&info))
+			.await
+	};
+
+	let anyone = services
+		.alias
+		.appservice_checks(owned, None)
+		.await;
+
+	let refused = [
+		check("guest", owned).await,
+		check("guest", contested).await,
+		check("rival", owned).await,
+		anyone,
+	];
+
+	for refusal in refused {
+		assert!(matches!(refusal, Err(Error::Request(ErrorKind::Exclusive, ..))), "{refusal:?}");
+	}
+
+	check("owner", owned).await?;
+	check("owner", contested).await?;
+	check("rival", contested).await?;
+	check("guest", open).await
 }

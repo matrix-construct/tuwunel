@@ -14,7 +14,7 @@ use http::StatusCode;
 use ruma::{
 	OwnedRoomId, RoomAliasId, RoomId,
 	api::{
-		appservice::{Namespaces, Registration},
+		appservice::{Namespace, Namespaces, Registration},
 		error::ErrorKind,
 	},
 };
@@ -305,4 +305,17 @@ fn error(&self) -> &Error {
 fn asked(&self, queries: &[usize], seconds: Range<u64>) {
 	assert_eq!(self.queries, queries);
 	assert!(seconds.contains(&self.elapsed.as_secs()), "it took {:?}", self.elapsed);
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn claim(services: &Services, id: &str, exclusive: bool, regex: &str) -> Result {
+	let namespaces = Namespaces {
+		aliases: vec![Namespace::new(exclusive, regex.to_owned())],
+		..Namespaces::new()
+	};
+
+	services
+		.appservice
+		.register_appservice(appservice_registration(id, namespaces))
+		.await
 }
