@@ -1,5 +1,6 @@
 use std::{
 	collections::{BTreeMap, HashMap},
+	pin::pin,
 	time::Duration,
 };
 
@@ -39,9 +40,10 @@ use tuwunel_service::{
 use super::{FailureMap, federation_failures, federation_opts};
 use crate::RumaInline;
 
-/// A query for the keys of any users.
+/// A query for the keys of any users, by one of ours or another server.
 ///
-/// One of our users asks, or another server.
+/// Other servers get an entry for every local user they name, while a client's
+/// answer leaves out those nobody here knows.
 pub struct Query<'a, F> {
 	/// The local user asking, or none for another server.
 	pub sender_user: Option<&'a UserId>,
@@ -205,6 +207,13 @@ where
 	let (device_keys, master_key, self_signing_key, user_signing_key) =
 		join4(device_keys, master_key, self_signing_key, user_signing_key).await;
 
+	if device_keys.is_empty()
+		&& master_key.is_none()
+		&& !is_known(services, sender_user, user_id).await
+	{
+		return Keys::default();
+	}
+
 	let owned = || user_id.to_owned();
 	Keys {
 		device_keys: BTreeMap::from([(owned(), device_keys)]),
@@ -225,6 +234,31 @@ where
 
 		..Default::default()
 	}
+}
+
+/// Whether the answer names a local user who has no keys.
+///
+/// Only a client's answer leaves an unknown user out. A room member without an
+/// account keeps an empty entry, or Element's apps would wait five seconds
+/// before each encrypted message. So does a name a bridge has yet to register,
+/// or Element Web would encrypt a new direct chat with it.
+async fn is_known(services: &Services, sender_user: Option<&UserId>, user_id: &UserId) -> bool {
+	sender_user.is_none_or(|sender| sender == user_id)
+		|| services.users.exists(user_id).await
+		|| services
+			.appservice
+			.is_exclusive_user_id(user_id)
+			.await
+		|| in_any_room(services, user_id).await
+}
+
+async fn in_any_room(services: &Services, user_id: &UserId) -> bool {
+	let memberships = services.state_cache.all_user_memberships(user_id);
+
+	pin!(memberships)
+		.next()
+		.map(|membership| membership.is_some())
+		.await
 }
 
 async fn collect_local_device_keys(
