@@ -3,9 +3,30 @@ use ruma::{
 	RoomId, UserId,
 	events::{StateEventType, tag::TagName},
 };
-use tuwunel_core::Result;
+use tuwunel_core::{Err, Result};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
+
+/// Refuses a user rejecting the invite to their server-notice room.
+///
+/// A user who has joined that room may leave it.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn check_notice_rejection(
+	services: &Services,
+	user_id: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	if services
+		.state_cache
+		.is_invited(user_id, room_id)
+		.await
+		&& is_notice_room(services, user_id, room_id).await?
+	{
+		return Err!(Request(CannotLeaveServerNoticeRoom("You cannot reject this invite")));
+	}
+
+	Ok(())
+}
 
 /// Tests whether a room is the target user's server-notice room.
 ///
@@ -13,11 +34,7 @@ use tuwunel_service::Services;
 /// whenever the target's stored tag on it is `m.server_notice`, as the default
 /// admin room tag writes.
 #[tracing::instrument(level = "trace", skip_all)]
-pub(crate) async fn is_notice_room(
-	services: &Services,
-	target: &UserId,
-	room_id: &RoomId,
-) -> Result<bool> {
+async fn is_notice_room(services: &Services, target: &UserId, room_id: &RoomId) -> Result<bool> {
 	if services.admin.is_admin_room(room_id).await {
 		return Ok(false);
 	}

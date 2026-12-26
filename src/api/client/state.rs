@@ -35,7 +35,10 @@ use tuwunel_service::{
 	rooms::timeline::Local,
 };
 
-use crate::{Ruma, RumaInline, RumaResponse, utils::invite_check, with_membership};
+use crate::{
+	Ruma, RumaInline, RumaResponse, notice::check_notice_rejection, utils::invite_check,
+	with_membership,
+};
 
 /// # `PUT /_matrix/client/*/rooms/{roomId}/state/{eventType}/{stateKey}`
 ///
@@ -609,6 +612,10 @@ async fn validate_member(
 		&& (membership_content.membership != MembershipState::Leave || target_user != sender)
 	{
 		return Err!(Request(UserSuspended("Account is suspended.")));
+	}
+
+	if membership_content.membership == MembershipState::Leave && target_user == sender {
+		check_notice_rejection(services, sender, room_id).await?;
 	}
 
 	if !matches!(membership_content.membership, MembershipState::Leave | MembershipState::Ban)

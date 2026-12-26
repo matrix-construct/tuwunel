@@ -5,7 +5,7 @@ use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Err, Result,
-	ruma::{EventId, TransactionId, UserId},
+	ruma::{EventId, RoomId, TransactionId, UserId},
 };
 use tuwunel_matrix::Event;
 use tuwunel_service::{Services, transaction_ids::ClientTxn, users::NewDevice};
@@ -15,6 +15,7 @@ use self::{
 	client_txn::record_client_txn,
 	fixture::boot,
 	latest::latest,
+	membership::room_path,
 	wait::waiting,
 };
 
@@ -108,6 +109,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let rejected = request(&user_client, Method::POST, &leave, "{}", 403).await?;
 
 	assert_eq!(rejected["errcode"], "M_CANNOT_LEAVE_SERVER_NOTICE_ROOM");
+
+	let own_state = member_state_path(room, &user);
+	let own_state = format!("/_matrix/client/v3/{own_state}");
+	let left = r#"{"membership":"leave"}"#;
+	let rejected = request(&user_client, Method::PUT, &own_state, left, 403).await?;
+
+	assert_eq!(rejected["errcode"], "M_CANNOT_LEAVE_SERVER_NOTICE_ROOM");
+	assert!(services.state_cache.is_invited(&user, room).await, "the invite was rejected");
+
 	request(&user_client, Method::POST, &join, "{}", 200).await?;
 	request(&user_client, Method::POST, &leave, "{}", 200).await?;
 	assert!(!services.state_cache.is_joined(&user, room).await);
@@ -120,9 +130,15 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(sent["event_id"], replay["event_id"]);
 	assert_eq!(sent_pdu.room_id(), room);
 	assert!(services.state_cache.is_invited(&user, room).await);
+	request(&user_client, Method::POST, &join, "{}", 200).await?;
+	request(&user_client, Method::PUT, &own_state, left, 200).await?;
 	ordinary_invite(&server_client, &user_client, &user).await?;
 	foreign_invite(&admin, &server_client, &user_client, &user).await?;
 	transactions(services, &admin).await
+}
+
+fn member_state_path(room: &RoomId, user: &UserId) -> String {
+	room_path(room, &format!("state/m.room.member/{user}"))
 }
 
 /// Check that notice routes defer body failures until authorization.
@@ -167,7 +183,8 @@ async fn body_cases(client: &Client<'_>, method: Method, path: &str, expected: u
 	Ok(())
 }
 
-/// Reject an ordinary invitation whose creator is the server identity.
+/// Reject an ordinary invitation whose creator is the server identity, by
+/// setting the user's own membership.
 ///
 /// The missing tag must classify this room as ordinary even though its creator
 /// and joined server member satisfy the other notice-marker checks.
@@ -181,8 +198,13 @@ async fn ordinary_invite(
 		.create_room(&json!({"invite": [user]}))
 		.await?;
 
+	let own_state = member_state_path(&room, user);
+
 	assert!(services.state_cache.is_invited(user, &room).await);
-	user_client.act(&room, "leave").await?;
+	user_client
+		.put(&own_state, &json!({"membership": "leave"}))
+		.await?;
+
 	assert!(!services.state_cache.is_invited(user, &room).await);
 
 	Ok(())
