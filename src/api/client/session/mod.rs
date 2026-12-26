@@ -25,7 +25,10 @@ use ruma::{
 		},
 	},
 };
-use tuwunel_core::{Err, Result, err, info, utils::stream::ReadyExt};
+use tuwunel_core::{
+	Err, Result, err, info,
+	utils::{stream::ReadyExt, string::is_namespaced_id},
+};
 use tuwunel_service::{
 	Services,
 	antispam::Login,
@@ -75,7 +78,7 @@ pub(crate) async fn get_login_types_route(
 			.values()
 			.map(|config| IdentityProvider {
 				id: config.id().to_owned(),
-				brand: Some(config.brand.as_str().into()),
+				brand: is_namespaced_id(&config.brand).then(|| config.brand.as_str().into()),
 				icon: config.icon.clone(),
 				name: config.display_name().to_owned(),
 			})

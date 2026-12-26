@@ -1007,6 +1007,20 @@ fn check_identity_providers(config: &Config) -> Result {
 		);
 	}
 
+	config
+		.identity_provider
+		.values()
+		.filter(|provider| !is_namespaced_id(&provider.brand))
+		.for_each(|provider| {
+			warn!(
+				provider = provider.id(),
+				brand = provider.brand,
+				"This identity provider's `brand` is not sent to clients, which show its name \
+				 and icon instead. A brand they can recognize starts with a letter and holds \
+				 only letters, digits, `.`, `_` and `-`."
+			);
+		});
+
 	let mas_active = config
 		.authentication
 		.mas_secret

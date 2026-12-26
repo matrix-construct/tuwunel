@@ -28,6 +28,24 @@ fn a_plain_http_provider_url_is_warned_about() {
 	}
 }
 
+#[test]
+fn a_brand_outside_the_grammar_is_warned_about() {
+	const WARNING: &str = "`brand` is not sent to clients";
+
+	for (brand, warned) in [("Keycloak", false), ("my-corp", false), ("My Corp", true)] {
+		let toml = format!(
+			"[[global.identity_provider]]\nbrand = \"{brand}\"\nclient_id = \"idp\"\n\
+			 client_secret = \"secret\"\nissuer_url = \"https://sso.example\"\n"
+		);
+
+		let config = config_from_toml(&toml).expect("the provider loads");
+		let (result, logs) = check_with_captured_logs(&config);
+
+		result.expect("any brand is accepted");
+		assert_eq!(logs.contains(WARNING), warned, "{brand}: {logs}");
+	}
+}
+
 fn logs_with(plain: Option<&str>) -> String {
 	let urls = SETTINGS.map(|setting| {
 		let scheme = if plain == Some(setting) { "http" } else { "https" };

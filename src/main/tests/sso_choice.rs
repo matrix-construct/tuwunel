@@ -20,6 +20,7 @@ use reqwest::{
 	header::{CONTENT_TYPE, LOCATION, SET_COOKIE},
 	redirect::Policy,
 };
+use serde_json::{Value, json};
 use tuwunel_core::{Config, Result};
 use tuwunel_service::Services;
 
@@ -94,6 +95,7 @@ fn sso_choice() -> Result {
 		let site = Site { services, base, client: &client };
 
 		choices(site).await?;
+		brands(site).await?;
 		answers(site).await
 	})
 }
@@ -149,6 +151,39 @@ async fn goes_to(site: Site<'_>, link: &Url, key: &str) -> Result {
 
 	assert!(followed.headers().contains_key(SET_COOKIE), "{link}");
 	assert_eq!(outcome(&followed)?, provider(key), "{link}");
+
+	Ok(())
+}
+
+/// A brand outside its grammar is left out of the login flows, not its
+/// provider.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn brands(site: Site<'_>) -> Result {
+	let flows: Value = open(site, "/_matrix/client/v3/login", [])
+		.await?
+		.json()
+		.await?;
+
+	let listed = flows["flows"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.find(|flow| flow["type"] == "m.login.sso")
+		.map(|flow| &flow["identity_providers"]);
+
+	let listed: Vec<_> = listed
+		.and_then(Value::as_array)
+		.into_iter()
+		.flatten()
+		.map(|provider| (&provider["id"], &provider["name"], provider.get("brand")))
+		.collect();
+
+	let expected = [
+		(&json!("alpha"), &json!("Alpha"), Some(&json!("my-corp"))),
+		(&json!("beta/idp"), &json!("Beta <b> {providers}"), None),
+	];
+
+	assert_eq!(listed, expected);
 
 	Ok(())
 }
