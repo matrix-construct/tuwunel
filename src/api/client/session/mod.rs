@@ -1,4 +1,5 @@
 mod appservice;
+mod fallback;
 #[cfg(feature = "jwt_login")]
 pub(crate) mod jwt;
 mod ldap;
@@ -16,7 +17,7 @@ use ruma::{
 			self,
 			v3::{
 				ApplicationServiceLoginType, IdentityProvider, JwtLoginType, LoginType,
-				PasswordLoginType, SsoLoginType, TokenLoginType,
+				PasswordLoginType, Response as LoginTypes, SsoLoginType, TokenLoginType,
 			},
 		},
 		login::{
@@ -42,6 +43,7 @@ use self::{
 	password::handle_login as password_handle_login, token::handle_login as token_handle_login,
 };
 pub(crate) use self::{
+	fallback::{login_fallback_js_route, login_fallback_route},
 	logout::{logout_all_route, logout_route},
 	refresh::refresh_token_route,
 	sso::{
@@ -62,7 +64,13 @@ pub(crate) async fn get_login_types_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
 	_body: RumaInline<get_login_types::v3::Request>,
-) -> Result<get_login_types::v3::Response> {
+) -> Result<LoginTypes> {
+	let flows = login_types(&services).collect();
+
+	Ok(LoginTypes { flows })
+}
+
+fn login_types(services: &Services) -> impl Iterator<Item = LoginType> + use<> {
 	let get_login_token = services
 		.config
 		.authentication
@@ -116,12 +124,9 @@ pub(crate) async fn get_login_types_route(
 	let has_jwt = cfg!(feature = "jwt_login") && services.config.jwt.enable;
 	let jwt = has_jwt.then(|| LoginType::Jwt(JwtLoginType::default()));
 
-	let flows = [appservice, token, password, sso, jwt]
+	[appservice, token, password, sso, jwt]
 		.into_iter()
 		.flatten()
-		.collect();
-
-	Ok(get_login_types::v3::Response { flows })
 }
 
 /// # `POST /_matrix/client/v3/login`

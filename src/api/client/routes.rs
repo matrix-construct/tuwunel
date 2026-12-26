@@ -19,11 +19,18 @@ use tuwunel_core::{
 };
 
 use crate::{
-	self as client, State, is_joined_route, put_msc4388_route, replace_profile_route,
-	send_message_event_or_delayed_route, send_state_event_or_delayed_route, sso_callback_route,
+	self as client, State, is_joined_route, login_fallback_js_route, login_fallback_route,
+	put_msc4388_route, replace_profile_route, send_message_event_or_delayed_route,
+	send_state_event_or_delayed_route, sso_callback_route,
 };
 #[cfg(feature = "livekit")]
 use crate::{delegate_delayed_leave_route, get_livekit_token_route, livekit_webhook_route};
+
+/// The login fallback page, which the specification puts outside the API paths.
+///
+/// Its script is served beneath it, so a proxy forwarding only `/_matrix/`
+/// serves both.
+const LOGIN_FALLBACK_PATH: &str = "/_matrix/static/client/login";
 
 /// Builds the client endpoint routes.
 ///
@@ -104,6 +111,9 @@ fn register_client_auth_routes(router: Router<State>) -> Router<State> {
 		.ruma_route(&client::request_password_change_token_via_email_route)
 		.ruma_route(&client::check_registration_token_validity)
 		.ruma_route(&client::create_openid_token_route)
+		.route(LOGIN_FALLBACK_PATH, get(login_fallback_route))
+		.route(concat!(LOGIN_FALLBACK_PATH, "/"), get(login_fallback_route))
+		.route(concat!(LOGIN_FALLBACK_PATH, "/login.js"), get(login_fallback_js_route))
 		.route("/_tuwunel/sso/complete.js", get(client::sso_complete_js_route))
 		.route("/_tuwunel/sso/sso.css", get(client::sso_css_route))
 }
