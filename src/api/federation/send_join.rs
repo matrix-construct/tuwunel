@@ -181,25 +181,25 @@ async fn create_join_event(
 
 	// MSC3943: Only include heroes when the room has no name and no
 	// canonical alias (matching Synapse's behavior in PR #14442).
-	let heroes = omit_members
-		.then_async(|| {
-			let has_name = services.state_accessor.state_contains(
-				shortstatehash,
-				&StateEventType::RoomName,
-				"",
-			);
+	let has_name =
+		services
+			.state_accessor
+			.state_contains(shortstatehash, &StateEventType::RoomName, "");
 
-			let has_alias = services.state_accessor.state_contains(
-				shortstatehash,
-				&StateEventType::RoomCanonicalAlias,
-				"",
-			);
+	let has_alias = services.state_accessor.state_contains(
+		shortstatehash,
+		&StateEventType::RoomCanonicalAlias,
+		"",
+	);
 
-			has_name
-				.is_false()
-				.and(has_alias.is_false())
-				.then(|_| calculate_heroes(services, room_id, &joining_user))
-		})
+	let needs_heroes = omit_members
+		&& has_name
+			.is_false()
+			.and(has_alias.is_false())
+			.await;
+
+	let heroes = needs_heroes
+		.then_async(|| calculate_heroes(services, room_id, &joining_user))
 		.await
 		.unwrap_or_default();
 
