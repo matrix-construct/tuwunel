@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::{
 	DeviceId, UserId, api::client::keys::upload_keys, encryption::DeviceKeys, serde::Raw,
 };
-use tuwunel_core::{Err, Result, debug, err, utils::result::NotFound};
+use tuwunel_core::{Err, Result, err};
 use tuwunel_service::Services;
 
 use crate::RumaInline;
@@ -12,8 +12,8 @@ use crate::RumaInline;
 /// Publish end-to-end encryption keys for the sender device.
 ///
 /// - Adds one time keys
-/// - If there are no device keys yet: Adds device keys (TODO: merge with
-///   existing keys?)
+/// - Stores the device keys; the same keys sent again keep the signatures they
+///   have
 pub(crate) async fn upload_keys_route(
 	State(services): State<crate::State>,
 	body: RumaInline<upload_keys::v3::Request>,
@@ -75,36 +75,6 @@ async fn store_device_keys(
 		return Err!(Request(Unknown(
 			"Device ID in keys uploaded does not match your own device ID"
 		)));
-	}
-
-	// Workaround for a nheko bug which omits cross-signing signatures when
-	// re-uploading the same DeviceKeys: ignore an exact-copy re-upload so the
-	// existing signatures are preserved.
-	let existing = services
-		.users
-		.get_device_keys(sender_user, sender_device)
-		.await
-		.optional()
-		.and_then(|existing| {
-			existing
-				.map(|keys| keys.deserialize().map_err(Into::into))
-				.transpose()
-		})
-		.map_err(|error| {
-			err!(Database(debug_warn!("Failed to read stored device keys: {error}")))
-		})?;
-
-	let unchanged = existing.is_some_and(|existing| existing.keys == new_keys.keys);
-
-	if unchanged {
-		debug!(
-			?sender_user,
-			?sender_device,
-			?device_keys,
-			"Ignoring user uploaded keys as they are an exact copy already in the database"
-		);
-
-		return Ok(());
 	}
 
 	services

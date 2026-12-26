@@ -23,7 +23,6 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, IterStream,
 		future::TryExtExt,
-		json,
 		stream::{BroadbandExt, ReadyExt},
 	},
 	warn,
@@ -31,7 +30,7 @@ use tuwunel_core::{
 use tuwunel_service::{
 	Services,
 	federation::feds::{Outcome, OutcomeExt, fanout_with},
-	users::{parse_master_key, visible_signatures},
+	users::{add_signatures, parse_master_key, visible_signatures},
 };
 
 use super::{FailureMap, federation_failures, federation_opts};
@@ -430,23 +429,11 @@ where
 		.ok();
 
 	let visible = visible_signatures(&master_key_raw, user, allowed_signatures)?;
-	let (_, visible) = parse_master_key(user, &visible)?;
+	let merged = ours
+		.and_then(|ours| add_signatures(user, &visible, &ours))
+		.unwrap_or(visible);
 
-	json::to_raw(merge_signatures(user, visible, ours))
-}
-
-fn merge_signatures(
-	user: &UserId,
-	mut master_key: CrossSigningKey,
-	our_raw: Result<Raw<CrossSigningKey>>,
-) -> CrossSigningKey {
-	if let Ok(our_raw) = our_raw
-		&& let Ok((_, mut ours)) = parse_master_key(user, &our_raw)
-	{
-		master_key.signatures.append(&mut ours.signatures);
-	}
-
-	master_key
+	Ok(merged)
 }
 
 fn add_unsigned_device_display_name(

@@ -17,7 +17,7 @@ use tuwunel_core::{
 	utils,
 	utils::{BoolExt, OptionExt},
 };
-use tuwunel_service::{Services, uiaa::SESSION_ID_LENGTH, users::parse_master_key};
+use tuwunel_service::{Services, uiaa::SESSION_ID_LENGTH, users::is_same_upload};
 
 use crate::{Ruma, router::auth_uiaa};
 
@@ -250,7 +250,7 @@ async fn check_for_new_keys(
 					"Tried to update an existing user signing key, UIA required"
 				)));
 			}
-		} else if fetched?.deserialize()? != new_user_signing.deserialize()? {
+		} else if !is_same_upload(&fetched?, new_user_signing)? {
 			return Err!(Request(Forbidden(
 				"Tried to change an existing user signing key, UIA required"
 			)));
@@ -269,7 +269,7 @@ async fn check_for_new_keys(
 					"Tried to add a new signing key independently from the master key"
 				)));
 			}
-		} else if fetched?.deserialize()? != new_self_signing.deserialize()? {
+		} else if !is_same_upload(&fetched?, new_self_signing)? {
 			return Err!(Request(Forbidden(
 				"Tried to update an existing self signing key, UIA required"
 			)));
@@ -290,7 +290,6 @@ async fn master_key_matches(
 	user_id: &UserId,
 	new_master_key: &Raw<CrossSigningKey>,
 ) -> Result<bool> {
-	let (new_row_key, new_value) = parse_master_key(user_id, new_master_key)?;
 	let existing = services
 		.users
 		.get_master_key(user_id, &|_| true)
@@ -300,9 +299,7 @@ async fn master_key_matches(
 		return Ok(false);
 	}
 
-	let (existing_row_key, existing_value) = parse_master_key(user_id, &existing?)?;
-
-	if existing_row_key != new_row_key || existing_value != new_value {
+	if !is_same_upload(&existing?, new_master_key)? {
 		return Err!(Request(Forbidden("Tried to change an existing master key, UIA required")));
 	}
 

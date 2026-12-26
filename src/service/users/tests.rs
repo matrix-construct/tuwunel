@@ -17,7 +17,7 @@ use ruma::{
 	},
 	device_id,
 	events::invite_permission_config::InvitePermission,
-	serde::{Base64, base64::Standard},
+	serde::{Base64, Raw, base64::Standard},
 	signatures::{Ed25519KeyPair, KeyPair, to_canonical_json_string_for_signing},
 	user_id,
 };
@@ -358,8 +358,12 @@ async fn device_key_upload_holds_the_device_lock() -> Result {
 	let (users, keyid_key) = (&services.users, &services.db["keyid_key"]);
 	let user_id = user_id!("@device-keys:localhost");
 	let (device_id, removed_id) = (device_id!("UPLOADER"), device_id!("REMOVED"));
-	let keys =
-		|device_id| from_value(json!({"user_id": user_id, "device_id": device_id, "keys": {}}));
+	let unsigned = |device_id| {
+		json!({"user_id": user_id, "device_id": device_id, "algorithms": [], "keys": {},
+			"signatures": {}})
+	};
+
+	let keys = |device_id| from_value(unsigned(device_id));
 
 	create_devices(users, user_id, &[device_id, removed_id]).await?;
 
@@ -380,6 +384,32 @@ async fn device_key_upload_holds_the_device_lock() -> Result {
 	released_after(device_lock, removed_meanwhile, upload).await?;
 
 	assert!(!keyid_key.contains(&(user_id, removed_id)).await);
+
+	let signed = |signatures| {
+		let mut keys = unsigned(device_id);
+
+		keys["signatures"] = json!({user_id: signatures});
+		keys
+	};
+
+	let gained = signed(json!({"ed25519:SELF": "cross-signing signature"}));
+	let again = signed(json!({"ed25519:UPLOADER": "its own"}));
+	let both =
+		signed(json!({"ed25519:SELF": "cross-signing signature", "ed25519:UPLOADER": "its own"}));
+
+	let device_lock = users.lock_device(user_id, device_id).await;
+	let signed_meanwhile = async { keyid_key.put((user_id, device_id), Json(&gained)) };
+	let again = from_value(again)?;
+	let upload = users.add_device_keys(user_id, device_id, &again);
+
+	released_after(device_lock, signed_meanwhile, upload).await?;
+
+	let stored: Value = keyid_key
+		.qry(&(user_id, device_id))
+		.await
+		.deserialized()?;
+
+	assert_eq!(stored, both, "a signature merged while the upload waited is lost");
 
 	Ok(())
 }
@@ -570,6 +600,40 @@ async fn remote_master_key_keeps_our_signatures() -> Result {
 			.is_cross_signing_key_id(user_id, &root_key)
 			.await?
 	);
+
+	let update = async |key: &Value| -> Result<Value> {
+		users
+			.add_cross_signing_keys(
+				user_id,
+				&Some(Raw::from_json_value(key)),
+				&None,
+				&None,
+				false,
+			)
+			.await?;
+
+		keyid_key.qry(&root_row).await.deserialized()
+	};
+
+	// An update the other server pushes carries none of ours either.
+	let same = root(json!({user_id: {"ed25519:REMOTE": "theirs"}}));
+
+	assert_eq!(update(&same).await?, stored, "an update of the same key lost signatures");
+
+	let corrected = root(json!({user_id: {"ed25519:REMOTE": "corrected"},
+		ours: {"ed25519:OURS": "unchecked"}}));
+
+	let mut expected = stored.clone();
+
+	expected["signatures"][user_id.as_str()]["ed25519:REMOTE"] = json!("corrected");
+
+	assert_eq!(update(&corrected).await?, expected, "the owner's signature, and ours");
+
+	let mut changed = root(json!({user_id: {"ed25519:REMOTE": "new"}}));
+
+	changed["added"] = json!("covered by signatures");
+
+	assert_eq!(update(&changed).await?, changed, "void signatures kept, or a field lost");
 
 	Ok(())
 }

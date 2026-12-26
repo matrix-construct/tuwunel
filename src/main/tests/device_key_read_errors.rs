@@ -9,6 +9,7 @@ use tuwunel_core::{
 		serde::{Base64, base64::Standard},
 	},
 };
+use tuwunel_database::Json;
 use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
@@ -27,12 +28,15 @@ const ACCESS_TOKEN: &str = "device-key-read-errors-test-access-token";
 const DEVICE: &str = "READERRORS";
 
 /// Device-key replacement must distinguish an absent row from an unreadable
-/// one without disturbing the existing exact-copy retry behavior.
+/// one.
+///
+/// The same keys sent again must keep the signatures they gained.
 #[test]
 fn device_key_read_errors_preserve_stored_bytes() -> Result {
 	boot("device-key-read-errors", [], exercise)
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn exercise(services: &Services, base: &str) -> Result {
 	let user_id = register_account(services, "keyreader", PASSWORD).await?;
 	let device_id = device_id!(DEVICE);
@@ -59,14 +63,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(changed.status(), StatusCode::OK, "changed device-key upload");
 	assert_eq!(stored_keys(services, &user_id, device_id).await?, replacement);
 
-	let exact_with_new_signature = device_keys(&user_id, 4, 5, 7);
-	let retry = upload(&client, &exact_with_new_signature).await?;
-	assert_eq!(retry.status(), StatusCode::OK, "exact-copy retry");
-	assert_eq!(
-		stored_keys(services, &user_id, device_id).await?,
-		replacement,
-		"an exact-key retry must preserve the stored signature",
-	);
+	let replacement = repeated_uploads_merge(&client, &user_id, device_id).await?;
 
 	let malformed = upload(&client, &json!({})).await?;
 	assert_eq!(
@@ -107,6 +104,71 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	Ok(())
 }
 
+/// Uploads the device's keys again and again, as nheko does with every batch of
+/// one-time keys and without the cross-signing signature they gained.
+///
+/// The last keys stored are returned.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn repeated_uploads_merge(
+	client: &Client<'_>,
+	user_id: &UserId,
+	device_id: &DeviceId,
+) -> Result<Value> {
+	let services = client.services;
+	let plain = device_keys(user_id, 4, 5, 6);
+	let crossed = signed(&plain, user_id, "SELF", 11);
+	let again = device_keys(user_id, 4, 5, 7);
+	let third = signed(&again, user_id, "THIRD", 12);
+	let all = signed(&signed(&again, user_id, "SELF", 11), user_id, "THIRD", 12);
+	let more = edited(&plain, "algorithms", json!(["m.olm.v1.curve25519-aes-sha2"]));
+	let acting = |name| edited(&more, "fi.mau.msc4350.impersonator", json!(name));
+
+	services.db["keyid_key"].put((user_id, device_id), Json(&crossed));
+
+	let cases = [
+		("the same keys without a gained signature", &plain, &crossed, 0),
+		("a new signature by the device", &again, &signed(&again, user_id, "SELF", 11), 1),
+		("one more signature", &third, &all, 1),
+		("only unsigned data", &edited(&again, "unsigned", json!({"a": 1})), &all, 0),
+		("other algorithms", &more, &more, 1),
+		("an extra field", &acting("a"), &acting("a"), 1),
+		("an extra field's other value", &acting("b"), &acting("b"), 1),
+	];
+
+	for (case, uploaded, expected, announced) in cases {
+		let before = services
+			.users
+			.get_devicelist_version(user_id)
+			.await?;
+
+		let response = upload(client, uploaded).await?;
+		let after = services
+			.users
+			.get_devicelist_version(user_id)
+			.await?;
+
+		assert_eq!(response.status(), StatusCode::OK, "{case}");
+		assert_eq!(&stored_keys(services, user_id, device_id).await?, expected, "{case}");
+		assert_eq!(after.checked_sub(before), Some(announced), "{case}: announcements");
+	}
+
+	Ok(acting("b"))
+}
+
+fn signed(keys: &Value, user_id: &UserId, key_id: &str, seed: u8) -> Value {
+	let mut keys = keys.clone();
+
+	keys["signatures"][user_id.as_str()][format!("ed25519:{key_id}")] = json!(encoded(seed, 64));
+	keys
+}
+
+fn edited(keys: &Value, field: &str, value: Value) -> Value {
+	let mut keys = keys.clone();
+
+	keys[field] = value;
+	keys
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn upload(client: &Client<'_>, device_keys: &Value) -> Result<Response> {
 	client
@@ -114,6 +176,7 @@ async fn upload(client: &Client<'_>, device_keys: &Value) -> Result<Response> {
 		.await
 }
 
+#[tracing::instrument(level = "debug", skip_all)]
 async fn stored_keys(
 	services: &Services,
 	user_id: &UserId,

@@ -1,5 +1,7 @@
 use std::{
+	borrow::Cow,
 	collections::{BTreeMap, BTreeSet},
+	iter::once,
 	mem::take,
 	sync::Arc,
 };
@@ -10,8 +12,9 @@ use futures::{
 	pin_mut,
 };
 use ruma::{
-	AnyKeyName, DeviceId, OneTimeKeyAlgorithm, OneTimeKeyId, OwnedDeviceId, OwnedOneTimeKeyId,
-	OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, SigningKeyId, UInt, UserId,
+	AnyKeyName, Base64PublicKeyOrDeviceId, CrossSigningOrDeviceSignatures, DeviceId,
+	OneTimeKeyAlgorithm, OneTimeKeyId, OwnedDeviceId, OwnedOneTimeKeyId, OwnedRoomId,
+	OwnedServerName, OwnedSigningKeyId, OwnedUserId, RoomId, SigningKeyId, UInt, UserId,
 	encryption::{CrossSigningKey, DeviceKeys, OneTimeKey},
 	serde::{Base64, Raw, base64::Standard},
 	signatures::{
@@ -20,7 +23,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Err, Error, Result, boxed,
+	Err, Error, Result, boxed, debug,
 	debug::INFO_SPAN_LEVEL,
 	debug_error, debug_warn, err, implement,
 	itertools::Itertools,
@@ -49,6 +52,11 @@ type ParsedKeys<'a> = SmallVec<[ParsedKey<'a>; 3]>;
 type FallbackUpload<'a> = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>);
 type FallbackUploads<'a> = SmallVec<[FallbackUpload<'a>; 1]>;
 type ClaimedKey = (OwnedOneTimeKeyId, Raw<OneTimeKey>);
+type DeviceKeysUpdate<'a> = Option<Cow<'a, Raw<DeviceKeys>>>;
+type KeyWrite<'a> = (&'a Raw<CrossSigningKey>, &'a str, &'a Arc<Map>);
+type CrossSigningKeys = SmallVec<[Raw<CrossSigningKey>; 3]>;
+type Signature = (OwnedUserId, OwnedSigningKeyId<Base64PublicKeyOrDeviceId>, String);
+type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 /// Mutation announced to clients and federation peers.
 ///
@@ -719,9 +727,11 @@ where
 
 /// Stores a device's identity keys in place of any it had.
 ///
-/// The write holds the device lock and is skipped for a device already
-/// removed, so it neither races a signature merge on the same row nor writes
-/// back keys the removal deleted. A device that cannot be read fails the call.
+/// The same keys sent again keep the signatures they gained meanwhile, and
+/// neither write nor announce anything unless they bring a new one. The device
+/// lock covers the read and the write, so no signature merged on the same row
+/// is lost, and a device already removed gets no keys back. A device or stored
+/// keys that cannot be read fail the call.
 #[implement(super::Service)]
 pub async fn add_device_keys(
 	&self,
@@ -737,12 +747,129 @@ pub async fn add_device_keys(
 	}
 
 	let key = (user_id, device_id);
+	let stored = self.db.keyid_key.qry(&key).await.present()?;
+	let device_keys = match stored {
+		| None => Some(Cow::Borrowed(device_keys)),
+		| Some(stored) => merge_device_keys(&stored, device_keys)?,
+	};
+
+	let Some(device_keys) = device_keys else {
+		debug!(%user_id, %device_id, "Ignoring uploaded device keys that change nothing.");
+		return Ok(());
+	};
 
 	self.db.keyid_key.put(key, Json(device_keys));
 	self.mark_device_key_update(user_id, DeviceListChange::Device(device_id))
 		.await;
 
 	Ok(())
+}
+
+/// Whether an uploaded cross-signing key is the stored one sent again.
+///
+/// All that signatures cover must be the same. Stored keys may have additional
+/// signatures from other users.
+pub fn is_same_upload(
+	stored: &Raw<CrossSigningKey>,
+	uploaded: &Raw<CrossSigningKey>,
+) -> Result<bool> {
+	if !same_signed_part(
+		&stored.deserialize_as_unchecked()?,
+		&uploaded.deserialize_as_unchecked()?,
+	) {
+		return Ok(false);
+	}
+
+	let stored = stored.deserialize()?.signatures;
+	let uploaded = uploaded.deserialize()?.signatures;
+
+	Ok(includes(&stored, &uploaded))
+}
+
+/// Returns what to store for device keys uploaded over the stored ones, or
+/// nothing when they change nothing.
+///
+/// A signature covers everything but `signatures` and `unsigned`, so the stored
+/// ones stay only while the rest is the same. nheko needs that: it leaves out
+/// the cross-signing signature when it uploads its keys again
+/// (<https://github.com/Nheko-Reborn/nheko/issues/1908>). An uploaded signature
+/// replaces the stored one of the same key.
+fn merge_device_keys<'a>(
+	stored: &[u8],
+	uploaded: &'a Raw<DeviceKeys>,
+) -> Result<DeviceKeysUpdate<'a>> {
+	let damaged =
+		|error| err!(Database(debug_warn!(%error, "Failed to read the stored device keys.")));
+
+	let DeviceKeys { signatures, .. } = serde_json::from_slice(stored).map_err(damaged)?;
+	let stored: JsonObject = serde_json::from_slice(stored).map_err(damaged)?;
+	let new_signatures = uploaded.deserialize()?.signatures;
+	let object: JsonObject = uploaded.deserialize_as_unchecked()?;
+
+	if !same_signed_part(&stored, &object) {
+		return Ok(Some(Cow::Borrowed(uploaded)));
+	}
+
+	if includes(&signatures, &new_signatures) {
+		return Ok(None);
+	}
+
+	with_signatures(object, &merge_signatures(signatures, new_signatures))
+		.map(Cow::Owned)
+		.map(Some)
+}
+
+fn same_signed_part(one: &JsonObject, other: &JsonObject) -> bool {
+	signed_fields(one)
+		.count()
+		.eq(&signed_fields(other).count())
+		&& signed_fields(one).all(|(field, value)| other.get(field) == Some(value))
+}
+
+/// The fields of a key object that its signatures cover.
+///
+/// They come in the object's own order.
+fn signed_fields(key: &JsonObject) -> impl Iterator<Item = (&String, &serde_json::Value)> {
+	key.iter()
+		.filter(|(field, _)| !matches!(field.as_str(), "signatures" | "unsigned"))
+}
+
+fn includes(
+	stored: &CrossSigningOrDeviceSignatures,
+	uploaded: &CrossSigningOrDeviceSignatures,
+) -> bool {
+	uploaded.iter().all(|(signer, signatures)| {
+		let stored = stored.get(signer);
+
+		signatures.iter().all(|(key_id, signature)| {
+			stored
+				.and_then(|of| of.get(key_id))
+				.eq(&Some(signature))
+		})
+	})
+}
+
+/// Merges signatures per signer and key ID.
+///
+/// The later ones win where both carry one.
+fn merge_signatures<Later>(
+	mut earlier: CrossSigningOrDeviceSignatures,
+	later: Later,
+) -> CrossSigningOrDeviceSignatures
+where
+	Later: IntoIterator<Item = Signature>,
+{
+	earlier.extend(later);
+	earlier
+}
+
+fn with_signatures<T>(
+	mut key: JsonObject,
+	signatures: &CrossSigningOrDeviceSignatures,
+) -> Result<Raw<T>> {
+	key.insert("signatures".into(), serde_json::to_value(signatures)?);
+
+	Ok(Raw::from_json_value(&key.into()))
 }
 
 /// Stores a user's cross-signing keys and points the user at them.
@@ -809,22 +936,13 @@ pub async fn store_remote_master_key(
 	let public_key = single_public_key(remote.keys.values(), "Master")?.clone();
 	let _lock = self.lock_key(user_id, &public_key).await;
 
-	let ours = self
-		.db
-		.keyid_key
-		.qry(&(user_id, &public_key))
-		.await
-		.optional()?
-		.map(|stored| stored.deserialized())
-		.transpose()
-		.inspect_err(|error| warn!(%user_id, %error, "Replacing an unreadable master key."))
-		.ok()
-		.flatten()
-		.map(|Json(ours): Json<CrossSigningKey>| ours);
+	let merged = self
+		.keep_signatures(user_id, &public_key, master_key)
+		.await?;
 
-	let merged = Raw::new(&with_our_signatures(remote, ours))?;
+	let row = (&merged, public_key.as_str(), &self.db.userid_masterkeyid);
 
-	self.put_cross_signing_keys(user_id, &[(&merged, public_key, &self.db.userid_masterkeyid)]);
+	self.put_cross_signing_keys(user_id, once(row));
 
 	Ok(())
 }
@@ -847,25 +965,11 @@ fn single_public_key<T>(public_keys: impl Iterator<Item = T>, label: &str) -> Re
 		.ok_or_else(|| err!(Request(InvalidParam("{label} key contained no key."))))
 }
 
-/// Adds our copy's signatures to a remote key.
-///
-/// Signatures merge per signer and key ID, ours replacing the remote's where
-/// both carry one.
-fn with_our_signatures(
-	mut remote: CrossSigningKey,
-	ours: Option<CrossSigningKey>,
-) -> CrossSigningKey {
-	remote
-		.signatures
-		.extend(ours.into_iter().flat_map(|ours| ours.signatures));
-
-	remote
-}
-
 /// Writes parsed cross-signing keys while their rows are locked.
 ///
-/// The rows are locked against signature merges and against a device created
-/// under the same ID, in public key order, until the keys are written. A device
+/// A key stored before keeps the signatures it gained from others. The rows are
+/// locked against signature merges and against a device created under the same
+/// ID, in public key order, until the keys are written. A device
 /// and a cross-signing key share a row by ID, so a local user's keys are
 /// refused before any write when one names a device of theirs; a device lookup
 /// that fails refuses them too.
@@ -889,9 +993,84 @@ async fn store_cross_signing_keys(&self, user_id: &UserId, keys: &[ParsedKey<'_>
 		return Err!(Request(Forbidden("Key ID in use")));
 	}
 
-	self.put_cross_signing_keys(user_id, keys);
+	let merged: CrossSigningKeys = keys
+		.iter()
+		.try_stream()
+		.wide_and_then(|(key, public_key, _)| self.keep_signatures(user_id, public_key, key))
+		.try_collect()
+		.await?;
+
+	let rows = merged
+		.iter()
+		.zip(keys)
+		.map(|(key, (_, public_key, pointers))| (key, public_key.as_str(), *pointers));
+
+	self.put_cross_signing_keys(user_id, rows);
 
 	Ok(())
+}
+
+/// Returns a cross-signing key with the signatures of the copy at its row.
+///
+/// A copy that cannot be read lends none. The caller holds the row's lock.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn keep_signatures(
+	&self,
+	user_id: &UserId,
+	public_key: &str,
+	key: &Raw<CrossSigningKey>,
+) -> Result<Raw<CrossSigningKey>> {
+	let kept = self
+		.db
+		.keyid_key
+		.qry(&(user_id, public_key))
+		.await
+		.present()?
+		.map(|stored| {
+			stored
+				.deserialized()
+				.and_then(|stored| add_signatures(user_id, key, &stored))
+		})
+		.transpose()
+		.inspect_err(|error| warn!(%user_id, %error, "Replacing an unreadable key."))
+		.ok()
+		.flatten()
+		.unwrap_or_else(|| key.clone());
+
+	Ok(kept)
+}
+
+/// Adds the signatures of our copy to a cross-signing key.
+///
+/// Where both carry one, the new key's wins for the owner's signatures and ours
+/// for everyone else's. None of ours are kept if the signed fields differ, and
+/// the new key's other fields stay as they were sent.
+pub fn add_signatures(
+	owner: &UserId,
+	key: &Raw<CrossSigningKey>,
+	ours: &Raw<CrossSigningKey>,
+) -> Result<Raw<CrossSigningKey>> {
+	let object: JsonObject = key.deserialize_as_unchecked()?;
+	let our_object: JsonObject = ours.deserialize_as_unchecked()?;
+
+	if !same_signed_part(&object, &our_object) {
+		return Ok(key.clone());
+	}
+
+	let signatures = key.deserialize()?.signatures;
+	let ours = ours.deserialize()?.signatures;
+
+	let owner_signatures: Vec<Signature> = signatures
+		.get(owner)
+		.into_iter()
+		.flatten()
+		.map(|(key_id, signature)| (owner.to_owned(), key_id.clone(), signature.clone()))
+		.collect();
+
+	let merged = merge_signatures(signatures, ours);
+
+	with_signatures(object, &merge_signatures(merged, owner_signatures))
 }
 
 /// Locks one user's cross-signing key rows, named by their public keys.
@@ -914,7 +1093,10 @@ where
 /// Each row is keyed by user and public key, and the keys and pointers are
 /// written in one transaction.
 #[implement(super::Service)]
-fn put_cross_signing_keys(&self, user_id: &UserId, keys: &[ParsedKey<'_>]) {
+fn put_cross_signing_keys<'a, Keys>(&self, user_id: &UserId, keys: Keys)
+where
+	Keys: Iterator<Item = KeyWrite<'a>>,
+{
 	let mut txn = self.services.db.txn();
 
 	for (key, public_key, pointers) in keys {
