@@ -1,12 +1,25 @@
-use axum::{Json, body::Body, extract::State, response::IntoResponse};
+use axum::{
+	Json,
+	body::Body,
+	extract::{State, rejection::JsonRejection},
+	response::IntoResponse,
+};
 use http::{HeaderMap, Response, StatusCode, header::AUTHORIZATION};
+use ruma::api::error::ErrorKind;
 use serde_json::json;
-use tuwunel_core::{Err, Result, info, utils::url::is_loopback};
+use tuwunel_core::{Err, Result, debug_warn, info, utils::url::is_loopback};
 use tuwunel_service::oauth::server::{DEVICE_CODE_GRANT, DcrRequest};
 use url::Url;
 
 use super::oauth_error;
 use crate::ClientIp;
+
+/// What a client is told of a body that is no metadata.
+///
+/// RFC 7591 allows only ASCII here, and the parser's own words can quote the
+/// body.
+const UNREADABLE: &str = "The body must be a JSON object of client metadata with members of the \
+                          right types, sent as application/json";
 
 /// RFC 7591 §3.2.2 client-registration error response.
 #[derive(Debug)]
@@ -30,7 +43,7 @@ pub(crate) async fn registration_route(
 	State(services): State<crate::State>,
 	ClientIp(client): ClientIp,
 	headers: HeaderMap,
-	Json(body): Json<DcrRequest>,
+	body: Result<Json<DcrRequest>, JsonRejection>,
 ) -> Result<Response<Body>> {
 	let oidc = services.oauth.get_server()?;
 	services.oauth.check_rate_limit(client)?;
@@ -57,6 +70,15 @@ pub(crate) async fn registration_route(
 		}
 	}
 
+	let Json(body) = match body {
+		| Ok(body) => body,
+		| Err(rejection) => {
+			debug_warn!(%rejection, "Refused a client registration that could not be read.");
+
+			return Ok(DcrError::Metadata(UNREADABLE).into_response());
+		},
+	};
+
 	let require_client_uri = config
 		.authentication
 		.oidc
@@ -73,12 +95,21 @@ pub(crate) async fn registration_route(
 		.oidc
 		.registration_admits(&body.redirect_uris)
 	{
-		return Err!(Request(Forbidden(
-			"A redirect_uri host or scheme is not in the registration allowlist"
-		)));
+		let refused = DcrError::RedirectUri(
+			"A redirect_uri host or scheme is not in the registration allowlist",
+		);
+
+		return Ok(refused.into_response());
 	}
 
-	let reg = oidc.register_client(body).await?;
+	let reg = match oidc.register_client(body).await {
+		| Err(error) if error.kind() == ErrorKind::TooLarge => {
+			let refused = DcrError::Metadata("The client metadata exceeds the size limit");
+
+			return Ok(refused.into_response());
+		},
+		| reg => reg?,
+	};
 
 	info!(
 		"OIDC client registered: {} ({})",
