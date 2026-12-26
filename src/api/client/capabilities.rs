@@ -34,6 +34,7 @@ struct UserCapabilities {
 	set_displayname: bool,
 	set_avatar_url: bool,
 	profile_fields: ProfileFieldsCapability,
+	thirdparty_id_changes: ThirdPartyIdChangesCapability,
 	get_login_token: GetLoginTokenCapability,
 	change_password: ChangePasswordCapability,
 	account_moderation: bool,
@@ -61,10 +62,16 @@ pub(crate) async fn get_capabilities_route(
 			.await
 	};
 
-	let limited_guest = is_limited_guest(&services, &body).await;
-	let set_displayname = may_set(ProfileFieldName::DisplayName).await;
-	let set_avatar_url = !limited_guest && may_set(ProfileFieldName::AvatarUrl).await;
-	let profile_fields = profile_fields(set_displayname, set_avatar_url, limited_guest);
+	// MSC3823: refused to administrators and bridged users as well.
+	let suspended = services.users.is_suspended(sender_user).await;
+	let limited = suspended || is_limited_guest(&services, &body).await;
+	let set_displayname = !suspended && may_set(ProfileFieldName::DisplayName).await;
+	let set_avatar_url = !limited && may_set(ProfileFieldName::AvatarUrl).await;
+	let profile_fields = profile_fields(set_displayname, set_avatar_url, limited);
+
+	let thirdparty_id_changes = ThirdPartyIdChangesCapability {
+		enabled: !suspended && services.sendmail.is_enabled(),
+	};
 
 	// Both answers below cost at most one look at the user's stages.
 	let sender_device = body.sender_device.as_deref();
@@ -92,6 +99,7 @@ pub(crate) async fn get_capabilities_route(
 		set_displayname,
 		set_avatar_url,
 		profile_fields,
+		thirdparty_id_changes,
 		get_login_token,
 		change_password,
 		account_moderation,
@@ -103,26 +111,21 @@ pub(crate) async fn get_capabilities_route(
 /// The profile field policy, which Matrix 1.16 clients read in place of the
 /// two older capabilities.
 ///
-/// A limited guest is told that it may change its display name alone, or no
-/// field while the server's option closes that one too. Anyone else is told the
-/// fields those options close.
+/// A suspended account can change no field, and a limited guest its display
+/// name alone. Where that is closed too, the capability is off. Anyone else is
+/// told the fields the server's options close.
 fn profile_fields(
 	set_displayname: bool,
 	set_avatar_url: bool,
-	limited_guest: bool,
+	limited: bool,
 ) -> ProfileFieldsCapability {
 	let displayname = ProfileFieldName::DisplayName;
 	let avatar_url = ProfileFieldName::AvatarUrl;
 
-	if limited_guest {
-		let allowed = set_displayname
-			.then_some(displayname)
-			.into_iter()
-			.collect();
-
+	if limited {
 		return ProfileFieldsCapability {
-			allowed: Some(allowed),
-			..ProfileFieldsCapability::new(true)
+			allowed: set_displayname.then(|| vec![displayname]),
+			..ProfileFieldsCapability::new(set_displayname)
 		};
 	}
 
@@ -149,6 +152,7 @@ fn capabilities(
 		set_displayname,
 		set_avatar_url,
 		profile_fields,
+		thirdparty_id_changes,
 		get_login_token,
 		change_password,
 		account_moderation,
@@ -174,9 +178,7 @@ fn capabilities(
 	capabilities.set_displayname = SetDisplayNameCapability::new(set_displayname);
 	capabilities.set_avatar_url = SetAvatarUrlCapability::new(set_avatar_url);
 
-	// 3PID add/remove is available only when the email subsystem can send.
-	capabilities.thirdparty_id_changes =
-		ThirdPartyIdChangesCapability { enabled: services.sendmail.is_enabled() };
+	capabilities.thirdparty_id_changes = thirdparty_id_changes;
 
 	capabilities.get_login_token = get_login_token;
 
@@ -256,8 +258,11 @@ mod tests {
 		let policy = |set_displayname| profile_fields(set_displayname, false, true);
 
 		assert_eq!(policy(true).allowed, Some(vec![ProfileFieldName::DisplayName]));
-		assert_eq!(policy(false).allowed, Some(Vec::new()));
 		assert_eq!(policy(true).disallowed, None);
+		assert!(policy(true).enabled);
+		assert!(!policy(false).enabled);
+		assert_eq!(policy(false).allowed, None);
+		assert_eq!(policy(false).disallowed, None);
 	}
 
 	#[test]

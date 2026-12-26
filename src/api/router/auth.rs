@@ -129,7 +129,8 @@ async fn locked_account_check(services: &Services, auth: &Auth, route: TypeId) -
 /// changelog of contact information is kept; none is kept, so add is refused
 /// along with remove. Companion checks: self-redaction and self-leave
 /// carve-outs in the /send, /redact, and /state handlers, and the admin-channel
-/// carve-out in /send; propagation in the profile service.
+/// carve-out in /send; propagation in the profile service; the capabilities
+/// answer, which tells the user what is refused here.
 #[inline(never)]
 async fn suspended_account_check(services: &Services, auth: &Auth, route: TypeId) -> Result {
 	let Some(user_id) = auth.sender_user.as_deref() else {
