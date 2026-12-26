@@ -1,4 +1,4 @@
-use std::{fmt::Write, net::IpAddr};
+use std::net::IpAddr;
 
 use axum::{
 	extract::{Form, Request, State},
@@ -11,7 +11,7 @@ use itertools::Either::{Left, Right};
 use ruma::{OwnedUserId, UserId};
 use serde::Deserialize;
 use serde_json::json;
-use tuwunel_api::router::{ACCOUNT_HEAD, provider_links};
+use tuwunel_api::router::{ACCOUNT_HEAD, TOKEN_FIELD, error_block, provider_links, terms_block};
 use tuwunel_core::{
 	Err, Error, Result,
 	config::IdentityProvider,
@@ -679,7 +679,7 @@ async fn render_register(services: &Services, req_id: &str, error: Option<&str>)
 	REGISTER_HTML
 		.replace("{token_field}", token_field)
 		.replace("{req_id_enc}", &url_encode(req_id))
-		.replace("{terms}", &terms_block(services))
+		.replace("{terms}", &terms_block(services.config.registration_terms.values()))
 		.replace("{error}", &error_block(error))
 		// Fill the caller-supplied {req_id} last so it cannot smuggle a placeholder.
 		.replace("{req_id}", &html_escape(req_id))
@@ -744,43 +744,6 @@ where
 	});
 
 	provider_links(heading, links)
-}
-
-fn error_block(error: Option<&str>) -> String {
-	error
-		.map(|msg| format!(r#"<p class="err">{}</p>"#, html_escape(msg)))
-		.unwrap_or_default()
-}
-
-fn terms_block(services: &Services) -> String {
-	let policies = &services.config.registration_terms;
-	if policies.is_empty() {
-		return String::new();
-	}
-
-	let links = policies
-		.values()
-		.filter_map(|policy| {
-			policy
-				.translations
-				.get("en")
-				.or_else(|| policy.translations.values().next())
-		})
-		.fold(String::new(), |mut links, translation| {
-			write!(
-				links,
-				r#"<li><a href="{}" target="_blank" rel="noopener noreferrer">{}</a></li>"#,
-				html_escape(translation.url.as_str()),
-				html_escape(&translation.name),
-			)
-			.ok();
-
-			links
-		});
-
-	format!(
-		r#"<fieldset class="terms"><legend>Terms</legend><ul>{links}</ul><label><input type="checkbox" name="accept_terms" value="on" required> I accept the terms above.</label></fieldset>"#
-	)
 }
 
 static LOGIN_HTML: &str = const_format!(
@@ -862,9 +825,6 @@ static PASSWORD_FORM: &str = r#"<form class="auth-form" method="POST" action="/_
 				<input id="auth-password" type="password" name="password" autocomplete="current-password" required>
 				<button type="submit">Sign in</button>
 			</form>"#;
-
-static TOKEN_FIELD: &str = r#"<label for="auth-token">Registration token</label>
-				<input id="auth-token" type="text" name="registration_token" autocomplete="off" placeholder="Enter your token" required>"#;
 
 #[cfg(test)]
 mod tests {

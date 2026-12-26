@@ -85,6 +85,22 @@ enum EmailIdentityMode {
 	Claim,
 }
 
+/// How a stage stands for the page that performs it.
+///
+/// It tells what the page may show; [`Service::complete_registration_stage`]
+/// judges the stage again when the form comes back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StageStatus {
+	/// The stage is a flow's next.
+	Open,
+
+	/// The stage is completed, so its page has nothing left to do.
+	Completed,
+
+	/// No such session is open, or no flow of it asks for the stage next.
+	Unavailable,
+}
+
 /// What a request did to its session.
 ///
 /// A refusal leaves the stored session as it was, and the other two are stored.
@@ -192,6 +208,83 @@ pub async fn try_auth_registration(
 		client_ip,
 	})
 	.await
+}
+
+/// How a stage of a registration stands for the page that performs it.
+///
+/// A session that is unknown, spent or not a registration's own is
+/// `Unavailable`, as is a stage whose turn has not come.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn registration_stage(&self, session: &str, stage: &AuthType) -> StageStatus {
+	let Ok(user_id) = self.registrant() else {
+		return StageStatus::Unavailable;
+	};
+
+	let Ok(uiaainfo) = self.registration_session(&user_id, session).await else {
+		return StageStatus::Unavailable;
+	};
+
+	match uiaainfo.completed.contains(stage) {
+		| true => StageStatus::Completed,
+		| false if is_next(&uiaainfo, stage) => StageStatus::Open,
+		| false => StageStatus::Unavailable,
+	}
+}
+
+/// Performs one stage of a registration for its page.
+///
+/// Returns why the stage was refused, or nothing once it is completed. The
+/// registration itself stays with the client, whose next request, with only the
+/// session, finds the stage done.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn complete_registration_stage(
+	&self,
+	session: &str,
+	auth: &AuthData,
+) -> Result<Option<String>> {
+	let user_id = self.registrant()?;
+	let device_id = EMPTY.into();
+	let session_key = SessionKey::from(session);
+	let _session_lock = self.session_mutex.lock(&session_key).await;
+	let uiaainfo = self
+		.registration_session(&user_id, session)
+		.await?;
+
+	let request = Request {
+		user_id: &user_id,
+		device_id,
+		auth,
+		uiaainfo: &UiaaInfo::default(),
+		email_identity_mode: EmailIdentityMode::Claim,
+		client_ip: None,
+	};
+
+	let (step, uiaainfo) = self.perform_stage(&request, uiaainfo).await?;
+
+	if matches!(step, Step::Refused) {
+		return Ok(uiaainfo.auth_error.map(|error| error.message));
+	}
+
+	self.update_uiaa_session(&user_id, device_id, session, Some(&uiaainfo));
+
+	Ok(None)
+}
+
+/// The user under which the sessions of registrations are kept.
+///
+/// No account exists yet to keep them under, and the empty name can be none.
+#[implement(Service)]
+fn registrant(&self) -> Result<OwnedUserId> {
+	UserId::parse_with_server_name("", self.services.globals.server_name()).map_err(Into::into)
+}
+
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn registration_session(&self, registrant: &UserId, session: &str) -> Result<UiaaInfo> {
+	self.get_uiaa_session(registrant, EMPTY.into(), session)
+		.await
 }
 
 #[implement(Service)]

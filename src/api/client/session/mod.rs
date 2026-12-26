@@ -8,6 +8,7 @@ mod password;
 mod refresh;
 mod sso;
 mod token;
+mod uiaa_fallback;
 
 use axum::extract::State;
 use ruma::{
@@ -48,9 +49,10 @@ pub(crate) use self::{
 	refresh::refresh_token_route,
 	sso::{
 		sso_callback_route, sso_complete_js_route, sso_continue_route, sso_css_route,
-		sso_fallback_route, sso_login_route, sso_login_with_provider_route,
+		sso_login_route, sso_login_with_provider_route,
 	},
 	token::login_token_route,
+	uiaa_fallback::{uiaa_fallback_route, uiaa_fallback_submit_route},
 };
 use super::TOKEN_LENGTH;
 use crate::{ClientIp, Ruma, RumaInline, UserAgent};

@@ -22,6 +22,7 @@ use crate::{
 	self as client, State, is_joined_route, login_fallback_js_route, login_fallback_route,
 	put_msc4388_route, replace_profile_route, send_message_event_or_delayed_route,
 	send_state_event_or_delayed_route, sso_callback_route, sso_continue_route,
+	uiaa_fallback_route, uiaa_fallback_submit_route,
 };
 #[cfg(feature = "livekit")]
 use crate::{delegate_delayed_leave_route, get_livekit_token_route, livekit_webhook_route};
@@ -96,7 +97,15 @@ fn register_client_auth_routes(router: Router<State>) -> Router<State> {
 		.ruma_route(&client::sso_login_route)
 		.ruma_route(&client::sso_login_with_provider_route)
 		.route(concat!("/", SSO_CALLBACK_PATH, "/{idp_id}"), sso_callback())
-		.ruma_route(&client::sso_fallback_route)
+		.ruma_route(&uiaa_fallback_route)
+		.route(
+			"/_matrix/client/r0/auth/{auth_type}/fallback/web",
+			post(uiaa_fallback_submit_route),
+		)
+		.route(
+			"/_matrix/client/v3/auth/{auth_type}/fallback/web",
+			post(uiaa_fallback_submit_route),
+		)
 		.ruma_route(&client::whoami_route)
 		.ruma_route(&client::logout_route)
 		.ruma_route(&client::logout_all_route)

@@ -61,6 +61,7 @@ use tuwunel_service::{
 };
 use url::{Url, form_urlencoded::parse as parse_query};
 
+pub(super) use self::uiaa::sso_page;
 use self::{
 	confirm::confirm_login_redirect,
 	page::{choice, refusal},
@@ -71,7 +72,7 @@ use self::{
 };
 pub(crate) use self::{
 	confirm::sso_continue_route,
-	uiaa::{sso_complete_js_route, sso_css_route, sso_fallback_route},
+	uiaa::{sso_complete_js_route, sso_css_route},
 };
 use super::TOKEN_LENGTH;
 use crate::{

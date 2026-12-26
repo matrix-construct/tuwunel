@@ -249,6 +249,37 @@ async fn one_session_is_changed_by_one_request_at_a_time() -> Result {
 	drop(held);
 	assert!(waiting.await?.0);
 
+	page_waits_for_the_session(services).await
+}
+
+async fn page_waits_for_the_session(services: &Services) -> Result {
+	let registrant = services.uiaa.registrant()?;
+	let dummy = auth_data("page", &json!({"type": "m.login.dummy"}))?;
+	let info = UiaaInfo {
+		flows: vec![AuthFlow::new(vec![AuthType::Dummy])],
+		..Default::default()
+	};
+
+	services
+		.uiaa
+		.update_uiaa_session(&registrant, "".into(), "page", Some(&info));
+
+	let held = services
+		.uiaa
+		.session_mutex
+		.lock(&SessionKey::from("page"))
+		.await;
+
+	let waiting = services
+		.uiaa
+		.complete_registration_stage("page", &dummy);
+
+	pin_mut!(waiting);
+	assert_pending(waiting.as_mut()).await;
+
+	drop(held);
+	assert_eq!(waiting.await?, None);
+
 	Ok(())
 }
 
