@@ -5,6 +5,7 @@ mod hierarchy;
 mod identity_provider;
 mod livekit;
 mod refresh_token;
+mod registration_terms;
 mod sso_callback;
 
 use std::{

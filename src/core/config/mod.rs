@@ -1026,6 +1026,10 @@ pub struct TermsPolicy {
 	/// require an `m.login.terms` stage listing every such document; the
 	/// `<ID>` is the policy id sent to clients.
 	///
+	/// Use 1 to 255 characters from `0-9 a-z A-Z . _ ~ -`. Any other character
+	/// is published as `-`, and startup and a configuration reload warn about
+	/// it.
+	///
 	/// example: "1.2"
 	/// reloadable: yes
 	pub version: String,

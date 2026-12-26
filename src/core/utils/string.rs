@@ -439,6 +439,28 @@ pub fn is_opaque_id(value: &str) -> bool {
 	OPAQUE_ID_LENGTHS.contains(&value.len()) && is_unreserved(value)
 }
 
+/// Fits a string to the grammar of a Matrix opaque identifier.
+///
+/// A valid one is borrowed. In any other, each character outside the grammar
+/// becomes `-`, as does an empty string, and the result ends at 255 characters.
+/// Different strings can come out the same.
+#[must_use]
+pub fn to_opaque_id(value: &str) -> Cow<'_, str> {
+	if is_opaque_id(value) {
+		return value.into();
+	}
+
+	let unreserved = |c: char| u8::try_from(c).is_ok_and(is_unreserved_byte);
+
+	value
+		.chars()
+		.chain(value.is_empty().then_some('-'))
+		.map(|c| if unreserved(c) { c } else { '-' })
+		.take(*OPAQUE_ID_LENGTHS.end())
+		.collect::<String>()
+		.into()
+}
+
 /// Reports whether a string is a registration token clients can be expected to
 /// accept.
 ///

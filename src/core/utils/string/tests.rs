@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::{
 	contains_any, equals_any, is_namespaced_id, is_opaque_id, is_unreserved, is_unreserved_byte,
-	lowercase, markdown_cell, plural, single_line, truncate_chars,
+	lowercase, markdown_cell, plural, single_line, to_opaque_id, truncate_chars,
 };
 use crate::{arrayvec::ArrayString, smallstr::SmallString};
 
@@ -327,6 +327,29 @@ fn opaque_id_takes_one_to_255_unreserved_characters() {
 	assert!(!is_opaque_id(&overlong));
 	assert!(!is_opaque_id("a/b"));
 	assert!(!is_opaque_id("a%20b"));
+}
+
+#[test]
+fn any_string_is_fitted_to_an_opaque_id() {
+	let longest = "a".repeat(255);
+
+	for fitting in ["1.2", "2026-01-02_a~b", &longest] {
+		assert!(matches!(to_opaque_id(fitting), Cow::Borrowed(id) if id == fitting), "{fitting}");
+	}
+
+	for (value, expected) in [
+		("1.2 (beta)", "1.2--beta-"),
+		("2026/01/02", "2026-01-02"),
+		("\u{3bb}1", "-1"),
+		("", "-"),
+		(&"a".repeat(300), &longest),
+		(&"\u{3bb}".repeat(300), &"-".repeat(255)),
+	] {
+		let fitted = to_opaque_id(value);
+
+		assert_eq!(fitted, expected, "{value}");
+		assert!(is_opaque_id(&fitted), "{value}");
+	}
 }
 
 #[test]

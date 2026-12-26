@@ -29,7 +29,9 @@ use crate::{
 	Config, Err, Result, debug, debug_info, err, error, info,
 	utils::{
 		BoolExt, is_secret_set,
-		string::{equals_any, is_namespaced_id, is_opaque_id, is_registration_token},
+		string::{
+			equals_any, is_namespaced_id, is_opaque_id, is_registration_token, to_opaque_id,
+		},
 		sys::storage::{Filesystem, filesystem_from_path},
 		time::timepoint_from_now,
 		url::is_https_url,
@@ -604,6 +606,17 @@ fn check_registration_terms(config: &Config) -> Result {
 				"Policy id {id:?} must be a non-empty opaque identifier of at most 255 \
 				 characters from [0-9a-zA-Z._~-]."
 			));
+		}
+
+		let published = to_opaque_id(&policy.version);
+
+		if published != policy.version {
+			warn!(
+				%id,
+				%published,
+				"The `version` of these registration_terms must be 1 to 255 characters from \
+				 [0-9a-zA-Z._~-]. It is published in the form shown here."
+			);
 		}
 
 		for (lang, translation) in &policy.translations {

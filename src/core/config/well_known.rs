@@ -17,7 +17,7 @@ use ruma::api::{
 };
 use tuwunel_macros::implement;
 
-use crate::{Result, err, error::inspect_log};
+use crate::{Result, err, error::inspect_log, utils::string::to_opaque_id};
 
 /// Builds the support contacts advertised through well-known discovery.
 ///
@@ -104,6 +104,7 @@ pub fn get_policies(&self) -> BTreeMap<String, Policies> {
 /// Builds registration terms parameters from configured policy documents.
 ///
 /// Policy identifiers and language keys are preserved in the Matrix UIA shape.
+/// A version outside its grammar is published in a form that fits.
 /// An empty policy map returns `None` and does not require a terms stage.
 #[implement(super::Config)]
 #[must_use]
@@ -125,7 +126,9 @@ pub fn login_terms_params(&self) -> Option<LoginTermsParams> {
 				})
 				.collect();
 
-			(id.clone(), PolicyDefinition::new(policy.version.clone(), translations))
+			let version = to_opaque_id(&policy.version).into_owned();
+
+			(id.clone(), PolicyDefinition::new(version, translations))
 		})
 		.collect();
 
