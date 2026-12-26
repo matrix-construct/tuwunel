@@ -19,7 +19,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount, PduEvent};
 
-use crate::{RumaInline, visibility_filter};
+use crate::{RumaInline, is_empty_account_data_event, visibility_filter};
 
 const LIMIT_MAX: usize = 50;
 
@@ -100,6 +100,7 @@ pub(crate) async fn room_initial_sync_route(
 			Some(timeline_end.into_normal().into_unsigned()),
 		)
 		.ready_try_filter_map(|e| Ok(extract_variant!(e, AnyRawAccountDataEvent::Room)))
+		.ready_try_filter(|event| !is_empty_account_data_event(event))
 		.try_collect::<Vec<_>>();
 
 	let (visibility, state, events, account_data) =

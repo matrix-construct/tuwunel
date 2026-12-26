@@ -123,7 +123,7 @@ static VERSIONS: [&str; 27] = [
 	"v1.19",  /* mutual rooms (MSC2666) */
 ];
 
-static UNSTABLE_FEATURES: [&str; 39] = [
+static UNSTABLE_FEATURES: [&str; 40] = [
 	"org.matrix.e2e_cross_signing",
 	// private read receipts (https://github.com/matrix-org/matrix-spec-proposals/pull/2285)
 	"org.matrix.msc2285.stable",
@@ -143,6 +143,8 @@ static UNSTABLE_FEATURES: [&str; 39] = [
 	// filtering of /publicRooms by room type (https://github.com/matrix-org/matrix-spec-proposals/pull/3827)
 	"org.matrix.msc3827",
 	"org.matrix.msc3827.stable",
+	// deletion of account data (https://github.com/matrix-org/matrix-spec-proposals/pull/3391)
+	"org.matrix.msc3391",
 	// authenticated media (https://github.com/matrix-org/matrix-spec-proposals/pull/3916)
 	"org.matrix.msc3916.stable",
 	// intentional mentions (https://github.com/matrix-org/matrix-spec-proposals/pull/3952)

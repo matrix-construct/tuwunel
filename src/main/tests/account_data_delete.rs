@@ -92,7 +92,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	tagged(&appservice, &bridged, &owner, &room).await?;
 	tag_keeps_its_fields(&ordinary, &owner, &room).await?;
 	an_unreadable_tag_hides_no_other(&ordinary, &owner, &room).await?;
-	bounds_tag_names(&ordinary, &owner, &room).await
+	bounds_tag_names(&ordinary, &owner, &room).await?;
+	deletion_is_announced(&ordinary).await?;
+	initial_sync_leaves_it_out(&ordinary, &owner).await
 }
 
 async fn owned(client: &Client<'_>, user: &UserId, room: Option<&RoomId>) -> Result {
@@ -439,6 +441,58 @@ async fn bounds_tag_names(client: &Client<'_>, user: &UserId, room: &RoomId) -> 
 	answered(reply, StatusCode::OK).await?;
 
 	assert!(tags(services, user, room).await?.is_empty(), "the long name was kept");
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn deletion_is_announced(client: &Client<'_>) -> Result {
+	let url = client.client_url("", "versions");
+	let reply = client
+		.request(Method::GET, &url, &json!({}))
+		.await?;
+
+	let versions: Value = serde_json::from_str(&answered(reply, StatusCode::OK).await?)?;
+	let features = &versions["unstable_features"];
+
+	assert_eq!(features["org.matrix.msc3391"], true, "{features}");
+
+	Ok(())
+}
+
+/// The room's `initialSync` lists what the user kept there and nothing deleted.
+///
+/// The kept item shows that the list was read, where an empty one would not.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn initial_sync_leaves_it_out(client: &Client<'_>, user: &UserId) -> Result {
+	const KEPT: &str = "org.example.kept";
+
+	let services = client.services;
+	let room = client.create_room(&json!({})).await?;
+
+	for kind in [KIND, KEPT] {
+		seed(services, user, Some(&room), kind).await?;
+	}
+
+	let path = path(user, Some(&room), KIND);
+	let (status, body) = request(client, Method::DELETE, &path, None).await?;
+
+	assert_eq!(status, StatusCode::OK, "{body}");
+
+	let path = format!("rooms/{room}/initialSync");
+	let (status, body) = request(client, Method::GET, &path, None).await?;
+
+	assert_eq!(status, StatusCode::OK, "{body}");
+
+	let events = &body["account_data"];
+	let kinds: Vec<_> = events
+		.as_array()
+		.expect("account data events")
+		.iter()
+		.map(|event| &event["type"])
+		.collect();
+
+	assert_eq!(kinds, [KEPT], "{events}");
 
 	Ok(())
 }
