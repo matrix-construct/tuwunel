@@ -113,7 +113,7 @@ pub(super) async fn first_phase(
 	services
 		.threepid
 		.put_binding(&user_a, A_EMAIL, Medium::Email, now, now)
-		.await;
+		.await?;
 
 	let unknown_token = request_token_failure(
 		&client,
@@ -348,7 +348,7 @@ pub(super) async fn verify_spent_after_restart(
 	services
 		.threepid
 		.put_binding(&user_b, B_EMAIL, Medium::Email, now, now)
-		.await;
+		.await?;
 
 	let pending = services
 		.threepid
@@ -572,7 +572,7 @@ async fn reject_unbound_reset(phase: Phase<'_>) -> Result {
 		.services
 		.threepid
 		.del_binding(phase.user_a, A_EMAIL)
-		.await;
+		.await?;
 
 	let unbound = Reset {
 		sid: &unbound.sid,
@@ -594,9 +594,7 @@ async fn reject_unbound_reset(phase: Phase<'_>) -> Result {
 		.services
 		.threepid
 		.put_binding(phase.user_a, A_EMAIL, Medium::Email, now, now)
-		.await;
-
-	Ok(())
+		.await
 }
 
 async fn failed_password_write(
@@ -632,7 +630,7 @@ async fn failed_password_write(
 	services
 		.threepid
 		.put_binding(&user, C_EMAIL, Medium::Email, now, now)
-		.await;
+		.await?;
 
 	let pending = services
 		.threepid

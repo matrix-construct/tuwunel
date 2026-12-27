@@ -83,15 +83,15 @@ async fn exercise(services: &Services, base: &str, smtp: TcpListener) -> Result 
 	refused(&recipient, "not-an-address", "M_INVALID_PARAM").await?;
 	refused(&recipient, ADDRESS, "M_THREEPID_NOT_FOUND").await?;
 
-	bind_address(services, &other, &email_canon).await;
+	bind_address(services, &other, &email_canon).await?;
 	refused(&recipient, ADDRESS, "M_THREEPID_NOT_FOUND").await?;
 
 	services
 		.threepid
 		.del_binding(&other, &email_canon)
-		.await;
+		.await?;
 
-	bind_address(services, &user, &email_canon).await;
+	bind_address(services, &user, &email_canon).await?;
 	accept_bound(&recipient, &user).await?;
 
 	register(services, "sender", SENDER_TOKEN).await?;
@@ -129,13 +129,14 @@ async fn refused(client: &Client<'_>, pushkey: &str, errcode: &str) -> Result {
 	Ok(())
 }
 
-async fn bind_address(services: &Services, user: &UserId, email_canon: &str) {
+#[tracing::instrument(level = "debug", skip_all)]
+async fn bind_address(services: &Services, user: &UserId, email_canon: &str) -> Result {
 	let now = MilliSecondsSinceUnixEpoch::now();
 
 	services
 		.threepid
 		.put_binding(user, email_canon, Medium::Email, now, now)
-		.await;
+		.await
 }
 
 /// A verified address is stored, with a cursor so that only later
@@ -346,7 +347,7 @@ async fn unbound_deleted(services: &Services, user: &UserId, email_canon: &str) 
 	services
 		.threepid
 		.del_binding(user, email_canon)
-		.await;
+		.await?;
 
 	let outcome = evaluate_past_delay(services, user).await;
 	let pusher = services.pusher.get_pusher(user, ADDRESS).await;

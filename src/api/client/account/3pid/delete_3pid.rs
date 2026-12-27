@@ -26,7 +26,7 @@ pub(crate) async fn delete_3pid_route(
 		services
 			.threepid
 			.del_binding(sender_user, &email_canon)
-			.await;
+			.await?;
 	}
 
 	Ok(Response::new(ThirdPartyIdRemovalStatus::NoSupport))

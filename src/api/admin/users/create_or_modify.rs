@@ -1,16 +1,11 @@
 use std::collections::BTreeSet;
 
 use axum::extract::State;
-use futures::StreamExt;
-use ruma::{MilliSecondsSinceUnixEpoch, UserId, profile::ProfileFieldName, thirdparty::Medium};
+use ruma::{profile::ProfileFieldName, thirdparty::Medium};
 use synapse_admin_api::users::create_or_modify::v2::{
 	self as create_or_modify, ThirdPartyIdentifier,
 };
-use tuwunel_core::{
-	Err, Result,
-	arrayvec::ArrayVec,
-	utils::{BoolExt, IterStream, ReadyExt, stream::automatic_width},
-};
+use tuwunel_core::{Err, Result, arrayvec::ArrayVec, utils::BoolExt};
 use tuwunel_service::{
 	profile::{ProfileValue, string_field},
 	threepid::canonicalize_email,
@@ -100,7 +95,10 @@ pub(crate) async fn admin_create_or_modify_route(
 	}
 
 	if let Some(emails) = emails {
-		replace_emails(services, user_id, &emails).await;
+		services
+			.threepid
+			.replace_emails(user_id, &emails)
+			.await?;
 	}
 
 	let details = user_details(services, user_id).await;
@@ -176,37 +174,4 @@ async fn write_credentials(
 	}
 
 	Ok(())
-}
-
-/// Replaces the user's email bindings with exactly the addresses in `desired`.
-///
-/// The addresses must already be canonical emails.
-async fn replace_emails(services: crate::State, user_id: &UserId, desired: &Emails) {
-	let current: Emails = services
-		.threepid
-		.get_bindings(user_id)
-		.ready_filter(|tpid| tpid.medium == Medium::Email)
-		.map(|tpid| tpid.address)
-		.collect()
-		.await;
-
-	current
-		.difference(desired)
-		.stream()
-		.for_each_concurrent(automatic_width(), |address| {
-			services.threepid.del_binding(user_id, address)
-		})
-		.await;
-
-	let now = MilliSecondsSinceUnixEpoch::now();
-
-	desired
-		.difference(&current)
-		.stream()
-		.for_each_concurrent(automatic_width(), |address| {
-			services
-				.threepid
-				.put_binding(user_id, address, Medium::Email, now, now)
-		})
-		.await;
 }

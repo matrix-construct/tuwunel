@@ -20,7 +20,7 @@ use tuwunel_service::{Services, profile::MAX_DISPLAYNAME_LENGTH, users::Register
 
 use self::{
 	admin::{accepted, refused},
-	client::{Client, poll_until, register},
+	client::{Client, field, poll_until, register},
 	fixture::boot,
 	timeline::{append_message, append_pdu},
 };
@@ -130,7 +130,8 @@ async fn join_admin_room(services: &Services, user_id: &UserId) -> Result {
 /// That holds for an account never granted, one already demoted, and one the
 /// request creates, while a pending invite to the admin room is still revoked.
 /// A malformed email or a refused profile value refuses the whole request,
-/// from the admin API or MAS, before any of its fields is written.
+/// from the admin API or MAS, before any of its fields is written. An email
+/// address given to a second account moves to it.
 #[test]
 fn put_user_leaves_a_non_admin_alone() -> Result {
 	let options = [
@@ -216,7 +217,8 @@ async fn put_user_requests(services: &Services, base: &str) -> Result {
 
 	assert_eq!(services.profile.displayname(&member_id).await?, "Renamed");
 
-	new_account_profiles(&admin).await
+	new_account_profiles(&admin).await?;
+	moved_emails(&admin).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -385,11 +387,104 @@ async fn provisioned_profiles(admin: &Client<'_>) -> Result {
 	Ok(())
 }
 
-async fn put_user(client: &Client<'_>, user_id: &UserId, body: &Value, expected: u16) -> Result {
+/// An address given to a second account leaves the first, from the admin API
+/// and from MAS.
+///
+/// Synapse's `test_set_duplicate_threepid` asks the same of the admin API.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn moved_emails(admin: &Client<'_>) -> Result {
+	let services = admin.services;
+	let server_name = services.globals.server_name();
+	let first = UserId::parse_with_server_name("moved-first", server_name)?;
+	let second = UserId::parse_with_server_name("moved-second", server_name)?;
+	let third = UserId::parse_with_server_name("moved-third", server_name)?;
+	let one = json!({ "threepids": emails(&["one@example.test"]) });
+	let two = json!({ "threepids": emails(&["two@example.test"]) });
+
+	put_user(admin, &first, &one, 200).await?;
+	put_user(admin, &second, &two, 200).await?;
+
+	let taken = json!({
+		"displayname": "Second",
+		"threepids": emails(&["one@example.test", "three@example.test"]),
+	});
+
+	let answer = put_user(admin, &second, &taken, 200).await?;
+	let answer: Value = serde_json::from_str(&answer)?;
+
+	assert_eq!(answer["displayname"], "Second");
+	assert_eq!(addresses(&answer), json!(["one@example.test", "three@example.test"]));
+	assert_eq!(services.profile.displayname(&second).await?, "Second");
+	assert_eq!(listed_emails(admin, &first).await?, json!([]));
+	assert_eq!(
+		listed_emails(admin, &second).await?,
+		json!(["one@example.test", "three@example.test"])
+	);
+
+	let owner = admin
+		.admin_api(Method::GET, "v1/threepid/email/users/one@example.test", &json!({}), 200)
+		.await?;
+
+	assert_eq!(field(&serde_json::from_str(&owner)?, "user_id")?, second);
+
+	admin
+		.admin_api(Method::GET, "v1/threepid/email/users/two@example.test", &json!({}), 404)
+		.await?;
+
+	let mas = Client {
+		services,
+		base: admin.base,
+		token: MAS_SECRET,
+	};
+
+	let url = format!("{}/_synapse/mas/provision_user", admin.base);
+	let body = json!({
+		"localpart": third.localpart(),
+		"set_emails": ["one@example.test"],
+	});
+
+	assert_eq!(mas.post_url(&url, &body).await?.status(), StatusCode::CREATED);
+	assert_eq!(listed_emails(admin, &second).await?, json!(["three@example.test"]));
+	assert_eq!(listed_emails(admin, &third).await?, json!(["one@example.test"]));
+
+	Ok(())
+}
+
+fn emails(addresses: &[&str]) -> Value {
+	addresses
+		.iter()
+		.map(|address| json!({ "medium": "email", "address": address }))
+		.collect()
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn listed_emails(admin: &Client<'_>, user_id: &UserId) -> Result<Value> {
+	let path = format!("v2/users/{user_id}");
+	let details = admin
+		.admin_api(Method::GET, &path, &json!({}), 200)
+		.await?;
+
+	Ok(addresses(&serde_json::from_str(&details)?))
+}
+
+fn addresses(details: &Value) -> Value {
+	details["threepids"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.map(|threepid| threepid["address"].clone())
+		.collect()
+}
+
+async fn put_user(
+	client: &Client<'_>,
+	user_id: &UserId,
+	body: &Value,
+	expected: u16,
+) -> Result<String> {
 	let path = format!("v2/users/{user_id}");
 
 	client
 		.admin_api(Method::PUT, &path, body, expected)
 		.await
-		.map(drop)
 }

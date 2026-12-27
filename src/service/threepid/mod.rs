@@ -56,8 +56,8 @@ pub struct Service {
 	pending_mutex: MutexMap<String, ()>,
 	claim_mutex: MutexMap<UiaaKey, ()>,
 
-	/// One entry per address in a `bind_unclaimed` call; MAS provisioning, the
-	/// admin API and `del_binding` write bindings without it.
+	/// One entry per address whose binding is being written; every writer holds
+	/// it from its ownership lookup to its write.
 	binding_mutex: MutexMap<EmailKey, ()>,
 
 	ip_ratelimiter: Ratelimiter<IpAddr>,

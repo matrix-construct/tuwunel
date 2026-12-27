@@ -152,7 +152,7 @@ async fn header_source(services: &Services, base: &str) -> Result {
 	services
 		.threepid
 		.put_binding(&owner, BOUND, Medium::Email, now, now)
-		.await;
+		.await?;
 
 	limited_after_burst(services, base, 1, Route::Registration).await?;
 	limited_after_burst(services, base, 2, Route::Management).await?;

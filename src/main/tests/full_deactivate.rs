@@ -150,7 +150,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			MilliSecondsSinceUnixEpoch::now(),
 			MilliSecondsSinceUnixEpoch::now(),
 		)
-		.await;
+		.await?;
 
 	services
 		.threepid
@@ -161,7 +161,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 			MilliSecondsSinceUnixEpoch::now(),
 			MilliSecondsSinceUnixEpoch::now(),
 		)
-		.await;
+		.await?;
 
 	put_data(services, &erased, None).await?;
 	for room_id in [&joined_a, &joined_b, &invited, &knocked, &left] {

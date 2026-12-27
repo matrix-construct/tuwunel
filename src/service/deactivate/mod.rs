@@ -197,7 +197,7 @@ async fn erase_threepids(&self, user_id: &UserId) {
 		.broad_then(async |address| {
 			self.services
 				.threepid
-				.del_binding(user_id, &address)
+				.forget_binding(user_id, &address)
 				.await;
 		})
 		.count()

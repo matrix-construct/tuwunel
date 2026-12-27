@@ -12,7 +12,7 @@ pub(super) async fn del_email(&self, username: String, address: String) -> Resul
 	self.services
 		.threepid
 		.del_binding(&user_id, &email_canon)
-		.await;
+		.await?;
 
 	write!(self, "Removed email {email_canon} from user {user_id}.").await
 }

@@ -138,7 +138,7 @@ async fn address_reaches_the_directory(
 	services
 		.threepid
 		.put_binding(listed, "listed@example.test", Medium::Email, now, now)
-		.await;
+		.await?;
 
 	let connections = directory.connections();
 	let (status, body) = sign_in("unknown@example.test").await?;

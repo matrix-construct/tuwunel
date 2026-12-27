@@ -4,25 +4,38 @@
 //! resolve one canonical email to its owner. Streamed listing and point lookup
 //! expose the two index directions to account and invitation flows.
 
-use futures::{Stream, StreamExt};
+use std::collections::BTreeSet;
+
+use futures::{Stream, TryStreamExt};
 use ruma::{
 	MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
 	api::client::uiaa::UserIdentifier,
 	thirdparty::{Medium, ThirdPartyIdentifier, ThirdPartyIdentifierInit},
 };
-use tuwunel_core::{Result, implement, result::NotFound, utils::stream::TryIgnore};
+use tuwunel_core::{
+	Result, implement,
+	result::NotFound,
+	utils::{
+		IterStream, MutexMapGuard,
+		stream::{TryBroadbandExt, TryIgnore, TryReadyExt},
+	},
+	warn,
+};
 use tuwunel_database::{Cbor, Deserialized, Ignore, Interfix};
 
 use super::{Binding, EmailKey, canonicalize_email};
+
+#[cfg(test)]
+mod tests;
 
 /// Persists a canonical email binding unless another account holds it.
 ///
 /// Returns whether `user_id` now holds the address; an address bound to a
 /// different account is left with it. A caller without a proof of its own passes
-/// the time of adding for both times. Calls are serialized per address, so of
-/// two concurrent calls for different accounts only the first binds it; direct
-/// `put_binding` and `del_binding` writers do not take that lock. Storage and
-/// decoding failures from the ownership lookup are propagated.
+/// the time of adding for both times. Writers of a binding are serialized per
+/// address, so of two concurrent calls for different accounts only the first
+/// binds it. Storage and decoding failures from the ownership lookup are
+/// propagated.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -39,26 +52,106 @@ pub async fn bind_unclaimed(
 	validated_at: MilliSecondsSinceUnixEpoch,
 	added_at: MilliSecondsSinceUnixEpoch,
 ) -> Result<bool> {
-	let _binding = self
-		.binding_mutex
-		.lock(&EmailKey::from(email_canon))
-		.await;
+	let _binding = self.lock_binding(email_canon).await;
 
 	if self.bound_elsewhere(user_id, email_canon).await? {
 		return Ok(false);
 	}
 
-	self.put_binding(user_id, email_canon, medium, validated_at, added_at)
-		.await;
+	let binding = Binding { medium, validated_at, added_at };
+
+	self.write_binding(user_id, email_canon, binding, None);
 
 	Ok(true)
 }
 
-/// Persists a canonical email binding in both index directions.
+/// Takes the lock for one address's binding.
 ///
-/// The forward row stores the medium and timestamps, while the reverse row
-/// stores the owning user. These are separate map writes, so callers must not
-/// treat the two rows as one atomic snapshot.
+/// A writer holds it from its ownership lookup to its write, so that no other
+/// writer changes the owner in between.
+#[implement(super::Service)]
+async fn lock_binding(&self, email_canon: &str) -> MutexMapGuard<EmailKey, ()> {
+	self.binding_mutex
+		.lock(&EmailKey::from(email_canon))
+		.await
+}
+
+/// Makes the account's email addresses exactly those in `desired`.
+///
+/// An address the account does not list yet is moved off any account that holds
+/// it; one it lists already is left alone. Nothing is written when the listing
+/// fails. A later storage or decoding failure ends the call with some addresses
+/// replaced and others not, and a repeated call finishes the rest.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip(self, desired),
+	fields(
+		%user_id,
+	),
+)]
+pub async fn replace_emails(&self, user_id: &UserId, desired: &BTreeSet<String>) -> Result {
+	// A listed address that resolves to another account is left there: an
+	// administrator's client sends the whole list back with every edit.
+	let listed: BTreeSet<String> = self
+		.get_bindings_checked(user_id)
+		.ready_try_filter_map(|tpid| {
+			Ok(tpid
+				.medium
+				.eq(&Medium::Email)
+				.then_some(tpid.address))
+		})
+		.try_collect()
+		.await?;
+
+	listed
+		.difference(desired)
+		.try_stream()
+		.broad_and_then(|address| self.del_binding(user_id, address))
+		.try_collect::<()>()
+		.await?;
+
+	let now = MilliSecondsSinceUnixEpoch::now();
+
+	desired
+		.difference(&listed)
+		.try_stream()
+		.broad_and_then(|address| self.put_binding(user_id, address, Medium::Email, now, now))
+		.try_collect::<()>()
+		.await
+}
+
+/// Streams the third-party identifiers bound to `user_id` with the failures.
+///
+/// A caller that writes by what the account lists must tell a row it could not
+/// read from one that is not there.
+#[implement(super::Service)]
+fn get_bindings_checked<'a>(
+	&'a self,
+	user_id: &'a UserId,
+) -> impl Stream<Item = Result<ThirdPartyIdentifier>> + Send + 'a {
+	type KeyVal = ((Ignore, String), Cbor<Binding>);
+
+	self.db
+		.userid_email
+		.stream_prefix(&(user_id, Interfix))
+		.map_ok(|((_, address), Cbor(binding)): KeyVal| {
+			ThirdPartyIdentifierInit {
+				address,
+				medium: binding.medium,
+				validated_at: binding.validated_at,
+				added_at: binding.added_at,
+			}
+			.into()
+		})
+}
+
+/// Binds a canonical email address to an account, moving it off any other.
+///
+/// The account that held it no longer lists it, and a warning names both. Both
+/// index directions change in one write, under the address's lock. Storage and
+/// decoding failures from the ownership lookup are propagated, with nothing
+/// written.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -74,14 +167,45 @@ pub async fn put_binding(
 	medium: Medium,
 	validated_at: MilliSecondsSinceUnixEpoch,
 	added_at: MilliSecondsSinceUnixEpoch,
-) {
+) -> Result {
+	let _binding = self.lock_binding(email_canon).await;
+
+	let prior = self
+		.user_id_for_email(email_canon)
+		.await?
+		.filter(|prior| prior != user_id);
+
+	if let Some(prior) = &prior {
+		warn!(%user_id, %prior, "Moved an email address from the account that held it.");
+	}
+
 	let binding = Binding { medium, validated_at, added_at };
 
-	self.db
-		.userid_email
-		.put((user_id, email_canon), Cbor(binding));
+	self.write_binding(user_id, email_canon, binding, prior.as_deref());
 
-	self.db.email_userid.insert(email_canon, user_id);
+	Ok(())
+}
+
+/// Writes both rows of a binding and drops the previous owner's in one batch.
+///
+/// The caller holds the address's lock and has looked up who else holds it.
+#[implement(super::Service)]
+fn write_binding(
+	&self,
+	user_id: &UserId,
+	email_canon: &str,
+	binding: Binding,
+	prior: Option<&UserId>,
+) {
+	let mut txn = self.db.database.txn();
+
+	if let Some(prior) = prior {
+		txn.del(&self.db.userid_email, (prior, email_canon));
+	}
+
+	txn.put(&self.db.userid_email, (user_id, email_canon), Cbor(binding));
+	txn.insert_raw(&self.db.email_userid, email_canon, user_id);
+	txn.execute();
 }
 
 /// Streams all third-party identifiers bound to `user_id`.
@@ -100,28 +224,15 @@ pub fn get_bindings<'a>(
 	&'a self,
 	user_id: &'a UserId,
 ) -> impl Stream<Item = ThirdPartyIdentifier> + Send + 'a {
-	type KeyVal = ((Ignore, String), Cbor<Binding>);
-
-	self.db
-		.userid_email
-		.stream_prefix(&(user_id, Interfix))
-		.ignore_err()
-		.map(|((_, address), Cbor(binding)): KeyVal| {
-			ThirdPartyIdentifierInit {
-				address,
-				medium: binding.medium,
-				validated_at: binding.validated_at,
-				added_at: binding.added_at,
-			}
-			.into()
-		})
+	self.get_bindings_checked(user_id).ignore_err()
 }
 
 /// Removes a canonical email binding from both index directions.
 ///
-/// The forward row is deleted even when absent. The reverse row is removed
-/// only when a successful lookup still names this user, so a read failure or a
-/// different owner leaves that row untouched.
+/// The forward row is deleted even when absent, and the reverse row only when
+/// it names this user, both in one write under the address's lock. Storage and
+/// decoding failures from the ownership lookup are propagated, with nothing
+/// written.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -130,18 +241,63 @@ pub fn get_bindings<'a>(
 		%user_id,
 	),
 )]
-pub async fn del_binding(&self, user_id: &UserId, email_canon: &str) {
-	self.db.userid_email.del((user_id, email_canon));
+pub async fn del_binding(&self, user_id: &UserId, email_canon: &str) -> Result {
+	let _binding = self.lock_binding(email_canon).await;
 
-	if self
-		.user_id_for_email(email_canon)
+	let is_owner = self.is_owner(user_id, email_canon).await?;
+
+	self.erase_binding(user_id, email_canon, is_owner);
+
+	Ok(())
+}
+
+/// Removes the address of an account that is being erased.
+///
+/// The account stops listing the address even when its owner cannot be read.
+/// The reverse row then stays, with a warning, since it may be another
+/// account's.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip(self),
+	fields(
+		%user_id,
+	),
+)]
+pub async fn forget_binding(&self, user_id: &UserId, email_canon: &str) {
+	let _binding = self.lock_binding(email_canon).await;
+
+	let is_owner = self
+		.is_owner(user_id, email_canon)
 		.await
-		.ok()
-		.flatten()
-		.is_some_and(|bound| bound == user_id)
-	{
-		self.db.email_userid.remove(email_canon);
+		.inspect_err(|error| warn!(%user_id, %error, "An email address was not fully erased."))
+		.unwrap_or(false);
+
+	self.erase_binding(user_id, email_canon, is_owner);
+}
+
+#[implement(super::Service)]
+async fn is_owner(&self, user_id: &UserId, email_canon: &str) -> Result<bool> {
+	self.user_id_for_email(email_canon)
+		.await
+		.map(|bound| bound.is_some_and(|bound| bound == user_id))
+}
+
+/// Deletes the rows of a binding in one batch.
+///
+/// The caller holds the address's lock and has looked up whether the user owns
+/// the address; the reverse row of any other owner stays.
+#[implement(super::Service)]
+fn erase_binding(&self, user_id: &UserId, email_canon: &str, is_owner: bool) {
+	let mut txn = self.db.database.txn();
+
+	txn.del(&self.db.userid_email, (user_id, email_canon));
+
+	if is_owner {
+		txn.del_raw(&self.db.email_userid, email_canon);
 	}
+
+	txn.execute();
 }
 
 /// Whether a canonical email address is bound to an account other than this
@@ -181,9 +337,7 @@ pub async fn address_bound_to(&self, user_id: &UserId, address: &str) -> Result<
 		return Ok(false);
 	};
 
-	self.user_id_for_email(&email_canon)
-		.await
-		.map(|bound| bound.is_some_and(|bound| bound == user_id))
+	self.is_owner(user_id, &email_canon).await
 }
 
 /// Returns the user a third-party identifier stands for.

@@ -315,9 +315,7 @@ async fn bind(services: &Services, user_id: &UserId, address: &str) -> Result {
 	services
 		.threepid
 		.put_binding(user_id, address, Medium::Email, now, now)
-		.await;
-
-	Ok(())
+		.await
 }
 
 fn loopback(host: u8) -> Result<Client> {

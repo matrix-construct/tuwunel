@@ -1,19 +1,12 @@
 use std::collections::BTreeSet;
 
 use axum::extract::State;
-use futures::{StreamExt, TryStreamExt};
-use ruma::{MilliSecondsSinceUnixEpoch, UserId, profile::ProfileFieldName, thirdparty::Medium};
+use ruma::{UserId, profile::ProfileFieldName};
 use synapse_admin_api::mas::provision_user::{Request, Response};
 use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
-	utils::{
-		IterStream, ReadyExt,
-		option::OptionExt,
-		stream::{TryBroadbandExt, automatic_width},
-		string::truncate_chars,
-	},
-	warn,
+	utils::{option::OptionExt, string::truncate_chars},
 };
 use tuwunel_service::{
 	profile::{MAX_DISPLAYNAME_LENGTH, ProfileValue, string_field},
@@ -56,7 +49,10 @@ pub(crate) async fn provision_user_route(
 		.await?;
 
 	if let Some(desired) = desired_emails {
-		sync_emails(services, &user_id, desired).await?;
+		services
+			.threepid
+			.replace_emails(&user_id, &desired)
+			.await?;
 	}
 
 	match body.locked {
@@ -139,59 +135,5 @@ async fn create_account(services: crate::State, user_id: &UserId, created: bool)
 	services
 		.account_data
 		.seed_push_rules(user_id)
-		.await
-}
-
-/// Reconcile the user's bound email addresses to exactly `desired`. A desired
-/// address bound to another user is reassigned, its prior binding removed first
-/// so no dangling forward row survives.
-async fn sync_emails(
-	services: crate::State,
-	user_id: &UserId,
-	desired: BTreeSet<String>,
-) -> Result {
-	let current: BTreeSet<String> = services
-		.threepid
-		.get_bindings(user_id)
-		.ready_filter_map(|tpid| (tpid.medium == Medium::Email).then_some(tpid.address))
-		.collect()
-		.await;
-
-	current
-		.difference(&desired)
-		.stream()
-		.for_each_concurrent(automatic_width(), |address| {
-			services.threepid.del_binding(user_id, address)
-		})
-		.await;
-
-	let now = MilliSecondsSinceUnixEpoch::now();
-
-	desired
-		.difference(&current)
-		.try_stream()
-		.broad_and_then(async |address| {
-			if let Some(prior) = services
-				.threepid
-				.user_id_for_email(address)
-				.await?
-				&& prior != user_id
-			{
-				warn!(%user_id, %prior, "MAS provisioned an email bound to another user; reassigning");
-
-				services
-					.threepid
-					.del_binding(&prior, address)
-					.await;
-			}
-
-			services
-				.threepid
-				.put_binding(user_id, address, Medium::Email, now, now)
-				.await;
-
-			Ok(())
-		})
-		.try_collect::<()>()
 		.await
 }
