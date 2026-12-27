@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, implement,
 	itertools::Itertools,
-	ruma::{RoomId, UserId, room_id},
+	ruma::{RoomId, UserId, events::StateEventType, room_id},
 };
 use tuwunel_service::Services;
 
@@ -138,6 +138,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let kicked_name = kicked.get(&path(NAME_PATH)).await?;
 	let kicked_state = kicked.get(&path("state")).await?;
 
+	drop_unsigned(services, &room_id).await?;
+
+	let create = kicked
+		.get(&path("state/m.room.create/?format=event"))
+		.await?;
+
 	let kicked_members = kicked.get(&path("members")).await?;
 	let kicked_members_at_latest = kicked
 		.get(&path(&format!("members?at={latest}")))
@@ -175,6 +181,11 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.collect();
 
 	assert_eq!(kicked_name["name"], "before", "kicked member reads the new name");
+	assert_eq!(create["type"], "m.room.create", "{create}");
+	assert_eq!(create["room_id"], room_id.as_str(), "{create}");
+	assert!(create["content"].is_object(), "{create}");
+	assert_eq!(create.get("unsigned"), None, "an event without the field: {create}");
+
 	assert_eq!(names, ["before"], "kicked member's state has the new name: {kicked_state}");
 	assert_eq!(membership(&kicked_members, &kicked_id), Some("leave"));
 	assert_eq!(membership(&kicked_members, &newcomer_id), None, "{kicked_members}");
@@ -223,6 +234,29 @@ async fn set_marker(client: &Client<'_>, room_id: &RoomId, body: &str) -> Result
 		.put_state(room_id, "org.example.marker", "", &json!({ "body": body }))
 		.await
 		.map(drop)
+}
+
+/// Store the room's create event without `unsigned`.
+///
+/// This server always includes the field, but other servers may omit it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn drop_unsigned(services: &Services, room_id: &RoomId) -> Result {
+	let event_id = services
+		.state_accessor
+		.room_state_get_id(room_id, &StateEventType::RoomCreate, "")
+		.await?;
+
+	let pdu_id = services.timeline.get_pdu_id(&event_id).await?;
+	let stored = services.timeline.get_pdu_json(&event_id).await?;
+	let bare = stored
+		.into_iter()
+		.filter(|(key, _)| key != "unsigned")
+		.collect();
+
+	services
+		.timeline
+		.replace_pdu(&pdu_id, &bare)
+		.await
 }
 
 /// Get one endpoint path as this user and keep only the reply's status.

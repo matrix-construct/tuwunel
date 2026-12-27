@@ -8,7 +8,7 @@ use ruma::{
 		get_state_events, send_state_event,
 	},
 	events::{
-		AnyStateEventContent, StateEventType,
+		AnyStateEvent, AnyStateEventContent, StateEventType,
 		invite_permission_config::InvitePermission,
 		room::{
 			canonical_alias::RoomCanonicalAliasEventContent,
@@ -20,7 +20,7 @@ use ruma::{
 	},
 	serde::Raw,
 };
-use serde_json::{json, value::to_raw_value};
+use serde_json::value::to_raw_value;
 use tuwunel_core::{
 	Err, Result, err,
 	result::NotFound,
@@ -164,22 +164,11 @@ pub(crate) async fn get_state_events_for_key_route(
 		.map_ok(|event| event.served_unfolded_to(Some(requester)))
 		.await?;
 
+	let content = || to_raw_value(&event.get_content_as_value());
 	let event_or_content = match body.format {
-		| StateEventFormat::Event => json!({
-			"content": event.content(),
-			"event_id": event.event_id(),
-			"origin_server_ts": event.origin_server_ts(),
-			"room_id": event.room_id(),
-			"sender": event.sender(),
-			"state_key": event.state_key(),
-			"type": event.kind(),
-			"unsigned": event.unsigned(),
-		}),
-
-		| _ => event.get_content_as_value(),
+		| StateEventFormat::Event => Raw::<AnyStateEvent>::into_json(event.into_format()),
+		| _ => content().expect("serializable JSON value"),
 	};
-
-	let event_or_content = to_raw_value(&event_or_content).expect("serializable JSON value");
 
 	Ok(get_state_event_for_key::v3::Response::new(event_or_content))
 }
@@ -665,7 +654,7 @@ async fn validate_member(
 #[cfg(test)]
 mod tests {
 	use ruma::user_id;
-	use serde_json::{Value as JsonValue, from_str, from_value};
+	use serde_json::{Value as JsonValue, from_str, from_value, json};
 
 	use super::*;
 
