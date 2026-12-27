@@ -1,4 +1,4 @@
-use std::{any::TypeId, borrow::Cow};
+use std::any::TypeId;
 
 use ruma::{
 	CanonicalJsonValue, DeviceId, OwnedUserId, UserId,
@@ -96,7 +96,7 @@ where
 					.ok_or_else(|| err!(Request(MissingToken("Missing access token."))))?;
 
 				let sender_device = body.sender_device()?;
-				let challenge = with_session(services, challenge, bound_idp.as_deref());
+				let challenge = with_session(services, challenge, bound_idp);
 
 				services.uiaa.create(
 					sender_user,
@@ -123,7 +123,7 @@ pub async fn uiaa_stages<'a>(
 	services: &'a Services,
 	sender_user: Option<&UserId>,
 	sender_device: Option<&DeviceId>,
-) -> (impl Iterator<Item = AuthType> + use<>, Option<Cow<'a, str>>) {
+) -> (impl Iterator<Item = AuthType> + use<>, Option<&'a str>) {
 	let user_origin = sender_user
 		.map_async(|sender_user| services.users.origin(sender_user).ok())
 		.unwrap_or(None)
@@ -167,17 +167,18 @@ pub async fn uiaa_stages<'a>(
 
 /// Choose the identity provider to bind to the UIAA session's SSO stage.
 ///
-/// A device the OIDC token endpoint tagged binds its own provider. Otherwise an
-/// `sso` account on a single-provider server binds that provider. Failing both,
-/// it binds a configured provider the account's sessions link, as ranked by
-/// `Sessions::linked_provider`. The SSO callback completes the stage only for
-/// an identity that resolves to the UIAA session's owner.
+/// A device tagged by the OIDC token endpoint binds its own provider while that
+/// provider remains configured. Otherwise an `sso` account on a single-provider
+/// server binds that provider. Failing both, it binds a configured provider the
+/// account's sessions link, as ranked by `Sessions::linked_provider`. The SSO
+/// callback completes the stage only for an identity that resolves to the UIAA
+/// session's owner.
 async fn select_idp<'a>(
 	services: &'a Services,
 	sender_user: &UserId,
 	sender_device: Option<&DeviceId>,
 	user_origin: Option<&str>,
-) -> Option<Cow<'a, str>> {
+) -> Option<&'a str> {
 	let tagged = sender_device
 		.map_async(|device_id| {
 			services
@@ -186,15 +187,14 @@ async fn select_idp<'a>(
 		})
 		.await
 		.flatten()
-		.map(Cow::Owned)
+		.and_then(|idp| services.oauth.providers.find_client(&idp))
 		.or_else(|| {
 			let single = user_origin.is_some_and(is_equal_to!("sso"))
 				&& services.config.identity_provider.len() == 1;
 
-			single
-				.and_then(|| services.oauth.providers.find_default_config())
-				.map(|provider| Cow::Borrowed(provider.id()))
-		});
+			single.and_then(|| services.oauth.providers.find_default_config())
+		})
+		.map(Provider::id);
 
 	tagged
 		.is_none()
@@ -206,7 +206,6 @@ async fn select_idp<'a>(
 		})
 		.await
 		.flatten()
-		.map(Cow::Borrowed)
 		.or(tagged)
 }
 

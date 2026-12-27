@@ -71,12 +71,13 @@ fn uiaa_password_flows_match_account_credentials() -> Result {
 ///
 /// With several providers configured, a link by exact client ID outranks one by
 /// brand, and within each the default wins, then the first in configured order;
-/// a device's own OIDC tag wins over all. A session whose provider never
-/// resolved an identity links nothing, and an account linked to none, or only
-/// to a provider no longer configured, is offered no SSO flow. A brand two
-/// providers share links neither, and an unreadable or missing session is
-/// passed over without hiding the account's other links. No challenge's stored
-/// session starts with a stage completed.
+/// a device's own OIDC tag wins over all while its provider is configured, and
+/// names it by client ID alone. A session whose provider never resolved an
+/// identity links nothing. An account with neither a tag nor a link to a
+/// configured provider is offered no SSO flow. A brand two providers share links
+/// neither, and an unreadable or missing session is passed over without hiding
+/// the account's other links. No challenge's stored session starts with a stage
+/// completed.
 #[test]
 fn uiaa_sso_binds_a_linked_provider() -> Result {
 	let brands = [("alpha", "alpha"), ("beta", "beta"), ("gamma", "gamma"), ("delta", "alpha")];
@@ -114,6 +115,11 @@ fn uiaa_key_reset_approval_passes_the_upload_alone() -> Result {
 		"logging.global_default=false",
 		"well_known.client=\"https://localhost\"",
 		"authentication.oidc.native_auth=true",
+		"identity_provider.test.client_id=\"test\"",
+		"identity_provider.test.client_secret=\"test-secret\"",
+		"identity_provider.test.brand=\"test\"",
+		"identity_provider.test.issuer_url=\"https://idp.invalid\"",
+		"identity_provider.test.discovery=false",
 	];
 
 	let email =
@@ -455,6 +461,9 @@ async fn exercise_linked(services: &Services, base: &str) -> Result {
 		("default", PASSWORD_SENTINEL, None, &[alpha, gamma][..], Some("gamma")),
 		("ordered", PASSWORD_SENTINEL, None, &[beta, alpha][..], Some("alpha")),
 		("tagged", PASSWORD_SENTINEL, Some("alpha"), &[gamma][..], Some("alpha")),
+		("retagged", PASSWORD_SENTINEL, Some("gone"), &[gamma][..], Some("gamma")),
+		("orphaned", PASSWORD_SENTINEL, Some("gone"), &[][..], None),
+		("namesake", PASSWORD_SENTINEL, Some("gamma-brand"), &[beta][..], Some("beta")),
 		("pending", PASSWORD_SENTINEL, None, &[beta, pending_gamma][..], Some("beta")),
 		("exact", PASSWORD_SENTINEL, None, &[beta, gamma_brand][..], Some("beta")),
 		("unlinked", PASSWORD_SENTINEL, None, &[][..], None),

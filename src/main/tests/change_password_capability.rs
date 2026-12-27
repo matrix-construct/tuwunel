@@ -83,6 +83,7 @@ fn change_password_capability() -> Result {
 		create_all(services).await?;
 		follows_the_stages(site).await?;
 		no_provider_left(site).await?;
+		provider_replaced(site).await?;
 		bridge_is_told_no(site).await?;
 		changes_with_the_old_password(site).await?;
 
@@ -130,6 +131,25 @@ async fn no_provider_left(site: Site<'_>) -> Result {
 		.config
 		.replace(Config::clone(&original))
 		.map(drop)
+}
+
+/// A device whose own provider is gone is offered the only one left.
+///
+/// With none left, the device has no way to confirm.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn provider_replaced(site: Site<'_>) -> Result {
+	let users = &site.services.users;
+	let (user_id, device_id, _) = users.find_from_token(&token("sso")).await?;
+
+	users.mark_oidc_device(&user_id, &device_id, "retired-idp");
+
+	let offered = challenge(site, "sso").await?;
+	let provider = &offered["params"]["m.login.sso"]["identity_providers"][0]["id"];
+
+	assert_eq!(provider, "change-password-idp", "{offered}");
+	assert!(told(site, &token("sso"), "").await?, "one provider is left");
+
+	no_provider_left(site).await
 }
 
 /// An appservice cannot change the password of the user it acts as.

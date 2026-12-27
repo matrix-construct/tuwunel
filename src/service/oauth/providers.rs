@@ -167,7 +167,7 @@ pub fn find_config(&self, id: &str) -> Result<&Provider> {
 /// A provider already chosen is looked up again this way, so that a reload in
 /// between cannot put another one in its place.
 #[implement(Providers)]
-fn find_client(&self, client_id: &str) -> Option<&Provider> {
+pub fn find_client(&self, client_id: &str) -> Option<&Provider> {
 	self.services
 		.config
 		.identity_provider
