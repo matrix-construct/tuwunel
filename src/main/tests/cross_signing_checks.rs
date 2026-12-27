@@ -21,12 +21,13 @@ mod fixture;
 
 const ALICE_TOKEN: &str = "cross-signing-checks-alice-access-token";
 const BOB_TOKEN: &str = "cross-signing-checks-bob-access-token";
+const CAROL_TOKEN: &str = "cross-signing-checks-carol-access-token";
 
 /// The self-signing and user-signing keys must be signed by the user's master
 /// key, and an upload that no password could make valid asks for none.
 ///
 /// Keys stored before that was checked are still served, and sending them again
-/// still succeeds.
+/// still succeeds. So does repeating a reset that kept a key and signed it anew.
 #[test]
 fn cross_signing_keys_are_signed_by_the_root_key() -> Result {
 	boot("cross-signing-checks", [], exercise)
@@ -36,9 +37,11 @@ fn cross_signing_keys_are_signed_by_the_root_key() -> Result {
 async fn exercise(services: &Services, base: &str) -> Result {
 	let alice = register(services, "alice", ALICE_TOKEN).await?;
 	let bob = register(services, "bob", BOB_TOKEN).await?;
+	let carol = register(services, "carol", CAROL_TOKEN).await?;
 
 	uploads_are_checked(&Client { services, base, token: ALICE_TOKEN }, &alice).await?;
-	stored_keys_stay_valid(&Client { services, base, token: BOB_TOKEN }, &bob).await
+	stored_keys_stay_valid(&Client { services, base, token: BOB_TOKEN }, &bob).await?;
+	a_reset_can_be_repeated(&Client { services, base, token: CAROL_TOKEN }, &carol).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -92,12 +95,7 @@ async fn uploads_are_checked(client: &Client<'_>, user_id: &UserId) -> Result {
 
 	assert_eq!(announced, 0, "an empty upload was announced");
 
-	let auth = |challenge: &Value| {
-		json!({"type": "m.login.password", "password": PASSWORD,
-			"identifier": {"type": "m.id.user", "user": user_id},
-			"session": challenge["session"]})
-	};
-
+	let auth = |challenge: &Value| password_auth(user_id, challenge);
 	let root = SigningKey::new()?;
 	let signed = |usage| root.sign(user_id, SigningKey::new()?.object(user_id, usage));
 	let first = json!({"master_key": root.object(user_id, "master"),
@@ -184,6 +182,52 @@ async fn stored_keys_stay_valid(client: &Client<'_>, user_id: &UserId) -> Result
 	assert_eq!(status, StatusCode::OK, "the stored keys sent again: {answer}");
 
 	Ok(())
+}
+
+/// A new root key may sign the keys the old one signed.
+///
+/// The stored keys then carry both signatures, and a client that lost the
+/// answer sends only the new ones.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_reset_can_be_repeated(client: &Client<'_>, user_id: &UserId) -> Result {
+	let first = signing_keys(user_id)?;
+	let (status, answer) = upload(client, &first).await?;
+
+	assert_eq!(status, StatusCode::OK, "new keys: {answer}");
+
+	let root = SigningKey::new()?;
+	let kept = |name: &str| root.sign(user_id, first[name].clone());
+	let reset = json!({"master_key": root.object(user_id, "master"),
+		"self_signing_key": kept("self_signing_key")?,
+		"user_signing_key": kept("user_signing_key")?});
+
+	let (status, challenge) = upload(client, &reset).await?;
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED, "a reset: {challenge}");
+
+	let auth = password_auth(user_id, &challenge);
+	let (status, answer) = upload(client, &with(&reset, "auth", auth)).await?;
+
+	assert_eq!(status, StatusCode::OK, "a reset: {answer}");
+
+	let (status, answer) = upload(client, &reset).await?;
+
+	assert_eq!(status, StatusCode::OK, "the reset sent again: {answer}");
+
+	for name in ["self_signing_key", "user_signing_key"] {
+		let outdated = with(&reset, name, first[name].clone());
+		let (status, answer) = upload(client, &outdated).await?;
+
+		assert_eq!(status, StatusCode::UNAUTHORIZED, "{name} by the old root key: {answer}");
+	}
+
+	Ok(())
+}
+
+fn password_auth(user_id: &UserId, challenge: &Value) -> Value {
+	json!({"type": "m.login.password", "password": PASSWORD,
+		"identifier": {"type": "m.id.user", "user": user_id},
+		"session": challenge["session"]})
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

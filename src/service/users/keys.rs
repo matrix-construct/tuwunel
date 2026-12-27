@@ -767,14 +767,16 @@ pub async fn add_device_keys(
 
 /// Whether an uploaded cross-signing key is the stored one sent again.
 ///
-/// All that signatures cover must be the same. Stored keys may have additional
-/// signatures from other users. The signatures of `signer`, if given, must match
-/// exactly, so that an upload missing the one a key needs is taken as new and
-/// refused.
+/// All that signatures cover must be the same, and each signature sent must be
+/// stored. A stored key may have more, such as those of other users.
+///
+/// Given the `root` key that signs both, an upload without the signature it
+/// needs is taken as new, and then refused. It needs the root key's if the
+/// stored key has that, and otherwise the same ones by the owner.
 pub fn is_same_upload(
 	stored: &Raw<CrossSigningKey>,
 	uploaded: &Raw<CrossSigningKey>,
-	signer: Option<&UserId>,
+	root: Option<&CrossSigningKey>,
 ) -> Result<bool> {
 	if !same_signed_part(
 		&stored.deserialize_as_unchecked()?,
@@ -785,7 +787,7 @@ pub fn is_same_upload(
 
 	let stored = stored.deserialize()?.signatures;
 	let uploaded = uploaded.deserialize()?.signatures;
-	let signed = signer.is_none_or(|signer| stored.get(signer).eq(&uploaded.get(signer)));
+	let signed = root.is_none_or(|root| is_signed_alike(&stored, &uploaded, root));
 
 	Ok(signed && includes(&stored, &uploaded))
 }
@@ -836,6 +838,35 @@ fn same_signed_part(one: &JsonObject, other: &JsonObject) -> bool {
 fn signed_fields(key: &JsonObject) -> impl Iterator<Item = (&String, &serde_json::Value)> {
 	key.iter()
 		.filter(|(field, _)| !matches!(field.as_str(), "signatures" | "unsigned"))
+}
+
+// After a reset, a stored key may still carry the signature of the key replaced.
+fn is_signed_alike(
+	stored: &CrossSigningOrDeviceSignatures,
+	uploaded: &CrossSigningOrDeviceSignatures,
+	root: &CrossSigningKey,
+) -> bool {
+	if is_signed_by(stored, root) {
+		return is_signed_by(uploaded, root);
+	}
+
+	stored
+		.get(&root.user_id)
+		.eq(&uploaded.get(&root.user_id))
+}
+
+fn is_signed_by(signatures: &CrossSigningOrDeviceSignatures, root: &CrossSigningKey) -> bool {
+	let is_root = |signer: &str| {
+		root.keys
+			.keys()
+			.any(|key_id| key_id.as_str() == signer)
+	};
+
+	signatures
+		.get(&root.user_id)
+		.into_iter()
+		.flat_map(BTreeMap::keys)
+		.any(|signer| is_root(signer.as_str()))
 }
 
 fn includes(

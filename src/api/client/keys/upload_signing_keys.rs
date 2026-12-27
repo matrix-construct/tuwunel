@@ -233,16 +233,27 @@ async fn check_for_new_keys(
 ) -> Result<Option<upload_signing_keys::v3::Response>> {
 	debug!("checking for existing keys");
 
+	let has_signed = self_signing_key.or(user_signing_key).is_some();
+	let stored_root = master_signing_key
+		.is_none()
+		.and_is(has_signed)
+		.then_async(|| services.users.get_master_key(user_id, &|_| true))
+		.await
+		.map(NotFound::present)
+		.transpose()?
+		.flatten();
+
 	// Without a `master_key` sent or stored the upload is refused, so it needs no UIA.
 	let empty = match master_signing_key {
 		| Some(new_master) => !master_key_matches(services, user_id, new_master).await?,
-		| None if self_signing_key.or(user_signing_key).is_none() => false,
-		| None => services
-			.users
-			.get_master_key(user_id, &|_| true)
-			.await
-			.is_missing(),
+		| None => has_signed && stored_root.is_none(),
 	};
+
+	let root = master_signing_key
+		.or(stored_root.as_ref())
+		.filter(|_| has_signed)
+		.map(Raw::deserialize)
+		.transpose()?;
 
 	if let Some(new_user_signing) = user_signing_key {
 		let fetched = services.users.get_user_signing_key(user_id).await;
@@ -253,7 +264,7 @@ async fn check_for_new_keys(
 					"Tried to update an existing user signing key, UIA required"
 				)));
 			}
-		} else if !is_same_upload(&fetched?, new_user_signing, Some(user_id))? {
+		} else if !is_same_upload(&fetched?, new_user_signing, root.as_ref())? {
 			return Err!(Request(Forbidden(
 				"Tried to change an existing user signing key, UIA required"
 			)));
@@ -272,7 +283,7 @@ async fn check_for_new_keys(
 					"Tried to add a new signing key independently from the master key"
 				)));
 			}
-		} else if !is_same_upload(&fetched?, new_self_signing, Some(user_id))? {
+		} else if !is_same_upload(&fetched?, new_self_signing, root.as_ref())? {
 			return Err!(Request(Forbidden(
 				"Tried to update an existing self signing key, UIA required"
 			)));
