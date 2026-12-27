@@ -102,7 +102,7 @@ static PAGE_HTML: &str = const_format!(
 		<form method="GET" action="/_tuwunel/oidc/account_callback">
 			<input type="hidden" name="action" value="org.matrix.session_end">
 			<input type="hidden" name="loginToken" value="{{tok}}">
-			<table>
+			<table class="sessions">
 				<thead>
 					<tr>
 						<th class="center">Select</th>
