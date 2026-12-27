@@ -34,6 +34,7 @@ use ruma::{
 		},
 		error::{DeserializationError, FromHttpRequestError},
 		federation::transactions::send_transaction_message::v1::Request as TransactionRequest,
+		path_builder::PathBuilder,
 	},
 };
 use serde::Serialize;
@@ -353,7 +354,11 @@ where
 	let rate_limit_ip = rate_limit_ip(&request.parts).map_err(|(_, message)| message);
 	let path: PathArgs<'_> = request.path.iter().map(AsRef::as_ref).collect();
 
-	if path.iter().any(is_over_long_room) {
+	if T::PATH_BUILDER
+		.all_paths()
+		.next()
+		.is_some_and(|template| has_over_long_room(template, &path))
+	{
 		return Err!(Request(InvalidParam(
 			"A room ID or alias is longer than {ID_MAX_BYTES} bytes."
 		)));
@@ -375,12 +380,19 @@ where
 	})
 }
 
-/// Whether a path value is a room ID or an alias over the length limit.
+/// Whether a path holds a room ID or an alias over the length limit.
 ///
-/// Ruma is built to take identifiers of any length. User IDs are left out,
-/// since an older version may have made accounts with longer ones.
-fn is_over_long_room(value: &&str) -> bool {
-	value.starts_with(['!', '#']) && value.len() > ID_MAX_BYTES
+/// Ruma is built to take identifiers of any length. The parameter's name in
+/// the endpoint's path decides, since a file name or a tag may begin as a room
+/// ID does. User IDs are left out, since an older version may have made
+/// accounts with longer ones.
+fn has_over_long_room(template: &str, values: &[&str]) -> bool {
+	template
+		.split('/')
+		.filter(|segment| segment.starts_with('{'))
+		.zip(values)
+		.filter(|(name, _)| matches!(*name, "{room_id}" | "{room_alias}" | "{room_id_or_alias}"))
+		.any(|(_, value)| value.len() > ID_MAX_BYTES)
 }
 
 /// Restores omitted fields from a UIA session for the same request type.
@@ -570,7 +582,7 @@ mod tests {
 	};
 
 	use super::{
-		Request, Scheme, TransactionRequest, is_over_long_room, parse_error, parse_json,
+		Request, Scheme, TransactionRequest, has_over_long_room, parse_error, parse_json,
 	};
 	use crate::router::request::{PathParams, QueryParams};
 
@@ -719,12 +731,24 @@ mod tests {
 			format!("{sigil}{}{padding}", "x".repeat(length % 2))
 		};
 
-		for sigil in ["!", "#"] {
-			assert!(!is_over_long_room(&of_length(sigil, 254).as_str()), "{sigil}");
-			assert!(is_over_long_room(&of_length(sigil, 255).as_str()), "{sigil}");
+		let refused = |template: &str, sigil: &str, length: usize| {
+			let value = of_length(sigil, length);
+
+			has_over_long_room(template, &["first", &value])
+		};
+
+		for name in ["room_id", "room_alias", "room_id_or_alias"] {
+			let template = format!("/_matrix/{{first}}/{name}/{{{name}}}");
+
+			assert!(!refused(&template, "!", 254), "{name}");
+			assert!(refused(&template, "!", 255), "{name}");
 		}
 
-		assert!(!is_over_long_room(&of_length("@", 255).as_str()));
+		for name in ["user_id", "tag", "filename", "rule_id"] {
+			let template = format!("/_matrix/{{first}}/{{{name}}}");
+
+			assert!(!refused(&template, "#", 255), "{name}");
+		}
 	}
 
 	#[test]

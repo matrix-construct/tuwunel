@@ -390,12 +390,12 @@ async fn listed_tags(client: &Client<'_>, user: &UserId, room: &RoomId) -> Resul
 /// A tag name takes 255 bytes and no more, however few characters it has.
 ///
 /// The limit holds for `m.tag` written whole as account data too. A name stored
-/// over it can still be deleted.
+/// over it can still be deleted, even if it starts with `!` as a room ID does.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn bounds_tag_names(client: &Client<'_>, user: &UserId, room: &RoomId) -> Result {
 	let services = client.services;
 	let longest = format!("u.x{}", "\u{e9}".repeat(126));
-	let over = format!("u.{}", "\u{e9}".repeat(127));
+	let over = format!("!.{}", "\u{e9}".repeat(127));
 
 	assert_eq!((longest.len(), over.len(), over.chars().count()), (255, 256, 129));
 

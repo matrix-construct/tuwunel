@@ -133,6 +133,11 @@ async fn family(
 
 	download(services, &url, token, &STILL, &disposition, expected).await?;
 
+	// Longer than a room ID may be, which it starts like.
+	let url = format!("{root}/download/{path}/!{}", "x".repeat(255));
+
+	served(services, &url, token, expected).await?;
+
 	let url = format!("{root}/thumbnail/{path}?width=32&height=32&method=scale");
 	let answer = served(services, &url, token, expected).await?;
 	let shape = describe(&answer.body);
