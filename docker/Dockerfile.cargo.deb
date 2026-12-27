@@ -158,6 +158,7 @@ CONFIG
 	cat /var/lib/tuwunel/package-test-response.json
 	test "$status" = 400
 	grep -q '"errcode":"M_UNKNOWN"' /var/lib/tuwunel/package-test-response.json
-	grep -q 'Failed to send email:' /var/lib/tuwunel/package-test-response.json
+	grep -q 'Failed to send email' /var/lib/tuwunel/package-test-response.json
+	grep -q 'Failed to send email: .*failed to lookup address' /var/lib/tuwunel/package-test.log
 	kill -0 "$server_pid"
 EOF
