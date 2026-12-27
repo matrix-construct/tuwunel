@@ -10,7 +10,7 @@ use futures::TryStreamExt;
 use reqwest::Response;
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result, implement,
+	Result, err, implement,
 	itertools::Itertools,
 	ruma::{OwnedRoomId, OwnedServerName, RoomId, ServerName},
 	utils::stream::IterStream,
@@ -23,6 +23,7 @@ use super::{
 	stub::{self, Stub, serve, server_name},
 };
 
+mod children;
 mod paging;
 
 const OWNER_TOKEN: &str = "hierarchy-listing-owner-token-000000001";
@@ -236,4 +237,21 @@ fn names(page: &Value) -> Vec<&str> {
 
 fn rooms(page: &Value) -> impl Iterator<Item = &Value> {
 	page["rooms"].as_array().into_iter().flatten()
+}
+
+fn children_of<'a>(page: &'a Value, name: &str) -> Result<Vec<&'a str>> {
+	let room = rooms(page)
+		.find(|room| room["name"] == name)
+		.ok_or_else(|| err!("{name} is not listed"))?;
+
+	Ok(state_keys(room))
+}
+
+fn state_keys(room: &Value) -> Vec<&str> {
+	room["children_state"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|child| child["state_key"].as_str())
+		.collect()
 }

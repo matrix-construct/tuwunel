@@ -29,7 +29,7 @@ use tuwunel_service::{
 		short::ShortRoomId,
 		spaces::{
 			Accessibility, Identifier, PaginationToken, get_parent_children_via,
-			is_summary_serializable, summary_to_chunk,
+			is_summary_serializable, suggested_children, summary_to_chunk,
 		},
 	},
 };
@@ -51,7 +51,7 @@ pub struct HierarchyArgs<'a> {
 	/// Maximum depth to traverse below the root room.
 	pub max_depth: usize,
 
-	/// Whether traversal follows only suggested child links.
+	/// Whether only suggested children are listed and followed.
 	pub suggested_only: bool,
 
 	/// Short room IDs omitted from the returned page.
@@ -166,12 +166,19 @@ pub async fn get_client_hierarchy(
 		| Ok(Accessibility::Accessible(s)) => s,
 	};
 
+	let narrow = |summary| match suggested_only {
+		| true => suggested_children(summary),
+		| false => summary,
+	};
+
+	let root_summary = narrow(root_summary);
+
 	// Seed the depth-first traversal: root is already visited; its children
 	// form the initial queue at depth 1.
 	let initial_queue: VecDeque<QueueItem> = max_depth
 		.gt(&0)
 		.then(|| {
-			get_parent_children_via(&root_summary, suggested_only)
+			get_parent_children_via(&root_summary)
 				.filter(|(room_id_, _)| room_id.ne(room_id_))
 				.map(|(room_id, via)| {
 					let via = match bypass_visibility {
@@ -220,11 +227,13 @@ pub async fn get_client_hierarchy(
 					Some((None, (queue, visited)))
 				},
 				| Ok(Accessibility::Accessible(s)) => {
+					let s = narrow(s);
+
 					visited.insert(current_room);
 
 					// Enqueue children only while within the depth budget.
 					if depth < max_depth {
-						get_parent_children_via(&s, suggested_only)
+						get_parent_children_via(&s)
 							.filter(|(child, _)| !visited.contains(child))
 							.for_each(|(child, via)| {
 								let via = match bypass_visibility {

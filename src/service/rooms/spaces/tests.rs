@@ -31,6 +31,7 @@ use tuwunel_database::Json;
 
 use super::{
 	Accessibility, Identifier, PaginationToken, get_parent_children_via, local::sort_children,
+	suggested_children,
 };
 use crate::{
 	Services,
@@ -817,7 +818,7 @@ fn get_summary_children() {
 	};
 
 	assert_eq!(
-		get_parent_children_via(&summary, false)
+		get_parent_children_via(&summary)
 			.map(|(k, v)| (k, v.collect::<Vec<_>>()))
 			.collect::<Vec<_>>(),
 		vec![
@@ -826,8 +827,9 @@ fn get_summary_children() {
 			(owned_room_id!("!baz:example.org"), vec![owned_server_name!("example.org")])
 		]
 	);
+
 	assert_eq!(
-		get_parent_children_via(&summary, true)
+		get_parent_children_via(&suggested_children(summary))
 			.map(|(k, v)| (k, v.collect::<Vec<_>>()))
 			.collect::<Vec<_>>(),
 		vec![(owned_room_id!("!bar:example.org"), vec![owned_server_name!("example.org")])]

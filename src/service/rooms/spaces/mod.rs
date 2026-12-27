@@ -19,7 +19,7 @@ use ruma::{
 		StateEventType,
 		space::child::{HierarchySpaceChildEvent as ChildEvent, SpaceChildEventContent},
 	},
-	room::{JoinRuleSummary, RestrictedSummary},
+	room::{JoinRuleSummary, RestrictedSummary, RoomType},
 	serde::Raw,
 };
 use tuwunel_core::{
@@ -32,8 +32,8 @@ use tuwunel_core::{
 use tuwunel_database::Map;
 use tuwunel_matrix::Event;
 
-use self::cache::Cached;
 pub use self::pagination_token::PaginationToken;
+use self::{Accessibility::Accessible, cache::Cached};
 
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
@@ -75,8 +75,10 @@ impl crate::Service for Service {
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
 }
 
-/// Gets the summary of a space using either local or remote (federation)
-/// sources
+/// Gets the summary of a space from local or remote (federation) sources.
+///
+/// Only a space comes with children. Any other room's child events are left
+/// out here, whether the summary was built, stored or sent by another server.
 #[implement(Service)]
 #[tracing::instrument(
 	name = "summary",
@@ -111,7 +113,18 @@ pub async fn get_summary_and_children(
 				self.get_summary_and_children_federation(room_id, sender, via)
 					.await,
 		})
+		.map_ok(without_stray_children)
 		.await
+}
+
+fn without_stray_children(accessibility: Accessibility) -> Accessibility {
+	match accessibility {
+		| Accessible(ParentSummary { summary, .. })
+			if summary.room_type != Some(RoomType::Space) =>
+			Accessible(ParentSummary { summary, children_state: Vec::new() }),
+
+		| accessibility => accessibility,
+	}
 }
 
 /// Simply returns the stripped m.space.child events of a room
@@ -240,20 +253,35 @@ async fn is_accessible_child(
 	}
 }
 
-/// Returns the children of a SpaceHierarchyParentSummary, making use of the
-/// children_state field
+/// Returns the children a summary names, each with its `via` servers.
+///
+/// Every child counts, in the order of `children_state`. A caller that wants the
+/// suggested ones alone narrows the summary first, by [`suggested_children`].
 pub fn get_parent_children_via(
 	parent: &ParentSummary,
-	suggested_only: bool,
 ) -> impl DoubleEndedIterator<Item = (OwnedRoomId, impl Iterator<Item = OwnedServerName>)> + '_ {
 	parent
 		.children_state
 		.iter()
 		.map(Raw::deserialize)
 		.filter_map(Result::ok)
-		.filter_map(move |ChildEvent { state_key, content, .. }: _| {
-			(content.suggested || !suggested_only).then_some((state_key, content.via.into_iter()))
-		})
+		.map(|ChildEvent { state_key, content, .. }: _| (state_key, content.via.into_iter()))
+}
+
+/// Leaves a summary only the children its space suggests.
+///
+/// It is for a summary about to be sent. A stored one keeps every child, since
+/// it answers both kinds of request.
+#[must_use]
+pub fn suggested_children(mut parent: ParentSummary) -> ParentSummary {
+	parent.children_state.retain(is_suggested);
+	parent
+}
+
+fn is_suggested(child: &Raw<ChildEvent>) -> bool {
+	child
+		.deserialize()
+		.is_ok_and(|child| child.content.suggested)
 }
 
 /// Here because cannot implement `From` across ruma-federation-api and
