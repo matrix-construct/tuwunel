@@ -7,6 +7,9 @@ mod answered;
 mod appservice;
 #[path = "client/mod.rs"]
 mod client;
+#[expect(dead_code)] // Only the PUT for an event is used from the add-on.
+#[path = "client/event.rs"]
+mod event;
 #[path = "fixture/mod.rs"]
 mod fixture;
 #[expect(dead_code)] // Only the raw reply is used from the add-on.
@@ -17,6 +20,10 @@ mod hierarchy;
 #[expect(dead_code)] // Only the direct actions are used from the add-on.
 #[path = "client/membership.rs"]
 mod membership;
+#[path = "client/put.rs"]
+mod put;
+#[path = "client/redact.rs"]
+mod redact;
 #[path = "client/restricted.rs"]
 mod restricted;
 

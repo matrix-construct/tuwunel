@@ -813,13 +813,17 @@ pub(super) fn copies_push_rule(
 	*membership == MembershipState::Join && replaced_join.is_none()
 }
 
-/// Drops the room's cached space summary after a state event or a replacement
-/// of the room's current state, and signals its sticky events on a replacement.
+/// Drops the room's cached space summary after a state event, a redaction or a
+/// replacement of the room's current state, and signals its sticky events on a
+/// replacement.
+///
+/// A redaction may empty a state event the summary was built from, such as the
+/// one naming a child.
 #[implement(super::Service)]
 fn signal_state_change(&self, pdu: &PduEvent, replaced: bool) {
 	let room_id = pdu.room_id();
 
-	if pdu.state_key().is_some() || replaced {
+	if pdu.state_key().is_some() || replaced || *pdu.kind() == TimelineEventType::RoomRedaction {
 		self.services.spaces.cache_evict(room_id);
 	}
 

@@ -38,6 +38,7 @@ mod access;
 #[cfg(feature = "synapse_admin")]
 mod admin;
 mod children;
+mod cleared;
 mod ends;
 mod order;
 mod paging;
