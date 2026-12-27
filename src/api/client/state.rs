@@ -199,6 +199,7 @@ async fn send_state_event_for_key_helper(
 	state_key: &str,
 	timestamp: Option<MilliSecondsSinceUnixEpoch>,
 ) -> Result<OwnedEventId> {
+	let content = canonical_content(json)?;
 	let vetted =
 		allowed_to_send_state_event(services, sender, room_id, event_type, state_key, json)
 			.await?;
@@ -214,7 +215,7 @@ async fn send_state_event_for_key_helper(
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	if *event_type == StateEventType::RoomMember {
-		check_member_content_size(services, sender, room_id, state_key, json).await?;
+		check_member_content_size(services, sender, room_id, state_key, &content).await?;
 	}
 
 	services
@@ -248,17 +249,13 @@ async fn send_state_event_for_key_helper(
 
 	if let Some(current) = current
 		&& current.sender() == sender
+		&& is_duplicate_state(event_type, sender, &content, &current)?
+		&& services
+			.state_cache
+			.is_joined(sender, room_id)
+			.await
 	{
-		let content = json.deserialize_as_unchecked::<CanonicalJsonObject>()?;
-
-		if is_duplicate_state(event_type, sender, &content, &current)?
-			&& services
-				.state_cache
-				.is_joined(sender, room_id)
-				.await
-		{
-			return Ok(current.event_id().to_owned());
-		}
+		return Ok(current.event_id().to_owned());
 	}
 
 	let local = Local {
@@ -275,6 +272,16 @@ async fn send_state_event_for_key_helper(
 		.await
 }
 
+/// Reads the content of a client's state event as the canonical JSON it is
+/// signed in.
+///
+/// Read before any rule for the event's type, so a number canonical JSON cannot
+/// hold has the one code everywhere.
+pub(crate) fn canonical_content(json: &Raw<AnyStateEventContent>) -> Result<CanonicalJsonObject> {
+	json.deserialize_as_unchecked()
+		.map_err(|e| err!(Request(BadJson("Invalid state event content: {e}"))))
+}
+
 /// Refuses a client's member event that is over the configured budget, or that
 /// newly stores a display name or avatar URL past its limit.
 ///
@@ -287,14 +294,10 @@ pub(crate) async fn check_member_content_size(
 	sender: &UserId,
 	room_id: &RoomId,
 	state_key: &str,
-	json: &Raw<AnyStateEventContent>,
+	content: &CanonicalJsonObject,
 ) -> Result {
-	let content = json
-		.deserialize_as_unchecked::<CanonicalJsonObject>()
-		.map_err(|e| err!(Request(BadJson("Invalid member event content: {e}"))))?;
-
 	let max_bytes = services.config.profile.member_event_max_bytes;
-	let length = serialized_len(&content)?;
+	let length = serialized_len(content)?;
 
 	// A non-string value is not bounded here; the typed content rejects it.
 	let string_field = |field: &str| {
@@ -322,7 +325,7 @@ pub(crate) async fn check_member_content_size(
 		.await;
 
 	// The owner re-sending its own stored content stores nothing new.
-	if sender.as_str() == state_key && stored.as_ref() == Some(&content) {
+	if sender.as_str() == state_key && stored.as_ref() == Some(content) {
 		return Ok(());
 	}
 

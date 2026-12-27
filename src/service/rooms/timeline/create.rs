@@ -171,14 +171,14 @@ pub async fn create_hash_and_sign_event<'a>(
 			.collect(),
 	};
 
-	auth_check(&version_rules, &pdu, self, &auth_events)
-		.await?
-		.into_result()?;
-
-	// Hash and sign
+	// Converted first: the rules would refuse a decimal level with their own code.
 	let mut pdu_json = to_canonical_object(&pdu).map_err(|e| {
 		err!(Request(BadJson(warn!("Failed to convert PDU to canonical JSON: {e}"))))
 	})?;
+
+	auth_check(&version_rules, &pdu, self, &auth_events)
+		.await?
+		.into_result()?;
 
 	// room v12 and above removed the placeholder "room_id" field from m.room.create
 	if !version_rules

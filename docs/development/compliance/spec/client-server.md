@@ -190,7 +190,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 |---|---:|---|---|
 | ✅&nbsp;● | 100/100 | [API Standards](https://spec.matrix.org/v1.20/client-server-api/#api-standards) |  |
 | ✅&nbsp;● | 90/100 | [API Standards: Standard error response](https://spec.matrix.org/v1.20/client-server-api/#standard-error-response) | Works. The code for an event from an ignored sender, `UK.TIMEDOUT.MSC4406.SENDER_IGNORED`, has no `_` after its namespace. |
-| ✅&nbsp;◐ | 90/100 | [API Standards: Common error codes](https://spec.matrix.org/v1.20/client-server-api/#common-error-codes) | Every code is in use. A request with a decimal number in valid JSON, such as a changed state event, can get `M_NOT_JSON`. |
+| ✅&nbsp;◐ | 100/100 | [API Standards: Common error codes](https://spec.matrix.org/v1.20/client-server-api/#common-error-codes) | `admin_contact` is empty until a support contact is configured. |
 | ✅&nbsp;◐ | 90/90 | [API Standards: Other error codes](https://spec.matrix.org/v1.20/client-server-api/#other-error-codes) | 20 of the 23 codes are in use. There is no captcha support, so its two codes are never sent, and neither is `M_SERVER_NOT_TRUSTED`. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | [API Standards: Rate limiting](https://spec.matrix.org/v1.20/client-server-api/#rate-limiting) | Limits password checks, new media IDs, emails and delayed events, with `Retry-After`. No limit on sending, joining, `/register` or `/sync`. ⚙️ `authentication.oidc.rc_per_second` |
 | ✅&nbsp;● | 90/100 | [API Standards: Transaction identifiers](https://spec.matrix.org/v1.20/client-server-api/#transaction-identifiers) | Retries of a successful request get the original answer. A refused or failed request is run again instead of repeating its error. |

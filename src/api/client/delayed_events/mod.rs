@@ -48,7 +48,7 @@ pub(crate) use self::{
 };
 use crate::{
 	send::{Policy, check_send_content, check_send_policy},
-	state::{allowed_to_send_state_event, check_member_content_size},
+	state::{allowed_to_send_state_event, canonical_content, check_member_content_size},
 	utils::requested_sticky,
 };
 
@@ -140,21 +140,23 @@ async fn schedule(
 	}
 
 	let sticky = requested_sticky(sticky)?;
-	let (Policy { redacts, admin_channel }, vetted) = match kind {
+	let (Policy { redacts, admin_channel }, vetted, state_content) = match kind {
 		| Kind::Message { event_type, content } => {
 			let policy =
 				check_send_policy(services, sender, room_id, event_type, content).await?;
 
-			(policy, Vetted::Settled)
+			(policy, Vetted::Settled, None)
 		},
 		| Kind::State { event_type, state_key, content } => {
+			let state_content = canonical_content(content)?;
+
 			// A delayed self-join is asked when scheduled, as its other checks are.
 			let vetted = allowed_to_send_state_event(
 				services, sender, room_id, event_type, state_key, content,
 			)
 			.await?;
 
-			(Policy::default(), vetted)
+			(Policy::default(), vetted, Some(state_content))
 		},
 	};
 
@@ -165,8 +167,9 @@ async fn schedule(
 		return Ok(delay_id);
 	}
 
-	if let Kind::State { event_type, state_key, content } = kind
+	if let Kind::State { event_type, state_key, .. } = kind
 		&& *event_type == StateEventType::RoomMember
+		&& let Some(content) = &state_content
 	{
 		check_member_content_size(services, sender, room_id, state_key, content).await?;
 	}

@@ -38,7 +38,7 @@ use ruma::{
 	},
 };
 use serde::Serialize;
-use serde_json::{Value as JsonValue, from_slice};
+use serde_json::{Value as JsonValue, from_slice, value::RawValue as RawJsonValue};
 use tuwunel_core::{
 	Err, Error, Result, debug_warn, err, implement, smallvec::SmallVec, utils::string::EMPTY,
 };
@@ -275,17 +275,30 @@ pub(super) fn parse_json(
 	}
 
 	if !empty {
-		require_json(&request.body)?;
-
 		if signed {
+			require_json(&request.body)?;
+
 			return Err!(Request(BadJson("Request body is not canonical JSON.")));
 		}
+
+		require_client_json(&request.body)?;
 	}
 
 	let synthesize = empty && may_omit;
 	let empty_object = synthesize.then(|| CanonicalJsonValue::Object(CanonicalJsonObject::new()));
 
 	Ok(empty_object)
+}
+
+/// Refuses a client's body that is not JSON, or that is and cannot be read.
+///
+/// Valid JSON may hold a number out of range or nest too deeply, which is a bad
+/// body rather than none.
+fn require_client_json(body: &[u8]) -> Result {
+	require_json(body).or_else(|error| match from_slice::<&RawJsonValue>(body) {
+		| Ok(_) => Err!(Request(BadJson("Request body holds a value that cannot be read."))),
+		| Err(_) => Err(error),
+	})
 }
 
 /// Refuses a body that is not JSON, whether or not it is canonical.
@@ -639,6 +652,25 @@ mod tests {
 				parse_json(&request, TypeId::of::<()>(), scheme).unwrap(),
 				Some(CanonicalJsonValue::Object(Default::default()))
 			);
+		}
+	}
+
+	#[test]
+	fn unreadable_client_json_is_bad_json() {
+		let nested = ["[".repeat(200), "]".repeat(200)].concat().leak();
+		let bodies = [
+			(r#"{"x":1e999}"#, ErrorKind::BadJson),
+			(&*nested, ErrorKind::BadJson),
+			(r#"{"x":1e999"#, ErrorKind::NotJson),
+			("{\"x\":01}", ErrorKind::NotJson),
+		];
+
+		for (body, kind) in bodies {
+			let request = request(Method::PUT, body);
+			let error =
+				parse_json(&request, TypeId::of::<()>(), Scheme::AccessToken).unwrap_err();
+
+			assert_eq!(error.kind(), kind, "{body}");
 		}
 	}
 

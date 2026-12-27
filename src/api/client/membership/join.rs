@@ -7,7 +7,7 @@ use ruma::{
 	api::client::membership::{join_room_by_id, join_room_by_id_or_alias},
 };
 use tokio::time::Instant;
-use tuwunel_core::{Result, debug_warn, warn};
+use tuwunel_core::{Result, debug_warn, err, utils::BoolExt, warn};
 use tuwunel_service::{
 	Services,
 	federation::is_peer_refusal,
@@ -42,7 +42,7 @@ pub(crate) async fn join_room_by_id_route(
 
 	banned_room_check(&services, sender_user, room_id, None, client).await?;
 
-	let extra_content = extra_member_content(body.json_body.as_ref());
+	let extra_content = extra_member_content(body.json_body.as_ref())?;
 
 	services
 		.membership
@@ -90,7 +90,7 @@ pub(crate) async fn join_room_by_id_or_alias_route(
 	banned_room_check(&services, sender_user, &room_id, Some(&body.room_id_or_alias), client)
 		.await?;
 
-	let extra_content = extra_member_content(body.json_body.as_ref());
+	let extra_content = extra_member_content(body.json_body.as_ref())?;
 
 	services
 		.membership
@@ -152,10 +152,19 @@ where
 		})
 }
 
-// Drop recognized and server-owned keys the client must not set.
-fn extra_member_content(json_body: Option<&CanonicalJsonValue>) -> Option<CanonicalJsonObject> {
-	let CanonicalJsonValue::Object(object) = json_body? else {
-		return None;
+/// Returns the request's content for the join event, without the keys the
+/// client must not set.
+///
+/// The router leaves out a body that is not canonical JSON, and an event cannot
+/// hold it, so the join is refused rather than sent without what it asked for.
+fn extra_member_content(
+	json_body: Option<&CanonicalJsonValue>,
+) -> Result<Option<CanonicalJsonObject>> {
+	let json_body = json_body
+		.ok_or_else(|| err!(Request(BadJson("The request body is not canonical JSON."))))?;
+
+	let CanonicalJsonValue::Object(object) = json_body else {
+		return Ok(None);
 	};
 
 	let extra: CanonicalJsonObject = object
@@ -164,5 +173,7 @@ fn extra_member_content(json_body: Option<&CanonicalJsonValue>) -> Option<Canoni
 		.map(|(key, value)| (key.clone(), value.clone()))
 		.collect();
 
-	(!extra.is_empty()).then_some(extra)
+	let extra = extra.is_empty().is_false().then_some(extra);
+
+	Ok(extra)
 }
