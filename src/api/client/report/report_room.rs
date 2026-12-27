@@ -1,5 +1,5 @@
 use axum::extract::State;
-use ruma::api::client::room::report_room;
+use ruma::{CanonicalJsonValue, api::client::room::report_room};
 use tuwunel_core::{Err, Result, info};
 
 use super::{excerpt, report_message, shown_reason};
@@ -14,6 +14,17 @@ pub(crate) async fn report_room_route(
 	ClientIp(client): ClientIp,
 	body: Ruma<report_room::v3::Request>,
 ) -> Result<report_room::v3::Response> {
+	// Ruma reads a missing reason as an empty one, for clients of Matrix 1.13.
+	let lacks_reason = body
+		.json_body
+		.as_ref()
+		.and_then(CanonicalJsonValue::as_object)
+		.is_some_and(|content| !content.contains_key("reason"));
+
+	if lacks_reason {
+		return Err!(Request(BadJson("The report has no reason, which may be empty.")));
+	}
+
 	let sender_user = body.sender_user();
 	let room_id = excerpt(body.room_id.as_str());
 	let reason = shown_reason(&body.reason);

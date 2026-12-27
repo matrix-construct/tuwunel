@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use futures::{TryFutureExt, future::ready};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::Result;
 use tuwunel_matrix::Event;
@@ -10,10 +11,14 @@ use self::{
 	client::{Client, field, register},
 	fixture::boot,
 	membership::room_path,
+	refused::refused,
 };
 
 mod client;
 mod fixture;
+
+#[path = "client/answered.rs"]
+mod answered;
 
 #[path = "client/event.rs"]
 mod event;
@@ -25,6 +30,9 @@ mod membership;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/refused.rs"]
+mod refused;
+
 const OPTIONS: [&str; 2] = ["logging.enable=false", "admin.room.create=true"];
 
 const TOKEN: &str = "reports-reporter-access-token-for-the-test";
@@ -33,7 +41,34 @@ const TOKEN: &str = "reports-reporter-access-token-for-the-test";
 const LONG: usize = 3000;
 
 #[test]
+fn a_room_report_needs_a_reason() -> Result { boot("reports-reason", OPTIONS, missing_reason) }
+
+#[test]
 fn long_reasons_are_cut() -> Result { boot("reports-long-reasons", OPTIONS, long_reasons) }
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn missing_reason(services: &Services, base: &str) -> Result {
+	register(services, "reporter", TOKEN).await?;
+
+	let reporter = Client { services, base, token: TOKEN };
+	let room = reporter.create_room(&json!({})).await?;
+	let path = room_path(&room, "report");
+
+	reported(&reporter, &path, "").await?;
+
+	let response = reporter
+		.post_url(&reporter.url(&path), &json!({}))
+		.await?;
+
+	refused(response, StatusCode::BAD_REQUEST, "M_BAD_JSON").await?;
+
+	// A fraction keeps the body from being canonical JSON.
+	let content = json!({ "reason": "not canonical", "score": 0.5 });
+
+	reporter.post(&path, &content).await?;
+
+	Ok(())
+}
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn long_reasons(services: &Services, base: &str) -> Result {
