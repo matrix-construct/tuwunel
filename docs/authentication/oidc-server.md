@@ -325,8 +325,9 @@ served `GET /_tuwunel/oidc/native` instead of an automatic SSO redirect. With
 sign-on entry for the default provider in place of the provider list. Once a
 provider is chosen, the request can only finish through that provider.
 
-A request with `prompt=create` opens the registration view. Registration there
-enforces the same `allow_registration`, registration-token, and
+A request with `prompt=create` and no `idp_id` opens the registration view.
+A provider chosen on the built-in page receives no sign-up hint. Registration
+in this view enforces the same `allow_registration`, registration-token, and
 `registration_terms` policy as the Matrix registration endpoint. The metadata
 document advertises `prompt_values_supported = ["create"]` so clients can offer
 account creation.
@@ -340,6 +341,12 @@ The page offers no registration, and `create` is not advertised, in these cases:
   `[global.smtp]` and apply once `connection_uri` is set there.
 - `login_with_password` is `false`. The page also drops its password form and
   offers only the configured providers.
+
+With native auth disabled, a request that selects no provider goes to the
+default provider. That is the one marked `default = true`, or else the
+[first one](providers.md#multiple-providers). Tuwunel advertises `create` if
+both `forward_action_prompt` and `registration` are enabled on it. See
+[Registration hints](providers.md#registration-hints-for-oauth-aware-clients).
 
 > [!NOTE]
 > If the OIDC server was not already running, enabling `oidc_native_auth` takes

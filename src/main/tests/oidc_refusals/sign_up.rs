@@ -45,18 +45,7 @@ pub(super) async fn sign_up(site: &Site<'_>) -> Result {
 /// A request for sign-up that cannot be served still gets the login form.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn assert_offered(site: &Site<'_>, name: &str, offered: bool) -> Result {
-	let metadata: Value = site
-		.client
-		.get(format!("{}/_matrix/client/v1/auth_metadata", site.base))
-		.send()
-		.await?
-		.json()
-		.await?;
-
-	let advertised = metadata["prompt_values_supported"]
-		.as_array()
-		.is_some_and(|prompts| prompts.iter().any(|prompt| prompt == "create"));
-
+	let advertised = advertises_create(site).await?;
 	let client_id = site.register_app().await?;
 	let (req_id, _) = site.pending(&client_id, "query").await?;
 	let query = [("oidc_req_id", req_id.as_str())];
@@ -69,6 +58,23 @@ async fn assert_offered(site: &Site<'_>, name: &str, offered: bool) -> Result {
 	assert_eq!(create.contains("Create account</h1>"), offered, "{name}: prompt=create");
 
 	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn advertises_create(site: &Site<'_>) -> Result<bool> {
+	let metadata: Value = site
+		.client
+		.get(format!("{}/_matrix/client/v1/auth_metadata", site.base))
+		.send()
+		.await?
+		.json()
+		.await?;
+
+	let create = metadata["prompt_values_supported"]
+		.as_array()
+		.is_some_and(|prompts| prompts.iter().any(|prompt| prompt == "create"));
+
+	Ok(create)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

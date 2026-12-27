@@ -2790,6 +2790,11 @@
 # `extra_authorization_parameters` still applies in that case. An
 # action-derived `prompt` takes precedence over one configured there.
 #
+# `prompt=create` in a request to this server's own authorization endpoint
+# is forwarded in the same way. Clients are told that they may send it when
+# this is the default provider, its `registration` is enabled, and
+# `authentication.oidc.native_auth` is disabled.
+#
 # Leave this disabled unless the provider supports the `prompt=create`
 # registration extension; a provider that does not may reject or ignore
 # the request.

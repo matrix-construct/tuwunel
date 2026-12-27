@@ -94,7 +94,7 @@ switch to the new URL.
 | `name` | `brand` | Display name shown on the login page. Useful when multiple providers share the same brand. |
 | `icon` | *(none)* | `mxc://` address of the provider's icon. An address in another form is not sent to clients. |
 | `scope` | `openid email profile`; MAS: `openid` | List of OAuth scopes to request. An empty array uses the default shown here. Users can further restrict scopes during authorization. |
-| `forward_action_prompt` | `false` | Forward the `action` query parameter from the SSO redirect endpoints to this provider as an OpenID Connect `prompt`. When enabled, `action=register` makes the upstream authorization request carry `prompt=create` so the provider shows its registration screen; `action=login` is left unforwarded. Only enable it for providers that support the OIDC `prompt=create` ("Initiating User Registration") extension. See [Registration hints](#registration-hints-for-oauth-aware-clients). |
+| `forward_action_prompt` | `false` | Open this provider's sign-up screen when a client asks to register. Tuwunel turns `action=register` on the SSO redirect endpoints into the OpenID Connect `prompt=create` parameter and leaves `action=login` unforwarded. It also forwards `prompt=create` from a client of the [OIDC server](oidc-server.md), in the cases under [Registration hints](#registration-hints-for-oauth-aware-clients). Only enable it for providers that support the OIDC `prompt=create` ("Initiating User Registration") extension. |
 
 **(Experimental)** Multiple providers can share `default = true`. All must
 authorize successfully in sequence.
@@ -640,32 +640,64 @@ never attempt to derive one from claims at all.
 
 ### Registration hints for OAuth-aware clients
 
-Clients that implement MSC3824 OAuth-aware login can append an `action`
-parameter to the SSO redirect endpoint to signal whether the user means to log
+A client can tell Tuwunel that the user wants to create an account. With
+`forward_action_prompt` enabled on a provider, Tuwunel passes this on, and the
+provider opens its sign-up screen instead of its sign-in screen. It applies to
+you if users create accounts through an identity provider.
+
+The option is off by default because not every provider supports it. It relies
+on `prompt=create`, from the OpenID Connect "Initiating User Registration"
+extension. A provider without that extension may ignore the parameter or reject
+the request. To turn it on:
+
+1. Open the provider's OIDC discovery document, at
+   `<issuer_url>/.well-known/openid-configuration` or at its `discovery_url` if
+   you set one. Continue only if `prompt_values_supported` lists `create`.
+2. Set `forward_action_prompt = true` in the provider's
+   `[[global.identity_provider]]` table.
+3. [Reload the configuration](../deploying/configuration-reload.md) or restart
+   Tuwunel.
+
+If the provider then rejects the request or still shows its sign-in screen when
+a user asks to register, set the option back to `false`.
+
+#### Clients that use the SSO redirect
+
+Clients that implement MSC3824 (OAuth-aware login) can append an `action`
+parameter to the SSO redirect endpoint. It says whether the user means to log
 in or to register:
 
 ```
 /_matrix/client/v3/login/sso/redirect?action=register
 ```
 
-Advertise that Tuwunel understands this flow by setting
-`oidc_aware_preferred = true` under [Global SSO options](#global-sso-options).
+Set `oidc_aware_preferred = true` under
+[Global SSO options](#global-sso-options) to advertise that Tuwunel understands
+this.
 
-Tuwunel only delegates the account screen to the provider: the hint is
-honored by forwarding it upstream rather than by rendering a local page. Enable
-`forward_action_prompt` on a provider and an incoming `action=register` is
-translated to the OpenID Connect `prompt=create` parameter on that provider's
-authorization request: the provider opens its sign-up screen instead of its
-sign-in screen. `action=login` and a missing `action` are left untouched; a
-`prompt` you configure through `extra_authorization_parameters` still applies in
-those cases, while for `action=register` the derived `prompt=create` takes
-precedence over it.
+Tuwunel shows no registration page of its own here. It only passes the request
+to the provider. For `action=register`, the `prompt=create` it sends takes
+precedence over a `prompt` set in `extra_authorization_parameters`. For
+`action=login` or no `action`, Tuwunel adds no `prompt`, so your configured one
+still applies.
 
-`prompt=create` comes from the OpenID Connect "Initiating User Registration"
-extension, which not every provider implements. A provider that does not
-support it may ignore the parameter or reject the request, so the option
-defaults to off. Enable it only after confirming your provider advertises
-`create` in the `prompt_values_supported` field of its OIDC discovery metadata.
+#### Clients that use the OIDC server
+
+Clients that sign in through Tuwunel's [OIDC server](oidc-server.md) send
+`prompt=create` to its authorization endpoint instead. The same
+`forward_action_prompt` option passes it to the provider in these cases:
+
+- The request names the provider with `idp_id`.
+- The request names no provider, `authentication.oidc.native_auth` is off, and
+  this is the [default provider](#multiple-providers).
+
+With `authentication.oidc.native_auth` on, a request that names no provider
+opens Tuwunel's [built-in page](oidc-server.md#native-authentication). A
+provider chosen there receives no sign-up hint.
+
+With native auth off, Tuwunel's own metadata advertises `create` to clients
+only when the default provider has both `forward_action_prompt` and
+`registration` enabled.
 
 ## Multiple providers
 

@@ -15,7 +15,8 @@ use tuwunel_service::{Services, users::LoginTokenPurpose};
 
 use self::{
 	authorization::authorization, client::register_account, errors::errors, fixture::boot,
-	links::links, polling::polling, scope::scope, sign_up::sign_up,
+	links::links, polling::polling, provider_sign_up::provider_sign_up, scope::scope,
+	sign_up::sign_up,
 };
 
 #[path = "oidc_refusals/authorization.rs"]
@@ -40,6 +41,9 @@ mod links;
 
 #[path = "oidc_refusals/polling.rs"]
 mod polling;
+
+#[path = "oidc_refusals/provider_sign_up.rs"]
+mod provider_sign_up;
 
 #[path = "oidc_refusals/scope.rs"]
 mod scope;
@@ -87,6 +91,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	authorization(&site).await?;
 	errors(&site).await?;
 	sign_up(&site).await?;
+	provider_sign_up(&site).await?;
 	links(&site).await?;
 	polling(&site).await?;
 	scope(&site).await

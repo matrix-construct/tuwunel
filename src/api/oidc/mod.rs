@@ -228,26 +228,15 @@ async fn peek_login_token_with_provider(
 ///
 /// The provider hands the browser back to the completion route carrying the
 /// request id, where the authorization code is minted. A trailing slash on the
-/// issuer is ignored.
-fn authorization_sso_url(
-	issuer: &str,
-	idp_id: &str,
-	req_id: &str,
-	prompt_create: bool,
-) -> Result<Url> {
+/// issuer is ignored. With `create`, the provider is asked for its sign-up
+/// screen if its configuration has that hint forwarded.
+fn authorization_sso_url(issuer: &str, idp_id: &str, req_id: &str, create: bool) -> Result<Url> {
 	let base = issuer.trim_end_matches('/');
 	let callback = ReturnPage::Complete
 		.url(base, [("oidc_req_id", req_id)])
 		.map_err(|_| err!(error!("Failed to build complete URL")))?;
 
-	let mut sso_url = sso_redirect_url(base, idp_id, &callback)?;
-	if prompt_create {
-		sso_url
-			.query_pairs_mut()
-			.append_pair("action", "register");
-	}
-
-	Ok(sso_url)
+	sso_redirect_url(base, idp_id, &callback, create.then_some("register"))
 }
 
 /// Links to a client's own terms and privacy policy, for a page that asks a
@@ -281,17 +270,18 @@ fn policy_links(client: Option<&ClientRegistration>) -> String {
 	format!(r#"<p class="auth-nav">{links}</p>"#)
 }
 
-fn sso_redirect_url(base: &str, idp_id: &str, callback: &Url) -> Result<Url> {
+fn sso_redirect_url(
+	base: &str,
+	idp_id: &str,
+	callback: &Url,
+	action: Option<&str>,
+) -> Result<Url> {
 	let idp_id_enc = url_encode(idp_id);
-	let mut sso_url =
-		Url::parse(&format!("{base}/_matrix/client/v3/login/sso/redirect/{idp_id_enc}"))
-			.map_err(|_| err!(error!("Failed to build SSO URL")))?;
+	let url = format!("{base}/_matrix/client/v3/login/sso/redirect/{idp_id_enc}");
+	let action = action.map(|action| ("action", action));
+	let params = once(("redirectUrl", callback.as_str())).chain(action);
 
-	sso_url
-		.query_pairs_mut()
-		.append_pair("redirectUrl", callback.as_str());
-
-	Ok(sso_url)
+	Url::parse_with_params(&url, params).map_err(|_| err!(error!("Failed to build SSO URL")))
 }
 
 /// A page that sends the browser on to `url` by refresh, with a link for a

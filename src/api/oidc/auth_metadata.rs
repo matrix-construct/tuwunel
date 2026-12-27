@@ -1,6 +1,6 @@
 use axum::{Json, extract::State, response::IntoResponse};
 use serde::Serialize;
-use tuwunel_core::Result;
+use tuwunel_core::{Result, utils::BoolExt};
 use tuwunel_service::oauth::server::{KNOWN_GRANT_TYPES, KNOWN_RESPONSE_TYPES};
 
 use super::{ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED, native::offers_registration};
@@ -25,7 +25,7 @@ struct ProviderMetadata {
 	scopes_supported: Option<Vec<String>>,
 	subject_types_supported: Option<Vec<String>>,
 	id_token_signing_alg_values_supported: Option<Vec<String>>,
-	prompt_values_supported: Option<Vec<String>>,
+	prompt_values_supported: Option<&'static [&'static str]>,
 	claim_types_supported: Option<Vec<String>>,
 	claims_supported: Option<Vec<String>>,
 }
@@ -36,21 +36,26 @@ pub(crate) async fn openid_configuration_route(
 	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let base = issuer.trim_end_matches('/').to_owned();
 
-	// MSC2964: advertise `create` when a client can act on it, either via
-	// native auth serving local registration or an upstream provider configured
-	// to forward registration prompts.
-	let native_registration =
-		services.config.authentication.oidc.native_auth && offers_registration(&services).await;
-	let provider_registration = services
-		.oauth
-		.providers
-		.find_preferred_config(|p| p.registration && p.forward_action_prompt)
-		.is_some();
+	// MSC2964: advertise `create` only when a request naming no provider can act
+	// on it: on the built-in page if there is one, else at the default provider.
+	let offers_create = services
+		.config
+		.authentication
+		.oidc
+		.native_auth
+		.then_async(|| offers_registration(&services))
+		.await
+		.unwrap_or_else(|| {
+			services
+				.oauth
+				.providers
+				.find_default_config()
+				.is_some_and(|provider| provider.registration && provider.forward_action_prompt)
+		});
 
-	let prompt_values: Vec<String> = (native_registration || provider_registration)
-		.then(|| "create".to_owned())
-		.into_iter()
-		.collect();
+	let prompt_values = offers_create
+		.then_some(["create"].as_slice())
+		.unwrap_or_default();
 
 	Ok(Json(ProviderMetadata {
 		issuer,

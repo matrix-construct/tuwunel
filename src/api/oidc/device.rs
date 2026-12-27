@@ -277,7 +277,7 @@ fn device_sso_url(services: &Services, user_code: &str, idp_id: Option<&str>) ->
 		.url(base, [("user_code", user_code)])
 		.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
 
-	sso_redirect_url(base, idp_id, &callback_url)
+	sso_redirect_url(base, idp_id, &callback_url, None)
 }
 
 /// The authentication return target: renders consent for the authenticated

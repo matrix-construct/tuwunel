@@ -172,7 +172,7 @@ pub(super) fn account_sso_redirect(
 		.url(base, [("action", action), ("device_id", device_id)])
 		.map_err(|_| err!(error!("Failed to build account callback URL")))?;
 
-	let sso_url = sso_redirect_url(base, idp_id, &callback_url)?;
+	let sso_url = sso_redirect_url(base, idp_id, &callback_url, None)?;
 
 	Ok(account_redirect_response(Redirect::temporary(sso_url.as_str())))
 }
