@@ -868,7 +868,7 @@ pub async fn backfill_pdu(
 	};
 
 	// Ahead of the event's own redaction, which drops what is filled here.
-	let value = self.with_replaced_member(&pdu, value).await?;
+	let value = self.with_replaced_member(&pdu, value).await;
 
 	// MSC1659: newest first, a redaction usually arrives before its target.
 	let (value, arrival) = self.redaction_on_arrival(&pdu, value).await?;

@@ -250,7 +250,7 @@ async fn send_state_event_for_key_helper(
 
 	if let Some(current) = current
 		&& current.sender() == sender
-		&& is_duplicate_state(event_type, sender, &content, &current)?
+		&& is_duplicate_state(event_type, sender, &content, &current)
 		&& services
 			.state_cache
 			.is_joined(sender, room_id)
@@ -352,6 +352,8 @@ fn state_dedup_eligible(
 /// Whether an incoming state event is a content-identical resend by its own
 /// author.
 ///
+/// Current content that is not an object is no duplicate of one.
+///
 /// The caller's guard returns before `tuwunel_matrix::room::state::resolution::auth_check` runs, so every
 /// conjunct gating that early return must be a version-invariant fact that can
 /// only suppress a dedup, never permit one. Membership class qualifies; power
@@ -363,14 +365,13 @@ fn is_duplicate_state(
 	sender: &UserId,
 	content: &CanonicalJsonObject,
 	current: &PduEvent,
-) -> Result<bool> {
-	if matches!(event_type, StateEventType::RoomMember) || current.sender() != sender {
-		return Ok(false);
-	}
-
-	let current_content = current.content.deserialize()?;
-
-	Ok(current_content == *content)
+) -> bool {
+	!matches!(event_type, StateEventType::RoomMember)
+		&& current.sender() == sender
+		&& current
+			.content
+			.deserialize()
+			.is_ok_and(|current| current == *content)
 }
 
 /// Applies the server's policy for sending a state event, before the room
@@ -693,15 +694,12 @@ mod tests {
 		)
 		.expect("canonical content");
 
-		assert!(
-			is_duplicate_state(
-				&StateEventType::RoomHistoryVisibility,
-				sender,
-				&content,
-				&current,
-			)
-			.expect("comparison")
-		);
+		assert!(is_duplicate_state(
+			&StateEventType::RoomHistoryVisibility,
+			sender,
+			&content,
+			&current,
+		));
 	}
 
 	#[test]
@@ -711,15 +709,12 @@ mod tests {
 		let content =
 			from_str(r#"{ "history_visibility": "world_readable" }"#).expect("canonical content");
 
-		assert!(
-			!is_duplicate_state(
-				&StateEventType::RoomHistoryVisibility,
-				sender,
-				&content,
-				&current,
-			)
-			.expect("comparison")
-		);
+		assert!(!is_duplicate_state(
+			&StateEventType::RoomHistoryVisibility,
+			sender,
+			&content,
+			&current,
+		));
 	}
 
 	#[test]
@@ -730,15 +725,12 @@ mod tests {
 		let content =
 			from_str(r#"{ "history_visibility": "shared" }"#).expect("canonical content");
 
-		assert!(
-			!is_duplicate_state(
-				&StateEventType::RoomHistoryVisibility,
-				user_id!("@bob:example.com"),
-				&content,
-				&current,
-			)
-			.expect("comparison")
-		);
+		assert!(!is_duplicate_state(
+			&StateEventType::RoomHistoryVisibility,
+			user_id!("@bob:example.com"),
+			&content,
+			&current,
+		));
 	}
 
 	#[test]
@@ -747,10 +739,7 @@ mod tests {
 		let current = current_state(sender.as_str(), &json!({ "membership": "join" }));
 		let content = from_str(r#"{ "membership": "join" }"#).expect("canonical content");
 
-		assert!(
-			!is_duplicate_state(&StateEventType::RoomMember, sender, &content, &current)
-				.expect("comparison")
-		);
+		assert!(!is_duplicate_state(&StateEventType::RoomMember, sender, &content, &current));
 	}
 
 	#[test]

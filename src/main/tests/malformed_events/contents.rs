@@ -23,6 +23,9 @@ use super::{
 const EVENT_TYPE: &str = "org.example.state";
 
 /// An event's content is an object, whoever made the event.
+///
+/// A room that holds another kind of content from before still takes new state in
+/// its place.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn contents(services: &Services, base: &str) -> Result {
 	let (alice_id, alice) = signed_in(services, base, ALICE).await?;
@@ -30,7 +33,8 @@ pub(super) async fn contents(services: &Services, base: &str) -> Result {
 
 	from_a_peer(services, &alice_id, &room).await?;
 	in_a_new_room(&alice).await?;
-	upgraded(services, &alice).await
+	upgraded(services, &alice).await?;
+	replaced(services, &alice, &room).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -155,6 +159,35 @@ async fn store_content(services: &Services, event_id: &EventId, content: &Value)
 		.timeline
 		.replace_pdu(&pdu_id, &event)
 		.await
+}
+
+/// The event that replaces such state names it, and leaves its content out.
+///
+/// The sender is the same throughout, so the check for a repeated state event
+/// reads the old content too.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn replaced(services: &Services, alice: &Client<'_>, room: &RoomId) -> Result {
+	for content in not_objects() {
+		let held = alice
+			.put_state(room, EVENT_TYPE, "", &json!({ "before": content }))
+			.await?;
+
+		store_content(services, &held, &content).await?;
+
+		let event_id = alice
+			.put_state(room, EVENT_TYPE, "", &json!({ "after": content }))
+			.await?;
+
+		let event = stored(services, &event_id).await?;
+		let unsigned = &event["unsigned"];
+
+		assert_eq!(event["content"], json!({ "after": content }));
+		assert_eq!(unsigned["replaces_state"], json!(held), "{event}");
+		assert_eq!(unsigned["prev_sender"], event["sender"], "{event}");
+		assert_eq!(unsigned.get("prev_content"), None, "{event}");
+	}
+
+	Ok(())
 }
 
 fn with_content(mut event: CanonicalJsonObject, content: &Value) -> Result<CanonicalJsonObject> {

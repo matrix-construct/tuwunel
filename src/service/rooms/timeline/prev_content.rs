@@ -19,7 +19,8 @@ use super::{RoomMutexGuard, append::with_prev_unsigned};
 /// `prev_content`. Such a row is rewritten with the `prev_content`,
 /// `prev_sender` and `replaces_state` an append here writes, all read from the
 /// replaced event as stored now, which must share the row's room, type and
-/// state key. Returns whether the row was rewritten.
+/// state key. Returns whether the row was rewritten. A replaced event whose
+/// content is not an object is an error, and the row stays as it is.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, _state_lock))]
 pub async fn restore_prev_content(
@@ -44,7 +45,10 @@ pub async fn restore_prev_content(
 		return Ok(false);
 	}
 
-	let pdu = with_prev_unsigned(pdu, Some(&replaced))?;
+	// An append leaves out content it cannot read; a restore without it has failed.
+	replaced.get_content::<CanonicalJsonObject>()?;
+
+	let pdu = with_prev_unsigned(pdu, Some(&replaced));
 
 	self.replace_pdu(&pdu_id, &pdu)
 		.await
@@ -135,8 +139,8 @@ mod tests {
 
 		assert_eq!(lost_prev_content(&stripped), Some(replaced.event_id()));
 
-		let native = with_prev_unsigned(appended, Some(&replaced)).expect("native unsigned");
-		let restored = with_prev_unsigned(stripped, Some(&replaced)).expect("restored unsigned");
+		let native = with_prev_unsigned(appended, Some(&replaced));
+		let restored = with_prev_unsigned(stripped, Some(&replaced));
 
 		let transaction_id = restored
 			.get("unsigned")

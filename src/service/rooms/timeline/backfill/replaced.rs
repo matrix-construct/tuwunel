@@ -9,7 +9,7 @@ use std::pin::pin;
 use futures::StreamExt;
 use ruma::{CanonicalJsonObject, EventId, UserId};
 use tuwunel_core::{
-	Result, implement,
+	implement,
 	utils::{IterStream, result::NotFound},
 	warn,
 };
@@ -31,9 +31,9 @@ pub(super) async fn with_replaced_member(
 	&self,
 	pdu: &PduEvent,
 	json: CanonicalJsonObject,
-) -> Result<CanonicalJsonObject> {
+) -> CanonicalJsonObject {
 	let Some(replaced) = self.replaced_member(pdu).await else {
-		return Ok(json);
+		return json;
 	};
 
 	let redacted = self
@@ -49,7 +49,7 @@ pub(super) async fn with_replaced_member(
 		});
 
 	let Ok(redacted) = redacted else {
-		return Ok(json);
+		return json;
 	};
 
 	with_prev_unsigned(json, redacted.as_ref().or(Some(&replaced)))
