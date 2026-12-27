@@ -279,7 +279,8 @@ leave `nbf` unset on both the issuer and Tuwunel.
 
 `validate_nbf` also covers `iat`. While it is `true`, Tuwunel refuses a token
 whose `nbf` or `iat` is in the future, or whose `iat` is not a number. Setting
-it to `false` turns off the checks on both. A token may leave `iat` out.
+it to `false` turns off the checks on both. A token may leave `iat` out, and an
+`iat` of `null` counts as left out.
 
 Every time check allows 60 seconds for clocks that disagree. Tuwunel accepts
 a token until 60 seconds after its `exp`, and from 60 seconds before its
