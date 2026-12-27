@@ -11,8 +11,8 @@ use ruma::{
 };
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Result, debug_error, debug_info, info,
-	utils::{ReadyExt, string::single_line},
+	Err, Result, debug_error, info,
+	utils::{BoolExt, string::single_line},
 };
 use tuwunel_matrix::{Event, pdu::PduEvent};
 use tuwunel_service::Services;
@@ -60,12 +60,12 @@ pub(crate) async fn report_event_route(
 		"Received event report"
 	);
 
-	// check if we know about the reported event ID or if it's invalid
-	let Ok(pdu) = services.timeline.get_pdu(&body.event_id).await else {
-		return Err!(Request(NotFound("Event ID is not known to us or Event ID is invalid")));
+	let Some(pdu) = reportable_event(&services, sender_user, &body.room_id, &body.event_id).await
+	else {
+		return Err!(Request(NotFound(
+			"The event was not found or you are not joined to the room."
+		)));
 	};
-
-	is_event_report_valid(&services, &pdu.event_id, &body.room_id, sender_user, &pdu).await?;
 
 	let room_type = services
 		.state_accessor
@@ -110,36 +110,26 @@ pub(crate) async fn report_event_route(
 	Ok(report_content::v3::Response {})
 }
 
-/// in the following order:
+/// Returns the event if the user may report it: it is in the room they name,
+/// and they have joined that room.
 ///
-/// check if the room ID from the URI matches the PDU's room ID
-/// check if reporting user is in the reporting room
-async fn is_event_report_valid(
+/// Membership comes first, so the time an outsider waits does not depend on
+/// whether this server holds the event.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn reportable_event(
 	services: &Services,
-	event_id: &EventId,
+	user_id: &UserId,
 	room_id: &RoomId,
-	sender_user: &UserId,
-	pdu: &PduEvent,
-) -> Result {
-	debug_info!(
-		"Checking if report from user {sender_user} for event {event_id} in room {room_id} is \
-		 valid"
-	);
-
-	if room_id != pdu.room_id {
-		return Err!(Request(NotFound("Event ID does not belong to the reported room",)));
-	}
-
-	if !services
+	event_id: &EventId,
+) -> Option<PduEvent> {
+	services
 		.state_cache
-		.room_members(room_id)
-		.ready_any(|user_id| user_id == sender_user)
+		.is_joined(user_id, room_id)
 		.await
-	{
-		return Err!(Request(NotFound("You are not in the room you are reporting.",)));
-	}
-
-	Ok(())
+		.then_async(async || services.timeline.get_pdu(event_id).await.ok())
+		.await
+		.flatten()
+		.filter(|pdu| pdu.room_id == room_id)
 }
 
 fn format_report(report: &Report<'_>) -> RoomMessageEventContent {

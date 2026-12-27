@@ -236,7 +236,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2265 | 🟨 ● | 75/100 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
 | MSC2264 | ✅ ● | 90/100 | Add an unstable feature flag to MSC2140 for clients to detect support | flag not advertised; r0.6.0 and later advertised instead, as Synapse does |
 | MSC2263 | ✅ ● | 80/80 | Give homeservers the ability to handle their own 3PID registrations/password ... | HS email registration; binds the address in any UIA stage order |
-| MSC2249 | ✅ ● | 90/100 | Require users to have visibility on an event when submitting reports | Only joined users can report; the error text shows whether an event exists |
+| MSC2249 | ✅ ● | 100/100 | Require users to have visibility on an event when submitting reports | Only joined users can report an event; every refusal gives the same answer |
 | MSC2246 | ✅&nbsp;●&nbsp;🤝 | 90/100 | Asynchronous media uploads | A peer asking early gets 404: at a 504 Synapse stops sending. Waits can add up |
 | MSC2244 | 🟥 ● | 0/0 | Mass redactions | Single-target redactions only; no array redacts handling |
 | MSC2240 | ✅ ● | 100/100 | Room Version 6 | V6 in STABLE_ROOM_VERSIONS; v6 auth rules and rules engine implemented |

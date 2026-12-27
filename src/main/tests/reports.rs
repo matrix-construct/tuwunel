@@ -3,13 +3,17 @@
 use futures::{TryFutureExt, future::ready};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::{Result, ruma::UserId};
+use tuwunel_core::{
+	Result,
+	ruma::{RoomId, UserId},
+};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
 use self::{
 	client::{Client, field, register},
 	fixture::boot,
+	latest::latest,
 	membership::room_path,
 	refused::refused,
 };
@@ -22,6 +26,9 @@ mod answered;
 
 #[path = "client/event.rs"]
 mod event;
+
+#[path = "fixture/latest.rs"]
+mod latest;
 
 #[expect(dead_code)] // Only the self-membership action is used from the add-on.
 #[path = "client/membership.rs"]
@@ -59,6 +66,9 @@ fn a_room_report_needs_a_reason() -> Result { boot("reports-reason", OPTIONS, mi
 
 #[test]
 fn long_reasons_are_cut() -> Result { boot("reports-long-reasons", OPTIONS, long_reasons) }
+
+#[test]
+fn events_out_of_reach_answer_alike() -> Result { boot("reports-events", OPTIONS, events) }
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn rooms(services: &Services, base: &str) -> Result {
@@ -181,6 +191,52 @@ async fn long_reasons(services: &Services, base: &str) -> Result {
 		assert!(notice.contains(&format!("\nReport Reason: {kind} aaa")), "{notice}");
 		assert!(notice.contains("aaa [cut]\n\n"), "{notice}");
 	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn events(services: &Services, base: &str) -> Result {
+	register(services, "reporter", TOKEN).await?;
+	register(services, "outsider", OTHER_TOKEN).await?;
+
+	let member = Client { services, base, token: TOKEN };
+	let outsider = Client { services, base, token: OTHER_TOKEN };
+	let room = member.create_room(&json!({})).await?;
+	let elsewhere = member.create_room(&json!({})).await?;
+	let event = member.send_text(&room, "sent", "sent").await?;
+	let event = event.as_str();
+	let path = |room: &RoomId, event: &str| room_path(room, &format!("report/{event}"));
+	let notice = reported(&member, &path(&room, event), "from a member").await?;
+
+	assert!(notice.contains(&format!("\nEvent ID: {event}\nRoom ID: {room}\n")), "{notice}");
+
+	let admin_room = services.admin.get_admin_room().await?;
+	let before = latest(services, &admin_room).await?;
+	let long = "a".repeat(LONG);
+	let refusals = [
+		(&outsider, path(&room, event), "spam"),
+		(&outsider, path(&room, event), long.as_str()),
+		(&outsider, path(&room, "$made-up"), "spam"),
+		(&member, path(&room, "$made-up"), "spam"),
+		(&member, path(&elsewhere, event), "spam"),
+	];
+
+	for (client, path, reason) in refusals {
+		let response = client
+			.post_url(&client.url(&path), &json!({ "reason": reason }))
+			.await?;
+
+		let body = refused(response, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+
+		assert_eq!(
+			body["error"],
+			"M_NOT_FOUND: The event was not found or you are not joined to the room.",
+			"{path}"
+		);
+	}
+
+	assert_eq!(latest(services, &admin_room).await?, before, "a refused report made a notice");
 
 	Ok(())
 }
