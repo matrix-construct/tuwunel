@@ -13,6 +13,7 @@ use self::{
 	again::departed_again,
 	client::{Client, accepted, register},
 	fixture::boot,
+	lazy::members_at_the_departure,
 	membership::room_path,
 	sync::banned_after_the_kick,
 };
@@ -28,6 +29,9 @@ mod event;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "state_departed_member/lazy.rs"]
+mod lazy;
 
 #[path = "client/membership.rs"]
 mod membership;
@@ -207,6 +211,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	hidden_summary(&stranger, &room_id).await?;
 	departed_again(services, &owner, &newcomer_id).await?;
+	members_at_the_departure((&owner, &owner_id), (&banned, &banned_id)).await?;
 	banned_after_the_kick(services, &owner, &newcomer_id).await?;
 
 	world_readable(&owner, (&kicked, &kicked_id), (&forgetter, &forgetter_id), &stranger).await

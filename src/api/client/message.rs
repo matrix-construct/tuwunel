@@ -17,10 +17,12 @@ use tuwunel_core::{
 	smallvec::SmallVec,
 	utils::{
 		BoolExt, IterStream, ReadyExt,
+		future::OptionFutureExt,
 		math::usize_from_ruma_bounded,
 		result::LogErr,
 		stream::{BroadbandExt, TryIgnore, WidebandExt},
 	},
+	warn,
 };
 use tuwunel_matrix::{
 	PduId,
@@ -33,6 +35,7 @@ use tuwunel_service::{
 		lazy_loading,
 		lazy_loading::{Options, Witness},
 		short::ShortRoomId,
+		state_accessor::StateView,
 		timeline::PdusIterItem,
 	},
 };
@@ -248,14 +251,26 @@ pub async fn get_messages(
 		.is_enabled()
 		.then_async(|| lazy_loading_witness(services, &lazy_loading_context, events.iter()));
 
-	let state = witness
-		.map(Option::into_iter)
-		.map(|option| option.flat_map(Witness::into_iter))
-		.map(IterStream::stream)
-		.into_stream()
+	let witness = witness.map(Option::unwrap_or_default).await;
+	let view = witness
+		.is_empty()
+		.is_false()
+		.then_async(|| members_view(services, sender_user, room_id, bypass_visibility))
+		.map(Option::flatten)
+		.await;
+
+	let state = view
+		.as_ref()
+		.map(|view| {
+			witness
+				.into_iter()
+				.map(move |user_id| (view, user_id))
+		})
+		.into_iter()
 		.flatten()
-		.broad_filter_map(async |user_id| {
-			get_member_event(services, requester, room_id, &user_id).await
+		.stream()
+		.broad_filter_map(async |(view, user_id)| {
+			get_member_event(services, requester, view, &user_id).await
 		})
 		.collect()
 		.await;
@@ -328,15 +343,51 @@ where
 		.await
 }
 
+/// Selects the state lazily loaded members are read from.
+///
+/// It is the state the requester may read, which for a former member is the one
+/// at the end of their last join. An admin reads the current state.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn members_view(
+	services: &Services,
+	sender_user: &UserId,
+	room_id: &RoomId,
+	bypass_visibility: bool,
+) -> Option<StateView> {
+	let current = || {
+		services
+			.state
+			.get_room_shortstatehash(room_id)
+			.map_ok(StateView::from)
+			.map_ok(Some)
+	};
+
+	let visible = || {
+		services
+			.state_accessor
+			.user_visible_state(sender_user, room_id, None)
+	};
+
+	bypass_visibility
+		.then_async(current)
+		.unwrap_or_else_async(visible)
+		.await
+		.inspect_err(
+			|error| warn!(%room_id, %sender_user, %error, "Unreadable state for lazily loaded members"),
+		)
+		.ok()
+		.flatten()
+}
+
 async fn get_member_event(
 	services: &Services,
 	requester: Requester<'_>,
-	room_id: &RoomId,
+	view: &StateView,
 	user_id: &UserId,
 ) -> Option<Raw<AnyStateEvent>> {
 	services
 		.state_accessor
-		.room_state_get(room_id, &StateEventType::RoomMember, user_id.as_str())
+		.view_get(view, &StateEventType::RoomMember, user_id.as_str())
 		.map_ok(|event| event.served_unfolded_to(Some(requester)))
 		.map_ok(Event::into_format)
 		.await
