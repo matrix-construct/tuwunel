@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 311 | 54 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 311 | 54 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 312 | 53 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 312 | 53 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -143,7 +143,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 80/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>read_markers</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidread_markers) | `m.fully_read` accepts any event ID, also one from another room. Moving the marker back to an older event is silently ignored. |
 | ✅&nbsp;● | 80/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>receipt/<wbr>{receiptType}/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreceiptreceipttypeeventid) | Works with threads. A receipt on an older event also clears the unread counts of everything after it. |
 | 🟨&nbsp;◐ | 70/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>redact/<wbr>{eventId}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidredacteventidtxnid) | Works, but state from before this server joined keeps its content. Server admins also need the room's `redact` level. |
-| ✅&nbsp;◐ | 80/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreport) | Works while a local user is in the room. Reporting a room you were only invited to, or that all have left, answers `M_NOT_FOUND`. |
+| ✅&nbsp;◐ | 90/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreport) | Works for any room, joined or not. A missing `reason` is not noticed when another field holds a decimal number. |
 | ✅&nbsp;◐ | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreporteventid) |  |
 | ✅&nbsp;● | 80/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>send/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) | Works, with retries. `sticky_duration_ms` is ignored. Only `org.matrix.msc4354.sticky_duration_ms` makes an event sticky. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>state</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidstate) |  |
@@ -172,7 +172,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [<code>DELETE /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>rooms/<wbr>{roomId}/<wbr>tags/<wbr>{tag}</code>](https://spec.matrix.org/v1.20/client-server-api/#delete_matrixclientv3useruseridroomsroomidtagstag) |  |
 | ✅&nbsp;◐ | 100/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>rooms/<wbr>{roomId}/<wbr>tags/<wbr>{tag}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3useruseridroomsroomidtagstag) |  |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user_directory/<wbr>search</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3user_directorysearch) | Works, but the names of remote users are often unknown. By default bridged users and those only in `world_readable` rooms are hidden. ⚙️ `directory.users.show_appservice`, `directory.users.show_all_local` |
-| ✅&nbsp;◐ | 80/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>users/<wbr>{userId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3usersuseridreport) | Works for local users. Reports about users of other servers are accepted but only written to the log; administrators are not told. |
+| ✅&nbsp;◐ | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>users/<wbr>{userId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3usersuseridreport) |  |
 | ✅&nbsp;◐ | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>voip/<wbr>turnServer</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3voipturnserver) | Serves shared secret, static or provider credentials. Answers 404 when no TURN server is set, and 403 to guests by default. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>versions</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientversions) | Lists `r0.0.1` to `v1.19`, but not yet `v1.20`. |
 | ✅&nbsp;● | 90/90 | [<code>POST /<wbr>_matrix/<wbr>media/<wbr>v1/<wbr>create</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixmediav1create) | Works, with limits on the rate and on pending uploads. There is no permission to upload, so `M_FORBIDDEN` is never answered. |
@@ -323,7 +323,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/100 | [Invite permission: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-25) | Works. A block set under the older `org.matrix.msc4380.invite_permission_config` stays until that event is changed. |
 | ✅&nbsp;◐ | 90/90 | [Invite permission: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-18) | Works on every endpoint named except the old `PUT /_matrix/federation/v1/invite`, which is not served. |
 | ✅&nbsp;◐ | 100/100 | [Media preview configuration: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-19) | Users can always change it. No default is set for new accounts. |
-| 🟨&nbsp;◐ | 70/100 | [Reporting Content: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-20) | Event reports work. Reports of remote users are only written to the log, and those of rooms with no local member get `404`. |
+| ✅&nbsp;◐ | 100/100 | [Reporting Content: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-20) |  |
 | ✅&nbsp;● | 80/100 | [Server Access Control Lists (ACLs) for rooms](https://spec.matrix.org/v1.20/client-server-api/#server-access-control-lists-acls-for-rooms) | Works for normal lists. An ACL with no `allow` list, `*` in both lists or an invalid field is ignored, so every server gets in. |
 | ✅&nbsp;● | 80/100 | [Server Access Control Lists (ACLs) for rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-21) | An ACL with no `allow` list, `*` in both lists or an invalid field is ignored. Old messages from denied servers are not backfilled. |
 | ✅&nbsp;◐ | 100/100 | [User and room mentions](https://spec.matrix.org/v1.20/client-server-api/#user-and-room-mentions) |  |

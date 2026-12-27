@@ -7,7 +7,10 @@ use crate::{ClientIp, Ruma};
 
 /// # `POST /_matrix/client/v3/rooms/{roomId}/report`
 ///
-/// Reports an abusive room to homeserver admins
+/// Reports an abusive room to homeserver admins.
+///
+/// Any room is accepted, since a user may meet one through an invite or a
+/// directory. The answer never tells whether this server knows the room.
 #[tracing::instrument(skip_all, fields(%client), name = "report_room")]
 pub(crate) async fn report_room_route(
 	State(services): State<crate::State>,
@@ -31,13 +34,14 @@ pub(crate) async fn report_room_route(
 
 	info!(%sender_user, %room_id, %reason, "Received room report");
 
-	if !services.state_cache.resident(&body.room_id).await {
-		return Err!(Request(NotFound(
-			"Room does not exist to us, no local users have joined at all"
-		)));
-	}
+	let note = if services.state_cache.resident(&body.room_id).await {
+		""
+	} else {
+		"\nNo local user has joined this room."
+	};
 
-	let report = report_message("Room", sender_user, &reason, format_args!("Room ID: {room_id}"));
+	let report =
+		report_message("Room", sender_user, &reason, format_args!("Room ID: {room_id}{note}"));
 
 	services.admin.send_report(report).await;
 

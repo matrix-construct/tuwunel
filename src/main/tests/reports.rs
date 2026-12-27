@@ -3,7 +3,7 @@
 use futures::{TryFutureExt, future::ready};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_matrix::Event;
 use tuwunel_service::Services;
 
@@ -36,15 +36,103 @@ mod refused;
 const OPTIONS: [&str; 2] = ["logging.enable=false", "admin.room.create=true"];
 
 const TOKEN: &str = "reports-reporter-access-token-for-the-test";
+const OTHER_TOKEN: &str = "reports-other-user-access-token-for-the-test";
+
+const UNJOINED: &str = "No local user has joined this room.";
+const NO_ACCOUNT: &str = "No account with this ID exists here.";
 
 // Longer than any reason or ID a notice shows whole.
 const LONG: usize = 3000;
+
+#[test]
+fn reports_of_any_room_reach_the_administrators() -> Result {
+	boot("reports-rooms", OPTIONS, rooms)
+}
+
+#[test]
+fn reports_of_any_user_reach_the_administrators() -> Result {
+	boot("reports-users", OPTIONS, users)
+}
 
 #[test]
 fn a_room_report_needs_a_reason() -> Result { boot("reports-reason", OPTIONS, missing_reason) }
 
 #[test]
 fn long_reasons_are_cut() -> Result { boot("reports-long-reasons", OPTIONS, long_reasons) }
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn rooms(services: &Services, base: &str) -> Result {
+	register(services, "reporter", TOKEN).await?;
+	register(services, "other", OTHER_TOKEN).await?;
+
+	let reporter = Client { services, base, token: TOKEN };
+	let other = Client { services, base, token: OTHER_TOKEN };
+	let room = other.create_room(&json!({})).await?;
+	let path = room_path(&room, "report");
+	let assert_unjoined = |notice: &str, room: &str| {
+		assert!(notice.contains(&format!("\nRoom ID: {room}\n{UNJOINED}")), "{notice}");
+	};
+
+	let notice = reported(&reporter, &path, "joined by another").await?;
+
+	assert!(notice.contains(&format!("\nRoom ID: {room}")), "{notice}");
+	assert!(!notice.contains(UNJOINED), "{notice}");
+
+	other.act(&room, "leave").await?;
+
+	let notice = reported(&reporter, &path, "left by everyone").await?;
+
+	assert_unjoined(&notice, room.as_str());
+
+	let room = "!met-in-a-directory:remote.invalid";
+	let notice = reported(&reporter, &format!("rooms/{room}/report"), "never seen").await?;
+
+	assert_unjoined(&notice, room);
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn users(services: &Services, base: &str) -> Result {
+	register(services, "reporter", TOKEN).await?;
+
+	let active = register(services, "other", OTHER_TOKEN).await?;
+	let server = services.globals.server_name();
+	let passwordless = UserId::parse(format!("@bridged:{server}"))?;
+
+	services
+		.users
+		.create(&passwordless, None, None)
+		.await?;
+
+	let reporter = Client { services, base, token: TOKEN };
+	let report = async |user: &str, reason: &str| {
+		reported(&reporter, &format!("users/{user}/report"), reason).await
+	};
+
+	for user in [active.as_str(), passwordless.as_str(), "@spammer:remote.invalid"] {
+		let notice = report(user, &format!("about {user}")).await?;
+
+		assert!(notice.contains(&format!("\nReported User ID: {user}")), "{notice}");
+		assert!(!notice.contains(NO_ACCOUNT), "{notice}");
+	}
+
+	let absent = format!("@nobody:{server}");
+	let notice = report(&absent, "no such account").await?;
+
+	assert!(
+		notice.contains(&format!("\nReported User ID: {absent}\n{NO_ACCOUNT}")),
+		"{notice}"
+	);
+
+	let long = "'".repeat(LONG * 10);
+	let notice = report(&format!("@{long}:remote.invalid"), "overlong ID").await?;
+
+	assert!(notice.contains("\nReported User ID: @'''"), "{notice}");
+	assert!(notice.len() < LONG, "an overlong ID is shown whole");
+
+	Ok(())
+}
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn missing_reason(services: &Services, base: &str) -> Result {

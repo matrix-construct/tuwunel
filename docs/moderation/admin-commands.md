@@ -20,8 +20,20 @@ arguments from a code block in the same message, one per line:
 ```
 ````
 
-Reports that users file against users, rooms and events are posted to the
-admin room, or to the room named by `report_room` under `[global.admin]`.
+## User reports
+
+When a user reports a user, a room or an event, Tuwunel posts the report to
+the admin room. This includes reports of rooms that no local user has joined
+and of users on other servers. The report says so when no local user has
+joined a reported room, or when a reported user ID on your server has no
+account. A reason longer than 2000 bytes is cut and ends in `[cut]`.
+
+To receive reports in a different room, set `report_room` under
+`[global.admin]` to its room ID or alias. The server's own user
+(`@conduit:server.name` unless you changed `server_user_localpart`) must be
+joined to that room and have permission to post there. If the server user is
+not a member, or Tuwunel cannot resolve the alias, reports go to the admin
+room.
 
 ## Rooms
 

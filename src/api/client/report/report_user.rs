@@ -8,6 +8,9 @@ use crate::{ClientIp, Ruma};
 /// # `POST /_matrix/client/v3/users/{userId}/report`
 ///
 /// Reports an inappropriate user to homeserver admins (MSC4260).
+///
+/// Any user is accepted, those of other servers included. The answer never
+/// tells whether a local account exists (MSC4277).
 #[tracing::instrument(skip_all, fields(%client), name = "report_user")]
 pub(crate) async fn report_user_route(
 	State(services): State<crate::State>,
@@ -20,21 +23,23 @@ pub(crate) async fn report_user_route(
 
 	info!(%sender_user, %target_user, %reason, "Received user report");
 
-	// Succeed regardless of user existence to deter enumeration (MSC4277).
-	if services
-		.users
-		.is_active_local(&body.user_id)
-		.await
-	{
-		let report = report_message(
-			"User",
-			sender_user,
-			&reason,
-			format_args!("Reported User ID: {target_user}"),
-		);
+	let absent = services.globals.user_is_local(&body.user_id)
+		&& !services.users.exists(&body.user_id).await;
 
-		services.admin.send_report(report).await;
-	}
+	let note = if absent {
+		"\nNo account with this ID exists here."
+	} else {
+		""
+	};
+
+	let report = report_message(
+		"User",
+		sender_user,
+		&reason,
+		format_args!("Reported User ID: {target_user}{note}"),
+	);
+
+	services.admin.send_report(report).await;
 
 	Ok(report_user::v3::Response {})
 }

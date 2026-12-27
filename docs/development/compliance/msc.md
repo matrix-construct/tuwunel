@@ -90,9 +90,9 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4287 | ✅ ● | 100/100 | Sharing key backup preference between clients | global account-data passthrough (2026-06-22 ruling); m.key_backup round-trips |
 | MSC4284 | ✅ ● | 90/90 | Policy Servers | on by default: /sign incl. remote invites, verify, refetch, soft-fail |
 | MSC4278 | ✅ ● | 100/100 | Media preview controls | global+room passthrough ok; seeded-value mutability met; no content validation |
-| MSC4277 | ✅ ● | 100/100 | Harmonizing the reporting endpoints | all 3 wired; score removed; user report 200 regardless to deter enumeration |
+| MSC4277 | ✅ ◐ | 100/100 | Harmonizing the reporting endpoints | The old score field is ignored; the optional anti-probing steps are not counted |
 | MSC4267 | ✅ ● | 90/100 | Automatically forgetting rooms on leave | auto-forget on Leave/Ban; stable + unstable capability advertised |
-| MSC4260 | ✅ ● | 90/90 | Reporting users (Client-Server API) | Reports on local users reach the admins; guests are not refused |
+| MSC4260 | ✅ ● | 90/90 | Reporting users (Client-Server API) | Any user can be reported, but guest accounts are not refused |
 | MSC4254 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | Usage of [RFC7009] Token Revocation for Matrix client logout | Works. Revoking either token ends the session and removes the device. ⚙️ `authentication.oidc.native_auth` |
 | MSC4239 | ✅ ● | 100/100 | Room version 11 as the default room version | default is V12, at or above the v11 the MSC suggests |
 | MSC4225 | ✅ ● | 100/100 | Specification of an order in which one-time-keys should be issued | One-time keys are handed out in the order they were uploaded |
@@ -112,7 +112,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4169 | ✅ ● | 90/100 | Backwards-compatible redaction sending using `/send` | Works in all room versions; old rooms keep a second copy of the target ID |
 | MSC4163 | ✅ ● | 100/100 | Make ACLs apply to EDUs | ACLs applied on receipt and typing EDUs |
 | MSC4156 | ✅ ● | 100/100 | Migrate `server_name` to `via` | via parameter handled via Ruma |
-| MSC4151 | ✅ ● | 90/100 | Reporting rooms (Client-Server API) | Rooms no local user has joined, such as from an invite, cannot be reported |
+| MSC4151 | ✅ ● | 100/100 | Reporting rooms (Client-Server API) | Any room can be reported; the answer never tells whether the room is known |
 | MSC4143 | ✅ ● | 100/100 | MatrixRTC | Both transports paths, token or guest, ordered, typed; sticky rtc.member |
 | MSC4140 | ✅ ● | 80/80 | Cancellable delayed events | Full lifecycle, finalised records, sender-only delay_id; no rate limits |
 | MSC4138 | ✅ ● | 100/100 | Update allowed HTTP methods in CORS responses | CORS METHODS list includes HEAD and PATCH; excludes CONNECT/TRACE |
