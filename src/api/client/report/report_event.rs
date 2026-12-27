@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use axum::extract::State;
 use futures::{StreamExt, TryFutureExt, pin_mut};
 use ruma::{
@@ -14,18 +12,16 @@ use ruma::{
 use serde::Deserialize;
 use tuwunel_core::{
 	Err, Result, debug_error, debug_info, info,
-	utils::{ReadyExt, html::escape, string::single_line},
+	utils::{ReadyExt, string::single_line},
 };
 use tuwunel_matrix::{Event, pdu::PduEvent};
 use tuwunel_service::Services;
 
-use super::REASON_MAX_LEN;
+use super::{REASON_MAX_LEN, excerpt, report_message};
 use crate::{ClientIp, Ruma};
 
 #[cfg(test)]
 mod tests;
-
-const DETAIL_MAX_CHARS: usize = 500;
 
 struct Report<'a> {
 	reporter: &'a UserId,
@@ -115,7 +111,7 @@ pub(crate) async fn report_event_route(
 		})
 	};
 
-	services.admin.send_report_content(report).await;
+	services.admin.send_report(report).await;
 
 	Ok(report_content::v3::Response {})
 }
@@ -175,11 +171,8 @@ fn format_report(report: &Report<'_>) -> RoomMessageEventContent {
 		("", "")
 	};
 
-	let body = format!(
-		"@room Event report received from {}\nReport Reason: {}\n\nEvent ID: {}\nRoom ID: \
-		 {}\nRoom Type: {}\nRoom Alias: {}\nSent By: {}\nMessage: {}{}{}",
-		single_line(report.reporter.as_str()),
-		single_line(report.reason),
+	let details = format_args!(
+		"Event ID: {}\nRoom ID: {}\nRoom Type: {}\nRoom Alias: {}\nSent By: {}\nMessage: {}{}{}",
 		event_id,
 		single_line(report.room_id.as_str()),
 		excerpt(report.room_type),
@@ -190,16 +183,5 @@ fn format_report(report: &Report<'_>) -> RoomMessageEventContent {
 		redact_id,
 	);
 
-	let html = escape(&body).replace('\n', "<br>");
-
-	RoomMessageEventContent::text_html(body, html)
-}
-
-fn excerpt(value: &str) -> Cow<'_, str> {
-	let text = value
-		.char_indices()
-		.nth(DETAIL_MAX_CHARS)
-		.map_or(value, |(end, _)| value.split_at(end).0);
-
-	single_line(text)
+	report_message("Event", report.reporter, report.reason, details)
 }

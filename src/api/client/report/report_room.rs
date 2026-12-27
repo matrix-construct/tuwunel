@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::room::report_room;
 use tuwunel_core::{Err, Result, info};
 
-use super::REASON_MAX_LEN;
+use super::{REASON_MAX_LEN, excerpt, report_message};
 use crate::{ClientIp, Ruma};
 
 /// # `POST /_matrix/client/v3/rooms/{roomId}/report`
@@ -33,13 +33,11 @@ pub(crate) async fn report_room_route(
 		)));
 	}
 
-	services
-		.admin
-		.send_report(&format!(
-			"@room Room report received from {}\nReport Reason: {}\n\nRoom ID: {}",
-			sender_user, body.reason, body.room_id,
-		))
-		.await;
+	let room_id = excerpt(body.room_id.as_str());
+	let report =
+		report_message("Room", sender_user, &body.reason, format_args!("Room ID: {room_id}"));
+
+	services.admin.send_report(report).await;
 
 	Ok(report_room::v3::Response {})
 }

@@ -24,7 +24,7 @@ The public Cargo feature surface is defined in [`src/main/Cargo.toml`](https://g
 | `ldap` | ✔️ | Authenticate users against LDAP. Enable and configure `[global.ldap]`; an LDAP server is needed. |
 | `livekit` | ✔️ | Issue LiveKit access tokens for MatrixRTC calls (MSC4195) without a separate `lk-jwt-service`. To enable token issuance, set the SFU's WebSocket `url`, `api_key`, and `api_secret` together in `[global.livekit]`. Without the feature, Tuwunel rejects any nonempty value in that section at startup and on reload. |
 | `lz4_compression` | ✔️ | LZ4 compression for RocksDB. Select `rocksdb.compression_algo = "lz4"` or `"lz4hc"`. |
-| `markdown` | ✔️ | Render Markdown to HTML in the server's administrative messages: admin command output, admin room notices and the welcome message, and room and user reports. A build without it sends their Markdown source as plain text. |
+| `markdown` | ✔️ | Render Markdown to HTML in the server's administrative messages: admin command output, admin room notices and the welcome message. A build without it sends their Markdown source as plain text. |
 | `mas` | ✔️ | Matrix Authentication Service provisioning API. Required when `authentication.mas_secret` is set; a build without it refuses to start with a nonempty secret. |
 | `media_thumbnail` | ✔️ | Generate media thumbnails. Video extraction also needs `media.video_thumbnail.command` and its external program. |
 | `oidc` | ✔️ | Native OIDC server API. Required when `well_known.client` is set together with `authentication.oidc.native_auth` or any `identity_provider`; a build without it refuses to start then. Legacy SSO alone does not need this feature, but SSO with `well_known.client` set does. |

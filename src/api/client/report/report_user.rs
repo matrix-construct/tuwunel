@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::reporting::report_user;
 use tuwunel_core::{Err, Result, info};
 
-use super::REASON_MAX_LEN;
+use super::{REASON_MAX_LEN, excerpt, report_message};
 use crate::{ClientIp, Ruma};
 
 /// # `POST /_matrix/client/v3/users/{userId}/report`
@@ -28,13 +28,14 @@ pub(crate) async fn report_user_route(
 
 	// Succeed regardless of user existence to deter enumeration (MSC4277).
 	if services.users.is_active_local(target_user).await {
-		services
-			.admin
-			.send_report(&format!(
-				"@room User report received from {sender_user}\nReport Reason: \
-				 {reason}\n\nReported User ID: {target_user}",
-			))
-			.await;
+		let report = report_message(
+			"User",
+			sender_user,
+			reason,
+			format_args!("Reported User ID: {}", excerpt(target_user.as_str())),
+		);
+
+		services.admin.send_report(report).await;
 	}
 
 	Ok(report_user::v3::Response {})

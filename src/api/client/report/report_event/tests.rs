@@ -1,10 +1,13 @@
 use ruma::{
-	RoomAliasId, event_id, events::room::message::RoomMessageEventContent, room_alias_id,
+	RoomAliasId, UserId, event_id, events::room::message::RoomMessageEventContent, room_alias_id,
 	room_id, user_id,
 };
 use serde_json::{to_value, to_vec};
 
-use super::{DETAIL_MAX_CHARS, REASON_MAX_LEN, Report, excerpt, format_report};
+use super::{
+	super::{DETAIL_MAX_CHARS, REASON_MAX_LEN},
+	Report, format_report,
+};
 
 #[test]
 fn report_shows_the_new_details() {
@@ -42,13 +45,6 @@ fn redact_hint_is_only_for_local_senders() {
 	);
 
 	assert!(!remote.body().contains("redact-event"));
-}
-
-#[test]
-fn long_non_ascii_body_is_cut_without_panic() {
-	let body = "я".repeat(DETAIL_MAX_CHARS + 1);
-
-	assert_eq!(excerpt(&body).chars().count(), DETAIL_MAX_CHARS);
 }
 
 #[test]
@@ -98,7 +94,10 @@ fn long_details_leave_room_for_the_event_envelope() {
 	let reason = "'".repeat(REASON_MAX_LEN);
 	let alias = format!("#{}:example.org", "'".repeat(40_000));
 	let alias = RoomAliasId::parse(alias).expect("compatibility permits long aliases");
+	let reporter = format!("@{}:example.org", "'".repeat(40_000));
+	let reporter = UserId::parse(reporter).expect("compatibility permits long user IDs");
 	let content = format_report(&Report {
+		reporter: &reporter,
 		room_type: &room_type,
 		room_alias: Some(&alias),
 		body: Some(&body),
@@ -113,16 +112,6 @@ fn long_details_leave_room_for_the_event_envelope() {
 	assert!(encoded.len() < 32_768);
 	assert!(body.contains(&format!("Room Type: {}\n", "'".repeat(DETAIL_MAX_CHARS))));
 	assert!(body.contains(&format!("Message: {}\n", "<".repeat(DETAIL_MAX_CHARS))));
-}
-
-#[test]
-fn excerpt_preserves_short_text_and_character_boundaries() {
-	for count in [DETAIL_MAX_CHARS - 1, DETAIL_MAX_CHARS, DETAIL_MAX_CHARS + 1] {
-		let input = "\u{10400}".repeat(count);
-		let expected = "\u{10400}".repeat(count.min(DETAIL_MAX_CHARS));
-
-		assert_eq!(excerpt(&input), expected);
-	}
 }
 
 fn report() -> Report<'static> {
