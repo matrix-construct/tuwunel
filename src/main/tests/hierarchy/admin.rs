@@ -5,7 +5,10 @@
 
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
-use tuwunel_core::{Result, ruma::RoomId};
+use tuwunel_core::{
+	Result,
+	ruma::{RoomId, room_id},
+};
 
 use super::{
 	super::{
@@ -40,6 +43,26 @@ fn an_unknown_token_is_refused_to_an_admin() -> Result {
 			refused(changed, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
 			assert_eq!(names(&accepted(second).await?), ["one"], "depth {depth:?}");
 		}
+
+		Ok(())
+	})
+}
+
+/// An admin is told that a room is missing, and is served while banned.
+///
+/// The client route gives both one refusal.
+#[test]
+fn an_admin_is_kept_out_of_no_room() -> Result {
+	boot_world("hierarchy-admin-access", async |world| {
+		let space_id = world.banned_space().await?;
+
+		promote(world).await?;
+
+		let missing = admin(world, room_id!("!unknown:localhost"), "").await?;
+		let banned = admin(world, &space_id, "").await?;
+
+		refused(missing, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+		assert_eq!(names(&accepted(banned).await?), ["root"]);
 
 		Ok(())
 	})

@@ -18,6 +18,7 @@ use ruma::{
 		},
 		federation::space::SpaceHierarchyParentSummary as ParentSummary,
 	},
+	events::room::member::MembershipState,
 };
 use tuwunel_core::{
 	Err, Result, debug_error, error, implement,
@@ -73,6 +74,8 @@ pub struct HierarchyArgs<'a> {
 
 struct Walk<'a> {
 	services: &'a Services,
+	sender_user: &'a UserId,
+
 	/// Whom access is checked for: the user, or this server for an admin.
 	sender: Identifier<'a>,
 
@@ -200,6 +203,7 @@ pub async fn get_client_hierarchy(
 
 	let walk = Walk {
 		services,
+		sender_user,
 		sender,
 		sent: skip_room_ids.iter().copied().collect(),
 		limit,
@@ -248,9 +252,16 @@ pub async fn get_client_hierarchy(
 }
 
 /// Fetches the summary of the room the walk starts at.
+///
+/// A user is refused in the same words whether the room is missing, closed to
+/// them, or they are banned from it. An admin still learns that it is missing.
 #[implement(Walk, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip(self))]
 async fn root(&self, room_id: &RoomId) -> Result<ParentSummary> {
+	if self.is_banned(room_id).await {
+		return refused();
+	}
+
 	// A v12 room id carries no server name, so fall back to any via recorded from
 	// an invite rather than declining to federate at all.
 	let via: Via = match room_id.server_name() {
@@ -271,13 +282,38 @@ async fn root(&self, room_id: &RoomId) -> Result<ParentSummary> {
 		.await
 	{
 		| Ok(Accessibility::Accessible(summary)) => Ok(summary),
-		| Err(e) => {
+		| Err(e) if self.bypass_visibility || !e.is_not_found() => {
 			debug_error!(?room_id, error = %e, "space hierarchy root");
 			Err(e)
 		},
-		| Ok(Accessibility::Inaccessible) =>
-			Err!(Request(Forbidden(debug_error!("The requested room is inaccessible.")))),
+		| Ok(Accessibility::Inaccessible) | Err(_) => refused(),
 	}
+}
+
+fn refused() -> Result<ParentSummary> {
+	Err!(Request(Forbidden(debug_error!(
+		"The room does not exist, or you may not view it."
+	))))
+}
+
+/// Tests whether the user is banned from the room.
+///
+/// Only a room this server is in counts: it would not hear of an unban in any
+/// other.
+#[implement(Walk, params = "<'_>")]
+async fn is_banned(&self, room_id: &RoomId) -> bool {
+	!self.bypass_visibility
+		&& self
+			.services
+			.state_accessor
+			.get_member(room_id, self.sender_user)
+			.map(|member| member.is_ok_and(|member| member.membership == MembershipState::Ban))
+			.await
+		&& self
+			.services
+			.state_cache
+			.server_in_room(self.services.globals.server_name(), room_id)
+			.await
 }
 
 /// Looks at the next room, or ends the walk when none is left.

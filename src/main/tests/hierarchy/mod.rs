@@ -41,6 +41,7 @@ mod children;
 mod ends;
 mod order;
 mod paging;
+mod refusals;
 
 const OWNER_TOKEN: &str = "hierarchy-listing-owner-token-000000001";
 
@@ -178,6 +179,18 @@ async fn space_of_one(&self) -> Result<OwnedRoomId> {
 	let space_id = self.owner.create_room(&space("root")).await?;
 
 	self.child(&space_id, &public("one"), "a").await?;
+
+	Ok(space_id)
+}
+
+#[implement(World, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn banned_space(&self) -> Result<OwnedRoomId> {
+	let space_id = self.owner.create_room(&space("root")).await?;
+
+	self.owner
+		.act_on(&space_id, "ban", &self.reader_id)
+		.await?;
 
 	Ok(space_id)
 }

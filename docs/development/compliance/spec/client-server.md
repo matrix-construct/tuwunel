@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 309 | 56 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 309 | 56 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 310 | 55 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 310 | 55 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -33,7 +33,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>mutual_rooms</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1mutual_rooms) | Works, with batches and a total `count`. An empty `from` gives the first batch instead of a `400`. |
 | ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>register/<wbr>m.login.registration_token/<wbr>validity</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1registermloginregistration_tokenvalidity) | Works. If registration is open but no valid token is left, it answers 403 instead of `valid: false`. ⚙️ `http.ip_source` |
 | ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>room_summary/<wbr>{roomIdOrAlias}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1room_summaryroomidoralias) | Works. Lookups that need another server are not limited more strictly for callers without an access token. |
-| 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>hierarchy</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidhierarchy) | Lists by level, not depth first. Shows `restricted` rooms with no `allow` conditions to all and omits invite-only `world_readable` rooms. |
+| ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>hierarchy</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidhierarchy) | Works, remote rooms included. A room set to `knock` is listed to strangers even if its room version has no knocking. |
 | 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventid) | Plain replies are wrongly listed, and older history fetched from other servers is left out. |
 | 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltype) | Works with paging and recursion, but not for older history fetched from other servers. |
 | 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}/<wbr>{eventType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltypeeventtype) | Works with both filters, but not for older history fetched from other servers. |
