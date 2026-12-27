@@ -1,6 +1,6 @@
 # Matrix Specification Compliance
 
-How much of [Matrix v1.20](https://spec.matrix.org/v1.20/) Tuwunel implements, one row for each API endpoint, event type and section of the specification. Headings and background text with nothing to score are left out. Scored 2026-12-25 at Tuwunel commit [`b6d3c94b53`](https://github.com/matrix-construct/tuwunel/commit/b6d3c94b53).
+How much of [Matrix v1.20](https://spec.matrix.org/v1.20/) Tuwunel implements, one row for each API endpoint, event type and section of the specification. Headings and background text with nothing to score are left out.
 
 ## Columns
 
@@ -20,24 +20,24 @@ These rules keep the scores comparable:
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 282 | 81 | 20 | 100 | 0 | 483 | 40 | 0 |
-| Server-Server API | 60 | 18 | 10 | 0 | 0 | 88 | 10 | 0 |
-| Application Service API | 15 | 4 | 5 | 3 | 0 | 27 | 3 | 0 |
+| Client-Server API | 306 | 58 | 18 | 100 | 0 | 482 | 51 | 1 |
+| Server-Server API | 67 | 11 | 10 | 0 | 0 | 88 | 12 | 2 |
+| Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
 | Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
 | Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 11 |
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
-| Appendices | 20 | 3 | 1 | 8 | 0 | 32 | 0 | 0 |
+| Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 470 | 136 | 69 | 193 | 0 | 868 | 74 | 11 |
+| **All** | 508 | 103 | 63 | 193 | 0 | 867 | 86 | 15 |
 
 ## Pages
 
-- [Client-Server API](spec/client-server.md): 483 rows
+- [Client-Server API](spec/client-server.md): 482 rows
 - [Server-Server API](spec/federation.md): 88 rows
 - [Application Service, Push and Identity APIs](spec/services.md): 70 rows
 - [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 205 rows that are not `yes`, from every part
+- [Gaps](spec/gaps.md): the 166 rows that are not `yes`, from every part
 
 ## Common Sections
 
@@ -75,19 +75,19 @@ The parts of the specification that every API builds on.
 | ✅&nbsp;◐ | 90/90 | [Signing JSON: Examples](https://spec.matrix.org/v1.20/appendices/#examples) | All test vectors but one hold. JSON with `-0` or `1e10` is refused instead of rewritten as integers. |
 | ✅&nbsp;● | 100/100 | [Signing JSON: Signing Details](https://spec.matrix.org/v1.20/appendices/#signing-details) |  |
 | ✅&nbsp;● | 100/100 | [Signing JSON: Checking for a Signature](https://spec.matrix.org/v1.20/appendices/#checking-for-a-signature) |  |
-| ✅&nbsp;◐ | 90/90 | [Identifier Grammar: Common Namespaced Identifier Grammar](https://spec.matrix.org/v1.20/appendices/#common-namespaced-identifier-grammar) | Enforced for profile field names and call transport types. A custom sign-in `brand` or support contact `role` is sent unchecked. |
+| ✅&nbsp;◐ | 90/100 | [Identifier Grammar: Common Namespaced Identifier Grammar](https://spec.matrix.org/v1.20/appendices/#common-namespaced-identifier-grammar) | Characters and length are checked. A profile field name without a namespace, such as `foo`, is accepted. |
 | ✅&nbsp;◐ | 90/100 | [Identifier Grammar: Server Name](https://spec.matrix.org/v1.20/appendices/#server-name) | Names are checked and compared case sensitively. A port like `+8448` is accepted, and ports above 65535 are refused. |
 | ✅&nbsp;◐ | 100/100 | [Identifier Grammar: Common Identifier Format](https://spec.matrix.org/v1.20/appendices/#common-identifier-format) |  |
-| 🟨&nbsp;◐ | 70/90 | [Identifier Grammar: User Identifiers](https://spec.matrix.org/v1.20/appendices/#user-identifiers) | Registration enforces the grammar; JWT and LDAP sign-in do not. Typing, receipts and device lists of non-compliant IDs reach clients. |
+| ✅&nbsp;◐ | 80/100 | [Identifier Grammar: User Identifiers](https://spec.matrix.org/v1.20/appendices/#user-identifiers) | Enforced at sign-up, but `jwt`, `ldap`, MAS and the admin API can create accounts outside the rules. User search shows malformed IDs. |
 | ✅&nbsp;● | 100/100 | [Identifier Grammar: Room IDs](https://spec.matrix.org/v1.20/appendices/#room-ids) |  |
-| ✅&nbsp;● | 90/100 | [Identifier Grammar: Room Aliases](https://spec.matrix.org/v1.20/appendices/#room-aliases) | Unicode aliases work, locally and for other servers. `createRoom` refuses a `room_alias_name` that contains a space. |
+| ✅&nbsp;● | 80/100 | [Identifier Grammar: Room Aliases](https://spec.matrix.org/v1.20/appendices/#room-aliases) | Works. `createRoom` refuses an alias with a space, and the admin command that sets an alias does not check its length. |
 | ✅&nbsp;◐ | 90/90 | [Identifier Grammar: Event IDs](https://spec.matrix.org/v1.20/appendices/#event-ids) | IDs follow the room version. An ID without a domain is not held to 255 bytes when another server or a client sends it. |
-| 🟨&nbsp;◐ | 70/90 | [Identifier Grammar: Opaque Identifiers](https://spec.matrix.org/v1.20/appendices/#opaque-identifiers) | Identifiers the server creates fit. Login provider IDs, policy versions and tokens set by the operator are not checked. |
+| ✅&nbsp;◐ | 100/100 | [Identifier Grammar: Opaque Identifiers](https://spec.matrix.org/v1.20/appendices/#opaque-identifiers) |  |
 | ✅&nbsp;◐ | 80/90 | [3PID Types](https://spec.matrix.org/v1.20/appendices/#3pid-types) | Works for email addresses, ignoring case except in a few rare letters. Phone numbers are not supported. |
 | 🟨&nbsp;◐ | 70/100 | [3PID Types: E-Mail](https://spec.matrix.org/v1.20/appendices/#e-mail) | Case is ignored and `ß` equals `ss`, but Unicode case folding is incomplete: `ẞ` does not equal `ss`, nor `ς` its capital `Σ`. |
 | 🟥&nbsp;● | 0/0 | [3PID Types: PSTN Phone numbers](https://spec.matrix.org/v1.20/appendices/#pstn-phone-numbers) | Optional: phone numbers are not supported. A request to add one gets `M_THREEPID_MEDIUM_NOT_SUPPORTED`. |
-| ✅&nbsp;◐ | 80/100 | [Glob-style matching](https://spec.matrix.org/v1.20/appendices/#glob-style-matching) | Works in server ACLs and push rules. For message text, `*` and `?` stop at line breaks, and runs such as `??` or `?*` fail. |
-| ✅&nbsp;◐ | 90/100 | [Dot-separated property paths](https://spec.matrix.org/v1.20/appendices/#dot-separated-property-paths) | Works in push rules and sync filters. In push rules, a path with an unknown escape such as `\x` never matches. |
+| ✅&nbsp;◐ | 100/100 | [Glob-style matching](https://spec.matrix.org/v1.20/appendices/#glob-style-matching) |  |
+| ✅&nbsp;◐ | 100/100 | [Dot-separated property paths](https://spec.matrix.org/v1.20/appendices/#dot-separated-property-paths) |  |
 | ✅&nbsp;● | 100/100 | [Cryptographic Test Vectors: JSON Signing](https://spec.matrix.org/v1.20/appendices/#json-signing) |  |
 | ✅&nbsp;◐ | 100/100 | [Cryptographic Test Vectors: Event Signing](https://spec.matrix.org/v1.20/appendices/#event-signing) |  |
 

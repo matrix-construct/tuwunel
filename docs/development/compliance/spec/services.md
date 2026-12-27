@@ -2,44 +2,44 @@
 
 Tuwunel's implementation of this part of Matrix v1.20. The columns are explained on the [compliance page](../spec.md#columns).
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Application Service API | 15 | 4 | 5 | 3 | 0 | 27 | 3 |
-| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 |
-| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 |
-| **All** | 18 | 5 | 19 | 28 | 0 | 70 | 3 |
+| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
+| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
+| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
+| **All** | 23 | 4 | 15 | 28 | 0 | 70 | 2 | 1 |
 
 ## Application Service API: endpoints
 
 | Status | Impl | Endpoint | Note |
 |---|---:|---|---|
 | ✅&nbsp;● | 100/100 | [<code>POST /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>ping</code>](https://spec.matrix.org/v1.20/application-service-api/#post_matrixappv1ping) |  |
-| ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>rooms/<wbr>{roomAlias}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1roomsroomalias) | An unknown alias in a bridge's namespace is looked up there on join. Lookups by other servers do not ask the bridge. |
-| 🟥&nbsp;● | 0/0 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>location</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartylocation) | Never called. The matching client lookup always returns an empty list. |
-| ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>location/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartylocationprotocol) | Searches go to each bridge that declares the protocol. An answer with a field that is not text is dropped. |
+| ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>rooms/<wbr>{roomAlias}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1roomsroomalias) | Works. A bridge is also asked about aliases that differ from its pattern only in upper or lower case. |
+| ✅&nbsp;◐ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>location</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartylocation) | Works. Only bridges that claim the alias in their namespace are asked. |
+| ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>location/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartylocationprotocol) |  |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>protocol/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyprotocolprotocol) |  |
-| 🟥&nbsp;● | 0/0 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuser) | Never called. The matching client lookup always returns an empty list. |
-| ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuserprotocol) | Searches go to each bridge that declares the protocol. An answer with a field that is not text is dropped. |
-| 🟨&nbsp;● | 70/80 | [<code>PUT /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>transactions/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/application-service-api/#put_matrixappv1transactionstxnid) | Events, typing and receipts are sent; presence is not. A repeated typing update reuses an old transaction ID, so a bridge may drop it. |
-| 🟥&nbsp;● | 0/0 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>users/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1usersuserid) | Never called. Inviting a bridge user that does not exist yet does not ask the bridge to create it. |
+| ✅&nbsp;◐ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuser) | Works. Only bridges that claim the user in their namespace are asked. |
+| ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuserprotocol) |  |
+| ✅&nbsp;● | 80/90 | [<code>PUT /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>transactions/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/application-service-api/#put_matrixappv1transactionstxnid) | Works, but `m.presence` is never included. Events lack `age`, and the sticky fields have unstable names. |
+| ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>users/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1usersuserid) | Works. A bridge is also asked about users that differ from its pattern only in upper or lower case. |
 
 ## Application Service API: sections
 
 | Status | Impl | Section | Note |
 |---|---:|---|---|
 | ✅&nbsp;● | 100/100 | [Application Services](https://spec.matrix.org/v1.20/application-service-api/#application-services) |  |
-| ✅&nbsp;● | 80/90 | [Application Services: Registration](https://spec.matrix.org/v1.20/application-service-api/#registration) | Loaded from files, inline settings or an admin command. `rate_limited` is read but has no effect. |
-| ✅&nbsp;◐ | 90/100 | [Application Services: Authorisation](https://spec.matrix.org/v1.20/application-service-api/#authorisation) | Sends the header, and the token again as `access_token` in the query. Characters such as `+` are not escaped there. |
+| ✅&nbsp;● | 80/90 | [Application Services: Registration](https://spec.matrix.org/v1.20/application-service-api/#registration) | Works, but `rate_limited` is ignored, `exclusive` does not cover rooms or LDAP and JWT sign-ins, and patterns ignore letter case. |
+| ✅&nbsp;● | 100/100 | [Application Services: Authorisation](https://spec.matrix.org/v1.20/application-service-api/#authorisation) |  |
 | 🟥&nbsp;● | 0/0 | [Application Services: Legacy routes](https://spec.matrix.org/v1.20/application-service-api/#legacy-routes) | Only the current `/_matrix/app/v1/` paths are used. A failed request never falls back to the old paths. |
-| 🟨&nbsp;● | 70/80 | [Application Services: Pushing events](https://spec.matrix.org/v1.20/application-service-api/#pushing-events) | Events, typing and receipts are sent; presence is not. An invite from another server is tried once, so a bridge that is down misses it. |
+| ✅&nbsp;● | 80/90 | [Application Services: Pushing events](https://spec.matrix.org/v1.20/application-service-api/#pushing-events) | Works, but presence is never sent, a backlog is ordered room by room, and invites from other servers are not queued. |
 | ✅&nbsp;● | 100/100 | [Application Services: Pinging](https://spec.matrix.org/v1.20/application-service-api/#pinging) |  |
-| 🟨&nbsp;● | 40/40 | [Application Services: Querying](https://spec.matrix.org/v1.20/application-service-api/#querying) | Room aliases are looked up at the bridge, user IDs never. One attempt is made, and a timeout gives `404`, not `408`. |
-| ✅&nbsp;● | 80/80 | [Application Services: Third-party networks](https://spec.matrix.org/v1.20/application-service-api/#third-party-networks) | Searches reach the bridge with all their fields. Bridges cannot publish a room directory of their own. |
+| ✅&nbsp;◐&nbsp;🤝 | 80/90 | [Application Services: Querying](https://spec.matrix.org/v1.20/application-service-api/#querying) | Bridges are asked about users and aliases, with retries. No answer gives `502`: Firefox repeats a `408` by itself. |
+| 🟨&nbsp;◐ | 70/70 | [Application Services: Third-party networks](https://spec.matrix.org/v1.20/application-service-api/#third-party-networks) | Bridges declare protocols and answer searches. They cannot list rooms in a directory of their own. |
 | 🟨&nbsp;● | 70/70 | [Application Services: Client-Server API Extensions](https://spec.matrix.org/v1.20/application-service-api/#client-server-api-extensions) | Ping works, for bridges only. The endpoint for a bridge's own room directory is missing. |
-| ✅&nbsp;● | 80/100 | [Application Services: Identity assertion](https://spec.matrix.org/v1.20/application-service-api/#identity-assertion) | `user_id` and `device_id` work. An unknown device gets `M_INVALID_PARAM`, not `M_UNKNOWN_DEVICE`. |
+| ✅&nbsp;● | 90/100 | [Application Services: Identity assertion](https://spec.matrix.org/v1.20/application-service-api/#identity-assertion) | Works. Users are matched to a bridge's pattern without regard to upper or lower case. |
 | ✅&nbsp;◐ | 100/100 | [Application Services: Timestamp massaging](https://spec.matrix.org/v1.20/application-service-api/#timestamp-massaging) |  |
-| ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Application Services: Server admin style permissions](https://spec.matrix.org/v1.20/application-service-api/#server-admin-style-permissions) | Registration, login and namespace checks work. A bridge cannot delete an alias in its namespace that another user made. ⚙️ `registration.enable` |
-| 🟥&nbsp;● | 0/0 | [Application Services: Published room directories](https://spec.matrix.org/v1.20/application-service-api/#published-room-directories) | A bridge cannot publish its own room directory, and `/publicRooms` ignores `third_party_instance_id`. |
+| ✅&nbsp;◐ | 80/100 | [Application Services: Server admin style permissions](https://spec.matrix.org/v1.20/application-service-api/#server-admin-style-permissions) | Works, but not every registration by a bridge is held to its namespace, and it cannot delete every alias in its namespace. |
+| 🟨&nbsp;● | 20/20 | [Application Services: Published room directories](https://spec.matrix.org/v1.20/application-service-api/#published-room-directories) | Bridges cannot list rooms under their own network. Choosing one in `/publicRooms` is accepted, but finds nothing on this server. |
 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | [Application Services: Device management](https://spec.matrix.org/v1.20/application-service-api/#device-management) | Works once the registration opts in; by default it does not. Devices can then be created, and deleted without extra authentication. ⚙️ `io.element.msc4190` in the bridge's registration |
 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | [Application Services: Cross-signing](https://spec.matrix.org/v1.20/application-service-api/#cross-signing) | A first upload needs no extra authentication. By default replacing keys does, until the registration opts in. ⚙️ `io.element.msc4190` in the bridge's registration |
 
