@@ -1,6 +1,6 @@
 use futures::StreamExt;
 use ruma::{
-	RoomId, UserId,
+	OwnedRoomId, RoomId, UserId,
 	api::client::sync::sync_events::v5::request::ListFilters,
 	directory::RoomTypeFilter,
 	events::{StateEventType, room::member::MembershipState, tag::TagName},
@@ -10,7 +10,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use tuwunel_core::{
 	is_equal_to, is_true,
 	utils::{
-		BoolExt, FutureBoolExt, IterStream, ReadyExt,
+		BoolExt, FutureBoolExt, IterStream,
 		future::{self, OptionFutureExt, ReadyBoolExt, ReadyEqExt},
 		option::OptionExt,
 	},
@@ -67,19 +67,18 @@ pub(super) async fn filter_room(
 			encrypted == is_encrypted
 		});
 
+	let is_child = async |space_id: &OwnedRoomId| {
+		services
+			.spaces
+			.is_space_child(space_id, room_id)
+			.await
+	};
+
 	let match_space_child = filter
 		.spaces
 		.is_empty()
 		.is_false()
-		.then_async(async || {
-			filter
-				.spaces
-				.iter()
-				.stream()
-				.flat_map(|room_id| services.spaces.get_space_children(room_id))
-				.ready_any(is_equal_to!(room_id))
-				.await
-		});
+		.then_async(async || filter.spaces.iter().stream().any(is_child).await);
 
 	let fetch_tags = !filter.tags.is_empty() || !filter.not_tags.is_empty();
 

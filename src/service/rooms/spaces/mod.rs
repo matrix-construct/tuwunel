@@ -26,7 +26,7 @@ use tuwunel_core::{
 	Err, Result, implement,
 	utils::{
 		future::{BoolExt, TryExtExt},
-		stream::{BroadbandExt, IterStream, ReadyExt, TryReadyExt},
+		stream::{BroadbandExt, IterStream, ReadyExt},
 	},
 };
 use tuwunel_database::Map;
@@ -127,17 +127,23 @@ fn without_stray_children(accessibility: Accessibility) -> Accessibility {
 	}
 }
 
-/// Simply returns the stripped m.space.child events of a room
+/// Tests whether a room is a child of a space.
+///
+/// The parent has to be a space, and its child event has to name a server to
+/// reach the room by. A failed read counts as no child.
 #[implement(Service)]
-pub fn get_space_children<'a>(
-	&'a self,
-	room_id: &'a RoomId,
-) -> impl Stream<Item = OwnedRoomId> + Send + 'a {
-	self.services
-		.state_accessor
-		.room_state_keys(room_id, &StateEventType::SpaceChild)
-		.ready_and_then(|state_key| OwnedRoomId::parse(state_key.as_str()).map_err(Into::into))
-		.ready_filter_map(Result::ok)
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn is_space_child(&self, space_id: &RoomId, room_id: &RoomId) -> bool {
+	let state = &self.services.state_accessor;
+	let is_linked = state
+		.room_state_get_content(space_id, &StateEventType::SpaceChild, room_id.as_str())
+		.map_ok_or(false, |content: SpaceChildEventContent| !content.via.is_empty());
+
+	is_linked.await
+		&& state
+			.get_room_type(space_id)
+			.map_ok_or(false, |room_type| room_type == RoomType::Space)
+			.await
 }
 
 /// Simply returns the stripped m.space.child events of a room
