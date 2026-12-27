@@ -5,6 +5,8 @@
 //! The cases cover legacy and timestamped rows, class selection, grace tiers,
 //! delay curves, deadlines, and saturation.
 
+mod streak;
+
 use std::{
 	io::{Error as IoError, ErrorKind::Interrupted},
 	net::{TcpListener, UdpSocket},
@@ -918,25 +920,26 @@ fn delay_secs_selects_the_tier() {
 #[test]
 fn fold_streak_tracks_anchor_and_oldest() {
 	let window_secs = 180;
+	let grace_secs = 15;
 
 	// A legacy one-byte row carries no instant; the anchor falls back to the
 	// bucket start.
 	let legacy = [u8::from(Classification::Transient)];
-	let first = fold_streak(window_secs, None, 10, &legacy);
+	let first = fold_streak(window_secs, grace_secs, None, 10, &legacy);
 
 	assert_eq!(first.anchor_secs, 10 * window_secs);
 	assert_eq!(first.oldest_bucket, 10);
 	assert_eq!(first.latest_bucket, 10);
 	assert!(matches!(first.class, Classification::Transient));
 
-	// A newer nine-byte row overrides the class and anchor, but the oldest
+	// A nine-byte row soon after overrides the class and anchor, but the oldest
 	// bucket sticks.
-	let secs: u64 = 1_700_000_000;
+	let secs: u64 = 12 * window_secs + 5;
 	let mut newer = [0_u8; 9];
 	newer[0] = u8::from(Classification::Permanent);
 	newer[1..].copy_from_slice(&secs.to_be_bytes());
 
-	let second = fold_streak(window_secs, Some(first), 12, &newer);
+	let second = fold_streak(window_secs, grace_secs, Some(first), 12, &newer);
 
 	assert_eq!(second.anchor_secs, secs);
 	assert_eq!(second.oldest_bucket, 10);
@@ -977,20 +980,20 @@ fn a_retry_deadline_rides_a_row_of_its_own() {
 	assert_eq!(retry_until_secs(&failure), None);
 
 	// Keyed past its deadline, a deadline row adds its deadline and nothing else.
-	let failed = fold_streak(180, None, 10, &failure);
-	let bounded = fold_streak(180, Some(failed), 20, &deadline);
+	let failed = fold_streak(180, 15, None, 10, &failure);
+	let bounded = fold_streak(180, 15, Some(failed), 20, &deadline);
 
 	assert_eq!(bounded.retry_until, Some(secs + 600));
-	assert_eq!((bounded.oldest_bucket, bounded.latest_bucket), (10, 10));
+	assert_eq!((bounded.oldest_bucket, bounded.latest_bucket), (secs / 180, secs / 180));
 	assert_eq!(bounded.anchor_secs, secs + 5);
 	assert!(matches!(bounded.class, Classification::Permanent));
 
 	// Folded first, it neither starts the failure streak nor anchors it.
-	let alone = fold_streak(180, None, 5, &deadline);
-	let after = fold_streak(180, Some(alone), 10, &failure);
+	let alone = fold_streak(180, 15, None, 5, &deadline);
+	let after = fold_streak(180, 15, Some(alone), 10, &failure);
 
 	assert_eq!((alone.oldest_bucket, alone.anchor_secs), (secs / 180, secs));
-	assert_eq!((after.oldest_bucket, after.latest_bucket), (10, 10));
+	assert_eq!((after.oldest_bucket, after.latest_bucket), (secs / 180, secs / 180));
 	assert_eq!(after.retry_until, Some(secs + 600));
 }
 

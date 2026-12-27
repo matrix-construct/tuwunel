@@ -1,8 +1,8 @@
 //! Retry-backoff calculations.
 //!
-//! The helpers determine whether a retry delay remains active and derive
-//! retry-streak caps from duration bounds. Delay calculations saturate at the
-//! configured maximum where applicable.
+//! The helpers determine whether a retry delay remains active and how much of it
+//! is left. Delay calculations saturate at the configured maximum where
+//! applicable.
 
 use std::time::Duration;
 
@@ -112,26 +112,6 @@ pub fn exponential_backoff_remaining_held(
 		.filter(|remaining| !remaining.is_zero());
 
 	curve.max(remaining_wait)
-}
-
-/// Derives a retry-streak cap from the whole-second ratio of `max` to `min`.
-///
-/// Let `r = max.as_secs() / min.as_secs().max(1)` using integer division. The
-/// result is `ceil(sqrt(r))`, clamped to the range `1..=u32::MAX`. Subsecond
-/// components and the division remainder are discarded.
-#[inline]
-#[must_use]
-pub fn exponential_backoff_streak_cap(min: Duration, max: Duration) -> u32 {
-	let min_secs = min.as_secs().max(1);
-	let ratio = max.as_secs().checked_div(min_secs).unwrap_or(0);
-	let floor = ratio.isqrt();
-	let ceil = if floor.saturating_mul(floor) < ratio {
-		floor.saturating_add(1)
-	} else {
-		floor
-	};
-
-	u32::try_from(ceil).unwrap_or(u32::MAX).max(1)
 }
 
 #[cfg(test)]
