@@ -4,13 +4,18 @@
 
 #![cfg(test)]
 
-use tuwunel_core::{Result, ruma::OwnedUserId};
+use serde_json::{Value, to_value};
+use tuwunel_core::{
+	Result,
+	ruma::{CanonicalJsonObject, EventId, OwnedUserId},
+};
 use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
 	creators::creators,
 	fixture::boot,
+	levels::levels,
 };
 
 mod client;
@@ -28,11 +33,17 @@ mod event;
 #[path = "client/get.rs"]
 mod get;
 
+#[path = "malformed_events/levels.rs"]
+mod levels;
+
 #[path = "client/put.rs"]
 mod put;
 
 #[path = "client/refused.rs"]
 mod refused;
+
+#[path = "client/state.rs"]
+mod state;
 
 const QUIET: &str = "logging.enable=false";
 const ALICE: (&str, &str) = ("alice", "malformed-events-alice-access-token-0000");
@@ -40,6 +51,13 @@ const ALICE: (&str, &str) = ("alice", "malformed-events-alice-access-token-0000"
 #[test]
 fn a_bad_list_of_creators_is_refused_only_where_it_counts() -> Result {
 	boot("malformed-creators", [QUIET], creators)
+}
+
+#[test]
+fn levels_written_as_strings_are_stored_as_integers() -> Result {
+	let default = r#"rooms.default_power_level_content_override={invite="25"}"#;
+
+	boot("malformed-levels", [QUIET, default], levels)
 }
 
 /// Registers a user of this server and returns its ID beside its client.
@@ -54,4 +72,11 @@ async fn signed_in<'a>(
 	let user_id = register(services, localpart, token).await?;
 
 	Ok((user_id, Client { services, base, token }))
+}
+
+#[tracing::instrument(level = "debug", skip(services))]
+async fn stored(services: &Services, event_id: &EventId) -> Result<Value> {
+	let event: CanonicalJsonObject = services.timeline.get_pdu_json(event_id).await?;
+
+	Ok(to_value(event)?)
 }

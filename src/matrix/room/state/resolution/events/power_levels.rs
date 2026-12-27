@@ -1,9 +1,12 @@
 //! Types to deserialize `m.room.power_levels` events.
 
+#[cfg(test)]
+mod tests;
+
 use std::ops::Deref;
 
 use ruma::{
-	Int, OwnedUserId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, Int, OwnedUserId, UserId,
 	events::{TimelineEventType, room::power_levels::UserPowerLevel},
 	int,
 	room_version_rules::AuthorizationRules,
@@ -13,7 +16,10 @@ use ruma::{
 		vec_deserialize_v1_powerlevel_values,
 	},
 };
-use serde::de::DeserializeOwned;
+use serde::de::{
+	DeserializeOwned, IntoDeserializer,
+	value::{Error as ValueError, StrDeserializer},
+};
 use serde_json::{Error, from_value as from_json_value};
 use tuwunel_core::{Result, err, is_equal_to, ref_at};
 
@@ -21,6 +27,8 @@ use crate::Event;
 
 /// The default value of the creator's power level.
 const DEFAULT_CREATOR_POWER_LEVEL: i32 = 100;
+
+const LEVEL_MAPS: [&str; 3] = ["events", "notifications", "users"];
 
 /// A helper type for an [`Event`] of type `m.room.power_levels`.
 #[derive(Clone, Debug)]
@@ -204,6 +212,46 @@ impl<E: Event> Deref for RoomPowerLevelsEvent<E> {
 
 	#[inline]
 	fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+/// Rewrites the `content` of an `m.room.power_levels` event so that each level
+/// written as a string is the integer it stands for.
+///
+/// The strings are read as the authorization rules before version 10 read them,
+/// so no level changes its value. A string they would not read stays as it is,
+/// for them to refuse, and so does every field that holds no level.
+#[must_use]
+pub fn integer_levels(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
+	for (field, value) in &mut content {
+		match value {
+			| CanonicalJsonValue::Object(levels) if LEVEL_MAPS.contains(&field.as_str()) =>
+				for level in levels.values_mut() {
+					set_integer(level);
+				},
+			| level if is_level(field) => set_integer(level),
+			| _ => {},
+		}
+	}
+
+	content
+}
+
+fn is_level(field: &str) -> bool {
+	RoomPowerLevelsIntField::ALL
+		.iter()
+		.any(|level| level.as_str() == field)
+}
+
+fn set_integer(level: &mut CanonicalJsonValue) {
+	if let Some(integer) = level.as_str().and_then(parse_level) {
+		*level = CanonicalJsonValue::Integer(integer);
+	}
+}
+
+fn parse_level(text: &str) -> Option<Int> {
+	let text: StrDeserializer<'_, ValueError> = text.into_deserializer();
+
+	deserialize_v1_powerlevel(text).ok()
 }
 
 /// Helper trait for `Option<RoomPowerLevelsEvent<E>>`.

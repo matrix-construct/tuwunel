@@ -19,7 +19,7 @@ use ruma::{
 	room::RoomType,
 	room_version_rules::{RoomIdFormatVersion, RoomVersionRules},
 };
-use serde_json::{Value as JsonValue, json, value::to_raw_value};
+use serde_json::{Value as JsonValue, json, to_value, value::to_raw_value};
 use tuwunel_core::{
 	Err, Result, debug_info, err, error, implement, info, is_less_than,
 	itertools::Itertools,
@@ -28,7 +28,10 @@ use tuwunel_core::{
 		stream::{IterStream, TryIgnore, WidebandExt},
 	},
 };
-use tuwunel_matrix::{Event, StateKey, pdu::PduBuilder, room_version};
+use tuwunel_matrix::{
+	Event, StateKey, pdu::PduBuilder,
+	room::state::resolution::events::power_levels::integer_levels, room_version,
+};
 use tuwunel_service::{Services, rooms::timeline::RoomMutexGuard};
 
 use crate::Ruma;
@@ -542,7 +545,12 @@ async fn rebuild_state_event<Pdu: Event>(&self, event: &Pdu) -> Result<PduBuilde
 				.authorization
 				.explicitly_privilege_room_creators;
 
-			let content = match event.get_content_as_value() {
+			let content = event
+				.get_content()
+				.map_err(|e| err!(Request(BadJson("Power levels cannot be copied: {e}"))))?;
+
+			// Only this step reads levels written as strings, which version 10 refuses.
+			let content = match to_value(integer_levels(content))? {
 				| content if new_privileges_creators => self.strip_creators(content),
 				| content if old_privileges_creators =>
 					self.promote_old_creators(content).await?,

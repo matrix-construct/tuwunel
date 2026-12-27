@@ -9,7 +9,11 @@ use std::cmp;
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
-	UserId, events::TimelineEventType, room_version_rules::RoomIdFormatVersion, uint,
+	UserId,
+	events::TimelineEventType,
+	room_version_rules::{RoomIdFormatVersion, RoomVersionRules},
+	serde::Raw,
+	uint,
 };
 use serde_json::{from_str, value::to_raw_value};
 use tuwunel_core::{
@@ -22,10 +26,10 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{
-		EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_nesting,
+		Content, EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_nesting,
 		check_local_size,
 	},
-	room::state::resolution::auth_check,
+	room::state::resolution::{auth_check, events::power_levels::integer_levels},
 	room_version::{self, CreateContent},
 };
 
@@ -36,8 +40,8 @@ use super::RoomMutexGuard;
 /// Up to twenty current forward extremities become predecessors; a failed read
 /// of one returns its error, and a non-create event is rejected when no
 /// predecessor is available. The event is authorization-checked and formatted
-/// under the room version, including the version-specific room-ID rules, but
-/// is not persisted here.
+/// under the room version, including the version-specific room-ID rules and
+/// content forms, but is not persisted here.
 #[implement(super::Service)]
 // cross-crate codegen firewall, query-depth firewall
 #[boxed]
@@ -84,6 +88,8 @@ pub async fn create_hash_and_sign_event<'a>(
 		.and_then(|room_version| {
 			Ok((room_version.clone(), room_version::rules(&room_version)?))
 		})?;
+
+	let content = versioned(content, &event_type, &version_rules)?;
 
 	let auth_events = self
 		.services
@@ -201,6 +207,29 @@ pub async fn create_hash_and_sign_event<'a>(
 	check_fields(&pdu_json, &version_rules.event_format)?;
 
 	Ok((pdu, pdu_json))
+}
+
+/// Puts the content of a local event in the form its room's version calls for.
+///
+/// Before version 10 the rules read a power level written as text, which no
+/// server may send, so it becomes the integer it stands for. Content that is
+/// not canonical JSON stays as it is, for the event's own check to refuse.
+fn versioned(
+	content: Content,
+	event_type: &TimelineEventType,
+	rules: &RoomVersionRules,
+) -> Result<Content> {
+	let rewrite = match event_type {
+		| TimelineEventType::RoomPowerLevels if !rules.authorization.integer_power_levels =>
+			integer_levels,
+		| _ => return Ok(content),
+	};
+
+	let Ok(object) = content.deserialize() else {
+		return Ok(content);
+	};
+
+	Raw::new(&rewrite(object)).map_err(Into::into)
 }
 
 #[implement(super::Service)]
