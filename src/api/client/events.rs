@@ -16,7 +16,7 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{Event, PduCount};
-use tuwunel_service::{Services, rooms::timeline::PdusIterItem};
+use tuwunel_service::{Services, rooms::timeline::PdusIterItem, sync::RoomWakes};
 
 use super::visibility_filter;
 use crate::{RumaInline, utils::sync_deadline};
@@ -88,7 +88,12 @@ pub(crate) async fn events_route(
 	loop {
 		let watchers = services
 			.sync
-			.watch(sender_user, body.sender_device.as_deref(), once(room_id).stream())
+			.watch(
+				sender_user,
+				body.sender_device.as_deref(),
+				once(room_id).stream(),
+				RoomWakes::All,
+			)
 			.await;
 
 		let next_batch = services.globals.wait_pending().await?;

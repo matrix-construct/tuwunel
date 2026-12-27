@@ -106,7 +106,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	each_list_applies(&scene).await?;
 	a_hidden_receipt_loads_no_member(&scene).await?;
 	hidden_events_end_no_wait(&scene).await?;
-	a_hidden_receipt_still_clears_the_count(services, &scene).await
+	a_hidden_receipt_still_clears_the_count(services, &scene).await?;
+	typing_still_brings_presence(&scene).await
 }
 
 /// Typing and receipts, private ones among them, pass by type, room and user.
@@ -255,6 +256,41 @@ fn holds_only(response: &Value, room: &RoomId, message: &EventId) -> Result {
 
 	assert_eq!(joined["timeline"]["events"][0]["event_id"], message.as_str(), "{response}");
 	assert_eq!(hidden.as_array().map_or(0, Vec::len), 0, "{response}");
+
+	Ok(())
+}
+
+/// A client that wants presence is woken by the typing it hides.
+///
+/// Presence wakes no sync itself; it goes out with the next one that wakes.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn typing_still_brings_presence(scene: &Scene<'_>) -> Result {
+	let Scene { alice, bob, carol, room, .. } = scene;
+
+	let bob_id = &scene.bob_id;
+	let since = &alice.position().await?;
+	let hidden = json!({ "room": { "ephemeral": { "types": [] } } });
+	let status = json!({ "presence": "online", "status_msg": "typing soon" });
+
+	let activity = async {
+		sleep(SETTLE).await;
+		bob.put(&format!("presence/{bob_id}/status"), &status)
+			.await?;
+
+		carol.types(room, &scene.carol_id).await
+	};
+
+	let waiting = alice.sync_since(since, &hidden, "20000");
+	let started = Instant::now();
+	let (response, typed) = join(waiting, activity).await;
+	let response = response?;
+
+	typed?;
+	assert!(started.elapsed() < WOKEN, "typing did not wake a sync that wants presence");
+
+	let sender = &response["presence"]["events"][0]["sender"];
+
+	assert_eq!(sender, bob_id.as_str(), "{response}");
 
 	Ok(())
 }

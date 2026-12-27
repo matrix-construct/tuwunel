@@ -27,6 +27,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Cbor, Deserialized, Map, serialize_val};
 
+pub use self::watch::RoomWakes;
 use crate::rooms::short::ShortStateHash;
 
 pub struct Service {

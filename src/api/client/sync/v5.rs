@@ -44,7 +44,7 @@ use tuwunel_service::{
 	Services,
 	presence::Ping,
 	rooms::state_cache::StrippedRoomState,
-	sync::{Connection, ConnectionKey, ConnectionVal, into_connection_key},
+	sync::{Connection, ConnectionKey, ConnectionVal, RoomWakes, into_connection_key},
 };
 
 use self::{
@@ -238,7 +238,12 @@ pub(crate) async fn sync_events_v5_route(
 		let window;
 		let watchers = services
 			.sync
-			.watch(sender_user, sender_device, services.state_cache.rooms_joined(sender_user))
+			.watch(
+				sender_user,
+				sender_device,
+				services.state_cache.rooms_joined(sender_user),
+				RoomWakes::All,
+			)
 			.await;
 
 		conn.next_batch = services.globals.wait_pending().await?;

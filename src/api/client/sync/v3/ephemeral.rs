@@ -20,6 +20,15 @@ use super::Params;
 
 type Event = Raw<AnySyncEphemeralRoomEvent>;
 
+/// Returns whether any ephemeral event of any room can pass the filter.
+///
+/// It tells before anything is read whether a sync has to wake for them.
+pub(super) fn shows_any(filter: &RoomEventFilter) -> bool {
+	[TypingEventContent::TYPE, ReceiptEventContent::TYPE]
+		.into_iter()
+		.any(|kind| can_admit(filter, kind))
+}
+
 /// Gathers the public receipts the client is due, each with its reader.
 ///
 /// The readers are loaded as members later, so a receipt the filter hides is

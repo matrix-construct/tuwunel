@@ -5,6 +5,20 @@ use ruma::{DeviceId, RoomId, UserId};
 use tuwunel_core::{implement, trace};
 use tuwunel_database::{Interfix, Separator, serialize_key};
 
+/// Which changes in its rooms wake a watch.
+///
+/// Presence has no watcher and goes out with other wakes, among them those for
+/// typing and receipts. A caller may do without these only when it sends
+/// neither presence nor ephemeral events.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoomWakes {
+	/// Every change a sync can carry.
+	All,
+
+	/// Every change but typing and receipts.
+	NoEphemeral,
+}
+
 /// Register all sync watchers for the given user, device, and rooms eagerly,
 /// then return a future that resolves when any watcher fires.
 ///
@@ -15,6 +29,8 @@ use tuwunel_database::{Interfix, Separator, serialize_key};
 /// the gap.
 ///
 /// Two-phase by design: outer await registers, inner future awaits a hit.
+///
+/// `wakes` picks the changes in the rooms that end the wait.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, rooms), level = "debug")]
 #[expect(clippy::async_yields_async)]
@@ -23,6 +39,7 @@ pub async fn watch<'a, Rooms>(
 	user_id: &'a UserId,
 	device_id: Option<&'a DeviceId>,
 	rooms: Rooms,
+	wakes: RoomWakes,
 ) -> impl Future<Output = ()> + Send + 'a
 where
 	Rooms: Stream<Item = &'a RoomId> + Send + 'a,
@@ -140,12 +157,14 @@ where
 		);
 
 		// Also signalled by `wake_room`, for typing, which writes no row.
-		futures.push(
-			self.db
-				.readreceiptid_readreceipt
-				.watch_prefix((room_id, Interfix))
-				.boxed(),
-		);
+		if wakes == RoomWakes::All {
+			futures.push(
+				self.db
+					.readreceiptid_readreceipt
+					.watch_prefix((room_id, Interfix))
+					.boxed(),
+			);
+		}
 	}
 
 	// Server shutdown
@@ -162,12 +181,13 @@ where
 	}
 }
 
-/// Wakes every watch that covers this room.
+/// Wakes every watch that covers this room's ephemeral events.
 ///
-/// It serves a change that writes no row, such as typing. Every watch registers
-/// the receipt prefix of each of its rooms, so this signals that prefix. The
-/// caller first drops the lock on what it changed and retires the change's
-/// count, so that a woken sync reads the change rather than past it.
+/// It serves typing, which writes no row, by signalling the room's receipt
+/// prefix. A watch may leave that prefix out, so a change of any other kind
+/// must not rely on this. The caller first drops the lock on what it changed
+/// and retires the change's count, so that a woken sync reads the change rather
+/// than past it.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "trace")]
 pub fn wake_room(&self, room_id: &RoomId) {

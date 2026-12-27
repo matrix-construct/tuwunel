@@ -36,7 +36,7 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::event::Matches;
-use tuwunel_service::{Services, presence::Ping, users::InviteFilter};
+use tuwunel_service::{Services, presence::Ping, sync::RoomWakes, users::InviteFilter};
 
 use super::{
 	super::{
@@ -44,6 +44,7 @@ use super::{
 	},
 	Params, StateAfter,
 	account_data::collect_global as collect_global_account_data,
+	ephemeral::shows_any as shows_ephemeral,
 	joined::load_room as load_joined_room,
 	left::collect_rooms as collect_left_rooms,
 	log_future_since,
@@ -173,6 +174,13 @@ pub(crate) async fn sync_events_route(
 			.await;
 	}
 
+	// Presence goes out with these wakes, having none of its own.
+	let wakes =
+		match shows_ephemeral(&filter.room.ephemeral) || shows_presence(&services, &filter) {
+			| true => RoomWakes::All,
+			| false => RoomWakes::NoEphemeral,
+		};
+
 	loop {
 		let watch_rooms = services
 			.state_cache
@@ -181,7 +189,7 @@ pub(crate) async fn sync_events_route(
 
 		let watchers = services
 			.sync
-			.watch(sender_user, sender_device, watch_rooms)
+			.watch(sender_user, sender_device, watch_rooms, wakes)
 			.await;
 
 		let next_batch = services.globals.wait_pending().await?;

@@ -11,9 +11,11 @@ use tuwunel_core::{
 	config::Figment,
 	utils::{IterStream, time::now_millis},
 };
+use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
 use crate::{
 	Services,
+	sync::RoomWakes,
 	test_utils::{Wakes, fixture, poll_once},
 };
 
@@ -98,6 +100,44 @@ async fn typing_elsewhere_never_wakes_the_sync() -> Result {
 	Ok(())
 }
 
+/// A watch without ephemeral events sleeps through typing and receipts.
+///
+/// A new event in the room still wakes it.
+#[tokio::test]
+async fn a_watch_without_ephemeral_events_ignores_them() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = watched_room(services).await?;
+	let deadline = now_millis().saturating_add(TYPING_FOR);
+	let receipt = services.db.get("readreceiptid_readreceipt")?;
+	let pdus = services.db.get("pduid_pdu")?;
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let count = PduCount::Normal(1);
+	let event: RawPduId = PduId { shortroomid, count }.into();
+
+	for (wakes, woken_by_them) in [(RoomWakes::All, true), (RoomWakes::NoEphemeral, false)] {
+		let watcher = watch_with(services, room, wakes).await;
+
+		start_typing(services, room, deadline).await?;
+		assert_eq!(woken(watcher), woken_by_them, "typing, {wakes:?}");
+
+		let watcher = watch_with(services, room, wakes).await;
+
+		receipt.put_raw((room, 1_u64, typist()), b"{}");
+		assert_eq!(woken(watcher), woken_by_them, "a receipt, {wakes:?}");
+
+		let watcher = watch_with(services, room, wakes).await;
+
+		pdus.insert(&event, b"{}");
+		assert!(woken(watcher), "an event, {wakes:?}");
+	}
+
+	Ok(())
+}
+
 /// Returns a room a watch can register on.
 ///
 /// `watch` skips a room with no short ID.
@@ -116,9 +156,17 @@ async fn watch_room<'a>(
 	services: &'a Services,
 	room: &'a RoomId,
 ) -> impl Future<Output = ()> + Send + 'a {
+	watch_with(services, room, RoomWakes::All).await
+}
+
+async fn watch_with<'a>(
+	services: &'a Services,
+	room: &'a RoomId,
+	wakes: RoomWakes,
+) -> impl Future<Output = ()> + Send + 'a {
 	services
 		.sync
-		.watch(user_id!("@alice:localhost"), None, once(room).stream())
+		.watch(user_id!("@alice:localhost"), None, once(room).stream(), wakes)
 		.await
 }
 
