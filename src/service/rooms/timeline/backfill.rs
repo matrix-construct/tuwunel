@@ -944,7 +944,8 @@ async fn unplaced_target(&self, pdu: &PduEvent) -> Result<Option<OwnedEventId>> 
 	Ok(placed.is_none().then_some(target))
 }
 
-/// Builds the write that places a backfilled event and its search rows.
+/// Builds the write that places a backfilled event, its search rows and its
+/// sticky entry.
 ///
 /// A crash cannot leave an accepted backfilled event with only part of its
 /// search index, and backfill stages no record for a run to finish later.
@@ -966,6 +967,8 @@ pub(super) fn backfill_txn(
 	let key = (pdu.room_id(), u64::from(pdu.origin_server_ts), count_key);
 
 	txn.put_raw(&self.db.roomid_tscount_pducount, key, pdu_id.count());
+
+	self.services.sticky.stage(&mut txn, pdu_id, pdu);
 
 	if let Some(text) = stored_indexed_text(json) {
 		self.services

@@ -23,12 +23,14 @@ use tuwunel_service::{
 };
 
 use super::{
-	SyncInfo, Window, WindowRoom, joined, joined_since,
+	SyncInfo, Window, WindowRoom,
+	extensions::selected_sticky_rooms,
+	joined, joined_since,
 	rooms::{
 		Delivery, Failure as RoomFailure,
 		Failure::{Payload as PayloadFailure, Timeline as TimelineFailure},
-		RoomDetails, StateRead, StickyEvents, handle_room, membership_allows_required_state,
-		merged_room_details, room_config,
+		RoomParams, StateRead, StickyEvents, gained_older_sticky, handle_room,
+		membership_allows_required_state, merged_room_details, room_config,
 	},
 };
 use crate::is_empty_account_data_event;
@@ -144,15 +146,16 @@ pub(super) async fn collect(
 ) -> Results {
 	let ignored = OnceCell::new();
 	let empty_room = Room::default();
+	let sticky_rooms = selected_sticky_rooms(conn, window);
 	let ranges = window
 		.iter()
 		.stream()
 		.broad_filter_map(async |(room_id, window_room)| {
 			let room = conn.rooms.get(room_id).unwrap_or(&empty_room);
 
-			let room_details = merged_room_details(conn, &window_room.lists, room_id);
+			let owes_sticky = sticky_rooms.contains::<RoomId>(room_id);
 
-			match collect_room(sync_info, conn, window_room, room, room_details, &ignored).await {
+			match collect_room(sync_info, conn, window_room, room, owes_sticky, &ignored).await {
 				| Ok(range) => Some((room_id.clone(), range)),
 				| Err(Failure { domain, error }) => {
 					error!(
@@ -178,17 +181,28 @@ async fn collect_room(
 	conn: &Connection,
 	window_room: &WindowRoom,
 	room: &Room,
-	room_details: RoomDetails,
+	owes_sticky: bool,
 	ignored: &IgnoredUsers,
 ) -> Result<CompleteRange, Failure> {
 	let room_id = &window_room.room_id;
+	let room_details = merged_room_details(conn, &window_room.lists, room_id);
 	let (config_hash, required_state) = room_config(&room_details);
 	let config_changed = room.config_hash != config_hash;
-	let payload_is_fresh = window_room.payload_is_fresh(room.roomsince) || config_changed;
+	let payload_is_fresh = window_room.payload_is_fresh(room.roomsince)
+		|| config_changed
+		|| (owes_sticky && gained_older_sticky(sync_info, conn, room_id, room.roomsince).await);
 
 	let delivery = payload_is_fresh
 		.then_async(|| {
-			handle_room(sync_info, conn, window_room, room, config_changed, room_details)
+			handle_room(RoomParams {
+				sync_info,
+				conn,
+				window_room,
+				room,
+				config_changed,
+				room_details,
+				owes_sticky,
+			})
 		})
 		.map(Option::transpose)
 		.map_err(Failure::from);

@@ -56,6 +56,7 @@ use crate::{
 };
 
 mod at_write;
+mod backfill;
 mod frontier;
 mod local_state;
 mod member;
@@ -935,22 +936,6 @@ async fn a_purge_stages_its_deindex_and_records_in_the_row_delete() -> Result {
 		keys.contains(&key("roomeffectpdu_obligation", &encode(&id, tag::SEARCH))),
 		"with its search record's delete"
 	);
-
-	Ok(())
-}
-
-#[tokio::test]
-async fn a_backfill_stages_its_words_in_the_prepend() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let id = pdu_id(10);
-	let (pdu, json) = batched(event_id!("$backfilled:localhost"))?;
-	let txn = services.timeline.backfill_txn(&id, &pdu, &json);
-
-	assert_words_beside_row(&staged(&txn), &id);
 
 	Ok(())
 }

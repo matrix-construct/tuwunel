@@ -12,6 +12,7 @@ use tuwunel_service::{Services, sync::UnreadState};
 use self::{
 	client::{Client, register},
 	fixture::boot,
+	forget::forget_delivered_snapshots,
 	required_state::expect_state,
 };
 
@@ -21,6 +22,9 @@ mod sliding_sync;
 
 #[path = "client/event.rs"]
 mod event;
+
+#[path = "sliding_sync/forget.rs"]
+mod forget;
 
 #[path = "client/put.rs"]
 mod put;
@@ -560,25 +564,6 @@ fn sync_request(state_key: &str) -> Value {
 			"timeline_limit": 1,
 		} },
 	})
-}
-
-/// Clear the snapshot each loaded connection's rooms were last delivered against.
-///
-/// A zero snapshot is what a connection stored before snapshots were recorded holds.
-async fn forget_delivered_snapshots(services: &Services) -> Result {
-	for key in services.sync.list_loaded_connections().await {
-		services
-			.sync
-			.get_loaded_connection(&key)
-			.await?
-			.lock()
-			.await
-			.rooms
-			.values_mut()
-			.for_each(|room| room.shortstatehash = 0);
-	}
-
-	Ok(())
 }
 
 /// Answers a retried position with what the lost response carried.

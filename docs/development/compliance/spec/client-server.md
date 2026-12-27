@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 318 | 48 | 16 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 318 | 48 | 16 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 321 | 45 | 16 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 321 | 45 | 16 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -284,8 +284,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [End-to-End Encryption: Sharing keys between devices](https://spec.matrix.org/v1.20/client-server-api/#sharing-keys-between-devices) |  |
 | 🟨&nbsp;● | 70/90 | [End-to-End Encryption: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-1) | Works, but `left` omits people once you leave a shared room or they are banned, and an initial sync also fills `changed`. |
 | ✅&nbsp;● | 100/100 | [Secrets: Storage](https://spec.matrix.org/v1.20/client-server-api/#storage) |  |
-| 🟨&nbsp;◐ | 70/90 | [Room History Visibility](https://spec.matrix.org/v1.20/client-server-api/#room-history-visibility) | Works for events received live. Older events fetched from other servers follow the room's current state, so new members can see too much. |
-| ✅&nbsp;● | 80/100 | [Room History Visibility: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-8) | Works, but history from other servers is judged by the current setting, and sticky events count only under an unstable field name. |
+| ✅&nbsp;● | 90/100 | [Room History Visibility](https://spec.matrix.org/v1.20/client-server-api/#room-history-visibility) | All four options work, but history fetched from other servers follows the room's current setting, not the one it was sent under. |
+| ✅&nbsp;● | 90/100 | [Room History Visibility: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-8) | Works, but history fetched from other servers is judged by the room's current settings, not those in force when it was sent. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications](https://spec.matrix.org/v1.20/client-server-api/#push-notifications) |  |
 | ✅&nbsp;◐ | 90/90 | [Push Notifications: Push Rules](https://spec.matrix.org/v1.20/client-server-api/#push-rules) | Works. `sender_notification_permission` knows only the `room` key, so a rule naming another key never matches. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications: Predefined Rules](https://spec.matrix.org/v1.20/client-server-api/#predefined-rules) |  |
@@ -353,10 +353,10 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Delayed Events](https://spec.matrix.org/v1.20/client-server-api/#delayed-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Delayed Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-38) |  |
 | ✅&nbsp;● | 80/80 | [Delayed Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-32) | Works, and outcomes are kept for about a week. Due events are sent without a rate limit, and kept ones have no limit per user. |
-| 🟨&nbsp;● | 30/100 | [Sticky Events](https://spec.matrix.org/v1.20/client-server-api/#sticky-events) | Delivery to joined users and servers works, but only under the unstable name `msc4354_sticky`. Events with `sticky` are treated as ordinary. |
+| ✅&nbsp;◐ | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/client-server-api/#sticky-events) | Works. Expiry counts from the sender's clock, not the time received. A requested duration over an hour is stored as an hour. |
 | ✅&nbsp;◐ | 90/100 | [Sticky Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-39) | Works. A duration over an hour is stored as an hour, and expiry counts from the sender's clock, not the time received. |
 | ✅&nbsp;◐ | 90/100 | [Sticky Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-33) | Works. Expiry counts from the sender's clock, not the time received. An event dated over 5 minutes ahead is not delivered as sticky. |
-| 🟨&nbsp;● | 40/100 | [Sticky Events: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-2) | The `/sync` section follows the rules but is named `msc4354_sticky`, so clients looking for `sticky` find nothing. |
+| ✅&nbsp;◐ | 90/100 | [Sticky Events: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-2) | Works in `/sync`. An event dated over 5 minutes ahead of this server's clock is left out of the `sticky` section. |
 | ✅&nbsp;◐ | 100/100 | [Real-Time Communication (MatrixRTC): Core framework](https://spec.matrix.org/v1.20/client-server-api/#core-framework) |  |
 
 ## Events

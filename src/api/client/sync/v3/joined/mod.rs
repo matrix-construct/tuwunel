@@ -32,6 +32,7 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, IterStream, ReadyExt, TryFutureExtExt, future::OptionFutureExt,
 		math::ruma_from_u64, option::OptionExt, result::MapExpect, stream::WidebandExt,
+		time::now_millis,
 	},
 	warn,
 };
@@ -187,7 +188,7 @@ pub(super) async fn load_room(
 		"if timeline events, last_timeline_count must be in the since window."
 	);
 
-	let include_state = timeline_changed || full_state || initial;
+	let read_sticky = owes_sticky(params, room_id, timeline_changed).await;
 	let RoomMetadata {
 		since_shortstatehash,
 		horizon_shortstatehash,
@@ -197,7 +198,7 @@ pub(super) async fn load_room(
 		joined_since_last_sync,
 		sticky_pdus,
 		now,
-	} = gather_room_metadata(params, room_id, &window, include_state)
+	} = gather_room_metadata(params, room_id, &window, read_sticky)
 		.boxed() // size firewall
 		.await?;
 
@@ -343,6 +344,24 @@ pub(super) async fn load_room(
 		finalize_joined_room(finalize).await;
 
 	Ok((joined_room, device_list_updates, left_encrypted_users))
+}
+
+/// Whether this round may owe the client a sticky event of the room (MSC4354).
+///
+/// One first received as older history leaves the timeline unchanged. No other
+/// quiet round reads the index, a round of full state included.
+#[tracing::instrument(level = "trace", skip_all)]
+async fn owes_sticky(
+	Params { services, since, next_batch, .. }: Params<'_>,
+	room_id: &RoomId,
+	timeline_changed: bool,
+) -> bool {
+	timeline_changed
+		|| since == 0
+		|| services
+			.sticky
+			.has_backfilled(room_id, since, next_batch, now_millis())
+			.await
 }
 
 /// Reads the state a legacy client would miss because its timeline filter hides

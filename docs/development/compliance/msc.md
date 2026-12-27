@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 318 | 56 | 440 | 316 | 1130 |
+| 319 | 55 | 440 | 316 | 1130 |
 
 37 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -47,7 +47,7 @@ default before the server does all that the row scores.
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 200 | 17 | 10 | 58 | 285 |
-| open | 81 | 25 | 342 | 181 | 629 |
+| open | 82 | 24 | 342 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
 ## Merged
@@ -74,7 +74,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4380 | ✅ ● | 100/100 | Invite blocking | Blocked invites are refused, and hidden from sync |
 | MSC4376 | ✅ ● | 100/100 | Remove /v1/send_join and /v1/send_leave | v1 send_join and v1 send_leave routes are not registered |
 | MSC4356 | ✅ ● | 100/100 | Recently used emoji | global account-data passthrough (2026-06-22 ruling); m.recent_emoji round-trips |
-| MSC4354 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Sticky Events | Works under the names clients use today; the final v1.20 names are ignored ⚙️ `sending.startup_netburst` |
+| MSC4354 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Sticky Events | Over 1h is sent as 1h. Events dated over 5 min ahead are not offered as sticky ⚙️ `sending.startup_netburst` |
 | MSC4341 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Support for RFC 8628 Device Authorization Grant | Device sign-in works; polling faster than the stated interval is not refused ⚙️ `authentication.access_token_ttl`, `authentication.refresh_token.reuse_grace` |
 | MSC4335 | 🟥 ● | 0/0 | M_USER_LIMIT_EXCEEDED error code | M_USER_LIMIT_EXCEEDED error code not used |
 | MSC4326 | ✅ ● | 100/100 | Device masquerading for appservices | Works. A bridge can act as any device one of its users already has. |
@@ -400,7 +400,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4484 | 🟥 ● | 0/0 | Server Administration OAuth Scope | Admin OAuth scope absent; client scope-request and step-up UX excluded |
 | MSC4483 | ✅ ● | 100/100 | Encrypted Account Data | Account-data passthrough; ADK secret and encrypted envelopes stored opaque |
 | MSC4482 | ✅ ● | 100/100 | Ability to bookmark messages | Account-data passthrough; m.bookmarks_room stored, served, synced opaque |
-| MSC4480 | 🟨 ● | 70/80 | MSC4480 Sliding Sync Extension: Sticky Events | Extension scoped, deduped, lazy-loaded; limit not applied, no mid-conn backlog |
+| MSC4480 | ✅ ● | 80/90 | MSC4480 Sliding Sync Extension: Sticky Events | `limit` is ignored. Enabling it later on a connection omits earlier events. |
 | MSC4476 | ✅ ● | 100/100 | Image pack rooms | Account-data passthrough; m.image_pack.rooms stored, served, synced opaque |
 | MSC4473 | 🟥 ● | 0/0 | Proxied room alias resolution | No federation v2 query/directory; no signing/proxy logic. |
 | MSC4472 | 🟥 ● | 0/0 | Deprecated room version kind | No `deprecated` stability kind in room_versions capability. |

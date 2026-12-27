@@ -11,7 +11,8 @@
 //! member and MSC4143's `rtc.member`), delayed sends fired by action and by
 //! timer, ignored senders, lazy members, expiry and redaction, an erased
 //! sender, a sticky thread root's bundle, a forbidden server's sender, a
-//! withheld event weighed again, and the names Matrix 1.20 released.
+//! withheld event weighed again, the names Matrix 1.20 released, and an
+//! event first received as older history.
 
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use tuwunel_matrix::{event::Sticky, pdu::PduBuilder};
 use tuwunel_service::Services;
 
 use self::{
+	backfilled::older_history_reaches_the_section,
 	client::{Client, accepted, field, poll_until, register},
 	federation::send,
 	fixture::boot,
@@ -68,6 +70,9 @@ mod sign_pdu;
 #[path = "fixture/timeline.rs"]
 mod timeline;
 
+#[path = "sliding_sync/forget.rs"]
+mod forget;
+
 #[path = "client/get.rs"]
 mod get;
 
@@ -89,6 +94,9 @@ mod require;
 
 #[path = "client/sync.rs"]
 mod sync;
+
+#[path = "sticky_events/backfilled.rs"]
+mod backfilled;
 
 #[path = "sticky_events/released.rs"]
 mod released;
@@ -223,6 +231,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	forbidden_server_leaves_the_section(services, &alice, &bob, &room).await?;
 	released_name_alone_is_sticky(services, base, &alice, &room).await?;
 	released_parameter_is_accepted(services, &alice, &room).await?;
+	older_history_reaches_the_section(services, base, &alice, &alice_id).await?;
 
 	let withheld = Withheld {
 		services,

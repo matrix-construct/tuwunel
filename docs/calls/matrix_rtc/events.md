@@ -65,13 +65,14 @@ rather than in room state.
 
 For up to an hour after each event is sent, Tuwunel makes it available to
 clients catching up after a gap and to members who join the room later,
-through both `/sync` and sliding sync. It also sends unexpired sticky
-events from local users to servers as they join the room. A client may ask
-for at most an hour, and Tuwunel shortens a longer request to an hour.
+through both `/sync` and sliding sync. When another server joins the room,
+Tuwunel also sends it the unexpired sticky events of your own users. A client
+may ask for at most an hour, and Tuwunel shortens a longer request to an hour.
 
-Tuwunel counts the hour from the time written in the event. An event dated
-more than five minutes ahead of Tuwunel's clock is not sticky at all, so
-keep your server's clock accurate, for example with NTP.
+Tuwunel counts the sticky time from the timestamp in the event. Keep your
+server's clock accurate, for example with NTP. Clients catching up and members
+who join later are not offered an event dated more than five minutes ahead of
+Tuwunel's clock.
 
-Clients renew their membership while a call runs, and the delayed leave
-described above ends it when a client disappears.
+Clients renew their call membership while a call runs. If a client
+disappears, its [delayed event](#delayed-events) ends the membership.

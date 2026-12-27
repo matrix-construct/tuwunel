@@ -123,6 +123,21 @@ struct StateSelection<'a> {
 	unread: &'a [u64],
 }
 
+pub(super) struct RoomParams<'a> {
+	pub(super) sync_info: SyncInfo<'a>,
+	pub(super) conn: &'a Connection,
+	pub(super) window_room: &'a WindowRoom,
+	pub(super) room: &'a Room,
+
+	/// Whether the client's settings for the room changed since its last delivery.
+	pub(super) config_changed: bool,
+
+	pub(super) room_details: RoomDetails,
+
+	/// Whether the sticky events extension selects the room (MSC4480).
+	pub(super) owes_sticky: bool,
+}
+
 struct RequiredStateParams<'a> {
 	sync_info: SyncInfo<'a>,
 	room_id: &'a RoomId,
@@ -160,12 +175,15 @@ struct Candidate {
 	fields(room_id, roomsince)
 )]
 pub(super) async fn handle_room(
-	sync_info: SyncInfo<'_>,
-	conn: &Connection,
-	window_room: &WindowRoom,
-	room: &Room,
-	config_changed: bool,
-	room_details: RoomDetails,
+	RoomParams {
+		sync_info,
+		conn,
+		window_room,
+		room,
+		config_changed,
+		room_details,
+		owes_sticky,
+	}: RoomParams<'_>,
 ) -> Result<Delivery, Failure> {
 	let SyncInfo {
 		services,
@@ -209,7 +227,10 @@ pub(super) async fn handle_room(
 
 	// MSC4480: one instant decides both which events are sticky and their TTL.
 	let now = now_millis();
-	let sticky_pdus = sticky_candidates(sync_info, conn, window_room, roomsince, now);
+	let sticky_pdus = owes_sticky
+		.then_async(|| sticky_candidates(sync_info, conn, room_id, roomsince, now))
+		.map(Option::unwrap_or_default);
+
 	let (encrypted, timeline, sticky_pdus) = join3(encrypted, timeline, sticky_pdus).await;
 
 	// A failed load must fail the room, else roomsince advances past unsent events.
@@ -252,8 +273,9 @@ pub(super) async fn handle_room(
 		unread: &room.unread_state,
 	};
 
+	// MSC4480: a sticky event alone brings no more than its sender's membership.
 	let required_state = allowed
-		.and_is(state.changed || state.previous.is_some())
+		.and_is(state.changed || state.previous.is_some() || !sticky_pdus.is_empty())
 		.then_some(required_state)
 		.unwrap_or_default();
 
@@ -340,9 +362,26 @@ pub(super) async fn handle_room(
 	Ok((payload, state_read, sticky))
 }
 
-/// MSC4480: the room's unexpired sticky events this response owes, before its
-/// timeline is known; none unless the extension is enabled and the user is
-/// joined.
+/// MSC4480: whether the room gained a sticky event as older history since
+/// `roomsince`.
+///
+/// Such an event advances none of the counts a room's payload goes by, and the
+/// cursor passes it once this response is complete.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn gained_older_sticky(
+	SyncInfo { services, .. }: SyncInfo<'_>,
+	conn: &Connection,
+	room_id: &RoomId,
+	roomsince: u64,
+) -> bool {
+	services
+		.sticky
+		.has_backfilled(room_id, roomsince, conn.next_batch, now_millis())
+		.await
+}
+
+/// MSC4480: the unexpired sticky events to send for a selected room, before its
+/// timeline is known.
 ///
 /// A join since `roomsince` owes every unexpired one, as a room new to the
 /// connection is owed.
@@ -350,21 +389,10 @@ pub(super) async fn handle_room(
 async fn sticky_candidates(
 	sync_info @ SyncInfo { services, sender_user, .. }: SyncInfo<'_>,
 	conn: &Connection,
-	WindowRoom { membership, room_id, .. }: &WindowRoom,
+	room_id: &RoomId,
 	roomsince: u64,
 	now: u64,
 ) -> Vec<(PduCount, PduEvent)> {
-	let owed = conn
-		.extensions
-		.sticky_events
-		.enabled
-		.unwrap_or(false)
-		&& matches!(membership, Some(MembershipState::Join));
-
-	if !owed {
-		return Vec::new();
-	}
-
 	let joined = roomsince > 0 && joined_since(services, room_id, sender_user, roomsince).await;
 	let since = if joined { 0 } else { roomsince };
 	let requester = sync_info.requester();

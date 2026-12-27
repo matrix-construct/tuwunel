@@ -32,7 +32,7 @@ use self::{
 	sticky_events::collect_ranges as collect_sticky_event_ranges,
 };
 pub(super) use self::{
-	sticky_events::check as check_sticky_events,
+	sticky_events::{check as check_sticky_events, selected_rooms as selected_sticky_rooms},
 	to_device::{
 		acknowledge as acknowledge_to_device, check as check_to_device,
 		pending as to_device_pending,
@@ -167,7 +167,7 @@ pub(super) fn apply_ranges(
 		.enabled
 		.unwrap_or(false)
 	{
-		extensions.response.sticky_events = collect_sticky_event_ranges(conn, window, ranges);
+		extensions.response.sticky_events = collect_sticky_event_ranges(window, ranges);
 	}
 }
 

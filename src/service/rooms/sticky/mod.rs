@@ -1,21 +1,33 @@
 //! MSC4354 sticky events: an index of the events still sticky in each room.
 //!
 //! Each accepted sticky event gets one row, keyed by its timeline position and
-//! valued with the instant it expires. Readers take the value as a prefilter
+//! valued with the instant it expires. An event first received as older history
+//! has a position before every appended one, the negated count it was stored
+//! under, and is found by that count. Readers take the value as a prefilter
 //! and re-check the event itself, so a row outliving its event is harmless,
 //! and an hourly sweep deletes expired rows blind. Sticky events withheld by
 //! a soft failure are weighed again as room state changes (`withheld`).
 
+#[cfg(test)]
+mod tests;
 mod withheld;
 
 use std::{
 	collections::BTreeSet,
 	iter::once,
-	sync::{Arc, Mutex as StdMutex},
+	pin::pin,
+	sync::{
+		Arc, Mutex as StdMutex, OnceLock,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use async_trait::async_trait;
-use futures::{Stream, StreamExt, TryStreamExt};
+use futures::{
+	Stream, StreamExt, TryStreamExt,
+	future::Either::{Left, Right},
+	stream::empty,
+};
 use loole::{Receiver, Sender, unbounded};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, ServerName};
 use tuwunel_core::{
@@ -39,12 +51,21 @@ use crate::{rooms::short::ShortRoomId, service::make_name};
 
 /// Indexes the sticky events of every room by timeline position.
 ///
-/// Each row maps an appended event's position to its expiry, staged in the
-/// append's transaction and swept once it lapses. The service also weighs
+/// Each row maps an event's position to its expiry, staged in the transaction
+/// that stores the event and swept once it lapses. The service also weighs
 /// again the sticky events only a room's current state refused.
 pub struct Service {
 	db: Data,
 	services: Arc<crate::services::OnceServices>,
+
+	/// Highest count under which this process stored a sticky event as older
+	/// history.
+	backfilled: AtomicU64,
+
+	/// Highest such count the index held at startup, absent until it is read.
+	///
+	/// While it is absent every reader scans, so no row is passed over.
+	backfilled_before: OnceLock<u64>,
 
 	/// Rooms whose installed state changed, for the withheld-event worker.
 	queue: (Sender<OwnedRoomId>, Receiver<OwnedRoomId>),
@@ -52,6 +73,15 @@ pub struct Service {
 	/// Withheld events the worker is weighing now, which it promotes only
 	/// while they are still sticky.
 	reevaluating: StdMutex<BTreeSet<OwnedEventId>>,
+}
+
+/// Timeline positions a scan of the index covers.
+///
+/// Both ends are included, as a position before every backfilled one has no
+/// count to name it.
+struct Range {
+	first: PduCount,
+	last: PduCount,
 }
 
 struct Data {
@@ -68,12 +98,16 @@ impl crate::Service for Service {
 				roomid_softfailedsticky: args.db["roomid_softfailedsticky"].clone(),
 			},
 			services: args.services.clone(),
+			backfilled: AtomicU64::default(),
+			backfilled_before: OnceLock::new(),
 			queue: unbounded(),
 			reevaluating: BTreeSet::new().into(),
 		}))
 	}
 
 	async fn worker(self: Arc<Self>) -> Result {
+		self.read_backfilled().await;
+
 		if self.services.db.is_read_only() {
 			return Ok(()); // Weighing an event again writes its outcome.
 		}
@@ -94,15 +128,47 @@ impl crate::Service for Service {
 	fn name(&self) -> &str { make_name(module_path!()) }
 }
 
-/// Stages the index row of an event being appended, when it is sticky now.
+/// Reads the highest count the index holds of an event stored as older history.
+///
+/// A failed read leaves it absent, so readers go on scanning every time.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn read_backfilled(&self) {
+	let highest = self
+		.db
+		.pduid_stickyuntil
+		.raw_keys()
+		.ready_try_fold(0, |highest: u64, key| Ok(highest.max(backfilled_count(key))))
+		.await
+		.inspect_err(|error| warn!(%error, "Unreadable sticky index"));
+
+	if let Ok(highest) = highest {
+		self.backfilled_before.set(highest).ok();
+	}
+}
+
+/// The count an event was stored under as older history.
+///
+/// Any other key gives zero, which no event is stored under, so a maximum
+/// passes over it.
+fn backfilled_count(key: &[u8]) -> u64 {
+	RawPduId::try_from_bytes(key).map_or(0, |pdu_id| match pdu_id.pdu_count() {
+		| PduCount::Backfilled(count) => count.unsigned_abs(),
+		| PduCount::Normal(_) => 0,
+	})
+}
+
+/// Stages the index row of an event being stored, when it is sticky now.
 ///
 /// The row joins the transaction that stores the event, so it exists before
 /// the event's count retires and every sync range covering that count finds
-/// it.
+/// it. The caller holds the count until that transaction is written.
 #[implement(Service)]
 pub(crate) fn stage(&self, txn: &mut Txn, pdu_id: &RawPduId, pdu: &PduEvent) {
 	if let Some(until) = pdu.sticky_until(now_millis()) {
 		txn.insert_raw(&self.db.pduid_stickyuntil, pdu_id, until.to_be_bytes());
+		self.backfilled
+			.fetch_max(backfilled_count(pdu_id.as_bytes()), Ordering::AcqRel);
 	}
 }
 
@@ -117,9 +183,11 @@ pub(crate) fn unindex(&self, txn: &mut Txn, pdu_id: &RawPduId) {
 	txn.del_raw(&self.db.pduid_stickyuntil, pdu_id);
 }
 
-/// Streams a room's events that are sticky at `now`, in timeline order, with
-/// counts after `since` and at or before `through`.
+/// Streams a room's events that are sticky at `now`, in timeline order, stored
+/// after `since` and at or before `through`.
 ///
+/// An event first received as older history was stored under the count its
+/// position negates, so it is new to a client whose `since` lies before that.
 /// Each row is re-checked against its event, so an expired, redacted or
 /// purged event is skipped. An unreadable row or event is logged and skipped.
 /// Counts compare signed, so an unbounded read passes `PduCount::max()`,
@@ -132,20 +200,93 @@ pub fn unexpired(
 	through: u64,
 	now: u64,
 ) -> impl Stream<Item = (PduCount, PduEvent)> + Send + '_ {
-	let prefix = shortroomid.to_be_bytes();
-	let through = PduCount::Normal(through);
-	let start: RawPduId = PduId {
-		shortroomid,
-		count: PduCount::Normal(since.saturating_add(1)),
+	let appended = Range {
+		first: PduCount::Normal(since.saturating_add(1)),
+		last: PduCount::Normal(through),
+	};
+
+	self.unexpired_backfilled(shortroomid, since, through, now)
+		.chain(self.unexpired_rows(shortroomid, appended, now))
+		.wide_filter_map(move |pdu_id| self.load_unexpired(pdu_id, now))
+}
+
+/// Whether a room gained an event sticky at `now` as older history after
+/// `since` and at or before `through`.
+///
+/// Such an event leaves the room's newest position unchanged. The index alone
+/// answers, so a redacted or purged event may still count.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn has_backfilled(&self, room_id: &RoomId, since: u64, through: u64, now: u64) -> bool {
+	if since >= through || !self.backfilled_after(since) {
+		return false;
 	}
-	.into();
+
+	let Some(shortroomid) = self.shortroomid(room_id).await else {
+		return false;
+	};
+
+	let rows = self.unexpired_backfilled(shortroomid, since, through, now);
+
+	pin!(rows).next().await.is_some()
+}
+
+/// Streams a room's rows of events stored as older history after `since` and at
+/// or before `through`.
+///
+/// Their counts are negated, so the newest one stored sorts first.
+#[implement(Service)]
+fn unexpired_backfilled(
+	&self,
+	shortroomid: ShortRoomId,
+	since: u64,
+	through: u64,
+	now: u64,
+) -> impl Stream<Item = RawPduId> + Send + '_ {
+	let negated = |count| PduCount::Backfilled(0_i64.saturating_sub_unsigned(count));
+	let backfilled = Range {
+		first: negated(through),
+		last: negated(since.saturating_add(1)),
+	};
+
+	if self.backfilled_after(since) {
+		let rows = self
+			.unexpired_rows(shortroomid, backfilled, now)
+			.boxed(); // cold arm
+
+		Left(rows)
+	} else {
+		Right(empty())
+	}
+}
+
+/// Whether any room may hold a row stored as older history after `since`.
+///
+/// This spares a sync the scan in every other case.
+#[implement(Service)]
+fn backfilled_after(&self, since: u64) -> bool {
+	self.backfilled_before
+		.get()
+		.is_none_or(|&before| before > since)
+		|| self.backfilled.load(Ordering::Acquire) > since
+}
+
+#[implement(Service)]
+fn unexpired_rows(
+	&self,
+	shortroomid: ShortRoomId,
+	Range { first, last }: Range,
+	now: u64,
+) -> impl Stream<Item = RawPduId> + Send + '_ {
+	let prefix = shortroomid.to_be_bytes();
+	let start: RawPduId = PduId { shortroomid, count: first }.into();
 
 	self.db
 		.pduid_stickyuntil
 		.raw_stream_from(&start)
 		.ready_try_take_while(move |(key, _)| {
 			let in_range =
-				RawPduId::try_from_bytes(key).is_some_and(|pdu_id| pdu_id.pdu_count() <= through);
+				RawPduId::try_from_bytes(key).is_some_and(|pdu_id| pdu_id.pdu_count() <= last);
 
 			Ok(key.starts_with(&prefix) && in_range)
 		})
@@ -156,7 +297,6 @@ pub fn unexpired(
 		})
 		.inspect_err(move |error| warn!(%shortroomid, %error, "Unreadable sticky index row"))
 		.ignore_err()
-		.wide_filter_map(move |pdu_id| self.load_unexpired(pdu_id, now))
 }
 
 /// Loads an indexed event while it is still sticky at `now`.
@@ -181,7 +321,7 @@ async fn load_unexpired(&self, pdu_id: RawPduId, now: u64) -> Option<(PduCount, 
 
 /// Whether an accepted event has an index row still unexpired at `now`.
 ///
-/// Only an event appended to the timeline has a row, so an outlier, a
+/// Only an event with a timeline position has a row, so an outlier, a
 /// soft-failed event and one dated beyond the future cutoff never pass. A row
 /// can outlive its event's redaction, so callers recheck the event itself.
 #[implement(Service)]

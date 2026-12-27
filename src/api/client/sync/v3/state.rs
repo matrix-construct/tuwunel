@@ -59,12 +59,20 @@ pub(super) struct UserMetadata {
 
 pub(super) async fn gather_room_metadata(
 	params @ Params {
-		services, requester, since, next_batch, ..
+		services,
+		requester,
+		since,
+		next_batch,
+		full_state,
+		..
 	}: Params<'_>,
 	room_id: &RoomId,
 	window: &TimelineWindow,
-	include_state: bool,
+	read_sticky: bool,
 ) -> Result<RoomMetadata> {
+	// MSC4354: a sticky event brings its sender's membership along.
+	let include_state = read_sticky || full_state;
+
 	let since_shortstatehash = include_state.then_async(|| {
 		services
 			.timeline
@@ -90,11 +98,9 @@ pub(super) async fn gather_room_metadata(
 	let encrypted_room =
 		include_state.then_async(|| services.state_accessor.is_encrypted_room(room_id));
 
-	// MSC4354: a sticky event is a timeline event, so an unchanged timeline holds
-	// none past an initial sync; a fresh join is owed every unexpired one.
+	// MSC4354: a fresh join is owed every unexpired sticky event.
 	let now = now_millis();
 	let timeline_changed = window.last_count.into_unsigned().gt(&since);
-	let read_sticky = timeline_changed || since == 0;
 	let load_sticky =
 		|since| load_sticky_events(services, requester, room_id, since, next_batch, now);
 
