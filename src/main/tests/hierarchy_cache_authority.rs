@@ -9,6 +9,19 @@ mod appservice;
 mod client;
 #[path = "fixture/mod.rs"]
 mod fixture;
+#[expect(dead_code)] // Only the raw reply is used from the add-on.
+#[path = "client/get.rs"]
+mod get;
+#[path = "hierarchy/mod.rs"]
+mod hierarchy;
+#[expect(dead_code)] // Only the direct actions are used from the add-on.
+#[path = "client/membership.rs"]
+mod membership;
+#[path = "client/restricted.rs"]
+mod restricted;
+
+#[path = "client/state.rs"]
+mod state;
 
 #[path = "client/refused.rs"]
 mod refused;
