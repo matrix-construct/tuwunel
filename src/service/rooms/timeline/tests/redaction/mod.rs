@@ -350,6 +350,41 @@ async fn a_repeated_redaction_changes_nothing_the_first_settled() -> Result {
 	Ok(())
 }
 
+/// A second redaction never saves the redacted event as its own original.
+///
+/// The original the first redaction saved is gone, as after its retention
+/// period, so nothing stored would stop the second one from saving.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_redacted_event_is_never_kept_as_its_own_original() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, alice) = (room_id!("!expired:localhost"), alice());
+
+	joined(services, room).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let target = send(services, room, alice, text("expired"), &state_lock).await?;
+	let kept = || readable(services, "eventid_originalpdu", target.as_bytes());
+
+	redact(services, redaction(room, alice, &target), &state_lock).await?;
+
+	assert!(kept(), "the first redaction saves the original");
+
+	services.retention.purge_original(&target);
+
+	assert!(!kept(), "which is then gone");
+
+	redact(services, redaction(room, alice, &target), &state_lock).await?;
+
+	assert!(!kept(), "the second redaction saved the redacted event");
+
+	Ok(())
+}
+
 /// A redaction deletes an outlier copy left beside its accepted target.
 ///
 /// The copy holds the content as it was, and with the target's mapping on disk

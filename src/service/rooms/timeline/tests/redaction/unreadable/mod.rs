@@ -10,10 +10,7 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::serialize_to_vec;
 use tuwunel_matrix::pdu::RawPduId;
 
-use super::{
-	RoomMutexGuard, count, joined, original_body, pdu_id, readable, redaction, stored, text,
-	token,
-};
+use super::{RoomMutexGuard, count, joined, pdu_id, readable, redaction, stored, text, token};
 use crate::{
 	Services,
 	rooms::pdu_metadata::typed_relations::{Tag, key},
@@ -46,16 +43,40 @@ struct TargetState {
 /// A redaction whose read of its target's PDU ID fails is stored, returns the
 /// read's error, and writes nothing to its target.
 ///
-/// The target stays unredacted and indexed, its member's count unrefunded and
-/// its original unsaved.
+/// The failed read says nothing of whether the target is stored, so it is not
+/// marked as a redaction waiting for an event that has yet to arrive.
 #[tokio::test]
 async fn a_redaction_over_a_failed_target_read_writes_nothing_to_it() -> Result {
+	fails_and_writes_nothing(room_id!("!unread:localhost"), |services| {
+		services.timeline.redaction_target.fail();
+	})
+	.await
+}
+
+/// A redaction whose check for its target's saved original fails is stored,
+/// returns the read's error, and writes nothing to its target.
+///
+/// Going on as if nothing were due to be saved would lose the original. Only a
+/// first redaction makes the check, since a redacted row is no original.
+#[tokio::test]
+async fn a_redaction_over_a_failed_retention_check_writes_nothing_to_it() -> Result {
+	fails_and_writes_nothing(room_id!("!retained:localhost"), |services| {
+		services.retention.saved_original.fail();
+	})
+	.await
+}
+
+/// Checks that a failed read leaves a redaction's target unchanged.
+///
+/// The target stays unredacted and indexed, its member's count unrefunded and
+/// its original unsaved.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn fails_and_writes_nothing(room: &RoomId, fail: impl FnOnce(&Services)) -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let (room, alice) = (room_id!("!unread:localhost"), alice());
 
 	joined(services, room).await?;
 
@@ -64,9 +85,9 @@ async fn a_redaction_over_a_failed_target_read_writes_nothing_to_it() -> Result 
 	let before = target_state(services, &target)?;
 	let mut writes = watch_writes(services, &target);
 
-	services.timeline.redaction_target.fail();
+	fail(services);
 
-	let error = redact(services, redaction(room, alice, &target.event_id), &state_lock)
+	let error = redact(services, redaction(room, alice(), &target.event_id), &state_lock)
 		.await
 		.expect_err("the redaction must return the read's error");
 
@@ -81,49 +102,6 @@ async fn a_redaction_over_a_failed_target_read_writes_nothing_to_it() -> Result 
 		"counted, unsaved, unmarked"
 	);
 	assert_eq!(after, before, "nothing is written to it");
-	assert_eq!(written(&mut writes), [false; 4], "nor its row, original, marker or an expiry");
-
-	Ok(())
-}
-
-/// A repeated redaction whose check for its target's saved original fails is
-/// stored, returns the read's error, and writes nothing to its target.
-///
-/// The target stays as the first redaction left it, the original it saved
-/// unredacted.
-#[tokio::test]
-async fn a_repeated_redaction_over_a_failed_retention_check_writes_nothing_to_it() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let (room, alice) = (room_id!("!retained:localhost"), alice());
-
-	joined(services, room).await?;
-
-	let state_lock = services.state.mutex.lock(room).await;
-	let target = referenced(services, room, &state_lock).await?;
-	let first = redact(services, redaction(room, alice, &target.event_id), &state_lock).await?;
-	let settled = target_state(services, &target)?;
-	let mut writes = watch_writes(services, &target);
-
-	services.retention.saved_original.fail();
-
-	let error = redact(services, redaction(room, alice, &target.event_id), &state_lock)
-		.await
-		.expect_err("the repeat must return the read's error");
-
-	let latest = services.timeline.latest_pdu_in_room(room).await?;
-	let after = target_state(services, &target)?;
-	let original = original_body(services, &target.event_id).await?;
-
-	assert_eq!(error.to_string(), failed_read().to_string(), "the read's error");
-	assert_eq!(latest.kind, TimelineEventType::RoomRedaction, "after the repeat is stored");
-	assert_ne!(latest.event_id, first, "beside the first");
-	assert!(settled.original && !settled.token, "the first saved and deindexed the target");
-	assert_eq!(after, settled, "the repeat writes nothing to it");
-	assert_eq!(original.as_deref(), Some("zebra"), "and its original stays unredacted");
 	assert_eq!(written(&mut writes), [false; 4], "nor its row, original, marker or an expiry");
 
 	Ok(())

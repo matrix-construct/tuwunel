@@ -298,7 +298,10 @@ async fn prepare_target(
 			err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")))
 		})?;
 
-	let retains = self.services.retention.retains(&target).await?;
+	// A row that records a redaction is no original.
+	let retains =
+		recorded_redaction(&pdu).is_none() && self.services.retention.retains(&target).await?;
+
 	let room_id: &RoomId = pdu.get("room_id").try_into()?;
 	let room_version_id = self
 		.services
