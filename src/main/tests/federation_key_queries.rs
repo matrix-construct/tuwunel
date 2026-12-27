@@ -294,6 +294,7 @@ async fn upload_keys(services: &Services, base: &str, alice: &UserId) -> Result<
 			format!("ed25519:{device}"): encoded(0),
 		},
 		"signatures": {},
+		"unsigned": {"device_display_name": "Uploaded", "kept": true},
 	});
 
 	let upload = json!({"device_keys": device_keys, "one_time_keys": one_time_keys});
@@ -322,7 +323,8 @@ fn user(&self, localpart: &str) -> Result<OwnedUserId> {
 /// A device's name goes out only if it has one and names are shared.
 ///
 /// Both endpoints otherwise leave the field out, and never put the device's ID
-/// in its place.
+/// or a name the client uploaded with its keys in its place. The rest of what
+/// it uploaded there stays.
 #[implement(Peer, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn names_only_what_is_shared(&self, user_id: &UserId, device: &DeviceId) -> Result {
@@ -352,11 +354,14 @@ async fn names_only_what_is_shared(&self, user_id: &UserId, device: &DeviceId) -
 
 		let keys = &keys["device_keys"][user_id.as_str()][device.as_str()];
 		let named = |device: &Value| device.get("device_display_name").cloned();
-		let answer = [named(&devices["devices"][0]), named(&keys["unsigned"])];
+		let listed = &devices["devices"][0];
+		let [queried, uploaded] = [&keys["unsigned"], &listed["keys"]["unsigned"]];
+		let answer = [listed, queried, uploaded].map(named);
 		let expected = name.filter(|_| shared).map(Value::from);
 
 		assert!(keys.is_object(), "the device is missing: {keys}");
-		answers.push(((shared, name), answer, [expected.clone(), expected]));
+		assert_eq!([&queried["kept"], &uploaded["kept"]], [true, true]);
+		answers.push(((shared, name), answer, [expected.clone(), expected, None]));
 	}
 
 	assert!(

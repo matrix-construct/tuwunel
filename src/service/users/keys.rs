@@ -22,6 +22,7 @@ use ruma::{
 	},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue as RawJsonValue, to_raw_value};
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug,
 	debug::INFO_SPAN_LEVEL,
@@ -57,6 +58,7 @@ type KeyWrite<'a> = (&'a Raw<CrossSigningKey>, &'a str, &'a Arc<Map>);
 type CrossSigningKeys = SmallVec<[Raw<CrossSigningKey>; 3]>;
 type Signature = (OwnedUserId, OwnedSigningKeyId<Base64PublicKeyOrDeviceId>, String);
 type JsonObject = serde_json::Map<String, serde_json::Value>;
+type RawFields<'a> = BTreeMap<String, &'a RawJsonValue>;
 
 /// Mutation announced to clients and federation peers.
 ///
@@ -1843,6 +1845,10 @@ impl TryFrom<u8> for DeviceListChangeKind {
 	}
 }
 
+/// Reads the identity keys of a device, without a name for it.
+///
+/// A client may have uploaded one in the unsigned part of its keys. Only a
+/// server adds the name there, for whoever may see it.
 #[implement(super::Service)]
 pub async fn get_device_keys<'a>(
 	&'a self,
@@ -1855,6 +1861,30 @@ pub async fn get_device_keys<'a>(
 		.qry(&key_id)
 		.await
 		.deserialized()
+		.and_then(without_device_name)
+}
+
+fn without_device_name(keys: Raw<DeviceKeys>) -> Result<Raw<DeviceKeys>> {
+	const NAME: &str = "device_display_name";
+
+	let unsigned: Option<RawFields<'_>> = keys.get_field("unsigned").ok().flatten();
+	let Some(unsigned) = unsigned.filter(|unsigned| unsigned.contains_key(NAME)) else {
+		return Ok(keys);
+	};
+
+	let unsigned: RawFields<'_> = unsigned
+		.into_iter()
+		.filter(|(field, _)| field != NAME)
+		.collect();
+
+	let unsigned = to_raw_value(&unsigned)?;
+	let fields: RawFields<'_> = keys.deserialize_as_unchecked()?;
+	let fields: RawFields<'_> = fields
+		.into_iter()
+		.chain(once(("unsigned".into(), &*unsigned)))
+		.collect();
+
+	Ok(Raw::from_json(to_raw_value(&fields)?))
 }
 
 /// Reads the cross-signing key stored at one row of the key table.
@@ -2058,6 +2088,27 @@ mod tests {
 				deserialize_from_slice(&bytes).expect("decode device change");
 
 			assert_eq!(decoded, record);
+		}
+	}
+
+	#[test]
+	fn device_keys_come_without_a_name() {
+		let named = serde_json::json!({"device_display_name": "Laptop", "kept": 1});
+		let null = serde_json::json!({"device_display_name": null, "kept": 1});
+		let unnamed = serde_json::json!({"kept": 1});
+		let other = serde_json::json!("device_display_name");
+
+		for (unsigned, expected) in
+			[(&named, &unnamed), (&null, &unnamed), (&unnamed, &unnamed), (&other, &other)]
+		{
+			let keys =
+				|unsigned| serde_json::json!({"device_id": "DEVICE", "unsigned": unsigned});
+
+			let answer = without_device_name(Raw::from_json_value(&keys(unsigned)))
+				.and_then(|keys| Ok(keys.deserialize_as_unchecked::<serde_json::Value>()?))
+				.expect("device keys");
+
+			assert_eq!(answer, keys(expected));
 		}
 	}
 
