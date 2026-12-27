@@ -13,10 +13,10 @@ use std::{
 use axum::{
 	Json, Router,
 	extract::State,
-	http::Uri,
+	http::{StatusCode, Uri},
 	response::{IntoResponse, Response},
 };
-use futures::StreamExt;
+use futures::{StreamExt, future::ready};
 use serde_json::{Value, json};
 use tokio::task::coop::unconstrained;
 use tuwunel_core::{
@@ -165,6 +165,36 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		kinds.iter().any(|kind| kind == "m.room.create"),
 		"the room's own summary: {kinds:?}"
 	);
+
+	refused_before_a_failure(services, &knocker).await
+}
+
+/// A resident's refusal reaches the client, though a later server fails.
+///
+/// The configuration has the failing one asked last, whatever order the request
+/// names them in.
+async fn refused_before_a_failure(services: &Services, knocker: &Client<'_>) -> Result {
+	let refusing = TcpListener::bind((FIRST, 0))?;
+	let failing = TcpListener::bind((LAST, 0))?;
+	let servers = [server_name(&refusing)?, server_name(&failing)?];
+	let answers = |status: StatusCode, errcode: &'static str| {
+		Router::new().fallback(move || {
+			ready((status, Json(json!({ "errcode": errcode, "error": "stand-in" }))))
+		})
+	};
+
+	let forbidden = answers(StatusCode::FORBIDDEN, "M_FORBIDDEN");
+	let missing = answers(StatusCode::NOT_FOUND, "M_NOT_FOUND");
+	let _refusing = serve(services, refusing, forbidden).await?;
+	let _failing = serve(services, failing, missing).await?;
+	let [first, last] = &servers;
+	let url = knocker.url(&format!("knock/!elsewhere:example.org?via={last}&via={first}"));
+	let reply = knocker.post_url(&url, &json!({})).await?;
+	let status = reply.status().as_u16();
+	let reply: Value = reply.json().await?;
+
+	assert_eq!(status, 403, "{reply}");
+	assert_eq!(reply["errcode"], "M_FORBIDDEN", "{reply}");
 
 	Ok(())
 }

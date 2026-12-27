@@ -37,7 +37,8 @@ use tuwunel_matrix::{
 
 use super::{
 	Answer, Service, StrippedVerdict, checked_answer, dedup_stripped_state, enforce_stripped,
-	into_client_stripped, stripped_state::occupies_cell, v12_room_ids, without_member,
+	into_client_stripped, route::weightier, stripped_state::occupies_cell, v12_room_ids,
+	without_member,
 };
 use crate::rooms::{state::RoomMutexGuard, state_cache::MembershipUpdate};
 
@@ -388,6 +389,10 @@ async fn execute_send_knock(
 	Ok(SendKnockResponse::new(dedup_stripped_state(response.knock_room_state)))
 }
 
+/// Asks servers in turn for the template of a knock.
+///
+/// If none succeeds, a refusal from a server that knows the room takes
+/// precedence over a later failure to answer.
 #[implement(Service)]
 async fn make_knock_request(
 	&self,
@@ -434,7 +439,8 @@ async fn make_knock_request(
 		trace!("make_knock response: {make_knock_response:?}");
 		make_knock_counter = make_knock_counter.saturating_add(1);
 
-		made_knock = make_knock_response;
+		made_knock = made_knock
+			.or_else(|held| make_knock_response.map_err(|later| weightier(held, later)));
 
 		if made_knock.is_ok() {
 			break;
@@ -442,11 +448,11 @@ async fn make_knock_request(
 
 		if make_knock_counter > 40 {
 			warn!(
-				"50 servers failed to provide valid make_knock response, assuming no server can \
-				 assist in knocking."
+				"Too many servers failed to provide a valid make_knock response, assuming no \
+				 server can assist in knocking."
 			);
 
-			return Err!(BadServerResponse("No server available to assist in knocking."));
+			break;
 		}
 	}
 
