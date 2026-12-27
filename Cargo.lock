@@ -3836,7 +3836,7 @@ dependencies = [
 [[package]]
 name = "ruma"
 version = "0.18.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "assign",
  "js_int",
@@ -3856,7 +3856,7 @@ dependencies = [
 [[package]]
 name = "ruma-appservice-api"
 version = "0.18.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "http",
  "js_int",
@@ -3869,7 +3869,7 @@ dependencies = [
 [[package]]
 name = "ruma-client-api"
 version = "0.26.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "as_variant",
  "assign",
@@ -3894,7 +3894,7 @@ dependencies = [
 [[package]]
 name = "ruma-common"
 version = "0.21.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "as_variant",
  "base64 0.23.1",
@@ -3929,7 +3929,7 @@ dependencies = [
 [[package]]
 name = "ruma-events"
 version = "0.36.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "as_variant",
  "indexmap",
@@ -3952,7 +3952,7 @@ dependencies = [
 [[package]]
 name = "ruma-federation-api"
 version = "0.17.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "bytes",
  "headers",
@@ -3976,7 +3976,7 @@ dependencies = [
 [[package]]
 name = "ruma-identifiers-validation"
 version = "0.14.1"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "js_int",
  "thiserror",
@@ -3985,7 +3985,7 @@ dependencies = [
 [[package]]
 name = "ruma-identity-service-api"
 version = "0.17.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "http",
  "js_int",
@@ -3997,7 +3997,7 @@ dependencies = [
 [[package]]
 name = "ruma-macros"
 version = "0.20.3"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "as_variant",
  "cfg-if",
@@ -4013,7 +4013,7 @@ dependencies = [
 [[package]]
 name = "ruma-push-gateway-api"
 version = "0.17.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "js_int",
  "ruma-common",
@@ -4025,7 +4025,7 @@ dependencies = [
 [[package]]
 name = "ruma-signatures"
 version = "0.23.0"
-source = "git+https://github.com/matrix-construct/ruma?rev=35854bd92a3107854bef328436348d5e53838e46#35854bd92a3107854bef328436348d5e53838e46"
+source = "git+https://github.com/matrix-construct/ruma?rev=a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b#a0e9aa3b88d66cf53e8cc9e749f09d79c676b20b"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -4791,7 +4791,7 @@ dependencies = [
 [[package]]
 name = "synapse-admin-api"
 version = "0.11.0"
-source = "git+https://github.com/matrix-construct/synapse-admin-api?rev=20a0d8b1b59aa3cc3e186cb344c8d0a7ba169815#20a0d8b1b59aa3cc3e186cb344c8d0a7ba169815"
+source = "git+https://github.com/matrix-construct/synapse-admin-api?rev=df672181568ef8b10f8892cb3db18f7eed4b6ad4#df672181568ef8b10f8892cb3db18f7eed4b6ad4"
 dependencies = [
  "ruma",
  "serde",
