@@ -311,6 +311,7 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		expires_in,
 		refresh_token: Some(&refresh_token),
 		initial_device_display_name: Some(device_display_name),
+		oauth_idp: idp_id.as_deref().unwrap_or_default().into(),
 		..Default::default()
 	};
 
@@ -318,10 +319,6 @@ async fn issue_tokens(services: &Services, grant: ApprovedGrant<'_>) -> Result<R
 		.users
 		.create_device(user_id, new_device)
 		.await?;
-
-	services
-		.users
-		.mark_oidc_device(user_id, &device_id, idp_id.as_deref().unwrap_or_default());
 
 	info!("{user_id} logged in via OIDC on {device_id} ({device_display_name})");
 

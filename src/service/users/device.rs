@@ -63,6 +63,21 @@ pub struct NewDevice<'a> {
 
 	/// The address the device was created from.
 	pub client_ip: Option<IpAddr>,
+
+	/// The provider behind a session from the OAuth API, empty for the built-in
+	/// page; absent for any other session.
+	pub oauth_idp: Option<&'a str>,
+}
+
+/// What opens a session on a device.
+struct Session<'a> {
+	/// The access token and how long it lives.
+	access: (&'a str, Option<Duration>),
+
+	refresh_token: Option<&'a str>,
+
+	/// As in [`NewDevice`].
+	oauth_idp: Option<&'a str>,
 }
 
 /// The least time between two records of a device seen at one address.
@@ -115,6 +130,7 @@ pub async fn create_device<'a>(
 		refresh_token,
 		initial_device_display_name,
 		client_ip,
+		oauth_idp,
 	}: NewDevice<'a>,
 ) -> Result<OwnedDeviceId> {
 	let device_id = resolve_device_id(device_id);
@@ -141,7 +157,13 @@ pub async fn create_device<'a>(
 	.await;
 
 	if let Some(access_token) = access_token {
-		self.open_session(&lock, user_id, &device_id, (access_token, expires_in), refresh_token)
+		let session = Session {
+			access: (access_token, expires_in),
+			refresh_token,
+			oauth_idp,
+		};
+
+		self.open_session(&lock, user_id, &device_id, session)
 			.await?;
 	}
 
@@ -198,9 +220,10 @@ pub(super) async fn lock_device(&self, user_id: &UserId, device_id: &DeviceId) -
 /// Issues the tokens that open a session on one device, ending any session it
 /// already has.
 ///
-/// The access and refresh tokens issued to the device before are removed first.
-/// A rotation continues a session and leaves its earlier access token to expire,
-/// so it never comes through here.
+/// The access and refresh tokens issued to the device before are removed first,
+/// and its OAuth mark follows the new session. A rotation continues a session
+/// and leaves its earlier access token to expire, so it never comes through
+/// here.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn open_session(
@@ -208,8 +231,7 @@ async fn open_session(
 	lock: &DeviceLock,
 	user_id: &UserId,
 	device_id: &DeviceId,
-	access: (&str, Option<Duration>),
-	refresh_token: Option<&str>,
+	Session { access, refresh_token, oauth_idp }: Session<'_>,
 ) -> Result {
 	// Neither removal is cut short by the other's failure.
 	let (access_removed, refresh_removed) = join(
@@ -221,7 +243,17 @@ async fn open_session(
 	access_removed.and(refresh_removed)?;
 
 	self.issue_tokens(lock, user_id, device_id, access, refresh_token)
-		.await
+		.await?;
+
+	if let Some(idp_id) = oauth_idp {
+		self.mark_oidc_device(user_id, device_id, idp_id);
+	} else {
+		self.db
+			.oidcdevice_userdeviceid
+			.del((user_id, device_id));
+	}
+
+	Ok(())
 }
 
 /// Removes every device of a user except the one to keep, if any.
@@ -494,7 +526,8 @@ pub async fn remove_tokens(&self, user_id: &UserId, device_id: &DeviceId) {
 ///
 /// The tokens are issued under the device lock, and refused when the device no
 /// longer exists. Every access and refresh token the device held before stops
-/// working, whether or not a refresh token is given.
+/// working, whether or not a refresh token is given. The new session comes from
+/// outside the OAuth API, so it clears the device's OAuth mark.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, access_token, refresh_token))]
 pub async fn set_access_token(
@@ -507,7 +540,13 @@ pub async fn set_access_token(
 ) -> Result {
 	let lock = self.lock_device(user_id, device_id).await;
 
-	self.open_session(&lock, user_id, device_id, (access_token, expires_in), refresh_token)
+	let session = Session {
+		access: (access_token, expires_in),
+		refresh_token,
+		oauth_idp: None,
+	};
+
+	self.open_session(&lock, user_id, device_id, session)
 		.await
 }
 

@@ -29,7 +29,7 @@ use self::{
 	fixture::boot,
 	new_login::{
 		a_late_revocation_spares_the_new_session, new_login_ends_the_session,
-		new_login_starts_a_new_deadline,
+		new_login_starts_a_new_deadline, the_oauth_mark_follows_the_session,
 	},
 };
 
@@ -88,6 +88,7 @@ async fn with_grace(services: &Services, base: &str) -> Result {
 	expiring_login_refuses_a_refresh_in_flight(services).await?;
 	expiring_login_retires_the_refresh_it_waited_for(services).await?;
 	new_login_ends_the_session(services).await?;
+	the_oauth_mark_follows_the_session(services).await?;
 	a_late_revocation_spares_the_new_session(services).await?;
 	metadata_updates_keep_removal(services).await?;
 	issuing_forgets_older_expired_tokens(services).await?;

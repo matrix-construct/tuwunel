@@ -91,6 +91,7 @@ pub(crate) async fn admin_register_route(
 		refresh_token: refresh_token.as_deref(),
 		initial_device_display_name: body.initial_device_display_name.as_deref(),
 		client_ip: Some(client),
+		oauth_idp: None,
 	};
 
 	let device_id = services

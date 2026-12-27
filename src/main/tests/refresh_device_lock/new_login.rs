@@ -70,6 +70,63 @@ pub(super) async fn new_login_ends_the_session(services: &Services) -> Result {
 	Ok(())
 }
 
+/// A session from the OAuth API marks its device.
+///
+/// A refresh continues that session and keeps the mark. A sign-in outside the
+/// OAuth API replaces the session and clears it.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn the_oauth_mark_follows_the_session(services: &Services) -> Result {
+	let device = device_id!("MARKEDDEVICE");
+	let (user, _) = session(services, "marked", device).await?;
+	let (access, _) = services.users.generate_access_token(false);
+	let (later, _) = services.users.generate_access_token(false);
+	let refresh_token = generate_refresh_token();
+	let marked = async || {
+		services
+			.users
+			.get_oidc_device_idp(&user, device)
+			.await
+	};
+
+	if services.users.is_oidc_device(&user, device).await {
+		return Err!("a plain session passes for one from the OAuth API");
+	}
+
+	let new_device = NewDevice {
+		device_id: Some(device),
+		access_token: Some(&access),
+		refresh_token: Some(&refresh_token),
+		oauth_idp: Some("provider"),
+		..Default::default()
+	};
+
+	services
+		.users
+		.create_device(&user, new_device)
+		.await?;
+
+	if marked().await.as_deref().ne(&Some("provider")) {
+		return Err!("the provider of a session from the OAuth API is not recorded");
+	}
+
+	refresh(services, &refresh_token).await?.1?;
+
+	if marked().await.as_deref().ne(&Some("provider")) {
+		return Err!("a refresh lost the provider of its session");
+	}
+
+	services
+		.users
+		.set_access_token(&user, device, &later, None, None)
+		.await?;
+
+	if services.users.is_oidc_device(&user, device).await {
+		return Err!("a plain sign-in kept the mark of the session before it");
+	}
+
+	Ok(())
+}
+
 /// A revocation that waited for the device while a new login went first leaves
 /// the new session alone.
 ///
@@ -141,6 +198,8 @@ async fn login_again(
 		return Err!("{localpart}: a refresh ended an access token");
 	}
 
+	services.users.mark_oidc_device(&user, device, "");
+
 	let (access, expires_in) = services.users.generate_access_token(refreshing);
 	let refresh_token = refreshing.then(generate_refresh_token);
 	let refresh_token = refresh_token.as_deref();
@@ -163,6 +222,10 @@ async fn login_again(
 			.users
 			.set_access_token(&user, device, &access, expires_in, refresh_token)
 			.await?;
+	}
+
+	if services.users.is_oidc_device(&user, device).await {
+		return Err!("{localpart}: the new session passes for one from the OAuth API");
 	}
 
 	for (name, token) in [("first", &first), ("second", &second), ("current", &current)] {
