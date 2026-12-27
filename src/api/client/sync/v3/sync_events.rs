@@ -20,10 +20,7 @@ use ruma::{
 			},
 		},
 	},
-	events::{
-		AnyGlobalAccountDataEvent, AnyRawAccountDataEvent,
-		presence::{PresenceEvent, PresenceEventContent},
-	},
+	events::presence::{PresenceEvent, PresenceEventContent},
 	serde::Raw,
 };
 use tokio::time::timeout_at;
@@ -31,7 +28,7 @@ use tuwunel_core::{
 	Result, at,
 	debug::INFO_SPAN_LEVEL,
 	error::inspect_log,
-	extract_variant, trace,
+	trace,
 	utils::{
 		BoolExt, IterStream, ReadyExt, TryFutureExtExt,
 		option::OptionExt,
@@ -46,14 +43,17 @@ use super::{
 		invite_permitted, listable, profiles::collect as collect_profiles, share_encrypted_room,
 	},
 	Params, StateAfter,
+	account_data::collect_global as collect_global_account_data,
 	joined::load_room as load_joined_room,
 	left::collect_rooms as collect_left_rooms,
 	log_future_since,
 };
 use crate::{
-	ClientIp, RumaInline, is_empty_account_data_event,
+	ClientIp, RumaInline,
 	utils::{normalize_profile_fields, sync_deadline},
 };
+
+const PRESENCE: &str = "m.presence";
 
 type PresenceUpdates = HashMap<OwnedUserId, PresenceEventContent>;
 
@@ -163,8 +163,10 @@ pub(crate) async fn sync_events_route(
 
 	let stop_at = sync_deadline(&services, body.body.timeout);
 
+	let first_sync = since.unwrap_or(0).eq(&0);
+
 	// A first sync serves the rules that events are judged by.
-	if since.unwrap_or(0) == 0 {
+	if first_sync {
 		services
 			.account_data
 			.refresh_push_rules(sender_user)
@@ -208,7 +210,8 @@ pub(crate) async fn sync_events_route(
 				&& response.to_device.is_empty()
 				&& response.users.is_empty();
 
-			if !empty || full_state {
+			// The client needs its position before it can wait for anything.
+			if !empty || full_state || first_sync {
 				return Ok(response);
 			}
 		}
@@ -232,6 +235,21 @@ pub(crate) async fn sync_events_route(
 
 		since = Some(next_batch);
 	}
+}
+
+/// Returns whether this sync can carry presence.
+///
+/// The filter's `limit` is left out, since the client would never get what it
+/// cut off.
+fn shows_presence(services: &Services, filter: &FilterDefinition) -> bool {
+	let filter = &filter.presence;
+
+	services.config.presence.allow_local
+		&& filter.matches(PRESENCE)
+		&& filter
+			.senders
+			.as_ref()
+			.is_none_or(|senders| !senders.is_empty())
 }
 
 async fn build_empty_response(
@@ -300,15 +318,11 @@ async fn build_sync_events(
 
 	let knocked_rooms = collect_knocked_rooms(services, sender_user, since, next_batch, filter);
 
-	let presence_updates = services
-		.config
-		.presence
-		.allow_local
-		.then_async(|| {
-			process_presence_updates(services, since, next_batch, sender_user, filter)
-		});
+	let presence_updates = shows_presence(services, filter).then_async(|| {
+		process_presence_updates(services, since, next_batch, sender_user, filter)
+	});
 
-	let account_data = collect_global_account_data(services, sender_user, since, next_batch);
+	let account_data = collect_global_account_data(params);
 
 	let keys_changed = services
 		.users
@@ -510,20 +524,6 @@ async fn collect_knocked_rooms<'a>(
 			knocked_rooms
 		})
 		.await
-}
-
-fn collect_global_account_data<'a>(
-	services: &'a Services,
-	sender_user: &'a UserId,
-	since: u64,
-	next_batch: u64,
-) -> impl Future<Output = Vec<Raw<AnyGlobalAccountDataEvent>>> + Send + 'a {
-	services
-		.account_data
-		.changes_since(None, sender_user, since, Some(next_batch))
-		.ready_filter_map(|e| extract_variant!(e, AnyRawAccountDataEvent::Global))
-		.ready_filter(move |e| since != 0 || !is_empty_account_data_event(e))
-		.collect()
 }
 
 fn collect_device_list_left<'a>(

@@ -12,7 +12,7 @@ use ruma::{
 		sync::sync_events::v3::{LeftRoom, RoomAccountData, StateEvents, Timeline},
 	},
 	events::{
-		AnyRawAccountDataEvent, StateEventType,
+		StateEventType,
 		TimelineEventType::*,
 		room::{history_visibility::HistoryVisibility, member::MembershipState},
 	},
@@ -44,10 +44,12 @@ use super::{
 		TimelineQuery, TimelineWindow, is_departure, load_timeline, own_departure,
 		stand_in_leave, strip_state_unsigned, timeline_prev_batch,
 	},
-	Params, StateAfter, StateChangeParams, missing_room_state,
+	Params, StateAfter, StateChangeParams,
+	account_data::collect_in_room as collect_room_account_data,
+	missing_room_state,
 	state::calculate_state_changes,
 };
-use crate::{ignored_filter, is_empty_account_data_event, with_membership};
+use crate::{ignored_filter, with_membership};
 
 type TimelineEventIds = SmallVec<[OwnedEventId; 1]>;
 
@@ -500,12 +502,9 @@ async fn load_left_room(
 	.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
 	.collect();
 
-	let account_data_events = services
-		.account_data
-		.changes_since(Some(room_id), sender_user, since, None)
-		.ready_filter_map(|e| extract_variant!(e, AnyRawAccountDataEvent::Room))
-		.ready_filter(move |e| since != 0 || !is_empty_account_data_event(e))
-		.collect();
+	let joined_since = false;
+	let account_data_events =
+		collect_room_account_data(services, sender_user, room_id, filter, joined_since, since);
 
 	let (state_events, account_data_events, timeline_events) =
 		join3(state_events, account_data_events, timeline_events).await;

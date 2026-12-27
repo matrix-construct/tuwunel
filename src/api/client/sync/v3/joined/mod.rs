@@ -18,8 +18,8 @@ use ruma::{
 		},
 	},
 	events::{
-		AnyRawAccountDataEvent, AnyRoomAccountDataEvent, AnySyncEphemeralRoomEvent,
-		AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
+		AnyRoomAccountDataEvent, AnySyncEphemeralRoomEvent, AnySyncStateEvent,
+		AnySyncTimelineEvent, StateEventType,
 		TimelineEventType::*,
 		room::member::{MembershipState, RoomMemberEventContent},
 	},
@@ -28,7 +28,7 @@ use ruma::{
 use tuwunel_core::{
 	Error, Result, at,
 	error::inspect_debug_log,
-	extract_variant, is_equal_to, pair_of, ref_at,
+	is_equal_to, pair_of, ref_at,
 	utils::{
 		BoolExt, IterStream, ReadyExt, TryFutureExtExt, future::OptionFutureExt,
 		math::ruma_from_u64, option::OptionExt, result::MapExpect, stream::WidebandExt,
@@ -56,12 +56,13 @@ use super::{
 		TimelineQuery, TimelineWindow, load_timeline, strip_state_unsigned, timeline_prev_batch,
 	},
 	Params, StateAfter, StateChangeParams, StateChanges,
+	account_data::collect_in_room as collect_room_account_data,
 	state::{
 		UserMetadata, calculate_state_changes, gather_room_metadata, gather_user_metadata,
 		typings_event_for_user,
 	},
 };
-use crate::{ignored_filter, is_empty_account_data_event, with_membership};
+use crate::{ignored_filter, with_membership};
 
 pub(super) mod notifications;
 
@@ -555,8 +556,14 @@ async fn await_join_aggregates(
 		filter,
 	);
 
-	let account_data_events =
-		collect_room_account_data(services, sender_user, room_id, joined_since_last_sync, since);
+	let account_data_events = collect_room_account_data(
+		services,
+		sender_user,
+		room_id,
+		filter,
+		joined_since_last_sync,
+		since,
+	);
 
 	let (
 		(room_events, account_data_events),
@@ -838,39 +845,6 @@ fn collect_room_events<'a>(
 				.bundle_aggregations(requester, pdu)
 		})
 		.collect::<Vec<_>>()
-}
-
-/// Collects the user's account data on a room that the client is due.
-///
-/// That is what changed after `since`. A room joined since then also gives what
-/// the user had stored on it before, such as a tag set at the invite.
-#[tracing::instrument(level = "trace", skip_all)]
-async fn collect_room_account_data(
-	services: &Services,
-	sender_user: &UserId,
-	room_id: &RoomId,
-	joined_since_last_sync: bool,
-	since: u64,
-) -> Vec<Raw<AnyRoomAccountDataEvent>> {
-	let account_data = &services.account_data;
-
-	// An initial sync reads from the start in any case.
-	let fresh_join = joined_since_last_sync && since != 0;
-
-	fresh_join
-		.then_async(|| {
-			account_data
-				.current_in_room(room_id, sender_user, since)
-				.collect()
-		})
-		.unwrap_or_else_async(|| {
-			account_data
-				.changes_since(Some(room_id), sender_user, since, None)
-				.ready_filter_map(|e| extract_variant!(e, AnyRawAccountDataEvent::Room))
-				.ready_filter(|e| since != 0 || !is_empty_account_data_event(e))
-				.collect()
-		})
-		.await
 }
 
 /// Gives the timeline the requester's own join when it joined since the last
