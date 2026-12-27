@@ -31,10 +31,11 @@ pub(crate) async fn admin_destination_rooms_route(
 		.await;
 
 	if rooms.is_empty()
-		&& !services
+		&& services
 			.federation
-			.peer_has_failures(&body.destination)
+			.peer_backoff(&body.destination)
 			.await
+			.is_none()
 	{
 		return Err!(Request(NotFound("Unknown destination")));
 	}

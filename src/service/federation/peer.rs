@@ -42,11 +42,28 @@ pub(super) const MAX_BACKOFF: Duration = Duration::from_hours(24);
 /// Resolution runs ahead of the send and is not covered by `sending.timeout`.
 const DISCOVERY_ALLOWANCE: Duration = Duration::from_mins(5);
 
+/// Age at which a peer's newest failure is no longer reported.
+///
+/// It exceeds the 48 hours a jittered retry can wait, so a dead server that is
+/// still tried stays listed. It equals the store's `ttl`, which alone is no
+/// limit: compaction drops whole files, and a row can outlive it.
+const REPORT_EXPIRY: Duration = Duration::from_hours(72);
+
 /// Encoded failure row.
 ///
 /// A classification byte, the failure instant, then an optional retry
 /// deadline; each later field is an additive tail older readers ignore.
 type FailureRow = ArrayVec<u8, 17>;
+
+type Row<'a> = ((&'a ServerName, u64), &'a [u8]);
+
+type Run = (OwnedServerName, Streak);
+
+/// Summaries of every peer, built in one pass over the store.
+///
+/// Rows group by server, so the run at hand is complete, and gets its summary,
+/// once another server's row or the end of the scan follows it.
+type Summaries = (BTreeMap<OwnedServerName, PeerBackoff>, Option<Run>);
 
 /// Permanence classification supplied alongside a failure.
 ///
@@ -315,15 +332,17 @@ pub async fn should_attempt(&self, server: &ServerName) -> ShouldAttempt {
 
 /// Returns the current admin-facing backoff summary for one server.
 ///
-/// The result is `None` when the peer has no readable failure rows.
+/// The result is `None` when the peer has no readable failure rows, or when its
+/// newest failure is older than [`REPORT_EXPIRY`].
 #[implement(super::Service)]
 pub async fn peer_backoff(&self, server: &ServerName) -> Option<PeerBackoff> {
 	self.peer_streak(server)
 		.await
-		.map(|streak| self.peer_backoff_from(streak))
+		.and_then(|streak| self.peer_backoff_from(streak))
 }
 
-/// Returns admin-facing backoff summaries for all peers with failure rows.
+/// Returns the backoff summary [`super::Service::peer_backoff`] gives, for every
+/// peer that has one.
 ///
 /// The store is scanned once. Rows group by server on disk, so each contiguous
 /// run of buckets is folded in place; database errors are skipped.
@@ -335,25 +354,28 @@ pub async fn peer_backoffs(&self) -> BTreeMap<OwnedServerName, PeerBackoff> {
 		fold_streak(window_secs, grace_secs, streak, bucket, value)
 	};
 
-	self.statuses
+	let finish = |(mut summaries, run): Summaries| {
+		summaries.extend(
+			run.and_then(|(server, streak)| Some((server, self.peer_backoff_from(streak)?))),
+		);
+
+		summaries
+	};
+
+	let step = |(summaries, run): Summaries, ((server, bucket), value): Row<'_>| match run {
+		| Some((last, streak)) if *last == *server =>
+			(summaries, Some((last, fold(Some(streak), bucket, value)))),
+		| run => (finish((summaries, run)), Some((server.to_owned(), fold(None, bucket, value)))),
+	};
+
+	let scanned = self
+		.statuses
 		.stream()
 		.ignore_err()
-		.ready_fold(
-			Vec::<(OwnedServerName, Streak)>::new(),
-			|mut runs, ((server, bucket), value): ((&ServerName, u64), &[u8])| {
-				match runs.last_mut() {
-					| Some((last, streak)) if *last == *server =>
-						*streak = fold(Some(*streak), bucket, value),
-					| _ => runs.push((server.to_owned(), fold(None, bucket, value))),
-				}
+		.ready_fold((BTreeMap::new(), None), step)
+		.await;
 
-				runs
-			},
-		)
-		.await
-		.into_iter()
-		.map(|(server, streak)| (server, self.peer_backoff_from(streak)))
-		.collect()
+	finish(scanned)
 }
 
 /// Streams one tuple per readable peer-status failure bucket.
@@ -430,21 +452,29 @@ fn backoff(&self, streak: Streak) -> Backoff {
 }
 
 /// Projects a failure streak onto the admin-facing summary.
+///
+/// A streak whose newest failure is past [`REPORT_EXPIRY`] has none. The retry
+/// gate needs no such check, since the delay of that streak is long over.
 #[implement(super::Service)]
-fn peer_backoff_from(&self, streak: Streak) -> PeerBackoff {
-	let delay_secs = self
-		.backoff(streak)
+fn peer_backoff_from(&self, streak: Streak) -> Option<PeerBackoff> {
+	let backoff = self.backoff(streak);
+	let age_secs = backoff.now.saturating_sub(streak.anchor_secs);
+	let delay_secs = backoff
 		.earliest_secs()
 		.saturating_sub(streak.anchor_secs);
 
-	PeerBackoff {
-		class: streak.class,
-		anchor_secs: streak.anchor_secs,
-		oldest_secs: streak
-			.oldest_bucket
-			.saturating_mul(self.window_secs),
-		delay_secs,
-	}
+	let oldest_secs = streak
+		.oldest_bucket
+		.saturating_mul(self.window_secs);
+
+	age_secs
+		.le(&REPORT_EXPIRY.as_secs())
+		.then_some(PeerBackoff {
+			class: streak.class,
+			anchor_secs: streak.anchor_secs,
+			oldest_secs,
+			delay_secs,
+		})
 }
 
 /// Computes a retry verdict from a peer's latest failure state.
