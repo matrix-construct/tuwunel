@@ -11,6 +11,7 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, register},
 	context::{membership_of, topic_of},
+	filter::filtered_state,
 	fixture::boot,
 	room_state::state_id,
 };
@@ -25,12 +26,21 @@ mod admin_api;
 #[path = "client/context.rs"]
 mod context;
 
+#[path = "client/event.rs"]
+mod event;
+
+#[path = "context_snapshotless_state/filter.rs"]
+mod filter;
+
 #[expect(dead_code)] // Only the raw GET is used from the GET add-on.
 #[path = "client/get.rs"]
 mod get;
 
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "client/put.rs"]
+mod put;
 
 #[path = "client/state.rs"]
 mod state;
@@ -69,7 +79,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let newcomer_id = register(services, "contextnewcomer", NEWCOMER_TOKEN).await?;
 	let admin_id = register(services, "contextadmin", ADMIN_TOKEN).await?;
 
-	register(services, "contextowner", OWNER_TOKEN).await?;
+	let owner_id = register(services, "contextowner", OWNER_TOKEN).await?;
+
 	register(services, "contextstranger", STRANGER_TOKEN).await?;
 	services.admin.make_user_admin(&admin_id).await?;
 
@@ -182,6 +193,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	world_readable(services, &owner, &stranger).await?;
 	joined_history(services, &owner, (&kicked, &kicked_id)).await?;
+	filtered_state((&owner, &owner_id), (&newcomer, &newcomer_id)).await?;
 
 	invited_history(services, &owner, (&forgetter, &forgetter_id)).await
 }

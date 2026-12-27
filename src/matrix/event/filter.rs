@@ -133,14 +133,21 @@ fn matches_sender<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
 }
 
 fn matches_type<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
-	let kind = event.kind().to_cow_str();
+	matches_type_name(&event.kind().to_cow_str(), filter)
+}
 
-	if filter.not_types.iter().any(is_equal_to!(&kind)) {
+/// Returns whether a filter's type lists admit an event type.
+///
+/// It settles the type before an event is loaded. An event of an admitted type
+/// can still fail the filter's other conditions, which only the event answers.
+#[must_use]
+pub fn matches_type_name(kind: &str, filter: &RoomEventFilter) -> bool {
+	if filter.not_types.iter().any(is_equal_to!(kind)) {
 		return false;
 	}
 
 	if let Some(types) = filter.types.as_ref()
-		&& !types.iter().any(is_equal_to!(&kind))
+		&& !types.iter().any(is_equal_to!(kind))
 	{
 		return false;
 	}

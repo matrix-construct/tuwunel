@@ -20,6 +20,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
+	event::{Matches, matches_type_name},
 	pdu::{PduEvent, RawPduId, Requester},
 };
 use tuwunel_service::{
@@ -414,10 +415,11 @@ async fn fallback_state(
 	}
 }
 
-/// Builds the response's state after applying the lazy-loading filter.
+/// Builds the response's state after applying the request's filter.
 ///
 /// Keys are logical, since a departed member's state can hold a key with no
-/// short ID, and the filter applies to that key like any other.
+/// short ID, and the filter applies to that key like any other. The type and
+/// the lazy-loading options are judged on the key, before the event is loaded.
 async fn build_state_response(
 	services: &Services,
 	state: Option<StateView>,
@@ -432,6 +434,7 @@ async fn build_state_response(
 		.into_iter()
 		.stream()
 		.flat_map(keyed_ids)
+		.ready_filter(|((event_type, _), _)| matches_type_name(&event_type.to_cow_str(), filter))
 		.ready_filter_map(|((event_type, state_key), event_id)| {
 			if filter.lazy_load_options.is_enabled()
 				&& event_type == StateEventType::RoomMember
@@ -448,6 +451,7 @@ async fn build_state_response(
 		.broad_filter_map(async |event_id: OwnedEventId| {
 			services.timeline.get_pdu(&event_id).ok().await
 		})
+		.ready_filter(|pdu| filter.matches(pdu))
 		.map(|pdu| pdu.served_unfolded_to(Some(requester)))
 		.broad_then(|pdu| with_membership(services, pdu, requester.user_id, encrypted))
 		.map(Event::into_format)
