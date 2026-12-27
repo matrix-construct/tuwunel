@@ -28,7 +28,7 @@ use std::{
 pub use self::{
 	between::Between, chunk::chunk, split::SplitInfallible, unquote::Unquote, unquoted::Unquoted,
 };
-use crate::{Result, arrayvec::ArrayString, smallstr::SmallString};
+use crate::{Result, arrayvec::ArrayString, at, smallstr::SmallString};
 
 /// Provides a shared empty string slice.
 ///
@@ -222,6 +222,31 @@ where
 	candidates
 		.into_iter()
 		.any(|candidate| candidate.as_ref() == item)
+}
+
+/// Matches a string against a pattern in which each `*` stands for any sequence
+/// of characters, an empty one included.
+///
+/// All else in the pattern is literal, so one without a `*` matches only the
+/// string equal to it.
+#[must_use]
+pub fn matches_wildcard(pattern: &str, value: &str) -> bool {
+	let Some((prefix, rest)) = pattern.split_once('*') else {
+		return pattern == value;
+	};
+
+	let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
+
+	// Taking each part at its first place leaves the most for those after it.
+	value
+		.strip_prefix(prefix)
+		.and_then(|value| value.strip_suffix(suffix))
+		.and_then(|value| {
+			middle
+				.split('*')
+				.try_fold(value, |value, part| value.split_once(part).map(at!(1)))
+		})
+		.is_some()
 }
 
 /// Returns a deterministic prefix selected from the string contents.

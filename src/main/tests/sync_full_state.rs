@@ -57,6 +57,7 @@ const ACCESS_TOKEN: &str = "sync-full-state-test-access-token";
 const REMOVED_TOKEN: &str = "sync-full-state-test-removed-token";
 const RENAMED_TOKEN: &str = "sync-full-state-test-renamed-token";
 const DEPARTED_TOKEN: &str = "sync-full-state-test-departed-token";
+const FRESH_TOKEN: &str = "sync-full-state-test-fresh-token";
 const RETURNING_TOKEN: &str = "sync-full-state-test-returning-token";
 const EMPTY_TIMELINE: &str = r#"{"room":{"timeline":{"limit":0}}}"#;
 
@@ -197,6 +198,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_hidden_rename_replaces_the_member_event(&client).await?;
 	a_replaced_departure_reaches_the_device_lists(&client).await?;
 	a_shown_change_keeps_the_state_before_it(&client, &user).await?;
+	a_fresh_join_the_timeline_hides_stays_in_state(&client).await?;
 	a_removal_mid_sync_hides_later_state(&client).await
 }
 
@@ -280,6 +282,7 @@ async fn state_the_timeline_filter_hides_reaches_the_state_section(
 
 	let latest = Some(topic.as_str());
 	let hidden = r#"{"room":{"timeline":{"limit":3,"not_types":["m.room.topic"]}}}"#;
+	let pattern = r#"{"room":{"timeline":{"limit":3,"not_types":["m.room.top*"]}}}"#;
 	let unwanted = r#"{"room":{
 		"timeline":{"limit":3,"not_types":["m.room.topic"]},
 		"state":{"not_types":["m.room.topic"]}
@@ -287,6 +290,7 @@ async fn state_the_timeline_filter_hides_reaches_the_state_section(
 
 	for (case, query, expected) in [
 		("incremental", [("since", since), ("filter", hidden)].as_slice(), latest),
+		("pattern", [("since", since), ("filter", pattern)].as_slice(), latest),
 		("initial", [("filter", hidden)].as_slice(), latest),
 		("full state", [("full_state", "true"), ("filter", hidden)].as_slice(), latest),
 		("unwanted", [("since", since), ("filter", unwanted)].as_slice(), None),
@@ -307,6 +311,16 @@ async fn state_the_timeline_filter_hides_reaches_the_state_section(
 			event_ids(state, "m.room.name").eq([earlier.as_str()]),
 			"{case} earlier name: {response}"
 		);
+	}
+
+	let everything = r#"{"room":{"timeline":{"limit":3,"not_types":["*"]}}}"#;
+	let response = sync(client, &[("since", since), ("filter", everything)]).await?;
+	let state = section_events(&response, &room, "state")?;
+
+	assert!(section_events(&response, &room, "timeline")?.is_empty(), "{response}");
+
+	for (event_type, latest) in [("m.room.topic", &topic), ("m.room.name", &name)] {
+		assert!(event_ids(state, event_type).eq([latest.as_str()]), "{event_type}: {response}");
 	}
 
 	Ok(())
@@ -460,6 +474,34 @@ async fn a_shown_change_keeps_the_state_before_it(
 			1,
 			"{case} timeline: {response}"
 		);
+	}
+
+	Ok(())
+}
+
+/// The user's own join reaches them though the timeline has no place for it.
+///
+/// A fresh join without any other event moves from state to the timeline, whose
+/// filter here hides it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_fresh_join_the_timeline_hides_stays_in_state(client: &Client<'_>) -> Result {
+	let services = client.services;
+	let (user_id, fresh) = account(services, client.base, "fresh", FRESH_TOKEN).await?;
+	let room = client.create_private_room().await?;
+	let before = sync(&fresh, &[]).await?;
+	let since = field(&before, "next_batch")?;
+
+	client.admit(&room, &fresh, &user_id).await?;
+
+	for types in ["*", "m.room.member"] {
+		let filter = json!({ "room": { "timeline": { "limit": 0, "not_types": [types] } } });
+		let query = [("since", since), ("filter", &filter.to_string())];
+		let response = sync(&fresh, &query).await?;
+		let joins = member_events(&response, &room, &user_id)?
+			.map(|event| &event["content"]["membership"]);
+
+		assert!(joins.eq(["join"]), "{types}: {response}");
+		assert!(section_events(&response, &room, "timeline")?.is_empty(), "{response}");
 	}
 
 	Ok(())

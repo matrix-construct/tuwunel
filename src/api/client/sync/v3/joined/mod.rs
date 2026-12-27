@@ -266,6 +266,8 @@ pub(super) async fn load_room(
 	let prev_batch =
 		compute_join_prev_batch(&window, joined_sender_member.as_ref(), since, next_batch);
 
+	let hidden_join = hidden_join(joined_sender_member.as_ref(), state_after, filter);
+
 	let in_window = in_window(since, next_batch);
 
 	let NotificationGates {
@@ -306,7 +308,8 @@ pub(super) async fn load_room(
 	let state_events = without_keys_of(&hidden, state_events)
 		.into_iter()
 		.chain(without_keys_of(&hidden, lazy_members))
-		.chain(hidden);
+		.chain(hidden)
+		.chain(hidden_join);
 
 	let flags = FinalizeJoinFlags {
 		encrypted,
@@ -902,6 +905,19 @@ fn take_sender_membership_for_join(
 			| true => state_events[pos].clone(),
 			| false => state_events.swap_remove(pos),
 		})
+}
+
+/// Returns the join given to the timeline when its filter would drop it there.
+///
+/// Legacy state gets it back, or the client would never learn of its own join.
+/// MSC4222's `state_after` has kept it.
+fn hidden_join(
+	join: Option<&PduEvent>,
+	state_after: StateAfter,
+	filter: &FilterDefinition,
+) -> Option<PduEvent> {
+	join.filter(|&join| !state_after.requested() && !filter.room.timeline.matches(join))
+		.cloned()
 }
 
 async fn gather_typing_events(

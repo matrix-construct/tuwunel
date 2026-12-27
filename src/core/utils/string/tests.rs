@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 use super::{
 	contains_any, equals_any, is_namespaced_id, is_opaque_id, is_unreserved, is_unreserved_byte,
-	lowercase, markdown_cell, plural, single_line, to_opaque_id, truncate_chars,
+	lowercase, markdown_cell, matches_wildcard, plural, single_line, to_opaque_id,
+	truncate_chars,
 };
 use crate::{arrayvec::ArrayString, smallstr::SmallString};
 
@@ -367,4 +368,38 @@ fn namespaced_id_leads_with_a_lowercase_letter() {
 	assert!(!is_namespaced_id(".livekit"));
 	assert!(!is_namespaced_id("live kit"));
 	assert!(!is_namespaced_id("live~kit"));
+}
+
+#[test]
+fn a_wildcard_stands_for_any_sequence() {
+	for (pattern, value, expected) in [
+		("*", "m.room.name", true),
+		("*", "", true),
+		("**", "m.room.name", true),
+		("m.room.*", "m.room.name", true),
+		("m.room.*", "m.room.", true),
+		("m.room.*", "m.room", false),
+		("m.room.*", "org.m.room.name", false),
+		("*.name", "m.room.name", true),
+		("*.name", "m.room.name.old", false),
+		("m.*.member", "m.room.member", true),
+		("m.*.member", "m.room.members", false),
+		("m.*.*e", "m.room.name", true),
+		("m.*.*e", "m.room.topic", false),
+		("a*a", "a", false),
+		("a*a", "aa", true),
+		("*ab*b", "abb", true),
+		("*ab*b", "ab", false),
+		("*a*b*", "b.a", false),
+		("*a*b*", "aba", true),
+		("*a*b*a", "aba", true),
+		("*a*b*a", "abab", false),
+		("m.room?name", "m.room.name", false),
+		("m.room?name", "m.room?name", true),
+		("m.room", "m.room.name", false),
+		("m.room", "m.room", true),
+		("", "m.room.name", false),
+	] {
+		assert_eq!(matches_wildcard(pattern, value), expected, "{pattern} on {value}");
+	}
 }

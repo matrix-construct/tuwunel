@@ -7,7 +7,10 @@ use ruma::{
 };
 use serde_json::{Map, Value};
 use smallvec::SmallVec;
-use tuwunel_core::is_equal_to;
+use tuwunel_core::{
+	is_equal_to,
+	utils::{set::is_admitted, string::matches_wildcard},
+};
 
 use super::{
 	Event,
@@ -34,125 +37,76 @@ pub trait Matches<T> {
 impl<E: Event> Matches<&E> for RoomEventFilter {
 	#[inline]
 	fn matches(&self, event: &E) -> bool {
-		if !matches_sender(event, self) {
-			return false;
-		}
+		self.matches(event.sender())
+			&& self.matches(event.room_id())
+			&& self.matches(&*event.kind().to_cow_str())
+			&& matches_url(event, self)
+	}
+}
 
-		if !matches_room(event, self) {
-			return false;
-		}
+/// Settles the sender lists alone, for a caller that knows no more yet.
+///
+/// The room, the type and the content are still to be judged.
+impl Matches<&UserId> for RoomEventFilter {
+	#[inline]
+	fn matches(&self, sender: &UserId) -> bool {
+		is_admitted(sender, self.senders.as_deref(), &self.not_senders)
+	}
+}
 
-		if !matches_type(event, self) {
-			return false;
-		}
+/// Settles the room lists alone, for a caller that gathers one room's events.
+///
+/// The sender, the type and the content are still to be judged.
+impl Matches<&RoomId> for RoomEventFilter {
+	#[inline]
+	fn matches(&self, room_id: &RoomId) -> bool {
+		is_admitted(room_id, self.rooms.as_deref(), &self.not_rooms)
+	}
+}
 
-		if !matches_url(event, self) {
-			return false;
-		}
-
-		true
+/// Settles the type lists alone, which needs no event.
+///
+/// An event of an admitted type can still fail the filter's other conditions.
+impl Matches<&str> for RoomEventFilter {
+	#[inline]
+	fn matches(&self, kind: &str) -> bool {
+		admits_type(kind, self.types.as_deref(), &self.not_types)
 	}
 }
 
 impl Matches<&RoomId> for RoomFilter {
 	#[inline]
-	fn matches(&self, room_id: &RoomId) -> bool { matches_room_id(room_id, self) }
+	fn matches(&self, room_id: &RoomId) -> bool {
+		is_admitted(room_id, self.rooms.as_deref(), &self.not_rooms)
+	}
 }
 
 impl Matches<&UserId> for Filter {
 	#[inline]
-	fn matches(&self, user_id: &UserId) -> bool { matches_user_id(user_id, self) }
+	fn matches(&self, sender: &UserId) -> bool {
+		is_admitted(sender, self.senders.as_deref(), &self.not_senders)
+	}
 }
 
-fn matches_user_id(user_id: &UserId, filter: &Filter) -> bool {
-	if filter
-		.not_senders
-		.iter()
-		.any(is_equal_to!(user_id))
-	{
-		return false;
+impl Matches<&str> for Filter {
+	#[inline]
+	fn matches(&self, kind: &str) -> bool {
+		admits_type(kind, self.types.as_deref(), &self.not_types)
 	}
-
-	if let Some(senders) = filter.senders.as_ref()
-		&& !senders.iter().any(is_equal_to!(user_id))
-	{
-		return false;
-	}
-
-	true
 }
 
-fn matches_room_id(room_id: &RoomId, filter: &RoomFilter) -> bool {
-	if filter.not_rooms.iter().any(is_equal_to!(room_id)) {
-		return false;
-	}
-
-	if let Some(rooms) = filter.rooms.as_ref()
-		&& !rooms.iter().any(is_equal_to!(room_id))
-	{
-		return false;
-	}
-
-	true
+fn admits_type(kind: &str, allow: Option<&[String]>, deny: &[String]) -> bool {
+	!names_type(deny, kind) && allow.is_none_or(|types| names_type(types, kind))
 }
 
-fn matches_room<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
-	if filter
-		.not_rooms
-		.iter()
-		.any(is_equal_to!(event.room_id()))
-	{
-		return false;
-	}
-
-	if let Some(rooms) = filter.rooms.as_ref()
-		&& !rooms.iter().any(is_equal_to!(event.room_id()))
-	{
-		return false;
-	}
-
-	true
-}
-
-fn matches_sender<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
-	if filter
-		.not_senders
-		.iter()
-		.any(is_equal_to!(event.sender()))
-	{
-		return false;
-	}
-
-	if let Some(senders) = filter.senders.as_ref()
-		&& !senders.iter().any(is_equal_to!(event.sender()))
-	{
-		return false;
-	}
-
-	true
-}
-
-fn matches_type<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
-	matches_type_name(&event.kind().to_cow_str(), filter)
-}
-
-/// Returns whether a filter's type lists admit an event type.
+/// Returns whether a type list names an event type, literally or by pattern.
 ///
-/// It settles the type before an event is loaded. An event of an admitted type
-/// can still fail the filter's other conditions, which only the event answers.
-#[must_use]
-pub fn matches_type_name(kind: &str, filter: &RoomEventFilter) -> bool {
-	if filter.not_types.iter().any(is_equal_to!(kind)) {
-		return false;
-	}
-
-	if let Some(types) = filter.types.as_ref()
-		&& !types.iter().any(is_equal_to!(kind))
-	{
-		return false;
-	}
-
-	true
+/// The literals go first, so a type listed by its name costs no pattern search.
+fn names_type(types: &[String], kind: &str) -> bool {
+	types.iter().any(is_equal_to!(kind))
+		|| types
+			.iter()
+			.any(|pattern| matches_wildcard(pattern, kind))
 }
 
 fn matches_url<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
@@ -161,10 +115,7 @@ fn matches_url<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
 	};
 
 	//TODO: might be better to use Ruma's Raw rather than serde here
-	let url = event
-		.get_content_as_value()
-		.get("url")
-		.is_some_and(Value::is_string);
+	let url = event.get_content_as_value().get("url").is_some();
 
 	match url_filter {
 		| UrlFilter::EventsWithUrl => url,
@@ -282,10 +233,16 @@ fn split_field(field: &str) -> FieldPath {
 
 #[cfg(test)]
 mod tests {
-	use ruma::serde::Raw;
+	use ruma::{
+		api::client::filter::{Filter, RoomEventFilter, UrlFilter},
+		event_id, room_id,
+		serde::Raw,
+		user_id,
+	};
 	use serde_json::{Value, json};
 
-	use super::{split_field, trim_event_fields};
+	use super::{Matches, split_field, trim_event_fields};
+	use crate::pdu::PduEvent;
 
 	fn segments(field: &str) -> Vec<String> { split_field(field).into_vec() }
 
@@ -333,5 +290,103 @@ mod tests {
 	#[test]
 	fn split_trailing_backslash() {
 		assert_eq!(segments(r"foo\"), [r"foo\"]);
+	}
+
+	#[test]
+	fn types_match_literally_or_by_pattern() {
+		let types = |types: &[&str]| {
+			types
+				.iter()
+				.copied()
+				.map(ToOwned::to_owned)
+				.collect()
+		};
+
+		for (listed, expected) in [
+			(["m.room.name", "m.other"], true),
+			(["m.other", "m.room.*"], true),
+			(["m.other", "*.name"], true),
+			(["m.other", "m.room?name"], false),
+			(["m.other", "m.room"], false),
+		] {
+			let allow = RoomEventFilter {
+				types: Some(types(&listed)),
+				..Default::default()
+			};
+
+			let deny = RoomEventFilter {
+				not_types: types(&listed),
+				..Default::default()
+			};
+
+			assert_eq!(allow.matches("m.room.name"), expected, "allowed by {listed:?}");
+			assert_eq!(!deny.matches("m.room.name"), expected, "denied by {listed:?}");
+		}
+	}
+
+	#[test]
+	fn a_denied_type_loses_to_no_allowance() {
+		let types = |types: &[&str]| {
+			types
+				.iter()
+				.copied()
+				.map(ToOwned::to_owned)
+				.collect()
+		};
+
+		let filter = |allow: Option<&[&str]>, deny: &[&str]| Filter {
+			types: allow.map(types),
+			not_types: types(deny),
+			..Default::default()
+		};
+
+		for (allow, deny, expected) in [
+			(None, [].as_slice(), true),
+			(Some([].as_slice()), [].as_slice(), false),
+			(Some(["*"].as_slice()), ["m.presence"].as_slice(), false),
+			(Some(["m.presence"].as_slice()), ["m.*"].as_slice(), false),
+			(Some(["m.other", "m.pres*"].as_slice()), ["m.other"].as_slice(), true),
+		] {
+			assert_eq!(filter(allow, deny).matches("m.presence"), expected, "{allow:?} {deny:?}");
+		}
+	}
+
+	#[test]
+	fn a_url_of_any_type_counts() {
+		for (content, expected) in [
+			(json!({ "url": "mxc://localhost/a" }), true),
+			(json!({ "url": null }), true),
+			(json!({ "url": {} }), true),
+			(json!({ "info": { "url": "mxc://localhost/a" } }), false),
+		] {
+			let event = message(&content);
+			let filter = |url_filter| RoomEventFilter {
+				url_filter: Some(url_filter),
+				..Default::default()
+			};
+
+			assert_eq!(filter(UrlFilter::EventsWithUrl).matches(&event), expected, "{content}");
+			assert_eq!(
+				filter(UrlFilter::EventsWithoutUrl).matches(&event),
+				!expected,
+				"{content}"
+			);
+		}
+	}
+
+	fn message(content: &Value) -> PduEvent {
+		serde_json::from_value(json!({
+			"event_id": event_id!("$event:localhost"),
+			"room_id": room_id!("!room:localhost"),
+			"sender": user_id!("@alice:localhost"),
+			"type": "m.room.message",
+			"origin_server_ts": 1,
+			"depth": 1,
+			"auth_events": [],
+			"prev_events": [],
+			"hashes": { "sha256": "" },
+			"content": content,
+		}))
+		.expect("test event parses")
 	}
 }

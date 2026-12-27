@@ -21,7 +21,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
-	event::{Matches, matches_type_name},
+	event::Matches,
 	pdu::{PduEvent, RawPduId, Requester},
 };
 use tuwunel_service::{
@@ -440,7 +440,7 @@ async fn build_state_response(
 		.into_iter()
 		.stream()
 		.flat_map(keyed_ids)
-		.ready_filter(|((event_type, _), _)| matches_type_name(&event_type.to_cow_str(), filter))
+		.ready_filter(|((event_type, _), _)| filter.matches(&*event_type.to_cow_str()))
 		.ready_filter_map(|((event_type, state_key), event_id)| {
 			if filter.lazy_load_options.is_enabled()
 				&& event_type == StateEventType::RoomMember

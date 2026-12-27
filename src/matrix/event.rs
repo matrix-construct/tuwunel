@@ -33,7 +33,7 @@ use tuwunel_core::{Result, utils, utils::BoolExt};
 
 pub(crate) use self::sticky::deserialize_lenient as deserialize_sticky;
 pub use self::{
-	filter::{Matches, matches_type_name, trim_event_fields},
+	filter::{Matches, trim_event_fields},
 	format::{Owned, Ref},
 	id::*,
 	msgtype::MsgType,

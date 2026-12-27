@@ -22,6 +22,7 @@ mod get;
 
 const ACCESS_TOKEN: &str = "messages-empty-filtered-page-access-token";
 const EXCLUDED_FILTER: &str = r#"{"types":["com.example.never"]}"#;
+const PATTERN_FILTER: &str = r#"{"types":["m.room.hist*"]}"#;
 
 /// Keeps exhausted backward pagination advancing to the local edge.
 ///
@@ -101,6 +102,17 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	);
 
 	assert_eq!(filtered["end"].as_str(), Some(expected_end.as_str()));
+
+	let pattern_query = [("dir", "b"), ("limit", "100"), ("filter", PATTERN_FILTER)];
+	let matched = messages(&client, room.as_str(), &pattern_query).await?;
+	let matched: Vec<_> = matched["chunk"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.map(|event| &event["type"])
+		.collect();
+
+	assert_eq!(matched, ["m.room.history_visibility"]);
 
 	let at_edge_query = [("dir", "b"), ("limit", "100"), ("from", expected_end.as_str())];
 

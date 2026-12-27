@@ -37,6 +37,21 @@ where
 	allowed.is_empty() || allowed.contains(item)
 }
 
+/// Reports whether an allow list and a deny list let a value through.
+///
+/// An absent allow list admits every value and an empty one none. The deny list
+/// wins over it.
+#[must_use]
+pub fn is_admitted<T, V>(value: &V, allow: Option<&[T]>, deny: &[T]) -> bool
+where
+	T: PartialEq<V>,
+	V: ?Sized,
+{
+	let names = |list: &[T]| list.iter().any(|item| item == value);
+
+	!names(deny) && allow.is_none_or(names)
+}
+
 /// Lazily fill the cached head of `stream` into `peeked` and return a borrow.
 ///
 /// On entry, `Some(v)` in `peeked` is a previously-buffered head that has not

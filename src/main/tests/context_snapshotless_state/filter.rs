@@ -32,6 +32,7 @@ pub(super) async fn filtered_state(
 	let state = async |filter| owner.filtered(&room_id, &event_id, &filter).await;
 	let all = state(json!({})).await?;
 	let topic = state(json!({ "types": ["m.room.topic"] })).await?;
+	let pattern = state(json!({ "types": ["m.room.top*"] })).await?;
 	let without_topic = state(json!({ "not_types": ["m.room.topic"] })).await?;
 	let from_member = state(json!({ "not_senders": [owner_id] })).await?;
 	let lazy = state(json!({ "lazy_load_members": true })).await?;
@@ -46,6 +47,7 @@ pub(super) async fn filtered_state(
 
 	assert!(all.contains(&member_key()) && all.contains(&topic_key()), "{all:?}");
 	assert_eq!(topic, [topic_key()], "one type wanted");
+	assert_eq!(pattern, [topic_key()], "a pattern of types wanted");
 	assert_eq!(without_topic, without(topic_key()), "one type unwanted");
 	assert_eq!(from_member, [member_key()], "one sender unwanted");
 	assert_eq!(lazy, without(member_key()), "lazily loaded members");

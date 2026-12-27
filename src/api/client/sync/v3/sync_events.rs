@@ -570,7 +570,7 @@ async fn process_presence_updates(
 	services
 		.presence
 		.presence_since(since, Some(next_batch))
-		.ready_filter(|(user_id, ..)| filter.presence.matches(user_id))
+		.ready_filter(|&(user_id, ..)| filter.presence.matches(user_id))
 		.filter(|(user_id, ..)| {
 			services
 				.state_cache
