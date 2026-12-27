@@ -524,7 +524,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4176 | 🟥 ● | 0/0 | Translatable Errors | no localized error messages map |
 | MSC4174 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Web push | Web Push works; a push service's request to wait is forgotten at a restart ⚙️ `sending.retry_backoff_limit` |
 | MSC4173 | 🟥 ● | 0/0 | test pusher | no /pushers/push test endpoint |
-| MSC4168 | 🟨 ● | 20/30 | Update `m.space.*` state on room upgrade | Other rooms keep linking to the old room; copied links lose their server list |
+| MSC4168 | 🟨 ● | 20/40 | Update `m.space.*` state on room upgrade | Links are copied into the new room only, with `via` rewritten. Others stay old. |
 | MSC4167 | 🟥 ● | 0/0 | Copy bans on room upgrade | bans not copied during room upgrade |
 | MSC4166 | ✅ ● | 100/100 | Specify `/turnServer` response when no TURN servers are available | turnServer returns 404 M_NOT_FOUND when no TURN URIs configured |
 | MSC4165 | ✅ ● | 100/100 | Remove own power level on deactivation | power level entry removed for self on deactivation |

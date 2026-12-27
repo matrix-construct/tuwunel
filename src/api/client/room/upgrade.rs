@@ -3,7 +3,8 @@ use std::{cmp::max, iter::once};
 use axum::extract::State;
 use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId, UserId,
+	CanonicalJsonObject, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
+	ServerName, UserId,
 	api::client::room::upgrade_room::v3,
 	events::{
 		StateEventType, TimelineEventType,
@@ -556,16 +557,10 @@ async fn rebuild_state_event<Pdu: Event>(&self, event: &Pdu) -> Result<PduBuilde
 
 			to_raw_value(&content)?
 		},
-		// MSC4168: rewrite `via` to the upgrading server's name on copied
-		// space-graph state events, since the previous room's via list may
-		// no longer cover the upgraded room.
 		| TimelineEventType::SpaceChild | TimelineEventType::SpaceParent => {
-			let mut content = event.get_content_as_value();
-			if let Some(obj) = content.as_object_mut() {
-				obj.insert("via".to_owned(), json!([self.sender_user.server_name().as_str()]));
-			}
+			let content = event.get_content_as_value();
 
-			to_raw_value(&content)?
+			to_raw_value(&with_via(content, self.sender_user.server_name()))?
 		},
 		| _ => to_raw_value(event.content())?,
 	};
@@ -576,6 +571,21 @@ async fn rebuild_state_event<Pdu: Event>(&self, event: &Pdu) -> Result<PduBuilde
 		state_key: event.state_key().map(Into::into),
 		..Default::default()
 	})
+}
+
+/// Names `server` as the one to route through, in a copied link between rooms.
+///
+/// The old room's servers may not be in the new one (MSC4168). An empty or
+/// missing `via` is a link taken away, which a server here would restore.
+fn with_via(mut content: JsonValue, server: &ServerName) -> JsonValue {
+	if let Some(via) = content
+		.get_mut("via")
+		.filter(|via| via.as_array().is_some_and(|via| !via.is_empty()))
+	{
+		*via = json!([server]);
+	}
+
+	content
 }
 
 // MSC4289: creators need no users entry, and only they may tombstone by default.
