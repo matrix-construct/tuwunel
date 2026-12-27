@@ -57,14 +57,66 @@ where
 	match timeout(limit, self.execute(dest, request)).await {
 		| Ok(result) => result,
 		| Err(_elapsed) => {
-			let error = err!("{dest} did not answer within {limit:?}");
+			let error = self.give_up(dest, limit).await;
 
-			self.evict_cached(dest).await;
 			self.record_error(dest, &error);
 
 			Err(error)
 		},
 	}
+}
+
+/// Sends a federation request for a client that looks something up, recording
+/// no failure.
+///
+/// Such a lookup is sent whatever the peer's backoff, so its failure must not
+/// add to it: a few of them during a short outage would hold back all traffic
+/// to the server for a day, and a name still being typed would be recorded as a
+/// peer. An answer clears the peer's failures, as after
+/// [`super::Service::execute`].
+///
+/// A `limit` covers resolution too, and running out of it drops the
+/// destination's cached route.
+#[implement(super::Service)]
+#[tracing::instrument(skip_all, name = "lookup", level = "debug")]
+pub async fn execute_lookup<T>(
+	&self,
+	dest: &ServerName,
+	request: T,
+	limit: Option<Duration>,
+) -> Result<T::IncomingResponse>
+where
+	T: OutgoingRequest + Debug + Send,
+	T::Authentication: FedAuth,
+	T::PathBuilder: FedPath,
+{
+	let client = &self.services.client.federation;
+	let limit = limit.unwrap_or(Duration::MAX);
+	let lookup = async {
+		let response = self
+			.execute_uncounted(client, dest, request)
+			.await?;
+
+		self.record_success(dest).await;
+
+		Ok(response)
+	};
+
+	match timeout(limit, lookup).await {
+		| Ok(result) => result,
+		| Err(_elapsed) => Err(self.give_up(dest, limit).await),
+	}
+}
+
+/// Drops the cached route of a destination that ran out of time, and returns
+/// the error to answer with.
+///
+/// The server may have moved, so the next request has to resolve it anew.
+#[implement(super::Service)]
+async fn give_up(&self, dest: &ServerName, limit: Duration) -> Error {
+	self.evict_cached(dest).await;
+
+	err!("{dest} did not answer within {limit:?}")
 }
 
 /// Sends a federation request with the standard federation client.

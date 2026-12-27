@@ -2,7 +2,7 @@
 
 use std::iter::once;
 
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result,
@@ -16,7 +16,7 @@ use self::{
 	fixture::boot,
 };
 
-#[expect(dead_code)] // Only the admin API is requested.
+#[expect(dead_code)] // Only the admin API and one directory search are requested.
 mod client;
 mod fixture;
 
@@ -29,10 +29,13 @@ const HOUR: u64 = 60 * 60;
 /// A name whose last failure is long past is no destination.
 ///
 /// The list leaves it out and the details and rooms routes answer as for a name
-/// never seen, while a reset still removes its rows.
+/// never seen, while a reset still removes its rows. A client's search of
+/// another server's directory records no failure, so it adds no destination.
 #[test]
 fn an_expired_failure_names_no_destination() -> Result {
-	let options = ["admin.room.create=true", "registration.grant_admin_to_first_user=false"];
+	let options = ["admin.room.create=true", "registration.grant_admin_to_first_user=false"]
+		.into_iter()
+		.chain(once("network.http.ip_range_denylist=[]"));
 
 	boot("federation-destinations", options, exercise)
 }
@@ -44,6 +47,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	services.admin.make_user_admin(&admin_id).await?;
 
 	let admin = Client { services, base, token: ADMIN_TOKEN };
+	let search = admin
+		.post_url(&admin.url("publicRooms?server=127.0.0.1:1"), &json!({}))
+		.await?;
+
+	assert_eq!(search.status(), StatusCode::BAD_GATEWAY);
+
 	let expired = server_name!("expired.example");
 	let recent = server_name!("recent.example");
 

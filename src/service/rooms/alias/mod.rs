@@ -305,7 +305,7 @@ impl Service {
 		let response = self
 			.services
 			.federation
-			.execute_within(server, request, QUERY_LIMIT)
+			.execute_lookup(server, request, Some(QUERY_LIMIT))
 			.await
 			.map_err(|error| gateway_error(server, error))?;
 

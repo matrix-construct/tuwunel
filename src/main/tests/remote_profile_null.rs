@@ -20,7 +20,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel::Args;
 use tuwunel_core::{Result, ruma::UserId};
-use tuwunel_service::Services;
+use tuwunel_service::{Services, federation::Classification};
 
 use self::{
 	client::register,
@@ -51,7 +51,8 @@ const READER_TOKEN: &str = "remote-profile-null-reader-token";
 
 /// Legacy null profile rows remain refreshable across a process restart.
 ///
-/// Full and field client reads publish valid replacements fetched from a peer.
+/// Full and field client reads publish valid replacements fetched from a peer,
+/// whose answer clears a failure recorded before it.
 #[test]
 fn remote_null_profiles_survive_refresh_and_reopen() -> Result {
 	if let Some((phase, database)) = child_phase() {
@@ -123,6 +124,10 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, seed: 
 	let path = format!("profile/{user}");
 	let before = services.globals.current_count();
 
+	services
+		.federation
+		.record_failure(&peer, Classification::Transient);
+
 	for expected in 1..=2 {
 		services
 			.profile
@@ -133,6 +138,11 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener, seed: 
 		assert_eq!(requests.load(Ordering::SeqCst), expected);
 		assert_eq!(services.globals.current_count(), before);
 	}
+
+	assert!(
+		!services.federation.peer_has_failures(&peer).await,
+		"an answer left the failure"
+	);
 
 	// A null the peer sent and a field it left out are both unset to a reader here.
 	for unset in [&user, &bare] {

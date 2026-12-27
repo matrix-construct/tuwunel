@@ -233,7 +233,7 @@ pub async fn get_public_rooms_filtered_helper(
 
 		let response = services
 			.federation
-			.execute(other_server, request)
+			.execute_lookup(other_server, request, None)
 			.await?;
 
 		return Ok(get_public_rooms_filtered::v3::Response {

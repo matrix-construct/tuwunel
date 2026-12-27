@@ -12,7 +12,7 @@ use futures::{
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, MxcUri, OwnedMxcUri, OwnedRoomId, OwnedUserId,
 	RoomId, UserId,
-	api::federation::query::get_profile_information,
+	api::federation::query::get_profile_information::v1::Request as ProfileRequest,
 	events::{
 		StateEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -1195,13 +1195,12 @@ pub async fn fetch_remote_profile(&self, user_id: &UserId) -> Result {
 		"fetch remote profile called with a local user"
 	);
 
+	let request = ProfileRequest { user_id: user_id.to_owned(), field: None };
+
 	if let Ok(response) = self
 		.services
 		.federation
-		.execute(user_id.server_name(), get_profile_information::v1::Request {
-			user_id: user_id.to_owned(),
-			field: None,
-		})
+		.execute_lookup(user_id.server_name(), request, None)
 		.await
 	{
 		self.merge_profile(user_id, response).await?;

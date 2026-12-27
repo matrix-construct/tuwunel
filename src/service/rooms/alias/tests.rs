@@ -40,7 +40,7 @@ use crate::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
 	test_utils::{
-		Warnings, appservice_registration, as_token_accepted, fixture, loaded_fixture,
+		Warnings, appservice_registration, as_token_accepted, asked, fixture, loaded_fixture,
 		membership_update, namespace, pdu_json, save_room_state, store_outlier, with_state_key,
 	},
 };
@@ -829,7 +829,8 @@ async fn denied_alias_server_is_refused() -> Result {
 ///
 /// The server accepts the connection and never answers, and the connect and
 /// transport timeouts are far longer, so only that limit ends the query. The
-/// clock is paused, so it jumps to the limit once the query is idle.
+/// clock is paused, so it jumps to the limit once the query is idle. The route
+/// is then forgotten, and no failure recorded, as for any client's lookup.
 #[tokio::test]
 async fn an_alias_query_ends_at_its_limit() -> Result {
 	let config = Figment::new()
@@ -843,12 +844,17 @@ async fn an_alias_query_ends_at_its_limit() -> Result {
 
 	let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
 	let alias = RoomAliasId::parse(format!("#room:{}", listener.local_addr()?))?;
+	let server = alias.server_name();
+	let services = &fixture.services;
+	let resolver = &services.resolver;
+
+	resolver.get_actual_dest(server).await?;
+	assert!(resolver.cache.has_destination(server).await, "the route is cached");
 
 	pause();
 
 	let started = Instant::now();
-	let error = fixture
-		.services
+	let error = services
 		.alias
 		.resolve_alias(&alias)
 		.await
@@ -860,6 +866,8 @@ async fn an_alias_query_ends_at_its_limit() -> Result {
 	assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY, "{error:?}");
 	assert!(elapsed >= QUERY_LIMIT, "the query ended early, after {elapsed:?}");
 	assert!(elapsed < QUERY_LIMIT * 2, "the query outlasted its limit: {elapsed:?}");
+	assert!(!resolver.cache.has_destination(server).await, "the route outlived the query");
+	assert!(!asked(services, server.as_str()).await?, "the query recorded a failure");
 
 	Ok(())
 }

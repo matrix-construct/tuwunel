@@ -5,6 +5,7 @@
 //! The cases cover legacy and timestamped rows, class selection, grace tiers,
 //! delay curves, deadlines, and saturation.
 
+mod lookup;
 mod streak;
 
 use std::{
