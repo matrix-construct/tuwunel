@@ -11,6 +11,9 @@ use tuwunel_matrix::Event;
 
 use super::{Accessibility, Cached, Identifier, cache::Provenance};
 
+type Children = Vec<Raw<HierarchySpaceChildEvent>>;
+type ChildOrder = (Option<HierarchySpaceChildEvent>, Option<String>);
+
 /// Gets the summary of a space using solely local information.
 #[implement(super::Service)]
 #[tracing::instrument(name = "local", level = "debug", skip_all)]
@@ -88,10 +91,11 @@ pub(super) async fn get_summary_and_children_local(
 		return Err!(Request(NotFound("Space room not found locally.")));
 	}
 
-	let children_state: Vec<_> = self
+	let children_state = self
 		.get_space_child_events(current_room)
 		.map(Event::into_format)
 		.collect()
+		.map(sort_children)
 		.await;
 
 	let summary = self
@@ -109,11 +113,30 @@ pub(super) async fn get_summary_and_children_local(
 	summary
 }
 
+/// Orders a space's children as the spec orders them.
+///
+/// Children with a valid `order` come first, by that order; ties, and the
+/// children without one, go by `origin_server_ts` and then `state_key`. A child
+/// that does not deserialize sorts before all of them, by its raw state key.
+pub(super) fn sort_children(mut children: Children) -> Children {
+	children.sort_by_cached_key(child_order);
+	children
+}
+
+/// Keys a child by the child itself, or by its raw state key when it does not
+/// deserialize.
+fn child_order(child: &Raw<HierarchySpaceChildEvent>) -> ChildOrder {
+	match child.deserialize() {
+		| Ok(child) => (Some(child), None),
+		| Err(_) => (None, child.get_field("state_key").ok().flatten()),
+	}
+}
+
 #[implement(super::Service)]
 pub(super) async fn get_room_summary(
 	&self,
 	room_id: &RoomId,
-	children_state: Vec<Raw<HierarchySpaceChildEvent>>,
+	children_state: Children,
 	sender: &Identifier<'_>,
 ) -> Result<Accessibility, Error> {
 	let join_rule = self
