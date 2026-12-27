@@ -14,9 +14,10 @@ use ruma::{
 	OwnedRoomId, RoomId, UserId,
 	events::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
-		direct::DirectEvent, room::create::RoomCreateEventContent,
+		direct::DirectEvent, room::create::PreviousRoom,
 	},
 };
+use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use tuwunel_core::{
 	Result, implement, is_equal_to,
@@ -71,6 +72,11 @@ pub(super) struct Planning<'a> {
 	pub(super) at: Option<ShortStateHash>,
 }
 
+#[derive(Deserialize)]
+struct Predecessor {
+	predecessor: Option<PreviousRoom>,
+}
+
 /// Plans the account data a local user's join copies from its room's
 /// predecessor.
 ///
@@ -99,7 +105,7 @@ pub(super) async fn plan_copies(
 		.state
 		.snapshot_or_current(room_id, at)
 		.and_then(|at| accessor.state_get_content(at, &StateEventType::RoomCreate, ""))
-		.map_ok(|content: RoomCreateEventContent| content.predecessor)
+		.map_ok(|Predecessor { predecessor }| predecessor)
 		.await
 	else {
 		return Copies::None;

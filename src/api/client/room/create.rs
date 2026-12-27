@@ -35,7 +35,7 @@ use ruma::{
 };
 use serde::Deserialize;
 use serde_json::{
-	Value as JsonValue, json,
+	Value as JsonValue, from_value, json,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
 use tuwunel_core::{
@@ -690,6 +690,9 @@ async fn create_create_event(
 					))))
 				})?;
 
+			// The sender is the creator, so a client's `creator` means nothing here.
+			content.remove("creator");
+
 			if !services.config.rooms.federate_by_default
 				&& (!services.config.federation.enable || !content.contains_key("m.federate"))
 			{
@@ -724,22 +727,22 @@ async fn create_create_event(
 		.authorization
 		.additional_room_creators
 	{
-		let mut additional_creators = body
-			.creation_content
-			.as_ref()
-			.and_then(|c| {
-				c.deserialize_as_unchecked::<CreationContent>()
-					.ok()
-			})
-			.unwrap_or_default()
-			.additional_creators;
+		let listed: Vec<OwnedUserId> = create_content
+			.get("additional_creators")
+			.map(|creators| from_value(creators.clone().into()))
+			.transpose()
+			.map_err(|e| err!(Request(InvalidParam("Invalid additional_creators: {e}"))))?
+			.unwrap_or_default();
 
-		if *preset == RoomPreset::TrustedPrivateChat {
-			additional_creators.extend(body.invite.clone());
-		}
+		let invited = body
+			.invite
+			.iter()
+			.filter(|_| *preset == RoomPreset::TrustedPrivateChat)
+			.cloned();
 
-		let additional_creators = additional_creators
+		let additional_creators = listed
 			.into_iter()
+			.chain(invited)
 			.sorted()
 			.dedup()
 			.collect_vec();
@@ -823,6 +826,8 @@ async fn create_create_event_legacy(
 							err!(Request(BadJson(debug_error!("Invalid creation content: {e}"))))
 						})?,
 				);
+			} else {
+				content.remove("creator");
 			}
 
 			if !services.config.rooms.federate_by_default

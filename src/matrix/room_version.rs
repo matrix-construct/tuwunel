@@ -3,11 +3,23 @@
 //! The module re-exports Ruma's room-version types and resolves the rules for
 //! supported versions. It also extracts versions from room creation events.
 
-use ruma::{RoomVersionId, events::room::create::RoomCreateEventContent};
+use ruma::RoomVersionId;
 pub use ruma::{RoomVersionId as RoomVersion, room_version_rules::RoomVersionRules};
+use serde::Deserialize;
 use tuwunel_core::{Result, err};
 
 use crate::Event;
+
+/// The part of a creation event's content that names the room's version.
+///
+/// The version decides which of the other fields count and what they may hold,
+/// so none of them is read with it.
+#[derive(Debug, Deserialize)]
+pub struct CreateContent {
+	/// The declared version, or version 1 when the content names none.
+	#[serde(default = "unnamed_version")]
+	pub room_version: RoomVersionId,
+}
 
 /// Resolves the rule set for a supported room version.
 ///
@@ -24,19 +36,12 @@ pub fn rules(room_version_id: &RoomVersionId) -> Result<RoomVersionRules> {
 
 /// Extracts the room version declared by a room creation event.
 ///
-/// The event content is deserialized as `m.room.create` content. The returned
-/// identifier is owned independently of the event.
+/// Only the version is read from the content. The returned identifier is owned
+/// independently of the event.
 pub fn from_create_event<Pdu: Event>(create_event: &Pdu) -> Result<RoomVersionId> {
-	let content: RoomCreateEventContent = create_event.get_content()?;
-	Ok(from_create_content(&content).clone())
+	create_event
+		.get_content()
+		.map(|CreateContent { room_version }| room_version)
 }
 
-/// Borrows the room version from parsed room creation content.
-///
-/// Ruma applies the protocol default while deserializing content that omits the
-/// field. This accessor performs no additional validation.
-#[inline]
-#[must_use]
-pub fn from_create_content(content: &RoomCreateEventContent) -> &RoomVersionId {
-	&content.room_version
-}
+fn unnamed_version() -> RoomVersionId { RoomVersionId::V1 }

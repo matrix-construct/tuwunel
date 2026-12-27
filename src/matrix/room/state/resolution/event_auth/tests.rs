@@ -1,6 +1,7 @@
 use std::io::Error as IoError;
 
 use ruma::{
+	RoomVersionId,
 	api::error::ErrorKind::InvalidParam,
 	events::{
 		StateEventType, TimelineEventType,
@@ -33,7 +34,7 @@ use super::{
 		to_hydra_pdu_event, to_init_pdu_event, to_pdu_event, zara,
 	},
 };
-use crate::{Event, EventHash, PduEvent, StateKey};
+use crate::{Event, EventHash, PduEvent, StateKey, room_version::from_create_event};
 
 #[test]
 fn auth_outcome_preserves_denial_wire_mapping() {
@@ -348,6 +349,60 @@ fn valid_room_create() {
 	let event =
 		room_create_hydra_pdu_event("CREATE", alice(), to_raw_json_value(&content).unwrap());
 	check_room_create(&RoomCreateEvent::new(event), &AuthorizationRules::V12).unwrap();
+}
+
+/// Room version 12 requires `additional_creators` to be an array of user IDs.
+///
+/// Earlier versions ignore the field, and reading an event's own version never
+/// depends on it.
+#[test]
+fn additional_creators_count_from_version_12() {
+	for creators in [json!("@bob:foo"), json!([5]), json!(["bob"]), json!(null)] {
+		let content = json!({ "room_version": "11", "additional_creators": creators });
+		let event = to_init_pdu_event(
+			"CREATE",
+			alice(),
+			TimelineEventType::RoomCreate,
+			Some(""),
+			to_raw_json_value(&content).unwrap(),
+		);
+
+		assert_eq!(from_create_event(&event).unwrap(), RoomVersionId::V11, "{creators}");
+		check_room_create(&RoomCreateEvent::new(event), &AuthorizationRules::V11).unwrap();
+
+		let content = json!({ "room_version": "12", "additional_creators": creators });
+		let event =
+			room_create_hydra_pdu_event("CREATE", alice(), to_raw_json_value(&content).unwrap());
+
+		assert_eq!(from_create_event(&event).unwrap(), RoomVersionId::V12, "{creators}");
+
+		let error = check_room_create(&RoomCreateEvent::new(event), &AuthorizationRules::V12)
+			.unwrap_err();
+
+		assert_eq!(error.kind(), InvalidParam, "{creators}: {error}");
+	}
+}
+
+#[test]
+fn a_create_event_names_its_version_or_none() {
+	let version = |content| {
+		let content = to_raw_json_value(&content).unwrap();
+		let event = to_init_pdu_event(
+			"CREATE",
+			alice(),
+			TimelineEventType::RoomCreate,
+			Some(""),
+			content,
+		);
+
+		from_create_event(&event)
+	};
+
+	assert_eq!(version(json!({})).unwrap(), RoomVersionId::V1);
+	assert_eq!(version(json!({ "room_version": "9" })).unwrap(), RoomVersionId::V9);
+
+	version(json!({ "room_version": null })).unwrap_err();
+	version(json!({ "room_version": 9 })).unwrap_err();
 }
 
 #[test]

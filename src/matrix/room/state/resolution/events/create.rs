@@ -103,10 +103,9 @@ impl<E: Event> RoomCreateEvent<E> {
 	/// field of `AuthorizationRules` is set, any additional user IDs in
 	/// `additional_creators`, if present, will also be considered creators.
 	///
-	/// This function ignores the primary room creator, and should only be used
-	/// in `check_room_member_join`. Otherwise, you should use `creators`
-	/// instead.
-	pub(super) fn additional_creators(
+	/// Use this to validate the additional creators alone. Use `creators` when
+	/// the primary room creator must be included.
+	pub(in super::super) fn additional_creators(
 		&self,
 		rules: &AuthorizationRules,
 	) -> Result<impl Iterator<Item = OwnedUserId> + Clone> {

@@ -22,7 +22,6 @@ use ruma::{
 		room::{
 			avatar::RoomAvatarEventContent,
 			canonical_alias::RoomCanonicalAliasEventContent,
-			create::RoomCreateEventContent,
 			encryption::RoomEncryptionEventContent,
 			guest_access::{GuestAccess, RoomGuestAccessEventContent},
 			history_visibility::HistoryVisibility,
@@ -35,6 +34,7 @@ use ruma::{
 	},
 	room::RoomType,
 };
+use serde::Deserialize;
 use tuwunel_core::{
 	Result, err, implement,
 	utils::{BoolExt, OptionExt},
@@ -53,6 +53,12 @@ use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, tim
 /// callers use one interpretation of current and historical room state.
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
+}
+
+#[derive(Deserialize)]
+struct CreateRoomType {
+	#[serde(rename = "type")]
+	room_type: Option<RoomType>,
 }
 
 #[async_trait]
@@ -183,15 +189,13 @@ impl Service {
 
 	/// Returns the room type declared by the current create event.
 	///
-	/// A missing create event, invalid content, or absent room type is returned as
+	/// A missing create event, or a type that is absent or invalid, is returned as
 	/// an error; ordinary rooms therefore do not yield a synthetic type.
 	pub async fn get_room_type(&self, room_id: &RoomId) -> Result<RoomType> {
 		self.room_state_get_content(room_id, &StateEventType::RoomCreate, "")
 			.await
-			.and_then(|content: RoomCreateEventContent| {
-				content
-					.room_type
-					.ok_or_else(|| err!(Request(NotFound("No type found in event content"))))
+			.and_then(|CreateRoomType { room_type }| {
+				room_type.ok_or_else(|| err!(Request(NotFound("No type found in event content"))))
 			})
 	}
 

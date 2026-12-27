@@ -9,7 +9,7 @@ use ruma::{
 	events::{
 		StateEventType, TimelineEventType,
 		room::{
-			create::{PreviousRoom, RoomCreateEventContent},
+			create::PreviousRoom,
 			member::{MembershipState, RoomMemberEventContent},
 			power_levels::RoomPowerLevelsEventContent,
 			tombstone::RoomTombstoneEventContent,
@@ -461,15 +461,9 @@ async fn move_space_state(&self) -> Result {
 	let old_room_is_space = self
 		.services
 		.state_accessor
-		.room_state_get_content::<RoomCreateEventContent>(
-			self.old_room_id,
-			&StateEventType::RoomCreate,
-			"",
-		)
-		.await
-		.ok()
-		.and_then(|c| c.room_type)
-		.is_some_and(|t| matches!(t, RoomType::Space));
+		.get_room_type(self.old_room_id)
+		.map(|room_type| room_type.is_ok_and(|room_type| room_type == RoomType::Space))
+		.await;
 
 	let event_types: &[StateEventType] = match old_room_is_space {
 		| true => &[StateEventType::SpaceParent, StateEventType::SpaceChild],

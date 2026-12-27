@@ -9,12 +9,9 @@ use std::cmp;
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
-	UserId,
-	events::{TimelineEventType, room::create::RoomCreateEventContent},
-	room_version_rules::RoomIdFormatVersion,
-	uint,
+	UserId, events::TimelineEventType, room_version_rules::RoomIdFormatVersion, uint,
 };
-use serde_json::value::to_raw_value;
+use serde_json::{from_str, value::to_raw_value};
 use tuwunel_core::{
 	Error, Result, boxed, err, implement,
 	utils::{
@@ -29,7 +26,7 @@ use tuwunel_matrix::{
 		check_local_size,
 	},
 	room::state::resolution::auth_check,
-	room_version,
+	room_version::{self, CreateContent},
 };
 
 use super::RoomMutexGuard;
@@ -74,8 +71,9 @@ pub async fn create_hash_and_sign_event<'a>(
 		.await
 		.or_else(|_| {
 			if event_type == TimelineEventType::RoomCreate {
-				let content: RoomCreateEventContent = serde_json::from_str(content.json().get())?;
-				Ok(content.room_version)
+				let CreateContent { room_version } = from_str(content.json().get())?;
+
+				Ok(room_version)
 			} else {
 				Err(Error::InconsistentRoomState(
 					"non-create event for room of unknown version",

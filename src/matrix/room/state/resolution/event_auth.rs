@@ -514,6 +514,12 @@ where
 		return Err!("missing `creator` field in `m.room.create` event");
 	}
 
+	// Since v12, if `content.additional_creators` is present and is not an array of
+	// valid user IDs, reject.
+	if let Err(error) = room_create_event.additional_creators(rules) {
+		return Err!(Request(InvalidParam("{error}")));
+	}
+
 	// Otherwise, allow.
 	trace!("`m.room.create` event was allowed");
 	Ok(())

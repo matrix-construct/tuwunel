@@ -34,10 +34,7 @@ pub use prune::{PruneSummary, Trigger};
 pub(crate) use replay::{Events, Joins, Replay, StagedReplay};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, UserId,
-	events::{
-		AnyStrippedStateEvent, StateEventType, TimelineEventType,
-		room::create::RoomCreateEventContent,
-	},
+	events::{AnyStrippedStateEvent, StateEventType, TimelineEventType},
 	room_version_rules::AuthorizationRules,
 	serde::Raw,
 };
@@ -62,7 +59,7 @@ use tuwunel_database::{Deserialized, Ignore, Interfix, Map, Txn};
 use tuwunel_matrix::{
 	Event, PduEvent, RoomVersionRules, StateKey, TypeStateKey,
 	room::state::resolution::{StateMap, auth_types_for_event},
-	room_version,
+	room_version::{self, CreateContent},
 };
 
 #[cfg(test)]
@@ -165,7 +162,7 @@ type SummaryCell<'a> = (&'a StateEventType, &'a str);
 
 #[derive(Deserialize)]
 struct CreateEvent {
-	content: RoomCreateEventContent,
+	content: CreateContent,
 }
 
 #[async_trait]
