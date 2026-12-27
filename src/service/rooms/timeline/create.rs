@@ -89,7 +89,7 @@ pub async fn create_hash_and_sign_event<'a>(
 			Ok((room_version.clone(), room_version::rules(&room_version)?))
 		})?;
 
-	let content = versioned(content, &event_type, &version_rules)?;
+	let content = versioned(content, &event_type, redacts.is_some(), &version_rules)?;
 
 	let auth_events = self
 		.services
@@ -212,16 +212,21 @@ pub async fn create_hash_and_sign_event<'a>(
 /// Puts the content of a local event in the form its room's version calls for.
 ///
 /// Before version 10 the rules read a power level written as text, which no
-/// server may send, so it becomes the integer it stands for. Content that is
-/// not canonical JSON stays as it is, for the event's own check to refuse.
+/// server may send, so it becomes the integer it stands for. Before version 11
+/// a redaction names its target at the top level alone, so a target `lifted`
+/// there leaves the content. Content that is not canonical JSON stays as it is,
+/// for the event's own check to refuse.
 fn versioned(
 	content: Content,
 	event_type: &TimelineEventType,
+	lifted: bool,
 	rules: &RoomVersionRules,
 ) -> Result<Content> {
-	let rewrite = match event_type {
+	let rewrite: fn(CanonicalJsonObject) -> CanonicalJsonObject = match event_type {
 		| TimelineEventType::RoomPowerLevels if !rules.authorization.integer_power_levels =>
 			integer_levels,
+		| TimelineEventType::RoomRedaction if lifted && !rules.redaction.content_field_redacts =>
+			without_target,
 		| _ => return Ok(content),
 	};
 
@@ -230,6 +235,11 @@ fn versioned(
 	};
 
 	Raw::new(&rewrite(object)).map_err(Into::into)
+}
+
+fn without_target(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
+	content.remove("redacts");
+	content
 }
 
 #[implement(super::Service)]

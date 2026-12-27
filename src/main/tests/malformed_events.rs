@@ -16,6 +16,7 @@ use self::{
 	creators::creators,
 	fixture::boot,
 	levels::levels,
+	redactions::redactions,
 };
 
 mod client;
@@ -39,8 +40,17 @@ mod levels;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/redact.rs"]
+mod redact;
+
+#[path = "malformed_events/redactions.rs"]
+mod redactions;
+
 #[path = "client/refused.rs"]
 mod refused;
+
+#[path = "client/room_event.rs"]
+mod room_event;
 
 #[path = "client/state.rs"]
 mod state;
@@ -58,6 +68,11 @@ fn levels_written_as_strings_are_stored_as_integers() -> Result {
 	let default = r#"rooms.default_power_level_content_override={invite="25"}"#;
 
 	boot("malformed-levels", [QUIET, default], levels)
+}
+
+#[test]
+fn a_redaction_names_its_target_where_its_room_version_does() -> Result {
+	boot("malformed-redactions", [QUIET], redactions)
 }
 
 /// Registers a user of this server and returns its ID beside its client.
