@@ -92,6 +92,12 @@ async fn uploads_are_checked(client: &Client<'_>, user_id: &UserId) -> Result {
 
 	assert_eq!(announced, 0, "an empty upload was announced");
 
+	let auth = |challenge: &Value| {
+		json!({"type": "m.login.password", "password": PASSWORD,
+			"identifier": {"type": "m.id.user", "user": user_id},
+			"session": challenge["session"]})
+	};
+
 	let root = SigningKey::new()?;
 	let signed = |usage| root.sign(user_id, SigningKey::new()?.object(user_id, usage));
 	let first = json!({"master_key": root.object(user_id, "master"),
@@ -111,6 +117,17 @@ async fn uploads_are_checked(client: &Client<'_>, user_id: &UserId) -> Result {
 
 	assert_eq!(status, StatusCode::OK, "the same keys once others signed them: {answer}");
 
+	let unsigned = with(&first["self_signing_key"], "signatures", json!({}));
+	let unsigned = with(&first, "self_signing_key", unsigned);
+	let (status, challenge) = upload(client, &unsigned).await?;
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED, "a key without its signature: {challenge}");
+
+	let (status, answer) = upload(client, &with(&unsigned, "auth", auth(&challenge))).await?;
+
+	assert_eq!(status, StatusCode::BAD_REQUEST, "a key without its signature: {answer}");
+	assert_eq!(answer["errcode"], "M_INVALID_SIGNATURE", "{answer}");
+
 	let extended = with(&first["master_key"], "extra", json!("signed"));
 	let (status, answer) = upload(client, &json!({"master_key": extended})).await?;
 
@@ -121,12 +138,14 @@ async fn uploads_are_checked(client: &Client<'_>, user_id: &UserId) -> Result {
 
 	assert_eq!(status, StatusCode::UNAUTHORIZED, "a key added later: {challenge}");
 
-	let auth = json!({"type": "m.login.password", "password": PASSWORD,
-		"identifier": {"type": "m.id.user", "user": user_id}, "session": challenge["session"]});
-
-	let (status, answer) = upload(client, &with(&next, "auth", auth)).await?;
+	let (status, answer) = upload(client, &with(&next, "auth", auth(&challenge))).await?;
 
 	assert_eq!(status, StatusCode::OK, "a key signed by the stored root key: {answer}");
+
+	let unsigned = with(&next["user_signing_key"], "signatures", json!({}));
+	let (status, answer) = upload(client, &json!({"user_signing_key": unsigned})).await?;
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED, "the same key without its signature: {answer}");
 
 	let served = served(client, user_id).await?;
 

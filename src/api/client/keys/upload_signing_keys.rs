@@ -253,7 +253,7 @@ async fn check_for_new_keys(
 					"Tried to update an existing user signing key, UIA required"
 				)));
 			}
-		} else if !is_same_upload(&fetched?, new_user_signing)? {
+		} else if !is_same_upload(&fetched?, new_user_signing, Some(user_id))? {
 			return Err!(Request(Forbidden(
 				"Tried to change an existing user signing key, UIA required"
 			)));
@@ -272,7 +272,7 @@ async fn check_for_new_keys(
 					"Tried to add a new signing key independently from the master key"
 				)));
 			}
-		} else if !is_same_upload(&fetched?, new_self_signing)? {
+		} else if !is_same_upload(&fetched?, new_self_signing, Some(user_id))? {
 			return Err!(Request(Forbidden(
 				"Tried to update an existing self signing key, UIA required"
 			)));
@@ -302,7 +302,7 @@ async fn master_key_matches(
 		return Ok(false);
 	}
 
-	if !is_same_upload(&existing?, new_master_key)? {
+	if !is_same_upload(&existing?, new_master_key, None)? {
 		return Err!(Request(Forbidden("Tried to change an existing master key, UIA required")));
 	}
 

@@ -768,10 +768,13 @@ pub async fn add_device_keys(
 /// Whether an uploaded cross-signing key is the stored one sent again.
 ///
 /// All that signatures cover must be the same. Stored keys may have additional
-/// signatures from other users.
+/// signatures from other users. The signatures of `signer`, if given, must match
+/// exactly, so that an upload missing the one a key needs is taken as new and
+/// refused.
 pub fn is_same_upload(
 	stored: &Raw<CrossSigningKey>,
 	uploaded: &Raw<CrossSigningKey>,
+	signer: Option<&UserId>,
 ) -> Result<bool> {
 	if !same_signed_part(
 		&stored.deserialize_as_unchecked()?,
@@ -782,8 +785,9 @@ pub fn is_same_upload(
 
 	let stored = stored.deserialize()?.signatures;
 	let uploaded = uploaded.deserialize()?.signatures;
+	let signed = signer.is_none_or(|signer| stored.get(signer).eq(&uploaded.get(signer)));
 
-	Ok(includes(&stored, &uploaded))
+	Ok(signed && includes(&stored, &uploaded))
 }
 
 /// Returns what to store for device keys uploaded over the stored ones, or
