@@ -25,6 +25,7 @@ use super::{
 
 mod access;
 mod children;
+mod order;
 mod paging;
 
 const OWNER_TOKEN: &str = "hierarchy-listing-owner-token-000000001";
