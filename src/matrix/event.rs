@@ -37,6 +37,7 @@ pub use self::{
 	format::{Owned, Ref},
 	id::*,
 	msgtype::{MESSAGE_TYPE, MsgType, check_message_content},
+	redact::RedactionTarget,
 	relation::RelationTypeEqual,
 	state_key::{StateKey, TypeStateKey},
 	sticky::{STICKY_DURATION_MAX, STICKY_KEY, STICKY_TTL_KEY, Sticky},

@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{fmt::Display, mem::take};
 
 use ruma::{
 	CanonicalJsonMemberOptional as JsonMember, CanonicalJsonMembersOptional as JsonMembers,
@@ -21,7 +21,7 @@ use tuwunel_core::{
 
 use super::{
 	Event,
-	redact::copy,
+	redact::{copy, copy_stored},
 	sticky::{STICKY_KEY, STICKY_TTL_KEY, nested_remaining},
 };
 use crate::pdu::{PRIVATE_UNSIGNED, nests_as_unsigned};
@@ -167,6 +167,22 @@ fn parsed_unsigned<E: Event>(event: &E) -> Option<CanonicalJsonValue> {
 	event
 		.unsigned()
 		.and_then(|unsigned| parsed(event, "unsigned", unsigned))
+		.map(name_target)
+}
+
+/// Copies the target of the redaction in `redacted_because`, as `copy` does for
+/// a redaction served on its own.
+///
+/// Clients of either age then find `redacts`, at the top level or in the
+/// content. The stored copy has it only where its room version puts it.
+fn name_target(mut unsigned: CanonicalJsonValue) -> CanonicalJsonValue {
+	if let CanonicalJsonValue::Object(object) = &mut unsigned
+		&& let Some(CanonicalJsonValue::Object(redaction)) = object.get_mut("redacted_because")
+	{
+		*redaction = copy_stored(take(redaction));
+	}
+
+	unsigned
 }
 
 /// Parses an event field as canonical JSON.

@@ -109,7 +109,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4178 | ✅ ● | 100/100 | Error codes for requestToken | Both codes at 400. Phone numbers are always refused as unsupported |
 | MSC4175 | ✅ ● | 100/100 | Profile field for user time zone | Users can set a time zone in their profile, and other servers can read it |
 | MSC4170 | ✅ ◐ | 100/100 | 403 error responses for profile APIs | profile lookup unrestricted; MUST minimum satisfied |
-| MSC4169 | ✅ ● | 90/100 | Backwards-compatible redaction sending using `/send` | Works in all room versions; old rooms keep a second copy of the target ID |
+| MSC4169 | ✅ ● | 90/100 | Backwards-compatible redaction sending using `/send` | Works in every version, delayed sends too. A malformed target is not refused |
 | MSC4163 | ✅ ● | 100/100 | Make ACLs apply to EDUs | ACLs applied on receipt and typing EDUs |
 | MSC4156 | ✅ ● | 100/100 | Migrate `server_name` to `via` | via parameter handled via Ruma |
 | MSC4151 | ✅ ● | 100/100 | Reporting rooms (Client-Server API) | Any room can be reported; the answer never tells whether the room is known |
@@ -246,7 +246,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2181 | ✅ ● | 100/100 | Add an Error Code for Signaling a Deactivated User | M_USER_DEACTIVATED (403) on login paths that authenticate the account |
 | MSC2176 | ✅ ● | 100/100 | Update the redaction rules | redact_in_place uses room_version_rules.redaction |
 | MSC2175 | ✅ ● | 100/100 | Remove the `creator` field from `m.room.create` events | creator() falls back to sender when use_room_create_sender |
-| MSC2174 | ✅ ● | 90/100 | move the `redacts` property to `content` | Clients find the target in both places; in old rooms other fields are lost |
+| MSC2174 | ✅&nbsp;●&nbsp;🤝 | 90/100 | move the `redacts` property to `content` | Ours carry a top-level `redacts` too, or Dendrite would not apply them |
 | MSC2140 | 🟨 ● | 50/60 | Terms of Service API for Identity Servers and Integration Managers | no 3pid/unbind or IS relay; accepted_terms and register cleanup present |
 | MSC2134 | 🟥 ● | 0/0 | Identity Hash Lookups | no IS lookup client; no hash_details, pepper or v1 fallback code |
 | MSC2078 | ✅ ● | 90/100 | Sending Third-Party Request Tokens via the Homeserver | HS sends and validates email request tokens itself via magic-link, no id server |

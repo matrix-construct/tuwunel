@@ -4,15 +4,15 @@ Tuwunel runs the [Complement](https://github.com/matrix-org/complement) Matrix h
 
 ## Counts
 
-- Test groups: 241. Passing: **85.9%**
-  - ✅ `pass`: 207
-  - 🟨 `some`: 11
+- Test groups: 241. Passing: **86.3%**
+  - ✅ `pass`: 208
+  - 🟨 `some`: 10
   - 🟥 `fail`: 23
   - ⬛ `skip`: 0
 
-- Subtests: 731. Passing: **82.5%**
-  - ✅ `pass`: 603
-  - 🟥 `fail`: 102
+- Subtests: 731. Passing: **82.9%**
+  - ✅ `pass`: 606
+  - 🟥 `fail`: 99
   - ⬛ `skip`: 26
 
 ## All Top-Level Tests
@@ -213,7 +213,7 @@ Tuwunel runs the [Complement](https://github.com/matrix-org/complement) Matrix h
 | ✅ | 2/0/0 | `RoomSummaryAllowedRoomIDs` |
 | 🟥 | 0/1/16 | `RoomVersion1` |
 | ✅ | 6/0/0 | `RoomVersion10` |
-| 🟨 | 13/3/0 | `RoomVersion11` |
+| ✅ | 16/0/0 | `RoomVersion11` |
 | ✅ | 3/0/0 | `RoomVersion12` |
 | 🟥 | 0/1/0 | `RoomVersion2` |
 | ✅ | 6/0/2 | `RoomVersion3` |

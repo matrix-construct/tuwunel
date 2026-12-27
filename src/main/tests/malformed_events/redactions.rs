@@ -1,8 +1,9 @@
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tuwunel_core::Result;
 use tuwunel_service::Services;
 
-use super::{ALICE, signed_in, stored};
+use super::{ALICE, BOB, client::Client, refused::refused, signed_in, stored};
 
 /// Before version 11 a redaction names its target at the top level alone.
 ///
@@ -36,15 +37,51 @@ pub(super) async fn redactions(services: &Services, base: &str) -> Result {
 			let redacted = alice.event(&room, target).await?;
 
 			assert_named_twice(&served, &json!(target));
+			assert_named_twice(&redacted["unsigned"]["redacted_because"], &json!(target));
 			assert_eq!(redacted["content"], json!({}), "version {version}: {redacted}");
 		}
+
+		let kept = alice.send_text(&room, "third", "third").await?;
+		let path = format!("rooms/{room}/send/m.room.redaction/numeric");
+		let content_numeric = json!({ "redacts": kept, "reason": 5 });
+
+		alice.put_event(&path, &content_numeric).await?;
+
+		let redacted = alice.event(&room, &kept).await?;
+
+		assert_eq!(redacted["content"], json!({}), "a numeric reason hid the target: {redacted}");
 
 		let served = alice.event(&room, &sent).await?;
 
 		assert_eq!(served["content"], content, "a field was lost: {served}");
 	}
 
-	Ok(())
+	denied(services, base, &alice).await
+}
+
+/// A redaction whose `reason` is no string is still judged by its target.
+///
+/// Bob may send events here, and may not redact Alice's.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn denied(services: &Services, base: &str, alice: &Client<'_>) -> Result {
+	let (_, bob) = signed_in(services, base, BOB).await?;
+	let room = alice
+		.create_room(&json!({ "preset": "public_chat", "room_version": "11" }))
+		.await?;
+
+	bob.post(&format!("rooms/{room}/join"), &json!({}))
+		.await?;
+
+	let target = alice.send_text(&room, "kept", "kept").await?;
+	let content = json!({ "redacts": target, "reason": 5 });
+	let path = format!("rooms/{room}/send/m.room.redaction/denied");
+	let response = bob
+		.request(Method::PUT, &bob.url(&path), &content)
+		.await?;
+
+	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+		.await
+		.map(drop)
 }
 
 fn assert_named_twice(redaction: &Value, target: &Value) {

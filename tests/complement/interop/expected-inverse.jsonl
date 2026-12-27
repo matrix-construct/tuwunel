@@ -9,7 +9,9 @@
 {"Action":"pass","Test":"TestRoomVersion1"}
 {"Action":"pass","Test":"TestRoomVersion1/advertised"}
 {"Action":"pass","Test":"TestRoomVersion1/parallel"}
-{"Action":"pass","Test":"TestRoomVersion11/parallel/redacts_for_other_clients/redacted_because"}
+{"Action":"fail","Test":"TestRoomVersion11"}
+{"Action":"fail","Test":"TestRoomVersion11/parallel"}
+{"Action":"fail","Test":"TestRoomVersion11/parallel/redacts_for_other_clients"}
 {"Action":"fail","Test":"TestRoomVersion11/parallel/redacts_for_other_clients/send"}
 {"Action":"pass","Test":"TestRoomVersion2"}
 {"Action":"pass","Test":"TestRoomVersion2/advertised"}

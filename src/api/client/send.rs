@@ -9,16 +9,19 @@ use ruma::{
 		},
 	},
 	events::{
-		AnyMessageLikeEventContent, MessageLikeEventType,
-		reaction::ReactionEventContent,
-		room::{encrypted::Relation, redaction::RoomRedactionEventContent},
+		AnyMessageLikeEventContent, MessageLikeEventType, reaction::ReactionEventContent,
+		room::encrypted::Relation,
 	},
 	serde::Raw,
 };
 use serde::Deserialize;
 use serde_json::from_str;
 use tuwunel_core::{Err, Result, debug_warn, err, result::NotFound, warn};
-use tuwunel_matrix::{Event, PduEvent, event::check_message_content, pdu::PduBuilder};
+use tuwunel_matrix::{
+	Event, PduEvent,
+	event::{RedactionTarget, check_message_content},
+	pdu::PduBuilder,
+};
 use tuwunel_service::{
 	Services,
 	rooms::timeline::Message,
@@ -158,7 +161,7 @@ pub(crate) async fn check_send_policy(
 	// /redact handler.
 	let redaction_content = || {
 		content
-			.deserialize_as_unchecked::<RoomRedactionEventContent>()
+			.deserialize_as_unchecked::<RedactionTarget>()
 			.inspect_err(|_| {
 				debug_warn!(
 					%sender_user,

@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 11 |
-| **All** | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 11 |
+| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 12 |
+| **All** | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 12 |
 
 ## Sections
 
@@ -116,7 +116,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Version 11: Server implementation components](https://spec.matrix.org/v1.20/rooms/v11/#server-implementation-components) | Version 11 rooms work, but signing key expiry is not checked. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
 | ✅&nbsp;◐ | 80/100 | [Version 11: Event format](https://spec.matrix.org/v1.20/rooms/v11/#event-format-1) | Works, but the `sticky` field is known only by its unstable name, and redactions sent out still have a top-level `redacts`. |
 | ✅&nbsp;◐ | 100/100 | [Version 11: Remove the `creator` property of `m.room.create` events](https://spec.matrix.org/v1.20/rooms/v11/#remove-the-creator-property-of-mroomcreate-events) |  |
-| ✅&nbsp;◐ | 90/90 | [Version 11: Moving the `redacts` property of `m.room.redaction` events to a `content` property](https://spec.matrix.org/v1.20/rooms/v11/#moving-the-redacts-property-of-mroomredaction-events-to-a-content-property) | Clients get `redacts` in both places in every room version. Redactions made here also still send it at the top level to other servers. |
+| ✅&nbsp;●&nbsp;🤝 | 90/100 | [Version 11: Moving the `redacts` property of `m.room.redaction` events to a `content` property](https://spec.matrix.org/v1.20/rooms/v11/#moving-the-redacts-property-of-mroomredaction-events-to-a-content-property) | Redactions made here also carry `redacts` at the top level, or servers running Dendrite would not apply them. |
 | ✅&nbsp;◐ | 90/90 | [Version 11: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v11/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
 | 🟨&nbsp;◐ | 60/90 | [Version 11: Handling redactions](https://spec.matrix.org/v1.20/rooms/v11/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
 | ✅&nbsp;◐ | 100/100 | [Version 11: Event IDs](https://spec.matrix.org/v1.20/rooms/v11/#event-ids) |  |

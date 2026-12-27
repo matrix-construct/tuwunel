@@ -25,11 +25,11 @@ These rules keep the scores comparable:
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
 | Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
-| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 11 |
+| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 12 |
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 517 | 96 | 61 | 193 | 0 | 867 | 86 | 15 |
+| **All** | 517 | 96 | 61 | 193 | 0 | 867 | 86 | 16 |
 
 ## Pages
 
