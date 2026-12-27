@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 307 | 58 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 307 | 58 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 309 | 56 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 309 | 56 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -284,8 +284,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [End-to-End Encryption: Sharing keys between devices](https://spec.matrix.org/v1.20/client-server-api/#sharing-keys-between-devices) |  |
 | 🟨&nbsp;● | 70/90 | [End-to-End Encryption: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-1) | Works, but `left` omits people once you leave a shared room or they are banned, and an initial sync also fills `changed`. |
 | ✅&nbsp;● | 100/100 | [Secrets: Storage](https://spec.matrix.org/v1.20/client-server-api/#storage) |  |
-| 🟨&nbsp;◐ | 70/100 | [Room History Visibility](https://spec.matrix.org/v1.20/client-server-api/#room-history-visibility) | All four settings work for live events, but a former member can in some cases read `shared` messages sent after they left. |
-| 🟨&nbsp;◐ | 70/100 | [Room History Visibility: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-8) | Works, but a former member can in some cases read `shared` messages sent after they left, and `sticky` events are not recognised. |
+| 🟨&nbsp;◐ | 70/90 | [Room History Visibility](https://spec.matrix.org/v1.20/client-server-api/#room-history-visibility) | Works for events received live. Older events fetched from other servers follow the room's current state, so new members can see too much. |
+| ✅&nbsp;● | 80/100 | [Room History Visibility: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-8) | Works, but history from other servers is judged by the current setting, and sticky events count only under an unstable field name. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications](https://spec.matrix.org/v1.20/client-server-api/#push-notifications) |  |
 | ✅&nbsp;◐ | 90/90 | [Push Notifications: Push Rules](https://spec.matrix.org/v1.20/client-server-api/#push-rules) | Works. `sender_notification_permission` knows only the `room` key, so a rule naming another key never matches. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications: Predefined Rules](https://spec.matrix.org/v1.20/client-server-api/#predefined-rules) |  |
@@ -312,7 +312,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐ | 50/50 | [Client Config: Events](https://spec.matrix.org/v1.20/client-server-api/#events-15) | Account data arrives in `/sync`, globally and per room. The deprecated `/events` never returns it, nor `m.tag`. |
 | ✅&nbsp;◐ | 100/100 | [Client Config: Server Behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-13) |  |
 | ✅&nbsp;◐ | 100/100 | [Event Context](https://spec.matrix.org/v1.20/client-server-api/#event-context) |  |
-| 🟨&nbsp;◐ | 70/100 | [Event Context: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-12) | Every event is checked, but a former member can in some cases read `shared` messages sent after they left. |
+| ✅&nbsp;◐ | 90/100 | [Event Context: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-12) | Works, but history fetched from another server is checked against the current visibility, not the one when it was sent. |
 | ✅&nbsp;● | 100/100 | [SSO client login/authentication](https://spec.matrix.org/v1.20/client-server-api/#sso-client-loginauthentication) | Works with OpenID Connect and OAuth 2.0 providers. CAS and SAML are not supported. |
 | ✅&nbsp;◐&nbsp;⚙️ | 100/100 | [SSO client login/authentication: Client login via SSO](https://spec.matrix.org/v1.20/client-server-api/#client-login-via-sso) | ⚙️ `authentication.login.token_ttl`, `media.allow_legacy` |
 | ✅&nbsp;● | 100/100 | [SSO client login/authentication: SSO during User-Interactive Authentication](https://spec.matrix.org/v1.20/client-server-api/#sso-during-user-interactive-authentication) |  |

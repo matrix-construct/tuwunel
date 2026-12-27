@@ -10,13 +10,21 @@ use tuwunel_core::{
 use tuwunel_service::Services;
 
 use self::{
+	again::departed_again,
 	client::{Client, accepted, register},
 	fixture::boot,
 	membership::room_path,
+	sync::banned_after_the_kick,
 };
 
 mod client;
 mod fixture;
+
+#[path = "state_departed_member/again.rs"]
+mod again;
+
+#[path = "client/event.rs"]
+mod event;
 
 #[path = "client/get.rs"]
 mod get;
@@ -27,11 +35,20 @@ mod membership;
 #[path = "client/name.rs"]
 mod name;
 
+#[path = "client/put.rs"]
+mod put;
+
 #[path = "client/state.rs"]
 mod state;
 
 #[path = "client/summary.rs"]
 mod summary;
+
+#[path = "state_departed_member/sync.rs"]
+mod sync;
+
+#[path = "state_departed_member/view.rs"]
+mod view;
 
 const OWNER_TOKEN: &str = "state-departed-member-owner-access-token";
 const KICKED_TOKEN: &str = "state-departed-member-kicked-access-token";
@@ -56,7 +73,7 @@ const MARKER_PATH: &str = "state/org.example.marker/";
 /// room's.
 #[test]
 fn departed_member_reads_state_at_departure() -> Result {
-	boot("state-departed-member", [], exercise)
+	boot("state-departed-member", ["client.sync.timeout_min=0"], exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -116,6 +133,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	let kicked_name = kicked.get(&path(NAME_PATH)).await?;
 	let kicked_state = kicked.get(&path("state")).await?;
+
 	let kicked_members = kicked.get(&path("members")).await?;
 	let kicked_members_at_latest = kicked
 		.get(&path(&format!("members?at={latest}")))
@@ -179,6 +197,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(newcomer_summary["membership"], "invite", "{newcomer_summary}");
 
 	hidden_summary(&stranger, &room_id).await?;
+	departed_again(services, &owner, &newcomer_id).await?;
+	banned_after_the_kick(services, &owner, &newcomer_id).await?;
 
 	world_readable(&owner, (&kicked, &kicked_id), (&forgetter, &forgetter_id), &stranger).await
 }
@@ -242,6 +262,7 @@ async fn refusal(response: Response) -> Result<(StatusCode, Value)> {
 /// In a world-readable room, only a departed member reads the old state.
 ///
 /// A stranger, and a former member who forgot the room, read it as it is now.
+/// So does the departed member while they knock.
 async fn world_readable(
 	owner: &Client<'_>,
 	(kicked, kicked_id): (&Client<'_>, &UserId),
@@ -282,6 +303,16 @@ async fn world_readable(
 	assert_eq!(kicked_name["name"], "before", "kicked member reads the new name");
 	assert_eq!(forgetter_name["name"], "after", "forgotten room reads the old name");
 	assert_eq!(stranger_name["name"], "after", "stranger reads the old name");
+
+	owner
+		.put_state(&room_id, "m.room.join_rules", "", &json!({ "join_rule": "knock" }))
+		.await?;
+
+	kicked.knock(&room_id).await?;
+
+	let knocking_name = kicked.get(&path(NAME_PATH)).await?;
+
+	assert_eq!(knocking_name["name"], "after", "a knocking user reads the old name");
 
 	Ok(())
 }

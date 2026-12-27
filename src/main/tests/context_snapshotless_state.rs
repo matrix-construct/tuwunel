@@ -251,8 +251,8 @@ async fn joined_history(
 /// In an `invited` room, a former member invited back is a pending invitee
 /// again, and reads the create event's context with the current state.
 ///
-/// The invite cleared the departure a snapshot would be chosen by, so this is
-/// the state `/state` serves an invitee there.
+/// The end of their last join is still known, but the room admits an invitee to
+/// its current state, so this is the state `/state` serves them there.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn invited_history(
 	services: &Services,

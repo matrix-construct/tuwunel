@@ -286,7 +286,7 @@ async fn left_history(&self, History { joined, unreadable }: History) -> Result 
 		let timeline = &room["timeline"]["events"];
 
 		assert!(room.is_object(), "left room missing: {reply}");
-		assert_eq!(has_event(timeline, &message), joined && unreadable, "history bound: {reply}");
+		assert!(!has_event(timeline, &message), "history bound: {reply}");
 		if !joined {
 			let state = &room["state"]["events"];
 			let member = own_member(state, invitee);
@@ -309,7 +309,7 @@ async fn left_history(&self, History { joined, unreadable }: History) -> Result 
 		let after = client.sync_v3(Some(&query)).await?;
 		let state = state_after_events(&after, &room_id);
 
-		assert_eq!(has_event(state, &name), joined && unreadable, "state bound: {after}");
+		assert!(!has_event(state, &name), "state bound: {after}");
 
 		let resumed = client
 			.sync_v3(Some(field(&reply, "next_batch")?))
