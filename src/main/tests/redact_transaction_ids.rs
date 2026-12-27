@@ -74,6 +74,7 @@ const OUTSIDER_TOKEN: &str = "redact-transaction-ids-outsider-token-0";
 const SENDER_DEVICE: &str = "org.tuwunel.device_id";
 
 const UNREDACTED: &str = "fi.mau.msc2815.include_unredacted_content";
+const CONTENT_DELETED: &str = "FI.MAU.MSC2815_UNREDACTED_CONTENT_DELETED";
 const STICKY_MS: &str = "org.matrix.msc4354.sticky_duration_ms";
 
 // The redaction and the later send share this transaction ID on purpose.
@@ -194,6 +195,10 @@ async fn readers(services: &Services, base: &str) -> Result {
 
 	original_reaches_only_a_moderator(&author, &member, &room, &target).await?;
 	redacted_event_is_unknown_to_an_outsider(&outsider, &room, &target).await?;
+	services.retention.purge_original(&target);
+	lost_original_is_answered_as_deleted(&author, &member, &room, &target).await?;
+	redacted_event_is_unknown_to_an_outsider(&outsider, &room, &target).await?;
+	unreadable_original_is_a_server_error(&author, &room, &target).await?;
 
 	for (event_id, txn) in [(&message, "message-txn"), (&redaction, "redaction-txn")] {
 		let context = format!("rooms/{room}/context/{event_id}");
@@ -281,11 +286,9 @@ async fn original_reaches_only_a_moderator(
 
 	assert_eq!(original["content"]["body"], "target", "not the original: {original}");
 
-	let response = member.get_url(&member.url(&path)).await?;
-
-	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN").await?;
-
-	Ok(())
+	event_refused(member, room, target.as_str(), true, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+		.map_ok(drop)
+		.await
 }
 
 /// A user outside the room is answered as if the redacted event did not exist.
@@ -299,7 +302,7 @@ async fn redacted_event_is_unknown_to_an_outsider(
 	target: &EventId,
 ) -> Result {
 	let not_found = async |event: &str, original: bool| {
-		event_not_found(outsider, room, event, original, "M_NOT_FOUND").await
+		event_refused(outsider, room, event, original, StatusCode::NOT_FOUND, "M_NOT_FOUND").await
 	};
 
 	let unknown = not_found("$unknown", true).await?;
@@ -311,6 +314,49 @@ async fn redacted_event_is_unknown_to_an_outsider(
 	}
 
 	Ok(())
+}
+
+/// A moderator is told that an original no longer stored was deleted (MSC2815).
+///
+/// The redacted event is still served without the flag, and a member below the
+/// redact level is refused as while the original was stored.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn lost_original_is_answered_as_deleted(
+	author: &Client<'_>,
+	member: &Client<'_>,
+	room: &RoomId,
+	target: &EventId,
+) -> Result {
+	let target_id = target.as_str();
+
+	event_refused(author, room, target_id, true, StatusCode::NOT_FOUND, CONTENT_DELETED).await?;
+
+	let event = author.event(room, target).await?;
+
+	assert_eq!(event["content"], json!({}), "not the redacted event: {event}");
+
+	event_refused(member, room, target_id, true, StatusCode::FORBIDDEN, "M_FORBIDDEN")
+		.map_ok(drop)
+		.await
+}
+
+/// A stored original that cannot be read is a server error, not a deletion.
+///
+/// The row is overwritten with text that is not JSON. The original may still be
+/// recovered from a damaged row, so the client must not be told it is gone.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn unreadable_original_is_a_server_error(
+	author: &Client<'_>,
+	room: &RoomId,
+	target: &EventId,
+) -> Result {
+	author.services.db["eventid_originalpdu"].insert(target, b"not JSON");
+
+	let status = StatusCode::INTERNAL_SERVER_ERROR;
+
+	event_refused(author, room, target.as_str(), true, status, "M_UNKNOWN")
+		.map_ok(drop)
+		.await
 }
 
 /// A moderator who ignores a sender is refused the original of their sticky
@@ -341,25 +387,29 @@ async fn ignored_sticky_original_is_refused(
 
 	moderator.event(room, &sticky).await?;
 
-	event_not_found(moderator, room, sticky.as_str(), true, "UK.TIMEDOUT.MSC4406.SENDER_IGNORED")
+	let status = StatusCode::NOT_FOUND;
+	let errcode = "UK.TIMEDOUT.MSC4406.SENDER_IGNORED";
+
+	event_refused(moderator, room, sticky.as_str(), true, status, errcode)
+		.map_ok(drop)
 		.await
-		.map(drop)
 }
 
 /// Asserts that a request for an event, or for its retained original, is
-/// refused as not found, and returns the refusal.
+/// refused with this status and errcode, and returns the refusal.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn event_not_found(
+async fn event_refused(
 	client: &Client<'_>,
 	room: &RoomId,
 	event: &str,
 	original: bool,
+	status: StatusCode,
 	errcode: &str,
 ) -> Result<Value> {
 	let path = format!("rooms/{room}/event/{event}?{UNREDACTED}={original}");
 	let response = client.get_url(&client.url(&path)).await?;
 
-	refused(response, StatusCode::NOT_FOUND, errcode).await
+	refused(response, status, errcode).await
 }
 
 fn assert_unmarked(reply: &Value) {

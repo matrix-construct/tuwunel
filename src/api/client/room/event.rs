@@ -75,6 +75,11 @@ pub(crate) async fn get_room_event_route(
 /// tells the user that the event exists, so the caller first checks that they
 /// may see it. A user who ignores the sender is refused a sticky original of
 /// any type, though the redacted event may be of a type still served to them.
+///
+/// An original that is not stored is answered as deleted. That includes one
+/// that never arrived, as when the event came already redacted, since the
+/// stored rows do not tell the two apart. One that cannot be read is a server
+/// error.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn original_event(
 	services: &Services,
@@ -108,7 +113,16 @@ async fn original_event(
 	let original = services
 		.retention
 		.get_original_pdu(event_id)
-		.map_err(|_| err!(Request(NotFound("Event {} not found.", event_id))))
+		.map_err(|error| match error.is_missing() {
+			| true => err!(Request(UnstableUnredactedContentDeleted(
+				"The original content of this event is not stored on this server."
+			))),
+			| false => err!(Database(error!(
+				%event_id,
+				%error,
+				"The retained original of an event cannot be read."
+			))),
+		})
 		.await?;
 
 	// Redaction drops the sticky field this check reads.

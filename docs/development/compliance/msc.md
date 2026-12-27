@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 317 | 57 | 440 | 316 | 1130 |
+| 318 | 56 | 440 | 316 | 1130 |
 
 37 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -47,7 +47,7 @@ default before the server does all that the row scores.
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 200 | 17 | 10 | 58 | 285 |
-| open | 80 | 26 | 342 | 181 | 629 |
+| open | 81 | 25 | 342 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
 ## Merged
@@ -713,7 +713,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2845 | 🟥 ◐ | 0/5 | Thirdparty Lookup API for Telephone Numbers | src/api/client/thirdparty.rs returns empty protocols TODO |
 | MSC2836 | 🟥 ● | 0/0 | Threading | no event_relationships endpoint |
 | MSC2828 | 🟥 ◐ | 0/0 | Proposal to restrict allowed user IDs over federation | no extended_user_id_char auth rule restriction |
-| MSC2815 | 🟨 ● | 70/70 | Proposal to allow room moderators to view redacted event content | Works, but if the original is gone the error does not say why |
+| MSC2815 | ✅ ● | 90/100 | Proposal to allow room moderators to view redacted event content | Works. Content that never arrived is reported as deleted |
 | MSC2812 | 🟥 ● | 0/0 | Role-based power structures | role-based power proposal still draft; no m.role events |
 | MSC2802 | 🟥 ● | 0/0 | Full Room Abstraction | open meta proposal to redesign spec; not implementable as-is |
 | MSC2787 | 🟥 ● | 0/0 | Portable Identities | no UPK/UDK/attestation infrastructure |

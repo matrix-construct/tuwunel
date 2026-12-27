@@ -24,6 +24,14 @@ copy of the original for 60 days. These settings go under
 Run `!admin debug get-retained-pdu <event_id>` in the admin room to show a
 retained event.
 
+You can also read the original from a client that supports MSC2815, the
+Matrix proposal for viewing redacted content. The
+`allow_room_admins_to_request_unredacted_events` setting above controls who
+besides server admins may do this. When the server has no copy, it tells the
+client that the content was deleted. A message that reached this server
+already redacted can get the same answer, so the answer does not show that
+this server ever had the text.
+
 ## Erasure
 
 Erasure (MSC4025) is separate from redaction. With

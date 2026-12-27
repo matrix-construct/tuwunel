@@ -163,7 +163,11 @@ pub(super) fn bad_request_code(kind: &ErrorKind) -> StatusCode {
 		| CannotOverwriteMedia => StatusCode::CONFLICT,
 
 		// 404
-		| NotFound | NotImplemented | FeatureDisabled | Unrecognized => StatusCode::NOT_FOUND,
+		| NotFound
+		| NotImplemented
+		| FeatureDisabled
+		| Unrecognized
+		| UnstableUnredactedContentDeleted => StatusCode::NOT_FOUND,
 
 		// 403
 		| BadState
