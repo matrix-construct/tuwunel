@@ -25,11 +25,11 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{
 		future::TryExtExt,
-		stream::{IterStream, TryIgnore, WidebandExt},
+		stream::{IterStream, ReadyExt, TryIgnore, WidebandExt},
 	},
 };
 use tuwunel_matrix::{
-	Event, StateKey, pdu::PduBuilder,
+	Event, PduEvent, StateKey, pdu::PduBuilder,
 	room::state::resolution::events::power_levels::integer_levels, room_version,
 };
 use tuwunel_service::{Services, rooms::timeline::RoomMutexGuard};
@@ -437,6 +437,7 @@ async fn move_state_events(&self) -> Result {
 				.room_state_get(self.old_room_id, event_type, "")
 				.ok()
 		})
+		.ready_filter(is_copyable)
 		.map(Ok)
 		.try_for_each(async |event| {
 			self.services
@@ -454,6 +455,22 @@ async fn move_state_events(&self) -> Result {
 				.await
 		})
 		.await
+}
+
+/// Whether the new room can take this state from the old one.
+///
+/// A name, avatar or topic whose content is not an object shows nothing, so the
+/// new room goes without it. Such content in any other listed type fails the
+/// upgrade, so the room cannot silently lose its encryption or join rules.
+fn is_copyable(event: &PduEvent) -> bool {
+	let is_label = matches!(
+		event.kind(),
+		TimelineEventType::RoomName
+			| TimelineEventType::RoomAvatar
+			| TimelineEventType::RoomTopic
+	);
+
+	!is_label || event.get_content::<CanonicalJsonObject>().is_ok()
 }
 
 // MSC4168: copy m.space.parent for any room, plus m.space.child when the

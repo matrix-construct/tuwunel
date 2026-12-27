@@ -13,6 +13,7 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
+	contents::contents,
 	creators::creators,
 	decimals::decimals,
 	fixture::boot,
@@ -23,9 +24,13 @@ use self::{
 
 mod client;
 mod fixture;
+mod room_state;
 
 #[path = "client/answered.rs"]
 mod answered;
+
+#[path = "malformed_events/contents.rs"]
+mod contents;
 
 #[path = "malformed_events/creators.rs"]
 mod creators;
@@ -63,6 +68,9 @@ mod refused;
 #[path = "client/room_event.rs"]
 mod room_event;
 
+#[path = "fixture/sign.rs"]
+mod sign;
+
 #[path = "client/state.rs"]
 mod state;
 
@@ -73,6 +81,11 @@ const BOB: (&str, &str) = ("bob", "malformed-events-bob-access-token-000000");
 #[test]
 fn a_bad_list_of_creators_is_refused_only_where_it_counts() -> Result {
 	boot("malformed-creators", [QUIET], creators)
+}
+
+#[test]
+fn content_that_is_no_object_is_refused() -> Result {
+	boot("malformed-contents", [QUIET], contents)
 }
 
 #[test]

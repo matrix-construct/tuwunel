@@ -35,6 +35,7 @@ pub fn check_room_id(pdu: &Pdu, room_id: &RoomId) -> Result {
 /// * `sender`
 /// * `room_id`
 /// * `type`
+/// * `content`
 /// * `event_id`
 /// * `state_key`
 /// * `prev_events`
@@ -71,6 +72,8 @@ pub fn check_size<T: Serialize>(pdu: &T) -> Result {
 pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Result {
 	// Check the presence, type and length of the `type` field.
 	let event_type = extract_required_string_field(pdu, "type")?;
+
+	check_content(pdu)?;
 
 	// Check the presence, type and length of the `sender` field.
 	extract_required_string_field(pdu, "sender")?;
@@ -145,6 +148,16 @@ pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Resu
 	}
 
 	Ok(())
+}
+
+fn check_content(pdu: &CanonicalJsonObject) -> Result {
+	match pdu.get("content") {
+		| Some(CanonicalJsonValue::Object(_)) => Ok(()),
+		| Some(_) => Err!(Request(InvalidParam(
+			"unexpected format of `content` field in PDU: expected object"
+		))),
+		| None => Err!(Request(InvalidParam("missing `content` field in PDU"))),
+	}
 }
 
 /// Extract the optional string field with the given name from the given
@@ -468,12 +481,32 @@ mod tests {
 
 	#[test]
 	fn check_pdu_format_fields_missing() {
-		for field in
-			&["event_id", "sender", "room_id", "type", "prev_events", "auth_events", "depth"]
-		{
+		for field in &[
+			"event_id",
+			"sender",
+			"room_id",
+			"type",
+			"content",
+			"prev_events",
+			"auth_events",
+			"depth",
+		] {
 			let mut pdu = pdu_v1();
 			pdu.remove(*field).unwrap();
 			check_pdu_format(&pdu, &EventFormatRules::V1).unwrap_err();
+		}
+	}
+
+	#[test]
+	fn check_pdu_format_content_wrong_format() {
+		for content in [json!("text"), json!(5), json!(true), json!(null), json!([{}])] {
+			let mut pdu = pdu_v3();
+
+			pdu.insert("content".into(), from_json_value(content).unwrap());
+
+			let error = check_pdu_format(&pdu, &EventFormatRules::V3).unwrap_err();
+
+			assert_eq!(error.kind(), ErrorKind::InvalidParam, "{error}");
 		}
 	}
 

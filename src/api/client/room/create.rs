@@ -1122,6 +1122,11 @@ fn parse_initial_event(state: &Raw<AnyInitialStateEvent>) -> Result<InitialEvent
 		.deserialize_as_unchecked()
 		.map_err(|e| err!(Request(BadJson("Invalid initial state event: {e}"))))?;
 
+	event
+		.content
+		.deserialize()
+		.map_err(|e| err!(Request(BadJson("Invalid content in an initial state event: {e}"))))?;
+
 	if event.event_type.to_cow_str() == MESSAGE_TYPE {
 		check_message_content(event.content.json())?;
 	}
