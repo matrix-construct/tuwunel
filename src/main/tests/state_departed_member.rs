@@ -154,6 +154,12 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let prebanned_state = prebanned.status(&path("state")).await?;
 	let prebanned_members = prebanned.status(&path("members")).await?;
 	let stranger_state = stranger.status(&path("state")).await?;
+	let stranger_name = stranger.keyed_name(&room_id).await?;
+	let unknown_name = stranger
+		.keyed_name(room_id!("!unknown:localhost"))
+		.await?;
+
+	let missing_key = owner.status(&path("state/m.room.topic/")).await?;
 	let owner_name = owner.get(&path(NAME_PATH)).await?;
 	let owner_members = owner.get(&path("members")).await?;
 	let owner_summary = accepted(owner.summary(&room_id).await?).await?;
@@ -185,11 +191,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(membership(&banned_members, &newcomer_id), None, "{banned_members}");
 
 	assert_eq!(forgetter_state, StatusCode::FORBIDDEN, "forgotten room's state");
-	assert_eq!(forgetter_name, StatusCode::NOT_FOUND, "forgotten room's name");
+	assert_eq!(forgetter_name, StatusCode::FORBIDDEN, "forgotten room's name");
 	assert_eq!(forgetter_members, StatusCode::FORBIDDEN, "forgotten room's members");
 	assert_eq!(prebanned_state, StatusCode::FORBIDDEN, "a never-member's ban reads the state");
 	assert_eq!(prebanned_members, StatusCode::FORBIDDEN, "a never-member's ban reads members");
 	assert_eq!(stranger_state, StatusCode::FORBIDDEN, "a stranger reads the state");
+	assert_eq!(stranger_name.0, StatusCode::FORBIDDEN, "a stranger reads the name");
+	assert_eq!(stranger_name, unknown_name, "a stranger can tell the room exists");
+	assert_eq!(missing_key, StatusCode::NOT_FOUND, "a member's missing state key");
 
 	assert_eq!(owner_name["name"], "after", "owner reads the old name");
 	assert_eq!(membership(&owner_members, &newcomer_id), Some("invite"));
@@ -217,6 +226,18 @@ async fn set_marker(client: &Client<'_>, room_id: &RoomId, body: &str) -> Result
 #[implement(Client, params = "<'_>")]
 async fn status(&self, path: &str) -> Result<StatusCode> {
 	Ok(self.get_url(&self.url(path)).await?.status())
+}
+
+/// Get a room's name from the keyed state route and keep the status and body.
+///
+/// A stranger must get the same status and body for a hidden room and for an
+/// unknown one.
+#[implement(Client, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn keyed_name(&self, room_id: &RoomId) -> Result<(StatusCode, Value)> {
+	let url = self.url(&room_path(room_id, NAME_PATH));
+
+	refusal(self.get_url(&url).await?).await
 }
 
 /// A hidden room's summary answers exactly as an unknown room's.

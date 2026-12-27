@@ -136,9 +136,7 @@ pub(crate) async fn get_state_events_for_key_route(
 		.user_can_see_state_events(sender_user, &body.room_id)
 		.await
 	{
-		return Err!(Request(NotFound(debug_warn!(
-			"You don't have permission to view the room state."
-		))));
+		return Err!(Request(Forbidden("You don't have permission to view the room state.")));
 	}
 
 	let failed = |e| {
@@ -149,17 +147,14 @@ pub(crate) async fn get_state_events_for_key_route(
 		))))
 	};
 
+	let forbidden =
+		|| err!(Request(Forbidden("You don't have permission to view the room state.")));
+
 	let state = services
 		.state_accessor
 		.user_visible_state(sender_user, &body.room_id, None)
 		.map_err(failed)
-		.map(|result| {
-			result?.ok_or_else(|| {
-				err!(Request(NotFound(debug_warn!(
-					"You don't have permission to view the room state."
-				))))
-			})
-		})
+		.map(|result| result?.ok_or_else(forbidden))
 		.await?;
 
 	let event = services
