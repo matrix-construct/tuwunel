@@ -15,6 +15,7 @@ use tuwunel_core::{
 		BoolExt, IterStream,
 		future::TryExtExt,
 		math::usize_from_ruma_bounded,
+		option::OptionExt,
 		stream::{BroadbandExt, ReadyExt, TryIgnore, WidebandExt},
 	},
 };
@@ -209,8 +210,9 @@ pub async fn event_context(
 
 	let state_at = events_after
 		.last()
-		.map(ref_at!(1))
-		.map_or(event_id, Event::event_id);
+		.or(base_event.as_ref())
+		.or_else(|| events_before.first())
+		.map(ref_at!(1));
 
 	let state = select_state(services, room_id, state_at, sender_user, bypass_visibility);
 
@@ -355,24 +357,28 @@ where
 		.await
 }
 
-/// Selects the room state at the event that anchors the response's state.
+/// Selects the room state after the last event the response serves.
 ///
-/// An anchor without recorded state, such as a room's create event or a
-/// backfilled event, falls back to the state `fallback_state` selects for the
-/// requester, which may be none.
+/// A state event is part of the state after it. An event without recorded
+/// state, such as a room's create event or a backfilled event, falls back to
+/// the state `fallback_state` selects for the requester, which may be none.
 async fn select_state(
 	services: &Services,
 	room_id: &RoomId,
-	state_at: &EventId,
+	state_at: Option<&PduEvent>,
 	sender_user: &UserId,
 	bypass_visibility: bool,
 ) -> Result<Option<StateView>> {
-	services
-		.state
-		.pdu_shortstatehash(state_at)
-		.map_ok(StateView::from)
-		.map_ok(Some)
-		.or_else(|_| fallback_state(services, room_id, sender_user, bypass_visibility))
+	let recorded = state_at
+		.map_async(|event| services.state_accessor.state_after_event(event))
+		.map(|recorded| recorded.and_then(Result::ok))
+		.await;
+
+	if recorded.is_some() {
+		return Ok(recorded);
+	}
+
+	fallback_state(services, room_id, sender_user, bypass_visibility)
 		.map_err(|e| err!(Database("State not found: {e}")))
 		.await
 }

@@ -13,6 +13,7 @@ use self::{
 	context::{membership_of, topic_of},
 	filter::filtered_state,
 	fixture::boot,
+	last_event::state_after_the_last_event,
 	room_state::state_id,
 };
 
@@ -35,6 +36,9 @@ mod filter;
 #[expect(dead_code)] // Only the raw GET is used from the GET add-on.
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "context_snapshotless_state/last_event.rs"]
+mod last_event;
 
 #[path = "client/membership.rs"]
 mod membership;
@@ -193,6 +197,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	world_readable(services, &owner, &stranger).await?;
 	joined_history(services, &owner, (&kicked, &kicked_id)).await?;
+	state_after_the_last_event(&owner, (&kicked, &kicked_id)).await?;
 	filtered_state((&owner, &owner_id), (&newcomer, &newcomer_id)).await?;
 
 	invited_history(services, &owner, (&forgetter, &forgetter_id)).await
