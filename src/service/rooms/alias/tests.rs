@@ -35,7 +35,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::Interfix;
 
-use super::{QUERY_LIMIT, Service, gateway_error};
+use super::{QUERY_LIMIT, Service, gateway_error, with_named};
 use crate::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
@@ -1060,4 +1060,45 @@ fn reports_a_gateway(error: Error) {
 		error.client_body().message,
 		"M_CONNECTION_FAILED: Failed to fetch alias from remote.example."
 	);
+}
+
+/// Caller-supplied servers follow alias lookup results, with duplicates removed.
+///
+/// The lookup of a local alias finds no servers. If this server has left the
+/// room, only the caller's can bring it back.
+#[tokio::test]
+async fn named_servers_follow_the_lookup() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!left:localhost");
+	let alias = room_alias_id!("#local:localhost");
+	let owner = user_id!("@owner:localhost");
+	let [first, second] =
+		[server_name!("first.example"), server_name!("second.example")].map(ToOwned::to_owned);
+
+	let events = [(StateEventType::RoomCreate, json!({ "room_version": "11" }))];
+
+	seed_aliased(services, room, owner, events, alias, owner).await?;
+
+	let resolve = async |named: Option<&[_]>| {
+		services
+			.alias
+			.maybe_resolve_with_servers(alias.into(), named)
+			.await
+	};
+
+	let named = [first.clone(), second.clone(), first.clone()];
+	let resolved = resolve(Some(&named)).await?;
+	let unnamed = resolve(None).await?;
+	let found = [second.clone()];
+	let joined: Vec<_> = with_named(found, Some(&named)).collect();
+
+	assert_eq!(resolved, (room.to_owned(), vec![first.clone(), second.clone()]));
+	assert_eq!(unnamed, (room.to_owned(), Vec::new()));
+	assert_eq!(joined, [second, first]);
+
+	Ok(())
 }

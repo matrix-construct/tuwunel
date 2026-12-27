@@ -17,6 +17,7 @@ use ruma::{
 use tokio::time::timeout;
 use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
+	itertools::Itertools,
 	result::NotFound,
 	utils::{IterStream, MutexMap, MutexMapGuard, TryReadyExt, stream::TryIgnore},
 	warn,
@@ -255,6 +256,14 @@ impl Service {
 		}
 	}
 
+	/// Resolves a room ID or alias to a room ID and the servers to ask about it.
+	///
+	/// An alias answers with the servers of its lookup, followed by the ones the
+	/// caller names, each once. A room ID has the caller's servers alone.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the alias cannot be resolved.
 	pub async fn maybe_resolve_with_servers(
 		&self,
 		room: &RoomOrAliasId,
@@ -262,7 +271,12 @@ impl Service {
 	) -> Result<(OwnedRoomId, Vec<OwnedServerName>)> {
 		match <&RoomId>::try_from(room) {
 			| Ok(room_id) => Ok((room_id.to_owned(), Vec::from(servers.unwrap_or_default()))),
-			| Err(alias) => self.resolve_alias(alias).await,
+			| Err(alias) => {
+				let (room_id, found) = self.resolve_alias(alias).await?;
+				let servers = with_named(found, servers).collect();
+
+				Ok((room_id, servers))
+			},
 		}
 	}
 
@@ -484,6 +498,15 @@ impl Service {
 
 		Ok(())
 	}
+}
+
+fn with_named(
+	found: impl IntoIterator<Item = OwnedServerName>,
+	named: Option<&[OwnedServerName]>,
+) -> impl Iterator<Item = OwnedServerName> {
+	let named = named.into_iter().flatten().cloned();
+
+	found.into_iter().chain(named).unique()
 }
 
 /// Resolves a local alias for another server that looks it up.
