@@ -3,7 +3,7 @@
 //! A room has to be a space to have any, whoever described it, and a request may
 //! ask for the suggested ones alone. A peer asking about the space gets the same.
 
-use reqwest::Response;
+use reqwest::{Response, StatusCode};
 use serde_json::json;
 use tuwunel_core::{
 	Result, err,
@@ -16,8 +16,8 @@ use tuwunel_core::{
 };
 
 use super::{
-	super::client::accepted, World, boot_world, children_of, names, page, public, space,
-	state_keys,
+	super::{client::accepted, refused::refused},
+	World, boot_world, children_of, names, page, public, space, state_keys,
 };
 
 /// A room that is no space has no children, whoever described it.
@@ -104,6 +104,44 @@ fn suggested_only_names_only_suggested_children() -> Result {
 			assert_eq!(state_keys(&answer["room"]), children, "{query}, over federation");
 			assert_eq!(summaries, Some(children.len()), "{query}, over federation");
 		}
+
+		Ok(())
+	})
+}
+
+/// A peer gets its answer for a space with a child that cannot be described.
+///
+/// The join rule of that room is one the server cannot write back. It is left
+/// out of the answer, and asked for by itself it reads as missing.
+#[test]
+fn a_child_with_an_unknown_join_rule_is_left_out() -> Result {
+	boot_world("hierarchy-join-rule", async |world| {
+		let space_id = world.owner.create_room(&space("root")).await?;
+		let odd = world
+			.child(&space_id, &public("odd"), "a")
+			.await?;
+
+		world
+			.child(&space_id, &public("plain"), "b")
+			.await?;
+
+		world
+			.owner
+			.put_state(&odd, "m.room.join_rules", "", &json!({ "join_rule": "org.example.odd" }))
+			.await?;
+
+		let answer = accepted(world.ask(&space_id, "").await?).await?;
+		let children = answer["children"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.map(|child| &child["name"])
+			.collect::<Vec<_>>();
+
+		assert_eq!(children, ["plain"]);
+		assert_eq!(answer["inaccessible_children"], json!([]));
+
+		refused(world.ask(&odd, "").await?, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
 
 		Ok(())
 	})

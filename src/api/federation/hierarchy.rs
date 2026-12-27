@@ -15,7 +15,7 @@ use tuwunel_service::{
 	Services,
 	rooms::spaces::{
 		Accessibility::{self, Accessible, Inaccessible},
-		Identifier, get_parent_children_via, suggested_children,
+		Identifier, get_parent_children_via, is_summary_serializable, suggested_children,
 	},
 };
 
@@ -41,8 +41,9 @@ pub(crate) async fn get_hierarchy_route(
 		.get_summary_and_children(&body.room_id, &sender, &[])
 		.await?
 	{
-		| Accessible(room) => room,
-		| Inaccessible => return Err!(Request(NotFound("The requested room is inaccessible"))),
+		| Accessible(room) if is_summary_serializable(&room) => room,
+		| Accessible(_) | Inaccessible =>
+			return Err!(Request(NotFound("The requested room is inaccessible"))),
 	};
 
 	let room = match body.suggested_only {
@@ -57,7 +58,8 @@ pub(crate) async fn get_hierarchy_route(
 
 /// Splits a space's children into those `sender` may see and those it may not.
 ///
-/// A child this server knows nothing of is in neither.
+/// A child this server cannot describe is in neither: one it knows nothing of,
+/// or one whose join rule it cannot write back.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn children(
 	services: &Services,
@@ -85,7 +87,8 @@ fn with_child(
 ) -> Children {
 	match summary {
 		| Inaccessible => inaccessible.push(room_id),
-		| Accessible(room) => children.push(room.summary),
+		| Accessible(room) if is_summary_serializable(&room) => children.push(room.summary),
+		| Accessible(_) => (),
 	}
 
 	(children, inaccessible)

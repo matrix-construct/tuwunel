@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 67 | 11 | 10 | 0 | 0 | 88 | 12 | 2 |
-| **All** | 67 | 11 | 10 | 0 | 0 | 88 | 12 | 2 |
+| Server-Server API | 68 | 10 | 10 | 0 | 0 | 88 | 12 | 2 |
+| **All** | 68 | 10 | 10 | 0 | 0 | 88 | 12 | 2 |
 
 ## Endpoints
 
@@ -18,7 +18,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>event_auth/<wbr>{roomId}/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1event_authroomideventid) | Works. Auth events the server is missing or cannot read are left out of the answer. |
 | 🟥&nbsp;● | 0/0 | [<code>PUT /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>exchange_third_party_invite/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#put_matrixfederationv1exchange_third_party_inviteroomid) | Not implemented. A server whose user accepted an invite by email cannot have it turned into a real invite here. |
 | ✅&nbsp;● | 90/90 | [<code>POST /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>get_missing_events/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#post_matrixfederationv1get_missing_eventsroomid) | Works, up to 50 events a request. `min_depth` is ignored. |
-| 🟨&nbsp;◐ | 70/90 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>hierarchy/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1hierarchyroomid) | Works, but refuses invite-only rooms that are `world_readable`, and shows `restricted` rooms without `allow` conditions to any server. |
+| ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>hierarchy/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1hierarchyroomid) | Works in both directions. Rooms that another server reports as inaccessible are asked for again instead of being skipped. |
 | 🟥&nbsp;● | 0/0 | [<code>PUT /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>invite/<wbr>{roomId}/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/server-server-api/#put_matrixfederationv1inviteroomideventid) | Not served. It is the older invite API for room versions `1` and `2`, which are not supported either. |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>make_join/<wbr>{roomId}/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1make_joinroomiduserid) | Works, restricted rooms included. Some errors from the remote server reach the joining client as 502 `M_UNKNOWN`. |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>make_knock/<wbr>{roomId}/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1make_knockroomiduserid) |  |
