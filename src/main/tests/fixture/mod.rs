@@ -6,19 +6,25 @@
 //! probe the boot awaits.
 
 use std::{
+	iter::repeat_with,
 	net::{SocketAddr, TcpListener},
+	ops::Range,
 	path::Path,
 };
 
 use futures::{FutureExt, TryFutureExt, future::join};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, err, utils::rand::index};
 use tuwunel_service::Services;
 
 pub(crate) use self::database_path::DatabasePath;
 use super::client::wait_until_ready;
 
 mod database_path;
+
+const PORTS: Range<u16> = 20_000..32_000;
+
+const PORT_ATTEMPTS: usize = 100;
 
 /// Boot an isolated server on an ephemeral port; return the exercise's value.
 ///
@@ -78,7 +84,7 @@ where
 	Configure: FnOnce(Args, SocketAddr) -> Args,
 	Exercise: AsyncFnOnce(&Services, &str) -> Result<T>,
 {
-	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let listener = reserve_port()?;
 	let address = listener.local_addr()?;
 
 	let args = Args::default_test(harnesses)
@@ -128,4 +134,17 @@ where
 	drop(runtime);
 
 	outcome
+}
+
+/// Reserves a loopback port below the usual ephemeral range.
+///
+/// The server binds the port again once the fixture has let go of it. An
+/// outgoing connection, or a stub on a port the system picks, is not given one
+/// from here in between.
+fn reserve_port() -> Result<TcpListener> {
+	repeat_with(|| index(PORTS.len()))
+		.take(PORT_ATTEMPTS)
+		.filter_map(|index| PORTS.clone().nth(index))
+		.find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+		.ok_or_else(|| err!("no free port among {PORTS:?}"))
 }
