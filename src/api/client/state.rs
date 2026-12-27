@@ -28,6 +28,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event,
+	event::{MESSAGE_TYPE, check_message_content},
 	pdu::{Content, PduBuilder, PduEvent},
 };
 use tuwunel_service::{
@@ -377,8 +378,8 @@ fn is_duplicate_state(
 ///
 /// Refuses what room auth alone would allow but this server forbids: changes
 /// to `m.room.create`, a server ACL that would lock this server out, admin
-/// room exposure, foreign aliases, and membership changes the sender is
-/// barred from. A self-join of a sender already in the room comes back as
+/// room exposure, foreign aliases, a message without its required text, and
+/// membership changes the sender is barred from. A self-join of a sender already in the room comes back as
 /// [`Vetted::WhileJoined`]; the caller confirms membership under the room's
 /// lock.
 pub(crate) async fn allowed_to_send_state_event(
@@ -409,6 +410,7 @@ pub(crate) async fn allowed_to_send_state_event(
 			validate_canonical_alias(services, room_id, json).await,
 		| StateEventType::RoomMember =>
 			return validate_member(services, sender, room_id, state_key, json, suspended).await,
+		| _ if event_type.to_cow_str() == MESSAGE_TYPE => check_message_content(json.json()),
 		| _ => Ok(()),
 	}
 	.map(|()| Vetted::Settled)

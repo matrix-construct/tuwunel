@@ -14,7 +14,7 @@ use ruma::{
 		},
 	},
 	events::{
-		StateEventType, TimelineEventType,
+		AnyInitialStateEvent, StateEventType, TimelineEventType,
 		ignored_user_list::IgnoredUserListEventContent,
 		room::{
 			canonical_alias::RoomCanonicalAliasEventContent,
@@ -47,6 +47,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	StateKey,
+	event::{MESSAGE_TYPE, check_message_content},
 	pdu::{Content, PduBuilder},
 	room_version,
 };
@@ -1108,16 +1109,24 @@ async fn can_publish_directory_check(
 fn parse_initial_state(body: &Ruma<create_room::v3::Request>) -> Result<Vec<InitialEvent>> {
 	body.initial_state
 		.iter()
-		.map(|state| {
-			state
-				.deserialize_as_unchecked()
-				.map_err(|e| err!(Request(BadJson("Invalid initial state event: {e}"))))
-		})
+		.map(parse_initial_event)
 		.filter_ok(|event: &InitialEvent| {
 			body.name.is_none() || event.event_type != StateEventType::RoomName
 		})
 		.filter_ok(|event| body.topic.is_none() || event.event_type != StateEventType::RoomTopic)
 		.collect::<Result<Vec<_>>>()
+}
+
+fn parse_initial_event(state: &Raw<AnyInitialStateEvent>) -> Result<InitialEvent> {
+	let event: InitialEvent = state
+		.deserialize_as_unchecked()
+		.map_err(|e| err!(Request(BadJson("Invalid initial state event: {e}"))))?;
+
+	if event.event_type.to_cow_str() == MESSAGE_TYPE {
+		check_message_content(event.content.json())?;
+	}
+
+	Ok(event)
 }
 
 fn check_initial_member_content(services: &Services, initial_events: &[InitialEvent]) -> Result {

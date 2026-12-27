@@ -194,11 +194,9 @@ async fn every_form_schedules(alice: &Client<'_>, room: &RoomId) -> Result {
 	let message = alice.url(&format!("rooms/{room}/send/m.room.message/query?{delay}"));
 	let state = alice.url(&format!("rooms/{room}/state/m.room.topic/?{delay}"));
 	let stable = alice.url(&format!("rooms/{room}/delayed_event/m.room.message/stable"));
-	let dedicated = json!({ "delay_ms": LONG, "content": { "body": "x" } });
+	let dedicated = delayed_text(LONG);
 
-	let message = alice
-		.put_json(&message, &json!({ "body": "x" }))
-		.await?;
+	let message = alice.put_json(&message, &text("x")).await?;
 
 	let state = alice
 		.put_json(&state, &json!({ "topic": "x" }))
@@ -230,6 +228,10 @@ async fn every_form_schedules(alice: &Client<'_>, room: &RoomId) -> Result {
 	Ok(())
 }
 
+fn delayed_text(delay_ms: u64) -> Value { json!({ "delay_ms": delay_ms, "content": text("x") }) }
+
+fn text(body: &str) -> Value { json!({ "msgtype": "m.text", "body": body }) }
+
 /// Whether a finalised event reads as cancelled.
 ///
 /// A cancelled outcome carries its timestamp and neither an event ID nor an
@@ -255,7 +257,7 @@ async fn bare_delay_refused(alice: &Client<'_>, room: &RoomId) -> Result {
 
 async fn restart_and_cancel(services: &Services, alice: &Client<'_>, room: &RoomId) -> Result {
 	let delay_id = alice
-		.schedule_dedicated(room, "m.room.message", "restart", &json!({ "body": "x" }))
+		.schedule_dedicated(room, "m.room.message", "restart", &text("x"))
 		.await?;
 
 	let event = alice.delayed(&delay_id).await?;
@@ -413,7 +415,7 @@ async fn owner_mismatch_is_not_found(
 	room: &RoomId,
 ) -> Result {
 	let delay_id = alice
-		.schedule_dedicated(room, "m.room.message", "owner", &json!({ "body": "x" }))
+		.schedule_dedicated(room, "m.room.message", "owner", &text("x"))
 		.await?;
 
 	let url = alice.client_url(UNSTABLE, &format!("delayed_events/{delay_id}"));
@@ -449,7 +451,7 @@ async fn transaction_retry_returns_one_delay(
 	room: &RoomId,
 	alice_id: &UserId,
 ) -> Result {
-	let content = json!({ "body": "once" });
+	let content = text("once");
 	let first = alice
 		.schedule_dedicated(room, "m.room.message", "retry", &content)
 		.await?;
@@ -481,7 +483,7 @@ async fn failed_sends_are_kept(
 	alice_id: &UserId,
 ) -> Result {
 	let explicit = alice
-		.schedule_dedicated(room, "m.room.message", "explicit", &json!({ "body": "x" }))
+		.schedule_dedicated(room, "m.room.message", "explicit", &text("x"))
 		.await?;
 
 	let scheduled = services
@@ -533,6 +535,7 @@ async fn stored_send_stands(alice: &Client<'_>, room: &RoomId) -> Result {
 	damage_root(alice.services, room).await?;
 
 	let content = json!({
+		"msgtype": "m.text",
 		"body": "x",
 		"m.relates_to": { "rel_type": "m.thread", "event_id": DAMAGED_ROOT },
 	});
@@ -566,7 +569,7 @@ async fn refused_before_storage(alice: &Client<'_>, bob: &Client<'_>) -> Result 
 
 	let path = format!("rooms/{room}/send/m.room.message/target");
 	let sent = alice
-		.put_json(&alice.url(&path), &json!({ "body": "x" }))
+		.put_json(&alice.url(&path), &text("x"))
 		.await?;
 
 	let redacts = json!({ "redacts": field(&sent, "event_id")? });
@@ -650,9 +653,7 @@ async fn delay_id_reaches_only_its_sender(
 	// that sync through its state section.
 	let after = alice.url(&format!("rooms/{room}/send/m.room.message/after"));
 
-	alice
-		.put_json(&after, &json!({ "body": "x" }))
-		.await?;
+	alice.put_json(&after, &text("x")).await?;
 
 	let named = [DELAY_ID, "delay_id"].map(|key| format!(r#""{key}":"{delay_id}""#));
 	let paths = [
@@ -745,7 +746,7 @@ async fn deactivation_removes_scheduled(
 	let url = bob
 		.client_url(UNSTABLE, &format!("rooms/{room}/delayed_event/m.room.message/deactivate"));
 
-	let body = json!({ "delay_ms": LONG, "content": { "body": "x" } });
+	let body = delayed_text(LONG);
 	let (reply, deactivated, released) = join3(
 		bob.request(Method::PUT, &url, &body),
 		async {
@@ -814,7 +815,7 @@ async fn limits(services: &Services, base: &str) -> Result {
 		format!("rooms/{room}/send/m.room.message/long?org.matrix.msc4140.delay={too_long}");
 
 	let query = alice
-		.request(Method::PUT, &alice.url(&path), &json!({ "body": "x" }))
+		.request(Method::PUT, &alice.url(&path), &text("x"))
 		.await?;
 
 	refused(query, StatusCode::BAD_REQUEST, "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE").await?;
@@ -823,7 +824,7 @@ async fn limits(services: &Services, base: &str) -> Result {
 		.request(
 			Method::PUT,
 			&alice.url(&format!("rooms/{room}/delayed_event/m.room.message/long")),
-			&json!({ "delay_ms": too_long, "content": { "body": "x" } }),
+			&delayed_text(too_long),
 		)
 		.await?;
 
@@ -838,7 +839,7 @@ async fn limits(services: &Services, base: &str) -> Result {
 	let rival = alice
 		.client_url(UNSTABLE, &format!("rooms/{other_room}/delayed_event/m.room.message/rival"));
 
-	let body = json!({ "delay_ms": LONG, "content": { "body": "x" } });
+	let body = delayed_text(LONG);
 	let (first, rival, released) = join3(
 		alice.request(Method::PUT, &first, &body),
 		alice.request(Method::PUT, &rival, &body),
@@ -880,7 +881,7 @@ async fn limits(services: &Services, base: &str) -> Result {
 		alice.client_url(UNSTABLE, &format!("rooms/{room}/delayed_event/m.room.message/second"));
 
 	let over = alice
-		.request(Method::PUT, &second, &json!({ "delay_ms": LONG, "content": { "body": "x" } }))
+		.request(Method::PUT, &second, &delayed_text(LONG))
 		.await?;
 
 	let retry_after = over
@@ -922,7 +923,7 @@ async fn disabled(services: &Services, base: &str) -> Result {
 
 	let path = format!("rooms/{room}/send/m.room.message/off?org.matrix.msc4140.delay=1000");
 	let response = alice
-		.request(Method::PUT, &alice.url(&path), &json!({ "body": "x" }))
+		.request(Method::PUT, &alice.url(&path), &text("x"))
 		.await?;
 
 	refused(response, StatusCode::FORBIDDEN, "M_FORBIDDEN")

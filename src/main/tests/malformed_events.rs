@@ -17,6 +17,7 @@ use self::{
 	decimals::decimals,
 	fixture::boot,
 	levels::levels,
+	messages::messages,
 	redactions::redactions,
 };
 
@@ -43,6 +44,9 @@ mod latest;
 
 #[path = "malformed_events/levels.rs"]
 mod levels;
+
+#[path = "malformed_events/messages.rs"]
+mod messages;
 
 #[path = "client/put.rs"]
 mod put;
@@ -85,6 +89,11 @@ fn a_redaction_names_its_target_where_its_room_version_does() -> Result {
 
 #[test]
 fn a_decimal_is_refused_as_bad_json() -> Result { boot("malformed-decimals", [QUIET], decimals) }
+
+#[test]
+fn a_message_without_its_required_text_is_refused() -> Result {
+	boot("malformed-messages", [QUIET], messages)
+}
 
 /// Registers a user of this server and returns its ID beside its client.
 ///

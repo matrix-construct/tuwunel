@@ -18,7 +18,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::from_str;
 use tuwunel_core::{Err, Result, debug_warn, err, result::NotFound, warn};
-use tuwunel_matrix::{Event, PduEvent, pdu::PduBuilder};
+use tuwunel_matrix::{Event, PduEvent, event::check_message_content, pdu::PduBuilder};
 use tuwunel_service::{
 	Services,
 	rooms::timeline::Message,
@@ -29,6 +29,8 @@ use crate::{
 	Ruma,
 	utils::{is_self_redaction, requested_sticky, txnid_event_id, txnid_unsigned},
 };
+
+const CREATE_TYPE: &str = "m.room.create";
 
 #[derive(Deserialize)]
 struct ExtractRelatesTo {
@@ -57,7 +59,8 @@ pub(crate) struct Policy {
 ///
 /// - Is a NOOP if the txn id was already used before and returns the same event
 ///   id again
-/// - The only requirement for the content is that it has to be valid json
+/// - The content has to be valid canonical json, and a message's has to hold a
+///   `msgtype` and a `body` string
 /// - Tries to send the event into the room, auth rules will determine if it is
 ///   allowed
 pub(crate) async fn send_message_event_route(
@@ -250,7 +253,7 @@ async fn confirm_policy(
 /// Applies the room's content rules for sending a message event, under the
 /// room lock.
 ///
-/// Refuses a duplicate reaction, a call invite in a public room, a thread
+/// Refuses a message without its required text, a create event, a duplicate reaction, a call invite in a public room, a thread
 /// rooted at an event that itself carries a relation, and a suspended sender's
 /// message to the server's admins once the room no longer qualifies.
 #[tracing::instrument(level = "debug", skip_all)]
@@ -262,6 +265,14 @@ pub(crate) async fn check_send_content(
 	content: &Raw<AnyMessageLikeEventContent>,
 	admin_channel: bool,
 ) -> Result {
+	if *event_type == MessageLikeEventType::RoomMessage {
+		check_message_content(content.json())?;
+	}
+
+	if event_type.to_cow_str() == CREATE_TYPE {
+		return Err!(Request(BadJson("A room's create event cannot be sent as a message.")));
+	}
+
 	check_admin_channel(services, admin_channel, sender_user, room_id).await?;
 
 	try_join3(

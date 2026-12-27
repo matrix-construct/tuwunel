@@ -36,7 +36,7 @@ pub use self::{
 	filter::{Matches, trim_event_fields},
 	format::{Owned, Ref},
 	id::*,
-	msgtype::MsgType,
+	msgtype::{MESSAGE_TYPE, MsgType, check_message_content},
 	relation::RelationTypeEqual,
 	state_key::{StateKey, TypeStateKey},
 	sticky::{STICKY_DURATION_MAX, STICKY_KEY, STICKY_TTL_KEY, Sticky},

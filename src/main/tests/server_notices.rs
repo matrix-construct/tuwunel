@@ -48,6 +48,7 @@ const NOTICE: &str = "/_synapse/admin/v1/send_server_notice";
 const TRANSACTION: &str = "/_synapse/admin/v1/send_server_notice/replay";
 const FRESH: &str = "/_synapse/admin/v1/send_server_notice/fresh";
 const HELD: &str = "/_synapse/admin/v1/send_server_notice/held";
+const UNTYPED: &str = "/_synapse/admin/v1/send_server_notice/untyped";
 const FRESH_TOKEN: &str = "server-notices-fresh-access-token-1";
 
 /// Exercise notice authorization and membership through the HTTP router.
@@ -145,6 +146,14 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	request(&admin, Method::POST, NOTICE, &named.to_string(), 200).await?;
 	assert_eq!(pinned(services, room).await?, [event], "a state event was pinned");
+
+	let untyped = json!({ "user_id": user, "state_key": "", "content": { "body": "x" } });
+
+	for (method, path) in [(Method::POST, NOTICE), (Method::PUT, UNTYPED)] {
+		let refusal = request(&admin, method, path, &untyped.to_string(), 400).await?;
+
+		assert_eq!(refusal["errcode"], "M_BAD_JSON", "{path}: {refusal}");
+	}
 
 	request(&user_client, Method::POST, &join, "{}", 200).await?;
 	request(&user_client, Method::PUT, &own_state, left, 200).await?;

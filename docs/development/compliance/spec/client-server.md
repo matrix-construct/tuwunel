@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 313 | 52 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 313 | 52 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 314 | 52 | 16 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 314 | 52 | 16 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -258,7 +258,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 80/100 | [User Data: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-1) | Profile lookup and room updates work. The `m.presence` update that should follow a name or avatar change can come late. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Modules](https://spec.matrix.org/v1.20/client-server-api/#modules) | Most work. Email and phone invites are missing; sticky events, MatrixRTC, search and guests fall short. No edit summaries by default. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | ✅&nbsp;● | 100/100 | [Instant Messaging: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-2) | The sending device gets its `transaction_id` back in `unsigned`. The rest is for clients. |
-| 🟥&nbsp;● | 0/0 | [Instant Messaging: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-2) | Not implemented. Messages without `msgtype` or a text `body` are accepted and sent. |
+| ✅&nbsp;◐ | 100/100 | [Instant Messaging: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-2) |  |
 | ✅&nbsp;◐ | 100/100 | [Voice over IP: Call Event Liveness](https://spec.matrix.org/v1.20/client-server-api/#call-event-liveness) | The server's part is the `age` it sends with each event in `/sync`. The rest is for clients. |
 | ✅&nbsp;◐ | 100/100 | [Voice over IP: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-3) |  |
 | ✅&nbsp;● | 100/100 | [Typing Notifications](https://spec.matrix.org/v1.20/client-server-api/#typing-notifications) |  |
@@ -381,14 +381,14 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [`m.recent_emoji`](https://spec.matrix.org/v1.20/client-server-api/#mrecent_emoji) | Stored and returned as account data. |
 | ✅&nbsp;◐ | 100/100 | [`m.room.avatar`](https://spec.matrix.org/v1.20/client-server-api/#mroomavatar) |  |
 | ✅&nbsp;● | 100/100 | [`m.room.canonical_alias`](https://spec.matrix.org/v1.20/client-server-api/#mroomcanonical_alias) |  |
-| ✅&nbsp;● | 90/100 | [`m.room.create`](https://spec.matrix.org/v1.20/client-server-api/#mroomcreate) | Works, except that a room before version 12 with an invalid `additional_creators` value cannot be used. |
+| ✅&nbsp;● | 90/100 | [`m.room.create`](https://spec.matrix.org/v1.20/client-server-api/#mroomcreate) | Works. In room version 12, an `additional_creators` entry longer than the 255 bytes a user ID may have is accepted. |
 | ✅&nbsp;◐ | 100/100 | [`m.room.encrypted`](https://spec.matrix.org/v1.20/client-server-api/#mroomencrypted) | Relayed in rooms and to devices, and notified under the default push rules for encrypted events. |
 | ✅&nbsp;● | 100/100 | [`m.room.encryption`](https://spec.matrix.org/v1.20/client-server-api/#mroomencryption) | Marks the room as encrypted. New rooms can also be encrypted by default with `enabled_by_default_for_room_type`. |
 | 🟨&nbsp;◐ | 60/90 | [`m.room.guest_access`](https://spec.matrix.org/v1.20/client-server-api/#mroomguest_access) | Not every way of joining is checked. Guests stay when access is withdrawn and cannot join rooms this server is not in. |
 | ✅&nbsp;● | 90/100 | [`m.room.history_visibility`](https://spec.matrix.org/v1.20/client-server-api/#mroomhistory_visibility) | All four values are enforced. Older history fetched from another server is judged by the current setting, not the one at the time. |
 | ✅&nbsp;● | 100/100 | [`m.room.join_rules`](https://spec.matrix.org/v1.20/client-server-api/#mroomjoin_rules) |  |
 | ✅&nbsp;● | 90/90 | [`m.room.member`](https://spec.matrix.org/v1.20/client-server-api/#mroommember) | Works, but invites by email or phone number are not supported, so `third_party_invite` is never set. |
-| ✅&nbsp;◐ | 90/100 | [`m.room.message`](https://spec.matrix.org/v1.20/client-server-api/#mroommessage) | Relayed, searchable and notified. If `body` is not text, the sender gets an error although the message was sent. |
+| ✅&nbsp;◐ | 100/100 | [`m.room.message`](https://spec.matrix.org/v1.20/client-server-api/#mroommessage) |  |
 | ✅&nbsp;◐ | 100/100 | [`m.room.message` (`m.notice`)](https://spec.matrix.org/v1.20/client-server-api/#mnotice) | Relayed, and silent under the default push rules. The server never answers one itself. |
 | 🟨&nbsp;● | 40/50 | [`m.room.message` (`m.server_notice`)](https://spec.matrix.org/v1.20/client-server-api/#mroommessagemserver_notice) | Administrators can send one by writing the whole content themselves. The server never fills in the fields or sends one on its own. |
 | ✅&nbsp;● | 100/100 | [`m.room.name`](https://spec.matrix.org/v1.20/client-server-api/#mroomname) |  |

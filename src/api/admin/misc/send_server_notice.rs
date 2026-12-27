@@ -33,7 +33,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{event::check_message_content, pdu::PduBuilder};
 use tuwunel_service::{
 	Services,
 	rooms::timeline::{Local, RoomMutexGuard},
@@ -182,6 +182,13 @@ async fn send_notice(
 		return Err!(Request(NotFound("User not found")));
 	}
 
+	let holds_message = event_type.is_none_or(|kind| kind == MESSAGE);
+	let is_message = holds_message && state_key.is_none();
+
+	if holds_message {
+		check_message_content(content.json())?;
+	}
+
 	let notice_lock = services.admin.lock_notices(target).await;
 	let room_id = match find_notice_room(services, target).await {
 		| Some(room_id) => room_id,
@@ -219,7 +226,6 @@ async fn send_notice(
 	}
 
 	let content = Raw::from_raw_value(content.json());
-	let is_message = state_key.is_none() && event_type.is_none_or(|kind| kind == MESSAGE);
 
 	let pdu = PduBuilder {
 		event_type: event_type.unwrap_or(MESSAGE).into(),
