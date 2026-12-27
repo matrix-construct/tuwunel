@@ -31,7 +31,7 @@ use tuwunel_core::{
 use tuwunel_database::{Ignore, Interfix, Map, Txn, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::PduCount;
 
-use super::{FORGOTTEN_STATE, copies::Copies};
+use super::{FORGOTTEN_JOIN, FORGOTTEN_STATE, JoinEnd, copies::Copies};
 use crate::account_data::Updating;
 
 /// Optional stripped room state attached to invite and knock transitions.
@@ -150,13 +150,14 @@ pub(crate) struct Prepared<'a> {
 /// The membership rows a transition writes.
 ///
 /// A join that keeps its position is a profile change over a recorded join,
-/// which leaves the join's row alone; a first join also marks the user as
-/// having joined the room once.
+/// which leaves the join's row alone; any other join also marks the user as
+/// having joined the room once. The transitions that replace a recorded
+/// departure carry how the user's last join ended.
 pub(super) enum Rows<'a> {
 	Joined(Joined),
 	Invited(Invited<'a>),
-	Left(LeftState),
-	Knocked(Vec<u8>),
+	Left(Left),
+	Knocked(Knocked),
 	Unchanged,
 }
 
@@ -165,12 +166,19 @@ pub(super) struct Joined {
 	keep_position: bool,
 }
 
+#[derive(Default)]
+pub(super) struct Left {
+	state: LeftState,
+	ended: JoinEnd,
+}
+
 /// The state a departure leaves for its room: an empty event array, or the
 /// forgotten marker.
 ///
 /// Either way the departure's position stays for incremental sync.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum LeftState {
+	#[default]
 	Empty,
 	Forgotten,
 }
@@ -179,6 +187,12 @@ pub(super) struct Invited<'a> {
 	state: Vec<u8>,
 	event: Option<&'a EventId>,
 	via: Option<Vec<u8>>,
+	ended: JoinEnd,
+}
+
+pub(super) struct Knocked {
+	state: Vec<u8>,
+	ended: JoinEnd,
 }
 
 /// What a staged transition leaves for after its write commits.
@@ -582,9 +596,9 @@ pub(crate) fn forget_appservice_answers(&self, room_id: &RoomId) {
 /// Writes the paired indexes for a current join transition.
 ///
 /// Invite, leave, and knock rows for the same user and room are removed in the
-/// same transaction. This low-level helper skips once-joined bookkeeping,
-/// predecessor copying, and aggregate rebuilding performed by
-/// [`super::Service::update_membership`].
+/// same transaction, which also marks the user as having joined once. This
+/// low-level helper skips the predecessor copying and aggregate rebuilding
+/// performed by [`super::Service::update_membership`].
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub(crate) fn mark_as_joined(&self, user_id: &UserId, room_id: &RoomId, count: PduCount) {
@@ -598,15 +612,15 @@ pub(crate) fn mark_as_joined(&self, user_id: &UserId, room_id: &RoomId, count: P
 /// Writes the paired indexes for a current leave transition.
 ///
 /// The leave state starts as an empty event array, and join, invite, and knock
-/// rows are removed in the same transaction. This low-level helper skips leave
-/// policy and aggregate rebuilding performed by
-/// [`super::Service::update_membership`].
+/// rows are removed in the same transaction. This low-level helper skips the
+/// leave policy, the record of an earlier departure, and the aggregate
+/// rebuilding performed by [`super::Service::update_membership`].
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub(crate) fn mark_as_left(&self, user_id: &UserId, room_id: &RoomId, count: PduCount) {
 	let mut txn = self.services.db.txn();
 
-	self.stage_left(&mut txn, user_id, room_id, count, LeftState::Empty);
+	self.stage_left(&mut txn, user_id, room_id, count, Left::default());
 	txn.execute();
 }
 
@@ -624,8 +638,9 @@ fn stage_rows(
 		| Rows::Joined(joined) => self.stage_join(&mut txn, user_id, room_id, count, joined),
 		| Rows::Invited(invited) =>
 			self.stage_invited(&mut txn, user_id, room_id, count, invited),
-		| Rows::Knocked(state) => self.stage_knocked(&mut txn, user_id, room_id, count, &state),
-		| Rows::Left(state) => self.stage_left(&mut txn, user_id, room_id, count, state),
+		| Rows::Knocked(knocked) =>
+			self.stage_knocked(&mut txn, user_id, room_id, count, &knocked),
+		| Rows::Left(left) => self.stage_left(&mut txn, user_id, room_id, count, left),
 	}
 
 	txn
@@ -633,9 +648,10 @@ fn stage_rows(
 
 /// Queues a join's rows.
 ///
-/// A first join marks the user as having joined the room once. A profile
-/// change that keeps the recorded join position leaves the joined rows as they
-/// are; any other join writes them at its own position.
+/// A profile change that keeps the recorded join position leaves the joined
+/// rows as they are; any other join writes them at its own position. It also
+/// marks the user as having joined the room once, which drops the recorded end
+/// of an earlier join.
 #[implement(super::Service)]
 fn stage_join(
 	&self,
@@ -651,9 +667,7 @@ fn stage_join(
 
 	let (userroom_id, roomuser_id) = membership_keys(user_id, room_id);
 
-	if first {
-		txn.insert_raw(&self.db.roomuseroncejoinedids, &userroom_id, []);
-	}
+	txn.insert_raw(&self.db.roomuseroncejoinedids, &userroom_id, []);
 
 	if !keep_position {
 		self.stage_joined(txn, &userroom_id, &roomuser_id, count);
@@ -672,10 +686,11 @@ fn stage_invited(
 	user_id: &UserId,
 	room_id: &RoomId,
 	count: PduCount,
-	Invited { state, event, via }: Invited<'_>,
+	Invited { state, event, via, ended }: Invited<'_>,
 ) {
 	let (userroom_id, roomuser_id) = membership_keys(user_id, room_id);
 
+	self.stage_join_end(txn, &userroom_id, count, ended);
 	txn.insert_raw(&self.db.userroomid_invitestate, &userroom_id, state);
 	txn.raw_put(&self.db.roomuserid_invitecount, &roomuser_id, (count.into_unsigned(), event));
 	txn.del_raw(&self.db.userroomid_joinedcount, &userroom_id);
@@ -702,6 +717,23 @@ fn membership_keys(user_id: &UserId, room_id: &RoomId) -> (KeyBuf, KeyBuf) {
 	(userroom_id, roomuser_id)
 }
 
+/// Keeps where the user's last join ended when a transition replaces the
+/// departure that ended it.
+///
+/// A departure replayed at its own position replaces nothing. Writing an end
+/// that is already kept changes nothing.
+#[implement(super::Service)]
+fn stage_join_end(&self, txn: &mut Txn, userroom_id: &[u8], count: PduCount, ended: JoinEnd) {
+	let ends = &self.db.roomuseroncejoinedids;
+
+	match ended {
+		| JoinEnd::Forgotten => txn.insert_raw(ends, userroom_id, FORGOTTEN_JOIN),
+		| JoinEnd::Departed(ended) if ended < count.into_unsigned() =>
+			txn.insert_raw(ends, userroom_id, ended.to_be_bytes()),
+		| JoinEnd::Departed(_) | JoinEnd::Absent => {},
+	}
+}
+
 #[implement(super::Service)]
 fn stage_knocked(
 	&self,
@@ -709,12 +741,15 @@ fn stage_knocked(
 	user_id: &UserId,
 	room_id: &RoomId,
 	count: PduCount,
-	knocked_state: &[u8],
+	Knocked { state, ended }: &Knocked,
 ) {
 	let (userroom_id, roomuser_id) = membership_keys(user_id, room_id);
+
+	self.stage_join_end(txn, &userroom_id, count, *ended);
+
 	let count = count.into_unsigned().to_be_bytes();
 
-	txn.insert_raw(&self.db.userroomid_knockedstate, &userroom_id, knocked_state);
+	txn.insert_raw(&self.db.userroomid_knockedstate, &userroom_id, state);
 	txn.insert_raw(&self.db.roomuserid_knockedcount, &roomuser_id, count);
 	txn.del_raw(&self.db.userroomid_joinedcount, &userroom_id);
 	txn.del_raw(&self.db.roomuserid_joinedcount, &roomuser_id);
@@ -736,9 +771,12 @@ fn stage_left(
 	user_id: &UserId,
 	room_id: &RoomId,
 	count: PduCount,
-	state: LeftState,
+	Left { state, ended }: Left,
 ) {
 	let (userroom_id, roomuser_id) = membership_keys(user_id, room_id);
+
+	self.stage_join_end(txn, &userroom_id, count, ended);
+
 	let count = count.into_unsigned().to_be_bytes();
 	let state = match state {
 		| LeftState::Empty => EMPTY_LEFT_STATE,

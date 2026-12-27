@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use futures::{
-	FutureExt,
-	future::{join, try_join},
+	FutureExt, TryFutureExt,
+	future::{join, try_join, try_join3},
 };
 use ruma::{RoomId, UserId, events::room::member::MembershipState};
 use tuwunel_core::{
@@ -18,9 +18,13 @@ use tuwunel_database::{Json, Map, serialize_to_vec};
 use tuwunel_matrix::PduCount;
 
 use super::{
-	Invite, Invited, Joined, LeftState, MembershipUpdate, Prepared, Rows, StrippedRoomState,
+	Invite, Invited, Joined, Knocked, Left, LeftState, MembershipUpdate, Prepared, Rows,
+	StrippedRoomState,
 };
-use crate::rooms::{short::ShortStateHash, state_cache::copies::Planning};
+use crate::rooms::{
+	short::ShortStateHash,
+	state_cache::{JoinEnd, copies::Planning},
+};
 
 /// Prepares a transition's membership rows and plans the predecessor account
 /// data a join copies.
@@ -34,7 +38,8 @@ use crate::rooms::{short::ShortStateHash, state_cache::copies::Planning};
 /// # Errors
 ///
 /// Returns a failure to create a remote user, to read a stored invite or knock
-/// state, or to read whether a departed user forgot the room.
+/// state, or to read whether a departed user forgot the room or where a local
+/// user's last join ended.
 #[implement(super::super::Service)]
 #[tracing::instrument(
 		level = "debug",
@@ -174,8 +179,26 @@ async fn prepare_leave(&self, room_id: &RoomId, user_id: &UserId) -> Result<Rows
 
 	let forget = self.services.globals.user_is_local(user_id) && (forced || restricted.await);
 	let state = if forget { LeftState::Forgotten } else { LeftState::Empty };
+	let ended = self.replaced_end(room_id, user_id).await?;
 
-	Ok(Rows::Left(state))
+	Ok(Rows::Left(Left { state, ended }))
+}
+
+/// Reads how a local user's last join ended, for a transition that may replace
+/// the departure recorded for it.
+///
+/// It is read before the transition, under the room's state lock the caller
+/// holds. A remote user's view is not judged here, so theirs is not kept.
+#[implement(super::super::Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn replaced_end(&self, room_id: &RoomId, user_id: &UserId) -> Result<JoinEnd> {
+	self.services
+		.globals
+		.user_is_local(user_id)
+		.then_async(|| self.join_end(room_id, user_id))
+		.map(Option::transpose)
+		.map_ok(Option::unwrap_or_default)
+		.await
 }
 
 #[implement(super::super::Service)]
@@ -186,11 +209,11 @@ async fn prepare_knock(
 	last_state: StrippedRoomState,
 ) -> Result<Rows<'static>> {
 	let states = &self.db.userroomid_knockedstate;
-	let state = self
-		.stripped_state_row(states, user_id, room_id, last_state)
-		.await?;
+	let state = self.stripped_state_row(states, user_id, room_id, last_state);
+	let ended = self.replaced_end(room_id, user_id);
+	let (state, ended) = try_join(state, ended).await?;
 
-	Ok(Rows::Knocked(state))
+	Ok(Rows::Knocked(Knocked { state, ended }))
 }
 
 /// Reads an invite's stored state, kept when the invite carries none, and
@@ -210,9 +233,10 @@ async fn prepare_invite<'a>(
 		.filter(is_not_empty!())
 		.map_async(|servers| self.invite_via_row(room_id, servers));
 
-	let (state, via) = try_join(state, via.map(Option::transpose)).await?;
+	let ended = self.replaced_end(room_id, user_id);
+	let (state, via, ended) = try_join3(state, via.map(Option::transpose), ended).await?;
 
-	Ok(Rows::Invited(Invited { state, event: invite_event, via }))
+	Ok(Rows::Invited(Invited { state, event: invite_event, via, ended }))
 }
 
 /// The stripped state a membership row stores.

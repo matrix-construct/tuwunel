@@ -19,18 +19,18 @@ use std::{
 };
 
 use futures::{
-	Stream, StreamExt, TryStreamExt,
+	FutureExt, Stream, StreamExt, TryStreamExt,
 	future::{join5, ready},
 	pin_mut,
 	stream::{empty, select},
 };
 use ruma::{
-	OwnedEventId, OwnedRoomId, OwnedServerName, RoomId, ServerName, UserId,
+	OwnedEventId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, ServerName, UserId,
 	events::{AnyStrippedStateEvent, AnySyncStateEvent, room::member::MembershipState},
 	serde::Raw,
 };
 use tuwunel_core::{
-	Err, Result, at, debug_warn, err, implement, trace,
+	Err, Result, at, debug_warn, err, extract_variant, implement, trace,
 	utils::{
 		self, BoolExt,
 		result::NotFound,
@@ -101,6 +101,41 @@ struct AppServiceMemo {
 	rooms: AppServiceRooms,
 	generation: u64,
 }
+
+/// One user's membership rows in a room being deleted.
+///
+/// Both rows go in the write that settles whether the room counts as forgotten.
+struct Erased<'a> {
+	by_room: &'a Arc<Map>,
+	by_user: &'a Arc<Map>,
+	user_id: OwnedUserId,
+
+	/// Whether the user once joined, so that the room counts as forgotten.
+	forgets: bool,
+}
+
+/// How a user's last join of a room ended.
+///
+/// A forgotten room shows its former member no more than a room they never
+/// joined, but a later invite has to record that it was forgotten.
+#[derive(Clone, Copy, Default)]
+enum JoinEnd {
+	/// The user never joined, or their only join has not ended.
+	#[default]
+	Absent,
+
+	/// The user forgot the room after leaving it.
+	Forgotten,
+
+	/// Stream position of the leave, kick or ban that ended the join.
+	Departed(u64),
+}
+
+/// Value of the once-joined row of a user who forgot the room, once a later
+/// invite or knock has removed the tombstone, or whose rows went with the room.
+///
+/// No departure has position zero.
+const FORGOTTEN_JOIN: &[u8] = &0_u64.to_be_bytes();
 
 // CBOR tag 10 enclosing null, reserved for forgotten membership by this codec.
 const FORGOTTEN_STATE: &[u8] = b"\xCA\xF6";
@@ -832,6 +867,65 @@ pub async fn get_departure_count(&self, room_id: &RoomId, user_id: &UserId) -> R
 		.deserialized()
 }
 
+/// Returns the stream position at which a user's last join of a room ended.
+///
+/// That is the leave, kick or ban of a joined user, and no later change moves
+/// it, be it a ban, a declined invite or a withdrawn knock. There is none for a
+/// user who never joined, whose only join has not ended, or who has since
+/// forgotten the room. A caller asks separately whether the user is joined now.
+///
+/// # Errors
+///
+/// Returns a failed read, or a position that does not decode.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+pub async fn last_join_end(&self, room_id: &RoomId, user_id: &UserId) -> Result<Option<u64>> {
+	self.join_end(room_id, user_id)
+		.await
+		.map(|end| extract_variant!(end, JoinEnd::Departed))
+}
+
+/// Reads how a user's last join of a room ended.
+///
+/// The once-joined row holds a value only once a later transition has replaced
+/// the departure that ended the join; until then the recorded departure is the
+/// end. An empty row does not tell of departures replaced before the row held
+/// values, so the latest of those reads as the end.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn join_end(&self, room_id: &RoomId, user_id: &UserId) -> Result<JoinEnd> {
+	let key = (user_id, room_id);
+
+	// Read ahead of the row: a change replacing this departure writes both at
+	// once, so a row still empty afterwards leaves the join's end to it.
+	let departure = self
+		.get_departure_count(room_id, user_id)
+		.await
+		.present();
+
+	let forgotten = self.is_forgotten(user_id, room_id).await?;
+	let Some(end) = self
+		.db
+		.roomuseroncejoinedids
+		.qry(&key)
+		.await
+		.present()?
+	else {
+		return Ok(JoinEnd::Absent);
+	};
+
+	match end.as_ref() {
+		| FORGOTTEN_JOIN => Ok(JoinEnd::Forgotten),
+		| _ if forgotten => Ok(JoinEnd::Forgotten),
+		| [] => departure.map(|departure| {
+			departure
+				.map(JoinEnd::Departed)
+				.unwrap_or_default()
+		}),
+		| _ => end.deserialized().map(JoinEnd::Departed),
+	}
+}
+
 /// Tests whether a user's departure carries the forgotten marker.
 ///
 /// Only the complete canonical marker matches; legacy state values do not.
@@ -1259,7 +1353,8 @@ pub async fn user_membership(
 /// Tests whether a user has ever been marked as joined to a room.
 ///
 /// The durable marker survives later membership transitions and explicit
-/// forget operations. Missing rows and storage failures both return `false`.
+/// forget operations, whatever value its row holds. Missing rows and storage
+/// failures both return `false`.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn once_joined(&self, user_id: &UserId, room_id: &RoomId) -> bool {
@@ -1395,9 +1490,11 @@ pub async fn is_left(&self, user_id: &UserId, room_id: &RoomId) -> bool {
 /// Aggregate rows and every paired index row found during enumeration are
 /// deleted in one database transaction. Local users' leave rows survive unless
 /// `force` is true, while remote leave rows are always removed. Once-joined
-/// markers and appservice membership-cache entries are untouched. Storage
-/// errors encountered during enumeration are skipped and can leave index rows
-/// behind.
+/// markers survive, and those of the local users whose rows are deleted record
+/// the room as forgotten. If the room returns, neither an old departure nor a
+/// declined invite then admits these users to it. Appservice
+/// membership-cache entries are untouched. Storage errors encountered during
+/// the enumeration of the rows are skipped and can leave index rows behind.
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "trace")]
 pub async fn delete_room_join_counts(&self, room_id: &RoomId, force: bool) -> Result {
@@ -1427,72 +1524,78 @@ pub async fn delete_room_join_counts(&self, room_id: &RoomId, force: bool) -> Re
 		})
 		.await;
 
-	self.db
-		.roomuserid_invitecount
-		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_for_each(|key: (&RoomId, &UserId)| {
-			trace!("Removing key: {key:?}");
-			txn.del(&self.db.roomuserid_invitecount, key);
+	let txn = self
+		.erased_members(room_id, force)
+		.ready_fold(txn, |mut txn, Erased { by_room, by_user, user_id, forgets }| {
+			trace!(%user_id, "Removing membership rows");
+			txn.del(by_room, (room_id, &user_id));
+			txn.del(by_user, (&user_id, room_id));
 
-			let reverse_key = (key.1, key.0);
+			if forgets {
+				txn.put_raw(&self.db.roomuseroncejoinedids, (&user_id, room_id), FORGOTTEN_JOIN);
+			}
 
-			trace!("Removing reverse key: {reverse_key:?}");
-			txn.del(&self.db.userroomid_invitestate, reverse_key);
-		})
-		.await;
-
-	self.db
-		.roomuserid_joinedcount
-		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_for_each(|key: (&RoomId, &UserId)| {
-			trace!("Removing key: {key:?}");
-			txn.del(&self.db.roomuserid_joinedcount, key);
-
-			let reverse_key = (key.1, key.0);
-
-			trace!("Removing reverse key: {reverse_key:?}");
-			txn.del(&self.db.userroomid_joinedcount, reverse_key);
-		})
-		.await;
-
-	self.db
-		.roomuserid_knockedcount
-		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_for_each(|key: (&RoomId, &UserId)| {
-			trace!("Removing key: {key:?}");
-			txn.del(&self.db.roomuserid_knockedcount, key);
-
-			let reverse_key = (key.1, key.0);
-
-			trace!("Removing reverse key: {reverse_key:?}");
-			txn.del(&self.db.userroomid_knockedstate, reverse_key);
-		})
-		.await;
-
-	self.db
-		.roomuserid_leftcount
-		.keys_prefix(&prefix)
-		.ignore_err()
-		.ready_filter(|(_, user_id): &(&RoomId, &UserId)| {
-			force || !self.services.globals.user_is_local(user_id)
-		})
-		.ready_for_each(|key: (&RoomId, &UserId)| {
-			trace!("Removing key: {key:?}");
-			txn.del(&self.db.roomuserid_leftcount, key);
-
-			let reverse_key = (key.1, key.0);
-
-			trace!("Removing reverse key: {reverse_key:?}");
-			txn.del(&self.db.userroomid_leftstate, reverse_key);
+			txn
 		})
 		.await;
 
 	txn.execute();
 
 	Ok(())
+}
+
+/// Streams the membership rows a room's deletion removes.
+///
+/// A local user's leave rows go only under `force`. Each row's user is judged
+/// here, so that the write that removes the row also settles what the user may
+/// read should the room return.
+#[implement(Service)]
+fn erased_members<'a>(
+	&'a self,
+	room_id: &'a RoomId,
+	force: bool,
+) -> impl Stream<Item = Erased<'a>> + Send + 'a {
+	let db = &self.db;
+	let indexes = [
+		(&db.roomuserid_invitecount, &db.userroomid_invitestate, true),
+		(&db.roomuserid_joinedcount, &db.userroomid_joinedcount, true),
+		(&db.roomuserid_knockedcount, &db.userroomid_knockedstate, true),
+		(&db.roomuserid_leftcount, &db.userroomid_leftstate, force),
+	];
+
+	let is_local = |user_id: &UserId| self.services.globals.user_is_local(user_id);
+
+	indexes
+		.into_iter()
+		.stream()
+		.flat_map(move |(by_room, by_user, include_local)| {
+			by_room
+				.keys_prefix(&(room_id, Interfix))
+				.ignore_err()
+				.map(|(_, user_id): (Ignore, &UserId)| user_id)
+				.ready_filter(move |user_id| include_local || !is_local(user_id))
+				.map(move |user_id| (by_room, by_user, user_id.to_owned()))
+		})
+		.broad_then(move |(by_room, by_user, user_id)| {
+			self.may_have_joined(room_id, user_id)
+				.map(move |(user_id, forgets)| Erased { by_room, by_user, user_id, forgets })
+		})
+}
+
+/// Returns the user and whether they are local and may have joined the room.
+///
+/// A failed read counts as a join, so that the deletion then records the room
+/// as forgotten and never leaves a readable end behind.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn may_have_joined(&self, room_id: &RoomId, user_id: OwnedUserId) -> (OwnedUserId, bool) {
+	let joined = self.services.globals.user_is_local(&user_id)
+		&& self
+			.try_once_joined(&user_id, room_id)
+			.map(|joined| joined.unwrap_or(true))
+			.await;
+
+	(user_id, joined)
 }
 
 /// Normalizes either supported cached leave-state representation.
