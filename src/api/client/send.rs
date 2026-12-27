@@ -103,7 +103,11 @@ pub(crate) async fn send_message_event_route(
 	}
 
 	let Policy { redacts, admin_channel } = checked?;
-	let sticky = requested_sticky(body.sticky_duration_ms)?;
+	let duration = body
+		.stable_sticky_duration_ms
+		.or(body.sticky_duration_ms);
+
+	let sticky = requested_sticky(duration)?;
 	let content = from_str(body.body.body.json().get())
 		.map_err(|e| err!(Request(BadJson("Invalid JSON body: {e}"))))?;
 

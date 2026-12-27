@@ -135,7 +135,7 @@ async fn schedule(
 
 	if sticky.is_some() && kind.state_key().is_some() {
 		return Err!(Request(InvalidParam(
-			"org.matrix.msc4354.sticky_duration_ms cannot be combined with state_key."
+			"sticky_duration_ms cannot be combined with state_key."
 		)));
 	}
 

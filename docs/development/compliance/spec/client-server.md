@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 314 | 52 | 16 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 314 | 52 | 16 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 318 | 48 | 16 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 318 | 48 | 16 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -128,7 +128,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>aliases</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidaliases) |  |
 | ✅&nbsp;● | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>ban</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidban) |  |
 | ✅&nbsp;◐ | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>context/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidcontexteventid) | Works. After a rejoin, messages sent while the server was out of the room are skipped. `state` can be the current one, not the one then. |
-| ✅&nbsp;● | 80/90 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>delayed_event/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomiddelayed_eventeventtypetxnid) | Works, but `sticky_duration_ms` is ignored under its released name, and a redaction's permission is checked only when it is sent. |
+| ✅&nbsp;◐ | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>delayed_event/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomiddelayed_eventeventtypetxnid) | Works. Redacting another's event without the power to is accepted here and fails only when the event is due. |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>event/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomideventeventid) | Works. State from before this server joined the room answers `M_NOT_FOUND` until it is loaded as history. |
 | ✅&nbsp;● | 80/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>forget</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidforget) | Forgets the room, but history from the user's time in it can still be read through `/event` and `/context`. |
 | ✅&nbsp;◐ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>initialSync</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidinitialsync) | Works for members, former members and room previews. A preview can include older history from before the room was `world_readable`. |
@@ -145,7 +145,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐ | 70/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>redact/<wbr>{eventId}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidredacteventidtxnid) | Works, but state from before this server joined keeps its content. Server admins also need the room's `redact` level. |
 | ✅&nbsp;◐ | 90/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreport) | Works for any room, joined or not. A missing `reason` is not noticed when another field holds a decimal number. |
 | ✅&nbsp;◐ | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreporteventid) |  |
-| ✅&nbsp;● | 80/90 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>send/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) | Works. `sticky_duration_ms` works only under its unstable name. Only a duplicate `m.reaction` is refused, not other annotations. |
+| ✅&nbsp;◐ | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>send/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) | Works, but only a duplicate `m.reaction` is refused; other event types can send the same annotation twice. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>state</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidstate) |  |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>state/<wbr>{eventType}/<wbr>{stateKey}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidstateeventtypestatekey) |  |
 | ✅&nbsp;● | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>state/<wbr>{eventType}/<wbr>{stateKey}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidstateeventtypestatekey) | Works, including alias checks. An `m.room.server_acl` that would shut out this server or every server is refused. |
@@ -256,7 +256,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 90/100 | [Rooms: Leaving rooms](https://spec.matrix.org/v1.20/client-server-api/#leaving-rooms) | Works. A room forgotten on one device still appears once as left in the `/sync` of the user's other devices. |
 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | [Rooms: Published room directory](https://spec.matrix.org/v1.20/client-server-api/#published-room-directory) | Works. By default a search by room ID also finds rooms with a public join rule that are not listed. ⚙️ `directory.rooms.allow_unlisted_search_by_id` |
 | ✅&nbsp;◐ | 80/100 | [User Data: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-1) | Profile lookup and room updates work. The `m.presence` update that should follow a name or avatar change can come late. |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Modules](https://spec.matrix.org/v1.20/client-server-api/#modules) | Most work. Email and phone invites are missing; sticky events, MatrixRTC, search and guests fall short. No edit summaries by default. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
+| ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Modules](https://spec.matrix.org/v1.20/client-server-api/#modules) | 44 of 48 modules work. Invites by email are refused; search, guest access and server ACLs are only partly supported. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | ✅&nbsp;● | 100/100 | [Instant Messaging: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-2) | The sending device gets its `transaction_id` back in `unsigned`. The rest is for clients. |
 | ✅&nbsp;◐ | 100/100 | [Instant Messaging: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-2) |  |
 | ✅&nbsp;◐ | 100/100 | [Voice over IP: Call Event Liveness](https://spec.matrix.org/v1.20/client-server-api/#call-event-liveness) | The server's part is the `age` it sends with each event in `/sync`. The rest is for clients. |
@@ -351,13 +351,13 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Reference relations: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-30) | Off by default. When on, only the oldest 100 references are listed, without checking that the user may see them. ⚙️ `rooms.relations.bundle_references` |
 | ✅&nbsp;◐ | 100/100 | [Mutual Rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-31) | Pages hold up to 1000 rooms. Batch tokens do not expire. |
 | ✅&nbsp;● | 100/100 | [Delayed Events](https://spec.matrix.org/v1.20/client-server-api/#delayed-events) |  |
-| ✅&nbsp;● | 90/100 | [Delayed Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-38) | Scheduling, lookup, send, cancel and restart work. `sticky_duration_ms` is ignored when scheduling. |
+| ✅&nbsp;◐ | 100/100 | [Delayed Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-38) |  |
 | ✅&nbsp;● | 80/80 | [Delayed Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-32) | Works, and outcomes are kept for about a week. Due events are sent without a rate limit, and kept ones have no limit per user. |
 | 🟨&nbsp;● | 30/100 | [Sticky Events](https://spec.matrix.org/v1.20/client-server-api/#sticky-events) | Delivery to joined users and servers works, but only under the unstable name `msc4354_sticky`. Events with `sticky` are treated as ordinary. |
-| 🟨&nbsp;● | 30/100 | [Sticky Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-39) | `sticky_duration_ms`, `sticky` and `sticky_duration_remaining_ms` are not recognised. Only their unstable names work. |
-| 🟨&nbsp;● | 40/90 | [Sticky Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-33) | Lifetime, visibility and spam rules work, but only for events marked `msc4354_sticky`. Events with `sticky` are treated as ordinary. |
+| ✅&nbsp;◐ | 90/100 | [Sticky Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-39) | Works. A duration over an hour is stored as an hour, and expiry counts from the sender's clock, not the time received. |
+| ✅&nbsp;◐ | 90/100 | [Sticky Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-33) | Works. Expiry counts from the sender's clock, not the time received. An event dated over 5 minutes ahead is not delivered as sticky. |
 | 🟨&nbsp;● | 40/100 | [Sticky Events: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-2) | The `/sync` section follows the rules but is named `msc4354_sticky`, so clients looking for `sticky` find nothing. |
-| 🟨&nbsp;● | 70/100 | [Real-Time Communication (MatrixRTC): Core framework](https://spec.matrix.org/v1.20/client-server-api/#core-framework) | Transport discovery and slots work. Membership needs `sticky` events, which work only under the name `msc4354_sticky`. |
+| ✅&nbsp;◐ | 100/100 | [Real-Time Communication (MatrixRTC): Core framework](https://spec.matrix.org/v1.20/client-server-api/#core-framework) |  |
 
 ## Events
 
@@ -448,7 +448,7 @@ These parts of the specification are written for someone else, such as clients, 
 | [`m.room_key_bundle`](https://spec.matrix.org/v1.20/client-server-api/#mroom_key_bundle) | Relayed unchanged. |
 | [`m.room_key_request`](https://spec.matrix.org/v1.20/client-server-api/#mroom_key_request) | Relayed unchanged. |
 | [`m.rtc.encryption_key`](https://spec.matrix.org/v1.20/client-server-api/#mrtcencryption_key) | Relayed unchanged. |
-| [`m.rtc.member`](https://spec.matrix.org/v1.20/client-server-api/#mrtcmember) | Relayed unchanged. It relies on sticky events, which work only under their unstable names. |
+| [`m.rtc.member`](https://spec.matrix.org/v1.20/client-server-api/#mrtcmember) | Relayed unchanged. |
 | [`m.secret.request`](https://spec.matrix.org/v1.20/client-server-api/#msecretrequest) | Relayed unchanged. |
 | [`m.secret.send`](https://spec.matrix.org/v1.20/client-server-api/#msecretsend) | Relayed unchanged. |
 | [`m.space.parent`](https://spec.matrix.org/v1.20/client-server-api/#mspaceparent) | For clients. Relayed unchanged. |

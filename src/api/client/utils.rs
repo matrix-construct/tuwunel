@@ -192,9 +192,7 @@ pub(crate) fn txnid_unsigned(
 pub(crate) fn requested_sticky(duration: Option<StickyDurationMs>) -> Result<Option<Sticky>> {
 	duration
 		.map(|duration| match u64::from(duration.get()) {
-			| 0 => Err!(Request(InvalidParam(
-				"org.matrix.msc4354.sticky_duration_ms must be a positive integer."
-			))),
+			| 0 => Err!(Request(InvalidParam("sticky_duration_ms must be a positive integer."))),
 			| duration_ms => Ok(Sticky {
 				duration_ms: duration_ms.min(STICKY_DURATION_MAX),
 			}),

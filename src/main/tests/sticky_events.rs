@@ -35,7 +35,9 @@ use self::{
 	client::{Client, accepted, field, poll_until, register},
 	federation::send,
 	fixture::boot,
-	released::{released_name_alone_is_sticky, signed_with_both_names},
+	released::{
+		released_name_alone_is_sticky, released_parameter_is_accepted, signed_with_both_names,
+	},
 	require::require,
 	served::{
 		erased_sender_leaves_the_section, forbidden_server_leaves_the_section,
@@ -220,6 +222,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	sticky_root_bundles_only_seen_replies(services, base, &alice, &bob, &bob_id, &room).await?;
 	forbidden_server_leaves_the_section(services, &alice, &bob, &room).await?;
 	released_name_alone_is_sticky(services, base, &alice, &room).await?;
+	released_parameter_is_accepted(services, &alice, &room).await?;
 
 	let withheld = Withheld {
 		services,

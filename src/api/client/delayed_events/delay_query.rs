@@ -55,6 +55,10 @@ pub(crate) async fn send_message_event_or_delayed_route(
 		content: &body.body.body,
 	};
 
+	let sticky = body
+		.stable_sticky_duration_ms
+		.or(body.sticky_duration_ms);
+
 	let request = Schedule {
 		sender: body.sender_user(),
 		device: body.sender_device.as_deref(),
@@ -63,7 +67,7 @@ pub(crate) async fn send_message_event_or_delayed_route(
 		delay: Duration::from_millis(delay),
 		txn_id: Some(&body.txn_id),
 		timestamp: body.appservice_info.as_ref().and(body.timestamp),
-		sticky: body.sticky_duration_ms,
+		sticky,
 		stable: false,
 	};
 
