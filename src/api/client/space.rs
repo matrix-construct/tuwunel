@@ -1,6 +1,5 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	convert::identity,
 	str::FromStr,
 };
 
@@ -44,6 +43,8 @@ use crate::RumaInline;
 
 type Via = SmallVec<[OwnedServerName; 1]>;
 
+type Page = (Vec<SpaceHierarchyRoomsChunk>, bool);
+
 /// Inputs for [`get_client_hierarchy`], shared by the client-server
 /// `/hierarchy` route and the admin room-hierarchy endpoint.
 pub struct HierarchyArgs<'a> {
@@ -62,8 +63,8 @@ pub struct HierarchyArgs<'a> {
 	/// Whether only suggested children are listed and followed.
 	pub suggested_only: bool,
 
-	/// Short room IDs omitted from the returned page.
-	pub skip_room_ids: &'a [ShortRoomId],
+	/// Page token of the previous listing, which this one continues.
+	pub from: Option<&'a str>,
 
 	/// Traverse from the server's perspective without federating and skip the
 	/// per-user visibility gate, for admin callers.
@@ -78,6 +79,7 @@ struct Walk<'a> {
 	/// Rooms sent on earlier pages, which are followed but not sent again.
 	sent: BTreeSet<ShortRoomId>,
 
+	limit: usize,
 	max_depth: usize,
 	suggested_only: bool,
 	bypass_visibility: bool,
@@ -90,12 +92,34 @@ struct Position {
 
 	/// The smallest depth each room was entered at.
 	entered: BTreeMap<OwnedRoomId, usize>,
+
+	/// Number of rooms found for the page.
+	found: usize,
 }
 
 struct Child {
 	room_id: OwnedRoomId,
 	via: Via,
 	depth: usize,
+}
+
+/// What one step of a walk adds to the page.
+///
+/// `More` is the last step of its walk: it stands for every room that a full
+/// page leaves to the next one.
+#[expect(
+	clippy::large_enum_variant,
+	reason = "a step moves straight into the page"
+)]
+enum Step {
+	/// Nothing: the room is out of reach, or was sent before.
+	Passed,
+
+	/// The next room of the page.
+	Listed(SpaceHierarchyRoomsChunk),
+
+	/// The page is full, and more rooms may follow.
+	More,
 }
 
 /// # `GET /_matrix/client/v1/rooms/{room_id}/hierarchy`
@@ -116,30 +140,13 @@ pub(crate) async fn get_hierarchy_route(
 		.unwrap_or_else(|| UInt::from(3_u32))
 		.min(UInt::from(10_u32));
 
-	let key = body
-		.from
-		.as_ref()
-		.and_then(|s| PaginationToken::from_str(s).ok());
-
-	// Under other bounds the rooms already sent would come from another walk.
-	if let Some(ref token) = key
-		&& (token.suggested_only != body.suggested_only || token.max_depth != max_depth)
-	{
-		return Err!(Request(InvalidParam(
-			"suggested_only and max_depth cannot change on paginated requests"
-		)));
-	}
-
 	get_client_hierarchy(&services, HierarchyArgs {
 		sender_user: body.sender_user(),
 		room_id: &body.room_id,
 		limit: limit.try_into().unwrap_or(10),
 		max_depth: max_depth.try_into().unwrap_or(usize::MAX),
 		suggested_only: body.suggested_only,
-		skip_room_ids: key
-			.as_ref()
-			.map(|t| t.short_room_ids.as_slice())
-			.unwrap_or_default(),
+		from: body.from.as_deref(),
 		bypass_visibility: false,
 	})
 	.await
@@ -148,7 +155,9 @@ pub(crate) async fn get_hierarchy_route(
 /// Traverses a room hierarchy with the supplied visibility policy.
 ///
 /// A space's rooms come right after it, before its next sibling. The page token
-/// lists the rooms already sent, so it holds across changes to the space.
+/// lists the rooms already sent, so it holds across changes to the space. It is
+/// left out once nothing can follow. A full page waits for no other server, so
+/// one empty page may end a listing.
 ///
 /// Administrator visibility bypass uses the server's perspective without federating.
 pub async fn get_client_hierarchy(
@@ -161,9 +170,26 @@ pub async fn get_client_hierarchy(
 		limit,
 		max_depth,
 		suggested_only,
-		skip_room_ids,
+		from,
 		bypass_visibility,
 	} = args;
+
+	// An unlimited depth does not fit the token, which holds 0 for it.
+	let token_depth: UInt = max_depth.try_into().unwrap_or_default();
+	let token = from.map(PaginationToken::from_str).transpose()?;
+
+	// Under other bounds the rooms already sent would come from another walk.
+	if let Some(ref token) = token
+		&& (token.suggested_only != suggested_only || token.max_depth != token_depth)
+	{
+		return Err!(Request(InvalidParam(
+			"suggested_only and max_depth cannot change on paginated requests"
+		)));
+	}
+
+	let skip_room_ids = token
+		.map(|token| token.short_room_ids)
+		.unwrap_or_default();
 
 	// Admin callers traverse from the server's perspective and never federate,
 	// so remote children surface as holes and the visibility gate is skipped.
@@ -176,6 +202,7 @@ pub async fn get_client_hierarchy(
 		services,
 		sender,
 		sent: skip_room_ids.iter().copied().collect(),
+		limit,
 		max_depth,
 		suggested_only,
 		bypass_visibility,
@@ -188,18 +215,16 @@ pub async fn get_client_hierarchy(
 		.enter(room_id.to_owned(), 0, root, Position::default())
 		.await;
 
-	let rooms = once(ready(first))
+	let (rooms, more) = once(ready(first))
 		.chain(unfold(position, async |position| walk.step(position).await))
-		.ready_filter_map(identity)
-		.take(limit)
-		.collect::<Vec<_>>()
+		.ready_fold(Page::default(), collect_step)
 		.await;
 
 	// The token holds every room sent so far, on this page and the earlier ones.
 	// The next request walks from the root again and passes over them.
-	let next_batch = (limit > 0 && rooms.len() >= limit)
+	let next_batch = more
 		.then_async(async || -> Result<Option<PaginationToken>> {
-			let next_skip = emitted_short_room_ids(services, skip_room_ids, &rooms).await?;
+			let next_skip = emitted_short_room_ids(services, &skip_room_ids, &rooms).await?;
 
 			// A token that names no new room would return the same page for ever, as
 			// after a limit of 0.
@@ -208,7 +233,7 @@ pub async fn get_client_hierarchy(
 				suggested_only,
 				short_room_ids: next_skip,
 				limit: limit.try_into().unwrap_or_default(),
-				max_depth: max_depth.try_into().unwrap_or_default(),
+				max_depth: token_depth,
 			});
 
 			Ok(token)
@@ -256,19 +281,28 @@ async fn root(&self, room_id: &RoomId) -> Result<ParentSummary> {
 }
 
 /// Looks at the next room, or ends the walk when none is left.
+///
+/// Behind a full page only what this server holds is looked at. The first room
+/// that takes another server to describe ends the walk there, with more to come.
 #[implement(Walk, params = "<'_>")]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn step(&self, position: Position) -> Option<(Option<SpaceHierarchyRoomsChunk>, Position)> {
+async fn step(&self, position: Position) -> Option<(Step, Position)> {
 	let (Child { room_id, via, depth }, position) = position.next()?;
 
 	if !is_nearer(&position.entered, &room_id, depth) {
-		return Some((None, position));
+		return Some((Step::Passed, position));
 	}
+
+	let full = position.found >= self.limit;
+	let ask = full
+		.is_false()
+		.then_some(via.as_slice())
+		.unwrap_or_default();
 
 	match self
 		.services
 		.spaces
-		.get_summary_and_children(&room_id, &self.sender, &via)
+		.get_summary_and_children(&room_id, &self.sender, ask)
 		.await
 	{
 		| Ok(Accessibility::Accessible(summary)) =>
@@ -279,12 +313,13 @@ async fn step(&self, position: Position) -> Option<(Option<SpaceHierarchyRoomsCh
 		| Err(e) if !e.is_not_found() => {
 			error!(?room_id, ?depth, error = %e, "space child error");
 
-			Some((None, position))
+			Some((Step::Passed, position))
 		},
+		| Err(_) if full && !via.is_empty() => Some((Step::More, Position::default())),
 		| Err(_) | Ok(Accessibility::Inaccessible) => {
 			trace!(?room_id, ?depth, "child inaccessible or not found");
 
-			Some((None, position))
+			Some((Step::Passed, position))
 		},
 	}
 }
@@ -300,10 +335,14 @@ async fn enter(
 	depth: usize,
 	summary: ParentSummary,
 	position: Position,
-) -> (Option<SpaceHierarchyRoomsChunk>, Position) {
+) -> (Step, Position) {
 	let listed = !position.entered.contains_key(&room_id)
 		&& is_summary_serializable(&summary)
 		&& !self.is_sent(&room_id).await;
+
+	if listed && position.found >= self.limit {
+		return (Step::More, Position::default());
+	}
 
 	let summary = match self.suggested_only {
 		| true => suggested_children(summary),
@@ -311,10 +350,12 @@ async fn enter(
 	};
 
 	let children = self.children(&summary, depth);
-	let position = position.entered(room_id, depth, children);
-	let room = listed.then(|| summary_to_chunk(summary));
+	let position = position.entered(room_id, depth, children, listed);
+	let step = listed
+		.then(|| summary_to_chunk(summary))
+		.map_or(Step::Passed, Step::Listed);
 
-	(room, position)
+	(step, position)
 }
 
 #[implement(Walk, params = "<'_>")]
@@ -360,11 +401,18 @@ fn next(mut self) -> Option<(Child, Self)> {
 ///
 /// They go on in reverse, since the last one is taken first.
 #[implement(Position)]
-fn entered<Children>(mut self, room_id: OwnedRoomId, depth: usize, children: Children) -> Self
+fn entered<Children>(
+	mut self,
+	room_id: OwnedRoomId,
+	depth: usize,
+	children: Children,
+	listed: bool,
+) -> Self
 where
 	Children: DoubleEndedIterator<Item = Child>,
 {
 	self.entered.insert(room_id, depth);
+	self.found = self.found.saturating_add(listed.into());
 	self.ahead.extend(
 		children
 			.filter(|child| is_nearer(&self.entered, &child.room_id, child.depth))
@@ -378,6 +426,18 @@ fn is_nearer(entered: &BTreeMap<OwnedRoomId, usize>, room_id: &RoomId, depth: us
 	entered
 		.get(room_id)
 		.is_none_or(|entered| depth < *entered)
+}
+
+fn collect_step((mut rooms, more): Page, step: Step) -> Page {
+	match step {
+		| Step::Passed => (rooms, more),
+		| Step::More => (rooms, true),
+		| Step::Listed(room) => {
+			rooms.push(room);
+
+			(rooms, more)
+		},
+	}
 }
 
 /// Returns the short IDs of every room emitted so far, the earlier pages' skip

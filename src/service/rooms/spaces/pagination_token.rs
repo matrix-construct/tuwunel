@@ -28,8 +28,9 @@ impl FromStr for PaginationToken {
 			let short_room_ids = values
 				.next()?
 				.split(',')
-				.filter_map(|room_s| u64::from_str(room_s).ok())
-				.collect();
+				.map(u64::from_str)
+				.collect::<Result<_, _>>()
+				.ok()?;
 
 			let limit = UInt::from_str(values.next()?).ok()?;
 			let max_depth = UInt::from_str(values.next()?).ok()?;

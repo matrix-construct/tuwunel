@@ -3,16 +3,27 @@
 //! Every test builds its spaces through the client API. A stand-in server
 //! answers for the rooms this server is not in.
 
-use std::net::TcpListener;
+use std::{
+	net::TcpListener,
+	sync::{
+		Arc,
+		atomic::{AtomicUsize, Ordering::SeqCst},
+	},
+};
 
-use axum::{Json, Router, extract::Path, routing::get};
+use axum::{
+	Json, Router,
+	extract::{Path, State},
+	http::StatusCode,
+	routing::get,
+};
 use futures::TryStreamExt;
 use reqwest::Response;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, err, implement,
 	itertools::Itertools,
-	ruma::{OwnedRoomId, OwnedServerName, RoomId, ServerName},
+	ruma::{OwnedRoomId, OwnedServerName, OwnedUserId, RoomId, ServerName},
 	utils::stream::IterStream,
 };
 use tuwunel_service::Services;
@@ -24,7 +35,10 @@ use super::{
 };
 
 mod access;
+#[cfg(feature = "synapse_admin")]
+mod admin;
 mod children;
+mod ends;
 mod order;
 mod paging;
 
@@ -43,14 +57,17 @@ struct World<'a> {
 	services: &'a Services,
 	owner: Client<'a>,
 	reader: Client<'a>,
+	reader_id: OwnedUserId,
 	standin: Standin,
 }
 
 /// A server that answers `/hierarchy` for any room it is asked about.
 ///
-/// What it says of a room follows from the room's ID.
+/// What it says of a room follows from the room's ID; `asked` counts the
+/// requests for rooms it has no answer to.
 struct Standin {
 	name: OwnedServerName,
+	asked: Arc<AtomicUsize>,
 	_stub: Stub,
 }
 
@@ -65,15 +82,16 @@ where
 
 	boot(name, options, async move |services, base| {
 		let client = |token| Client { services, base, token };
+		let reader_id = register(services, "reader", READER_TOKEN).await?;
 		let standin = standin(services).await?;
 
 		register(services, "owner", OWNER_TOKEN).await?;
-		register(services, "reader", READER_TOKEN).await?;
 
 		let world = World {
 			services,
 			owner: client(OWNER_TOKEN),
 			reader: client(READER_TOKEN),
+			reader_id,
 			standin,
 		};
 
@@ -86,25 +104,37 @@ where
 async fn standin(services: &Services) -> Result<Standin> {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
 	let name = server_name(&listener)?;
-	let app = Router::new().route("/_matrix/federation/v1/hierarchy/{room_id}", get(answer));
+	let asked = Arc::new(AtomicUsize::new(0));
+	let app = Router::new()
+		.route("/_matrix/federation/v1/hierarchy/{room_id}", get(answer))
+		.with_state(asked.clone());
 
 	let stub = serve(services, listener, app).await?;
 
-	Ok(Standin { name, _stub: stub })
+	Ok(Standin { name, asked, _stub: stub })
 }
 
 /// Answers for a room by the first word of its ID.
 ///
-/// A `space` and a `plain` room both name the
+/// A `silent` room has no answer. A `space` and a `plain` room both name the
 /// children `behind` and `ahead`, against their order, `readable` and `hidden` are invite-only rooms. Any other is public,
 /// a room without a server in its ID included.
-async fn answer(Path(room_id): Path<String>) -> Json<Value> {
+async fn answer(
+	State(asked): State<Arc<AtomicUsize>>,
+	Path(room_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
 	let (name, server) = room_id
 		.trim_start_matches('!')
 		.split_once(':')
 		.unwrap_or(("elsewhere", ""));
 
 	let kind = name.split('-').next().unwrap_or_default();
+
+	if kind == "silent" {
+		asked.fetch_add(1, SeqCst);
+
+		return (StatusCode::BAD_GATEWAY, Json(json!({})));
+	}
 
 	let children = [
 		("behind", json!({ "via": [server], "order": "b" })),
@@ -137,7 +167,19 @@ async fn answer(Path(room_id): Path<String>) -> Json<Value> {
 		"children_state": children,
 	});
 
-	Json(json!({ "room": room, "children": [], "inaccessible_children": [] }))
+	let answer = json!({ "room": room, "children": [], "inaccessible_children": [] });
+
+	(StatusCode::OK, Json(answer))
+}
+
+#[implement(World, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn space_of_one(&self) -> Result<OwnedRoomId> {
+	let space_id = self.owner.create_room(&space("root")).await?;
+
+	self.child(&space_id, &public("one"), "a").await?;
+
+	Ok(space_id)
 }
 
 #[implement(World, params = "<'_>")]

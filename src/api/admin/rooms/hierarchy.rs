@@ -1,11 +1,8 @@
-use std::str::FromStr;
-
 use axum::extract::State;
 use ruma::{UInt, room::RoomSummary, serde::Raw};
 use synapse_admin_api::rooms::admin_hierarchy::v1::{Request, Response};
 use tuwunel_api_client::{HierarchyArgs, get_client_hierarchy};
 use tuwunel_core::Result;
-use tuwunel_service::rooms::spaces::PaginationToken;
 
 use crate::{Ruma, require_admin};
 
@@ -29,20 +26,13 @@ pub(crate) async fn admin_room_hierarchy_route(
 		.and_then(|max_depth| max_depth.try_into().ok())
 		.unwrap_or(usize::MAX);
 
-	let skip_room_ids = body
-		.from
-		.as_deref()
-		.and_then(|from| PaginationToken::from_str(from).ok())
-		.map(|token| token.short_room_ids)
-		.unwrap_or_default();
-
 	let response = get_client_hierarchy(&services, HierarchyArgs {
 		sender_user: body.sender_user(),
 		room_id: &body.room_id,
 		limit: limit.try_into().unwrap_or(50),
 		max_depth,
 		suggested_only: false,
-		skip_room_ids: &skip_room_ids,
+		from: body.from.as_deref(),
 		bypass_visibility: true,
 	})
 	.await?;

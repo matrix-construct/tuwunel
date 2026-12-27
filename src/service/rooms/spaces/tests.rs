@@ -726,6 +726,8 @@ fn invalid_pagination_tokens() {
 	token_is_err("11_4_true_");
 	token_is_err("___");
 	token_is_err("__false");
+	token_is_err("740,x_20_1_true");
+	token_is_err("_20_1_true");
 }
 
 #[test]

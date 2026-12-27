@@ -4,15 +4,15 @@ Tuwunel runs the [Complement](https://github.com/matrix-org/complement) Matrix h
 
 ## Counts
 
-- Test groups: 241. Passing: **85.5%**
-  - ✅ `pass`: 206
-  - 🟨 `some`: 12
+- Test groups: 241. Passing: **85.9%**
+  - ✅ `pass`: 207
+  - 🟨 `some`: 11
   - 🟥 `fail`: 23
   - ⬛ `skip`: 0
 
-- Subtests: 731. Passing: **81.9%**
-  - ✅ `pass`: 599
-  - 🟥 `fail`: 106
+- Subtests: 731. Passing: **82.5%**
+  - ✅ `pass`: 603
+  - 🟥 `fail`: 102
   - ⬛ `skip`: 26
 
 ## All Top-Level Tests
@@ -35,7 +35,7 @@ Tuwunel runs the [Complement](https://github.com/matrix-org/complement) Matrix h
 | ✅ | 6/0/0 | `CannotSendNonLeaveViaSendLeaveV2` |
 | ✅ | 5/0/0 | `ChangePassword` |
 | ✅ | 2/0/0 | `ChangePasswordPushers` |
-| 🟨 | 1/4/0 | `ClientSpacesSummary` |
+| ✅ | 5/0/0 | `ClientSpacesSummary` |
 | ✅ | – | `ClientSpacesSummaryJoinRules` |
 | ✅ | – | `ComplementCanCreateValidV12Rooms` |
 | ✅ | – | `Content` |
