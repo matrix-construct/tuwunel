@@ -2,7 +2,7 @@ use axum::extract::State;
 use ruma::api::client::room::report_room;
 use tuwunel_core::{Err, Result, info};
 
-use super::{REASON_MAX_LEN, excerpt, report_message};
+use super::{excerpt, report_message, shown_reason};
 use crate::{ClientIp, Ruma};
 
 /// # `POST /_matrix/client/v3/rooms/{roomId}/report`
@@ -15,17 +15,10 @@ pub(crate) async fn report_room_route(
 	body: Ruma<report_room::v3::Request>,
 ) -> Result<report_room::v3::Response> {
 	let sender_user = body.sender_user();
+	let room_id = excerpt(body.room_id.as_str());
+	let reason = shown_reason(&body.reason);
 
-	info!(
-		"Received room report by user {sender_user} for room {} with reason: \"{}\"",
-		body.room_id, body.reason,
-	);
-
-	if body.reason.len() > REASON_MAX_LEN {
-		return Err!(Request(InvalidParam(
-			"Reason too long, should be {REASON_MAX_LEN} characters or fewer"
-		)));
-	}
+	info!(%sender_user, %room_id, %reason, "Received room report");
 
 	if !services.state_cache.resident(&body.room_id).await {
 		return Err!(Request(NotFound(
@@ -33,9 +26,7 @@ pub(crate) async fn report_room_route(
 		)));
 	}
 
-	let room_id = excerpt(body.room_id.as_str());
-	let report =
-		report_message("Room", sender_user, &body.reason, format_args!("Room ID: {room_id}"));
+	let report = report_message("Room", sender_user, &reason, format_args!("Room ID: {room_id}"));
 
 	services.admin.send_report(report).await;
 

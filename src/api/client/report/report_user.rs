@@ -1,8 +1,8 @@
 use axum::extract::State;
 use ruma::api::client::reporting::report_user;
-use tuwunel_core::{Err, Result, info};
+use tuwunel_core::{Result, info};
 
-use super::{REASON_MAX_LEN, excerpt, report_message};
+use super::{excerpt, report_message, shown_reason};
 use crate::{ClientIp, Ruma};
 
 /// # `POST /_matrix/client/v3/users/{userId}/report`
@@ -15,24 +15,22 @@ pub(crate) async fn report_user_route(
 	body: Ruma<report_user::v3::Request>,
 ) -> Result<report_user::v3::Response> {
 	let sender_user = body.sender_user();
-	let target_user = &body.user_id;
-	let reason = &body.reason;
+	let target_user = excerpt(body.user_id.as_str());
+	let reason = shown_reason(&body.reason);
 
-	if reason.len() > REASON_MAX_LEN {
-		return Err!(Request(InvalidParam(
-			"Reason too long, should be {REASON_MAX_LEN} characters or fewer"
-		)));
-	}
-
-	info!("Received user report by {sender_user} for {target_user} with reason: \"{reason}\"");
+	info!(%sender_user, %target_user, %reason, "Received user report");
 
 	// Succeed regardless of user existence to deter enumeration (MSC4277).
-	if services.users.is_active_local(target_user).await {
+	if services
+		.users
+		.is_active_local(&body.user_id)
+		.await
+	{
 		let report = report_message(
 			"User",
 			sender_user,
-			reason,
-			format_args!("Reported User ID: {}", excerpt(target_user.as_str())),
+			&reason,
+			format_args!("Reported User ID: {target_user}"),
 		);
 
 		services.admin.send_report(report).await;

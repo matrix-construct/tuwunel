@@ -24,8 +24,9 @@ const DETAIL_MAX_CHARS: usize = 500;
 
 /// Builds the message that tells the administrators of a report.
 ///
-/// Its text is literal in both bodies. Each line of `details` keeps what a user
-/// or another server wrote to that one line.
+/// Its text is literal in both bodies. The reason comes from `shown_reason`, and
+/// each line of `details` keeps what a user or another server wrote to that one
+/// line.
 fn report_message(
 	kind: &str,
 	reporter: &UserId,
@@ -33,7 +34,6 @@ fn report_message(
 	details: Arguments<'_>,
 ) -> RoomMessageEventContent {
 	let reporter = excerpt(reporter.as_str());
-	let reason = single_line(reason);
 	let body = format!(
 		"@room {kind} report received from {reporter}\nReport Reason: {reason}\n\n{details}"
 	);
@@ -41,6 +41,20 @@ fn report_message(
 	let html = escape(&body).replace('\n', "<br>");
 
 	RoomMessageEventContent::text_html(body, html)
+}
+
+/// The part of a report's reason that the notice and the log show.
+///
+/// It is on one line, and ends in a mark when the reason was longer.
+fn shown_reason(reason: &str) -> Cow<'_, str> {
+	let (shown, rest) = reason.split_at(reason.floor_char_boundary(REASON_MAX_LEN));
+	let shown = single_line(shown);
+
+	if rest.is_empty() {
+		shown
+	} else {
+		format!("{shown} [cut]").into()
+	}
 }
 
 // A user or event ID in a path may be of any length.

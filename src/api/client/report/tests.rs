@@ -1,7 +1,7 @@
 use ruma::{events::room::message::RoomMessageEventContent, user_id};
 use serde_json::to_value;
 
-use super::{DETAIL_MAX_CHARS, excerpt, report_message};
+use super::{DETAIL_MAX_CHARS, REASON_MAX_LEN, excerpt, report_message, shown_reason};
 
 #[test]
 fn a_reason_is_literal_text_on_one_line() {
@@ -9,7 +9,7 @@ fn a_reason_is_literal_text_on_one_line() {
 	let content = report_message(
 		"Room",
 		user_id!("@reporter:example.org"),
-		reason,
+		&shown_reason(reason),
 		format_args!("Room ID: !real:example.org"),
 	);
 
@@ -27,6 +27,26 @@ fn a_reason_is_literal_text_on_one_line() {
 		 &lt;b&gt;x&lt;/b&gt; [link](https://example.org) Room ID: !fake end<br><br>Room ID: \
 		 !real:example.org"
 	);
+}
+
+#[test]
+fn a_reason_over_the_limit_is_cut_with_a_mark() {
+	let shorter = "a".repeat(REASON_MAX_LEN - 1);
+	let whole = "a".repeat(REASON_MAX_LEN);
+	let cut = format!("{whole} [cut]");
+
+	assert_eq!(shown_reason(""), "");
+	assert_eq!(shown_reason(&shorter), shorter);
+	assert_eq!(shown_reason(&whole), whole);
+	assert_eq!(shown_reason(&format!("{whole}a")), cut);
+}
+
+#[test]
+fn a_character_across_the_limit_is_left_out() {
+	let before = "a".repeat(REASON_MAX_LEN - 1);
+	let reason = format!("{before}\u{10400}");
+
+	assert_eq!(shown_reason(&reason), format!("{before} [cut]"));
 }
 
 #[test]

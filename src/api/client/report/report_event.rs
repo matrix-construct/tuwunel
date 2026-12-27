@@ -17,7 +17,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, pdu::PduEvent};
 use tuwunel_service::Services;
 
-use super::{REASON_MAX_LEN, excerpt, report_message};
+use super::{excerpt, report_message, shown_reason};
 use crate::{ClientIp, Ruma};
 
 #[cfg(test)]
@@ -50,12 +50,14 @@ pub(crate) async fn report_event_route(
 	body: Ruma<report_content::v3::Request>,
 ) -> Result<report_content::v3::Response> {
 	let sender_user = body.sender_user();
-	let reason = body.reason.as_deref().unwrap_or("");
+	let reason = shown_reason(body.reason.as_deref().unwrap_or(""));
 
 	info!(
-		"Received event report by user {sender_user} for room {} and event ID {}, with reason: \
-		 \"{}\"",
-		body.room_id, body.event_id, reason,
+		%sender_user,
+		room_id = %excerpt(body.room_id.as_str()),
+		event_id = %excerpt(body.event_id.as_str()),
+		%reason,
+		"Received event report"
 	);
 
 	// check if we know about the reported event ID or if it's invalid
@@ -63,15 +65,7 @@ pub(crate) async fn report_event_route(
 		return Err!(Request(NotFound("Event ID is not known to us or Event ID is invalid")));
 	};
 
-	is_event_report_valid(
-		&services,
-		&pdu.event_id,
-		&body.room_id,
-		sender_user,
-		body.reason.as_ref(),
-		&pdu,
-	)
-	.await?;
+	is_event_report_valid(&services, &pdu.event_id, &body.room_id, sender_user, &pdu).await?;
 
 	let room_type = services
 		.state_accessor
@@ -100,7 +94,7 @@ pub(crate) async fn report_event_route(
 
 		format_report(&Report {
 			reporter: sender_user,
-			reason,
+			reason: &reason,
 			event_id: &pdu.event_id,
 			room_id: &pdu.room_id,
 			room_type,
@@ -119,14 +113,12 @@ pub(crate) async fn report_event_route(
 /// in the following order:
 ///
 /// check if the room ID from the URI matches the PDU's room ID
-/// check if report reasoning is less than or equal to 750 characters
 /// check if reporting user is in the reporting room
 async fn is_event_report_valid(
 	services: &Services,
 	event_id: &EventId,
 	room_id: &RoomId,
 	sender_user: &UserId,
-	reason: Option<&String>,
 	pdu: &PduEvent,
 ) -> Result {
 	debug_info!(
@@ -136,15 +128,6 @@ async fn is_event_report_valid(
 
 	if room_id != pdu.room_id {
 		return Err!(Request(NotFound("Event ID does not belong to the reported room",)));
-	}
-
-	if reason
-		.as_ref()
-		.is_some_and(|s| s.len() > REASON_MAX_LEN)
-	{
-		return Err!(Request(InvalidParam(
-			"Reason too long, should be {REASON_MAX_LEN} characters or fewer"
-		)));
 	}
 
 	if !services

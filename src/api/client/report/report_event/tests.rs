@@ -5,7 +5,7 @@ use ruma::{
 use serde_json::{to_value, to_vec};
 
 use super::{
-	super::{DETAIL_MAX_CHARS, REASON_MAX_LEN},
+	super::{DETAIL_MAX_CHARS, shown_reason},
 	Report, format_report,
 };
 
@@ -91,7 +91,7 @@ fn alias_cannot_inject_markup_or_lines() {
 fn long_details_leave_room_for_the_event_envelope() {
 	let room_type = "'".repeat(40_000);
 	let body = "<".repeat(40_000);
-	let reason = "'".repeat(REASON_MAX_LEN);
+	let reason = "'".repeat(40_000);
 	let alias = format!("#{}:example.org", "'".repeat(40_000));
 	let alias = RoomAliasId::parse(alias).expect("compatibility permits long aliases");
 	let reporter = format!("@{}:example.org", "'".repeat(40_000));
@@ -101,7 +101,7 @@ fn long_details_leave_room_for_the_event_envelope() {
 		room_type: &room_type,
 		room_alias: Some(&alias),
 		body: Some(&body),
-		reason: &reason,
+		reason: &shown_reason(&reason),
 		sender_is_local: true,
 		..report()
 	});
