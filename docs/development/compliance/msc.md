@@ -180,7 +180,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3288 | 🟥 ● | 0/0 | Add room type to `/_matrix/identity/v2/store-invite` API | sole clause is addressed to homeservers, so not n/a; no 3PID invite at all |
 | MSC3283 | ✅ ● | 100/100 | Expose enable_set_displayname, enable_set_avatar_url and enable_3pid_changes ... | Always says whether names, avatars and email addresses can be changed |
 | MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
-| MSC3266 | ✅ ● | 90/100 | Room Summary API | Works. A knock on a remote room shows as left; aliases ignore server hints. |
+| MSC3266 | ✅ ● | 90/90 | Room Summary API | Works. Federated lookups without a token have no stricter limit |
 | MSC3231 | ✅ ● | 100/100 | Token Authenticated Registration | Works. With no usable token, the validity check says 403, not `valid: false`. |
 | MSC3226 | ✅ ● | 100/100 | Per-room spell check | room account data passthrough (m.input_language, fractal type); UI excluded |
 | MSC3173 | ✅ ● | 100/100 | Expose stripped state events to any potential joiner | summary_stripped includes recommended events incl create |

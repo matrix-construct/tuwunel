@@ -81,15 +81,29 @@ async fn room_summary_response(
 		remote_room_summary_hierarchy_response(services, room_id, servers, sender_user).await?;
 
 	let membership = sender_user
-		.map_async(|sender_user| {
-			services
-				.state_cache
-				.is_invited(sender_user, room_id)
-				.map(|invited| invited.map_or(MembershipState::Leave, || MembershipState::Invite))
-		})
+		.map_async(|sender_user| pending_membership(services, room_id, sender_user))
 		.await;
 
 	Ok(Response { summary, membership })
+}
+
+/// The requester's membership in a room this server has no members in.
+///
+/// Only an invite or a knock can be pending there; anyone else has left it, or
+/// was never in it, which a summary shows alike.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn pending_membership(
+	services: &Services,
+	room_id: &RoomId,
+	sender_user: &UserId,
+) -> MembershipState {
+	let state_cache = &services.state_cache;
+
+	match () {
+		| () if state_cache.is_invited(sender_user, room_id).await => MembershipState::Invite,
+		| () if state_cache.is_knocked(sender_user, room_id).await => MembershipState::Knock,
+		| () => MembershipState::Leave,
+	}
 }
 
 async fn local_room_summary_response(

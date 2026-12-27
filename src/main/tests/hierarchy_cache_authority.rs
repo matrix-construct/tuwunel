@@ -41,9 +41,10 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tuwunel_core::{
-	Err, Result, boxed, err,
+	Err, Error, Result, boxed, err,
 	ruma::{
-		OwnedRoomId, OwnedServerName, RoomId, UInt, UserId, events::room::member::MembershipState,
+		OwnedRoomId, OwnedServerName, RoomId, UInt, UserId,
+		events::room::member::MembershipState, room_id,
 	},
 	utils::future::within,
 };
@@ -56,7 +57,7 @@ use tuwunel_service::{
 use self::{
 	answered::answered,
 	appservice::{Bridge, register_appservice},
-	client::{Client, register},
+	client::{Client, accepted, register},
 	fixture::boot,
 	refused::refused,
 	state_cache::membership_update,
@@ -134,7 +135,8 @@ fn hierarchy_rejects_wrong_root_and_prefers_joined_local_state() -> Result {
 /// An invite-only room this server is not in shows its summary to everyone
 /// while its history is world readable, and to nobody without that.
 ///
-/// The three callers are an appservice, a user, and one without a token.
+/// The three callers are an appservice, a user, and one without a token. The
+/// user's summary names their membership: `leave`, then `invite`, then `knock`.
 #[test]
 fn remote_summary_follows_history_visibility() -> Result {
 	let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -149,7 +151,8 @@ fn remote_summary_follows_history_visibility() -> Result {
 
 		let _stub = serve(services, listener, app).await?;
 
-		register(services, "summary_user", USER_TOKEN).await?;
+		let user_id = register(services, "summary_user", USER_TOKEN).await?;
+
 		register_appservice(services, &BRIDGE).await?;
 
 		let summary = async |token: Option<&str>, room_id| {
@@ -169,6 +172,23 @@ fn remote_summary_follows_history_visibility() -> Result {
 
 			answered(readable, StatusCode::OK).await?;
 			refused(hidden, StatusCode::NOT_FOUND, "M_NOT_FOUND").await?;
+		}
+
+		let room_id = room_id!("!readable:example.org");
+		let shown = async || {
+			let response = summary(Some(USER_TOKEN), room_id.as_str()).await?;
+			let summary: Value = accepted(response).await?;
+			let membership = summary["membership"].clone();
+
+			Ok::<_, Error>(membership)
+		};
+
+		assert_eq!(shown().await?, "leave", "never in the room");
+
+		for membership in [MembershipState::Invite, MembershipState::Knock] {
+			transition(services, room_id, &user_id, membership.clone()).await?;
+
+			assert_eq!(shown().await?, membership.as_str(), "the pending membership");
 		}
 
 		Ok(())
@@ -312,7 +332,7 @@ async fn exercise(args: Exercise<'_>) -> Result {
 		join(bad_arrived.notified(), good_arrived.notified()).await;
 		transition(services, &room_id, &user, MembershipState::Join).await?;
 		release.notify_one();
-		Ok::<_, tuwunel_core::Error>(())
+		Ok::<_, Error>(())
 	};
 
 	within(
@@ -351,7 +371,7 @@ async fn exercise(args: Exercise<'_>) -> Result {
 				failed_arrived.notified().await;
 				transition(services, &room_id, &user, MembershipState::Join).await?;
 				failed_release.notify_one();
-				Ok::<_, tuwunel_core::Error>(())
+				Ok::<_, Error>(())
 			};
 
 			let (summary, membership) = join(failed_request, membership).await;
