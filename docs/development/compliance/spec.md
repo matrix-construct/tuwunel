@@ -20,7 +20,7 @@ These rules keep the scores comparable:
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 312 | 53 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 313 | 52 | 17 | 100 | 0 | 482 | 51 | 1 |
 | Server-Server API | 68 | 10 | 10 | 0 | 0 | 88 | 12 | 2 |
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
@@ -29,7 +29,7 @@ These rules keep the scores comparable:
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 515 | 97 | 62 | 193 | 0 | 867 | 86 | 15 |
+| **All** | 516 | 96 | 62 | 193 | 0 | 867 | 86 | 15 |
 
 ## Pages
 
@@ -37,7 +37,7 @@ These rules keep the scores comparable:
 - [Server-Server API](spec/federation.md): 88 rows
 - [Application Service, Push and Identity APIs](spec/services.md): 70 rows
 - [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 159 rows that are not `yes`, from every part
+- [Gaps](spec/gaps.md): the 158 rows that are not `yes`, from every part
 
 ## Common Sections
 

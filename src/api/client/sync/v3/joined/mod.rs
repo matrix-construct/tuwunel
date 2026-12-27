@@ -57,10 +57,8 @@ use super::{
 	},
 	Params, StateAfter, StateChangeParams, StateChanges,
 	account_data::collect_in_room as collect_room_account_data,
-	state::{
-		UserMetadata, calculate_state_changes, gather_room_metadata, gather_user_metadata,
-		typings_event_for_user,
-	},
+	ephemeral::gather_typing_event,
+	state::{UserMetadata, calculate_state_changes, gather_room_metadata, gather_user_metadata},
 };
 use crate::{ignored_filter, with_membership};
 
@@ -79,7 +77,7 @@ pub(super) struct RoomMetadata {
 
 struct BuildJoinedRoom {
 	receipt_events: Vec<(OwnedUserId, Raw<AnySyncEphemeralRoomEvent>)>,
-	typing_events: Vec<Raw<AnySyncEphemeralRoomEvent>>,
+	typing_event: Option<Raw<AnySyncEphemeralRoomEvent>>,
 	private_read_events: Option<PrivateReadEvents>,
 	state_events: Vec<Raw<AnySyncStateEvent>>,
 	account_data_events: Vec<Raw<AnyRoomAccountDataEvent>>,
@@ -136,7 +134,7 @@ struct LoadAggregates<'a> {
 struct JoinAggregates {
 	room_events: Vec<PduEvent>,
 	account_data_events: Vec<Raw<AnyRoomAccountDataEvent>>,
-	typing_events: Vec<Raw<AnySyncEphemeralRoomEvent>>,
+	typing_event: Option<Raw<AnySyncEphemeralRoomEvent>>,
 	private_read_events: Option<PrivateReadEvents>,
 	notification_count: Option<UInt>,
 	highlight_count: Option<UInt>,
@@ -535,7 +533,8 @@ async fn await_join_aggregates(
 			.unwrap_or_default()
 	});
 
-	let typing_events = gather_typing_events(services, room_id, sender_user, since);
+	let typing_event =
+		gather_typing_event(services, room_id, sender_user, &filter.room.ephemeral, since);
 
 	let device_list_updates = gather_device_list_updates(
 		services,
@@ -567,12 +566,12 @@ async fn await_join_aggregates(
 
 	let (
 		(room_events, account_data_events),
-		(typing_events, private_read_events),
+		(typing_event, private_read_events),
 		(notification_count, highlight_count, thread_counts),
 		(device_list_updates, left_encrypted_users),
 	) = join4(
 		join(room_events, account_data_events),
-		join(typing_events, private_read_events),
+		join(typing_event, private_read_events),
 		join3(notification_count, highlight_count, thread_counts),
 		device_list_updates,
 	)
@@ -582,7 +581,7 @@ async fn await_join_aggregates(
 	JoinAggregates {
 		room_events,
 		account_data_events,
-		typing_events,
+		typing_event,
 		private_read_events,
 		notification_count,
 		highlight_count,
@@ -620,7 +619,7 @@ where
 	let JoinAggregates {
 		room_events,
 		account_data_events,
-		typing_events,
+		typing_event,
 		private_read_events,
 		notification_count,
 		highlight_count,
@@ -673,7 +672,7 @@ where
 
 	let args = BuildJoinedRoom {
 		receipt_events,
-		typing_events,
+		typing_event,
 		private_read_events,
 		state_events,
 		account_data_events,
@@ -765,7 +764,7 @@ async fn assemble_state_events(
 fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> JoinedRoom {
 	let BuildJoinedRoom {
 		receipt_events,
-		typing_events,
+		typing_event,
 		private_read_events,
 		state_events,
 		account_data_events,
@@ -784,7 +783,7 @@ fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> 
 	let edus: Vec<Raw<AnySyncEphemeralRoomEvent>> = receipt_events
 		.into_iter()
 		.map(at!(1))
-		.chain(typing_events)
+		.chain(typing_event)
 		.chain(private_read_events.into_iter().flatten())
 		.collect();
 
@@ -892,28 +891,6 @@ fn hidden_join(
 ) -> Option<PduEvent> {
 	join.filter(|&join| !state_after.requested() && !filter.room.timeline.matches(join))
 		.cloned()
-}
-
-async fn gather_typing_events(
-	services: &Services,
-	room_id: &RoomId,
-	sender_user: &UserId,
-	since: u64,
-) -> Vec<Raw<AnySyncEphemeralRoomEvent>> {
-	services
-		.typing
-		.last_typing_update(room_id)
-		.and_then(async |count| {
-			if count <= since {
-				return Ok(Vec::<Raw<AnySyncEphemeralRoomEvent>>::new());
-			}
-
-			let typings = typings_event_for_user(services, room_id, sender_user).await?;
-
-			Ok(vec![serde_json::from_str(&serde_json::to_string(&typings)?)?])
-		})
-		.unwrap_or(Vec::new())
-		.await
 }
 
 fn timeline_membership_changes(

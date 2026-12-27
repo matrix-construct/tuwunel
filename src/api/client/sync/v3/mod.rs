@@ -16,6 +16,7 @@ pub use self::state::calculate_heroes;
 pub(crate) use self::sync_events::sync_events_route;
 
 mod account_data;
+mod ephemeral;
 mod joined;
 mod left;
 mod state;

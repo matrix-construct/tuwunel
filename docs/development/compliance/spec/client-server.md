@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 312 | 53 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 312 | 53 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 313 | 52 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 313 | 52 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -163,7 +163,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>thirdparty/<wbr>user/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3thirdpartyuserprotocol) |  |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>account_data/<wbr>{type}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3useruseridaccount_datatype) | Works. Data a client stored as an empty object `{}` is reported as not found. |
 | ✅&nbsp;● | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>account_data/<wbr>{type}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3useruseridaccount_datatype) | Works. An empty object counts as deleted: reading it gives 404 and a first `/sync` leaves it out. |
-| 🟨&nbsp;● | 60/70 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>filter</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3useruseridfilter) | Room, sender and exact type filters work. `*` in types, `event_format` and the account data and `ephemeral` filters have no effect. |
+| ✅&nbsp;◐ | 90/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>filter</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3useruseridfilter) | Works. `event_format` `federation` is ignored, and `limit` counts only for timelines and search. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>filter/<wbr>{filterId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3useruseridfilterfilterid) |  |
 | ✅&nbsp;◐ | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>openid/<wbr>request_token</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3useruseridopenidrequest_token) |  |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>user/<wbr>{userId}/<wbr>rooms/<wbr>{roomId}/<wbr>account_data/<wbr>{type}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3useruseridroomsroomidaccount_datatype) | Works, but data saved as an empty object `{}` is answered with 404 `M_NOT_FOUND`, as if it had never been set. |
