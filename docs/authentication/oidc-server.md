@@ -176,17 +176,20 @@ client that uses only this grant registers `grant_types` of
    `device_code` and its `client_id`. Once the user approves, the endpoint
    returns the tokens.
 
-Until then, the token endpoint answers `authorization_pending`. A device that
-polls again less than four seconds later gets `slow_down`. The endpoint answers
-`access_denied` if the user refuses the request, and `expired_token` once the
-grant has expired.
+While the request waits for the user, the token endpoint answers
+`authorization_pending`. A device that polls again less than four seconds after
+its last `authorization_pending` gets `slow_down`.
+
+The endpoint answers `access_denied` if the user refuses the request, and
+`expired_token` once the grant has expired. The device gets these two answers
+however soon it polls. After either one, it has to start again at step 1.
 
 User codes are ten characters drawn from a twenty-letter consonant alphabet and
-displayed grouped with a single hyphen (for example `BCDFG-HJKLM`). Input is
-normalized, so case, spaces, and hyphens entered by the user do not matter. A
-grant lives for thirty minutes, the suggested poll interval is five seconds, and
-each grant bounds how many times its code may be brought to the consent step
-before it self-invalidates.
+displayed grouped with a single hyphen (for example `BCDFG-HJKLM`). Case,
+spaces and hyphens do not matter when the user types a code. A grant lives for
+thirty minutes, and the suggested poll interval is five seconds. Each grant also
+limits how many times its code can be brought to the consent step. Past that
+limit, the grant stops working.
 
 The device-grant endpoints share the same per-IP throttle as the rest of the
 OIDC surface (see [Rate limiting](#rate-limiting)).

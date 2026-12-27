@@ -728,9 +728,10 @@ chooses one. There are two exceptions:
   reverse proxy.
 
 A next-generation (OAuth) sign-in can show a choice only on Tuwunel's
-[built-in login page](oidc-server.md). If that page is off
-(`authentication.oidc.native_auth = false`, the default), an OAuth sign-in that
-names no provider goes to the first provider.
+[built-in login page](oidc-server.md). That page is off by default
+(`authentication.oidc.native_auth = false`). While it is off, an OAuth sign-in
+that names no provider goes to the provider marked `default`. If none is marked,
+it goes to the first one in provider order.
 
 When several providers are configured and none is marked `default`, Tuwunel logs
 a warning at startup, unless `sso_custom_providers_page` is on.
