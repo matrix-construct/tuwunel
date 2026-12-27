@@ -186,6 +186,7 @@ pub fn largest() -> Self { Self::new(800, 600, Some(Method::Scale)) }
 /// The number of pixels a picture of this size holds.
 ///
 /// Two sides of 32 bits each can multiply past 32 bits.
+#[cfg(feature = "media_thumbnail")]
 #[implement(Dim)]
 #[inline]
 #[must_use]
