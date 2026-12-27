@@ -67,7 +67,8 @@ const BRIDGE: Bridge<'static> = Bridge {
 /// Its own sender user never joins the room. The request on the appservice
 /// token is refused while none of its namespaced users is joined, served once
 /// one is, and refused again after that user leaves. An ordinary user outside
-/// the room stays refused.
+/// the room stays refused. The bot has no avatar, so its entry has no field for
+/// one.
 #[test]
 fn appservice_lists_joined_members_through_its_user() -> Result {
 	boot_quietly("appservice-joined-members", exercise)
@@ -122,6 +123,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert!(joined.contains_key(owner_id.as_str()), "the owner is missing: {members}");
 	assert!(joined.contains_key(bot_id.as_str()), "the bot is missing: {members}");
 	assert_eq!(joined.len(), 2, "unexpected members: {members}");
+	assert_eq!(joined[bot_id.as_str()].get("avatar_url"), None, "no avatar: {members}");
 
 	forbidden(&outsider, &room_id).await?;
 	bot.act(&room_id, "leave").await?;
