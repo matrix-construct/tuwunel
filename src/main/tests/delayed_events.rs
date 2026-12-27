@@ -32,6 +32,7 @@ use tuwunel_service::{Services, delayed_events::Event as DelayedEvent};
 use self::{
 	answered::answered,
 	client::{Client, accepted, field, poll_until, register},
+	damaged_root::{DAMAGED_ROOT, damage_root},
 	fixture::{DatabasePath, boot, boot_at},
 	phases::{child_phase, run_phases},
 	query::query_path,
@@ -54,6 +55,10 @@ mod phases;
 
 #[path = "client/query.rs"]
 mod query;
+
+#[expect(dead_code)] // A delayed send keeps no error to compare.
+#[path = "fixture/damaged_root.rs"]
+mod damaged_root;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -522,12 +527,14 @@ async fn failed_sends_are_kept(
 
 /// A send stored before a later step fails still stands as sent.
 ///
-/// The reply names a thread root this server lacks, so thread indexing fails
+/// The reply names a thread root this server cannot read, so thread indexing fails
 /// once the event is already in the room.
 async fn stored_send_stands(alice: &Client<'_>, room: &RoomId) -> Result {
+	damage_root(alice.services, room).await?;
+
 	let content = json!({
 		"body": "x",
-		"m.relates_to": { "rel_type": "m.thread", "event_id": "$absent:localhost" },
+		"m.relates_to": { "rel_type": "m.thread", "event_id": DAMAGED_ROOT },
 	});
 
 	let delay_id = alice

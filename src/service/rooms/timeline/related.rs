@@ -2,8 +2,9 @@
 //! their rows in the event's write.
 //!
 //! The rows are side data: a target that cannot be read is not related. A
-//! thread root that cannot be read leaves the reply out of its thread, and the
-//! append returns that read error when its effects return none of their own.
+//! thread root this server does not hold leaves the reply outside any thread.
+//! One it holds and cannot read does too, and the append returns that read
+//! error when its effects return none of their own.
 
 use ruma::{
 	EventId, OwnedEventId,
@@ -28,7 +29,7 @@ use crate::rooms::{
 };
 
 /// The recording of the thread a reply joins, `None` when the event joins no
-/// thread, or the error reading its root gave.
+/// thread this server holds the root of, or the error reading that root gave.
 type Thread<'a> = Result<Option<Recording<'a>>>;
 
 /// An accepted event's relations, read before its count is taken so the reads
@@ -284,9 +285,10 @@ async fn typed(
 		.await
 }
 
-/// Reads the thread a reply joins, `lookup` having found its root.
+/// Reads the thread a reply joins, `lookup` having looked for its root.
 ///
-/// A reply naming itself as its root is a relation's child, which roots none,
+/// A root this server does not hold has no thread to record in, which is no
+/// fault of the reply. A reply naming itself as its root is a relation's child, which roots none,
 /// and its row is not committed yet for the root's reads to find. A parsed
 /// thread relation always names its root, so a missing lookup cannot follow
 /// one.
@@ -294,6 +296,7 @@ async fn typed(
 async fn thread<'a>(&'a self, lookup: Option<Result<Target>>, pdu: &PduEvent) -> Thread<'a> {
 	let root_id = match lookup {
 		| None | Some(Ok(Target::Itself | Target::Elsewhere)) => return Ok(None),
+		| Some(Err(error)) if error.is_not_found() => return Ok(None),
 		| Some(Ok(Target::Stored(root_id))) => Ok(root_id),
 		| Some(Err(error)) => Err(error),
 	};

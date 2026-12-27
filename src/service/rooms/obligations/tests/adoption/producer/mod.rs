@@ -39,7 +39,7 @@ use crate::{
 		obligations::key::{adoption_gate, encode, gate, tag},
 		timeline::{Rewrite, RoomMutexGuard},
 	},
-	test_utils::{Redaction, fixture, pdu_json, phased_fixture, redact},
+	test_utils::{Redaction, damage_root, fixture, pdu_json, phased_fixture, redact},
 };
 
 #[tokio::test]
@@ -254,8 +254,9 @@ async fn a_redaction_whose_effects_fail_leaves_its_adoption_to_the_runner() -> R
 	let room = room_id!("!failing:localhost");
 	let state_lock = joined_room(services, room).await?;
 	let root = edited(services, room, &[member()], &state_lock).await?;
-	let orphan = json!({ "rel_type": "m.thread", "event_id": "$unknown:localhost" });
-	let content = json!({ "redacts": root.event_id, "m.relates_to": orphan });
+	let damaged = event_id!("$damaged:localhost");
+	let thread = json!({ "rel_type": "m.thread", "event_id": damaged });
+	let content = json!({ "redacts": root.event_id, "m.relates_to": thread });
 	let redaction = Redaction {
 		room,
 		sender: creator(),
@@ -263,13 +264,14 @@ async fn a_redaction_whose_effects_fail_leaves_its_adoption_to_the_runner() -> R
 		content,
 	};
 
+	damage_root(services, room, damaged).await?;
 	clear_records(services).await;
 
 	let redacted = redact(services, redaction, &state_lock).await;
 
 	drop(state_lock);
 
-	let error = redacted.expect_err("the redaction's thread names no known root");
+	let error = redacted.expect_err("the redaction's thread names an unreadable root");
 
 	assert_eq!(error.kind(), ErrorKind::InvalidParam, "{error}");
 	assert!(relation(services, &root).await?.is_null(), "after its rewrite committed");

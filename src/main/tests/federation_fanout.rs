@@ -44,6 +44,7 @@ use tuwunel_service::{Services, sending::EduBuf};
 
 use self::{
 	client::{Client, poll_until, register},
+	damaged_root::{DAMAGED_ROOT, THREAD_ERROR, damage_root},
 	exchange::{Carried, accept, carried, invite_answer, transaction},
 	federation::{send_as, submit},
 	fixture::boot,
@@ -69,6 +70,9 @@ mod fixture;
 
 #[path = "client/answered.rs"]
 mod answered;
+
+#[path = "fixture/damaged_root.rs"]
+mod damaged_root;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -343,7 +347,7 @@ async fn an_invite_reaches_the_room_alone(
 	Ok(())
 }
 
-/// A threaded reply to an unknown root is stored and reaches the room's
+/// A threaded reply to an unreadable root is stored and reaches the room's
 /// servers although its thread effect fails.
 ///
 /// A retry under its transaction ID answers the stored event and sends no
@@ -355,10 +359,12 @@ async fn a_reply_whose_thread_fails_is_sent_once(
 ) -> Result {
 	let services = alice.services;
 
+	damage_root(services, room_id).await?;
+
 	let orphan = json!({
 		"msgtype": "m.text",
 		"body": "orphan",
-		"m.relates_to": {"rel_type": "m.thread", "event_id": "$unknown:localhost"},
+		"m.relates_to": {"rel_type": "m.thread", "event_id": DAMAGED_ROOT},
 	});
 
 	let path = format!("rooms/{room_id}/send/m.room.message/orphan");
@@ -369,11 +375,8 @@ async fn a_reply_whose_thread_fails_is_sent_once(
 
 	let stored = latest(services, room_id).await?;
 	let error = refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
-	let thread_error = error["error"]
-		.as_str()
-		.is_some_and(|text| text.contains("thread message"));
 
-	assert!(thread_error, "not the thread error: {error}");
+	assert_eq!(error["error"], THREAD_ERROR, "not the thread error: {error}");
 
 	peer.delivered(&stored, 1).await?;
 

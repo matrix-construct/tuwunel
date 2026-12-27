@@ -835,17 +835,17 @@ fn signal_state_change(&self, pdu: &PduEvent, replaced: bool) {
 /// Queue an `m.room.message` event when it is an admin command.
 ///
 /// The queued command carries the event's sender, so a handler can tell who
-/// issued it, and the event's id, which its response replies to.
+/// issued it, and the event's id, which its response replies to. A message
+/// without a text body holds no command.
 #[implement(super::Service)]
 async fn maybe_queue_admin_command(&self, pdu: &PduEvent) -> Result {
 	if *pdu.kind() != TimelineEventType::RoomMessage {
 		return Ok(());
 	}
 
-	let MessageBody { body } = serde_json::from_str(pdu.content().get())
-		.map_err(|e| err!(Request(BadJson("Failed to deserialize content into type: {e}"))))?;
-
-	let Some(BorrowedText(body)) = body else {
+	let Ok(MessageBody { body: Some(BorrowedText(body)) }) =
+		serde_json::from_str(pdu.content().get())
+	else {
 		return Ok(());
 	};
 

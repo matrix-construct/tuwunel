@@ -9,7 +9,7 @@ mod redaction;
 use std::iter::empty;
 
 use futures::TryStreamExt;
-use ruma::{RoomId, room_id, user_id};
+use ruma::{RoomId, event_id, room_id, user_id};
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::SEP;
@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
 	Services,
-	test_utils::{fixture, invite, pdu_json, phased_fixture, send},
+	test_utils::{damage_root, fixture, invite, pdu_json, phased_fixture, send},
 };
 
 /// One index row's key.
@@ -160,11 +160,13 @@ async fn a_send_failing_after_its_commit_is_indexed_without_a_restart() -> Resul
 	let room = room_id!("!sent:localhost");
 	let creator = user_id!("@creator:localhost");
 	let scanned = normal(SEEDED, retired(services));
-	let thread = json!({"rel_type": "m.thread", "event_id": "$missing:localhost"});
+	let root = event_id!("$damaged:localhost");
+	let thread = json!({"rel_type": "m.thread", "event_id": root});
 	let reply = json!({"msgtype": "m.text", "body": "Searchable words", "m.relates_to": thread});
 
 	invite(services, room, creator, user_id!("@member:localhost")).await?;
 	seed_message(services, room_id!("!other:localhost"), scanned)?;
+	damage_root(services, room, root).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let runs = with_worker(services, async {
@@ -174,7 +176,7 @@ async fn a_send_failing_after_its_commit_is_indexed_without_a_restart() -> Resul
 
 		send(services, room, creator, reply, &state_lock)
 			.await
-			.expect_err("the reply's thread root is missing");
+			.expect_err("the reply's thread root is unreadable");
 
 		ran(services, 7).await
 	})

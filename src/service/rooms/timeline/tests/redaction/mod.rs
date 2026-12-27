@@ -41,7 +41,7 @@ use crate::{
 		obligations::key::{encode, tag},
 		pdu_metadata::typed_relations::{Tag, key},
 	},
-	test_utils::{Redaction, alice, bob, fixture, invite, pdu_json, redact, send},
+	test_utils::{Redaction, alice, bob, damage_root, fixture, invite, pdu_json, redact, send},
 };
 
 mod unreadable;
@@ -630,19 +630,20 @@ async fn a_redaction_its_target_rejects_writes_nothing_to_it() -> Result {
 	Ok(())
 }
 
-/// An ineligible redaction that also replies in an unknown thread returns the
+/// An ineligible redaction that also replies in an unreadable thread returns the
 /// redaction's error.
 ///
 /// The append returns an effect's error first, then the redaction's, then the
 /// thread's, which it logs.
 #[tokio::test]
-async fn an_ineligible_redaction_in_an_unknown_thread_returns_its_own_error() -> Result {
+async fn an_ineligible_redaction_in_an_unreadable_thread_returns_its_own_error() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let (room, alice) = (room_id!("!order:localhost"), alice());
+	let root = event_id!("$damaged:localhost");
 
 	joined(services, room).await?;
 
@@ -652,9 +653,11 @@ async fn an_ineligible_redaction_in_an_unknown_thread_returns_its_own_error() ->
 		.room_state_get(room, &StateEventType::RoomCreate, "")
 		.await?;
 
+	damage_root(services, room, root).await?;
+
 	let content = json!({
 		"redacts": create.event_id,
-		"m.relates_to": { "rel_type": "m.thread", "event_id": "$unknown:localhost" },
+		"m.relates_to": { "rel_type": "m.thread", "event_id": root },
 	});
 
 	let (redaction, json) = redaction_with(

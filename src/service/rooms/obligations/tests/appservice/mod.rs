@@ -12,6 +12,7 @@ use futures::{FutureExt, TryStreamExt, future::join};
 use ruma::{
 	RoomId, UserId,
 	api::appservice::{Namespaces, Registration},
+	event_id,
 	events::room::member::MembershipState,
 	room_alias_id, room_id, user_id,
 };
@@ -41,8 +42,8 @@ use crate::{
 	Service as _, Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		amend, appservice_registration, fixture, invite, loaded_fixture, namespace, pdu_json,
-		phased_fixture, released_after, send, set_membership, with_state_key,
+		amend, appservice_registration, damage_root, fixture, invite, loaded_fixture, namespace,
+		pdu_json, phased_fixture, released_after, send, set_membership, with_state_key,
 	},
 };
 
@@ -132,17 +133,20 @@ async fn a_reply_failing_after_its_commit_is_queued_for_its_appservice() -> Resu
 	let services = &fixture.services;
 	let room = room_id!("!sent:localhost");
 	let creator = user_id!("@creator:localhost");
-	let thread = json!({"rel_type": "m.thread", "event_id": "$missing:localhost"});
+	let root = event_id!("$damaged:localhost");
+	let thread = json!({"rel_type": "m.thread", "event_id": root});
 	let reply = json!({"msgtype": "m.text", "body": "Bridged words", "m.relates_to": thread});
 
 	load(services, [appservice_registration("senders", users("@creator:localhost"))]).await?;
 	invite(services, room, creator, user_id!("@member:localhost")).await?;
 
+	damage_root(services, room, root).await?;
+
 	let state_lock = services.state.mutex.lock(room).await;
 
 	send(services, room, creator, reply, &state_lock)
 		.await
-		.expect_err("the reply's thread root is missing");
+		.expect_err("the reply's thread root is unreadable");
 
 	let stored = services.timeline.latest_pdu_in_room(room).await?;
 	let id = services

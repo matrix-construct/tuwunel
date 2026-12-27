@@ -346,7 +346,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Recently used emoji](https://spec.matrix.org/v1.20/client-server-api/#recently-used-emoji) |  |
 | ✅&nbsp;● | 100/100 | [Image packs: Shortcode grammar](https://spec.matrix.org/v1.20/client-server-api/#shortcode-grammar) | The grammar is not enforced, which the specification allows. Packs from other servers are never refused for it. |
 | ✅&nbsp;◐ | 100/100 | [Image packs: User image packs](https://spec.matrix.org/v1.20/client-server-api/#user-image-packs) |  |
-| ✅&nbsp;◐ | 80/90 | [Threading](https://spec.matrix.org/v1.20/client-server-api/#threading) | Works. A reply to a thread whose first message the server lacks is sent, but the client gets `400 M_INVALID_PARAM`. |
+| ✅&nbsp;◐ | 80/90 | [Threading](https://spec.matrix.org/v1.20/client-server-api/#threading) | Works, and nested threads are refused. Replies fetched from another server's history are left out of their threads. |
 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | [Threading: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-29) | Thread summaries work, but leave out replies fetched as older history. Edits of the latest reply are not added to it by default. ⚙️ `rooms.relations.bundle_edits` |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Reference relations: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-30) | Off by default. When on, only the oldest 100 references are listed, without checking that the user may see them. ⚙️ `rooms.relations.bundle_references` |
 | ✅&nbsp;◐ | 100/100 | [Mutual Rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-31) | Pages hold up to 1000 rooms. Batch tokens do not expire. |

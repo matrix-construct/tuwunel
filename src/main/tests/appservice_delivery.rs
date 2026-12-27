@@ -2,7 +2,10 @@
 
 use futures::{TryStreamExt, stream::try_unfold};
 use reqwest::{Method, StatusCode};
-use serde_json::{Value, json, value::RawValue as RawJsonValue};
+use serde_json::{
+	Value, json,
+	value::{RawValue as RawJsonValue, to_raw_value},
+};
 use tokio::{
 	net::TcpListener,
 	spawn,
@@ -27,6 +30,7 @@ use tuwunel_core::{
 				},
 			},
 		},
+		serde::Raw,
 	},
 };
 use tuwunel_matrix::pdu::{PduBuilder, SENDER_DEVICE};
@@ -34,6 +38,7 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, register},
+	damaged_root::{DAMAGED_ROOT, THREAD_ERROR, damage_root},
 	federation::send,
 	fixture::boot,
 	latest::latest,
@@ -49,6 +54,9 @@ mod fixture;
 
 #[path = "client/answered.rs"]
 mod answered;
+
+#[path = "fixture/damaged_root.rs"]
+mod damaged_root;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -90,16 +98,7 @@ const BRIDGED_TOKEN: &str = "appservice-delivery-bridged-token-0";
 /// membership.
 const BRIDGE: &str = "delivery";
 
-/// No room holds this thread root.
-///
-/// A reply to it is stored, then fails its thread effect.
 const UNKNOWN_ROOT: &str = "$unknown:localhost";
-
-/// A reply to [`UNKNOWN_ROOT`] fails with this message.
-///
-/// A local send answers it, and a pushed reply's per-PDU result carries it.
-const THREAD_ERROR: &str =
-	"M_INVALID_PARAM: Invalid event_id in thread message: M_NOT_FOUND: Not found in database";
 
 type Transactions = UnboundedReceiver<(String, Vec<u8>)>;
 
@@ -183,6 +182,9 @@ async fn cases(&self, transactions: &mut Transactions) -> Result {
 	self.local_message(transactions).await?;
 	self.transaction_ids(transactions).await?;
 	self.pushed_message(transactions).await?;
+	self.unfailing(transactions).await?;
+	damage_root(self.services, self.room_id).await?;
+
 	self.pushed_orphan(transactions).await?;
 	self.retried_orphan(transactions).await?;
 	self.remote_invites(transactions).await?;
@@ -248,14 +250,61 @@ async fn pushed_message(&self, transactions: &mut Transactions) -> Result {
 	Ok(())
 }
 
-/// Pushes a reply to a thread root the server lacks.
+/// Pushes a reply to a thread root the server lacks and a message whose body is
+/// a number.
+///
+/// Neither fails an effect, so the peer is told that both were accepted, and a
+/// local reply to that root is answered with its ID.
+#[implement(Bridged, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn unfailing(&self, transactions: &mut Transactions) -> Result {
+	let reply = json!({
+		"msgtype": "m.text",
+		"body": "unknown root",
+		"m.relates_to": {"rel_type": "m.thread", "event_id": UNKNOWN_ROOT},
+	});
+
+	for content in [reply.clone(), json!({"msgtype": "m.text", "body": 5})] {
+		let builder = PduBuilder {
+			content: Raw::from_json(to_raw_value(&content)?),
+			..PduBuilder::default()
+		};
+
+		let (event_id, pdu) =
+			sign_pdu(self.services, self.author_id, self.room_id, builder).await?;
+
+		let results = self.push(pdu).await?;
+
+		assert_eq!(results[event_id.as_str()], json!({}), "{content}: {results}");
+
+		delivered(transactions, &event_id).await?;
+	}
+
+	let path = format!("rooms/{}/send/m.room.message/unknown", self.room_id);
+	let sent = self.author.put_event(&path, &reply).await?;
+	let retry = self.author.put_event(&path, &reply).await?;
+
+	assert_eq!(retry, sent, "the retry answered another event");
+
+	let events = delivered(transactions, &sent).await?;
+	let copies = events
+		.iter()
+		.filter(|event| event["event_id"] == sent.as_str())
+		.count();
+
+	assert_eq!(copies, 1, "the reply did not arrive once");
+
+	Ok(())
+}
+
+/// Pushes a reply to a thread root the server cannot read.
 ///
 /// The event is stored though its thread effect fails, the per-PDU result
 /// carries that failure, and the event still reaches the appservice.
 #[implement(Bridged, params = "<'_>")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn pushed_orphan(&self, transactions: &mut Transactions) -> Result {
-	let thread = Thread::without_fallback(OwnedEventId::try_from(UNKNOWN_ROOT)?);
+	let thread = Thread::without_fallback(OwnedEventId::try_from(DAMAGED_ROOT)?);
 	let content = RoomMessageEventContentWithoutRelation::text_plain("pushed orphan")
 		.with_relation(Some(Relation::Thread(thread)));
 
@@ -275,7 +324,7 @@ async fn pushed_orphan(&self, transactions: &mut Transactions) -> Result {
 	Ok(())
 }
 
-/// Sends a local reply to a thread root the server lacks, then retries it.
+/// Sends a local reply to a thread root the server cannot read, then retries it.
 ///
 /// The first send returns the thread error and the retry the stored event's
 /// ID, and the appservice receives the event once.
@@ -285,7 +334,7 @@ async fn retried_orphan(&self, transactions: &mut Transactions) -> Result {
 	let orphan = json!({
 		"msgtype": "m.text",
 		"body": "local orphan",
-		"m.relates_to": {"rel_type": "m.thread", "event_id": UNKNOWN_ROOT},
+		"m.relates_to": {"rel_type": "m.thread", "event_id": DAMAGED_ROOT},
 	});
 
 	let path = format!("rooms/{}/send/m.room.message/orphan", self.room_id);

@@ -17,6 +17,7 @@ use self::{
 	client::{Client, field, register},
 	client_txn::record_client_txn,
 	config::amend,
+	damaged_root::{DAMAGED_ROOT, THREAD_ERROR, damage_root},
 	fixture::boot,
 	latest::latest,
 	obligations::drained,
@@ -28,6 +29,9 @@ mod fixture;
 
 #[path = "client/answered.rs"]
 mod answered;
+
+#[path = "fixture/damaged_root.rs"]
+mod damaged_root;
 
 #[path = "client/refused.rs"]
 mod refused;
@@ -530,12 +534,14 @@ async fn sends(services: &Services, base: &str) -> Result {
 		room_id: &room,
 	};
 
-	// An unknown thread root passes the send's checks and fails the thread
+	damage_root(services, &room).await?;
+
+	// An unreadable thread root passes the send's checks and fails the thread
 	// effect after the event is stored.
 	let orphan = json!({
 		"msgtype": "m.text",
 		"body": "orphan",
-		"m.relates_to": {"rel_type": "m.thread", "event_id": "$unknown:localhost"},
+		"m.relates_to": {"rel_type": "m.thread", "event_id": DAMAGED_ROOT},
 	});
 
 	let path = format!("rooms/{room}/send/m.room.message/orphan");
@@ -546,11 +552,8 @@ async fn sends(services: &Services, base: &str) -> Result {
 	let stored = latest(services, &room).await?;
 	let event = client.event(&room, &stored).await?;
 	let error = refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
-	let thread_error = error["error"]
-		.as_str()
-		.is_some_and(|text| text.contains("thread message"));
 
-	assert!(thread_error, "not the thread error: {error}");
+	assert_eq!(error["error"], THREAD_ERROR, "not the thread error: {error}");
 	assert_eq!(event["content"]["body"], "orphan", "the send was not stored: {event}");
 
 	let retry = client.put_event(&path, &orphan).await?;

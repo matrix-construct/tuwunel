@@ -20,6 +20,7 @@ use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
 	api::error::ErrorKind,
+	event_id,
 	events::{
 		GlobalAccountDataEventType, StateEventType, TimelineEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
@@ -43,8 +44,8 @@ use crate::{
 	rooms::timeline::RoomMutexGuard,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		Redaction, alice, bob, fixture, http_pusher, invite, poll_once, put_pusher, queue_prefix,
-		redact, released_after, send,
+		Redaction, alice, bob, damage_root, fixture, http_pusher, invite, poll_once, put_pusher,
+		queue_prefix, redact, released_after, send,
 	},
 };
 
@@ -326,12 +327,14 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 
 	let services = &fixture.services;
 	let (room, alice, bob) = (room_id!("!install:localhost"), alice(), bob());
+	let root = event_id!("$damaged:localhost");
 
 	invite(services, room, alice, bob).await?;
+	damage_root(services, room, root).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let content = json!({
-		"m.relates_to": { "rel_type": "m.thread", "event_id": "$unknown:localhost" },
+		"m.relates_to": { "rel_type": "m.thread", "event_id": root },
 	});
 
 	let builder = PduBuilder {

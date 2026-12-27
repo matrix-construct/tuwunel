@@ -175,8 +175,8 @@ struct ExtractEventId {
 
 /// A message's `body`.
 ///
-/// A missing or null `body` is none: such a message can hold no command, so
-/// it is passed over rather than refused as malformed.
+/// A missing or null `body` is none. The event is already stored when this is
+/// read, so a message without a text body is passed over, never refused.
 #[derive(Deserialize)]
 struct MessageBody<'a> {
 	#[serde(borrow)]

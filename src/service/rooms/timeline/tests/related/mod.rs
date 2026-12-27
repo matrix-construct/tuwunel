@@ -6,6 +6,7 @@
 
 use std::pin::pin;
 
+use futures::StreamExt;
 use http::StatusCode;
 use ruma::{
 	CanonicalJsonObject, EventId, RoomId, UserId,
@@ -20,7 +21,11 @@ use ruma::{
 	user_id,
 };
 use serde_json::{Value, from_slice, from_value, json, to_vec};
-use tuwunel_core::{Result, config::Figment, utils::future::pending_after};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::{future::pending_after, stream::TryIgnore},
+};
 use tuwunel_database::Json;
 use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduEvent, PduId, RawPduId};
 
@@ -35,7 +40,7 @@ use super::{
 use crate::{
 	Services,
 	rooms::pdu_metadata::typed_relations::{Derived, Tag, key},
-	test_utils::{Redaction, fixture, invite, redact, send},
+	test_utils::{Redaction, damage_root, fixture, invite, redact, send},
 };
 
 /// A field no recording writes, which a thread's restart drops.
@@ -293,12 +298,8 @@ async fn a_thread_reply_to_an_unreadable_root_is_stored_and_returns_its_error() 
 	invite(services, room, creator, user_id!("@member:localhost")).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let shortroomid = services.short.get_shortroomid(room).await?;
-	let count = PduCount::Normal(u64::MAX >> 1);
-	let root_id: RawPduId = PduId { shortroomid, count }.into();
+	let root_id = damage_root(services, room, root).await?;
 	let root_key = root_id.as_bytes();
-
-	services.db["eventid_pduid"].insert(root.as_bytes(), root_key);
 
 	let (pdu, json) =
 		build(services, room, creator, threaded(root, "reply"), &state_lock).await?;
@@ -325,12 +326,68 @@ async fn a_thread_reply_to_an_unreadable_root_is_stored_and_returns_its_error() 
 	Ok(())
 }
 
-/// A threaded message whose admin-command step fails still joins its thread.
+/// A thread reply to a root this server does not hold is stored outside any
+/// thread.
 ///
-/// The body is no string, so that step's error is returned, while the root is
-/// readable and counts the reply.
+/// The root's mapping is absent, so no position exists to record a relation or
+/// a thread under.
 #[tokio::test]
-async fn a_threaded_message_whose_body_fails_still_joins_its_thread() -> Result {
+async fn a_thread_reply_to_an_unknown_root_is_stored_outside_any_thread() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, creator) = (room_id!("!unknown:localhost"), user_id!("@creator:localhost"));
+	let root = event_id!("$unknown:localhost");
+
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let (_, reply_id) =
+		reply(services, room, creator, threaded(root, "reply"), &state_lock).await?;
+
+	let rows = async |map: &str| {
+		services.db[map]
+			.raw_keys()
+			.ignore_err()
+			.count()
+			.await
+	};
+
+	assert!(readable(services, "pduid_pdu", reply_id.as_bytes()), "the reply is stored");
+	assert_eq!(rows("tofrom_relation").await, 0, "with no relation");
+	assert_eq!(rows("threadid_userids").await, 0, "nor participants");
+	assert_eq!(rows("threadrootid_latestcount").await, 0, "nor a listing");
+	assert_eq!(rows("threadactivityid_rootid").await, 0, "nor activity");
+
+	Ok(())
+}
+
+async fn reply(
+	services: &Services,
+	room: &RoomId,
+	sender: &UserId,
+	content: Value,
+	state_lock: &RoomMutexGuard,
+) -> Result<(PduEvent, RawPduId)> {
+	let (pdu, json) = build(services, room, sender, content, state_lock).await?;
+
+	append(services, &pdu, json, state_lock).await?;
+
+	let reply_id = services
+		.timeline
+		.get_pdu_id(&pdu.event_id)
+		.await?;
+
+	Ok((pdu, reply_id))
+}
+
+/// A threaded message whose body is no string is stored and joins its thread.
+///
+/// It can hold no admin command, so that step passes it over.
+#[tokio::test]
+async fn a_threaded_message_with_a_numeric_body_joins_its_thread() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -343,21 +400,11 @@ async fn a_threaded_message_whose_body_fails_still_joins_its_thread() -> Result 
 	let state_lock = services.state.mutex.lock(room).await;
 	let root = send(services, room, creator, text("root"), &state_lock).await?;
 	let root_id = services.timeline.get_pdu_id(&root).await?;
-	let (pdu, json) = build(services, room, creator, threaded(&root, 5), &state_lock).await?;
-
-	let error = append(services, &pdu, json, &state_lock)
-		.await
-		.expect_err("the body is not a string");
-
-	let reply_id = services
-		.timeline
-		.get_pdu_id(&pdu.event_id)
-		.await?;
+	let (pdu, reply_id) = reply(services, room, creator, threaded(&root, 5), &state_lock).await?;
 
 	let relation = relation(root_id, reply_id);
 	let summary = thread_summary(services, &root).await?;
 
-	assert_eq!(kind(&error), (StatusCode::BAD_REQUEST, ErrorKind::BadJson));
 	assert!(
 		readable(services, "tofrom_relation", &relation),
 		"the reply's relation is stored"
@@ -368,36 +415,6 @@ async fn a_threaded_message_whose_body_fails_still_joins_its_thread() -> Result 
 		(Some(1), Some(pdu.event_id.as_str())),
 		"and the root counts it"
 	);
-
-	Ok(())
-}
-
-/// An effect's error is returned in preference to the thread's.
-///
-/// The body is no string and the root is unknown, so both fail.
-#[tokio::test]
-async fn a_failed_effect_returns_its_error_before_the_threads() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let (room, creator) = (room_id!("!order:localhost"), user_id!("@creator:localhost"));
-	let root = event_id!("$unknown:localhost");
-
-	invite(services, room, creator, user_id!("@member:localhost")).await?;
-
-	let state_lock = services.state.mutex.lock(room).await;
-	let (pdu, json) = build(services, room, creator, threaded(root, 5), &state_lock).await?;
-
-	let error = append(services, &pdu, json, &state_lock)
-		.await
-		.expect_err("both the body and the root fail");
-
-	let stored = services.timeline.get_pdu_id(&pdu.event_id).await;
-
-	assert_eq!(kind(&error), (StatusCode::BAD_REQUEST, ErrorKind::BadJson));
-	assert!(stored.is_ok(), "the event is stored");
 
 	Ok(())
 }

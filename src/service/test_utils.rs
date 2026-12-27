@@ -981,6 +981,26 @@ pub(crate) async fn send(
 		.await
 }
 
+/// Maps `root` to a position in `room` that holds no event, and returns that
+/// position.
+///
+/// A reply naming it as its thread's root is stored, then fails its thread
+/// effect.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn damage_root(
+	services: &Services,
+	room: &RoomId,
+	root: &EventId,
+) -> Result<RawPduId> {
+	let shortroomid = services.short.get_shortroomid(room).await?;
+	let count = PduCount::Normal(u64::MAX >> 1);
+	let root_id: RawPduId = PduId { shortroomid, count }.into();
+
+	services.db["eventid_pduid"].insert(root.as_bytes(), root_id.as_bytes());
+
+	Ok(root_id)
+}
+
 /// Sends a redaction and returns the redaction event's ID.
 ///
 /// The guard must belong to the redaction's room.
