@@ -1,7 +1,6 @@
 use const_str::format as const_format;
+use tuwunel_api::router::ACCOUNT_HEAD;
 use tuwunel_core::utils::html::escape as html_escape;
-
-use super::DEVICE_HEAD;
 
 pub(super) fn entry_html(error: Option<&str>) -> String {
 	let error_block = error
@@ -16,7 +15,7 @@ static PAGE_HTML: &str = const_format!(
 <!DOCTYPE html>
 <html lang="en">
 	<head>
-		{DEVICE_HEAD}
+		{ACCOUNT_HEAD}
 		<title>Device sign-in</title>
 	</head>
 	<body>

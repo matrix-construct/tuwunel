@@ -1,7 +1,6 @@
 mod consent;
 mod entry;
 mod error;
-mod result;
 
 use std::net::IpAddr;
 
@@ -18,6 +17,7 @@ use http::{
 use ruma::UserId;
 use serde::Deserialize;
 use serde_json::json;
+use tuwunel_api::router::message_page;
 use tuwunel_core::{Err, Error, Result, err};
 use tuwunel_service::{
 	Services,
@@ -32,7 +32,6 @@ use self::{
 	consent::{Consent, consent_html},
 	entry::entry_html,
 	error::error_html,
-	result::result_html,
 };
 use super::{
 	browser_session::{removal_cookie, session_token, session_user},
@@ -43,11 +42,6 @@ use super::{
 use crate::ClientIp;
 
 const LIMITED: &str = "Too many requests. Please wait and try again.";
-
-static DEVICE_HEAD: &str = r#"
-	<meta charset="UTF-8">
-	<link rel="stylesheet" href="/_tuwunel/oidc/account.css">
-"#;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DeviceAuthRequest {
@@ -398,7 +392,7 @@ async fn handle_device_callback_post(
 				.approve_device_grant(user_code, user_id, idp_id)
 				.await?;
 
-			let html = result_html(
+			let html = message_page(
 				"Device approved",
 				"You have signed in. Return to your device; it will continue automatically.",
 			);
@@ -411,7 +405,7 @@ async fn handle_device_callback_post(
 				.deny_device_grant(user_code, user_id, idp_id)
 				.await?;
 
-			let html = result_html(
+			let html = message_page(
 				"Sign-in denied",
 				"The sign-in request was denied. You can close this page.",
 			);

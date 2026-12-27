@@ -1,7 +1,6 @@
 use const_str::format as const_format;
+use tuwunel_api::router::ACCOUNT_HEAD;
 use tuwunel_core::utils::html::escape as html_escape;
-
-use super::DEVICE_HEAD;
 
 pub(super) fn error_html(message: &str) -> String {
 	PAGE_HTML.replace("{msg}", &html_escape(message))
@@ -12,7 +11,7 @@ static PAGE_HTML: &str = const_format!(
 <!DOCTYPE html>
 <html lang="en">
 	<head>
-		{DEVICE_HEAD}
+		{ACCOUNT_HEAD}
 		<title>Error</title>
 	</head>
 	<body>

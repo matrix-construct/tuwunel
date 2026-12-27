@@ -28,6 +28,30 @@ pub static ACCOUNT_HEAD: &str = r#"
 pub static TOKEN_FIELD: &str = r#"<label for="auth-token">Registration token</label>
 				<input id="auth-token" type="text" name="registration_token" autocomplete="off" placeholder="Enter your token" required>"#;
 
+/// Renders a page that states the outcome of an action.
+///
+/// The title is the page's heading too. Both texts are escaped, braces included.
+#[must_use]
+pub fn message_page(title: &str, message: &str) -> String {
+	let title = escape_template_value(title);
+	let message = escape_template_value(message);
+
+	format!(
+		r#"
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		{ACCOUNT_HEAD}
+		<title>{title}</title>
+	</head>
+	<body>
+		<h1>{title}</h1>
+		<p>{message}</p>
+	</body>
+</html>"#
+	)
+}
+
 /// Renders why a form was refused, or nothing without a reason.
 ///
 /// The text is escaped, braces included.
