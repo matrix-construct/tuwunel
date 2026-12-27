@@ -20,7 +20,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>protocol/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyprotocolprotocol) |  |
 | ✅&nbsp;◐ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuser) | Works. Only bridges that claim the user in their namespace are asked. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>thirdparty/<wbr>user/<wbr>{protocol}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1thirdpartyuserprotocol) |  |
-| ✅&nbsp;● | 80/90 | [<code>PUT /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>transactions/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/application-service-api/#put_matrixappv1transactionstxnid) | Works, but `m.presence` is never included. Events lack `age`, and the sticky fields have unstable names. |
+| ✅&nbsp;● | 90/90 | [<code>PUT /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>transactions/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/application-service-api/#put_matrixappv1transactionstxnid) | Works, but `m.presence` is never sent to bridges. |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>app/<wbr>v1/<wbr>users/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/application-service-api/#get_matrixappv1usersuserid) | Works. A bridge is also asked about users that differ from its pattern only in upper or lower case. |
 
 ## Application Service API: sections

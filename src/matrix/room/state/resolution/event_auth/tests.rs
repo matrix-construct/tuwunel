@@ -839,6 +839,7 @@ async fn auth_event_in_different_room() {
 		redacts: None,
 		unsigned: None,
 		sticky: None,
+		sticky_unstable: None,
 		auth_events: vec![event_id("CREATE"), event_id("IMA")].into(),
 		prev_events: vec![event_id("IMA")].into(),
 		depth: uint!(0),
@@ -980,6 +981,7 @@ async fn rejected_auth_event() {
 		redacts: None,
 		unsigned: None,
 		sticky: None,
+		sticky_unstable: None,
 		auth_events: vec![event_id("CREATE"), event_id("IMA")].into(),
 		prev_events: vec![event_id("IMA")].into(),
 		depth: uint!(0),
@@ -1070,6 +1072,7 @@ async fn event_without_room_id() {
 		redacts: None,
 		unsigned: None,
 		sticky: None,
+		sticky_unstable: None,
 		auth_events: [
 			owned_event_id!("$CREATE"),
 			owned_event_id!("$IMA"),

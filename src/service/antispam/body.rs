@@ -113,11 +113,13 @@ pub enum Body<'a> {
 pub struct EventBody<'a> {
 	content: &'a Content,
 	event_id: &'a EventId,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	sticky: Option<&'a Sticky>,
 	#[serde(
 		rename = "msc4354_sticky",
 		skip_serializing_if = "Option::is_none"
 	)]
-	sticky: Option<&'a Sticky>,
+	sticky_unstable: Option<&'a Sticky>,
 	origin_server_ts: UInt,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	redacts: Option<&'a EventId>,
@@ -163,6 +165,7 @@ pub fn new(pdu: &'a PduEvent) -> Self {
 		content: &pdu.content,
 		event_id: &pdu.event_id,
 		sticky: pdu.sticky.as_ref(),
+		sticky_unstable: pdu.sticky_unstable.as_ref(),
 		origin_server_ts: pdu.origin_server_ts,
 		redacts: pdu.redacts.as_deref(),
 		room_id: &pdu.room_id,

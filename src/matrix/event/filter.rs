@@ -14,7 +14,7 @@ use tuwunel_core::{
 
 use super::{
 	Event,
-	sticky::{STICKY_KEY, STICKY_TTL_KEY},
+	sticky::{STICKY_KEY, STICKY_TTL_KEY, STICKY_TTL_UNSTABLE_KEY, STICKY_UNSTABLE_KEY},
 };
 
 /// Segments of one `event_fields` entry; most paths are one or two deep.
@@ -131,15 +131,8 @@ fn matches_url<E: Event>(event: &E, filter: &RoomEventFilter) -> bool {
 #[must_use]
 pub fn trim_event_fields<T>(raw: Raw<T>, event_fields: Option<&[String]>) -> Raw<T> {
 	// Identity keys clients rely on are always kept; the spec permits a superset.
-	const ALWAYS_KEEP: [&str; 7] = [
-		"event_id",
-		"type",
-		"sender",
-		"origin_server_ts",
-		"state_key",
-		"room_id",
-		STICKY_KEY,
-	];
+	const ALWAYS_KEEP: [&str; 6] =
+		["event_id", "type", "sender", "origin_server_ts", "state_key", "room_id"];
 
 	let Some(fields) = event_fields else {
 		return raw;
@@ -162,10 +155,44 @@ pub fn trim_event_fields<T>(raw: Raw<T>, event_fields: Option<&[String]>) -> Raw
 		copy_field_path(&source, &mut out, &split_field(field));
 	}
 
-	// MSC4354: clients recognize a sticky copy by its key and remaining time.
-	copy_field_path(&source, &mut out, &["unsigned", STICKY_TTL_KEY]);
+	keep_sticky(&source, &mut out);
 
 	Raw::from_json_value(&Value::Object(out))
+}
+
+/// Keeps what marks an event copy as sticky, and each copy nested in it that
+/// trimming left a part of (MSC4354).
+///
+/// A client recognizes a sticky copy by its object and its remaining time, and
+/// may read either name of each. An event's content is its sender's own and
+/// holds no copy.
+fn keep_sticky(source: &Map<String, Value>, out: &mut Map<String, Value>) {
+	if [STICKY_KEY, STICKY_UNSTABLE_KEY]
+		.iter()
+		.any(|name| source.contains_key(*name))
+	{
+		copy_sticky_marks(source, out);
+	}
+
+	out.iter_mut()
+		.filter(|(key, _)| *key != "content")
+		.filter_map(|(key, child)| {
+			source
+				.get(key)?
+				.as_object()
+				.zip(child.as_object_mut())
+		})
+		.for_each(|(source, out)| keep_sticky(source, out));
+}
+
+fn copy_sticky_marks(source: &Map<String, Value>, out: &mut Map<String, Value>) {
+	for name in [STICKY_KEY, STICKY_UNSTABLE_KEY] {
+		copy_field_path(source, out, &[name]);
+	}
+
+	for name in [STICKY_TTL_KEY, STICKY_TTL_UNSTABLE_KEY] {
+		copy_field_path(source, out, &["unsigned", name]);
+	}
 }
 
 /// Copy the leaf or subtree at `segments` from `source` into the same nested
@@ -252,8 +279,13 @@ mod tests {
 			"event_id": "$event:example.com",
 			"type": "org.matrix.msc3401.call.member",
 			"content": { "body": "x" },
+			"sticky": { "duration_ms": 600_000 },
 			"msc4354_sticky": { "duration_ms": 600_000 },
-			"unsigned": { "age": 4, "msc4354_sticky_duration_ttl_ms": 500_000 },
+			"unsigned": {
+				"age": 4,
+				"sticky_duration_remaining_ms": 500_000,
+				"msc4354_sticky_duration_ttl_ms": 500_000,
+			},
 		}))
 		.expect("test event serializes");
 
@@ -262,9 +294,82 @@ mod tests {
 			.deserialize()
 			.expect("trimmed event deserializes");
 
+		let remaining = json!({
+			"sticky_duration_remaining_ms": 500_000,
+			"msc4354_sticky_duration_ttl_ms": 500_000,
+		});
+
+		assert_eq!(trimmed["sticky"], json!({ "duration_ms": 600_000 }));
 		assert_eq!(trimmed["msc4354_sticky"], json!({ "duration_ms": 600_000 }));
-		assert_eq!(trimmed["unsigned"], json!({ "msc4354_sticky_duration_ttl_ms": 500_000 }));
+		assert_eq!(trimmed["unsigned"], remaining);
 		assert_eq!(trimmed["content"], json!({ "body": "x" }));
+	}
+
+	/// A filter that keeps a part of a nested copy keeps its sticky marks.
+	///
+	/// One that drops the copy brings none of it back.
+	#[test]
+	fn trimming_keeps_the_sticky_marks_of_a_nested_copy() {
+		let copy = json!({
+			"event_id": "$nested:example.com",
+			"sender": "@alice:example.com",
+			"sticky": { "duration_ms": 600_000 },
+			"msc4354_sticky": { "duration_ms": 600_000 },
+			"unsigned": {
+				"age": 4,
+				"sticky_duration_remaining_ms": 500_000,
+				"msc4354_sticky_duration_ttl_ms": 500_000,
+			},
+		});
+
+		let latest = json!({
+			"event_id": "$latest:example.com",
+			"unsigned": { "m.relations": { "m.replace": copy } },
+		});
+
+		let event = json!({
+			"event_id": "$event:example.com",
+			"type": "m.room.message",
+			"unsigned": {
+				"redacted_because": copy,
+				"m.relations": {
+					"m.replace": copy,
+					"m.thread": { "count": 1, "latest_event": latest },
+				},
+			},
+		});
+
+		let trim = |field: &str| -> Value {
+			let event: Raw<Value> = Raw::new(&event).expect("test event serializes");
+
+			trim_event_fields(event, Some(&[field.to_owned()]))
+				.deserialize()
+				.expect("trimmed event deserializes")
+		};
+
+		let kept = json!({
+			"event_id": "$nested:example.com",
+			"sticky": { "duration_ms": 600_000 },
+			"msc4354_sticky": { "duration_ms": 600_000 },
+			"unsigned": {
+				"sticky_duration_remaining_ms": 500_000,
+				"msc4354_sticky_duration_ttl_ms": 500_000,
+			},
+		});
+
+		let cases = [
+			("unsigned.redacted_because.event_id", "/unsigned/redacted_because"),
+			(r"unsigned.m\.relations.m\.replace.event_id", "/unsigned/m.relations/m.replace"),
+			(
+				r"unsigned.m\.relations.m\.thread.latest_event.unsigned.m\.relations.m\.replace.event_id",
+				"/unsigned/m.relations/m.thread/latest_event/unsigned/m.relations/m.replace",
+			),
+		];
+
+		for (field, pointer) in cases {
+			assert_eq!(trim(field).pointer(pointer), Some(&kept), "kept by {field}");
+			assert_eq!(trim("sender").pointer(pointer), None, "brought back at {pointer}");
+		}
 	}
 
 	#[test]

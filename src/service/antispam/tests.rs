@@ -441,7 +441,7 @@ fn event_bodies_carry_the_module_keys() {
 
 	assert_eq!(checked(message.clone()), expected);
 
-	let sticky = json!({"duration_ms": 60_000});
+	let duration = json!({"duration_ms": 60_000});
 	let target = event_id!("$target");
 	let topic = pdu_json(
 		event_id,
@@ -455,11 +455,15 @@ fn event_bodies_carry_the_module_keys() {
 		pdu_json(event_id, room_id, sender, &TimelineEventType::RoomRedaction, &json!({}));
 
 	let topic = checked(with_state_key(topic, ""));
-	let sticky = checked(with_field(message, "msc4354_sticky", sticky));
+	let sticky = checked(with_field(message.clone(), "sticky", duration.clone()));
+	let unstable = checked(with_field(message, "msc4354_sticky", duration.clone()));
 	let redaction = checked(with_field(redaction, "redacts", json!(target)));
 
 	assert_eq!(topic["event"]["state_key"], json!(""));
-	assert_eq!(sticky["event"]["msc4354_sticky"], json!({"duration_ms": 60_000}));
+	assert_eq!(sticky["event"]["sticky"], duration);
+	assert_eq!(sticky["event"].get("msc4354_sticky"), None);
+	assert_eq!(unstable["event"]["msc4354_sticky"], duration);
+	assert_eq!(unstable["event"].get("sticky"), None);
 	assert_eq!(redaction["event"]["redacts"], json!(target));
 }
 

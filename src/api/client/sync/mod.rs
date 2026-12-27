@@ -584,6 +584,7 @@ fn stand_in_leave(
 		origin: None,
 		unsigned: None,
 		sticky: None,
+		sticky_unstable: None,
 		redacts: None,
 		hashes: EventHash::default(),
 		auth_events: Default::default(),

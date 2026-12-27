@@ -40,7 +40,10 @@ pub use self::{
 	redact::RedactionTarget,
 	relation::RelationTypeEqual,
 	state_key::{StateKey, TypeStateKey},
-	sticky::{STICKY_DURATION_MAX, STICKY_KEY, STICKY_TTL_KEY, Sticky},
+	sticky::{
+		STICKY_DURATION_MAX, STICKY_KEY, STICKY_TTL_KEY, STICKY_TTL_UNSTABLE_KEY,
+		STICKY_UNSTABLE_KEY, Sticky,
+	},
 	type_ext::TypeExt,
 };
 use self::{
@@ -454,7 +457,10 @@ pub trait Event: Clone + Debug + Send + Sync {
 	/// Metadata container; peer-trusted only.
 	fn unsigned(&self) -> Option<&RawJsonValue>;
 
-	/// The event's MSC4354 `sticky` object, as it carries it.
+	/// The event's `sticky` object (MSC4354), under whichever name it carries.
+	///
+	/// Where an event carries both, the released name wins unless its object is
+	/// malformed.
 	///
 	/// The object alone says nothing about whether the event is still sticky;
 	/// `sticky_until` and `sticky_remaining` answer that at a given instant.

@@ -14,15 +14,15 @@ use serde_json::{
 	from_str,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
-use tuwunel_core::{
-	debug_warn,
-	utils::{BoolExt, time::now_millis},
-};
+use tuwunel_core::{debug_warn, utils::time::now_millis};
 
 use super::{
 	Event,
 	redact::{copy, copy_stored},
-	sticky::{STICKY_KEY, STICKY_TTL_KEY, nested_remaining},
+	sticky::{
+		STICKY_KEY, STICKY_TTL_KEY, STICKY_TTL_UNSTABLE_KEY, STICKY_UNSTABLE_KEY,
+		nested_duration, nested_remaining,
+	},
 };
 use crate::pdu::{PRIVATE_UNSIGNED, nests_as_unsigned};
 
@@ -65,11 +65,12 @@ pub(super) fn to_sync_message_like_without_unsigned<E: Event>(
 	let members: [JsonMember<_>; _] = [
 		("content", parsed(event, "content", content.json())),
 		("event_id", Some(event.event_id().as_str().into())),
-		(STICKY_KEY, sticky_object(event)),
+		(STICKY_UNSTABLE_KEY, sticky_object(event)),
 		("origin_server_ts", Some(event.origin_server_ts().get().into())),
 		("redacts", redacts.map(|e| e.as_str().into())),
 		("sender", Some(event.sender().as_str().into())),
 		("state_key", event.state_key().map(Into::into)),
+		(STICKY_KEY, sticky_object(event)),
 		("type", Some(event_type.as_ref().into())),
 		("unsigned", None),
 	];
@@ -82,12 +83,14 @@ pub(super) fn to_sync_message_like_without_unsigned<E: Event>(
 fn sticky_object<E: Event>(event: &E) -> Option<CanonicalJsonValue> {
 	event
 		.sticky()
-		.and_then(|sticky| Int::try_from(sticky.duration_ms).ok())
-		.map(|duration| {
-			let duration = CanonicalJsonValue::Integer(duration);
+		.and_then(|sticky| duration_object(sticky.duration_ms))
+}
 
-			CanonicalJsonValue::Object([("duration_ms".into(), duration)].into())
-		})
+fn duration_object(duration_ms: u64) -> Option<CanonicalJsonValue> {
+	Int::try_from(duration_ms)
+		.map(CanonicalJsonValue::Integer)
+		.map(|duration| CanonicalJsonValue::Object([("duration_ms".into(), duration)].into()))
+		.ok()
 }
 
 impl<E: Event> From<Owned<E>> for Raw<AnySyncTimelineEvent> {
@@ -137,11 +140,12 @@ fn sync_timeline<E: Event>(
 	let members: [JsonMember<_>; _] = [
 		("content", content),
 		("event_id", Some(event_id)),
-		(STICKY_KEY, sticky_object(event)),
+		(STICKY_UNSTABLE_KEY, sticky_object(event)),
 		("origin_server_ts", Some(origin_server_ts)),
 		("redacts", redacts.map(|e| e.as_str().into())),
 		("sender", Some(sender)),
 		("state_key", event.state_key().map(Into::into)),
+		(STICKY_KEY, sticky_object(event)),
 		("type", Some(event_type)),
 		("unsigned", unsigned),
 	];
@@ -224,10 +228,12 @@ fn sticky_unsigned<E: Event>(
 	with_ttl(unsigned, ttl)
 }
 
-/// Sets the remaining sticky time of the event copy at `path`.
+/// Sets the sticky object and the remaining sticky time of the event copy at
+/// `path`, each under both of its names.
 ///
-/// The copy was stored without its `unsigned`, so the time is computed from
-/// its own timestamp and sticky object at format time.
+/// The copy may hold only the name its sender signed. It was stored without
+/// its `unsigned`, so the time is computed from its own timestamp and sticky
+/// object at format time.
 fn nested_ttl<C>(mut unsigned: CanonicalJsonValue, path: &[&str], clock: C) -> CanonicalJsonValue
 where
 	C: Fn() -> u64,
@@ -237,9 +243,14 @@ where
 		.try_fold(&mut unsigned, |value, field| value.as_object_mut()?.get_mut(*field));
 
 	if let Some(CanonicalJsonValue::Object(event)) = nested {
-		let ttl = event
-			.contains_key(STICKY_KEY)
-			.and_then(|| nested_remaining(event, clock()));
+		let sticky = nested_duration(event).and_then(duration_object);
+		let ttl = sticky
+			.as_ref()
+			.and_then(|_| nested_remaining(event, clock()));
+
+		if let Some(sticky) = sticky {
+			insert_under(event, [STICKY_KEY, STICKY_UNSTABLE_KEY], sticky);
+		}
 
 		if let Some(nested_unsigned) = with_ttl(event.remove("unsigned"), ttl) {
 			event.insert("unsigned".into(), nested_unsigned);
@@ -247,6 +258,14 @@ where
 	}
 
 	unsigned
+}
+
+fn insert_under(
+	object: &mut CanonicalJsonObject,
+	[first, second]: [&str; 2],
+	value: CanonicalJsonValue,
+) {
+	object.extend([(first.into(), value.clone()), (second.into(), value)]);
 }
 
 fn with_ttl(
@@ -263,7 +282,7 @@ fn insert_ttl(mut unsigned: CanonicalJsonValue, ttl: u64) -> CanonicalJsonValue 
 	if let CanonicalJsonValue::Object(object) = &mut unsigned
 		&& let Ok(ttl) = Int::try_from(ttl)
 	{
-		object.insert(STICKY_TTL_KEY.into(), CanonicalJsonValue::Integer(ttl));
+		insert_under(object, [STICKY_TTL_KEY, STICKY_TTL_UNSTABLE_KEY], ttl.into());
 	}
 
 	unsigned
@@ -272,6 +291,7 @@ fn insert_ttl(mut unsigned: CanonicalJsonValue, ttl: u64) -> CanonicalJsonValue 
 fn remove_ttl(mut unsigned: CanonicalJsonValue) -> CanonicalJsonValue {
 	if let CanonicalJsonValue::Object(object) = &mut unsigned {
 		object.remove(STICKY_TTL_KEY);
+		object.remove(STICKY_TTL_UNSTABLE_KEY);
 	}
 
 	unsigned
@@ -289,12 +309,13 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnyTimelineEvent> {
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", content.json())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("redacts", redacts.map(|e| e.as_str().into())),
 			("room_id", Some(event.room_id().as_str().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", room_unsigned(event, now)),
 		];
@@ -349,12 +370,13 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnyMessageLikeEvent> {
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", content.json())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("redacts", redacts.map(|e| e.as_str().into())),
 			("room_id", Some(event.room_id().as_str().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", room_unsigned(event, now)),
 		];
@@ -375,11 +397,12 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnySyncMessageLikeEvent> {
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", content.json())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("redacts", redacts.map(|e| e.as_str().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", sync_unsigned(event, now)),
 		];
@@ -399,11 +422,12 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnyStateEvent> {
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", event.content())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("room_id", Some(event.room_id().as_str().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", sync_unsigned(event, now)),
 		];
@@ -423,10 +447,11 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<AnySyncStateEvent> {
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", event.content())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", sync_unsigned(event, now)),
 		];
@@ -485,12 +510,13 @@ impl<'a, E: Event> From<Ref<'a, E>> for Raw<StateEvent<RoomMemberEventContent>> 
 		let members: [JsonMember<_>; _] = [
 			("content", parsed(event, "content", event.content())),
 			("event_id", Some(event.event_id().as_str().into())),
-			(STICKY_KEY, sticky_object(event)),
+			(STICKY_UNSTABLE_KEY, sticky_object(event)),
 			("origin_server_ts", Some(event.origin_server_ts().get().into())),
 			("redacts", event.redacts().map(|e| e.as_str().into())),
 			("room_id", Some(event.room_id().as_str().into())),
 			("sender", Some(event.sender().as_str().into())),
 			("state_key", event.state_key().map(Into::into)),
+			(STICKY_KEY, sticky_object(event)),
 			("type", Some(event.event_type().to_string().into())),
 			("unsigned", sync_unsigned(event, now)),
 		];

@@ -144,17 +144,28 @@ pub struct Pdu {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub unsigned: Option<Unsigned>,
 
+	/// Sticky object, under its released top-level name (MSC4354).
+	///
+	/// It is part of the hashed and signed event, so each name is kept as the
+	/// event carries it; `Event::sticky` tells which one counts. A malformed
+	/// object reads as absent, leaving the event readable.
+	#[serde(
+		default,
+		deserialize_with = "deserialize_sticky",
+		skip_serializing_if = "Option::is_none"
+	)]
+	pub sticky: Option<Sticky>,
+
 	/// MSC4354 sticky object, under its unstable top-level name.
 	///
-	/// It is part of the hashed and signed event. A malformed object reads as
-	/// absent, leaving the event non-sticky rather than unreadable.
+	/// Events made here carry the same object under both names.
 	#[serde(
 		rename = "msc4354_sticky",
 		default,
 		deserialize_with = "deserialize_sticky",
 		skip_serializing_if = "Option::is_none"
 	)]
-	pub sticky: Option<Sticky>,
+	pub sticky_unstable: Option<Sticky>,
 
 	//TODO: https://spec.matrix.org/v1.14/rooms/v11/#rejected-events
 	/// Whether state resolution rejected this event in test fixtures.
@@ -386,7 +397,7 @@ where
 	fn unsigned(&self) -> Option<&RawJsonValue> { self.unsigned.as_ref().map(Unsigned::json) }
 
 	#[inline]
-	fn sticky(&self) -> Option<Sticky> { self.sticky }
+	fn sticky(&self) -> Option<Sticky> { self.sticky.or(self.sticky_unstable) }
 
 	#[inline]
 	fn as_mut_pdu(&mut self) -> &mut Pdu { self }
@@ -460,7 +471,7 @@ where
 	fn unsigned(&self) -> Option<&RawJsonValue> { self.unsigned.as_ref().map(Unsigned::json) }
 
 	#[inline]
-	fn sticky(&self) -> Option<Sticky> { self.sticky }
+	fn sticky(&self) -> Option<Sticky> { <Pdu as Event>::sticky(self) }
 
 	#[inline]
 	fn as_pdu(&self) -> &Pdu { self }

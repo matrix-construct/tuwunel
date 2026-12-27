@@ -157,6 +157,7 @@ pub async fn create_hash_and_sign_event<'a>(
 		redacts,
 		unsigned,
 		sticky,
+		sticky_unstable: sticky,
 		hashes: EventHash::default(),
 		prev_events,
 		auth_events: auth_events

@@ -9,17 +9,30 @@ use super::Event;
 /// where an event's expiry is computed.
 pub const STICKY_DURATION_MAX: u64 = 3_600_000;
 
-/// Unstable name of an event's top-level `sticky` object (MSC4354).
+/// Name of an event's top-level `sticky` object, as Matrix 1.20 released it.
 ///
 /// The object is part of the hashed and signed event, unlike the remaining
-/// time a client copy carries beside it.
-pub const STICKY_KEY: &str = "msc4354_sticky";
+/// time a client copy carries beside it. Where an event carries both names,
+/// this one wins unless its object is malformed.
+pub const STICKY_KEY: &str = "sticky";
 
-/// Unstable name of the remaining sticky time in a client copy's `unsigned`.
+/// Unstable name of an event's top-level `sticky` object (MSC4354).
+///
+/// Servers and clients in use know this name alone, so events made here and
+/// client copies carry it beside `STICKY_KEY`, with the same value.
+pub const STICKY_UNSTABLE_KEY: &str = "msc4354_sticky";
+
+/// Name of the remaining sticky time in a client copy's `unsigned`, as Matrix
+/// 1.20 released it.
 ///
 /// Each copy computes it when formatted, from the event's timestamp and
 /// duration, so it never travels over federation.
-pub const STICKY_TTL_KEY: &str = "msc4354_sticky_duration_ttl_ms";
+pub const STICKY_TTL_KEY: &str = "sticky_duration_remaining_ms";
+
+/// Unstable name of the remaining sticky time (MSC4354).
+///
+/// A client copy carries it beside `STICKY_TTL_KEY`, with the same value.
+pub const STICKY_TTL_UNSTABLE_KEY: &str = "msc4354_sticky_duration_ttl_ms";
 
 /// How far past our clock an event may be dated and still be sticky.
 ///
@@ -28,7 +41,7 @@ pub const STICKY_TTL_KEY: &str = "msc4354_sticky_duration_ttl_ms";
 /// what a forged timestamp gains to the cutoff itself.
 const FUTURE_CUTOFF: u64 = 300_000;
 
-/// An event's top-level MSC4354 `sticky` object.
+/// An event's top-level `sticky` object (MSC4354).
 ///
 /// The duration is kept as the event carries it. The one-hour bound applies
 /// where expiry is computed, so every server orders a remote event's copies on
@@ -90,20 +103,34 @@ pub(super) fn event_until<E: Event>(event: &E, now: u64) -> Option<u64> {
 /// A thread's latest event or a redaction's copy is sticky on its own terms,
 /// so its remaining time is never its parent's.
 pub(super) fn nested_remaining(event: &CanonicalJsonObject, now: u64) -> Option<u64> {
-	let integer = |value: &CanonicalJsonValue| {
-		value
-			.as_integer()
-			.and_then(|int| u64::try_from(i64::from(int)).ok())
-	};
-
-	let start = event.get("origin_server_ts").and_then(integer)?;
-	let duration = event
-		.get(STICKY_KEY)
-		.and_then(CanonicalJsonValue::as_object)
-		.and_then(|sticky| sticky.get("duration_ms"))
-		.and_then(integer)?;
+	let duration = nested_duration(event)?;
+	let start = event
+		.get("origin_server_ts")
+		.and_then(unsigned_integer)?;
 
 	expiry(start, duration, now).map(|until| remaining_until(until, now))
+}
+
+/// The sticky duration of an event copy nested in another event's `unsigned`.
+///
+/// The names rank as for an event read in full: the released one wins, unless
+/// its object is malformed.
+pub(super) fn nested_duration(event: &CanonicalJsonObject) -> Option<u64> {
+	[STICKY_KEY, STICKY_UNSTABLE_KEY]
+		.into_iter()
+		.find_map(|key| {
+			event
+				.get(key)
+				.and_then(CanonicalJsonValue::as_object)
+				.and_then(|sticky| sticky.get("duration_ms"))
+				.and_then(unsigned_integer)
+		})
+}
+
+fn unsigned_integer(value: &CanonicalJsonValue) -> Option<u64> {
+	value
+		.as_integer()
+		.and_then(|int| u64::try_from(i64::from(int)).ok())
 }
 
 fn expiry(start: u64, duration_ms: u64, now: u64) -> Option<u64> {
@@ -124,7 +151,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::{FUTURE_CUTOFF, STICKY_DURATION_MAX, expiry, nested_remaining, remaining_until};
-	use crate::PduEvent;
+	use crate::{Event, PduEvent};
 
 	const NOW: u64 = 1_838_188_000;
 
@@ -181,30 +208,60 @@ mod tests {
 	}
 
 	#[test]
-	fn malformed_sticky_object_reads_as_absent() {
-		let event = |sticky: serde_json::Value| {
-			let event = json!({
-				"type": "m.room.message",
-				"content": {},
-				"event_id": "$event:example.com",
-				"room_id": "!room:example.com",
-				"sender": "@sender:example.com",
-				"prev_events": [],
-				"auth_events": [],
-				"origin_server_ts": NOW,
-				"depth": 1,
-				"hashes": { "sha256": "thishashcoversallfieldsincasethisisredacted" },
-				"msc4354_sticky": sticky,
-			});
+	fn either_name_marks_an_event_and_the_released_one_wins() {
+		let old = json!({ "duration_ms": 5_000 });
+		let new = json!({ "duration_ms": 7_000 });
+		let zero = json!({ "duration_ms": 0 });
+		let malformed = json!({ "duration_ms": "soon" });
+		let cases = [
+			(json!({ "msc4354_sticky": old }), Some(5_000)),
+			(json!({ "sticky": new }), Some(7_000)),
+			(json!({ "sticky": new, "msc4354_sticky": old }), Some(7_000)),
+			(json!({ "sticky": malformed, "msc4354_sticky": old }), Some(5_000)),
+			(json!({ "sticky": new, "msc4354_sticky": malformed }), Some(7_000)),
+			(json!({ "sticky": zero, "msc4354_sticky": old }), None),
+			(json!({ "sticky": malformed }), None),
+			(json!({ "sticky": 5, "msc4354_sticky": [5_000] }), None),
+			(json!({}), None),
+		];
 
-			serde_json::from_value::<PduEvent>(event).expect("the event parses either way")
-		};
+		for (keys, remaining) in cases {
+			let event = event_with(&keys);
+			let copy = serde_json::from_value(event.clone()).expect("valid canonical object");
+			let event: PduEvent =
+				serde_json::from_value(event).expect("the event parses either way");
 
-		let valid = event(json!({ "duration_ms": 5_000 })).sticky;
+			assert_eq!(event.sticky_remaining(NOW), remaining, "event with {keys}");
+			assert_eq!(nested_remaining(&copy, NOW), remaining, "copy with {keys}");
+		}
+	}
 
-		assert_eq!(event(json!({ "duration_ms": "soon" })).sticky, None);
-		assert_eq!(event(json!(5)).sticky, None);
-		assert_eq!(event(json!([5_000])).sticky, None);
-		assert_eq!(valid.map(|sticky| sticky.duration_ms), Some(5_000));
+	fn event_with(keys: &serde_json::Value) -> serde_json::Value {
+		let event = json!({
+			"type": "m.room.message",
+			"content": {},
+			"event_id": "$event:example.com",
+			"room_id": "!room:example.com",
+			"sender": "@sender:example.com",
+			"prev_events": [],
+			"auth_events": [],
+			"origin_server_ts": NOW,
+			"depth": 1,
+			"hashes": { "sha256": "thishashcoversallfieldsincasethisisredacted" },
+		});
+
+		with_keys(event, keys)
+	}
+
+	fn with_keys(mut event: serde_json::Value, keys: &serde_json::Value) -> serde_json::Value {
+		if let (Some(event), Some(keys)) = (event.as_object_mut(), keys.as_object()) {
+			let keys = keys
+				.iter()
+				.map(|(key, value)| (key.clone(), value.clone()));
+
+			event.extend(keys);
+		}
+
+		event
 	}
 }

@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 68 | 10 | 10 | 0 | 0 | 88 | 12 | 2 |
-| **All** | 68 | 10 | 10 | 0 | 0 | 88 | 12 | 2 |
+| Server-Server API | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 2 |
+| **All** | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 2 |
 
 ## Endpoints
 
@@ -68,7 +68,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/100 | [PDUs: Definitions](https://spec.matrix.org/v1.20/server-server-api/#definitions) | Works, but some event types with two names, such as `m.call.member` and `org.matrix.msc3401.call.member`, share one level. |
 | ✅&nbsp;● | 90/90 | [PDUs: Authorisation rules](https://spec.matrix.org/v1.20/server-server-api/#authorisation-rules) | Auth events are chosen as specified, but an event that cites an earlier rejected event can still be accepted. |
 | 🟨&nbsp;◐ | 70/90 | [PDUs: Rejection](https://spec.matrix.org/v1.20/server-server-api/#rejection) | Rejected events are not shown or cited. Later events that refer to one can be wrongly refused, or wrongly allowed. |
-| ✅&nbsp;● | 90/100 | [PDUs: Soft failure](https://spec.matrix.org/v1.20/server-server-api/#soft-failure) | Works, including policy server refusals. Soft-failed sticky events are rechecked only under their unstable field name. |
+| ✅&nbsp;● | 90/100 | [PDUs: Soft failure](https://spec.matrix.org/v1.20/server-server-api/#soft-failure) | Works. A soft-failed sticky event dated over 5 minutes ahead is not checked again when the room's state changes. |
 | ✅&nbsp;● | 100/100 | [PDUs: Retrieving event authorisation information](https://spec.matrix.org/v1.20/server-server-api/#retrieving-event-authorisation-information) |  |
 | ✅&nbsp;◐ | 100/100 | [EDUs](https://spec.matrix.org/v1.20/server-server-api/#edus) |  |
 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Room State Resolution](https://spec.matrix.org/v1.20/server-server-api/#room-state-resolution) | Works, but a few event types with two names share one state entry. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
@@ -88,7 +88,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Typing Notifications](https://spec.matrix.org/v1.20/server-server-api/#typing-notifications) |  |
 | 🟨&nbsp;● | 70/90 | [Presence](https://spec.matrix.org/v1.20/server-server-api/#presence) | Only servers sharing a room are told, but an update waits until something else is sent to that server. |
 | ✅&nbsp;◐ | 100/100 | [Receipts](https://spec.matrix.org/v1.20/server-server-api/#receipts) |  |
-| 🟨&nbsp;● | 40/90 | [Sticky Events](https://spec.matrix.org/v1.20/server-server-api/#sticky-events) | Delivery to other servers works, but only under the unstable name `msc4354_sticky`. Events with `sticky` are treated as ordinary. |
+| ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/server-server-api/#sticky-events) | Works. Expiry trusts the sender's clock, longer durations are cut to an hour, and an erased user's queued events still go out. ⚙️ `sending.startup_netburst` |
 | ✅&nbsp;● | 100/100 | [Querying for information](https://spec.matrix.org/v1.20/server-server-api/#querying-for-information) |  |
 | ✅&nbsp;◐ | 100/100 | [OpenID](https://spec.matrix.org/v1.20/server-server-api/#openid) |  |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | [Device Management](https://spec.matrix.org/v1.20/server-server-api/#device-management) | Device changes reach other servers, but a user joining a room does not trigger one. Remote device lists are fetched each time, not cached. ⚙️ `profile.allow_device_name_federation` |
