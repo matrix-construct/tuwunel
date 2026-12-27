@@ -119,7 +119,8 @@ async fn standin(services: &Services) -> Result<Standin> {
 /// Answers for a room by the first word of its ID.
 ///
 /// A `silent` room has no answer. A `space` and a `plain` room both name the
-/// children `behind` and `ahead`, against their order, `readable` and `hidden` are invite-only rooms. Any other is public,
+/// children `behind` and `ahead`, against their order, and two that no server is
+/// given for. `readable` and `hidden` are invite-only rooms. Any other is public,
 /// a room without a server in its ID included.
 async fn answer(
 	State(asked): State<Arc<AtomicUsize>>,
@@ -141,6 +142,8 @@ async fn answer(
 	let children = [
 		("behind", json!({ "via": [server], "order": "b" })),
 		("ahead", json!({ "via": [server], "order": "a" })),
+		("unrouted", json!({ "via": [] })),
+		("cleared", json!({})),
 	];
 
 	let children = children

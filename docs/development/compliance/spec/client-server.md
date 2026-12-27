@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 310 | 55 | 17 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 310 | 55 | 17 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 311 | 54 | 17 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 311 | 54 | 17 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -337,7 +337,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/100 | [Policy Servers: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-18) | Emptying `m.room.policy` turns the policy server off, unless the room also has the older `org.matrix.msc4284.policy` event. |
 | ✅&nbsp;◐ | 90/90 | [Spaces](https://spec.matrix.org/v1.20/client-server-api/#spaces) | Spaces behave like any other room and can be listed in the directory. Invites by email or phone number do not work. |
 | ✅&nbsp;◐ | 100/100 | [Spaces: Managing rooms/spaces included in a space](https://spec.matrix.org/v1.20/client-server-api/#managing-roomsspaces-included-in-a-space) |  |
-| 🟨&nbsp;● | 70/100 | [Spaces: Discovering rooms within spaces](https://spec.matrix.org/v1.20/client-server-api/#discovering-rooms-within-spaces) | Works across servers, but lists rooms level by level instead of depth first, and also follows children of rooms that are not spaces. |
+| ✅&nbsp;● | 90/100 | [Spaces: Discovering rooms within spaces](https://spec.matrix.org/v1.20/client-server-api/#discovering-rooms-within-spaces) | Works, across servers too. Another server's answer that a room is inaccessible is not reused, so it is asked again. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 60/60 | [Event replacements: Validity of replacement events](https://spec.matrix.org/v1.20/client-server-api/#validity-of-replacement-events) | Room, sender and type are checked. Edits of edits, of state events or without `m.new_content` are accepted. Summaries are off by default. ⚙️ `rooms.relations.bundle_edits` |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | Original content is left intact. By default the latest edit is not added. When on, it is added without checking history visibility. ⚙️ `rooms.relations.bundle_edits` |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Redactions of edited events](https://spec.matrix.org/v1.20/client-server-api/#redactions-of-edited-events) |  |
@@ -400,7 +400,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [`m.room.tombstone`](https://spec.matrix.org/v1.20/client-server-api/#mroomtombstone) |  |
 | ✅&nbsp;● | 90/100 | [`m.room.topic`](https://spec.matrix.org/v1.20/client-server-api/#mroomtopic) | Works, with `m.topic` too. A topic cleared only in `topic` stays if `m.topic` still holds text. |
 | ✅&nbsp;● | 100/100 | [`m.rtc.slot`](https://spec.matrix.org/v1.20/client-server-api/#mrtcslot) | Handled as an ordinary state event, and copied to the new room in upgrades. |
-| ✅&nbsp;● | 80/100 | [`m.space.child`](https://spec.matrix.org/v1.20/client-server-api/#mspacechild) | Read by the space listing. Also followed in rooms that are not spaces, where it should have no effect. |
+| ✅&nbsp;● | 90/100 | [`m.space.child`](https://spec.matrix.org/v1.20/client-server-api/#mspacechild) | Works when listing a space. An empty `order` sorts first instead of being ignored, and an empty `via` list hides the child. |
 | ✅&nbsp;◐ | 100/100 | [`m.tag`](https://spec.matrix.org/v1.20/client-server-api/#mtag) |  |
 | ✅&nbsp;● | 90/100 | [`m.typing`](https://spec.matrix.org/v1.20/client-server-api/#mtyping) | Works. When typing time runs out, no waiting `/sync` is woken, so on a quiet server the user can keep showing as typing. |
 

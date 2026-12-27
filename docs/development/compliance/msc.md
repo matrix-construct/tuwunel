@@ -192,7 +192,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2966 | ✅&nbsp;●&nbsp;⚙️ | 90/90 | Usage of OAuth 2.0 Dynamic Client Registration in Matrix | Works. A registration is dropped after about 180 days even with a live session. ⚙️ `authentication.oidc.native_auth` |
 | MSC2965 | ✅ ● | 100/100 | OAuth 2.0 Authorization Server Metadata discovery | Works. The discovery endpoint gives every field clients need. |
 | MSC2964 | ✅&nbsp;◐&nbsp;⚙️ | 90/100 | Usage of OAuth 2.0 authorization code grant and refresh token grant | Failed logins need a click to return; only the last old token's reuse is caught ⚙️ `authentication.oidc.native_auth`, `authentication.access_token_ttl`, `authentication.refresh_token.reuse_grace` |
-| MSC2946 | ✅ ● | 90/100 | Spaces Summary | client and federation hierarchy endpoints implemented |
+| MSC2946 | ✅ ● | 90/100 | Spaces Summary | Works. Rooms another server reports as inaccessible are asked for again. |
 | MSC2918 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Refresh tokens | An unknown refresh token gets 403 M_FORBIDDEN, not 401 M_UNKNOWN_TOKEN ⚙️ `authentication.access_token_ttl`, `authentication.refresh_token.reuse_grace` |
 | MSC2874 | ✅ ● | 100/100 | Single SSSS | SSSS key and default_key account data passthrough; client key choice excluded |
 | MSC2870 | 🟥 ◐ | 0/0 | Protect server ACLs from redaction | No room version keeps these fields; redacting a server ACL is refused instead |

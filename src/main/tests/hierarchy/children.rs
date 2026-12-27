@@ -24,7 +24,7 @@ use super::{
 ///
 /// Its child events are neither sent nor followed: when this server builds the
 /// summary, when it reads the stored one, and when another server sent it. The
-/// same event in a space names a child.
+/// same event in a space names a child, if it gives a server to reach it by.
 #[test]
 fn only_a_space_has_children() -> Result {
 	boot_world("hierarchy-children", async |world| {
@@ -47,17 +47,17 @@ fn only_a_space_has_children() -> Result {
 
 		let ahead = world.standin.room("ahead")?;
 		let behind = world.standin.room("behind")?;
-		let remote = [behind.as_str(), ahead.as_str()];
+		let remote = [ahead.as_str(), behind.as_str()];
 
 		for request in ["built", "stored"] {
 			let page = page(&world.reader, &space_id, "").await?;
 
 			assert_eq!(children_of(&page, "plain")?, [""; 0], "{request}: a room of ours");
 			assert_eq!(children_of(&page, "plain-remote")?, [""; 0], "{request}: a remote room");
-			assert_eq!(children_of(&page, "space-remote")?, remote, "{request}");
+			assert_eq!(children_of(&page, "space-remote")?, remote, "{request}, in their order");
 			assert_eq!(
 				names(&page),
-				["root", "plain", "plain-remote", "space-remote", "behind", "ahead"],
+				["root", "plain", "plain-remote", "space-remote", "ahead", "behind"],
 				"{request}"
 			);
 		}

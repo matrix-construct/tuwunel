@@ -298,6 +298,15 @@ pub fn suggested_children(mut parent: ParentSummary) -> ParentSummary {
 	parent
 }
 
+/// Tests whether a child event links a room to its space.
+///
+/// One that gives no valid ID, or no server to reach the room by, links none.
+fn links_a_room(child: &Raw<ChildEvent>) -> bool {
+	child
+		.deserialize()
+		.is_ok_and(|child| !child.content.via.is_empty())
+}
+
 fn is_suggested(child: &Raw<ChildEvent>) -> bool {
 	child
 		.deserialize()
