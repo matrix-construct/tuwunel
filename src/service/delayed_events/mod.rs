@@ -127,7 +127,7 @@ pub struct Event {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub finalised: Option<Finalized>,
 
-	/// The MSC4354 sticky duration the event is sent with, bounded to an hour.
+	/// The MSC4354 sticky duration the event is sent with, as requested.
 	///
 	/// Stickiness starts when the event is sent, not when it was scheduled.
 	#[serde(default, skip_serializing_if = "Option::is_none")]

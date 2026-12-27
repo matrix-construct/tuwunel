@@ -37,6 +37,7 @@ use self::{
 	client::{Client, accepted, field, poll_until, register},
 	federation::send,
 	fixture::boot,
+	long::long_duration_is_signed_as_asked,
 	released::{
 		released_name_alone_is_sticky, released_parameter_is_accepted, signed_with_both_names,
 	},
@@ -97,6 +98,12 @@ mod sync;
 
 #[path = "sticky_events/backfilled.rs"]
 mod backfilled;
+
+#[path = "fixture/latest.rs"]
+mod latest;
+
+#[path = "sticky_events/long.rs"]
+mod long;
 
 #[path = "sticky_events/released.rs"]
 mod released;
@@ -231,6 +238,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	forbidden_server_leaves_the_section(services, &alice, &bob, &room).await?;
 	released_name_alone_is_sticky(services, base, &alice, &room).await?;
 	released_parameter_is_accepted(services, &alice, &room).await?;
+	long_duration_is_signed_as_asked(services, &alice, &room).await?;
 	older_history_reaches_the_section(services, base, &alice, &alice_id).await?;
 
 	let withheld = Withheld {

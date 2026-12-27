@@ -74,7 +74,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4380 | ✅ ● | 100/100 | Invite blocking | Blocked invites are refused, and hidden from sync |
 | MSC4376 | ✅ ● | 100/100 | Remove /v1/send_join and /v1/send_leave | v1 send_join and v1 send_leave routes are not registered |
 | MSC4356 | ✅ ● | 100/100 | Recently used emoji | global account-data passthrough (2026-06-22 ruling); m.recent_emoji round-trips |
-| MSC4354 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Sticky Events | Over 1h is sent as 1h. Events dated over 5 min ahead are not offered as sticky ⚙️ `sending.startup_netburst` |
+| MSC4354 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Sticky Events | Sticky events from a server whose clock is over 5 minutes fast can be missed ⚙️ `sending.startup_netburst` |
 | MSC4341 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Support for RFC 8628 Device Authorization Grant | Device sign-in works; polling faster than the stated interval is not refused ⚙️ `authentication.access_token_ttl`, `authentication.refresh_token.reuse_grace` |
 | MSC4335 | 🟥 ● | 0/0 | M_USER_LIMIT_EXCEEDED error code | M_USER_LIMIT_EXCEEDED error code not used |
 | MSC4326 | ✅ ● | 100/100 | Device masquerading for appservices | Works. A bridge can act as any device one of its users already has. |

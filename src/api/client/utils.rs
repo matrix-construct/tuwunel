@@ -2,12 +2,12 @@ use std::{collections::BTreeMap, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
-	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UserId,
+	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, TransactionId, UInt,
+	UserId,
 	api::{
 		Direction,
 		client::{filter::FilterDefinition, uiaa::AuthType},
 	},
-	events::sticky::StickyDurationMs,
 	thirdparty::Medium,
 };
 use serde_json::Value as JsonValue;
@@ -17,11 +17,7 @@ use tuwunel_core::{
 	utils::{string::str_from_bytes, time::millis},
 	warn,
 };
-use tuwunel_matrix::{
-	Event, PduCount, Requester,
-	event::{STICKY_DURATION_MAX, Sticky},
-	pdu::SENDER_DEVICE,
-};
+use tuwunel_matrix::{Event, PduCount, Requester, event::Sticky, pdu::SENDER_DEVICE};
 use tuwunel_service::{Services, appservice::RegistrationInfo, rooms::timeline::PdusIterItem};
 
 use crate::{Ruma, message::is_ignored_pdu, router::uiaa_stages};
@@ -184,18 +180,15 @@ pub(crate) fn txnid_unsigned(
 	])
 }
 
-/// The MSC4354 sticky object a send asks for, its duration bounded to an
-/// hour.
+/// Returns the MSC4354 sticky object with the requested duration.
 ///
-/// The duration must be strictly positive, so zero is refused. The bound keeps
-/// every client treating the event as sticky.
-pub(crate) fn requested_sticky(duration: Option<StickyDurationMs>) -> Result<Option<Sticky>> {
+/// Zero is refused. The signed event keeps the full duration; the hour an event
+/// may stay sticky bounds its expiry alone.
+pub(crate) fn requested_sticky(duration: Option<UInt>) -> Result<Option<Sticky>> {
 	duration
-		.map(|duration| match u64::from(duration.get()) {
+		.map(|duration| match u64::from(duration) {
 			| 0 => Err!(Request(InvalidParam("sticky_duration_ms must be a positive integer."))),
-			| duration_ms => Ok(Sticky {
-				duration_ms: duration_ms.min(STICKY_DURATION_MAX),
-			}),
+			| duration_ms => Ok(Sticky { duration_ms }),
 		})
 		.transpose()
 }
@@ -392,18 +385,18 @@ pub(crate) fn bundled<'a>(
 #[cfg(test)]
 mod tests {
 	use http::StatusCode;
-	use ruma::{api::error::ErrorKind, events::sticky::StickyDurationMs};
+	use ruma::{UInt, api::error::ErrorKind, uint};
 
 	use super::requested_sticky;
 
 	#[test]
-	fn requested_duration_is_bounded_to_an_hour() {
-		assert_eq!(requested(60_000), Some(60_000));
-		assert_eq!(requested(7_200_000), Some(3_600_000));
+	fn requested_duration_is_kept() {
+		assert_eq!(requested(uint!(60_000)), Some(60_000));
+		assert_eq!(requested(uint!(7_200_000)), Some(7_200_000));
 	}
 
-	fn requested(duration_ms: u32) -> Option<u64> {
-		requested_sticky(Some(StickyDurationMs::new_clamped(duration_ms)))
+	fn requested(duration: UInt) -> Option<u64> {
+		requested_sticky(Some(duration))
 			.expect("a positive duration is accepted")
 			.map(|sticky| sticky.duration_ms)
 	}
@@ -415,8 +408,7 @@ mod tests {
 
 	#[test]
 	fn zero_duration_is_refused() {
-		let zero = StickyDurationMs::new_clamped(0_u32);
-		let error = requested_sticky(Some(zero)).expect_err("a zero duration is refused");
+		let error = requested_sticky(Some(uint!(0))).expect_err("a zero duration is refused");
 
 		assert_eq!(error.kind(), ErrorKind::InvalidParam);
 		assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);

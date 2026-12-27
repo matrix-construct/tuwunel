@@ -5,8 +5,8 @@ use super::Event;
 
 /// The longest an event stays sticky, in milliseconds (MSC4354).
 ///
-/// A longer duration is clamped to it, both where a client requests one and
-/// where an event's expiry is computed.
+/// It bounds the expiry alone. An event carries the duration its sender asked
+/// for, even a longer one.
 pub const STICKY_DURATION_MAX: u64 = 3_600_000;
 
 /// Name of an event's top-level `sticky` object, as Matrix 1.20 released it.

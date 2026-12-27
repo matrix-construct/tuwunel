@@ -237,7 +237,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐ | 70/90 | [Filtering: Lazy-loading room members](https://spec.matrix.org/v1.20/client-server-api/#lazy-loading-room-members) | Works in `/sync`, `/messages` and `/context`. Encrypted rooms get every member; in others, `/sync` gaps can miss member changes. |
 | ✅&nbsp;◐ | 100/100 | [Events](https://spec.matrix.org/v1.20/client-server-api/#events) |  |
 | ✅&nbsp;◐ | 100/100 | [Events: Types of room events](https://spec.matrix.org/v1.20/client-server-api/#types-of-room-events) |  |
-| ✅&nbsp;◐ | 80/100 | [Events: Room event format](https://spec.matrix.org/v1.20/client-server-api/#room-event-format) | Works, but `membership` is left out of relations, threads and search, and `redacted_because` keeps fields meant for servers. |
+| ✅&nbsp;◐ | 90/100 | [Events: Room event format](https://spec.matrix.org/v1.20/client-server-api/#room-event-format) | `prev_content` is sent without checking that the user may see the earlier event. `redacted_because` keeps federation fields. |
 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Events: Stripped state](https://spec.matrix.org/v1.20/client-server-api/#stripped-state) | Works for invites and knocks. By default an invite from another server, below room version 12, may lack the required `m.room.create`. ⚙️ `federation.enforce_stripped_state_pdu_validation` |
 | ✅&nbsp;● | 100/100 | [Events: Size limits](https://spec.matrix.org/v1.20/client-server-api/#size-limits) |  |
 | ✅&nbsp;◐ | 90/90 | [Events: Syncing](https://spec.matrix.org/v1.20/client-server-api/#syncing) | Works with long polling, gaps and paging tokens. `state` can repeat the last state event already sent. |
@@ -353,8 +353,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Delayed Events](https://spec.matrix.org/v1.20/client-server-api/#delayed-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Delayed Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-38) |  |
 | ✅&nbsp;● | 80/80 | [Delayed Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-32) | Works, and outcomes are kept for about a week. Due events are sent without a rate limit, and kept ones have no limit per user. |
-| ✅&nbsp;◐ | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/client-server-api/#sticky-events) | Works. Expiry counts from the sender's clock, not the time received. A requested duration over an hour is stored as an hour. |
-| ✅&nbsp;◐ | 90/100 | [Sticky Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-39) | Works. A duration over an hour is stored as an hour, and expiry counts from the sender's clock, not the time received. |
+| ✅&nbsp;● | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/client-server-api/#sticky-events) | Works, but an event dated over 5 minutes ahead of this server's clock is not reliably delivered. |
+| ✅&nbsp;◐ | 90/100 | [Sticky Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-39) | Works. An event dated ahead stays sticky up to 5 minutes too long; dated further ahead, it misses the `sticky` section of `/sync`. |
 | ✅&nbsp;◐ | 90/100 | [Sticky Events: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-33) | Works. Expiry counts from the sender's clock, not the time received. An event dated over 5 minutes ahead is not delivered as sticky. |
 | ✅&nbsp;◐ | 90/100 | [Sticky Events: Protocol definitions](https://spec.matrix.org/v1.20/client-server-api/#protocol-definitions-2) | Works in `/sync`. An event dated over 5 minutes ahead of this server's clock is left out of the `sticky` section. |
 | ✅&nbsp;◐ | 100/100 | [Real-Time Communication (MatrixRTC): Core framework](https://spec.matrix.org/v1.20/client-server-api/#core-framework) |  |

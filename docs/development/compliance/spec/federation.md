@@ -88,7 +88,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Typing Notifications](https://spec.matrix.org/v1.20/server-server-api/#typing-notifications) |  |
 | 🟨&nbsp;● | 70/90 | [Presence](https://spec.matrix.org/v1.20/server-server-api/#presence) | Only servers sharing a room are told, but an update waits until something else is sent to that server. |
 | ✅&nbsp;◐ | 100/100 | [Receipts](https://spec.matrix.org/v1.20/server-server-api/#receipts) |  |
-| ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/server-server-api/#sticky-events) | Works. Expiry trusts the sender's clock, longer durations are cut to an hour, and an erased user's queued events still go out. ⚙️ `sending.startup_netburst` |
+| ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Sticky Events](https://spec.matrix.org/v1.20/server-server-api/#sticky-events) | Works. An event dated over 5 minutes ahead is not handled as sticky. A server back from an outage still gets an erased user's events. ⚙️ `sending.startup_netburst` |
 | ✅&nbsp;● | 100/100 | [Querying for information](https://spec.matrix.org/v1.20/server-server-api/#querying-for-information) |  |
 | ✅&nbsp;◐ | 100/100 | [OpenID](https://spec.matrix.org/v1.20/server-server-api/#openid) |  |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | [Device Management](https://spec.matrix.org/v1.20/server-server-api/#device-management) | Device changes reach other servers, but a user joining a room does not trigger one. Remote device lists are fetched each time, not cached. ⚙️ `profile.allow_device_name_federation` |

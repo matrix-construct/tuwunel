@@ -23,12 +23,12 @@ use super::{
 
 const IVY: &str = "sticky-events-ivy-token-0000000000";
 const JUDE: &str = "sticky-events-jude-token-000000000";
-const RELEASED_KEY: &str = "sticky";
-const REMAINING: &str = "sticky_duration_remaining_ms";
-const PARAMETER: &str = "sticky_duration_ms";
+pub(super) const RELEASED_KEY: &str = "sticky";
+pub(super) const REMAINING: &str = "sticky_duration_remaining_ms";
+pub(super) const PARAMETER: &str = "sticky_duration_ms";
 
 // Any member may send one, and the server asks nothing of its content.
-const EVENT_TYPE: &str = "org.example.event";
+pub(super) const EVENT_TYPE: &str = "org.example.event";
 
 /// The released parameter makes an event sticky, wherever a client may send it.
 ///

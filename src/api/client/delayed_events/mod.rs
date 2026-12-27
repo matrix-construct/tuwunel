@@ -18,10 +18,10 @@ use std::time::Duration;
 use axum::extract::MatchedPath;
 use futures::future::OptionFuture;
 use ruma::{
-	DeviceId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId, UserId,
+	DeviceId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId, UInt, UserId,
 	events::{
 		AnyMessageLikeEventContent, AnyStateEventContent, MessageLikeEventType, StateEventType,
-		TimelineEventType, sticky::StickyDurationMs,
+		TimelineEventType,
 	},
 	serde::Raw,
 };
@@ -63,7 +63,7 @@ struct Schedule<'a> {
 
 	/// The MSC4354 sticky duration the request asks for, checked only once no
 	/// earlier send of the transaction answers it.
-	sticky: Option<StickyDurationMs>,
+	sticky: Option<UInt>,
 
 	/// Selects the stable error codes over the unstable ones.
 	stable: bool,
