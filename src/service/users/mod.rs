@@ -729,7 +729,7 @@ impl Service {
 				err!(Database("expires_at in openid_userid is invalid u64. {e}"))
 			})?);
 
-		if expires_at < utils::millis_since_unix_epoch() {
+		if expires_at <= utils::millis_since_unix_epoch() {
 			debug_warn!("OpenID token is expired, removing");
 			self.db
 				.openidtoken_expiresatuserid
