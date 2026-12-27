@@ -23,6 +23,7 @@ use super::{
 	stub::{self, Stub, serve, server_name},
 };
 
+mod access;
 mod children;
 mod paging;
 
@@ -193,6 +194,8 @@ fn space(name: &str) -> Value {
 }
 
 fn public(name: &str) -> Value { room(name, "public_chat") }
+
+fn private(name: &str) -> Value { room(name, "private_chat") }
 
 fn room(name: &str, preset: &str) -> Value { json!({ "name": name, "preset": preset }) }
 

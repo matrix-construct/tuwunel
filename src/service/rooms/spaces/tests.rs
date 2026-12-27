@@ -1,3 +1,5 @@
+mod access;
+
 use std::{
 	iter::once,
 	str::FromStr,
@@ -14,10 +16,10 @@ use ruma::{
 		StateEventType, room::member::MembershipState, space::child::HierarchySpaceChildEvent,
 	},
 	owned_room_id, owned_server_name,
-	room::{JoinRuleSummary, RestrictedSummary, RoomSummary},
+	room::{JoinRuleSummary, RoomSummary},
 	room_id,
 	serde::Raw,
-	server_name, user_id,
+	user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json};
 use tokio::{sync::Notify, task_local};
@@ -568,129 +570,6 @@ fn child_event(
 	});
 
 	from_value(event).map_err(Into::into)
-}
-
-#[tokio::test]
-async fn child_access_respects_join_rule_and_membership() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let room = room_id!("!child:localhost");
-	let allowed_room = room_id!("!allowed:localhost");
-	let user = user_id!("@member:localhost");
-	let sender = Identifier::UserId(user);
-	let empty_restriction = RestrictedSummary { allowed_room_ids: Vec::new() };
-	let allowed_restriction = RestrictedSummary {
-		allowed_room_ids: vec![allowed_room.to_owned()],
-	};
-
-	assert!(
-		services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Public, &sender)
-			.await
-	);
-
-	assert!(
-		services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Knock, &sender)
-			.await
-	);
-
-	assert!(
-		services
-			.spaces
-			.is_accessible_child(
-				room,
-				&JoinRuleSummary::KnockRestricted(allowed_restriction.clone()),
-				&sender,
-			)
-			.await
-	);
-
-	assert!(
-		!services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Invite, &sender)
-			.await
-	);
-
-	assert!(
-		!services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Restricted(empty_restriction), &sender,)
-			.await
-	);
-
-	assert!(
-		!services
-			.spaces
-			.is_accessible_child(
-				room,
-				&JoinRuleSummary::Restricted(allowed_restriction.clone()),
-				&sender,
-			)
-			.await
-	);
-
-	transition(services, room, user, MembershipState::Invite).await?;
-	assert!(
-		services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Invite, &sender)
-			.await
-	);
-
-	transition(services, room, user, MembershipState::Leave).await?;
-	transition(services, allowed_room, user, MembershipState::Join).await?;
-	assert!(
-		services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Restricted(allowed_restriction), &sender,)
-			.await
-	);
-
-	Ok(())
-}
-
-#[tokio::test]
-async fn child_access_applies_server_acl_to_fresh_and_cached_summary() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let room = room_id!("!acl:localhost");
-	let user = user_id!("@member:localhost");
-	let server = server_name!("blocked.example");
-	let sender = Identifier::ServerName(server);
-	let summary = parent_summary(room.as_str());
-
-	seed_local_summary(services, room, user).await?;
-	transition(services, room, user, MembershipState::Join).await?;
-
-	assert!(
-		!services
-			.spaces
-			.is_accessible_child(room, &JoinRuleSummary::Public, &sender)
-			.await
-	);
-
-	services
-		.spaces
-		.cache_put(room, Some(&summary), Provenance::Local);
-
-	let cached = services
-		.spaces
-		.get_summary_and_children_local(room, &sender)
-		.await?;
-
-	assert!(matches!(cached, Accessibility::Inaccessible));
-
-	Ok(())
 }
 
 fn seed_legacy_cache(

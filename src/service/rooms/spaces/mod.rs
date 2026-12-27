@@ -177,8 +177,11 @@ fn get_space_child_events<'a>(
 
 /// Checks whether the sender can access the child room.
 ///
-/// A restricted room whose rule names no room admits nobody uninvited, so it is
-/// hidden as an invite-only room is.
+/// Anyone may see a room they can join or knock on, or whose history is world
+/// readable. Any other room shows to its joined and invited users and to their
+/// servers. A restricted room also shows to members of a room its rule names; a
+/// rule that names none admits nobody uninvited, so it hides the room as an
+/// invite-only one is hidden. A server the room's ACL denies sees nothing.
 #[implement(Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -187,6 +190,7 @@ fn get_space_child_events<'a>(
 	fields(
 		%current_room,
 		?join_rule,
+		world_readable,
 		?sender,
 	),
 )]
@@ -194,6 +198,7 @@ async fn is_accessible_child(
 	&self,
 	current_room: &RoomId,
 	join_rule: &JoinRuleSummary,
+	world_readable: bool,
 	sender: &Identifier<'_>,
 ) -> bool {
 	if let Identifier::ServerName(server_name) = sender {
@@ -209,27 +214,42 @@ async fn is_accessible_child(
 		}
 	}
 
-	if let Identifier::UserId(user_id) = sender {
-		let is_joined = self
-			.services
-			.state_cache
-			.is_joined(user_id, current_room);
+	let open = matches!(
+		join_rule,
+		JoinRuleSummary::Public | JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)
+	);
 
-		let is_invited = self
-			.services
-			.state_cache
-			.is_invited(user_id, current_room);
+	if open || world_readable {
+		return true;
+	}
 
-		if is_joined.or(is_invited).await {
-			return true;
-		}
+	let joined_or_invited = match sender {
+		| Identifier::ServerName(server_name) =>
+			self.services
+				.state_cache
+				.server_joined_or_invited(server_name, current_room)
+				.await,
+
+		| Identifier::UserId(user_id) => {
+			let is_joined = self
+				.services
+				.state_cache
+				.is_joined(user_id, current_room);
+
+			let is_invited = self
+				.services
+				.state_cache
+				.is_invited(user_id, current_room);
+
+			is_joined.or(is_invited).await
+		},
+	};
+
+	if joined_or_invited {
+		return true;
 	}
 
 	match join_rule {
-		| JoinRuleSummary::Public
-		| JoinRuleSummary::Knock
-		| JoinRuleSummary::KnockRestricted(_) => true,
-
 		| JoinRuleSummary::Restricted(RestrictedSummary { allowed_room_ids }) =>
 			allowed_room_ids
 				.iter()

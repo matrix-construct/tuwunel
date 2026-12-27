@@ -1,4 +1,7 @@
-use futures::{FutureExt, StreamExt, TryFutureExt, future::join5};
+use futures::{
+	FutureExt, StreamExt, TryFutureExt,
+	future::{join, join4, join5},
+};
 use ruma::{
 	RoomId, api::federation::space::SpaceHierarchyParentSummary as ParentSummary,
 	events::space::child::HierarchySpaceChildEvent, room::RoomSummary, serde::Raw,
@@ -48,7 +51,12 @@ pub(super) async fn get_summary_and_children_local(
 		{
 			debug!(?current_room, ?expires, "cache hit");
 			let accessible = self
-				.is_accessible_child(current_room, &cached.summary.join_rule, sender)
+				.is_accessible_child(
+					current_room,
+					&cached.summary.join_rule,
+					cached.summary.world_readable,
+					sender,
+				)
 				.await;
 
 			#[cfg(test)]
@@ -142,11 +150,17 @@ pub(super) async fn get_room_summary(
 	let join_rule = self
 		.services
 		.state_accessor
-		.get_join_rules(room_id)
-		.await;
+		.get_join_rules(room_id);
+
+	let world_readable = self
+		.services
+		.state_accessor
+		.is_world_readable(room_id);
+
+	let (join_rule, world_readable) = join(join_rule, world_readable).await;
 
 	let is_accessible_child = self
-		.is_accessible_child(room_id, &join_rule.clone().into(), sender)
+		.is_accessible_child(room_id, &join_rule.clone().into(), world_readable, sender)
 		.await;
 
 	if !is_accessible_child {
@@ -187,12 +201,7 @@ pub(super) async fn get_room_summary(
 	let (canonical_alias, name, topic, avatar_url, room_type) =
 		join5(canonical_alias, name, topic, avatar_url, room_type).await;
 
-	// Two rounds overlay in the layout; one ten-way join holds every read at once.
-	let world_readable = self
-		.services
-		.state_accessor
-		.is_world_readable(room_id);
-
+	// Two rounds overlay in the layout; one nine-way join holds every read at once.
 	let guest_can_join = self
 		.services
 		.state_accessor
@@ -212,8 +221,8 @@ pub(super) async fn get_room_summary(
 		.get_room_encryption(room_id)
 		.ok();
 
-	let (world_readable, guest_can_join, num_joined_members, room_version, encryption) =
-		join5(world_readable, guest_can_join, num_joined_members, room_version, encryption).await;
+	let (guest_can_join, num_joined_members, room_version, encryption) =
+		join4(guest_can_join, num_joined_members, room_version, encryption).await;
 
 	let summary = ParentSummary {
 		children_state,

@@ -95,7 +95,12 @@ pub(super) async fn get_summary_and_children_federation<'a>(
 	}
 
 	let accessible = self
-		.is_accessible_child(current_room, &room.summary.join_rule, sender)
+		.is_accessible_child(
+			current_room,
+			&room.summary.join_rule,
+			room.summary.world_readable,
+			sender,
+		)
 		.await;
 
 	let inaccessible_children: Vec<_> = inaccessible_children
