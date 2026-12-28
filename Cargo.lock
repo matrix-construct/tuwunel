@@ -1992,7 +1992,7 @@ dependencies = [
 [[package]]
 name = "hyper-util"
 version = "0.1.20"
-source = "git+https://github.com/matrix-construct/hyper-util?rev=0510e3a3cba7aedd504b4ee0d69fbf41e76a524f#0510e3a3cba7aedd504b4ee0d69fbf41e76a524f"
+source = "git+https://github.com/matrix-construct/hyper-util?rev=6e26b2573550eb2595a31aaac5b754cf69ecee92#6e26b2573550eb2595a31aaac5b754cf69ecee92"
 dependencies = [
  "base64 0.22.1",
  "bytes",

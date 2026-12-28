@@ -690,9 +690,10 @@ git = "https://github.com/matrix-construct/core_affinity_rs"
 rev = "ff148c2985cbaff3e6e953d45cda4d7696f38d75"
 
 # reverts hyperium#148 conflicting with our delicate federation resolver hooks
+# sends an explicit Host header as the HTTP/2 :authority
 [patch.crates-io.hyper-util]
 git = "https://github.com/matrix-construct/hyper-util"
-rev = "0510e3a3cba7aedd504b4ee0d69fbf41e76a524f"
+rev = "6e26b2573550eb2595a31aaac5b754cf69ecee92"
 
 # allows no-aaaa option in resolv.conf
 # bumps rust edition and toolchain to 1.86.0 and 2024
