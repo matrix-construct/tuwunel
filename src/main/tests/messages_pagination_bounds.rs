@@ -465,18 +465,31 @@ async fn relations_bounds(services: &Services, base: &str) -> Result {
 
 	assert_eq!(chunk(&newest), [third.0.as_str()], "{newest}");
 	assert_eq!(next_batch, before(&third.1), "{newest}");
-	assert_eq!(field(&newest, "prev_batch")?, third.1, "{newest}");
+	assert!(newest.get("prev_batch").is_none(), "the first page: {newest}");
 
 	let query = [("dir", "b"), ("from", next_batch), ("limit", "1")];
 	let older = relations(&client, &room, &parent.0, &query).await?;
 
 	assert_eq!(chunk(&older), [second.0.as_str()], "{older}");
+	assert_eq!(field(&older, "prev_batch")?, second.1, "{older}");
+
+	let query = [("dir", "f"), ("from", first.1.as_str()), ("limit", "1")];
+	let newer = relations(&client, &room, &parent.0, &query).await?;
+
+	assert_eq!(chunk(&newer), [second.0.as_str()], "{newer}");
+	assert_eq!(field(&newer, "prev_batch")?, before(&second.1), "{newer}");
+
+	let query = [("dir", "f"), ("from", third.1.as_str())];
+	let past_newest = relations(&client, &room, &parent.0, &query).await?;
+
+	assert!(chunk(&past_newest).is_empty(), "{past_newest}");
+	assert_eq!(field(&past_newest, "prev_batch")?, third.1, "an empty page: {past_newest}");
 
 	let to_second =
 		relations(&client, &room, &parent.0, &[("dir", "f"), ("to", &second.1)]).await?;
 
 	assert_eq!(chunk(&to_second), [first.0.as_str(), second.0.as_str()], "{to_second}");
-	assert_eq!(field(&to_second, "prev_batch")?, before(&first.1), "{to_second}");
+	assert!(to_second.get("prev_batch").is_none(), "a first page with `to`: {to_second}");
 
 	Ok(())
 }

@@ -248,10 +248,13 @@ async fn paginate_relations_with_filter(
 		.last()
 		.map(|(count, _)| count.token_past(dir).to_string());
 
-	let prev_batch = events
-		.first()
-		.map(|(count, _)| count.token_before(dir))
-		.or(from)
+	// Without a `from`, the page is the first and nothing precedes it.
+	let prev_batch = from
+		.map(|from| {
+			events
+				.first()
+				.map_or(from, |(count, _)| count.token_before(dir))
+		})
 		.as_ref()
 		.map(ToString::to_string);
 
