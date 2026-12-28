@@ -103,7 +103,7 @@ const CAPACITY_MULTIPLIER: usize = 4;
 	)
 )]
 pub(super) fn conflicted_subgraph_dfs(
-	conflicted_set: &Vec<&OwnedEventId>,
+	conflicted_set: &[&OwnedEventId],
 	fetch: impl FetchEvent,
 ) -> impl Stream<Item = Result<OwnedEventId>> + Send {
 	let initial_capacity = conflicted_set
