@@ -11,10 +11,7 @@
 use std::{convert::identity, iter::once};
 
 use futures::{Stream, StreamExt};
-use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedServerName,
-	RoomId, RoomVersionId, UserId,
-};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId};
 use tuwunel_core::{
 	debug, debug_warn, implement,
 	smallvec::SmallVec,
@@ -27,9 +24,7 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_database::{Interfix, Txn};
-use tuwunel_matrix::{
-	Event, PduEvent, event::STICKY_DURATION_MAX, pdu::into_outgoing_federation,
-};
+use tuwunel_matrix::{Event, PduEvent, event::STICKY_DURATION_MAX};
 
 use super::Service;
 use crate::rooms::short::ShortRoomId;
@@ -432,14 +427,11 @@ async fn reevaluate(
 ) {
 	let event_handler = &self.services.event_handler;
 	let candidate: Row<'_> = (shortroomid, event_id, Kind::Candidate.into());
-	let pdu = match self
-		.services
-		.timeline
-		.get_outlier_pdu_json(event_id)
+	let pdu = match event_handler
+		.withheld_pdu(event_id, room_version)
 		.await
 	{
-		| Ok(pdu) => with_origin(into_outgoing_federation(pdu, room_version)),
-		| Err(error) if error.is_not_found() => None,
+		| Ok(pdu) => pdu,
 		| Err(error) => {
 			// Kept for the next change, which may read it.
 			warn!(%room_id, %event_id, %error, "Unreadable withheld sticky event");
@@ -479,21 +471,6 @@ async fn reevaluate(
 			debug_warn!(%room_id, %event_id, %error, "Failed to weigh a withheld sticky event");
 		},
 	}
-}
-
-/// Pairs a stored event with its sender's server, which the pipeline takes as
-/// the origin.
-///
-/// A stored event keeps no record of the transaction that brought it, so its
-/// sender's server stands in; an event without a valid sender pairs with none.
-fn with_origin(pdu: CanonicalJsonObject) -> Option<(CanonicalJsonObject, OwnedServerName)> {
-	let origin = pdu
-		.get("sender")
-		.and_then(CanonicalJsonValue::as_str)
-		.and_then(|sender| <&UserId>::try_from(sender).ok())
-		.map(|sender| sender.server_name().to_owned())?;
-
-	Some((pdu, origin))
 }
 
 fn sorted_rooms<Queued>(queued: Queued) -> Rooms

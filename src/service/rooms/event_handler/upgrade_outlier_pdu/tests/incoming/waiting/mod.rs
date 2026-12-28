@@ -4,9 +4,10 @@
 //! Carol, on his server, may redact his events under the federation rule, which
 //! only the event itself can show. Erin, on another server, may not.
 
+mod released;
 mod weighed;
 
-use ruma::{EventId, RoomId, RoomVersionId, UserId, event_id, room_id};
+use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id};
 use serde_json::from_value;
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_matrix::{PduEvent, room_version::rules as room_version_rules};
@@ -157,6 +158,20 @@ async fn early(services: &Services, room: &RoomId, redactor: &UserId) -> Result<
 	timeline_room(services, room, [create, creator_join, public, joined]).await?;
 
 	Ok(Early { target, redaction })
+}
+
+/// Signs Carol's redaction of `first`, an event of hers, beside it on the same
+/// branch.
+fn redaction_of(
+	services: &Services,
+	room: &RoomId,
+	(first_id, first): &SignedEvent,
+) -> Result<SignedEvent> {
+	let (sign, _) = signed_opening(services, room)?;
+	let auth: [OwnedEventId; 2] = from_value(first["auth_events"].clone())?;
+	let prev: OwnedEventId = from_value(first["prev_events"][0].clone())?;
+
+	sign(redaction(room, carol(), first_id, &prev, &auth.each_ref(), (5, 7)))
 }
 
 /// Whether the redaction is waiting for its target.

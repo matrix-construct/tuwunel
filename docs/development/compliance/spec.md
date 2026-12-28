@@ -25,11 +25,11 @@ These rules keep the scores comparable:
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
 | Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
-| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 29 | 22 |
+| Room versions | 87 | 18 | 19 | 9 | 0 | 133 | 29 | 32 |
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 527 | 86 | 61 | 193 | 0 | 867 | 100 | 26 |
+| **All** | 537 | 76 | 61 | 193 | 0 | 867 | 100 | 36 |
 
 ## Pages
 
@@ -37,7 +37,7 @@ These rules keep the scores comparable:
 - [Server-Server API](spec/federation.md): 88 rows
 - [Application Service, Push and Identity APIs](spec/services.md): 70 rows
 - [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 147 rows that are not `yes`, from every part
+- [Gaps](spec/gaps.md): the 137 rows that are not `yes`, from every part
 
 ## Common Sections
 

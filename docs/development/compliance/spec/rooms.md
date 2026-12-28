@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 29 | 22 |
-| **All** | 77 | 28 | 19 | 9 | 0 | 133 | 29 | 22 |
+| Room versions | 87 | 18 | 19 | 9 | 0 | 133 | 29 | 32 |
+| **All** | 87 | 18 | 19 | 9 | 0 | 133 | 29 | 32 |
 
 ## Sections
 
@@ -34,7 +34,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟥&nbsp;● | 0/0 | [Version 2: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v2/#authorisation-rules) | Optional: room version 2 is not supported, so its authorisation rules are never applied. |
 | 🟥&nbsp;● | 0/0 | [Version 2: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v2/#canonical-json) | Optional: room version 2 is not supported, so this rule never applies. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Version 3: Server implementation components](https://spec.matrix.org/v1.20/rooms/v3/#server-implementation-components) | Version 3 rooms work, but events with decimal numbers are refused. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
-| 🟨&nbsp;◐ | 60/90 | [Version 3: Handling redactions](https://spec.matrix.org/v1.20/rooms/v3/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 3: Handling redactions](https://spec.matrix.org/v1.20/rooms/v3/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 3: Event IDs](https://spec.matrix.org/v1.20/rooms/v3/#event-ids) |  |
 | ✅&nbsp;● | 90/100 | [Version 3: Event format](https://spec.matrix.org/v1.20/rooms/v3/#event-format) | Works. Events with a `depth` above 9007199254740991 are refused, though this version allows more. |
 | 🟨&nbsp;● | 70/70 | [Version 3: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v3/#deprecated-event-content-schemas) | Levels written as strings work. An event with decimal levels is dropped, so none of its power levels apply. |
@@ -45,7 +45,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Version 4: Server implementation components](https://spec.matrix.org/v1.20/rooms/v4/#server-implementation-components) | Version 4 rooms work, but events with decimal numbers are refused. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
 | ✅&nbsp;◐ | 100/100 | [Version 4: Event IDs](https://spec.matrix.org/v1.20/rooms/v4/#event-ids) |  |
 | ✅&nbsp;◐&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 4: Redactions](https://spec.matrix.org/v1.20/rooms/v4/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
-| 🟨&nbsp;◐ | 60/90 | [Version 4: Handling redactions](https://spec.matrix.org/v1.20/rooms/v4/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 4: Handling redactions](https://spec.matrix.org/v1.20/rooms/v4/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;● | 90/100 | [Version 4: Event format](https://spec.matrix.org/v1.20/rooms/v4/#event-format) | Works. Events with a `depth` above 9007199254740991 are refused, though this version allows more. |
 | 🟨&nbsp;● | 70/70 | [Version 4: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v4/#deprecated-event-content-schemas) | Levels written as strings work. An event with decimal levels is dropped, so none of its power levels apply. |
 | ✅&nbsp;◐ | 90/90 | [Version 4: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v4/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
@@ -54,7 +54,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐&nbsp;⚙️ | 60/80 | [Version 5: Server implementation components](https://spec.matrix.org/v1.20/rooms/v5/#server-implementation-components) | Version 5 works but refuses decimal numbers and ignores key expiry. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
 | 🟨&nbsp;● | 50/50 | [Version 5: Signing key validity period](https://spec.matrix.org/v1.20/rooms/v5/#signing-key-validity-period) | Missing signing keys are fetched as required. Key expiry (`valid_until_ts`, at most 7 days ahead) is not checked when verifying events. |
 | ✅&nbsp;●&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 5: Redactions](https://spec.matrix.org/v1.20/rooms/v5/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
-| 🟨&nbsp;◐ | 60/90 | [Version 5: Handling redactions](https://spec.matrix.org/v1.20/rooms/v5/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 5: Handling redactions](https://spec.matrix.org/v1.20/rooms/v5/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 5: Event IDs](https://spec.matrix.org/v1.20/rooms/v5/#event-ids) |  |
 | ✅&nbsp;◐ | 90/100 | [Version 5: Event format](https://spec.matrix.org/v1.20/rooms/v5/#event-format) | Works. Events with a `depth` above 9007199254740991 are refused, though this version allows more. |
 | 🟨&nbsp;● | 70/70 | [Version 5: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v5/#deprecated-event-content-schemas) | Levels written as strings work. An event with decimal levels is dropped, so none of its power levels apply. |
@@ -66,7 +66,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Version 6: Event format](https://spec.matrix.org/v1.20/rooms/v6/#event-format) |  |
 | ✅&nbsp;◐ | 90/90 | [Version 6: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v6/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
 | ✅&nbsp;● | 100/100 | [Version 6: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v6/#canonical-json) |  |
-| 🟨&nbsp;◐ | 60/90 | [Version 6: Handling redactions](https://spec.matrix.org/v1.20/rooms/v6/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 6: Handling redactions](https://spec.matrix.org/v1.20/rooms/v6/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 6: Event IDs](https://spec.matrix.org/v1.20/rooms/v6/#event-ids) |  |
 | ✅&nbsp;● | 90/100 | [Version 6: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v6/#deprecated-event-content-schemas) | Works. A level with two plus signs, such as `++100`, is read as 100 instead of being refused. |
 | ✅&nbsp;◐&nbsp;⚙️&nbsp;🤝 | 80/90 | [Version 6: State resolution](https://spec.matrix.org/v1.20/rooms/v6/#state-resolution) | Works, but after a fork our state can differ from Synapse's. Power events are the ones Synapse counts, or a room's state could split. ⚙️ `compatibility.hydra_backports` |
@@ -74,7 +74,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Version 7: Server implementation components](https://spec.matrix.org/v1.20/rooms/v7/#server-implementation-components) | Version 7 rooms and knocking work. This section covers only the new authorisation rules, not what is kept from version 6. |
 | ✅&nbsp;◐ | 90/90 | [Version 7: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v7/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
 | ✅&nbsp;●&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 7: Redactions](https://spec.matrix.org/v1.20/rooms/v7/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
-| 🟨&nbsp;◐ | 60/90 | [Version 7: Handling redactions](https://spec.matrix.org/v1.20/rooms/v7/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 7: Handling redactions](https://spec.matrix.org/v1.20/rooms/v7/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 7: Event IDs](https://spec.matrix.org/v1.20/rooms/v7/#event-ids) |  |
 | ✅&nbsp;◐ | 100/100 | [Version 7: Event format](https://spec.matrix.org/v1.20/rooms/v7/#event-format) |  |
 | ✅&nbsp;● | 90/100 | [Version 7: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v7/#deprecated-event-content-schemas) | Works. A level with two plus signs, such as `++100`, is read as 100 instead of being refused. |
@@ -84,7 +84,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;●&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 8: Redactions](https://spec.matrix.org/v1.20/rooms/v8/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Version 8: Server implementation components](https://spec.matrix.org/v1.20/rooms/v8/#server-implementation-components) | Version 8 rooms work, but signing key expiry is not checked. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
 | ✅&nbsp;● | 90/90 | [Version 8: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v8/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
-| 🟨&nbsp;◐ | 60/90 | [Version 8: Handling redactions](https://spec.matrix.org/v1.20/rooms/v8/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 8: Handling redactions](https://spec.matrix.org/v1.20/rooms/v8/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 8: Event IDs](https://spec.matrix.org/v1.20/rooms/v8/#event-ids) |  |
 | ✅&nbsp;◐ | 100/100 | [Version 8: Event format](https://spec.matrix.org/v1.20/rooms/v8/#event-format) |  |
 | ✅&nbsp;● | 90/100 | [Version 8: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v8/#deprecated-event-content-schemas) | Works. A level with two plus signs, such as `++100`, is read as 100 instead of being refused. |
@@ -93,7 +93,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;● | 50/50 | [Version 8: Signing key validity period](https://spec.matrix.org/v1.20/rooms/v8/#signing-key-validity-period) | Missing signing keys are fetched as required. Key expiry (`valid_until_ts`, at most 7 days ahead) is not checked when verifying events. |
 | ✅&nbsp;●&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 9: Redactions](https://spec.matrix.org/v1.20/rooms/v9/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Version 9: Server implementation components](https://spec.matrix.org/v1.20/rooms/v9/#server-implementation-components) | Version 9 rooms work, but signing key expiry is not checked. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
-| 🟨&nbsp;◐ | 60/90 | [Version 9: Handling redactions](https://spec.matrix.org/v1.20/rooms/v9/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 9: Handling redactions](https://spec.matrix.org/v1.20/rooms/v9/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;◐ | 100/100 | [Version 9: Event IDs](https://spec.matrix.org/v1.20/rooms/v9/#event-ids) |  |
 | ✅&nbsp;◐ | 100/100 | [Version 9: Event format](https://spec.matrix.org/v1.20/rooms/v9/#event-format) |  |
 | ✅&nbsp;● | 90/100 | [Version 9: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v9/#deprecated-event-content-schemas) | Works. A level with two plus signs, such as `++100`, is read as 100 instead of being refused. |
@@ -106,7 +106,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Version 10: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v10/#deprecated-event-content-schemas) |  |
 | ✅&nbsp;◐ | 90/90 | [Version 10: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v10/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
 | ✅&nbsp;●&nbsp;⚙️&nbsp;🤝 | 90/100 | [Version 10: Redactions](https://spec.matrix.org/v1.20/rooms/v10/#redactions) | `m.room.create` is never stripped, or Synapse servers could not join through this one. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
-| 🟨&nbsp;◐ | 60/90 | [Version 10: Handling redactions](https://spec.matrix.org/v1.20/rooms/v10/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 10: Handling redactions](https://spec.matrix.org/v1.20/rooms/v10/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is kept whole, or Synapse servers could not join through this one. |
 | ✅&nbsp;● | 100/100 | [Version 10: Event IDs](https://spec.matrix.org/v1.20/rooms/v10/#event-ids) |  |
 | ✅&nbsp;● | 100/100 | [Version 10: Event format](https://spec.matrix.org/v1.20/rooms/v10/#event-format-1) |  |
 | ✅&nbsp;◐&nbsp;⚙️&nbsp;🤝 | 80/90 | [Version 10: State resolution](https://spec.matrix.org/v1.20/rooms/v10/#state-resolution) | Works, but after a fork our state can differ from Synapse's. Power events are the ones Synapse counts, or a room's state could split. ⚙️ `compatibility.hydra_backports` |
@@ -118,7 +118,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Version 11: Remove the `creator` property of `m.room.create` events](https://spec.matrix.org/v1.20/rooms/v11/#remove-the-creator-property-of-mroomcreate-events) |  |
 | ✅&nbsp;●&nbsp;🤝 | 90/100 | [Version 11: Moving the `redacts` property of `m.room.redaction` events to a `content` property](https://spec.matrix.org/v1.20/rooms/v11/#moving-the-redacts-property-of-mroomredaction-events-to-a-content-property) | Redactions made here also carry `redacts` at the top level, or servers running Dendrite would not apply them. |
 | ✅&nbsp;◐ | 90/90 | [Version 11: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v11/#authorisation-rules) | The rules are applied, but an event that cites an earlier rejected event can still be accepted. |
-| 🟨&nbsp;◐ | 60/90 | [Version 11: Handling redactions](https://spec.matrix.org/v1.20/rooms/v11/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 11: Handling redactions](https://spec.matrix.org/v1.20/rooms/v11/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is never redacted, or Element Web could take a space for a room. |
 | ✅&nbsp;◐ | 100/100 | [Version 11: Event IDs](https://spec.matrix.org/v1.20/rooms/v11/#event-ids) |  |
 | ✅&nbsp;◐&nbsp;⚙️&nbsp;🤝 | 80/90 | [Version 11: State resolution](https://spec.matrix.org/v1.20/rooms/v11/#state-resolution) | Works, but after a fork our state can differ from Synapse's. Power events are the ones Synapse counts, or a room's state could split. ⚙️ `compatibility.hydra_backports` |
 | ✅&nbsp;● | 100/100 | [Version 11: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v11/#canonical-json) |  |
@@ -131,7 +131,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Version 12: Algorithm](https://spec.matrix.org/v1.20/rooms/v12/#algorithm) |  |
 | 🟨&nbsp;◐ | 70/70 | [Version 12: Rejected events](https://spec.matrix.org/v1.20/rooms/v12/#rejected-events) | Rejected events take part in settling state conflicts as specified, but one can still authorise others. |
 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Version 12: Redactions](https://spec.matrix.org/v1.20/rooms/v12/#redactions) | Works, but `m.room.create` is never stripped, nor a message withheld from clients. Originals are kept for 60 days by default. ⚙️ `rooms.redaction.save_unredacted_events` |
-| 🟨&nbsp;● | 60/90 | [Version 12: Handling redactions](https://spec.matrix.org/v1.20/rooms/v12/#handling-redactions) | Redactions are applied, except to state from before this server joined. One that arrives before its target can be lost. |
+| ✅&nbsp;◐&nbsp;🤝 | 90/90 | [Version 12: Handling redactions](https://spec.matrix.org/v1.20/rooms/v12/#handling-redactions) | A moderator's redaction can show before its target. `m.room.create` is never redacted, or Element Web could take a space for a room. |
 | ✅&nbsp;● | 100/100 | [Version 12: Event IDs](https://spec.matrix.org/v1.20/rooms/v12/#event-ids) |  |
 | ✅&nbsp;● | 100/100 | [Version 12: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v12/#canonical-json) |  |
 | 🟨&nbsp;● | 50/50 | [Version 12: Signing key validity period](https://spec.matrix.org/v1.20/rooms/v12/#signing-key-validity-period) | Missing signing keys are fetched as required. Key expiry (`valid_until_ts`, at most 7 days ahead) is not checked when verifying events. |

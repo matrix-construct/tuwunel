@@ -549,6 +549,10 @@ where
 	// Before any await, so a cancelled append still drops the stale summary and signals.
 	self.signal_state_change(pdu, replaced);
 
+	if let Some(arrival) = arrival {
+		self.release_pending(room_id, arrival);
+	}
+
 	// Before the count retires and wakes the obligations runner, so it reads no stale
 	// appservice answer.
 	if let Some(member) = member {

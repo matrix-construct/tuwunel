@@ -279,7 +279,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC1708 | ✅ ● | 90/100 | .well-known support for server name resolution | Follows delegation; results are kept 18 to 36 hours whatever the site asks |
 | MSC1693 | ✅ ● | 100/100 | Specify how to handle rejected events in new state res | rejected event handling in iterative auth check matches MSC1442 amendment |
 | MSC1692 | ✅ ● | 95/100 | Terms of service at registration | m.login.terms stage built from registration_terms config; UIA completes it |
-| MSC1659 | ✅ ● | 80/90 | Changing Event IDs to be Hashes | Works, but a redaction that arrives before its message can be lost |
+| MSC1659 | ✅&nbsp;●&nbsp;🤝 | 80/100 | Changing Event IDs to be Hashes | Never redacts `m.room.create`, or Synapse servers could not join through it |
 | MSC1501 | ✅ ● | 90/90 | Room version upgrades | upgrade endpoint present; tombstone, predecessor, PL freeze all implemented |
 | MSC1466 | ✅ ● | 100/100 | Soft Remote Logout Proposal | soft_logout=true returned for expired tokens in 401 responses |
 | MSC1442 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | State Resolution: Reloaded | Works, but an event refused earlier can still be used to approve another ⚙️ `compatibility.hydra_backports` |

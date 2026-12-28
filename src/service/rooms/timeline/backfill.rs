@@ -794,9 +794,10 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// receives a negative backfill count, moves to accepted storage, updates its
 /// timestamp and ID indexes, and adds searchable message or topic content, in
 /// one write. One whose room was deleted while it was checked is skipped. A
-/// stored redaction of the event applies in that write, and a redaction of an
-/// event outside the timeline is recorded there for that event (MSC1659). A
-/// membership change is stored naming the membership it replaced.
+/// stored redaction of the event applies in that write and is weighed again
+/// after it (MSC1659). A redaction of an event outside the timeline is recorded
+/// in its own write for that event. A membership change is stored naming the
+/// membership it replaced.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -904,6 +905,7 @@ pub async fn backfill_pdu(
 	};
 
 	txn.execute();
+	self.release_pending(room_id, &arrival);
 	drop(insert_lock);
 	drop(event);
 	drop(mutex_lock);

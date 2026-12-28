@@ -5,7 +5,8 @@
 //! when it is soft-failed because only the target can show that its sender may
 //! redact it. The write that places the target reads the rows, applies the
 //! first redaction whose sender may redact the target then, and deletes them
-//! all. A state event
+//! all. Each redaction is then queued to be weighed again, so a soft-failed one
+//! follows its target into the timeline. A state event
 //! held outside the timeline is served from there, so its copy is redacted at
 //! once.
 
@@ -383,6 +384,20 @@ pub(in super::super) fn stage_arrival(
 	}
 
 	txn
+}
+
+/// Queues the redactions an arrived event met, to be weighed again now that it
+/// is placed.
+///
+/// The caller committed the event's write. Any of them still soft-failed is then
+/// appended if its sender may redact the event.
+#[implement(super::super::Service)]
+pub(in super::super) fn release_pending(&self, room_id: &RoomId, arrival: &Arrival) {
+	for reason in &arrival.reasons {
+		self.services
+			.event_handler
+			.release(room_id, reason);
+	}
 }
 
 /// Stages, in a redaction's write, the redacted copy of its target held outside
