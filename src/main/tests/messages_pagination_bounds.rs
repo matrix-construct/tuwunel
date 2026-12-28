@@ -370,7 +370,7 @@ async fn backfilled_bounds(services: &Services, base: &str) -> Result {
 			relations(&client, &room, &parent.0, &[("dir", dir), ("from", from)]).await?;
 
 		assert_eq!(chunk(&served), expected, "{served}");
-		assert_eq!(served.get("next_batch").is_some(), !expected.is_empty(), "{served}");
+		assert!(served.get("next_batch").is_none(), "a page under its limit: {served}");
 	}
 
 	Ok(())
@@ -459,6 +459,7 @@ async fn relations_bounds(services: &Services, base: &str) -> Result {
 		relations(&client, &room, &parent.0, &[("dir", "b"), ("from", &second.1)]).await?;
 
 	assert_eq!(chunk(&from_second), [second.0.as_str(), first.0.as_str()], "{from_second}");
+	assert!(from_second.get("next_batch").is_none(), "a page under its limit: {from_second}");
 
 	let newest = relations(&client, &room, &parent.0, &[("dir", "b"), ("limit", "1")]).await?;
 	let next_batch = field(&newest, "next_batch")?;

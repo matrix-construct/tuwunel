@@ -244,8 +244,10 @@ async fn paginate_relations_with_filter(
 		.collect::<Vec<_>>()
 		.await;
 
+	// The walk skips past what it hides, so a page under its limit is the last.
 	let next_batch = events
 		.last()
+		.filter(|_| events.len().ge(&limit))
 		.map(|(count, _)| count.token_past(dir).to_string());
 
 	// Without a `from`, the page is the first and nothing precedes it.
