@@ -6,10 +6,7 @@ use ruma::{
 		get_member_events,
 		joined_members::{self, v3::RoomMember},
 	},
-	events::{
-		StateEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
+	events::{StateEventType, room::member::MembershipState},
 	serde::default_on_error,
 };
 use serde::Deserialize;
@@ -20,6 +17,11 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, PduCount};
 
 use crate::{Ruma, RumaInline};
+
+#[derive(Deserialize)]
+struct Membership {
+	membership: MembershipState,
+}
 
 /// A member as the joined members list shows them.
 ///
@@ -37,7 +39,8 @@ struct Member {
 
 /// Lists the room's member events at the current state or a token's snapshot.
 ///
-/// Accepts sync `prev_batch`/`next_batch` and `/messages` tokens.
+/// Accepts sync `prev_batch`/`next_batch` and `/messages` tokens. With both
+/// membership filters given, a member matching either is listed.
 /// Visibility is decided from the caller's current membership; Synapse
 /// decides it from the state at the token. A former member's snapshot never
 /// extends past their departure.
@@ -71,9 +74,10 @@ pub(crate) async fn get_member_events_route(
 
 	let membership = body.membership.as_ref();
 	let not_membership = body.not_membership.as_ref();
-	let membership_filter = |content: &RoomMemberEventContent| {
-		membership.is_none_or(is_equal_to!(&content.membership))
-			&& not_membership.is_none_or(is_not_equal_to!(&content.membership))
+	let unfiltered = membership.is_none() && not_membership.is_none();
+	let membership_filter = |Membership { membership: actual }: &Membership| {
+		membership.is_some_and(is_equal_to!(actual))
+			|| not_membership.is_some_and(is_not_equal_to!(actual))
 	};
 
 	Ok(get_member_events::v3::Response {
@@ -83,9 +87,11 @@ pub(crate) async fn get_member_events_route(
 			.ready_filter(|((ty, _), _)| *ty == StateEventType::RoomMember)
 			.map(at!(1))
 			.ready_filter(|pdu| {
-				pdu.get_content::<RoomMemberEventContent>()
-					.as_ref()
-					.is_ok_and(membership_filter)
+				unfiltered
+					|| pdu
+						.get_content()
+						.as_ref()
+						.is_ok_and(membership_filter)
 			})
 			.map(Event::into_pdu)
 			.map(|pdu| pdu.served_unfolded_to(Some(requester)))

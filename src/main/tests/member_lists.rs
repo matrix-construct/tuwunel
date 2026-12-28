@@ -8,7 +8,8 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result,
+	Result, implement,
+	itertools::Itertools,
 	ruma::{CanonicalJsonObject, OwnedRoomId, RoomId, UserId, events::StateEventType},
 };
 use tuwunel_service::Services;
@@ -56,7 +57,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let outsider = Client { services, base, token: OUTSIDER };
 
 	joined_members_are_for_peekers(&owner, &outsider).await?;
-	unreadable_names_hide_nobody(&owner, &owner_id).await
+	unreadable_names_hide_nobody(&owner, &owner_id).await?;
+	filters_add_up(&owner, &outsider).await
 }
 
 /// The joined members are listed for whoever may peek into the room.
@@ -119,6 +121,21 @@ async fn unreadable_names_hide_nobody(owner: &Client<'_>, owner_id: &UserId) -> 
 
 	assert_eq!(joined["joined"], json!({ owner_id: {} }), "{joined}");
 
+	let queries = ["", "?membership=join", "?not_membership=leave"];
+
+	for query in queries {
+		assert_eq!(owner.listed(&room, query).await?, [owner_id], "{query}");
+	}
+
+	let content = json!({ "membership": 5 });
+
+	damage_member(owner.services, &room, owner_id.try_into()?, content).await?;
+
+	// Without a readable membership only an unfiltered request can name them.
+	for (query, listed) in queries.into_iter().zip([1, 0, 0]) {
+		assert_eq!(owner.listed(&room, query).await?.len(), listed, "{query}");
+	}
+
 	Ok(())
 }
 
@@ -146,4 +163,62 @@ async fn damage_member(
 		.timeline
 		.replace_pdu(&pdu_id, &damaged)
 		.await
+}
+
+/// The users whose member events a room lists for a query.
+#[implement(Client, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn listed(&self, room: &RoomId, query: &str) -> Result<Vec<String>> {
+	let page = self
+		.get(&room_path(room, &format!("members{query}")))
+		.await?;
+
+	let listed = page["chunk"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|event| event["state_key"].as_str())
+		.map(ToOwned::to_owned)
+		.collect();
+
+	Ok(listed)
+}
+
+/// Of the two membership filters, a member need match only one.
+///
+/// The owner is joined and the outsider has left.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn filters_add_up(owner: &Client<'_>, outsider: &Client<'_>) -> Result {
+	let room = owner
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	outsider.act(&room, "join").await?;
+	outsider.act(&room, "leave").await?;
+
+	for (query, expected) in [
+		("", "join leave"),
+		("?membership=join", "join"),
+		("?not_membership=join", "leave"),
+		("?membership=join&not_membership=join", "join leave"),
+		("?membership=join&not_membership=leave", "join"),
+		("?membership=invite&not_membership=leave", "join"),
+		("?membership=leave&not_membership=ban", "join leave"),
+	] {
+		let page = owner
+			.get(&room_path(&room, &format!("members{query}")))
+			.await?;
+
+		let listed = page["chunk"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.filter_map(|event| event["content"]["membership"].as_str())
+			.sorted_unstable()
+			.join(" ");
+
+		assert_eq!(listed, expected, "{query}");
+	}
+
+	Ok(())
 }
