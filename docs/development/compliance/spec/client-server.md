@@ -320,7 +320,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Direct Messaging: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-16) |  |
 | ✅&nbsp;◐ | 80/90 | [Ignoring Users: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-24) | Messages, reactions and invites are withheld. Poll votes, redactions and custom events still get through, as do `/search` hits. |
 | ✅&nbsp;◐ | 80/100 | [Ignoring Users: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-17) | Takes effect at once, for invites and sticky events too. Rarer or custom event types, presence and to-device messages still arrive. |
-| ✅&nbsp;◐ | 90/100 | [Invite permission: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-25) | Works. A block set under the older `org.matrix.msc4380.invite_permission_config` stays until that event is changed. |
+| ✅&nbsp;◐ | 90/90 | [Invite permission: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-25) | Works, also across servers. `createRoom` skips a blocked invite without giving the `M_INVITE_BLOCKED` error. |
 | ✅&nbsp;◐ | 90/90 | [Invite permission: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-18) | Works on every endpoint named except the old `PUT /_matrix/federation/v1/invite`, which is not served. |
 | ✅&nbsp;◐ | 100/100 | [Media preview configuration: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-19) | Users can always change it. No default is set for new accounts. |
 | ✅&nbsp;◐ | 100/100 | [Reporting Content: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-20) |  |
@@ -370,7 +370,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [`m.identity_server`](https://spec.matrix.org/v1.20/client-server-api/#midentity_server) |  |
 | ✅&nbsp;● | 90/90 | [`m.ignored_user_list`](https://spec.matrix.org/v1.20/client-server-api/#mignored_user_list) | Messages, reactions and invites from ignored users are withheld. Poll votes, redactions and custom events still get through. |
 | ✅&nbsp;◐ | 100/100 | [`m.image_pack.rooms`](https://spec.matrix.org/v1.20/client-server-api/#mimage_packrooms) | Stored and returned as account data. |
-| ✅&nbsp;◐ | 90/100 | [`m.invite_permission_config`](https://spec.matrix.org/v1.20/client-server-api/#minvite_permission_config) | Works. A block set under the older `org.matrix.msc4380.invite_permission_config` stays until that event is changed. |
+| ✅&nbsp;◐ | 90/100 | [`m.invite_permission_config`](https://spec.matrix.org/v1.20/client-server-api/#minvite_permission_config) | Works. Invites in `createRoom`'s `initial_state` and to server notice rooms are hidden from the user, not refused. |
 | ✅&nbsp;● | 100/100 | [`m.key_backup`](https://spec.matrix.org/v1.20/client-server-api/#mkey_backup) | Stored and returned as account data. |
 | ✅&nbsp;◐ | 100/100 | [`m.marked_unread`](https://spec.matrix.org/v1.20/client-server-api/#mmarked_unread) |  |
 | ✅&nbsp;◐ | 100/100 | [`m.media_preview_config`](https://spec.matrix.org/v1.20/client-server-api/#mmedia_preview_config) | Stored and returned as account data. |

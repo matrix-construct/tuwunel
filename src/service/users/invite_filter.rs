@@ -32,9 +32,8 @@ pub struct InviteFilter {
 /// The account-data slot for MSC4380 configs written before spec adoption.
 ///
 /// Carries the blanket switch alone, which reads into the same content type as
-/// a `default_action` of `block`. A block written here outlives the stable
-/// slot, since clearing `default_action` there leaves this one standing and no
-/// client writes this type any more.
+/// a `default_action` of `block`. It counts only until the stable slot exists:
+/// clients no longer write this type, so a later choice is made there.
 const BLANKET_TYPE: &str = "org.matrix.msc4380.invite_permission_config";
 
 /// The account-data slot for MSC4155 configs written before spec adoption.
@@ -82,38 +81,39 @@ pub async fn invite_filter(&self, recipient: &UserId) -> InviteFilter {
 ///
 /// MSC4155 invalidates the whole event when a rule list is not an array, but
 /// the blanket block is stable spec and outranks the lists, so it is read back
-/// on its own rather than lost with them.
+/// on its own rather than lost with them. Off or unset, it still makes the slot
+/// present, so an older block does not count.
 #[implement(super::Service)]
 async fn stable_config(&self, recipient: &UserId) -> Option<InvitePermissionConfigEventContent> {
 	let kind = GlobalAccountDataEventType::InvitePermissionConfig;
 
-	let config = self
-		.services
-		.account_data
+	let account_data = &self.services.account_data;
+	let config = account_data
 		.get_global(recipient, kind.clone())
 		.map_ok(|event: InvitePermissionConfigEvent| event.content)
 		.await;
 
 	match config {
 		| Ok(content) => Some(content),
-		| Err(_) => self
-			.services
-			.account_data
-			.get_global(recipient, kind)
-			.map_ok(|event: BlanketEvent| event.content.default_action)
-			.await
-			.is_ok_and(|action| matches!(action, Some(InvitePermissionAction::Block)))
-			.then(|| UnstableInvitePermissionConfigEventContent::new(true).into()),
+		| Err(_) =>
+			account_data
+				.get_global(recipient, kind)
+				.map_ok(|event: BlanketEvent| event.content.default_action)
+				.map_ok(|action| action == Some(InvitePermissionAction::Block))
+				.map_ok(|blocks| UnstableInvitePermissionConfigEventContent::new(blocks).into())
+				.ok()
+				.await,
 	}
 }
 
 /// The blanket switch alone, for an event MSC4155 considers invalid.
 #[derive(Deserialize)]
 struct BlanketEvent {
+	#[serde(deserialize_with = "ruma::serde::default_on_error")]
 	content: BlanketContent,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct BlanketContent {
 	#[serde(default, deserialize_with = "ruma::serde::default_on_error")]
 	default_action: Option<InvitePermissionAction>,
@@ -170,8 +170,7 @@ pub fn permission(&self, sender: &UserId) -> InvitePermission {
 
 /// Whether the recipient accepts no invites at all.
 ///
-/// Any slot carrying the blanket switch decides this, so a client writing
-/// one slot is never undone by another slot left behind.
+/// Any slot that counts and carries the blanket switch decides this.
 #[implement(InviteFilter)]
 #[inline]
 fn blocks_all(&self) -> bool {
@@ -203,24 +202,34 @@ pub fn is_permissive(&self) -> bool {
 			.all(InvitePermissionConfigEventContent::is_inert)
 }
 
-/// The configuration slots in evaluation order.
+/// The configuration slots that count, in evaluation order.
+///
+/// The older blanket slot counts only while the recipient has no stable one,
+/// which replaces it. The lists have no other home, so theirs always counts.
 #[implement(InviteFilter)]
 #[inline]
 fn configs(&self) -> impl Iterator<Item = &InvitePermissionConfigEventContent> + Send {
 	self.stable
-		.iter()
-		.chain(self.unstable_blanket.iter())
+		.as_ref()
+		.or(self.unstable_blanket.as_ref())
+		.into_iter()
 		.chain(self.unstable_lists.iter())
 }
 
 #[cfg(test)]
 mod tests {
 	use ruma::{
-		events::invite_permission_config::UnstableInvitePermissionConfigEventContent, user_id,
+		events::{
+			GlobalAccountDataEventType,
+			invite_permission_config::UnstableInvitePermissionConfigEventContent,
+		},
+		user_id,
 	};
 	use serde_json::{from_value, json};
+	use tuwunel_core::{Result, config::Figment};
 
-	use super::{InviteFilter, InvitePermission};
+	use super::{BLANKET_TYPE, InviteFilter, InvitePermission};
+	use crate::test_utils::{alice, fixture};
 
 	fn filter(
 		ignored: Option<serde_json::Value>,
@@ -319,6 +328,79 @@ mod tests {
 		assert_eq!(blanket_filter(true).permission(sender), InvitePermission::Block);
 		assert_eq!(blanket_filter(false).permission(sender), InvitePermission::Allow);
 		assert!(blanket_filter(false).is_permissive());
+	}
+
+	#[test]
+	fn the_stable_slot_replaces_an_older_block() {
+		let sender = user_id!("@alice:example.org");
+		let unblocked = InviteFilter {
+			stable: Some(from_value(json!({})).unwrap()),
+			..blanket_filter(true)
+		};
+
+		assert_eq!(unblocked.permission(sender), InvitePermission::Allow);
+		assert!(unblocked.is_permissive());
+		assert!(unblocked.permits(None));
+
+		let blocked = InviteFilter {
+			stable: Some(from_value(json!({ "default_action": "block" })).unwrap()),
+			..blanket_filter(false)
+		};
+
+		assert_eq!(blocked.permission(sender), InvitePermission::Block);
+
+		let listed = filter(None, Some(json!({})), Some(json!({ "blocked_servers": ["*"] })));
+
+		assert_eq!(listed.permission(sender), InvitePermission::Block, "lists still count");
+	}
+
+	/// A stable event whose lists are malformed replaces an older block too.
+	///
+	/// Its own switch decides, whether it is unset or set.
+	#[tokio::test]
+	async fn a_malformed_stable_event_replaces_an_older_block() -> Result {
+		let Some(fixture) = fixture(Figment::new()).await? else {
+			return Ok(());
+		};
+
+		let services = &fixture.services;
+		let (sender, recipient) = (user_id!("@bob:example.org"), alice());
+		let stable = GlobalAccountDataEventType::InvitePermissionConfig.to_string();
+		let write = async |kind: &str, content| {
+			let event = json!({ "type": kind, "content": content });
+
+			services
+				.account_data
+				.update(None, recipient, kind.into(), &event)
+				.await
+		};
+
+		let verdict = || {
+			services
+				.users
+				.invite_permission(sender, recipient)
+		};
+
+		services
+			.users
+			.create(recipient, Some("password"), None)
+			.await?;
+
+		write(BLANKET_TYPE, json!({ "block_all": true })).await?;
+
+		assert_eq!(verdict().await, InvitePermission::Block, "the older block alone");
+
+		for unset in [json!({ "blocked_users": "none" }), json!("none")] {
+			write(&stable, unset).await?;
+
+			assert_eq!(verdict().await, InvitePermission::Allow, "the switch unset");
+		}
+
+		write(&stable, json!({ "blocked_users": "none", "default_action": "block" })).await?;
+
+		assert_eq!(verdict().await, InvitePermission::Block, "the switch set");
+
+		Ok(())
 	}
 
 	#[test]
