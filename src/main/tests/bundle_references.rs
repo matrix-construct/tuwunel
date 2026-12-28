@@ -11,6 +11,7 @@ use self::{
 	account::account,
 	cast::{Cast, Written, message, text, write},
 	fixture::boot,
+	latest_reply::latest_reply,
 	lists::{complete, everywhere, redactions, state_parent},
 	visibility::{former_member, ignored_root, ignored_sender, sticky_parent},
 };
@@ -36,6 +37,9 @@ mod get;
 
 #[path = "client/history_visibility.rs"]
 mod history_visibility;
+
+#[path = "bundle_references/latest_reply.rs"]
+mod latest_reply;
 
 #[path = "bundle_references/lists.rs"]
 mod lists;
@@ -117,7 +121,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	ignored_sender(&cast).await?;
 	former_member(&cast).await?;
 	sticky_parent(&cast).await?;
-	ignored_root(&cast).await
+	ignored_root(&cast).await?;
+	latest_reply(&cast).await
 }
 
 /// A new room with one message of the writer's to refer to.

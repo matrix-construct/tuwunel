@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment, implement};
 use tuwunel_matrix::pdu::PduCount;
 
-use super::{Room, edit, event, id, reply, sender, text};
+use super::{Room, edit, event, id, reply, sender, text, thread};
 use crate::test_utils::fixture;
 
 /// A reference whose row outlives it is not listed.
@@ -124,6 +124,64 @@ async fn a_limit_of_zero_lists_no_reference() -> Result {
 		.await?;
 
 	assert_eq!(room.references(&parent).await?, Value::Null);
+
+	Ok(())
+}
+
+/// With both settings on, a thread's latest reply carries its edit, its
+/// references, or both.
+///
+/// Neither bundle may wait for the other or take its place.
+#[tokio::test]
+async fn latest_reply_carries_its_edit_and_its_references() -> Result {
+	let config = bundling().merge(("rooms.relations.bundle_edits", true));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let room = Room::new(&fixture.services).await?;
+
+	for (name, count, edited, referenced) in [
+		("both", 10, true, true),
+		("edit", 20, true, false),
+		("reference", 30, false, true),
+	] {
+		let [root, latest, edit, reference] =
+			["root", "latest", "edit", "reference"].map(|part| id(&format!("{part}-{name}")));
+
+		room.append(count, &root, text()).await?;
+		room.append(count.saturating_add(1), &latest, thread(&root))
+			.await?;
+
+		if edited {
+			room.relate(count.saturating_add(2), &edit, &latest, sender(), Replacement)
+				.await?;
+		}
+
+		if referenced {
+			room.relate(count.saturating_add(3), &reference, &latest, sender(), Reference)
+				.await?;
+		}
+
+		let served = room.served(&root, sender()).await?;
+		let latest = &served["unsigned"]["m.relations"]["m.thread"]["latest_event"];
+		let relations = &latest["unsigned"]["m.relations"];
+
+		assert_eq!(
+			relations["m.replace"]["event_id"].as_str(),
+			edited.then_some(edit.as_str()),
+			"{name}: the edit of the latest reply",
+		);
+
+		let expected = referenced.then(|| vec![listed(&reference)]);
+
+		assert_eq!(
+			relations["m.reference"]["chunk"].as_array(),
+			expected.as_ref(),
+			"{name}: the references of the latest reply",
+		);
+	}
 
 	Ok(())
 }

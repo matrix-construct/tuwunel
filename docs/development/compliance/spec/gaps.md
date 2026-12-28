@@ -58,7 +58,6 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 | 🟨&nbsp;◐ | 50/50 | [Client Config: Events](https://spec.matrix.org/v1.20/client-server-api/#events-15) | Account data arrives in `/sync`, globally and per room. The deprecated `/events` never returns it, nor `m.tag`. |
 | 🟨&nbsp;◐ | 40/50 | [Server Notices: Events](https://spec.matrix.org/v1.20/client-server-api/#events-21) | Notices go out as `m.room.message` with whatever `msgtype` the administrator gave. The usage limit notice is never sent. |
 | 🟥&nbsp;◐ | 0/0 | [Moderation policy lists: `m.ban` recommendation](https://spec.matrix.org/v1.20/client-server-api/#mban-recommendation) | Optional: the server reads no policy lists itself. A connected bot that follows them can make it refuse invites and joins. |
-| 🟨&nbsp;●&nbsp;⚙️ | 70/90 | [Threading: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-29) | Thread summaries work, but leave out replies fetched as older history. Edits of the latest reply are not added to it by default. ⚙️ `rooms.relations.bundle_edits` |
 
 ### Events
 

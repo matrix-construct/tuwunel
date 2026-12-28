@@ -171,7 +171,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3567 | ✅ ● | 100/100 | Allow requesting events from the start/end of the room history | from is optional; defaults to start/end based on dir |
 | MSC3550 | ✅ ◐ | 100/100 | Add HTTP 403 to possible profile lookup responses | Can answer 403 to people who share no room with the user they look up |
 | MSC3442 | ✅ ● | 100/100 | move the `prev_content` key to `unsigned` | prev_content placed under unsigned in created/appended PDUs |
-| MSC3440 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | MSC3440 Threading via `m.thread` relation | [→ MSC3856] Threads lying in fetched older history get no summary or replies ⚙️ `rooms.relations.bundle_edits` |
+| MSC3440 | ✅&nbsp;●&nbsp;⚙️ | 80/100 | MSC3440 Threading via `m.thread` relation | [→ MSC3856] Omits older history; a redacted reply still counts as taking part ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit`, `rooms.relations.bundle_references`, `rooms.relations.thread_summary_search_limit`, `rooms.redaction.thread_latest_reply_search_limit` |
 | MSC3419 | ✅ ○ | 100/100 | Guest State Events | no guest-specific gate on state-event send path; PL/auth_check applies unifor... |
 | MSC3383 | ✅ ● | 100/100 | Include destination in X-Matrix Auth Header | Always names the destination; refuses a wrong one, accepts a missing one |
 | MSC3375 | ✅ ● | 100/100 | Room Version 9 | room v9 stable; redaction keeps join_authorised_via_users_server |

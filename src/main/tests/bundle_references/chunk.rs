@@ -13,6 +13,9 @@ use super::{client::Client, served::Served};
 
 pub(super) const OWN: &str = "/unsigned/m.relations/m.reference";
 
+pub(super) const LATEST: &str =
+	"/unsigned/m.relations/m.thread/latest_event/unsigned/m.relations/m.reference";
+
 /// Fails unless `/event` serves an event with exactly `expected` as its
 /// references.
 ///

@@ -2,7 +2,7 @@ use std::convert::identity;
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	UserId,
+	OwnedEventId, UserId,
 	events::{
 		TimelineEventType, ignored_user_list::IgnoredUserListEventContent, relation::RelationType,
 	},
@@ -31,6 +31,9 @@ use crate::users::is_ignored;
 
 type Seek = ArrayVec<u8, KEY_LEN>;
 
+/// The newest edit of an event and the IDs of its references.
+type Children = (Option<Pdu>, Vec<OwnedEventId>);
+
 #[derive(Deserialize)]
 struct EditContent<'a> {
 	#[serde(rename = "m.new_content", borrow)]
@@ -48,10 +51,11 @@ struct EditContent<'a> {
 /// see is folded in as the full replacement event, and the bundled thread
 /// `latest_event` carries its own newest edit (MSC3856). MSC3267: when
 /// `bundle_references` is enabled, the `m.reference` children the requester may
-/// see are folded in as a `{ chunk: [{ event_id }] }` summary; a state event, or
-/// an event with more children than `reference_search_limit`, gets none. The
-/// thread presence gate keeps the common no-bundle case to a substring scan; the
-/// edit and reference folds are skipped unless enabled.
+/// see are folded in as a `{ chunk: [{ event_id }] }` summary, on the event and
+/// on the bundled thread `latest_event`; a state event, or an event with more
+/// children than `reference_search_limit`, gets none. The thread presence gate
+/// keeps the common no-bundle case to a substring scan; the edit and reference
+/// folds are skipped unless enabled.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
 pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) -> Pdu {
@@ -68,41 +72,9 @@ pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) 
 
 	self.bundle_thread_for(requester, &mut pdu).await;
 
-	let replacement = self
-		.services
-		.server
-		.config
-		.rooms
-		.relations
-		.bundle_edits
-		.then_async(|| self.newest_replacement(requester, &pdu))
-		.await
-		.flatten();
+	let children = self.children(requester, &pdu).await;
 
-	if let Some(replacement) = replacement {
-		let replacement = replacement.served_unfolded_to(Some(requester));
-
-		pdu.set_replacement_bundle(&replacement.into_format())
-			.log_err()
-			.ok();
-	}
-
-	let references = self
-		.services
-		.server
-		.config
-		.rooms
-		.relations
-		.bundle_references
-		.then_async(|| self.references(requester, &pdu))
-		.await
-		.unwrap_or_default();
-
-	if !references.is_empty() {
-		pdu.set_reference_bundle(&references)
-			.log_err()
-			.ok();
-	}
+	apply_children(&mut pdu, children);
 
 	pdu
 }
@@ -179,15 +151,11 @@ async fn bundle_thread_for(&self, requester: Requester<'_>, pdu: &mut Pdu) {
 	self.erase_thread_latest(requester.user_id, pdu)
 		.await;
 
-	let _: Option<()> = self
-		.services
-		.server
-		.config
-		.rooms
-		.relations
-		.bundle_edits
-		.then_async(|| self.bundle_thread_latest_edit(requester, pdu))
-		.await;
+	let relations = self.services.server.config.rooms.relations;
+
+	if relations.bundle_edits || relations.bundle_references {
+		self.bundle_thread_latest(requester, pdu).await;
+	}
 }
 
 /// The requester's view of the stored thread summary (MSC3440, MSC2675).
@@ -458,13 +426,14 @@ fn thread_result_or_drop<T, E>(pdu: &mut Pdu, result: Result<T, E>) -> Option<T>
 
 fn drop_thread_bundle(pdu: &mut Pdu) { pdu.remove_thread_bundle().log_err().ok(); }
 
-/// The thread module's aggregated `latest_event` (MSC3856): when the edit
-/// fold is enabled, the bundled latest reply carries its own newest
-/// `m.replace` edit, so thread previews track edits. Erased-sender bundles
-/// stay in their pruned form.
+/// Folds the latest reply's own edit and references into the thread summary.
+///
+/// The thread module aggregates its `latest_event` like any event (MSC3856), so
+/// thread previews track edits. A latest reply with neither is served as it
+/// stands, and one from an erased sender stays in its pruned form.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pdu) {
+async fn bundle_thread_latest(&self, requester: Requester<'_>, pdu: &mut Pdu) {
 	let identity = pdu.thread_latest_event().log_err();
 
 	let Some((event_id, _)) = thread_result_or_drop(pdu, identity).flatten() else {
@@ -492,23 +461,54 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 		return;
 	}
 
-	let Some(replacement_event) = self
-		.newest_replacement(requester, &latest_event)
-		.await
-	else {
-		return;
-	};
+	let children = self.children(requester, &latest_event).await;
 
-	let replacement_event = replacement_event.served_unfolded_to(Some(requester));
-	let replacement = latest_event
-		.set_replacement_bundle(&replacement_event.into_format())
-		.log_err();
-
-	if thread_result_or_drop(pdu, replacement).is_none() {
-		return;
+	if apply_children(&mut latest_event, children) {
+		replace_thread_latest(pdu, latest_event);
 	}
+}
 
-	replace_thread_latest(pdu, latest_event);
+/// The newest edit and the references to fold into an event, each when enabled.
+///
+/// The edit is readied for the requester like any event served to them.
+#[implement(Service)]
+// Unspanned: span frames on this path overflow the debug-build worker stack.
+async fn children(&self, requester: Requester<'_>, pdu: &Pdu) -> Children {
+	let relations = self.services.server.config.rooms.relations;
+	let replacement = relations
+		.bundle_edits
+		.then_async(|| self.newest_replacement(requester, pdu))
+		.await
+		.flatten()
+		.map(|replacement| replacement.served_unfolded_to(Some(requester)));
+
+	let references = relations
+		.bundle_references
+		.then_async(|| self.references(requester, pdu))
+		.await
+		.unwrap_or_default();
+
+	(replacement, references)
+}
+
+/// Folds an event's children into its `unsigned`.
+///
+/// Returns whether any was folded in. A bundle that cannot be written is logged
+/// and left out, which leaves the other in place.
+fn apply_children(pdu: &mut Pdu, (replacement, references): Children) -> bool {
+	let edited = replacement.is_some_and(|replacement| {
+		pdu.set_replacement_bundle(&replacement.into_format())
+			.log_err()
+			.is_ok()
+	});
+
+	let referenced = !references.is_empty()
+		&& pdu
+			.set_reference_bundle(&references)
+			.log_err()
+			.is_ok();
+
+	edited || referenced
 }
 
 /// MSC3925: the newest edit of `original` a requester may see, as a full event.

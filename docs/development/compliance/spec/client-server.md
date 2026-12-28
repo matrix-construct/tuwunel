@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 333 | 33 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 333 | 33 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 334 | 32 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 334 | 32 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -347,7 +347,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Image packs: Shortcode grammar](https://spec.matrix.org/v1.20/client-server-api/#shortcode-grammar) | The grammar is not enforced, which the specification allows. Packs from other servers are never refused for it. |
 | ✅&nbsp;◐ | 100/100 | [Image packs: User image packs](https://spec.matrix.org/v1.20/client-server-api/#user-image-packs) |  |
 | ✅&nbsp;◐ | 80/90 | [Threading](https://spec.matrix.org/v1.20/client-server-api/#threading) | Works, and nested threads are refused. Replies fetched from another server's history are left out of their threads. |
-| 🟨&nbsp;●&nbsp;⚙️ | 70/90 | [Threading: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-29) | Thread summaries work, but leave out replies fetched as older history. Edits of the latest reply are not added to it by default. ⚙️ `rooms.relations.bundle_edits` |
+| ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Threading: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-29) | Thread summaries work. Replies fetched as older history are not counted, and a user whose reply was redacted still counts as taking part. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit`, `rooms.relations.bundle_references`, `rooms.relations.thread_summary_search_limit`, `rooms.redaction.thread_latest_reply_search_limit` |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Reference relations: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-30) | Lists the references a user may see. References to or from events fetched as older history are left out. ⚙️ `rooms.relations.bundle_references`, `rooms.relations.reference_search_limit` |
 | ✅&nbsp;◐ | 100/100 | [Mutual Rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-31) | Pages hold up to 1000 rooms. Batch tokens do not expire. |
 | ✅&nbsp;● | 100/100 | [Delayed Events](https://spec.matrix.org/v1.20/client-server-api/#delayed-events) |  |
