@@ -7,7 +7,7 @@ use serde_json::{
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{
-		OwnedEventId, OwnedServerName, RoomId, RoomVersionId, UserId,
+		CanonicalJsonObject, OwnedEventId, OwnedServerName, RoomId, RoomVersionId, UserId,
 		api::federation::membership::{
 			RawStrippedState, create_invite::v2::Request as InviteRequest,
 		},
@@ -18,7 +18,7 @@ use tuwunel_core::{
 		serde::Raw,
 	},
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{event::gen_event_id, pdu::PduBuilder};
 use tuwunel_service::Services;
 
 use self::{
@@ -81,8 +81,8 @@ struct Room<'a> {
 /// An invite is recorded only as its sender's server signed it.
 ///
 /// Each case offers one invite over the federation route: signed for another
-/// event, sent for another server's user, changed after it was signed, and
-/// naming an empty list of servers. The unchanged invite comes after them, so a
+/// event, sent for another server's user, of the wrong format, changed after it
+/// was signed, and naming an empty list of servers. The unchanged invite comes after them, so a
 /// refusal before it is the change's doing. Sent with a forged state event, it is
 /// refused only while the server enforces their validation.
 #[test]
@@ -130,6 +130,27 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let refused = || (400, Some("M_INVALID_PARAM".to_owned()), false);
 
 	assert_eq!([&forged.0, &foreign.0, &nowhere.0], [&refused(), &refused(), &refused()]);
+
+	let cited = &invite.1["prev_events"][0];
+	let misshapen = [
+		("depth", json!(-1), (400, "M_INVALID_PARAM")),
+		("prev_events", json!(vec![cited; 21]), (413, "M_TOO_LARGE")),
+		("auth_events", json!(vec![cited; 11]), (413, "M_TOO_LARGE")),
+	];
+
+	for (key, value, (status, errcode)) in misshapen {
+		let (outcome, answer) = room
+			.offer(signed_anew(services, changed(&invite, key, value))?, None)
+			.await?;
+
+		assert_eq!(outcome, (status, Some(errcode.to_owned()), false), "{answer}");
+		assert!(
+			answer["error"]
+				.as_str()
+				.is_some_and(|e| e.contains(key)),
+			"{key}: {answer}"
+		);
+	}
 
 	let content = json!({ "membership": "invite", "reason": "changed on the way" });
 	let (altered, answer) = room
@@ -211,6 +232,19 @@ fn changed((event_id, event): &Signed, key: &str, value: Value) -> Signed {
 	event[key] = value;
 
 	(event_id.clone(), event)
+}
+
+/// Hashes and signs a changed event.
+///
+/// Nothing but the change is then wrong with it.
+fn signed_anew(services: &Services, (_, event): Signed) -> Result<Signed> {
+	let mut event: CanonicalJsonObject = serde_json::from_value(event)?;
+
+	services
+		.server_keys
+		.hash_and_sign_event(&mut event, &RoomVersionId::V12)?;
+
+	Ok((gen_event_id(&event, &RoomVersionId::V12)?, serde_json::to_value(event)?))
 }
 
 /// Offers the user an invite, as the inviting server does.

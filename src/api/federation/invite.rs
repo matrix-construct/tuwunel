@@ -26,7 +26,8 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event, PduCount, PduEvent, event::gen_event_id, room_version::rules as room_version_rules,
+	Event, PduCount, PduEvent, event::gen_event_id, pdu::check_rules,
+	room_version::rules as room_version_rules,
 };
 use tuwunel_service::{
 	Services,
@@ -255,8 +256,8 @@ fn validate_origins(
 	Ok(sender.to_owned())
 }
 
-/// Checks that the sender's server signed the event, and returns the event to
-/// record and sign.
+/// Checks the event's size and format and that the sender's server signed it,
+/// and returns the event to record and sign.
 ///
 /// One changed after it was signed is redacted, as any other received event is.
 /// Its hash stays as sent, so its ID does too.
@@ -265,6 +266,10 @@ async fn verified_event(
 	event: CanonicalJsonObject,
 	room_version: &RoomVersionId,
 ) -> Result<CanonicalJsonObject> {
+	let rules = room_version_rules(room_version)?;
+
+	check_rules(&event, &rules.event_format)?;
+
 	let verified = services
 		.server_keys
 		.verify_event(&event, Some(room_version))
@@ -275,9 +280,7 @@ async fn verified_event(
 		return Ok(event);
 	}
 
-	let rules = room_version_rules(room_version)?.redaction;
-
-	redact(event, &rules, None)
+	redact(event, &rules.redaction, None)
 		.map_err(|e| err!(Request(InvalidParam("Invite event cannot be redacted: {e}"))))
 }
 
