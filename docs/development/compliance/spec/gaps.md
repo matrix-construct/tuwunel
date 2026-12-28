@@ -77,7 +77,6 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 |---|---:|---|---|
 | 🟨&nbsp;◐ | 60/90 | [`m.room.guest_access`](https://spec.matrix.org/v1.20/client-server-api/#mroomguest_access) | Not every way of joining is checked. Guests stay when access is withdrawn and cannot join rooms this server is not in. |
 | 🟨&nbsp;● | 40/50 | [`m.room.message` (`m.server_notice`)](https://spec.matrix.org/v1.20/client-server-api/#mroommessagemserver_notice) | Administrators can send one by writing the whole content themselves. The server never fills in the fields or sends one on its own. |
-| 🟨&nbsp;● | 70/100 | [`m.room.server_acl`](https://spec.matrix.org/v1.20/client-server-api/#mroomserver_acl) | Works for normal lists. An ACL with no `allow` list, `*` in both lists or an invalid field is ignored, so every server gets in. |
 | 🟨&nbsp;◐ | 60/60 | [`m.room.third_party_invite`](https://spec.matrix.org/v1.20/client-server-api/#mroomthird_party_invite) | Email invites made by other servers are checked and allowed into rooms. This server cannot create one, or redeem one for its own users. |
 
 ## Server-Server API

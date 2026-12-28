@@ -440,9 +440,8 @@ fn validate_server_acl(
 	if acl_content.allow_is_empty() {
 		return Err!(Request(BadJson(debug_warn!(
 			?room_id,
-			"Sending an ACL event with an empty allow key will permanently brick the room for \
-			 non-tuwunel's as this equates to no servers being allowed to participate in this \
-			 room."
+			"Sending an ACL event with an empty allow key will permanently brick the room as \
+			 this equates to no servers being allowed to participate in this room."
 		))));
 	}
 
@@ -450,8 +449,8 @@ fn validate_server_acl(
 		return Err!(Request(BadJson(debug_warn!(
 			?room_id,
 			"Sending an ACL event with a deny and allow key value of \"*\" will permanently \
-			 brick the room for non-tuwunel's as this equates to no servers being allowed to \
-			 participate in this room."
+			 brick the room as this equates to no servers being allowed to participate in this \
+			 room."
 		))));
 	}
 

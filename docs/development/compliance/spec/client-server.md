@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 321 | 45 | 16 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 321 | 45 | 16 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 51 | 1 |
+| **All** | 322 | 44 | 16 | 100 | 0 | 482 | 51 | 1 |
 
 ## Endpoints
 
@@ -256,7 +256,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 90/100 | [Rooms: Leaving rooms](https://spec.matrix.org/v1.20/client-server-api/#leaving-rooms) | Works. A room forgotten on one device still appears once as left in the `/sync` of the user's other devices. |
 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | [Rooms: Published room directory](https://spec.matrix.org/v1.20/client-server-api/#published-room-directory) | Works. By default a search by room ID also finds rooms with a public join rule that are not listed. ⚙️ `directory.rooms.allow_unlisted_search_by_id` |
 | ✅&nbsp;◐ | 80/100 | [User Data: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-1) | Profile lookup and room updates work. The `m.presence` update that should follow a name or avatar change can come late. |
-| ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Modules](https://spec.matrix.org/v1.20/client-server-api/#modules) | 44 of 48 modules work. Invites by email are refused; search, guest access and server ACLs are only partly supported. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
+| ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Modules](https://spec.matrix.org/v1.20/client-server-api/#modules) | Most modules work. Invites by email are refused; search and guest access are only partly supported. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | ✅&nbsp;● | 100/100 | [Instant Messaging: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-2) | The sending device gets its `transaction_id` back in `unsigned`. The rest is for clients. |
 | ✅&nbsp;◐ | 100/100 | [Instant Messaging: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-2) |  |
 | ✅&nbsp;◐ | 100/100 | [Voice over IP: Call Event Liveness](https://spec.matrix.org/v1.20/client-server-api/#call-event-liveness) | The server's part is the `age` it sends with each event in `/sync`. The rest is for clients. |
@@ -324,8 +324,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/90 | [Invite permission: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-18) | Works on every endpoint named except the old `PUT /_matrix/federation/v1/invite`, which is not served. |
 | ✅&nbsp;◐ | 100/100 | [Media preview configuration: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-19) | Users can always change it. No default is set for new accounts. |
 | ✅&nbsp;◐ | 100/100 | [Reporting Content: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-20) |  |
-| ✅&nbsp;● | 80/100 | [Server Access Control Lists (ACLs) for rooms](https://spec.matrix.org/v1.20/client-server-api/#server-access-control-lists-acls-for-rooms) | Works for normal lists. An ACL with no `allow` list, `*` in both lists or an invalid field is ignored, so every server gets in. |
-| ✅&nbsp;● | 80/100 | [Server Access Control Lists (ACLs) for rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-21) | An ACL with no `allow` list, `*` in both lists or an invalid field is ignored. Old messages from denied servers are not backfilled. |
+| ✅&nbsp;● | 90/100 | [Server Access Control Lists (ACLs) for rooms](https://spec.matrix.org/v1.20/client-server-api/#server-access-control-lists-acls-for-rooms) | Denied servers are refused. Events by their users are also refused from allowed servers, so earlier history can be missing. |
+| ✅&nbsp;● | 100/100 | [Server Access Control Lists (ACLs) for rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-21) |  |
 | ✅&nbsp;◐ | 100/100 | [User and room mentions](https://spec.matrix.org/v1.20/client-server-api/#user-and-room-mentions) |  |
 | ✅&nbsp;● | 100/100 | [Room Upgrades: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-22) | Works. Tags, direct chat marks and notification rules follow a user into the new room. |
 | ✅&nbsp;● | 80/80 | [Server Notices](https://spec.matrix.org/v1.20/client-server-api/#server-notices) | Administrators can message a user through a private "Server Notices" room. The server never sends a notice by itself. |
@@ -395,7 +395,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 90/100 | [`m.room.policy`](https://spec.matrix.org/v1.20/client-server-api/#mroompolicy) | Works. Also honours the older `org.matrix.msc4284.policy` event when a room has no valid `m.room.policy`. |
 | ✅&nbsp;● | 100/100 | [`m.room.power_levels`](https://spec.matrix.org/v1.20/client-server-api/#mroompower_levels) |  |
 | ✅&nbsp;● | 80/90 | [`m.room.redaction`](https://spec.matrix.org/v1.20/client-server-api/#mroomredaction) | Works. Create and server ACL events are never redacted. From version 11 on, ours also carry `redacts` at the top level. |
-| 🟨&nbsp;● | 70/100 | [`m.room.server_acl`](https://spec.matrix.org/v1.20/client-server-api/#mroomserver_acl) | Works for normal lists. An ACL with no `allow` list, `*` in both lists or an invalid field is ignored, so every server gets in. |
+| ✅&nbsp;● | 90/100 | [`m.room.server_acl`](https://spec.matrix.org/v1.20/client-server-api/#mroomserver_acl) | Enforced on every required endpoint. Older messages from a denied server's users are left out when history is fetched. |
 | 🟨&nbsp;◐ | 60/60 | [`m.room.third_party_invite`](https://spec.matrix.org/v1.20/client-server-api/#mroomthird_party_invite) | Email invites made by other servers are checked and allowed into rooms. This server cannot create one, or redeem one for its own users. |
 | ✅&nbsp;● | 100/100 | [`m.room.tombstone`](https://spec.matrix.org/v1.20/client-server-api/#mroomtombstone) |  |
 | ✅&nbsp;● | 90/100 | [`m.room.topic`](https://spec.matrix.org/v1.20/client-server-api/#mroomtopic) | Works, with `m.topic` too. A topic cleared only in `topic` stays if `m.topic` still holds text. |

@@ -122,6 +122,10 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_origin_authenticated(services, base, &admin, &origin_room).await?;
 
+	let closed_room = create_room(services, base, token).await?;
+
+	assert_closed_room(services, base, &admin, &closed_room).await?;
+
 	let template_room = create_room(services, base, token).await?;
 
 	assert_templates_unsigned(services, base, &admin, &template_room).await
@@ -579,6 +583,34 @@ async fn assert_origin_authenticated(
 	assert_origin_cases(services, base, Route::Join, room_id).await?;
 	set_knock_rule(services, admin, room_id).await?;
 	assert_origin_cases(services, base, Route::Knock, room_id).await
+}
+
+/// A room whose ACL allows nobody refuses a join from any server.
+///
+/// The join was made while the public room had no ACL.
+async fn assert_closed_room(
+	services: &Services,
+	base: &str,
+	admin: &UserId,
+	room_id: &RoomId,
+) -> Result {
+	let allow_ip_literals = true;
+	let closed = RoomServerAclEventContent::new(allow_ip_literals, Vec::new(), Vec::new());
+	let join = submission(services, Route::Join, room_id, "closed-join", None).await?;
+
+	append_state(services, admin, room_id, &closed).await?;
+
+	let body = forbidden(services, base, Route::Join, room_id, &join).await?;
+
+	let refused_by_acl = body["error"]
+		.as_str()
+		.is_some_and(|error| error.contains("room ACL"));
+
+	assert!(refused_by_acl, "{body}");
+
+	assert!(!timelined(services, &join.event_id).await?, "refused join entered the timeline");
+
+	Ok(())
 }
 
 /// Runs the route's four `origin` cases, each from a new user.
