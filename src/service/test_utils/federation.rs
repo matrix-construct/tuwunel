@@ -40,6 +40,9 @@ pub(crate) struct Followed {
 	/// The create event as servers exchange it, naming no room.
 	pub(crate) create: Event,
 
+	/// The creator's join.
+	pub(crate) join: OwnedEventId,
+
 	/// The key the creator's server signs with.
 	pub(crate) key: Ed25519KeyPair,
 }
@@ -169,7 +172,7 @@ pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Resu
 		.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
 		.await?;
 
-	Ok(Followed { room, create, key })
+	Ok(Followed { room, create, join, key })
 }
 
 /// Signs a version 12 create event of `creator`, sent at `ts`, with its

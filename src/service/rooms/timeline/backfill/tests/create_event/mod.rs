@@ -5,8 +5,8 @@
 use std::pin::pin;
 
 use futures::future::{Either, select};
-use ruma::{OwnedEventId, RoomId, UserId, user_id};
-use serde_json::{Value as JsonValue, value::to_raw_value};
+use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, user_id};
+use serde_json::{Value as JsonValue, json, value::to_raw_value};
 use tuwunel_core::{Err, Result, config::Figment, utils::result::NotFound};
 use tuwunel_matrix::PduCount;
 
@@ -14,8 +14,8 @@ use crate::{
 	Service as _, Services,
 	rooms::timeline::Backfilled,
 	test_utils::{
-		Followed, alice, asked, fixture, followed_room, leaves, loopback, set_membership,
-		v12_create,
+		Followed, alice, asked, fixture, followed_room, leaves, loopback, remote_signed,
+		set_membership, v12_create,
 	},
 };
 
@@ -123,6 +123,59 @@ async fn a_pushed_create_event_without_a_room_is_refused() -> Result {
 		.to_string();
 
 	assert!(refused.contains("Invalid room_id in pdu"), "{refused}");
+
+	Ok(())
+}
+
+/// One answer places at most as many events as were asked for.
+///
+/// The newest are taken, so what is left out is still older than the oldest
+/// event held and is asked for again.
+#[tokio::test]
+async fn an_answer_is_cut_at_the_limit() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let sender = bob();
+	let server = sender.server_name();
+	let Followed { room, join, key, .. } = followed_room(services, sender).await?;
+	let message = |depth: u64| {
+		let event = json!({
+			"type": "m.room.message",
+			"content": { "msgtype": "m.text", "body": "history" },
+			"room_id": room,
+			"sender": sender,
+			"origin_server_ts": depth,
+			"depth": depth,
+			"prev_events": [join],
+			"auth_events": [join],
+		});
+
+		remote_signed(server, &key, &RoomVersionId::V12, event)
+	};
+
+	let history = (3..=103)
+		.map(message)
+		.collect::<Result<Vec<_>>>()?;
+
+	let answer = history
+		.iter()
+		.map(|(_, event)| to_raw_value(event))
+		.collect::<Result<_, _>>()?;
+
+	let placed = services
+		.timeline
+		.backfill_pdus(&room, server, answer)
+		.await;
+
+	let oldest = services.timeline.get_pdu_id(&history[0].0).await;
+	let next = services.timeline.get_pdu_id(&history[1].0).await;
+
+	assert_eq!(placed, Ok(100));
+	assert!(oldest.is_missing(), "the oldest event is past the limit");
+	assert!(next.is_ok(), "the next one is within it: {next:?}");
 
 	Ok(())
 }

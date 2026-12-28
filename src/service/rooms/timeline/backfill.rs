@@ -420,7 +420,8 @@ async fn backfill_batch(
 /// Ingests a backfill response, stopping at the first deferred event.
 ///
 /// The events are taken in `ingestion_order`, so nothing older is prepended
-/// past a deferred event. The count of prepended events comes back, as the
+/// past a deferred event, and no more of them than one request asks for. The
+/// count of prepended events comes back, as the
 /// error when a deferred event stopped ingestion; each event's own ingestion
 /// failure only leaves it out of the count.
 #[implement(super::Service)]
@@ -443,6 +444,7 @@ pub async fn backfill_pdus(
 	};
 
 	ingestion_order(pdus)
+		.take(BACKFILL_LIMIT.get())
 		.filter_map(|pdu| {
 			parse_requested_pdu(room_id, &room_version, &pdu)
 				.inspect_err(|e| debug_warn!(%room_id, %e, "Failed to parse backfilled pdu"))
