@@ -19,7 +19,7 @@ use ruma::{
 	room_version_rules::RedactionRules,
 };
 use tuwunel_core::{
-	Result, err, implement,
+	Error, Result, at, err, error, implement,
 	utils::{
 		BoolExt, OptionExt,
 		result::{LogErr, NotFound},
@@ -42,6 +42,7 @@ use crate::{
 		search::stored_indexed_text,
 		short::ShortRoomId,
 		state::Joins,
+		state_accessor::RedactionBy,
 		threads::{RedactedRoot, ReplyRoot, roots_once_redacted, thread_bundle_mut, thread_root},
 		timeline::RoomMutexGuard,
 	},
@@ -204,6 +205,74 @@ pub(super) async fn prepare_redaction(
 		.await
 }
 
+/// Reads what a backfilled redaction does to `target`, an event already in the
+/// timeline, before the redaction takes its count.
+///
+/// Returns `None` when its sender may not redact the event, by the federation
+/// rule and the room's current state, or when the event is redacted already:
+/// the redaction it records stands. A row that is missing or does not decode is
+/// passed over, as no retry would mend it. A transient storage fault reading it
+/// or the room's power levels is an error, so the redaction is offered again.
+/// The caller holds the room's state lock, the event's guard and the insert
+/// lock.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self, reason))]
+pub(super) async fn prepare_late_redaction(
+	&self,
+	target: OwnedEventId,
+	reason: &PduEvent,
+	shortroomid: ShortRoomId,
+) -> Result<Option<Redaction>> {
+	let room_id = reason.room_id();
+	let event = self.get_non_outlier_pdu(&target).await;
+
+	#[cfg(test)]
+	let event = self.redaction_target.read_io(event);
+
+	let event = match event {
+		| Err(error) if error.is_transient_io() => return Err(error),
+		| event => event.ok(),
+	};
+
+	let Some(event) = event.filter(|event| !event.is_redacted()) else {
+		return Ok(None);
+	};
+
+	let power_levels = self
+		.services
+		.state_accessor
+		.read_power_levels(room_id)
+		.await;
+
+	#[cfg(test)]
+	let power_levels =
+		power_levels.map(|(levels, read)| (levels, self.power_levels.read_io(read)));
+
+	// A transient read fault must not let default levels decide a redaction.
+	let power_levels = match power_levels {
+		| Ok((_, Err(error))) | Err(error) if error.is_transient_io() => return Err(error),
+		| power_levels => power_levels.map(at!(0)),
+	};
+
+	let asked = RedactionBy {
+		target: Some(&event),
+		sender: reason.sender(),
+		room_id,
+		federation: true,
+	};
+
+	let may_redact = self
+		.services
+		.state_accessor
+		.may_redact_under(Some(power_levels), asked)
+		.await?;
+
+	may_redact
+		.then_async(|| self.prepare_target(target, reason, shortroomid, TargetContext::default()))
+		.map(Option::transpose)
+		.await
+}
+
 /// Applies a redaction without appending the redaction event, in a write of
 /// its own.
 ///
@@ -290,12 +359,12 @@ async fn prepare_target(
 		});
 	};
 
-	let pdu = self
-		.get_pdu_json_from_id(&pdu_id)
-		.await
-		.map_err(|e| {
-			err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")))
-		})?;
+	let pdu = self.get_pdu_json_from_id(&pdu_id).await;
+
+	#[cfg(test)]
+	let pdu = self.target_row.read_io(pdu);
+
+	let pdu = pdu.map_err(|e| unreadable(&pdu_id, &target, e))?;
 
 	// A row that records a redaction is no original.
 	let retains =
@@ -344,6 +413,20 @@ async fn prepare_target(
 		accepted: Some(accepted),
 		held: None,
 	})
+}
+
+/// Logs the failure to read a redaction's accepted target and returns its error.
+///
+/// A transient storage fault stays one, so that backfill offers the redaction
+/// again.
+fn unreadable(pdu_id: &RawPduId, target: &EventId, e: Error) -> Error {
+	if e.is_transient_io() {
+		error!(?pdu_id, ?target, %e, "Redaction target could not be read.");
+
+		return e;
+	}
+
+	err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")))
 }
 
 /// Returns the notification counter pairs the redaction's refund locks.
@@ -405,14 +488,14 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 		root,
 	} = accepted;
 
-	let pdu = match self.pdu_json_in(&txn, &pdu_id).await {
-		| Ok(pdu) => pdu,
-		| Err(e) => {
-			let error =
-				err!(Database(error!(?pdu_id, ?target, ?e, "PDU ID points to invalid PDU.")));
+	let pdu = self.pdu_json_in(&txn, &pdu_id).await;
 
-			return (txn, Err(error));
-		},
+	#[cfg(test)]
+	let pdu = self.staged_target_row.read_io(pdu);
+
+	let pdu = match pdu {
+		| Ok(pdu) => pdu,
+		| Err(e) => return (txn, Err(unreadable(&pdu_id, &target, e))),
 	};
 
 	// Read before redaction strips `m.relates_to` and the indexed words.

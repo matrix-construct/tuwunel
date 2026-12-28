@@ -12,6 +12,7 @@ use ruma::{
 		room::{
 			history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
 			member::{MembershipState, RoomMemberEventContent},
+			power_levels::RoomPowerLevels,
 			tombstone::RoomTombstoneEventContent,
 		},
 	},
@@ -35,6 +36,18 @@ struct Snapshot {
 
 	/// The event's own recorded state, not the room's current state standing in.
 	recorded: bool,
+}
+
+/// A redaction to judge: who asks for which event's, in which room.
+///
+/// The target is `None` when this server does not hold it.
+pub(crate) struct RedactionBy<'a> {
+	pub(crate) target: Option<&'a PduEvent>,
+	pub(crate) sender: &'a UserId,
+	pub(crate) room_id: &'a RoomId,
+
+	/// Judged by the federation rule, as a received redaction is.
+	pub(crate) federation: bool,
 }
 
 /// Reports whether a user may redact an event in a room.
@@ -83,6 +96,23 @@ pub(crate) async fn may_redact(
 	room_id: &RoomId,
 	federation: bool,
 ) -> Result<bool> {
+	let asked = RedactionBy { target, sender, room_id, federation };
+
+	self.may_redact_under(None, asked).await
+}
+
+/// Reports whether a user may redact `target`, judged by the caller's read of
+/// the room's power levels when it passes one.
+///
+/// The rules are those of `may_redact`. Passing the read avoids a second one,
+/// whose failure the caller could not check.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn may_redact_under(
+	&self,
+	power_levels: Option<Result<RoomPowerLevels>>,
+	RedactionBy { target, sender, room_id, federation }: RedactionBy<'_>,
+) -> Result<bool> {
 	if target.is_some_and(|target| target.room_id() != room_id) {
 		return Ok(false);
 	}
@@ -99,7 +129,12 @@ pub(crate) async fn may_redact(
 		| _ => {},
 	}
 
-	match self.get_power_levels(room_id).await {
+	let power_levels = match power_levels {
+		| Some(power_levels) => power_levels,
+		| None => self.get_power_levels(room_id).await,
+	};
+
+	match power_levels {
 		| Ok(power_levels) if power_levels.user_can_redact_event_of_other(sender) => Ok(true),
 		| Ok(power_levels) => {
 			let allowed = power_levels.user_can_redact_own_event(sender)

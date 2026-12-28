@@ -52,6 +52,7 @@ use self::{
 		a_message_backfilled_meanwhile_is_refused, a_relayed_copy_waits_for_the_append,
 		a_send_backfilled_first_is_refused, a_send_backfilled_first_was_not_stored,
 		an_invite_backfilled_first_is_refused, backfill_skips_an_event_being_appended,
+		backfill_waits_for_a_redaction_being_signed,
 	},
 	policy::{KEY_ID, Mode, Policy, serve},
 	queue::handed_off,
@@ -208,6 +209,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	a_relayed_copy_waits_for_the_append(&h, &h.room(12).await?).await?;
 	a_send_backfilled_first_is_refused(&h, &h.room(13).await?).await?;
 	backfill_skips_an_event_being_appended(&h, &h.room(14).await?).await?;
+	backfill_waits_for_a_redaction_being_signed(&h, &h.room(20).await?).await?;
 	a_message_backfilled_meanwhile_is_refused(&h, &h.room(15).await?).await?;
 	a_send_backfilled_first_was_not_stored(&h, &h.room(16).await?).await?;
 	an_invite_backfilled_first_is_refused(&h, &h.room(17).await?).await?;

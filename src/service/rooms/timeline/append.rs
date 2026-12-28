@@ -790,7 +790,7 @@ async fn stage_sender_read(
 /// The guard comes back whatever the redaction returns, so the caller keeps
 /// the count unretired through the room state's install.
 #[implement(super::Service)]
-async fn stage_prepared_redaction<'a>(
+pub(super) async fn stage_prepared_redaction<'a>(
 	&self,
 	txn: Txn,
 	redaction: Redaction,

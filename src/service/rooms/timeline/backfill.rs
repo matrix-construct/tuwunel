@@ -21,7 +21,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Err, Result, at, debug, debug_warn, implement, is_false,
+	Err, Error, Result, at, debug, debug_warn, implement, is_false,
 	itertools::Itertools,
 	smallvec::SmallVec,
 	utils::{
@@ -38,7 +38,7 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduId, PrevEvents, RawPduId},
 };
 
-use super::bias_count;
+use super::{bias_count, redact::Redaction};
 use crate::{
 	federation::Candidates,
 	fetcher::{Op, Opts},
@@ -335,10 +335,10 @@ async fn backfill_batch(
 /// Ingests a backfill response, stopping at the first deferred event.
 ///
 /// The events are taken in `ingestion_order`, so nothing older is prepended
-/// past a deferred event, and no more of them than one request asks for. The
-/// count of prepended events comes back, as the
-/// error when a deferred event stopped ingestion; each event's own ingestion
-/// failure only leaves it out of the count.
+/// past a deferred event, and no more of them than one request asks for.
+/// Returns the number of prepended events, in `Err` when a deferred event
+/// stopped ingestion and in `Ok` otherwise. A transient storage fault defers its event too; any other
+/// failure only leaves the event out of the count.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdus), level = "debug")]
 pub async fn backfill_pdus(
@@ -358,6 +358,11 @@ pub async fn backfill_pdus(
 		return Ok(0);
 	};
 
+	let failed = |e: Error| match e.is_transient_io() {
+		| true => Backfilled::Deferred,
+		| false => Backfilled::Skipped,
+	};
+
 	ingestion_order(pdus)
 		.take(BACKFILL_LIMIT.get())
 		.filter_map(|pdu| {
@@ -369,7 +374,7 @@ pub async fn backfill_pdus(
 		.then(|event| {
 			self.backfill_event(room_id, origin, event)
 				.inspect_err(|e| debug_warn!(%room_id, %e, "Failed to add backfilled pdu"))
-				.unwrap_or(Backfilled::Skipped)
+				.unwrap_or_else(failed)
 		})
 		.map(Ok)
 		.ready_try_fold(0_usize, tally)
@@ -743,9 +748,10 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// timestamp and ID indexes, and adds searchable message or topic content, in
 /// one write. One whose room was deleted while it was checked is skipped. A
 /// stored redaction of the event applies in that write and is weighed again
-/// after it (MSC1659). A redaction of an event outside the timeline is recorded
-/// in its own write for that event, and redacts a copy held there. A membership change is stored naming the
-/// membership it replaced.
+/// after it (MSC1659). A redaction's own write redacts the event it names, in
+/// the timeline or held outside it, and records the redaction for an event not
+/// yet placed. One whose event was placed while it was checked is deferred. A
+/// membership change is stored naming the membership it replaced.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
 pub async fn backfill_pdu(
@@ -841,10 +847,16 @@ async fn backfill_event(
 		.await?
 		.filter(|target| *target != event_id);
 
-	let Some(event) = self
-		.lock_unplaced(&event_id, redacts.as_deref())
+	let target = redacts.as_deref();
+
+	// Applying a redaction rewrites its target's thread root, which takes this lock.
+	let state_lock = self
+		.is_placed(target)
 		.await?
-	else {
+		.then_async(|| self.services.state.mutex.lock(room_id))
+		.await;
+
+	let Some(event) = self.lock_unplaced(&event_id, target).await? else {
 		return Ok(Backfilled::Skipped);
 	};
 
@@ -853,10 +865,21 @@ async fn backfill_event(
 
 	// MSC1659: newest first, a redaction usually arrives before its target.
 	let (value, arrival) = self.redaction_on_arrival(&pdu, value).await?;
-	let pending = self.unplaced_target(redacts).await?;
+	let reason = arrival.redacted().unwrap_or(&pdu);
+	let (pending, applies_to) = match self.is_placed(target).await? {
+		| true => (None, redacts),
+		| false => (redacts, None),
+	};
+
+	// The state lock comes before the guards held here, so a later offer takes it.
+	if applies_to.is_some() && state_lock.is_none() {
+		debug!(%event_id, "Its target was placed while backfill checked it");
+		return Ok(Backfilled::Deferred);
+	}
+
 	let held = pending
 		.as_deref()
-		.map_async(|target| self.redacted_held(target, &pdu))
+		.map_async(|target| self.redacted_held(target, reason))
 		.await
 		.transpose()?
 		.flatten();
@@ -873,10 +896,29 @@ async fn backfill_event(
 		return Ok(Backfilled::Skipped);
 	}
 
+	let redaction = applies_to
+		.map_async(|target| {
+			self.prepare_late_redaction(target, reason, shortroomid)
+				.boxed() // cold arm
+		})
+		.await
+		.transpose()?
+		.flatten();
+
+	// Locked before the count is taken, as an append does.
+	let counters = self
+		.services
+		.pusher
+		.lock_counter_classes(
+			redaction.iter().flat_map(Redaction::notified),
+			redaction.iter().flat_map(Redaction::highlighted),
+		)
+		.await;
+
 	// A pdu_id is not returned from handle_incoming_pdu() when accepting a new
 	// event on this codepath. The pdu_id is instead created here in ℤ−
-	let count = self.services.globals.next_count();
-	let count: i64 = (*count).try_into()?;
+	let next_count = self.services.globals.next_count();
+	let count = i64::try_from(*next_count)?;
 	let pdu_id: RawPduId = PduId {
 		shortroomid,
 		count: PduCount::Backfilled(validated!(0 - count)),
@@ -896,33 +938,57 @@ async fn backfill_event(
 		},
 	};
 
+	let staging = self
+		.services
+		.obligations
+		.staging(Some(next_count));
+
+	let applies = redaction.is_some();
+	let (txn, staging, redacted) = match redaction {
+		| None => (txn, staging, Ok(None)),
+		| Some(redaction) => {
+			let staged =
+				self.stage_prepared_redaction(txn, redaction, &counters, staging, reason);
+
+			staged.boxed().await // cold arm
+		},
+	};
+
+	redacted?;
 	txn.execute();
+
+	if applies {
+		self.services.spaces.cache_evict(room_id);
+	}
+
 	self.release_pending(room_id, &arrival);
+	drop(counters);
 	drop(insert_lock);
 	drop(event);
+
+	// Retires the count, which an adoption record waits for, before the state lock goes.
+	drop(staging);
+	drop(state_lock);
 	drop(mutex_lock);
 
 	debug!("Prepended backfill pdu");
 	Ok(Backfilled::Prepended)
 }
 
-/// The event a backfilled redaction names, when that event has no timeline
-/// position, so the redaction waits for it.
+/// Whether the event a backfilled redaction names, if any, has a timeline
+/// position.
 ///
-/// The caller holds the guard of the event `redacts` names, if any.
+/// The answer stands only while the caller holds that event's guard.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn unplaced_target(&self, redacts: Option<OwnedEventId>) -> Result<Option<OwnedEventId>> {
-	let Some(target) = redacts else {
-		return Ok(None);
-	};
+async fn is_placed(&self, redacts: Option<&EventId>) -> Result<bool> {
+	let position = redacts
+		.map_async(|target| self.get_pdu_id(target).map(NotFound::present))
+		.await
+		.transpose()?
+		.flatten();
 
-	let placed = self
-		.get_pdu_id(&target)
-		.map(NotFound::present)
-		.await?;
-
-	Ok(placed.is_none().then_some(target))
+	Ok(position.is_some())
 }
 
 /// Builds the write that places a backfilled event, its search rows and its

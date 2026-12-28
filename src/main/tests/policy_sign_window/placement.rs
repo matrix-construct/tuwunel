@@ -8,16 +8,20 @@
 use std::{pin::pin, slice::from_ref};
 
 use axum::http::StatusCode;
+use futures::FutureExt;
 use serde_json::{Value, from_str, json, value::to_raw_value};
 use tuwunel_core::{
-	Error, Result, err, implement,
+	Err, Error, Result, err, implement,
 	result::NotFound,
 	ruma::{
 		CanonicalJsonObject, RoomId, UserId,
 		events::room::member::{MembershipState, RoomMemberEventContent},
 	},
 };
-use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
+use tuwunel_matrix::{
+	event::Event,
+	pdu::{PduBuilder, RawPduId},
+};
 use tuwunel_service::{
 	membership::RemoteInvite,
 	rooms::timeline::{Backfilled, Local},
@@ -100,15 +104,15 @@ pub(super) async fn a_relayed_copy_waits_for_the_append(
 
 /// A sender is refused a redaction that backfill stored while it was signed.
 ///
-/// Backfill takes no room state, so it stores the copy while the redaction's
-/// sender holds the room. The send then finds the event in the room's history
-/// and fails before it writes anything.
+/// This server does not hold the event the redaction names, so backfill needs no
+/// room state and stores the copy while the redaction's sender holds the room.
+/// The send then finds the event in the room's history and fails before it
+/// writes anything.
 pub(super) async fn a_send_backfilled_first_is_refused(
 	h: &Harness<'_>,
 	room_id: &RoomId,
 ) -> Result {
-	let target = send(&h.alice, room_id, MESSAGE, "t14", &text("kept")).await?;
-	let redaction = json!({ "redacts": sent_event(target)? });
+	let redaction = json!({ "redacts": "$unheld:remote.example" });
 	let state = h
 		.services
 		.state
@@ -119,17 +123,24 @@ pub(super) async fn a_send_backfilled_first_is_refused(
 	let sent = h.park_and_send(&h.alice, room_id, "m.room.redaction", "t14b", &redaction);
 	let sent = pin!(sent);
 	let sent = parked(h.policy, sent).await?;
-	let relayed = h
-		.asked(room_id, &h.alice_id)
-		.pop()
-		.ok_or_else(|| err!("the policy server was not asked about the redaction"))?;
+	let backfilled = async {
+		let relayed = h
+			.asked(room_id, &h.alice_id)
+			.pop()
+			.ok_or_else(|| err!("the policy server was not asked about the redaction"))?;
 
-	let event_id = h.event_id(&relayed)?;
-	let backfilled = h.backfill(room_id, &relayed).await?;
+		let event_id = h.event_id(&relayed)?;
+		let backfilled = h.backfill(room_id, &relayed).await?;
 
+		Ok::<_, Error>((event_id, backfilled))
+	}
+	.await;
+
+	// The send ends before a failure above returns.
 	h.policy.release.notify_one();
 
 	let (status, body) = sent.await?;
+	let (event_id, backfilled) = backfilled?;
 	let placed = h.services.timeline.get_pdu_id(&event_id).await?;
 	let state_before = h
 		.services
@@ -150,6 +161,49 @@ pub(super) async fn a_send_backfilled_first_is_refused(
 	assert_eq!(h.extremities(room_id).await, leaves);
 	assert_eq!(state_after, state, "the refused send changed the room's state");
 	assert_eq!(state_before, None, "the refused send stored the redaction's state before");
+
+	Ok(())
+}
+
+/// Backfill of a redaction whose event this server holds waits for its sender,
+/// then skips it.
+///
+/// Placing the copy would rewrite the event under the room's state lock, which
+/// the sender holds while the policy server signs the redaction.
+pub(super) async fn backfill_waits_for_a_redaction_being_signed(
+	h: &Harness<'_>,
+	room_id: &RoomId,
+) -> Result {
+	let target = send(&h.alice, room_id, MESSAGE, "t20", &text("gone")).await?;
+	let target_id = sent_event(target)?;
+	let redaction = json!({ "redacts": target_id });
+	let sent = h.park_and_send(&h.alice, room_id, "m.room.redaction", "t20b", &redaction);
+	let sent = pin!(sent);
+	let sent = parked(h.policy, sent).await?;
+	let Some(relayed) = h.asked(room_id, &h.alice_id).pop() else {
+		h.policy.release.notify_one();
+		sent.await?;
+
+		return Err!("the policy server was not asked about the redaction");
+	};
+
+	let backfill = h.backfill(room_id, &relayed);
+	let backfill = pin!(backfill);
+	let backfill = waiting(backfill).await;
+
+	h.policy.release.notify_one();
+
+	let answered = sent_event(sent.await?)?;
+	let backfill = backfill.ok_or_else(|| err!("backfill did not wait for the send"))?;
+	let backfilled = backfill.await?;
+	let event_id = h.event_id(&relayed)?;
+	let placed = h.services.timeline.get_pdu_id(&event_id).await?;
+	let target = h.services.timeline.get_pdu(&target_id).await?;
+
+	assert_eq!(answered, event_id);
+	assert_eq!(backfilled, Backfilled::Skipped, "backfill stored the redaction again");
+	assert!(matches!(placed, RawPduId::Normal(_)), "backfill replaced the send's row");
+	assert!(target.is_redacted(), "the redaction applies");
 
 	Ok(())
 }
@@ -340,5 +394,6 @@ async fn backfill(&self, room_id: &RoomId, event: &CanonicalJsonObject) -> Resul
 	self.services
 		.timeline
 		.backfill_pdu(room_id, &self.policy.name, pdu)
+		.boxed() // size firewall
 		.await
 }

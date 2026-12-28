@@ -5,6 +5,7 @@
 //! only the event itself can show. Erin, on another server, may not.
 
 mod held;
+mod late;
 mod released;
 mod weighed;
 

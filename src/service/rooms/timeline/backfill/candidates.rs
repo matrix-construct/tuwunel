@@ -92,7 +92,7 @@ async fn usual_candidates(&self, room_id: &RoomId) -> Usual {
 		.read_power_levels(room_id);
 
 	let (canonical_alias, power_levels) = join(canonical_alias, power_levels).await;
-	let complete = canonical_alias.is_ok() && matches!(power_levels, Ok((_, true)));
+	let complete = canonical_alias.is_ok() && matches!(power_levels, Ok((_, Ok(()))));
 	let power_levels = power_levels.map(at!(0));
 
 	let power_servers = power_levels

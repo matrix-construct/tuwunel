@@ -44,6 +44,7 @@ use tuwunel_matrix::{
 	room_version::rules as room_version_rules,
 };
 
+pub(crate) use self::user_can::RedactionBy;
 pub use self::view::StateView;
 use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped};
 
@@ -277,8 +278,8 @@ pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<Room
 	effective_power_levels(&create, power_levels)
 }
 
-/// Reads the effective power levels for a room, beside whether the
-/// `m.room.power_levels` event they rest on could be read.
+/// Returns the room's effective power levels and any error reading its
+/// `m.room.power_levels` event.
 ///
 /// An absent event, and one with invalid content, counts as read. One the state
 /// names but storage lacks does not, and gives the room version's defaults as
@@ -288,7 +289,7 @@ pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<Room
 pub(crate) async fn read_power_levels(
 	&self,
 	room_id: &RoomId,
-) -> Result<(RoomPowerLevels, bool)> {
+) -> Result<(RoomPowerLevels, Result)> {
 	let snapshot = self
 		.services
 		.state
@@ -304,9 +305,12 @@ pub(crate) async fn read_power_levels(
 		.map(Ok);
 
 	let (create, power_levels) = try_join(create, power_levels).await?;
-	let read = power_levels.is_ok();
+	let (power_levels, read) = match power_levels {
+		| Ok(power_levels) => (power_levels, Ok(())),
+		| Err(error) => (None, Err(error)),
+	};
 
-	effective_power_levels(&create, power_levels.ok().flatten()).map(|levels| (levels, read))
+	effective_power_levels(&create, power_levels).map(|levels| (levels, read))
 }
 
 fn effective_power_levels(

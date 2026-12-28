@@ -120,6 +120,18 @@ pub struct Service {
 	#[cfg(test)]
 	pub(crate) redaction_target: Fault,
 
+	/// Interrupts a backfilled redaction's read of the room's power levels.
+	#[cfg(test)]
+	pub(crate) power_levels: Fault,
+
+	/// Interrupts a redaction's read of its target's row before its write.
+	#[cfg(test)]
+	pub(crate) target_row: Fault,
+
+	/// Interrupts a redaction's read of its target's row through its write.
+	#[cfg(test)]
+	pub(crate) staged_target_row: Fault,
+
 	/// Interrupts the scan of the redactions pending for an event.
 	#[cfg(test)]
 	pub(crate) pending_rows: Fault,
@@ -248,6 +260,12 @@ impl crate::Service for Service {
 			mutex_event: EventMutexMap::new(),
 			#[cfg(test)]
 			redaction_target: Fault::default(),
+			#[cfg(test)]
+			power_levels: Fault::default(),
+			#[cfg(test)]
+			target_row: Fault::default(),
+			#[cfg(test)]
+			staged_target_row: Fault::default(),
 			#[cfg(test)]
 			pending_reason: Fault::default(),
 			#[cfg(test)]
