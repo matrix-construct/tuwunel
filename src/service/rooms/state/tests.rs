@@ -10,11 +10,12 @@
 //! event's state over a room pointer that does not decode is refused.
 //!
 //! A room's version is stored by the first read that finds it, and answers later
-//! ones until the room's state is forced or the caches are cleared.
+//! ones until the room's state is forced or the caches are cleared. A forced
+//! state or a purge during the load keeps the old version from staying stored.
 
 use std::{iter::once, sync::Arc};
 
-use futures::StreamExt;
+use futures::{StreamExt, TryFutureExt};
 use ruma::{
 	CanonicalJsonObject, EventId, RoomId, RoomVersionId, UserId, event_id,
 	events::StateEventType, room_id, user_id,
@@ -25,15 +26,15 @@ use tuwunel_core::{
 	config::Figment,
 	utils::{calculate_hash, result::NotFound},
 };
-use tuwunel_database::SEP;
+use tuwunel_database::{KeyBuf, SEP};
 use tuwunel_matrix::PduEvent;
 
 use crate::{
 	Service, Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, compress_state, fixture, json_events, pdu_json, save_room_state, store_outlier,
-		with_state_key,
+		Warnings, WatchedRow, compress_state, fixture, json_events, one_write, pdu_json,
+		save_room_state, store_outlier, with_state_key,
 	},
 };
 
@@ -272,6 +273,129 @@ async fn forcing_a_rooms_state_drops_its_stored_version() -> Result {
 	assert_eq!(version, RoomVersionId::V11, "the forced create event's version");
 
 	Ok(())
+}
+
+/// A forced state that commits while the version loads leaves the forced create
+/// event's version, not the loaded one.
+///
+/// The pointer moves as the version is stored, the last moment at which the
+/// forced state's own removal of the row can have come too early.
+#[tokio::test]
+async fn a_version_loaded_before_a_forced_state_is_not_kept() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let before = created(services, event_id!("$create:localhost"), "10").await?;
+	let after = created(services, event_id!("$other-create:localhost"), "11").await?;
+	let forced = services
+		.state_compressor
+		.save_state(room(), after)
+		.await?
+		.shortstatehash;
+
+	save_room_state(services, room(), before).await?;
+
+	load_overtaken(services, move |services| {
+		services.db["roomid_shortstatehash"].insert(room(), forced.to_be_bytes());
+	})
+	.await?;
+
+	let version = services.state.get_room_version(room()).await?;
+
+	assert_eq!(version, RoomVersionId::V11, "the forced create event's version");
+
+	Ok(())
+}
+
+/// A purge that commits while the version loads leaves no stored version.
+///
+/// The pointer goes as the version is stored, so the load finds none to compare
+/// with the snapshot it read.
+#[tokio::test]
+async fn a_version_loaded_before_a_purge_is_not_kept() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	save_created_room(services).await?;
+
+	load_overtaken(services, |services| {
+		services.db["roomid_shortstatehash"].remove(room());
+	})
+	.await?;
+
+	let row = services.db["roomid_version"].get(room()).await;
+
+	assert!(row.is_missing(), "a purged room keeps no version");
+
+	Ok(())
+}
+
+/// A purge removes the stored version no earlier than the state pointer.
+///
+/// Removed earlier, a version loading meanwhile could be stored in between and
+/// find the pointer where it was.
+#[tokio::test]
+async fn a_purge_removes_the_version_with_the_pointer() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	save_created_room(services).await?;
+	services.state.get_room_version(room()).await?;
+
+	let lock = services.state.mutex.lock(room()).await;
+	let purge = async {
+		services
+			.state
+			.delete_room_shortstatehash(room(), &lock)
+	};
+
+	let removed = one_write(services, &version_row(), purge, |services| {
+		services.db["roomid_shortstatehash"]
+			.get_blocking(room())
+			.is_err()
+	})
+	.await?;
+
+	assert_eq!(removed, [Some(true)], "the pointer outlives the version");
+
+	Ok(())
+}
+
+/// Loads the room's version, moving its state pointer by `replace` as the
+/// version is stored.
+///
+/// A replacement that commits earlier in the load finds no version to delete, so
+/// it leaves the same rows.
+async fn load_overtaken<Replace>(services: &Arc<Services>, replace: Replace) -> Result
+where
+	Replace: Fn(&Services) + Clone + Send + Sync + 'static,
+{
+	let load = services
+		.state
+		.get_room_version(room())
+		.map_ok(|_| ());
+
+	let stored = one_write(services, &version_row(), load, move |services| {
+		replace(services);
+		true
+	})
+	.await?;
+
+	assert_eq!(stored, [Some(true)], "the load stores no version");
+
+	Ok(())
+}
+
+fn version_row() -> [WatchedRow; 1] {
+	[("roomid_version", KeyBuf::from_slice(room().as_bytes()))]
 }
 
 async fn omits_unreadable_entries<Summarize>(summarize: Summarize) -> Result
