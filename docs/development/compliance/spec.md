@@ -20,7 +20,7 @@ These rules keep the scores comparable:
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 334 | 32 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 335 | 31 | 16 | 100 | 0 | 482 | 54 | 1 |
 | Server-Server API | 71 | 7 | 10 | 0 | 0 | 88 | 14 | 3 |
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
@@ -29,7 +29,7 @@ These rules keep the scores comparable:
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 550 | 63 | 61 | 193 | 0 | 867 | 102 | 37 |
+| **All** | 551 | 62 | 61 | 193 | 0 | 867 | 102 | 37 |
 
 ## Pages
 
@@ -37,7 +37,7 @@ These rules keep the scores comparable:
 - [Server-Server API](spec/federation.md): 88 rows
 - [Application Service, Push and Identity APIs](spec/services.md): 70 rows
 - [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 124 rows that are not `yes`, from every part
+- [Gaps](spec/gaps.md): the 123 rows that are not `yes`, from every part
 
 ## Common Sections
 
@@ -59,7 +59,7 @@ The parts of the specification that every API builds on.
 | ✅&nbsp;◐ | 100/100 | [Common concepts: Timestamps](https://spec.matrix.org/v1.20/#timestamps) |  |
 | ✅&nbsp;● | 100/100 | [Specification Versions](https://spec.matrix.org/v1.20/#specification-versions) | `/versions` lists `v1.1` to `v1.19`. It does not claim `v1.20` yet. |
 | ✅&nbsp;◐ | 100/100 | [Specification Versions: Endpoint versioning](https://spec.matrix.org/v1.20/#endpoint-versioning) |  |
-| 🟨&nbsp;●&nbsp;⚙️ | 50/50 | [Specification Versions: Deprecation policy](https://spec.matrix.org/v1.20/#deprecation-policy) | `/initialSync`, `/events/{eventId}`, `POST /account/3pid` and query string tokens are missing. Old media access is off by default. ⚙️ `media.allow_legacy`, `media.request_legacy` |
+| 🟨&nbsp;◐&nbsp;⚙️ | 60/60 | [Specification Versions: Deprecation policy](https://spec.matrix.org/v1.20/#deprecation-policy) | Versions back to `r0.0.1` are advertised, but `/initialSync`, `POST /account/3pid`, tokens in the query string and more are gone. ⚙️ `media.allow_legacy`, `media.request_legacy` |
 | ✅&nbsp;◐ | 100/100 | [Specification Versions: Legacy versioning](https://spec.matrix.org/v1.20/#legacy-versioning) |  |
 
 ### Appendices
