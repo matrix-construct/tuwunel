@@ -104,6 +104,7 @@ async fn exercise(services: &Services, base: &str, listener: TcpListener) -> Res
 	};
 
 	h.malformed_alias().await?;
+	h.spaced_alias().await?;
 	h.memberships().await?;
 	h.reserved_alias().await?;
 	h.concurrent_creation().await?;
@@ -167,6 +168,41 @@ async fn malformed_alias(&self) -> Result {
 	let found: Value = serde_json::from_str(&answered(reply, StatusCode::OK).await?)?;
 
 	assert_eq!(field(&found, "room_id")?, room, "the longest alias names another room");
+
+	self.receivers.quiet()
+}
+
+/// A new room takes an alias with whitespace in it, which then resolves.
+///
+/// Only a colon and a NUL are barred from an alias's name.
+#[implement(Harness, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn spaced_alias(&self) -> Result {
+	let server_name = self.services.globals.server_name();
+	let room = self
+		.alice
+		.create_room(&json!({ "room_alias_name": "the pub\u{3000}garden" }))
+		.await?;
+
+	self.asked().await?;
+
+	let alias = RoomAliasId::parse(format!("#the pub\u{3000}garden:{server_name}"))?;
+
+	assert_eq!(self.resolved(&alias).await?, Some(room), "{alias}");
+
+	let rooms = self.joined().await;
+	let url = self.alice.url("createRoom");
+
+	for barred in ["the:pub", "the\0pub"] {
+		let reply = self
+			.alice
+			.post_url(&url, &json!({ "room_alias_name": barred }))
+			.await?;
+
+		refused(reply, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+	}
+
+	assert_eq!(self.joined().await, rooms, "a refused creation left a room");
 
 	self.receivers.quiet()
 }

@@ -961,10 +961,6 @@ async fn room_alias_check(
 			"Room alias contained `:` which is not allowed. Please note that this expects a \
 			 localpart, not the full room alias.",
 		)));
-	} else if room_alias_name.contains(char::is_whitespace) {
-		return Err!(Request(InvalidParam(
-			"Room alias contained spaces which is not a valid room alias.",
-		)));
 	}
 
 	// check if room alias is forbidden
