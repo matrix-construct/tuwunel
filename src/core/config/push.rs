@@ -7,6 +7,8 @@
 use serde::Deserialize;
 use tuwunel_macros::config_example_generator;
 
+use super::true_fn;
+
 /// Push notifications
 ///
 /// Controls delivery to the push gateways that clients register for their
@@ -91,6 +93,19 @@ pub struct Push {
 	#[serde(default)]
 	pub suppress_when_active: bool,
 
+	/// Clears the sender's unread counts in every thread of a room when they
+	/// send an event to that room.
+	///
+	/// Set this to false to clear only the timeline the event belongs to: the
+	/// main timeline, or the one thread it replies in. Unread replies in the
+	/// other threads then stay unread until a read receipt covers them. A
+	/// client that does not ask for per-thread counts sees those replies in
+	/// the room's count, and has to send an unthreaded receipt to clear them.
+	///
+	/// reloadable: yes
+	#[serde(default = "true_fn")]
+	pub send_clears_threads: bool,
+
 	/// Seconds an unread notification waits before an email pusher mails it.
 	///
 	/// Email notifications need `[global.smtp]`; a user receives them when
@@ -115,6 +130,7 @@ impl Default for Push {
 			everything: Default::default(),
 			msc3664_related_event_match: Default::default(),
 			suppress_when_active: Default::default(),
+			send_clears_threads: true_fn(),
 			email_delay: default_email_delay(),
 		}
 	}

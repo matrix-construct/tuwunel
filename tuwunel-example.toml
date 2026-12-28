@@ -4448,6 +4448,19 @@
 #
 #suppress_when_active = false
 
+# Clears the sender's unread counts in every thread of a room when they
+# send an event to that room.
+#
+# Set this to false to clear only the timeline the event belongs to: the
+# main timeline, or the one thread it replies in. Unread replies in the
+# other threads then stay unread until a read receipt covers them. A
+# client that does not ask for per-thread counts sees those replies in
+# the room's count, and has to send an unthreaded receipt to clear them.
+#
+# reloadable: yes
+#
+#send_clears_threads = true
+
 # Seconds an unread notification waits before an email pusher mails it.
 #
 # Email notifications need `[global.smtp]`; a user receives them when

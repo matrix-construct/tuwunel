@@ -420,6 +420,9 @@ where
 	let (member, member_prepared) =
 		member.map_or_else(|error| (None, Err(error)), |member| (member, Ok(())));
 
+	// Also before the insert lock, since it may read the events this one relates to.
+	let sender_read = self.sender_read_thread(pdu).await;
+
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
 	// Backfill and purge place and remove events under the insert lock, so the
@@ -485,7 +488,7 @@ where
 	let reset = Reset {
 		user_id,
 		room_id,
-		thread: &ReceiptThread::Unthreaded,
+		thread: &sender_read,
 		stamp: *next_count,
 	};
 
@@ -742,9 +745,26 @@ async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> 
 	Some(position)
 }
 
+/// Returns what a sender reads by sending this event.
+///
+/// That is the room with every thread, unless `push.send_clears_threads` is
+/// off. Then it is only the timeline the event belongs to.
+#[implement(super::Service)]
+async fn sender_read_thread(&self, pdu: &PduEvent) -> ReceiptThread {
+	if self.services.config.push.send_clears_threads {
+		return ReceiptThread::Unthreaded;
+	}
+
+	self.services
+		.threads
+		.get_thread_id(pdu)
+		.await
+		.map_or(ReceiptThread::Main, ReceiptThread::Thread)
+}
+
 /// Stages the sender's own read of its event: the private marker at the event,
-/// unannounced, and the reset of the sender's counts in the room, every
-/// thread's included, read through the event.
+/// unannounced, and the reset of the sender's counts in the timelines the
+/// reset names, read through the event.
 ///
 /// The sending client then gets no notification for what it sent. The caller
 /// holds the sender's counters through the commit.
