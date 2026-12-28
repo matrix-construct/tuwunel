@@ -4,6 +4,7 @@
 //! Carol, on his server, may redact his events under the federation rule, which
 //! only the event itself can show. Erin, on another server, may not.
 
+mod held;
 mod released;
 mod weighed;
 

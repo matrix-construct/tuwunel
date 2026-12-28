@@ -32,8 +32,7 @@ use tuwunel_matrix::{
 	pdu::{PRIVATE_UNSIGNED, PduCount, PduEvent, RawPduId},
 };
 
-pub(super) use self::pending::Arrival;
-use self::pending::Held;
+pub(super) use self::pending::{Arrival, Held};
 use super::{Position, Rewrite};
 use crate::{
 	integrity::leading_json,
@@ -61,8 +60,8 @@ pub(super) struct Redaction {
 	/// pending row.
 	accepted: Option<Accepted>,
 
-	/// The redacted form of a state event held outside the timeline, which
-	/// replaces the held copy.
+	/// The redacted form of a target held outside the timeline, which replaces
+	/// the held copy.
 	held: Option<Held>,
 }
 
@@ -250,7 +249,7 @@ pub(crate) async fn redact_pdu<E: Event + Send + Sync>(
 /// Reads the redaction `reason` of `target` before the redaction's write.
 ///
 /// A target with no accepted PDU ID gets the withheld sticky redaction marker
-/// and a pending row, and a state event held there is redacted where it is. A
+/// and a pending row, and a copy held there is redacted where it is. A
 /// failed read of the ID, of the target's row or room version, or of whether
 /// its original is retained fails the redaction before anything is staged. For
 /// an accepted target this reads the refund of its unread counts, its thread
@@ -453,8 +452,8 @@ pub(super) async fn stage_redaction<E: Event + Send + Sync>(
 }
 
 /// Stages the withheld sticky redaction marker of a target outside the
-/// timeline, the redaction's pending row, and the redacted form of a state event
-/// held there.
+/// timeline, the redaction's pending row, and the redacted form of a copy held
+/// there.
 ///
 /// The marker refuses the target's promotion should it arrive later as a
 /// withheld sticky event. Should the target be placed, its write weighs the
@@ -473,9 +472,9 @@ fn stage_unknown<E: Event>(
 		.sticky
 		.mark_redacted(&mut txn, shortroomid, target);
 
-	if let Some(held) = held {
-		self.stage_held(&mut txn, target, &held);
-	}
+	let txn = held
+		.into_iter()
+		.fold(txn, |txn, held| self.stage_held(txn, target, &held));
 
 	self.stage_pending(txn, reason.room_id(), target, reason.event_id())
 }

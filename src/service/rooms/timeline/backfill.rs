@@ -31,7 +31,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	smallvec::SmallVec,
 	utils::{
-		BoolExt, IterStream, ReadyExt, TryReadyExt,
+		BoolExt, IterStream, OptionExt, ReadyExt, TryReadyExt,
 		future::{BoolExt as FutureBoolExt, TryExtExt},
 		result::NotFound,
 	},
@@ -796,7 +796,7 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 /// one write. One whose room was deleted while it was checked is skipped. A
 /// stored redaction of the event applies in that write and is weighed again
 /// after it (MSC1659). A redaction of an event outside the timeline is recorded
-/// in its own write for that event. A membership change is stored naming the
+/// in its own write for that event, and redacts a copy held there. A membership change is stored naming the
 /// membership it replaced.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self, pdu), level = "debug")]
@@ -864,7 +864,15 @@ pub async fn backfill_pdu(
 		return Ok(withheld);
 	}
 
-	let Some(event) = self.lock_unplaced(&event_id).await? else {
+	let redacts = self
+		.redaction_target(&pdu)
+		.await?
+		.filter(|target| *target != event_id);
+
+	let Some(event) = self
+		.lock_unplaced(&event_id, redacts.as_deref())
+		.await?
+	else {
 		return Ok(Backfilled::Skipped);
 	};
 
@@ -873,7 +881,13 @@ pub async fn backfill_pdu(
 
 	// MSC1659: newest first, a redaction usually arrives before its target.
 	let (value, arrival) = self.redaction_on_arrival(&pdu, value).await?;
-	let pending = self.unplaced_target(&pdu).await?;
+	let pending = self.unplaced_target(redacts).await?;
+	let held = pending
+		.as_deref()
+		.map_async(|target| self.redacted_held(target, &pdu))
+		.await
+		.transpose()?
+		.flatten();
 
 	let insert_lock = self.mutex_insert.lock(room_id).await;
 
@@ -900,8 +914,14 @@ pub async fn backfill_pdu(
 	let txn = self.backfill_txn(&pdu_id, &pdu, &value);
 	let txn = self.stage_arrival(txn, &arrival, &pdu);
 	let txn = match &pending {
-		| Some(target) => self.stage_pending(txn, room_id, target, &event_id),
 		| None => txn,
+		| Some(target) => {
+			let txn = held
+				.into_iter()
+				.fold(txn, |txn, held| self.stage_held(txn, target, &held));
+
+			self.stage_pending(txn, room_id, target, &event_id)
+		},
 	};
 
 	txn.execute();
@@ -917,24 +937,11 @@ pub async fn backfill_pdu(
 /// The event a backfilled redaction names, when that event has no timeline
 /// position, so the redaction waits for it.
 ///
-/// `None` for any other event, and for a redaction naming itself.
+/// The caller holds the guard of the event `redacts` names, if any.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn unplaced_target(&self, pdu: &PduEvent) -> Result<Option<OwnedEventId>> {
-	if *pdu.kind() != TimelineEventType::RoomRedaction {
-		return Ok(None);
-	}
-
-	let rules = self
-		.services
-		.state
-		.get_room_version_rules(pdu.room_id())
-		.await?;
-
-	let Some(target) = pdu
-		.redacts_id(&rules)
-		.filter(|target| target != pdu.event_id())
-	else {
+async fn unplaced_target(&self, redacts: Option<OwnedEventId>) -> Result<Option<OwnedEventId>> {
+	let Some(target) = redacts else {
 		return Ok(None);
 	};
 

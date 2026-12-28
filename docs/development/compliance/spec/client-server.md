@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 323 | 43 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 323 | 43 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 324 | 42 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 324 | 42 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -242,7 +242,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Events: Size limits](https://spec.matrix.org/v1.20/client-server-api/#size-limits) |  |
 | ✅&nbsp;◐ | 90/90 | [Events: Syncing](https://spec.matrix.org/v1.20/client-server-api/#syncing) | Works with long polling, gaps and paging tokens. `state` can repeat the last state event already sent. |
 | ✅&nbsp;◐ | 100/100 | [Events: Sending events to a room](https://spec.matrix.org/v1.20/client-server-api/#sending-events-to-a-room) |  |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/100 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works in the timeline, but removed content stays in the next state event's `prev_content`, and some redactions received early are lost. ⚙️ `rooms.redaction.save_unredacted_events` |
+| ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works for clients and servers. A redacted state event's old content stays visible in the next one's `prev_content`. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
 | 🟨&nbsp;◐ | 70/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations within a room are tracked, but not in history fetched from other servers. Those without a `rel_type` are not ignored. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Thread summaries miss older fetched history. By default edits and references are not added. When on, they ignore history visibility. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |

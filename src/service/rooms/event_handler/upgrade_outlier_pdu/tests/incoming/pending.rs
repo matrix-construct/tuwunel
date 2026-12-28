@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
-	room_id, server_name, user_id,
+	room_id, server_name, signatures::Verified, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::{Event, PduEvent};
 
 use super::{
-	SignedEvent, backfill, bob, carol, created, member, message, redaction, remote, stored,
+	super::candidate_key, SignedEvent, backfill, bob, carol, created, member, message, redaction,
+	remote, stored,
 };
 use crate::{
 	Services,
@@ -339,12 +340,14 @@ async fn original_name(services: &Services, event_id: &EventId) -> Result<JsonVa
 	Ok(name)
 }
 
-/// Bob's redaction of his message leaves a held copy of it as it is.
+/// Bob's redaction of his message redacts a held copy of it at once.
 ///
-/// Clients never read a held message. Its placement applies the pending row, and
-/// until then it stays whole, as a held redaction must to keep its target.
+/// Other servers can fetch a held message by its ID. Its original is retained,
+/// and the pending row stays for its placement. A whole copy stored again is
+/// redacted as it is stored. A withheld sticky event's candidate row goes, since
+/// it is never promoted.
 #[tokio::test]
-async fn a_redaction_leaves_a_held_message_alone() -> Result {
+async fn a_redaction_reaches_a_held_message() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -363,15 +366,44 @@ async fn a_redaction_leaves_a_held_message_alone() -> Result {
 		.timeline
 		.add_pdu_outlier(&target_id, &from_value(held(&target))?);
 
+	let candidate = candidate_key(services, room, &target_id).await?;
+	let candidates = &services.db["roomid_softfailedsticky"];
+
+	candidates.insert(&candidate, u64::MAX.to_be_bytes());
+
 	receive(services, remote(), room, later).await?;
 
-	let copy = stored(services, &target_id).await?;
+	let original = services
+		.retention
+		.get_original_pdu_json(&target_id)
+		.await?;
 
-	assert_eq!(copy["content"]["body"], "hello", "the held copy is untouched");
+	assert_eq!(stored(services, &target_id).await?["content"], json!({}), "it loses its text");
+	assert_eq!(redacted_by(services, &target_id).await?, later_id.as_str(), "naming it");
+	assert_eq!(to_value(original)?["content"]["body"], "hello", "keeping its original");
 	assert!(
 		readable(services, PENDING, (room, &target_id, &later_id)),
 		"the row waits for it"
 	);
+	assert!(candidates.get_blocking(&candidate).is_err(), "a sticky one is weighed no more");
+
+	let whole = from_value(held(&target))?;
+
+	services
+		.timeline
+		.add_outlier_unless_accepted(&target_id, &whole)
+		.await?;
+
+	assert_eq!(stored(services, &target_id).await?["content"], json!({}), "nor does it return");
+
+	services
+		.timeline
+		.add_verified_outlier(&target_id, &whole, &Verified::All)
+		.await;
+
+	let copy = stored(services, &target_id).await?;
+
+	assert_eq!(copy["content"], json!({}), "nor with a join's state");
 
 	Ok(())
 }

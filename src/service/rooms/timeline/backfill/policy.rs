@@ -14,7 +14,7 @@ use tuwunel_matrix::{PduEvent, event::Event};
 use super::Backfilled;
 use crate::{
 	antispam::{Refusal, RefusalKind},
-	rooms::{event_handler::PolicyCheck, short::ShortRoomId, timeline::EventMutexGuard},
+	rooms::{event_handler::PolicyCheck, short::ShortRoomId, timeline::EventGuards},
 };
 
 /// Asks the policy server about a backfilled event, then the antispam
@@ -122,7 +122,7 @@ pub(super) async fn mark_refused(
 	shortroomid: ShortRoomId,
 ) -> Result {
 	let _state_lock = self.services.state.mutex.lock(room_id).await;
-	let Some(_event) = self.lock_unplaced(event_id).await? else {
+	let Some(_event) = self.lock_unplaced(event_id, None).await? else {
 		return Ok(());
 	};
 
@@ -139,15 +139,21 @@ pub(super) async fn mark_refused(
 	Ok(())
 }
 
-/// Takes the guard of an event backfill checked, returning it only while the
-/// event is still outside the timeline.
+/// Returns the guards of a backfilled event and of the event it redacts, if any,
+/// only while the backfilled event is still outside the timeline.
 ///
 /// A local send holds no federation mutex, so it may have appended the event
 /// while backfill asked about it. The placement is read under the guard.
 #[implement(super::super::Service)]
 #[tracing::instrument(skip(self), level = "trace")]
-pub(super) async fn lock_unplaced(&self, event_id: &EventId) -> Result<Option<EventMutexGuard>> {
-	let locked = self.lock_event(event_id).await;
+pub(super) async fn lock_unplaced(
+	&self,
+	event_id: &EventId,
+	redacts: Option<&EventId>,
+) -> Result<Option<EventGuards>> {
+	let locked = self
+		.lock_event_and_target(event_id, redacts)
+		.await;
 
 	#[cfg(test)]
 	let locked = self.backfill_placement.read(locked);

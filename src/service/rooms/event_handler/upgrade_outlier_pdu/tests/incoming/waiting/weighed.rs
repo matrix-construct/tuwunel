@@ -245,7 +245,11 @@ fn banned(services: &Services, room: &RoomId, redaction: &JsonValue) -> Result<S
 ///
 /// It follows the event Carol's `redaction` follows, so the redaction neither
 /// cites nor needs it and only the room's current state brings it to bear.
-fn policy(services: &Services, room: &RoomId, redaction: &JsonValue) -> Result<SignedEvent> {
+pub(super) fn policy(
+	services: &Services,
+	room: &RoomId,
+	redaction: &JsonValue,
+) -> Result<SignedEvent> {
 	let (sign, [create, creator_join, _]) = signed_opening(services, room)?;
 	let public_key = Base64::<Standard>::new(vec![1; 32]);
 	let content = json!({

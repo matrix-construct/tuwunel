@@ -244,7 +244,11 @@ fn signed(services: &Services, event: JsonValue) -> Result<SignedEvent> {
 /// Fetching an event another cites as authorization leaves it stored this way:
 /// known, and outside the timeline.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn hold(services: &Services, room: &RoomId, (id, event): &SignedEvent) -> Result {
+pub(super) async fn hold(
+	services: &Services,
+	room: &RoomId,
+	(id, event): &SignedEvent,
+) -> Result {
 	let rules = room_version_rules(&RoomVersionId::V11)?;
 	let event = from_value(event.clone())?;
 	let (_, event) = PduEvent::from_object_federation(room, id, event, &rules)?;

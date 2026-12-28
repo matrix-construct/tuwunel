@@ -85,8 +85,10 @@ impl From<Kind> for u8 {
 /// Reads ahead the candidate row of a sticky event that only the room's current
 /// state refused, so a change to that state weighs it again.
 ///
-/// None for an event no longer sticky, or in a room whose short id cannot be
-/// read, which is logged. The row is staged by `stage_withhold` into the
+/// None for an event no longer sticky, one known to be held redacted, or one in a
+/// room whose short id cannot be read, which is logged. An event whose copy cannot
+/// be read keeps its candidate, since only the row brings it back. The row is
+/// staged by `stage_withhold` into the
 /// event's soft-failed write, under the room's state lock.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
@@ -96,6 +98,19 @@ pub(crate) async fn prepare_withhold(
 	pdu: &PduEvent,
 ) -> Option<Candidate> {
 	let until = pdu.sticky_until(now_millis())?;
+
+	// A redacted copy cannot pass the pipeline again.
+	let redacted = self
+		.services
+		.timeline
+		.held_redaction(pdu.event_id())
+		.await
+		.is_ok_and(|held| held.is_some());
+
+	if redacted {
+		return None;
+	}
+
 	let shortroomid = self.shortroomid(room_id).await?;
 
 	Some(Candidate { shortroomid, until })
@@ -148,12 +163,14 @@ pub(crate) async fn forfeit(&self, room_id: &RoomId, pdu: &PduEvent) {
 /// promoted.
 ///
 /// The marker is written blind for any such target, and expires past every
-/// event still sticky when it is written.
+/// event still sticky when it is written. The same write deletes the target's
+/// candidate row unread, since a redacted copy cannot pass the pipeline again.
 #[implement(Service)]
 pub(crate) fn mark_redacted(&self, txn: &mut Txn, shortroomid: ShortRoomId, event_id: &EventId) {
 	let until = now_millis().saturating_add(REDACTED_FOR);
 	let marker: Row<'_> = (shortroomid, event_id, Kind::Redacted.into());
 
+	self.stage_promoted(txn, shortroomid, event_id);
 	txn.put(&self.db.roomid_softfailedsticky, marker, until);
 }
 
