@@ -17,6 +17,7 @@ use self::{
 	client::{Client, accepted, field, register},
 	duplicate_annotations::duplicate_annotations,
 	fixture::boot,
+	ignored_state::ignored_state_reply,
 	plain_replies::plain_replies,
 	refused::refused,
 	relations_parent::{membership_visibility, requester_visibility, unfolded_view},
@@ -45,6 +46,9 @@ mod history_visibility;
 #[expect(dead_code)] // The add-on's invite-and-join helper is unused here.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "bundle_requester_view/ignored_state.rs"]
+mod ignored_state;
 
 #[path = "bundle_requester_view/plain_replies.rs"]
 mod plain_replies;
@@ -139,6 +143,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	membership_visibility(&visible, &leaver, &leaver_id).await?;
 	unfolded_view(&visible, &erased, &erased_id, &leaver).await?;
 	thread_views(&reader, &reader_id, &ignored, &visible).await?;
+	ignored_state_reply(&reader, &ignored, &visible).await?;
 	former_member_view(&reader, &leaver, &leaver_id, &visible).await?;
 	thread_roots(&visible).await?;
 	rejoiner_view(&rejoiner, &visible).await

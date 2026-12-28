@@ -336,9 +336,9 @@ fn replace_thread_latest(pdu: &mut Pdu, latest: Pdu) -> Option<()> {
 
 /// Whether one requester may be shown `pdu` inside an aggregation.
 ///
-/// An event the requester's ignore list hides never is (MSC2675); otherwise
-/// the room's history visibility decides. The ignore test runs first because
-/// it reads nothing.
+/// An event whose sender the requester ignores never is, not even a state
+/// event, which other paths still serve (MSC2675); otherwise the room's history
+/// visibility decides. The ignore test runs first because it reads nothing.
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
 async fn shown_to(
@@ -347,7 +347,7 @@ async fn shown_to(
 	ignored: Option<&IgnoredUserListEventContent>,
 	pdu: &Pdu,
 ) -> bool {
-	!is_ignored_event(ignored, pdu)
+	!is_ignored(ignored, pdu.sender())
 		&& self
 			.services
 			.state_accessor
