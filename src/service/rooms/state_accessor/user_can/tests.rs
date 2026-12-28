@@ -84,14 +84,25 @@ async fn redaction_authority_does_not_cross_room_boundaries() -> Result {
 				.user_can_redact(ids.unknown, ids.owner, ids.room, federation)
 				.await?
 		);
+	}
 
-		for protected in [ids.create, ids.acl] {
-			services
-				.state_accessor
-				.user_can_redact(protected, ids.owner, ids.room, federation)
-				.await
-				.expect_err("protected state event");
-		}
+	let judged = async |target, sender, federation| {
+		services
+			.state_accessor
+			.user_can_redact(target, sender, ids.room, federation)
+			.await
+			.ok()
+	};
+
+	let (local, federated) = (false, true);
+	let requested = |target, sender| judged(target, sender, local);
+	let received = |target, sender| judged(target, sender, federated);
+
+	// A request for either is refused; a received redaction of an ACL is not.
+	for (target, applies) in [(ids.create, false), (ids.acl, true)] {
+		assert_eq!(requested(target, ids.owner).await, None, "{target} by request");
+		assert_eq!(received(target, ids.owner).await, Some(applies), "{target} received");
+		assert_eq!(received(target, ids.peer).await, Some(false), "{target} by a peer");
 	}
 
 	Ok(())

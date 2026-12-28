@@ -312,7 +312,7 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 /// later events.
 ///
 /// The signer owns the key, so a test signs its own events in the room with it.
-fn signed_opening(
+pub(super) fn signed_opening(
 	services: &Services,
 	room: &RoomId,
 ) -> Result<(impl Fn(JsonValue) -> Result<SignedEvent> + use<>, [SignedEvent; 3])> {
@@ -380,8 +380,8 @@ async fn a_redaction_leaves_a_held_message_alone() -> Result {
 /// before the copy arrived.
 ///
 /// The permission check passes a powerful sender while the target is missing, so
-/// another room's event, a create event or a server ACL can turn up afterwards.
-/// The topic is the control: the same call redacts it.
+/// another room's event or a create event can turn up afterwards. The topic and
+/// the server ACL are redacted by the same call.
 #[tokio::test]
 async fn a_redaction_leaves_a_forbidden_held_copy_alone() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -408,7 +408,7 @@ async fn a_redaction_leaves_a_forbidden_held_copy_alone() -> Result {
 		(event_id!("$topic:localhost"), room, "m.room.topic", true),
 		(event_id!("$foreign:localhost"), other, "m.room.topic", false),
 		(event_id!("$create:localhost"), room, "m.room.create", false),
-		(event_id!("$acl:localhost"), room, "m.room.server_acl", false),
+		(event_id!("$acl:localhost"), room, "m.room.server_acl", true),
 	] {
 		let copy = with_state_key(pdu_json(target, owner, bob(), kind, &content), "");
 		let staging = &mut services.obligations.staging(None);
@@ -455,7 +455,7 @@ where
 ///
 /// JSON null when the row records none: the event is not redacted.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn redacted_by(services: &Services, event_id: &EventId) -> Result<JsonValue> {
+pub(super) async fn redacted_by(services: &Services, event_id: &EventId) -> Result<JsonValue> {
 	let stored = stored(services, event_id).await?;
 	let redaction = stored["unsigned"]["redacted_because"]["event_id"].clone();
 

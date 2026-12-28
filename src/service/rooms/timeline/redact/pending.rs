@@ -25,7 +25,7 @@ use tuwunel_matrix::{
 	pdu::{PduEvent, storable},
 };
 
-use super::{redact_keeping_thread, redacted_because, restorable};
+use super::{redact_keeping_thread, redactable, redacted_because};
 
 /// A pending row's key: the room, the target and the redaction.
 ///
@@ -206,8 +206,7 @@ async fn first_applying(
 
 /// The pending redaction `id`, when its sender may redact `target` now.
 ///
-/// A redaction that cannot be read, or whose target the predicate refuses to
-/// judge, is passed over.
+/// A redaction that cannot be read or judged is passed over.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Option<PduEvent> {
@@ -261,7 +260,7 @@ pub(super) async fn redacted_outlier(
 		.get_outlier_pdu_json(target)
 		.await
 		.present()?
-		.filter(|json| json.contains_key("state_key") && restorable(json, reason.room_id()))
+		.filter(|json| json.contains_key("state_key") && redactable(json, reason.room_id()))
 		.and_then(|json| {
 			PduEvent::from_object_and_eventid(target, json.clone())
 				.ok()

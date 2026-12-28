@@ -195,7 +195,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2946 | ✅ ● | 90/100 | Spaces Summary | Works. Rooms another server reports as inaccessible are asked for again. |
 | MSC2918 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Refresh tokens | An unknown refresh token gets 403 M_FORBIDDEN, not 401 M_UNKNOWN_TOKEN ⚙️ `authentication.access_token_ttl`, `authentication.refresh_token.reuse_grace` |
 | MSC2874 | ✅ ● | 100/100 | Single SSSS | SSSS key and default_key account data passthrough; client key choice excluded |
-| MSC2870 | 🟥 ◐ | 0/0 | Protect server ACLs from redaction | No room version keeps these fields; redacting a server ACL is refused instead |
+| MSC2870 | 🟥 ● | 0/0 | Protect server ACLs from redaction | No room version keeps ACL fields on redaction; only a local redaction refusal |
 | MSC2867 | ✅ ◐ | 100/100 | Marking rooms as unread | client convention; account data type stored generically |
 | MSC2858 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | Multiple SSO Identity Providers | Works. Apple sign-in needs brand `appleoidc`, so clients never see `apple`. ⚙️ `media.allow_legacy` |
 | MSC2844 | ✅ ● | 90/90 | Using a global version number for the entire specification | Announces v1.1 to v1.19, though a few endpoints of those versions are missing |
@@ -316,7 +316,7 @@ for spec compliance.
 | MSC2134 | 🟥 ● | 0/0 | 1.0 | Identity Hash Lookups | no IS lookup client; no hash_details, pepper or v1 fallback code |
 | MSC2244 | 🟥 ● | 0/0 | none | Mass redactions | Single-target redactions only; no array redacts handling |
 | MSC2313 | 🟥 ● | 0/0 | 1.0 | Moderation policies as rooms (ban lists) | no server-side policy-list consumption; bot/client subscribers excluded |
-| MSC2870 | 🟥 ◐ | 0/0 | next | Protect server ACLs from redaction | No room version keeps these fields; redacting a server ACL is refused instead |
+| MSC2870 | 🟥 ● | 0/0 | next | Protect server ACLs from redaction | No room version keeps ACL fields on redaction; only a local redaction refusal |
 | MSC3288 | 🟥 ● | 0/0 | 1.2 | Add room type to `/_matrix/identity/v2/store-invite` API | sole clause is addressed to homeservers, so not n/a; no 3PID invite at all |
 | MSC4183 | 🟥 ● | 0/0 | 1.18 | Additional Error Codes for submitToken endpoints | mixed MSC; the submit_url half is homeserver scope and we emit no submit_url |
 | MSC4335 | 🟥 ● | 0/0 | 1.18 | M_USER_LIMIT_EXCEEDED error code | M_USER_LIMIT_EXCEEDED error code not used |

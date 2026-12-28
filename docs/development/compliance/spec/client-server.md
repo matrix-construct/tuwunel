@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 51 | 1 |
-| **All** | 322 | 44 | 16 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 53 | 1 |
+| **All** | 322 | 44 | 16 | 100 | 0 | 482 | 53 | 1 |
 
 ## Endpoints
 
@@ -242,7 +242,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Events: Size limits](https://spec.matrix.org/v1.20/client-server-api/#size-limits) |  |
 | ✅&nbsp;◐ | 90/90 | [Events: Syncing](https://spec.matrix.org/v1.20/client-server-api/#syncing) | Works with long polling, gaps and paging tokens. `state` can repeat the last state event already sent. |
 | ✅&nbsp;◐ | 100/100 | [Events: Sending events to a room](https://spec.matrix.org/v1.20/client-server-api/#sending-events-to-a-room) |  |
-| 🟨&nbsp;◐ | 70/100 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works, but not on state from before this server joined, and a state event's removed text stays in the next one's `prev_content`. |
+| 🟨&nbsp;◐&nbsp;⚙️ | 70/100 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works in the timeline, but removed content stays in the next state event's `prev_content`, and some redactions received early are lost. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
 | 🟨&nbsp;◐ | 70/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations within a room are tracked, but not in history fetched from other servers. Those without a `rel_type` are not ignored. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Thread summaries miss older fetched history. By default edits and references are not added. When on, they ignore history visibility. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
@@ -394,7 +394,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [`m.room.name`](https://spec.matrix.org/v1.20/client-server-api/#mroomname) |  |
 | ✅&nbsp;● | 90/100 | [`m.room.policy`](https://spec.matrix.org/v1.20/client-server-api/#mroompolicy) | Works. Also honours the older `org.matrix.msc4284.policy` event when a room has no valid `m.room.policy`. |
 | ✅&nbsp;● | 100/100 | [`m.room.power_levels`](https://spec.matrix.org/v1.20/client-server-api/#mroompower_levels) |  |
-| ✅&nbsp;● | 80/90 | [`m.room.redaction`](https://spec.matrix.org/v1.20/client-server-api/#mroomredaction) | Works. Create and server ACL events are never redacted. From version 11 on, ours also carry `redacts` at the top level. |
+| ✅&nbsp;●&nbsp;⚙️ | 80/100 | [`m.room.redaction`](https://spec.matrix.org/v1.20/client-server-api/#mroomredaction) | Works. `prev_content` of the next state event keeps removed content. In room version 11 and later, `redacts` is also at the top level. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;● | 90/100 | [`m.room.server_acl`](https://spec.matrix.org/v1.20/client-server-api/#mroomserver_acl) | Enforced on every required endpoint. Older messages from a denied server's users are left out when history is fetched. |
 | 🟨&nbsp;◐ | 60/60 | [`m.room.third_party_invite`](https://spec.matrix.org/v1.20/client-server-api/#mroomthird_party_invite) | Email invites made by other servers are checked and allowed into rooms. This server cannot create one, or redeem one for its own users. |
 | ✅&nbsp;● | 100/100 | [`m.room.tombstone`](https://spec.matrix.org/v1.20/client-server-api/#mroomtombstone) |  |

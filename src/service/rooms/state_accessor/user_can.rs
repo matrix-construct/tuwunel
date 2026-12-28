@@ -39,10 +39,13 @@ struct Snapshot {
 
 /// Reports whether a user may redact an event in a room.
 ///
-/// Cross-room targets are denied, while create and server-ACL targets return a
-/// forbidden error. Federation permits the own-event rule for any sender on
-/// the target sender's server; power-level failures fall back to create-event
-/// ownership and exact sender equality.
+/// Cross-room targets are denied, and so is a create event, without which other
+/// servers could not join the room through this one. A local request for a
+/// create or server ACL event returns a forbidden error that says why; a
+/// received redaction of a server ACL is judged like any other, as the servers
+/// it also reached apply it. Federation permits the own-event rule for any
+/// sender on the target sender's server; power-level failures fall back to
+/// create-event ownership and exact sender equality.
 #[implement(super::Service)]
 pub async fn user_can_redact(
 	&self,
@@ -60,21 +63,16 @@ pub async fn user_can_redact(
 		return Ok(false);
 	}
 
-	if redacting_event
-		.as_ref()
-		.is_ok_and(|pdu| *pdu.kind() == TimelineEventType::RoomCreate)
-	{
-		return Err!(Request(Forbidden("Redacting m.room.create is not safe, forbidding.")));
-	}
-
-	if redacting_event
-		.as_ref()
-		.is_ok_and(|pdu| *pdu.kind() == TimelineEventType::RoomServerAcl)
-	{
-		return Err!(Request(Forbidden(
-			"Redacting m.room.server_acl will result in the room being inaccessible for \
-			 everyone (empty allow key), forbidding."
-		)));
+	match redacting_event.as_ref().map(Event::kind) {
+		| Ok(TimelineEventType::RoomCreate) if federation => return Ok(false),
+		| Ok(TimelineEventType::RoomCreate) =>
+			return Err!(Request(Forbidden("Redacting m.room.create is not safe, forbidding."))),
+		| Ok(TimelineEventType::RoomServerAcl) if !federation =>
+			return Err!(Request(Forbidden(
+				"Redacting m.room.server_acl will result in the room being inaccessible for \
+				 everyone (empty allow key), forbidding."
+			))),
+		| _ => {},
 	}
 
 	match self.get_power_levels(room_id).await {

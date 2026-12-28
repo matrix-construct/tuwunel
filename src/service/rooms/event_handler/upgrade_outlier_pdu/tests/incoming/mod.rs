@@ -7,6 +7,7 @@
 mod crash;
 mod departure;
 mod pending;
+mod protected;
 mod recount;
 mod refund;
 mod replaced;

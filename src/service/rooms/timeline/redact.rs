@@ -728,28 +728,31 @@ async fn precedes_checked(
 	Ok(precedes)
 }
 
-fn event_type(pdu: &CanonicalJsonObject) -> Option<TimelineEventType> {
+fn event_type(pdu: &CanonicalJsonObject) -> Option<&str> {
 	pdu.get("type")
 		.and_then(CanonicalJsonValue::as_str)
-		.map(TimelineEventType::from)
 }
 
-/// Whether a stored event in the room is of a type a redaction can apply to.
+/// Whether a stored event in the room could have been redacted without a
+/// record.
 ///
-/// This server and the implementations it migrates from refuse to redact a
-/// create or server ACL event whatever the sender's power, so no such row was
-/// redacted.
+/// Older versions of this server and the implementations it migrates from
+/// refuse to redact a server ACL whatever the sender's power. This version
+/// records a redaction as it applies it, so no such row lacks its record.
 fn restorable(pdu: &CanonicalJsonObject, room_id: &RoomId) -> bool {
+	redactable(pdu, room_id) && event_type(pdu) != Some("m.room.server_acl")
+}
+
+/// Whether a stored event in the room is of a type a redaction applies to.
+///
+/// A create event is never redacted, whatever the sender's power.
+fn redactable(pdu: &CanonicalJsonObject, room_id: &RoomId) -> bool {
 	let in_room = pdu
 		.get("room_id")
 		.and_then(CanonicalJsonValue::as_str)
 		.is_some_and(|id| id == room_id.as_str());
 
-	let redactable = event_type(pdu).is_none_or(|kind| {
-		!matches!(kind, TimelineEventType::RoomCreate | TimelineEventType::RoomServerAcl)
-	});
-
-	in_room && redactable
+	in_room && event_type(pdu) != Some("m.room.create")
 }
 
 fn recorded_redaction(pdu: &CanonicalJsonObject) -> Option<&CanonicalJsonValue> {

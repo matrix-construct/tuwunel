@@ -45,7 +45,31 @@ where
 	Events: IntoIterator<Item = (OwnedEventId, JsonValue)>,
 	Events::IntoIter: Send,
 {
-	let rules = room_version_rules(&RoomVersionId::V11)?;
+	timeline_room_of(services, room_id, &RoomVersionId::V11, events).await
+}
+
+/// Appends a room's events as [`timeline_room`] does, under any room version.
+///
+/// The version sets how an event's ID and redacted form are made, so it is the
+/// one the events were signed under.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+	),
+)]
+pub(crate) async fn timeline_room_of<Events>(
+	services: &Services,
+	room_id: &RoomId,
+	version: &RoomVersionId,
+	events: Events,
+) -> Result
+where
+	Events: IntoIterator<Item = (OwnedEventId, JsonValue)>,
+	Events::IntoIter: Send,
+{
+	let rules = room_version_rules(version)?;
 	let _shortroomid = services
 		.short
 		.get_or_create_shortroomid(room_id)

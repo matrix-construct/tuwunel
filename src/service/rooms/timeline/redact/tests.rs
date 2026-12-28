@@ -144,6 +144,15 @@ fn unredactable_or_foreign_room_rows_are_left_alone() {
 
 	assert!(restorable(&unrecorded, room_id));
 	assert!(!restorable(&create, room_id));
+
+	// An ACL that never had content reads as its own redacted form.
+	let acl = object(json!({
+		"type": "m.room.server_acl", "room_id": room_id, "content": {},
+	}));
+
+	assert!(redactable(&acl, room_id));
+	assert!(!restorable(&acl, room_id));
+	assert!(!redactable(&create, room_id));
 	assert!(!restorable(&elsewhere, room_id));
 }
 

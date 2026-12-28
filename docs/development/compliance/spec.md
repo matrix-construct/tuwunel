@@ -20,16 +20,16 @@ These rules keep the scores comparable:
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 51 | 1 |
+| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 53 | 1 |
 | Server-Server API | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 2 |
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
 | Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
-| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 19 | 14 |
+| Room versions | 77 | 28 | 19 | 9 | 0 | 133 | 29 | 22 |
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 526 | 87 | 61 | 193 | 0 | 867 | 87 | 18 |
+| **All** | 526 | 87 | 61 | 193 | 0 | 867 | 99 | 26 |
 
 ## Pages
 

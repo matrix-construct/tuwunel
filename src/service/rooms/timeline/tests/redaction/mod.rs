@@ -8,9 +8,7 @@
 use std::{iter::once, pin::pin};
 
 use ruma::{
-	CanonicalJsonObject, EventId, RoomId, UserId,
-	api::error::ErrorKind,
-	event_id,
+	CanonicalJsonObject, EventId, RoomId, UserId, event_id,
 	events::{
 		StateEventType, TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -30,7 +28,7 @@ use tuwunel_matrix::pdu::{PduBuilder, PduEvent, RawPduId};
 use super::{
 	RoomMutexGuard,
 	at_write::{
-		PARKED, append, arm_watcher, assert_mapped, kind, mapped_at_write, mapping_probes,
+		PARKED, append, arm_watcher, assert_mapped, mapped_at_write, mapping_probes,
 		message_with_id, readable, rows_at_write, text, threaded,
 	},
 	thread_summary,
@@ -41,7 +39,9 @@ use crate::{
 		obligations::key::{encode, tag},
 		pdu_metadata::typed_relations::{Tag, key},
 	},
-	test_utils::{Redaction, alice, bob, damage_root, fixture, invite, pdu_json, redact, send},
+	test_utils::{
+		Redaction, alice, bob, damage_root, failed_read, fixture, invite, pdu_json, redact, send,
+	},
 };
 
 mod unreadable;
@@ -528,9 +528,9 @@ async fn a_redacted_self_rooted_reply_ends_redacted() -> Result {
 	Ok(())
 }
 
-/// A redaction its sender may not apply is stored and returns its error.
+/// A redaction of the create event is stored and applies to nothing.
 ///
-/// Its target's row stays unchanged and no original is retained.
+/// The create event's row stays unchanged and no original is retained.
 #[tokio::test]
 async fn an_ineligible_redaction_is_stored_and_writes_nothing() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -553,16 +553,13 @@ async fn an_ineligible_redaction_is_stored_and_writes_nothing() -> Result {
 	let (redaction, json) =
 		redaction_of(services, room, alice, &create.event_id, &state_lock).await?;
 
-	let error = append(services, &redaction, json, &state_lock)
-		.await
-		.expect_err("redacting the create event is refused");
+	append(services, &redaction, json, &state_lock).await?;
 
-	assert_eq!(kind(&error).1, ErrorKind::forbidden(), "with its error");
 	assert!(
 		pdu_id(services, &redaction.event_id)
 			.await
 			.is_ok(),
-		"once stored"
+		"the redaction is stored"
 	);
 
 	assert_eq!(stored(services, create_id)?, before, "leaving its target as it was");
@@ -630,13 +627,13 @@ async fn a_redaction_its_target_rejects_writes_nothing_to_it() -> Result {
 	Ok(())
 }
 
-/// An ineligible redaction that also replies in an unreadable thread returns the
-/// redaction's error.
+/// A redaction whose target cannot be read and which also replies in an
+/// unreadable thread returns the redaction's error.
 ///
 /// The append returns an effect's error first, then the redaction's, then the
 /// thread's, which it logs.
 #[tokio::test]
-async fn an_ineligible_redaction_in_an_unreadable_thread_returns_its_own_error() -> Result {
+async fn a_failed_redaction_in_an_unreadable_thread_returns_its_own_error() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -648,34 +645,28 @@ async fn an_ineligible_redaction_in_an_unreadable_thread_returns_its_own_error()
 	joined(services, room).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let create = services
-		.state_accessor
-		.room_state_get(room, &StateEventType::RoomCreate, "")
-		.await?;
+	let target = send(services, room, alice, text("target"), &state_lock).await?;
 
 	damage_root(services, room, root).await?;
 
 	let content = json!({
-		"redacts": create.event_id,
+		"redacts": target,
 		"m.relates_to": { "rel_type": "m.thread", "event_id": root },
 	});
 
-	let (redaction, json) = redaction_with(
-		services,
-		room,
-		alice,
-		Redacts { target: &create.event_id, content },
-		&state_lock,
-	)
-	.await?;
+	let (redaction, json) =
+		redaction_with(services, room, alice, Redacts { target: &target, content }, &state_lock)
+			.await?;
+
+	services.timeline.redaction_target.fail();
 
 	let error = append(services, &redaction, json, &state_lock)
 		.await
 		.expect_err("both the redaction and its thread fail");
 
 	assert_eq!(
-		kind(&error).1,
-		ErrorKind::forbidden(),
+		error.to_string(),
+		failed_read().to_string(),
 		"the redaction's error, not the thread's"
 	);
 
