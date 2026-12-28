@@ -5,7 +5,7 @@ use std::{
 	net::TcpListener,
 	pin::pin,
 	slice::from_ref,
-	time::{Duration, Instant},
+	time::{Duration, Instant, SystemTime},
 };
 
 use axum::http::StatusCode;
@@ -241,6 +241,7 @@ async fn shared_name(services: &Services, base: &str) -> Result {
 		dest: FedDest::Literal(address),
 		host: own.as_str().into(),
 		expire: timepoint_from_now(Duration::from_hours(1))?,
+		since: SystemTime::now(),
 		srv: false,
 	};
 

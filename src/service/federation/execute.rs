@@ -724,6 +724,8 @@ fn evict_misrouted(&self, dest: &ServerName, actual: &ActualDest, error: &Error)
 	}
 }
 
+// A route that lapsed during the request goes too, or an outage of its server's
+// site would bring it back.
 #[implement(super::Service)]
 #[tracing::instrument(skip_all, level = "debug")]
 async fn evict_cached(&self, dest: &ServerName) {
@@ -731,7 +733,7 @@ async fn evict_cached(&self, dest: &ServerName) {
 		.services
 		.resolver
 		.cache
-		.get_destination(dest)
+		.stored_destination(dest)
 		.await;
 
 	if let Ok(cached) = cached {

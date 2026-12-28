@@ -5735,6 +5735,7 @@ version = "2.1.1"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
+ "axum-extra",
  "base64 0.22.1",
  "bytes",
  "clap",

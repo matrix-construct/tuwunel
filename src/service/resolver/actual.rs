@@ -7,14 +7,16 @@ use hickory_resolver::{
 };
 use ruma::ServerName;
 use tuwunel_core::{
-	Err, Result, boxed, debug, debug_info, debug_warn, err, error, format_array_string,
-	implement, trace, utils::string::to_small_string,
+	Err, Result, at, boxed, debug, debug_info, debug_warn, err, error, format_array_string,
+	implement, trace,
+	utils::{string::to_small_string, time::timepoint_from_now},
 };
 
 use super::{
 	DestString, FedDest,
-	cache::{CachedDest, CachedOverride, MAX_IPS},
+	cache::{CachedDest, CachedOverride, MAX_IPS, MIN_LIFETIME},
 	fed::{HostString, PortString, add_port_to_hostname, get_ip_with_port, unbracket},
+	well_known::WellKnown,
 };
 
 #[derive(Clone, Debug)]
@@ -31,23 +33,6 @@ impl ActualDest {
 
 impl From<CachedDest> for ActualDest {
 	fn from(CachedDest { dest, host, srv, .. }: CachedDest) -> Self { Self { dest, host, srv } }
-}
-
-#[implement(ActualDest)]
-fn direct(dest: FedDest, host: &str) -> Self {
-	Self {
-		dest,
-		host: Self::dest_host(host).uri_string(),
-		srv: false,
-	}
-}
-
-#[implement(ActualDest)]
-fn via_srv(dest: FedDest, host: &str) -> Self { Self { srv: true, ..Self::direct(dest, host) } }
-
-#[implement(ActualDest)]
-fn dest_host(host: &str) -> FedDest {
-	get_ip_with_port(host).unwrap_or_else(|| add_port_to_hostname(host))
 }
 
 #[implement(super::Service)]
@@ -82,16 +67,30 @@ async fn lookup_actual_dest_with_policy(
 	}
 
 	let _dedup = self.resolving.lock(server_name).await;
-	if let Ok(result) = self.cache.get_destination(server_name).await {
-		return Ok((result, true));
-	}
+	let stored = self.cache.stored_destination(server_name).await;
+	let kept = match stored {
+		| Ok(stored) if stored.valid() => return Ok((stored, true)),
+		| stored => stored.ok().and_then(CachedDest::kept),
+	};
 
 	self.validate_dest_address(server_name)?;
 
-	self.resolve_actual_dest_unchecked(server_name, true)
-		.inspect_ok(|result| self.cache.set_destination(server_name, result))
-		.map_ok(|result| (result, false))
-		.await
+	// Requests go out on the kept route while its well-known file is asked for,
+	// and one that gives up first leaves the route to the next.
+	if let Some(kept) = &kept {
+		self.cache.set_destination(server_name, kept);
+	}
+
+	let (result, cached) = self
+		.resolve_actual_dest_unchecked(server_name, true, kept)
+		.await?;
+
+	// A kept route is stored by now, unless a request failed on it meanwhile.
+	if !cached {
+		self.cache.set_destination(server_name, &result);
+	}
+
+	Ok((result, cached))
 }
 
 /// Returns: `actual_destination`, host header
@@ -101,43 +100,42 @@ async fn lookup_actual_dest_with_policy(
 #[implement(super::Service)]
 pub async fn resolve_actual_dest(&self, dest: &ServerName, cache: bool) -> Result<CachedDest> {
 	self.validate_dest(dest, false)?;
-	self.resolve_actual_dest_unchecked(dest, cache)
+	self.resolve_actual_dest_unchecked(dest, cache, None)
+		.map_ok(at!(0))
 		.await
 }
 
+/// Works out the route of a server, or returns the kept one.
+///
+/// The flag tells whether the route is `kept`, which stands in only while the
+/// server's well-known file cannot tell otherwise.
 #[implement(super::Service)]
 // cross-crate codegen firewall, query-depth firewall
 #[boxed]
-#[tracing::instrument(name = "actual", level = "debug", skip(self, cache))]
+#[tracing::instrument(name = "actual", level = "debug", skip(self, cache, kept))]
 async fn resolve_actual_dest_unchecked<'a>(
 	&'a self,
 	dest: &'a ServerName,
 	cache: bool,
-) -> Result<CachedDest> {
-	let ActualDest { dest: actual, host, srv } = self.actual_dest(dest, cache).await?;
-
-	debug!(?actual, ?host, srv, "Actual destination");
-	Ok(CachedDest {
-		dest: actual,
-		host,
-		expire: CachedDest::default_expire(),
-		srv,
-	})
-}
-
-#[implement(super::Service)]
-async fn actual_dest(&self, dest: &ServerName, cache: bool) -> Result<ActualDest> {
+	kept: Option<CachedDest>,
+) -> Result<(CachedDest, bool)> {
 	let name = dest.as_str();
-	let direct = |actual| ActualDest::direct(actual, name);
+	let direct = |actual| {
+		let actual = ActualDest::direct(actual, name);
 
-	match get_ip_with_port(name) {
+		(CachedDest::new(actual, CachedDest::default_expire()), false)
+	};
+
+	let result = match get_ip_with_port(name) {
 		| Some(host_port) => Self::actual_dest_1(host_port).map(direct),
 		| None if name.contains(':') =>
 			self.actual_dest_2(dest, cache)
 				.map_ok(direct)
 				.await,
-		| None => self.actual_dest_named(dest, cache).await,
-	}
+		| None => self.actual_dest_named(dest, cache, kept).await,
+	};
+
+	result.inspect(|(actual, kept)| debug!(?actual, kept, "Actual destination"))
 }
 
 #[implement(super::Service)]
@@ -153,23 +151,33 @@ async fn actual_dest_2(&self, dest: &ServerName, cache: bool) -> Result<FedDest>
 }
 
 #[implement(super::Service)]
-async fn actual_dest_named(&self, dest: &ServerName, cache: bool) -> Result<ActualDest> {
-	let name = dest.as_str();
-
+async fn actual_dest_named(
+	&self,
+	dest: &ServerName,
+	cache: bool,
+	kept: Option<CachedDest>,
+) -> Result<(CachedDest, bool)> {
 	self.services.server.check_running()?;
-	match self.request_well_known(name).await? {
-		| Some(delegated) => self.actual_dest_3(cache, &delegated).await,
-		| None => match self.query_srv_record(name).await? {
-			| Some(overrider) =>
-				self.actual_dest_4(name, cache, overrider)
-					.map_ok(|actual| ActualDest::via_srv(actual, name))
-					.await,
-			| None =>
-				self.actual_dest_5(dest, cache)
-					.map_ok(|actual| ActualDest::direct(actual, name))
-					.await,
-		},
+
+	let well_known = self.request_well_known(dest.as_str()).await;
+
+	if let Some(kept) = kept {
+		if kept.valid() && well_known.keeps(dest, &kept) {
+			return Ok((kept, true));
+		}
+
+		// No request may use a route ruled out while another is worked out.
+		self.cache.del_destination(dest);
 	}
+
+	let (actual, lifetime) = match well_known {
+		| WellKnown::Delegated(delegated, lifetime) =>
+			(self.actual_dest_3(cache, &delegated).await?, lifetime),
+		| WellKnown::Absent | WellKnown::Unreachable =>
+			(self.actual_dest_undelegated(dest, cache).await?, MIN_LIFETIME),
+	};
+
+	Ok((CachedDest::new(actual, timepoint_from_now(lifetime)?), false))
 }
 
 #[implement(super::Service)]
@@ -230,6 +238,28 @@ async fn actual_dest_3_4(&self, cache: bool, delegated: &str) -> Result<FedDest>
 	debug!("3.4: No SRV records, just use the hostname from .well-known");
 	self.direct_route(delegated, cache).await
 }
+
+#[implement(super::Service)]
+async fn actual_dest_undelegated(&self, dest: &ServerName, cache: bool) -> Result<ActualDest> {
+	let name = dest.as_str();
+
+	match self.query_srv_record(name).await? {
+		| Some(overrider) =>
+			self.actual_dest_4(name, cache, overrider)
+				.map_ok(|actual| ActualDest::via_srv(actual, name))
+				.await,
+		| None =>
+			self.actual_dest_5(dest, cache)
+				.map_ok(|actual| ActualDest::direct(actual, name))
+				.await,
+	}
+}
+
+#[implement(ActualDest)]
+fn via_srv(dest: FedDest, host: &str) -> Self { Self { srv: true, ..Self::direct(dest, host) } }
+
+#[implement(ActualDest)]
+fn direct(dest: FedDest, host: &str) -> Self { Self { dest, host: host.into(), srv: false } }
 
 #[implement(super::Service)]
 async fn actual_dest_4(&self, host: &str, cache: bool, overrider: FedDest) -> Result<FedDest> {

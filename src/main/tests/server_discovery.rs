@@ -1,0 +1,456 @@
+#![cfg(test)]
+
+use std::{
+	io,
+	net::{SocketAddr, TcpListener},
+	sync::{Arc, Mutex},
+	time::{Duration, SystemTime},
+};
+
+use axum::{
+	Json, Router,
+	extract::{Request, State},
+	http::{
+		HeaderValue, StatusCode, Uri, Version,
+		header::{CACHE_CONTROL, HOST},
+	},
+	response::{IntoResponse, Response},
+};
+use futures::future::pending;
+use serde_json::json;
+use tokio::{
+	io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional},
+	net::{TcpListener as TokioTcpListener, TcpStream},
+	task::JoinSet,
+	time::{sleep, timeout},
+};
+use tuwunel_core::{
+	Result, implement,
+	ruma::{
+		ServerName,
+		api::federation::discovery::get_server_version::v1::Request as VersionRequest,
+		server_name,
+	},
+	utils::time::timepoint_ago,
+};
+use tuwunel_service::{
+	Services,
+	resolver::{cache::CachedDest, fed::FedDest},
+};
+
+use self::{
+	fixture::boot,
+	stub::{Stub, serve},
+};
+
+#[expect(dead_code)] // Only the readiness probe is used from the client harness.
+mod client;
+mod fixture;
+
+#[expect(dead_code)] // The remote server here has a name of its own.
+#[path = "fixture/stub.rs"]
+mod stub;
+
+const WELL_KNOWN: &str = "/.well-known/matrix/server";
+
+const LATE: Duration = Duration::from_secs(2);
+
+const MINUTE: Duration = Duration::from_mins(1);
+const HOUR: Duration = Duration::from_hours(1);
+
+/// The site and homeserver of the remote server, as one stub.
+///
+/// One address answers for both, so a request reaches the stub whichever route
+/// it takes, and only the recorded host and tunnel tell the routes apart.
+struct Peer<'a> {
+	services: &'a Services,
+	address: SocketAddr,
+	remote: Remote,
+}
+
+#[derive(Clone, Default)]
+struct Remote(Arc<Mutex<Record>>);
+
+#[derive(Default)]
+struct Record {
+	/// How the well-known file is answered.
+	site: Site,
+
+	/// Host and protocol of each request for the version.
+	sent: Vec<(String, Version)>,
+
+	/// Requests for the well-known file.
+	asked: usize,
+
+	/// Targets of the tunnels the relay opened.
+	tunnels: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+enum Site {
+	#[default]
+	Down,
+	Late,
+	Gone,
+	Hangs,
+	File {
+		body: String,
+	},
+}
+
+/// A route lives as long as the remote server's well-known file says, and
+/// outlives a short outage of that site.
+///
+/// The remote server has a name that does not resolve, so the server under test
+/// reaches it through a relay set as the proxy of such names, which leads every
+/// tunnel to the stub.
+#[test]
+fn a_route_is_kept_as_its_server_asks() -> Result {
+	let relay = listen()?;
+	let proxy = format!(
+		r#"proxy.by_domain=[{{url="http://{}",include=["*.invalid"]}}]"#,
+		relay.local_addr()?
+	);
+
+	let options = stub::OPTIONS
+		.into_iter()
+		.chain([proxy.as_str(), "network.discovery.timeout=30"]);
+
+	boot("server-discovery", options, async |services, _| exercise(services, relay).await)
+}
+
+fn listen() -> io::Result<TcpListener> { TcpListener::bind(("127.0.0.1", 0)) }
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn exercise(services: &Services, relay: TcpListener) -> Result {
+	let listener = listen()?;
+	let address = listener.local_addr()?;
+	let remote = Remote::default();
+	let app = Router::new()
+		.fallback(answer)
+		.with_state(remote.clone());
+
+	let _stub = serve(services, listener, app).await?;
+	let _relay = tunnels(services, relay, address, remote.clone())?;
+	let peer = Peer { services, address, remote };
+
+	a_route_lives_as_long_as_its_file_says(&peer).await?;
+	a_delegation_outlives_an_outage(&peer).await?;
+	a_removed_file_undoes_the_delegation(&peer).await?;
+	a_route_ruled_out_is_not_left_behind(&peer).await?;
+	a_missing_file_is_asked_for_again_soon(&peer).await?;
+	a_route_too_old_is_not_kept(&peer).await?;
+	a_kept_route_serves_while_the_site_hangs(&peer).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_route_lives_as_long_as_its_file_says(peer: &Peer<'_>) -> Result {
+	let name = server_name!("short.invalid");
+	let stub = peer.address.to_string();
+
+	peer.set(file(&stub));
+
+	assert_eq!(peer.version(name).await?.0, stub);
+	peer.assert_route(name, &stub, Duration::from_mins(10))
+		.await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_delegation_outlives_an_outage(peer: &Peer<'_>) -> Result {
+	let name = server_name!("outage.invalid");
+	let stub = peer.address.to_string();
+
+	peer.lapsed(name, &stub, Duration::from_mins(20))?;
+	peer.set(Site::Down);
+
+	assert_eq!(peer.version(name).await?.0, stub);
+	peer.assert_route(name, &stub, Duration::from_mins(20))
+		.await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_removed_file_undoes_the_delegation(peer: &Peer<'_>) -> Result {
+	let name = server_name!("removed.invalid");
+
+	peer.assert_falls_back(name, Duration::from_mins(20), Site::Gone)
+		.await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_route_too_old_is_not_kept(peer: &Peer<'_>) -> Result {
+	let name = server_name!("ancient.invalid");
+
+	peer.assert_falls_back(name, Duration::from_hours(49), Site::Down)
+		.await?;
+
+	// This one grows too old while the site takes its time to fail.
+	let name = server_name!("aging.invalid");
+	let age = Duration::from_hours(48).saturating_sub(Duration::from_secs(1));
+
+	peer.assert_falls_back(name, age, Site::Late)
+		.await
+}
+
+#[implement(Peer, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_falls_back(&self, name: &ServerName, age: Duration, site: Site) -> Result {
+	self.lapsed(name, &self.address.to_string(), age)?;
+	self.set(site);
+	self.version(name).await?;
+
+	assert_eq!(self.tunnel(), format!("{name}:8448"));
+	self.assert_route(name, name.as_str(), Duration::from_mins(5))
+		.await
+}
+
+/// The file names a new delegate that cannot be looked up, since its first
+/// label is too long for DNS. The old one is not used for want of another.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_route_ruled_out_is_not_left_behind(peer: &Peer<'_>) -> Result {
+	let name = server_name!("ruled-out.invalid");
+	let delegated = format!("{}.invalid", "a".repeat(64));
+
+	peer.lapsed(name, &peer.address.to_string(), Duration::from_mins(20))?;
+	peer.set(file(&delegated));
+	peer.version(name)
+		.await
+		.expect_err("the delegate cannot be looked up");
+
+	let cache = &peer.services.resolver.cache;
+
+	assert!(!cache.has_destination(name).await, "the old route is still used");
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_missing_file_is_asked_for_again_soon(peer: &Peer<'_>) -> Result {
+	let name = server_name!("missing.invalid");
+
+	peer.set(Site::Gone);
+	peer.version(name).await?;
+	peer.assert_route(name, "missing.invalid", Duration::from_mins(5))
+		.await?;
+
+	peer.lapsed(name, "missing.invalid", Duration::from_hours(3))?;
+	peer.version(name).await?;
+	peer.assert_route(name, "missing.invalid", HOUR)
+		.await
+}
+
+/// A site that never answers holds up one request alone.
+///
+/// The one that asks for the file gives up. The kept route was stored before it
+/// asked, so those after it are sent there without asking.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_kept_route_serves_while_the_site_hangs(peer: &Peer<'_>) -> Result {
+	let name = server_name!("hangs.invalid");
+	let stub = peer.address.to_string();
+
+	peer.lapsed(name, &stub, Duration::from_mins(20))?;
+	peer.set(Site::Hangs);
+
+	timeout(Duration::from_secs(1), peer.version(name))
+		.await
+		.expect_err("the site never answers");
+
+	let asked = peer.record(|record| record.asked);
+	let sent = timeout(Duration::from_secs(5), peer.version(name)).await;
+
+	assert_eq!(sent.expect("the kept route is used")?.0, stub);
+	assert_eq!(peer.record(|record| record.asked), asked, "the file was asked for again");
+
+	Ok(())
+}
+
+fn file(delegated: &str) -> Site {
+	let body = json!({ "m.server": delegated }).to_string();
+
+	Site::File { body }
+}
+
+#[implement(Peer, params = "<'_>")]
+fn stub(&self, host: &str, left: Duration, age: Duration) -> Result<CachedDest> {
+	let now = SystemTime::now();
+	let route = CachedDest {
+		dest: FedDest::Literal(self.address),
+		host: host.into(),
+		expire: now.checked_add(left).unwrap_or(now),
+		since: timepoint_ago(age)?,
+		srv: false,
+	};
+
+	Ok(route)
+}
+
+#[implement(Peer, params = "<'_>")]
+fn store(&self, name: &ServerName, route: &CachedDest) {
+	self.services
+		.resolver
+		.cache
+		.set_destination(name, route);
+}
+
+/// Sends a request to the server.
+///
+/// It returns the host and protocol the request arrived with.
+#[implement(Peer, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn version(&self, name: &ServerName) -> Result<(String, Version)> {
+	self.services
+		.federation
+		.execute(name, VersionRequest {})
+		.await?;
+
+	Ok(self.sent())
+}
+
+#[implement(Peer, params = "<'_>")]
+fn sent(&self) -> (String, Version) {
+	self.record(|record| record.sent.pop())
+		.expect("the request arrived")
+}
+
+#[implement(Peer, params = "<'_>")]
+fn set(&self, site: Site) { self.record(|record| record.site = site); }
+
+#[implement(Peer, params = "<'_>")]
+fn tunnel(&self) -> String {
+	self.record(|record| record.tunnels.pop())
+		.expect("a tunnel was opened")
+}
+
+#[implement(Peer, params = "<'_>")]
+#[inline]
+fn record<T>(&self, read: impl FnOnce(&mut Record) -> T) -> T { self.remote.record(read) }
+
+#[implement(Peer, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_route(&self, name: &ServerName, host: &str, lapses: Duration) -> Result {
+	let route = self
+		.services
+		.resolver
+		.cache
+		.get_destination(name)
+		.await?;
+
+	let left = route
+		.expire
+		.duration_since(SystemTime::now())
+		.unwrap_or_default();
+
+	let expected = lapses.saturating_sub(MINUTE)..=lapses.saturating_add(MINUTE);
+
+	assert_eq!(route.host.as_str(), host);
+	assert!(expected.contains(&left), "{name}: {left:?}");
+
+	Ok(())
+}
+
+#[implement(Peer, params = "<'_>")]
+fn lapsed(&self, name: &ServerName, host: &str, age: Duration) -> Result {
+	let route = self.stub(host, Duration::ZERO, age)?;
+
+	self.store(name, &route);
+	Ok(())
+}
+
+impl Remote {
+	fn record<T>(&self, read: impl FnOnce(&mut Record) -> T) -> T {
+		read(&mut self.0.lock().expect("record is not poisoned"))
+	}
+}
+
+async fn answer(State(remote): State<Remote>, request: Request) -> Response {
+	let uri = request.uri();
+	let path = uri.path();
+
+	if path == WELL_KNOWN {
+		return well_known(&remote).await;
+	}
+
+	let host = named_host(uri, request.headers().get(HOST));
+
+	remote.record(|record| record.sent.push((host, request.version())));
+	Json(json!({ "server": { "name": "stub", "version": "0" } })).into_response()
+}
+
+async fn well_known(remote: &Remote) -> Response {
+	let site = remote.record(|record| {
+		record.asked = record.asked.saturating_add(1);
+		record.site.clone()
+	});
+
+	match site {
+		| Site::Down => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+		| Site::Gone => StatusCode::NOT_FOUND.into_response(),
+		| Site::Hangs => pending().await,
+		| Site::File { body } => ([(CACHE_CONTROL, "max-age=600")], body).into_response(),
+		| Site::Late => {
+			sleep(LATE).await;
+			StatusCode::SERVICE_UNAVAILABLE.into_response()
+		},
+	}
+}
+
+fn named_host(uri: &Uri, header: Option<&HeaderValue>) -> String {
+	let header = header.map(|host| host.to_str().expect("host is text").to_owned());
+
+	match (uri.authority(), header) {
+		| (Some(authority), None) => authority.to_string(),
+		| (None, Some(header)) => header,
+		| (authority, header) => format!("{authority:?} beside {header:?}"),
+	}
+}
+
+fn tunnels(
+	services: &Services,
+	listener: TcpListener,
+	stub: SocketAddr,
+	remote: Remote,
+) -> Result<Stub> {
+	listener.set_nonblocking(true)?;
+
+	let mut relay = Stub::new();
+
+	relay.spawn_on(relayed(listener, stub, remote), services.server.runtime());
+	Ok(relay)
+}
+
+async fn relayed(listener: TcpListener, stub: SocketAddr, remote: Remote) -> io::Result<()> {
+	let listener = TokioTcpListener::from_std(listener)?;
+	let mut open = JoinSet::new(); // aborts the tunnels with the relay
+
+	loop {
+		let (client, _) = listener.accept().await?;
+
+		open.spawn(tunnel(client, stub, remote.clone()));
+	}
+}
+
+async fn tunnel(client: TcpStream, stub: SocketAddr, remote: Remote) -> io::Result<()> {
+	let mut client = BufReader::new(client);
+	let mut head = String::new();
+
+	while !head.ends_with("\r\n\r\n") {
+		if client.read_line(&mut head).await? == 0 {
+			return Ok(());
+		}
+	}
+
+	let target = head
+		.split(' ')
+		.nth(1)
+		.unwrap_or_default()
+		.to_owned();
+
+	let mut server = TcpStream::connect(stub).await?;
+
+	remote.record(|record| record.tunnels.push(target));
+	client
+		.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+		.await?;
+	copy_bidirectional(&mut client, &mut server)
+		.await
+		.map(drop)
+}

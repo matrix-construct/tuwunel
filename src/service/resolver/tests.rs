@@ -3,26 +3,34 @@ use std::{
 	iter::once,
 	net::{IpAddr, SocketAddr},
 	sync::Arc,
-	time::SystemTime,
+	time::{Duration, SystemTime},
 };
 
+use axum_extra::headers::{Expires, HeaderMapExt};
+use futures::StreamExt;
 use hickory_resolver::proto::rr::{IntoName, Name as DnsName};
+use http::{
+	HeaderMap, HeaderValue,
+	header::{CACHE_CONTROL, EXPIRES},
+};
 use ipaddress::IPAddress;
 use minicbor_serde::{from_slice, to_vec};
 use reqwest::{
 	Url,
 	dns::{Addrs, Name, Resolve, Resolving},
 };
-use ruma::OwnedServerName;
+use ruma::{OwnedServerName, server_name};
 use tuwunel_core::{
 	Result,
 	config::{Figment, proxy::ProxyHosts},
+	utils::time::{timepoint_ago, timepoint_from_now},
 };
 
 use super::{
-	cache::{CachedDest, CachedOverride, IpAddrs},
+	cache::{CachedDest, CachedOverride, IpAddrs, MAX_LIFETIME, MIN_LIFETIME, retry_after},
 	dns::{Resolver, Validating},
 	fed::{FedDest, add_port_to_hostname, get_ip_with_port, unbracket},
+	well_known::{WellKnown, lifetime},
 };
 use crate::test_utils::fixture;
 
@@ -33,6 +41,9 @@ const INVALID_SRV_TARGET: &str = "://target.example";
 // A `CachedDest` row written before `srv`: destination and host `x:8448`, expiring
 // at the epoch.
 const LEGACY_DEST: &[u8] = b"\xa3\x64dest\xa1\x65Named\x82\x61x\x65:8448\x64host\x66x:8448\x66expire\xa2\x70secs_since_epoch\x00\x71nanos_since_epoch\x00";
+
+// The `since` field of such a row, at the epoch.
+const SINCE_EPOCH: &[u8] = b"\x65since\xa2\x70secs_since_epoch\x00\x71nanos_since_epoch\x00";
 
 #[derive(Debug)]
 struct FixedResolver(SocketAddr);
@@ -126,18 +137,19 @@ async fn literal_routes_apply_default_policy_and_preserve_authority() -> Result 
 	}
 
 	for (name, socket, authority) in [
-		("8.8.8.8", "8.8.8.8:8448", "8.8.8.8:8448"),
+		("8.8.8.8", "8.8.8.8:8448", "8.8.8.8"),
+		("8.8.8.8:443", "8.8.8.8:443", "8.8.8.8:443"),
 		(
 			"[2001:4860:4860::8888]",
 			"[2001:4860:4860::8888]:8448",
-			"[2001:4860:4860::8888]:8448",
+			"[2001:4860:4860::8888]",
 		),
 		(
 			"[2001:4860:4860::8888]:9448",
 			"[2001:4860:4860::8888]:9448",
 			"[2001:4860:4860::8888]:9448",
 		),
-		("[::ffff:8.8.8.8]", "[::ffff:8.8.8.8]:8448", "[::ffff:8.8.8.8]:8448"),
+		("[::ffff:8.8.8.8]", "[::ffff:8.8.8.8]:8448", "[::ffff:8.8.8.8]"),
 	] {
 		let name = OwnedServerName::try_from(name).expect("test server name parses");
 		let actual = fixture
@@ -180,14 +192,14 @@ async fn delegated_ipv6_routes_preserve_their_authority() -> Result {
 	};
 
 	for (delegated, socket, authority) in [
-		("[::1]", "[::1]:8448", "[::1]:8448"),
+		("[::1]", "[::1]:8448", "[::1]"),
 		("[::1]:9448", "[::1]:9448", "[::1]:9448"),
 		(
 			"[2001:4860:4860:0:0:0:0:8888]",
 			"[2001:4860:4860::8888]:8448",
-			"[2001:4860:4860::8888]:8448",
+			"[2001:4860:4860:0:0:0:0:8888]",
 		),
-		("[::ffff:127.0.0.1]", "[::ffff:127.0.0.1]:8448", "[::ffff:127.0.0.1]:8448"),
+		("[::ffff:127.0.0.1]", "[::ffff:127.0.0.1]:8448", "[::ffff:127.0.0.1]"),
 	] {
 		let actual = fixture
 			.services
@@ -271,9 +283,36 @@ fn expired_override_covers_nothing() {
 
 #[test]
 fn destinations_without_route_metadata_require_rediscovery() {
-	let error = from_slice::<CachedDest>(LEGACY_DEST).unwrap_err();
+	let without_since = [&[0xA4][..], &LEGACY_DEST[1..], b"\x63srv\xf4"].concat();
 
-	assert!(error.to_string().contains("srv"), "{error}");
+	for row in [LEGACY_DEST, &without_since] {
+		let error = from_slice::<CachedDest>(row).unwrap_err();
+
+		assert!(error.to_string().contains("since"), "{error}");
+	}
+}
+
+#[tokio::test]
+async fn a_listing_passes_over_rows_that_do_not_decode() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let cache = &fixture.services.resolver.cache;
+	let fresh = server_name!("fresh.example");
+
+	fixture.services.db["servername_destination"].insert("old.example", LEGACY_DEST);
+	cache.set_destination(fresh, &route("fresh.example", secs(0)));
+
+	let listed: Vec<_> = cache
+		.destinations()
+		.map(|(name, _)| name.to_owned())
+		.collect()
+		.await;
+
+	assert_eq!(listed, [fresh]);
+
+	Ok(())
 }
 
 #[test]
@@ -285,6 +324,7 @@ fn destination_route_metadata_roundtrips() {
 		assert_eq!(cached.dest, add_port_to_hostname("x"));
 		assert_eq!(cached.host.as_str(), "x:8448");
 		assert_eq!(cached.expire, SystemTime::UNIX_EPOCH);
+		assert_eq!(cached.since, SystemTime::UNIX_EPOCH);
 		assert_eq!(cached.srv, srv);
 
 		let encoded = to_vec(&cached).unwrap();
@@ -293,6 +333,7 @@ fn destination_route_metadata_roundtrips() {
 		assert_eq!(decoded.dest, cached.dest);
 		assert_eq!(decoded.host, cached.host);
 		assert_eq!(decoded.expire, cached.expire);
+		assert_eq!(decoded.since, cached.since);
 		assert_eq!(decoded.srv, srv);
 	}
 }
@@ -300,7 +341,123 @@ fn destination_route_metadata_roundtrips() {
 fn destination_bytes(srv: bool) -> Vec<u8> {
 	let flag = if srv { 0xF5 } else { 0xF4 };
 
-	[&[0xA4][..], &LEGACY_DEST[1..], b"\x63srv", &[flag]].concat()
+	[&[0xA5][..], &LEGACY_DEST[1..], SINCE_EPOCH, b"\x63srv", &[flag]].concat()
+}
+
+#[test]
+fn a_route_lives_as_long_as_the_headers_say() {
+	let day = hours(22)..hours(26);
+	let exactly = |lifetime| lifetime..lifetime + secs(1);
+	let ahead = Expires::from(timepoint_from_now(hours(2)).unwrap());
+	let behind = Expires::from(timepoint_ago(hours(2)).unwrap());
+
+	for (control, expected) in [
+		("max-age=14400", exactly(hours(4))),
+		("public, max-age=600, must-revalidate", exactly(secs(600))),
+		("max-age=0", exactly(MIN_LIFETIME)),
+		("no-store", exactly(MIN_LIFETIME)),
+		("no-cache, max-age=14400", exactly(MIN_LIFETIME)),
+		("max-age=31536000", exactly(MAX_LIFETIME)),
+		("max-age=abc", day.clone()),
+		("max-age=-1", day.clone()),
+		("max-age=1111111111111111111111111", day.clone()),
+		("public", day.clone()),
+	] {
+		let kept = lifetime(&headers(Some(control), None));
+
+		assert!(expected.contains(&kept), "{control}: {kept:?}");
+	}
+
+	for (control, expires, expected) in [
+		(None, Some(ahead), hours(2).saturating_sub(secs(10))..hours(2) + secs(1)),
+		(None, Some(behind), exactly(MIN_LIFETIME)),
+		(Some("max-age=14400"), Some(behind), exactly(hours(4))),
+		(Some("public"), Some(behind), exactly(MIN_LIFETIME)),
+		(None, None, day),
+	] {
+		let kept = lifetime(&headers(control, expires));
+
+		assert!(expected.contains(&kept), "{control:?} {expires:?}: {kept:?}");
+	}
+
+	let unreadable = [(EXPIRES, HeaderValue::from_static("0"))];
+
+	assert_eq!(lifetime(&unreadable.into_iter().collect()), MIN_LIFETIME);
+}
+
+fn headers(control: Option<&'static str>, expires: Option<Expires>) -> HeaderMap {
+	let control = control.map(|control| (CACHE_CONTROL, HeaderValue::from_static(control)));
+	let mut headers: HeaderMap = control.into_iter().collect();
+
+	if let Some(expires) = expires {
+		headers.typed_insert(expires);
+	}
+
+	headers
+}
+
+const fn hours(hours: u64) -> Duration { Duration::from_hours(hours) }
+
+const fn secs(secs: u64) -> Duration { Duration::from_secs(secs) }
+
+#[test]
+fn a_failed_lookup_is_retried_within_the_hour() {
+	let minutes = [(0, 5), (5, 5), (10, 10), (20, 20), (40, 40), (80, 60), (180, 60)];
+
+	for (age, wait) in minutes.map(|(age, wait)| (secs(age * 60), secs(wait * 60))) {
+		assert_eq!(retry_after(age), wait, "{age:?}");
+	}
+}
+
+#[test]
+fn a_kept_route_ends_two_days_after_it_was_found() {
+	let left = |age| {
+		let stored = route("peer.example", age);
+		let kept = stored.clone().kept()?;
+
+		assert_eq!((kept.since, &kept.host), (stored.since, &stored.host));
+
+		kept.expire.duration_since(SystemTime::now()).ok()
+	};
+
+	for (age, wait) in [
+		(secs(0), secs(300)),
+		(hours(47), hours(1)),
+		(hours(48).saturating_sub(secs(60)), secs(60)),
+	] {
+		let left = left(age).expect("the route is kept");
+
+		let expected = wait.saturating_sub(secs(10))..=wait;
+
+		assert!(expected.contains(&left), "{age:?}: {left:?}");
+	}
+
+	assert!(route("peer.example", hours(49)).kept().is_none());
+}
+
+fn route(host: &str, age: Duration) -> CachedDest {
+	CachedDest {
+		dest: add_port_to_hostname(host),
+		host: host.into(),
+		expire: SystemTime::UNIX_EPOCH,
+		since: timepoint_ago(age).unwrap(),
+		srv: false,
+	}
+}
+
+#[test]
+fn an_answer_without_a_delegation_undoes_only_a_delegation() {
+	let peer = server_name!("peer.example");
+	let delegated = route("matrix.peer.example", secs(0));
+	let undelegated = route("peer.example", secs(0));
+	let answer = WellKnown::Delegated("matrix.peer.example".into(), MIN_LIFETIME);
+
+	assert!(WellKnown::Unreachable.keeps(peer, &delegated));
+	assert!(WellKnown::Unreachable.keeps(peer, &undelegated));
+	assert!(!WellKnown::Absent.keeps(peer, &delegated));
+	assert!(WellKnown::Absent.keeps(peer, &undelegated));
+	assert!(!answer.keeps(peer, &delegated));
+	assert!(!answer.keeps(peer, &undelegated));
 }
 
 #[test]

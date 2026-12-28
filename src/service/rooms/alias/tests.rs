@@ -5,7 +5,7 @@ use std::{
 	mem::discriminant,
 	pin::{Pin, pin},
 	sync::Arc,
-	time::Duration,
+	time::{Duration, SystemTime},
 };
 
 use futures::{StreamExt, TryStreamExt, future::try_join, poll};
@@ -795,6 +795,7 @@ async fn denied_alias_server_is_refused() -> Result {
 		dest: FedDest::Literal(address),
 		host: logical.as_str().into(),
 		expire: CachedDest::default_expire(),
+		since: SystemTime::now(),
 		srv: false,
 	};
 

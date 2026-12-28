@@ -39,7 +39,7 @@
 |---:|---:|---:|---:|---:|
 | 322 | 51 | 441 | 316 | 1130 |
 
-36 rows are marked ⚙️: a setting has to change from its
+37 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
 
 ### Status by inventory bucket
@@ -276,7 +276,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC1730 | ✅ ● | 100/100 | Mechanism for redirecting to an alternative server during login | Login answers include the server's client URL once one is configured |
 | MSC1721 | ✅ ● | 100/100 | Rename `m.login.cas` to `m.login.sso` | Works, on the fallback login page too. The old CAS address is not served |
 | MSC1711 | ✅ ◐ | 100/100 | X.509 certificate verification for federation connections | reqwest+rustls; tls_fingerprints not exposed; standard CA validation |
-| MSC1708 | ✅ ● | 90/100 | .well-known support for server name resolution | Follows delegation; results are kept 18 to 36 hours whatever the site asks |
+| MSC1708 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | .well-known support for server name resolution | Old delegation stays up to 48 h if the site fails; cache times are 5 min or more ⚙️ `network.http.ip_range_denylist` |
 | MSC1693 | ✅ ● | 100/100 | Specify how to handle rejected events in new state res | rejected event handling in iterative auth check matches MSC1442 amendment |
 | MSC1692 | ✅ ● | 95/100 | Terms of service at registration | m.login.terms stage built from registration_terms config; UIA completes it |
 | MSC1659 | ✅&nbsp;●&nbsp;🤝 | 90/100 | Changing Event IDs to be Hashes | Never redacts `m.room.create`, or Synapse servers could not join through it |

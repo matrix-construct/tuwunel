@@ -11,8 +11,8 @@ mod streak;
 use std::{
 	io::{Error as IoError, ErrorKind::Interrupted},
 	net::{TcpListener, UdpSocket},
-	sync::{Arc, atomic::Ordering},
-	time::{Duration, UNIX_EPOCH},
+	sync::{Arc, LazyLock, atomic::Ordering},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
@@ -36,7 +36,10 @@ use tuwunel_core::{
 	Error, Result,
 	config::Figment,
 	err,
-	utils::{stream::ReadyExt, time::now_secs},
+	utils::{
+		stream::ReadyExt,
+		time::{now_secs, timepoint_from_now},
+	},
 };
 
 use super::peer::{
@@ -100,6 +103,7 @@ async fn cached_literal_routes_are_checked_during_request_preparation() -> Resul
 			dest: FedDest::Literal(socket.parse().expect("test socket parses")),
 			host: logical.as_str().into(),
 			expire: CachedDest::default_expire(),
+			since: SystemTime::now(),
 			srv: false,
 		};
 
@@ -136,6 +140,7 @@ async fn cached_literal_routes_are_checked_during_request_preparation() -> Resul
 		dest: FedDest::Literal(socket),
 		host: logical.as_str().into(),
 		expire: CachedDest::default_expire(),
+		since: SystemTime::now(),
 		srv: false,
 	};
 
@@ -450,6 +455,7 @@ async fn denied_cached_route_records_no_peer_status() -> Result {
 		dest: FedDest::Literal(socket.parse().expect("test socket parses")),
 		host: logical.as_str().into(),
 		expire: CachedDest::default_expire(),
+		since: SystemTime::now(),
 		srv: false,
 	};
 
@@ -579,6 +585,39 @@ async fn a_bounded_request_gives_up_and_forgets_the_route() -> Result {
 
 	assert_gives_up(&fixture, &silent).await;
 	assert!(!resolver.cache.has_destination(&silent).await, "the route outlived the request");
+
+	Ok(())
+}
+
+/// A route that lapses while its request waits is forgotten all the same.
+///
+/// A lapsed route can be kept through an outage of its server's site, so one
+/// that did not answer must not stay stored.
+#[tokio::test]
+async fn a_bounded_request_forgets_a_route_that_lapsed_meanwhile() -> Result {
+	let config = Figment::new().merge(("network.http.ip_range_denylist", Vec::<String>::new()));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let listener = TcpListener::bind(("127.0.0.1", 0))?;
+	let silent: OwnedServerName = "silent.example".try_into()?;
+	let cache = &fixture.services.resolver.cache;
+
+	// Built on first use, which alone outlasts the route.
+	LazyLock::force(&fixture.services.client.clients);
+
+	let route = CachedDest {
+		dest: FedDest::Literal(listener.local_addr()?),
+		host: silent.as_str().into(),
+		expire: timepoint_from_now(Duration::from_millis(150))?,
+		since: SystemTime::now(),
+		srv: false,
+	};
+
+	cache.set_destination(&silent, &route);
+	assert_gives_up(&fixture, &silent).await;
+	assert!(cache.stored_destination(&silent).await.is_err(), "the lapsed route is stored");
 
 	Ok(())
 }

@@ -51,6 +51,7 @@ async fn denied_cached_route_stays_queued_without_a_send() -> Result {
 		dest: FedDest::Literal(socket),
 		host: "refused.example".into(),
 		expire: CachedDest::default_expire(),
+		since: SystemTime::now(),
 		srv: false,
 	};
 

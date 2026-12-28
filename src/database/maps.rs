@@ -558,7 +558,7 @@ pub(super) static MAPS: &[Descriptor] = &[
 		cache_disp: CacheDisp::SharedWith("servername_override"), // one resolve writes both
 		key_size_hint: Some(48),
 		val_size_hint: Some(128),
-		ttl: 60 * 60 * 24 * 7, // dead after CachedDest::default_expire (<=36h)
+		ttl: 60 * 60 * 24 * 7, // dead after resolver MAX_LIFETIME (<=48h)
 		limit_size: 1024 * 1024 * 96,
 		..descriptor::RANDOM_SMALL_CACHE
 	},
