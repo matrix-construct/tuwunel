@@ -11,8 +11,10 @@ use tuwunel_core::{
 
 use super::{
 	Cast, LIMIT, Written, edit, message,
-	paths::{LATEST_EDIT, OWN_EDIT, expect_edit, found},
-	reply, text, write,
+	paths::{LATEST_EDIT, OWN_EDIT, expect_edit},
+	reply,
+	served::found,
+	text, write,
 };
 
 /// Edits that break one rule each are passed over for the newest valid one, as

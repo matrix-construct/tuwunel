@@ -47,10 +47,11 @@ struct EditContent<'a> {
 /// when `bundle_edits` is enabled, the newest `m.replace` edit the requester may
 /// see is folded in as the full replacement event, and the bundled thread
 /// `latest_event` carries its own newest edit (MSC3856). MSC3267: when
-/// `bundle_references` is enabled, the `m.reference` children are
-/// folded in as a `{ chunk: [{ event_id }] }` summary. The thread presence gate
-/// keeps the common no-bundle case to a substring scan; the edit and reference
-/// folds are skipped unless enabled.
+/// `bundle_references` is enabled, the `m.reference` children the requester may
+/// see are folded in as a `{ chunk: [{ event_id }] }` summary; a state event, or
+/// an event with more children than `reference_search_limit`, gets none. The
+/// thread presence gate keeps the common no-bundle case to a substring scan; the
+/// edit and reference folds are skipped unless enabled.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
 pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) -> Pdu {
@@ -93,7 +94,7 @@ pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) 
 		.rooms
 		.relations
 		.bundle_references
-		.then_async(|| self.references(&pdu))
+		.then_async(|| self.references(requester, &pdu))
 		.await
 		.unwrap_or_default();
 
@@ -341,7 +342,7 @@ fn replace_thread_latest(pdu: &mut Pdu, latest: Pdu) -> Option<()> {
 /// visibility decides. The ignore test runs first because it reads nothing.
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
-async fn shown_to(
+pub(super) async fn shown_to(
 	&self,
 	sender_user: &UserId,
 	ignored: Option<&IgnoredUserListEventContent>,

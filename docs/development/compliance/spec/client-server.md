@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 332 | 34 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 332 | 34 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 333 | 33 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 333 | 33 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -245,7 +245,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works for clients and servers. A redacted state event's old content stays visible in the next one's `prev_content`. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
 | ✅&nbsp;● | 80/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Works. Relations of events fetched from another server's history are not recorded, so lookups and summaries miss them. |
-| ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Works on all listed endpoints. `m.reference` also lists events by ignored users or hidden from the user. Older fetched events are left out. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references`, `rooms.relations.edit_search_limit`, `rooms.relations.thread_summary_search_limit` |
+| ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Bundles threads, edits and references. Relations of events fetched as older history are missing, and hidden replies can be counted. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit`, `rooms.relations.bundle_references`, `rooms.relations.reference_search_limit`, `rooms.relations.thread_summary_search_limit`, `rooms.redaction.thread_latest_reply_search_limit` |
 | ✅&nbsp;● | 90/90 | [Events: Relationships API](https://spec.matrix.org/v1.20/client-server-api/#relationships-api) | Works, filters and `recurse` included. Relations of older events fetched from other servers are missing. |
 | ✅&nbsp;◐ | 100/100 | [Rooms: Types](https://spec.matrix.org/v1.20/client-server-api/#types) | Any room type can be set through `creation_content` on `createRoom`, custom ones included. |
 | ✅&nbsp;● | 100/100 | [Rooms: Creation](https://spec.matrix.org/v1.20/client-server-api/#creation) |  |
@@ -348,7 +348,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Image packs: User image packs](https://spec.matrix.org/v1.20/client-server-api/#user-image-packs) |  |
 | ✅&nbsp;◐ | 80/90 | [Threading](https://spec.matrix.org/v1.20/client-server-api/#threading) | Works, and nested threads are refused. Replies fetched from another server's history are left out of their threads. |
 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | [Threading: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-29) | Thread summaries work, but leave out replies fetched as older history. Edits of the latest reply are not added to it by default. ⚙️ `rooms.relations.bundle_edits` |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Reference relations: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-30) | Off by default. When on, only the oldest 100 references are listed, without checking that the user may see them. ⚙️ `rooms.relations.bundle_references` |
+| ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Reference relations: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-30) | Lists the references a user may see. References to or from events fetched as older history are left out. ⚙️ `rooms.relations.bundle_references`, `rooms.relations.reference_search_limit` |
 | ✅&nbsp;◐ | 100/100 | [Mutual Rooms: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-31) | Pages hold up to 1000 rooms. Batch tokens do not expire. |
 | ✅&nbsp;● | 100/100 | [Delayed Events](https://spec.matrix.org/v1.20/client-server-api/#delayed-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Delayed Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-38) |  |

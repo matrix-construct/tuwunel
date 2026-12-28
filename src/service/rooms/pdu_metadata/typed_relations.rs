@@ -239,11 +239,11 @@ pub(crate) fn key_child(key: &[u8]) -> Option<PduId> {
 /// Stages the delete of the `relatesto_typed` row for a redacted `m.replace` or
 /// `m.reference` child, in the redaction's write.
 ///
-/// Storage hygiene for edits; correctness-critical for references, whose read
-/// emits from the index value without loading the child. Call before the
-/// child's content is stripped, while its relation fields are still readable.
-/// If the parent's position lookup fails, the child's index entry remains;
-/// errors other than a missing parent are logged.
+/// Storage hygiene: the reads of both kinds load the child and pass over a
+/// redacted one. Call before the child's content is stripped, while its
+/// relation fields are still readable. If the parent's position lookup fails,
+/// the child's index entry remains; errors other than a missing parent are
+/// logged.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "debug")]
 pub(crate) async fn stage_typed_relation_delete(

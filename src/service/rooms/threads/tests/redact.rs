@@ -42,6 +42,8 @@ use crate::{
 	test_utils::{fixture, poll_once},
 };
 
+mod references;
+
 /// The room's state lock and a redaction target's evaluation lock, as an append
 /// of the target's redaction holds them.
 type Locks = (RoomMutexGuard, EventMutexGuard);
@@ -902,15 +904,9 @@ impl<'a> Room<'a> {
 		event_id: &EventId,
 		content: Value,
 	) -> Result<(RawPduId, PduEvent)> {
-		let Self(services, shortroomid, room) = self;
-		let pdu_id: RawPduId = PduId { shortroomid: *shortroomid, count }.into();
-		let pdu: PduEvent =
-			serde_json::from_value(event(room, event_id, "m.room.message", content))?;
+		let event = event(self.2, event_id, "m.room.message", content);
 
-		services.db["eventid_pduid"].insert(event_id.as_bytes(), pdu_id.as_bytes());
-		services.db["pduid_pdu"].raw_put(pdu_id, Json(&pdu));
-
-		Ok((pdu_id, pdu))
+		self.store_event(count, event_id, event)
 	}
 
 	/// Redact an event as `append_pdu` does.
@@ -982,6 +978,26 @@ impl<'a> Room<'a> {
 
 		Ok((pdu_id, to_value(pdu.await?)?))
 	}
+}
+
+/// Store any event of the room without indexing it.
+///
+/// The caller names every field, so the sender can be remote.
+#[implement(Room, params = "<'_>")]
+fn store_event(
+	&self,
+	count: PduCount,
+	event_id: &EventId,
+	event: Value,
+) -> Result<(RawPduId, PduEvent)> {
+	let Self(services, shortroomid, _) = self;
+	let pdu_id: RawPduId = PduId { shortroomid: *shortroomid, count }.into();
+	let pdu: PduEvent = serde_json::from_value(event)?;
+
+	services.db["eventid_pduid"].insert(event_id.as_bytes(), pdu_id.as_bytes());
+	services.db["pduid_pdu"].raw_put(pdu_id, Json(&pdu));
+
+	Ok((pdu_id, pdu))
 }
 
 impl Wake for CountAtReplyWrite {

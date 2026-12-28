@@ -9,8 +9,10 @@ use super::{
 	Cast,
 	client::accepted,
 	edit,
-	paths::{LATEST_EDIT, OWN_EDIT, expect_edit, found},
-	reply, text, write,
+	paths::{LATEST_EDIT, OWN_EDIT, expect_edit},
+	reply,
+	served::found,
+	text, write,
 };
 
 /// The latest reply carries its own newest valid edit wherever the root is

@@ -1,37 +1,46 @@
 use futures::{Stream, StreamExt, TryFutureExt};
-use ruma::{EventId, OwnedEventId, RoomId};
+use ruma::{
+	EventId, OwnedEventId, RoomId, UserId, events::ignored_user_list::IgnoredUserListEventContent,
+};
 use tuwunel_core::{
-	Err, Result, implement, trace,
+	Err, Result, boxed, implement,
+	smallvec::SmallVec,
+	trace,
 	utils::{
 		result::NotFound,
-		stream::{BroadbandExt, ReadyExt, TryIgnore, WidebandExt},
-		u64_from_u8,
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore},
 	},
 };
 use tuwunel_database::{Interfix, Txn};
-use tuwunel_matrix::{Event, Pdu, PduId};
+use tuwunel_matrix::{Event, Pdu, PduId, Requester};
 
 use super::{
 	ExtractRoomId, Service,
-	typed_relations::{Tag, prefix},
+	typed_relations::{Tag, key_child, prefix},
 };
 
-/// Cap on the `m.reference` bundle chunk; /relations is the paginated fallback.
-const BUNDLE_MAX: usize = 100;
+/// The positions one event's index rows name, `None` for an unreadable row.
+type Children = SmallVec<[Option<PduId>; 1]>;
 
-/// MSC2675/MSC3267: the event ids of `parent`'s `m.reference` children, oldest
-/// first, from the typed index, capped at `BUNDLE_MAX`. Empty when
-/// `parent` is redacted or unreferenced. The ids come from the index value (the
-/// child shorteventid) without loading the children, so the chunk is filtered
-/// for neither ignored users nor history visibility. The ignored-user posture
-/// matches the /relations endpoint, which also does not filter relation
-/// children by ignored sender; the history-visibility posture matches the
-/// thread and edit bundles and is less strict than /relations, which does
-/// filter children by visibility.
+/// The event IDs of `parent`'s references, oldest first (MSC2675, MSC3267).
+///
+/// They are all the `m.reference` children the requester may be shown, and stay
+/// on a redacted parent. A state event has none. An event with more index rows
+/// than the search limit gets no list, since the format has no sign for one cut
+/// short; the rows are counted before any child is loaded.
+///
+/// The children are read one after another because callers already serve events
+/// concurrently.
 #[implement(Service)]
-#[tracing::instrument(skip_all, level = "trace")]
-pub(super) async fn references(&self, parent: &Pdu) -> Vec<OwnedEventId> {
-	if parent.is_redacted() {
+// Unspanned: span frames on this path overflow the debug-build worker stack.
+// size firewall
+#[boxed(debug)]
+pub(super) async fn references<'a>(
+	&'a self,
+	requester: Requester<'a>,
+	parent: &'a Pdu,
+) -> Vec<OwnedEventId> {
+	if parent.state_key().is_some() {
 		return Vec::new();
 	}
 
@@ -45,30 +54,81 @@ pub(super) async fn references(&self, parent: &Pdu) -> Vec<OwnedEventId> {
 		return Vec::new();
 	};
 
-	self.referenced_children(parent_id)
-		.take(BUNDLE_MAX)
+	let limit = self
+		.services
+		.server
+		.config
+		.rooms
+		.relations
+		.reference_search_limit;
+
+	let children: Children = self
+		.referenced_children(parent_id)
+		.take(limit.saturating_add(1))
+		.collect()
+		.await;
+
+	if children.is_empty() || children.len() > limit {
+		return Vec::new();
+	}
+
+	let ignored = self
+		.services
+		.users
+		.ignored_users(requester.user_id)
+		.await;
+
+	children
+		.into_iter()
+		.flatten()
+		.stream()
+		.filter_map(|child_id| {
+			self.shown_reference(requester.user_id, ignored.as_ref(), child_id)
+		})
 		.collect()
 		.await
 }
 
+/// Streams the positions of an event's stored references, oldest first, from
+/// the typed index.
+///
+/// Every row yields an item, so a caller's limit counts the unreadable ones too.
 #[implement(Service)]
-fn referenced_children(&self, parent_id: PduId) -> impl Stream<Item = OwnedEventId> + Send + '_ {
+fn referenced_children(&self, parent_id: PduId) -> impl Stream<Item = Option<PduId>> + Send + '_ {
 	let prefix = prefix(parent_id.shortroomid, parent_id.count, Tag::Reference);
 	let seek = prefix.clone();
 
 	self.db
 		.relatesto_typed
-		.raw_stream_from(seek.as_slice())
+		.raw_keys_from(seek.as_slice())
 		.ignore_err()
-		.ready_take_while(move |(key, _)| key.starts_with(&prefix))
-		.map(|(_, val)| u64_from_u8(val))
-		.wide_filter_map(async |short| {
-			self.services
-				.short
-				.get_eventid_from_short(short)
-				.await
-				.ok()
-		})
+		.ready_take_while(move |key| key.starts_with(&prefix))
+		.map(key_child)
+}
+
+/// The event ID of one stored reference, `None` unless the user may be shown it.
+///
+/// One that fails to load is `None` too: a purge removes the event and leaves
+/// its index row.
+#[implement(Service)]
+// Unspanned: span frames on this path overflow the debug-build worker stack.
+async fn shown_reference(
+	&self,
+	user_id: &UserId,
+	ignored: Option<&IgnoredUserListEventContent>,
+	child_id: PduId,
+) -> Option<OwnedEventId> {
+	let child = self
+		.services
+		.timeline
+		.get_pdu_from_id(&child_id.into())
+		.await
+		.ok()
+		.filter(|child| !child.is_redacted())?;
+
+	self.shown_to(user_id, ignored, &child)
+		.await
+		.then_some(child.event_id)
 }
 
 /// Stages a reference record for each of `event_ids` in `room_id` into `txn`.

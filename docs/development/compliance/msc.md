@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 321 | 52 | 441 | 316 | 1130 |
+| 322 | 51 | 441 | 316 | 1130 |
 
 36 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -46,7 +46,7 @@ default before the server does all that the row scores.
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 202 | 15 | 10 | 58 | 285 |
+| merged | 203 | 14 | 10 | 58 | 285 |
 | open | 82 | 23 | 343 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
@@ -179,7 +179,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3289 | ✅ ● | 100/100 | Room Version 8 | room v8 listed stable; restricted join rule auth implemented |
 | MSC3288 | 🟥 ● | 0/0 | Add room type to `/_matrix/identity/v2/store-invite` API | sole clause is addressed to homeservers, so not n/a; no 3PID invite at all |
 | MSC3283 | ✅ ● | 100/100 | Expose enable_set_displayname, enable_set_avatar_url and enable_3pid_changes ... | Always says whether names, avatars and email addresses can be changed |
-| MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
+| MSC3267 | ✅&nbsp;●&nbsp;⚙️ | 80/100 | reference relationships | References to or from events fetched as older history are left out ⚙️ `rooms.relations.bundle_references`, `rooms.relations.reference_search_limit` |
 | MSC3266 | ✅ ● | 90/90 | Room Summary API | Works. Federated lookups without a token have no stricter limit |
 | MSC3231 | ✅ ● | 100/100 | Token Authenticated Registration | Works. With no usable token, the validity check says 403, not `valid: false`. |
 | MSC3226 | ✅ ● | 100/100 | Per-room spell check | room account data passthrough (m.input_language, fractal type); UI excluded |
@@ -210,7 +210,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2689 | ✅ ◐ | 100/100 | Allow guests to operate in encrypted rooms | Auth treats guests like users; /members open |
 | MSC2677 | ✅ ● | 90/100 | Annotations and Reactions | A duplicate reaction to an event from fetched history is not caught |
 | MSC2676 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Message editing | Edits of or in backfilled history are not bundled. Client rendering excluded. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit` |
-| MSC2675 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Serverside aggregations of message relationships | Misses fetched older history; reference bundles show ignored users ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
+| MSC2675 | ✅&nbsp;●&nbsp;⚙️ | 80/100 | Serverside aggregations of message relationships | Relations of events fetched as older history are missing, also in `/relations` ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit`, `rooms.relations.bundle_references`, `rooms.relations.reference_search_limit`, `rooms.relations.thread_summary_search_limit`, `rooms.redaction.thread_latest_reply_search_limit` |
 | MSC2674 | ✅ ● | 90/100 | Event relationships | A thread naming another room's event is still counted as unread there |
 | MSC2666 | ✅ ● | 90/90 | Get rooms in common with another user | Works on the stable and unstable paths; guests are not refused |
 | MSC2663 | ✅ ● | 100/100 | Errors for dealing with non-existent push rules | All six push rule reads and edits answer 404 `M_NOT_FOUND` for a missing rule |
@@ -295,7 +295,6 @@ for spec compliance.
 |---|---|---:|---:|---|---|
 | MSC2265 | 🟨 ● | 75/100 | 1.1 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
 | MSC2409 | 🟨 ● | 70/80 | 1.13 | Proposal to send typing, presence and receipts to appservices | Typing and read receipts reach bridges; presence is never sent. |
-| MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.5 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
 | MSC3771 | 🟨 ● | 70/100 | 1.4 | Read receipts for threads | Threaded receipts work, but one on an older event clears newer unread counts |
 | MSC4186 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | next | Simplified Sliding Sync | Older endpoint only, no /v4/sync; a raised timeline limit adds no older events ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | MSC4508 | 🟨 ● | 70/90 | next | Sliding Sync Extensions: Common format and Typing | Older endpoint only; a room back in view does not show who is already typing |

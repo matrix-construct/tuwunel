@@ -19,6 +19,7 @@ use self::{
 	fixture::boot,
 	ignored_state::ignored_state_reply,
 	plain_replies::plain_replies,
+	references_off::references_off,
 	refused::refused,
 	relations_parent::{membership_visibility, requester_visibility, unfolded_view},
 	sender_ignored::refusals as sender_ignored_refusals,
@@ -49,6 +50,9 @@ mod membership;
 
 #[path = "bundle_requester_view/ignored_state.rs"]
 mod ignored_state;
+
+#[path = "bundle_requester_view/references_off.rs"]
+mod references_off;
 
 #[path = "bundle_requester_view/plain_replies.rs"]
 mod plain_replies;
@@ -144,6 +148,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	unfolded_view(&visible, &erased, &erased_id, &leaver).await?;
 	thread_views(&reader, &reader_id, &ignored, &visible).await?;
 	ignored_state_reply(&reader, &ignored, &visible).await?;
+	references_off(&visible).await?;
 	former_member_view(&reader, &leaver, &leaver_id, &visible).await?;
 	thread_roots(&visible).await?;
 	rejoiner_view(&rejoiner, &visible).await

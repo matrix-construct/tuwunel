@@ -10,12 +10,15 @@ use tuwunel_core::{
 	utils::OptionExt,
 };
 use tuwunel_matrix::{Requester, event::Sticky, pdu::PduBuilder};
-use tuwunel_service::Services;
 
 use super::{
-	Cast, edit, edit_content,
-	paths::{LATEST_EDIT, OWN_EDIT, expect_edit, found},
-	reply, text,
+	Cast,
+	cast::damage_snapshot,
+	edit, edit_content,
+	paths::{LATEST_EDIT, OWN_EDIT, expect_edit},
+	reply,
+	served::found,
+	text,
 	timeline::append_pdu,
 	write,
 };
@@ -115,15 +118,6 @@ pub(super) async fn sticky_original(cast: &Cast<'_>) -> Result {
 	reader
 		.expect_on_event(&room, &original, None)
 		.await
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn damage_snapshot(services: &Services, event_id: &EventId) -> Result {
-	let shorteventid = services.short.get_shorteventid(event_id).await?;
-
-	services.db["shorteventid_shortstatehash"].insert(&shorteventid.to_be_bytes(), [0xFF_u8]);
-
-	Ok(())
 }
 
 /// An ignored user's edit is left out where their event is still bundled for.
