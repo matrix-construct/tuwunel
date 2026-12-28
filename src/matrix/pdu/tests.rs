@@ -65,18 +65,21 @@ fn sync_message_like_without_unsigned_borrows_pdu() {
 }
 
 #[test]
-fn room_formats_name_the_thread_latest_room() {
-	let threaded = |latest: serde_json::Value| {
+fn room_formats_name_the_room_of_bundled_events() {
+	let edited = |edit: &serde_json::Value| json!({ "m.relations": { "m.replace": edit } });
+	let threaded = |latest: serde_json::Value, edit: &serde_json::Value| {
 		message_pdu_with(&json!({
 			"age": 4,
 			"m.relations": {
-				"m.replace": { "event_id": "$edit:example.com" },
+				"m.replace": edit,
 				"m.thread": { "count": 1, "latest_event": latest },
 			},
 		}))
 	};
 
-	let pdu = threaded(json!({ "event_id": "$latest:example.com" }));
+	let edit = json!({ "event_id": "$edit:example.com" });
+	let latest = json!({ "event_id": "$latest:example.com", "unsigned": edited(&edit) });
+	let pdu = threaded(latest.clone(), &edit);
 	let timeline: Raw<AnyTimelineEvent> = pdu.to_format();
 	let message_like: Raw<AnyMessageLikeEvent> = pdu.to_format();
 	let room_formats = [("timeline", timeline.json()), ("message-like", message_like.json())];
@@ -86,22 +89,37 @@ fn room_formats_name_the_thread_latest_room() {
 		let relations = &unsigned["m.relations"];
 		let latest = &relations["m.thread"]["latest_event"];
 
-		assert_eq!(latest["room_id"], "!room:example.com", "{format}: the latest's room");
-		assert_eq!(relations["m.replace"]["event_id"], "$edit:example.com", "{format}: the edit");
+		let nested = &latest["unsigned"]["m.relations"]["m.replace"];
+		let bundled = [
+			("latest", latest, "$latest:example.com"),
+			("edit", &relations["m.replace"], "$edit:example.com"),
+			("latest's edit", nested, "$edit:example.com"),
+		];
+
+		for (name, event, event_id) in bundled {
+			assert_eq!(event["room_id"], "!room:example.com", "{format}: the {name}'s room");
+			assert_eq!(event["event_id"], event_id, "{format}: the {name}");
+		}
+
 		assert_eq!(unsigned["age"], 4, "{format}: age");
 	}
 
 	let sync: Raw<AnySyncTimelineEvent> = pdu.to_format();
 	let sync = formatted_unsigned(sync.json());
-	let latest = &sync["m.relations"]["m.thread"]["latest_event"];
+	let relations = &sync["m.relations"];
 
-	assert_eq!(latest, &json!({ "event_id": "$latest:example.com" }), "sync named the room");
+	assert_eq!(relations["m.thread"]["latest_event"], latest, "sync named the latest's room");
+	assert_eq!(relations["m.replace"], edit, "sync named the edit's room");
 
-	let named = threaded(json!({ "event_id": "$latest:example.com", "room_id": "!other:a.b" }));
+	let elsewhere = json!({ "event_id": "$edit:example.com", "room_id": "!other:a.b" });
+	let named = threaded(elsewhere.clone(), &elsewhere);
 	let named: Raw<AnyTimelineEvent> = named.to_format();
 	let named = formatted_unsigned(named.json());
 
-	assert_eq!(named["m.relations"]["m.thread"]["latest_event"]["room_id"], "!other:a.b");
+	let relations = &named["m.relations"];
+
+	assert_eq!(relations["m.thread"]["latest_event"], elsewhere);
+	assert_eq!(relations["m.replace"], elsewhere);
 
 	let bare: Raw<AnyTimelineEvent> = message_pdu_with(&json!({ "age": 4 })).to_format();
 

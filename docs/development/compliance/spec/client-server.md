@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 331 | 35 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 331 | 35 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 332 | 34 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 332 | 34 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -339,7 +339,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Spaces: Managing rooms/spaces included in a space](https://spec.matrix.org/v1.20/client-server-api/#managing-roomsspaces-included-in-a-space) |  |
 | ✅&nbsp;● | 90/100 | [Spaces: Discovering rooms within spaces](https://spec.matrix.org/v1.20/client-server-api/#discovering-rooms-within-spaces) | Works, across servers too. Another server's answer that a room is inaccessible is not reused, so it is asked again. |
 | ✅&nbsp;◐&nbsp;⚙️ | 100/100 | [Event replacements: Validity of replacement events](https://spec.matrix.org/v1.20/client-server-api/#validity-of-replacement-events) | ⚙️ `rooms.relations.edit_search_limit` |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | The newest edit is bundled, but not in history fetched from other servers. Some invalid edits count, and equal timestamps go by arrival. ⚙️ `rooms.relations.bundle_edits` |
+| ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | The newest valid edit is bundled whole. Edits are left out when they or their original were fetched from older history. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit` |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Redactions of edited events](https://spec.matrix.org/v1.20/client-server-api/#redactions-of-edited-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Edits of events with mentions](https://spec.matrix.org/v1.20/client-server-api/#edits-of-events-with-mentions) |  |
 | ✅&nbsp;◐ | 90/100 | [Event annotations and reactions: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-28) | Repeats get `M_DUPLICATE_ANNOTATION`, but not on messages fetched from another server's history, nor when a delayed event is sent. |

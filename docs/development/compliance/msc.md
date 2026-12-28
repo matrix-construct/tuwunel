@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 320 | 53 | 441 | 316 | 1130 |
+| 321 | 52 | 441 | 316 | 1130 |
 
 36 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -46,7 +46,7 @@ default before the server does all that the row scores.
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 201 | 16 | 10 | 58 | 285 |
+| merged | 202 | 15 | 10 | 58 | 285 |
 | open | 82 | 23 | 343 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
@@ -138,7 +138,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3939 | ✅ ● | 90/100 | Account locking | Lock gates login, /refresh and OIDC sign-in; OAuth refresh grant still mints |
 | MSC3938 | ✅ ● | 100/100 | Remove deprecated `keyId` parameters from `/keys` endpoints | only the keyless /key/v2/server is routed; no notary /query left to change |
 | MSC3930 | ✅ ● | 100/100 | Polls push rules/notifications | Default poll push rules via ruma server_default; seeded at registration |
-| MSC3925 | ✅&nbsp;●&nbsp;⚙️ | 80/100 | m.replace aggregation with full event | The whole edit is sent along; edits in fetched older history are missed ⚙️ `rooms.relations.bundle_edits` |
+| MSC3925 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | m.replace aggregation with full event | Bundles the full newest edit; content is kept. Backfill gap is on MSC2676. ⚙️ `rooms.relations.bundle_edits` |
 | MSC3916 | ✅&nbsp;●&nbsp;⚙️ | 90/90 | Authentication for media access, and new endpoint names | New endpoints work. The old ones still serve new uploads when turned on. ⚙️ `media.allow_legacy`, `media.request_legacy`, `media.freeze_legacy` |
 | MSC3905 | ✅ ● | 100/100 | Application services should only be interested in local users | Only local users match a bridge's user patterns; remote users never do |
 | MSC3904 | ✅ ● | 100/100 | Room version 10 as the default room version | default is V12, at or above the v10 the MSC suggests |
@@ -209,7 +209,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2701 | ✅ ● | 100/100 | Media and the `Content-Type` relationship | Files keep the type they were sent with; untyped ones are octet-stream |
 | MSC2689 | ✅ ◐ | 100/100 | Allow guests to operate in encrypted rooms | Auth treats guests like users; /members open |
 | MSC2677 | ✅ ● | 90/100 | Annotations and Reactions | A duplicate reaction to an event from fetched history is not caught |
-| MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
+| MSC2676 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Message editing | Edits of or in backfilled history are not bundled. Client rendering excluded. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.edit_search_limit` |
 | MSC2675 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Serverside aggregations of message relationships | Misses fetched older history; reference bundles show ignored users ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | MSC2674 | ✅ ● | 90/100 | Event relationships | A thread naming another room's event is still counted as unread there |
 | MSC2666 | ✅ ● | 90/90 | Get rooms in common with another user | Works on the stable and unstable paths; guests are not refused |
@@ -295,7 +295,6 @@ for spec compliance.
 |---|---|---:|---:|---|---|
 | MSC2265 | 🟨 ● | 75/100 | 1.1 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
 | MSC2409 | 🟨 ● | 70/80 | 1.13 | Proposal to send typing, presence and receipts to appservices | Typing and read receipts reach bridges; presence is never sent. |
-| MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.4 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
 | MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.5 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
 | MSC3771 | 🟨 ● | 70/100 | 1.4 | Read receipts for threads | Threaded receipts work, but one on an older event clears newer unread counts |
 | MSC4186 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | next | Simplified Sliding Sync | Older endpoint only, no /v4/sync; a raised timeline limit adds no older events ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |

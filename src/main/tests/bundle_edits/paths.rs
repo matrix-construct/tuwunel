@@ -1,7 +1,7 @@
 //! One event as every client endpoint that bundles edits serves it.
 //!
 //! An expected edit is compared with the edit as `/event` serves it on its own,
-//! so a bundled copy that lacks a member fails.
+//! so a bundled copy that lacks a member or names no room fails.
 
 use serde_json::{Value, json};
 use tuwunel_core::{
@@ -101,6 +101,14 @@ pub(super) fn expect_edit(served: &Served, pointer: &str, edit: Option<&Value>) 
 	for member in SHARED {
 		assert_eq!(bundled[member], edit[member], "{path}: {member} at {pointer}");
 	}
+
+	// Only the two syncs serve events in the form without a room.
+	let room_id = match path.ends_with("sync") {
+		| true => &Value::Null,
+		| false => &edit["room_id"],
+	};
+
+	assert_eq!(bundled["room_id"], *room_id, "{path}: room_id at {pointer}");
 }
 
 #[implement(Client, params = "<'_>")]

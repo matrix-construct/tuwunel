@@ -45,9 +45,18 @@ pub struct Ref<'a, E: Event>(pub(super) &'a E, pub(super) Option<u64>);
 /// Paths in `unsigned` to the bundled events a room format names the room on.
 ///
 /// A bundled event is served in the form of the event that bundles it
-/// (MSC3440), and only the room formats carry a `room_id`. The stored copies
-/// hold the sync form, which has none.
-const ROOM_BUNDLES: &[&[&str]] = &[&["m.relations", "m.thread", "latest_event"]];
+/// (MSC3440), and only the room formats carry a `room_id`. The bundled copies
+/// are made in the sync form, which has none: an edit (MSC3925), the thread's
+/// latest reply, and that reply's own edit.
+const ROOM_BUNDLES: &[&[&str]] =
+	&[&["m.relations", "m.replace"], &["m.relations", "m.thread", "latest_event"], &[
+		"m.relations",
+		"m.thread",
+		"latest_event",
+		"unsigned",
+		"m.relations",
+		"m.replace",
+	]];
 
 /// Paths in `unsigned` to the event copies served with their own remaining
 /// sticky time (MSC4354).
