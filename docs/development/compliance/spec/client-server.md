@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 322 | 44 | 16 | 100 | 0 | 482 | 53 | 1 |
-| **All** | 322 | 44 | 16 | 100 | 0 | 482 | 53 | 1 |
+| Client-Server API | 323 | 43 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 323 | 43 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -142,7 +142,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>messages</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3roomsroomidmessages) | Works. After a rejoin, messages sent while the server was out of the room stay missing. The last page with events still has an `end`. |
 | ✅&nbsp;● | 80/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>read_markers</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidread_markers) | `m.fully_read` accepts any event ID, also one from another room. Moving the marker back to an older event is silently ignored. |
 | ✅&nbsp;● | 80/90 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>receipt/<wbr>{receiptType}/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreceiptreceipttypeeventid) | Works with threads. A receipt on an older event also clears the unread counts of everything after it. |
-| 🟨&nbsp;◐ | 70/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>redact/<wbr>{eventId}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidredacteventidtxnid) | Works, but state from before this server joined keeps its content. Server admins also need the room's `redact` level. |
+| ✅&nbsp;●&nbsp;⚙️ | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>redact/<wbr>{eventId}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidredacteventidtxnid) | Works, but the next state event keeps removed content in `prev_content`. `m.room.create` and `m.room.server_acl` are refused. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 90/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreport) | Works for any room, joined or not. A missing `reason` is not noticed when another field holds a decimal number. |
 | ✅&nbsp;◐ | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>report/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3roomsroomidreporteventid) |  |
 | ✅&nbsp;◐ | 90/100 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>rooms/<wbr>{roomId}/<wbr>send/<wbr>{eventType}/<wbr>{txnId}</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) | Works, but only a duplicate `m.reaction` is refused; other event types can send the same annotation twice. |

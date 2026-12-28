@@ -20,7 +20,7 @@ use tuwunel_core::{
 	Err, Result, boxed, err, implement,
 	utils::{BoolExt, FutureBoolExt, OptionExt, result::NotFound, time::now_millis},
 };
-use tuwunel_matrix::{Event, PduCount, StateKey, pdu::PduBuilder};
+use tuwunel_matrix::{Event, PduCount, PduEvent, StateKey, pdu::PduBuilder};
 
 use super::StateView;
 use crate::rooms::{short::ShortStateHash, state::RoomMutexGuard};
@@ -43,9 +43,12 @@ struct Snapshot {
 /// servers could not join the room through this one. A local request for a
 /// create or server ACL event returns a forbidden error that says why; a
 /// received redaction of a server ACL is judged like any other, as the servers
-/// it also reached apply it. Federation permits the own-event rule for any
-/// sender on the target sender's server; power-level failures fall back to
-/// create-event ownership and exact sender equality.
+/// it also reached apply it. A sender below the
+/// redact level may redact their own events. Over federation that covers any
+/// event from their server. Here it covers any local user's event when the
+/// sender is a server admin.
+/// Power-level failures fall back to create-event ownership and exact sender
+/// equality.
 #[implement(super::Service)]
 pub async fn user_can_redact(
 	&self,
@@ -76,17 +79,17 @@ pub async fn user_can_redact(
 	}
 
 	match self.get_power_levels(room_id).await {
-		| Ok(power_levels) => Ok(power_levels.user_can_redact_event_of_other(sender)
-			|| power_levels.user_can_redact_own_event(sender)
-				&& match redacting_event {
-					| Ok(redacting_event) =>
-						if federation {
-							redacting_event.sender().server_name() == sender.server_name()
-						} else {
-							redacting_event.sender() == sender
-						},
-					| _ => false,
-				}),
+		| Ok(power_levels) if power_levels.user_can_redact_event_of_other(sender) => Ok(true),
+		| Ok(power_levels) => {
+			let allowed = power_levels.user_can_redact_own_event(sender)
+				&& redacting_event
+					.ok()
+					.map_async(|target| self.redacts_as_own(sender, target, federation))
+					.await
+					.unwrap_or(false);
+
+			Ok(allowed)
+		},
 		| _ => {
 			// Falling back on m.room.create to judge power level
 			match self
@@ -102,6 +105,23 @@ pub async fn user_can_redact(
 				)),
 			}
 		},
+	}
+}
+
+/// Whether the own-event rule lets `sender` redact `target`.
+///
+/// Over federation it covers every event sent from the sender's server, whose
+/// own policy let the redaction through. Here that policy covers the sender's
+/// own events and, for a server admin, those of any user of this server.
+#[implement(super::Service)]
+async fn redacts_as_own(&self, sender: &UserId, target: PduEvent, federation: bool) -> bool {
+	let author = target.sender();
+	let same_server = author.server_name() == sender.server_name();
+
+	match federation {
+		| true => same_server,
+		| false =>
+			author == sender || same_server && self.services.admin.user_is_admin(sender).await,
 	}
 }
 

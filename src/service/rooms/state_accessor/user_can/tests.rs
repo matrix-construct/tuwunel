@@ -42,10 +42,12 @@ struct Ids {
 	owner: &'static UserId,
 	author: &'static UserId,
 	peer: &'static UserId,
+	bystander: &'static UserId,
 	create: &'static EventId,
 	local_event: &'static EventId,
 	foreign_event: &'static EventId,
 	acl: &'static EventId,
+	own_event: &'static EventId,
 	unknown: &'static EventId,
 }
 
@@ -97,6 +99,15 @@ async fn redaction_authority_does_not_cross_room_boundaries() -> Result {
 	let (local, federated) = (false, true);
 	let requested = |target, sender| judged(target, sender, local);
 	let received = |target, sender| judged(target, sender, federated);
+
+	let admin = &services.globals.server_user;
+
+	// An admin's power ends at the events of this server's users.
+	for (target, expected) in [(ids.own_event, true), (ids.local_event, false)] {
+		assert_eq!(requested(target, admin).await, Some(expected), "{target} by admin");
+	}
+
+	assert_eq!(requested(ids.own_event, ids.bystander).await, Some(false), "by another");
 
 	// A request for either is refused; a received redaction of an ACL is not.
 	for (target, applies) in [(ids.create, false), (ids.acl, true)] {
@@ -378,10 +389,12 @@ async fn seed(services: &Services) -> Result<Ids> {
 		owner: user_id!("@owner:localhost"),
 		author: user_id!("@author:remote.invalid"),
 		peer: user_id!("@peer:remote.invalid"),
+		bystander: user_id!("@bystander:localhost"),
 		create: event_id!("$create:localhost"),
 		local_event: event_id!("$local:localhost"),
 		foreign_event: event_id!("$foreign:localhost"),
 		acl: event_id!("$acl:localhost"),
+		own_event: event_id!("$own:localhost"),
 		unknown: event_id!("$unknown:localhost"),
 	};
 
@@ -411,6 +424,11 @@ async fn seed(services: &Services) -> Result<Ids> {
 
 		outlier(services, id, &pdu);
 	}
+
+	let content = json!({ "msgtype": "m.text", "body": "a local user's" });
+	let own = pdu_json(ids.own_event, ids.room, ids.owner, "m.room.message", &content);
+
+	outlier(services, ids.own_event, &own);
 
 	let create = compress_state(services, &StateEventType::RoomCreate, "", ids.create).await;
 	let state = Arc::new([create].into());
