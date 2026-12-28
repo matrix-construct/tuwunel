@@ -62,6 +62,8 @@ pub(crate) struct Descriptor {
 	pub(crate) compression_level: i32,
 	pub(crate) bottommost_level: Option<i32>,
 	pub(crate) access_pattern: AccessPattern,
+	/// Most shards the column's own cache pool is divided into; a small pool
+	/// gets fewer.
 	pub(crate) cache_shards: u32,
 	pub(crate) write_to_cache: bool,
 	pub(crate) auto_readahead_thresh: u32,

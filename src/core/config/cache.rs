@@ -19,6 +19,9 @@ use super::parallelism_scaled_u32;
 /// Tips:
 /// - `capacity_modifier` also scales `rocksdb.write_buffer_capacity_mb`,
 ///   but not `rocksdb.cache_capacity_mb`.
+/// - Avoid shrinking a cache to a few megabytes. One that cannot hold an
+///   index block of its column, which can pass 2 MB on a large server,
+///   drops that block once unused and reads it from disk when next needed.
 #[expect(rustdoc::broken_intra_doc_links, rustdoc::bare_urls)]
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[config_example_generator(

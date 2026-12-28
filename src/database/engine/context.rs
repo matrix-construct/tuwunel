@@ -11,7 +11,7 @@ use tuwunel_core::{
 	utils::{math::usize_from_f64, result::LogErr},
 };
 
-use super::env::Env;
+use super::{cf_opts::shard_bits, env::Env};
 use crate::pool::Pool;
 
 /// One block-cache pool, plus the column families participating in it.
@@ -58,9 +58,9 @@ impl Context {
 		let config = &server.config;
 		let cache_capacity_bytes = config.rocksdb.cache_capacity_mb * 1024.0 * 1024.0;
 
-		let col_cache_shards: i32 = 128;
-		let col_shard_bits = col_cache_shards.ilog2().try_into()?;
+		let col_cache_shards: u32 = 128;
 		let col_cache_capacity_bytes = usize_from_f64(cache_capacity_bytes * 0.50)?;
+		let col_shard_bits = shard_bits(col_cache_capacity_bytes, col_cache_shards);
 
 		let row_cache_shards: i32 = 128;
 		let row_shard_bits = row_cache_shards.ilog2().try_into()?;

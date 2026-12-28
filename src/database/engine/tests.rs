@@ -14,7 +14,7 @@ use rocksdb::{
 use tuwunel_core::err;
 
 use super::{
-	cf_opts::{register_pool, set_preview_retention},
+	cf_opts::{register_pool, set_preview_retention, shard_bits},
 	context::{ColCache, ColCaches, SHARED_POOL},
 	descriptor::{self, CacheDisp, Descriptor},
 	env::Env,
@@ -117,6 +117,36 @@ fn shared_disposition_joins_global_pool() {
 		.expect("shared pool present");
 
 	assert_eq!(pool.participants, vec!["shared_one", "shared_two"]);
+}
+
+#[test]
+fn shards_keep_their_minimum_size() {
+	const MIB: usize = 1024 * 1024;
+
+	// Pool size in MiB, shard ceiling, shards.
+	let cases = [
+		(0, 64, 1),
+		(1, 64, 1),
+		(4, 64, 1),
+		(5, 64, 1),
+		(7, 64, 1),
+		(8, 32, 2),
+		(18, 64, 4),
+		(31, 64, 4),
+		(49, 64, 8),
+		(65, 64, 16),
+		(74, 64, 16),
+		(192, 128, 32),
+		(320, 128, 64),
+		(256, 64, 64),
+		(1024, 64, 64),
+	];
+
+	for (size, max_shards, shards) in cases {
+		let bits = shard_bits(size * MIB, max_shards);
+
+		assert_eq!(1 << bits, shards, "{size} MiB under a ceiling of {max_shards}");
+	}
 }
 
 #[test]

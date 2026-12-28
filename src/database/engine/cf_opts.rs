@@ -14,6 +14,14 @@ use crate::{Context, util::map_err};
 
 pub(super) const SENTINEL_COMPRESSION_LEVEL: i32 = 32767;
 
+/// Fewest bytes a block-cache shard is given.
+///
+/// RocksDB drops a block at its last release while the block's shard is over
+/// capacity. A binary-search index is one block per table file, measured up to
+/// 2.3 MiB, and a shard smaller than that would read it again each time a
+/// lookup needs it.
+const SHARD_SIZE_MIN: usize = 1024 * 1024 * 4;
+
 /// Adjust options for the specific column by name. Provide the result of
 /// db_options() as the argument to this function and use the return value in
 /// the arguments to open the specific column.
@@ -270,11 +278,7 @@ fn get_cache(ctx: &Context, desc: &Descriptor) -> Option<Cache> {
 		| _ => desc.cache_size,
 	};
 
-	let shard_bits: i32 = desc
-		.cache_shards
-		.ilog2()
-		.try_into()
-		.expect("u32 to i32 conversion");
+	let shard_bits = shard_bits(size, desc.cache_shards);
 
 	debug_assert!(shard_bits <= 10, "cache shards probably too large");
 	let mut cache_opts = LruCacheOptions::default();
@@ -283,6 +287,20 @@ fn get_cache(ctx: &Context, desc: &Descriptor) -> Option<Cache> {
 
 	let mut caches = ctx.col_cache.lock().expect("locked");
 	register_pool(&mut caches, desc, || Cache::new_lru_cache_opts(&cache_opts))
+}
+
+/// Divides a cache pool into as many shards as its capacity supports.
+///
+/// Returns the base-two logarithm of the shard count, as RocksDB takes it.
+/// `max_shards` is the ceiling; below it every shard holds at least
+/// [`SHARD_SIZE_MIN`], and a pool smaller than that stays whole.
+pub(super) fn shard_bits(capacity: usize, max_shards: u32) -> i32 {
+	u32::try_from(capacity / SHARD_SIZE_MIN)
+		.unwrap_or(max_shards)
+		.clamp(1, max_shards)
+		.ilog2()
+		.try_into()
+		.expect("u32 to i32 conversion")
 }
 
 /// Returns the cache for `desc`'s pool; `build_cache` is invoked only when a
