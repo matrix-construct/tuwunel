@@ -17,6 +17,7 @@ mod bundling;
 mod purge;
 mod references;
 mod relations;
+pub(crate) use relations::{Declared, declared};
 pub use relations::{RelationQuery, RequesterQuery};
 pub(crate) mod typed_relations;
 

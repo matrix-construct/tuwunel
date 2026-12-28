@@ -7,24 +7,21 @@
 //! error when its effects return none of their own.
 
 use ruma::{
-	EventId, OwnedEventId,
-	events::{
-		relation::{RelationType, Reply},
-		room::encrypted::Relation,
-	},
+	EventId,
+	events::{relation::RelationType, room::encrypted::Relation},
 };
-use serde::Deserialize;
-use serde_json::{from_str, value::RawValue as RawJsonValue};
-use tuwunel_core::{Result, implement, utils::OptionExt, warn};
+use serde_json::from_str;
+use tuwunel_core::{Result, implement, warn};
 use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	Event,
 	pdu::{PduCount, PduEvent, RawPduId},
 };
 
-use super::{ExtractEventId, Service};
+use super::Service;
 use crate::rooms::{
-	pdu_metadata::typed_relations::Relation as TypedRelation, short::ShortRoomId,
+	pdu_metadata::{Declared, declared, typed_relations::Relation as TypedRelation},
+	short::ShortRoomId,
 	threads::Recording,
 };
 
@@ -37,9 +34,6 @@ type Thread<'a> = Result<Option<Recording<'a>>>;
 pub(super) struct Related<'a> {
 	/// The event its `m.relates_to` names.
 	target: Option<Target>,
-
-	/// The event a plain reply answers.
-	reply: Option<Target>,
 
 	/// An edit's or a reference's indexed relation.
 	typed: Option<TypedRelation>,
@@ -68,12 +62,6 @@ enum Target {
 	Elsewhere,
 }
 
-#[derive(Deserialize)]
-struct Content<'a> {
-	#[serde(rename = "m.relates_to", borrow)]
-	relates_to: Option<&'a RawJsonValue>,
-}
-
 /// What an event's relation adds beside its relation row.
 enum Kind {
 	/// Nothing: a relation of any other type.
@@ -81,10 +69,6 @@ enum Kind {
 
 	/// An edit or a reference, indexed by its type under its parent.
 	Typed(RelationType),
-
-	/// A plain reply, which names its target outside `m.relates_to`'s
-	/// `event_id`.
-	Reply(OwnedEventId),
 
 	/// A thread reply, recorded in its root's thread.
 	Thread,
@@ -109,37 +93,20 @@ pub(super) async fn related<'a>(
 	pdu: &'a PduEvent,
 	shortroomid: ShortRoomId,
 ) -> Result<Related<'a>> {
-	let Ok(Content { relates_to: Some(relates_to) }) = from_str(pdu.content().get()) else {
+	let Some(Declared { relates_to, rel_type, parent_id }) = declared(pdu) else {
 		return Ok(targeting(None));
 	};
 
-	let (kind, target_id) = decoded(relates_to.get());
-
 	// Kept whole: the relation row skips a failed lookup, a thread returns it.
-	let lookup = target_id
-		.as_deref()
-		.map_async(|event_id| self.target(pdu, event_id, shortroomid))
-		.await;
+	let lookup = self.target(pdu, &parent_id, shortroomid).await;
+	let target = lookup.as_ref().ok().copied();
 
-	let target = lookup
-		.as_ref()
-		.and_then(|lookup| lookup.as_ref().ok())
-		.copied();
-
-	let related = match kind {
+	let related = match kind(&rel_type, relates_to) {
 		| Kind::Other => targeting(target),
 		| Kind::Typed(rel_type) => {
 			let typed = self.typed(target, pdu, &rel_type).await?;
 
 			Related { typed, ..targeting(target) }
-		},
-		| Kind::Reply(event_id) => {
-			let reply = self
-				.target(pdu, &event_id, shortroomid)
-				.await
-				.ok();
-
-			Related { reply, ..targeting(target) }
 		},
 		| Kind::Thread => {
 			let thread = self.thread(lookup, pdu).await;
@@ -163,15 +130,14 @@ pub(super) fn stage_related(
 	pdu_id: RawPduId,
 	pdu: &PduEvent,
 ) -> (Txn, Result) {
-	let Related { target, reply, typed, thread } = related;
+	let Related { target, typed, thread } = related;
 	let (pdu_metadata, threads) = (&self.services.pdu_metadata, &self.services.threads);
 	let count = pdu_id.pdu_count();
 	let at = |target| position(target, count);
 
 	let txn = target
+		.and_then(at)
 		.into_iter()
-		.chain(reply)
-		.filter_map(at)
 		.fold(txn, |txn, to| pdu_metadata.stage_relation(txn, count, to));
 
 	let txn = typed
@@ -194,38 +160,7 @@ pub(super) fn stage_related(
 }
 
 fn targeting<'a>(target: Option<Target>) -> Related<'a> {
-	Related {
-		target,
-		reply: None,
-		typed: None,
-		thread: Ok(None),
-	}
-}
-
-/// Decodes `raw`, an event's `m.relates_to`, and extracts its optional
-/// top-level `event_id`.
-///
-/// The variants naming that event carry it; any other shape is read for it
-/// separately. A plain reply carries its target in `m.in_reply_to` instead.
-fn decoded(raw: &str) -> (Kind, Option<OwnedEventId>) {
-	let (kind, event_id) = match from_str(raw) {
-		| Ok(Relation::Replacement(replacement)) =>
-			(Kind::Typed(RelationType::Replacement), Some(replacement.event_id)),
-		| Ok(Relation::Reference(reference)) =>
-			(Kind::Typed(RelationType::Reference), Some(reference.event_id)),
-		| Ok(Relation::Annotation(annotation)) => (Kind::Other, Some(annotation.event_id)),
-		| Ok(Relation::Thread(thread)) => (Kind::Thread, Some(thread.event_id)),
-		| Ok(Relation::Reply(Reply { in_reply_to })) => (Kind::Reply(in_reply_to.event_id), None),
-		| _ => (Kind::Other, None),
-	};
-
-	let event_id = event_id.or_else(|| {
-		from_str(raw)
-			.ok()
-			.map(|ExtractEventId { event_id }| event_id)
-	});
-
-	(kind, event_id)
+	Related { target, typed: None, thread: Ok(None) }
 }
 
 /// Classifies the event `event_id` names against the room at `shortroomid`.
@@ -262,6 +197,23 @@ async fn target(
 	Ok(target)
 }
 
+/// Tells what a relation adds beside its row.
+///
+/// Ruma decides, since its thread also has an unstable name, and a relation it
+/// cannot parse adds nothing. An `m.annotation` needs no parsing here.
+fn kind(rel_type: &RelationType, relates_to: &str) -> Kind {
+	if *rel_type == RelationType::Annotation {
+		return Kind::Other;
+	}
+
+	match from_str(relates_to) {
+		| Ok(Relation::Replacement(_)) => Kind::Typed(RelationType::Replacement),
+		| Ok(Relation::Reference(_)) => Kind::Typed(RelationType::Reference),
+		| Ok(Relation::Thread(_)) => Kind::Thread,
+		| _ => Kind::Other,
+	}
+}
+
 /// Reads the indexed relation of an edit or a reference under `parent`, the
 /// event its `m.relates_to` names.
 ///
@@ -288,17 +240,15 @@ async fn typed(
 /// Reads the thread a reply joins, `lookup` having looked for its root.
 ///
 /// A root this server does not hold has no thread to record in, which is no
-/// fault of the reply. A reply naming itself as its root is a relation's child, which roots none,
-/// and its row is not committed yet for the root's reads to find. A parsed
-/// thread relation always names its root, so a missing lookup cannot follow
-/// one.
+/// fault of the reply. A reply cannot root its own thread, and its row is not
+/// committed yet when the root would be read.
 #[implement(Service)]
-async fn thread<'a>(&'a self, lookup: Option<Result<Target>>, pdu: &PduEvent) -> Thread<'a> {
+async fn thread<'a>(&'a self, lookup: Result<Target>, pdu: &PduEvent) -> Thread<'a> {
 	let root_id = match lookup {
-		| None | Some(Ok(Target::Itself | Target::Elsewhere)) => return Ok(None),
-		| Some(Err(error)) if error.is_not_found() => return Ok(None),
-		| Some(Ok(Target::Stored(root_id))) => Ok(root_id),
-		| Some(Err(error)) => Err(error),
+		| Ok(Target::Itself | Target::Elsewhere) => return Ok(None),
+		| Err(error) if error.is_not_found() => return Ok(None),
+		| Ok(Target::Stored(root_id)) => Ok(root_id),
+		| Err(error) => Err(error),
 	};
 
 	self.services

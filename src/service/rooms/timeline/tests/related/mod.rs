@@ -151,28 +151,28 @@ async fn an_edit_commits_its_typed_relation_with_its_row() -> Result {
 }
 
 #[tokio::test]
-async fn a_reply_commits_its_relation_with_its_row() -> Result {
+async fn a_custom_relation_commits_with_its_row() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let (room, creator) = (room_id!("!reply:localhost"), user_id!("@creator:localhost"));
+	let (room, creator) = (room_id!("!custom:localhost"), user_id!("@creator:localhost"));
 
 	invite(services, room, creator, user_id!("@member:localhost")).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
 	let target = send(services, room, creator, text("text"), &state_lock).await?;
 	let target_id = services.timeline.get_pdu_id(&target).await?;
-	let reply = json!({
+	let custom = json!({
 		"msgtype": "m.text",
-		"body": "reply",
-		"m.relates_to": { "m.in_reply_to": { "event_id": target } },
+		"body": "custom",
+		"m.relates_to": { "rel_type": "org.example.custom", "event_id": target },
 	});
 
-	let (pdu, json) = build(services, room, creator, reply, &state_lock).await?;
-	let rows = move |services: &Services, reply_id| {
-		readable(services, "tofrom_relation", &relation(target_id, reply_id))
+	let (pdu, json) = build(services, room, creator, custom, &state_lock).await?;
+	let rows = move |services: &Services, child_id| {
+		readable(services, "tofrom_relation", &relation(target_id, child_id))
 	};
 
 	let rows_at_mapping = rows_at_write(services, &pdu.event_id, rows);
@@ -189,6 +189,62 @@ async fn a_reply_commits_its_relation_with_its_row() -> Result {
 
 	assert_eq!(rows_at_mapping.readable.get(), Some(&true), "the relation rode the write");
 	assert_eq!(mapping_at_relation.readable.get(), Some(&true), "and did not come first");
+
+	Ok(())
+}
+
+/// Only an `m.relates_to` with both a `rel_type` and an `event_id` relates its
+/// event to another.
+///
+/// A plain reply writes no row, and a custom relation that also carries a reply
+/// fallback writes one, under its parent and not under the event it answers.
+#[tokio::test]
+async fn a_relation_without_both_required_properties_records_no_row() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, creator) = (room_id!("!required:localhost"), user_id!("@creator:localhost"));
+
+	invite(services, room, creator, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let parent = send(services, room, creator, text("parent"), &state_lock).await?;
+	let answered = send(services, room, creator, text("answered"), &state_lock).await?;
+	let parent_id = services.timeline.get_pdu_id(&parent).await?;
+	let answered_id = services.timeline.get_pdu_id(&answered).await?;
+	let in_reply_to = json!({ "event_id": answered });
+	let with_fallback = json!({
+		"event_id": parent,
+		"rel_type": "org.example.custom",
+		"m.in_reply_to": in_reply_to,
+	});
+
+	for (relates_to, related) in [
+		(json!({ "m.in_reply_to": in_reply_to }), false),
+		(json!({ "event_id": parent }), false),
+		(json!({ "event_id": parent, "rel_type": null }), false),
+		(json!({ "event_id": parent, "rel_type": 1 }), false),
+		(json!([parent, "org.example.custom"]), false),
+		(json!(["org.example.custom", parent]), false),
+		(json!({ "rel_type": "org.example.custom", "m.in_reply_to": in_reply_to }), false),
+		(json!({ "event_id": parent, "rel_type": "org.example.custom" }), true),
+		(with_fallback, true),
+	] {
+		let content = json!({
+			"msgtype": "m.text",
+			"body": "child",
+			"m.relates_to": relates_to,
+		});
+
+		let child = send(services, room, creator, content, &state_lock).await?;
+		let child_id = services.timeline.get_pdu_id(&child).await?;
+		let recorded = |to| readable(services, "tofrom_relation", &relation(to, child_id));
+
+		assert_eq!(recorded(parent_id), related, "under the parent: {relates_to}");
+		assert!(!recorded(answered_id), "under the answered event: {relates_to}");
+	}
 
 	Ok(())
 }
@@ -635,7 +691,7 @@ async fn a_redaction_relating_to_the_root_spends_none_of_the_latest_reply_search
 	let latest = send(services, room, creator, threaded(&root, "latest"), &state_lock).await?;
 	let content = json!({
 		"redacts": latest,
-		"m.relates_to": { "m.in_reply_to": { "event_id": root } },
+		"m.relates_to": { "rel_type": "m.reference", "event_id": root },
 	});
 
 	let redaction = Redaction {

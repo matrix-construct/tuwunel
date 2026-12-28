@@ -192,11 +192,6 @@ pub(crate) struct ExtractRelatesTo {
 	pub(crate) relates_to: Relation,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct ExtractEventId {
-	event_id: OwnedEventId,
-}
-
 /// A message's `body`.
 ///
 /// A missing or null `body` is none. The event is already stored when this is

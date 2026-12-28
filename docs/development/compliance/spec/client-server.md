@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 325 | 41 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 325 | 41 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 330 | 36 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 330 | 36 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -34,9 +34,9 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>register/<wbr>m.login.registration_token/<wbr>validity</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1registermloginregistration_tokenvalidity) | Works. If registration is open but no valid token is left, it answers 403 instead of `valid: false`. ⚙️ `http.ip_source` |
 | ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>room_summary/<wbr>{roomIdOrAlias}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1room_summaryroomidoralias) | Works. Lookups that need another server are not limited more strictly for callers without an access token. |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>hierarchy</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidhierarchy) | Works, remote rooms included. A room set to `knock` is listed to strangers even if its room version has no knocking. |
-| 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventid) | Plain replies are wrongly listed, and older history fetched from other servers is left out. |
-| 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltype) | Works with paging and recursion, but not for older history fetched from other servers. |
-| 🟨&nbsp;● | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}/<wbr>{eventType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltypeeventtype) | Works with both filters, but not for older history fetched from other servers. |
+| ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventid) | Works, with paging and `recurse`. Relations of older events fetched from other servers are missing. |
+| ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltype) | Works, with paging and `recurse`. Relations of older events fetched from other servers are missing. |
+| ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>relations/<wbr>{eventId}/<wbr>{relType}/<wbr>{eventType}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidrelationseventidreltypeeventtype) | Works, with paging and `recurse`. Relations of older events fetched from other servers are missing. |
 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>threads</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidthreads) | Works, with the `participated` filter. Threads known only from older history are missing. Edit and reference summaries are off by default. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rooms/<wbr>{roomId}/<wbr>timestamp_to_event</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1roomsroomidtimestamp_to_event) | Works, and asks other servers when needed. If the closest event is hidden from the user, answers 403 instead of looking further. |
 | ✅&nbsp;● | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v1/<wbr>rtc/<wbr>transports</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv1rtctransports) | Lists the transports the operator configures, in their order. The list is empty until one is set. |
@@ -244,9 +244,9 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Events: Sending events to a room](https://spec.matrix.org/v1.20/client-server-api/#sending-events-to-a-room) |  |
 | ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works for clients and servers. A redacted state event's old content stays visible in the next one's `prev_content`. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
-| 🟨&nbsp;◐ | 70/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations within a room are tracked, but not in history fetched from other servers. Those without a `rel_type` are not ignored. |
+| ✅&nbsp;◐ | 90/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations of older events fetched from other servers are not recorded. Some invalid edits are not ignored. |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Works, but `m.reference` lists ignored users' and hidden events, and relations in history fetched from other servers are left out. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
-| 🟨&nbsp;◐ | 70/90 | [Events: Relationships API](https://spec.matrix.org/v1.20/client-server-api/#relationships-api) | Works, but returns nothing for history fetched from other servers, and wrongly includes plain replies. |
+| ✅&nbsp;● | 90/90 | [Events: Relationships API](https://spec.matrix.org/v1.20/client-server-api/#relationships-api) | Works, filters and `recurse` included. Relations of older events fetched from other servers are missing. |
 | ✅&nbsp;◐ | 100/100 | [Rooms: Types](https://spec.matrix.org/v1.20/client-server-api/#types) | Any room type can be set through `creation_content` on `createRoom`, custom ones included. |
 | ✅&nbsp;● | 100/100 | [Rooms: Creation](https://spec.matrix.org/v1.20/client-server-api/#creation) |  |
 | ✅&nbsp;● | 100/100 | [Rooms: Room aliases](https://spec.matrix.org/v1.20/client-server-api/#room-aliases) |  |

@@ -16,6 +16,7 @@ use tuwunel_service::Services;
 use self::{
 	client::{Client, accepted, field, register},
 	fixture::boot,
+	plain_replies::plain_replies,
 	refused::refused,
 	relations_parent::{membership_visibility, requester_visibility, unfolded_view},
 	sender_ignored::refusals as sender_ignored_refusals,
@@ -40,6 +41,9 @@ mod history_visibility;
 #[expect(dead_code)] // The add-on's invite-and-join helper is unused here.
 #[path = "client/membership.rs"]
 mod membership;
+
+#[path = "bundle_requester_view/plain_replies.rs"]
+mod plain_replies;
 
 #[path = "client/put.rs"]
 mod put;
@@ -124,6 +128,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	relations_view(&reader, &ignored, &visible).await?;
 	relations_recursion(&visible).await?;
+	plain_replies(&visible).await?;
 	requester_visibility(&reader, &ignored, &ignored_id, &visible, &leaver).await?;
 	sender_ignored_refusals(&reader, &ignored, &ignored_id, &visible).await?;
 	membership_visibility(&visible, &leaver, &leaver_id).await?;

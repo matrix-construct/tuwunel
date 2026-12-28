@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 319 | 55 | 440 | 316 | 1130 |
+| 320 | 54 | 440 | 316 | 1130 |
 
 37 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -46,7 +46,7 @@ default before the server does all that the row scores.
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 200 | 17 | 10 | 58 | 285 |
+| merged | 201 | 16 | 10 | 58 | 285 |
 | open | 82 | 24 | 342 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
@@ -127,7 +127,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC4009 | ✅ ● | 100/100 | Expanding the Matrix ID grammar to enable E.164 IDs | E.164 + character allowed via Ruma localpart validation |
 | MSC3989 | ✅ ● | 100/100 | Redact `origin` property on events | V11 redaction drops origin via Ruma RedactionRules |
 | MSC3987 | ✅ ● | 90/90 | Push actions clean-up | unknown push actions ignored as no-ops |
-| MSC3981 | ✅ ● | 90/100 | `/relations` recursion | Follows 3 levels, but not in older history fetched from other servers |
+| MSC3981 | ✅ ● | 90/100 | `/relations` recursion | Follows 3 levels, but misses fetched history; no depth for `recurse=false` |
 | MSC3980 | ✅ ● | 90/90 | Dotted Field Consistency | event_fields trim on /sync; dotted paths use the MSC3873 escape grammar |
 | MSC3970 | ✅ ◐ | 90/100 | Scope transaction IDs to devices | Idempotent per device and path; echo device scoped, old events user scoped |
 | MSC3967 | ✅ ● | 100/100 | Do not require UIA when first uploading cross signing keys | keys/device_signing/upload skips UIA when user has no existing cross-signing ... |
@@ -162,7 +162,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3765 | ✅ ● | 90/100 | Rich text in room topics | reader prefers m.topic text/plain; topic text now indexed for search |
 | MSC3758 | ✅ ● | 90/100 | Add `event_property_is` push rule condition kind | event_property_is dispatched via Ruma Ruleset::get_actions |
 | MSC3743 | ✅ ● | 90/100 | Standardized error response for unknown endpoints | M_UNRECOGNIZED 404/405 fallback wired in router |
-| MSC3715 | ✅ ◐ | 100/100 | Add a pagination direction parameter to `/relations` | Relations direction and prev_batch reuse implemented; client UI excluded |
+| MSC3715 | ✅ ● | 100/100 | Add a pagination direction parameter to `/relations` | `dir` on all three routes, newest first by default |
 | MSC3706 | ✅ ● | 90/100 | Extensions to `/_matrix/federation/v2/send_join/{roomId}/{eventId}` for parti... | send_join supports omit_members, members_omitted, servers_in_room |
 | MSC3667 | ✅ ● | 100/100 | Enforce integer power levels | integer_power_levels enforced via RoomVersionRules from V10+ |
 | MSC3666 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Bundled aggregations for server side search | Results carry relations; a search asking for 5 events of context gets none ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
@@ -210,8 +210,8 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2689 | ✅ ◐ | 100/100 | Allow guests to operate in encrypted rooms | Auth treats guests like users; /members open |
 | MSC2677 | ✅ ● | 80/90 | Annotations and Reactions | Duplicate annotation rejected; reactions plumbed |
 | MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
-| MSC2675 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | Serverside aggregations of message relationships | Relations among older events fetched from other servers are not found ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
-| MSC2674 | ✅ ● | 90/100 | Event relationships | relates_to handled in append; rel_type tracked |
+| MSC2675 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Serverside aggregations of message relationships | Misses fetched older history; reference bundles show ignored users ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
+| MSC2674 | ✅ ● | 90/100 | Event relationships | A thread naming another room's event is still counted as unread there |
 | MSC2666 | ✅ ● | 90/90 | Get rooms in common with another user | Works on the stable and unstable paths; guests are not refused |
 | MSC2663 | ✅ ● | 100/100 | Errors for dealing with non-existent push rules | All six push rule reads and edits answer 404 `M_NOT_FOUND` for a missing rule |
 | MSC2659 | ✅ ● | 95/100 | Application service ping endpoint | ping surfaces M_CONNECTION_TIMEOUT/FAILED and M_BAD_STATUS per spec |
@@ -295,7 +295,6 @@ for spec compliance.
 |---|---|---:|---:|---|---|
 | MSC2265 | 🟨 ● | 75/100 | 1.1 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
 | MSC2409 | 🟨 ● | 70/80 | 1.13 | Proposal to send typing, presence and receipts to appservices | Typing and read receipts reach bridges; presence is never sent. |
-| MSC2675 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | 1.3 | Serverside aggregations of message relationships | Relations among older events fetched from other servers are not found ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.4 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
 | MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.5 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
 | MSC3771 | 🟨 ● | 70/100 | 1.4 | Read receipts for threads | Threaded receipts work, but one on an older event clears newer unread counts |

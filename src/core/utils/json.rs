@@ -3,8 +3,9 @@
 //! The conversion functions bridge Serde values to Ruma's raw and canonical
 //! representations. A generic deserializer adapts string-backed fields to types
 //! implementing `FromStr`, and a lenient one reads a boolean that may arrive
-//! spelled as a string. An empty-object test and a key prefilter read raw JSON
-//! without parsing it.
+//! spelled as a string. An object-only reader refuses the arrays Serde would
+//! take, and an empty-object test and a key prefilter read raw JSON without
+//! parsing it.
 
 use std::{borrow::Cow, fmt, io, marker::PhantomData, str::FromStr};
 
@@ -14,7 +15,7 @@ use ruma::{
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use serde_json::value::RawValue as RawJsonValue;
 
-use crate::Result;
+use crate::{Result, utils::BoolExt};
 
 /// An `io::Write` sink that counts bytes without buffering them.
 #[derive(Default)]
@@ -52,6 +53,20 @@ where
 	Raw::new(value)
 		.map(|raw: Raw<T, N>| raw.cast_ref_unchecked().clone())
 		.map_err(Into::into)
+}
+
+/// Reads the fields of `T` from JSON that must be an object.
+///
+/// A derived struct also takes an array's items by position, so an array would
+/// otherwise pass for the object it is not. Anything that does not parse is
+/// `None` too.
+#[must_use]
+pub fn object_from_str<'de, T>(json: &'de str) -> Option<T>
+where
+	T: Deserialize<'de>,
+{
+	json.starts_with('{')
+		.and_then(|| serde_json::from_str(json).ok())
 }
 
 /// Converts a serializable value into a canonical JSON object.
