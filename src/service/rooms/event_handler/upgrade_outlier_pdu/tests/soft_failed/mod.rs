@@ -139,6 +139,7 @@ async fn citing_every_leaf_keeps_the_frontier() -> Result {
 		before: (shorteventid, shortstatehash),
 		leafs: &[],
 		withhold: false,
+		awaits: None,
 	};
 
 	let state_lock = services.state.mutex.lock(room).await;
@@ -199,6 +200,7 @@ async fn a_deleted_room_refuses_the_event() -> Result {
 		before: (shorteventid, shortstatehash),
 		leafs: &[],
 		withhold: false,
+		awaits: None,
 	};
 
 	let state_lock = services.state.mutex.lock(room).await;

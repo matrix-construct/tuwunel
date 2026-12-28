@@ -2,12 +2,13 @@
 //!
 //! A soft-failed event never enters the timeline, but its association with the
 //! state before it, the references to its prev events, the room's remaining
-//! forward extremities, its soft-fail marker and a withheld sticky event's
-//! candidate commit together, so a crash leaves all of them or none.
+//! forward extremities, its soft-fail marker, a withheld sticky event's
+//! candidate and a waiting redaction's pending row commit together, so a crash
+//! leaves all of them or none.
 
 use std::borrow::Borrow;
 
-use ruma::OwnedEventId;
+use ruma::{EventId, OwnedEventId};
 use tuwunel_core::{Result, implement, utils::BoolExt};
 use tuwunel_matrix::{Event, PduEvent};
 
@@ -29,6 +30,10 @@ pub(super) struct Verdict<'a> {
 	/// Only the room's current state refused it, so a sticky event waits on a
 	/// change to that state (MSC4354).
 	pub(super) withhold: bool,
+
+	/// The missing event whose arrival triggers another look at this redaction,
+	/// when nothing else refuses it (MSC1659).
+	pub(super) awaits: Option<&'a EventId>,
 }
 
 /// Commits a soft-failed event's verdict in one write.
@@ -51,6 +56,7 @@ pub(super) async fn record_soft_failed(
 		before: (shorteventid, shortstatehash),
 		leafs,
 		withhold,
+		awaits,
 	}: Verdict<'_>,
 	state_lock: &RoomMutexGuard,
 ) -> Result {
@@ -83,9 +89,15 @@ pub(super) async fn record_soft_failed(
 	let txn = metadata.stage_referenced(txn, room_id, pdu.prev_events());
 	let txn = metadata.stage_soft_failed(txn, event_id);
 
-	candidate
+	let txn = candidate
 		.into_iter()
-		.fold(txn, |txn, candidate| sticky.stage_withhold(txn, event_id, candidate))
+		.fold(txn, |txn, candidate| sticky.stage_withhold(txn, event_id, candidate));
+
+	let timeline = &self.services.timeline;
+
+	awaits
+		.into_iter()
+		.fold(txn, |txn, target| timeline.stage_pending(txn, room_id, target, event_id))
 		.execute();
 
 	Ok(())

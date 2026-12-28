@@ -75,6 +75,10 @@ pub struct Service {
 
 	backoff: BackoffCounters,
 
+	/// Interrupts the read of the event a received redaction names.
+	#[cfg(test)]
+	pub(crate) weighed_target: Fault,
+
 	/// Fails the read of a re-received event's own soft-fail marker.
 	#[cfg(test)]
 	pub(crate) standing_marker: Fault,
@@ -116,6 +120,8 @@ impl crate::Service for Service {
 				eventid_resolvedstate: args.db["eventid_resolvedstate"].clone(),
 				roomtseventid_prevwalk: args.db["roomtseventid_prevwalk"].clone(),
 			},
+			#[cfg(test)]
+			weighed_target: Fault::default(),
 			#[cfg(test)]
 			standing_marker: Fault::default(),
 			#[cfg(test)]

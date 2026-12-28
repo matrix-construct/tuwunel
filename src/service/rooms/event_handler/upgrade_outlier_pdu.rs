@@ -2,12 +2,12 @@ use std::{borrow::Borrow, collections::HashMap, iter::once, sync::Arc, time::Ins
 
 use futures::{FutureExt, TryFutureExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, OwnedEventId, RoomId, RoomVersionId, ServerName,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	events::room::member::MembershipState, room_version_rules::RoomVersionRules,
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
-	utils::{BoolExt, OptionExt, future::OptionFutureExt, stream::TryReadyExt},
+	utils::{BoolExt, OptionExt, future::OptionFutureExt, result::NotFound, stream::TryReadyExt},
 	warn,
 };
 use tuwunel_matrix::{
@@ -47,12 +47,33 @@ enum ResolvedVia {
 /// Outcome of re-examining an event that already carries a soft-fail marker.
 #[derive(Clone, Copy)]
 enum Standing {
-	/// Evaluate the event. `true` when a re-check already cleared a lapsed
-	/// marker, so the soft-fail computation is settled.
-	Evaluate(bool),
+	/// Evaluate the event.
+	///
+	/// A re-check of a lapsed marker brings its result, so the soft-fail
+	/// computation is settled.
+	Evaluate(Option<Weighed>),
 
 	/// The standing verdict holds; leave the event withheld.
 	Withheld,
+}
+
+/// What the soft-fail checks ahead of the room's state lock find.
+///
+/// `Waiting` stays apart from `Refused` until the room's current state has judged
+/// the event too: a redaction is kept waiting only if that state permits it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Weighed {
+	/// No check refuses the event.
+	Cleared,
+
+	/// A check refuses the event.
+	Refused,
+
+	/// A redaction that only the absence of the event it names holds back
+	/// (MSC1659).
+	///
+	/// It stays soft-failed until that event arrives.
+	Waiting,
 }
 
 /// An event that passed auth against the state before it, about to be written.
@@ -115,7 +136,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	check_fields(&pdu_json, &room_rules.event_format)?;
 	self.check_event_provenance(&incoming_pdu, &room_rules, Some(create_event_id))?;
 
-	let Standing::Evaluate(cleared) = self
+	let Standing::Evaluate(settled) = self
 		.soft_fail_standing(&incoming_pdu, &room_rules, &mut pdu_json, intake)
 		.await?
 	else {
@@ -129,10 +150,15 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	self.auth_check_outlier_pdu(room_id, &incoming_pdu, &room_rules, &state_at_incoming_event)
 		.await?;
 
-	let soft_fail_pre = !cleared
-		&& self
-			.compute_soft_fail(&incoming_pdu, &room_rules, &mut pdu_json, intake)
-			.await?;
+	let weighed = match settled {
+		| Some(weighed) => weighed,
+		| None =>
+			self.compute_soft_fail(&incoming_pdu, &room_rules, &mut pdu_json, intake)
+				.await?,
+	};
+
+	// A lapsed marker's re-check found nothing against the event.
+	let cleared = settled == Some(Weighed::Cleared);
 
 	// 13. Use state resolution to find new room state
 	// We start looking at current room state now, so lets lock the room
@@ -157,6 +183,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.current_state_auth_passes(room_id, &incoming_pdu, &room_rules)
 		.await?;
 
+	let soft_fail_pre = weighed != Weighed::Cleared;
 	let soft_fail = soft_fail_pre || soft_fail_current_state;
 
 	// MSC4354: a sticky event redacted while withheld stays withheld.
@@ -215,12 +242,18 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		drop(accepted);
 		drop(state_ids_compressed);
 
+		// MSC1659: the federation lock, held throughout, lets no event it names arrive meanwhile.
+		let awaits = redacts
+			.as_deref()
+			.filter(|_| weighed == Weighed::Waiting && !soft_fail_current_state);
+
 		let verdict = Verdict {
 			pdu: &incoming_pdu,
 			before,
 			leafs: &extremities,
 			// MSC4354: a change to the state that alone refused it weighs it again.
 			withhold: soft_fail_current_state && !soft_fail_pre,
+			awaits,
 		};
 
 		self.record_soft_failed(verdict, &state_lock)
@@ -229,15 +262,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		self.record_outcome(Context::Upgrade, incoming_pdu.event_id(), Disposition::Transient);
 
 		drop(state_lock);
-
-		// Not debug_warn!, which release builds compile out: operators count soft-fails by it.
-		warn!(
-			event_id = %incoming_pdu.event_id(),
-			redact_or_policy = soft_fail_pre,
-			current_state = soft_fail_current_state,
-			elapsed = ?timer.elapsed(),
-			"Event was soft failed.",
-		);
+		log_soft_failed(event_id, weighed, soft_fail_current_state, timer);
 
 		return Ok(None);
 	}
@@ -304,6 +329,18 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	);
 
 	Ok(Some((pdu_id, true)))
+}
+
+fn log_soft_failed(event_id: &EventId, weighed: Weighed, current_state: bool, timer: Instant) {
+	// Not debug_warn!, which release builds compile out: operators count soft-fails by it.
+	warn!(
+		%event_id,
+		redact_or_policy = weighed != Weighed::Cleared,
+		waiting = weighed == Weighed::Waiting && !current_state,
+		current_state,
+		elapsed = ?timer.elapsed(),
+		"Event was soft failed.",
+	);
 }
 
 /// Whether a sticky event leaving the soft-failed set stays withheld, having
@@ -479,8 +516,10 @@ where
 /// The marker is a standing verdict rather than a permanent rejection, so it
 /// lapses on the upgrade backoff and the event is weighed again. Asking before
 /// state resolution keeps a still-refused event cheap to decline, since a
-/// cached policy answer needs no round trip. An unreadable marker refuses the
-/// event before the check consults its backoff or writes anything of its own.
+/// cached policy answer needs no round trip. A redaction still waiting for its
+/// event is evaluated in full, so one marked for another reason comes to wait as
+/// well. An unreadable marker refuses the event before the check consults its
+/// backoff or writes anything of its own.
 #[implement(super::Service)]
 async fn soft_fail_standing(
 	&self,
@@ -500,7 +539,7 @@ async fn soft_fail_standing(
 	let marked = self.standing_marker.read(marked);
 
 	if !marked? {
-		return Ok(Standing::Evaluate(false));
+		return Ok(Standing::Evaluate(None));
 	}
 
 	if self
@@ -512,10 +551,11 @@ async fn soft_fail_standing(
 		return Ok(Standing::Withheld);
 	}
 
-	if self
+	let weighed = self
 		.compute_soft_fail(incoming_pdu, room_rules, pdu_json, intake.reweighed())
-		.await?
-	{
+		.await?;
+
+	if weighed == Weighed::Refused {
 		// MSC4354: refused before the state check, it no longer waits on state.
 		self.services
 			.sticky
@@ -528,7 +568,7 @@ async fn soft_fail_standing(
 		return Ok(Standing::Withheld);
 	}
 
-	Ok(Standing::Evaluate(true))
+	Ok(Standing::Evaluate(Some(weighed)))
 }
 
 #[implement(super::Service)]
@@ -637,36 +677,39 @@ async fn auth_check_outlier_pdu(
 		})
 }
 
+/// Runs the soft-fail checks that come before state resolution.
+///
+/// A redaction refused for the event it names ends them. One whose event is
+/// absent goes on through the others, any of which may refuse it, so it waits
+/// for nothing but that event.
 #[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
 async fn compute_soft_fail(
 	&self,
 	incoming_pdu: &PduEvent,
 	room_rules: &RoomVersionRules,
 	pdu_json: &mut CanonicalJsonObject,
 	intake: Intake,
-) -> Result<bool> {
+) -> Result<Weighed> {
 	// Soft fail check before doing state res
 	trace!("Performing soft-fail check");
-	let soft_fail_redact = match incoming_pdu.redacts_id(room_rules) {
-		| None => false,
-		| Some(redact_id) =>
-			!self
-				.services
-				.state_accessor
-				.user_can_redact(&redact_id, incoming_pdu.sender(), incoming_pdu.room_id(), true)
+	let weighed = match incoming_pdu.redacts_id(room_rules) {
+		| None => Weighed::Cleared,
+		| Some(target) =>
+			self.weigh_redaction(&target, incoming_pdu)
 				.await?,
 	};
 
 	// MSC4284: soft-fail when the policy server refuses the event or gives no
 	// verdict on it.
-	let soft_fail = soft_fail_redact
+	let soft_fail = weighed == Weighed::Refused
 		|| self
 			.verify_or_fetch_inbound_policy_signature(pdu_json, incoming_pdu)
 			.await
 			.soft_fails();
 
 	if soft_fail {
-		return Ok(true);
+		return Ok(Weighed::Refused);
 	}
 
 	// Only an event the policy server passes goes on to the antispam receivers.
@@ -683,7 +726,49 @@ async fn compute_soft_fail(
 		.unwrap_or(false)
 		.await;
 
-	Ok(refused || self.join_vetoed(incoming_pdu, intake).await)
+	if refused || self.join_vetoed(incoming_pdu, intake).await {
+		return Ok(Weighed::Refused);
+	}
+
+	Ok(weighed)
+}
+
+/// Weighs a received redaction by the event it names.
+///
+/// A sender below the redact level may redact the events of their own server,
+/// which only the event itself can show, so the redaction waits for an event
+/// this server does not hold. It is refused when the stored event does not
+/// decode.
+///
+/// # Errors
+///
+/// A transient storage fault is an error, so an event it hides never reads as
+/// absent.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn weigh_redaction(&self, target: &EventId, pdu: &PduEvent) -> Result<Weighed> {
+	let target = self.services.timeline.get_pdu(target).await;
+
+	#[cfg(test)]
+	let target = self.weighed_target.read_io(target);
+
+	let absent = target.is_missing();
+	let target = match target {
+		| Err(error) if error.is_transient_io() => return Err(error),
+		| target => target.ok(),
+	};
+
+	let allowed = self
+		.services
+		.state_accessor
+		.may_redact(target.as_ref(), pdu.sender(), pdu.room_id(), true)
+		.await?;
+
+	Ok(match allowed {
+		| true => Weighed::Cleared,
+		| false if absent => Weighed::Waiting,
+		| false => Weighed::Refused,
+	})
 }
 
 /// Whether the antispam join veto soft-fails a remote user's own join.

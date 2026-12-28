@@ -4,6 +4,8 @@
 //! Carol, on his server, may redact his events under the federation rule, which
 //! only the event itself can show. Erin, on another server, may not.
 
+mod weighed;
+
 use ruma::{EventId, RoomId, RoomVersionId, UserId, event_id, room_id};
 use serde_json::from_value;
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
@@ -162,6 +164,20 @@ async fn early(services: &Services, room: &RoomId, redactor: &UserId) -> Result<
 /// The IDs are the target's and then the redaction's.
 fn pending(services: &Services, room: &RoomId, [target, redaction]: [&EventId; 2]) -> bool {
 	readable(services, PENDING, (room, target, redaction))
+}
+
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%event_id,
+	),
+)]
+async fn soft_failed(services: &Services, event_id: &EventId) -> Result<bool> {
+	services
+		.pdu_metadata
+		.is_event_soft_failed(event_id)
+		.await
 }
 
 #[tracing::instrument(

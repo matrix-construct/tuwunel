@@ -111,8 +111,8 @@ async fn a_redaction_held_for_its_target_applies_on_arrival() -> Result {
 ///
 /// Carol has no power over others' events, so only the federation rule lets her
 /// redact Bob's, and only the message itself can show that rule is met. Her
-/// redaction of a message not yet received is soft-failed, so clients never see
-/// it, and leaves no pending row.
+/// redaction of a message not yet received is soft-failed, so clients do not see
+/// it, and leaves a pending row for the message.
 #[tokio::test]
 async fn a_same_server_redaction_applies_only_to_a_held_event() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -152,7 +152,7 @@ async fn a_same_server_redaction_applies_only_to_a_held_event() -> Result {
 	let row = readable(services, PENDING, (room, &unknown_id, &early_id));
 
 	assert!(soft_failed, "one of a message not yet received is withheld");
-	assert!(!row, "and leaves no pending row");
+	assert!(row, "and leaves a pending row");
 
 	Ok(())
 }
@@ -479,4 +479,4 @@ async fn backfill_newest_first(
 	Ok(())
 }
 
-fn erin() -> &'static UserId { user_id!("@erin:other.example") }
+pub(super) fn erin() -> &'static UserId { user_id!("@erin:other.example") }

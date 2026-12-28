@@ -1,9 +1,11 @@
 //! MSC1659: a redaction of an event outside the timeline, applied when the
 //! event arrives.
 //!
-//! Such a redaction leaves a row keyed by its room, its target and itself. The
-//! write that places the target reads the rows, applies the first redaction
-//! whose sender may redact the target then, and deletes them all. A state event
+//! Such a redaction leaves a row keyed by its room, its target and itself, also
+//! when it is soft-failed because only the target can show that its sender may
+//! redact it. The write that places the target reads the rows, applies the
+//! first redaction whose sender may redact the target then, and deletes them
+//! all. A state event
 //! held outside the timeline is served from there, so its copy is redacted at
 //! once.
 
@@ -408,13 +410,13 @@ fn stage_retained(
 	}
 }
 
-/// Stages, in a redaction's write, the pending row of its target outside the
-/// timeline.
+/// Stages, in a redaction's write or its soft-failed verdict's, the pending row
+/// of its target outside the timeline.
 ///
 /// The write that places the target weighs the redaction again and deletes the
 /// row; a room purge deletes it too.
 #[implement(super::super::Service)]
-pub(in super::super) fn stage_pending(
+pub(crate) fn stage_pending(
 	&self,
 	mut txn: Txn,
 	room_id: &RoomId,
