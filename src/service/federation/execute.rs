@@ -6,7 +6,10 @@
 use std::{fmt::Debug, mem, time::Duration};
 
 use bytes::Bytes;
-use http::{Request as HttpRequest, StatusCode, header::CONTENT_TYPE};
+use http::{
+	HeaderValue, Request as HttpRequest, StatusCode,
+	header::{CONTENT_TYPE, HOST},
+};
 use reqwest::{Method, Request, Response, Url};
 use ruma::{
 	ServerName,
@@ -445,11 +448,7 @@ pub async fn execute_raw(
 		.await?;
 
 	let request = self.raw_request(&actual, dest, method, path_and_query, body)?;
-	let request = Request::try_from(request)?;
-
-	self.validate_url(request.url())?;
-	self.services.server.check_running()?;
-
+	let request = self.finish(&actual, request)?;
 	let url = request.url().clone();
 	let method = request.method().clone();
 	let client = &self.services.client.federation;
@@ -473,6 +472,26 @@ pub async fn execute_raw(
 	let body = read_response_capped(response, limit).await?;
 
 	Ok((status, body))
+}
+
+/// Converts a signed request and checks its URL and this server's readiness.
+///
+/// The URL holds the address to connect to, whose port the destination's name
+/// may not have, so the name goes into the `Host` header as it is written.
+#[implement(super::Service)]
+fn finish(&self, actual: &ActualDest, request: RawRequest) -> Result<Request> {
+	let host = HeaderValue::from_str(&actual.host)?;
+	let request = Request::try_from(with_host(request, host))?;
+
+	self.validate_url(request.url())?;
+	self.services.server.check_running()?;
+
+	Ok(request)
+}
+
+fn with_host(mut request: RawRequest, host: HeaderValue) -> RawRequest {
+	request.headers_mut().insert(HOST, host);
+	request
 }
 
 #[implement(super::Service)]
@@ -566,12 +585,8 @@ where
 	T::Authentication: FedAuth,
 	T::PathBuilder: FedPath,
 {
-	let request = self.to_http_request::<T>(actual, dest, request)?;
-	let request = Request::try_from(request)?;
-	self.validate_url(request.url())?;
-	self.services.server.check_running()?;
-
-	Ok(request)
+	self.to_http_request::<T>(actual, dest, request)
+		.and_then(|request| self.finish(actual, request))
 }
 
 #[implement(super::Service)]
@@ -759,7 +774,7 @@ fn to_http_request<T>(
 	actual: &ActualDest,
 	dest: &ServerName,
 	request: T,
-) -> Result<http::Request<Vec<u8>>>
+) -> Result<RawRequest>
 where
 	T: OutgoingRequest + Send,
 	T::Authentication: FedAuth,

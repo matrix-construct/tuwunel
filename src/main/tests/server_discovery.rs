@@ -11,11 +11,12 @@ use axum::{
 	Json, Router,
 	extract::{Request, State},
 	http::{
-		HeaderValue, StatusCode, Uri, Version,
+		HeaderValue, Method, StatusCode, Uri, Version,
 		header::{CACHE_CONTROL, HOST, LOCATION},
 	},
 	response::{IntoResponse, Response},
 };
+use axum_server::tls_rustls::RustlsConfig;
 use futures::future::pending;
 use serde_json::json;
 use tokio::{
@@ -40,7 +41,7 @@ use tuwunel_service::{
 
 use self::{
 	fixture::boot,
-	stub::{Stub, serve},
+	stub::{Stub, serve, serve_with, tls},
 };
 
 #[expect(dead_code)] // Only the readiness probe is used from the client harness.
@@ -103,14 +104,14 @@ enum Site {
 	},
 }
 
-/// A route lives as long as the remote server's well-known file says, and
-/// outlives a short outage of that site.
+/// A request names the remote server as its name is written, and a route lives
+/// as long as the server's well-known file says.
 ///
 /// The remote server has a name that does not resolve, so the server under test
 /// reaches it through a relay set as the proxy of such names, which leads every
 /// tunnel to the stub.
 #[test]
-fn a_route_is_kept_as_its_server_asks() -> Result {
+fn a_server_is_found_and_named_as_it_asks() -> Result {
 	let relay = listen()?;
 	let proxy = format!(
 		r#"proxy.by_domain=[{{url="http://{}",include=["*.invalid"]}}]"#,
@@ -135,10 +136,14 @@ async fn exercise(services: &Services, relay: TcpListener) -> Result {
 		.fallback(answer)
 		.with_state(remote.clone());
 
-	let _stub = serve(services, listener, app).await?;
+	let _stub = serve(services, listener, app.clone()).await?;
 	let _relay = tunnels(services, relay, address, remote.clone())?;
 	let peer = Peer { services, address, remote };
 
+	http2_names_the_server_without_the_port(&peer).await?;
+	http1_names_the_server_without_the_port(&peer, app).await?;
+	the_default_port_is_dialled_and_not_named(&peer).await?;
+	a_named_port_stays_in_the_name(&peer).await?;
 	a_route_lives_as_long_as_its_file_says(&peer).await?;
 	a_delegation_outlives_an_outage(&peer).await?;
 	a_removed_file_undoes_the_delegation(&peer).await?;
@@ -147,6 +152,75 @@ async fn exercise(services: &Services, relay: TcpListener) -> Result {
 	a_route_too_old_is_not_kept(&peer).await?;
 	a_kept_route_serves_while_the_site_hangs(&peer).await?;
 	a_file_is_read_up_to_its_limits(&peer).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn http2_names_the_server_without_the_port(peer: &Peer<'_>) -> Result {
+	let name = server_name!("http2.invalid");
+
+	peer.store(name, &peer.stub(name.as_str(), HOUR, Duration::ZERO)?);
+
+	assert_eq!(peer.version(name).await?, ("http2.invalid".into(), Version::HTTP_2));
+
+	peer.services
+		.federation
+		.execute_raw(name, Method::GET, "/_matrix/federation/v1/version", None)
+		.await?;
+
+	assert_eq!(peer.sent(), ("http2.invalid".into(), Version::HTTP_2));
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn http1_names_the_server_without_the_port(peer: &Peer<'_>, app: Router) -> Result {
+	let name = server_name!("http1.invalid");
+	let listener = listen()?;
+	let address = listener.local_addr()?;
+	let _stub = serve_with(peer.services, listener, app, http1(&tls().await?))?;
+	let route = peer.stub(name.as_str(), HOUR, Duration::ZERO)?;
+
+	peer.store(name, &CachedDest { dest: FedDest::Literal(address), ..route });
+
+	assert_eq!(peer.version(name).await?, ("http1.invalid".into(), Version::HTTP_11));
+
+	Ok(())
+}
+
+fn http1(config: &RustlsConfig) -> RustlsConfig {
+	let mut config = config.get_inner().as_ref().clone(); // alpn_protocols has no builder
+
+	config.alpn_protocols = vec![b"http/1.1".to_vec()];
+	RustlsConfig::from_config(Arc::new(config))
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn the_default_port_is_dialled_and_not_named(peer: &Peer<'_>) -> Result {
+	let name = server_name!("bare.invalid");
+
+	peer.set(Site::Gone);
+
+	assert_eq!(peer.version(name).await?.0, "bare.invalid");
+	assert_eq!(peer.tunnel(), "bare.invalid:8448");
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_named_port_stays_in_the_name(peer: &Peer<'_>) -> Result {
+	let name = server_name!("ported.invalid:443");
+
+	assert_eq!(peer.version(name).await?.0, "ported.invalid:443");
+	assert_eq!(peer.tunnel(), "ported.invalid:443");
+
+	let name = server_name!("delegated.invalid");
+
+	peer.set(file("matrix.invalid:443"));
+
+	assert_eq!(peer.version(name).await?.0, "matrix.invalid:443");
+	assert_eq!(peer.tunnel(), "matrix.invalid:443");
+
+	Ok(())
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
