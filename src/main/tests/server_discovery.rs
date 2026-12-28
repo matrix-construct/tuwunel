@@ -12,7 +12,7 @@ use axum::{
 	extract::{Request, State},
 	http::{
 		HeaderValue, StatusCode, Uri, Version,
-		header::{CACHE_CONTROL, HOST},
+		header::{CACHE_CONTROL, HOST, LOCATION},
 	},
 	response::{IntoResponse, Response},
 };
@@ -53,6 +53,10 @@ mod stub;
 
 const WELL_KNOWN: &str = "/.well-known/matrix/server";
 
+// MSC2499 allows a well-known file this many bytes and redirects.
+const MAX_SIZE: usize = 51_200;
+const MAX_REDIRECTS: usize = 30;
+
 const LATE: Duration = Duration::from_secs(2);
 
 const MINUTE: Duration = Duration::from_mins(1);
@@ -79,7 +83,7 @@ struct Record {
 	/// Host and protocol of each request for the version.
 	sent: Vec<(String, Version)>,
 
-	/// Requests for the well-known file.
+	/// Requests for the well-known file, redirects included.
 	asked: usize,
 
 	/// Targets of the tunnels the relay opened.
@@ -95,6 +99,7 @@ enum Site {
 	Hangs,
 	File {
 		body: String,
+		redirects: usize,
 	},
 }
 
@@ -140,7 +145,8 @@ async fn exercise(services: &Services, relay: TcpListener) -> Result {
 	a_route_ruled_out_is_not_left_behind(&peer).await?;
 	a_missing_file_is_asked_for_again_soon(&peer).await?;
 	a_route_too_old_is_not_kept(&peer).await?;
-	a_kept_route_serves_while_the_site_hangs(&peer).await
+	a_kept_route_serves_while_the_site_hangs(&peer).await?;
+	a_file_is_read_up_to_its_limits(&peer).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -263,10 +269,52 @@ async fn a_kept_route_serves_while_the_site_hangs(peer: &Peer<'_>) -> Result {
 	Ok(())
 }
 
-fn file(delegated: &str) -> Site {
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_file_is_read_up_to_its_limits(peer: &Peer<'_>) -> Result {
+	let stub = peer.address.to_string();
+	let within = [
+		(server_name!("large.invalid"), MAX_SIZE, 0),
+		(server_name!("moved.invalid"), 0, MAX_REDIRECTS),
+	];
+
+	for (name, size, redirects) in within {
+		peer.set(sized(&stub, size, redirects));
+
+		assert_eq!(peer.version(name).await?.0, stub);
+	}
+
+	let beyond = [
+		(server_name!("larger.invalid"), MAX_SIZE.saturating_add(1), 0),
+		(server_name!("astray.invalid"), 0, MAX_REDIRECTS.saturating_add(1)),
+	];
+
+	for (name, size, redirects) in beyond {
+		peer.set(sized(&stub, size, redirects));
+
+		peer.version(name).await?;
+
+		assert_eq!(peer.tunnel(), format!("{name}:8448"));
+	}
+
+	let name = server_name!("outgrown.invalid");
+	let site = sized(&stub, MAX_SIZE.saturating_add(1), 0);
+
+	peer.assert_falls_back(name, Duration::from_mins(20), site)
+		.await
+}
+
+fn file(delegated: &str) -> Site { sized(delegated, 0, 0) }
+
+/// A delegation padded to `size` bytes, behind a number of redirects.
+///
+/// The padding is trailing space, which leaves the JSON valid.
+fn sized(delegated: &str, size: usize, redirects: usize) -> Site {
 	let body = json!({ "m.server": delegated }).to_string();
 
-	Site::File { body }
+	Site::File {
+		body: format!("{body:<size$}"),
+		redirects,
+	}
 }
 
 #[implement(Peer, params = "<'_>")]
@@ -366,7 +414,11 @@ async fn answer(State(remote): State<Remote>, request: Request) -> Response {
 	let path = uri.path();
 
 	if path == WELL_KNOWN {
-		return well_known(&remote).await;
+		return well_known(&remote, None).await;
+	}
+
+	if let Some(hop) = path.strip_prefix("/hop/") {
+		return well_known(&remote, hop.parse().ok()).await;
 	}
 
 	let host = named_host(uri, request.headers().get(HOST));
@@ -375,7 +427,7 @@ async fn answer(State(remote): State<Remote>, request: Request) -> Response {
 	Json(json!({ "server": { "name": "stub", "version": "0" } })).into_response()
 }
 
-async fn well_known(remote: &Remote) -> Response {
+async fn well_known(remote: &Remote, hop: Option<usize>) -> Response {
 	let site = remote.record(|record| {
 		record.asked = record.asked.saturating_add(1);
 		record.site.clone()
@@ -385,12 +437,20 @@ async fn well_known(remote: &Remote) -> Response {
 		| Site::Down => StatusCode::SERVICE_UNAVAILABLE.into_response(),
 		| Site::Gone => StatusCode::NOT_FOUND.into_response(),
 		| Site::Hangs => pending().await,
-		| Site::File { body } => ([(CACHE_CONTROL, "max-age=600")], body).into_response(),
+		| Site::File { body, redirects } => redirected(body, hop.unwrap_or(redirects)),
 		| Site::Late => {
 			sleep(LATE).await;
 			StatusCode::SERVICE_UNAVAILABLE.into_response()
 		},
 	}
+}
+
+fn redirected(body: String, hops: usize) -> Response {
+	let Some(left) = hops.checked_sub(1) else {
+		return ([(CACHE_CONTROL, "max-age=600")], body).into_response();
+	};
+
+	(StatusCode::FOUND, [(LOCATION, format!("/hop/{left}"))]).into_response()
 }
 
 fn named_host(uri: &Uri, header: Option<&HeaderValue>) -> String {

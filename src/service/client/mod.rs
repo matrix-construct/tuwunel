@@ -249,7 +249,7 @@ fn make_clients(services: &Services) -> Result<Clients> {
 			.pool_max_idle_per_host(0)
 			// Discovery always starts over HTTPS; this refuses redirects to plain HTTP.
 			.https_only(true)
-			.redirect(guarded_redirect(services, 4)));
+			.redirect(guarded_redirect(services, 30))); // as many as MSC2499 has a client follow
 
 	let antispam = with!(cb => cb
 		.dns_resolver(Arc::clone(&services.resolver.resolver))

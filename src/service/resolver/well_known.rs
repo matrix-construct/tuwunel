@@ -33,6 +33,9 @@ pub(super) enum WellKnown {
 	Unreachable,
 }
 
+// As much as MSC2499 allows.
+const MAX_SIZE: usize = 51_200;
+
 impl WellKnown {
 	/// Whether a stored route of the server stands beside this answer.
 	///
@@ -90,7 +93,7 @@ pub(super) async fn request_well_known(&self, dest: &str) -> WellKnown {
 	}
 
 	let lifetime = lifetime(response.headers());
-	let body = match read_response_capped(response, 12288).await {
+	let body = match read_response_capped(response, MAX_SIZE).await {
 		| Ok(body) => body,
 		| Err(e @ Error::ResponseTooLarge(..)) => {
 			debug_warn!(?e, "well-known file is too large");

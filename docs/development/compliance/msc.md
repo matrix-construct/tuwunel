@@ -37,9 +37,9 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 322 | 51 | 441 | 316 | 1130 |
+| 323 | 50 | 441 | 316 | 1130 |
 
-37 rows are marked ⚙️: a setting has to change from its
+38 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
 
 ### Status by inventory bucket
@@ -47,7 +47,7 @@ default before the server does all that the row scores.
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 203 | 14 | 10 | 58 | 285 |
-| open | 82 | 23 | 343 | 181 | 629 |
+| open | 83 | 22 | 343 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
 ## Merged
@@ -727,7 +727,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2673 | 🟥 ● | 0/0 | Notification Levels | No notification_levels concept; push rules used |
 | MSC2596 | 🟥 ◐ | 0/0 | Proposal to always allow rescinding invites | Vendor room version net.maunium.msc2596 not registered; no rescind exception ... |
 | MSC2513 | 🟥 ◐ | 0/10 | Allow clients to specify content for membership events | Membership endpoints accept reason only; no content body param |
-| MSC2499 | 🟨 ◐ | 60/100 | Fixes for Well-known URIs | Follows 4 redirects, not 30, and ignores files over 12 KB instead of 50 KB |
+| MSC2499 | ✅&nbsp;●&nbsp;⚙️ | 100/100 | Fixes for Well-known URIs | Server discovery and served files; client flow and identity API excluded ⚙️ `network.http.ip_range_denylist` |
 | MSC2487 | 🟥 ◐ | 0/0 | Filtering for Appservices | No filter field on appservice registration |
 | MSC2477 | 🟥 ◐ | 0/0 | User-defined ephemeral events in rooms | No PUT /rooms/{roomId}/ephemeral/{type}/{txnId} route |
 | MSC2474 | ✅ ● | 100/100 | Add key backup version to SSSS account data | plaintext version in m.megolm_backup.v1 kept verbatim; client matching excluded |
