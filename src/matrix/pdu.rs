@@ -37,7 +37,7 @@ pub use self::{
 	format::{
 		check::{check_fields, check_room_id, check_rules, check_size},
 		check_local_nesting, check_local_size, from_incoming_federation,
-		into_outgoing_federation, nests_to_sign, server_signatures, storable,
+		into_outgoing_federation, nests_to_sign, omits_room_id, server_signatures, storable,
 		with_only_server_signatures, with_server_signatures, with_unsigned,
 	},
 	hashes::EventHashes as EventHash,

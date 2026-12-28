@@ -5,8 +5,8 @@ use futures::{
 	stream::{FuturesOrdered, FuturesUnordered},
 };
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	RoomVersionId, int, uint,
+	CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomVersionId, int,
+	uint,
 };
 use serde_json::value::RawValue as RawJsonValue;
 use tokio::time::{Instant, timeout_at};
@@ -19,13 +19,15 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, PduEvent,
-	event::gen_event_id,
 	pdu::{MAX_PREV_EVENTS, check_local_size, check_room_id},
 	room::state::resolution::topological_sort,
 };
 
-use super::eval::Eval;
+use super::{eval::Eval, parse_incoming_pdu::parse_requested_pdu};
 use crate::fetcher::{EventWindow, Op, Opts};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) type Pdus = HashMap<OwnedEventId, (PduEvent, CanonicalJsonObject)>;
 
@@ -347,19 +349,7 @@ async fn land_missing_event(
 	eval @ Eval { room_id, room_version, .. }: Eval<'_>,
 	pdu: &RawJsonValue,
 ) -> Result {
-	let value: CanonicalJsonObject = serde_json::from_str(pdu.get())
-		.map_err(|e| err!(BadServerResponse("missing-events pdu is not canonical json: {e}")))?;
-
-	value
-		.get("room_id")
-		.and_then(CanonicalJsonValue::as_str)
-		.is_some_and(|id| id == room_id.as_str())
-		.then_some(())
-		.ok_or_else(|| {
-			err!(Request(InvalidParam("missing-events pdu is for a different room")))
-		})?;
-
-	let event_id = gen_event_id(&value, room_version)?;
+	let (event_id, value) = parse_requested_pdu(room_id, room_version, pdu)?;
 	let missing = Eval {
 		event_id: &event_id,
 		auth_events_known: false,

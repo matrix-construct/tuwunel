@@ -33,6 +33,7 @@ use ruma::{OwnedRoomId, RoomVersionId, events::AnyStrippedStateEvent, serde::Raw
 use tuwunel_core::{Result, utils::MutexMap};
 use tuwunel_database::Map;
 
+pub(super) use self::parse_incoming_pdu::{Requested, parse_requested_pdu};
 use self::{
 	backoff::BackoffCounters,
 	prev_walk::{InFlightWalks, PrevWalkCounters},

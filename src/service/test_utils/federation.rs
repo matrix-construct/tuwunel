@@ -7,12 +7,18 @@
 use std::{iter::once, sync::Arc, time::Duration};
 
 use futures::FutureExt;
-use ruma::{OwnedEventId, RoomId, RoomVersionId, ServerName, UserId};
+use ruma::{
+	OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType,
+	signatures::Ed25519KeyPair,
+};
 use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment, utils::future::within};
 use tuwunel_matrix::{PduEvent, RawPduId, room_version::rules as room_version_rules};
 
-use super::{StateEvent, alice, room_created, save_room_state, signed, state_event};
+use super::{
+	StateEvent, alice, remote_key, remote_signed, room_created, save_room_state, signed,
+	state_event, store_outlier, with_field,
+};
 use crate::Services;
 
 /// The event's timeline row as the receive path reports it.
@@ -22,6 +28,21 @@ use crate::Services;
 type Handled = Option<(RawPduId, bool)>;
 
 type Event = (OwnedEventId, JsonValue);
+
+/// A version 12 room of another server, as a join over federation leaves it.
+///
+/// Its create event belongs to the room's state and is held outside the
+/// timeline, whose oldest event is the creator's join.
+pub(crate) struct Followed {
+	/// The room's ID, which is the create event's ID under another sigil.
+	pub(crate) room: OwnedRoomId,
+
+	/// The create event as servers exchange it, naming no room.
+	pub(crate) create: Event,
+
+	/// The key the creator's server signs with.
+	pub(crate) key: Ed25519KeyPair,
+}
 
 /// Appends a v11 room's events to its timeline in order, each with the state it
 /// leaves, as for a room this server has followed from its creation.
@@ -100,6 +121,74 @@ where
 	}
 	.boxed()
 	.await
+}
+
+/// Lays down a version 12 room `creator` made on another server.
+///
+/// Only the creator's join is in the timeline. The create event is stored
+/// separately, under the room's ID, as after a remote join.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Result<Followed> {
+	let origin = creator.server_name();
+	let key = remote_key(services, origin)?;
+	let create = v12_create(&key, creator, 1)?;
+	let room = OwnedRoomId::from_parts('!', create.0.localpart(), None)?;
+	let join = json!({
+		"type": "m.room.member",
+		"state_key": creator,
+		"content": { "membership": "join" },
+		"room_id": room,
+		"sender": creator,
+		"origin_server_ts": 2,
+		"depth": 2,
+		"prev_events": [create.0],
+		"auth_events": [],
+	});
+
+	let (join, event) = remote_signed(origin, &key, &RoomVersionId::V12, join)?;
+	let held = with_field(create.1.clone(), "room_id", json!(room));
+	let held = with_field(held, "event_id", json!(create.0));
+	let entry = store_outlier(services, &StateEventType::RoomCreate, "", &create.0, held).await?;
+
+	let _shortroomid = services
+		.short
+		.get_or_create_shortroomid(&room)
+		.await?;
+
+	save_room_state(services, &room, Arc::new([entry].into())).await?;
+
+	let rules = room_version_rules(&RoomVersionId::V12)?;
+	let (pdu, event) =
+		PduEvent::from_object_federation(&room, &join, from_value(event)?, &rules)?;
+
+	let state_lock = services.state.mutex.lock(&room).await;
+	let state = services.state.prepare_local_state(&pdu).await?;
+
+	services
+		.timeline
+		.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
+		.await?;
+
+	Ok(Followed { room, create, key })
+}
+
+/// Signs a version 12 create event of `creator`, sent at `ts`, with its
+/// server's key.
+///
+/// Version 12 omits `room_id` from create events.
+pub(crate) fn v12_create(key: &Ed25519KeyPair, creator: &UserId, ts: u64) -> Result<Event> {
+	let event = json!({
+		"type": "m.room.create",
+		"state_key": "",
+		"content": { "room_version": "12" },
+		"sender": creator,
+		"origin_server_ts": ts,
+		"depth": 1,
+		"prev_events": [],
+		"auth_events": [],
+	});
+
+	remote_signed(creator.server_name(), key, &RoomVersionId::V12, event)
 }
 
 /// A configuration under which this server may contact loopback addresses.

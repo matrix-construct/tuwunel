@@ -85,8 +85,8 @@ pub(crate) use self::{
 	exchange::{exchange, listen},
 	faults::{Fault, failed_read},
 	federation::{
-		alice_join, asked, loopback, member_event, public_room, public_room_created, receive,
-		timeline_room, timeline_room_of,
+		Followed, alice_join, asked, followed_room, loopback, member_event, public_room,
+		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
 	},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},

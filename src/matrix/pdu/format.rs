@@ -183,13 +183,20 @@ fn nests_within(value: &CanonicalJsonValue, levels: usize) -> bool {
 }
 
 fn omitted_ids(event: &CanonicalJsonObject, rules: &RoomVersionRules) -> (bool, bool) {
-	let omit_room = !rules.event_format.require_room_create_room_id
+	(!rules.event_format.require_event_id, omits_room_id(event, rules))
+}
+
+/// Whether servers exchange the event without a `room_id`.
+///
+/// The create event omits it in versions that derive the room ID from its event
+/// ID.
+#[must_use]
+pub fn omits_room_id(event: &CanonicalJsonObject, rules: &RoomVersionRules) -> bool {
+	!rules.event_format.require_room_create_room_id
 		&& event
 			.get("type")
 			.and_then(CanonicalJsonValue::as_str)
-			.is_some_and(is_equal_to!("m.room.create"));
-
-	(!rules.event_format.require_event_id, omit_room)
+			.is_some_and(is_equal_to!("m.room.create"))
 }
 
 impl Serialize for Outgoing<'_> {
@@ -241,11 +248,7 @@ pub fn from_incoming_federation(
 		}
 	}
 
-	if !room_rules
-		.event_format
-		.require_room_create_room_id
-		&& pdu_json["type"] == "m.room.create"
-	{
+	if omits_room_id(&pdu_json, room_rules) {
 		pdu_json
 			.entry("room_id".into())
 			.or_insert_with(|| CanonicalJsonValue::String(room_id.as_str().into()));

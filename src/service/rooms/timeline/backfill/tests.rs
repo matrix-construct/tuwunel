@@ -9,6 +9,8 @@
 //! marks only an event outside the timeline of the room generation it was
 //! checked in, and a failed read under its guards marks nothing.
 
+mod create_event;
+
 use ruma::{EventId, OwnedEventId, ServerName, event_id, room_id, server_name};
 use serde_json::{Value, json, value::to_raw_value};
 use tuwunel_core::{Result, config::Figment};

@@ -27,7 +27,7 @@ use ruma::{
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
-	Result, at, debug, debug_warn, implement, is_false,
+	Err, Result, at, debug, debug_warn, implement, is_false,
 	itertools::Itertools,
 	smallvec::SmallVec,
 	utils::{
@@ -48,7 +48,10 @@ use super::bias_count;
 use crate::{
 	federation::Candidates,
 	fetcher::{Op, Opts},
-	rooms::search::stored_indexed_text,
+	rooms::{
+		event_handler::{Requested, parse_requested_pdu},
+		search::stored_indexed_text,
+	},
 };
 
 mod policy;
@@ -428,10 +431,26 @@ pub async fn backfill_pdus(
 	origin: &ServerName,
 	pdus: Vec<Box<RawJsonValue>>,
 ) -> Result<usize, usize> {
+	let room_version = self
+		.services
+		.event_handler
+		.incoming_room_version(room_id)
+		.inspect_err(|e| debug_warn!(%room_id, %e, "Cannot take history of an unknown room"))
+		.await;
+
+	let Ok(room_version) = room_version else {
+		return Ok(0);
+	};
+
 	ingestion_order(pdus)
+		.filter_map(|pdu| {
+			parse_requested_pdu(room_id, &room_version, &pdu)
+				.inspect_err(|e| debug_warn!(%room_id, %e, "Failed to parse backfilled pdu"))
+				.ok()
+		})
 		.stream()
-		.then(|pdu| {
-			self.backfill_pdu(room_id, origin, pdu)
+		.then(|event| {
+			self.backfill_event(room_id, origin, event)
 				.inspect_err(|e| debug_warn!(%room_id, %e, "Failed to add backfilled pdu"))
 				.unwrap_or(Backfilled::Skipped)
 		})
@@ -761,8 +780,10 @@ fn nearer(dir: Direction, a: MilliSecondsSinceUnixEpoch, b: MilliSecondsSinceUni
 
 /// Fetches one remote event and persists it through the backfill path.
 ///
-/// Fetcher checks are disabled only for retrieval; `backfill_pdu`
-/// performs signature, hash, and authorization validation. An event already
+/// Fetcher checks are disabled only for retrieval; `backfill_event`
+/// performs signature, hash, and authorization validation. An answer holding
+/// another event is refused, since placing the room's create event would end its
+/// history here. An event already
 /// accepted, a soft-failed one, or one the room's policy server does not
 /// recommend completes successfully without insertion, while any other stored
 /// outlier is still validated and promoted.
@@ -777,7 +798,17 @@ pub async fn fetch_remote_event(&self, room_id: &RoomId, event_id: &EventId) -> 
 
 	let pdu: Box<RawJsonValue> = serde_json::from_slice(&outcome.bytes)?;
 
-	self.backfill_pdu(room_id, &outcome.origin, pdu)
+	let event = self
+		.services
+		.event_handler
+		.parse_answer(room_id, &pdu)
+		.await?;
+
+	if event.0 != event_id {
+		return Err!(BadServerResponse("{} was sent for {event_id}", event.0));
+	}
+
+	self.backfill_event(room_id, &outcome.origin, event)
 		.await?;
 
 	Ok(())
@@ -806,14 +837,38 @@ pub async fn backfill_pdu(
 	origin: &ServerName,
 	pdu: Box<RawJsonValue>,
 ) -> Result<Backfilled> {
-	let (_, event_id, value) = self
+	let event = self
 		.services
 		.event_handler
-		.parse_incoming_pdu(&pdu)
+		.parse_answer(room_id, &pdu)
 		.await?;
 
-	// Lock so we cannot backfill the same pdu twice at the same time; only after
-	// parsing, which can wait on this lock.
+	self.backfill_event(room_id, origin, event).await
+}
+
+/// Backfills an event as [`Self::backfill_pdu`] does, once it is parsed for the
+/// room.
+///
+/// The caller looks up the room's version, which can wait on the room's
+/// federation lock taken here, and compares the event's ID where it asked for
+/// one event.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+		%origin,
+		%event_id,
+	),
+)]
+async fn backfill_event(
+	&self,
+	room_id: &RoomId,
+	origin: &ServerName,
+	(event_id, value): Requested,
+) -> Result<Backfilled> {
+	// Lock so we cannot backfill the same pdu twice at the same time.
 	let mutex_lock = self
 		.services
 		.event_handler

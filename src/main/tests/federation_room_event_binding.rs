@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, at, err, implement,
 	ruma::{
-		CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, RoomId, RoomVersionId,
-		UserId,
+		CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch,
+		OwnedEventId, RoomId, RoomVersionId, UserId,
 		api::federation::{
 			authorization::get_event_authorization::v1::Request as EventAuthRequest,
 			backfill::get_backfill::v1::Request as BackfillRequest,
@@ -18,6 +18,7 @@ use tuwunel_core::{
 				get_room_state_ids::v1::Request as StateIdsRequest,
 			},
 			membership::create_join_event::v2::Request as JoinRequest,
+			transactions::send_transaction_message::v1::Request as TransactionRequest,
 		},
 		events::{
 			StateEventType,
@@ -181,6 +182,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.get_ok(services, base, &room_v12, &create_v12)
 		.await?;
 
+	push_without_a_room_changes_nothing(services, base, &room_v12, &create_v12).await?;
+
 	for version in ["11", "12"] {
 		auth_chain_closes_over_state(&owner, &member, &member_id, version).await?;
 		auth_chain_closes_over_the_requested_event(&owner, &member, &member_id, version).await?;
@@ -240,6 +243,49 @@ async fn get(
 			send(services, base, request).await
 		},
 	}
+}
+
+/// A version 12 create event pushed as servers exchange it is passed over.
+///
+/// It names no room, and only a request for history says which one is meant.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn push_without_a_room_changes_nothing(
+	services: &Services,
+	base: &str,
+	room: &RoomId,
+	create: &EventId,
+) -> Result {
+	let json = services.timeline.get_pdu_json(create).await?;
+	let pdu = services
+		.federation
+		.format_pdu_into(json, Some(&RoomVersionId::V12))
+		.await;
+
+	assert!(!pdu.get().contains("room_id"), "the event names its room: {pdu}");
+
+	let origin = services.globals.server_name().to_owned();
+	let now = MilliSecondsSinceUnixEpoch::now();
+	let mut request = TransactionRequest::new("push-without-a-room".into(), origin, now); // non_exhaustive
+
+	request.pdus = vec![pdu];
+
+	let newest = services
+		.timeline
+		.last_timeline_count(room, None)
+		.await?;
+
+	let (status, body) = send(services, base, request).await?;
+	let after = services
+		.timeline
+		.last_timeline_count(room, None)
+		.await?;
+
+	let answer: Value = serde_json::from_str(&body)?;
+
+	assert_eq!((status, &answer["pdus"]), (200, &json!({})), "{body}");
+	assert_eq!(after, newest, "the push reached the timeline");
+
+	Ok(())
 }
 
 /// The auth chain served with a room's state carries what that state names.

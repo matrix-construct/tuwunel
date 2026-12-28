@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 2 |
-| **All** | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 2 |
+| Server-Server API | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 3 |
+| **All** | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 3 |
 
 ## Endpoints
 
@@ -13,7 +13,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 |---|---:|---|---|
 | ✅&nbsp;◐ | 100/100 | [<code>GET /<wbr>.well-known/<wbr>matrix/<wbr>server</code>](https://spec.matrix.org/v1.20/server-server-api/#getwell-knownmatrixserver) | Works, and is followed when finding other servers. Answers 404 until `well_known.server` is set. |
 | 🟥&nbsp;● | 0/0 | [<code>POST /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>3pid/<wbr>onbind</code>](https://spec.matrix.org/v1.20/server-server-api/#post_matrixfederationv13pidonbind) | Not implemented. An identity server cannot pass on the invites waiting for an email address a user has just bound. |
-| ✅&nbsp;◐ | 80/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>backfill/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1backfillroomid) | Works, up to 150 events. When this server asks, events with too many `prev_events` or `auth_events` are wrongly dropped. |
+| ✅&nbsp;●&nbsp;🤝 | 90/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>backfill/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1backfillroomid) | Works, up to 150 events. Fetched events that cite too many others are refused: Synapse refuses them, so taking them would split rooms. |
 | ✅&nbsp;◐ | 100/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>event/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1eventeventid) |  |
 | ✅&nbsp;● | 90/100 | [<code>GET /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>event_auth/<wbr>{roomId}/<wbr>{eventId}</code>](https://spec.matrix.org/v1.20/server-server-api/#get_matrixfederationv1event_authroomideventid) | Works. Auth events the server is missing or cannot read are left out of the answer. |
 | 🟥&nbsp;● | 0/0 | [<code>PUT /<wbr>_matrix/<wbr>federation/<wbr>v1/<wbr>exchange_third_party_invite/<wbr>{roomId}</code>](https://spec.matrix.org/v1.20/server-server-api/#put_matrixfederationv1exchange_third_party_inviteroomid) | Not implemented. A server whose user accepted an invite by email cannot have it turned into a real invite here. |

@@ -49,7 +49,7 @@ pub(super) async fn get_remote_pdu(
 		)
 	})?;
 
-	let (room_id, ..) = self
+	let (room_id, answered, _) = self
 		.services
 		.event_handler
 		.parse_incoming_pdu(&pdu)
@@ -60,6 +60,10 @@ pub(super) async fn get_remote_pdu(
 			info!("Full PDU: {pdu:?}");
 			err!("Failed to parse PDU remote server {server} sent us: {e}")
 		})?;
+
+	if answered != event_id {
+		return Err!("{server} sent {answered} when asked for {event_id}");
+	}
 
 	info!("Attempting to handle event ID {event_id} as backfilled PDU");
 	self.services

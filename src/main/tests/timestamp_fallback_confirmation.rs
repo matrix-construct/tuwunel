@@ -73,6 +73,7 @@ const REMOTE_TS: u64 = 60;
 const FAR_QUERY_TS: u64 = 40;
 const FAR_TS: u64 = 45;
 const NEAR_TS: u64 = 50;
+const SINGLE_TS: u64 = 30;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct PeerState {
@@ -88,6 +89,9 @@ struct PeerState {
 	far: OwnedEventId,
 	foreign: OwnedEventId,
 	foreign_ts: u64,
+
+	/// The event returned for every requested event ID.
+	single: Box<RawJsonValue>,
 
 	/// Backfill responses keyed by the event a request starts from.
 	history: BTreeMap<OwnedEventId, Value>,
@@ -194,6 +198,9 @@ async fn exercise(
 	let (far, far_pdu) =
 		make_pdu(services, &user_id, &room_id, &room_version, FAR_TS, "far").await?;
 
+	let (single, single_pdu) =
+		make_pdu(services, &user_id, &room_id, &room_version, SINGLE_TS, "single").await?;
+
 	// A remote join holds the create event the same way: stored, outside the timeline.
 	let outlier = from_str::<CanonicalJsonObject>(far_pdu.get())?
 		.into_iter()
@@ -247,6 +254,7 @@ async fn exercise(
 		far,
 		foreign,
 		foreign_ts: u64::from(foreign_ts.0),
+		single: single_pdu,
 		history,
 		timestamps: counter(),
 		backfills: counter(),
@@ -268,13 +276,14 @@ async fn exercise(
 		))
 		.await?;
 
-	let outcome = within(
-		TIMEOUT,
-		exercise_routes(services, base, &room_id, token, admin_token, &state),
-		"timestamp route exercise timed out",
-	)
-	.await
-	.and_then(identity);
+	let exercise = async {
+		exercise_routes(services, base, &room_id, token, admin_token, &state).await?;
+		only_the_event_asked_for_is_placed(services, &room_id, &single).await
+	};
+
+	let outcome = within(TIMEOUT, exercise, "timestamp route exercise timed out")
+		.await
+		.and_then(identity);
 
 	finish(stub, outcome)
 }
@@ -384,16 +393,24 @@ async fn answer_peer(uri: Uri, State(state): State<Arc<PeerState>>) -> Response 
 				.into_response();
 		};
 
-		let payload = json!({
-			"origin": state.origin.as_str(),
-			"origin_server_ts": 0,
-			"pdus": pdus,
-		});
+		return carrying(&state, pdus);
+	}
 
-		return Json(payload).into_response();
+	if uri.path().contains("/event/") {
+		return carrying(&state, &json!([&state.single]));
 	}
 
 	(StatusCode::NOT_FOUND, "unexpected federation request").into_response()
+}
+
+fn carrying(state: &PeerState, pdus: &Value) -> Response {
+	let payload = json!({
+		"origin": state.origin.as_str(),
+		"origin_server_ts": 0,
+		"pdus": pdus,
+	});
+
+	Json(payload).into_response()
 }
 
 fn query_value(uri: &Uri, name: &str) -> Option<String> {
@@ -517,6 +534,38 @@ async fn exercise_routes(
 		.present()?;
 
 	assert!(far.is_none(), "the far target was placed apart from the history held");
+
+	Ok(())
+}
+
+/// An event sent in answer to a request for another one is not placed.
+///
+/// The same event is placed when it is the one asked for.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn only_the_event_asked_for_is_placed(
+	services: &Services,
+	room_id: &RoomId,
+	single: &EventId,
+) -> Result {
+	let wanted = <&EventId>::try_from("$timestamp-another-event")?;
+	let refused = services
+		.timeline
+		.fetch_remote_event(room_id, wanted)
+		.await
+		.expect_err("another event was taken")
+		.to_string();
+
+	let placed = services.timeline.get_pdu_id(single).await;
+
+	assert!(refused.contains("was sent for"), "{refused}");
+	assert!(placed.is_missing(), "it was placed: {placed:?}");
+
+	services
+		.timeline
+		.fetch_remote_event(room_id, single)
+		.await?;
+
+	services.timeline.get_pdu_id(single).await?;
 
 	Ok(())
 }
