@@ -80,7 +80,7 @@ The parts of the specification that every API builds on.
 | ✅&nbsp;◐ | 100/100 | [Identifier Grammar: Common Identifier Format](https://spec.matrix.org/v1.20/appendices/#common-identifier-format) |  |
 | ✅&nbsp;◐ | 80/100 | [Identifier Grammar: User Identifiers](https://spec.matrix.org/v1.20/appendices/#user-identifiers) | Enforced at sign-up, but `jwt`, `ldap`, MAS and the admin API can create accounts outside the rules. User search shows malformed IDs. |
 | ✅&nbsp;● | 100/100 | [Identifier Grammar: Room IDs](https://spec.matrix.org/v1.20/appendices/#room-ids) |  |
-| ✅&nbsp;● | 80/100 | [Identifier Grammar: Room Aliases](https://spec.matrix.org/v1.20/appendices/#room-aliases) | Works. `createRoom` refuses an alias with a space, and the admin command that sets an alias does not check its length. |
+| ✅&nbsp;● | 100/100 | [Identifier Grammar: Room Aliases](https://spec.matrix.org/v1.20/appendices/#room-aliases) |  |
 | ✅&nbsp;◐ | 90/90 | [Identifier Grammar: Event IDs](https://spec.matrix.org/v1.20/appendices/#event-ids) | IDs follow the room version. An ID without a domain is not held to 255 bytes when another server or a client sends it. |
 | ✅&nbsp;◐ | 100/100 | [Identifier Grammar: Opaque Identifiers](https://spec.matrix.org/v1.20/appendices/#opaque-identifiers) |  |
 | ✅&nbsp;◐ | 80/90 | [3PID Types](https://spec.matrix.org/v1.20/appendices/#3pid-types) | Works for email addresses, ignoring case except in a few rare letters. Phone numbers are not supported. |
