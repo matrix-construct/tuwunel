@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 3 |
-| **All** | 69 | 9 | 10 | 0 | 0 | 88 | 13 | 3 |
+| Server-Server API | 70 | 8 | 10 | 0 | 0 | 88 | 13 | 3 |
+| **All** | 70 | 8 | 10 | 0 | 0 | 88 | 13 | 3 |
 
 ## Endpoints
 
@@ -72,7 +72,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [PDUs: Retrieving event authorisation information](https://spec.matrix.org/v1.20/server-server-api/#retrieving-event-authorisation-information) |  |
 | ✅&nbsp;◐ | 100/100 | [EDUs](https://spec.matrix.org/v1.20/server-server-api/#edus) |  |
 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | [Room State Resolution](https://spec.matrix.org/v1.20/server-server-api/#room-state-resolution) | Works, but a few event types with two names share one state entry. By default state conflicts are settled with two changes from version 12. ⚙️ `compatibility.hydra_backports` |
-| 🟨&nbsp;● | 70/90 | [Backfilling and retrieving missing events](https://spec.matrix.org/v1.20/server-server-api/#backfilling-and-retrieving-missing-events) | History from before a join is fetched. History missed while this server was out of a room, and version 12 create events, are not. |
+| ✅&nbsp;● | 90/90 | [Backfilling and retrieving missing events](https://spec.matrix.org/v1.20/server-server-api/#backfilling-and-retrieving-missing-events) | History and missing events are fetched from other servers, except messages sent between leaving a room and joining it again. |
 | ✅&nbsp;◐ | 90/100 | [Retrieving events](https://spec.matrix.org/v1.20/server-server-api/#retrieving-events) | Works, except that the room state at an event loaded from another server's history is refused with `M_NOT_FOUND`. |
 | ✅&nbsp;● | 100/100 | [Joining Rooms](https://spec.matrix.org/v1.20/server-server-api/#joining-rooms) |  |
 | ✅&nbsp;●&nbsp;🤝 | 90/100 | [Joining Rooms: Restricted rooms](https://spec.matrix.org/v1.20/server-server-api/#restricted-rooms) | Works. An unknown join condition gets `M_UNABLE_TO_AUTHORISE_JOIN`: at a 403, Synapse stops asking other servers. |

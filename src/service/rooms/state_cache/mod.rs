@@ -54,6 +54,8 @@ pub(crate) use update::{Prepared, Staged};
 /// Reads the sender of a stored invite from the invitee's own member event.
 pub use self::share::invite_sender;
 use crate::appservice::RegistrationInfo;
+#[cfg(test)]
+use crate::test_utils::Fault;
 
 /// Persistent room-membership cache and derived-index service.
 ///
@@ -64,6 +66,10 @@ pub struct Service {
 	appservice_in_room_cache: AppServiceInRoomCache,
 	services: Arc<crate::services::OnceServices>,
 	db: Data,
+
+	/// Fails the read of whether a server is in a room.
+	#[cfg(test)]
+	pub(crate) residency: Fault,
 }
 
 struct Data {
@@ -144,6 +150,8 @@ impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		Ok(Arc::new(Self {
 			appservice_in_room_cache: RwLock::default(),
+			#[cfg(test)]
+			residency: Fault::default(),
 			services: args.services.clone(),
 			db: Data {
 				roomid_knockedcount: args.db["roomid_knockedcount"].clone(),
@@ -441,8 +449,12 @@ pub async fn server_in_room_result<'a>(
 	room_id: &'a RoomId,
 ) -> Result<bool> {
 	let key = (server, room_id);
+	let row = self.db.serverroomids.qry(&key).await;
 
-	match self.db.serverroomids.qry(&key).await {
+	#[cfg(test)]
+	let row = self.residency.read(row);
+
+	match row {
 		| Ok(_) => Ok(true),
 		| Err(error) if error.is_not_found() => Ok(false),
 		| Err(error) => Err(error),

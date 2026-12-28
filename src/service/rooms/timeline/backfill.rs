@@ -1,25 +1,19 @@
 //! Retrieves older room history from federation and inserts validated events.
 //!
-//! Candidate servers are selected from trusted and room-related origins, while
-//! a remote timestamp claim only prompts a request and is never the answer.
+//! A remote timestamp claim only prompts a request and is never the answer.
 //! Backfilled events receive negative stream counts so they sort before normal
 //! history.
 
 use std::{
 	cmp::Reverse,
-	collections::{BTreeSet, HashSet, VecDeque},
+	collections::{BTreeSet, VecDeque},
 	convert::identity,
 	iter::once,
 	num::NonZeroUsize,
 	pin::pin,
 };
 
-use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt,
-	future::{join, try_join3},
-	stream::unfold,
-};
-use rand::seq::SliceRandom;
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, future::try_join3, stream::unfold};
 use ruma::{
 	CanonicalJsonObject, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedServerName,
 	RoomId, ServerName, UInt, api::Direction, events::TimelineEventType,
@@ -54,6 +48,7 @@ use crate::{
 	},
 };
 
+mod candidates;
 mod policy;
 mod replaced;
 #[cfg(test)]
@@ -217,9 +212,8 @@ pub async fn backfill_if_required(&self, room_id: &RoomId, from: PduCount) -> Re
 		Ok(())
 	};
 
-	// Empty here, rather than deferring to the fetcher, keeps backfill scoped to
-	// the authoritative servers; the fetcher would otherwise fall back to the
-	// room's whole population.
+	// Given no candidates the fetcher picks its own, some of them servers that are
+	// not in the room.
 	if eligible.is_empty() {
 		return no_backfill();
 	}
@@ -286,85 +280,6 @@ pub async fn backfill_if_required(&self, room_id: &RoomId, from: PduCount) -> Re
 			Ok(())
 		},
 	}
-}
-
-#[implement(super::Service)]
-async fn backfill_candidates(&self, room_id: &RoomId) -> Candidates {
-	let canonical_alias = self
-		.services
-		.state_accessor
-		.get_canonical_alias(room_id);
-
-	let power_levels = self
-		.services
-		.state_accessor
-		.get_power_levels(room_id);
-
-	let (canonical_alias, power_levels) = join(canonical_alias, power_levels).await;
-
-	let power_servers = power_levels
-		.iter()
-		.flat_map(|power| {
-			power
-				.rules
-				.privileged_creators
-				.iter()
-				.flat_map(|creators| creators.iter())
-		})
-		.chain(power_levels.iter().flat_map(|power| {
-			power
-				.users
-				.iter()
-				.filter_map(|(user_id, level)| level.gt(&power.users_default).then_some(user_id))
-		}))
-		.filter_map(|user_id| {
-			self.services
-				.globals
-				.user_is_local(user_id)
-				.is_false()
-				.then_some(user_id.server_name())
-		})
-		.collect::<HashSet<_>>();
-
-	let power_servers = {
-		let mut vec: Vec<_> = power_servers
-			.into_iter()
-			.map(ToOwned::to_owned)
-			.collect();
-
-		vec.shuffle(&mut rand::rng());
-		vec.into_iter().stream()
-	};
-
-	let canonical_room_alias_server = once(canonical_alias)
-		.filter_map(Result::ok)
-		.map(|alias| alias.server_name().to_owned())
-		.stream();
-
-	let trusted_servers = self
-		.services
-		.server
-		.config
-		.federation
-		.keys
-		.trusted_servers
-		.iter()
-		.map(ToOwned::to_owned)
-		.stream();
-
-	power_servers
-		.chain(canonical_room_alias_server)
-		.chain(trusted_servers)
-		.ready_filter(|server_name| !self.services.globals.server_is_ours(server_name))
-		.filter_map(async |server_name| {
-			self.services
-				.state_cache
-				.server_in_room(&server_name, room_id)
-				.await
-				.then_some(server_name)
-		})
-		.collect()
-		.await
 }
 
 /// Asks the candidates for the events before `seed` and ingests the batch.

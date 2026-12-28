@@ -164,6 +164,27 @@ impl Service {
 			})
 	}
 
+	/// Reads the room's primary canonical alias, keeping none apart from a
+	/// failed read.
+	///
+	/// `None` when the room has no such alias or the event's content is invalid.
+	/// An event the state names but storage lacks is an error.
+	#[tracing::instrument(level = "trace", skip_all)]
+	pub(crate) async fn read_canonical_alias(
+		&self,
+		room_id: &RoomId,
+	) -> Result<Option<OwnedRoomAliasId>> {
+		let snapshot = self
+			.services
+			.state
+			.get_room_shortstatehash(room_id)
+			.await?;
+
+		self.try_state_get_content(snapshot, &StateEventType::RoomCanonicalAlias, "")
+			.map_ok(|content: Option<RoomCanonicalAliasEventContent>| content?.alias)
+			.await
+	}
+
 	/// Returns the room's current plain-text topic.
 	///
 	/// Rich-topic plain text takes precedence over the legacy field. Missing,
@@ -253,6 +274,45 @@ pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<Room
 
 	let (create, power_levels) = try_join(create, power_levels).await?;
 
+	effective_power_levels(&create, power_levels)
+}
+
+/// Reads the effective power levels for a room, beside whether the
+/// `m.room.power_levels` event they rest on could be read.
+///
+/// An absent event, and one with invalid content, counts as read. One the state
+/// names but storage lacks does not, and gives the room version's defaults as
+/// [`Service::get_power_levels`] does.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn read_power_levels(
+	&self,
+	room_id: &RoomId,
+) -> Result<(RoomPowerLevels, bool)> {
+	let snapshot = self
+		.services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	let create = self
+		.state_get(snapshot, &StateEventType::RoomCreate, "")
+		.map_ok(RoomCreateEvent::new);
+
+	let power_levels = self
+		.try_state_get_content(snapshot, &StateEventType::RoomPowerLevels, "")
+		.map(Ok);
+
+	let (create, power_levels) = try_join(create, power_levels).await?;
+	let read = power_levels.is_ok();
+
+	effective_power_levels(&create, power_levels.ok().flatten()).map(|levels| (levels, read))
+}
+
+fn effective_power_levels(
+	create: &RoomCreateEvent<Pdu>,
+	power_levels: Option<RoomPowerLevelsEventContent>,
+) -> Result<RoomPowerLevels> {
 	let room_version = create.room_version()?;
 	let rules = room_version_rules(&room_version)?;
 	let creators = create.creators(&rules.authorization)?;
