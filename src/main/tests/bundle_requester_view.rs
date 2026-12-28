@@ -15,6 +15,7 @@ use tuwunel_service::Services;
 
 use self::{
 	client::{Client, accepted, field, register},
+	duplicate_annotations::duplicate_annotations,
 	fixture::boot,
 	plain_replies::plain_replies,
 	refused::refused,
@@ -28,6 +29,9 @@ mod fixture;
 
 #[path = "client/answered.rs"]
 mod answered;
+
+#[path = "bundle_requester_view/duplicate_annotations.rs"]
+mod duplicate_annotations;
 
 #[path = "client/event.rs"]
 mod event;
@@ -129,6 +133,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	relations_view(&reader, &ignored, &visible).await?;
 	relations_recursion(&visible).await?;
 	plain_replies(&visible).await?;
+	duplicate_annotations(&visible, &reader).await?;
 	requester_visibility(&reader, &ignored, &ignored_id, &visible, &leaver).await?;
 	sender_ignored_refusals(&reader, &ignored, &ignored_id, &visible).await?;
 	membership_visibility(&visible, &leaver, &leaver_id).await?;

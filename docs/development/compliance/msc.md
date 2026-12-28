@@ -208,7 +208,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2702 | ✅ ● | 80/100 | `Content-Disposition` usage in the media repo | Works, but a thumbnail may have no file name, or be an attachment (SVG) |
 | MSC2701 | ✅ ● | 100/100 | Media and the `Content-Type` relationship | Files keep the type they were sent with; untyped ones are octet-stream |
 | MSC2689 | ✅ ◐ | 100/100 | Allow guests to operate in encrypted rooms | Auth treats guests like users; /members open |
-| MSC2677 | ✅ ● | 80/90 | Annotations and Reactions | Duplicate annotation rejected; reactions plumbed |
+| MSC2677 | ✅ ● | 90/100 | Annotations and Reactions | A duplicate reaction to an event from fetched history is not caught |
 | MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
 | MSC2675 | ✅&nbsp;●&nbsp;⚙️ | 90/100 | Serverside aggregations of message relationships | Misses fetched older history; reference bundles show ignored users ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | MSC2674 | ✅ ● | 90/100 | Event relationships | A thread naming another room's event is still counted as unread there |
