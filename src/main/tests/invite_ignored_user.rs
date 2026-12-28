@@ -69,7 +69,49 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	invitee
 		.sync_names_invite(&room)
 		.await?
-		.ok_or_else(|| err!("the pending invite did not surface after un-ignoring"))
+		.ok_or_else(|| err!("the pending invite did not surface after un-ignoring"))?;
+
+	inviter
+		.set_ignored(&inviter_id, Some(&invitee_id))
+		.await?;
+
+	invites_whom_it_ignores(&inviter, &invitee_id).await
+}
+
+/// The inviter's own ignore list hides events and withholds no invite.
+///
+/// Both room creation and an explicit invite reach the invitee. The trusted
+/// preset also grants them power level 100.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn invites_whom_it_ignores(inviter: &Client<'_>, invitee_id: &UserId) -> Result {
+	let body = json!({
+		"preset": "trusted_private_chat",
+		"room_version": "11",
+		"invite": [invitee_id],
+	});
+
+	let created = inviter.create_room(&body).await?;
+	let asked = inviter
+		.create_room(&json!({ "preset": "private_chat" }))
+		.await?;
+
+	inviter
+		.post(&format!("rooms/{asked}/invite"), &json!({ "user_id": invitee_id }))
+		.await?;
+
+	for room in [&created, &asked] {
+		invited(inviter.services, invitee_id, room)
+			.await
+			.ok_or_else(|| err!("the invite to {room} was dropped"))?;
+	}
+
+	let levels = inviter
+		.get(&format!("rooms/{created}/state/m.room.power_levels/"))
+		.await?;
+
+	assert_eq!(levels["users"][invitee_id.as_str()], 100, "{levels}");
+
+	Ok(())
 }
 
 /// Point the user's `m.ignored_user_list` at `ignored`, or empty it.

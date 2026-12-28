@@ -1,5 +1,4 @@
 use axum::extract::State;
-use futures::join;
 use ruma::{
 	api::client::membership::invite_user::{
 		self,
@@ -33,27 +32,13 @@ pub(crate) async fn invite_user_route(
 		return Err!(Request(ThreepidDenied("Third party identifiers are not implemented")));
 	};
 
-	// TODO: this should be in the service, but moving it from here would run the
-	// sender's ignore-list check before the banned check, revealing the ignore
-	// state to the sending user if the recipient is banned
-	let member = services
+	if services
 		.state_accessor
-		.get_member(room_id, user_id);
-
-	let ignored = services
-		.users
-		.user_is_ignored(user_id, sender_user);
-
-	let (member, ignored) = join!(member, ignored);
-
-	if member.is_ok_and(|member| member.membership == MembershipState::Ban) {
+		.get_member(room_id, user_id)
+		.await
+		.is_ok_and(|member| member.membership == MembershipState::Ban)
+	{
 		return Err!(Request(Forbidden("User is banned from this room.")));
-	}
-
-	if ignored {
-		// silently drop the invite to the recipient if they've been ignored by the
-		// sender, pretend it worked
-		return Ok(invite_user::v3::Response {});
 	}
 
 	services
