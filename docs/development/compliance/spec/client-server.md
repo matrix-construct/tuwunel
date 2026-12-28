@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 324 | 42 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 324 | 42 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 325 | 41 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 325 | 41 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -245,7 +245,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works for clients and servers. A redacted state event's old content stays visible in the next one's `prev_content`. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
 | 🟨&nbsp;◐ | 70/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations within a room are tracked, but not in history fetched from other servers. Those without a `rel_type` are not ignored. |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Thread summaries miss older fetched history. By default edits and references are not added. When on, they ignore history visibility. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
+| ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Works, but `m.reference` lists ignored users' and hidden events, and relations in history fetched from other servers are left out. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | 🟨&nbsp;◐ | 70/90 | [Events: Relationships API](https://spec.matrix.org/v1.20/client-server-api/#relationships-api) | Works, but returns nothing for history fetched from other servers, and wrongly includes plain replies. |
 | ✅&nbsp;◐ | 100/100 | [Rooms: Types](https://spec.matrix.org/v1.20/client-server-api/#types) | Any room type can be set through `creation_content` on `createRoom`, custom ones included. |
 | ✅&nbsp;● | 100/100 | [Rooms: Creation](https://spec.matrix.org/v1.20/client-server-api/#creation) |  |
@@ -339,7 +339,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Spaces: Managing rooms/spaces included in a space](https://spec.matrix.org/v1.20/client-server-api/#managing-roomsspaces-included-in-a-space) |  |
 | ✅&nbsp;● | 90/100 | [Spaces: Discovering rooms within spaces](https://spec.matrix.org/v1.20/client-server-api/#discovering-rooms-within-spaces) | Works, across servers too. Another server's answer that a room is inaccessible is not reused, so it is asked again. |
 | 🟨&nbsp;◐&nbsp;⚙️ | 60/60 | [Event replacements: Validity of replacement events](https://spec.matrix.org/v1.20/client-server-api/#validity-of-replacement-events) | Room, sender and type are checked. Edits of edits, of state events or without `m.new_content` are accepted. Summaries are off by default. ⚙️ `rooms.relations.bundle_edits` |
-| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | Original content is left intact. By default the latest edit is not added. When on, it is added without checking history visibility. ⚙️ `rooms.relations.bundle_edits` |
+| 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | The newest edit is bundled, but not in history fetched from other servers. Some invalid edits count, and equal timestamps go by arrival. ⚙️ `rooms.relations.bundle_edits` |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Redactions of edited events](https://spec.matrix.org/v1.20/client-server-api/#redactions-of-edited-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Edits of events with mentions](https://spec.matrix.org/v1.20/client-server-api/#edits-of-events-with-mentions) |  |
 | ✅&nbsp;◐ | 80/90 | [Event annotations and reactions: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-28) | A repeated `m.reaction` gets `M_DUPLICATE_ANNOTATION`. Not enforced for other event types or for history fetched from other servers. |

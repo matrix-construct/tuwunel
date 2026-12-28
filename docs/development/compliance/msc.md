@@ -209,7 +209,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2701 | ✅ ● | 100/100 | Media and the `Content-Type` relationship | Files keep the type they were sent with; untyped ones are octet-stream |
 | MSC2689 | ✅ ◐ | 100/100 | Allow guests to operate in encrypted rooms | Auth treats guests like users; /members open |
 | MSC2677 | ✅ ● | 80/90 | Annotations and Reactions | Duplicate annotation rejected; reactions plumbed |
-| MSC2676 | 🟨&nbsp;●&nbsp;⚙️ | 70/80 | Message editing | Some invalid edits are bundled too; edits in fetched older history are missed ⚙️ `rooms.relations.bundle_edits` |
+| MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
 | MSC2675 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | Serverside aggregations of message relationships | Relations among older events fetched from other servers are not found ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | MSC2674 | ✅ ● | 90/100 | Event relationships | relates_to handled in append; rel_type tracked |
 | MSC2666 | ✅ ● | 90/90 | Get rooms in common with another user | Works on the stable and unstable paths; guests are not refused |
@@ -296,7 +296,7 @@ for spec compliance.
 | MSC2265 | 🟨 ● | 75/100 | 1.1 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
 | MSC2409 | 🟨 ● | 70/80 | 1.13 | Proposal to send typing, presence and receipts to appservices | Typing and read receipts reach bridges; presence is never sent. |
 | MSC2675 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | 1.3 | Serverside aggregations of message relationships | Relations among older events fetched from other servers are not found ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
-| MSC2676 | 🟨&nbsp;●&nbsp;⚙️ | 70/80 | 1.4 | Message editing | Some invalid edits are bundled too; edits in fetched older history are missed ⚙️ `rooms.relations.bundle_edits` |
+| MSC2676 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.4 | Message editing | Latest edit bundled; edits of edits or state events count, ties go by arrival ⚙️ `rooms.relations.bundle_edits` |
 | MSC3267 | 🟨&nbsp;◐&nbsp;⚙️ | 70/80 | 1.5 | reference relationships | The list stops at 100 events and keeps those from users the reader ignores ⚙️ `rooms.relations.bundle_references` |
 | MSC3771 | 🟨 ● | 70/100 | 1.4 | Read receipts for threads | Threaded receipts work, but one on an older event clears newer unread counts |
 | MSC4186 | 🟨&nbsp;●&nbsp;⚙️ | 70/90 | next | Simplified Sliding Sync | Older endpoint only, no /v4/sync; a raised timeline limit adds no older events ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |

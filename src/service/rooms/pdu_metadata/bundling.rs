@@ -6,7 +6,8 @@ use tuwunel_core::{
 	boxed, implement,
 	result::LogErr,
 	utils::{
-		BoolExt,
+		BoolExt, FutureBoolExt,
+		future::ReadyBoolExt,
 		stream::{ReadyExt, TryIgnore},
 		u64_from_u8,
 	},
@@ -58,17 +59,11 @@ pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) 
 		.rooms
 		.relations
 		.bundle_edits
-		.then_async(|| self.newest_replacement(&pdu))
+		.then_async(|| self.newest_replacement(requester, &pdu))
 		.await
 		.flatten();
 
-	if let Some(replacement) = replacement
-		&& !self
-			.services
-			.state_accessor
-			.erased_for(requester.user_id, &replacement)
-			.await
-	{
+	if let Some(replacement) = replacement {
 		let replacement = replacement.without_private_unless_sender(Some(requester));
 
 		pdu.set_replacement_bundle(&replacement.into_format())
@@ -481,18 +476,12 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 		return;
 	}
 
-	let Some(replacement_event) = self.newest_replacement(&latest_event).await else {
+	let Some(replacement_event) = self
+		.newest_replacement(requester, &latest_event)
+		.await
+	else {
 		return;
 	};
-
-	if self
-		.services
-		.state_accessor
-		.erased_for(requester.user_id, &replacement_event)
-		.await
-	{
-		return;
-	}
 
 	let replacement_event = replacement_event.without_private_unless_sender(Some(requester));
 	let replacement = latest_event
@@ -506,13 +495,17 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 	replace_thread_latest(pdu, latest_event);
 }
 
-/// MSC3925: the newest `m.replace` edit of `parent` as a full event, or `None`
-/// when `parent` is redacted or has no valid edit. An edit counts only when it
-/// shares the parent's sender and type and is not itself redacted; newest is by
-/// `origin_server_ts`, which the typed index sorts on.
+/// MSC3925: the newest `m.replace` edit of `parent` as a full event, for one
+/// requester.
+///
+/// `None` when `parent` is redacted, has no valid edit, or its newest valid
+/// edit is hidden from the requester by the room's history visibility or its
+/// sender's erasure. An edit counts only when it shares the parent's sender and
+/// type and is not itself redacted; newest is by `origin_server_ts`, which the
+/// typed index sorts on.
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-async fn newest_replacement(&self, parent: &Pdu) -> Option<Pdu> {
+async fn newest_replacement(&self, requester: Requester<'_>, parent: &Pdu) -> Option<Pdu> {
 	if parent.is_redacted() {
 		return None;
 	}
@@ -528,7 +521,18 @@ async fn newest_replacement(&self, parent: &Pdu) -> Option<Pdu> {
 	let replacements = self.replacement_children(parent, parent_id);
 
 	pin_mut!(replacements);
-	replacements.next().await
+
+	let edit = replacements.next().await?;
+	let state_accessor = &self.services.state_accessor;
+
+	let hidden = state_accessor
+		.erased_for(requester.user_id, &edit)
+		.or(state_accessor
+			.user_can_see_event(requester.user_id, &edit)
+			.is_false())
+		.await;
+
+	hidden.is_false().then_some(edit)
 }
 
 /// Stream `parent`'s valid `m.replace` children, newest `origin_server_ts`

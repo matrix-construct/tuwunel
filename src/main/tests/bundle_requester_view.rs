@@ -4,12 +4,13 @@ use std::array::from_fn;
 
 use futures::{StreamExt, stream::try_unfold};
 use reqwest::{Method, Response, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{Value, json, to_value};
 use tuwunel_core::{
 	Result, err, implement,
 	ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId},
 	utils::stream::TryReadyExt,
 };
+use tuwunel_matrix::Requester;
 use tuwunel_service::Services;
 
 use self::{
@@ -88,9 +89,15 @@ const SENDER_IGNORED: &str = "UK.TIMEDOUT.MSC4406.SENDER_IGNORED";
 /// One budget root fits within it exactly and the other runs one row past it.
 const SEARCH_LIMIT: &str = "rooms.relations.thread_summary_search_limit=4";
 
+/// Caps the database workers of each server booted here.
+///
+/// The boots run in parallel, and all their threads share the tracing registry's
+/// 4096 slots.
+const POOL_CAP: &str = "database.pool.max_workers=64";
+
 #[test]
 fn requester_view_hides_ignored_hidden_and_redacted_relations() -> Result {
-	boot("bundle-requester-view", [SEARCH_LIMIT], exercise)
+	boot("bundle-requester-view", [SEARCH_LIMIT, POOL_CAP], exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -125,6 +132,66 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	former_member_view(&reader, &leaver, &leaver_id, &visible).await?;
 	thread_roots(&visible).await?;
 	rejoiner_view(&rejoiner, &visible).await
+}
+
+/// MSC3925: an edit made after a member left is bundled for those still in the
+/// room, and left out for the former member.
+///
+/// That holds for the root's own edit and for the one on its thread's latest
+/// reply. The bundler is called directly, since no endpoint filters the edits it
+/// returns again.
+#[test]
+fn bundled_edits_respect_history_visibility() -> Result {
+	let options = ["logging.global_default=false", "rooms.relations.bundle_edits=true", POOL_CAP];
+
+	boot("edit-bundle-visibility", options, exercise_edits)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn exercise_edits(services: &Services, base: &str) -> Result {
+	let owner_id = register(services, "editowner", VISIBLE_TOKEN).await?;
+	let reader_id = register(services, "editreader", LEAVER_TOKEN).await?;
+	let owner = Client { services, base, token: VISIBLE_TOKEN };
+	let reader = Client { services, base, token: LEAVER_TOKEN };
+	let room = owner
+		.create_room(&json!({ "preset": "public_chat" }))
+		.await?;
+
+	reader.act(&room, "join").await?;
+
+	let root = owner.send_text(&room, "root", "original").await?;
+	let reply = owner.reply(&room, "reply", &root).await?;
+
+	reader.act(&room, "leave").await?;
+
+	let root_edit = owner.replace(&room, "edit-root", &root).await?;
+	let reply_edit = owner.replace(&room, "edit-reply", &reply).await?;
+	let pdu = services.timeline.get_pdu(&root).await?;
+
+	for (user_id, sees_edits) in [(&owner_id, true), (&reader_id, false)] {
+		let requester = Requester { user_id, device_id: None };
+		let bundled = services
+			.pdu_metadata
+			.bundle_aggregations(requester, pdu.clone())
+			.await;
+
+		let bundled = to_value(bundled)?;
+		let latest = &bundled["unsigned"]["m.relations"]["m.thread"]["latest_event"];
+
+		assert_eq!(latest["event_id"], reply.as_str(), "the thread's latest reply");
+
+		for (event, edit) in [(&bundled, &root_edit), (latest, &reply_edit)] {
+			let bundled_id = &event["unsigned"]["m.relations"]["m.replace"]["event_id"];
+
+			assert_eq!(
+				bundled_id.as_str(),
+				sees_edits.then_some(edit.as_str()),
+				"the edit bundled for {user_id}",
+			);
+		}
+	}
+
+	Ok(())
 }
 
 /// MSC2675: `/relations` hides children from an ignored sender, and redacted
