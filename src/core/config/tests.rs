@@ -1179,6 +1179,25 @@ fn thread_summary_search_limit_is_positive_and_reloadable() {
 }
 
 #[test]
+fn edit_search_limit_defaults_and_reloads() {
+	let limit = |config: &Config| config.rooms.relations.edit_search_limit;
+	let default = default_config();
+	let empty = config_from_toml("[global.rooms.relations]\n").unwrap();
+
+	assert_eq!(limit(&default), 1024);
+	assert_eq!(limit(&empty), 1024);
+
+	for expected in [3, 0] {
+		let toml = format!("[global.rooms.relations]\nedit_search_limit = {expected}\n");
+		let changed = config_from_toml(&toml).unwrap();
+
+		assert_eq!(limit(&changed), expected);
+		check(&changed).expect("the search limit should load");
+		reload(&default, &changed).expect("the search limit should reload");
+	}
+}
+
+#[test]
 fn inverted_bounds_are_refused_at_startup_and_reload() {
 	let default = default_config();
 	let hierarchy = |min: u64, max: u64| {

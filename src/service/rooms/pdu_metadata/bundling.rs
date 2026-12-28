@@ -16,7 +16,6 @@ use tuwunel_core::{
 	result::LogErr,
 	utils::{
 		BoolExt, FutureBoolExt,
-		future::ReadyBoolExt,
 		json::object_from_str,
 		stream::{ReadyExt, TryIgnore},
 		u64_from_u8,
@@ -45,8 +44,8 @@ struct EditContent<'a> {
 /// requester who ignores a participant or may not see its latest reply.
 /// MSC3816: the bundle's shared `current_user_participated` is recomputed for
 /// the requester. MSC3925:
-/// when `bundle_edits` is enabled, the newest valid `m.replace` edit is
-/// folded in as the full replacement event, and the bundled thread
+/// when `bundle_edits` is enabled, the newest `m.replace` edit the requester may
+/// see is folded in as the full replacement event, and the bundled thread
 /// `latest_event` carries its own newest edit (MSC3856). MSC3267: when
 /// `bundle_references` is enabled, the `m.reference` children are
 /// folded in as a `{ chunk: [{ event_id }] }` summary. The thread presence gate
@@ -80,7 +79,7 @@ pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) 
 		.flatten();
 
 	if let Some(replacement) = replacement {
-		let replacement = replacement.without_private_unless_sender(Some(requester));
+		let replacement = replacement.served_unfolded_to(Some(requester));
 
 		pdu.set_replacement_bundle(&replacement.into_format())
 			.log_err()
@@ -499,7 +498,7 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 		return;
 	};
 
-	let replacement_event = replacement_event.without_private_unless_sender(Some(requester));
+	let replacement_event = replacement_event.served_unfolded_to(Some(requester));
 	let replacement = latest_event
 		.set_replacement_bundle(&replacement_event.into_format())
 		.log_err();
@@ -511,16 +510,17 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 	replace_thread_latest(pdu, latest_event);
 }
 
-/// MSC3925: the newest edit of `original` as a full event, for one requester.
+/// MSC3925: the newest edit of `original` a requester may see, as a full event.
 ///
 /// Only a valid edit counts: it shares the original's room, sender and type,
 /// neither has a `state_key`, the original is not an edit itself, and an
 /// unencrypted edit has an `m.new_content` object. Newest is by `origin_server_ts`, then by
-/// the lexicographically largest `event_id`.
+/// the lexicographically largest `event_id`. An edit the room's history
+/// visibility hides from the requester is passed over for the one before it.
 ///
-/// `None` when nothing counts, or when the newest valid edit is hidden from the
-/// requester by the room's history visibility or its sender's erasure. The scan
-/// is sequential because callers already serve events concurrently.
+/// `None` when nothing counts within the search limit, or when the requester
+/// ignores the sender or must not see the edit after the sender's erasure. The
+/// scan is sequential because callers already serve events concurrently.
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
 // size firewall
@@ -542,8 +542,16 @@ async fn newest_replacement<'a>(
 		.await
 		.ok()?;
 
+	let limit = self
+		.services
+		.server
+		.config
+		.rooms
+		.relations
+		.edit_search_limit;
+
 	let (_, edit) = self
-		.replacement_rows(original_id)
+		.replacement_rows(original_id, limit)
 		.map(Ok)
 		.try_fold(None, async |newest: Option<(u64, Pdu)>, (ts, edit_id)| {
 			if newest
@@ -554,7 +562,7 @@ async fn newest_replacement<'a>(
 			}
 
 			let edit = self
-				.valid_edit(original, edit_id)
+				.shown_edit(requester.user_id, original, edit_id)
 				.await
 				.map(|edit| (ts, edit));
 
@@ -563,13 +571,14 @@ async fn newest_replacement<'a>(
 		.await
 		.unwrap_or_else(identity)?;
 
-	let state_accessor = &self.services.state_accessor;
-
-	let hidden = state_accessor
+	let hidden = self
+		.services
+		.state_accessor
 		.erased_for(requester.user_id, &edit)
-		.or(state_accessor
-			.user_can_see_event(requester.user_id, &edit)
-			.is_false())
+		.or(self
+			.services
+			.users
+			.user_is_ignored(edit.sender(), requester.user_id))
 		.await;
 
 	hidden.is_false().then_some(edit)
@@ -590,9 +599,13 @@ pub(super) fn is_editable(original: &Pdu) -> bool {
 /// timestamp first, from the typed index.
 ///
 /// Rows of one timestamp are neighbours in order of arrival, so a caller settles
-/// their tie itself.
+/// their tie itself. The limit counts rows read, whatever becomes of them.
 #[implement(Service)]
-fn replacement_rows(&self, original_id: PduId) -> impl Stream<Item = (u64, PduId)> + Send + '_ {
+fn replacement_rows(
+	&self,
+	original_id: PduId,
+	limit: usize,
+) -> impl Stream<Item = (u64, PduId)> + Send + '_ {
 	let prefix = prefix(original_id.shortroomid, original_id.count, Tag::Replace);
 	let seek: Seek = prefix
 		.iter()
@@ -605,6 +618,7 @@ fn replacement_rows(&self, original_id: PduId) -> impl Stream<Item = (u64, PduId
 		.rev_raw_keys_from(seek.as_slice())
 		.ignore_err()
 		.ready_take_while(move |key| key.starts_with(&prefix))
+		.take(limit)
 		.ready_filter_map(|key| {
 			key_child(key).map(|edit_id| {
 				let ts = u64_from_u8(&key[PREFIX_LEN..CHILD_COUNT_OFFSET]);
@@ -614,19 +628,27 @@ fn replacement_rows(&self, original_id: PduId) -> impl Stream<Item = (u64, PduId
 		})
 }
 
-/// Loads one stored edit, `None` unless it is valid.
+/// Loads one stored edit, `None` unless it is valid and the room's history
+/// visibility shows it to the user.
 ///
 /// One that fails to load is `None` too, so the search goes on to an earlier
-/// edit.
+/// edit. Validity comes first because it reads nothing more.
 #[implement(Service)]
 // Unspanned: span frames on this path overflow the debug-build worker stack.
-async fn valid_edit(&self, original: &Pdu, edit_id: PduId) -> Option<Pdu> {
-	self.services
+async fn shown_edit(&self, user_id: &UserId, original: &Pdu, edit_id: PduId) -> Option<Pdu> {
+	let edit = self
+		.services
 		.timeline
 		.get_pdu_from_id(&edit_id.into())
 		.await
 		.ok()
-		.filter(|edit| is_valid_edit(original, edit))
+		.filter(|edit| is_valid_edit(original, edit))?;
+
+	self.services
+		.state_accessor
+		.user_can_see_event(user_id, &edit)
+		.await
+		.then_some(edit)
 }
 
 /// Whether `edit` may replace the content of an editable `original`.

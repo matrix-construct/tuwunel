@@ -20,7 +20,7 @@ These rules keep the scores comparable:
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 331 | 35 | 16 | 100 | 0 | 482 | 53 | 1 |
+| Client-Server API | 331 | 35 | 16 | 100 | 0 | 482 | 54 | 1 |
 | Server-Server API | 70 | 8 | 10 | 0 | 0 | 88 | 13 | 3 |
 | Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
 | Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
@@ -29,7 +29,7 @@ These rules keep the scores comparable:
 | Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
 | Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
 | Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 546 | 67 | 61 | 193 | 0 | 867 | 100 | 37 |
+| **All** | 546 | 67 | 61 | 193 | 0 | 867 | 101 | 37 |
 
 ## Pages
 

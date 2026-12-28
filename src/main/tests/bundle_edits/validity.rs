@@ -10,19 +10,25 @@ use tuwunel_core::{
 };
 
 use super::{
-	Cast, Written, edit, message,
+	Cast, LIMIT, Written, edit, message,
 	paths::{LATEST_EDIT, OWN_EDIT, expect_edit, found},
 	reply, text, write,
 };
 
-/// Edits that break one rule each are passed over for the newest valid one.
+/// Edits that break one rule each are passed over for the newest valid one, as
+/// far back as the search limit reaches.
+///
+/// One original has its valid edit in the last row the limit allows, the other
+/// one row past it.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn invalid_edits(cast: &Cast<'_>) -> Result {
 	let room = cast.room().await?;
 	let writer = &cast.writer;
 	let near = write(writer, &room, text(1, "nearest")).await?;
+	let far = write(writer, &room, text(2, "farthest")).await?;
 
 	write(writer, &room, reply(3, "near reply", &near)).await?;
+	write(writer, &room, reply(4, "far reply", &far)).await?;
 
 	let valid = write(writer, &room, edit(10, &near)).await?;
 
@@ -36,6 +42,14 @@ pub(super) async fn invalid_edits(cast: &Cast<'_>) -> Result {
 
 	reader
 		.expect_everywhere(&room, (&near, "nearest"), LATEST_EDIT, None)
+		.await?;
+
+	write(writer, &room, edit(10, &far)).await?;
+	invalid(cast, &room, &far).await?;
+	write(&cast.other, &room, edit(30, &far)).await?;
+
+	reader
+		.expect_everywhere(&room, (&far, "farthest"), OWN_EDIT, None)
 		.await
 }
 
@@ -67,6 +81,8 @@ async fn invalid(cast: &Cast<'_>, room: &RoomId, target: &EventId) -> Result {
 	write(writer, room, state).await?;
 	write(writer, room, message(23, missing)).await?;
 	write(writer, room, message(24, nulled)).await?;
+
+	assert_eq!(LIMIT, 6, "five invalid edits leave room for one");
 
 	Ok(())
 }

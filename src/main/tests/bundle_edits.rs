@@ -19,6 +19,7 @@ use self::{
 	thread_edit::latest_reply,
 	timeline::append_pdu,
 	validity::{encrypted, invalid_edits, originals},
+	visibility::{erased_sender, former_member, ignored_sender, sticky_original},
 };
 
 mod client;
@@ -33,6 +34,9 @@ mod event;
 
 #[path = "client/get.rs"]
 mod get;
+
+#[path = "client/history_visibility.rs"]
+mod history_visibility;
 
 #[expect(dead_code)] // The add-on's invite-and-join helper is unused here.
 #[path = "client/membership.rs"]
@@ -56,7 +60,10 @@ mod redact;
 #[path = "sliding_sync/mod.rs"]
 mod sliding_sync;
 
-#[expect(dead_code)] // The add-on's reply and ignore list helpers are unused here.
+#[path = "client/state.rs"]
+mod state;
+
+#[expect(dead_code)] // The add-on's reply helper is unused here.
 #[path = "client/thread.rs"]
 mod thread;
 
@@ -70,15 +77,24 @@ mod timeline;
 #[path = "bundle_edits/validity.rs"]
 mod validity;
 
+#[path = "bundle_edits/visibility.rs"]
+mod visibility;
+
 /// The timestamp the first event of a room is written at.
 ///
 /// Every later one gets its own offset from it, since two events written by the
 /// clock can share a millisecond and pass for a tie.
 const EPOCH: u64 = 1_700_000_000_000;
 
+/// How many of an event's newest edits this server reads.
+///
+/// One original has its only valid edit exactly this deep, and another a row
+/// deeper.
+const LIMIT: u64 = 6;
+
 /// The users of every test room, each on its own device.
 ///
-/// The writer creates the rooms and the other two join them.
+/// The writer creates the rooms and the other three join them.
 pub(crate) struct Cast<'a> {
 	/// Creates every room and writes the originals.
 	pub(crate) writer: (OwnedUserId, Client<'a>),
@@ -88,6 +104,9 @@ pub(crate) struct Cast<'a> {
 
 	/// A member who only reads.
 	pub(crate) reader: (OwnedUserId, Client<'a>),
+
+	/// A member who leaves before the last edits.
+	pub(crate) leaver: (OwnedUserId, Client<'a>),
 }
 
 /// An event to write.
@@ -100,12 +119,19 @@ pub(crate) struct Written<'a> {
 	pub(crate) content: Value,
 }
 
-/// MSC3925: the edit bundled on an event is its newest valid one, whole.
+/// MSC3925: the edit bundled on an event is its newest valid one, whole, and
+/// one the requester may see.
+///
+/// The search limit is set low enough for a test to write past it.
 #[test]
-fn newest_valid_edit_is_bundled() -> Result {
-	let options = ["rooms.relations.bundle_edits=true", "client.sync.timeout_min=0"];
+fn newest_valid_visible_edit_is_bundled() -> Result {
+	let options = [
+		"rooms.relations.bundle_edits=true".to_owned(),
+		format!("rooms.relations.edit_search_limit={LIMIT}"),
+		"client.sync.timeout_min=0".to_owned(),
+	];
 
-	boot("bundle-edits", options, exercise)
+	boot("bundle-edits", options.iter().map(String::as_str), exercise)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -119,14 +145,23 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let reader =
 		account(services, base, "editreader", "bundle-edits-reader-token-0123456789").await?;
 
-	let cast = Cast { writer, other, reader };
+	let leaver =
+		account(services, base, "editleaver", "bundle-edits-leaver-token-0123456789").await?;
+
+	let cast = Cast { writer, other, reader, leaver };
 
 	invalid_edits(&cast).await?;
 	encrypted(&cast).await?;
 	originals(&cast).await?;
 	ties(&cast).await?;
 	redactions(&cast).await?;
-	latest_reply(&cast).await
+	latest_reply(&cast).await?;
+	former_member(&cast).await?;
+	sticky_original(&cast).await?;
+	ignored_sender(&cast).await?;
+
+	// Last, since it erases the writer.
+	erased_sender(&cast).await
 }
 
 #[implement(Cast, params = "<'_>")]
@@ -138,7 +173,7 @@ pub(crate) async fn room(&self) -> Result<OwnedRoomId> {
 		.create_room(&json!({ "preset": "public_chat" }))
 		.await?;
 
-	iter([&self.other, &self.reader])
+	iter([&self.other, &self.reader, &self.leaver])
 		.map(Ok)
 		.try_for_each(async |(_, client)| client.act(&room, "join").await)
 		.await?;

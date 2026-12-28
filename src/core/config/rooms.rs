@@ -681,17 +681,31 @@ pub struct Relations {
 	/// Bundles the latest message edit under
 	/// [MSC3925](https://github.com/matrix-org/matrix-spec-proposals/pull/3925).
 	///
-	/// Client read endpoints fold the most recent `m.replace` relation into
-	/// `unsigned.m.relations` as the full replacement event. This is opt-in
-	/// and disabled by default because it adds a typed index seek per served
-	/// event and a server-authoritative summary most clients reconstruct
-	/// locally.
+	/// Client read endpoints fold an event's newest valid edit into
+	/// `unsigned.m.relations` as the full replacement event. An edit the
+	/// requester may not see is passed over for the one before it.
+	///
+	/// This is opt-in and disabled by default because most clients
+	/// reconstruct the summary locally. Each served event costs one typed
+	/// index seek. An event with edits also costs a read of the edit, of the
+	/// requester's ignore list, and of the state the edit is visible in.
 	///
 	/// reloadable: yes
 	/// default: false
 	/// legacy: bundle_edit_relations
 	#[serde(default)]
 	pub bundle_edits: bool,
+
+	/// Limits index rows read to find the edit bundled on an event.
+	///
+	/// Rows are read from the newest on, each naming one edit, until one is
+	/// valid and visible to the requester; edits that are neither spend the
+	/// limit too, and beyond it no edit is bundled. Zero bundles none.
+	///
+	/// reloadable: yes
+	/// default: 1024
+	#[serde(default = "default_edit_search_limit")]
+	pub edit_search_limit: usize,
 
 	/// Bundles reference relations under
 	/// [MSC2675](https://github.com/matrix-org/matrix-spec-proposals/pull/2675)
@@ -796,6 +810,7 @@ impl Default for Relations {
 	fn default() -> Self {
 		Self {
 			bundle_edits: false,
+			edit_search_limit: default_edit_search_limit(),
 			bundle_references: false,
 			thread_summary_search_limit: default_thread_summary_search_limit(),
 		}
@@ -844,6 +859,8 @@ fn default_max_attempts_per_request() -> usize { 3 }
 fn default_request_timeout() -> u64 { 30 }
 
 fn default_thread_latest_reply_search_limit() -> usize { 1024 }
+
+fn default_edit_search_limit() -> usize { 1024 }
 
 fn default_thread_summary_search_limit() -> usize { 1024 }
 

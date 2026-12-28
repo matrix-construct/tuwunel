@@ -5840,15 +5840,28 @@
 # Bundles the latest message edit under
 # [MSC3925](https://github.com/matrix-org/matrix-spec-proposals/pull/3925).
 #
-# Client read endpoints fold the most recent `m.replace` relation into
-# `unsigned.m.relations` as the full replacement event. This is opt-in
-# and disabled by default because it adds a typed index seek per served
-# event and a server-authoritative summary most clients reconstruct
-# locally.
+# Client read endpoints fold an event's newest valid edit into
+# `unsigned.m.relations` as the full replacement event. An edit the
+# requester may not see is passed over for the one before it.
+#
+# This is opt-in and disabled by default because most clients
+# reconstruct the summary locally. Each served event costs one typed
+# index seek. An event with edits also costs a read of the edit, of the
+# requester's ignore list, and of the state the edit is visible in.
 #
 # reloadable: yes
 #
 #bundle_edits = false
+
+# Limits index rows read to find the edit bundled on an event.
+#
+# Rows are read from the newest on, each naming one edit, until one is
+# valid and visible to the requester; edits that are neither spend the
+# limit too, and beyond it no edit is bundled. Zero bundles none.
+#
+# reloadable: yes
+#
+#edit_search_limit = 1024
 
 # Bundles reference relations under
 # [MSC2675](https://github.com/matrix-org/matrix-spec-proposals/pull/2675)
