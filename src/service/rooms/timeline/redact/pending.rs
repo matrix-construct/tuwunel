@@ -9,13 +9,13 @@
 
 use std::pin::pin;
 
-use futures::{FutureExt, StreamExt, TryStreamExt, future::try_join};
+use futures::{FutureExt, TryStreamExt, future::try_join};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, canonical_json::RedactedBecause,
 	room_version_rules::RedactionRules,
 };
 use tuwunel_core::{
-	Result, debug, debug_warn, implement,
+	Result, debug_warn, implement,
 	smallvec::SmallVec,
 	utils::{IterStream, result::NotFound, stream::TryWidebandExt},
 };
@@ -83,9 +83,11 @@ pub(super) struct Held {
 /// With none pending, the common case, the arrival stages nothing. The first
 /// redaction in key order whose sender may redact the event now applies,
 /// judged by the federation rule of `user_can_redact` against the room's
-/// current state. A failed read of the rows, of the room's version or of
-/// whether the original is retained fails the placement before anything is
-/// written: the event's arrival is the only time its rows are read.
+/// current state. A failed read of the rows, of a redaction they name, of the
+/// room's version or of whether the original is retained fails the placement
+/// before anything is written, as does a judgment that errs: the event's write
+/// deletes its rows, so a redaction passed over is lost. One that is missing or
+/// does not decode is passed over.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn redaction_on_arrival(
@@ -111,9 +113,9 @@ pub(crate) async fn redaction_on_arrival(
 /// another event that copies its content.
 ///
 /// `None` when none applies. Nothing is written, so the event still meets its
-/// pending redactions when it arrives. An arrival passes over a redaction it
-/// cannot read; here a failed read of the rows, or of any redaction they name,
-/// is an error, so the caller never takes the event for one without any.
+/// pending redactions when it arrives. An arrival passes over a redaction that
+/// is missing or does not decode; here that is an error too, so the caller never
+/// takes the event for one without any.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(in super::super) async fn redacted_by_pending(
@@ -164,10 +166,10 @@ async fn first_redacted_form(
 
 	let applying = reasons
 		.into_iter()
-		.stream()
-		.filter_map(|reason| self.applying(pdu, reason));
+		.try_stream()
+		.try_filter_map(|reason| self.applying(pdu, reason));
 
-	let Some(reason) = pin!(applying).next().await else {
+	let Some(reason) = pin!(applying).try_next().await? else {
 		return Ok(None);
 	};
 
@@ -195,10 +197,10 @@ async fn first_applying(
 ) -> Result<Applied> {
 	let valid = reasons
 		.iter()
-		.stream()
-		.filter_map(|reason| self.valid_reason(pdu, reason));
+		.try_stream()
+		.try_filter_map(|reason| self.valid_reason(pdu, reason));
 
-	match pin!(valid).next().await {
+	match pin!(valid).try_next().await? {
 		| Some(reason) => self.redacted_form(pdu, json, &reason).await,
 		| None => Ok((json, None)),
 	}
@@ -206,17 +208,25 @@ async fn first_applying(
 
 /// The pending redaction `id`, when its sender may redact `target` now.
 ///
-/// A redaction that cannot be read or judged is passed over.
+/// A redaction that is missing or does not decode is passed over, as it never
+/// applies. One a passing storage fault hides is an error.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Option<PduEvent> {
-	let reason = self
-		.get_pdu(id)
-		.await
-		.inspect_err(|error| debug_warn!(%id, %error, "Unreadable pending redaction"))
-		.ok()?;
+async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Result<Option<PduEvent>> {
+	let reason = self.get_pdu(id).await;
 
-	self.applying(target, reason).await
+	#[cfg(test)]
+	let reason = self.pending_reason.read_io(reason);
+
+	match reason {
+		| Ok(reason) => self.applying(target, reason).await,
+		| Err(error) if error.is_transient_io() => Err(error),
+		| Err(error) => {
+			debug_warn!(%id, %error, "Unreadable pending redaction");
+
+			Ok(None)
+		},
+	}
 }
 
 /// The pending redaction `reason` itself, when its sender may redact `target`
@@ -225,16 +235,14 @@ async fn valid_reason(&self, target: &PduEvent, id: &EventId) -> Option<PduEvent
 /// The federation rule judges it, against the room's current state.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn applying(&self, target: &PduEvent, reason: PduEvent) -> Option<PduEvent> {
-	let id = reason.event_id();
-
-	self.services
+async fn applying(&self, target: &PduEvent, reason: PduEvent) -> Result<Option<PduEvent>> {
+	let applies = self
+		.services
 		.state_accessor
-		.user_can_redact(target.event_id(), reason.sender(), target.room_id(), true)
-		.await
-		.inspect_err(|error| debug!(%id, %error, "Pending redaction not applicable"))
-		.unwrap_or(false)
-		.then_some(reason)
+		.may_redact(Some(target), reason.sender(), target.room_id(), true)
+		.await?;
+
+	Ok(applies.then_some(reason))
 }
 
 /// The redacted form of a state event held outside the timeline, as `reason`

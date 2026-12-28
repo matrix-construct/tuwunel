@@ -4,7 +4,10 @@
 //! read's result through it at the read. The service's own handling of the
 //! result after it is what the test exercises.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+	io::Error as IoError,
+	sync::atomic::{AtomicBool, Ordering},
+};
 
 use futures::{
 	Stream, StreamExt,
@@ -18,22 +21,42 @@ use tuwunel_core::{Error, Result, err, implement, utils::BoolExt};
 
 /// A read a test makes fail.
 ///
-/// It passes the read's results through until the test calls `fail`.
+/// It passes the read's results through until the test calls `fail`, and again
+/// once it calls `recover`.
 #[derive(Debug, Default)]
 pub(crate) struct Fault(AtomicBool);
 
 /// Fails the read from now on.
 ///
-/// Every later read through this fault fails; none succeeds again.
+/// Every later read through this fault fails until the test lets it recover.
 #[implement(Fault)]
 pub(crate) fn fail(&self) { self.0.store(true, Ordering::Relaxed); }
+
+/// Lets the read succeed again.
+///
+/// Later reads pass their own results through, as before the test called
+/// `fail`.
+#[implement(Fault)]
+pub(crate) fn recover(&self) { self.0.store(false, Ordering::Relaxed); }
 
 /// Returns the read's result, or an error once the test has failed the read.
 ///
 /// The error replaces whatever the read returned, an error of its own
 /// included.
 #[implement(Fault)]
-pub(crate) fn read<T>(&self, result: Result<T>) -> Result<T> {
+pub(crate) fn read<T>(&self, result: Result<T>) -> Result<T> { self.read_or(result, failure) }
+
+/// Returns the read's result, or a transient I/O error once the test has failed
+/// the read.
+///
+/// The error is one a retry may clear, unlike the damage that `read` reports.
+#[implement(Fault)]
+pub(crate) fn read_io<T>(&self, result: Result<T>) -> Result<T> {
+	self.read_or(result, || Err(IoError::other("the test interrupted the read").into()))
+}
+
+#[implement(Fault)]
+fn read_or<T>(&self, result: Result<T>, failure: impl FnOnce() -> Result<T>) -> Result<T> {
 	self.failed()
 		.is_false()
 		.then_some(result)

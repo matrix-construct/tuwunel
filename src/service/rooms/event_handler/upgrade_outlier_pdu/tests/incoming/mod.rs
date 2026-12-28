@@ -11,6 +11,7 @@ mod protected;
 mod recount;
 mod refund;
 mod replaced;
+mod waiting;
 
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id};
 use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_value};

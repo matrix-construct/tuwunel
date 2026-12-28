@@ -120,6 +120,10 @@ pub struct Service {
 	#[cfg(test)]
 	pub(crate) redaction_target: Fault,
 
+	/// Interrupts an arriving event's read of a redaction pending for it.
+	#[cfg(test)]
+	pub(crate) pending_reason: Fault,
+
 	/// Fails the decisive read of whether an event is already accepted.
 	#[cfg(test)]
 	pub(crate) event_mapping: Fault,
@@ -236,6 +240,8 @@ impl crate::Service for Service {
 			mutex_event: EventMutexMap::new(),
 			#[cfg(test)]
 			redaction_target: Fault::default(),
+			#[cfg(test)]
+			pending_reason: Fault::default(),
 			#[cfg(test)]
 			event_mapping: Fault::default(),
 			#[cfg(test)]

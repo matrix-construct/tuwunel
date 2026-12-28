@@ -57,20 +57,41 @@ pub async fn user_can_redact(
 	room_id: &RoomId,
 	federation: bool,
 ) -> Result<bool> {
-	let redacting_event = self.services.timeline.get_pdu(redacts).await;
+	let target = self
+		.services
+		.timeline
+		.get_pdu(redacts)
+		.map(Result::ok)
+		.await;
 
-	if redacting_event
-		.as_ref()
-		.is_ok_and(|pdu| pdu.room_id() != room_id)
-	{
+	self.may_redact(target.as_ref(), sender, room_id, federation)
+		.await
+}
+
+/// Reports whether a user may redact `target`, read by the caller.
+///
+/// The rules are those of `user_can_redact`. `None` stands for an event this
+/// server does not hold. A sender at the redact level may redact it, as may the
+/// room's creator where no power levels can be read. Nobody else may, since only
+/// the event shows whose it is.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn may_redact(
+	&self,
+	target: Option<&PduEvent>,
+	sender: &UserId,
+	room_id: &RoomId,
+	federation: bool,
+) -> Result<bool> {
+	if target.is_some_and(|target| target.room_id() != room_id) {
 		return Ok(false);
 	}
 
-	match redacting_event.as_ref().map(Event::kind) {
-		| Ok(TimelineEventType::RoomCreate) if federation => return Ok(false),
-		| Ok(TimelineEventType::RoomCreate) =>
+	match target.map(Event::kind) {
+		| Some(TimelineEventType::RoomCreate) if federation => return Ok(false),
+		| Some(TimelineEventType::RoomCreate) =>
 			return Err!(Request(Forbidden("Redacting m.room.create is not safe, forbidding."))),
-		| Ok(TimelineEventType::RoomServerAcl) if !federation =>
+		| Some(TimelineEventType::RoomServerAcl) if !federation =>
 			return Err!(Request(Forbidden(
 				"Redacting m.room.server_acl will result in the room being inaccessible for \
 				 everyone (empty allow key), forbidding."
@@ -82,8 +103,7 @@ pub async fn user_can_redact(
 		| Ok(power_levels) if power_levels.user_can_redact_event_of_other(sender) => Ok(true),
 		| Ok(power_levels) => {
 			let allowed = power_levels.user_can_redact_own_event(sender)
-				&& redacting_event
-					.ok()
+				&& target
 					.map_async(|target| self.redacts_as_own(sender, target, federation))
 					.await
 					.unwrap_or(false);
@@ -92,18 +112,19 @@ pub async fn user_can_redact(
 		},
 		| _ => {
 			// Falling back on m.room.create to judge power level
-			match self
+			let Ok(room_create) = self
 				.room_state_get(room_id, &StateEventType::RoomCreate, "")
 				.await
-			{
-				| Ok(room_create) => Ok(room_create.sender() == sender
-					|| redacting_event
-						.as_ref()
-						.is_ok_and(|redacting_event| redacting_event.sender() == sender)),
-				| _ => Err!(Database(
+			else {
+				return Err!(Database(
 					"No m.room.power_levels or m.room.create events in database for room"
-				)),
-			}
+				));
+			};
+
+			let allowed = room_create.sender() == sender
+				|| target.is_some_and(|target| target.sender() == sender);
+
+			Ok(allowed)
 		},
 	}
 }
@@ -114,7 +135,7 @@ pub async fn user_can_redact(
 /// own policy let the redaction through. Here that policy covers the sender's
 /// own events and, for a server admin, those of any user of this server.
 #[implement(super::Service)]
-async fn redacts_as_own(&self, sender: &UserId, target: PduEvent, federation: bool) -> bool {
+async fn redacts_as_own(&self, sender: &UserId, target: &PduEvent, federation: bool) -> bool {
 	let author = target.sender();
 	let same_server = author.server_name() == sender.server_name();
 
