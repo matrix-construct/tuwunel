@@ -823,6 +823,18 @@ async fn thread_roots(visible: &Client<'_>) -> Result {
 		.replace(&room, "roots-edit", &message)
 		.await?;
 
+	let single = visible.event(&room, &message).await?;
+	let messages = visible
+		.get(&format!("rooms/{room}/messages?dir=b&limit=50"))
+		.await?;
+
+	for event in [&single, find(&messages["chunk"], &message)?] {
+		assert!(
+			event["unsigned"]["m.relations"].is_null(),
+			"an edit was bundled with the setting off: {event}",
+		);
+	}
+
 	let caption = json!({
 		"msgtype": "m.text",
 		"body": "caption",

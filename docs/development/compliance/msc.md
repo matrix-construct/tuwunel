@@ -37,9 +37,9 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 320 | 54 | 440 | 316 | 1130 |
+| 320 | 53 | 441 | 316 | 1130 |
 
-37 rows are marked ⚙️: a setting has to change from its
+36 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
 
 ### Status by inventory bucket
@@ -47,7 +47,7 @@ default before the server does all that the row scores.
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
 | merged | 201 | 16 | 10 | 58 | 285 |
-| open | 82 | 24 | 342 | 181 | 629 |
+| open | 82 | 23 | 343 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
 ## Merged
@@ -652,7 +652,7 @@ in the [Out of scope](#out-of-scope) section.
 | MSC3673 | 🟥 ● | 0/0 | Encrypting ephemeral data units | branch MSC; no encrypted EDU envelope support |
 | MSC3672 | 🟥 ● | 0/0 | Sharing ephemeral streams of location data | branch MSC; no m.beacon EDU support or location streaming |
 | MSC3664 | ✅&nbsp;●&nbsp;⚙️ | 80/90 | Pushrules for relations | Reply and reaction rules work; a rule with only a key or pattern is accepted ⚙️ `push.msc3664_related_event_match` |
-| MSC3644 | 🟨&nbsp;●&nbsp;⚙️ | 50/100 | Extensible Events: Edits and replies | Edits in the new form count, but not one that changes the event type ⚙️ `rooms.relations.bundle_edits` |
+| MSC3644 | 🟥 ◐ | 0/0 | Extensible Events: Edits and replies | Plain edits lacking m.new_content or changing type go unbundled; rest is client |
 | MSC3618 | 🟥 ◐ | 0/0 | Simplify federation `/send` response | branch MSC; tuwunel returns full pdus map per current spec |
 | MSC3593 | 🟥 ● | 0/0 | Safety Controls through a generic Administration API | none of the proposed /admin/* endpoints exist; tuwunel uses admin room |
 | MSC3571 | 🟥 ● | 0/0 | Aggregation pagination | no /aggregations endpoint; no aggregation pagination |

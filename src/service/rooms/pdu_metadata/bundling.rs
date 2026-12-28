@@ -1,5 +1,14 @@
-use futures::{Stream, StreamExt, TryFutureExt, pin_mut};
-use ruma::{UserId, events::ignored_user_list::IgnoredUserListEventContent};
+use std::convert::identity;
+
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
+use ruma::{
+	UserId,
+	events::{
+		TimelineEventType, ignored_user_list::IgnoredUserListEventContent, relation::RelationType,
+	},
+};
+use serde::Deserialize;
+use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
@@ -8,19 +17,26 @@ use tuwunel_core::{
 	utils::{
 		BoolExt, FutureBoolExt,
 		future::ReadyBoolExt,
+		json::object_from_str,
 		stream::{ReadyExt, TryIgnore},
 		u64_from_u8,
 	},
 };
-use tuwunel_matrix::{Event, Pdu, PduCount, PduId, RawPduId, Requester};
+use tuwunel_matrix::{Event, Pdu, PduId, RawPduId, Requester};
 
 use super::{
-	Service, is_ignored_event,
-	typed_relations::{CHILD_COUNT_OFFSET, KEY_LEN, Tag, prefix},
+	Service, declared, is_ignored_event,
+	typed_relations::{CHILD_COUNT_OFFSET, KEY_LEN, PREFIX_LEN, Tag, key_child, prefix},
 };
 use crate::users::is_ignored;
 
 type Seek = ArrayVec<u8, KEY_LEN>;
+
+#[derive(Deserialize)]
+struct EditContent<'a> {
+	#[serde(rename = "m.new_content", borrow)]
+	new_content: Option<&'a RawJsonValue>,
+}
 
 /// Fold read-time bundled aggregations into a served event's `unsigned`,
 /// per-requester.
@@ -29,10 +45,10 @@ type Seek = ArrayVec<u8, KEY_LEN>;
 /// requester who ignores a participant or may not see its latest reply.
 /// MSC3816: the bundle's shared `current_user_participated` is recomputed for
 /// the requester. MSC3925:
-/// when `bundle_edit_relations` is enabled, the newest `m.replace` edit is
+/// when `bundle_edits` is enabled, the newest valid `m.replace` edit is
 /// folded in as the full replacement event, and the bundled thread
 /// `latest_event` carries its own newest edit (MSC3856). MSC3267: when
-/// `bundle_reference_relations` is enabled, the `m.reference` children are
+/// `bundle_references` is enabled, the `m.reference` children are
 /// folded in as a `{ chunk: [{ event_id }] }` summary. The thread presence gate
 /// keeps the common no-bundle case to a substring scan; the edit and reference
 /// folds are skipped unless enabled.
@@ -495,34 +511,58 @@ async fn bundle_thread_latest_edit(&self, requester: Requester<'_>, pdu: &mut Pd
 	replace_thread_latest(pdu, latest_event);
 }
 
-/// MSC3925: the newest `m.replace` edit of `parent` as a full event, for one
-/// requester.
+/// MSC3925: the newest edit of `original` as a full event, for one requester.
 ///
-/// `None` when `parent` is redacted, has no valid edit, or its newest valid
-/// edit is hidden from the requester by the room's history visibility or its
-/// sender's erasure. An edit counts only when it shares the parent's sender and
-/// type and is not itself redacted; newest is by `origin_server_ts`, which the
-/// typed index sorts on.
+/// Only a valid edit counts: it shares the original's room, sender and type,
+/// neither has a `state_key`, the original is not an edit itself, and an
+/// unencrypted edit has an `m.new_content` object. Newest is by `origin_server_ts`, then by
+/// the lexicographically largest `event_id`.
+///
+/// `None` when nothing counts, or when the newest valid edit is hidden from the
+/// requester by the room's history visibility or its sender's erasure. The scan
+/// is sequential because callers already serve events concurrently.
 #[implement(Service)]
-#[tracing::instrument(skip_all, level = "trace")]
-async fn newest_replacement(&self, requester: Requester<'_>, parent: &Pdu) -> Option<Pdu> {
-	if parent.is_redacted() {
+// Unspanned: span frames on this path overflow the debug-build worker stack.
+// size firewall
+#[boxed(debug)]
+async fn newest_replacement<'a>(
+	&'a self,
+	requester: Requester<'a>,
+	original: &'a Pdu,
+) -> Option<Pdu> {
+	if !is_editable(original) {
 		return None;
 	}
 
-	let parent_id: PduId = self
+	let original_id: PduId = self
 		.services
 		.timeline
-		.get_pdu_id(parent.event_id())
+		.get_pdu_id(original.event_id())
 		.map_ok(Into::into)
 		.await
 		.ok()?;
 
-	let replacements = self.replacement_children(parent, parent_id);
+	let (_, edit) = self
+		.replacement_rows(original_id)
+		.map(Ok)
+		.try_fold(None, async |newest: Option<(u64, Pdu)>, (ts, edit_id)| {
+			if newest
+				.as_ref()
+				.is_some_and(|(newest_ts, _)| ts != *newest_ts)
+			{
+				return Err(newest);
+			}
 
-	pin_mut!(replacements);
+			let edit = self
+				.valid_edit(original, edit_id)
+				.await
+				.map(|edit| (ts, edit));
 
-	let edit = replacements.next().await?;
+			Ok(largest_id(newest, edit))
+		})
+		.await
+		.unwrap_or_else(identity)?;
+
 	let state_accessor = &self.services.state_accessor;
 
 	let hidden = state_accessor
@@ -535,42 +575,84 @@ async fn newest_replacement(&self, requester: Requester<'_>, parent: &Pdu) -> Op
 	hidden.is_false().then_some(edit)
 }
 
-/// Stream `parent`'s valid `m.replace` children, newest `origin_server_ts`
-/// first, from the typed index. A child counts only when it shares the parent's
-/// sender and type and is not itself redacted.
+/// Whether edits of an event are bundled at all.
+///
+/// A redacted event, a state event and an event that is itself an edit take
+/// none.
+pub(super) fn is_editable(original: &Pdu) -> bool {
+	!original.is_redacted()
+		&& original.state_key().is_none()
+		&& declared(original)
+			.is_none_or(|relation| relation.rel_type != RelationType::Replacement)
+}
+
+/// Stream the timestamp and position of an event's stored edits, newest
+/// timestamp first, from the typed index.
+///
+/// Rows of one timestamp are neighbours in order of arrival, so a caller settles
+/// their tie itself.
 #[implement(Service)]
-fn replacement_children<'a>(
-	&'a self,
-	parent: &'a Pdu,
-	parent_id: PduId,
-) -> impl Stream<Item = Pdu> + Send + 'a {
-	let shortroomid = parent_id.shortroomid;
-	let prefix = prefix(shortroomid, parent_id.count, Tag::Replace);
-
-	let mut seek = Seek::new();
-
-	seek.extend(prefix.iter().copied());
-	seek.extend([u8::MAX; size_of::<u64>() * 2]);
+fn replacement_rows(&self, original_id: PduId) -> impl Stream<Item = (u64, PduId)> + Send + '_ {
+	let prefix = prefix(original_id.shortroomid, original_id.count, Tag::Replace);
+	let seek: Seek = prefix
+		.iter()
+		.copied()
+		.chain([u8::MAX; size_of::<u64>() * 2])
+		.collect();
 
 	self.db
 		.relatesto_typed
 		.rev_raw_keys_from(seek.as_slice())
 		.ignore_err()
 		.ready_take_while(move |key| key.starts_with(&prefix))
-		.map(|key| u64_from_u8(&key[CHILD_COUNT_OFFSET..KEY_LEN]))
-		.map(PduCount::from_unsigned)
-		.map(move |count| (shortroomid, count))
-		.filter_map(async |(shortroomid, count)| {
-			let child_id: RawPduId = PduId { shortroomid, count }.into();
-			self.services
-				.timeline
-				.get_pdu_from_id(&child_id)
-				.await
-				.ok()
-				.filter(|child| !child.is_redacted())
-				.filter(|child| child.sender() == parent.sender())
-				.filter(|child| child.kind() == parent.kind())
+		.ready_filter_map(|key| {
+			key_child(key).map(|edit_id| {
+				let ts = u64_from_u8(&key[PREFIX_LEN..CHILD_COUNT_OFFSET]);
+
+				(ts, edit_id)
+			})
 		})
+}
+
+/// Loads one stored edit, `None` unless it is valid.
+///
+/// One that fails to load is `None` too, so the search goes on to an earlier
+/// edit.
+#[implement(Service)]
+// Unspanned: span frames on this path overflow the debug-build worker stack.
+async fn valid_edit(&self, original: &Pdu, edit_id: PduId) -> Option<Pdu> {
+	self.services
+		.timeline
+		.get_pdu_from_id(&edit_id.into())
+		.await
+		.ok()
+		.filter(|edit| is_valid_edit(original, edit))
+}
+
+/// Whether `edit` may replace the content of an editable `original`.
+///
+/// The new content of an encrypted edit is in its ciphertext, where only
+/// clients can check it.
+pub(super) fn is_valid_edit(original: &Pdu, edit: &Pdu) -> bool {
+	!edit.is_redacted()
+		&& edit.state_key().is_none()
+		&& edit.room_id() == original.room_id()
+		&& edit.sender() == original.sender()
+		&& edit.kind() == original.kind()
+		&& (*edit.kind() == TimelineEventType::RoomEncrypted || has_new_content(edit))
+}
+
+fn has_new_content(edit: &Pdu) -> bool {
+	object_from_str(edit.content().get())
+		.and_then(|EditContent { new_content }| new_content)
+		.is_some_and(|new_content| new_content.get().starts_with('{'))
+}
+
+fn largest_id(newest: Option<(u64, Pdu)>, edit: Option<(u64, Pdu)>) -> Option<(u64, Pdu)> {
+	newest
+		.into_iter()
+		.chain(edit)
+		.max_by(|(_, a), (_, b)| a.event_id().cmp(b.event_id()))
 }
 
 /// The spec'd redacted form of a thread root whose sender the requester ignores.

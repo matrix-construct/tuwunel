@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 330 | 36 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 330 | 36 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 331 | 35 | 16 | 100 | 0 | 482 | 53 | 1 |
+| **All** | 331 | 35 | 16 | 100 | 0 | 482 | 53 | 1 |
 
 ## Endpoints
 
@@ -244,7 +244,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 100/100 | [Events: Sending events to a room](https://spec.matrix.org/v1.20/client-server-api/#sending-events-to-a-room) |  |
 | ✅&nbsp;◐&nbsp;⚙️ | 90/90 | [Events: Redactions](https://spec.matrix.org/v1.20/client-server-api/#redactions) | Works for clients and servers. A redacted state event's old content stays visible in the next one's `prev_content`. ⚙️ `rooms.redaction.save_unredacted_events` |
 | ✅&nbsp;◐ | 100/100 | [Events: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-1) |  |
-| ✅&nbsp;◐ | 90/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Relations of older events fetched from other servers are not recorded. Some invalid edits are not ignored. |
+| ✅&nbsp;● | 80/90 | [Events: Forming relationships between events](https://spec.matrix.org/v1.20/client-server-api/#forming-relationships-between-events) | Works. Relations of events fetched from another server's history are not recorded, so lookups and summaries miss them. |
 | ✅&nbsp;◐&nbsp;⚙️ | 80/90 | [Events: Aggregations of child events](https://spec.matrix.org/v1.20/client-server-api/#aggregations-of-child-events) | Works, but `m.reference` lists ignored users' and hidden events, and relations in history fetched from other servers are left out. ⚙️ `rooms.relations.bundle_edits`, `rooms.relations.bundle_references` |
 | ✅&nbsp;● | 90/90 | [Events: Relationships API](https://spec.matrix.org/v1.20/client-server-api/#relationships-api) | Works, filters and `recurse` included. Relations of older events fetched from other servers are missing. |
 | ✅&nbsp;◐ | 100/100 | [Rooms: Types](https://spec.matrix.org/v1.20/client-server-api/#types) | Any room type can be set through `creation_content` on `createRoom`, custom ones included. |
@@ -338,7 +338,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/90 | [Spaces](https://spec.matrix.org/v1.20/client-server-api/#spaces) | Spaces behave like any other room and can be listed in the directory. Invites by email or phone number do not work. |
 | ✅&nbsp;◐ | 100/100 | [Spaces: Managing rooms/spaces included in a space](https://spec.matrix.org/v1.20/client-server-api/#managing-roomsspaces-included-in-a-space) |  |
 | ✅&nbsp;● | 90/100 | [Spaces: Discovering rooms within spaces](https://spec.matrix.org/v1.20/client-server-api/#discovering-rooms-within-spaces) | Works, across servers too. Another server's answer that a room is inaccessible is not reused, so it is asked again. |
-| 🟨&nbsp;◐&nbsp;⚙️ | 60/60 | [Event replacements: Validity of replacement events](https://spec.matrix.org/v1.20/client-server-api/#validity-of-replacement-events) | Room, sender and type are checked. Edits of edits, of state events or without `m.new_content` are accepted. Summaries are off by default. ⚙️ `rooms.relations.bundle_edits` |
+| ✅&nbsp;◐ | 100/100 | [Event replacements: Validity of replacement events](https://spec.matrix.org/v1.20/client-server-api/#validity-of-replacement-events) |  |
 | 🟨&nbsp;◐&nbsp;⚙️ | 70/90 | [Event replacements: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-27) | The newest edit is bundled, but not in history fetched from other servers. Some invalid edits count, and equal timestamps go by arrival. ⚙️ `rooms.relations.bundle_edits` |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Redactions of edited events](https://spec.matrix.org/v1.20/client-server-api/#redactions-of-edited-events) |  |
 | ✅&nbsp;◐ | 100/100 | [Event replacements: Edits of events with mentions](https://spec.matrix.org/v1.20/client-server-api/#edits-of-events-with-mentions) |  |
