@@ -77,7 +77,7 @@ pub(super) async fn former_member(cast: &Cast<'_>) -> Result {
 	leaver.act(&room, "leave").await?;
 
 	let after = write(writer, &room, reference(3, &parent)).await?;
-	let left = leaver.room_sync("leave", &room).await?;
+	let left = leaver.left_sync(&room).await?;
 
 	expect_references(&found("left sync", &left, &parent)?, OWN, &[&before]);
 

@@ -8,9 +8,10 @@ use tuwunel_core::{Result, ruma::OwnedEventId};
 
 use super::{
 	LIMIT,
-	cast::{Cast, Written, reply, write},
+	cast::{Cast, Written, reply, text, write},
 	chunk::{OWN, expect_references},
 	reference, referenced,
+	served::{found, limited},
 };
 
 /// Every reference is listed, by timestamp, up to the search limit; one more
@@ -52,13 +53,16 @@ pub(super) async fn complete(cast: &Cast<'_>) -> Result {
 		.await
 }
 
-/// Every endpoint that serves an event serves its references with it.
+/// Every endpoint that serves an event serves its references with it, but for a
+/// sync section that holds them as events of their own.
 ///
 /// The parent roots a thread, which puts it on the thread list as well.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn everywhere(cast: &Cast<'_>) -> Result {
-	let (room, parent) = referenced(cast, "ubiquitous").await?;
+	let room = cast.room().await?;
 	let (writer, reader) = (&cast.writer, &cast.reader.1);
+	let since = reader.position().await?;
+	let parent = write(writer, &room, text(1, "ubiquitous")).await?;
 
 	write(writer, &room, reply(2, "threaded", &parent)).await?;
 
@@ -69,6 +73,14 @@ pub(super) async fn everywhere(cast: &Cast<'_>) -> Result {
 		.await?
 	{
 		expect_references(&served, OWN, &[&referring]);
+	}
+
+	for (path, timeline) in reader.synced(&room, 50, Some(&since)).await? {
+		let events = &timeline["events"];
+
+		assert!(!limited(&timeline), "{path}: nothing was left out: {timeline}");
+		found(path, events, &referring)?;
+		expect_references(&found(path, events, &parent)?, OWN, &[]);
 	}
 
 	Ok(())

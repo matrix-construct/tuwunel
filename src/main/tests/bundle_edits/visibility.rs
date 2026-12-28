@@ -47,7 +47,7 @@ pub(super) async fn former_member(cast: &Cast<'_>) -> Result {
 	let latest_edit = leaver.single(&room, &latest_edit).await?;
 	let context = leaver.around(&room, &root).await?;
 	let messages = leaver.messages(&room).await?;
-	let left = leaver.room_sync("leave", &room).await?;
+	let left = leaver.left_sync(&room).await?;
 
 	let views = [
 		("/event", leaver.single(&room, &root).await?),

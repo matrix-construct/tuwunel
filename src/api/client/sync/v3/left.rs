@@ -37,7 +37,10 @@ use tuwunel_matrix::{
 	event::{Matches, trim_event_fields},
 	pdu::{PduCount, PduEvent, Requester},
 };
-use tuwunel_service::{Services, rooms::short::ShortStateHash};
+use tuwunel_service::{
+	Services,
+	rooms::{pdu_metadata::Section, short::ShortStateHash},
+};
 
 use super::{
 	super::{
@@ -122,6 +125,7 @@ struct TimelineParams<'a> {
 	filter: &'a FilterDefinition,
 	limit: usize,
 	encrypted: bool,
+	section: Section,
 }
 
 pub(super) fn collect_rooms(
@@ -361,6 +365,7 @@ async fn load_left_room(
 			.await
 			.unwrap_or_default();
 
+	let limited = limited || timeline_limit == 0;
 	let reads_state = !matches!(reach, Reach::OwnMembership);
 	let earlier = extract_variant!(reach, Reach::Earlier);
 	let first = timeline_pdus.first().map(at!(0));
@@ -498,6 +503,7 @@ async fn load_left_room(
 		filter,
 		limit: timeline_limit,
 		encrypted,
+		section: Section::reported(limited),
 	})
 	.map(|pdu| trim_event_fields(pdu.into_format(), event_fields))
 	.collect();
@@ -516,7 +522,7 @@ async fn load_left_room(
 		state,
 		timeline: Timeline {
 			prev_batch,
-			limited: limited || timeline_limit == 0,
+			limited,
 			events: timeline_events,
 		},
 	}))
@@ -849,7 +855,13 @@ fn visible_state(sender_user: &UserId, sees_room_state: bool) -> impl Fn(&PduEve
 fn timeline_events<'a, Pdus>(
 	services: &'a Services,
 	timeline_pdus: Pdus,
-	TimelineParams { requester, filter, limit, encrypted }: TimelineParams<'a>,
+	TimelineParams {
+		requester,
+		filter,
+		limit,
+		encrypted,
+		section,
+	}: TimelineParams<'a>,
 ) -> impl Stream<Item = PduEvent> + Send + 'a
 where
 	Pdus: IntoIterator<Item = (PduCount, PduEvent)>,
@@ -868,7 +880,7 @@ where
 		.wide_then(move |pdu| {
 			services
 				.pdu_metadata
-				.bundle_aggregations(requester, pdu)
+				.bundle_section(requester, pdu, section)
 		})
 }
 

@@ -55,7 +55,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{
 	Services,
-	rooms::short::ShortStateHash,
+	rooms::{pdu_metadata::Section, short::ShortStateHash},
 	sync::{RequiredState, Room, RoomConfig, UnreadState},
 };
 
@@ -72,7 +72,7 @@ use super::{
 	Connection, ListIds, SyncInfo, WindowRoom, departed, joined_since, stripped_content,
 	stripped_state,
 };
-use crate::{ignored_filter, utils::bundled, with_membership};
+use crate::{ignored_filter, utils::bundled_in, with_membership};
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -292,6 +292,7 @@ pub(super) async fn handle_room(
 	// TODO: figure out a timestamp we can use for remote invites
 	let stripped_state = stripped_state(services, sender_user, room_id, membership.as_ref());
 
+	let section = Section::reported(limited);
 	let timeline = window
 		.pdus
 		.iter()
@@ -300,7 +301,7 @@ pub(super) async fn handle_room(
 		.wide_then(|(position, pdu)| {
 			with_membership(services, pdu, sender_user, encrypted).map(move |pdu| (position, pdu))
 		})
-		.wide_then(|item| bundled(services, requester, item))
+		.wide_then(|item| bundled_in(services, requester, section, item))
 		.map(|(position, pdu)| (position, Event::into_format(pdu)))
 		.collect::<Vec<_>>();
 

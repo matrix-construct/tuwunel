@@ -34,6 +34,20 @@ type Seek = ArrayVec<u8, KEY_LEN>;
 /// The newest edit of an event and the IDs of its references.
 type Children = (Option<Pdu>, Vec<OwnedEventId>);
 
+/// How much of a room's timeline a sync response holds.
+///
+/// Its variants follow the `limited` flag the response reports to the client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Section {
+	/// Every event since the client's position, an event's later edits and
+	/// references among them.
+	Complete,
+
+	/// The timeline is reported as limited: events before it were left out, or the
+	/// client has just joined the room.
+	Limited,
+}
+
 #[derive(Deserialize)]
 struct EditContent<'a> {
 	#[serde(rename = "m.new_content", borrow)]
@@ -57,8 +71,28 @@ struct EditContent<'a> {
 /// keeps the common no-bundle case to a substring scan; the edit and reference
 /// folds are skipped unless enabled.
 #[implement(Service)]
+pub fn bundle_aggregations(
+	&self,
+	requester: Requester<'_>,
+	pdu: Pdu,
+) -> impl Future<Output = Pdu> + Send {
+	self.bundle_section(requester, pdu, Section::Limited)
+}
+
+/// [`Service::bundle_aggregations`] for an event in a sync's timeline.
+///
+/// A complete section leaves out the edit and reference folds, on the event and
+/// on its bundled thread `latest_event`. The client has those children as
+/// events of the same section, and `/sync` bundles for a limited section alone
+/// (MSC2675, MSC4186). The thread summary is folded in either way.
+#[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) -> Pdu {
+pub async fn bundle_section(
+	&self,
+	requester: Requester<'_>,
+	mut pdu: Pdu,
+	section: Section,
+) -> Pdu {
 	// MSC4025: an erased sender's event serves as the pruned clone, and a
 	// pruned event carries no aggregations.
 	if let Some(pruned) = self
@@ -70,9 +104,14 @@ pub async fn bundle_aggregations(&self, requester: Requester<'_>, mut pdu: Pdu) 
 		return pruned;
 	}
 
-	self.bundle_thread_for(requester, &mut pdu).await;
+	self.bundle_thread_for(requester, &mut pdu, section)
+		.await;
 
-	let children = self.children(requester, &pdu).await;
+	let children = section
+		.eq(&Section::Limited)
+		.then_async(|| self.children(requester, &pdu))
+		.await
+		.unwrap_or_default();
 
 	apply_children(&mut pdu, children);
 
@@ -95,9 +134,24 @@ pub async fn unbundled(&self, requester: Requester<'_>, pdu: Pdu) -> Result<Pdu>
 		.map(|pruned| pruned.unwrap_or_else(|| pdu.served_unfolded_to(Some(requester))))
 }
 
+impl Section {
+	/// The section whose `limited` flag a sync response reports as given.
+	///
+	/// Pass the flag as reported: a room just joined is limited even when all of
+	/// its events fit.
+	#[inline]
+	#[must_use]
+	pub const fn reported(limited: bool) -> Self {
+		match limited {
+			| true => Self::Limited,
+			| false => Self::Complete,
+		}
+	}
+}
+
 #[implement(Service)]
 #[tracing::instrument(skip_all, level = "trace")]
-async fn bundle_thread_for(&self, requester: Requester<'_>, pdu: &mut Pdu) {
+async fn bundle_thread_for(&self, requester: Requester<'_>, pdu: &mut Pdu, section: Section) {
 	if pdu
 		.has_thread_bundle()
 		.log_err()
@@ -150,6 +204,10 @@ async fn bundle_thread_for(&self, requester: Requester<'_>, pdu: &mut Pdu) {
 
 	self.erase_thread_latest(requester.user_id, pdu)
 		.await;
+
+	if section == Section::Complete {
+		return;
+	}
 
 	let relations = self.services.server.config.rooms.relations;
 

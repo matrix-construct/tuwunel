@@ -43,7 +43,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{
 	Services,
-	rooms::{read_receipt::PrivateReadEvents, short::ShortStateHash},
+	rooms::{pdu_metadata::Section, read_receipt::PrivateReadEvents, short::ShortStateHash},
 };
 
 use self::notifications::{
@@ -90,7 +90,6 @@ struct BuildJoinedRoom {
 	unread_notifications: UnreadNotificationsCount,
 	state_after: StateAfter,
 	limited: bool,
-	joined_since_last_sync: bool,
 	prev_batch: Option<PduCount>,
 }
 
@@ -129,6 +128,17 @@ struct LoadAggregates<'a> {
 	next_batch: u64,
 	last_privateread_update: u64,
 	send_notification_counts: bool,
+	section: Section,
+	filter: &'a FilterDefinition,
+}
+
+struct TimelineParams<'a> {
+	services: &'a Services,
+	requester: Requester<'a>,
+	timeline_pdus: Vec<(PduCount, PduEvent)>,
+	joined_sender_member: Option<PduEvent>,
+	encrypted: bool,
+	section: Section,
 	filter: &'a FilterDefinition,
 }
 
@@ -150,7 +160,6 @@ struct FinalizeJoinFlags {
 	full_state: bool,
 	state_after: StateAfter,
 	limited: bool,
-	joined_since_last_sync: bool,
 	initial: bool,
 	now: u64,
 }
@@ -253,6 +262,7 @@ pub(super) async fn load_room(
 		.await?;
 
 	let quiet_round = window.pdus.is_empty();
+	let limited = window.limited || joined_since_last_sync;
 
 	let joined_sender_member = take_sender_membership_for_join(
 		&mut state_events,
@@ -300,6 +310,7 @@ pub(super) async fn load_room(
 		next_batch,
 		last_privateread_update,
 		send_notification_counts,
+		section: Section::reported(limited),
 		filter,
 	})
 	.await;
@@ -315,8 +326,7 @@ pub(super) async fn load_room(
 		encrypted,
 		full_state,
 		state_after,
-		limited: window.limited,
-		joined_since_last_sync,
+		limited,
 		initial,
 		now,
 	};
@@ -538,6 +548,7 @@ async fn await_join_aggregates(
 		next_batch,
 		last_privateread_update,
 		send_notification_counts,
+		section,
 		filter,
 	}: LoadAggregates<'_>,
 ) -> JoinAggregates {
@@ -565,14 +576,15 @@ async fn await_join_aggregates(
 		next_batch,
 	);
 
-	let room_events = collect_room_events(
+	let room_events = collect_room_events(TimelineParams {
 		services,
 		requester,
 		timeline_pdus,
 		joined_sender_member,
 		encrypted,
+		section,
 		filter,
-	);
+	});
 
 	let account_data_events = collect_room_account_data(
 		services,
@@ -651,7 +663,6 @@ where
 		encrypted,
 		state_after,
 		limited,
-		joined_since_last_sync,
 		initial,
 		now,
 		..
@@ -703,7 +714,6 @@ where
 		unread_notifications,
 		state_after,
 		limited,
-		joined_since_last_sync,
 		prev_batch,
 	};
 
@@ -795,7 +805,6 @@ fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> 
 		unread_notifications,
 		state_after,
 		limited,
-		joined_since_last_sync,
 		prev_batch,
 	} = args;
 
@@ -825,7 +834,7 @@ fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> 
 			heroes,
 		},
 		timeline: Timeline {
-			limited: limited || joined_since_last_sync,
+			limited,
 			prev_batch: prev_batch.as_ref().map(ToString::to_string),
 			events: room_events
 				.into_iter()
@@ -839,14 +848,17 @@ fn build_joined_room(args: BuildJoinedRoom, event_fields: Option<&[String]>) -> 
 	}
 }
 
-fn collect_room_events<'a>(
-	services: &'a Services,
-	requester: Requester<'a>,
-	timeline_pdus: Vec<(PduCount, PduEvent)>,
-	joined_sender_member: Option<PduEvent>,
-	encrypted: bool,
-	filter: &'a FilterDefinition,
-) -> impl Future<Output = Vec<PduEvent>> + Send + 'a {
+fn collect_room_events(
+	TimelineParams {
+		services,
+		requester,
+		timeline_pdus,
+		joined_sender_member,
+		encrypted,
+		section,
+		filter,
+	}: TimelineParams<'_>,
+) -> impl Future<Output = Vec<PduEvent>> + Send + '_ {
 	let sender_user = requester.user_id;
 	let include_in_timeline = |event: &PduEvent| filter.room.timeline.matches(event);
 	timeline_pdus
@@ -860,7 +872,7 @@ fn collect_room_events<'a>(
 		.wide_then(move |pdu| {
 			services
 				.pdu_metadata
-				.bundle_aggregations(requester, pdu)
+				.bundle_section(requester, pdu, section)
 		})
 		.collect::<Vec<_>>()
 }

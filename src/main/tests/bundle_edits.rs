@@ -9,6 +9,7 @@ use self::{
 	cast::{Cast, Written, message, reply, text, write},
 	fixture::boot,
 	order::{redactions, ties},
+	sections::{complete, just_joined, left_complete},
 	thread_edit::latest_reply,
 	validity::{encrypted, invalid_edits, originals},
 	visibility::{erased_sender, former_member, ignored_sender, sticky_original},
@@ -51,6 +52,9 @@ mod put;
 
 #[path = "client/redact.rs"]
 mod redact;
+
+#[path = "bundle_edits/sections.rs"]
+mod sections;
 
 #[path = "bundling/served.rs"]
 mod served;
@@ -121,6 +125,9 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	ties(&cast).await?;
 	redactions(&cast).await?;
 	latest_reply(&cast).await?;
+	complete(&cast).await?;
+	just_joined(&cast).await?;
+	left_complete(&cast).await?;
 	former_member(&cast).await?;
 	sticky_original(&cast).await?;
 	ignored_sender(&cast).await?;

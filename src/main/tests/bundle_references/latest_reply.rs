@@ -11,20 +11,21 @@ use super::{
 	chunk::{LATEST, OWN, expect_references},
 	client::accepted,
 	reference,
-	served::found,
+	served::{found, limited},
 };
 
 const LATEST_EDIT: &str =
 	"/unsigned/m.relations/m.thread/latest_event/unsigned/m.relations/m.replace";
 
 /// The latest reply carries its own references wherever the root is served, and
-/// on the reply itself.
+/// on the reply itself, but for a sync section that is not limited.
 ///
 /// The reply also has an edit, which stays out while its setting is off.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn latest_reply(cast: &Cast<'_>) -> Result {
 	let room = cast.room().await?;
 	let (writer, reader, leaver) = (&cast.writer, &cast.reader.1, &cast.leaver.1);
+	let since = reader.position().await?;
 	let root = write(writer, &room, text(1, "rooted")).await?;
 	let latest = write(writer, &room, reply(2, "latest", &root)).await?;
 	let shown = write(writer, &room, reference(3, &latest)).await?;
@@ -48,6 +49,13 @@ pub(super) async fn latest_reply(cast: &Cast<'_>) -> Result {
 		}
 	}
 
+	for (path, timeline) in reader.synced(&room, 50, Some(&since)).await? {
+		let served = found(path, &timeline["events"], &root)?;
+
+		assert!(!limited(&timeline), "{path}: nothing was left out: {timeline}");
+		expect_references(&served, LATEST, &[]);
+	}
+
 	let path = format!("rooms/{room}/relations/{root}/m.thread");
 	let relations = reader
 		.get_url(&reader.client_url("v1/", &path))
@@ -60,7 +68,7 @@ pub(super) async fn latest_reply(cast: &Cast<'_>) -> Result {
 	leaver.act(&room, "leave").await?;
 
 	let later = write(writer, &room, reference(6, &latest)).await?;
-	let left = leaver.room_sync("leave", &room).await?;
+	let left = leaver.left_sync(&room).await?;
 	let views = [
 		("/event", leaver.single(&room, &root).await?),
 		found("left sync", &left, &root)?,

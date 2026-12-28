@@ -18,7 +18,11 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{Event, PduCount, Requester, event::Sticky, pdu::SENDER_DEVICE};
-use tuwunel_service::{Services, appservice::RegistrationInfo, rooms::timeline::PdusIterItem};
+use tuwunel_service::{
+	Services,
+	appservice::RegistrationInfo,
+	rooms::{pdu_metadata::Section, timeline::PdusIterItem},
+};
 
 use crate::{Ruma, message::is_ignored_pdu, router::uiaa_stages};
 
@@ -374,11 +378,24 @@ pub(crate) fn context_tokens(
 pub(crate) fn bundled<'a>(
 	services: &'a Services,
 	requester: Requester<'a>,
+	item: PdusIterItem,
+) -> impl Future<Output = PdusIterItem> + Send + 'a {
+	bundled_in(services, requester, Section::Limited, item)
+}
+
+/// [`bundled`] for an event in one section of a sync, keeping its count.
+///
+/// Edits and references are folded in for a limited section alone, and thread
+/// summaries for any.
+pub(crate) fn bundled_in<'a>(
+	services: &'a Services,
+	requester: Requester<'a>,
+	section: Section,
 	(count, pdu): PdusIterItem,
 ) -> impl Future<Output = PdusIterItem> + Send + 'a {
 	services
 		.pdu_metadata
-		.bundle_aggregations(requester, pdu)
+		.bundle_section(requester, pdu, section)
 		.map(move |pdu| (count, pdu))
 }
 

@@ -690,6 +690,9 @@ pub struct Relations {
 	/// index seek. An event with edits also costs a read of the edit, of the
 	/// requester's ignore list, and of the state the edit is visible in.
 	///
+	/// A sync timeline that is not `limited` folds none in and costs no seek,
+	/// since later edits arrive as events of their own.
+	///
 	/// reloadable: yes
 	/// default: false
 	/// legacy: bundle_edit_relations
@@ -722,6 +725,9 @@ pub struct Relations {
 	/// themselves. Each served event costs one typed index seek. An event with
 	/// references also costs a read of the requester's ignore list and, for
 	/// each reference, a read of the event and of the state it is visible in.
+	///
+	/// A sync timeline that is not `limited` gets no list and costs no seek,
+	/// since later references arrive as events of their own.
 	///
 	/// reloadable: yes
 	/// default: false
