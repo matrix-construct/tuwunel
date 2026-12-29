@@ -1,11 +1,12 @@
 use futures::future::ready;
 use ruma::{device_id, user_id};
 use tracing::Level;
-use tuwunel_core::{config::Figment, debug::logging};
+use tuwunel_core::{config::Figment, debug::logging, utils::time::now_secs};
 
 use super::*;
 use crate::{
-	test_utils::{Logs, fixture, released_after},
+	Services,
+	test_utils::{Fixture, Logs, fixture, released_after},
 	users::Service,
 };
 
@@ -108,6 +109,130 @@ async fn refresh_behind_another_keeps_its_successor() -> Result {
 	let kept = released_after((), ahead, behind).await?;
 
 	assert_eq!(kept, successor);
+
+	Ok(())
+}
+
+/// A refresh token stored as issued is exchanged, honored on a retry, and
+/// revoked.
+///
+/// An early version of the importer stored them so, without our own prefix.
+#[tokio::test]
+async fn a_refresh_token_stored_as_issued_is_recognized() -> Result {
+	let Some(fixture) = fixture_with_grace(3600).await? else {
+		return Ok(());
+	};
+
+	let users = &fixture.services.users;
+	let user = user_id!("@member:localhost");
+	let device = device_id!("DEVICE");
+	let issued = "syr_issued";
+
+	open_imported_session(&fixture.services, user, device, issued).await?;
+
+	let refreshed = async || {
+		let (access, _) = users.generate_access_token(false);
+		let seen = users.classify_refresh_token(issued).await;
+
+		users
+			.rotate_refresh_token(&seen, issued, (&access, None), ready(Ok(())))
+			.await
+	};
+
+	let successor = refreshed().await?;
+
+	assert_eq!(refreshed().await?, successor, "a retry keeps the successor");
+
+	users.revoke_session(issued).await?;
+
+	assert!(!users.device_exists(user, device).await, "revoking it ends the session");
+
+	for token in [issued, &successor] {
+		let seen = users.classify_refresh_token(token).await;
+
+		assert!(matches!(seen, RefreshToken::Unknown), "{token} outlived its session");
+	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_imported_spent_token_stays_in_grace() -> Result {
+	spent_in_the_future(15, true).await
+}
+
+#[tokio::test]
+async fn an_imported_spent_token_has_no_grace_when_disabled() -> Result {
+	spent_in_the_future(0, false).await
+}
+
+/// Classifies a spent token an importer stamped with a time still to come.
+///
+/// Synapse accepts such a token until its successor is used, however long that
+/// takes, so the importer picks a time the grace window never passes.
+async fn spent_in_the_future(reuse_grace: u64, in_grace: bool) -> Result {
+	let Some(fixture) = fixture_with_grace(reuse_grace).await? else {
+		return Ok(());
+	};
+
+	let db = &fixture.services.db;
+	let user = user_id!("@member:localhost");
+	let device = device_id!("DEVICE");
+	let (spent, successor) = ("refresh_syr_spent", "refresh_syr_successor");
+	let in_a_month = now_secs().saturating_add(60 * 60 * 24 * 30);
+
+	open_imported_session(&fixture.services, user, device, successor).await?;
+	db["userdeviceid_spentrefresh"].put_raw((user, device), spent);
+
+	for spent_at in [in_a_month, u64::MAX] {
+		db["spentrefresh_userdeviceid"].raw_put(spent, (user, device, successor, spent_at));
+
+		let seen = fixture
+			.services
+			.users
+			.classify_refresh_token("syr_spent")
+			.await;
+
+		assert!(
+			matches!(&seen, RefreshToken::Replayed { current, grace, .. }
+				if current == successor && *grace == in_grace),
+			"spent at {spent_at} with a grace of {reuse_grace} s"
+		);
+	}
+
+	Ok(())
+}
+
+async fn fixture_with_grace(reuse_grace: u64) -> Result<Option<Fixture>> {
+	fixture(Figment::new().join(("authentication.refresh_token.reuse_grace", reuse_grace))).await
+}
+
+/// Opens a session whose current refresh token is stored under the given key.
+///
+/// Its two rows are written directly, since the service stores no refresh token
+/// but its own.
+async fn open_imported_session(
+	services: &Services,
+	user: &UserId,
+	device: &DeviceId,
+	key: &str,
+) -> Result {
+	let (access, expires_in) = services.users.generate_access_token(true);
+	let new_device = NewDevice {
+		device_id: Some(device),
+		access_token: Some(&access),
+		expires_in,
+		..Default::default()
+	};
+
+	services.users.create(user, None, None).await?;
+	services
+		.users
+		.create_device(user, new_device)
+		.await?;
+
+	services.db["token_userdeviceid"].raw_put(key, (user, device, None::<u64>));
+	services.db["userdeviceid_refresh"].put_raw((user, device), key);
 
 	Ok(())
 }
