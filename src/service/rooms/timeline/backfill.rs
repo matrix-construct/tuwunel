@@ -905,6 +905,9 @@ async fn backfill_event(
 		.transpose()?
 		.flatten();
 
+	// Either may empty a state event the cached space summary was built from.
+	let applies = held.is_some() || redaction.is_some();
+
 	// Locked before the count is taken, as an append does.
 	let counters = self
 		.services
@@ -943,7 +946,6 @@ async fn backfill_event(
 		.obligations
 		.staging(Some(next_count));
 
-	let applies = redaction.is_some();
 	let (txn, staging, redacted) = match redaction {
 		| None => (txn, staging, Ok(None)),
 		| Some(redaction) => {

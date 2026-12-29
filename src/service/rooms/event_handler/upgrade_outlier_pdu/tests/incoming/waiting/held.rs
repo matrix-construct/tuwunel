@@ -3,14 +3,21 @@
 //! A held redaction alone keeps its content: it still has to match its hash when
 //! the event it names arrives.
 
-use ruma::{RoomVersionId, events::room::member::MembershipState, room_id, signatures::Verified};
+use std::{iter::once, sync::Arc};
+
+use ruma::{
+	RoomId, RoomVersionId,
+	events::{StateEventType, room::member::MembershipState},
+	room_id,
+	signatures::Verified,
+};
 use serde_json::{from_value, json};
-use tuwunel_core::{Result, config::Figment, utils::time::now_millis};
+use tuwunel_core::{Err, Result, config::Figment, utils::time::now_millis};
 use tuwunel_matrix::PduEvent;
 
 use super::{
 	super::{
-		backfill, bob, carol, member, message,
+		SignedEvent, backfill, bob, carol, member, message, opened,
 		pending::{erin, redacted_by, signed_opening},
 		redaction, remote,
 		replaced::hold,
@@ -20,9 +27,14 @@ use super::{
 	weighed::policy,
 };
 use crate::{
-	rooms::timeline::Backfilled,
+	Services,
+	rooms::{
+		spaces::{Accessibility, Identifier},
+		timeline::Backfilled,
+	},
 	test_utils::{
-		fixture, receive, remote_key, remote_signed, set_membership, timeline_room, with_field,
+		alice, compress_state, fixture, receive, remote_create, remote_key, remote_signed,
+		save_room_state, set_membership, signed, timeline_room, with_field,
 	},
 };
 
@@ -279,6 +291,107 @@ async fn a_backfilled_redaction_reaches_a_held_message() -> Result {
 	}
 
 	Ok(())
+}
+
+/// A backfilled redaction removes a held child from its space's cached listing.
+///
+/// A join over federation leaves the room's state held: current, and outside the
+/// timeline.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_backfilled_redaction_unlists_a_held_child() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!space:remote.example");
+	let child = room_id!("!child:remote.example");
+	let (sign, _) = signed_opening(services, room)?;
+	let space = json!({ "room_version": "11", "type": "m.space" });
+	let create = sign(with_field(remote_create(room, bob()), "content", space))?;
+	let [creator_join, public] = opened(&sign, room, &create.0)?;
+	let creator_auth = [&create.0, &creator_join.0];
+	let joined = member(room, alice(), &public.0, &[&create.0, &public.0], (4, 4));
+	let joined = signed(services, &RoomVersionId::V11, joined)?;
+	let link = sign(json!({
+		"type": "m.space.child",
+		"state_key": child,
+		"content": { "via": ["remote.example"] },
+		"room_id": room,
+		"sender": bob(),
+		"origin_server_ts": 5,
+		"depth": 4,
+		"prev_events": [public.0],
+		"auth_events": creator_auth,
+	}))?;
+
+	let late = sign(redaction(room, bob(), &link.0, &public.0, &creator_auth, (4, 6)))?;
+	let listed = async || {
+		let listing = services
+			.spaces
+			.get_summary_and_children(room, &Identifier::UserId(alice()), &[])
+			.await?;
+
+		let Accessibility::Accessible(listing) = listing else {
+			return Err!("the public space is not shown");
+		};
+
+		Ok(listing.children_state.len())
+	};
+
+	services
+		.users
+		.create(alice(), Some("password"), None)
+		.await?;
+
+	timeline_room(services, room, [create, creator_join, public, joined]).await?;
+	hold_child(services, room, child, &link).await?;
+
+	assert_eq!(listed().await?, 1, "the child is listed, and the listing cached");
+	assert_eq!(backfill(services, room, late).await?, Backfilled::Prepended);
+	assert_eq!(listed().await?, 0, "the redaction takes the child out");
+
+	Ok(())
+}
+
+/// Holds a space's child event and adds it to the room's current state.
+///
+/// A redaction of an event with a timeline position takes another path, so the
+/// event must not get one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn hold_child(
+	services: &Services,
+	room: &RoomId,
+	child: &RoomId,
+	link: &SignedEvent,
+) -> Result {
+	hold(services, room, link).await?;
+
+	let kind = StateEventType::SpaceChild;
+	let entry = compress_state(services, &kind, child.as_str(), &link.0).await;
+	let current = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	let snapshots = services
+		.state_compressor
+		.load_shortstatehash_info(current)
+		.await?;
+
+	let state = snapshots
+		.last()
+		.expect("the room has a state")
+		.full_state
+		.iter()
+		.copied()
+		.chain(once(entry))
+		.collect();
+
+	save_room_state(services, room, Arc::new(state))
+		.await
+		.map(drop)
 }
 
 /// A redaction that waited applies when its message arrives, though a later
