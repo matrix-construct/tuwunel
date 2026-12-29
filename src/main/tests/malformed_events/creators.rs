@@ -1,6 +1,6 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, ruma::ID_MAX_BYTES};
 use tuwunel_service::Services;
 
 use super::{ALICE, refused::refused, signed_in};
@@ -8,7 +8,8 @@ use super::{ALICE, refused::refused, signed_in};
 /// A room of version 11 ignores an `additional_creators` that is no list of
 /// user IDs.
 ///
-/// Version 12 grants power by the list, so its authorization rules refuse one.
+/// Version 12 grants power by the list, so its authorization rules refuse a
+/// malformed one, and a user ID longer than 255 bytes.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn creators(services: &Services, base: &str) -> Result {
 	let (_, alice) = signed_in(services, base, ALICE).await?;
@@ -56,6 +57,21 @@ pub(super) async fn creators(services: &Services, base: &str) -> Result {
 		.await?;
 
 	refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+
+	let oversized = format!("@{}:localhost", "x".repeat(ID_MAX_BYTES));
+	let invited = json!({
+		"room_version": "12",
+		"preset": "trusted_private_chat",
+		"invite": [oversized],
+	});
+
+	for body in [room("12", json!([oversized])), invited] {
+		let response = alice
+			.post_url(&alice.url("createRoom"), &body)
+			.await?;
+
+		refused(response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM").await?;
+	}
 
 	for version in ["11", "12"] {
 		let named = json!({

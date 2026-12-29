@@ -16,7 +16,7 @@ use ruma::{
 	room_version_rules::{AuthorizationRules, RoomVersionRules},
 	uint, user_id,
 };
-use serde_json::{json, value::to_raw_value as to_raw_json_value};
+use serde_json::{Value as JsonValue, json, value::to_raw_value as to_raw_json_value};
 
 mod room_power_levels;
 
@@ -358,21 +358,12 @@ fn valid_room_create() {
 #[test]
 fn additional_creators_count_from_version_12() {
 	for creators in [json!("@bob:foo"), json!([5]), json!(["bob"]), json!(null)] {
-		let content = json!({ "room_version": "11", "additional_creators": creators });
-		let event = to_init_pdu_event(
-			"CREATE",
-			alice(),
-			TimelineEventType::RoomCreate,
-			Some(""),
-			to_raw_json_value(&content).unwrap(),
-		);
+		let event = create_event_naming("11", &creators);
 
 		assert_eq!(from_create_event(&event).unwrap(), RoomVersionId::V11, "{creators}");
 		check_room_create(&RoomCreateEvent::new(event), &AuthorizationRules::V11).unwrap();
 
-		let content = json!({ "room_version": "12", "additional_creators": creators });
-		let event =
-			room_create_hydra_pdu_event("CREATE", alice(), to_raw_json_value(&content).unwrap());
+		let event = create_event_naming("12", &creators);
 
 		assert_eq!(from_create_event(&event).unwrap(), RoomVersionId::V12, "{creators}");
 
@@ -381,6 +372,42 @@ fn additional_creators_count_from_version_12() {
 
 		assert_eq!(error.kind(), InvalidParam, "{creators}: {error}");
 	}
+}
+
+/// A create event of version 11 or 12 with this `additional_creators`.
+fn create_event_naming(version: &str, creators: &JsonValue) -> PduEvent {
+	let content = json!({ "room_version": version, "additional_creators": creators });
+	let content = to_raw_json_value(&content).unwrap();
+
+	match version {
+		| "12" => room_create_hydra_pdu_event("CREATE", alice(), content),
+		| _ =>
+			to_init_pdu_event("CREATE", alice(), TimelineEventType::RoomCreate, Some(""), content),
+	}
+}
+
+/// Room version 12 refuses additional creator IDs longer than 255 bytes.
+///
+/// Earlier versions ignore the field.
+#[test]
+fn additional_creators_are_at_most_255_bytes() {
+	let check = |version: &str, rules: &AuthorizationRules, length: usize| {
+		let affixes = "@é:foo".len();
+		let creator = format!("@é{}:foo", "x".repeat(length - affixes));
+
+		assert_eq!(creator.len(), length);
+
+		let event = create_event_naming(version, &json!(["@bob:foo", creator]));
+
+		check_room_create(&RoomCreateEvent::new(event), rules)
+	};
+
+	check("12", &AuthorizationRules::V12, 255).unwrap();
+	check("11", &AuthorizationRules::V11, 256).unwrap();
+
+	let refused = check("12", &AuthorizationRules::V12, 256).unwrap_err();
+
+	assert_eq!(refused.kind(), InvalidParam);
 }
 
 #[test]
