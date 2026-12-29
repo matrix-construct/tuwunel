@@ -470,7 +470,7 @@ where
 	// A new snapshot's or the replay's counts after every lock, so their permits
 	// never wait on one, and before the event's count, so they sort first.
 	let (txn, installed) = self
-		.stage_install(txn, install, member_recounts, shortroomid, pdu.event_id())
+		.stage_install(txn, install, member_recounts, shortroomid, pdu)
 		.await;
 
 	let Installed {

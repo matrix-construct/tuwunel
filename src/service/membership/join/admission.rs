@@ -159,7 +159,7 @@ pub(super) async fn ingest_send_join_events(
 	let known_create = self
 		.services
 		.event_handler
-		.known_create_id(room_id)
+		.known_create_id(room_id, room_version_rules)
 		.await?;
 
 	let room = Room {

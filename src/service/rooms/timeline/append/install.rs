@@ -8,6 +8,7 @@
 use ruma::{EventId, RoomId, UserId};
 use tuwunel_core::{boxed, implement, utils::OptionExt};
 use tuwunel_database::{Database, Txn};
+use tuwunel_matrix::{Event, PduEvent};
 
 use super::{IncomingState, Install, JoinState, PreparedMember};
 use crate::{
@@ -143,6 +144,8 @@ async fn read_join_copies<'a>(
 /// federated event also has its soft-fail markers deleted. The replay rebuilds
 /// the room's counts unless `member_recounts`, when the event's own member
 /// transition, staged later in the write, rebuilds them over the replay's rows.
+/// A remote join also removes the room's stored version, since the state it
+/// replaces can hold another create event.
 #[implement(super::super::Service)]
 // size firewall
 #[boxed(debug)]
@@ -152,7 +155,7 @@ pub(super) async fn stage_install<'a>(
 	install: Install<'a>,
 	member_recounts: bool,
 	shortroomid: ShortRoomId,
-	event_id: &'a EventId,
+	pdu: &'a PduEvent,
 ) -> (Txn, Installed<'a>) {
 	match install {
 		| Install::Written(shortstatehash) => (txn, Installed {
@@ -161,13 +164,18 @@ pub(super) async fn stage_install<'a>(
 			replay: None,
 		}),
 		| Install::Incoming(state) =>
-			self.stage_incoming(txn, state, member_recounts, shortroomid, event_id)
+			self.stage_incoming(txn, state, member_recounts, shortroomid, pdu.event_id())
 				.await,
 		| Install::Join(join) => {
 			// Push's view is spent; the staging's await carries only its inputs.
 			let JoinState { local, replay, joins, .. } = *join;
 
 			drop(joins);
+
+			let txn = self
+				.services
+				.state
+				.stage_version_removal(txn, pdu.room_id());
 
 			self.stage_join(txn, local, replay, member_recounts)
 				.await

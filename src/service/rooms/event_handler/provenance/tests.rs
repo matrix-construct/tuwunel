@@ -110,9 +110,10 @@ fn a_local_join_is_self_sent() -> Result {
 
 /// The known create comes from the room's current state.
 ///
-/// Before the room has state there is none. A state without a create event, an
+/// Before the room has state there is none, and a state without a create event
+/// gives none. A create event that storage lost is still known by its ID. An
 /// unreadable reverse mapping of the create's short ID, or an unreadable state
-/// pointer fails the read.
+/// pointer, fails the read.
 #[tokio::test]
 async fn the_known_create_is_read_from_current_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -120,10 +121,10 @@ async fn the_known_create_is_read_from_current_state() -> Result {
 	};
 
 	let services = &fixture.services;
-	let handler = &services.event_handler;
 	let room_id = room_id!("!known:localhost");
+	let known_create = async || known_create(services, room_id, &RoomVersionId::V11).await;
 
-	assert_eq!(handler.known_create_id(room_id).await?, None, "no state yet");
+	assert_eq!(known_create().await?, None, "no state yet");
 
 	let topic = json!({ "topic": "no create" });
 	let (topic_id, topic) = signed_state(services, room_id, "m.room.topic", "", &topic)?;
@@ -131,10 +132,7 @@ async fn the_known_create_is_read_from_current_state() -> Result {
 
 	save_room_state(services, room_id, Arc::new([topic].into())).await?;
 
-	handler
-		.known_create_id(room_id)
-		.await
-		.expect_err("a state without a create");
+	assert_eq!(known_create().await?, None, "a state without a create");
 
 	let [create_id, _] = existing_room(services, room_id).await?;
 	let known = Some(create_id.clone());
@@ -144,25 +142,180 @@ async fn the_known_create_is_read_from_current_state() -> Result {
 		.await?
 		.to_be_bytes();
 
-	assert_eq!(handler.known_create_id(room_id).await?, known);
+	assert_eq!(known_create().await?, known);
 
 	services.db["shorteventid_eventid"].insert(&reverse, b"\xff");
 
-	handler
-		.known_create_id(room_id)
+	known_create()
 		.await
 		.expect_err("an unreadable reverse mapping");
 
 	services.db["shorteventid_eventid"].insert(&reverse, create_id.as_bytes());
 
-	assert_eq!(handler.known_create_id(room_id).await?, known, "the mapping restored");
+	assert_eq!(known_create().await?, known, "the mapping restored");
+
+	services.db["eventid_outlierpdu"].remove(&create_id);
+
+	assert_eq!(known_create().await?, known, "the event itself lost");
 
 	services.db["roomid_shortstatehash"].insert(room_id.as_bytes(), b"bad");
 
-	handler
-		.known_create_id(room_id)
+	known_create()
 		.await
 		.expect_err("an unreadable state pointer");
+
+	Ok(())
+}
+
+async fn known_create(
+	services: &Services,
+	room_id: &RoomId,
+	version: &RoomVersionId,
+) -> Result<Option<OwnedEventId>> {
+	services
+		.event_handler
+		.known_create_id(room_id, &room_version_rules(version)?)
+		.await
+}
+
+/// A held create event is the known one in every room version whose room ID does
+/// not name it, since its stored form verifies again.
+///
+/// It is the known one too when a join claims another version for the room. Its
+/// stripped form does not verify, nor does a create event signed for another
+/// room or an event of another type.
+#[tokio::test]
+async fn a_held_create_is_known_once_it_verifies() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let versions = [
+		RoomVersionId::V1,
+		RoomVersionId::V2,
+		RoomVersionId::V3,
+		RoomVersionId::V6,
+		RoomVersionId::V10,
+		RoomVersionId::V11,
+	];
+
+	for version in versions.clone() {
+		let room_id = &RoomId::parse(format!("!v{version}:localhost"))?;
+		let (create_id, create) = create_event(services, &version, room_id)?;
+		let known = known_after_holding(services, &version, room_id, &create_id, &create).await?;
+
+		assert_eq!(known, Some(create_id.clone()), "{version}: the held create");
+
+		for claimed in &versions {
+			let known = known_create(services, room_id, claimed).await?;
+
+			assert_eq!(known.as_ref(), Some(&create_id), "{version}: joined as {claimed}");
+		}
+
+		let stripped = json!({
+			"type": create["type"],
+			"state_key": create["state_key"],
+			"content": create["content"],
+			"sender": create["sender"],
+			"room_id": room_id,
+		});
+
+		let stripped_id = EventId::parse(format!("$stripped{version}:localhost"))?;
+		let known =
+			known_after_holding(services, &version, room_id, &stripped_id, &stripped).await?;
+
+		assert_eq!(known, None, "{version}: a stripped create");
+
+		let other = &RoomId::parse(format!("!other{version}:localhost"))?;
+		let (foreign_id, foreign) = create_event(services, &version, other)?;
+		let known =
+			known_after_holding(services, &version, room_id, &foreign_id, &foreign).await?;
+
+		assert_eq!(known, None, "{version}: another room's create");
+
+		let topic = with_field(create, "type", json!("m.room.topic"));
+		let (topic_id, topic) = stored(services, &version, from_value(topic)?)?;
+		let known = known_after_holding(services, &version, room_id, &topic_id, &topic).await?;
+
+		assert_eq!(known, None, "{version}: an event of another type");
+	}
+
+	Ok(())
+}
+
+fn create_event(
+	services: &Services,
+	version: &RoomVersionId,
+	room_id: &RoomId,
+) -> Result<(OwnedEventId, Value)> {
+	let event = json!({
+		"type": "m.room.create",
+		"state_key": "",
+		"content": { "creator": "@bob:localhost", "room_version": version },
+		"room_id": room_id,
+		"sender": "@bob:localhost",
+		"origin": "localhost",
+		"origin_server_ts": 1,
+		"depth": 1,
+		"prev_events": [],
+		"auth_events": [],
+	});
+
+	stored(services, version, from_value(event)?)
+}
+
+/// Signs an event and gives it its ID, as this server stores its own.
+///
+/// Room versions 1 and 2 sign the ID with the event, so it goes in first.
+fn stored(
+	services: &Services,
+	version: &RoomVersionId,
+	mut event: CanonicalJsonObject,
+) -> Result<(OwnedEventId, Value)> {
+	let event_id = services
+		.server_keys
+		.gen_id_hash_and_sign_event(&mut event, version)?;
+
+	Ok((event_id, to_value(event)?))
+}
+
+async fn known_after_holding(
+	services: &Services,
+	version: &RoomVersionId,
+	room_id: &RoomId,
+	event_id: &OwnedEventId,
+	event: &Value,
+) -> Result<Option<OwnedEventId>> {
+	let create =
+		store(services, &StateEventType::RoomCreate, "", event_id, event.clone()).await?;
+
+	save_room_state(services, room_id, Arc::new([create].into())).await?;
+
+	known_create(services, room_id, version).await
+}
+
+/// In room version 12 the known create is the one the room ID names.
+///
+/// It is known before this server holds any state of the room, and another
+/// create event in that state does not change it.
+#[tokio::test]
+async fn a_v12_room_id_names_the_known_create() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let version = RoomVersionId::V12;
+	let room_id = room_id!("!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM");
+	let named = event_id!("$31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM").to_owned();
+
+	assert_eq!(known_create(services, room_id, &version).await?, Some(named.clone()));
+
+	let (held_id, held) = create_event(services, &version, room_id)?;
+	let known = known_after_holding(services, &version, room_id, &held_id, &held).await?;
+
+	assert_eq!(known, Some(named), "a held create does not matter");
 
 	Ok(())
 }

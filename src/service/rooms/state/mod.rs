@@ -279,11 +279,12 @@ pub async fn force_state<'a>(
 
 /// Stages into `txn` the removal of the room's stored version.
 ///
-/// A forced state can hold another create event, and a purged room can come back
-/// with one, whose version may differ. In the same write as the state pointer's
-/// change, no crash leaves the old version behind.
+/// A forced state can hold another create event, and so can the state of a
+/// remote join when the one it replaces came from an old knock. A purged room can
+/// come back with one. Its version may differ. In the same write as the state
+/// pointer's change, no crash leaves the old version behind.
 #[implement(Service)]
-fn stage_version_removal(&self, mut txn: Txn, room_id: &RoomId) -> Txn {
+pub(crate) fn stage_version_removal(&self, mut txn: Txn, room_id: &RoomId) -> Txn {
 	txn.del_raw(&self.db.roomid_version, room_id);
 	txn
 }
@@ -1070,10 +1071,10 @@ pub async fn get_room_version_rules(&self, room_id: &RoomId) -> Result<RoomVersi
 /// Returns the room version declared by the room's create event.
 ///
 /// The first read stores the version, and later reads return it without the
-/// room's state. A purge, a forced state, the short-ID repair and a clearing of
-/// the caches each drop it, and a first read that a purge or a forced state
-/// overtakes does not keep it. A stored version that cannot be read is loaded
-/// again.
+/// room's state. A purge, a forced state, a remote join, the short-ID repair and
+/// a clearing of the caches each drop it. A first read overtaken by a purge, a
+/// forced state or a remote join does not keep it. A stored version that cannot
+/// be read is loaded again.
 pub async fn get_room_version(&self, room_id: &RoomId) -> Result<RoomVersionId> {
 	let stored = self
 		.db

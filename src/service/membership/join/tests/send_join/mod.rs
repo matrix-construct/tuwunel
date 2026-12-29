@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod completion;
+mod knocked;
 mod omitted;
 
 type RawEvents = Vec<Box<RawJsonValue>>;
@@ -702,6 +703,9 @@ async fn complete_creator_join(
 /// A send_join response for a room this server holds drops another create
 /// event from either list, and the events naming it, and admits the rest.
 ///
+/// That holds too once storage has lost the known create event, which the
+/// response then stores again.
+///
 /// Once the room's state pointer cannot be read, the response fails rather than
 /// being checked against no create.
 #[tokio::test]
@@ -731,17 +735,31 @@ async fn a_send_join_event_must_name_the_known_create() -> Result {
 		auth_events: &[&create_id, &join_id],
 	})?;
 
-	let state = [create.clone(), join.clone(), renamed, topic];
-	let admitted = ingest_response(services, room_id, from_ref(&other), &state).await?;
+	let ingest_without_other = async |auth_chain: &[Value], state: &[Value], case: &str| {
+		let admitted = ingest_response(services, room_id, auth_chain, state).await;
 
-	assert!(!services.timeline.pdu_exists(&other_id).await, "from auth_chain");
+		assert!(!services.timeline.pdu_exists(&other_id).await, "{case}");
+		admitted
+	};
+
+	let state = [create.clone(), join.clone(), renamed, topic];
+	let admitted = ingest_without_other(from_ref(&other), &state, "from auth_chain").await?;
+
 	assert!(!services.timeline.pdu_exists(&renamed_id).await, "an event naming it");
 	assert!(admitted.values().any(|id| id == &topic_id));
 
-	let admitted = ingest_response(services, room_id, &[], &[create, join, other]).await?;
+	let admitted =
+		ingest_without_other(&[], &[create, join, other.clone()], "from state").await?;
 
-	assert!(!services.timeline.pdu_exists(&other_id).await, "from state");
 	assert!(admitted.values().any(|id| id == &create_id));
+
+	services.db["eventid_outlierpdu"].remove(&create_id);
+
+	let admitted =
+		ingest_without_other(from_ref(&other), &state, "with the known create lost").await?;
+
+	assert!(admitted.values().any(|id| id == &create_id));
+	assert!(services.timeline.pdu_exists(&create_id).await, "the known create stored again");
 
 	services.db["roomid_shortstatehash"].insert(room_id.as_bytes(), b"bad");
 
