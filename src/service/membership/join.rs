@@ -757,10 +757,13 @@ fn merge_restricted_signature(
 		))));
 	}
 
-	let signature = signed_value["signatures"]
-		.as_object()
+	let signature = signed_value
+		.get("signatures")
+		.and_then(CanonicalJsonValue::as_object)
 		.ok_or_else(|| {
-			err!(BadServerResponse(warn!("Server {remote_server} sent invalid signatures type")))
+			err!(BadServerResponse(
+				debug_warn!(%remote_server, "Remote sent no valid signatures")
+			))
 		})
 		.and_then(|e| {
 			e.get(remote_server.as_str()).ok_or_else(|| {

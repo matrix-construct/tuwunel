@@ -17,6 +17,7 @@ use ruma::{
 use serde_json::{Value, from_value, json, to_value, to_vec, value::to_raw_value};
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
+	event::gen_event_id,
 	pdu::{PduBuilder, into_outgoing_federation},
 	room_version::rules as room_version_rules,
 };
@@ -477,6 +478,39 @@ async fn no_fetch_size_uses_received_form() -> Result {
 		.await;
 
 	assert_eq!(result.unwrap_err().kind(), ErrorKind::TooLarge);
+	Ok(())
+}
+
+/// A resident that answers a restricted join without its signature changes
+/// nothing about the join.
+///
+/// It has accepted the join by then, so refusing it here would leave the user
+/// joined everywhere but on this server.
+#[test]
+fn a_restricted_join_answered_without_signatures_stands() -> Result {
+	let room = room_id!("!join:remote.test");
+	let remote = server_name!("remote.test").to_owned();
+	let version = RoomVersionId::V11;
+	let answered = restricted_join(room, 0);
+	let ours = json!({ "localhost": { "ed25519:key": "signature" } });
+	let join: CanonicalJsonObject = from_value(with_field(answered.clone(), "signatures", ours))?;
+
+	let id = gen_event_id(&join, &version)?;
+	let with_signatures = |signatures| with_field(answered.clone(), "signatures", signatures);
+
+	for answer in [answered.clone(), with_signatures(json!([])), with_signatures(json!({}))] {
+		let response = RoomState {
+			event: Some(to_raw_value(&answer)?),
+			..Default::default()
+		};
+
+		let mut merged = join.clone();
+
+		merge_restricted_signature(&remote, &id, &version, &response, &mut merged)?;
+
+		assert_eq!(merged, join, "{answer}");
+	}
+
 	Ok(())
 }
 
