@@ -44,7 +44,10 @@ on:
         description: Matrix inclusions
       rust_nightly:
         type: string
-        default: ${{vars.RUST_NIGHTLY || 'nightly'}}
+        # nightly-2026-12-29 rejects an `if` whose branches coerce to a slice,
+        # which asn1-rs has and LDAP support builds (rust-lang/rust#147484).
+        # Restore the floating 'nightly' once asn1-rs builds on a newer one.
+        default: ${{vars.RUST_NIGHTLY || 'nightly-2026-12-28'}}
         description: Override nightly toolchain with more specific nightly.
       rust_stable:
         type: string
