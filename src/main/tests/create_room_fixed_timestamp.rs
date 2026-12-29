@@ -20,6 +20,8 @@ use self::{
 mod answered;
 mod client;
 mod fixture;
+#[path = "client/get.rs"]
+mod get;
 #[path = "client/refused.rs"]
 mod refused;
 
@@ -50,8 +52,9 @@ fn a_fixed_create_timestamp_is_honoured_and_never_reused() -> Result {
 /// one the request sets for the room's name.
 ///
 /// Other mistakes keep their own codes: `M_INVALID_PARAM` for power levels that
-/// cannot be read, `M_BAD_JSON` for an event without a type and `M_TOO_LARGE`
-/// for an oversized topic. A room with nothing to refuse is made.
+/// cannot be read, `M_BAD_JSON` for an event without a type or a server ACL that
+/// denies this server, and `M_TOO_LARGE` for an oversized topic. A room with
+/// nothing to refuse is made.
 #[test]
 fn an_initial_state_the_room_refuses_is_invalid() -> Result {
 	boot("create-room-invalid-state", ["logging.enable=false"], invalid_state)
@@ -98,9 +101,41 @@ async fn invalid_state(services: &Services, base: &str) -> Result {
 
 	refused(create(oversized).await?, StatusCode::PAYLOAD_TOO_LARGE, "M_TOO_LARGE").await?;
 
+	refuses_a_denying_acl(&client).await?;
+
 	let accepted = create(json!({ "name": "n", "topic": "t" })).await?;
 
 	assert_eq!(accepted.status(), StatusCode::OK);
+
+	Ok(())
+}
+
+/// A server ACL that denies this server, or cannot be read, makes no room.
+///
+/// An ordinary one does, and so does an empty one, which is left out.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn refuses_a_denying_acl(client: &Client<'_>) -> Result {
+	let url = client.url("createRoom");
+	let ours = client.services.globals.server_name();
+	let with_acl = |content: Value| {
+		let acl = json!({ "type": "m.room.server_acl", "content": content });
+
+		json!({ "initial_state": [acl] })
+	};
+
+	let before = client.get("joined_rooms").await?;
+
+	for content in [json!({ "allow": ["*"], "deny": [ours] }), json!({ "allow": 5 })] {
+		let response = client.post_url(&url, &with_acl(content)).await?;
+
+		refused(response, StatusCode::BAD_REQUEST, "M_BAD_JSON").await?;
+	}
+
+	assert_eq!(client.get("joined_rooms").await?, before, "a refused ACL left a room");
+
+	for content in [json!({ "allow": ["*"], "deny": ["evil.example"] }), json!({})] {
+		client.create_room(&with_acl(content)).await?;
+	}
 
 	Ok(())
 }

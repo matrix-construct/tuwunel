@@ -39,11 +39,12 @@ use tuwunel_core::{
 			appservice::Registration,
 			federation::authentication::{XMatrix, XMatrixSigningInput},
 		},
-		events::room::member::MembershipState,
+		events::room::{member::MembershipState, server_acl::RoomServerAclEventContent},
 		signatures::Ed25519KeyPair,
 	},
 	toml::from_str as from_toml,
 };
+use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
 
 use self::{
@@ -464,16 +465,21 @@ async fn federation_refuses_alike(
 	member_user_id: &UserId,
 	outsider_user_id: &UserId,
 ) -> Result {
-	let ours = federation.services.globals.server_name();
-	let denies_us = json!({
-		"initial_state": [{
-			"type": "m.room.server_acl",
-			"state_key": "",
-			"content": { "allow": ["*"], "deny": [ours] },
-		}],
-	});
+	let services = federation.services;
+	let ours = services.globals.server_name().to_string();
+	let allow_ip_literals = true;
+	let acl = RoomServerAclEventContent::new(allow_ip_literals, vec!["*".into()], vec![ours]);
+	let denied = member.create_room(&json!({})).await?;
+	let state_lock = services.state.mutex.lock(&denied).await;
 
-	let denied = member.create_room(&denies_us).await?;
+	// The client routes refuse an ACL that denies this server.
+	services
+		.timeline
+		.build_and_append_pdu(PduBuilder::state("", &acl), member_user_id, &denied, &state_lock)
+		.await?;
+
+	drop(state_lock);
+
 	let path = FEDERATION_PATHS[0];
 	let not_joined = federation
 		.post(path, outsider_user_id, federation.room_id.as_str(), None)

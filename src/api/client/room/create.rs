@@ -55,7 +55,10 @@ use tuwunel_service::{
 	rooms::{alias::Reservation, state::RoomMutexGuard},
 };
 
-use crate::{Ruma, utils::invite_check};
+use crate::{
+	Ruma,
+	utils::{invite_check, validate_server_acl},
+};
 
 pub(crate) async fn create_room_route(
 	State(services): State<crate::State>,
@@ -66,6 +69,7 @@ pub(crate) async fn create_room_route(
 	let initial_events = parse_initial_state(&body)?;
 
 	check_initial_member_content(&services, &initial_events)?;
+	check_initial_server_acl(&services, &initial_events)?;
 
 	if initial_events.iter().any(is_member_invite) {
 		invite_check(&services, body.sender_user(), None).await?;
@@ -1135,6 +1139,16 @@ fn check_initial_member_content(services: &Services, initial_events: &[InitialEv
 				.and_then(CanonicalJsonValue::as_str);
 
 			check_member_content(max_bytes, serialized_len(&content)?, displayname, avatar_url)
+		})
+}
+
+fn check_initial_server_acl(services: &Services, initial_events: &[InitialEvent]) -> Result {
+	initial_events
+		.iter()
+		.filter(|event| event.event_type == StateEventType::RoomServerAcl)
+		.filter(|event| !is_empty_content(event))
+		.try_for_each(|event| {
+			validate_server_acl(services.globals.server_name(), event.content.json())
 		})
 }
 
