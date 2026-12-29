@@ -98,6 +98,8 @@ async fn with_grace(services: &Services, base: &str) -> Result {
 	expired_access_token_keeps_soft_logout(services, base).await?;
 	directory_names_the_refused_token(services, base).await?;
 	refresh_token_still_revokes(services, base).await?;
+	imported_refresh_token_is_exchanged(services, base).await?;
+	imported_refresh_token_revokes(services).await?;
 	prefixed_appservice_token_authenticates(services, base).await
 }
 
@@ -821,6 +823,81 @@ async fn refresh_token_still_revokes(services: &Services, base: &str) -> Result 
 	}
 
 	Ok(())
+}
+
+/// A refresh token imported from Synapse or Matrix Authentication Service is
+/// exchanged for one of our own.
+///
+/// A retry keeps that successor. Neither the token as issued nor its stored form
+/// authenticates a request.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn imported_refresh_token_is_exchanged(services: &Services, base: &str) -> Result {
+	let device = device_id!("IMPORTEDDEVICE");
+	let whoami = whoami_url(base);
+
+	for imported in ["syr_exchanged", "mcr_exchanged", "mar_exchanged"] {
+		let (_, stored) = imported_session(services, imported, device).await?;
+
+		for token in [imported, &stored] {
+			unknown_token(get_as(services, &whoami, token).await?).await?;
+		}
+
+		let successor = refreshed_token(services, imported).await?;
+		let retried = refreshed_token(services, imported).await?;
+
+		if successor.contains(imported) || retried != successor {
+			return Err!("{imported} was not exchanged for one of our own");
+		}
+	}
+
+	Ok(())
+}
+
+/// Revoking an imported refresh token ends its session.
+///
+/// A client may also revoke the token it has just exchanged, which by then is the
+/// device's spent one.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn imported_refresh_token_revokes(services: &Services) -> Result {
+	let device = device_id!("IMPORTEDREVOKED");
+
+	for (imported, spent) in [("mar_current", false), ("mar_spent", true)] {
+		let (user, _) = imported_session(services, imported, device).await?;
+
+		if spent {
+			refreshed_token(services, imported).await?;
+		}
+
+		services.users.revoke_session(imported).await?;
+
+		if services.users.device_exists(&user, device).await {
+			return Err!("revoking {imported} left its session");
+		}
+	}
+
+	Ok(())
+}
+
+/// Opens a session with an imported refresh token, and returns its user and the
+/// token as stored.
+///
+/// An importer stores the token behind our own prefix.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn imported_session(
+	services: &Services,
+	imported: &str,
+	device: &DeviceId,
+) -> Result<(OwnedUserId, String)> {
+	let (user, _) = session(services, imported, device).await?;
+	let (access, expires_in) = services.users.generate_access_token(true);
+	let stored = format!("{REFRESH_TOKEN_PREFIX}{imported}");
+
+	services
+		.users
+		.set_access_token(&user, device, &access, expires_in, Some(&stored))
+		.await?;
+
+	Ok((user, stored))
 }
 
 /// An appservice token that starts like a refresh token still authenticates

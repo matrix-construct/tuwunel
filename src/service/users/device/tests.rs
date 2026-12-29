@@ -257,6 +257,17 @@ async fn a_repeat_sighting_is_recorded_once_a_minute() -> Result {
 }
 
 #[test]
+fn only_imported_refresh_tokens_are_stored_under_another_key() {
+	for imported in ["syr_a", "mcr_a", "mar_a"] {
+		assert_eq!(refresh_token_key(imported), format!("refresh_{imported}"));
+	}
+
+	for own in ["", "a", "refresh_a", "refresh_syr_a", "syt_a", "mct_a", "mat_a"] {
+		assert_eq!(refresh_token_key(own), own);
+	}
+}
+
+#[test]
 fn absent_device_id_is_generated() {
 	let device_id = resolve_device_id(None);
 
