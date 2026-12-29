@@ -1,21 +1,25 @@
 //! Event references in `prev_events` and `auth_events`.
 //!
 //! Room versions 1 and 2 reference an event as `[event_id, {"sha256": hash}]`,
-//! later versions by its ID alone. This server stores bare IDs for every
-//! version, while an importer keeps the signed form, so a stored event can hold
-//! either.
+//! later versions by its ID alone. An event built here or imported is stored
+//! as it was signed, while one received over federation is stored with bare IDs,
+//! so a stored event can hold either.
 
 #[cfg(test)]
 mod tests;
 
 use std::{fmt, marker::PhantomData};
 
-use ruma::{CanonicalJsonValue, OwnedEventId};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId,
+	room_version_rules::RoomVersionRules, signatures::reference_hash,
+};
 use serde::{
 	Deserialize, Deserializer,
 	de::{self, IgnoredAny, SeqAccess, Visitor},
 };
 use smallvec::{Array, SmallVec};
+use tuwunel_core::Result;
 
 /// The event IDs of a `prev_events` or `auth_events` value, in either form.
 pub fn reference_ids(value: Option<&CanonicalJsonValue>) -> impl Iterator<Item = &str> {
@@ -28,6 +32,20 @@ pub fn reference_ids(value: Option<&CanonicalJsonValue>) -> impl Iterator<Item =
 			| CanonicalJsonValue::Array(pair) => pair.first()?.as_str(),
 			| _ => None,
 		})
+}
+
+/// Builds the room version 1 and 2 reference to an event.
+///
+/// The event must be in its federation form, which its reference hash covers.
+pub fn legacy_reference(
+	event_id: &EventId,
+	event: &CanonicalJsonObject,
+	rules: &RoomVersionRules,
+) -> Result<CanonicalJsonValue> {
+	let hashes = [("sha256".into(), reference_hash(event, rules)?.into())];
+	let hashes = CanonicalJsonValue::Object(hashes.into());
+
+	Ok(vec![event_id.as_str().into(), hashes].into())
 }
 
 /// Deserializes event references in either form into their event IDs.

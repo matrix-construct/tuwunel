@@ -44,7 +44,7 @@ pub use self::{
 	hashes::EventHashes as EventHash,
 	id::Id,
 	raw_id::*,
-	references::{deserialize as deserialize_references, reference_ids},
+	references::{deserialize as deserialize_references, legacy_reference, reference_ids},
 	unsigned::{DELAY_ID, PRIVATE as PRIVATE_UNSIGNED, Requester, SENDER_DEVICE},
 };
 use super::{

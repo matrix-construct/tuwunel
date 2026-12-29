@@ -1,7 +1,7 @@
-use ruma::{CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, owned_event_id};
+use ruma::{CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, event_id, owned_event_id};
 use serde_json::json;
 
-use super::{super::Pdu, reference_ids};
+use super::{super::Pdu, legacy_reference, reference_ids};
 use crate::pdu::{format::tests::object, into_outgoing_federation};
 
 /// A room version 1 or 2 event as its origin signed it and an import stores it.
@@ -59,4 +59,28 @@ fn reference_ids_reads_both_forms() {
 
 	assert_eq!(reference_ids(Some(&bare)).collect::<Vec<_>>(), ["$x"]);
 	assert_eq!(reference_ids(None).count(), 0);
+}
+
+/// The event is a room's create event as Synapse stored it, and the hash is the
+/// one Synapse put in the next event's reference to it.
+#[test]
+fn a_legacy_reference_has_the_hash_synapse_gives_it() {
+	let create = object(json!({
+		"signatures": {"fixture.test": {"ed25519:a_fix": concat!(
+			"dm0KZu4apTC0Po5PR6/llvdputWRVLCOCN/X4ku2js3SuclLeChZFu8FN7GAI3gEWuvOFqN5TAGi",
+			"F+8SoUJ+CA",
+		)}},
+		"auth_events": [], "prev_events": [], "room_id": "!oJQVyTSGLiQglUOMyi:fixture.test",
+		"event_id": "$179406640849BLfzI:fixture.test", "type": "m.room.create", "depth": 1,
+		"content": {"creator": "@fern:fixture.test", "room_version": "1"}, "state_key": "",
+		"hashes": {"sha256": "xI+1f5EJHZFcLShu342wKFIVejNAkPo9DDkUqhpgi5E"},
+		"origin_server_ts": 1_794_066_408_806_u64, "sender": "@fern:fixture.test",
+	}));
+
+	let rules = RoomVersionId::V1.rules().expect("known version");
+	let event_id = event_id!("$179406640849BLfzI:fixture.test");
+	let reference = legacy_reference(event_id, &create, &rules).expect("hashed");
+	let expected = json!([event_id, { "sha256": "WnbLRryuupGqDiqSV+D1BAkMm+5AzgowhsUThV3cWuQ" }]);
+
+	assert_eq!(reference, CanonicalJsonValue::try_from(expected).expect("canonical JSON"));
 }
