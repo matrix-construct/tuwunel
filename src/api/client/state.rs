@@ -15,7 +15,6 @@ use ruma::{
 			history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
 			join_rules::{JoinRule, RoomJoinRulesEventContent},
 			member::{MembershipState, RoomMemberEventContent},
-			server_acl::RoomServerAclEventContent,
 		},
 	},
 	serde::Raw,
@@ -37,7 +36,9 @@ use tuwunel_service::{
 };
 
 use crate::{
-	Ruma, RumaInline, RumaResponse, notice::check_notice_rejection, utils::invite_check,
+	Ruma, RumaInline, RumaResponse,
+	notice::check_notice_rejection,
+	utils::{invite_check, validate_server_acl},
 	with_membership,
 };
 
@@ -402,7 +403,8 @@ pub(crate) async fn allowed_to_send_state_event(
 			?room_id,
 			"You cannot update m.room.create after a room has been created."
 		)))),
-		| StateEventType::RoomServerAcl => validate_server_acl(services, room_id, json),
+		| StateEventType::RoomServerAcl =>
+			validate_server_acl(services.globals.server_name(), json.json()),
 		| StateEventType::RoomEncryption => validate_encryption(services),
 		| StateEventType::RoomJoinRules => validate_join_rules(services, room_id, json).await,
 		| StateEventType::RoomHistoryVisibility =>
@@ -424,57 +426,6 @@ fn validate_encryption(services: &Services) -> Result {
 		.allow
 		.then_some(())
 		.ok_or_else(|| err!(Request(Forbidden("Encryption is disabled on this homeserver."))))
-}
-
-fn validate_server_acl(
-	services: &Services,
-	room_id: &RoomId,
-	json: &Raw<AnyStateEventContent>,
-) -> Result {
-	let acl_content = json
-		.deserialize_as_unchecked::<RoomServerAclEventContent>()
-		.map_err(|e| {
-			err!(Request(BadJson(debug_warn!("Room server ACL event is invalid: {e}"))))
-		})?;
-
-	if acl_content.allow_is_empty() {
-		return Err!(Request(BadJson(debug_warn!(
-			?room_id,
-			"Sending an ACL event with an empty allow key will permanently brick the room as \
-			 this equates to no servers being allowed to participate in this room."
-		))));
-	}
-
-	if acl_content.deny_contains("*") && acl_content.allow_contains("*") {
-		return Err!(Request(BadJson(debug_warn!(
-			?room_id,
-			"Sending an ACL event with a deny and allow key value of \"*\" will permanently \
-			 brick the room as this equates to no servers being allowed to participate in this \
-			 room."
-		))));
-	}
-
-	let server_name = services.globals.server_name();
-	let self_allowed =
-		acl_content.is_allowed(server_name) || acl_content.allow_contains(server_name.as_str());
-
-	if acl_content.deny_contains("*") && !self_allowed {
-		return Err!(Request(BadJson(debug_warn!(
-			?room_id,
-			"Sending an ACL event with a deny key value of \"*\" and without your own server \
-			 name in the allow key will result in you being unable to participate in this room."
-		))));
-	}
-
-	if !acl_content.allow_contains("*") && !self_allowed {
-		return Err!(Request(BadJson(debug_warn!(
-			?room_id,
-			"Sending an ACL event for an allow key without \"*\" and without your own server \
-			 name in the allow key will result in you being unable to participate in this room."
-		))));
-	}
-
-	Ok(())
 }
 
 async fn validate_join_rules(
