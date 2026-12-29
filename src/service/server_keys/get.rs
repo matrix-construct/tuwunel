@@ -6,14 +6,14 @@
 
 use std::borrow::Borrow;
 
-use futures::StreamExt;
+use futures::{StreamExt, TryFutureExt};
 use ruma::{
 	CanonicalJsonObject, ServerName, ServerSigningKeyId, api::federation::discovery::VerifyKey,
 	room_version_rules::RoomVersionRules, serde::Base64, signatures::required_keys,
 };
-use tuwunel_core::{Err, Result, implement, utils::IterStream};
+use tuwunel_core::{Err, Result, at, boxed, err, implement, utils::IterStream};
 
-use super::{PubKeyMap, PubKeys, extract_key};
+use super::{PubKeyMap, PubKeys, Source, extract_key, take_current_key};
 
 /// Resolves the public keys required to verify an event.
 ///
@@ -144,16 +144,101 @@ fn with_fetched(mut keys: PubKeys, fetched: Result<(String, Base64)>) -> PubKeys
 	keys
 }
 
+/// Retrieves the verify key for a request a server signed, if still in use.
+///
+/// A retired key verifies only events. Its server may take it back into use,
+/// so the server's keys are fetched before a request is refused.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn get_request_key(
+	&self,
+	origin: &ServerName,
+	key_id: &ServerSigningKeyId,
+) -> Result<VerifyKey> {
+	if let Some(key) = self.current_key(origin, key_id).await {
+		return Ok(key);
+	}
+
+	let (_, source) = self.fetch_verify_key(origin, key_id).await?;
+	let keys = &self.services.server.config.federation.keys;
+	let origin_unasked = source == Source::Notary
+		&& keys.query_trusted_servers_first
+		&& !keys.only_query_trusted_servers;
+
+	// A notary answered, but only the server itself takes a key back.
+	if origin_unasked && self.current_key(origin, key_id).await.is_none() {
+		self.get_verify_key_from_origin(origin, key_id)
+			.await
+			.ok();
+	}
+
+	let retired = || {
+		err!(BadServerResponse(debug_error!(
+			?key_id,
+			?origin,
+			"Federation signing-key is no longer in use"
+		)))
+	};
+
+	self.current_key(origin, key_id)
+		.await
+		.ok_or_else(retired)
+}
+
+/// Selects a key held locally that its server has not retired.
+///
+/// A document that cannot be read holds no key, and our own active key counts
+/// without one.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn current_key(
+	&self,
+	origin: &ServerName,
+	key_id: &ServerSigningKeyId,
+) -> Option<VerifyKey> {
+	if self.services.globals.server_is_ours(origin)
+		&& let Some(active) = self.verify_keys.get(key_id)
+	{
+		return Some(active.clone());
+	}
+
+	self.signing_keys_for(origin)
+		.await
+		.ok()
+		.and_then(|keys| take_current_key(keys, key_id))
+}
+
 /// Retrieves one current or retired verify key for a server.
 ///
-/// The cache is checked first. Trusted notaries and the origin are then queried
-/// in configured order, with origin requests disabled in notary-only mode.
+/// The cache is checked first, then the key is fetched.
 #[implement(super::Service)]
 pub async fn get_verify_key(
 	&self,
 	origin: &ServerName,
 	key_id: &ServerSigningKeyId,
 ) -> Result<VerifyKey> {
+	if let Some(result) = self.verify_keys_for(origin).await.remove(key_id) {
+		return Ok(result);
+	}
+
+	self.fetch_verify_key(origin, key_id)
+		.map_ok(at!(0))
+		.await
+}
+
+/// Fetches one current or retired verify key of a server and names its source.
+///
+/// Trusted notaries and the origin are queried in configured order, with origin
+/// requests disabled in notary-only mode. Every document received is cached.
+#[implement(super::Service)]
+// query-depth firewall
+#[boxed]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn fetch_verify_key(
+	&self,
+	origin: &ServerName,
+	key_id: &ServerSigningKeyId,
+) -> Result<(VerifyKey, Source)> {
 	let notary_first = self
 		.services
 		.server
@@ -170,32 +255,28 @@ pub async fn get_verify_key(
 		.keys
 		.only_query_trusted_servers;
 
-	if let Some(result) = self.verify_keys_for(origin).await.remove(key_id) {
-		return Ok(result);
-	}
-
 	if notary_first
-		&& let Ok(result) = self
+		&& let Ok(key) = self
 			.get_verify_key_from_notaries(origin, key_id)
 			.await
 	{
-		return Ok(result);
+		return Ok((key, Source::Notary));
 	}
 
 	if !notary_only
-		&& let Ok(result) = self
+		&& let Ok(key) = self
 			.get_verify_key_from_origin(origin, key_id)
 			.await
 	{
-		return Ok(result);
+		return Ok((key, Source::Origin));
 	}
 
 	if !notary_first
-		&& let Ok(result) = self
+		&& let Ok(key) = self
 			.get_verify_key_from_notaries(origin, key_id)
 			.await
 	{
-		return Ok(result);
+		return Ok((key, Source::Notary));
 	}
 
 	Err!(BadServerResponse(debug_error!(
@@ -233,7 +314,9 @@ async fn get_verify_key_from_notaries(
 			.fold(None, async |found, server_key| {
 				let found = found.or_else(|| extract_key(&server_key, key_id));
 
-				self.cache_signing_keys(server_key).await;
+				self.cache_signing_keys(server_key, Source::Notary)
+					.await;
+
 				found
 			})
 			.await;
@@ -255,7 +338,8 @@ async fn get_verify_key_from_origin(
 	if let Ok(server_key) = self.server_request(origin).await {
 		let found = extract_key(&server_key, key_id);
 
-		self.cache_signing_keys(server_key).await;
+		self.cache_signing_keys(server_key, Source::Origin)
+			.await;
 
 		if let Some(result) = found {
 			return Ok(result);

@@ -83,7 +83,6 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 | Status | Impl | Section | Note |
 |---|---:|---|---|
 | 🟨&nbsp;◐ | 70/70 | [Server discovery: Retrieving server keys](https://spec.matrix.org/v1.20/server-server-api/#retrieving-server-keys) | Fetches keys from their own server or through a third one. Other servers cannot ask this one for a third server's signing keys. |
-| 🟨&nbsp;● | 70/100 | [Server discovery: Publishing Keys](https://spec.matrix.org/v1.20/server-server-api/#publishing-keys) | Published, but the `expired_ts` of old keys is always the current time. Requests signed with another server's retired key are accepted. |
 | 🟨&nbsp;● | 40/40 | [Server discovery: Querying Keys Through Another Server](https://spec.matrix.org/v1.20/server-server-api/#querying-keys-through-another-server) | Can ask a third server for keys, `matrix.org` by default. Other servers cannot ask this one for a third server's signing keys. |
 | 🟥&nbsp;● | 0/0 | [Authentication: Client TLS Certificates](https://spec.matrix.org/v1.20/server-server-api/#client-tls-certificates) | Optional: TLS client certificates are neither sent nor checked. |
 | 🟨&nbsp;◐ | 70/90 | [PDUs: Rejection](https://spec.matrix.org/v1.20/server-server-api/#rejection) | Rejected events are not shown or cited. Later events that refer to one can be wrongly refused, or wrongly allowed. |

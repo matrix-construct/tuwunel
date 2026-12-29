@@ -22,7 +22,7 @@ use tuwunel_core::{
 	utils::IterStream, warn,
 };
 
-use super::key_exists;
+use super::{Source, key_exists};
 
 type Batch = BTreeMap<OwnedServerName, Vec<OwnedServerSigningKeyId>>;
 
@@ -230,7 +230,9 @@ async fn acquire_origin(
 				.filter(|key_id| !key_exists(&server_keys, key_id))
 				.collect();
 
-			self.cache_signing_keys(server_keys).await;
+			self.cache_signing_keys(server_keys, Source::Origin)
+				.await;
+
 			key_ids
 		},
 	};
@@ -298,7 +300,8 @@ where
 			let (missing, asked) = without_held(missing, &server_keys);
 
 			if asked {
-				self.cache_signing_keys(server_keys).await;
+				self.cache_signing_keys(server_keys, Source::Notary)
+					.await;
 			}
 
 			missing

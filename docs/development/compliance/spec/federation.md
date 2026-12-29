@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 71 | 7 | 10 | 0 | 0 | 88 | 14 | 3 |
-| **All** | 71 | 7 | 10 | 0 | 0 | 88 | 14 | 3 |
+| Server-Server API | 72 | 6 | 10 | 0 | 0 | 88 | 14 | 3 |
+| **All** | 72 | 6 | 10 | 0 | 0 | 88 | 14 | 3 |
 
 ## Endpoints
 
@@ -57,7 +57,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [API standards: Unsupported endpoints](https://spec.matrix.org/v1.20/server-server-api/#unsupported-endpoints) |  |
 | ✅&nbsp;◐&nbsp;⚙️ | 90/100 | [Server discovery: Resolving server names](https://spec.matrix.org/v1.20/server-server-api/#resolving-server-names) | Works. If a site is down or answers `429` or 5xx, its old delegation stays for up to 48 hours. Cache times under 5 minutes become 5 minutes. ⚙️ `network.http.ip_range_denylist` |
 | 🟨&nbsp;◐ | 70/70 | [Server discovery: Retrieving server keys](https://spec.matrix.org/v1.20/server-server-api/#retrieving-server-keys) | Fetches keys from their own server or through a third one. Other servers cannot ask this one for a third server's signing keys. |
-| 🟨&nbsp;● | 70/100 | [Server discovery: Publishing Keys](https://spec.matrix.org/v1.20/server-server-api/#publishing-keys) | Published, but the `expired_ts` of old keys is always the current time. Requests signed with another server's retired key are accepted. |
+| ✅&nbsp;● | 80/90 | [Server discovery: Publishing Keys](https://spec.matrix.org/v1.20/server-server-api/#publishing-keys) | Works. Retired keys are listed only if learnt from another server, and their `expired_ts` is always the time of the request. |
 | 🟨&nbsp;● | 40/40 | [Server discovery: Querying Keys Through Another Server](https://spec.matrix.org/v1.20/server-server-api/#querying-keys-through-another-server) | Can ask a third server for keys, `matrix.org` by default. Other servers cannot ask this one for a third server's signing keys. |
 | ✅&nbsp;◐ | 90/90 | [Authentication: Request Authentication](https://spec.matrix.org/v1.20/server-server-api/#request-authentication) | Signed and checked. Refuses unquoted values containing a colon and more than one space after `X-Matrix`. |
 | ✅&nbsp;◐ | 100/100 | [Authentication: Response Authentication](https://spec.matrix.org/v1.20/server-server-api/#response-authentication) |  |

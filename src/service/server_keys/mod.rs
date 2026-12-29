@@ -51,6 +51,18 @@ pub type VerifyKeys = BTreeMap<OwnedServerSigningKeyId, VerifyKey>;
 
 type OldVerifyKeys = BTreeMap<OwnedServerSigningKeyId, OldVerifyKey>;
 
+/// Who a signing-key document was fetched from.
+///
+/// Only the owner of a retired key can take it back into use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Source {
+	/// The server that owns the keys.
+	Origin,
+
+	/// A notary, which may still hold documents the owner has replaced.
+	Notary,
+}
+
 /// Public keys grouped first by server name and then by key ID.
 ///
 /// This is the map shape accepted by ruma's signature verification helpers.
@@ -122,8 +134,8 @@ pub fn active_verify_key(&self) -> (&ServerSigningKeyId, &VerifyKey) {
 /// returns the key it fetched, but a key fetched in a batch is lost with the
 /// merge, since batch verification reads only stored keys.
 #[implement(Service)]
-async fn cache_signing_keys(&self, new_keys: ServerSigningKeys) {
-	self.add_signing_keys(new_keys)
+async fn cache_signing_keys(&self, new_keys: ServerSigningKeys, source: Source) {
+	self.add_signing_keys(new_keys, source)
 		.await
 		.log_err()
 		.ok();
@@ -145,7 +157,7 @@ async fn cache_signing_keys(&self, new_keys: ServerSigningKeys) {
 		origin = %new_keys.server_name,
 	),
 )]
-async fn add_signing_keys(&self, new_keys: ServerSigningKeys) -> Result {
+async fn add_signing_keys(&self, new_keys: ServerSigningKeys, source: Source) -> Result {
 	let origin = &new_keys.server_name;
 	let stored = self
 		.db
@@ -159,7 +171,7 @@ async fn add_signing_keys(&self, new_keys: ServerSigningKeys) -> Result {
 			ServerSigningKeys::new(origin.clone(), MilliSecondsSinceUnixEpoch::now())
 		});
 
-	let keys = merge_keys(stored, new_keys.verify_keys, new_keys.old_verify_keys);
+	let keys = merge_keys(stored, new_keys.verify_keys, new_keys.old_verify_keys, source);
 
 	self.db
 		.server_signingkeys
@@ -168,13 +180,28 @@ async fn add_signing_keys(&self, new_keys: ServerSigningKeys) -> Result {
 	Ok(())
 }
 
+/// Merges a fetched document into the stored one, keeping each key either
+/// current or retired.
+///
+/// A key listed as retired is retired, whatever else lists it as current. Only
+/// its owner takes it back into use, since a notary may still hold a document
+/// from before the key was retired.
 fn merge_keys(
 	mut keys: ServerSigningKeys,
 	verify_keys: VerifyKeys,
 	old_verify_keys: OldVerifyKeys,
+	source: Source,
 ) -> ServerSigningKeys {
+	if source == Source::Origin {
+		keys.old_verify_keys
+			.retain(|key_id, _| !verify_keys.contains_key(key_id));
+	}
+
 	keys.verify_keys.extend(verify_keys);
 	keys.old_verify_keys.extend(old_verify_keys);
+
+	keys.verify_keys
+		.retain(|key_id, _| !keys.old_verify_keys.contains_key(key_id));
 
 	keys
 }
@@ -255,6 +282,18 @@ fn extract_key(keys: &ServerSigningKeys, key_id: &ServerSigningKeyId) -> Option<
 			.get(key_id)
 			.map(|old| VerifyKey::new(old.key.clone()))
 	})
+}
+
+/// Takes a key out of a document unless the document lists it as retired.
+///
+/// Documents stored by earlier versions may list one key both ways.
+fn take_current_key(
+	mut keys: ServerSigningKeys,
+	key_id: &ServerSigningKeyId,
+) -> Option<VerifyKey> {
+	keys.verify_keys
+		.remove(key_id)
+		.filter(|_| !keys.old_verify_keys.contains_key(key_id))
 }
 
 fn key_exists(keys: &ServerSigningKeys, key_id: &ServerSigningKeyId) -> bool {

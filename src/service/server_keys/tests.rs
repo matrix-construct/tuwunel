@@ -5,7 +5,8 @@ use std::{
 };
 
 use ruma::{
-	CanonicalJsonObject, RoomVersionId, ServerName, ServerSigningKeyId, UserId,
+	CanonicalJsonObject, MilliSecondsSinceUnixEpoch, RoomVersionId, ServerName,
+	ServerSigningKeyId, UserId,
 	api::federation::discovery::ServerSigningKeys,
 	room_id, server_name,
 	signatures::{Ed25519KeyPair, Verified, sign_event},
@@ -17,8 +18,12 @@ use tuwunel_core::{Result, at, config::Figment};
 use tuwunel_matrix::room_version::rules;
 
 use super::{
+	Source::{Notary, Origin},
+	key_exists,
 	keypair::{KEY, init},
+	merge_keys,
 	request::{NotaryBatch, split_batch},
+	take_current_key,
 };
 use crate::test_utils::{
 	alice, bob, fixture, key_pair, member_event, public_room, remote_key, remote_signed, signed,
@@ -190,11 +195,11 @@ async fn fetched_keys_join_the_stored_document() -> Result {
 	let [first, second] = key_ids()?;
 
 	server_keys
-		.add_signing_keys(document(remote, first)?)
+		.add_signing_keys(document(remote, first)?, Origin)
 		.await?;
 
 	server_keys
-		.add_signing_keys(document(remote, second)?)
+		.add_signing_keys(document(remote, second)?, Origin)
 		.await?;
 
 	assert!(held(remote, first).await, "the key stored first stays");
@@ -206,12 +211,62 @@ async fn fetched_keys_join_the_stored_document() -> Result {
 		.insert(damaged, b"{");
 
 	server_keys
-		.add_signing_keys(document(damaged, first)?)
+		.add_signing_keys(document(damaged, first)?, Origin)
 		.await?;
 
 	assert!(held(damaged, first).await, "an undecodable document is replaced");
 
 	Ok(())
+}
+
+/// A key is stored as current or retired, never both, and stays held either
+/// way.
+///
+/// Only its owner takes a retired key back into use. A notary lists documents
+/// of different ages in any order, so none of them does.
+#[test]
+fn a_key_is_current_or_retired_never_both() -> Result {
+	let remote = server_name!("remote.test");
+	let [key_id, other] = key_ids()?;
+	let current = || document(remote, key_id);
+	let replaced = || retiring(document(remote, other)?, key_id);
+	let listed_twice = || retiring(document(remote, key_id)?, key_id);
+	let cases = [
+		("retired by its owner", vec![(current()?, Origin), (replaced()?, Origin)], false),
+		("taken back", vec![(replaced()?, Origin), (current()?, Origin)], true),
+		("a notary, old first", vec![(current()?, Notary), (replaced()?, Notary)], false),
+		("a notary, old last", vec![(replaced()?, Notary), (current()?, Notary)], false),
+		("listed twice", vec![(listed_twice()?, Origin)], false),
+	];
+
+	for (case, documents, in_use) in cases {
+		let stored = ServerSigningKeys::new(remote.to_owned(), MilliSecondsSinceUnixEpoch::now());
+		let stored = documents
+			.into_iter()
+			.fold(stored, |stored, (document, source)| {
+				merge_keys(stored, document.verify_keys, document.old_verify_keys, source)
+			});
+
+		assert_eq!(stored.verify_keys.contains_key(key_id), in_use, "{case}");
+		assert_eq!(stored.old_verify_keys.contains_key(key_id), !in_use, "{case}");
+		assert!(key_exists(&stored, key_id), "{case}: not held");
+	}
+
+	let from_before = take_current_key(listed_twice()?, key_id);
+
+	assert!(from_before.is_none(), "stored both ways by an earlier version");
+
+	Ok(())
+}
+
+fn retiring(
+	document: ServerSigningKeys,
+	key_id: &ServerSigningKeyId,
+) -> Result<ServerSigningKeys> {
+	let retired = json!({ key_id.as_str(): { "key": "AAAA", "expired_ts": 1 } });
+	let document = with_field(to_value(document)?, "old_verify_keys", retired);
+
+	Ok(from_value(document)?)
 }
 
 /// A notary's answer is cached only for the servers it was asked about.
@@ -320,6 +375,51 @@ async fn acquisition_and_verification_agree_on_the_held_keys() -> Result {
 	assert_eq!(held_in(&current).await, (true, true), "a current key");
 	assert_eq!(held_in(&retired).await, (true, true), "a retired key");
 	assert_eq!(held_in(&undecodable).await, (false, false), "an undecodable document");
+
+	Ok(())
+}
+
+/// A retired key still verifies the events its server signed with it.
+///
+/// Nothing is fetched for them.
+#[tokio::test]
+async fn a_retired_key_still_verifies_events() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let server_keys = &services.server_keys;
+	let room_id = room_id!("!retired:localhost");
+	let remote = server_name!("remote.test");
+	let mallory = user_id!("@mallory:remote.test");
+	let key = remote_key(services, remote)?;
+	let key_id = format!("ed25519:{}", key.version());
+	let key_id = <&ServerSigningKeyId>::try_from(key_id.as_str())?;
+	let [_, successor] = key_ids()?;
+	let stored = to_value(server_keys.signing_keys_for(remote).await?)?;
+	let public_key = &stored["verify_keys"][key_id.as_str()]["key"];
+	let retired = json!({ key_id: { "key": public_key, "expired_ts": 1 } });
+	let replaced = to_value(document(remote, successor)?)?;
+	let replaced = with_field(replaced, "old_verify_keys", retired);
+
+	server_keys
+		.add_signing_keys(from_value(replaced)?, Origin)
+		.await?;
+
+	let stored = server_keys.signing_keys_for(remote).await?;
+
+	assert!(take_current_key(stored, key_id).is_none(), "the key is retired");
+
+	let [(create_id, _), _, (rules_id, _)] = public_room(services, room_id)?;
+	let join = member_event(room_id, mallory, "join", &create_id, &rules_id);
+	let (_, join) = remote_signed(remote, &key, &RoomVersionId::V11, join)?;
+	let verified = server_keys
+		.validate_and_add_event_id_no_fetch(&to_raw_value(&join)?, &RoomVersionId::V11)
+		.await
+		.map(at!(2))?;
+
+	assert_eq!(verified, Verified::All);
 
 	Ok(())
 }
