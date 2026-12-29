@@ -96,8 +96,8 @@ pub(crate) async fn change_password_route(
 /// to.
 ///
 /// Every way a proof can fail gets one answer, so it tells a stranger nothing
-/// about the address or the account. A deactivated account is told so, since
-/// the proof held.
+/// about the address or the account. A deactivated or locked account is told
+/// so, since the proof held.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn redeem_password_reset(
 	services: crate::State,
@@ -134,6 +134,9 @@ async fn redeem_password_reset(
 	// Deactivation keeps the email binding, and setting a password would
 	// reactivate the account.
 	services.users.deactivated_check(&user_id).await?;
+
+	// A locked account may only log out, and a reset would end its sessions.
+	services.users.locked_check(&user_id).await?;
 
 	Ok(user_id)
 }

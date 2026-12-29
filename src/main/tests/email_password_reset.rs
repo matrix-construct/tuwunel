@@ -20,6 +20,8 @@ mod harness;
 #[path = "email_password_reset/http.rs"]
 mod http;
 mod jwt;
+#[path = "email_password_reset/locked.rs"]
+mod locked;
 #[path = "fixture/phases.rs"]
 mod phases;
 #[path = "email_password_reset/requests.rs"]

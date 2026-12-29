@@ -24,6 +24,7 @@ use super::{
 		request_password_token, request_token_failure, reset_password, view_confirmation,
 	},
 	jwt::mint,
+	locked::refuse_while_locked,
 	requests::{asks_for_a_proof, dropped_send_is_not_sent, offers_email, repeats_without_mail},
 };
 
@@ -45,7 +46,7 @@ const A_NON_EMAIL_SECRET: &str = "email-reset-non-email-secret";
 const A_NON_EMAIL_PASSWORD: &str = "email-reset-non-email-password";
 const B_FINAL_PASSWORD: &str = "email-reset-b-final-password";
 const B_FINAL_SECRET: &str = "email-reset-b-final-secret";
-const A_EMAIL: &str = "strass-reset@example.org";
+pub(super) const A_EMAIL: &str = "strass-reset@example.org";
 pub(super) const A_EMAIL_VARIANT: &str = "Straß-Reset@Example.Org";
 const A_INITIAL_TOKENS: [&str; 2] = [
 	"email-reset-user-a-device-token-one-0001",
@@ -68,14 +69,14 @@ pub(super) const CLIENT_SECRET: &str = "email-reset-client-secret";
 pub(super) const JWT_SECRET: &str = "email-reset-jwt-secret";
 
 #[derive(Clone, Copy)]
-struct Phase<'a> {
-	services: &'a Services,
-	client: &'a Client,
-	base: &'a str,
+pub(super) struct Phase<'a> {
+	pub(super) services: &'a Services,
+	pub(super) client: &'a Client,
+	pub(super) base: &'a str,
 	state: &'a RestartState,
-	user_a: &'a UserId,
-	user_b: &'a UserId,
-	substitution: Substitution<'a>,
+	pub(super) user_a: &'a UserId,
+	pub(super) user_b: &'a UserId,
+	pub(super) substitution: Substitution<'a>,
 }
 
 pub(super) async fn first_phase(
@@ -297,6 +298,8 @@ pub(super) async fn second_phase(
 	verify_device_modes(phase).await?;
 
 	verify_authenticated_changes(phase).await?;
+
+	refuse_while_locked(phase).await?;
 
 	state.deactivated_sid = reject_deactivated_reset(phase).await?;
 
@@ -1025,7 +1028,11 @@ async fn reject_deactivated_reset(phase: Phase<'_>) -> Result<String> {
 	Ok(pending.sid)
 }
 
-async fn create_devices(services: &Services, user_id: &UserId, tokens: &[&str]) -> Result {
+pub(super) async fn create_devices(
+	services: &Services,
+	user_id: &UserId,
+	tokens: &[&str],
+) -> Result {
 	for &token in tokens {
 		let new_device = NewDevice {
 			access_token: Some(token),
@@ -1124,7 +1131,7 @@ async fn concurrent_completion(
 	assert_password(services, user_id, REPLAY_PASSWORD, false).await
 }
 
-async fn assert_password(
+pub(super) async fn assert_password(
 	services: &Services,
 	user_id: &UserId,
 	password: &str,
