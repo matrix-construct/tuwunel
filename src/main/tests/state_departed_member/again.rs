@@ -14,14 +14,17 @@ use tuwunel_service::Services;
 use super::{
 	NAME_PATH,
 	client::{Client, register},
+	events,
 	membership::room_path,
-	view::{Room, as_of_the_kick},
+	view::{Room, as_of_the_kick, texts},
 };
 
 const KNOCKER_TOKEN: &str = "state-departed-member-knocker-access-token";
 const INVITED_TOKEN: &str = "state-departed-member-invited-access-token";
 const REBANNED_TOKEN: &str = "state-departed-member-rebanned-access-token";
 const UNBANNED_TOKEN: &str = "state-departed-member-unbanned-access-token";
+
+const TAG: &str = "u.kept";
 
 pub(super) type Member<'a> = (Client<'a>, OwnedUserId);
 
@@ -30,7 +33,7 @@ pub(super) type Member<'a> = (Client<'a>, OwnedUserId);
 /// One knocks and withdraws, one is invited and declines, one is banned, and
 /// one is banned and unbanned. Each reads the room as of their kick on every
 /// route: once kicked, while the knock and the invite are pending, and at the
-/// end.
+/// end. A tag saved after the kick stays readable throughout.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn departed_again(
 	services: &Services,
@@ -57,6 +60,8 @@ pub(super) async fn departed_again(
 	let [knocker, invited, rebanned, unbanned] = &members;
 
 	reads_as_of_the_kick(&members, &room, "once kicked").await?;
+	save_tag(rebanned, &room).await?;
+	reads_own_tag(rebanned, &room, "once kicked").await?;
 
 	knocker.0.knock(&room.id).await?;
 	owner
@@ -77,6 +82,7 @@ pub(super) async fn departed_again(
 		.await?;
 
 	reads_as_of_the_kick(&members, &room, "departed again").await?;
+	reads_own_tag(rebanned, &room, "banned after the kick").await?;
 	rejoin(owner, unbanned, &room).await?;
 	forget_and_decline(owner, invited, &room).await
 }
@@ -149,6 +155,38 @@ where
 	for (member, member_id) in members {
 		assert_eq!(member.view(room).await?, as_of_the_kick(), "{when}: {member_id}");
 	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn save_tag((member, member_id): &Member<'_>, room: &Room) -> Result {
+	let path = room_path(&room.id, &format!("tags/{TAG}"));
+
+	member
+		.put(&format!("user/{member_id}/{path}"), &json!({}))
+		.await
+		.map(drop)
+}
+
+/// The kick ends the room's history for a former member, not their own data.
+///
+/// `/initialSync` returns the tag they saved afterwards, beside messages that
+/// stop at the kick.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn reads_own_tag((member, _): &Member<'_>, room: &Room, when: &str) -> Result {
+	let initial = member
+		.get(&room_path(&room.id, "initialSync"))
+		.await?;
+
+	let tagged = events(&initial["account_data"])
+		.filter(|event| event["type"] == "m.tag")
+		.any(|event| event["content"]["tags"][TAG].is_object());
+
+	let messages = texts(&initial["messages"]["chunk"]);
+
+	assert!(tagged, "{when}: the tag is missing: {}", initial["account_data"]);
+	assert_eq!(messages, ["before", "early", "during"], "{when}");
 
 	Ok(())
 }

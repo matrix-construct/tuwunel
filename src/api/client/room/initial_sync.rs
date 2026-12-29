@@ -93,12 +93,7 @@ pub(crate) async fn room_initial_sync_route(
 
 	let account_data = services
 		.account_data
-		.changes_since_fallible(
-			Some(room_id),
-			sender_user,
-			0,
-			Some(timeline_end.into_normal().into_unsigned()),
-		)
+		.changes_since_fallible(Some(room_id), sender_user, 0, Some(next_batch))
 		.ready_try_filter_map(|e| Ok(extract_variant!(e, AnyRawAccountDataEvent::Room)))
 		.ready_try_filter(|event| !is_empty_account_data_event(event))
 		.try_collect::<Vec<_>>();
