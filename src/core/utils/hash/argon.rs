@@ -1,8 +1,8 @@
 use std::fmt::Display;
 
 use argon2::{
-	Algorithm, Argon2, Error as Argon2Error, Params, PasswordHasher, PasswordVerifier, Version,
-	password_hash::phc::Salt,
+	Algorithm, Argon2, Error as Argon2Error, Params, PasswordHash, PasswordHasher,
+	PasswordVerifier, Version, password_hash::phc::Salt,
 };
 use rand::random;
 use smallstr::SmallString;
@@ -58,6 +58,26 @@ pub fn verify_password(password: &str, password_hash: &str) -> Result {
 		.map_err(map_err)
 }
 
+/// Verifies a plaintext password against an Argon2 hash keyed with a secret.
+///
+/// Cost parameters come from the encoded hash. Malformed hashes, password
+/// mismatches and a wrong secret return an error.
+pub fn verify_keyed_password(password: &str, password_hash: &str, secret: &[u8]) -> Result {
+	Argon2::new_with_secret(secret, Algorithm::default(), Version::default(), Params::default())
+		.map_err(map_err)?
+		.verify_password(password.as_bytes(), password_hash)
+		.map_err(map_err)
+}
+
+/// Whether an Argon2 password hash is marked as keyed with a secret.
+///
+/// The mark is the `keyid` parameter of the PHC string. The digest does not
+/// cover it, so an import can add it to a hash made without one.
+#[must_use]
+pub fn is_keyed_argon2_hash(hash: &str) -> bool {
+	PasswordHash::new(hash).is_ok_and(|hash| hash.params.get("keyid").is_some())
+}
+
 /// Rejects a cost Argon2id cannot accept.
 ///
 /// The parameters are interdependent: `m_cost` has a floor of eight blocks and
@@ -99,7 +119,14 @@ fn map_err<E: Display>(e: E) -> Error { err!("{e}") }
 mod tests {
 	use argon2::Params;
 
-	use super::{Cost, password, verify_password};
+	use super::{Cost, is_keyed_argon2_hash, password, verify_keyed_password, verify_password};
+
+	// "temp123" keyed with "mas secret" by the reference libargon2, then given a
+	// `keyid`.
+	const KEYED: &str = concat!(
+		"$argon2id$v=19$m=64,t=1,p=1,keyid=aW1wb3J0ZWQ$c2FsdHNhbHRzYWx0c2FsdA$",
+		"q4tnt7PK6IVEaGRuhzFf3PQkgfW3qMlwjHzr1DerNSg",
+	);
 
 	// The OWASP cost the shipped configuration also defaults to.
 	const COST: Cost = Cost {
@@ -114,6 +141,25 @@ mod tests {
 		let digest = password(preimage, COST).expect("digest");
 
 		verify_password(preimage, &digest).expect("verified");
+	}
+
+	#[test]
+	fn a_keyed_hash_verifies_only_with_its_secret() {
+		verify_keyed_password("temp123", KEYED, b"mas secret").expect("verified");
+		verify_keyed_password("temp321", KEYED, b"mas secret").expect_err("wrong password");
+		verify_keyed_password("temp123", KEYED, b"other").expect_err("wrong secret");
+		verify_keyed_password("temp123", KEYED, b"").expect_err("no secret");
+		verify_password("temp123", KEYED).expect_err("checked as unkeyed");
+	}
+
+	#[test]
+	fn only_a_keyid_marks_a_hash_as_keyed() {
+		let own = password("temp123", COST).expect("digest");
+
+		assert!(is_keyed_argon2_hash(KEYED));
+		assert!(!is_keyed_argon2_hash(&own));
+		assert!(!is_keyed_argon2_hash(&KEYED.replace(",keyid=aW1wb3J0ZWQ", "")));
+		assert!(!is_keyed_argon2_hash(""));
 	}
 
 	#[test]

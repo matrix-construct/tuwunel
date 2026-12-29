@@ -7,8 +7,9 @@ use tuwunel_core::{
 	smallstr::SmallString,
 	utils::{
 		hash::{
-			can_upgrade_bcrypt_password, is_bcrypt_hash, password as hash_password,
-			verify_bcrypt_password, verify_password,
+			can_upgrade_bcrypt_password, is_bcrypt_hash, is_keyed_argon2_hash,
+			password as hash_password, verify_bcrypt_password, verify_keyed_password,
+			verify_password,
 		},
 		result::NotFound,
 	},
@@ -163,12 +164,13 @@ pub fn lowercase_localpart(user_id: &UserId) -> Result<Cow<'_, UserId>, IdParseE
 
 /// Verifies a plaintext password against the account's stored hash.
 ///
-/// A bcrypt hash, imported from Synapse, is replaced with an Argon2id hash once
-/// it verifies. It stays if the password is not ASCII or reaches 72 bytes with
-/// the pepper, since others would then match it too, or if the password is the
-/// reserved sentinel, whose hash would read as the sentinel itself. Returns the
-/// hash the password verified against, or the Argon2id hash written in its
-/// place; a browser session binds to it.
+/// An imported hash, either bcrypt or Argon2 keyed with a secret, is replaced
+/// with an unkeyed Argon2id hash once it verifies. It stays if the password is
+/// the reserved sentinel, whose hash would read as the sentinel itself. A
+/// bcrypt hash also stays if the password is not ASCII or reaches 72 bytes with
+/// the pepper, since others would then match it too. Returns the hash the
+/// password verified against, or the Argon2id hash written in its place; a
+/// browser session binds to it.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%user_id))]
 pub(crate) async fn verify_and_upgrade_password(
@@ -177,6 +179,24 @@ pub(crate) async fn verify_and_upgrade_password(
 	password: &str,
 	hash: String,
 ) -> Result<String> {
+	if is_keyed_argon2_hash(&hash) {
+		let secret = self
+			.services
+			.config
+			.authentication
+			.imported_argon2_secret
+			.as_deref()
+			.unwrap_or_default();
+
+		verify_keyed_password(password, &hash, secret.as_bytes())?;
+
+		let hash = self
+			.upgrade_imported_hash(user_id, password, hash)
+			.await;
+
+		return Ok(hash);
+	}
+
 	if !is_bcrypt_hash(&hash) {
 		return verify_password(password, &hash).map(|()| hash);
 	}
@@ -236,7 +256,7 @@ async fn upgrade_imported_hash(
 	password: &str,
 	verified_hash: String,
 ) -> String {
-	// Kept as bcrypt, since an Argon2id hash of the sentinel is repaired into it.
+	// Kept as imported, since an Argon2id hash of the sentinel is repaired into it.
 	if password == PASSWORD_SENTINEL {
 		return verified_hash;
 	}

@@ -744,6 +744,20 @@
 #
 #imported_bcrypt_pepper =
 
+# The `secret` of a Matrix Authentication Service Argon2id password
+# scheme, for accounts imported with its password hashes.
+#
+# A hash the import marked with a `keyid` parameter is checked with the
+# secret. A successful check replaces it with an Argon2id hash, which uses
+# no secret. The imported hash stays if the new one cannot be made, or if
+# the password is `*`. Keep this set while any account still has a hash
+# keyed with it, or its owner may be unable to sign in. Leave this unset if
+# the scheme had no secret.
+#
+# reloadable: yes
+#
+#imported_argon2_secret =
+
 # Sets the fewest characters a password may have when a person chooses it.
 #
 # Applies when people register, on the built-in sign-up page too, and when

@@ -133,7 +133,7 @@ pub struct Service {
 	replacing_keys: MutexMap<OwnedUserId, ()>,
 	changing_password: MutexMap<OwnedUserId, ()>,
 
-	/// Bounds the checks of imported password hashes running at once.
+	/// Bounds the checks of imported bcrypt hashes running at once.
 	checking_imported_password: Arc<Semaphore>,
 
 	/// Serializes the uploads and claims of one device's one-time and
