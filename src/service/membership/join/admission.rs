@@ -1,37 +1,63 @@
 //! Admits the events of a send_join response into the state a join starts from.
 //!
 //! An event is admitted only once every event it cites as authorization was
-//! admitted from the same response, in whatever order the response lists them.
+//! admitted, in whatever order the response lists them. The server that sent the
+//! response is asked for each cited event that it left out.
 
 use std::{
 	collections::{HashMap, HashSet, hash_map::Entry},
 	pin::pin,
+	time::Duration,
 };
 
-use futures::{FutureExt, Stream, StreamExt, TryStreamExt, stream::try_unfold};
+use futures::{
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::ready, stream::try_unfold,
+};
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, events::TimelineEventType,
-	room_version_rules::RoomVersionRules,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
+	events::TimelineEventType, room_version_rules::RoomVersionRules,
 };
 use serde_json::value::RawValue as RawJsonValue;
+use tokio::time::{Instant, sleep};
 use tuwunel_core::{
-	Err, Result, debug_error, debug_warn, err, implement, info,
+	Err, Error, Result, boxed, debug_error, debug_warn, err, implement, info,
 	utils::{
 		IterStream, OptionExt, ReadyExt,
-		stream::{TryReadyExt, TryWidebandExt, WidebandExt},
+		stream::{BroadbandExt, TryReadyExt, TryWidebandExt, WidebandExt},
 	},
 	warn,
 };
+use tuwunel_database::Cork;
 use tuwunel_matrix::{
+	event::gen_event_id,
 	pdu::Pdu,
 	room::state::resolution::{AuthCheckOutcome, events::RoomCreateEvent},
 };
 
 use super::super::{Service, VerifiedPdu};
+use crate::fetcher::{Op, Opts};
+
+/// How many events one join may fetch beyond those its response lists.
+///
+/// A member takes one event for each replaced membership behind the current one,
+/// seldom more than two, so this restores a few thousand members.
+const FETCH_MAX: usize = 8192;
+const FETCH_WIDTH: usize = 16;
+
+/// How long the fetching may last, all rounds together.
+///
+/// Each round waits for the last, and a chain of replaced events takes a round
+/// per event.
+const FETCH_WINDOW: Duration = Duration::from_mins(1);
 
 /// Pairs a verified send_join event with whether the response's `state` list
 /// carried it.
 type Candidate = (VerifiedPdu, bool);
+
+/// An event read from a send_join response, or the ID of one refused here.
+///
+/// The ID is kept because a refused event must not be fetched.
+type Received = Result<Candidate, OwnedEventId>;
 
 /// The admitted state events of a send_join response, by short state key.
 ///
@@ -46,6 +72,24 @@ type Admitted = (OwnedEventId, Pdu, bool);
 pub(super) struct SendJoinEvents<'a> {
 	pub(super) auth_chain: &'a [Box<RawJsonValue>],
 	pub(super) state: &'a [Box<RawJsonValue>],
+
+	/// Server that sent the response, and the only one its missing events are
+	/// fetched from.
+	pub(super) resident: &'a ServerName,
+
+	/// When the join began, which bounds how long it may fetch.
+	pub(super) began: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct Room<'a> {
+	id: &'a RoomId,
+	version_id: &'a RoomVersionId,
+	rules: &'a RoomVersionRules,
+	known_create: Option<&'a EventId>,
+	implicit_create: Option<&'a OwnedEventId>,
+	resident: &'a ServerName,
+	began: Instant,
 }
 
 /// Tracks the events of one send_join response not yet admitted and the IDs
@@ -58,17 +102,37 @@ struct Admission<Incoming> {
 	waiting: HashMap<OwnedEventId, Vec<Candidate>>,
 	woken: Vec<Candidate>,
 	accepted: HashSet<OwnedEventId>,
+
+	/// IDs the response listed, those of refused events included.
+	listed: HashSet<OwnedEventId>,
+
+	/// IDs it did not list, each fetched or tried once.
+	asked: HashSet<OwnedEventId>,
+	fetches: Option<Fetches>,
+
+	/// Held while events are stored, never while waiting on the network.
+	cork: Option<Cork>,
 }
 
-/// Admits each verified event once its auth dependencies from this response
-/// have passed, returning the state the response's `state` list names.
+struct Fetches {
+	began: Instant,
+	window: Duration,
+	rounds: usize,
+	fetched: usize,
+	expired: bool,
+}
+
+/// Admits each verified event once its auth dependencies have passed, returning
+/// the state the response's `state` list names.
 ///
 /// A stored event is not evidence that this response contains an authorized
-/// chain, and the lists need not be in dependency order. An event naming a
-/// different create event than the room's, or a local user's join sent by
-/// someone else, is dropped before admission, as are the events depending on
-/// it. Two admitted state events for one state key fail the response. State
-/// events left out of a successful response are counted in the log.
+/// chain, and the lists need not be in dependency order. A dependency missing
+/// from both lists is fetched from the server that sent them, for authorization
+/// only. An event naming a different create event than the room's, or a local
+/// user's join sent by someone else, is dropped before admission, as are the
+/// events depending on it. Two admitted state events for one state key fail the
+/// response. State events left out of a successful response are counted in the
+/// log.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all, fields(%room_id))]
 pub(super) async fn ingest_send_join_events(
@@ -76,7 +140,7 @@ pub(super) async fn ingest_send_join_events(
 	room_id: &RoomId,
 	room_version_id: &RoomVersionId,
 	room_version_rules: &RoomVersionRules,
-	SendJoinEvents { auth_chain, state }: SendJoinEvents<'_>,
+	SendJoinEvents { auth_chain, state, resident, began }: SendJoinEvents<'_>,
 ) -> Result<Snapshot> {
 	let received = state.len();
 
@@ -98,35 +162,42 @@ pub(super) async fn ingest_send_join_events(
 		.known_create_id(room_id)
 		.await?;
 
+	let room = Room {
+		id: room_id,
+		version_id: room_version_id,
+		rules: room_version_rules,
+		known_create: known_create.as_deref(),
+		implicit_create: implicit_create.as_ref(),
+		resident,
+		began,
+	};
+
 	let auth_events = self
-		.verified_pdus(room_id, room_version_id, room_version_rules, auth_chain, "auth_chain")
-		.map(|pdu| (pdu, false));
+		.verified_pdus(room, auth_chain, "auth_chain")
+		.map_ok(|pdu| (pdu, false));
 
 	let state_events = self
-		.verified_pdus(room_id, room_version_id, room_version_rules, state, "state")
-		.map(|pdu| (pdu, true));
+		.verified_pdus(room, state, "state")
+		.map_ok(|pdu| (pdu, true));
 
 	let incoming = auth_events
 		.chain(state_events)
-		.ready_filter(|((event_id, pdu, ..), _)| {
-			self.services
-				.event_handler
-				.check_event_provenance(pdu, room_version_rules, known_create.as_deref())
-				.inspect_err(|error| debug_warn!(?event_id, %error, "Refused send_join event."))
-				.is_ok()
-		});
+		.ready_and_then(|candidate| self.check_provenance(room, candidate))
+		.fuse();
 
 	let admission = Admission {
 		incoming: pin!(incoming),
 		waiting: HashMap::new(),
 		woken: Vec::new(),
 		accepted: HashSet::new(),
+		listed: HashSet::new(),
+		asked: HashSet::new(),
+		fetches: None,
+		cork: Some(self.services.db.cork_and_flush()),
 	};
 
-	let _cork = self.services.db.cork_and_flush();
-
 	let (snapshot, waiting) = self
-		.admit_all(admission, room_version_id, room_version_rules, implicit_create.as_ref())
+		.admit_all(admission, room)
 		.boxed() // query-depth firewall
 		.await?;
 
@@ -137,7 +208,7 @@ pub(super) async fn ingest_send_join_events(
 	Ok(snapshot)
 }
 
-/// Admits a response's events until none is left to read or wake.
+/// Admits a response's events until none is left to read, wake or fetch.
 ///
 /// Returns the state its `state` list names and how many events of that list
 /// were still waiting for another at the end.
@@ -146,21 +217,19 @@ pub(super) async fn ingest_send_join_events(
 async fn admit_all<Incoming>(
 	&self,
 	mut admission: Admission<Incoming>,
-	room_version_id: &RoomVersionId,
-	room_version_rules: &RoomVersionRules,
-	implicit_create: Option<&OwnedEventId>,
+	room: Room<'_>,
 ) -> Result<(Snapshot, usize)>
 where
-	Incoming: Stream<Item = Candidate> + Send + Unpin,
+	Incoming: Stream<Item = Received> + Send + Unpin,
 {
 	let snapshot = try_unfold(&mut admission, async |admission| {
-		let Some(candidate) = admission.next().await else {
+		let Some(candidate) = self.next_candidate(admission, room).await else {
 			return Ok(None);
 		};
 
 		let admitted = admission
-			.admissible(candidate, implicit_create)
-			.map_async(|candidate| self.admit(candidate, room_version_id, room_version_rules))
+			.admissible(candidate, room.implicit_create)
+			.map_async(|candidate| self.admit(candidate, room.version_id, room.rules))
 			.map(|admitted| admitted.transpose().map(Option::flatten))
 			.await?;
 
@@ -188,9 +257,43 @@ where
 		Ok((shortstatekey, event_id))
 	})
 	.ready_try_fold(HashMap::new(), insert_state)
-	.await?;
+	.await;
 
-	Ok((snapshot, admission.waiting_state()))
+	admission.log_fetches(room.id);
+
+	Ok((snapshot?, admission.waiting_state()))
+}
+
+/// Takes the next candidate, fetching those the response left out once it has
+/// none left to read or wake.
+///
+/// A round of fetching that brings nothing ends the admission: it could have
+/// named no further event to fetch.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn next_candidate<Incoming>(
+	&self,
+	admission: &mut Admission<Incoming>,
+	room: Room<'_>,
+) -> Option<Candidate>
+where
+	Incoming: Stream<Item = Received> + Send + Unpin,
+{
+	if let Some(candidate) = admission.next().await {
+		return Some(candidate);
+	}
+
+	let unlisted = admission.ask();
+
+	if unlisted.is_empty() {
+		return None;
+	}
+
+	let window = admission.begin_round(|| self.fetch_window(room.began));
+	let fetched = self.fetch_unlisted(room, unlisted, window).await;
+
+	admission.end_round(fetched.into_iter(), self.services.db.cork_and_flush());
+	admission.woken.pop()
 }
 
 /// Takes a woken candidate first, then the next event of the response.
@@ -200,12 +303,198 @@ where
 #[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
 async fn next(&mut self) -> Option<Candidate>
 where
-	Incoming: Stream<Item = Candidate> + Unpin,
+	Incoming: Stream<Item = Received> + Send + Unpin,
 {
 	match self.woken.pop() {
 		| Some(candidate) => Some(candidate),
-		| None => self.incoming.next().await,
+		| None => self.read().await,
 	}
+}
+
+/// Reads on to the next event of the response that was not refused.
+///
+/// The ID of every event read is kept, so that none is fetched.
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+async fn read(&mut self) -> Option<Candidate>
+where
+	Incoming: Stream<Item = Received> + Send + Unpin,
+{
+	self.incoming
+		.by_ref()
+		.filter_map(|received| {
+			let (Ok(((event_id, ..), _)) | Err(event_id)) = &received;
+
+			self.listed.insert(event_id.clone());
+			ready(received.ok())
+		})
+		.next()
+		.await
+}
+
+/// Names the events to fetch next, marking each as asked for.
+///
+/// Over all rounds it names no more than [`FETCH_MAX`].
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn ask(&mut self) -> Vec<OwnedEventId> {
+	let left = FETCH_MAX.saturating_sub(self.asked.len());
+	let unlisted: Vec<_> = self.unlisted().take(left).cloned().collect();
+
+	self.asked.extend(unlisted.iter().cloned());
+	unlisted
+}
+
+/// Names the events that candidates wait for, neither listed by the response nor
+/// asked for yet.
+///
+/// An event it did list was refused, or waits for another itself.
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn unlisted(&self) -> impl Iterator<Item = &OwnedEventId> {
+	self.waiting
+		.keys()
+		.filter(|id| !self.listed.contains(*id))
+		.filter(|id| !self.asked.contains(*id))
+}
+
+/// Counts a round of fetching and lets the cork go for its duration.
+///
+/// Returns how long the round may take. The first round opens the window that
+/// all of them share.
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn begin_round<Window>(&mut self, window: Window) -> Duration
+where
+	Window: FnOnce() -> Duration,
+{
+	self.cork = None;
+
+	self.fetches
+		.get_or_insert_with(|| Fetches {
+			began: Instant::now(),
+			window: window(),
+			rounds: 0,
+			fetched: 0,
+			expired: false,
+		})
+		.count_round()
+		.remaining()
+}
+
+#[implement(Fetches)]
+fn count_round(&mut self) -> &Self {
+	self.rounds = self.rounds.saturating_add(1);
+	self
+}
+
+#[implement(Fetches)]
+#[inline]
+fn remaining(&self) -> Duration { self.window.saturating_sub(self.began.elapsed()) }
+
+/// Returns how long a join begun at `began` may fetch from now on.
+///
+/// That is at most [`FETCH_WINDOW`]. It ends sooner once the join has taken half
+/// the time its client's request may take, so that a slow join still answers.
+#[implement(Service)]
+fn fetch_window(&self, began: Instant) -> Duration {
+	let half_a_request = self
+		.services
+		.config
+		.http
+		.request_timeout
+		.saturating_mul(500);
+
+	Duration::from_millis(half_a_request)
+		.saturating_sub(began.elapsed())
+		.min(FETCH_WINDOW)
+}
+
+/// Fetches the events a response left out from the server that sent it.
+///
+/// Each passes the checks the response's own events do. Unavailable, invalid
+/// and unfinished events are omitted.
+#[implement(Service)]
+// query-depth firewall
+#[boxed]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		events = unlisted.len(),
+	),
+)]
+async fn fetch_unlisted(
+	&self,
+	room: Room<'_>,
+	unlisted: Vec<OwnedEventId>,
+	window: Duration,
+) -> Vec<Candidate> {
+	unlisted
+		.into_iter()
+		.stream()
+		.broadn_filter_map(FETCH_WIDTH, async |event_id| {
+			self.fetch_candidate(room, event_id)
+				.inspect_err(|error| debug_warn!(%error, "Failed to fetch an auth event."))
+				.map(|fetched| self.check_provenance(room, fetched.ok()?).ok())
+				.await
+		})
+		.take_until(sleep(window))
+		.collect()
+		.await
+}
+
+#[implement(Service)]
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%event_id,
+	),
+)]
+async fn fetch_candidate(&self, room: Room<'_>, event_id: OwnedEventId) -> Result<Candidate> {
+	let opts = Opts::new(Op::AuthEvent, room.id.to_owned())
+		.event_id(event_id)
+		.room_version(room.version_id.clone())
+		.candidates([room.resident.to_owned()]);
+
+	let outcome = self.services.fetcher.fetch(opts).await?;
+	let pdu: &RawJsonValue = serde_json::from_slice(&outcome.bytes)?;
+
+	self.verified_pdu(room.id, room.version_id, room.rules, pdu)
+		.map_ok(|pdu| (pdu, false))
+		.await
+}
+
+#[implement(Service)]
+fn check_provenance(&self, room: Room<'_>, candidate: Candidate) -> Received {
+	let ((event_id, pdu, ..), _) = &candidate;
+	let checked = self
+		.services
+		.event_handler
+		.check_event_provenance(pdu, room.rules, room.known_create)
+		.inspect_err(|error| debug_warn!(?event_id, %error, "Refused send_join event."));
+
+	match checked {
+		| Ok(()) => Ok(candidate),
+		| Err(_) => Err(candidate.0.0),
+	}
+}
+
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn end_round<Fetched>(&mut self, fetched: Fetched, cork: Cork)
+where
+	Fetched: ExactSizeIterator<Item = Candidate>,
+{
+	self.cork = Some(cork);
+
+	if let Some(fetches) = self.fetches.as_mut() {
+		fetches.end_round(fetched.len());
+	}
+
+	self.woken.extend(fetched);
+}
+
+#[implement(Fetches)]
+fn end_round(&mut self, fetched: usize) {
+	self.fetched = self.fetched.saturating_add(fetched);
+	self.expired = self.remaining().is_zero();
 }
 
 /// Returns a candidate whose dependencies were all admitted, parking any other
@@ -318,6 +607,35 @@ fn waiting_state(&self) -> usize {
 		.count()
 }
 
+/// Logs what a join fetched beyond its response, if it fetched at all.
+///
+/// `missing` counts the events it set out to fetch, `fetched` those that passed
+/// verification, and `bound` names the limit that ended the fetching early.
+#[implement(Admission, generics = "<Incoming>", params = "<Incoming>")]
+fn log_fetches(&self, room_id: &RoomId) {
+	let Some(fetches) = &self.fetches else {
+		return;
+	};
+
+	let admitted = self.asked.intersection(&self.accepted).count();
+	let bound = match () {
+		| () if fetches.expired => "time",
+		| () if self.unlisted().next().is_some() => "count",
+		| () => "none",
+	};
+
+	info!(
+		%room_id,
+		missing = self.asked.len(),
+		fetched = fetches.fetched,
+		admitted,
+		rounds = fetches.rounds,
+		elapsed = ?fetches.began.elapsed(),
+		bound,
+		"Fetched auth events the send_join response left out."
+	);
+}
+
 /// Logs how many of a response's state events a join left out, if any.
 ///
 /// It is a warning only when some still lack an admitted dependency. An old room
@@ -363,22 +681,41 @@ fn insert_state(
 	Ok(state)
 }
 
-/// Verifies the events of one send_join response list, dropping each that fails.
+/// Verifies the events of one send_join response list.
 ///
 /// The events come back in their response order, each in the form this server
-/// stores it. The list's name labels the log of a failing event.
+/// stores it. One that fails comes back as its ID, or not at all when it has
+/// none. The list's name labels the log of a failing event.
 #[implement(Service)]
 fn verified_pdus<'a>(
 	&'a self,
-	room_id: &'a RoomId,
-	room_version_id: &'a RoomVersionId,
-	room_version_rules: &'a RoomVersionRules,
+	room: Room<'a>,
 	pdus: &'a [Box<RawJsonValue>],
 	list: &'static str,
-) -> impl Stream<Item = VerifiedPdu> + Send + 'a {
+) -> impl Stream<Item = Result<VerifiedPdu, OwnedEventId>> + Send + 'a {
+	let log = move |error: &Error| debug_error!(?error, list, "Invalid send_join event.");
+
 	pdus.iter()
 		.stream()
-		.wide_then(|pdu| self.verified_pdu(room_id, room_version_id, room_version_rules, pdu))
-		.inspect_err(move |error| debug_error!(?error, list, "Invalid send_join event."))
-		.ready_filter_map(Result::ok)
+		.wide_then(move |pdu| {
+			self.verified_pdu(room.id, room.version_id, room.rules, pdu)
+				.inspect_err(log)
+				.map_err(|_| refused_id(pdu, room.version_id))
+		})
+		.ready_filter_map(|verified| match verified {
+			| Ok(pdu) => Some(Ok(pdu)),
+			| Err(event_id) => event_id.map(Err),
+		})
 }
+
+/// Derives the ID of an event that failed verification.
+///
+/// It logs nothing, as the failure was logged already.
+fn refused_id(pdu: &RawJsonValue, room_version_id: &RoomVersionId) -> Option<OwnedEventId> {
+	serde_json::from_str(pdu.get())
+		.ok()
+		.and_then(|value: CanonicalJsonObject| gen_event_id(&value, room_version_id).ok())
+}
+
+#[cfg(test)]
+mod tests;

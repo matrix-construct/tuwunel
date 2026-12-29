@@ -6,7 +6,7 @@ use tracing::Level;
 use tuwunel_core::{Result, config::Figment};
 
 use super::{
-	super::super::{RoomState, StateResponse, admission::SendJoinEvents, complete_state},
+	super::super::{RoomState, StateResponse, complete_state},
 	ingest_events, raw_events,
 };
 use crate::test_utils::{
@@ -70,11 +70,9 @@ async fn omitted_members_are_admitted_from_either_auth_chain() -> Result {
 
 		assert!(texts(&response.state).eq(texts(&full)), "{holder}: the full state");
 
-		let state = ingest_events(services, room_id, &version, SendJoinEvents {
-			auth_chain: &response.auth_chain,
-			state: &response.state,
-		})
-		.await?;
+		let state =
+			ingest_events(services, room_id, &version, &response.auth_chain, &response.state)
+				.await?;
 
 		assert!(state.values().any(|id| id == &join_id), "{holder}: carol's join is state");
 		assert!(state.values().all(|id| id != &invite_id), "{holder}: her invite is not");

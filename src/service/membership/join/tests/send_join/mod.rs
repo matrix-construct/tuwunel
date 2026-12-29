@@ -8,6 +8,7 @@ use serde_json::{
 	Value, from_value, json, to_vec,
 	value::{RawValue as RawJsonValue, to_raw_value},
 };
+use tokio::time::Instant;
 use tracing::Level;
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
@@ -18,7 +19,7 @@ use tuwunel_matrix::{
 
 use super::super::admission::SendJoinEvents;
 use crate::{
-	Services,
+	Service as _, Services,
 	rooms::state::IdMapState,
 	test_utils::{
 		Logs, StateEvent, creator_join, fixture, key_pair, member_event, other_create, pdu_id,
@@ -176,11 +177,12 @@ async fn a_send_join_event_needs_its_auth_chain() -> Result {
 	assert!(!services.timeline.pdu_exists(&name_id).await);
 	assert_eq!(logs.logged(Level::WARN, &left_waiting), 1);
 
+	let warned = logs.logged(Level::WARN, &[]);
 	let state = ingest_response(services, room_id, &[], &[name, join, create]).await?;
 
 	assert!(state.values().any(|id| id == &name_id));
 	assert!(services.timeline.pdu_exists(&name_id).await);
-	assert_eq!(logs.logged(Level::WARN, &[]), 1, "the complete response warns of nothing");
+	assert_eq!(logs.logged(Level::WARN, &[]), warned, "the complete response warns of nothing");
 	assert_eq!(logs.logged(Level::INFO, &[("received", "3")]), 0, "nor counts anything");
 
 	Ok(())
@@ -904,17 +906,30 @@ async fn ingest_as(
 ) -> Result<HashMap<u64, OwnedEventId>> {
 	let auth_chain = raw_events(auth_chain)?;
 	let state = raw_events(state)?;
-	let events = SendJoinEvents { auth_chain: &auth_chain, state: &state };
 
-	ingest_events(services, room_id, version, events).await
+	ingest_events(services, room_id, version, &auth_chain, &state).await
 }
 
+/// Ingests a response whose sender serves nothing more.
+///
+/// The fetcher is closed, so an event asked for beyond the response fails at
+/// once.
 async fn ingest_events(
 	services: &Services,
 	room_id: &RoomId,
 	version: &RoomVersionId,
-	events: SendJoinEvents<'_>,
+	auth_chain: &[Box<RawJsonValue>],
+	state: &[Box<RawJsonValue>],
 ) -> Result<HashMap<u64, OwnedEventId>> {
+	services.fetcher.interrupt().await;
+
+	let events = SendJoinEvents {
+		auth_chain,
+		state,
+		resident: server_name!("resident.example"),
+		began: Instant::now(),
+	};
+
 	services
 		.membership
 		.ingest_send_join_events(room_id, version, &room_version_rules(version)?, events)

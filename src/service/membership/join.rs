@@ -115,6 +115,7 @@ struct Attempt<'a> {
 	reason: Option<String>,
 	extra_content: Option<&'a CanonicalJsonObject>,
 	state_lock: RoomMutexGuard,
+	began: Instant,
 }
 
 #[implement(Service)]
@@ -138,6 +139,7 @@ pub async fn join<'a>(
 		extra_content,
 	}: Join<'a>,
 ) -> Result {
+	let began = Instant::now();
 	let route = self
 		.join_route(sender_user, room_id, orig_room_id, servers)
 		.await;
@@ -203,6 +205,7 @@ pub async fn join<'a>(
 		reason,
 		extra_content,
 		state_lock,
+		began,
 	};
 
 	match federation_lock {
@@ -374,6 +377,7 @@ async fn join_remote(
 		reason,
 		extra_content,
 		state_lock,
+		began,
 	}: Attempt<'_>,
 	_federation_lock: RoomMutexGuard,
 ) -> Result {
@@ -481,6 +485,8 @@ async fn join_remote(
 	let events = SendJoinEvents {
 		auth_chain: &response.auth_chain,
 		state: &response.state,
+		resident: &remote_server,
+		began,
 	};
 
 	let state = self
@@ -895,6 +901,7 @@ async fn join_local(
 		reason,
 		extra_content,
 		state_lock,
+		..
 	}: Attempt<'_>,
 ) -> Result {
 	debug_info!("We can join locally");
