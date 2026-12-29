@@ -18,7 +18,7 @@ use tuwunel_service::{
 	media::{Animate, Dim},
 };
 
-use super::{answered, asked, fixture_user, multipart, not_asked_to_wait};
+use super::{BOUNDARY, answered, asked, enveloped, fixture_user, multipart, not_asked_to_wait};
 
 /// One answer of the peer, and the error it becomes.
 struct Refusal {
@@ -68,12 +68,24 @@ pub(super) const RESPONSE_LIMIT: usize = 65_536;
 
 const MOVED: &str = "peerrefusal0moved";
 
+/// Media the peer answers with an empty first part.
+///
+/// Every part has a line break before its headers, and the parser once relied
+/// on finding it.
+const MALFORMED: &str = "peerrefusal0malformed";
+
 const HOUR: Duration = Duration::from_hours(1);
 
 /// The peer's answer for media it refuses to send, or none for any other.
 ///
 /// Where it does not refuse, it sends more than this server reads.
 pub(super) fn answer(path: &str) -> Option<Response> {
+	if path.ends_with(MALFORMED) {
+		let body = format!("\r\n--{BOUNDARY}\r\n--{BOUNDARY}\r\n\r\nfile\r\n--{BOUNDARY}--");
+
+		return Some(enveloped(body.into_bytes()));
+	}
+
 	let refusal = REFUSALS
 		.iter()
 		.map(|refusal| (refusal.media_id, refusal.status, refusal.errcode))
@@ -99,7 +111,10 @@ pub(super) async fn exercise(services: &Services, peer: &ServerName) -> Result {
 		is_relayed(services, peer, refusal).await?;
 	}
 
-	an_absent_file_is_sought_on_the_old_endpoint(services, peer).await?;
+	for media_id in [MOVED, MALFORMED] {
+		is_sought_on_the_old_endpoint(services, peer, media_id).await?;
+	}
+
 	a_malformed_id_is_not_asked_for(services, peer).await
 }
 
@@ -153,19 +168,25 @@ async fn is_relayed(services: &Services, peer: &ServerName, refusal: &Refusal) -
 	Ok(())
 }
 
+/// A file the peer does not have, or answers unreadably, is asked for on its
+/// old endpoint.
+///
+/// A media repository can fail on the new endpoint alone, so neither answer is
+/// final.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn an_absent_file_is_sought_on_the_old_endpoint(
+async fn is_sought_on_the_old_endpoint(
 	services: &Services,
 	peer: &ServerName,
+	media_id: &str,
 ) -> Result {
-	let mxc = Mxc { server_name: peer, media_id: MOVED };
+	let mxc = Mxc { server_name: peer, media_id };
 	let before = answered();
 
 	services.media.get_or_fetch(&mxc, HOUR).await?;
 
 	match asked(before) {
 		| 2 => Ok(()),
-		| times => Err!("the peer was asked {times} times for media it has moved"),
+		| times => Err!("the peer was asked {times} times for {media_id}"),
 	}
 }
 
