@@ -223,10 +223,10 @@ impl crate::Service for Service {
 ///
 /// # Errors
 ///
-/// A failed read of a member event among the added cells, or of a member's
-/// transition inputs, returns with the membership rows, the room's counts and
-/// its state pointer unchanged; a remote member's stub created while preparing
-/// may remain.
+/// A failed read of an added cell's key, of a member event among those cells or
+/// of a member's transition inputs. The membership rows, the room's counts and
+/// its state pointer are then unchanged, while a remote member's stub created in
+/// preparing may remain.
 #[implement(Service)]
 // size firewall
 #[boxed(debug)]
@@ -246,7 +246,7 @@ pub async fn force_state<'a>(
 	added: &'a CompressedState,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	let events = self.replay_events(added).await?;
+	let events = self.replay_added(added).await?;
 	let replay = self
 		.prepare_replay(room_id, &events, None)
 		.await?;

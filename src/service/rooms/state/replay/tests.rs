@@ -17,16 +17,23 @@ use ruma::{
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{
-	Result,
+	Result, at,
 	config::Figment,
-	utils::{BoolExt, future::pending_after},
+	utils::{BoolExt, IterStream, future::pending_after},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::PduCount;
+use tuwunel_matrix::{EventTypeExt, PduCount};
 
+use super::Events;
 use crate::{
 	Services,
-	rooms::state_compressor::{CompressedStateEvent, HashSetCompressStateEvent},
+	rooms::{
+		manifold::Change,
+		short::ShortEventId,
+		state_compressor::{
+			CompressedStateEvent, HashSetCompressStateEvent, parse_compressed_state_event,
+		},
+	},
 	test_utils::{
 		aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
 		put_predecessor_data, readable, save_room_state, set_membership, store_outlier,
@@ -260,7 +267,7 @@ async fn a_replay_leaves_out_the_member_its_event_names() -> Result {
 	let also_joined = member(services, room(), carol(), "join").await?;
 	let events = services
 		.state
-		.replay_events(&[joined, also_joined].into())
+		.replay_added(&[joined, also_joined].into())
 		.await?;
 
 	let replay = services
@@ -301,7 +308,7 @@ async fn a_replays_joins_count_the_members_it_changes() -> Result {
 	let kept = member(services, room(), carol(), "join").await?;
 	let events = services
 		.state
-		.replay_events(&[joined, left, kept].into())
+		.replay_added(&[joined, left, kept].into())
 		.await?;
 
 	let state = &services.state;
@@ -571,6 +578,62 @@ async fn an_unreadable_non_member_event_is_skipped() -> Result {
 	Ok(())
 }
 
+/// A readable member event replays regardless of its cell's key.
+///
+/// The replay checks the key only when it cannot read the event.
+#[tokio::test]
+async fn a_member_event_under_another_cell_replays() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let joined = short_member(services, alice(), "join").await?;
+	let topic = StateEventType::RoomTopic.with_state_key("");
+	let changes = [(topic, Some(joined))];
+	let events = services
+		.state
+		.replay_events(changes.iter().try_stream())
+		.await?;
+
+	let expected = member_event(alice(), "join")?;
+
+	assert!(holds_only(&events, &expected), "the member event is not read");
+
+	Ok(())
+}
+
+/// The replay skips a member's removed cell, alone or ahead of another change.
+///
+/// A removed cell names no event, and a read of one would refuse the replay.
+#[tokio::test]
+async fn a_removed_member_cell_replays_nothing() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let joined = short_member(services, carol(), "join").await?;
+	let cell = |user_id: &UserId| StateEventType::RoomMember.with_state_key(user_id.as_str());
+	let changes = [(cell(alice()), None), (cell(carol()), Some(joined))];
+	let replayed = async |changes: &[Change]| {
+		services
+			.state
+			.replay_events(changes.iter().try_stream())
+			.await
+			.expect("the removed cell is not read")
+	};
+
+	let nothing = replayed(&changes[..1]).await;
+	let events = replayed(&changes).await;
+	let expected = member_event(carol(), "join")?;
+
+	assert!(nothing.0.is_empty(), "the removed cell replays an event");
+	assert!(holds_only(&events, &expected), "not the added cell alone");
+
+	Ok(())
+}
+
 /// A member the new state drops keeps the membership it had.
 ///
 /// The new state holds no event of Bob's in place of his join, so the replay
@@ -662,6 +725,25 @@ async fn topic(services: &Services) -> Result<CompressedStateEvent> {
 	let pdu = with_state_key(pdu_json(event_id, room(), alice(), &kind, &content), "");
 
 	store_outlier(services, &kind, "", event_id, pdu).await
+}
+
+async fn short_member(
+	services: &Services,
+	user_id: &UserId,
+	membership: &str,
+) -> Result<ShortEventId> {
+	member(services, room(), user_id, membership)
+		.await
+		.map(parse_compressed_state_event)
+		.map(at!(1))
+}
+
+fn holds_only(events: &Events, event_id: &EventId) -> bool {
+	events
+		.0
+		.iter()
+		.map(|event| &event.event_id)
+		.eq([event_id])
 }
 
 /// Stores `user_id`'s member event in `room_id` as an outlier, returning its

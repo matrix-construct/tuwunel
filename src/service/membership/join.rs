@@ -803,10 +803,10 @@ fn merge_restricted_signature(
 ///
 /// # Errors
 ///
-/// A failed read of the room's state pointer or of the response's events, a
-/// failed save of the pre-join snapshot, a failed preparation of a replayed
-/// member or of the join's state, or the append's own error. The saved
-/// snapshot and a remote member's stub may remain.
+/// A failed read of the room's state pointer, or of an event or a state key of
+/// the response's state. A failed save of the pre-join snapshot, a failed
+/// preparation of a replayed member or of the join's state, or the append's own
+/// error. The saved snapshot and a remote member's stub may remain.
 #[implement(Service)]
 // size firewall: a cold path, kept out of the futures awaiting it, tests' included
 #[boxed]
@@ -844,7 +844,7 @@ async fn append_remote_join<'a>(
 		.save_state_on(Arc::new(compressed), committed)
 		.await?;
 
-	let events = self.services.state.replay_events(&added).await?;
+	let events = self.services.state.replay_added(&added).await?;
 
 	// On a first join the whole response's state, released before the write.
 	drop(added);

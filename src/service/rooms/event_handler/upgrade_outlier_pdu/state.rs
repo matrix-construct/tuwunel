@@ -165,7 +165,7 @@ async fn withheld_prev(&self, prev: &EventId) -> Result<bool> {
 /// # Errors
 ///
 /// Returns a failed resolution or snapshot write, or a failed read of an added
-/// cell's event that may be a member's.
+/// cell's key, or of its event when the key names a member.
 #[implement(super::super::Service)]
 async fn resolve_and_prepare_state_after(
 	&self,
@@ -217,7 +217,7 @@ async fn resolve_and_prepare_state_after(
 		"Preparing new room state."
 	);
 
-	let added_members = self.services.state.replay_events(&added).await?;
+	let added_members = self.services.state.replay_added(&added).await?;
 
 	Ok(StateAfter { shortstatehash, added_members })
 }

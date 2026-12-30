@@ -32,7 +32,10 @@ use tuwunel_core::{
 use tuwunel_database::{Map, Txn};
 use tuwunel_matrix::room::state::resolution::StateMap;
 
-use crate::rooms::short::{ShortEventId, ShortId, ShortStateHash, ShortStateKey};
+use crate::rooms::{
+	manifold::Change,
+	short::{ShortEventId, ShortId, ShortStateHash, ShortStateKey},
+};
 
 /// Persists, reconstructs, and caches compressed room state snapshots.
 ///
@@ -315,6 +318,29 @@ pub async fn compress_state_map(
 		.try_collect()
 		.map_ok(Arc::new)
 		.await
+}
+
+/// Streams a compressed delta's added cells as changes by their keys.
+///
+/// The changes keep the delta's order, each naming its event by the short ID the
+/// delta holds. A cell whose state key does not resolve is an error in its place.
+#[implement(Service)]
+pub fn added_changes<'a>(
+	&'a self,
+	added: &'a CompressedState,
+) -> impl Stream<Item = Result<Change>> + Send + 'a {
+	let cells = added
+		.iter()
+		.copied()
+		.map(parse_compressed_state_event);
+
+	let shorteventids = cells.clone().map(at!(1)).stream();
+
+	self.services
+		.short
+		.multi_get_statekey_from_short(cells.map(at!(0)).stream())
+		.zip(shorteventids)
+		.map(|(key, shorteventid)| key.map(|key| (key, Some(shorteventid))))
 }
 
 /// Compresses a stream of state-key and event-ID pairs.

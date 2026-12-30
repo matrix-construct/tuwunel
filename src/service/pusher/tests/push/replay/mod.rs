@@ -182,7 +182,7 @@ async fn evaluated(
 
 	let added: CompressedState = try_join_all(stored).await?.into_iter().collect();
 	let state = &services.state;
-	let events = state.replay_events(&added).await?;
+	let events = state.replay_added(&added).await?;
 	let replay = state.prepare_replay(room, &events, None).await?;
 	let joins = state.replay_joins(&replay, &events, None).await;
 	let push = services

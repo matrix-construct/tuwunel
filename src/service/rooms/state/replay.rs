@@ -9,9 +9,9 @@
 #[cfg(test)]
 mod tests;
 
-use std::ops::Deref;
+use std::{borrow::Borrow, ops::Deref};
 
-use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{
 	OwnedEventId, RoomId, UInt, UserId,
 	events::{
@@ -32,15 +32,16 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_database::Txn;
-use tuwunel_matrix::{Event, PduCount, PduEvent};
+use tuwunel_matrix::{Event, PduCount, PduEvent, TypeStateKey};
 
 use super::Service;
 use crate::{
 	globals::Permit,
 	rooms::{
-		short::{ShortEventId, ShortStateKey},
+		manifold::Change,
+		short::ShortEventId,
 		state_cache::{MembershipUpdate, Prepared, Staged, StrippedRoomState},
-		state_compressor::{CompressedState, CompressedStateEvent, parse_compressed_state_event},
+		state_compressor::CompressedState,
 	},
 };
 
@@ -102,30 +103,55 @@ pub(crate) struct Joins<'a>(Changes<'a>);
 /// A replay usually changes joined membership for at most one user.
 type Changes<'a> = SmallVec<[(&'a UserId, bool); 1]>;
 
-/// Reads the member events among a forced state's added cells.
+/// Reads the member events among a compressed delta's added cells.
 ///
-/// A readable event supplies its own type. When the event read fails, the cell
-/// is skipped only if its short state key names a non-member event type.
+/// The cells replay as changes by their keys, so each key must resolve.
 ///
 /// # Errors
 ///
-/// Returns the first failed read of a cell that may be a member's, one whose
-/// state key names a member event or cannot be read either, so the replay
-/// cannot be complete.
+/// A cell whose state key does not resolve, or as [`Service::replay_events`].
 #[implement(Service)]
-#[tracing::instrument(
-	level = "debug",
-	skip_all,
-	fields(
-		added = added.len(),
-	),
-)]
-pub(crate) async fn replay_events(&self, added: &CompressedState) -> Result<Events> {
-	let events: Vec<_> = added
-		.iter()
-		.copied()
-		.try_stream()
-		.broad_and_then(|cell| self.cell_event(cell))
+pub(crate) fn replay_added<'a>(
+	&'a self,
+	added: &'a CompressedState,
+) -> impl Future<Output = Result<Events>> + Send + 'a {
+	let changes = self
+		.services
+		.state_compressor
+		.added_changes(added);
+
+	self.replay_events(changes)
+}
+
+/// Reads the member events among the cells a state change adds.
+///
+/// A cell the change removes is not read. A readable event supplies its own
+/// type. When the event read fails, the cell is skipped only if its key names a
+/// non-member event type.
+///
+/// # Errors
+///
+/// Returns the stream's first error, or the first failed read of an event whose
+/// cell's key names a member, so the replay cannot be complete.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn replay_events<Cells, Cell>(&self, changes: Cells) -> Result<Events>
+where
+	Cells: Stream<Item = Result<Cell>> + Send,
+	Cell: Borrow<Change> + Send,
+{
+	let named = |cell: Cell| {
+		let shorteventid = cell.borrow().1;
+
+		shorteventid.map(|shorteventid| (cell, shorteventid))
+	};
+
+	let events: Vec<_> = changes
+		.ready_try_filter_map(|cell| Ok(named(cell)))
+		.broad_and_then(async |(cell, shorteventid)| {
+			self.cell_event(&cell.borrow().0, shorteventid)
+				.await
+		})
 		.ready_try_filter_map(|pdu| {
 			Ok(pdu.filter(|pdu| *pdu.kind() == TimelineEventType::RoomMember))
 		})
@@ -136,13 +162,15 @@ pub(crate) async fn replay_events(&self, added: &CompressedState) -> Result<Even
 }
 
 #[implement(Service)]
-async fn cell_event(&self, cell: CompressedStateEvent) -> Result<Option<PduEvent>> {
-	let (shortstatekey, shorteventid) = parse_compressed_state_event(cell);
-
-	match self.event_at(shorteventid).await {
-		| Ok(pdu) => Ok(Some(pdu)),
-		| Err(error) => self.unread_cell(shortstatekey, error).await,
-	}
+async fn cell_event(
+	&self,
+	key: &TypeStateKey,
+	shorteventid: ShortEventId,
+) -> Result<Option<PduEvent>> {
+	self.event_at(shorteventid)
+		.map_ok(Some)
+		.or_else(|error| ready(unread_cell(key, error)))
+		.await
 }
 
 #[implement(Service)]
@@ -156,27 +184,10 @@ async fn event_at(&self, shorteventid: ShortEventId) -> Result<PduEvent> {
 	self.services.timeline.get_pdu(&event_id).await
 }
 
-/// Decides an unreadable cell by its state key, returning the event's read
-/// error for a member's cell or one whose state key cannot be read either.
-///
-/// A cell whose state key cannot be read may be a member's too, so the error
-/// kept is the event read's, the one that leaves the replay incomplete.
-#[implement(Service)]
-async fn unread_cell(
-	&self,
-	shortstatekey: ShortStateKey,
-	error: Error,
-) -> Result<Option<PduEvent>> {
-	let Ok((kind, _)) = self
-		.services
-		.short
-		.get_statekey_from_short(shortstatekey)
-		.await
-	else {
-		return Err(error);
-	};
-
-	if kind == StateEventType::RoomMember {
+/// Decides a cell whose event cannot be read by the type its key names,
+/// returning the read's error for a member's cell.
+fn unread_cell((kind, _): &TypeStateKey, error: Error) -> Result<Option<PduEvent>> {
+	if *kind == StateEventType::RoomMember {
 		return Err(error);
 	}
 

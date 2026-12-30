@@ -11,9 +11,9 @@ use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
 use super::{
 	CompressedState, CompressedStateEvent, Delta, ShortStateInfo, compress_state_event,
-	state_diff,
+	parse_compressed_state_event, state_diff,
 };
-use crate::test_utils::{compress_state, fixture};
+use crate::test_utils::{compress_state, fixture, unmap_key};
 
 /// A short state hash naming no stored snapshot.
 const UNSTORED: u64 = 9999;
@@ -139,6 +139,42 @@ async fn a_state_map_compresses_with_its_keys_interned() -> Result {
 
 	assert_eq!(*compressed, expected, "an entry does not pair its own key and event");
 	assert_eq!(compress().await?, compressed, "a second pass interned other IDs");
+
+	Ok(())
+}
+
+/// A delta's cells read as changes by their keys, in the delta's order.
+///
+/// A cell whose key does not resolve fails the read, and is not left out.
+#[tokio::test]
+async fn added_changes_refuses_a_key_that_does_not_resolve() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (name, topic) = (&StateEventType::RoomName, &StateEventType::RoomTopic);
+	let named = compress_state(services, name, "", event_id!("$name")).await;
+	let titled = compress_state(services, topic, "", event_id!("$topic")).await;
+	let added: CompressedState = [named, titled].into();
+	let changes = async || {
+		services
+			.state_compressor
+			.added_changes(&added)
+			.try_collect::<Vec<_>>()
+			.await
+	};
+
+	let expected = [
+		(name.with_state_key(""), Some(parse_compressed_state_event(named).1)),
+		(topic.with_state_key(""), Some(parse_compressed_state_event(titled).1)),
+	];
+
+	assert_eq!(changes().await?, expected, "a change does not pair its cell's key and event");
+
+	unmap_key(services, topic, "").await?;
+
+	assert!(changes().await.is_err(), "a cell whose key does not resolve was left out");
 
 	Ok(())
 }
