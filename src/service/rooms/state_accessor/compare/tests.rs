@@ -4,10 +4,14 @@
 //! version, so a comparison of two states has one answer however each of them is
 //! stored.
 
-use futures::StreamExt;
+use futures::{StreamExt, TryFutureExt};
+use ruma::{event_id, events::StateEventType};
 use tuwunel_core::{Result, utils::stream::Tools};
 
-use crate::{rooms::state_accessor::Base, test_utils::mixed_fixture};
+use crate::{
+	rooms::state_accessor::Base,
+	test_utils::{compress_state, mixed_fixture, unmap_key},
+};
 
 #[tokio::test]
 async fn deltas_route_by_meta_row() -> Result {
@@ -73,6 +77,86 @@ async fn deltas_route_by_meta_row() -> Result {
 	assert_eq!(twins, [], "equal states on two stores differ in nothing");
 	assert_eq!(itself, (0, 0), "a state beside itself is not resolved, and adds nothing");
 	assert_eq!(changes, (2, 3), "two handles are resolved once each");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn state_equals_routes_by_meta_row() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let pairs = || mixed.legacy.into_iter().zip(mixed.manifold);
+	let compressed = |shortstatehash| {
+		services
+			.state_compressor
+			.load_shortstatehash_info(shortstatehash)
+			.map_ok(|layers| layers.last().expect("a layer").full_state.clone())
+	};
+
+	for (of, (snapshot, _)) in pairs().enumerate() {
+		let state = compressed(snapshot).await?;
+
+		for (at, (legacy, manifold)) in pairs().enumerate() {
+			let equal = accessor.state_equals(legacy, &state).await?;
+			let equal_on_manifold = accessor.state_equals(manifold, &state).await?;
+
+			assert_eq!(equal, of == at, "the entries of state {of} beside state {at}");
+			assert_eq!(equal_on_manifold, of == at, "state {of} beside state {at}, a version");
+		}
+	}
+
+	let second = compressed(mixed.legacy[1]).await?;
+	let third = compressed(mixed.legacy[2]).await?;
+
+	// This cell sorts last, so the shorter side is a proper prefix of the longer.
+	let custom = &StateEventType::from("org.example.cell");
+	let last = compress_state(services, custom, "a", event_id!("$short")).await;
+	let one_less = second
+		.iter()
+		.copied()
+		.filter(|entry| *entry != last)
+		.collect();
+
+	let one_more = third.iter().copied().chain([last]).collect();
+	let shorter = accessor
+		.state_equals(mixed.manifold[1], &one_less)
+		.await?;
+
+	let longer = accessor
+		.state_equals(mixed.manifold[2], &one_more)
+		.await?;
+
+	assert!(!shorter, "the entries lack the version's last cell");
+	assert!(!longer, "the version lacks the entries' last cell");
+
+	let member = &StateEventType::RoomMember;
+	let carol = compress_state(services, member, "@carol:localhost", event_id!("$carol")).await;
+	let one_more = second.iter().copied().chain([carol]).collect();
+
+	unmap_key(services, member, "@carol:localhost").await?;
+
+	let padded = accessor
+		.state_equals(mixed.manifold[1], &one_more)
+		.await?;
+
+	assert!(!padded, "a further entry is one too many, though its key does not resolve");
+
+	unmap_key(services, member, "@alice:localhost").await?;
+
+	let by_short_key = accessor
+		.state_equals(mixed.legacy[1], &second)
+		.await?;
+
+	let by_logical_key = accessor
+		.state_equals(mixed.manifold[1], &second)
+		.await?;
+
+	assert!(by_short_key, "a snapshot resolves none of the keys it compares");
+	assert!(!by_logical_key, "an entry whose key does not resolve is not the version's");
 
 	Ok(())
 }

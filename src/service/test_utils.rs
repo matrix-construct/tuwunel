@@ -762,6 +762,31 @@ pub(crate) async fn compress_state(
 		.expect("short event ID")
 }
 
+/// Deletes a state key's reverse mapping.
+///
+/// The forward one stays, so a read still finds the key's short ID but cannot
+/// resolve it back to the key.
+pub(crate) async fn unmap_key(
+	services: &Services,
+	event_type: &StateEventType,
+	state_key: &str,
+) -> Result {
+	let shortstatekey = services
+		.short
+		.get_shortstatekey(event_type, state_key)
+		.await?;
+
+	services.db["shortstatekey_statekey"].del(shortstatekey);
+
+	let resolved = services
+		.short
+		.get_statekey_from_short(shortstatekey)
+		.await;
+
+	assert!(resolved.is_err(), "the key ({event_type}, {state_key:?}) still resolves");
+	Ok(())
+}
+
 /// Creates a user with one device for each ID given.
 ///
 /// Key and connection writes are skipped for a device that does not exist, so

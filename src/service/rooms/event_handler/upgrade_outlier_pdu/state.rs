@@ -238,13 +238,8 @@ async fn is_room_state(&self, room_id: &RoomId, state: &CompressedState) -> bool
 	};
 
 	self.services
-		.state_compressor
-		.load_shortstatehash_info(shortstatehash)
-		.map_ok(|layers| {
-			layers
-				.last()
-				.is_some_and(|current| *current.full_state == *state)
-		})
+		.state_accessor
+		.state_equals(shortstatehash, state)
 		.unwrap_or_default()
 		.await
 }
