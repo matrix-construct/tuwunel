@@ -485,7 +485,19 @@ async fn remove_device_locked<'a>(
 
 	let userdeviceid = (user_id, device_id);
 
-	self.db.keyid_key.del(userdeviceid);
+	// A cross-signing key named by this ID shares the row, so an unread pointer keeps it.
+	let is_device_row = self
+		.is_cross_signing_key_id(user_id, device_id.as_str())
+		.await
+		.inspect_err(|error| {
+			warn!(%user_id, %device_id, %error, "Kept the keys stored for a removed device.");
+		})
+		.is_ok_and(|is_cross_signing| !is_cross_signing);
+
+	if is_device_row {
+		self.db.keyid_key.del(userdeviceid);
+	}
+
 	self.db.userdeviceid_metadata.del(userdeviceid);
 	self.db.oidcdevice_userdeviceid.del(userdeviceid);
 

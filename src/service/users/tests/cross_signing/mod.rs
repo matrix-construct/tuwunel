@@ -1,6 +1,7 @@
 //! What an upload of cross-signing keys must bring to be stored.
 
 mod protected;
+mod removal;
 
 use ruma::{
 	UserId,
@@ -19,6 +20,8 @@ use crate::{
 };
 
 type Upload = [Value; 3];
+type Pointers = [Option<Vec<u8>>; 3];
+type Rows = [Option<(Vec<u8>, Vec<u8>)>; 3];
 
 const POINTERS: [&str; 3] =
 	["userid_masterkeyid", "userid_selfsigningkeyid", "userid_usersigningkeyid"];
@@ -227,4 +230,36 @@ async fn store(services: &Services, user_id: &UserId, upload: &Upload) -> Result
 		.users
 		.add_cross_signing_keys(user_id, &root, &own, &others, true)
 		.await
+}
+
+/// Each role's pointer row with the key row it names, byte for byte.
+///
+/// A role is `None` when either row is missing or cannot be read.
+async fn rows(services: &Services, user_id: &UserId) -> Rows {
+	let [root, self_signing, user_signing] = pointers(services, user_id).await;
+	let row = async |pointer: Option<Vec<u8>>| {
+		let pointer = pointer?;
+		let key = services.db["keyid_key"]
+			.get(&pointer)
+			.await
+			.ok()?;
+
+		Some((pointer, key.to_vec()))
+	};
+
+	[row(root).await, row(self_signing).await, row(user_signing).await]
+}
+
+async fn pointers(services: &Services, user_id: &UserId) -> Pointers {
+	let pointer = async |map: &str| {
+		services.db[map]
+			.get(user_id)
+			.await
+			.ok()
+			.map(|pointer| pointer.to_vec())
+	};
+
+	let [root, self_signing, user_signing] = POINTERS;
+
+	[pointer(root).await, pointer(self_signing).await, pointer(user_signing).await]
 }

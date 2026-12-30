@@ -13,15 +13,12 @@ use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Deserialized, Json, serialize_key};
 
-use super::{POINTERS, Upload, edited, store};
+use super::{Rows, Upload, edited, pointers, rows, store};
 use crate::{
 	Services,
 	test_utils::{Fixture, fixture, released_after},
 	users::tests::{cross_signing_key, key_pair, public_key, signed_by},
 };
-
-type Pointers = [Option<Vec<u8>>; 3];
-type Rows = [Option<(Vec<u8>, Vec<u8>)>; 3];
 
 /// An upload that would change a stored key of a protected account is refused
 /// whole and changes nothing.
@@ -271,34 +268,4 @@ async fn assert_refused(
 	assert!(error.to_string().contains("protected"), "{case}: {error}");
 	assert_eq!(&rows(services, user_id).await, before, "{case}");
 	assert_eq!(services.globals.current_count(), count, "{case}: a change was announced");
-}
-
-/// Each role's pointer row with the key row it names, byte for byte.
-async fn rows(services: &Services, user_id: &UserId) -> Rows {
-	let [root, self_signing, user_signing] = pointers(services, user_id).await;
-	let row = async |pointer: Option<Vec<u8>>| {
-		let pointer = pointer?;
-		let key = services.db["keyid_key"]
-			.get(&pointer)
-			.await
-			.ok()?;
-
-		Some((pointer, key.to_vec()))
-	};
-
-	[row(root).await, row(self_signing).await, row(user_signing).await]
-}
-
-async fn pointers(services: &Services, user_id: &UserId) -> Pointers {
-	let pointer = async |map: &str| {
-		services.db[map]
-			.get(user_id)
-			.await
-			.ok()
-			.map(|pointer| pointer.to_vec())
-	};
-
-	let [root, self_signing, user_signing] = POINTERS;
-
-	[pointer(root).await, pointer(self_signing).await, pointer(user_signing).await]
 }
