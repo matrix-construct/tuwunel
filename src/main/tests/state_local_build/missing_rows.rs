@@ -98,6 +98,11 @@ pub(super) async fn missing_event_reverse(
 	.await
 }
 
+/// A key of the frontier's stored state that does not resolve stops the local
+/// walk.
+///
+/// The name's own event is a frontier too. Its stored state is the one before the
+/// name, and it brings its own key, so a walk from it needs no mapping.
 pub(super) async fn missing_state_key_reverse(
 	services: &Services,
 	base: &str,
@@ -105,8 +110,11 @@ pub(super) async fn missing_state_key_reverse(
 	user_id: &UserId,
 ) -> Result {
 	let room_id = create_room(services, base, token).await?;
+	let name = append_state(services, user_id, &room_id, "state key entry").await?;
+	let (.., after_name, _) = held_state_fork(services, user_id, &room_id).await?;
 
-	append_state(services, user_id, &room_id, "state key boundary").await?;
+	set_forward_extremity(services, &room_id, &name).await;
+	append_message(services, user_id, &room_id, "state key boundary").await?;
 
 	let (left, right, top, top_json) = held_state_fork(services, user_id, &room_id).await?;
 	let shortstatekey = services
@@ -115,6 +123,15 @@ pub(super) async fn missing_state_key_reverse(
 		.await?;
 
 	remove_short_row(services, "shortstatekey_statekey", shortstatekey).await?;
+
+	let report = services
+		.event_handler
+		.local_state_report(after_name.event_id.as_ref())
+		.await?;
+
+	assert_eq!(report.fallback, None, "a frontier's own key was read from its mapping");
+	assert!(report.state_len.is_some(), "the walk from the name's event built no state");
+
 	suppress_upgrade(services, left.event_id.as_ref())?;
 	suppress_upgrade(services, right.event_id.as_ref())?;
 	assert_unevaluable(services, top.event_id.as_ref(), "missing state key reverse map").await?;

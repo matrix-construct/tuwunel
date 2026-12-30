@@ -1,13 +1,14 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-use futures::TryStreamExt;
+use futures::TryFutureExt;
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{Result, debug_warn, implement, result::NotFound};
 use tuwunel_database::{Deserialized, Txn};
+use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
 use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState};
 
-type StateIds = HashMap<u64, OwnedEventId>;
+type StateIds = StateMap<OwnedEventId>;
 
 /// Loads state resolved for an event outside the timeline by event id.
 ///
@@ -30,26 +31,17 @@ pub(super) async fn cached_resolved_state(&self, event_id: &EventId) -> Result<O
 		return Ok(None);
 	};
 
-	let state: StateIds = self
+	let state = self
 		.services
 		.state_accessor
-		.state_full_ids_strict(shortstatehash)
-		.try_collect()
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(StateIds::from_iter)
 		.await?;
 
 	// A room purge drops the events this map names; the create event goes only in
 	// a full purge, so reject the hit when it is gone and let the caller refetch.
-	let Some(create_shortstatekey) = self
-		.services
-		.short
-		.get_shortstatekey(&StateEventType::RoomCreate, "")
-		.await
-		.optional()?
-	else {
-		return Ok(None);
-	};
-
-	let Some(create_event_id) = state.get(&create_shortstatekey) else {
+	let create_key = StateEventType::RoomCreate.with_state_key("");
+	let Some(create_event_id) = state.get(&create_key) else {
 		return Ok(None);
 	};
 

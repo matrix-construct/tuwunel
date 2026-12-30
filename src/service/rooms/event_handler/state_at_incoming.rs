@@ -12,7 +12,7 @@ use tuwunel_core::{
 	utils::stream::{BroadbandExt, IterStream, TryBroadbandExt, WidebandExt},
 };
 use tuwunel_matrix::{
-	Event,
+	Event, EventTypeExt,
 	pdu::check_room_id,
 	room::state::resolution::{AuthSet, StateMap},
 };
@@ -304,10 +304,7 @@ where
 /// A later duplicate state key replaces an earlier entry. Short state key
 /// lookup failures are returned without constructing a partial map.
 #[implement(super::Service)]
-pub(super) async fn fork_state<'a, State>(
-	&'a self,
-	state: State,
-) -> Result<StateMap<OwnedEventId>>
+async fn fork_state<'a, State>(&'a self, state: State) -> Result<StateMap<OwnedEventId>>
 where
 	State: Iterator<Item = (ShortStateKey, &'a OwnedEventId)> + Send + 'a,
 {
@@ -367,4 +364,24 @@ where
 		.try_collect()
 		.map_ok(AuthSet::from_distinct)
 		.await
+}
+
+/// Applies an event to the state before it.
+///
+/// A state event takes the cell under its own type and state key; any other
+/// event leaves the state as it was.
+pub(super) fn apply_event<Pdu>(
+	mut state: StateMap<OwnedEventId>,
+	pdu: &Pdu,
+) -> StateMap<OwnedEventId>
+where
+	Pdu: Event,
+{
+	state.extend(pdu.state_key().map(|state_key| {
+		let key = pdu.event_type().with_state_key(state_key);
+
+		(key, pdu.event_id().to_owned())
+	}));
+
+	state
 }

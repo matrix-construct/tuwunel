@@ -8,7 +8,7 @@ use std::{
 	},
 };
 
-use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::join};
+use futures::{FutureExt, StreamExt, TryFutureExt, future::join};
 use ruma::{
 	EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId,
 	events::{StateEventType, TimelineEventType},
@@ -16,30 +16,28 @@ use ruma::{
 };
 use tracing::{Instrument, Span};
 use tuwunel_core::{
-	Result, debug, debug_warn, defer, err, implement, trace,
+	Err, Result, debug, debug_warn, defer, implement, trace,
 	utils::{
 		math::fetch_add_usize,
-		stream::{BroadbandExt, IterStream, ReadyExt, WidebandExt},
+		stream::{IterStream, ReadyExt, WidebandExt},
 	},
 	warn,
 };
 use tuwunel_matrix::{
-	Event, PduEvent,
+	Event, EventTypeExt, PduEvent,
 	pdu::{PrevEvents, check_room_id},
-	room::state::resolution::{AuthCheckOutcome, auth_check},
+	room::state::resolution::{AuthCheckOutcome, StateMap, auth_check},
 	room_version::{self, from_create_event},
 };
 
-use crate::rooms::{
-	short::{ShortStateHash, ShortStateKey},
-	state::IdMapState,
-};
+use super::state_at_incoming::apply_event;
+use crate::rooms::{short::ShortStateHash, state::HeldState};
 
 #[cfg(test)]
 mod tests;
 
 /// State before or after one event, in the shape the sibling builders return.
-type StateIds = HashMap<ShortStateKey, OwnedEventId>;
+type StateIds = StateMap<OwnedEventId>;
 
 /// Summary of one local build attempt, for the admin debug command.
 #[derive(Debug)]
@@ -614,25 +612,18 @@ async fn walk_build(&self, walk: &mut Walk<'_>) -> Result<Option<StateIds>> {
 
 	// Mirror fetch_state's canary: the original create event must still be in
 	// the built state.
-	let create_entry = self
-		.services
-		.short
-		.get_shortstatekey(&StateEventType::RoomCreate, "")
-		.await
-		.ok()
-		.and_then(|shortstatekey| state.get(&shortstatekey))
+	let create_entry = state
+		.get(&StateEventType::RoomCreate.with_state_key(""))
 		.map(AsRef::as_ref);
 
-	if state.is_empty() || create_entry != Some(walk.create_event_id) {
+	if create_entry != Some(walk.create_event_id) {
 		walk.fallback = Some(Fallback::CreateMismatch);
 		return Ok(None);
 	}
 
 	walk.resolved.clear();
 
-	let state = Arc::try_unwrap(state).unwrap_or_else(|state| (*state).clone());
-
-	Ok(Some(state))
+	Ok(Some(Arc::unwrap_or_clone(state)))
 }
 
 /// Resolve one held node: state-before from its prevs, its own gated fold on
@@ -665,7 +656,7 @@ async fn walk_node(&self, walk: &mut Walk<'_>, index: usize) -> bool {
 				&walk.room_rules,
 				&mut walk.gate_drops,
 				&walk.nodes[index].pdu,
-				&before,
+				before,
 			)
 			.await,
 	};
@@ -731,8 +722,8 @@ async fn committed_state_after(
 	let state = self
 		.services
 		.state_accessor
-		.state_full_ids_strict(shortstatehash)
-		.try_collect::<StateIds>();
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(StateIds::from_iter);
 
 	let (pdu, state) = join(pdu, state).await;
 	let Ok(state) = state.inspect_err(|e| {
@@ -762,7 +753,7 @@ async fn committed_state_after(
 		return None;
 	};
 
-	Some(Arc::new(view.apply_to_short_state(state)))
+	Some(Arc::new(view.apply_to_state(state)))
 }
 
 /// State after a memoized frontier event: the memo row is its complete
@@ -807,12 +798,13 @@ async fn memoized_state_after(
 	walk.in_room(&pdu)?;
 
 	let before = Arc::new(state);
+
 	if pdu.state_key().is_none() {
 		return Some(before);
 	}
 
 	let after = self
-		.gated_fold(&walk.room_rules, &mut walk.gate_drops, &pdu, &before)
+		.gated_fold(&walk.room_rules, &mut walk.gate_drops, &pdu, before)
 		.await;
 
 	match after {
@@ -836,41 +828,30 @@ async fn gated_fold(
 	room_rules: &RoomVersionRules,
 	gate_drops: &mut usize,
 	pdu: &PduEvent,
-	before: &Arc<StateIds>,
+	before: Arc<StateIds>,
 ) -> Result<Arc<StateIds>> {
-	let create_shortstatekey = self
-		.services
-		.short
-		.get_shortstatekey(&StateEventType::RoomCreate, "")
-		.await?;
+	let create_key = StateEventType::RoomCreate.with_state_key("");
 
-	if !before.contains_key(&create_shortstatekey) {
-		return Err(err!(Database("State before event is missing the room create event.")));
+	if !before.contains_key(&create_key) {
+		return Err!(Database("State before event is missing the room create event."));
 	}
 
-	let state_fetch = IdMapState { services: &self.services, ids: before };
+	let state_fetch = HeldState { services: &self.services, ids: &before };
 
 	if let AuthCheckOutcome::Deny(error) =
 		auth_check(room_rules, pdu, &*self.services.timeline, state_fetch).await?
 	{
 		debug!(event_id = %pdu.event_id(), %error, "Auth gate rejected fold.");
 		*gate_drops = gate_drops.saturating_add(1);
-		return Ok(before.clone());
+		return Ok(before);
 	}
 
-	let state_key = pdu.state_key().expect("only state events fold");
+	assert!(pdu.state_key().is_some(), "only state events fold");
 
-	let event_type = pdu.event_type().to_cow_str().into();
-	let shortstatekey = self
-		.services
-		.short
-		.get_or_create_shortstatekey(&event_type, state_key)
-		.await?;
+	let before = Arc::unwrap_or_clone(before);
+	let after = Arc::new(apply_event(before, pdu));
 
-	let mut state = StateIds::clone(before);
-	state.insert(shortstatekey, pdu.event_id().to_owned());
-
-	Ok(Arc::new(state))
+	Ok(after)
 }
 
 /// State before a fork node, resolving the state after each of its prevs
@@ -892,25 +873,10 @@ async fn fork_resolve(
 	}
 
 	let (room_id, room_version) = (walk.room_id, walk.room_version);
-	let fork_states: Result<Vec<_>> = afters
+	let fork_states = afters
 		.iter()
-		.stream()
-		.wide_then(async |after| {
-			let state = after
-				.iter()
-				.map(|(shortstatekey, event_id)| (*shortstatekey, event_id));
-
-			self.fork_state(state).await
-		})
-		.try_collect()
-		.await;
-
-	let Ok(fork_states) = fork_states.inspect_err(|e| {
-		debug_warn!(%e, "Failed converting complete fork state.");
-	}) else {
-		walk.fallback = Some(Fallback::Unevaluable);
-		return None;
-	};
+		.map(|after| StateIds::clone(after))
+		.stream();
 
 	let chain_complete = AtomicBool::new(true);
 	let auth_chains = prevs
@@ -931,13 +897,7 @@ async fn fork_resolve(
 		.ready_filter_map(Result::ok);
 
 	let resolved = self
-		.state_resolution(
-			room_id,
-			room_version,
-			fork_states.into_iter().stream(),
-			auth_chains,
-			Some(&chain_complete),
-		)
+		.state_resolution(room_id, room_version, fork_states, auth_chains, Some(&chain_complete))
 		.await;
 
 	// Only polled chains can affect resolution. Check completeness before using
@@ -948,25 +908,7 @@ async fn fork_resolve(
 		return None;
 	}
 
-	let Ok(resolved) = resolved else {
-		walk.fallback = Some(Fallback::Error);
-		return None;
-	};
-
-	let Ok(state): Result<StateIds> = resolved
-		.into_iter()
-		.stream()
-		.broad_then(async |((event_type, state_key), event_id)| {
-			self.services
-				.short
-				.get_or_create_shortstatekey(&event_type, &state_key)
-				.map_ok(move |shortstatekey| (shortstatekey, event_id))
-				.await
-		})
-		.try_collect()
-		.inspect_err(|e| warn!(%e, "Failed interning resolved fork state."))
-		.await
-	else {
+	let Ok(state) = resolved else {
 		walk.fallback = Some(Fallback::Error);
 		return None;
 	};
@@ -977,13 +919,7 @@ async fn fork_resolve(
 		let compressed = self
 			.services
 			.state_compressor
-			.compress_state_events(
-				state
-					.iter()
-					.map(|(shortstatekey, event_id)| (shortstatekey, event_id.borrow())),
-			)
-			.try_collect()
-			.map_ok(Arc::new)
+			.compress_state_map(&state)
 			.await;
 
 		match compressed {

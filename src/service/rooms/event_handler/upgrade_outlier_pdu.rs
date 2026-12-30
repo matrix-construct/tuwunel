@@ -7,13 +7,18 @@ use ruma::{
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
-	utils::{BoolExt, OptionExt, future::OptionFutureExt, result::NotFound, stream::TryReadyExt},
+	utils::{
+		BoolExt, IterStream, OptionExt,
+		future::OptionFutureExt,
+		result::NotFound,
+		stream::{TryBroadbandExt, TryReadyExt},
+	},
 	warn,
 };
 use tuwunel_matrix::{
 	Event, PduEvent,
 	pdu::check_fields,
-	room::state::resolution::{AuthCheckOutcome, auth_check},
+	room::state::resolution::{AuthCheckOutcome, StateMap, auth_check},
 	room_version,
 };
 
@@ -609,7 +614,7 @@ async fn resolve_state_at_incoming_event(
 			.cached_resolved_state(incoming_pdu.event_id())
 			.await
 		{
-			| Ok(Some(state)) => return Ok((state, ResolvedVia::Memo)),
+			| Ok(Some(state)) => return Ok((self.interned(state).await?, ResolvedVia::Memo)),
 			| Ok(None) => (),
 			| Err(error) => debug_warn!(
 				event_id = %incoming_pdu.event_id(),
@@ -634,7 +639,7 @@ async fn resolve_state_at_incoming_event(
 		.flatten();
 
 	if let Some(state) = local {
-		return Ok((state, ResolvedVia::Local));
+		return Ok((self.interned(state).await?, ResolvedVia::Local));
 	}
 
 	let state = self
@@ -644,6 +649,23 @@ async fn resolve_state_at_incoming_event(
 		.expect("fetch_state always resolves state to some");
 
 	Ok((state, ResolvedVia::Fetch))
+}
+
+/// Keys a state map by short state key, interning each key.
+#[implement(super::Service)]
+async fn interned(&self, state: StateMap<OwnedEventId>) -> Result<HashMap<u64, OwnedEventId>> {
+	state
+		.into_iter()
+		.try_stream()
+		.broad_and_then(async |((event_type, state_key), event_id)| {
+			self.services
+				.short
+				.get_or_create_shortstatekey(&event_type, &state_key)
+				.map_ok(|shortstatekey| (shortstatekey, event_id))
+				.await
+		})
+		.try_collect()
+		.await
 }
 
 #[implement(super::Service)]

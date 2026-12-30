@@ -14,10 +14,12 @@ mod tests;
 use std::{fmt::Write, iter::once, pin::pin, sync::Arc};
 
 use async_trait::async_trait;
-/// Fetches state events through a held map of short state keys.
+/// Fetches state events through a held map, by type and state key or by short
+/// state key.
 ///
-/// Sibling services share its distinction between absent state and missing storage.
-pub(crate) use fetch_state::IdMapState;
+/// Sibling services share their distinction between absent state and missing
+/// storage.
+pub(crate) use fetch_state::{HeldState, IdMapState};
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::join_all};
 /// Re-exports the receive-path pruning goal calculation within the crate.
 ///
