@@ -49,7 +49,7 @@ RUN \
             --profile "${cargo_profile}" \
             --target "${CARGO_TARGET}" \
             --manifest-path Cargo.toml \
-            --compress-type gz \
+            --compress-type xz \
             --output "${pkg_dir}" \
             ${deb_args} \
         > "$log" 2>&1 || { cat "$log"; exit 1; }
