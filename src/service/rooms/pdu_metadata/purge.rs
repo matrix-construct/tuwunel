@@ -84,12 +84,12 @@ pub async fn purge_event_relations(
 /// Runs once at startup behind a `global` marker, and on demand from the admin
 /// command. It clears the index first, so a partial or stale one is replaced
 /// wholesale, then writes the rows the relation index check expects. A cursor
-/// failure ends it with an error, leaving the index partial, while a relation
-/// whose parent lookup fails, or whose parent or child mapping is unreadable,
-/// is skipped and counted.
+/// that fails while clearing or rebuilding ends it with an error and can leave
+/// the index partial. A relation whose parent lookup fails, or whose parent or
+/// child mapping is unreadable, is skipped and counted.
 #[implement(Service)]
 pub async fn rebuild_typed_relations(&self) -> Result {
-	self.db.relatesto_typed.clear().await;
+	self.db.relatesto_typed.clear().await?;
 
 	let (written, skipped, unparsable) = expected(&self.services)
 		.broad_and_then(async |expected| Ok(self.index_expected(expected).await))

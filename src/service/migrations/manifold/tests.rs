@@ -204,13 +204,13 @@ async fn the_backstop_refuses_a_lost_column() -> Result {
 
 	assert_eq!(seeded, Ok(()), "pointers beside no digest row pass");
 
-	db[SHORTSTATEKEY].clear().await;
+	db[SHORTSTATEKEY].clear().await?;
 
 	let emptied = caught(backstop(services)).await;
 
 	assert!(refuses(&emptied, SHORTSTATEKEY), "an emptied dictionary: {emptied:?}");
 
-	db[STATEDIFF].clear().await;
+	db[STATEDIFF].clear().await?;
 
 	let unsnapshotted = caught(backstop(services)).await;
 
@@ -265,13 +265,13 @@ async fn a_repair_boot_keeps_the_listing_it_started_with() -> Result {
 
 	assert_eq!(repaired, Ok(()), "an empty column the repair dropped is not lost");
 
-	db[STATEKEY].clear().await;
+	db[STATEKEY].clear().await?;
 
 	let emptied = caught(backstop(services)).await;
 
 	assert!(refuses(&emptied, STATEKEY), "an emptied dictionary after a repair: {emptied:?}");
 
-	db[POINTERS].clear().await;
+	db[POINTERS].clear().await?;
 
 	let pointerless = caught(backstop(services)).await;
 

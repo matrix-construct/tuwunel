@@ -85,7 +85,7 @@ pub(crate) use self::{
 	config::amend,
 	crash::{Crash, crash_at_write, view},
 	exchange::{exchange, listen},
-	faults::{Fault, failed_read},
+	faults::{Damage, Fault, damage, failed_read},
 	federation::{
 		Followed, alice_join, asked, followed_room, loopback, member_event, public_room,
 		public_room_created, receive, timeline_room, timeline_room_of, v12_create,

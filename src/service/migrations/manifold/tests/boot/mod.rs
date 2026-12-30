@@ -172,7 +172,7 @@ async fn the_backstop_refuses_before_the_repair() -> Result {
 		seed(services).await?;
 		db["global"].remove(INJECTIVITY.name);
 		db["global"].remove(CACHE_CLEARED.name);
-		db["shortstatekey_statekey"].clear().await;
+		db["shortstatekey_statekey"].clear().await?;
 
 		return db.engine.sync();
 	}

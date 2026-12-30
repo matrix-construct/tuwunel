@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tuwunel_core::{Err, Result, utils::TryReadyExt};
 use tuwunel_database::{Database, Map, Txn};
 
+use super::markers::{Marker, stamp as stamp_marker};
 use crate::{Services, integrity::ScanExt};
 
 const KEYS_PER_BATCH: usize = 64;
@@ -37,6 +38,20 @@ pub(super) async fn clear_column(services: &Services, column: &str) -> Result {
 	db.engine.sync()?;
 
 	emptied(map, column).await
+}
+
+/// Clears a column of derived rows once, stamping `marker` after the clear.
+///
+/// The marker stays off when the scan fails, so the next start clears the
+/// column again. A row written meanwhile may remain.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(super) async fn clear_derived(services: &Services, column: &str, marker: &Marker) -> Result {
+	let db = &services.db;
+	let map = &db[column];
+
+	map.clear().await?;
+	stamp_marker(db, marker).await?;
+	map.sort()
 }
 
 /// Checks that a cleared column reads empty.

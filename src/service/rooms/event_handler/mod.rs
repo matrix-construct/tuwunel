@@ -171,8 +171,8 @@ impl crate::Service for Service {
 	}
 
 	async fn clear_cache(&self) {
-		self.db.eventid_backoff.clear().await;
-		self.db.eventid_resolvedstate.clear().await;
+		self.db.eventid_backoff.clear_logged().await;
+		self.db.eventid_resolvedstate.clear_logged().await;
 	}
 
 	fn name(&self) -> &str { make_name(module_path!()) }

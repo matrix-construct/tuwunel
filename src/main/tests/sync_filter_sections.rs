@@ -272,7 +272,7 @@ async fn a_first_sync_never_waits(newcomer: &Client<'_>) -> Result {
 		.db
 		.get("keychangeid_userid")?
 		.clear()
-		.await;
+		.await?;
 
 	for query in [[filter].as_slice(), &[filter, wait]] {
 		let started = Instant::now();

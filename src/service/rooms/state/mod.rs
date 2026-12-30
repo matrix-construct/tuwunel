@@ -196,7 +196,7 @@ impl crate::Service for Service {
 	}
 
 	#[tracing::instrument(level = "debug", skip(self))]
-	async fn clear_cache(&self) { self.db.roomid_version.clear().await; }
+	async fn clear_cache(&self) { self.db.roomid_version.clear_logged().await; }
 
 	async fn memory_usage(&self, out: &mut (dyn Write + Send)) -> Result {
 		let mutex = self.mutex.len();

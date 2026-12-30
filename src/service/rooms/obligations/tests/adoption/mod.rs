@@ -875,7 +875,8 @@ async fn redaction_of(
 async fn clear_records(services: &Services) {
 	services.db["roomeffectpdu_obligation"]
 		.clear()
-		.await;
+		.await
+		.expect("the test's own records are readable");
 }
 
 /// Commits an adoption record for `root` gated on the retired count `gate`.

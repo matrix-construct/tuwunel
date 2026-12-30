@@ -431,13 +431,13 @@ impl Service {
 	/// Rebuild the thread activity index from every thread root.
 	///
 	/// Clears first so a partial or stale index is replaced wholesale, and leaves
-	/// out a root whose summary counts no reply. A root or key the storage engine
-	/// could not read fails the rebuild so a marker-gated caller retries; any
-	/// other failed root or malformed key is logged and skipped without failing
-	/// the rebuild.
+	/// out a root whose summary counts no reply. A clear that fails, or a root or
+	/// key the storage engine could not read, fails the rebuild so a marker-gated
+	/// caller retries; any other failed root or malformed key is logged and
+	/// skipped without failing the rebuild.
 	pub async fn rebuild_thread_activity(&self) -> Result {
-		self.db.threadactivityid_rootid.clear().await;
-		self.db.threadrootid_latestcount.clear().await;
+		self.db.threadactivityid_rootid.clear().await?;
+		self.db.threadrootid_latestcount.clear().await?;
 
 		let unreadable = self
 			.db

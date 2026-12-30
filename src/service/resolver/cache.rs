@@ -82,11 +82,17 @@ impl Cache {
 #[implement(Cache)]
 pub async fn clear(&self) { join(self.clear_destinations(), self.clear_overrides()).await; }
 
+/// Clears the cached federation destinations.
+///
+/// A scan that fails is logged and leaves the destinations past it cached.
 #[implement(Cache)]
-pub async fn clear_destinations(&self) { self.destinations.clear().await; }
+pub async fn clear_destinations(&self) { self.destinations.clear_logged().await; }
 
+/// Clears the cached address overrides.
+///
+/// A scan that fails is logged and leaves the overrides past it cached.
 #[implement(Cache)]
-pub async fn clear_overrides(&self) { self.overrides.clear().await; }
+pub async fn clear_overrides(&self) { self.overrides.clear_logged().await; }
 
 #[implement(Cache)]
 pub fn del_destination(&self, name: &ServerName) { self.destinations.remove(name); }

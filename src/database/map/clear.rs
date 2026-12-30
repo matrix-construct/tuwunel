@@ -1,30 +1,47 @@
 use std::sync::Arc;
 
 use futures::{Stream, TryStreamExt};
-use tuwunel_core::{
-	Result, implement,
-	utils::stream::{ReadyExt, TryIgnore},
-};
+use tuwunel_core::{Result, error, implement, utils::stream::TryReadyExt};
 
 use crate::keyval::Key;
+
+/// Deletes a cache's entries as [`Map::clear`] does, logging a scan that fails.
+///
+/// The entries left can be rebuilt or read again, so a caller clearing several
+/// caches goes on to the next.
+///
+/// # Panics
+///
+/// Panics if RocksDB rejects a deletion or an uncorked flush fails.
+///
+/// [`Map::clear`]: super::Map::clear
+#[implement(super::Map)]
+#[tracing::instrument(level = "trace")]
+pub async fn clear_logged(self: &Arc<Self>) {
+	self.clear()
+		.await
+		.inspect_err(|error| error!(map = self.name(), %error, "Cache not cleared."))
+		.ok();
+}
 
 /// Deletes all entries that exist when the clear scan begins.
 ///
 /// The operation scans a consistent iterator view, so later writes can remain.
-/// When debug assertions are disabled, scan errors are filtered after any
-/// preceding keys have been removed.
+///
+/// # Errors
+///
+/// Returns the error that ended the scan. The entries before it are already
+/// removed, and the rest remain.
 ///
 /// # Panics
 ///
-/// Panics if a scan error occurs with debug assertions enabled, RocksDB rejects
-/// a deletion, or an uncorked flush fails.
+/// Panics if RocksDB rejects a deletion or an uncorked flush fails.
 #[implement(super::Map)]
 #[tracing::instrument(level = "trace")]
-pub async fn clear(self: &Arc<Self>) {
+pub async fn clear(self: &Arc<Self>) -> Result {
 	self.for_clear()
-		.ignore_err()
-		.ready_for_each(|_| ())
-		.await;
+		.ready_try_for_each(|_| Ok(()))
+		.await
 }
 
 /// Deletes each entry visible to a clear scan and yields its key.

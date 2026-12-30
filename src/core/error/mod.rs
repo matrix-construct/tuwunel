@@ -678,6 +678,15 @@ impl Error {
 	#[inline]
 	pub fn is_not_found(&self) -> bool { self.status_code() == http::StatusCode::NOT_FOUND }
 
+	/// Tests whether this is an I/O failure of any kind.
+	///
+	/// The database reports every storage failure as an I/O error, a corrupt
+	/// block included. A record that was read and does not decode is another
+	/// kind. [`Error::is_transient_io`] tests for the failures a retry may
+	/// clear.
+	#[inline]
+	pub fn is_io(&self) -> bool { matches!(self, Self::Io(_)) }
+
 	/// Tests whether this is a potentially transient I/O failure.
 	///
 	/// Interrupted, busy, timed-out, incomplete, and unclassified I/O failures

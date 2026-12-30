@@ -31,6 +31,7 @@ mod adoption;
 mod conduit_media;
 mod gates;
 mod prev_content;
+mod unreadable;
 
 const CLEAN: [&str; 0] = [];
 
