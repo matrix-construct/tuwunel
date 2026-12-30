@@ -423,6 +423,7 @@ where
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await?;
+	let sender_read = self.sender_read_thread(pdu).await;
 	let departed = member
 		.as_ref()
 		.and_then(PreparedMember::departed)
@@ -483,7 +484,7 @@ where
 	let reset = Reset {
 		user_id,
 		room_id,
-		thread: &ReceiptThread::Unthreaded,
+		thread: &sender_read,
 		stamp: *next_count,
 	};
 
@@ -748,9 +749,37 @@ async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> 
 	Some(position)
 }
 
+/// Returns what a sender reads by sending this event.
+///
+/// That is the room with every thread, unless `push.send_clears_threads` is
+/// off. Then a local sender reads only the timeline the event belongs to, or
+/// still the whole room by leaving it or knocking. A remote sender always reads
+/// the whole room, since nothing else would ever delete the rows it left for a
+/// thread.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn sender_read_thread(&self, pdu: &PduEvent) -> ReceiptThread {
+	let sender = pdu.sender();
+	let every_thread = self.services.config.push.send_clears_threads
+		|| !self.services.globals.user_is_local(sender)
+		|| pdu
+			.membership_for(sender)
+			.is_some_and(|membership| membership != MembershipState::Join);
+
+	if every_thread {
+		return ReceiptThread::Unthreaded;
+	}
+
+	self.services
+		.threads
+		.get_thread_id(pdu)
+		.await
+		.map_or(ReceiptThread::Main, ReceiptThread::Thread)
+}
+
 /// Stages the sender's own read of its event: the private marker at the event,
-/// unannounced, and the reset of the sender's counts in the room, every
-/// thread's included, read through the event.
+/// unannounced, and the reset of the sender's counts in the timelines the
+/// reset names, read through the event.
 ///
 /// The sending client then gets no notification for what it sent. The caller
 /// holds the sender's counters through the commit.

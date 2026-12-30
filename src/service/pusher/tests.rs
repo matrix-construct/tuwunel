@@ -12,8 +12,8 @@ use std::{
 };
 
 use ruma::{
-	DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
-	RoomId, UserId,
+	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
+	OwnedRoomId, OwnedUserId, RoomId, UserId,
 	api::push_gateway::send_event_notification::v1::NotificationPriority,
 	device_id, event_id,
 	events::{
@@ -28,7 +28,8 @@ use ruma::{
 	push::{Action, HighlightTweakValue, RuleKind, Ruleset, SoundTweakValue, Tweak},
 	room_id, user_id,
 };
-use serde_json::{from_value, json, to_value};
+use serde::Deserialize;
+use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tokio::time::timeout;
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{
@@ -41,7 +42,10 @@ use super::{Data, ExtractRelatesTo, Notified, notification::UNTHREADED, send::pr
 use crate::{
 	Services,
 	rooms::read_receipt::PrivateRead,
-	test_utils::{Redaction, alice, fixture, invite, poll_once, redact, released_after, send},
+	test_utils::{
+		Redaction, alice, fixture, invite, pdu_json, poll_once, redact, released_after, send,
+		with_state_key,
+	},
 };
 
 /// The pushkey these tests queue suppressed pushes under.
@@ -397,6 +401,69 @@ async fn an_append_resets_its_senders_counts_in_the_events_write() -> Result {
 	assert_eq!(queued(services, sender, room), [event], "the event's own push stays");
 
 	Ok(())
+}
+
+/// With `push.send_clears_threads` off, a local user's reply resets its thread
+/// alone, while a leave, a knock or a remote user's reply resets every thread.
+///
+/// The user's stamp for the thread is what the narrower reset leaves. A remote
+/// user's would never be deleted, and one outside the room has no thread to read.
+#[tokio::test]
+async fn a_remote_or_departing_sender_leaves_no_thread_stamp() -> Result {
+	let config = Figment::new().merge(("push.send_clears_threads", false));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, local) = (room_id!("!reply:localhost"), alice());
+	let remote = user_id!("@remote:example.org");
+
+	invite(services, room, local, user_id!("@member:localhost")).await?;
+
+	let state_lock = services.state.mutex.lock(room).await;
+	let root = json!({ "msgtype": "m.text", "body": "Root" });
+	let root = send(services, room, local, root, &state_lock).await?;
+
+	let reply = |event_id: &EventId, sender: &UserId| thread_reply(event_id, room, sender, &root);
+	let member = |event_id: &EventId, membership: &str| {
+		let content = json!({ "membership": membership });
+		let event = pdu_json(event_id, room, local, "m.room.member", &content);
+
+		with_state_key(event, local.as_str())
+	};
+
+	for (sender, event, stamped) in [
+		(local, reply(event_id!("$local:localhost"), local), true),
+		(remote, reply(event_id!("$remote:example.org"), remote), false),
+		(local, member(event_id!("$leave:localhost"), "leave"), false),
+		(local, reply(event_id!("$again:localhost"), local), true),
+		(local, member(event_id!("$knock:localhost"), "knock"), false),
+	] {
+		let json = CanonicalJsonObject::deserialize(&event)?;
+		let pdu: PduEvent = from_value(event)?;
+
+		services
+			.timeline
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+			.await?;
+
+		let stamps = services
+			.pusher
+			.thread_last_notification_reads(sender, room)
+			.await;
+
+		assert_eq!(stamps.contains_key(&root), stamped, "{sender}'s stamp for the thread");
+	}
+
+	Ok(())
+}
+
+fn thread_reply(event_id: &EventId, room: &RoomId, sender: &UserId, root: &EventId) -> JsonValue {
+	let relation = json!({ "rel_type": "m.thread", "event_id": root });
+	let content = json!({ "msgtype": "m.text", "body": "Reply", "m.relates_to": relation });
+
+	pdu_json(event_id, room, sender, "m.room.message", &content)
 }
 
 /// A reset waits for the notification counter lock, for the whole room or one
