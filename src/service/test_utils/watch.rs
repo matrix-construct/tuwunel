@@ -108,7 +108,7 @@ fn holds(services: &Services, (map, key, value): &Expected) -> bool {
 
 	match value {
 		| Some(value) => row.is_ok_and(|row| *row == **value),
-		| None => row.as_ref().is_err_and(Error::is_not_found),
+		| None => row.as_ref().is_err_and(Error::is_missing),
 	}
 }
 
