@@ -2007,6 +2007,10 @@ target "deps-base" {
         CARGO_PROFILE_TEST_INCREMENTAL = "false"
         CARGO_PROFILE_BENCH_DEBUG = "false"
         CARGO_PROFILE_BENCH_LTO = "thin"
+        # With more units each keeps its own copies of the generics it uses, which
+        # LTO does not merge again. Set here and not in the manifest because it
+        # lengthens the build for everyone who builds from source.
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
         CARGO_PROFILE_RELEASE_LTO = "thin"
         CARGO_PROFILE_RELEASE_DEBUGINFO_DEBUG = "limited"
         CARGO_PROFILE_RELEASE_DEBUGINFO_LTO = "off"
@@ -2161,6 +2165,9 @@ function "interprocedural_rustflags" {
                 "-C linker-plugin-lto",
                 "-C link-arg=-fuse-ld=lld",
                 "-C link-arg=-Wl,--threads=${lld_threads}",
+                # Folds identical functions, but only where no address is taken: "all"
+                # folds the rest too, for next to nothing more.
+                "-C link-arg=-Wl,--icf=safe",
                 "-C link-arg=-Wl,--thinlto-jobs=${lto_jobs}",
                 "-C link-arg=-Wl,--thinlto-cache-dir=${lto_cache_dir}",
                 "-C link-arg=-Wl,--thinlto-cache-policy=${lto_cache_policy}",
