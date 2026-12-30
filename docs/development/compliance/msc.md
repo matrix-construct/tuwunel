@@ -37,7 +37,7 @@
 
 | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
 |---:|---:|---:|---:|---:|
-| 322 | 54 | 438 | 316 | 1130 |
+| 322 | 54 | 437 | 317 | 1130 |
 
 38 rows are marked ⚙️: a setting has to change from its
 default before the server does all that the row scores.
@@ -46,7 +46,7 @@ default before the server does all that the row scores.
 
 | Inv | yes | part | no | n/a | total |
 |---|---|---|---|---|---|
-| merged | 202 | 15 | 10 | 58 | 285 |
+| merged | 202 | 15 | 9 | 59 | 285 |
 | open | 83 | 25 | 340 | 181 | 629 |
 | closed | 37 | 14 | 88 | 77 | 216 |
 
@@ -230,7 +230,6 @@ in the [Out of scope](#out-of-scope) section.
 | MSC2367 | ✅ ● | 100/100 | Allowing Reasons in all Membership Events | reason field handled in invite/leave/kick/ban/unban/join membership routes |
 | MSC2334 | ✅ ● | 100/100 | [MSC2334](https://github.com/matrix-org/matrix-doc/pull/2334) - Change defaul... | Default room version is V12, well past V5 |
 | MSC2324 | ✅ ◐ | 100/100 | Facilitating early releases of software dependent on spec | SSO callback under /_tuwunel; legacy alias only for config-pinned IdPs |
-| MSC2313 | 🟥 ● | 0/0 | Moderation policies as rooms (ban lists) | no server-side policy-list consumption; bot/client subscribers excluded |
 | MSC2290 | 🟨 ● | 50/50 | Separate Endpoints for Binding Threepids | Email can be added to an account; binding to an identity server is missing |
 | MSC2285 | ✅ ● | 80/90 | Private read receipts | Works, but a receipt on an older message clears all of the room's unread counts |
 | MSC2265 | 🟨 ● | 75/100 | Proposal for mandating case folding when processing e-mail addresses | HS case-folds whole email (ss-fold) before storage; IS migration out of scope |
@@ -313,7 +312,6 @@ for spec compliance.
 | MSC2076 | 🟥 ◐ | 0/10 | 1.0 | Enforce key-validity periods when validating event signatures | minimum_valid_until_ts passed for fetches; per-event ts check absent |
 | MSC2134 | 🟥 ● | 0/0 | 1.0 | Identity Hash Lookups | no IS lookup client; no hash_details, pepper or v1 fallback code |
 | MSC2244 | 🟥 ● | 0/0 | none | Mass redactions | Single-target redactions only; no array redacts handling |
-| MSC2313 | 🟥 ● | 0/0 | 1.0 | Moderation policies as rooms (ban lists) | no server-side policy-list consumption; bot/client subscribers excluded |
 | MSC2870 | 🟥 ● | 0/0 | next | Protect server ACLs from redaction | No room version keeps ACL fields on redaction; only a local redaction refusal |
 | MSC3288 | 🟥 ● | 0/0 | 1.2 | Add room type to `/_matrix/identity/v2/store-invite` API | sole clause is addressed to homeservers, so not n/a; no 3PID invite at all |
 | MSC4183 | 🟥 ● | 0/0 | 1.18 | Additional Error Codes for submitToken endpoints | mixed MSC; the submit_url half is homeserver scope and we emit no submit_url |
@@ -1204,6 +1202,7 @@ place of the (uniformly empty) `Impl` cell.
 | MSC2354 | ⬛ ◐ | open | Device to device streaming file transfers | Client-only WebRTC signaling over event types; server transports opaquely |
 | MSC2346 | ⬛ ● | open | MSC 2346: Bridge information state event | Bridge state schema and client presentation excluded; no homeserver clause. |
 | MSC2320 | ⬛ ● | merged | Versions information for identity servers | Identity server endpoint, not homeserver |
+| MSC2313 | ⬛ ● | merged | Moderation policies as rooms (ban lists) | state events relayed as is; the spec places no requirements on servers |
 | MSC2312 | ⬛ ● | merged | URI scheme for Matrix | Client-side URI scheme; no homeserver endpoint required |
 | MSC2299 | ⬛ ● | open | Proposal to add m.textfile msgtype | Client-only msgtype m.textfile |
 | MSC2291 | ⬛ ● | open | Configuration to Control Crawling | Bot-only advisory state event; no homeserver behavior |
