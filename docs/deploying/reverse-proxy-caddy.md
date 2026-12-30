@@ -33,22 +33,40 @@ your.server.name, your.server.name:8448 {
 
 ### Client IP source
 
-By default, password attempts and email verification requests take the
-address of the connecting peer, which is Caddy rather than the real client.
-Through the `localhost:8008` target above or the Unix socket, those requests
-are therefore not limited per client address. Other uses, such as registration
-logs, scan common forwarding headers before the peer address. If Caddy is the
-only way clients can reach Tuwunel, set
-`ip_source = "rightmost_x_forwarded_for"` in `tuwunel.toml` (or
-`TUWUNEL_IP_SOURCE=rightmost_x_forwarded_for` in Docker). This makes Tuwunel
-trust the `X-Forwarded-For` header that Caddy's `reverse_proxy` directive
-already sets, for all of these uses. The same value applies to the Unix-socket
-`reverse_proxy` target.
+Tuwunel limits how often one client IP address (the network address someone
+connects from) can try a password or request a verification email. By
+default, Tuwunel behind Caddy sees Caddy's address there, not the client's.
+With the `localhost:8008` target above or the Unix socket, those requests are
+therefore not limited per client address.
+
+If Caddy is the only way clients can reach Tuwunel, tell Tuwunel to read the
+client's address from the `X-Forwarded-For` header. Caddy's `reverse_proxy`
+directive already sets that header. Use one of these:
+
+- In `tuwunel.toml`, set `ip_source = "rightmost_x_forwarded_for"` in the
+  `[global.http]` section.
+- In Docker, set the environment variable
+  `TUWUNEL_HTTP__IP_SOURCE=rightmost_x_forwarded_for`.
+
+The same value works for the Unix-socket `reverse_proxy` target.
+
+> [!WARNING]
+> Do not set this if clients can also reach Tuwunel without going through
+> Caddy. With the setting on, a password attempt without the header is refused,
+> and a client that connects directly can fake the header.
 
 The setting only takes effect at startup, so restart Tuwunel after changing
-it.
+it. With Docker Compose, run `docker compose up -d` to recreate the container
+with the new variable.
 
-That's it! Just start and enable the service and you're set.
+Other uses of the address, such as registration logs, read common forwarding
+headers even without this setting. When Caddy connects over `localhost` or the
+Unix socket, they keep doing that with the setting on. When Caddy connects from
+another address, they follow the setting too.
+
+### Start Caddy
+
+Start the Caddy service and set it to start at boot:
 
 ```bash
 sudo systemctl enable --now caddy
