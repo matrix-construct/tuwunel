@@ -1,3 +1,4 @@
+mod aggregate;
 mod join_end;
 mod membership;
 

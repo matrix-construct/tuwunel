@@ -6,7 +6,8 @@ use crate::{Error, Result, utils::stream::TryExpect};
 ///
 /// Success selection asserts error-free input when debug assertions are enabled
 /// and filters errors when they are disabled. Error selection always discards
-/// successful items.
+/// successful items, and undecodable selection keeps storage errors beside
+/// them.
 pub trait TryIgnore<Item>
 where
 	Item: Send,
@@ -22,6 +23,14 @@ where
 	///
 	/// Panics when debug assertions are enabled and the source yields an error.
 	fn ignore_err(self) -> impl Stream<Item = Item> + Send;
+
+	/// Yields successful values and storage errors, leaving out what does not
+	/// decode.
+	///
+	/// A storage error is one [`Error::is_io`] accepts, so a caller can fail its
+	/// read on it. Any other error is taken for one damaged record and dropped
+	/// in every build, never a panic.
+	fn ignore_undecodable(self) -> impl Stream<Item = Result<Item>> + Send;
 
 	/// Yields errors while ignoring successful values.
 	///
@@ -44,6 +53,11 @@ where
 	#[inline]
 	fn ignore_err(self: S) -> impl Stream<Item = Item> + Send {
 		self.filter_map(|res| ready(res.ok()))
+	}
+
+	#[inline]
+	fn ignore_undecodable(self: S) -> impl Stream<Item = Result<Item>> + Send {
+		self.filter(|res| ready(res.as_ref().err().is_none_or(Error::is_io)))
 	}
 
 	#[inline]

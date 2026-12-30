@@ -1,6 +1,7 @@
 use std::{
 	borrow::Cow,
 	future::Ready,
+	io::{Error as IoError, ErrorKind as IoErrorKind},
 	iter::empty,
 	panic::{AssertUnwindSafe, catch_unwind},
 	pin::Pin,
@@ -37,7 +38,7 @@ use crate::{
 			difference_sorted_stream2, intersection, intersection_sorted,
 			intersection_sorted_stream2, overlay_sorted_stream2_by, union_sorted_stream2_by,
 		},
-		stream::TryTools,
+		stream::{TryIgnore, TryTools},
 		sys::page_size,
 		time::{now, parse_retry_after, pretty, until, until_token, whole_seconds},
 		two_phase_counter::Counter,
@@ -838,4 +839,33 @@ fn retry_after_reads_seconds_and_dates_from_now() {
 	assert!(parse("Fri, 31 Dec 9999 23:59:59 GMT").is_some_and(|wait| wait > millennium));
 	assert_eq!(parse("Sun, 06 Nov 1994 08:49:37 GMT"), Some(Duration::ZERO));
 	assert_eq!(parse("soon"), None);
+}
+
+/// Only a record that does not decode is left out; a storage error stays in
+/// its place.
+///
+/// A corrupt block is no transient error, so both kinds are among the items: a
+/// caller must fail on either.
+#[tokio::test]
+async fn ignore_undecodable_keeps_storage_errors() {
+	let undecodable = || Error::SerdeDe("a damaged record".into());
+	let storage = |kind: IoErrorKind| Error::from(IoError::from(kind));
+	let items = [
+		Ok(1),
+		Err(undecodable()),
+		Ok(2),
+		Err(storage(IoErrorKind::InvalidData)),
+		Err(storage(IoErrorKind::Interrupted)),
+		Ok(3),
+	];
+
+	let kept: Vec<_> = items
+		.into_iter()
+		.stream()
+		.ignore_undecodable()
+		.map(|item: Result<u8>| item.map_err(|error| error.is_io()))
+		.collect()
+		.await;
+
+	assert_eq!(kept, [Ok(1), Ok(2), Err(true), Err(true), Ok(3)]);
 }

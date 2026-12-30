@@ -76,7 +76,7 @@ async fn assert_aggregates(
 ) -> Result {
 	let cache = &services.state_cache;
 
-	cache.update_joined_count(room).await;
+	cache.update_joined_count(room).await?;
 
 	let counts = [
 		cache.room_joined_count(room).await?,

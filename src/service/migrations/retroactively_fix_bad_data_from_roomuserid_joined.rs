@@ -2,7 +2,7 @@ use futures::StreamExt;
 use ruma::events::room::member::MembershipState;
 use tuwunel_core::{
 	Result, debug_info, info,
-	utils::{ReadyExt, math::u64_from_usize_saturating, stream::BroadbandExt},
+	utils::{ReadyExt, math::u64_from_usize_saturating, result::LogErr, stream::BroadbandExt},
 	warn,
 };
 use tuwunel_matrix::PduCount;
@@ -65,7 +65,9 @@ pub(super) async fn retroactively_fix_bad_data_from_roomuserid_joined(
 			services
 				.state_cache
 				.update_joined_count(room_id)
-				.await;
+				.await
+				.log_err()
+				.ok();
 
 			services.server.progress.advance();
 		})

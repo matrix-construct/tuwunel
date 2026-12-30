@@ -13,19 +13,18 @@ mod prepare;
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use futures::{Stream, StreamExt, future::join3};
+use futures::{Stream, TryStreamExt, future::try_join3};
 use ruma::{
 	EventId, OwnedServerName, RoomId, ServerName, UserId,
 	events::{AnyStrippedStateEvent, room::member::RoomMemberEventContent},
 	serde::Raw,
 };
 use tuwunel_core::{
-	Result, implement,
+	Result, error, implement,
 	smallvec::SmallVec,
 	utils::{
-		ReadyExt,
 		result::{LogErr, NotFound},
-		stream::TryIgnore,
+		stream::{TryIgnore, TryReadyExt},
 	},
 };
 use tuwunel_database::{Ignore, Interfix, Map, Txn, keyval::KeyBuf, serialize_key};
@@ -445,44 +444,70 @@ pub(crate) async fn finish_membership<'a>(
 /// Rebuilds a room's aggregate membership and server indexes.
 ///
 /// Current join, invite, and knock rows are counted, and participating servers
-/// are reconciled in one database transaction. Source-stream errors are
-/// skipped, and the room's appservice membership cache is invalidated after
-/// the transaction executes.
+/// are reconciled in one database transaction. A row that does not decode is
+/// left out. The room's appservice membership cache is invalidated after the
+/// transaction executes.
+///
+/// # Errors
+///
+/// Returns the storage error of a failed read, without writing anything.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self))]
-pub async fn update_joined_count(&self, room_id: &RoomId) {
-	self.stage_joined_count(self.services.db.txn(), room_id)
-		.await
-		.execute();
+pub async fn update_joined_count(&self, room_id: &RoomId) -> Result {
+	let (txn, recounted) = self
+		.stage_recount(self.services.db.txn(), room_id)
+		.await;
 
+	recounted?;
+	txn.execute();
 	self.forget_appservice_answers(room_id);
+
+	Ok(())
 }
 
 /// Rebuilds a room's membership counts and server indexes from a write's view.
 ///
 /// The join, invite and knock rows and the recorded servers are read through
-/// the write, so a transition it stages is counted. Source-stream errors are
-/// skipped.
+/// the write, so a transition it stages is counted. When the storage engine
+/// fails one of those reads, the room keeps its recorded counts and servers
+/// until its next membership change, since a short read would drop servers that
+/// are still joined.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip(self, txn))]
 pub(crate) async fn stage_joined_count(&self, txn: Txn, room_id: &RoomId) -> Txn {
+	let (txn, recounted) = self.stage_recount(txn, room_id).await;
+
+	recounted
+		.inspect_err(|error| error!(%room_id, %error, "Room member counts not updated."))
+		.ok();
+
+	txn
+}
+
+/// Stages a room's aggregates as a write leaves them.
+///
+/// If a read fails, returns the unchanged write and the storage error.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn stage_recount(&self, txn: Txn, room_id: &RoomId) -> (Txn, Result) {
 	let joined = self.staged_joined(&txn, room_id);
-	let invited = staged_members(&txn, &self.db.roomuserid_invitecount, room_id).count();
-	let knocked = staged_members(&txn, &self.db.roomuserid_knockedcount, room_id).count();
+	let invited = staged_count(&txn, &self.db.roomuserid_invitecount, room_id);
+	let knocked = staged_count(&txn, &self.db.roomuserid_knockedcount, room_id);
 
 	// Overlap initial seeks; cursor traversal remains synchronous.
-	let ((joined, servers), invited, knocked) = join3(joined, invited, knocked).await;
-	let (added, stale) = self.server_changes(&txn, room_id, servers).await;
-
-	let aggregate = Aggregate {
-		joined,
-		invited: u64::try_from(invited).unwrap_or(0),
-		knocked: u64::try_from(knocked).unwrap_or(0),
-		added,
-		stale,
+	let ((joined, servers), invited, knocked) = match try_join3(joined, invited, knocked).await {
+		| Ok(counted) => counted,
+		| Err(error) => return (txn, Err(error)),
 	};
 
-	self.stage_aggregate(txn, room_id, aggregate)
+	let (added, stale) = match self.server_changes(&txn, room_id, servers).await {
+		| Ok(changes) => changes,
+		| Err(error) => return (txn, Err(error)),
+	};
+
+	let aggregate = Aggregate { joined, invited, knocked, added, stale };
+
+	(self.stage_aggregate(txn, room_id, aggregate), Ok(()))
 }
 
 #[implement(super::Service)]
@@ -490,7 +515,7 @@ fn staged_joined<'a>(
 	&'a self,
 	txn: &'a Txn,
 	room_id: &'a RoomId,
-) -> impl Future<Output = (u64, Servers)> + Send + 'a {
+) -> impl Future<Output = Result<(u64, Servers)>> + Send + 'a {
 	let tally = |(count, mut servers): (u64, Servers), joined: &UserId| {
 		let server = joined.server_name();
 
@@ -498,52 +523,63 @@ fn staged_joined<'a>(
 			servers.insert(server.to_owned());
 		}
 
-		(count.saturating_add(1), servers)
+		Ok((count.saturating_add(1), servers))
 	};
 
 	staged_members(txn, &self.db.roomuserid_joinedcount, room_id)
-		.ready_fold((0_u64, Servers::new()), tally)
+		.ready_try_fold((0_u64, Servers::new()), tally)
+}
+
+fn staged_count<'a>(
+	txn: &'a Txn,
+	map: &'a Arc<Map>,
+	room_id: &'a RoomId,
+) -> impl Future<Output = Result<u64>> + Send + 'a {
+	staged_members(txn, map, room_id)
+		.ready_try_fold(0_u64, |count, _| Ok(count.saturating_add(1)))
 }
 
 /// Streams the users a membership index holds for a room, read through a
 /// write.
 ///
-/// Each user ID borrows the cursor, so a caller consumes or owns it before
-/// the stream advances.
+/// A row that does not decode is left out, and a failed read is yielded. Each
+/// user ID borrows the cursor, so a caller consumes or owns it before the
+/// stream advances.
 fn staged_members<'a>(
 	txn: &'a Txn,
 	map: &'a Arc<Map>,
 	room_id: &'a RoomId,
-) -> impl Stream<Item = &'a UserId> + Send + 'a {
+) -> impl Stream<Item = Result<&'a UserId>> + Send + 'a {
 	txn.keys_prefix(map, &(room_id, Interfix))
-		.ignore_err()
-		.map(|(_, user_id): (Ignore, &UserId)| user_id)
+		.ignore_undecodable()
+		.map_ok(|(_, user_id): (Ignore, &UserId)| user_id)
 }
 
 /// Splits a room's joined servers against the servers recorded for it, read
 /// through a write.
 ///
 /// A joined server already recorded drops out, leaving the servers to add; a
-/// recorded server no member is joined from is stale.
+/// recorded server no member is joined from is stale. A failed read of the
+/// recorded servers gives neither.
 #[implement(super::Service)]
 fn server_changes<'a>(
 	&'a self,
 	txn: &'a Txn,
 	room_id: &'a RoomId,
 	servers: Servers,
-) -> impl Future<Output = (Servers, StaleServers)> + Send + 'a {
+) -> impl Future<Output = Result<(Servers, StaleServers)>> + Send + 'a {
 	let split = |(mut added, mut stale): (Servers, StaleServers),
 	             (_, server): (Ignore, &ServerName)| {
 		if !added.remove(server) {
 			stale.push(server.to_owned());
 		}
 
-		(added, stale)
+		Ok((added, stale))
 	};
 
 	txn.keys_prefix(&self.db.roomserverids, &(room_id, Interfix))
-		.ignore_err()
-		.ready_fold((servers, StaleServers::new()), split)
+		.ignore_undecodable()
+		.ready_try_fold((servers, StaleServers::new()), split)
 }
 
 #[implement(super::Service)]
