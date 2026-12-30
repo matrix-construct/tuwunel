@@ -33,6 +33,39 @@ variables. Inputs use the same [source order](../configuration.md#relevance-of-c
 as normal startup. Multiple input files are collapsed into one document and
 therefore require an explicit destination.
 
+### Create a config file from environment variables
+
+Use these steps if your server has no config file and gets all its settings from
+environment variables, as in the
+[Compose examples](../deploying/docker.md#docker-compose). Regeneration needs a
+file to start from, so you give it one that contains only `[global]`. The
+`--include-env` option then writes your variables into the new file.
+
+With Docker Compose:
+
+1. In the directory that holds your `docker-compose.yml`, run these commands.
+   `homeserver` is the name of the Tuwunel service in the example files.
+
+   ```console
+   echo '[global]' > empty.toml
+   docker compose run --rm -v "$PWD:/config" homeserver -c /config/empty.toml \
+     --regenerate-config=/config/tuwunel.toml --include-env
+   ```
+
+   A line that begins `Regenerated /config/tuwunel.toml with` means that it
+   worked. The command does not replace a `tuwunel.toml` that already exists.
+
+2. Review `tuwunel.toml`. It contains your secrets, such as the registration
+   token. If Docker runs as `root`, the file belongs to `root` too, so open it
+   with `sudo`.
+3. In `docker-compose.yml`, remove the `#` in front of the
+   `./tuwunel.toml:/etc/tuwunel.toml` line under `volumes` and in front of the
+   `TUWUNEL_CONFIG` line under `environment`.
+4. Remove every other `TUWUNEL_` variable from `docker-compose.yml`. Any that
+   remain override the file.
+5. Run `docker compose up -d` to recreate the container. Run
+   `docker compose ps` to check that it reports `healthy`.
+
 ## Controls
 
 | Control | Behavior |
