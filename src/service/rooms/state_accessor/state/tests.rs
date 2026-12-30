@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures::{
 	Stream, StreamExt, TryFutureExt, TryStreamExt,
-	future::{join3, try_join, try_join3},
+	future::{try_join, try_join3},
 };
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id,
@@ -21,7 +21,7 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{IterStream, result::NotFound},
 };
-use tuwunel_matrix::{Event, EventTypeExt};
+use tuwunel_matrix::{Event, EventTypeExt, StateKey};
 
 use super::batches;
 use crate::{
@@ -53,6 +53,15 @@ struct MemberReads {
 	tried: MembershipState,
 	joined: bool,
 	invited: bool,
+}
+
+// Sorted, since the two stores order a state's cells differently.
+#[derive(Debug, PartialEq)]
+struct TypeReads {
+	shorteventids: Vec<(StateKey, ShortEventId)>,
+	event_ids: Vec<(StateKey, OwnedEventId)>,
+	state_keys: Vec<StateKey>,
+	pdus: Vec<OwnedEventId>,
 }
 
 // The cells of the mixed-route room's states, and one no state ever held.
@@ -216,11 +225,10 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 
 	let omit = |user_id: &UserId| user_id != joiner && user_id != hero;
 	let retained = accessor.state_full_event_ids_omitting_members(shortstatehash, omit);
+	let retained = sorted(retained).await;
 	let retained_all = accessor.state_full_event_ids_omitting_members(shortstatehash, |_| false);
-	let every = accessor.state_full_event_ids(shortstatehash);
-
-	let (retained, retained_all, every) =
-		join3(sorted(retained), sorted(retained_all), sorted(every)).await;
+	let retained_all = sorted(retained_all).await;
+	let every = sorted(accessor.state_full_event_ids(shortstatehash)).await;
 
 	assert_eq!(
 		retained,
@@ -443,6 +451,10 @@ async fn a_failed_route_fails_the_read() -> Result {
 			.is_err_and(|error| error.to_string().eq(&failed_read().to_string()));
 
 		assert!(refused, "{handle} answered {read:?} without its route");
+
+		let of_type = accessor.state_keys_with_shortids(handle, &create);
+		let of_type: Vec<_> = of_type.collect().await;
+		assert!(matches!(of_type.as_slice(), [Err(_)]), "{handle}'s type read: {of_type:?}");
 	}
 
 	for route in [&legacy_route, &manifold_route] {
@@ -455,6 +467,55 @@ async fn a_failed_route_fails_the_read() -> Result {
 			"a read on {route:?} resolved it again: {read:?}"
 		);
 	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn type_reads_route_by_meta_row() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let member = StateEventType::RoomMember;
+	let event_types = [
+		member.clone(),
+		StateEventType::RoomTopic,
+		StateEventType::RoomTombstone,
+		"org.example.cell".into(),
+	];
+
+	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+		let route = &accessor.route(manifold).await?;
+
+		for event_type in &event_types {
+			let expected = type_reads(accessor, legacy, event_type).await?;
+			let by_handle = type_reads(accessor, manifold, event_type).await?;
+			let by_route = type_reads(accessor, route, event_type).await?;
+
+			assert_eq!(by_handle, expected, "{event_type} at {manifold}");
+			assert_eq!(by_route, expected, "{event_type} on the route of {manifold}");
+		}
+	}
+
+	let first = mixed.manifold[0];
+	let route = &accessor.route(first).await?;
+	let by_handle = accessor.state_type_pdus(first, &member).count();
+	let by_route = accessor.state_type_pdus(route, &member).count();
+
+	assert_eq!(
+		accessor.resolutions(by_handle).await,
+		(1, 2),
+		"a type read resolves its handle once, and the first state holds two members"
+	);
+
+	assert_eq!(
+		accessor.resolutions(by_route).await,
+		(0, 2),
+		"a type read by route resolves nothing"
+	);
 
 	Ok(())
 }
@@ -525,6 +586,41 @@ where
 	Ok(MemberReads { membership, tried, joined, invited })
 }
 
+async fn type_reads<'a, Handle>(
+	accessor: &'a Service,
+	base: Handle,
+	event_type: &'a StateEventType,
+) -> Result<TypeReads>
+where
+	Handle: Into<Base<'a>> + Copy + Send,
+{
+	let shorteventids: Vec<_> = accessor
+		.state_keys_with_shortids(base, event_type)
+		.try_collect()
+		.await?;
+
+	let event_ids: Vec<_> = accessor
+		.state_keys_with_ids(base, event_type)
+		.try_collect()
+		.await?;
+
+	let shorteventids = sorted(shorteventids.stream()).await;
+	let event_ids = sorted(event_ids.stream()).await;
+	let state_keys = sorted(accessor.state_keys(base, event_type)).await;
+	let pdus = accessor
+		.state_type_pdus(base, event_type)
+		.map(|pdu| owned_id(&pdu));
+
+	let pdus = sorted(pdus).await;
+
+	Ok(TypeReads {
+		shorteventids,
+		event_ids,
+		state_keys,
+		pdus,
+	})
+}
+
 fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
 
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
@@ -585,11 +681,11 @@ async fn unmap_event(services: &Services, event_id: &EventId) -> Result {
 	Ok(())
 }
 
-async fn sorted<EventIds>(event_ids: EventIds) -> Vec<OwnedEventId>
+async fn sorted<Items>(items: Items) -> Vec<Items::Item>
 where
-	EventIds: Stream<Item = OwnedEventId>,
+	Items: Stream<Item: Ord>,
 {
-	event_ids
+	items
 		.collect::<Vec<_>>()
 		.await
 		.into_iter()

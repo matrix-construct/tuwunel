@@ -8,7 +8,7 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
-use futures::TryFutureExt;
+use futures::{FutureExt, Stream, TryFutureExt, future::ok};
 use tuwunel_core::{Result, implement};
 
 use crate::rooms::{manifold::Version, short::ShortStateHash};
@@ -83,6 +83,33 @@ pub(super) async fn base_route<'a>(&self, base: Base<'a>) -> Result<Cow<'a, Rout
 				.map_ok(Cow::Owned)
 				.await,
 	}
+}
+
+/// Streams a base's read on its route, resolving a bare handle first.
+///
+/// A failed resolution is the stream's one error. The stream holds neither the
+/// base's borrow nor the route once `read` has it, so `read` takes from the route
+/// what it needs.
+#[implement(super::Service)]
+pub(super) fn routed<'a, Read, Items, T>(
+	&'a self,
+	base: Base<'_>,
+	read: Read,
+) -> impl Stream<Item = Result<T>> + Send + use<'a, Read, Items, T>
+where
+	Read: FnOnce(&Route) -> Items + Send + 'a,
+	Items: Stream<Item = Result<T>> + Send + 'a,
+	T: Send + 'a,
+{
+	// Joined streams exceed the type-length limit if both branches name `Items`.
+	let route = match base {
+		| Base::Route(route) => ok(route.clone()).left_future(),
+		| Base::Handle(shortstatehash) => self.route(shortstatehash).right_future(),
+	};
+
+	route
+		.map_ok(move |route| read(&route))
+		.try_flatten_stream()
 }
 
 /// Runs a read, and returns how many handles it resolved beside its output.

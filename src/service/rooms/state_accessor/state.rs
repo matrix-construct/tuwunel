@@ -1,7 +1,7 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
-//! The reads of one cell take a state handle, or the route a request already
-//! resolved for it, and read the store that route names.
+//! The reads of one cell or one type take a state handle, or the route a request
+//! already resolved for it, and read the store that route names.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
@@ -416,12 +416,15 @@ async fn state_shortid_at(
 /// Snapshot, short-ID, and timeline lookup failures are skipped, so this is a
 /// best-effort view rather than a completeness guarantee.
 #[implement(super::Service)]
-pub fn state_type_pdus<'a>(
+pub fn state_type_pdus<'a, Handle>(
 	&'a self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &'a StateEventType,
-) -> impl Stream<Item = impl Event> + Send + 'a {
-	self.state_keys_with_ids(shortstatehash, event_type)
+) -> impl Stream<Item = impl Event> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.state_keys_with_ids(base, event_type)
 		.ready_filter_map(Result::ok)
 		.map(at!(1))
 		.broad_filter_map(async |event_id: OwnedEventId| {
@@ -440,12 +443,15 @@ pub fn state_type_pdus<'a>(
 /// short IDs before resolving event IDs in a batch, and yields the failures
 /// known before that batch first.
 #[implement(super::Service)]
-pub fn state_keys_with_ids<'a>(
+pub fn state_keys_with_ids<'a, Handle>(
 	&'a self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &'a StateEventType,
-) -> impl Stream<Item = Result<(StateKey, OwnedEventId)>> + Send + 'a {
-	self.state_keys_with_shortids(shortstatehash, event_type)
+) -> impl Stream<Item = Result<(StateKey, OwnedEventId)>> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.state_keys_with_shortids(base, event_type)
 		.try_unzip_partial()
 		.map(|((state_keys, shorteventids), errors): Listing| {
 			let entries = self
@@ -466,15 +472,56 @@ pub fn state_keys_with_ids<'a>(
 
 /// Streams state keys and short event IDs for one type in a snapshot.
 ///
-/// A failure to load the snapshot is yielded as an error, as is each entry
-/// whose state key cannot be resolved, since its type is then unknown. The full
-/// compressed snapshot is buffered before filtering by event type.
+/// A failure to resolve the base's route or to load the snapshot is yielded as
+/// an error, as is each entry that cannot be read. A manifold version is read by
+/// the type; a legacy snapshot is buffered whole and filtered, and an entry
+/// whose state key cannot be resolved is an error there, since its type is then
+/// unknown.
 #[implement(super::Service)]
-pub fn state_keys_with_shortids<'a>(
+pub fn state_keys_with_shortids<'a, Handle>(
+	&'a self,
+	base: Handle,
+	event_type: &'a StateEventType,
+) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.routed(base.into(), |route: &Route| self.keys_with_shortids_on(route, event_type))
+}
+
+#[implement(super::Service)]
+fn keys_with_shortids_on<'a>(
+	&'a self,
+	route: &Route,
+	event_type: &'a StateEventType,
+) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + use<'a> {
+	match route {
+		| Route::Manifold(version) => self
+			.services
+			.manifold
+			.version_type(version, event_type)
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => self
+			.legacy_keys_with_shortids(*shortstatehash, event_type)
+			.right_stream(),
+	}
+}
+
+#[implement(super::Service)]
+fn legacy_keys_with_shortids<'a>(
 	&'a self,
 	shortstatehash: ShortStateHash,
 	event_type: &'a StateEventType,
 ) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + 'a {
+	let of_type = move |((entry_type, state_key), shorteventid): (TypeStateKey, ShortEventId)| {
+		let entry = entry_type
+			.eq(event_type)
+			.then_some((state_key, shorteventid));
+
+		Ok(entry)
+	};
+
 	self.state_full_shortids(shortstatehash)
 		.try_unzip()
 		.map_ok(move |(shortstatekeys, shorteventids): (Vec<_>, Vec<_>)| {
@@ -483,37 +530,63 @@ pub fn state_keys_with_shortids<'a>(
 				.multi_get_statekey_from_short(shortstatekeys.into_iter().stream())
 				.zip(shorteventids.into_iter().stream())
 				.map(|(key, shorteventid)| key.map(|key| (key, shorteventid)))
-				.ready_try_filter_map(move |((entry_type, state_key), shorteventid)| {
-					Ok(entry_type
-						.eq(event_type)
-						.then_some((state_key, shorteventid)))
-				})
+				.ready_try_filter_map(of_type)
 		})
 		.try_flatten_stream()
 }
 
 /// Streams state keys for one event type in a snapshot.
 ///
-/// Snapshot and short-state-key mapping failures are skipped, so the stream is
-/// best effort.
+/// Route, snapshot and state-key failures are skipped, so the stream is best
+/// effort.
 #[implement(super::Service)]
-pub fn state_keys<'a>(
+pub fn state_keys<'a, Handle>(
 	&'a self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &'a StateEventType,
-) -> impl Stream<Item = StateKey> + Send + 'a {
-	let short_ids = self
-		.state_full_shortids(shortstatehash)
+) -> impl Stream<Item = StateKey> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.routed(base.into(), |route: &Route| self.keys_on(route, event_type).map(Ok))
 		.ignore_err()
-		.map(at!(0));
+}
 
-	self.services
-		.short
-		.multi_get_statekey_from_short(short_ids)
-		.ready_filter_map(Result::ok)
-		.ready_filter_map(move |(event_type_, state_key)| {
-			event_type_.eq(event_type).then_some(state_key)
-		})
+/// Streams one type's state keys on a route, without the entries' events.
+///
+/// The legacy arm resolves the snapshot's keys as they arrive; pairing them with
+/// their events takes every short ID of the snapshot first.
+#[implement(super::Service)]
+fn keys_on<'a>(
+	&'a self,
+	route: &Route,
+	event_type: &'a StateEventType,
+) -> impl Stream<Item = StateKey> + Send + use<'a> {
+	match route {
+		| Route::Manifold(version) => self
+			.services
+			.manifold
+			.version_type(version, event_type)
+			.ready_filter_map(Result::ok)
+			.map(at!(0))
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => {
+			let shortstatekeys = self
+				.state_full_shortids(*shortstatehash)
+				.ignore_err()
+				.map(at!(0));
+
+			self.services
+				.short
+				.multi_get_statekey_from_short(shortstatekeys)
+				.ready_filter_map(Result::ok)
+				.ready_filter_map(move |(entry_type, state_key)| {
+					entry_type.eq(event_type).then_some(state_key)
+				})
+				.right_stream()
+		},
+	}
 }
 
 /// Streams state entries added between two snapshots.
