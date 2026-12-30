@@ -24,7 +24,7 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_matrix::{
-	Event, EventTypeExt, PduEvent,
+	Event, EventTypeExt, PduEvent, TypeStateKey,
 	pdu::{PrevEvents, check_room_id},
 	room::state::resolution::{AuthCheckOutcome, StateMap, auth_check},
 	room_version::{self, from_create_event},
@@ -224,14 +224,28 @@ struct Walk<'a> {
 	nodes: Vec<Node>,
 	order: Vec<usize>,
 	frontier: HashMap<OwnedEventId, usize>,
-	resolved: HashMap<OwnedEventId, Arc<StateIds>>,
+	resolved: HashMap<OwnedEventId, LiveState>,
 	live_entries: usize,
+	live_bytes: usize,
+	max_live_bytes: usize,
 	peak_entries: usize,
 	forks: usize,
 	gate_drops: usize,
 	memo_hits: usize,
 	fallback: Option<Fallback>,
 	attempt: Option<WalkAttempt>,
+}
+
+/// A state map the walk shares between its holders, beside its size.
+///
+/// The bytes are counted once, when the map is built, so a holder that shares
+/// the map does not walk it again to account for it.
+#[derive(Clone)]
+struct LiveState {
+	ids: Arc<StateIds>,
+
+	/// The approximate bytes the map holds.
+	bytes: usize,
 }
 
 /// Held outlier in the walk sub-DAG.
@@ -279,6 +293,14 @@ enum WalkOutcome {
 /// Exceeding it falls back to the federation fetch. Deliberately a const, not
 /// config; revisit only if operation trips it.
 const MAX_LIVE_ENTRIES: usize = 1 << 19;
+
+/// Ceiling on the approximate bytes of the simultaneously live state maps of
+/// one walk.
+///
+/// A map holds its keys as text, whose length a remote room's state chooses, so
+/// a count of entries alone does not bound memory. Entries that average under
+/// 256 bytes meet the entry ceiling first.
+const MAX_LIVE_BYTES: usize = 1 << 27;
 
 /// Build the state before `incoming_pdu` from events we already hold, walking
 /// locally held uncommitted ancestry down to committed or memoized ancestors
@@ -630,6 +652,7 @@ async fn walk_build(&self, walk: &mut Walk<'_>) -> Result<Option<StateIds>> {
 	// Mirror fetch_state's canary: the original create event must still be in
 	// the built state.
 	let create_entry = state
+		.ids
 		.get(&StateEventType::RoomCreate.with_state_key(""))
 		.map(AsRef::as_ref);
 
@@ -640,7 +663,7 @@ async fn walk_build(&self, walk: &mut Walk<'_>) -> Result<Option<StateIds>> {
 
 	walk.resolved.clear();
 
-	Ok(Some(Arc::unwrap_or_clone(state)))
+	Ok(Some(Arc::unwrap_or_clone(state.ids)))
 }
 
 /// Resolve one held node: state-before from its prevs, its own gated fold on
@@ -699,7 +722,7 @@ async fn walk_node(&self, walk: &mut Walk<'_>, index: usize) -> bool {
 /// State after one prev: an already-resolved node or materialized frontier
 /// entry shares its map; otherwise the frontier materializes here.
 #[implement(super::Service)]
-async fn state_after(&self, walk: &mut Walk<'_>, event_id: &EventId) -> Option<Arc<StateIds>> {
+async fn state_after(&self, walk: &mut Walk<'_>, event_id: &EventId) -> Option<LiveState> {
 	if let Some(state) = walk.resolved.get(event_id) {
 		return Some(state.clone());
 	}
@@ -733,7 +756,7 @@ async fn committed_state_after(
 	walk: &mut Walk<'_>,
 	event_id: &EventId,
 	shortstatehash: ShortStateHash,
-) -> Option<Arc<StateIds>> {
+) -> Option<LiveState> {
 	let pdu = self.services.timeline.get_pdu(event_id);
 
 	let state = self
@@ -770,7 +793,9 @@ async fn committed_state_after(
 		return None;
 	};
 
-	Some(Arc::new(view.apply_to_state(state)))
+	let state = LiveState::from(view.apply_to_state(state));
+
+	Some(state)
 }
 
 /// State after a memoized frontier event: the memo row is its complete
@@ -781,7 +806,7 @@ async fn memoized_state_after(
 	&self,
 	walk: &mut Walk<'_>,
 	event_id: &EventId,
-) -> Option<Arc<StateIds>> {
+) -> Option<LiveState> {
 	walk.memo_hits = walk.memo_hits.saturating_add(1);
 
 	let state = self.cached_resolved_state(event_id);
@@ -814,7 +839,7 @@ async fn memoized_state_after(
 
 	walk.in_room(&pdu)?;
 
-	let before = Arc::new(state);
+	let before = LiveState::from(state);
 
 	if pdu.state_key().is_none() {
 		return Some(before);
@@ -845,15 +870,18 @@ async fn gated_fold(
 	room_rules: &RoomVersionRules,
 	gate_drops: &mut usize,
 	pdu: &PduEvent,
-	before: Arc<StateIds>,
-) -> Result<Arc<StateIds>> {
+	before: LiveState,
+) -> Result<LiveState> {
 	let create_key = StateEventType::RoomCreate.with_state_key("");
 
-	if !before.contains_key(&create_key) {
+	if !before.ids.contains_key(&create_key) {
 		return Err!(Database("State before event is missing the room create event."));
 	}
 
-	let state_fetch = HeldState { services: &self.services, ids: &before };
+	let state_fetch = HeldState {
+		services: &self.services,
+		ids: &before.ids,
+	};
 
 	if let AuthCheckOutcome::Deny(error) =
 		auth_check(room_rules, pdu, &*self.services.timeline, state_fetch).await?
@@ -865,8 +893,8 @@ async fn gated_fold(
 
 	assert!(pdu.state_key().is_some(), "only state events fold");
 
-	let before = Arc::unwrap_or_clone(before);
-	let after = Arc::new(apply_event(before, pdu));
+	let before = Arc::unwrap_or_clone(before.ids);
+	let after = LiveState::from(apply_event(before, pdu));
 
 	Ok(after)
 }
@@ -880,7 +908,7 @@ async fn fork_resolve(
 	walk: &mut Walk<'_>,
 	prevs: &[OwnedEventId],
 	memo_event_id: Option<&EventId>,
-) -> Option<Arc<StateIds>> {
+) -> Option<LiveState> {
 	walk.forks = walk.forks.saturating_add(1);
 
 	// Sequential: materializing a frontier prev writes the walk's accounting.
@@ -892,7 +920,7 @@ async fn fork_resolve(
 	let (room_id, room_version) = (walk.room_id, walk.room_version);
 	let fork_states = afters
 		.iter()
-		.map(|after| StateIds::clone(after))
+		.map(|after| StateIds::clone(&after.ids))
 		.stream();
 
 	let chain_complete = AtomicBool::new(true);
@@ -904,7 +932,7 @@ async fn fork_resolve(
 			self.fork_chain_strict(
 				room_id,
 				room_version,
-				after.values().map(Borrow::borrow),
+				after.ids.values().map(Borrow::borrow),
 				&chain_complete,
 			)
 			.inspect_err(move |e| {
@@ -947,7 +975,7 @@ async fn fork_resolve(
 		}
 	}
 
-	Some(Arc::new(state))
+	LiveState::from(state).into()
 }
 
 impl<'a> Walk<'a> {
@@ -976,6 +1004,8 @@ impl<'a> Walk<'a> {
 			frontier: HashMap::new(),
 			resolved: HashMap::new(),
 			live_entries: 0,
+			live_bytes: 0,
+			max_live_bytes: MAX_LIVE_BYTES,
 			peak_entries: 0,
 			forks: 0,
 			gate_drops: 0,
@@ -1021,17 +1051,22 @@ impl<'a> Walk<'a> {
 		}
 	}
 
-	/// Retain a computed state map until its last consumer releases it; the
-	/// running live-entry total is the walk's memory ceiling. Arc-shared maps
-	/// count once per holder, deliberately over-counting toward the ceiling.
-	fn retain(&mut self, event_id: OwnedEventId, state: Arc<StateIds>) -> bool {
-		let live_entries = self.live_entries.saturating_add(state.len());
-		if live_entries > MAX_LIVE_ENTRIES {
+	/// Retain a computed state map until its last consumer releases it.
+	///
+	/// The running totals of live entries and of their approximate bytes are the
+	/// walk's memory ceilings. Arc-shared maps count once per holder,
+	/// deliberately over-counting toward the ceilings.
+	fn retain(&mut self, event_id: OwnedEventId, state: LiveState) -> bool {
+		let live_entries = self.live_entries.saturating_add(state.ids.len());
+		let live_bytes = self.live_bytes.saturating_add(state.bytes);
+
+		if live_entries > MAX_LIVE_ENTRIES || live_bytes > self.max_live_bytes {
 			self.fallback = Some(Fallback::Entries);
 			return false;
 		}
 
 		self.live_entries = live_entries;
+		self.live_bytes = live_bytes;
 		self.peak_entries = self.peak_entries.max(live_entries);
 		self.resolved.insert(event_id, state);
 
@@ -1071,7 +1106,8 @@ impl<'a> Walk<'a> {
 			if remaining == 0
 				&& let Some(state) = self.resolved.remove(prev)
 			{
-				self.live_entries = self.live_entries.saturating_sub(state.len());
+				self.live_entries = self.live_entries.saturating_sub(state.ids.len());
+				self.live_bytes = self.live_bytes.saturating_sub(state.bytes);
 			}
 		}
 	}
@@ -1079,6 +1115,30 @@ impl<'a> Walk<'a> {
 
 impl Drop for Walk<'_> {
 	fn drop(&mut self) { self.settle_attempt(WalkOutcome::Failure); }
+}
+
+impl From<StateIds> for LiveState {
+	fn from(ids: StateIds) -> Self {
+		let bytes = footprint(&ids);
+
+		Self { ids: ids.into(), bytes }
+	}
+}
+
+/// Approximates the bytes a state map holds: each entry's size plus the text of
+/// its key.
+///
+/// An event ID's text is left out. Its length is bounded, and the usual one sits
+/// inside its entry.
+fn footprint(state: &StateIds) -> usize {
+	state
+		.keys()
+		.map(|(event_type, state_key)| {
+			size_of::<(TypeStateKey, OwnedEventId)>()
+				.saturating_add(event_type.to_cow_str().len())
+				.saturating_add(state_key.len())
+		})
+		.fold(0, usize::saturating_add)
 }
 
 impl Fallback {
