@@ -7,7 +7,10 @@ use tuwunel_core::{
 use tuwunel_matrix::pdu::into_outgoing_federation;
 use tuwunel_service::{
 	Services,
-	rooms::event_handler::{PrevWalkMetrics, PrevWalkOutcome},
+	rooms::{
+		event_handler::{PrevWalkMetrics, PrevWalkOutcome},
+		short::ShortStateHash,
+	},
 };
 
 use super::{
@@ -219,11 +222,7 @@ async fn held_multi_prev_fork_resolves_locally(
 		.get_room_shortstatehash(room_id)
 		.await?;
 
-	let expected_state_len = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.count()
-		.await;
+	let expected_state_len = state_len(services, shortstatehash).await;
 
 	let before_report = services.event_handler.state_local_metrics();
 
@@ -314,6 +313,14 @@ async fn held_multi_prev_fork_resolves_locally(
 	Ok(())
 }
 
+async fn state_len(services: &Services, shortstatehash: ShortStateHash) -> usize {
+	services
+		.state_accessor
+		.state_full_event_ids(shortstatehash)
+		.count()
+		.await
+}
+
 async fn held_conflicted_fork_resolves_locally(
 	services: &Services,
 	user_id: &UserId,
@@ -329,10 +336,7 @@ async fn held_conflicted_fork_resolves_locally(
 		.get_room_shortstatehash(room_id)
 		.await?;
 
-	let expected_state_len = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.count()
+	let expected_state_len = state_len(services, shortstatehash)
 		.await
 		.checked_add(1)
 		.expect("state length fits in usize");

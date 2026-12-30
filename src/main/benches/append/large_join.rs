@@ -9,7 +9,7 @@
 
 use std::{borrow::Borrow, collections::BTreeSet, iter::once, sync::Arc, time::Instant};
 
-use futures::{StreamExt, TryStreamExt, future::join};
+use futures::{Stream, StreamExt, TryStreamExt, future::join};
 use tokio::sync::watch::channel;
 use tuwunel_core::{
 	Err, Result,
@@ -69,20 +69,11 @@ type UserIdBuf = SmallString<[u8; 32]>;
 pub(crate) async fn large_join(services: &Arc<Services>, base: &str) -> Result<String> {
 	let creator = create_user(services, "creator").await?;
 	let room_id = create_room(services, &creator).await?;
-	let shortstatehash = services
-		.state
-		.get_room_shortstatehash(&room_id)
-		.await?;
-
-	let current = services
-		.state_accessor
-		.state_full_ids_strict(shortstatehash);
-
 	let held = held(&creator)?
 		.stream()
 		.and_then(|held| hold(services, &room_id, held));
 
-	let state: State = current.chain(held).try_collect().await?;
+	let state = grown_state(services, &room_id, held).await?;
 	let state_events = state.len();
 	let quiet = quiet_client(services, base).await?;
 	let since = opening_since(&quiet).await?;
@@ -154,6 +145,44 @@ fn held(creator: &UserId) -> Result<impl Iterator<Item = Result<Held>> + '_> {
 	});
 
 	Ok(members.chain(seeds))
+}
+
+/// Collects the room's current state and the cells `held` adds to it, each entry
+/// under its short state key.
+///
+/// The current state's keys are looked up here, before any clock starts, and
+/// ahead of the first held cell.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn grown_state<Cells>(
+	services: &Services,
+	room_id: &RoomId,
+	held: Cells,
+) -> Result<State>
+where
+	Cells: Stream<Item = Result<(ShortStateKey, OwnedEventId)>> + Send,
+{
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	services
+		.state_accessor
+		.state_full_keyed_complete(shortstatehash)
+		.await?
+		.into_iter()
+		.try_stream()
+		.broad_and_then(async |((event_type, state_key), event_id)| {
+			let shortstatekey = services
+				.short
+				.get_shortstatekey(&event_type, &state_key)
+				.await?;
+
+			Ok((shortstatekey, event_id))
+		})
+		.chain(held)
+		.try_collect()
+		.await
 }
 
 /// Returns the forced member numbered `index`, `@m0000:remote.invalid` for the

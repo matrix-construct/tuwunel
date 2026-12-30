@@ -26,7 +26,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use futures::{StreamExt, TryStreamExt, future::join3, stream::try_unfold};
+use futures::{TryStreamExt, future::join3, stream::try_unfold};
 use serde_json::{Map, Value, json};
 use tokio::{
 	sync::watch::{Receiver, channel},
@@ -65,7 +65,7 @@ use tuwunel_service::{Services, rooms::state_compressor::CompressedState};
 
 use crate::{
 	join_one,
-	large_join::{State, hold, join_positions, joining, member},
+	large_join::{State, grown_state, hold, join_positions, joining, member},
 	measure::{
 		OwnHolds, Staging, backlog_fields, between, growth_fields, hold_span, holds_by_id,
 		latency_fields, latency_max_fields, obligation_fields, observe_holds, peak_rss_field,
@@ -310,21 +310,12 @@ impl Fixture {
 			.try_collect()
 			.await?;
 
-		let shortstatehash = services
-			.state
-			.get_room_shortstatehash(&room_id)
-			.await?;
-
-		let current = services
-			.state_accessor
-			.state_full_ids_strict(shortstatehash);
-
 		let held = replayed(&locals)
 			.map(|user| user.map(joining))
 			.stream()
 			.and_then(|held| hold(services, &room_id, held));
 
-		let state: State = current.chain(held).try_collect().await?;
+		let state = grown_state(services, &room_id, held).await?;
 		let message = RoomMessageEventContent::text_plain("before the anchor");
 		let prev =
 			append_event(services, &room_id, &creator, PduBuilder::timeline(&message)).await?;

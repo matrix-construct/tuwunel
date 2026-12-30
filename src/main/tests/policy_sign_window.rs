@@ -10,7 +10,7 @@ use std::{
 
 use axum::http::StatusCode;
 use futures::{
-	StreamExt, TryStreamExt,
+	StreamExt, TryFutureExt, TryStreamExt,
 	future::{Either, ready, select},
 };
 use reqwest::Method;
@@ -37,7 +37,9 @@ use tuwunel_core::{
 	},
 	utils::{future::within, time::timepoint_from_now},
 };
-use tuwunel_matrix::{Event, event::gen_event_id, pdu::PduBuilder};
+use tuwunel_matrix::{
+	Event, event::gen_event_id, pdu::PduBuilder, room::state::resolution::StateMap,
+};
 use tuwunel_service::{
 	Services,
 	resolver::{cache::CachedDest, fed::FedDest},
@@ -867,10 +869,11 @@ async fn outlier(&self, event_id: &EventId) -> Result<bool> {
 /// A local state event's snapshot takes a fresh ID, so the federation path can
 /// store the same state again under another.
 #[implement(Harness, params = "<'_>")]
-async fn state_ids(&self, shortstatehash: u64) -> Result<Vec<(u64, OwnedEventId)>> {
+async fn state_ids(&self, shortstatehash: u64) -> Result<StateMap<OwnedEventId>> {
 	self.services
 		.state_accessor
-		.state_full_ids_complete(shortstatehash)
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(|entries| entries.into_iter().collect())
 		.await
 }
 

@@ -1,13 +1,12 @@
-use futures::TryStreamExt;
 use tuwunel_core::{
-	Result, err,
+	Result,
 	ruma::{EventId, UserId},
 };
 use tuwunel_service::Services;
 
 use super::helpers::{
-	ExpectedWalkOutcome, append_message, append_state, assert_fetches, create_room,
-	remove_short_row, restore_room_state, set_forward_extremities, sign_message,
+	ExpectedWalkOutcome, append_message, append_state, assert_fetches, assert_restored,
+	create_room, remove_short_row, restore_room_state, set_forward_extremities, sign_message,
 	sign_outlier_message,
 };
 
@@ -36,23 +35,7 @@ pub(super) async fn degree_one_state_miss(
 	restore_room_state(services, &room_id, intact_state, &anchor).await;
 	remove_short_row(services, "shortstatehash_statediff", corrupt_state).await?;
 
-	let restored = services
-		.state
-		.get_room_shortstatehash(&room_id)
-		.await?;
-
-	assert_eq!(
-		restored, intact_state,
-		"degree one fixture did not restore the current room state"
-	);
-
-	services
-		.state_accessor
-		.state_full_ids_strict(intact_state)
-		.map_err(|error| err!("degree one fixture corrupted the restored state: {error}"))
-		.map_ok(|_| ())
-		.try_collect::<()>()
-		.await?;
+	assert_restored(services, &room_id, intact_state, "degree one").await?;
 
 	assert_all_committed(services, incoming.event_id.as_ref(), "degree one state miss").await?;
 	assert_fetches(

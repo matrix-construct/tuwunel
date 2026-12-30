@@ -1,11 +1,12 @@
-use futures::TryStreamExt;
 use tuwunel_core::{
 	Err, Error, Result,
-	ruma::{EventId, RoomId, UserId, events::StateEventType},
-	utils::{ReadyExt, result::NotFound},
+	ruma::{EventId, OwnedEventId, RoomId, UserId, events::StateEventType},
+	utils::result::NotFound,
 };
-use tuwunel_matrix::pdu::into_outgoing_federation;
-use tuwunel_service::{Services, rooms::state_compressor::CompressedState};
+use tuwunel_matrix::{
+	EventTypeExt, pdu::into_outgoing_federation, room::state::resolution::StateMap,
+};
+use tuwunel_service::Services;
 
 use super::helpers::{
 	ExpectedWalkOutcome, append_message, assert_one_settled_walk, counter_delta,
@@ -202,42 +203,30 @@ async fn replace_state_before_without(
 		.pdu_shortstatehash(event_id)
 		.await?;
 
-	let shortstatekey = services
-		.short
-		.get_shortstatekey(event_type, state_key)
+	let entries = services
+		.state_accessor
+		.state_full_keyed_complete(shortstatehash)
 		.await?;
 
-	let (state, excluded) = services
-		.state_accessor
-		.state_full_ids(shortstatehash)
-		.ready_fold((Vec::new(), false), |(mut state, mut excluded), entry| {
-			if entry.0 == shortstatekey {
-				excluded = true;
-			} else {
-				state.push(entry);
-			}
+	let selected = event_type.with_state_key(state_key);
 
-			(state, excluded)
-		})
-		.await;
-
-	if !excluded {
+	if !entries.iter().any(|(key, _)| *key == selected) {
 		return Err!("state-before fixture lacks the selected key");
 	}
 
-	let compressed: CompressedState = services
+	let state: StateMap<OwnedEventId> = entries
+		.into_iter()
+		.filter(|(key, _)| *key != selected)
+		.collect();
+
+	let compressed = services
 		.state_compressor
-		.compress_state_events(
-			state
-				.iter()
-				.map(|(shortstatekey, event_id)| (shortstatekey, event_id.as_ref())),
-		)
-		.try_collect()
+		.compress_state_map(&state)
 		.await?;
 
 	services
 		.state
-		.set_event_state(event_id, room_id, compressed.into())
+		.set_event_state(event_id, room_id, compressed)
 		.await?;
 
 	Ok(())

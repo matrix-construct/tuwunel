@@ -8,7 +8,6 @@
 //! room's [`View`] with a room laid down from the same template.
 
 use std::{
-	collections::BTreeMap,
 	process::exit,
 	sync::Arc,
 	task::{Wake, Waker},
@@ -18,13 +17,10 @@ use futures::{StreamExt, TryStreamExt};
 use ruma::{EventId, OwnedUserId, RoomId, events::TimelineEventType};
 use tuwunel_core::{Result, implement, smallvec::SmallVec};
 use tuwunel_database::{Engine, SEP};
-use tuwunel_matrix::{PduCount, StateKey};
+use tuwunel_matrix::{PduCount, StateKey, room::state::resolution::StateMap};
 
 use super::watch::armed_watcher;
-use crate::{
-	Services,
-	rooms::{obligations::key::decode, short::ShortStateKey},
-};
+use crate::{Services, rooms::obligations::key::decode};
 
 /// A room's leaf positions: usually one, more where its timeline forks.
 type Leaves = SmallVec<[Option<usize>; 1]>;
@@ -59,8 +55,8 @@ pub(crate) struct View {
 	/// timeline.
 	leaves: Leaves,
 
-	/// The position of each current state event, by its short state key.
-	state: BTreeMap<ShortStateKey, Option<usize>>,
+	/// The position of each current state event, by its type and state key.
+	state: StateMap<Option<usize>>,
 
 	/// The members indexed as joined, in key order.
 	joined: Vec<OwnedUserId>,
@@ -170,10 +166,11 @@ pub(crate) async fn view(services: &Services, room: &RoomId) -> Result<View> {
 
 	let state = services
 		.state_accessor
-		.state_full_ids_strict(shortstatehash)
-		.map_ok(|(key, id)| (key, position_by_id(&id)))
-		.try_collect()
-		.await?;
+		.state_full_keyed_complete(shortstatehash)
+		.await?
+		.into_iter()
+		.map(|(key, id)| (key, position_by_id(&id)))
+		.collect();
 
 	let joined = services
 		.state_cache
