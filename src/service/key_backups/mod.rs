@@ -28,9 +28,10 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::{Deserialized, Ignore, Interfix, Json, Map};
+use tuwunel_database::{Deserialized, Ignore, Interfix, Json, Map, Txn};
 
 type Key<'a> = (&'a RoomId, &'a str, &'a Raw<KeyBackupData>);
+type SessionKey<'a> = (&'a UserId, &'a str, &'a RoomId, &'a str);
 type StoredKey<'a> = (Ignore, Ignore, &'a RoomId, &'a str);
 type StoredKeyVal<'a> = StoredRow<StoredKey<'a>>;
 type StoredRoomKeyVal<'a> = StoredRow<(Ignore, Ignore, Ignore, &'a str)>;
@@ -584,8 +585,8 @@ pub async fn get_session(
 ///
 /// # Errors
 ///
-/// Returns the storage error if the scan for the keys to delete fails. Keys may remain, and the
-/// change tag stays.
+/// Returns the storage error if the scan for the keys to delete fails, with the keys and the
+/// change tag kept.
 ///
 /// # Panics
 ///
@@ -596,12 +597,38 @@ pub async fn delete_all_keys(&self, user_id: &UserId, version: &str) -> Result<(
 
 	self.check_backup_exists(user_id, version).await?;
 
-	self.remove_keys(&(user_id, version, Interfix))
+	let removal = self
+		.stage_removal(&(user_id, version, Interfix))
 		.await?;
 
-	let etag = self.bump_etag(user_id, version);
+	let etag = self.commit_change(removal, user_id, version);
 
 	Ok((0, etag))
+}
+
+/// Stages the removal of every session key row under a prefix.
+///
+/// Nothing is removed until the caller executes the write, which can carry the
+/// new change tag too.
+///
+/// # Errors
+///
+/// Returns the storage error if the scan fails, so no row is removed.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn stage_removal<Prefix>(&self, prefix: &Prefix) -> Result<Txn>
+where
+	Prefix: Serialize + Debug + Sync,
+{
+	let keys = &self.db.backupkeyid_backup;
+
+	keys.keys_prefix_raw(prefix)
+		.ready_try_fold(self.services.db.txn(), |mut txn, key| {
+			txn.del_raw(keys, key);
+
+			Ok(txn)
+		})
+		.await
 }
 
 #[implement(Service)]
@@ -617,15 +644,25 @@ async fn check_backup_exists(&self, user_id: &UserId, version: &str) -> Result {
 	try_join(algorithm, etag).await.map(drop)
 }
 
+/// Commits a change to a version's keys with a new change tag, and returns the
+/// tag.
+///
+/// Clients compare tags to see whether a backup changed, so the keys never
+/// change under the old one.
 #[implement(Service)]
-fn bump_etag(&self, user_id: &UserId, version: &str) -> u64 {
+fn commit_change(&self, txn: Txn, user_id: &UserId, version: &str) -> u64 {
 	let etag = self.services.globals.next_count();
 
-	self.db
-		.backupid_etag
-		.put((user_id, version), *etag);
+	self.with_etag(txn, user_id, version, *etag)
+		.execute();
 
 	*etag
+}
+
+#[implement(Service)]
+fn with_etag(&self, mut txn: Txn, user_id: &UserId, version: &str, etag: u64) -> Txn {
+	txn.put(&self.db.backupid_etag, (user_id, version), etag);
+	txn
 }
 
 /// Deletes session keys for one room in a backup version.
@@ -635,8 +672,8 @@ fn bump_etag(&self, user_id: &UserId, version: &str) -> u64 {
 ///
 /// # Errors
 ///
-/// Returns the storage error if the scan for the keys to delete fails. Keys may remain, and the
-/// change tag stays.
+/// Returns the storage error if the scan for the keys to delete fails, with the keys and the
+/// change tag kept.
 ///
 /// # Panics
 ///
@@ -652,10 +689,11 @@ pub async fn delete_room_keys(
 
 	self.check_backup_exists(user_id, version).await?;
 
-	self.remove_keys(&(user_id, version, room_id, Interfix))
+	let removal = self
+		.stage_removal(&(user_id, version, room_id, Interfix))
 		.await?;
 
-	let etag = self.bump_etag(user_id, version);
+	let etag = self.commit_change(removal, user_id, version);
 	let count = self.count_keys(user_id, version).await;
 
 	Ok((count, etag))
@@ -681,12 +719,15 @@ pub async fn delete_room_key(
 
 	self.check_backup_exists(user_id, version).await?;
 
-	self.db
-		.backupkeyid_backup
-		.del((user_id, version, room_id, session_id));
-
-	let etag = self.bump_etag(user_id, version);
+	let key = (user_id, version, room_id, session_id);
+	let removal = without_key(self.services.db.txn(), &self.db.backupkeyid_backup, key);
+	let etag = self.commit_change(removal, user_id, version);
 	let count = self.count_keys(user_id, version).await;
 
 	Ok((count, etag))
+}
+
+fn without_key(mut txn: Txn, keys: &Arc<Map>, key: SessionKey<'_>) -> Txn {
+	txn.del(keys, key);
+	txn
 }
