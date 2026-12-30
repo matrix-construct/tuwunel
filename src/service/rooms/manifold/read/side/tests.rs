@@ -1,12 +1,12 @@
 use futures::TryStreamExt;
 use ruma::{RoomId, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment, itertools::Itertools};
-use tuwunel_database::serialize_key;
+use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::StateKey;
 
 use crate::{
 	rooms::manifold::{
-		key::{Position, SideKey},
+		key::{GroupRunPrefix, Position, SideKey, encode_cell},
 		meta::Kind,
 		tests::{
 			collected, damage_checked,
@@ -137,19 +137,14 @@ async fn damaged_group_rows_read_as_errors() -> Result {
 
 	assert_eq!(
 		collected(manifold.version_full(&version)).await,
-		[
-			Some((cell(MEMBER, "a"), 1)),
-			Some((cell(MEMBER, "b"), 2)),
-			None,
-			Some((cell(MEMBER, "c"), 3)),
-		],
-		"a group row that does not decode is an error item in the full state, and the anchor's \
-		 value for its cell still follows it",
+		[Some((cell(MEMBER, "a"), 1)), Some((cell(MEMBER, "b"), 2)), None],
+		"a group row whose value does not decode is an error item in its cell's place in the \
+		 full state, and the anchor's value does not follow it",
 	);
 
 	assert_eq!(
 		collected(manifold.version_type(&version, &member)).await,
-		[Some(("a".into(), 1)), Some(("b".into(), 2)), None, Some(("c".into(), 3))],
+		[Some(("a".into(), 1)), Some(("b".into(), 2)), None],
 		"and likewise in its type's cells",
 	);
 
@@ -157,6 +152,52 @@ async fn damaged_group_rows_read_as_errors() -> Result {
 		damage_checked(manifold.version_get(&version, &member, "c").await),
 		None,
 		"and a point read of it is an error",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_group_row_with_a_damaged_key_names_no_cell() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let manifold = &fixture.services.manifold;
+	let room_id = room_id!("!k:x");
+	let without_position: GroupRunPrefix<'_> = (room_id, 902, MEMBER, "c", Interfix);
+
+	store(manifold, &damaged_group(room_id))?;
+	manifold
+		.db
+		.roomgroupcellposition_shorteventid
+		.insert(&serialize_key(without_position)?, encode_cell(Some(9)));
+
+	let version = version_of(manifold, 902).await?;
+	let member = StateEventType::from(MEMBER);
+	let full = collected(manifold.version_full(&version)).await;
+	let of_type = collected(manifold.version_type(&version, &member)).await;
+	let (full_errors, full_cells): (Vec<_>, Vec<_>) = full.into_iter().partition(Option::is_none);
+
+	let (type_errors, type_cells): (Vec<_>, Vec<_>) =
+		of_type.into_iter().partition(Option::is_none);
+
+	assert_eq!(
+		(full_errors.len(), type_errors.len()),
+		(1, 1),
+		"a group row whose key does not decode is one error item in each read",
+	);
+
+	assert_eq!(
+		full_cells,
+		[("a", 1), ("b", 2), ("c", 3)].map(|(key, event)| Some((cell(MEMBER, key), event))),
+		"and it hides no cell of the full state",
+	);
+
+	assert_eq!(
+		type_cells,
+		[("a", 1), ("b", 2), ("c", 3)].map(|(key, event)| Some((key.into(), event))),
+		"nor one of its type's",
 	);
 
 	Ok(())

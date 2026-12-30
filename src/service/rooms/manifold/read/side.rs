@@ -2,17 +2,21 @@
 //!
 //! A side version's cells are its group's newest rows at or before its
 //! position laid over its anchor's chain state, a group's empty row hiding the
-//! anchor's cell.
+//! anchor's cell. A group row whose value does not decode still names its cell,
+//! so it hides the anchor's cell too and the read answers with its error.
 
 #[cfg(test)]
 mod tests;
 
 use futures::{
-	Stream, TryStreamExt,
+	Stream, StreamExt, TryStreamExt,
 	future::Either::{Left, Right},
 };
 use ruma::{RoomId, events::StateEventType};
-use tuwunel_core::{Result, implement, utils::set::overlay_sorted_stream2_by};
+use tuwunel_core::{
+	Result, implement,
+	utils::{set::overlay_sorted_stream2_by, stream::TryReadyExt},
+};
 use tuwunel_database::{Interfix, KeyVal, deserialize_key};
 use tuwunel_matrix::{ShortEventId, StateKey, TypeStateKey};
 
@@ -21,6 +25,10 @@ use crate::rooms::manifold::{
 	At, Service, Version,
 	key::{GroupPrefix, GroupTypePrefix, Position, SideKey, decode_cell, encoded_cmp, name_cmp},
 };
+
+// A group's newest row for a cell as it lies over the anchor's: `None` marks the
+// cell absent, and a value that does not decode stays the cell's own error.
+type Laid<K = TypeStateKey> = (K, Option<Result<ShortEventId>>);
 
 /// Reads one cell at a version.
 ///
@@ -60,8 +68,9 @@ pub async fn version_get(
 ///
 /// A side version merges its group's rows of the type over the anchor's
 /// cells: a group row replaces the anchor's value for its cell, and an empty
-/// group row omits the cell. A group row that does not decode is an error item,
-/// and the anchor's value for its cell, if any, still follows it.
+/// group row omits the cell. A group row whose value does not decode is an error
+/// item in its cell's place, the anchor's value hidden; one whose key does not
+/// decode names no cell, so it is an error item on its own and hides nothing.
 #[implement(Service)]
 pub fn version_type<'a>(
 	&'a self,
@@ -74,11 +83,11 @@ pub fn version_type<'a>(
 	match version.at {
 		| At::Chain(_) => Left(anchored),
 		| At::Side { group, position, .. } => {
-			let base = anchored.map_ok(|(state_key, event)| (state_key, Some(event)));
+			let base = anchored.map_ok(laid);
 			let top = self.group_type(room_id, group, event_type, position);
 			let cmp = |a: &StateKey, b: &StateKey| name_cmp(a, b);
 
-			Right(overlay_sorted_stream2_by(base, top, cmp))
+			Right(overlay_sorted_stream2_by(base, top, cmp).map(placed))
 		},
 	}
 }
@@ -87,8 +96,9 @@ pub fn version_type<'a>(
 ///
 /// A side version merges its group's rows over the anchor's cells: a group row
 /// replaces the anchor's value for its cell, and an empty group row omits the
-/// cell. A group row that does not decode is an error item, and the anchor's
-/// value for its cell, if any, still follows it.
+/// cell. A group row whose value does not decode is an error item in its cell's
+/// place, the anchor's value hidden; one whose key does not decode names no
+/// cell, so it is an error item on its own and hides nothing.
 #[implement(Service)]
 pub fn version_full<'a>(
 	&'a self,
@@ -100,12 +110,24 @@ pub fn version_full<'a>(
 	match version.at {
 		| At::Chain(_) => Left(anchored),
 		| At::Side { group, position, .. } => {
-			let base = anchored.map_ok(|(cell, event)| (cell, Some(event)));
-			let top = self.group_full(room_id, group, position);
+			let base = anchored.map_ok(laid);
+			let top = self.group_laid(room_id, group, position);
 
-			Right(overlay_sorted_stream2_by(base, top, encoded_cmp))
+			Right(overlay_sorted_stream2_by(base, top, encoded_cmp).map(placed))
 		},
 	}
+}
+
+fn laid<K>((cell, event): (K, ShortEventId)) -> Laid<K> { (cell, Some(Ok(event))) }
+
+/// Returns a merged cell's event, or the error of the group row that won it.
+///
+/// The error stays inside the entry until the merge is over: outside it, the row
+/// would name no cell and the anchor's value would follow.
+fn placed<K>(merged: Result<(K, Result<ShortEventId>)>) -> Result<(K, ShortEventId)> {
+	let (cell, event) = merged?;
+
+	event.map(|event| (cell, event))
 }
 
 /// Streams a group's newest rows at or before a position, one per cell, those
@@ -120,6 +142,17 @@ pub(crate) fn group_full<'a>(
 	group: u64,
 	position: u64,
 ) -> impl Stream<Item = Result<Entry>> + Send + use<'a> {
+	self.group_laid(room_id, group, position)
+		.ready_and_then(|(cell, laid)| Ok((cell, laid.transpose()?)))
+}
+
+#[implement(Service)]
+fn group_laid<'a>(
+	&'a self,
+	room_id: &RoomId,
+	group: u64,
+	position: u64,
+) -> impl Stream<Item = Result<Laid>> + Send + use<'a> {
 	let prefix = key_buf::<GroupPrefix<'_>>((room_id, group, Interfix));
 
 	self.db
@@ -150,7 +183,7 @@ fn group_type<'a>(
 	group: u64,
 	event_type: &StateEventType,
 	position: u64,
-) -> impl Stream<Item = Result<Entry<StateKey>>> + Send + use<'a> {
+) -> impl Stream<Item = Result<Laid<StateKey>>> + Send + use<'a> {
 	let event_type = event_type.to_cow_str();
 	let prefix = key_buf::<GroupTypePrefix<'_>>((room_id, group, &event_type, Interfix));
 
@@ -159,14 +192,14 @@ fn group_type<'a>(
 		.raw_stream_prefix_runs(&prefix, [position; 2], group_state_key)
 }
 
-fn group_state_key((key, value): KeyVal<'_>) -> Result<Entry<StateKey>> {
+fn group_state_key((key, value): KeyVal<'_>) -> Result<Laid<StateKey>> {
 	let (_, _, _, state_key, _) = deserialize_key::<SideKey<'_>>(key)?;
 
-	Ok((state_key.into(), decode_cell(value)?))
+	Ok((state_key.into(), decode_cell(value).transpose()))
 }
 
-fn group_cell((key, value): KeyVal<'_>) -> Result<Entry> {
+fn group_cell((key, value): KeyVal<'_>) -> Result<Laid> {
 	let (_, _, event_type, state_key, _) = deserialize_key::<SideKey<'_>>(key)?;
 
-	Ok(((event_type.into(), state_key.into()), decode_cell(value)?))
+	Ok(((event_type.into(), state_key.into()), decode_cell(value).transpose()))
 }
