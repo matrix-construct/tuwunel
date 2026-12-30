@@ -23,7 +23,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount, PduEvent, StateKey, pdu::PduBuilder};
 
-use super::StateView;
+use super::{Resolved, StateView};
 use crate::rooms::{short::ShortStateHash, state::RoomMutexGuard};
 
 /// The state an event's visibility is judged against.
@@ -206,16 +206,14 @@ where
 		| Ok(None) => return false,
 		| Err(error) => Err(error),
 		| Ok(Some(snapshot)) => {
-			let history_visibility = self
-				.history_visibility(snapshot.shortstatehash)
-				.await;
-
+			let base = &self.resolve(snapshot.shortstatehash).await;
+			let history_visibility = self.history_visibility(base).await;
 			let before = self
-				.visible_at(user_id, pdu, snapshot.shortstatehash, Ok(history_visibility))
+				.visible_at(user_id, pdu, base, Ok(history_visibility))
 				.await;
 
 			let after = self
-				.after_side(user_id, pdu, snapshot, &before)
+				.after_side(user_id, pdu, snapshot, base, &before)
 				.await;
 
 			either_side(before, after)
@@ -248,16 +246,14 @@ where
 		| Ok(None) => return Ok(false),
 		| Err(error) => Err(error),
 		| Ok(Some(snapshot)) => {
-			let history_visibility = self
-				.try_history_visibility(snapshot.shortstatehash)
-				.await;
-
+			let base = &self.resolve(snapshot.shortstatehash).await;
+			let history_visibility = self.try_history_visibility(base).await;
 			let before = self
-				.visible_at(user_id, pdu, snapshot.shortstatehash, history_visibility)
+				.visible_at(user_id, pdu, base, history_visibility)
 				.await;
 
 			let after = self
-				.after_side(user_id, pdu, snapshot, &before)
+				.after_side(user_id, pdu, snapshot, base, &before)
 				.await;
 
 			either_side(before, after)
@@ -306,6 +302,7 @@ fn after_side<'a, Pdu>(
 	user_id: &'a UserId,
 	pdu: &'a Pdu,
 	snapshot: Snapshot,
+	base: &'a Resolved,
 	before: &Result<bool>,
 ) -> OptionFuture<impl Future<Output = Result<bool>> + Send + use<'a, Pdu>>
 where
@@ -315,7 +312,7 @@ where
 		.is_false()
 		.and_is(snapshot.recorded)
 		.and_then(|| set_history_visibility(pdu))
-		.map_async(|after| self.visible_after(user_id, pdu, snapshot.shortstatehash, after))
+		.map_async(|after| self.visible_after(user_id, pdu, base, after))
 }
 
 /// Judges a change of history visibility under the value it sets.
@@ -330,7 +327,7 @@ async fn visible_after<'a, Pdu>(
 	&'a self,
 	user_id: &'a UserId,
 	pdu: &'a Pdu,
-	shortstatehash: ShortStateHash,
+	base: &'a Resolved,
 	after: HistoryVisibility,
 ) -> Result<bool>
 where
@@ -347,7 +344,7 @@ where
 		return Ok(false);
 	}
 
-	self.visible_at(user_id, pdu, shortstatehash, Ok(after))
+	self.visible_at(user_id, pdu, base, Ok(after))
 		.await
 }
 
@@ -360,13 +357,13 @@ async fn visible_at<Pdu>(
 	&self,
 	user_id: &UserId,
 	pdu: &Pdu,
-	shortstatehash: ShortStateHash,
+	base: &Resolved,
 	history_visibility: Result<HistoryVisibility>,
 ) -> Result<bool>
 where
 	Pdu: Event,
 {
-	let membership = || self.try_user_membership(shortstatehash, user_id);
+	let membership = || self.try_user_membership(base, user_id);
 	let own = || pdu.membership_for(user_id);
 
 	match history_visibility {
@@ -395,9 +392,7 @@ where
 				.await,
 
 		// An unrecognized value is treated as shared.
-		| Ok(HistoryVisibility::Shared | _) =>
-			self.user_shared_history(shortstatehash, pdu, user_id)
-				.await,
+		| Ok(HistoryVisibility::Shared | _) => self.user_shared_history(base, pdu, user_id).await,
 	}
 }
 
@@ -474,7 +469,7 @@ where
 #[implement(super::Service)]
 async fn user_shared_history<Pdu>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: &Resolved,
 	pdu: &Pdu,
 	user_id: &UserId,
 ) -> Result<bool>
@@ -492,7 +487,7 @@ where
 	}
 
 	let joined_at_event = self
-		.try_user_membership(shortstatehash, user_id)
+		.try_user_membership(base, user_id)
 		.map_ok(|membership| matches!(membership, MembershipState::Join))
 		.await;
 

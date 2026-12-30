@@ -16,7 +16,7 @@ use tuwunel_core::{
 	Err, Result, at, err, ref_at,
 	smallvec::SmallVec,
 	utils::{
-		BoolExt, IterStream, ReadyExt,
+		BoolExt, IterStream, OptionExt, ReadyExt,
 		future::OptionFutureExt,
 		math::usize_from_ruma_bounded,
 		result::LogErr,
@@ -346,7 +346,8 @@ where
 /// Selects the state lazily loaded members are read from.
 ///
 /// It is the state the requester may read, which for a former member is the one
-/// at the end of their last join. An admin reads the current state.
+/// at the end of their last join. An admin reads the current state. The view
+/// carries its route, as each member is a read of its own.
 #[tracing::instrument(level = "trace", skip_all)]
 async fn members_view(
 	services: &Services,
@@ -377,6 +378,8 @@ async fn members_view(
 		)
 		.ok()
 		.flatten()
+		.map_async(|view| services.state_accessor.route_view(view))
+		.await
 }
 
 async fn get_member_event(

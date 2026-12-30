@@ -39,6 +39,18 @@ pub enum Base<'a> {
 	Route(&'a Route),
 }
 
+/// A handle beside its route, for a request that reads the handle more than
+/// once.
+///
+/// Each read borrows it as its base. Without a route, as a failed resolution
+/// leaves it, each read resolves the handle for itself and fails as it would
+/// alone.
+#[derive(Clone, Debug)]
+pub struct Resolved {
+	pub(super) shortstatehash: ShortStateHash,
+	pub(super) route: Option<Route>,
+}
+
 impl From<ShortStateHash> for Base<'_> {
 	#[inline]
 	fn from(shortstatehash: ShortStateHash) -> Self { Self::Handle(shortstatehash) }
@@ -47,6 +59,30 @@ impl From<ShortStateHash> for Base<'_> {
 impl<'a> From<&'a Route> for Base<'a> {
 	#[inline]
 	fn from(route: &'a Route) -> Self { Self::Route(route) }
+}
+
+impl<'a> From<&'a Resolved> for Base<'a> {
+	#[inline]
+	fn from(Resolved { shortstatehash, route }: &'a Resolved) -> Self {
+		route
+			.as_ref()
+			.map_or(Self::Handle(*shortstatehash), Self::Route)
+	}
+}
+
+impl From<ShortStateHash> for Resolved {
+	#[inline]
+	fn from(shortstatehash: ShortStateHash) -> Self { Self { shortstatehash, route: None } }
+}
+
+/// Resolves a handle once for a request that reads it more than once.
+///
+/// After a failed resolution each read retries it, and handles its own error.
+#[implement(super::Service)]
+pub async fn resolve(&self, shortstatehash: ShortStateHash) -> Resolved {
+	let route = self.route(shortstatehash).map(Result::ok).await;
+
+	Resolved { shortstatehash, route }
 }
 
 /// Resolves a state handle's route.

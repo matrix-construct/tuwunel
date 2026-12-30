@@ -10,7 +10,7 @@ use tuwunel_core::{
 	utils::{IterStream, result::NotFound, stream::Tools},
 };
 use tuwunel_database::serialize_key;
-use tuwunel_matrix::TypeStateKey;
+use tuwunel_matrix::{Event, TypeStateKey};
 
 use super::StateView;
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
 		short::ShortStateHash,
 		state_accessor::Service,
 	},
-	test_utils::{mixed_fixture, owned_id, pdu_json, with_state_key},
+	test_utils::{failed_read, mixed_fixture, owned_id, pdu_json, with_state_key},
 };
 
 // What each full read of one view gives, in no order.
@@ -234,6 +234,74 @@ async fn a_strict_view_read_fails_whole_on_a_damaged_last_cell() -> Result {
 		matches!(read.as_slice(), [Err(_)]),
 		"a version with a damaged last cell is not one error: {read:?}"
 	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_routed_view_reads_on_its_route() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let (create, member) = (StateEventType::RoomCreate, StateEventType::RoomMember);
+	let bare = StateView::from(mixed.manifold[0]);
+	let (resolved, view) = accessor
+		.resolutions(accessor.route_view(bare.clone()))
+		.await;
+
+	assert_eq!(resolved, 1, "routing a view resolves its base once");
+	assert_eq!(view, bare, "routing a view changes nothing it selects");
+
+	let cells = [
+		(&create, "", event_id!("$create")),
+		(&StateEventType::RoomTopic, "", event_id!("$topic_a")),
+		(&member, "@alice:localhost", event_id!("$alice")),
+	];
+
+	for (event_type, state_key, event_id) in cells {
+		let (resolved, pdu) = accessor
+			.resolutions(accessor.view_get(&view, event_type, state_key))
+			.await;
+
+		assert_eq!(pdu?.event_id(), event_id, "{event_type} {state_key:?} of the routed view");
+		assert_eq!(resolved, 0, "{event_type} {state_key:?} resolved the routed view again");
+	}
+
+	let (resolved, again) = accessor
+		.resolutions(accessor.route_view(view.clone()))
+		.await;
+
+	assert_eq!((resolved, again), (0, view), "a view that carries a route keeps it");
+
+	let departure = services
+		.timeline
+		.get_pdu(&mixed.departure)
+		.await?;
+
+	let departed = accessor
+		.state_after_event_interned(mixed.manifold[0], &departure)
+		.await?;
+
+	let departed = accessor.route_view(departed).await;
+	let bob = accessor
+		.view_get(&departed, &member, "@bob:localhost")
+		.await?;
+
+	assert_eq!(bob.event_id(), mixed.departure, "routing a view keeps its cell");
+
+	services.manifold.meta_read.fail();
+
+	let unrouted = accessor.route_view(bare.clone()).await;
+	let read = accessor.view_get(&unrouted, &create, "").await;
+	let refused = read
+		.as_ref()
+		.is_err_and(|error| error.to_string().eq(&failed_read().to_string()));
+
+	assert_eq!(unrouted, bare, "a failed resolution keeps the view");
+	assert!(refused, "a view whose base does not resolve answered {read:?}");
 
 	Ok(())
 }

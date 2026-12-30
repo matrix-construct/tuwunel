@@ -10,6 +10,8 @@ mod room_state;
 mod route;
 mod server_can;
 mod state;
+#[cfg(test)]
+mod tests;
 mod user_can;
 mod view;
 
@@ -50,7 +52,7 @@ use tuwunel_matrix::{
 
 pub(crate) use self::user_can::RedactionBy;
 pub use self::{
-	route::{Base, Route},
+	route::{Base, Resolved, Route},
 	view::StateView,
 };
 use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped};
@@ -279,12 +281,13 @@ pub async fn get_power_levels(&self, room_id: &RoomId) -> Result<RoomPowerLevels
 /// the room's current state.
 #[implement(Service)]
 pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<RoomPowerLevels> {
+	let base = &self.resolve(snapshot).await;
 	let create = self
-		.state_get(snapshot, &StateEventType::RoomCreate, "")
+		.state_get(base, &StateEventType::RoomCreate, "")
 		.map_ok(RoomCreateEvent::new);
 
 	let power_levels = self
-		.state_get_content(snapshot, &StateEventType::RoomPowerLevels, "")
+		.state_get_content(base, &StateEventType::RoomPowerLevels, "")
 		.map_ok(|c: RoomPowerLevelsEventContent| c)
 		.map(Result::ok)
 		.map(Ok);
@@ -312,12 +315,13 @@ pub(crate) async fn read_power_levels(
 		.get_room_shortstatehash(room_id)
 		.await?;
 
+	let base = &self.resolve(snapshot).await;
 	let create = self
-		.state_get(snapshot, &StateEventType::RoomCreate, "")
+		.state_get(base, &StateEventType::RoomCreate, "")
 		.map_ok(RoomCreateEvent::new);
 
 	let power_levels = self
-		.try_state_get_content(snapshot, &StateEventType::RoomPowerLevels, "")
+		.try_state_get_content(base, &StateEventType::RoomPowerLevels, "")
 		.map(Ok);
 
 	let (create, power_levels) = try_join(create, power_levels).await?;

@@ -36,7 +36,8 @@ pub async fn server_can_see_event(
 		return true;
 	};
 
-	let history_visibility = self.history_visibility(shortstatehash).await;
+	let base = &self.resolve(shortstatehash).await;
+	let history_visibility = self.history_visibility(base).await;
 
 	let current_server_members = self
 		.services
@@ -48,13 +49,13 @@ pub async fn server_can_see_event(
 		| HistoryVisibility::Invited => {
 			// Allow if any member on requesting server was AT LEAST invited, else deny
 			current_server_members
-				.any(|member| self.user_was_invited(shortstatehash, member))
+				.any(|member| self.user_was_invited(base, member))
 				.await
 		},
 		| HistoryVisibility::Joined => {
 			// Allow if any member on requested server was joined, else deny
 			current_server_members
-				.any(|member| self.user_was_joined(shortstatehash, member))
+				.any(|member| self.user_was_joined(base, member))
 				.await
 		},
 		| HistoryVisibility::WorldReadable | HistoryVisibility::Shared | _ => true,
@@ -124,12 +125,11 @@ pub async fn server_joined_at_pdu(&self, origin: &ServerName, event_id: &EventId
 		return false;
 	};
 
-	self.state_keys(shortstatehash, &StateEventType::RoomMember)
+	let base = &self.resolve(shortstatehash).await;
+
+	self.state_keys(base, &StateEventType::RoomMember)
 		.ready_filter_map(|state_key| UserId::parse(state_key.as_str()).ok())
 		.ready_filter(|user_id| user_id.server_name() == origin)
-		.any(async |user_id| {
-			self.user_was_joined(shortstatehash, &user_id)
-				.await
-		})
+		.any(async |user_id| self.user_was_joined(base, &user_id).await)
 		.await
 }

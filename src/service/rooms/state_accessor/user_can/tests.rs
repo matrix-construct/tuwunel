@@ -8,7 +8,10 @@ use std::sync::Arc;
 use futures::StreamExt;
 use ruma::{
 	EventId, RoomId, UserId, event_id,
-	events::{StateEventType, room::member::MembershipState},
+	events::{
+		StateEventType,
+		room::{history_visibility::HistoryVisibility, member::MembershipState},
+	},
 	room_id, user_id,
 };
 use serde_json::{Value, json};
@@ -22,8 +25,8 @@ use crate::{
 		short::ShortRoomId, state_cache::MembershipUpdate, state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, membership_update, pdu_json, save_room_state, set_room_state,
-		with_state_key,
+		compress_state, fixture, membership_update, mixed_fixture, pdu_json, save_room_state,
+		set_room_state, with_state_key,
 	},
 };
 
@@ -378,6 +381,75 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 			.await,
 		"a damaged position granted the opening"
 	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn visibility_resolves_the_event_state_once() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let (alice, dave) = (user_id!("@alice:localhost"), user_id!("@dave:localhost"));
+	let opening = event_id!("$opening");
+	let content = json!({ "history_visibility": "shared" });
+	let pdu = pdu_json(opening, &mixed.room_id, alice, "m.room.history_visibility", &content);
+	let shortroomid = services
+		.short
+		.get_shortroomid(&mixed.room_id)
+		.await?;
+
+	store(services, shortroomid, 1, opening, &with_state_key(pdu, ""));
+
+	let message = services.timeline.get_pdu(&mixed.message).await?;
+	let change = services.timeline.get_pdu(opening).await?;
+	let sent = services
+		.short
+		.get_shorteventid(&mixed.message)
+		.await?;
+
+	let opened = services
+		.short
+		.get_or_create_shorteventid(opening)
+		.await?;
+
+	let tried = async |user_id, event| -> Result<(usize, bool)> {
+		let (resolved, sees) = accessor
+			.resolutions(accessor.try_user_can_see_event(user_id, event))
+			.await;
+
+		Ok((resolved, sees?))
+	};
+
+	for base in [mixed.legacy[0], mixed.manifold[0]] {
+		services.state.put_event_state((sent, base));
+		services.state.put_event_state((opened, base));
+
+		for (user_id, sees) in [(alice, true), (dave, false)] {
+			let answer = accessor
+				.resolutions(accessor.user_can_see_event(user_id, &message))
+				.await;
+
+			let tried = tried(user_id, &message).await?;
+
+			assert_eq!(answer, (1, sees), "whether {user_id} sees the message at {base}");
+			assert_eq!(tried, (1, sees), "the same, keeping a failed read apart");
+		}
+
+		let visibility = accessor
+			.history_visibility_at(&mixed.message)
+			.await;
+
+		assert_eq!(visibility, Some(HistoryVisibility::Joined), "the visibility at {base}");
+
+		// The value the change sets is judged by the same state a second time.
+		let tried = tried(dave, &change).await?;
+
+		assert_eq!(tried, (1, false), "whether {dave} sees the change at {base}");
+	}
 
 	Ok(())
 }

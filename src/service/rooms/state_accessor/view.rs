@@ -25,7 +25,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, TypeStateKey};
 
 use super::{
-	Base, Route,
+	Base, Resolved, Route,
 	state::{KeyedEntry, keyed},
 };
 use crate::rooms::short::{ShortEventId, ShortStateHash, ShortStateKey};
@@ -39,10 +39,9 @@ use crate::rooms::short::{ShortEventId, ShortStateHash, ShortStateKey};
 pub struct StateView {
 	/// The stored snapshot; with a cell, `base before P`, the state before the
 	/// event P whose cell it sets.
-	base: ShortStateHash,
-
-	/// The base's route, when the read that built the view resolved it.
-	route: Option<Route>,
+	///
+	/// It has its route when the read that built the view resolved it.
+	base: Resolved,
 
 	/// The event's own state cell, set to the event.
 	cell: Option<Cell>,
@@ -61,11 +60,11 @@ struct Cell {
 
 impl From<ShortStateHash> for StateView {
 	#[inline]
-	fn from(base: ShortStateHash) -> Self { Self { base, route: None, cell: None } }
+	fn from(base: ShortStateHash) -> Self { Self { base: base.into(), cell: None } }
 }
 
 impl PartialEq for StateView {
-	fn eq(&self, other: &Self) -> bool { self.base == other.base && self.cell == other.cell }
+	fn eq(&self, other: &Self) -> bool { self.base() == other.base() && self.cell == other.cell }
 }
 
 impl Eq for StateView {}
@@ -73,8 +72,8 @@ impl Eq for StateView {}
 impl Display for StateView {
 	fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
 		match &self.cell {
-			| None => write!(f, "{}", self.base),
-			| Some(cell) => write!(f, "{} before {}", self.base, cell.event_id),
+			| None => write!(f, "{}", self.base()),
+			| Some(cell) => write!(f, "{} before {}", self.base(), cell.event_id),
 		}
 	}
 }
@@ -97,15 +96,17 @@ impl Display for StateView {
 )]
 pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> {
 	let event_id = event.event_id();
-	let base = self
+	let shortstatehash = self
 		.services
 		.state
 		.pdu_shortstatehash(event_id)
 		.await?;
 
-	let route = self.route(base).map_ok(Some).await?;
+	let route = self.route(shortstatehash).map_ok(Some).await?;
+
+	let base = Resolved { shortstatehash, route };
 	let Some(state_key) = event.state_key() else {
-		return Ok(StateView { base, route, cell: None });
+		return Ok(StateView { base, cell: None });
 	};
 
 	let key = event.kind().with_state_key(state_key);
@@ -119,7 +120,7 @@ pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> 
 	let event_id = event_id.to_owned();
 	let cell = Some(Cell { key, event_id, shortstatekey });
 
-	Ok(StateView { base, route, cell })
+	Ok(StateView { base, cell })
 }
 
 /// Returns the state after an event, from the snapshot the caller read for it.
@@ -155,7 +156,7 @@ pub async fn state_after_event_interned<E: Event>(
 		shortstatekey: Some(shortstatekey),
 	};
 
-	Ok(StateView { base, route: None, cell: Some(cell) })
+	Ok(StateView { base: base.into(), cell: Some(cell) })
 }
 
 /// The stored snapshot the view starts from.
@@ -165,7 +166,7 @@ pub async fn state_after_event_interned<E: Event>(
 #[implement(StateView)]
 #[inline]
 #[must_use]
-pub fn base(&self) -> ShortStateHash { self.base }
+pub fn base(&self) -> ShortStateHash { self.base.shortstatehash }
 
 /// Sets the view's cell in its base's short entries.
 ///
@@ -195,7 +196,7 @@ where
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn check_view_room(&self, view: &StateView, room_id: &RoomId) -> Result {
 	let create = self
-		.state_get(view.based(), &StateEventType::RoomCreate, "")
+		.state_get(&view.base, &StateEventType::RoomCreate, "")
 		.map_err(|e| err!(Database("State {view} has no readable create event: {e}")))
 		.await?;
 
@@ -204,17 +205,6 @@ pub(super) async fn check_view_room(&self, view: &StateView, room_id: &RoomId) -
 	}
 
 	Ok(())
-}
-
-/// Returns the base as its reads take it.
-///
-/// The route the view carries spares each read a resolution; a view without one
-/// is read by its handle, which the read resolves.
-#[implement(StateView)]
-fn based(&self) -> Base<'_> {
-	self.route
-		.as_ref()
-		.map_or(Base::Handle(self.base), Base::Route)
 }
 
 /// Returns one PDU from a view.
@@ -236,9 +226,24 @@ pub async fn view_get(
 				.get_pdu(&cell.event_id)
 				.await,
 		| _ =>
-			self.state_get(view.based(), event_type, state_key)
+			self.state_get(&view.base, event_type, state_key)
 				.await,
 	}
+}
+
+/// Resolves a view's route, for a caller that reads the view more than once.
+///
+/// A view that carries a route keeps it. After a failed resolution the view
+/// carries none, so each read resolves for itself and fails as it would alone.
+#[implement(super::Service)]
+pub async fn route_view(&self, view: StateView) -> StateView {
+	if view.base.route.is_some() {
+		return view;
+	}
+
+	let base = self.resolve(view.base()).await;
+
+	StateView { base, ..view }
 }
 
 /// Streams resolvable keyed events from a view.
@@ -325,7 +330,7 @@ fn view_keyed<'a>(
 	let shortstatekey = view.replaced();
 	let replaced = view.cell.as_ref().map(|cell| cell.key.clone());
 
-	self.routed(view.based(), move |route: &Route| match route {
+	self.routed(Base::from(&view.base), move |route: &Route| match route {
 		| Route::Manifold(_) => self
 			.keyed_on(route)
 			.ready_try_filter(move |(key, _)| *key != replaced)
@@ -424,7 +429,7 @@ fn view_shorteventids<'a>(
 	let shortstatekey = view.replaced();
 	let key = view.cell.as_ref().map(|cell| cell.key.clone());
 
-	self.routed(view.based(), move |route: &Route| match route {
+	self.routed(Base::from(&view.base), move |route: &Route| match route {
 		| Route::Manifold(version) => self
 			.services
 			.manifold
