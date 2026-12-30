@@ -46,16 +46,23 @@ pub(super) type EventStateBefore = (ShortEventId, ShortStateHash);
 ///
 /// The event's preceding snapshot is distinct from resolved current state. Its
 /// association with the event is returned with the event's short ID, for the
-/// event's write to stage under either verdict. A failed read of the
-/// snapshot's identity refuses the event before its write; the memo is best
-/// effort.
+/// event's write to stage under either verdict. A state that cannot be
+/// compressed, or a failed read of its snapshot's identity, refuses the event
+/// before its write; the memo is best effort.
 #[implement(super::super::Service)]
 pub(super) async fn record_state_before(
 	&self,
-	&Accepted { room_id, pdu, compressed, .. }: &Accepted<'_>,
+	Accepted { room_id, pdu, state_before, .. }: &Accepted<'_>,
 	reusable: bool,
 ) -> Result<EventStateBefore> {
 	let event_id = pdu.event_id();
+
+	trace!("Compressing state...");
+	let compressed = self
+		.services
+		.state_compressor
+		.compress_state_map(state_before)
+		.await?;
 
 	if reusable {
 		self.cache_resolved_state(room_id, event_id, compressed.clone())
@@ -64,7 +71,7 @@ pub(super) async fn record_state_before(
 
 	self.services
 		.state
-		.prepare_event_state(event_id, room_id, compressed)
+		.prepare_event_state(event_id, room_id, &compressed)
 		.await
 }
 
@@ -174,7 +181,6 @@ async fn resolve_and_prepare_state_after(
 		room_version,
 		pdu,
 		state_before,
-		compressed,
 		sole_extremity,
 		..
 	}: Accepted<'_>,
@@ -184,30 +190,31 @@ async fn resolve_and_prepare_state_after(
 		&& pdu.state_key().is_some()
 		&& self.is_room_state(room_id, &state_before).await;
 
+	let incoming_state = incoming_state(pdu, state_before);
 	let new_room_state = if extends_room_state {
 		trace!("Extending room state.");
-		self.services
-			.state
-			.compressed_state_after(pdu, compressed)
-			.await?
+		incoming_state
 	} else {
 		trace!("Resolving new room state.");
-		let resolved = self
-			.resolve_state(room_id, room_version, incoming_state(pdu, state_before))
+		self.resolve_state(room_id, room_version, incoming_state)
 			.debug_boxed() // size firewall
-			.await?;
-
-		self.services
-			.state_compressor
-			.compress_state_map(&resolved)
 			.await?
 	};
+
+	let compressed = self
+		.services
+		.state_compressor
+		.compress_state_map(&new_room_state)
+		.await?;
+
+	// Release the whole state before the replay loads the member events it adds.
+	drop(new_room_state);
 
 	trace!("Saving new room state.");
 	let HashSetCompressStateEvent { shortstatehash, added, removed } = self
 		.services
 		.state_compressor
-		.save_state(room_id, new_room_state)
+		.save_state(room_id, compressed)
 		.await?;
 
 	debug!(

@@ -1,4 +1,4 @@
-use std::{borrow::Borrow, iter::once, sync::Arc, time::Instant};
+use std::{borrow::Borrow, iter::once, time::Instant};
 
 use futures::{FutureExt, TryStreamExt};
 use ruma::{
@@ -25,7 +25,6 @@ use super::{
 };
 use crate::rooms::{
 	state::{HeldState, Trigger, prune_goal},
-	state_compressor::CompressedState,
 	timeline::{Incoming, RawPduId},
 };
 
@@ -87,9 +86,6 @@ struct Accepted<'a> {
 
 	/// The state before the event, by type and state key.
 	state_before: StateMap<OwnedEventId>,
-
-	/// The same state, compressed.
-	compressed: &'a Arc<CompressedState>,
 
 	/// No other forward extremity survives the event's append, as counted
 	/// under the room's state lock before the extremity cap prunes any.
@@ -210,13 +206,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.prune_extremities_over_cap(room_id, extremities, soft_fail)
 		.await;
 
-	trace!("Compressing state...");
-	let state_ids_compressed: Arc<CompressedState> = self
-		.services
-		.state_compressor
-		.compress_state_map(&state_at_incoming_event)
-		.await?;
-
 	// Only complete local or fetched state after positional auth succeeds is
 	// reusable; soft-failed events cannot establish it.
 	let reusable = matches!(resolved_via, ResolvedVia::Local | ResolvedVia::Fetch) && !soft_fail;
@@ -226,7 +215,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		room_version,
 		pdu: &incoming_pdu,
 		state_before: state_at_incoming_event,
-		compressed: &state_ids_compressed,
 		sole_extremity,
 	};
 
@@ -236,7 +224,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 
 	if soft_fail {
 		drop(accepted);
-		drop(state_ids_compressed);
 
 		// MSC1659: the federation lock, held throughout, lets no event it names arrive meanwhile.
 		let awaits = redacts
@@ -276,8 +263,6 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	let after = self
 		.prepare_accepted_state_after(accepted, &state_lock)
 		.await?;
-
-	drop(state_ids_compressed);
 
 	let state = self
 		.prepare_incoming_state(&incoming_pdu, before, after.as_ref(), cleared)

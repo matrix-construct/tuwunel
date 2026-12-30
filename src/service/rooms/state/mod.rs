@@ -461,53 +461,6 @@ pub(crate) fn stage_event_state(
 	txn
 }
 
-/// Returns a compressed state with an event applied.
-///
-/// A state event replaces any entry with the same event type and state key,
-/// allocating its short IDs as needed. Any other event leaves the state
-/// unchanged.
-///
-/// # Errors
-///
-/// Returns an error when the event's or its state key's mapping cannot be read.
-#[implement(Service)]
-pub(crate) async fn compressed_state_after<Pdu: Event>(
-	&self,
-	pdu: &Pdu,
-	state: &Arc<CompressedState>,
-) -> Result<Arc<CompressedState>> {
-	let Some(state_key) = pdu.state_key() else {
-		return Ok(state.clone());
-	};
-
-	let shorteventid = self
-		.services
-		.short
-		.get_or_create_shorteventid(pdu.event_id())
-		.await?;
-
-	let (applied, replaced) = self
-		.state_entry_change(pdu, shorteventid, state_key, Some(state.as_ref()))
-		.await?;
-
-	let state_after = replace_entry(CompressedState::clone(state), applied, replaced);
-
-	Ok(Arc::new(state_after))
-}
-
-fn replace_entry(
-	mut state: CompressedState,
-	applied: CompressedStateEvent,
-	replaced: Option<CompressedStateEvent>,
-) -> CompressedState {
-	if let Some(replaced) = replaced {
-		state.remove(&replaced);
-	}
-
-	state.insert(applied);
-	state
-}
-
 /// Compresses a state event and finds the entry under its key in a snapshot.
 ///
 /// The event's short IDs are allocated when absent, so the compressed entry is
