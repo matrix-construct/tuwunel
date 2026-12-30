@@ -8,8 +8,8 @@
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
 //! that resolved. The keyed streams keep an entry whose state key does not
-//! resolve, beside no key. The remaining collection streams are intentionally
-//! best effort and omit unresolved entries.
+//! resolve, beside no key, and the complete keyed read refuses one. The remaining
+//! collection streams are intentionally best effort and omit unresolved entries.
 
 #[cfg(test)]
 mod tests;
@@ -936,6 +936,43 @@ pub fn state_full_shortids(
 		.map_ok(Vec::into_iter)
 		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
+}
+
+/// Loads every entry of a state beside its key, with event IDs resolved.
+///
+/// The whole state is read before the event IDs are looked up. Entries keep the
+/// state's order.
+///
+/// # Errors
+///
+/// A state that fails to load, a key that does not resolve, and an event ID that
+/// does not resolve each fail the read, with no partial list.
+#[implement(super::Service)]
+pub async fn state_full_keyed_complete<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> Result<Vec<(TypeStateKey, OwnedEventId)>>
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	self.state_full_keyed(base)
+		.ready_and_then(require_key)
+		.try_unzip()
+		.and_then(|(keys, shorteventids): (Vec<_>, Vec<_>)| {
+			self.services
+				.short
+				.multi_get_eventid_from_short(shorteventids.into_iter().stream())
+				.zip(keys.into_iter().stream())
+				.map(|(event_id, key)| event_id.map(|event_id| (key, event_id)))
+				.try_collect()
+		})
+		.await
+}
+
+fn require_key((key, shorteventid): KeyedEntry) -> Result<(TypeStateKey, ShortEventId)> {
+	key.map(|key| (key, shorteventid)).ok_or_else(|| {
+		err!(Database("State key of short event {shorteventid} does not resolve."))
+	})
 }
 
 /// Streams every entry of a snapshot beside its key, in the snapshot's order.

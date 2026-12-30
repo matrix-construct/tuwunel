@@ -4,6 +4,8 @@
 //! after saving one tells an entry's presence apart from whether its IDs
 //! resolve.
 
+mod complete;
+
 use std::sync::Arc;
 
 use futures::{
@@ -36,7 +38,8 @@ use crate::{
 		state_compressor::{CompressedState, compress_state_event},
 	},
 	test_utils::{
-		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_room_state, unmap_key,
+		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_room_state,
+		unmap_event, unmap_key,
 	},
 };
 
@@ -840,22 +843,6 @@ fn compressed(entries: &[(ShortStateKey, ShortEventId)]) -> Arc<CompressedState>
 		.collect();
 
 	Arc::new(state)
-}
-
-/// Deletes an event's reverse mapping, keeping the forward one, so a snapshot
-/// still holds the event's short ID but cannot resolve it.
-async fn unmap_event(services: &Services, event_id: &EventId) -> Result {
-	let shorteventid = services.short.get_shorteventid(event_id).await?;
-
-	services.db["shorteventid_eventid"].del(shorteventid);
-
-	let resolved: Result<OwnedEventId> = services
-		.short
-		.get_eventid_from_short(shorteventid)
-		.await;
-
-	assert!(resolved.is_err(), "{event_id} still resolves");
-	Ok(())
 }
 
 fn room() -> &'static RoomId { room_id!("!reads:localhost") }

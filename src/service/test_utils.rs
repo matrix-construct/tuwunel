@@ -787,6 +787,24 @@ pub(crate) async fn unmap_key(
 	Ok(())
 }
 
+/// Deletes an event's reverse mapping.
+///
+/// The forward one stays, so a state still names the event by its short ID, which
+/// no longer resolves.
+pub(crate) async fn unmap_event(services: &Services, event_id: &EventId) -> Result {
+	let shorteventid = services.short.get_shorteventid(event_id).await?;
+
+	services.db["shorteventid_eventid"].del(shorteventid);
+
+	let resolved: Result<OwnedEventId> = services
+		.short
+		.get_eventid_from_short(shorteventid)
+		.await;
+
+	assert!(resolved.is_err(), "{event_id} still resolves");
+	Ok(())
+}
+
 /// Creates a user with one device for each ID given.
 ///
 /// Key and connection writes are skipped for a device that does not exist, so
