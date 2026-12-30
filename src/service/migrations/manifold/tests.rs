@@ -6,6 +6,7 @@
 //! tell a lost column.
 
 mod boot;
+mod knocked;
 
 use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 
