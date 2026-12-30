@@ -162,7 +162,7 @@ async fn an_events_push_rides_its_write_and_wakes_after_it() -> Result {
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 		.await?;
 
 	let pdu_id = services
@@ -233,7 +233,7 @@ async fn a_read_while_the_append_waits_for_its_counters_stamps_below_the_event()
 	let append =
 		services
 			.timeline
-			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock);
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock);
 
 	let append = pin!(append);
 	let append = settle(append).await;
@@ -296,7 +296,7 @@ async fn an_append_stopped_before_its_commit_leaves_no_push() -> Result {
 	let append =
 		services
 			.timeline
-			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock);
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock);
 
 	settle(pin!(append)).await;
 	drop(sender_counter);
@@ -422,7 +422,6 @@ async fn a_redaction_waits_for_its_refunds_counter_before_its_count() -> Result 
 		&redaction,
 		json,
 		once(redaction.event_id.as_ref()),
-		None,
 		&state_lock,
 	);
 

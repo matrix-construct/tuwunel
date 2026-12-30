@@ -216,9 +216,10 @@ async fn an_unchanged_state_event_keeps_the_rooms_state() -> Result {
 	assert!(!state.changes_state(), "the event keeps the snapshot");
 	assert_eq!(state.before(), Some(pointer), "the room's");
 
-	let (txn, staged) = services
-		.state
-		.stage_local_state(services.db.txn(), state);
+	let (txn, staged) =
+		services
+			.state
+			.stage_local_state(services.db.txn(), state, &state_lock)?;
 
 	drop(txn);
 	assert_eq!(staged.shortstatehash, pointer, "installing the room's snapshot");

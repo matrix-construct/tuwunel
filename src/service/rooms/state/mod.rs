@@ -644,9 +644,19 @@ async fn state_change(
 /// The event's association with the state before it, and a new snapshot's
 /// delta under a short state hash taken here, commit with the event. The
 /// staged state names the snapshot the event installs, and holds a new
-/// snapshot's count unretired until the caller drops it after the commit.
+/// snapshot's count unretired until the caller drops it after the commit. The
+/// guard is the room's state lock, held until the write commits.
+///
+/// # Errors
+///
+/// State the room refuses; the caller drops the write.
 #[implement(Service)]
-pub fn stage_local_state(&self, txn: Txn, state: LocalState) -> (Txn, StagedState) {
+pub fn stage_local_state(
+	&self,
+	txn: Txn,
+	state: LocalState,
+	_state_lock: &RoomMutexGuard,
+) -> Result<(Txn, StagedState)> {
 	let LocalState { shorteventid, change } = state;
 	let before = change.before();
 	let (delta, staged) = match change {
@@ -661,7 +671,7 @@ pub fn stage_local_state(&self, txn: Txn, state: LocalState) -> (Txn, StagedStat
 
 	let txn = self.stage_state_rows(txn, shorteventid, before, delta);
 
-	(txn, staged)
+	Ok((txn, staged))
 }
 
 #[implement(Service)]

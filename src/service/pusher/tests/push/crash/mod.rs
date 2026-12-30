@@ -67,7 +67,7 @@ async fn crash_after_write(services: &Arc<Services>, room: &RoomId) -> Result {
 	let appended = async {
 		services
 			.timeline
-			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 			.await
 			.map(drop)
 	}

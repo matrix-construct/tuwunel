@@ -238,7 +238,7 @@ async fn append_command(services: &Services, room_id: &RoomId, n: usize) -> Resu
 
 	services
 		.timeline
-		.append_pdu(&pdu, from_value(event)?, once(&*pdu.event_id), None, &state_lock)
+		.append_pdu(&pdu, from_value(event)?, once(&*pdu.event_id), &state_lock)
 		.await
 }
 

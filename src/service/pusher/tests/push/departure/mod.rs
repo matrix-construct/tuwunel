@@ -72,7 +72,7 @@ async fn a_kick_stages_its_targets_badge_in_its_write() -> Result {
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 		.await?;
 
 	assert_eq!(probe.badged.get(), Some(&true), "the member's badge rode the kick's write");
@@ -104,7 +104,7 @@ async fn an_undecodable_kick_owes_the_member_no_badge() -> Result {
 	let pdu: PduEvent = from_value(event)?;
 	let appended = services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 		.await;
 
 	assert!(appended.is_err(), "the decode error returned");

@@ -32,7 +32,7 @@ use tuwunel_matrix::{
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
 };
 
-use self::{install::Installed, member::PreparedMember};
+use self::{install::Installing, member::PreparedMember};
 use super::{
 	BorrowedText, MessageBody, RoomMutexGuard, bias_count,
 	redact::{Arrival, Redaction, StagingContext},
@@ -167,11 +167,11 @@ pub(super) struct Append<'a, Leafs> {
 
 /// The room state an appended event installs.
 ///
-/// `Written(None)` installs nothing, leaving the room's state pointer as it
-/// is.
+/// What it holds is staged in the event's own write, and the room's state
+/// pointer moves in that write alone.
 pub(super) enum Install<'a> {
-	/// A snapshot whose rows the caller wrote ahead of the append, or none.
-	Written(Option<ShortStateHash>),
+	/// Installs nothing: the room's state pointer stays as it is.
+	Bare,
 
 	/// A local event's state, staged in the event's own write.
 	Local(LocalState),
@@ -255,13 +255,12 @@ where
 /// accepted row, event mapping, outlier removal and timestamp index, the
 /// references to the event's predecessors, the replacement of the room's
 /// forward extremities by `leafs`, the event's relations and thread recording,
-/// a member event's membership transition with its account data copies, the
-/// room's current state pointer when a snapshot is given, and records of the
-/// search work of a message or a topic and of the appservice handoff of an
-/// event a registration may receive. That search and appservice work runs
-/// after the event's count retires. A failed read of the old extremities
-/// returns its error with none of that transaction written; what a caller wrote
-/// ahead of the append, such as the event's state, stays.
+/// a member event's membership transition with its account data copies, and
+/// records of the search work of a message or a topic and of the appservice
+/// handoff of an event a registration may receive. That search and appservice
+/// work runs after the event's count retires. The room's state pointer stays as
+/// it is. A failed read of the old extremities returns its error with none of
+/// that transaction written.
 ///
 /// A member event's transition is prepared before the transaction; a failed
 /// preparation skips only the transition, and its error is returned after the
@@ -276,7 +275,6 @@ pub fn append_pdu<'a, Leafs>(
 	pdu: &'a PduEvent,
 	pdu_json: CanonicalJsonObject,
 	leafs: Leafs,
-	shortstatehash: Option<ShortStateHash>,
 	state_lock: &'a RoomMutexGuard,
 ) -> impl Future<Output = Result<RawPduId>> + Send + 'a
 where
@@ -286,7 +284,7 @@ where
 		pdu,
 		pdu_json,
 		leafs,
-		install: Install::Written(shortstatehash),
+		install: Install::Bare,
 		client_txn: None,
 		audience: None,
 		state_lock,
@@ -364,7 +362,9 @@ where
 /// handed to its audience and to the appservices it concerns, whenever the
 /// event exists, including when a later timeline effect returns an error. A
 /// redaction letting its target root a thread adopts the target's replies once
-/// its count retires, or leaves that to the runner when an effect fails.
+/// its count retires, or leaves that to the runner when an effect fails. A
+/// refused install returns its error before the event's count, with none of the
+/// write committed.
 #[implement(super::Service)]
 // Box the append future to prevent caller stack overflow in debug builds.
 #[boxed(debug)]
@@ -471,20 +471,18 @@ where
 	// The leaf account data locks, before any count, so no count waits on one.
 	let (install, member) = self.read_copies(install, member).await;
 
-	// The member's transition, staged after the replay, recounts over its rows.
-	let member_recounts = member.is_some();
+	let installing = Installing {
+		install,
+		// The member's transition, staged after the replay, recounts over its rows.
+		member_recounts: member.is_some(),
+		shortroomid,
+		pdu,
+		state_lock,
+	};
 
 	// A new snapshot's or the replay's counts after every lock, so their permits
 	// never wait on one, and before the event's count, so they sort first.
-	let (txn, installed) = self
-		.stage_install(txn, install, member_recounts, shortroomid, pdu)
-		.await;
-
-	let Installed {
-		shortstatehash,
-		count: state_count,
-		replay,
-	} = installed;
+	let (txn, installed) = self.stage_install(txn, installing).await?;
 
 	let next_count = self.services.globals.next_count();
 	let reset = sender_read.as_ref().map(|thread| Reset {
@@ -535,7 +533,7 @@ where
 
 	let (txn, member) = self.stage_member(txn, member, count).await;
 	let state = &self.services.state;
-	let txn = match shortstatehash {
+	let txn = match installed.shortstatehash {
 		| Some(hash) => state.stage_room_state(txn, room_id, hash, state_lock),
 		| None => txn,
 	};
@@ -567,7 +565,7 @@ where
 	}
 
 	// The event's push staged the badges of the local users the replay removed.
-	if let Some(replay) = replay {
+	if let Some(replay) = installed.replay {
 		self.services
 			.state
 			.finish_replay(replay, (), |(), _| ())
@@ -578,7 +576,7 @@ where
 
 	// Retires the snapshot's or the replay's oldest count, then the event's, which
 	// wakes the runner for the records staged under it.
-	drop(state_count);
+	drop(installed.count);
 	drop(staging);
 
 	// An effect's error takes precedence, so the thread's error it hides is logged.
@@ -650,7 +648,7 @@ async fn prev_state(
 		| Install::Local(state) => state.before(),
 		| Install::Incoming(state) => Some(state.before),
 		| Install::Join(join) => Some(join.before),
-		| Install::Written(_) => self
+		| Install::Bare => self
 			.services
 			.state
 			.pdu_shortstatehash(event_id)

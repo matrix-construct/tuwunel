@@ -602,7 +602,7 @@ async fn an_append_commits_its_references_and_frontier_with_its_row() -> Result 
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, band.into_iter(), None, &state_lock)
+		.append_pdu(&pdu, json, band.into_iter(), &state_lock)
 		.await?;
 
 	let leaves: BTreeSet<_> = services

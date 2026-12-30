@@ -353,7 +353,7 @@ async fn an_append_resets_its_senders_counts_in_the_events_write() -> Result {
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+		.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 		.await?;
 
 	let event = services
@@ -465,7 +465,7 @@ async fn a_remote_or_departing_sender_leaves_no_thread_stamp() -> Result {
 
 		services
 			.timeline
-			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), None, &state_lock)
+			.append_pdu(&pdu, json, once(pdu.event_id.as_ref()), &state_lock)
 			.await?;
 
 		let stamps = services

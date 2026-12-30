@@ -214,7 +214,7 @@ async fn an_unauthorized_redaction_removes_nothing() -> Result {
 
 	services
 		.timeline
-		.append_pdu(&pdu, json, empty(), None, state_lock)
+		.append_pdu(&pdu, json, empty(), state_lock)
 		.await?;
 
 	assert_eq!(tokens(services).await?, indexed(id), "the message keeps its rows");

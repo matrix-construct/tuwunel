@@ -108,20 +108,21 @@ async fn exercise(services: &Services) -> Result {
 		return Err!("existing state hash did not retain its allocation");
 	}
 
-	let prepared = services
-		.state
-		.prepare_local_state(&state_pdu()?)
-		.await?;
+	let pdu = state_pdu()?;
+	let state_lock = services.state.mutex.lock(&pdu.room_id).await;
+	let prepared = services.state.prepare_local_state(&pdu).await?;
 
-	let (txn, staged) = services
-		.state
-		.stage_local_state(services.db.txn(), prepared);
+	let (txn, staged) =
+		services
+			.state
+			.stage_local_state(services.db.txn(), prepared, &state_lock)?;
 
 	txn.execute();
 
 	let snapshot_hash = staged.shortstatehash;
 
 	drop(staged);
+	drop(state_lock);
 
 	let state = services
 		.state_compressor
