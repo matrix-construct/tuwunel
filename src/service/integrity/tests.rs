@@ -234,7 +234,7 @@ async fn referencedevents_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unparsable-key"), Some(&1));
 
 	remove_marker(&services.db, FIX_REFERENCEDEVENTS_SEP)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "referenced-events").await?, 1);
 	referencedevents
@@ -266,7 +266,7 @@ async fn joined_keys_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("missing-separator"), Some(&1));
 
 	remove_marker(&services.db, FIX_BAD_DOUBLE_SEPARATOR)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "joined-keys").await?, 1);
 	assert_eq!(&*roomuserid_joined.get(single.as_slice()).await?, b"count");
@@ -317,7 +317,7 @@ async fn read_receipts_repair_keeps_threaded_rows() -> Result {
 	assert_eq!(summary.counts.get("unparsable-key"), Some(&2));
 
 	remove_marker(&services.db, FIX_READRECEIPT_DUPLICATES)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "read-receipts").await?, 2);
 	assert!(!present(receipts, &repeated).await);
@@ -351,7 +351,7 @@ async fn read_receipts_repair_keeps_a_shared_prefix_pair() -> Result {
 	assert_eq!(count(services, "read-receipts").await?, 0);
 
 	remove_marker(&services.db, FIX_READRECEIPT_DUPLICATES)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(present(receipts, &legacy).await);
 	assert!(present(receipts, &threaded).await);
@@ -387,7 +387,7 @@ async fn sentinel_passwords_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unparsable-row"), Some(&1));
 
 	remove_marker(&services.db, marker)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, marker).await?);
 	assert_eq!(count(services, "sentinel-passwords").await?, 1);
@@ -427,7 +427,7 @@ async fn sentinel_passwords_wait_for_a_provider() -> Result {
 	assert_eq!(summary.counts.get("hashed-sentinel"), Some(&1));
 
 	remove_marker(&services.db, marker)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(!marker_present(services, marker).await?);
 	assert_eq!(count(services, "sentinel-passwords").await?, summary.findings());
@@ -462,7 +462,7 @@ async fn media_uploader_keys_repair_clears_the_finding() -> Result {
 
 	remove_marker(&services.db, UPGRADE_LEGACY_MEDIAID_USER)?;
 	remove_marker(&services.db, REMOVE_REMOTE_MEDIA_USERID)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "media-uploader-keys").await?, 0);
 	assert_eq!(count(services, "remote-media-uploaders").await?, 0);
@@ -502,7 +502,7 @@ async fn remote_media_uploaders_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unparsable-key"), Some(&2));
 
 	remove_marker(&services.db, REMOVE_REMOTE_MEDIA_USERID)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "remote-media-uploaders").await?, 2);
 	assert!(!present(mediaid_user, foreign).await);
@@ -538,7 +538,7 @@ async fn profile_values_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("not-text"), Some(&1));
 
 	remove_marker(&services.db, MIGRATE_PROFILE_KEYS)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "profile-values").await?, 0);
 	assert_eq!(&*values.qry(&(alice, "bare")).await?, br#""bare text""#);
@@ -578,7 +578,7 @@ async fn timestamp_index_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.findings(), 3);
 
 	remove_marker(&services.db, REBUILD_ROOMID_TSCOUNT_PDUCOUNT)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "timestamp-index").await?;
 
@@ -635,7 +635,7 @@ async fn relation_index_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unreadable-parent"), Some(&1));
 
 	remove_marker(&services.db, REBUILD_RELATESTO_TYPED)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "relation-index").await?;
 
@@ -739,7 +739,7 @@ async fn thread_summaries_repair_clears_the_finding() -> Result {
 	let stamps = rerun(services, "thread-summaries").await?;
 
 	assert_eq!(stamps.filter(|stamp| stamp.cleared).count(), 2);
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, REBUILD_THREAD_SUMMARIES).await?);
 	assert!(marker_present(services, REBUILD_LIVE_THREAD_ACTIVITY).await?);
@@ -788,7 +788,7 @@ async fn thread_summaries_report_a_short_relation_key() -> Result {
 	assert_eq!(summary.findings(), 1);
 
 	remove_marker(&services.db, REBUILD_THREAD_SUMMARIES)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "thread-summaries").await?;
 	let root = services
@@ -874,7 +874,7 @@ async fn thread_activity_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.counts.get("unparsable-pointer"), Some(&1));
 
 	remove_marker(&services.db, REBUILD_LIVE_THREAD_ACTIVITY)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "thread-activity").await?;
 
@@ -935,7 +935,7 @@ async fn joined_members_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.findings(), 2);
 
 	remove_marker(&services.db, FIX_ROOMUSERID_JOINED)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "joined-members").await?;
 

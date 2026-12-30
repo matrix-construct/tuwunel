@@ -59,7 +59,7 @@ async fn forbidden_names_stay_reported() -> Result {
 
 	let warnings = Warnings::capture();
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(warnings.warned("user_id", "@badname:localhost"));
 	assert!(warnings.warned("alias", alias.as_str()));

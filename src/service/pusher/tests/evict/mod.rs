@@ -314,7 +314,6 @@ async fn legacy_and_indexed_pushers_are_evicted_together() -> Result {
 
 	let services = &fixture.services;
 	let carol = user_id!("@carol:localhost");
-	let foreign_lineage = false;
 
 	fresh(services).await?;
 	remove_marker(&services.db, SEED_PUSHKEYSENDER_PUSHER)?;
@@ -324,7 +323,7 @@ async fn legacy_and_indexed_pushers_are_evicted_together() -> Result {
 	post(services, bob(), http(PUSHKEY)).await?;
 	services.db["senderkey_pusher"].put_raw((alice(), PUSHKEY), UNINDEXED_ROW);
 
-	migrate(services, foreign_lineage).await?;
+	migrate(services).await?;
 
 	for user in [alice(), bob()] {
 		assert!(has_pusher(services, user, PUSHKEY).await, "{user} keeps the pusher");
@@ -342,7 +341,7 @@ async fn legacy_and_indexed_pushers_are_evicted_together() -> Result {
 	assert!(indexed(services, carol).await);
 
 	services.db["pushkeysender_pusher"].del((PUSHKEY, carol));
-	migrate(services, foreign_lineage).await?;
+	migrate(services).await?;
 
 	assert!(!indexed(services, carol).await);
 

@@ -561,7 +561,7 @@ async fn translate_covers_every_marker_the_ladder_stamps() -> Result {
 	let (services, db) = (&fixture.services, &fixture.services.db);
 
 	fresh(services).await?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 	translate(db, db.txn()).await?.try_execute()?;
 
 	assert_eq!(marker_rows(db).await?, Rows::new(), "markers left loose");

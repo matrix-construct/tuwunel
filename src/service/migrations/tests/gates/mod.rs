@@ -10,12 +10,13 @@ use tuwunel_core::{Result, config::Figment, result::NotFound};
 
 use super::config;
 use crate::{
+	Services,
 	migrations::{
 		FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, is_fresh,
 		manifold::legacy::encode::{blob, pointer},
 		migrations,
 	},
-	test_utils::{alice, caught, fixture, refuses},
+	test_utils::{Crash, alice, caught, crash_at_write, fixture, phased_fixture, refuses},
 };
 
 // A schema version this build does not know.
@@ -123,6 +124,59 @@ async fn a_start_skipping_migrations_checks_the_owner_without_writing() -> Resul
 	assert_eq!(foreign, Ok(()), "a foreign database's own version passes");
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn a_foreign_import_ended_at_its_name_stamp_boots_again() -> Result {
+	let Some((phase, fixture)) = phased_fixture(3, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let global = &db["global"];
+	let globals = &services.globals.db;
+
+	match phase {
+		// Local users, no name stamp and no lineage key, as Conduit leaves a database.
+		| 0 => {
+			fresh(services).await?;
+			global.remove(SERVER_NAME_KEY);
+			globals.bump_database_version(NEWER);
+			services.users.create(alice(), None, None).await?;
+
+			db.engine.sync()
+		},
+		| 1 => {
+			let rows = [("global", SERVER_NAME_KEY)];
+
+			crash_at_write(services, &rows, Crash::After, migrations(services)).await
+		},
+		| _ => {
+			let named = global.get(SERVER_NAME_KEY).await?;
+
+			assert_eq!(&*named, b"localhost", "the ended start stamped the name");
+			assert_eq!(globals.database_version().await, 17, "and had claimed the version");
+
+			assert_imports(services, "the next start").await;
+
+			// Another server's release ran it again, so its key and version are back.
+			global.insert(FOREIGN_LINEAGE_MARKER, b"");
+			globals.bump_database_version(FOREIGN);
+
+			assert_imports(services, "a start on a foreign database named before").await;
+
+			Ok(())
+		},
+	}
+}
+
+async fn assert_imports(services: &Services, start: &str) {
+	let imported = caught(migrations(services)).await;
+	let version = services.globals.db.database_version().await;
+
+	assert_eq!(imported, Ok(()), "{start} imports the database");
+	assert_eq!(version, 17, "{start} leaves this build's version");
 }
 
 #[tokio::test]

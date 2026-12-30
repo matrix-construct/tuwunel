@@ -71,7 +71,7 @@ async fn pdu_room_ids_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.findings(), 5);
 
 	remove_marker(&services.db, FIX_PDU_MISSING_ROOM_ID)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = run(services, "pdu-room-ids").await?;
 
@@ -109,7 +109,7 @@ async fn highlight_keys_repair_clears_the_finding() -> Result {
 	assert_eq!(count(services, "highlight-keys").await?, 1);
 
 	remove_marker(&services.db, SPLIT_CONDUIT_HIGHLIGHT)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "highlight-keys").await?, 0);
 	assert_eq!(&*lastread.get(room_keyed.as_slice()).await?, 5_u64.to_be_bytes().as_slice());
@@ -154,7 +154,7 @@ async fn read_receipts_report_a_thread_outside_the_key() -> Result {
 	assert_eq!(summary.findings(), 3);
 
 	remove_marker(&services.db, FIX_READRECEIPT_DUPLICATES)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = run(services, "read-receipts").await?;
 
@@ -208,7 +208,7 @@ async fn read_receipts_repair_keys_a_thread_from_the_receipt() -> Result {
 
 	let warnings = Warnings::capture();
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let keyed_main = receipts
 		.get(&serialize_key((room, 2_u64, alice, "main"))?)
@@ -257,7 +257,7 @@ async fn keyed_thread_receipt_survives_an_unthreaded_receipt() -> Result {
 	}
 
 	remove_marker(&services.db, rekey_threaded_receipts::MARKER)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	for (event, thread) in [("$later:localhost", None), ("$reply2:localhost", Some(root))] {
 		let event: ReceiptEvent = serde_json::from_value(receipt(event, alice, thread))?;
@@ -387,7 +387,7 @@ async fn unrecorded_redactions_repair_clears_the_finding() -> Result {
 	assert_eq!(summary.findings(), 3);
 
 	remove_marker(&services.db, redactions::MARKER)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "unrecorded-redactions").await?;
 	let restored = services
@@ -442,7 +442,7 @@ async fn unrecorded_redactions_read_a_target_as_the_repair_does() -> Result {
 	assert_eq!(summary.findings(), 1);
 
 	remove_marker(&services.db, redactions::MARKER)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "unrecorded-redactions").await?;
 	let restored = services
@@ -621,7 +621,7 @@ async fn private_reads_repair_clears_the_finding() -> Result {
 
 	let warnings = Warnings::capture();
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(count(services, "private-reads").await?, 1);
 	assert!(!present(reads, &key(alice)?).await);

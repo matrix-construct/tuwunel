@@ -383,7 +383,7 @@ pub(crate) async fn migrations(services: &Services) -> Result {
 	// that can still refuse this database.
 	fix_injectivity(services).await;
 
-	let migrated = migrate(services, foreign_lineage).await;
+	let migrated = migrate(services).await;
 
 	services.server.progress.end();
 
@@ -537,8 +537,36 @@ async fn backfill_server_name(services: &Services) -> Result {
 			))
 		})?;
 
+	// Ahead of the name, so a start that ends between the two writes leaves a
+	// database the next start still accepts.
+	stamp_foreign_version(services).await?;
+
 	services.db["global"].insert(SERVER_NAME_KEY, server_name.as_str());
 	info!(%server_name, "Stamped server_name marker on upgraded database");
+
+	Ok(())
+}
+
+/// Claims this build's schema version on a foreign database numbered above it.
+///
+/// Once the server name is stamped, a database without a lineage key reads as
+/// this build's own, and a version above this build's would refuse every later
+/// start. The step markers still decide what runs.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn stamp_foreign_version(services: &Services) -> Result {
+	let discovered = recorded_version(services).await?;
+
+	if discovered > DATABASE_VERSION {
+		services
+			.globals
+			.db
+			.bump_database_version(DATABASE_VERSION);
+
+		info!(
+			"Database: stamped schema version {DATABASE_VERSION} over a higher discovered \
+			 version {discovered} (foreign import)."
+		);
+	}
 
 	Ok(())
 }
@@ -607,26 +635,13 @@ pub(crate) async fn is_fresh(services: &Services) -> Result<bool> {
 }
 
 /// Apply any migrations
-pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Result {
+pub(crate) async fn migrate(services: &Services) -> Result {
 	let db = &services.db;
 
 	services.server.check_running()?;
 
 	let target_version = DATABASE_VERSION;
 	let discovered = services.globals.db.database_version().await;
-
-	// Claim our schema version up front when importing a foreign database
-	// numbered above ours (e.g. Conduit at 18). Stamping only at the end would
-	// leave an aborted import unbootable: the server_name backfill has already
-	// run, so a restart no longer sees the database as foreign and the version
-	// gate refuses it. The per-step markers below remain the real idempotency
-	// gates, so an aborted import still resumes where it left off.
-	if foreign_lineage && discovered > target_version {
-		services
-			.globals
-			.db
-			.bump_database_version(target_version);
-	}
 
 	migrate_media(services).await?;
 
@@ -736,9 +751,8 @@ pub(crate) async fn migrate(services: &Services, foreign_lineage: bool) -> Resul
 
 	services.server.check_running()?;
 
-	// A newer same-lineage database was already refused; stamping ours is safe. A
-	// foreign import above our version was already stamped down before the import
-	// ran, so this is a no-op for it.
+	// A newer database of ours was refused, so this lowers a version only under
+	// force_migration, or on a foreign database that already carried our name stamp.
 	services
 		.globals
 		.db

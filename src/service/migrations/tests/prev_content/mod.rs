@@ -38,7 +38,7 @@ async fn lost_previous_state_is_restored_once() -> Result {
 
 	let seeded = snapshot(services, &[1, 3, 4, 5, 6, 7, 8]).await?;
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let restored = services
 		.timeline
@@ -96,7 +96,7 @@ async fn native_database_keeps_its_rows() -> Result {
 
 	let seeded = snapshot(services, &[1, 2, 3, 4, 5, 6, 7, 8]).await?;
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, MARKER).await?);
 	assert_unchanged(services, &seeded).await

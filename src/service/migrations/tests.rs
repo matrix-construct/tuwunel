@@ -148,9 +148,7 @@ async fn moderation_copy_clears_the_finding() -> Result {
 
 	// Once the adoption marker is stamped, local administration owns suspension
 	// and lock state, so the check ignores the foreign entry the copy skipped.
-	let foreign_lineage = false;
-
-	migrate(services, foreign_lineage).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, ADOPT_MODERATION).await?);
 	assert_eq!(kinds(moderation(services, &source)).await?, CLEAN);
@@ -191,12 +189,12 @@ async fn thread_reply_recount_runs_once() -> Result {
 	set_root_count(services, 3);
 	services.db["threadid_userids"].insert(&pdu_id(1), "@alice:localhost");
 	remove_marker(&services.db, marker)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(root_count(services).await?, 0);
 
 	set_root_count(services, 3);
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(root_count(services).await?, 3);
 
@@ -230,7 +228,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 
 	for (run, latest) in [(1, Value::Null), (2, json!("$gone:localhost"))] {
 		set_root_latest(services, &gone);
-		migrate(services, false).await?;
+		migrate(services).await?;
 
 		assert_eq!(root_thread(services).await?["latest_event"]["event_id"], latest, "run {run}");
 	}
@@ -238,7 +236,7 @@ async fn redacted_thread_latest_scrub_runs_once() -> Result {
 	// A latest reply that can no longer be loaded is scrubbed too.
 	remove_marker(&services.db, marker)?;
 	set_root_latest(services, &json!({ "event_id": "$purged:localhost" }));
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert_eq!(root_thread(services).await?, Value::Null);
 
@@ -265,7 +263,7 @@ async fn emptied_thread_unlisting_runs_once() -> Result {
 
 	for (run, listed) in [(1, false), (2, true)] {
 		list_root(services);
-		migrate(services, false).await?;
+		migrate(services).await?;
 
 		let pointer = services.db["threadrootid_latestcount"]
 			.exists(&pdu_id(1))
@@ -322,7 +320,7 @@ async fn rerun_schedules_the_summary_and_activity_rebuilds() -> Result {
 
 	assert_eq!(stamps, [(activity.name, false), (summaries.name, false)]);
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let pointer = services.db["threadrootid_latestcount"]
 		.exists(&pdu_id(1))

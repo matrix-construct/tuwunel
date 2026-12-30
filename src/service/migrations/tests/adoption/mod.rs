@@ -108,7 +108,7 @@ async fn token_expiry_adoption_clears_the_finding() -> Result {
 	assert!(matches!(restore_due(services)?, Restore::Finished));
 
 	remove_markers(&services.db, [RESTORE, ADOPT])?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, RESTORE).await?);
 	assert!(marker_present(services, ADOPT).await?);
@@ -270,7 +270,7 @@ async fn account_status_adoption_clears_the_finding() -> Result {
 	assert_eq!(&*passwords.get("@dave:localhost").await?, b"");
 	assert_eq!(&*passwords.get("@erin:localhost").await?, b"hash");
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, ADOPT_ACCOUNT_STATUS).await?);
 	assert_eq!(kinds(account_status(services, &columns)).await?, CLEAN);
@@ -370,7 +370,7 @@ async fn email_binding_adoption_reads_its_own_writes() -> Result {
 			.is_err()
 	);
 
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, ADOPT_EMAIL_BINDINGS).await?);
 	assert_eq!(kinds(email_bindings(services, origin)).await?, CLEAN);
@@ -483,7 +483,7 @@ async fn conduit_profile_import_needs_its_column() -> Result {
 	let services = &fixture.services;
 
 	fresh(services).await?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	assert!(!marker_present(services, MARKER).await?);
 

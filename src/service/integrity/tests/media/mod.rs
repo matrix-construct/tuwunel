@@ -45,9 +45,6 @@ const CONTENT: &[u8] = b"media";
 
 fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
-/// Runs the startup ladder over the database this server created.
-async fn migrate_again(services: &Services) -> Result { migrate(services, false).await }
-
 #[tokio::test]
 async fn files_check_reports_each_linked_case() -> Result {
 	let config = config().merge(("media.compat_file_link", true));
@@ -353,12 +350,12 @@ async fn rename_stamps_only_when_it_succeeds() -> Result {
 	// A directory under the sha256 name refuses the rename onto it.
 	create_dir_all(media.get_media_path_sha256(BLOCKED))?;
 
-	assert!(migrate_again(services).await.is_err());
+	assert!(migrate(services).await.is_err());
 	assert!(!marker_present(services, SHA256_MEDIA).await?);
 	assert_eq!(count(services, "legacy-media-names").await?, 2);
 
 	remove_dir(media.get_media_path_sha256(BLOCKED))?;
-	migrate_again(services).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, SHA256_MEDIA).await?);
 	assert_eq!(read(media.get_media_path_sha256(BLOCKED))?, CONTENT);
@@ -389,7 +386,7 @@ async fn rename_again_keeps_linked_files() -> Result {
 
 	for run in ["the first run's file", "the second run's file"] {
 		remove_marker(&services.db, SHA256_MEDIA)?;
-		migrate_again(services).await?;
+		migrate(services).await?;
 
 		assert_renamed(services, LEGACY, run);
 		assert!(marker_present(services, SHA256_MEDIA).await?, "{run} left no marker");
@@ -414,18 +411,18 @@ async fn rename_waits_for_its_files() -> Result {
 
 	fresh(services).await?;
 	remove_marker(&services.db, SHA256_MEDIA)?;
-	migrate_again(services).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, SHA256_MEDIA).await?, "no rows");
 
 	remove_marker(&services.db, SHA256_MEDIA)?;
 	services.db["mediaid_file"].insert(LEGACY, []);
-	migrate_again(services).await?;
+	migrate(services).await?;
 
 	assert!(!marker_present(services, SHA256_MEDIA).await?, "no file");
 
 	legacy_file(services, LEGACY)?;
-	migrate_again(services).await?;
+	migrate(services).await?;
 
 	assert!(marker_present(services, SHA256_MEDIA).await?, "a file");
 	assert_eq!(content().as_deref(), Some(CONTENT));

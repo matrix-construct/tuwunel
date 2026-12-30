@@ -74,7 +74,7 @@ async fn thread_summaries_report_a_malformed_latest_mapping() -> Result {
 
 	// The rebuild shares the recount, so it leaves the root as it is and counts it failed.
 	remove_marker(&services.db, REBUILD_THREAD_SUMMARIES)?;
-	migrate(services, false).await?;
+	migrate(services).await?;
 
 	let summary = walk(services, "thread-summaries").await?;
 	let stored = services
