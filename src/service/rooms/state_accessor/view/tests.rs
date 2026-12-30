@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{EventId, OwnedEventId, event_id, events::StateEventType, user_id};
+use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType, user_id};
 use serde_json::{from_value, json};
 use tuwunel_core::{
 	Result, at,
@@ -10,7 +10,9 @@ use tuwunel_core::{
 	utils::{IterStream, result::NotFound, stream::Tools},
 };
 use tuwunel_database::serialize_key;
-use tuwunel_matrix::{Event, TypeStateKey};
+use tuwunel_matrix::{
+	Event, EventTypeExt, PduEvent, TypeStateKey, room::state::resolution::StateMap,
+};
 
 use super::StateView;
 use crate::{
@@ -144,19 +146,11 @@ async fn full_reads_route_by_meta_row() -> Result {
 		assert_eq!(answer, expected, "the state at {manifold}");
 	}
 
-	let (dave, dave_join) = (user_id!("@dave:localhost"), event_id!("$dave"));
-	let join = json!({ "membership": "join" });
-	let join = pdu_json(dave_join, &mixed.room_id, dave, "m.room.member", &join);
-	let join = from_value(with_state_key(join, dave.as_str()))?;
-
-	services
-		.timeline
-		.add_pdu_outlier(dave_join, &join);
-
+	let dave = store_dave(services, &mixed.room_id)?;
 	let (legacy, manifold) = (mixed.legacy[0], mixed.manifold[0]);
 	let base = reads(accessor, &legacy.into()).await?;
 	let cells: [(&EventId, Option<&EventId>); 2] =
-		[(&mixed.departure, Some(event_id!("$bob"))), (dave_join, None)];
+		[(&mixed.departure, Some(event_id!("$bob"))), (dave.event_id(), None)];
 
 	for (event_id, replaced) in cells {
 		let expected = overlaid_reads(services, event_id, legacy).await?;
@@ -186,6 +180,22 @@ async fn full_reads_route_by_meta_row() -> Result {
 	);
 
 	Ok(())
+}
+
+/// Stores Dave's join as an event outside the mixed-route room's states.
+///
+/// Storing it interns nothing, so a view of it has a cell without a short key.
+fn store_dave(services: &Services, room_id: &RoomId) -> Result<PduEvent> {
+	let (dave, event_id) = (user_id!("@dave:localhost"), event_id!("$dave"));
+	let join = json!({ "membership": "join" });
+	let join = pdu_json(event_id, room_id, dave, "m.room.member", &join);
+	let join = with_state_key(join, dave.as_str());
+
+	services
+		.timeline
+		.add_pdu_outlier(event_id, &from_value(join.clone())?);
+
+	Ok(from_value(join)?)
 }
 
 #[tokio::test]
@@ -302,6 +312,87 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 
 	assert_eq!(unrouted, bare, "a failed resolution keeps the view");
 	assert!(refused, "a view whose base does not resolve answered {read:?}");
+
+	Ok(())
+}
+
+/// A view sets its cell in the entries of its base, by the cell's own key.
+///
+/// Dave's key was never interned when his join's view is read, which leaves the
+/// cell without a short key. The write path's view interns it.
+#[tokio::test]
+async fn a_views_cell_sets_its_key() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let base = mixed.legacy[0];
+	let member = &StateEventType::RoomMember;
+	let bob = (member.with_state_key("@bob:localhost"), event_id!("$bob").to_owned());
+	let departed = (bob.0.clone(), mixed.departure.clone());
+	let departure = services
+		.timeline
+		.get_pdu(&mixed.departure)
+		.await?;
+
+	let held = accessor.state_full_keyed_complete(base).await?;
+	let state: StateMap<_> = held.iter().cloned().collect();
+	let others = |state: &StateMap<OwnedEventId>| {
+		state
+			.iter()
+			.filter(|&(key, _)| key.ne(&bob.0))
+			.map(|(key, event_id)| (key.clone(), event_id.clone()))
+			.collect_vec()
+	};
+
+	let view = accessor
+		.state_after_event_interned(base, &departure)
+		.await?;
+
+	let after = view.clone().apply_to_state(state.clone());
+	let listed = view.apply_to_state(held.clone());
+
+	assert_eq!(after.get(&bob.0), Some(&mixed.departure), "the map's holder is not replaced");
+	assert_eq!(others(&after), others(&state), "the map's other cells changed");
+	assert_eq!(listed.last(), Some(&departed), "the list's last entry is not the cell");
+	assert!(listed.starts_with(&held), "the list lost an entry of its base: {listed:?}");
+
+	let dave = store_dave(services, &mixed.room_id)?;
+	let dave_join = dave.event_id();
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(dave_join)
+		.await?;
+
+	services
+		.state
+		.put_event_state((shorteventid, base));
+
+	let after = accessor
+		.state_after_event(&dave)
+		.await?
+		.apply_to_state(state.clone());
+
+	let dave_key = member.with_state_key("@dave:localhost");
+	let interned = services
+		.short
+		.get_shortstatekey(&dave_key.0, &dave_key.1)
+		.await;
+
+	assert!(interned.is_not_found(), "a read interned Dave's key");
+	assert_eq!(
+		after.get(&dave_key).map(Deref::deref),
+		Some(dave_join),
+		"a cell whose key was never interned is not set"
+	);
+
+	assert_eq!(after.len(), state.len().saturating_add(1), "another cell changed");
+
+	let plain = StateView::from(base).apply_to_state(state.clone());
+
+	assert_eq!(plain, state, "a view without a cell changed its base");
 
 	Ok(())
 }

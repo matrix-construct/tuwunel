@@ -188,6 +188,21 @@ where
 	state
 }
 
+/// Sets the view's cell in its base's entries, by the cell's key.
+///
+/// The caller passes the entries of the view's base. A map replaces the base's
+/// holder of the cell's key; a list gets the cell last, after that holder.
+#[implement(StateView)]
+#[must_use]
+pub fn apply_to_state<State>(self, mut state: State) -> State
+where
+	State: Extend<(TypeStateKey, OwnedEventId)>,
+{
+	state.extend(self.cell.map(|cell| (cell.key, cell.event_id)));
+
+	state
+}
+
 /// Checks that a view's base is a state of the room.
 ///
 /// The base must hold the room's own create event, which every state before a
