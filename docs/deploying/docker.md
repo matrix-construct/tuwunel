@@ -75,8 +75,8 @@ Before you run the command below, replace two values in it:
 docker run -d -p 127.0.0.1:8008:8008 \
     -v db:/var/lib/tuwunel/ \
     -e TUWUNEL_SERVER_NAME="your.server.name" \
-    -e TUWUNEL_ADDRESS=0.0.0.0 \
-    -e TUWUNEL_ALLOW_REGISTRATION=false \
+    -e TUWUNEL_HTTP__LISTEN__ADDRESS=0.0.0.0 \
+    -e TUWUNEL_REGISTRATION__ENABLE=false \
     --stop-timeout 1800 \
     --name tuwunel $LINK
 ```
@@ -86,8 +86,8 @@ docker run -d -p 127.0.0.1:8008:8008 \
 | `-d` | Runs the container in the background. |
 | `-p 127.0.0.1:8008:8008` | Connects port 8008 on your machine to the server. Only programs on the same machine can reach it. |
 | `-v db:/var/lib/tuwunel/` | Keeps the database and media in a Docker volume named `db`. |
-| `TUWUNEL_ADDRESS=0.0.0.0` | Lets the published port reach the server. By default it listens only inside the container. |
-| `TUWUNEL_ALLOW_REGISTRATION=false` | Stops people from signing up. |
+| `TUWUNEL_HTTP__LISTEN__ADDRESS=0.0.0.0` | Lets the published port reach the server. By default it listens only inside the container. |
+| `TUWUNEL_REGISTRATION__ENABLE=false` | Stops people from signing up. |
 | `--stop-timeout 1800` | Gives an upgrade time to finish its database migration before Docker kills the server. See [Stopping during a migration](#stopping-during-a-migration). |
 
 To check that the server started, run `docker ps`. The status shows
@@ -114,11 +114,15 @@ command. Your data stays in the `db` volume.
   proxy to forward to port 8008 on that address.
 
 You can set any config value with an environment variable, and you can configure
-Tuwunel entirely that way. The [`docker-compose.yml`](docker-compose.yml) file
-shows a range of them. To use a `tuwunel.toml` config file as well, add these
-options before `$LINK`, with the path to your file. Environment variables
-override the file. The [example config](../configuration/examples.md) lists the
-settings.
+Tuwunel entirely that way. The variable name is `TUWUNEL_` followed by the
+setting in capital letters, with two underscores between each section and the
+next part. For example, `TUWUNEL_HTTP__LISTEN__PORT` sets `port` in the
+`[global.http.listen]` section. The [`docker-compose.yml`](docker-compose.yml)
+file shows more of them, and the
+[example config](../configuration/examples.md) lists the settings.
+
+To use a `tuwunel.toml` config file as well, add these options before `$LINK`,
+with the path to your file. Environment variables override the file.
 
 ```bash
 -v /path/to/tuwunel.toml:/etc/tuwunel.toml -e TUWUNEL_CONFIG=/etc/tuwunel.toml

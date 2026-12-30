@@ -17,25 +17,24 @@ services:
       - proxy
     environment:
       TUWUNEL_SERVER_NAME: your.server.name.example # EDIT THIS
-      TUWUNEL_TRUSTED_SERVERS: '["matrix.org"]'
-      TUWUNEL_ALLOW_REGISTRATION: 'false' # After setting a secure registration token, you can enable this
-      TUWUNEL_REGISTRATION_TOKEN: "" # This is a token you can use to register on the server
-      #TUWUNEL_REGISTRATION_TOKEN_FILE: "" # Alternatively you can configure a path to a token file to read
-      TUWUNEL_ADDRESS: 0.0.0.0
-      TUWUNEL_PORT: 6167 # you need to match this with the traefik load balancer label if you're want to change it
+      TUWUNEL_FEDERATION__KEYS__TRUSTED_SERVERS: '["matrix.org"]'
+      TUWUNEL_REGISTRATION__ENABLE: 'false' # After setting a secure registration token, you can enable this
+      TUWUNEL_REGISTRATION__TOKEN: "" # This is a token you can use to register on the server
+      #TUWUNEL_REGISTRATION__TOKEN_FILE: "" # Alternatively you can configure a path to a token file to read
+      TUWUNEL_HTTP__LISTEN__ADDRESS: 0.0.0.0
+      TUWUNEL_HTTP__LISTEN__PORT: 6167 # you need to match this with the traefik load balancer label if you're want to change it
       TUWUNEL_DATABASE_PATH: /var/lib/tuwunel
       #TUWUNEL_CONFIG: '/etc/tuwunel.toml' # Uncomment if you mapped config toml above
       ### Uncomment and change values as desired, note that tuwunel has plenty of config options, so you should check out the example example config too
       # Available levels are: error, warn, info, debug, trace - more info at: https://docs.rs/env_logger/*/env_logger/#enabling-logging
-      # TUWUNEL_LOG: info  # default is: "warn,state_res=warn"
-      # TUWUNEL_ALLOW_ENCRYPTION: 'true'
-      # TUWUNEL_ALLOW_FEDERATION: 'true'
-      # TUWUNEL_ALLOW_INCOMING_PRESENCE: true
-      # TUWUNEL_ALLOW_OUTGOING_PRESENCE: true
-      # TUWUNEL_ALLOW_LOCAL_PRESENCE: true
-      # TUWUNEL_WORKERS: 10
-      # TUWUNEL_MAX_REQUEST_SIZE: 20000000  # in bytes, ~20 MB
-      # TUWUNEL_NEW_USER_DISPLAYNAME_SUFFIX = "🏳<200d>⚧"
+      # TUWUNEL_LOGGING__FILTER: info  # default is: "warn,state_res=warn"
+      # TUWUNEL_ENCRYPTION__ALLOW: 'true'
+      # TUWUNEL_FEDERATION__ENABLE: 'true'
+      # TUWUNEL_PRESENCE__ALLOW_INCOMING: true
+      # TUWUNEL_PRESENCE__ALLOW_OUTGOING: true
+      # TUWUNEL_PRESENCE__ALLOW_LOCAL: true
+      # TUWUNEL_HTTP__MAX_REQUEST_SIZE: 100 MiB # Largest upload. The default is 24 MiB.
+      # TUWUNEL_REGISTRATION__DISPLAYNAME_SUFFIX: "🏳<200d>⚧"
 
       # We need some way to serve the client and server .well-known json. The simplest way is via the TUWUNEL_WELL_KNOWN
       # variable / config option, there are multiple ways to do this, e.g. in the tuwunel.toml file, and in a separate
