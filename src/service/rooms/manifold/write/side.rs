@@ -99,7 +99,8 @@ where
 /// continues the version's group when the version is the group's tail, and
 /// otherwise opens a group on the same anchor that restates the group's rows as
 /// the version reads them. The caller holds the state lock of the version's
-/// room, so the tail it reads stays the tail until the version is staged.
+/// room and commits each branch of a group before it prepares the next, so the
+/// tail read here is still the tail when the version commits.
 ///
 /// # Errors
 ///
