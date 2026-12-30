@@ -5,7 +5,7 @@
 //! response is asked for each cited event that it left out.
 
 use std::{
-	collections::{HashMap, HashSet, hash_map::Entry},
+	collections::{HashMap, HashSet, btree_map::Entry},
 	pin::pin,
 	time::Duration,
 };
@@ -23,15 +23,16 @@ use tuwunel_core::{
 	Err, Error, Result, boxed, debug_error, debug_warn, err, implement, info,
 	utils::{
 		IterStream, OptionExt, ReadyExt,
-		stream::{BroadbandExt, TryReadyExt, TryWidebandExt, WidebandExt},
+		stream::{BroadbandExt, TryReadyExt, WidebandExt},
 	},
 	warn,
 };
 use tuwunel_database::Cork;
 use tuwunel_matrix::{
+	EventTypeExt, TypeStateKey,
 	event::gen_event_id,
 	pdu::Pdu,
-	room::state::resolution::{AuthCheckOutcome, events::RoomCreateEvent},
+	room::state::resolution::{AuthCheckOutcome, StateMap, events::RoomCreateEvent},
 };
 
 use super::super::{Service, VerifiedPdu};
@@ -59,10 +60,10 @@ type Candidate = (VerifiedPdu, bool);
 /// The ID is kept because a refused event must not be fetched.
 type Received = Result<Candidate, OwnedEventId>;
 
-/// The admitted state events of a send_join response, by short state key.
+/// The admitted state events of a send_join response, by type and state key.
 ///
 /// A join replaces the room's state with them.
-type Snapshot = HashMap<u64, OwnedEventId>;
+type Snapshot = StateMap<OwnedEventId>;
 
 /// Pairs an admitted send_join event and its parsed form with whether the
 /// `state` list carried it.
@@ -245,18 +246,9 @@ where
 			return Ok(None);
 		};
 
-		Ok(Some((kind, state_key, event_id)))
+		Ok(Some((kind.with_state_key(state_key), event_id)))
 	})
-	.wide_and_then(async |(kind, state_key, event_id)| {
-		let shortstatekey = self
-			.services
-			.short
-			.get_or_create_shortstatekey(&kind.to_cow_str().as_ref().into(), &state_key)
-			.await?;
-
-		Ok((shortstatekey, event_id))
-	})
-	.ready_try_fold(HashMap::new(), insert_state)
+	.ready_try_fold(Snapshot::new(), insert_state)
 	.await;
 
 	admission.log_fetches(room.id);
@@ -662,9 +654,9 @@ fn log_left_out(room_id: &RoomId, received: usize, left_out: usize, waiting: usi
 /// in both lists.
 fn insert_state(
 	mut state: Snapshot,
-	(shortstatekey, event_id): (u64, OwnedEventId),
+	(key, event_id): (TypeStateKey, OwnedEventId),
 ) -> Result<Snapshot> {
-	match state.entry(shortstatekey) {
+	match state.entry(key) {
 		| Entry::Occupied(entry) if *entry.get() == event_id => {},
 		| Entry::Vacant(entry) => {
 			entry.insert(event_id);

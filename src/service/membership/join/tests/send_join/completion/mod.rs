@@ -1,6 +1,6 @@
 //! A remote join completed against the state its send_join response admitted.
 
-use std::{collections::HashMap, iter::once};
+use std::iter::once;
 
 use futures::FutureExt;
 use ruma::{
@@ -15,7 +15,7 @@ use ruma::{
 use serde_json::{Value, json, to_value};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 
 use super::{complete_join, federation_pdu, ingest_response};
 use crate::{
@@ -29,8 +29,7 @@ use crate::{
 	},
 };
 
-/// A send_join response's state: each event's ID by its short state key.
-type State = HashMap<u64, OwnedEventId>;
+type State = StateMap<OwnedEventId>;
 
 /// A signed event beside its ID.
 type Event = (OwnedEventId, Value);
@@ -194,11 +193,7 @@ async fn assert_joined_over(
 
 	assert_eq!(before, state, "the join's state before it is the response's");
 
-	let member_key = services
-		.short
-		.get_shortstatekey(&StateEventType::RoomMember, user_id.as_str())
-		.await?;
-
+	let member_key = StateEventType::RoomMember.with_state_key(user_id.as_str());
 	let after = services
 		.state
 		.get_room_shortstatehash(room_id)
@@ -227,7 +222,7 @@ async fn assert_joined_over(
 async fn full_state(services: &Services, shortstatehash: ShortStateHash) -> Result<State> {
 	let state = services
 		.state_accessor
-		.state_full_ids_complete(shortstatehash)
+		.state_full_keyed_complete(shortstatehash)
 		.await?;
 
 	Ok(state.into_iter().collect())
@@ -365,11 +360,19 @@ async fn a_joiner_the_response_names_takes_one_transition_in_her_write() -> Resu
 	let control = room_id!("!control:localhost");
 	let (invite, topic) = (json!({ "membership": "invite" }), json!({ "topic": "control" }));
 
-	// Ahead of every join, so none takes a count for her member state key.
-	services
-		.short
-		.get_or_create_shortstatekey(&StateEventType::RoomMember, alice.as_str())
-		.await?;
+	// Ahead of every join, so none takes a count for a state key.
+	for (event_type, state_key) in [
+		(StateEventType::RoomCreate, ""),
+		(StateEventType::RoomJoinRules, ""),
+		(StateEventType::RoomTopic, ""),
+		(StateEventType::RoomMember, bob().as_str()),
+		(StateEventType::RoomMember, alice.as_str()),
+	] {
+		services
+			.short
+			.get_or_create_shortstatekey(&event_type, state_key)
+			.await?;
+	}
 
 	let invite_of = |[create, join, _]: &[Event; 3]| {
 		state_event(services, invited, StateEvent {

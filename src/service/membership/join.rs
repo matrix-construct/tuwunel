@@ -2,16 +2,13 @@ mod admission;
 
 use std::{
 	borrow::Borrow,
-	collections::{BTreeMap, BTreeSet, HashMap},
+	collections::{BTreeMap, BTreeSet},
 	iter::once,
-	sync::{
-		Arc,
-		atomic::{AtomicUsize, Ordering},
-	},
+	sync::atomic::{AtomicUsize, Ordering},
 	time::Duration,
 };
 
-use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryFutureExt};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedServerName, OwnedUserId,
 	RoomId, RoomOrAliasId, RoomVersionId, UserId,
@@ -49,7 +46,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	event::gen_event_id_canonical_json,
 	pdu::{Pdu, PduBuilder, check_fields, into_outgoing_federation},
-	room::state::resolution as state_res,
+	room::state::resolution::{self as state_res, StateMap},
 	room_version::rules as room_version_rules,
 };
 
@@ -63,8 +60,8 @@ use crate::{
 	profile::check_member_content,
 	rooms::{
 		short::ShortStateHash,
-		state::{Events, IdMapState, RoomMutexGuard},
-		state_compressor::{CompressedState, HashSetCompressStateEvent},
+		state::{Events, HeldState, RoomMutexGuard},
+		state_compressor::HashSetCompressStateEvent,
 		timeline::{JoinState, RawPduId},
 	},
 };
@@ -498,7 +495,7 @@ async fn join_remote(
 		&room_version_rules,
 		&parsed_join_pdu,
 		&*self.services.timeline,
-		IdMapState { services: &self.services, ids: &state },
+		HeldState { services: &self.services, ids: &state },
 	)
 	.and_then(async |outcome| outcome.into_result())
 	.inspect_err(|e| error!(?e, "send_join auth check failed"))
@@ -815,15 +812,14 @@ async fn append_remote_join<'a>(
 	&'a self,
 	pdu: &'a Pdu,
 	pdu_json: CanonicalJsonObject,
-	state: HashMap<u64, OwnedEventId>,
+	state: StateMap<OwnedEventId>,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result<RawPduId> {
 	info!(events = state.len(), "Compressing state from send_join...");
-	let compressed: CompressedState = self
+	let compressed = self
 		.services
 		.state_compressor
-		.compress_state_events(state.iter().map(|(ssk, eid)| (ssk, eid.borrow())))
-		.try_collect()
+		.compress_state_map(&state)
 		.await?;
 
 	// The response's event IDs, as large as the room's state, before the write.
@@ -841,7 +837,7 @@ async fn append_remote_join<'a>(
 	let HashSetCompressStateEvent { shortstatehash: before, added, .. } = self
 		.services
 		.state_compressor
-		.save_state_on(Arc::new(compressed), committed)
+		.save_state_on(compressed, committed)
 		.await?;
 
 	let events = self.services.state.replay_added(&added).await?;

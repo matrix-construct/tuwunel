@@ -1,4 +1,4 @@
-use std::{collections::HashMap, slice::from_ref};
+use std::slice::from_ref;
 
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
@@ -13,14 +13,14 @@ use tracing::Level;
 use tuwunel_core::{Error, Result, config::Figment};
 use tuwunel_matrix::{
 	PduEvent,
-	room::state::resolution::{AuthCheckOutcome, auth_check},
+	room::state::resolution::{AuthCheckOutcome, StateMap, auth_check},
 	room_version::rules as room_version_rules,
 };
 
 use super::super::admission::SendJoinEvents;
 use crate::{
 	Service as _, Services,
-	rooms::state::IdMapState,
+	rooms::state::HeldState,
 	test_utils::{
 		Logs, StateEvent, creator_join, fixture, key_pair, member_event, other_create, pdu_id,
 		public_room, remote_key, remote_signed, room, signed, signed_event, signed_state,
@@ -859,12 +859,12 @@ async fn a_send_join_member_event_installs_over_a_local_departure() -> Result {
 async fn complete_join(
 	services: &Services,
 	room_id: &RoomId,
-	state: &HashMap<u64, OwnedEventId>,
+	state: &StateMap<OwnedEventId>,
 	(event_id, event): (OwnedEventId, Value),
 ) -> Result {
 	let rules = room_version_rules(&RoomVersionId::V11)?;
 	let (pdu, event) = federation_pdu(room_id, (event_id, event))?;
-	let ids = IdMapState { services, ids: state };
+	let ids = HeldState { services, ids: state };
 
 	auth_check(&rules, &pdu, &*services.timeline, ids)
 		.await?
@@ -911,7 +911,7 @@ async fn ingest_response(
 	room_id: &RoomId,
 	auth_chain: &[Value],
 	state: &[Value],
-) -> Result<HashMap<u64, OwnedEventId>> {
+) -> Result<StateMap<OwnedEventId>> {
 	ingest_as(services, room_id, &RoomVersionId::V11, auth_chain, state).await
 }
 
@@ -921,7 +921,7 @@ async fn ingest_as(
 	version: &RoomVersionId,
 	auth_chain: &[Value],
 	state: &[Value],
-) -> Result<HashMap<u64, OwnedEventId>> {
+) -> Result<StateMap<OwnedEventId>> {
 	let auth_chain = raw_events(auth_chain)?;
 	let state = raw_events(state)?;
 
@@ -938,7 +938,7 @@ async fn ingest_events(
 	version: &RoomVersionId,
 	auth_chain: &[Box<RawJsonValue>],
 	state: &[Box<RawJsonValue>],
-) -> Result<HashMap<u64, OwnedEventId>> {
+) -> Result<StateMap<OwnedEventId>> {
 	services.fetcher.interrupt().await;
 
 	let events = SendJoinEvents {
