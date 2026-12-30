@@ -78,9 +78,11 @@ These still work:
 
 - Setting up cross-signing for the first time.
 - Adding a key the account does not have yet. The device has to confirm this
-  with the account's password. A device that has to confirm it on the
-  [account management page](oidc-server.md#cross-signing-protection) cannot,
-  because that page refuses protected accounts.
+  with the account's password, or by signing in again through the account's
+  single sign-on provider (an outside service that handles the login). Some
+  devices can only confirm it on the
+  [account management page](oidc-server.md#cross-signing-protection). They
+  cannot add the key, because that page refuses protected accounts.
 - Signing in on new devices and verifying them.
 - Verifying other users, and being verified by them.
 

@@ -35,8 +35,8 @@ your.server.name, your.server.name:8448 {
 
 Tuwunel limits how often one client IP address (the network address someone
 connects from) can try a password or request a verification email. By
-default, Tuwunel behind Caddy sees Caddy's address there, not the client's.
-What that does depends on how Caddy connects:
+default, Tuwunel behind Caddy sees Caddy's address for these limits, not the
+client's. What that does depends on how Caddy connects:
 
 - With the `localhost:8008` target above or the Unix socket, those requests are
   not limited per client address.
@@ -65,8 +65,10 @@ directive already sets that header.
    Compose, run `docker compose up -d` to recreate the container with the new
    variable.
 
-If password sign-in then fails with `Can't extract authentication rate-limit IP`,
-the request reached Tuwunel without the header.
+Once [Caddy is running](#start-caddy), sign in with a password to check that
+sign-in works. If it fails with `Can't extract authentication rate-limit IP`,
+the request reached Tuwunel without a valid address in that header. Check that
+your client connects through Caddy and not straight to Tuwunel.
 
 The setting can also change the client address Tuwunel uses elsewhere, such as
 in registration logs. Those uses read common forwarding headers even without
