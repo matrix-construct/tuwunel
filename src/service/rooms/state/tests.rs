@@ -10,7 +10,8 @@
 //! event's state over a room pointer that does not decode is refused. An auth
 //! event read omits a key never interned, a cell absent from the state, an
 //! event that no longer maps back and one not stored, and fails over a snapshot
-//! that does not load.
+//! that does not load. A summary and an auth event read each resolve the room's
+//! state handle once, whichever store holds the state.
 //!
 //! A room's version is stored by the first read that finds it, and answers later
 //! ones until the room's state is forced or the caches are cleared. A forced
@@ -20,7 +21,7 @@ use std::{iter::once, sync::Arc};
 
 use futures::{StreamExt, TryFutureExt};
 use ruma::{
-	CanonicalJsonObject, EventId, RoomId, RoomVersionId, UserId, event_id,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id,
 	events::{StateEventType, TimelineEventType},
 	room_id,
 	room_version_rules::AuthorizationRules,
@@ -33,14 +34,14 @@ use tuwunel_core::{
 	utils::{calculate_hash, result::NotFound},
 };
 use tuwunel_database::{KeyBuf, SEP};
-use tuwunel_matrix::{PduEvent, TypeStateKey};
+use tuwunel_matrix::{PduEvent, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
 	Service, Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, WatchedRow, compress_state, fixture, json_events, one_write, pdu_json,
-		save_room_state, set_room_state, store_outlier, with_state_key,
+		Warnings, WatchedRow, compress_state, fixture, json_events, mixed_fixture, one_write,
+		pdu_json, save_room_state, set_room_state, store_outlier, with_state_key,
 	},
 };
 
@@ -465,6 +466,96 @@ async fn unmap(services: &Services, event_id: &EventId) -> Result {
 	services.db["shorteventid_eventid"].del(shorteventid);
 
 	Ok(())
+}
+
+#[tokio::test]
+async fn summary_resolves_its_snapshot_once() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (membership, membership_json) = invite()?;
+	let summarized = |snapshot| {
+		services.state.summary_pdus_at(
+			&membership,
+			&membership_json,
+			&RoomVersionId::V11,
+			Ok(snapshot),
+		)
+	};
+
+	let expected = summarized(mixed.legacy[1]).await;
+	let (resolved, summary) = services
+		.state_accessor
+		.resolutions(summarized(mixed.manifold[1]))
+		.await;
+
+	let texts = |summary: Vec<Box<RawJsonValue>>| -> Vec<_> {
+		summary
+			.iter()
+			.map(|served| served.get().to_owned())
+			.collect()
+	};
+
+	let expected = texts(expected);
+
+	assert_eq!(
+		expected.len(),
+		4,
+		"the create, the name, the topic and the invite: {expected:?}"
+	);
+
+	assert_eq!(texts(summary), expected, "the summary of the same state, on the manifold");
+	assert_eq!(resolved, 1, "every cell reads by one resolution of the snapshot");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn auth_events_resolve_the_pointer_once() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let content: &RawJsonValue = from_str(r#"{"membership": "join"}"#)?;
+	let include_create = true;
+	let read = || {
+		services
+			.state
+			.get_auth_events(
+				&mixed.room_id,
+				&TimelineEventType::RoomMember,
+				user_id!("@alice:localhost"),
+				Some("@bob:localhost"),
+				content,
+				&AuthorizationRules::V11,
+				include_create,
+			)
+			.map_ok(event_ids)
+	};
+
+	set_room_state(services, &mixed.room_id, mixed.legacy[1]).await;
+
+	let expected = read().await?;
+
+	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
+
+	let (resolved, events) = services.state_accessor.resolutions(read()).await;
+
+	assert_eq!(expected.len(), 3, "the create and both member events: {expected:?}");
+	assert_eq!(events?, expected, "the auth events of the same state, on the manifold");
+	assert_eq!(resolved, 1, "every auth type reads by one resolution of the pointer");
+
+	Ok(())
+}
+
+fn event_ids(events: StateMap<PduEvent>) -> StateMap<OwnedEventId> {
+	events
+		.into_iter()
+		.map(|(key, pdu)| (key, pdu.event_id))
+		.collect()
 }
 
 /// An auth event read over a room pointer whose snapshot does not load fails.

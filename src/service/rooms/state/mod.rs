@@ -49,7 +49,7 @@ use tuwunel_core::{
 	smallvec::SmallVec,
 	trace,
 	utils::{
-		IterStream, MutexMap, MutexMapGuard, ReadyExt, TryFutureExtExt, TryReadyExt,
+		IterStream, MutexMap, MutexMapGuard, OptionExt, ReadyExt, TryFutureExtExt, TryReadyExt,
 		calculate_hash,
 		hash::sha256::Digest,
 		mutex_map::Guard,
@@ -74,6 +74,7 @@ use crate::{
 	integrity::undecodable,
 	rooms::{
 		short::{ShortEventId, ShortStateHash},
+		state_accessor::Resolved,
 		state_compressor::{
 			CompressedState, CompressedStateEvent, Delta, ShortStateInfo, StateDiff,
 			compress_state_event, state_diff,
@@ -834,21 +835,33 @@ where
 		return Ok(StateMap::new());
 	};
 
-	let (state_keys, event_ids): (AuthKeys, AuthShortIds) =
-		auth_types_for_event(kind, sender, state_key, content, auth_rules, include_create)?
-			.into_iter()
-			.try_stream()
-			// Serial, so later reads reuse the snapshot an earlier read loaded.
-			.try_filter_map(async |key: TypeStateKey| {
-				self.services
-					.state_accessor
-					.state_get_shortid(shortstatehash, &key.0, &key.1)
-					.await
-					.map(|shorteventid| (key, shorteventid))
-					.optional()
-			})
-			.try_unzip()
-			.await?;
+	let required =
+		auth_types_for_event(kind, sender, state_key, content, auth_rules, include_create)?;
+
+	if required.is_empty() {
+		return Ok(StateMap::new());
+	}
+
+	let route = self
+		.services
+		.state_accessor
+		.route(shortstatehash)
+		.await?;
+
+	let (state_keys, event_ids): (AuthKeys, AuthShortIds) = required
+		.into_iter()
+		.try_stream()
+		// Serial, so later reads reuse the snapshot an earlier read loaded.
+		.try_filter_map(async |key: TypeStateKey| {
+			self.services
+				.state_accessor
+				.state_get_shortid(&route, &key.0, &key.1)
+				.await
+				.map(|shorteventid| (key, shorteventid))
+				.optional()
+		})
+		.try_unzip()
+		.await?;
 
 	self.services
 		.short
@@ -1016,14 +1029,19 @@ pub async fn summary_pdus_at<Pdu: Event>(
 		})
 		.ok();
 
-	shortstatehash
-		.into_iter()
+	let base = shortstatehash
+		.map_async(|shortstatehash| {
+			self.services
+				.state_accessor
+				.resolve(shortstatehash)
+		})
+		.await;
+
+	base.iter()
 		.cycle()
 		.zip(summary_cells(event))
 		.stream()
-		.wide_filter_map(|(shortstatehash, cell)| {
-			self.summary_state_pdu(room_id, shortstatehash, cell, room_version)
-		})
+		.wide_filter_map(|(base, cell)| self.summary_state_pdu(room_id, base, cell, room_version))
 		.chain(once(membership).stream())
 		.collect()
 		.await
@@ -1034,7 +1052,7 @@ pub async fn summary_pdus_at<Pdu: Event>(
 async fn summary_state_pdu(
 	&self,
 	room_id: &RoomId,
-	shortstatehash: ShortStateHash,
+	base: &Resolved,
 	cell: SummaryCell<'_>,
 	room_version: &RoomVersionId,
 ) -> Option<Box<RawJsonValue>> {
@@ -1042,7 +1060,7 @@ async fn summary_state_pdu(
 	let event_id = self
 		.services
 		.state_accessor
-		.state_get_id(shortstatehash, event_type, state_key)
+		.state_get_id(base, event_type, state_key)
 		.map(|lookup| summary_event_id(room_id, cell, lookup))
 		.await?;
 
