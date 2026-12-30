@@ -39,7 +39,7 @@ use crate::{
 		run_once,
 	},
 	rooms::short::ShortStateHash,
-	test_utils::{alice, caught, failed_read, phased_fixture},
+	test_utils::{alice, caught, failed_read, phased_fixture, refuses},
 };
 
 // A cell's type and state key.
@@ -629,10 +629,4 @@ fn lacks_family(error: &Error) -> bool {
 	error
 		.to_string()
 		.contains("Column family not found")
-}
-
-fn refuses(result: &Result<(), String>, name: &str) -> bool {
-	result
-		.as_ref()
-		.is_err_and(|error| error.contains(name))
 }

@@ -358,6 +358,16 @@ pub(crate) fn text<T>(result: Result<T>) -> Result<T, String> {
 	result.map_err(|error| error.to_string())
 }
 
+/// Reports whether a result [`caught`] gave is an error whose text holds `part`.
+///
+/// [`caught`] gives a panic as text too, so a panic whose message holds `part`
+/// also counts.
+pub(crate) fn refuses<T>(result: &Result<T, String>, part: &str) -> bool {
+	result
+		.as_ref()
+		.is_err_and(|error| error.contains(part))
+}
+
 pub(crate) fn pdu_id(count: u64) -> RawPduId {
 	PduId {
 		shortroomid: 1,
