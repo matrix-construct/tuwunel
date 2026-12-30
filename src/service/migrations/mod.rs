@@ -790,8 +790,8 @@ async fn seed_pushkeysender_pusher(services: &Services) -> Result {
 /// Rebuilds every stored thread summary, logging how many roots changed.
 ///
 /// Failed roots are logged rather than returned, so a caller stamps its marker
-/// over them; a storage read error fails the step, which runs again on the next
-/// boot.
+/// over them; a failed scan of the roots fails the step, which runs again on the
+/// next boot.
 async fn rebuild_thread_summaries(services: &Services) -> Result {
 	let (changed, failed) = services
 		.threads

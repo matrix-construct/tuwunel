@@ -495,7 +495,8 @@ impl Service {
 	/// Each root is locked and walked once; an unredacted stored latest is kept,
 	/// and a backfilled root keeps its count. Returns the numbers of rewritten
 	/// and failed roots, counting malformed keys as failed and skipping missing
-	/// bundles; a storage read error ends the walk as the error.
+	/// bundles. If the scan of the roots fails, the walk stops and returns its
+	/// error.
 	#[tracing::instrument(skip_all, level = "debug")]
 	pub async fn rebuild_thread_summaries(&self) -> Result<(usize, usize)> {
 		// get_relations already fans out per root, so a concurrent outer stage nests fan-outs.
