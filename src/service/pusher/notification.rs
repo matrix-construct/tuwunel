@@ -384,22 +384,9 @@ where
 	E: Event,
 {
 	let room_id = event.room_id();
-	let read_past = |last_read: Result<u64>| last_read.is_ok_and(|last_read| last_read >= count);
+	let room_read = self.room_read_past(user_id, room_id, count).await;
 
-	let room_read = self
-		.last_notification_read(user_id, room_id)
-		.await;
-
-	let room_read = read_past(room_read);
-
-	// The room's watermark is the last unthreaded read while none is kept apart.
-	let unthreaded_read = room_read
-		&& self
-			.kept_unthreaded_read(user_id, room_id)
-			.await
-			.is_ok_and(|kept| kept.is_none_or(|kept| kept >= count));
-
-	if unthreaded_read {
+	if room_read && self.kept_read_past(user_id, room_id, count).await {
 		return true;
 	}
 
@@ -409,9 +396,35 @@ where
 
 	let thread_read = self
 		.last_thread_notification_read(user_id, room_id, &thread_root)
-		.await;
+		.await
+		.is_ok_and(|last_read| last_read >= count);
 
-	read_past(thread_read)
+	// An unthreaded read deletes the thread's watermark in the write that covers it.
+	thread_read
+		|| (self.room_read_past(user_id, room_id, count).await
+			&& self.kept_read_past(user_id, room_id, count).await)
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn room_read_past(&self, user_id: &UserId, room_id: &RoomId, count: u64) -> bool {
+	self.last_notification_read(user_id, room_id)
+		.await
+		.is_ok_and(|last_read| last_read >= count)
+}
+
+/// Whether the unthreaded watermark kept apart covers a position, or none is
+/// kept.
+///
+/// The room's watermark doubles as the unthreaded one until a main-timeline read
+/// moves it and keeps the unthreaded one apart, both in one write. So a caller
+/// looks the room's up first.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn kept_read_past(&self, user_id: &UserId, room_id: &RoomId, count: u64) -> bool {
+	self.kept_unthreaded_read(user_id, room_id)
+		.await
+		.is_ok_and(|kept| kept.is_none_or(|kept| kept >= count))
 }
 
 #[implement(super::Service)]

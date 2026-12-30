@@ -4,13 +4,17 @@ mod evict;
 mod push;
 
 use std::{
-	iter::once,
+	iter::{from_fn, once},
 	pin::pin,
-	sync::{Arc, OnceLock},
+	sync::{
+		Arc, OnceLock, Weak,
+		atomic::{AtomicU64, Ordering},
+	},
 	task::{Wake, Waker},
 	time::Duration,
 };
 
+use futures::executor::block_on;
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	OwnedRoomId, OwnedUserId, RoomId, UserId,
@@ -30,7 +34,7 @@ use ruma::{
 };
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, from_value, json, to_value};
-use tokio::time::timeout;
+use tokio::{sync::oneshot::channel, time::timeout};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{
 	Deserialized, Ignore, IgnoreAll, Interfix, Json, SEP, deserialize_from_slice,
@@ -53,6 +57,9 @@ const PUSHKEY: &str = "pushkey";
 
 /// Long enough for an append, short enough to fail a deadlock quickly.
 const APPEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Enough commits for some lookup to straddle one.
+const READ_ROUNDS: usize = 5_000;
 
 /// What a watcher saw when the write carrying its key first notified it.
 #[derive(Debug)]
@@ -574,6 +581,85 @@ async fn a_main_timeline_read_leaves_thread_notifications_unread() -> Result {
 	assert_eq!(read(third).await, (true, true), "a later unthreaded read covers both");
 
 	Ok(())
+}
+
+/// A reply its thread's read covers stays read while an unthreaded read, which
+/// deletes that thread's stamp, commits.
+///
+/// Another thread asks over and over whether the reply is read, so that some of
+/// its lookups straddle such a commit.
+#[tokio::test]
+async fn a_read_reply_stays_read_through_an_unthreaded_read() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let reply = thread_reply(event_id!("$reply:example.org"), room(), alice(), root_a());
+	let reply: PduEvent = from_value(reply)?;
+	let position = Arc::new(AtomicU64::new(0));
+	let (started, reading) = channel();
+	let receipt = async |thread: ReceiptThread| {
+		services
+			.pusher
+			.reset_notification_counts_for_thread(user(), room(), None, &thread)
+			.await;
+	};
+
+	receipt(ReceiptThread::Unthreaded).await;
+
+	let reader = services.server.runtime().spawn_blocking({
+		let (services, position) = (services.clone(), Arc::downgrade(&position));
+
+		move || {
+			started.send(()).ok();
+			first_unread(&services, &reply, &position)
+		}
+	});
+
+	reading.await.expect("the reader starts");
+
+	for _ in 0..READ_ROUNDS {
+		let reply_position = *services.globals.next_count();
+
+		receipt(ReceiptThread::Thread(root_a().to_owned())).await;
+		receipt(ReceiptThread::Main).await;
+		position.store(reply_position, Ordering::Release);
+
+		receipt(ReceiptThread::Unthreaded).await;
+	}
+
+	drop(position);
+
+	assert_eq!(reader.await?, None, "a read reply was reported unread at this position");
+
+	Ok(())
+}
+
+/// Asks whether the reply is read until it is not, and returns that position.
+///
+/// The test publishes a position only once the reply is read at it. The search
+/// ends with `None` when the test drops the position, however the test ends.
+fn first_unread(
+	services: &Services,
+	reply: &PduEvent,
+	position: &Weak<AtomicU64>,
+) -> Option<u64> {
+	let published = || {
+		position
+			.upgrade()
+			.map(|position| position.load(Ordering::Acquire))
+	};
+
+	let read = |&position: &u64| {
+		let read = services
+			.pusher
+			.notification_read(user(), reply, position);
+
+		block_on(read)
+	};
+
+	from_fn(published).find(|position| !read(position))
 }
 
 /// A self-membership update resets its sender's counts through itself, and
