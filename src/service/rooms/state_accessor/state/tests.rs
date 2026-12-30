@@ -7,26 +7,58 @@
 use std::sync::Arc;
 
 use futures::{
-	Stream, StreamExt, TryStreamExt,
-	future::{join3, try_join3},
+	Stream, StreamExt, TryFutureExt, TryStreamExt,
+	future::{join3, try_join, try_join3},
 };
 use ruma::{
-	EventId, OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id, events::StateEventType,
+	room_id, user_id,
 };
-use tuwunel_core::{Error, Result, at, config::Figment, itertools::Itertools, utils::IterStream};
-use tuwunel_matrix::EventTypeExt;
+use tuwunel_core::{
+	Error, Result, at,
+	config::Figment,
+	itertools::Itertools,
+	utils::{IterStream, result::NotFound},
+};
+use tuwunel_matrix::{Event, EventTypeExt};
 
 use super::batches;
 use crate::{
 	Services,
 	rooms::{
 		short::{ShortEventId, ShortStateHash, ShortStateKey},
+		state_accessor::{Base, Route, Service},
 		state_compressor::{CompressedState, compress_state_event},
 	},
-	test_utils::{compress_state, fixture, save_room_state},
+	test_utils::{compress_state, failed_read, fixture, mixed_fixture, save_room_state},
 };
 
 type Cell<'a> = (&'a StateEventType, &'a str, &'a EventId);
+
+// What each read of one cell answers at a base, `None` where it is not found.
+#[derive(Debug, Default, PartialEq)]
+struct CellReads {
+	shorteventid: Option<ShortEventId>,
+	event_id: Option<OwnedEventId>,
+	pdu: Option<OwnedEventId>,
+	content: Option<CanonicalJsonObject>,
+	tried_content: Option<CanonicalJsonObject>,
+	contained: bool,
+}
+
+// The cells of the mixed-route room's states, and one no state ever held.
+const MIXED_CELLS: [(&str, &str); 10] = [
+	("m.room.create", ""),
+	("m.room.member", "@alice:localhost"),
+	("m.room.member", "@bob:localhost"),
+	("m.room.member", "@carol:localhost"),
+	("m.room.history_visibility", ""),
+	("m.room.topic", ""),
+	("m.room.name", ""),
+	("org.example.cell", "a"),
+	("org.example.cell", "aa"),
+	("m.room.tombstone", ""),
+];
 
 /// A handle no snapshot is saved under.
 const UNSAVED: ShortStateHash = 1 << 40;
@@ -270,6 +302,171 @@ async fn batches_resume_past_each_boundary() {
 	assert_eq!(uneven.concat(), entries, "the batches are not every entry once, in order");
 	assert_eq!(even.concat(), entries[..4], "a last full batch is not the end");
 }
+
+#[tokio::test]
+async fn point_reads_route_by_meta_row() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+		let route = &accessor.route(manifold).await?;
+
+		assert!(matches!(route, Route::Manifold(_)), "{manifold} routes to the manifold");
+
+		for (event_type, state_key) in MIXED_CELLS {
+			let cell = (&event_type.into(), state_key);
+			let expected = cell_reads(accessor, legacy, cell).await?;
+			let by_handle = cell_reads(accessor, manifold, cell).await;
+			let by_route = cell_reads(accessor, route, cell).await;
+
+			assert!(
+				by_handle
+					.as_ref()
+					.is_ok_and(|reads| reads.eq(&expected)),
+				"{event_type} {state_key:?} at {manifold}: {by_handle:?}, not {expected:?}"
+			);
+
+			assert!(
+				by_route
+					.as_ref()
+					.is_ok_and(|reads| reads.eq(&expected)),
+				"{event_type} {state_key:?} on the route of {manifold}: {by_route:?}"
+			);
+		}
+	}
+
+	let absent = [
+		("m.room.member", "@carol:localhost"),
+		("m.room.name", ""),
+		("m.room.tombstone", ""),
+	];
+
+	for (event_type, state_key) in absent {
+		for base in [mixed.legacy[0], mixed.manifold[0]] {
+			let reads = cell_reads(accessor, base, (&event_type.into(), state_key)).await?;
+
+			assert_eq!(
+				reads,
+				CellReads::default(),
+				"{event_type} {state_key:?} is not at {base}"
+			);
+		}
+	}
+
+	let create = StateEventType::RoomCreate;
+	let first = mixed.manifold[0];
+	let route = &accessor.route(first).await?;
+	let by_handle = accessor
+		.resolutions(accessor.state_contains(first, &create, ""))
+		.await;
+
+	let by_route = accessor
+		.resolutions(accessor.state_contains(route, &create, ""))
+		.await;
+
+	assert_eq!(by_handle, (1, true), "a read by handle resolves it once, at its root");
+	assert_eq!(by_route, (0, true), "a read by route resolves nothing");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_route_fails_the_read() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let (legacy, manifold) = (mixed.legacy[1], mixed.manifold[1]);
+	let create = StateEventType::RoomCreate;
+	let (legacy_route, manifold_route) =
+		try_join(accessor.route(legacy), accessor.route(manifold)).await?;
+
+	let created = services
+		.short
+		.get_shorteventid(event_id!("$create"))
+		.await?;
+
+	services.manifold.meta_read.fail();
+
+	for handle in [legacy, manifold] {
+		let read = accessor
+			.state_get_shortid(handle, &create, "")
+			.await;
+
+		let refused = read
+			.as_ref()
+			.is_err_and(|error| error.to_string().eq(&failed_read().to_string()));
+
+		assert!(refused, "{handle} answered {read:?} without its route");
+	}
+
+	for route in [&legacy_route, &manifold_route] {
+		let read = accessor
+			.state_get_shortid(route, &create, "")
+			.await;
+
+		assert!(
+			read.as_ref().is_ok_and(|read| read.eq(&created)),
+			"a read on {route:?} resolved it again: {read:?}"
+		);
+	}
+
+	Ok(())
+}
+
+async fn cell_reads<'a, Handle>(
+	accessor: &Service,
+	base: Handle,
+	(event_type, state_key): (&StateEventType, &str),
+) -> Result<CellReads>
+where
+	Handle: Into<Base<'a>> + Copy + Send,
+{
+	let shorteventid = accessor
+		.state_get_shortid(base, event_type, state_key)
+		.await
+		.optional()?;
+
+	let event_id = accessor
+		.state_get_id(base, event_type, state_key)
+		.await
+		.optional()?;
+
+	let pdu = accessor
+		.state_get(base, event_type, state_key)
+		.map_ok(|pdu| owned_id(&pdu))
+		.await
+		.optional()?;
+
+	let content = accessor
+		.state_get_content(base, event_type, state_key)
+		.await
+		.optional()?;
+
+	let tried_content = accessor
+		.try_state_get_content(base, event_type, state_key)
+		.await?;
+
+	let contained = accessor
+		.state_contains(base, event_type, state_key)
+		.await;
+
+	Ok(CellReads {
+		shorteventid,
+		event_id,
+		pdu,
+		content,
+		tried_content,
+		contained,
+	})
+}
+
+fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
 
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
 	let state: CompressedState = cells

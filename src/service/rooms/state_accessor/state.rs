@@ -1,5 +1,8 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
+//! The reads of one cell take a state handle, or the route a request already
+//! resolved for it, and read the store that route names.
+//!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
 //! that resolved. The keyed streams keep an entry whose state key does not
@@ -47,6 +50,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
 
+use super::{Base, Route};
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash, ShortStateKey},
 	state_compressor::{
@@ -183,16 +187,17 @@ pub async fn try_history_visibility(
 /// The event is selected by `(event_type, state_key)`. State, short-ID,
 /// timeline, and content errors are returned to the caller.
 #[implement(super::Service)]
-pub async fn state_get_content<T>(
+pub async fn state_get_content<'a, T, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
 ) -> Result<T>
 where
 	T: for<'de> Deserialize<'de> + Send,
+	Handle: Into<Base<'a>> + Send,
 {
-	self.state_get(shortstatehash, event_type, state_key)
+	self.state_get(base, event_type, state_key)
 		.await
 		.and_then(|event| event.get_content())
 }
@@ -205,17 +210,18 @@ where
 /// cannot be resolved or loaded, is an error, since a missing referenced event
 /// is not an absent tuple.
 #[implement(super::Service)]
-pub async fn try_state_get_content<T>(
+pub async fn try_state_get_content<'a, T, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
 ) -> Result<Option<T>>
 where
 	T: for<'de> Deserialize<'de> + Send,
+	Handle: Into<Base<'a>> + Send,
 {
 	let Some(shorteventid) = self
-		.state_find_shortid(shortstatehash, event_type, state_key)
+		.state_find_shortid(base.into(), event_type, state_key)
 		.await?
 	else {
 		return Ok(None);
@@ -240,16 +246,19 @@ where
 
 /// Reports whether a state snapshot contains one state tuple.
 ///
-/// Failure to resolve the tuple's short state key or load the snapshot is
-/// treated as absence.
+/// Failure to resolve the base's route or the tuple's short state key, or to
+/// load the snapshot, is treated as absence.
 #[implement(super::Service)]
-pub async fn state_contains(
+pub async fn state_contains<'a, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> bool {
-	self.state_find_shortid(shortstatehash, event_type, state_key)
+) -> bool
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	self.state_find_shortid(base.into(), event_type, state_key)
 		.map(|found| found.flat_ok().is_some())
 		.await
 }
@@ -259,14 +268,17 @@ pub async fn state_contains(
 /// The event is selected by `(event_type, state_key)`. Short-ID and timeline
 /// lookup failures are returned to the caller.
 #[implement(super::Service)]
-pub async fn state_get(
+pub async fn state_get<'a, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> Result<Pdu> {
+) -> Result<Pdu>
+where
+	Handle: Into<Base<'a>> + Send,
+{
 	let event_id: OwnedEventId = self
-		.state_get_id(shortstatehash, event_type, state_key)
+		.state_get_id(base, event_type, state_key)
 		.await?;
 
 	self.services.timeline.get_pdu(&event_id).await
@@ -274,16 +286,19 @@ pub async fn state_get(
 
 /// Returns one event ID from a selected state snapshot.
 ///
-/// Both the state tuple's short key and its short event ID must resolve.
+/// The state tuple's cell and its short event ID must both resolve.
 #[implement(super::Service)]
-pub async fn state_get_id(
+pub async fn state_get_id<'a, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> Result<OwnedEventId> {
+) -> Result<OwnedEventId>
+where
+	Handle: Into<Base<'a>> + Send,
+{
 	let shorteventid = self
-		.state_get_shortid(shortstatehash, event_type, state_key)
+		.state_get_shortid(base, event_type, state_key)
 		.await?;
 
 	self.services
@@ -294,38 +309,64 @@ pub async fn state_get_id(
 
 /// Returns one short event ID from a selected state snapshot.
 ///
-/// The method resolves `(event_type, state_key)` to a short state key and
-/// searches the compressed snapshot. An absent tuple is returned as not found.
+/// A manifold version is read by the `(event_type, state_key)` cell itself; a
+/// legacy snapshot is searched for the tuple's short state key. An absent tuple
+/// is returned as not found.
 #[implement(super::Service)]
-pub async fn state_get_shortid(
+pub async fn state_get_shortid<'a, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	event_type: &StateEventType,
 	state_key: &str,
-) -> Result<ShortEventId> {
-	let shortstatekey = self
-		.services
-		.short
-		.get_shortstatekey(event_type, state_key)
-		.await?;
+) -> Result<ShortEventId>
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	let found = match &*self.base_route(base.into()).await? {
+		| Route::Manifold(version) =>
+			self.services
+				.manifold
+				.version_get(version, event_type, state_key)
+				.await?,
 
-	self.state_shortid_at(shortstatehash, shortstatekey)
-		.map(|found| found?.ok_or_else(|| err!(Request(NotFound("Not found in room state")))))
-		.await
+		| Route::Legacy(shortstatehash) => {
+			let shortstatekey = self
+				.services
+				.short
+				.get_shortstatekey(event_type, state_key)
+				.await?;
+
+			self.state_shortid_at(*shortstatehash, shortstatekey)
+				.await?
+		},
+	};
+
+	found.ok_or_else(|| err!(Request(NotFound("Not found in room state"))))
 }
 
 /// Finds one short event ID in a selected state snapshot.
 ///
-/// `None` when no state key was ever registered for the tuple, without reading
-/// the snapshot, or when the snapshot does not hold it; a failure while loading
-/// the snapshot is an error.
+/// `None` when the snapshot does not hold the tuple. A legacy snapshot is not
+/// loaded for a tuple whose state key was never registered. A failure while
+/// resolving the base's route or reading the snapshot is an error.
 #[implement(super::Service)]
 async fn state_find_shortid(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Base<'_>,
 	event_type: &StateEventType,
 	state_key: &str,
 ) -> Result<Option<ShortEventId>> {
+	let route = self.base_route(base).await?;
+	let shortstatehash = match &*route {
+		| Route::Legacy(shortstatehash) => *shortstatehash,
+		| Route::Manifold(version) =>
+			return self
+				.services
+				.manifold
+				.version_get(version, event_type, state_key)
+				.await,
+	};
+
 	let Some(shortstatekey) = self
 		.services
 		.short
@@ -340,7 +381,7 @@ async fn state_find_shortid(
 		.await
 }
 
-/// Finds a short state key's event in a snapshot.
+/// Finds a short state key's event in a legacy snapshot.
 ///
 /// Returns `None` when the snapshot does not hold the key; a failure loading
 /// the snapshot is an error.

@@ -6,12 +6,15 @@
 mod checked;
 mod erased;
 mod room_state;
+mod route;
 mod server_can;
 mod state;
 mod user_can;
 mod view;
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
 use futures::{FutureExt, TryFutureExt, future::try_join};
@@ -45,7 +48,10 @@ use tuwunel_matrix::{
 };
 
 pub(crate) use self::user_can::RedactionBy;
-pub use self::view::StateView;
+pub use self::{
+	route::{Base, Route},
+	view::StateView,
+};
 use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped};
 
 /// Resolves room state and answers state-based authorization questions.
@@ -54,6 +60,11 @@ use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, tim
 /// callers use one interpretation of current and historical room state.
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
+
+	/// Counts route resolutions, so a test can see a request resolve a handle
+	/// once.
+	#[cfg(test)]
+	routes: AtomicUsize,
 }
 
 #[derive(Deserialize)]
@@ -65,7 +76,11 @@ struct CreateRoomType {
 #[async_trait]
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
-		Ok(Arc::new(Self { services: args.services.clone() }))
+		Ok(Arc::new(Self {
+			services: args.services.clone(),
+			#[cfg(test)]
+			routes: AtomicUsize::new(0),
+		}))
 	}
 
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
