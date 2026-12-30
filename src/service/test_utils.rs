@@ -5,6 +5,7 @@ mod crash;
 mod exchange;
 mod faults;
 mod federation;
+mod mixed_route;
 mod pusher;
 mod reopen;
 mod watch;
