@@ -7,7 +7,7 @@
 //! are told from the install's others by the join positions they recorded.
 //! Beside it, a user alone in an unrelated room runs incremental syncs.
 
-use std::{borrow::Borrow, collections::BTreeSet, iter::once, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, iter::once, sync::Arc, time::Instant};
 
 use futures::{Stream, StreamExt, TryStreamExt, future::join};
 use tokio::sync::watch::channel;
@@ -27,14 +27,10 @@ use tuwunel_core::{
 		string::{format_small_string, to_small_string},
 	},
 };
-use tuwunel_matrix::{StateKey, pdu::PduBuilder};
-use tuwunel_service::{
-	Services,
-	rooms::{
-		short::ShortStateKey,
-		state_compressor::{CompressedState, HashSetCompressStateEvent},
-	},
+use tuwunel_matrix::{
+	EventTypeExt, StateKey, TypeStateKey, pdu::PduBuilder, room::state::resolution::StateMap,
 };
+use tuwunel_service::Services;
 
 use crate::{
 	measure::{
@@ -60,7 +56,10 @@ const SEED_TYPE: &str = "org.tuwunel.bench.seed";
 pub(crate) type Held = (OwnedUserId, StateEventType, StateKey, PduBuilder);
 
 /// The room's full state after the join holds one event per state cell.
-pub(crate) type State = Vec<(ShortStateKey, OwnedEventId)>;
+///
+/// Its keys are whole until the install, which interns them inside the timed
+/// span, as the force-set of a remote's state does.
+pub(crate) type State = StateMap<OwnedEventId>;
 
 /// A forced member's user id, `@m0000:remote.invalid`, fits inline.
 type UserIdBuf = SmallString<[u8; 32]>;
@@ -147,11 +146,9 @@ fn held(creator: &UserId) -> Result<impl Iterator<Item = Result<Held>> + '_> {
 	Ok(members.chain(seeds))
 }
 
-/// Collects the room's current state and the cells `held` adds to it, each entry
-/// under its short state key.
+/// Collects the room's current state and the cells `held` adds to it.
 ///
-/// The current state's keys are looked up here, before any clock starts, and
-/// ahead of the first held cell.
+/// The current state is read before the first held cell.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn grown_state<Cells>(
 	services: &Services,
@@ -159,7 +156,7 @@ pub(crate) async fn grown_state<Cells>(
 	held: Cells,
 ) -> Result<State>
 where
-	Cells: Stream<Item = Result<(ShortStateKey, OwnedEventId)>> + Send,
+	Cells: Stream<Item = Result<(TypeStateKey, OwnedEventId)>> + Send,
 {
 	let shortstatehash = services
 		.state
@@ -172,14 +169,6 @@ where
 		.await?
 		.into_iter()
 		.try_stream()
-		.broad_and_then(async |((event_type, state_key), event_id)| {
-			let shortstatekey = services
-				.short
-				.get_shortstatekey(&event_type, &state_key)
-				.await?;
-
-			Ok((shortstatekey, event_id))
-		})
 		.chain(held)
 		.try_collect()
 		.await
@@ -212,7 +201,7 @@ pub(crate) async fn hold(
 	services: &Services,
 	room_id: &RoomId,
 	(sender, event_type, state_key, builder): Held,
-) -> Result<(ShortStateKey, OwnedEventId)> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let (event, json) = services
 		.timeline
@@ -223,12 +212,7 @@ pub(crate) async fn hold(
 		.timeline
 		.add_pdu_outlier(&event.event_id, &json);
 
-	let shortstatekey = services
-		.short
-		.get_or_create_shortstatekey(&event_type, &state_key)
-		.await?;
-
-	Ok((shortstatekey, event.event_id))
+	Ok((event_type.with_state_key(state_key), event.event_id))
 }
 
 /// Forces `state` onto the room under its state lock, and returns when the
@@ -245,30 +229,11 @@ async fn install(
 ) -> Result<(Instant, Instant)> {
 	let started = Instant::now();
 	let state_lock = services.state.mutex.lock(&room_id).await;
-	let events = state
-		.iter()
-		.map(|(key, event_id)| (key, event_id.borrow()));
-
-	let compressed: CompressedState = services
-		.state_compressor
-		.compress_state_events(events)
-		.try_collect()
-		.await?;
-
-	drop(state);
-
-	let HashSetCompressStateEvent { shortstatehash, added, removed } = services
-		.state_compressor
-		.save_state(&room_id, Arc::new(compressed))
-		.await?;
 
 	services
 		.state
-		.force_state(&room_id, shortstatehash, &added, &state_lock)
+		.force_state(&room_id, &state, &state_lock)
 		.await?;
-
-	// Inside the timed span: releasing the sets is part of the install's work.
-	drop((added, removed));
 
 	Ok((started, Instant::now()))
 }

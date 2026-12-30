@@ -76,8 +76,8 @@ use crate::{
 		short::{ShortEventId, ShortStateHash},
 		state_accessor::Resolved,
 		state_compressor::{
-			CompressedState, CompressedStateEvent, Delta, ShortStateInfo, StateDiff,
-			compress_state_event, state_diff,
+			CompressedState, CompressedStateEvent, Delta, HashSetCompressStateEvent,
+			ShortStateInfo, StateDiff, compress_state_event, state_diff,
 		},
 		timeline::Mapped,
 	},
@@ -209,22 +209,22 @@ impl crate::Service for Service {
 	fn name(&self) -> &str { crate::service::make_name(std::module_path!()) }
 }
 
-/// Forces a room to use an existing state snapshot.
+/// Forces a room's current state to `state`, a full state.
 ///
-/// The membership events among the snapshot's `added` cells replay, and the
-/// room's rebuilt counts, its state pointer and the removal of its stored version
-/// commit with them in one write, even when no member changes. After the commit
-/// the room's cached appservice answers and space summary are dropped and withheld
-/// sticky events are queued to be weighed again. It then attempts a badge refresh for each departed
-/// local user and logs any refresh error. The caller holds the room state guard
-/// throughout.
+/// The membership events `state` adds to the room's current state replay, and
+/// the room's rebuilt counts, its state pointer and the removal of its stored
+/// version commit with them in one write, even when no member changes. After the
+/// commit the room's cached appservice answers and space summary are dropped and
+/// withheld sticky events are queued to be weighed again. It then attempts a
+/// badge refresh for each departed local user and logs any refresh error. The
+/// caller holds the room state guard throughout.
 ///
 /// # Errors
 ///
-/// A failed read of an added cell's key, of a member event among those cells or
-/// of a member's transition inputs. The membership rows, the room's counts and
-/// its state pointer are then unchanged, while a remote member's stub created in
-/// preparing may remain.
+/// A failed save of `state`, a failed read of an added cell's key, of a member
+/// event among those cells or of a member's transition inputs. The membership
+/// rows, the room's counts and its state pointer are then unchanged, while the
+/// saved state and a remote member's stub created in preparing may remain.
 #[implement(Service)]
 // size firewall
 #[boxed(debug)]
@@ -234,17 +234,24 @@ impl crate::Service for Service {
 	skip_all,
 	fields(
 		count = ?self.services.globals.pending_count(),
-		%shortstatehash,
 	)
 )]
 pub async fn force_state<'a>(
 	&'a self,
 	room_id: &'a RoomId,
-	shortstatehash: u64,
-	added: &'a CompressedState,
+	state: &'a StateMap<OwnedEventId>,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	let events = self.replay_added(added).await?;
+	let state_compressor = &self.services.state_compressor;
+	let compressed = state_compressor.compress_state_map(state).await?;
+	let HashSetCompressStateEvent { shortstatehash, added, .. } = state_compressor
+		.save_state(room_id, compressed)
+		.await?;
+
+	let events = self.replay_added(&added).await?;
+
+	drop(added);
+
 	let replay = self
 		.prepare_replay(room_id, &events, None)
 		.await?;

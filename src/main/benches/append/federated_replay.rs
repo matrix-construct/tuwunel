@@ -18,7 +18,6 @@
 //! together.
 
 use std::{
-	borrow::Borrow,
 	collections::BTreeSet,
 	future::ready,
 	iter::once,
@@ -61,7 +60,7 @@ use tuwunel_matrix::{
 	StateKey,
 	pdu::{PduBuilder, into_outgoing_federation},
 };
-use tuwunel_service::{Services, rooms::state_compressor::CompressedState};
+use tuwunel_service::Services;
 
 use crate::{
 	join_one,
@@ -381,19 +380,14 @@ async fn associate(
 	event_id: &EventId,
 	state: &State,
 ) -> Result {
-	let cells = state
-		.iter()
-		.map(|(key, cell)| (key, cell.borrow()));
-
-	let compressed: CompressedState = services
+	let compressed = services
 		.state_compressor
-		.compress_state_events(cells)
-		.try_collect()
+		.compress_state_map(state)
 		.await?;
 
 	services
 		.state
-		.set_event_state(event_id, room_id, Arc::new(compressed))
+		.set_event_state(event_id, room_id, compressed)
 		.await?;
 
 	Ok(())

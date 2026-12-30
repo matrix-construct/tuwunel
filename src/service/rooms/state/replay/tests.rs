@@ -35,7 +35,6 @@ use crate::{
 	rooms::{
 		manifold::Change,
 		short::{ShortEventId, ShortStateHash},
-		state_compressor::HashSetCompressStateEvent,
 	},
 	test_utils::{
 		aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
@@ -673,6 +672,33 @@ async fn a_removed_member_keeps_its_membership() -> Result {
 	Ok(())
 }
 
+/// A forced state replays only the members it adds to the room's state.
+///
+/// Carol's join is in the room's state already, so it keeps the position it was
+/// recorded at; a replay of the whole state would record her as joined anew.
+#[tokio::test]
+async fn a_member_the_room_holds_is_not_replayed() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let cache = &services.state_cache;
+	let held = member(services, room(), carol(), "join").await?;
+	let added = member(services, room(), alice(), "join").await?;
+
+	force(services, room(), &[held.clone()].into()).await?;
+
+	let position = cache.get_joined_count(room(), carol()).await?;
+
+	force(services, room(), &[held, added].into()).await?;
+
+	assert!(readable(services, "roomuserid_joined", (room(), alice())), "the added member");
+	assert_eq!(cache.get_joined_count(room(), carol()).await?, position, "the held one moved");
+
+	Ok(())
+}
+
 /// A replay drops the room's cached appservice answers once it commits.
 ///
 /// The bridge's answer for the room is cached as no member before the replay
@@ -845,21 +871,11 @@ async fn saved(services: &Services, room_id: &RoomId, state: State) -> Result<St
 }
 
 async fn force(services: &Services, room_id: &RoomId, state: &State) -> Result {
-	let state = services
-		.state_compressor
-		.compress_state_map(state)
-		.await?;
-
-	let HashSetCompressStateEvent { shortstatehash, added, .. } = services
-		.state_compressor
-		.save_state(room_id, state)
-		.await?;
-
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
 		.state
-		.force_state(room_id, shortstatehash, &added, &state_lock)
+		.force_state(room_id, state, &state_lock)
 		.await
 }
 

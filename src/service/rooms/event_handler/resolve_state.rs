@@ -16,7 +16,7 @@ use tuwunel_matrix::{
 	room_version::rules,
 };
 
-use crate::rooms::{state_compressor::HashSetCompressStateEvent, timeline};
+use crate::rooms::timeline;
 
 #[cfg(test)]
 mod tests;
@@ -53,21 +53,9 @@ pub async fn resolve_and_force_state(
 		.resolve_state(room_id, room_version, incoming_state)
 		.await?;
 
-	let resolved = self
-		.services
-		.state_compressor
-		.compress_state_map(&resolved)
-		.await?;
-
-	let HashSetCompressStateEvent { shortstatehash, added, .. } = self
-		.services
-		.state_compressor
-		.save_state(room_id, resolved)
-		.await?;
-
 	self.services
 		.state
-		.force_state(room_id, shortstatehash, &added, &state_lock)
+		.force_state(room_id, &resolved, &state_lock)
 		.await
 }
 

@@ -34,7 +34,7 @@ use tuwunel_core::{
 	utils::{calculate_hash, result::NotFound},
 };
 use tuwunel_database::{KeyBuf, SEP};
-use tuwunel_matrix::{PduEvent, TypeStateKey, room::state::resolution::StateMap};
+use tuwunel_matrix::{EventTypeExt, PduEvent, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
 	Service, Services,
@@ -256,22 +256,19 @@ async fn forcing_a_rooms_state_drops_its_stored_version() -> Result {
 
 	let services = &fixture.services;
 	let before = created(services, event_id!("$create:localhost"), "10").await?;
-	let after = created(services, event_id!("$other-create:localhost"), "11").await?;
+	let other = event_id!("$other-create:localhost");
+	let create_key = StateEventType::RoomCreate.with_state_key("");
+	let forced: StateMap<_> = [(create_key, other.to_owned())].into();
 
+	created(services, other, "11").await?;
 	save_room_state(services, room(), before).await?;
 
 	let replaced = services.state.get_room_version(room()).await?;
-	let forced = services
-		.state_compressor
-		.save_state(room(), after)
-		.await?
-		.shortstatehash;
-
 	let lock = services.state.mutex.lock(room()).await;
 
 	services
 		.state
-		.force_state(room(), forced, &Default::default(), &lock)
+		.force_state(room(), &forced, &lock)
 		.await?;
 
 	let version = services.state.get_room_version(room()).await?;

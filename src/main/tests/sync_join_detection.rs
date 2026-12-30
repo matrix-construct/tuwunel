@@ -1,22 +1,21 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Result, err, implement,
+	Result, implement,
 	ruma::{
 		OwnedRoomId, OwnedUserId, RoomId, UserId,
 		events::room::member::{MembershipState, RoomMemberEventContent},
 	},
 	utils::BoolExt,
 };
+use tuwunel_matrix::room::state::resolution::StateMap;
 use tuwunel_service::Services;
 
 use self::{
 	account::account,
 	client::{Client, field},
-	device_lists::{device_list_changed, listed_on_both},
+	device_lists::listed_on_both,
 	fixture::boot,
 	require::require,
 	sign_member::sign_member,
@@ -370,9 +369,7 @@ async fn forced_rename_in_window(services: &Services, base: &str) -> Result {
 /// A user leaves after a sync, and a forced state replay restores their join.
 ///
 /// The room returning is the user's fresh join: `/sync` sends full state and
-/// lists the room's other member. The sliding sync extension is left out: it
-/// skips a room whose state snapshot predates the connection's position, as a
-/// restored one does.
+/// both surfaces list the room's other member.
 async fn forced_rejoin_in_window(services: &Services, base: &str) -> Result {
 	let user = ("restored", RESTORED_TOKEN);
 	let peer = ("restoredpeer", RESTORED_PEER_TOKEN);
@@ -386,14 +383,19 @@ async fn forced_rejoin_in_window(services: &Services, base: &str) -> Result {
 	force_state(services, &room, joined_state).await?;
 	peer.send_text(&room, "restored", "back").await?;
 
-	let (sync, _) = user.resume_syncs(&tokens, "").await?;
-	let listed = device_list_changed(&sync["device_lists"], &peer_id);
+	let (sync, listed, e2ee_listed) = user.resume_listing(&tokens, "", &peer_id).await?;
+
 	let joined = joined_room(&sync, &room)?;
 
 	require(resends_state(joined), "/sync sent a delta for a join a forced state restored")?;
 	require(
 		listed,
 		"/sync withheld the room's member after a forced state restored the join",
+	)?;
+
+	require(
+		e2ee_listed,
+		"sliding sync withheld the room's member after a forced state restored the join",
 	)
 }
 
@@ -668,23 +670,24 @@ async fn encrypted_room_with(
 	Ok(room)
 }
 
-/// Force a room back onto an earlier state snapshot, as a state reset does.
+/// Force a room back onto the state of an earlier snapshot, as a state reset
+/// does.
 ///
-/// The whole snapshot replays as added state, so each member event in it
-/// records its membership again under a fresh joined count.
+/// Only the events that state adds to the room's current one replay. A member
+/// whose join it restores is recorded as joined again, under a fresh joined
+/// count.
 async fn force_state(services: &Services, room_id: &RoomId, shortstatehash: u64) -> Result {
-	let full_state = services
-		.state_compressor
-		.load_shortstatehash_info(shortstatehash)
+	let state: StateMap<_> = services
+		.state_accessor
+		.state_full_keyed_complete(shortstatehash)
 		.await?
-		.last()
-		.map(|layer| Arc::clone(&layer.full_state))
-		.ok_or_else(|| err!("the snapshot loaded no layers"))?;
+		.into_iter()
+		.collect();
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
 		.state
-		.force_state(room_id, shortstatehash, &full_state, &state_lock)
+		.force_state(room_id, &state, &state_lock)
 		.await
 }

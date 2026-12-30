@@ -30,6 +30,7 @@ use tuwunel_core::{
 	utils::{future::within, stream::IterStream, time::now},
 };
 use tuwunel_database::Json;
+use tuwunel_matrix::room::state::resolution::StateMap;
 
 use super::{
 	Accessibility, Identifier, PaginationToken, get_parent_children_via, local::sort_children,
@@ -42,8 +43,8 @@ use crate::{
 		federation::summary_matches_room,
 	},
 	test_utils::{
-		fixture, membership_update, pdu_json, set_room_state, store_outlier, with_field,
-		with_state_key,
+		fixture, membership_update, pdu_json, set_room_state, store_cell, store_outlier,
+		with_field, with_state_key,
 	},
 };
 
@@ -432,26 +433,24 @@ async fn install_changed_summary(services: &Services, room: &RoomId, sender: &Us
 		),
 	];
 
-	let mut compressed = Vec::with_capacity(events.len());
+	let state: StateMap<_> = events
+		.into_iter()
+		.try_stream()
+		// Serial, so a failed store starts no later one.
+		.and_then(async |(event_type, event_id, state_key, content)| {
+			let event = pdu_json(event_id, room, sender, &event_type, &content);
+			let event = with_state_key(event, state_key);
 
-	for (event_type, event_id, state_key, content) in events {
-		let event =
-			with_state_key(pdu_json(event_id, room, sender, &event_type, &content), state_key);
-
-		compressed.push(store_outlier(services, &event_type, state_key, event_id, event).await?);
-	}
-
-	let state = Arc::new(compressed.into_iter().collect());
-	let hash = services
-		.state
-		.set_event_state(name_id, room, state)
+			store_cell(services, event_type, state_key, event_id, event).await
+		})
+		.try_collect()
 		.await?;
 
 	let lock = services.state.mutex.lock(room).await;
 
 	services
 		.state
-		.force_state(room, hash, &Default::default(), &lock)
+		.force_state(room, &state, &lock)
 		.await
 }
 

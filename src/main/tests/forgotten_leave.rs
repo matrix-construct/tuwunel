@@ -1,16 +1,17 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-
 #[cfg(feature = "synapse_admin")]
 use reqwest::Method;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+#[cfg(feature = "synapse_admin")]
+use tuwunel_core::err;
 use tuwunel_core::{
-	Result, err,
-	ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId},
+	Result,
+	ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::StateEventType},
 	utils::BoolExt,
 };
+use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 use tuwunel_service::{Services, users::NewDevice};
 
 use self::{
@@ -222,7 +223,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	assert_eq!(history.status(), StatusCode::FORBIDDEN);
 
-	replay_state(services, &room).await?;
+	replay_departure(services, &room, &alice).await?;
 	assert_forgotten(services, &alice, &room, count).await?;
 
 	let replayed_v3 = sync_v3(&second, Some(field(&resumed_v3, "next_batch")?)).await?;
@@ -561,7 +562,12 @@ fn list() -> Value {
 	})
 }
 
-async fn replay_state(services: &Services, room: &RoomId) -> Result {
+/// Replays `member`'s leave over their recorded departure.
+///
+/// A forced state replays only the events it adds to the room's state, so the
+/// room is first forced to its state without the leave, then to the whole.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn replay_departure(services: &Services, room: &RoomId, member: &UserId) -> Result {
 	let guard = services.state.mutex.lock(room).await;
 
 	let hash = services
@@ -570,15 +576,26 @@ async fn replay_state(services: &Services, room: &RoomId) -> Result {
 		.await?;
 
 	let state = services
-		.state_compressor
-		.load_shortstatehash_info(hash)
-		.await?
-		.last()
-		.map(|layer| Arc::clone(&layer.full_state))
-		.ok_or_else(|| err!("the departure snapshot loaded no layers"))?;
+		.state_accessor
+		.state_full_keyed_complete(hash)
+		.await?;
+
+	let leave = StateEventType::RoomMember.with_state_key(member.as_str());
+	let (left, without): (StateMap<_>, StateMap<_>) = state
+		.into_iter()
+		.partition(|(key, _)| *key == leave);
+
+	assert_eq!(left.len(), 1, "the room's state lacks the leave");
 
 	services
 		.state
-		.force_state(room, hash, &state, &guard)
+		.force_state(room, &without, &guard)
+		.await?;
+
+	let whole = without.into_iter().chain(left).collect();
+
+	services
+		.state
+		.force_state(room, &whole, &guard)
 		.await
 }
