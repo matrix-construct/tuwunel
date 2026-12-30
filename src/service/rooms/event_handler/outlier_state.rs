@@ -1,8 +1,11 @@
+#[cfg(test)]
+mod tests;
+
 use std::sync::Arc;
 
 use futures::TryFutureExt;
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
-use tuwunel_core::{Result, debug_warn, implement, result::NotFound};
+use tuwunel_core::{Result, debug_warn, implement, result::NotFound, warn};
 use tuwunel_database::{Deserialized, Txn};
 use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
@@ -16,10 +19,14 @@ type StateIds = StateMap<OwnedEventId>;
 /// `/state_ids` fetch. A successful positional check can later promote the
 /// materialized state into the event's authoritative state row.
 ///
-/// A hit requires strict state materialization and a live create-event canary.
-/// Missing cache data remains a miss; materialization failures remain errors.
+/// A hit requires strict state materialization and a live create-event canary,
+/// and returns the handle the memo names with the state it holds. Missing cache
+/// data remains a miss; materialization failures remain errors.
 #[implement(super::Service)]
-pub(super) async fn cached_resolved_state(&self, event_id: &EventId) -> Result<Option<StateIds>> {
+pub(super) async fn cached_resolved_state(
+	&self,
+	event_id: &EventId,
+) -> Result<Option<(ShortStateHash, StateIds)>> {
 	let Some(shortstatehash): Option<ShortStateHash> = self
 		.db
 		.eventid_resolvedstate
@@ -51,9 +58,34 @@ pub(super) async fn cached_resolved_state(&self, event_id: &EventId) -> Result<O
 		.pdu_exists(create_event_id)
 		.await;
 
-	let state = create_present.then_some(state);
+	let hit = create_present.then_some((shortstatehash, state));
 
-	Ok(state)
+	Ok(hit)
+}
+
+/// Memoizes the state a local walk resolved for an event, without the room's
+/// state lock.
+///
+/// Best effort: a failure is logged and leaves the next walk to resolve again.
+#[implement(super::Service)]
+pub(super) async fn memoize_resolved_state(
+	&self,
+	room_id: &RoomId,
+	event_id: &EventId,
+	state: &StateIds,
+) {
+	let compressed = self
+		.services
+		.state_compressor
+		.compress_state_map(state)
+		.await;
+
+	match compressed {
+		| Ok(compressed) =>
+			self.cache_resolved_state(room_id, event_id, compressed)
+				.await,
+		| Err(error) => warn!(%error, "Resolved fork state not memoized."),
+	}
 }
 
 /// Persist the state resolved for `event_id` over federation so a later walk of

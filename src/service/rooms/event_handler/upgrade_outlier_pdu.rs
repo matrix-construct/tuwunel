@@ -578,17 +578,14 @@ async fn resolve_state_at_incoming_event(
 		return Ok((state, ResolvedVia::Derived));
 	}
 
-	let config = &self.services.server.config;
-	let enabled = config.federation.resolve_state_locally
-		&& config.federation.resolve_state_locally_max > 0
-		&& !config.federation.resolve_state_locally_shadow;
+	let resolves_locally = self.resolves_locally();
 
-	if enabled {
+	if resolves_locally {
 		match self
 			.cached_resolved_state(incoming_pdu.event_id())
 			.await
 		{
-			| Ok(Some(state)) => return Ok((state, ResolvedVia::Memo)),
+			| Ok(Some((_, state))) => return Ok((state, ResolvedVia::Memo)),
 			| Ok(None) => (),
 			| Err(error) => debug_warn!(
 				event_id = %incoming_pdu.event_id(),
@@ -598,7 +595,7 @@ async fn resolve_state_at_incoming_event(
 		}
 	}
 
-	let local = enabled
+	let local = resolves_locally
 		.then_async(|| {
 			self.state_at_incoming_local(
 				room_id,
@@ -623,6 +620,20 @@ async fn resolve_state_at_incoming_event(
 		.expect("fetch_state always resolves state to some");
 
 	Ok((state, ResolvedVia::Fetch))
+}
+
+/// Whether the upgrade resolves an event's state locally, from its memo or
+/// else by a walk.
+///
+/// Neither is used when `resolve_state_locally` is off, the walk's event budget
+/// is zero or the legacy shadow switch is on.
+#[implement(super::Service)]
+fn resolves_locally(&self) -> bool {
+	let federation = &self.services.server.config.federation;
+
+	federation.resolve_state_locally
+		&& federation.resolve_state_locally_max > 0
+		&& !federation.resolve_state_locally_shadow
 }
 
 #[implement(super::Service)]

@@ -809,7 +809,9 @@ async fn memoized_state_after(
 ) -> Option<LiveState> {
 	walk.memo_hits = walk.memo_hits.saturating_add(1);
 
-	let state = self.cached_resolved_state(event_id);
+	let state = self
+		.cached_resolved_state(event_id)
+		.map_ok(|hit| hit.map(|(_, state)| state));
 
 	let pdu = self
 		.services
@@ -961,18 +963,8 @@ async fn fork_resolve(
 	if let Some(event_id) = memo_event_id.filter(|_| walk.mode == WalkMode::Active) {
 		// Strict frontier loads and the polled-chain sentinel make this state
 		// transitively complete for later memo consumers.
-		let compressed = self
-			.services
-			.state_compressor
-			.compress_state_map(&state)
+		self.memoize_resolved_state(walk.room_id, event_id, &state)
 			.await;
-
-		match compressed {
-			| Ok(compressed) =>
-				self.cache_resolved_state(walk.room_id, event_id, compressed)
-					.await,
-			| Err(error) => warn!(%error, "Resolved fork state not memoized."),
-		}
 	}
 
 	LiveState::from(state).into()
