@@ -30,6 +30,7 @@ const LEGACY_ADDRESS: &str = "legacy@example.org";
 /// A cursorless legacy pusher has no cursor after the restart, so boot
 /// schedules nothing for it and the notification is not mailed.
 #[tokio::test]
+#[cfg_attr(not(feature = "email"), ignore = "needs the email feature")]
 async fn a_crash_after_an_events_write_keeps_its_push() -> Result {
 	let Some((phase, fixture)) = phased_fixture(2, |_| mail()).await? else {
 		return Ok(());

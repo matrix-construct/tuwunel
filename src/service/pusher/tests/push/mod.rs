@@ -118,6 +118,7 @@ const SETTLE_PAUSE: Duration = Duration::from_millis(2);
 /// notification and below the event's, so a cursor it starts mails the event
 /// and nothing before it.
 #[tokio::test]
+#[cfg_attr(not(feature = "email"), ignore = "needs the email feature")]
 async fn an_events_push_rides_its_write_and_wakes_after_it() -> Result {
 	let Some(fixture) = fixture(mail()).await? else {
 		return Ok(());
@@ -269,6 +270,7 @@ async fn a_read_while_the_append_waits_for_its_counters_stamps_below_the_event()
 /// Holding the sender's counter parks the append before its write, and
 /// dropping the pending future cancels it there.
 #[tokio::test]
+#[cfg_attr(not(feature = "email"), ignore = "needs the email feature")]
 async fn an_append_stopped_before_its_commit_leaves_no_push() -> Result {
 	let Some(fixture) = fixture(mail()).await? else {
 		return Ok(());
@@ -385,7 +387,8 @@ async fn an_events_count_stays_unretired_through_its_install() -> Result {
 /// badge, and refunds the recipient's notification of its target.
 #[tokio::test]
 async fn a_redaction_waits_for_its_refunds_counter_before_its_count() -> Result {
-	let Some(fixture) = fixture(everything()).await? else {
+	let config = Figment::new().merge(("push.everything", true));
+	let Some(fixture) = fixture(config).await? else {
 		return Ok(());
 	};
 
@@ -533,6 +536,7 @@ async fn a_plain_redaction_of_a_read_thread_reply_keeps_its_notification() -> Re
 /// a suppressed push at the event, queued as its write lands, survives the
 /// clear of its sender's reset.
 #[tokio::test]
+#[cfg_attr(not(feature = "email"), ignore = "needs the email feature")]
 async fn a_self_membership_push_stages_each_kind_apart() -> Result {
 	let Some(fixture) = fixture(everything()).await? else {
 		return Ok(());
