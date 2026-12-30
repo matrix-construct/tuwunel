@@ -367,9 +367,10 @@ fn merge_thread_count(
 
 /// Whether the user has read past one notified event.
 ///
-/// The room's main watermark covers every notification up to it, and a
-/// notification in a thread is also read once that thread's watermark passes
-/// it. `count` is the event's position, comparable with both.
+/// The last unthreaded read covers every notification up to it. Past that one,
+/// a notification in a thread is read once the thread's watermark passes it,
+/// and one in the main timeline once the room's does. `count` is the event's
+/// position, comparable with each.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -385,16 +386,25 @@ where
 	let room_id = event.room_id();
 	let read_past = |last_read: Result<u64>| last_read.is_ok_and(|last_read| last_read >= count);
 
-	let main_read = self
+	let room_read = self
 		.last_notification_read(user_id, room_id)
 		.await;
 
-	if read_past(main_read) {
+	let room_read = read_past(room_read);
+
+	// The room's watermark is the last unthreaded read while none is kept apart.
+	let unthreaded_read = room_read
+		&& self
+			.kept_unthreaded_read(user_id, room_id)
+			.await
+			.is_ok_and(|kept| kept.is_none_or(|kept| kept >= count));
+
+	if unthreaded_read {
 		return true;
 	}
 
 	let Some(thread_root) = self.services.threads.get_thread_id(event).await else {
-		return false;
+		return room_read;
 	};
 
 	let thread_read = self
@@ -413,6 +423,23 @@ pub async fn last_notification_read(&self, user_id: &UserId, room_id: &RoomId) -
 		.qry(&key)
 		.await
 		.deserialized()
+}
+
+/// Read the last unthreaded watermark, kept once a main-timeline read moves the
+/// room's past it.
+///
+/// `None` while the room's watermark is itself the last unthreaded one.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self), ret(level = "trace"))]
+async fn kept_unthreaded_read(&self, user_id: &UserId, room_id: &RoomId) -> Result<Option<u64>> {
+	let key = (room_id, user_id, UNTHREADED);
+
+	self.db
+		.roomuserid_lastnotificationread
+		.qry(&key)
+		.await
+		.deserialized()
+		.present()
 }
 
 /// Read the last notification watermark for one thread.

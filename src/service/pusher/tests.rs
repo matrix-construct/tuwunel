@@ -515,6 +515,67 @@ async fn a_reset_waits_for_the_notification_lock() -> Result {
 	Ok(())
 }
 
+/// A main-timeline read leaves the notifications of the room's threads unread.
+///
+/// A thread's own read covers them, and so does an unthreaded one, also once a
+/// main-timeline read has followed it.
+#[tokio::test]
+async fn a_main_timeline_read_leaves_thread_notifications_unread() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let pusher = &services.pusher;
+	let (user, room, root) = (user(), room(), root_a());
+	let reply = thread_reply(event_id!("$reply:example.org"), room, alice(), root);
+	let reply: PduEvent = from_value(reply)?;
+	let message = pdu("m.room.message")?;
+
+	let position = || *services.globals.next_count();
+	let receipt = async |thread: ReceiptThread| {
+		pusher
+			.reset_notification_counts_for_thread(user, room, None, &thread)
+			.await;
+	};
+
+	let read = async |count: u64| {
+		let message = pusher
+			.notification_read(user, &message, count)
+			.await;
+
+		let reply = pusher
+			.notification_read(user, &reply, count)
+			.await;
+
+		(message, reply)
+	};
+
+	let first = position();
+
+	receipt(ReceiptThread::Unthreaded).await;
+
+	let second = position();
+
+	receipt(ReceiptThread::Main).await;
+
+	let third = position();
+
+	assert_eq!(read(first).await, (true, true), "the unthreaded read covers both");
+	assert_eq!(read(second).await, (true, false), "the main-timeline read covers no thread");
+	assert_eq!(read(third).await, (false, false), "neither is read ahead");
+
+	receipt(ReceiptThread::Thread(root.to_owned())).await;
+
+	assert_eq!(read(third).await, (false, true), "the thread's read covers its reply");
+
+	receipt(ReceiptThread::Unthreaded).await;
+
+	assert_eq!(read(third).await, (true, true), "a later unthreaded read covers both");
+
+	Ok(())
+}
+
 /// A self-membership update resets its sender's counts through itself, and
 /// push, which targets the sender for it, counts nothing for them.
 ///

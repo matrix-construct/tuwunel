@@ -4,8 +4,8 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 | Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 335 | 31 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 335 | 31 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Client-Server API | 336 | 30 | 16 | 100 | 0 | 482 | 54 | 1 |
+| **All** | 336 | 30 | 16 | 100 | 0 | 482 | 54 | 1 |
 
 ## Endpoints
 
@@ -86,7 +86,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐&nbsp;⚙️ | 100/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>login/<wbr>sso/<wbr>redirect/<wbr>{idpId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3loginssoredirectidpid) | Works. A client's `action=register` reaches the provider only with `forward_action_prompt` on. ⚙️ `identity_provider.forward_action_prompt` |
 | ✅&nbsp;● | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>logout</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3logout) |  |
 | ✅&nbsp;● | 100/100 | [<code>POST /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>logout/<wbr>all</code>](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3logoutall) |  |
-| ✅&nbsp;◐ | 80/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>notifications</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3notifications) | A read receipt marks messages after it as `read` too. An invite to a room new to this server is pushed but not listed. |
+| ✅&nbsp;◐ | 80/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>notifications</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3notifications) | Paging and the `highlight` filter work. A receipt also marks later events `read`. Invites to rooms this server is not in are missing. |
 | ✅&nbsp;● | 90/90 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>presence/<wbr>{userId}/<wbr>status</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3presenceuseridstatus) | Works for yourself and people you share a room with. `last_active_ago` is left out while the user is currently active. |
 | ✅&nbsp;● | 80/90 | [<code>PUT /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>presence/<wbr>{userId}/<wbr>status</code>](https://spec.matrix.org/v1.20/client-server-api/#put_matrixclientv3presenceuseridstatus) | Works. With two devices, an old status message from one can replace the newer one. Other servers may hear of a change late. |
 | ✅&nbsp;◐ | 80/100 | [<code>GET /<wbr>_matrix/<wbr>client/<wbr>v3/<wbr>profile/<wbr>{userId}</code>](https://spec.matrix.org/v1.20/client-server-api/#get_matrixclientv3profileuserid) | Works, custom fields included. Fields that a user on another server has removed still show. |
@@ -264,7 +264,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;● | 100/100 | [Typing Notifications](https://spec.matrix.org/v1.20/client-server-api/#typing-notifications) |  |
 | ✅&nbsp;◐ | 80/100 | [Receipts](https://spec.matrix.org/v1.20/client-server-api/#receipts) | Public, private and threaded receipts work. A receipt on an older event also clears the unread counts of everything after it. |
 | ✅&nbsp;◐ | 90/100 | [Receipts: Events](https://spec.matrix.org/v1.20/client-server-api/#events-6) | Works. Two public receipts posted at the same moment can both be stored until the next one. |
-| 🟨&nbsp;◐ | 70/100 | [Receipts: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-5) | Delivery, privacy and threads work, but a receipt on an older event also clears the unread counts of everything after it. |
+| ✅&nbsp;◐ | 80/100 | [Receipts: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-5) | Private and threaded receipts work. A receipt on an older event also clears the unread counts of later events. |
 | ✅&nbsp;◐ | 80/80 | [Receipts: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-4) | Works between servers. `/sync` sends each receipt as its own event instead of one per room and thread. |
 | ✅&nbsp;● | 90/90 | [Read and unread markers: Fully read markers](https://spec.matrix.org/v1.20/client-server-api/#fully-read-markers) | Works. The marker only moves forward: a request naming an older event answers 200 and changes nothing. |
 | ✅&nbsp;◐ | 100/100 | [Read and unread markers: Unread markers](https://spec.matrix.org/v1.20/client-server-api/#unread-markers) |  |
