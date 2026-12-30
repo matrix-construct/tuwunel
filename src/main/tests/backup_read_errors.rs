@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tuwunel::{Args, Runtime, Server, async_run, async_start, async_stop};
 use tuwunel_core::{
 	Result,
+	itertools::Itertools,
 	ruma::{UserId, api::client::backup::BackupAlgorithm, serde::Raw},
 };
 use tuwunel_service::Services;
@@ -84,7 +85,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let room = format!("!backup:{}", services.globals.server_name());
 	let room_keys = format!("room_keys/keys/{room}");
 	let key_paths = ["room_keys/keys", room_keys.as_str()];
-	let keys = json!({ "rooms": { room: { "sessions": { "session": key_data() } } } });
+	let keys = json!({ "rooms": { &room: { "sessions": { "session": key_data() } } } });
 
 	let (status, body) = call(&client, Method::GET, "room_keys/version", None).await?;
 	assert_not_found(status, &body);
@@ -120,10 +121,24 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let empty_results = [json!({ "rooms": {} }), json!({ "sessions": {} })];
 
 	for (path, empty) in key_paths.into_iter().zip(empty_results) {
-		let path = format!("{path}?version={version}");
-		let (status, body) = call(&client, Method::GET, &path, None).await?;
+		assert_keys(&client, path, &version, &empty).await?;
+	}
 
-		assert_eq!((status, body), (StatusCode::OK, empty), "{path}");
+	// A key that does not decode is left out, so the rest still restore.
+	let put_keys = format!("room_keys/keys?version={version}");
+	let (status, body) = call(&client, Method::PUT, &put_keys, Some(&keys)).await?;
+
+	assert_eq!(status, StatusCode::OK, "{body}");
+
+	let backupkeyid_backup = &services.db["backupkeyid_backup"];
+	let damaged = (user, version.as_str(), room.as_str(), "damaged");
+
+	backupkeyid_backup.put_raw(damaged, b"not-json");
+
+	let readable = [keys.clone(), keys["rooms"][&room].clone()];
+
+	for (path, readable) in key_paths.into_iter().zip(readable) {
+		assert_keys(&client, path, &version, &readable).await?;
 	}
 
 	let backupid_algorithm = &services.db["backupid_algorithm"];
@@ -169,25 +184,37 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(status, StatusCode::OK, "{body}");
 	assert_eq!(body["version"], version, "{body}");
 
-	// A storage fault on an existing version must not read as a missing one.
-	// Overwriting the table files makes every row unreadable, so this runs last.
+	// Damage the tables last, because every later read of those columns fails.
 	let stored = services
 		.key_backups
 		.create_backup(user, &algorithm())
 		.await?;
 
-	backupid_algorithm.sort()?;
-	services.db.engine.wait_compactions_blocking()?;
-	for file in services.db.engine.file_list() {
-		let file = file?;
-		if file.column_family_name == backupid_algorithm.name() {
-			let table = Path::new(&file.directory).join(file.name.trim_start_matches('/'));
-			OpenOptions::new()
-				.write(true)
-				.open(table)?
-				.write_all(&vec![0xFF; file.size])?;
+	let etag = services
+		.key_backups
+		.get_etag(user, &version)
+		.await?;
+
+	damage(services, "backupkeyid_backup")?;
+
+	for method in [Method::GET, Method::DELETE] {
+		for path in key_paths {
+			let path = format!("{path}?version={version}");
+			let (status, body) = call(&client, method.clone(), &path, None).await?;
+
+			assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{method} {path}: {body}");
 		}
 	}
+
+	let unmoved = services
+		.key_backups
+		.get_etag(user, &version)
+		.await?;
+
+	assert_eq!(unmoved, etag, "a failed deletion moves no change tag");
+
+	// A storage fault on an existing version must not read as a missing one.
+	damage(services, "backupid_algorithm")?;
 
 	let path = format!("room_keys/version/{stored}");
 	let (status, body) = call(&client, Method::PUT, &path, Some(&update)).await?;
@@ -202,6 +229,50 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_eq!(panics, 0, "requests panicked instead of returning an error");
 
 	Ok(())
+}
+
+/// Reads a backup's keys at `path` and expects them whole.
+///
+/// The body is compared exactly, so a key left out or added shows.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%path,
+	),
+)]
+async fn assert_keys(client: &Client<'_>, path: &str, version: &str, keys: &Value) -> Result {
+	let path = format!("{path}?version={version}");
+	let (status, body) = call(client, Method::GET, &path, None).await?;
+
+	assert_eq!((status, &body), (StatusCode::OK, keys), "{path}");
+
+	Ok(())
+}
+
+/// Overwrites a column's table files, so every read that reaches one fails.
+///
+/// The column's rows are flushed to its files first.
+fn damage(services: &Services, column: &str) -> Result {
+	let engine = &services.db.engine;
+
+	services.db[column].sort()?;
+	engine.wait_compactions_blocking()?;
+
+	engine
+		.file_list()
+		.filter_ok(|file| file.column_family_name == column)
+		.try_for_each(|file| {
+			let file = file?;
+			let table = Path::new(&file.directory).join(file.name.trim_start_matches('/'));
+
+			OpenOptions::new()
+				.write(true)
+				.open(table)?
+				.write_all(&vec![0xFF; file.size])?;
+
+			Ok(())
+		})
 }
 
 async fn call(
