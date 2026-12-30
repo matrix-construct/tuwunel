@@ -1,17 +1,19 @@
 use std::sync::Arc;
 
-use ruma::room_id;
+use futures::TryStreamExt;
+use ruma::{OwnedEventId, event_id, events::StateEventType, room_id};
 use tuwunel_core::{
 	Result,
 	config::Figment,
-	utils::{calculate_hash, result::NotFound},
+	utils::{IterStream, calculate_hash, result::NotFound},
 };
+use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
 use super::{
 	CompressedState, CompressedStateEvent, Delta, ShortStateInfo, compress_state_event,
 	state_diff,
 };
-use crate::test_utils::fixture;
+use crate::test_utils::{compress_state, fixture};
 
 /// A short state hash naming no stored snapshot.
 const UNSTORED: u64 = 9999;
@@ -85,6 +87,60 @@ async fn a_snapshot_over_an_unreadable_pointer_is_refused() -> Result {
 #[tokio::test]
 async fn a_snapshot_over_an_unreadable_previous_chain_is_refused() -> Result {
 	refuses_snapshot(&UNSTORED.to_be_bytes()).await
+}
+
+/// Compressing a state map interns the keys and events it names, each entry
+/// keeping its own pair.
+///
+/// One key and its event have short IDs beforehand; the other pairs do not.
+#[tokio::test]
+async fn a_state_map_compresses_with_its_keys_interned() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let custom = &StateEventType::from("org.example.new");
+	let state: StateMap<OwnedEventId> = [
+		(StateEventType::RoomCreate.with_state_key(""), event_id!("$create").to_owned()),
+		(custom.with_state_key("k"), event_id!("$first").to_owned()),
+		(custom.with_state_key("l"), event_id!("$second").to_owned()),
+	]
+	.into();
+
+	compress_state(services, custom, "l", event_id!("$second")).await;
+
+	let compress = async || {
+		services
+			.state_compressor
+			.compress_state_map(&state)
+			.await
+	};
+
+	let compressed = compress().await?;
+
+	assert_eq!(compressed.len(), 3, "an entry without short IDs was left out");
+
+	let expected: CompressedState = state
+		.iter()
+		.try_stream()
+		.and_then(async |((event_type, state_key), event_id)| {
+			let shortstatekey = services
+				.short
+				.get_shortstatekey(event_type, state_key)
+				.await?;
+
+			let shorteventid = services.short.get_shorteventid(event_id).await?;
+
+			Ok(compress_state_event(shortstatekey, shorteventid))
+		})
+		.try_collect()
+		.await?;
+
+	assert_eq!(*compressed, expected, "an entry does not pair its own key and event");
+	assert_eq!(compress().await?, compressed, "a second pass interned other IDs");
+
+	Ok(())
 }
 
 fn layer<const A: usize, const R: usize>(

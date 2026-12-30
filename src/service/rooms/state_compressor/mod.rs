@@ -14,18 +14,23 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use lru_cache::LruCache;
-use ruma::{EventId, RoomId};
+use ruma::{EventId, OwnedEventId, RoomId};
 use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
 	at, checked, err, expected, implement,
 	result::NotFound,
 	utils,
-	utils::{bytes, math::usize_from_f64, stream::IterStream},
+	utils::{
+		bytes,
+		math::usize_from_f64,
+		stream::{IterStream, TryBroadbandExt},
+	},
 };
 use tuwunel_database::{Map, Txn};
+use tuwunel_matrix::room::state::resolution::StateMap;
 
 use crate::rooms::short::{ShortEventId, ShortId, ShortStateHash, ShortStateKey};
 
@@ -274,6 +279,42 @@ async fn new_shortstatehash_info(
 	});
 
 	Ok(stack)
+}
+
+/// Compresses a state map, interning each state key and event ID that has no
+/// short ID yet.
+///
+/// The state keys are interned first, then the event IDs in one read.
+///
+/// # Errors
+///
+/// Returns an error when a state key's or an event's mapping cannot be read.
+#[implement(Service)]
+pub async fn compress_state_map(
+	&self,
+	state: &StateMap<OwnedEventId>,
+) -> Result<Arc<CompressedState>> {
+	let entries: Vec<(ShortStateKey, &EventId)> = state
+		.iter()
+		.try_stream()
+		.broad_and_then(async |((event_type, state_key), event_id)| {
+			self.services
+				.short
+				.get_or_create_shortstatekey(event_type, state_key)
+				.map_ok(|shortstatekey| (shortstatekey, event_id.as_ref()))
+				.await
+		})
+		.try_collect()
+		.await?;
+
+	let entries = entries
+		.iter()
+		.map(|(shortstatekey, event_id)| (shortstatekey, *event_id));
+
+	self.compress_state_events(entries)
+		.try_collect()
+		.map_ok(Arc::new)
+		.await
 }
 
 /// Compresses a stream of state-key and event-ID pairs.
