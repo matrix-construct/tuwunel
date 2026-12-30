@@ -51,11 +51,10 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 | 🟥&nbsp;● | 0/0 | [Server Side Search: Groups](https://spec.matrix.org/v1.20/client-server-api/#groups) | Not implemented. A request for groups by `room_id` or `sender` is ignored and the response has no `groups`. |
 | 🟨&nbsp;◐ | 60/70 | [Guest Access](https://spec.matrix.org/v1.20/client-server-api/#guest-access) | Guests can register and take part, but most endpoints closed to guests stay open, and `guest_access_token` cannot upgrade an account. |
 | 🟨&nbsp;● | 40/50 | [Guest Access: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-11) | Not every way of joining is checked. Guests already in a room stay when access is withdrawn. |
-| 🟥&nbsp;◐ | 0/0 | [Guest Access: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-10) | Optional: no captcha for guest registration and no stricter rate limits for guests. Guest accounts are off by default. |
+| 🟨&nbsp;◐ | 70/90 | [Guest Access: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-10) | Not every way of joining is checked, and guests stay when access is withdrawn. Most endpoints closed to guests stay open. |
 | 🟨&nbsp;◐ | 70/100 | [Room Previews: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-12) | Enforced for live events. History fetched from other servers is judged by the room's current visibility, so too much can show. |
 | 🟨&nbsp;◐ | 50/50 | [Client Config: Events](https://spec.matrix.org/v1.20/client-server-api/#events-15) | Account data arrives in `/sync`, globally and per room. The deprecated `/events` never returns it, nor `m.tag`. |
 | 🟨&nbsp;◐ | 40/50 | [Server Notices: Events](https://spec.matrix.org/v1.20/client-server-api/#events-21) | Notices go out as `m.room.message` with whatever `msgtype` the administrator gave. The usage limit notice is never sent. |
-| 🟥&nbsp;◐ | 0/0 | [Moderation policy lists: `m.ban` recommendation](https://spec.matrix.org/v1.20/client-server-api/#mban-recommendation) | Optional: the server reads no policy lists itself. A connected bot that follows them can make it refuse invites and joins. |
 
 ### Events
 
@@ -83,7 +82,7 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 |---|---:|---|---|
 | 🟨&nbsp;◐ | 70/70 | [Server discovery: Retrieving server keys](https://spec.matrix.org/v1.20/server-server-api/#retrieving-server-keys) | Fetches keys from their own server or through a third one. Other servers cannot ask this one for a third server's signing keys. |
 | 🟨&nbsp;● | 40/40 | [Server discovery: Querying Keys Through Another Server](https://spec.matrix.org/v1.20/server-server-api/#querying-keys-through-another-server) | Can ask a third server for keys, `matrix.org` by default. Other servers cannot ask this one for a third server's signing keys. |
-| 🟥&nbsp;● | 0/0 | [Authentication: Client TLS Certificates](https://spec.matrix.org/v1.20/server-server-api/#client-tls-certificates) | Optional: TLS client certificates are neither sent nor checked. |
+| ⬜&nbsp;● | 0/0 | [Authentication: Client TLS Certificates](https://spec.matrix.org/v1.20/server-server-api/#client-tls-certificates) | Optional: TLS client certificates are neither sent nor checked. |
 | 🟨&nbsp;◐ | 70/90 | [PDUs: Rejection](https://spec.matrix.org/v1.20/server-server-api/#rejection) | Rejected events are not shown or cited. Later events that refer to one can be wrongly refused, or wrongly allowed. |
 | 🟥&nbsp;● | 0/0 | [Third-party invites](https://spec.matrix.org/v1.20/server-server-api/#third-party-invites) | Not implemented. Invites by email or phone are refused with `M_THREEPID_DENIED`; `/createRoom` ignores them without an error. |
 | 🟥&nbsp;● | 0/0 | [Third-party invites: Cases where an association exists for a third-party identifier](https://spec.matrix.org/v1.20/server-server-api/#cases-where-an-association-exists-for-a-third-party-identifier) | Not implemented. No identity server is asked, and the invite is refused with `M_THREEPID_DENIED`. |
@@ -143,7 +142,7 @@ Every row that is not `yes`, collected from the other pages. The columns are exp
 | 🟥&nbsp;● | 0/0 | [Version 1: Event format](https://spec.matrix.org/v1.20/rooms/v1/#event-format) | Optional: room version 1 is not supported, so its event format is never sent or received in a room. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v1/#deprecated-event-content-schemas) | Optional: room version 1 is not supported, so its old power level formats never apply. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v1/#authorisation-rules) | Optional: room version 1 is not supported, so its authorisation rules are never applied. |
-| 🟥&nbsp;● | 0/0 | [Version 1: State resolution](https://spec.matrix.org/v1.20/rooms/v1/#state-resolution) | Optional: room version 1 is not supported, and its state resolution algorithm does not exist here. |
+| 🟦&nbsp;● | 0/0 | [Version 1: State resolution](https://spec.matrix.org/v1.20/rooms/v1/#state-resolution) | Refused: this algorithm can undo bans and strip admins of their power, as the specification warns. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v1/#canonical-json) | Optional: room version 1 is not supported, so its looser rules on JSON format never apply. |
 | 🟥&nbsp;● | 0/0 | [Version 2: Server implementation components](https://spec.matrix.org/v1.20/rooms/v2/#server-implementation-components) | Optional: room version 2 is not supported. Its rooms cannot be created or joined. |
 | 🟥&nbsp;● | 0/0 | [Version 2: State resolution](https://spec.matrix.org/v1.20/rooms/v2/#state-resolution) | Optional: room version 2 is not supported. Versions 3 to 11 use this algorithm, by default with two changes from version 12. |

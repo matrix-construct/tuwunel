@@ -2,10 +2,10 @@
 
 Tuwunel's implementation of this part of Matrix v1.20. The columns are explained on the [compliance page](../spec.md#columns).
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
+| Part | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | 🟦 `decl` | ❔ `?` | ⚙️ | 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Room versions | 87 | 18 | 19 | 9 | 0 | 133 | 30 | 32 |
-| **All** | 87 | 18 | 19 | 9 | 0 | 133 | 30 | 32 |
+| Room versions | 124 | 87 | 18 | 18 | 1 | 0 | 30 | 32 |
+| **All** | 124 | 87 | 18 | 18 | 1 | 0 | 30 | 32 |
 
 ## Sections
 
@@ -23,7 +23,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟥&nbsp;● | 0/0 | [Version 1: Event format](https://spec.matrix.org/v1.20/rooms/v1/#event-format) | Optional: room version 1 is not supported, so its event format is never sent or received in a room. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Deprecated event content schemas](https://spec.matrix.org/v1.20/rooms/v1/#deprecated-event-content-schemas) | Optional: room version 1 is not supported, so its old power level formats never apply. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Authorisation rules](https://spec.matrix.org/v1.20/rooms/v1/#authorisation-rules) | Optional: room version 1 is not supported, so its authorisation rules are never applied. |
-| 🟥&nbsp;● | 0/0 | [Version 1: State resolution](https://spec.matrix.org/v1.20/rooms/v1/#state-resolution) | Optional: room version 1 is not supported, and its state resolution algorithm does not exist here. |
+| 🟦&nbsp;● | 0/0 | [Version 1: State resolution](https://spec.matrix.org/v1.20/rooms/v1/#state-resolution) | Refused: this algorithm can undo bans and strip admins of their power, as the specification warns. |
 | 🟥&nbsp;● | 0/0 | [Version 1: Canonical JSON](https://spec.matrix.org/v1.20/rooms/v1/#canonical-json) | Optional: room version 1 is not supported, so its looser rules on JSON format never apply. |
 | 🟥&nbsp;● | 0/0 | [Version 2: Server implementation components](https://spec.matrix.org/v1.20/rooms/v2/#server-implementation-components) | Optional: room version 2 is not supported. Its rooms cannot be created or joined. |
 | 🟥&nbsp;● | 0/0 | [Version 2: State resolution](https://spec.matrix.org/v1.20/rooms/v2/#state-resolution) | Optional: room version 2 is not supported. Versions 3 to 11 use this algorithm, by default with two changes from version 12. |
@@ -138,7 +138,12 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 ## Out of scope
 
-These parts of the specification are written for someone else, such as clients, identity servers or push gateways.
+These parts of the specification are written for something else, such as clients, identity servers or push gateways.
+
+| Part | ✅ `implementable` | ⬛ `not implementable` | total |
+|---|---:|---:|---:|
+| Room versions | 124 | 9 | 133 |
+| **All** | 124 | 9 | 133 |
 
 | Part | Note |
 |---|---|

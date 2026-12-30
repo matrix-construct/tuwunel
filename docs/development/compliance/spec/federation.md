@@ -2,10 +2,10 @@
 
 Tuwunel's implementation of this part of Matrix v1.20. The columns are explained on the [compliance page](../spec.md#columns).
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
+| Part | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬜ `opt` | ❔ `?` | ⚙️ | 🤝 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Server-Server API | 72 | 6 | 10 | 0 | 0 | 88 | 14 | 3 |
-| **All** | 72 | 6 | 10 | 0 | 0 | 88 | 14 | 3 |
+| Server-Server API | 88 | 72 | 6 | 9 | 1 | 0 | 14 | 3 |
+| **All** | 88 | 72 | 6 | 9 | 1 | 0 | 14 | 3 |
 
 ## Endpoints
 
@@ -61,7 +61,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;● | 40/40 | [Server discovery: Querying Keys Through Another Server](https://spec.matrix.org/v1.20/server-server-api/#querying-keys-through-another-server) | Can ask a third server for keys, `matrix.org` by default. Other servers cannot ask this one for a third server's signing keys. |
 | ✅&nbsp;◐ | 90/90 | [Authentication: Request Authentication](https://spec.matrix.org/v1.20/server-server-api/#request-authentication) | Signed and checked. Refuses unquoted values containing a colon and more than one space after `X-Matrix`. |
 | ✅&nbsp;◐ | 100/100 | [Authentication: Response Authentication](https://spec.matrix.org/v1.20/server-server-api/#response-authentication) |  |
-| 🟥&nbsp;● | 0/0 | [Authentication: Client TLS Certificates](https://spec.matrix.org/v1.20/server-server-api/#client-tls-certificates) | Optional: TLS client certificates are neither sent nor checked. |
+| ⬜&nbsp;● | 0/0 | [Authentication: Client TLS Certificates](https://spec.matrix.org/v1.20/server-server-api/#client-tls-certificates) | Optional: TLS client certificates are neither sent nor checked. |
 | ✅&nbsp;◐ | 100/100 | [Transactions](https://spec.matrix.org/v1.20/server-server-api/#transactions) |  |
 | ✅&nbsp;◐ | 90/100 | [PDUs](https://spec.matrix.org/v1.20/server-server-api/#pdus) | Works. With more than 20 open branches, a new event cites 20 of them and this server never cites the rest. |
 | ✅&nbsp;◐ | 80/100 | [PDUs: Checks performed on receipt of a PDU](https://spec.matrix.org/v1.20/server-server-api/#checks-performed-on-receipt-of-a-pdu) | All seven checks run on new events. Older history that is fetched later is not checked against the room state before each event. |

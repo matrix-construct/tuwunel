@@ -2,12 +2,12 @@
 
 Tuwunel's implementation of this part of Matrix v1.20. The columns are explained on the [compliance page](../spec.md#columns).
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
-| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
-| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
-| **All** | 23 | 4 | 15 | 28 | 0 | 70 | 2 | 1 |
+| Part | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | ❔ `?` | ⚙️ | 🤝 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Application Service API | 24 | 20 | 3 | 1 | 0 | 2 | 1 |
+| Push Gateway API | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
+| Identity Service API | 15 | 0 | 1 | 14 | 0 | 0 | 0 |
+| **All** | 42 | 23 | 4 | 15 | 0 | 2 | 1 |
 
 ## Application Service API: endpoints
 
@@ -83,7 +83,14 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 ## Out of scope
 
-These parts of the specification are written for someone else, such as clients, identity servers or push gateways.
+These parts of the specification are written for something else, such as clients, identity servers or push gateways.
+
+| Part | ✅ `implementable` | ⬛ `not implementable` | total |
+|---|---:|---:|---:|
+| Application Service API | 24 | 3 | 27 |
+| Push Gateway API | 3 | 2 | 5 |
+| Identity Service API | 15 | 23 | 38 |
+| **All** | 42 | 28 | 70 |
 
 | Part | Note |
 |---|---|

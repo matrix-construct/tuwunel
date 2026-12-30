@@ -4,40 +4,53 @@ How much of [Matrix v1.20](https://spec.matrix.org/v1.20/) Tuwunel implements, o
 
 ## Columns
 
-- **Status**: ✅ `yes`, 🟨 `partial`, 🟥 `no`, ⬛ `n/a` (out of scope, written for someone else) or ❔ `?` (not established), then the confidence in that verdict: ● high, ◐ medium, ○ low.
-- **Impl**: two percentages, `correct/impl`, of what the text asks of a homeserver. `impl` is the share Tuwunel has code for and `correct` the share it does as written. A row is `yes` when both are 80 or more. The numbers describe their own row. Rows differ in weight, so no share of the whole specification follows from them.
-- **Note**: what is missing or differs. An empty note means nothing known is. A bridge is an application service.
+**Status** shows a box for the verdict, a dot for the confidence in it, and then any marks that apply.
+
+| Glyph | Meaning |
+|---|---|
+| ✅&nbsp;`yes` | Implemented: both percentages under **Impl** are 80 or more. The note names any gaps that remain. |
+| 🟨&nbsp;`partial` | Partly implemented: at least one of the two percentages is below 80. The note says what is missing. |
+| 🟥&nbsp;`no` | Not implemented. Optional and deprecated features that are missing count here too, and their notes say so. |
+| ⬜&nbsp;`optional` | Not implemented. The specification only says that a server "may" do it, not how. Leaving it out breaks nothing. |
+| 🟦&nbsp;`declined` | Refused on purpose: the specification is wrong here, or following it risks security or privacy. The note says why. |
+| ⬛&nbsp;`n/a` | Out of scope: this part of the specification is written for something else, such as clients. |
+| ❔&nbsp;`?` | Unknown: reading the source code did not settle the answer, so the row is left without a score. |
+| ⚙️ | A setting's default turns off or changes something the specification asks for. The note names the setting. |
+| 🤝 | Following the specification would break software in use (see the note). The score is based on what that software needs. |
+| ● | High confidence: the code was read and a test exercises it, or a thorough search showed it is absent. |
+| ◐ | Medium confidence: the code that decides the verdict was read, but no test confirms it. |
+| ○ | Low confidence: the verdict is inferred from related code, and no single place shows it. |
+
+- **Impl**: two percentages, shown as `correct/impl`, of what the specification asks of a homeserver. `impl` is the share Tuwunel has code for, and `correct` is the share it does as written.
+- **Note**: what is missing or works differently. An empty note means there is no known gap.
 
 These rules keep the scores comparable:
 
-- Optional and deprecated features that Tuwunel lacks count as `no`, and their notes say so.
-- The default of a setting never changes a score. ⚙️ marks a row where a default turns off, or changes, something the text asks for, and its note names the setting. The scores say what the server does once that is set to follow the specification.
-- 🤝 marks a row where doing what the text says would break software in use. The row is scored on what that software needs, and its note says what would break.
-- A feature that works only under an unstable name counts towards `impl` and not `correct`.
-- Rules that cover every endpoint, such as rate limiting, are scored once in their own section and not again on each endpoint.
+- A setting's default never changes a score. Scores reflect what the server does once the setting is made to follow the specification.
+- A feature that works only under an unstable name counts toward `impl` but not `correct`.
+- Rules that cover every endpoint, such as rate limiting, are scored once, in their own section, not again for each endpoint.
 
 ## Counts
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 336 | 30 | 16 | 100 | 0 | 482 | 54 | 1 |
-| Server-Server API | 72 | 6 | 10 | 0 | 0 | 88 | 14 | 3 |
-| Application Service API | 20 | 3 | 1 | 3 | 0 | 27 | 2 | 1 |
-| Push Gateway API | 3 | 0 | 0 | 2 | 0 | 5 | 0 | 0 |
-| Identity Service API | 0 | 1 | 14 | 23 | 0 | 38 | 0 | 0 |
-| Room versions | 87 | 18 | 19 | 9 | 0 | 133 | 30 | 32 |
-| Introduction | 13 | 1 | 0 | 7 | 0 | 21 | 2 | 0 |
-| Appendices | 22 | 1 | 1 | 8 | 0 | 32 | 0 | 0 |
-| Olm and Megolm | 0 | 0 | 0 | 41 | 0 | 41 | 0 | 0 |
-| **All** | 553 | 60 | 61 | 193 | 0 | 867 | 102 | 37 |
+| Part | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬜ `opt` | 🟦 `decl` | ❔ `?` | ⚙️ | 🤝 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Client-Server API | 381 | 336 | 31 | 14 | 0 | 0 | 0 | 54 | 1 |
+| Server-Server API | 88 | 72 | 6 | 9 | 1 | 0 | 0 | 14 | 3 |
+| Application Service API | 24 | 20 | 3 | 1 | 0 | 0 | 0 | 2 | 1 |
+| Push Gateway API | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Identity Service API | 15 | 0 | 1 | 14 | 0 | 0 | 0 | 0 | 0 |
+| Room versions | 124 | 87 | 18 | 18 | 0 | 1 | 0 | 30 | 32 |
+| Introduction | 14 | 13 | 1 | 0 | 0 | 0 | 0 | 2 | 0 |
+| Appendices | 24 | 22 | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
+| **All** | 673 | 553 | 61 | 57 | 1 | 1 | 0 | 102 | 37 |
 
 ## Pages
 
-- [Client-Server API](spec/client-server.md): 482 rows
+- [Client-Server API](spec/client-server.md): 381 rows, and 100 out of scope
 - [Server-Server API](spec/federation.md): 88 rows
-- [Application Service, Push and Identity APIs](spec/services.md): 70 rows
-- [Room Versions](spec/rooms.md): 133 rows
-- [Gaps](spec/gaps.md): the 121 rows that are not `yes`, from every part
+- [Application Service, Push and Identity APIs](spec/services.md): 42 rows, and 28 out of scope
+- [Room Versions](spec/rooms.md): 124 rows, and 9 out of scope
+- [Gaps](spec/gaps.md): the 120 rows that are not `yes`, from every part
 
 ## Common Sections
 
@@ -91,9 +104,22 @@ The parts of the specification that every API builds on.
 | ✅&nbsp;● | 100/100 | [Cryptographic Test Vectors: JSON Signing](https://spec.matrix.org/v1.20/appendices/#json-signing) |  |
 | ✅&nbsp;◐ | 100/100 | [Cryptographic Test Vectors: Event Signing](https://spec.matrix.org/v1.20/appendices/#event-signing) |  |
 
-### Out of scope
+## Out of scope
 
-These parts of the specification are written for someone else, such as clients, identity servers or push gateways.
+These parts of the specification are written for something else, such as clients, identity servers or push gateways. The table covers every part of the specification. The list below it covers the common sections, and each other page lists its own.
+
+| Part | ✅ `implementable` | ⬛ `not implementable` | total |
+|---|---:|---:|---:|
+| Client-Server API | 381 | 100 | 481 |
+| Server-Server API | 88 | 0 | 88 |
+| Application Service API | 24 | 3 | 27 |
+| Push Gateway API | 3 | 2 | 5 |
+| Identity Service API | 15 | 23 | 38 |
+| Room versions | 124 | 9 | 133 |
+| Introduction | 14 | 7 | 21 |
+| Appendices | 24 | 8 | 32 |
+| Olm and Megolm | 0 | 41 | 41 |
+| **All** | 673 | 193 | 866 |
 
 | Part | Note |
 |---|---|

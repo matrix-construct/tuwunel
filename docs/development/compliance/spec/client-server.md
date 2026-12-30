@@ -2,10 +2,10 @@
 
 Tuwunel's implementation of this part of Matrix v1.20. The columns are explained on the [compliance page](../spec.md#columns).
 
-| Part | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | ❔ `?` | total | with ⚙️ | with 🤝 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Client-Server API | 336 | 30 | 16 | 100 | 0 | 482 | 54 | 1 |
-| **All** | 336 | 30 | 16 | 100 | 0 | 482 | 54 | 1 |
+| Part | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | ❔ `?` | ⚙️ | 🤝 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Client-Server API | 381 | 336 | 31 | 14 | 0 | 54 | 1 |
+| **All** | 381 | 336 | 31 | 14 | 0 | 54 | 1 |
 
 ## Endpoints
 
@@ -303,7 +303,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐ | 60/70 | [Guest Access](https://spec.matrix.org/v1.20/client-server-api/#guest-access) | Guests can register and take part, but most endpoints closed to guests stay open, and `guest_access_token` cannot upgrade an account. |
 | ✅&nbsp;◐ | 90/90 | [Guest Access: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-15) | Every endpoint on the list works for guests. Guests can also use most of the rest of the API, such as creating rooms. |
 | 🟨&nbsp;● | 40/50 | [Guest Access: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-11) | Not every way of joining is checked. Guests already in a room stay when access is withdrawn. |
-| 🟥&nbsp;◐ | 0/0 | [Guest Access: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-10) | Optional: no captcha for guest registration and no stricter rate limits for guests. Guest accounts are off by default. |
+| 🟨&nbsp;◐ | 70/90 | [Guest Access: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-10) | Not every way of joining is checked, and guests stay when access is withdrawn. Most endpoints closed to guests stay open. |
 | ✅&nbsp;◐ | 100/100 | [Room Previews](https://spec.matrix.org/v1.20/client-server-api/#room-previews) | Works for `world_readable` rooms this server is in, through `/events`, `/initialSync` and `/messages`. |
 | 🟨&nbsp;◐ | 70/100 | [Room Previews: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-12) | Enforced for live events. History fetched from other servers is judged by the room's current visibility, so too much can show. |
 | ✅&nbsp;◐ | 100/100 | [Room Tagging](https://spec.matrix.org/v1.20/client-server-api/#room-tagging) |  |
@@ -332,7 +332,6 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | 🟨&nbsp;◐ | 40/50 | [Server Notices: Events](https://spec.matrix.org/v1.20/client-server-api/#events-21) | Notices go out as `m.room.message` with whatever `msgtype` the administrator gave. The usage limit notice is never sent. |
 | ✅&nbsp;◐ | 100/100 | [Server Notices: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-32) |  |
 | ✅&nbsp;◐&nbsp;⚙️ | 100/100 | [Server Notices: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-23) | ⚙️ `admin.room.tag` |
-| 🟥&nbsp;◐ | 0/0 | [Moderation policy lists: `m.ban` recommendation](https://spec.matrix.org/v1.20/client-server-api/#mban-recommendation) | Optional: the server reads no policy lists itself. A connected bot that follows them can make it refuse invites and joins. |
 | ✅&nbsp;● | 90/100 | [Policy Servers](https://spec.matrix.org/v1.20/client-server-api/#policy-servers) | Works. A room with only the older `org.matrix.msc4284.policy` event also counts as using a policy server. |
 | ✅&nbsp;◐ | 100/100 | [Policy Servers: Security considerations](https://spec.matrix.org/v1.20/client-server-api/#security-considerations-18) |  |
 | ✅&nbsp;◐ | 90/90 | [Spaces](https://spec.matrix.org/v1.20/client-server-api/#spaces) | Spaces behave like any other room and can be listed in the directory. Invites by email or phone number do not work. |
@@ -406,7 +405,12 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 
 ## Out of scope
 
-These parts of the specification are written for someone else, such as clients, identity servers or push gateways. The server passes the events among them on unchanged.
+These parts of the specification are written for something else, such as clients, identity servers or push gateways. The server passes the events among them on unchanged.
+
+| Part | ✅ `implementable` | ⬛ `not implementable` | total |
+|---|---:|---:|---:|
+| Client-Server API | 381 | 100 | 481 |
+| **All** | 381 | 100 | 481 |
 
 | Part | Note |
 |---|---|
