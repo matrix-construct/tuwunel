@@ -8,6 +8,7 @@
 mod boot;
 mod entry;
 mod knocked;
+mod repair;
 
 use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 
