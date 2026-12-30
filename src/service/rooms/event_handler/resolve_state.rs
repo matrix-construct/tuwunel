@@ -1,10 +1,6 @@
 use std::{
 	borrow::Borrow,
-	collections::HashMap,
-	sync::{
-		Arc,
-		atomic::{AtomicBool, Ordering},
-	},
+	sync::atomic::{AtomicBool, Ordering},
 };
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
@@ -12,7 +8,7 @@ use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId};
 use serde::Deserialize;
 use tuwunel_core::{
 	Err, Error, Result, err, error, implement, trace,
-	utils::stream::{IterStream, ReadyExt, TryWidebandExt, WidebandExt},
+	utils::stream::{IterStream, ReadyExt, TryWidebandExt},
 	warn,
 };
 use tuwunel_matrix::{
@@ -20,10 +16,7 @@ use tuwunel_matrix::{
 	room_version::rules,
 };
 
-use crate::rooms::{
-	state_compressor::{CompressedState, HashSetCompressStateEvent},
-	timeline,
-};
+use crate::rooms::{state_compressor::HashSetCompressStateEvent, timeline};
 
 #[cfg(test)]
 mod tests;
@@ -53,11 +46,17 @@ pub async fn resolve_and_force_state(
 	&self,
 	room_id: &RoomId,
 	room_version: &RoomVersionId,
-	incoming_state: HashMap<u64, OwnedEventId>,
+	incoming_state: StateMap<OwnedEventId>,
 ) -> Result {
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 	let resolved = self
 		.resolve_state(room_id, room_version, incoming_state)
+		.await?;
+
+	let resolved = self
+		.services
+		.state_compressor
+		.compress_state_map(&resolved)
 		.await?;
 
 	let HashSetCompressStateEvent { shortstatehash, added, .. } = self
@@ -72,6 +71,15 @@ pub async fn resolve_and_force_state(
 		.await
 }
 
+/// Resolves a room's current state with `incoming_state`.
+///
+/// The current state is read best effort: an entry whose key or event ID does
+/// not resolve is left out of its fork.
+///
+/// # Errors
+///
+/// A room without a current state, an auth chain that does not load, and a
+/// failed resolution are errors.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "state",
@@ -85,8 +93,8 @@ pub async fn resolve_state(
 	&self,
 	room_id: &RoomId,
 	room_version: &RoomVersionId,
-	incoming_state: HashMap<u64, OwnedEventId>,
-) -> Result<Arc<CompressedState>> {
+	incoming_state: StateMap<OwnedEventId>,
+) -> Result<StateMap<OwnedEventId>> {
 	trace!("Loading current room state ids");
 	let current_sstatehash = self
 		.services
@@ -95,30 +103,36 @@ pub async fn resolve_state(
 		.map_err(|e| err!(Database(error!("No state for {room_id:?}: {e:?}"))))
 		.await?;
 
-	let current_state_ids: HashMap<_, _> = self
+	let current_state: StateMap<_> = self
 		.services
 		.state_accessor
-		.state_full_ids(current_sstatehash)
+		.view_full_keyed_ids(current_sstatehash.into())
 		.collect()
 		.await;
 
 	trace!("Loading fork states");
-	let fork_states = [current_state_ids, incoming_state];
+	let fork_states = [current_state, incoming_state];
+
+	// Copied out, so the resolution takes the maps while the chains stay lazy.
+	let starting_events = fork_states
+		.each_ref()
+		.map(|state| state.values().cloned().collect::<Vec<_>>());
+
 	let chain_failed = AtomicBool::new(false);
 	let record_chain_failure = |e: &Error| {
 		chain_failed.store(true, Ordering::Relaxed);
 		warn!(%e, "Failed loading fork auth chain.");
 	};
 
-	let auth_chains = fork_states
+	let auth_chains = starting_events
 		.iter()
 		.try_stream()
-		.wide_and_then(|state| {
+		.wide_and_then(|events| {
 			// The chain walk dedups short ids, so these are distinct unless a damaged
 			// short-id mapping repeats one, which the auth difference counts once.
 			self.services
 				.auth_chain
-				.event_ids_iter(room_id, room_version, state.values().map(Borrow::borrow))
+				.event_ids_iter(room_id, room_version, events.iter().map(Borrow::borrow))
 				.try_collect()
 				.map_ok(AuthSet::from_distinct)
 		})
@@ -126,19 +140,7 @@ pub async fn resolve_state(
 		.ready_take_while(Result::is_ok)
 		.ready_filter_map(Result::ok);
 
-	let fork_states = fork_states
-		.iter()
-		.stream()
-		.wide_then(|fork_state| {
-			let shortstatekeys = fork_state.keys().copied().stream();
-			let event_ids = fork_state.values().cloned().stream();
-			self.services
-				.short
-				.multi_get_statekey_from_short(shortstatekeys)
-				.zip(event_ids)
-				.ready_filter_map(|(ty_sk, id)| Some((ty_sk.ok()?, id)))
-				.collect::<StateMap<OwnedEventId>>()
-		});
+	let fork_states = fork_states.into_iter().stream();
 
 	trace!("Resolving state");
 	let state = self
@@ -151,31 +153,7 @@ pub async fn resolve_state(
 	}
 
 	trace!("State resolution done.");
-	let state_events: Vec<_> = state
-		.iter()
-		.stream()
-		.wide_then(|((event_type, state_key), event_id)| {
-			self.services
-				.short
-				.get_or_create_shortstatekey(event_type, state_key)
-				.map_ok(move |shortstatekey| (shortstatekey, event_id))
-		})
-		.try_collect()
-		.await?;
-
-	trace!("Compressing state...");
-	let new_room_state: CompressedState = self
-		.services
-		.state_compressor
-		.compress_state_events(
-			state_events
-				.iter()
-				.map(|(ssk, eid)| (ssk, (*eid).borrow())),
-		)
-		.try_collect()
-		.await?;
-
-	Ok(Arc::new(new_room_state))
+	Ok(state)
 }
 
 #[implement(super::Service)]

@@ -3,9 +3,9 @@
 //! Each test holds a lock that the force-set or a competing writer needs, and
 //! checks that the room's state pointer stays put while that writer waits.
 
-use std::{collections::HashMap, pin::pin, time::Duration};
+use std::{pin::pin, time::Duration};
 
-use futures::{StreamExt, future::join};
+use futures::{TryFutureExt, future::join};
 use ruma::{
 	OwnedEventId, RoomId, RoomVersionId,
 	events::{RoomAccountDataEventType, StateEventType, room::topic::RoomTopicEventContent},
@@ -15,19 +15,19 @@ use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
 	Result,
 	config::Figment,
-	utils::{
-		IterStream,
-		future::{pending_after, within},
-	},
+	utils::future::{pending_after, within},
 };
-use tuwunel_matrix::pdu::PduBuilder;
+use tuwunel_matrix::{
+	EventTypeExt, TypeStateKey, pdu::PduBuilder, room::state::resolution::StateMap,
+};
 
 use crate::{
 	Services,
 	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
-		alice, alice_join, bob, direct, fixture, public_room_created, put_predecessor_data, room,
-		store_outlier, timeline_room, with_field,
+		StateEvent, alice, alice_join, bob, direct, fixture, public_room, public_room_created,
+		put_predecessor_data, room, state_event, store_outlier, timeline_room, unmap_event,
+		with_field,
 	},
 };
 
@@ -59,7 +59,7 @@ async fn the_force_set_waits_for_the_state_lock_before_it_resolves() -> Result {
 	timeline_room(services, room_id, room(services, room_id)?).await?;
 
 	let before = pointer(services, room_id).await?;
-	let remote = remote_state(services, before, []).await;
+	let remote = remote_state(services, before, []).await?;
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let forced = force_set(services, room_id, remote);
 	let mut forced = pin!(forced);
@@ -98,20 +98,16 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 	let services = &fixture.services;
 	let (room_id, old) = (room_id!("!successor:localhost"), room_id!("!old:localhost"));
 	let (joined, event) = public_successor(services, room_id, old).await?;
-	let member = StateEventType::RoomMember;
+	let member = &StateEventType::RoomMember;
 	let alice_key = alice().as_str();
 	let event = with_field(event, "event_id", json!(joined));
 
-	store_outlier(services, &member, alice_key, &joined, event).await?;
+	store_outlier(services, member, alice_key, &joined, event).await?;
 	put_predecessor_data(services, old, alice()).await?;
 
-	let member_key = services
-		.short
-		.get_or_create_shortstatekey(&member, alice_key)
-		.await?;
-
+	let alice_joins = (member.with_state_key(alice_key), joined.clone());
 	let before = pointer(services, room_id).await?;
-	let remote = remote_state(services, before, [(member_key, joined.clone())]).await;
+	let remote = remote_state(services, before, [alice_joins]).await?;
 	let resolved = remote.clone();
 	let alice_lock = services.account_data.lock(alice()).await;
 	let forced = force_set(services, room_id, remote);
@@ -147,15 +143,10 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 
 	let topic = topic?;
 	let below_topic = services.state.pdu_shortstatehash(&topic).await?;
-	let below: HashMap<_, _> = services
-		.state_accessor
-		.state_full_ids(below_topic)
-		.collect()
-		.await;
-
+	let below = remote_state(services, below_topic, []).await?;
 	let current_join = services
 		.state_accessor
-		.room_state_get_id(room_id, &member, alice_key)
+		.room_state_get_id(room_id, member, alice_key)
 		.await
 		.ok();
 
@@ -182,6 +173,109 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 	assert_eq!(tags["content"], json!({ "tags": { "u.work": {} } }), "her tags copied");
 	assert_eq!(listed["@bob:localhost"], json!([old, room_id]), "her m.direct entry copied");
 	assert_eq!(joined_count, 2, "Bob and Alice joined");
+
+	Ok(())
+}
+
+/// A fork whose auth chain does not load refuses the resolution.
+///
+/// Only the incoming fork holds the topic, whose chain reaches an ancestor with
+/// an unreadable short ID. The topic passes auth against the rest of the state,
+/// so resolving over the chains that did load would accept it.
+#[tokio::test]
+async fn a_failed_fork_auth_chain_refuses_the_resolution() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!chained:localhost");
+	let [create, join] = room(services, room_id)?;
+	let name = StateEvent {
+		kind: "m.room.name",
+		state_key: "",
+		content: &json!({ "name": "ancestor" }),
+		auth_events: &[&create.0, &join.0],
+	};
+
+	let (ancestor, name) = state_event(services, room_id, name)?;
+	let topic = StateEvent {
+		kind: "m.room.topic",
+		state_key: "",
+		content: &json!({ "topic": "incoming" }),
+		auth_events: &[&create.0, &join.0, &ancestor],
+	};
+
+	let (topic, event) = state_event(services, room_id, topic)?;
+
+	timeline_room(services, room_id, [create, join]).await?;
+
+	let topic_key = StateEventType::RoomTopic.with_state_key("");
+	let name = with_field(name, "event_id", json!(ancestor));
+	let event = with_field(event, "event_id", json!(topic));
+
+	store_outlier(services, &StateEventType::RoomName, "", &ancestor, name).await?;
+	store_outlier(services, &topic_key.0, "", &topic, event).await?;
+
+	let current = pointer(services, room_id).await?;
+	let incoming = remote_state(services, current, [(topic_key, topic)]).await?;
+
+	services.db["eventid_shorteventid"].insert(&ancestor, b"bad");
+
+	let resolved = services
+		.event_handler
+		.resolve_state(room_id, &RoomVersionId::V11, incoming)
+		.await;
+
+	let refused = resolved.as_ref().is_err_and(|error| {
+		error
+			.to_string()
+			.contains("Fork auth chain failed to load")
+	});
+
+	assert!(refused, "a fork without its chain was resolved: {resolved:?}");
+
+	Ok(())
+}
+
+/// A current entry whose event does not resolve is left out of its fork.
+///
+/// The incoming state still holds the lost topic, so the resolution takes it
+/// from there.
+#[tokio::test]
+async fn leaves_out_a_current_event_that_does_not_resolve() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!partial:localhost");
+
+	timeline_room(services, room_id, public_room(services, room_id)?).await?;
+
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let topic = set_topic(services, room_id, &state_lock).await?;
+
+	drop(state_lock);
+
+	let current = pointer(services, room_id).await?;
+	let incoming = remote_state(services, current, []).await?;
+	let held = incoming.get(&StateEventType::RoomTopic.with_state_key(""));
+
+	assert_eq!(held, Some(&topic), "the room's state lacks its topic");
+
+	unmap_event(services, &topic).await?;
+
+	let resolved = services
+		.event_handler
+		.resolve_state(room_id, &RoomVersionId::V11, incoming.clone())
+		.await;
+
+	let as_incoming = resolved
+		.as_ref()
+		.is_ok_and(|state| state == &incoming);
+
+	assert!(as_incoming, "the resolution is not the incoming state: {resolved:?}");
 
 	Ok(())
 }
@@ -215,7 +309,7 @@ async fn public_successor(
 async fn force_set(
 	services: &Services,
 	room_id: &RoomId,
-	remote: HashMap<u64, OwnedEventId>,
+	remote: StateMap<OwnedEventId>,
 ) -> Result {
 	services
 		.event_handler
@@ -229,22 +323,19 @@ async fn finished<F: Future>(future: F) -> Result<F::Output> {
 
 /// Builds a force-set's remote state from the room's state at `shortstatehash`.
 ///
-/// An entry in `added` replaces the snapshot's event under the same short state
-/// key.
+/// The keys in `added` are new to the snapshot.
 async fn remote_state<Added>(
 	services: &Services,
 	shortstatehash: ShortStateHash,
 	added: Added,
-) -> HashMap<u64, OwnedEventId>
+) -> Result<StateMap<OwnedEventId>>
 where
-	Added: IntoIterator<Item = (u64, OwnedEventId)>,
-	Added::IntoIter: Send,
+	Added: IntoIterator<Item = (TypeStateKey, OwnedEventId)>,
 {
 	services
 		.state_accessor
-		.state_full_ids(shortstatehash)
-		.chain(added.into_iter().stream())
-		.collect()
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(|held| held.into_iter().chain(added).collect())
 		.await
 }
 

@@ -7,17 +7,17 @@
 
 use std::collections::HashMap;
 
-use futures::{FutureExt, TryFutureExt, TryStreamExt, future::ready};
+use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{
 	Result, boxed, debug, implement, trace,
 	utils::{
-		BoolExt, IterStream, OptionExt,
+		BoolExt, IterStream, OptionExt, ReadyExt,
 		future::{ExtExt, TryExtExt},
 		result::NotFound,
 	},
 };
-use tuwunel_matrix::{Event, PduEvent};
+use tuwunel_matrix::{Event, PduEvent, room::state::resolution::StateMap};
 
 use super::Accepted;
 use crate::rooms::{
@@ -195,9 +195,17 @@ async fn resolve_and_prepare_state_after(
 	} else {
 		let incoming_state = self.incoming_state(pdu, state_before).await?;
 
+		let incoming_state = self.keyed_incoming(incoming_state).await;
+
 		trace!("Resolving new room state.");
-		self.resolve_state(room_id, room_version, incoming_state)
+		let resolved = self
+			.resolve_state(room_id, room_version, incoming_state)
 			.debug_boxed() // size firewall
+			.await?;
+
+		self.services
+			.state_compressor
+			.compress_state_map(&resolved)
 			.await?
 	};
 
@@ -285,6 +293,22 @@ fn with_entry(
 ) -> HashMap<u64, OwnedEventId> {
 	state.extend(entry);
 	state
+}
+
+/// Keys an incoming state by type and state key, leaving out a key that does
+/// not resolve.
+#[implement(super::super::Service)]
+async fn keyed_incoming(&self, state: HashMap<u64, OwnedEventId>) -> StateMap<OwnedEventId> {
+	let shortstatekeys = state.keys().copied().stream();
+	let event_ids = state.values().cloned().stream();
+
+	self.services
+		.short
+		.multi_get_statekey_from_short(shortstatekeys)
+		.zip(event_ids)
+		.ready_filter_map(|(key, event_id)| Some((key.ok()?, event_id)))
+		.collect()
+		.await
 }
 
 /// Prepares an accepted event's state for its write.

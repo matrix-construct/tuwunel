@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, OwnedServerName, RoomId,
@@ -14,8 +12,9 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{
-	Event, RoomVersionRules,
+	Event, EventTypeExt, RoomVersionRules, TypeStateKey,
 	pdu::{PduEvent, check_references, from_incoming_federation},
+	room::state::resolution::StateMap,
 	room_version::rules as room_version_rules,
 };
 use tuwunel_service::Services;
@@ -77,7 +76,7 @@ pub(super) async fn force_set_room_state_from_server(
 	};
 
 	info!("Going through room_state response PDUs");
-	let state: HashMap<u64, OwnedEventId> = remote_state_response
+	let state: StateMap<OwnedEventId> = remote_state_response
 		.pdus
 		.iter()
 		.stream()
@@ -152,7 +151,7 @@ async fn ingest_state_pdu(
 	event_id: &EventId,
 	value: CanonicalJsonObject,
 	rules: &RoomVersionRules,
-) -> Result<Option<(u64, OwnedEventId)>> {
+) -> Result<Option<(TypeStateKey, OwnedEventId)>> {
 	let (pdu, value) = PduEvent::from_measured_federation(room_id, event_id, value, rules)
 		.map_err(|error| invalid_pdu(Some(event_id), &error))?;
 
@@ -161,16 +160,11 @@ async fn ingest_state_pdu(
 		.add_outlier_unless_accepted(event_id, &value)
 		.await?;
 
-	let Some(state_key) = &pdu.state_key else {
-		return Ok(None);
-	};
+	let entry = pdu
+		.state_key
+		.map(|state_key| (pdu.kind.with_state_key(state_key), pdu.event_id));
 
-	let shortstatekey = services
-		.short
-		.get_or_create_shortstatekey(&pdu.kind.to_string().into(), state_key)
-		.await?;
-
-	Ok(Some((shortstatekey, pdu.event_id)))
+	Ok(entry)
 }
 
 #[cfg(test)]
