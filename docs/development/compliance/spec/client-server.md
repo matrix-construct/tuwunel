@@ -290,7 +290,7 @@ Tuwunel's implementation of this part of Matrix v1.20. The columns are explained
 | ✅&nbsp;◐ | 90/90 | [Push Notifications: Push Rules](https://spec.matrix.org/v1.20/client-server-api/#push-rules) | Works. `sender_notification_permission` knows only the `room` key, so a rule naming another key never matches. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications: Predefined Rules](https://spec.matrix.org/v1.20/client-server-api/#predefined-rules) |  |
 | ✅&nbsp;● | 100/100 | [Push Notifications: Push Rules: Events](https://spec.matrix.org/v1.20/client-server-api/#push-rules-events) |  |
-| 🟨&nbsp;◐ | 70/90 | [Push Notifications: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-12) | Counts and threads work, but a receipt on an older event also clears the unread counts of everything after it. |
+| 🟨&nbsp;◐ | 70/100 | [Push Notifications: Client behaviour](https://spec.matrix.org/v1.20/client-server-api/#client-behaviour-12) | `/sync` counts unread events by thread. A receipt also clears later events, and a room count a redaction brings to zero is not sent. |
 | ✅&nbsp;◐ | 100/100 | [Push Notifications: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-9) |  |
 | 🟥&nbsp;● | 0/0 | [Third-party invites](https://spec.matrix.org/v1.20/client-server-api/#third-party-invites) | Not implemented. Inviting by email or phone number is refused with `M_THREEPID_DENIED`. |
 | 🟨&nbsp;◐ | 20/20 | [Third-party invites: Server behaviour](https://spec.matrix.org/v1.20/client-server-api/#server-behaviour-10) | Only signatures on third-party invites are checked. Identity servers are never contacted, so no such invite can be made. |
