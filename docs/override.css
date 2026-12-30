@@ -13,3 +13,8 @@ body {
 .content table {
 	float: left;
 }
+
+/* One table directly after another */
+.content .table-wrapper + .table-wrapper {
+	margin-top: 2.5em;
+}
