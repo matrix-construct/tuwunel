@@ -8,7 +8,7 @@
 mod tests;
 
 use ruma::OwnedRoomId;
-use tuwunel_core::{Result, debug, implement, result::NotFound};
+use tuwunel_core::{Result, implement, result::NotFound, trace};
 
 use crate::rooms::{
 	manifold::{
@@ -78,7 +78,7 @@ pub async fn resolve(&self, shortstatehash: ShortStateHash) -> Result<Option<Ver
 		.transpose()?
 		.map(|meta| resolved(shortstatehash, meta));
 
-	debug!(shortstatehash, found = version.is_some(), "Resolved a state handle.");
+	trace!(shortstatehash, found = version.is_some(), "Resolved a state handle.");
 
 	Ok(version)
 }

@@ -24,7 +24,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, TypeStateKey};
 
-use super::{Base, Route, state::keyed};
+use super::{
+	Base, Route,
+	state::{KeyedEntry, keyed},
+};
 use crate::rooms::short::{ShortEventId, ShortStateHash, ShortStateKey};
 
 /// The state a read selects.
@@ -255,28 +258,28 @@ pub fn view_full(
 /// when it cannot be read, like any other entry.
 #[implement(super::Service)]
 pub fn view_full_pdus(&self, view: StateView) -> impl Stream<Item = impl Event> + Send + '_ {
-	let shortids = self.view_shortids(view.base, view.replaced());
+	let shorteventids = self.view_shorteventids(&view);
 	let event_id = view.cell.map(|cell| cell.event_id);
 
-	self.full_pdus(shortids.map_ok(at!(1)))
+	self.full_pdus(shorteventids)
 		.chain(self.cell_pdu(event_id))
 }
 
 /// Streams every PDU of a view while preserving errors.
 ///
 /// Strict, as [`Self::state_full_ids_strict`] is, except that the entry the
-/// cell replaces leaves before its lookups, so it cannot fail the read.
+/// cell replaces leaves before its lookups, which then cannot fail the read. A
+/// row that does not decode still does, even the replaced one.
 #[implement(super::Service)]
 pub fn view_full_pdus_strict(
 	&self,
 	view: StateView,
 ) -> impl Stream<Item = Result<impl Event>> + Send + '_ {
 	let base = self
-		.full_ids_complete(self.view_shortids(view.base, view.replaced()))
-		.map_ok(Vec::into_iter)
+		.ids_complete(self.view_shorteventids(&view))
 		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
-		.broad_and_then(async |(_, event_id)| self.services.timeline.get_pdu(&event_id).await);
+		.broad_and_then(async |event_id| self.services.timeline.get_pdu(&event_id).await);
 
 	let cell = view.cell.into_iter().stream().then(async |cell| {
 		self.services
@@ -291,35 +294,79 @@ pub fn view_full_pdus_strict(
 /// Streams the keys and resolvable event IDs of a view.
 ///
 /// Best effort, as [`Self::state_full_ids`] is. The keys are logical because
-/// the cell's key may have no short ID. The base's pairs resolve in batches.
+/// the cell's key may have no short ID.
 #[implement(super::Service)]
 pub fn view_full_keyed_ids(
 	&self,
 	view: StateView,
 ) -> impl Stream<Item = (TypeStateKey, OwnedEventId)> + Send + '_ {
-	let shortids = self.view_shortids(view.base, view.replaced());
+	let kept = self
+		.view_keyed(&view)
+		.ignore_err()
+		.ready_filter_map(|(key, shorteventid)| Some((key?, shorteventid)))
+		.boxed(); // symbol length
+
 	let cell = view.cell.map(|cell| (cell.key, cell.event_id));
-	let resolve = |pairs: Vec<(ShortStateKey, ShortEventId)>| {
-		let shortstatekeys: Vec<_> = pairs.iter().map(at!(0)).collect();
-		let keys = self
-			.services
-			.short
-			.multi_get_statekey_from_short(shortstatekeys.into_iter().stream());
 
-		let event_ids = self
-			.services
-			.short
-			.multi_get_eventid_from_short(pairs.into_iter().map(at!(1)).stream());
+	self.keyed_ids(kept)
+		.chain(cell.into_iter().stream())
+}
 
-		keys.zip(event_ids)
-			.ready_filter_map(|(key, event_id)| Some((key.ok()?, event_id.ok()?)))
+/// Streams the entries of a view's base beside their keys, without the one its
+/// cell replaces.
+///
+/// A legacy read drops the replaced short key before it looks up any reverse
+/// mapping, so a mapping that names another key cannot keep the entry.
+#[implement(super::Service)]
+fn view_keyed<'a>(
+	&'a self,
+	view: &StateView,
+) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
+	let shortstatekey = view.replaced();
+	let replaced = view.cell.as_ref().map(|cell| cell.key.clone());
+
+	self.routed(view.based(), move |route: &Route| match route {
+		| Route::Manifold(_) => self
+			.keyed_on(route)
+			.ready_try_filter(move |(key, _)| *key != replaced)
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => {
+			let batches = self
+				.state_full_shortids(*shortstatehash)
+				.ready_try_filter(move |(entry, _)| shortstatekey != Some(*entry))
+				.ignore_err()
+				.ready_chunks(automatic_amplification());
+
+			self.keyed_batches(batches).map(Ok).right_stream()
+		},
+	})
+}
+
+/// Resolves the event IDs of keyed entries in batches.
+///
+/// An entry whose event ID does not resolve is dropped.
+#[implement(super::Service)]
+fn keyed_ids<'a, Entries>(
+	&'a self,
+	entries: Entries,
+) -> impl Stream<Item = (TypeStateKey, OwnedEventId)> + Send + 'a
+where
+	Entries: Stream<Item = (TypeStateKey, ShortEventId)> + Send + 'a,
+{
+	let resolve = |batch: Vec<(TypeStateKey, ShortEventId)>| {
+		let shorteventids: Vec<_> = batch.iter().map(at!(1)).collect();
+
+		self.services
+			.short
+			.multi_get_eventid_from_short(shorteventids.into_iter().stream())
+			.zip(batch.into_iter().map(at!(0)).stream())
+			.ready_filter_map(|(event_id, key)| Some((key, event_id.ok()?)))
 	};
 
-	shortids
-		.ignore_err()
+	entries
 		.ready_chunks(automatic_amplification())
 		.flat_map(resolve)
-		.chain(cell.into_iter().stream())
 }
 
 /// Applies a view's cell to the PDUs of its complete base.
@@ -364,17 +411,34 @@ fn cell_pdu(&self, event_id: Option<OwnedEventId>) -> impl Stream<Item = Pdu> + 
 		})
 }
 
-/// Streams a view's base pairs, without the one its cell replaces.
+/// Streams the short event IDs of a view's base, without the one its cell
+/// replaces.
 ///
-/// The replaced pair leaves before any lookup that could fail on it.
+/// The replaced entry leaves before any lookup that could fail on it: by its
+/// short key in a legacy snapshot, and by its logical key in a manifold version.
 #[implement(super::Service)]
-fn view_shortids(
-	&self,
-	base: ShortStateHash,
-	replaced: Option<ShortStateKey>,
-) -> impl Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send + '_ {
-	self.state_full_shortids(base)
-		.ready_try_filter(move |(shortstatekey, _)| replaced != Some(*shortstatekey))
+fn view_shorteventids<'a>(
+	&'a self,
+	view: &StateView,
+) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
+	let shortstatekey = view.replaced();
+	let key = view.cell.as_ref().map(|cell| cell.key.clone());
+
+	self.routed(view.based(), move |route: &Route| match route {
+		| Route::Manifold(version) => self
+			.services
+			.manifold
+			.version_full(version)
+			.ready_try_filter(move |(entry, _)| key.as_ref() != Some(entry))
+			.map_ok(at!(1))
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => self
+			.state_full_shortids(*shortstatehash)
+			.ready_try_filter(move |(entry, _)| shortstatekey != Some(*entry))
+			.map_ok(at!(1))
+			.right_stream(),
+	})
 }
 
 #[implement(StateView)]

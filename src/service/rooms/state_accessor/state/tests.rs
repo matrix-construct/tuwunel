@@ -21,7 +21,7 @@ use tuwunel_core::{
 	utils::{IterStream, result::NotFound, stream::Tools},
 };
 use tuwunel_database::serialize_key;
-use tuwunel_matrix::{Event, EventTypeExt, StateKey, TypeStateKey};
+use tuwunel_matrix::{EventTypeExt, StateKey, TypeStateKey};
 
 use super::{KeyedEntry, batches};
 use crate::{
@@ -35,7 +35,9 @@ use crate::{
 		state_accessor::{Base, Route, Service},
 		state_compressor::{CompressedState, compress_state_event},
 	},
-	test_utils::{compress_state, failed_read, fixture, mixed_fixture, save_room_state},
+	test_utils::{
+		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_room_state,
+	},
 };
 
 type Cell<'a> = (&'a StateEventType, &'a str, &'a EventId);
@@ -809,8 +811,6 @@ where
 		full,
 	})
 }
-
-fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
 
 fn keys(entries: Vec<Option<KeyedEntry>>) -> Vec<Option<TypeStateKey>> {
 	entries

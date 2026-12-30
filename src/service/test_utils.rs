@@ -72,7 +72,7 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{
-	PduCount, PduId, RawPduId, event::gen_event_id, pdu::PduBuilder,
+	Event, PduCount, PduId, RawPduId, event::gen_event_id, pdu::PduBuilder,
 	room_version::rules as room_version_rules,
 };
 
@@ -369,6 +369,8 @@ pub(crate) fn refuses<T>(result: &Result<T, String>, part: &str) -> bool {
 		.as_ref()
 		.is_err_and(|error| error.contains(part))
 }
+
+pub(crate) fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
 
 pub(crate) fn pdu_id(count: u64) -> RawPduId {
 	PduId {

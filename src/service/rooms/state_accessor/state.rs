@@ -22,6 +22,7 @@ use std::{
 		Deref,
 	},
 	sync::Arc,
+	vec::IntoIter,
 };
 
 use futures::{
@@ -63,11 +64,13 @@ use crate::rooms::{
 
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
+type EventIds = IntoIter<OwnedEventId>;
+
 /// How many of each event's occurrences a read leaves out.
 type Omitted = HashMap<ShortEventId, usize>;
 
 /// A snapshot entry beside its key, `None` where the key does not resolve.
-type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
+pub(super) type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
 
 /// Snapshot entries whose state keys one read resolves.
 type Batch = Vec<(ShortStateKey, ShortEventId)>;
@@ -733,7 +736,7 @@ pub async fn state_full_ids_complete(
 /// The first failure is returned instead of a partial map. Pairs keep their
 /// input order.
 #[implement(super::Service)]
-pub(super) async fn full_ids_complete<Pairs>(
+async fn full_ids_complete<Pairs>(
 	&self,
 	pairs: Pairs,
 ) -> Result<Vec<(ShortStateKey, OwnedEventId)>>
@@ -754,6 +757,29 @@ where
 				.await
 		})
 		.await
+}
+
+/// Resolves every short event ID of a snapshot to its event ID.
+///
+/// The whole input is read before the first lookup, so a failed entry or lookup
+/// is returned instead of a partial list. Event IDs keep their input order.
+#[implement(super::Service)]
+pub(super) fn ids_complete<'a, Ids>(
+	&'a self,
+	ids: Ids,
+) -> impl Future<Output = Result<EventIds>> + Send + 'a
+where
+	Ids: Stream<Item = Result<ShortEventId>> + Send + 'a,
+{
+	// One chain holds the stream once, where an async body would hold it twice.
+	ids.try_collect()
+		.and_then(|shorteventids: Vec<_>| {
+			self.services
+				.short
+				.multi_get_eventid_from_short(shorteventids.into_iter().stream())
+				.try_collect()
+		})
+		.map_ok(Vec::into_iter)
 }
 
 /// Streams the resolvable event IDs of a snapshot, in its order.
@@ -972,7 +998,7 @@ pub fn state_added_keyed(
 /// Resolves each batch's state keys in one read, keeping a key that does not
 /// resolve as `None`.
 #[implement(super::Service)]
-fn keyed_batches<'a, Batches>(
+pub(super) fn keyed_batches<'a, Batches>(
 	&'a self,
 	batches: Batches,
 ) -> impl Stream<Item = KeyedEntry> + Send + 'a
