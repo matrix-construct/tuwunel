@@ -18,13 +18,13 @@ use tuwunel_database::{KeyBuf, SEP};
 use super::{Check, Report, ScanExt, per_room, tally, undecodable};
 use crate::{
 	Services,
-	rooms::{state_compressor::CompressedState, timeline::Mapped},
+	rooms::{state_accessor::CheckedState, timeline::Mapped},
 };
 
 type Member = (OwnedRoomId, OwnedUserId);
 
-// A room's current state, rebuilt once for its members; none when it has none.
-type State = Option<Mapped<Arc<CompressedState>>>;
+// A room's current state, resolved once for its members; none when it has none.
+type State = Option<Mapped<Arc<CheckedState>>>;
 
 pub(super) static CHECK: Check = Check {
 	name: "joined-members",
@@ -88,7 +88,7 @@ pub enum Finding {
 /// Streams each joined member the current state does not show joined.
 ///
 /// Every row of `roomuserid_joined` is read and its member looked up in the
-/// room's current state, as the membership repair walks them, the state rebuilt
+/// room's current state, as the membership repair walks them, the state resolved
 /// once for each run of rows in one room. A key whose first separator is missing
 /// or doubled is skipped, as the joined keys check reports it.
 #[tracing::instrument(level = "trace", skip_all)]

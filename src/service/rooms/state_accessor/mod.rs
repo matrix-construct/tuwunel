@@ -50,12 +50,12 @@ use tuwunel_matrix::{
 	room_version::rules as room_version_rules,
 };
 
-pub(crate) use self::user_can::RedactionBy;
+pub(crate) use self::{checked::CheckedState, user_can::RedactionBy};
 pub use self::{
 	route::{Base, Resolved, Route},
 	view::StateView,
 };
-use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped};
+use crate::rooms::{short::ShortStateHash, timeline::Mapped};
 
 /// Resolves room state and answers state-based authorization questions.
 ///
@@ -345,18 +345,18 @@ fn effective_power_levels(
 }
 
 /// Returns a user's membership content in a room's current state, as
-/// [`Service::get_member`] does, given that state rebuilt by
-/// `room_state_checked`.
+/// [`Service::get_member`] does, given that state as `room_state_checked`
+/// read it.
 ///
 /// Every outcome is the one that function gives, except that damage from the
 /// member's short ids to the event's timeline mapping is `Mapped::Damaged` where
 /// that function panics, fails or reads a prefix, and a failed read keeps its own
-/// error. Integrity checks read members through here, rebuilding a room's state
+/// error. Integrity checks read members through here, resolving a room's state
 /// once for all of its members.
 #[implement(Service)]
 pub(crate) async fn get_member_checked(
 	&self,
-	state: &CompressedState,
+	state: &CheckedState,
 	user_id: &UserId,
 ) -> Result<Mapped<RoomMemberEventContent>> {
 	let event_id = self

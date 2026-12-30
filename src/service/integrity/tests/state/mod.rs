@@ -4,20 +4,36 @@
 //! the room's state pointer with the typed decoder, and keep a cache of rebuilt
 //! states, so each check reaching an event through a room's state rebuilds it
 //! from storage and reports such a row. The room version route then reads the
-//! create event's accepted copy before its outlier, as the live reader does.
+//! create event's accepted copy before its outlier, as the live reader does. A
+//! room whose state is a manifold version is read from the manifold instead, and
+//! a damaged row there is a finding like any other.
 
-use ruma::{RoomId, RoomVersionId, event_id, room_id, user_id};
+use futures::{TryFutureExt, future::try_join};
+use ruma::{
+	RoomId, RoomVersionId, event_id,
+	events::{
+		StateEventType,
+		room::member::{MembershipState, RoomMemberEventContent},
+	},
+	room_id, user_id,
+};
 use serde_json::json;
-use tuwunel_core::{Result, config::Figment};
-use tuwunel_database::Json;
+use tuwunel_core::{Err, Result, config::Figment};
+use tuwunel_database::{Json, serialize_key};
 use tuwunel_matrix::PduCount;
 
-use super::{overlong, seed_room_state, store, walk};
+use super::{Summary, overlong, seed_room_state, store, walk};
 use crate::{
 	Service, Services,
 	migrations::fresh,
-	rooms::timeline::Mapped,
-	test_utils::{fixture, pdu_json, with_field, with_state_key},
+	rooms::{
+		manifold::key::{MainKey, Position},
+		timeline::Mapped,
+	},
+	test_utils::{
+		damage, fixture, mixed_fixture, mixed_route, pdu_json, set_room_state, with_field,
+		with_state_key,
+	},
 };
 
 #[tokio::test]
@@ -102,13 +118,147 @@ async fn room_version_reads_the_accepted_create_copy_first() -> Result {
 	Ok(())
 }
 
+#[tokio::test]
+async fn checked_reads_route_by_meta_row() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let room_id = &mixed.room_id;
+	let members = [
+		(user_id!("@alice:localhost"), Some(MembershipState::Join)),
+		(user_id!("@bob:localhost"), Some(MembershipState::Leave)),
+		(user_id!("@carol:localhost"), None),
+		(user_id!("@dave:localhost"), None),
+	];
+
+	for base in [mixed.legacy[1], mixed.manifold[1]] {
+		set_room_state(services, room_id, base).await;
+
+		let create = accessor
+			.room_state_get_id_checked(room_id, &StateEventType::RoomCreate, "")
+			.await?;
+
+		assert!(
+			matches!(&create, Mapped::Event(event_id) if event_id == event_id!("$create")),
+			"the create event at {base}"
+		);
+
+		let Mapped::Event(state) = accessor.room_state_checked(room_id).await? else {
+			return Err!("The state at {base} reads as damaged.");
+		};
+
+		for (user_id, membership) in &members {
+			let member = accessor.get_member_checked(&state, user_id).await;
+
+			assert!(
+				reads_as(&member, membership.as_ref()),
+				"{user_id} at {base} does not read as {membership:?}"
+			);
+		}
+	}
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn checks_report_damaged_manifold_rows_and_go_on() -> Result {
+	let config = Figment::new()
+		.merge(("admin.room.create", false))
+		.merge(("cache.state_capacity", 0));
+
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let mixed = mixed_route(services).await?;
+	let (room, [anchor, _, side]) = (&mixed.room_id, mixed.manifold);
+	let alice = user_id!("@alice:localhost");
+	let members = [alice, user_id!("@bob:localhost"), user_id!("@carol:localhost")];
+
+	fresh(services).await?;
+	set_room_state(services, room, side).await;
+	seed_redaction(services, room).await?;
+
+	members
+		.into_iter()
+		.zip(1..)
+		.for_each(|(user_id, count)| {
+			services
+				.state_cache
+				.mark_as_joined(user_id, room, PduCount::Normal(count));
+		});
+
+	// The side version reads both cells at its anchor.
+	let create: MainKey<'_> = (room, "m.room.create", "", Position(anchor));
+	let member: MainKey<'_> = (room, "m.room.member", alice.as_str(), Position(anchor));
+	let bob_joined = services
+		.short
+		.get_shorteventid(event_id!("$bob"))
+		.await?;
+
+	for cell in [create, member] {
+		services.db["roomcellposition_shorteventid"].insert(&serialize_key(cell)?, [1_u8, 2, 3]);
+	}
+
+	services.db["shorteventid_eventid"].del(bob_joined);
+
+	let over_cells = malformed(services).await;
+
+	services.db["shortstatehash_statemeta"].insert(&side.to_be_bytes(), []);
+
+	let over_meta = malformed(services).await;
+	let damage = damage(services, "shortstatehash_statemeta").await?;
+	let over_fault = walk(services, "joined-members").await;
+
+	damage.repair()?;
+
+	assert_eq!(over_cells, Ok([2, 1]), "Alice's cell, Bob's event ID and the create cell");
+	assert_eq!(over_meta, Ok([3, 1]), "a damaged meta row, for each row that needs it");
+	assert!(over_fault.is_err_and(|error| error.is_io()), "a failed read ends the check");
+
+	Ok(())
+}
+
+fn reads_as(
+	member: &Result<Mapped<RoomMemberEventContent>>,
+	membership: Option<&MembershipState>,
+) -> bool {
+	match member {
+		| Ok(Mapped::Event(member)) => membership == Some(&member.membership),
+		| Ok(Mapped::Damaged) => false,
+		| Err(error) => membership.is_none() && error.is_missing(),
+	}
+}
+
+// Counts the malformed mappings `joined-members` and `unrecorded-redactions` find.
+async fn malformed(services: &Services) -> Result<[u64; 2], String> {
+	let summaries =
+		try_join(walk(services, "joined-members"), walk(services, "unrecorded-redactions"));
+
+	let count = |summary: Summary| {
+		summary
+			.counts
+			.get("malformed-mapping")
+			.copied()
+			.unwrap_or_default()
+	};
+
+	summaries
+		.map_ok(|(joined, redactions)| [joined, redactions].map(count))
+		.map_err(|error| error.to_string())
+		.await
+}
+
 /// Seeds a room that both checks reach through its current state.
 ///
 /// The state holds a create event and a joined member, and the room holds one
-/// redaction, on a database an origin recording redactions by reference opened.
+/// redaction.
 async fn seed(services: &Services, room: &RoomId) -> Result {
 	let alice = user_id!("@alice:localhost");
-	let redaction = event_id!("$redaction:localhost");
 	let create = json!({ "creator": alice, "room_version": "10" });
 	let state = [
 		(1, event_id!("$create:localhost"), "m.room.create", "", create),
@@ -121,18 +271,27 @@ async fn seed(services: &Services, room: &RoomId) -> Result {
 		),
 	];
 
-	let redacts = pdu_json(redaction, room, alice, "m.room.redaction", &json!({}));
-	let redacts = with_field(redacts, "redacts", json!("$target:localhost"));
-
 	fresh(services).await?;
-	services.db["global"].insert("unembed_unsigned_info", []);
 	seed_room_state(services, room, alice, &state).await?;
 	services
 		.state_cache
 		.mark_as_joined(alice, room, PduCount::Normal(3));
 
+	seed_redaction(services, room).await
+}
+
+/// Seeds one redaction in the room.
+///
+/// The database is marked as one an origin recording redactions by reference
+/// opened, which the check asks for.
+async fn seed_redaction(services: &Services, room: &RoomId) -> Result {
+	let alice = user_id!("@alice:localhost");
+	let redaction = event_id!("$redaction:localhost");
+	let redacts = pdu_json(redaction, room, alice, "m.room.redaction", &json!({}));
+	let redacts = with_field(redacts, "redacts", json!("$target:localhost"));
 	let shortroomid = services.short.get_shortroomid(room).await?;
 
+	services.db["global"].insert("unembed_unsigned_info", []);
 	store(services, shortroomid, 4, redaction, &redacts);
 
 	Ok(())
