@@ -201,6 +201,16 @@ pub(super) enum WalkMode {
 	Shadow,
 }
 
+struct Inputs<'a> {
+	room_id: &'a RoomId,
+	room_version: &'a RoomVersionId,
+	create_event_id: &'a EventId,
+	mode: WalkMode,
+	max_nodes: usize,
+	top_prevs: PrevEvents,
+	attempt: Option<WalkAttempt>,
+}
+
 /// State threaded through one walk's discovery and build phases.
 struct Walk<'a> {
 	room_id: &'a RoomId,
@@ -346,20 +356,19 @@ async fn walk_task(
 		.federation
 		.resolve_state_locally_max;
 
-	let mut walk = Walk::new(
-		&room_id,
-		&room_version,
-		&create_event_id,
+	let walk = Walk::new(Inputs {
+		room_id: &room_id,
+		room_version: &room_version,
+		create_event_id: &create_event_id,
 		mode,
 		max_nodes,
 		top_prevs,
-		Some(attempt),
-	)?;
-
-	let state = self.walk_state(&mut walk).await;
-	let state = state.inspect_err(|_| {
-		walk.settle(WalkOutcome::Failure);
+		attempt: Some(attempt),
 	})?;
+
+	// A failed walk settles as one when it drops here.
+	let (walk, state) = self.walked(walk).await;
+	let state = state?;
 
 	debug!(
 		visited = walk.nodes.len(),
@@ -424,20 +433,20 @@ pub async fn local_state_report(&self, event_id: &EventId) -> Result<LocalBuildR
 
 	let top_prevs = pdu.prev_events().map(ToOwned::to_owned).collect();
 
-	let mut walk = Walk::new(
-		pdu.room_id(),
-		&room_version,
-		create_event.event_id(),
-		WalkMode::Shadow,
+	let walk = Walk::new(Inputs {
+		room_id: pdu.room_id(),
+		room_version: &room_version,
+		create_event_id: create_event.event_id(),
+		mode: WalkMode::Shadow,
 		max_nodes,
 		top_prevs,
-		None,
-	)?;
+		attempt: None,
+	})?;
 
-	let state = self.walk_state(&mut walk).await?;
+	let (walk, state) = self.walked(walk).await;
 
 	Ok(LocalBuildReport {
-		state_len: state.map(|state| state.len()),
+		state_len: state?.map(|state| state.len()),
 		visited: walk.nodes.len(),
 		forks: walk.forks,
 		gate_drops: walk.gate_drops,
@@ -446,6 +455,14 @@ pub async fn local_state_report(&self, event_id: &EventId) -> Result<LocalBuildR
 			.fallback
 			.map(|fallback| fallback.name().to_owned()),
 	})
+}
+
+/// Runs a walk to its end, and returns it beside the state it built.
+#[implement(super::Service)]
+async fn walked<'a>(&self, mut walk: Walk<'a>) -> (Walk<'a>, Result<Option<StateIds>>) {
+	let state = self.walk_state(&mut walk).await;
+
+	(walk, state)
 }
 
 /// Drive discovery then the post-order build; any abnormality sets
@@ -935,13 +952,15 @@ async fn fork_resolve(
 
 impl<'a> Walk<'a> {
 	fn new(
-		room_id: &'a RoomId,
-		room_version: &'a RoomVersionId,
-		create_event_id: &'a EventId,
-		mode: WalkMode,
-		max_nodes: usize,
-		top_prevs: PrevEvents,
-		attempt: Option<WalkAttempt>,
+		Inputs {
+			room_id,
+			room_version,
+			create_event_id,
+			mode,
+			max_nodes,
+			top_prevs,
+			attempt,
+		}: Inputs<'a>,
 	) -> Result<Self> {
 		Ok(Self {
 			room_id,
@@ -966,7 +985,9 @@ impl<'a> Walk<'a> {
 		})
 	}
 
-	fn settle(&mut self, outcome: WalkOutcome) {
+	fn settle(mut self, outcome: WalkOutcome) { self.settle_attempt(outcome); }
+
+	fn settle_attempt(&mut self, outcome: WalkOutcome) {
 		if let Some(attempt) = self.attempt.take() {
 			attempt.settle(outcome, self.gate_drops);
 		}
@@ -1057,7 +1078,7 @@ impl<'a> Walk<'a> {
 }
 
 impl Drop for Walk<'_> {
-	fn drop(&mut self) { self.settle(WalkOutcome::Failure); }
+	fn drop(&mut self) { self.settle_attempt(WalkOutcome::Failure); }
 }
 
 impl Fallback {
