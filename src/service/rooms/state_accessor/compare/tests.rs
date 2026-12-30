@@ -5,13 +5,17 @@
 //! stored.
 
 use futures::{StreamExt, TryFutureExt};
-use ruma::{event_id, events::StateEventType};
+use ruma::{EventId, OwnedEventId, event_id, events::StateEventType};
 use tuwunel_core::{Result, utils::stream::Tools};
+use tuwunel_matrix::{EventTypeExt, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
-	rooms::state_accessor::Base,
-	test_utils::{compress_state, mixed_fixture, unmap_key},
+	Services,
+	rooms::{short::ShortStateHash, state_accessor::Base},
+	test_utils::{mixed_fixture, unmap_key},
 };
+
+type State = StateMap<OwnedEventId>;
 
 #[tokio::test]
 async fn deltas_route_by_meta_row() -> Result {
@@ -81,6 +85,11 @@ async fn deltas_route_by_meta_row() -> Result {
 	Ok(())
 }
 
+/// A state equals the map of its own entries and no other, on either store.
+///
+/// The maps that differ from the second state change one entry, add one or lack
+/// one. A legacy snapshot's keys are read back through the dictionary, so a key
+/// that does not resolve is an error there; a version holds its keys itself.
 #[tokio::test]
 async fn state_equals_routes_by_meta_row() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
@@ -90,15 +99,9 @@ async fn state_equals_routes_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let pairs = || mixed.legacy.into_iter().zip(mixed.manifold);
-	let compressed = |shortstatehash| {
-		services
-			.state_compressor
-			.load_shortstatehash_info(shortstatehash)
-			.map_ok(|layers| layers.last().expect("a layer").full_state.clone())
-	};
 
 	for (of, (snapshot, _)) in pairs().enumerate() {
-		let state = compressed(snapshot).await?;
+		let state = state_map(services, snapshot).await?;
 
 		for (at, (legacy, manifold)) in pairs().enumerate() {
 			let equal = accessor.state_equals(legacy, &state).await?;
@@ -109,54 +112,91 @@ async fn state_equals_routes_by_meta_row() -> Result {
 		}
 	}
 
-	let second = compressed(mixed.legacy[1]).await?;
-	let third = compressed(mixed.legacy[2]).await?;
-
-	// This cell sorts last, so the shorter side is a proper prefix of the longer.
-	let custom = &StateEventType::from("org.example.cell");
-	let last = compress_state(services, custom, "a", event_id!("$short")).await;
-	let one_less = second
-		.iter()
-		.copied()
-		.filter(|entry| *entry != last)
-		.collect();
-
-	let one_more = third.iter().copied().chain([last]).collect();
-	let shorter = accessor
-		.state_equals(mixed.manifold[1], &one_less)
-		.await?;
-
-	let longer = accessor
-		.state_equals(mixed.manifold[2], &one_more)
-		.await?;
-
-	assert!(!shorter, "the entries lack the version's last cell");
-	assert!(!longer, "the version lacks the entries' last cell");
-
 	let member = &StateEventType::RoomMember;
-	let carol = compress_state(services, member, "@carol:localhost", event_id!("$carol")).await;
-	let one_more = second.iter().copied().chain([carol]).collect();
+	let second = state_map(services, mixed.legacy[1]).await?;
+	let with =
+		|user_id, event_id| with_entry(second.clone(), member.with_state_key(user_id), event_id);
 
-	unmap_key(services, member, "@carol:localhost").await?;
+	let others = [
+		("a changed entry", with("@alice:localhost", event_id!("$another"))),
+		("a further entry", with("@carol:localhost", event_id!("$carol"))),
+		("a missing entry", second.clone().into_iter().skip(1).collect()),
+	];
 
-	let padded = accessor
-		.state_equals(mixed.manifold[1], &one_more)
-		.await?;
+	for (difference, state) in &others {
+		for handle in [mixed.legacy[1], mixed.manifold[1]] {
+			let equal = accessor.state_equals(handle, state).await?;
 
-	assert!(!padded, "a further entry is one too many, though its key does not resolve");
+			assert!(!equal, "{difference} is no difference beside {handle}");
+		}
+	}
 
 	unmap_key(services, member, "@alice:localhost").await?;
 
-	let by_short_key = accessor
+	let by_snapshot = accessor
 		.state_equals(mixed.legacy[1], &second)
-		.await?;
+		.await;
 
-	let by_logical_key = accessor
+	let by_version = accessor
 		.state_equals(mixed.manifold[1], &second)
 		.await?;
 
-	assert!(by_short_key, "a snapshot resolves none of the keys it compares");
-	assert!(!by_logical_key, "an entry whose key does not resolve is not the version's");
+	assert!(by_snapshot.is_err(), "a snapshot's key that does not resolve is no answer");
+	assert!(by_version, "a version resolves none of the keys it compares");
 
 	Ok(())
+}
+
+/// A snapshot that names one key twice equals no map, not even the one its
+/// entries make.
+///
+/// Bob's short key is made to read back as Alice's key, so the map keeps one of
+/// the two entries.
+#[tokio::test]
+async fn a_state_naming_a_key_twice_equals_no_map() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let short_of = async |user_id| {
+		services
+			.short
+			.get_shortstatekey(&StateEventType::RoomMember, user_id)
+			.map_ok(u64::to_be_bytes)
+			.await
+	};
+
+	let (alice, bob) = (short_of("@alice:localhost").await?, short_of("@bob:localhost").await?);
+	let names = &services.db["shortstatekey_statekey"];
+	let name = names.get_blocking(&alice)?;
+
+	names.insert(&bob, &name);
+
+	let snapshot = mixed.legacy[1];
+	let accessor = &services.state_accessor;
+	let entries = accessor
+		.state_full_keyed_complete(snapshot)
+		.await?;
+
+	let state = state_map(services, snapshot).await?;
+	let equal = accessor.state_equals(snapshot, &state).await?;
+
+	assert_eq!(entries.len(), state.len().saturating_add(1), "no key is named twice");
+	assert!(!equal, "the two entries of one key compare as one");
+
+	Ok(())
+}
+
+async fn state_map(services: &Services, shortstatehash: ShortStateHash) -> Result<State> {
+	services
+		.state_accessor
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(|entries| entries.into_iter().collect())
+		.await
+}
+
+fn with_entry(mut state: State, key: TypeStateKey, event_id: &EventId) -> State {
+	state.insert(key, event_id.to_owned());
+	state
 }

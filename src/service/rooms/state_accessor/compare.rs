@@ -9,25 +9,18 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use futures::{
-	Stream, StreamExt, TryFutureExt, TryStreamExt,
-	future::{ready, try_join},
-	stream::{empty, once},
-};
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::empty};
+use ruma::OwnedEventId;
 use tuwunel_core::{
 	Result, boxed, implement,
 	itertools::Itertools,
 	pair_of,
-	utils::stream::{IterStream, ReadyExt, TryIgnore, TryReadyExt, automatic_amplification},
+	utils::stream::{IterStream, TryIgnore, TryReadyExt, automatic_amplification},
 };
-use tuwunel_matrix::TypeStateKey;
+use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
 use super::{Base, Route, state::KeyedEntry};
-use crate::rooms::{
-	manifold::{Version, key::encoded_cmp},
-	short::ShortEventId,
-	state_compressor::{CompressedState, ShortStateInfo, parse_compressed_state_event},
-};
+use crate::rooms::short::ShortEventId;
 
 type Entry = Result<KeyedEntry>;
 
@@ -115,78 +108,35 @@ async fn added_across(&self, from: &Route, to: &Route) -> Result<Vec<KeyedEntry>
 		.await
 }
 
-/// Reports whether a state holds exactly the entries of a compressed one.
+/// Reports whether a state holds exactly the entries of a state map.
 ///
-/// A legacy snapshot is compared as it is stored. A manifold version is
-/// compared by logical key, and a compressed entry whose key does not resolve
-/// answers no.
+/// A state that names one key twice is no map's equal.
 ///
 /// # Errors
 ///
-/// A failed resolution or read, or a manifold row that does not decode. A
-/// version is read up to its first difference, so a fault past it is not met.
+/// As [`Self::state_full_keyed_complete`]: a failed read, or a key or event ID
+/// that does not resolve.
 #[implement(super::Service)]
+// a whole room's comparison, kept off the debug-build worker stack of the receive path
+#[boxed(debug)]
 pub(crate) async fn state_equals<'a, Handle>(
-	&self,
+	&'a self,
 	base: Handle,
-	state: &CompressedState,
+	state: &StateMap<OwnedEventId>,
 ) -> Result<bool>
 where
 	Handle: Into<Base<'a>> + Send,
 {
-	let equals = |layers: Vec<ShortStateInfo>| {
-		layers
-			.last()
-			.is_some_and(|current| *current.full_state == *state)
+	let equals = |entries: Vec<(TypeStateKey, OwnedEventId)>| {
+		entries.len() == state.len()
+			&& entries
+				.iter()
+				.sorted_unstable()
+				.map(|(key, event_id)| (key, event_id))
+				.eq(state)
 	};
 
-	match &*self.base_route(base.into()).await? {
-		| Route::Manifold(version) => self.version_equals(version, state).await,
-		| &Route::Legacy(shortstatehash) =>
-			self.services
-				.state_compressor
-				.load_shortstatehash_info(shortstatehash)
-				.map_ok(equals)
-				.await,
-	}
-}
-
-#[implement(super::Service)]
-// a whole room's comparison, kept off the debug-build worker stack of the receive path
-#[boxed(debug)]
-async fn version_equals(&self, version: &Version, state: &CompressedState) -> Result<bool> {
-	let batches = state
-		.iter()
-		.copied()
-		.map(parse_compressed_state_event)
-		.stream()
-		.ready_chunks(automatic_amplification());
-
-	let keyed: Vec<_> = self
-		.keyed_batches(batches)
-		.ready_filter_map(|(key, shorteventid)| Some((key?, shorteventid)))
-		.collect()
-		.await;
-
-	if keyed.len() != state.len() {
-		return Ok(false);
-	}
-
-	// The trailing `None` tells a proper prefix, on either side, from an equal state.
-	let entries = keyed
-		.into_iter()
-		.sorted_unstable_by(|(a, _), (b, _)| encoded_cmp(a, b))
-		.map(Some)
-		.chain([None])
-		.stream();
-
-	self.services
-		.manifold
-		.version_full(version)
-		.map_ok(Some)
-		.chain(once(ready(Ok(None))))
-		.zip(entries)
-		.map(|(cell, entry)| cell.map(|cell| cell == entry))
-		.try_all(ready)
+	self.state_full_keyed_complete(base)
+		.map_ok(equals)
 		.await
 }

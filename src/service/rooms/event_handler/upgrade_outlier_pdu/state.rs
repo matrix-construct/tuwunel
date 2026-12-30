@@ -21,7 +21,7 @@ use super::{super::state_at_incoming::apply_event, Accepted};
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash},
 	state::{Events, RoomMutexGuard},
-	state_compressor::{CompressedState, HashSetCompressStateEvent},
+	state_compressor::HashSetCompressStateEvent,
 	timeline::IncomingState,
 };
 
@@ -182,7 +182,7 @@ async fn resolve_and_prepare_state_after(
 ) -> Result<StateAfter> {
 	let extends_room_state = sole_extremity
 		&& pdu.state_key().is_some()
-		&& self.is_room_state(room_id, compressed).await;
+		&& self.is_room_state(room_id, &state_before).await;
 
 	let new_room_state = if extends_room_state {
 		trace!("Extending room state.");
@@ -222,14 +222,14 @@ async fn resolve_and_prepare_state_after(
 	Ok(StateAfter { shortstatehash, added_members })
 }
 
-/// Checks whether a compressed state is the room's current state.
+/// Checks whether a state is the room's current state.
 ///
 /// The caller holds the room's state lock, so the answer holds until it
 /// installs the next state. A failed read answers no, so the caller falls back
 /// to state resolution.
 #[implement(super::super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn is_room_state(&self, room_id: &RoomId, state: &CompressedState) -> bool {
+async fn is_room_state(&self, room_id: &RoomId, state: &StateMap<OwnedEventId>) -> bool {
 	let Ok(shortstatehash) = self
 		.services
 		.state
