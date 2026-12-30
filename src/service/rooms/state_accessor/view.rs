@@ -10,7 +10,7 @@ mod tests;
 
 use std::fmt::{self, Display, Formatter};
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{
 	Err, Result, at, err, implement,
@@ -258,7 +258,7 @@ pub fn view_full_pdus(&self, view: StateView) -> impl Stream<Item = impl Event> 
 	let shortids = self.view_shortids(view.base, view.replaced());
 	let event_id = view.cell.map(|cell| cell.event_id);
 
-	self.full_pdus(shortids)
+	self.full_pdus(shortids.map_ok(at!(1)))
 		.chain(self.cell_pdu(event_id))
 }
 

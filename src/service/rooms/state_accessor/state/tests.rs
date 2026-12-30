@@ -21,12 +21,17 @@ use tuwunel_core::{
 	itertools::Itertools,
 	utils::{IterStream, result::NotFound},
 };
-use tuwunel_matrix::{Event, EventTypeExt, StateKey};
+use tuwunel_database::serialize_key;
+use tuwunel_matrix::{Event, EventTypeExt, StateKey, TypeStateKey};
 
-use super::batches;
+use super::{KeyedEntry, batches};
 use crate::{
 	Services,
 	rooms::{
+		manifold::{
+			key::{MainKey, Position, SideKey},
+			tests::{collected, damage_checked, oracle::cell},
+		},
 		short::{ShortEventId, ShortStateHash, ShortStateKey},
 		state_accessor::{Base, Route, Service},
 		state_compressor::{CompressedState, compress_state_event},
@@ -62,6 +67,17 @@ struct TypeReads {
 	event_ids: Vec<(StateKey, OwnedEventId)>,
 	state_keys: Vec<StateKey>,
 	pdus: Vec<OwnedEventId>,
+}
+
+// Sorted, as `TypeReads` is.
+#[derive(Debug, PartialEq)]
+struct FullReads {
+	shorteventids: Vec<ShortEventId>,
+	event_ids: Vec<OwnedEventId>,
+	of_alice_alone: Vec<OwnedEventId>,
+	keyed: Vec<KeyedEntry>,
+	pdus: Vec<OwnedEventId>,
+	full: Vec<(TypeStateKey, OwnedEventId)>,
 }
 
 // The cells of the mixed-route room's states, and one no state ever held.
@@ -454,7 +470,15 @@ async fn a_failed_route_fails_the_read() -> Result {
 
 		let of_type = accessor.state_keys_with_shortids(handle, &create);
 		let of_type: Vec<_> = of_type.collect().await;
+		let full: Vec<_> = accessor.state_full_keyed(handle).collect().await;
+		let keyless: Vec<_> = accessor
+			.state_full_shorteventids(handle)
+			.collect()
+			.await;
+
 		assert!(matches!(of_type.as_slice(), [Err(_)]), "{handle}'s type read: {of_type:?}");
+		assert!(matches!(full.as_slice(), [Err(_)]), "{handle}'s keyed read: {full:?}");
+		assert!(matches!(keyless.as_slice(), [Err(_)]), "{handle}'s keyless read: {keyless:?}");
 	}
 
 	for route in [&legacy_route, &manifold_route] {
@@ -462,10 +486,15 @@ async fn a_failed_route_fails_the_read() -> Result {
 			.state_get_shortid(route, &create, "")
 			.await;
 
+		let full: Vec<_> = accessor.state_full_keyed(route).collect().await;
+		let cells = full.iter().filter(|entry| entry.is_ok()).count();
+
 		assert!(
 			read.as_ref().is_ok_and(|read| read.eq(&created)),
 			"a read on {route:?} resolved it again: {read:?}"
 		);
+
+		assert_eq!(cells, 7, "a full read on {route:?} resolved it again: {full:?}");
 	}
 
 	Ok(())
@@ -516,6 +545,113 @@ async fn type_reads_route_by_meta_row() -> Result {
 		(0, 2),
 		"a type read by route resolves nothing"
 	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn full_reads_route_by_meta_row() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+
+	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+		let route = &accessor.route(manifold).await?;
+		let expected = full_reads(accessor, legacy).await?;
+		let by_handle = full_reads(accessor, manifold).await?;
+		let by_route = full_reads(accessor, route).await?;
+
+		assert_eq!(expected.full.len(), 7, "the snapshot {legacy} lost a cell");
+		assert_eq!(by_handle, expected, "the state at {manifold}");
+		assert_eq!(by_route, expected, "the state on the route of {manifold}");
+	}
+
+	let retained = accessor
+		.state_full_event_ids_omitting_members(mixed.manifold[0], |_| true)
+		.count();
+
+	assert_eq!(
+		accessor.resolutions(retained).await,
+		(1, 5),
+		"the omitting read resolves its handle once for both of its reads"
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_damaged_manifold_cell_is_its_own_error() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let [chain, _, side] = mixed.manifold;
+	let (topic, custom) = (StateEventType::RoomTopic, StateEventType::from("org.example.cell"));
+	let long: MainKey<'_> = (&mixed.room_id, "org.example.cell", "aa", Position(chain));
+	let retopic: SideKey<'_> = (&mixed.room_id, side, "m.room.topic", "", Position(side));
+
+	services.db["roomcellposition_shorteventid"].insert(&serialize_key(long)?, [1_u8, 2, 3]);
+
+	let short = services
+		.short
+		.get_shorteventid(event_id!("$short"))
+		.await?;
+
+	let chain_cells = [
+		Some(cell("m.room.create", "")),
+		Some(cell("m.room.history_visibility", "")),
+		Some(cell("m.room.member", "@alice:localhost")),
+		Some(cell("m.room.member", "@bob:localhost")),
+		Some(cell("m.room.topic", "")),
+		None,
+		Some(cell("org.example.cell", "a")),
+	];
+
+	assert_eq!(
+		keys(collected(accessor.state_full_keyed(chain)).await),
+		chain_cells,
+		"a damaged cell is one error in its place, and the cells after it are read"
+	);
+
+	assert_eq!(
+		collected(accessor.state_keys_with_shortids(chain, &custom)).await,
+		[None, Some(("a".into(), short))],
+		"and likewise among its type's cells"
+	);
+
+	let point = accessor
+		.state_get_shortid(chain, &custom, "aa")
+		.await;
+
+	assert_eq!(damage_checked(point), None, "a point read of it is an error");
+
+	services.db["roomgroupcellposition_shorteventid"]
+		.insert(&serialize_key(retopic)?, [1_u8, 2, 3]);
+
+	let side_cells = [
+		Some(cell("m.room.create", "")),
+		Some(cell("m.room.history_visibility", "")),
+		Some(cell("m.room.member", "@alice:localhost")),
+		Some(cell("m.room.member", "@bob:localhost")),
+		Some(cell("m.room.member", "@carol:localhost")),
+		None,
+		None,
+	];
+
+	assert_eq!(
+		keys(collected(accessor.state_full_keyed(side)).await),
+		side_cells,
+		"a side version's damaged topic hides its anchor's, whose own damaged cell follows"
+	);
+
+	let point = accessor.state_get_shortid(side, &topic, "").await;
+
+	assert_eq!(damage_checked(point), None, "a point read of the topic is an error");
 
 	Ok(())
 }
@@ -621,7 +757,57 @@ where
 	})
 }
 
+async fn full_reads<'a, Handle>(accessor: &'a Service, base: Handle) -> Result<FullReads>
+where
+	Handle: Into<Base<'a>> + Copy + Send + 'a,
+{
+	let alice = user_id!("@alice:localhost");
+	let shorteventids: Vec<_> = accessor
+		.state_full_shorteventids(base)
+		.try_collect()
+		.await?;
+
+	let keyed: Vec<_> = accessor
+		.state_full_keyed(base)
+		.try_collect()
+		.await?;
+
+	let of_alice_alone =
+		accessor.state_full_event_ids_omitting_members(base, move |user_id| user_id != alice);
+
+	let of_alice_alone = sorted(of_alice_alone).await;
+	let shorteventids = sorted(shorteventids.stream()).await;
+	let event_ids = sorted(accessor.state_full_event_ids(base)).await;
+	let keyed = sorted(keyed.stream()).await;
+	let pdus = accessor
+		.state_full_pdus(base)
+		.map(|pdu| owned_id(&pdu));
+
+	let pdus = sorted(pdus).await;
+	let full = accessor
+		.state_full(base)
+		.map(|(key, pdu)| (key, owned_id(&pdu)));
+
+	let full = sorted(full).await;
+
+	Ok(FullReads {
+		shorteventids,
+		event_ids,
+		of_alice_alone,
+		keyed,
+		pdus,
+		full,
+	})
+}
+
 fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
+
+fn keys(entries: Vec<Option<KeyedEntry>>) -> Vec<Option<TypeStateKey>> {
+	entries
+		.into_iter()
+		.map(|entry| entry.and_then(at!(0)))
+		.collect()
+}
 
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
 	let state: CompressedState = cells

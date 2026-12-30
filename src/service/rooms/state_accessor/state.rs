@@ -1,7 +1,9 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
-//! The reads of one cell or one type take a state handle, or the route a request
-//! already resolved for it, and read the store that route names.
+//! A read takes a state handle, or the route a request already resolved for it,
+//! and reads the store that route names. The reads that answer in short state
+//! keys take a handle alone and read the legacy store, the only one that holds
+//! such keys.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
@@ -618,12 +620,14 @@ pub fn state_added(
 /// Events without a state key and entries with failed short-ID or timeline
 /// lookups are omitted by the underlying best-effort PDU stream.
 #[implement(super::Service)]
-pub fn state_full(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = (TypeStateKey, impl Event)> + Send + '_ {
-	self.state_full_pdus(shortstatehash)
-		.ready_filter_map(keyed)
+pub fn state_full<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = (TypeStateKey, impl Event)> + Send + 'a
+where
+	Handle: Into<Base<'a>> + 'a,
+{
+	self.state_full_pdus(base).ready_filter_map(keyed)
 }
 
 /// Pairs a state event with its type and state key.
@@ -641,27 +645,28 @@ pub(super) fn keyed<E: Event>(pdu: E) -> Option<(TypeStateKey, E)> {
 /// [`Self::view_full_pdus_strict`] over `StateView::from(shortstatehash)` when
 /// completeness is required.
 #[implement(super::Service)]
-pub fn state_full_pdus(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = impl Event> + Send + '_ {
-	self.full_pdus(self.state_full_shortids(shortstatehash))
+pub fn state_full_pdus<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = impl Event> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.full_pdus(self.state_full_shorteventids(base))
 }
 
-/// Resolves a snapshot's pairs to their PDUs.
+/// Resolves a snapshot's short event IDs to their PDUs.
 ///
-/// A pair that fails to load, or whose event ID or PDU cannot be read,
+/// An entry that fails to load, or whose event ID or PDU cannot be read,
 /// contributes nothing and the stream goes on.
 #[implement(super::Service)]
-pub(super) fn full_pdus<'a, Pairs>(&'a self, pairs: Pairs) -> impl Stream<Item = Pdu> + Send + 'a
+pub(super) fn full_pdus<'a, Ids>(&'a self, ids: Ids) -> impl Stream<Item = Pdu> + Send + 'a
 where
-	Pairs: Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send + 'a,
+	Ids: Stream<Item = Result<ShortEventId>> + Send + 'a,
 {
-	let short_ids = pairs.ignore_err().map(at!(1));
-
 	self.services
 		.short
-		.multi_get_eventid_from_short(short_ids)
+		.multi_get_eventid_from_short(ids.ignore_err())
 		.ready_filter_map(Result::ok)
 		.broad_filter_map(async |event_id: OwnedEventId| {
 			self.services
@@ -757,13 +762,14 @@ where
 /// yields nothing (a debug build panics on it, as `ignore_err` does), and an
 /// entry whose event ID does not resolve is skipped.
 #[implement(super::Service)]
-pub fn state_full_event_ids(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = OwnedEventId> + Send + '_ {
-	let shorteventids = self
-		.state_full_shorteventids(shortstatehash)
-		.ignore_err();
+pub fn state_full_event_ids<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = OwnedEventId> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	let shorteventids = self.state_full_shorteventids(base).ignore_err();
 
 	self.services
 		.short
@@ -777,38 +783,50 @@ pub fn state_full_event_ids(
 /// Best effort, as [`Self::state_full_event_ids`] is. Each member cell whose
 /// state key is a user ID `omit` selects removes one occurrence of its event, so
 /// an entry whose key does not resolve stays even when an omitted cell names the
-/// same event.
+/// same event. The base's route is resolved once for both of its reads.
 #[implement(super::Service)]
-pub fn state_full_event_ids_omitting_members<'a, Omit>(
+pub fn state_full_event_ids_omitting_members<'a, Handle, Omit>(
 	&'a self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	omit: Omit,
 ) -> impl Stream<Item = OwnedEventId> + Send + 'a
 where
+	Handle: Into<Base<'a>>,
 	Omit: Fn(&UserId) -> bool + Send + 'a,
 {
-	let surviving = move |omitted| {
-		self.state_full_shorteventids(shortstatehash)
-			.ignore_err()
-			.ready_scan(omitted, |omitted, shorteventid| Some(take_kept(omitted, shorteventid)))
-			.ready_filter_map(identity)
-	};
+	let kept = self.routed(base.into(), move |route: &Route| {
+		let route_of_all = route.clone(); // outlives the borrow, for the read after the fold
+		let surviving =
+			move |omitted| surviving(self.shorteventids_on(&route_of_all).ignore_err(), omitted);
 
-	let kept = self
-		.state_keys_with_shortids(shortstatehash, &StateEventType::RoomMember)
-		.ready_filter_map(Result::ok)
-		.ready_filter(move |(state_key, _)| {
-			<&UserId>::try_from(state_key.as_str()).is_ok_and(&omit)
-		})
-		.map(at!(1))
-		.ready_fold_default(count_omitted)
-		.map(surviving)
-		.flatten_stream();
+		self.keys_with_shortids_on(route, &StateEventType::RoomMember)
+			.ready_filter_map(Result::ok)
+			.ready_filter(move |(state_key, _)| {
+				<&UserId>::try_from(state_key.as_str()).is_ok_and(&omit)
+			})
+			.map(at!(1))
+			.ready_fold_default(count_omitted)
+			.map(surviving)
+			.flatten_stream()
+			.map(Ok)
+	});
 
 	self.services
 		.short
-		.multi_get_eventid_from_short(kept)
+		.multi_get_eventid_from_short(kept.ignore_err())
 		.ready_filter_map(Result::ok)
+}
+
+fn surviving<Entries>(
+	entries: Entries,
+	omitted: Omitted,
+) -> impl Stream<Item = ShortEventId> + Send
+where
+	Entries: Stream<Item = ShortEventId> + Send,
+{
+	entries
+		.ready_scan(omitted, |omitted, shorteventid| Some(take_kept(omitted, shorteventid)))
+		.ready_filter_map(identity)
 }
 
 /// Keeps an entry unless an omitted occurrence of its event remains, which the
@@ -837,15 +855,38 @@ fn count_omitted(mut omitted: Omitted, shorteventid: ShortEventId) -> Omitted {
 
 /// Streams every entry's short event ID in a snapshot, in its order.
 ///
-/// A snapshot that fails to load is one error item; no entry's state key is
-/// resolved.
+/// A route that does not resolve, or a snapshot that fails to load, is one error
+/// item, and a manifold row that does not decode is an error item of its own. No
+/// legacy entry's state key is resolved.
 #[implement(super::Service)]
-pub fn state_full_shorteventids(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = Result<ShortEventId>> + Send + '_ {
-	self.state_full_shortids(shortstatehash)
-		.map_ok(at!(1))
+pub fn state_full_shorteventids<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = Result<ShortEventId>> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.routed(base.into(), |route: &Route| self.shorteventids_on(route))
+}
+
+#[implement(super::Service)]
+fn shorteventids_on<'a>(
+	&'a self,
+	route: &Route,
+) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
+	match route {
+		| Route::Manifold(version) => self
+			.services
+			.manifold
+			.version_full(version)
+			.map_ok(at!(1))
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => self
+			.state_full_shortids(*shortstatehash)
+			.map_ok(at!(1))
+			.right_stream(),
+	}
 }
 
 /// Streams every compressed `(short state key, short event ID)` pair.
@@ -873,20 +914,43 @@ pub fn state_full_shortids(
 
 /// Streams every entry of a snapshot beside its key, in the snapshot's order.
 ///
-/// A snapshot that fails to load is one error. A key whose reverse mapping
-/// fails is `None` beside its event, never dropped, so the caller chooses its
-/// disposition.
+/// A route that does not resolve, or a snapshot that fails to load, is one
+/// error, and a manifold row that does not decode is an error in its cell's
+/// place. A legacy key whose reverse mapping fails is `None` beside its event,
+/// never dropped, so the caller chooses its disposition.
 #[implement(super::Service)]
-pub fn state_full_keyed(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = Result<KeyedEntry>> + Send + '_ {
-	self.load_full_state(shortstatehash)
-		.map_ok(|full_state| {
-			self.keyed_batches(batches(full_state, automatic_amplification()))
-				.map(Ok)
-		})
-		.try_flatten_stream()
+pub fn state_full_keyed<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = Result<KeyedEntry>> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.routed(base.into(), |route: &Route| self.keyed_on(route))
+}
+
+#[implement(super::Service)]
+pub(super) fn keyed_on<'a>(
+	&'a self,
+	route: &Route,
+) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
+	match route {
+		| Route::Manifold(version) => self
+			.services
+			.manifold
+			.version_full(version)
+			.map_ok(|(key, shorteventid)| (Some(key), shorteventid))
+			.left_stream(),
+
+		| Route::Legacy(shortstatehash) => self
+			.load_full_state(*shortstatehash)
+			.map_ok(|full_state| {
+				self.keyed_batches(batches(full_state, automatic_amplification()))
+					.map(Ok)
+			})
+			.try_flatten_stream()
+			.right_stream(),
+	}
 }
 
 /// Streams the entries added between two snapshots beside their keys.
