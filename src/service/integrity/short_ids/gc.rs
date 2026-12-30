@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{Services, rooms::state::event_row::State as EventState, sync::Connection};
 
+#[derive(Default)]
 pub(crate) struct Collected {
 	pub(crate) deleted: u64,
 	pub(crate) unfinished: BTreeSet<u64>,

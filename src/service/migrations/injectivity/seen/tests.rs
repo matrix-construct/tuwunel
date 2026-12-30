@@ -903,8 +903,6 @@ async fn check_findings_agree_with_verification_on_seeded_damage() -> Result {
 	db["pduid_pdu"].insert(&words(&[77, 5]), b"{}");
 	db["roomid_shortroomid"].insert(b"!unreadable:example.org", [1, 2, 3]);
 	let residue = agreed(services, &[Shape::UnreachableState, Shape::PurgeResidue]).await?;
-	let sample =
-		|shape, identity: &[u8], reason| Sample { shape, identity: identity.into(), reason };
 
 	assert!(uncertain(&residue, Shape::PurgeResidue), "purge residue is unproven");
 	assert_eq!(
@@ -1004,6 +1002,10 @@ async fn check_findings_agree_with_verification_on_seeded_damage() -> Result {
 	}
 
 	Ok(())
+}
+
+fn sample(shape: Shape, identity: &[u8], reason: Reason) -> Sample {
+	Sample { shape, identity: identity.into(), reason }
 }
 
 #[tokio::test]

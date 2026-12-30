@@ -12,7 +12,7 @@ use tuwunel_core::{Result, implement, utils::IterStream};
 use super::{
 	Identity, Reason, Shape,
 	gc::{Collected, inspect as inspect_gc},
-	identity::{Family, Identities, Kind, census as census_identities},
+	identity::{Family, Identities, Kind, census as census_identities, census_events},
 	rooms::{Rooms, inspect as inspect_rooms},
 	state::{findings as state_findings, survey},
 };
@@ -107,6 +107,31 @@ pub(crate) fn scan(services: &Services) -> impl Stream<Item = Result<Finding>> +
 		.try_flatten_stream();
 
 	states.chain(residues)
+}
+
+/// Streams the short-id residue of a database whose state has migrated.
+///
+/// It covers the event family and the short room ids. The state and unreachable
+/// state censuses read the legacy snapshots, and no state names a short state
+/// key any more.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "the repair verifies by it once the state migration's marker is present"
+	)
+)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) fn cell_scan(services: &Services) -> impl Stream<Item = Result<Finding>> + Send + '_ {
+	let events = census_events(services)
+		.map_ok(|identities| identity_findings(identities).try_stream())
+		.try_flatten_stream();
+
+	let rooms = inspect_rooms(services)
+		.map_ok(|rooms| residue_findings(Collected::default(), rooms).try_stream())
+		.try_flatten_stream();
+
+	events.chain(rooms)
 }
 
 impl Report for Finding {

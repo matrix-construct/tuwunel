@@ -8,6 +8,8 @@ use super::{
 };
 use crate::{Services, integrity::ScanExt};
 
+mod manifold;
+
 pub(crate) struct References {
 	pub(crate) events: BTreeSet<u64>,
 	pub(crate) statekeys: BTreeSet<u64>,
@@ -18,30 +20,15 @@ pub(crate) struct References {
 #[implement(References)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn census(services: &Services, identities: &Identities) -> Result<Self> {
-	let db = &services.db;
-	let aliases = |family: &Family| {
-		family
-			.candidates
-			.iter()
-			.filter(|candidate| matches!(candidate.kind, Kind::Alias(_)))
-			.map(|candidate| candidate.short)
-			.collect::<BTreeSet<_>>()
-	};
-
 	let event_aliases = aliases(&identities.events);
 	let statekey_aliases = aliases(&identities.statekeys);
-	let references = Self {
-		events: BTreeSet::new(),
-		statekeys: BTreeSet::new(),
-		event_complete: true,
-		statekey_complete: true,
-	};
+	let references = Self::unscanned();
 
 	if event_aliases.is_empty() && statekey_aliases.is_empty() {
 		return Ok(references);
 	}
 
-	let references = db["shortstatehash_statediff"]
+	let references = services.db["shortstatehash_statediff"]
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(references, |mut references, (_, value)| {
@@ -55,11 +42,43 @@ pub(crate) async fn census(services: &Services, identities: &Identities) -> Resu
 		return Ok(references);
 	}
 
+	references
+		.beyond_state(services, &event_aliases)
+		.await
+}
+
+fn aliases(family: &Family) -> BTreeSet<u64> {
+	family
+		.candidates
+		.iter()
+		.filter(|candidate| matches!(candidate.kind, Kind::Alias(_)))
+		.map(|candidate| candidate.short)
+		.collect()
+}
+
+#[implement(References)]
+fn unscanned() -> Self {
+	Self {
+		events: BTreeSet::new(),
+		statekeys: BTreeSet::new(),
+		event_complete: true,
+		statekey_complete: true,
+	}
+}
+
+/// Adds the event aliases referenced outside state: by event rows, typed
+/// relations and cached auth chains.
+///
+/// A state migration leaves the ids these rows name as they were, so the
+/// censuses before and after it share them.
+#[implement(References)]
+async fn beyond_state(self, services: &Services, aliases: &BTreeSet<u64>) -> Result<Self> {
+	let db = &services.db;
 	let references = db["shorteventid_shortstatehash"]
 		.raw_keys()
 		.scanned(&services.server)
-		.ready_try_fold(references, |mut references, key| {
-			references.retain_event(&event_aliases, key);
+		.ready_try_fold(self, |mut references, key| {
+			references.retain_event(aliases, key);
 
 			Ok(references)
 		})
@@ -69,7 +88,7 @@ pub(crate) async fn census(services: &Services, identities: &Identities) -> Resu
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(references, |mut references, (_, value)| {
-			references.retain_event(&event_aliases, value);
+			references.retain_event(aliases, value);
 
 			Ok(references)
 		})
@@ -86,7 +105,7 @@ pub(crate) async fn census(services: &Services, identities: &Identities) -> Resu
 				.0
 				.iter()
 				.chain(value.as_chunks().0.iter())
-				.for_each(|bytes: &[u8; 8]| references.retain_event(&event_aliases, bytes));
+				.for_each(|bytes: &[u8; 8]| references.retain_event(aliases, bytes));
 
 			Ok(references)
 		})
