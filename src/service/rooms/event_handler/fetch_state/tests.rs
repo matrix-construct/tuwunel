@@ -4,6 +4,7 @@ use ruma::{
 };
 use serde_json::{from_str, from_value, json};
 use tuwunel_core::{Error, Result, config::Figment};
+use tuwunel_matrix::EventTypeExt;
 
 use super::{super::eval::Eval, StateIdsResponse, distinct, room_state_key};
 use crate::test_utils::{fixture, pdu_json, with_state_key};
@@ -109,17 +110,10 @@ async fn a_repeated_state_id_assembles_and_bad_state_is_refused() -> Result {
 	};
 
 	let state = assemble(&[create, joined, joined]).await?;
-	let create_key = services
-		.short
-		.get_shortstatekey(&StateEventType::RoomCreate, "")
-		.await?;
+	let created = (StateEventType::RoomCreate.with_state_key(""), create.to_owned());
+	let member = (StateEventType::RoomMember.with_state_key(member), joined.to_owned());
 
-	let member_key = services
-		.short
-		.get_shortstatekey(&StateEventType::RoomMember, member)
-		.await?;
-
-	assert_eq!(state, [(create_key, create.to_owned()), (member_key, joined.to_owned())].into());
+	assert_eq!(state, [created.clone(), member].into());
 
 	let conflict = assemble(&[create, joined, left])
 		.await
@@ -136,7 +130,7 @@ async fn a_repeated_state_id_assembles_and_bad_state_is_refused() -> Result {
 
 	let lone_create = assemble(&[create]).await?;
 
-	assert_eq!(lone_create, [(create_key, create.to_owned())].into());
+	assert_eq!(lone_create, [created].into());
 
 	let without_original_create: [&[&EventId]; 3] = [&[], &[joined], &[other_create, joined]];
 

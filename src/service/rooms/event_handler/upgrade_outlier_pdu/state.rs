@@ -5,21 +5,19 @@
 //! and an accepted event's membership replay of the latter, are prepared for
 //! the event's own write.
 
-use std::collections::HashMap;
-
-use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::ready};
-use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
+use futures::{FutureExt, TryFutureExt, TryStreamExt, future::ready};
+use ruma::{EventId, OwnedEventId, RoomId};
 use tuwunel_core::{
 	Result, boxed, debug, implement, trace,
 	utils::{
-		BoolExt, IterStream, OptionExt, ReadyExt,
+		BoolExt, IterStream, OptionExt,
 		future::{ExtExt, TryExtExt},
 		result::NotFound,
 	},
 };
 use tuwunel_matrix::{Event, PduEvent, room::state::resolution::StateMap};
 
-use super::Accepted;
+use super::{super::state_at_incoming::apply_event, Accepted};
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash},
 	state::{Events, RoomMutexGuard},
@@ -193,13 +191,9 @@ async fn resolve_and_prepare_state_after(
 			.compressed_state_after(pdu, compressed)
 			.await?
 	} else {
-		let incoming_state = self.incoming_state(pdu, state_before).await?;
-
-		let incoming_state = self.keyed_incoming(incoming_state).await;
-
 		trace!("Resolving new room state.");
 		let resolved = self
-			.resolve_state(room_id, room_version, incoming_state)
+			.resolve_state(room_id, room_version, incoming_state(pdu, state_before))
 			.debug_boxed() // size firewall
 			.await?;
 
@@ -256,59 +250,19 @@ async fn is_room_state(&self, room_id: &RoomId, state: &CompressedState) -> bool
 ///
 /// A state event takes the cell under its state key; any other event leaves
 /// the state as it was.
-#[implement(super::super::Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-async fn incoming_state(
-	&self,
+fn incoming_state(
 	incoming_pdu: &PduEvent,
-	state_before: HashMap<u64, OwnedEventId>,
-) -> Result<HashMap<u64, OwnedEventId>> {
-	let entry = incoming_pdu
-		.state_key()
-		.map_async(async |state_key| {
-			let event_type: StateEventType = incoming_pdu.event_type().to_cow_str().into();
-
-			self.services
-				.short
-				.get_or_create_shortstatekey(&event_type, state_key)
-				.map_ok(|shortstatekey| (shortstatekey, incoming_pdu.event_id().to_owned()))
-				.await
-		})
-		.await
-		.transpose()?;
-
+	state_before: StateMap<OwnedEventId>,
+) -> StateMap<OwnedEventId> {
 	debug!(
 		event_id = ?incoming_pdu.event_id(),
-		shortstatekey = ?entry.as_ref().map(|(shortstatekey, _)| shortstatekey),
+		event_type = ?incoming_pdu.event_type(),
+		state_key = ?incoming_pdu.state_key(),
 		state_before = state_before.len(),
 		"Adding event to state."
 	);
 
-	Ok(with_entry(state_before, entry))
-}
-
-fn with_entry(
-	mut state: HashMap<u64, OwnedEventId>,
-	entry: Option<(u64, OwnedEventId)>,
-) -> HashMap<u64, OwnedEventId> {
-	state.extend(entry);
-	state
-}
-
-/// Keys an incoming state by type and state key, leaving out a key that does
-/// not resolve.
-#[implement(super::super::Service)]
-async fn keyed_incoming(&self, state: HashMap<u64, OwnedEventId>) -> StateMap<OwnedEventId> {
-	let shortstatekeys = state.keys().copied().stream();
-	let event_ids = state.values().cloned().stream();
-
-	self.services
-		.short
-		.multi_get_statekey_from_short(shortstatekeys)
-		.zip(event_ids)
-		.ready_filter_map(|(key, event_id)| Some((key.ok()?, event_id)))
-		.collect()
-		.await
+	apply_event(state_before, incoming_pdu)
 }
 
 /// Prepares an accepted event's state for its write.

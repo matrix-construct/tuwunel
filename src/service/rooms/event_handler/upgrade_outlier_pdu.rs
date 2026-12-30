@@ -1,18 +1,13 @@
-use std::{borrow::Borrow, collections::HashMap, iter::once, sync::Arc, time::Instant};
+use std::{borrow::Borrow, iter::once, sync::Arc, time::Instant};
 
-use futures::{FutureExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, TryStreamExt};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, ServerName,
 	events::room::member::MembershipState, room_version_rules::RoomVersionRules,
 };
 use tuwunel_core::{
 	Result, debug, debug_info, debug_warn, implement, is_equal_to, trace,
-	utils::{
-		BoolExt, IterStream, OptionExt,
-		future::OptionFutureExt,
-		result::NotFound,
-		stream::{TryBroadbandExt, TryReadyExt},
-	},
+	utils::{BoolExt, OptionExt, future::OptionFutureExt, result::NotFound, stream::TryReadyExt},
 	warn,
 };
 use tuwunel_matrix::{
@@ -29,7 +24,7 @@ use super::{
 	state_local_build::WalkMode,
 };
 use crate::rooms::{
-	state::{IdMapState, Trigger, prune_goal},
+	state::{HeldState, Trigger, prune_goal},
 	state_compressor::CompressedState,
 	timeline::{Incoming, RawPduId},
 };
@@ -90,8 +85,8 @@ struct Accepted<'a> {
 	room_version: &'a RoomVersionId,
 	pdu: &'a PduEvent,
 
-	/// The state before the event, by short state key.
-	state_before: HashMap<u64, OwnedEventId>,
+	/// The state before the event, by type and state key.
+	state_before: StateMap<OwnedEventId>,
 
 	/// The same state, compressed.
 	compressed: &'a Arc<CompressedState>,
@@ -219,13 +214,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	let state_ids_compressed: Arc<CompressedState> = self
 		.services
 		.state_compressor
-		.compress_state_events(
-			state_at_incoming_event
-				.iter()
-				.map(|(ssk, eid)| (ssk, eid.borrow())),
-		)
-		.try_collect()
-		.map_ok(Arc::new)
+		.compress_state_map(&state_at_incoming_event)
 		.await?;
 
 	// Only complete local or fetched state after positional auth succeeds is
@@ -585,7 +574,7 @@ async fn resolve_state_at_incoming_event(
 		room_id, room_version, create_event_id, ..
 	}: Eval<'_>,
 	incoming_pdu: &PduEvent,
-) -> Result<(HashMap<u64, OwnedEventId>, ResolvedVia)> {
+) -> Result<(StateMap<OwnedEventId>, ResolvedVia)> {
 	// 10. Fetch missing state and auth chain events by calling /state_ids at
 	//     backwards extremities doing all the checks in this list starting at 1.
 	//     These are not timeline events.
@@ -614,7 +603,7 @@ async fn resolve_state_at_incoming_event(
 			.cached_resolved_state(incoming_pdu.event_id())
 			.await
 		{
-			| Ok(Some(state)) => return Ok((self.interned(state).await?, ResolvedVia::Memo)),
+			| Ok(Some(state)) => return Ok((state, ResolvedVia::Memo)),
 			| Ok(None) => (),
 			| Err(error) => debug_warn!(
 				event_id = %incoming_pdu.event_id(),
@@ -639,7 +628,7 @@ async fn resolve_state_at_incoming_event(
 		.flatten();
 
 	if let Some(state) = local {
-		return Ok((self.interned(state).await?, ResolvedVia::Local));
+		return Ok((state, ResolvedVia::Local));
 	}
 
 	let state = self
@@ -651,37 +640,20 @@ async fn resolve_state_at_incoming_event(
 	Ok((state, ResolvedVia::Fetch))
 }
 
-/// Keys a state map by short state key, interning each key.
-#[implement(super::Service)]
-async fn interned(&self, state: StateMap<OwnedEventId>) -> Result<HashMap<u64, OwnedEventId>> {
-	state
-		.into_iter()
-		.try_stream()
-		.broad_and_then(async |((event_type, state_key), event_id)| {
-			self.services
-				.short
-				.get_or_create_shortstatekey(&event_type, &state_key)
-				.map_ok(|shortstatekey| (shortstatekey, event_id))
-				.await
-		})
-		.try_collect()
-		.await
-}
-
 #[implement(super::Service)]
 async fn auth_check_outlier_pdu(
 	&self,
 	room_id: &RoomId,
 	incoming_pdu: &PduEvent,
 	room_rules: &RoomVersionRules,
-	state_at_incoming_event: &HashMap<u64, OwnedEventId>,
+	state_at_incoming_event: &StateMap<OwnedEventId>,
 ) -> Result {
 	// Every event holding a `shorteventid_shortstatehash` row passed spec check 5
 	// (auth against the state at its own position) as a hard reject; soft failure
 	// (spec check 6) still writes the row, so soft-failed events are valid fold
 	// inputs while positionally rejected events never gain a row.
 
-	let state_fetch = IdMapState {
+	let state_fetch = HeldState {
 		services: &self.services,
 		ids: state_at_incoming_event,
 	};

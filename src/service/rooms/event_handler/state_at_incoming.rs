@@ -1,15 +1,12 @@
-use std::{collections::HashMap, sync::atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 
-use futures::{
-	FutureExt, StreamExt, TryFutureExt, TryStreamExt,
-	future::{join, try_join},
-};
+use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::try_join};
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId};
 use tuwunel_core::{
 	Error, Result, debug, debug_warn, err, implement,
 	itertools::Itertools,
 	ref_at, trace,
-	utils::stream::{BroadbandExt, IterStream, TryBroadbandExt, WidebandExt},
+	utils::stream::{IterStream, TryBroadbandExt, WidebandExt},
 };
 use tuwunel_matrix::{
 	Event, EventTypeExt,
@@ -17,10 +14,12 @@ use tuwunel_matrix::{
 	room::state::resolution::{AuthSet, StateMap},
 };
 
-use crate::rooms::short::{ShortStateHash, ShortStateKey};
+use crate::rooms::short::ShortStateHash;
 
 #[cfg(test)]
 mod tests;
+
+type StateIds = StateMap<OwnedEventId>;
 
 enum ForkError {
 	State(Error),
@@ -35,7 +34,7 @@ enum ForkError {
 pub(super) async fn state_at_incoming_degree_one<Pdu>(
 	&self,
 	incoming_pdu: &Pdu,
-) -> Result<Option<HashMap<u64, OwnedEventId>>>
+) -> Result<Option<StateIds>>
 where
 	Pdu: Event,
 {
@@ -70,8 +69,8 @@ where
 	let state = self
 		.services
 		.state_accessor
-		.state_full_ids_strict(prev_event_sstatehash)
-		.try_collect::<HashMap<_, _>>()
+		.state_full_keyed_complete(prev_event_sstatehash)
+		.map_ok(StateIds::from_iter)
 		.map(|state| {
 			state
 				.inspect_err(|error| {
@@ -109,10 +108,10 @@ where
 		.services
 		.state_accessor
 		.state_after_event_interned(prev_event_sstatehash, &prev_event)
-		.map_ok(|view| view.apply_to_short_state(state))
+		.map_ok(|view| view.apply_to_state(state))
 		.await?;
 
-	debug_assert!(!state.is_empty(), "should be returning None for empty HashMap result");
+	debug_assert!(!state.is_empty(), "should be returning None for empty state");
 
 	Ok(Some(state))
 }
@@ -124,7 +123,7 @@ pub(super) async fn state_at_incoming_resolved<Pdu>(
 	incoming_pdu: &Pdu,
 	room_id: &RoomId,
 	room_version: &RoomVersionId,
-) -> Result<Option<HashMap<u64, OwnedEventId>>>
+) -> Result<Option<StateIds>>
 where
 	Pdu: Event,
 {
@@ -188,30 +187,13 @@ where
 	let auth_chain_sets = auth_chain_sets.into_iter().stream();
 
 	trace!("Resolving state");
-	let Ok(new_state) = self
+	let new_state = self
 		.state_resolution(room_id, room_version, fork_states, auth_chain_sets, None)
 		.inspect_ok(|_| trace!("State resolution done."))
-		.await
-	else {
-		return Ok(None);
-	};
+		.map(Result::ok)
+		.await;
 
-	new_state
-		.into_iter()
-		.stream()
-		.broad_then(async |((event_type, state_key), event_id)| {
-			self.services
-				.short
-				.get_or_create_shortstatekey(&event_type, &state_key)
-				.map_ok(move |shortstatekey| (shortstatekey, event_id))
-				.await
-		})
-		.try_collect()
-		.inspect_ok(|state: &HashMap<_, _>| {
-			trace!(state = state.len(), "Created shortstatekeys.");
-		})
-		.map_ok(Some)
-		.await
+	Ok(new_state)
 }
 
 /// The fork a prev event contributes to resolution.
@@ -248,7 +230,7 @@ async fn state_at_incoming_fork<Pdu>(
 	room_version: &RoomVersionId,
 	sstatehash: ShortStateHash,
 	prev_event: Pdu,
-) -> Result<(StateMap<OwnedEventId>, AuthSet<OwnedEventId>), ForkError>
+) -> Result<(StateIds, AuthSet<OwnedEventId>), ForkError>
 where
 	Pdu: Event,
 {
@@ -259,65 +241,43 @@ where
 	let snapshot = self
 		.services
 		.state_accessor
-		.state_full_ids_complete(sstatehash)
+		.state_full_keyed_complete(sstatehash)
 		.map_err(ForkError::State)
 		.await?;
 
-	// The prev goes last, so `fork_state` lets it replace the snapshot's entry
-	// while `fork_chain` still starts from the entry it replaces.
-	let leaf_state_after_event = self
+	// The prev goes last, so it replaces the snapshot's entry in the map while
+	// `fork_chain` still starts from the entry it replaces.
+	let leaf = self
 		.services
 		.state_accessor
 		.state_after_event_interned(sstatehash, &prev_event)
-		.map_ok(|view| view.apply_to_short_state(snapshot))
+		.map_ok(|view| view.apply_to_state(snapshot))
 		.map_err(ForkError::Intern)
 		.await?;
 
 	trace!(
 		prev_event = ?prev_event.event_id(),
 		?sstatehash,
-		leaf_states = leaf_state_after_event.len(),
+		leaf_states = leaf.len(),
 		"leaf state after event"
 	);
 
-	let state = leaf_state_after_event
-		.iter()
-		.map(|(shortstatekey, event_id)| (*shortstatekey, event_id));
+	let starting_events = leaf.iter().map(ref_at!(1)).map(AsRef::as_ref);
 
-	let starting_events = leaf_state_after_event
-		.iter()
-		.map(ref_at!(1))
-		.map(AsRef::as_ref);
+	let chain = self
+		.fork_chain(room_id, room_version, starting_events)
+		.map_err(ForkError::Chain)
+		.await?;
 
-	let (state, chain) =
-		join(self.fork_state(state), self.fork_chain(room_id, room_version, starting_events))
-			.await;
-
-	let chain = chain.map_err(ForkError::Chain)?;
-	let state = state.map_err(ForkError::State)?;
+	// Which of two equal keys a collected map keeps is unspecified.
+	let state = leaf
+		.into_iter()
+		.fold(StateIds::new(), |mut state, (key, event_id)| {
+			state.insert(key, event_id);
+			state
+		});
 
 	Ok((state, chain))
-}
-
-/// Converts one fork branch from short state keys to typed state keys.
-///
-/// A later duplicate state key replaces an earlier entry. Short state key
-/// lookup failures are returned without constructing a partial map.
-#[implement(super::Service)]
-async fn fork_state<'a, State>(&'a self, state: State) -> Result<StateMap<OwnedEventId>>
-where
-	State: Iterator<Item = (ShortStateKey, &'a OwnedEventId)> + Send + 'a,
-{
-	state
-		.stream()
-		.wide_then(|(k, id)| {
-			self.services
-				.short
-				.get_statekey_from_short(k)
-				.map_ok(|(ty, sk)| ((ty, sk), id.clone()))
-		})
-		.try_collect()
-		.await
 }
 
 /// Collects the full auth chain for one fork branch.
@@ -370,10 +330,7 @@ where
 ///
 /// A state event takes the cell under its own type and state key; any other
 /// event leaves the state as it was.
-pub(super) fn apply_event<Pdu>(
-	mut state: StateMap<OwnedEventId>,
-	pdu: &Pdu,
-) -> StateMap<OwnedEventId>
+pub(super) fn apply_event<Pdu>(mut state: StateIds, pdu: &Pdu) -> StateIds
 where
 	Pdu: Event,
 {

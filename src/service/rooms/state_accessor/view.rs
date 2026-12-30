@@ -168,26 +168,6 @@ pub async fn state_after_event_interned<E: Event>(
 #[must_use]
 pub fn base(&self) -> ShortStateHash { self.base.shortstatehash }
 
-/// Sets the view's cell in its base's short entries.
-///
-/// The caller passes the entries of the view's base. A map replaces the base's
-/// holder of the cell's key; a list gets the cell last, after that holder. A
-/// cell whose key was never interned, which only a read's view holds, adds
-/// nothing.
-#[implement(StateView)]
-#[must_use]
-pub fn apply_to_short_state<State>(self, mut state: State) -> State
-where
-	State: Extend<(ShortStateKey, OwnedEventId)>,
-{
-	state.extend(
-		self.cell
-			.and_then(|cell| Some((cell.shortstatekey?, cell.event_id))),
-	);
-
-	state
-}
-
 /// Sets the view's cell in its base's entries, by the cell's key.
 ///
 /// The caller passes the entries of the view's base. A map replaces the base's

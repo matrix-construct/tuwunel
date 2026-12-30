@@ -14,13 +14,13 @@ use tuwunel_core::{
 	err,
 	utils::{IterStream, result::NotFound},
 };
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{EventTypeExt, PduEvent};
 
 use super::ForkError;
 use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state_compressor::CompressedState},
-	test_utils::{compress_state, fixture, pdu_json, with_field, with_state_key},
+	test_utils::{compress_state, fixture, pdu_json, unmap_key, with_field, with_state_key},
 };
 
 /// Describes a seeded state event by its ID, type, state key and auth events.
@@ -68,8 +68,12 @@ async fn a_fork_chain_starts_from_the_holder_its_prev_replaces() -> Result {
 	Ok(())
 }
 
+/// A fork whose state cannot be read is told apart from one whose chain cannot.
+///
+/// A key that does not resolve fails the state read before the chain starts, so
+/// the caller falls back; a failed chain is an error of the call.
 #[tokio::test]
-async fn a_fork_chain_failure_outranks_its_state_failure() -> Result {
+async fn a_fork_state_failure_is_kept_apart_from_its_chain_failure() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -82,33 +86,34 @@ async fn a_fork_chain_failure_outranks_its_state_failure() -> Result {
 	outlier(services, room_id, (new, "m.room.name", "", &[create, join]))?;
 
 	let sstatehash = associate(services, room_id, new, base).await?;
-	let shortstatekey = services
-		.short
-		.get_shortstatekey(&StateEventType::RoomMember, SENDER)
-		.await?;
-
-	// The member key no longer resolves, so the state fails to convert.
-	services.db["shortstatekey_statekey"].del(shortstatekey);
-	services.clear_cache().await;
-
-	let fork = async |room_version: &RoomVersionId| -> Result<Option<bool>> {
+	let fork = async |room_version: &RoomVersionId| -> Result<_> {
 		let prev = services.timeline.get_pdu(new).await?;
 		let outcome = services
 			.event_handler
 			.state_at_incoming_fork(room_id, room_version, sstatehash, prev)
 			.await;
 
-		let chain_failed = outcome
-			.err()
-			.map(|error| matches!(error, ForkError::Chain(_)));
+		let failure = outcome.err();
 
-		Ok(chain_failed)
+		Ok(failure)
 	};
 
-	let unknown = RoomVersionId::try_from("unknown")?;
+	let unknown = fork(&RoomVersionId::try_from("unknown")?).await?;
 
-	assert_eq!(fork(&RoomVersionId::V11).await?, Some(false), "the state failure was lost");
-	assert_eq!(fork(&unknown).await?, Some(true), "the state failure outranked the chain's");
+	assert!(
+		matches!(unknown, Some(ForkError::Chain(_))),
+		"a chain of an unknown room version is not the chain's failure"
+	);
+
+	unmap_key(services, &StateEventType::RoomMember, SENDER).await?;
+	services.clear_cache().await;
+
+	let unresolved = fork(&RoomVersionId::V11).await?;
+
+	assert!(
+		matches!(unresolved, Some(ForkError::State(_))),
+		"a key that does not resolve is not the state's failure"
+	);
 
 	Ok(())
 }
@@ -191,7 +196,7 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 	let services = &fixture.services;
 	let room_id = room_id!("!degree:localhost");
 	let (create, join, fresh) = (event_id!("$create"), event_id!("$join"), event_id!("$fresh"));
-	let kind = StateEventType::from("org.example.fresh");
+	let kind = &StateEventType::from("org.example.fresh");
 	let base = seed_room(services, room_id, &[]).await?;
 
 	// A soft-failed event keeps its state row without entering the room's state.
@@ -201,7 +206,7 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 	let key = async || {
 		services
 			.short
-			.get_shortstatekey(&kind, "fresh")
+			.get_shortstatekey(kind, "fresh")
 			.await
 	};
 
@@ -213,13 +218,10 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 		.await?
 		.ok_or_else(|| err!("degree one found no state"))?;
 
-	let shortstatekey = key().await?;
+	let held = state.get(&kind.with_state_key("fresh"));
 
-	assert_eq!(
-		state.get(&shortstatekey).map(AsRef::as_ref),
-		Some(fresh),
-		"the prev is not the holder of its new key",
-	);
+	assert_eq!(held.map(AsRef::as_ref), Some(fresh), "the prev is not the holder of its key");
+	assert!(key().await.is_ok(), "the prev's key was not interned");
 
 	Ok(())
 }

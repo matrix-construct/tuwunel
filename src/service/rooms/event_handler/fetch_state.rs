@@ -1,19 +1,20 @@
-use std::collections::{HashMap, hash_map};
+use std::collections::btree_map::Entry;
 
 use futures::FutureExt;
 use ruma::{OwnedEventId, RoomId, ServerName, events::StateEventType};
 use serde::Deserialize;
 use tuwunel_core::{Err, Result, debug, debug_warn, err, implement};
-use tuwunel_matrix::{Event, PduEvent, pdu::check_room_id};
+use tuwunel_matrix::{
+	Event, EventTypeExt, PduEvent, pdu::check_room_id, room::state::resolution::StateMap,
+};
 
 use super::eval::Eval;
-use crate::{
-	fetcher::{Op, Opts},
-	rooms::short::ShortStateKey,
-};
+use crate::fetcher::{Op, Opts};
 
 #[cfg(test)]
 mod tests;
+
+type StateIds = StateMap<OwnedEventId>;
 
 #[derive(Deserialize)]
 struct StateIdsResponse {
@@ -32,7 +33,7 @@ struct StateIdsResponse {
 pub(super) async fn fetch_state(
 	&self,
 	eval @ Eval { origin, room_id, event_id, .. }: Eval<'_>,
-) -> Result<Option<HashMap<u64, OwnedEventId>>> {
+) -> Result<Option<StateIds>> {
 	let opts = Opts::new(Op::StateIds, room_id.to_owned())
 		.event_id(event_id.to_owned())
 		.hint(origin.to_owned())
@@ -64,7 +65,7 @@ async fn assemble_state(
 	pdu_ids: Vec<OwnedEventId>,
 	eval @ Eval { room_id, create_event_id, .. }: Eval<'_>,
 	responder: &ServerName,
-) -> Result<HashMap<ShortStateKey, OwnedEventId>> {
+) -> Result<StateIds> {
 	let (pdu_ids, repeated) = distinct(pdu_ids);
 
 	if repeated > 0 {
@@ -73,47 +74,25 @@ async fn assemble_state(
 
 	debug!("Fetching state events");
 	let state_ids = pdu_ids.iter().map(AsRef::as_ref);
-	let state_vec = self
+	let events = self
 		.fetch_auth(eval, state_ids)
 		.boxed() // cold arm: federation fallback
 		.await;
 
-	let mut state: HashMap<ShortStateKey, OwnedEventId> = HashMap::with_capacity(state_vec.len());
-	for (pdu, _) in state_vec {
-		let state_key = room_state_key(&pdu, room_id)?;
-		let event_type = pdu.event_type().to_cow_str().into();
-		let shortstatekey = self
-			.services
-			.short
-			.get_or_create_shortstatekey(&event_type, state_key)
-			.await?;
+	let state = events
+		.into_iter()
+		.try_fold(StateIds::new(), |state, (pdu, _)| {
+			let state_key = room_state_key(&pdu, room_id)?;
 
-		match state.entry(shortstatekey) {
-			| hash_map::Entry::Vacant(v) => {
-				v.insert(pdu.event_id().to_owned());
-			},
-			| hash_map::Entry::Occupied(_) => {
-				return Err!(Request(InvalidParam(
-					"State event's type and state_key ({:?},{:?}) exists multiple times.",
-					pdu.event_type(),
-					state_key,
-				)));
-			},
-		}
-	}
+			with_event(state, &pdu, state_key)
+		})?;
 
 	// The original create event must still be in the state
-	let create_shortstatekey = self
-		.services
-		.short
-		.get_shortstatekey(&StateEventType::RoomCreate, "")
-		.await?;
+	let create_entry = state
+		.get(&StateEventType::RoomCreate.with_state_key(""))
+		.map(AsRef::as_ref);
 
-	if state
-		.get(&create_shortstatekey)
-		.map(AsRef::as_ref)
-		!= Some(create_event_id)
-	{
+	if create_entry != Some(create_event_id) {
 		return Err!(Database("Incoming event refers to wrong create event."));
 	}
 
@@ -135,4 +114,22 @@ fn room_state_key<'a>(pdu: &'a PduEvent, room_id: &RoomId) -> Result<&'a str> {
 	check_room_id(pdu, room_id)?;
 	pdu.state_key()
 		.ok_or_else(|| err!(Database("Found non-state pdu in state events.")))
+}
+
+/// Adds a state event to a fetched state.
+///
+/// Two events that share a type and state key fail the whole state, since neither
+/// can be told to be the right one.
+fn with_event(mut state: StateIds, pdu: &PduEvent, state_key: &str) -> Result<StateIds> {
+	match state.entry(pdu.event_type().with_state_key(state_key)) {
+		| Entry::Vacant(entry) => entry.insert(pdu.event_id().to_owned()),
+		| Entry::Occupied(_) =>
+			return Err!(Request(InvalidParam(
+				"State event's type and state_key ({:?},{:?}) exists multiple times.",
+				pdu.event_type(),
+				state_key,
+			))),
+	};
+
+	Ok(state)
 }
