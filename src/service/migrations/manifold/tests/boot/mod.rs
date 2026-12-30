@@ -8,8 +8,8 @@ use futures::FutureExt;
 use tuwunel_core::{Result, utils::TryReadyExt};
 
 use super::{
-	COPIED, LINEAR, SEEDED_BELOW, SKIPPED, assert_reads_as_blobs, config, ladder, room,
-	seed_rooms, seed_store, seeded_pointer,
+	COPIED, LINEAR, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, assert_reads_as_blobs, config,
+	ladder, room, seed_rooms, seed_store, seeded_pointer,
 };
 use crate::{
 	Services,
@@ -24,15 +24,6 @@ use crate::{
 };
 
 const LINEAGE: &[u8] = b"populate_userroomid_leftstate_table";
-
-const META: &str = "shortstatehash_statemeta";
-
-const STATE_MAPS: [&str; 4] = [
-	"roomcellposition_shorteventid",
-	"roomgroupcellposition_shorteventid",
-	"roomposition_changedcells",
-	META,
-];
 
 // A meta row no seed writes, as a crashed attempt could leave one.
 const STALE: u64 = 9_999;

@@ -31,7 +31,10 @@ use self::{
 	publish::{clear, commit, read_back_rooms},
 	sink::Stage,
 };
-use super::markers::{Class, Marker, Storage, present as stamped, storage as marker_storage};
+use super::{
+	marker_present,
+	markers::{Class, Marker, Storage, present as stamped, storage as marker_storage},
+};
 use crate::Services;
 
 /// The state migration's marker.
@@ -227,6 +230,34 @@ fn left_out(totals: &Totals<'_>, census: &Census, unread: u64) {
 		unread,
 		"Counted the legacy room state the migration left out."
 	);
+}
+
+/// Refuses a start that skips migrations while this database's state migration
+/// is pending.
+///
+/// Only a writable start that migrates runs the step, and until one has, the
+/// state maps hold no room.
+///
+/// # Errors
+///
+/// When the migration's marker is absent, or reading it fails.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "startup refuses through it once the state migration joins the ladder"
+	)
+)]
+pub(crate) async fn check_pending(services: &Services) -> Result {
+	if !marker_present(services, MARKER).await? {
+		return Err!(Config(
+			"database_migrations",
+			"The state migration is pending. Start once writable with database_migrations \
+			 enabled, then the setting may be disabled again; a read-only start cannot run it."
+		));
+	}
+
+	Ok(())
 }
 
 /// Refuses a database that lost a legacy state column before its state

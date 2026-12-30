@@ -35,6 +35,7 @@ use self::{
 	import_conduit_knocks::import_conduit_knocks,
 	import_conduit_profiles::migrate as import_conduit_profiles,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
+	manifold::has_row,
 	markers::{
 		Marker, check_unknown as check_unknown_markers, loose_present, present as stamped,
 		remove as remove_marker, remove_each as remove_markers, stamp as stamp_marker,
@@ -572,6 +573,37 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 	warn!("Created new RocksDB database with version {DATABASE_VERSION}");
 
 	Ok(())
+}
+
+/// Reports whether a database holds nothing a migration could act on.
+///
+/// Fresh needs no users, no room pointer, no legacy snapshot, and no other
+/// server's name stamped: a database without users that still holds state takes
+/// the migrations, and one another server owns meets the server name check.
+///
+/// # Errors
+///
+/// When a column or the stamp fails to read.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "startup decides by it once the state migration joins the ladder"
+	)
+)]
+pub(crate) async fn is_fresh(services: &Services) -> Result<bool> {
+	if has_row(services, "userid_password").await?
+		|| has_row(services, "roomid_shortstatehash").await?
+		|| has_row(services, "shortstatehash_statediff").await?
+	{
+		return Ok(false);
+	}
+
+	let fresh = stamped_owner(services)
+		.await?
+		.is_none_or(|owner| services.server.name == *owner);
+
+	Ok(fresh)
 }
 
 /// Apply any migrations

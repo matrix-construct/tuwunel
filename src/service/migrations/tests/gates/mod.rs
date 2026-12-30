@@ -1,15 +1,20 @@
-//! Tests the gates a start passes before it migrates: the schema version and
-//! the owner.
+//! Tests the gates a start passes before it migrates: the schema version, the
+//! owner, and what counts as a fresh database.
 //!
 //! A fresh start restamps the version and the owner, and a start that skips
 //! migrations returns early, so the version check runs ahead of both. A refusal,
 //! and the owner check of a start that skips migrations, write nothing.
 
+use ruma::room_id;
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 
 use super::config;
 use crate::{
-	migrations::{FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, migrations},
+	migrations::{
+		FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, is_fresh,
+		manifold::legacy::encode::{blob, pointer},
+		migrations,
+	},
 	test_utils::{alice, caught, fixture, refuses},
 };
 
@@ -116,6 +121,52 @@ async fn a_start_skipping_migrations_checks_the_owner_without_writing() -> Resul
 	let foreign = caught(migrations(services)).await;
 
 	assert_eq!(foreign, Ok(()), "a foreign database's own version passes");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn fresh_needs_no_users_state_or_other_owner() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let global = &db["global"];
+	let room_id = room_id!("!room:localhost");
+
+	assert!(is_fresh(services).await?, "a database holding nothing");
+
+	global.insert(SERVER_NAME_KEY, "localhost");
+
+	assert!(is_fresh(services).await?, "this server's stamp");
+
+	global.insert(SERVER_NAME_KEY, OTHER);
+
+	assert!(!is_fresh(services).await?, "another server's stamp");
+
+	global.insert(SERVER_NAME_KEY, [0x80_u8]);
+
+	assert!(is_fresh(services).await.is_err(), "an undecodable stamp is no answer");
+
+	global.insert(SERVER_NAME_KEY, "localhost");
+	pointer(db, room_id, 1);
+
+	assert!(!is_fresh(services).await?, "a room pointer");
+
+	db["roomid_shortstatehash"].remove(room_id);
+	blob(db, 1, None, &[(1, 1)].into(), &[].into());
+
+	assert!(!is_fresh(services).await?, "a legacy snapshot");
+
+	db["shortstatehash_statediff"].remove(&1_u64.to_be_bytes());
+
+	assert!(is_fresh(services).await?, "the state is gone again");
+
+	services.users.create(alice(), None, None).await?;
+
+	assert!(!is_fresh(services).await?, "a user");
 
 	Ok(())
 }
