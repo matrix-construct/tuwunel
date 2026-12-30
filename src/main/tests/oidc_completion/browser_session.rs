@@ -21,7 +21,7 @@ use super::{
 	USERNAME,
 	client::{PASSWORD, register_account},
 	config::amend,
-	location, parameter, post_form, register_client,
+	location, parameter, post_form, register_client, restore,
 };
 
 type Row = (Vec<u8>, Vec<u8>);
@@ -264,9 +264,7 @@ async fn dead_cookies_are_ignored(
 
 	sleep(Duration::from_millis(1100)).await;
 	assert_ignored(harness, &code, cookie).await?;
-	services
-		.config
-		.replace(Config::clone(&original))?;
+	restore(services, &original)?;
 
 	assert_honored(harness, &code, cookie).await
 }

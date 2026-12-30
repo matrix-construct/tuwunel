@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde_json::Value;
 use tokio::time::sleep;
 use tuwunel_core::{
-	Config, Result, err,
+	Result, err,
 	ruma::{MilliSecondsSinceUnixEpoch, UserId, thirdparty::Medium},
 	utils::hash::verify_password,
 };
@@ -26,6 +26,7 @@ use super::{
 	jwt::mint,
 	locked::refuse_while_locked,
 	requests::{asks_for_a_proof, dropped_send_is_not_sent, offers_email, repeats_without_mail},
+	restore::restore,
 };
 
 const A_OLD_PASSWORD: &str = "email-reset-a-old-password";
@@ -468,10 +469,7 @@ async fn refuse_without_password_login(phase: Phase<'_>) -> Result {
 	let reset = persisted_reset(phase, A_REFUSED_PASSWORD);
 	let (status, body) = reset_password(phase.client, phase.base, reset).await?;
 
-	phase
-		.services
-		.config
-		.replace(Config::clone(&original))?;
+	restore(phase.services, &original)?;
 
 	assert_eq!(status, 403, "reset without password login: {body}");
 

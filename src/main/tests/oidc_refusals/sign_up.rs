@@ -2,7 +2,7 @@ use serde_json::Value;
 use tuwunel_core::{Config, Result};
 use tuwunel_service::registration_tokens::TokenExpires;
 
-use super::{Site, config::amend};
+use super::{Site, config::amend, restore::restore};
 
 /// Sign-up is offered only while the built-in page can finish it, which an
 /// email requirement rules out.
@@ -33,11 +33,7 @@ pub(super) async fn sign_up(site: &Site<'_>) -> Result {
 
 	assert_offered(site, "email with a token", false).await?;
 	tokens.revoke_token(&token).await?;
-	site.services
-		.config
-		.replace(Config::clone(&original))?;
-
-	Ok(())
+	restore(site.services, &original)
 }
 
 /// The metadata, the login page's link and the page for `prompt=create` agree.

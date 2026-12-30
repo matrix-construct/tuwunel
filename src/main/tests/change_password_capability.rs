@@ -16,6 +16,8 @@ mod client;
 #[path = "fixture/config.rs"]
 mod config;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 
 #[cfg(feature = "jwt_login")]
 mod jwt;
@@ -38,6 +40,7 @@ use self::{
 	config::amend,
 	fixture::boot,
 	refused::refused,
+	restore::restore,
 };
 
 #[derive(Clone, Copy)]
@@ -127,10 +130,7 @@ async fn no_provider_left(site: Site<'_>) -> Result {
 	assert_eq!(offered["flows"], json!([]), "{offered}");
 	assert!(!told(site, &token("sso"), "").await?, "no provider is left");
 
-	site.services
-		.config
-		.replace(Config::clone(&original))
-		.map(drop)
+	restore(site.services, &original)
 }
 
 /// A device whose own provider is gone is offered the only one left.

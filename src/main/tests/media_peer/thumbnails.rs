@@ -11,7 +11,7 @@ use axum::{
 };
 use image::{ImageFormat, ImageReader, RgbImage};
 use tuwunel_core::{
-	Config, Err, Error, Result, err,
+	Err, Error, Result, err,
 	ruma::{Mxc, ServerName, api::error::ErrorKind, media::Method},
 };
 use tuwunel_service::{
@@ -19,7 +19,7 @@ use tuwunel_service::{
 	media::{Animate, Dim, Media},
 };
 
-use super::{amend, answered, asked, asked_with, fixture_user, multipart};
+use super::{amend, answered, asked, asked_with, fixture_user, multipart, restore::restore};
 
 const WIDE: &str = "peerthumbnail0wide";
 
@@ -193,7 +193,7 @@ async fn a_peers_video_is_answered_with_its_frame(
 
 	let error = refusal(services, peer, UNKEPT, size).await;
 
-	services.config.replace(Config::clone(&kept))?;
+	restore(services, &kept)?;
 	is_refused_as(&error?, StatusCode::BAD_REQUEST, &ErrorKind::Unknown)
 }
 

@@ -9,6 +9,8 @@ mod client;
 #[path = "fixture/config.rs"]
 mod config;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 
 #[path = "fixture/markup.rs"]
 mod markup;
@@ -24,7 +26,7 @@ use serde_json::Value;
 use tuwunel_core::{Config, Result};
 use tuwunel_service::Services;
 
-use self::{config::amend, fixture::boot, markup::attributes};
+use self::{config::amend, fixture::boot, markup::attributes, restore::restore};
 
 #[derive(Clone, Copy)]
 struct Site<'a> {
@@ -237,9 +239,7 @@ async fn answers(site: Site<'_>) -> Result {
 		let original = amend(site.services, change)?;
 
 		assert_eq!(ask(site, "", ADDRESS).await?, expected, "{case}");
-		site.services
-			.config
-			.replace(Config::clone(&original))?;
+		restore(site.services, &original)?;
 	}
 
 	amend(site.services, |mut config| {

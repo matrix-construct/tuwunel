@@ -59,6 +59,8 @@ mod finish_stub;
 mod maintain;
 #[path = "media_peer/refusals.rs"]
 mod refusals;
+#[path = "fixture/restore.rs"]
+mod restore;
 #[path = "fixture/stub.rs"]
 mod stub;
 #[path = "media_peer/thumbnails.rs"]

@@ -11,6 +11,8 @@ mod config;
 #[path = "sso/confirm.rs"]
 mod confirm;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 
 #[path = "fixture/markup.rs"]
 mod markup;
@@ -37,6 +39,7 @@ use self::{
 	fixture::boot,
 	markup::attributes,
 	plain_stub::{loopback, serve},
+	restore::restore,
 	sso::{authorize, complete, option, parameter, provider, stand_in::endpoints},
 };
 
@@ -187,9 +190,7 @@ async fn follows_the_flows(site: Site<'_>) -> Result {
 			assert_eq!(types.contains(&login_type), expected, "{case}: {types:?}");
 		}
 
-		site.services
-			.config
-			.replace(Config::clone(&original))?;
+		restore(site.services, &original)?;
 	}
 
 	Ok(())

@@ -24,7 +24,9 @@ use tuwunel_service::{
 	users::NewDevice,
 };
 
-use self::{config::amend, fixture::boot, single_sign_on::single_sign_on_pages};
+use self::{
+	config::amend, fixture::boot, restore::restore, single_sign_on::single_sign_on_pages,
+};
 
 #[expect(
 	dead_code,
@@ -34,6 +36,8 @@ mod client;
 #[path = "fixture/config.rs"]
 mod config;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 #[path = "uiaa_fallback_pages/single_sign_on.rs"]
 mod single_sign_on;
 
@@ -113,11 +117,7 @@ async fn dummy_registers(&self) -> Result {
 	assert_done(done).await?;
 	assert_eq!(self.register("pagesdummy", &session).await?.0, StatusCode::OK);
 
-	self.services
-		.config
-		.replace(Config::clone(&original))?;
-
-	Ok(())
+	restore(self.services, &original)
 }
 
 /// Registration asks for the token before the terms, each on its own page.

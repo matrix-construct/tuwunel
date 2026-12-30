@@ -5,7 +5,7 @@ use std::any::TypeId;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Config, Err, Result,
+	Err, Result,
 	ruma::{UserId, api::client::device::delete_devices::v3::Request as DeleteRequest},
 };
 use tuwunel_service::{
@@ -21,6 +21,7 @@ use self::{
 	Link::{Missing, Pending, Resolved, Unreadable},
 	config::amend,
 	fixture::boot,
+	restore::restore,
 	uiaa_signing::exercise as exercise_signing,
 };
 
@@ -34,6 +35,8 @@ mod config;
 #[path = "fixture/cross_signing.rs"]
 mod cross_signing;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 mod uiaa_signing;
 
 /// How a session seeded for an account reads back when the challenge is built.
@@ -542,11 +545,7 @@ async fn short_password_changes(services: &Services, base: &str) -> Result {
 
 	assert_eq!(status, StatusCode::OK, "{answer}");
 
-	services
-		.config
-		.replace(Config::clone(&original))?;
-
-	Ok(())
+	restore(services, &original)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

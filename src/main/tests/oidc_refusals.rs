@@ -31,6 +31,9 @@ mod client;
 #[path = "fixture/config.rs"]
 mod config;
 
+#[path = "fixture/restore.rs"]
+mod restore;
+
 #[path = "oidc_refusals/errors.rs"]
 mod errors;
 

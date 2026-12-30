@@ -10,7 +10,7 @@ use serde_json::Value;
 use tuwunel_core::{Config, Result};
 use tuwunel_service::Services;
 
-use self::{config::amend, fixture::boot};
+use self::{config::amend, fixture::boot, restore::restore};
 
 #[expect(
 	dead_code,
@@ -21,6 +21,8 @@ mod client;
 #[path = "fixture/config.rs"]
 mod config;
 mod fixture;
+#[path = "fixture/restore.rs"]
+mod restore;
 
 const TOKEN: &str = "validity-limit-token";
 const BURST: usize = 5;
@@ -50,9 +52,7 @@ fn registration_token_validity_limit() -> Result {
 			assert_eq!(response.status(), StatusCode::FORBIDDEN, "registration closed");
 		}
 
-		services
-			.config
-			.replace(Config::clone(&original))?;
+		restore(services, &original)?;
 
 		for guess in 0..BURST {
 			let response = ask(services, base, "192.0.2.1", &format!("guess-{guess}")).await?;

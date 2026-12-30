@@ -26,6 +26,8 @@ mod locked;
 mod phases;
 #[path = "email_password_reset/requests.rs"]
 mod requests;
+#[path = "fixture/restore.rs"]
+mod restore;
 #[path = "email_password_reset/scenarios.rs"]
 mod scenarios;
 mod smtp;

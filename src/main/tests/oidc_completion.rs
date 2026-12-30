@@ -19,6 +19,8 @@ mod key_reset;
 
 #[path = "fixture/config.rs"]
 mod config;
+#[path = "fixture/restore.rs"]
+mod restore;
 
 #[path = "oidc_completion/session_selection.rs"]
 mod session_selection;
@@ -55,6 +57,7 @@ use self::{
 	device_registration::device_registration,
 	fixture::boot,
 	key_reset::key_reset,
+	restore::restore,
 	session_selection::session_selection,
 };
 
@@ -1306,11 +1309,7 @@ async fn check_password_disabled(services: &Services, client: &Client, base: &st
 
 	assert_eq!(response.status(), StatusCode::OK);
 
-	services
-		.config
-		.replace(Config::clone(&original))?;
-
-	Ok(())
+	restore(services, &original)
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
