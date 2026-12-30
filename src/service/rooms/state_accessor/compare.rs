@@ -28,8 +28,8 @@ type Entry = Result<KeyedEntry>;
 ///
 /// An entry is added when the second state holds it and the first does not: a
 /// changed cell contributes its new event, and a removed one nothing. The read
-/// is best effort, as [`Self::state_added`] is: when either state cannot be read,
-/// nothing is added. A legacy key whose reverse mapping fails is `None`.
+/// is best effort: when either state cannot be read, nothing is added. A legacy
+/// key whose reverse mapping fails is `None`.
 ///
 /// Equal bases are not read. A handle never equals a route resolved from it, so
 /// a caller that resolved one side of an unchanged pair passes that route as

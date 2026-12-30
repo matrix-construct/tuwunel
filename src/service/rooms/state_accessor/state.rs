@@ -2,8 +2,8 @@
 //!
 //! A read takes a state handle, or the route a request already resolved for it,
 //! and reads the store that route names. The reads that answer in short state
-//! keys take a handle alone and read the legacy store, the only one that holds
-//! such keys.
+//! keys serve the legacy arms of the others: they take a handle alone and read
+//! the legacy store, the only one that holds such keys.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
@@ -599,7 +599,7 @@ fn keys_on<'a>(
 /// Entries absent from the first hash and present in the second are returned.
 /// Failure to load either snapshot produces an empty stream.
 #[implement(super::Service)]
-pub fn state_added(
+pub(super) fn state_added(
 	&self,
 	shortstatehash: pair_of!(ShortStateHash),
 ) -> impl Stream<Item = (ShortStateKey, ShortEventId)> + Send + '_ {
@@ -680,85 +680,6 @@ where
 		})
 }
 
-/// Streams short state keys and resolvable event IDs from a snapshot.
-///
-/// Snapshot and reverse-mapping failures are skipped, so this best-effort
-/// stream can be partial. Use [`Self::state_full_ids_strict`] for completeness.
-#[implement(super::Service)]
-pub fn state_full_ids(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = (ShortStateKey, OwnedEventId)> + Send + '_ {
-	self.state_full_shortids(shortstatehash)
-		.ignore_err()
-		.unzip()
-		.map(|(shortstatekeys, shorteventids): (Vec<_>, Vec<_>)| {
-			self.services
-				.short
-				.multi_get_eventid_from_short(shorteventids.into_iter().stream())
-				.zip(shortstatekeys.into_iter().stream())
-				.ready_filter_map(|(eid, ssk)| eid.ok().map(|eid| (ssk, eid)))
-		})
-		.flatten_stream()
-}
-
-/// Streams a complete short-state-key to event-ID map for a snapshot.
-///
-/// Snapshot and reverse-mapping failures are returned without yielding a
-/// partial map.
-#[implement(super::Service)]
-pub fn state_full_ids_strict(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = Result<(ShortStateKey, OwnedEventId)>> + Send + '_ {
-	self.full_ids_complete(self.state_full_shortids(shortstatehash))
-		.map_ok(Vec::into_iter)
-		.map_ok(IterStream::try_stream)
-		.try_flatten_stream()
-}
-
-/// Loads a complete short-state-key to event-ID map for a snapshot.
-///
-/// Snapshot and reverse-mapping failures are returned instead of a partial
-/// map. Pairs keep the snapshot's order; [`Self::state_full_ids_strict`]
-/// streams the same pairs.
-#[implement(super::Service)]
-pub async fn state_full_ids_complete(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> Result<Vec<(ShortStateKey, OwnedEventId)>> {
-	self.full_ids_complete(self.state_full_shortids(shortstatehash))
-		.await
-}
-
-/// Resolves a snapshot's pairs to a complete short-state-key to event-ID map.
-///
-/// The first failure is returned instead of a partial map. Pairs keep their
-/// input order.
-#[implement(super::Service)]
-async fn full_ids_complete<Pairs>(
-	&self,
-	pairs: Pairs,
-) -> Result<Vec<(ShortStateKey, OwnedEventId)>>
-where
-	Pairs: Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send,
-{
-	pairs
-		.try_unzip()
-		.and_then(async move |(shortstatekeys, shorteventids): (Vec<_>, Vec<_>)| {
-			self.services
-				.short
-				.multi_get_eventid_from_short(shorteventids.into_iter().stream())
-				.zip(shortstatekeys.into_iter().stream())
-				.map(|(event_id, shortstatekey)| {
-					event_id.map(|event_id| (shortstatekey, event_id))
-				})
-				.try_collect()
-				.await
-		})
-		.await
-}
-
 /// Resolves every short event ID of a snapshot to its event ID.
 ///
 /// The whole input is read before the first lookup, so a failed entry or lookup
@@ -784,9 +705,9 @@ where
 
 /// Streams the resolvable event IDs of a snapshot, in its order.
 ///
-/// Best effort, as [`Self::state_full_ids`] is: a snapshot that fails to load
-/// yields nothing (a debug build panics on it, as `ignore_err` does), and an
-/// entry whose event ID does not resolve is skipped.
+/// Best effort: a snapshot that fails to load yields nothing (a debug build
+/// panics on it, as `ignore_err` does), and an entry whose event ID does not
+/// resolve is skipped.
 #[implement(super::Service)]
 pub fn state_full_event_ids<'a, Handle>(
 	&'a self,
@@ -920,7 +841,7 @@ fn shorteventids_on<'a>(
 /// A snapshot-load failure is yielded as an error. Once loaded, the immutable
 /// compressed state is copied into the stream without further lookups.
 #[implement(super::Service)]
-pub fn state_full_shortids(
+pub(super) fn state_full_shortids(
 	&self,
 	shortstatehash: ShortStateHash,
 ) -> impl Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send + '_ {

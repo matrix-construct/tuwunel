@@ -267,9 +267,9 @@ pub fn view_full_pdus(&self, view: StateView) -> impl Stream<Item = impl Event> 
 
 /// Streams every PDU of a view while preserving errors.
 ///
-/// Strict, as [`Self::state_full_ids_strict`] is, except that the entry the
-/// cell replaces leaves before its lookups, which then cannot fail the read. A
-/// row that does not decode still does, even the replaced one.
+/// A failed read of the view's base, of an event ID or of a PDU is an error in
+/// the stream. The entry the cell replaces skips its event ID and PDU lookups,
+/// but its row must still decode.
 #[implement(super::Service)]
 pub fn view_full_pdus_strict(
 	&self,
@@ -293,8 +293,10 @@ pub fn view_full_pdus_strict(
 
 /// Streams the keys and resolvable event IDs of a view.
 ///
-/// Best effort, as [`Self::state_full_ids`] is. The keys are logical because
-/// the cell's key may have no short ID.
+/// Best effort: a base that fails to load yields the cell alone (a debug build
+/// panics on it, as `ignore_err` does), and an entry whose key or event ID does
+/// not resolve is left out. The keys are logical because the cell's key may have
+/// no short ID.
 #[implement(super::Service)]
 pub fn view_full_keyed_ids(
 	&self,
