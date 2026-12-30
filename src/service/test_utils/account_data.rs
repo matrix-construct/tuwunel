@@ -7,7 +7,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use futures::TryFutureExt;
 use ruma::{
-	EventId, RoomId, UserId,
+	EventId, OwnedEventId, RoomId, UserId,
 	events::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
@@ -16,12 +16,12 @@ use ruma::{
 };
 use serde_json::{Map, Value as JsonValue, json, to_value};
 use tuwunel_core::Result;
+use tuwunel_matrix::{EventTypeExt, TypeStateKey};
 
 use super::{bob, pdu_json, save_room_state, store_outlier, with_state_key};
 use crate::{
 	Services,
 	account_data::{Revision, Updating},
-	rooms::state_compressor::CompressedStateEvent,
 };
 
 /// The display name mention rule, one of the three MSC4210 retired.
@@ -30,7 +30,7 @@ use crate::{
 pub(crate) const RETIRED_RULE: &str = ".m.rule.contains_display_name";
 
 /// Makes `room_id`'s current state a lone create event naming `predecessor`,
-/// returning the create's state entry.
+/// returning that state's one entry.
 ///
 /// No member event is stored, so a test's transitions are the room's only
 /// membership.
@@ -39,7 +39,7 @@ pub(crate) async fn successor(
 	room_id: &RoomId,
 	event_id: &EventId,
 	predecessor: &RoomId,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let content = json!({
 		"room_version": "11",
 		"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
@@ -52,7 +52,7 @@ pub(crate) async fn successor(
 
 	save_room_state(services, room_id, Arc::new([entry].into())).await?;
 
-	Ok(entry)
+	Ok((create.with_state_key(""), event_id.to_owned()))
 }
 
 /// Gives `user_id` the account data a join copies from `predecessor`.

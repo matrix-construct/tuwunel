@@ -4,8 +4,13 @@
 //! readable. The tests also watch the counter advance and hold a user's account
 //! data lock to park the replay behind it.
 
-use std::{pin::pin, sync::Arc, time::Duration};
+use std::{
+	pin::pin,
+	sync::{Arc, OnceLock},
+	time::Duration,
+};
 
+use futures::TryFutureExt;
 use ruma::{
 	EventId, OwnedEventId, RoomId, UserId, event_id,
 	events::{
@@ -17,27 +22,25 @@ use ruma::{
 use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{
-	Result, at,
+	Result,
 	config::Figment,
-	utils::{BoolExt, IterStream, future::pending_after},
+	utils::{BoolExt, IterStream, future::pending_after, u64_from_bytes},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::{EventTypeExt, PduCount};
+use tuwunel_matrix::{EventTypeExt, PduCount, TypeStateKey, room::state::resolution::StateMap};
 
 use super::Events;
 use crate::{
 	Services,
 	rooms::{
 		manifold::Change,
-		short::ShortEventId,
-		state_compressor::{
-			CompressedStateEvent, HashSetCompressStateEvent, parse_compressed_state_event,
-		},
+		short::{ShortEventId, ShortStateHash},
+		state_compressor::HashSetCompressStateEvent,
 	},
 	test_utils::{
 		aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
-		put_predecessor_data, readable, save_room_state, set_membership, store_outlier,
-		successor, with_state_key, write_holding,
+		put_predecessor_data, readable, save_room_state, set_membership, store_cell, successor,
+		with_state_key, write_holding,
 	},
 };
 
@@ -50,6 +53,9 @@ const PARKED: Duration = Duration::from_millis(500);
 /// A replay waiting on a lock it holds itself never returns, so the test of a
 /// member named twice needs a deadline to fail rather than hang.
 const HUNG: Duration = Duration::from_secs(10);
+
+type State = StateMap<OwnedEventId>;
+type Cell = (TypeStateKey, OwnedEventId);
 
 /// A member event [`stored_member`] stores: `user_id`'s, in `room_id`, under
 /// the state key `cell`.
@@ -69,8 +75,8 @@ struct Stored<'a> {
 ///
 /// At its row's first notification, each probe checks Alice's and Carol's
 /// joins, Bob's departure in place of his join, the joined count at two and the
-/// pointer naming the saved snapshot, so any of them committed in a write of its
-/// own fails a probe. The count goes from one before the replay to two, so a
+/// pointer, which the room lacked and which keeps the value a probe first saw,
+/// so any of them committed in a write of its own fails a probe. The count goes from one before the replay to two, so a
 /// count read outside the replay's write fails it too.
 #[tokio::test]
 async fn a_replay_commits_its_members_and_counts_in_one_write() -> Result {
@@ -85,8 +91,7 @@ async fn a_replay_commits_its_members_and_counts_in_one_write() -> Result {
 	let joined = member(services, room(), alice(), "join").await?;
 	let left = member(services, room(), bob(), "leave").await?;
 	let also_joined = member(services, room(), carol(), "join").await?;
-	let saved = saved(services, room(), [joined, left, also_joined]).await?;
-	let snapshot = saved.shortstatehash;
+	let state = [joined, left, also_joined].into();
 	let room_key = || KeyBuf::from_slice(room().as_bytes());
 	let rows = [
 		("roomuserid_joined", serialize_key((room(), alice()))?),
@@ -95,18 +100,28 @@ async fn a_replay_commits_its_members_and_counts_in_one_write() -> Result {
 		("roomid_shortstatehash", room_key()),
 	];
 
-	let forced = force(services, room(), saved);
+	let pointer = services.db["roomid_shortstatehash"].get_blocking(room());
+
+	assert!(pointer.is_err(), "the room has a state already");
+
+	let named = Arc::new(OnceLock::new());
+	let probed = named.clone();
+	let forced = force(services, room(), &state);
 	let seen = one_write(services, &rows, forced, move |services| {
 		readable(services, "roomuserid_joined", (room(), alice()))
 			&& readable(services, "roomuserid_joined", (room(), carol()))
 			&& readable(services, "roomuserid_leftcount", (room(), bob()))
 			&& !readable(services, "roomuserid_joined", (room(), bob()))
 			&& aggregate_count(services, "roomid_joinedcount", room()) == Some(2)
-			&& points_at(services, room(), snapshot)
+			&& points_at(services, room(), &probed)
 	})
 	.await?;
 
+	let (pointer, current) = current_state(services, room()).await?;
+
 	assert_eq!(seen, [Some(true); 4], "a replayed row outside the replay's write");
+	assert_eq!(named.get(), Some(&pointer), "the pointer moved after the write");
+	assert_eq!(current, state, "the forced state installed");
 
 	Ok(())
 }
@@ -124,13 +139,13 @@ async fn a_failed_preparation_takes_no_count_and_writes_nothing() -> Result {
 
 	let services = &fixture.services;
 	let kept = member(services, room(), carol(), "join").await?;
-	let pointer = save_room_state(services, room(), Arc::new([kept].into())).await?;
+	let pointer = install(services, room(), kept).await?;
 
 	services.db["roomuserid_leftcount"].insert(&serialize_key((room(), bob()))?, b"bad");
 
-	let saved = join_and_leave(services).await?;
+	let state = join_and_leave(services).await?;
 	let dispatched = services.globals.pending_count().end;
-	let forced = force(services, room(), saved).await;
+	let forced = force(services, room(), &state).await;
 
 	assert!(forced.is_err(), "an unreadable departure refuses the replay");
 	assert_eq!(services.globals.pending_count().end, dispatched, "the replay took a count");
@@ -177,8 +192,7 @@ async fn a_forced_state_without_members_rebuilds_the_aggregate() -> Result {
 	cache.mark_as_joined(bridged, room(), PduCount::Normal(1));
 	services.db["roomid_version"].insert(room(), b"10");
 
-	let saved = saved(services, room(), [topic(services).await?]).await?;
-	let snapshot = saved.shortstatehash;
+	let state = [topic(services).await?].into();
 	let room_key = || KeyBuf::from_slice(room().as_bytes());
 	let rows = [
 		("roomid_joinedcount", room_key()),
@@ -186,21 +200,32 @@ async fn a_forced_state_without_members_rebuilds_the_aggregate() -> Result {
 		("roomid_version", room_key()),
 	];
 
-	let forced = force(services, room(), saved);
+	let pointer = services.db["roomid_shortstatehash"].get_blocking(room());
+
+	assert!(pointer.is_err(), "the room has a state already");
+
+	let named = Arc::new(OnceLock::new());
+	let probed = named.clone();
+	let forced = force(services, room(), &state);
 	let seen = one_write(services, &rows, forced, move |services| {
 		aggregate_count(services, "roomid_joinedcount", room()) == Some(1)
-			&& points_at(services, room(), snapshot)
+			&& points_at(services, room(), &probed)
 			&& services.db["roomid_version"]
 				.get_blocking(room())
 				.is_err()
 	})
 	.await?;
 
+	let (pointer, current) = current_state(services, room()).await?;
+
 	assert_eq!(
 		seen,
 		[Some(true); 3],
 		"the counts, the pointer or the version's removal outside the force's write"
 	);
+
+	assert_eq!(named.get(), Some(&pointer), "the pointer moved after the write");
+	assert_eq!(current, state, "the forced state installed");
 
 	assert!(
 		cache
@@ -230,7 +255,7 @@ async fn the_first_count_is_held_until_the_replay_commits() -> Result {
 
 	set_membership(services, room(), bob(), MembershipState::Join).await?;
 
-	let saved = join_and_leave(services).await?;
+	let state = join_and_leave(services).await?;
 	let first = services
 		.globals
 		.pending_count()
@@ -238,7 +263,7 @@ async fn the_first_count_is_held_until_the_replay_commits() -> Result {
 		.saturating_add(1);
 
 	let rows = [("roomuserid_joined", serialize_key((room(), alice()))?)];
-	let forced = force(services, room(), saved);
+	let forced = force(services, room(), &state);
 	let seen = one_write(services, &rows, forced, move |services| {
 		let globals = &services.globals;
 
@@ -265,11 +290,7 @@ async fn a_replay_leaves_out_the_member_its_event_names() -> Result {
 	let services = &fixture.services;
 	let joined = member(services, room(), alice(), "join").await?;
 	let also_joined = member(services, room(), carol(), "join").await?;
-	let events = services
-		.state
-		.replay_added(&[joined, also_joined].into())
-		.await?;
-
+	let events = added(services, &[joined, also_joined].into()).await?;
 	let replay = services
 		.state
 		.prepare_replay(room(), &events, Some(alice()))
@@ -306,11 +327,7 @@ async fn a_replays_joins_count_the_members_it_changes() -> Result {
 	let joined = member(services, room(), alice(), "join").await?;
 	let left = member(services, room(), bob(), "leave").await?;
 	let kept = member(services, room(), carol(), "join").await?;
-	let events = services
-		.state
-		.replay_added(&[joined, left, kept].into())
-		.await?;
-
+	let events = added(services, &[joined, left, kept].into()).await?;
 	let state = &services.state;
 	let replay = state
 		.prepare_replay(room(), &events, Some(alice()))
@@ -349,11 +366,10 @@ async fn a_recorded_departure_takes_no_count() -> Result {
 
 	let cache = &services.state_cache;
 	let departed = cache.get_departure_count(room(), bob()).await?;
-	let cells = [member(services, room(), bob(), "leave").await?];
-	let saved = saved(services, room(), cells).await?;
+	let state = leave(services).await?;
 	let dispatched = services.globals.pending_count().end;
 
-	force(services, room(), saved).await?;
+	force(services, room(), &state).await?;
 
 	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
 	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
@@ -380,11 +396,10 @@ async fn a_forgotten_departure_takes_no_count() -> Result {
 	cache.forget(room(), bob()).await?;
 
 	let departed = cache.get_departure_count(room(), bob()).await?;
-	let cells = [member(services, room(), bob(), "leave").await?];
-	let saved = saved(services, room(), cells).await?;
+	let state = leave(services).await?;
 	let dispatched = services.globals.pending_count().end;
 
-	force(services, room(), saved).await?;
+	force(services, room(), &state).await?;
 
 	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
 	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
@@ -411,16 +426,17 @@ async fn a_replay_copies_each_first_join_beside_a_client_write() -> Result {
 	put_predecessor_data(services, old, alice()).await?;
 	put_predecessor_data(services, old, carol()).await?;
 
-	let cells = [
+	let state = [
 		create,
 		member(services, new, alice(), "join").await?,
 		member(services, new, carol(), "join").await?,
 	];
 
-	let saved = saved(services, new, cells).await?;
+	let state = saved(services, new, state.into()).await?;
+
 	let dispatched = services.globals.pending_count().end;
 	let updating = services.account_data.lock(alice()).await;
-	let forced = force(services, new, saved);
+	let forced = force(services, new, &state);
 	let mut forced = pin!(forced);
 
 	assert!(pending_after(PARKED, forced.as_mut()).await, "the replay waits for the lock");
@@ -480,14 +496,14 @@ async fn a_member_named_twice_keeps_its_membership() -> Result {
 		cell: "@alice-again:localhost",
 	};
 
-	let cells = [
+	let state = [
 		create,
 		member(services, new, alice(), "join").await?,
 		stored_member(services, again).await?,
-	];
+	]
+	.into();
 
-	let saved = saved(services, new, cells).await?;
-	let forced = timeout(HUNG, force(services, new, saved)).await;
+	let forced = timeout(HUNG, force(services, new, &state)).await;
 
 	assert!(matches!(forced, Ok(Ok(()))), "the replay did not finish: {forced:?}");
 	assert!(!readable(services, "roomuserid_joined", (new, alice())), "a join applied");
@@ -507,8 +523,8 @@ async fn an_unreadable_member_event_refuses_the_replay() -> Result {
 
 	let services = &fixture.services;
 	let kept = member(services, room(), carol(), "join").await?;
-	let pointer = save_room_state(services, room(), Arc::new([kept].into())).await?;
-	let cells = [
+	let pointer = install(services, room(), kept).await?;
+	let state = [
 		member(services, room(), alice(), "join").await?,
 		member(services, room(), bob(), "join").await?,
 	];
@@ -517,9 +533,9 @@ async fn an_unreadable_member_event_refuses_the_replay() -> Result {
 
 	services.db["eventid_outlierpdu"].insert(unreadable.as_bytes(), b"{");
 
-	let saved = saved(services, room(), cells).await?;
+	let state = saved(services, room(), state.into()).await?;
 	let dispatched = services.globals.pending_count().end;
-	let forced = force(services, room(), saved).await;
+	let forced = force(services, room(), &state).await;
 
 	assert!(forced.is_err(), "an unreadable member event refuses the replay");
 	assert_eq!(services.globals.pending_count().end, dispatched, "the replay took a count");
@@ -557,23 +573,16 @@ async fn an_unreadable_non_member_event_is_skipped() -> Result {
 	let topic = with_state_key(topic, "");
 	let kind = StateEventType::RoomTopic;
 	let joined = member(services, room(), alice(), "join").await?;
-	let unread = store_outlier(services, &kind, "", topic_id, topic).await?;
+	let unread = store_cell(services, kind, "", topic_id, topic).await?;
 
 	services.db["eventid_outlierpdu"].insert(topic_id.as_bytes(), b"{");
 
-	let saved = saved(services, room(), [joined, unread]).await?;
-	let shortstatehash = saved.shortstatehash;
+	let state = [joined, unread].into();
 
-	force(services, room(), saved).await?;
+	force(services, room(), &state).await?;
 
 	assert!(readable(services, "roomuserid_joined", (room(), alice())), "the member skipped");
-
-	let current = services
-		.state
-		.get_room_shortstatehash(room())
-		.await?;
-
-	assert_eq!(current, shortstatehash, "the state not installed");
+	assert_eq!(current_state(services, room()).await?.1, state, "the state not installed");
 
 	Ok(())
 }
@@ -645,17 +654,15 @@ async fn a_removed_member_keeps_its_membership() -> Result {
 	};
 
 	let services = &fixture.services;
-	let cells = [member(services, room(), bob(), "join").await?];
-	let joined = saved(services, room(), cells).await?;
+	let joined = [member(services, room(), bob(), "join").await?].into();
 
-	force(services, room(), joined).await?;
+	force(services, room(), &joined).await?;
 
 	assert!(readable(services, "roomuserid_joined", (room(), bob())), "the join replayed");
 
-	let cells = [member(services, room(), alice(), "join").await?];
-	let replaced = saved(services, room(), cells).await?;
+	let replaced = [member(services, room(), alice(), "join").await?].into();
 
-	force(services, room(), replaced).await?;
+	force(services, room(), &replaced).await?;
 
 	assert!(readable(services, "roomuserid_joined", (room(), alice())), "the join replayed");
 	assert!(
@@ -689,10 +696,9 @@ async fn a_replay_drops_the_rooms_cached_appservice_answers() -> Result {
 		"a bridged member already"
 	);
 
-	let cells = [member(services, room(), bridged, "join").await?];
-	let saved = saved(services, room(), cells).await?;
+	let state = [member(services, room(), bridged, "join").await?].into();
 
-	force(services, room(), saved).await?;
+	force(services, room(), &state).await?;
 
 	assert!(
 		cache
@@ -704,27 +710,30 @@ async fn a_replay_drops_the_rooms_cached_appservice_answers() -> Result {
 	Ok(())
 }
 
-/// Saves Alice's join and Bob's leave as a snapshot of [`room`].
-async fn join_and_leave(services: &Services) -> Result<HashSetCompressStateEvent> {
-	let cells = [
-		member(services, room(), alice(), "join").await?,
-		member(services, room(), bob(), "leave").await?,
-	];
+async fn join_and_leave(services: &Services) -> Result<State> {
+	let joined = member(services, room(), alice(), "join").await?;
+	let left = member(services, room(), bob(), "leave").await?;
 
-	saved(services, room(), cells).await
+	saved(services, room(), [joined, left].into()).await
+}
+
+async fn leave(services: &Services) -> Result<State> {
+	let left = member(services, room(), bob(), "leave").await?;
+
+	saved(services, room(), [left].into()).await
 }
 
 /// Stores a topic of [`room`] as an outlier, returning its state entry.
 ///
-/// A snapshot holding it changes the room's state without naming a member, so
-/// its replay stages nothing.
-async fn topic(services: &Services) -> Result<CompressedStateEvent> {
+/// A state holding it changes the room's state without naming a member, so its
+/// replay stages nothing.
+async fn topic(services: &Services) -> Result<Cell> {
 	let kind = StateEventType::RoomTopic;
 	let event_id = event_id!("$topic:localhost");
 	let content = json!({ "topic": "forced" });
 	let pdu = with_state_key(pdu_json(event_id, room(), alice(), &kind, &content), "");
 
-	store_outlier(services, &kind, "", event_id, pdu).await
+	store_cell(services, kind, "", event_id, pdu).await
 }
 
 async fn short_member(
@@ -732,10 +741,9 @@ async fn short_member(
 	user_id: &UserId,
 	membership: &str,
 ) -> Result<ShortEventId> {
-	member(services, room(), user_id, membership)
-		.await
-		.map(parse_compressed_state_event)
-		.map(at!(1))
+	let (_, event_id) = member(services, room(), user_id, membership).await?;
+
+	services.short.get_shorteventid(&event_id).await
 }
 
 fn holds_only(events: &Events, event_id: &EventId) -> bool {
@@ -753,7 +761,7 @@ async fn member(
 	room_id: &RoomId,
 	user_id: &UserId,
 	membership: &str,
-) -> Result<CompressedStateEvent> {
+) -> Result<Cell> {
 	let event_id = member_event(user_id, membership)?;
 	let stored = Stored {
 		room_id,
@@ -791,40 +799,62 @@ async fn stored_member(
 		event_id,
 		cell,
 	}: Stored<'_>,
-) -> Result<CompressedStateEvent> {
+) -> Result<Cell> {
 	let kind = StateEventType::RoomMember;
 	let content = json!({ "membership": membership });
 	let pdu = pdu_json(event_id, room_id, user_id, &kind, &content);
 	let pdu = with_state_key(pdu, user_id.as_str());
 
-	store_outlier(services, &kind, cell, event_id, pdu).await
+	store_cell(services, kind, cell, event_id, pdu).await
 }
 
-/// Saves `cells` as a snapshot of `room_id`, returning what it adds to and
-/// removes from the room's current state.
+async fn added(services: &Services, state: &State) -> Result<Events> {
+	let state = services
+		.state_compressor
+		.compress_state_map(state)
+		.await?;
+
+	services.state.replay_added(&state).await
+}
+
+async fn install(services: &Services, room_id: &RoomId, cell: Cell) -> Result<ShortStateHash> {
+	let state = services
+		.state_compressor
+		.compress_state_map(&[cell].into())
+		.await?;
+
+	save_room_state(services, room_id, state).await
+}
+
+/// Saves `state` before a test measures the replay that forces it, returning it.
 ///
-/// The replay runs over what the snapshot adds, so a test forces that.
-async fn saved<Cells>(
-	services: &Services,
-	room_id: &RoomId,
-	cells: Cells,
-) -> Result<HashSetCompressStateEvent>
-where
-	Cells: IntoIterator<Item = CompressedStateEvent>,
-{
+/// Saving a new state advances the counter, so a test that reads the counter
+/// around the force would count the save as the replay's.
+async fn saved(services: &Services, room_id: &RoomId, state: State) -> Result<State> {
+	let compressed = services
+		.state_compressor
+		.compress_state_map(&state)
+		.await?;
+
 	services
 		.state_compressor
-		.save_state(room_id, Arc::new(cells.into_iter().collect()))
-		.await
+		.save_state(room_id, compressed)
+		.await?;
+
+	Ok(state)
 }
 
-/// Forces `room_id` to a saved snapshot under the room's state lock, replaying
-/// its membership.
-async fn force(
-	services: &Services,
-	room_id: &RoomId,
-	HashSetCompressStateEvent { shortstatehash, added, .. }: HashSetCompressStateEvent,
-) -> Result {
+async fn force(services: &Services, room_id: &RoomId, state: &State) -> Result {
+	let state = services
+		.state_compressor
+		.compress_state_map(state)
+		.await?;
+
+	let HashSetCompressStateEvent { shortstatehash, added, .. } = services
+		.state_compressor
+		.save_state(room_id, state)
+		.await?;
+
 	let state_lock = services.state.mutex.lock(room_id).await;
 
 	services
@@ -833,11 +863,29 @@ async fn force(
 		.await
 }
 
-fn points_at(services: &Services, room_id: &RoomId, shortstatehash: u64) -> bool {
+/// Checks that the room's pointer names the state the first probe found there.
+///
+/// The caller compares `named` with the pointer once the write is done, so a
+/// pointer corrected by a later write fails the test.
+fn points_at(services: &Services, room_id: &RoomId, named: &OnceLock<ShortStateHash>) -> bool {
 	// A write's probe cannot await, so the pointer is read blocking.
 	services.db["roomid_shortstatehash"]
-		.get_blocking(room_id.as_bytes())
-		.is_ok_and(|pointer| *pointer == shortstatehash.to_be_bytes())
+		.get_blocking(room_id)
+		.and_then(|pointer| u64_from_bytes(&pointer))
+		.is_ok_and(|pointer| *named.get_or_init(|| pointer) == pointer)
+}
+
+async fn current_state(services: &Services, room_id: &RoomId) -> Result<(ShortStateHash, State)> {
+	let pointer = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await?;
+
+	services
+		.state_accessor
+		.state_full_keyed_complete(pointer)
+		.map_ok(|state| (pointer, state.into_iter().collect()))
+		.await
 }
 
 fn room() -> &'static RoomId { room_id!("!replay:localhost") }

@@ -72,8 +72,8 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{
-	Event, PduCount, PduId, RawPduId, event::gen_event_id, pdu::PduBuilder,
-	room_version::rules as room_version_rules,
+	Event, EventTypeExt, PduCount, PduId, RawPduId, TypeStateKey, event::gen_event_id,
+	pdu::PduBuilder, room_version::rules as room_version_rules,
 };
 
 pub(crate) use self::{
@@ -738,6 +738,22 @@ pub(crate) async fn store_outlier(
 	services.timeline.add_pdu_outlier(event_id, &pdu);
 
 	Ok(compress_state(services, event_type, state_key, event_id).await)
+}
+
+/// Stores a JSON event as [`store_outlier`] does, returning its state entry by
+/// type and state key.
+///
+/// `state_key` keys the entry, whatever state key the event itself carries.
+pub(crate) async fn store_cell(
+	services: &Services,
+	event_type: StateEventType,
+	state_key: &str,
+	event_id: &EventId,
+	pdu: JsonValue,
+) -> Result<(TypeStateKey, OwnedEventId)> {
+	store_outlier(services, &event_type, state_key, event_id, pdu).await?;
+
+	Ok((event_type.with_state_key(state_key), event_id.to_owned()))
 }
 
 /// Compresses one state entry, creating its short IDs when missing.
