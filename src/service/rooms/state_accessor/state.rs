@@ -979,22 +979,6 @@ pub(super) fn keyed_on<'a>(
 	}
 }
 
-/// Streams the entries added between two snapshots beside their keys.
-///
-/// Best effort, as [`Self::state_added`] is; a key whose reverse mapping fails
-/// is `None`.
-#[implement(super::Service)]
-pub fn state_added_keyed(
-	&self,
-	shortstatehash: pair_of!(ShortStateHash),
-) -> impl Stream<Item = KeyedEntry> + Send + '_ {
-	let added = self
-		.state_added(shortstatehash)
-		.ready_chunks(automatic_amplification());
-
-	self.keyed_batches(added)
-}
-
 /// Resolves each batch's state keys in one read, keeping a key that does not
 /// resolve as `None`.
 #[implement(super::Service)]

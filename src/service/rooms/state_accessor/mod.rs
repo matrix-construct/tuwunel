@@ -4,6 +4,7 @@
 //! centralizes visibility, redaction, erasure, invite, and tombstone decisions.
 
 mod checked;
+mod compare;
 mod erased;
 mod room_state;
 mod route;
