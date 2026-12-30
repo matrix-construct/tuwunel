@@ -55,7 +55,7 @@ use tuwunel_matrix::{
 };
 use tuwunel_service::{
 	Services,
-	rooms::{pdu_metadata::Section, short::ShortStateHash},
+	rooms::{pdu_metadata::Section, short::ShortStateHash, state_accessor::Resolved},
 	sync::{RequiredState, Room, RoomConfig, UnreadState},
 };
 
@@ -751,6 +751,8 @@ async fn collect_required_state(
 	// Keys skipped as unchanged vouch for no snapshot, so the room keeps its last one.
 	let snapshot = current.filter(|_| !state_unchanged);
 
+	let since_state = resolve_since(services, since_state.filter(|_| !state_unchanged)).await;
+
 	// MSC4480: the senders of sticky events are lazy-loaded as well.
 	let timeline_senders = timeline_pdus
 		.iter()
@@ -853,13 +855,14 @@ async fn collect_required_state(
 			// Only a delivered snapshot vouches for an outlier; the cursor's snapshot
 			// may already hold one the client was never sent.
 			let same_at_since = since_state
+				.as_ref()
 				.filter(|(since, _)| {
 					comparable && count.map_or(delivered != 0, |count| count <= *since)
 				})
-				.map_async(|(_, shortstatehash)| {
+				.map_async(|(_, base)| {
 					services
 						.state_accessor
-						.state_get_id(shortstatehash, &event_type, &state_key)
+						.state_get_id(base, &event_type, &state_key)
 						.ok()
 				})
 				.await
@@ -944,6 +947,25 @@ async fn state_snapshots(
 	};
 
 	(current, since_state)
+}
+
+/// Resolves the since state once for all the keys compared with it.
+///
+/// The caller passes none for an unchanged state, whose keys are not compared.
+async fn resolve_since(
+	services: &Services,
+	since_state: Option<(PduCount, ShortStateHash)>,
+) -> Option<(PduCount, Resolved)> {
+	since_state
+		.map_async(async |(since, shortstatehash)| {
+			let base = services
+				.state_accessor
+				.resolve(shortstatehash)
+				.await;
+
+			(since, base)
+		})
+		.await
 }
 
 /// The current state listed under each wildcard selector a delivery evaluates.

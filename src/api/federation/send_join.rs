@@ -202,18 +202,13 @@ async fn create_join_event(
 		stored_join(services, retry).await?
 	};
 
+	let accessor = &services.state_accessor;
+	let base = &accessor.resolve(shortstatehash).await;
+
 	// MSC3943: Only include heroes when the room has no name and no
 	// canonical alias (matching Synapse's behavior in PR #14442).
-	let has_name =
-		services
-			.state_accessor
-			.state_contains(shortstatehash, &StateEventType::RoomName, "");
-
-	let has_alias = services.state_accessor.state_contains(
-		shortstatehash,
-		&StateEventType::RoomCanonicalAlias,
-		"",
-	);
+	let has_name = accessor.state_contains(base, &StateEventType::RoomName, "");
+	let has_alias = accessor.state_contains(base, &StateEventType::RoomCanonicalAlias, "");
 
 	let needs_heroes = omit_members
 		&& has_name
@@ -230,15 +225,11 @@ async fn create_join_event(
 
 	// An event whose state key cannot be read is kept.
 	let state_ids = if omit_members {
-		services
-			.state_accessor
-			.state_full_event_ids_omitting_members(shortstatehash, omits)
+		accessor
+			.state_full_event_ids_omitting_members(base, omits)
 			.left_stream()
 	} else {
-		services
-			.state_accessor
-			.state_full_event_ids(shortstatehash)
-			.right_stream()
+		accessor.state_full_event_ids(base).right_stream()
 	}
 	.collect_sorted::<Vec<_>>()
 	.await;

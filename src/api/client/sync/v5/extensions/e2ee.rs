@@ -166,14 +166,15 @@ async fn collect_room(
 		return Ok(lists);
 	}
 
-	let encrypted_at = |shortstatehash| {
-		services
-			.state_accessor
-			.state_get_shortid(shortstatehash, &StateEventType::RoomEncryption, "")
+	let accessor = &services.state_accessor;
+	let encrypted_at = |base| {
+		accessor
+			.state_get_shortid(base, &StateEventType::RoomEncryption, "")
 			.is_ok()
 	};
 
-	let current_encrypted = encrypted_at(current_shortstatehash).await;
+	let current = &accessor.resolve(current_shortstatehash).await;
+	let current_encrypted = encrypted_at(current).await;
 
 	if !current_encrypted
 		&& services
@@ -184,11 +185,12 @@ async fn collect_room(
 		return Ok(lists);
 	}
 
+	let since = &accessor.resolve(since_shortstatehash).await;
 	let joined_since_last_sync = joined_since(services, room_id, sender_user, conn.globalsince);
 
 	// A plaintext room bursts only on the sender's own join.
 	let newly_encrypted = current_encrypted
-		.then_async(|| encrypted_at(since_shortstatehash).is_false())
+		.then_async(|| encrypted_at(since).is_false())
 		.unwrap_or_default();
 
 	// The join check leads; the state lookup trails.
@@ -209,9 +211,8 @@ async fn collect_room(
 			.into_future()
 	});
 
-	services
-		.state_accessor
-		.state_added_keyed((since_shortstatehash, current_shortstatehash))
+	accessor
+		.state_added_keyed((since, current))
 		.ready_filter(|(key, _)| member_candidate(key.as_ref(), sender_user))
 		.broad_filter_map(async |(_, shorteventid)| {
 			services

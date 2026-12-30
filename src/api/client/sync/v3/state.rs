@@ -38,6 +38,7 @@ use tuwunel_service::{
 		lazy_loading,
 		lazy_loading::{Options, Witness},
 		short::{ShortEventId, ShortStateHash},
+		state_accessor::Base,
 	},
 };
 
@@ -312,15 +313,36 @@ pub(super) async fn calculate_state_changes<'a>(
 		.unwrap_or(current_shortstatehash);
 
 	let since_shortstatehash = since_shortstatehash.unwrap_or(horizon_shortstatehash);
+	let unchanged = since_shortstatehash == horizon_shortstatehash;
+
+	let lazy = witness.is_some_and(|witness| {
+		witness
+			.iter()
+			.any(|user_id| user_id != sender_user)
+	});
+
+	// An incremental sync of an unchanged room reads its state for lazy members alone.
+	let reads_state = !incremental || !unchanged || lazy;
+	let resolved = reads_state
+		.then_async(|| {
+			services
+				.state_accessor
+				.resolve(horizon_shortstatehash)
+		})
+		.unwrap_or_else(|| horizon_shortstatehash.into())
+		.await;
+
+	let horizon = Base::from(&resolved);
+	let since = if unchanged {
+		horizon
+	} else {
+		since_shortstatehash.into()
+	};
 
 	let state_get_shorteventid = |user_id: &'a UserId| {
 		services
 			.state_accessor
-			.state_get_shortid(
-				horizon_shortstatehash,
-				&StateEventType::RoomMember,
-				user_id.as_str(),
-			)
+			.state_get_shortid(horizon, &StateEventType::RoomMember, user_id.as_str())
 			.ok()
 	};
 
@@ -343,7 +365,7 @@ pub(super) async fn calculate_state_changes<'a>(
 	let state_diff_ids = incremental.then_async(|| {
 		services
 			.state_accessor
-			.state_added_keyed((since_shortstatehash, horizon_shortstatehash))
+			.state_added_keyed((since, horizon))
 			.boxed() // Unpin for into_future
 			.into_future()
 	});
@@ -353,12 +375,12 @@ pub(super) async fn calculate_state_changes<'a>(
 		if witness.is_some() {
 			services
 				.state_accessor
-				.state_full_keyed(horizon_shortstatehash)
+				.state_full_keyed(horizon)
 				.left_stream()
 		} else {
 			services
 				.state_accessor
-				.state_full_shorteventids(horizon_shortstatehash)
+				.state_full_shorteventids(horizon)
 				.map_ok(|shorteventid| (None, shorteventid))
 				.right_stream()
 		}

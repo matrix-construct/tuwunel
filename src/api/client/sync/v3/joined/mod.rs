@@ -394,7 +394,7 @@ async fn hidden_state(
 	let shown =
 		|event_id: &EventId| events().any(|event| event.event_id() == event_id && shows(event));
 
-	events()
+	let keys = events()
 		.filter_map(|event| {
 			event
 				.state_key()
@@ -402,13 +402,24 @@ async fn hidden_state(
 		})
 		.filter(|&(event, _)| !shows(event) && wants(event))
 		.map(|(event, state_key)| event.kind().with_state_key(state_key))
-		.sorted_unstable()
-		.dedup()
+		.sorted_unstable();
+
+	// Most rounds hide no state, and resolve nothing.
+	if keys.as_slice().is_empty() {
+		return Vec::new();
+	}
+
+	let current = &services
+		.state_accessor
+		.resolve(current_shortstatehash)
+		.await;
+
+	keys.dedup()
 		.stream()
 		.filter_map(async |(event_type, state_key)| {
 			services
 				.state_accessor
-				.state_get(current_shortstatehash, &event_type, &state_key)
+				.state_get(current, &event_type, &state_key)
 				.inspect_err(inspect_debug_log)
 				.ok()
 				.await
