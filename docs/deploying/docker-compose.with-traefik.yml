@@ -19,7 +19,7 @@ services:
       TUWUNEL_SERVER_NAME: your.server.name.example # EDIT THIS
       TUWUNEL_FEDERATION__KEYS__TRUSTED_SERVERS: '["matrix.org"]'
       TUWUNEL_REGISTRATION__ENABLE: 'false' # After setting a secure registration token, you can enable this
-      TUWUNEL_REGISTRATION__TOKEN: "" # This is a token you can use to register on the server
+      #TUWUNEL_REGISTRATION__TOKEN: "" # The token people register with. Fill it in before uncommenting: the server does not start with an empty one
       #TUWUNEL_REGISTRATION__TOKEN_FILE: "" # Alternatively you can configure a path to a token file to read
       TUWUNEL_HTTP__LISTEN__ADDRESS: 0.0.0.0
       TUWUNEL_HTTP__LISTEN__PORT: 6167 # you need to match this with the traefik load balancer label if you're want to change it
@@ -27,7 +27,7 @@ services:
       #TUWUNEL_CONFIG: '/etc/tuwunel.toml' # Uncomment if you mapped config toml above
       ### Uncomment and change values as desired, note that tuwunel has plenty of config options, so you should check out the example example config too
       # Available levels are: error, warn, info, debug, trace - more info at: https://docs.rs/env_logger/*/env_logger/#enabling-logging
-      # TUWUNEL_LOGGING__FILTER: info  # default is: "warn,state_res=warn"
+      # TUWUNEL_LOGGING__FILTER: warn,state_res=warn # The default is info.
       # TUWUNEL_ENCRYPTION__ALLOW: 'true'
       # TUWUNEL_FEDERATION__ENABLE: 'true'
       # TUWUNEL_PRESENCE__ALLOW_INCOMING: true
