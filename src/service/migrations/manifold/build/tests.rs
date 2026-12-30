@@ -4,7 +4,6 @@ mod rooms;
 
 use std::mem::replace;
 
-use futures::Stream;
 use ruma::room_id;
 use tuwunel_core::{Result, itertools::Itertools, utils::IterStream};
 use tuwunel_database::deserialize_key;
@@ -64,23 +63,43 @@ where
 	Snapshots: IntoIterator<Item = Snapshot>,
 	Snapshots::IntoIter: Send,
 {
-	let snapshots = snapshots.into_iter().map(Ok).stream();
-	let sink = Recorded { puts: Vec::new(), next };
-
-	built_into(snapshots, pointer, ceiling, sink).await
+	built_into(snapshots, pointer, None, ceiling, drawing(next)).await
 }
+
+/// Builds a room as [`recorded`] does, its pointer naming an adopted snapshot.
+///
+/// The adopted snapshot is none of the room's own, so it comes apart from
+/// `snapshots`.
+pub(super) async fn adopting<Snapshots>(
+	snapshots: Snapshots,
+	adopted: Snapshot,
+	ceiling: u64,
+	next: u64,
+) -> (Result<Built, String>, Recorded)
+where
+	Snapshots: IntoIterator<Item = Snapshot>,
+	Snapshots::IntoIter: Send,
+{
+	built_into(snapshots, Some(adopted.handle), Some(adopted), ceiling, drawing(next)).await
+}
+
+fn drawing(next: u64) -> Recorded { Recorded { puts: Vec::new(), next } }
 
 async fn built_into<Snapshots>(
 	snapshots: Snapshots,
 	pointer: Option<u64>,
+	adopted: Option<Snapshot>,
 	ceiling: u64,
 	mut sink: Recorded,
 ) -> (Result<Built, String>, Recorded)
 where
-	Snapshots: Stream<Item = Result<Snapshot>> + Send,
+	Snapshots: IntoIterator<Item = Snapshot>,
+	Snapshots::IntoIter: Send,
 {
+	let room_id = room_id!("!r:x");
+	let snapshots = snapshots.into_iter().map(Ok).stream();
 	let built =
-		caught(build_room(room_id!("!r:x"), snapshots, pointer, ceiling, &mut sink)).await;
+		caught(build_room(room_id, snapshots, pointer, adopted, ceiling, &mut sink)).await;
 
 	(built, sink)
 }

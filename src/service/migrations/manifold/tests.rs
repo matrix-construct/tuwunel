@@ -577,6 +577,21 @@ pub(super) fn stored(db: &Database, room_id: &RoomId, n: u64, (kind, key): Cell)
 	event(db, n, &event_id, &pdu, None);
 }
 
+/// Stores an event of a cell as an outlier naming no room, as an old remote
+/// knock stored the stripped events of its answer.
+///
+/// `n` is both the event's short id and the number its event id is made from.
+pub(super) fn stripped(db: &Database, n: u64, (kind, key): Cell) {
+	let event_id = event_id(n);
+	let pdu = json!({
+		"event_id": event_id,
+		"type": kind,
+		"state_key": key,
+	});
+
+	event(db, n, &event_id, &pdu, None);
+}
+
 pub(super) fn event_id(n: u64) -> OwnedEventId {
 	OwnedEventId::try_from(event_id_text(n).as_str()).expect("a valid event id")
 }

@@ -243,6 +243,7 @@ async fn staged(
 		room_id,
 		snapshots(history).map(Ok).stream(),
 		history.pointer,
+		None,
 		ceiling,
 		&mut stage,
 	)

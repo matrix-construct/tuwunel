@@ -2,7 +2,9 @@
 //! create event names.
 //!
 //! Room pointers, event rows, state memos and sync connections are read whole;
-//! a snapshot none of them names is left behind.
+//! a snapshot none of them names is left behind. A room pointing at a snapshot
+//! no pointed room claims adopts its state, while the snapshot stays where its
+//! root puts it.
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +22,7 @@ use serde::Deserialize;
 use tokio::task::consume_budget;
 use tuwunel_core::{
 	Err, Result,
-	utils::{IterStream, TryReadyExt},
+	utils::{BoolExt, IterStream, TryReadyExt},
 };
 use tuwunel_database::{Cbor, deserialize_from_slice};
 
@@ -41,6 +43,8 @@ const POINTERS: &str = "roomid_shortstatehash";
 const EVENT_ROWS: &str = "shorteventid_shortstatehash";
 const MEMOS: &str = "eventid_resolvedstate";
 const CONNECTIONS: &str = "userdeviceconnid_conn";
+
+type Pointers = BTreeMap<OwnedRoomId, ShortStateHash>;
 
 // A layer's root, or none when the walk to it fails.
 type Roots = BTreeMap<ShortStateHash, Option<ShortStateHash>>;
@@ -69,6 +73,9 @@ pub struct Census {
 	pub rooms: BTreeMap<OwnedRoomId, Room>,
 
 	/// Referenced snapshots whose room does not read.
+	///
+	/// One a room adopts still counts here when its root names no room: the
+	/// room carries its state, and its handle names no version.
 	pub unplaced: u64,
 
 	/// Reference rows that do not decode, or name handle 0 outside a sync
@@ -87,7 +94,8 @@ pub struct Census {
 /// One room's referenced snapshots and its pointer.
 ///
 /// A room keeps its pointer even when the snapshot it names is filed under
-/// another room, the one that snapshot's root names.
+/// another room, the one that snapshot's root names. When that room has no
+/// pointer, or the root names none, the pointing room adopts the state.
 #[derive(Default)]
 pub struct Room {
 	/// In ascending order.
@@ -96,12 +104,16 @@ pub struct Room {
 	/// The room's pointer, whether or not its snapshot places in this room; a
 	/// pointer of 0 names none.
 	pub pointer: Option<ShortStateHash>,
+
+	/// Whether the pointer's snapshot reaches a root but no room with a pointer
+	/// claims it, so this room takes a copy of its state.
+	pub adopted: bool,
 }
 
 #[derive(Default)]
 struct References {
 	handles: BTreeSet<ShortStateHash>,
-	pointers: BTreeMap<OwnedRoomId, ShortStateHash>,
+	pointers: Pointers,
 	damaged: u64,
 }
 
@@ -121,7 +133,9 @@ struct Located {
 /// Reads every reference to a legacy snapshot and files each snapshot by room.
 ///
 /// A snapshot's room is the one its root layer's create event names, so a
-/// pointer may name a snapshot of another room; it stays with its own room.
+/// pointer may name a snapshot of another room. The pointer stays with its own
+/// room, which adopts the state when no room with a pointer claims the
+/// snapshot.
 ///
 /// # Errors
 ///
@@ -157,11 +171,7 @@ pub async fn census(services: &Services, legacy: &Legacy) -> Result<Census> {
 				.map_ok(|(placement, room_id)| (placement, filed(census, handle, room_id)))
 				.await
 		})
-		.map_ok(|(placement, census)| (walked(&placement), census))
-		.map_ok(|(layers, census)| Census {
-			layers,
-			..pointers.into_iter().fold(census, pointed)
-		})
+		.map_ok(|(placement, census)| with_pointers(placement, census, pointers))
 		.await
 }
 
@@ -418,14 +428,66 @@ fn filed_in(
 	rooms
 }
 
-// The memo only grows, so its length at the end is its peak; its stage drops
-// the memo before the pointers fold.
+/// Files each pointer under its room, marking the rooms that adopt a state.
+///
+/// The memo holds an entry per layer, so it is dropped before the pointers
+/// fold.
+fn with_pointers(placement: Placement, census: Census, pointers: Pointers) -> Census {
+	let unclaimed = unclaimed(&placement, &pointers);
+	let census = Census { layers: walked(&placement), ..census };
+
+	drop(placement);
+
+	pointers
+		.into_iter()
+		.fold(census, |census, (room_id, handle)| {
+			pointed(census, room_id, handle, unclaimed.contains(&handle))
+		})
+}
+
+/// Finds the pointers' snapshots no room claims: the root names no room, or one
+/// without a pointer.
+///
+/// A snapshot whose walk reached no root does not read, so it is not among
+/// them.
+fn unclaimed(placement: &Placement, pointers: &Pointers) -> BTreeSet<ShortStateHash> {
+	let claimed = |root| {
+		placement
+			.rooms
+			.get(&root)
+			.and_then(Option::as_ref)
+			.is_some_and(|room_id| pointers.contains_key(room_id))
+	};
+
+	pointers
+		.values()
+		.copied()
+		.filter(|handle| {
+			placement
+				.roots
+				.get(handle)
+				.copied()
+				.flatten()
+				.is_some_and(|root| claimed(root).is_false())
+		})
+		.collect()
+}
+
+// The memo only grows, so its length at the end is its peak.
 fn walked(placement: &Placement) -> u64 {
 	u64::try_from(placement.roots.len()).unwrap_or(u64::MAX)
 }
 
-fn pointed(mut census: Census, (room_id, handle): (OwnedRoomId, ShortStateHash)) -> Census {
-	census.rooms.entry(room_id).or_default().pointer = Some(handle);
+fn pointed(
+	mut census: Census,
+	room_id: OwnedRoomId,
+	handle: ShortStateHash,
+	adopted: bool,
+) -> Census {
+	let room = census.rooms.entry(room_id).or_default();
+
+	room.pointer = Some(handle);
+	room.adopted = adopted;
 	census
 }
 

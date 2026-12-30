@@ -1,4 +1,4 @@
-use super::{A, B, chain_rows, placements, recorded, snapshot, unreadable};
+use super::{A, B, adopting, chain_rows, placements, recorded, snapshot, unreadable};
 use crate::{
 	migrations::manifold::{
 		build::{Built, Head},
@@ -125,6 +125,61 @@ async fn a_skipped_pointer_writes_no_copy() {
 			 nothing is drawn",
 		);
 	}
+}
+
+#[tokio::test]
+async fn an_adopted_state_is_copied_to_the_room() {
+	let copied = Built {
+		head: Some(Head { version: 30, snapshot: 21 }),
+		chain: 1,
+		..Built::default()
+	};
+
+	let copy = (30, At::Chain(30));
+	let adopted = Snapshot { dropped: 2, ..snapshot(21, [(A, 1)]) };
+	let (built, sink) = adopting([], adopted, 12, 30).await;
+	let expected = Built { dropped: 2, largest: 1, ..copied };
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), chain_rows(&sink.puts).as_slice()),
+		(Ok(expected), &[copy][..], &[(30, A, Some(1))][..]),
+		"a room with no snapshot starts its chain at the copy, and the adopted read is counted",
+	);
+
+	let (built, sink) = adopting([], snapshot(21, []), 12, 30).await;
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), sink.puts.len()),
+		(Ok(copied), &[copy][..], 2),
+		"an empty adopted state is a version with an index row, a meta row and no cell",
+	);
+
+	let snapshots = [snapshot(10, [(A, 1)]), snapshot(11, [(A, 1), (B, 2)])];
+	let (built, sink) = adopting(snapshots, snapshot(21, [(A, 1)]), 12, 30).await;
+	let expected = Built {
+		chain: 2,
+		detours: 1,
+		largest: 2,
+		..copied
+	};
+
+	let detour = (11, At::Side { group: 11, position: 11, anchor: 10 });
+	let placed = [(10, At::Chain(10)), detour, copy];
+
+	assert_eq!(
+		(built, placements(&sink.puts).as_slice(), chain_rows(&sink.puts).as_slice()),
+		(Ok(expected), &placed[..], &[(10, A, Some(1))][..]),
+		"the last snapshot is weighed against the adopted state, which the tail already holds",
+	);
+
+	let (built, sink) = adopting([], unreadable(21), 12, 30).await;
+	let expected = Built { skipped: true, ..Built::default() };
+
+	assert_eq!(
+		(built, sink.puts.len(), sink.next),
+		(Ok(expected), 0, 30),
+		"an adopted snapshot that does not read skips the room: nothing is drawn or written",
+	);
 }
 
 #[tokio::test]

@@ -10,13 +10,13 @@ mod tests;
 
 use std::collections::btree_map::Iter;
 
-use futures::{Stream, StreamExt, stream::unfold};
+use futures::{Stream, StreamExt, TryFutureExt, stream::unfold};
 use ruma::{OwnedRoomId, RoomId};
 use tuwunel_core::{
 	Err, Result, error, implement,
 	itertools::{EitherOrBoth, Itertools},
 	smallvec::SmallVec,
-	utils::{IterStream, TryReadyExt, math::try_into},
+	utils::{IterStream, OptionExt, TryReadyExt, math::try_into},
 };
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
@@ -47,8 +47,8 @@ type Item<'rooms> = Result<(&'rooms RoomId, Built)>;
 /// What building one room wrote.
 ///
 /// An unreadable snapshot is counted and gets no version. A pointer whose
-/// state never streamed by is skipped: the room gets no head, and its pointer
-/// stays as it is.
+/// state neither streamed by nor was adopted is skipped: the room gets no head,
+/// and its pointer stays as it is.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Built {
 	/// Where the room's state ends; none when nothing readable reaches it.
@@ -103,7 +103,7 @@ struct Build<'a> {
 	tail: Option<Placed>,
 	pending: Option<Placed>,
 
-	// The pointer's cells once neither `pending` nor `tail` holds them.
+	// The pointer's cells: held from adoption, or once `pending` and `tail` let them go.
 	pointer_state: Option<Cells>,
 	built: Built,
 }
@@ -146,7 +146,8 @@ where
 		.stream()
 		.then(move |handle| legacy.full_state(handle));
 
-	let built = build_room(room_id, snapshots, room.pointer, ceiling, sink)
+	let built = adopted(legacy, room)
+		.and_then(|adopted| build_room(room_id, snapshots, room.pointer, adopted, ceiling, sink))
 		.await
 		.and_then(|built| sink.room_done().map(|()| built));
 
@@ -156,14 +157,27 @@ where
 	Some((item, rooms))
 }
 
+// The snapshot whose state the room adopts, if any, read whole.
+async fn adopted(legacy: &Legacy, room: &Room) -> Result<Option<Snapshot>> {
+	room.pointer
+		.filter(|_| room.adopted)
+		.map_async(|pointer| legacy.full_state(pointer))
+		.await
+		.transpose()
+}
+
 /// Builds one room's versions from its snapshots, in handle order, into a sink.
 ///
 /// The last snapshot is weighed against the pointer's state, met as its
-/// snapshot streamed by. The room ends at the chain's tail when that is the
-/// pointer or there is no pointer, and otherwise at a copy of the pointer's
-/// state, drawn above `ceiling`, the highest handle any room of the census
-/// places at. A pointer whose state never streamed by is skipped: the room
-/// gets no head. The caller ends the room with [`Sink::room_done`].
+/// snapshot streamed by or adopted. The room ends at the chain's tail when that
+/// is the pointer or there is no pointer, and otherwise at a copy of the
+/// pointer's state, drawn above `ceiling`, the highest handle any room of the
+/// census places at. A pointer whose state neither streamed by nor was adopted
+/// is skipped: the room gets no head. The caller ends the room with
+/// [`Sink::room_done`].
+///
+/// `adopted` is the pointer's snapshot when no room claims it: its state is
+/// held from the start, never placed.
 ///
 /// # Errors
 ///
@@ -173,6 +187,7 @@ pub async fn build_room<Snapshots, S>(
 	room_id: &RoomId,
 	snapshots: Snapshots,
 	pointer: Option<ShortStateHash>,
+	adopted: Option<Snapshot>,
 	ceiling: ShortStateHash,
 	sink: &mut S,
 ) -> Result<Built>
@@ -180,14 +195,7 @@ where
 	Snapshots: Stream<Item = Result<Snapshot>> + Send,
 	S: Sink + Send,
 {
-	let build = Build {
-		room_id,
-		pointer,
-		tail: None,
-		pending: None,
-		pointer_state: None,
-		built: Built::default(),
-	};
+	let build = Build::new(room_id, pointer, adopted)?;
 
 	let (build, sink) = snapshots
 		.ready_try_fold((build, sink), |(build, sink), snapshot| {
@@ -200,6 +208,37 @@ where
 	build
 		.place(Lookahead::Pointer, sink)?
 		.ended(ceiling, sink)
+}
+
+/// Starts a room's build, holding the state the room adopts, if any.
+///
+/// An adopted snapshot that does not read leaves the pointer without a state,
+/// so the room is skipped; the census counted its handle.
+#[implement(Build, generics = "<'a>", params = "<'a>")]
+fn new(
+	room_id: &'a RoomId,
+	pointer: Option<ShortStateHash>,
+	adopted: Option<Snapshot>,
+) -> Result<Self> {
+	let (pointer_state, dropped) = adopted
+		.map(|Snapshot { state, dropped, .. }| (state, dropped))
+		.unwrap_or_default();
+
+	let largest = pointer_state.as_ref().map_or(0, Vec::len);
+	let built = Built {
+		dropped,
+		largest: try_into(largest)?,
+		..Built::default()
+	};
+
+	Ok(Self {
+		room_id,
+		pointer,
+		tail: None,
+		pending: None,
+		pointer_state,
+		built,
+	})
 }
 
 /// Takes one snapshot in its turn.

@@ -17,7 +17,7 @@ use crate::{
 					snapshot, state_key,
 				},
 			},
-			tests::{config, event_id, stored},
+			tests::{config, event_id, room, stored, stripped},
 		},
 	},
 	rooms::state::event_row::State as EventState,
@@ -37,11 +37,21 @@ const STATEKEY: &str = "statekey_shortstatekey";
 // A room with its handles and its pointer.
 type FiledRoom = (OwnedRoomId, Vec<u64>, Option<u64>);
 
+type Holding = (OwnedRoomId, Vec<u64>);
+
 #[derive(Debug, Eq, PartialEq)]
 struct Filed {
 	rooms: Vec<FiledRoom>,
 	unplaced: u64,
 	damaged: u64,
+	ceiling: u64,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Adoption {
+	adopting: Vec<OwnedRoomId>,
+	holding: Vec<Holding>,
+	unplaced: u64,
 	ceiling: u64,
 }
 
@@ -255,6 +265,89 @@ async fn a_pointer_into_another_room_keeps_its_room() -> Result {
 }
 
 #[tokio::test]
+async fn a_state_no_room_claims_is_adopted() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let (own, left) = (owned_room_id!("!own:x"), owned_room_id!("!left:x"));
+
+	intern(db);
+	snapshot(db, 20, None, &[(TOPIC, 1020)].into());
+	child(db, 21, 20);
+	child(db, 22, 20);
+	stripped(db, 1030, ("m.room.create", ""));
+	snapshot(db, 30, None, &[(CREATE, 1030)].into());
+	child(db, 31, 30);
+	snapshot(db, 40, None, &Entries::new());
+	rooted(db, &own, 1050, 50);
+	child(db, 51, 50);
+	rooted(db, &left, 1070, 70);
+
+	let pointers = [
+		("!createless:x", 21),
+		("!twin:x", 21),
+		("!sibling:x", 22),
+		("!stripped:x", 31),
+		("!empty:x", 40),
+		("!own:x", 51),
+		("!foreign:x", 51),
+		("!broken:x", 60),
+		("!heir:x", 70),
+	];
+
+	for (room_id, handle) in pointers {
+		pointer(db, room(room_id), handle);
+	}
+
+	event_row(db, 2020, 20);
+	event_row(db, 2030, 30);
+
+	let legacy = Legacy::open(services).await?;
+	let adopting =
+		["!createless:x", "!empty:x", "!heir:x", "!sibling:x", "!stripped:x", "!twin:x"]
+			.map(|room_id| room(room_id).to_owned());
+
+	let expected = Adoption {
+		adopting: adopting.to_vec(),
+		holding: vec![(left.clone(), vec![70]), (own.clone(), vec![51])],
+		unplaced: 7,
+		ceiling: 70,
+	};
+
+	let actual = adoption(services, &legacy).await;
+
+	assert_eq!(
+		actual,
+		Ok(expected),
+		"each room at a snapshot whose root names no room, or one without a pointer, adopts its \
+		 state, and the snapshot stays where its root puts it",
+	);
+
+	migrate_pdus(services).await?;
+
+	let made_up = owned_room_id!("!e1030");
+	let expected = Adoption {
+		adopting: adopting.to_vec(),
+		holding: vec![(made_up, vec![30, 31]), (left, vec![70]), (own, vec![51])],
+		unplaced: 5,
+		ceiling: 70,
+	};
+
+	let actual = adoption(services, &legacy).await;
+
+	assert_eq!(
+		actual,
+		Ok(expected),
+		"a stripped create given a made-up room claims its snapshots for no pointed room",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
 async fn a_conduit_create_places_once_its_room_is_written() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
@@ -333,6 +426,28 @@ fn child(db: &Database, handle: u64, parent: u64) {
 	);
 }
 
+async fn adoption(services: &Services, legacy: &Legacy) -> Result<Adoption, String> {
+	let adoption = census(services, legacy).map_ok(adopted).await;
+
+	text(adoption)
+}
+
+fn adopted(Census { rooms, unplaced, ceiling, .. }: Census) -> Adoption {
+	let adopting = rooms
+		.iter()
+		.filter(|(_, room)| room.adopted)
+		.map(|(room_id, _)| room_id.clone())
+		.collect();
+
+	let holding = rooms
+		.into_iter()
+		.map(|(room_id, Room { handles, .. })| (room_id, handles))
+		.filter(|(_, handles)| !handles.is_empty())
+		.collect();
+
+	Adoption { adopting, holding, unplaced, ceiling }
+}
+
 async fn taken(services: &Services, legacy: &Legacy) -> Result<Filed, String> {
 	let filed = census(services, legacy).map_ok(filed).await;
 
@@ -343,7 +458,7 @@ fn filed(census: Census) -> Filed {
 	let rooms = census
 		.rooms
 		.into_iter()
-		.map(|(room_id, Room { handles, pointer })| (room_id, handles, pointer))
+		.map(|(room_id, Room { handles, pointer, .. })| (room_id, handles, pointer))
 		.collect();
 
 	Filed {
