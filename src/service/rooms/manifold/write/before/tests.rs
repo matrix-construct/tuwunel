@@ -12,7 +12,7 @@ use crate::{
 	Services,
 	rooms::{
 		manifold::{
-			Prepared, Service,
+			Service,
 			tests::{
 				oracle::{Edit, cell},
 				writer::resolved,
@@ -64,12 +64,12 @@ async fn genesis_writes_one_version_and_no_event_row() -> Result {
 		.prepare_cell(room_id, &StateEventType::RoomCreate, "", 70)
 		.await?;
 
-	let Prepared::New(chained) = prepared else {
-		panic!("a room without state takes the create event as its first version");
-	};
+	let version = prepared
+		.version
+		.expect("a room without state takes the create event as its first version");
 
 	let (txn, staged) = manifold
-		.stage_chain(services.db.txn(), [*chained], &state_lock)
+		.stage_chain(services.db.txn(), room_id, [version], &state_lock)
 		.await?;
 
 	txn.execute();

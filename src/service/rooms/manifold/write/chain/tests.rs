@@ -9,14 +9,17 @@ use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{Chained, Changes, Parent, Prepared, appended, fold_cell, wanted};
 use crate::{
-	rooms::manifold::{
-		Service,
-		meta::Kind,
-		tests::{
-			oracle::{Oracle, Seeded, TYPES, cell, set, unset},
-			rows::store,
-			writer::{is_inconsistent, point},
+	rooms::{
+		manifold::{
+			Service,
+			meta::Kind,
+			tests::{
+				oracle::{Oracle, Seeded, TYPES, cell, set, unset},
+				rows::store,
+				writer::{is_inconsistent, point},
+			},
 		},
+		short::ShortStateHash,
 	},
 	test_utils::fixture,
 };
@@ -51,7 +54,6 @@ async fn cell_prepares_read_the_replaced_cell() -> Result {
 
 	let added = chained(prepared(manifold, room_id, MEMBER, "e", 5).await?);
 
-	assert_eq!(added.room_id, room_id, "a version of the prepared room");
 	assert_eq!(added.parent, Parent::Committed(102), "prepared against the tail");
 	assert_eq!(added.changes(), [set(MEMBER, "e", 5)], "the event's cell changes");
 	assert_eq!(added.replaced(), None, "a cell absent at the tail replaces nothing");
@@ -66,7 +68,7 @@ async fn cell_prepares_read_the_replaced_cell() -> Result {
 
 	let kept = prepared(manifold, room_id, MEMBER, "c", 3).await?;
 
-	assert!(matches!(kept, Prepared::Kept(102)), "an event already in place: {kept:?}");
+	assert_kept(&kept, 102, "an event already in place");
 
 	point(services, room_id, 104).await;
 
@@ -106,6 +108,11 @@ async fn cell_prepares_read_the_replaced_cell() -> Result {
 	);
 
 	Ok(())
+}
+
+fn assert_kept(prepared: &Prepared, tail: ShortStateHash, case: &str) {
+	assert_eq!(prepared.tail, Some(tail), "{case}: {prepared:?}");
+	assert!(prepared.version.is_none(), "{case} mints no version: {prepared:?}");
 }
 
 /// The merge adds, changes and removes cells in stored order, keeps the cells
@@ -167,7 +174,7 @@ async fn full_prepares_diff_against_the_tail() -> Result {
 
 	let kept = full(manifold, room_id, &state(tail)).await?;
 
-	assert!(matches!(kept, Prepared::Kept(200)), "the tail's own state: {kept:?}");
+	assert_kept(&kept, 200, "the tail's own state");
 
 	let trailing = chained(full(manifold, room_id, &state([(TA, "a", 4), (T, "a", 1)])).await?);
 
@@ -182,6 +189,11 @@ async fn full_prepares_diff_against_the_tail() -> Result {
 
 	assert_eq!(first.parent, Parent::Absent, "a room without state has no parent");
 	assert_eq!(first.changes(), expected, "every cell set, in stored order");
+
+	let empty = chained(full(manifold, room_id!("!f:x.y"), &State::new()).await?);
+
+	assert_eq!(empty.parent, Parent::Absent, "a room without state mints an empty state");
+	assert!(empty.changes().is_empty(), "an empty first state sets no cell: {empty:?}");
 
 	let missing = room_id!("!f:x.z");
 
@@ -256,7 +268,7 @@ async fn next_prepares_read_the_staged_first() -> Result {
 
 	let first = full(manifold, room_id, &state([(MEMBER, JOINER, 10), (T, "a", 1)])).await?;
 
-	assert!(matches!(first, Prepared::Kept(300)), "the tail's own state: {first:?}");
+	assert_kept(&first, 300, "the tail's own state");
 
 	let joined = expect_join(next(manifold, room_id, &first, 11).await?);
 
@@ -271,7 +283,7 @@ async fn next_prepares_read_the_staged_first() -> Result {
 	let first = full(manifold, held, &state([(MEMBER, JOINER, 11)])).await?;
 	let joined = next(manifold, held, &first, 11).await?;
 
-	assert!(matches!(first, Prepared::Kept(310)), "the tail's own state: {first:?}");
+	assert_kept(&first, 310, "the tail's own state");
 	assert!(joined.is_none(), "a tail holding the join: {joined:?}");
 
 	let fresh = room_id!("!n:x.z");
@@ -338,12 +350,13 @@ async fn prepares_its_delta(
 	let wanted = oracle.full(handle).into_iter().collect();
 	let delta = oracle.delta(tail, handle);
 
-	match full(manifold, oracle.room_id(), &wanted).await? {
-		| Prepared::Kept(kept) => assert!(
-			kept == tail && delta.is_empty(),
-			"{handle}'s state kept at {kept}, its delta {delta:?}",
-		),
-		| Prepared::New(version) => {
+	let prepared = full(manifold, oracle.room_id(), &wanted).await?;
+
+	assert_eq!(prepared.tail, Some(tail), "{handle}'s state prepared at the tail");
+
+	match prepared.version {
+		| None => assert!(delta.is_empty(), "{handle}'s state kept, its delta {delta:?}"),
+		| Some(version) => {
 			assert!(!delta.is_empty(), "{handle}'s state equals the tail's yet mints");
 			assert_eq!(version.parent, Parent::Committed(tail), "{handle} over the tail");
 			assert_eq!(version.changes(), delta, "{handle}'s state as its delta");
@@ -387,11 +400,9 @@ async fn prepared(
 }
 
 fn chained(prepared: Prepared) -> Chained {
-	let Prepared::New(chained) = prepared else {
-		panic!("a new chain version is prepared: {prepared:?}");
-	};
-
-	*chained
+	prepared
+		.version
+		.expect("a new chain version is prepared")
 }
 
 fn expect_join(next: Option<Chained>) -> Chained { next.expect("the join prepares a version") }

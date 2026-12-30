@@ -29,7 +29,7 @@ use crate::{
 	integrity::manifold::{events::EVENT_ROWS, rows::POINTER, versions::META},
 	rooms::{
 		manifold::{
-			Before, Change, Derived, Prepared, Prev, Staged, Version,
+			Before, Change, Derived, Prev, Staged, Version,
 			meta::{Key, Kind, Meta, decode_tail},
 			tests::property::Workload,
 		},
@@ -320,17 +320,18 @@ async fn chain_staged(
 	state_lock: &RoomMutexGuard,
 ) -> Result<(Txn, Staged)> {
 	let tail = pointer(services).await?;
-	let Prepared::New(chained) = services
+	let prepared = services
 		.manifold
 		.prepare_cell(room(), kind, state_key, event)
-		.await?
-	else {
-		panic!("a new event's cell prepares a new version");
-	};
+		.await?;
+
+	let version = prepared
+		.version
+		.expect("a new event's cell prepares a new version");
 
 	let (txn, staged) = services
 		.manifold
-		.stage_chain(services.db.txn(), once(*chained), state_lock)
+		.stage_chain(services.db.txn(), room(), once(version), state_lock)
 		.await?;
 
 	let txn = services

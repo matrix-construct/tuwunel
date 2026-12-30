@@ -71,8 +71,10 @@ type Place = (u64, Option<u64>);
 
 /// Stages chain versions and the room's pointer into the caller's write.
 ///
-/// The pointer is read again first: the first version's parent must be the
-/// room's current state, and each later version's the one staged before it.
+/// The caller holds the state lock of `room_id` and supplies versions prepared
+/// for that room. The pointer is read again first: the first version's parent
+/// must be the room's current state, and each later version's the one staged
+/// before it.
 /// Each version then takes a fresh position, which must rise above its
 /// predecessor's. An error drops the whole write passed in, with any rows the
 /// caller staged in it before the call.
@@ -85,12 +87,12 @@ type Place = (u64, Option<u64>);
 ///
 /// # Panics
 ///
-/// The versions are empty, or a later version belongs to a different room than
-/// the first.
+/// The versions are empty.
 #[implement(Service)]
 pub async fn stage_chain<Versions>(
 	&self,
 	txn: Txn,
+	room_id: &RoomId,
 	versions: Versions,
 	state_lock: &RoomMutexGuard,
 ) -> Result<(Txn, Staged)>
@@ -100,17 +102,16 @@ where
 	let (first, rest) =
 		split_first(versions.into_iter()).expect("a stage holds at least one version");
 
-	let room_id = &first.room_id;
 	let pointer = self.pointer(room_id).await?;
 
-	expect_parent(&first, pointer.map_or(Parent::Absent, Parent::Committed))?;
+	expect_parent(room_id, &first, pointer.into())?;
 
 	let txn = match pointer {
 		| Some(_) => txn,
 		| None => self.stage_cleanup(txn, room_id).await?,
 	};
 
-	let (txn, position, count) = self.stage_version(txn, &first, pointer)?;
+	let (txn, position, count) = self.stage_version(txn, room_id, &first, pointer)?;
 	let (txn, handles) = self.stage_rest(room_id, (txn, smallvec![position]), rest)?;
 
 	let tail = handles.last().copied().unwrap_or(position);
@@ -142,10 +143,10 @@ fn stage_later(
 	(txn, handles): (Txn, Handles),
 	version: &Chained,
 ) -> Result<(Txn, Handles)> {
-	assert_eq!(version.room_id, room_id, "a write stages the versions of one room");
-	expect_parent(version, Parent::Staged)?;
+	expect_parent(room_id, version, Parent::Staged)?;
 
-	let (txn, position, _) = self.stage_version(txn, version, handles.last().copied())?;
+	let floor = handles.last().copied();
+	let (txn, position, _) = self.stage_version(txn, room_id, version, floor)?;
 
 	Ok((txn, pushed(handles, position)))
 }
@@ -156,17 +157,17 @@ fn stage_later(
 fn stage_version(
 	&self,
 	txn: Txn,
+	room_id: &RoomId,
 	version: &Chained,
 	floor: Option<u64>,
 ) -> Result<(Txn, u64, Permit)> {
 	let (position, count) = self.draw();
-	let room_id = &version.room_id;
 
 	if floor.is_some_and(|floor| position <= floor) {
 		error!(%room_id, position, ?floor, "A drawn state position does not rise above its parent.");
 
 		let message = "a drawn state position does not rise above its parent";
-		let room_id = room_id.clone();
+		let room_id = room_id.to_owned();
 
 		return Err!(InconsistentRoomState(message, room_id));
 	}
@@ -280,12 +281,10 @@ fn row(mut self, map: &Map, key: &[u8], position: u64, group: Option<u64>) -> Se
 	self
 }
 
-fn expect_parent(version: &Chained, expected: Parent) -> Result {
+fn expect_parent(room_id: &RoomId, version: &Chained, expected: Parent) -> Result {
 	if version.parent == expected {
 		return Ok(());
 	}
-
-	let room_id = &version.room_id;
 
 	error!(
 		%room_id,
@@ -295,7 +294,7 @@ fn expect_parent(version: &Chained, expected: Parent) -> Result {
 	);
 
 	let message = "a prepared state's parent is not the room's current state";
-	let room_id = room_id.clone();
+	let room_id = room_id.to_owned();
 
 	Err!(InconsistentRoomState(message, room_id))
 }

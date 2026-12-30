@@ -6,6 +6,7 @@
 
 use std::{iter::once, sync::Arc};
 
+use ruma::RoomId;
 use tuwunel_core::{Result, implement};
 use tuwunel_database::Txn;
 use tuwunel_matrix::{ShortEventId, TypeStateKey};
@@ -22,6 +23,7 @@ use crate::{
 				writer::{chain_of, executed},
 			},
 		},
+		short::ShortStateHash,
 		state::RoomMutexGuard,
 	},
 	test_utils::{WatchedRow, one_write},
@@ -55,7 +57,8 @@ pub(super) async fn cell(self, cell: TypeStateKey, event: ShortEventId) -> Self 
 		.await;
 
 	let chained = chained(prepared, &oracle, position, at);
-	let handles = committed(services, at, [chained], record.as_ref(), &state_lock).await;
+	let handles =
+		committed(services, &room_id, at, [chained], record.as_ref(), &state_lock).await;
 
 	drop(state_lock);
 
@@ -89,7 +92,7 @@ pub(super) async fn full(self, edits: Vec<Edit>) -> Self {
 
 	if kept {
 		assert!(
-			matches!(prepared, Ok(Prepared::Kept(handle)) if handle == tail),
+			is_kept(&prepared, tail),
 			"{at}: the tail's own state keeps {tail}: {prepared:?}"
 		);
 
@@ -97,7 +100,7 @@ pub(super) async fn full(self, edits: Vec<Edit>) -> Self {
 	}
 
 	let chained = chained(prepared, &oracle, position, at);
-	let handles = committed(services, at, [chained], None, &state_lock).await;
+	let handles = committed(services, &room_id, at, [chained], None, &state_lock).await;
 
 	drop(state_lock);
 
@@ -134,7 +137,7 @@ pub(super) async fn repeat(self, present: Option<(TypeStateKey, ShortEventId)>) 
 	drop(state_lock);
 
 	assert!(
-		matches!(prepared, Ok(Prepared::Kept(handle)) if handle == tail),
+		is_kept(&prepared, tail),
 		"{at}: a repeat of {present:?} keeps {tail}: {prepared:?}"
 	);
 
@@ -202,7 +205,7 @@ pub(super) async fn join(self, edits: Vec<Edit>, event: ShortEventId) -> Self {
 		| false => Some(chained(Ok(prepared), &oracle, position, at)),
 		| true => {
 			assert!(
-				matches!(prepared, Prepared::Kept(handle) if handle == tail),
+				keeps(&prepared, tail),
 				"{at}: the join's full state keeps {tail}: {prepared:?}"
 			);
 
@@ -211,7 +214,7 @@ pub(super) async fn join(self, edits: Vec<Edit>, event: ShortEventId) -> Self {
 	};
 
 	let versions = first.into_iter().chain(once(second));
-	let handles = committed(services, at, versions, Some(&record), &state_lock).await;
+	let handles = committed(services, &room_id, at, versions, Some(&record), &state_lock).await;
 
 	drop(state_lock);
 
@@ -238,6 +241,7 @@ pub(super) async fn join(self, edits: Vec<Edit>, event: ShortEventId) -> Self {
 /// The count is let go once the write is visible, and then retires.
 async fn committed<Versions>(
 	services: &Arc<Services>,
+	room_id: &RoomId,
 	at: Step,
 	versions: Versions,
 	record: Option<&Record>,
@@ -248,7 +252,7 @@ where
 {
 	let staged = services
 		.manifold
-		.stage_chain(services.db.txn(), versions, state_lock)
+		.stage_chain(services.db.txn(), room_id, versions, state_lock)
 		.await;
 
 	let (txn, Staged { handles, count }) = succeeded(staged, format_args!("{at}: the stage"));
@@ -288,7 +292,19 @@ fn event_row(services: &Services, record: &Record, txn: Txn) -> Txn {
 
 fn chained(prepared: Result<Prepared>, oracle: &Oracle, position: u64, at: Step) -> Chained {
 	match prepared {
-		| Ok(Prepared::New(chained)) if chained.changes() == oracle.rows(position) => *chained,
+		| Ok(Prepared { version: Some(chained), .. })
+			if chained.changes() == oracle.rows(position) =>
+			chained,
 		| prepared => panic!("{at}: a version prepares its rows at {position}: {prepared:?}"),
 	}
+}
+
+fn is_kept(prepared: &Result<Prepared>, tail: ShortStateHash) -> bool {
+	prepared
+		.as_ref()
+		.is_ok_and(|prepared| keeps(prepared, tail))
+}
+
+fn keeps(prepared: &Prepared, tail: ShortStateHash) -> bool {
+	prepared.tail == Some(tail) && prepared.version.is_none()
 }

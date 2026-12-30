@@ -10,7 +10,7 @@ mod tests;
 use std::{iter::Peekable, vec};
 
 use futures::FutureExt;
-use ruma::{OwnedRoomId, RoomId, events::StateEventType};
+use ruma::{RoomId, events::StateEventType};
 use tuwunel_core::{
 	Err, Result, error, implement, itertools::Itertools, result::NotFound,
 	utils::stream::TryReadyExt,
@@ -36,24 +36,27 @@ type Merge<'s> = (Changes, Wanted<'s>, usize);
 /// A room's state as a writer prepared it: unchanged, or a new chain version.
 ///
 /// A change that leaves every cell as the tail holds it mints no version, and
-/// the room's state stays at the tail's handle.
+/// the room's state stays at the tail's handle. A room without state always
+/// gets a version, so one of the two is present.
 #[derive(Debug)]
-pub enum Prepared {
-	/// The room's state stays as it is, at the tail's handle.
-	Kept(ShortStateHash),
+pub struct Prepared {
+	/// The room's tail when the state was prepared.
+	///
+	/// It is `None` for a room without state.
+	pub tail: Option<ShortStateHash>,
 
-	/// A new chain version, to stage in the event's write.
-	New(Box<Chained>),
+	/// The version to stage in the event's write.
+	///
+	/// It is `None` when the room's state stays at the tail.
+	pub version: Option<Chained>,
 }
 
 /// A chain version prepared against its parent, not yet staged.
 ///
 /// It holds the cells it changes and the parent it was computed against; its
-/// position is drawn only when it is staged.
+/// position is drawn only when it is staged, and the stage names its room.
 #[derive(Debug)]
 pub struct Chained {
-	pub(super) room_id: OwnedRoomId,
-
 	pub(super) parent: Parent,
 
 	pub(super) changes: Changes,
@@ -72,6 +75,10 @@ pub(super) enum Parent {
 
 	/// The version staged before it in the same write.
 	Staged,
+}
+
+impl From<Option<ShortStateHash>> for Parent {
+	fn from(tail: Option<ShortStateHash>) -> Self { tail.map_or(Self::Absent, Self::Committed) }
 }
 
 /// Prepares one event's cell against the room's tail.
@@ -93,30 +100,14 @@ pub async fn prepare_cell(
 	state_key: &str,
 	event: ShortEventId,
 ) -> Result<Prepared> {
-	let parent = self
-		.pointer(room_id)
-		.await?
-		.map_or(Parent::Absent, Parent::Committed);
-
+	let tail = self.pointer(room_id).await?;
 	let replaced = self
-		.read_replaced(room_id, parent, kind, state_key)
+		.read_replaced(room_id, tail, kind, state_key)
 		.await?;
 
-	if let Parent::Committed(tail) = parent
-		&& replaced == Some(event)
-	{
-		return Ok(Prepared::Kept(tail));
-	}
+	let version = cell_version(tail.into(), replaced, (kind, state_key), event);
 
-	let cell = (kind.clone(), StateKey::from(state_key));
-	let version = Chained {
-		room_id: room_id.to_owned(),
-		parent,
-		changes: [(cell, Some(event))].into(),
-		replaced,
-	};
-
-	Ok(Prepared::New(Box::new(version)))
+	Ok(Prepared { tail, version })
 }
 
 /// Prepares a full state against the room's tail.
@@ -141,21 +132,14 @@ where
 	}
 
 	let (changes, _) = self.difference(room_id, tail, state).await?;
-
-	if let Some(tail) = tail
-		&& changes.is_empty()
-	{
-		return Ok(Prepared::Kept(tail));
-	}
-
-	let version = Chained {
-		room_id: room_id.to_owned(),
-		parent: tail.map_or(Parent::Absent, Parent::Committed),
+	let minted = tail.is_none() || !changes.is_empty();
+	let version = minted.then(|| Chained {
+		parent: tail.into(),
 		changes,
 		replaced: None,
-	};
+	});
 
-	Ok(Prepared::New(Box::new(version)))
+	Ok(Prepared { tail, version })
 }
 
 /// Prepares the second transition of one write against the first: one event's
@@ -184,14 +168,12 @@ pub async fn prepare_next(
 		.read_after(room_id, first, kind, state_key)
 		.await?;
 
-	let version = replaced.ne(&Some(event)).then(|| Chained {
-		room_id: room_id.to_owned(),
-		parent: first.next_parent(),
-		changes: [((kind.clone(), StateKey::from(state_key)), Some(event))].into(),
-		replaced,
-	});
+	let parent = match first.version {
+		| Some(_) => Parent::Staged,
+		| None => first.tail.into(),
+	};
 
-	Ok(version)
+	Ok(cell_version(parent, replaced, (kind, state_key), event))
 }
 
 /// The cells the version changes.
@@ -226,22 +208,40 @@ pub(super) async fn pointer(&self, room_id: &RoomId) -> Result<Option<ShortState
 		.await
 }
 
-/// Reads the value a cell has at the parent; a room without state has none.
+/// Reads the value a cell has at the tail.
+///
+/// A room without state has no value for a new version to replace.
 #[implement(Service)]
 async fn read_replaced(
 	&self,
 	room_id: &RoomId,
-	parent: Parent,
+	tail: Option<ShortStateHash>,
 	kind: &StateEventType,
 	state_key: &str,
 ) -> Result<Option<ShortEventId>> {
-	let Parent::Committed(tail) = parent else {
+	let Some(tail) = tail else {
 		return Ok(None);
 	};
 
 	self.expect_chain(room_id, tail).await?;
 	self.chain_get(room_id, kind, state_key, tail)
 		.await
+}
+
+/// Builds the version that sets one cell to an event.
+///
+/// It is `None` when the event is the value it would replace.
+fn cell_version(
+	parent: Parent,
+	replaced: Option<ShortEventId>,
+	(kind, state_key): (&StateEventType, &str),
+	event: ShortEventId,
+) -> Option<Chained> {
+	replaced.ne(&Some(event)).then(|| Chained {
+		parent,
+		changes: [((kind.clone(), StateKey::from(state_key)), Some(event))].into(),
+		replaced,
+	})
 }
 
 /// Checks that a handle names a chain version of the room, else refuses.
@@ -341,7 +341,7 @@ fn addition((cell, event): (&TypeStateKey, ShortEventId)) -> Change {
 /// Reads the value a cell has once the first version of a write is staged.
 ///
 /// It is the first's change when the first changes the cell, else the cell's
-/// value at the first's parent.
+/// value at the tail, which is the first's parent.
 #[implement(Service)]
 async fn read_after(
 	&self,
@@ -350,20 +350,16 @@ async fn read_after(
 	kind: &StateEventType,
 	state_key: &str,
 ) -> Result<Option<ShortEventId>> {
-	let parent = match first {
-		| Prepared::Kept(tail) => Parent::Committed(*tail),
-		| Prepared::New(first) => {
-			debug_assert_eq!(first.room_id, room_id, "a write's versions are of one room");
+	let staged = first
+		.version
+		.as_ref()
+		.and_then(|first| first.change_at(&kind.to_cow_str(), state_key));
 
-			if let Some((_, value)) = first.change_at(&kind.to_cow_str(), state_key) {
-				return Ok(*value);
-			}
+	if let Some((_, value)) = staged {
+		return Ok(*value);
+	}
 
-			first.parent
-		},
-	};
-
-	self.read_replaced(room_id, parent, kind, state_key)
+	self.read_replaced(room_id, first.tail, kind, state_key)
 		.await
 }
 
@@ -378,16 +374,4 @@ fn change_at(&self, kind: &str, state_key: &str) -> Option<&Change> {
 		})
 		.ok()
 		.and_then(|index| self.changes.get(index))
-}
-
-/// Returns the parent of a version prepared after this one in the same write.
-///
-/// It is the tail when this keeps the room's state, else this version, staged
-/// before it.
-#[implement(Prepared)]
-const fn next_parent(&self) -> Parent {
-	match self {
-		| Self::Kept(tail) => Parent::Committed(*tail),
-		| Self::New(_) => Parent::Staged,
-	}
 }

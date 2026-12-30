@@ -28,7 +28,7 @@ use crate::{
 			migrate,
 		},
 	},
-	rooms::manifold::{At, Prepared, Version},
+	rooms::manifold::{At, Version},
 	test_utils::{caught, fixture},
 };
 
@@ -210,9 +210,9 @@ async fn assert_joins(services: &Services, room_id: &'static str, named: bool) -
 		.prepare_full(room(room_id), state)
 		.await?;
 
-	let Prepared::New(version) = prepared else {
-		panic!("{room_id} takes the join's state as a new version");
-	};
+	let version = prepared
+		.version
+		.expect("the room takes the join's state as a new version");
 
 	let removed = named.then(|| (cell(D), None));
 	let expected: Vec<_> = joined

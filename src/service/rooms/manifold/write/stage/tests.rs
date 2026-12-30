@@ -415,10 +415,8 @@ async fn advance(
 		let pending = services.globals.pending_count();
 		let kept = prepared(manifold, room_id, &present.0.to_cow_str(), &present.1, held).await?;
 
-		assert!(
-			matches!(kept, Prepared::Kept(handle) if handle == tail),
-			"step {step}: {kept:?}",
-		);
+		assert_eq!(kept.tail, Some(tail), "step {step}: {kept:?}");
+		assert!(kept.version.is_none(), "step {step} mints no version: {kept:?}");
 
 		assert_eq!(services.globals.pending_count(), pending, "step {step} draws no count");
 
@@ -567,7 +565,7 @@ where
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let (txn, staged) = services
 		.manifold
-		.stage_chain(services.db.txn(), versions, &state_lock)
+		.stage_chain(services.db.txn(), room_id, versions, &state_lock)
 		.await?;
 
 	Ok((txn, staged, state_lock))
@@ -669,11 +667,9 @@ fn pointer_row(room_id: &RoomId, handle: u64) -> ExpectedRow {
 }
 
 fn chained(prepared: Prepared) -> Chained {
-	let Prepared::New(chained) = prepared else {
-		panic!("a new chain version is prepared: {prepared:?}");
-	};
-
-	*chained
+	prepared
+		.version
+		.expect("a new chain version is prepared")
 }
 
 fn walked() -> &'static RoomId { room_id!("!s:x") }
