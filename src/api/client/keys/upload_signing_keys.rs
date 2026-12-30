@@ -38,6 +38,8 @@ struct ValidatedKeys<'a>(Keys<'a>);
 /// - For OIDC devices, requires OAuth re-authentication via SSO (MSC4312)
 /// - For appservices with `device_management` enabled, UIAA is skipped even
 ///   when cross-signing keys already exist (MSC4190)
+/// - For accounts in `encryption.cross_signing_protected_users`, no
+///   authentication replaces a stored key
 pub(crate) async fn upload_signing_keys_route(
 	State(services): State<crate::State>,
 	body: Ruma<upload_signing_keys::v3::Request>,
@@ -86,6 +88,18 @@ pub(crate) async fn upload_signing_keys_route(
 		debug!("Skipping UIA as per MSC3967: user had no existing keys");
 		return persist_signing_keys(&services, keys).await;
 	}
+
+	let uploaded = [
+		body.master_key.as_ref(),
+		body.self_signing_key.as_ref(),
+		body.user_signing_key.as_ref(),
+	];
+
+	// Refused before anyone is asked for a password or an approval that cannot help.
+	services
+		.users
+		.check_protected_keys(sender_user, uploaded)
+		.await?;
 
 	// MSC4190: appservices with device_management may replace existing
 	// cross-signing keys without UIAA.

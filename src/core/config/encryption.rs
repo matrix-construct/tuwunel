@@ -3,7 +3,7 @@
 //! Room defaults select when encryption is enabled automatically. Key
 //! limits and update-recipient policy govern device encryption data.
 
-use ruma::api::client::room::create_room::v3::RoomPreset;
+use ruma::{OwnedUserId, UserId, api::client::room::create_room::v3::RoomPreset};
 use serde::Deserialize;
 use tuwunel_macros::config_example_generator;
 
@@ -99,6 +99,31 @@ pub struct Encryption {
 	/// default: false
 	#[serde(default)]
 	pub limit_inbound_federation_key_queries_to_shared_rooms: bool,
+
+	#[expect(clippy::doc_link_with_quotes)]
+	/// Lists local accounts whose cross-signing keys nobody can replace.
+	///
+	/// For each full user ID listed, the server refuses any upload that would
+	/// change a stored master, self-signing or user-signing key, and any
+	/// approval of a cross-signing reset. The account's password, an
+	/// appservice's access and an admin's approval do not override this.
+	/// First-time setup and verifying new devices still work.
+	///
+	/// A user who loses their recovery key stays without a way to reset their
+	/// identity until the operator removes the ID from this list and reloads
+	/// the configuration. Key backups and secret storage are not protected: a
+	/// client may delete both before its reset is refused, and recovery is
+	/// then lost while the identity remains.
+	///
+	/// An ID of another server is an error. A misspelt name is not detected
+	/// and protects nobody.
+	///
+	/// reloadable: yes
+	/// example: ["@alice:example.com"]
+	///
+	/// default: []
+	#[serde(default)]
+	pub cross_signing_protected_users: Vec<OwnedUserId>,
 }
 
 impl Default for Encryption {
@@ -109,6 +134,7 @@ impl Default for Encryption {
 			one_time_key_limit: default_one_time_key_limit(),
 			device_key_update_encrypted_rooms_only: Default::default(),
 			limit_inbound_federation_key_queries_to_shared_rooms: Default::default(),
+			cross_signing_protected_users: Default::default(),
 		}
 	}
 }
@@ -130,6 +156,18 @@ impl Encryption {
 		};
 
 		self.allow && selected
+	}
+
+	/// Whether the operator protects the user's cross-signing keys from being
+	/// replaced.
+	///
+	/// Anything that replaces a user's stored keys, or approves replacing them,
+	/// asks here first.
+	#[must_use]
+	pub fn protects_cross_signing(&self, user_id: &UserId) -> bool {
+		self.cross_signing_protected_users
+			.iter()
+			.any(|protected| protected == user_id)
 	}
 }
 

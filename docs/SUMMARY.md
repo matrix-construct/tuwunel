@@ -44,6 +44,7 @@
     - [Authentik](authentication/providers/authentik.md)
     - [Keycloak](authentication/providers/keycloak.md)
     - [Matrix Authentication Service](authentication/providers/mas.md)
+  - [Protecting Cross-Signing Keys](authentication/cross-signing-protection.md)
   - [Migrating Databases](authentication/migrating.md)
 - [Multimedia and Storage](media.md)
   - [Storage Providers](media/storage.md)

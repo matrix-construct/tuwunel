@@ -179,6 +179,11 @@ reload. Enabling or disabling MAS by crossing between an empty and nonempty
 value requires a restart so Tuwunel can rebuild the set of account
 administration routes it serves.
 
+You can [protect selected accounts](../cross-signing-protection.md) against a
+reset of their cross-signing keys, the user's identity in encrypted chats.
+`/_synapse/mas/allow_cross_signing_reset` refuses such an account. MAS shows its
+user no message when that happens, so tell those users that they are protected.
+
 ## Match MAS-provisioned users
 
 Wait for the MAS worker to provision each user's account before their first

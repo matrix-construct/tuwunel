@@ -568,15 +568,21 @@ authorization server metadata (MSC4191).
 ## Cross-signing protection
 
 Devices created through the OIDC server are tracked as OIDC devices, whether the
-user signed in through an identity provider or on the built-in login page. When
-such a device tries to reset cross-signing keys, Tuwunel sends the user to the
-account management page (MSC4312). There the user signs in again, by password or
-through a provider, and approves the reset. The approval lasts ten minutes and
-covers all of the account's OIDC devices. Whoever holds only an access token
-cannot approve a reset, but could use one that the user has just approved.
+user signed in through an identity provider or on the built-in login page.
+
+When such a device tries to reset cross-signing keys (the user's identity in
+encrypted chats), Tuwunel sends the user to the account management page
+(MSC4312). There the user signs in again, by password or through a provider, and
+approves the reset. The approval lasts ten minutes and covers all of the
+account's OIDC devices. Whoever holds only an access token cannot approve a
+reset, but could use one that the user has just approved.
 
 A device that signed in on the built-in login page before Tuwunel tracked such
 devices goes on asking for the account's password until it signs in again.
+
+To stop selected accounts from resetting their keys until you allow it,
+[protect their cross-signing keys](cross-signing-protection.md). The account
+management page then refuses to approve a reset for them.
 
 Administrators can see which devices are OIDC devices through the OAuth admin
 query commands.

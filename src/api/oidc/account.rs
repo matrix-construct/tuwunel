@@ -329,7 +329,7 @@ async fn handle_account_callback(
 			cross_signing_reset_execute_html(services, &user_id).await,
 
 		| "org.matrix.cross_signing_reset" if method == Method::GET =>
-			cross_signing_reset_confirm_html(&user_id, login_token).await,
+			cross_signing_reset_confirm_html(services, &user_id, login_token).await,
 
 		| "org.matrix.session_view" if method == Method::GET => {
 			let device_id = params

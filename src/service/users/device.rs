@@ -32,7 +32,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Cbor, Deserialized, Ignore, Interfix, Json, Txn};
 
-use super::DeviceListChange;
+use super::{DeviceListChange, keys::protected_refusal};
 
 #[cfg(test)]
 mod tests;
@@ -1567,11 +1567,14 @@ pub fn mark_oidc_device(&self, user_id: &UserId, device_id: &DeviceId, idp_id: &
 		.put((user_id, device_id), Json(idp_id));
 }
 
-/// Allow cross-signing key replacement without UIAA for the next 10 minutes.
-/// Returns the expiry timestamp in milliseconds.
-#[expect(clippy::must_use_candidate)]
+/// Allows cross-signing key replacement without UIAA for the next 10 minutes.
+///
+/// Returns the time at which the approval expires. For a protected account the
+/// approval is refused and nothing is written.
 #[implement(super::Service)]
-pub fn allow_cross_signing_replacement(&self, user_id: &UserId) -> SystemTime {
+pub fn allow_cross_signing_replacement(&self, user_id: &UserId) -> Result<SystemTime> {
+	self.check_cross_signing_reset(user_id)?;
+
 	let duration = Duration::from_mins(10);
 	let expires = timepoint_from_now(duration).expect("failed to create timepoint from now");
 
@@ -1579,7 +1582,26 @@ pub fn allow_cross_signing_replacement(&self, user_id: &UserId) -> SystemTime {
 		.oidccskeybypass_userid
 		.raw_put(user_id, Cbor(expires));
 
-	expires
+	Ok(expires)
+}
+
+/// Refuses the approval of a cross-signing reset for a protected account.
+///
+/// The operator protects accounts with `encryption.cross_signing_protected_users`.
+/// A page that asks its user to confirm a reset checks this first, so that nobody
+/// confirms what is then refused.
+#[implement(super::Service)]
+pub fn check_cross_signing_reset(&self, user_id: &UserId) -> Result {
+	if self
+		.services
+		.config
+		.encryption
+		.protects_cross_signing(user_id)
+	{
+		return Err(protected_refusal(user_id, "reset approval"));
+	}
+
+	Ok(())
 }
 
 /// Check if the user is allowed to replace cross-signing keys without UIAA.

@@ -7,8 +7,8 @@ use tuwunel_core::{
 use tuwunel_service::{Services, users::NewDevice};
 
 use super::{
-	PASSWORD, USERNAME, approve, client::register_account, cross_signing::signing_keys, exchange,
-	location, login, parameter, post_form, session_selection::hidden_fields,
+	PASSWORD, USERNAME, amend, approve, client::register_account, cross_signing::signing_keys,
+	exchange, location, login, parameter, post_form, restore, session_selection::hidden_fields,
 };
 
 const REDIRECT: &str = "https://trusted.example/key-reset";
@@ -68,6 +68,7 @@ pub(super) async fn key_reset(
 	assert_eq!(asked["flows"], json!([{"stages": ["m.login.password"]}]), "{asked}");
 	assert_eq!(userinfo(client, base, &token).await?, StatusCode::OK);
 
+	protected_is_refused(services, client, base, user, upload).await?;
 	approve_reset(client, base).await?;
 	assert_eq!(upload(&alone).await?.status(), StatusCode::OK);
 
@@ -149,8 +150,79 @@ async fn userinfo(client: &Client, base: &str, token: &str) -> Result<StatusCode
 		.map_err(Into::into)
 }
 
+/// The account page refuses a protected account, both before it asks for a
+/// confirmation and when it gets one.
+///
+/// An approval given before the account was protected lets no upload through.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn protected_is_refused<Upload>(
+	services: &Services,
+	client: &Client,
+	base: &str,
+	user: &UserId,
+	upload: Upload,
+) -> Result
+where
+	Upload: AsyncFn(&Value) -> Result<Response, ReqwestError>,
+{
+	let window = &services.db["oidccskeybypass_userid"];
+
+	services
+		.users
+		.allow_cross_signing_replacement(user)?;
+
+	let unprotected = amend(services, |mut config| {
+		config.encryption.cross_signing_protected_users = vec![user.to_owned()];
+		config
+	})?;
+
+	let refused = upload(&signing_keys(user)?).await?;
+
+	assert_eq!(refused.status(), StatusCode::FORBIDDEN, "an upload approved before");
+	window.remove(user);
+
+	let (page, login_token) = open_reset_page(client, base).await?;
+	let confirmation = [("action", RESET), ("loginToken", &login_token)];
+	let confirmed = post_form(client, base, "account_callback", &confirmation).await?;
+
+	assert_eq!(page.status(), StatusCode::FORBIDDEN, "the confirmation page");
+	assert_eq!(confirmed.status(), StatusCode::FORBIDDEN, "the confirmation");
+
+	let body = confirmed.text().await?;
+
+	assert!(body.contains("protected by the server administrator"), "{body}");
+	assert!(window.get(user).await.is_err(), "a refused approval was recorded");
+
+	restore(services, &unprotected)
+}
+
 #[tracing::instrument(level = "debug", skip_all)]
 async fn approve_reset(client: &Client, base: &str) -> Result {
+	let (page, _) = open_reset_page(client, base).await?;
+	let page = page
+		.error_for_status()
+		.map_err(ReqwestError::without_url)?
+		.text()
+		.await
+		.map_err(ReqwestError::without_url)?;
+
+	let approved = post_form(client, base, "account_callback", &hidden_fields(&page))
+		.await?
+		.error_for_status()?
+		.text()
+		.await?;
+
+	assert!(approved.contains("Cross-Signing Reset Approved"), "{approved}");
+	assert!(approved.contains(r#"<script src="/_tuwunel/sso/complete.js"></script>"#));
+
+	Ok(())
+}
+
+/// Signs in for a key reset and opens the page asking to confirm it.
+///
+/// The login token, which the page only looks at, comes back with it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn open_reset_page(client: &Client, base: &str) -> Result<(Response, String)> {
 	let fields = [
 		("action", RESET),
 		("device_id", ""),
@@ -167,22 +239,9 @@ async fn approve_reset(client: &Client, base: &str) -> Result {
 		.query(&[("action", RESET), ("loginToken", &login_token)])
 		.send()
 		.await
-		.and_then(Response::error_for_status)
-		.map_err(ReqwestError::without_url)?
-		.text()
-		.await
 		.map_err(ReqwestError::without_url)?;
 
-	let approved = post_form(client, base, "account_callback", &hidden_fields(&page))
-		.await?
-		.error_for_status()?
-		.text()
-		.await?;
-
-	assert!(approved.contains("Cross-Signing Reset Approved"), "{approved}");
-	assert!(approved.contains(r#"<script src="/_tuwunel/sso/complete.js"></script>"#));
-
-	Ok(())
+	Ok((page, login_token))
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

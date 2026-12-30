@@ -141,6 +141,7 @@ pub fn check(config: &Config) -> Result {
 	check_relation_limits(config)?;
 	check_space_hierarchy_cache(config)?;
 	check_typing_timeouts(config)?;
+	check_protected_users(config)?;
 	check_password_hashing(config)?;
 	check_jwt(config)?;
 	check_livekit(config)?;
@@ -263,6 +264,23 @@ fn check_typing_timeouts(config: &Config) -> Result {
 		return Err!(Config(
 			"typing.client_timeout_min_s",
 			"Must not exceed typing.client_timeout_max_s"
+		));
+	}
+
+	Ok(())
+}
+
+fn check_protected_users(config: &Config) -> Result {
+	let remote = config
+		.encryption
+		.cross_signing_protected_users
+		.iter()
+		.find(|user_id| user_id.server_name() != config.server_name);
+
+	if let Some(user_id) = remote {
+		return Err!(Config(
+			"encryption.cross_signing_protected_users",
+			"{user_id} is not a user of this server."
 		));
 	}
 

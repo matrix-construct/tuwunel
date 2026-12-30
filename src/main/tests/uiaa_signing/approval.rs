@@ -88,7 +88,7 @@ async fn exercise_case(services: &Services, base: &str, approved: Approved) -> R
 
 	services
 		.users
-		.allow_cross_signing_replacement(&user);
+		.allow_cross_signing_replacement(&user)?;
 
 	if matches!(approved, Approved::Callback) {
 		for session in &sessions {

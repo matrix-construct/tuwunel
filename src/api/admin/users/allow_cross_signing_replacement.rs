@@ -21,7 +21,7 @@ pub(crate) async fn admin_allow_cross_signing_replacement_route(
 
 	let deadline = services
 		.users
-		.allow_cross_signing_replacement(&body.user_id);
+		.allow_cross_signing_replacement(&body.user_id)?;
 
 	let deadline = MilliSecondsSinceUnixEpoch::from_system_time(deadline)
 		.ok_or_else(|| err!(Request(InvalidParam("Deadline out of range"))))?;

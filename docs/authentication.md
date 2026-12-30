@@ -1,9 +1,8 @@
 # Authentication systems
 
-Tuwunel gives you fine-grained control over who can register and how users
-authenticate. This chapter covers everything from basic password login and
-token-based invitations to the built-in OAuth 2.0 / OpenID Connect server that
-powers next-generation Matrix auth.
+You decide who can register on your Tuwunel server and how users sign in. The
+choices include password login, invitation tokens, and the built-in OAuth 2.0 /
+OpenID Connect server for next-generation Matrix sign-in.
 
 - [**Legacy Authentication**](authentication/legacy.md): control who can register,
   token-based invitations, guest access, and the basic password and token login
@@ -23,6 +22,10 @@ powers next-generation Matrix auth.
 
 - [**Enterprise JWT**](authentication/jwt.md): an operator-controlled signing key that
   can mint a token authenticating as any user.
+
+- [**Protecting Cross-Signing Keys**](authentication/cross-signing-protection.md):
+  stop selected accounts from resetting their cross-signing keys, their identity
+  in encrypted chats, until you allow it.
 
 - [**Migrating Databases**](authentication/migrating.md): preserve provider
   sign-in to migrated accounts after a supported database migration. The

@@ -5,13 +5,20 @@ use tuwunel_service::Services;
 
 use super::{ACCOUNT_HEAD, url_encode};
 
-/// Shows a POST confirmation form for a cross-signing reset. The `login_token`
-/// is peeked by the GET handler and embedded here; submitting the form consumes
-/// it and opens the replacement window.
+/// Shows a POST confirmation form for a cross-signing reset.
+///
+/// The `login_token` is peeked by the GET handler and embedded here; submitting
+/// the form consumes it and opens the replacement window. A protected account
+/// is refused before its user is asked to confirm.
 pub(super) async fn cross_signing_reset_confirm_html(
+	services: &Services,
 	user_id: &UserId,
 	login_token: &str,
 ) -> Result<String> {
+	services
+		.users
+		.check_cross_signing_reset(user_id)?;
+
 	let uid = html_escape(user_id.as_str());
 	let tok = html_escape(login_token);
 	let tok_enc = url_encode(login_token);
@@ -32,7 +39,7 @@ pub(super) async fn cross_signing_reset_execute_html(
 ) -> Result<String> {
 	services
 		.users
-		.allow_cross_signing_replacement(user_id);
+		.allow_cross_signing_replacement(user_id)?;
 
 	info!(?user_id, "Cross-signing reset approved via account management page");
 

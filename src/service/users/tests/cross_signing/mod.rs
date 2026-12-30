@@ -1,5 +1,7 @@
 //! What an upload of cross-signing keys must bring to be stored.
 
+mod protected;
+
 use ruma::{
 	UserId,
 	api::error::ErrorKind::{InvalidParam, InvalidSignature, MissingParam},
@@ -223,6 +225,6 @@ async fn store(services: &Services, user_id: &UserId, upload: &Upload) -> Result
 
 	services
 		.users
-		.add_cross_signing_keys(user_id, &root, &own, &others, false)
+		.add_cross_signing_keys(user_id, &root, &own, &others, true)
 		.await
 }

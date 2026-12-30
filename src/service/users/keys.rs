@@ -50,12 +50,15 @@ type KeyLocks = SmallVec<[DeviceLock; 3]>;
 type OneTimeKeysLock = MutexMapGuard<(OwnedUserId, OwnedDeviceId), ()>;
 type ParsedKey<'a> = (&'a Raw<CrossSigningKey>, String, &'a Arc<Map>);
 type ParsedKeys<'a> = SmallVec<[ParsedKey<'a>; 3]>;
+type LabelledKey<'a> = (&'a Raw<CrossSigningKey>, &'static str, &'a Arc<Map>);
 type FallbackUpload<'a> = (&'a OneTimeKeyId, &'a Raw<OneTimeKey>);
 type FallbackUploads<'a> = SmallVec<[FallbackUpload<'a>; 1]>;
 type ClaimedKey = (OwnedOneTimeKeyId, Raw<OneTimeKey>);
 type DeviceKeysUpdate<'a> = Option<Cow<'a, Raw<DeviceKeys>>>;
 type KeyWrite<'a> = (&'a Raw<CrossSigningKey>, &'a str, &'a Arc<Map>);
 type CrossSigningKeys = SmallVec<[Raw<CrossSigningKey>; 3]>;
+type UploadedKeys<'a> = [Option<&'a Raw<CrossSigningKey>>; 3];
+type SignaturesOfBoth = (CrossSigningOrDeviceSignatures, CrossSigningOrDeviceSignatures);
 type Signature = (OwnedUserId, OwnedSigningKeyId<Base64PublicKeyOrDeviceId>, String);
 type JsonObject = serde_json::Map<String, serde_json::Value>;
 type RawFields<'a> = BTreeMap<String, &'a RawJsonValue>;
@@ -780,18 +783,32 @@ pub fn is_same_upload(
 	uploaded: &Raw<CrossSigningKey>,
 	root: Option<&CrossSigningKey>,
 ) -> Result<bool> {
+	let Some((stored, uploaded)) = signatures_if_same(stored, uploaded)? else {
+		return Ok(false);
+	};
+
+	let signed = root.is_none_or(|root| is_signed_alike(&stored, &uploaded, root));
+
+	Ok(signed && includes(&stored, &uploaded))
+}
+
+/// Returns the signatures of both copies of a key, or nothing when what the
+/// signatures cover differs.
+fn signatures_if_same(
+	stored: &Raw<CrossSigningKey>,
+	uploaded: &Raw<CrossSigningKey>,
+) -> Result<Option<SignaturesOfBoth>> {
 	if !same_signed_part(
 		&stored.deserialize_as_unchecked()?,
 		&uploaded.deserialize_as_unchecked()?,
 	) {
-		return Ok(false);
+		return Ok(None);
 	}
 
 	let stored = stored.deserialize()?.signatures;
 	let uploaded = uploaded.deserialize()?.signatures;
-	let signed = root.is_none_or(|root| is_signed_alike(&stored, &uploaded, root));
 
-	Ok(signed && includes(&stored, &uploaded))
+	Ok(Some((stored, uploaded)))
 }
 
 /// Returns what to store for device keys uploaded over the stored ones, or
@@ -875,14 +892,20 @@ fn includes(
 	stored: &CrossSigningOrDeviceSignatures,
 	uploaded: &CrossSigningOrDeviceSignatures,
 ) -> bool {
-	uploaded.iter().all(|(signer, signatures)| {
+	beside_stored(stored, uploaded).all(|(stored, uploaded)| stored == Some(uploaded))
+}
+
+/// Pairs each uploaded signature with the one stored for its signer and key ID.
+fn beside_stored<'a>(
+	stored: &'a CrossSigningOrDeviceSignatures,
+	uploaded: &'a CrossSigningOrDeviceSignatures,
+) -> impl Iterator<Item = (Option<&'a String>, &'a String)> {
+	uploaded.iter().flat_map(|(signer, signatures)| {
 		let stored = stored.get(signer);
 
-		signatures.iter().all(|(key_id, signature)| {
-			stored
-				.and_then(|of| of.get(key_id))
-				.eq(&Some(signature))
-		})
+		signatures
+			.iter()
+			.map(move |(key_id, signature)| (stored.and_then(|of| of.get(key_id)), signature))
 	})
 }
 
@@ -914,8 +937,9 @@ fn with_signatures<T>(
 /// Every key given is parsed before any is written, and a key not given keeps
 /// the one stored. A local user's upload is refused whole when a key is not
 /// named by its public key, has the ID of one of their devices, or lacks the
-/// signature it needs from the master key. `notify` announces the keys on the
-/// device list once written.
+/// signature it needs from the master key. A protected account's is refused
+/// whole when a key would do more than add signatures to the stored one.
+/// `notify` announces the keys on the device list once written.
 #[implement(super::Service)]
 pub async fn add_cross_signing_keys(
 	&self,
@@ -929,24 +953,15 @@ pub async fn add_cross_signing_keys(
 
 	// Held from the check to the write, so no root key is replaced in between.
 	let _lock = self.replacing_keys.lock(user_id).await;
-	let keys: ParsedKeys<'_> = [
-		(master_key, "Master", &self.db.userid_masterkeyid),
-		(self_signing_key, "Self-signing", &self.db.userid_selfsigningkeyid),
-		(user_signing_key, "User-signing", &self.db.userid_usersigningkeyid),
-	]
-	.into_iter()
-	.filter_map(|(key, label, pointers)| Some((key.as_ref()?, label, pointers)))
-	.map(|(key, label, pointers)| {
-		let parsed = parse_cross_signing_key(key, label)?;
-		let (key_id, public_key) = single_public_key(parsed.keys.into_iter(), label)?;
+	let uploaded = [master_key, self_signing_key, user_signing_key].map(Option::as_ref);
 
-		if is_local && key_id.as_str().strip_prefix("ed25519:") != Some(public_key.as_str()) {
-			return Err!(Request(InvalidParam("{label} key is not named by its public key.")));
-		}
+	self.check_protected_keys(user_id, uploaded)
+		.await?;
 
-		Ok((key, public_key, pointers))
-	})
-	.collect::<Result<_>>()?;
+	let keys: ParsedKeys<'_> = self
+		.keys_by_role(uploaded)
+		.map(|key| parse_uploaded(key, is_local))
+		.collect::<Result<_>>()?;
 
 	if is_local {
 		let signed = [self_signing_key, user_signing_key];
@@ -964,6 +979,126 @@ pub async fn add_cross_signing_keys(
 	}
 
 	Ok(())
+}
+
+/// Refuses uploaded keys that would change those a protected account stores.
+///
+/// `uploaded` holds the master, self-signing and user-signing key, as far as
+/// the upload carries them. A key of a role the account has none of is accepted
+/// unless the account has that key in another role, and any other may only add
+/// signatures to the stored one. A stored key that cannot be read fails the
+/// check.
+///
+/// The answer still holds at the write only if the caller keeps the user's
+/// `replacing_keys` lock until then.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+pub async fn check_protected_keys(&self, user_id: &UserId, uploaded: UploadedKeys<'_>) -> Result {
+	if !self
+		.services
+		.config
+		.encryption
+		.protects_cross_signing(user_id)
+	{
+		return Ok(());
+	}
+
+	self.keys_by_role(uploaded)
+		.try_stream()
+		.try_for_each(async |(key, label, pointers)| {
+			self.keeps_stored_key(user_id, key, label, pointers)
+				.await?
+				.into_option()
+				.ok_or_else(|| protected_refusal(user_id, label))
+		})
+		.await
+}
+
+#[implement(super::Service)]
+fn keys_by_role<'a>(
+	&'a self,
+	[master_key, self_signing_key, user_signing_key]: UploadedKeys<'a>,
+) -> impl Iterator<Item = LabelledKey<'a>> + Send {
+	[
+		(master_key, "Master", &self.db.userid_masterkeyid),
+		(self_signing_key, "Self-signing", &self.db.userid_selfsigningkeyid),
+		(user_signing_key, "User-signing", &self.db.userid_usersigningkeyid),
+	]
+	.into_iter()
+	.filter_map(|(key, label, pointers)| Some((key?, label, pointers)))
+}
+
+/// Whether an uploaded key leaves every cross-signing key the user has as it
+/// is, but for signatures it adds.
+///
+/// Keys share one row space by public key, so a key of a role the user has none
+/// of must not name the row of a key they have in another role.
+#[implement(super::Service)]
+async fn keeps_stored_key(
+	&self,
+	user_id: &UserId,
+	key: &Raw<CrossSigningKey>,
+	label: &str,
+	pointers: &Arc<Map>,
+) -> Result<bool> {
+	let stored = self
+		.get_pointed_key(pointers, user_id, &|_| true)
+		.await
+		.present()?;
+
+	if let Some(stored) = stored {
+		return only_adds_signatures(&stored, key);
+	}
+
+	let parsed = parse_cross_signing_key(key, label)?;
+	let public_key = single_public_key(parsed.keys.into_values(), label)?;
+
+	self.is_cross_signing_key_id(user_id, &public_key)
+		.map_ok(|taken| !taken)
+		.await
+}
+
+/// Whether an uploaded cross-signing key only adds signatures to the stored one.
+///
+/// All that signatures cover must be the same, and so must each signature that
+/// both carry. A stored signature the upload lacks changes nothing, since the
+/// write keeps it.
+fn only_adds_signatures(
+	stored: &Raw<CrossSigningKey>,
+	uploaded: &Raw<CrossSigningKey>,
+) -> Result<bool> {
+	let only_adds = signatures_if_same(stored, uploaded)?.is_some_and(|(stored, uploaded)| {
+		beside_stored(&stored, &uploaded)
+			.all(|(stored, uploaded)| stored.is_none_or(|stored| stored == uploaded))
+	});
+
+	Ok(only_adds)
+}
+
+/// Logs what a protected account was refused, and returns the error to answer.
+///
+/// `refused` names the change in the log line alone, by a key's role or another
+/// short name; the client gets the same answer for each.
+pub(super) fn protected_refusal(user_id: &UserId, refused: &str) -> Error {
+	warn!(%user_id, refused, "Refused a cross-signing change to a protected account.");
+
+	err!(Request(Forbidden(
+		"The cross-signing keys of this account are protected by the server administrator."
+	)))
+}
+
+fn parse_uploaded(
+	(key, label, pointers): LabelledKey<'_>,
+	is_local: bool,
+) -> Result<ParsedKey<'_>> {
+	let parsed = parse_cross_signing_key(key, label)?;
+	let (key_id, public_key) = single_public_key(parsed.keys.into_iter(), label)?;
+
+	if is_local && key_id.as_str().strip_prefix("ed25519:") != Some(public_key.as_str()) {
+		return Err!(Request(InvalidParam("{label} key is not named by its public key.")));
+	}
+
+	Ok((key, public_key, pointers))
 }
 
 /// Refuses uploaded keys that the user's master key did not sign.
@@ -1403,7 +1538,7 @@ async fn cross_signing_pointers(&self, user_id: &UserId, row_key: &[u8]) -> Resu
 async fn pointer_matches(map: &Arc<Map>, user_id: &UserId, row_key: &[u8]) -> Result<bool> {
 	match map.get(user_id).await {
 		| Ok(pointer) => Ok(&*pointer == row_key),
-		| Err(error) if error.is_not_found() => Ok(false),
+		| Err(error) if error.is_missing() => Ok(false),
 		| Err(error) => Err(error),
 	}
 }
