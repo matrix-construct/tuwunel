@@ -76,6 +76,10 @@ type RelationKey = ArrayVec<u8, 16>;
 /// to hold a position or for a related event whose row does not decode.
 type Checked = Option<(PduCount, Pdu)>;
 
+/// The position a relation key names, or `None` when the key is too short to hold
+/// one.
+type RelationCount = Option<PduCount>;
+
 /// Parameters controlling a relation-row query.
 ///
 /// The row limit applies before event loading and filtering.
@@ -347,13 +351,7 @@ pub fn try_get_relations_checked(
 	target: PduCount,
 	dir: Direction,
 ) -> impl Stream<Item = Result<Checked>> + Send + '_ {
-	self.relation_keys(target, None, dir)
-		.map_ok(|to_from| {
-			to_from
-				.get(8..16)
-				.map(u64_from_u8)
-				.map(PduCount::from_unsigned)
-		})
+	self.try_get_relation_counts(target, dir)
 		.wide_and_then(move |count| match count {
 			| None => Left(ready(Ok(Some(None)))),
 			| Some(count) => Right(
@@ -363,6 +361,26 @@ pub fn try_get_relations_checked(
 			),
 		})
 		.ready_try_filter_map(Ok)
+}
+
+/// Walks the position of every event related to a target, reading its index
+/// alone.
+///
+/// It starts at the end `dir` leads away from. A key too short to hold a
+/// position gives `None`, and a failed scan is yielded.
+#[implement(Service)]
+pub fn try_get_relation_counts(
+	&self,
+	target: PduCount,
+	dir: Direction,
+) -> impl Stream<Item = Result<RelationCount>> + Send + '_ {
+	self.relation_keys(target, None, dir)
+		.map_ok(|to_from| {
+			to_from
+				.get(8..16)
+				.map(u64_from_u8)
+				.map(PduCount::from_unsigned)
+		})
 }
 
 /// Loads a related event as `related_pdu` does for no user, decoding its row as

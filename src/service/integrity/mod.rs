@@ -285,6 +285,19 @@ pub(crate) fn undecodable_as<T>(error: Error, damage: T) -> Result<T> {
 	undecodable(&error).then_some(damage).ok_or(error)
 }
 
+/// Answers `skipped` for a failed read of one row that no retry can clear, and
+/// keeps a passing fault.
+///
+/// A repair behind a marker passes over such a row, since a start that failed on
+/// it would fail every time.
+pub(crate) fn unretryable_as<T>(error: Error, skipped: T) -> Result<T> {
+	error
+		.is_transient_io()
+		.is_false()
+		.then_some(skipped)
+		.ok_or(error)
+}
+
 /// Whether a failed read found its data but could not decode it.
 ///
 /// A row that is not JSON, or content that does not fit, fails this way, and a

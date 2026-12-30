@@ -1,12 +1,20 @@
 //! A scan that fails in a step fails the start and leaves the step's marker
 //! off, so the next start that can read runs the step again.
 //!
+//! One corrupt event row is passed over instead, since it would refuse every
+//! start.
+//!
 //! The errors are real: a test overwrites the table files of one column, and
 //! writes back what they held to repair it.
 
-use tuwunel_core::{Result, config::Figment};
+use std::sync::Arc;
 
-use super::config;
+use serde_json::json;
+use tuwunel_core::{Result, config::Figment};
+use tuwunel_database::{Json, Map};
+use tuwunel_matrix::PduCount;
+
+use super::{config, set_root_count};
 use crate::{
 	Services,
 	migrations::{
@@ -18,7 +26,9 @@ use crate::{
 	test_utils::{Damage, damage, fixture, pdu_id},
 };
 
+const EVENTS: &str = "pduid_pdu";
 const LATEST: &str = "threadrootid_latestcount";
+const RELATIONS: &str = "tofrom_relation";
 
 /// A column a step cannot clear withholds the step's marker, and is cleared by
 /// the next start that can read it.
@@ -132,6 +142,104 @@ async fn a_failed_cache_clear_leaves_the_others() -> Result {
 	damage.repair()?;
 
 	assert_eq!(services.db[failing].count().await, 1, "{failing} kept its row");
+
+	Ok(())
+}
+
+/// A relation walk that fails lists no thread from what it read so far.
+///
+/// The root's summary counts a reply, so a walk cut short would list the thread
+/// at its root.
+#[tokio::test]
+async fn a_failed_relation_walk_lists_no_thread() -> Result {
+	let Some(fixture) = fixture(uncached()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let latest = seed_thread(services).await?;
+
+	let damage = refused(services, REBUILD_LIVE_THREAD_ACTIVITY, RELATIONS).await?;
+
+	assert!(latest.get(&pdu_id(1)).await.is_err(), "the thread is not listed");
+
+	finished(services, REBUILD_LIVE_THREAD_ACTIVITY, damage).await?;
+
+	let latest = latest.get(&pdu_id(1)).await?;
+
+	assert_eq!(*latest, PduCount::Normal(2).to_be_bytes(), "the thread's latest is its reply");
+
+	Ok(())
+}
+
+/// Seeds a new database with a thread whose root counts its one reply,
+/// and returns the index of each thread's latest position.
+///
+/// The root is at 1 and the reply at 2, related through the index.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn seed_thread(services: &Services) -> Result<&Arc<Map>> {
+	let reply = json!({
+		"type": "m.room.message", "event_id": "$reply:localhost", "room_id": "!thread:localhost",
+		"sender": "@alice:localhost", "origin_server_ts": 1, "depth": 1, "hashes": { "sha256": "hash" },
+		"prev_events": [], "auth_events": [],
+		"content": { "m.relates_to": { "rel_type": "m.thread", "event_id": "$root:localhost" } },
+	});
+
+	fresh(services).await?;
+	set_root_count(services, 1);
+	services.db[EVENTS].raw_put(pdu_id(2), Json(&reply));
+	services.db["threadid_userids"].insert(&pdu_id(1), "@alice:localhost");
+
+	let relation = [1, 2]
+		.map(|count| PduCount::Normal(count).to_be_bytes())
+		.concat();
+
+	services.db[RELATIONS].insert(&relation, []);
+
+	Ok(&services.db[LATEST])
+}
+
+/// A thread's corrupt events are passed over, and the start goes on.
+///
+/// A root that cannot be read is not listed. One written since the damage reads,
+/// and is listed at itself, for the reply it counts is still corrupt.
+#[tokio::test]
+async fn a_corrupt_thread_event_refuses_no_start() -> Result {
+	let Some(fixture) = fixture(uncached()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let latest = seed_thread(services).await?;
+
+	let damage = damage(services, EVENTS).await?;
+
+	started(services, REBUILD_LIVE_THREAD_ACTIVITY).await?;
+
+	assert!(latest.get(&pdu_id(1)).await.is_err(), "a corrupt root is not listed");
+
+	set_root_count(services, 1);
+	started(services, REBUILD_LIVE_THREAD_ACTIVITY).await?;
+	damage.repair()?;
+
+	let latest = latest.get(&pdu_id(1)).await?;
+
+	assert_eq!(*latest, PduCount::Normal(1).to_be_bytes(), "a corrupt reply is no reply");
+
+	Ok(())
+}
+
+/// Starts with a step's marker off, which must succeed and stamp it.
+///
+/// The marker comes off each time, for a stamped step would not run at all.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn started(services: &Services, marker: &Marker) -> Result {
+	remove_marker(&services.db, marker)?;
+
+	let start = migrate(services).await;
+
+	assert!(start.is_ok(), "the start goes on: {start:?}");
+	assert!(marker_present(services, marker).await?, "and stamps the marker");
 
 	Ok(())
 }

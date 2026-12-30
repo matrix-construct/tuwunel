@@ -33,7 +33,7 @@ use self::summary::{
 };
 pub(crate) use self::{recording::Recording, summary::thread_bundle_mut};
 use crate::{
-	integrity::undecodable_as,
+	integrity::{undecodable_as, unretryable_as},
 	rooms::{
 		pdu_metadata::RelationQuery,
 		timeline::{ExtractRelatesTo, Mapped},
@@ -431,10 +431,10 @@ impl Service {
 	/// Rebuild the thread activity index from every thread root.
 	///
 	/// Clears first so a partial or stale index is replaced wholesale, and leaves
-	/// out a root whose summary counts no reply. A clear that fails, or a root or
-	/// key the storage engine could not read, fails the rebuild so a marker-gated
-	/// caller retries; any other failed root or malformed key is logged and
-	/// skipped without failing the rebuild.
+	/// out a root whose summary counts no reply. A clear or a scan that fails, or
+	/// a passing fault in the read of an event, fails the rebuild so a
+	/// marker-gated caller retries. Any other failed root or malformed key is
+	/// logged and skipped, a corrupt event row included, since no retry reads it.
 	pub async fn rebuild_thread_activity(&self) -> Result {
 		self.db.threadactivityid_rootid.clear().await?;
 		self.db.threadrootid_latestcount.clear().await?;
@@ -463,7 +463,7 @@ impl Service {
 
 	#[tracing::instrument(skip(self), level = "trace")]
 	async fn index_thread_activity(&self, root_id: RawPduId) -> Result {
-		let Some(pdu) = self.try_summary_root(&root_id).await? else {
+		let Some(pdu) = self.rebuilt_root(&root_id).await? else {
 			return Ok(());
 		};
 
@@ -474,17 +474,12 @@ impl Service {
 		let replies = self
 			.services
 			.pdu_metadata
-			.get_relations(root.shortroomid, root.count, None, Direction::Backward, None)
-			.ready_filter_map(|(count, pdu)| {
-				pdu.get_content()
-					.is_ok_and(|content: ExtractThreadRelation| {
-						content.relates_to.rel_type == RelationType::Thread
-					})
-					.then_some(count)
-			});
+			.try_get_relation_counts(root.count, Direction::Backward)
+			.ready_try_filter_map(Ok)
+			.try_filter_map(async |count| self.reply_at(&root_id, count).await);
 
 		// A backfilled root's replies are not in the relation index, so its summary decides.
-		let latest = match pin!(replies).next().await {
+		let latest = match pin!(replies).try_next().await? {
 			| Some(latest) => latest,
 			| None if self.root_counts_replies(&root_id).await? => root.count,
 			| None => return Ok(()),
@@ -521,6 +516,44 @@ impl Service {
 			})
 			.await
 	}
+}
+
+/// Reads a root for the activity rebuild.
+///
+/// Returns `None` for a missing or permanently unreadable root.
+#[implement(Service)]
+async fn rebuilt_root(&self, root_id: &RawPduId) -> Result<Option<CanonicalJsonObject>> {
+	self.try_summary_root(root_id)
+		.or_else(|error| ready(passed_over(root_id, error)))
+		.await
+}
+
+/// Returns an event's position when it is a reply in the root's thread.
+///
+/// Returns `None` for a missing or permanently unreadable event too.
+#[implement(Service)]
+#[tracing::instrument(skip(self), level = "trace")]
+async fn reply_at(&self, root_id: &RawPduId, count: PduCount) -> Result<Option<PduCount>> {
+	let PduId { shortroomid, .. } = PduId::from(*root_id);
+	let pdu_id: RawPduId = PduId { shortroomid, count }.into();
+	let pdu: Option<Pdu> = self
+		.services
+		.timeline
+		.get_from_id_checked(&pdu_id)
+		.await
+		.optional()
+		.or_else(|error| passed_over(root_id, error))?;
+
+	let is_reply = |pdu: Pdu| {
+		pdu.get_content()
+			.is_ok_and(|content: ExtractThreadRelation| {
+				content.relates_to.rel_type == RelationType::Thread
+			})
+	};
+
+	let position = pdu.is_some_and(is_reply).then_some(count);
+
+	Ok(position)
 }
 
 /// Walks the room's activity rows down from `current`, yielding each live
@@ -830,10 +863,10 @@ pub(crate) fn activity_key(root_id: RawPduId, count: PduCount) -> RawPduId {
 
 /// Whether the root's stored `m.thread` summary still counts a reply.
 ///
-/// A missing root has none; a read error is returned.
+/// Returns `false` for a missing or permanently unreadable root.
 #[implement(Service)]
 async fn root_counts_replies(&self, root_id: &RawPduId) -> Result<bool> {
-	self.try_summary_root(root_id)
+	self.rebuilt_root(root_id)
 		.map_ok(|root| root.as_ref().is_some_and(counts_replies))
 		.await
 }
@@ -1017,15 +1050,23 @@ fn count_root((changed, failed): (usize, usize), rebuilt: &Result<bool>) -> (usi
 	}
 }
 
+/// Passes over a permanently unreadable event of a thread.
+///
+/// Its error is logged with the thread's root. A passing fault is returned, so
+/// the rebuild fails and is run again.
+fn passed_over<T>(root_id: &RawPduId, error: Error) -> Result<Option<T>> {
+	if !error.is_transient_io() {
+		error!(?root_id, %error, "Unreadable event of a thread passed over.");
+	}
+
+	unretryable_as(error, None)
+}
+
 /// Keeps a failed root's error only when the storage engine could not read it.
 ///
-/// Any other failure skips that root, already logged by the caller.
-fn unreadable_only(error: Error) -> Result {
-	error
-		.is_transient_io()
-		.then_some(error)
-		.map_or(Ok(()), Err)
-}
+/// What is left of those is a failed scan or a passing fault. Any other failure
+/// skips that root, already logged by the caller.
+fn unreadable_only(error: Error) -> Result { error.is_io().then_some(error).map_or(Ok(()), Err) }
 
 /// Whether an event may root a thread (MSC3440).
 ///

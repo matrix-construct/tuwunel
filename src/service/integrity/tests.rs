@@ -17,7 +17,7 @@ use tuwunel_core::{
 use tuwunel_database::{Json, Map, serialize_key};
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
-use super::{Summary, checks, find};
+use super::{Summary, checks, find, unretryable_as};
 use crate::{
 	Services,
 	migrations::{
@@ -62,6 +62,22 @@ fn room_version_absence_keeps_read_failures() {
 	assert!(!version_absent(&err!("recv failed")));
 	assert!(!version_absent(&Error::from(corrupt)));
 	assert!(!version_absent(&Error::from(IoError::from(IoErrorKind::NotFound))));
+}
+
+#[test]
+fn a_row_is_passed_over_only_when_no_retry_can_read_it() {
+	let passed_over = |error: Error| unretryable_as(error, ()).is_ok();
+	let decode = serde_json::from_str::<Value>("{").expect_err("truncated JSON");
+	let corrupt = IoError::new(IoErrorKind::InvalidData, "corrupt block");
+
+	assert!(passed_over(corrupt.into()), "a corrupt block");
+	assert!(passed_over(decode.into()), "a row that does not decode");
+	assert!(passed_over(err!(Request(NotFound("no row")))), "a missing row");
+	assert!(
+		!passed_over(IoError::from(IoErrorKind::Interrupted).into()),
+		"an interrupted read"
+	);
+	assert!(!passed_over(IoError::other("busy").into()), "an unclassified fault");
 }
 
 #[tokio::test]
