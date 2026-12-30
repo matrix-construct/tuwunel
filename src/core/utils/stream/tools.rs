@@ -3,7 +3,8 @@
 use std::{collections::HashMap, hash::Hash};
 
 use arrayvec::ArrayVec;
-use futures::{Stream, StreamExt};
+use futures::{FutureExt, Stream, StreamExt};
+use itertools::Itertools;
 
 use super::ReadyExt;
 use crate::{expected, utils::rand::index};
@@ -74,6 +75,15 @@ where
 	) -> impl Future<Output = HashMap<Item, usize>> + Send
 	where
 		<Self as Stream>::Item: Eq + Hash;
+
+	/// Collects the stream's items in ascending order.
+	///
+	/// The entire stream is buffered and sorted before the collection is built.
+	/// Equal items may change their relative order.
+	fn collect_sorted<Items>(self) -> impl Future<Output = Items> + Send
+	where
+		<Self as Stream>::Item: Ord,
+		Items: FromIterator<Item>;
 
 	/// Reservoir-samples up to `N` items uniformly without replacement.
 	///
@@ -147,6 +157,16 @@ where
 			*entry = expected!(value + 1);
 			counts
 		})
+	}
+
+	#[inline]
+	fn collect_sorted<Items>(self) -> impl Future<Output = Items> + Send
+	where
+		<Self as Stream>::Item: Ord,
+		Items: FromIterator<Item>,
+	{
+		self.collect()
+			.map(|items: Vec<_>| items.into_iter().sorted_unstable().collect())
 	}
 
 	#[inline]

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use futures::{
-	Stream, StreamExt, TryFutureExt, TryStreamExt,
+	StreamExt, TryFutureExt, TryStreamExt,
 	future::{try_join, try_join3},
 };
 use ruma::{
@@ -18,8 +18,7 @@ use ruma::{
 use tuwunel_core::{
 	Error, Result, at,
 	config::Figment,
-	itertools::Itertools,
-	utils::{IterStream, result::NotFound},
+	utils::{IterStream, result::NotFound, stream::Tools},
 };
 use tuwunel_database::serialize_key;
 use tuwunel_matrix::{Event, EventTypeExt, StateKey, TypeStateKey};
@@ -241,10 +240,13 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 
 	let omit = |user_id: &UserId| user_id != joiner && user_id != hero;
 	let retained = accessor.state_full_event_ids_omitting_members(shortstatehash, omit);
-	let retained = sorted(retained).await;
+	let retained: Vec<_> = retained.collect_sorted().await;
 	let retained_all = accessor.state_full_event_ids_omitting_members(shortstatehash, |_| false);
-	let retained_all = sorted(retained_all).await;
-	let every = sorted(accessor.state_full_event_ids(shortstatehash)).await;
+	let retained_all: Vec<_> = retained_all.collect_sorted().await;
+	let every: Vec<_> = accessor
+		.state_full_event_ids(shortstatehash)
+		.collect_sorted()
+		.await;
 
 	assert_eq!(
 		retained,
@@ -740,14 +742,18 @@ where
 		.try_collect()
 		.await?;
 
-	let shorteventids = sorted(shorteventids.stream()).await;
-	let event_ids = sorted(event_ids.stream()).await;
-	let state_keys = sorted(accessor.state_keys(base, event_type)).await;
+	let shorteventids = shorteventids.stream().collect_sorted().await;
+	let event_ids = event_ids.stream().collect_sorted().await;
+	let state_keys = accessor
+		.state_keys(base, event_type)
+		.collect_sorted()
+		.await;
+
 	let pdus = accessor
 		.state_type_pdus(base, event_type)
 		.map(|pdu| owned_id(&pdu));
 
-	let pdus = sorted(pdus).await;
+	let pdus = pdus.collect_sorted().await;
 
 	Ok(TypeReads {
 		shorteventids,
@@ -775,20 +781,24 @@ where
 	let of_alice_alone =
 		accessor.state_full_event_ids_omitting_members(base, move |user_id| user_id != alice);
 
-	let of_alice_alone = sorted(of_alice_alone).await;
-	let shorteventids = sorted(shorteventids.stream()).await;
-	let event_ids = sorted(accessor.state_full_event_ids(base)).await;
-	let keyed = sorted(keyed.stream()).await;
+	let of_alice_alone = of_alice_alone.collect_sorted().await;
+	let shorteventids = shorteventids.stream().collect_sorted().await;
+	let event_ids = accessor
+		.state_full_event_ids(base)
+		.collect_sorted()
+		.await;
+
+	let keyed = keyed.stream().collect_sorted().await;
 	let pdus = accessor
 		.state_full_pdus(base)
 		.map(|pdu| owned_id(&pdu));
 
-	let pdus = sorted(pdus).await;
+	let pdus = pdus.collect_sorted().await;
 	let full = accessor
 		.state_full(base)
 		.map(|(key, pdu)| (key, owned_id(&pdu)));
 
-	let full = sorted(full).await;
+	let full = full.collect_sorted().await;
 
 	Ok(FullReads {
 		shorteventids,
@@ -865,18 +875,6 @@ async fn unmap_event(services: &Services, event_id: &EventId) -> Result {
 
 	assert!(resolved.is_err(), "{event_id} still resolves");
 	Ok(())
-}
-
-async fn sorted<Items>(items: Items) -> Vec<Items::Item>
-where
-	Items: Stream<Item: Ord>,
-{
-	items
-		.collect::<Vec<_>>()
-		.await
-		.into_iter()
-		.sorted_unstable()
-		.collect()
 }
 
 fn room() -> &'static RoomId { room_id!("!reads:localhost") }

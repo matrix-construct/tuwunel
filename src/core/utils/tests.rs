@@ -39,7 +39,7 @@ use crate::{
 			difference_sorted_stream2, intersection, intersection_sorted_stream2,
 			overlay_sorted_stream2_by, union_sorted_stream2_by,
 		},
-		stream::{TryIgnore, TryTools},
+		stream::{Tools, TryIgnore, TryTools},
 		sys::page_size,
 		time::{now, parse_retry_after, pretty, until, until_token, whole_seconds},
 		two_phase_counter::Counter,
@@ -385,6 +385,17 @@ fn set_intersection_some() {
 	let i = [a.iter(), b.iter(), c.iter()];
 	let r = intersection(i.into_iter());
 	assert!(r.eq(["foo", "abc"].iter()));
+}
+
+#[tokio::test]
+async fn collect_sorted_orders_every_item() {
+	let items: Vec<_> = [3, 1, 2, 1]
+		.into_iter()
+		.stream()
+		.collect_sorted()
+		.await;
+
+	assert_eq!(items, [1, 1, 2, 3], "the items are not all there in ascending order");
 }
 
 #[tokio::test]

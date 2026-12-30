@@ -13,12 +13,11 @@ use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_api_client::calculate_heroes;
 use tuwunel_core::{
 	Err, Result, err,
-	itertools::Itertools,
 	result::NotFound,
 	utils::{
 		BoolExt,
 		future::{BoolExt as _, ReadyBoolExt},
-		stream::{BroadbandExt, IterStream, ReadyExt},
+		stream::{BroadbandExt, IterStream, ReadyExt, Tools},
 	},
 	warn,
 };
@@ -241,12 +240,7 @@ async fn create_join_event(
 			.state_full_event_ids(shortstatehash)
 			.right_stream()
 	}
-	.collect()
-	.map(|ids: Vec<_>| {
-		ids.into_iter()
-			.sorted_unstable()
-			.collect::<Vec<_>>()
-	})
+	.collect_sorted::<Vec<_>>()
 	.await;
 
 	// MSC3706: Any events returned within state can be omitted from auth_chain.
