@@ -38,6 +38,7 @@ use crate::{
 	test_utils::{fixture, open_server, readonly_server},
 };
 
+mod manifold;
 mod namespace;
 
 type Counts = [u64; SHAPES.len()];

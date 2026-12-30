@@ -94,10 +94,37 @@ const STATEKEYS: Columns = Columns {
 
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn census(services: &Services) -> Result<Identities> {
-	let events = family(services, EVENTS).await?;
+	let events = census_events(services).await?;
 	let statekeys = family(services, STATEKEYS).await?;
 
-	Ok(Identities { events, statekeys })
+	Ok(Identities { statekeys, ..events })
+}
+
+/// Takes the census of the event family alone, its state key family empty.
+///
+/// Once a database's state has migrated, no state names a short state key, so
+/// the repair reads the event family only.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn census_events(services: &Services) -> Result<Identities> {
+	let events = family(services, EVENTS).await?;
+
+	Ok(Identities {
+		events,
+		statekeys: Family::empty(STATEKEYS),
+	})
+}
+
+impl Family {
+	fn empty(Columns { forward, reverse }: Columns) -> Self {
+		Self {
+			candidates: Vec::new(),
+			malformed: 0,
+			forward,
+			reverse,
+			claims: BTreeMap::new(),
+			reverse_claims: BTreeMap::new(),
+		}
+	}
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -355,16 +382,24 @@ async fn names(map: &Arc<Map>, short: u64, identity: &[u8]) -> Result<bool> {
 /// since a reverse column holding the same pairs holds no others.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn consistent(services: &Services) -> Result<bool> {
-	let hasher = RandomState::new();
+	Ok(events_consistent(services).await? && paired(services, STATEKEYS).await?)
+}
 
-	Ok(paired(services, &hasher, EVENTS).await? && paired(services, &hasher, STATEKEYS).await?)
+/// Whether the event family pairs its forward and reverse rows one to one.
+///
+/// Once a database's state has migrated, no state names a short state key, so
+/// its settlement rests on this family alone.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn events_consistent(services: &Services) -> Result<bool> {
+	paired(services, EVENTS).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
-async fn paired(services: &Services, hasher: &RandomState, columns: Columns) -> Result<bool> {
-	let forward = tally(services, hasher, columns, columns.forward).await?;
+async fn paired(services: &Services, columns: Columns) -> Result<bool> {
+	let hasher = RandomState::new();
+	let forward = tally(services, &hasher, columns, columns.forward).await?;
 	let agree = forward.malformed == 0
-		&& tally(services, hasher, columns, columns.reverse).await? == forward;
+		&& tally(services, &hasher, columns, columns.reverse).await? == forward;
 
 	Ok(agree)
 }
