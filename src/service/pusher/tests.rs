@@ -14,7 +14,6 @@ use std::{
 	time::Duration,
 };
 
-use futures::executor::block_on;
 use ruma::{
 	CanonicalJsonObject, DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	OwnedRoomId, OwnedUserId, RoomId, UserId,
@@ -656,7 +655,7 @@ fn first_unread(
 			.pusher
 			.notification_read(user(), reply, position);
 
-		block_on(read)
+		services.server.runtime().block_on(read)
 	};
 
 	from_fn(published).find(|position| !read(position))
