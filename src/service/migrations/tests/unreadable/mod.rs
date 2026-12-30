@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use ruma::{room_id, user_id};
 use serde_json::json;
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::{Json, Map};
@@ -18,12 +19,12 @@ use super::{config, set_root_count};
 use crate::{
 	Services,
 	migrations::{
-		CLEAR_SERVERNAME_STATUS, CLEAR_STATE_LOCAL_ERROR_MEMOS, REBUILD_LIVE_THREAD_ACTIVITY,
-		REBUILD_RELATESTO_TYPED, fresh, marker_present,
+		CLEAR_SERVERNAME_STATUS, CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_ROOMUSERID_JOINED,
+		REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, fresh, marker_present,
 		markers::{Marker, remove as remove_marker},
 		migrate,
 	},
-	test_utils::{Damage, damage, fixture, pdu_id},
+	test_utils::{Damage, damage, fixture, pdu_id, public_room, timeline_room},
 };
 
 const EVENTS: &str = "pduid_pdu";
@@ -240,6 +241,42 @@ async fn started(services: &Services, marker: &Marker) -> Result {
 
 	assert!(start.is_ok(), "the start goes on: {start:?}");
 	assert!(marker_present(services, marker).await?, "and stamps the marker");
+
+	Ok(())
+}
+
+/// The membership repair scans the rooms, a room's members and its servers, and
+/// fails on each, but passes over a member whose event is corrupt.
+///
+/// One marker covers the three scans, so any of them cut short would record a
+/// partial repair as done.
+#[tokio::test]
+async fn the_membership_repair_fails_on_each_scan() -> Result {
+	let Some(fixture) = fixture(uncached()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let state_cache = &services.state_cache;
+	let room = room_id!("!members:localhost");
+	let bob = user_id!("@bob:localhost");
+
+	fresh(services).await?;
+	timeline_room(services, room, public_room(services, room)?).await?;
+
+	for column in ["roomid_shortroomid", "roomuserid_joined", "roomserverids"] {
+		assert_withheld(services, FIX_ROOMUSERID_JOINED, column).await?;
+	}
+
+	let damage = damage(services, EVENTS).await?;
+
+	started(services, FIX_ROOMUSERID_JOINED).await?;
+	damage.repair()?;
+
+	let joined = state_cache.room_joined_count(room).await?;
+
+	assert!(state_cache.is_joined(bob, room).await, "the member stays joined");
+	assert_eq!(joined, 1, "and counted");
 
 	Ok(())
 }
