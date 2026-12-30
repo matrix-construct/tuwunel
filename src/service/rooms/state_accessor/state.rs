@@ -76,12 +76,11 @@ type Batch = Vec<(ShortStateKey, ShortEventId)>;
 /// return `false`.
 #[implement(super::Service)]
 #[inline]
-pub async fn user_was_joined(&self, shortstatehash: ShortStateHash, user_id: &UserId) -> bool {
-	matches!(
-		self.user_membership(shortstatehash, user_id)
-			.await,
-		MembershipState::Join
-	)
+pub async fn user_was_joined<'a, Handle>(&self, base: Handle, user_id: &UserId) -> bool
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	matches!(self.user_membership(base, user_id).await, MembershipState::Join)
 }
 
 /// Reports whether a user was invited or joined in a selected state snapshot.
@@ -90,10 +89,11 @@ pub async fn user_was_joined(&self, shortstatehash: ShortStateHash, user_id: &Us
 /// return `false`.
 #[implement(super::Service)]
 #[inline]
-pub async fn user_was_invited(&self, shortstatehash: ShortStateHash, user_id: &UserId) -> bool {
-	let membership = self
-		.user_membership(shortstatehash, user_id)
-		.await;
+pub async fn user_was_invited<'a, Handle>(&self, base: Handle, user_id: &UserId) -> bool
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	let membership = self.user_membership(base, user_id).await;
 
 	matches!(membership, MembershipState::Join | MembershipState::Invite)
 }
@@ -103,12 +103,11 @@ pub async fn user_was_invited(&self, shortstatehash: ShortStateHash, user_id: &U
 /// Missing state, unavailable events, and invalid membership content all fall
 /// back to [`MembershipState::Leave`].
 #[implement(super::Service)]
-pub async fn user_membership(
-	&self,
-	shortstatehash: ShortStateHash,
-	user_id: &UserId,
-) -> MembershipState {
-	self.state_get_content(shortstatehash, &StateEventType::RoomMember, user_id.as_str())
+pub async fn user_membership<'a, Handle>(&self, base: Handle, user_id: &UserId) -> MembershipState
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	self.state_get_content(base, &StateEventType::RoomMember, user_id.as_str())
 		.await
 		.map_or(MembershipState::Leave, |c: RoomMemberEventContent| c.membership)
 }
@@ -119,12 +118,15 @@ pub async fn user_membership(
 /// [`MembershipState::Leave`]. A failure while loading the snapshot, or a
 /// member event it names that cannot be loaded, is an error.
 #[implement(super::Service)]
-pub async fn try_user_membership(
+pub async fn try_user_membership<'a, Handle>(
 	&self,
-	shortstatehash: ShortStateHash,
+	base: Handle,
 	user_id: &UserId,
-) -> Result<MembershipState> {
-	self.try_state_get_content(shortstatehash, &StateEventType::RoomMember, user_id.as_str())
+) -> Result<MembershipState>
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	self.try_state_get_content(base, &StateEventType::RoomMember, user_id.as_str())
 		.map_ok(|content| {
 			content.map_or(MembershipState::Leave, |c: RoomMemberEventContent| c.membership)
 		})
@@ -160,8 +162,11 @@ pub async fn user_membership_at_pdu(&self, user_id: &UserId, pdu: &Pdu) -> Membe
 /// Missing, unreadable, or invalid history-visibility state falls back to
 /// [`HistoryVisibility::Shared`], as the spec directs.
 #[implement(super::Service)]
-pub async fn history_visibility(&self, shortstatehash: ShortStateHash) -> HistoryVisibility {
-	self.try_history_visibility(shortstatehash)
+pub async fn history_visibility<'a, Handle>(&self, base: Handle) -> HistoryVisibility
+where
+	Handle: Into<Base<'a>> + Send,
+{
+	self.try_history_visibility(base)
 		.unwrap_or_else(|_| HistoryVisibility::Shared)
 		.await
 }
@@ -171,13 +176,13 @@ pub async fn history_visibility(&self, shortstatehash: ShortStateHash) -> Histor
 /// Absent or invalid history-visibility state is [`HistoryVisibility::Shared`].
 /// Errors loading the snapshot or the event it names propagate.
 #[implement(super::Service)]
-pub async fn try_history_visibility(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> Result<HistoryVisibility> {
+pub async fn try_history_visibility<'a, Handle>(&self, base: Handle) -> Result<HistoryVisibility>
+where
+	Handle: Into<Base<'a>> + Send,
+{
 	let visibility = |c: RoomHistoryVisibilityEventContent| c.history_visibility;
 
-	self.try_state_get_content(shortstatehash, &StateEventType::RoomHistoryVisibility, "")
+	self.try_state_get_content(base, &StateEventType::RoomHistoryVisibility, "")
 		.map_ok(|content| content.map_or(HistoryVisibility::Shared, visibility))
 		.await
 }

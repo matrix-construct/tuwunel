@@ -11,7 +11,8 @@ use futures::{
 	future::{join3, try_join, try_join3},
 };
 use ruma::{
-	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id, events::StateEventType,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id,
+	events::{StateEventType, room::member::MembershipState},
 	room_id, user_id,
 };
 use tuwunel_core::{
@@ -44,6 +45,14 @@ struct CellReads {
 	content: Option<CanonicalJsonObject>,
 	tried_content: Option<CanonicalJsonObject>,
 	contained: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct MemberReads {
+	membership: MembershipState,
+	tried: MembershipState,
+	joined: bool,
+	invited: bool,
 }
 
 // The cells of the mixed-route room's states, and one no state ever held.
@@ -311,6 +320,14 @@ async fn point_reads_route_by_meta_row() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
+	let alice = user_id!("@alice:localhost");
+	let users = [
+		alice,
+		user_id!("@bob:localhost"),
+		user_id!("@carol:localhost"),
+		user_id!("@dave:localhost"),
+	];
+
 	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
 		let route = &accessor.route(manifold).await?;
 
@@ -336,6 +353,30 @@ async fn point_reads_route_by_meta_row() -> Result {
 				"{event_type} {state_key:?} on the route of {manifold}: {by_route:?}"
 			);
 		}
+
+		for user_id in users {
+			let expected = member_reads(accessor, legacy, user_id).await?;
+			let by_handle = member_reads(accessor, manifold, user_id).await?;
+			let by_route = member_reads(accessor, route, user_id).await?;
+
+			assert_eq!(by_handle, expected, "{user_id} at {manifold}");
+			assert_eq!(by_route, expected, "{user_id} on the route of {manifold}");
+		}
+
+		let expected = accessor.try_history_visibility(legacy).await?;
+		let visibilities = [
+			accessor.try_history_visibility(manifold).await?,
+			accessor.try_history_visibility(route).await?,
+			accessor.history_visibility(manifold).await,
+			accessor.history_visibility(route).await,
+		];
+
+		assert!(
+			visibilities
+				.iter()
+				.all(|visibility| visibility.eq(&expected)),
+			"{manifold} answered {visibilities:?}, not {expected:?}"
+		);
 	}
 
 	let absent = [
@@ -356,15 +397,14 @@ async fn point_reads_route_by_meta_row() -> Result {
 		}
 	}
 
-	let create = StateEventType::RoomCreate;
 	let first = mixed.manifold[0];
 	let route = &accessor.route(first).await?;
 	let by_handle = accessor
-		.resolutions(accessor.state_contains(first, &create, ""))
+		.resolutions(accessor.user_was_joined(first, alice))
 		.await;
 
 	let by_route = accessor
-		.resolutions(accessor.state_contains(route, &create, ""))
+		.resolutions(accessor.user_was_joined(route, alice))
 		.await;
 
 	assert_eq!(by_handle, (1, true), "a read by handle resolves it once, at its root");
@@ -464,6 +504,25 @@ where
 		tried_content,
 		contained,
 	})
+}
+
+async fn member_reads<'a, Handle>(
+	accessor: &Service,
+	base: Handle,
+	user_id: &UserId,
+) -> Result<MemberReads>
+where
+	Handle: Into<Base<'a>> + Copy + Send,
+{
+	let membership = accessor.user_membership(base, user_id).await;
+	let tried = accessor
+		.try_user_membership(base, user_id)
+		.await?;
+
+	let joined = accessor.user_was_joined(base, user_id).await;
+	let invited = accessor.user_was_invited(base, user_id).await;
+
+	Ok(MemberReads { membership, tried, joined, invited })
 }
 
 fn owned_id<E: Event>(pdu: &E) -> OwnedEventId { pdu.event_id().to_owned() }
