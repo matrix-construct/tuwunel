@@ -1,7 +1,7 @@
 use futures::TryStreamExt;
 use ruma::{OwnedUserId, RoomId, UserId, events::room::member::MembershipState};
 use tuwunel_core::{
-	Result, debug_info, info,
+	Error, Result, debug_info, error, info,
 	utils::stream::{TryBroadbandExt, TryIgnore, TryReadyExt},
 	warn,
 };
@@ -77,9 +77,9 @@ async fn repair_room(services: &Services, room_id: &RoomId) -> Result {
 /// Reads the membership a room's state gives a member.
 ///
 /// A member with no resolved member event gives `None` and is left untouched.
-/// So is one whose event no retry can read; a passing fault is returned, except
-/// from the reads of a short event ID or a state delta, which report it as
-/// damage.
+/// So is one whose event no retry can read, which is logged; a passing fault is
+/// returned, except from the reads of a short event ID or a state delta, which
+/// report it as damage.
 async fn resolved(
 	services: &Services,
 	room_id: &RoomId,
@@ -89,8 +89,15 @@ async fn resolved(
 		.state_accessor
 		.get_member(room_id, &user_id)
 		.await
+		.inspect_err(|error| log_passed_over(room_id, &user_id, error))
 		.map(|member| Some((user_id, member.membership)))
 		.or_else(|error| unretryable_as(error, None))
+}
+
+fn log_passed_over(room_id: &RoomId, user_id: &UserId, error: &Error) {
+	if !error.is_missing() && !error.is_transient_io() {
+		error!(%room_id, %user_id, %error, "Unreadable member event passed over.");
+	}
 }
 
 fn mark(services: &Services, room_id: &RoomId, user_id: &UserId, membership: &MembershipState) {
