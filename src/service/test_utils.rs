@@ -86,7 +86,7 @@ pub(crate) use self::{
 		put_retired_mention_rules, successor, tags_event, write_holding,
 	},
 	at_write::{Append, sampled_at_write},
-	config::amend,
+	config::{amend, without_admin_room},
 	crash::{Crash, crash_at_write, view},
 	exchange::{exchange, listen},
 	faults::{Damage, Fault, damage, failed_read},

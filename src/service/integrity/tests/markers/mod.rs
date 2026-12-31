@@ -1,11 +1,11 @@
 //! The schema check's view of the marker namespace.
 
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::Result;
 
 use super::run;
 use crate::{
 	migrations::{FIX_PDU_MISSING_ROOM_ID, IMPORTED_CONDUIT_KNOCKS, fresh, legacy_fresh},
-	test_utils::fixture,
+	test_utils::{fixture, without_admin_room as config},
 };
 
 #[tokio::test]
@@ -66,5 +66,3 @@ async fn schema_knows_a_foreign_gated_marker() -> Result {
 
 	Ok(())
 }
-
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }

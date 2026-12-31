@@ -21,6 +21,7 @@ use super::{
 	rerun, rerun_markers,
 	tally::Outcome,
 };
+pub(super) use crate::test_utils::without_admin_room as config;
 use crate::{
 	Services,
 	integrity::{
@@ -88,11 +89,6 @@ async fn profile_value_repair_reads_the_row_again() -> Result {
 
 	Ok(())
 }
-
-/// Builds a fixture config with no admin room.
-///
-/// The admin room's state would join whatever a test reads of its own rooms.
-pub(super) fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 /// Builds the config of a start that skips migrations.
 pub(super) fn skipping() -> Figment { config().merge(("database_migrations", false)) }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use futures::TryFutureExt;
 use ruma::RoomId;
 use serde_json::{Map, Value as JsonValue};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::Result;
 use tuwunel_database::{KeyBuf, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
@@ -22,7 +22,7 @@ use crate::{
 		meta::{Kind, Meta},
 		tests::{oracle::Oracle, rows::store},
 	},
-	test_utils::caught,
+	test_utils::{caught, without_admin_room as config},
 };
 
 const EVENT_IDS: &str = "shorteventid_eventid";
@@ -34,12 +34,6 @@ type JsonObject = Map<String, JsonValue>;
 
 // A walk's counts, or its failure as text, so a case asserts the whole result.
 type Walked = Result<Counts, String>;
-
-/// Builds a fixture config with no admin room.
-///
-/// The admin room's legacy state would leave a pointer at a handle the manifold
-/// does not hold, which the walk reports.
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 /// Runs the walk and counts its findings by kind.
 ///

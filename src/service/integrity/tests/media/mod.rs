@@ -11,7 +11,7 @@ use std::{
 	path::Path,
 };
 
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::Result;
 
 use super::{count, present, walk};
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 		markers::{remove as remove_marker, stamp as stamp_marker},
 		migrate,
 	},
-	test_utils::fixture,
+	test_utils::{fixture, without_admin_room as config},
 };
 
 const MISSING: &[u8] = b"mxc://localhost/missing\xFF";
@@ -42,8 +42,6 @@ const BLOCKED: &[u8] = b"mxc://localhost/blocked\xFF";
 const UPLOADER: &[u8] = b"mxc://localhost/missing\xFF@alice:localhost";
 
 const CONTENT: &[u8] = b"media";
-
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 #[tokio::test]
 async fn files_check_reports_each_linked_case() -> Result {

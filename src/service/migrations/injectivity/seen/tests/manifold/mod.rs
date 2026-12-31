@@ -7,7 +7,7 @@
 use futures::TryStreamExt;
 use ruma::{RoomId, room_id};
 use serde_json::{json, to_vec};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::Result;
 use tuwunel_database::Database;
 
 use super::{
@@ -25,7 +25,7 @@ use crate::{
 	},
 	migrations::manifold::MARKER as STATE_MARKER,
 	rooms::manifold::{At, Change, tests::writer::write_rows},
-	test_utils::fixture,
+	test_utils::{fixture, without_admin_room as config},
 };
 
 // The handle `seed_snapshot` writes.
@@ -73,8 +73,6 @@ async fn cell_census_finds_aliases_in_the_state_maps() -> Result {
 
 	Ok(())
 }
-
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 fn event_id(short: u64) -> String { format!("$cell{short}:example.org") }
 
