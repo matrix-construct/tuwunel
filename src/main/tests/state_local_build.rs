@@ -16,6 +16,7 @@ use self::{
 	fixture::boot,
 	helpers::{create_room, walks_in_flight},
 	memo::{direct_memo_failure_is_miss, walk_memo_failure_is_unevaluable},
+	meta_rows::every_handle_of_a_fresh_room_has_a_meta_row,
 	missing_rows::{
 		missing_event_reverse, missing_frontier_pdu, missing_named_pdu, missing_state_diff,
 	},
@@ -45,6 +46,8 @@ mod get;
 mod helpers;
 #[path = "state_local_build/memo.rs"]
 mod memo;
+#[path = "state_local_build/meta_rows.rs"]
+mod meta_rows;
 #[path = "state_local_build/missing_rows.rs"]
 mod missing_rows;
 #[path = "state_local_build/positional.rs"]
@@ -96,9 +99,10 @@ enum Case {
 	V12ResolverFailure,
 	CurrentStateAuthFailure,
 	InOrderState,
+	MetaRows,
 }
 
-const CASES: [Case; 19] = [
+const CASES: [Case; 20] = [
 	Case::Disabled,
 	Case::MaxDisabled,
 	Case::LegacyDisabled,
@@ -118,6 +122,7 @@ const CASES: [Case; 19] = [
 	Case::V12ResolverFailure,
 	Case::CurrentStateAuthFailure,
 	Case::InOrderState,
+	Case::MetaRows,
 ];
 
 #[test]
@@ -166,6 +171,7 @@ fn case_name(case: Case) -> &'static str {
 		| Case::V12ResolverFailure => "v12-resolver-failure",
 		| Case::CurrentStateAuthFailure => "current-state-auth-failure",
 		| Case::InOrderState => "in-order-state",
+		| Case::MetaRows => "meta-rows",
 	}
 }
 
@@ -231,6 +237,8 @@ fn exercise_case<'a>(
 		| Case::CurrentStateAuthFailure =>
 			Box::pin(current_state_auth_failure(services, base, token, user_id)),
 		| Case::InOrderState => Box::pin(in_order_state(services, base, token, user_id)),
+		| Case::MetaRows =>
+			Box::pin(every_handle_of_a_fresh_room_has_a_meta_row(services, base, token, user_id)),
 		| Case::Disabled | Case::MaxDisabled | Case::LegacyDisabled => Box::pin(async move {
 			let room_id = create_room(services, base, token).await?;
 
