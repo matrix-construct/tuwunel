@@ -10,6 +10,9 @@ use crate::{
 	utils::{BoolExt as _, sys::available_parallelism},
 };
 
+// Each checked field's name and its value as `Debug` prints it.
+type Snapshot = BTreeMap<String, String>;
+
 #[test]
 fn defaults_match_frozen_baseline() {
 	let config = Config::new(&Figment::new()).expect("default configuration parses");
@@ -36,10 +39,8 @@ pub(super) fn assert_defaults(config: &Config) {
 }
 
 pub(super) fn assert_regenerated(config: &Config) {
-	let expected: BTreeMap<String, String> =
-		from_str(include_str!("legacy.json")).expect("frozen baseline parses");
+	let expected = snapshot(include_str!("legacy.json"));
 
-	assert_eq!(expected.len(), 364);
 	for (name, actual) in values(config) {
 		let expected = match name {
 			| "database_restore_backup" => "None",
@@ -51,10 +52,16 @@ pub(super) fn assert_regenerated(config: &Config) {
 	}
 }
 
-fn assert_values(config: &Config, snapshot: &str, defaults: bool) {
-	let expected: BTreeMap<String, String> = from_str(snapshot).expect("frozen baseline parses");
+fn snapshot(text: &str) -> Snapshot {
+	let rows: Snapshot = from_str(text).expect("frozen baseline parses");
 
-	assert_eq!(expected.len(), 364);
+	assert_eq!(rows.len(), 364, "the baseline freezes every checked field");
+	rows
+}
+
+fn assert_values(config: &Config, frozen: &str, defaults: bool) {
+	let expected = snapshot(frozen);
+
 	for (name, actual) in values(config) {
 		let conditional = defaults.and_then(|| conditional_default(name));
 

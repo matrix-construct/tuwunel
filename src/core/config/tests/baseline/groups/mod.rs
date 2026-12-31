@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use itertools::Itertools;
 use serde::Deserialize;
 use serde_json::from_str;
 
-use super::{assert_defaults, conditional_default, values};
+use super::{assert_defaults, conditional_default, snapshot, values};
 use crate::config::{
 	Config,
 	tests::{assert_group_coverage, config_from_toml},
@@ -47,14 +45,9 @@ fn grouping_sections_preserve_omitted_and_partial_defaults() {
 }
 
 fn assert_partial(config: &Config, changed: &str) {
-	let defaults: BTreeMap<String, String> =
-		from_str(include_str!("../defaults.json")).expect("default baseline parses");
+	let defaults = snapshot(include_str!("../defaults.json"));
+	let legacy = snapshot(include_str!("../legacy.json"));
 
-	let legacy: BTreeMap<String, String> =
-		from_str(include_str!("../legacy.json")).expect("legacy baseline parses");
-
-	assert_eq!(defaults.len(), 364);
-	assert_eq!(legacy.len(), 364);
 	for (name, actual) in values(config) {
 		let conditional = conditional_default(name);
 		let expected = match name {

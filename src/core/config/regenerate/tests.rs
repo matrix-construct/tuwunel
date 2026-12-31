@@ -34,8 +34,8 @@ use super::write::path_cstring;
 #[cfg(unix)]
 use super::{Overwrite, write_example_config};
 use super::{
-	RegenerateOptions, adjacent_new_path, example_config, regenerate_config, schema,
-	write::write_atomic_with_precommit,
+	RegenerateOptions, RegenerationSummary, adjacent_new_path, example_config, regenerate_config,
+	schema, write::write_atomic_with_precommit,
 };
 use crate::{
 	config::{ENV_PREFIXES, Sources},
@@ -85,8 +85,7 @@ fn regenerated_configuration_round_trips_and_is_idempotent() {
 
 	write(&input, document).expect("input configuration written");
 
-	let rendered = regenerate(from_ref(&input), &first);
-	let parsed = parse(&rendered);
+	let (rendered, parsed) = regenerate(from_ref(&input), &first);
 	let canonical = document
 		.replace("port = 10443", "http.listen.port = 10443")
 		.replace("trusted_servers =", "federation.keys.trusted_servers =");
@@ -107,7 +106,7 @@ fn regenerated_configuration_round_trips_and_is_idempotent() {
 		2
 	);
 
-	let rerendered = regenerate(from_ref(&first), &second);
+	let (rerendered, _) = regenerate(from_ref(&first), &second);
 
 	assert_eq!(rerendered, rendered);
 }
@@ -121,8 +120,7 @@ fn nan_values_survive_semantic_verification() {
 
 	write(&input, document).expect("NaN configuration written");
 
-	let rendered = regenerate(from_ref(&input), &output);
-	let parsed = parse(&rendered);
+	let (_, parsed) = regenerate(from_ref(&input), &output);
 	let value = global(&parsed)["cache"]["capacity_modifier"]
 		.as_float()
 		.expect("cache capacity modifier is a float");
@@ -149,8 +147,7 @@ fn serde_aliases_are_rendered_with_canonical_names() {
 
 	write(&input, document).expect("aliased configuration written");
 
-	let rendered = regenerate(from_ref(&input), &output);
-	let parsed = parse(&rendered);
+	let (_, parsed) = regenerate(from_ref(&input), &output);
 	let values = global(&parsed);
 
 	assert_eq!(values["logging"]["colors"].as_bool(), Some(false));
@@ -197,11 +194,7 @@ fn residue_is_preserved_but_dangerous_controls_are_dropped() {
 	write(&input, document).expect("residue configuration written");
 
 	let sources = Sources { paths: vec![input], overrides: None };
-	let summary =
-		regenerate_config(&sources, options(&output)).expect("residue configuration regenerated");
-
-	let rendered = read_to_string(&output).expect("residue configuration read");
-	let parsed = parse(&rendered);
+	let (summary, rendered, parsed) = regenerated(&sources, &output);
 	let values = global(&parsed);
 
 	assert!(rendered.contains("# UNKNOWN: `unknown_future_option`"));
@@ -264,6 +257,18 @@ fn residue_is_preserved_but_dangerous_controls_are_dropped() {
 	assert!(stripped_rendered.contains("name_attribute = \"cn\""));
 }
 
+/// Regenerates `sources` into `output`.
+///
+/// Returns the summary, the file's text, and its parsed document.
+fn regenerated(sources: &Sources, output: &Path) -> (RegenerationSummary, String, Value) {
+	let summary = regenerate_config(sources, options(output)).expect("configuration regenerated");
+
+	let rendered = read_to_string(output).expect("regenerated configuration read");
+	let parsed = parse(&rendered);
+
+	(summary, rendered, parsed)
+}
+
 #[test]
 fn dynamic_sections_keep_namespaces_and_repeatable_identity_providers() {
 	let temp = TempDir::new("dynamic");
@@ -319,8 +324,7 @@ fn dynamic_sections_keep_namespaces_and_repeatable_identity_providers() {
 
 	write(&input, document).expect("dynamic configuration written");
 
-	let rendered = regenerate(from_ref(&input), &output);
-	let parsed = parse(&rendered);
+	let (rendered, parsed) = regenerate(from_ref(&input), &output);
 	let values = global(&parsed);
 	let providers = values["identity_provider"]
 		.as_array()
@@ -392,8 +396,7 @@ fn identity_provider_tables_regenerate_as_repeatable_sections() {
 
 	write(&input, document).expect("provider tables written");
 
-	let rendered = regenerate(from_ref(&input), &first);
-	let parsed = parse(&rendered);
+	let (rendered, parsed) = regenerate(from_ref(&input), &first);
 	let clients: Vec<_> = global(&parsed)["identity_provider"]
 		.as_array()
 		.expect("identity provider array")
@@ -402,7 +405,10 @@ fn identity_provider_tables_regenerate_as_repeatable_sections() {
 		.collect();
 
 	assert_eq!(clients, [Some("github-id"), Some("google-id")]);
-	assert_eq!(regenerate(from_ref(&first), &second), rendered);
+
+	let (rerendered, _) = regenerate(from_ref(&first), &second);
+
+	assert_eq!(rerendered, rendered, "a second regeneration changes nothing");
 }
 
 #[test]
@@ -424,15 +430,10 @@ fn layered_inputs_require_an_output_and_collapse_in_order() {
 
 	assert!(error.to_string().contains("explicit output path"));
 
-	let summary =
-		regenerate_config(&sources, options(&output)).expect("layered configuration regenerated");
-
-	assert_eq!(summary.input_count(), 2);
-
-	let rendered = read_to_string(output).expect("layered configuration read");
-	let parsed = parse(&rendered);
+	let (summary, _, parsed) = regenerated(&sources, &output);
 	let values = global(&parsed);
 
+	assert_eq!(summary.input_count(), 2, "both files are read");
 	assert_eq!(values["server_name"].as_str(), Some("layered.example"));
 	assert_eq!(values["http"]["listen"]["port"].as_integer(), Some(7178));
 }
@@ -451,12 +452,11 @@ fn source_overrides_are_excluded_from_regeneration() {
 		overrides: Some(Box::new(|raw: Figment| Ok(raw.merge(("http.listen.port", 9199))))),
 	};
 
-	regenerate_config(&sources, options(&output))
-		.expect("configuration regenerated without source override");
+	let (_, _, parsed) = regenerated(&sources, &output);
 
-	let rendered = read_to_string(output).expect("override output read");
+	let port = global(&parsed)["http"]["listen"]["port"].as_integer();
 
-	assert_eq!(global(&parse(&rendered))["http"]["listen"]["port"].as_integer(), Some(6167));
+	assert_eq!(port, Some(6167), "the override is left out");
 }
 
 #[test]
@@ -655,13 +655,8 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 			.expect("child output path set")
 			.into();
 		let sources = Sources::default();
-
-		regenerate_config(&sources, options(&output))
-			.expect("environment-selected configuration regenerated");
-
-		let rendered = read_to_string(&output).expect("environment output read");
-		let rendered_values = parse(&rendered);
-		let rendered_values = global(&rendered_values);
+		let (_, rendered, parsed) = regenerated(&sources, &output);
+		let rendered_values = global(&parsed);
 
 		assert_eq!(rendered_values["server_name"].as_str(), Some("environment.example"));
 		assert_eq!(rendered_values["http"]["listen"]["port"].as_integer(), Some(6167));
@@ -761,11 +756,11 @@ impl Drop for TempDir {
 	fn drop(&mut self) { remove_dir_all(&self.path).ok(); }
 }
 
-fn regenerate(paths: &[PathBuf], output: &Path) -> String {
+fn regenerate(paths: &[PathBuf], output: &Path) -> (String, Value) {
 	let sources = Sources { paths: paths.to_vec(), overrides: None };
+	let (_, rendered, parsed) = regenerated(&sources, output);
 
-	regenerate_config(&sources, options(output)).expect("configuration regenerated");
-	read_to_string(output).expect("regenerated configuration read")
+	(rendered, parsed)
 }
 
 fn options(output: &Path) -> RegenerateOptions<'_> {
