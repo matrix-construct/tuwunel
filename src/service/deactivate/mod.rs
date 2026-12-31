@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt, future::join};
+use futures::{Stream, StreamExt, TryFutureExt, future::join};
 use ruma::{
-	OwnedRoomId, RoomId, UserId,
+	OwnedEventId, OwnedRoomId, RoomId, UserId,
 	events::{
 		StateEventType,
 		room::{member::MembershipState, power_levels::RoomPowerLevelsEventContent},
@@ -49,7 +49,7 @@ pub async fn full_deactivate<'a>(&'a self, user_id: &'a UserId, erase: bool) -> 
 		.await?;
 
 	self.clear_profile(user_id).await;
-	self.demote_joined_rooms(user_id).await?;
+	self.demote_joined_rooms(user_id).await;
 
 	if erase {
 		let rooms: Vec<_> = self.membership_rooms(user_id).collect().await;
@@ -80,19 +80,34 @@ async fn clear_profile(&self, user_id: &UserId) {
 
 #[implement(Service)]
 #[tracing::instrument(skip(self), level = "debug")]
-async fn demote_joined_rooms(&self, user_id: &UserId) -> Result {
+async fn demote_joined_rooms(&self, user_id: &UserId) {
 	self.services
 		.state_cache
 		.rooms_joined(user_id)
 		.map(ToOwned::to_owned)
-		.then(async |room_id| self.demote_room(user_id, &room_id).await)
-		.try_collect()
-		.await
+		.for_each(async |room_id| match self.demote_room(user_id, &room_id).await {
+			| Ok(None) => (),
+			| Ok(Some(_)) =>
+				info!(%user_id, %room_id, "Demoted user as part of account deactivation"),
+			| Err(error) =>
+				warn!(%room_id, %user_id, %error, "Failed to demote user's own power level"),
+		})
+		.await;
 }
 
+/// Removes a user's own entry from a room's power levels, in an event the user
+/// sends.
+///
+/// Returns that event's ID. Nothing is sent, and nothing returned, for a user
+/// who may not change their own level or who holds no entry, as a privileged
+/// creator holds none.
 #[implement(Service)]
-#[tracing::instrument(skip(self), level = "trace")]
-async fn demote_room(&self, user_id: &UserId, room_id: &RoomId) -> Result {
+#[tracing::instrument(skip(self), level = "debug")]
+pub async fn demote_room(
+	&self,
+	user_id: &UserId,
+	room_id: &RoomId,
+) -> Result<Option<OwnedEventId>> {
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 	let power_levels = self
 		.services
@@ -114,7 +129,7 @@ async fn demote_room(&self, user_id: &UserId, room_id: &RoomId) -> Result {
 			.is_ok_and(|event| event.sender() == user_id);
 
 	if !can_demote_self {
-		return Ok(());
+		return Ok(None);
 	}
 
 	let power_levels: RoomPowerLevelsEventContent = power_levels
@@ -124,7 +139,7 @@ async fn demote_room(&self, user_id: &UserId, room_id: &RoomId) -> Result {
 
 	// Privileged creators hold no entry, so there is nothing to demote.
 	let Some(power_levels) = without_user(power_levels, user_id) else {
-		return Ok(());
+		return Ok(None);
 	};
 
 	self.services
@@ -135,16 +150,8 @@ async fn demote_room(&self, user_id: &UserId, room_id: &RoomId) -> Result {
 			room_id,
 			&state_lock,
 		)
-		.inspect_err(|error| {
-			warn!(%room_id, %user_id, %error, "Failed to demote user's own power level");
-		})
-		.inspect_ok(|_| {
-			info!(%user_id, %room_id, "Demoted user as part of account deactivation");
-		})
-		.ok()
-		.await;
-
-	Ok(())
+		.map_ok(Some)
+		.await
 }
 
 fn without_user(
