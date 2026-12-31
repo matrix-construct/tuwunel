@@ -1,9 +1,8 @@
 use futures::StreamExt;
 use ruma::{OwnedRoomOrAliasId, UserId};
-use tuwunel_core::{Err, Result, debug_warn};
-use tuwunel_service::membership::Join;
+use tuwunel_core::{Err, Result, utils::ReadyExt};
 
-use super::BULK_JOIN_REASON;
+use super::bulk_join;
 use crate::admin_command;
 
 #[admin_command]
@@ -29,49 +28,14 @@ pub(super) async fn force_join_all_local_users(
 		return Err!("We are not joined in this room.");
 	}
 
-	let mut failed_joins: usize = 0;
-	let mut successful_joins: usize = 0;
-
-	for user_id in &self
+	let user_ids: Vec<_> = self
 		.services
 		.users
 		.list_local_users()
+		.ready_filter(|&user_id| user_id != self.services.globals.server_user)
 		.map(UserId::to_owned)
-		.collect::<Vec<_>>()
-		.await
-	{
-		if user_id == &self.services.globals.server_user {
-			continue;
-		}
+		.collect()
+		.await;
 
-		match self
-			.services
-			.membership
-			.join(Join {
-				sender_user: user_id,
-				room_id: &room_id,
-				orig_room_id: Some(&room),
-				reason: Some(String::from(BULK_JOIN_REASON)),
-				servers: &servers,
-				is_appservice: false,
-				extra_content: None,
-			})
-			.await
-		{
-			| Ok(_res) => {
-				successful_joins = successful_joins.saturating_add(1);
-			},
-			| Err(e) => {
-				debug_warn!("Failed force joining {user_id} to {room_id} during bulk join: {e}");
-				failed_joins = failed_joins.saturating_add(1);
-			},
-		}
-	}
-
-	write!(
-		self,
-		"{successful_joins} local users have been joined to {room_id}. {failed_joins} joins \
-		 failed.",
-	)
-	.await
+	bulk_join(self, &user_ids, &room, &room_id, &servers).await
 }

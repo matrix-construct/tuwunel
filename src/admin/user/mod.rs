@@ -35,12 +35,18 @@ mod unerase;
 use std::num::NonZeroUsize;
 
 use clap::{ArgAction, ArgGroup, Subcommand, ValueEnum};
-use futures::FutureExt;
-use ruma::{OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId, OwnedUserId, UserId};
-use tuwunel_core::Result;
-use tuwunel_service::{Services, profile::Propagation};
+use futures::{FutureExt, StreamExt, TryFutureExt};
+use ruma::{
+	OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId,
+	RoomId, RoomOrAliasId, UserId,
+};
+use tuwunel_core::{
+	Result, debug_warn,
+	utils::{IterStream, ReadyExt},
+};
+use tuwunel_service::{Services, membership::Join, profile::Propagation};
 
-use crate::admin_command_dispatch;
+use crate::{Context, admin_command_dispatch};
 
 const AUTO_GEN_PASSWORD_LENGTH: usize = 25;
 const BULK_JOIN_REASON: &str = "Bulk force joining this room as initiated by the server admin.";
@@ -343,6 +349,56 @@ pub(super) enum UserCommand {
 		#[arg(long)]
 		yes_i_want_to_do_this: bool,
 	},
+}
+
+/// Joins the users to one room in turn, and reports how many joins failed.
+///
+/// A failed join is logged and counted, and the rest go on.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn bulk_join(
+	context: &Context<'_>,
+	user_ids: &[OwnedUserId],
+	room: &RoomOrAliasId,
+	room_id: &RoomId,
+	servers: &[OwnedServerName],
+) -> Result {
+	let join = |user_id| {
+		let join = Join {
+			sender_user: user_id,
+			room_id,
+			orig_room_id: Some(room),
+			reason: Some(BULK_JOIN_REASON.into()),
+			servers,
+			is_appservice: false,
+			extra_content: None,
+		};
+
+		context
+			.services
+			.membership
+			.join(join)
+			.inspect_err(move |e| {
+				// The command's reply shows the message of a captured line, not its fields.
+				debug_warn!("Failed force joining {user_id} to {room_id} during bulk join: {e}");
+			})
+	};
+
+	let joined = user_ids
+		.iter()
+		.map(AsRef::as_ref)
+		.stream()
+		.then(join)
+		.ready_filter(Result::is_ok)
+		.count()
+		.await;
+
+	let failed = user_ids.len().saturating_sub(joined);
+
+	write!(
+		context,
+		"{joined} local users have been joined to {room_id}. {failed} joins failed.",
+	)
+	.await
 }
 
 async fn deactivate_user(services: &Services, user_id: &UserId, no_leave_rooms: bool) -> Result {
