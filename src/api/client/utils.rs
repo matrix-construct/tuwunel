@@ -241,6 +241,15 @@ pub(crate) fn is_owner(
 		|| appservice_info.is_some_and(|registration| registration.is_user_match(user_id))
 }
 
+/// Whether a request comes from an appservice that manages its own devices
+/// (MSC4190).
+///
+/// Such an appservice acts on devices and cross-signing keys without
+/// user-interactive authentication, and never signs in through `/register`.
+pub(crate) fn manages_own_devices(appservice_info: Option<&RegistrationInfo>) -> bool {
+	appservice_info.is_some_and(|appservice| appservice.registration.device_management)
+}
+
 /// Whether the sender of a request is a guest.
 ///
 /// A request on an appservice's own token is never a guest's, whichever user

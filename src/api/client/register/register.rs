@@ -19,7 +19,10 @@ use tuwunel_service::{
 use super::{SESSION_ID_LENGTH, is_matrix_appservice_irc};
 use crate::{
 	ClientIp, Ruma,
-	utils::{Closed, bind_new_account_email, check_email_domain, check_registration_open},
+	utils::{
+		Closed, bind_new_account_email, check_email_domain, check_registration_open,
+		manages_own_devices,
+	},
 };
 
 const RANDOM_USER_ID_LENGTH: usize = 10;
@@ -59,12 +62,7 @@ pub(crate) async fn register_route(
 
 	// MSC4190: an appservice managing its own devices must register with
 	// inhibit_login set; it cannot mint a login session via /register.
-	if !body.inhibit_login
-		&& body
-			.appservice_info
-			.as_ref()
-			.is_some_and(|appservice| appservice.registration.device_management)
-	{
+	if !body.inhibit_login && manages_own_devices(body.appservice_info.as_ref()) {
 		return Err!(Request(AppserviceLoginUnsupported(
 			"Appservice has MSC4190 device management enabled; inhibit_login must be true."
 		)));
@@ -116,12 +114,7 @@ pub(crate) async fn register_route(
 
 	record_accepted_terms(services, &user_id, &body, is_guest).await?;
 
-	if (!is_guest && body.inhibit_login)
-		|| body
-			.appservice_info
-			.as_ref()
-			.is_some_and(|appservice| appservice.registration.device_management)
-	{
+	if (!is_guest && body.inhibit_login) || manages_own_devices(body.appservice_info.as_ref()) {
 		return Ok(register::v3::Response {
 			user_id,
 			device_id: None,

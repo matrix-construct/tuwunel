@@ -19,7 +19,11 @@ use tuwunel_core::{
 };
 use tuwunel_service::{Services, uiaa::SESSION_ID_LENGTH, users::is_same_upload};
 
-use crate::{Ruma, router::auth_uiaa, utils::cross_signing_reset_url};
+use crate::{
+	Ruma,
+	router::auth_uiaa,
+	utils::{cross_signing_reset_url, manages_own_devices},
+};
 
 struct Keys<'a> {
 	user_id: &'a UserId,
@@ -103,11 +107,7 @@ pub(crate) async fn upload_signing_keys_route(
 
 	// MSC4190: appservices with device_management may replace existing
 	// cross-signing keys without UIAA.
-	if body
-		.appservice_info
-		.as_ref()
-		.is_some_and(|appservice| appservice.registration.device_management)
-	{
+	if manages_own_devices(body.appservice_info.as_ref()) {
 		debug!(
 			"Skipping UIAA for {sender_user} as this is from an appservice and MSC4190 is \
 			 enabled"

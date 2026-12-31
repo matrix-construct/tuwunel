@@ -11,7 +11,8 @@ use ruma::{
 use tuwunel_core::{Err, Result, debug, err, utils::string::to_small_string};
 use tuwunel_service::users::NewDevice;
 
-use crate::{ClientIp, Ruma, RumaInline, router::auth_uiaa};
+use super::authorize_removal;
+use crate::{ClientIp, Ruma, RumaInline};
 
 /// # `GET /_matrix/client/r0/devices/{deviceId}`
 ///
@@ -123,23 +124,7 @@ pub(crate) async fn delete_device_route(
 	State(services): State<crate::State>,
 	body: Ruma<delete_device::v3::Request>,
 ) -> Result<delete_device::v3::Response> {
-	let appservice = body.appservice_info.as_ref();
-
-	if appservice.is_some_and(|appservice| appservice.registration.device_management) {
-		let sender_user = body.sender_user();
-		debug!(
-			"Skipping UIAA for {sender_user} as this is from an appservice and MSC4190 is \
-			 enabled"
-		);
-		services
-			.users
-			.remove_device(sender_user, &body.device_id)
-			.await;
-
-		return Ok(delete_device::v3::Response {});
-	}
-
-	let ref sender_user = auth_uiaa(&services, &body).await?;
+	let ref sender_user = authorize_removal(&services, &body).await?;
 
 	services
 		.users
