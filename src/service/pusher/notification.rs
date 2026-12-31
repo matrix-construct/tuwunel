@@ -1,8 +1,7 @@
-use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{collections::BTreeMap, fmt::Debug};
 
 use futures::{StreamExt, stream::select};
 use ruma::{EventId, OwnedEventId, RoomId, UserId, events::receipt::ReceiptThread};
-use serde::Serialize;
 use tuwunel_core::{
 	Error, Result, implement, trace,
 	utils::{
@@ -14,7 +13,7 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_database::{
-	Deserialized, Ignore, IgnoreAll, Interfix, KeyBuf, Map, Txn,
+	Deserialized, Ignore, IgnoreAll, Interfix, KeyBuf, Txn,
 	deserialize_from_slice as deserialize_key,
 };
 use tuwunel_matrix::{Event, pdu::PduCount};
@@ -214,22 +213,21 @@ async fn stage_thread_sweeps(&self, txn: Txn, user_id: &UserId, room_id: &RoomId
 	let userroom_prefix = (user_id, room_id, Interfix);
 	let roomuser_prefix = (room_id, user_id, Interfix);
 
-	let txn = stage_sweep(txn, &self.db.userroomid_notificationcount, &userroom_prefix).await;
-	let txn = stage_sweep(txn, &self.db.userroomid_highlightcount, &userroom_prefix).await;
+	let txn = self
+		.db
+		.userroomid_notificationcount
+		.stage_del_prefix(txn, &userroom_prefix)
+		.await;
 
-	stage_sweep(txn, &self.db.roomuserid_lastnotificationread, &roomuser_prefix).await
-}
+	let txn = self
+		.db
+		.userroomid_highlightcount
+		.stage_del_prefix(txn, &userroom_prefix)
+		.await;
 
-async fn stage_sweep<P>(txn: Txn, map: &Arc<Map>, prefix: &P) -> Txn
-where
-	P: Serialize + Debug + Sync,
-{
-	map.keys_prefix_raw(prefix)
-		.ignore_err()
-		.ready_fold(txn, |mut txn, key| {
-			txn.del_raw(map, key);
-			txn
-		})
+	self.db
+		.roomuserid_lastnotificationread
+		.stage_del_prefix(txn, &roomuser_prefix)
 		.await
 }
 

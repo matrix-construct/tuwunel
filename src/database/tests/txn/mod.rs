@@ -4,7 +4,7 @@ use serde::{Serialize, Serializer, ser::Error as SerError};
 use tuwunel_core::Result;
 
 use super::open_database;
-use crate::{Txn, serialize_key, serialize_val};
+use crate::{Interfix, Txn, serialize_key, serialize_val};
 
 struct Invalid;
 
@@ -67,6 +67,39 @@ async fn remove_deletes_each_key_given() -> Result {
 	assert_eq!(kept.as_ref(), b"2", "a key not named stays");
 	assert!(map.get(b"c").await.is_err(), "every named key is deleted");
 	assert!(Txn::remove(map, [b""; 0]).is_empty(), "no key queues nothing");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_staged_prefix_delete_waits_for_its_transaction() -> Result {
+	let db = open_database("txn-stage-del-prefix").await?;
+	let map = db.get("alias_roomid")?;
+	let kept = db.get("alias_userid")?;
+	let rows = [("room", "a"), ("room", "b"), ("rooms", "a")];
+
+	for row in rows {
+		map.put(row, 1_u64);
+		kept.put(row, 1_u64);
+	}
+
+	let mut txn = db.txn();
+
+	txn.put(map, ("room", "queued"), 1_u64);
+
+	let txn = map
+		.stage_del_prefix(txn, &("room", Interfix))
+		.await;
+
+	assert_eq!(map.count().await, rows.len(), "nothing goes before the transaction executes");
+
+	txn.execute();
+
+	assert!(!map.contains(&("room", "a")).await);
+	assert!(!map.contains(&("room", "b")).await);
+	assert!(map.contains(&("rooms", "a")).await, "a longer name is not under the prefix");
+	assert!(map.contains(&("room", "queued")).await, "a queued row is not in the scan");
+	assert_eq!(kept.count().await, rows.len(), "another map keeps its rows");
 
 	Ok(())
 }

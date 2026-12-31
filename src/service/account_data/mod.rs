@@ -695,23 +695,17 @@ pub async fn erase_user(&self, user_id: &UserId, room_id: Option<&RoomId>) {
 #[implement(Service)]
 async fn erase_rows(&self, user_id: &UserId, room_id: Option<&RoomId>) {
 	let prefix = (room_id, user_id, Interfix);
-	let mut txn = self.services.db.txn();
-
-	self.db
+	let txn = self
+		.db
 		.roomuserdataid_accountdata
-		.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_for_each(|key| txn.del_raw(&self.db.roomuserdataid_accountdata, key))
+		.stage_del_prefix(self.services.db.txn(), &prefix)
 		.await;
 
 	self.db
 		.roomusertype_roomuserdataid
-		.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_for_each(|key| txn.del_raw(&self.db.roomusertype_roomuserdataid, key))
-		.await;
-
-	txn.execute();
+		.stage_del_prefix(txn, &prefix)
+		.await
+		.execute();
 }
 
 /// Returns the latest account data counter at or below an optional bound.

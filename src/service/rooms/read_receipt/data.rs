@@ -503,13 +503,7 @@ async fn sweep_thread_private_reads(
 
 	let prefix = (room_id, user_id, Interfix);
 
-	map.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_fold(txn, |mut txn, key| {
-			txn.del_raw(map, key);
-			txn
-		})
-		.await
+	map.stage_del_prefix(txn, &prefix).await
 }
 
 /// Stages an announced write's sync gate and snapshot at `version`, replacing

@@ -12,7 +12,6 @@ use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Result, implement,
 	smallvec::SmallVec,
-	trace,
 	utils::{
 		IterStream, ReadyExt, set,
 		stream::{TryIgnore, WidebandExt},
@@ -313,19 +312,11 @@ pub async fn delete_all_search_tokenids_for_room(&self, room_id: &RoomId) -> Res
 		return Ok(());
 	};
 
-	let txn = self
-		.db
+	self.db
 		.tokenids
-		.keys_prefix_raw(&shortroomid)
-		.ignore_err()
-		.ready_fold(self.services.db.txn(), |mut txn, key| {
-			trace!("Removing key: {key:?}");
-			txn.del_raw(&self.db.tokenids, key);
-			txn
-		})
-		.await;
-
-	txn.execute();
+		.stage_del_prefix(self.services.db.txn(), &shortroomid)
+		.await
+		.execute();
 
 	Ok(())
 }

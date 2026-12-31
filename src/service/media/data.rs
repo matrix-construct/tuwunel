@@ -236,13 +236,7 @@ impl Data {
 		let prefix = (mxc, Interfix);
 		let txn = self
 			.mediaid_file
-			.keys_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_fold(self.db.txn(), |mut txn, key| {
-				txn.del_raw(&self.mediaid_file, key);
-
-				txn
-			})
+			.stage_del_prefix(self.db.txn(), &prefix)
 			.await;
 
 		let txn = self
