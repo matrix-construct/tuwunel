@@ -1,4 +1,4 @@
-use std::{fmt::Debug, mem::swap};
+use std::fmt::Debug;
 
 use bytes::BytesMut;
 use http::Response as HttpResponse;
@@ -13,7 +13,7 @@ use tuwunel_core::{
 };
 use url::Url;
 
-use crate::client::read_response_capped;
+use crate::client::read_http_response;
 
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
@@ -97,7 +97,8 @@ where
 }
 
 #[implement(super::Service)]
-async fn handle_ok<T>(&self, dest: &str, mut response: Response) -> Result<T::IncomingResponse>
+#[tracing::instrument(level = "debug", skip_all)]
+async fn handle_ok<T>(&self, dest: &str, response: Response) -> Result<T::IncomingResponse>
 where
 	T: OutgoingRequest,
 {
@@ -112,18 +113,6 @@ where
 		return Err!(BadServerResponse("Not allowed to send requests to this IP"));
 	}
 
-	let status = response.status();
-	let mut http_response_builder = HttpResponse::builder()
-		.status(status)
-		.version(response.version());
-
-	swap(
-		response.headers_mut(),
-		http_response_builder
-			.headers_mut()
-			.expect("http::response::Builder is usable"),
-	);
-
 	let limit = self
 		.services
 		.config
@@ -131,7 +120,9 @@ where
 		.http
 		.max_response_size;
 
-	let body = read_response_capped(response, limit).await?;
+	let response = read_http_response(response, limit).await?;
+	let status = response.status();
+	let (parts, body) = response.into_parts();
 
 	if !status.is_success() {
 		debug_warn!(body = ?string_from_bytes(&body), "Push gateway response");
@@ -140,15 +131,10 @@ where
 		)));
 	}
 
-	let response = T::IncomingResponse::try_from_http_response(
-		http_response_builder
-			.body(body.as_ref())
-			.expect("reqwest body is valid http body"),
-	);
-
-	response.map_err(|e| {
-		err!(BadServerResponse(warn!("Push gateway {dest} returned invalid response: {e}")))
-	})
+	T::IncomingResponse::try_from_http_response(HttpResponse::from_parts(parts, body.as_ref()))
+		.map_err(|e| {
+			err!(BadServerResponse(warn!("Push gateway {dest} returned invalid response: {e}")))
+		})
 }
 
 fn handler_err<R>(dest: &str, error: ReqwestError) -> Result<R> {

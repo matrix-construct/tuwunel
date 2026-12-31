@@ -8,7 +8,7 @@ use tuwunel_core::{
 	Error, Result, err, http::StatusCode, implement, utils::string_from_bytes, warn,
 };
 
-use super::request::with_access_token;
+use super::{destination, request::with_access_token};
 use crate::client::read_response_capped;
 
 /// Pings an appservice per MSC2659, surfacing the spec's failure error codes.
@@ -20,15 +20,11 @@ pub async fn ping(
 	registration: Registration,
 	request: send_ping::v1::Request,
 ) -> Result<()> {
-	let Some(dest) = registration.url else {
+	let Some(dest) = destination(&registration) else {
 		return Ok(());
 	};
 
-	if dest == *"null" || dest.is_empty() {
-		return Ok(());
-	}
-
-	let (base, client) = self.transport(&dest)?;
+	let (base, client) = self.transport(dest)?;
 	let hs_token = registration.hs_token.as_str();
 	let http_request = request
 		.try_into_http_request::<BytesMut>(base, hs_token, ())

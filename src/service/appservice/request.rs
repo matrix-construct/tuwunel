@@ -1,6 +1,7 @@
-use std::{fmt::Debug, mem};
+use std::fmt::Debug;
 
 use bytes::{Bytes, BytesMut};
+use http::Response;
 use reqwest::Request;
 use ruma::api::{
 	IncomingResponseExt, OutgoingRequest, OutgoingRequestExt, appservice::Registration,
@@ -11,7 +12,7 @@ use tuwunel_core::{
 };
 
 use super::destination;
-use crate::client::read_response_capped;
+use crate::client::read_http_response;
 
 /// Sends a request to an appservice
 ///
@@ -50,7 +51,7 @@ where
 
 	let reqwest_request = with_access_token(http_request, hs_token)?;
 
-	let mut response = client
+	let response = client
 		.execute(reqwest_request)
 		.await
 		.map_err(|e| {
@@ -64,19 +65,6 @@ where
 			e
 		})?;
 
-	// reqwest::Response -> http::Response conversion
-	let status = response.status();
-	let mut http_response_builder = http::Response::builder()
-		.status(status)
-		.version(response.version());
-
-	mem::swap(
-		response.headers_mut(),
-		http_response_builder
-			.headers_mut()
-			.expect("http::response::Builder is usable"),
-	);
-
 	let limit = self
 		.services
 		.config
@@ -84,7 +72,7 @@ where
 		.http
 		.max_response_size;
 
-	let body = read_response_capped(response, limit)
+	let response = read_http_response(response, limit)
 		.await
 		.map_err(|e| {
 			err!(BadServerResponse(warn!(
@@ -92,6 +80,9 @@ where
 				registration.id
 			)))
 		})?;
+
+	let status = response.status();
+	let (parts, body) = response.into_parts();
 
 	if !status.is_success() {
 		debug_error!("Appservice response bytes: {:?}", string_from_bytes(&body));
@@ -101,18 +92,14 @@ where
 		)));
 	}
 
-	let response = T::IncomingResponse::try_from_http_response(
-		http_response_builder
-			.body(body.as_ref())
-			.expect("reqwest body is valid http body"),
-	);
-
-	response.map(Some).map_err(|e| {
-		err!(BadServerResponse(warn!(
-			"Appservice \"{}\" returned invalid/malformed response bytes {dest}: {e}",
-			registration.id
-		)))
-	})
+	T::IncomingResponse::try_from_http_response(Response::from_parts(parts, body.as_ref()))
+		.map(Some)
+		.map_err(|e| {
+			err!(BadServerResponse(warn!(
+				"Appservice \"{}\" returned invalid/malformed response bytes {dest}: {e}",
+				registration.id
+			)))
+		})
 }
 
 /// Builds the request sent to an appservice, with its token in the query too.

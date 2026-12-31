@@ -1,4 +1,5 @@
 use std::{
+	mem::swap,
 	net::{IpAddr, SocketAddr},
 	ops::Deref,
 	sync::{Arc, LazyLock},
@@ -6,6 +7,7 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
+use http::{Response as HttpResponse, response::Builder};
 use ipaddress::{IPAddress, ipv4::from_u32 as ipv4_from_u32};
 use reqwest::{
 	Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, dns::Resolve,
@@ -483,6 +485,35 @@ fn base(config: &Config, proxy: &ProxySnapshot, name: Option<&str>) -> Result<Cl
 		.fold(builder, |builder, (_, disable)| disable(builder));
 
 	Ok(proxy.configure(builder))
+}
+
+/// Reads a response whole, as the type ruma parses, with a body of at most
+/// `limit` bytes.
+///
+/// An unsuccessful status is no error here: the caller judges it.
+#[tracing::instrument(level = "trace", skip(response))]
+pub async fn read_http_response(response: Response, limit: usize) -> Result<HttpResponse<Bytes>> {
+	let (head, response) = split_head(response);
+	let body = read_response_capped(response, limit).await?;
+	let response = head
+		.body(body)
+		.expect("reqwest body is valid http body");
+
+	Ok(response)
+}
+
+fn split_head(mut response: Response) -> (Builder, Response) {
+	let mut head = HttpResponse::builder()
+		.status(response.status())
+		.version(response.version());
+
+	let headers = head
+		.headers_mut()
+		.expect("http::response::Builder is usable");
+
+	swap(response.headers_mut(), headers);
+
+	(head, response)
 }
 
 /// Prevents a remote peer from forcing unbounded response-body allocation.

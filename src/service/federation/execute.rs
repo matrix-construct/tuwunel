@@ -3,7 +3,7 @@
 //! Entry points select an HTTP client plus peer-status posture. Destination
 //! validation and resolver-cache eviction remain shared across those postures.
 
-use std::{fmt::Debug, mem, time::Duration};
+use std::{fmt::Debug, time::Duration};
 
 use bytes::Bytes;
 use http::{
@@ -33,7 +33,7 @@ use super::{
 	scheme::{FedAuth, FedPath},
 };
 use crate::{
-	client::{Federation, read_response_capped},
+	client::{Federation, read_http_response, read_response_capped},
 	resolver::{actual::ActualDest, fed::FedDest},
 };
 
@@ -652,7 +652,7 @@ async fn into_http_response(
 	actual: &ActualDest,
 	method: &Method,
 	url: &Url,
-	mut response: Response,
+	response: Response,
 	limit: usize,
 ) -> Result<http::Response<Bytes>> {
 	let status = response.status();
@@ -664,24 +664,9 @@ async fn into_http_response(
 		actual.to_string(),
 	);
 
-	let mut http_response_builder = http::Response::builder()
-		.status(status)
-		.version(response.version());
-
-	mem::swap(
-		response.headers_mut(),
-		http_response_builder
-			.headers_mut()
-			.expect("http::response::Builder is usable"),
-	);
-
 	// TODO: handle timeout
 	trace!("Waiting for response body...");
-	let body = read_response_capped(response, limit).await?;
-
-	let http_response = http_response_builder
-		.body(body)
-		.expect("reqwest body is valid http body");
+	let http_response = read_http_response(response, limit).await?;
 
 	debug!("Got {status:?} for {method} {url}");
 	if !status.is_success() {
