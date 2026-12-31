@@ -16,11 +16,6 @@ pub(super) async fn force_leave_room(
 		.maybe_resolve(&room_id)
 		.await?;
 
-	assert!(
-		self.services.globals.user_is_local(&user_id),
-		"Parsed user_id must be a local user"
-	);
-
 	if !self
 		.services
 		.state_cache

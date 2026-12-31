@@ -13,11 +13,6 @@ pub(super) async fn force_join_room(&self, user_id: String, room: OwnedRoomOrAli
 		.maybe_resolve_with_servers(&room, None)
 		.await?;
 
-	assert!(
-		self.services.globals.user_is_local(&user_id),
-		"Parsed user_id must be a local user"
-	);
-
 	self.services
 		.membership
 		.join(Join {
