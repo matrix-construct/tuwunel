@@ -16,17 +16,13 @@ mod refund;
 mod replaced;
 mod waiting;
 
+use futures::TryFutureExt;
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
 	room_id, signatures::Ed25519KeyPair, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_value};
-use tuwunel_core::{
-	Result,
-	config::Figment,
-	implement,
-	utils::{result::NotFound, u64_from_bytes},
-};
+use tuwunel_core::{Result, config::Figment, implement, utils::result::NotFound};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 
@@ -35,9 +31,10 @@ use crate::{
 	Services,
 	rooms::timeline::Backfilled,
 	test_utils::{
-		aggregate_count, alice, failed_read, fixture, leaves, one_write, pdu_json,
-		put_member_count_rule, put_predecessor_data, readable, receive, remote_create,
-		remote_key, remote_signed, signed, state_pointer, state_with, timeline_room, with_field,
+		Moves, Oldest, aggregate_count, alice, event_state, failed_read, fixture,
+		held_through_write, joined_position, leaves, one_write, pdu_json, put_member_count_rule,
+		put_predecessor_data, readable, receive, remote_create, remote_key, remote_signed,
+		signed, state_pointer, state_with, timeline_room, with_field,
 	},
 };
 
@@ -235,12 +232,13 @@ async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result
 	Ok(())
 }
 
-/// The replay's count stays unretired when its member's row first notifies.
+/// The count of the room's new state stays unretired until its event's write
+/// commits.
 ///
-/// No reader following the retired frontier then reaches the row before the
-/// event's write commits.
+/// The state before the change and Dave's replayed join take later counts.
+/// Holding the oldest keeps the retired frontier behind all three until then.
 #[tokio::test]
-async fn the_replays_count_is_held_until_the_events_write() -> Result {
+async fn an_events_oldest_count_is_held_until_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -248,24 +246,57 @@ async fn the_replays_count_is_held_until_the_events_write() -> Result {
 	let services = &fixture.services;
 	let room = room_id!("!held:remote.example");
 	let Branch { change, .. } = branch(services, room).await?;
-	let joined = serialize_key((room, dave()))?;
-	let rows = [("roomuserid_joined", joined.clone())];
-	let received = async {
-		receive(services, remote(), room, change)
-			.await
-			.map(drop)
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(&change.0)
+		.await?;
+
+	let moves = Moves {
+		room_id: room,
+		oldest: Oldest::Pointer,
+		joined: Some(dave()),
 	};
 
-	let seen = one_write(services, &rows, received, move |services| {
-		services.db["roomuserid_joined"]
-			.get_blocking(&joined)
-			.ok()
-			.and_then(|count| u64_from_bytes(&count).ok())
-			.is_some_and(|count| services.globals.current_count() < count)
-	})
-	.await?;
+	let received = receive(services, remote(), room, change).map_ok(drop);
+	let position = held_through_write(services, moves, received).await?;
+	let before = event_state(services, shorteventid).map(|row| row.before);
 
-	assert_eq!(seen, [Some(true)], "the replay's count retired before the event's write");
+	assert!(before > Some(position), "the state before the change is older than the room's");
+	assert!(
+		joined_position(services, room, dave()) > before,
+		"the replay is older than both"
+	);
+
+	Ok(())
+}
+
+/// The count of a state set over the room's own stays unretired until its
+/// event's write commits.
+///
+/// It is the one count the event's state takes: the state before the event is
+/// stored already, and no member is replayed. The event is dated before the rules
+/// it replaces, which a resolution of the two would keep.
+#[tokio::test]
+async fn an_extending_events_count_is_held_until_its_write() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!alone:remote.example");
+	let open = open_room(services, room).await?;
+	let before = state_pointer(services, room);
+	let invite = open.rules("invite", &open.public, (4, 2))?;
+	let moves = Moves {
+		room_id: room,
+		oldest: Oldest::Pointer,
+		joined: None,
+	};
+
+	let received = receive(services, remote(), room, invite).map_ok(drop);
+	let position = held_through_write(services, moves, received).await?;
+
+	assert!(Some(position) > before, "the change kept the room's state");
 
 	Ok(())
 }

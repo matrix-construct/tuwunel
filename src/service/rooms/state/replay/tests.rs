@@ -10,7 +10,7 @@ use std::{
 	time::Duration,
 };
 
-use futures::TryFutureExt;
+use futures::{FutureExt, TryFutureExt};
 use ruma::{
 	EventId, OwnedEventId, RoomId, UserId, event_id,
 	events::{
@@ -37,9 +37,9 @@ use crate::{
 		short::{ShortEventId, ShortStateHash},
 	},
 	test_utils::{
-		added_events, aggregate_count, alice, bob, bridge, direct, fixture, full_state,
-		one_write, pdu_json, put_predecessor_data, readable, save_room_state, set_membership,
-		store_cell, successor, with_state_key, write_holding,
+		Moves, Oldest, added_events, aggregate_count, alice, bob, bridge, direct, fixture,
+		full_state, held_through_write, one_write, pdu_json, put_predecessor_data, readable,
+		save_room_state, set_membership, store_cell, successor, with_state_key, write_holding,
 	},
 };
 
@@ -240,12 +240,13 @@ async fn a_forced_state_without_members_rebuilds_the_aggregate() -> Result {
 	Ok(())
 }
 
-/// The replay's first count stays unretired until its write is visible.
+/// The count of a forced state stays unretired until its write commits.
 ///
-/// Later members take later counts, dropped as taken. Readers that follow the
-/// retired frontier cannot pass the replay's rows while the first is held.
+/// It is the first count the write takes. The members it replays take later ones,
+/// whose permits are released at once. The state's permit keeps the retired
+/// frontier behind their rows.
 #[tokio::test]
-async fn the_first_count_is_held_until_the_replay_commits() -> Result {
+async fn a_forced_states_count_is_held_until_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -261,17 +262,16 @@ async fn the_first_count_is_held_until_the_replay_commits() -> Result {
 		.end
 		.saturating_add(1);
 
-	let rows = [("roomuserid_joined", serialize_key((room(), alice()))?)];
-	let forced = force(services, room(), &state);
-	let seen = one_write(services, &rows, forced, move |services| {
-		let globals = &services.globals;
+	let moves = Moves {
+		room_id: room(),
+		oldest: Oldest::Pointer,
+		joined: Some(alice()),
+	};
 
-		globals.pending_count().end >= first && !globals.count_retired(first)
-	})
-	.await?;
+	let forced = force(services, room(), &state).boxed(); // size firewall
+	let position = held_through_write(services, moves, forced).await?;
 
-	assert_eq!(seen, [Some(true)], "the first count retired before the replay's write");
-	assert!(services.globals.count_retired(first), "the first count retires once it is done");
+	assert_eq!(position, first, "the state's count is not the first the write takes");
 
 	Ok(())
 }

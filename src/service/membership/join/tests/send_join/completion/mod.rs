@@ -22,10 +22,11 @@ use crate::{
 	Services,
 	rooms::timeline::RoomMutexGuard,
 	test_utils::{
-		StateEvent, aggregate_count, alice_join, bob, creator_join, direct, fixture, full_state,
-		joined_position, member_event, one_write, public_room, public_room_created,
-		put_disabled_room_rules, put_power_rule, put_predecessor_data, remote_key, remote_signed,
-		signed, state_event, timeline_room, with_field,
+		Moves, Oldest, StateEvent, aggregate_count, alice_join, bob, creator_join, direct,
+		fixture, full_state, held_through_write, joined_position, member_event, one_write,
+		public_room, public_room_created, put_disabled_room_rules, put_power_rule,
+		put_predecessor_data, remote_key, remote_signed, signed, state_event, state_pointer,
+		timeline_room, with_field,
 	},
 };
 
@@ -444,14 +445,14 @@ where
 	Ok((state, alice_join_id, taken))
 }
 
-/// The retired frontier stays behind a remote join's replayed members until the
-/// join's write is visible.
+/// The count of the response's state stays unretired until a remote join's write
+/// commits.
 ///
-/// The room's new state takes the join's oldest count, held through the write,
-/// and a replayed member a later one, dropped as taken. A reader following the
-/// frontier then cannot pass the creator's replayed row before it is there.
+/// It is the oldest the join takes: the room's state with the join and the
+/// response's replayed members take later ones. Readers following the retired
+/// frontier then cannot reach any of these rows before the write commits.
 #[tokio::test]
-async fn a_remote_joins_replay_stays_past_the_frontier_until_its_write() -> Result {
+async fn a_remote_joins_oldest_count_is_held_until_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -462,25 +463,26 @@ async fn a_remote_joins_replay_stays_past_the_frontier_until_its_write() -> Resu
 
 	assert_eq!(joined_position(services, room_id, bob()), None, "joined before the write");
 
-	let rows = [("roomuserid_joined", serialize_key((room_id, bob()))?)];
-	let join = complete_join(services, room_id, &state, alice_join).boxed(); // size firewall
-	let seen = one_write(services, &rows, join, move |services| {
-		let globals = &services.globals;
-
-		joined_position(services, room_id, bob()).is_some_and(|count| {
-			count <= globals.pending_count().end && globals.current_count() < count
-		})
-	})
-	.await?;
-
-	assert_eq!(seen, [Some(true)], "the frontier passed a replayed member before its write");
-
-	let position = services
-		.state_cache
-		.get_joined_count(room_id, bob())
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(&alice_join.0)
 		.await?;
 
-	assert!(services.globals.current_count() >= position, "it passes once the write is done");
+	let moves = Moves {
+		room_id,
+		oldest: Oldest::Before(shorteventid),
+		joined: Some(bob()),
+	};
+
+	let join = complete_join(services, room_id, &state, alice_join).boxed(); // size firewall
+	let position = held_through_write(services, moves, join).await?;
+	let pointer = state_pointer(services, room_id);
+
+	assert!(pointer > Some(position), "the state with the join is older than the response's");
+	assert!(
+		joined_position(services, room_id, bob()) > pointer,
+		"the replay is older than both"
+	);
 
 	Ok(())
 }

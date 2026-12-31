@@ -5,6 +5,7 @@ mod crash;
 mod exchange;
 mod faults;
 mod federation;
+mod held;
 mod mixed_route;
 mod pusher;
 mod reopen;
@@ -93,6 +94,7 @@ pub(crate) use self::{
 		Followed, alice_join, asked, followed_room, loopback, member_event, public_room,
 		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
 	},
+	held::{Moves, Oldest, held_through_write},
 	mixed_route::{mixed_fixture, mixed_route},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},

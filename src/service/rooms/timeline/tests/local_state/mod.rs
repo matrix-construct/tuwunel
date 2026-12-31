@@ -432,6 +432,12 @@ async fn changed_in_one_write(
 	assert_eq!(pointer_probe.readable.get(), Some(&true), "its mapping with the pointer");
 	assert_eq!(delta_probe.readable.get(), Some(&true), "its mapping with its delta");
 
+	let retired = seen
+		.pointer
+		.is_some_and(|pointer| services.globals.count_retired(pointer));
+
+	assert!(retired, "the snapshot's count retired once the write is done");
+
 	Ok((before, seen))
 }
 
@@ -493,7 +499,11 @@ async fn in_one_write(
 				.is_ok()
 		});
 
-		let unretired = pointer.is_some_and(|pointer| services.globals.current_count() < pointer);
+		let unretired = pointer.is_some_and(|pointer| {
+			let globals = &services.globals;
+
+			globals.current_count() < pointer && !globals.count_retired(pointer)
+		});
 
 		Seen { pointer, row, delta, unretired }
 	};
