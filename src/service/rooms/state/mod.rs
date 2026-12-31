@@ -6,6 +6,7 @@
 
 pub mod event_row;
 mod fetch_state;
+mod joined;
 mod prune;
 mod replay;
 #[cfg(test)]
@@ -19,6 +20,10 @@ use async_trait::async_trait;
 /// Sibling services use it to tell absent state from missing storage.
 pub(crate) use fetch_state::HeldState;
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::join_all};
+/// A remote join's own state, prepared and staged by this service.
+///
+/// The join's append carries it to the join's write.
+pub(crate) use joined::JoinedState;
 /// Re-exports the receive-path pruning goal calculation within the crate.
 ///
 /// Sibling room services use it to pace extremity reduction.

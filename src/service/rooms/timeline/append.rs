@@ -47,7 +47,7 @@ use crate::{
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::{ShortEventId, ShortStateHash},
-		state::{HeldState, Joins, LocalState, Replay},
+		state::{HeldState, JoinedState, Joins, LocalState, Replay},
 	},
 	transaction_ids::ClientTxn,
 };
@@ -113,25 +113,18 @@ pub(crate) struct IncomingState<'a> {
 /// and staged in the join's write.
 ///
 /// The response's state replaces the room's committed state, then the join
-/// applies on it. The pre-join snapshot is written ahead, being addressed by
-/// its digest; its membership replay, the join's association and snapshot, and
-/// the room's state pointer commit with the join.
+/// applies on it. The membership replay of the response's state, the join's own
+/// state and the room's state pointer commit with the join.
 pub(crate) struct JoinState<'a> {
-	/// The room's snapshot under the lock, the first transition's parent; none
-	/// for a first join.
-	pub(crate) committed: Option<ShortStateHash>,
+	/// The join's own state, applied on the response's state.
+	pub(crate) joined: JoinedState,
 
-	/// The pre-join snapshot, the response's state: the join's state before it.
-	pub(crate) before: ShortStateHash,
-
-	/// The room state the join's response names: the content of the state before
-	/// the join, which the join's readers see.
+	/// The room state the response names, the join's state before it, which the
+	/// join's readers see.
 	pub(crate) state: &'a StateMap<OwnedEventId>,
 
-	/// The join's own state, laid out on `before`.
-	pub(crate) local: LocalState,
-
-	/// The membership transitions `before` adds, the joiner left out.
+	/// The membership transitions the response's state adds, the joiner left
+	/// out.
 	pub(crate) replay: Replay<'a>,
 
 	/// The joined-member changes push evaluates the join against.

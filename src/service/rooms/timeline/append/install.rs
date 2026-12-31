@@ -14,7 +14,7 @@ use crate::{
 	globals::Permit,
 	rooms::{
 		short::{ShortRoomId, ShortStateHash},
-		state::{Joins, LocalState, Replay, StagedReplay, StagedState},
+		state::{JoinedState, Joins, Replay, StagedReplay, StagedState},
 	},
 };
 
@@ -67,8 +67,7 @@ pub(super) async fn replaces_room_state(&self, room_id: &RoomId, install: &Insta
 	let next = match install {
 		| Install::Bare => return false,
 		| Install::Local(state) => return state.changes_state(),
-		| Install::Join(join) =>
-			return join.local.changes_state() || join.committed != Some(join.before),
+		| Install::Join(join) => return join.joined.replaces(),
 		| Install::Incoming(state) => state.after,
 	};
 
@@ -196,7 +195,7 @@ pub(super) async fn stage_install<'a>(
 		},
 		| Install::Join(join) => {
 			// Push's view is spent; the staging's await carries only its inputs.
-			let JoinState { local, replay, joins, .. } = *join;
+			let JoinState { joined, replay, joins, .. } = *join;
 
 			drop(joins);
 
@@ -205,7 +204,7 @@ pub(super) async fn stage_install<'a>(
 				.state
 				.stage_version_removal(txn, pdu.room_id());
 
-			self.stage_join(txn, local, replay, member_recounts, state_lock)
+			self.stage_join(txn, joined, replay, member_recounts, state_lock)
 				.await
 		},
 		| Install::Local(state) => {
@@ -273,7 +272,7 @@ async fn stage_incoming<'a>(
 async fn stage_join<'a>(
 	&'a self,
 	txn: Txn,
-	local: LocalState,
+	joined: JoinedState,
 	replay: Replay<'a>,
 	member_recounts: bool,
 	state_lock: &RoomMutexGuard,
@@ -286,7 +285,7 @@ async fn stage_join<'a>(
 		.await;
 
 	let (txn, StagedState { shortstatehash, count }) =
-		state.stage_local_state(txn, local, state_lock)?;
+		state.stage_joined_state(txn, joined, state_lock)?;
 
 	let installed = Installed {
 		shortstatehash: Some(shortstatehash),
