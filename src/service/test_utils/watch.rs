@@ -18,7 +18,13 @@ use tuwunel_core::{Error, Result, utils::u64_from_bytes};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 
 use super::poll_once;
-use crate::{Services, rooms::short::ShortStateHash};
+use crate::{
+	Services,
+	rooms::{
+		short::{ShortEventId, ShortStateHash},
+		state::event_row::State as EventState,
+	},
+};
 
 /// A row a probe watches: its map's name and its key.
 ///
@@ -216,6 +222,17 @@ pub(crate) fn joined_position(
 /// `None`.
 pub(crate) fn state_pointer(services: &Services, room_id: &RoomId) -> Option<ShortStateHash> {
 	number(services, "roomid_shortstatehash", room_id.as_bytes())
+}
+
+/// Reads an event's row, which names the state before it and, once recorded, the
+/// one after it, without awaiting.
+///
+/// An event without a row and a row that does not decode both read as `None`.
+pub(crate) fn event_state(services: &Services, shorteventid: ShortEventId) -> Option<EventState> {
+	services.db["shorteventid_shortstatehash"]
+		.get_blocking(&shorteventid.to_be_bytes())
+		.and_then(|row| EventState::decode(&row))
+		.ok()
 }
 
 #[cfg(test)]

@@ -7,15 +7,11 @@
 
 mod crash;
 
-use std::{
-	iter::once,
-	pin::pin,
-	sync::{Arc, OnceLock},
-	task::Wake,
-};
+use std::{iter::once, sync::Arc};
 
+use futures::{FutureExt, TryFutureExt};
 use ruma::{
-	CanonicalJsonObject, OwnedRoomId, RoomId, RoomVersionId, UserId, event_id,
+	CanonicalJsonObject, RoomId, RoomVersionId, UserId, event_id,
 	events::{
 		StateEventType,
 		room::{
@@ -28,12 +24,8 @@ use ruma::{
 	room_id, user_id,
 };
 use serde_json::{from_value, to_value};
-use tuwunel_core::{
-	Result,
-	config::Figment,
-	itertools::Itertools,
-	utils::{result::NotFound, u64_from_bytes},
-};
+use tuwunel_core::{Result, config::Figment, itertools::Itertools, utils::result::NotFound};
+use tuwunel_database::keyval::KeyBuf;
 use tuwunel_matrix::{
 	EventTypeExt,
 	pdu::{PduBuilder, PduEvent},
@@ -41,39 +33,34 @@ use tuwunel_matrix::{
 
 use super::{
 	RoomMutexGuard,
-	at_write::{Mapped, Probe, arm_watcher, assert_mapped, mapping_probes},
+	at_write::{Mapped, Probe, assert_mapped, mapping_probes},
 };
 use crate::{
 	Services,
-	rooms::{
-		short::{ShortEventId, ShortStateHash},
-		state::event_row::State as EventState,
-	},
+	rooms::{short::ShortStateHash, state::event_row::State as EventState},
 	test_utils::{
-		fixture, handle_map, invite_only, leaves, pdu_json, state_row_counts, with_state_key,
+		event_state, fixture, handle_map, invite_only, leaves, one_write, pdu_json,
+		state_pointer, state_row_counts, with_state_key,
 	},
 };
 
-#[derive(Clone, Debug, Default)]
+/// An event's state rows as its mapping first notified.
+///
+/// They are read inside the event's write, so a row a later write adds is not
+/// among them.
+#[derive(Clone, Copy, Debug)]
 struct Seen {
 	/// The room's state pointer.
 	pointer: Option<ShortStateHash>,
 
-	/// The event's association with the state before it.
-	association: Option<ShortStateHash>,
+	/// The event's row: the state before it and, once recorded, the one after.
+	row: Option<EventState>,
 
 	/// Whether a delta is stored under the pointer's snapshot.
 	delta: bool,
 
 	/// Whether the pointer's snapshot's count is still unretired.
 	unretired: bool,
-}
-
-struct AtMapping {
-	services: Arc<Services>,
-	room: OwnedRoomId,
-	shorteventid: ShortEventId,
-	seen: OnceLock<Seen>,
 }
 
 /// What the probes observed before and during an event's write.
@@ -89,8 +76,9 @@ struct Written {
 
 /// A state event that changes the room's state commits its state in its write.
 ///
-/// Its association, its snapshot's delta and the room's pointer land with the
-/// event, the new snapshot's count still unretired there.
+/// Its row, its snapshot's delta and the room's pointer land with the event, the
+/// new snapshot's count still unretired there. The row names the states before
+/// and after the event.
 #[tokio::test]
 async fn a_changed_state_event_commits_its_state_in_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -107,9 +95,11 @@ async fn a_changed_state_event_commits_its_state_in_its_write() -> Result {
 	let (before, seen) =
 		changed_in_one_write(services, room, topic, creator, &state_lock).await?;
 
+	let row = before.map(|before| EventState { before, after: seen.pointer });
+
 	assert!(before.is_some(), "the room held a snapshot");
-	assert_eq!(seen.association, before, "the event with the state before it");
 	assert_ne!(seen.pointer, before, "the room's new snapshot installed");
+	assert_eq!(seen.row, row, "the event with the states before and after it");
 	assert!(seen.delta, "with its delta");
 	assert!(seen.unretired, "its count unretired through the write");
 
@@ -119,8 +109,8 @@ async fn a_changed_state_event_commits_its_state_in_its_write() -> Result {
 /// A room's create event commits its snapshot and the room's pointer in its
 /// write.
 ///
-/// The snapshot is a whole state with no parent, and there is no association,
-/// there being no state before the create.
+/// The snapshot is a whole state with no parent, and the create has no row,
+/// there being no state before it.
 #[tokio::test]
 async fn a_create_commits_its_state_in_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -154,10 +144,15 @@ async fn a_create_commits_its_state_in_its_write() -> Result {
 		.await?;
 
 	let create_id = leaves(services, room).await.remove(0);
+	let row = services
+		.state
+		.pdu_shortstatehash(&create_id)
+		.await;
 	let created = (StateEventType::RoomCreate.with_state_key(""), create_id);
 
 	assert_eq!(before, None, "the room held no snapshot");
-	assert_eq!(seen.association, None, "no state before the create");
+	assert_eq!(seen.row, None, "no state before the create");
+	assert!(row.is_missing(), "and no row, rather than one that does not decode");
 	assert!(seen.delta && seen.unretired, "its delta with its count unretired");
 	assert_eq!(state, [created], "a whole state, of the create alone");
 
@@ -166,8 +161,8 @@ async fn a_create_commits_its_state_in_its_write() -> Result {
 
 /// A message keeps the room's snapshot.
 ///
-/// Its write commits its association with that snapshot, and neither a delta nor
-/// the room's pointer.
+/// Its write commits its row, naming that snapshot as the state before it and no
+/// state after it, and neither a delta nor the room's pointer.
 #[tokio::test]
 async fn a_message_keeps_the_rooms_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -184,10 +179,12 @@ async fn a_message_keeps_the_rooms_state() -> Result {
 	let Written { before, seen, pointer_probe, delta_probe } =
 		in_one_write(services, room, message, creator, &state_lock).await?;
 
+	let row = before.map(|before| EventState { before, after: None });
+
 	assert!(before.is_some(), "the room held a snapshot");
 	assert_eq!(pointer_probe.readable.get(), None, "the pointer not written");
 	assert_eq!(delta_probe.readable.get(), None, "no delta written");
-	assert_eq!(seen.association, before, "the event with the room's snapshot");
+	assert_eq!(seen.row, row, "the event with the room's snapshot before it alone");
 	assert_eq!(seen.pointer, before, "which stays the room's");
 	assert!(!seen.unretired, "a snapshot whose count retired long before");
 
@@ -196,7 +193,8 @@ async fn a_message_keeps_the_rooms_state() -> Result {
 
 /// A state event already its key's entry keeps the room's snapshot.
 ///
-/// It stages its association alone and takes no count.
+/// It stages its row alone, naming that snapshot both before and after it, and
+/// takes no count.
 #[tokio::test]
 async fn an_unchanged_state_event_keeps_the_rooms_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -231,9 +229,14 @@ async fn an_unchanged_state_event_keeps_the_rooms_state() -> Result {
 		.stage_local_state(services.db.txn(), room, state, &state_lock)
 		.await?;
 
-	drop(txn);
+	txn.execute();
+
+	let shorteventid = services.short.get_shorteventid(&event_id).await?;
+	let row = EventState { before: pointer, after: Some(pointer) };
+
 	assert_eq!(staged.shortstatehash, pointer, "installing the room's snapshot");
 	assert!(staged.count.is_none(), "with no count taken");
+	assert_eq!(event_state(services, shorteventid), Some(row), "both its states the snapshot");
 
 	Ok(())
 }
@@ -462,7 +465,7 @@ async fn in_one_write(
 		.get_shorteventid(&pdu.event_id)
 		.await?;
 
-	let association =
+	let row =
 		before.map(|_| ("shorteventid_shortstatehash", shorteventid.to_be_bytes().to_vec()));
 
 	// The delta's key is the hash its write takes, so the whole map is watched;
@@ -470,53 +473,20 @@ async fn in_one_write(
 	let changed =
 		[("roomid_shortstatehash", room.as_bytes().to_vec()), (handle_map(), Vec::new())];
 
-	let rows = association.as_slice();
+	let rows = row.as_slice();
 	let (probes, armed) = mapping_probes(services, &pdu.event_id, rows);
 	let (changed_probes, changed_armed) = mapping_probes(services, &pdu.event_id, &changed);
-	let probe = Arc::new(AtMapping {
-		services: services.clone(),
-		room: room.to_owned(),
-		shorteventid,
-		seen: OnceLock::new(),
-	});
-
-	let mapped = pin!(services.db["eventid_pduid"].watch_raw_prefix_once(&pdu.event_id));
-
-	arm_watcher(mapped, &probe);
-
-	services
+	let mapping = [("eventid_pduid", KeyBuf::from_slice(pdu.event_id.as_bytes()))];
+	let room = room.to_owned();
+	let append = services
 		.timeline
 		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, state_lock)
-		.await?;
+		.map_ok(drop)
+		.boxed(); // size firewall
 
-	drop((armed, changed_armed));
-	assert_mapped(rows, &probes);
-
-	let seen = probe.seen.get().cloned().unwrap_or_default();
-	let (pointer_probe, delta_probe) = changed_probes
-		.into_iter()
-		.collect_tuple()
-		.expect("a probe for each row");
-
-	Ok(Written { before, seen, pointer_probe, delta_probe })
-}
-
-impl Wake for AtMapping {
-	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-
-	fn wake_by_ref(self: &Arc<Self>) {
-		let Self { services, room, shorteventid, .. } = &**self;
-		let pointer = services.db["roomid_shortstatehash"]
-			.get_blocking(room.as_bytes())
-			.and_then(|value| u64_from_bytes(&value))
-			.ok();
-
-		let association = services.db["shorteventid_shortstatehash"]
-			.get_blocking(&shorteventid.to_be_bytes())
-			.and_then(|value| EventState::decode(&value))
-			.map(|state| state.before)
-			.ok();
-
+	let read = move |services: &Services| {
+		let pointer = state_pointer(services, &room);
+		let row = event_state(services, shorteventid);
 		let delta = pointer.is_some_and(|pointer| {
 			services.db[handle_map()]
 				.get_blocking(&pointer.to_be_bytes())
@@ -524,8 +494,20 @@ impl Wake for AtMapping {
 		});
 
 		let unretired = pointer.is_some_and(|pointer| services.globals.current_count() < pointer);
-		let seen = Seen { pointer, association, delta, unretired };
 
-		self.seen.set(seen).ok();
-	}
+		Seen { pointer, row, delta, unretired }
+	};
+
+	let seen = one_write(services, &mapping, append, read).await?;
+
+	drop((armed, changed_armed));
+	assert_mapped(rows, &probes);
+
+	let seen = seen[0].expect("the event's mapping never notified");
+	let (pointer_probe, delta_probe) = changed_probes
+		.into_iter()
+		.collect_tuple()
+		.expect("a probe for each row");
+
+	Ok(Written { before, seen, pointer_probe, delta_probe })
 }
