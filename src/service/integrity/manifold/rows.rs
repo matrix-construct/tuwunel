@@ -3,8 +3,8 @@
 //! group and room.
 //!
 //! What the scans tally is reconciled after the last of them: each position's
-//! rows against its index row, each group's newest row against its tail, and
-//! each pointer against its room's newest index row.
+//! rows against its index row, each group's newest row and highest version
+//! against its tail, and each pointer against its room's newest index row.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -17,9 +17,14 @@ use ruma::{OwnedRoomId, RoomId};
 use serde::Serialize;
 use tuwunel_core::{
 	Result, implement,
-	itertools::Itertools,
+	itertools::{EitherOrBoth, Itertools},
 	result::NotFound,
-	utils::{IterStream, TryReadyExt, stream::TryWidebandExt, u64_from_bytes},
+	utils::{
+		IterStream, TryReadyExt,
+		map::{copied, raise},
+		stream::TryWidebandExt,
+		u64_from_bytes,
+	},
 };
 use tuwunel_database::{KeyBuf, Map, SEP, deserialize_key, serialize_key};
 use tuwunel_matrix::ShortEventId;
@@ -289,13 +294,9 @@ pub(super) fn reconcile<'a>(
 		})
 		.map(|position| Finding::Index { position, fault: IndexFault::Missing });
 
-	let tails = self
-		.groups
-		.keys()
-		.copied()
-		.merge(versions.groups())
-		.dedup()
-		.filter_map(|group| self.mistailed(versions, group));
+	let tails = copied(&self.groups)
+		.merge_join_by(versions.groups(), |(group, _), (other, _)| group.cmp(other))
+		.filter_map(|newest| mistailed(versions, newest));
 
 	let pointers = pointers
 		.iter()
@@ -685,23 +686,25 @@ fn grouped(mut self, group: u64, position: u64) -> Self {
 	self
 }
 
-/// Reports a group whose tail is not its newest version by its rows.
+/// Reports a group whose tail lies below its highest version, or is not its
+/// newest version by its rows.
 ///
+/// It takes the group with its highest side row, its highest version, or both.
 /// The tail is the group's tail row, or its own id without one; a tail row that
-/// does not decode was reported already, and skips the group.
-#[implement(Rows)]
-fn mistailed(&self, versions: &Versions, group: u64) -> Option<Finding> {
-	let newest = self
-		.groups
-		.get(&group)
-		.copied()
-		.unwrap_or(group)
-		.max(group);
-
+/// does not decode was reported already, and skips the group. The two tests
+/// stay apart: a version above the tail may have no rows, and a tail whose rows
+/// are gone is still the highest version.
+fn mistailed(versions: &Versions, newest: EitherOrBoth<(u64, u64)>) -> Option<Finding> {
+	let (row, version) = newest.left_and_right();
+	let (group, _) = row.or(version)?;
 	let tail = versions.tail(group)?;
+	let newest_row = row.map_or(group, |(_, row)| row.max(group));
 
-	tail.ne(&newest)
-		.then_some(Finding::Tail { group, tail, newest: Some(newest) })
+	version
+		.map(|(_, highest)| highest)
+		.filter(|highest| highest.gt(&tail))
+		.or_else(|| tail.ne(&newest_row).then_some(newest_row))
+		.map(|newest| Finding::Tail { group, tail, newest: Some(newest) })
 }
 
 #[implement(Rows)]
@@ -735,12 +738,6 @@ fn beyond(&self, position: u64) -> Option<Finding> {
 			position,
 			fault: IndexFault::RowsBeyond { rows: self.rows, entries },
 		})
-}
-
-fn raise<K: Ord>(newest: &mut BTreeMap<K, u64>, key: K, position: u64) {
-	let newest = newest.entry(key).or_insert(position);
-
-	*newest = position.max(*newest);
 }
 
 fn count(cells: usize) -> u32 { u32::try_from(cells).unwrap_or(u32::MAX) }

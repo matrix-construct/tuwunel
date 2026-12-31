@@ -124,6 +124,13 @@ fn store_event(
 
 fn event_id(shorteventid: u64) -> String { format!("$m{shorteventid}:x") }
 
+fn continued_group(oracle: &Oracle) -> (u64, u64) {
+	oracle
+		.tails()
+		.next()
+		.expect("the history continues a group")
+}
+
 fn restore_meta(services: &Services, oracle: &Oracle, handle: u64) {
 	put_meta(services, handle, oracle.room_id(), oracle.kind(handle));
 }

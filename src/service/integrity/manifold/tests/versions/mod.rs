@@ -4,9 +4,15 @@ use ruma::room_id;
 use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_database::{Interfix, serialize_key};
 
-use super::{config, counts, found, put_meta, restore_meta, stored};
+use super::{
+	Oracle, config, continued_group, counts, found, put_meta, restore_meta, side_key, stored,
+	walk,
+};
 use crate::{
-	integrity::manifold::versions::META,
+	integrity::{
+		Summary,
+		manifold::{rows::SIDE, versions::META},
+	},
 	rooms::manifold::meta::{Kind, encode_tail},
 	test_utils::fixture,
 };
@@ -33,10 +39,7 @@ async fn a_member_disagreeing_with_its_group_is_reported() -> Result {
 
 	let services = &fixture.services;
 	let oracle = stored(services, room_id!("!v:x"))?;
-	let (group, member) = oracle
-		.tails()
-		.next()
-		.expect("the history continues a group");
+	let (group, member) = continued_group(&oracle);
 
 	let Kind::Side { anchor, .. } = oracle.kind(member) else {
 		panic!("a group's tail is a side version");
@@ -77,22 +80,7 @@ async fn a_group_over_no_chain_version_is_reported() -> Result {
 	let services = &fixture.services;
 	let oracle = stored(services, room_id!("!v:x"))?;
 	let room_id = oracle.room_id();
-	let is_uncontinued = |handle: u64| {
-		oracle
-			.tails()
-			.all(|(continued, _)| continued != handle)
-	};
-
-	let is_single_version_group = |&handle: &u64| {
-		matches!(oracle.kind(handle), Kind::Side { group, .. } if group == handle)
-			&& is_uncontinued(handle)
-	};
-
-	let group = oracle
-		.handles()
-		.find(is_single_version_group)
-		.expect("the history holds a one-version group");
-
+	let group = one_version_group(&oracle);
 	let side = oracle
 		.handles()
 		.find(|&handle| handle < group && oracle.kind(handle) != Kind::Chain)
@@ -122,6 +110,22 @@ async fn a_group_over_no_chain_version_is_reported() -> Result {
 	Ok(())
 }
 
+fn one_version_group(oracle: &Oracle) -> u64 {
+	let continued = |handle: u64| {
+		oracle
+			.tails()
+			.any(|(continued, _)| continued == handle)
+	};
+
+	let starts =
+		|handle: u64| matches!(oracle.kind(handle), Kind::Side { group, .. } if group == handle);
+
+	oracle
+		.handles()
+		.find(|&handle| starts(handle) && !continued(handle))
+		.expect("the history holds a one-version group")
+}
+
 #[tokio::test]
 async fn a_tail_row_of_no_group_is_reported() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
@@ -136,6 +140,47 @@ async fn a_tail_row_of_no_group_is_reported() -> Result {
 		counts(services).await,
 		found([("tail-without-group", 1)]),
 		"a tail row for an id no side version starts is reported",
+	);
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_version_above_its_groups_tail_is_reported() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = stored(services, room_id!("!v:x"))?;
+	let room_id = oracle.room_id();
+	let above = oracle
+		.handles()
+		.last()
+		.expect("the history holds a version")
+		.saturating_add(2);
+
+	let (continued, tail) = continued_group(&oracle);
+
+	for (group, row) in [(one_version_group(&oracle), "no tail row"), (continued, "a tail row")] {
+		put_meta(services, above, room_id, oracle.kind(group));
+		assert_eq!(
+			counts(services).await,
+			found([("tail-mismatch", 1)]),
+			"a version without rows above the tail of a group with {row} is reported once",
+		);
+	}
+
+	for (cell, _) in oracle.rows(tail) {
+		services.db[SIDE].remove(&side_key(room_id, continued, cell, tail)?);
+	}
+
+	let Summary { counts, samples } = walk(services, 8).await?;
+
+	assert_eq!(counts, [("tail-mismatch", 1)].into(), "the lost rows add no second finding");
+	assert!(
+		samples[0].ends_with(&format!("not its newest version {above}")),
+		"the finding names the version above the tail: {samples:?}",
 	);
 
 	Ok(())

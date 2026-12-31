@@ -80,8 +80,12 @@ pub enum Finding {
 		/// The tail the group reads as: its tail row's, or its own id without one.
 		tail: u64,
 
-		/// The group's newest version by its rows; none when no side version
-		/// starts the group.
+		/// The group's newest version; none when no side version starts the
+		/// group.
+		///
+		/// It is the highest by the meta rows when that lies above the tail,
+		/// else the highest by the side rows, or the group's own id when it has
+		/// no side row.
 		newest: Option<u64>,
 	},
 

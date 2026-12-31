@@ -16,6 +16,7 @@ pub mod future;
 pub mod hash;
 pub mod html;
 pub mod json;
+pub mod map;
 pub mod math;
 pub mod mutex;
 pub mod mutex_map;

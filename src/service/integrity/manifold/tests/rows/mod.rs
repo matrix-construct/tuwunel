@@ -6,8 +6,8 @@ use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	config, counts, found, history, index_key, index_value, main_key, point, put_meta,
-	restore_meta, side_key, store_event,
+	config, continued_group, counts, found, history, index_key, index_value, main_key, point,
+	put_meta, restore_meta, side_key, store_event,
 };
 use crate::{
 	Services,
@@ -282,10 +282,7 @@ async fn a_group_named_only_by_its_later_versions_is_tailed() -> Result {
 	let services = &fixture.services;
 	let oracle = pointed(services)?;
 	let room_id = oracle.room_id();
-	let (group, _) = oracle
-		.tails()
-		.next()
-		.expect("the history continues a group");
+	let (group, _) = continued_group(&oracle);
 
 	let in_group = |&handle: &u64| matches!(oracle.kind(handle), Kind::Side { group: of, .. } if of == group);
 
@@ -333,10 +330,7 @@ async fn a_lost_tail_row_is_reported_past_a_malformed_tail_key() -> Result {
 
 	let services = &fixture.services;
 	let oracle = pointed(services)?;
-	let (group, tail) = oracle
-		.tails()
-		.next()
-		.expect("the history continues a group");
+	let (group, tail) = continued_group(&oracle);
 
 	services.db[META].remove(&serialize_key((group, Interfix))?);
 	assert_eq!(
@@ -412,10 +406,7 @@ async fn undecodable_keys_are_reported() -> Result {
 		"a main key a byte too long does not decode",
 	);
 
-	let (group, _) = oracle
-		.tails()
-		.next()
-		.expect("the history continues a group");
+	let (group, _) = continued_group(&oracle);
 
 	let (named, event) = &oracle.rows(group)[0];
 	let row = encode_cell(*event);

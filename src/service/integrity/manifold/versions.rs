@@ -9,8 +9,10 @@ use std::collections::BTreeMap;
 use ruma::{OwnedRoomId, RoomId};
 use tuwunel_core::{
 	Result, implement,
-	itertools::Itertools,
-	utils::{BoolExt, TryReadyExt},
+	utils::{
+		BoolExt, TryReadyExt,
+		map::{copied, raise},
+	},
 };
 
 use super::{Finding, GroupFault, Misplacement, checked, undecodable};
@@ -22,14 +24,17 @@ use crate::{
 
 pub(super) const META: &str = "shortstatehash_statemeta";
 
-/// Holds every version's room and kind, and each continued group's tail, from
-/// one walk of the meta map.
+/// Holds every version's room and kind, each group's highest version, and each
+/// continued group's tail, from one walk of the meta map.
 ///
 /// All versions of a room share one room index.
 #[derive(Default)]
 pub(super) struct Versions {
 	/// Maps each position to its version, `None` when its row does not decode.
 	entries: BTreeMap<u64, Option<Version>>,
+
+	/// Maps each group to the highest side version naming it.
+	highest: BTreeMap<u64, u64>,
 
 	/// Maps each continued group to its tail, `None` when its row does not
 	/// decode.
@@ -159,22 +164,14 @@ pub(super) fn chains(&self) -> impl Iterator<Item = u64> + '_ {
 		.map(|(&position, _)| position)
 }
 
-/// Lists the ids of the groups any stored side version names, in order, each
-/// once.
+/// Lists the groups any stored side version names, in order, each with its
+/// highest version.
 ///
 /// A later version keeps its group in the reconciliation even when the group's
 /// first version is missing.
 #[implement(Versions)]
-pub(super) fn groups(&self) -> impl Iterator<Item = u64> + '_ {
-	self.entries
-		.values()
-		.filter_map(|version| match (*version)?.kind {
-			| Kind::Side { group, .. } => Some(group),
-			| Kind::Chain => None,
-		})
-		.sorted_unstable()
-		.dedup()
-}
+#[inline]
+pub(super) fn groups(&self) -> impl Iterator<Item = (u64, u64)> + '_ { copied(&self.highest) }
 
 /// Says what the meta map holds at a position: no row, one that does not
 /// decode, or a version of a room.
@@ -212,6 +209,10 @@ fn meta_row((summary, versions): State, key: &[u8], value: &[u8], limit: usize) 
 fn entered(mut self, position: u64, meta: Option<Meta<'_>>) -> Self {
 	let version =
 		meta.map(|Meta { room_id, kind }| Version { room: self.rooms.interned(room_id), kind });
+
+	if let Some(Version { kind: Kind::Side { group, .. }, .. }) = version {
+		raise(&mut self.highest, group, position);
+	}
 
 	self.entries.insert(position, version);
 	self

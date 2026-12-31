@@ -23,7 +23,9 @@ use tuwunel_core::{
 use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
-use super::{Walked, config, counts, found, index_key, main_key, side_key, store_events};
+use super::{
+	Walked, config, continued_group, counts, found, index_key, main_key, side_key, store_events,
+};
 use crate::{
 	Services,
 	integrity::manifold::{
@@ -173,10 +175,7 @@ fn faults(services: &Services, oracle: &Oracle, records: &[Record]) -> Result<Ve
 		.expect("the history holds two chain versions");
 
 	let (recorded, before, lacking) = record_lacking(oracle, records);
-	let (tailed, tail) = oracle
-		.tails()
-		.next()
-		.expect("the history continues a group");
+	let (tailed, tail) = continued_group(oracle);
 
 	let skipped = services
 		.globals
@@ -203,6 +202,7 @@ fn faults(services: &Services, oracle: &Oracle, records: &[Record]) -> Result<Ve
 	let member_kind = Kind::Side { group: member_group, anchor: moved };
 	let lone_kind = Kind::Side { group: lone, anchor: lone_moved };
 	let first_kind = Kind::Side { group: group_first, anchor: group_side };
+	let above = meta(skipped, room_id, oracle.kind(lone));
 
 	let faults = [
 		("a lost main row", unset(MAIN, &main), Some("index-entry-without-row")),
@@ -250,6 +250,7 @@ fn faults(services: &Services, oracle: &Oracle, records: &[Record]) -> Result<Ve
 		),
 		("a lost index row", unset(INDEX, &index), Some("rows-without-index")),
 		("a lost tail row", unset(META, &tail_row), Some("tail-mismatch")),
+		("a version without rows above its group's tail", above, Some("tail-mismatch")),
 		("an after-state record cut to its before-state", record(None), None),
 		(
 			"a pointer past every drawn position",
