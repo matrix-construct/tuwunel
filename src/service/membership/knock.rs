@@ -31,7 +31,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	Event, PduCount,
 	event::gen_event_id,
-	pdu::{PduBuilder, PduEvent},
+	pdu::{PduBuilder, PduEvent, check_references},
 	room_version::rules as room_version_rules,
 };
 
@@ -334,6 +334,9 @@ async fn build_knock_event(
 
 	let content = to_canonical_value(content).expect("event is valid, we just created it");
 	let event = self.member_event(template, content, origin_server_ts, room_id, sender_user);
+	let rules = room_version_rules(room_version_id)?;
+
+	check_references(&event, &rules.event_format)?;
 
 	self.signed_knock(event, room_version_id)
 }

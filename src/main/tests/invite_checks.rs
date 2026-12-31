@@ -134,6 +134,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	let cited = &invite.1["prev_events"][0];
 	let misshapen = [
 		("depth", json!(-1), (400, "M_INVALID_PARAM")),
+		("prev_events", json!([[cited, { "sha256": "hash" }]]), (400, "M_INVALID_PARAM")),
 		("prev_events", json!(vec![cited; 21]), (413, "M_TOO_LARGE")),
 		("auth_events", json!(vec![cited; 11]), (413, "M_TOO_LARGE")),
 	];

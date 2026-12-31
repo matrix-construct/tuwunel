@@ -8,8 +8,8 @@ use std::{
 use axum::extract::State;
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::join};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedEventId,
-	OwnedRoomId, OwnedUserId, RoomId, ServerName, TransactionId, UserId,
+	CanonicalJsonObject, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
+	RoomId, ServerName, TransactionId, UserId,
 	api::{
 		error::ErrorKind,
 		federation::transactions::{
@@ -43,8 +43,9 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_matrix::room::state::resolution::{
-	is_topologically_sorted_in_place, topological_sort,
+use tuwunel_matrix::{
+	pdu::reference_ids,
+	room::state::resolution::{is_topologically_sorted_in_place, topological_sort},
 };
 use tuwunel_service::{
 	Services,
@@ -279,7 +280,7 @@ async fn sort_pdus(mut pdus: TxnPdus) -> TxnPdus {
 	let graph = pdus
 		.iter()
 		.map(|(_, (_, event_id, value))| {
-			let references = prev_event_ids(value)
+			let references = reference_ids(value.get("prev_events"))
 				.filter_map(|prev| event_ids.get(prev).copied())
 				.map(ToOwned::to_owned)
 				.collect();
@@ -313,18 +314,8 @@ fn already_sorted(pdus: &[(usize, Pdu)]) -> bool {
 	is_topologically_sorted_in_place(
 		pdus,
 		|(_, (_, id, _))| id.as_str(),
-		|(_, (_, _, value))| prev_event_ids(value),
+		|(_, (_, _, value))| reference_ids(value.get("prev_events")),
 	)
-}
-
-/// The `prev_events` of a PDU held as canonical JSON.
-fn prev_event_ids(value: &CanonicalJsonObject) -> impl Iterator<Item = &str> + '_ {
-	value
-		.get("prev_events")
-		.and_then(CanonicalJsonValue::as_array)
-		.into_iter()
-		.flatten()
-		.filter_map(CanonicalJsonValue::as_str)
 }
 
 #[tracing::instrument(
@@ -835,7 +826,7 @@ mod tests {
 	use ruma::{CanonicalJsonObject, OwnedEventId, event_id, room_id};
 	use serde_json::json;
 
-	use super::{Pdu, TxnPdus, already_sorted, prev_event_ids, sort_pdus};
+	use super::{Pdu, TxnPdus, already_sorted, sort_pdus};
 
 	fn pdu(index: usize, id: &OwnedEventId, prev: &[&OwnedEventId]) -> (usize, Pdu) {
 		let prev_events: Vec<&str> = prev.iter().map(|e| e.as_str()).collect();
@@ -874,6 +865,20 @@ mod tests {
 		let pdus = [pdu(0, &b, &[&a]), pdu(1, &a, &[])];
 
 		assert!(!already_sorted(&pdus));
+	}
+
+	#[test]
+	fn unsorted_when_child_with_hashes_leads() {
+		let (a, b, _c) = ids();
+		let mut child = pdu(0, &b, &[]);
+		let references = json!([[a, { "sha256": "hash" }]]);
+
+		child
+			.1
+			.2
+			.insert("prev_events".into(), references.try_into().expect("canonical json"));
+
+		assert!(!already_sorted(&[child, pdu(1, &a, &[])]));
 	}
 
 	#[test]
@@ -930,22 +935,5 @@ mod tests {
 		let sorted = sort_pdus(pdus).await;
 
 		assert_eq!(sorted.len(), 2);
-	}
-
-	#[test]
-	fn prev_event_ids_reads_the_array() {
-		let (a, b, _c) = ids();
-		let (_, (_, _, value)) = pdu(0, &a, &[&b]);
-
-		let prev: Vec<&str> = prev_event_ids(&value).collect();
-
-		assert_eq!(prev, ["$b:example.com"]);
-	}
-
-	#[test]
-	fn prev_event_ids_empty_when_absent() {
-		let value = CanonicalJsonObject::new();
-
-		assert_eq!(prev_event_ids(&value).count(), 0);
 	}
 }

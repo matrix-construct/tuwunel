@@ -24,7 +24,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, PduCount, PduEvent,
-	pdu::{MAX_PREV_EVENTS, Unsigned},
+	pdu::{MAX_PREV_EVENTS, Unsigned, reference_ids},
 	room_version::from_create_event,
 };
 
@@ -639,17 +639,7 @@ async fn handle_rescinded_invite<'a>(
 }
 
 fn authenticates_invite(pdu: &CanonicalJsonObject, invite_event: &EventId) -> bool {
-	pdu.get("auth_events")
-		.and_then(CanonicalJsonValue::as_array)
-		.into_iter()
-		.flatten()
-		.filter_map(|event| match event {
-			| CanonicalJsonValue::String(event_id) => Some(event_id.as_str()),
-			| CanonicalJsonValue::Array(pair) =>
-				pair.first().and_then(CanonicalJsonValue::as_str),
-			| _ => None,
-		})
-		.any(|event_id| event_id == invite_event.as_str())
+	reference_ids(pdu.get("auth_events")).any(|event_id| event_id == invite_event.as_str())
 }
 
 /// Upgrade an incoming PDU's previous events, walking interior events after

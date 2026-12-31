@@ -15,7 +15,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, RoomVersionRules,
-	pdu::{PduEvent, from_incoming_federation},
+	pdu::{PduEvent, check_references, from_incoming_federation},
 	room_version::rules as room_version_rules,
 };
 use tuwunel_service::Services;
@@ -103,6 +103,10 @@ pub(super) async fn force_set_room_state_from_server(
 			let Ok((event_id, value, _)) = validate(pdu).await else {
 				return;
 			};
+
+			if check_references(&value, &rules.event_format).is_err() {
+				return;
+			}
 
 			let value = from_incoming_federation(&room_id, &event_id, value, &rules);
 

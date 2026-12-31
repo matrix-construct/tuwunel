@@ -8,10 +8,10 @@ use std::cmp;
 
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
-	UserId,
+	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedEventId,
+	OwnedRoomId, RoomId, RoomVersionId, UserId,
 	events::TimelineEventType,
-	room_version_rules::{RoomIdFormatVersion, RoomVersionRules},
+	room_version_rules::{EventsReferenceFormatVersion, RoomIdFormatVersion, RoomVersionRules},
 	serde::Raw,
 	uint,
 };
@@ -27,7 +27,7 @@ use tuwunel_matrix::{
 	event::Event,
 	pdu::{
 		Content, EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_nesting,
-		check_local_size,
+		check_local_size, into_outgoing_federation, legacy_reference,
 	},
 	room::state::resolution::{auth_check, events::power_levels::integer_levels},
 	room_version::{self, CreateContent},
@@ -190,6 +190,19 @@ pub async fn create_hash_and_sign_event<'a>(
 		pdu_json.remove("room_id");
 	}
 
+	// Room v1 and v2 events are signed over the hashes in their references
+	if matches!(version_rules.events_reference_format, EventsReferenceFormatVersion::V1) {
+		for (field, event_ids) in
+			[("prev_events", &*pdu.prev_events), ("auth_events", &*pdu.auth_events)]
+		{
+			let references = self
+				.legacy_references(event_ids, &room_version, &version_rules)
+				.await?;
+
+			pdu_json.insert(field.into(), references);
+		}
+	}
+
 	pdu.event_id = self
 		.services
 		.server_keys
@@ -241,6 +254,31 @@ fn versioned(
 fn without_target(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 	content.remove("redacts");
 	content
+}
+
+/// Builds the room version 1 and 2 references to stored events.
+///
+/// Each event is hashed in the form it is sent in. One that cannot be read
+/// returns its error.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn legacy_references(
+	&self,
+	event_ids: &[OwnedEventId],
+	room_version: &RoomVersionId,
+	rules: &RoomVersionRules,
+) -> Result<CanonicalJsonValue> {
+	event_ids
+		.iter()
+		.stream()
+		.then(async |event_id| {
+			let event = self.get_pdu_json(event_id).await?;
+
+			legacy_reference(event_id, &into_outgoing_federation(event, room_version), rules)
+		})
+		.try_collect()
+		.await
+		.map(CanonicalJsonValue::Array)
 }
 
 #[implement(super::Service)]
