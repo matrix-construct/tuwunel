@@ -6,7 +6,7 @@
 //! builder supports GKE Workload Identity through the instance metadata server.
 //! URL signing can use the IAM `signBlob` API when no private key is available.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 /// Object-store transfer types used by the GCS provider boundary.
 ///
@@ -14,15 +14,14 @@ use std::{sync::Arc, time::Duration};
 /// avoid exposing backend-specific paths to callers.
 /// Their behavior remains defined by the object-store backend.
 pub use object_store::{GetResult, GetResultPayload, PutPayload, PutResult};
-use object_store::{client::ClientOptions, gcp::GoogleCloudStorageBuilder, signer::Signer};
+use object_store::{gcp::GoogleCloudStorageBuilder, signer::Signer};
 use tuwunel_core::{
 	Result,
 	config::{StorageProvider, StorageProviderGcs},
 	debug, debug_info, error, trace,
-	version::user_agent,
 };
 
-use super::Provider;
+use super::{Provider, client_options};
 
 type Registration = (String, Arc<Provider>);
 
@@ -47,23 +46,8 @@ pub(in super::super) fn new(
 
 	// Seed from the environment so GOOGLE_* variables and the instance metadata
 	// server remain available alongside configured file paths.
-	let idle_per_host = args
-		.server
-		.config
-		.network
-		.http
-		.idle_per_host
-		.into();
-
-	let idle_timeout = Duration::from_secs(args.server.config.network.http.idle_timeout);
-
-	let options = ClientOptions::new()
-		.with_user_agent(user_agent().try_into()?)
-		.with_pool_max_idle_per_host(idle_per_host)
-		.with_pool_idle_timeout(idle_timeout);
-
 	let builder = GoogleCloudStorageBuilder::from_env()
-		.with_client_options(options)
+		.with_client_options(client_options(args)?)
 		.with_bucket_name(bucket);
 
 	// `with_url` discards its object prefix; `base_path` owns prefixing.

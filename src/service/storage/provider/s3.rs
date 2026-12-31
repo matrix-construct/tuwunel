@@ -4,7 +4,7 @@
 //! Providers without a URL or bucket are treated as disabled, while enabled
 //! providers expose signing through the common interface.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 /// Object-store transfer types used by the S3 provider boundary.
 ///
@@ -12,15 +12,14 @@ use std::{sync::Arc, time::Duration};
 /// avoid exposing backend-specific paths to callers.
 /// Their behavior remains defined by the object-store backend.
 pub use object_store::{GetResult, GetResultPayload, PutPayload, PutResult};
-use object_store::{aws::AmazonS3Builder, client::ClientOptions, signer::Signer};
+use object_store::{aws::AmazonS3Builder, signer::Signer};
 use tuwunel_core::{
 	Result,
 	config::{StorageProvider, StorageProviderS3},
 	debug, debug_info, error, trace,
-	version::user_agent,
 };
 
-use super::Provider;
+use super::{Provider, client_options};
 
 /// Builds an enabled S3-compatible provider.
 ///
@@ -38,22 +37,7 @@ pub(in super::super) fn new(
 		return Ok(None);
 	}
 
-	let idle_per_host = args
-		.server
-		.config
-		.network
-		.http
-		.idle_per_host
-		.into();
-
-	let idle_timeout = Duration::from_secs(args.server.config.network.http.idle_timeout);
-
-	let mut builder = AmazonS3Builder::from_env().with_client_options(
-		ClientOptions::new()
-			.with_user_agent(user_agent().try_into()?)
-			.with_pool_max_idle_per_host(idle_per_host)
-			.with_pool_idle_timeout(idle_timeout),
-	);
+	let mut builder = AmazonS3Builder::from_env().with_client_options(client_options(args)?);
 
 	if let Some(url) = config.url.clone() {
 		builder = builder.with_url(url);

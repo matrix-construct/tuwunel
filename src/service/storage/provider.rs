@@ -43,12 +43,14 @@ use derive_more::Debug;
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 #[cfg(any(feature = "gcs_storage", feature = "s3_storage"))]
 use http::Method;
-#[cfg(any(feature = "gcs_storage", feature = "s3_storage"))]
-use object_store::signer::Signer;
 use object_store::{
 	Attributes, CopyMode, DynObjectStore, GetResult, MultipartUpload, ObjectMeta, ObjectStore,
 	ObjectStoreExt, PutPayload, PutResult, path::Path,
 };
+#[cfg(any(feature = "gcs_storage", feature = "s3_storage"))]
+use object_store::{client::ClientOptions, signer::Signer};
+#[cfg(any(feature = "gcs_storage", feature = "s3_storage"))]
+use tuwunel_core::version::user_agent;
 use tuwunel_core::{
 	Error, Result,
 	config::StorageProvider,
@@ -707,4 +709,16 @@ fn chunked(payload: PutPayload, part_size: usize) -> impl Iterator<Item = PutPay
 			.is_false()
 			.then(|| buf.split_to(part_size.min(buf.len())).into())
 	})
+}
+
+#[cfg(any(feature = "gcs_storage", feature = "s3_storage"))]
+fn client_options(args: &crate::Args<'_>) -> Result<ClientOptions> {
+	let http = &args.server.config.network.http;
+
+	let options = ClientOptions::new()
+		.with_user_agent(user_agent().try_into()?)
+		.with_pool_max_idle_per_host(http.idle_per_host.into())
+		.with_pool_idle_timeout(Duration::from_secs(http.idle_timeout));
+
+	Ok(options)
 }
