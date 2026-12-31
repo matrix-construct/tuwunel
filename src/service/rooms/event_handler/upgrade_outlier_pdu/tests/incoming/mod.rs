@@ -9,6 +9,7 @@ mod departure;
 mod extends;
 mod pending;
 mod protected;
+mod recorded;
 mod recount;
 mod refund;
 mod replaced;
@@ -22,10 +23,11 @@ use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_v
 use tuwunel_core::{
 	Result,
 	config::Figment,
+	implement,
 	utils::{result::NotFound, u64_from_bytes},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 
 use super::{SignedEvent, bob, remote};
 use crate::{
@@ -34,7 +36,7 @@ use crate::{
 	test_utils::{
 		aggregate_count, alice, failed_read, fixture, leaves, one_write, pdu_json,
 		put_member_count_rule, put_predecessor_data, readable, receive, remote_create,
-		remote_key, remote_signed, signed, state_pointer, timeline_room, with_field,
+		remote_key, remote_signed, signed, state_pointer, state_with, timeline_room, with_field,
 	},
 };
 
@@ -44,6 +46,9 @@ use crate::{
 /// The room's join rules went invite-only while a remote user's branch kept
 /// them public, so the join that branch carries fails against the room's.
 struct Branch {
+	/// The create event and the creator's join, the creator's auth events.
+	auth: [OwnedEventId; 2],
+
 	/// The branch's join, which this server soft-failed.
 	join: OwnedEventId,
 
@@ -53,6 +58,23 @@ struct Branch {
 	/// The creator's change of the join rules to public on the branch, signed
 	/// and not yet received.
 	change: SignedEvent,
+}
+
+/// A room this server follows from a remote creator, its join rules public.
+///
+/// It holds what the creator needs to send the room's next events, so a test lays
+/// down only the change it is about.
+struct OpenRoom<'a> {
+	room: &'a RoomId,
+
+	/// Signs the creator's later events.
+	key: Ed25519KeyPair,
+
+	/// The create event and the creator's join, the creator's auth events.
+	auth: [OwnedEventId; 2],
+
+	/// The public join rules, the room's last event.
+	public: OwnedEventId,
 }
 
 /// A member event for [`member_event`] to build: `sender` sets `target`'s
@@ -186,17 +208,8 @@ async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result
 
 	let services = &fixture.services;
 	let room = room_id!("!requeued:remote.example");
-	let Branch { join, change, .. } = branch(services, room).await?;
-	let state_id = async |kind, state_key| {
-		services
-			.state_accessor
-			.room_state_get_id(room, &kind, state_key)
-			.await
-	};
-
-	let create = state_id(StateEventType::RoomCreate, "").await?;
-	let creator_join = state_id(StateEventType::RoomMember, bob().as_str()).await?;
-	let adopting = message(room, bob(), &join, &[&create, &creator_join], (5, 20));
+	let Branch { auth, join, change, .. } = branch(services, room).await?;
+	let adopting = message(room, bob(), &join, &auth.each_ref(), (5, 20));
 	let key = remote_key(services, remote())?;
 	let adopting = signed_by(&key, adopting)?;
 	let adopting_id = adopting.0.clone();
@@ -572,10 +585,6 @@ fn keyed_opening(
 	Ok((key, opening))
 }
 
-fn signed_by(key: &Ed25519KeyPair, event: JsonValue) -> Result<SignedEvent> {
-	remote_signed(remote(), key, &RoomVersionId::V11, event)
-}
-
 /// Signs Bob's create event for `room`, then what [`opened`] signs after it.
 ///
 /// The three come back in that order, the room's opening as every test that
@@ -599,11 +608,11 @@ where
 async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Result<Branch> {
 	let origin = remote();
 	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
-	let create_id = create.0.clone();
-	let creator_auth = [&create_id, &creator_join.0];
+	let auth = [create.0.clone(), creator_join.0.clone()];
+	let creator_auth = auth.each_ref();
 	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 10)))?;
 	let public_id = public.0.clone();
-	let join = member(room, joiner, &public_id, &[&create_id, &public_id], (4, 11));
+	let join = member(room, joiner, &public_id, &[&auth[0], &public_id], (4, 11));
 	let join = match services.globals.user_is_local(joiner) {
 		| true => signed(services, &RoomVersionId::V11, join)?,
 		| false => sign(join)?,
@@ -622,7 +631,54 @@ async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Resul
 
 	assert!(soft_failed, "the branch's join is soft-failed");
 
-	Ok(Branch { join: join_id, public: public_id, change })
+	Ok(Branch {
+		auth,
+		join: join_id,
+		public: public_id,
+		change,
+	})
+}
+
+async fn open_room<'a>(services: &Services, room: &'a RoomId) -> Result<OpenRoom<'a>> {
+	let (key, events) = keyed_opening(services, room)?;
+	let [create, creator_join, public] = events
+		.each_ref()
+		.map(|(event_id, _)| event_id.clone());
+
+	timeline_room(services, room, events).await?;
+
+	Ok(OpenRoom {
+		room,
+		key,
+		auth: [create, creator_join],
+		public,
+	})
+}
+
+#[implement(OpenRoom, generics = "<'a>", params = "<'a>")]
+fn rules(&self, rule: &str, prev: &OwnedEventId, at: (u64, u64)) -> Result<SignedEvent> {
+	self.signed(join_rules(self.room, rule, prev, self.auth.each_ref(), at))
+}
+
+#[implement(OpenRoom, generics = "<'a>", params = "<'a>")]
+fn signed(&self, event: JsonValue) -> Result<SignedEvent> { signed_by(&self.key, event) }
+
+fn signed_by(key: &Ed25519KeyPair, event: JsonValue) -> Result<SignedEvent> {
+	remote_signed(remote(), key, &RoomVersionId::V11, event)
+}
+
+async fn with_rules(
+	services: &Services,
+	room: &RoomId,
+	rules: &OwnedEventId,
+) -> Result<StateMap<OwnedEventId>> {
+	let rules_key = StateEventType::RoomJoinRules.with_state_key("");
+	let current = services
+		.state
+		.get_room_shortstatehash(room)
+		.await?;
+
+	state_with(services, current, [(rules_key, rules.clone())]).await
 }
 
 /// Signs the creator's join of `room` following `create`, then the creator's
