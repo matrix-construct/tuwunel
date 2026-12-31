@@ -11,12 +11,7 @@ pub(super) async fn force_join_list_of_local_users(
 	room: OwnedRoomOrAliasId,
 	yes_i_want_to_do_this: bool,
 ) -> Result {
-	if self.body.len() < 2
-		|| !self.body[0].trim().starts_with("```")
-		|| self.body.last().unwrap_or(&"").trim() != "```"
-	{
-		return Err!("Expected code block in command body. Add --help for details.",);
-	}
+	let usernames = self.code_block()?;
 
 	if !yes_i_want_to_do_this {
 		return Err!(
@@ -35,15 +30,9 @@ pub(super) async fn force_join_list_of_local_users(
 		return Err!("We are not joined in this room.");
 	}
 
-	let usernames = self
-		.body
-		.to_vec()
-		.drain(1..self.body.len().saturating_sub(1))
-		.collect::<Vec<_>>();
-
 	let mut user_ids: Vec<OwnedUserId> = Vec::with_capacity(usernames.len());
 
-	for username in usernames {
+	for &username in usernames {
 		match parse_active_local_user_id(self.services, username).await {
 			| Err(e) => {
 				self.services

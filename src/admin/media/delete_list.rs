@@ -1,23 +1,16 @@
 use ruma::Mxc;
-use tuwunel_core::{Err, Result, info, trace, utils::math::Expected, warn};
+use tuwunel_core::{Result, info, trace, warn};
 
 use crate::admin_command;
 
 #[admin_command]
 pub(super) async fn delete_list(&self) -> Result {
-	if self.body.len() < 2
-		|| !self.body[0].trim().starts_with("```")
-		|| self.body.last().unwrap_or(&"").trim() != "```"
-	{
-		return Err!("Expected code block in command body. Add --help for details.",);
-	}
-
 	let mut failed_parsed_mxcs: usize = 0;
 
 	let mxc_list = self
-		.body
-		.to_vec()
-		.drain(1..self.body.len().expected_sub(1))
+		.code_block()?
+		.iter()
+		.copied()
 		.filter_map(|mxc_s| {
 			mxc_s
 				.try_into()

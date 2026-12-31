@@ -1,5 +1,5 @@
 use ruma::{EventId, OwnedServerName};
-use tuwunel_core::{Err, Result, utils::string::EMPTY, warn};
+use tuwunel_core::{Err, Result, warn};
 
 use crate::admin_command;
 
@@ -14,25 +14,15 @@ pub(super) async fn get_remote_pdu_list(&self, server: OwnedServerName, force: b
 		);
 	}
 
-	if self.body.len() < 2
-		|| !self.body[0].trim().starts_with("```")
-		|| self.body.last().unwrap_or(&EMPTY).trim() != "```"
-	{
-		return Err!("Expected code block in command body. Add --help for details.",);
-	}
-
-	let list = self
-		.body
+	let event_ids = self
+		.code_block()?
 		.iter()
-		.collect::<Vec<_>>()
-		.drain(1..self.body.len().saturating_sub(1))
-		.filter_map(|pdu| EventId::parse(pdu).ok())
-		.collect::<Vec<_>>();
+		.filter_map(|line| EventId::parse(line).ok());
 
 	let mut failed_count: usize = 0;
 	let mut success_count: usize = 0;
 
-	for event_id in list {
+	for event_id in event_ids {
 		let result = self
 			.get_remote_pdu(event_id, server.clone())
 			.await;

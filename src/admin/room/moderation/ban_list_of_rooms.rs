@@ -1,29 +1,18 @@
 use ruma::{OwnedRoomId, RoomOrAliasId};
-use tuwunel_core::{Err, Result, is_equal_to, warn};
+use tuwunel_core::{Result, is_equal_to, warn};
 
 use super::do_ban_room;
 use crate::admin_command;
 
 #[admin_command]
 pub(super) async fn ban_list_of_rooms(&self) -> Result {
-	if self.body.len() < 2
-		|| !self.body[0].trim().starts_with("```")
-		|| self.body.last().unwrap_or(&"").trim() != "```"
-	{
-		return Err!("Expected code block in command body. Add --help for details.",);
-	}
-
-	let rooms_s = self
-		.body
-		.to_vec()
-		.drain(1..self.body.len().saturating_sub(1))
-		.collect::<Vec<_>>();
+	let rooms = self.code_block()?;
 
 	let admin_room_id = self.services.admin.get_admin_room().await.ok();
 
-	let mut room_ids: Vec<OwnedRoomId> = Vec::with_capacity(rooms_s.len());
+	let mut room_ids: Vec<OwnedRoomId> = Vec::with_capacity(rooms.len());
 
-	for room in rooms_s {
+	for &room in rooms {
 		let room_alias_or_id = match <&RoomOrAliasId>::try_from(room) {
 			| Ok(room_alias_or_id) => room_alias_or_id,
 			| Err(e) => {

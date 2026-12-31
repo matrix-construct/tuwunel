@@ -1,6 +1,8 @@
 pub(crate) use core::{write as core_write, writeln as core_writeln};
 use std::ops::Deref;
 
+use tuwunel_core::{Err, Result};
+
 /// Drop-in replacement for [`core::write!`] that block-wraps the call so the
 /// `format_args!` temporary is dropped before any `.await`, keeping the
 /// resulting future `Send`. Sync callers see no behavior difference.
@@ -30,6 +32,19 @@ impl<'a> Context<'a> {
 	#[inline]
 	pub(crate) const fn new(inner: &'a tuwunel_service::admin::Context<'a>) -> Self {
 		Self(inner)
+	}
+
+	/// The lines inside the code block a command takes as its body.
+	///
+	/// The opening fence may name a language; the closing one stands alone on the
+	/// last line.
+	pub(crate) fn code_block(&self) -> Result<&'a [&'a str]> {
+		match self.0.body {
+			| [open, lines @ .., close]
+				if open.trim().starts_with("```") && close.trim() == "```" =>
+				Ok(lines),
+			| _ => Err!("Expected code block in command body. Add --help for details."),
+		}
 	}
 }
 
