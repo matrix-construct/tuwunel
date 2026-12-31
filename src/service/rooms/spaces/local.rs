@@ -3,8 +3,11 @@ use futures::{
 	future::{join, join4, join5},
 };
 use ruma::{
-	RoomId, api::federation::space::SpaceHierarchyParentSummary as ParentSummary,
-	events::space::child::HierarchySpaceChildEvent, room::RoomSummary, serde::Raw,
+	RoomId,
+	api::federation::space::SpaceHierarchyParentSummary as ParentSummary,
+	events::space::child::HierarchySpaceChildEvent,
+	room::{JoinRuleSummary, RoomSummary},
+	serde::Raw,
 };
 use tuwunel_core::{
 	Err, Error, Result, debug, error, implement,
@@ -146,15 +149,37 @@ pub(super) async fn get_room_summary(
 		.is_world_readable(room_id);
 
 	let (join_rule, world_readable) = join(join_rule, world_readable).await;
+	let join_rule = join_rule.into();
 
 	let is_accessible_child = self
-		.is_accessible_child(room_id, &join_rule.clone().into(), world_readable, sender)
+		.is_accessible_child(room_id, &join_rule, world_readable, sender)
 		.await;
 
 	if !is_accessible_child {
 		return Ok(Accessibility::Inaccessible);
 	}
 
+	let summary = self
+		.room_summary(room_id, join_rule, world_readable)
+		.await;
+
+	Ok(Accessibility::Accessible(ParentSummary { children_state, summary }))
+}
+
+/// Builds the summary of a room this server is in, from the room's current
+/// state.
+///
+/// Access is the caller's to decide, by the join rule and world-readability it
+/// passes on. An optional field that cannot be read is left out, and a member
+/// count that cannot be read is zero.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self, join_rule))]
+pub async fn room_summary(
+	&self,
+	room_id: &RoomId,
+	join_rule: JoinRuleSummary,
+	world_readable: bool,
+) -> RoomSummary {
 	let canonical_alias = self
 		.services
 		.state_accessor
@@ -212,23 +237,18 @@ pub(super) async fn get_room_summary(
 	let (guest_can_join, num_joined_members, room_version, encryption) =
 		join4(guest_can_join, num_joined_members, room_version, encryption).await;
 
-	let summary = ParentSummary {
-		children_state,
-		summary: RoomSummary {
-			avatar_url: avatar_url.flatten(),
-			canonical_alias,
-			name,
-			topic,
-			world_readable,
-			guest_can_join,
-			room_type,
-			encryption,
-			room_version,
-			room_id: room_id.to_owned(),
-			num_joined_members: num_joined_members.try_into().unwrap_or_default(),
-			join_rule: join_rule.clone().into(),
-		},
-	};
-
-	Ok(Accessibility::Accessible(summary))
+	RoomSummary {
+		avatar_url: avatar_url.flatten(),
+		canonical_alias,
+		name,
+		topic,
+		world_readable,
+		guest_can_join,
+		room_type,
+		encryption,
+		room_version,
+		room_id: room_id.to_owned(),
+		num_joined_members: num_joined_members.try_into().unwrap_or_default(),
+		join_rule,
+	}
 }

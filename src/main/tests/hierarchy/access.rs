@@ -29,6 +29,7 @@ fn a_world_readable_room_is_listed_to_a_stranger() -> Result {
 			let page = page(&world.reader, &space_id, "").await?;
 
 			assert_eq!(names(&page), ["root", "ours", "readable"], "{request}");
+			assert_eq!(page["rooms"][0]["num_joined_members"], 1, "{request}");
 		}
 
 		Ok(())

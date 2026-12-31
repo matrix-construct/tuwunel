@@ -1,8 +1,5 @@
 use axum::extract::State;
-use futures::{
-	FutureExt, StreamExt, TryFutureExt,
-	future::{join3, join4, join5},
-};
+use futures::{FutureExt, StreamExt, future::join};
 use ruma::{
 	OwnedServerName, RoomId, UserId,
 	api::{
@@ -116,12 +113,9 @@ async fn local_room_summary_response(
 
 	let world_readable = services.state_accessor.is_world_readable(room_id);
 
-	let guest_can_join = services.state_accessor.guest_can_join(room_id);
+	let (join_rule, world_readable) = join(join_rule, world_readable).await;
 
-	let (join_rule, world_readable, guest_can_join) =
-		join3(join_rule, world_readable, guest_can_join).await;
-
-	trace!(?join_rule, world_readable, guest_can_join, "Room summary access");
+	trace!(?join_rule, world_readable, "Room summary access");
 	user_can_see_summary(
 		services,
 		room_id,
@@ -132,45 +126,9 @@ async fn local_room_summary_response(
 	)
 	.await?;
 
-	let canonical_alias = services
-		.state_accessor
-		.get_canonical_alias(room_id)
-		.ok();
-
-	let name = services.state_accessor.get_name(room_id).ok();
-
-	let topic = services
-		.state_accessor
-		.get_room_topic(room_id)
-		.ok();
-
-	let avatar_url = services
-		.state_accessor
-		.get_avatar(room_id)
-		.map_ok(|content| content.url)
-		.ok()
-		.map(Option::flatten);
-
-	let room_type = services
-		.state_accessor
-		.get_room_type(room_id)
-		.ok();
-
-	let (canonical_alias, name, topic, avatar_url, room_type) =
-		join5(canonical_alias, name, topic, avatar_url, room_type).await;
-
-	// Two rounds overlay in the layout; one nine-way join holds every read at once.
-	let room_version = services.state.get_room_version(room_id).ok();
-
-	let encryption = services
-		.state_accessor
-		.get_room_encryption(room_id)
-		.ok();
-
-	let num_joined_members = services
-		.state_cache
-		.room_joined_count(room_id)
-		.unwrap_or(0);
+	let summary = services
+		.spaces
+		.room_summary(room_id, join_rule.into(), world_readable);
 
 	let membership = sender_user.map_async(|sender_user| {
 		services
@@ -179,26 +137,9 @@ async fn local_room_summary_response(
 			.map_ok_or(MembershipState::Leave, |content| content.membership)
 	});
 
-	let (room_version, encryption, num_joined_members, membership) =
-		join4(room_version, encryption, num_joined_members, membership).await;
+	let (summary, membership) = join(summary, membership).await;
 
-	Ok(Response {
-		summary: RoomSummary {
-			room_id: room_id.to_owned(),
-			canonical_alias,
-			avatar_url,
-			guest_can_join,
-			name,
-			num_joined_members: num_joined_members.try_into().unwrap_or_default(),
-			topic,
-			world_readable,
-			room_type,
-			room_version,
-			encryption,
-			join_rule: join_rule.into(),
-		},
-		membership,
-	})
+	Ok(Response { summary, membership })
 }
 
 /// used by MSC3266 to fetch a room's info if we do not know about it
