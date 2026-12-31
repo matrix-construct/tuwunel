@@ -54,6 +54,13 @@ type Buckets<K> = HashMap<K, TokenBucket>;
 #[cfg(test)]
 mod tests;
 
+impl Limit {
+	/// A limit that refuses nothing.
+	///
+	/// It stores nothing either, and leaves the buckets of an earlier limit alone.
+	pub const OFF: Self = Self { rate: 0.0, burst: 0 };
+}
+
 impl<K, const CAP: usize> Default for TokenBuckets<K, CAP> {
 	fn default() -> Self { Self { buckets: Mutex::default() } }
 }
@@ -197,4 +204,18 @@ pub fn is_full(&self, limit: Limit, now: Instant) -> bool {
 #[must_use]
 pub fn opened(limit: Limit, now: Instant) -> Self {
 	Self { last: now, tokens: limit.burst() - 1.0 }
+}
+
+/// Gives one token back, never past the burst.
+///
+/// The token is added to what the bucket holds at `now`, so the refill since its
+/// last request still counts.
+#[implement(TokenBucket)]
+pub fn credit(&mut self, limit: Limit, now: Instant) {
+	let credited = self.level(limit, now) + 1.0;
+
+	*self = Self {
+		last: now,
+		tokens: credited.min(limit.burst()),
+	};
 }

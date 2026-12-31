@@ -53,13 +53,7 @@ fn at(start: Instant, secs: f64) -> Instant {
 
 fn limit(rate: f64, burst: u32) -> Limit { Limit { rate, burst } }
 
-fn tokens(table: &Ratelimiter, key: &str) -> f64 { lock(table).buckets[key].1 }
-
 fn lock(table: &Ratelimiter) -> MutexGuard<'_, Table> { table.lock().expect("locked") }
-
-fn holds(table: &Ratelimiter, expected: f64) -> bool {
-	(tokens(table, KEY) - expected).abs() < 1e-9
-}
 
 fn tracked(table: &Ratelimiter, key: &str) -> bool { lock(table).buckets.contains_key(key) }
 
@@ -132,10 +126,19 @@ fn refund_to_the_burst_removes_the_bucket() {
 	let second = reserve(&table, now).expect("second reservation");
 
 	refund_at(&table, KEY, first, FAILED, now).expect("refund");
-	assert!(holds(&table, 2.0), "a refund returns one token");
+	assert!(holds(&table, 2, now), "a refund returns one token");
 
 	refund_at(&table, KEY, second, FAILED, now).expect("refund");
 	assert!(!tracked(&table, KEY), "a bucket refunded back to full is removed");
+}
+
+// A bucket last used at `now` holds `expected`, to a millionth of a token: a larger
+// surplus would complete one more within a second at one a second.
+fn holds(table: &Ratelimiter, expected: u32, now: Instant) -> bool {
+	let bucket = lock(table).buckets[KEY];
+	let more = limit(1.0, expected.saturating_add(1));
+
+	bucket.is_full(limit(0.0, expected), now) && !bucket.is_full(more, at(now, 0.999_999))
 }
 
 #[test]
@@ -146,7 +149,7 @@ fn untracked_reservation_refunds_nothing() {
 
 	refund_at(&table, KEY, Hold::Untracked, FAILED, now).expect("refund");
 	assert!(
-		holds(&table, 2.0),
+		holds(&table, 2, now),
 		"an untracked reservation takes back no other attempt's token"
 	);
 }
@@ -378,7 +381,7 @@ fn wrong_passwords_do_not_debit_the_account_bucket() {
 		"the owner still signs in after more wrong passwords than the account burst"
 	);
 
-	assert!(holds(&account, 4.0), "only the sign-in debited the account axis");
+	assert!(holds(&account, 4, at(start, 60.0)), "only the sign-in debited the account axis");
 }
 
 #[test]

@@ -18,8 +18,16 @@ use std::{
 
 use ruma::UserId;
 use tuwunel_core::{
-	Error, Result, Server, config::address_key, implement, smallstr::SmallString,
-	smallvec::SmallVec, utils::time::until_token, warn,
+	Error, Result, Server,
+	config::address_key,
+	implement,
+	smallstr::SmallString,
+	smallvec::SmallVec,
+	utils::{
+		time::until_token,
+		token_bucket::{Limit, TokenBucket},
+	},
+	warn,
 };
 
 /// Password login and reauthentication throttles.
@@ -50,7 +58,7 @@ pub struct Reservation {
 type AccountKey = SmallString<[u8; 48]>;
 type FailedKey = (AccountKey, IpAddr);
 type Ratelimiter<K = String> = Mutex<Table<K>>;
-type Buckets<K> = BTreeMap<K, (Instant, f64)>;
+type Buckets<K> = BTreeMap<K, TokenBucket>;
 type Pruned<K> = SmallVec<[K; 1]>;
 
 #[derive(Default)]
@@ -112,23 +120,6 @@ static ACCOUNT_FULL_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[cfg(test)]
 mod tests;
-
-/// One bucket's configuration: refill rate per second and burst depth.
-#[derive(Clone, Copy)]
-struct Limit {
-	rate: f64,
-	burst: u32,
-}
-
-impl Limit {
-	const OFF: Self = Self { rate: 0.0, burst: 0 };
-
-	/// A zero burst, or a rate that is zero, negative or not a number, turns
-	/// the bucket off rather than making it one that never refills.
-	fn enabled(self) -> bool { self.burst > 0 && self.rate > 0.0 && self.rate.is_finite() }
-
-	fn burst(self) -> f64 { f64::from(self.burst) }
-}
 
 /// Whether a reservation actually took a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,8 +343,6 @@ where
 		return Ok(Hold::Untracked);
 	}
 
-	let Limit { rate, .. } = limit;
-	let burst = limit.burst();
 	let mut table = table.lock()?;
 	let Table { buckets, cursor } = &mut *table;
 
@@ -361,30 +350,23 @@ where
 
 	let Some(bucket) = buckets.get_mut(key) else {
 		if buckets.len() >= cap {
-			prune_sample(buckets, cursor, rate, burst, now);
+			prune_sample(buckets, cursor, limit, now);
 		}
 
 		if buckets.len() >= cap {
 			drop(table);
 			warn_table_full(axis, now);
-			return axis.when_full(rate);
+			return axis.when_full(limit.rate);
 		}
 
-		buckets.insert(key.to_owned(), (now, burst - 1.0));
+		buckets.insert(key.to_owned(), TokenBucket::opened(limit, now));
 		return Ok(Hold::Held);
 	};
 
-	let (last_time, tokens) = bucket;
-	let refilled = refill(*last_time, *tokens, rate, burst, now);
-
-	if refilled < 1.0 {
-		return Err(Error::limit_exceeded(until_token(rate, refilled), REFUSED));
-	}
-
-	*last_time = now;
-	*tokens = refilled - 1.0;
-
-	Ok(Hold::Held)
+	bucket
+		.debit(limit, now)
+		.map(|()| Hold::Held)
+		.map_err(|wait| Error::limit_exceeded(wait, REFUSED))
 }
 
 /// Give a held reservation's token back, never past the burst.
@@ -407,31 +389,20 @@ where
 		return Ok(());
 	}
 
-	let burst = limit.burst();
 	let mut table = table.lock()?;
 	let Table { buckets, .. } = &mut *table;
 
-	let Some((last_time, tokens)) = buckets.get_mut(key) else {
+	let Some(bucket) = buckets.get_mut(key) else {
 		return Ok(());
 	};
 
-	let level = burst.min(refill(*last_time, *tokens, limit.rate, burst, now) + 1.0);
+	bucket.credit(limit, now);
 
-	if level >= burst {
+	if bucket.is_full(limit, now) {
 		buckets.remove(key);
-	} else {
-		*last_time = now;
-		*tokens = level;
 	}
 
 	Ok(())
-}
-
-fn refill(last: Instant, tokens: f64, rate: f64, burst: f64, now: Instant) -> f64 {
-	now.saturating_duration_since(last)
-		.as_secs_f64()
-		.mul_add(rate, tokens)
-		.min(burst)
 }
 
 /// Remove, from the next bounded sample of the table, the buckets that have
@@ -444,8 +415,7 @@ fn refill(last: Instant, tokens: f64, rate: f64, burst: f64, now: Instant) -> f6
 fn prune_sample<K: Clone + Ord>(
 	buckets: &mut Buckets<K>,
 	cursor: &mut Option<K>,
-	rate: f64,
-	burst: f64,
+	limit: Limit,
 	now: Instant,
 ) {
 	let after = (cursor.as_ref().map_or(Unbounded, Excluded), Unbounded);
@@ -467,7 +437,7 @@ fn prune_sample<K: Clone + Ord>(
 	}
 
 	let refilled: Pruned<K> = sample
-		.filter(|(_, (last, tokens))| refill(*last, *tokens, rate, burst, now) >= burst)
+		.filter(|(_, bucket)| bucket.is_full(limit, now))
 		.map(|(key, _)| key.clone())
 		.collect();
 

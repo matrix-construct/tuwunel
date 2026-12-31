@@ -66,6 +66,21 @@ fn a_refusal_names_the_wait_for_one_token() {
 }
 
 #[test]
+fn a_credit_returns_one_token_and_stops_at_the_burst() {
+	let now = Instant::now();
+	let mut bucket = TokenBucket { last: now, tokens: 3.0 };
+
+	bucket.credit(ONE_IN_FIVE_SECONDS, now);
+	assert!(!bucket.is_full(ONE_IN_FIVE_SECONDS, now), "four of five");
+
+	bucket.credit(ONE_IN_FIVE_SECONDS, now);
+	assert!(bucket.is_full(ONE_IN_FIVE_SECONDS, now), "five of five");
+
+	bucket.credit(ONE_IN_FIVE_SECONDS, now);
+	assert!(bucket.tokens <= 5.0, "a full bucket stores no more than the burst");
+}
+
+#[test]
 fn a_full_table_drops_the_bucket_used_longest_ago() {
 	let table = TokenBuckets::<String, 2>::default();
 	let request = requests(&table, Limit { rate: 0.001, burst: 3 }, Instant::now());
@@ -125,7 +140,7 @@ fn a_limit_that_is_off_stores_nothing() {
 	let now = Instant::now();
 	let off = |rate, burst| Limit { rate, burst };
 
-	for off in [off(0.0, 3), off(1.0, 0), off(-1.0, 3), off(f64::NAN, 3)] {
+	for off in [Limit::OFF, off(0.0, 3), off(1.0, 0), off(-1.0, 3), off(f64::NAN, 3)] {
 		for _ in 0..10 {
 			requests(&table, off, now)("a", 0).expect("a limit that is off refuses nothing");
 		}
