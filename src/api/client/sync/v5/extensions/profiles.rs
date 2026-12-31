@@ -109,48 +109,43 @@ async fn room_bases(
 ) -> Result<impl Iterator<Item = OwnedUserId>> {
 	let config = &conn.extensions.profiles;
 
-	let subjects = selector(
-		conn,
-		window,
-		config.lists.as_ref().map(|lists| lists.iter()),
-		config.rooms.as_ref().map(|rooms| rooms.iter()),
-	)
-	.filter_map(|room_id| {
-		ranges
-			.payload(room_id)
-			.map(|room| (room_id, room))
-	})
-	.filter(|(_, room)| room.initial.unwrap_or(false) || conn.own_profile_owed())
-	.try_stream()
-	.try_fold(Vec::new(), async |bases, (room_id, room)| {
-		let bases = extend_subjects(bases, subjects(room));
+	let subjects = selector(conn, window, config.lists.as_deref(), config.rooms.as_deref())
+		.filter_map(|room_id| {
+			ranges
+				.payload(room_id)
+				.map(|room| (room_id, room))
+		})
+		.filter(|(_, room)| room.initial.unwrap_or(false) || conn.own_profile_owed())
+		.try_stream()
+		.try_fold(Vec::new(), async |bases, (room_id, room)| {
+			let bases = extend_subjects(bases, subjects(room));
 
-		let Some(selected) = window.get(room_id) else {
-			return Ok(bases);
-		};
+			let Some(selected) = window.get(room_id) else {
+				return Ok(bases);
+			};
 
-		let (_, state) = merged_room_details(conn, &selected.lists, room_id);
-		let lazy = state
-			.iter()
-			.any(|(kind, key)| kind == &StateEventType::RoomMember && key == "$LAZY");
+			let (_, state) = merged_room_details(conn, &selected.lists, room_id);
+			let lazy = state
+				.iter()
+				.any(|(kind, key)| kind == &StateEventType::RoomMember && key == "$LAZY");
 
-		let full = state.iter().any(|(kind, key)| {
-			(kind == &StateEventType::RoomMember || kind == &StateEventType::from("*"))
-				&& key == "*"
-		});
+			let full = state.iter().any(|(kind, key)| {
+				(kind == &StateEventType::RoomMember || kind == &StateEventType::from("*"))
+					&& key == "*"
+			});
 
-		if (lazy && !full) || room.membership != Some(MembershipState::Join) {
-			return Ok(bases);
-		}
+			if (lazy && !full) || room.membership != Some(MembershipState::Join) {
+				return Ok(bases);
+			}
 
-		services
-			.state_cache
-			.room_members_checked(room_id)
-			.map_ok(ToOwned::to_owned)
-			.ready_try_fold(bases, |bases, user_id| Ok(extend_subjects(bases, [user_id])))
-			.await
-	})
-	.await?;
+			services
+				.state_cache
+				.room_members_checked(room_id)
+				.map_ok(ToOwned::to_owned)
+				.ready_try_fold(bases, |bases, user_id| Ok(extend_subjects(bases, [user_id])))
+				.await
+		})
+		.await?;
 
 	Ok(subjects.into_iter())
 }

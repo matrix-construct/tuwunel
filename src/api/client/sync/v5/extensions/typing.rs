@@ -61,21 +61,9 @@ pub(super) async fn collect(
 ) -> Result<Collected> {
 	let SyncInfo { services, sender_user, .. } = sync_info;
 
-	let implicit = conn
-		.extensions
-		.typing
-		.lists
-		.as_deref()
-		.map(<[_]>::iter);
+	let config = &conn.extensions.typing;
 
-	let explicit = conn
-		.extensions
-		.typing
-		.rooms
-		.as_deref()
-		.map(<[_]>::iter);
-
-	selector(conn, window, implicit, explicit)
+	selector(conn, window, config.lists.as_deref(), config.rooms.as_deref())
 		.filter(|room_id| {
 			window
 				.get(*room_id)

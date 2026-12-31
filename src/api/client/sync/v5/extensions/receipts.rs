@@ -8,21 +8,9 @@ pub(super) fn collect_ranges(
 	window: &Window,
 	ranges: &mut Results,
 ) -> Receipts {
-	let implicit = conn
-		.extensions
-		.receipts
-		.lists
-		.as_deref()
-		.map(<[_]>::iter);
+	let config = &conn.extensions.receipts;
 
-	let explicit = conn
-		.extensions
-		.receipts
-		.rooms
-		.as_deref()
-		.map(<[_]>::iter);
-
-	let rooms = selector(conn, window, implicit, explicit)
+	let rooms = selector(conn, window, config.lists.as_deref(), config.rooms.as_deref())
 		.filter_map(|room_id| {
 			ranges
 				.take_receipts(room_id)

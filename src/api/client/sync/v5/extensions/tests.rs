@@ -1,5 +1,3 @@
-use std::slice::Iter;
-
 use ruma::{
 	UserId,
 	api::{client::sync::sync_events::v5::request::ToDevice, error::ErrorKind},
@@ -172,7 +170,7 @@ fn listed<'a>(
 	lists: &'a [ListId],
 	rooms: &'a [ExtensionRoomConfig],
 ) -> Vec<&'a RoomId> {
-	selector(conn, window, Some(lists.iter()), Some(rooms.iter())).collect()
+	selector(conn, window, Some(lists), Some(rooms)).collect()
 }
 
 fn subscribed(room_id: &RoomId) -> Connection {
@@ -183,10 +181,7 @@ fn subscribed(room_id: &RoomId) -> Connection {
 }
 
 fn eligible<'a>(conn: &'a Connection, window: &'a Window) -> Vec<&'a RoomId> {
-	let lists: Option<Iter<'_, ListId>> = None;
-	let rooms: Option<Iter<'_, ExtensionRoomConfig>> = None;
-
-	selector(conn, window, lists, rooms).collect()
+	selector(conn, window, None, None).collect()
 }
 
 fn window_of(room: WindowRoom) -> Window { [(room.room_id.clone(), room)].into() }

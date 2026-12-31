@@ -34,21 +34,9 @@ pub(super) fn collect_ranges(
 	window: &Window,
 	ranges: &mut Results,
 ) -> BTreeMap<OwnedRoomId, Vec<Raw<AnyRoomAccountDataEvent>>> {
-	let implicit = conn
-		.extensions
-		.account_data
-		.lists
-		.as_deref()
-		.map(<[_]>::iter);
+	let config = &conn.extensions.account_data;
 
-	let explicit = conn
-		.extensions
-		.account_data
-		.rooms
-		.as_deref()
-		.map(<[_]>::iter);
-
-	selector(conn, window, implicit, explicit)
+	selector(conn, window, config.lists.as_deref(), config.rooms.as_deref())
 		.filter_map(|room_id| {
 			ranges
 				.take_account_data(room_id)

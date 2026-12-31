@@ -51,10 +51,7 @@ pub(in crate::sync::v5) fn selected_rooms<'a>(
 			.collect()
 	});
 
-	let implicit = lists.as_deref().map(<[_]>::iter);
-	let explicit = config.rooms.as_deref().map(<[_]>::iter);
-
-	selector(conn, window, implicit, explicit)
+	selector(conn, window, lists.as_deref(), config.rooms.as_deref())
 		.filter_map(|room_id| window.get(room_id))
 		.filter(|room| joined(room.membership.as_ref()))
 		.map(|room| room.room_id.as_ref())

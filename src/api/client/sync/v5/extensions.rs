@@ -9,7 +9,7 @@ mod typing;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, fmt::Debug};
+use std::collections::BTreeMap;
 
 use futures::{FutureExt, future::join4};
 use ruma::{
@@ -177,34 +177,29 @@ pub(super) fn apply_ranges(
 	skip_all,
 	fields(?implicit, ?explicit),
 )]
-fn selector<'a, ListIter, SubsIter>(
+fn selector<'a>(
 	conn: &'a Connection,
 	window: &'a Window,
-	implicit: Option<ListIter>,
-	explicit: Option<SubsIter>,
-) -> impl Iterator<Item = &'a RoomId> + Send + Sync + 'a
-where
-	ListIter: Iterator<Item = &'a ListId> + Clone + Debug + Send + Sync + 'a,
-	SubsIter: Iterator<Item = &'a ExtensionRoomConfig> + Clone + Debug + Send + Sync + 'a,
-{
+	implicit: Option<&'a [ListId]>,
+	explicit: Option<&'a [ExtensionRoomConfig]>,
+) -> impl Iterator<Item = &'a RoomId> + Send + Sync + 'a {
 	let has_all_subscribed = explicit
-		.clone()
 		.into_iter()
 		.flatten()
 		.any(|erc| matches!(erc, ExtensionRoomConfig::AllSubscribed));
-	let implicit_subscribed = implicit.clone();
-	let implicit_explicit = implicit.clone();
+
+	let unlisted = move |room_id: &&OwnedRoomId| {
+		window
+			.get(*room_id)
+			.is_some_and(|room| !implicit_match(room, implicit))
+	};
 
 	let all_subscribed = has_all_subscribed
 		.then(|| {
 			window
 				.keys()
 				.filter(|room_id| conn.subscriptions.contains_key(*room_id))
-				.filter(move |room_id| {
-					window
-						.get(*room_id)
-						.is_some_and(|room| !implicit_match(room, implicit_subscribed.as_ref()))
-				})
+				.filter(unlisted)
 		})
 		.into_iter()
 		.flatten()
@@ -217,11 +212,7 @@ where
 				.into_iter()
 				.flatten()
 				.filter_map(|erc| extract_variant!(erc, ExtensionRoomConfig::Room))
-				.filter(move |room_id| {
-					window
-						.get::<RoomId>(room_id.as_ref())
-						.is_some_and(|room| !implicit_match(room, implicit_explicit.as_ref()))
-				})
+				.filter(unlisted)
 				.map(AsRef::as_ref)
 		})
 		.into_iter()
@@ -229,7 +220,7 @@ where
 
 	let rooms_selected = window
 		.iter()
-		.filter(move |(_, room)| implicit_match(room, implicit.as_ref()))
+		.filter(move |(_, room)| implicit_match(room, implicit))
 		.map(at!(0))
 		.map(AsRef::as_ref);
 
@@ -243,13 +234,6 @@ where
 		})
 }
 
-fn implicit_match<'a, ListIter>(room: &WindowRoom, implicit: Option<&ListIter>) -> bool
-where
-	ListIter: Iterator<Item = &'a ListId> + Clone,
-{
-	implicit.is_none_or(|lists| {
-		lists
-			.clone()
-			.any(|list| room.lists.contains(list))
-	})
+fn implicit_match(room: &WindowRoom, implicit: Option<&[ListId]>) -> bool {
+	implicit.is_none_or(|lists| lists.iter().any(|list| room.lists.contains(list)))
 }
