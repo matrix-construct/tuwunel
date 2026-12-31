@@ -53,9 +53,7 @@ use crate::{
 		throughput_fields, window,
 	},
 	observe::{observe_backlog, redacted},
-	room::{
-		Appended, append_event, create_room, create_user, join_room, redaction, timed_append,
-	},
+	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
 	spawn_all,
 };
 
@@ -469,7 +467,7 @@ async fn redact(
 	creator: OwnedUserId,
 	target: OwnedEventId,
 ) -> Result<Appended> {
-	timed_append(&services, &room_id, &creator, redaction(target)).await
+	timed_append(&services, &room_id, &creator, PduBuilder::redaction(&target, None)).await
 }
 
 /// Times a redaction's append outside its own count's hold: the work before

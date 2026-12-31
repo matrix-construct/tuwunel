@@ -54,9 +54,7 @@ use crate::{
 		throughput_fields, window,
 	},
 	observe::{completions, drain_after, observe_backlog, redacted, searchable},
-	room::{
-		Appended, append_event, create_room, create_user, join_room, redaction, timed_append,
-	},
+	room::{Appended, append_event, create_room, create_user, join_room, timed_append},
 	spawn_all,
 };
 
@@ -269,7 +267,7 @@ async fn remove_one(
 	target: OwnedEventId,
 ) -> Result<Removed> {
 	let Appended { event_id, asked, started, returned } =
-		timed_append(services, room_id, owner, redaction(target.clone())).await?;
+		timed_append(services, room_id, owner, PduBuilder::redaction(&target, None)).await?;
 
 	let count = services
 		.timeline

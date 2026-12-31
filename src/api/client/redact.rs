@@ -1,8 +1,5 @@
 use axum::extract::State;
-use ruma::{
-	api::client::redact::redact_event::v3::{Request, Response},
-	events::room::redaction::RoomRedactionEventContent,
-};
+use ruma::api::client::redact::redact_event::v3::{Request, Response};
 use tuwunel_core::{Err, Result, result::NotFound, warn};
 use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::{
@@ -66,14 +63,9 @@ pub(crate) async fn redact_event_route(
 		return Err!(Request(UserSuspended("Account is suspended.")));
 	}
 
-	let redacts = || Some(body.event_id.clone());
 	let pdu = PduBuilder {
-		redacts: redacts(),
 		unsigned: txnid_unsigned(&body.txn_id, sender_device).into(),
-		..PduBuilder::timeline(&RoomRedactionEventContent {
-			redacts: redacts(),
-			reason: body.reason.clone(),
-		})
+		..PduBuilder::redaction(&body.event_id, body.reason.clone())
 	};
 
 	let local = Local {

@@ -1,4 +1,4 @@
-use ruma::{OwnedEventId, events::room::redaction::RoomRedactionEventContent};
+use ruma::OwnedEventId;
 use tuwunel_core::{Err, Result};
 use tuwunel_matrix::{Event, PduEvent, pdu::PduBuilder};
 use tuwunel_service::Services;
@@ -40,14 +40,7 @@ pub(super) async fn redact(services: &Services, event: &PduEvent) -> Result<Owne
 	);
 
 	let state_lock = services.state.mutex.lock(event.room_id()).await;
-	let event_id = || event.event_id().to_owned();
-	let builder = PduBuilder {
-		redacts: Some(event_id()),
-		..PduBuilder::timeline(&RoomRedactionEventContent {
-			redacts: Some(event_id()),
-			reason: Some(reason),
-		})
-	};
+	let builder = PduBuilder::redaction(event.event_id(), Some(reason));
 
 	services
 		.timeline

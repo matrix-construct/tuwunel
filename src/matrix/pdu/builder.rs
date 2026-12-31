@@ -1,11 +1,15 @@
 use std::{collections::BTreeMap, fmt};
 
 use ruma::{
-	MilliSecondsSinceUnixEpoch, OwnedEventId,
-	events::{MessageLikeEventContent, StateEventContent, TimelineEventType},
+	EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
+	events::{
+		MessageLikeEventContent, StateEventContent, TimelineEventType,
+		room::redaction::RoomRedactionEventContent,
+	},
 };
 use serde::Deserialize;
 use serde_json::value::{RawValue as RawJsonValue, to_raw_value};
+use tuwunel_core::implement;
 
 use super::{Content, StateKey, Sticky};
 
@@ -40,8 +44,8 @@ pub struct Builder {
 
 	/// Event ID targeted by a redaction.
 	///
-	/// The value becomes the legacy top-level `redacts` field. Callers place a
-	/// content-based redaction target in the encoded content separately.
+	/// The value becomes the legacy top-level `redacts` field.
+	/// [`Self::redaction`] names the same target in the encoded content.
 	pub redacts: Option<OwnedEventId>,
 
 	/// Overrides the event timestamp for appservice messaging.
@@ -116,6 +120,26 @@ impl Builder {
 				.expect("Builder failed to serialize timeline event content to RawValue"),
 			..Self::default()
 		}
+	}
+}
+
+/// Builds a redaction of `target`, named at the top level and in the
+/// content.
+///
+/// Room versions before 11 read the target from the top level and later ones
+/// from the content, and a client may read either in any version.
+///
+/// # Panics
+///
+/// Panics if the event content cannot be serialized as raw JSON.
+#[implement(Builder)]
+#[must_use]
+pub fn redaction(target: &EventId, reason: Option<String>) -> Self {
+	let redacts = || Some(target.to_owned());
+
+	Self {
+		redacts: redacts(),
+		..Self::timeline(&RoomRedactionEventContent { redacts: redacts(), reason })
 	}
 }
 

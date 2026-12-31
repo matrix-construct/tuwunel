@@ -7,10 +7,7 @@ use ruma::{
 	UserId,
 	events::{
 		TimelineEventType,
-		room::{
-			member::{MembershipState, RoomMemberEventContent},
-			redaction::RoomRedactionEventContent,
-		},
+		room::member::{MembershipState, RoomMemberEventContent},
 	},
 };
 use serde_json::Value as JsonValue;
@@ -207,13 +204,7 @@ async fn redact_one(
 	services
 		.timeline
 		.build_and_append_pdu(
-			PduBuilder {
-				redacts: Some(event_id.to_owned()),
-				..PduBuilder::timeline(&RoomRedactionEventContent {
-					redacts: Some(event_id.to_owned()),
-					reason: args.reason.clone(),
-				})
-			},
+			PduBuilder::redaction(event_id, args.reason.clone()),
 			&args.redact_as,
 			room_id,
 			&state_lock,

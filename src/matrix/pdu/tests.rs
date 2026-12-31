@@ -19,7 +19,8 @@ use serde_json::{
 use tuwunel_core::Error;
 
 use super::{
-	Content, Count, DELAY_ID, Pdu, Unsigned, format::tests::objects, into_outgoing_federation,
+	Builder, Content, Count, DELAY_ID, Pdu, Unsigned, format::tests::objects,
+	into_outgoing_federation,
 };
 use crate::{Event, room_version::rules};
 
@@ -41,6 +42,17 @@ fn message_pdu() -> Pdu {
 		"unsigned": { "age": 4, "m.relations": { "m.thread": {} } },
 	}))
 	.expect("valid pdu")
+}
+
+#[test]
+fn a_redaction_names_its_target_twice() {
+	let target = event_id!("$target:example.com");
+	let redaction = Builder::redaction(target, Some("spam".to_owned()));
+	let content: serde_json::Value = serde_json::from_str(redaction.content.json().get())
+		.expect("redaction content should be valid JSON");
+
+	assert_eq!(redaction.redacts.as_deref(), Some(target));
+	assert_eq!(content, json!({ "redacts": target, "reason": "spam" }));
 }
 
 #[test]
