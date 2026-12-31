@@ -26,7 +26,8 @@ use tuwunel_core::{
 	Err, Error, Result, err, info,
 	utils::{
 		TryFutureExtExt,
-		math::{Expected, usize_from_ruma_bounded},
+		math::usize_from_ruma_bounded,
+		page,
 		stream::{IterStream, ReadyExt, WidebandExt},
 	},
 	warn,
@@ -351,23 +352,13 @@ pub async fn get_public_rooms_filtered_helper(
 		.unwrap_or_else(|_| uint!(0))
 		.into();
 
-	let chunk: Vec<_> = all_rooms
-		.into_iter()
-		.skip(num_since)
-		.take(limit)
-		.collect();
-
+	let (chunk, next) = page(all_rooms, num_since, limit);
 	let prev_batch = num_since.ne(&0).then(|| format!("p{num_since}"));
 
-	let next_batch = chunk
-		.len()
-		.ge(&limit)
-		.then(|| format!("n{}", num_since.expected_add(limit)));
-
 	Ok(get_public_rooms_filtered::v3::Response {
-		chunk,
+		chunk: chunk.collect(),
 		prev_batch,
-		next_batch,
+		next_batch: next.map(|next| format!("n{next}")),
 		total_room_count_estimate,
 	})
 }

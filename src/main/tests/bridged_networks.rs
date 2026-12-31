@@ -274,8 +274,9 @@ async fn named_network_is_empty(client: &Client<'_>) -> Result {
 /// Another server's `GET` that names no limit is given the whole directory.
 ///
 /// Zero is no limit as well, and a named limit is kept. Going back, a page
-/// ends where the one before it began, whatever the limit. The federated
-/// `POST` and both client forms go on giving a page.
+/// ends where the one before it began, whatever the limit. A page that ends the
+/// list names no next one, however full it is. The federated `POST` and both
+/// client forms go on giving a page.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn only_a_federated_get_is_unlimited(client: &Client<'_>) -> Result {
 	let total = Some(PUBLISHED.into());
@@ -298,8 +299,11 @@ async fn only_a_federated_get_is_unlimited(client: &Client<'_>) -> Result {
 		(
 			Some(uint!(10)),
 			Some("p100"),
-			(10, Some("p90".into()), Some("n100".into()), total),
+			(10, Some("p90".into()), Some("n100".into()), total.clone()),
 		),
+		(Some(uint!(101)), None, (PUBLISHED, None, None, total.clone())),
+		(Some(uint!(1)), Some("n100"), (1, Some("p100".into()), None, total.clone())),
+		(Some(uint!(1)), Some("n101"), (0, Some("p101".into()), None, total.clone())),
 	] {
 		let found = federated(client, ask(limit, since)).await?;
 
@@ -313,6 +317,12 @@ async fn only_a_federated_get_is_unlimited(client: &Client<'_>) -> Result {
 	let searched = client.post("publicRooms", &json!({})).await?;
 
 	assert_eq!(page(&searched), paged, "client search");
+
+	let searched = client
+		.post("publicRooms", &json!({ "limit": PUBLISHED }))
+		.await?;
+
+	assert_eq!(page(&searched), (PUBLISHED, None, None, total), "client search, full page");
 
 	let url = client.url("publicRooms");
 	let listed = client
