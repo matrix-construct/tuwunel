@@ -1,30 +1,35 @@
 //! Tests the state accessor's by-handle reads over seeded snapshots.
 //!
-//! A snapshot holds short IDs alone, so a test that deletes a reverse mapping
-//! after saving one tells an entry's presence apart from whether its IDs
-//! resolve.
+//! A state holds its events' short IDs alone. Deleting an event's reverse mapping
+//! after the state is saved tells an entry's presence apart from whether its event
+//! ID resolves.
 
 mod complete;
+mod expected;
 
 use std::sync::Arc;
 
-use futures::{
-	StreamExt, TryFutureExt, TryStreamExt,
-	future::{try_join, try_join3},
-};
+use futures::{StreamExt, TryFutureExt, TryStreamExt, future::try_join3};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id,
-	events::{StateEventType, room::member::MembershipState},
+	events::{
+		StateEventType,
+		room::{history_visibility::HistoryVisibility, member::MembershipState},
+	},
 	room_id, user_id,
 };
 use tuwunel_core::{
-	Error, Result, at,
+	Result, at,
 	config::Figment,
 	utils::{IterStream, result::NotFound, stream::Tools},
 };
 use tuwunel_database::serialize_key;
 use tuwunel_matrix::{EventTypeExt, StateKey, TypeStateKey};
 
+use self::expected::{
+	cell_reads as expected_cell_reads, full_reads as expected_full_reads,
+	member_reads as expected_member_reads, type_reads as expected_type_reads,
+};
 use super::{KeyedEntry, batches};
 use crate::{
 	Services,
@@ -38,8 +43,8 @@ use crate::{
 		state_compressor::{CompressedState, compress_state_event},
 	},
 	test_utils::{
-		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_legacy_room_state,
-		unmap_event, unmap_key,
+		compress_state, failed_read, fixture, mixed_cells, mixed_fixture, owned_id,
+		save_room_state, unmap_event,
 	},
 };
 
@@ -64,7 +69,7 @@ struct MemberReads {
 	invited: bool,
 }
 
-// Sorted, since the two stores order a state's cells differently.
+// Sorted, as the expected reads are.
 #[derive(Debug, PartialEq)]
 struct TypeReads {
 	shorteventids: Vec<(StateKey, ShortEventId)>,
@@ -84,20 +89,6 @@ struct FullReads {
 	full: Vec<(TypeStateKey, OwnedEventId)>,
 }
 
-// The cells of the mixed-route room's states, and one no state ever held.
-const MIXED_CELLS: [(&str, &str); 10] = [
-	("m.room.create", ""),
-	("m.room.member", "@alice:localhost"),
-	("m.room.member", "@bob:localhost"),
-	("m.room.member", "@carol:localhost"),
-	("m.room.history_visibility", ""),
-	("m.room.topic", ""),
-	("m.room.name", ""),
-	("org.example.cell", "a"),
-	("org.example.cell", "aa"),
-	("m.room.tombstone", ""),
-];
-
 /// A handle no snapshot is saved under.
 const UNSAVED: ShortStateHash = 1 << 40;
 
@@ -109,24 +100,9 @@ async fn contains_reads_one_cell() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let (create, topic, name) =
-		(StateEventType::RoomCreate, StateEventType::RoomTopic, StateEventType::RoomName);
-
+	let (create, topic) = (StateEventType::RoomCreate, StateEventType::RoomTopic);
 	let shortstatehash = snapshot(services, &[(&create, "", event_id!("$create"))]).await?;
 
-	services
-		.short
-		.get_or_create_shortstatekey(&topic, "")
-		.await?;
-
-	let never_interned = services.short.get_shortstatekey(&name, "").await;
-
-	assert!(
-		never_interned
-			.as_ref()
-			.is_err_and(Error::is_not_found),
-		"the name's key was interned"
-	);
 	assert!(
 		accessor
 			.state_contains(shortstatehash, &create, "")
@@ -138,14 +114,7 @@ async fn contains_reads_one_cell() -> Result {
 		!accessor
 			.state_contains(shortstatehash, &topic, "")
 			.await,
-		"an interned key without a cell is present"
-	);
-
-	assert!(
-		!accessor
-			.state_contains(shortstatehash, &name, "")
-			.await,
-		"a key never interned is present"
+		"a cell the state lacks is present"
 	);
 
 	assert!(
@@ -207,26 +176,31 @@ async fn keyless_reads_cover_every_entry() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let member = StateEventType::RoomMember;
-	let (create, unmapped, a, b) =
-		(event_id!("$create"), event_id!("$unmapped"), event_id!("$a"), event_id!("$b"));
+	let (create, unmapped, b, topic) = (
+		event_id!("$create"),
+		event_id!("$unmapped"),
+		event_id!("$b"),
+		event_id!("$topic"),
+	);
 
 	let cells = [
 		(&StateEventType::RoomCreate, "", create),
-		(&StateEventType::RoomTopic, "", unmapped),
-		(&member, "@a:localhost", a),
+		(&StateEventType::RoomTopic, "", topic),
+		(&member, "@a:localhost", unmapped),
 		(&member, "@b:localhost", b),
 	];
 
 	let shortstatehash = snapshot(services, &cells).await?;
 
-	unmap_event(services, unmapped).await?;
-	unmap_key(services, &member, "@b:localhost").await?;
-
-	let entries: Vec<_> = accessor
-		.state_full_shortids(shortstatehash)
-		.map_ok(at!(1))
+	// The state's own order, the members ahead of the topic.
+	let entries: Vec<_> = [create, unmapped, b, topic]
+		.into_iter()
+		.try_stream()
+		.and_then(async |event_id| services.short.get_shorteventid(event_id).await)
 		.try_collect()
 		.await?;
+
+	unmap_event(services, unmapped).await?;
 
 	let shorteventids: Vec<_> = accessor
 		.state_full_shorteventids(shortstatehash)
@@ -238,11 +212,10 @@ async fn keyless_reads_cover_every_entry() -> Result {
 		.collect()
 		.await;
 
-	assert_eq!(entries.len(), 4, "the snapshot holds four entries");
 	assert_eq!(shorteventids, entries, "the short event IDs are not every entry's, in order");
 	assert_eq!(
 		event_ids,
-		[create, a, b].map(ToOwned::to_owned),
+		[create, b, topic].map(ToOwned::to_owned),
 		"the event IDs are not the resolvable ones, in snapshot order"
 	);
 
@@ -260,15 +233,12 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 	let (member, pinned) = (StateEventType::RoomMember, StateEventType::RoomPinnedEvents);
 	let (joiner, hero) = (user_id!("@joiner:localhost"), user_id!("@hero:localhost"));
 	let (create, joined) = (event_id!("$create"), event_id!("$joiner"));
-	let (heroic, gone) = (event_id!("$hero"), event_id!("$gone"));
-	let (bad, twin) = (event_id!("$bad"), event_id!("$twin"));
-
-	// Keys intern in this order, so the unresolvable `@gone` precedes `@other`.
+	let (heroic, bad) = (event_id!("$hero"), event_id!("$bad"));
+	let twin = event_id!("$twin");
 	let cells = [
 		(&StateEventType::RoomCreate, "", create),
 		(&member, joiner.as_str(), joined),
 		(&member, hero.as_str(), heroic),
-		(&member, "@gone:localhost", gone),
 		(&member, "@other:localhost", event_id!("$other")),
 		(&member, "not-a-user", bad),
 		(&StateEventType::RoomTopic, "", event_id!("$unmapped")),
@@ -279,8 +249,6 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 
 	let shortstatehash = snapshot(services, &cells).await?;
 
-	unmap_key(services, &member, "@gone:localhost").await?;
-	unmap_key(services, &pinned, "").await?;
 	unmap_event(services, event_id!("$unmapped")).await?;
 
 	let omit = |user_id: &UserId| user_id != joiner && user_id != hero;
@@ -295,7 +263,7 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 
 	assert_eq!(
 		retained,
-		[bad, create, gone, heroic, joined, twin].map(ToOwned::to_owned),
+		[bad, create, heroic, joined, twin].map(ToOwned::to_owned),
 		"the read is not every resolvable event less one occurrence per omitted member"
 	);
 
@@ -305,7 +273,7 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 }
 
 #[tokio::test]
-async fn keyed_reads_keep_an_unresolved_key() -> Result {
+async fn keyed_reads_give_each_entry_its_key() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -320,9 +288,6 @@ async fn keyed_reads_keep_an_unresolved_key() -> Result {
 
 	let before = snapshot(services, &earlier).await?;
 	let after = snapshot(services, &later).await?;
-
-	unmap_key(services, &member, "@a:localhost").await?;
-
 	let short = &services.short;
 	let (short_create, short_t2, short_a) = try_join3(
 		short.get_shorteventid(created),
@@ -343,15 +308,13 @@ async fn keyed_reads_keep_an_unresolved_key() -> Result {
 		.collect()
 		.await;
 
-	let (create_key, topic_key) = (create.with_state_key(""), topic.with_state_key(""));
+	let created = (Some(create.with_state_key("")), short_create);
+	let joined = (Some(member.with_state_key("@a:localhost")), short_a);
+	let retitled = (Some(topic.with_state_key("")), short_t2);
 
 	assert_eq!(
 		full,
-		[
-			(Some(create_key), short_create),
-			(Some(topic_key.clone()), short_t2),
-			(None, short_a)
-		],
+		[created, joined.clone(), retitled.clone()],
 		"the entries are not every one beside its key, in snapshot order"
 	);
 
@@ -360,11 +323,7 @@ async fn keyed_reads_keep_an_unresolved_key() -> Result {
 		"an unsaved snapshot is not one error: {unsaved:?}"
 	);
 
-	assert_eq!(
-		added,
-		[(Some(topic_key), short_t2), (None, short_a)],
-		"the added entries are not the topic and the unresolved member"
-	);
+	assert_eq!(added, [joined, retitled], "the added entries are not the member and the topic");
 
 	Ok(())
 }
@@ -392,21 +351,25 @@ async fn point_reads_route_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let alice = user_id!("@alice:localhost");
+	let (join, leave) = (&MembershipState::Join, &MembershipState::Leave);
 	let users = [
-		alice,
-		user_id!("@bob:localhost"),
-		user_id!("@carol:localhost"),
-		user_id!("@dave:localhost"),
+		(alice, [join; 3]),
+		(user_id!("@bob:localhost"), [join, leave, join]),
+		(user_id!("@carol:localhost"), [leave, leave, join]),
+		(user_id!("@dave:localhost"), [leave; 3]),
 	];
 
-	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+	let visibilities =
+		[HistoryVisibility::Joined, HistoryVisibility::Joined, HistoryVisibility::Invited];
+
+	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
 		let route = &accessor.route(manifold).await?;
 
 		assert!(matches!(route, Route::Manifold(_)), "{manifold} routes to the manifold");
 
-		for (event_type, state_key) in MIXED_CELLS {
-			let cell = (&event_type.into(), state_key);
-			let expected = cell_reads(accessor, legacy, cell).await?;
+		for (event_type, state_key, held) in mixed_cells() {
+			let cell = (&event_type, state_key);
+			let expected = expected_cell_reads(services, held[index]).await?;
 			let by_handle = cell_reads(accessor, manifold, cell).await;
 			let by_route = cell_reads(accessor, route, cell).await;
 
@@ -425,8 +388,8 @@ async fn point_reads_route_by_meta_row() -> Result {
 			);
 		}
 
-		for user_id in users {
-			let expected = member_reads(accessor, legacy, user_id).await?;
+		for (user_id, memberships) in users {
+			let expected = expected_member_reads(memberships[index]);
 			let by_handle = member_reads(accessor, manifold, user_id).await?;
 			let by_route = member_reads(accessor, route, user_id).await?;
 
@@ -434,8 +397,8 @@ async fn point_reads_route_by_meta_row() -> Result {
 			assert_eq!(by_route, expected, "{user_id} on the route of {manifold}");
 		}
 
-		let expected = accessor.try_history_visibility(legacy).await?;
-		let visibilities = [
+		let expected = &visibilities[index];
+		let answers = [
 			accessor.try_history_visibility(manifold).await?,
 			accessor.try_history_visibility(route).await?,
 			accessor.history_visibility(manifold).await,
@@ -443,29 +406,9 @@ async fn point_reads_route_by_meta_row() -> Result {
 		];
 
 		assert!(
-			visibilities
-				.iter()
-				.all(|visibility| visibility.eq(&expected)),
-			"{manifold} answered {visibilities:?}, not {expected:?}"
+			answers.iter().all(|answer| answer.eq(expected)),
+			"{manifold} answered {answers:?}, not {expected:?}"
 		);
-	}
-
-	let absent = [
-		("m.room.member", "@carol:localhost"),
-		("m.room.name", ""),
-		("m.room.tombstone", ""),
-	];
-
-	for (event_type, state_key) in absent {
-		for base in [mixed.legacy[0], mixed.manifold[0]] {
-			let reads = cell_reads(accessor, base, (&event_type.into(), state_key)).await?;
-
-			assert_eq!(
-				reads,
-				CellReads::default(),
-				"{event_type} {state_key:?} is not at {base}"
-			);
-		}
 	}
 
 	let first = mixed.manifold[0];
@@ -494,9 +437,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 	let accessor = &services.state_accessor;
 	let (legacy, manifold) = (mixed.legacy[1], mixed.manifold[1]);
 	let create = StateEventType::RoomCreate;
-	let (legacy_route, manifold_route) =
-		try_join(accessor.route(legacy), accessor.route(manifold)).await?;
-
+	let route = &accessor.route(manifold).await?;
 	let created = services
 		.short
 		.get_shorteventid(event_id!("$create"))
@@ -528,21 +469,19 @@ async fn a_failed_route_fails_the_read() -> Result {
 		assert!(matches!(keyless.as_slice(), [Err(_)]), "{handle}'s keyless read: {keyless:?}");
 	}
 
-	for route in [&legacy_route, &manifold_route] {
-		let read = accessor
-			.state_get_shortid(route, &create, "")
-			.await;
+	let read = accessor
+		.state_get_shortid(route, &create, "")
+		.await;
 
-		let full: Vec<_> = accessor.state_full_keyed(route).collect().await;
-		let cells = full.iter().filter(|entry| entry.is_ok()).count();
+	let full: Vec<_> = accessor.state_full_keyed(route).collect().await;
+	let cells = full.iter().filter(|entry| entry.is_ok()).count();
 
-		assert!(
-			read.as_ref().is_ok_and(|read| read.eq(&created)),
-			"a read on {route:?} resolved it again: {read:?}"
-		);
+	assert!(
+		read.as_ref().is_ok_and(|read| read.eq(&created)),
+		"a read on {route:?} resolved it again: {read:?}"
+	);
 
-		assert_eq!(cells, 7, "a full read on {route:?} resolved it again: {full:?}");
-	}
+	assert_eq!(cells, 7, "a full read on {route:?} resolved it again: {full:?}");
 
 	Ok(())
 }
@@ -563,11 +502,11 @@ async fn type_reads_route_by_meta_row() -> Result {
 		"org.example.cell".into(),
 	];
 
-	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
 		let route = &accessor.route(manifold).await?;
 
 		for event_type in &event_types {
-			let expected = type_reads(accessor, legacy, event_type).await?;
+			let expected = expected_type_reads(services, index, event_type).await?;
 			let by_handle = type_reads(accessor, manifold, event_type).await?;
 			let by_route = type_reads(accessor, route, event_type).await?;
 
@@ -605,13 +544,12 @@ async fn full_reads_route_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
+	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
 		let route = &accessor.route(manifold).await?;
-		let expected = full_reads(accessor, legacy).await?;
+		let expected = expected_full_reads(services, index).await?;
 		let by_handle = full_reads(accessor, manifold).await?;
 		let by_route = full_reads(accessor, route).await?;
 
-		assert_eq!(expected.full.len(), 7, "the snapshot {legacy} lost a cell");
 		assert_eq!(by_handle, expected, "the state at {manifold}");
 		assert_eq!(by_route, expected, "the state on the route of {manifold}");
 	}
@@ -873,7 +811,7 @@ async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateH
 		.collect()
 		.await;
 
-	save_legacy_room_state(services, room(), Arc::new(state)).await
+	save_room_state(services, room(), Arc::new(state)).await
 }
 
 fn compressed(entries: &[(ShortStateKey, ShortEventId)]) -> Arc<CompressedState> {

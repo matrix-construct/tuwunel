@@ -53,6 +53,13 @@ pub(crate) struct Mixed {
 	pub(crate) departure: OwnedEventId,
 }
 
+/// A cell of the room by its type and state key, with the event each state holds
+/// there.
+///
+/// The events follow the order of [`Mixed::manifold`], `None` where that state
+/// lacks the cell.
+type Cell = (StateEventType, &'static str, [Option<&'static EventId>; 3]);
+
 type Stored = (TypeStateKey, CompressedStateEvent);
 
 // Far above any count a test store reaches, so none is a snapshot's handle.
@@ -149,6 +156,46 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 		message: message.to_owned(),
 		departure: departure.to_owned(),
 	})
+}
+
+/// Lists the cells one of the room's states holds.
+///
+/// The index is the state's in [`Mixed::manifold`]. A cell the state lacks is
+/// left out, and the rest come in the order of [`mixed_cells`].
+pub(crate) fn mixed_state(index: usize) -> impl Iterator<Item = (TypeStateKey, OwnedEventId)> {
+	mixed_cells()
+		.into_iter()
+		.filter_map(move |(kind, state_key, held)| {
+			let event_id = held[index]?.to_owned();
+
+			Some((kind.with_state_key(state_key), event_id))
+		})
+}
+
+/// Lists every cell the room's states set, and a last one none of them sets.
+///
+/// The list is written out apart from the edits that store the states, so a read
+/// compared with it is compared with neither store.
+pub(crate) fn mixed_cells() -> [Cell; 10] {
+	let [create, alice] = [event_id!("$create"), event_id!("$alice")].map(Some);
+	let [bob, bob_leave] = [event_id!("$bob"), event_id!("$bob_leave")].map(Some);
+	let [joined, invited] = [event_id!("$visibility"), event_id!("$visibility_c")].map(Some);
+	let topics = [event_id!("$topic_a"), event_id!("$topic_b"), event_id!("$topic_c")];
+	let [carol, name] = [event_id!("$carol"), event_id!("$name")].map(Some);
+	let [short, long] = [event_id!("$short"), event_id!("$long")].map(Some);
+
+	[
+		("m.room.create".into(), "", [create; 3]),
+		(MEMBER.into(), "@alice:localhost", [alice; 3]),
+		(MEMBER.into(), "@bob:localhost", [bob, bob_leave, bob]),
+		(MEMBER.into(), "@carol:localhost", [None, None, carol]),
+		(VISIBILITY.into(), "", [joined, joined, invited]),
+		(TOPIC.into(), "", topics.map(Some)),
+		("m.room.name".into(), "", [None, name, None]),
+		(CUSTOM.into(), "a", [short, short, None]),
+		(CUSTOM.into(), "aa", [long, None, long]),
+		("m.room.tombstone".into(), "", [None; 3]),
+	]
 }
 
 async fn stored(

@@ -95,7 +95,7 @@ pub(crate) use self::{
 		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
 	},
 	held::{Moves, Oldest, held_through_write},
-	mixed_route::{mixed_fixture, mixed_route},
+	mixed_route::{mixed_cells, mixed_fixture, mixed_route, mixed_state},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
 	room_state::{

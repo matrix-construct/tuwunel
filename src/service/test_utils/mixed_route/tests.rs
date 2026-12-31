@@ -60,7 +60,7 @@ async fn pairs_hold_equal_states() -> Result {
 
 	let left = services
 		.state_accessor
-		.state_get_id(legacy[1], &"m.room.member".into(), user_id!("@bob:localhost").as_str())
+		.state_get_id(manifold[1], &"m.room.member".into(), user_id!("@bob:localhost").as_str())
 		.await?;
 
 	assert_eq!(current, legacy[1], "the room's pointer is not the second snapshot");
