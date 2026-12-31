@@ -2,7 +2,10 @@
 
 use serde_json::{Value, json};
 use tuwunel_core::{Err, Result, err, ruma::OwnedRoomId};
-use tuwunel_service::Services;
+use tuwunel_service::{
+	Services,
+	rooms::{short::ShortStateHash, state_accessor::Route},
+};
 
 use self::{
 	client::{Client, register},
@@ -87,10 +90,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 	assert_empty_requested_field(&unstable_empty, &healthy_room, UNSTABLE_RESPONSE)?;
 	drop(unstable_empty);
 
-	let statediffs = services.db.get("shortstatehash_statediff")?;
-
-	statediffs.remove(&after_shortstatehash.to_be_bytes());
-	services.clear_cache().await;
+	damage_state(services, after_shortstatehash).await?;
 
 	let fallback = sync(services, base, token, Some(&since), true, Some(STABLE_REQUEST)).await?;
 
@@ -116,8 +116,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 
 	drop(fallback);
 
-	statediffs.remove(&legacy_shortstatehash.to_be_bytes());
-	services.clear_cache().await;
+	damage_state(services, legacy_shortstatehash).await?;
 
 	let omitted = sync(services, base, token, Some(&since), true, Some(STABLE_REQUEST)).await?;
 
@@ -267,6 +266,30 @@ fn assert_empty_requested_field(response: &Value, room_id: &OwnedRoomId, field: 
 	if !empty || room.get("state").is_some() {
 		return Err!("room {room_id} did not return empty requested field {field}");
 	}
+
+	Ok(())
+}
+
+/// Removes the row that a state is read from, in the store that holds it.
+///
+/// The caches go too, since a state read before is kept there.
+async fn damage_state(services: &Services, shortstatehash: ShortStateHash) -> Result {
+	let route = services
+		.state_accessor
+		.route(shortstatehash)
+		.await?;
+
+	let map = match route {
+		| Route::Legacy(_) => "shortstatehash_statediff",
+		| Route::Manifold(_) => "shortstatehash_statemeta",
+	};
+
+	services
+		.db
+		.get(map)?
+		.remove(&shortstatehash.to_be_bytes());
+
+	services.clear_cache().await;
 
 	Ok(())
 }

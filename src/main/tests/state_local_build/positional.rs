@@ -1,17 +1,24 @@
+use futures::TryStreamExt;
 use tuwunel_core::{
-	Err, Error, Result,
+	Err, Error, Result, err,
 	ruma::{EventId, OwnedEventId, RoomId, UserId, events::StateEventType},
 	utils::result::NotFound,
 };
 use tuwunel_matrix::{
 	EventTypeExt, pdu::into_outgoing_federation, room::state::resolution::StateMap,
 };
-use tuwunel_service::Services;
+use tuwunel_service::{
+	Services,
+	rooms::{short::ShortStateHash, state_accessor::Route},
+};
 
-use super::helpers::{
-	ExpectedWalkOutcome, append_message, assert_one_settled_walk, counter_delta,
-	set_forward_extremities, set_forward_extremity, sign_outlier_message, sign_state,
-	suppress_upgrade,
+use super::{
+	helpers::{
+		ExpectedWalkOutcome, append_message, assert_one_settled_walk, counter_delta,
+		set_forward_extremities, set_forward_extremity, sign_outlier_message, sign_state,
+		suppress_upgrade,
+	},
+	states::record_state_before,
 };
 
 pub(super) async fn positional_rejection_stays_uncommitted(
@@ -219,15 +226,59 @@ async fn replace_state_before_without(
 		.filter(|(key, _)| *key != selected)
 		.collect();
 
-	let compressed = services
-		.state_compressor
-		.compress_state_map(&state)
+	match services
+		.state_accessor
+		.route(shortstatehash)
+		.await?
+	{
+		| Route::Legacy(_) => {
+			let compressed = services
+				.state_compressor
+				.compress_state_map(&state)
+				.await?;
+
+			services
+				.state
+				.set_event_state(event_id, room_id, compressed)
+				.await
+				.map(drop)
+		},
+		| Route::Manifold(_) => {
+			let reduced = store_side_state(services, room_id, shortstatehash, &state).await?;
+
+			record_state_before(services, event_id, reduced).await
+		},
+	}
+}
+
+/// Stores a state as a side version over a version of the room's chain.
+///
+/// A side version leaves the room's pointer, and the chain it follows, as they
+/// are.
+async fn store_side_state(
+	services: &Services,
+	room_id: &RoomId,
+	anchor: ShortStateHash,
+	state: &StateMap<OwnedEventId>,
+) -> Result<ShortStateHash> {
+	let shorteventids: Vec<_> = services
+		.short
+		.multi_get_or_create_shorteventid(state.values().map(AsRef::as_ref))
+		.try_collect()
 		.await?;
 
-	services
-		.state
-		.set_event_state(event_id, room_id, compressed)
-		.await?;
+	let grouped = services
+		.manifold
+		.prepare_group(room_id, anchor, state.keys().zip(shorteventids))
+		.await?
+		.ok_or_else(|| err!("state-before fixture changed no entry"))?;
 
-	Ok(())
+	let (txn, shortstatehash, count) = services
+		.manifold
+		.stage_group(services.db.txn(), grouped);
+
+	txn.execute();
+	drop(count);
+
+	Ok(shortstatehash)
 }

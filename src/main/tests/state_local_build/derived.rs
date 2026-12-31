@@ -2,14 +2,23 @@ use tuwunel_core::{
 	Result, boxed,
 	ruma::{
 		RoomId, UserId,
-		events::{StateEventType, room::member::MembershipState},
+		events::{
+			StateEventType,
+			room::{
+				member::{MembershipState, RoomMemberEventContent},
+				name::RoomNameEventContent,
+			},
+		},
 	},
 };
+use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
 
-use super::helpers::{
-	append_membership, append_message, append_state, assert_accepts_derived, restore_room_state,
-	set_forward_extremities, sign_message,
+use super::{
+	helpers::{
+		append_membership, append_message, append_state, assert_accepts_derived, sign_message,
+	},
+	states::deliver_sibling,
 };
 use crate::client::register;
 
@@ -27,30 +36,24 @@ pub(super) async fn sibling_state_prevs_both_resolve<'a>(
 	append_membership(services, user_id, room_id, &joiner, MembershipState::Invite).await?;
 
 	let parent = append_message(services, user_id, room_id, "sibling parent").await?;
-	let parent_before = services.state.pdu_shortstatehash(&parent).await?;
-	let join =
-		append_membership(services, &joiner, room_id, &joiner, MembershipState::Join).await?;
-
-	let join_after = services
-		.state
-		.get_room_shortstatehash(room_id)
-		.await?;
-
-	restore_room_state(services, room_id, parent_before, &parent).await;
-
-	let rename = append_state(services, user_id, room_id, "sibling rename").await?;
+	let joined = RoomMemberEventContent::new(MembershipState::Join);
+	let joined = PduBuilder::state(joiner.as_str(), &joined);
+	let named = RoomNameEventContent::new("sibling rename".to_owned());
+	let named = PduBuilder::state("", &named);
+	let join = deliver_sibling(services, joined, &joiner, room_id, &parent).await?;
+	let rename = deliver_sibling(services, named, user_id, room_id, &parent).await?;
 	let join_before = services.state.pdu_shortstatehash(&join).await?;
 	let rename_before = services.state.pdu_shortstatehash(&rename).await?;
 
 	// Both siblings set state over one snapshot, so dropping either fork fails below.
 	assert_eq!(join_before, rename_before, "{context} fixture states diverged");
 
-	restore_room_state(services, room_id, join_after, &join).await;
-	set_forward_extremities(services, room_id, [join.as_ref(), rename.as_ref()]).await;
-
 	let (top, top_json) = sign_message(services, &joiner, room_id, "sibling top").await?;
 
 	assert_eq!(top.prev_events.len(), 2, "{context} fixture did not fork");
+
+	// The room's own state now names another rename, so only the prevs lead to theirs.
+	append_state(services, user_id, room_id, "sibling later").await?;
 	assert_accepts_derived(services, room_id, &top, top_json, context).await?;
 
 	let top_before = services

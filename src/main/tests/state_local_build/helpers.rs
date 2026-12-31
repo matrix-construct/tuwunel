@@ -1,6 +1,6 @@
 use std::{iter::once, time::Duration};
 
-use futures::{StreamExt, TryFutureExt};
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use tuwunel_core::{
@@ -727,50 +727,6 @@ pub(super) async fn redeliver(
 		.await
 		.map(|handled| handled.is_some())
 		.map_err(|error| err!("{context} failed to handle the incoming PDU: {error}"))
-}
-
-pub(super) async fn restore_room_state(
-	services: &Services,
-	room_id: &RoomId,
-	shortstatehash: ShortStateHash,
-	event_id: &EventId,
-) {
-	let state_lock = services.state.mutex.lock(room_id).await;
-
-	services
-		.state
-		.set_room_state(room_id, shortstatehash, &state_lock);
-
-	services
-		.state
-		.set_forward_extremities(room_id, once(event_id), &state_lock)
-		.await
-		.expect("the forward extremities are replaced");
-}
-
-/// Checks that a room is back at the state `intact`.
-///
-/// Every entry of the state must still read, whatever the fixture damaged beside
-/// it.
-pub(super) async fn assert_restored(
-	services: &Services,
-	room_id: &RoomId,
-	intact: ShortStateHash,
-	fixture: &str,
-) -> Result {
-	let restored = services
-		.state
-		.get_room_shortstatehash(room_id)
-		.await?;
-
-	assert_eq!(restored, intact, "{fixture} fixture did not restore the current room state");
-
-	services
-		.state_accessor
-		.state_full_keyed_complete(intact)
-		.map_ok(drop)
-		.map_err(|error| err!("{fixture} fixture corrupted the restored state: {error}"))
-		.await
 }
 
 pub(super) async fn set_forward_extremity(

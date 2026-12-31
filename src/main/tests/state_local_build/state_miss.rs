@@ -1,13 +1,16 @@
 use tuwunel_core::{
 	Result,
-	ruma::{EventId, UserId},
+	ruma::{EventId, UserId, events::room::message::RoomMessageEventContent},
 };
+use tuwunel_matrix::pdu::PduBuilder;
 use tuwunel_service::Services;
 
-use super::helpers::{
-	ExpectedWalkOutcome, append_message, append_state, assert_fetches, assert_restored,
-	create_room, remove_short_row, restore_room_state, set_forward_extremities, sign_message,
-	sign_outlier_message,
+use super::{
+	helpers::{
+		ExpectedWalkOutcome, append_message, append_state, assert_fetches, create_room,
+		sign_message, sign_outlier_message,
+	},
+	states::{dangle_state, deliver_sibling, state_before},
 };
 
 pub(super) async fn degree_one_state_miss(
@@ -17,26 +20,11 @@ pub(super) async fn degree_one_state_miss(
 	user_id: &UserId,
 ) -> Result {
 	let room_id = create_room(services, base, token).await?;
-	let anchor = append_message(services, user_id, &room_id, "degree one anchor").await?;
-	let intact_state = services.state.pdu_shortstatehash(&anchor).await?;
-
-	append_state(services, user_id, &room_id, "degree one change").await?;
-
 	let boundary = append_message(services, user_id, &room_id, "degree one boundary").await?;
 	let (incoming, incoming_json) =
 		sign_outlier_message(services, user_id, &room_id, "degree one top").await?;
 
-	let corrupt_state = services
-		.state
-		.pdu_shortstatehash(&boundary)
-		.await?;
-
-	assert_ne!(intact_state, corrupt_state, "degree one fixture reused the intact state");
-	restore_room_state(services, &room_id, intact_state, &anchor).await;
-	remove_short_row(services, "shortstatehash_statediff", corrupt_state).await?;
-
-	assert_restored(services, &room_id, intact_state, "degree one").await?;
-
+	dangle_state(services, &room_id, &boundary).await?;
 	assert_all_committed(services, incoming.event_id.as_ref(), "degree one state miss").await?;
 	assert_fetches(
 		services,
@@ -57,34 +45,27 @@ pub(super) async fn sibling_state_miss(
 ) -> Result {
 	let room_id = create_room(services, base, token).await?;
 	let boundary = append_message(services, user_id, &room_id, "sibling boundary").await?;
-	let boundary_state = services
-		.state
-		.pdu_shortstatehash(&boundary)
-		.await?;
 
 	append_state(services, user_id, &room_id, "sibling left change").await?;
 
 	let left = append_message(services, user_id, &room_id, "sibling left").await?;
-
-	restore_room_state(services, &room_id, boundary_state, &boundary).await;
-
-	let right = append_message(services, user_id, &room_id, "sibling right").await?;
-
-	set_forward_extremities(services, &room_id, [left.as_ref(), right.as_ref()]).await;
+	let right = PduBuilder::timeline(&RoomMessageEventContent::text_plain("sibling right"));
+	let right = deliver_sibling(services, right, user_id, &room_id, &boundary).await?;
 
 	let (incoming, incoming_json) =
 		sign_message(services, user_id, &room_id, "sibling top").await?;
 
-	let left_state = services.state.pdu_shortstatehash(&left).await?;
-	let right_state = services.state.pdu_shortstatehash(&right).await?;
+	let left_state = state_before(services, &left).await?;
+	let right_state = state_before(services, &right).await?;
 
+	assert_eq!(incoming.prev_events.len(), 2, "sibling fixture did not fork");
 	assert_ne!(left_state, right_state, "sibling fixture states did not diverge");
 
 	services
 		.timeline
 		.add_pdu_outlier(&incoming.event_id, &incoming_json);
 
-	remove_short_row(services, "shortstatehash_statediff", left_state).await?;
+	dangle_state(services, &room_id, &left).await?;
 	assert_all_committed(services, incoming.event_id.as_ref(), "sibling state miss").await?;
 	assert_fetches(
 		services,

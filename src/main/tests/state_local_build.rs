@@ -68,6 +68,8 @@ mod sliding_sync;
 mod soft_fail;
 #[path = "state_local_build/state_miss.rs"]
 mod state_miss;
+#[path = "state_local_build/states.rs"]
+mod states;
 #[path = "client/sync.rs"]
 mod sync;
 #[path = "fixture/wait.rs"]

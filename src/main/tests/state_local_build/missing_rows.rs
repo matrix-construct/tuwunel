@@ -1,11 +1,14 @@
 use tuwunel_core::{Result, ruma::UserId};
 use tuwunel_service::Services;
 
-use super::helpers::{
-	CacheHandling, ExpectedWalkOutcome, PduFailure, append_message, append_state, assert_fetches,
-	assert_no_memo, assert_restored, assert_unevaluable, corrupt_timeline_pdu, create_room,
-	held_message_chain, remove_short_row, restore_room_state, set_forward_extremities,
-	set_forward_extremity, sign_outlier_message, suppress_upgrade,
+use super::{
+	helpers::{
+		CacheHandling, ExpectedWalkOutcome, PduFailure, append_message, append_state,
+		assert_fetches, assert_no_memo, assert_unevaluable, corrupt_timeline_pdu, create_room,
+		held_message_chain, remove_short_row, set_forward_extremities, set_forward_extremity,
+		sign_outlier_message, suppress_upgrade,
+	},
+	states::dangle_state,
 };
 
 pub(super) async fn missing_state_diff(
@@ -15,26 +18,11 @@ pub(super) async fn missing_state_diff(
 	user_id: &UserId,
 ) -> Result {
 	let room_id = create_room(services, base, token).await?;
-	let anchor = append_message(services, user_id, &room_id, "state diff anchor").await?;
-	let intact_state = services.state.pdu_shortstatehash(&anchor).await?;
-
-	append_state(services, user_id, &room_id, "state diff change").await?;
-
 	let boundary = append_message(services, user_id, &room_id, "state diff boundary").await?;
 	let (held, top, top_json) =
 		held_message_chain(services, user_id, &room_id, &boundary).await?;
 
-	let corrupt_state = services
-		.state
-		.pdu_shortstatehash(&boundary)
-		.await?;
-
-	assert_ne!(intact_state, corrupt_state, "state diff fixture reused the intact state");
-	restore_room_state(services, &room_id, intact_state, &anchor).await;
-	remove_short_row(services, "shortstatehash_statediff", corrupt_state).await?;
-
-	assert_restored(services, &room_id, intact_state, "state diff").await?;
-
+	dangle_state(services, &room_id, &boundary).await?;
 	suppress_upgrade(services, held.event_id.as_ref())?;
 	assert_unevaluable(services, top.event_id.as_ref(), "missing state diff").await?;
 	assert_fetches(
