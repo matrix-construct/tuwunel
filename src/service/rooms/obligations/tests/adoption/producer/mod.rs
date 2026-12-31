@@ -13,17 +13,13 @@ use ruma::{
 	event_id,
 	events::{
 		TimelineEventType,
-		room::{
-			create::RoomCreateEventContent,
-			join_rules::{JoinRule, RoomJoinRulesEventContent},
-			member::{MembershipState, RoomMemberEventContent},
-		},
+		room::{create::RoomCreateEventContent, join_rules::JoinRule, member::MembershipState},
 	},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
-use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduEvent, RawPduId};
+use tuwunel_matrix::pdu::{PduCount, PduEvent, RawPduId};
 
 use super::{
 	super::{
@@ -39,7 +35,10 @@ use crate::{
 		obligations::key::{adoption_gate, encode, gate, tag},
 		timeline::{Rewrite, RoomMutexGuard},
 	},
-	test_utils::{Redaction, damage_root, fixture, pdu_json, phased_fixture, redact},
+	test_utils::{
+		Redaction, created_room, damage_root, fixture, membership, pdu_json, phased_fixture,
+		redact,
+	},
 };
 
 #[tokio::test]
@@ -521,11 +520,6 @@ async fn redact_as(
 ///
 /// A redaction there names its target at the event's top level.
 async fn joined_v10_room(services: &Services, room: &RoomId) -> Result<RoomMutexGuard> {
-	let _short_id = services
-		.short
-		.get_or_create_shortroomid(room)
-		.await?;
-
 	let (creator, member) = (creator(), member());
 	let state_lock = services.state.mutex.lock(room).await;
 	let create = RoomCreateEventContent {
@@ -533,21 +527,16 @@ async fn joined_v10_room(services: &Services, room: &RoomId) -> Result<RoomMutex
 		..RoomCreateEventContent::new_v1(creator.to_owned())
 	};
 
-	let join = RoomMemberEventContent::new(MembershipState::Join);
-	let rules = RoomJoinRulesEventContent::new(JoinRule::Public);
-	let events = [
-		(creator, PduBuilder::state("", &create)),
-		(creator, PduBuilder::state(creator.as_str(), &join)),
-		(creator, PduBuilder::state("", &rules)),
-		(member, PduBuilder::state(member.as_str(), &join)),
-	];
-
-	for (sender, builder) in events {
-		services
-			.timeline
-			.build_and_append_pdu(builder, sender, room, &state_lock)
-			.await?;
-	}
+	created_room(services, room, creator, &create, JoinRule::Public, &state_lock).await?;
+	services
+		.timeline
+		.build_and_append_pdu(
+			membership(member, MembershipState::Join),
+			member,
+			room,
+			&state_lock,
+		)
+		.await?;
 
 	Ok(state_lock)
 }

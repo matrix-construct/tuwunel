@@ -977,22 +977,36 @@ pub(crate) async fn invite_only(
 	creator: &UserId,
 	state_lock: &RoomMutexGuard,
 ) -> Result {
-	let _short_id = services
-		.short
-		.get_or_create_shortroomid(room)
-		.await?;
-
 	let create = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,
 		..RoomCreateEventContent::new_v11()
 	};
 
-	let rules = PduBuilder::state("", &RoomJoinRulesEventContent::new(JoinRule::Invite));
+	created_room(services, room, creator, &create, JoinRule::Invite, state_lock).await
+}
+
+/// Creates a room from its create event's content and its join rule, with
+/// `creator` joined.
+///
+/// The guard must belong to `room`.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn created_room(
+	services: &Services,
+	room: &RoomId,
+	creator: &UserId,
+	create: &RoomCreateEventContent,
+	rule: JoinRule,
+	state_lock: &RoomMutexGuard,
+) -> Result {
+	let _short_id = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await?;
 
 	let events = [
-		PduBuilder::state("", &create),
+		PduBuilder::state("", create),
 		membership(creator, MembershipState::Join),
-		rules,
+		PduBuilder::state("", &RoomJoinRulesEventContent::new(rule)),
 	];
 
 	services

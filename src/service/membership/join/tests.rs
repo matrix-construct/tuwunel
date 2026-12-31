@@ -7,7 +7,7 @@ use ruma::{
 	api::{error::ErrorKind, federation::membership::create_join_event::v2::RoomState},
 	events::room::{
 		create::RoomCreateEventContent,
-		join_rules::{JoinRule, RoomJoinRulesEventContent},
+		join_rules::JoinRule,
 		member::{MembershipState, RoomMemberEventContent},
 	},
 	room_id,
@@ -26,7 +26,7 @@ use super::{Join, merge_member_content, merge_restricted_signature, parse_join};
 use crate::{
 	Services,
 	membership::test_utils::{parsed_template, templates_with_unsigned},
-	test_utils::{fixture, remote_key, remote_signed, signed_state, with_field},
+	test_utils::{created_room, fixture, remote_key, remote_signed, signed_state, with_field},
 };
 
 const MAX_BYTES: usize = 4096;
@@ -199,30 +199,13 @@ async fn a_join_to_a_held_room_with_no_frontier_is_not_unknown() -> Result {
 /// Its join rule is public, so any local user may join it.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn public_room(services: &Services, room_id: &RoomId, creator: &UserId) -> Result {
-	let _shortroomid = services
-		.short
-		.get_or_create_shortroomid(room_id)
-		.await?;
-
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let create = RoomCreateEventContent {
 		room_version: RoomVersionId::V11,
 		..RoomCreateEventContent::new_v11()
 	};
 
-	let join = RoomMemberEventContent::new(MembershipState::Join);
-	let rules = RoomJoinRulesEventContent::new(JoinRule::Public);
-
-	let events = [
-		PduBuilder::state("", &create),
-		PduBuilder::state(creator.as_str(), &join),
-		PduBuilder::state("", &rules),
-	];
-
-	services
-		.timeline
-		.build_and_append_pdus(events, creator, room_id, &state_lock)
-		.await
+	created_room(services, room_id, creator, &create, JoinRule::Public, &state_lock).await
 }
 
 async fn leave(services: &Services, room_id: &RoomId, user_id: &UserId) -> Result {
