@@ -9,7 +9,7 @@ use std::{
 	pin::pin,
 	sync::{
 		Arc, OnceLock,
-		atomic::{AtomicBool, AtomicU64, Ordering},
+		atomic::{AtomicU64, Ordering},
 	},
 	task::{Wake, Waker},
 };
@@ -41,9 +41,12 @@ use super::{
 };
 use crate::{
 	Service as _, Services,
-	rooms::obligations::{
-		Audience,
-		key::{audience, encode, tag},
+	rooms::{
+		obligations::{
+			Audience,
+			key::{audience, encode, tag},
+		},
+		short::ShortRoomId,
 	},
 	test_utils::{
 		Redaction, appservice_registration, fixture, invite, join, loaded_fixture, pdu_id,
@@ -73,14 +76,18 @@ type StagedKey = (String, Vec<u8>);
 /// A key a watcher reads, with its map's name.
 type WatchedKey = (&'static str, Vec<u8>);
 
+/// Records, as the room's state pointer first notifies, the retired frontier
+/// and the count of the event then in the room's timeline with its count still
+/// pending.
+///
+/// The watched event's own count is unknown until its append returns, so every
+/// count then pending is looked up. Zero stands for none.
 struct RetiredAtStateWrite {
 	services: Arc<Services>,
+	shortroomid: ShortRoomId,
 	retired: AtomicU64,
-	row_stored: Arc<AtomicBool>,
-	row_before_state: AtomicBool,
+	placed: AtomicU64,
 }
-
-struct TimelineStored(Arc<AtomicBool>);
 
 /// Records, as its watcher first notifies, whether each of its keys is
 /// readable.
@@ -173,19 +180,12 @@ async fn accepting_an_invite_installs_state_before_publishing_the_join() -> Resu
 	invite(services, room, creator, member).await?;
 	let state_lock = services.state.mutex.lock(room).await;
 	let shortroomid = services.short.get_shortroomid(room).await?;
-	let row_stored = Arc::new(AtomicBool::new(false));
-	let row_waker = Waker::from(Arc::new(TimelineStored(row_stored.clone())));
-	let row_watcher =
-		pin!(services.db["pduid_pdu"].watch_raw_prefix_once(shortroomid.to_be_bytes()));
-
-	assert!(poll_once(row_watcher, &row_waker).is_pending());
-
 	let observed = Arc::new(RetiredAtStateWrite {
 		services: services.clone(),
+		shortroomid,
 		// A missing notification must fail the publication assertion too.
 		retired: AtomicU64::new(u64::MAX),
-		row_stored,
-		row_before_state: AtomicBool::new(false),
+		placed: AtomicU64::new(0),
 	});
 
 	let waker = Waker::from(observed.clone());
@@ -197,10 +197,12 @@ async fn accepting_an_invite_installs_state_before_publishing_the_join() -> Resu
 		panic!("join must have an accepted timeline position");
 	};
 
-	assert!(
-		observed.row_before_state.load(Ordering::SeqCst),
+	assert_eq!(
+		observed.placed.load(Ordering::SeqCst),
+		count,
 		"current state referenced a join before its timeline row existed"
 	);
+
 	assert!(
 		observed.retired.load(Ordering::SeqCst) < count,
 		"join was published before its current state was installed"
@@ -1151,16 +1153,22 @@ impl Wake for RetiredAtStateWrite {
 	fn wake(self: Arc<Self>) { self.wake_by_ref(); }
 
 	fn wake_by_ref(self: &Arc<Self>) {
-		self.row_before_state
-			.store(self.row_stored.load(Ordering::SeqCst), Ordering::SeqCst);
+		let Self { services, shortroomid, retired, placed } = &**self;
+		let pending = services.globals.pending_count();
+		let frontier = pending.start;
+		let timeline = &services.db["pduid_pdu"];
+		let in_timeline = pending
+			.map(|count| count.saturating_add(1))
+			.find(|&count| {
+				let count = PduCount::Normal(count);
+				let pdu_id: RawPduId = PduId { shortroomid: *shortroomid, count }.into();
 
-		self.retired
-			.store(self.services.globals.current_count(), Ordering::SeqCst);
+				timeline.exists_blocking(&pdu_id).is_ok()
+			});
+
+		placed.store(in_timeline.unwrap_or_default(), Ordering::SeqCst);
+		retired.store(frontier, Ordering::SeqCst);
 	}
-}
-
-impl Wake for TimelineStored {
-	fn wake(self: Arc<Self>) { self.0.store(true, Ordering::SeqCst); }
 }
 
 impl Wake for ReadableAtWrite {

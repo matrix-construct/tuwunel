@@ -453,14 +453,14 @@ where
 	Ok((state, alice_join_id, taken))
 }
 
-/// A remote join's replay holds its first count unretired until the join's
-/// write is visible.
+/// The retired frontier stays behind a remote join's replayed members until the
+/// join's write is visible.
 ///
-/// Later members take later counts, dropped as taken, so readers following the
-/// retired frontier cannot pass a replayed member's row while the first is
-/// held. The creator's replayed join, first by user ID, takes that count.
+/// The room's new state takes the join's oldest count, held through the write,
+/// and a replayed member a later one, dropped as taken. A reader following the
+/// frontier then cannot pass the creator's replayed row before it is there.
 #[tokio::test]
-async fn a_remote_joins_replay_count_is_held_until_its_write() -> Result {
+async fn a_remote_joins_replay_stays_past_the_frontier_until_its_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -477,19 +477,19 @@ async fn a_remote_joins_replay_count_is_held_until_its_write() -> Result {
 		let globals = &services.globals;
 
 		joined_position(services, room_id, bob()).is_some_and(|count| {
-			count <= globals.pending_count().end && !globals.count_retired(count)
+			count <= globals.pending_count().end && globals.current_count() < count
 		})
 	})
 	.await?;
 
-	assert_eq!(seen, [Some(true)], "the replay's first count retired before its write");
+	assert_eq!(seen, [Some(true)], "the frontier passed a replayed member before its write");
 
 	let position = services
 		.state_cache
 		.get_joined_count(room_id, bob())
 		.await?;
 
-	assert!(services.globals.count_retired(position), "it retires once the write is done");
+	assert!(services.globals.current_count() >= position, "it passes once the write is done");
 
 	Ok(())
 }
