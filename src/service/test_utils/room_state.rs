@@ -8,7 +8,7 @@ use std::{iter::once, sync::Arc};
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{EventId, OwnedEventId, RoomId};
 use tuwunel_core::{
-	Result, at,
+	Error, Result, at,
 	result::NotFound,
 	utils::{IterStream, stream::TryReadyExt},
 };
@@ -120,6 +120,21 @@ pub(crate) async fn damage_state(services: &Services, shortstatehash: ShortState
 	services.state_compressor.clear_cache().await;
 
 	Ok(())
+}
+
+/// Reports whether a read gave one item, the failure [`missed`] reports.
+///
+/// An empty read or one more item is no such answer.
+pub(crate) fn missed_once<T>(items: &[Result<T>]) -> bool {
+	matches!(items, [item] if missed(item))
+}
+
+/// Reports whether a read failed because its state handle has no version.
+///
+/// A not-found error never counts, whatever it says: a lost state must not read
+/// as one that lacks a cell.
+pub(crate) fn missed<T>(read: &Result<T>) -> bool {
+	matches!(read, Err(Error::Database(message)) if message.contains("Missing state IDs"))
 }
 
 /// Reads a whole state, from the store that holds it.

@@ -647,10 +647,9 @@ pub fn stage_room_state(
 ///
 /// The required state keys are derived from the proposed event and room
 /// authorization rules, each read by one point lookup in the room's current
-/// snapshot. A room without current state yields an empty map. A key never
-/// interned, a cell absent from the state, an unmapped event or a missing PDU
-/// is omitted, and any other failed read is an error; an event requiring no key
-/// reads nothing past the pointer.
+/// snapshot. A room without current state yields an empty map. A cell absent from
+/// the state, an unmapped event or a missing PDU is omitted, and any other failed
+/// read is an error; an event requiring no key reads nothing past the pointer.
 #[implement(Service)]
 #[expect(clippy::too_many_arguments)]
 #[tracing::instrument(skip(self, content), level = "debug")]
@@ -692,7 +691,7 @@ where
 	let (state_keys, event_ids): (AuthKeys, AuthShortIds) = required
 		.into_iter()
 		.try_stream()
-		// Serial, so later reads reuse the snapshot an earlier read loaded.
+		// Serial, as an event needs a handful of keys at most.
 		.try_filter_map(async |key: TypeStateKey| {
 			self.services
 				.state_accessor

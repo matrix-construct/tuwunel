@@ -8,8 +8,12 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
-use futures::{FutureExt, Stream, TryFutureExt, future::ok};
-use tuwunel_core::{Result, implement};
+use futures::{
+	FutureExt, Stream, TryFutureExt,
+	future::{ok, ready},
+	stream::once,
+};
+use tuwunel_core::{Error, Result, err, implement};
 
 use crate::rooms::{manifold::Version, short::ShortStateHash};
 
@@ -112,6 +116,27 @@ pub async fn route(&self, shortstatehash: ShortStateHash) -> Result<Route> {
 		.resolve(shortstatehash)
 		.map_ok(|version| version.map_or(Route::Legacy(shortstatehash), Route::Manifold))
 		.await
+}
+
+/// Streams the error of [`missing`], once.
+///
+/// A strict read that ended empty instead would pass a lost state off as one
+/// without entries.
+pub(super) fn missing_entries<T>(
+	shortstatehash: ShortStateHash,
+) -> impl Stream<Item = Result<T>> + Send
+where
+	T: Send,
+{
+	once(ready(Err(missing(shortstatehash))))
+}
+
+/// The error a strict read returns for a state handle without a version.
+///
+/// It is a database error, which `optional()` and `present()` do not take for an
+/// absent cell. A best-effort read still answers its default over one.
+pub(super) fn missing(shortstatehash: ShortStateHash) -> Error {
+	err!(Database("Missing state IDs: state {shortstatehash} has no version."))
 }
 
 /// Returns a base's route, resolving a bare handle.

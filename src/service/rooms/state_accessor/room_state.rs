@@ -90,8 +90,8 @@ pub fn room_state_full_pdus<'a>(
 
 /// Returns the event ID for one current state tuple.
 ///
-/// The room's current snapshot must exist, and both short-ID mappings must
-/// resolve for `(event_type, state_key)`.
+/// The room's current state must hold an event for `(event_type, state_key)`,
+/// whose short ID must resolve.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn room_state_get_id(
@@ -128,8 +128,9 @@ pub fn room_state_keys_with_ids<'a>(
 
 /// Streams state keys for one current state event type.
 ///
-/// Failure to resolve the current snapshot is yielded as an error. Individual
-/// state-key mapping failures are omitted by the best-effort inner stream.
+/// Failure to read the room's state pointer is yielded as an error. A pointer to a
+/// handle without a version gives no keys, and an entry that cannot be read is
+/// omitted.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub fn room_state_keys<'a>(

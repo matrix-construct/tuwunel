@@ -6,6 +6,7 @@
 
 mod complete;
 mod expected;
+mod missing;
 
 use std::sync::Arc;
 
@@ -123,46 +124,6 @@ async fn contains_reads_one_cell() -> Result {
 			.await,
 		"an unsaved snapshot holds a cell"
 	);
-
-	Ok(())
-}
-
-/// A handle that names no state is an error for every tuple, whether or not its
-/// state key was ever registered.
-///
-/// Read as a state without the tuple, it would show a joined user as gone.
-#[tokio::test]
-async fn a_handle_naming_no_state_is_an_error_for_every_key() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let accessor = &services.state_accessor;
-	let kind = &StateEventType::RoomMember;
-	let (registered, unregistered) = (user_id!("@known:localhost"), user_id!("@new:localhost"));
-	let nowhere: ShortStateHash = u64::MAX;
-
-	services
-		.short
-		.get_or_create_shortstatekey(kind, registered.as_str())
-		.await?;
-
-	for user_id in [registered, unregistered] {
-		let membership = accessor
-			.try_user_membership(nowhere, user_id)
-			.await;
-
-		let found = accessor
-			.state_get_shortid(nowhere, kind, user_id.as_str())
-			.await;
-
-		assert!(membership.is_err(), "{user_id} has a membership in no state: {membership:?}");
-		assert!(
-			found.is_err_and(|error| !error.is_not_found()),
-			"{user_id} is merely absent from no state"
-		);
-	}
 
 	Ok(())
 }

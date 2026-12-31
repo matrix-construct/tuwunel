@@ -285,7 +285,7 @@ async fn an_unreadable_layer_leaves_no_state() -> Result {
 }
 
 #[tokio::test]
-async fn a_duplicate_keeps_todays_point_read() -> Result {
+async fn a_duplicate_keeps_its_lowest_event() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
@@ -303,13 +303,6 @@ async fn a_duplicate_keeps_todays_point_read() -> Result {
 		Ok((100, Some(cells), 1)),
 		"the lowest event under a short key is kept, the other left out",
 	);
-
-	let point_read = services
-		.state_accessor
-		.state_get_shortid(100, &StateEventType::RoomMember, "@a:x")
-		.await;
-
-	assert_eq!(text(point_read), Ok(5), "today's point read returns the event kept");
 
 	Ok(())
 }

@@ -1,9 +1,10 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
-//! A read takes a state handle, or the route a request already resolved for it,
-//! and reads the store that route names. The reads that answer in short state
-//! keys serve the legacy arms of the others: they take a handle alone and read
-//! the legacy store, the only one that holds such keys.
+//! A read takes a state handle, or the route a request already resolved for it.
+//! To the reads of one cell or one type, a handle without a version is an error;
+//! the reads of a whole state take such a handle's state from the legacy store.
+//! The reads that answer in short state keys serve them there, the only store
+//! that holds such keys.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
@@ -44,7 +45,7 @@ use serde::Deserialize;
 use tuwunel_core::{
 	Err, Error, Result, at, err, implement, pair_of,
 	utils::{
-		result::{FlatOk, NotFound},
+		result::FlatOk,
 		stream::{
 			BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools,
 			automatic_amplification,
@@ -53,7 +54,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
 
-use super::{Base, Route};
+use super::{
+	Base, Route,
+	route::{missing, missing_entries},
+};
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash, ShortStateKey},
 	state_compressor::{
@@ -256,8 +260,8 @@ where
 
 /// Reports whether a state snapshot contains one state tuple.
 ///
-/// Failure to resolve the base's route or the tuple's short state key, or to
-/// load the snapshot, is treated as absence.
+/// A base without a version, or a failure to resolve its route or to read the
+/// cell, is treated as absence.
 #[implement(super::Service)]
 pub async fn state_contains<'a, Handle>(
 	&self,
@@ -319,9 +323,9 @@ where
 
 /// Returns one short event ID from a selected state snapshot.
 ///
-/// A manifold version is read by the `(event_type, state_key)` cell itself; a
-/// legacy snapshot is searched for the tuple's short state key. An absent tuple
-/// is returned as not found.
+/// The state is read by the `(event_type, state_key)` cell itself. An absent
+/// tuple is returned as not found, and a handle without a version as a database
+/// error.
 #[implement(super::Service)]
 pub async fn state_get_shortid<'a, Handle>(
 	&self,
@@ -339,8 +343,8 @@ where
 
 /// Finds one short event ID in a selected state snapshot.
 ///
-/// `None` when the snapshot does not hold the tuple. A failure while resolving
-/// the base's route or reading the snapshot is an error.
+/// `None` when the state does not hold the tuple. A base without a version, or a
+/// failure while resolving its route or reading the cell, is an error.
 #[implement(super::Service)]
 async fn state_find_shortid(
 	&self,
@@ -355,44 +359,8 @@ async fn state_find_shortid(
 				.version_get(version, event_type, state_key)
 				.await,
 
-		| Route::Legacy(shortstatehash) =>
-			self.legacy_shortid(*shortstatehash, event_type, state_key)
-				.await,
+		| Route::Legacy(shortstatehash) => Err(missing(*shortstatehash)),
 	}
-}
-
-/// Finds one short event ID in a legacy snapshot.
-///
-/// `None` when the snapshot does not hold the tuple, as when its state key was
-/// never registered. The snapshot is loaded first even then, so a handle that
-/// names no state is an error rather than a state without the tuple.
-#[implement(super::Service)]
-async fn legacy_shortid(
-	&self,
-	shortstatehash: ShortStateHash,
-	event_type: &StateEventType,
-	state_key: &str,
-) -> Result<Option<ShortEventId>> {
-	let full_state = self.load_full_state(shortstatehash).await?;
-	let shortstatekey = self
-		.services
-		.short
-		.get_shortstatekey(event_type, state_key)
-		.await
-		.present()?;
-
-	let entry = shortstatekey.and_then(|shortstatekey| {
-		let start = compress_state_event(shortstatekey, 0);
-		let end = compress_state_event(shortstatekey, u64::MAX);
-
-		full_state.range(start..=end).next().copied()
-	});
-
-	let shorteventid = entry
-		.map(parse_compressed_state_event)
-		.map(at!(1));
-
-	Ok(shorteventid)
 }
 
 /// Streams resolvable events of one type from a state snapshot.
@@ -456,11 +424,9 @@ where
 
 /// Streams state keys and short event IDs for one type in a snapshot.
 ///
-/// A failure to resolve the base's route or to load the snapshot is yielded as
-/// an error, as is each entry that cannot be read. A manifold version is read by
-/// the type; a legacy snapshot is buffered whole and filtered, and an entry
-/// whose state key cannot be resolved is an error there, since its type is then
-/// unknown.
+/// A failure to resolve the base's route is yielded as an error, as are a handle
+/// without a version and each entry that cannot be read. The read visits the
+/// requested type alone, so damage to another type cannot interrupt it.
 #[implement(super::Service)]
 pub fn state_keys_with_shortids<'a, Handle>(
 	&'a self,
@@ -486,43 +452,14 @@ fn keys_with_shortids_on<'a>(
 			.version_type(version, event_type)
 			.left_stream(),
 
-		| Route::Legacy(shortstatehash) => self
-			.legacy_keys_with_shortids(*shortstatehash, event_type)
-			.right_stream(),
+		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
 	}
-}
-
-#[implement(super::Service)]
-fn legacy_keys_with_shortids<'a>(
-	&'a self,
-	shortstatehash: ShortStateHash,
-	event_type: &'a StateEventType,
-) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + 'a {
-	let of_type = move |((entry_type, state_key), shorteventid): (TypeStateKey, ShortEventId)| {
-		let entry = entry_type
-			.eq(event_type)
-			.then_some((state_key, shorteventid));
-
-		Ok(entry)
-	};
-
-	self.state_full_shortids(shortstatehash)
-		.try_unzip()
-		.map_ok(move |(shortstatekeys, shorteventids): (Vec<_>, Vec<_>)| {
-			self.services
-				.short
-				.multi_get_statekey_from_short(shortstatekeys.into_iter().stream())
-				.zip(shorteventids.into_iter().stream())
-				.map(|(key, shorteventid)| key.map(|key| (key, shorteventid)))
-				.ready_try_filter_map(of_type)
-		})
-		.try_flatten_stream()
 }
 
 /// Streams state keys for one event type in a snapshot.
 ///
-/// Route, snapshot and state-key failures are skipped, so the stream is best
-/// effort.
+/// A failed route or entry is skipped, and a handle without a version has no
+/// keys, so the stream is best effort.
 #[implement(super::Service)]
 pub fn state_keys<'a, Handle>(
 	&'a self,
@@ -538,8 +475,7 @@ where
 
 /// Streams one type's state keys on a route, without the entries' events.
 ///
-/// The legacy arm resolves the snapshot's keys as they arrive; pairing them with
-/// their events takes every short ID of the snapshot first.
+/// Best effort: a route without a version has none.
 #[implement(super::Service)]
 fn keys_on<'a>(
 	&'a self,
@@ -555,21 +491,7 @@ fn keys_on<'a>(
 			.map(at!(0))
 			.left_stream(),
 
-		| Route::Legacy(shortstatehash) => {
-			let shortstatekeys = self
-				.state_full_shortids(*shortstatehash)
-				.ignore_err()
-				.map(at!(0));
-
-			self.services
-				.short
-				.multi_get_statekey_from_short(shortstatekeys)
-				.ready_filter_map(Result::ok)
-				.ready_filter_map(move |(entry_type, state_key)| {
-					entry_type.eq(event_type).then_some(state_key)
-				})
-				.right_stream()
-		},
+		| Route::Legacy(_) => empty().right_stream(),
 	}
 }
 
