@@ -1,8 +1,6 @@
 use axum::extract::State;
 use futures::StreamExt;
-use rand::seq::SliceRandom;
 use ruma::{
-	OwnedServerName,
 	api::federation::query::{get_profile_information, get_room_information},
 	profile::ProfileFieldValue,
 };
@@ -24,26 +22,10 @@ pub(crate) async fn get_room_information_route(
 		.resolve_for_server(&body.room_alias)
 		.await?;
 
-	let mut servers: Vec<OwnedServerName> = services
-		.state_cache
-		.room_servers(&room_id)
-		.map(ToOwned::to_owned)
-		.collect()
+	let servers = services
+		.alias
+		.available_servers(&room_id, &body.room_alias, [])
 		.await;
-
-	servers.sort_unstable();
-	servers.dedup();
-
-	servers.shuffle(&mut rand::rng());
-
-	// insert our server as the very first choice if in list
-	if let Some(server_index) = servers
-		.iter()
-		.position(|server| server == services.globals.server_name())
-	{
-		servers.swap_remove(server_index);
-		servers.insert(0, services.globals.server_name().to_owned());
-	}
 
 	Ok(get_room_information::v1::Response { room_id, servers })
 }

@@ -2,10 +2,8 @@
 mod tests;
 
 use axum::extract::State;
-use futures::StreamExt;
-use rand::seq::SliceRandom;
 use ruma::{
-	OwnedServerName, RoomAliasId, RoomId, UserId,
+	RoomAliasId, RoomId, UserId,
 	api::{
 		client::alias::{create_alias, delete_alias, get_alias},
 		error::ErrorKind,
@@ -118,7 +116,11 @@ pub(crate) async fn get_alias_route(
 		.await
 		.map_err(unresolved)?;
 
-	let servers = room_available_servers(&services, &room_id, &room_alias, servers).await;
+	let servers = services
+		.alias
+		.available_servers(&room_id, &room_alias, servers)
+		.await;
+
 	debug!(?room_alias, ?room_id, "available servers: {servers:?}");
 
 	Ok(get_alias::v3::Response::new(room_id, servers))
@@ -179,45 +181,4 @@ async fn retire_canonical_alias(
 		.build_and_append_pdu(PduBuilder::state("", &content), sender_user, room_id, &state_lock)
 		.await
 		.map(|_| ())
-}
-
-async fn room_available_servers(
-	services: &Services,
-	room_id: &RoomId,
-	room_alias: &RoomAliasId,
-	pre_servers: Vec<OwnedServerName>,
-) -> Vec<OwnedServerName> {
-	// find active servers in room state cache to suggest
-	let mut servers: Vec<OwnedServerName> = services
-		.state_cache
-		.room_servers(room_id)
-		.map(ToOwned::to_owned)
-		.collect()
-		.await;
-
-	// push any servers we want in the list already (e.g. responded remote alias
-	// servers, room alias server itself)
-	servers.extend(pre_servers);
-
-	servers.sort_unstable();
-	servers.dedup();
-
-	// shuffle list of servers randomly after sort and dedupe
-	servers.shuffle(&mut rand::rng());
-
-	// insert our server as the very first choice if in list, else check if we can
-	// prefer the room alias server first
-	if let Some(server_index) = servers
-		.iter()
-		.position(|server_name| services.globals.server_is_ours(server_name))
-	{
-		servers.swap(0, server_index);
-	} else if let Some(alias_server_index) = servers
-		.iter()
-		.position(|server| server == room_alias.server_name())
-	{
-		servers.swap(0, alias_server_index);
-	}
-
-	servers
 }

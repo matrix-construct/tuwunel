@@ -19,7 +19,7 @@ use tuwunel_core::{
 	Err, Error, Result, boxed, debug, debug_warn, err, implement,
 	itertools::Itertools,
 	result::NotFound,
-	utils::{IterStream, MutexMap, MutexMapGuard, TryReadyExt, stream::TryIgnore},
+	utils::{IterStream, MutexMap, MutexMapGuard, TryReadyExt, shuffle, stream::TryIgnore},
 	warn,
 };
 use tuwunel_database::{Deserialized, Handle, Ignore, Interfix, Map, Txn, serialize_key};
@@ -532,6 +532,56 @@ async fn lookup_for_server(&self, alias: &RoomAliasId) -> Result<OwnedRoomId> {
 		// The appservice may have made the room without an answer.
 		| Err(_) => self.resolve_local_alias(alias).await,
 	}
+}
+
+/// Lists the servers a room can be reached through.
+///
+/// They are the servers of the room's members and those in `found`, which a
+/// lookup of the alias named. This server comes first when it is among them, or
+/// else the alias's own; the order of the others is random.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self, found))]
+pub async fn available_servers<Found>(
+	&self,
+	room_id: &RoomId,
+	alias: &RoomAliasId,
+	found: Found,
+) -> Vec<OwnedServerName>
+where
+	Found: IntoIterator<Item = OwnedServerName, IntoIter: Send> + Send,
+{
+	let servers = self
+		.services
+		.state_cache
+		.room_servers(room_id)
+		.map(ToOwned::to_owned)
+		.chain(found.into_iter().stream())
+		.collect()
+		.await;
+
+	shuffled_behind(servers, [self.services.globals.server_name(), alias.server_name()])
+}
+
+/// Shuffles the distinct servers behind the first of `leaders` among them.
+///
+/// Without a leader among them, all are shuffled.
+fn shuffled_behind(
+	mut servers: Vec<OwnedServerName>,
+	leaders: [&ServerName; 2],
+) -> Vec<OwnedServerName> {
+	servers.sort_unstable();
+	servers.dedup();
+	shuffle(&mut servers);
+
+	let leader = leaders
+		.into_iter()
+		.find_map(|leader| servers.iter().position(|server| server == leader));
+
+	if let Some(leader) = leader {
+		servers.swap(0, leader);
+	}
+
+	servers
 }
 
 /// Moves a local alias to a room on a user's behalf, keeping its creator.
