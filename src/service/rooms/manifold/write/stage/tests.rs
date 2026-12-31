@@ -24,8 +24,8 @@ use crate::{
 	rooms::{
 		manifold::{
 			At, Chained, Prepared, Service,
-			key::{RoomPrefix, encoded_cmp, key_buf},
-			meta::TailKey,
+			key::{IndexKey, Position, RoomPrefix, SideKey, encoded_cmp, key_buf},
+			meta::{TailKey, decode_tail},
 			tests::{
 				oracle::{Edit, Oracle, STATE_KEYS, Seeded, TYPES, cell, set},
 				rows::store,
@@ -152,7 +152,7 @@ async fn the_first_count_is_held_until_the_write_commits() -> Result {
 	let manifold = &services.manifold;
 
 	let single = room_id!("!h:x");
-	let first = chained(prepared(manifold, single, CREATE, "", 1).await?);
+	let first = created(manifold, single, 1).await?;
 
 	held_until_written(services, single, vec![first]).await?;
 
@@ -199,7 +199,7 @@ async fn a_moved_pointer_refuses_the_stage_before_any_count() -> Result {
 	refused_before_a_count(services, room_id, vec![over_c2], "a removed pointer").await?;
 
 	let fresh = room_id!("!m:x.y");
-	let absent = chained(prepared(manifold, fresh, CREATE, "", 4).await?);
+	let absent = created(manifold, fresh, 4).await?;
 
 	point(services, fresh, c2).await;
 	refused_before_a_count(services, fresh, vec![absent], "a pointer set since").await?;
@@ -295,7 +295,7 @@ async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result
 	store(manifold, &kept)?;
 	point(services, neighbour, 701).await;
 
-	let first = chained(prepared(manifold, room_id, CREATE, "", 10).await?);
+	let first = created(manifold, room_id, 10).await?;
 	let changes = first.changes().to_vec();
 	let (txn, staged, state_lock) = stage(services, room_id, [first]).await?;
 	let created = staged.handles[0];
@@ -370,11 +370,75 @@ async fn an_undecodable_key_refuses_the_first_write() -> Result {
 
 	services.db[MAIN].insert(&parts.concat(), b"");
 
-	let first = chained(prepared(manifold, room_id, CREATE, "", 1).await?);
+	let first = created(manifold, room_id, 1).await?;
 
 	refused_with(services, room_id, vec![first], "an undecodable key", is_codec).await?;
 
 	assert_eq!(pointer(services, room_id).await?, None, "no pointer written");
+
+	Ok(())
+}
+
+/// Keys that name another room's versions are cleared without those versions.
+///
+/// `!k:x` holds an index key at a chain version of `!o:x`, a side key in one of
+/// its groups, and an index key at a version whose meta row does not decode. Its
+/// first write deletes the three keys. `!o:x` keeps its versions and its group's
+/// tail, and the undecodable row, which names no room, stays. A failed read of the
+/// meta rows refuses the write instead.
+#[tokio::test]
+async fn keys_naming_another_rooms_versions_spare_them() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!k:x");
+	let other = left_behind(room_id!("!o:x"));
+
+	store(manifold, &other)?;
+
+	for (map, key) in [
+		(INDEX, key_buf::<IndexKey<'_>>((room_id, Position(700)))),
+		(INDEX, key_buf::<IndexKey<'_>>((room_id, Position(710)))),
+		(SIDE, key_buf::<SideKey<'_>>((room_id, 704, T, "a", Position(706)))),
+	] {
+		services.db[map].insert(&key, b"");
+	}
+
+	services.db[META].insert(&key_buf(710_u64), b"\xEE");
+
+	let first = created(manifold, room_id, 10).await?;
+
+	manifold.meta_read.fail();
+	refused_with(services, room_id, [first], "an unread meta row", is_database).await?;
+	manifold.meta_read.recover();
+
+	let first = created(manifold, room_id, 10).await?;
+	let (txn, staged, state_lock) = stage(services, room_id, [first]).await?;
+
+	txn.execute();
+	drop(state_lock);
+	assert_versions(manifold, &other).await?;
+
+	let tail = services.db[META]
+		.get(&key_buf::<TailKey>((704, Interfix)))
+		.await
+		.and_then(|tail| decode_tail(&tail));
+
+	assert_eq!(tail.ok(), Some(706), "the other room's group lost its tail");
+
+	let undecodable = services.db[META].get(&key_buf(710_u64)).await;
+
+	assert!(undecodable.is_ok(), "a meta row naming no room is deleted");
+
+	let first = key_buf::<IndexKey<'_>>((room_id, Position(staged.handles[0])));
+	let index = keys(services, INDEX, room_id).await?;
+	let side = keys(services, SIDE, room_id).await?;
+
+	assert_eq!(index, [first], "the index map keeps a stray key");
+	assert!(side.is_empty(), "the side map keeps a stray key: {side:?}");
 
 	Ok(())
 }
@@ -531,14 +595,15 @@ async fn refused_before_a_count(
 	refused_with(services, room_id, versions, case, is_inconsistent).await
 }
 
-async fn refused_with<Expected>(
+async fn refused_with<Versions, Expected>(
 	services: &Services,
 	room_id: &RoomId,
-	versions: Vec<Chained>,
+	versions: Versions,
 	case: &str,
 	expected: Expected,
 ) -> Result
 where
+	Versions: IntoIterator<Item = Chained, IntoIter: Send> + Send,
 	Expected: Fn(&Error) -> bool,
 {
 	let pending = services.globals.pending_count().end;
@@ -619,6 +684,13 @@ fn present<'a>(
 		.expect("the room has state")
 }
 
+/// Prepares a room's create event as its first version.
+async fn created(manifold: &Service, room_id: &RoomId, event: ShortEventId) -> Result<Chained> {
+	prepared(manifold, room_id, CREATE, "", event)
+		.await
+		.map(chained)
+}
+
 async fn prepared(
 	manifold: &Service,
 	room_id: &RoomId,
@@ -677,3 +749,5 @@ fn walked() -> &'static RoomId { room_id!("!s:x") }
 fn refused(attempt: &Result) -> bool { attempt.as_ref().is_err_and(is_inconsistent) }
 
 fn is_codec(error: &Error) -> bool { matches!(error, Error::SerdeDe(..)) }
+
+fn is_database(error: &Error) -> bool { matches!(error, Error::Database(..)) }

@@ -39,7 +39,7 @@ pub struct Service {
 	db: Data,
 	services: Arc<OnceServices>,
 
-	/// Fails the meta get that resolves a handle.
+	/// Fails the meta reads that resolve a handle or find whose version it is.
 	#[cfg(test)]
 	pub(crate) meta_read: Fault,
 

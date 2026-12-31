@@ -11,14 +11,18 @@ use std::{iter::once, sync::Arc};
 #[cfg(test)]
 use std::{num::NonZeroU64, sync::atomic::Ordering::Relaxed};
 
+use futures::{StreamExt, TryStreamExt};
 use ruma::RoomId;
 use tuwunel_core::{
 	Err, Result, debug_warn, error, implement,
-	itertools::Itertools,
+	result::NotFound,
 	smallvec::{SmallVec, smallvec},
-	utils::{split_first, stream::TryReadyExt},
+	utils::{
+		BoolExt, split_first,
+		stream::{IterStream, TryReadyExt},
+	},
 };
-use tuwunel_database::{Interfix, Map, Txn, deserialize_key};
+use tuwunel_database::{Interfix, Map, Qry, Txn, deserialize_key};
 
 use super::{
 	chain::{Chained, Parent, Prepared},
@@ -30,7 +34,7 @@ use crate::{
 		manifold::{
 			At, Service,
 			key::{IndexKey, MainKey, Position, RoomPrefix, SideKey, key_buf},
-			meta::TailKey,
+			meta::{Meta, TailKey},
 		},
 		short::ShortStateHash,
 		state::RoomMutexGuard,
@@ -245,7 +249,9 @@ fn draw(&self) -> (u64, Permit) {
 ///
 /// The main, side and index maps are scanned under the room's prefix; each key
 /// is deleted, and so are the meta rows of the versions they name and the tail
-/// rows of the groups. The deletes commit with the room's first version.
+/// rows of the groups. A key may be damaged and name another room's version: the
+/// key is deleted, and a version whose meta row does not name this room stays.
+/// The deletes commit with the room's first version.
 #[implement(Service)]
 async fn stage_cleanup(&self, txn: Txn, room_id: &RoomId) -> Result<Txn> {
 	let db = &self.db;
@@ -268,14 +274,18 @@ async fn stage_cleanup(&self, txn: Txn, room_id: &RoomId) -> Result<Txn> {
 	let cleared = scanned(cleared, index, &prefix, index_place).await?;
 
 	let Cleared { txn, positions, groups, deleted } = cleared;
-	let metas = positions
-		.into_iter()
-		.sorted_unstable()
-		.dedup()
-		.map(key_buf);
+	let handles = distinct(positions, &groups);
+	let foreign = self.not_owned(room_id, &handles).await?;
 
+	if foreign.is_empty().is_false() {
+		debug_warn!(%room_id, ?foreign, "Kept versions a room's keys name that are not its own.");
+	}
+
+	let is_own = |handle: &u64| foreign.binary_search(handle).is_err();
+	let metas = handles.into_iter().filter(is_own).map(key_buf);
 	let tails = groups
 		.into_iter()
+		.filter(is_own)
 		.map(|group| key_buf::<TailKey>((group, Interfix)));
 
 	let meta = &db.shortstatehash_statemeta;
@@ -288,6 +298,41 @@ async fn stage_cleanup(&self, txn: Txn, room_id: &RoomId) -> Result<Txn> {
 	}
 
 	Ok(txn)
+}
+
+/// Finds which of `handles` have a meta row that does not name the room, in the
+/// order given.
+///
+/// A row that does not decode names no room, so its handle is one of them. A
+/// handle without a row is not, as it names no version of any room.
+#[implement(Service)]
+async fn not_owned(
+	&self,
+	room_id: &RoomId,
+	handles: &[ShortStateHash],
+) -> Result<Vec<ShortStateHash>> {
+	let versions = || handles.iter().copied().stream();
+
+	versions()
+		.qry(&self.db.shortstatehash_statemeta)
+		.zip(versions())
+		.map(|(meta, handle)| {
+			#[cfg(test)]
+			let meta = self.meta_read.read(meta);
+
+			meta.present().map(|meta| (meta, handle))
+		})
+		.ready_try_filter_map(|(meta, handle)| {
+			let foreign = meta
+				.as_deref()
+				.map(Meta::decode)
+				.is_some_and(|meta| !meta.is_ok_and(|meta| meta.room_id == room_id))
+				.then_some(handle);
+
+			Ok(foreign)
+		})
+		.try_collect()
+		.await
 }
 
 async fn scanned<Placed>(
@@ -306,6 +351,14 @@ where
 			Ok(cleared.row(map, key, position, group))
 		})
 		.await
+}
+
+/// Merges the positions and the groups a room's keys name, each once, in order.
+fn distinct(mut positions: Vec<u64>, groups: &[u64]) -> Vec<u64> {
+	positions.extend_from_slice(groups);
+	positions.sort_unstable();
+	positions.dedup();
+	positions
 }
 
 fn main_place(key: &[u8]) -> Result<Place> {
