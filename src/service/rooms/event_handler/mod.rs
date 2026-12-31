@@ -25,6 +25,8 @@ mod state_at_incoming;
 mod state_local_build;
 mod upgrade_outlier_pdu;
 
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::{fmt::Write, num::NonZeroUsize, sync::Arc};
 
 use async_trait::async_trait;
@@ -33,6 +35,8 @@ use ruma::{OwnedRoomId, RoomVersionId, events::AnyStrippedStateEvent, serde::Raw
 use tuwunel_core::{Result, utils::MutexMap};
 use tuwunel_database::Map;
 
+#[cfg(test)]
+use self::fetch_state::StateIds;
 pub(super) use self::parse_incoming_pdu::{Requested, parse_requested_pdu};
 use self::{
 	backoff::BackoffCounters,
@@ -97,6 +101,10 @@ pub struct Service {
 	/// Fails the fast check of whether an incoming event is already accepted.
 	#[cfg(test)]
 	pub(crate) accepted_mapping: Fault,
+
+	/// Answers every fetch of an event's state, once set, without a request.
+	#[cfg(test)]
+	pub(crate) fetched_state: OnceLock<StateIds>,
 }
 
 struct Data {
@@ -136,6 +144,8 @@ impl crate::Service for Service {
 			prev_marker: Fault::default(),
 			#[cfg(test)]
 			accepted_mapping: Fault::default(),
+			#[cfg(test)]
+			fetched_state: OnceLock::new(),
 		}))
 	}
 

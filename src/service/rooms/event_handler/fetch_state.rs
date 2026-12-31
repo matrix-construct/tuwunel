@@ -14,7 +14,7 @@ use crate::fetcher::{Op, Opts};
 #[cfg(test)]
 mod tests;
 
-type StateIds = StateMap<OwnedEventId>;
+pub(super) type StateIds = StateMap<OwnedEventId>;
 
 #[derive(Deserialize)]
 struct StateIdsResponse {
@@ -34,6 +34,11 @@ pub(super) async fn fetch_state(
 	&self,
 	eval @ Eval { origin, room_id, event_id, .. }: Eval<'_>,
 ) -> Result<Option<StateIds>> {
+	#[cfg(test)]
+	if let Some(state) = self.fetched_state.get() {
+		return Ok(Some(state.clone()));
+	}
+
 	let opts = Opts::new(Op::StateIds, room_id.to_owned())
 		.event_id(event_id.to_owned())
 		.hint(origin.to_owned())

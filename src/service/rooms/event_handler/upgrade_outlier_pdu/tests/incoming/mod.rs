@@ -7,6 +7,7 @@
 mod crash;
 mod departure;
 mod extends;
+mod memo;
 mod pending;
 mod protected;
 mod recorded;
