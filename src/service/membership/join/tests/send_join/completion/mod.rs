@@ -1,6 +1,8 @@
 //! A remote join completed against the state its send_join response admitted.
 
-use std::iter::once;
+mod versions;
+
+use std::{iter::once, sync::Arc};
 
 use futures::FutureExt;
 use ruma::{
@@ -20,13 +22,15 @@ use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 use super::{complete_join, federation_pdu, ingest_response};
 use crate::{
 	Services,
-	rooms::timeline::RoomMutexGuard,
+	rooms::{
+		short::ShortStateHash, state::event_row::State as EventState, timeline::RoomMutexGuard,
+	},
 	test_utils::{
 		Moves, Oldest, StateEvent, aggregate_count, alice_join, bob, creator_join, direct,
-		fixture, full_state, held_through_write, joined_position, member_event, one_write,
-		public_room, public_room_created, put_disabled_room_rules, put_power_rule,
-		put_predecessor_data, remote_key, remote_signed, signed, state_event, state_pointer,
-		timeline_room, with_field,
+		event_state, fixture, full_state, handle_map, held_through_write, joined_position,
+		member_event, one_write, public_room, public_room_created, put_disabled_room_rules,
+		put_power_rule, put_predecessor_data, remote_key, remote_signed, signed, state_event,
+		state_pointer, timeline_room, with_field,
 	},
 };
 
@@ -34,6 +38,8 @@ type State = StateMap<OwnedEventId>;
 
 /// A signed event beside its ID.
 type Event = (OwnedEventId, Value);
+
+const PLACED: &str = "eventid_pduid";
 
 /// A send_join response drops a forged local join and an event the rules deny,
 /// with the events citing each, and the joining user's join still completes.
@@ -285,7 +291,7 @@ async fn a_remote_rejoin_derives_its_state_from_the_response_not_the_pointer() -
 	let response = response.map(|(_, event)| event);
 	let state = ingest_response(services, room_id, &[], &response).await?;
 
-	complete_join(services, room_id, &state, (alice_join_id.clone(), alice_join)).await?;
+	joined_states(services, room_id, &state, (alice_join_id.clone(), alice_join)).await?;
 	assert_joined_over(services, room_id, state, alice, &alice_join_id).await?;
 
 	let stored = services
@@ -331,6 +337,52 @@ async fn a_remote_rejoin_derives_its_state_from_the_response_not_the_pointer() -
 	assert_eq!(highlights, 1, "dave's rule did not highlight her join once");
 
 	Ok(())
+}
+
+/// Completes a remote join and returns the states its row records, read as its
+/// write first notifies.
+///
+/// One probe watches the join's place in the timeline and one every state
+/// version. Both must find the join placed, with each state its row names stored,
+/// so neither state was written ahead of the join.
+async fn joined_states(
+	services: &Arc<Services>,
+	room_id: &RoomId,
+	state: &State,
+	join: Event,
+) -> Result<EventState> {
+	let join_id = join.0.clone();
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(&join_id)
+		.await?;
+
+	let rows = [(PLACED, KeyBuf::from_slice(join_id.as_bytes())), (handle_map(), KeyBuf::new())];
+	let join = complete_join(services, room_id, state, join).boxed(); // size firewall
+	let seen = one_write(services, &rows, join, move |services| {
+		let placed = services.db[PLACED].exists_blocking(join_id.as_bytes());
+		let row = event_state(services, shorteventid);
+		let stored = |handle: ShortStateHash| {
+			services.db[handle_map()]
+				.exists_blocking(&handle.to_be_bytes())
+				.is_ok()
+		};
+
+		let whole = placed.is_ok()
+			&& row.is_some_and(|row| stored(row.before) && row.after.is_none_or(stored));
+
+		(whole, row)
+	})
+	.await?;
+
+	let (whole, row) = seen[0].expect("the join's write never notified");
+
+	assert!(whole, "the join's write lacks a state its row names: {row:?}");
+	assert_eq!(seen[1], seen[0], "a state version outside the join's write");
+
+	let row = row.expect("the join has no row");
+
+	Ok(row)
 }
 
 /// A joiner the response names invited or joined takes one membership

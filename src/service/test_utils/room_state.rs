@@ -5,16 +5,22 @@ mod tests;
 
 use std::{iter::once, sync::Arc};
 
-use futures::{StreamExt, TryFutureExt, TryStreamExt};
+use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId};
-use tuwunel_core::{Result, at, utils::IterStream};
+use tuwunel_core::{
+	Result, at,
+	utils::{IterStream, stream::TryReadyExt},
+};
 use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
 use super::set_room_state;
 use crate::{
 	Service as _, Services,
 	rooms::{
-		manifold::{Prepared, Staged},
+		manifold::{
+			Prepared, Staged,
+			meta::{Key as MetaKey, Meta},
+		},
 		short::ShortStateHash,
 		state_accessor::Route,
 		state_compressor::{CompressedState, parse_compressed_state_event},
@@ -37,6 +43,8 @@ pub(crate) enum Store {
 ///
 /// A room that a test writes to after seeding it has its state here.
 pub(crate) const LIVE_STORE: Store = Store::Manifold;
+
+const META: &str = "shortstatehash_statemeta";
 
 const CONTENTS: [&str; 6] = [
 	"statehash_shortstatehash",
@@ -141,6 +149,34 @@ pub(crate) async fn state_row_counts(services: &Services) -> Vec<usize> {
 		.then(|map| services.db[*map].raw_keys().count())
 		.collect()
 		.await
+}
+
+/// Lists the versions of a room's state, oldest first.
+///
+/// Every meta row is read, so a version that no other row of the room names is
+/// listed too.
+pub(crate) async fn versions(
+	services: &Services,
+	room_id: &RoomId,
+) -> Result<Vec<ShortStateHash>> {
+	handles(services, room_id).try_collect().await
+}
+
+fn handles(
+	services: &Services,
+	room_id: &RoomId,
+) -> impl Stream<Item = Result<ShortStateHash>> + Send {
+	services.db[META]
+		.raw_stream()
+		.ready_try_filter_map(move |(key, value)| {
+			let MetaKey::Version(handle) = MetaKey::decode(key)? else {
+				return Ok(None);
+			};
+
+			let own = (Meta::decode(value)?.room_id == room_id).then_some(handle);
+
+			Ok(own)
+		})
 }
 
 async fn save_room_state_in(

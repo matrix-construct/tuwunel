@@ -100,7 +100,7 @@ pub(crate) use self::{
 	reopen::{open_server, readonly_server},
 	room_state::{
 		damage_state, full_state, handle_map, save_legacy_room_state, save_room_state,
-		state_row_counts, state_with,
+		state_row_counts, state_with, versions,
 	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, event_state,
