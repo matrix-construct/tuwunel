@@ -23,7 +23,9 @@ use tuwunel_matrix::pdu::PduBuilder;
 
 use crate::{
 	Services,
-	test_utils::{Crash, WatchedRow, crash_at_write, invite_only, phased_fixture, view},
+	test_utils::{
+		Crash, WatchedRow, crash_at_write, handle_map, invite_only, phased_fixture, view,
+	},
 };
 
 #[tokio::test]
@@ -180,7 +182,7 @@ async fn ended_after_sending(services: &Services) -> Result {
 /// narrowest key known before the event is built.
 ///
 /// Its timeline row, association and fresh delta are keyed by its ID, short
-/// ID and new snapshot, so their whole maps are watched; nothing else writes
+/// ID and new state, so their whole maps are watched; nothing else writes
 /// to them meanwhile. Its leaf and references are watched by the room's ID and
 /// a separator, and the room's pointer by the room's ID alone.
 fn core_rows(room: &RoomId) -> [WatchedRow; 6] {
@@ -192,7 +194,7 @@ fn core_rows(room: &RoomId) -> [WatchedRow; 6] {
 		("referencedevents", in_room),
 		("shorteventid_shortstatehash", KeyBuf::new()),
 		("roomid_shortstatehash", KeyBuf::from_slice(room.as_bytes())),
-		("shortstatehash_statediff", KeyBuf::new()),
+		(handle_map(), KeyBuf::new()),
 	]
 }
 

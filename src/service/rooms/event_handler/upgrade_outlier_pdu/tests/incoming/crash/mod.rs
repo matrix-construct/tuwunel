@@ -358,7 +358,8 @@ async fn lay(
 ///
 /// The association's key is the target's short ID, created here as the write's
 /// preparations would. The room's leaves are watched by its prefix, so a write
-/// of any of them, an old leaf's delete included, notifies.
+/// of any of them, an old leaf's delete included, notifies. So are the versions
+/// of its state, whose positions the write draws.
 async fn core_rows(
 	services: &Services,
 	room: &RoomId,
@@ -369,6 +370,7 @@ async fn core_rows(
 		|id: &EventId| KeyBuf::from_slice(&[room.as_bytes(), &[SEP], id.as_bytes()].concat());
 
 	let room_key = || KeyBuf::from_slice(room.as_bytes());
+	let room_prefix = || KeyBuf::from_slice(&[room.as_bytes(), &[SEP]].concat());
 	let prev_events: Vec<OwnedEventId> = from_value(event["prev_events"].clone())?;
 	let shorteventid = services
 		.short
@@ -377,9 +379,10 @@ async fn core_rows(
 
 	let rows = [
 		("eventid_pduid", KeyBuf::from_slice(target.as_bytes())),
-		("roomid_pduleaves", KeyBuf::from_slice(&[room.as_bytes(), &[SEP]].concat())),
+		("roomid_pduleaves", room_prefix()),
 		("shorteventid_shortstatehash", KeyBuf::from_slice(&shorteventid.to_be_bytes())),
 		("roomid_shortstatehash", room_key()),
+		("roomposition_changedcells", room_prefix()),
 		("roomuserid_joined", serialize_key((room, template.joiner))?),
 		("roomid_joinedcount", room_key()),
 	];

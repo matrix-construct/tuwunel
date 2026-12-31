@@ -1,11 +1,11 @@
-//! Seeds and damages room state in the store the live writers use.
+//! Seeds, damages and counts room state in the store the live writers use.
 
 #[cfg(test)]
 mod tests;
 
 use std::{iter::once, sync::Arc};
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use ruma::RoomId;
 use tuwunel_core::{Result, at, utils::IterStream};
 
@@ -36,6 +36,15 @@ pub(crate) enum Store {
 ///
 /// A room that a test writes to after seeding it has its state here.
 pub(crate) const LIVE_STORE: Store = Store::Legacy;
+
+const CONTENTS: [&str; 6] = [
+	"statehash_shortstatehash",
+	"shortstatehash_statediff",
+	"shortstatehash_statemeta",
+	"roomcellposition_shorteventid",
+	"roomgroupcellposition_shorteventid",
+	"roomposition_changedcells",
+];
 
 /// Saves a full state and makes it the room's current state, in the live
 /// writers' store.
@@ -70,6 +79,29 @@ pub(crate) async fn damage_state(services: &Services, shortstatehash: ShortState
 	services.state_compressor.clear_cache().await;
 
 	Ok(())
+}
+
+/// The map that gains a row for each new state, in the live writers' store.
+///
+/// The row's key is the state's handle.
+pub(crate) const fn handle_map() -> &'static str {
+	match LIVE_STORE {
+		| Store::Legacy => "shortstatehash_statediff",
+		| Store::Manifold => "shortstatehash_statemeta",
+	}
+}
+
+/// Counts the rows of each map that holds state contents, in both stores.
+///
+/// A state stored with nothing naming it still adds a row, so counts unchanged
+/// show that none was stored.
+pub(crate) async fn state_row_counts(services: &Services) -> Vec<usize> {
+	CONTENTS
+		.iter()
+		.stream()
+		.then(|map| services.db[*map].raw_keys().count())
+		.collect()
+		.await
 }
 
 async fn save_room_state_in(

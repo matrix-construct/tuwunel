@@ -42,9 +42,13 @@ type Entries = Vec<Entry>;
 /// The maps a read that stored its answer, or interned a key, would grow.
 ///
 /// Their row counts, taken before and after the reads, must not change.
-const WRITTEN: [&str; 4] = [
+const WRITTEN: [&str; 8] = [
 	"statehash_shortstatehash",
 	"shortstatehash_statediff",
+	"shortstatehash_statemeta",
+	"roomcellposition_shorteventid",
+	"roomgroupcellposition_shorteventid",
+	"roomposition_changedcells",
 	"statekey_shortstatekey",
 	"shortstatekey_statekey",
 ];

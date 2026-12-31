@@ -95,7 +95,10 @@ pub(crate) use self::{
 	mixed_route::{mixed_fixture, mixed_route},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
-	room_state::{damage_state, save_legacy_room_state, save_room_state},
+	room_state::{
+		LIVE_STORE, Store, damage_state, handle_map, save_legacy_room_state, save_room_state,
+		state_row_counts,
+	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,
 		joined_position, one_write, readable,

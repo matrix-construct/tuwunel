@@ -14,7 +14,6 @@ use std::{
 	task::Wake,
 };
 
-use futures::StreamExt;
 use ruma::{
 	CanonicalJsonObject, OwnedRoomId, RoomId, RoomVersionId, UserId, event_id,
 	events::{
@@ -33,9 +32,13 @@ use serde_json::{from_value, to_value};
 use tuwunel_core::{
 	Result,
 	config::Figment,
+	itertools::Itertools,
 	utils::{result::NotFound, u64_from_bytes},
 };
-use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
+use tuwunel_matrix::{
+	EventTypeExt,
+	pdu::{PduBuilder, PduEvent},
+};
 
 use super::{
 	RoomMutexGuard,
@@ -43,8 +46,14 @@ use super::{
 };
 use crate::{
 	Services,
-	rooms::short::{ShortEventId, ShortStateHash},
-	test_utils::{fixture, invite_only, pdu_json, with_state_key},
+	rooms::{
+		short::{ShortEventId, ShortStateHash},
+		state::event_row::State as EventState,
+	},
+	test_utils::{
+		LIVE_STORE, Store, fixture, handle_map, invite_only, leaves, pdu_json, state_row_counts,
+		with_state_key,
+	},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -76,6 +85,7 @@ struct AtMapping {
 struct Written {
 	before: Option<ShortStateHash>,
 	seen: Seen,
+	pointer_probe: Probe<Mapped>,
 	delta_probe: Probe<Mapped>,
 }
 
@@ -96,11 +106,10 @@ async fn a_changed_state_event_commits_its_state_in_its_write() -> Result {
 	invite_only(services, room, creator, &state_lock).await?;
 
 	let topic = PduBuilder::state("", &RoomTopicEventContent::new("changed".into()));
-	let Written { before, seen, delta_probe } =
-		in_one_write(services, room, topic, creator, &state_lock).await?;
+	let (before, seen) =
+		changed_in_one_write(services, room, topic, creator, &state_lock).await?;
 
 	assert!(before.is_some(), "the room held a snapshot");
-	assert_eq!(delta_probe.readable.get(), Some(&true), "its mapping with its delta");
 	assert_eq!(seen.association, before, "the event with the state before it");
 	assert_ne!(seen.pointer, before, "the room's new snapshot installed");
 	assert!(seen.delta, "with its delta");
@@ -134,31 +143,33 @@ async fn a_create_commits_its_state_in_its_write() -> Result {
 	};
 
 	let create = PduBuilder::state("", &content);
-	let Written { before, seen, delta_probe } =
-		in_one_write(services, room, create, creator, &state_lock).await?;
+	let (before, seen) =
+		changed_in_one_write(services, room, create, creator, &state_lock).await?;
 
 	let Some(pointer) = seen.pointer else {
 		panic!("the room's snapshot installed with the create");
 	};
 
-	let diff = services
-		.state_compressor
-		.get_statediff(pointer)
+	let state = services
+		.state_accessor
+		.state_full_keyed_complete(pointer)
 		.await?;
 
+	let create_id = leaves(services, room).await.remove(0);
+	let created = (StateEventType::RoomCreate.with_state_key(""), create_id);
+
 	assert_eq!(before, None, "the room held no snapshot");
-	assert_eq!(delta_probe.readable.get(), Some(&true), "its mapping with its delta");
 	assert_eq!(seen.association, None, "no state before the create");
 	assert!(seen.delta && seen.unretired, "its delta with its count unretired");
-	assert_eq!(diff.parent, None, "a whole state");
-	assert_eq!(diff.added.len(), 1, "of the create alone");
+	assert_eq!(state, [created], "a whole state, of the create alone");
 
 	Ok(())
 }
 
 /// A message keeps the room's snapshot.
 ///
-/// Its write commits its association with that snapshot and no delta.
+/// Its write commits its association with that snapshot and no delta. Only the
+/// legacy store's writers also write the room's pointer again, as it was.
 #[tokio::test]
 async fn a_message_keeps_the_rooms_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -172,10 +183,13 @@ async fn a_message_keeps_the_rooms_state() -> Result {
 	invite_only(services, room, creator, &state_lock).await?;
 
 	let message = PduBuilder::timeline(&RoomMessageEventContent::text_plain("kept"));
-	let Written { before, seen, delta_probe } =
+	let Written { before, seen, pointer_probe, delta_probe } =
 		in_one_write(services, room, message, creator, &state_lock).await?;
 
+	let rewritten = LIVE_STORE.eq(&Store::Legacy).then_some(&true);
+
 	assert!(before.is_some(), "the room held a snapshot");
+	assert_eq!(pointer_probe.readable.get(), rewritten, "the pointer in its write, if at all");
 	assert_eq!(delta_probe.readable.get(), None, "no delta written");
 	assert_eq!(seen.association, before, "the event with the room's snapshot");
 	assert_eq!(seen.pointer, before, "which stays the room's");
@@ -319,7 +333,7 @@ async fn a_local_event_over_an_unreadable_pointer_writes_nothing() -> Result {
 		.build_pdu(message, creator, room, &state_lock)
 		.await?;
 
-	let snapshots = snapshot_count(services).await;
+	let state_rows = state_row_counts(services).await;
 
 	services.db["roomid_shortstatehash"].insert(room, b"bad");
 
@@ -354,7 +368,7 @@ async fn a_local_event_over_an_unreadable_pointer_writes_nothing() -> Result {
 		"the pointer as it was"
 	);
 
-	assert_eq!(snapshot_count(services).await, snapshots, "no snapshot added");
+	assert_eq!(state_row_counts(services).await, state_rows, "no snapshot added");
 
 	Ok(())
 }
@@ -381,7 +395,7 @@ async fn a_room_without_state_refuses_all_but_its_create() -> Result {
 		.build_pdu(topic, creator, room, &state_lock)
 		.await?;
 
-	let snapshots = snapshot_count(services).await;
+	let state_rows = state_row_counts(services).await;
 
 	services.db["roomid_shortstatehash"].remove(room);
 
@@ -397,7 +411,7 @@ async fn a_room_without_state_refuses_all_but_its_create() -> Result {
 		"no pointer written"
 	);
 
-	assert_eq!(snapshot_count(services).await, snapshots, "no snapshot added");
+	assert_eq!(state_row_counts(services).await, state_rows, "no snapshot added");
 
 	Ok(())
 }
@@ -501,12 +515,32 @@ async fn a_local_state_prepared_on_a_snapshot_reads_that_snapshot() -> Result {
 	Ok(())
 }
 
+/// Appends an event that changes the room's state, as `in_one_write` does.
+///
+/// Such an event writes the room's pointer and a delta, so the probes of both
+/// must have read its mapping.
+async fn changed_in_one_write(
+	services: &Arc<Services>,
+	room: &RoomId,
+	builder: PduBuilder,
+	sender: &UserId,
+	state_lock: &RoomMutexGuard,
+) -> Result<(Option<ShortStateHash>, Seen)> {
+	let Written { before, seen, pointer_probe, delta_probe } =
+		in_one_write(services, room, builder, sender, state_lock).await?;
+
+	assert_eq!(pointer_probe.readable.get(), Some(&true), "its mapping with the pointer");
+	assert_eq!(delta_probe.readable.get(), Some(&true), "its mapping with its delta");
+
+	Ok((before, seen))
+}
+
 /// Builds an event from `builder` as `sender`, prepares its state and appends
 /// it with probes on its state rows and its mapping.
 ///
 /// The association's row is watched when the room held a snapshot to
-/// associate. The delta's probe is returned for the caller to check, since an
-/// event that keeps the snapshot writes none.
+/// associate. The pointer's and the delta's probes are returned for the caller
+/// to check, since an event that keeps the snapshot need not write them.
 async fn in_one_write(
 	services: &Arc<Services>,
 	room: &RoomId,
@@ -531,19 +565,17 @@ async fn in_one_write(
 		.get_shorteventid(&pdu.event_id)
 		.await?;
 
-	let association = ("shorteventid_shortstatehash", shorteventid.to_be_bytes().to_vec());
-	let pointer = ("roomid_shortstatehash", room.as_bytes().to_vec());
-	let rows: Vec<_> = before
-		.and(Some(association))
-		.into_iter()
-		.chain(once(pointer))
-		.collect();
+	let association =
+		before.map(|_| ("shorteventid_shortstatehash", shorteventid.to_be_bytes().to_vec()));
 
 	// The delta's key is the hash its write takes, so the whole map is watched;
 	// nothing else writes to it meanwhile.
-	let delta = [("shortstatehash_statediff", Vec::new())];
-	let (probes, armed) = mapping_probes(services, &pdu.event_id, &rows);
-	let (delta_probes, delta_armed) = mapping_probes(services, &pdu.event_id, &delta);
+	let changed =
+		[("roomid_shortstatehash", room.as_bytes().to_vec()), (handle_map(), Vec::new())];
+
+	let rows = association.as_slice();
+	let (probes, armed) = mapping_probes(services, &pdu.event_id, rows);
+	let (changed_probes, changed_armed) = mapping_probes(services, &pdu.event_id, &changed);
 	let probe = Arc::new(AtMapping {
 		services: services.clone(),
 		room: room.to_owned(),
@@ -560,27 +592,16 @@ async fn in_one_write(
 		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, state_lock)
 		.await?;
 
-	drop((armed, delta_armed));
-	assert_mapped(&rows, &probes);
+	drop((armed, changed_armed));
+	assert_mapped(rows, &probes);
 
 	let seen = probe.seen.get().cloned().unwrap_or_default();
-	let delta_probe = delta_probes
+	let (pointer_probe, delta_probe) = changed_probes
 		.into_iter()
-		.next()
-		.expect("one delta probe");
+		.collect_tuple()
+		.expect("a probe for each row");
 
-	Ok(Written { before, seen, delta_probe })
-}
-
-/// Counts the stored snapshot deltas, one per snapshot.
-///
-/// A delta written with no pointer reaching it still adds one, so a count
-/// unchanged shows no snapshot was stored.
-async fn snapshot_count(services: &Services) -> usize {
-	services.db["shortstatehash_statediff"]
-		.raw_keys()
-		.count()
-		.await
+	Ok(Written { before, seen, pointer_probe, delta_probe })
 }
 
 impl Wake for AtMapping {
@@ -588,16 +609,19 @@ impl Wake for AtMapping {
 
 	fn wake_by_ref(self: &Arc<Self>) {
 		let Self { services, room, shorteventid, .. } = &**self;
-		let read = |map: &str, key: &[u8]| -> Option<ShortStateHash> {
-			let value = services.db[map].get_blocking(key).ok()?;
+		let pointer = services.db["roomid_shortstatehash"]
+			.get_blocking(room.as_bytes())
+			.and_then(|value| u64_from_bytes(&value))
+			.ok();
 
-			u64_from_bytes(&value).ok()
-		};
+		let association = services.db["shorteventid_shortstatehash"]
+			.get_blocking(&shorteventid.to_be_bytes())
+			.and_then(|value| EventState::decode(&value))
+			.map(|state| state.before)
+			.ok();
 
-		let pointer = read("roomid_shortstatehash", room.as_bytes());
-		let association = read("shorteventid_shortstatehash", &shorteventid.to_be_bytes());
 		let delta = pointer.is_some_and(|pointer| {
-			services.db["shortstatehash_statediff"]
+			services.db[handle_map()]
 				.get_blocking(&pointer.to_be_bytes())
 				.is_ok()
 		});

@@ -3,7 +3,7 @@ mod soft_failed;
 
 use std::{io::Error as IoError, iter::once, ops::Range, time::Duration};
 
-use futures::{StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType,
 	room_id, server_name, signatures::Ed25519KeyPair, user_id,
@@ -22,7 +22,7 @@ use crate::{
 	Services,
 	test_utils::{
 		compress_state, creator_join, failed_read, fixture, leaves, receive, remote_create,
-		remote_key, remote_signed, timeline_room,
+		remote_key, remote_signed, state_row_counts, timeline_room,
 	},
 };
 
@@ -105,14 +105,7 @@ async fn a_federated_event_over_an_unreadable_frontier_row_is_refused() -> Resul
 		.await;
 
 	let unreadable = scanned.expect_err("the frontier scan must fail");
-	let mapping_count = async || {
-		services.db["statehash_shortstatehash"]
-			.raw_keys()
-			.count()
-			.await
-	};
-
-	let mappings = mapping_count().await;
+	let state_rows = state_row_counts(services).await;
 	let join_id = join.0.clone();
 	let error = refused(services, room, join).await?;
 	let rows: Vec<Vec<u8>> = leaves
@@ -126,11 +119,11 @@ async fn a_federated_event_over_an_unreadable_frontier_row_is_refused() -> Resul
 		.get(&join_id)
 		.await;
 
-	let mappings_after = mapping_count().await;
+	let state_rows_after = state_row_counts(services).await;
 
 	assert_eq!(error.to_string(), unreadable.to_string(), "the row's read error");
 	assert!(memo.is_missing(), "with no resolved state memoized");
-	assert_eq!(mappings_after, mappings, "nor a snapshot created");
+	assert_eq!(state_rows_after, state_rows, "nor a state stored");
 	assert_eq!(rows, [readable, undecodable], "both leaves stay");
 
 	Ok(())
