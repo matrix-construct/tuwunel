@@ -66,6 +66,23 @@ fn a_refusal_names_the_wait_for_one_token() {
 }
 
 #[test]
+fn a_late_request_does_not_turn_the_clock_back() {
+	let table = TokenBuckets::<String>::default();
+	let request = requests(&table, Limit { rate: 1.0, burst: 2 }, Instant::now());
+
+	request("a", 1000).expect("first of the burst");
+	request("a", 0).expect("second of the burst, timed before the first was served");
+	request("a", 1000).expect_err("the second before the first has not refilled again");
+
+	let now = Instant::now();
+	let served = now + Duration::from_secs(1);
+	let mut bucket = TokenBucket { last: served, tokens: 0.0 };
+
+	bucket.credit(ONE_IN_FIVE_SECONDS, now);
+	assert_eq!(bucket.last, served, "nor does a late refund");
+}
+
+#[test]
 fn a_credit_returns_one_token_and_stops_at_the_burst() {
 	let now = Instant::now();
 	let mut bucket = TokenBucket { last: now, tokens: 3.0 };

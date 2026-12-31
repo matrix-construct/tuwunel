@@ -152,7 +152,7 @@ pub fn debit(&mut self, limit: Limit, now: Instant) -> Result<(), Duration> {
 		return Err(until_token(limit.rate, level));
 	}
 
-	*self = Self { last: now, tokens: level - 1.0 };
+	self.settle(level - 1.0, now);
 
 	Ok(())
 }
@@ -167,6 +167,15 @@ fn level(&self, limit: Limit, now: Instant) -> f64 {
 
 #[implement(Limit)]
 fn burst(self) -> f64 { f64::from(self.burst) }
+
+/// Stores the tokens left at `now`.
+///
+/// A request that waited for the table can carry an earlier time than the one
+/// served before it. Moving the clock back would refill the same moment twice.
+#[implement(TokenBucket)]
+fn settle(&mut self, tokens: f64, now: Instant) {
+	*self = Self { last: self.last.max(now), tokens };
+}
 
 fn make_room<K>(buckets: &mut Buckets<K>, cap: usize, limit: Limit, now: Instant)
 where
@@ -214,8 +223,5 @@ pub fn opened(limit: Limit, now: Instant) -> Self {
 pub fn credit(&mut self, limit: Limit, now: Instant) {
 	let credited = self.level(limit, now) + 1.0;
 
-	*self = Self {
-		last: now,
-		tokens: credited.min(limit.burst()),
-	};
+	self.settle(credited.min(limit.burst()), now);
 }
