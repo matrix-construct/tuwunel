@@ -774,7 +774,7 @@ where
 /// Other event kinds return `None` without reading the room's rules.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-pub(super) async fn redaction_target<Pdu>(&self, pdu: &Pdu) -> Result<Option<OwnedEventId>>
+pub(crate) async fn redaction_target<Pdu>(&self, pdu: &Pdu) -> Result<Option<OwnedEventId>>
 where
 	Pdu: Event,
 {

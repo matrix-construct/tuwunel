@@ -8,7 +8,7 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedUserId, RoomId, UInt,
 	UserId,
 	api::{Direction, client::threads::get_threads::v1::IncludeThreads},
-	events::{TimelineEventType, relation::RelationType, room::encrypted::Relation},
+	events::{relation::RelationType, room::encrypted::Relation},
 	uint,
 };
 use serde::Deserialize;
@@ -214,18 +214,13 @@ impl Service {
 	where
 		E: Event,
 	{
-		if *event.kind() != TimelineEventType::RoomRedaction {
-			return None;
-		}
-
-		let room_rules = self
+		let target_id = self
 			.services
-			.state
-			.get_room_version_rules(event.room_id())
+			.timeline
+			.redaction_target(event)
 			.await
-			.ok()?;
-
-		let target_id = event.redacts_id(&room_rules)?;
+			.ok()
+			.flatten()?;
 
 		self.services
 			.timeline

@@ -15,7 +15,6 @@ use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
 	RoomId,
 	canonical_json::{RedactedBecause, redact_in_place},
-	events::TimelineEventType,
 	room_version_rules::RedactionRules,
 };
 use tuwunel_core::{
@@ -173,18 +172,9 @@ pub(super) async fn prepare_redaction(
 	shortroomid: ShortRoomId,
 	joins: Option<&Joins<'_>>,
 ) -> Result<Option<Redaction>> {
-	if *pdu.kind() != TimelineEventType::RoomRedaction {
-		return Ok(None);
-	}
-
-	let room_rules = self
-		.services
-		.state
-		.get_room_version_rules(pdu.room_id())
-		.await?;
-
-	let Some(redacts_id) = pdu
-		.redacts_id(&room_rules)
+	let Some(redacts_id) = self
+		.redaction_target(pdu)
+		.await?
 		.filter(|redacts_id| redacts_id != pdu.event_id())
 	else {
 		return Ok(None);

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use futures::{FutureExt, Stream, StreamExt, pin_mut};
+use futures::{FutureExt, Stream, StreamExt};
 use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::room::join_rules::JoinRule};
 use tuwunel_core::{
 	Result, implement,
@@ -29,7 +29,6 @@ struct Data {
 	disabledroomids: Arc<Map>,
 	bannedroomids: Arc<Map>,
 	roomid_shortroomid: Arc<Map>,
-	pduid_pdu: Arc<Map>,
 }
 
 impl crate::Service for Service {
@@ -39,7 +38,6 @@ impl crate::Service for Service {
 				disabledroomids: args.db["disabledroomids"].clone(),
 				bannedroomids: args.db["bannedroomids"].clone(),
 				roomid_shortroomid: args.db["roomid_shortroomid"].clone(),
-				pduid_pdu: args.db["pduid_pdu"].clone(),
 			},
 			services: args.services.clone(),
 		}))
@@ -50,23 +48,15 @@ impl crate::Service for Service {
 
 /// Reports whether at least one timeline PDU is stored for a room.
 ///
-/// A room without a short ID is absent. Database scan errors are skipped, so a
-/// failed or empty scan also returns `false`.
+/// A failed read also returns `false`; the timeline service's
+/// `has_stored_events` returns its error instead.
 #[implement(Service)]
 pub async fn exists(&self, room_id: &RoomId) -> bool {
-	let Ok(prefix) = self.services.short.get_shortroomid(room_id).await else {
-		return false;
-	};
-
-	// Look for PDUs in that room.
-	let keys = self
-		.db
-		.pduid_pdu
-		.keys_prefix_raw(&prefix)
-		.ignore_err();
-
-	pin_mut!(keys);
-	keys.next().await.is_some()
+	self.services
+		.timeline
+		.has_stored_events(room_id)
+		.await
+		.unwrap_or(false)
 }
 
 /// Streams public room IDs whose encoded IDs begin with a prefix.

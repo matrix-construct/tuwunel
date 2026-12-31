@@ -175,9 +175,8 @@ async fn has_indexed_events(&self, room_id: &RoomId) -> Result<bool> {
 
 /// Reports whether a room has an accepted event under its short room ID.
 ///
-/// Checks the same rows as the metadata service's `exists`. A missing short
-/// room ID or no row under it is `false`; any other failed read is returned as
-/// the error.
+/// A missing short room ID or no row under it is `false`; any other failed read
+/// is returned as the error.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip(self))]
 pub async fn has_stored_events(&self, room_id: &RoomId) -> Result<bool> {
