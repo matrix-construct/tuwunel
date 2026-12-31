@@ -4,9 +4,7 @@ use tuwunel_core::{Result, config::Figment};
 
 use super::run;
 use crate::{
-	migrations::{
-		FIX_PDU_MISSING_ROOM_ID, IMPORTED_CONDUIT_KNOCKS, fresh, legacy_fresh, markers::translate,
-	},
+	migrations::{FIX_PDU_MISSING_ROOM_ID, IMPORTED_CONDUIT_KNOCKS, fresh, legacy_fresh},
 	test_utils::fixture,
 };
 
@@ -19,7 +17,6 @@ async fn schema_reports_unknown_and_stranded_markers() -> Result {
 	let (services, db) = (&fixture.services, &fixture.services.db);
 
 	fresh(services).await?;
-	translate(db, db.txn()).await?.try_execute()?;
 	db["stepid_marker"].insert("newer_compatible", [1]);
 	db["global"].insert(FIX_PDU_MISSING_ROOM_ID.name, []);
 
@@ -61,7 +58,6 @@ async fn schema_knows_a_foreign_gated_marker() -> Result {
 	let (services, db) = (&fixture.services, &fixture.services.db);
 
 	fresh(services).await?;
-	translate(db, db.txn()).await?.try_execute()?;
 	db["stepid_marker"].insert(IMPORTED_CONDUIT_KNOCKS.name, [1]);
 
 	let counts = run(services, "schema").await?.counts;

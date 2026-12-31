@@ -165,10 +165,7 @@ async fn schema_reports_a_foreign_version() -> Result {
 	let services = &fixture.services;
 
 	fresh(services).await?;
-	services
-		.globals
-		.db
-		.bump_database_version(u64::MAX);
+	services.globals.db.bump_database_version(17);
 
 	let summary = run(services, "schema").await?;
 

@@ -1,63 +1,32 @@
 //! Tests the gates a start passes before it migrates: the schema version, the
 //! owner, and what counts as a fresh database.
 //!
-//! A fresh start restamps the version and the owner, and a start that skips
-//! migrations returns early, so the version check runs ahead of both. A refusal,
-//! and the owner check of a start that skips migrations, write nothing.
+//! A refusal by one of these gates, and the owner check of a start that skips
+//! migrations, write nothing.
 
 use ruma::room_id;
-use tuwunel_core::{Result, config::Figment, result::NotFound};
+use tuwunel_core::{Result, result::NotFound};
 
 use super::{config, skipping};
 use crate::{
-	Services,
 	migrations::{
-		FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, is_fresh, legacy_fresh,
-		manifold::legacy::encode::{blob, pointer},
-		migrations,
+		SERVER_NAME_KEY, fresh, is_fresh, legacy_fresh,
+		manifold::{
+			MARKER as STATE_MARKER,
+			legacy::encode::{blob, pointer},
+		},
+		marker_present, migrations,
 	},
 	test_utils::{Crash, alice, caught, crash_at_write, fixture, phased_fixture, refuses},
 };
 
-// A schema version this build does not know.
-const NEWER: u64 = 18;
-
-// The version the conduwuit lineage records above ours.
-const FOREIGN: u64 = 22;
+// The version another server records above the one our releases did.
+const FOREIGN: u64 = 18;
 
 const OTHER: &str = "other.example";
 
 #[tokio::test]
-async fn a_newer_database_without_users_is_refused() -> Result {
-	assert_newer_is_refused(config()).await
-}
-
-async fn assert_newer_is_refused(config: Figment) -> Result {
-	let Some(fixture) = fixture(config).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let globals = &services.globals.db;
-
-	fresh(services).await?;
-	globals.bump_database_version(NEWER);
-
-	let refused = caught(migrations(services)).await;
-
-	assert!(refuses(&refused, "version 18 is newer"), "a newer database: {refused:?}");
-	assert_eq!(globals.database_version().await, NEWER, "the version stays");
-
-	Ok(())
-}
-
-#[tokio::test]
-async fn a_start_skipping_migrations_refuses_a_newer_database() -> Result {
-	assert_newer_is_refused(skipping()).await
-}
-
-#[tokio::test]
-async fn an_undecodable_version_refuses_ahead_of_the_fresh_test() -> Result {
+async fn an_undecodable_version_refuses_a_database_with_users() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
@@ -66,6 +35,7 @@ async fn an_undecodable_version_refuses_ahead_of_the_fresh_test() -> Result {
 	let global = &services.db["global"];
 
 	fresh(services).await?;
+	services.users.create(alice(), None, None).await?;
 
 	// Too short to read, then one byte past a version.
 	for record in [&[1; 3][..], &[0; 9]] {
@@ -112,15 +82,6 @@ async fn a_start_skipping_migrations_checks_the_owner_without_writing() -> Resul
 	assert_eq!(unstamped, Ok(()), "an unstamped database passes");
 	assert!(global.get(SERVER_NAME_KEY).await.is_missing(), "and stays unstamped");
 
-	// Foreign by its lineage key alone, at a version above this build's.
-	global.insert(SERVER_NAME_KEY, "localhost");
-	global.insert(FOREIGN_LINEAGE_MARKER, b"");
-	services.globals.db.bump_database_version(FOREIGN);
-
-	let foreign = caught(migrations(services)).await;
-
-	assert_eq!(foreign, Ok(()), "a foreign database's own version passes");
-
 	Ok(())
 }
 
@@ -140,7 +101,7 @@ async fn a_foreign_import_ended_at_its_name_stamp_boots_again() -> Result {
 		| 0 => {
 			legacy_fresh(services).await?;
 			global.remove(SERVER_NAME_KEY);
-			globals.bump_database_version(NEWER);
+			globals.bump_database_version(FOREIGN);
 			services.users.create(alice(), None, None).await?;
 
 			db.engine.sync()
@@ -154,27 +115,17 @@ async fn a_foreign_import_ended_at_its_name_stamp_boots_again() -> Result {
 			let named = global.get(SERVER_NAME_KEY).await?;
 
 			assert_eq!(&*named, b"localhost", "the ended start stamped the name");
-			assert_eq!(globals.database_version().await, 17, "and had claimed the version");
+			assert_eq!(globals.database_version().await, FOREIGN, "and no version of ours");
 
-			assert_imports(services, "the next start").await;
+			let imported = caught(migrations(services)).await;
 
-			// Another server's release ran it again, so its key and version are back.
-			global.insert(FOREIGN_LINEAGE_MARKER, b"");
-			globals.bump_database_version(FOREIGN);
-
-			assert_imports(services, "a start on a foreign database named before").await;
+			assert_eq!(imported, Ok(()), "the next start imports the database");
+			assert_eq!(globals.database_version().await, u64::MAX, "and records our version");
+			assert!(marker_present(services, STATE_MARKER).await?, "its state migrated");
 
 			Ok(())
 		},
 	}
-}
-
-async fn assert_imports(services: &Services, start: &str) {
-	let imported = caught(migrations(services)).await;
-	let version = services.globals.db.database_version().await;
-
-	assert_eq!(imported, Ok(()), "{start} imports the database");
-	assert_eq!(version, 17, "{start} leaves this build's version");
 }
 
 #[tokio::test]

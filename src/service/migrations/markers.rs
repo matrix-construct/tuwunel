@@ -25,8 +25,6 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Database, Handle, Map, Txn, keyval::ValBuf};
 
-#[cfg(test)]
-use super::manifold;
 use super::{
 	ADOPT_ACCOUNT_STATUS, ADOPT_EMAIL_BINDINGS, ADOPT_MODERATION, CLEAR_SERVERNAME_STATUS,
 	CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_BAD_DOUBLE_SEPARATOR, FIX_HASHED_SENTINEL_PASSWORDS,
@@ -35,8 +33,8 @@ use super::{
 	REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_RELATESTO_TYPED, REBUILD_ROOMID_TSCOUNT_PDUCOUNT,
 	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, REMOVE_REMOTE_MEDIA_USERID,
 	SEED_PUSHKEYSENDER_PUSHER, SHA256_MEDIA, SPLIT_CONDUIT_HIGHLIGHT,
-	UPGRADE_LEGACY_MEDIAID_USER, import_conduit_profiles, injectivity, prev_content, redactions,
-	rekey_threaded_receipts, remove_backfilled_private_reads, token_expiry,
+	UPGRADE_LEGACY_MEDIAID_USER, import_conduit_profiles, injectivity, manifold, prev_content,
+	redactions, rekey_threaded_receipts, remove_backfilled_private_reads, token_expiry,
 };
 
 #[cfg(test)]
@@ -174,19 +172,16 @@ pub(crate) static REGISTRY: &[&Marker] = &[
 	prev_content::MARKER,
 	import_conduit_profiles::MARKER,
 	SEED_PUSHKEYSENDER_PUSHER,
-	// Test builds only: a release that knew it would boot a migrated store it cannot read.
-	#[cfg(test)]
 	manifold::MARKER,
 ];
 
 /// Lists every marker a build without the namespace stamps as a loose `global`
 /// key.
 ///
-/// The translation moves each one present into the namespace. The table freezes
-/// once a release writes the namespace: a marker added after it is stamped
-/// only after the translation has run, so it is never written loose. Every
-/// entry is compatible and never reaped, which stays harmless should a later
-/// build forget a name.
+/// The translation moves each one present into the namespace. The table is
+/// frozen: a marker added since is stamped only after the translation has run,
+/// so it is never written loose. Every entry is compatible and never reaped,
+/// which stays harmless should a later build forget a name.
 pub(crate) static LOOSE: [&Marker; 33] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
@@ -336,13 +331,6 @@ pub(crate) async fn translate(db: &Database, txn: Txn) -> Result<Txn> {
 /// payload, every frozen name is deleted from `global` in case an older build
 /// left one on a store without users, and the `marker_layout` switch is
 /// staged. Nothing is read.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "fresh() stamps through it once the state migration is wired into startup"
-	)
-)]
 pub(crate) fn stage_fresh(db: &Database, txn: Txn) -> Txn {
 	let global = &db["global"];
 
@@ -604,7 +592,7 @@ fn switched(db: &Database, txn: Txn) -> Txn {
 /// Reports whether `name` is stored in the global column.
 ///
 /// Only a missing record is absence; any other read error propagates.
-pub(super) async fn loose_present(db: &Database, name: &[u8]) -> Result<bool> {
+async fn loose_present(db: &Database, name: &[u8]) -> Result<bool> {
 	db["global"]
 		.get(name)
 		.await

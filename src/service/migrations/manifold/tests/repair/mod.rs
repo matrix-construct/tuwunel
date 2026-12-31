@@ -10,8 +10,8 @@ use serde_json::Value as JsonValue;
 use tuwunel_core::{Result, utils::result::NotFound};
 
 use super::{
-	A, B, CREATE, LINEAR, assert_reads_as_blobs, config, event_id, ladder, layered,
-	migrated_state, room, seed_room, seed_store, stored,
+	A, B, CREATE, LINEAR, assert_reads_as_blobs, config, event_id, layered, migrated_state, room,
+	seed_room, seed_store, stored,
 };
 use crate::{
 	Services,
@@ -25,6 +25,7 @@ use crate::{
 			},
 		},
 		markers::{get as marker_payload, present as stamped, remove_each as remove_markers},
+		migrations,
 	},
 	test_utils::phased_fixture,
 };
@@ -107,7 +108,7 @@ async fn assert_ladder_repairs(services: &Services) -> Result {
 
 	assert!(!stamped(db, INJECTIVITY).await?, "no outcome is recorded ahead of the repair");
 
-	ladder(services).await?;
+	migrations(services).await?;
 
 	let record = marker_payload(db, INJECTIVITY)
 		.await?

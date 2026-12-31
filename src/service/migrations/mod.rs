@@ -6,7 +6,9 @@
 //! removing the marker of a step safe to run twice schedules it for the next
 //! start.
 
-use std::{cmp::Ordering, iter::once, time::Duration};
+#[cfg(test)]
+use std::iter::once;
+use std::time::Duration;
 
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use ruma::{OwnedUserId, RoomId, ServerName, UserId};
@@ -37,10 +39,11 @@ use self::{
 	import_conduit_knocks::import_conduit_knocks,
 	import_conduit_profiles::migrate as import_conduit_profiles,
 	injectivity::{fix as fix_injectivity, mark_clean as mark_clean_injectivity},
-	manifold::has_row,
+	manifold::{backstop, check_pending, has_row, migrate as migrate_state},
 	markers::{
-		Marker, check_unknown as check_unknown_markers, loose_present, present as stamped,
-		remove as remove_marker, remove_each as remove_markers, stamp as stamp_marker,
+		Marker, check_unknown as check_unknown_markers, present as stamped,
+		remove as remove_marker, remove_each as remove_markers, stage_fresh,
+		stamp as stamp_marker,
 	},
 	migrate_media::migrate_media,
 	migrate_profile_keys::migrate_profile_keys,
@@ -101,13 +104,12 @@ mod upgrade_legacy_mediaid_user;
 #[cfg(test)]
 mod tests;
 
-/// The current schema version.
-/// - If database is opened at greater version we reject with error. The
-///   software must be updated for backward-incompatible changes.
-/// - If database is opened at lesser version we apply migrations up to this.
-///   Note that named-feature migrations may also be performed when opening at
-///   equal or lesser version. These are expected to be backward-compatible.
-pub(crate) const DATABASE_VERSION: u64 = 17;
+/// The schema version this build records, which is the state migration's.
+///
+/// No version is higher, so no later build refuses a database by its number. A
+/// later schema change is a step with a marker, whose class tells a build that
+/// does not know it whether to refuse.
+pub(crate) const DATABASE_VERSION: u64 = manifold::VERSION;
 
 const SERVER_NAME_KEY: &[u8] = b"server_name";
 
@@ -169,8 +171,7 @@ pub(crate) const IMPORTED_CONDUIT_KNOCKS: &Marker =
 
 /// Retired: older builds rebuild the thread index under this marker.
 ///
-/// A fresh database still stamps it, so an older build opening it does not run
-/// that rebuild.
+/// It stays known, since the databases those builds stamped carry it.
 pub(crate) const REBUILD_THREAD_ACTIVITY: &Marker =
 	&Marker::new("rebuild_thread_activity", markers::COMPATIBLE);
 
@@ -190,9 +191,10 @@ pub(crate) const ADOPT_MODERATION: &Marker =
 pub(crate) const SHA256_MEDIA: &Marker = &Marker::new("feat_sha256_media", markers::COMPATIBLE);
 
 /// A marker written by a sibling conduwuit-lineage server but never by tuwunel.
-/// Its presence identifies a foreign database at a higher schema number even
-/// after tuwunel has stamped its own `server_name`, so a database opened by
-/// both servers in turn keeps booting rather than being refused as too new.
+///
+/// Its presence identifies a foreign database even after tuwunel has stamped its
+/// own `server_name`. The state migration deletes it as it publishes, since no
+/// other server opens the database after that.
 const FOREIGN_LINEAGE_MARKER: &[u8] = b"populate_userroomid_leftstate_table";
 
 /// Inline budget for a local user id assembled from a foreign localpart.
@@ -236,7 +238,7 @@ enum Rerun {
 /// check of the schema expects to find. A step gated on a foreign source is
 /// listed too when a fresh database must never run it, as each adoption is. The
 /// knock import is not, since it reads its marker only once its source is found.
-pub(crate) const MARKERS: [&Marker; 26] = [
+pub(crate) const MARKERS: [&Marker; 27] = [
 	SHA256_MEDIA,
 	FIX_PDU_MISSING_ROOM_ID,
 	FIX_BAD_DOUBLE_SEPARATOR,
@@ -263,6 +265,7 @@ pub(crate) const MARKERS: [&Marker; 26] = [
 	prev_content::MARKER,
 	REBUILD_LIVE_THREAD_ACTIVITY,
 	SEED_PUSHKEYSENDER_PUSHER,
+	manifold::MARKER,
 ];
 
 /// How the repair of each integrity check is scheduled, or why it cannot be.
@@ -346,13 +349,6 @@ pub(crate) async fn migrations(services: &Services) -> Result {
 		sleep(FORCE_MIGRATION_DELAY).await;
 	}
 
-	// Computed before check_server_name backfills SERVER_NAME_KEY, which would
-	// otherwise mask a Conduit-lineage database (it carries no foreign marker).
-	let foreign_lineage = is_foreign_lineage(services).await?;
-
-	// Precedes every early return below, so no start restamps a newer database.
-	check_newer_version(services, foreign_lineage).await?;
-
 	if !services.config.database_migrations {
 		check_owner(services).await?;
 
@@ -364,6 +360,8 @@ pub(crate) async fn migrations(services: &Services) -> Result {
 			));
 		}
 
+		check_pending(services).await?;
+
 		warn!("Skipping database migrations due to configuration...");
 		return Ok(());
 	}
@@ -371,13 +369,15 @@ pub(crate) async fn migrations(services: &Services) -> Result {
 	// A stop before any step ran leaves nothing to resume from.
 	services.server.check_running()?;
 
-	let users_count = services.users.count().await;
-	if users_count == 0 {
+	if is_fresh(services).await? {
 		return fresh(services).await;
 	}
 
 	check_supported_version(services).await?;
 	check_server_name(services).await?;
+
+	// A refusal like the gates above, so it precedes every repair.
+	backstop(services).await?;
 
 	services.server.check_running()?;
 
@@ -397,43 +397,6 @@ pub(crate) async fn migrations(services: &Services) -> Result {
 			);
 		}
 	})
-}
-
-/// Whether the database comes from a foreign (non-tuwunel) lineage.
-///
-/// A database predating our SERVER_NAME_KEY stamp is foreign, as is one
-/// carrying a conduwuit-lineage migration marker, which persists even after we
-/// stamp ours. Must be read before the server_name backfill, which removes the
-/// first signal. Only a missing record is absence; a failed read propagates.
-async fn is_foreign_lineage(services: &Services) -> Result<bool> {
-	let db = &services.db;
-
-	if !loose_present(db, SERVER_NAME_KEY).await? {
-		return Ok(true);
-	}
-
-	loose_present(db, FOREIGN_LINEAGE_MARKER).await
-}
-
-/// Refuses a database of this build's lineage recorded above its schema version.
-///
-/// The number is comparable only within tuwunel's own lineage: a foreign
-/// database numbers its schema on a colliding ladder, so
-/// [`is_foreign_lineage`] exempts it. The check runs ahead of every early
-/// return, so neither a start that skips migrations nor one that finds no users
-/// restamps a newer database; force_migration overrides it for a deliberate
-/// downgrade.
-async fn check_newer_version(services: &Services, foreign_lineage: bool) -> Result {
-	let discovered = recorded_version(services).await?;
-
-	if discovered > DATABASE_VERSION && !foreign_lineage && !services.config.force_migration {
-		return Err!(Database(
-			"Database schema version {discovered} is newer than this build supports \
-			 ({DATABASE_VERSION}). Upgrade tuwunel to a build supporting this database."
-		));
-	}
-
-	Ok(())
 }
 
 /// The schema version a database records; zero when no start has stamped one.
@@ -539,36 +502,8 @@ async fn backfill_server_name(services: &Services) -> Result {
 			))
 		})?;
 
-	// Ahead of the name, so a start that ends between the two writes leaves a
-	// database the next start still accepts.
-	stamp_foreign_version(services).await?;
-
 	services.db["global"].insert(SERVER_NAME_KEY, server_name.as_str());
 	info!(%server_name, "Stamped server_name marker on upgraded database");
-
-	Ok(())
-}
-
-/// Claims this build's schema version on a foreign database numbered above it.
-///
-/// Once the server name is stamped, a database without a lineage key reads as
-/// this build's own, and a version above this build's would refuse every later
-/// start. The step markers still decide what runs.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn stamp_foreign_version(services: &Services) -> Result {
-	let discovered = recorded_version(services).await?;
-
-	if discovered > DATABASE_VERSION {
-		services
-			.globals
-			.db
-			.bump_database_version(DATABASE_VERSION);
-
-		info!(
-			"Database: stamped schema version {DATABASE_VERSION} over a higher discovered \
-			 version {discovered} (foreign import)."
-		);
-	}
 
 	Ok(())
 }
@@ -583,13 +518,7 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 
 	db["global"].insert(SERVER_NAME_KEY, services.server.name.as_str());
 
-	// Older versions rebuild the thread index under the last marker.
-	MARKERS
-		.into_iter()
-		.chain(once(REBUILD_THREAD_ACTIVITY))
-		.try_stream()
-		.try_for_each(|marker| stamp_marker(db, marker))
-		.await?;
+	stage_fresh(db, db.txn()).try_execute()?;
 
 	mark_clean_injectivity(services).await?;
 
@@ -648,13 +577,6 @@ pub(crate) async fn legacy_fresh(services: &Services) -> Result {
 /// # Errors
 ///
 /// When a column or the stamp fails to read.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "startup decides by it once the state migration joins the ladder"
-	)
-)]
 pub(crate) async fn is_fresh(services: &Services) -> Result<bool> {
 	if has_row(services, "userid_password").await?
 		|| has_row(services, "roomid_shortstatehash").await?
@@ -676,12 +598,17 @@ pub(crate) async fn migrate(services: &Services) -> Result {
 
 	services.server.check_running()?;
 
-	let target_version = DATABASE_VERSION;
 	let discovered = services.globals.db.database_version().await;
 
 	migrate_media(services).await?;
 
 	run_once(services, FIX_PDU_MISSING_ROOM_ID, migrate_pdus).await?;
+
+	// After the rungs that repair what it reads, before the first that reads room
+	// state. Its own write stamps the marker.
+	if pending(services, manifold::MARKER).await? {
+		migrate_state(services).await?;
+	}
 
 	import_conduit_knocks(services).await?;
 
@@ -787,21 +714,15 @@ pub(crate) async fn migrate(services: &Services) -> Result {
 
 	services.server.check_running()?;
 
-	// A newer database of ours was refused, so this lowers a version only under
-	// force_migration, or on a foreign database that already carried our name stamp.
+	// The state migration recorded this version; the stamp restores it on a
+	// database an older build restamped.
 	services
 		.globals
 		.db
-		.bump_database_version(target_version);
+		.bump_database_version(DATABASE_VERSION);
 
-	match discovered.cmp(&target_version) {
-		| Ordering::Less =>
-			info!("Database: migrated schema version from {discovered} to {target_version}."),
-		| Ordering::Greater => warn!(
-			"Database: stamped schema version {target_version} over a higher discovered version \
-			 {discovered} (forced downgrade or foreign import)."
-		),
-		| Ordering::Equal => {},
+	if discovered != DATABASE_VERSION {
+		info!(version = DATABASE_VERSION, discovered, "Recorded this build's schema version.");
 	}
 
 	warn_forbidden_names(services).await?;

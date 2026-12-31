@@ -5,19 +5,21 @@
 //! only what an earlier one left durable, as a restarted server would.
 
 use futures::FutureExt;
+use serde_json::json;
 use tuwunel_core::{Result, utils::TryReadyExt};
 
 use super::{
-	COPIED, LINEAR, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, assert_reads_as_blobs, config,
-	ladder, room, seed_rooms, seed_store, seeded_pointer, skipping,
+	COPIED, CREATE, LINEAR, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, assert_reads_as_blobs,
+	config, event_id, room, seed_room, seed_rooms, seed_store, seeded_pointer, skipping,
 };
 use crate::{
 	Services,
 	migrations::{
 		FIX_PDU_MISSING_ROOM_ID,
 		injectivity::{CACHE_CLEARED, MARKER as INJECTIVITY},
-		manifold::MARKER,
-		markers::{get as marker_payload, present as stamped},
+		manifold::{MARKER, legacy::encode::event},
+		markers::{get as marker_payload, present as stamped, remove as remove_marker},
+		migrations,
 	},
 	rooms::manifold::meta::{Kind, Meta},
 	test_utils::{Crash, caught, crash_at_write, failed_read, phased_fixture},
@@ -55,7 +57,7 @@ async fn a_migrated_store_reads_its_state_after_a_restart() -> Result {
 			db.engine.sync()
 		},
 		| 1 => {
-			ladder(services).await?;
+			migrations(services).await?;
 			assert_published(services).await?;
 
 			db.engine.sync()
@@ -63,16 +65,24 @@ async fn a_migrated_store_reads_its_state_after_a_restart() -> Result {
 		| 2 => {
 			assert_reads_as_blobs(services).await?;
 
+			// As an older build leaves the version of a database it was made to open.
+			services.globals.db.bump_database_version(17);
 			plant_stale(services);
-			ladder(services).await?;
+			migrations(services).await?;
 
+			let version = services.globals.db.database_version().await;
 			let stale = services.manifold.resolve(STALE).await?;
 
 			assert!(stale.is_some(), "the marker keeps the step from clearing the maps again");
+			assert_eq!(version, u64::MAX, "the version is recorded again");
 
 			Ok(())
 		},
-		| _ => assert_reads_as_blobs(services).await,
+		| _ => {
+			migrations(services).await?;
+
+			assert_reads_as_blobs(services).await
+		},
 	}
 }
 
@@ -94,7 +104,7 @@ async fn an_aborted_read_back_changes_nothing() -> Result {
 
 	services.manifold.meta_read.fail();
 
-	let aborted = caught(ladder(services)).await;
+	let aborted = caught(migrations(services)).await;
 	let failed_read = failed_read().to_string();
 
 	assert!(
@@ -151,7 +161,7 @@ async fn a_crash_before_the_commit_is_rebuilt() -> Result {
 			// The skipped room is built last, so every room's rows are durable at its write.
 			let rows = [(META, 30_u64.to_be_bytes())];
 
-			crash_at_write(services, &rows, Crash::After, ladder(services)).await
+			crash_at_write(services, &rows, Crash::After, migrations(services)).await
 		},
 		| _ => assert_rebuilt(services).await,
 	}
@@ -175,7 +185,7 @@ async fn the_backstop_refuses_before_the_repair() -> Result {
 		return db.engine.sync();
 	}
 
-	let refused = caught(ladder(services)).await;
+	let refused = caught(migrations(services)).await;
 
 	assert!(
 		refused
@@ -192,6 +202,41 @@ async fn the_backstop_refuses_before_the_repair() -> Result {
 	for map in STATE_MAPS {
 		assert!(db[map].is_empty().await?, "{map} holds nothing");
 	}
+
+	Ok(())
+}
+
+/// A create event stored without its room is given one before the state
+/// migrates.
+///
+/// The step files a snapshot under the room its create event names, so ahead of
+/// that repair it would leave out every snapshot no pointer names.
+#[tokio::test]
+async fn a_create_stored_without_its_room_is_repaired_before_the_step() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+
+	if phase == 0 {
+		let (create, create_id) = (101, event_id(101));
+		let pdu = json!({ "event_id": create_id, "type": CREATE.1.0, "state_key": CREATE.1.1 });
+
+		seed_store(services).await?;
+		seed_room(services, LINEAR)?;
+		db["eventid_outlierpdu"].remove(&create_id);
+		event(db, create, &create_id, &pdu, Some((1, 5)));
+		remove_marker(db, FIX_PDU_MISSING_ROOM_ID)?;
+
+		return db.engine.sync();
+	}
+
+	migrations(services).await?;
+
+	assert_reads_as_blobs(services).await?;
+	assert_eq!(versions(services).await?, 3, "every snapshot of the room is placed");
 
 	Ok(())
 }
@@ -228,7 +273,7 @@ async fn assert_rebuilt(services: &Services) -> Result {
 	assert!(built.is_some(), "the build's rows are durable");
 	assert!(stale.is_none(), "the crashed attempt cleared before it built");
 
-	ladder(services).await?;
+	migrations(services).await?;
 
 	assert_eq!(
 		versions(services).await?,

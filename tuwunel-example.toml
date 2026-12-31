@@ -147,10 +147,10 @@
 # schema changes may be expected by the current codebase but may not be
 # available when this option is set to false.
 #
-# Setting this option to false is accepted only after the required local
-# state memo invalidation has run once. Start once with this option true if
-# startup reports that prerequisite missing. With the marker present,
-# false continues to skip migrations as configured.
+# Setting this option to false is accepted only after the local state memo
+# invalidation and the state migration have each run once. Start once with
+# this option true, on a writable database, if startup reports either one
+# pending.
 #
 #database_migrations = true
 

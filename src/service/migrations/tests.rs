@@ -6,15 +6,17 @@ use tuwunel_database::{Json, serialize_key};
 use tuwunel_matrix::pdu::PduCount;
 
 use super::{
-	ADOPT_MODERATION, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_ACTIVITY,
-	REBUILD_THREAD_SUMMARIES, RERUNS, SERVER_NAME_KEY, Stamp, check_server_name, fresh,
+	ADOPT_MODERATION, FIX_PDU_MISSING_ROOM_ID, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY,
+	REBUILD_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS, SERVER_NAME_KEY, Stamp,
+	check_server_name, fresh,
 	injectivity::MARKER as INJECTIVITY,
-	is_foreign_lineage, legacy_fresh, local_user_id,
+	legacy_fresh, local_user_id,
 	manifold::MARKER as STATE_MARKER,
 	marker_present,
-	markers::{remove as remove_marker, remove_each as remove_markers},
+	markers::{LOOSE, remove as remove_marker, remove_each as remove_markers, stage_fresh},
 	migrate,
 	migrate_profile_keys::repair as repair_profile_value,
+	migrations,
 	moderation::copy as copy_moderation,
 	rerun, rerun_markers,
 	tally::Outcome,
@@ -26,7 +28,7 @@ use crate::{
 		moderation::{Source, scan as moderation},
 		useridprofilekey_value::Finding,
 	},
-	test_utils::{alice, fixture, pdu_id},
+	test_utils::{alice, caught, fixture, pdu_id},
 	users::Moderation,
 };
 
@@ -406,17 +408,70 @@ async fn only_an_absent_server_name_marker_is_backfilled() -> Result {
 
 	services.users.create(alice(), None, None).await?;
 
-	assert!(is_foreign_lineage(services).await?, "an unstamped database is foreign");
-
 	check_server_name(services).await?;
 
 	assert_eq!(&*global.get(SERVER_NAME_KEY).await?, b"localhost", "the marker is backfilled");
-	assert!(!is_foreign_lineage(services).await?, "and the database is ours");
 
 	global.insert(SERVER_NAME_KEY, [0x80_u8]);
 
 	assert!(check_server_name(services).await.is_err(), "an undecodable marker refuses");
 	assert_eq!(&*global.get(SERVER_NAME_KEY).await?, [0x80_u8], "and is kept");
+
+	Ok(())
+}
+
+/// A fresh database's markers are stamped in the namespace, in the write that
+/// selects it.
+///
+/// The loose ones an older build left are deleted in the same write, since a
+/// start reads one storage alone and would never see them again.
+#[tokio::test]
+async fn fresh_stamps_the_namespace_in_one_write() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let (global, column) = (&db["global"], &db["stepid_marker"]);
+	let layout = b"marker_layout";
+	let leftover = FIX_PDU_MISSING_ROOM_ID.name;
+
+	global.insert(leftover, []);
+	drop(stage_fresh(db, db.txn()));
+
+	assert!(global.get(layout).await.is_missing(), "a dropped write selects no namespace");
+	assert!(column.is_empty().await?, "stamps no marker");
+	assert!(global.get(leftover).await.is_ok(), "and deletes none");
+
+	fresh(services).await?;
+
+	let selected = global.get(layout).await.ok();
+
+	assert_eq!(selected.as_deref(), Some(&[1][..]), "the namespace is selected");
+	for marker in MARKERS {
+		let class = if marker == STATE_MARKER { 4 } else { 1 };
+		let stamp = column.get(marker.name).await.ok();
+
+		assert_eq!(stamp.as_deref(), Some(&[class][..]), "{marker} is stamped as its class");
+	}
+
+	for marker in LOOSE {
+		assert!(global.get(marker.name).await.is_missing(), "{marker} is not loose");
+	}
+
+	let retired = column.get(REBUILD_THREAD_ACTIVITY.name).await;
+
+	assert!(retired.is_missing(), "a retired step is not stamped");
+	assert_eq!(services.globals.db.database_version().await, u64::MAX, "the version");
+
+	services.users.create(alice(), None, None).await?;
+
+	let count = services.globals.current_count();
+	let restarted = caught(migrations(services)).await;
+
+	assert_eq!(restarted, Ok(()), "the next start passes");
+	assert_eq!(services.globals.current_count(), count, "and migrates nothing");
 
 	Ok(())
 }

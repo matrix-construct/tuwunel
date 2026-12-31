@@ -94,7 +94,7 @@ struct Totals<'a> {
 // size firewall: the future holds the census, the reader and the build
 #[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
-pub async fn migrate(services: &Services) -> Result {
+pub(super) async fn migrate(services: &Services) -> Result {
 	let started = entered(services, "clear state");
 
 	clear(services).await?;
@@ -244,14 +244,7 @@ fn left_out(totals: &Totals<'_>, census: &Census, unread: u64) {
 /// # Errors
 ///
 /// When the migration's marker is absent, or reading it fails.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "startup refuses through it once the state migration joins the ladder"
-	)
-)]
-pub(crate) async fn check_pending(services: &Services) -> Result {
+pub(super) async fn check_pending(services: &Services) -> Result {
 	if !marker_present(services, MARKER).await? {
 		return Err!(Config(
 			"database_migrations",
@@ -275,7 +268,7 @@ pub(crate) async fn check_pending(services: &Services) -> Result {
 ///
 /// When a column was lost, when the markers are namespaced without this step's,
 /// or when reading a marker or a column fails.
-pub async fn backstop(services: &Services) -> Result {
+pub(super) async fn backstop(services: &Services) -> Result {
 	let db = &services.db;
 
 	if stamped(db, MARKER).await? {

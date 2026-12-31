@@ -22,7 +22,6 @@ use super::{
 	MARKER, SOURCES, backstop,
 	build::build_rooms,
 	census::{Census, census},
-	check_pending,
 	legacy::{
 		Cells, Legacy, Snapshot,
 		encode::{Entries, advance, event, event_row, pointer, shortroomid, snapshot, state_key},
@@ -34,13 +33,8 @@ pub(super) use crate::migrations::tests::{config, skipping};
 use crate::{
 	Services,
 	migrations::{
-		FIX_PDU_MISSING_ROOM_ID, check_owner, check_server_name, check_supported_version,
-		conduit::migrate_pdus,
-		fresh,
-		injectivity::fix as fix_injectivity,
-		is_fresh, legacy_fresh, marker_present,
+		legacy_fresh,
 		markers::{present as stamped, stamp as stamp_marker},
-		run_once,
 	},
 	rooms::short::ShortStateHash,
 	test_utils::{alice, caught, failed_read, phased_fixture, refuses},
@@ -453,40 +447,6 @@ pub(super) fn write_room(services: &Services, seed: &Seed) {
 	}
 
 	advance(services, SEEDED_BELOW);
-}
-
-/// Runs the startup ladder as the release carrying the state migration runs
-/// it: the entry gates, the backstop, the short id repair, the rungs ahead of
-/// the step, and the step.
-///
-/// The step runs only while its marker is absent. A start that skips
-/// migrations ends at its gates, and a fresh database is stamped instead.
-///
-/// # Errors
-///
-/// When a gate refuses, or a rung or the step fails.
-pub(super) async fn ladder(services: &Services) -> Result {
-	if !services.config.database_migrations {
-		check_owner(services).await?;
-
-		return check_pending(services).await;
-	}
-
-	if is_fresh(services).await? {
-		return fresh(services).await;
-	}
-
-	check_supported_version(services).await?;
-	check_server_name(services).await?;
-	backstop(services).await?;
-	fix_injectivity(services).await?;
-	run_once(services, FIX_PDU_MISSING_ROOM_ID, migrate_pdus).await?;
-
-	if marker_present(services, MARKER).await? {
-		return Ok(());
-	}
-
-	migrate(services).await
 }
 
 /// Asserts every referenced snapshot reads through the state manifold as its

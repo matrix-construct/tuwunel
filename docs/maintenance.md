@@ -174,9 +174,11 @@ normal service again. The `--read-only` option opens the database read-only
 and skips startup migrations, which write to the database. The settings above
 can override both.
 
-If startup reports that the required local state memo invalidation has not
-run, start once normally, with a writable database and `database_migrations`
-enabled, before trying again.
+The temporary process can refuse to start with
+`Local state memo invalidation is pending` or `The state migration is pending`.
+A read-only start cannot run either of these startup steps. Start the server
+once normally, with a writable database and `database_migrations` enabled, then
+try the check again.
 
 #### Scheduling a repair
 

@@ -560,7 +560,6 @@ async fn translate_covers_every_marker_the_ladder_stamps() -> Result {
 
 	legacy_fresh(services).await?;
 	migrate(services).await?;
-	translate(db, db.txn()).await?.try_execute()?;
 
 	assert_eq!(marker_rows(db).await?, Rows::new(), "markers left loose");
 

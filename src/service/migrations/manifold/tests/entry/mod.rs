@@ -7,15 +7,14 @@
 
 use tuwunel_core::Result;
 
-use super::{
-	STATE_MAPS, assert_reads_as_blobs, config, ladder, seed_rooms, seed_store, skipping,
-};
+use super::{STATE_MAPS, assert_reads_as_blobs, config, seed_rooms, seed_store, skipping};
 use crate::{
 	migrations::{
 		MARKERS, SERVER_NAME_KEY, legacy_fresh,
 		manifold::MARKER,
 		marker_present,
 		markers::{present as stamped, stamp as stamp_marker},
+		migrations,
 	},
 	test_utils::{caught, fixture, phased_fixture, refuses},
 };
@@ -42,7 +41,7 @@ async fn a_pending_migration_refuses_a_start_skipping_migrations() -> Result {
 		return db.engine.sync();
 	}
 
-	let pending = caught(ladder(services)).await;
+	let pending = caught(migrations(services)).await;
 
 	assert!(
 		refuses(&pending, "database_migrations"),
@@ -59,7 +58,7 @@ async fn a_pending_migration_refuses_a_start_skipping_migrations() -> Result {
 
 	stamp_marker(db, MARKER).await?;
 
-	let migrated = caught(ladder(services)).await;
+	let migrated = caught(migrations(services)).await;
 
 	assert_eq!(migrated, Ok(()), "the step's marker lets the start pass");
 
@@ -78,7 +77,7 @@ async fn a_store_without_users_owned_elsewhere_is_refused() -> Result {
 	services.globals.db.bump_database_version(17);
 	global.insert(SERVER_NAME_KEY, "other.example");
 
-	let refused = caught(ladder(services)).await;
+	let refused = caught(migrations(services)).await;
 	let stamped = marker_present(services, MARKERS[0]).await?;
 
 	assert!(refuses(&refused, "other.example"), "another server's store: {refused:?}");
@@ -104,7 +103,7 @@ async fn a_store_without_users_but_with_state_migrates() -> Result {
 		return db.engine.sync();
 	}
 
-	ladder(services).await?;
+	migrations(services).await?;
 
 	assert!(stamped(db, MARKER).await?, "the step ran");
 
@@ -120,11 +119,18 @@ async fn a_fresh_store_is_stamped_without_building() -> Result {
 	let services = &fixture.services;
 	let db = &services.db;
 
-	let stamped_fresh = caught(ladder(services)).await;
+	let stamped_fresh = caught(migrations(services)).await;
 
 	assert_eq!(stamped_fresh, Ok(()), "a store holding nothing starts");
-	assert_eq!(services.globals.db.database_version().await, 17, "the version is stamped");
-	assert!(!stamped(db, MARKER).await?, "the step did not run");
+	assert_eq!(services.globals.db.database_version().await, u64::MAX, "the version is stamped");
+
+	let marker = db["stepid_marker"].get(MARKER.name).await.ok();
+
+	assert_eq!(
+		marker.as_deref(),
+		Some(&[4][..]),
+		"the marker is stamped in the namespace, with its class"
+	);
 
 	for map in STATE_MAPS {
 		assert!(db[map].is_empty().await?, "{map} holds nothing");

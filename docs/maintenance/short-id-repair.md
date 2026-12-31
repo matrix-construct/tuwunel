@@ -51,10 +51,21 @@ more:
 Both take longer the larger the database is. On a large database the full
 repair can take many minutes.
 
-A stop request ends the repair early. A failure ends it too, but startup then
-continues without it. Either way no outcome is recorded, so the next start runs
-it again from the start. Each start pays the cost again until one
-records an outcome.
+### If the repair stops early
+
+A stop request or a failure ends the repair without recording an outcome. After
+a failure, startup continues without the repair. The next start runs it again
+from the beginning, and each start pays that cost until one records an outcome.
+
+The server migrates the room state to its current format after the repair, in
+the same start. Migrated state uses neither the old room states nor the state
+key table, so a repair that runs after that migration does less:
+
+- The full repair leaves out steps 3 and 4, along with their `state snapshots`
+  and `unreachable states` passes. Its other steps cover event ids and short
+  room ids only.
+- The quick check reads only the two event id tables, and its position climbs
+  across those two.
 
 ## Outcomes
 
@@ -70,7 +81,9 @@ The outcome is final. No later start runs the repair again, and
 `!admin integrity repair short-ids` refuses to schedule it. After it records an
 outcome, the server also writes the markers releases 1.9.0 to 1.9.3 look for, so
 starting one of those releases on the database later does not run their own
-repair.
+repair. That holds until the room state has migrated. The migration is one-way:
+a release from before it refuses the database, and going back takes a backup
+from before the upgrade.
 
 ### Checking what an unfinished repair left
 
@@ -88,12 +101,14 @@ systemctl start tuwunel
 ```
 
 The check reports the defects the repair's verification would find in the
-database as it stands, listing each once and naming it by its kind. The
-counts the repair recorded can be higher even on an unchanged database. For
-the event id and state key tables, verification counts each malformed row a
-second time in a total, and it keeps what the repair could not rule out
-before its own writes. Add `--limit N` after the check name to show up to `N`
-findings (`8` by default).
+database as it stands. It lists each once and names it by its kind. Once the
+room state has migrated, it reports on event ids and short room ids only. Add
+`--limit N` after the check name to show up to `N` findings (`8` by default).
+
+The counts the repair recorded can be higher than what the check lists, even on
+an unchanged database. For the event id and state key tables, verification
+counts each malformed row a second time in a total. It also keeps what the
+repair could not rule out before its own writes.
 
 ## Log lines
 
