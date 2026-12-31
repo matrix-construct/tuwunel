@@ -387,8 +387,8 @@ pub struct Login {
 ///   sends one), when `require_client_approval` is false, and when
 ///   `native_auth` has neither password login nor a provider to offer.
 /// - The endpoint throttle needs both `rc_per_second` and `rc_burst_count`
-///   above zero; password checks on the built-in login page count against
-///   `[global.rate_limiting.login]` instead.
+///   above zero; password checks on the built-in login page also count
+///   against `[global.rate_limiting.login]`.
 #[expect(rustdoc::broken_intra_doc_links, rustdoc::bare_urls)]
 // No Debug: secrets are reachable from this section.
 #[derive(Clone, Deserialize)]
@@ -587,12 +587,16 @@ pub struct Oidc {
 	/// Sets the per-client-IP token-bucket refill rate for OIDC endpoints in
 	/// requests per second.
 	///
-	/// The throttle is shared across authorize, token, dynamic-registration,
-	/// and device-grant endpoints. The default 0 disables it and preserves
-	/// open access; raise this with `authentication.oidc.rc_burst_count` to
-	/// protect an exposed server. Because the key is client IP, rates that
-	/// limit brute force can also affect many users behind one NAT, so size
-	/// the burst accordingly.
+	/// The throttle is shared across the authorize, token, dynamic-registration
+	/// and sign-in endpoints. The default 0 disables it and preserves open
+	/// access; raise this with `authentication.oidc.rc_burst_count` to protect
+	/// an exposed server. Because the key is client IP, rates that limit brute
+	/// force can also affect many users behind one NAT, so size the burst
+	/// accordingly.
+	///
+	/// The device-grant endpoints have a throttle of their own instead, which
+	/// is always on: 60 requests from one client IP, then one a second.
+	/// Submitting the built-in login form counts against both.
 	///
 	/// reloadable: yes
 	/// default: 0

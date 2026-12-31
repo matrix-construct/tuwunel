@@ -191,8 +191,9 @@ thirty minutes, and the suggested poll interval is five seconds. Each grant also
 limits how many times its code can be brought to the consent step. Past that
 limit, the grant stops working.
 
-The device-grant endpoints share the same per-IP throttle as the rest of the
-OIDC surface (see [Rate limiting](#rate-limiting)).
+The device authorization, verification and consent endpoints limit how many
+requests one IP address may make. This limit is always on (see
+[Rate limiting](#rate-limiting)).
 
 ## Configuration reference
 
@@ -379,17 +380,36 @@ does not with `invalid_scope`, whatever the settings below say.
 
 ### Rate limiting
 
-A single token-bucket throttle, keyed by client IP, covers the authorize,
-token, registration, and device-grant endpoints.
+A throttle refuses requests from a client that sends too many too fast. Tuwunel
+has two for the OIDC server, and both count by client IP address.
+
+The first is yours to configure, and it is off by default. It covers the
+authorize, token, registration, and sign-in endpoints. Here the sign-in
+endpoints are the ones that submit the built-in login page, send the browser to
+a provider chosen there, and receive the answer from the
+[approval page](#approving-an-unvetted-client).
+
+To turn it on, set both options below above `0` under `[global]`.
 
 | Option | Default | Description |
 |---|---|---|
 | `oidc_rc_per_second` | `0` | Token-bucket refill rate in requests per second. `0` disables the throttle, preserving open access. |
-| `oidc_rc_burst_count` | `0` | Burst depth: how many requests one IP may make before the refill rate governs. Ignored while `oidc_rc_per_second` is `0`. |
+| `oidc_rc_burst_count` | `0` | Burst depth: how many requests one IP may make before the refill rate governs. `0` also disables the throttle. Ignored while `oidc_rc_per_second` is `0`. |
 
-Because the key is the client IP, a rate low enough to bite a brute-force
-attempt can also throttle many legitimate users behind a single NAT. Size the
-burst with that in mind if you enable it.
+Many users can share one IP address, for example behind a home or office router
+(NAT). A rate low enough to slow someone guessing passwords can also throttle
+all of those legitimate users. If you enable the throttle, size the burst with
+them in mind.
+
+The second throttle covers the device authorization, verification and consent
+endpoints of the [device grant](#device-authorization-grant-rfc-8628). It is
+always on and has no option. One client IP may make 60 requests at once, then
+one a second. A request over that limit is refused with HTTP `429`, and the
+`Retry-After` header says how long to wait.
+
+Submitting the form of the built-in login page counts against both throttles.
+Choosing a provider on that page, and a device that polls for its tokens, count
+against the first one only.
 
 ## Dynamic client registration
 
