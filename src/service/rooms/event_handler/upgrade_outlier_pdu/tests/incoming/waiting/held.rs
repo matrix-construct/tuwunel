@@ -3,7 +3,7 @@
 //! A held redaction alone keeps its content: it still has to match its hash when
 //! the event it names arrives.
 
-use std::{iter::once, sync::Arc};
+use std::iter::once;
 
 use ruma::{
 	RoomId, RoomVersionId,
@@ -13,7 +13,7 @@ use ruma::{
 };
 use serde_json::{from_value, json};
 use tuwunel_core::{Err, Result, config::Figment, utils::time::now_millis};
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 
 use super::{
 	super::{
@@ -33,8 +33,8 @@ use crate::{
 		timeline::Backfilled,
 	},
 	test_utils::{
-		alice, compress_state, fixture, receive, remote_create, remote_key, remote_signed,
-		save_room_state, set_membership, signed, timeline_room, with_field,
+		alice, fixture, receive, remote_create, remote_key, remote_signed, set_membership,
+		signed, timeline_room, with_field,
 	},
 };
 
@@ -368,30 +368,25 @@ async fn hold_child(
 ) -> Result {
 	hold(services, room, link).await?;
 
-	let kind = StateEventType::SpaceChild;
-	let entry = compress_state(services, &kind, child.as_str(), &link.0).await;
+	let state_lock = services.state.mutex.lock(room).await;
 	let current = services
 		.state
 		.get_room_shortstatehash(room)
 		.await?;
 
-	let snapshots = services
-		.state_compressor
-		.load_shortstatehash_info(current)
-		.await?;
-
-	let state = snapshots
-		.last()
-		.expect("the room has a state")
-		.full_state
-		.iter()
-		.copied()
-		.chain(once(entry))
+	let added = (StateEventType::SpaceChild.with_state_key(child.as_str()), link.0.clone());
+	let state: StateMap<_> = services
+		.state_accessor
+		.state_full_keyed_complete(current)
+		.await?
+		.into_iter()
+		.chain(once(added))
 		.collect();
 
-	save_room_state(services, room, Arc::new(state))
+	services
+		.state
+		.force_state(room, &state, &state_lock)
 		.await
-		.map(drop)
 }
 
 /// A redaction that waited applies when its message arrives, though a later

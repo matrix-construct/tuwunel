@@ -38,7 +38,7 @@ use crate::{
 		state_compressor::{CompressedState, compress_state_event},
 	},
 	test_utils::{
-		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_room_state,
+		compress_state, failed_read, fixture, mixed_fixture, owned_id, save_legacy_room_state,
 		unmap_event, unmap_key,
 	},
 };
@@ -833,7 +833,7 @@ async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateH
 		.collect()
 		.await;
 
-	save_room_state(services, room(), Arc::new(state)).await
+	save_legacy_room_state(services, room(), Arc::new(state)).await
 }
 
 fn compressed(entries: &[(ShortStateKey, ShortEventId)]) -> Arc<CompressedState> {

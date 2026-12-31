@@ -8,6 +8,7 @@ mod federation;
 mod mixed_route;
 mod pusher;
 mod reopen;
+mod room_state;
 mod watch;
 
 use std::{
@@ -94,6 +95,7 @@ pub(crate) use self::{
 	mixed_route::{mixed_fixture, mixed_route},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
+	room_state::{damage_state, save_legacy_room_state, save_room_state},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,
 		joined_position, one_write, readable,
@@ -103,10 +105,8 @@ use crate::{
 	Service as _, Services,
 	appservice::RegistrationInfo,
 	rooms::{
-		short::ShortStateHash,
-		state_cache::MembershipUpdate,
-		state_compressor::{CompressedState, CompressedStateEvent},
-		timeline::RoomMutexGuard,
+		short::ShortStateHash, state_cache::MembershipUpdate,
+		state_compressor::CompressedStateEvent, timeline::RoomMutexGuard,
 	},
 	users,
 	users::NewDevice,
@@ -858,26 +858,6 @@ pub(crate) async fn imported_user(services: &Services, user_id: &UserId, hash: &
 	services.db["userid_password"].insert(user_id, hash);
 
 	Ok(())
-}
-
-/// Saves a full state as a snapshot and makes it the room's current state.
-///
-/// The snapshot is stored like any other before the room's pointer moves to it,
-/// and its short state hash comes back.
-pub(crate) async fn save_room_state(
-	services: &Services,
-	room_id: &RoomId,
-	state: Arc<CompressedState>,
-) -> Result<ShortStateHash> {
-	let shortstatehash = services
-		.state_compressor
-		.save_state(room_id, state)
-		.await?
-		.shortstatehash;
-
-	set_room_state(services, room_id, shortstatehash).await;
-
-	Ok(shortstatehash)
 }
 
 /// Points the room's current state at a snapshot, under the room's state lock.

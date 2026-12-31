@@ -77,14 +77,14 @@ async fn damaged_event_position_is_a_failed_read() -> Result {
 	let closing = &current | &compress_states(services, &state_events[3..4]).await;
 	let hiding = &current | &compress_states(services, &state_events[4..]).await;
 
-	save_room_state(services, room, Arc::new(current)).await?;
-
 	for (id, state) in [(sticky, closing), (quiet, hiding)] {
 		services
 			.state
 			.set_event_state(id, room, Arc::new(state))
 			.await?;
 	}
+
+	save_room_state(services, room, Arc::new(current)).await?;
 
 	let memberships = [
 		(room, owner, MembershipState::Join, 2),

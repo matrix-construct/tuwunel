@@ -43,7 +43,7 @@ use crate::{
 		federation::summary_matches_room,
 	},
 	test_utils::{
-		fixture, membership_update, pdu_json, set_room_state, store_cell, store_outlier,
+		fixture, membership_update, pdu_json, save_room_state, store_cell, store_outlier,
 		with_field, with_state_key,
 	},
 };
@@ -246,19 +246,16 @@ async fn seed_local_summary(services: &Services, room: &RoomId, sender: &UserId)
 	seed_state(services, room, sender, &events).await
 }
 
-/// Stores each event as an outlier and installs them as the room's current
-/// state.
+/// Stores each event as an outlier and saves them as the room's current state.
 ///
-/// The first event anchors the snapshot.
+/// None of them gets a timeline position.
 async fn seed_state(
 	services: &Services,
 	room: &RoomId,
 	sender: &UserId,
 	events: &[Seed<'_>],
 ) -> Result {
-	let Some((_, anchor, ..)) = events.first() else {
-		return Err!("no event anchors the state");
-	};
+	assert!(!events.is_empty(), "a room's state holds an event");
 
 	let state = events
 		.iter()
@@ -275,14 +272,9 @@ async fn seed_state(
 		.map_ok(Arc::new)
 		.await?;
 
-	let hash = services
-		.state
-		.set_event_state(anchor, room, state)
-		.await?;
-
-	set_room_state(services, room, hash).await;
-
-	Ok(())
+	save_room_state(services, room, state)
+		.map_ok(drop)
+		.await
 }
 
 #[tokio::test]

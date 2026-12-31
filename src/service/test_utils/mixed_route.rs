@@ -18,7 +18,7 @@ use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::{EventTypeExt, TypeStateKey};
 
-use super::{Fixture, fixture, pdu_json, save_room_state, store_outlier, with_state_key};
+use super::{Fixture, fixture, pdu_json, save_legacy_room_state, store_outlier, with_state_key};
 use crate::{
 	Services,
 	rooms::{
@@ -130,7 +130,7 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 
 	let legacy_first = save(snapshot(first)).await?;
 	let legacy_third = save(snapshot(third)).await?;
-	let legacy_second = save_room_state(services, room_id, snapshot(second)).await?;
+	let legacy_second = save_legacy_room_state(services, room_id, snapshot(second)).await?;
 
 	store_message(services, room_id, message, legacy_first).await?;
 

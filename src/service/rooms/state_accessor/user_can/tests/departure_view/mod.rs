@@ -298,11 +298,18 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 	};
 
 	let services = &fixture.services;
-	let (fork, snapshots) = seed_fork(services).await?;
 	let reset = user_id!("@reset:localhost");
 	let unrecorded = user_id!("@unrecorded:localhost");
 	let after_reset = event_id!("$after-reset:localhost");
 	let leave = event_id!("$unrecorded-leave:localhost");
+	let Fork { room, create, .. } = Fork::new();
+	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
+	let after_reset_state = services
+		.state
+		.set_event_state(after_reset, room, Arc::new([created].into()))
+		.await?;
+
+	let (fork, snapshots) = seed_fork(services).await?;
 	let shortroomid = services
 		.short
 		.get_or_create_shortroomid(fork.room)
@@ -316,12 +323,6 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 	let state_events = [(9, leave, "m.room.member", unrecorded.as_str(), content)];
 
 	store_state(services, shortroomid, fork.room, fork.owner, &state_events);
-
-	let created = compress_state(services, &StateEventType::RoomCreate, "", fork.create).await;
-	let after_reset_state = services
-		.state
-		.set_event_state(after_reset, fork.room, Arc::new([created].into()))
-		.await?;
 
 	let memberships = [
 		(fork.room, reset, MembershipState::Join, 2),

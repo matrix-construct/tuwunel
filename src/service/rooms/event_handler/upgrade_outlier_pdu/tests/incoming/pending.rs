@@ -267,7 +267,7 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 	let entry = store_outlier(services, &kind, user, &joined_id, held(&joined)).await?;
 	let snapshot = services
 		.state_compressor
-		.save_state(room, Arc::new([entry].into()))
+		.save_state_on(Arc::new([entry].into()), None)
 		.await?
 		.shortstatehash;
 

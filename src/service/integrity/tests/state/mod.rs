@@ -31,8 +31,8 @@ use crate::{
 		timeline::Mapped,
 	},
 	test_utils::{
-		damage, fixture, mixed_fixture, mixed_route, pdu_json, set_room_state, with_field,
-		with_state_key,
+		damage, damage_state, fixture, mixed_fixture, mixed_route, pdu_json, set_room_state,
+		with_field, with_state_key,
 	},
 };
 
@@ -53,9 +53,7 @@ async fn checks_report_a_truncated_state_diff() -> Result {
 		.get_room_shortstatehash(room)
 		.await?;
 
-	services.db["shortstatehash_statediff"].insert(&shortstatehash.to_be_bytes(), [0; 4]);
-	services.state_compressor.clear_cache().await;
-
+	damage_state(services, shortstatehash).await?;
 	assert_malformed(services).await
 }
 
