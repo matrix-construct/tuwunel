@@ -674,10 +674,15 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 		let included = read_to_string(included_output).expect("included output read");
 		let included = parse(&included);
 		let included_values = global(&included);
+		let deprecated = included_values
+			.get("appservice_keys_claims")
+			.and_then(Value::as_bool);
 
 		assert_eq!(included_values["http"]["listen"]["port"].as_integer(), Some(6555));
 		assert!(!included_values.contains_key("config"));
 		assert!(!included_values.contains_key("runtime_worker_threads"));
+		assert_eq!(deprecated, Some(true), "a deprecated option is materialized like any other");
+
 		return;
 	}
 
@@ -694,6 +699,7 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 		.env("TUWUNEL_CONFIG", &input)
 		.env("TUWUNEL_PORT", "6555")
 		.env("TUWUNEL_RUNTIME_WORKER_THREADS", "23")
+		.env("TUWUNEL_APPSERVICE_KEYS_CLAIMS", "true")
 		.env(ENV_CHILD, "1")
 		.env(ENV_INCLUDED_OUTPUT, &included_output)
 		.env(ENV_OUTPUT, &output)

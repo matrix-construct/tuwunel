@@ -7,7 +7,7 @@ use figment::{
 use itertools::Itertools as _;
 use regex::RegexSet;
 
-use super::super::{Config, KNOWN_KEYS};
+use super::super::{Config, DEPRECATED_KEYS, KNOWN_KEYS};
 use crate::{Err, Result, err};
 
 static NONCONFIG_KEYS: LazyLock<Result<RegexSet, regex::Error>> =
@@ -94,7 +94,12 @@ pub(super) fn filter_nonconfig_environment(figment: &Figment, values: &mut Dict)
 		.as_ref()
 		.map_err(|error| err!("Invalid known configuration key expression: {error}"))?;
 
-	values.retain(|key, value| !known.is_match(key) || is_file_value(figment, value));
+	// A deprecated option is configuration still, reported wherever it is set.
+	values.retain(|key, value| {
+		!known.is_match(key)
+			|| DEPRECATED_KEYS.contains(&key.as_str())
+			|| is_file_value(figment, value)
+	});
 
 	Ok(())
 }
