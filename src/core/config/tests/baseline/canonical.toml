@@ -83,9 +83,6 @@ resolver_capacity = 19
 servername_status_capacity = 7
 servernameevent_data_capacity = 17
 shorteventid_capacity = 11
-shortstatekey_capacity = 15
-stateinfo_capacity = 8
-statekeyshort_capacity = 16
 
 [global.cache.space_hierarchy]
 ttl_max = 10

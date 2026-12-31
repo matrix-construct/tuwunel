@@ -270,6 +270,48 @@ fn regenerated(sources: &Sources, output: &Path) -> (RegenerationSummary, String
 }
 
 #[test]
+fn retired_options_are_deprecated_residue_except_the_control() {
+	let temp = TempDir::new("retired");
+	let input = temp.join("input.toml");
+	let output = temp.join("output.toml");
+	let document = concat!(
+		"[global]\n",
+		"server_name = \"retired.example\"\n",
+		"force_migration = true\n",
+		"stateinfo_cache_capacity = 8\n",
+		"[global.cache]\n",
+		"force_migration = true\n",
+		"shortstatekey_capacity = 15\n",
+	);
+
+	write(&input, document).expect("retired configuration written");
+
+	let sources = Sources { paths: vec![input], overrides: None };
+	let (summary, rendered, parsed) = regenerated(&sources, &output);
+	let values = global(&parsed);
+	let nested = values["cache"]
+		.get("force_migration")
+		.and_then(Value::as_bool);
+
+	let options = [
+		("stateinfo_cache_capacity", &values["stateinfo_cache_capacity"], 8),
+		("shortstatekey_capacity", &values["cache"]["shortstatekey_capacity"], 15),
+	];
+
+	for (key, value, kept) in options {
+		let comment = format!("# DEPRECATED: `{key}`");
+
+		assert!(rendered.contains(&comment), "{key} is marked deprecated");
+		assert_eq!(value.as_integer(), Some(kept), "{key} keeps its value");
+	}
+
+	assert!(!values.contains_key("force_migration"), "the retired control is dropped");
+	assert_eq!(nested, Some(true), "a key of its name in another section is not the control");
+
+	assert!(summary.dropped_keys().eq(["force_migration"]), "and the summary names it");
+}
+
+#[test]
 fn dynamic_sections_keep_namespaces_and_repeatable_identity_providers() {
 	let temp = TempDir::new("dynamic");
 	let input = temp.join("input.toml");
@@ -669,7 +711,8 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 			strip_unknown: false,
 		};
 
-		regenerate_config(&sources, included_options).expect("environment values materialized");
+		let summary = regenerate_config(&sources, included_options)
+			.expect("environment values materialized");
 
 		let included = read_to_string(included_output).expect("included output read");
 		let included = parse(&included);
@@ -683,6 +726,12 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 		assert!(!included_values.contains_key("runtime_worker_threads"));
 		assert_eq!(deprecated, Some(true), "a deprecated option is materialized like any other");
 
+		assert!(
+			!included_values.contains_key("force_migration"),
+			"the retired control is dropped"
+		);
+
+		assert!(summary.dropped_keys().eq(["force_migration"]), "and the summary names it");
 		return;
 	}
 
@@ -699,6 +748,7 @@ fn config_can_be_selected_solely_through_the_path_environment() {
 		.env("TUWUNEL_CONFIG", &input)
 		.env("TUWUNEL_PORT", "6555")
 		.env("TUWUNEL_RUNTIME_WORKER_THREADS", "23")
+		.env("TUWUNEL_FORCE_MIGRATION", "true")
 		.env("TUWUNEL_APPSERVICE_KEYS_CLAIMS", "true")
 		.env(ENV_CHILD, "1")
 		.env(ENV_INCLUDED_OUTPUT, &included_output)

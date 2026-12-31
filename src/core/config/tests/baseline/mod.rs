@@ -44,7 +44,7 @@ pub(super) fn assert_regenerated(config: &Config) {
 	for (name, actual) in values(config) {
 		let expected = match name {
 			| "database_restore_backup" => "None",
-			| "force_migration" => "false",
+			| "catchall" => "{}",
 			| _ => expected[name].as_str(),
 		};
 
@@ -55,7 +55,7 @@ pub(super) fn assert_regenerated(config: &Config) {
 fn snapshot(text: &str) -> Snapshot {
 	let rows: Snapshot = from_str(text).expect("frozen baseline parses");
 
-	assert_eq!(rows.len(), 364, "the baseline freezes every checked field");
+	assert_eq!(rows.len(), 360, "the baseline freezes every checked field");
 	rows
 }
 
@@ -101,10 +101,8 @@ fn conditional_default(name: &str) -> Option<String> {
 		| "shorteventid_cache_capacity" => cache(200_000, 400_000),
 		| "eventidshort_cache_capacity" | "eventid_pdu_cache_capacity" => cache(100_000, 400_000),
 		| "eventid_backoff_cache_capacity" => cache(4_000, 200_000),
-		| "shortstatekey_cache_capacity" | "statekeyshort_cache_capacity" => cache(4_000, 40_000),
 		| "servernameevent_data_cache_capacity" => cache(50_000, 200_000),
 		| "servername_status_cache_capacity" => cache(15_000, 200_000),
-		| "stateinfo_cache_capacity" => cache(100, 0),
 		| "db_pool_workers" => available_parallelism()
 			.saturating_mul(4)
 			.clamp(32, 1024)
@@ -140,7 +138,7 @@ fn fields_1(config: &Config) -> impl Iterator<Item = (&'static str, &dyn Debug)>
 		.registration
 		.yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse;
 
-	let fields: [(&str, &dyn Debug); 117] = [
+	let fields: [(&str, &dyn Debug); 114] = [
 		("server_name", &config.server_name),
 		("database_path", &config.database_path),
 		("new_user_displayname_suffix", &config.registration.displayname_suffix),
@@ -162,8 +160,6 @@ fn fields_1(config: &Config) -> impl Iterator<Item = (&'static str, &dyn Debug)>
 		("eventidshort_cache_capacity", &config.cache.eventidshort_capacity),
 		("eventid_pdu_cache_capacity", &config.cache.eventid_pdu_capacity),
 		("eventid_backoff_cache_capacity", &config.cache.eventid_backoff_capacity),
-		("shortstatekey_cache_capacity", &config.cache.shortstatekey_capacity),
-		("statekeyshort_cache_capacity", &config.cache.statekeyshort_capacity),
 		(
 			"servernameevent_data_cache_capacity",
 			&config.cache.servernameevent_data_capacity,
@@ -171,7 +167,6 @@ fn fields_1(config: &Config) -> impl Iterator<Item = (&'static str, &dyn Debug)>
 		("mediaid_lazycontent_cache_capacity", &config.cache.mediaid_lazycontent_capacity),
 		("resolver_cache_capacity", &config.cache.resolver_capacity),
 		("servername_status_cache_capacity", &config.cache.servername_status_capacity),
-		("stateinfo_cache_capacity", &config.cache.stateinfo_capacity),
 		("spacehierarchy_cache_ttl_min", &config.cache.space_hierarchy.ttl_min),
 		("spacehierarchy_cache_ttl_max", &config.cache.space_hierarchy.ttl_max),
 		("client_sync_timeout_min", &config.client.sync.timeout_min),
@@ -606,7 +601,7 @@ fn fields_4(config: &Config) -> impl Iterator<Item = (&'static str, &dyn Debug)>
 		.encryption
 		.device_key_update_encrypted_rooms_only;
 
-	let fields: [(&str, &dyn Debug); 58] = [
+	let fields: [(&str, &dyn Debug); 57] = [
 		("report_room", &config.admin.report_room),
 		("grant_admin_to_first_user", &config.registration.grant_admin_to_first_user),
 		("create_admin_room", &config.admin.room.create),
@@ -654,7 +649,6 @@ fn fields_4(config: &Config) -> impl Iterator<Item = (&'static str, &dyn Debug)>
 		("oidc_aware_preferred", &config.authentication.login.oidc_aware_preferred),
 		("appservice_dir", &config.appservice_dir),
 		("database_migrations", &config.database_migrations),
-		("force_migration", &config.force_migration),
 		("conduit_source_media_path", &config.media.import.conduit.source_path),
 		("conduit_media_directory_depth", &config.media.import.conduit.directory_depth),
 		("conduit_media_directory_length", &config.media.import.conduit.directory_length),

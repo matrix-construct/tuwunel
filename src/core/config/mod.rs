@@ -225,7 +225,7 @@ pub type ProviderSection<'a> = (&'a str, Cow<'a, StorageProvider>);
 	          profile registration admin appservice_client client compatibility configuration \
 	          livekit logging presence push read_receipts rendezvous telemetry tracing turn \
 	          typing",
-	forbidden = "database_restore_backup force_migration"
+	forbidden = "database_restore_backup"
 )]
 pub struct Config {
 	/// RocksDB engine settings.
@@ -383,25 +383,6 @@ pub struct Config {
 	/// pending.
 	#[serde(default = "true_fn")]
 	pub database_migrations: bool,
-
-	/// Open a database whose schema version is newer than this build supports.
-	///
-	/// A database reporting a higher schema version than this build is normally
-	/// refused, since opening it stamps the schema down to this build's version
-	/// and may permanently lose data written by the newer build. Setting this
-	/// to true overrides that refusal: the database opens, one-time migrations
-	/// run, and the schema is stamped down to this build's version.
-	///
-	/// It has no effect when the discovered version is at or below this build's
-	/// version, where migrations apply normally either way. It is also not
-	/// needed to import a Conduit database or a fork of conduwuit; those are
-	/// recognized by lineage and open without it.
-	///
-	/// This option is extremely dangerous and intended for developer debugging
-	/// and testing only. Never set it unless you have been instructed to do so;
-	/// it may cause permanent damage and permanent loss of data.
-	#[serde(default)]
-	pub force_migration: bool,
 
 	/// Defines named media storage providers.
 	///
@@ -2851,15 +2832,33 @@ impl From<AppServiceNamespace> for ruma::api::appservice::Namespace {
 /// configured. This is important for environment variables which share the
 /// `TUWUNEL_` prefix namespace but aren't config items;  match them here in
 /// their split+lowercased format.
-static KNOWN_KEYS: &[&str; 3] = &["^config$", "^runtime_[a-z0-9_]+$", "^appservice_keys_claims$"];
+static KNOWN_KEYS: &[&str; 10] = &[
+	"^config$",
+	"^runtime_[a-z0-9_]+$",
+	"^appservice_keys_claims$",
+	"^cache\\.shortstatekey_capacity$",
+	"^cache\\.stateinfo_capacity$",
+	"^cache\\.statekeyshort_capacity$",
+	"^force_migration$",
+	"^shortstatekey_cache_capacity$",
+	"^stateinfo_cache_capacity$",
+	"^statekeyshort_cache_capacity$",
+];
 
 /// Items listed here generate a deprecation warning when configured.
-static DEPRECATED_KEYS: &[&str; 11] = &[
+static DEPRECATED_KEYS: &[&str; 18] = &[
 	"appservice_keys_claims",
+	"cache.shortstatekey_capacity",
+	"cache.stateinfo_capacity",
+	"cache.statekeyshort_capacity",
 	"cache_capacity",
 	"conduit_cache_capacity_modifier",
+	"force_migration",
 	"ldap.name_attribute",
 	"max_concurrent_requests",
+	"shortstatekey_cache_capacity",
+	"stateinfo_cache_capacity",
+	"statekeyshort_cache_capacity",
 	"well_known_client",
 	"well_known_server",
 	"well_known_support_page",
@@ -3312,17 +3311,6 @@ fn default_database_path() -> PathBuf { "/var/lib/tuwunel".to_owned().into() }
 
 #[expect(clippy::as_conversions, clippy::cast_precision_loss)]
 fn parallelism_scaled_f64(val: f64) -> f64 { val * (sys::available_parallelism() as f64) }
-
-fn parallelism_scaled_u32(val: u32) -> u32 {
-	let val = val
-		.try_into()
-		.expect("failed to cast u32 to usize");
-	parallelism_scaled(val)
-		.try_into()
-		.unwrap_or(u32::MAX)
-}
-
-fn parallelism_scaled(val: usize) -> usize { val.saturating_mul(sys::available_parallelism()) }
 
 fn default_ldap_search_filter() -> String { "(objectClass=*)".to_owned() }
 

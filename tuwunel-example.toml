@@ -1269,11 +1269,10 @@
 ################################################################################
 # Cache sizes
 #
-# Sizes the RocksDB block caches reserved for specific database columns,
-# and the in-memory room state cache (`stateinfo_capacity`). Capacities
-# count entries, not bytes. Most columns without a key here share one
-# cache carved from `rocksdb.cache_capacity_mb`. Sizes are fixed at
-# startup.
+# Sizes the RocksDB block caches reserved for specific database columns.
+# Capacities count entries, not bytes. Most columns without a key here
+# share one cache carved from `rocksdb.cache_capacity_mb`. Sizes are fixed
+# at startup.
 #
 # Tips:
 # - `capacity_modifier` also scales `rocksdb.write_buffer_capacity_mb`,
@@ -1351,23 +1350,6 @@
 #
 #eventid_backoff_capacity = varies by system
 
-# Maximum number of entries in the RocksDB block cache for the
-# `shortstatekey_statekey` column family: a state event's full state
-# key, looked up from its short state key.
-#
-# Same entry-count semantics as `cache.pdu_capacity`.
-#
-#shortstatekey_capacity = varies by system
-
-# Maximum number of entries in the RocksDB block cache for the
-# `statekey_shortstatekey` column family: a state event's short state
-# key, looked up from its full state key.
-#
-# This is the reverse lookup of `cache.shortstatekey_capacity`.
-# Same entry-count semantics as `cache.pdu_capacity`.
-#
-#statekeyshort_capacity = varies by system
-
 # Entry count that sizes the RocksDB block cache pool shared by the
 # `roomcellposition_shorteventid`, `roomgroupcellposition_shorteventid`,
 # `roomposition_changedcells` and `shortstatehash_statemeta` column
@@ -1418,18 +1400,6 @@
 # Same entry-count semantics as `cache.pdu_capacity`.
 #
 #servername_status_capacity = varies by system
-
-# Maximum number of entries in the in-memory LRU cache of decompressed
-# room state (a list of short state-info entries per state hash), used
-# by the state compressor to avoid re-walking
-# `shortstatehash_statediff` on every lookup.
-#
-# Unlike the other caches on this page, this one is not backed by
-# RocksDB: it is a plain in-process cache sized directly in entries,
-# with no per-entry byte-size conversion. `cache.capacity_modifier`
-# still applies to it.
-#
-#stateinfo_capacity = varies by system
 
 
 ################################################################################

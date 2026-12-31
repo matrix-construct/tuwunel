@@ -600,6 +600,7 @@ fn render_unlisted_fields(
 
 		match field.class {
 			| FieldClass::Documented | FieldClass::Structural => {},
+			| FieldClass::Forbidden => drop_control(context, &path, field.name),
 			| FieldClass::Hidden => {
 				annotate_environment(output, context.environment, &path, Some(value))?;
 				render_residue(
@@ -612,10 +613,6 @@ fn render_unlisted_fields(
 
 				context.stats.residue = context.stats.residue.saturating_add(1);
 			},
-			| FieldClass::Forbidden => {
-				remove_path(context.expected, &path);
-				mark_dropped(context.stats, field.name);
-			},
 		}
 	}
 
@@ -625,6 +622,13 @@ fn render_unlisted_fields(
 		}
 
 		let path = field_path(&instance.path, name);
+
+		// A retired control has no field left whose class forbids it.
+		if instance.path.is_empty() && NEVER_EMIT.contains(&name.as_str()) {
+			drop_control(context, &path, name);
+			continue;
+		}
+
 		let kind = is_deprecated(&path)
 			.then_some(ResidueKind::Deprecated)
 			.unwrap_or(ResidueKind::Unknown);
@@ -645,6 +649,11 @@ fn render_unlisted_fields(
 	}
 
 	Ok(())
+}
+
+fn drop_control(context: &mut RenderContext<'_>, path: &[PathPart<'_>], name: &str) {
+	remove_path(context.expected, path);
+	mark_dropped(context.stats, name);
 }
 
 fn render_hidden_environment(

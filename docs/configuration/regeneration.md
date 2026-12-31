@@ -74,24 +74,31 @@ With Docker Compose:
 | `--include-env` | Materialize configuration values supplied through the environment. |
 | `--strip-unknown` | Comment out deprecated and unknown values instead of leaving them active. |
 
-The admin command accepts the same controls after its destination path. The
-environment and unknown-key controls apply only to regeneration, not pristine
-example generation.
+The admin command accepts the same controls after its destination path.
+`--include-env` and `--strip-unknown` apply only to regeneration, not to
+`--generate-config`.
 
-Without `--include-env`, file-backed values are retained and environment-backed
-values are identified by comments naming the actual environment variables used, including legacy spellings. This
-avoids making a temporary environment override persistent. Command-line
-overrides such as `-O` are never copied into the generated file.
+Without `--include-env`, the output keeps the values from your files. Where an
+environment variable supplies a value, a comment names the variable you used,
+including a legacy spelling. This keeps a temporary environment override from
+becoming permanent. Command-line overrides such as `-O` are never copied into
+the generated file.
 
 Using `--include-env` can copy secrets and temporary overrides from the process
-environment into the file. Those values remain configured if the environment
-variables are later removed. Their annotations still name the actual source variables, including legacy spellings or a variable that supplied an entire table.
+environment into the file. Those values remain configured if you later remove
+the environment variables. The comments still name the source variables,
+including legacy spellings or a variable that supplied an entire table.
 
 Deprecated and unknown keys remain active by default, with an explanatory
-comment. This preserves the behavior and startup warnings of the input. Valid
-but undocumented keys also remain active. The startup-only
-`database_restore_backup` and `force_migration` controls are never emitted and
-are named in the command summary when removed.
+comment. Keeping them preserves the behavior and startup warnings of your input.
+Valid but undocumented keys also remain active.
+
+Regeneration never writes two settings, and the command summary names each one
+it removes:
+
+- `database_restore_backup` restores a database backup at startup. Only the
+  `--restore-backup` startup argument may set it.
+- `force_migration` is retired. Tuwunel ignores it.
 
 ## Output safety
 

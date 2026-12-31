@@ -1,20 +1,19 @@
 //! Configures cache capacities and space hierarchy retention.
 //!
-//! Capacity settings cover RocksDB block caches and the in-memory state cache.
-//! Space hierarchy settings bound how long cached room summaries remain valid.
+//! Capacity settings cover RocksDB block caches. Space hierarchy settings bound
+//! how long cached room summaries remain valid.
 
 use serde::Deserialize;
 use tuwunel_macros::config_example_generator;
 
-use super::parallelism_scaled_u32;
+use crate::utils::sys::compute::parallelism_scaled_u32;
 
 /// Cache sizes
 ///
-/// Sizes the RocksDB block caches reserved for specific database columns,
-/// and the in-memory room state cache (`stateinfo_capacity`). Capacities
-/// count entries, not bytes. Most columns without a key here share one
-/// cache carved from `rocksdb.cache_capacity_mb`. Sizes are fixed at
-/// startup.
+/// Sizes the RocksDB block caches reserved for specific database columns.
+/// Capacities count entries, not bytes. Most columns without a key here
+/// share one cache carved from `rocksdb.cache_capacity_mb`. Sizes are fixed
+/// at startup.
 ///
 /// Tips:
 /// - `capacity_modifier` also scales `rocksdb.write_buffer_capacity_mb`,
@@ -122,29 +121,6 @@ pub struct Cache {
 	#[serde(default = "default_eventid_backoff_capacity")]
 	pub eventid_backoff_capacity: u32,
 
-	/// Maximum number of entries in the RocksDB block cache for the
-	/// `shortstatekey_statekey` column family: a state event's full state
-	/// key, looked up from its short state key.
-	///
-	/// Same entry-count semantics as `cache.pdu_capacity`.
-	///
-	/// default: varies by system
-	/// legacy: shortstatekey_cache_capacity
-	#[serde(default = "default_shortstatekey_capacity")]
-	pub shortstatekey_capacity: u32,
-
-	/// Maximum number of entries in the RocksDB block cache for the
-	/// `statekey_shortstatekey` column family: a state event's short state
-	/// key, looked up from its full state key.
-	///
-	/// This is the reverse lookup of `cache.shortstatekey_capacity`.
-	/// Same entry-count semantics as `cache.pdu_capacity`.
-	///
-	/// default: varies by system
-	/// legacy: statekeyshort_cache_capacity
-	#[serde(default = "default_statekeyshort_capacity")]
-	pub statekeyshort_capacity: u32,
-
 	/// Entry count that sizes the RocksDB block cache pool shared by the
 	/// `roomcellposition_shorteventid`, `roomgroupcellposition_shorteventid`,
 	/// `roomposition_changedcells` and `shortstatehash_statemeta` column
@@ -210,21 +186,6 @@ pub struct Cache {
 	#[serde(default = "default_servername_status_capacity")]
 	pub servername_status_capacity: u32,
 
-	/// Maximum number of entries in the in-memory LRU cache of decompressed
-	/// room state (a list of short state-info entries per state hash), used
-	/// by the state compressor to avoid re-walking
-	/// `shortstatehash_statediff` on every lookup.
-	///
-	/// Unlike the other caches on this page, this one is not backed by
-	/// RocksDB: it is a plain in-process cache sized directly in entries,
-	/// with no per-entry byte-size conversion. `cache.capacity_modifier`
-	/// still applies to it.
-	///
-	/// default: varies by system
-	/// legacy: stateinfo_cache_capacity
-	#[serde(default = "default_stateinfo_capacity")]
-	pub stateinfo_capacity: u32,
-
 	/// Settings for cache space hierarchy.
 	///
 	/// display: section
@@ -279,14 +240,11 @@ impl Default for Cache {
 			eventidshort_capacity: default_eventidshort_capacity(),
 			eventid_pdu_capacity: default_eventid_pdu_capacity(),
 			eventid_backoff_capacity: default_eventid_backoff_capacity(),
-			shortstatekey_capacity: default_shortstatekey_capacity(),
-			statekeyshort_capacity: default_statekeyshort_capacity(),
 			state_capacity: default_state_capacity(),
 			servernameevent_data_capacity: default_servernameevent_data_capacity(),
 			mediaid_lazycontent_capacity: default_mediaid_lazycontent_capacity(),
 			resolver_capacity: default_resolver_capacity(),
 			servername_status_capacity: default_servername_status_capacity(),
-			stateinfo_capacity: default_stateinfo_capacity(),
 			space_hierarchy: SpaceHierarchy::default(),
 		}
 	}
@@ -325,14 +283,6 @@ fn default_eventid_backoff_capacity() -> u32 {
 	parallelism_scaled_u32(4_000).saturating_add(200_000)
 }
 
-fn default_shortstatekey_capacity() -> u32 {
-	parallelism_scaled_u32(4_000).saturating_add(40_000)
-}
-
-fn default_statekeyshort_capacity() -> u32 {
-	parallelism_scaled_u32(4_000).saturating_add(40_000)
-}
-
 fn default_state_capacity() -> u32 { parallelism_scaled_u32(100_000).saturating_add(1_000_000) }
 
 fn default_servernameevent_data_capacity() -> u32 {
@@ -346,8 +296,6 @@ fn default_resolver_capacity() -> u32 { parallelism_scaled_u32(10_000).saturatin
 fn default_servername_status_capacity() -> u32 {
 	parallelism_scaled_u32(15_000).saturating_add(200_000)
 }
-
-fn default_stateinfo_capacity() -> u32 { parallelism_scaled_u32(100) }
 
 fn default_ttl_min() -> u64 { 60 * 60 * 3 }
 

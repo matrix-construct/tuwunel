@@ -143,6 +143,17 @@ pub fn node_affinity(id: Id) -> impl Iterator<Item = Id> {
 	)
 }
 
+/// Scales a count by the number of threads which could execute in parallel.
+///
+/// The product saturates at `u32::MAX`.
+#[inline]
+#[must_use]
+pub fn parallelism_scaled_u32(val: u32) -> u32 {
+	u32::try_from(available_parallelism())
+		.unwrap_or(u32::MAX)
+		.saturating_mul(val)
+}
+
 /// Get the number of threads which could execute in parallel based on hardware
 /// constraints of this system.
 #[cfg(not(target_os = "openbsd"))]

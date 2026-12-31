@@ -89,7 +89,7 @@ fn regenerate(args: &Args, output: Option<&Path>) -> Result {
 	)?;
 
 	for key in summary.dropped_keys() {
-		writeln!(out, "Dropped key {key}: startup-only migration controls are never emitted.")?;
+		writeln!(out, "Dropped key {key}: regeneration never writes it.")?;
 	}
 
 	Ok(())

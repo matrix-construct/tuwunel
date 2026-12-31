@@ -267,7 +267,7 @@ fn environment_command() -> Command {
 	command_without_env_prefixes(command, &ENV_PREFIXES)
 }
 
-fn isolated(name: &str, environment: &[(&str, &str)]) -> bool {
+pub(super) fn isolated(name: &str, environment: &[(&str, &str)]) -> bool {
 	const CASE: &str = "CONFIG_HIERARCHY_ISOLATED";
 
 	if var(CASE).as_deref().eq(&Ok(name)) {

@@ -6,6 +6,7 @@ mod identity_provider;
 mod livekit;
 mod refresh_token;
 mod registration_terms;
+mod retired;
 mod sso_callback;
 mod support_contact;
 

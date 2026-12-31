@@ -66,7 +66,7 @@ pub(super) async fn regenerate_config(
 	write!(
 		self,
 		"Configuration regenerated at `{}`.\n\n{warning}Configured values: {}\nResidue values: \
-		 {}\nDropped startup-only migration controls (never emitted): {dropped}",
+		 {}\nDropped settings (never written): {dropped}",
 		summary.output().display(),
 		summary.configured(),
 		summary.residue(),

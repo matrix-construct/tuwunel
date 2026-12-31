@@ -8,11 +8,9 @@
 
 #[cfg(test)]
 use std::iter::once;
-use std::time::Duration;
 
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use ruma::{OwnedUserId, RoomId, ServerName, UserId};
-use tokio::time::sleep;
 use tuwunel_core::{
 	Err, Result, err, format_small_string, info,
 	result::NotFound,
@@ -112,8 +110,6 @@ mod tests;
 pub(crate) const DATABASE_VERSION: u64 = manifold::VERSION;
 
 const SERVER_NAME_KEY: &[u8] = b"server_name";
-
-const FORCE_MIGRATION_DELAY: Duration = Duration::from_secs(15);
 
 pub(crate) const FIX_PDU_MISSING_ROOM_ID: &Marker =
 	&Marker::new("fix_pdu_missing_room_id", markers::COMPATIBLE);
@@ -335,20 +331,8 @@ const REDACTIONS: &str =
 const OUTCOME_RECORD: &str = "its repair is gated by the outcome it records rather than a stamp";
 
 pub(crate) async fn migrations(services: &Services) -> Result {
-	// Precedes every bypass below, so no setting skips the marker compatibility check.
+	// Precedes the bypass below, so no setting skips the marker compatibility check.
 	check_unknown_markers(&services.db).await?;
-
-	if services.config.force_migration {
-		warn!(
-			delay = ?FORCE_MIGRATION_DELAY,
-			"The force_migration option is set. THIS IS NOT INTENDED TO BE USED UNDER ANY \
-			 NORMAL CIRCUMSTANCES AND YOU MAY BE CORRUPTING YOUR DATABASE BY PROCEEDING. \
-			 Remove force_migration from the configuration to clear this warning; startup \
-			 continues after the delay."
-		);
-
-		sleep(FORCE_MIGRATION_DELAY).await;
-	}
 
 	if !services.config.database_migrations {
 		check_owner(services).await?;

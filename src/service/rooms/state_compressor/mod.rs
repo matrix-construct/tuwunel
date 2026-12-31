@@ -27,6 +27,7 @@ use tuwunel_core::{
 		bytes,
 		math::usize_from_f64,
 		stream::{IterStream, TryBroadbandExt},
+		sys::compute::parallelism_scaled_u32,
 	},
 };
 use tuwunel_database::{Map, Txn};
@@ -36,6 +37,8 @@ use crate::rooms::{
 	manifold::Change,
 	short::{ShortEventId, ShortId, ShortStateHash, ShortStateKey},
 };
+
+const CACHED_STATES_PER_CORE: u32 = 100;
 
 /// Persists, reconstructs, and caches compressed room state snapshots.
 ///
@@ -140,8 +143,8 @@ pub type CompressedStateEvent = [u8; 2 * size_of::<ShortId>()];
 impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		let config = &args.server.config;
-		let cache_capacity =
-			f64::from(config.cache.stateinfo_capacity) * config.cache.capacity_modifier;
+		let cached_states = parallelism_scaled_u32(CACHED_STATES_PER_CORE);
+		let cache_capacity = f64::from(cached_states) * config.cache.capacity_modifier;
 
 		Ok(Arc::new(Self {
 			stateinfo_cache: LruCache::new(usize_from_f64(cache_capacity)?).into(),
