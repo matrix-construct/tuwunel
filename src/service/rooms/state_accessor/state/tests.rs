@@ -44,8 +44,8 @@ use crate::{
 		state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, failed_read, fixture, mixed_cells, mixed_fixture, owned_id,
-		save_room_state, unmap_event,
+		compress_state, fixture, mixed_cells, mixed_fixture, owned_id, refused, save_room_state,
+		unmap_event,
 	},
 };
 
@@ -397,11 +397,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 			.state_get_shortid(handle, &create, "")
 			.await;
 
-		let refused = read
-			.as_ref()
-			.is_err_and(|error| error.to_string().eq(&failed_read().to_string()));
-
-		assert!(refused, "{handle} answered {read:?} without its route");
+		assert!(refused(&read), "{handle} answered {read:?} without its route");
 
 		let of_type = accessor.state_keys_with_shortids(handle, &create);
 		let of_type: Vec<_> = of_type.collect().await;

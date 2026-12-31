@@ -22,7 +22,7 @@ use futures::{
 	stream::once,
 };
 use tuwunel_core::{
-	Error, Result, err, implement,
+	Error, Result, implement,
 	itertools::Itertools,
 	utils::{BoolExt, math::u64_from_usize_saturating, stream::TryReadyExt},
 };
@@ -44,6 +44,8 @@ pub(crate) struct Fault(AtomicBool);
 pub(crate) struct Damage(Vec<SavedTable>);
 
 type SavedTable = (PathBuf, Vec<u8>);
+
+const FAILED: &str = "the test failed the read";
 
 /// Fails the read from now on.
 ///
@@ -184,4 +186,11 @@ fn overwrite(table: &Path, mut bytes: impl Read) -> Result {
 ///
 /// Reads and scans fail with the same database error, which a test compares
 /// against.
-pub(crate) fn failed_read() -> Error { err!(Database("the test failed the read")) }
+pub(crate) fn failed_read() -> Error { Error::Database(FAILED.into()) }
+
+/// Reports whether a read gave the error of [`failed_read`].
+///
+/// A missing row, or any other error, gives `false`.
+pub(crate) fn refused<T>(read: &Result<T>) -> bool {
+	matches!(read, Err(Error::Database(message)) if message == FAILED)
+}

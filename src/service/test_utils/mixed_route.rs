@@ -19,7 +19,7 @@ use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::{EventTypeExt, TypeStateKey};
 
-use super::{Fixture, fixture, pdu_json, save_legacy_room_state, store_outlier, with_state_key};
+use super::{Fixture, alice, fixture, pdu_json, save_legacy_room_state, store_state_event};
 use crate::{
 	Services,
 	rooms::{
@@ -227,9 +227,8 @@ async fn stored(
 	content: &JsonValue,
 ) -> Result<Stored> {
 	let kind = StateEventType::from(event_type);
-	let pdu = pdu_json(event_id, room_id, user_id!("@alice:localhost"), event_type, content);
-	let pdu = with_state_key(pdu, state_key);
-	let entry = store_outlier(services, &kind, state_key, event_id, pdu).await?;
+	let cell = (&kind, state_key);
+	let entry = store_state_event(services, room_id, event_id, alice(), cell, content).await?;
 
 	Ok((kind.with_state_key(state_key), entry))
 }

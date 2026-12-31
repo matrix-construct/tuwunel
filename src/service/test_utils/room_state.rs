@@ -6,7 +6,8 @@ mod tests;
 use std::{iter::once, sync::Arc};
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{EventId, OwnedEventId, RoomId};
+use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType};
+use serde_json::json;
 use tuwunel_core::{
 	Error, Result, at,
 	result::NotFound,
@@ -15,9 +16,10 @@ use tuwunel_core::{
 use tuwunel_database::{Interfix, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
-use super::{ExpectedRow, set_room_state};
+use super::{ExpectedRow, alice, set_room_state, store_state_event};
 use crate::{
 	Service as _, Services,
+	migrations::manifold::legacy::encode::snapshot as encode_snapshot,
 	rooms::{
 		manifold::{
 			Prepared, Staged,
@@ -45,6 +47,9 @@ pub(crate) enum Store {
 ///
 /// A room that a test writes to after seeding it has its state here.
 pub(crate) const LIVE_STORE: Store = Store::Manifold;
+
+// Far above any count a test store reaches, so no version takes it.
+const UNPLACED: ShortStateHash = 1 << 39;
 
 const META: &str = "shortstatehash_statemeta";
 
@@ -98,6 +103,37 @@ pub(crate) async fn save_room_state(
 	state: Arc<CompressedState>,
 ) -> Result<ShortStateHash> {
 	save_room_state_in(services, LIVE_STORE, room_id, state).await
+}
+
+/// Stores a state of a room as a legacy snapshot alone, and returns its handle.
+///
+/// The handle has no version. The state holds a create event and Alice's join,
+/// both stored, so a read that still looked in the legacy store would answer from
+/// it.
+pub(crate) async fn store_unplaced_state(
+	services: &Services,
+	room_id: &RoomId,
+) -> Result<ShortStateHash> {
+	let sender = alice();
+	let store = async |event_id, cell, content| {
+		store_state_event(services, room_id, event_id, sender, cell, &content).await
+	};
+
+	let created = (&StateEventType::RoomCreate, "");
+	let create =
+		store(event_id!("$unplaced_create"), created, json!({ "room_version": "11" })).await?;
+
+	let joined = (&StateEventType::RoomMember, sender.as_str());
+	let join =
+		store(event_id!("$unplaced_join"), joined, json!({ "membership": "join" })).await?;
+
+	let entries = [create, join]
+		.map(parse_compressed_state_event)
+		.into();
+
+	encode_snapshot(&services.db, UNPLACED, None, &entries);
+
+	Ok(UNPLACED)
 }
 
 /// Damages a state in the store that holds it, for a checked read to report.

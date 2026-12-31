@@ -22,7 +22,9 @@ use crate::{
 		short::ShortStateHash,
 		state_accessor::Service,
 	},
-	test_utils::{failed_read, mixed_cells, mixed_fixture, owned_id, pdu_json, with_state_key},
+	test_utils::{
+		mixed_cells, mixed_fixture, mixed_state, owned_id, pdu_json, refused, with_state_key,
+	},
 };
 
 // What each full read of one view gives, in no order.
@@ -128,40 +130,30 @@ async fn full_reads_route_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
-		let expected = reads(accessor, &legacy.into()).await?;
+	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
 		let answer = reads(accessor, &manifold.into()).await?;
 
-		assert_eq!(expected.pdus.len(), 7, "the snapshot {legacy} lost a cell: {expected:?}");
-		assert_eq!(answer, expected, "the state at {manifold}");
+		assert_eq!(answer, expected_reads(mixed_state(index)), "the state at {manifold}");
 	}
 
 	let dave = store_dave(services, &mixed.room_id)?;
-	let (legacy, manifold) = (mixed.legacy[0], mixed.manifold[0]);
-	let base = reads(accessor, &legacy.into()).await?;
-	let cells: [(&EventId, Option<&EventId>); 2] =
-		[(&mixed.departure, Some(event_id!("$bob"))), (dave.event_id(), None)];
+	let first = mixed.manifold[0];
+	let cells = [
+		("@bob:localhost", &*mixed.departure, 7),
+		("@dave:localhost", dave.event_id(), 8),
+	];
 
-	for (event_id, replaced) in cells {
-		let expected = overlaid_reads(services, event_id, legacy).await?;
-		let answer = overlaid_reads(services, event_id, manifold).await?;
-		let overlaid = base
-			.pdus
-			.iter()
-			.map(Deref::deref)
-			.filter(|&held| Some(held) != replaced)
-			.chain([event_id])
-			.sorted_unstable();
+	for (state_key, event_id, count) in cells {
+		let cell = (StateEventType::RoomMember.with_state_key(state_key), event_id.to_owned());
+		let others = mixed_state(0).filter(|(key, _)| *key != cell.0);
+		let expected = expected_reads(others.chain([cell.clone()]));
+		let answer = overlaid_reads(services, event_id, first).await?;
 
-		assert!(
-			expected.pdus.iter().eq(overlaid),
-			"the view of {event_id} is not its base with its own cell set: {expected:?}"
-		);
-
-		assert_eq!(answer, expected, "the view of {event_id} over {manifold}");
+		assert_eq!(expected.pdus.len(), count, "the cells {event_id} is set among");
+		assert_eq!(answer, expected, "the first state with the cell of {event_id} set to it");
 	}
 
-	let unresolved = StateView::from(manifold);
+	let unresolved = StateView::from(first);
 
 	assert_eq!(
 		resolved_by_reads(accessor, &unresolved).await,
@@ -170,6 +162,29 @@ async fn full_reads_route_by_meta_row() -> Result {
 	);
 
 	Ok(())
+}
+
+/// What [`reads`] gives for a view that selects `cells`.
+///
+/// The event IDs are sorted apart from the keyed cells, as each read's answer is.
+fn expected_reads<Cells>(cells: Cells) -> Reads
+where
+	Cells: Iterator<Item = (TypeStateKey, OwnedEventId)>,
+{
+	let cells = cells.sorted_unstable().collect_vec();
+	let event_ids = cells
+		.iter()
+		.map(ref_at!(1))
+		.cloned()
+		.sorted_unstable()
+		.collect_vec();
+
+	Reads {
+		pdus: event_ids.clone(),
+		full: cells.clone(),
+		strict: event_ids,
+		keyed_ids: cells,
+	}
 }
 
 /// Stores Dave's join as an event outside the mixed-route room's states.
@@ -296,12 +311,9 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 
 	let unrouted = accessor.route_view(bare.clone()).await;
 	let read = accessor.view_get(&unrouted, &create, "").await;
-	let refused = read
-		.as_ref()
-		.is_err_and(|error| error.to_string().eq(&failed_read().to_string()));
 
 	assert_eq!(unrouted, bare, "a failed resolution keeps the view");
-	assert!(refused, "a view whose base does not resolve answered {read:?}");
+	assert!(refused(&read), "a view whose base does not resolve answered {read:?}");
 
 	Ok(())
 }
@@ -412,20 +424,7 @@ async fn reads(accessor: &Service, view: &StateView) -> Result<Reads> {
 		.collect_sorted()
 		.await;
 
-	assert_eq!(strict, pdus, "the strict read of {view} holds other events");
-	assert_eq!(event_ids(&full), pdus, "the keyed read of {view} holds other events");
-	assert_eq!(event_ids(&keyed_ids), pdus, "the keyed IDs of {view} are of other events");
-
 	Ok(Reads { pdus, full, strict, keyed_ids })
-}
-
-fn event_ids(keyed: &[(TypeStateKey, OwnedEventId)]) -> Vec<OwnedEventId> {
-	keyed
-		.iter()
-		.map(ref_at!(1))
-		.cloned()
-		.sorted_unstable()
-		.collect()
 }
 
 /// Reads the view of an event whose own state is `base`.

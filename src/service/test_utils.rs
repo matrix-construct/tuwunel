@@ -89,7 +89,7 @@ pub(crate) use self::{
 	config::{amend, without_admin_room},
 	crash::{Crash, crash_at_write, view},
 	exchange::{exchange, listen},
-	faults::{Damage, Fault, damage, failed_read},
+	faults::{Damage, Fault, damage, failed_read, refused},
 	federation::{
 		Followed, alice_join, asked, followed_room, loopback, member_event, public_room,
 		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
@@ -101,7 +101,7 @@ pub(crate) use self::{
 	room_state::{
 		damage_state, full_state, handle_map, manifold_rows, missed, missed_once,
 		save_event_state, save_legacy_room_state, save_room_state, state_row_counts, state_with,
-		versions,
+		store_unplaced_state, versions,
 	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, event_state,
@@ -398,12 +398,9 @@ pub(crate) async fn save_member_state(
 	membership: &str,
 ) -> Result {
 	let event_id = event_id!("$member:localhost");
-	let state_key = user_id.as_str();
 	let content = json!({ "membership": membership });
-	let pdu = pdu_json(event_id, room_id, user_id, "m.room.member", &content);
-	let pdu = with_state_key(pdu, state_key);
-	let kind = StateEventType::RoomMember;
-	let entry = store_outlier(services, &kind, state_key, event_id, pdu).await?;
+	let cell = (&StateEventType::RoomMember, user_id.as_str());
+	let entry = store_state_event(services, room_id, event_id, user_id, cell, &content).await?;
 
 	save_room_state(services, room_id, Arc::new([entry].into())).await?;
 
@@ -745,6 +742,22 @@ pub(crate) async fn store_outlier(
 	services.timeline.add_pdu_outlier(event_id, &pdu);
 
 	Ok(compress_state(services, event_type, state_key, event_id).await)
+}
+
+/// Stores a state event of a room as an outlier, and compresses its state entry.
+///
+/// The event can be read by its ID even while no state of the room holds it.
+pub(crate) async fn store_state_event(
+	services: &Services,
+	room_id: &RoomId,
+	event_id: &EventId,
+	sender: &UserId,
+	(event_type, state_key): (&StateEventType, &str),
+	content: &JsonValue,
+) -> Result<CompressedStateEvent> {
+	let pdu = pdu_json(event_id, room_id, sender, event_type, content);
+
+	store_outlier(services, event_type, state_key, event_id, with_state_key(pdu, state_key)).await
 }
 
 /// Stores a JSON event as [`store_outlier`] does, returning its state entry by
