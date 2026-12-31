@@ -83,7 +83,8 @@ impl crate::Service for Service {
 /// answers for nothing here and the room itself refuses or admits the user. A
 /// failed residency read keeps the state's answer.
 #[implement(Service)]
-async fn banned_from_resident_room(&self, user_id: &UserId, room_id: &RoomId) -> bool {
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn banned_from_resident_room(&self, user_id: &UserId, room_id: &RoomId) -> bool {
 	let resident = self
 		.services
 		.state_cache

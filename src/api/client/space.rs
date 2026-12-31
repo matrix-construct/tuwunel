@@ -18,7 +18,6 @@ use ruma::{
 		},
 		federation::space::SpaceHierarchyParentSummary as ParentSummary,
 	},
-	events::room::member::MembershipState,
 };
 use tuwunel_core::{
 	Err, Result, debug_error, error, implement,
@@ -305,14 +304,8 @@ async fn is_banned(&self, room_id: &RoomId) -> bool {
 	!self.bypass_visibility
 		&& self
 			.services
-			.state_accessor
-			.get_member(room_id, self.sender_user)
-			.map(|member| member.is_ok_and(|member| member.membership == MembershipState::Ban))
-			.await
-		&& self
-			.services
-			.state_cache
-			.server_in_room(self.services.globals.server_name(), room_id)
+			.membership
+			.banned_from_resident_room(self.sender_user, room_id)
 			.await
 }
 

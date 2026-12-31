@@ -1,9 +1,50 @@
 use ruma::{CanonicalJsonObject, events::room::member::MembershipState, room_id, user_id};
 use serde_json::{Value as JsonValue, from_value, json};
-use tuwunel_core::{Error, Result};
+use tuwunel_core::{Error, Result, config::Figment};
 
 use super::test_utils::{parsed_template, templates_with_unsigned};
-use crate::test_utils::with_field;
+use crate::test_utils::{fixture, invite_only, membership, with_field};
+
+/// A ban counts in a room this server is in, and one it cannot tell it left.
+///
+/// A room this server did leave may have lifted the ban since.
+#[tokio::test]
+async fn a_ban_counts_unless_the_room_was_left() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!banned:localhost");
+	let (creator, banned) = (user_id!("@creator:localhost"), user_id!("@banned:localhost"));
+	let state_lock = services.state.mutex.lock(room).await;
+	let append = |builder| {
+		services
+			.timeline
+			.build_and_append_pdu(builder, creator, room, &state_lock)
+	};
+
+	let is_banned = || {
+		services
+			.membership
+			.banned_from_resident_room(banned, room)
+	};
+
+	invite_only(services, room, creator, &state_lock).await?;
+	assert!(!is_banned().await);
+
+	append(membership(banned, MembershipState::Ban)).await?;
+	assert!(is_banned().await);
+
+	services.state_cache.residency.fail();
+	assert!(is_banned().await, "a failed residency read lifts no ban");
+
+	services.state_cache.residency.recover();
+	append(membership(creator, MembershipState::Leave)).await?;
+	assert!(!is_banned().await);
+
+	Ok(())
+}
 
 /// A resident's template is taken only when it is the asked-for member event of
 /// the user in the room.
