@@ -7,12 +7,11 @@ use ruma::{
 	events::receipt::{Receipt, ReceiptEvent, ReceiptEventContent, ReceiptThread, ReceiptType},
 };
 use tuwunel_core::{Err, Result};
-use tuwunel_service::presence::Ping;
 
 use super::{
 	ensure_receipt_visible, reset_and_refresh_badge, set_fully_read, set_private_marker,
 };
-use crate::{ClientIp, RumaInline};
+use crate::{ClientIp, RumaInline, utils::ping_presence};
 
 /// # `POST /_matrix/client/r0/rooms/{roomId}/receipt/{receiptType}/{eventId}`
 ///
@@ -120,16 +119,7 @@ pub(crate) async fn create_receipt_route(
 				})
 				.await;
 
-			let ping = Ping {
-				device_id: body.sender_device.as_deref(),
-				client_ip: Some(client),
-				appservice: body.appservice_info.as_ref(),
-				..Default::default()
-			};
-
-			services
-				.presence
-				.maybe_ping_presence(sender_user, ping)
+			ping_presence(&services, &body, sender_user, client)
 				.await
 				.ok();
 

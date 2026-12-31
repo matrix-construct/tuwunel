@@ -3,8 +3,11 @@ use ruma::api::client::profile::replace_profile::v3::{Request, Response};
 use tuwunel_core::{Err, Result};
 use tuwunel_service::profile::Propagation;
 
-use super::{owner_check, ping_presence};
-use crate::{ClientIp, Ruma, utils::sender_is_guest};
+use super::owner_check;
+use crate::{
+	ClientIp, Ruma,
+	utils::{ping_presence, sender_is_guest},
+};
 
 /// # `PUT /_matrix/client/v3/profile/{user_id}`
 ///

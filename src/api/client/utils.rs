@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
@@ -22,6 +22,7 @@ use tuwunel_matrix::{Event, PduCount, Requester, event::Sticky, pdu::SENDER_DEVI
 use tuwunel_service::{
 	Services,
 	appservice::RegistrationInfo,
+	presence::Ping,
 	rooms::{pdu_metadata::Section, timeline::PdusIterItem},
 };
 
@@ -262,6 +263,33 @@ where
 	T: Sync,
 {
 	body.appservice_info.is_none() && services.users.is_guest(body.sender_user()).await
+}
+
+/// Counts a request toward the user's presence.
+///
+/// The presence service decides whether it counts, so an appservice's request
+/// on the user's behalf does not.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn ping_presence<T, const ADMIN: bool, const BOXED: bool>(
+	services: &Services,
+	body: &Ruma<T, ADMIN, BOXED>,
+	user_id: &UserId,
+	client: IpAddr,
+) -> Result
+where
+	T: Sync,
+{
+	let ping = Ping {
+		device_id: body.sender_device.as_deref(),
+		client_ip: Some(client),
+		appservice: body.appservice_info.as_ref(),
+		..Default::default()
+	};
+
+	services
+		.presence
+		.maybe_ping_presence(user_id, ping)
+		.await
 }
 
 /// When the long poll of a sync-like request gives up.

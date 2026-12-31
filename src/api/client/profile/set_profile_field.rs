@@ -2,8 +2,8 @@ use axum::extract::State;
 use ruma::api::client::profile::set_profile_field::v3::{Request, Response};
 use tuwunel_core::Result;
 
-use super::{field_check, owner_check, ping_presence, resolve_propagation};
-use crate::{ClientIp, Ruma};
+use super::{field_check, owner_check, resolve_propagation};
+use crate::{ClientIp, Ruma, utils::ping_presence};
 
 /// # `PUT /_matrix/client/v3/profile/{user_id}/{field}`
 ///

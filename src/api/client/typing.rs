@@ -1,9 +1,8 @@
 use axum::extract::State;
 use ruma::api::client::typing::create_typing_event;
 use tuwunel_core::{Err, Result, utils, utils::math::Tried};
-use tuwunel_service::presence::Ping;
 
-use crate::{ClientIp, RumaInline};
+use crate::{ClientIp, RumaInline, utils::ping_presence};
 
 /// # `PUT /_matrix/client/r0/rooms/{roomId}/typing/{userId}`
 ///
@@ -71,18 +70,7 @@ pub(crate) async fn create_typing_event_route(
 		},
 	}
 
-	// ping presence
-	let ping = Ping {
-		device_id: body.sender_device.as_deref(),
-		client_ip: Some(client),
-		appservice: body.appservice_info.as_ref(),
-		..Default::default()
-	};
-
-	services
-		.presence
-		.maybe_ping_presence(&body.user_id, ping)
-		.await?;
+	ping_presence(&services, &body, &body.user_id, client).await?;
 
 	Ok(create_typing_event::v3::Response {})
 }
