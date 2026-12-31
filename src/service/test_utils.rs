@@ -102,7 +102,7 @@ pub(crate) use self::{
 	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,
-		joined_position, one_write, readable,
+		joined_position, one_write, readable, state_pointer,
 	},
 };
 use crate::{

@@ -34,7 +34,7 @@ use crate::{
 	test_utils::{
 		aggregate_count, alice, failed_read, fixture, leaves, one_write, pdu_json,
 		put_member_count_rule, put_predecessor_data, readable, receive, remote_create,
-		remote_key, remote_signed, signed, timeline_room, with_field,
+		remote_key, remote_signed, signed, state_pointer, timeline_room, with_field,
 	},
 };
 
@@ -93,7 +93,7 @@ async fn an_accepted_branch_commits_its_replay_with_the_event() -> Result {
 
 	let association = KeyBuf::from_slice(&shorteventid.to_be_bytes());
 	let candidate = serialize_key((shortroomid, &*change_id, 0_u8))?;
-	let before = pointer(services, room);
+	let before = state_pointer(services, room);
 
 	services
 		.pdu_metadata
@@ -127,7 +127,7 @@ async fn an_accepted_branch_commits_its_replay_with_the_event() -> Result {
 			&& present("shorteventid_shortstatehash", &association)
 			&& readable(services, "roomuserid_joined", (room, dave()))
 			&& aggregate_count(services, "roomid_joinedcount", room) == Some(2)
-			&& pointer(services, room) != before
+			&& state_pointer(services, room) != before
 			&& !present("softfailedeventids", event_bytes)
 			&& !present("roomid_softfailedsticky", &candidate)
 	})
@@ -200,7 +200,7 @@ async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result
 	let key = remote_key(services, remote())?;
 	let adopting = signed_by(&key, adopting)?;
 	let adopting_id = adopting.0.clone();
-	let before = pointer(services, room);
+	let before = state_pointer(services, room);
 	let _seeded = services.sticky.take_queued().count();
 
 	receive(services, remote(), room, adopting).await?;
@@ -214,7 +214,7 @@ async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result
 	let placed = services.timeline.get_pdu_id(&adopting_id).await;
 
 	assert!(placed.is_ok(), "the message is not accepted");
-	assert_ne!(pointer(services, room), before, "the change kept the room's state");
+	assert_ne!(state_pointer(services, room), before, "the change kept the room's state");
 	assert_eq!(kept, 0, "the message queued a room whose state it kept");
 	assert_eq!(moved, [room.to_owned()], "the change did not queue its room once");
 
@@ -287,7 +287,7 @@ async fn an_unreadable_replayed_member_refuses_the_event() -> Result {
 		.await
 		.expect_err("the join's short ID must not read back");
 
-	let before = pointer(services, room);
+	let before = state_pointer(services, room);
 	let error = receive(services, remote(), room, change)
 		.await
 		.expect_err("the change must be refused");
@@ -307,7 +307,7 @@ async fn an_unreadable_replayed_member_refuses_the_event() -> Result {
 	assert_eq!(error.to_string(), unreadable.to_string(), "the replay's read error");
 	assert!(appended.is_missing(), "the change stays off the timeline");
 	assert!(association.is_missing(), "with no state recorded");
-	assert_eq!(pointer(services, room), before, "the room's state is unchanged");
+	assert_eq!(state_pointer(services, room), before, "the room's state is unchanged");
 	assert!(!joined, "the branch's join is not replayed");
 	assert!(marked, "and the change keeps its soft-fail marker");
 
@@ -481,7 +481,7 @@ async fn a_message_over_an_unreadable_prev_marker_is_refused() -> Result {
 	let message = signed_by(&key, message)?;
 	let message_id = message.0.clone();
 	let before = leaves(services, room).await;
-	let state_before = pointer(services, room);
+	let state_before = state_pointer(services, room);
 
 	services.event_handler.prev_marker.fail();
 
@@ -498,7 +498,7 @@ async fn a_message_over_an_unreadable_prev_marker_is_refused() -> Result {
 	assert_eq!(error.to_string(), failed_read().to_string(), "the prev marker's read error");
 	assert!(appended.is_missing(), "the message stays off the timeline");
 	assert!(association.is_missing(), "with no state recorded");
-	assert_eq!(pointer(services, room), state_before, "the room's state is unchanged");
+	assert_eq!(state_pointer(services, room), state_before, "the room's state is unchanged");
 	assert_eq!(leaves(services, room).await, before, "and its frontier");
 
 	Ok(())
@@ -767,16 +767,6 @@ async fn stored(services: &Services, event_id: &EventId) -> Result<JsonValue> {
 	let json = services.timeline.get_pdu_json(event_id).await?;
 
 	Ok(to_value(json)?)
-}
-
-/// The room's current snapshot, as its state pointer stores it.
-///
-/// `None` covers both a failed lookup and a stored value that does not decode.
-fn pointer(services: &Services, room: &RoomId) -> Option<u64> {
-	services.db["roomid_shortstatehash"]
-		.get_blocking(room.as_bytes())
-		.ok()
-		.and_then(|hash| u64_from_bytes(&hash).ok())
 }
 
 fn carol() -> &'static UserId { user_id!("@carol:remote.example") }
