@@ -36,8 +36,8 @@ use crate::{
 		math::usize_from_f64,
 		page,
 		set::{
-			difference_sorted_stream2, intersection, intersection_sorted,
-			intersection_sorted_stream2, overlay_sorted_stream2_by, union_sorted_stream2_by,
+			difference_sorted_stream2, intersection, intersection_sorted_stream2,
+			overlay_sorted_stream2_by, union_sorted_stream2_by,
 		},
 		stream::{TryIgnore, TryTools},
 		sys::page_size,
@@ -385,52 +385,6 @@ fn set_intersection_some() {
 	let i = [a.iter(), b.iter(), c.iter()];
 	let r = intersection(i.into_iter());
 	assert!(r.eq(["foo", "abc"].iter()));
-}
-
-#[test]
-#[expect(clippy::iter_on_single_items, clippy::many_single_char_names)]
-fn set_intersection_sorted_some() {
-	let a = ["bar"];
-	let b = ["bar", "foo"];
-	let i = [a.iter(), b.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["bar"].iter()));
-	let i = [b.iter(), a.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["bar"].iter()));
-
-	let a = ["aaa", "ccc", "eee", "ggg"];
-	let b = ["aaa", "bbb", "ccc", "ddd", "eee"];
-	let c = ["bbb", "ccc", "eee", "fff"];
-	let i = [a.iter(), b.iter(), c.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["ccc", "eee"].iter()));
-}
-
-#[test]
-#[expect(clippy::iter_on_single_items, clippy::many_single_char_names)]
-fn set_intersection_sorted_all() {
-	let a = ["foo"];
-	let b = ["foo"];
-	let i = [a.iter(), b.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["foo"].iter()));
-
-	let a = ["bar", "foo"];
-	let b = ["bar", "foo"];
-	let i = [a.iter(), b.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["bar", "foo"].iter()));
-	let i = [b.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["bar", "foo"].iter()));
-
-	let a = ["bar", "baz", "foo"];
-	let b = ["bar", "baz", "foo"];
-	let c = ["bar", "baz", "foo"];
-	let i = [a.iter(), b.iter(), c.iter()];
-	let r = intersection_sorted(i.into_iter());
-	assert!(r.eq(["bar", "baz", "foo"].iter()));
 }
 
 #[tokio::test]
