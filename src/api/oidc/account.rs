@@ -35,7 +35,6 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_service::{Services, oauth::server::ReturnPage};
-use url::Url;
 
 use self::{
 	account_deactivate::{account_deactivate_confirm_html, account_deactivate_execute_html},
@@ -47,7 +46,7 @@ use self::{
 	session_list::sessions_list_html,
 	session_view::session_view_html,
 };
-use super::{consume_login_token, peek_login_token, sso_redirect_url, url_encode};
+use super::{consume_login_token, native_url, peek_login_token, sso_url, url_encode};
 
 pub(crate) static ACCOUNT_MANAGEMENT_ACTIONS_SUPPORTED: &[&str] = &[
 	"org.matrix.profile",
@@ -141,16 +140,9 @@ fn account_native_redirect(
 	action: &str,
 	device_id: &str,
 ) -> Result<Response> {
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-
-	let native_url = Url::parse_with_params(&format!("{base}/_tuwunel/oidc/native"), [
-		("action", action),
-		("device_id", device_id),
-	])
-	.map_err(|_| err!(Request(InvalidParam("Failed to build native login URL"))))?;
-
-	Ok(account_redirect_response(Redirect::temporary(native_url.as_str())))
+	native_url(services, &[("action", action), ("device_id", device_id)])
+		.map(|native_url| Redirect::temporary(native_url.as_str()))
+		.map(account_redirect_response)
 }
 
 /// Redirect account authentication through the selected identity provider.
@@ -162,19 +154,11 @@ pub(super) fn account_sso_redirect(
 	device_id: &str,
 	idp_id: Option<&str>,
 ) -> Result<Response> {
-	let idp_id = idp_id
-		.ok_or_else(|| err!(Config("identity_provider", "No identity provider configured")))?;
+	let params = [("action", action), ("device_id", device_id)];
 
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-
-	let callback_url = ReturnPage::Account
-		.url(base, [("action", action), ("device_id", device_id)])
-		.map_err(|_| err!(error!("Failed to build account callback URL")))?;
-
-	let sso_url = sso_redirect_url(base, idp_id, &callback_url, None)?;
-
-	Ok(account_redirect_response(Redirect::temporary(sso_url.as_str())))
+	sso_url(services, idp_id, ReturnPage::Account, &params, None)
+		.map(|sso_url| Redirect::temporary(sso_url.as_str()))
+		.map(account_redirect_response)
 }
 
 pub(crate) async fn get_account_callback_route(

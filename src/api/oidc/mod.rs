@@ -49,7 +49,7 @@ use tuwunel_service::{
 	oauth::server::{ClientRegistration, ReturnPage, narrow_scope},
 	users::LoginToken,
 };
-use url::{ParseError, Url};
+use url::Url;
 
 pub(crate) use self::{
 	account::{
@@ -149,10 +149,10 @@ async fn require_account_usable(services: &Services, user_id: &UserId) -> Result
 fn login_token_url(
 	services: &Services,
 	user_id: &UserId,
-	issuer: &str,
 	page: ReturnPage,
 	params: &[(&str, &str)],
-) -> Result<Url, ParseError> {
+) -> Result<Url> {
+	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let token = random_string(LOGIN_TOKEN_LENGTH);
 	let _expires_in = services
 		.users
@@ -163,7 +163,8 @@ fn login_token_url(
 		.copied()
 		.chain(once(("loginToken", token.as_str())));
 
-	page.url(issuer, params)
+	page.url(&issuer, params)
+		.map_err(|_| err!(error!("Failed to build completion URL")))
 }
 
 async fn consume_login_token(
@@ -224,19 +225,42 @@ async fn peek_login_token_with_provider(
 		.map_err(|_| err!(Request(Forbidden("Invalid or expired login token"))))
 }
 
-/// Build the upstream SSO redirect URL for a pending authorization request.
-///
-/// The provider hands the browser back to the completion route carrying the
-/// request id, where the authorization code is minted. A trailing slash on the
-/// issuer is ignored. With `create`, the provider is asked for its sign-up
-/// screen if its configuration has that hint forwarded.
-fn authorization_sso_url(issuer: &str, idp_id: &str, req_id: &str, create: bool) -> Result<Url> {
+fn native_url(services: &Services, params: &[(&str, &str)]) -> Result<Url> {
+	let issuer = services.oauth.get_server()?.issuer_url()?;
 	let base = issuer.trim_end_matches('/');
-	let callback = ReturnPage::Complete
-		.url(base, [("oidc_req_id", req_id)])
-		.map_err(|_| err!(error!("Failed to build complete URL")))?;
 
-	sso_redirect_url(base, idp_id, &callback, create.then_some("register"))
+	Url::parse_with_params(&format!("{base}/_tuwunel/oidc/native"), params)
+		.map_err(|_| err!(error!("Failed to build native login URL")))
+}
+
+/// Builds the address that signs a user in through a provider, which hands the
+/// browser back to one of our own pages.
+///
+/// The page receives `params`. With an `action`, the provider is asked for that
+/// screen, such as its sign-up one, if its configuration has the hint
+/// forwarded.
+fn sso_url(
+	services: &Services,
+	idp_id: Option<&str>,
+	page: ReturnPage,
+	params: &[(&str, &str)],
+	action: Option<&str>,
+) -> Result<Url> {
+	let idp_id = idp_id
+		.map(url_encode)
+		.ok_or_else(|| err!(Config("identity_provider", "No identity provider configured")))?;
+
+	let issuer = services.oauth.get_server()?.issuer_url()?;
+	let base = issuer.trim_end_matches('/');
+	let callback = page
+		.url(base, params.iter().copied())
+		.map_err(|_| err!(error!("Failed to build callback URL")))?;
+
+	let url = format!("{base}/_matrix/client/v3/login/sso/redirect/{idp_id}");
+	let action = action.map(|action| ("action", action));
+	let params = once(("redirectUrl", callback.as_str())).chain(action);
+
+	Url::parse_with_params(&url, params).map_err(|_| err!(error!("Failed to build SSO URL")))
 }
 
 /// Links to a client's own terms and privacy policy, for a page that asks a
@@ -268,20 +292,6 @@ fn policy_links(client: Option<&ClientRegistration>) -> String {
 	}
 
 	format!(r#"<p class="auth-nav">{links}</p>"#)
-}
-
-fn sso_redirect_url(
-	base: &str,
-	idp_id: &str,
-	callback: &Url,
-	action: Option<&str>,
-) -> Result<Url> {
-	let idp_id_enc = url_encode(idp_id);
-	let url = format!("{base}/_matrix/client/v3/login/sso/redirect/{idp_id_enc}");
-	let action = action.map(|action| ("action", action));
-	let params = once(("redirectUrl", callback.as_str())).chain(action);
-
-	Url::parse_with_params(&url, params).map_err(|_| err!(error!("Failed to build SSO URL")))
 }
 
 /// A page that sends the browser on to `url` by refresh, with a link for a

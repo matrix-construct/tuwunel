@@ -26,10 +26,9 @@ use super::{
 		account_error_response, account_html_response, account_redirect_response,
 		account_refusal, account_sso_redirect, validate_account_action,
 	},
-	authorization_sso_url,
 	browser_session::{session_cookie, session_token},
 	device::device_sso_redirect,
-	login_token_url, require_account_usable, url_encode,
+	login_token_url, require_account_usable, sso_url, url_encode,
 };
 use crate::{ClientIp, RateLimitIp};
 
@@ -72,7 +71,7 @@ pub(crate) struct NativeSubmit {
 }
 
 #[derive(Clone, Copy)]
-enum Flow<'a> {
+pub(super) enum Flow<'a> {
 	Account {
 		action: &'a str,
 		device_id: &'a str,
@@ -196,7 +195,8 @@ async fn provider_redirect(
 		},
 	};
 
-	let sso_url = authorization_sso_url(&oidc.issuer_url()?, provider_id, req_id, false)?;
+	let params = [("oidc_req_id", req_id)];
+	let sso_url = sso_url(services, Some(provider_id), ReturnPage::Complete, &params, None)?;
 
 	oidc.bind_auth_request_to_provider(req_id, provider_id)
 		.await?;
@@ -491,8 +491,11 @@ async fn do_register(
 /// completion or callback route.
 ///
 /// The login token it carries is issued for the page the flow returns to.
-fn complete_redirect(services: &Services, flow: Flow<'_>, user_id: &UserId) -> Result<Redirect> {
-	let issuer = services.oauth.get_server()?.issuer_url()?;
+pub(super) fn complete_redirect(
+	services: &Services,
+	flow: Flow<'_>,
+	user_id: &UserId,
+) -> Result<Redirect> {
 	let (page, params): (_, &[_]) = match flow {
 		| Flow::Device(user_code) => (ReturnPage::Device, &[("user_code", user_code)]),
 		| Flow::Authorization(req_id) => (ReturnPage::Complete, &[("oidc_req_id", req_id)]),
@@ -500,10 +503,7 @@ fn complete_redirect(services: &Services, flow: Flow<'_>, user_id: &UserId) -> R
 			(ReturnPage::Account, &[("action", action), ("device_id", device_id)]),
 	};
 
-	let url = login_token_url(services, user_id, &issuer, page, params)
-		.map_err(|_| err!(error!("Failed to build completion URL")))?;
-
-	Ok(Redirect::to(url.as_str()))
+	login_token_url(services, user_id, page, params).map(|url| Redirect::to(url.as_str()))
 }
 
 fn require_native(services: &Services) -> Result {

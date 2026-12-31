@@ -35,9 +35,10 @@ use self::{
 };
 use super::{
 	browser_session::{removal_cookie, session_token, session_user},
-	consume_login_token_with_provider, invalid_scope, login_token_url, oauth_error, oauth_form,
-	oauth_limited, peek_login_token_with_provider, policy_links, refresh_html, requested_scope,
-	require_account_usable, sso_redirect_url, url_encode,
+	consume_login_token_with_provider, invalid_scope,
+	native::{Flow, complete_redirect},
+	native_url, oauth_error, oauth_form, oauth_limited, peek_login_token_with_provider,
+	policy_links, refresh_html, requested_scope, require_account_usable, sso_url, url_encode,
 };
 use crate::ClientIp;
 
@@ -207,32 +208,13 @@ fn device_session_redirect(
 	user_code: &str,
 	user_id: &UserId,
 ) -> Result<Response> {
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let params = [("user_code", user_code)];
-	let callback_url =
-		login_token_url(services, user_id, &issuer, ReturnPage::Device, &params)
-			.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
-
-	Ok(device_redirect_response(Redirect::to(callback_url.as_str())))
+	complete_redirect(services, Flow::Device(user_code), user_id).map(device_redirect_response)
 }
 
 fn device_native_redirect(services: &Services, user_code: &str) -> Result<Response> {
-	let native_url = device_native_url(services, user_code)?;
-
-	Ok(device_redirect_response(Redirect::temporary(native_url.as_str())))
-}
-
-fn device_native_url(services: &Services, user_code: &str) -> Result<Url> {
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-
-	Url::parse(&format!("{base}/_tuwunel/oidc/native"))
-		.map(|mut url| {
-			url.query_pairs_mut()
-				.append_pair("user_code", user_code);
-			url
-		})
-		.map_err(|_| err!(Request(InvalidParam("Failed to build native login URL"))))
+	native_url(services, &[("user_code", user_code)])
+		.map(|native_url| Redirect::temporary(native_url.as_str()))
+		.map(device_redirect_response)
 }
 
 /// Sends a code typed into the entry form on to the provider from a page of
@@ -262,16 +244,7 @@ pub(super) fn device_sso_redirect(
 }
 
 fn device_sso_url(services: &Services, user_code: &str, idp_id: Option<&str>) -> Result<Url> {
-	let idp_id = idp_id
-		.ok_or_else(|| err!(Config("identity_provider", "No identity provider configured")))?;
-
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
-	let callback_url = ReturnPage::Device
-		.url(base, [("user_code", user_code)])
-		.map_err(|_| err!(Request(InvalidParam("Failed to build device callback URL"))))?;
-
-	sso_redirect_url(base, idp_id, &callback_url, None)
+	sso_url(services, idp_id, ReturnPage::Device, &[("user_code", user_code)], None)
 }
 
 /// The authentication return target: renders consent for the authenticated
@@ -424,7 +397,7 @@ async fn handle_device_callback_post(
 					.end_browser_session(session, &user_id);
 			}
 
-			let native_url = device_native_url(services, user_code)?;
+			let native_url = native_url(services, &[("user_code", user_code)])?;
 			let redirect = device_redirect_response(Redirect::to(native_url.as_str()));
 
 			Ok((removal_cookie(), redirect).into_response())

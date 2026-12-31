@@ -11,16 +11,16 @@ use tuwunel_core::{
 };
 use tuwunel_service::{
 	Services,
-	oauth::server::{AUTH_REQUEST_LIFETIME, AuthRequest},
+	oauth::server::{AUTH_REQUEST_LIFETIME, AuthRequest, ReturnPage},
 };
 use url::Url;
 
 use super::{
 	OIDC_REQ_ID_LENGTH,
 	account::account_error_response,
-	authorization_sso_url,
+	native_url,
 	refusal::{ClientReturn, Refusal},
-	requested_scope,
+	requested_scope, sso_url,
 };
 use crate::ClientIp;
 
@@ -216,18 +216,19 @@ fn sign_in_url(
 	req_id: &str,
 	create: bool,
 ) -> Result<Url> {
-	let issuer = services.oauth.get_server()?.issuer_url()?;
-	let base = issuer.trim_end_matches('/');
+	let req_id = ("oidc_req_id", req_id);
 
-	if let Some(idp_id) = request.idp_id.as_deref() {
-		return authorization_sso_url(base, idp_id, req_id, create);
+	let idp_id = request.idp_id.as_deref();
+
+	if idp_id.is_some() {
+		let action = create.then_some("register");
+
+		return sso_url(services, idp_id, ReturnPage::Complete, &[req_id], action);
 	}
 
 	let view = if create { "register" } else { "login" };
-	let params = [("oidc_req_id", req_id), ("view", view)];
 
-	Url::parse_with_params(&format!("{base}/_tuwunel/oidc/native"), params)
-		.map_err(|_| err!(error!("Failed to build native auth URL")))
+	native_url(services, &[req_id, ("view", view)])
 }
 
 fn redirect_uri_matches(registered: &str, requested: &str) -> bool {
