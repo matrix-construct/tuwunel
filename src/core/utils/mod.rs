@@ -30,6 +30,7 @@ pub mod sys;
 #[cfg(test)]
 mod tests;
 pub mod time;
+pub mod token_bucket;
 pub mod two_phase_counter;
 pub mod unhandled;
 pub mod url;

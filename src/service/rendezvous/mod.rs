@@ -6,24 +6,25 @@
 
 use std::{
 	cmp::max,
-	collections::{BTreeMap, HashMap},
+	collections::BTreeMap,
 	net::IpAddr,
 	str,
-	sync::{Arc, Mutex, RwLock},
-	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+	sync::{Arc, RwLock},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
 use bytes::Bytes;
 use ruma::{OwnedTransactionId, TransactionId};
 use tuwunel_core::{
-	Error, Result,
+	Result,
 	arrayvec::ArrayString,
 	implement,
 	utils::{
 		hash::sha256::concat,
 		rand::string_array,
-		time::{duration_since_epoch, until_token},
+		time::duration_since_epoch,
+		token_bucket::{Limit, TokenBuckets},
 	},
 };
 
@@ -37,7 +38,6 @@ pub type SessionId = ArrayString<SESSION_ID_LENGTH>;
 /// The fixed capacity holds the encoded digest and its surrounding quotation marks.
 pub type Etag = ArrayString<ETAG_LENGTH>;
 type Sessions = BTreeMap<SessionId, Session>;
-type Ratelimiter = Mutex<HashMap<IpAddr, (Instant, f64)>>;
 type Transactions = Vec<(OwnedTransactionId, Etag)>;
 
 /// Stores bounded rendezvous sessions and request rate-limit state.
@@ -46,8 +46,10 @@ type Transactions = Vec<(OwnedTransactionId, Etag)>;
 /// during creation, retrieval, or conditional mutation.
 pub struct Service {
 	sessions: RwLock<Sessions>,
-	// At most 4096 short-lived per-IP buckets.
-	ratelimiter: Ratelimiter,
+
+	/// One bucket for each client address; a full table drops refilled ones first.
+	ratelimiter: TokenBuckets<IpAddr, 4096>,
+
 	services: Arc<crate::services::OnceServices>,
 }
 
@@ -138,7 +140,6 @@ const ETAG_LENGTH: usize = ETAG_VALUE_LENGTH + 2;
 const MILLIS_PER_SECOND: u64 = 1000;
 const MAX_HTTP_DATE_SECONDS: u64 = 253_402_300_799;
 const MONOTONIC_STEP: Duration = Duration::from_millis(1);
-const RATELIMIT_MAP_CAP: usize = 4096;
 const MAX_TRANSACTIONS: usize = 100;
 
 #[cfg(test)]
@@ -148,7 +149,7 @@ impl crate::Service for Service {
 	fn build(args: &crate::Args<'_>) -> Result<Arc<Self>> {
 		Ok(Arc::new(Self {
 			sessions: RwLock::new(Sessions::new()),
-			ratelimiter: Mutex::new(HashMap::new()),
+			ratelimiter: TokenBuckets::default(),
 			services: args.services.clone(),
 		}))
 	}
@@ -163,63 +164,14 @@ impl crate::Service for Service {
 /// remains bounded.
 #[implement(Service)]
 pub fn check_rate_limit(&self, client: IpAddr) -> Result {
-	let config = &self.services.server.config;
-	let rate = f64::from(config.rendezvous.rc_per_second.max(1));
-	let burst = f64::from(config.rendezvous.rc_burst_count.max(1));
+	let config = &self.services.server.config.rendezvous;
+	let limit = Limit {
+		rate: config.rc_per_second.max(1).into(),
+		burst: config.rc_burst_count.max(1),
+	};
 
-	check_bucket_at(&self.ratelimiter, client, rate, burst, Instant::now())
-}
-
-fn check_bucket_at(
-	table: &Ratelimiter,
-	client: IpAddr,
-	rate: f64,
-	burst: f64,
-	now: Instant,
-) -> Result {
-	let mut buckets = table.lock()?;
-
-	if buckets.len() >= RATELIMIT_MAP_CAP && !buckets.contains_key(&client) {
-		let mut oldest = None;
-
-		buckets.retain(|client, (last, tokens)| {
-			let refilled = now
-				.duration_since(*last)
-				.as_secs_f64()
-				.mul_add(rate, *tokens);
-			let retain = refilled < burst;
-
-			if retain && oldest.is_none_or(|(_, oldest_at)| *last < oldest_at) {
-				oldest = Some((*client, *last));
-			}
-
-			retain
-		});
-
-		if buckets.len() >= RATELIMIT_MAP_CAP
-			&& let Some((oldest, _)) = oldest
-		{
-			buckets.remove(&oldest);
-		}
-	}
-
-	let (last_time, tokens) = buckets.entry(client).or_insert((now, burst));
-	let new_tokens = now
-		.duration_since(*last_time)
-		.as_secs_f64()
-		.mul_add(rate, *tokens)
-		.min(burst);
-
-	if new_tokens < 1.0 {
-		let wait = until_token(rate, new_tokens);
-
-		return Err(Error::limit_exceeded(wait, "Too many rendezvous requests."));
-	}
-
-	*last_time = now;
-	*tokens = new_tokens - 1.0;
-
-	Ok(())
+	self.ratelimiter
+		.check(&client, || client, limit, "Too many rendezvous requests.")
 }
 
 /// Creates a rendezvous session for an opaque payload.

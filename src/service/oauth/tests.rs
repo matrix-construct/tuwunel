@@ -1,8 +1,4 @@
-use std::{
-	collections::BTreeSet,
-	net::{IpAddr, Ipv4Addr},
-	time::{Duration, Instant},
-};
+use std::collections::BTreeSet;
 
 use futures::TryStreamExt;
 use ruma::{OwnedMxcUri, user_id};
@@ -11,9 +7,7 @@ use serde_json::{Value as JsonValue, from_value, json, to_value};
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 use tuwunel_database::{Cbor, deserialize_from_slice, serialize_to_vec};
 
-use super::{
-	Deletions, Ratelimiter, Session, SyncedAvatar, TokenResponse, UserInfo, check_bucket_at,
-};
+use super::{Deletions, Session, SyncedAvatar, TokenResponse, UserInfo};
 use crate::test_utils::fixture;
 
 /// Fields a build without `synced_avatar_url` reads from a stored session.
@@ -24,54 +18,6 @@ use crate::test_utils::fixture;
 struct EarlierSession {
 	sess_id: Option<String>,
 	synced_avatar: Option<SyncedAvatar>,
-}
-
-#[test]
-fn rate_limiter_evicts_oldest_without_exceeding_cap() {
-	let now = Instant::now();
-	let oldest = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
-	let retained = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
-	let incoming = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3));
-	let table = Ratelimiter::new(
-		[(oldest, (now, 1.5)), (retained, (now + Duration::from_millis(1), 1.5))].into(),
-	);
-
-	check_bucket_at(&table, incoming, 0.0, 2.0, now + Duration::from_millis(2), 2)
-		.expect("new client should be accepted");
-
-	let buckets = table
-		.lock()
-		.expect("rate limiter table lock should not be poisoned");
-
-	assert_eq!(buckets.len(), 2, "rate-limit table must stay capped");
-	assert!(!buckets.contains_key(&oldest), "oldest bucket should be evicted");
-	assert!(buckets.contains_key(&retained), "newer bucket should be retained");
-	assert!(buckets.contains_key(&incoming), "incoming bucket should be inserted");
-	drop(buckets);
-
-	check_bucket_at(&table, incoming, 0.0, 2.0, now + Duration::from_millis(3), 2)
-		.expect("existing client should be accepted");
-
-	let buckets = table
-		.lock()
-		.expect("rate limiter table lock should not be poisoned");
-
-	assert_eq!(buckets.len(), 2, "existing key must not grow the table");
-	assert!(buckets.contains_key(&retained), "existing hit must not evict another bucket");
-}
-
-#[test]
-fn a_refusal_names_the_wait_for_one_token() {
-	let limiter = Ratelimiter::default();
-	let now = Instant::now();
-	let client = IpAddr::V4(Ipv4Addr::LOCALHOST);
-	let request = || check_bucket_at(&limiter, client, 0.5, 1.0, now, 2);
-
-	request().expect("first request should be accepted");
-
-	let limited = request().expect_err("spent bucket should refuse");
-
-	assert_eq!(limited.retry_after(), Some(Duration::from_secs(2)));
 }
 
 #[test]

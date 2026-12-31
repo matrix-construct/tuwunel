@@ -1,20 +1,19 @@
 //! Rendezvous session service tests.
 //!
-//! The cases exercise conditional updates, expiration, capacity eviction, and rate-limit behavior
-//! with deterministic timestamps.
+//! The cases exercise conditional updates, expiration, and capacity eviction with deterministic
+//! timestamps.
 
 use std::{
-	net::{IpAddr, Ipv4Addr},
-	sync::{Arc, Mutex, RwLock},
-	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+	sync::{Arc, RwLock},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
 use ruma::TransactionId;
+use tuwunel_core::utils::token_bucket::TokenBuckets;
 
 use super::{
-	Attempt, Get, MAX_HTTP_DATE_SECONDS, MAX_TRANSACTIONS, Meta, Put, RATELIMIT_MAP_CAP,
-	Ratelimiter, Service, SessionId, check_bucket_at,
+	Attempt, Get, MAX_HTTP_DATE_SECONDS, MAX_TRANSACTIONS, Meta, Put, Service, SessionId,
 };
 
 struct Fixture {
@@ -227,44 +226,6 @@ fn relative_expiry_clamps_at_zero() {
 }
 
 #[test]
-fn rate_limiter_refills_and_stays_bounded() {
-	let table = Ratelimiter::default();
-	let now = Instant::now();
-	let client = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-	check_bucket_at(&table, client, 2.0, 2.0, now).expect("first request should be accepted");
-	check_bucket_at(&table, client, 2.0, 2.0, now).expect("burst request should be accepted");
-	assert!(check_bucket_at(&table, client, 2.0, 2.0, now).is_err());
-	check_bucket_at(&table, client, 2.0, 2.0, now + Duration::from_millis(500))
-		.expect("refilled request should be accepted");
-
-	let end = u32::try_from(RATELIMIT_MAP_CAP).expect("rate-limit map cap fits in u32");
-
-	for address in 0_u32..=end {
-		let client = IpAddr::V4(Ipv4Addr::from(address));
-
-		check_bucket_at(&table, client, 1.0, 1.0, now)
-			.expect("new client request should be accepted");
-	}
-
-	assert_eq!(table.lock().expect("locked for reading").len(), RATELIMIT_MAP_CAP);
-}
-
-#[test]
-fn a_refusal_names_the_wait_for_one_token() {
-	let limiter = Ratelimiter::default();
-	let now = Instant::now();
-	let client = IpAddr::V4(Ipv4Addr::LOCALHOST);
-	let request = || check_bucket_at(&limiter, client, 0.5, 1.0, now);
-
-	request().expect("first request should be accepted");
-
-	let limited = request().expect_err("spent bucket should refuse");
-
-	assert_eq!(limited.retry_after(), Some(Duration::from_secs(2)));
-}
-
-#[test]
 fn expiry_is_lazy_and_put_refreshes_it() {
 	let Fixture { service, now, id, created } = fixture(40, b"");
 	let Put::Accepted(updated) = service.put_at(
@@ -366,7 +327,7 @@ fn fixture(seconds: u64, data: &'static [u8]) -> Fixture {
 fn service() -> Service {
 	Service {
 		sessions: RwLock::default(),
-		ratelimiter: Mutex::default(),
+		ratelimiter: TokenBuckets::default(),
 		services: Arc::new(crate::services::OnceServices::default()),
 	}
 }

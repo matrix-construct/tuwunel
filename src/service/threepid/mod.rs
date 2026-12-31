@@ -7,14 +7,9 @@
 mod binding;
 mod canonical;
 mod pending;
-pub(crate) mod ratelimit;
+mod ratelimit;
 
-use std::{
-	collections::HashMap,
-	net::IpAddr,
-	sync::{Arc, Mutex},
-	time::Instant,
-};
+use std::{net::IpAddr, sync::Arc};
 
 use ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, thirdparty::Medium};
 use serde::{Deserialize, Serialize};
@@ -22,7 +17,7 @@ use tuwunel_core::{
 	Result,
 	config::IpSource,
 	smallstr::SmallString,
-	utils::{MutexMap, hash::sha256::Digest},
+	utils::{MutexMap, hash::sha256::Digest, token_bucket::TokenBuckets},
 };
 use tuwunel_database::{Database, Map};
 
@@ -32,10 +27,6 @@ use tuwunel_database::{Database, Map};
 /// callers whether a verification message must be sent. [`is_third_party`]
 /// tells an address or a phone number from a user ID.
 pub use self::{binding::is_third_party, canonical::canonicalize_email, pending::PendingOutcome};
-
-/// Token-bucket table keyed on a throttle axis: last-refill instant and
-/// remaining tokens per key.
-pub(crate) type Ratelimiter<K> = Mutex<HashMap<K, (Instant, f64)>>;
 
 /// Stack-string key for the per-address throttle bucket; the modal email
 /// canonical address fits inline.
@@ -60,8 +51,12 @@ pub struct Service {
 	/// it from its ownership lookup to its write.
 	binding_mutex: MutexMap<EmailKey, ()>,
 
-	ip_ratelimiter: Ratelimiter<IpAddr>,
-	address_ratelimiter: Ratelimiter<EmailKey>,
+	/// One bucket for each IPv4 address or IPv6 /64 that is limited, at most
+	/// 65,536; a full table drops refilled ones first.
+	ip_ratelimiter: TokenBuckets<IpAddr>,
+
+	/// One bucket for each email address, bounded the same way.
+	address_ratelimiter: TokenBuckets<EmailKey>,
 
 	/// Source of the addresses the client-address axis receives; fixed at
 	/// startup, since a reload cannot change it.
@@ -131,8 +126,8 @@ impl crate::Service for Service {
 			pending_mutex: MutexMap::new(),
 			claim_mutex: MutexMap::new(),
 			binding_mutex: MutexMap::new(),
-			ip_ratelimiter: Mutex::new(HashMap::new()),
-			address_ratelimiter: Mutex::new(HashMap::new()),
+			ip_ratelimiter: TokenBuckets::default(),
+			address_ratelimiter: TokenBuckets::default(),
 			ip_source: http.ip_source.unwrap_or_default(),
 		}))
 	}

@@ -8,12 +8,7 @@ mod data;
 #[cfg(test)]
 mod tests;
 
-use std::{
-	collections::{HashMap, HashSet},
-	fmt::Display,
-	net::IpAddr,
-	sync::{Arc, Mutex},
-};
+use std::{collections::HashSet, fmt::Display, net::IpAddr, sync::Arc};
 
 use data::Data;
 /// Database-backed registration token metadata and expiration policy.
@@ -28,21 +23,18 @@ use tuwunel_core::{
 	utils::{
 		IterStream, random_string,
 		string::{REGISTRATION_TOKEN_MAX_LENGTH, is_registration_token},
+		token_bucket::{Limit, TokenBuckets},
 	},
 	warn,
 };
 
-use crate::{
-	login_ratelimit::address_key,
-	threepid::{Ratelimiter, ratelimit::check_bucket},
-};
+use crate::login_ratelimit::address_key;
 
 const RANDOM_TOKEN_LENGTH: usize = 16;
 
 /// Refills per second, and the burst, of each address's questions about a
 /// token's validity: Synapse's figures for the same route.
-const VALIDITY_RC_PER_SECOND: f64 = 0.1;
-const VALIDITY_RC_BURST: f64 = 5.0;
+const VALIDITY_LIMIT: Limit = Limit { rate: 0.1, burst: 5 };
 
 /// Manages configured and database-backed registration tokens.
 ///
@@ -52,11 +44,9 @@ pub struct Service {
 	db: Data,
 	services: Arc<crate::services::OnceServices>,
 
-	/// One bucket for each address, at most 65536 of them.
-	///
-	/// At capacity the table drops refilled buckets or, if none has refilled, the
-	/// one used longest ago. A restart empties it.
-	validity_ratelimiter: Ratelimiter<IpAddr>,
+	/// One bucket for each IPv4 address or IPv6 /64 that is limited, at most
+	/// 65,536; a full table drops refilled ones first.
+	validity_ratelimiter: TokenBuckets<IpAddr>,
 
 	/// Source of the addresses the validity limit receives; fixed at startup,
 	/// since a reload cannot change it.
@@ -120,7 +110,7 @@ impl crate::Service for Service {
 		Ok(Arc::new(Self {
 			db: Data::new(args.db),
 			services: args.services.clone(),
-			validity_ratelimiter: Mutex::new(HashMap::new()),
+			validity_ratelimiter: TokenBuckets::default(),
 			ip_source,
 		}))
 	}
@@ -248,9 +238,9 @@ impl Service {
 		}
 
 		let client = address_key(client);
-		let (rate, burst) = (VALIDITY_RC_PER_SECOND, VALIDITY_RC_BURST);
 
-		check_bucket(&self.validity_ratelimiter, &client, || client, rate, burst)
+		self.validity_ratelimiter
+			.check(&client, || client, VALIDITY_LIMIT, "Too many requests.")
 	}
 
 	/// Validates a registration token without consuming a use.

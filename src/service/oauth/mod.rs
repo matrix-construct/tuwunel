@@ -1,3 +1,9 @@
+//! Sign-in through identity providers, and this server's own OpenID provider.
+//!
+//! The first signs a user in with an account held elsewhere, and keeps a session
+//! for each such sign-in. The second serves clients that sign in to this server
+//! with OpenID Connect.
+
 mod id_token;
 pub mod providers;
 pub mod server;
@@ -5,12 +11,7 @@ pub mod sessions;
 pub mod token_response;
 pub mod user_info;
 
-use std::{
-	collections::HashMap,
-	net::IpAddr,
-	sync::{Arc, Mutex},
-	time::Instant,
-};
+use std::{net::IpAddr, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64encode};
@@ -23,7 +24,7 @@ use ruma::{OwnedUserId, UserId};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use tuwunel_core::{
-	Err, Error, Result, err, implement,
+	Err, Result, err, implement,
 	smallstr::SmallString,
 	utils::{
 		BoolExt,
@@ -31,7 +32,8 @@ use tuwunel_core::{
 		result::{LogErr, NotFound},
 		stream::{ReadyExt, TryReadyExt},
 		string::truncate_deterministic,
-		time::{now, until_token},
+		time::now,
+		token_bucket::{Limit, TokenBuckets},
 	},
 	warn,
 };
@@ -57,16 +59,22 @@ use crate::{SelfServices, client::read_response_capped};
 /// Fallback localpart derived from an identity's unique-id string.
 pub type Localpart = SmallString<[u8; 23]>;
 
-/// Per-client-IP token-bucket table: last-refill instant and remaining tokens.
-type Ratelimiter = Mutex<HashMap<IpAddr, (Instant, f64)>>;
-
+/// Holds the identity providers, their sessions, and the OpenID provider.
+///
+/// `server` is absent unless the configuration turns the provider on. Both rate
+/// limits count requests to its endpoints by client address.
 pub struct Service {
 	services: SelfServices,
 	pub providers: Arc<Providers>,
 	pub sessions: Arc<Sessions>,
 	pub server: Option<Arc<Server>>,
-	ratelimiter: Ratelimiter,
-	device_ratelimiter: Ratelimiter,
+
+	/// One bucket for each client address, at most 65,536; a full table drops
+	/// refilled ones first.
+	ratelimiter: TokenBuckets<IpAddr>,
+
+	/// The device endpoints' own buckets, bounded the same way.
+	device_ratelimiter: TokenBuckets<IpAddr>,
 }
 
 #[async_trait]
@@ -81,8 +89,8 @@ impl crate::Service for Service {
 			sessions,
 			providers,
 			server,
-			ratelimiter: Mutex::new(HashMap::new()),
-			device_ratelimiter: Mutex::new(HashMap::new()),
+			ratelimiter: TokenBuckets::default(),
+			device_ratelimiter: TokenBuckets::default(),
 		}))
 	}
 
@@ -141,19 +149,17 @@ pub async fn candidate_user_id(&self, username: &str) -> Result<OwnedUserId> {
 	Ok(user_id)
 }
 
-/// Cap on the rate-limit table; fully refilled buckets are pruned past it.
-const RATELIMIT_MAP_CAP: usize = 1 << 16;
+/// Always-on throttle for the RFC 8628 device user-code endpoints.
+///
+/// The `user_code` is low-entropy by design (§6.1), so §5.1 recommends limiting
+/// guesses. This limit applies whatever the configured OIDC limit is, and its
+/// burst stays generous for the one code a real user enters.
+const DEVICE_LIMIT: Limit = Limit { rate: 1.0, burst: 60 };
+
+const REFUSED: &str = "Too many OIDC requests.";
 
 #[cfg(test)]
 mod tests;
-
-/// Always-on throttle for the RFC 8628 device user-code endpoints. The
-/// `user_code` is low-entropy by design (§6.1), so §5.1 requires bounding
-/// guesses regardless of the optional `oidc_rc_*` knobs; the burst stays
-/// generous for the one code a real user enters.
-const DEVICE_RC_PER_SECOND: f64 = 1.0;
-/// Generous allowance for the one code a real user enters.
-const DEVICE_RC_BURST: f64 = 60.0;
 
 /// Shared per-client-IP token-bucket throttle for the OIDC endpoints.
 ///
@@ -161,86 +167,24 @@ const DEVICE_RC_BURST: f64 = 60.0;
 /// `authentication.oidc.rc_burst_count` are configured.
 #[implement(Service)]
 pub fn check_rate_limit(&self, client: IpAddr) -> Result {
-	let config = &self.services.config;
-	let rate = f64::from(config.authentication.oidc.rc_per_second);
-	let burst = f64::from(config.authentication.oidc.rc_burst_count);
+	let config = &self.services.config.authentication.oidc;
+	let limit = Limit {
+		rate: config.rc_per_second.into(),
+		burst: config.rc_burst_count,
+	};
 
-	if rate <= 0.0 || burst <= 0.0 {
-		return Ok(());
-	}
-
-	check_bucket(&self.ratelimiter, client, rate, burst)
+	self.ratelimiter
+		.check(&client, || client, limit, REFUSED)
 }
 
-/// Always-on anti-brute-force throttle for the device user-code endpoints
-/// (RFC 8628 §5.1), independent of the optional `oidc_rc_*` knobs.
+/// Always-on throttle for guesses at a device user code (RFC 8628 §5.1).
+///
+/// It applies whatever the configured OIDC limit is. A refusal states the wait
+/// for the next token.
 #[implement(Service)]
 pub fn check_device_rate_limit(&self, client: IpAddr) -> Result {
-	check_bucket(&self.device_ratelimiter, client, DEVICE_RC_PER_SECOND, DEVICE_RC_BURST)
-}
-
-fn check_bucket(table: &Ratelimiter, client: IpAddr, rate: f64, burst: f64) -> Result {
-	check_bucket_at(table, client, rate, burst, Instant::now(), RATELIMIT_MAP_CAP)
-}
-
-fn check_bucket_at(
-	table: &Ratelimiter,
-	client: IpAddr,
-	rate: f64,
-	burst: f64,
-	now: Instant,
-	cap: usize,
-) -> Result {
-	let mut buckets = table.lock()?;
-	debug_assert!(cap > 0, "rate-limit table cap must be positive");
-	debug_assert!(buckets.len() <= cap, "rate-limit table exceeded its cap");
-
-	if buckets.len() >= cap && !buckets.contains_key(&client) {
-		let mut oldest = None;
-
-		buckets.retain(|client, bucket| {
-			let (last_time, tokens) = *bucket;
-			let refilled = now
-				.duration_since(last_time)
-				.as_secs_f64()
-				.mul_add(rate, tokens);
-
-			let retain = refilled < burst;
-
-			if retain && oldest.is_none_or(|(_, oldest_at)| last_time < oldest_at) {
-				oldest = Some((*client, last_time));
-			}
-
-			retain
-		});
-
-		if buckets.len() >= cap
-			&& let Some((oldest, _)) = oldest
-		{
-			buckets.remove(&oldest);
-		}
-	}
-
-	let (last_time, tokens) = buckets
-		.entry(client)
-		.or_insert_with(|| (now, burst));
-
-	let new_tokens = now
-		.duration_since(*last_time)
-		.as_secs_f64()
-		.mul_add(rate, *tokens)
-		.min(burst);
-
-	if new_tokens < 1.0 {
-		let wait = until_token(rate, new_tokens);
-
-		return Err(Error::limit_exceeded(wait, "Too many OIDC requests."));
-	}
-
-	*last_time = now;
-	*tokens = new_tokens - 1.0;
-
-	Ok(())
+	self.device_ratelimiter
+		.check(&client, || client, DEVICE_LIMIT, REFUSED)
 }
 
 /// Remove every session listed under a user.
