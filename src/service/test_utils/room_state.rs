@@ -5,9 +5,10 @@ mod tests;
 
 use std::{iter::once, sync::Arc};
 
-use futures::{StreamExt, TryStreamExt};
-use ruma::RoomId;
+use futures::{StreamExt, TryFutureExt, TryStreamExt};
+use ruma::{OwnedEventId, RoomId};
 use tuwunel_core::{Result, at, utils::IterStream};
+use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
 use super::set_room_state;
 use crate::{
@@ -79,6 +80,44 @@ pub(crate) async fn damage_state(services: &Services, shortstatehash: ShortState
 	services.state_compressor.clear_cache().await;
 
 	Ok(())
+}
+
+/// Reads a whole state, from the store that holds it.
+///
+/// An entry that cannot be read fails the read rather than being left out.
+pub(crate) async fn full_state(
+	services: &Services,
+	shortstatehash: ShortStateHash,
+) -> Result<StateMap<OwnedEventId>> {
+	services
+		.state_accessor
+		.state_full_keyed_complete(shortstatehash)
+		.map_ok(StateMap::from_iter)
+		.await
+}
+
+/// Reads a whole state and sets `cells` in it.
+///
+/// Existing cells take the event IDs given for them.
+pub(crate) async fn state_with<Cells>(
+	services: &Services,
+	shortstatehash: ShortStateHash,
+	cells: Cells,
+) -> Result<StateMap<OwnedEventId>>
+where
+	Cells: IntoIterator<Item = (TypeStateKey, OwnedEventId)>,
+{
+	full_state(services, shortstatehash)
+		.map_ok(|state| with_cells(state, cells))
+		.await
+}
+
+fn with_cells<Cells>(mut state: StateMap<OwnedEventId>, cells: Cells) -> StateMap<OwnedEventId>
+where
+	Cells: IntoIterator<Item = (TypeStateKey, OwnedEventId)>,
+{
+	state.extend(cells);
+	state
 }
 
 /// The map that gains a row for each new state, in the live writers' store.

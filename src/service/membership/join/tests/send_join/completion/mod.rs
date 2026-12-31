@@ -20,9 +20,9 @@ use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 use super::{complete_join, federation_pdu, ingest_response};
 use crate::{
 	Services,
-	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
+	rooms::timeline::RoomMutexGuard,
 	test_utils::{
-		StateEvent, aggregate_count, alice_join, bob, creator_join, direct, fixture,
+		StateEvent, aggregate_count, alice_join, bob, creator_join, direct, fixture, full_state,
 		joined_position, member_event, one_write, public_room, public_room_created,
 		put_disabled_room_rules, put_power_rule, put_predecessor_data, remote_key, remote_signed,
 		signed, state_event, timeline_room, with_field,
@@ -217,15 +217,6 @@ async fn assert_joined_over(
 	assert_eq!(position, count.into_unsigned(), "{user_id} is joined at the join's count");
 
 	Ok(())
-}
-
-async fn full_state(services: &Services, shortstatehash: ShortStateHash) -> Result<State> {
-	let state = services
-		.state_accessor
-		.state_full_keyed_complete(shortstatehash)
-		.await?;
-
-	Ok(state.into_iter().collect())
 }
 
 fn carol() -> &'static UserId { user_id!("@carol:remote.example") }

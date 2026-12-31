@@ -3,13 +3,11 @@
 //! Resolving such an event against the state it extends can hand its cell back to
 //! the event it replaced.
 
-use futures::TryFutureExt;
-use ruma::{OwnedEventId, RoomVersionId, events::StateEventType, room_id};
+use ruma::{RoomVersionId, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::room::state::resolution::StateMap;
 
 use super::{bob, created, join_rules, message, remote};
-use crate::test_utils::{fixture, receive, remote_key, remote_signed, timeline_room};
+use crate::test_utils::{fixture, full_state, receive, remote_key, remote_signed, timeline_room};
 
 /// Join rules that follow the room's state keep their cell when the room has
 /// since come back to that state in another version.
@@ -42,12 +40,7 @@ async fn a_state_event_extends_an_equal_state_in_another_version() -> Result {
 		.get_room_shortstatehash(room)
 		.await?;
 
-	let state: StateMap<OwnedEventId> = services
-		.state_accessor
-		.state_full_keyed_complete(sent_on)
-		.map_ok(|entries| entries.into_iter().collect())
-		.await?;
-
+	let state = full_state(services, sent_on).await?;
 	let unruled = state
 		.iter()
 		.filter(|((kind, _), _)| kind.ne(&StateEventType::RoomJoinRules))

@@ -97,7 +97,8 @@ pub(crate) use self::{
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
 	room_state::{
-		damage_state, handle_map, save_legacy_room_state, save_room_state, state_row_counts,
+		damage_state, full_state, handle_map, save_legacy_room_state, save_room_state,
+		state_row_counts, state_with,
 	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,

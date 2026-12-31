@@ -4,7 +4,7 @@
 //! event, so push reads what the replay changes from its preparation. Given a
 //! state, push reads that state's power levels and not the room's current ones.
 
-use std::iter::{empty, once};
+use std::iter::empty;
 
 use futures::TryStreamExt;
 use ruma::{OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
@@ -21,8 +21,8 @@ use crate::{
 	Services,
 	pusher::Push,
 	test_utils::{
-		added_events, fixture, pdu_json, put_member_count_rule, put_power_rule, store_cell,
-		with_state_key,
+		added_events, fixture, pdu_json, put_member_count_rule, put_power_rule, state_with,
+		store_cell, with_state_key,
 	},
 };
 
@@ -147,16 +147,7 @@ async fn powered_state(services: &Services, room: &RoomId) -> Result<StateMap<Ow
 		.get_room_shortstatehash(room)
 		.await?;
 
-	let state = services
-		.state_accessor
-		.state_full_keyed_complete(current)
-		.await?
-		.into_iter()
-		.filter(|(key, _)| *key != powered.0)
-		.chain(once(powered.clone()))
-		.collect();
-
-	Ok(state)
+	state_with(services, current, [powered]).await
 }
 
 /// Evaluates push for Alice's message using the replayed membership changes.

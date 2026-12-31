@@ -11,7 +11,7 @@ use crate::{
 	rooms::{
 		manifold::At, short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped,
 	},
-	test_utils::{compress_state, fixture},
+	test_utils::{compress_state, fixture, full_state},
 };
 
 /// Either store holds a saved state whole, under the handle its room points at.
@@ -65,12 +65,12 @@ async fn room_state_saves_to_either_store() -> Result {
 		.await?;
 
 	assert!(matches!(damaged, Mapped::Damaged), "the snapshot is damaged");
-	assert_eq!(whole(services, version).await?, expected, "and the version is not");
+	assert_eq!(full_state(services, version).await?, expected, "and the version is not");
 
 	damage_state(services, version).await?;
 
-	assert!(whole(services, version).await.is_err(), "the version is damaged");
-	assert_eq!(whole(services, first).await?, empty, "and the empty one is not");
+	assert!(full_state(services, version).await.is_err(), "the version is damaged");
+	assert_eq!(full_state(services, first).await?, empty, "and the empty one is not");
 
 	Ok(())
 }
@@ -106,18 +106,7 @@ async fn saved(
 	assert_eq!(again, handle, "{store:?}: an equal state is saved once");
 	assert_eq!(pointer, handle, "{store:?}: the room points at its state");
 	assert_eq!(at, placed, "{store:?}: the state is in its store alone");
-	assert_eq!(&whole(services, handle).await?, expected, "{store:?}: the state is whole");
+	assert_eq!(&full_state(services, handle).await?, expected, "{store:?}: the state is whole");
 
 	Ok(handle)
-}
-
-async fn whole(
-	services: &Services,
-	shortstatehash: ShortStateHash,
-) -> Result<StateMap<OwnedEventId>> {
-	services
-		.state_accessor
-		.state_full_keyed_complete(shortstatehash)
-		.map_ok(|entries| entries.into_iter().collect())
-		.await
 }

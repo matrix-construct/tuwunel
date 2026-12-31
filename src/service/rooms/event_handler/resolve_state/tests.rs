@@ -5,7 +5,7 @@
 
 use std::{pin::pin, time::Duration};
 
-use futures::{TryFutureExt, future::join};
+use futures::future::join;
 use ruma::{
 	OwnedEventId, RoomId, RoomVersionId,
 	events::{RoomAccountDataEventType, StateEventType, room::topic::RoomTopicEventContent},
@@ -17,17 +17,15 @@ use tuwunel_core::{
 	config::Figment,
 	utils::future::{pending_after, within},
 };
-use tuwunel_matrix::{
-	EventTypeExt, TypeStateKey, pdu::PduBuilder, room::state::resolution::StateMap,
-};
+use tuwunel_matrix::{EventTypeExt, pdu::PduBuilder, room::state::resolution::StateMap};
 
 use crate::{
 	Services,
 	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
-		StateEvent, alice, alice_join, bob, direct, fixture, public_room, public_room_created,
-		put_predecessor_data, room, state_event, store_outlier, timeline_room, unmap_event,
-		with_field,
+		StateEvent, alice, alice_join, bob, direct, fixture, full_state, public_room,
+		public_room_created, put_predecessor_data, room, state_event, state_with, store_outlier,
+		timeline_room, unmap_event, with_field,
 	},
 };
 
@@ -59,7 +57,7 @@ async fn the_force_set_waits_for_the_state_lock_before_it_resolves() -> Result {
 	timeline_room(services, room_id, room(services, room_id)?).await?;
 
 	let before = pointer(services, room_id).await?;
-	let remote = remote_state(services, before, []).await?;
+	let remote = full_state(services, before).await?;
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let forced = force_set(services, room_id, remote);
 	let mut forced = pin!(forced);
@@ -107,7 +105,7 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 
 	let alice_joins = (member.with_state_key(alice_key), joined.clone());
 	let before = pointer(services, room_id).await?;
-	let remote = remote_state(services, before, [alice_joins]).await?;
+	let remote = state_with(services, before, [alice_joins]).await?;
 	let resolved = remote.clone();
 	let alice_lock = services.account_data.lock(alice()).await;
 	let forced = force_set(services, room_id, remote);
@@ -143,7 +141,7 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 
 	let topic = topic?;
 	let below_topic = services.state.pdu_shortstatehash(&topic).await?;
-	let below = remote_state(services, below_topic, []).await?;
+	let below = full_state(services, below_topic).await?;
 	let current_join = services
 		.state_accessor
 		.room_state_get_id(room_id, member, alice_key)
@@ -218,7 +216,7 @@ async fn a_failed_fork_auth_chain_refuses_the_resolution() -> Result {
 	store_outlier(services, &topic_key.0, "", &topic, event).await?;
 
 	let current = pointer(services, room_id).await?;
-	let incoming = remote_state(services, current, [(topic_key, topic)]).await?;
+	let incoming = state_with(services, current, [(topic_key, topic)]).await?;
 
 	services.db["eventid_shorteventid"].insert(&ancestor, b"bad");
 
@@ -259,7 +257,7 @@ async fn leaves_out_a_current_event_that_does_not_resolve() -> Result {
 	drop(state_lock);
 
 	let current = pointer(services, room_id).await?;
-	let incoming = remote_state(services, current, []).await?;
+	let incoming = full_state(services, current).await?;
 	let held = incoming.get(&StateEventType::RoomTopic.with_state_key(""));
 
 	assert_eq!(held, Some(&topic), "the room's state lacks its topic");
@@ -319,24 +317,6 @@ async fn force_set(
 
 async fn finished<F: Future>(future: F) -> Result<F::Output> {
 	within(HUNG, future, &format!("still running after {HUNG:?}")).await
-}
-
-/// Builds a force-set's remote state from the room's state at `shortstatehash`.
-///
-/// The keys in `added` are new to the snapshot.
-async fn remote_state<Added>(
-	services: &Services,
-	shortstatehash: ShortStateHash,
-	added: Added,
-) -> Result<StateMap<OwnedEventId>>
-where
-	Added: IntoIterator<Item = (TypeStateKey, OwnedEventId)>,
-{
-	services
-		.state_accessor
-		.state_full_keyed_complete(shortstatehash)
-		.map_ok(|held| held.into_iter().chain(added).collect())
-		.await
 }
 
 /// Sets the room's topic as `@bob:localhost`, returning the event's ID.

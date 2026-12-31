@@ -37,9 +37,9 @@ use crate::{
 		short::{ShortEventId, ShortStateHash},
 	},
 	test_utils::{
-		added_events, aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
-		put_predecessor_data, readable, save_room_state, set_membership, store_cell, successor,
-		with_state_key, write_holding,
+		added_events, aggregate_count, alice, bob, bridge, direct, fixture, full_state,
+		one_write, pdu_json, put_predecessor_data, readable, save_room_state, set_membership,
+		store_cell, successor, with_state_key, write_holding,
 	},
 };
 
@@ -878,10 +878,8 @@ async fn current_state(services: &Services, room_id: &RoomId) -> Result<(ShortSt
 		.get_room_shortstatehash(room_id)
 		.await?;
 
-	services
-		.state_accessor
-		.state_full_keyed_complete(pointer)
-		.map_ok(|state| (pointer, state.into_iter().collect()))
+	full_state(services, pointer)
+		.map_ok(|state| (pointer, state))
 		.await
 }
 

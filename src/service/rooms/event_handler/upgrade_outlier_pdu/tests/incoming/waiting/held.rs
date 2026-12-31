@@ -3,8 +3,6 @@
 //! A held redaction alone keeps its content: it still has to match its hash when
 //! the event it names arrives.
 
-use std::iter::once;
-
 use ruma::{
 	RoomId, RoomVersionId,
 	events::{StateEventType, room::member::MembershipState},
@@ -13,7 +11,7 @@ use ruma::{
 };
 use serde_json::{from_value, json};
 use tuwunel_core::{Err, Result, config::Figment, utils::time::now_millis};
-use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
+use tuwunel_matrix::{EventTypeExt, PduEvent};
 
 use super::{
 	super::{
@@ -34,7 +32,7 @@ use crate::{
 	},
 	test_utils::{
 		alice, fixture, receive, remote_create, remote_key, remote_signed, set_membership,
-		signed, timeline_room, with_field,
+		signed, state_with, timeline_room, with_field,
 	},
 };
 
@@ -375,13 +373,7 @@ async fn hold_child(
 		.await?;
 
 	let added = (StateEventType::SpaceChild.with_state_key(child.as_str()), link.0.clone());
-	let state: StateMap<_> = services
-		.state_accessor
-		.state_full_keyed_complete(current)
-		.await?
-		.into_iter()
-		.chain(once(added))
-		.collect();
+	let state = state_with(services, current, [added]).await?;
 
 	services
 		.state
