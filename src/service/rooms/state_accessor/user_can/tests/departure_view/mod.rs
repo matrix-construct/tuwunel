@@ -204,14 +204,12 @@ async fn departure_view_reads_the_state_after_it_without_writing() -> Result {
 	Ok(())
 }
 
-/// A departure whose key was never interned is read under its logical key.
+/// A departure's view adds its cell to a snapshot that lacks it.
 ///
-/// The member's join was never compressed into any state, so the kick's key
-/// has no short ID and the kick's snapshot does not hold it. Every read still
-/// returns the kick, and no short key is allocated. Once the key is interned
-/// for an unrelated event, the base still lacks it, and the reads agree.
+/// The kick's snapshot holds the create event alone, so no cell of the member is
+/// there to be replaced. Every read still returns the kick.
 #[tokio::test]
-async fn departure_without_a_key_mapping_reads_its_logical_cell() -> Result {
+async fn a_departure_reads_a_cell_its_snapshot_lacks() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -249,14 +247,6 @@ async fn departure_without_a_key_mapping_reads_its_logical_cell() -> Result {
 
 	set_memberships(services, owner, memberships).await?;
 
-	let lookup_member_key = || {
-		services
-			.short
-			.get_shortstatekey(&StateEventType::RoomMember, member_key)
-	};
-
-	assert!(lookup_member_key().await.is_not_found(), "the fixture interned the key");
-
 	let expected = in_order(
 		[
 			("m.room.create".into(), String::new(), create.to_owned()),
@@ -271,19 +261,7 @@ async fn departure_without_a_key_mapping_reads_its_logical_cell() -> Result {
 		.await?
 		.expect("departed member may read state");
 
-	assert_reads(services, &view, &expected).await?;
-	assert!(lookup_member_key().await.is_not_found(), "a read interned the key");
-
-	compress_state(services, &StateEventType::RoomMember, member_key, join).await;
-
-	let interned = services
-		.state_accessor
-		.user_visible_state(member, room, None)
-		.await?
-		.expect("departed member may read state");
-
-	assert_ne!(interned, view, "the view captures the interned key");
-	assert_reads(services, &interned, &expected).await
+	assert_reads(services, &view, &expected).await
 }
 
 /// Only a departure with no event or no snapshot falls back to its position.
@@ -627,12 +605,17 @@ async fn seed_fork(services: &Services) -> Result<(Fork, Snapshots)> {
 async fn assert_reads(services: &Services, view: &StateView, expected: &Entries) -> Result {
 	let accessor = &services.state_accessor;
 
-	for (kind, state_key, event_id) in expected {
-		let pdu = accessor
+	for (kind, state_key, expected_id) in expected {
+		let held = accessor
 			.view_get(view, &kind.as_str().into(), state_key)
-			.await?;
+			.map_ok(|pdu| event_id(&pdu))
+			.await;
 
-		assert_eq!(pdu.event_id(), &**event_id, "point read of {kind} {state_key:?}");
+		let matches = held
+			.as_ref()
+			.is_ok_and(|held| held == expected_id);
+
+		assert!(matches, "point read of {kind} {state_key:?}: {held:?}");
 	}
 
 	let absent = accessor

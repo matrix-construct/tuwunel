@@ -8,12 +8,7 @@ use std::sync::Arc;
 use futures::TryStreamExt;
 use ruma::{EventId, RoomId, RoomVersionId, event_id, events::StateEventType, room_id, user_id};
 use serde_json::{from_value, json};
-use tuwunel_core::{
-	Error, Result,
-	config::Figment,
-	err,
-	utils::{IterStream, result::NotFound},
-};
+use tuwunel_core::{Error, Result, config::Figment, err, utils::IterStream};
 use tuwunel_matrix::{EventTypeExt, PduEvent};
 
 use super::ForkError;
@@ -156,41 +151,8 @@ async fn a_fork_chain_through_an_unreadable_short_id_is_an_error() -> Result {
 	Ok(())
 }
 
-/// A prev whose key cannot be interned fails its fork.
-///
-/// Read as a missing snapshot instead, the fork would send resolution to fetch
-/// the state from elsewhere.
 #[tokio::test]
-async fn a_fork_prev_whose_key_cannot_be_read_is_an_error() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let room_id = room_id!("!fork:localhost");
-	let (create, join, fresh) = (event_id!("$create"), event_id!("$join"), event_id!("$fresh"));
-	let kind = StateEventType::from("org.example.fresh");
-	let base = seed_room(services, room_id, &[]).await?;
-
-	outlier(services, room_id, (fresh, "org.example.fresh", "fresh", &[create, join]))?;
-
-	let sstatehash = associate(services, room_id, fresh, base).await?;
-
-	services.db["statekey_shortstatekey"].put_raw((&kind, "fresh"), b"bad");
-
-	let prev = services.timeline.get_pdu(fresh).await?;
-	let outcome = services
-		.event_handler
-		.state_at_incoming_fork(room_id, &RoomVersionId::V11, sstatehash, prev)
-		.await;
-
-	assert!(matches!(outcome, Err(ForkError::Intern(_))), "the key's read error was lost");
-
-	Ok(())
-}
-
-#[tokio::test]
-async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
+async fn a_prev_sets_the_cell_of_a_new_key() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -205,15 +167,6 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 	outlier(services, room_id, (fresh, "org.example.fresh", "fresh", &[create, join]))?;
 	associate(services, room_id, fresh, base).await?;
 
-	let key = async || {
-		services
-			.short
-			.get_shortstatekey(kind, "fresh")
-			.await
-	};
-
-	assert!(key().await.is_not_found(), "the fixture interned the prev's key");
-
 	let (state, _) = services
 		.event_handler
 		.state_at_incoming_degree_one(&incoming(room_id, fresh)?)
@@ -223,7 +176,6 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 	let held = state.get(&kind.with_state_key("fresh"));
 
 	assert_eq!(held.map(AsRef::as_ref), Some(fresh), "the prev is not the holder of its key");
-	assert!(key().await.is_ok(), "the prev's key was not interned");
 
 	Ok(())
 }
@@ -304,7 +256,6 @@ async fn seed_room(
 		.await
 }
 
-// Leaves the event's key uninterned.
 fn outlier(
 	services: &Services,
 	room_id: &RoomId,
@@ -344,6 +295,6 @@ fn incoming(room_id: &RoomId, prev: &EventId) -> Result<PduEvent> {
 
 fn into_error(error: ForkError) -> Error {
 	match error {
-		| ForkError::State(error) | ForkError::Chain(error) | ForkError::Intern(error) => error,
+		| ForkError::State(error) | ForkError::Chain(error) => error,
 	}
 }

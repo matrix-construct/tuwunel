@@ -18,6 +18,7 @@ use crate::rooms::{
 	manifold::{Derived, Prev},
 	short::{ShortEventId, ShortStateHash},
 	state::event_row::State as EventState,
+	state_accessor::StateView,
 };
 
 #[cfg(test)]
@@ -42,7 +43,6 @@ pub(super) struct Source {
 enum ForkError {
 	State(Error),
 	Chain(Error),
-	Intern(Error),
 }
 
 /// Derives the state before an event from its one prev event's stored state.
@@ -53,8 +53,7 @@ enum ForkError {
 ///
 /// # Errors
 ///
-/// A prev event that has a state row and cannot be read, one of another room, or
-/// a failure to register the prev's state key.
+/// A prev event that has a state row and cannot be read, or one of another room.
 // TODO: if we know the prev_events of the incoming event we can avoid the
 // request and build the state from a known point and resolve if > 1 prev_event
 #[implement(super::Service)]
@@ -133,12 +132,8 @@ where
 	// (auth against the state at its own position) as a hard reject; soft failure
 	// (spec check 6) still writes the row, so soft-failed events are valid fold
 	// inputs while positionally rejected events never gain a row.
-	let state = self
-		.services
-		.state_accessor
-		.state_after_event_interned(prev_event_sstatehash, &prev_event)
-		.map_ok(|view| view.apply_to_state(state))
-		.await?;
+	let state = StateView::state_after_event_unresolved(prev_event_sstatehash, &prev_event)
+		.apply_to_state(state);
 
 	debug_assert!(!state.is_empty(), "should be returning None for empty state");
 
@@ -233,7 +228,7 @@ where
 		.map(|fork| match fork {
 			| Ok(fork) => Ok(Ok(fork)),
 			| Err(ForkError::State(error)) => Ok(Err(error)),
-			| Err(ForkError::Chain(error) | ForkError::Intern(error)) => Err(error),
+			| Err(ForkError::Chain(error)) => Err(error),
 		})
 		.try_collect::<Vec<_>>()
 		.await?;
@@ -310,13 +305,8 @@ where
 
 	// The prev goes last, so it replaces the snapshot's entry in the map while
 	// `fork_chain` still starts from the entry it replaces.
-	let leaf = self
-		.services
-		.state_accessor
-		.state_after_event_interned(sstatehash, &prev_event)
-		.map_ok(|view| view.apply_to_state(snapshot))
-		.map_err(ForkError::Intern)
-		.await?;
+	let leaf =
+		StateView::state_after_event_unresolved(sstatehash, &prev_event).apply_to_state(snapshot);
 
 	trace!(
 		prev_event = ?prev_event.event_id(),

@@ -14,21 +14,18 @@ use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{
 	Err, Result, at, err, implement,
-	utils::{
-		result::NotFound,
-		stream::{
-			IterStream, ReadyExt, TryBroadbandExt, TryIgnore, TryReadyExt,
-			automatic_amplification,
-		},
+	utils::stream::{
+		IterStream, ReadyExt, TryBroadbandExt, TryIgnore, TryReadyExt, automatic_amplification,
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, TypeStateKey};
 
 use super::{
 	Base, Resolved, Route,
+	route::missing_entries,
 	state::{KeyedEntry, keyed},
 };
-use crate::rooms::short::{ShortEventId, ShortStateHash, ShortStateKey};
+use crate::rooms::short::{ShortEventId, ShortStateHash};
 
 /// The state a read selects.
 ///
@@ -53,9 +50,6 @@ struct Cell {
 	key: TypeStateKey,
 
 	event_id: OwnedEventId,
-
-	/// The key's short ID when one was ever allocated; a read never allocates.
-	shortstatekey: Option<ShortStateKey>,
 }
 
 impl From<ShortStateHash> for StateView {
@@ -83,9 +77,9 @@ impl Display for StateView {
 /// This is the event's intrinsic state, not necessarily what the room
 /// installed after it. An event without a recorded snapshot is not found, and
 /// a non-state event's view is its snapshot. Building the view reads the
-/// event's snapshot association, that snapshot's route, and its key's short ID,
-/// without loading the snapshot or writing anything; a key never interned has
-/// none. The view keeps the route, so its reads do not resolve it again.
+/// event's snapshot association and that snapshot's route, without loading the
+/// snapshot or writing anything. The view keeps the route, so its reads do not
+/// resolve it again.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -95,68 +89,34 @@ impl Display for StateView {
 	),
 )]
 pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> {
-	let event_id = event.event_id();
 	let shortstatehash = self
 		.services
 		.state
-		.pdu_shortstatehash(event_id)
+		.pdu_shortstatehash(event.event_id())
 		.await?;
 
 	let route = self.route(shortstatehash).map_ok(Some).await?;
-
 	let base = Resolved { shortstatehash, route };
-	let Some(state_key) = event.state_key() else {
-		return Ok(StateView { base, cell: None });
-	};
 
-	let key = event.kind().with_state_key(state_key);
-	let shortstatekey = self
-		.services
-		.short
-		.get_shortstatekey(&key.0, &key.1)
-		.await
-		.optional()?;
-
-	let event_id = event_id.to_owned();
-	let cell = Some(Cell { key, event_id, shortstatekey });
-
-	Ok(StateView { base, cell })
+	Ok(StateView { base, cell: cell_of(event) })
 }
 
 /// Returns the state after an event, from the snapshot the caller read for it.
 ///
-/// The write path's form of [`Self::state_after_event`]: what it derives is
-/// saved, so the cell's key is interned rather than looked up. The base's route
-/// is left unresolved: the write path reads nothing through the view.
-///
-/// # Errors
-///
-/// Returns an error when the cell's state key mapping cannot be read.
-#[implement(super::Service)]
-pub async fn state_after_event_interned<E: Event>(
-	&self,
-	base: ShortStateHash,
-	event: &E,
-) -> Result<StateView> {
-	let Some(state_key) = event.state_key() else {
-		return Ok(base.into());
-	};
+/// The write path's form of [`super::Service::state_after_event`]: nothing is
+/// read, and the base is left unresolved, since the write path sets the cell in
+/// entries it already holds.
+#[implement(StateView)]
+#[must_use]
+pub fn state_after_event_unresolved<E: Event>(base: ShortStateHash, event: &E) -> Self {
+	Self { base: base.into(), cell: cell_of(event) }
+}
 
-	let key = event.kind().with_state_key(state_key);
-	let shortstatekey = self
-		.services
-		.short
-		.get_or_create_shortstatekey(&key.0, &key.1)
-		.await?;
-
+fn cell_of<E: Event>(event: &E) -> Option<Cell> {
+	let key = event.kind().with_state_key(event.state_key()?);
 	let event_id = event.event_id().to_owned();
-	let cell = Cell {
-		key,
-		event_id,
-		shortstatekey: Some(shortstatekey),
-	};
 
-	Ok(StateView { base: base.into(), cell: Some(cell) })
+	Some(Cell { key, event_id })
 }
 
 /// The stored snapshot the view starts from.
@@ -186,7 +146,7 @@ where
 /// Checks that a view's base is a state of the room.
 ///
 /// The base must hold the room's own create event, which every state before a
-/// member event does; today's snapshots record no room of their own.
+/// member event does.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn check_view_room(&self, view: &StateView, room_id: &RoomId) -> Result {
@@ -294,9 +254,8 @@ pub fn view_full_pdus_strict(
 /// Streams the keys and resolvable event IDs of a view.
 ///
 /// Best effort: a base that fails to load yields the cell alone (a debug build
-/// panics on it, as `ignore_err` does), and an entry whose key or event ID does
-/// not resolve is left out. The keys are logical because the cell's key may have
-/// no short ID.
+/// panics on it, as `ignore_err` does), and an entry whose event ID does not
+/// resolve is left out.
 #[implement(super::Service)]
 pub fn view_full_keyed_ids(
 	&self,
@@ -317,31 +276,18 @@ pub fn view_full_keyed_ids(
 /// Streams the entries of a view's base beside their keys, without the one its
 /// cell replaces.
 ///
-/// A legacy read drops the replaced short key before it looks up any reverse
-/// mapping, so a mapping that names another key cannot keep the entry.
+/// The replaced entry leaves by its key, before any lookup that could fail on
+/// it.
 #[implement(super::Service)]
 fn view_keyed<'a>(
 	&'a self,
 	view: &StateView,
 ) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
-	let shortstatekey = view.replaced();
 	let replaced = view.cell.as_ref().map(|cell| cell.key.clone());
 
-	self.routed(Base::from(&view.base), move |route: &Route| match route {
-		| Route::Manifold(_) => self
-			.keyed_on(route)
+	self.routed(Base::from(&view.base), move |route: &Route| {
+		self.keyed_on(route)
 			.ready_try_filter(move |(key, _)| *key != replaced)
-			.left_stream(),
-
-		| Route::Legacy(shortstatehash) => {
-			let batches = self
-				.state_full_shortids(*shortstatehash)
-				.ready_try_filter(move |(entry, _)| shortstatekey != Some(*entry))
-				.ignore_err()
-				.ready_chunks(automatic_amplification());
-
-			self.keyed_batches(batches).map(Ok).right_stream()
-		},
 	})
 }
 
@@ -416,14 +362,12 @@ fn cell_pdu(&self, event_id: Option<OwnedEventId>) -> impl Stream<Item = Pdu> + 
 /// Streams the short event IDs of a view's base, without the one its cell
 /// replaces.
 ///
-/// The replaced entry leaves before any lookup that could fail on it: by its
-/// short key in a legacy snapshot, and by its logical key in a manifold version.
+/// They are those of [`Self::view_keyed`]'s entries, in their order.
 #[implement(super::Service)]
 fn view_shorteventids<'a>(
 	&'a self,
 	view: &StateView,
 ) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
-	let shortstatekey = view.replaced();
 	let key = view.cell.as_ref().map(|cell| cell.key.clone());
 
 	self.routed(Base::from(&view.base), move |route: &Route| match route {
@@ -435,20 +379,8 @@ fn view_shorteventids<'a>(
 			.map_ok(at!(1))
 			.left_stream(),
 
-		| Route::Legacy(shortstatehash) => self
-			.state_full_shortids(*shortstatehash)
-			.ready_try_filter(move |(entry, _)| shortstatekey != Some(*entry))
-			.map_ok(at!(1))
-			.right_stream(),
+		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
 	})
-}
-
-#[implement(StateView)]
-#[inline]
-fn replaced(&self) -> Option<ShortStateKey> {
-	self.cell
-		.as_ref()
-		.and_then(|cell| cell.shortstatekey)
 }
 
 /// Reports whether a base PDU sits under a cell's key.

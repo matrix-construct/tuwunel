@@ -1,9 +1,7 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
 //! A read takes a state handle, or the route a request already resolved for it,
-//! and a handle without a version is an error to a strict read. The one that
-//! answers in short state keys serves a view's base in the legacy store, the only
-//! one that holds such keys.
+//! and a handle without a version is an error to a strict read.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
@@ -13,7 +11,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, convert::identity, ops::Deref, sync::Arc, vec::IntoIter};
+use std::{collections::HashMap, convert::identity, vec::IntoIter};
 
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, stream::empty};
 use ruma::{
@@ -40,11 +38,7 @@ use super::{
 	Base, Route,
 	route::{missing, missing_entries},
 };
-use crate::rooms::{
-	short::{ShortEventId, ShortStateHash, ShortStateKey},
-	state_compressor::{CompressedState, parse_compressed_state_event},
-	timeline::Mapped,
-};
+use crate::rooms::{short::ShortEventId, timeline::Mapped};
 
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
@@ -55,11 +49,8 @@ type Omitted = HashMap<ShortEventId, usize>;
 
 /// A state's entry beside its key.
 ///
-/// The key is `None` where a view's legacy base cannot resolve it.
+/// Every read of a version gives the key.
 pub(super) type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
-
-/// Snapshot entries whose state keys one read resolves.
-type Batch = Vec<(ShortStateKey, ShortEventId)>;
 
 /// Reports whether a user was joined in a selected state snapshot.
 ///
@@ -691,29 +682,6 @@ fn shorteventids_on<'a>(
 	}
 }
 
-/// Streams every compressed `(short state key, short event ID)` pair.
-///
-/// A snapshot-load failure is yielded as an error. Once loaded, the immutable
-/// compressed state is copied into the stream without further lookups.
-#[implement(super::Service)]
-pub(super) fn state_full_shortids(
-	&self,
-	shortstatehash: ShortStateHash,
-) -> impl Stream<Item = Result<(ShortStateKey, ShortEventId)>> + Send + '_ {
-	self.load_full_state(shortstatehash)
-		.map_ok(|full_state| {
-			full_state
-				.deref()
-				.iter()
-				.copied()
-				.map(parse_compressed_state_event)
-				.collect()
-		})
-		.map_ok(Vec::into_iter)
-		.map_ok(IterStream::try_stream)
-		.try_flatten_stream()
-}
-
 /// Loads every entry of a state beside its key, with event IDs resolved.
 ///
 /// The whole state is read before the event IDs are looked up. Entries keep the
@@ -784,43 +752,4 @@ pub(super) fn keyed_on<'a>(
 
 		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
 	}
-}
-
-/// Resolves each batch's state keys in one read, keeping a key that does not
-/// resolve as `None`.
-#[implement(super::Service)]
-pub(super) fn keyed_batches<'a, Batches>(
-	&'a self,
-	batches: Batches,
-) -> impl Stream<Item = KeyedEntry> + Send + 'a
-where
-	Batches: Stream<Item = Batch> + Send + 'a,
-{
-	let resolve = |batch: Batch| {
-		let shortstatekeys: Vec<_> = batch.iter().map(at!(0)).collect();
-
-		self.services
-			.short
-			.multi_get_statekey_from_short(shortstatekeys.into_iter().stream())
-			.map(Result::ok)
-			.zip(batch.into_iter().map(at!(1)).stream())
-	};
-
-	batches.flat_map(resolve)
-}
-
-#[implement(super::Service)]
-#[tracing::instrument(name = "load", level = "debug", skip(self))]
-async fn load_full_state(&self, shortstatehash: ShortStateHash) -> Result<Arc<CompressedState>> {
-	self.services
-		.state_compressor
-		.load_shortstatehash_info(shortstatehash)
-		.map_err(|e| err!(Database("Missing state IDs: {e}")))
-		.map_ok(|vec| {
-			vec.last()
-				.expect("at least one layer")
-				.full_state
-				.clone()
-		})
-		.await
 }

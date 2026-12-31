@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
 use futures::{StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType, user_id};
+use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType, room_id, user_id};
 use serde_json::{from_value, json};
 use tuwunel_core::{
 	Result, at,
@@ -23,7 +23,8 @@ use crate::{
 		state_accessor::Service,
 	},
 	test_utils::{
-		mixed_cells, mixed_fixture, mixed_state, owned_id, pdu_json, refused, with_state_key,
+		fixture, missed, missed_once, mixed_cells, mixed_fixture, mixed_state, owned_id,
+		pdu_json, refused, store_unplaced_state, with_state_key, without_admin_room,
 	},
 };
 
@@ -189,7 +190,7 @@ where
 
 /// Stores Dave's join as an event outside the mixed-route room's states.
 ///
-/// Storing it interns nothing, so a view of it has a cell without a short key.
+/// None of the states holds his cell, so a view of it adds one.
 fn store_dave(services: &Services, room_id: &RoomId) -> Result<PduEvent> {
 	let (dave, event_id) = (user_id!("@dave:localhost"), event_id!("$dave"));
 	let join = json!({ "membership": "join" });
@@ -203,27 +204,40 @@ fn store_dave(services: &Services, room_id: &RoomId) -> Result<PduEvent> {
 	Ok(from_value(join)?)
 }
 
+/// Each strict read of a view over a state with no version returns one error.
+///
+/// The legacy snapshot under the handle is complete, so a fallback would return
+/// both of its events.
 #[tokio::test]
-async fn a_legacy_entry_is_replaced_by_its_short_key() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+async fn a_view_over_a_state_with_no_version_misses() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let bob = services
-		.short
-		.get_shortstatekey(&StateEventType::RoomMember, "@bob:localhost")
-		.await?;
+	let accessor = &services.state_accessor;
+	let handle = store_unplaced_state(services, room_id!("!unplaced:localhost")).await?;
+	let view = StateView::from(handle);
+	let create = accessor
+		.view_get(&view, &StateEventType::RoomCreate, "")
+		.await;
 
-	// Bob's short key now reads back as another cell's key.
-	services.db["shortstatekey_statekey"]
-		.put(bob, (&StateEventType::RoomMember, "@mallory:localhost"));
+	let keyed: Vec<_> = accessor.view_keyed(&view).collect().await;
+	let strict = strict_ids(accessor, view).await;
 
-	let view = overlaid_reads(services, &mixed.departure, mixed.legacy[0]).await?;
-
-	assert_eq!(view.pdus.len(), 7, "the departure takes the place of Bob's join: {view:?}");
+	assert!(missed(&create), "the create event: {create:?}");
+	assert!(missed_once(&keyed), "the keyed entries are not one error: {keyed:?}");
+	assert!(missed_once(&strict), "the PDUs are not one error: {strict:?}");
 
 	Ok(())
+}
+
+async fn strict_ids(accessor: &Service, view: StateView) -> Vec<Result<OwnedEventId>> {
+	accessor
+		.view_full_pdus_strict(view)
+		.map_ok(|pdu| owned_id(&pdu))
+		.collect()
+		.await
 }
 
 #[tokio::test]
@@ -239,11 +253,7 @@ async fn a_strict_view_read_fails_whole_on_a_damaged_last_cell() -> Result {
 
 	services.db["roomcellposition_shorteventid"].insert(&serialize_key(last)?, [1_u8, 2, 3]);
 
-	let read: Vec<_> = accessor
-		.view_full_pdus_strict(handle.into())
-		.map_ok(|pdu| owned_id(&pdu))
-		.collect()
-		.await;
+	let read = strict_ids(accessor, handle.into()).await;
 
 	assert!(
 		matches!(read.as_slice(), [Err(_)]),
@@ -296,10 +306,7 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 		.get_pdu(&mixed.departure)
 		.await?;
 
-	let departed = accessor
-		.state_after_event_interned(mixed.manifold[0], &departure)
-		.await?;
-
+	let departed = StateView::state_after_event_unresolved(mixed.manifold[0], &departure);
 	let departed = accessor.route_view(departed).await;
 	let bob = accessor
 		.view_get(&departed, &member, "@bob:localhost")
@@ -320,8 +327,8 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 
 /// A view sets its cell in the entries of its base, by the cell's own key.
 ///
-/// Dave's key was never interned when his join's view is read, which leaves the
-/// cell without a short key. The write path's view interns it.
+/// Bob's leave takes the place of his join, and Dave's join, whose key the base
+/// lacks, is one more entry.
 #[tokio::test]
 async fn a_views_cell_sets_its_key() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
@@ -349,10 +356,7 @@ async fn a_views_cell_sets_its_key() -> Result {
 			.collect_vec()
 	};
 
-	let view = accessor
-		.state_after_event_interned(base, &departure)
-		.await?;
-
+	let view = StateView::state_after_event_unresolved(base, &departure);
 	let after = view.clone().apply_to_state(state.clone());
 	let listed = view.apply_to_state(held.clone());
 
@@ -378,16 +382,11 @@ async fn a_views_cell_sets_its_key() -> Result {
 		.apply_to_state(state.clone());
 
 	let dave_key = member.with_state_key("@dave:localhost");
-	let interned = services
-		.short
-		.get_shortstatekey(&dave_key.0, &dave_key.1)
-		.await;
 
-	assert!(interned.is_not_found(), "a read interned Dave's key");
 	assert_eq!(
 		after.get(&dave_key).map(Deref::deref),
 		Some(dave_join),
-		"a cell whose key was never interned is not set"
+		"a cell whose key the base lacks is not added"
 	);
 
 	assert_eq!(after.len(), state.len().saturating_add(1), "another cell changed");

@@ -21,7 +21,6 @@ use tuwunel_core::{
 		math::fetch_add_usize,
 		stream::{IterStream, ReadyExt, WidebandExt},
 	},
-	warn,
 };
 use tuwunel_matrix::{
 	Event, EventTypeExt, PduEvent, TypeStateKey,
@@ -31,7 +30,7 @@ use tuwunel_matrix::{
 };
 
 use super::state_at_incoming::apply_event;
-use crate::rooms::{short::ShortStateHash, state::HeldState};
+use crate::rooms::{short::ShortStateHash, state::HeldState, state_accessor::StateView};
 
 #[cfg(test)]
 mod tests;
@@ -782,20 +781,10 @@ async fn committed_state_after(
 
 	walk.in_room(&pdu)?;
 
-	let Ok(view) = self
-		.services
-		.state_accessor
-		.state_after_event_interned(shortstatehash, &pdu)
-		.inspect_err(|e| warn!(%event_id, %e, "Failed interning committed event's key."))
-		.await
-	else {
-		walk.fallback = Some(Fallback::Error);
-		return None;
-	};
+	let state =
+		StateView::state_after_event_unresolved(shortstatehash, &pdu).apply_to_state(state);
 
-	let state = LiveState::from(view.apply_to_state(state));
-
-	Some(state)
+	Some(state.into())
 }
 
 /// State after a memoized frontier event: the memo row is its complete
