@@ -11,7 +11,7 @@ use tuwunel_core::{Result, config::Figment};
 
 use crate::{
 	Services,
-	test_utils::{fixture, pdu_json, set_room_state, store_outlier, with_state_key},
+	test_utils::{fixture, pdu_json, save_event_state, store_outlier, with_state_key},
 };
 
 /// An ACL that allows nobody shuts every server out, and one with a malformed
@@ -95,12 +95,8 @@ async fn set_acl(
 	let event = pdu_json(event_id, room, user_id!("@owner:localhost"), &kind, content);
 	let event = with_state_key(event, "");
 	let entry = store_outlier(services, &kind, "", event_id, event).await?;
-	let state = services
-		.state
-		.set_event_state(event_id, room, Arc::new([entry].into()))
-		.await?;
 
-	set_room_state(services, room, state).await;
+	save_event_state(services, event_id, room, Arc::new([entry].into())).await?;
 
 	Ok(())
 }

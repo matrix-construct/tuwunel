@@ -17,7 +17,7 @@ use tuwunel_matrix::{
 };
 
 use super::{compress_states, set_memberships, store, store_messages, store_state};
-use crate::test_utils::{fixture, pdu_json, save_room_state, with_field};
+use crate::test_utils::{fixture, pdu_json, save_event_state, save_room_state, with_field};
 
 /// A timeline position that does not decode fails the visibility read that
 /// reaches it, where a live reader would panic.
@@ -78,10 +78,7 @@ async fn damaged_event_position_is_a_failed_read() -> Result {
 	let hiding = &current | &compress_states(services, &state_events[4..]).await;
 
 	for (id, state) in [(sticky, closing), (quiet, hiding)] {
-		services
-			.state
-			.set_event_state(id, room, Arc::new(state))
-			.await?;
+		save_event_state(services, id, room, Arc::new(state)).await?;
 	}
 
 	save_room_state(services, room, Arc::new(current)).await?;
@@ -261,10 +258,7 @@ async fn departure_grants_history_past_an_unreadable_membership() -> Result {
 
 	let state = Arc::new(compress_states(services, &state_events).await);
 
-	services
-		.state
-		.set_event_state(early, room, state)
-		.await?;
+	save_event_state(services, early, room, state).await?;
 
 	let memberships = [
 		(room, owner, MembershipState::Join, 2),

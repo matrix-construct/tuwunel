@@ -11,6 +11,7 @@ use tuwunel_core::{
 	utils::{IterStream, ReadyExt, result::NotFound},
 };
 use tuwunel_database::{Database, Txn, TxnError};
+use tuwunel_matrix::EventTypeExt;
 
 use super::{
 	Boundary, IDENTITY_LIMIT, Identity, MARKER, Outcome, Reason, SAMPLE_LIMIT, SHAPES, Sample,
@@ -35,6 +36,7 @@ use crate::{
 		},
 		migrations,
 	},
+	rooms::manifold::{At, tests::writer::write_rows},
 	test_utils::{fixture, open_server, readonly_server},
 };
 
@@ -865,9 +867,10 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 	let db = &services.db;
 	let space = room_id!("!space:example.org");
 
-	seed_identity(db, STATEKEYS, b"m.space.child\xff!child:example.org", 21);
+	let child = StateEventType::SpaceChild.with_state_key("!child:example.org");
+
 	db["eventid_shorteventid"].insert(b"$child:example.org", 31_u64.to_be_bytes());
-	db["shortstatehash_statediff"].insert(&41_u64.to_be_bytes(), words(&[0, 21, 31]));
+	write_rows(services, space, At::Chain(41), &[(child, Some(31))]);
 	db["roomid_shortstatehash"].insert(space, 41_u64.to_be_bytes());
 	db["roomid_spacehierarchy"].insert(space, b"cached summary");
 	db["roomid_version"].insert(space, b"1");

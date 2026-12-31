@@ -6,7 +6,7 @@ mod tests;
 use std::{iter::once, sync::Arc};
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
-use ruma::{OwnedEventId, RoomId};
+use ruma::{EventId, OwnedEventId, RoomId};
 use tuwunel_core::{
 	Result, at,
 	result::NotFound,
@@ -62,6 +62,30 @@ const CONTENTS: [&str; 6] = [
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",
 ];
+
+/// Saves a full state as the room's current state and records it as the state
+/// before an event.
+///
+/// A test that records several states saves each in turn, and the room's own
+/// current state last.
+pub(crate) async fn save_event_state(
+	services: &Services,
+	event_id: &EventId,
+	room_id: &RoomId,
+	state: Arc<CompressedState>,
+) -> Result<ShortStateHash> {
+	let shortstatehash = save_room_state(services, room_id, state).await?;
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(event_id)
+		.await?;
+
+	services
+		.state
+		.put_event_state((shorteventid, shortstatehash));
+
+	Ok(shortstatehash)
+}
 
 /// Saves a full state and makes it the room's current state, in the live
 /// writers' store.

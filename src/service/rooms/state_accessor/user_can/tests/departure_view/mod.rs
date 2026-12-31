@@ -23,7 +23,8 @@ use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state_accessor::StateView},
 	test_utils::{
-		compress_state, fixture, pdu_json, phased_fixture, save_room_state, with_state_key,
+		compress_state, fixture, pdu_json, phased_fixture, save_event_state, save_room_state,
+		with_state_key,
 	},
 };
 
@@ -239,12 +240,7 @@ async fn departure_without_a_key_mapping_reads_its_logical_cell() -> Result {
 
 	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
 
-	services
-		.state
-		.set_event_state(kick, room, Arc::new([created].into()))
-		.await?;
-
-	save_room_state(services, room, Arc::new([created].into())).await?;
+	save_event_state(services, kick, room, Arc::new([created].into())).await?;
 
 	let memberships = [
 		(room, member, MembershipState::Join, 2),
@@ -308,10 +304,8 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 	let leave = event_id!("$unrecorded-leave:localhost");
 	let Fork { room, create, .. } = Fork::new();
 	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
-	let after_reset_state = services
-		.state
-		.set_event_state(after_reset, room, Arc::new([created].into()))
-		.await?;
+	let after_reset_state =
+		save_event_state(services, after_reset, room, Arc::new([created].into())).await?;
 
 	let (fork, snapshots) = seed_fork(services).await?;
 	let shortroomid = services
@@ -355,8 +349,8 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 ///
 /// The kicks name, in turn, a snapshot that was never stored, one without a
 /// create event, and one whose create event belongs to another room. Each read
-/// must return an error other than `NotFound`, even though the room has current
-/// state.
+/// must return the error of its own cause, none of them `NotFound`, even though
+/// the room has current state.
 #[tokio::test]
 async fn departure_base_outside_the_room_is_an_error() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -371,9 +365,21 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 	let foreign_create = event_id!("$foreign-create:localhost");
 	let topic = event_id!("$topic:localhost");
 	let departures = [
-		(user_id!("@dangling:localhost"), event_id!("$dangling:localhost")),
-		(user_id!("@uncreated:localhost"), event_id!("$uncreated:localhost")),
-		(user_id!("@foreign:localhost"), event_id!("$foreign:localhost")),
+		(
+			user_id!("@dangling:localhost"),
+			event_id!("$dangling:localhost"),
+			"Missing state IDs",
+		),
+		(
+			user_id!("@uncreated:localhost"),
+			event_id!("$uncreated:localhost"),
+			"Not found in room state",
+		),
+		(
+			user_id!("@foreign:localhost"),
+			event_id!("$foreign:localhost"),
+			"is not a state of",
+		),
 	];
 
 	let shortroomid = services
@@ -413,11 +419,8 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 	let titled = compress_state(services, &StateEventType::RoomTopic, "", topic).await;
 	let bases = [created, titled, foreign_created];
 
-	for ((_, departure), base) in departures.iter().zip(bases) {
-		services
-			.state
-			.set_event_state(departure, room, Arc::new([base].into()))
-			.await?;
+	for ((_, departure, _), base) in departures.iter().zip(bases) {
+		save_event_state(services, departure, room, Arc::new([base].into())).await?;
 	}
 
 	let dangling = services
@@ -429,7 +432,7 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 
 	save_room_state(services, room, Arc::new([created, titled].into())).await?;
 
-	for (count, (user, _)) in (2..).zip(departures) {
+	for (count, (user, _, cause)) in (2..).zip(departures) {
 		let memberships = [
 			(room, user, MembershipState::Join, 1),
 			(room, user, MembershipState::Leave, count),
@@ -442,7 +445,11 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 			.user_visible_state(user, room, None)
 			.await;
 
-		assert!(read.is_err() && !read.is_not_found(), "{user} read {read:?}");
+		let refused = read
+			.as_ref()
+			.is_err_and(|error| !error.is_not_found() && error.to_string().contains(cause));
+
+		assert!(refused, "{user} read {read:?}, not {cause:?}");
 	}
 
 	Ok(())
@@ -595,16 +602,12 @@ async fn seed_fork(services: &Services) -> Result<(Fork, Snapshots)> {
 	let kicked = compress_state(services, &member_type, member_key, ids.kick).await;
 	let named = compress_state(services, &StateEventType::RoomName, "", name).await;
 
-	services
-		.state
-		.set_event_state(ids.kick, ids.room, Arc::new([created, topic_before, joined].into()))
-		.await?;
+	let before_kick = Arc::new([created, topic_before, joined].into());
+	let before_next = Arc::new([created, topic_after, joined].into());
 
-	let positional = services
-		.state
-		.set_event_state(next, ids.room, Arc::new([created, topic_after, joined].into()))
-		.await?;
+	save_event_state(services, ids.kick, ids.room, before_kick).await?;
 
+	let positional = save_event_state(services, next, ids.room, before_next).await?;
 	let state = Arc::new([created, topic_before, kicked, named].into());
 	let current = save_room_state(services, ids.room, state).await?;
 	let memberships = [

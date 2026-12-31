@@ -20,7 +20,10 @@ use super::ForkError;
 use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state_compressor::CompressedState},
-	test_utils::{compress_state, fixture, pdu_json, unmap_key, with_field, with_state_key},
+	test_utils::{
+		compress_state, damage_state, fixture, pdu_json, save_event_state, with_field,
+		with_state_key,
+	},
 };
 
 /// Describes a seeded state event by its ID, type, state key and auth events.
@@ -70,8 +73,8 @@ async fn a_fork_chain_starts_from_the_holder_its_prev_replaces() -> Result {
 
 /// A fork whose state cannot be read is told apart from one whose chain cannot.
 ///
-/// A key that does not resolve fails the state read before the chain starts, so
-/// the caller falls back; a failed chain is an error of the call.
+/// A state that does not load fails before the chain starts, so the caller falls
+/// back; a failed chain is an error of the call.
 #[tokio::test]
 async fn a_fork_state_failure_is_kept_apart_from_its_chain_failure() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -105,14 +108,13 @@ async fn a_fork_state_failure_is_kept_apart_from_its_chain_failure() -> Result {
 		"a chain of an unknown room version is not the chain's failure"
 	);
 
-	unmap_key(services, &StateEventType::RoomMember, SENDER).await?;
-	services.clear_cache().await;
+	damage_state(services, sstatehash).await?;
 
-	let unresolved = fork(&RoomVersionId::V11).await?;
+	let unloaded = fork(&RoomVersionId::V11).await?;
 
 	assert!(
-		matches!(unresolved, Some(ForkError::State(_))),
-		"a key that does not resolve is not the state's failure"
+		matches!(unloaded, Some(ForkError::State(_))),
+		"a state that does not load is not the state's failure"
 	);
 
 	Ok(())
@@ -325,10 +327,7 @@ async fn associate(
 	event_id: &EventId,
 	state: CompressedState,
 ) -> Result<ShortStateHash> {
-	services
-		.state
-		.set_event_state(event_id, room_id, Arc::new(state))
-		.await
+	save_event_state(services, event_id, room_id, Arc::new(state)).await
 }
 
 fn incoming(room_id: &RoomId, prev: &EventId) -> Result<PduEvent> {

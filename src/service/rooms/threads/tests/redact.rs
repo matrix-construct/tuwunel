@@ -39,7 +39,7 @@ use crate::{
 		threads::thread_root,
 		timeline::{EventMutexGuard, RoomMutexGuard},
 	},
-	test_utils::{fixture, poll_once},
+	test_utils::{fixture, poll_once, save_event_state},
 };
 
 mod references;
@@ -861,7 +861,6 @@ impl<'a> Room<'a> {
 	}
 
 	async fn create(services: &'a Services, room: &'static RoomId) -> Result<Self> {
-		let (short, state) = (&services.short, &services.state);
 		let name = room.strip_sigil().replace(':', "-");
 		let create = &id(&format!("create-{name}"));
 		let content = json!({ "creator": sender(), "room_version": "10" });
@@ -871,11 +870,15 @@ impl<'a> Room<'a> {
 		let kind = StateEventType::RoomHistoryVisibility;
 		let visibility_state = put_state(services, room, visibility, kind, content);
 		let room_state = [create_state.await, visibility_state.await].into();
-		let state_hash = state.set_event_state(create, room, Arc::new(room_state));
 
-		state.set_room_state(room, state_hash.await?, &state.mutex.lock(room).await);
+		save_event_state(services, create, room, Arc::new(room_state)).await?;
 
-		Ok(Self(services, short.get_or_create_shortroomid(room).await?, room))
+		let shortroomid = services
+			.short
+			.get_or_create_shortroomid(room)
+			.await?;
+
+		Ok(Self(services, shortroomid, room))
 	}
 
 	/// Store an event and index its relation as `append_pdu_effects` does.

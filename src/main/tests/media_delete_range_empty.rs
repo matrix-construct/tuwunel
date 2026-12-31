@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 use futures::TryStreamExt;
 use serde_json::{from_value, json};
@@ -8,16 +8,16 @@ use tuwunel_admin::{fini, init};
 use tuwunel_core::{
 	Err, Result, err,
 	ruma::{
-		CanonicalJsonObject, EventId, Mxc, OwnedMxcUri, OwnedUserId, UserId,
-		events::StateEventType, room_id, user_id,
+		CanonicalJsonObject, EventId, Mxc, OwnedEventId, OwnedMxcUri, OwnedUserId, RoomId,
+		UserId, events::StateEventType, room_id, user_id,
 	},
 	utils::{
 		BoolExt,
 		time::{now, timepoint_from_epoch},
 	},
 };
-use tuwunel_database::Txn;
-use tuwunel_service::{Services, rooms::state_compressor::Delta, users::Register};
+use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
+use tuwunel_service::{Services, users::Register};
 
 use self::{maintain::maintain, reply::replied};
 
@@ -29,7 +29,6 @@ mod reply;
 
 type Row<'a> = (&'a str, &'a [u8], &'a [u8]);
 
-const DANGLING_HASH: [u8; 32] = [0xA7; 32];
 const DANGLING_EVENT: &str = "$media-delete-dangling:localhost";
 
 /// An empty eligible set is zero deletions, not an error: `delete_range` with
@@ -228,12 +227,13 @@ async fn date_size_delete_spares_passwordless_avatars(services: &Services) -> Re
 		return Err!("avatar deleted or stray upload kept: {deleted:?}");
 	}
 
-	let dangling = dangling_avatar_state(services)
+	let room = room_id!("!media-delete-avatar:localhost");
+	let dangling = dangling_avatar_state(services, room)
 		.await?
 		.to_be_bytes();
 
 	let avatar_row = [bridge.as_bytes(), b"\xffavatar_url"].concat();
-	let room = b"!media-delete-avatar:localhost";
+	let room = room.as_bytes();
 	let faults: [&[Row<'_>]; 6] = [
 		&[("userid_password", b"\xff", b"")],
 		&[("roomid_shortroomid", b"\xff", &[0; 8])],
@@ -276,39 +276,41 @@ async fn date_size_delete_spares_passwordless_avatars(services: &Services) -> Re
 	Ok(())
 }
 
-/// Saves a state snapshot whose room avatar names an event no row holds,
-/// returning its short state hash.
+/// Saves a state whose room avatar names an event no row holds, returning its
+/// short state hash.
 ///
-/// The snapshot loads and its avatar entry resolves to an event ID, so only
-/// the event read fails: a reader taking that missing event for a missing
-/// avatar would drop the avatar from the spare set.
-async fn dangling_avatar_state(services: &Services) -> Result<u64> {
-	let shortstatekey = services
-		.short
-		.get_or_create_shortstatekey(&StateEventType::RoomAvatar, "")
+/// The state loads and its avatar entry resolves to an event ID, so only the
+/// event read fails: a reader taking that missing event for a missing avatar
+/// would drop the avatar from the spare set. The room's state pointer is removed
+/// again, so each fault writes its own.
+async fn dangling_avatar_state(services: &Services, room_id: &RoomId) -> Result<u64> {
+	let kind = &StateEventType::RoomAvatar;
+	let dangling: OwnedEventId = DANGLING_EVENT.try_into()?;
+	let state: StateMap<_> = [(kind.with_state_key(""), dangling.clone())].into();
+	let lock = services.state.mutex.lock(room_id).await;
+
+	services
+		.state
+		.force_state(room_id, &state, &lock)
 		.await?;
 
-	let avatar = services
-		.state_compressor
-		.compress_state_event(shortstatekey, DANGLING_EVENT.try_into()?)
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(room_id)
 		.await?;
 
-	let delta = Delta {
-		added: Arc::new([avatar].into()),
-		removed: Arc::default(),
-		diff_to_sibling: 1,
-	};
+	services.db["roomid_shortstatehash"].remove(room_id);
 
-	let save = |txn: &mut Txn, shortstatehash| {
-		services
-			.state_compressor
-			.save_state_from_diff(txn, shortstatehash, delta, &[])
-	};
+	let named = services
+		.state_accessor
+		.state_get_id(shortstatehash, kind, "")
+		.await;
 
-	let (shortstatehash, _) = services
-		.short
-		.get_or_create_shortstatehash(&DANGLING_HASH, save)
-		.await?;
+	let dangles = named
+		.as_ref()
+		.is_ok_and(|named| named.eq(&dangling));
+
+	assert!(dangles, "the saved state does not name the dangling avatar: {named:?}");
 
 	Ok(shortstatehash)
 }

@@ -25,8 +25,8 @@ use crate::{
 		short::ShortRoomId, state_cache::MembershipUpdate, state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, membership_update, mixed_fixture, pdu_json, save_room_state,
-		set_room_state, with_state_key,
+		compress_state, fixture, membership_update, mixed_fixture, pdu_json, save_event_state,
+		save_room_state, with_state_key,
 	},
 };
 
@@ -338,10 +338,7 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 	services.db["eventid_pduid"].insert(damaged.as_bytes(), [0xFF_u8]);
 
 	for id in [opened, unaccepted, damaged] {
-		services
-			.state
-			.set_event_state(id, room, Arc::clone(&before))
-			.await?;
+		save_event_state(services, id, room, Arc::clone(&before)).await?;
 	}
 
 	let accessor = &services.state_accessor;
@@ -503,13 +500,8 @@ async fn seed(services: &Services) -> Result<Ids> {
 	outlier(services, ids.own_event, &own);
 
 	let create = compress_state(services, &StateEventType::RoomCreate, "", ids.create).await;
-	let state = Arc::new([create].into());
-	let state = services
-		.state
-		.set_event_state(ids.create, ids.room, state)
-		.await?;
 
-	set_room_state(services, ids.room, state).await;
+	save_event_state(services, ids.create, ids.room, Arc::new([create].into())).await?;
 
 	Ok(ids)
 }

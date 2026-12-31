@@ -16,7 +16,7 @@ use crate::{
 	Services,
 	integrity::short_ids::rooms::inspect,
 	rooms::obligations::key::{Key, encode, park, tag},
-	test_utils::fixture,
+	test_utils::{compress_state, fixture, save_event_state},
 };
 
 type Record = (&'static str, Vec<u8>, Vec<u8>);
@@ -699,27 +699,10 @@ async fn create_state(services: &Services, room: &RoomId) -> Result {
 	});
 
 	services.db["eventid_outlierpdu"].insert(create, to_vec(&pdu)?);
-	let key = services
-		.short
-		.get_or_create_shortstatekey(&kind, "")
-		.await?;
 
-	let entry = services
-		.state_compressor
-		.compress_state_event(key, create)
-		.await?;
+	let entry = compress_state(services, &kind, "", create).await;
 
-	let state = Arc::new([entry].into());
-	let shortstatehash = services
-		.state
-		.set_event_state(create, room, state)
-		.await?;
-
-	let lock = services.state.mutex.lock(room).await;
-
-	services
-		.state
-		.set_room_state(room, shortstatehash, &lock);
+	save_event_state(services, create, room, Arc::new([entry].into())).await?;
 
 	Ok(())
 }

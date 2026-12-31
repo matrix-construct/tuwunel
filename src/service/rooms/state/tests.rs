@@ -41,7 +41,8 @@ use crate::{
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
 		Warnings, WatchedRow, compress_state, fixture, json_events, mixed_fixture, one_write,
-		pdu_json, save_room_state, set_room_state, store_outlier, with_state_key,
+		pdu_json, save_event_state, save_room_state, set_room_state, store_outlier,
+		with_state_key,
 	},
 };
 
@@ -293,11 +294,9 @@ async fn a_version_loaded_before_a_forced_state_is_not_kept() -> Result {
 	let services = &fixture.services;
 	let before = created(services, event_id!("$create:localhost"), "10").await?;
 	let after = created(services, event_id!("$other-create:localhost"), "11").await?;
-	let forced = services
-		.state_compressor
-		.save_state(room(), after)
-		.await?
-		.shortstatehash;
+
+	// Saved in a room of its own, which leaves this room's pointer alone.
+	let forced = save_room_state(services, room_id!("!forced:localhost"), after).await?;
 
 	save_room_state(services, room(), before).await?;
 
@@ -428,13 +427,9 @@ async fn auth_events_read_each_cell_and_omit_what_is_missing() -> Result {
 		.get_or_create_shortstatekey(&StateEventType::RoomMember, sender().as_str())
 		.await?;
 
-	let state = [create, power_levels, join_rules];
-	let shortstatehash = services
-		.state
-		.set_event_state(create_id, room(), Arc::new(state.into()))
-		.await?;
+	let state = Arc::new([create, power_levels, join_rules].into());
 
-	set_room_state(services, room(), shortstatehash).await;
+	save_event_state(services, create_id, room(), state).await?;
 	unmap(services, unmapped()).await?;
 
 	let served = auth_keys(services)
@@ -642,13 +637,9 @@ async fn seed(services: &Services) -> Result {
 			.await?;
 
 	let topic = compress_state(services, &StateEventType::RoomTopic, "", missing()).await;
-	let state = [create, join_rules, avatar, encryption, topic];
-	let shortstatehash = services
-		.state
-		.set_event_state(create_id, room_id, Arc::new(state.into()))
-		.await?;
+	let state = Arc::new([create, join_rules, avatar, encryption, topic].into());
 
-	set_room_state(services, room_id, shortstatehash).await;
+	save_event_state(services, create_id, room_id, state).await?;
 	unmap(services, unmapped()).await
 }
 
