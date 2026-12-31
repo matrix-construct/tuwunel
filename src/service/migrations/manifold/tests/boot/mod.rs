@@ -4,13 +4,16 @@
 //! Each phase runs in its own process on one database, so a later phase reads
 //! only what an earlier one left durable, as a restarted server would.
 
+use std::iter::once;
+
 use futures::FutureExt;
 use serde_json::json;
-use tuwunel_core::{Result, utils::TryReadyExt};
+use tuwunel_core::{Error, Result, result::NotFound, utils::TryReadyExt};
 
 use super::{
-	COPIED, CREATE, LINEAR, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, assert_reads_as_blobs,
-	config, event_id, room, seed_room, seed_rooms, seed_store, seeded_pointer, skipping,
+	COPIED, CREATE, LINEAR, MALFORMED, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, STATEDIFF,
+	assert_reads_as_blobs, config, event_id, room, seed_room, seed_rooms, seed_store,
+	seeded_pointer, skipping,
 };
 use crate::{
 	Services,
@@ -22,7 +25,9 @@ use crate::{
 		migrations,
 	},
 	rooms::manifold::meta::{Kind, Meta},
-	test_utils::{Crash, caught, crash_at_write, failed_read, phased_fixture},
+	test_utils::{
+		Crash, alice, caught, crash_at_write, failed_read, manifold_rows, phased_fixture, send,
+	},
 };
 
 const LINEAGE: &[u8] = b"populate_userroomid_leftstate_table";
@@ -237,6 +242,69 @@ async fn a_create_stored_without_its_room_is_repaired_before_the_step() -> Resul
 
 	assert_reads_as_blobs(services).await?;
 	assert_eq!(versions(services).await?, 3, "every snapshot of the room is placed");
+
+	Ok(())
+}
+
+/// A room whose pointer names a snapshot the migration could not read stays as
+/// it was, and an event sent there is refused.
+///
+/// Its room version cannot be read either, since that comes from the state the
+/// pointer names. The snapshots its event rows name did migrate and still read.
+#[tokio::test]
+async fn a_local_send_in_a_skipped_room_refuses_and_writes_nothing() -> Result {
+	let Some((phase, fixture)) = phased_fixture(2, |_| config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let room_id = room(SKIPPED);
+
+	if phase == 0 {
+		seed(services).await?;
+
+		let create = event_id(301);
+		let state_lock = services.state.mutex.lock(room_id).await;
+
+		services
+			.state
+			.set_forward_extremities(room_id, once(&*create), &state_lock)
+			.await?;
+
+		return db.engine.sync();
+	}
+
+	migrations(services).await?;
+
+	let stored = db["roomid_version"].get(room_id).await;
+
+	assert!(stored.is_missing(), "no stored version answers for the room");
+
+	// The legacy reader panics on a snapshot this short and refuses a missing one.
+	db[STATEDIFF].remove(&MALFORMED.to_be_bytes());
+
+	let count = services.globals.current_count();
+	let rows = manifold_rows(services, room_id).await?;
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let content = json!({ "msgtype": "m.text", "body": "x" });
+	let sent = send(services, room_id, alice(), content, &state_lock).await;
+	let unreadable = matches!(
+		&sent,
+		Err(Error::InconsistentRoomState("non-create event for room of unknown version", _))
+	);
+
+	assert!(unreadable, "the room's state does not read: {sent:?}");
+
+	assert_eq!(pointer(services, SKIPPED).await?, MALFORMED, "the pointer stays");
+	for (handle, resolves) in [(MALFORMED, false), (30, true), (31, true)] {
+		let version = services.manifold.resolve(handle).await?;
+
+		assert_eq!(version.is_some(), resolves, "{handle}: {version:?}");
+	}
+
+	assert_eq!(manifold_rows(services, room_id).await?, rows, "no version is written");
+	assert_eq!(services.globals.current_count(), count, "no position is drawn");
 
 	Ok(())
 }
