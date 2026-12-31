@@ -159,14 +159,9 @@ async fn seed_room(services: &Services) -> Result<OwnedRoomId> {
 
 	let state_lock = services.state.mutex.lock(&room_id).await;
 
-	builders
-		.try_stream()
-		.and_then(|builder| {
-			services
-				.timeline
-				.build_and_append_pdu(builder, sender, &room_id, &state_lock)
-		})
-		.ready_try_for_each(|_| Ok(()))
+	services
+		.timeline
+		.build_and_append_pdus(builders, sender, &room_id, &state_lock)
 		.await?;
 
 	Ok(room_id)

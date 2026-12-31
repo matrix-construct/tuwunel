@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-
-use futures::FutureExt;
 use ruma::{
 	RoomId, RoomVersionId,
 	events::room::{
@@ -60,7 +57,7 @@ pub async fn create_admin_room(services: &Services) -> Result {
 		create_server_user(services).await?;
 	}
 
-	let create_content = if !room_version_rules
+	let create = if !room_version_rules
 		.authorization
 		.use_room_create_sender
 	{
@@ -69,154 +66,63 @@ pub async fn create_admin_room(services: &Services) -> Result {
 		RoomCreateEventContent::new_v11()
 	};
 
-	// 1. The room create event
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomCreateEventContent {
-				federate: services.config.admin.room.federate,
-				predecessor: None,
-				room_version: room_version_id.clone(),
-				..create_content
-			}),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
+	let create = RoomCreateEventContent {
+		federate: services.config.admin.room.federate,
+		predecessor: None,
+		room_version: room_version_id,
+		..create
+	};
 
-	// 2. Make server user/bot join
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(
-				String::from(server_user),
-				&RoomMemberEventContent::new(MembershipState::Join),
-			),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
+	let power_levels = RoomPowerLevelsEventContent {
+		users: [(server_user.into(), 69420.into())].into(),
+		..Default::default()
+	};
 
-	// 3. Power levels
-	let users = BTreeMap::from_iter([(server_user.into(), 69420.into())]);
+	let server_name = &services.config.server_name;
+	let name = RoomNameEventContent::new(format!("{server_name} Admin Room"));
+	let topic = format!(
+		"Manage {server_name} | Run commands prefixed with `!admin` | Run `!admin -h` for help | \
+		 Documentation: https://matrix-construct.github.io/tuwunel"
+	);
 
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomPowerLevelsEventContent {
-				users,
-				..Default::default()
-			}),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
+	let topic = RoomTopicEventContent {
+		topic_block: TopicContentBlock::default(),
+		topic,
+	};
 
-	// 4.1 Join Rules
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomJoinRulesEventContent::new(JoinRule::Invite)),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	// 4.2 History Visibility
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(
-				String::new(),
-				&RoomHistoryVisibilityEventContent::new(HistoryVisibility::Shared),
-			),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	// 4.3 Guest Access
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(
-				String::new(),
-				&RoomGuestAccessEventContent::new(GuestAccess::Forbidden),
-			),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	// 5. Events implied by name and topic
-	let room_name = format!("{} Admin Room", services.config.server_name);
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomNameEventContent::new(room_name)),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomTopicEventContent {
-				topic_block: TopicContentBlock::default(),
-				topic: format!("Manage {} | Run commands prefixed with `!admin` | Run `!admin -h` for help | Documentation: https://matrix-construct.github.io/tuwunel", services.config.server_name),
-			}),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	// 6. Room alias
 	let alias = &services.admin.admin_alias;
+	let canonical_alias = RoomCanonicalAliasEventContent {
+		alias: Some(alias.clone()),
+		alt_aliases: Vec::new(),
+	};
+
+	let join = RoomMemberEventContent::new(MembershipState::Join);
+	let join_rules = RoomJoinRulesEventContent::new(JoinRule::Invite);
+	let visibility = RoomHistoryVisibilityEventContent::new(HistoryVisibility::Shared);
+	let guest_access = RoomGuestAccessEventContent::new(GuestAccess::Forbidden);
+	let events = [
+		PduBuilder::state("", &create),
+		PduBuilder::state(server_user.as_str(), &join),
+		PduBuilder::state("", &power_levels),
+		PduBuilder::state("", &join_rules),
+		PduBuilder::state("", &visibility),
+		PduBuilder::state("", &guest_access),
+		PduBuilder::state("", &name),
+		PduBuilder::state("", &topic),
+		PduBuilder::state("", &canonical_alias),
+	];
 
 	services
 		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomCanonicalAliasEventContent {
-				alias: Some(alias.clone()),
-				alt_aliases: Vec::new(),
-			}),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
+		.build_and_append_pdus(events, server_user, &room_id, &state_lock)
 		.await?;
 
 	services.alias.set_alias(alias, &room_id).await?;
 
-	// 7. (ad-hoc) Disable room URL previews for everyone by default
+	let previews = PduBuilder::state("", &RoomPreviewUrlsEventContent { disabled: true });
+
 	services
 		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &RoomPreviewUrlsEventContent { disabled: true }),
-			server_user,
-			&room_id,
-			&state_lock,
-		)
-		.boxed() // size firewall
-		.await?;
-
-	Ok(())
+		.build_and_append_pdus([previews], server_user, &room_id, &state_lock)
+		.await
 }

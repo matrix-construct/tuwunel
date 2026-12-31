@@ -6,7 +6,7 @@ mod fixture;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tuwunel_core::Result;
+use tuwunel_core::{Result, ruma::events::StateEventType};
 use tuwunel_service::Services;
 
 use self::{
@@ -69,7 +69,8 @@ fn unstable_features_follow_runtime_state() -> Result {
 /// A server told to encrypt private rooms announces those presets alone, and
 /// encrypts what it announces.
 ///
-/// The client sends no encryption event for any preset.
+/// The client first sends no encryption event for any preset, then one of its
+/// own, which the server leaves as it is.
 #[test]
 fn forced_encryption_is_announced_and_applied() -> Result {
 	let options =
@@ -107,6 +108,19 @@ async fn check_forced_encryption(services: &Services, base: &str) -> Result {
 
 		assert_eq!(encrypted, forced, "{preset}");
 	}
+
+	let own = json!({ "algorithm": "m.megolm.v1.aes-sha2", "rotation_period_msgs": 7 });
+	let initial = json!({ "type": "m.room.encryption", "state_key": "", "content": own });
+	let room = client
+		.create_room(&json!({ "preset": "private_chat", "initial_state": [initial] }))
+		.await?;
+
+	let content: Value = services
+		.state_accessor
+		.room_state_get_content(&room, &StateEventType::RoomEncryption, "")
+		.await?;
+
+	assert_eq!(content, own, "the server's default must not displace the client's event");
 
 	Ok(())
 }

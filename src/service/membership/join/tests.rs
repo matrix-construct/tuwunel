@@ -197,6 +197,7 @@ async fn a_join_to_a_held_room_with_no_frontier_is_not_unknown() -> Result {
 /// Creates a public room whose creator is its only member.
 ///
 /// Its join rule is public, so any local user may join it.
+#[tracing::instrument(level = "debug", skip_all)]
 async fn public_room(services: &Services, room_id: &RoomId, creator: &UserId) -> Result {
 	let _shortroomid = services
 		.short
@@ -212,18 +213,16 @@ async fn public_room(services: &Services, room_id: &RoomId, creator: &UserId) ->
 	let join = RoomMemberEventContent::new(MembershipState::Join);
 	let rules = RoomJoinRulesEventContent::new(JoinRule::Public);
 
-	for builder in [
+	let events = [
 		PduBuilder::state("", &create),
 		PduBuilder::state(creator.as_str(), &join),
 		PduBuilder::state("", &rules),
-	] {
-		services
-			.timeline
-			.build_and_append_pdu(builder, creator, room_id, &state_lock)
-			.await?;
-	}
+	];
 
-	Ok(())
+	services
+		.timeline
+		.build_and_append_pdus(events, creator, room_id, &state_lock)
+		.await
 }
 
 async fn leave(services: &Services, room_id: &RoomId, user_id: &UserId) -> Result {

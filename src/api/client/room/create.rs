@@ -177,34 +177,17 @@ pub(crate) async fn create_room_route(
 			.map_err(refused_state)?;
 	}
 
-	// 5. Events set by preset
-	let initial_state = apply_preset_state_pdus(
-		&services,
-		initial_events,
-		&preset,
-		sender_user,
-		&room_id,
-		&state_lock,
-	)
-	.boxed() // size firewall
-	.await
-	.map_err(refused_state)?;
+	// 5. In the order the spec gives: the preset, initial_state, then name and topic
+	let (preset_state, initial_state) = split_preset_state(&services, initial_events, &preset);
+	let encryption = forced_encryption(&services, &initial_state, &preset);
+	let events = preset_state
+		.chain(initial_state.into_iter().map(Into::into))
+		.chain(encryption)
+		.chain(name_and_topic(&body));
 
-	// 6. Events listed in initial_state
-	apply_initial_state_pdus(
-		&services,
-		initial_state,
-		&preset,
-		sender_user,
-		&room_id,
-		&state_lock,
-	)
-	.boxed() // size firewall
-	.await
-	.map_err(refused_state)?;
-
-	// 7. Events implied by name and topic
-	apply_name_and_topic_pdus(&services, &body, sender_user, &room_id, &state_lock)
+	services
+		.timeline
+		.build_and_append_pdus(events, sender_user, &room_id, &state_lock)
 		.boxed() // size firewall
 		.await
 		.map_err(refused_state)?;
@@ -387,14 +370,16 @@ async fn apply_canonical_alias_pdu(
 		.map(|_| ())
 }
 
-async fn apply_preset_state_pdus(
+/// Builds the events a preset sets, and returns the client's others beside them.
+///
+/// An event of `initial_events` that sets the same state takes the place of the
+/// preset's. Empty events are dropped, as is encryption when the server does not
+/// allow it.
+fn split_preset_state(
 	services: &Services,
 	initial_events: impl IntoIterator<Item = InitialEvent>,
 	preset: &RoomPreset,
-	sender_user: &UserId,
-	room_id: &RoomId,
-	state_lock: &RoomMutexGuard,
-) -> Result<Vec<InitialEvent>> {
+) -> (impl Iterator<Item = PduBuilder>, Vec<InitialEvent>) {
 	let mut initial_state = initial_events
 		.into_iter()
 		.filter(|event| {
@@ -442,30 +427,11 @@ async fn apply_preset_state_pdus(
 		preset,
 	);
 
-	// 5.1 Join Rules
-	services
-		.timeline
-		.build_and_append_pdu(join_rule_pdubuilder, sender_user, room_id, state_lock)
-		.boxed() // size firewall
-		.await?;
+	let events = [join_rule_pdubuilder, history_visibility_pdubuilder]
+		.into_iter()
+		.chain(guest_access);
 
-	// 5.2 History Visibility
-	services
-		.timeline
-		.build_and_append_pdu(history_visibility_pdubuilder, sender_user, room_id, state_lock)
-		.boxed() // size firewall
-		.await?;
-
-	// 5.3 Guest Access
-	if let Some(guest_access) = guest_access {
-		services
-			.timeline
-			.build_and_append_pdu(guest_access, sender_user, room_id, state_lock)
-			.boxed() // size firewall
-			.await?;
-	}
-
-	Ok(initial_state)
+	(events, initial_state)
 }
 
 fn guest_access_pdu(initial: Option<PduBuilder>, preset: &RoomPreset) -> Option<PduBuilder> {
@@ -476,42 +442,18 @@ fn guest_access_pdu(initial: Option<PduBuilder>, preset: &RoomPreset) -> Option<
 	initial.or_else(|| preset.ne(&RoomPreset::PublicChat).then(can_join))
 }
 
-async fn apply_initial_state_pdus(
+fn forced_encryption(
 	services: &Services,
-	initial_state: Vec<InitialEvent>,
+	initial_state: &[InitialEvent],
 	preset: &RoomPreset,
-	sender_user: &UserId,
-	room_id: &RoomId,
-	state_lock: &RoomMutexGuard,
-) -> Result {
-	let is_encrypted = encrypts_room(&initial_state);
+) -> Option<PduBuilder> {
+	let forced = !encrypts_room(initial_state) && services.config.encryption.forces(preset);
 
-	for event in initial_state {
-		services
-			.timeline
-			.build_and_append_pdu(event.into(), sender_user, room_id, state_lock)
-			.boxed() // size firewall
-			.await?;
-	}
+	forced.then(|| {
+		let algorithm = EventEncryptionAlgorithm::MegolmV1AesSha2;
 
-	if is_encrypted || !services.config.encryption.forces(preset) {
-		return Ok(());
-	}
-
-	let algorithm = EventEncryptionAlgorithm::MegolmV1AesSha2;
-	let content = RoomEncryptionEventContent::new(algorithm);
-	services
-		.timeline
-		.build_and_append_pdu(
-			PduBuilder::state(String::new(), &content),
-			sender_user,
-			room_id,
-			state_lock,
-		)
-		.boxed() // cold arm
-		.await?;
-
-	Ok(())
+		PduBuilder::state(String::new(), &RoomEncryptionEventContent::new(algorithm))
+	})
 }
 
 /// Whether `initial_state` already configures the room's encryption.
@@ -530,40 +472,17 @@ fn encrypts_room(initial_state: &[InitialEvent]) -> bool {
 		.is_some_and(|algorithm: &RawJsonValue| algorithm.get().starts_with('"'))
 }
 
-async fn apply_name_and_topic_pdus(
-	services: &Services,
-	body: &Ruma<create_room::v3::Request>,
-	sender_user: &UserId,
-	room_id: &RoomId,
-	state_lock: &RoomMutexGuard,
-) -> Result {
-	if let Some(name) = &body.name {
-		services
-			.timeline
-			.build_and_append_pdu(
-				PduBuilder::state(String::new(), &RoomNameEventContent::new(name.clone())),
-				sender_user,
-				room_id,
-				state_lock,
-			)
-			.boxed() // size firewall
-			.await?;
-	}
+fn name_and_topic(body: &Ruma<create_room::v3::Request>) -> impl Iterator<Item = PduBuilder> {
+	let name = body
+		.name
+		.iter()
+		.map(|name| PduBuilder::state(String::new(), &RoomNameEventContent::new(name.clone())));
 
-	if let Some(topic) = &body.topic {
-		services
-			.timeline
-			.build_and_append_pdu(
-				PduBuilder::state(String::new(), &RoomTopicEventContent::new(topic.clone())),
-				sender_user,
-				room_id,
-				state_lock,
-			)
-			.boxed() // cold arm
-			.await?;
-	}
+	let topic = body.topic.iter().map(|topic| {
+		PduBuilder::state(String::new(), &RoomTopicEventContent::new(topic.clone()))
+	});
 
-	Ok(())
+	name.chain(topic)
 }
 
 async fn finalize_alias_and_directory(

@@ -6,7 +6,7 @@
 
 use std::{borrow::Borrow, iter::once, time::Duration};
 
-use futures::{FutureExt, future::try_join};
+use futures::{FutureExt, TryFutureExt, TryStreamExt, future::try_join};
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	RoomId, UserId,
@@ -19,7 +19,7 @@ use ruma::{
 };
 use tuwunel_core::{
 	Err, Result, boxed, err, implement,
-	utils::{BoolExt, OptionExt, random_string, result::NotFound, time::now},
+	utils::{BoolExt, IterStream, OptionExt, random_string, result::NotFound, time::now},
 };
 use tuwunel_database::Txn;
 use tuwunel_matrix::{
@@ -128,6 +128,32 @@ pub struct Message<'a> {
 	/// Whether the caller admitted a suspended sender's message as one to the
 	/// server's admins (MSC3823), which keeps the room held throughout.
 	pub admin_channel: bool,
+}
+
+/// Builds and persists a list of locally authored room events, each as
+/// `build_and_append_pdu` does, in the order given.
+///
+/// The first failure ends the list and is returned; the events before it stay.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub async fn build_and_append_pdus<Pdus>(
+	&self,
+	pdus: Pdus,
+	sender: &UserId,
+	room_id: &RoomId,
+	state_lock: &RoomMutexGuard,
+) -> Result
+where
+	Pdus: IntoIterator<Item = PduBuilder, IntoIter: Send> + Send,
+{
+	pdus.into_iter()
+		.try_stream()
+		.try_for_each(|pdu| {
+			self.build_and_append_pdu(pdu, sender, room_id, state_lock)
+				.map_ok(|_| ())
+		})
+		.boxed() // size firewall
+		.await
 }
 
 /// Builds, signs, validates, and persists a locally authored room event.

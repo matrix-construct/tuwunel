@@ -289,18 +289,16 @@ async fn created(
 
 	let rules = PduBuilder::state("", &RoomJoinRulesEventContent::new(rule));
 
-	for builder in [
+	let events = [
 		PduBuilder::state("", &create),
 		membership(creator, MembershipState::Join),
 		rules,
-	] {
-		services
-			.timeline
-			.build_and_append_pdu(builder, creator, room, &state_lock)
-			.await?;
-	}
+	];
 
-	Ok(())
+	services
+		.timeline
+		.build_and_append_pdus(events, creator, room, &state_lock)
+		.await
 }
 
 fn row<Key>(map: &'static str, key: Key) -> Result<Row>

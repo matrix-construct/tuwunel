@@ -1,5 +1,5 @@
 use axum::extract::State;
-use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::ready};
+use futures::{FutureExt, StreamExt, TryFutureExt, future::ready};
 use ruma::{
 	DeviceId, OwnedEventId, OwnedRoomId, RoomId, TransactionId, UserId,
 	events::{
@@ -29,7 +29,7 @@ use tuwunel_core::{
 		FutureBoolExt,
 		future::{ReadyBoolExt, TryExtExt},
 		str_from_bytes,
-		stream::{IterStream, ReadyExt},
+		stream::ReadyExt,
 	},
 	warn,
 };
@@ -348,7 +348,7 @@ async fn create_notice_room(services: &Services, target: &UserId) -> Result<Owne
 	let state_lock = services.state.mutex.lock(&room_id).await;
 	let server_user: &UserId = services.globals.server_user.as_ref();
 
-	[
+	let events = [
 		notice_create_event(target)?,
 		PduBuilder::state(
 			server_user.as_str(),
@@ -362,16 +362,12 @@ async fn create_notice_room(services: &Services, target: &UserId) -> Result<Owne
 		),
 		PduBuilder::state(String::new(), &RoomGuestAccessEventContent::new(GuestAccess::CanJoin)),
 		PduBuilder::state(String::new(), &RoomNameEventContent::new("Server Notices".to_owned())),
-	]
-	.into_iter()
-	.try_stream()
-	.try_for_each(|pdu| {
-		services
-			.timeline
-			.build_and_append_pdu(pdu, server_user, &room_id, &state_lock)
-			.map_ok(|_| ())
-	})
-	.await?;
+	];
+
+	services
+		.timeline
+		.build_and_append_pdus(events, server_user, &room_id, &state_lock)
+		.await?;
 
 	drop(state_lock);
 
