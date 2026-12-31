@@ -8,6 +8,7 @@
 mod boot;
 mod entry;
 mod knocked;
+mod namespace;
 mod repair;
 
 use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
@@ -36,7 +37,10 @@ use crate::{
 		legacy_fresh,
 		markers::{present as stamped, stamp as stamp_marker},
 	},
-	rooms::short::ShortStateHash,
+	rooms::{
+		manifold::meta::{Kind, Meta},
+		short::ShortStateHash,
+	},
 	test_utils::{alice, caught, failed_read, phased_fixture, refuses},
 };
 
@@ -103,6 +107,9 @@ const STATE_MAPS: [&str; 4] = [
 
 // Above every raw id the seed writes.
 const SEEDED_BELOW: u64 = 1_000;
+
+// The handle of a meta row no seed writes, as a crashed attempt could leave one.
+const STALE: u64 = 9_999;
 
 // `A` and `B` sort in the opposite order to their short state keys.
 const CELLS: [(u64, Cell); 5] = [CREATE, (2, A), (3, B), (4, C), (5, D)];
@@ -343,18 +350,12 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 	}
 
 	for (room_id, seeded) in [(LINEAR, 12), (SKIPPED, MALFORMED)] {
-		let pointer = services
-			.state
-			.get_room_shortstatehash(room(room_id))
-			.await?;
+		let pointer = pointed(services, room_id).await?;
 
 		assert_eq!(pointer, seeded, "{room_id} still points where the seed left it");
 	}
 
-	let copied = services
-		.state
-		.get_room_shortstatehash(room(COPIED))
-		.await?;
+	let copied = pointed(services, COPIED).await?;
 
 	assert!(
 		copied > SEEDED_BELOW,
@@ -377,6 +378,13 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 	);
 
 	Ok(())
+}
+
+async fn pointed(services: &Services, room_id: &'static str) -> Result<ShortStateHash> {
+	services
+		.state
+		.get_room_shortstatehash(room(room_id))
+		.await
 }
 
 /// Writes a store as a release before the state migration left it, with one
@@ -449,6 +457,16 @@ pub(super) fn write_room(services: &Services, seed: &Seed) {
 	advance(services, SEEDED_BELOW);
 }
 
+/// Plants a meta row no seed writes.
+///
+/// Its handle is above every seeded one, so building the seeded rooms again
+/// never writes over it: it is gone only once the step has cleared the map.
+fn plant_stale(services: &Services) {
+	let stale = Meta { room_id: room(LINEAR), kind: Kind::Chain }.encode();
+
+	services.db[META].insert(&STALE.to_be_bytes(), stale);
+}
+
 /// Asserts every referenced snapshot reads through the state manifold as its
 /// legacy snapshot does.
 ///
@@ -462,6 +480,8 @@ pub(super) fn write_room(services: &Services, seed: &Seed) {
 pub(super) async fn assert_reads_as_blobs(services: &Services) -> Result {
 	let legacy = Legacy::open(services).await?;
 	let census = census(services, &legacy).await?;
+
+	assert!(!census.rooms.is_empty(), "the store holds a room to compare");
 
 	for (room_id, room) in &census.rooms {
 		for &handle in &room.handles {

@@ -11,9 +11,9 @@ use serde_json::json;
 use tuwunel_core::{Error, Result, result::NotFound, utils::TryReadyExt};
 
 use super::{
-	COPIED, CREATE, LINEAR, MALFORMED, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, STATEDIFF,
-	assert_reads_as_blobs, config, event_id, room, seed_room, seed_rooms, seed_store,
-	seeded_pointer, skipping,
+	COPIED, CREATE, LINEAR, MALFORMED, META, SEEDED_BELOW, SKIPPED, STALE, STATE_MAPS, STATEDIFF,
+	assert_reads_as_blobs, config, event_id, plant_stale, pointed, room, seed_room, seed_rooms,
+	seed_store, seeded_pointer, skipping,
 };
 use crate::{
 	Services,
@@ -24,16 +24,12 @@ use crate::{
 		markers::{get as marker_payload, present as stamped, remove as remove_marker},
 		migrations,
 	},
-	rooms::manifold::meta::{Kind, Meta},
 	test_utils::{
 		Crash, alice, caught, crash_at_write, failed_read, manifold_rows, phased_fixture, send,
 	},
 };
 
 const LINEAGE: &[u8] = b"populate_userroomid_leftstate_table";
-
-// A meta row no seed writes, as a crashed attempt could leave one.
-const STALE: u64 = 9_999;
 
 #[tokio::test]
 async fn a_migrated_store_reads_its_state_after_a_restart() -> Result {
@@ -122,7 +118,7 @@ async fn an_aborted_read_back_changes_nothing() -> Result {
 	assert_eq!(services.globals.db.database_version().await, 17, "the version stays");
 
 	for room_id in [LINEAR, COPIED, SKIPPED] {
-		assert_eq!(pointer(services, room_id).await?, seeded(room_id), "{room_id} stays");
+		assert_eq!(pointed(services, room_id).await?, seeded(room_id), "{room_id} stays");
 	}
 
 	let global = &db["global"];
@@ -296,7 +292,7 @@ async fn a_local_send_in_a_skipped_room_refuses_and_writes_nothing() -> Result {
 
 	assert!(unreadable, "the room's state does not read: {sent:?}");
 
-	assert_eq!(pointer(services, SKIPPED).await?, MALFORMED, "the pointer stays");
+	assert_eq!(pointed(services, SKIPPED).await?, MALFORMED, "the pointer stays");
 	for (handle, resolves) in [(MALFORMED, false), (30, true), (31, true)] {
 		let version = services.manifold.resolve(handle).await?;
 
@@ -313,10 +309,10 @@ async fn assert_published(services: &Services) -> Result {
 	let db = &services.db;
 
 	for room_id in [LINEAR, SKIPPED] {
-		assert_eq!(pointer(services, room_id).await?, seeded(room_id), "{room_id} stays");
+		assert_eq!(pointed(services, room_id).await?, seeded(room_id), "{room_id} stays");
 	}
 
-	let copied = pointer(services, COPIED).await?;
+	let copied = pointed(services, COPIED).await?;
 	let lineage_deleted = db["global"]
 		.get(LINEAGE)
 		.map(|row| row.is_err())
@@ -333,7 +329,7 @@ async fn assert_published(services: &Services) -> Result {
 async fn assert_rebuilt(services: &Services) -> Result {
 	assert!(!stamped(&services.db, MARKER).await?, "the crash came before the commit");
 	assert_eq!(services.globals.db.database_version().await, 17, "the version stays");
-	assert_eq!(pointer(services, COPIED).await?, 21, "{COPIED} stays");
+	assert_eq!(pointed(services, COPIED).await?, 21, "{COPIED} stays");
 
 	let built = services.manifold.resolve(30).await?;
 	let stale = services.manifold.resolve(STALE).await?;
@@ -352,23 +348,9 @@ async fn assert_rebuilt(services: &Services) -> Result {
 	assert_reads_as_blobs(services).await
 }
 
-// A meta row no seed writes; only a clear of the meta map removes it.
-fn plant_stale(services: &Services) {
-	let stale = Meta { room_id: room(LINEAR), kind: Kind::Chain }.encode();
-
-	services.db[META].insert(&STALE.to_be_bytes(), stale);
-}
-
 async fn seed(services: &Services) -> Result {
 	seed_store(services).await?;
 	seed_rooms(services)
-}
-
-async fn pointer(services: &Services, room_id: &'static str) -> Result<u64> {
-	services
-		.state
-		.get_room_shortstatehash(room(room_id))
-		.await
 }
 
 fn seeded(room_id: &'static str) -> u64 {
