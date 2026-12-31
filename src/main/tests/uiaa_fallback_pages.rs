@@ -8,6 +8,7 @@
 
 use std::iter::once;
 
+use futures::{FutureExt, TryFutureExt};
 use reqwest::{
 	Client, Error as ReqwestError, RequestBuilder, Response, StatusCode,
 	header::{CACHE_CONTROL, HeaderName, HeaderValue, LOCATION, REFERRER_POLICY, RETRY_AFTER},
@@ -16,6 +17,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Config, Err, Result, implement,
+	result::NotFound,
 	ruma::{OwnedUserId, UserId},
 };
 use tuwunel_service::{
@@ -25,12 +27,17 @@ use tuwunel_service::{
 };
 
 use self::{
-	config::amend, fixture::boot, restore::restore, single_sign_on::single_sign_on_pages,
+	bridge::Bridge, config::amend, fixture::boot, restore::restore,
+	single_sign_on::single_sign_on_pages,
 };
+
+#[path = "appservice/bridge.rs"]
+mod bridge;
 
 #[expect(
 	dead_code,
-	reason = "Only listener readiness is shared with the client API harness."
+	reason = "Only listener readiness and the bridge's request are shared with the client API \
+	          harness."
 )]
 mod client;
 #[path = "fixture/config.rs"]
@@ -64,6 +71,14 @@ const OPTIONS: [&str; 14] = [
 	"authentication.oidc.native_auth=true",
 ];
 
+const BRIDGE: Bridge<'_> = Bridge {
+	id: "uiaa-fallback-pages",
+	token: "uiaa-fallback-pages-bridge-token",
+	sender_localpart: "pages-bridge",
+	users: Some("@pagesbridged:localhost"),
+	aliases: None,
+};
+
 struct Browser<'a> {
 	services: &'a Services,
 	client: Client,
@@ -86,6 +101,7 @@ fn uiaa_fallback_pages() -> Result {
 
 		browser.dummy_registers().await?;
 		browser.token_and_terms_register().await?;
+		browser.a_bridge_accepts_no_terms().await?;
 		browser.guesses_are_limited().await?;
 		browser.stages_without_a_page().await?;
 		browser.sessions_of_users().await?;
@@ -117,7 +133,24 @@ async fn dummy_registers(&self) -> Result {
 	assert_done(done).await?;
 	assert_eq!(self.register("pagesdummy", &session).await?.0, StatusCode::OK);
 
+	let accepted = self
+		.accepted_terms(&self.user("pagesdummy")?)
+		.await?;
+
+	assert_eq!(accepted, None, "no terms were asked for");
+
 	restore(self.services, &original)
+}
+
+#[implement(Browser, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn accepted_terms(&self, user_id: &UserId) -> Result<Option<Value>> {
+	self.services
+		.account_data
+		.get_global(user_id, "m.accepted_terms".into())
+		.map_ok(|event: Value| event["content"]["accepted"].clone())
+		.map(NotFound::optional)
+		.await
 }
 
 /// Registration asks for the token before the terms, each on its own page.
@@ -199,11 +232,46 @@ async fn token_and_terms_register(&self) -> Result {
 	assert!(!self.services.users.exists(&user_id).await, "a page creates no account");
 	assert_eq!(self.register("pagesboth", &session).await?.0, StatusCode::OK);
 	assert!(self.services.users.exists(&user_id).await);
+	let accepted = Some(json!(["https://example.test/privacy"]));
+
+	assert_eq!(self.accepted_terms(&user_id).await?, accepted);
 	assert_eq!(self.uses(&token).await?, 1);
 
 	let spent = self.get("v3", TERMS, &session).await?;
 
 	assert_page(spent, StatusCode::NOT_FOUND, UNAVAILABLE).await
+}
+
+#[implement(Browser, params = "<'_>")]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_bridge_accepts_no_terms(&self) -> Result {
+	let exclusive = true;
+
+	self.services
+		.appservice
+		.register_appservice(BRIDGE.registration(exclusive))
+		.await?;
+
+	let body = json!({
+		"type": "m.login.application_service",
+		"username": "pagesbridged",
+		"inhibit_login": true,
+	});
+
+	let bridge = client::Client {
+		services: self.services,
+		base: self.base,
+		token: BRIDGE.token,
+	};
+
+	bridge.post("register", &body).await?;
+
+	let user_id = self.user("pagesbridged")?;
+
+	assert!(self.services.users.exists(&user_id).await);
+	assert_eq!(self.accepted_terms(&user_id).await?, None);
+
+	Ok(())
 }
 
 /// Token guesses share the rate limit of the token validity endpoint.

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use ruma::{UserId, events::GlobalAccountDataEventType, push};
+use serde_json::json;
 use tuwunel_core::{
 	Err, Result, boxed, error, implement, info,
 	utils::{BoolExt, string::truncate_chars},
@@ -167,6 +168,38 @@ pub async fn full_register<'a>(
 	}
 
 	Ok(())
+}
+
+/// Records that a new account accepted every document `registration_terms`
+/// names.
+///
+/// Nothing is stored when it names none.
+#[implement(super::Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+pub async fn record_accepted_terms(&self, user_id: &UserId) -> Result {
+	let accepted: Vec<_> = self
+		.services
+		.config
+		.registration_terms
+		.values()
+		.flat_map(|policy| policy.translations.values())
+		.map(|translation| translation.url.as_str())
+		.collect();
+
+	if accepted.is_empty() {
+		return Ok(());
+	}
+
+	let event_type = "m.accepted_terms";
+	let event = json!({
+		"type": event_type,
+		"content": { "accepted": accepted },
+	});
+
+	self.services
+		.account_data
+		.update(None, user_id, event_type.into(), &event)
+		.await
 }
 
 /// Refuses a user ID on another server as an invalid username.

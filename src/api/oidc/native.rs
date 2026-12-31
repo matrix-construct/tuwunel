@@ -10,7 +10,6 @@ use http::StatusCode;
 use itertools::Either::{Left, Right};
 use ruma::{OwnedUserId, UserId};
 use serde::Deserialize;
-use serde_json::json;
 use tuwunel_api::router::{ACCOUNT_HEAD, TOKEN_FIELD, error_block, provider_links, terms_block};
 use tuwunel_core::{
 	Err, Error, Result,
@@ -480,34 +479,12 @@ async fn do_register(
 		})
 		.await?;
 
-	record_accepted_terms(services, &user_id).await?;
+	services
+		.users
+		.record_accepted_terms(&user_id)
+		.await?;
 
 	Ok(user_id)
-}
-
-async fn record_accepted_terms(services: &Services, user_id: &UserId) -> Result {
-	let accepted: Vec<String> = services
-		.config
-		.registration_terms
-		.values()
-		.flat_map(|policy| policy.translations.values())
-		.map(|translation| translation.url.to_string())
-		.collect();
-
-	if accepted.is_empty() {
-		return Ok(());
-	}
-
-	let event_type = "m.accepted_terms";
-	let event = json!({
-		"type": event_type,
-		"content": { "accepted": accepted },
-	});
-
-	services
-		.account_data
-		.update(None, user_id, event_type.into(), &event)
-		.await
 }
 
 /// Redirects with 303 so the browser cannot replay the password form into the

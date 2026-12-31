@@ -112,7 +112,12 @@ pub(crate) async fn register_route(
 
 	bind_registration_email(services, &user_id, email_association.as_ref()).await;
 
-	record_accepted_terms(services, &user_id, &body, is_guest).await?;
+	if !is_guest && body.appservice_info.is_none() {
+		services
+			.users
+			.record_accepted_terms(&user_id)
+			.await?;
+	}
 
 	if (!is_guest && body.inhibit_login) || manages_own_devices(body.appservice_info.as_ref()) {
 		return Ok(register::v3::Response {
@@ -448,40 +453,6 @@ async fn enforce_uiaa(
 			},
 		},
 	}
-}
-
-async fn record_accepted_terms(
-	services: crate::State,
-	user_id: &UserId,
-	body: &Ruma<register::v3::Request>,
-	is_guest: bool,
-) -> Result {
-	if is_guest || body.appservice_info.is_some() {
-		return Ok(());
-	}
-
-	let accepted: Vec<String> = services
-		.config
-		.registration_terms
-		.values()
-		.flat_map(|policy| policy.translations.values())
-		.map(|translation| translation.url.to_string())
-		.collect();
-
-	if accepted.is_empty() {
-		return Ok(());
-	}
-
-	let event_type = "m.accepted_terms";
-	let event = json!({
-		"type": event_type,
-		"content": { "accepted": accepted },
-	});
-
-	services
-		.account_data
-		.update(None, user_id, event_type.into(), &event)
-		.await
 }
 
 /// Bind the association spent before account creation.
