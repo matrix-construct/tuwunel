@@ -306,10 +306,11 @@ impl Service {
 			.log_err()
 			.ok();
 
-		debug!("Deleting room state hash from our database");
+		debug!("Deleting the room's state from our database");
 		self.services
 			.state
 			.delete_room_shortstatehash(room_id, state_lock)
+			.await
 			.log_err()
 			.ok();
 

@@ -355,11 +355,9 @@ async fn a_purge_removes_the_version_with_the_pointer() -> Result {
 	services.state.get_room_version(room()).await?;
 
 	let lock = services.state.mutex.lock(room()).await;
-	let purge = async {
-		services
-			.state
-			.delete_room_shortstatehash(room(), &lock)
-	};
+	let purge = services
+		.state
+		.delete_room_shortstatehash(room(), &lock);
 
 	let removed = one_write(services, &version_row(), purge, |services| {
 		services.db["roomid_shortstatehash"]

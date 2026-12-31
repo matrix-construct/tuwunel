@@ -144,10 +144,14 @@ where
 
 	expect_parent(room_id, &first, pointer.into())?;
 
-	let txn = match pointer {
-		| Some(_) => txn,
-		| None => self.stage_cleanup(txn, room_id).await?,
+	let (txn, deleted) = match pointer {
+		| Some(_) => (txn, 0),
+		| None => self.stage_room_clear(txn, room_id).await?,
 	};
+
+	if deleted > 0 {
+		debug_warn!(%room_id, deleted, "Cleared rows a room kept without state.");
+	}
 
 	let (txn, position, count) = self.stage_version(txn, room_id, &first, pointer)?;
 	let (txn, handles) = self.stage_rest(room_id, (txn, smallvec![position]), rest)?;
@@ -244,16 +248,19 @@ fn draw(&self) -> (u64, Permit) {
 	(position, count)
 }
 
-/// Stages the deletes of every row a room without state still holds, ahead of
-/// its first version.
+/// Stages the deletes of every manifold row a room holds.
 ///
-/// The main, side and index maps are scanned under the room's prefix; each key
-/// is deleted, and so are the meta rows of the versions they name and the tail
-/// rows of the groups. A key may be damaged and name another room's version: the
+/// They are its main, side and index keys, the meta rows of the versions those
+/// name and the tail rows of the groups. Returned beside the write is how many
+/// keys the room held. A key may be damaged and name another room's version: the
 /// key is deleted, and a version whose meta row does not name this room stays.
-/// The deletes commit with the room's first version.
+///
+/// # Errors
+///
+/// A failed read, or a key that does not decode. The write passed in is dropped,
+/// with any rows the caller staged in it before the call.
 #[implement(Service)]
-async fn stage_cleanup(&self, txn: Txn, room_id: &RoomId) -> Result<Txn> {
+pub async fn stage_room_clear(&self, txn: Txn, room_id: &RoomId) -> Result<(Txn, usize)> {
 	let db = &self.db;
 	let (main, side, index) = (
 		&db.roomcellposition_shorteventid,
@@ -293,11 +300,7 @@ async fn stage_cleanup(&self, txn: Txn, room_id: &RoomId) -> Result<Txn> {
 		.chain(tails)
 		.fold(txn, |txn, key| removed(txn, meta, key));
 
-	if deleted > 0 {
-		debug_warn!(%room_id, deleted, "Cleared rows a room kept without state.");
-	}
-
-	Ok(txn)
+	Ok((txn, deleted))
 }
 
 /// Finds which of `handles` have a meta row that does not name the room, in the

@@ -50,7 +50,7 @@ use serde_json::value::RawValue as RawJsonValue;
 use tuwunel_core::{
 	Err, Error, Result,
 	arrayvec::ArrayVec,
-	boxed, err, implement,
+	boxed, debug, err, implement,
 	result::{AndThenRef, FlatOk, NotFound},
 	smallvec::SmallVec,
 	trace,
@@ -58,7 +58,6 @@ use tuwunel_core::{
 		IterStream, MutexMap, MutexMapGuard, OptionExt, ReadyExt, TryFutureExtExt, TryReadyExt,
 		calculate_hash,
 		hash::sha256::Digest,
-		mutex_map::Guard,
 		result::LogErr,
 		stream::{TryBroadbandExt, TryIgnore, TryTools, WidebandExt, automatic_width},
 	},
@@ -1166,23 +1165,45 @@ pub fn get_event_state(
 		.map(|row| row.and_then_ref(|row| State::decode(row)))
 }
 
-/// Deletes a room's current state-hash mapping and its stored version.
+/// Deletes a room's state pointer, its stored version and every manifold row of
+/// its state, in one write.
 ///
-/// The supplied guard proves exclusive access to the room state mutation path;
-/// compressed snapshots and event associations remain stored.
+/// The supplied guard is the room's state lock, so the room's state does not move
+/// meanwhile. A walk's memo is written without that lock, so one that read the
+/// pointer before can still store a version after; the room's next first version
+/// clears it. Compressed snapshots and event associations remain stored.
+///
+/// # Errors
+///
+/// A failed scan of the manifold rows, which then stay; the pointer and the
+/// stored version are deleted all the same.
 #[implement(Service)]
-pub(super) fn delete_room_shortstatehash(
+pub(super) async fn delete_room_shortstatehash(
 	&self,
 	room_id: &RoomId,
-	_mutex_lock: &Guard<OwnedRoomId, ()>,
+	_state_lock: &RoomMutexGuard,
 ) -> Result {
-	let mut txn = self.services.db.txn();
+	let db = &self.services.db;
+	let (txn, cleared) = self
+		.services
+		.manifold
+		.stage_room_clear(db.txn(), room_id)
+		.inspect_ok(|(_, deleted)| debug!(%room_id, deleted, "Deleting a room's state."))
+		.map_ok(|(txn, _)| (txn, Ok(())))
+		.unwrap_or_else(|error| (db.txn(), Err(error)))
+		.await;
 
-	txn.del_raw(&self.db.roomid_shortstatehash, room_id);
+	let txn = self.stage_room_state_removal(txn, room_id);
 
 	self.stage_version_removal(txn, room_id).execute();
 
-	Ok(())
+	cleared
+}
+
+#[implement(Service)]
+fn stage_room_state_removal(&self, mut txn: Txn, room_id: &RoomId) -> Txn {
+	txn.del_raw(&self.db.roomid_shortstatehash, room_id);
+	txn
 }
 
 /// Collapses a room to the resolvable forward extremity latest in stream order.

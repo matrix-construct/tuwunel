@@ -316,7 +316,8 @@ async fn an_event_in_a_held_room_with_no_frontier_is_inconsistent() -> Result {
 
 	services
 		.state
-		.delete_room_shortstatehash(room, &state_lock)?;
+		.delete_room_shortstatehash(room, &state_lock)
+		.await?;
 
 	let error = refused(services, room, creator, &state_lock).await;
 
@@ -375,7 +376,8 @@ async fn an_event_in_a_room_holding_only_its_state_is_inconsistent() -> Result {
 
 	services
 		.state
-		.delete_room_shortstatehash(room, &state_lock)?;
+		.delete_room_shortstatehash(room, &state_lock)
+		.await?;
 
 	let error = refused(services, room, creator, &state_lock).await;
 

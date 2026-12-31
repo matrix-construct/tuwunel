@@ -9,11 +9,13 @@ use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId};
 use tuwunel_core::{
 	Result, at,
+	result::NotFound,
 	utils::{IterStream, stream::TryReadyExt},
 };
+use tuwunel_database::{Interfix, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
-use super::set_room_state;
+use super::{ExpectedRow, set_room_state};
 use crate::{
 	Service as _, Services,
 	rooms::{
@@ -45,6 +47,12 @@ pub(crate) enum Store {
 pub(crate) const LIVE_STORE: Store = Store::Manifold;
 
 const META: &str = "shortstatehash_statemeta";
+
+const PREFIXED: [&str; 3] = [
+	"roomcellposition_shorteventid",
+	"roomgroupcellposition_shorteventid",
+	"roomposition_changedcells",
+];
 
 const CONTENTS: [&str; 6] = [
 	"statehash_shortstatehash",
@@ -149,6 +157,40 @@ pub(crate) async fn state_row_counts(services: &Services) -> Vec<usize> {
 		.then(|map| services.db[*map].raw_keys().count())
 		.collect()
 		.await
+}
+
+/// Lists the manifold rows of a room, each by its map, its key and its value.
+///
+/// They are every row under the room's prefix, the meta row of each version and
+/// the tail row of each group whose first version is there.
+pub(crate) async fn manifold_rows(
+	services: &Services,
+	room_id: &RoomId,
+) -> Result<Vec<ExpectedRow>> {
+	let prefix = serialize_key((room_id, Interfix))?;
+	let prefixed = PREFIXED.iter().stream().flat_map(|&map| {
+		services.db[map]
+			.raw_stream_prefix(&prefix)
+			.map_ok(move |(key, value)| (map, KeyBuf::from_slice(key), Some(value.to_vec())))
+	});
+
+	let metas = handles(services, room_id)
+		.map_ok(|handle| {
+			[serialize_key(handle), serialize_key((handle, Interfix))]
+				.into_iter()
+				.stream()
+		})
+		.try_flatten()
+		.ready_try_filter_map(|key| {
+			let row = services.db[META]
+				.get_blocking(&key)
+				.present()?
+				.map(|value| (META, key, Some(value.to_vec())));
+
+			Ok(row)
+		});
+
+	prefixed.chain(metas).try_collect().await
 }
 
 /// Lists the versions of a room's state, oldest first.
