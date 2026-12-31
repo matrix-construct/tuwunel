@@ -84,6 +84,37 @@ async fn a_state_with_no_version_misses_point_and_type_reads() -> Result {
 	Ok(())
 }
 
+/// A handle without a version is one error to each strict read of a whole state.
+///
+/// The legacy snapshot under one of the handles is complete, so a fallback would
+/// return both of its events.
+#[tokio::test]
+async fn a_state_with_no_version_misses_full_reads() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+
+	store_unplaced(services).await?;
+
+	for handle in [UNPLACED, UNSAVED] {
+		let keyed: Vec<_> = accessor.state_full_keyed(handle).collect().await;
+		let complete = accessor.state_full_keyed_complete(handle).await;
+		let keyless: Vec<_> = accessor
+			.state_full_shorteventids(handle)
+			.collect()
+			.await;
+
+		assert!(missed_once(&keyed), "{handle}'s keyed read is not one error: {keyed:?}");
+		assert!(missed_once(&keyless), "{handle}'s keyless read is not one error: {keyless:?}");
+		assert!(missed(&complete), "{handle}'s complete read: {complete:?}");
+	}
+
+	Ok(())
+}
+
 /// Stores the snapshot of [`UNPLACED`], which holds a create event and Alice's
 /// join.
 ///

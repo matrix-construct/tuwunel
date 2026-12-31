@@ -1,8 +1,9 @@
 //! Builds a room whose equal states are stored both as legacy snapshots and as
 //! manifold versions.
 //!
-//! A read through either route can then be compared with the same read through
-//! the other.
+//! A read of a version is compared with the cells listed here. A snapshot is
+//! read by a view's full reads and the checked reads alone; to any other read its
+//! handle has no version.
 
 #[cfg(test)]
 mod tests;
@@ -34,8 +35,7 @@ use crate::{
 /// A room holding each of its states as a legacy snapshot and as a manifold
 /// version.
 ///
-/// The two at one index are equal in content, so a read of either is the
-/// expected answer of the same read of the other.
+/// The two at one index are equal in content.
 pub(crate) struct Mixed {
 	pub(crate) room_id: OwnedRoomId,
 

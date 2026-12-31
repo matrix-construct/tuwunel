@@ -31,7 +31,7 @@ use self::expected::{
 	cell_reads as expected_cell_reads, full_reads as expected_full_reads,
 	member_reads as expected_member_reads, type_reads as expected_type_reads,
 };
-use super::{KeyedEntry, batches};
+use super::KeyedEntry;
 use crate::{
 	Services,
 	rooms::{
@@ -39,9 +39,9 @@ use crate::{
 			key::{MainKey, Position, SideKey},
 			tests::{collected, damage_checked, oracle::cell},
 		},
-		short::{ShortEventId, ShortStateHash, ShortStateKey},
+		short::{ShortEventId, ShortStateHash},
 		state_accessor::{Base, Route, Service},
-		state_compressor::{CompressedState, compress_state_event},
+		state_compressor::CompressedState,
 	},
 	test_utils::{
 		compress_state, failed_read, fixture, mixed_cells, mixed_fixture, owned_id,
@@ -287,20 +287,6 @@ async fn keyed_reads_give_each_entry_its_key() -> Result {
 	assert_eq!(added, [joined, retitled], "the added entries are not the member and the topic");
 
 	Ok(())
-}
-
-#[tokio::test]
-async fn batches_resume_past_each_boundary() {
-	let entries: [(ShortStateKey, ShortEventId); 5] = [(1, 10), (2, 9), (3, 8), (4, 7), (5, 6)];
-
-	let (all, first_four) = (compressed(&entries), compressed(&entries[..4]));
-	let uneven: Vec<_> = batches(all, 2).collect().await;
-	let even: Vec<_> = batches(first_four, 2).collect().await;
-	let lens: Vec<_> = uneven.iter().map(Vec::len).collect();
-
-	assert_eq!(lens, [2, 2, 1], "the batches are not two, two and one entries");
-	assert_eq!(uneven.concat(), entries, "the batches are not every entry once, in order");
-	assert_eq!(even.concat(), entries[..4], "a last full batch is not the end");
 }
 
 #[tokio::test]
@@ -773,15 +759,6 @@ async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateH
 		.await;
 
 	save_room_state(services, room(), Arc::new(state)).await
-}
-
-fn compressed(entries: &[(ShortStateKey, ShortEventId)]) -> Arc<CompressedState> {
-	let state = entries
-		.iter()
-		.map(|&(shortstatekey, shorteventid)| compress_state_event(shortstatekey, shorteventid))
-		.collect();
-
-	Arc::new(state)
 }
 
 fn room() -> &'static RoomId { room_id!("!reads:localhost") }

@@ -1,13 +1,11 @@
-//! Compares two room states, each read on the route its handle names.
+//! Compares two room states by their logical keys, each read on its handle's
+//! route.
 //!
-//! Two states of one store compare as that store holds them. A legacy snapshot
-//! and a manifold version compare by their logical keys, the only ones both
-//! give.
+//! Both need a version. The comparison with a state map fails without one, and
+//! the best-effort additions are then empty.
 
 #[cfg(test)]
 mod tests;
-
-use std::collections::BTreeSet;
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt, future::try_join, stream::empty};
 use ruma::OwnedEventId;
@@ -15,24 +13,21 @@ use tuwunel_core::{
 	Result, boxed, implement,
 	itertools::Itertools,
 	pair_of,
-	utils::stream::{IterStream, TryIgnore, TryReadyExt, automatic_amplification},
+	utils::stream::{IterStream, TryIgnore, TryReadyExt},
 };
-use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
+use tuwunel_matrix::room::state::resolution::StateMap;
 
 use super::{
 	Base, Route,
+	route::missing,
 	state::{KeyedEntry, require_key},
 };
-use crate::rooms::short::ShortEventId;
-
-type Entry = Result<KeyedEntry>;
 
 /// Streams the entries added between two states beside their keys.
 ///
 /// An entry is added when the second state holds it and the first does not: a
 /// changed cell contributes its new event, and a removed one nothing. The read
-/// is best effort: when either state cannot be read, nothing is added. A legacy
-/// key whose reverse mapping fails is `None`.
+/// is best effort: when either state cannot be read, nothing is added.
 ///
 /// Equal bases are not read. A handle never equals a route resolved from it, so
 /// a caller that resolved one side of an unchanged pair passes that route as
@@ -52,75 +47,47 @@ where
 	}
 
 	self.added_between(from, to)
+		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
 		.ignore_err()
 		.right_stream()
 }
 
+/// Reads the entries one state adds to another.
+///
+/// Every read is done before the iterator is returned, so a late fault leaves
+/// nothing added.
 #[implement(super::Service)]
-async fn added_between<'a>(
-	&'a self,
-	from: Base<'a>,
-	to: Base<'a>,
-) -> Result<impl Stream<Item = Entry> + Send> {
+async fn added_between(
+	&self,
+	from: Base<'_>,
+	to: Base<'_>,
+) -> Result<impl Iterator<Item = KeyedEntry> + Send + use<>> {
 	let (from, to) = try_join(self.base_route(from), self.base_route(to)).await?;
-
-	let present = |(key, shorteventid): (TypeStateKey, Option<ShortEventId>)| {
-		Ok(shorteventid.map(|shorteventid| (Some(key), shorteventid)))
-	};
-
-	// The delta borrows both routes, and a late fault must leave nothing added.
-	let added: Vec<_> = match (&*from, &*to) {
+	let cells = match (&*from, &*to) {
 		| (Route::Manifold(from), Route::Manifold(to)) =>
 			self.services
 				.manifold
-				.delta(from, to)
-				.ready_try_filter_map(present)
-				.try_collect()
+				.delta_cells(from, to)
 				.await?,
 
-		| (&Route::Legacy(from), &Route::Legacy(to)) => {
-			let batches = self
-				.state_added((from, to))
-				.ready_chunks(automatic_amplification());
-
-			let added = self.keyed_batches(batches).map(Ok);
-
-			return Ok(added.left_stream());
-		},
-
-		| (from, to) => self.added_across(from, to).await?,
+		| (Route::Legacy(shortstatehash), _) | (_, Route::Legacy(shortstatehash)) =>
+			return Err(missing(*shortstatehash)),
 	};
 
-	let added = added.into_iter().map(Ok).stream();
+	let added = cells.filter_map(|(key, shorteventid)| Some((Some(key), shorteventid?)));
 
-	Ok(added.right_stream())
-}
-
-/// Collects the entries of one state that another, on the other store, lacks.
-///
-/// The two stores share no short key, so both states are read whole and their
-/// entries compared by logical key and event.
-#[implement(super::Service)]
-async fn added_across(&self, from: &Route, to: &Route) -> Result<Vec<KeyedEntry>> {
-	let held: BTreeSet<_> = self.keyed_on(from).try_collect().await?;
-
-	self.keyed_on(to)
-		.ready_try_filter(|entry| !held.contains(entry))
-		.try_collect()
-		.await
+	Ok(added)
 }
 
 /// Reports whether a state holds exactly the entries of a state map.
 ///
 /// The entries are compared by their events' short IDs, which the map's events
-/// are given when they have none. A state that names one key twice is no map's
-/// equal.
+/// are given when they have none.
 ///
 /// # Errors
 ///
-/// A state that fails to load, a key of it that does not resolve, or a failed
-/// read of an event's short ID.
+/// A state that fails to load, or a failed read of an event's short ID.
 #[implement(super::Service)]
 // a whole room's comparison, kept off the debug-build worker stack of the receive path
 #[boxed(debug)]

@@ -1,9 +1,9 @@
 use futures::TryStreamExt;
-use ruma::{OwnedEventId, event_id, events::StateEventType};
+use ruma::{OwnedEventId, event_id};
 use tuwunel_core::{Result, at, itertools::Itertools};
 use tuwunel_matrix::TypeStateKey;
 
-use crate::test_utils::{mixed_fixture, mixed_state, unmap_event, unmap_key};
+use crate::test_utils::{mixed_fixture, mixed_state, unmap_event};
 
 type KeyedIds = Vec<(TypeStateKey, OwnedEventId)>;
 
@@ -61,43 +61,6 @@ async fn refuses_an_event_that_does_not_resolve() -> Result {
 		.await;
 
 	assert!(read.is_err(), "the first state answered without its topic: {read:?}");
-
-	Ok(())
-}
-
-/// A legacy key that does not resolve fails the complete read, naming its event.
-///
-/// The manifold stores its keys as text, so the same state there reads whole.
-#[tokio::test]
-async fn refuses_a_key_that_does_not_resolve() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let accessor = &services.state_accessor;
-	let shorteventid = services
-		.short
-		.get_shorteventid(event_id!("$short"))
-		.await?;
-
-	unmap_key(services, &StateEventType::from("org.example.cell"), "a").await?;
-
-	let refused = accessor
-		.state_full_keyed_complete(mixed.legacy[0])
-		.await
-		.expect_err("a state with an unresolved key is not complete");
-
-	let manifold = accessor
-		.state_full_keyed_complete(mixed.manifold[0])
-		.await?;
-
-	let named = refused
-		.to_string()
-		.contains(&format!("short event {shorteventid} "));
-
-	assert!(named, "the error does not name the key's event: {refused}");
-	assert_eq!(manifold.len(), 7, "the manifold's state needs no key mapping: {manifold:?}");
 
 	Ok(())
 }

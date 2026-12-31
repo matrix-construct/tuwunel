@@ -1,36 +1,21 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
-//! A read takes a state handle, or the route a request already resolved for it.
-//! To the reads of one cell or one type, a handle without a version is an error;
-//! the reads of a whole state take such a handle's state from the legacy store.
-//! The reads that answer in short state keys serve them there, the only store
-//! that holds such keys.
+//! A read takes a state handle, or the route a request already resolved for it,
+//! and a handle without a version is an error to a strict read. The one that
+//! answers in short state keys serves a view's base in the legacy store, the only
+//! one that holds such keys.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
 //! of one type's state keys with their IDs yield each failure beside the entries
-//! that resolved. The keyed streams keep an entry whose state key does not
-//! resolve, beside no key, and the complete keyed read refuses one. The remaining
-//! collection streams are intentionally best effort and omit unresolved entries.
+//! that resolved. The remaining collection streams are intentionally best effort
+//! and omit unresolved entries.
 
 #[cfg(test)]
 mod tests;
 
-use std::{
-	collections::HashMap,
-	convert::identity,
-	ops::{
-		Bound::{self, Excluded, Unbounded},
-		Deref,
-	},
-	sync::Arc,
-	vec::IntoIter,
-};
+use std::{collections::HashMap, convert::identity, ops::Deref, sync::Arc, vec::IntoIter};
 
-use futures::{
-	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt,
-	future::{ready, try_join},
-	stream::{empty, unfold},
-};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, stream::empty};
 use ruma::{
 	OwnedEventId, UserId,
 	events::{
@@ -43,13 +28,10 @@ use ruma::{
 };
 use serde::Deserialize;
 use tuwunel_core::{
-	Err, Error, Result, at, err, implement, pair_of,
+	Err, Error, Result, at, err, implement,
 	utils::{
 		result::FlatOk,
-		stream::{
-			BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools,
-			automatic_amplification,
-		},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
@@ -60,9 +42,7 @@ use super::{
 };
 use crate::rooms::{
 	short::{ShortEventId, ShortStateHash, ShortStateKey},
-	state_compressor::{
-		CompressedState, CompressedStateEvent, compress_state_event, parse_compressed_state_event,
-	},
+	state_compressor::{CompressedState, parse_compressed_state_event},
 	timeline::Mapped,
 };
 
@@ -73,7 +53,9 @@ type EventIds = IntoIter<OwnedEventId>;
 /// How many of each event's occurrences a read leaves out.
 type Omitted = HashMap<ShortEventId, usize>;
 
-/// A snapshot entry beside its key, `None` where the key does not resolve.
+/// A state's entry beside its key.
+///
+/// The key is `None` where a view's legacy base cannot resolve it.
 pub(super) type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
 
 /// Snapshot entries whose state keys one read resolves.
@@ -168,8 +150,8 @@ pub async fn user_membership_at_pdu(&self, user_id: &UserId, pdu: &Pdu) -> Membe
 
 /// Returns the room's history visibility in a selected state snapshot.
 ///
-/// Missing, unreadable, or invalid history-visibility state falls back to
-/// [`HistoryVisibility::Shared`], as the spec directs.
+/// Missing or invalid history-visibility state is [`HistoryVisibility::Shared`],
+/// as the spec directs, and so is one that cannot be read.
 #[implement(super::Service)]
 pub async fn history_visibility<'a, Handle>(&self, base: Handle) -> HistoryVisibility
 where
@@ -495,30 +477,6 @@ fn keys_on<'a>(
 	}
 }
 
-/// Streams state entries added between two snapshots.
-///
-/// Entries absent from the first hash and present in the second are returned.
-/// Failure to load either snapshot produces an empty stream.
-#[implement(super::Service)]
-pub(super) fn state_added(
-	&self,
-	shortstatehash: pair_of!(ShortStateHash),
-) -> impl Stream<Item = (ShortStateKey, ShortEventId)> + Send + '_ {
-	if shortstatehash.0 == shortstatehash.1 {
-		return empty().left_stream();
-	}
-
-	let a = self.load_full_state(shortstatehash.0);
-	let b = self.load_full_state(shortstatehash.1);
-	try_join(a, b)
-		.map_ok(|(a, b)| b.difference(&a).copied().collect::<Vec<_>>())
-		.map_ok(IterStream::try_stream)
-		.try_flatten_stream()
-		.ignore_err()
-		.map(parse_compressed_state_event)
-		.right_stream()
-}
-
 /// Streams resolvable keyed events from a state snapshot.
 ///
 /// Events without a state key and entries with failed short-ID or timeline
@@ -630,8 +588,8 @@ where
 ///
 /// Best effort, as [`Self::state_full_event_ids`] is. Each member cell whose
 /// state key is a user ID `omit` selects removes one occurrence of its event, so
-/// an entry whose key does not resolve stays even when an omitted cell names the
-/// same event. The base's route is resolved once for both of its reads.
+/// an entry of another cell stays even when an omitted one names the same event.
+/// The base's route is resolved once for both of its reads.
 #[implement(super::Service)]
 pub fn state_full_event_ids_omitting_members<'a, Handle, Omit>(
 	&'a self,
@@ -703,9 +661,8 @@ fn count_omitted(mut omitted: Omitted, shorteventid: ShortEventId) -> Omitted {
 
 /// Streams every entry's short event ID in a snapshot, in its order.
 ///
-/// A route that does not resolve, or a snapshot that fails to load, is one error
-/// item, and a manifold row that does not decode is an error item of its own. No
-/// legacy entry's state key is resolved.
+/// A route that does not resolve, or a handle without a version, is one error
+/// item, and a row that does not decode is an error item of its own.
 #[implement(super::Service)]
 pub fn state_full_shorteventids<'a, Handle>(
 	&'a self,
@@ -730,10 +687,7 @@ fn shorteventids_on<'a>(
 			.map_ok(at!(1))
 			.left_stream(),
 
-		| Route::Legacy(shortstatehash) => self
-			.state_full_shortids(*shortstatehash)
-			.map_ok(at!(1))
-			.right_stream(),
+		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
 	}
 }
 
@@ -767,8 +721,8 @@ pub(super) fn state_full_shortids(
 ///
 /// # Errors
 ///
-/// A state that fails to load, a key that does not resolve, and an event ID that
-/// does not resolve each fail the read, with no partial list.
+/// A state that fails to load and an event ID that does not resolve each fail the
+/// read, with no partial list.
 #[implement(super::Service)]
 pub async fn state_full_keyed_complete<'a, Handle>(
 	&'a self,
@@ -801,10 +755,9 @@ pub(super) fn require_key(
 
 /// Streams every entry of a snapshot beside its key, in the snapshot's order.
 ///
-/// A route that does not resolve, or a snapshot that fails to load, is one
-/// error, and a manifold row that does not decode is an error in its cell's
-/// place. A legacy key whose reverse mapping fails is `None` beside its event,
-/// never dropped, so the caller chooses its disposition.
+/// A route that does not resolve, or a handle without a version, is one error,
+/// and a row that does not decode is an error in its cell's place. Every other
+/// entry has its key.
 #[implement(super::Service)]
 pub fn state_full_keyed<'a, Handle>(
 	&'a self,
@@ -829,14 +782,7 @@ pub(super) fn keyed_on<'a>(
 			.map_ok(|(key, shorteventid)| (Some(key), shorteventid))
 			.left_stream(),
 
-		| Route::Legacy(shortstatehash) => self
-			.load_full_state(*shortstatehash)
-			.map_ok(|full_state| {
-				self.keyed_batches(batches(full_state, automatic_amplification()))
-					.map(Ok)
-			})
-			.try_flatten_stream()
-			.right_stream(),
+		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
 	}
 }
 
@@ -861,32 +807,6 @@ where
 	};
 
 	batches.flat_map(resolve)
-}
-
-/// Copies a snapshot's entries out `len` at a time, one batch per pull, so a
-/// reader never holds a copy of the whole snapshot.
-///
-/// Each batch resumes the set's ordered range after the last entry of the one
-/// before.
-fn batches(full_state: Arc<CompressedState>, len: usize) -> impl Stream<Item = Batch> + Send {
-	unfold(Unbounded, move |from: Bound<CompressedStateEvent>| {
-		let batch: Batch = full_state
-			.range((from, Unbounded))
-			.take(len)
-			.copied()
-			.map(parse_compressed_state_event)
-			.collect();
-
-		let next = batch.last().map(resume_after);
-
-		ready(next.map(|next| (batch, next)))
-	})
-}
-
-fn resume_after(
-	&(shortstatekey, shorteventid): &(ShortStateKey, ShortEventId),
-) -> Bound<CompressedStateEvent> {
-	Excluded(compress_state_event(shortstatekey, shorteventid))
 }
 
 #[implement(super::Service)]

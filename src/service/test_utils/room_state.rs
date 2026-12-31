@@ -137,9 +137,10 @@ pub(crate) fn missed<T>(read: &Result<T>) -> bool {
 	matches!(read, Err(Error::Database(message)) if message.contains("Missing state IDs"))
 }
 
-/// Reads a whole state, from the store that holds it.
+/// Reads a whole state.
 ///
-/// An entry that cannot be read fails the read rather than being left out.
+/// A handle without a version fails the read, as does an entry that cannot be
+/// read, which is never left out.
 pub(crate) async fn full_state(
 	services: &Services,
 	shortstatehash: ShortStateHash,

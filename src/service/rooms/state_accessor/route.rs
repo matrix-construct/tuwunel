@@ -1,8 +1,10 @@
 //! Routing of a state read to the store that holds its handle's state.
 //!
-//! A handle with a meta row names a version in the manifold's maps, and any
-//! other handle a snapshot in the legacy store. A read resolves its handle's
-//! route once, and passes the route on to every read it makes of that handle.
+//! A handle with a meta row names a version in the manifold's maps. Any other
+//! handle is an error to a strict read, though a view's full reads and the
+//! checked reads still look for its snapshot in the legacy store. A read resolves
+//! its handle's route once, and passes the route on to every read it makes of
+//! that handle.
 
 use std::borrow::Cow;
 #[cfg(test)]
@@ -23,7 +25,7 @@ use crate::rooms::{manifold::Version, short::ShortStateHash};
 /// it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Route {
-	/// No meta row names the handle; its snapshot is in the legacy store.
+	/// No meta row names the handle; any snapshot of it is in the legacy store.
 	Legacy(ShortStateHash),
 
 	/// The handle's meta row resolved it to a manifold version.

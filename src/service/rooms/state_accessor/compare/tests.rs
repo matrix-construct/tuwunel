@@ -3,14 +3,14 @@
 //! The expected answers come from the cells the room's states hold, written out
 //! beside the fixture.
 
-use futures::{StreamExt, TryFutureExt};
+use futures::StreamExt;
 use ruma::{EventId, OwnedEventId, event_id, events::StateEventType};
 use tuwunel_core::{Result, utils::stream::Tools};
 use tuwunel_matrix::{EventTypeExt, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
 	rooms::state_accessor::Base,
-	test_utils::{mixed_fixture, mixed_state, unmap_key},
+	test_utils::{missed, mixed_fixture, mixed_state},
 };
 
 type State = StateMap<OwnedEventId>;
@@ -23,7 +23,7 @@ async fn deltas_route_by_meta_row() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let manifold = mixed.manifold;
+	let (legacy, manifold) = (mixed.legacy, mixed.manifold);
 	let routes = [
 		accessor.route(manifold[0]).await?,
 		accessor.route(manifold[1]).await?,
@@ -66,6 +66,16 @@ async fn deltas_route_by_meta_row() -> Result {
 		assert_eq!(added, expected, "state {to} beside state {from}");
 	}
 
+	// Asked directly, as a debug build panics on an error the best-effort read drops.
+	for (from, to) in [(legacy[0], manifold[1]), (manifold[0], legacy[1])] {
+		let added = accessor
+			.added_between(from.into(), to.into())
+			.await
+			.map(drop);
+
+		assert!(missed(&added), "{to} beside {from}, one of which has no version: {added:?}");
+	}
+
 	let itself = accessor
 		.state_added_keyed((manifold[1], manifold[1]))
 		.count();
@@ -87,16 +97,15 @@ async fn deltas_route_by_meta_row() -> Result {
 ///
 /// The maps that differ from the second state change one entry, add one or lack
 /// one. Without the last entry, or with one after it, a map agrees with the state
-/// as far as the shorter goes, and only their lengths differ. A key of a
-/// legacy snapshot that does not resolve is an error.
+/// as far as the shorter goes, and only their lengths differ. A handle without a
+/// version is an error, even beside the map its snapshot holds.
 #[tokio::test]
 async fn state_equals_routes_by_meta_row() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
 		return Ok(());
 	};
 
-	let services = &fixture.services;
-	let accessor = &services.state_accessor;
+	let accessor = &fixture.services.state_accessor;
 
 	for of in 0..mixed.manifold.len() {
 		let state = mixed_state(of).collect();
@@ -130,54 +139,11 @@ async fn state_equals_routes_by_meta_row() -> Result {
 		assert!(!equal, "{difference} is no difference");
 	}
 
-	unmap_key(services, member, "@alice:localhost").await?;
-
 	let by_snapshot = accessor
 		.state_equals(mixed.legacy[1], &second)
 		.await;
 
-	assert!(by_snapshot.is_err(), "a snapshot's key that does not resolve is no answer");
-
-	Ok(())
-}
-
-/// A snapshot that names one key twice equals no map, not even the one its
-/// entries make.
-///
-/// Bob's short key is made to read back as Alice's key, so the map keeps one of
-/// the two entries.
-#[tokio::test]
-async fn a_state_naming_a_key_twice_equals_no_map() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let short_of = async |user_id| {
-		services
-			.short
-			.get_shortstatekey(&StateEventType::RoomMember, user_id)
-			.map_ok(u64::to_be_bytes)
-			.await
-	};
-
-	let (alice, bob) = (short_of("@alice:localhost").await?, short_of("@bob:localhost").await?);
-	let names = &services.db["shortstatekey_statekey"];
-	let name = names.get_blocking(&alice)?;
-
-	names.insert(&bob, &name);
-
-	let snapshot = mixed.legacy[1];
-	let accessor = &services.state_accessor;
-	let entries = accessor
-		.state_full_keyed_complete(snapshot)
-		.await?;
-
-	let state: State = entries.iter().cloned().collect();
-	let equal = accessor.state_equals(snapshot, &state).await?;
-
-	assert_eq!(entries.len(), state.len().saturating_add(1), "no key is named twice");
-	assert!(!equal, "the two entries of one key compare as one");
+	assert!(missed(&by_snapshot), "a handle without a version is compared: {by_snapshot:?}");
 
 	Ok(())
 }
