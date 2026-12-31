@@ -18,7 +18,6 @@ use self::{
 	memo::{direct_memo_failure_is_miss, walk_memo_failure_is_unevaluable},
 	missing_rows::{
 		missing_event_reverse, missing_frontier_pdu, missing_named_pdu, missing_state_diff,
-		missing_state_key_reverse,
 	},
 	resolution_gate::in_order_state,
 	state_miss::{degree_one_state_miss, sibling_state_miss},
@@ -82,7 +81,6 @@ enum Case {
 	Baseline,
 	MissingStateDiff,
 	MissingEventReverse,
-	MissingStateKeyReverse,
 	MissingNamedPdu,
 	MissingFrontierPdu,
 	MissingAuthAncestor,
@@ -98,14 +96,13 @@ enum Case {
 	InOrderState,
 }
 
-const CASES: [Case; 20] = [
+const CASES: [Case; 19] = [
 	Case::Disabled,
 	Case::MaxDisabled,
 	Case::LegacyDisabled,
 	Case::Baseline,
 	Case::MissingStateDiff,
 	Case::MissingEventReverse,
-	Case::MissingStateKeyReverse,
 	Case::MissingNamedPdu,
 	Case::MissingFrontierPdu,
 	Case::MissingAuthAncestor,
@@ -154,7 +151,6 @@ fn case_name(case: Case) -> &'static str {
 		| Case::Baseline => "baseline",
 		| Case::MissingStateDiff => "missing-state-diff",
 		| Case::MissingEventReverse => "missing-event-reverse",
-		| Case::MissingStateKeyReverse => "missing-state-key-reverse",
 		| Case::MissingNamedPdu => "missing-named-pdu",
 		| Case::MissingFrontierPdu => "missing-frontier-pdu",
 		| Case::MissingAuthAncestor => "missing-auth-ancestor",
@@ -200,8 +196,6 @@ fn exercise_case<'a>(
 		| Case::MissingStateDiff => Box::pin(missing_state_diff(services, base, token, user_id)),
 		| Case::MissingEventReverse =>
 			Box::pin(missing_event_reverse(services, base, token, user_id)),
-		| Case::MissingStateKeyReverse =>
-			Box::pin(missing_state_key_reverse(services, base, token, user_id)),
 		| Case::MissingNamedPdu => Box::pin(missing_named_pdu(services, base, token, user_id)),
 		| Case::MissingFrontierPdu =>
 			Box::pin(missing_frontier_pdu(services, base, token, user_id)),

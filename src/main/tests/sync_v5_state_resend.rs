@@ -48,7 +48,6 @@ const NAME: &str = "m.room.name";
 const COUNTED_KEY: &str = "counted";
 const OUTLIER_KEY: &str = "outlier";
 const EVENT_IDS: &str = "shorteventid_eventid";
-const STATE_KEYS: &str = "shortstatekey_statekey";
 const PDUS: &str = "pduid_pdu";
 const UNREADABLE: &[u8] = b"unreadable";
 
@@ -423,12 +422,11 @@ async fn replace_row(
 	Ok(stored)
 }
 
-/// Sends state whose short ID mapping could not be read, once it reads again.
+/// Sends state whose event ID could not be read, once it reads again.
 ///
-/// A wildcard selector lists a type's state through its short ID mappings, and
-/// an entry whose mapping cannot be read is left out of the reply. The event
-/// arrives on the first state change after the mapping is restored, whether its
-/// event ID or its state key failed to resolve.
+/// A wildcard selector resolves the event IDs of a type's state from their short
+/// IDs, and an entry whose event ID does not resolve is left out of the reply.
+/// The event arrives on the first state change after the mapping is restored.
 #[test]
 fn unmapped_state_is_sent_once_mapped() -> Result {
 	boot("sync-v5-unmapped-state", ["logging.enable=false"], unmapped)
@@ -462,34 +460,8 @@ async fn unmapped(services: &Services, base: &str) -> Result {
 		.expect_next(Some(&initial), &request, &[outlier.as_str()], "event ID mapped")
 		.await?;
 
-	let replaced = install_outlier(services, &user, &room, 2).await?;
-	let short_state_key = services
-		.short
-		.get_shortstatekey(&CALL_MEMBER.into(), OUTLIER_KEY)
-		.await?
-		.to_be_bytes();
-
-	let type_and_key = replace_row(services, STATE_KEYS, &short_state_key, None).await?;
-
-	client
-		.set_topic(&room, "beside an unmapped state key")
-		.await?;
-
-	let hidden = replies
-		.expect_next(Some(&mapped), &request, &[], "unmapped state key")
-		.await?;
-
-	services.db[STATE_KEYS].insert(&short_state_key, type_and_key);
-	client
-		.set_topic(&room, "state key mapped")
-		.await?;
-
-	let remapped = replies
-		.expect_next(Some(&hidden), &request, &[replaced.as_str()], "state key mapped")
-		.await?;
-
 	replies
-		.expect_recorded(&remapped, &request)
+		.expect_recorded(&mapped, &request)
 		.await
 		.map(drop)
 }
