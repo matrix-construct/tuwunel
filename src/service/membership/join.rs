@@ -487,6 +487,9 @@ async fn join_remote(
 		.ingest_send_join_events(room_id, &room_version_id, &room_version_rules, events)
 		.await?;
 
+	// Every event as JSON, several times the state kept through the append.
+	drop(response);
+
 	debug!("Running send_join auth check...");
 	state_res::auth_check(
 		&room_version_rules,
