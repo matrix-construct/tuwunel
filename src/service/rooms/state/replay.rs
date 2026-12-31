@@ -41,7 +41,6 @@ use crate::{
 		manifold::Change,
 		short::ShortEventId,
 		state_cache::{MembershipUpdate, Prepared, Staged, StrippedRoomState},
-		state_compressor::CompressedState,
 	},
 };
 
@@ -102,26 +101,6 @@ pub(crate) struct Joins<'a>(Changes<'a>);
 
 /// A replay usually changes joined membership for at most one user.
 type Changes<'a> = SmallVec<[(&'a UserId, bool); 1]>;
-
-/// Reads the member events among a compressed delta's added cells.
-///
-/// The cells replay as changes by their keys, so each key must resolve.
-///
-/// # Errors
-///
-/// A cell whose state key does not resolve, or as [`Service::replay_events`].
-#[implement(Service)]
-pub(crate) fn replay_added<'a>(
-	&'a self,
-	added: &'a CompressedState,
-) -> impl Future<Output = Result<Events>> + Send + 'a {
-	let changes = self
-		.services
-		.state_compressor
-		.added_changes(added);
-
-	self.replay_events(changes)
-}
 
 /// Reads the member events among the cells a state change adds.
 ///

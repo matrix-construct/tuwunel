@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{iter::once, sync::Arc};
 #[cfg(test)]
 use std::{num::NonZeroU64, sync::atomic::Ordering::Relaxed};
 
@@ -21,7 +21,7 @@ use tuwunel_core::{
 use tuwunel_database::{Interfix, Map, Txn, deserialize_key};
 
 use super::{
-	chain::{Chained, Parent},
+	chain::{Chained, Parent, Prepared},
 	rows::version_rows,
 };
 use crate::{
@@ -69,6 +69,40 @@ struct Cleared {
 /// A scanned row's version, and its group when it is a side row.
 type Place = (u64, Option<u64>);
 
+/// Stages a prepared state into the caller's write: its version with the room's
+/// pointer, or nothing when the room keeps its state.
+///
+/// Returns the handle of the room's state once the write commits, and a new
+/// version's count, which the caller holds until then.
+///
+/// # Errors
+///
+/// As [`Self::stage_chain`], for a new version.
+///
+/// # Panics
+///
+/// The prepared state has neither a version nor a tail.
+#[implement(Service)]
+pub async fn stage_prepared(
+	&self,
+	txn: Txn,
+	room_id: &RoomId,
+	Prepared { tail, version }: Prepared,
+	state_lock: &RoomMutexGuard,
+) -> Result<(Txn, ShortStateHash, Option<Permit>)> {
+	let Some(version) = version else {
+		let tail = tail.expect("a state with no version is the room's own");
+
+		return Ok((txn, tail, None));
+	};
+
+	let (txn, staged) = self
+		.stage_chain(txn, room_id, once(version), state_lock)
+		.await?;
+
+	Ok((txn, staged.newest(), Some(staged.count)))
+}
+
 /// Stages chain versions and the room's pointer into the caller's write.
 ///
 /// The caller holds the state lock of `room_id` and supplies versions prepared
@@ -114,13 +148,30 @@ where
 	let (txn, position, count) = self.stage_version(txn, room_id, &first, pointer)?;
 	let (txn, handles) = self.stage_rest(room_id, (txn, smallvec![position]), rest)?;
 
-	let tail = handles.last().copied().unwrap_or(position);
+	let staged = Staged { handles, count };
 	let txn = self
 		.services
 		.state
-		.stage_room_state(txn, room_id, tail, state_lock);
+		.stage_room_state(txn, room_id, staged.newest(), state_lock);
 
-	Ok((txn, Staged { handles, count }))
+	Ok((txn, staged))
+}
+
+impl Staged {
+	/// Returns the newest version's handle.
+	///
+	/// It names the room's state once the write commits.
+	///
+	/// # Panics
+	///
+	/// No version is staged, which [`Service::stage_chain`] never answers.
+	#[must_use]
+	pub fn newest(&self) -> ShortStateHash {
+		self.handles
+			.last()
+			.copied()
+			.expect("a stage holds at least one version")
+	}
 }
 
 #[implement(Service)]

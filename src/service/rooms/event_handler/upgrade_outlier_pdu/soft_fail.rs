@@ -1,7 +1,7 @@
 //! A soft-failed event's verdict, committed in one write.
 //!
 //! A soft-failed event never enters the timeline, but its association with the
-//! state before it, the references to its prev events, the room's remaining
+//! state before it, that state when new, the references to its prev events, the room's remaining
 //! forward extremities, its soft-fail marker, a withheld sticky event's
 //! candidate and a waiting redaction's pending row commit together, so a crash
 //! leaves all of them or none.
@@ -20,7 +20,7 @@ pub(super) struct Verdict<'a> {
 	/// The event, which stays an outlier.
 	pub(super) pdu: &'a PduEvent,
 
-	/// Its short ID and the snapshot before it, both stored ahead.
+	/// Its short ID, stored ahead, and the state before it, stored here when new.
 	pub(super) before: EventStateBefore,
 
 	/// The room's remaining forward extremities; an empty slice keeps the
@@ -53,7 +53,7 @@ pub(super) async fn record_soft_failed(
 	&self,
 	Verdict {
 		pdu,
-		before: (shorteventid, shortstatehash),
+		before: (shorteventid, before),
 		leafs,
 		withhold,
 		awaits,
@@ -85,7 +85,12 @@ pub(super) async fn record_soft_failed(
 		.await
 		.flatten();
 
-	let txn = state.stage_event_state(txn, shorteventid, shortstatehash, None);
+	let (txn, before, count) = self
+		.services
+		.manifold
+		.stage_before_state(txn, before);
+
+	let txn = state.stage_event_state(txn, shorteventid, before, None);
 	let txn = metadata.stage_referenced(txn, room_id, pdu.prev_events());
 	let txn = metadata.stage_soft_failed(txn, event_id);
 
@@ -99,6 +104,8 @@ pub(super) async fn record_soft_failed(
 		.into_iter()
 		.fold(txn, |txn, target| timeline.stage_pending(txn, room_id, target, event_id))
 		.execute();
+
+	drop(count);
 
 	Ok(())
 }

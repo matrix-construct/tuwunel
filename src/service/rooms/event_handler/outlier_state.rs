@@ -1,21 +1,19 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use futures::TryFutureExt;
 use ruma::{EventId, OwnedEventId, RoomId, events::StateEventType};
 use tuwunel_core::{Result, debug_warn, implement, result::NotFound, warn};
 use tuwunel_database::{Deserialized, Txn};
 use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
-use crate::rooms::{short::ShortStateHash, state_compressor::CompressedState};
+use crate::rooms::short::ShortStateHash;
 
 type StateIds = StateMap<OwnedEventId>;
 
 /// Loads state resolved for an event outside the timeline by event id.
 ///
-/// The value is a non-authoritative compressor pointer that avoids a repeat
+/// The value is a non-authoritative state handle that avoids a repeat
 /// `/state_ids` fetch. A successful positional check can later promote the
 /// materialized state into the event's authoritative state row.
 ///
@@ -66,7 +64,10 @@ pub(super) async fn cached_resolved_state(
 /// Memoizes the state a local walk resolved for an event, without the room's
 /// state lock.
 ///
-/// Best effort: a failure is logged and leaves the next walk to resolve again.
+/// The state is stored as a version beside the room's current one, in one write
+/// with the memo naming it; a state equal to the room's is the room's own
+/// version. Best effort: a failure is logged and leaves the next walk to resolve
+/// again.
 #[implement(super::Service)]
 pub(super) async fn memoize_resolved_state(
 	&self,
@@ -74,51 +75,42 @@ pub(super) async fn memoize_resolved_state(
 	event_id: &EventId,
 	state: &StateIds,
 ) {
-	let compressed = self
+	let manifold = &self.services.manifold;
+	let Ok(tail) = self
 		.services
-		.state_compressor
-		.compress_state_map(state)
-		.await;
-
-	match compressed {
-		| Ok(compressed) =>
-			self.cache_resolved_state(room_id, event_id, compressed)
-				.await,
-		| Err(error) => warn!(%error, "Resolved fork state not memoized."),
-	}
-}
-
-/// Persist the state resolved for `event_id` over federation so a later walk of
-/// the same event resolves without another fetch. Best effort: a failed
-/// compressor write leaves the next walk to refetch.
-#[implement(super::Service)]
-pub(super) async fn cache_resolved_state(
-	&self,
-	room_id: &RoomId,
-	event_id: &EventId,
-	state: Arc<CompressedState>,
-) {
-	const BUFSIZE: usize = size_of::<ShortStateHash>();
-
-	let Ok(saved) = self
-		.services
-		.state_compressor
-		.save_state(room_id, state)
+		.state
+		.get_room_shortstatehash(room_id)
+		.inspect_err(|error| debug_warn!(%event_id, %error, "No room state to memoize over."))
 		.await
-		.inspect_err(|e| debug_warn!(?event_id, "Failed to cache resolved state: {e}"))
 	else {
 		return;
 	};
 
-	self.db
-		.eventid_resolvedstate
-		.raw_aput::<BUFSIZE, _, _>(event_id, saved.shortstatehash);
+	let Ok(cells) = self
+		.services
+		.short
+		.get_or_create_short_state(state)
+		.inspect_err(|error| warn!(%event_id, %error, "Resolved fork state not memoized."))
+		.await
+	else {
+		return;
+	};
+
+	let Ok(grouped) = manifold
+		.prepare_group(room_id, tail, cells)
+		.inspect_err(|error| debug_warn!(%event_id, %error, "Failed to cache resolved state."))
+		.await
+	else {
+		return;
+	};
+
+	let _handle = manifold.write_memo(grouped, tail, event_id);
 }
 
 /// Stages the memo of the state resolved for an event outside the timeline.
 ///
-/// The memo names the state's handle in the bytes `cache_resolved_state`
-/// writes, so the caller commits it together with the state it names.
+/// The memo names the state's handle, so the caller commits it together with the
+/// state it names.
 #[implement(super::Service)]
 pub(crate) fn stage_resolved_state(
 	&self,

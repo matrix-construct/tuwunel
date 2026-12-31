@@ -17,13 +17,14 @@ use tuwunel_core::{
 	utils::{result::NotFound, time::now_millis},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{Event, PduEvent};
 
 use super::{
 	super::soft_fail::Verdict, RemoteRoom, SignedEvent, bob, candidate_key, remote, remote_room,
 };
 use crate::{
 	Services,
+	rooms::manifold::Before,
 	test_utils::{
 		failed_read, fixture, leaves, one_write, pdu_json, readable, receive, remote_signed,
 		with_field,
@@ -124,24 +125,7 @@ async fn citing_every_leaf_keeps_the_frontier() -> Result {
 	let event_id = event_id!("$cites:remote.example");
 	let event = pdu_json(event_id, room, bob(), "m.room.message", &json!({ "body": "cites" }));
 	let pdu: PduEvent = from_value(with_field(event, "prev_events", json!([join_id])))?;
-	let shorteventid = services
-		.short
-		.get_or_create_shorteventid(event_id)
-		.await?;
-
-	let shortstatehash = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	let verdict = Verdict {
-		pdu: &pdu,
-		before: (shorteventid, shortstatehash),
-		leafs: &[],
-		withhold: false,
-		awaits: None,
-	};
-
+	let verdict = bare_verdict(services, &pdu).await?;
 	let state_lock = services.state.mutex.lock(room).await;
 
 	services
@@ -160,6 +144,29 @@ async fn citing_every_leaf_keeps_the_frontier() -> Result {
 	assert!(marked, "and the event is marked");
 
 	Ok(())
+}
+
+/// The verdict of an event soft-failed over the room's current state.
+///
+/// It leaves the stored frontier alone, withholds nothing and waits for no event.
+async fn bare_verdict<'a>(services: &Services, pdu: &'a PduEvent) -> Result<Verdict<'a>> {
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(pdu.event_id())
+		.await?;
+
+	let shortstatehash = services
+		.state
+		.get_room_shortstatehash(pdu.room_id())
+		.await?;
+
+	Ok(Verdict {
+		pdu,
+		before: (shorteventid, Before::Committed(shortstatehash)),
+		leafs: &[],
+		withhold: false,
+		awaits: None,
+	})
 }
 
 /// A soft-failed event whose room was deleted while it waited for the room's
@@ -185,24 +192,7 @@ async fn a_deleted_room_refuses_the_event() -> Result {
 	let event_id = event_id!("$orphan:remote.example");
 	let event = pdu_json(event_id, room, bob(), "m.room.message", &json!({ "body": "orphan" }));
 	let pdu: PduEvent = from_value(with_field(event, "prev_events", json!([join_id])))?;
-	let shorteventid = services
-		.short
-		.get_or_create_shorteventid(event_id)
-		.await?;
-
-	let shortstatehash = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	let verdict = Verdict {
-		pdu: &pdu,
-		before: (shorteventid, shortstatehash),
-		leafs: &[],
-		withhold: false,
-		awaits: None,
-	};
-
+	let verdict = bare_verdict(services, &pdu).await?;
 	let state_lock = services.state.mutex.lock(room).await;
 
 	services.short.delete_shortroomid(room).await?;

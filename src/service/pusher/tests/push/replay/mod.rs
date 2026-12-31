@@ -6,19 +6,22 @@
 
 use std::iter::{empty, once};
 
-use futures::future::try_join_all;
+use futures::TryStreamExt;
 use ruma::{OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
 use serde_json::{from_value, json};
-use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::{PduEvent, room::state::resolution::StateMap};
+use tuwunel_core::{
+	Result,
+	config::Figment,
+	utils::stream::{IterStream, TryWidebandExt},
+};
+use tuwunel_matrix::{PduEvent, TypeStateKey, room::state::resolution::StateMap};
 
 use super::{alice, bob, room_with};
 use crate::{
 	Services,
 	pusher::Push,
-	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		fixture, pdu_json, put_member_count_rule, put_power_rule, store_cell, store_outlier,
+		added_events, fixture, pdu_json, put_member_count_rule, put_power_rule, store_cell,
 		with_state_key,
 	},
 };
@@ -165,13 +168,17 @@ async fn evaluated(
 	room: &RoomId,
 	cells: &[(&UserId, &str)],
 ) -> Result<Push> {
-	let stored = cells
+	let added = cells
 		.iter()
-		.map(|&(user_id, membership)| stored_member(services, room, user_id, membership));
+		.try_stream()
+		.wide_and_then(|&(user_id, membership)| {
+			stored_member(services, room, user_id, membership)
+		})
+		.try_collect()
+		.await?;
 
-	let added: CompressedState = try_join_all(stored).await?.into_iter().collect();
 	let state = &services.state;
-	let events = state.replay_added(&added).await?;
+	let events = added_events(services, &added).await?;
 	let replay = state.prepare_replay(room, &events, None).await?;
 	let joins = state.replay_joins(&replay, &events, None).await;
 	let push = services
@@ -187,7 +194,7 @@ async fn stored_member(
 	room: &RoomId,
 	user_id: &UserId,
 	membership: &str,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let localpart = user_id.localpart();
 	let state_key = user_id.as_str();
 	let event_id = OwnedEventId::try_from(format!("${localpart}-{membership}:localhost"))?;
@@ -196,7 +203,7 @@ async fn stored_member(
 	let pdu = pdu_json(&event_id, room, user_id, &kind, &content);
 	let pdu = with_state_key(pdu, state_key);
 
-	store_outlier(services, &kind, state_key, &event_id, pdu).await
+	store_cell(services, kind, state_key, &event_id, pdu).await
 }
 
 fn message(room: &RoomId, sender: &UserId) -> Result<PduEvent> {

@@ -1,8 +1,9 @@
-//! Stores room state snapshots and tracks each room's forward extremities.
+//! Changes room state and tracks each room's forward extremities.
 //!
-//! The service associates events with compressed state hashes and replays
-//! derived cache effects when state is forced. State snapshots themselves are
-//! encoded and reconstructed by the state compressor service.
+//! The service associates events with the states before and after them and
+//! replays derived cache effects when state is forced. A new state is a version
+//! the manifold service prepares and stages, in the write of the event or the
+//! command that brings it.
 
 pub mod event_row;
 mod fetch_state;
@@ -78,22 +79,20 @@ use crate::{
 	globals::Permit,
 	integrity::undecodable,
 	rooms::{
+		manifold::Prepared,
 		short::{ShortEventId, ShortStateHash},
 		state_accessor::Resolved,
-		state_compressor::{
-			CompressedState, CompressedStateEvent, Delta, HashSetCompressStateEvent,
-			ShortStateInfo, StateDiff, compress_state_event, state_diff,
-		},
+		state_compressor::{CompressedState, Delta, ShortStateInfo},
 		timeline::Mapped,
 	},
 	services::OnceServices,
 };
 
-/// Manages current room state, event state snapshots, and forward extremities.
+/// Manages current room state, the states around each event, and forward
+/// extremities.
 ///
-/// State mutations are serialized per room and delegated to the compressor for
-/// persistent delta encoding. The service also coordinates cache updates that
-/// follow forced state changes.
+/// State mutations are serialized per room. The service also coordinates cache
+/// updates that follow forced state changes.
 pub struct Service {
 	/// Serializes room state as the middle per-room operation.
 	///
@@ -142,38 +141,29 @@ type AuthShortIds = ArrayVec<ShortEventId, MAX_AUTH_EVENTS>;
 
 /// A local event's state, prepared ahead of the event's write.
 ///
-/// [`Service::stage_local_state`] stages it in that write, so the event's
-/// association with the state before it, and a new snapshot's delta, commit
-/// with the event.
+/// [`Service::stage_local_state`] stages it in that write, so a new state version
+/// commits with the event, and so does the event's association with the state
+/// before it when it has one. A create event has none.
 pub struct LocalState {
 	shorteventid: ShortEventId,
-	change: Change,
-}
 
-/// What a local event does to its room's state.
-enum Change {
-	/// The event leaves the room's snapshot as it is.
-	Kept(ShortStateHash),
+	/// Whether the event is a state event, whose association, if it has one,
+	/// records the state after it too.
+	is_state: bool,
 
-	/// The event changes one entry in the room's state, giving a new snapshot.
-	New {
-		/// The snapshot before the event; none before a room's create event.
-		before: Option<ShortStateHash>,
-
-		/// The new snapshot as a delta from its parents.
-		diff: StateDiff,
-	},
+	/// The room's state with the event, against the state before it.
+	state: Prepared,
 }
 
 /// A local event's state, staged in its write.
 ///
-/// The caller keeps it until the event's write commits, so a new snapshot's
-/// count stays unretired until its delta is visible.
+/// The caller keeps it until the event's write commits, so a new version's
+/// count stays unretired until the version is visible.
 pub struct StagedState {
-	/// The snapshot the event installs as the room's current state.
+	/// The handle of the room's state once the event's write commits.
 	pub shortstatehash: ShortStateHash,
 
-	/// A new snapshot's count, which the caller holds until the write commits.
+	/// A new version's count, which the caller holds until the write commits.
 	pub count: Option<Permit>,
 }
 
@@ -216,20 +206,22 @@ impl crate::Service for Service {
 
 /// Forces a room's current state to `state`, a full state.
 ///
-/// The membership events `state` adds to the room's current state replay, and
-/// the room's rebuilt counts, its state pointer and the removal of its stored
-/// version commit with them in one write, even when no member changes. After the
-/// commit the room's cached appservice answers and space summary are dropped and
-/// withheld sticky events are queued to be weighed again. It then attempts a
-/// badge refresh for each departed local user and logs any refresh error. The
-/// caller holds the room state guard throughout.
+/// The membership events `state` adds to the room's current state replay. They
+/// commit in one write with the new state's version, the room's state pointer,
+/// its rebuilt counts and the removal of its stored version. Even when the state
+/// is the room's own, the write rebuilds the counts and removes the stored
+/// version. After the commit the room's cached
+/// appservice answers and space summary are dropped and withheld sticky events
+/// are queued to be weighed again. It then attempts a badge refresh for each
+/// departed local user and logs any refresh error. The caller holds the room
+/// state guard throughout.
 ///
 /// # Errors
 ///
-/// A failed save of `state`, a failed read of an added cell's key, of a member
-/// event among those cells or of a member's transition inputs. The membership
-/// rows, the room's counts and its state pointer are then unchanged, while the
-/// saved state and a remote member's stub created in preparing may remain.
+/// A failed read of the room's current state, of an event's short ID, of a
+/// member event among the added cells or of a member's transition inputs, or a
+/// state the room's pointer refuses. Nothing of the write is committed then,
+/// while a short ID and a remote member's stub created in preparing may remain.
 #[implement(Service)]
 // size firewall
 #[boxed(debug)]
@@ -247,34 +239,37 @@ pub async fn force_state<'a>(
 	state: &'a StateMap<OwnedEventId>,
 	state_lock: &'a RoomMutexGuard,
 ) -> Result {
-	let state_compressor = &self.services.state_compressor;
-	let compressed = state_compressor.compress_state_map(state).await?;
-	let HashSetCompressStateEvent { shortstatehash, added, .. } = state_compressor
-		.save_state(room_id, compressed)
+	let manifold = &self.services.manifold;
+	let cells = self
+		.services
+		.short
+		.get_or_create_short_state(state)
 		.await?;
 
-	let events = self.replay_added(&added).await?;
-
-	drop(added);
-
+	let state = manifold.prepare_full(room_id, cells).await?;
+	let added = state.changes().iter().try_stream();
+	let events = self.replay_events(added).await?;
 	let replay = self
 		.prepare_replay(room_id, &events, None)
 		.await?;
 
 	let replay = self.read_replay_copies(replay, None).await;
 
+	let txn = self.services.db.indexed_txn();
+	let (txn, _, version_count) = manifold
+		.stage_prepared(txn, room_id, state, state_lock)
+		.await?;
+
 	// The counts are staged below even when no member is replayed.
 	let recount = false;
-	let (txn, staged, count) = self
-		.stage_replay(self.services.db.indexed_txn(), replay, recount)
-		.await;
+	let (txn, staged, replay_count) = self.stage_replay(txn, replay, recount).await;
 
+	// The version's count is the older, and holds the other's rows back too.
+	let count = version_count.or(replay_count);
 	let state_cache = &self.services.state_cache;
 	let txn = state_cache.stage_joined_count(txn, room_id).await;
-	let txn = self.stage_version_removal(txn, room_id);
 
-	self.stage_room_state(txn, room_id, shortstatehash, state_lock)
-		.execute();
+	self.stage_version_removal(txn, room_id).execute();
 
 	// Before any await, so a cancelled caller still drops the caches and signals.
 	state_cache.forget_appservice_answers(room_id);
@@ -473,35 +468,6 @@ pub(crate) fn stage_event_state(
 	txn
 }
 
-/// Compresses a state event and finds the entry under its key in a snapshot.
-///
-/// The event's short IDs are allocated when absent, so the compressed entry is
-/// ready to store; a snapshot holds at most one entry under a key.
-#[implement(Service)]
-async fn state_entry_change<Pdu: Event>(
-	&self,
-	pdu: &Pdu,
-	shorteventid: ShortEventId,
-	state_key: &str,
-	full_state: Option<&CompressedState>,
-) -> Result<(CompressedStateEvent, Option<CompressedStateEvent>)> {
-	let event_type: StateEventType = pdu.event_type().to_cow_str().into();
-	let shortstatekey = self
-		.services
-		.short
-		.get_or_create_shortstatekey(&event_type, state_key)
-		.await?;
-
-	let applied = compress_state_event(shortstatekey, shorteventid);
-
-	let start = compress_state_event(shortstatekey, 0);
-	let end = compress_state_event(shortstatekey, u64::MAX);
-	let replaced =
-		full_state.and_then(|full_state| full_state.range(start..=end).next().copied());
-
-	Ok((applied, replaced))
-}
-
 /// Stores a snapshot under its hash as a delta from its parents, unless known.
 ///
 /// The delta is built only when the snapshot is new, and laid out as one no other
@@ -536,208 +502,109 @@ async fn store_snapshot(
 
 /// Prepares a local event's state ahead of the event's write.
 ///
-/// Only short IDs are written here, the event's and its state key's, each
-/// committing alone. A state event that changes the room's state gets a new
-/// snapshot's delta, laid out on the room's snapshot; any other event keeps
-/// the room's snapshot. A room may be without state only for its create event.
+/// Only the event's short ID is written here. A state event that changes the
+/// room's state gets a new version of it; any other event keeps the room's
+/// state. A room may be without state only for its create event. The caller holds
+/// the room's state lock until the event's write commits.
 ///
 /// # Errors
 ///
-/// A failed read of the room's state or its snapshot's chain, a room without
-/// state for an event other than its create event, or a delta that cannot be
-/// laid out. Nothing of the event's state is written then.
+/// A failed read or creation of the event's short ID, a failed read of the room's
+/// state pointer or of the cell the event sets, or a room without state for an
+/// event other than its create event. Nothing of the event's state is written
+/// then.
 #[implement(Service)]
 #[tracing::instrument(name = "prepare", level = "debug", skip_all)]
 pub async fn prepare_local_state(&self, pdu: &PduEvent) -> Result<LocalState> {
-	let before = self
-		.get_room_shortstatehash(&pdu.room_id)
-		.map(NotFound::optional)
-		.await?;
-
-	self.prepare_state_on(pdu, before).await
-}
-
-/// Prepares a local event's state on a given snapshot.
-///
-/// As [`Service::prepare_local_state`], laid out on `before`, which need not be
-/// the room's current snapshot (a remote join's pre-join snapshot). The caller
-/// holds the room's state lock.
-///
-/// # Errors
-///
-/// A failed read of the snapshot's chain, or a delta that cannot be laid out.
-#[implement(Service)]
-pub async fn prepare_local_state_on(
-	&self,
-	pdu: &PduEvent,
-	before: ShortStateHash,
-) -> Result<LocalState> {
-	self.prepare_state_on(pdu, Some(before)).await
-}
-
-/// `None` is a room without state, which only its create event may start.
-#[implement(Service)]
-async fn prepare_state_on(
-	&self,
-	pdu: &PduEvent,
-	before: Option<ShortStateHash>,
-) -> Result<LocalState> {
+	let room_id = pdu.room_id();
 	let shorteventid = self
 		.services
 		.short
-		.get_or_create_shorteventid(&pdu.event_id)
+		.get_or_create_shorteventid(pdu.event_id())
 		.await?;
 
-	let change = match (before, pdu.state_key()) {
-		| (Some(before), None) => Change::Kept(before),
-		| (Some(_), Some(state_key)) =>
-			self.state_change(pdu, shorteventid, state_key, before)
-				.await?,
-		| (None, Some(state_key)) if *pdu.kind() == TimelineEventType::RoomCreate =>
-			self.state_change(pdu, shorteventid, state_key, None)
-				.await?,
-		| (None, _) => {
-			let room_id = pdu.room_id();
+	let (kind, state_key) = (pdu.kind(), pdu.state_key());
+	let state = match state_key {
+		| Some(state_key) => {
+			let kind: StateEventType = kind.to_cow_str().into();
 
-			return Err!(Database(error!(%room_id, "No room state to append a local event to.")));
+			self.services
+				.manifold
+				.prepare_cell(room_id, &kind, state_key, shorteventid)
+				.await?
+		},
+		| None => {
+			let tail = self
+				.get_room_shortstatehash(room_id)
+				.map(NotFound::present)
+				.await?;
+
+			Prepared { tail, version: None }
 		},
 	};
 
-	Ok(LocalState { shorteventid, change })
-}
+	let is_state = state_key.is_some();
+	let creates = is_state && *kind == TimelineEventType::RoomCreate;
 
-/// Lays out what a local state event does to the room's snapshot `before`.
-///
-/// An event already the state's entry for its key keeps the snapshot.
-#[implement(Service)]
-async fn state_change(
-	&self,
-	pdu: &PduEvent,
-	shorteventid: ShortEventId,
-	state_key: &str,
-	before: Option<ShortStateHash>,
-) -> Result<Change> {
-	let parents = match before {
-		| Some(before) =>
-			self.services
-				.state_compressor
-				.load_shortstatehash_info(before)
-				.await?,
-		| None => Vec::new(),
-	};
-
-	let full_state = parents
-		.last()
-		.map(|info| info.full_state.as_ref());
-
-	let (new, replaces) = self
-		.state_entry_change(pdu, shorteventid, state_key, full_state)
-		.await?;
-
-	if let Some(before) = before
-		&& Some(new) == replaces
-	{
-		return Ok(Change::Kept(before));
+	if state.tail.is_none() && !creates {
+		return Err!(Database(error!(%room_id, "No room state to append a local event to.")));
 	}
 
-	let delta = Delta {
-		added: Arc::new([new].into()),
-		removed: Arc::new(replaces.into_iter().collect()),
-		diff_to_sibling: 2,
-	};
-
-	let diff = state_diff(delta, &parents)?;
-
-	Ok(Change::New { before, diff })
+	Ok(LocalState { shorteventid, is_state, state })
 }
 
 /// Stages a local event's prepared state in the event's write.
 ///
-/// The event's association with the state before it, and a new snapshot's
-/// delta under a short state hash taken here, commit with the event. The
-/// staged state names the snapshot the event installs, and holds a new
-/// snapshot's count unretired until the caller drops it after the commit. The
-/// guard is the room's state lock, held until the write commits.
+/// When the event changes the room's state, the new version and the room's
+/// pointer to it commit with the event. So does the event's association with the
+/// state before it, which records the state after a state event too; a create
+/// event, with no state before it, gets no association. The staged state names the
+/// room's state once the write commits, and holds a new version's count unretired
+/// until the caller drops it after the commit.
 ///
 /// # Errors
 ///
-/// State the room refuses; the caller drops the write.
+/// A room whose state moved since the event's was prepared, or a failed read of
+/// what the version is staged over; the caller drops the write.
 #[implement(Service)]
-pub fn stage_local_state(
+pub async fn stage_local_state(
 	&self,
 	txn: Txn,
-	state: LocalState,
-	_state_lock: &RoomMutexGuard,
+	room_id: &RoomId,
+	LocalState { shorteventid, is_state, state }: LocalState,
+	state_lock: &RoomMutexGuard,
 ) -> Result<(Txn, StagedState)> {
-	let LocalState { shorteventid, change } = state;
-	let before = change.before();
-	let (delta, staged) = match change {
-		| Change::Kept(shortstatehash) => (None, StagedState { shortstatehash, count: None }),
-		| Change::New { diff, .. } => {
-			let count = self.services.globals.next_count();
-			let shortstatehash = *count;
+	let before = state.tail;
+	let (txn, after, count) = self
+		.services
+		.manifold
+		.stage_prepared(txn, room_id, state, state_lock)
+		.await?;
 
-			(Some((shortstatehash, diff)), StagedState { shortstatehash, count: Some(count) })
-		},
-	};
-
-	let txn = self.stage_state_rows(txn, shorteventid, before, delta);
-
-	Ok((txn, staged))
-}
-
-#[implement(Service)]
-fn stage_state_rows(
-	&self,
-	txn: Txn,
-	shorteventid: ShortEventId,
-	before: Option<ShortStateHash>,
-	delta: Option<(ShortStateHash, StateDiff)>,
-) -> Txn {
+	let recorded = is_state.then_some(after);
 	let txn = match before {
-		| Some(before) => self.stage_event_state(txn, shorteventid, before, None),
+		| Some(before) => self.stage_event_state(txn, shorteventid, before, recorded),
 		| None => txn,
 	};
 
-	match delta {
-		| None => txn,
-		| Some((shortstatehash, diff)) => self.stage_statediff(txn, shortstatehash, &diff),
-	}
+	Ok((txn, StagedState { shortstatehash: after, count }))
 }
 
-#[implement(Service)]
-fn stage_statediff(&self, mut txn: Txn, shortstatehash: ShortStateHash, diff: &StateDiff) -> Txn {
-	self.services
-		.state_compressor
-		.save_statediff(&mut txn, shortstatehash, diff);
-
-	txn
-}
-
-/// The room's snapshot before a local event, if any.
+/// The room's state before a local event, if any.
 ///
 /// None only before a room's create event.
 #[implement(LocalState)]
 #[inline]
 #[must_use]
-pub fn before(&self) -> Option<ShortStateHash> { self.change.before() }
+pub fn before(&self) -> Option<ShortStateHash> { self.state.tail }
 
-/// Whether a local event gives the room a new snapshot.
+/// Whether a local event gives the room a new state.
 ///
 /// False for a message, and for a state event already its key's entry.
 #[implement(LocalState)]
 #[inline]
 #[must_use]
-pub fn changes_state(&self) -> bool { matches!(self.change, Change::New { .. }) }
-
-#[implement(Change)]
-#[inline]
-fn before(&self) -> Option<ShortStateHash> {
-	match self {
-		| Self::Kept(before) => Some(*before),
-		| Self::New { before, .. } => *before,
-	}
-}
+pub fn changes_state(&self) -> bool { self.state.version.is_some() }
 
 /// Sets the room's current state hash without updating derived state caches.
 ///

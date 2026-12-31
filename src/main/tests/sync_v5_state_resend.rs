@@ -509,14 +509,10 @@ async fn install_unreadable_state(
 		.await?;
 
 	let state = services.state.prepare_local_state(&pdu).await?;
-	let (txn, staged) =
-		services
-			.state
-			.stage_local_state(services.db.txn(), state, &state_lock)?;
-
-	let txn = services
+	let (txn, staged) = services
 		.state
-		.stage_room_state(txn, room, staged.shortstatehash, &state_lock);
+		.stage_local_state(services.db.txn(), room, state, &state_lock)
+		.await?;
 
 	txn.execute();
 	drop(staged);

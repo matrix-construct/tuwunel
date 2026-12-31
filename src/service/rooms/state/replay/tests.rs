@@ -37,7 +37,7 @@ use crate::{
 		short::{ShortEventId, ShortStateHash},
 	},
 	test_utils::{
-		aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
+		added_events, aggregate_count, alice, bob, bridge, direct, fixture, one_write, pdu_json,
 		put_predecessor_data, readable, save_room_state, set_membership, store_cell, successor,
 		with_state_key, write_holding,
 	},
@@ -289,7 +289,7 @@ async fn a_replay_leaves_out_the_member_its_event_names() -> Result {
 	let services = &fixture.services;
 	let joined = member(services, room(), alice(), "join").await?;
 	let also_joined = member(services, room(), carol(), "join").await?;
-	let events = added(services, &[joined, also_joined].into()).await?;
+	let events = added_events(services, &[joined, also_joined].into()).await?;
 	let replay = services
 		.state
 		.prepare_replay(room(), &events, Some(alice()))
@@ -326,7 +326,7 @@ async fn a_replays_joins_count_the_members_it_changes() -> Result {
 	let joined = member(services, room(), alice(), "join").await?;
 	let left = member(services, room(), bob(), "leave").await?;
 	let kept = member(services, room(), carol(), "join").await?;
-	let events = added(services, &[joined, left, kept].into()).await?;
+	let events = added_events(services, &[joined, left, kept].into()).await?;
 	let state = &services.state;
 	let replay = state
 		.prepare_replay(room(), &events, Some(alice()))
@@ -363,6 +363,14 @@ async fn a_recorded_departure_takes_no_count() -> Result {
 	set_membership(services, room(), bob(), MembershipState::Join).await?;
 	set_membership(services, room(), bob(), MembershipState::Leave).await?;
 
+	force_over_departure(services).await
+}
+
+/// Forces the room's state to Bob's leave over his recorded departure, and
+/// checks that the departure keeps its position and takes no count.
+///
+/// The one count the force takes is the new state version's.
+async fn force_over_departure(services: &Services) -> Result {
 	let cache = &services.state_cache;
 	let departed = cache.get_departure_count(room(), bob()).await?;
 	let state = leave(services).await?;
@@ -370,7 +378,13 @@ async fn a_recorded_departure_takes_no_count() -> Result {
 
 	force(services, room(), &state).await?;
 
-	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
+	let taken = services
+		.globals
+		.pending_count()
+		.end
+		.saturating_sub(dispatched);
+
+	assert_eq!(taken, 1, "the departure took a count beside the version's");
 	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
 
 	Ok(())
@@ -394,14 +408,8 @@ async fn a_forgotten_departure_takes_no_count() -> Result {
 	set_membership(services, room(), bob(), MembershipState::Leave).await?;
 	cache.forget(room(), bob()).await?;
 
-	let departed = cache.get_departure_count(room(), bob()).await?;
-	let state = leave(services).await?;
-	let dispatched = services.globals.pending_count().end;
+	force_over_departure(services).await?;
 
-	force(services, room(), &state).await?;
-
-	assert_eq!(services.globals.pending_count().end, dispatched, "the departure took a count");
-	assert_eq!(cache.get_departure_count(room(), bob()).await?, departed, "the position moved");
 	assert!(cache.is_forgotten(bob(), room()).await?, "the forgotten marker lost");
 
 	Ok(())
@@ -431,7 +439,7 @@ async fn a_replay_copies_each_first_join_beside_a_client_write() -> Result {
 		member(services, new, carol(), "join").await?,
 	];
 
-	let state = saved(services, new, state.into()).await?;
+	let state = state.into();
 
 	let dispatched = services.globals.pending_count().end;
 	let updating = services.account_data.lock(alice()).await;
@@ -532,7 +540,7 @@ async fn an_unreadable_member_event_refuses_the_replay() -> Result {
 
 	services.db["eventid_outlierpdu"].insert(unreadable.as_bytes(), b"{");
 
-	let state = saved(services, room(), state.into()).await?;
+	let state = state.into();
 	let dispatched = services.globals.pending_count().end;
 	let forced = force(services, room(), &state).await;
 
@@ -740,13 +748,13 @@ async fn join_and_leave(services: &Services) -> Result<State> {
 	let joined = member(services, room(), alice(), "join").await?;
 	let left = member(services, room(), bob(), "leave").await?;
 
-	saved(services, room(), [joined, left].into()).await
+	Ok([joined, left].into())
 }
 
 async fn leave(services: &Services) -> Result<State> {
 	let left = member(services, room(), bob(), "leave").await?;
 
-	saved(services, room(), [left].into()).await
+	Ok([left].into())
 }
 
 /// Stores a topic of [`room`] as an outlier, returning its state entry.
@@ -834,15 +842,6 @@ async fn stored_member(
 	store_cell(services, kind, cell, event_id, pdu).await
 }
 
-async fn added(services: &Services, state: &State) -> Result<Events> {
-	let state = services
-		.state_compressor
-		.compress_state_map(state)
-		.await?;
-
-	services.state.replay_added(&state).await
-}
-
 async fn install(services: &Services, room_id: &RoomId, cell: Cell) -> Result<ShortStateHash> {
 	let state = services
 		.state_compressor
@@ -850,24 +849,6 @@ async fn install(services: &Services, room_id: &RoomId, cell: Cell) -> Result<Sh
 		.await?;
 
 	save_room_state(services, room_id, state).await
-}
-
-/// Saves `state` before a test measures the replay that forces it, returning it.
-///
-/// Saving a new state advances the counter, so a test that reads the counter
-/// around the force would count the save as the replay's.
-async fn saved(services: &Services, room_id: &RoomId, state: State) -> Result<State> {
-	let compressed = services
-		.state_compressor
-		.compress_state_map(&state)
-		.await?;
-
-	services
-		.state_compressor
-		.save_state(room_id, compressed)
-		.await?;
-
-	Ok(state)
 }
 
 async fn force(services: &Services, room_id: &RoomId, state: &State) -> Result {

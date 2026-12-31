@@ -185,8 +185,12 @@ async fn prev_before(
 		.services
 		.state
 		.get_event_state(prev.event)
-		.await?;
+		.await;
 
+	#[cfg(test)]
+	let row = self.prev_row.read(row);
+
+	let row = row?;
 	let unchanged = row.before == prev.base;
 	let after = if unchanged { row.after } else { prev.after };
 

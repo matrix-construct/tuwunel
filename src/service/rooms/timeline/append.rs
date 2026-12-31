@@ -1,7 +1,7 @@
 //! Appends authenticated events to room timelines and applies their side effects.
 //!
-//! Incoming events first receive a state snapshot, while accepted events are
-//! assigned a normal stream count and committed to the timeline. Subsequent
+//! Accepted events are assigned a normal stream count and committed to the
+//! timeline together with the room state they install. Subsequent
 //! cache, indexing, notification, and membership effects are coordinated here.
 
 mod install;
@@ -9,7 +9,6 @@ mod member;
 
 use std::iter::once;
 
-use futures::future::join;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, UserId,
 	events::{
@@ -42,11 +41,12 @@ use crate::{
 	admin::CommandInput,
 	pusher::{Counters, Placed, Reset},
 	rooms::{
+		manifold::{Before, Prepared},
 		obligations::{Audience, Effect, Staging},
 		pdu_metadata::declared,
 		read_receipt::PrivateRead,
 		search::indexes,
-		short::{ShortEventId, ShortStateHash},
+		short::ShortEventId,
 		state::{HeldState, JoinedState, Joins, LocalState, Replay},
 	},
 	transaction_ids::ClientTxn,
@@ -79,20 +79,20 @@ pub(crate) struct Incoming<'a, Leafs> {
 /// An accepted federated event's state, prepared under the room's state lock
 /// and staged in the event's write.
 ///
-/// The snapshots are written ahead, being addressed by their digest; the
-/// event's association with its snapshot, the replay's memberships and the
-/// room's state pointer commit with the event.
+/// All of it commits with the event: the event's association with its states,
+/// the replay's memberships, and each state that is new. A new room state brings
+/// the room's pointer with it.
 pub(crate) struct IncomingState<'a> {
 	/// The event's short ID.
 	pub(crate) shorteventid: ShortEventId,
 
-	/// The snapshot before the event, associated with it in its write.
-	pub(crate) before: ShortStateHash,
+	/// The state before the event, associated with it in its write.
+	pub(crate) before: Before,
 
-	/// The room's next snapshot, when the event moves the room's state.
-	pub(crate) after: Option<ShortStateHash>,
+	/// The room's next state, when the event moves the room's state.
+	pub(crate) after: Option<StateAfter>,
 
-	/// The membership transitions the next snapshot adds, to replay.
+	/// The membership transitions the next state adds, to replay.
 	///
 	/// The event's own member is left out: the append applies that member's
 	/// transition at the event's position.
@@ -107,6 +107,19 @@ pub(crate) struct IncomingState<'a> {
 	/// Whether the event leaves the soft-failed set, its markers deleted in its
 	/// write.
 	pub(crate) promoted: bool,
+}
+
+/// The room's next state as an accepted federated event leaves it.
+///
+/// It need not be the state after the event at the event's own position: a
+/// resolution with another branch can keep the event's cell from it or bring
+/// other cells in.
+pub(crate) struct StateAfter {
+	/// The next state, against the room's current one.
+	pub(crate) state: Prepared,
+
+	/// Whether it is the event's own state too, which its association records.
+	pub(crate) recorded: bool,
 }
 
 /// A remote join's two state transitions, prepared under the room's state lock
@@ -207,9 +220,10 @@ pub(super) type ReplacedJoin = Option<Option<PduCount>>;
 
 /// Appends an accepted incoming event whose state the caller prepared.
 ///
-/// The snapshots are written ahead. The event's association with its preceding
-/// snapshot, its membership replay and any update of the room's state pointer
-/// commit in the event's write, as [`Self::append_pdu`] describes for the rest.
+/// The event's write commits its association with the state before it and its
+/// membership replay, as [`Self::append_pdu`] describes for the rest. When the
+/// event brings new state, that state commits in the same write, with the room's
+/// pointer if it is the room's.
 /// The same write deletes the event's pending redactions and, when one applies
 /// and the original is retained, stores that original (MSC1659).
 #[implement(super::Service)]
@@ -291,9 +305,10 @@ where
 
 /// Persists a local event and its prepared state in one write.
 ///
-/// The event's association with the state before it, its new snapshot's delta
-/// if any, and that snapshot as the room's current state commit with the
-/// event. `state` was prepared under the state lock `state_lock` holds.
+/// The event commits with its association with the state before it. When it
+/// changes the room's state, the new version and the room's pointer to it commit
+/// in the same write. `state` was prepared under the state lock `state_lock`
+/// holds.
 #[implement(super::Service)]
 pub fn append_local_pdu<'a, Leafs>(
 	&'a self,
@@ -321,10 +336,9 @@ where
 /// Persists a local user's remote join and the room state its send_join
 /// response gave, in one write.
 ///
-/// The response's membership replay, the join's association with the pre-join
-/// snapshot, the join's own snapshot and that snapshot as the room's current
-/// state commit with the join, so no part of the room's state is installed
-/// without the join. The write is indexed from the start, since the replay
+/// No part of the room's state is installed without the join: the response's
+/// state with its membership replay, the join's change to that state, the join's
+/// association and the room's state pointer all commit with it. The write is indexed from the start, since the replay
 /// queues a row per member and the join's recount reads through them. `join`
 /// was prepared under the state lock `state_lock` holds.
 #[implement(super::Service)]
@@ -409,12 +423,12 @@ where
 
 	let (room_id, user_id) = (pdu.room_id(), pdu.sender());
 
+	let replaced = install.replaces_room_state();
+
 	// Before the insert lock, so no other append waits on these reads.
-	let (member, replaced) = join(
-		self.prepare_member(pdu, replaced_join, install.view()),
-		self.replaces_room_state(room_id, &install),
-	)
-	.await;
+	let member = self
+		.prepare_member(pdu, replaced_join, install.view())
+		.await;
 
 	// A failed preparation skips the membership transition; its error returns
 	// after the commit.
@@ -469,7 +483,6 @@ where
 	let (install, member) = self.read_copies(install, member).await;
 
 	let installing = Installing {
-		install,
 		// The member's transition, staged after the replay, recounts over its rows.
 		member_recounts: member.is_some(),
 		shortroomid,
@@ -477,9 +490,11 @@ where
 		state_lock,
 	};
 
-	// A new snapshot's or the replay's counts after every lock, so their permits
+	// New state's or the replay's counts after every lock, so their permits
 	// never wait on one, and before the event's count, so they sort first.
-	let (txn, installed) = self.stage_install(txn, installing).await?;
+	let (txn, installed) = self
+		.stage_install(txn, install, installing)
+		.await?;
 
 	let next_count = self.services.globals.next_count();
 	let reset = sender_read.as_ref().map(|thread| Reset {
@@ -529,11 +544,6 @@ where
 	};
 
 	let (txn, member) = self.stage_member(txn, member, count).await;
-	let state = &self.services.state;
-	let txn = match installed.shortstatehash {
-		| Some(hash) => state.stage_room_state(txn, room_id, hash, state_lock),
-		| None => txn,
-	};
 
 	txn.execute();
 
@@ -571,7 +581,7 @@ where
 
 	let effects = member_prepared.and(self.maybe_queue_admin_command(pdu).await);
 
-	// Retires the snapshot's or the replay's oldest count, then the event's, which
+	// Retires the new state's or the replay's oldest count, then the event's, which
 	// wakes the runner for the records staged under it.
 	drop(installed.count);
 	drop(staging);
@@ -602,11 +612,11 @@ where
 /// Fill a state event's `unsigned` from the event it replaced, and find the
 /// position of the same user's join that a profile change replaces.
 ///
-/// The replaced event is read once from the event's own state snapshot and is
+/// The replaced event is read once from the state before the event and is
 /// dropped on return, so it holds no place across the append's later awaits.
 /// For local and accepted federated events, the append has yet to store the
-/// event's association with its prepared snapshot. On a branch, that snapshot
-/// can differ from the room's current state.
+/// event's association with that state. On a branch, it can differ from the
+/// room's current state.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn read_replaced(
@@ -650,7 +660,11 @@ async fn prev_state(
 
 	let replaced = match install {
 		| Install::Local(state) => state_get(state.before()?).await,
-		| Install::Incoming(state) => state_get(state.before).await,
+		| Install::Incoming(state) => match &state.before {
+			| Before::Committed(before) => state_get(*before).await,
+			| Before::Staged { replaced, .. } =>
+				self.get_pdu_from_shorteventid((*replaced)?).await,
+		},
 		| Install::Join(join) => {
 			let held = HeldState {
 				services: &self.services,
@@ -742,7 +756,7 @@ fn prev_state_unsigned(
 /// The same user's join that a member event replaces, when the event is itself
 /// a join, as a profile change is, with its stream position.
 ///
-/// `prev_state` must come from the event's own state snapshot, never the state
+/// `prev_state` must come from the state before the event, never the state
 /// cache, which a forced replay may have moved ahead of this append. Any other
 /// event yields `None`. An outlier or a failed position read yields
 /// `Some(None)`; a read failure is logged.

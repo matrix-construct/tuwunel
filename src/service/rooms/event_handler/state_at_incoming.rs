@@ -14,12 +14,30 @@ use tuwunel_matrix::{
 	room::state::resolution::{AuthSet, StateMap},
 };
 
-use crate::rooms::short::ShortStateHash;
+use crate::rooms::{
+	manifold::{Derived, Prev},
+	short::{ShortEventId, ShortStateHash},
+	state::event_row::State as EventState,
+};
 
 #[cfg(test)]
 mod tests;
 
 type StateIds = StateMap<OwnedEventId>;
+
+/// One prev event as the derivation read it.
+///
+/// The derivation runs ahead of the room's state lock. What it read is held until
+/// the event's state is recorded under that lock, so the event records the state
+/// it was checked against even if the prev's row has changed since.
+#[derive(Debug)]
+pub(super) struct Source {
+	/// The state before the prev.
+	before: ShortStateHash,
+
+	/// The prev itself, when it is a state event.
+	prev: Option<Prev>,
+}
 
 enum ForkError {
 	State(Error),
@@ -27,14 +45,24 @@ enum ForkError {
 	Intern(Error),
 }
 
+/// Derives the state before an event from its one prev event's stored state.
+///
+/// The state is that before the prev with the prev's own cell set, and beside it
+/// is what the prev's row named, so the event can be recorded against stored
+/// state. `None` when the prev has no readable state.
+///
+/// # Errors
+///
+/// A prev event that has a state row and cannot be read, one of another room, or
+/// a failure to register the prev's state key.
 // TODO: if we know the prev_events of the incoming event we can avoid the
-#[implement(super::Service)]
 // request and build the state from a known point and resolve if > 1 prev_event
+#[implement(super::Service)]
 #[tracing::instrument(name = "state1", level = "debug", skip_all)]
 pub(super) async fn state_at_incoming_degree_one<Pdu>(
 	&self,
 	incoming_pdu: &Pdu,
-) -> Result<Option<StateIds>>
+) -> Result<Option<(StateIds, Source)>>
 where
 	Pdu: Event,
 {
@@ -48,15 +76,16 @@ where
 		.next()
 		.expect("at least one prev_event");
 
-	let Ok(prev_event_sstatehash) = self
-		.services
-		.state
-		.pdu_shortstatehash(prev_event_id)
+	let Ok((prev_shorteventid, row)) = self
+		.prev_event_state(prev_event_id)
 		.inspect_err(|e| debug_warn!(?prev_event_id, %e, "Missing state at prev_event."))
 		.await
 	else {
 		return Ok(None);
 	};
+
+	// Never the row's after-state: the state is built from the one before the prev.
+	let prev_event_sstatehash = row.before;
 
 	debug!(?prev_event_id, ?prev_event_sstatehash, "Resolving state at prev_event.");
 
@@ -113,7 +142,41 @@ where
 
 	debug_assert!(!state.is_empty(), "should be returning None for empty state");
 
-	Ok(Some(state))
+	let prev = prev_event.state_key().map(|state_key| Prev {
+		event: prev_shorteventid,
+		cell: prev_event.event_type().with_state_key(state_key),
+		base: row.before,
+		after: row.after,
+	});
+
+	Ok(Some((state, Source { before: row.before, prev })))
+}
+
+#[implement(super::Service)]
+async fn prev_event_state(&self, prev_event_id: &EventId) -> Result<(ShortEventId, EventState)> {
+	let shorteventid = self
+		.services
+		.short
+		.get_shorteventid(prev_event_id)
+		.await?;
+
+	self.services
+		.state
+		.get_event_state(shorteventid)
+		.map_ok(|row| (shorteventid, row))
+		.await
+}
+
+impl Source {
+	/// Returns the stored state to record the incoming event's state from.
+	///
+	/// A state prev is lent whole, since the state after it may need a version of
+	/// its own; the state after any other prev is the state before it.
+	pub(super) fn derived(&self) -> Derived<'_> {
+		self.prev
+			.as_ref()
+			.map_or(Derived::Handle(self.before), Derived::Prev)
+	}
 }
 
 #[implement(super::Service)]

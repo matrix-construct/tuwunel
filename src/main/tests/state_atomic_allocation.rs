@@ -115,10 +115,10 @@ async fn exercise(services: &Services) -> Result {
 	let state_lock = services.state.mutex.lock(&pdu.room_id).await;
 	let prepared = services.state.prepare_local_state(&pdu).await?;
 
-	let (txn, staged) =
-		services
-			.state
-			.stage_local_state(services.db.txn(), prepared, &state_lock)?;
+	let (txn, staged) = services
+		.state
+		.stage_local_state(services.db.txn(), &pdu.room_id, prepared, &state_lock)
+		.await?;
 
 	txn.execute();
 

@@ -176,6 +176,18 @@ pub async fn prepare_next(
 	Ok(cell_version(parent, replaced, (kind, state_key), event))
 }
 
+/// The cells the prepared state changes.
+///
+/// They are those of its version; a kept state changes none.
+#[implement(Prepared)]
+#[inline]
+#[must_use]
+pub fn changes(&self) -> &[Change] {
+	self.version
+		.as_ref()
+		.map_or(&[], Chained::changes)
+}
+
 /// The cells the version changes.
 ///
 /// They are in stored order, each once; a cell absent at the version has no

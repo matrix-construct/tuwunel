@@ -1,19 +1,19 @@
 mod incoming;
 mod soft_failed;
 
-use std::{io::Error as IoError, iter::once, ops::Range, time::Duration};
+use std::{io::Error as IoError, ops::Range, time::Duration};
 
 use futures::TryStreamExt;
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType,
-	room_id, server_name, signatures::Ed25519KeyPair, user_id,
+	EventId, OwnedEventId, RoomId, RoomVersionId, ServerName, UserId, room_id, server_name,
+	signatures::Ed25519KeyPair, user_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{
 	Error, Result,
 	config::Figment,
 	err,
-	utils::{calculate_hash, continue_exponential_backoff, result::NotFound},
+	utils::{continue_exponential_backoff, result::NotFound},
 };
 use tuwunel_database::{SEP, keyval::KeyBuf, serialize_key};
 
@@ -21,8 +21,8 @@ use super::{AuthCheckOutcome, UPGRADE_RETRY, current_state_auth_outcome};
 use crate::{
 	Services,
 	test_utils::{
-		compress_state, creator_join, failed_read, fixture, leaves, receive, remote_create,
-		remote_key, remote_signed, state_row_counts, timeline_room,
+		creator_join, failed_read, fixture, leaves, receive, remote_create, remote_key,
+		remote_signed, state_row_counts, timeline_room,
 	},
 };
 
@@ -200,11 +200,12 @@ async fn a_federated_event_over_a_failed_reference_probe_is_refused() -> Result 
 	Ok(())
 }
 
-/// A federated member event whose preceding snapshot's mapping cannot be read
-/// is refused with that read's error before its memberships replay.
+/// A failed second read of the prev event's row, under the room's state lock,
+/// refuses a federated member event with that read's error before its memberships
+/// replay.
 ///
-/// The read once followed the replay, so the member joined while the event
-/// stayed off the timeline.
+/// The first read, ahead of the lock, succeeds. Falling back to its answer would
+/// record a state the row may no longer name.
 #[tokio::test]
 async fn a_federated_event_over_an_unreadable_before_state_is_refused_unreplayed() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -213,22 +214,13 @@ async fn a_federated_event_over_an_unreadable_before_state_is_refused_unreplayed
 
 	let services = &fixture.services;
 	let room = room_id!("!before:remote.example");
-	let RemoteRoom { create_id, join, .. } = remote_room(services, room).await?;
-	let entry = compress_state(services, &StateEventType::RoomCreate, "", &create_id).await;
-	let digest = calculate_hash(once(entry.as_slice()));
-	let mappings = &services.db["statehash_shortstatehash"];
+	let RemoteRoom { join, .. } = remote_room(services, room).await?;
 
-	mappings.insert(&digest, b"bad");
-
-	let unreadable = services
-		.short
-		.get_shortstatehash(&digest)
-		.await
-		.expect_err("the mapping must be unreadable");
+	services.manifold.prev_row.fail();
 
 	let error = refused(services, room, join).await?;
 
-	assert_eq!(error.to_string(), unreadable.to_string(), "the mapping's read error");
+	assert_eq!(error.to_string(), failed_read().to_string(), "the prev's read error");
 
 	Ok(())
 }

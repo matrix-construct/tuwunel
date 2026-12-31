@@ -212,7 +212,7 @@ async fn a_prev_whose_key_is_new_has_it_interned() -> Result {
 
 	assert!(key().await.is_not_found(), "the fixture interned the prev's key");
 
-	let state = services
+	let (state, _) = services
 		.event_handler
 		.state_at_incoming_degree_one(&incoming(room_id, fresh)?)
 		.await?

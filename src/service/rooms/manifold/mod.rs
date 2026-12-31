@@ -48,6 +48,10 @@ pub struct Service {
 	#[cfg(test)]
 	pub(crate) next_position: AtomicU64,
 
+	/// Fails the read of a prev event's row under the room's state lock.
+	#[cfg(test)]
+	pub(crate) prev_row: Fault,
+
 	/// Fails the read of a group's tail row.
 	#[cfg(test)]
 	pub(crate) tail_read: Fault,
@@ -77,6 +81,8 @@ impl crate::Service for Service {
 			meta_read: Fault::default(),
 			#[cfg(test)]
 			next_position: AtomicU64::new(0),
+			#[cfg(test)]
+			prev_row: Fault::default(),
 			#[cfg(test)]
 			tail_read: Fault::default(),
 		};

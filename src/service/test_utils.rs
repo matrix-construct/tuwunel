@@ -74,7 +74,8 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{
 	Event, EventTypeExt, PduCount, PduId, RawPduId, TypeStateKey, event::gen_event_id,
-	pdu::PduBuilder, room_version::rules as room_version_rules,
+	pdu::PduBuilder, room::state::resolution::StateMap,
+	room_version::rules as room_version_rules,
 };
 
 pub(crate) use self::{
@@ -96,8 +97,7 @@ pub(crate) use self::{
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
 	room_state::{
-		LIVE_STORE, Store, damage_state, handle_map, save_legacy_room_state, save_room_state,
-		state_row_counts,
+		damage_state, handle_map, save_legacy_room_state, save_room_state, state_row_counts,
 	},
 	watch::{
 		Expected as ExpectedRow, Row as WatchedRow, aggregate_count, expected_at_write,
@@ -108,7 +108,7 @@ use crate::{
 	Service as _, Services,
 	appservice::RegistrationInfo,
 	rooms::{
-		short::ShortStateHash, state_cache::MembershipUpdate,
+		short::ShortStateHash, state::Events, state_cache::MembershipUpdate,
 		state_compressor::CompressedStateEvent, timeline::RoomMutexGuard,
 	},
 	users,
@@ -757,6 +757,28 @@ pub(crate) async fn store_cell(
 	store_outlier(services, &event_type, state_key, event_id, pdu).await?;
 
 	Ok((event_type.with_state_key(state_key), event_id.to_owned()))
+}
+
+/// Reads the member events a state adds to a room without state, as its replay
+/// takes them.
+///
+/// Every cell of `state` counts as added, and the events come back sorted by the
+/// member each names.
+pub(crate) async fn added_events(
+	services: &Services,
+	state: &StateMap<OwnedEventId>,
+) -> Result<Events> {
+	let cells = services
+		.short
+		.get_or_create_short_state(state)
+		.await?;
+
+	let added = cells.map(|(cell, shorteventid)| (cell.clone(), Some(shorteventid)));
+
+	services
+		.state
+		.replay_events(added.try_stream())
+		.await
 }
 
 /// Compresses one state entry, creating its short IDs when missing.

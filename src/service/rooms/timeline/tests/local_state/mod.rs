@@ -22,7 +22,6 @@ use ruma::{
 			create::RoomCreateEventContent,
 			member::{MembershipState, RoomMemberEventContent},
 			message::RoomMessageEventContent,
-			name::RoomNameEventContent,
 			topic::RoomTopicEventContent,
 		},
 	},
@@ -51,8 +50,7 @@ use crate::{
 		state::event_row::State as EventState,
 	},
 	test_utils::{
-		LIVE_STORE, Store, fixture, handle_map, invite_only, leaves, pdu_json, state_row_counts,
-		with_state_key,
+		fixture, handle_map, invite_only, leaves, pdu_json, state_row_counts, with_state_key,
 	},
 };
 
@@ -168,8 +166,8 @@ async fn a_create_commits_its_state_in_its_write() -> Result {
 
 /// A message keeps the room's snapshot.
 ///
-/// Its write commits its association with that snapshot and no delta. Only the
-/// legacy store's writers also write the room's pointer again, as it was.
+/// Its write commits its association with that snapshot, and neither a delta nor
+/// the room's pointer.
 #[tokio::test]
 async fn a_message_keeps_the_rooms_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -186,10 +184,8 @@ async fn a_message_keeps_the_rooms_state() -> Result {
 	let Written { before, seen, pointer_probe, delta_probe } =
 		in_one_write(services, room, message, creator, &state_lock).await?;
 
-	let rewritten = LIVE_STORE.eq(&Store::Legacy).then_some(&true);
-
 	assert!(before.is_some(), "the room held a snapshot");
-	assert_eq!(pointer_probe.readable.get(), rewritten, "the pointer in its write, if at all");
+	assert_eq!(pointer_probe.readable.get(), None, "the pointer not written");
 	assert_eq!(delta_probe.readable.get(), None, "no delta written");
 	assert_eq!(seen.association, before, "the event with the room's snapshot");
 	assert_eq!(seen.pointer, before, "which stays the room's");
@@ -230,10 +226,10 @@ async fn an_unchanged_state_event_keeps_the_rooms_state() -> Result {
 	assert!(!state.changes_state(), "the event keeps the snapshot");
 	assert_eq!(state.before(), Some(pointer), "the room's");
 
-	let (txn, staged) =
-		services
-			.state
-			.stage_local_state(services.db.txn(), state, &state_lock)?;
+	let (txn, staged) = services
+		.state
+		.stage_local_state(services.db.txn(), room, state, &state_lock)
+		.await?;
 
 	drop(txn);
 	assert_eq!(staged.shortstatehash, pointer, "installing the room's snapshot");
@@ -412,105 +408,6 @@ async fn a_room_without_state_refuses_all_but_its_create() -> Result {
 	);
 
 	assert_eq!(state_row_counts(services).await, state_rows, "no snapshot added");
-
-	Ok(())
-}
-
-/// A local event's state prepared on a given snapshot is laid out on it, not
-/// on the room's current state.
-///
-/// The room's pointer is moved back off the snapshot holding its name, so only
-/// a topic laid out on that snapshot keeps the name. With no pointer at all, as
-/// on a first remote join, a state event prepares a new snapshot on a given one
-/// where the room's own read refuses it.
-#[tokio::test]
-async fn a_local_state_prepared_on_a_snapshot_reads_that_snapshot() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let (room, creator) = (room_id!("!snapshot:localhost"), user_id!("@creator:localhost"));
-	let state_lock = services.state.mutex.lock(room).await;
-
-	invite_only(services, room, creator, &state_lock).await?;
-
-	let unnamed = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	let name = PduBuilder::state("", &RoomNameEventContent::new("named".into()));
-	let name_id = services
-		.timeline
-		.build_and_append_pdu(name, creator, room, &state_lock)
-		.await?;
-
-	let named = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	let topic = PduBuilder::state("", &RoomTopicEventContent::new("topic".into()));
-	let (pdu, json) = services
-		.timeline
-		.build_pdu(topic, creator, room, &state_lock)
-		.await?;
-
-	services
-		.state
-		.set_room_state(room, unnamed, &state_lock);
-
-	let state = services
-		.state
-		.prepare_local_state_on(&pdu, named)
-		.await?;
-
-	services
-		.timeline
-		.append_local_pdu(&pdu, json, once(pdu.event_id.as_ref()), state, &state_lock)
-		.await?;
-
-	let accessor = &services.state_accessor;
-	let after = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	let association = services
-		.state
-		.pdu_shortstatehash(&pdu.event_id)
-		.await?;
-
-	let kept_name = accessor
-		.state_get_id(after, &StateEventType::RoomName, "")
-		.await?;
-
-	let topic_id = accessor
-		.state_get_id(after, &StateEventType::RoomTopic, "")
-		.await?;
-
-	assert_eq!(association, named, "the topic with the snapshot it was prepared on");
-	assert_eq!(kept_name, name_id, "whose name the new snapshot keeps");
-	assert_eq!(topic_id, pdu.event_id, "beside the topic");
-
-	let retopic = PduBuilder::state("", &RoomTopicEventContent::new("retopic".into()));
-	let (retopic, _) = services
-		.timeline
-		.build_pdu(retopic, creator, room, &state_lock)
-		.await?;
-
-	services.db["roomid_shortstatehash"].remove(room);
-
-	let refused = services.state.prepare_local_state(&retopic).await;
-	let prepared = services
-		.state
-		.prepare_local_state_on(&retopic, after)
-		.await?;
-
-	assert!(refused.is_err(), "the room's own read refuses a stateless room");
-	assert_eq!(prepared.before(), Some(after), "the given snapshot does not");
-	assert!(prepared.changes_state(), "and lays out a new snapshot on it");
 
 	Ok(())
 }

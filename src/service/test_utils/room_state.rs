@@ -35,7 +35,7 @@ pub(crate) enum Store {
 /// The store the live writers use.
 ///
 /// A room that a test writes to after seeding it has its state here.
-pub(crate) const LIVE_STORE: Store = Store::Legacy;
+pub(crate) const LIVE_STORE: Store = Store::Manifold;
 
 const CONTENTS: [&str; 6] = [
 	"statehash_shortstatehash",

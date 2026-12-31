@@ -13,7 +13,10 @@ mod refund;
 mod replaced;
 mod waiting;
 
-use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id};
+use ruma::{
+	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
+	room_id, user_id,
+};
 use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_value};
 use tuwunel_core::{
 	Result,
@@ -163,6 +166,56 @@ async fn an_accepted_branch_fills_unsigned_from_its_own_state() -> Result {
 
 	assert_eq!(unsigned["prev_content"], json!({ "join_rule": "public" }), "with their content");
 	assert_eq!(unsigned["prev_sender"], json!(bob()), "and their sender");
+
+	Ok(())
+}
+
+/// An accepted event queues its room for its withheld sticky events to be
+/// weighed again only when it moves the room's state.
+///
+/// Bob's message takes up the branch's soft-failed join, and resolution keeps
+/// the room's state as it was; the branch's change of the join rules then moves
+/// it. The fixture runs no workers, so the queue holds every room queued since it
+/// was last taken.
+#[tokio::test]
+async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!requeued:remote.example");
+	let Branch { join, change, .. } = branch(services, room).await?;
+	let state_id = async |kind, state_key| {
+		services
+			.state_accessor
+			.room_state_get_id(room, &kind, state_key)
+			.await
+	};
+
+	let create = state_id(StateEventType::RoomCreate, "").await?;
+	let creator_join = state_id(StateEventType::RoomMember, bob().as_str()).await?;
+	let adopting = message(room, bob(), &join, &[&create, &creator_join], (5, 20));
+	let key = remote_key(services, remote())?;
+	let adopting = remote_signed(remote(), &key, &RoomVersionId::V11, adopting)?;
+	let adopting_id = adopting.0.clone();
+	let before = pointer(services, room);
+	let _seeded = services.sticky.take_queued().count();
+
+	receive(services, remote(), room, adopting).await?;
+
+	let kept = services.sticky.take_queued().count();
+
+	receive(services, remote(), room, change).await?;
+
+	let moved: Vec<_> = services.sticky.take_queued().collect();
+
+	let placed = services.timeline.get_pdu_id(&adopting_id).await;
+
+	assert!(placed.is_ok(), "the message is not accepted");
+	assert_ne!(pointer(services, room), before, "the change kept the room's state");
+	assert_eq!(kept, 0, "the message queued a room whose state it kept");
+	assert_eq!(moved, [room.to_owned()], "the change did not queue its room once");
 
 	Ok(())
 }

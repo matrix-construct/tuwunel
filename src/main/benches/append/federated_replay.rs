@@ -370,9 +370,11 @@ fn replayed(locals: &[OwnedUserId]) -> impl Iterator<Item = Result<OwnedUserId>>
 		.chain(locals.iter().cloned().map(Ok))
 }
 
-/// Records `state` as the state before `event_id`.
+/// Records `state` as the state before `event_id`, in a side version as the
+/// receive path does.
 ///
-/// A federated event whose one prev is `event_id` arrives over this state.
+/// A federated event whose one prev is `event_id` arrives over this state, which
+/// must differ from the room's for its delivery to add anything.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn associate(
 	services: &Services,
@@ -380,15 +382,32 @@ async fn associate(
 	event_id: &EventId,
 	state: &State,
 ) -> Result {
-	let compressed = services
-		.state_compressor
-		.compress_state_map(state)
+	let tail = services
+		.state
+		.get_room_shortstatehash(room_id)
 		.await?;
 
-	services
-		.state
-		.set_event_state(event_id, room_id, compressed)
+	let cells = services
+		.short
+		.get_or_create_short_state(state)
 		.await?;
+
+	let grouped = services
+		.manifold
+		.prepare_group(room_id, tail, cells)
+		.await?
+		.ok_or_else(|| err!("The state before {event_id} is the room's own."))?;
+
+	let shorteventid = services.short.get_shorteventid(event_id).await?;
+	let (txn, before, count) = services
+		.manifold
+		.stage_group(services.db.txn(), grouped);
+
+	txn.execute();
+	drop(count);
+
+	services.db["shorteventid_shortstatehash"]
+		.insert(&shorteventid.to_be_bytes(), before.to_be_bytes());
 
 	Ok(())
 }

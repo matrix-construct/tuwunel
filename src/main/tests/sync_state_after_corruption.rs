@@ -108,7 +108,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.get("state")
 		.and_then(|state| state.get("events"))
 		.and_then(Value::as_array)
-		.ok_or_else(|| err!("corrupt room omitted legacy state events"))?;
+		.ok_or_else(|| err!("corrupt room omitted legacy state events: {corrupt}"))?;
 
 	if legacy_events.is_empty() || corrupt.get(STABLE_RESPONSE).is_some() {
 		return Err!("corrupt room did not fall back to legacy state");

@@ -802,8 +802,7 @@ fn merge_restricted_signature(
 /// # Errors
 ///
 /// A failed preparation of the join's state or of a replayed member, or the
-/// append's own error. The response's state, saved ahead, and a remote member's
-/// stub may remain.
+/// append's own error. A remote member's stub may remain.
 #[implement(Service)]
 // size firewall: a cold path, kept out of the futures awaiting it, tests' included
 #[boxed]
@@ -817,7 +816,7 @@ async fn append_remote_join<'a>(
 ) -> Result<RawPduId> {
 	let service = &self.services.state;
 
-	info!(events = state.len(), "Compressing state from send_join...");
+	info!(events = state.len(), "Preparing state from send_join...");
 	let (joined, events) = service.prepare_joined_state(pdu, &state).await?;
 
 	// A join's state key is its sender.

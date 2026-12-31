@@ -21,9 +21,11 @@ use self::soft_fail::Verdict;
 use super::{
 	backoff::{Context, Disposition, UPGRADE_RETRY},
 	eval::{Eval, Intake},
+	state_at_incoming::Source,
 	state_local_build::WalkMode,
 };
 use crate::rooms::{
+	short::ShortStateHash,
 	state::{HeldState, Trigger, prune_goal},
 	timeline::{Incoming, RawPduId},
 };
@@ -33,13 +35,22 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-/// How the state at the incoming event was obtained, deciding the memo write
-/// at the upgrade site.
+/// How the state at the incoming event was obtained.
+///
+/// A state found through a stored handle is recorded by that handle, and one
+/// that took a walk or a fetch is kept in a memo for a retry of the event.
 #[derive(Clone, Copy)]
 enum ResolvedVia {
+	/// From the stored states of the event's prev events.
 	Derived,
-	Memo,
+
+	/// From the memo, naming its state by this handle.
+	Memo(ShortStateHash),
+
+	/// By a local walk.
 	Local,
+
+	/// From another server.
 	Fetch,
 }
 
@@ -77,8 +88,8 @@ enum Weighed {
 
 /// An event that passed auth against the state before it, about to be written.
 ///
-/// Both verdicts associate the event with the snapshot before it; only an
-/// accepted event can move the room's current state.
+/// Both verdicts associate the event with the state before it; only an accepted
+/// event can move the room's current state.
 struct Accepted<'a> {
 	room_id: &'a RoomId,
 	room_version: &'a RoomVersionId,
@@ -139,7 +150,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		return Ok(None);
 	};
 
-	let (state_at_incoming_event, resolved_via) = self
+	let (state_at_incoming_event, resolved_via, source) = self
 		.resolve_state_at_incoming_event(eval, &incoming_pdu)
 		.await?;
 
@@ -200,15 +211,18 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.await?;
 
 	// Before pruning: the cap can hide a branch.
-	let sole_extremity = extremities.is_empty();
+	let survivors = extremities.len();
+	let sole_extremity = survivors == 0;
 
 	let extremities = self
 		.prune_extremities_over_cap(room_id, extremities, soft_fail)
 		.await;
 
-	// Only complete local or fetched state after positional auth succeeds is
-	// reusable; soft-failed events cannot establish it.
-	let reusable = matches!(resolved_via, ResolvedVia::Local | ResolvedVia::Fetch) && !soft_fail;
+	// Soft-failed events cannot establish reusable state, and a memo nothing reads
+	// would leave another version of it behind at every retry.
+	let reusable = matches!(resolved_via, ResolvedVia::Local | ResolvedVia::Fetch)
+		&& !soft_fail
+		&& self.resolves_locally();
 
 	let accepted = Accepted {
 		room_id,
@@ -218,8 +232,10 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		sole_extremity,
 	};
 
+	let memo = reusable.then_some(event_id);
+	let resolution = (resolved_via, source.as_ref());
 	let before = self
-		.record_state_before(&accepted, reusable)
+		.record_state_before(&accepted, resolution, memo, &state_lock)
 		.await?;
 
 	if soft_fail {
@@ -260,12 +276,14 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 
 	// An accepted state event, or one adopting a soft-failed branch, moves the
 	// room's current state.
-	let after = self
-		.prepare_accepted_state_after(accepted, &state_lock)
-		.await?;
+	let (after, added_members) = self
+		.prepare_accepted_state_after(accepted, &before, &state_lock)
+		.await?
+		.unzip();
 
+	let next = (after, added_members.as_ref());
 	let state = self
-		.prepare_incoming_state(&incoming_pdu, before, after.as_ref(), cleared)
+		.prepare_incoming_state(&incoming_pdu, before, next, cleared)
 		.await?;
 
 	// We use the `state_at_event` instead of `state_after` so we accurately
@@ -306,6 +324,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 
 	debug_info!(
 		elapsed = ?timer.elapsed(),
+		survivors,
 		"Accepted",
 	);
 
@@ -559,7 +578,7 @@ async fn resolve_state_at_incoming_event(
 		room_id, room_version, create_event_id, ..
 	}: Eval<'_>,
 	incoming_pdu: &PduEvent,
-) -> Result<(StateMap<OwnedEventId>, ResolvedVia)> {
+) -> Result<(StateMap<OwnedEventId>, ResolvedVia, Option<Source>)> {
 	// 10. Fetch missing state and auth chain events by calling /state_ids at
 	//     backwards extremities doing all the checks in this list starting at 1.
 	//     These are not timeline events.
@@ -568,14 +587,16 @@ async fn resolve_state_at_incoming_event(
 	let state_at_incoming_event = if incoming_pdu.prev_events().count() == 1 {
 		self.state_at_incoming_degree_one(incoming_pdu)
 			.await?
+			.map(|(state, source)| (state, Some(source)))
 	} else {
 		self.state_at_incoming_resolved(incoming_pdu, room_id, room_version)
 			.boxed() // cold arm: multiple prev events
 			.await?
+			.map(|state| (state, None))
 	};
 
-	if let Some(state) = state_at_incoming_event {
-		return Ok((state, ResolvedVia::Derived));
+	if let Some((state, source)) = state_at_incoming_event {
+		return Ok((state, ResolvedVia::Derived, source));
 	}
 
 	let resolves_locally = self.resolves_locally();
@@ -585,7 +606,7 @@ async fn resolve_state_at_incoming_event(
 			.cached_resolved_state(incoming_pdu.event_id())
 			.await
 		{
-			| Ok(Some((_, state))) => return Ok((state, ResolvedVia::Memo)),
+			| Ok(Some((handle, state))) => return Ok((state, ResolvedVia::Memo(handle), None)),
 			| Ok(None) => (),
 			| Err(error) => debug_warn!(
 				event_id = %incoming_pdu.event_id(),
@@ -610,7 +631,7 @@ async fn resolve_state_at_incoming_event(
 		.flatten();
 
 	if let Some(state) = local {
-		return Ok((state, ResolvedVia::Local));
+		return Ok((state, ResolvedVia::Local, None));
 	}
 
 	let state = self
@@ -619,7 +640,7 @@ async fn resolve_state_at_incoming_event(
 		.await?
 		.expect("fetch_state always resolves state to some");
 
-	Ok((state, ResolvedVia::Fetch))
+	Ok((state, ResolvedVia::Fetch, None))
 }
 
 /// Whether the upgrade resolves an event's state locally, from its memo or

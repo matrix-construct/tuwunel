@@ -1,12 +1,12 @@
 //! Preparing an incoming event's state for its write.
 //!
-//! The snapshot before the event and the room's next snapshot are saved ahead,
-//! being addressed by their digest. The event's association with the former,
-//! and an accepted event's membership replay of the latter, are prepared for
-//! the event's own write.
+//! The state before the event and the room's next state are prepared against the
+//! states already stored, and staged in the event's own write with the event's
+//! association with them and the membership replay of the latter. Only a state
+//! kept for a retry of the event is written ahead, with the memo naming it.
 
 use futures::{FutureExt, TryFutureExt, TryStreamExt, future::ready};
-use ruma::{EventId, OwnedEventId, RoomId};
+use ruma::{EventId, OwnedEventId, events::StateEventType};
 use tuwunel_core::{
 	Result, boxed, debug, implement, trace,
 	utils::{
@@ -17,62 +17,100 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduEvent, room::state::resolution::StateMap};
 
-use super::{super::state_at_incoming::apply_event, Accepted};
+use super::{
+	super::state_at_incoming::{Source, apply_event},
+	Accepted, ResolvedVia,
+};
 use crate::rooms::{
+	manifold::{Before, Derived},
 	short::{ShortEventId, ShortStateHash},
 	state::{Events, RoomMutexGuard},
-	state_compressor::HashSetCompressStateEvent,
-	timeline::IncomingState,
+	timeline::{IncomingState, StateAfter},
 };
 
-/// The room's next snapshot, saved before the accepted event's write, and the
-/// membership events it adds.
+/// An event's short ID and the state before it.
 ///
-/// The snapshot is already stored, being addressed by its digest; the
-/// membership changes it adds await the replay the event's write stages.
-pub(super) struct StateAfter {
-	shortstatehash: ShortStateHash,
-	added_members: Events,
+/// The event's write stages their association, and the state when it is a new
+/// version, whether it accepts or soft-fails the event.
+pub(super) type EventStateBefore = (ShortEventId, Before);
+
+/// How a state event's next room state follows from the state before it.
+///
+/// An event whose base holds the room's own state sets its cell over that state.
+/// Beside a surviving branch, or on a base that differs, the state after it is
+/// resolved with the room's.
+#[derive(Clone, Copy, Debug)]
+enum Extends {
+	/// Other forward extremities survive the event.
+	Survivors,
+
+	/// The state before the event is the room's own version.
+	Handle,
+
+	/// Another version holds the same state as the room's.
+	Content,
+
+	/// The states differ, or the room's could not be read.
+	Differs,
 }
 
-/// An event's short ID and the snapshot before it.
+/// Settles the state before an event ahead of its write.
 ///
-/// Both are stored ahead; the event's write stages their association, whether
-/// it accepts or soft-fails the event.
-pub(super) type EventStateBefore = (ShortEventId, ShortStateHash);
-
-/// Records the state before an event ahead of its write: memoized when it is
-/// reusable, and saved as the event's snapshot.
+/// That state, distinct from resolved current state, is the one the prev
+/// event's row or the memo names when the resolution read either. A state
+/// derived otherwise is compared with the room's and is a new version when it
+/// differs. The event's write stages a new version with the event's association,
+/// under either verdict. With `memo`, the version is written here instead, with
+/// the memo naming it for a retry of the event, and that write stages the
+/// association alone.
 ///
-/// The event's preceding snapshot is distinct from resolved current state. Its
-/// association with the event is returned with the event's short ID, for the
-/// event's write to stage under either verdict. A state that cannot be
-/// compressed, or a failed read of its snapshot's identity, refuses the event
-/// before its write; the memo is best effort.
+/// # Errors
+///
+/// A failed read of the prev event's row, of the room's state or of an event's
+/// short ID refuses the event before its write.
 #[implement(super::super::Service)]
 pub(super) async fn record_state_before(
 	&self,
 	Accepted { room_id, pdu, state_before, .. }: &Accepted<'_>,
-	reusable: bool,
+	(via, source): (ResolvedVia, Option<&Source>),
+	memo: Option<&EventId>,
+	state_lock: &RoomMutexGuard,
 ) -> Result<EventStateBefore> {
-	let event_id = pdu.event_id();
-
-	trace!("Compressing state...");
-	let compressed = self
-		.services
-		.state_compressor
-		.compress_state_map(state_before)
+	let short = &self.services.short;
+	let shorteventid = short
+		.get_or_create_shorteventid(pdu.event_id())
 		.await?;
 
-	if reusable {
-		self.cache_resolved_state(room_id, event_id, compressed.clone())
-			.await;
-	}
+	let short_state: StateMap<ShortEventId>;
+	let derived = match (via, source) {
+		| (_, Some(source)) => source.derived(),
+		| (ResolvedVia::Memo(handle), None) => Derived::Handle(handle),
+		| (_, None) => {
+			short_state = short
+				.get_or_create_short_state(state_before)
+				.await?
+				.map(|(cell, shorteventid)| (cell.clone(), shorteventid))
+				.collect();
 
-	self.services
-		.state
-		.prepare_event_state(event_id, room_id, &compressed)
-		.await
+			Derived::State(&short_state)
+		},
+	};
+
+	let cell = pdu
+		.state_key()
+		.map(|state_key| (StateEventType::from(pdu.kind().to_cow_str()), state_key));
+
+	let cell = cell
+		.as_ref()
+		.map(|(kind, state_key)| (kind, *state_key));
+
+	let before = self
+		.services
+		.manifold
+		.before_state(room_id, &derived, cell, memo, state_lock)
+		.await?;
+
+	Ok((shorteventid, before))
 }
 
 /// Prepares the room's next current state when an accepted event moves it.
@@ -83,6 +121,9 @@ pub(super) async fn record_state_before(
 /// current state at a forward extremity; resolution decides whether that event
 /// stays.
 ///
+/// Beside the next state are the member events it adds to the room's state, for
+/// the event's write to replay. The caller holds the room's state lock.
+///
 /// # Errors
 ///
 /// A failed read of a prev's soft-fail marker or timeline row, or a failed
@@ -91,14 +132,15 @@ pub(super) async fn record_state_before(
 pub(super) async fn prepare_accepted_state_after(
 	&self,
 	accepted: Accepted<'_>,
+	before: &EventStateBefore,
 	state_lock: &RoomMutexGuard,
-) -> Result<Option<StateAfter>> {
+) -> Result<Option<(StateAfter, Events)>> {
 	let moves_state =
 		accepted.pdu.state_key().is_some() || self.adopts_soft_failed(accepted.pdu).await?;
 
 	moves_state
 		.then_async(|| {
-			self.resolve_and_prepare_state_after(accepted, state_lock)
+			self.resolve_and_prepare_state_after(accepted, before, state_lock)
 				.boxed() // cold arm: state event or adopted branch
 		})
 		.map(Option::transpose)
@@ -166,91 +208,133 @@ async fn withheld_prev(&self, prev: &EventId) -> Result<bool> {
 /// meets no other branch, so its state after is installed as it is: resolving
 /// it against the state it extends can hand its cell back to the event it
 /// replaced. The state after any other event is resolved against the room's.
-/// The snapshot is saved, and the member events among the cells it adds to the
-/// room's state are read for the event's write to replay.
 ///
 /// # Errors
 ///
-/// Returns a failed resolution or snapshot write, or a failed read of an added
-/// cell's key, or of its event when the key names a member.
+/// Returns a failed resolution, a failed read of the room's state, or a failed
+/// read of a member event among the cells the next state adds.
 #[implement(super::super::Service)]
 async fn resolve_and_prepare_state_after(
 	&self,
-	Accepted {
-		room_id,
-		room_version,
-		pdu,
-		state_before,
-		sole_extremity,
-		..
-	}: Accepted<'_>,
+	accepted: Accepted<'_>,
+	(shorteventid, before): &EventStateBefore,
 	_state_lock: &RoomMutexGuard,
-) -> Result<StateAfter> {
-	let extends_room_state = sole_extremity
-		&& pdu.state_key().is_some()
-		&& self.is_room_state(room_id, &state_before).await;
+) -> Result<(StateAfter, Events)> {
+	let (room_id, pdu) = (accepted.room_id, accepted.pdu);
+	let state_key = pdu.state_key();
+	let extends = state_key
+		.map_async(|_| {
+			self.extends_room_state(&accepted, before.handle())
+				.inspect(|outcome| debug!(?outcome, "Compared a state event's base."))
+		})
+		.await;
 
-	let incoming_state = incoming_state(pdu, state_before);
-	let new_room_state = if extends_room_state {
-		trace!("Extending room state.");
-		incoming_state
-	} else {
-		trace!("Resolving new room state.");
-		self.resolve_state(room_id, room_version, incoming_state)
-			.debug_boxed() // size firewall
-			.await?
+	let extended =
+		state_key.filter(|_| matches!(extends, Some(Extends::Handle | Extends::Content)));
+
+	let after = match extended {
+		| None => self.resolve_state_after(accepted).await?,
+		| Some(state_key) => {
+			trace!("Extending room state.");
+			let kind: StateEventType = pdu.kind().to_cow_str().into();
+			let state = self
+				.services
+				.manifold
+				.prepare_cell(room_id, &kind, state_key, *shorteventid)
+				.await?;
+
+			StateAfter { state, recorded: true }
+		},
 	};
 
-	let compressed = self
+	let added = after.state.changes();
+
+	debug!(changed = added.len(), "Preparing new room state.");
+
+	let added_members = self
 		.services
-		.state_compressor
-		.compress_state_map(&new_room_state)
+		.state
+		.replay_events(added.iter().try_stream())
 		.await?;
 
-	// Release the whole state before the replay loads the member events it adds.
-	drop(new_room_state);
-
-	trace!("Saving new room state.");
-	let HashSetCompressStateEvent { shortstatehash, added, removed } = self
-		.services
-		.state_compressor
-		.save_state(room_id, compressed)
-		.await?;
-
-	debug!(
-		?shortstatehash,
-		added = added.len(),
-		removed = removed.len(),
-		"Preparing new room state."
-	);
-
-	let added_members = self.services.state.replay_added(&added).await?;
-
-	Ok(StateAfter { shortstatehash, added_members })
+	Ok((after, added_members))
 }
 
-/// Checks whether a state is the room's current state.
+/// Finds whether a state event extends the room's current state.
 ///
-/// The caller holds the room's state lock, so the answer holds until it
-/// installs the next state. A failed read answers no, so the caller falls back
-/// to state resolution.
+/// As the sole forward extremity it does when the state before it is the room's.
+/// That is so at once when `before`, the handle of the event's base, is the
+/// room's own; any other base is compared with the room's state entry by entry.
+/// The caller holds the room's state lock, so the answer holds until it installs
+/// the next state. A failed read answers that the two differ, so the caller falls
+/// back to state resolution.
 #[implement(super::super::Service)]
-#[tracing::instrument(level = "trace", skip_all)]
-async fn is_room_state(&self, room_id: &RoomId, state: &StateMap<OwnedEventId>) -> bool {
-	let Ok(shortstatehash) = self
+async fn extends_room_state(
+	&self,
+	Accepted {
+		room_id, state_before, sole_extremity, ..
+	}: &Accepted<'_>,
+	before: Option<ShortStateHash>,
+) -> Extends {
+	if !sole_extremity {
+		return Extends::Survivors;
+	}
+
+	let Ok(tail) = self
 		.services
 		.state
 		.get_room_shortstatehash(room_id)
 		.await
 	else {
-		return false;
+		return Extends::Differs;
 	};
+
+	if before == Some(tail) {
+		return Extends::Handle;
+	}
 
 	self.services
 		.state_accessor
-		.state_equals(shortstatehash, state)
+		.state_equals(tail, state_before)
 		.unwrap_or_default()
 		.await
+		.map_or(Extends::Differs, || Extends::Content)
+}
+
+/// Resolves the state after an event with the room's current state.
+///
+/// The result is also the state after a state event when the resolution changes
+/// nothing of it. The state before a non-state event is also the one after it, so
+/// only the former is recorded.
+#[implement(super::super::Service)]
+async fn resolve_state_after(
+	&self,
+	Accepted {
+		room_id, room_version, pdu, state_before, ..
+	}: Accepted<'_>,
+) -> Result<StateAfter> {
+	trace!("Resolving new room state.");
+	let incoming = incoming_state(pdu, state_before);
+	let own = pdu.state_key().map(|_| incoming.clone());
+	let resolved = self
+		.resolve_state(room_id, room_version, incoming)
+		.debug_boxed() // size firewall
+		.await?;
+
+	let recorded = own.is_some_and(|own| own == resolved);
+	let cells = self
+		.services
+		.short
+		.get_or_create_short_state(&resolved)
+		.await?;
+
+	let state = self
+		.services
+		.manifold
+		.prepare_full(room_id, cells)
+		.await?;
+
+	Ok(StateAfter { state, recorded })
 }
 
 /// Returns the state after an event, the incoming fork its resolution takes.
@@ -274,8 +358,8 @@ fn incoming_state(
 
 /// Prepares an accepted event's state for its write.
 ///
-/// That is its association with the snapshot before it, and the membership
-/// replay of the room's next state.
+/// That is its association with the state before it, the room's next state and
+/// the membership replay of what that state adds.
 ///
 /// The append applies the transition of the member a member event names at the
 /// event's count, so the replay leaves that member out. Push includes that
@@ -294,28 +378,28 @@ pub(super) async fn prepare_incoming_state<'a>(
 	&'a self,
 	pdu: &'a PduEvent,
 	(shorteventid, before): EventStateBefore,
-	after: Option<&'a StateAfter>,
+	(after, added_members): (Option<StateAfter>, Option<&'a Events>),
 	promoted: bool,
 ) -> Result<IncomingState<'a>> {
 	let room_id = pdu.room_id();
 	let state = &self.services.state;
 	let member = pdu.member_target();
 
-	let replay = after
-		.map_async(|after| state.prepare_replay(room_id, &after.added_members, member))
+	let replay = added_members
+		.map_async(|added| state.prepare_replay(room_id, added, member))
 		.map(Option::transpose)
 		.await?;
 
-	let joins = after
+	let joins = added_members
 		.zip(replay.as_ref())
-		.map_async(|(after, replay)| state.replay_joins(replay, &after.added_members, member))
+		.map_async(|(added, replay)| state.replay_joins(replay, added, member))
 		.map(Option::unwrap_or_default)
 		.await;
 
 	Ok(IncomingState {
 		shorteventid,
 		before,
-		after: after.map(|after| after.shortstatehash),
+		after,
 		replay,
 		joins,
 		promoted,
