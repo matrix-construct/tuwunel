@@ -376,6 +376,10 @@ fn remove_value_path(value: &mut Value, path: &[PathPart<'_>]) {
 	};
 
 	match head {
+		| PathPart::Key(_) =>
+			if let Value::Dict(_, values) = value {
+				remove_path(values, path);
+			},
 		| PathPart::Index(index) => {
 			let Value::Array(_, values) = value else {
 				return;
@@ -384,22 +388,6 @@ fn remove_value_path(value: &mut Value, path: &[PathPart<'_>]) {
 			if let Some(value) = values.get_mut(*index) {
 				remove_value_path(value, tail);
 			}
-		},
-		| PathPart::Key(key) => {
-			let Value::Dict(_, values) = value else {
-				return;
-			};
-
-			if tail.is_empty() {
-				values.remove(*key);
-				return;
-			}
-
-			let Some(value) = values.get_mut(*key) else {
-				return;
-			};
-
-			remove_value_path(value, tail);
 		},
 	}
 }
