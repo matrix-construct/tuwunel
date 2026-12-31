@@ -69,32 +69,16 @@ pub(super) async fn get_summary_and_children_federation<'a>(
 		.await
 		.map(|(_, response)| response);
 
-	let Some(Response { room, children, inaccessible_children }) = response else {
-		if self
-			.services
-			.state_cache
-			.server_in_room_result(self.services.server.name.as_ref(), current_room)
-			.await?
-		{
-			return self
-				.get_summary_and_children_local(current_room, sender)
-				.await;
-		}
-
-		self.cache_put(current_room, None, Provenance::Remote);
-		return Err!(Request(NotFound("Space room not found over federation.")));
-	};
-
-	if self
-		.services
-		.state_cache
-		.server_in_room_result(self.services.server.name.as_ref(), current_room)
-		.await?
-	{
+	if self.resident(current_room).await? {
 		return self
 			.get_summary_and_children_local(current_room, sender)
 			.await;
 	}
+
+	let Some(Response { room, children, inaccessible_children }) = response else {
+		self.cache_put(current_room, None, Provenance::Remote);
+		return Err!(Request(NotFound("Space room not found over federation.")));
+	};
 
 	let children_state = room
 		.children_state
@@ -143,12 +127,7 @@ pub(super) async fn get_summary_and_children_federation<'a>(
 		.try_collect()
 		.await?;
 
-	if self
-		.services
-		.state_cache
-		.server_in_room_result(self.services.server.name.as_ref(), current_room)
-		.await?
-	{
+	if self.resident(current_room).await? {
 		return self
 			.get_summary_and_children_local(current_room, sender)
 			.await;
@@ -181,11 +160,7 @@ pub(super) async fn get_summary_and_children_federation<'a>(
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip(self))]
 pub(super) async fn remote_room(&self, room_id: &RoomId) -> Result<bool> {
-	let remote = !self
-		.services
-		.state_cache
-		.server_in_room_result(self.services.server.name.as_ref(), room_id)
-		.await?;
+	let remote = !self.resident(room_id).await?;
 
 	#[cfg(test)]
 	let remote = super::tests::after_remote_room(remote).await;

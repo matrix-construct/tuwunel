@@ -146,6 +146,20 @@ pub async fn is_space_child(&self, space_id: &RoomId, room_id: &RoomId) -> bool 
 			.await
 }
 
+/// Whether this server is in the room, with a failed read returned as its
+/// error.
+///
+/// An answer holds only until the next await, so each step that relies on one
+/// asks again.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn resident(&self, room_id: &RoomId) -> Result<bool> {
+	self.services
+		.state_cache
+		.server_in_room_result(self.services.globals.server_name(), room_id)
+		.await
+}
+
 /// Simply returns the stripped m.space.child events of a room
 #[implement(Service)]
 fn get_space_child_events<'a>(

@@ -27,11 +27,7 @@ pub(super) async fn get_summary_and_children_local(
 ) -> Result<Accessibility> {
 	use Accessibility::{Accessible, Inaccessible};
 
-	let local = self
-		.services
-		.state_cache
-		.server_in_room_result(self.services.server.name.as_ref(), current_room)
-		.await?;
+	let local = self.resident(current_room).await?;
 
 	match self.cache_get(current_room).await {
 		| Err(e) if !e.is_not_found() => {
@@ -62,11 +58,7 @@ pub(super) async fn get_summary_and_children_local(
 			#[cfg(test)]
 			let accessible = super::tests::after_cached_access(accessible).await;
 
-			let still_local = self
-				.services
-				.state_cache
-				.server_in_room_result(self.services.server.name.as_ref(), current_room)
-				.await?;
+			let still_local = self.resident(current_room).await?;
 
 			if local == still_local {
 				return Ok(accessible
@@ -88,11 +80,7 @@ pub(super) async fn get_summary_and_children_local(
 		},
 	}
 
-	let local = self
-		.services
-		.state_cache
-		.server_in_room_result(self.services.server.name.as_ref(), current_room)
-		.await?;
+	let local = self.resident(current_room).await?;
 
 	if !local {
 		debug!(?current_room, "no local membership; defer to federation");
