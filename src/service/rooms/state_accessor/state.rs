@@ -869,7 +869,9 @@ where
 		.await
 }
 
-fn require_key((key, shorteventid): KeyedEntry) -> Result<(TypeStateKey, ShortEventId)> {
+pub(super) fn require_key(
+	(key, shorteventid): KeyedEntry,
+) -> Result<(TypeStateKey, ShortEventId)> {
 	key.map(|key| (key, shorteventid)).ok_or_else(|| {
 		err!(Database("State key of short event {shorteventid} does not resolve."))
 	})

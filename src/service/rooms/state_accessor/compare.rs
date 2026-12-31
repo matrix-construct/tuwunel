@@ -19,7 +19,10 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
-use super::{Base, Route, state::KeyedEntry};
+use super::{
+	Base, Route,
+	state::{KeyedEntry, require_key},
+};
 use crate::rooms::short::ShortEventId;
 
 type Entry = Result<KeyedEntry>;
@@ -110,12 +113,14 @@ async fn added_across(&self, from: &Route, to: &Route) -> Result<Vec<KeyedEntry>
 
 /// Reports whether a state holds exactly the entries of a state map.
 ///
-/// A state that names one key twice is no map's equal.
+/// The entries are compared by their events' short IDs, which the map's events
+/// are given when they have none. A state that names one key twice is no map's
+/// equal.
 ///
 /// # Errors
 ///
-/// As [`Self::state_full_keyed_complete`]: a failed read, or a key or event ID
-/// that does not resolve.
+/// A state that fails to load, a key of it that does not resolve, or a failed
+/// read of an event's short ID.
 #[implement(super::Service)]
 // a whole room's comparison, kept off the debug-build worker stack of the receive path
 #[boxed(debug)]
@@ -127,16 +132,28 @@ pub(crate) async fn state_equals<'a, Handle>(
 where
 	Handle: Into<Base<'a>> + Send,
 {
-	let equals = |entries: Vec<(TypeStateKey, OwnedEventId)>| {
-		entries.len() == state.len()
-			&& entries
-				.iter()
-				.sorted_unstable()
-				.map(|(key, event_id)| (key, event_id))
-				.eq(state)
-	};
+	let entries: Vec<_> = self
+		.state_full_keyed(base)
+		.ready_and_then(require_key)
+		.try_collect()
+		.await?;
 
-	self.state_full_keyed_complete(base)
-		.map_ok(equals)
-		.await
+	if entries.len() != state.len() {
+		return Ok(false);
+	}
+
+	let state = self
+		.services
+		.short
+		.get_or_create_short_state(state)
+		.await?;
+
+	// As many on either side, so the pairs leave nothing out.
+	let equal = entries
+		.into_iter()
+		.sorted_unstable()
+		.zip(state)
+		.all(|((key, held), (state_key, named))| key.eq(state_key) && held == named);
+
+	Ok(equal)
 }

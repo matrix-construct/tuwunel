@@ -9,7 +9,7 @@ mod tests;
 
 use std::{borrow::Borrow, sync::Arc};
 
-use futures::{FutureExt, Stream, StreamExt, pin_mut};
+use futures::{FutureExt, Stream, StreamExt, TryStreamExt, pin_mut};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::StateEventType};
 use serde::Deserialize;
 use tuwunel_core::{
@@ -23,11 +23,11 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_database::{Deserialized, Get, Handle, Map, Qry, Txn};
-use tuwunel_matrix::StateKey;
 /// Numeric identifier types shared with Matrix data structures.
 ///
 /// Aliases name the compact identifier contexts used by event, state-key, and room mappings.
 pub use tuwunel_matrix::{ShortEventId, ShortId, ShortRoomId, ShortStateKey};
+use tuwunel_matrix::{StateKey, TypeStateKey, room::state::resolution::StateMap};
 
 /// Allocates and resolves compact identifiers used by room storage.
 ///
@@ -110,6 +110,33 @@ pub async fn get_or_create_shorteventid(&self, event_id: &EventId) -> Result<Sho
 	}
 
 	self.create_shorteventid(event_id).await
+}
+
+/// Pairs each key of a state map with its event's short ID, allocating only for missing mappings.
+///
+/// The pairs keep the map's order.
+///
+/// # Errors
+///
+/// As [`Service::multi_get_or_create_shorteventid`], with the first failed event's error.
+///
+/// # Panics
+///
+/// As [`Service::multi_get_or_create_shorteventid`].
+#[implement(Service)]
+pub async fn get_or_create_short_state<'a>(
+	&'a self,
+	state: &'a StateMap<OwnedEventId>,
+) -> Result<impl Iterator<Item = (&'a TypeStateKey, ShortEventId)> + Send> {
+	let event_ids = state.values().map(AsRef::as_ref);
+	let shorteventids: Vec<_> = self
+		.multi_get_or_create_shorteventid(event_ids)
+		.try_collect()
+		.await?;
+
+	let cells = state.keys().zip(shorteventids);
+
+	Ok(cells)
 }
 
 /// Resolves each event ID to its short ID, allocating only for missing mappings.
