@@ -9,7 +9,7 @@ use ruma::{
 	room_version_rules::{EventsReferenceFormatVersion, RoomVersionRules},
 };
 use serde::{Serialize, Serializer};
-use tuwunel_core::{Err, Result, extract_variant, is_equal_to};
+use tuwunel_core::{Err, Result, is_equal_to};
 
 use self::check::check_size;
 use crate::room_version::rules as room_version_rules;
@@ -229,8 +229,8 @@ fn mutate_outgoing_reference_format(value: &mut CanonicalJsonValue) {
 
 /// Normalizes a federation PDU object into the stored representation.
 ///
-/// Legacy event-reference tuples are collapsed and omitted room or event IDs
-/// are restored from trusted request context. The supplied rules must match the
+/// Event references stay as they were signed, and omitted room or event IDs are
+/// restored from trusted request context. The supplied rules must match the
 /// event's room version.
 #[must_use]
 pub fn from_incoming_federation(
@@ -239,15 +239,6 @@ pub fn from_incoming_federation(
 	mut pdu_json: CanonicalJsonObject,
 	room_rules: &RoomVersionRules,
 ) -> CanonicalJsonObject {
-	if matches!(room_rules.events_reference_format, EventsReferenceFormatVersion::V1) {
-		if let Some(value) = pdu_json.get_mut("auth_events") {
-			mutate_incoming_reference_format(value);
-		}
-		if let Some(value) = pdu_json.get_mut("prev_events") {
-			mutate_incoming_reference_format(value);
-		}
-	}
-
 	if omits_room_id(&pdu_json, room_rules) {
 		pdu_json
 			.entry("room_id".into())
@@ -339,22 +330,4 @@ pub fn with_unsigned(
 	}
 
 	pdu_json
-}
-
-fn mutate_incoming_reference_format(value: &mut CanonicalJsonValue) {
-	value
-		.as_array_mut()
-		.into_iter()
-		.flat_map(|vec| vec.iter_mut())
-		.for_each(|value| {
-			let event_id = value
-				.as_array()
-				.into_iter()
-				.find_map(|vec| vec.first())
-				.and_then(|val| extract_variant!(val, CanonicalJsonValue::String))
-				.cloned()
-				.unwrap_or_default();
-
-			*value = CanonicalJsonValue::String(event_id);
-		});
 }

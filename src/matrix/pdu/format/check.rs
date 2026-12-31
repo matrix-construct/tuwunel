@@ -97,7 +97,10 @@ pub fn check_fields(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Resu
 	// Check the presence, type and length of the `auth_events` field.
 	let auth_events = extract_required_array_field(pdu, "auth_events", MAX_AUTH_EVENTS)?;
 
-	check_references(pdu, rules)?;
+	// Stored events of versions 1 and 2 may hold the bare IDs of an earlier release.
+	if !rules.require_event_id {
+		check_references(pdu, rules)?;
+	}
 
 	// Only a create event may omit its room ID, and it has no auth events.
 	if !rules.allow_room_create_in_auth_events
@@ -135,15 +138,18 @@ fn check_content(pdu: &CanonicalJsonObject) -> Result {
 	}
 }
 
-/// Refuses event references that carry hashes, except in room versions 1 and 2,
-/// whose events also carry their ID.
+/// Refuses event references of another JSON type than their room version sends.
 ///
-/// In later versions every reference must be a string. A field that is missing or
-/// not an array is left to `check_fields`.
+/// Versions 1 and 2 send each as an array of the event's ID and its hashes,
+/// later versions as a string, the ID alone. What an array holds is not checked
+/// here, and a field that is missing or not an array is left to `check_fields`.
 pub fn check_references(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> Result {
-	if rules.require_event_id {
-		return Ok(());
-	}
+	let paired = rules.require_event_id;
+	let expected = if paired { "array" } else { "string" };
+	let misshapen = |reference: &&CanonicalJsonValue| match paired {
+		| true => reference.as_array().is_none(),
+		| false => reference.as_str().is_none(),
+	};
 
 	for field in ["prev_events", "auth_events"] {
 		if let Some(value) = pdu
@@ -151,11 +157,11 @@ pub fn check_references(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> 
 			.and_then(CanonicalJsonValue::as_array)
 			.into_iter()
 			.flatten()
-			.find(|reference| reference.as_str().is_none())
+			.find(misshapen)
 		{
 			return Err!(Request(InvalidParam(
-				"unexpected format of array item in `{field}` field in PDU: expected string, \
-				 got {value:?}"
+				"unexpected format of array item in `{field}` field in PDU: expected \
+				 {expected}, got {value:?}"
 			)));
 		}
 	}
@@ -584,6 +590,11 @@ mod tests {
 
 			legacy.insert(field.into(), references.clone());
 			check_pdu_format(&legacy, &EventFormatRules::V1).expect("legacy reference");
+
+			let bare: CanonicalJsonValue = vec!["$eventid".into()].into();
+
+			legacy.insert(field.into(), bare);
+			check_pdu_format(&legacy, &EventFormatRules::V1).expect("stored without hashes");
 
 			let mut pdu = pdu_v3();
 

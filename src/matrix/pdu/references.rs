@@ -1,9 +1,9 @@
 //! Event references in `prev_events` and `auth_events`.
 //!
 //! Room versions 1 and 2 reference an event as `[event_id, {"sha256": hash}]`,
-//! later versions by its ID alone. An event built here or imported is stored
-//! as it was signed, while one received over federation is stored with bare IDs,
-//! so a stored event can hold either.
+//! later versions by its ID alone. Events are stored as they were signed, but
+//! earlier releases kept bare IDs in every version, so a stored event can hold
+//! either.
 
 #[cfg(test)]
 mod tests;

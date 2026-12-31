@@ -27,6 +27,7 @@ use crate::RumaInline;
 
 type Seen = BTreeSet<OwnedEventId>;
 type Pending = VecDeque<(OwnedEventId, bool)>;
+type Fetched = (OwnedEventId, bool, Result<CanonicalJsonObject>);
 
 /// arbitrary number but synapse's is 20 and we can handle lots of these anyways
 const LIMIT_MAX: usize = 50;
@@ -157,7 +158,7 @@ async fn next_missing_event<Fetch, Fut>(
 ) -> Option<(OwnedEventId, CanonicalJsonObject)>
 where
 	Fetch: Fn((OwnedEventId, bool)) -> Fut + Sync,
-	Fut: Future<Output = (OwnedEventId, bool, Result<CanonicalJsonObject>)> + Send,
+	Fut: Future<Output = Fetched> + Send,
 {
 	loop {
 		let width = automatic_width();
@@ -223,7 +224,10 @@ fn redacted(
 
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+	use std::{
+		future::ready,
+		sync::atomic::{AtomicUsize, Ordering::Relaxed},
+	};
 
 	use axum_extra::extract::cookie::CookieJar;
 	use futures::stream::FuturesOrdered;
@@ -235,7 +239,7 @@ mod tests {
 	use tuwunel_core::err;
 	use tuwunel_matrix::pdu::MAX_PREV_EVENTS;
 
-	use super::{EARLIEST_MAX, RumaInline, WALK_MAX, next_missing_event, walk_seed};
+	use super::{EARLIEST_MAX, Fetched, RumaInline, WALK_MAX, next_missing_event, walk_seed};
 
 	fn event_ids(prefix: &str, len: usize) -> Vec<OwnedEventId> {
 		(0..len)
@@ -290,8 +294,6 @@ mod tests {
 	#[tokio::test]
 	async fn walk_lookups_bounded_by_cap_not_request() {
 		let body = request(Vec::new(), event_ids("latest", 5_000));
-		let (mut seen, mut pending) = walk_seed(&body);
-		let seen_max = seen.len().saturating_add(WALK_MAX);
 		let lookups = AtomicUsize::new(0);
 		let room_id = body.room_id.clone();
 		let fetch = async |(event_id, is_latest): (OwnedEventId, bool)| {
@@ -303,13 +305,48 @@ mod tests {
 			(event_id, is_latest, event)
 		};
 
-		let mut fetches = FuturesOrdered::new();
-
-		let result =
-			next_missing_event(&body, &fetch, seen_max, &mut seen, &mut pending, &mut fetches)
-				.await;
+		let result = first_missing_event(&body, &fetch).await;
 
 		assert!(result.is_none());
 		assert_eq!(lookups.load(Relaxed), 2 * WALK_MAX);
+	}
+
+	async fn first_missing_event<Fetch, Fut>(
+		body: &RumaInline<Request>,
+		fetch: &Fetch,
+	) -> Option<(OwnedEventId, CanonicalJsonObject)>
+	where
+		Fetch: Fn((OwnedEventId, bool)) -> Fut + Sync,
+		Fut: Future<Output = Fetched> + Send,
+	{
+		let (mut seen, mut pending) = walk_seed(body);
+
+		next_missing_event(
+			body,
+			fetch,
+			seen.len().saturating_add(WALK_MAX),
+			&mut seen,
+			&mut pending,
+			&mut FuturesOrdered::new(),
+		)
+		.await
+	}
+
+	#[tokio::test]
+	async fn walk_follows_a_reference_with_hashes() {
+		let body = request(Vec::new(), event_ids("latest", 1));
+		let fetch = |(event_id, is_latest): (OwnedEventId, bool)| {
+			let prev_events = json!([["$earlier:example.com", { "sha256": "hash" }]]);
+			let event = json!({ "room_id": body.room_id, "prev_events": prev_events });
+			let event = serde_json::from_value(event).map_err(Into::into);
+
+			ready((event_id, is_latest, event))
+		};
+
+		let (missing, _) = first_missing_event(&body, &fetch)
+			.await
+			.expect("the event before the latest");
+
+		assert_eq!(missing, "$earlier:example.com");
 	}
 }

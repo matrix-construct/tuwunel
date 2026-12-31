@@ -1,10 +1,21 @@
-use ruma::{CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, event_id, owned_event_id};
+use ruma::{
+	CanonicalJsonObject, CanonicalJsonValue, RoomVersionId, event_id, owned_event_id, room_id,
+};
 use serde_json::json;
 
 use super::{super::Pdu, legacy_reference, reference_ids};
-use crate::pdu::{format::tests::object, into_outgoing_federation};
+use crate::pdu::{format::tests::object, from_incoming_federation, into_outgoing_federation};
 
-/// A room version 1 or 2 event as its origin signed it and an import stores it.
+#[test]
+fn a_stored_reference_with_hashes_is_served_as_signed() {
+	let event = legacy_event();
+
+	for version in [RoomVersionId::V1, RoomVersionId::V2] {
+		assert_eq!(into_outgoing_federation(event.clone(), &version), event, "{version}");
+	}
+}
+
+// As the event's origin signed it, which is how it is stored.
 fn legacy_event() -> CanonicalJsonObject {
 	object(json!({
 		"event_id": "$e:origin.test", "type": "m.room.message", "room_id": "!r:origin.test",
@@ -19,22 +30,8 @@ fn legacy_event() -> CanonicalJsonObject {
 }
 
 #[test]
-fn a_stored_reference_with_hashes_is_served_as_signed() {
-	let event = legacy_event();
-
-	for version in [RoomVersionId::V1, RoomVersionId::V2] {
-		assert_eq!(into_outgoing_federation(event.clone(), &version), event, "{version}");
-	}
-}
-
-#[test]
 fn pdu_reads_both_reference_forms() {
-	let legacy = legacy_event();
-	let mut bare = legacy.clone();
-
-	bare.insert("prev_events".into(), vec!["$p:origin.test".into()].into());
-
-	for event in [legacy, bare] {
+	for event in [legacy_event(), bare_event()] {
 		let pdu = Pdu::from_object(event).expect("valid PDU");
 
 		assert_eq!(pdu.prev_events.as_slice(), [owned_event_id!("$p:origin.test")]);
@@ -46,6 +43,14 @@ fn pdu_reads_both_reference_forms() {
 
 	broken.insert("prev_events".into(), vec![empty].into());
 	Pdu::from_object(broken).expect_err("a pair without an event ID");
+}
+
+// The legacy event as earlier releases stored it, without its previous event's hash.
+fn bare_event() -> CanonicalJsonObject {
+	let mut bare = legacy_event();
+
+	bare.insert("prev_events".into(), vec!["$p:origin.test".into()].into());
+	bare
 }
 
 #[test]
@@ -61,8 +66,7 @@ fn reference_ids_reads_both_forms() {
 	assert_eq!(reference_ids(None).count(), 0);
 }
 
-/// The event is a room's create event as Synapse stored it, and the hash is the
-/// one Synapse put in the next event's reference to it.
+// A create event as Synapse stored it, and the hash in its next event's reference.
 #[test]
 fn a_legacy_reference_has_the_hash_synapse_gives_it() {
 	let create = object(json!({
@@ -83,4 +87,43 @@ fn a_legacy_reference_has_the_hash_synapse_gives_it() {
 	let expected = json!([event_id, { "sha256": "WnbLRryuupGqDiqSV+D1BAkMm+5AzgowhsUThV3cWuQ" }]);
 
 	assert_eq!(reference, CanonicalJsonValue::try_from(expected).expect("canonical JSON"));
+}
+
+#[test]
+fn a_received_legacy_event_is_sent_on_unchanged() {
+	assert_eq!(into_outgoing_federation(received(), &RoomVersionId::V1), legacy_event());
+}
+
+fn received() -> CanonicalJsonObject {
+	let rules = RoomVersionId::V1.rules().expect("known version");
+
+	from_incoming_federation(
+		room_id!("!r:origin.test"),
+		event_id!("$e:origin.test"),
+		legacy_event(),
+		&rules,
+	)
+}
+
+#[test]
+fn a_received_legacy_event_with_a_bare_id_is_refused() {
+	let rules = RoomVersionId::V1.rules().expect("known version");
+	let room_id = room_id!("!r:origin.test");
+	let event_id = event_id!("$e:origin.test");
+	let receive = |event| Pdu::from_object_federation(room_id, event_id, event, &rules);
+
+	receive(legacy_event()).expect("references as they are sent");
+	receive(bare_event()).expect_err("a bare ID, which is not sent on as it came");
+}
+
+#[test]
+fn a_reference_to_a_received_event_has_its_real_hash() {
+	assert_eq!(reference_to(received()), reference_to(legacy_event()));
+}
+
+fn reference_to(event: CanonicalJsonObject) -> CanonicalJsonValue {
+	let rules = RoomVersionId::V1.rules().expect("known version");
+	let event = into_outgoing_federation(event, &RoomVersionId::V1);
+
+	legacy_reference(event_id!("$e:origin.test"), &event, &rules).expect("hashed")
 }

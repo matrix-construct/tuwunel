@@ -4,9 +4,13 @@
 //! The signature covers both, so other servers refuse an event signed in any
 //! other form.
 
+use futures::TryStreamExt;
 use ruma::{
-	RoomId, RoomVersionId,
-	events::room::{create::RoomCreateEventContent, join_rules::JoinRule},
+	OwnedEventId, RoomId, RoomVersionId,
+	events::{
+		StateEventType,
+		room::{create::RoomCreateEventContent, join_rules::JoinRule},
+	},
 	room_id,
 	signatures::Verified,
 };
@@ -16,7 +20,7 @@ use tuwunel_matrix::pdu::into_outgoing_federation;
 use super::{RoomMutexGuard, at_write::text};
 use crate::{
 	Services,
-	test_utils::{alice, created_room, fixture, send},
+	test_utils::{alice, created_room, fixture, leaves, send},
 };
 
 /// An event sent to a room version 1 or 2 room verifies in its federation form.
@@ -69,4 +73,41 @@ async fn create_room(
 	};
 
 	created_room(services, room, creator, &create, JoinRule::Invite, state_lock).await
+}
+
+/// The auth chain of an event in a room version 1 room is followed.
+///
+/// The walk reads the stored references, which carry hashes there. An unreadable
+/// one would leave state resolution with an incomplete chain.
+#[tokio::test]
+async fn a_legacy_auth_chain_is_followed() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, version) = (room_id!("!chain:localhost"), RoomVersionId::V1);
+	let state_lock = services.state.mutex.lock(room).await;
+
+	create_room(services, room, &version, &state_lock).await?;
+
+	let accessor = &services.state_accessor;
+	let create = accessor
+		.room_state_get_id(room, &StateEventType::RoomCreate, "")
+		.await?;
+
+	let join = accessor
+		.room_state_get_id(room, &StateEventType::RoomMember, alice().as_str())
+		.await?;
+
+	let rules = leaves(services, room).await;
+	let chain: Vec<OwnedEventId> = services
+		.auth_chain
+		.event_ids_iter(room, &version, rules.iter().map(AsRef::as_ref))
+		.try_collect()
+		.await?;
+
+	assert_eq!(chain, [create, join]);
+
+	Ok(())
 }

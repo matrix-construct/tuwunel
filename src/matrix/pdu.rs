@@ -250,7 +250,7 @@ impl Pdu {
 
 	/// Normalizes federation wire fields and validates PDU format and room ID.
 	///
-	/// Size is checked on receipt, before restoring IDs or collapsing references.
+	/// Size is checked on receipt, before restoring IDs.
 	/// Signature, content-hash, and authorization validation remain the caller's
 	/// responsibility.
 	///
@@ -283,6 +283,12 @@ impl Pdu {
 	) -> Result<(Self, CanonicalJsonObject)> {
 		let json = from_incoming_federation(room_id, event_id, json, rules);
 		check_fields(&json, &rules.event_format)?;
+
+		// `check_fields` leaves stored events of versions 1 and 2 their bare IDs.
+		if rules.event_format.require_event_id {
+			check_references(&json, &rules.event_format)?;
+		}
+
 		let pdu = Self::from_object(json.clone())?;
 		check_room_id(&pdu, room_id)?;
 

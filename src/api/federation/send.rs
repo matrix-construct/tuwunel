@@ -823,18 +823,19 @@ async fn handle_edu_signing_key_update(
 
 #[cfg(test)]
 mod tests {
-	use ruma::{CanonicalJsonObject, OwnedEventId, event_id, room_id};
-	use serde_json::json;
+	use ruma::{OwnedEventId, event_id, room_id};
+	use serde_json::{Value as JsonValue, json};
 
 	use super::{Pdu, TxnPdus, already_sorted, sort_pdus};
 
 	fn pdu(index: usize, id: &OwnedEventId, prev: &[&OwnedEventId]) -> (usize, Pdu) {
-		let prev_events: Vec<&str> = prev.iter().map(|e| e.as_str()).collect();
-		let value: CanonicalJsonObject =
-			serde_json::from_value(json!({ "prev_events": prev_events }))
-				.expect("valid canonical json");
+		pdu_with(index, id, json!({ "prev_events": prev }))
+	}
 
-		(index, (room_id!("!r:example.com").to_owned(), id.clone(), value))
+	fn pdu_with(index: usize, id: &OwnedEventId, event: JsonValue) -> (usize, Pdu) {
+		let event = serde_json::from_value(event).expect("valid canonical json");
+
+		(index, (room_id!("!r:example.com").to_owned(), id.clone(), event))
 	}
 
 	fn ids() -> (OwnedEventId, OwnedEventId, OwnedEventId) {
@@ -870,15 +871,13 @@ mod tests {
 	#[test]
 	fn unsorted_when_child_with_hashes_leads() {
 		let (a, b, _c) = ids();
-		let mut child = pdu(0, &b, &[]);
-		let references = json!([[a, { "sha256": "hash" }]]);
 
-		child
-			.1
-			.2
-			.insert("prev_events".into(), references.try_into().expect("canonical json"));
+		assert!(!already_sorted(&[pdu_with_hashes(0, &b, &a), pdu(1, &a, &[])]));
+	}
 
-		assert!(!already_sorted(&[child, pdu(1, &a, &[])]));
+	// Names `prev` as room versions 1 and 2 do.
+	fn pdu_with_hashes(index: usize, id: &OwnedEventId, prev: &OwnedEventId) -> (usize, Pdu) {
+		pdu_with(index, id, json!({ "prev_events": [[prev, { "sha256": "hash" }]] }))
 	}
 
 	#[test]
@@ -899,6 +898,18 @@ mod tests {
 		let sorted = sort_pdus(pdus).await;
 
 		assert_eq!(order(&sorted), ["$a:example.com", "$b:example.com", "$c:example.com"]);
+	}
+
+	#[tokio::test]
+	async fn sort_follows_references_with_hashes() {
+		let (a, b, _c) = ids();
+		let pdus: TxnPdus = [pdu_with_hashes(0, &a, &b), pdu(1, &b, &[])]
+			.into_iter()
+			.collect();
+
+		let sorted = sort_pdus(pdus).await;
+
+		assert_eq!(order(&sorted), ["$b:example.com", "$a:example.com"]);
 	}
 
 	#[tokio::test]
