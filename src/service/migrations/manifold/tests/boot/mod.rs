@@ -9,7 +9,7 @@ use tuwunel_core::{Result, utils::TryReadyExt};
 
 use super::{
 	COPIED, LINEAR, META, SEEDED_BELOW, SKIPPED, STATE_MAPS, assert_reads_as_blobs, config,
-	ladder, room, seed_rooms, seed_store, seeded_pointer,
+	ladder, room, seed_rooms, seed_store, seeded_pointer, skipping,
 };
 use crate::{
 	Services,
@@ -31,9 +31,7 @@ const STALE: u64 = 9_999;
 #[tokio::test]
 async fn a_migrated_store_reads_its_state_after_a_restart() -> Result {
 	let configs = |phase| match phase {
-		| 3 => config()
-			.merge(("rocksdb.read_only", true))
-			.merge(("database_migrations", false)),
+		| 3 => skipping().merge(("rocksdb.read_only", true)),
 		| _ => config(),
 	};
 

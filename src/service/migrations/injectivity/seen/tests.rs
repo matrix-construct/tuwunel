@@ -188,6 +188,10 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 	db["shortstatehash_statediff"].insert(&900_u64.to_be_bytes(), &retained);
 	db["statehash_shortstatehash"].insert(b"retained", 900_u64.to_be_bytes());
 
+	// An event row names the alias, which a repair keeps before and after the state migrates.
+	seed_aliases(db, EVENTS, 105..=105, |_| b"$kept:example.org");
+	db["shorteventid_shortstatehash"].insert(&105_u64.to_be_bytes(), 900_u64.to_be_bytes());
+
 	for old in [None, Some(b"declined".as_slice())] {
 		remove_marker(db, MARKER)?;
 		remove_marker(db, SUPERSEDED)?;
@@ -213,10 +217,7 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 			.expect("recognized final marker");
 
 		assert_eq!(outcome.status, Status::Unfinished);
-		assert!(
-			count(&outcome, Shape::StatekeyOrphanEntry) > 0,
-			"unprovable statekey orphan entry remains"
-		);
+		assert!(count(&outcome, Shape::EventAlias) > 0, "a referenced event alias remains");
 
 		assert_eq!(
 			count(&outcome, Shape::DeclinedMarker),
@@ -245,6 +246,7 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 	}
 
 	seed_identity(db, STATEKEYS, b"m.room.name\xff", 201);
+	db["shorteventid_shortstatehash"].remove(&105_u64.to_be_bytes());
 	remove_marker(db, MARKER)?;
 	migrations(services).await?;
 	assert_eq!(
@@ -252,6 +254,14 @@ async fn ordinary_ladder_repairs_independent_work_and_retains_ambiguity() -> Res
 		Some(Outcome::clean()),
 		"populated ordinary pipeline verifies clean"
 	);
+
+	assert_absent(
+		db,
+		"shorteventid_eventid",
+		&105_u64.to_be_bytes(),
+		"the alias nothing refers to any more is reclaimed",
+	)
+	.await;
 
 	assert_stored(db, "shortstatehash_statediff", &900_u64.to_be_bytes(), &retained).await?;
 

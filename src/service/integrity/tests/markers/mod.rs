@@ -4,7 +4,9 @@ use tuwunel_core::{Result, config::Figment};
 
 use super::run;
 use crate::{
-	migrations::{FIX_PDU_MISSING_ROOM_ID, IMPORTED_CONDUIT_KNOCKS, fresh, markers::translate},
+	migrations::{
+		FIX_PDU_MISSING_ROOM_ID, IMPORTED_CONDUIT_KNOCKS, fresh, legacy_fresh, markers::translate,
+	},
 	test_utils::fixture,
 };
 
@@ -38,8 +40,8 @@ async fn schema_ignores_the_column_without_the_switch() -> Result {
 
 	let services = &fixture.services;
 
-	// Without the switch the fresh store's loose markers are where they belong, not stranded.
-	fresh(services).await?;
+	// Without the switch the store's loose markers are where they belong, not stranded.
+	legacy_fresh(services).await?;
 	services.db["stepid_marker"].insert("newer_compatible", [1]);
 
 	let counts = run(services, "schema").await?.counts;

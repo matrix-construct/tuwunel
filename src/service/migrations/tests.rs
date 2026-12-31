@@ -6,8 +6,11 @@ use tuwunel_database::{Json, serialize_key};
 use tuwunel_matrix::pdu::PduCount;
 
 use super::{
-	ADOPT_MODERATION, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_SUMMARIES, RERUNS,
-	SERVER_NAME_KEY, Stamp, check_server_name, fresh, is_foreign_lineage, local_user_id,
+	ADOPT_MODERATION, MARKERS, REBUILD_LIVE_THREAD_ACTIVITY, REBUILD_THREAD_ACTIVITY,
+	REBUILD_THREAD_SUMMARIES, RERUNS, SERVER_NAME_KEY, Stamp, check_server_name, fresh,
+	injectivity::MARKER as INJECTIVITY,
+	is_foreign_lineage, legacy_fresh, local_user_id,
+	manifold::MARKER as STATE_MARKER,
 	marker_present,
 	markers::{remove as remove_marker, remove_each as remove_markers},
 	migrate,
@@ -84,7 +87,13 @@ async fn profile_value_repair_reads_the_row_again() -> Result {
 	Ok(())
 }
 
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
+/// Builds a fixture config with no admin room.
+///
+/// The admin room's state would join whatever a test reads of its own rooms.
+pub(super) fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
+
+/// Builds the config of a start that skips migrations.
+pub(super) fn skipping() -> Figment { config().merge(("database_migrations", false)) }
 
 #[tokio::test]
 async fn moderation_copy_clears_the_finding() -> Result {
@@ -408,6 +417,42 @@ async fn only_an_absent_server_name_marker_is_backfilled() -> Result {
 
 	assert!(check_server_name(services).await.is_err(), "an undecodable marker refuses");
 	assert_eq!(&*global.get(SERVER_NAME_KEY).await?, [0x80_u8], "and is kept");
+
+	Ok(())
+}
+
+/// The seed of a store before the state migration awaits that migration alone.
+///
+/// Its other steps are stamped loose, at the version the release before it
+/// recorded, as every such store holds them.
+#[tokio::test]
+async fn legacy_fresh_stamps_a_store_before_the_state_migration() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let db = &services.db;
+	let global = &db["global"];
+
+	legacy_fresh(services).await?;
+
+	let settled = MARKERS
+		.into_iter()
+		.filter(|marker| marker.ne(&STATE_MARKER))
+		.chain([REBUILD_THREAD_ACTIVITY, INJECTIVITY]);
+
+	for marker in settled {
+		assert!(global.get(marker.name).await.is_ok(), "{marker} is stamped loose");
+	}
+
+	assert!(
+		global.get(STATE_MARKER.name).await.is_missing(),
+		"the state migration is pending"
+	);
+	assert!(global.get(b"marker_layout").await.is_missing(), "no namespace is selected");
+	assert!(db["stepid_marker"].is_empty().await?, "and it holds no marker");
+	assert_eq!(services.globals.db.database_version().await, 17, "the version of that release");
 
 	Ok(())
 }

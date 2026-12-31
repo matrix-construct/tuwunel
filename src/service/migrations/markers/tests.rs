@@ -1,9 +1,7 @@
 use std::{collections::BTreeMap, panic::AssertUnwindSafe, sync::Arc};
 
 use futures::{FutureExt, TryStreamExt};
-use tuwunel_core::{
-	Error, Result, Server, config::Figment, itertools::Itertools, result::NotFound,
-};
+use tuwunel_core::{Error, Result, Server, itertools::Itertools, result::NotFound};
 use tuwunel_database::{Database, Map};
 
 use super::{
@@ -15,7 +13,8 @@ use crate::{
 		CLEAR_STATE_LOCAL_ERROR_MEMOS, FIX_PDU_MISSING_ROOM_ID, MARKERS,
 		REBUILD_THREAD_SUMMARIES, RERUNS,
 		Rerun::{Clear, Refuse},
-		SPLIT_CONDUIT_HIGHLIGHT, fresh, migrate, migrations,
+		SPLIT_CONDUIT_HIGHLIGHT, legacy_fresh, migrate, migrations,
+		tests::{config, skipping},
 	},
 	test_utils::{Warnings, fixture, open_server},
 };
@@ -195,8 +194,7 @@ async fn unregistered_stamp_panics_and_writes_nothing() -> Result {
 
 #[tokio::test]
 async fn check_precedes_the_migrations_off_return() -> Result {
-	let config = config().merge(("database_migrations", false));
-	let Some(fixture) = fixture(config).await? else {
+	let Some(fixture) = fixture(skipping()).await? else {
 		return Ok(());
 	};
 
@@ -475,7 +473,7 @@ async fn translate_moves_a_tuwunel_store() -> Result {
 	let (services, db) = (&fixture.services, &fixture.services.db);
 	let global = &db["global"];
 
-	fresh(services).await?;
+	legacy_fresh(services).await?;
 
 	// Three steps a fresh store does not stamp, and a declined repair's record.
 	global.insert("split_conduit_highlight", []);
@@ -560,7 +558,7 @@ async fn translate_covers_every_marker_the_ladder_stamps() -> Result {
 
 	let (services, db) = (&fixture.services, &fixture.services.db);
 
-	fresh(services).await?;
+	legacy_fresh(services).await?;
 	migrate(services).await?;
 	translate(db, db.txn()).await?.try_execute()?;
 
@@ -663,8 +661,6 @@ async fn foreign_present_reads_global_in_both_regimes() -> Result {
 
 	Ok(())
 }
-
-fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
 
 fn namespace(db: &Database) { db["global"].insert(LAYOUT, [LAYOUT_VERSION]); }
 

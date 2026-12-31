@@ -21,6 +21,8 @@ use tuwunel_core::{
 };
 use tuwunel_database::deserialize_from_slice;
 
+#[cfg(test)]
+use self::markers::{Storage, storage as marker_storage};
 use self::{
 	Rerun::{Clear, Refuse},
 	account_status::migrate_account_status,
@@ -601,6 +603,40 @@ pub(crate) async fn fresh(services: &Services) -> Result {
 	warn!("Created new RocksDB database with version {DATABASE_VERSION}");
 
 	Ok(())
+}
+
+/// Stamps a fresh database as the last release before the state migration left
+/// one.
+///
+/// It stamps the markers that release gave a fresh database, each a loose key,
+/// and that release's version. The state migration is left pending, so a test
+/// database seeded on it takes that step at its next start.
+#[cfg(test)]
+pub(crate) async fn legacy_fresh(services: &Services) -> Result {
+	let db = &services.db;
+
+	services
+		.globals
+		.db
+		.bump_database_version(manifold::LEGACY_VERSION);
+
+	db["global"].insert(SERVER_NAME_KEY, services.server.name.as_str());
+
+	assert_eq!(
+		marker_storage(db).await?,
+		Storage::Loose,
+		"a namespaced database is no release's before the state migration"
+	);
+
+	MARKERS
+		.into_iter()
+		.filter(|marker| marker.ne(&manifold::MARKER))
+		.chain(once(REBUILD_THREAD_ACTIVITY))
+		.try_stream()
+		.try_for_each(|marker| stamp_marker(db, marker))
+		.await?;
+
+	mark_clean_injectivity(services).await
 }
 
 /// Reports whether a database holds nothing a migration could act on.

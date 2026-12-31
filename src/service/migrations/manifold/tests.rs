@@ -15,7 +15,7 @@ use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 use futures::TryStreamExt;
 use ruma::{OwnedEventId, RoomId};
 use serde_json::json;
-use tuwunel_core::{Error, Result, arrayvec::ArrayString, config::Figment, err};
+use tuwunel_core::{Error, Result, arrayvec::ArrayString, err};
 use tuwunel_database::Database;
 
 use super::{
@@ -30,6 +30,7 @@ use super::{
 	migrate, missing,
 	sink::Sink,
 };
+pub(super) use crate::migrations::tests::{config, skipping};
 use crate::{
 	Services,
 	migrations::{
@@ -37,7 +38,7 @@ use crate::{
 		conduit::migrate_pdus,
 		fresh,
 		injectivity::fix as fix_injectivity,
-		is_fresh, marker_present,
+		is_fresh, legacy_fresh, marker_present,
 		markers::{present as stamped, stamp as stamp_marker},
 		run_once,
 	},
@@ -384,17 +385,12 @@ async fn the_step_reads_back_before_it_returns() -> Result {
 	Ok(())
 }
 
-/// Builds a fixture config with no admin room.
-///
-/// The admin room's legacy state would join every census a test takes.
-pub(super) fn config() -> Figment { Figment::new().merge(("admin.room.create", false)) }
-
 /// Writes a store as a release before the state migration left it, with one
 /// local user.
 ///
 /// It holds no room; [`seed_rooms`] writes them.
 pub(super) async fn seed_store(services: &Services) -> Result {
-	fresh(services).await?;
+	legacy_fresh(services).await?;
 
 	services.users.create(alice(), None, None).await
 }

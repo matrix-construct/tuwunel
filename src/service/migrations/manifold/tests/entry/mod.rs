@@ -7,10 +7,12 @@
 
 use tuwunel_core::Result;
 
-use super::{STATE_MAPS, assert_reads_as_blobs, config, ladder, seed_rooms, seed_store};
+use super::{
+	STATE_MAPS, assert_reads_as_blobs, config, ladder, seed_rooms, seed_store, skipping,
+};
 use crate::{
 	migrations::{
-		MARKERS, SERVER_NAME_KEY, fresh,
+		MARKERS, SERVER_NAME_KEY, legacy_fresh,
 		manifold::MARKER,
 		marker_present,
 		markers::{present as stamped, stamp as stamp_marker},
@@ -22,10 +24,8 @@ use crate::{
 async fn a_pending_migration_refuses_a_start_skipping_migrations() -> Result {
 	let configs = |phase| match phase {
 		| 0 => config(),
-		| 1 => config()
-			.merge(("rocksdb.read_only", true))
-			.merge(("database_migrations", false)),
-		| _ => config().merge(("database_migrations", false)),
+		| 1 => skipping().merge(("rocksdb.read_only", true)),
+		| _ => skipping(),
 	};
 
 	let Some((phase, fixture)) = phased_fixture(3, configs).await? else {
@@ -98,7 +98,7 @@ async fn a_store_without_users_but_with_state_migrates() -> Result {
 	let db = &services.db;
 
 	if phase == 0 {
-		fresh(services).await?;
+		legacy_fresh(services).await?;
 		seed_rooms(services)?;
 
 		return db.engine.sync();

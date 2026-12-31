@@ -8,11 +8,11 @@
 use ruma::room_id;
 use tuwunel_core::{Result, config::Figment, result::NotFound};
 
-use super::config;
+use super::{config, skipping};
 use crate::{
 	Services,
 	migrations::{
-		FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, is_fresh,
+		FOREIGN_LINEAGE_MARKER, SERVER_NAME_KEY, fresh, is_fresh, legacy_fresh,
 		manifold::legacy::encode::{blob, pointer},
 		migrations,
 	},
@@ -55,8 +55,6 @@ async fn assert_newer_is_refused(config: Figment) -> Result {
 async fn a_start_skipping_migrations_refuses_a_newer_database() -> Result {
 	assert_newer_is_refused(skipping()).await
 }
-
-fn skipping() -> Figment { config().merge(("database_migrations", false)) }
 
 #[tokio::test]
 async fn an_undecodable_version_refuses_ahead_of_the_fresh_test() -> Result {
@@ -140,7 +138,7 @@ async fn a_foreign_import_ended_at_its_name_stamp_boots_again() -> Result {
 	match phase {
 		// Local users, no name stamp and no lineage key, as Conduit leaves a database.
 		| 0 => {
-			fresh(services).await?;
+			legacy_fresh(services).await?;
 			global.remove(SERVER_NAME_KEY);
 			globals.bump_database_version(NEWER);
 			services.users.create(alice(), None, None).await?;

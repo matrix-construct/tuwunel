@@ -55,8 +55,11 @@ const DIGESTS: &str = "statehash_shortstatehash";
 
 const POINTERS: &str = "roomid_shortstatehash";
 
-/// The version every release before the state migration records.
-const LEGACY_VERSION: u64 = 17;
+/// The version the last releases before the state migration record.
+///
+/// An aborted step says by it whether the release a database came from still
+/// opens it.
+pub(super) const LEGACY_VERSION: u64 = 17;
 
 /// The database version a migrated database records; no later build refuses a
 /// database by number.
