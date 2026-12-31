@@ -11,8 +11,8 @@ mod tests;
 use std::{fmt, iter::from_fn, marker::PhantomData};
 
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId,
-	room_version_rules::RoomVersionRules, signatures::reference_hash,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, RoomVersionId,
+	signatures::reference_hash,
 };
 use serde::{
 	Deserialize, Deserializer,
@@ -20,6 +20,9 @@ use serde::{
 };
 use smallvec::{Array, SmallVec};
 use tuwunel_core::Result;
+
+use super::into_outgoing_federation;
+use crate::room_version::rules as room_version_rules;
 
 struct References<A>(PhantomData<A>);
 
@@ -43,16 +46,23 @@ pub fn reference_ids(value: Option<&CanonicalJsonValue>) -> impl Iterator<Item =
 		})
 }
 
-/// Builds the room version 1 and 2 reference to an event.
+/// Builds the room version 1 and 2 reference to a stored event.
 ///
-/// The event must be in its federation form, which its reference hash covers.
+/// The hash covers the event's federation form, the one other servers have.
+/// Without the event, it is left empty.
 pub fn legacy_reference(
 	event_id: &EventId,
-	event: &CanonicalJsonObject,
-	rules: &RoomVersionRules,
+	event: Option<CanonicalJsonObject>,
+	room_version: &RoomVersionId,
 ) -> Result<CanonicalJsonValue> {
-	let hashes = [("sha256".into(), reference_hash(event, rules)?.into())];
-	let hashes = CanonicalJsonValue::Object(hashes.into());
+	let rules = room_version_rules(room_version)?;
+	let hash = event
+		.map(|event| into_outgoing_federation(event, room_version))
+		.map(|event| reference_hash(&event, &rules))
+		.transpose()?
+		.unwrap_or_default();
+
+	let hashes = CanonicalJsonValue::Object([("sha256".into(), hash.into())].into());
 
 	Ok(vec![event_id.as_str().into(), hashes].into())
 }

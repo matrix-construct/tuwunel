@@ -81,9 +81,8 @@ fn a_legacy_reference_has_the_hash_synapse_gives_it() {
 		"origin_server_ts": 1_794_066_408_806_u64, "sender": "@fern:fixture.test",
 	}));
 
-	let rules = RoomVersionId::V1.rules().expect("known version");
 	let event_id = event_id!("$179406640849BLfzI:fixture.test");
-	let reference = legacy_reference(event_id, &create, &rules).expect("hashed");
+	let reference = legacy_reference(event_id, Some(create), &RoomVersionId::V1).expect("hashed");
 	let expected = json!([event_id, { "sha256": "WnbLRryuupGqDiqSV+D1BAkMm+5AzgowhsUThV3cWuQ" }]);
 
 	assert_eq!(reference, CanonicalJsonValue::try_from(expected).expect("canonical JSON"));
@@ -122,8 +121,13 @@ fn a_reference_to_a_received_event_has_its_real_hash() {
 }
 
 fn reference_to(event: CanonicalJsonObject) -> CanonicalJsonValue {
-	let rules = RoomVersionId::V1.rules().expect("known version");
-	let event = into_outgoing_federation(event, &RoomVersionId::V1);
+	legacy_reference(event_id!("$e:origin.test"), Some(event), &RoomVersionId::V1)
+		.expect("hashed")
+}
 
-	legacy_reference(event_id!("$e:origin.test"), &event, &rules).expect("hashed")
+#[test]
+fn a_reference_to_an_event_with_bare_ids_has_the_hash_it_is_sent_with() {
+	let sent = into_outgoing_federation(bare_event(), &RoomVersionId::V1);
+
+	assert_eq!(reference_to(bare_event()), reference_to(sent));
 }

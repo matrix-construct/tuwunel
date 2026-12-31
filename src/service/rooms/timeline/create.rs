@@ -8,7 +8,7 @@ use std::cmp;
 
 use futures::{StreamExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, MilliSecondsSinceUnixEpoch, OwnedEventId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId,
 	OwnedRoomId, RoomId, RoomVersionId, UserId,
 	events::TimelineEventType,
 	room_version_rules::{EventsReferenceFormatVersion, RoomIdFormatVersion, RoomVersionRules},
@@ -17,9 +17,11 @@ use ruma::{
 };
 use serde_json::{from_str, value::to_raw_value};
 use tuwunel_core::{
-	Error, Result, boxed, err, implement,
+	Err, Error, Result, boxed, err, implement,
 	utils::{
-		IterStream, ReadyExt, TryReadyExt, millis_since_unix_epoch, stream::TryIgnore,
+		IterStream, ReadyExt, TryReadyExt, millis_since_unix_epoch,
+		result::NotFound,
+		stream::{TryIgnore, WidebandExt},
 		to_canonical_object,
 	},
 };
@@ -27,7 +29,7 @@ use tuwunel_matrix::{
 	event::Event,
 	pdu::{
 		Content, EventHash, PduBuilder, PduEvent, PrevEvents, check_fields, check_local_nesting,
-		check_local_size, into_outgoing_federation, legacy_reference,
+		check_local_size, legacy_reference,
 	},
 	room::state::resolution::{auth_check, events::power_levels::integer_levels},
 	room_version::{self, CreateContent},
@@ -196,7 +198,7 @@ pub async fn create_hash_and_sign_event<'a>(
 			[("prev_events", &*pdu.prev_events), ("auth_events", &*pdu.auth_events)]
 		{
 			let references = self
-				.legacy_references(event_ids, &room_version, &version_rules)
+				.legacy_references(event_ids, &room_version)
 				.await?;
 
 			pdu_json.insert(field.into(), references);
@@ -258,27 +260,38 @@ fn without_target(mut content: CanonicalJsonObject) -> CanonicalJsonObject {
 
 /// Builds the room version 1 and 2 references to stored events.
 ///
-/// Each event is hashed in the form it is sent in. One that cannot be read
-/// returns its error.
+/// An event that is not held gets an empty hash. A timeline position that has
+/// lost its event, or any other failed read, returns an error.
 #[implement(super::Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-async fn legacy_references(
+pub(super) async fn legacy_references(
 	&self,
 	event_ids: &[OwnedEventId],
 	room_version: &RoomVersionId,
-	rules: &RoomVersionRules,
 ) -> Result<CanonicalJsonValue> {
 	event_ids
 		.iter()
 		.stream()
-		.then(async |event_id| {
-			let event = self.get_pdu_json(event_id).await?;
+		.wide_then(async |event_id| {
+			let event = self.held_pdu_json(event_id).await?;
 
-			legacy_reference(event_id, &into_outgoing_federation(event, room_version), rules)
+			legacy_reference(event_id, event, room_version)
 		})
 		.try_collect()
 		.await
 		.map(CanonicalJsonValue::Array)
+}
+
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn held_pdu_json(&self, event_id: &EventId) -> Result<Option<CanonicalJsonObject>> {
+	let event = self.get_pdu_json(event_id).await.present()?;
+
+	if event.is_some() || self.get_pdu_id(event_id).await.is_missing() {
+		return Ok(event);
+	}
+
+	Err!(Database("{event_id} has a timeline position, and its event is lost."))
 }
 
 #[implement(super::Service)]

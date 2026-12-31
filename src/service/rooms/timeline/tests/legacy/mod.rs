@@ -6,7 +6,7 @@
 
 use futures::TryStreamExt;
 use ruma::{
-	OwnedEventId, RoomId, RoomVersionId,
+	CanonicalJsonValue, EventId, OwnedEventId, RoomId, RoomVersionId, event_id,
 	events::{
 		StateEventType,
 		room::{create::RoomCreateEventContent, join_rules::JoinRule},
@@ -14,16 +14,18 @@ use ruma::{
 	room_id,
 	signatures::Verified,
 };
-use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::pdu::into_outgoing_federation;
+use serde_json::json;
+use tuwunel_core::{Result, config::Figment, utils::IterStream};
+use tuwunel_matrix::pdu::{into_outgoing_federation, legacy_reference};
 
 use super::{RoomMutexGuard, at_write::text};
 use crate::{
 	Services,
-	test_utils::{alice, created_room, fixture, leaves, send},
+	test_utils::{alice, created_room, damage_root, fixture, leaves, send},
 };
 
-/// An event sent to a room version 1 or 2 room verifies in its federation form.
+/// An event sent to a room version 1 or 2 room verifies in its federation form,
+/// and names each event it references with that event's hash.
 ///
 /// Its signature covers the hashes in its references, so a reference signed in
 /// any other form than it is sent in makes other servers drop the event.
@@ -53,6 +55,16 @@ async fn an_event_in_a_legacy_room_verifies_as_sent() -> Result {
 			.await?;
 
 		assert_eq!(verified, Verified::All, "{version}");
+
+		let pdu = services.timeline.get_pdu(&sent).await?;
+		let lists = [("prev_events", &*pdu.prev_events), ("auth_events", &*pdu.auth_events)];
+
+		for (field, named) in lists {
+			let references = references_to(services, named, &version).await?;
+
+			assert!(!references.is_empty(), "{version} {field}");
+			assert_eq!(wire[field], references, "{version} {field}");
+		}
 	}
 
 	Ok(())
@@ -73,6 +85,24 @@ async fn create_room(
 	};
 
 	created_room(services, room, creator, &create, JoinRule::Invite, state_lock).await
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn references_to(
+	services: &Services,
+	event_ids: &[OwnedEventId],
+	version: &RoomVersionId,
+) -> Result<Vec<CanonicalJsonValue>> {
+	event_ids
+		.iter()
+		.try_stream()
+		.and_then(async |event_id| {
+			let event = services.timeline.get_pdu_json(event_id).await?;
+
+			legacy_reference(event_id, Some(event), version)
+		})
+		.try_collect()
+		.await
 }
 
 /// The auth chain of an event in a room version 1 room is followed.
@@ -110,4 +140,47 @@ async fn a_legacy_auth_chain_is_followed() -> Result {
 	assert_eq!(chain, [create, join]);
 
 	Ok(())
+}
+
+/// A reference to an event this server does not hold has an empty hash.
+///
+/// One to an event whose row does not decode is an error instead, and so is one
+/// to a timeline position that has lost its event.
+#[tokio::test]
+async fn only_an_event_not_held_has_an_empty_hash() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!damaged:localhost");
+	let absent = event_id!("$absent:remote.test");
+	let unreadable = event_id!("$unreadable:remote.test");
+	let lost = event_id!("$lost:remote.test");
+	let expected = json!([[absent, { "sha256": "" }]]);
+	let _short_id = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await?;
+
+	services.db["eventid_outlierpdu"].insert(unreadable, b"{");
+	damage_root(services, room, lost).await?;
+
+	assert_eq!(reference_to(services, absent).await?, CanonicalJsonValue::try_from(expected)?);
+
+	for damaged in [unreadable, lost] {
+		reference_to(services, damaged)
+			.await
+			.expect_err("the event is damaged");
+	}
+
+	Ok(())
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn reference_to(services: &Services, event_id: &EventId) -> Result<CanonicalJsonValue> {
+	services
+		.timeline
+		.legacy_references(&[event_id.to_owned()], &RoomVersionId::V1)
+		.await
 }
