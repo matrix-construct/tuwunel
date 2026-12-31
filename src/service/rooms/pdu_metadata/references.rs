@@ -5,7 +5,6 @@ use ruma::{
 use tuwunel_core::{
 	Err, Result, boxed, implement,
 	smallvec::SmallVec,
-	trace,
 	utils::{
 		result::NotFound,
 		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore},
@@ -308,15 +307,7 @@ pub(crate) fn stage_soft_fail_cleared(&self, txn: &mut Txn, event_id: &EventId) 
 pub async fn delete_all_referenced_for_room(&self, room_id: &RoomId) -> Result {
 	let prefix = (room_id, Interfix);
 
-	self.db
-		.referencedevents
-		.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_for_each(|key| {
-			trace!(?key, "Removing key");
-			self.db.referencedevents.remove(key);
-		})
-		.await;
+	self.db.referencedevents.del_prefix(&prefix).await;
 
 	Ok(())
 }

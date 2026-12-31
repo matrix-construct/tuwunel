@@ -8,10 +8,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use futures::{Stream, StreamExt, pin_mut};
 use ruma::{DeviceId, OwnedUserId, RoomId, UserId, api::client::filter::LazyLoadOptions};
-use tuwunel_core::{
-	Result, implement,
-	utils::{IterStream, ReadyExt, stream::TryIgnore},
-};
+use tuwunel_core::{Result, implement, utils::IterStream};
 use tuwunel_database::{Database, Deserialized, Handle, Interfix, Map, Qry};
 
 /// Tracks room members previously sent through lazy-loading-aware endpoints.
@@ -124,12 +121,8 @@ impl crate::Service for Service {
 #[tracing::instrument(skip(self), level = "debug")]
 pub async fn reset(&self, ctx: &Context<'_>) {
 	let prefix = (ctx.user_id, ctx.device_id, ctx.room_id, Interfix);
-	self.db
-		.lazyloadedids
-		.keys_prefix_raw(&prefix)
-		.ignore_err()
-		.ready_for_each(|key| self.db.lazyloadedids.remove(key))
-		.await;
+
+	self.db.lazyloadedids.del_prefix(&prefix).await;
 }
 
 /// Retains the member events required by lazy-loading state.

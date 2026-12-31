@@ -6,11 +6,7 @@ use tuwunel_core::{
 	Result,
 	arrayvec::ArrayVec,
 	implement,
-	utils::{
-		result::NotFound,
-		stream::{ReadyExt, TryIgnore},
-		u64_from_u8,
-	},
+	utils::{result::NotFound, u64_from_u8},
 	warn,
 };
 use tuwunel_database::Txn;
@@ -318,11 +314,7 @@ pub async fn delete_all_relatesto_typed_for_room(&self, room_id: &RoomId) -> Res
 
 	self.db
 		.relatesto_typed
-		.keys_prefix_raw(&shortroomid)
-		.ignore_err()
-		.ready_for_each(|key| {
-			self.db.relatesto_typed.remove(key);
-		})
+		.del_prefix(&shortroomid)
 		.await;
 
 	Ok(())

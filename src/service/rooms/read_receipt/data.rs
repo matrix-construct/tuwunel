@@ -14,7 +14,6 @@ use tuwunel_core::{
 	Result, error, implement,
 	result::NotFound,
 	smallvec::SmallVec,
-	trace,
 	utils::{ReadyExt, TryReadyExt, stream::TryIgnore},
 };
 use tuwunel_database::{Deserialized, Interfix, Json, KeyBuf, Map, SEP, Txn, serialize_key};
@@ -320,39 +319,19 @@ impl Data {
 		let prefix = (room_id, Interfix);
 
 		self.roomuserid_privateread
-			.keys_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_for_each(|key| {
-				trace!("Removing key: {key:?}");
-				self.roomuserid_privateread.remove(key);
-			})
+			.del_prefix(&prefix)
 			.await;
 
 		self.roomuserid_lastprivatereadupdate
-			.keys_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_for_each(|key| {
-				trace!("Removing key: {key:?}");
-				self.roomuserid_lastprivatereadupdate.remove(key);
-			})
+			.del_prefix(&prefix)
 			.await;
 
 		self.roomuserid_privatereadsync
-			.keys_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_for_each(|key| {
-				trace!("Removing key: {key:?}");
-				self.roomuserid_privatereadsync.remove(key);
-			})
+			.del_prefix(&prefix)
 			.await;
 
 		self.readreceiptid_readreceipt
-			.keys_prefix_raw(&prefix)
-			.ignore_err()
-			.ready_for_each(|key| {
-				trace!("Removing key: {key:?}");
-				self.readreceiptid_readreceipt.remove(key);
-			})
+			.del_prefix(&prefix)
 			.await;
 
 		Ok(())
