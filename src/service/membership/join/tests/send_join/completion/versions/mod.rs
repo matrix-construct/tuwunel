@@ -3,9 +3,9 @@
 //! The response's state is one and the join's change to it another, each left out
 //! when it changes nothing.
 
-use std::iter::once;
+use std::iter::{empty, once};
 
-use ruma::{RoomId, RoomVersionId, events::StateEventType, room_id};
+use ruma::{RoomId, RoomVersionId, event_id, events::StateEventType, room_id};
 use serde_json::{Value, to_value};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::EventTypeExt;
@@ -15,8 +15,8 @@ use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state::event_row::State as EventState},
 	test_utils::{
-		alice, alice_join, fixture, full_state, member_event, public_room, signed, state_pointer,
-		timeline_room, versions,
+		alice, alice_join, fixture, full_state, handle_map, manifold_rows, member_event,
+		public_room, signed, state_pointer, timeline_room, versions,
 	},
 };
 
@@ -141,4 +141,65 @@ async fn a_rejoin_without_the_joiners_cell_replaces_no_state() -> Result {
 	assert_eq!(replaced, [&Value::Null; 3], "the join replaces the leave it does not follow");
 
 	Ok(())
+}
+
+/// A room joined again after its purge starts a new chain of versions, over
+/// nothing the old room left.
+///
+/// A walk that read the room's state before the purge stores the state it
+/// resolved, beside its memo, once the purge is done. The join's write clears
+/// those rows, and the only versions left are its own. A row's key ends in the
+/// complement of its version's position, which tells an older row left behind.
+#[tokio::test]
+async fn a_purged_room_rejoins_with_a_fresh_chain() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let manifold = &services.manifold;
+	let room_id = room_id!("!purged:localhost");
+	let room = public_room(services, room_id)?;
+	let join = alice_join(services, room_id, &room[0].0, &room[2].0)?;
+	let join_id = join.0.clone();
+
+	timeline_room(services, room_id, room.clone()).await?;
+
+	let tail = state_pointer(services, room_id).expect("the room has state");
+	let resolved = manifold
+		.prepare_group(room_id, tail, empty())
+		.await?;
+
+	assert!(resolved.is_some(), "a state without cells is the room's own");
+
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let force = false;
+
+	services
+		.delete
+		.delete_room(room_id, force, state_lock)
+		.await?;
+
+	assert_eq!(state_pointer(services, room_id), None, "the purge left the pointer");
+
+	let late = manifold.write_memo(resolved, tail, event_id!("$walked"));
+
+	assert_eq!(versions(services, room_id).await?, [late], "the walk stored no version");
+
+	let response = room.map(|(_, event)| event);
+	let state = ingest_response(services, room_id, &[], &response).await?;
+	let EventState { before, after } = joined_states(services, room_id, &state, join).await?;
+	let recorded: Vec<_> = once(before).chain(after).collect();
+	let rows = manifold_rows(services, room_id).await?;
+	let oldest = rows
+		.iter()
+		.filter(|(map, ..)| *map != handle_map())
+		.filter_map(|(_, key, _)| key.last_chunk())
+		.map(|stored| !u64::from_be_bytes(*stored))
+		.min();
+
+	assert_eq!(oldest, Some(before), "a row older than the join's first version");
+	assert_eq!(versions(services, room_id).await?, recorded, "a version besides the join's two");
+	assert_eq!(manifold.resolve(late).await?, None, "the walk's version still resolves");
+	assert_joined_over(services, room_id, state, alice(), &join_id).await
 }
