@@ -28,8 +28,6 @@ use tuwunel_core::{
 	warn,
 };
 
-use crate::login_ratelimit::address_key;
-
 const RANDOM_TOKEN_LENGTH: usize = 16;
 
 /// Refills per second, and the burst, of each address's questions about a
@@ -233,14 +231,10 @@ impl Service {
 	/// and is not limited. IPv6 clients in one /64 share an allowance. An exhausted
 	/// one's error names the wait for its next question.
 	pub fn check_validity_rate_limit(&self, client: IpAddr) -> Result {
-		if !self.ip_source.identifies_client(client) {
-			return Ok(());
-		}
+		let buckets = &self.validity_ratelimiter;
 
-		let client = address_key(client);
-
-		self.validity_ratelimiter
-			.check(&client, || client, VALIDITY_LIMIT, "Too many requests.")
+		self.ip_source
+			.check_client(buckets, client, VALIDITY_LIMIT, "Too many requests.")
 	}
 
 	/// Validates a registration token without consuming a use.

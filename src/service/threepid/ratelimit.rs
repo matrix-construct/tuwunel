@@ -9,7 +9,6 @@ use std::net::IpAddr;
 use tuwunel_core::{Result, implement, utils::token_bucket::Limit};
 
 use super::EmailKey;
-use crate::login_ratelimit::address_key;
 
 /// Allowance of each requestToken bucket.
 ///
@@ -33,14 +32,8 @@ mod tests;
 /// error names the wait for its next token.
 #[implement(super::Service)]
 pub fn check_ip_rate_limit(&self, client: IpAddr) -> Result {
-	if !self.ip_source.identifies_client(client) {
-		return Ok(());
-	}
-
-	let client = address_key(client);
-
-	self.ip_ratelimiter
-		.check(&client, || client, LIMIT, REFUSED)
+	self.ip_source
+		.check_client(&self.ip_ratelimiter, client, LIMIT, REFUSED)
 }
 
 /// Applies the verification-request limit for one target address.

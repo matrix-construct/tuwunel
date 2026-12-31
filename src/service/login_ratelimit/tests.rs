@@ -16,8 +16,8 @@ use ruma::{
 use tuwunel_core::{Error, Result};
 
 use super::{
-	Attempts, Axis, Hold, Limit, PRUNE_SAMPLE, Ratelimiter, Scope, Table, account_key,
-	address_key, debit_at, refund_at, reserve_at,
+	Attempts, Axis, Hold, Limit, PRUNE_SAMPLE, Ratelimiter, Scope, Table, account_key, debit_at,
+	refund_at, reserve_at,
 };
 
 const CAP: usize = 16;
@@ -543,25 +543,6 @@ fn concurrent_attempt(
 	let address = IpAddr::from(Ipv4Addr::new(192, 0, 2, 1));
 
 	reserve_at(attempts, (&user, address), limits, Scope::Login, now).is_ok()
-}
-
-#[test]
-fn address_keys_group_ipv6_prefixes_and_mapped_ipv4() {
-	let parse = |value: &str| value.parse().expect("test address");
-
-	assert_eq!(
-		address_key(parse("2001:db8:1:2::1")),
-		address_key(parse("2001:db8:1:2:ffff:ffff:ffff:ffff")),
-		"rotating the host half must not grant another budget"
-	);
-
-	assert_ne!(
-		address_key(parse("2001:db8:1:2::1")),
-		address_key(parse("2001:db8:1:3::1")),
-		"distinct IPv6 prefixes retain independent budgets"
-	);
-
-	assert_eq!(address_key(parse("::ffff:192.0.2.1")), address_key(parse("192.0.2.1")));
 }
 
 #[test]

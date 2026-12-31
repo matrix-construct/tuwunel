@@ -97,7 +97,7 @@ pub use self::{
 	encryption::Encryption,
 	federation::Federation,
 	http::Http,
-	ip_source::{IpSource, UNIX_SOCKET_PEER},
+	ip_source::{IpSource, UNIX_SOCKET_PEER, address_key},
 	livekit::Livekit,
 	logging::Logging,
 	manager::Manager,

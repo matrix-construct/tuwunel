@@ -10,7 +10,7 @@
 use std::{
 	borrow::Borrow,
 	collections::BTreeMap,
-	net::{IpAddr, Ipv6Addr},
+	net::IpAddr,
 	ops::Bound::{Excluded, Included, Unbounded},
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
@@ -18,8 +18,8 @@ use std::{
 
 use ruma::UserId;
 use tuwunel_core::{
-	Error, Result, Server, implement, smallstr::SmallString, smallvec::SmallVec,
-	utils::time::until_token, warn,
+	Error, Result, Server, config::address_key, implement, smallstr::SmallString,
+	smallvec::SmallVec, utils::time::until_token, warn,
 };
 
 /// Password login and reauthentication throttles.
@@ -316,21 +316,6 @@ fn reserve_at(
 	let hold = debit_at(&attempts.failed, &key, failed, Axis::Failed, now, RATELIMIT_MAP_CAP)?;
 
 	Ok(Reservation { key, hold, scope })
-}
-
-/// The identity of a client address for a limit counted per address.
-///
-/// An IPv4 address, mapped into IPv6 or not, stands for itself, and any other
-/// IPv6 address for its /64, which one client commonly holds whole.
-pub(crate) fn address_key(address: IpAddr) -> IpAddr {
-	match address.to_canonical() {
-		| IpAddr::V4(address) => address.into(),
-		| IpAddr::V6(address) => {
-			let [a, b, c, d, ..] = address.segments();
-
-			Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
-		},
-	}
 }
 
 fn account_key(name: impl AsRef<str>) -> AccountKey {

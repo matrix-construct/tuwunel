@@ -42,7 +42,10 @@ use crate::{
 		rooms::PolicyServer,
 	},
 	matrix::MAX_PREV_EVENTS,
-	utils::hash::{password, verify_password},
+	utils::{
+		hash::{password, verify_password},
+		token_bucket::{Limit, TokenBuckets},
+	},
 };
 
 const INVALID_LIVEKIT_URLS: [&str; 5] = [
@@ -892,7 +895,6 @@ ip_source = "cf_connecting_ip"
 
 #[test]
 fn only_a_loopback_socket_peer_identifies_no_client() {
-	let parse = |address: &str| -> IpAddr { address.parse().expect("test address parses") };
 	let cases = [
 		(IpSource::ConnectInfo, "127.0.0.1", false),
 		(IpSource::ConnectInfo, "127.0.0.2", false),
@@ -904,16 +906,54 @@ fn only_a_loopback_socket_peer_identifies_no_client() {
 		(IpSource::XRealIp, "192.0.2.1", true),
 	];
 
-	for (source, address, expected) in cases {
-		let identified = source.identifies_client(parse(address));
+	for (source, client, expected) in cases {
+		let identified = source.identifies_client(address(client));
 
-		assert_eq!(identified, expected, "{source:?} {address}");
+		assert_eq!(identified, expected, "{source:?} {client}");
 	}
 
 	assert!(
 		!IpSource::ConnectInfo.identifies_client(UNIX_SOCKET_PEER.ip()),
 		"the Unix listener's peer must identify no single client"
 	);
+}
+
+fn address(text: &str) -> IpAddr { text.parse().expect("test address parses") }
+
+#[test]
+fn address_keys_group_ipv6_prefixes_and_mapped_ipv4() {
+	assert_eq!(
+		address_key(address("2001:db8:1:2::1")),
+		address_key(address("2001:db8:1:2:ffff:ffff:ffff:ffff")),
+		"rotating the host half must not grant another budget"
+	);
+
+	assert_ne!(
+		address_key(address("2001:db8:1:2::1")),
+		address_key(address("2001:db8:1:3::1")),
+		"distinct IPv6 prefixes retain independent budgets"
+	);
+
+	assert_eq!(address_key(address("::ffff:192.0.2.1")), address_key(address("192.0.2.1")));
+}
+
+#[test]
+fn a_client_limit_skips_a_shared_address_and_groups_a_prefix() {
+	let limited = |source: IpSource, clients: [&str; 2]| {
+		let buckets = TokenBuckets::<IpAddr>::default();
+		let one = Limit { rate: 0.001, burst: 1 };
+
+		clients
+			.map(|client| source.check_client(&buckets, address(client), one, "Refused."))
+			.map(|outcome| outcome.is_err())
+	};
+
+	let peer = IpSource::ConnectInfo;
+
+	assert_eq!(limited(peer, ["127.0.0.1", "127.0.0.1"]), [false, false], "shared peer");
+	assert_eq!(limited(IpSource::XRealIp, ["127.0.0.1", "127.0.0.1"]), [false, true]);
+	assert_eq!(limited(peer, ["2001:db8:1:2::1", "2001:db8:1:2::2"]), [false, true], "one /64");
+	assert_eq!(limited(peer, ["2001:db8:1:2::1", "2001:db8:1:3::1"]), [false, false]);
 }
 
 #[test]
