@@ -3,11 +3,11 @@
 //! Resolving such an event against the state it extends can hand its cell back to
 //! the event it replaced.
 
-use ruma::{RoomVersionId, events::StateEventType, room_id};
+use ruma::{events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment};
 
-use super::{bob, created, join_rules, message, remote};
-use crate::test_utils::{fixture, full_state, receive, remote_key, remote_signed, timeline_room};
+use super::{bob, join_rules, message, remote, signed_opening};
+use crate::test_utils::{fixture, full_state, receive, timeline_room};
 
 /// Join rules that follow the room's state keep their cell when the room has
 /// since come back to that state in another version.
@@ -24,9 +24,7 @@ async fn a_state_event_extends_an_equal_state_in_another_version() -> Result {
 
 	let services = &fixture.services;
 	let room = room_id!("!versions:remote.example");
-	let key = remote_key(services, remote())?;
-	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
-	let [create, creator_join, public] = created(&sign, room)?;
+	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
 	let creator_auth = [&create.0, &creator_join.0];
 	let sent = sign(message(room, bob(), &public.0, &creator_auth, (4, 4)))?;
 	let invite = sign(join_rules(room, "invite", &sent.0, creator_auth, (5, 2)))?;

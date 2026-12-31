@@ -16,7 +16,7 @@ mod waiting;
 
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
-	room_id, user_id,
+	room_id, signatures::Ed25519KeyPair, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json, to_value, value::to_raw_value};
 use tuwunel_core::{
@@ -198,7 +198,7 @@ async fn an_accepted_event_queues_its_room_only_when_its_state_moves() -> Result
 	let creator_join = state_id(StateEventType::RoomMember, bob().as_str()).await?;
 	let adopting = message(room, bob(), &join, &[&create, &creator_join], (5, 20));
 	let key = remote_key(services, remote())?;
-	let adopting = remote_signed(remote(), &key, &RoomVersionId::V11, adopting)?;
+	let adopting = signed_by(&key, adopting)?;
 	let adopting_id = adopting.0.clone();
 	let before = pointer(services, room);
 	let _seeded = services.sticky.take_queued().count();
@@ -326,9 +326,7 @@ async fn a_federated_join_counts_its_own_member_for_push() -> Result {
 
 	let services = &fixture.services;
 	let room = room_id!("!count:remote.example");
-	let key = remote_key(services, remote())?;
-	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
-	let [create, creator_join, public] = created(&sign, room)?;
+	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
 	let auth = [&create.0, &public.0];
 	let local_join = sign(member(room, alice(), &public.0, &auth, (4, 4)))?;
 	let remote_join = sign(member(room, carol(), &local_join.0, &auth, (5, 5)))?;
@@ -403,7 +401,7 @@ async fn a_federated_first_join_copies_once_at_its_count() -> Result {
 	let services = &fixture.services;
 	let (room, predecessor) = (room_id!("!successor:remote.example"), room_id!("!old:localhost"));
 	let key = remote_key(services, remote())?;
-	let sign = |event| remote_signed(remote(), &key, &RoomVersionId::V11, event);
+	let sign = |event| signed_by(&key, event);
 	let create = json!({
 		"type": "m.room.create",
 		"state_key": "",
@@ -480,7 +478,7 @@ async fn a_message_over_an_unreadable_prev_marker_is_refused() -> Result {
 		"auth_events": change.1["auth_events"],
 	});
 
-	let message = remote_signed(remote(), &key, &RoomVersionId::V11, message)?;
+	let message = signed_by(&key, message)?;
 	let message_id = message.0.clone();
 	let before = leaves(services, room).await;
 	let state_before = pointer(services, room);
@@ -549,6 +547,35 @@ async fn branch(services: &Services, room: &RoomId) -> Result<Branch> {
 	branch_of(services, room, dave()).await
 }
 
+/// Signs the opening of a room Bob created, with the signer for his server's
+/// later events.
+///
+/// The signer owns the key, so a test signs its own events in the room with it.
+fn signed_opening(
+	services: &Services,
+	room: &RoomId,
+) -> Result<(impl Fn(JsonValue) -> Result<SignedEvent> + use<>, [SignedEvent; 3])> {
+	let (key, opening) = keyed_opening(services, room)?;
+	let sign = move |event| signed_by(&key, event);
+
+	Ok((sign, opening))
+}
+
+fn keyed_opening(
+	services: &Services,
+	room: &RoomId,
+) -> Result<(Ed25519KeyPair, [SignedEvent; 3])> {
+	let key = remote_key(services, remote())?;
+	let sign = |event| signed_by(&key, event);
+	let opening = created(&sign, room)?;
+
+	Ok((key, opening))
+}
+
+fn signed_by(key: &Ed25519KeyPair, event: JsonValue) -> Result<SignedEvent> {
+	remote_signed(remote(), key, &RoomVersionId::V11, event)
+}
+
 /// Signs Bob's create event for `room`, then what [`opened`] signs after it.
 ///
 /// The three come back in that order, the room's opening as every test that
@@ -571,9 +598,7 @@ where
 /// joiner's join is signed by this server.
 async fn branch_of(services: &Services, room: &RoomId, joiner: &UserId) -> Result<Branch> {
 	let origin = remote();
-	let key = remote_key(services, origin)?;
-	let sign = |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
-	let [create, creator_join, public] = created(&sign, room)?;
+	let (sign, [create, creator_join, public]) = signed_opening(services, room)?;
 	let create_id = create.0.clone();
 	let creator_auth = [&create_id, &creator_join.0];
 	let invite = sign(join_rules(room, "invite", &public.0, creator_auth, (4, 10)))?;

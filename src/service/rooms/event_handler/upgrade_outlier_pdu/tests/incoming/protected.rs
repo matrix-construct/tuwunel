@@ -10,9 +10,8 @@ use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 
 use super::{
-	SignedEvent, bob, message, opened,
-	pending::{redacted_by, signed_opening},
-	redaction, remote, stored,
+	SignedEvent, bob, message, opened, pending::redacted_by, redaction, remote, signed_opening,
+	stored,
 };
 use crate::{
 	Services,

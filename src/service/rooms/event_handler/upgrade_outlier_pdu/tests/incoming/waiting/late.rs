@@ -15,10 +15,10 @@ use tuwunel_matrix::pdu::PduCount;
 use super::{
 	super::{
 		SignedEvent, backfill, bob, carol, member, message,
-		pending::{erin, redacted_by, signed_opening},
+		pending::{erin, redacted_by},
 		redaction, remote,
 		replaced::hold,
-		stored,
+		signed_opening, stored,
 	},
 	Early, early, pending, placed, soft_failed,
 	weighed::policy,

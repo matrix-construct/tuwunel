@@ -17,7 +17,7 @@ use tuwunel_matrix::{Event, PduEvent};
 
 use super::{
 	super::candidate_key, SignedEvent, backfill, bob, carol, created, member, message, redaction,
-	remote, stored,
+	remote, signed_opening, stored,
 };
 use crate::{
 	Services,
@@ -307,22 +307,6 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 	assert!(!row(), "taking the row");
 
 	Ok(())
-}
-
-/// Signs the opening of a room Bob created, with the signer for his server's
-/// later events.
-///
-/// The signer owns the key, so a test signs its own events in the room with it.
-pub(super) fn signed_opening(
-	services: &Services,
-	room: &RoomId,
-) -> Result<(impl Fn(JsonValue) -> Result<SignedEvent> + use<>, [SignedEvent; 3])> {
-	let origin = remote();
-	let key = remote_key(services, origin)?;
-	let sign = move |event| remote_signed(origin, &key, &RoomVersionId::V11, event);
-	let opening = created(&sign, room)?;
-
-	Ok((sign, opening))
 }
 
 fn held((event_id, event): &SignedEvent) -> JsonValue {

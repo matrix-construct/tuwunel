@@ -15,9 +15,8 @@ use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_matrix::{PduEvent, room_version::rules as room_version_rules};
 
 use super::{
-	SignedEvent, bob, carol, member, message,
-	pending::{redacted_by, signed_opening},
-	redaction, remote, stored,
+	SignedEvent, bob, carol, member, message, pending::redacted_by, redaction, remote,
+	signed_opening, stored,
 };
 use crate::{
 	Services,

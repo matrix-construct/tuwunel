@@ -16,10 +16,10 @@ use tuwunel_matrix::{EventTypeExt, PduEvent};
 use super::{
 	super::{
 		SignedEvent, backfill, bob, carol, member, message, opened,
-		pending::{erin, redacted_by, signed_opening},
+		pending::{erin, redacted_by},
 		redaction, remote,
 		replaced::hold,
-		stored,
+		signed_opening, stored,
 	},
 	Early, early, pending, placed, redaction_of, soft_failed,
 	weighed::policy,

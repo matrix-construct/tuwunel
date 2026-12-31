@@ -14,9 +14,7 @@ use tuwunel_database::{keyval::KeyBuf, serialize_key};
 
 use super::{
 	super::{
-		MemberEvent, SignedEvent, bob, carol, member_event,
-		pending::{erin, signed_opening},
-		remote,
+		MemberEvent, SignedEvent, bob, carol, member_event, pending::erin, remote, signed_opening,
 	},
 	Early, PENDING, early, pending, soft_failed,
 };
