@@ -126,14 +126,33 @@ pub fn delta<'a>(
 	from: &'a Version,
 	to: &'a Version,
 ) -> impl Stream<Item = Result<Delta>> + Send + 'a {
-	self.delta_costed(from, to, DELTA_BUDGET)
-		.map_ok(|(cost, deltas)| {
-			let Cost { span, rows, charge, candidates, fallback } = cost;
-
-			debug!(span, rows, charge, candidates, fallback, "Read a state delta.");
-			deltas.try_stream()
-		})
+	self.delta_cells(from, to)
+		.map_ok(IterStream::try_stream)
 		.try_flatten_stream()
+}
+
+/// Reads the cells whose value differs between two versions of one room, all
+/// before the first is given.
+///
+/// They are the items of [`Self::delta`], in its order, and borrow neither
+/// version.
+///
+/// # Errors
+///
+/// Versions of two rooms, a row read that does not decode, or a failed read.
+#[implement(Service)]
+pub async fn delta_cells(
+	&self,
+	from: &Version,
+	to: &Version,
+) -> Result<impl Iterator<Item = Delta> + Send + use<>> {
+	let (cost, deltas) = self.delta_costed(from, to, DELTA_BUDGET).await?;
+
+	let Cost { span, rows, charge, candidates, fallback } = cost;
+
+	debug!(span, rows, charge, candidates, fallback, "Read a state delta.");
+
+	Ok(deltas)
 }
 
 /// Streams the cells whose value differs between two versions of one room, by
@@ -164,7 +183,7 @@ async fn delta_costed(
 	from: &Version,
 	to: &Version,
 	budget: usize,
-) -> Result<(Cost, impl Iterator<Item = Delta> + Send)> {
+) -> Result<(Cost, impl Iterator<Item = Delta> + Send + use<>)> {
 	same_room(from, to)?;
 
 	if from.at == to.at {
@@ -417,7 +436,7 @@ async fn paired(
 	room_id: &RoomId,
 	anchors: Anchors,
 	candidates: Vec<TypeStateKey>,
-) -> Result<impl Iterator<Item = Pair> + Send> {
+) -> Result<impl Iterator<Item = Pair> + Send + use<>> {
 	let Anchors { hi, lo, .. } = anchors;
 	let keys = candidates.iter().flat_map(|(kind, state_key)| {
 		let kind = kind.to_cow_str();
