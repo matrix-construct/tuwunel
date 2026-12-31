@@ -13,7 +13,7 @@ use std::{borrow::Borrow, ops::Deref};
 
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{
-	OwnedEventId, RoomId, UInt, UserId,
+	RoomId, UInt, UserId,
 	events::{
 		StateEventType, TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -167,21 +167,12 @@ async fn cell_event(
 	key: &TypeStateKey,
 	shorteventid: ShortEventId,
 ) -> Result<Option<PduEvent>> {
-	self.event_at(shorteventid)
+	self.services
+		.timeline
+		.get_pdu_from_shorteventid(shorteventid)
 		.map_ok(Some)
 		.or_else(|error| ready(unread_cell(key, error)))
 		.await
-}
-
-#[implement(Service)]
-async fn event_at(&self, shorteventid: ShortEventId) -> Result<PduEvent> {
-	let event_id: OwnedEventId = self
-		.services
-		.short
-		.get_eventid_from_short(shorteventid)
-		.await?;
-
-	self.services.timeline.get_pdu(&event_id).await
 }
 
 /// Decides a cell whose event cannot be read by the type its key names,
