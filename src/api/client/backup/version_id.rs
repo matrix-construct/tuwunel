@@ -1,6 +1,6 @@
 use axum::extract::State;
 use ruma::api::client::backup::{delete_backup_version, get_backup_info, update_backup_version};
-use tuwunel_core::{Err, Result, err, smallstr::SmallString};
+use tuwunel_core::{Err, Result, err, result::NotFound, smallstr::SmallString};
 
 use super::{get_count_etag, validate_algorithm_shape, validate_metadata};
 use crate::{Ruma, RumaInline};
@@ -50,12 +50,9 @@ pub(crate) async fn get_backup_info_route(
 		.key_backups
 		.get_backup(body.sender_user(), &body.version)
 		.await
-		.map_err(|e| {
-			if e.is_missing() {
-				err!(Request(NotFound("Key backup does not exist at version {:?}", body.version)))
-			} else {
-				e
-			}
+		.present()?
+		.ok_or_else(|| {
+			err!(Request(NotFound("Key backup does not exist at version {:?}", body.version)))
 		})?;
 
 	validate_algorithm_shape(&algorithm).map_err(|e| {

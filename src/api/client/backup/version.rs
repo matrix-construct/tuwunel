@@ -3,7 +3,7 @@ use ruma::api::client::backup::{
 	create_backup_version::{self, v3::Response as CreateResponse},
 	get_latest_backup_info::{self, v3::Response as GetLatestResponse},
 };
-use tuwunel_core::{Result, err};
+use tuwunel_core::{Result, err, result::NotFound};
 
 use super::{get_count_etag, validate_algorithm_shape, validate_metadata};
 use crate::{Ruma, RumaInline};
@@ -36,13 +36,8 @@ pub(crate) async fn get_latest_backup_info_route(
 		.key_backups
 		.get_latest_backup(body.sender_user())
 		.await
-		.map_err(|e| {
-			if e.is_missing() {
-				err!(Request(NotFound("Key backup does not exist.")))
-			} else {
-				e
-			}
-		})?;
+		.present()?
+		.ok_or_else(|| err!(Request(NotFound("Key backup does not exist."))))?;
 
 	validate_algorithm_shape(&algorithm)
 		.map_err(|e| err!(Request(NotFound("Key backup does not exist: {e}"))))?;

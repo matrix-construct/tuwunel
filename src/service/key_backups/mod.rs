@@ -28,7 +28,7 @@ use tuwunel_core::{
 	},
 	warn,
 };
-use tuwunel_database::{Deserialized, Ignore, Interfix, Json, Map, Txn};
+use tuwunel_database::{Deserialized, Handle, Ignore, Interfix, Json, Map, Txn};
 
 type Key<'a> = (&'a RoomId, &'a str, &'a Raw<KeyBackupData>);
 type SessionKey<'a> = (&'a UserId, &'a str, &'a RoomId, &'a str);
@@ -185,18 +185,7 @@ pub async fn update_backup<'a>(
 	let _backup_lock = self.mutex.lock(user_id).await;
 	let key = (user_id, version);
 	let metadata = backup_metadata.json().get();
-	let stored = self
-		.db
-		.backupid_algorithm
-		.qry(&key)
-		.await
-		.map_err(|e| {
-			if e.is_missing() {
-				err!(Request(NotFound("Tried to update nonexistent backup.")))
-			} else {
-				e
-			}
-		})?;
+	let stored = self.existing_backup(&key).await?;
 
 	if algorithm(&stored).is_some_and(|stored| algorithm(metadata.as_bytes()) != Some(stored)) {
 		return Err!(Request(InvalidParam("The algorithm of a backup cannot be changed.")));
@@ -210,6 +199,21 @@ pub async fn update_backup<'a>(
 	txn.execute();
 
 	Ok(version)
+}
+
+/// The stored metadata of a backup an update is for, or `404` when there is no
+/// such backup.
+///
+/// A failed read is returned as it is.
+#[implement(Service)]
+#[tracing::instrument(level = "debug", skip(self))]
+async fn existing_backup(&self, key: &VersionKey<'_>) -> Result<Handle<'_>> {
+	self.db
+		.backupid_algorithm
+		.qry(key)
+		.await
+		.present()?
+		.ok_or_else(|| err!(Request(NotFound("Tried to update nonexistent backup."))))
 }
 
 fn algorithm(metadata: &[u8]) -> Option<Cow<'_, str>> {
@@ -307,19 +311,7 @@ where
 	self.check_backup_version(user_id, version)
 		.await?;
 
-	let key = (user_id, version);
-
-	self.db
-		.backupid_algorithm
-		.qry(&key)
-		.await
-		.map_err(|e| {
-			if e.is_missing() {
-				err!(Request(NotFound("Tried to update nonexistent backup.")))
-			} else {
-				e
-			}
-		})?;
+	self.existing_backup(&(user_id, version)).await?;
 
 	keys.map(Ok)
 		.try_for_each(async |(room_id, session_id, key_data)| {
