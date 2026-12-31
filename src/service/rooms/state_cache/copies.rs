@@ -9,9 +9,9 @@
 
 use std::borrow::Cow;
 
-use futures::{StreamExt, TryFutureExt, future::join3};
+use futures::{StreamExt, future::join3};
 use ruma::{
-	OwnedRoomId, RoomId, UserId,
+	OwnedEventId, OwnedRoomId, RoomId, UserId,
 	events::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
 		direct::DirectEvent, room::create::PreviousRoom,
@@ -25,12 +25,15 @@ use tuwunel_core::{
 	warn,
 };
 use tuwunel_database::Txn;
-use tuwunel_matrix::PduCount;
+use tuwunel_matrix::{
+	Event, PduCount, StateKey,
+	room::state::resolution::{FetchState, StateMap},
+};
 
 use super::update::{Joined, Rows};
 use crate::{
 	account_data::{MergedRevision, Revision, Updating},
-	rooms::short::ShortStateHash,
+	rooms::state::HeldState,
 };
 
 /// The account data revisions one join copies, one slot each.
@@ -62,14 +65,14 @@ pub(super) struct Copied<'a> {
 
 /// What a join's copies are planned from.
 ///
-/// `at` names the snapshot whose create event gives the predecessor; `None`
-/// reads the room's current state.
+/// `at` is the state whose create event gives the predecessor; `None` reads the
+/// room's current state.
 pub(super) struct Planning<'a> {
 	pub(super) room_id: &'a RoomId,
 	pub(super) user_id: &'a UserId,
 	pub(super) rows: &'a Rows<'a>,
 	pub(super) push_rule: bool,
-	pub(super) at: Option<ShortStateHash>,
+	pub(super) at: Option<&'a StateMap<OwnedEventId>>,
 }
 
 #[derive(Deserialize)]
@@ -86,7 +89,16 @@ struct Predecessor {
 /// from the create event in `at`, else in the room's current state. A room with
 /// no readable predecessor copies nothing.
 #[implement(super::Service)]
-#[tracing::instrument(level = "debug", skip_all, fields(%room_id, %user_id, push_rule, ?at))]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+		%user_id,
+		push_rule,
+		at = at.is_some(),
+	)
+)]
 pub(super) async fn plan_copies(
 	&self,
 	Planning { room_id, user_id, rows, push_rule, at }: Planning<'_>,
@@ -100,14 +112,18 @@ pub(super) async fn plan_copies(
 	}
 
 	let accessor = &self.services.state_accessor;
-	let Ok(Some(predecessor)) = self
-		.services
-		.state
-		.snapshot_or_current(room_id, at)
-		.and_then(|at| accessor.state_get_content(at, &StateEventType::RoomCreate, ""))
-		.map_ok(|Predecessor { predecessor }| predecessor)
-		.await
-	else {
+	let create = match at {
+		| None =>
+			accessor
+				.room_state_get_content(room_id, &StateEventType::RoomCreate, "")
+				.await,
+		| Some(state) => HeldState { services: &self.services, ids: state }
+			.get(StateEventType::RoomCreate, StateKey::new())
+			.await
+			.and_then(|event| event.get_content()),
+	};
+
+	let Ok(Predecessor { predecessor: Some(predecessor) }) = create else {
 		return Copies::None;
 	};
 

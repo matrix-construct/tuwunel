@@ -5,7 +5,7 @@
 //! in the event's write. Once the event commits, its in-memory work runs.
 
 use ruma::{
-	UserId,
+	OwnedEventId, UserId,
 	events::{
 		TimelineEventType,
 		room::member::{MembershipState, RoomMemberEventContent},
@@ -16,13 +16,11 @@ use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{PduCount, PduEvent},
+	room::state::resolution::StateMap,
 };
 
 use super::{ReplacedJoin, copies_push_rule};
-use crate::rooms::{
-	short::ShortStateHash,
-	state_cache::{MembershipUpdate, Prepared, Staged},
-};
+use crate::rooms::state_cache::{MembershipUpdate, Prepared, Staged};
 
 /// A member event's transition at one stage of its append.
 ///
@@ -72,7 +70,7 @@ pub(super) async fn prepare_member<'a>(
 	&self,
 	pdu: &'a PduEvent,
 	replaced_join: ReplacedJoin,
-	at: Option<ShortStateHash>,
+	at: Option<&StateMap<OwnedEventId>>,
 ) -> Result<Option<PreparedMember<'a>>> {
 	let Some(state_key) = pdu
 		.kind()

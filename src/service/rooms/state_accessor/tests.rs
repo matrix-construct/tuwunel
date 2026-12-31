@@ -155,24 +155,25 @@ async fn event_reads_route_by_the_event_state() -> Result {
 }
 
 #[tokio::test]
-async fn power_levels_at_resolves_its_handle_once() -> Result {
+async fn power_levels_resolve_the_pointer_once() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
 		return Ok(());
 	};
 
-	let accessor = &fixture.services.state_accessor;
-	let expected = accessor
-		.get_power_levels_at(mixed.legacy[1])
-		.await?;
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+
+	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let (resolved, levels) = accessor
-		.resolutions(accessor.get_power_levels_at(mixed.manifold[1]))
+		.resolutions(accessor.get_power_levels(&mixed.room_id))
 		.await;
 
 	let levels = levels?;
+	let creator = user_id!("@alice:localhost").to_owned();
 
-	assert_eq!(levels.users, expected.users, "the users' levels, from the create event");
-	assert_eq!(levels.users_default, expected.users_default, "every other user's level");
+	assert_eq!(levels.users, BTreeMap::from([(creator, int!(100))]), "the creator's level");
+	assert_eq!(levels.users_default, int!(0), "every other user's level");
 	assert_eq!(resolved, 1, "the create and the power levels read by one resolution");
 
 	Ok(())

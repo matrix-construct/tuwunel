@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicUsize;
 use async_trait::async_trait;
 use futures::{FutureExt, TryFutureExt, future::try_join};
 use ruma::{
-	EventEncryptionAlgorithm, OwnedRoomAliasId, RoomId, UserId,
+	EventEncryptionAlgorithm, OwnedEventId, OwnedRoomAliasId, RoomId, UserId,
 	events::{
 		StateEventType,
 		room::{
@@ -46,7 +46,8 @@ use tuwunel_core::{
 	utils::{BoolExt, OptionExt},
 };
 use tuwunel_matrix::{
-	Event, Pdu, room::state::resolution::events::RoomCreateEvent,
+	Event, Pdu, StateKey,
+	room::state::resolution::{FetchState, StateMap, events::RoomCreateEvent},
 	room_version::rules as room_version_rules,
 };
 
@@ -55,7 +56,7 @@ pub use self::{
 	route::{Base, Resolved, Route},
 	view::StateView,
 };
-use crate::rooms::{short::ShortStateHash, timeline::Mapped};
+use crate::rooms::{state::HeldState, timeline::Mapped};
 
 /// Resolves room state and answers state-based authorization questions.
 ///
@@ -268,19 +269,12 @@ impl Service {
 /// version's defaults. The create event and its room-version rules are required.
 #[implement(Service)]
 pub async fn get_power_levels(&self, room_id: &RoomId) -> Result<RoomPowerLevels> {
-	self.services
+	let snapshot = self
+		.services
 		.state
 		.get_room_shortstatehash(room_id)
-		.and_then(|snapshot| self.get_power_levels_at(snapshot))
-		.await
-}
+		.await?;
 
-/// Returns the effective power levels in a state snapshot.
-///
-/// As [`Service::get_power_levels`], read from `snapshot`, which need not be
-/// the room's current state.
-#[implement(Service)]
-pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<RoomPowerLevels> {
 	let base = &self.resolve(snapshot).await;
 	let create = self
 		.state_get(base, &StateEventType::RoomCreate, "")
@@ -290,6 +284,30 @@ pub async fn get_power_levels_at(&self, snapshot: ShortStateHash) -> Result<Room
 		.state_get_content(base, &StateEventType::RoomPowerLevels, "")
 		.map_ok(|c: RoomPowerLevelsEventContent| c)
 		.map(Result::ok)
+		.map(Ok);
+
+	let (create, power_levels) = try_join(create, power_levels).await?;
+
+	effective_power_levels(&create, power_levels)
+}
+
+/// Returns the effective power levels of a held state map.
+///
+/// As [`Service::get_power_levels`], read from the events `state` names, which
+/// need not be the room's current state.
+#[implement(Service)]
+pub async fn get_power_levels_of(
+	&self,
+	state: &StateMap<OwnedEventId>,
+) -> Result<RoomPowerLevels> {
+	let held = HeldState { services: &self.services, ids: state };
+	let create = held
+		.get(StateEventType::RoomCreate, StateKey::new())
+		.map_ok(RoomCreateEvent::new);
+
+	let power_levels = held
+		.get(StateEventType::RoomPowerLevels, StateKey::new())
+		.map(|event| event.and_then(|event| event.get_content()).ok())
 		.map(Ok);
 
 	let (create, power_levels) = try_join(create, power_levels).await?;

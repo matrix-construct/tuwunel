@@ -4,10 +4,10 @@
 //! event's association and membership replay, and a remote join's replay and
 //! state, are staged in the event's own write, ahead of its count.
 
-use ruma::{EventId, RoomId, UserId};
+use ruma::{EventId, OwnedEventId, RoomId, UserId};
 use tuwunel_core::{Result, boxed, implement, utils::OptionExt};
 use tuwunel_database::{Database, Txn};
-use tuwunel_matrix::{Event, PduEvent};
+use tuwunel_matrix::{Event, PduEvent, room::state::resolution::StateMap};
 
 use super::{IncomingState, Install, JoinState, PreparedMember, RoomMutexGuard};
 use crate::{
@@ -347,18 +347,18 @@ pub(super) fn joins(&self) -> Option<&Joins<'a>> {
 	}
 }
 
-/// Returns the snapshot an event's readers see in place of the room's current
+/// Returns the state an event's readers see in place of the room's current
 /// state, if any.
 ///
-/// Only a remote join has one: its pre-join snapshot, saved ahead, while the
-/// room's state pointer still names the room's committed state or nothing; the
-/// pointer moves only in the join's write. Every other install reads the room's
-/// current state, which its state lock holds still. `None` here means "read the
-/// room's state", never "before the create".
+/// Only a remote join has one: the state its response names, while the room's
+/// state pointer still names the room's committed state or nothing; the pointer
+/// moves only in the join's write. Every other install reads the room's current
+/// state, which its state lock holds still. `None` here means "read the room's
+/// state", never "before the create".
 #[implement(Install, generics = "<'a>", params = "<'a>")]
-pub(super) fn view(&self) -> Option<ShortStateHash> {
+pub(super) fn view(&self) -> Option<&'a StateMap<OwnedEventId>> {
 	match self {
-		| Self::Join(join) => Some(join.before),
+		| Self::Join(join) => Some(join.state),
 		| _ => None,
 	}
 }

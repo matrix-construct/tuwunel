@@ -9,7 +9,7 @@ use std::{fmt::Debug, pin::pin, time::Duration};
 
 use futures::{StreamExt, future::join};
 use ruma::{
-	RoomId, UserId, event_id,
+	OwnedEventId, RoomId, UserId, event_id,
 	events::{
 		GlobalAccountDataEventType, RoomAccountDataEventType, push_rules::PushRulesEvent,
 		room::member::MembershipState,
@@ -22,11 +22,11 @@ use serde_json::{Value as JsonValue, json};
 use tokio::time::timeout;
 use tuwunel_core::{Result, config::Figment, itertools::Itertools, utils::future::pending_after};
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
+use tuwunel_matrix::room::state::resolution::StateMap;
 
 use super::super::{FORGOTTEN_STATE, MembershipUpdate};
 use crate::{
 	Services,
-	rooms::short::ShortStateHash,
 	test_utils::{
 		WatchedRow, aggregate_count, alice, direct, disabled_room_rules, fixture,
 		membership_update, one_write, put_direct, put_disabled_room_rules, put_predecessor_data,
@@ -172,15 +172,15 @@ fn copying_join<'a>(
 	}
 }
 
-/// A join plans its copies from the create event in a given snapshot, which
-/// need not be the room's current state.
+/// A join plans its copies from the create event of a given state, which need
+/// not be the room's current one.
 ///
-/// The successor's lone create names its predecessor in a snapshot the room's
-/// pointer no longer reaches: Alice's join, reading the room's state, copies
-/// nothing, and Carol's, given the snapshot, copies all three, the room rule
-/// with its enabled state.
+/// The successor's lone create names its predecessor in a state the room's
+/// pointer no longer reaches. Alice's join, reading the room's state, copies
+/// nothing. Carol's, given that state, copies all three, the room rule with its
+/// enabled state.
 #[tokio::test]
-async fn a_join_plans_its_copies_from_the_given_snapshot() -> Result {
+async fn a_join_plans_its_copies_from_the_given_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -188,18 +188,13 @@ async fn a_join_plans_its_copies_from_the_given_snapshot() -> Result {
 	let services = &fixture.services;
 	let carol = user_id!("@carol:localhost");
 
-	successor(services, new(), event_id!("$new-create"), old()).await?;
+	let create = successor(services, new(), event_id!("$new-create"), old()).await?;
+
 	put_predecessor_data(services, old(), alice()).await?;
 	put_predecessor_data(services, old(), carol).await?;
-
-	let snapshot = services
-		.state
-		.get_room_shortstatehash(new())
-		.await?;
-
 	services.db["roomid_shortstatehash"].remove(new());
 	join_at(services, alice(), None).await?;
-	join_at(services, carol, Some(snapshot)).await?;
+	join_at(services, carol, Some(&[create].into())).await?;
 
 	let account_data = &services.account_data;
 	let uncopied: Result<JsonValue> = account_data
@@ -234,8 +229,12 @@ async fn a_join_plans_its_copies_from_the_given_snapshot() -> Result {
 /// Records `user_id`'s first join into [`new`], flagged to copy its push rule,
 /// planning its copies against `at`, else the room's current state.
 ///
-/// The steps are `update_membership`'s, with the snapshot it does not take.
-async fn join_at(services: &Services, user_id: &UserId, at: Option<ShortStateHash>) -> Result {
+/// The steps are `update_membership`'s, with the state it does not take.
+async fn join_at(
+	services: &Services,
+	user_id: &UserId,
+	at: Option<&StateMap<OwnedEventId>>,
+) -> Result {
 	let permit = services.globals.next_count();
 	let state_cache = &services.state_cache;
 	let join = copying_join(new(), user_id, *permit);

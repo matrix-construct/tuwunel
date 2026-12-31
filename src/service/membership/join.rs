@@ -822,9 +822,6 @@ async fn append_remote_join<'a>(
 		.compress_state_map(&state)
 		.await?;
 
-	// The response's event IDs, as large as the room's state, before the write.
-	drop(state);
-
 	// The first transition's parent, and the pre-join snapshot's diff base.
 	let committed = self
 		.services
@@ -846,7 +843,7 @@ async fn append_remote_join<'a>(
 	drop(added);
 
 	let join = self
-		.prepare_join_state(pdu, committed, before, &events)
+		.prepare_join_state(pdu, committed, before, &state, &events)
 		.await?;
 
 	debug!(state_hash = ?before, "Appending the join over the response's state...");
@@ -873,20 +870,33 @@ async fn prepare_join_state<'a>(
 	pdu: &'a Pdu,
 	committed: Option<ShortStateHash>,
 	before: ShortStateHash,
+	state: &'a StateMap<OwnedEventId>,
 	events: &'a Events,
 ) -> Result<JoinState<'a>> {
-	let state = &self.services.state;
+	let service = &self.services.state;
 
 	// A join's state key is its sender.
 	let joiner = Some(&*pdu.sender);
-	let replay = state
+	let replay = service
 		.prepare_replay(&pdu.room_id, events, joiner)
 		.await?;
 
-	let joins = state.replay_joins(&replay, events, joiner).await;
-	let local = state.prepare_local_state_on(pdu, before).await?;
+	let joins = service
+		.replay_joins(&replay, events, joiner)
+		.await;
 
-	Ok(JoinState { committed, before, local, replay, joins })
+	let local = service
+		.prepare_local_state_on(pdu, before)
+		.await?;
+
+	Ok(JoinState {
+		committed,
+		before,
+		state,
+		local,
+		replay,
+		joins,
+	})
 }
 
 #[implement(Service)]

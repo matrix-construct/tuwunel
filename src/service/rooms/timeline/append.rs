@@ -11,9 +11,9 @@ use std::iter::once;
 
 use futures::future::join;
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, UserId,
 	events::{
-		TimelineEventType, receipt::ReceiptThread, relation::RelationType,
+		StateEventType, TimelineEventType, receipt::ReceiptThread, relation::RelationType,
 		room::member::MembershipState,
 	},
 };
@@ -30,6 +30,7 @@ use tuwunel_database::Txn;
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{PduCount, PduEvent, PduId, RawPduId},
+	room::state::resolution::{FetchState, StateMap},
 };
 
 use self::{install::Installing, member::PreparedMember};
@@ -46,7 +47,7 @@ use crate::{
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::{ShortEventId, ShortStateHash},
-		state::{Joins, LocalState, Replay},
+		state::{HeldState, Joins, LocalState, Replay},
 	},
 	transaction_ids::ClientTxn,
 };
@@ -120,9 +121,12 @@ pub(crate) struct JoinState<'a> {
 	/// for a first join.
 	pub(crate) committed: Option<ShortStateHash>,
 
-	/// The pre-join snapshot, the response's state: the join's state before it,
-	/// and the snapshot the join's readers see.
+	/// The pre-join snapshot, the response's state: the join's state before it.
 	pub(crate) before: ShortStateHash,
+
+	/// The room state the join's response names: the content of the state before
+	/// the join, which the join's readers see.
+	pub(crate) state: &'a StateMap<OwnedEventId>,
 
 	/// The join's own state, laid out on `before`.
 	pub(crate) local: LocalState,
@@ -644,27 +648,42 @@ async fn prev_state(
 	install: &Install<'_>,
 ) -> Option<PduEvent> {
 	let event_id = pdu.event_id();
-	let shortstatehash = match install {
-		| Install::Local(state) => state.before(),
-		| Install::Incoming(state) => Some(state.before),
-		| Install::Join(join) => Some(join.before),
-		| Install::Bare => self
-			.services
-			.state
-			.pdu_shortstatehash(event_id)
-			.await
-			.optional()
-			.inspect_err(|error| debug_warn!(%event_id, %error, "State snapshot read failed."))
-			.ok()
-			.flatten(),
-	}?;
+	let event_type: StateEventType = pdu.kind().to_cow_str().into();
+	let state_get = |before| {
+		self.services
+			.state_accessor
+			.state_get(before, &event_type, state_key)
+	};
 
-	let event_type = pdu.kind().to_cow_str().into();
+	let replaced = match install {
+		| Install::Local(state) => state_get(state.before()?).await,
+		| Install::Incoming(state) => state_get(state.before).await,
+		| Install::Join(join) => {
+			let held = HeldState {
+				services: &self.services,
+				ids: join.state,
+			};
 
-	self.services
-		.state_accessor
-		.state_get(shortstatehash, &event_type, state_key)
-		.await
+			held.get(event_type, state_key.into()).await
+		},
+		| Install::Bare => {
+			let before = self
+				.services
+				.state
+				.pdu_shortstatehash(event_id)
+				.await
+				.optional()
+				.inspect_err(
+					|error| debug_warn!(%event_id, %error, "State snapshot read failed."),
+				)
+				.ok()
+				.flatten()?;
+
+			state_get(before).await
+		},
+	};
+
+	replaced
 		.optional()
 		.inspect_err(|error| debug_warn!(%event_id, %error, "Replaced state read failed."))
 		.ok()

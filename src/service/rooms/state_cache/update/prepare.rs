@@ -9,22 +9,19 @@ use futures::{
 	FutureExt, TryFutureExt,
 	future::{join, try_join, try_join3},
 };
-use ruma::{RoomId, UserId, events::room::member::MembershipState};
+use ruma::{OwnedEventId, RoomId, UserId, events::room::member::MembershipState};
 use tuwunel_core::{
 	Result, implement, is_not_empty,
 	utils::{BoolExt, FutureBoolExt, OptionExt, future::ReadyBoolExt, result::NotFound},
 };
 use tuwunel_database::{Json, Map, serialize_to_vec};
-use tuwunel_matrix::PduCount;
+use tuwunel_matrix::{PduCount, room::state::resolution::StateMap};
 
 use super::{
 	Invite, Invited, Joined, Knocked, Left, LeftState, MembershipUpdate, Prepared, Rows,
 	StrippedRoomState,
 };
-use crate::rooms::{
-	short::ShortStateHash,
-	state_cache::{JoinEnd, copies::Planning},
-};
+use crate::rooms::state_cache::{JoinEnd, copies::Planning};
 
 /// Prepares a transition's membership rows and plans the predecessor account
 /// data a join copies.
@@ -66,7 +63,7 @@ pub(crate) async fn prepare_membership<'a, Count>(
 		copy_push_rule,
 		..
 	}: MembershipUpdate<'a, Count>,
-	at: Option<ShortStateHash>,
+	at: Option<&StateMap<OwnedEventId>>,
 ) -> Result<Prepared<'a>> {
 	let membership = membership_event.membership;
 

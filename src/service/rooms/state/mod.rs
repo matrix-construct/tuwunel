@@ -1241,22 +1241,6 @@ pub async fn get_room_shortstatehash(&self, room_id: &RoomId) -> Result<ShortSta
 		.deserialized()
 }
 
-/// Returns the given state snapshot, else the room's current one.
-///
-/// A reader that may be handed a snapshot not yet installed, such as a remote
-/// join's pre-join state, resolves it here; `None` reads the room's mapping.
-#[implement(Service)]
-pub async fn snapshot_or_current(
-	&self,
-	room_id: &RoomId,
-	snapshot: Option<ShortStateHash>,
-) -> Result<ShortStateHash> {
-	match snapshot {
-		| Some(snapshot) => Ok(snapshot),
-		| None => self.get_room_shortstatehash(room_id).await,
-	}
-}
-
 /// Returns the state hash recorded for an event.
 ///
 /// The event ID is first resolved to its short event ID before the snapshot

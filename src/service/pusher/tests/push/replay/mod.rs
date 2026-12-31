@@ -2,30 +2,24 @@
 //!
 //! The replay of the room's next state is staged after push evaluates the
 //! event, so push reads what the replay changes from its preparation. Given a
-//! snapshot, push reads its power levels, wherever the room's pointer is.
+//! state, push reads that state's power levels and not the room's current ones.
 
-use std::iter::empty;
+use std::iter::{empty, once};
 
 use futures::future::try_join_all;
-use ruma::{
-	OwnedEventId, RoomId, UserId, event_id,
-	events::{StateEventType, room::power_levels::RoomPowerLevelsEventContent},
-	room_id, user_id,
-};
+use ruma::{OwnedEventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
 use serde_json::{from_value, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::pdu::{PduBuilder, PduEvent};
+use tuwunel_matrix::{PduEvent, room::state::resolution::StateMap};
 
 use super::{alice, bob, room_with};
 use crate::{
 	Services,
 	pusher::Push,
-	rooms::{
-		short::ShortStateHash,
-		state_compressor::{CompressedState, CompressedStateEvent},
-	},
+	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		fixture, pdu_json, put_member_count_rule, put_power_rule, store_outlier, with_state_key,
+		fixture, pdu_json, put_member_count_rule, put_power_rule, store_cell, store_outlier,
+		with_state_key,
 	},
 };
 
@@ -95,14 +89,13 @@ async fn counts_a_joining_member_for_push_rules() -> Result {
 	Ok(())
 }
 
-/// Push reads power levels from a given snapshot, which need not be the room's
-/// current state.
+/// Push reads power levels from a given state, which need not be the room's
+/// current one.
 ///
-/// Only the snapshot's power levels let Bob notify the room, so Alice's rule
-/// for a sender with that power highlights his message only when evaluation is
-/// given the snapshot.
+/// Only that state lets Bob notify the room, so Alice's rule for a sender with
+/// the power highlights his message with it alone.
 #[tokio::test]
-async fn evaluation_reads_power_levels_from_the_given_snapshot() -> Result {
+async fn evaluation_reads_power_levels_from_the_given_state() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -113,7 +106,7 @@ async fn evaluation_reads_power_levels_from_the_given_snapshot() -> Result {
 	room_with(services, room, alice(), &[bob()]).await?;
 	put_power_rule(services, alice()).await?;
 
-	let powered = powered_snapshot(services, room).await?;
+	let powered = powered_state(services, room).await?;
 	let message = message(room, bob())?;
 	let pusher = &services.pusher;
 	let current = pusher
@@ -121,7 +114,7 @@ async fn evaluation_reads_power_levels_from_the_given_snapshot() -> Result {
 		.await;
 
 	let given = pusher
-		.evaluate(&message, empty(), None, Some(powered))
+		.evaluate(&message, empty(), None, Some(&powered))
 		.await;
 
 	let highlights = |push: &Push| {
@@ -130,41 +123,37 @@ async fn evaluation_reads_power_levels_from_the_given_snapshot() -> Result {
 	};
 
 	assert!(!highlights(&current), "the room's power levels leave Bob without the power");
-	assert!(highlights(&given), "the snapshot's give it him");
+	assert!(highlights(&given), "the given state's give it him");
 
 	Ok(())
 }
 
-/// Returns a snapshot of the room's state whose power levels give Bob the
-/// power to notify the room.
+/// Returns the room's state with power levels that give Bob the power to
+/// notify the room.
 ///
-/// The room's pointer is moved back off it, so the room's own state leaves Bob
-/// without that power and only an evaluation given the snapshot sees it.
-async fn powered_snapshot(services: &Services, room: &RoomId) -> Result<ShortStateHash> {
-	let state_lock = services.state.mutex.lock(room).await;
+/// The event naming them is stored as an outlier, so the room's own state leaves
+/// Bob without that power and only an evaluation given this state sees it.
+async fn powered_state(services: &Services, room: &RoomId) -> Result<StateMap<OwnedEventId>> {
+	let (kind, state_key) = (StateEventType::RoomPowerLevels, "");
+	let event_id = event_id!("$powered:localhost");
+	let content = json!({ "users": { (alice().as_str()): 100, (bob().as_str()): 50 } });
+	let pdu = with_state_key(pdu_json(event_id, room, alice(), &kind, &content), state_key);
+	let powered = store_cell(services, kind, state_key, event_id, pdu).await?;
 	let current = services
 		.state
 		.get_room_shortstatehash(room)
 		.await?;
 
-	let users = [(alice().to_owned(), 100.into()), (bob().to_owned(), 50.into())].into();
-	let content = RoomPowerLevelsEventContent { users, ..Default::default() };
+	let state = services
+		.state_accessor
+		.state_full_keyed_complete(current)
+		.await?
+		.into_iter()
+		.filter(|(key, _)| *key != powered.0)
+		.chain(once(powered.clone()))
+		.collect();
 
-	services
-		.timeline
-		.build_and_append_pdu(PduBuilder::state("", &content), alice(), room, &state_lock)
-		.await?;
-
-	let powered = services
-		.state
-		.get_room_shortstatehash(room)
-		.await?;
-
-	services
-		.state
-		.set_room_state(room, current, &state_lock);
-
-	Ok(powered)
+	Ok(state)
 }
 
 /// Evaluates push for Alice's message using the replayed membership changes.

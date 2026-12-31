@@ -37,6 +37,7 @@ use tuwunel_database::{Ignore, Interfix, Json, KeyBuf, Map, Txn};
 use tuwunel_matrix::{
 	event::Event,
 	pdu::{Count, Pdu, PduId, RawPduId},
+	room::state::resolution::StateMap,
 };
 
 use super::{
@@ -46,10 +47,7 @@ use super::{
 	webpush::decode_pusher,
 };
 use crate::{
-	rooms::{
-		short::{ShortRoomId, ShortStateHash},
-		state::Joins,
-	},
+	rooms::{short::ShortRoomId, state::Joins},
 	sending::{BadgeCounts, Destination, Wakes},
 };
 
@@ -211,7 +209,7 @@ pub(crate) async fn evaluate<'a>(
 	pdu: &'a Pdu,
 	departed: impl Iterator<Item = &'a UserId> + Send + 'a,
 	joins: Option<&'a Joins<'_>>,
-	state: Option<ShortStateHash>,
+	state: Option<&'a StateMap<OwnedEventId>>,
 ) -> Push {
 	let (room_id, sender) = (pdu.room_id(), pdu.sender());
 
@@ -362,18 +360,14 @@ pub(super) fn local_members<'a>(
 async fn power_levels(
 	&self,
 	room_id: &RoomId,
-	state: Option<ShortStateHash>,
+	state: Option<&StateMap<OwnedEventId>>,
 ) -> Result<RoomPowerLevels> {
-	let state = self
-		.services
-		.state
-		.snapshot_or_current(room_id, state)
-		.await?;
+	let accessor = &self.services.state_accessor;
 
-	self.services
-		.state_accessor
-		.get_power_levels_at(state)
-		.await
+	match state {
+		| None => accessor.get_power_levels(room_id).await,
+		| Some(state) => accessor.get_power_levels_of(state).await,
+	}
 }
 
 /// Evaluates one recipient's rules against the event.
