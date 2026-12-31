@@ -34,6 +34,7 @@ use crate::{
 		increment,
 		json::is_empty_object,
 		math::usize_from_f64,
+		page,
 		set::{
 			difference_sorted_stream2, intersection, intersection_sorted,
 			intersection_sorted_stream2, overlay_sorted_stream2_by, union_sorted_stream2_by,
@@ -868,4 +869,24 @@ async fn ignore_undecodable_keeps_storage_errors() {
 		.await;
 
 	assert_eq!(kept, [Ok(1), Ok(2), Err(true), Err(true), Ok(3)]);
+}
+
+#[test]
+fn page_names_the_next_offset_while_items_remain() {
+	let cases: [(usize, usize, &[u8], Option<usize>); 7] = [
+		(0, 2, &[1, 2], Some(2)),
+		(1, 1, &[2], Some(2)),
+		(1, 2, &[2, 3], None),
+		(2, 2, &[3], None),
+		(3, 2, &[], None),
+		(1, 0, &[], Some(1)),
+		(usize::MAX, usize::MAX, &[], None),
+	];
+
+	for (from, limit, expected, expected_next) in cases {
+		let (items, next) = page([1_u8, 2, 3], from, limit);
+
+		assert!(items.eq(expected.iter().copied()), "wrong items at {from} limit {limit}");
+		assert_eq!(next, expected_next, "wrong next offset at {from} limit {limit}");
+	}
 }

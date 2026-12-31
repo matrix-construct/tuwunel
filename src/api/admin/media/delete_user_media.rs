@@ -29,10 +29,9 @@ pub(crate) async fn admin_delete_user_media_route(
 	let from = body.from.map(usize_from).unwrap_or(0);
 	let limit = body.limit.map(usize_from).unwrap_or(100);
 
-	let page = select_page(entries, body.order_by.as_ref(), body.dir, from, limit);
+	let (page, _) = select_page(entries, body.order_by.as_ref(), body.dir, from, limit);
 
 	let deleted_media: Vec<String> = page
-		.iter()
 		.stream()
 		.wide_filter_map(async |entry| {
 			let mxc = entry.mxc.parts().ok()?;

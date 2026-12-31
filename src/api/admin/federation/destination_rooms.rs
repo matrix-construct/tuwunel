@@ -4,7 +4,10 @@ use ruma::{OwnedRoomId, UInt, api::Direction};
 use synapse_admin_api::federation::destination_rooms::v1::{DestinationRoom, Request, Response};
 use tuwunel_core::{
 	Err, Result,
-	utils::math::{ruma_from_usize, usize_from_ruma},
+	utils::{
+		math::{ruma_from_usize, usize_from_ruma},
+		page,
+	},
 };
 
 use crate::{Ruma, require_admin};
@@ -62,22 +65,16 @@ fn paginate(
 		rooms.reverse();
 	}
 
-	let total = rooms.len();
-
-	let page: Vec<DestinationRoom> = rooms
-		.into_iter()
-		.skip(from)
-		.take(limit)
+	let total = ruma_from_usize(rooms.len());
+	let (rooms, next) = page(rooms, from, limit);
+	let rooms = rooms
 		.map(|room_id| DestinationRoom {
 			room_id,
 			stream_ordering: UInt::from(0_u32),
 		})
 		.collect();
 
-	let end = from.saturating_add(page.len());
-	let next_token = (end < total).then(|| end.to_string());
-
-	(page, ruma_from_usize(total), next_token)
+	(rooms, total, next.map(|next| next.to_string()))
 }
 
 #[cfg(test)]

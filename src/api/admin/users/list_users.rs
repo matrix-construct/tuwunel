@@ -10,6 +10,7 @@ use tuwunel_core::{
 	utils::{
 		ReadyExt, TryFutureExtExt,
 		math::{ruma_from_usize, usize_from_ruma},
+		page,
 		stream::{TryIgnore, WidebandExt},
 	},
 };
@@ -140,19 +141,10 @@ async fn list_users(
 		matched.reverse();
 	}
 
-	let matched_count = matched.len();
-	let total = ruma_from_usize(matched_count);
+	let total = ruma_from_usize(matched.len());
+	let (users, next) = page(matched, from, limit);
 
-	let page: Vec<UserMinorDetails> = matched
-		.into_iter()
-		.skip(from)
-		.take(limit)
-		.collect();
-
-	let end = from.saturating_add(page.len());
-	let next_token = (end < matched_count).then(|| end.to_string());
-
-	(page, next_token, total)
+	(users.collect(), next.map(|next| next.to_string()), total)
 }
 
 /// Applies the substring, admin, locked and deactivated filters to one user and

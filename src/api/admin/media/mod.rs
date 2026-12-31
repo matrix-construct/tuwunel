@@ -14,6 +14,7 @@ use ruma::{
 	api::Direction::{self, Backward, Forward},
 };
 use synapse_admin_api::media::list_user_media::v1::MediaSortOrder;
+use tuwunel_core::utils::page;
 use tuwunel_service::media::UserMediaEntry;
 
 pub(crate) use self::{
@@ -49,14 +50,17 @@ enum SortKey<'a> {
 
 /// Selects one page of a user's media, applying the same sort, direction, and
 /// windowing as Synapse's shared list/delete selection.
+///
+/// The second value is the offset of the next page, absent once this one
+/// reaches the end.
 pub(super) fn select_page(
 	entries: Vec<UserMediaEntry>,
 	order_by: Option<&MediaSortOrder>,
 	dir: Option<Direction>,
 	from: usize,
 	limit: usize,
-) -> Vec<UserMediaEntry> {
-	paginate(entries, column_of(order_by), direction_of(order_by, dir), from, limit)
+) -> (impl Iterator<Item = UserMediaEntry>, Option<usize>) {
+	page(sorted(entries, column_of(order_by), direction_of(order_by, dir)), from, limit)
 }
 
 fn column_of(order_by: Option<&MediaSortOrder>) -> Column {
@@ -79,12 +83,10 @@ fn direction_of(order_by: Option<&MediaSortOrder>, dir: Option<Direction>) -> Di
 	}
 }
 
-fn paginate(
+fn sorted(
 	mut entries: Vec<UserMediaEntry>,
 	column: Column,
 	dir: Direction,
-	from: usize,
-	limit: usize,
 ) -> Vec<UserMediaEntry> {
 	entries.sort_by(|a, b| {
 		sort_key(column, a)
@@ -97,10 +99,6 @@ fn paginate(
 	}
 
 	entries
-		.into_iter()
-		.skip(from)
-		.take(limit)
-		.collect()
 }
 
 fn sort_key(column: Column, entry: &UserMediaEntry) -> SortKey<'_> {
@@ -124,7 +122,7 @@ mod tests {
 		user_id,
 	};
 
-	use super::{Column, UserMediaEntry, paginate};
+	use super::{Column, MediaSortOrder, UserMediaEntry, select_page, sorted};
 
 	fn entry(media_id: &str, created_ts: u64, media_length: Option<u64>) -> UserMediaEntry {
 		UserMediaEntry {
@@ -148,27 +146,31 @@ mod tests {
 	fn created_ts_backward_is_newest_first() {
 		let entries = vec![entry("a", 10, None), entry("b", 30, None), entry("c", 20, None)];
 
-		let page = paginate(entries, Column::CreatedTs, Backward, 0, 100);
+		let entries = sorted(entries, Column::CreatedTs, Backward);
 
-		assert_eq!(ids(&page), ["b", "c", "a"]);
+		assert_eq!(ids(&entries), ["b", "c", "a"]);
 	}
 
 	#[test]
 	fn created_ts_forward_is_oldest_first() {
 		let entries = vec![entry("a", 10, None), entry("b", 30, None), entry("c", 20, None)];
 
-		let page = paginate(entries, Column::CreatedTs, Forward, 0, 100);
+		let entries = sorted(entries, Column::CreatedTs, Forward);
 
-		assert_eq!(ids(&page), ["a", "c", "b"]);
+		assert_eq!(ids(&entries), ["a", "c", "b"]);
 	}
 
 	#[test]
 	fn from_and_limit_window_the_page() {
 		let entries = vec![entry("a", 10, None), entry("b", 30, None), entry("c", 20, None)];
 
-		let page = paginate(entries, Column::CreatedTs, Forward, 1, 1);
+		let (page, next) =
+			select_page(entries, Some(&MediaSortOrder::CreatedTs), Some(Forward), 1, 1);
+
+		let page: Vec<_> = page.collect();
 
 		assert_eq!(ids(&page), ["c"]);
+		assert_eq!(next, Some(2));
 	}
 
 	#[test]
@@ -176,8 +178,8 @@ mod tests {
 		let entries =
 			vec![entry("a", 10, Some(5)), entry("b", 10, Some(30)), entry("c", 10, Some(20))];
 
-		let page = paginate(entries, Column::MediaLength, Backward, 0, 100);
+		let entries = sorted(entries, Column::MediaLength, Backward);
 
-		assert_eq!(ids(&page), ["b", "c", "a"]);
+		assert_eq!(ids(&entries), ["b", "c", "a"]);
 	}
 }

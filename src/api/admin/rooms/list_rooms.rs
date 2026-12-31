@@ -8,7 +8,10 @@ use synapse_admin_api::rooms::list_rooms::v1::{
 };
 use tuwunel_core::{
 	Result,
-	utils::stream::{BroadbandExt, ReadyExt},
+	utils::{
+		page,
+		stream::{BroadbandExt, ReadyExt},
+	},
 };
 
 use super::{room_row, usize_to_uint};
@@ -57,22 +60,14 @@ pub(crate) async fn admin_list_rooms_route(
 
 	let offset = usize::try_from(from).unwrap_or(usize::MAX);
 	let window = usize::try_from(limit).unwrap_or(usize::MAX);
-	let next_offset = offset.saturating_add(window);
-
-	let next_batch = (next_offset < rooms.len()).then(|| usize_to_uint(next_offset));
 	let prev_batch = (offset > 0).then(|| usize_to_uint(offset.saturating_sub(window)));
-
-	let page: Vec<RoomDetails> = rooms
-		.into_iter()
-		.skip(offset)
-		.take(window)
-		.collect();
+	let (rooms, next) = page(rooms, offset, window);
 
 	Ok(Response {
-		rooms: page,
+		rooms: rooms.collect(),
 		offset: usize_to_uint(offset),
 		total_rooms,
-		next_batch,
+		next_batch: next.map(usize_to_uint),
 		prev_batch,
 	})
 }

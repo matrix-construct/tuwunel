@@ -12,6 +12,7 @@ use tuwunel_core::{
 	utils::{
 		ReadyExt,
 		math::{ruma_from_usize, usize_from_ruma},
+		page,
 	},
 };
 
@@ -81,15 +82,14 @@ pub(crate) async fn admin_list_destinations_route(
 		ordering.then_with(|| a.destination.cmp(&b.destination))
 	});
 
-	let matched_count = rows.len();
-	let total = ruma_from_usize(matched_count);
+	let total = ruma_from_usize(rows.len());
+	let (destinations, next) = page(rows, from, limit);
 
-	let destinations: Vec<Destination> = rows.into_iter().skip(from).take(limit).collect();
-
-	let end = from.saturating_add(destinations.len());
-	let next_token = (end < matched_count).then(|| end.to_string());
-
-	Ok(Response { destinations, total, next_token })
+	Ok(Response {
+		destinations: destinations.collect(),
+		total,
+		next_token: next.map(|next| next.to_string()),
+	})
 }
 
 /// Case-insensitive substring match of the server name, mirroring Synapse's

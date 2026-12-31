@@ -22,12 +22,10 @@ pub(crate) async fn admin_list_user_media_route(
 	let from = body.from.map(usize_from).unwrap_or(0);
 	let limit = body.limit.map(usize_from).unwrap_or(100);
 
-	let page = select_page(entries, body.order_by.as_ref(), body.dir, from, limit);
+	let (page, next) = select_page(entries, body.order_by.as_ref(), body.dir, from, limit);
 
-	let next_token = (from.saturating_add(page.len()) < usize_from(total))
-		.then(|| ruma_from_usize_saturating(from.saturating_add(page.len())));
-
-	let media = page.into_iter().map(into_user_media).collect();
+	let next_token = next.map(ruma_from_usize_saturating);
+	let media = page.map(into_user_media).collect();
 
 	Ok(list_user_media::Response { media, next_token, total })
 }

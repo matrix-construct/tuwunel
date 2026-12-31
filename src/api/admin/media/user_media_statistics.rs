@@ -11,7 +11,7 @@ use synapse_admin_api::statistics::user_media_statistics::v1::{
 };
 use tuwunel_core::{
 	Err, Result,
-	utils::{IterStream, ReadyExt, math::ruma_from_usize, stream::BroadbandExt},
+	utils::{IterStream, ReadyExt, math::ruma_from_usize, page, stream::BroadbandExt},
 };
 
 use super::{SortKey, usize_from};
@@ -104,15 +104,13 @@ fn into_response(
 	from: usize,
 	limit: usize,
 ) -> Response {
-	let total = rows.len();
-	let users = paginate(rows, order_by, dir, from, limit);
-	let end = from.saturating_add(users.len());
-	let next_token = (end < total).then(|| ruma_from_usize(end));
+	let total = ruma_from_usize(rows.len());
+	let (users, next) = page(sorted(rows, order_by, dir), from, limit);
 
 	Response {
-		users,
-		next_token,
-		total: ruma_from_usize(total),
+		users: users.collect(),
+		next_token: next.map(ruma_from_usize),
+		total,
 	}
 }
 
@@ -128,12 +126,10 @@ fn row_matches(row: &UserMediaStat, term: &str) -> bool {
 			.is_some_and(|name| name.contains(term))
 }
 
-fn paginate(
+fn sorted(
 	mut rows: Vec<UserMediaStat>,
 	order_by: &UserMediaSortOrder,
 	dir: Direction,
-	from: usize,
-	limit: usize,
 ) -> Vec<UserMediaStat> {
 	rows.sort_unstable_by(|a, b| {
 		sort_key(order_by, a)
@@ -145,7 +141,7 @@ fn paginate(
 		rows.reverse();
 	}
 
-	rows.into_iter().skip(from).take(limit).collect()
+	rows
 }
 
 fn sort_key<'a>(order_by: &UserMediaSortOrder, row: &'a UserMediaStat) -> SortKey<'a> {
@@ -165,7 +161,7 @@ mod tests {
 	};
 
 	use super::{
-		UserMediaSortOrder, UserMediaStat, in_window, into_response, paginate, row_matches,
+		UserMediaSortOrder, UserMediaStat, in_window, into_response, row_matches, sorted,
 	};
 
 	fn row(local: &str, displayname: Option<&str>, count: u32, length: u32) -> UserMediaStat {
@@ -188,29 +184,29 @@ mod tests {
 	fn user_id_forward_orders_lexically() {
 		let rows = vec![row("b", None, 1, 1), row("a", None, 1, 1), row("c", None, 1, 1)];
 
-		let page = paginate(rows, &UserMediaSortOrder::UserId, Forward, 0, 100);
+		let rows = sorted(rows, &UserMediaSortOrder::UserId, Forward);
 
-		assert_eq!(ids(&page), ["a", "b", "c"]);
+		assert_eq!(ids(&rows), ["a", "b", "c"]);
 	}
 
 	#[test]
 	fn backward_reverses_order() {
 		let rows = vec![row("b", None, 1, 1), row("a", None, 1, 1), row("c", None, 1, 1)];
 
-		let page = paginate(rows, &UserMediaSortOrder::UserId, Backward, 0, 100);
+		let rows = sorted(rows, &UserMediaSortOrder::UserId, Backward);
 
-		assert_eq!(ids(&page), ["c", "b", "a"]);
+		assert_eq!(ids(&rows), ["c", "b", "a"]);
 	}
 
 	#[test]
 	fn media_length_orders_numerically() {
 		let rows = vec![row("a", None, 1, 5), row("b", None, 1, 30), row("c", None, 1, 20)];
 
-		let forward = paginate(rows.clone(), &UserMediaSortOrder::MediaLength, Forward, 0, 100);
+		let forward = sorted(rows.clone(), &UserMediaSortOrder::MediaLength, Forward);
 
 		assert_eq!(ids(&forward), ["a", "c", "b"]);
 
-		let backward = paginate(rows, &UserMediaSortOrder::MediaLength, Backward, 0, 100);
+		let backward = sorted(rows, &UserMediaSortOrder::MediaLength, Backward);
 
 		assert_eq!(ids(&backward), ["b", "c", "a"]);
 	}
@@ -219,27 +215,27 @@ mod tests {
 	fn equal_counts_tiebreak_by_user_id() {
 		let rows = vec![row("c", None, 5, 1), row("a", None, 5, 1), row("b", None, 5, 1)];
 
-		let page = paginate(rows, &UserMediaSortOrder::MediaCount, Forward, 0, 100);
+		let rows = sorted(rows, &UserMediaSortOrder::MediaCount, Forward);
 
-		assert_eq!(ids(&page), ["a", "b", "c"]);
+		assert_eq!(ids(&rows), ["a", "b", "c"]);
 	}
 
 	#[test]
 	fn displayname_none_sorts_first_forward() {
 		let rows = vec![row("a", Some("zed"), 1, 1), row("b", None, 1, 1)];
 
-		let page = paginate(rows, &UserMediaSortOrder::Displayname, Forward, 0, 100);
+		let rows = sorted(rows, &UserMediaSortOrder::Displayname, Forward);
 
-		assert_eq!(ids(&page), ["b", "a"]);
+		assert_eq!(ids(&rows), ["b", "a"]);
 	}
 
 	#[test]
 	fn from_and_limit_window_the_page() {
 		let rows = vec![row("a", None, 1, 1), row("b", None, 1, 1), row("c", None, 1, 1)];
 
-		let page = paginate(rows, &UserMediaSortOrder::UserId, Forward, 1, 1);
+		let response = into_response(rows, &UserMediaSortOrder::UserId, Forward, 1, 1);
 
-		assert_eq!(ids(&page), ["b"]);
+		assert_eq!(ids(&response.users), ["b"]);
 	}
 
 	#[test]
