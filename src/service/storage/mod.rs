@@ -21,7 +21,9 @@ use futures::TryStreamExt;
 /// Re-exporting these types keeps callers independent of the service's direct
 /// object-store dependency path. Their behavior is supplied by the selected
 /// storage backend.
-pub use object_store::{CopyMode, GetResult, GetResultPayload, PutPayload, PutResult};
+pub use object_store::{
+	CopyMode, GetResult, GetResultPayload, PutPayload, PutResult, path::Path,
+};
 #[cfg(not(all(feature = "gcs_storage", feature = "s3_storage")))]
 use tuwunel_core::Err;
 use tuwunel_core::{

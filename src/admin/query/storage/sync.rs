@@ -1,11 +1,10 @@
-use std::collections::HashSet;
-
-use futures::{TryStreamExt, future::try_join};
+use futures::TryStreamExt;
 use tuwunel_core::{
 	Result,
 	utils::stream::{IterStream, TryBroadbandExt},
 };
 
+use super::locations;
 use crate::admin_command;
 
 #[admin_command]
@@ -14,17 +13,7 @@ pub(super) async fn query_storage_sync(&self, src: String, dst: String) -> Resul
 
 	let dst_p = self.services.storage.provider(&dst)?;
 
-	let src_objects = src_p
-		.list(None)
-		.map_ok(|meta| meta.location)
-		.try_collect::<HashSet<_>>();
-
-	let dst_objects = dst_p
-		.list(None)
-		.map_ok(|meta| meta.location)
-		.try_collect::<HashSet<_>>();
-
-	let (src_objects, dst_objects) = try_join(src_objects, dst_objects).await?;
+	let (src_objects, dst_objects) = locations(src_p, dst_p).await?;
 
 	let copied = src_objects
 		.difference(&dst_objects)

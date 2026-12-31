@@ -10,9 +10,15 @@ mod providers;
 mod show;
 mod sync;
 
+use std::collections::HashSet;
+
+use futures::{TryStreamExt, future::try_join};
 use tuwunel_core::Result;
+use tuwunel_service::storage::{Path, Provider};
 
 use crate::admin_command_dispatch;
+
+type Locations = HashSet<Path>;
 
 #[admin_command_dispatch(handler_prefix = "query_storage")]
 #[derive(Debug, clap::Subcommand)]
@@ -123,4 +129,16 @@ pub(crate) enum StorageCommand {
 		/// Use destination configured provider by name.
 		dst: String,
 	},
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+async fn locations(a: &Provider, b: &Provider) -> Result<(Locations, Locations)> {
+	let [a, b] = [a, b].map(|provider| {
+		provider
+			.list(None)
+			.map_ok(|meta| meta.location)
+			.try_collect()
+	});
+
+	try_join(a, b).await
 }
