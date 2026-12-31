@@ -6,11 +6,14 @@ use futures::StreamExt;
 use tuwunel_core::{
 	Err, Result,
 	ruma::{
-		CanonicalJsonObject, event_id, events::TimelineEventType, room_id, serde::Raw, uint,
-		user_id,
+		CanonicalJsonObject, event_id,
+		events::{StateEventType, TimelineEventType},
+		room_id,
+		serde::Raw,
+		uint, user_id,
 	},
 };
-use tuwunel_matrix::PduEvent;
+use tuwunel_matrix::{EventTypeExt, PduEvent};
 use tuwunel_service::{
 	Services,
 	rooms::state_compressor::{CompressedState, Delta},
@@ -125,17 +128,13 @@ async fn exercise(services: &Services) -> Result {
 	drop(state_lock);
 
 	let state = services
-		.state_compressor
-		.load_shortstatehash_info(snapshot_hash)
+		.state_accessor
+		.state_full_keyed_complete(snapshot_hash)
 		.await?;
 
-	let Some(state) = state.last() else {
-		return Err!("appended state had no diff layer");
-	};
+	let created = (StateEventType::RoomCreate.with_state_key(""), pdu.event_id);
 
-	if state.shortstatehash != snapshot_hash || state.full_state.len() != 1 {
-		return Err!("appended state event was not loaded");
-	}
+	assert_eq!(state, [created], "the staged state is the event alone");
 
 	forward_extremities_replace_exact_set(services).await
 }
