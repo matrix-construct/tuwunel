@@ -77,6 +77,10 @@ struct Version {
 #[derive(Default)]
 struct Rooms {
 	names: Vec<OwnedRoomId>,
+
+	/// Holds each room's oldest version, in the order of `names`.
+	oldest: Vec<u64>,
+
 	ids: BTreeMap<OwnedRoomId, usize>,
 }
 
@@ -187,6 +191,19 @@ pub(super) fn get(&self, position: u64) -> Held<'_> {
 	}
 }
 
+/// Tells whether a position lies below every version of a room, as the states a
+/// purge deleted do.
+///
+/// A room joined again after its purge starts a new chain above them, and one
+/// that was not has no version.
+#[implement(Versions)]
+pub(super) fn predates(&self, position: u64, room_id: &RoomId) -> bool {
+	self.rooms
+		.ids
+		.get(room_id)
+		.is_none_or(|&room| position < self.rooms.oldest[room])
+}
+
 fn meta_row((summary, versions): State, key: &[u8], value: &[u8], limit: usize) -> State {
 	match Key::decode(key) {
 		| Err(_) => (summary.record(&undecodable(META, key), limit), versions),
@@ -207,8 +224,10 @@ fn meta_row((summary, versions): State, key: &[u8], value: &[u8], limit: usize) 
 
 #[implement(Versions)]
 fn entered(mut self, position: u64, meta: Option<Meta<'_>>) -> Self {
-	let version =
-		meta.map(|Meta { room_id, kind }| Version { room: self.rooms.interned(room_id), kind });
+	let version = meta.map(|Meta { room_id, kind }| Version {
+		room: self.rooms.interned(room_id, position),
+		kind,
+	});
 
 	if let Some(Version { kind: Kind::Side { group, .. }, .. }) = version {
 		raise(&mut self.highest, group, position);
@@ -224,19 +243,24 @@ fn tailed(mut self, group: u64, tail: Option<u64>) -> Self {
 	self
 }
 
+/// Returns a room's index, adding the room at its first version.
+///
+/// The meta map is walked in order of position, so the first version met of a
+/// room is its oldest.
 #[implement(Rooms)]
-fn interned(&mut self, room_id: &RoomId) -> usize {
+fn interned(&mut self, room_id: &RoomId, position: u64) -> usize {
 	self.ids
 		.get(room_id)
 		.copied()
-		.unwrap_or_else(|| self.added(room_id))
+		.unwrap_or_else(|| self.added(room_id, position))
 }
 
 #[implement(Rooms)]
-fn added(&mut self, room_id: &RoomId) -> usize {
+fn added(&mut self, room_id: &RoomId, position: u64) -> usize {
 	let index = self.names.len();
 
 	self.names.push(room_id.to_owned());
+	self.oldest.push(position);
 	self.ids.insert(room_id.to_owned(), index);
 	index
 }

@@ -220,8 +220,9 @@ pub enum Misplacement {
 
 /// How an event's after-state record disagrees with the event.
 ///
-/// The check skips a record whose event is not stored, so a purged room's
-/// records are not reported.
+/// The check skips a record whose event is not stored. It also skips one whose
+/// two states are absent and older than every version of the event's room, as a
+/// purge leaves them.
 #[derive(Clone, Copy)]
 pub enum RecordFault {
 	/// A state it records has no version.

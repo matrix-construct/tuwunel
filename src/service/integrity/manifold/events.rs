@@ -90,9 +90,9 @@ pub(super) async fn row_event(
 /// row that does not decode.
 ///
 /// A row recording no after-state is skipped, and so is a record whose event is
-/// not stored. A record whose versions' meta rows do not decode, or whose room
-/// holds a row that does not decode, is skipped too: that row was reported once
-/// already.
+/// not stored, or whose states a purge of its room deleted. A record whose
+/// versions' meta rows do not decode, or whose room holds a row that does not
+/// decode, is skipped too: that row was reported once already.
 pub(super) async fn records(
 	services: &Services,
 	versions: &Versions,
@@ -142,6 +142,11 @@ async fn checked(
 /// The record's versions must be of the event's room, the after-state must hold
 /// the event in the event's cell, and no other cell may differ between the
 /// two. An event with no state key changes no cell.
+///
+/// A purge deletes a room's versions and leaves the rows of the outliers the
+/// timeline never held, such as a soft-failed event's. So a record whose two
+/// states are absent is a fault only when one of them is not older than the
+/// room's oldest version.
 async fn record(
 	services: &Services,
 	versions: &Versions,
@@ -157,13 +162,14 @@ async fn record(
 		return Ok(None);
 	};
 
+	let room_id = stored.room_id.as_deref();
+	let purged = || room_id.is_some_and(|room_id| versions.predates(before.max(after), room_id));
 	let (room_before, room_after) = match (versions.get(before), versions.get(after)) {
 		| (Held::Room(room_before), Held::Room(room_after)) => (room_before, room_after),
+		| (Held::Absent, Held::Absent) if purged() => return Ok(None),
 		| (Held::Absent, _) | (_, Held::Absent) => return Ok(Some(RecordFault::Unresolved)),
 		| _ => return Ok(None),
 	};
-
-	let room_id = stored.room_id.as_deref();
 
 	if Some(room_before) != room_id || Some(room_after) != room_id {
 		return Ok(Some(RecordFault::Mismatch));

@@ -4,18 +4,19 @@
 //! The rows are found by a scan. When it fails, the pointer and the stored version
 //! are deleted without them, and every row stays.
 
-use ruma::{OwnedEventId, RoomId, RoomVersionId, room_id};
+use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id};
 use serde_json::{Value, json};
 use tuwunel_core::{Error, Result, config::Figment, result::NotFound};
 use tuwunel_database::keyval::KeyBuf;
 
-use super::VERSION;
+use super::{VERSION, purge};
 use crate::{
 	Services,
+	integrity::manifold::walk,
 	test_utils::{
-		Crash, ExpectedRow, bob, crash_at_write, expected_at_write, fixture, full_state,
-		manifold_rows, phased_fixture, public_room, receive, signed, state_pointer,
-		timeline_room,
+		Crash, ExpectedRow, alice, bob, crash_at_write, expected_at_write, fixture, full_state,
+		manifold_rows, member_event, phased_fixture, public_room, receive, signed, state_pointer,
+		timeline_room, with_field,
 	},
 };
 
@@ -36,13 +37,8 @@ async fn a_purged_room_keeps_no_manifold_row() -> Result {
 	let held = branched_room(services, room).await?;
 	let kept = branched_room(services, neighbour).await?;
 	let pointer = state_pointer(services, neighbour);
-	let lock = services.state.mutex.lock(room).await;
-	let force = false;
 
-	services
-		.delete
-		.delete_room(room, force, lock)
-		.await?;
+	purge(services, room).await?;
 
 	let left: Vec<_> = held
 		.iter()
@@ -168,6 +164,77 @@ async fn a_crash_in_the_purge_leaves_all_or_none() -> Result {
 			Ok(())
 		},
 	}
+}
+
+/// The integrity check accepts the state row a soft-failed event keeps when its
+/// room is purged.
+///
+/// The event is an outlier, which the purge's walk of the timeline never meets.
+/// Placing its successor recorded the state after the soft-failed event, so its
+/// row names two states, and the purge deletes both.
+#[tokio::test]
+async fn a_purged_rooms_soft_failed_event_is_no_fault() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!purge:x");
+	let (member, creator) = (alice(), bob());
+	let [create, join, rules] = public_room(services, room)?;
+	let joined = member_event(room, member, "join", &create.0, &rules.0);
+	let joined = signed(services, &RoomVersionId::V11, joined)?;
+	let event = |sender: &UserId, prev: &OwnedEventId, auth: &[&OwnedEventId], fields: Value| {
+		let event = json!({
+			"room_id": room,
+			"sender": sender,
+			"origin_server_ts": 2,
+			"depth": 5,
+			"prev_events": [prev],
+			"auth_events": auth,
+		});
+
+		let fields = fields.as_object().cloned().unwrap_or_default();
+		let event = fields
+			.into_iter()
+			.fold(event, |event, (name, value)| with_field(event, &name, value));
+
+		signed(services, &RoomVersionId::V11, event)
+	};
+
+	let membership = |content: Value| json!({ "type": "m.room.member", "state_key": member, "content": content });
+	let banned = membership(json!({ "membership": "ban" }));
+	let renamed = membership(json!({ "membership": "join", "displayname": "late" }));
+	let message = json!({ "type": "m.room.message", "content": { "body": "over it" } });
+
+	let ban = event(creator, &joined.0, &[&create.0, &join.0, &joined.0], banned)?;
+	let late = event(member, &joined.0, &[&create.0, &rules.0, &joined.0], renamed)?;
+	let over = event(creator, &late.0, &[&create.0, &join.0], message)?;
+	let late_id = late.0.clone();
+	let origin = services.globals.server_name();
+
+	timeline_room(services, room, [create, join, rules, joined, ban]).await?;
+
+	let refused = receive(services, origin, room, late).await?;
+	let placed = receive(services, origin, room, over).await?;
+	let short = services.short.get_shorteventid(&late_id).await?;
+	let recorded = services.state.get_event_state(short).await?;
+
+	assert!(refused.is_none(), "a banned member's new name is soft-failed");
+	assert!(placed.is_some(), "the event over it is placed");
+	assert!(recorded.after.is_some(), "which records the state after it");
+	assert_eq!(walk(services, 8).await?.counts, [].into(), "a live room holds no fault");
+
+	purge(services, room).await?;
+
+	let left = services.state.get_event_state(short).await?;
+	let version = services.manifold.resolve(left.before).await?;
+
+	assert!(left.after.is_some(), "the purge leaves the event's row");
+	assert!(version.is_none(), "whose states it deleted");
+	assert_eq!(walk(services, 8).await?.counts, [].into(), "and that is no fault");
+
+	Ok(())
 }
 
 /// Ends the process at the write of the purge's state step.

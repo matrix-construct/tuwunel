@@ -75,12 +75,7 @@ async fn purge_clears_the_rooms_markers_and_version() -> Result {
 		services.db[VERSION].insert(room, b"11");
 	}
 
-	let lock = services.state.mutex.lock(room).await;
-
-	services
-		.delete
-		.delete_room(room, false, lock)
-		.await?;
+	purge(services, room).await?;
 
 	assert!(!timeline.pdu_exists(accepted).await, "purge deletes the accepted event");
 	assert!(
@@ -113,6 +108,17 @@ async fn purge_clears_the_rooms_markers_and_version() -> Result {
 	assert!(foreign_version.is_ok(), "and keeps another room's");
 
 	Ok(())
+}
+
+async fn purge(services: &Services, room: &RoomId) -> Result {
+	let lock = services.state.mutex.lock(room).await;
+	let force = false;
+
+	services
+		.delete
+		.delete_room(room, force, lock)
+		.await
+		.map(drop)
 }
 
 /// The last local member leaves through another server in the room, and the room

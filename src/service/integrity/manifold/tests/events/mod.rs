@@ -5,10 +5,11 @@ use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	EVENT_IDS, OUTLIERS, config, counts, event_id, found, history, index_key, index_value,
-	main_key, point, restore_meta, side_key, store_event, store_events,
+	EVENT_IDS, OUTLIERS, Walked, config, counts, event_id, found, history, index_key,
+	index_value, main_key, point, restore_meta, side_key, store_event, store_events,
 };
 use crate::{
+	Services,
 	integrity::manifold::{
 		events::EVENT_ROWS,
 		rows::{INDEX, MAIN, POINTER, SIDE},
@@ -187,12 +188,15 @@ async fn after_records_hold_their_events_change() -> Result {
 		.saturating_add(1_000);
 
 	let row = event.to_be_bytes();
-	services.db[EVENT_ROWS].insert(&row, record(before, version));
-	assert_eq!(
-		counts(services).await,
+
+	assert_record(
+		services,
+		event,
+		(before, version),
 		found([]),
 		"a record of an event's change alone over its predecessor holds",
-	);
+	)
+	.await;
 
 	services.db[EVENT_ROWS].insert(&[0x01; 7], record(before, version));
 	assert_eq!(
@@ -211,53 +215,63 @@ async fn after_records_hold_their_events_change() -> Result {
 
 	services.db[EVENT_ROWS].remove(&UNSTORED.to_be_bytes());
 
-	services.db[EVENT_ROWS].insert(&row, record(older, version));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		event,
+		(older, version),
 		found([("record-mismatch", 1)]),
 		"a record over an older version, another cell changed since, is reported",
-	);
+	)
+	.await;
 
-	services.db[EVENT_ROWS].insert(&row, record(version, version));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		event,
+		(version, version),
 		found([]),
 		"a record of an event its cell already held names one version twice",
-	);
+	)
+	.await;
 
-	services.db[EVENT_ROWS].insert(&row, record(before, before));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		event,
+		(before, before),
 		found([("record-mismatch", 1)]),
 		"a record whose after-state does not hold its event is reported",
-	);
+	)
+	.await;
 
-	services.db[EVENT_ROWS].insert(&row, record(before, unused));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		event,
+		(before, unused),
 		found([("record-unresolved", 1)]),
 		"a record naming a state with no version is reported",
-	);
+	)
+	.await;
 
 	services.db[EVENT_ROWS].insert(&row, State { before, after: None }.encode());
 	assert_eq!(counts(services).await, found([]), "a row recording no after-state is not read");
 
-	let message = MESSAGE.to_be_bytes();
-
 	store_event(services, MESSAGE, room_id, "m.room.message", None);
-	services.db[EVENT_ROWS].insert(&message, record(before, version));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		MESSAGE,
+		(before, version),
 		found([("record-mismatch", 1)]),
 		"a record of an event with no state key over a changed cell is reported",
-	);
+	)
+	.await;
 
-	services.db[EVENT_ROWS].insert(&message, record(version, version));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		MESSAGE,
+		(version, version),
 		found([]),
 		"a record of an event with no state key names one version twice",
-	);
+	)
+	.await;
 
 	let (kind, state_key) = cell;
 
@@ -277,13 +291,76 @@ async fn after_records_hold_their_events_change() -> Result {
 
 	store(&services.manifold, &elsewhere)?;
 	store_events(services, &elsewhere);
-	services.db[EVENT_ROWS].insert(&row, record(other_version, version));
-	assert_eq!(
-		counts(services).await,
+	assert_record(
+		services,
+		event,
+		(other_version, version),
 		found([("record-mismatch", 1)]),
 		"a record whose before-state is a version of another room is reported, never read as a \
 		 delta across rooms",
-	);
+	)
+	.await;
+
+	Ok(())
+}
+
+/// Records an event's before-state and after-state, then asserts what the walk
+/// finds.
+///
+/// The row stays, so the next case overwrites it.
+async fn assert_record(
+	services: &Services,
+	event: u64,
+	(before, after): (u64, u64),
+	expected: Walked,
+	claim: &str,
+) {
+	services.db[EVENT_ROWS].insert(&event.to_be_bytes(), record(before, after));
+
+	assert_eq!(counts(services).await, expected, "{claim}");
+}
+
+/// A record a purge left names states older than any version its room has.
+///
+/// A room not joined again has none, and one joined again starts a new chain
+/// above them.
+#[tokio::test]
+async fn a_purged_rooms_records_are_passed_over() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let oracle = history(services, room_id!("!e:x"))?;
+	let oldest = oracle
+		.handles()
+		.next()
+		.expect("the history holds a version");
+
+	let [before, after] = [oldest.saturating_sub(2), oldest.saturating_sub(1)];
+
+	for room_id in [room_id!("!gone:x"), oracle.room_id()] {
+		store_event(services, PURGED, room_id, "m.room.name", Some(""));
+		assert_record(
+			services,
+			PURGED,
+			(before, after),
+			found([]),
+			&format!("a record naming states older than any version of {room_id} is passed over"),
+		)
+		.await;
+	}
+
+	for states in [(before, UNSTORED), (UNSTORED, after), (oldest, after)] {
+		assert_record(
+			services,
+			PURGED,
+			states,
+			found([("record-unresolved", 1)]),
+			"a record of a state the room should hold is reported",
+		)
+		.await;
+	}
 
 	Ok(())
 }
