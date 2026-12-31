@@ -24,15 +24,14 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, PduCount, PduEvent, StateKey, pdu::PduBuilder};
 
 use super::{Resolved, StateView};
-use crate::rooms::{short::ShortStateHash, state::RoomMutexGuard};
+use crate::rooms::state::RoomMutexGuard;
 
 /// The state an event's visibility is judged against.
 ///
 /// Only the event's own recorded state lets a change of history visibility also
 /// be judged under the value it sets.
-#[derive(Clone, Copy)]
 struct Snapshot {
-	shortstatehash: ShortStateHash,
+	base: Resolved,
 
 	/// The event's own recorded state, not the room's current state standing in.
 	recorded: bool,
@@ -184,14 +183,14 @@ async fn redacts_as_own(&self, sender: &UserId, target: &PduEvent, federation: b
 /// Reports whether a user may see an event under its historical visibility.
 ///
 /// An event without recorded state, such as a room's create event or a
-/// backfilled event, is judged by the room's current state instead; it is
-/// hidden when the room has none, as it is when the event's state cannot be
-/// read. Missing or invalid history visibility defaults to `shared`, whose
-/// decision also accounts for the user's membership intervals around the
-/// event. Per the spec's before-or-after rule, the user's own membership event
-/// is visible under `joined` and `invited` when the membership it sets
-/// qualifies, and a change of history visibility is visible when either the
-/// value before it or the value it sets allows the user.
+/// backfilled event, or with one that has no version, is judged by the room's
+/// current state instead. It is hidden when the room has none, as it is when
+/// the event's state cannot be read. Missing or invalid history visibility
+/// defaults to `shared`, whose decision also accounts for the user's membership
+/// intervals around the event. Per the spec's before-or-after rule, the user's
+/// own membership event is visible under `joined` and `invited` when the
+/// membership it sets qualifies, and a change of history visibility is visible
+/// when either the value before it or the value it sets allows the user.
 ///
 /// An accepted, unexpired sticky event (MSC4354) is visible to a user joined to
 /// the room whatever its history visibility, and even when the event's state
@@ -205,15 +204,15 @@ where
 	let visible = match self.event_snapshot(pdu).await {
 		| Ok(None) => return false,
 		| Err(error) => Err(error),
-		| Ok(Some(snapshot)) => {
-			let base = &self.resolve(snapshot.shortstatehash).await;
+		| Ok(Some(ref snapshot)) => {
+			let base = &snapshot.base;
 			let history_visibility = self.history_visibility(base).await;
 			let before = self
 				.visible_at(user_id, pdu, base, Ok(history_visibility))
 				.await;
 
 			let after = self
-				.after_side(user_id, pdu, snapshot, base, &before)
+				.after_side(user_id, pdu, snapshot, &before)
 				.await;
 
 			either_side(before, after)
@@ -245,15 +244,15 @@ where
 	let visible = match self.event_snapshot(pdu).await {
 		| Ok(None) => return Ok(false),
 		| Err(error) => Err(error),
-		| Ok(Some(snapshot)) => {
-			let base = &self.resolve(snapshot.shortstatehash).await;
+		| Ok(Some(ref snapshot)) => {
+			let base = &snapshot.base;
 			let history_visibility = self.try_history_visibility(base).await;
 			let before = self
 				.visible_at(user_id, pdu, base, history_visibility)
 				.await;
 
 			let after = self
-				.after_side(user_id, pdu, snapshot, base, &before)
+				.after_side(user_id, pdu, snapshot, &before)
 				.await;
 
 			either_side(before, after)
@@ -266,27 +265,39 @@ where
 /// Selects the snapshot an event's visibility is judged against.
 ///
 /// That is the event's own, or the room's current state for an event recorded
-/// without one, and `None` when the room has no state either. Only a missing
-/// snapshot falls back, so a failed read cannot widen access.
+/// without one, and `None` when the room has no state either. A recorded state
+/// without a version is a missing one too: the migration of an older database
+/// leaves out what it cannot place in a room, such as the state before an old
+/// knock. Only a missing snapshot falls back, so a failed read cannot widen
+/// access.
 #[implement(super::Service)]
 async fn event_snapshot<Pdu>(&self, pdu: &Pdu) -> Result<Option<Snapshot>>
 where
 	Pdu: Event,
 {
 	let state = &self.services.state;
-	let Some(shortstatehash) = state
+	let resolve = |shortstatehash| self.resolve(shortstatehash);
+	let recorded = state
 		.pdu_shortstatehash(pdu.event_id())
 		.await
 		.present()?
-	else {
-		return state
-			.get_room_shortstatehash(pdu.room_id())
-			.map_ok(|shortstatehash| Snapshot { shortstatehash, recorded: false })
-			.await
-			.present();
-	};
+		.map_async(resolve)
+		.await
+		.filter(|base| !base.is_missing());
 
-	Ok(Some(Snapshot { shortstatehash, recorded: true }))
+	if let Some(base) = recorded {
+		return Ok(Some(Snapshot { base, recorded: true }));
+	}
+
+	let current = state
+		.get_room_shortstatehash(pdu.room_id())
+		.await
+		.present()?
+		.map_async(resolve)
+		.await
+		.map(|base| Snapshot { base, recorded: false });
+
+	Ok(current)
 }
 
 /// Checks the value a change of history visibility sets, when the value before
@@ -301,8 +312,7 @@ fn after_side<'a, Pdu>(
 	&'a self,
 	user_id: &'a UserId,
 	pdu: &'a Pdu,
-	snapshot: Snapshot,
-	base: &'a Resolved,
+	Snapshot { base, recorded }: &'a Snapshot,
 	before: &Result<bool>,
 ) -> OptionFuture<impl Future<Output = Result<bool>> + Send + use<'a, Pdu>>
 where
@@ -310,7 +320,7 @@ where
 {
 	matches!(before, Ok(true))
 		.is_false()
-		.and_is(snapshot.recorded)
+		.and_is(*recorded)
 		.and_then(|| set_history_visibility(pdu))
 		.map_async(|after| self.visible_after(user_id, pdu, base, after))
 }

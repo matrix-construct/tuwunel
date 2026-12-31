@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use ruma::{
-	EventId, RoomId, UserId, event_id, events::room::member::MembershipState, room_id, user_id,
+	EventId, RoomId, UserId, event_id, events::room::member::MembershipState, room_id,
+	server_name, user_id,
 };
 use serde_json::{Value, json};
 use tuwunel_core::{Result, config::Figment, utils::time::now_millis};
@@ -17,7 +18,12 @@ use tuwunel_matrix::{
 };
 
 use super::{compress_states, set_memberships, store, store_messages, store_state};
-use crate::test_utils::{fixture, pdu_json, save_event_state, save_room_state, with_field};
+use crate::{
+	rooms::short::ShortStateHash,
+	test_utils::{
+		fixture, pdu_json, save_event_state, save_room_state, with_field, without_admin_room,
+	},
+};
 
 /// A timeline position that does not decode fails the visibility read that
 /// reaches it, where a live reader would panic.
@@ -136,6 +142,96 @@ async fn damaged_event_position_is_a_failed_read() -> Result {
 		accessor.user_can_see_event(owner, &quiet).await,
 		"an unreadable history visibility was not taken for shared"
 	);
+
+	Ok(())
+}
+
+/// An event whose recorded state has no version is judged by the room's current
+/// state, as one recorded without state is.
+///
+/// The room is world-readable now, so a stranger sees the event: neither a failed
+/// read nor history taken for `shared` would show it to them. Another server sees
+/// it too, as it sees one without recorded state. Once the recorded state has a
+/// row that does not decode, it is a failed read, and the current state does not
+/// stand in.
+#[tokio::test]
+async fn an_event_over_a_missing_state_is_judged_by_current_state() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!uncarried:localhost");
+	let owner = user_id!("@owner:localhost");
+	let stranger = user_id!("@stranger:localhost");
+	let create = event_id!("$create:localhost");
+	let join = event_id!("$join:localhost");
+	let opened = event_id!("$opened:localhost");
+	let message = event_id!("$message:localhost");
+	let shortroomid = services
+		.short
+		.get_or_create_shortroomid(room)
+		.await?;
+
+	let create_content = json!({ "creator": owner, "room_version": "10" });
+	let world_readable = json!({ "history_visibility": "world_readable" });
+	let state_events = [
+		(1, create, "m.room.create", "", create_content),
+		(3, join, "m.room.member", owner.as_str(), json!({ "membership": "join" })),
+		(4, opened, "m.room.history_visibility", "", world_readable),
+	];
+
+	store_state(services, shortroomid, room, owner, &state_events);
+
+	let content = json!({ "msgtype": "m.text", "body": "before joining" });
+
+	store_messages(services, owner, &content, &[(shortroomid, room, 2, message)]);
+
+	let state = compress_states(services, &state_events).await;
+
+	save_room_state(services, room, Arc::new(state)).await?;
+	set_memberships(services, owner, [(room, owner, MembershipState::Join, 3)]).await?;
+
+	let shorteventid = services
+		.short
+		.get_or_create_shorteventid(message)
+		.await?;
+
+	let nowhere: ShortStateHash = 1 << 40;
+
+	services
+		.state
+		.put_event_state((shorteventid, nowhere));
+
+	let accessor = &services.state_accessor;
+	let message = services.timeline.get_pdu(message).await?;
+
+	for user_id in [owner, stranger] {
+		let tried = accessor
+			.try_user_can_see_event(user_id, &message)
+			.await;
+
+		let sees = accessor
+			.user_can_see_event(user_id, &message)
+			.await;
+
+		assert!(matches!(tried, Ok(true)), "{user_id} over a missing state: {tried:?}");
+		assert!(sees, "{user_id} is denied an event of a world-readable room");
+	}
+
+	let served = accessor
+		.server_can_see_event(server_name!("remote.example"), room, message.event_id())
+		.await;
+
+	assert!(served, "another server is denied an event over a missing state");
+
+	services.db["shortstatehash_statemeta"].insert(&nowhere.to_be_bytes(), [0xFF_u8]);
+
+	let unresolved = accessor
+		.try_user_can_see_event(stranger, &message)
+		.await;
+
+	assert!(unresolved.is_err(), "a damaged row reads as a missing state: {unresolved:?}");
 
 	Ok(())
 }

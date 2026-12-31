@@ -51,6 +51,14 @@ pub struct Resolved {
 	pub(super) route: Option<Route>,
 }
 
+impl Resolved {
+	/// Reports whether the handle is known to have no version.
+	///
+	/// After a failed resolution it is not known, and each read tries again.
+	#[inline]
+	pub(super) fn is_missing(&self) -> bool { matches!(self.route, Some(Route::Legacy(_))) }
+}
+
 impl From<ShortStateHash> for Base<'_> {
 	#[inline]
 	fn from(shortstatehash: ShortStateHash) -> Self { Self::Handle(shortstatehash) }

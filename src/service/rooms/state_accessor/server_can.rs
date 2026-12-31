@@ -16,8 +16,9 @@ use tuwunel_matrix::Event;
 
 /// Reports whether a server may see an event over federation.
 ///
-/// Missing event state is allowed, and missing or invalid history visibility
-/// defaults to `shared`. For `invited` and `joined`, a currently joined user
+/// Missing event state is allowed, whether none was recorded or the recorded one
+/// has no version, and missing or invalid history visibility defaults to
+/// `shared`. For `invited` and `joined`, a currently joined user
 /// from the origin must also hold the required membership at the event.
 #[implement(super::Service)]
 #[tracing::instrument(skip_all, level = "trace")]
