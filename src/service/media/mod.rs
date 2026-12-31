@@ -11,7 +11,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	path::PathBuf,
 	sync::{Arc, Mutex},
-	time::{Duration, Instant, SystemTime},
+	time::{Duration, SystemTime},
 };
 
 use async_trait::async_trait;
@@ -37,7 +37,8 @@ use tuwunel_core::{
 		result::{LogDebugErr, NotFound},
 		str_from_bytes,
 		stream::{BroadbandExt, IterStream, ReadyExt, TryBroadbandExt, TryReadyExt},
-		time::{now_millis, until, until_token},
+		time::{now_millis, until},
+		token_bucket::{Limit, TokenBuckets},
 	},
 	warn,
 };
@@ -110,8 +111,10 @@ pub struct UploadStat {
 struct MXCState {
 	/// Save the notifier for each pending media upload
 	notifiers: Mutex<HashMap<OwnedMxcUri, Arc<Notify>>>,
-	/// Save the ratelimiter for each user
-	ratelimiter: Mutex<HashMap<OwnedUserId, (Instant, f64)>>,
+
+	/// One bucket for each user, at most 65,536; a full table drops refilled ones
+	/// first.
+	ratelimiter: TokenBuckets<OwnedUserId>,
 }
 
 pub struct Service {
@@ -173,7 +176,7 @@ impl crate::Service for Service {
 			federation_mutex: MutexMap::new(),
 			mxc_state: MXCState {
 				notifiers: Mutex::new(HashMap::new()),
-				ratelimiter: Mutex::new(HashMap::new()),
+				ratelimiter: TokenBuckets::default(),
 			},
 			#[cfg(feature = "media_thumbnail")]
 			video_thumbnail_failures: Failures::new(FAILURES).into(),
@@ -238,32 +241,17 @@ impl Service {
 #[implement(Service)]
 fn check_create_rate(&self, user: &UserId) -> Result {
 	let config = &self.services.server.config.media;
-	let rate = f64::from(config.rc_create_per_second);
-	let burst = f64::from(config.rc_create_burst_count);
+	let limit = Limit {
+		rate: config.rc_create_per_second.into(),
+		burst: config.rc_create_burst_count,
+	};
 
-	if rate <= 0.0 || burst <= 0.0 {
-		return Ok(());
-	}
-
-	let now = Instant::now();
-	let mut ratelimiter = self.mxc_state.ratelimiter.lock()?;
-	let (last_time, tokens) = ratelimiter
-		.entry(user.to_owned())
-		.or_insert_with(|| (now, burst));
-
-	let elapsed = now.duration_since(*last_time).as_secs_f64();
-	let new_tokens = elapsed.mul_add(rate, *tokens).min(burst);
-
-	if new_tokens < 1.0 {
-		let wait = until_token(rate, new_tokens);
-
-		return Err(Error::limit_exceeded(wait, "Too many pending media creation requests."));
-	}
-
-	*last_time = now;
-	*tokens = new_tokens - 1.0;
-
-	Ok(())
+	self.mxc_state.ratelimiter.check(
+		user,
+		|| user.to_owned(),
+		limit,
+		"Too many pending media creation requests.",
+	)
 }
 
 impl Service {
