@@ -307,6 +307,7 @@ static RERUNS: &[(&str, Rerun)] = &[
 	),
 	("thread-activity", Clear(&[REBUILD_LIVE_THREAD_ACTIVITY])),
 	("short-ids", Refuse(OUTCOME_RECORD)),
+	("state-versions", Refuse(NO_REPAIR)),
 ];
 
 const NO_REPAIR: &str = "it has no repair";

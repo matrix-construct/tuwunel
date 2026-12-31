@@ -97,6 +97,7 @@ static CHECKS: &[&Check] = &[
 	&thread_summaries::CHECK,
 	&threadrootid_latestcount::CHECK,
 	&short_ids::CHECK,
+	&manifold::CHECK,
 ];
 
 /// A finding of any check.

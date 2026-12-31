@@ -1,10 +1,11 @@
 use std::{
 	array::from_fn,
 	io::{Error as IoError, ErrorKind as IoErrorKind},
+	pin::pin,
 	sync::Arc,
 };
 
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use ruma::{EventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
 use serde_json::{Value, json};
 use tuwunel_core::{
@@ -106,6 +107,45 @@ async fn walk(services: &Services, name: &str) -> Result<Summary> {
 	let check = find(name).expect("the check is registered");
 
 	(check.walk)(services, 8).await
+}
+
+/// The registered check of state versions reads the admin room's state.
+///
+/// The index row it loses is of the room's first version, stored last, as the
+/// newest one also places the room's pointer.
+#[tokio::test]
+async fn the_state_check_runs_from_the_registry() -> Result {
+	let config = Figment::new().merge(("admin.room.create", true));
+	let Some(fixture) = fixture(config).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let index = &services.db["roomposition_changedcells"];
+
+	Box::pin(fresh(services)).await?; // size firewall
+
+	let clean = walk(services, "state-versions").await?;
+
+	assert_eq!(clean.counts, [].into(), "the admin room's state holds no fault");
+
+	let keys = index.rev_raw_keys().map_ok(<[u8]>::to_vec);
+	let first = pin!(keys)
+		.try_next()
+		.await?
+		.expect("the admin room has a version");
+
+	index.remove(&first);
+
+	let damaged = walk(services, "state-versions").await?;
+
+	assert_eq!(
+		damaged.counts,
+		[("rows-without-index", 1), ("version-without-index", 1)].into(),
+		"a lost index row leaves its version unindexed and its rows unnamed"
+	);
+
+	Ok(())
 }
 
 #[tokio::test]

@@ -363,6 +363,7 @@ async fn rerun_refuses_a_check_without_a_safe_step() -> Result {
 	let refusals = [
 		("short-ids", "the outcome it records"),
 		("schema", "it has no repair"),
+		("state-versions", "it has no repair"),
 		("legacy-media-names", "bring back imported Conduit media"),
 		("unrecorded-redactions", "redactions this server refused"),
 		("foreign-moderation", "adopts a foreign database's state once"),

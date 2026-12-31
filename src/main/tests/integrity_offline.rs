@@ -96,6 +96,7 @@ fn integrity_check_offline_walks_a_foreign_family() -> Result {
 	assert!(output.contains(&format!("column {FOREIGN} failed a full read")), "{output}");
 	assert!(output.contains(&format!("column {FOREIGN} is unused")), "{output}");
 	assert!(output.contains("relation-index: clean"), "{output}");
+	assert!(output.contains("state-versions: clean"), "{output}");
 	assert!(!output.contains("Skipped on a writable database"), "{output}");
 	assert!(output.contains("Shutting down server"), "{output}");
 

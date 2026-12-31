@@ -33,7 +33,7 @@ use crate::Services;
 /// It needs a database nothing else writes: its scans read the maps at
 /// different moments, so a version written between two of them would read as
 /// a defect.
-pub static CHECK: Check = Check {
+pub(super) static CHECK: Check = Check {
 	name: "state-versions",
 	about: "Every state version's rows, index, meta and group tail agree; each room's pointer \
 	        names its newest chain version; each row names an event of its own cell and room, \
