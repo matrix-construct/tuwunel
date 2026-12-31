@@ -1,11 +1,11 @@
 use axum::extract::State;
 use ruma::UInt;
 use synapse_admin_api::media::list_user_media::v1::{self as list_user_media, UserMedia};
-use tuwunel_core::{Err, Result, utils::math::ruma_from_usize_saturating};
+use tuwunel_core::{Result, utils::math::ruma_from_usize_saturating};
 use tuwunel_service::media::UserMediaEntry;
 
 use super::{select_page, usize_from};
-use crate::{Ruma, require_admin};
+use crate::{Ruma, require_admin, require_local_user};
 
 /// # `GET /_synapse/admin/v1/users/{user_id}/media`
 pub(crate) async fn admin_list_user_media_route(
@@ -13,17 +13,7 @@ pub(crate) async fn admin_list_user_media_route(
 	body: Ruma<list_user_media::Request>,
 ) -> Result<list_user_media::Response> {
 	require_admin(&services, body.sender_user()).await?;
-
-	if !services
-		.globals
-		.server_is_ours(body.user_id.server_name())
-	{
-		return Err!(Request(InvalidParam("Can only look up local users")));
-	}
-
-	if !services.users.exists(&body.user_id).await {
-		return Err!(Request(NotFound("User not found")));
-	}
+	require_local_user(services, &body.user_id).await?;
 
 	let entries = services.media.user_media(&body.user_id).await?;
 

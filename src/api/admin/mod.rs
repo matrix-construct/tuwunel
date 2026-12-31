@@ -74,6 +74,23 @@ async fn authorize(services: &State, caller: &UserId, target: &UserId) -> Result
 	Ok(())
 }
 
+/// Refuses a target user who belongs to another server or has no account.
+///
+/// The device endpoints have a check of their own, since Synapse words their
+/// errors differently.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn require_local_user(services: State, user_id: &UserId) -> Result {
+	if !services.globals.user_is_local(user_id) {
+		return Err!(Request(InvalidParam("Can only look up local users")));
+	}
+
+	if !services.users.exists(user_id).await {
+		return Err!(Request(NotFound("User not found")));
+	}
+
+	Ok(())
+}
+
 /// Refuses the server user as the target of a user endpoint.
 ///
 /// Its password comes only from the `authentication.emergency_password` option,

@@ -2,7 +2,7 @@ use axum::extract::State;
 use futures::StreamExt;
 use synapse_admin_api::media::delete_user_media::v1 as delete_user_media;
 use tuwunel_core::{
-	Err, Result,
+	Result,
 	utils::{
 		math::ruma_from_usize_saturating,
 		stream::{IterStream, WidebandExt},
@@ -10,7 +10,7 @@ use tuwunel_core::{
 };
 
 use super::{select_page, usize_from};
-use crate::{Ruma, require_admin};
+use crate::{Ruma, require_admin, require_local_user};
 
 /// # `DELETE /_synapse/admin/v1/users/{user_id}/media`
 ///
@@ -22,17 +22,7 @@ pub(crate) async fn admin_delete_user_media_route(
 	body: Ruma<delete_user_media::Request>,
 ) -> Result<delete_user_media::Response> {
 	require_admin(&services, body.sender_user()).await?;
-
-	if !services
-		.globals
-		.server_is_ours(body.user_id.server_name())
-	{
-		return Err!(Request(InvalidParam("Can only look up local users")));
-	}
-
-	if !services.users.exists(&body.user_id).await {
-		return Err!(Request(NotFound("User not found")));
-	}
+	require_local_user(services, &body.user_id).await?;
 
 	let entries = services.media.user_media(&body.user_id).await?;
 
