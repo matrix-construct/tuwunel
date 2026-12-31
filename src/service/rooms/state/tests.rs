@@ -8,10 +8,9 @@
 //! reset can reach before the room's first snapshot. A forward extremity row
 //! that does not decode reads back as an error beside the rows that do, and an
 //! event's state over a room pointer that does not decode is refused. An auth
-//! event read omits a key never interned, a cell absent from the state, an
-//! event that no longer maps back and one not stored, and fails over a snapshot
-//! that does not load. A summary and an auth event read each resolve the room's
-//! state handle once, whichever store holds the state.
+//! event read omits a cell absent from the state, an event that no longer maps
+//! back and one not stored, and fails over a state that does not load. A summary
+//! and an auth event read each resolve the room's state handle once.
 //!
 //! A room's version is stored by the first read that finds it, and answers later
 //! ones until the room's state is forced or the caches are cleared. A forced
@@ -40,8 +39,8 @@ use crate::{
 	Service, Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, WatchedRow, compress_state, fixture, json_events, mixed_fixture, one_write,
-		pdu_json, save_event_state, save_room_state, set_room_state, store_outlier,
+		Warnings, WatchedRow, compress_state, fixture, json_events, mixed_fixture, mixed_state,
+		one_write, pdu_json, save_event_state, save_room_state, set_room_state, store_outlier,
 		with_state_key,
 	},
 };
@@ -402,8 +401,8 @@ fn version_row() -> [WatchedRow; 1] {
 /// An auth event read serves each required cell and omits the ones it cannot.
 ///
 /// The power levels have no stored PDU, the join rules' short event ID no longer
-/// maps back, the sender's member key is interned with no cell, and the
-/// target's was never interned, so only the create event is served.
+/// maps back, and the state holds neither the sender's member event nor the
+/// target's, so only the create event is served.
 #[tokio::test]
 async fn auth_events_read_each_cell_and_omit_what_is_missing() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -420,12 +419,6 @@ async fn auth_events_read_each_cell_and_omit_what_is_missing() -> Result {
 
 	let join_rules =
 		compress_state(services, &StateEventType::RoomJoinRules, "", unmapped()).await;
-
-	// Interned but absent from the state, so its point read misses the snapshot.
-	services
-		.short
-		.get_or_create_shortstatekey(&StateEventType::RoomMember, sender().as_str())
-		.await?;
 
 	let state = Arc::new([create, power_levels, join_rules].into());
 
@@ -475,28 +468,29 @@ async fn summary_resolves_its_snapshot_once() -> Result {
 		)
 	};
 
-	let expected = summarized(mixed.legacy[1]).await;
 	let (resolved, summary) = services
 		.state_accessor
 		.resolutions(summarized(mixed.manifold[1]))
 		.await;
 
-	let texts = |summary: Vec<Box<RawJsonValue>>| -> Vec<_> {
-		summary
-			.iter()
-			.map(|served| served.get().to_owned())
-			.collect()
-	};
+	let served: Vec<Value> = summary
+		.iter()
+		.map(|served| from_str(served.get()))
+		.collect::<Result<_, _>>()?;
 
-	let expected = texts(expected);
+	let served: Vec<_> = served
+		.iter()
+		.map(|event| json!([event["type"], event["content"]]))
+		.collect();
 
-	assert_eq!(
-		expected.len(),
-		4,
-		"the create, the name, the topic and the invite: {expected:?}"
-	);
+	let expected = [
+		json!(["m.room.create", { "room_version": "11" }]),
+		json!(["m.room.name", { "name": "Mixed" }]),
+		json!(["m.room.topic", { "topic": "b" }]),
+		json!(["m.room.member", { "membership": "invite" }]),
+	];
 
-	assert_eq!(texts(summary), expected, "the summary of the same state, on the manifold");
+	assert_eq!(served, expected, "the state's create, name and topic, then the invite");
 	assert_eq!(resolved, 1, "every cell reads by one resolution of the snapshot");
 
 	Ok(())
@@ -526,16 +520,16 @@ async fn auth_events_resolve_the_pointer_once() -> Result {
 			.map_ok(event_ids)
 	};
 
-	set_room_state(services, &mixed.room_id, mixed.legacy[1]).await;
-
-	let expected = read().await?;
-
 	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let (resolved, events) = services.state_accessor.resolutions(read()).await;
+	let expected = mixed_state(1)
+		.filter(|((kind, _), _)| {
+			matches!(kind, StateEventType::RoomCreate | StateEventType::RoomMember)
+		})
+		.collect();
 
-	assert_eq!(expected.len(), 3, "the create and both member events: {expected:?}");
-	assert_eq!(events?, expected, "the auth events of the same state, on the manifold");
+	assert_eq!(events?, expected, "the create and both member events");
 	assert_eq!(resolved, 1, "every auth type reads by one resolution of the pointer");
 
 	Ok(())
@@ -548,30 +542,24 @@ fn event_ids(events: StateMap<PduEvent>) -> StateMap<OwnedEventId> {
 		.collect()
 }
 
-/// An auth event read over a room pointer whose snapshot does not load fails.
+/// An auth event read over a room pointer that names no state fails.
 ///
-/// The create key is interned, so the point read gets past the key lookup to
-/// the snapshot's load, whose failure must not read as an absent cell.
+/// The failure must not read as an absent cell.
 #[tokio::test]
-async fn auth_events_over_an_unloadable_snapshot_fail() -> Result {
+async fn auth_events_over_a_pointer_to_no_state_fail() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 
-	services
-		.short
-		.get_or_create_shortstatekey(&StateEventType::RoomCreate, "")
-		.await?;
-
 	set_room_state(services, room(), 1 << 40).await;
 
 	let error = auth_keys(services)
 		.await
-		.expect_err("the snapshot's load error must propagate");
+		.expect_err("the pointer's error must propagate");
 
-	assert!(!error.is_not_found(), "a load error is not an absent cell: {error}");
+	assert!(!error.is_not_found(), "a lost state is not an absent cell: {error}");
 
 	Ok(())
 }
@@ -619,12 +607,6 @@ async fn seed(services: &Services) -> Result {
 		"event_id": stripped(), "room_id": room_id, "type": avatar_type, "state_key": "",
 		"sender": sender(), "content": {},
 	});
-
-	// Interned but absent from the state, so its lookup misses the snapshot.
-	services
-		.short
-		.get_or_create_shortstatekey(&StateEventType::RoomName, "")
-		.await?;
 
 	let create = store(services, &StateEventType::RoomCreate, create_id, &create_content).await?;
 	let join_rules =

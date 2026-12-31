@@ -1,30 +1,36 @@
 //! Tests the accessor's reads of a room's current state and of an event's state.
 //!
-//! The room holds each of its states in both stores, so a read over a manifold
-//! version is compared with the same read over the equal legacy snapshot.
+//! Each answer is compared with the one the room's cells give, written out here
+//! and never read back from the state.
 
 use std::{collections::BTreeMap, fmt::Debug};
 
 use futures::{FutureExt, Stream, TryFutureExt, TryStreamExt};
 use ruma::{
-	CanonicalJsonObject, RoomId, ServerName, UserId,
-	events::{StateEventType, room::member::MembershipState},
+	CanonicalJsonObject, CanonicalJsonValue, RoomId, ServerName, UserId, event_id,
+	events::{
+		StateEventType,
+		room::{
+			history_visibility::HistoryVisibility,
+			join_rules::JoinRule,
+			member::{MembershipState, RoomMemberEventContent},
+		},
+	},
 	int, server_name, user_id,
 };
 use serde_json::{from_value, to_value};
-use tuwunel_core::{Result, config::Figment, itertools::Itertools};
-use tuwunel_matrix::{Event, Pdu};
+use tuwunel_core::{Result, at, config::Figment, itertools::Itertools};
+use tuwunel_matrix::{Event, Pdu, room::state::resolution::StateMap};
 
 use super::Service;
 use crate::test_utils::{
-	fixture, mixed_fixture, mixed_route, owned_id, set_membership, set_room_state,
+	fixture, mixed_fixture, mixed_route, mixed_state, owned_id, set_membership, set_room_state,
 };
 
 /// Pairs a read's name with its answer.
 ///
 /// A successful read is compared by its value as shown, and a failed one only by
-/// whether the item was absent, as the stores describe other failures
-/// differently.
+/// whether the item was absent.
 type Answer = (&'static str, Result<String, bool>);
 
 #[derive(Debug, PartialEq)]
@@ -47,8 +53,7 @@ struct ServerReads {
 
 /// Drives each read of a room's current state.
 ///
-/// The keys of the cells the room lacks are interned first, so a read answers
-/// their absence from the state and not from the short ID dictionary.
+/// The room's pointer is set to the second of its states.
 #[tokio::test]
 async fn current_state_reads_route_by_the_pointer() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
@@ -56,36 +61,12 @@ async fn current_state_reads_route_by_the_pointer() -> Result {
 	};
 
 	let services = &fixture.services;
-	let absent = [
-		StateEventType::RoomCanonicalAlias,
-		StateEventType::RoomJoinRules,
-		StateEventType::RoomAvatar,
-		StateEventType::RoomGuestAccess,
-		StateEventType::RoomEncryption,
-		StateEventType::RoomPowerLevels,
-	];
-
-	for event_type in &absent {
-		services
-			.short
-			.get_or_create_shortstatekey(event_type, "")
-			.await?;
-	}
-
-	set_room_state(services, &mixed.room_id, mixed.legacy[1]).await;
-
-	let expected = current_reads(&services.state_accessor, &mixed.room_id).await;
 
 	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let answers = current_reads(&services.state_accessor, &mixed.room_id).await;
-	let failed = expected
-		.iter()
-		.filter(|(_, answer)| *answer == Err(false))
-		.count();
 
-	assert_eq!(failed, 0, "a read of the snapshot failed: {expected:?}");
-	assert_eq!(answers, expected, "the same state's reads, on the manifold");
+	assert_eq!(answers, expected_current_reads(), "the reads of the room's second state");
 
 	Ok(())
 }
@@ -112,6 +93,7 @@ async fn event_reads_route_by_the_event_state() -> Result {
 	}
 
 	services.users.set_erased(alice);
+	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let message = services.timeline.get_pdu(&mixed.message).await?;
 	let sent = services
@@ -120,11 +102,8 @@ async fn event_reads_route_by_the_event_state() -> Result {
 		.await?;
 
 	let servers = [(server_name!("localhost"), true), (server_name!("remote.example"), false)];
-	let bases = [mixed.legacy, mixed.manifold]
-		.into_iter()
-		.flat_map(|bases| bases.into_iter().enumerate());
 
-	for (index, base) in bases {
+	for (index, base) in mixed.manifold.into_iter().enumerate() {
 		services.state.put_event_state((sent, base));
 
 		// Bob has left in the second state alone.
@@ -286,6 +265,50 @@ async fn current_reads(accessor: &Service, room_id: &RoomId) -> Vec<Answer> {
 		("get_power_levels", shown(power_levels)),
 		("read_power_levels", shown(read_power_levels)),
 		("is_federating", shown(Ok(federating))),
+	]
+}
+
+/// What [`current_reads`] answers for the room's second state.
+///
+/// The room has no canonical alias, join rules, avatar, guest access, encryption
+/// or power levels, so their reads are absent or give the default.
+fn expected_current_reads() -> Vec<Answer> {
+	let state: StateMap<_> = mixed_state(1).collect();
+	let create = event_id!("$create");
+	let members = [("@alice:localhost", "$alice"), ("@bob:localhost", "$bob_leave")];
+	let event_ids: Vec<_> = state.values().sorted_unstable().collect();
+	let full: Vec<_> = state.iter().collect();
+	let levels = BTreeMap::from([(user_id!("@alice:localhost"), int!(100))]);
+	let alice = RoomMemberEventContent::new(MembershipState::Join);
+	let topic = CanonicalJsonObject::from([("topic".into(), CanonicalJsonValue::from("b"))]);
+	let absent = || Err(true);
+
+	vec![
+		("room_state_get_content", shown(Ok(topic))),
+		("room_state_get", shown(Ok(create))),
+		("room_state_get_id", shown(Ok(create))),
+		("room_state_type_pdus", shown(Ok(members.map(at!(1))))),
+		("room_state_full", shown(Ok(full))),
+		("room_state_full_pdus", shown(Ok(event_ids))),
+		("room_state_keys_with_ids", shown(Ok(members))),
+		("room_state_keys", shown(Ok(members.map(at!(0))))),
+		("get_create", shown(Ok(create))),
+		("get_name", shown(Ok("Mixed"))),
+		("get_avatar", absent()),
+		("get_member", shown(Ok(alice))),
+		("is_world_readable", shown(Ok(false))),
+		("get_history_visibility", shown(Ok(HistoryVisibility::Joined))),
+		("guest_can_join", shown(Ok(false))),
+		("get_canonical_alias", absent()),
+		("read_canonical_alias", shown(Ok(None::<()>))),
+		("get_room_topic", shown(Ok("b"))),
+		("get_join_rules", shown(Ok(JoinRule::Invite))),
+		("get_room_type", absent()),
+		("get_room_encryption", absent()),
+		("is_encrypted_room", shown(Ok(false))),
+		("get_power_levels", shown(Ok((&levels, int!(0))))),
+		("read_power_levels", shown(Ok((&levels, int!(0), true)))),
+		("is_federating", shown(Ok(true))),
 	]
 }
 

@@ -22,7 +22,7 @@ use crate::{
 		short::ShortStateHash,
 		state_accessor::Service,
 	},
-	test_utils::{failed_read, mixed_fixture, owned_id, pdu_json, with_state_key},
+	test_utils::{failed_read, mixed_cells, mixed_fixture, owned_id, pdu_json, with_state_key},
 };
 
 // What each full read of one view gives, in no order.
@@ -42,10 +42,13 @@ async fn point_reads_route_by_meta_row() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
+	let bob = user_id!("@bob:localhost");
 	let (member, topic) = (StateEventType::RoomMember, StateEventType::RoomTopic);
 	let topic_a = event_id!("$topic_a");
-	let read = async |view: &StateView, event_type, state_key| -> Result<Option<OwnedEventId>> {
+	let read = async |view: &StateView,
+	                  event_type: &StateEventType,
+	                  state_key: &str|
+	       -> Result<Option<OwnedEventId>> {
 		accessor
 			.view_get(view, event_type, state_key)
 			.map_ok(|pdu| owned_id(&pdu))
@@ -53,19 +56,15 @@ async fn point_reads_route_by_meta_row() -> Result {
 			.optional()
 	};
 
-	let cells = [
-		(&StateEventType::RoomCreate, ""),
-		(&topic, ""),
-		(&member, alice.as_str()),
-		(&StateEventType::RoomName, ""),
-	];
+	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
+		for (event_type, state_key, held) in mixed_cells() {
+			let answer = read(&manifold.into(), &event_type, state_key).await?;
 
-	for (legacy, manifold) in mixed.legacy.into_iter().zip(mixed.manifold) {
-		for (event_type, state_key) in cells {
-			let expected = read(&legacy.into(), event_type, state_key).await?;
-			let answer = read(&manifold.into(), event_type, state_key).await?;
-
-			assert_eq!(answer, expected, "{event_type} {state_key:?} at {manifold}");
+			assert_eq!(
+				answer.as_deref(),
+				held[index],
+				"{event_type} {state_key:?} at {manifold}"
+			);
 		}
 	}
 
@@ -78,11 +77,6 @@ async fn point_reads_route_by_meta_row() -> Result {
 		.await?;
 
 	let message = services.timeline.get_pdu(&mixed.message).await?;
-	let set_base = |base: ShortStateHash| {
-		services.state.put_event_state((departed, base));
-		services.state.put_event_state((sent, base));
-	};
-
 	let read_checked = async |view: &StateView| -> Result<_> {
 		accessor
 			.check_view_room(view, &mixed.room_id)
@@ -94,31 +88,27 @@ async fn point_reads_route_by_meta_row() -> Result {
 		Ok((membership, topic))
 	};
 
-	for base in [mixed.legacy[0], mixed.manifold[0]] {
-		set_base(base);
+	let base = mixed.record_first(services, [departed, sent]);
+	let (built, view) = accessor
+		.resolutions(accessor.state_after_event(&departure))
+		.await;
 
-		let (built, view) = accessor
-			.resolutions(accessor.state_after_event(&departure))
-			.await;
+	let view = view?;
+	let (resolved, answers) = accessor.resolutions(read_checked(&view)).await;
+	let expected = (Some(mixed.departure.clone()), Some(topic_a.to_owned()));
+	let plain = accessor.state_after_event(&message).await?;
+	let (plain_resolved, plain_topic) = accessor
+		.resolutions(read(&plain, &topic, ""))
+		.await;
 
-		let view = view?;
-		let (resolved, answers) = accessor.resolutions(read_checked(&view)).await;
+	assert_eq!(answers?, expected, "the view over {base} reads its cell, then its base");
+	assert_eq!(built, 1, "building the view over {base} resolves its route once");
+	assert_eq!(resolved, 0, "the view over {base} carries its route to its reads");
+	assert_eq!(plain, StateView::from(base), "a carried route makes no other view of {base}");
+	assert_eq!(plain_topic?.as_deref(), Some(topic_a), "the topic at {base}");
+	assert_eq!(plain_resolved, 0, "a message's view over {base} carries its route too");
 
-		let expected = (Some(mixed.departure.clone()), Some(topic_a.to_owned()));
-		let plain = accessor.state_after_event(&message).await?;
-		let (plain_resolved, plain_topic) = accessor
-			.resolutions(read(&plain, &topic, ""))
-			.await;
-
-		assert_eq!(answers?, expected, "the view over {base} reads its cell, then its base");
-		assert_eq!(built, 1, "building the view over {base} resolves its route once");
-		assert_eq!(resolved, 0, "the view over {base} carries its route to its reads");
-		assert_eq!(plain, StateView::from(base), "a carried route makes no other view of {base}");
-		assert_eq!(plain_topic?.as_deref(), Some(topic_a), "the topic at {base}");
-		assert_eq!(plain_resolved, 0, "a message's view over {base} carries its route too");
-	}
-
-	let unresolved = StateView::from(mixed.manifold[0]);
+	let unresolved = StateView::from(base);
 	let (resolved, answer) = accessor
 		.resolutions(read(&unresolved, &topic, ""))
 		.await;
@@ -328,7 +318,7 @@ async fn a_views_cell_sets_its_key() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let base = mixed.legacy[0];
+	let base = mixed.manifold[0];
 	let member = &StateEventType::RoomMember;
 	let bob = (member.with_state_key("@bob:localhost"), event_id!("$bob").to_owned());
 	let departed = (bob.0.clone(), mixed.departure.clone());

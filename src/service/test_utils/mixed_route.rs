@@ -26,7 +26,7 @@ use crate::{
 			oracle::{Edit, Oracle},
 			rows::store,
 		},
-		short::ShortStateHash,
+		short::{ShortEventId, ShortStateHash},
 		state_compressor::{CompressedState, CompressedStateEvent, parse_compressed_state_event},
 	},
 };
@@ -156,6 +156,27 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 		message: message.to_owned(),
 		departure: departure.to_owned(),
 	})
+}
+
+impl Mixed {
+	/// Records the room's first version as the state before each event.
+	///
+	/// Returns the version's handle.
+	pub(crate) fn record_first(
+		&self,
+		services: &Services,
+		events: [ShortEventId; 2],
+	) -> ShortStateHash {
+		let first = self.manifold[0];
+
+		for shorteventid in events {
+			services
+				.state
+				.put_event_state((shorteventid, first));
+		}
+
+		first
+	}
 }
 
 /// Lists the cells one of the room's states holds.

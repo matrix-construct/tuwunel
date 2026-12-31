@@ -137,11 +137,11 @@ async fn equal_hash_state_delta_is_empty() -> Result {
 
 	let added: Vec<_> = services
 		.state_accessor
-		.state_added((hash, hash))
+		.state_added_keyed((hash, hash))
 		.collect()
 		.await;
 
-	assert_eq!(added, []);
+	assert_eq!(added, [], "a state adds entries to itself");
 
 	Ok(())
 }
@@ -421,32 +421,29 @@ async fn visibility_resolves_the_event_state_once() -> Result {
 		Ok((resolved, sees?))
 	};
 
-	for base in [mixed.legacy[0], mixed.manifold[0]] {
-		services.state.put_event_state((sent, base));
-		services.state.put_event_state((opened, base));
+	let base = mixed.record_first(services, [sent, opened]);
 
-		for (user_id, sees) in [(alice, true), (dave, false)] {
-			let answer = accessor
-				.resolutions(accessor.user_can_see_event(user_id, &message))
-				.await;
-
-			let tried = tried(user_id, &message).await?;
-
-			assert_eq!(answer, (1, sees), "whether {user_id} sees the message at {base}");
-			assert_eq!(tried, (1, sees), "the same, keeping a failed read apart");
-		}
-
-		let visibility = accessor
-			.history_visibility_at(&mixed.message)
+	for (user_id, sees) in [(alice, true), (dave, false)] {
+		let answer = accessor
+			.resolutions(accessor.user_can_see_event(user_id, &message))
 			.await;
 
-		assert_eq!(visibility, Some(HistoryVisibility::Joined), "the visibility at {base}");
+		let tried = tried(user_id, &message).await?;
 
-		// The value the change sets is judged by the same state a second time.
-		let tried = tried(dave, &change).await?;
-
-		assert_eq!(tried, (1, false), "whether {dave} sees the change at {base}");
+		assert_eq!(answer, (1, sees), "whether {user_id} sees the message at {base}");
+		assert_eq!(tried, (1, sees), "the same, keeping a failed read apart");
 	}
+
+	let visibility = accessor
+		.history_visibility_at(&mixed.message)
+		.await;
+
+	assert_eq!(visibility, Some(HistoryVisibility::Joined), "the visibility at {base}");
+
+	// The value the change sets is judged by the same state a second time.
+	let tried = tried(dave, &change).await?;
+
+	assert_eq!(tried, (1, false), "whether {dave} sees the change at {base}");
 
 	Ok(())
 }
