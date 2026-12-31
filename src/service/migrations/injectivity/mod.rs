@@ -14,8 +14,11 @@ use tuwunel_database::Database;
 
 pub(crate) use self::seen::MARKER;
 use self::seen::{repair, run, settle, stamp};
-use super::markers::{
-	COMPATIBLE, Marker, get as marker_payload, present as stamped, stamp as stamp_marker,
+use super::{
+	manifold, marker_present,
+	markers::{
+		COMPATIBLE, Marker, get as marker_payload, present as stamped, stamp as stamp_marker,
+	},
 };
 use crate::Services;
 
@@ -55,22 +58,32 @@ pub(super) async fn mark_clean(services: &Services) -> Result {
 /// skipped, and an outcome is recorded only once it is durable. Legacy markers
 /// wait for that record, so a database whose attempt ends without one stays
 /// eligible on the next start.
-pub(super) async fn fix(services: &Services) {
+///
+/// The state migration's marker chooses what the check and the repair read: the
+/// legacy snapshots before it, the state manifold's cells after.
+///
+/// # Errors
+///
+/// When that marker cannot be read, since neither reading would then be safe.
+pub(super) async fn fix(services: &Services) -> Result {
 	let db = &services.db;
+	let migrated = marker_present(services, manifold::MARKER).await?;
 
-	if settled_before(db).await && settle(services).await {
-		return;
+	if settled_before(db).await && settle(services, migrated).await {
+		return Ok(());
 	}
 
 	run(db, async || {
 		services.server.progress.begin(MARKER.name);
-		repair(services).await
+		repair(services, migrated).await
 	})
 	.await;
 
 	if stamped(db, MARKER).await.unwrap_or_default() {
 		stamp_legacy(services).await;
 	}
+
+	Ok(())
 }
 
 /// Whether the superseded repair settled this database before this one ran.

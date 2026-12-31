@@ -16,7 +16,11 @@ use super::{
 	rooms::{Rooms, inspect as inspect_rooms},
 	state::{findings as state_findings, survey},
 };
-use crate::{Services, integrity::Report};
+use crate::{
+	Services,
+	integrity::Report,
+	migrations::{manifold, marker_present},
+};
 
 /// Residue the short-id census finds, in the terms the repair's outcome records.
 ///
@@ -70,10 +74,30 @@ pub(crate) enum Subject {
 /// Streams the short-id residue, one finding per defect.
 ///
 /// This is the census verification folds, less each family's malformed row
-/// total, which repeats rows already streamed one by one.
+/// total, which repeats rows already streamed one by one. The state
+/// migration's marker chooses it; a marker that cannot be read is the first
+/// item's error.
 #[tracing::instrument(level = "trace", skip_all)]
 pub(crate) fn check(services: &Services) -> impl Stream<Item = Result<Finding>> + Send + '_ {
-	scan(services).try_filter(|finding| ready(!matches!(finding.subject, Subject::Malformed(_))))
+	marker_present(services, manifold::MARKER)
+		.map_ok(|migrated| census(services, migrated))
+		.try_flatten_stream()
+		.try_filter(|finding| ready(!matches!(finding.subject, Subject::Malformed(_))))
+}
+
+/// Streams the short-id residue by the census that fits the database, before
+/// its state migrated or after.
+///
+/// Migrated state names event ids alone, so once it has migrated neither the
+/// state key ids nor the legacy snapshots are judged.
+pub(crate) fn census(
+	services: &Services,
+	migrated: bool,
+) -> impl Stream<Item = Result<Finding>> + Send + '_ {
+	match migrated {
+		| false => scan(services).left_stream(),
+		| true => cell_scan(services).right_stream(),
+	}
 }
 
 /// Streams the short-id residue the repair's verification records.
@@ -114,13 +138,6 @@ pub(crate) fn scan(services: &Services) -> impl Stream<Item = Result<Finding>> +
 /// It covers the event family and the short room ids. The state and unreachable
 /// state censuses read the legacy snapshots, and no state names a short state
 /// key any more.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "the repair verifies by it once the state migration's marker is present"
-	)
-)]
 #[tracing::instrument(level = "trace", skip_all)]
 pub(crate) fn cell_scan(services: &Services) -> impl Stream<Item = Result<Finding>> + Send + '_ {
 	let events = census_events(services)

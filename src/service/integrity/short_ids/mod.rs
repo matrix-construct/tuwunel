@@ -27,8 +27,9 @@ pub(crate) type Identity = SmallVec<[u8; 48]>;
 
 pub(super) static CHECK: Check = Check {
 	name: "short-ids",
-	about: "Short event and state key ids pair one to one, every state resolves cleanly onto \
-	        sound ones, and no unreachable state or unowned short room id remains",
+	about: "Short event ids pair one to one and no unowned short room id remains; before a \
+	        database's state migrates, its state key ids pair the same way, every state \
+	        resolves cleanly onto sound ids, and none is unreachable",
 	quiescent: true,
 	walk: |services, limit| tally(check(services), limit),
 };

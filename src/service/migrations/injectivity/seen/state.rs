@@ -50,6 +50,7 @@ type Digest = (SmallVec<[u8; 32]>, SmallVec<[u8; 8]>);
 
 const PARENTLESS: [u8; 8] = [0; 8];
 
+#[derive(Default)]
 pub(super) struct States {
 	pub(super) unfinished: BTreeSet<u64>,
 	pub(super) rewritten: u64,

@@ -10,24 +10,24 @@ use tuwunel_database::{Database, Txn, serialize_key, serialize_val};
 use crate::{
 	Services,
 	integrity::short_ids::{
-		identity::{Candidate, Family, Identities, Kind, admitted, census},
+		identity::{Candidate, Family, Identities, Kind, admitted, census, census_events},
 		references::References,
 	},
 	migrations::clear::clear_column,
 };
 
 #[tracing::instrument(level = "debug", skip_all)]
-pub(super) async fn repair(services: &Services) -> Result<Identities> {
+pub(super) async fn repair(services: &Services, migrated: bool) -> Result<Identities> {
 	clear_column(services, "authchainkey_authchain").await?;
 	// A version read through a damaged mapping would outlast its repair.
 	clear_column(services, "roomid_version").await?;
-	let identities = census(services).await?;
+	let identities = routed_census(services, migrated).await?;
 	let identities = match heal(services, &identities).await? {
 		| false => identities,
-		| true => census(services).await?,
+		| true => routed_census(services, migrated).await?,
 	};
 
-	let references = References::census(services, &identities).await?;
+	let references = references(services, &identities, migrated).await?;
 
 	let events =
 		cleanup(services, &identities.events, &references.events, references.event_complete)
@@ -43,7 +43,14 @@ pub(super) async fn repair(services: &Services) -> Result<Identities> {
 
 	match events || statekeys {
 		| false => Ok(identities),
-		| true => census(services).await,
+		| true => routed_census(services, migrated).await,
+	}
+}
+
+async fn routed_census(services: &Services, migrated: bool) -> Result<Identities> {
+	match migrated {
+		| true => census_events(services).await,
+		| false => census(services).await,
 	}
 }
 
@@ -84,6 +91,22 @@ fn write(db: &Database, family: &Family, candidate: &Candidate) -> Result {
 	};
 
 	txn.try_execute().map_err(Into::into)
+}
+
+/// Takes the reference census that fits the database, before its state migrated
+/// or after.
+///
+/// Its snapshots name the aliases before, its cells the event aliases after;
+/// the event rows, the relations and the cached auth chains count for both.
+pub(super) async fn references(
+	services: &Services,
+	identities: &Identities,
+	migrated: bool,
+) -> Result<References> {
+	match migrated {
+		| true => References::cell_census(services, identities).await,
+		| false => References::census(services, identities).await,
+	}
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

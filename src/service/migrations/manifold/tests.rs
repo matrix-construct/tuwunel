@@ -483,7 +483,7 @@ pub(super) async fn ladder(services: &Services) -> Result {
 	check_supported_version(services).await?;
 	check_server_name(services).await?;
 	backstop(services).await?;
-	fix_injectivity(services).await;
+	fix_injectivity(services).await?;
 	run_once(services, FIX_PDU_MISSING_ROOM_ID, migrate_pdus).await?;
 
 	if marker_present(services, MARKER).await? {

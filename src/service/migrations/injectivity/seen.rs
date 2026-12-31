@@ -6,17 +6,17 @@ use tuwunel_core::{
 use tuwunel_database::{Database, Json, keyval::ValBuf, serialize_val};
 
 use self::{
-	identity::{cleanup, repair as repair_identities},
+	identity::{cleanup, references, repair as repair_identities},
 	rooms::repair as repair_rooms,
-	state::{gc::collect, repair as repair_states},
+	state::{States, gc::collect, repair as repair_states},
 };
 use crate::{
 	Services,
 	integrity::short_ids::{
 		Identity, Reason, Shape,
-		check::{Finding, Subject, scan},
-		identity::consistent,
-		references::References,
+		check::{Finding, Subject, census},
+		gc::Collected,
+		identity::{consistent, events_consistent},
 	},
 	migrations::markers::{
 		COMPATIBLE, Marker, get as marker_payload, stage as stage_marker,
@@ -152,12 +152,17 @@ impl TryFrom<u8> for Shape {
 /// Records the superseded repair's settlement when the short-id families agree.
 ///
 /// Returns whether the settlement stands; disagreement or a failed check leaves
-/// the full repair to run.
+/// the full repair to run. Once the database's state has migrated, only the
+/// event family is checked.
 #[tracing::instrument(level = "debug", skip_all)]
-pub(super) async fn settle(services: &Services) -> bool {
+pub(super) async fn settle(services: &Services, migrated: bool) -> bool {
 	stands(&services.db, async || {
 		services.server.progress.begin(MARKER.name);
-		consistent(services).await
+
+		match migrated {
+			| true => events_consistent(services).await,
+			| false => consistent(services).await,
+		}
 	})
 	.await
 }
@@ -202,26 +207,35 @@ pub(super) async fn stamp(db: &Database) -> Option<Outcome> {
 ///
 /// Identity mutations refresh the census before final alias reclamation. Every
 /// final inspection is read-only and uses freshly scanned committed raw rows.
+/// Once the database's state has migrated, nothing reads its snapshots, so the
+/// passes over them are left out.
 // query-depth firewall
 #[boxed]
 #[tracing::instrument(level = "debug", skip_all)]
-pub(super) async fn repair(services: &Services) -> Result<Outcome> {
+pub(super) async fn repair(services: &Services, migrated: bool) -> Result<Outcome> {
 	let progress = &services.server.progress;
 
 	progress.enter("short ids");
-	let identities = repair_identities(services).await?;
+	let identities = repair_identities(services, migrated).await?;
 
-	progress.enter("state snapshots");
-	let (states, identities) = repair_states(services, identities).await?;
+	let (states, identities, collected) = match migrated {
+		| true => (States::default(), identities, Collected::default()),
+		| false => {
+			progress.enter("state snapshots");
+			let (states, identities) = repair_states(services, identities).await?;
 
-	progress.enter("unreachable states");
-	let collected = collect(services).await?;
+			progress.enter("unreachable states");
+			let collected = collect(services).await?;
+
+			(states, identities, collected)
+		},
+	};
 
 	progress.enter("rooms");
 	let rooms = repair_rooms(services).await?;
 
 	progress.enter("references");
-	let references = References::census(services, &identities).await?;
+	let references = references(services, &identities, migrated).await?;
 
 	cleanup(services, &identities.events, &references.events, references.event_complete).await?;
 
@@ -251,7 +265,7 @@ pub(super) async fn repair(services: &Services) -> Result<Outcome> {
 		rooms: rooms.unknown,
 	};
 
-	let outcome = verify(services, uncertain).await?;
+	let outcome = verify(services, uncertain, migrated).await?;
 
 	info!(
 		rewritten = states.rewritten,
@@ -274,9 +288,9 @@ pub(super) async fn repair(services: &Services) -> Result<Outcome> {
 /// before its writes, and each kind counts once at the end. A clean final census
 /// therefore never erases what an earlier pass could not prove.
 #[tracing::instrument(level = "debug", skip_all)]
-async fn verify(services: &Services, uncertain: Uncertain) -> Result<Outcome> {
+async fn verify(services: &Services, uncertain: Uncertain, migrated: bool) -> Result<Outcome> {
 	services.server.check_running()?;
-	let (outcome, uncertain) = scan(services)
+	let (outcome, uncertain) = census(services, migrated)
 		.ready_try_fold((Outcome::clean(), uncertain), observe)
 		.await?;
 

@@ -10,12 +10,13 @@ use tuwunel_database::Database;
 use tuwunel_matrix::room::state::resolution::AuthCheckOutcome;
 
 use super::{
-	super::identity::repair as repair_identities, States, digests, publish, repair, target,
+	super::{identity::repair as repair_identities, tests::LEGACY},
+	States, digests, publish, repair, target,
 };
 use crate::{
 	Services,
 	integrity::short_ids::{
-		identity::census as census_identities,
+		identity::{Identities, census as census_identities},
 		state::{
 			Absences, Census, Mapping, Parents, Projection, Scanned, apply, census, decode,
 			depth,
@@ -149,8 +150,7 @@ async fn snapshots_preserve_original_logical_state_and_all_descendants() -> Resu
 		.expect("test cache lock")
 		.insert(1200, vec![ShortStateInfo::default()]);
 
-	let repaired = repair_identities(services).await?;
-	let (states, _) = repair(services, repaired).await?;
+	let (states, _) = repaired(services).await?;
 
 	assert!(states.unfinished.is_empty());
 	assert!(!states.uncertain);
@@ -196,6 +196,11 @@ async fn snapshots_preserve_original_logical_state_and_all_descendants() -> Resu
 	Ok(())
 }
 
+// Both repairs in the order the whole repair runs them, on a database whose state has not migrated.
+async fn repaired(services: &Services) -> Result<(States, Identities)> {
+	repair(services, repair_identities(services, LEGACY).await?).await
+}
+
 #[tokio::test]
 #[tracing::instrument(level = "trace", skip_all)]
 async fn uncertain_branches_retain_ancestors_while_proven_children_detach() -> Result {
@@ -223,7 +228,7 @@ async fn uncertain_branches_retain_ancestors_while_proven_children_detach() -> R
 		insert_diff(db, *id, row);
 	}
 
-	let (states, _) = repair(services, repair_identities(services).await?).await?;
+	let (states, _) = repaired(services).await?;
 
 	assert_eq!(states.rewritten, 2, "safe child and disjoint row repair independently");
 
@@ -325,7 +330,7 @@ async fn recoverable_key_orphans_keep_durable_identity_and_ambiguous_orphans_sta
 		insert_diff(db, *id, row);
 	}
 
-	let (states, identities) = repair(services, repair_identities(services).await?).await?;
+	let (states, identities) = repaired(services).await?;
 
 	assert!(
 		identities

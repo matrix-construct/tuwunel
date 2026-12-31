@@ -52,6 +52,9 @@ const CACHED: RangeInclusive<u64> = 1000..=1199;
 
 const SPACE: &[u8] = b"!space:example.org";
 
+// What a pass takes as `migrated` on a database whose state has not migrated.
+pub(super) const LEGACY: bool = false;
+
 #[tokio::test]
 async fn runner_contains_errors_and_honors_only_its_marker() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -284,17 +287,17 @@ async fn settled_databases_are_checked_once_and_legacy_markers_follow_the_record
 	remove_marker(db, MARKER)?;
 	put(db, SUPERSEDED, &[]).await?;
 	put(db, CACHE_CLEARED, &[]).await?;
-	fix(services).await;
+	fix(services).await?;
 	assert_eq!(recorded(db).await?, Some(settled()));
 	assert_stored(db, "authchainkey_authchain", &alias, alias).await?;
 
 	db["shorteventid_eventid"].insert(&alias, event_id);
-	fix(services).await;
+	fix(services).await?;
 	assert_eq!(recorded(db).await?, Some(settled()));
 	assert_stored(db, "shorteventid_eventid", &alias, event_id).await?;
 
 	remove_marker(db, MARKER)?;
-	fix(services).await;
+	fix(services).await?;
 	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
 	assert_absent(db, "shorteventid_eventid", &alias, "a disagreeing family is repaired").await;
 	assert_absent(db, "authchainkey_authchain", &alias, "the full repair clears the cache").await;
@@ -302,24 +305,24 @@ async fn settled_databases_are_checked_once_and_legacy_markers_follow_the_record
 	auth_chains.insert(&alias, alias);
 	remove_marker(db, MARKER)?;
 	remove_marker(db, CACHE_CLEARED)?;
-	fix(services).await;
+	fix(services).await?;
 	assert_eq!(recorded(db).await?, Some(Outcome::clean()));
 	assert_absent(db, "authchainkey_authchain", &alias, "an uncleared cache is repaired").await;
 	assert_payload(db, CACHE_CLEARED, []).await?;
 
 	remove_marker(db, SUPERSEDED)?;
-	fix(services).await;
+	fix(services).await?;
 	assert_payload(db, SUPERSEDED, []).await?;
 
 	remove_marker(db, MARKER)?;
 	remove_marker(db, SUPERSEDED)?;
 	services.server.shutdown()?;
-	fix(services).await;
+	fix(services).await?;
 	assert_unstamped(db, MARKER, "an interrupted repair records no outcome").await;
 	assert_unstamped(db, SUPERSEDED, "an interrupted repair stays eligible").await;
 
 	put(db, SUPERSEDED, &[]).await?;
-	fix(services).await;
+	fix(services).await?;
 	assert_unstamped(db, MARKER, "an interrupted check records no outcome").await;
 
 	Ok(())
@@ -371,7 +374,7 @@ async fn final_verifier_reads_raw_state_and_preserves_uncertainty() -> Result {
 	let services = &fixture.services;
 	let db = &services.db;
 
-	assert_eq!(verify(services, Uncertain::default()).await?, Outcome::clean());
+	assert_eq!(verify(services, Uncertain::default(), LEGACY).await?, Outcome::clean());
 	seed_identity(db, EVENTS, b"$event:example.org", 101);
 	seed_identity(db, STATEKEYS, b"m.room.name\xff", 201);
 	db["shortstatehash_statediff"].insert(&900_u64.to_be_bytes(), words(&[0, 201, 101]));
@@ -384,7 +387,7 @@ async fn final_verifier_reads_raw_state_and_preserves_uncertainty() -> Result {
 	let exposed = words(&[0, 201, 101, 0, 201, 101]);
 
 	db["shortstatehash_statediff"].insert(&900_u64.to_be_bytes(), &exposed);
-	let outcome = verify(services, Uncertain::default()).await?;
+	let outcome = verify(services, Uncertain::default(), LEGACY).await?;
 
 	assert_eq!(outcome.status, Status::Unfinished);
 	assert_eq!(
@@ -405,13 +408,14 @@ async fn final_verifier_reads_raw_state_and_preserves_uncertainty() -> Result {
 	assert!(cached, "read-only verification does not clear caches or repair");
 	db["shortstatehash_statediff"].remove(&900_u64.to_be_bytes());
 	db["statehash_shortstatehash"].remove(b"exposed");
-	assert_eq!(verify(services, Uncertain::default()).await?, Outcome::clean());
-	let uncertain = verify(services, Uncertain {
+	assert_eq!(verify(services, Uncertain::default(), LEGACY).await?, Outcome::clean());
+	let uncertainty = Uncertain {
 		states: true,
 		collected: true,
 		rooms: true,
-	})
-	.await?;
+	};
+
+	let uncertain = verify(services, uncertainty, LEGACY).await?;
 
 	assert_eq!(uncertain.status, Status::Unfinished);
 	let residual = [Shape::AffectedState, Shape::UnreachableState, Shape::PurgeResidue]
@@ -490,7 +494,7 @@ async fn identity_heals_and_cleanup_are_candidate_scoped() -> Result {
 		.await?
 		.to_vec();
 
-	let identities = repair_identities(services).await?;
+	let identities = repair_identities(services, LEGACY).await?;
 
 	assert_stored(db, "shorteventid_eventid", &101_u64.to_be_bytes(), event_id("dangling"))
 		.await?;
@@ -585,7 +589,7 @@ async fn each_alias_residence_protects_its_reverse_row() -> Result {
 
 	assert!(references.events.contains(&305));
 	assert!(references.events.contains(&306));
-	let identities = repair_identities(services).await?;
+	let identities = repair_identities(services, LEGACY).await?;
 
 	for short in 301_u64..=304 {
 		assert_stored(db, "shorteventid_eventid", &short.to_be_bytes(), event_id(short)).await?;
@@ -620,7 +624,7 @@ async fn each_alias_residence_protects_its_reverse_row() -> Result {
 
 	db["shortstatehash_statediff"].insert(b"malformed_hash", &malformed_key_state);
 	db["relatesto_typed"].insert(b"malformed_key", 309_u64.to_be_bytes());
-	repair_identities(services).await?;
+	repair_identities(services, LEGACY).await?;
 	for short in [308_u64, 309] {
 		assert_stored(db, "shorteventid_eventid", &short.to_be_bytes(), event_id(short)).await?;
 	}
@@ -650,7 +654,7 @@ async fn each_alias_residence_protects_its_reverse_row() -> Result {
 	db["eventid_shorteventid"].insert(&event_id(311), 411_u64.to_be_bytes());
 	db["shorteventid_eventid"].insert(&411_u64.to_be_bytes(), event_id(311));
 	db["relatesto_typed"].insert(b"malformed", b"malformed");
-	let identities = repair_identities(services).await?;
+	let identities = repair_identities(services, LEGACY).await?;
 	let references = References::census(services, &identities).await?;
 
 	assert!(!references.event_complete);
@@ -754,7 +758,7 @@ async fn malformed_forward_value_prefixes_withhold_identity_writes() -> Result {
 	}
 
 	db["roomid_spacehierarchy"].insert(SPACE, b"cached summary");
-	repair_identities(services).await?;
+	repair_identities(services, LEGACY).await?;
 	assert_stored(db, "roomid_spacehierarchy", SPACE, b"cached summary").await?;
 	assert_absent(
 		db,
@@ -780,7 +784,7 @@ async fn malformed_forward_value_prefixes_withhold_identity_writes() -> Result {
 		db["eventid_shorteventid"].remove(&hidden(short));
 	}
 
-	repair_identities(services).await?;
+	repair_identities(services, LEGACY).await?;
 	assert_absent(db, "roomid_spacehierarchy", SPACE, "admitted heals invalidate summaries")
 		.await;
 
@@ -825,7 +829,7 @@ async fn stop_request_interrupts_identity_and_reference_scans() -> Result {
 	);
 
 	assert!(
-		interrupted(repair_identities(services).await),
+		interrupted(repair_identities(services, LEGACY).await),
 		"stopped repair reports interruption"
 	);
 
@@ -863,7 +867,7 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 		"unresolvable child is reported, not listed"
 	);
 
-	repair_identities(services).await?;
+	repair_identities(services, LEGACY).await?;
 	assert_absent(db, "roomid_spacehierarchy", space, "heal-only repair clears summaries").await;
 	assert_absent(db, "roomid_version", space, "and stored room versions").await;
 	assert_stored(db, "shorteventid_eventid", &31_u64.to_be_bytes(), b"$child:example.org")
@@ -904,12 +908,13 @@ async fn check_findings_agree_with_verification_on_seeded_damage() -> Result {
 	db["roomid_shortroomid"].insert(b"!unreadable:example.org", [1, 2, 3]);
 	let residue = agreed(services, &[Shape::UnreachableState, Shape::PurgeResidue]).await?;
 
+	let samples = verify(services, Uncertain::default(), LEGACY)
+		.await?
+		.samples;
+
 	assert!(uncertain(&residue, Shape::PurgeResidue), "purge residue is unproven");
 	assert_eq!(
-		verify(services, Uncertain::default())
-			.await?
-			.samples
-			.into_vec(),
+		samples.as_slice(),
 		[
 			sample(Shape::UnreachableState, &899_u64.to_be_bytes(), Reason::References),
 			sample(Shape::PurgeResidue, &77_u64.to_be_bytes(), Reason::Ownership),
@@ -974,14 +979,14 @@ async fn check_findings_agree_with_verification_on_seeded_damage() -> Result {
 	);
 
 	assert!(uncertain(&unattributed, Shape::UnreachableState), "unreachability is unproven");
-	let plain = verify(services, Uncertain::default()).await?;
+	let plain = verify(services, Uncertain::default(), LEGACY).await?;
 	let uncertainty = Uncertain {
 		states: true,
 		collected: true,
 		rooms: true,
 	};
 
-	let joined = verify(services, uncertainty).await?;
+	let joined = verify(services, uncertainty, LEGACY).await?;
 
 	for shape in [Shape::UnreachableState, Shape::PurgeResidue] {
 		assert_eq!(
@@ -1168,7 +1173,7 @@ async fn agreed(services: &Services, shapes: &[Shape]) -> Result<Vec<Finding>> {
 		..Outcome::clean()
 	};
 
-	assert_eq!(verify(services, Uncertain::default()).await?, expected);
+	assert_eq!(verify(services, Uncertain::default(), LEGACY).await?, expected);
 	assert!(findings.iter().all(|finding| weight(finding) > 0), "no finding counts nothing");
 	assert!(
 		findings
