@@ -710,6 +710,27 @@ unrelated_unknown_key = true
 }
 
 #[test]
+fn every_deprecated_key_is_named() {
+	let (result, logs) = check_toml(
+		"[global]
+appservice_keys_claims = true
+cache_capacity = 1
+max_concurrent_requests = 1
+",
+	);
+
+	assert!(result.is_ok(), "deprecated keys refuse no start: {result:?}");
+
+	for warning in [
+		"\"appservice_keys_claims\" is deprecated",
+		"\"cache_capacity\" is deprecated",
+		"\"max_concurrent_requests\" is deprecated",
+	] {
+		assert!(logs.contains(warning), "each key is named, {warning} too: {logs}");
+	}
+}
+
+#[test]
 fn legacy_state_local_switch_is_reloadable() {
 	let enabled = config_from_toml(
 		"[global]\nresolve_state_locally = true\nresolve_state_locally_shadow = false\n",

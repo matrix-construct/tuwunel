@@ -1705,10 +1705,9 @@ fn warn_deprecated(config: &Config) {
 		.keys()
 		.filter(|key| DEPRECATED_KEYS.iter().any(|s| s == key))
 		.inspect(|key| warn!("Config parameter \"{key}\" is deprecated, ignoring."))
-		.next()
-		.is_some();
+		.count();
 
-	if found_deprecated_keys {
+	if found_deprecated_keys > 0 {
 		warn!(
 			"Deprecated config keys were found. Read tuwunel config documentation at https://tuwunel.chat/configuration.html and \
 			 check your configuration if any new configuration parameters should be adjusted"
