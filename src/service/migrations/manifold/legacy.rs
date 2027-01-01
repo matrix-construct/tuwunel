@@ -31,12 +31,14 @@ use crate::{
 		ScanExt,
 		short_ids::{
 			short_of,
-			state::{CompressedState, Diff, apply, decode, parse_compressed_state_event},
+			state::{
+				CompressedState, Diff, ShortStateKey, apply, decode, parse_compressed_state_event,
+			},
 		},
 	},
 	rooms::{
 		manifold::key::encoded_cmp,
-		short::{ShortEventId, ShortStateHash, ShortStateKey},
+		short::{ShortEventId, ShortStateHash},
 	},
 };
 

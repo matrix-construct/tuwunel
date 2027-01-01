@@ -20,7 +20,8 @@ use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
 use crate::{
 	Services,
-	rooms::short::{ShortEventId, ShortRoomId, ShortStateHash, ShortStateKey},
+	integrity::short_ids::state::ShortStateKey,
+	rooms::short::{ShortEventId, ShortRoomId, ShortStateHash},
 	sync::{Connection, Room},
 };
 

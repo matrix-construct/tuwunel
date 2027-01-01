@@ -1,8 +1,7 @@
 //! Compact numeric identifiers for room and event data.
 //!
-//! The service maps event IDs, state keys, state hashes, and room IDs into a shared global sequence
-//! space. Event IDs and state keys have paired forward and reverse mappings. State hashes have a
-//! partial forward index and no reverse mapping; room IDs have only a forward mapping.
+//! The service maps event IDs and room IDs into a shared global sequence space. Event IDs have
+//! paired forward and reverse mappings; room IDs have only a forward mapping.
 
 #[cfg(test)]
 mod tests;
@@ -10,24 +9,23 @@ mod tests;
 use std::{borrow::Borrow, sync::Arc};
 
 use futures::{FutureExt, Stream, StreamExt, TryStreamExt, pin_mut};
-use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::StateEventType};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use serde::Deserialize;
 use tuwunel_core::{
 	Err, Result, err, implement,
 	result::NotFound,
 	utils::{
 		IterStream, MutexMap,
-		hash::sha256::Digest,
 		stream::{ReadyExt, WidebandExt},
 		u64_from_u8,
 	},
 };
-use tuwunel_database::{Deserialized, Get, Handle, Map, Qry, Txn};
+use tuwunel_database::{Deserialized, Get, Handle, Map, Qry};
 /// Numeric identifier types shared with Matrix data structures.
 ///
-/// Aliases name the compact identifier contexts used by event, state-key, and room mappings.
-pub use tuwunel_matrix::{ShortEventId, ShortId, ShortRoomId, ShortStateKey};
-use tuwunel_matrix::{StateKey, TypeStateKey, room::state::resolution::StateMap};
+/// The identifiers have meaning only within the local database.
+pub use tuwunel_matrix::{ShortEventId, ShortId, ShortRoomId};
+use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
 /// Allocates and resolves compact identifiers used by room storage.
 ///
@@ -42,10 +40,7 @@ pub struct Service {
 struct Data {
 	eventid_shorteventid: Arc<Map>,
 	shorteventid_eventid: Arc<Map>,
-	statekey_shortstatekey: Arc<Map>,
-	shortstatekey_statekey: Arc<Map>,
 	roomid_shortroomid: Arc<Map>,
-	statehash_shortstatehash: Arc<Map>,
 }
 
 /// Serializes concurrent allocations so one identity maps to one short id.
@@ -57,14 +52,12 @@ struct Data {
 #[derive(Default)]
 struct Creating {
 	shorteventid: MutexMap<OwnedEventId, ()>,
-	shortstatekey: MutexMap<(StateEventType, StateKey), ()>,
-	shortstatehash: MutexMap<Digest, ()>,
 	shortroomid: MutexMap<OwnedRoomId, ()>,
 }
 
-/// Compact identifier assigned to a complete room state hash.
+/// Compact identifier assigned to a complete room state.
 ///
-/// State-hash IDs share the global numeric sequence with the other short identifier families.
+/// State IDs share the global numeric sequence with the other short identifier families.
 pub type ShortStateHash = ShortId;
 
 impl crate::Service for Service {
@@ -73,10 +66,7 @@ impl crate::Service for Service {
 			db: Data {
 				eventid_shorteventid: args.db["eventid_shorteventid"].clone(),
 				shorteventid_eventid: args.db["shorteventid_eventid"].clone(),
-				statekey_shortstatekey: args.db["statekey_shortstatekey"].clone(),
-				shortstatekey_statekey: args.db["shortstatekey_statekey"].clone(),
 				roomid_shortroomid: args.db["roomid_shortroomid"].clone(),
-				statehash_shortstatehash: args.db["statehash_shortstatehash"].clone(),
 			},
 			creating: Creating::default(),
 			services: args.services.clone(),
@@ -213,83 +203,6 @@ pub async fn get_shorteventid(&self, event_id: &EventId) -> Result<ShortEventId>
 		.deserialized()
 }
 
-/// Resolves a state event type and key, allocating an identifier only when its mapping is missing.
-///
-/// New allocations publish the forward and reverse mappings in one transaction. Concurrent callers
-/// for the same pair converge on one identifier.
-///
-/// # Errors
-///
-/// Returns an error when a lookup fails other than by a missing mapping, so an unreadable row
-/// never mints a second identifier for its pair.
-///
-/// # Panics
-///
-/// Panics when identifier dispatch or the paired mapping transaction fails.
-#[implement(Service)]
-pub async fn get_or_create_shortstatekey(
-	&self,
-	event_type: &StateEventType,
-	state_key: &str,
-) -> Result<ShortStateKey> {
-	if let Some(shortstatekey) = self
-		.get_shortstatekey(event_type, state_key)
-		.map(NotFound::present)
-		.await?
-	{
-		return Ok(shortstatekey);
-	}
-
-	self.create_shortstatekey(event_type, state_key)
-		.await
-}
-
-#[implement(Service)]
-async fn create_shortstatekey(
-	&self,
-	event_type: &StateEventType,
-	state_key: &str,
-) -> Result<ShortStateKey> {
-	let owned_key = (event_type.clone(), StateKey::from_str(state_key));
-	let _lock = self.creating.shortstatekey.lock(&owned_key).await;
-
-	if let Some(shortstatekey) = self
-		.get_shortstatekey(event_type, state_key)
-		.map(NotFound::present)
-		.await?
-	{
-		return Ok(shortstatekey);
-	}
-
-	let key = (event_type, state_key);
-	let shortstatekey = self.services.globals.next_count();
-	let mut txn = self.services.db.txn();
-
-	txn.put(&self.db.shortstatekey_statekey, *shortstatekey, key);
-	txn.put(&self.db.statekey_shortstatekey, key, *shortstatekey);
-	txn.execute();
-
-	Ok(*shortstatekey)
-}
-
-/// Resolves a state event type and key to its existing compact identifier.
-///
-/// The event type and state key together form the forward lookup key. Missing or malformed mappings
-/// are returned as database errors.
-#[implement(Service)]
-pub async fn get_shortstatekey(
-	&self,
-	event_type: &StateEventType,
-	state_key: &str,
-) -> Result<ShortStateKey> {
-	let key = (event_type, state_key);
-	self.db
-		.statekey_shortstatekey
-		.qry(&key)
-		.await
-		.deserialized()
-}
-
 /// Resolves a compact event identifier through the reverse mapping.
 ///
 /// The caller selects a deserializable event-ID representation whose owned form can be borrowed as
@@ -326,130 +239,6 @@ where
 	shorteventid
 		.qry(&self.db.shorteventid_eventid)
 		.map(Deserialized::deserialized)
-}
-
-/// Resolves a compact state-key identifier to its event type and state key.
-///
-/// Missing or malformed reverse mappings are returned as database errors that identify the compact
-/// value.
-#[implement(Service)]
-pub async fn get_statekey_from_short(
-	&self,
-	shortstatekey: ShortStateKey,
-) -> Result<(StateEventType, StateKey)> {
-	const BUFSIZE: usize = size_of::<ShortStateKey>();
-
-	self.db
-		.shortstatekey_statekey
-		.aqry::<BUFSIZE, _>(&shortstatekey)
-		.await
-		.deserialized()
-		.map_err(|e| {
-			err!(Database(
-				"Failed to find (StateEventType, state_key) from short {shortstatekey:?}: {e:?}"
-			))
-		})
-}
-
-/// Resolves a stream of compact state-key identifiers through the reverse mapping.
-///
-/// Input order is preserved. Each output carries its own lookup or deserialization result.
-#[implement(Service)]
-pub fn multi_get_statekey_from_short<'a, S>(
-	&'a self,
-	shortstatekey: S,
-) -> impl Stream<Item = Result<(StateEventType, StateKey)>> + Send + 'a
-where
-	S: Stream<Item = ShortStateKey> + Send + 'a,
-{
-	shortstatekey
-		.qry(&self.db.shortstatekey_statekey)
-		.map(Deserialized::deserialized)
-}
-
-/// Resolves a state hash, allocating a compact identifier only when its mapping is missing.
-///
-/// The returned boolean is `true` when the mapping already existed, in which case the callback is
-/// skipped. For a new identifier, `write_statediff` stages its associated state diff in the same
-/// transaction as the mapping.
-///
-/// # Errors
-///
-/// Returns an error when a lookup fails other than by a missing mapping, so an unreadable row
-/// never mints a second identifier for its digest, or when `write_statediff` rejects the new state
-/// diff. Neither row is committed.
-///
-/// # Panics
-///
-/// Panics when identifier dispatch or the mapping and state-diff transaction fails.
-#[implement(Service)]
-pub async fn get_or_create_shortstatehash<F>(
-	&self,
-	state_hash: &Digest,
-	write_statediff: F,
-) -> Result<(ShortStateHash, bool)>
-where
-	F: FnOnce(&mut Txn, ShortStateHash) -> Result,
-{
-	if let Some(shortstatehash) = self
-		.get_shortstatehash(state_hash)
-		.map(NotFound::present)
-		.await?
-	{
-		return Ok((shortstatehash, true));
-	}
-
-	self.create_shortstatehash(state_hash, write_statediff)
-		.await
-}
-
-#[implement(Service)]
-async fn create_shortstatehash<F>(
-	&self,
-	state_hash: &Digest,
-	write_statediff: F,
-) -> Result<(ShortStateHash, bool)>
-where
-	F: FnOnce(&mut Txn, ShortStateHash) -> Result,
-{
-	let _lock = self
-		.creating
-		.shortstatehash
-		.lock(state_hash)
-		.await;
-
-	if let Some(shortstatehash) = self
-		.get_shortstatehash(state_hash)
-		.map(NotFound::present)
-		.await?
-	{
-		return Ok((shortstatehash, true));
-	}
-
-	let shortstatehash = self.services.globals.next_count();
-	let mut txn = self.services.db.txn();
-
-	txn.insert_raw(
-		&self.db.statehash_shortstatehash,
-		state_hash,
-		(*shortstatehash).to_be_bytes(),
-	);
-	write_statediff(&mut txn, *shortstatehash)?;
-	txn.execute();
-
-	Ok((*shortstatehash, false))
-}
-
-/// Resolves a state hash to its existing compact identifier.
-///
-/// Missing or malformed mappings are returned as database errors.
-#[implement(Service)]
-pub async fn get_shortstatehash(&self, state_hash: &Digest) -> Result<ShortStateHash> {
-	self.db
-		.statehash_shortstatehash
-		.get(state_hash)
-		.await
-		.deserialized()
 }
 
 /// Resolves a room ID to its existing compact identifier.

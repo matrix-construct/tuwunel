@@ -4,11 +4,11 @@ This page applies to databases created before 1.9.4. A database created by
 1.9.4 or later skips all of it.
 
 Short ids are the compact numbers the database stores in place of event ids
-and state keys. Releases before 1.9.4 could leave damage in them, so the first
-start on 1.9.4 or later checks them once and repairs what it finds. You do not
-start this repair and cannot schedule it. You wait for it to finish. Most
-databases need only a quick check, but some run a full repair, which holds the
-first start for longer.
+and, until its room state is migrated, state keys. Releases before 1.9.4 could
+leave damage in them, so the first start on 1.9.4 or later checks them once and
+repairs what it finds. You do not start this repair and cannot schedule it. You
+wait for it to finish. Most databases need only a quick check, but some run a
+full repair, which holds the first start for longer.
 
 ## Applicability
 

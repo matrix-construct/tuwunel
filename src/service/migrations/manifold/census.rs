@@ -33,14 +33,10 @@ use crate::{
 		ScanExt,
 		short_ids::{
 			short_of,
-			state::{compress_state_event, parse_compressed_state_event},
+			state::{ShortStateKey, compress_state_event, parse_compressed_state_event},
 		},
 	},
-	rooms::{
-		short::{ShortStateHash, ShortStateKey},
-		state::event_row::State as EventState,
-		timeline::Unread,
-	},
+	rooms::{short::ShortStateHash, state::event_row::State as EventState, timeline::Unread},
 	sync::Connection,
 };
 

@@ -29,7 +29,7 @@ use super::{
 use crate::{
 	Services,
 	integrity::ScanExt,
-	rooms::short::{ShortEventId, ShortId, ShortStateKey},
+	rooms::short::{ShortEventId, ShortId},
 };
 
 pub(crate) mod history;
@@ -42,6 +42,12 @@ type Observations = [Option<Observation>; 2];
 type Observation = (Shape, u64, Reason);
 pub(crate) type Materialized = Option<(ValBuf, CompressedState)>;
 type Found = SmallVec<[Finding; 1]>;
+
+/// Short ID the legacy state store gives an event type and state key.
+///
+/// A snapshot's entries name their cells by it, and the store's two dictionaries
+/// map it to the type and key and back.
+pub(crate) type ShortStateKey = ShortId;
 
 /// Ordered set of compressed state-key and event-ID pairs.
 ///

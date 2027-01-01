@@ -23,12 +23,6 @@ use log as _;
 pub use pdu::{EventHash, Pdu, PduBuilder, PduCount, PduEvent, PduId, RawPduId, Requester};
 pub use room_version::{RoomVersion, RoomVersionRules};
 
-/// Compact database identifier for an event type and state-key pair.
-///
-/// Values are allocated by the short-state-key service and have meaning only
-/// within the local database. They are not Matrix protocol identifiers.
-pub type ShortStateKey = ShortId;
-
 /// Compact database identifier for a Matrix event ID.
 ///
 /// Values are allocated by the short-event-ID service and have meaning only
