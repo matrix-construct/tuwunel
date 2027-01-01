@@ -366,7 +366,9 @@ pub async fn build_and_append_message(
 
 	// A server holding the event, its policy server among them, relayed it back.
 	if let Some(pdu_id) = self.get_pdu_id(pdu.event_id()).await.present()? {
-		return self.already_placed(&pdu, &pdu_id, client_txn);
+		return self
+			.already_placed(&pdu, &pdu_id, client_txn)
+			.await;
 	}
 
 	let current = self
@@ -741,7 +743,9 @@ where
 		.await?;
 
 	if let Some(pdu_id) = placed {
-		return self.already_placed(pdu, &pdu_id, client_txn);
+		return self
+			.already_placed(pdu, &pdu_id, client_txn)
+			.await;
 	}
 
 	// The event's state commits in its write, which installs it as the room's.
@@ -796,8 +800,9 @@ where
 /// A copy relayed into the live timeline is the event sent. For it, the
 /// federation record, with the audience a stored send names, and any client
 /// transaction answer commit in one write before the send returns the event
-/// ID. A backfilled copy is history whose live append never happened here, so
-/// the send fails without writing anything.
+/// ID. The record names the room's state under the state lock the caller holds.
+/// A backfilled copy is history whose live append never happened here, so the
+/// send fails without writing anything.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -806,7 +811,7 @@ where
 		event_id = %pdu.event_id(),
 	),
 )]
-pub(super) fn already_placed(
+pub(super) async fn already_placed(
 	&self,
 	pdu: &PduEvent,
 	pdu_id: &RawPduId,
@@ -817,6 +822,12 @@ pub(super) fn already_placed(
 	}
 
 	let event_id = pdu.event_id();
+	let version = self
+		.services
+		.manifold
+		.pointer(pdu.room_id())
+		.await?;
+
 	let answered = self.answered(self.db.db.txn(), event_id, client_txn);
 
 	// Ingress retired this count under the same room state lock.
@@ -824,7 +835,7 @@ pub(super) fn already_placed(
 		.services
 		.obligations
 		.staging(None)
-		.federation_in(answered, pdu_id, Audience::RoomAndTarget);
+		.federation_in(answered, pdu_id, Audience::RoomAndTarget, version);
 
 	txn.execute();
 	drop(staging);

@@ -92,7 +92,8 @@ pub(crate) use self::{
 	faults::{Damage, Fault, damage, failed_read, refused},
 	federation::{
 		Followed, alice_join, asked, followed_room, loopback, member_event, public_room,
-		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
+		public_room_created, receive, timeline_event, timeline_room, timeline_room_of,
+		v12_create,
 	},
 	held::{Moves, Oldest, held_through_write},
 	manifold_room::{manifold_cells, manifold_fixture, manifold_room, manifold_state},

@@ -264,9 +264,11 @@ async fn create_join_event(
 		.obligations
 		.schedule_federation(room_id, &event_id, &pdu_id);
 
-	let (auth_chain, state, event, ()) = join4(auth_chain, state, event, broadcast)
+	let (auth_chain, state, event, scheduled) = join4(auth_chain, state, event, broadcast)
 		.boxed() // size firewall
 		.await;
+
+	scheduled?;
 
 	Ok(create_join_event::v2::RoomState {
 		auth_chain,

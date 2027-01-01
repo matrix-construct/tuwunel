@@ -6,23 +6,23 @@
 
 use std::{iter::once, time::Duration};
 
-use futures::FutureExt;
 use ruma::{
 	OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, ServerName, UserId, events::StateEventType,
 	signatures::Ed25519KeyPair,
 };
 use serde_json::{Value as JsonValue, from_value, json};
-use tuwunel_core::{Result, config::Figment, utils::future::within};
+use tuwunel_core::{Result, boxed, config::Figment, utils::future::within};
 use tuwunel_matrix::{
-	PduEvent, RawPduId, room::state::resolution::StateMap,
-	room_version::rules as room_version_rules,
+	PduEvent, RawPduId,
+	room::state::resolution::StateMap,
+	room_version::{RoomVersionRules, rules as room_version_rules},
 };
 
 use super::{
 	StateEvent, alice, remote_key, remote_signed, room_created, save_room_state, signed,
 	state_event, store_signed, with_field,
 };
-use crate::Services;
+use crate::{Services, rooms::timeline::RoomMutexGuard};
 
 /// The event's timeline row as the receive path reports it.
 ///
@@ -105,28 +105,61 @@ where
 	save_room_state(services, room_id, &StateMap::new()).await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
-	let events = events.into_iter();
 
-	// size firewall: the appends sit inline in a release build, so the room's
-	// sequence is boxed once.
-	async {
-		for (event_id, event) in events {
-			let event = from_value(event)?;
-			let (pdu, event) =
-				PduEvent::from_object_federation(room_id, &event_id, event, &rules)?;
-
-			let state = services.state.prepare_local_state(&pdu).await?;
-
-			services
-				.timeline
-				.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
-				.await?;
-		}
-
-		Ok(())
+	for event in events {
+		append_event(services, room_id, &rules, event, &state_lock).await?;
 	}
-	.boxed()
-	.await
+
+	Ok(())
+}
+
+/// Appends one more event to a v11 room's timeline, as [`timeline_room`]
+/// appends each of its own.
+///
+/// It takes the room's state lock itself, so the caller must not hold it.
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+	),
+)]
+pub(crate) async fn timeline_event(
+	services: &Services,
+	room_id: &RoomId,
+	event: Event,
+) -> Result<RawPduId> {
+	let rules = room_version_rules(&RoomVersionId::V11)?;
+	let state_lock = services.state.mutex.lock(room_id).await;
+
+	append_event(services, room_id, &rules, event, &state_lock).await
+}
+
+// size firewall: an append sits inline in a release build
+#[boxed]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room_id,
+	),
+)]
+async fn append_event(
+	services: &Services,
+	room_id: &RoomId,
+	rules: &RoomVersionRules,
+	(event_id, event): Event,
+	state_lock: &RoomMutexGuard,
+) -> Result<RawPduId> {
+	let (pdu, event) =
+		PduEvent::from_object_federation(room_id, &event_id, from_value(event)?, rules)?;
+
+	let state = services.state.prepare_local_state(&pdu).await?;
+
+	services
+		.timeline
+		.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, state_lock)
+		.await
 }
 
 /// Lays down a version 12 room `creator` made on another server.
@@ -151,7 +184,8 @@ pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Resu
 		"auth_events": [],
 	});
 
-	let (join, event) = remote_signed(origin, &key, &RoomVersionId::V12, join)?;
+	let join = remote_signed(origin, &key, &RoomVersionId::V12, join)?;
+	let join_id = join.0.clone();
 	let held = with_field(create.1.clone(), "room_id", json!(room));
 	let entry = store_signed(services, &StateEventType::RoomCreate, "", &create.0, held).await?;
 
@@ -163,18 +197,11 @@ pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Resu
 	save_room_state(services, &room, &[entry].into()).await?;
 
 	let rules = room_version_rules(&RoomVersionId::V12)?;
-	let (pdu, event) =
-		PduEvent::from_object_federation(&room, &join, from_value(event)?, &rules)?;
-
 	let state_lock = services.state.mutex.lock(&room).await;
-	let state = services.state.prepare_local_state(&pdu).await?;
 
-	services
-		.timeline
-		.append_local_pdu(&pdu, event, once(&*pdu.event_id), state, &state_lock)
-		.await?;
+	append_event(services, &room, &rules, join, &state_lock).await?;
 
-	Ok(Followed { room, create, join, key })
+	Ok(Followed { room, create, join: join_id, key })
 }
 
 /// Signs a version 12 create event of `creator`, sent at `ts`, with its

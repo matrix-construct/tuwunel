@@ -8,12 +8,15 @@
 use std::{array::from_fn, iter::once};
 
 use tuwunel_core::{
-	Err, Error, Result, arrayvec::ArrayVec, err, implement, smallvec::SmallVec,
-	utils::u64_from_bytes,
+	Err, Error, Result,
+	arrayvec::ArrayVec,
+	err, implement,
+	smallvec::SmallVec,
+	utils::{BoolExt, u64_from_bytes},
 };
 use tuwunel_matrix::pdu::{PduCount, RawPduId};
 
-use crate::rooms::short::ShortRoomId;
+use crate::rooms::short::{ShortRoomId, ShortStateHash};
 
 /// A record's key; a backfilled event's is the longest.
 ///
@@ -29,8 +32,15 @@ pub type Prefix = [u8; PREFIX_LEN];
 
 /// A parked record's value: its head, then the record's own value.
 ///
-/// Inline up to the widest value assigned so far, an adopt-replies count.
+/// Inline up to the widest value assigned so far, a federation record's
+/// audience and room state.
 pub type Parked = SmallVec<[u8; PARKED_INLINE]>;
+
+/// A federation record's value: its audience, then the room state it names.
+///
+/// The audience is one byte and the state its handle, eight bytes big-endian,
+/// left out of a record naming none.
+pub type FederationValue = ArrayVec<u8, FEDERATION_LEN>;
 
 type PduIdBytes = ArrayVec<u8, PDU_ID_MAX>;
 
@@ -80,8 +90,8 @@ pub enum Effect {
 	Probe,
 }
 
-/// The servers a federation record's event goes to, the record's one-byte
-/// value.
+/// The servers a federation record's event goes to, the first byte of the
+/// record's value.
 ///
 /// Ours is never among them. Each producer's choice is kept in the record, as
 /// two events alike in every field can still need different audiences.
@@ -130,6 +140,7 @@ const SHORTROOMID_LEN: usize = size_of::<ShortRoomId>();
 const PREFIX_LEN: usize = SHORTROOMID_LEN + 1;
 const PDU_ID_MAX: usize = 24;
 const KEY_MAX: usize = PDU_ID_MAX + 1;
+const FEDERATION_LEN: usize = 1 + size_of::<ShortStateHash>();
 
 /// The width in bytes of a parked record's value head.
 ///
@@ -137,7 +148,7 @@ const KEY_MAX: usize = PDU_ID_MAX + 1;
 /// record's own value follows it.
 pub const PARKED_HEAD: usize = size_of::<u64>() + size_of::<u32>();
 
-const PARKED_INLINE: usize = PARKED_HEAD + size_of::<u64>();
+const PARKED_INLINE: usize = PARKED_HEAD + FEDERATION_LEN;
 
 impl Effect {
 	/// Every effect this build runs.
@@ -337,21 +348,40 @@ impl From<Audience> for u8 {
 	}
 }
 
-/// The audience a federation record's value names.
+/// The value of a record handing its event to `audience` in the room state
+/// `version`, which [`audience`] reads back.
+///
+/// With no state, as in a room that has none, the value is the audience's byte
+/// alone, as it is in a record staged before records named their state.
+#[must_use]
+pub fn federation(audience: Audience, version: Option<ShortStateHash>) -> FederationValue {
+	once(audience.into())
+		.chain(version.into_iter().flat_map(u64::to_be_bytes))
+		.collect()
+}
+
+/// The audience a federation record's value names, and the room state it names,
+/// if any.
 ///
 /// The value is the record's own, a parked record's head already stripped.
 ///
 /// # Panics
 ///
-/// On a value of any width but one byte, or a byte naming no audience.
+/// On a value of any width but one byte or nine, or a first byte naming no
+/// audience.
 #[must_use]
-pub fn audience(value: &[u8]) -> Audience {
-	let byte = value
-		.try_into()
-		.map(u8::from_be_bytes)
-		.expect("a federation value is one byte");
+pub fn audience(value: &[u8]) -> (Audience, Option<ShortStateHash>) {
+	let (&audience, version) = value
+		.split_first()
+		.expect("a federation value leads with its audience");
 
-	Audience::try_from(byte).expect("a federation value names an audience")
+	let audience = Audience::try_from(audience).expect("a federation value names an audience");
+	let version = version
+		.is_empty()
+		.is_false()
+		.then(|| u64_from_bytes(version).expect("a federation value is one byte, or nine"));
+
+	(audience, version)
 }
 
 impl TryFrom<u8> for Audience {

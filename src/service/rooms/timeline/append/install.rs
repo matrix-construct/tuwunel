@@ -14,7 +14,7 @@ use super::{IncomingState, Install, JoinState, PreparedMember, RoomMutexGuard, S
 use crate::{
 	globals::Permit,
 	rooms::{
-		short::ShortRoomId,
+		short::{ShortRoomId, ShortStateHash},
 		state::{JoinedState, Joins, Replay, StagedReplay, StagedState},
 	},
 };
@@ -44,6 +44,10 @@ pub(super) struct Installed<'a> {
 
 	/// The membership replay staged with the event.
 	pub(super) replay: Option<StagedReplay<'a>>,
+
+	/// The room's state once the write commits, when the install names it: the
+	/// version it staged, or the state it kept.
+	pub(super) state: Option<ShortStateHash>,
 }
 
 /// Reads the account data a member event and its install's replay copy, under
@@ -139,7 +143,7 @@ pub(super) async fn stage_install<'a>(
 	match install {
 		| Install::Incoming(state) => self.stage_incoming(txn, state, installing).await,
 		| Install::Bare => {
-			let installed = Installed { count: None, replay: None };
+			let installed = Installed { count: None, replay: None, state: None };
 
 			Ok((txn, installed))
 		},
@@ -158,13 +162,19 @@ pub(super) async fn stage_install<'a>(
 				.await
 		},
 		| Install::Local(state) => {
-			let (txn, StagedState { count, .. }) = self
+			let (txn, StagedState { shortstatehash, count }) = self
 				.services
 				.state
 				.stage_local_state(txn, pdu.room_id(), state, state_lock)
 				.await?;
 
-			Ok((txn, Installed { count, replay: None }))
+			let installed = Installed {
+				count,
+				replay: None,
+				state: Some(shortstatehash),
+			};
+
+			Ok((txn, installed))
 		},
 	}
 }
@@ -196,14 +206,14 @@ async fn stage_incoming<'a>(
 	}: Installing<'a>,
 ) -> Result<(Txn, Installed<'a>)> {
 	let (state, manifold) = (&self.services.state, &self.services.manifold);
-	let (txn, after, after_count) = match after {
-		| None => (txn, None, None),
+	let (txn, installed, after, after_count) = match after {
+		| None => (txn, None, None, None),
 		| Some(StateAfter { state, recorded }) => {
-			let (txn, after, count) = manifold
+			let (txn, installed, count) = manifold
 				.stage_prepared(txn, pdu.room_id(), state, state_lock)
 				.await?;
 
-			(txn, recorded.then_some(after), count)
+			(txn, Some(installed), recorded.then_some(installed), count)
 		},
 	};
 
@@ -227,7 +237,7 @@ async fn stage_incoming<'a>(
 
 	let count = after_count.or(before_count).or(replay_count);
 
-	Ok((txn, Installed { count, replay }))
+	Ok((txn, Installed { count, replay, state: installed }))
 }
 
 /// Stages a remote join's two transitions, the response's state then the join's
@@ -247,7 +257,7 @@ async fn stage_join<'a>(
 	debug_assert!(txn.is_indexed(), "a remote join's write reads through its replay's rows");
 
 	let state = &self.services.state;
-	let (txn, StagedState { count, .. }) = state
+	let (txn, StagedState { shortstatehash, count }) = state
 		.stage_joined_state(txn, pdu, joined, state_lock)
 		.await?;
 
@@ -258,6 +268,7 @@ async fn stage_join<'a>(
 	let installed = Installed {
 		count: count.or(replay_count),
 		replay: Some(replay),
+		state: Some(shortstatehash),
 	};
 
 	Ok((txn, installed))

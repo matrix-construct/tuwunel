@@ -5,6 +5,8 @@
 //! queues nothing, and it wakes each server's sender once its commit lands. A
 //! room's deletion hands its outstanding records off before the purge.
 
+mod state;
+
 use std::sync::atomic::Ordering;
 
 use futures::{TryStreamExt, future::join};
@@ -25,7 +27,7 @@ use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
 use super::{
 	super::{
 		Effect,
-		key::{Audience, Key, encode, lane, park, tag, unpark},
+		key::{Audience, Key, audience, encode, lane, park, tag, unpark},
 		runner::{Held, Outcome},
 	},
 	Exit, early, normal, store_pdu,
@@ -37,7 +39,8 @@ use crate::{
 	Services,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		fixture, invite, pdu_json, phased_fixture, released_after, set_membership, with_state_key,
+		fixture, invite, pdu_json, phased_fixture, released_after, set_membership, state_pointer,
+		with_state_key,
 	},
 };
 
@@ -494,7 +497,12 @@ async fn a_local_ban_reaches_the_rooms_servers_and_the_banned_users_server() -> 
 		.get(&record_key(id))
 		.await?;
 
-	assert_eq!(*value, [1], "the ban's write stages its record for the room and the target");
+	assert_eq!(
+		audience(&value),
+		(Audience::RoomAndTarget, state_pointer(services, room)),
+		"the ban's write stages its record for the room and the target, in the state it leaves"
+	);
+
 	assert!(queued(services, id).await?.is_empty(), "and queues nothing itself");
 
 	// The room's four creating events stage records of their own, run first.
@@ -522,16 +530,20 @@ async fn a_scheduled_record_is_hinted_after_its_commit() -> Result {
 	set_membership(services, room, user_id!("@a:a.test"), MembershipState::Join).await?;
 	seed_ban(services, room, id, user_id!("@banned:c.test"), Audience::Room)?;
 	services.db["roomeffectpdu_obligation"].remove(&record_key(id));
-	services
+	map_room(services, room);
+
+	let scheduled = services
 		.obligations
 		.schedule_federation(room, &event_at(id), &id)
 		.await;
+
+	assert!(scheduled.is_ok(), "a room without state schedules its event");
 
 	let value = services.db["roomeffectpdu_obligation"]
 		.get(&record_key(id))
 		.await?;
 
-	assert_eq!(*value, [0], "the schedule stages a record for the room's servers");
+	assert_eq!(*value, [0], "the schedule stages a record for its servers, naming no state");
 	assert_eq!(services.obligations.unwritten_hints(), 0, "hinted once it committed");
 	assert_eq!(step(services, id).await, Outcome::Handled(record_key(id)), "and run");
 	assert_eq!(
@@ -557,6 +569,8 @@ async fn a_schedule_during_a_run_waits_and_is_run_again() -> Result {
 	set_membership(services, room, user_id!("@a:a.test"), MembershipState::Join).await?;
 	seed_ban(services, room, id, user_id!("@banned:c.test"), Audience::Room)?;
 
+	map_room(services, room);
+
 	let commit = services.obligations.hooks.commit.lock().await;
 	let retry = async {
 		reached_commit(services).await;
@@ -565,11 +579,12 @@ async fn a_schedule_during_a_run_waits_and_is_run_again() -> Result {
 			.obligations
 			.schedule_federation(room, &event, &id);
 
-		released_after(commit, async {}, schedule).await;
+		released_after(commit, async {}, schedule).await
 	};
 
-	let (outcome, ()) = join(step(services, id), retry).await;
+	let (outcome, scheduled) = join(step(services, id), retry).await;
 
+	scheduled?;
 	assert_eq!(outcome, Outcome::Handled(record_key(id)), "the held run commits first");
 	assert_eq!(outstanding(services).await?, [id], "the retry's record outlives its delete");
 	assert_eq!(step(services, id).await, Outcome::Handled(record_key(id)), "and runs again");
@@ -629,6 +644,13 @@ async fn step(services: &Services, id: RawPduId) -> Outcome {
 		.step(lane, lane.head())
 		.await
 		.1
+}
+
+/// Maps `room` to the short ID the seeded events of these tests carry.
+///
+/// A schedule refuses an event of a room the short ID is not mapped to.
+fn map_room(services: &Services, room: &RoomId) {
+	services.db["roomid_shortroomid"].insert(room, SHORT_ROOM_ID.to_be_bytes());
 }
 
 fn record_key(id: RawPduId) -> Key { encode(&id, tag::FEDERATION) }

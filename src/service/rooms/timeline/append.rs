@@ -46,7 +46,7 @@ use crate::{
 		pdu_metadata::declared,
 		read_receipt::PrivateRead,
 		search::indexes,
-		short::ShortEventId,
+		short::{ShortEventId, ShortStateHash},
 		state::{HeldState, JoinedState, Joins, LocalState, Replay},
 	},
 	transaction_ids::ClientTxn,
@@ -208,6 +208,10 @@ pub(super) struct Placement<'a> {
 
 	/// The servers a locally built event goes to.
 	pub(super) audience: Option<Audience>,
+
+	/// The room's state once the write commits, which the event's federation
+	/// record names.
+	pub(super) version: Option<ShortStateHash>,
 }
 
 /// The same user's join a member event replaces, when the event is itself a
@@ -528,6 +532,7 @@ where
 		json: &pdu_json,
 		client_txn,
 		audience,
+		version: installed.state,
 	};
 
 	let (txn, staging) = self.append_txn(txn, placement, staging);
@@ -1052,12 +1057,12 @@ fn stage_row(
 
 fn stage_records<'a>(
 	mut txn: Txn,
-	Placement { pdu_id, pdu, audience, .. }: Placement<'_>,
+	Placement { pdu_id, pdu, audience, version, .. }: Placement<'_>,
 	receiving: bool,
 	staging: Staging<'a>,
 ) -> (Txn, Staging<'a>) {
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
-	let staging = stage_federation(&mut txn, pdu_id, audience, staging);
+	let staging = stage_federation(&mut txn, pdu_id, audience, version, staging);
 	let staging = stage_appservice(&mut txn, pdu_id, receiving, staging);
 
 	(txn, staging)
@@ -1082,15 +1087,17 @@ fn stage_search<'a>(
 /// Stages the federation record of a locally built event; an event a peer
 /// sent has no audience and stages none.
 ///
-/// The runner hands the event to its audience once the record's count retires.
+/// The record names the room's state the event leaves, and the runner hands the
+/// event to its audience once the record's count retires.
 fn stage_federation<'a>(
 	txn: &mut Txn,
 	pdu_id: &RawPduId,
 	audience: Option<Audience>,
+	version: Option<ShortStateHash>,
 	mut staging: Staging<'a>,
 ) -> Staging<'a> {
 	if let Some(audience) = audience {
-		staging.stage_federation(txn, pdu_id, audience);
+		staging.stage_federation(txn, pdu_id, audience, version);
 	}
 
 	staging

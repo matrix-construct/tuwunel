@@ -29,8 +29,8 @@ use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
 
 use self::worker::WAIT;
 use super::key::{
-	Audience, Effect, Key, Lane, adoption_gate, audience, decode, encode, gate, lane, park, tag,
-	unpark, unvalued,
+	Audience, Effect, Key, Lane, adoption_gate, audience, decode, encode, federation, gate, lane,
+	park, tag, unpark, unvalued,
 };
 use crate::{
 	Services,
@@ -189,12 +189,25 @@ fn value_bytes() {
 
 	assert_eq!(u8::from(Audience::Room), 0);
 	assert_eq!(u8::from(Audience::RoomAndTarget), 1);
-	assert_eq!(audience(&[0]), Audience::Room, "a federation value names its audience");
-	assert_eq!(audience(&[1]), Audience::RoomAndTarget);
+	assert_eq!(audience(&[0]), (Audience::Room, None), "a federation value names its audience");
+	assert_eq!(audience(&[1]), (Audience::RoomAndTarget, None));
 	assert_eq!(unpark(&park(2, 1, &[1])), (2, 1, [1].as_slice()), "parked behind a head");
 
 	unvalued(&[]);
 	assert_eq!(unpark(&park(3, 1, &[])), (3, 1, [].as_slice()), "an appservice value, parked");
+}
+
+#[test]
+fn federation_values_name_their_room_state() {
+	let version = 0x0102_0304_0506_0708;
+	let named = federation(Audience::RoomAndTarget, Some(version));
+	let unnamed = federation(Audience::Room, None);
+
+	assert_eq!(named.as_slice(), [1, 1, 2, 3, 4, 5, 6, 7, 8], "the audience, then the state");
+	assert_eq!(unnamed.as_slice(), [0], "the audience alone");
+	assert_eq!(audience(&named), (Audience::RoomAndTarget, Some(version)), "read back");
+	assert_eq!(audience(&unnamed), (Audience::Room, None));
+	assert!(!park(1, 1, &named).spilled(), "parked inline");
 }
 
 #[test]
@@ -218,13 +231,13 @@ fn tagless_key_panics() {
 #[test]
 #[should_panic(expected = "a federation value names an audience")]
 fn unknown_audience_panics() {
-	assert_eq!(audience(&[2]), Audience::Room, "never decodes");
+	assert_eq!(audience(&[2]), (Audience::Room, None), "never decodes");
 }
 
 #[test]
-#[should_panic(expected = "a federation value is one byte")]
+#[should_panic(expected = "a federation value is one byte, or nine")]
 fn wide_audience_panics() {
-	assert_eq!(audience(&[0, 0]), Audience::Room, "never decodes");
+	assert_eq!(audience(&[0, 0]), (Audience::Room, None), "never decodes");
 }
 
 #[test]

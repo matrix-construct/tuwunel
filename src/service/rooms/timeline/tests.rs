@@ -44,7 +44,7 @@ use crate::{
 	rooms::{
 		obligations::{
 			Audience,
-			key::{audience, encode, tag},
+			key::{encode, tag},
 		},
 		short::ShortRoomId,
 	},
@@ -57,6 +57,7 @@ use crate::{
 
 mod at_write;
 mod backfill;
+mod federation;
 mod frontier;
 mod legacy;
 mod list;
@@ -651,80 +652,6 @@ async fn an_append_stages_its_search_record_in_the_events_write() -> Result {
 }
 
 #[tokio::test]
-async fn a_local_append_stages_its_federation_record_in_the_events_write() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let (local, ingress) = (pdu_id(10), pdu_id(11));
-	let (pdu, json) = batched(event_id!("$handed:localhost"))?;
-	let local_keys = placed(services, (&pdu, &json), local, Some(Audience::RoomAndTarget));
-	let ingress_keys = placed(services, (&pdu, &json), ingress, None);
-	let record = encode(&local, tag::FEDERATION);
-	let value = services.db["roomeffectpdu_obligation"]
-		.get(&record)
-		.await?;
-
-	assert!(local_keys.contains(&key("pduid_pdu", local.as_bytes())), "the event's row");
-	assert!(
-		local_keys.contains(&key("roomeffectpdu_obligation", &record)),
-		"and its federation record"
-	);
-
-	assert_eq!(audience(&value), Audience::RoomAndTarget, "naming the audience");
-	assert!(
-		!ingress_keys
-			.contains(&key("roomeffectpdu_obligation", &encode(&ingress, tag::FEDERATION))),
-		"an event a peer sent stages none"
-	);
-
-	Ok(())
-}
-
-#[tokio::test]
-async fn a_relayed_copy_commits_its_answer_and_record_in_one_late_write() -> Result {
-	let Some(fixture) = fixture(Figment::new()).await? else {
-		return Ok(());
-	};
-
-	let services = &fixture.services;
-	let id = pdu_id(12);
-	let (pdu, json) = batched(event_id!("$relayed:localhost"))?;
-	let room_txn = RoomTxn {
-		user_id: &pdu.sender,
-		device_id: Some(device_id!("DEVICE")),
-		txn_id: "relayed".into(),
-		room_id: &pdu.room_id,
-	};
-
-	let scope = RoomScope::Send("m.room.message");
-
-	placed(services, (&pdu, &json), id, None);
-
-	let answered =
-		services
-			.timeline
-			.already_placed(&pdu, &id, Some(ClientTxn::Room(room_txn, scope)))?;
-
-	let record = services.db["roomeffectpdu_obligation"]
-		.get(&encode(&id, tag::FEDERATION))
-		.await?;
-
-	let response = services
-		.transaction_ids
-		.existing_room_txnid(room_txn, scope)
-		.await?;
-
-	assert_eq!(answered, pdu.event_id, "the copy answers the send");
-	assert_eq!(audience(&record), Audience::RoomAndTarget, "its record names the audience");
-	assert_eq!(&*response, pdu.event_id.as_bytes(), "the transaction records the copy");
-	assert_eq!(services.obligations.unwritten_hints(), 0, "hinted once both committed");
-
-	Ok(())
-}
-
-#[tokio::test]
 async fn an_append_stages_its_appservice_record_before_the_registry_loads() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
@@ -1053,6 +980,7 @@ fn placed(
 		json,
 		client_txn: None,
 		audience,
+		version: None,
 	};
 
 	let staging = services.obligations.staging(None);
@@ -1108,6 +1036,7 @@ fn answered(
 		json,
 		client_txn: Some(client_txn),
 		audience: None,
+		version: None,
 	};
 
 	let staging = services

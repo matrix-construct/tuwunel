@@ -4,15 +4,15 @@ use std::sync::atomic::Ordering;
 
 use loole::TrySendError;
 use ruma::{EventId, RoomId};
-use tuwunel_core::{implement, smallvec::SmallVec};
+use tuwunel_core::{Err, Result, implement, smallvec::SmallVec};
 use tuwunel_database::Txn;
 use tuwunel_matrix::pdu::RawPduId;
 
 use super::{
 	Effect, Service,
-	key::{Audience, Key, adoption, encode},
+	key::{Audience, Key, adoption, encode, federation},
 };
-use crate::globals::Permit;
+use crate::{globals::Permit, rooms::short::ShortStateHash};
 
 /// The hints one producer owes the runner, usually one.
 type Hints = SmallVec<[Key; 1]>;
@@ -40,10 +40,23 @@ pub struct Staging<'a> {
 /// the event's lock, which a run holds from its recheck through its commit. An
 /// event scheduled again is sent again, already sent or not, as a peer's
 /// retried handshake asks: one scheduled during a run waits for it, rather than
-/// being deleted with the record that run read.
+/// being deleted with the record that run read. The record names the room's
+/// state as it is under the state lock, so an event scheduled again names the
+/// room as it is then.
+///
+/// # Errors
+///
+/// An event of another room than `room_id`, whose state would name the servers of
+/// the wrong room, or a failed read of the room's short ID or state. Nothing is
+/// staged.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self, pdu_id))]
-pub async fn schedule_federation(&self, room_id: &RoomId, event_id: &EventId, pdu_id: &RawPduId) {
+pub async fn schedule_federation(
+	&self,
+	room_id: &RoomId,
+	event_id: &EventId,
+	pdu_id: &RawPduId,
+) -> Result {
 	let state_lock = self.services.state.mutex.lock(room_id).await;
 	let event_lock = self
 		.services
@@ -52,13 +65,28 @@ pub async fn schedule_federation(&self, room_id: &RoomId, event_id: &EventId, pd
 		.lock(event_id)
 		.await;
 
-	let staging = self.staging(None);
-	let (txn, staging) = staging.federation_in(self.services.db.txn(), pdu_id, Audience::Room);
+	let shortroomid = self
+		.services
+		.short
+		.get_shortroomid(room_id)
+		.await?;
+
+	if pdu_id.shortroomid() != shortroomid.to_be_bytes() {
+		return Err!(Request(InvalidParam("The event is not in this room.")));
+	}
+
+	let version = self.services.manifold.pointer(room_id).await?;
+	let txn = self.services.db.txn();
+	let (txn, staging) = self
+		.staging(None)
+		.federation_in(txn, pdu_id, Audience::Room, version);
 
 	txn.execute();
 	drop(staging);
 	drop(event_lock);
 	drop(state_lock);
+
+	Ok(())
 }
 
 /// Starts staging records, owning `permit` when the producer has one.
@@ -86,19 +114,27 @@ pub fn federation_in(
 	mut txn: Txn,
 	pdu_id: &RawPduId,
 	audience: Audience,
+	version: Option<ShortStateHash>,
 ) -> (Txn, Self) {
-	self.stage_federation(&mut txn, pdu_id, audience);
+	self.stage_federation(&mut txn, pdu_id, audience, version);
 	(txn, self)
 }
 
 /// Stages a federation record handing the event at `pdu_id` to the servers
 /// `audience` names.
 ///
-/// The record keeps the audience, not the servers, which the runner reads when
-/// it runs the record.
+/// The record keeps the audience and the room's state its producer staged it
+/// under, `version`, not the servers, which the runner reads when it runs the
+/// record.
 #[implement(Staging, generics = "<'a>", params = "<'a>")]
-pub fn stage_federation(&mut self, txn: &mut Txn, pdu_id: &RawPduId, audience: Audience) {
-	self.stage(txn, pdu_id, Effect::Federation, &[audience.into()]);
+pub fn stage_federation(
+	&mut self,
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	audience: Audience,
+	version: Option<ShortStateHash>,
+) {
+	self.stage(txn, pdu_id, Effect::Federation, &federation(audience, version));
 }
 
 /// Stages a record adopting the standing replies of the root at `pdu_id`,

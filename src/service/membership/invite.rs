@@ -405,8 +405,9 @@ async fn countersigned(
 /// built, so the gates that path applies to peers do not refuse it after the
 /// invitee has accepted, and it keeps its unsigned data. An outer error means
 /// the invite is not in the live timeline, even if backfill stored it first as
-/// history. Once it is, the event is scheduled for the room's servers, and an
-/// error the receive path reported after storing it is the inner error.
+/// history. Once it is, the event is scheduled for the room's servers even if the
+/// receive path reported an error after storing it. The inner error is that one,
+/// else a failed schedule's, which leaves the event unsent.
 #[implement(Service)]
 async fn accept_invite(
 	&self,
@@ -435,10 +436,13 @@ async fn accept_invite(
 		},
 	};
 
-	self.services
+	let scheduled = self
+		.services
 		.obligations
 		.schedule_federation(room_id, event_id, &pdu_id)
 		.await;
+
+	let accepted = accepted.and(scheduled);
 
 	Ok(accepted)
 }

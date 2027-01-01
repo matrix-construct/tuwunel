@@ -57,7 +57,7 @@ pub(crate) async fn create_leave_event_v2_route(
 	services
 		.obligations
 		.schedule_federation(room_id, &event_id, &pdu_id)
-		.await;
+		.await?;
 
 	Ok(create_leave_event::v2::Response::new())
 }

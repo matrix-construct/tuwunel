@@ -37,7 +37,14 @@ use super::{
 };
 use crate::{
 	Services,
-	rooms::{short::ShortStateHash, state::event_row::State as EventState},
+	rooms::{
+		obligations::{
+			Audience,
+			key::{audience, encode, tag},
+		},
+		short::ShortStateHash,
+		state::event_row::State as EventState,
+	},
 	test_utils::{
 		event_state, fixture, handle_map, invite_only, leaves, one_write, pdu_json,
 		state_pointer, state_row_counts, with_state_key,
@@ -239,6 +246,64 @@ async fn an_unchanged_state_event_keeps_the_rooms_state() -> Result {
 	assert_eq!(event_state(services, shorteventid), Some(row), "both its states the snapshot");
 
 	Ok(())
+}
+
+/// A local build's federation record names the room's state its event leaves.
+///
+/// A state event's is the version its own write installs, and a message's the
+/// state the room keeps.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_local_builds_record_names_the_rooms_state_after_it() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let (room, creator) = (room_id!("!recorded:localhost"), user_id!("@creator:localhost"));
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, creator, &state_lock).await?;
+
+	let before = state_pointer(services, room);
+	let topic = PduBuilder::state("", &RoomTopicEventContent::new("recorded".into()));
+	let topic = recorded_build(services, room, topic, creator, &state_lock).await?;
+	let after = state_pointer(services, room);
+	let message = PduBuilder::timeline(&RoomMessageEventContent::text_plain("recorded"));
+	let message = recorded_build(services, room, message, creator, &state_lock).await?;
+
+	assert_ne!(after, before, "the topic moved the room's state");
+	assert_eq!(topic, (Audience::RoomAndTarget, after), "its record names the state it leaves");
+	assert_eq!(message, (Audience::RoomAndTarget, after), "a message's, the state it keeps");
+
+	Ok(())
+}
+
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		%room,
+	),
+)]
+async fn recorded_build(
+	services: &Services,
+	room: &RoomId,
+	builder: PduBuilder,
+	sender: &UserId,
+	state_lock: &RoomMutexGuard,
+) -> Result<(Audience, Option<ShortStateHash>)> {
+	let event_id = services
+		.timeline
+		.build_and_append_pdu(builder, sender, room, state_lock)
+		.await?;
+
+	let id = services.timeline.get_pdu_id(&event_id).await?;
+	let value = services.db["roomeffectpdu_obligation"]
+		.get(&encode(&id, tag::FEDERATION))
+		.await?;
+
+	Ok(audience(&value))
 }
 
 /// A profile change keeps the position of the join it replaces.

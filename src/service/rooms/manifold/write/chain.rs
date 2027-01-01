@@ -212,7 +212,7 @@ pub fn replaced(&self) -> Option<ShortEventId> { self.replaced }
 /// Only a missing pointer reads as none: a failed read is an error, never a
 /// room without state.
 #[implement(Service)]
-pub(super) async fn pointer(&self, room_id: &RoomId) -> Result<Option<ShortStateHash>> {
+pub(crate) async fn pointer(&self, room_id: &RoomId) -> Result<Option<ShortStateHash>> {
 	self.services
 		.state
 		.get_room_shortstatehash(room_id)

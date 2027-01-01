@@ -89,7 +89,9 @@ pub(crate) async fn create_knock_event_v1_route(
 		.state
 		.summary_pdus(&pdu, &value, &room_version_id);
 
-	let (knock_room_state, ()) = join(knock_room_state, broadcast).await;
+	let (knock_room_state, scheduled) = join(knock_room_state, broadcast).await;
+
+	scheduled?;
 
 	Ok(create_knock_event::v1::Response {
 		knock_room_state: knock_room_state
