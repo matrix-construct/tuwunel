@@ -1000,6 +1000,28 @@ pub(crate) async fn invite_only(
 	created_room(services, room, creator, &create, JoinRule::Invite, state_lock).await
 }
 
+/// Creates a room of a version before 11 from its join rule, with `creator`
+/// joined.
+///
+/// Its create event names the creator, as those versions require. The guard must
+/// belong to `room`.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn legacy_room(
+	services: &Services,
+	room: &RoomId,
+	version: &RoomVersionId,
+	creator: &UserId,
+	rule: JoinRule,
+	state_lock: &RoomMutexGuard,
+) -> Result {
+	let create = RoomCreateEventContent {
+		room_version: version.clone(),
+		..RoomCreateEventContent::new_v1(creator.to_owned())
+	};
+
+	created_room(services, room, creator, &create, rule, state_lock).await
+}
+
 /// Creates a room from its create event's content and its join rule, with
 /// `creator` joined.
 ///

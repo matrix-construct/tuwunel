@@ -6,11 +6,8 @@
 
 use futures::TryStreamExt;
 use ruma::{
-	CanonicalJsonValue, EventId, OwnedEventId, RoomId, RoomVersionId, event_id,
-	events::{
-		StateEventType,
-		room::{create::RoomCreateEventContent, join_rules::JoinRule},
-	},
+	CanonicalJsonValue, EventId, OwnedEventId, RoomVersionId, event_id,
+	events::{StateEventType, room::join_rules::JoinRule},
 	room_id,
 	signatures::Verified,
 };
@@ -18,10 +15,10 @@ use serde_json::json;
 use tuwunel_core::{Result, config::Figment, utils::IterStream};
 use tuwunel_matrix::pdu::{into_outgoing_federation, legacy_reference};
 
-use super::{RoomMutexGuard, at_write::text};
+use super::at_write::text;
 use crate::{
 	Services,
-	test_utils::{alice, created_room, damage_root, fixture, leaves, send},
+	test_utils::{alice, damage_root, fixture, leaves, legacy_room, send},
 };
 
 /// An event sent to a room version 1 or 2 room verifies in its federation form,
@@ -35,7 +32,7 @@ async fn an_event_in_a_legacy_room_verifies_as_sent() -> Result {
 		return Ok(());
 	};
 
-	let services = &fixture.services;
+	let (services, alice) = (&fixture.services, alice());
 	let rooms = [
 		(room_id!("!first:localhost"), RoomVersionId::V1),
 		(room_id!("!second:localhost"), RoomVersionId::V2),
@@ -44,9 +41,9 @@ async fn an_event_in_a_legacy_room_verifies_as_sent() -> Result {
 	for (room, version) in rooms {
 		let state_lock = services.state.mutex.lock(room).await;
 
-		create_room(services, room, &version, &state_lock).await?;
+		legacy_room(services, room, &version, alice, JoinRule::Invite, &state_lock).await?;
 
-		let sent = send(services, room, alice(), text("hi"), &state_lock).await?;
+		let sent = send(services, room, alice, text("hi"), &state_lock).await?;
 		let stored = services.timeline.get_pdu_json(&sent).await?;
 		let wire = into_outgoing_federation(stored, &version);
 		let verified = services
@@ -68,23 +65,6 @@ async fn an_event_in_a_legacy_room_verifies_as_sent() -> Result {
 	}
 
 	Ok(())
-}
-
-// The guard must belong to `room`.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn create_room(
-	services: &Services,
-	room: &RoomId,
-	version: &RoomVersionId,
-	state_lock: &RoomMutexGuard,
-) -> Result {
-	let creator = alice();
-	let create = RoomCreateEventContent {
-		room_version: version.clone(),
-		..RoomCreateEventContent::new_v1(creator.to_owned())
-	};
-
-	created_room(services, room, creator, &create, JoinRule::Invite, state_lock).await
 }
 
 #[tracing::instrument(level = "debug", skip_all)]
@@ -115,11 +95,11 @@ async fn a_legacy_auth_chain_is_followed() -> Result {
 		return Ok(());
 	};
 
-	let services = &fixture.services;
+	let (services, alice) = (&fixture.services, alice());
 	let (room, version) = (room_id!("!chain:localhost"), RoomVersionId::V1);
 	let state_lock = services.state.mutex.lock(room).await;
 
-	create_room(services, room, &version, &state_lock).await?;
+	legacy_room(services, room, &version, alice, JoinRule::Invite, &state_lock).await?;
 
 	let accessor = &services.state_accessor;
 	let create = accessor
@@ -127,7 +107,7 @@ async fn a_legacy_auth_chain_is_followed() -> Result {
 		.await?;
 
 	let join = accessor
-		.room_state_get_id(room, &StateEventType::RoomMember, alice().as_str())
+		.room_state_get_id(room, &StateEventType::RoomMember, alice.as_str())
 		.await?;
 
 	let rules = leaves(services, room).await;

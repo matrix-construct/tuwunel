@@ -11,10 +11,7 @@ use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
 	api::error::ErrorKind,
 	event_id,
-	events::{
-		TimelineEventType,
-		room::{create::RoomCreateEventContent, join_rules::JoinRule},
-	},
+	events::{TimelineEventType, room::join_rules::JoinRule},
 	room_id, user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json, to_value};
@@ -36,7 +33,7 @@ use crate::{
 		timeline::{Rewrite, RoomMutexGuard},
 	},
 	test_utils::{
-		Redaction, created_room, damage_root, fixture, join, pdu_json, phased_fixture, redact,
+		Redaction, damage_root, fixture, join, legacy_room, pdu_json, phased_fixture, redact,
 	},
 };
 
@@ -521,12 +518,9 @@ async fn redact_as(
 async fn joined_v10_room(services: &Services, room: &RoomId) -> Result<RoomMutexGuard> {
 	let (creator, member) = (creator(), member());
 	let state_lock = services.state.mutex.lock(room).await;
-	let create = RoomCreateEventContent {
-		room_version: RoomVersionId::V10,
-		..RoomCreateEventContent::new_v1(creator.to_owned())
-	};
+	let (version, rule) = (RoomVersionId::V10, JoinRule::Public);
 
-	created_room(services, room, creator, &create, JoinRule::Public, &state_lock).await?;
+	legacy_room(services, room, &version, creator, rule, &state_lock).await?;
 	join(services, room, member, &state_lock).await?;
 
 	Ok(state_lock)
