@@ -169,10 +169,10 @@ pub fn check_references(pdu: &CanonicalJsonObject, rules: &EventFormatRules) -> 
 	Ok(())
 }
 
-fn check_create_unreferenced<'a>(
-	auth_events: impl IntoIterator<Item = &'a CanonicalJsonValue>,
-	room_id: &str,
-) -> Result {
+fn check_create_unreferenced<'a, I>(auth_events: I, room_id: &str) -> Result
+where
+	I: IntoIterator<Item = &'a CanonicalJsonValue>,
+{
 	let create_hash = <&RoomId>::try_from(room_id)
 		.map_err(|e| err!("invalid `room_id` field in PDU: {e}"))?
 		.strip_sigil();
