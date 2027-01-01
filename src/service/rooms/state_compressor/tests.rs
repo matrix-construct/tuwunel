@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use ruma::{OwnedEventId, event_id, events::StateEventType, room_id};
+use ruma::{EventId, OwnedEventId, event_id, events::StateEventType, room_id};
 use tuwunel_core::{
 	Result,
 	config::Figment,
@@ -13,7 +13,10 @@ use super::{
 	CompressedState, CompressedStateEvent, Delta, ShortStateInfo, compress_state_event,
 	parse_compressed_state_event, state_diff,
 };
-use crate::test_utils::{compress_state, fixture, unmap_key};
+use crate::{
+	Services,
+	test_utils::{fixture, unmap_key},
+};
 
 /// A short state hash naming no stored snapshot.
 const UNSTORED: u64 = 9999;
@@ -108,7 +111,7 @@ async fn a_state_map_compresses_with_its_keys_interned() -> Result {
 	]
 	.into();
 
-	compress_state(services, custom, "l", event_id!("$second")).await;
+	compressed(services, custom, "l", event_id!("$second")).await?;
 
 	let compress = async || {
 		services
@@ -143,6 +146,23 @@ async fn a_state_map_compresses_with_its_keys_interned() -> Result {
 	Ok(())
 }
 
+async fn compressed(
+	services: &Services,
+	event_type: &StateEventType,
+	state_key: &str,
+	event_id: &EventId,
+) -> Result<CompressedStateEvent> {
+	let shortstatekey = services
+		.short
+		.get_or_create_shortstatekey(event_type, state_key)
+		.await?;
+
+	services
+		.state_compressor
+		.compress_state_event(shortstatekey, event_id)
+		.await
+}
+
 /// A delta's cells read as changes by their keys, in the delta's order.
 ///
 /// A cell whose key does not resolve fails the read, and is not left out.
@@ -154,8 +174,8 @@ async fn added_changes_refuses_a_key_that_does_not_resolve() -> Result {
 
 	let services = &fixture.services;
 	let (name, topic) = (&StateEventType::RoomName, &StateEventType::RoomTopic);
-	let named = compress_state(services, name, "", event_id!("$name")).await;
-	let titled = compress_state(services, topic, "", event_id!("$topic")).await;
+	let named = compressed(services, name, "", event_id!("$name")).await?;
+	let titled = compressed(services, topic, "", event_id!("$topic")).await?;
 	let added: CompressedState = [named, titled].into();
 	let changes = async || {
 		services

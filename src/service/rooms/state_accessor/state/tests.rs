@@ -8,8 +8,6 @@ mod complete;
 mod expected;
 mod missing;
 
-use std::sync::Arc;
-
 use futures::{StreamExt, TryFutureExt, TryStreamExt, future::try_join3};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, UserId, event_id,
@@ -41,11 +39,10 @@ use crate::{
 		},
 		short::{ShortEventId, ShortStateHash},
 		state_accessor::{Base, Service},
-		state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, manifold_cells, manifold_fixture, missed, owned_id, refused,
-		save_room_state, unmap_event,
+		fixture, manifold_cells, manifold_fixture, missed, owned_id, refused, save_room_state,
+		state_cell, unmap_event,
 	},
 };
 
@@ -776,18 +773,29 @@ fn keys(entries: Vec<Option<KeyedEntry>>) -> Vec<Option<TypeStateKey>> {
 		.collect()
 }
 
+/// Saves a state of events that are not stored.
+///
+/// The events get their short IDs in the order given. Cells given in another order
+/// than the state keeps let a test tell the state's order from the short IDs'.
 async fn snapshot(services: &Services, cells: &[Cell<'_>]) -> Result<ShortStateHash> {
-	let state: CompressedState = cells
+	cells
 		.iter()
-		.copied()
-		.stream()
-		.then(|(event_type, state_key, event_id)| {
-			compress_state(services, event_type, state_key, event_id)
+		.try_stream()
+		.try_for_each(async |&(.., event_id)| {
+			services
+				.short
+				.get_or_create_shorteventid(event_id)
+				.map_ok(drop)
+				.await
 		})
-		.collect()
-		.await;
+		.await?;
 
-	save_room_state(services, room(), Arc::new(state)).await
+	let state = cells
+		.iter()
+		.map(|&(event_type, state_key, event_id)| state_cell(event_type, state_key, event_id))
+		.collect();
+
+	save_room_state(services, room(), &state).await
 }
 
 fn room() -> &'static RoomId { room_id!("!reads:localhost") }

@@ -4,8 +4,6 @@
 //! every answer is derived on the read. The expected states are the fixtures'
 //! own lists of events, never read back from the store.
 
-use std::sync::Arc;
-
 use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::join_all};
 use ruma::{
 	EventId, OwnedEventId, RoomId, UserId, event_id,
@@ -18,12 +16,12 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, PduCount};
 
-use super::{outlier, set_memberships, store_messages, store_state};
+use super::{outlier, save_create_state, set_memberships, store_messages, store_state};
 use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state_accessor::StateView},
 	test_utils::{
-		compress_state, fixture, pdu_json, phased_fixture, save_event_state, save_room_state,
+		fixture, pdu_json, phased_fixture, save_event_state, save_room_state, state_cell,
 		with_state_key,
 	},
 };
@@ -236,9 +234,7 @@ async fn a_departure_reads_a_cell_its_snapshot_lacks() -> Result {
 
 	store_state(services, shortroomid, room, owner, &state_events);
 
-	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
-
-	save_event_state(services, kick, room, Arc::new([created].into())).await?;
+	save_create_state(services, kick, room, create).await?;
 
 	let memberships = [
 		(room, member, MembershipState::Join, 2),
@@ -281,9 +277,7 @@ async fn departure_falls_back_only_without_an_event_or_snapshot() -> Result {
 	let after_reset = event_id!("$after-reset:localhost");
 	let leave = event_id!("$unrecorded-leave:localhost");
 	let Fork { room, create, .. } = Fork::new();
-	let created = compress_state(services, &StateEventType::RoomCreate, "", create).await;
-	let after_reset_state =
-		save_event_state(services, after_reset, room, Arc::new([created].into())).await?;
+	let after_reset_state = save_create_state(services, after_reset, room, create).await?;
 
 	let (fork, snapshots) = seed_fork(services).await?;
 	let shortroomid = services
@@ -392,13 +386,14 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 	outlier(services, topic, &pdu);
 
 	let create_type = StateEventType::RoomCreate;
-	let created = compress_state(services, &create_type, "", create).await;
-	let foreign_created = compress_state(services, &create_type, "", foreign_create).await;
-	let titled = compress_state(services, &StateEventType::RoomTopic, "", topic).await;
+	let created = state_cell(&create_type, "", create);
+	let foreign_created = state_cell(&create_type, "", foreign_create);
+	let titled = state_cell(&StateEventType::RoomTopic, "", topic);
+	let current = [created.clone(), titled.clone()].into();
 	let bases = [created, titled, foreign_created];
 
 	for ((_, departure, _), base) in departures.iter().zip(bases) {
-		save_event_state(services, departure, room, Arc::new([base].into())).await?;
+		save_event_state(services, departure, room, &[base].into()).await?;
 	}
 
 	let dangling = services
@@ -408,7 +403,7 @@ async fn departure_base_outside_the_room_is_an_error() -> Result {
 
 	services.db["shorteventid_shortstatehash"].aput::<8, 8, _, _>(dangling, u64::MAX);
 
-	save_room_state(services, room, Arc::new([created, titled].into())).await?;
+	save_room_state(services, room, &current).await?;
 
 	for (count, (user, _, cause)) in (2..).zip(departures) {
 		let memberships = [
@@ -573,21 +568,21 @@ async fn seed_fork(services: &Services) -> Result<(Fork, Snapshots)> {
 
 	let topic_type = StateEventType::RoomTopic;
 	let member_type = StateEventType::RoomMember;
-	let created = compress_state(services, &StateEventType::RoomCreate, "", ids.create).await;
-	let topic_before = compress_state(services, &topic_type, "", ids.topic).await;
-	let topic_after = compress_state(services, &topic_type, "", retopic).await;
-	let joined = compress_state(services, &member_type, member_key, ids.join).await;
-	let kicked = compress_state(services, &member_type, member_key, ids.kick).await;
-	let named = compress_state(services, &StateEventType::RoomName, "", name).await;
+	let created = state_cell(&StateEventType::RoomCreate, "", ids.create);
+	let topic_before = state_cell(&topic_type, "", ids.topic);
+	let topic_after = state_cell(&topic_type, "", retopic);
+	let joined = state_cell(&member_type, member_key, ids.join);
+	let kicked = state_cell(&member_type, member_key, ids.kick);
+	let named = state_cell(&StateEventType::RoomName, "", name);
 
-	let before_kick = Arc::new([created, topic_before, joined].into());
-	let before_next = Arc::new([created, topic_after, joined].into());
+	let before_kick = [created.clone(), topic_before.clone(), joined.clone()].into();
+	let before_next = [created.clone(), topic_after, joined].into();
+	let state = [created, topic_before, kicked, named].into();
 
-	save_event_state(services, ids.kick, ids.room, before_kick).await?;
+	save_event_state(services, ids.kick, ids.room, &before_kick).await?;
 
-	let positional = save_event_state(services, next, ids.room, before_next).await?;
-	let state = Arc::new([created, topic_before, kicked, named].into());
-	let current = save_room_state(services, ids.room, state).await?;
+	let positional = save_event_state(services, next, ids.room, &before_next).await?;
+	let current = save_room_state(services, ids.room, &state).await?;
 	let memberships = [
 		(ids.room, ids.member, MembershipState::Join, 3),
 		(ids.room, ids.member, MembershipState::Leave, 4),

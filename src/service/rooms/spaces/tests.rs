@@ -43,7 +43,7 @@ use crate::{
 		federation::summary_matches_room,
 	},
 	test_utils::{
-		fixture, membership_update, pdu_json, save_room_state, store_cell, store_outlier,
+		fixture, membership_update, pdu_json, save_room_state, store_outlier, store_state_event,
 		with_field, with_state_key,
 	},
 };
@@ -260,7 +260,6 @@ async fn seed_state(
 	let state = events
 		.iter()
 		.try_stream()
-		// Serial, so the state keys intern in the order given.
 		.and_then(async |(event_type, event_id, state_key, origin_server_ts, content)| {
 			let event = pdu_json(event_id, room, sender, event_type, content);
 			let event = with_field(event, "origin_server_ts", json!(origin_server_ts));
@@ -269,10 +268,9 @@ async fn seed_state(
 			store_outlier(services, event_type, state_key, event_id, event).await
 		})
 		.try_collect()
-		.map_ok(Arc::new)
 		.await?;
 
-	save_room_state(services, room, state)
+	save_room_state(services, room, &state)
 		.map_ok(drop)
 		.await
 }
@@ -430,10 +428,9 @@ async fn install_changed_summary(services: &Services, room: &RoomId, sender: &Us
 		.try_stream()
 		// Serial, so a failed store starts no later one.
 		.and_then(async |(event_type, event_id, state_key, content)| {
-			let event = pdu_json(event_id, room, sender, &event_type, &content);
-			let event = with_state_key(event, state_key);
+			let cell = (&event_type, state_key);
 
-			store_cell(services, event_type, state_key, event_id, event).await
+			store_state_event(services, room, event_id, sender, cell, &content).await
 		})
 		.try_collect()
 		.await?;
@@ -489,8 +486,9 @@ async fn local_summary_orders_children_by_the_spec() -> Result {
 	Ok(())
 }
 
-/// Returns the order tests' children in the order the store interns them,
-/// which is not the spec's.
+/// Returns the order tests' children.
+///
+/// Neither the order given here nor the store's, by state key, is the spec's.
 fn children() -> [Child; 5] {
 	[
 		(event_id!("$c2:localhost"), "!c2:localhost", 10, None),

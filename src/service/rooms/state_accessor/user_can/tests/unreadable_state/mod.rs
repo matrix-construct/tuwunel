@@ -4,8 +4,6 @@
 //! position, a snapshot pointer or a member event, and compares the fallible
 //! accessor's result with the boolean accessor's decision.
 
-use std::sync::Arc;
-
 use ruma::{
 	EventId, RoomId, UserId, event_id, events::room::member::MembershipState, room_id,
 	server_name, user_id,
@@ -17,7 +15,7 @@ use tuwunel_matrix::{
 	event::{STICKY_DURATION_MAX, STICKY_KEY},
 };
 
-use super::{compress_states, set_memberships, store, store_messages, store_state};
+use super::{set_memberships, state_of, store, store_messages, store_state};
 use crate::{
 	rooms::short::ShortStateHash,
 	test_utils::{
@@ -79,15 +77,14 @@ async fn damaged_event_position_is_a_failed_read() -> Result {
 	store_messages(services, owner, &content, &messages);
 	store(services, shortroomid, 7, sticky, &sticky_message(sticky, room, owner));
 
-	let current = compress_states(services, &state_events[..3]).await;
-	let closing = &current | &compress_states(services, &state_events[3..4]).await;
-	let hiding = &current | &compress_states(services, &state_events[4..]).await;
+	let [current, closing] = [3, 4].map(|held| state_of(&state_events[..held]));
+	let hiding = state_of(state_events[..3].iter().chain(&state_events[4..]));
 
-	for (id, state) in [(sticky, closing), (quiet, hiding)] {
-		save_event_state(services, id, room, Arc::new(state)).await?;
+	for (id, state) in [(sticky, &closing), (quiet, &hiding)] {
+		save_event_state(services, id, room, state).await?;
 	}
 
-	save_room_state(services, room, Arc::new(current)).await?;
+	save_room_state(services, room, &current).await?;
 
 	let memberships = [
 		(room, owner, MembershipState::Join, 2),
@@ -187,9 +184,7 @@ async fn an_event_over_a_missing_state_is_judged_by_current_state() -> Result {
 
 	store_messages(services, owner, &content, &[(shortroomid, room, 2, message)]);
 
-	let state = compress_states(services, &state_events).await;
-
-	save_room_state(services, room, Arc::new(state)).await?;
+	save_room_state(services, room, &state_of(&state_events)).await?;
 	set_memberships(services, owner, [(room, owner, MembershipState::Join, 3)]).await?;
 
 	let shorteventid = services
@@ -269,9 +264,7 @@ async fn sticky_grant_outlasts_an_unreadable_snapshot() -> Result {
 	store_state(services, shortroomid, room, owner, &state_events);
 	store(services, shortroomid, 3, pinned, &sticky_message(pinned, room, owner));
 
-	let state = compress_states(services, &state_events).await;
-
-	save_room_state(services, room, Arc::new(state)).await?;
+	save_room_state(services, room, &state_of(&state_events)).await?;
 	set_memberships(services, owner, [(room, owner, MembershipState::Join, 2)]).await?;
 
 	let pdu_id = services.timeline.get_pdu_id(pinned).await?;
@@ -352,9 +345,7 @@ async fn departure_grants_history_past_an_unreadable_membership() -> Result {
 
 	store_messages(services, owner, &content, &[(shortroomid, room, 4, early)]);
 
-	let state = Arc::new(compress_states(services, &state_events).await);
-
-	save_event_state(services, early, room, state).await?;
+	save_event_state(services, early, room, &state_of(&state_events)).await?;
 
 	let memberships = [
 		(room, owner, MembershipState::Join, 2),

@@ -1,9 +1,6 @@
-use std::sync::Arc;
-
-use futures::StreamExt;
 use ruma::{OwnedEventId, RoomId, event_id, events::StateEventType, room_id};
-use tuwunel_core::{Result, config::Figment, utils::IterStream};
-use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
+use tuwunel_core::{Result, config::Figment};
+use tuwunel_matrix::room::state::resolution::StateMap;
 
 use super::{damage_state, save_room_state};
 use crate::{
@@ -11,9 +8,8 @@ use crate::{
 	rooms::{
 		manifold::{At, tests::version_of},
 		short::ShortStateHash,
-		state_compressor::CompressedState,
 	},
-	test_utils::{compress_state, fixture, full_state, missed},
+	test_utils::{fixture, full_state, missed, state_cell},
 };
 
 /// A saved state is its room's current version, stored once.
@@ -28,29 +24,18 @@ async fn room_state_saves_as_a_version() -> Result {
 
 	let services = &fixture.services;
 	let custom = StateEventType::from("org.example.custom");
-	let cells = [
-		(StateEventType::RoomCreate, "", event_id!("$create")),
-		(StateEventType::RoomMember, "@alice:localhost", event_id!("$alice")),
-		(custom.clone(), "aa", event_id!("$long")),
-		(custom, "a", event_id!("$short")),
-	];
+	let state = [
+		state_cell(&StateEventType::RoomCreate, "", event_id!("$create")),
+		state_cell(&StateEventType::RoomMember, "@alice:localhost", event_id!("$alice")),
+		state_cell(&custom, "aa", event_id!("$long")),
+		state_cell(&custom, "a", event_id!("$short")),
+	]
+	.into();
 
-	let state: CompressedState = cells
-		.iter()
-		.stream()
-		.then(|(kind, state_key, event_id)| compress_state(services, kind, state_key, event_id))
-		.collect()
-		.await;
+	let whole = saved(services, room_id!("!whole:localhost"), &state).await?;
+	let empty = saved(services, room_id!("!empty:localhost"), &StateMap::new()).await?;
 
-	let expected: StateMap<OwnedEventId> = cells
-		.into_iter()
-		.map(|(kind, state_key, event_id)| (kind.with_state_key(state_key), event_id.to_owned()))
-		.collect();
-
-	let whole = saved(services, room_id!("!whole:localhost"), Arc::new(state)).await?;
-	let empty = saved(services, room_id!("!empty:localhost"), Arc::default()).await?;
-
-	assert_eq!(full_state(services, whole).await?, expected, "the state as it was saved");
+	assert_eq!(full_state(services, whole).await?, state, "the state as it was saved");
 
 	damage_state(services, whole);
 
@@ -69,9 +54,9 @@ async fn room_state_saves_as_a_version() -> Result {
 async fn saved(
 	services: &Services,
 	room_id: &RoomId,
-	state: Arc<CompressedState>,
+	state: &StateMap<OwnedEventId>,
 ) -> Result<ShortStateHash> {
-	let handle = save_room_state(services, room_id, state.clone()).await?;
+	let handle = save_room_state(services, room_id, state).await?;
 	let again = save_room_state(services, room_id, state).await?;
 	let pointer = services
 		.state

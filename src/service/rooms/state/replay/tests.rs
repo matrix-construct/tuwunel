@@ -39,7 +39,8 @@ use crate::{
 	test_utils::{
 		Moves, Oldest, added_events, aggregate_count, alice, bob, bridge, direct, fixture,
 		full_state, held_through_write, one_write, pdu_json, put_predecessor_data, readable,
-		save_room_state, set_membership, store_cell, successor, with_state_key, write_holding,
+		save_room_state, set_membership, store_outlier, store_state_event, successor,
+		with_state_key, write_holding,
 	},
 };
 
@@ -757,12 +758,11 @@ async fn leave(services: &Services) -> Result<State> {
 /// A state holding it changes the room's state without naming a member, so its
 /// replay stages nothing.
 async fn topic(services: &Services) -> Result<Cell> {
-	let kind = StateEventType::RoomTopic;
+	let cell = (&StateEventType::RoomTopic, "");
 	let event_id = event_id!("$topic:localhost");
 	let content = json!({ "topic": "forced" });
-	let pdu = with_state_key(pdu_json(event_id, room(), alice(), &kind, &content), "");
 
-	store_cell(services, kind, "", event_id, pdu).await
+	store_state_event(services, room(), event_id, alice(), cell, &content).await
 }
 
 async fn short_member(
@@ -834,16 +834,11 @@ async fn stored_member(
 	let pdu = pdu_json(event_id, room_id, user_id, &kind, &content);
 	let pdu = with_state_key(pdu, user_id.as_str());
 
-	store_cell(services, kind, cell, event_id, pdu).await
+	store_outlier(services, &kind, cell, event_id, pdu).await
 }
 
 async fn install(services: &Services, room_id: &RoomId, cell: Cell) -> Result<ShortStateHash> {
-	let state = services
-		.state_compressor
-		.compress_state_map(&[cell].into())
-		.await?;
-
-	save_room_state(services, room_id, state).await
+	save_room_state(services, room_id, &[cell].into()).await
 }
 
 async fn force(services: &Services, room_id: &RoomId, state: &State) -> Result {

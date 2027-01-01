@@ -5,15 +5,11 @@ use std::{
 	sync::Arc,
 };
 
-use futures::{StreamExt, TryStreamExt};
-use ruma::{EventId, RoomId, UserId, event_id, events::StateEventType, room_id, user_id};
+use futures::TryStreamExt;
+use ruma::{EventId, RoomId, UserId, event_id, room_id, user_id};
 use serde_json::{Value, json};
 use tuwunel_core::{
-	Error, Result,
-	config::Figment,
-	err,
-	itertools::Itertools,
-	utils::{IterStream, hash::password},
+	Error, Result, config::Figment, err, itertools::Itertools, utils::hash::password,
 };
 use tuwunel_database::{Json, Map, serialize_key};
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
@@ -30,7 +26,7 @@ use crate::{
 		migrate, rerun,
 	},
 	rooms::{short::ShortRoomId, state::version_absent, timeline::bias_count},
-	test_utils::{compress_state, fixture, pdu_id, pdu_json, save_room_state, with_state_key},
+	test_utils::{fixture, pdu_id, pdu_json, save_room_state, state_cell, with_state_key},
 	users::PASSWORD_SENTINEL,
 };
 
@@ -1002,8 +998,7 @@ async fn joined_members_repair_clears_the_finding() -> Result {
 
 /// Stores a room's state events and makes them its current state.
 ///
-/// Each event lands in the timeline at its count before the state is compressed
-/// and saved.
+/// Each event lands in the timeline at its count before the state is saved.
 async fn seed_room_state(
 	services: &Services,
 	room_id: &RoomId,
@@ -1023,14 +1018,10 @@ async fn seed_room_state(
 
 	let state = events
 		.iter()
-		.stream()
-		.then(async |&(_, id, kind, state_key, _)| {
-			compress_state(services, &StateEventType::from(kind), state_key, id).await
-		})
-		.collect()
-		.await;
+		.map(|&(_, id, kind, state_key, _)| state_cell(&kind.into(), state_key, id))
+		.collect();
 
-	save_room_state(services, room_id, Arc::new(state)).await?;
+	save_room_state(services, room_id, &state).await?;
 
 	Ok(())
 }

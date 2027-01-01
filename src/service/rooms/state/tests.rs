@@ -28,15 +28,14 @@ use ruma::{
 use serde_json::{Value, from_str, json, value::RawValue as RawJsonValue};
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_database::{KeyBuf, SEP};
-use tuwunel_matrix::{EventTypeExt, PduEvent, TypeStateKey, room::state::resolution::StateMap};
+use tuwunel_matrix::{PduEvent, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
 	Service, Services,
-	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, WatchedRow, compress_state, fixture, json_events, manifold_fixture,
-		manifold_state, one_write, pdu_json, save_event_state, save_room_state, set_room_state,
-		store_outlier, store_state_event, with_state_key,
+		Warnings, WatchedRow, fixture, json_events, manifold_fixture, manifold_state, one_write,
+		pdu_json, save_event_state, save_room_state, set_room_state, state_cell, store_outlier,
+		store_state_event, with_state_key,
 	},
 };
 
@@ -141,7 +140,7 @@ async fn a_stored_version_answers_without_the_rooms_state() -> Result {
 async fn save_created_room(services: &Services) -> Result {
 	let state = created(services, event_id!("$create:localhost"), "11").await?;
 
-	save_room_state(services, room(), state).await?;
+	save_room_state(services, room(), &state).await?;
 
 	Ok(())
 }
@@ -150,11 +149,11 @@ async fn created(
 	services: &Services,
 	event_id: &EventId,
 	version: &str,
-) -> Result<Arc<CompressedState>> {
+) -> Result<StateMap<OwnedEventId>> {
 	let content = json!({ "room_version": version });
 	let create = store(services, &StateEventType::RoomCreate, event_id, &content).await?;
 
-	Ok(Arc::new([create].into()))
+	Ok([create].into())
 }
 
 #[tokio::test]
@@ -210,12 +209,9 @@ async fn forcing_a_rooms_state_drops_its_stored_version() -> Result {
 
 	let services = &fixture.services;
 	let before = created(services, event_id!("$create:localhost"), "10").await?;
-	let other = event_id!("$other-create:localhost");
-	let create_key = StateEventType::RoomCreate.with_state_key("");
-	let forced: StateMap<_> = [(create_key, other.to_owned())].into();
+	let forced = created(services, event_id!("$other-create:localhost"), "11").await?;
 
-	created(services, other, "11").await?;
-	save_room_state(services, room(), before).await?;
+	save_room_state(services, room(), &before).await?;
 
 	let replaced = services.state.get_room_version(room()).await?;
 	let lock = services.state.mutex.lock(room()).await;
@@ -249,9 +245,9 @@ async fn a_version_loaded_before_a_forced_state_is_not_kept() -> Result {
 	let after = created(services, event_id!("$other-create:localhost"), "11").await?;
 
 	// Saved in a room of its own, which leaves this room's pointer alone.
-	let forced = save_room_state(services, room_id!("!forced:localhost"), after).await?;
+	let forced = save_room_state(services, room_id!("!forced:localhost"), &after).await?;
 
-	save_room_state(services, room(), before).await?;
+	save_room_state(services, room(), &before).await?;
 
 	load_overtaken(services, move |services| {
 		services.db["roomid_shortstatehash"].insert(room(), forced.to_be_bytes());
@@ -368,15 +364,11 @@ async fn auth_events_read_each_cell_and_omit_what_is_missing() -> Result {
 	let create_content = json!({"room_version": "11"});
 	let power_levels_id = event_id!("$power-levels:localhost");
 	let create = store(services, &StateEventType::RoomCreate, create_id, &create_content).await?;
-	let power_levels =
-		compress_state(services, &StateEventType::RoomPowerLevels, "", power_levels_id).await;
+	let power_levels = state_cell(&StateEventType::RoomPowerLevels, "", power_levels_id);
+	let join_rules = state_cell(&StateEventType::RoomJoinRules, "", unmapped());
+	let state = [create, power_levels, join_rules].into();
 
-	let join_rules =
-		compress_state(services, &StateEventType::RoomJoinRules, "", unmapped()).await;
-
-	let state = Arc::new([create, power_levels, join_rules].into());
-
-	save_event_state(services, create_id, room(), state).await?;
+	save_event_state(services, create_id, room(), &state).await?;
 	unmap(services, unmapped()).await?;
 
 	let served = auth_keys(services)
@@ -561,8 +553,7 @@ async fn seed(services: &Services) -> Result {
 	});
 
 	let create = store(services, &StateEventType::RoomCreate, create_id, &create_content).await?;
-	let join_rules =
-		compress_state(services, &StateEventType::RoomJoinRules, "", unmapped()).await;
+	let join_rules = state_cell(&StateEventType::RoomJoinRules, "", unmapped());
 
 	// Stored the way a knock stored the stripped state in an earlier release.
 	let avatar = store_outlier(services, &avatar_type, "", stripped(), stripped_state).await?;
@@ -570,10 +561,10 @@ async fn seed(services: &Services) -> Result {
 		store(services, &StateEventType::RoomEncryption, encryption_id, &encryption_content)
 			.await?;
 
-	let topic = compress_state(services, &StateEventType::RoomTopic, "", missing()).await;
-	let state = Arc::new([create, join_rules, avatar, encryption, topic].into());
+	let topic = state_cell(&StateEventType::RoomTopic, "", missing());
+	let state = [create, join_rules, avatar, encryption, topic].into();
 
-	save_event_state(services, create_id, room_id, state).await?;
+	save_event_state(services, create_id, room_id, &state).await?;
 	unmap(services, unmapped()).await
 }
 
@@ -582,7 +573,7 @@ async fn store(
 	event_type: &StateEventType,
 	event_id: &EventId,
 	content: &Value,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	store_state_event(services, room(), event_id, sender(), (event_type, ""), content).await
 }
 

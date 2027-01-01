@@ -872,7 +872,7 @@ impl<'a> Room<'a> {
 		let content = json!({ "history_visibility": "world_readable" });
 		let visible = put(visibility, StateEventType::RoomHistoryVisibility, content).await?;
 
-		save_event_state(services, create, room, Arc::new([created, visible].into())).await?;
+		save_event_state(services, create, room, &[created, visible].into()).await?;
 
 		let shortroomid = services
 			.short

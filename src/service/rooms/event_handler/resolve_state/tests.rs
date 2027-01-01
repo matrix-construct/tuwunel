@@ -98,11 +98,10 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 	let (joined, event) = public_successor(services, room_id, old).await?;
 	let member = &StateEventType::RoomMember;
 	let alice_key = alice().as_str();
+	let alice_joins = store_signed(services, member, alice_key, &joined, event).await?;
 
-	store_signed(services, member, alice_key, &joined, event).await?;
 	put_predecessor_data(services, old, alice()).await?;
 
-	let alice_joins = (member.with_state_key(alice_key), joined.clone());
 	let before = pointer(services, room_id).await?;
 	let remote = state_with(services, before, [alice_joins]).await?;
 	let resolved = remote.clone();
@@ -207,13 +206,11 @@ async fn a_failed_fork_auth_chain_refuses_the_resolution() -> Result {
 
 	timeline_room(services, room_id, [create, join]).await?;
 
-	let topic_key = StateEventType::RoomTopic.with_state_key("");
-
 	store_signed(services, &StateEventType::RoomName, "", &ancestor, name).await?;
-	store_signed(services, &topic_key.0, "", &topic, event).await?;
 
+	let topic = store_signed(services, &StateEventType::RoomTopic, "", &topic, event).await?;
 	let current = pointer(services, room_id).await?;
-	let incoming = state_with(services, current, [(topic_key, topic)]).await?;
+	let incoming = state_with(services, current, [topic]).await?;
 
 	services.db["eventid_shorteventid"].insert(&ancestor, b"bad");
 

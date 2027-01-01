@@ -22,7 +22,7 @@ use crate::{
 	pusher::Push,
 	test_utils::{
 		added_events, fixture, pdu_json, put_member_count_rule, put_power_rule, state_with,
-		store_cell, with_state_key,
+		store_state_event,
 	},
 };
 
@@ -137,11 +137,10 @@ async fn evaluation_reads_power_levels_from_the_given_state() -> Result {
 /// The event naming them is stored as an outlier, so the room's own state leaves
 /// Bob without that power and only an evaluation given this state sees it.
 async fn powered_state(services: &Services, room: &RoomId) -> Result<StateMap<OwnedEventId>> {
-	let (kind, state_key) = (StateEventType::RoomPowerLevels, "");
+	let cell = (&StateEventType::RoomPowerLevels, "");
 	let event_id = event_id!("$powered:localhost");
 	let content = json!({ "users": { (alice().as_str()): 100, (bob().as_str()): 50 } });
-	let pdu = with_state_key(pdu_json(event_id, room, alice(), &kind, &content), state_key);
-	let powered = store_cell(services, kind, state_key, event_id, pdu).await?;
+	let powered = store_state_event(services, room, event_id, alice(), cell, &content).await?;
 	let current = services
 		.state
 		.get_room_shortstatehash(room)
@@ -187,14 +186,11 @@ async fn stored_member(
 	membership: &str,
 ) -> Result<(TypeStateKey, OwnedEventId)> {
 	let localpart = user_id.localpart();
-	let state_key = user_id.as_str();
+	let cell = (&StateEventType::RoomMember, user_id.as_str());
 	let event_id = OwnedEventId::try_from(format!("${localpart}-{membership}:localhost"))?;
-	let kind = StateEventType::RoomMember;
 	let content = json!({ "membership": membership });
-	let pdu = pdu_json(&event_id, room, user_id, &kind, &content);
-	let pdu = with_state_key(pdu, state_key);
 
-	store_cell(services, kind, state_key, &event_id, pdu).await
+	store_state_event(services, room, &event_id, user_id, cell, &content).await
 }
 
 fn message(room: &RoomId, sender: &UserId) -> Result<PduEvent> {

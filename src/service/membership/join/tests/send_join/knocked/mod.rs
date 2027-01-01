@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use futures::{StreamExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId, RoomVersionId, events::StateEventType, room_id};
 use serde_json::{Value, from_value, json};
@@ -88,7 +86,7 @@ where
 		.try_collect()
 		.await?;
 
-	save_room_state(services, room_id, Arc::new(state)).await?;
+	save_room_state(services, room_id, &state).await?;
 
 	Ok(())
 }

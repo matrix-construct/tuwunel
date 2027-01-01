@@ -5,7 +5,6 @@ use std::{
 	io::ErrorKind as IoErrorKind,
 	mem::discriminant,
 	pin::{Pin, pin},
-	sync::Arc,
 	time::{Duration, SystemTime},
 };
 
@@ -920,7 +919,7 @@ where
 		.try_collect()
 		.await?;
 
-	save_room_state(services, room, Arc::new(state))
+	save_room_state(services, room, &state)
 		.await
 		.map(drop)
 }

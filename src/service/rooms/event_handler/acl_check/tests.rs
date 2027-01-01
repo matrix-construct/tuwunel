@@ -3,8 +3,6 @@
 //! A room without one lets every server in. An empty or malformed ACL
 //! still applies whatever rules can be read.
 
-use std::sync::Arc;
-
 use ruma::{EventId, RoomId, events::StateEventType, room_id, server_name, user_id};
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment};
@@ -95,7 +93,7 @@ async fn set_acl(
 	let owner = user_id!("@owner:localhost");
 	let entry = store_state_event(services, room, event_id, owner, (&kind, ""), content).await?;
 
-	save_event_state(services, event_id, room, Arc::new([entry].into())).await?;
+	save_event_state(services, event_id, room, &[entry].into()).await?;
 
 	Ok(())
 }

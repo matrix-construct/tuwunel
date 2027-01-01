@@ -6,13 +6,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::{iter::once, sync::Arc};
+use std::iter::once;
 
 use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{EventId, OwnedEventId, RoomId, event_id, events::StateEventType};
 use serde_json::json;
 use tuwunel_core::{
-	Error, Result, at,
+	Error, Result,
 	result::NotFound,
 	utils::{IterStream, stream::TryReadyExt},
 };
@@ -22,14 +22,15 @@ use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 use super::{ExpectedRow, alice, store_state_event};
 use crate::{
 	Services,
-	migrations::manifold::legacy::encode::snapshot as encode_snapshot,
+	migrations::manifold::legacy::encode::{
+		Entries, snapshot as encode_snapshot, state_key as encode_state_key,
+	},
 	rooms::{
 		manifold::{
 			Prepared, Staged,
 			meta::{Key as MetaKey, Meta},
 		},
 		short::ShortStateHash,
-		state_compressor::{CompressedState, parse_compressed_state_event},
 	},
 };
 
@@ -62,7 +63,7 @@ pub(crate) async fn save_event_state(
 	services: &Services,
 	event_id: &EventId,
 	room_id: &RoomId,
-	state: Arc<CompressedState>,
+	state: &StateMap<OwnedEventId>,
 ) -> Result<ShortStateHash> {
 	let shortstatehash = save_room_state(services, room_id, state).await?;
 	let shorteventid = services
@@ -84,25 +85,17 @@ pub(crate) async fn save_event_state(
 pub(crate) async fn save_room_state(
 	services: &Services,
 	room_id: &RoomId,
-	state: Arc<CompressedState>,
+	state: &StateMap<OwnedEventId>,
 ) -> Result<ShortStateHash> {
-	let entries = || {
-		state
-			.iter()
-			.copied()
-			.map(parse_compressed_state_event)
-	};
-
-	let keys: Vec<_> = services
+	let cells = services
 		.short
-		.multi_get_statekey_from_short(entries().map(at!(0)).stream())
-		.try_collect()
+		.get_or_create_short_state(state)
 		.await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let Prepared { tail, version } = services
 		.manifold
-		.prepare_full(room_id, keys.iter().zip(entries().map(at!(1))))
+		.prepare_full(room_id, cells)
 		.await?;
 
 	let Some(version) = version else {
@@ -142,9 +135,19 @@ pub(crate) async fn store_unplaced_state(
 	let join =
 		store(event_id!("$unplaced_join"), joined, json!({ "membership": "join" })).await?;
 
-	let entries = [create, join]
-		.map(parse_compressed_state_event)
-		.into();
+	let entries: Entries = [create, join]
+		.iter()
+		.zip(UNPLACED..)
+		.try_stream()
+		.and_then(async |(((kind, state_key), event_id), shortstatekey)| {
+			let shorteventid = services.short.get_shorteventid(event_id).await?;
+
+			encode_state_key(&services.db, shortstatekey, &kind.to_cow_str(), state_key);
+
+			Ok((shortstatekey, shorteventid))
+		})
+		.try_collect()
+		.await?;
 
 	encode_snapshot(&services.db, UNPLACED, None, &entries);
 

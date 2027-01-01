@@ -4,7 +4,7 @@
 //! A test lays down a v11 room's timeline as this server would hold it, then
 //! hands the next event to the receive path as a remote push.
 
-use std::{iter::once, sync::Arc, time::Duration};
+use std::{iter::once, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
@@ -13,7 +13,10 @@ use ruma::{
 };
 use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment, utils::future::within};
-use tuwunel_matrix::{PduEvent, RawPduId, room_version::rules as room_version_rules};
+use tuwunel_matrix::{
+	PduEvent, RawPduId, room::state::resolution::StateMap,
+	room_version::rules as room_version_rules,
+};
 
 use super::{
 	StateEvent, alice, remote_key, remote_signed, room_created, save_room_state, signed,
@@ -99,7 +102,7 @@ where
 		.get_or_create_shortroomid(room_id)
 		.await?;
 
-	save_room_state(services, room_id, Arc::default()).await?;
+	save_room_state(services, room_id, &StateMap::new()).await?;
 
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let events = events.into_iter();
@@ -157,7 +160,7 @@ pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Resu
 		.get_or_create_shortroomid(&room)
 		.await?;
 
-	save_room_state(services, &room, Arc::new([entry].into())).await?;
+	save_room_state(services, &room, &[entry].into()).await?;
 
 	let rules = room_version_rules(&RoomVersionId::V12)?;
 	let (pdu, event) =

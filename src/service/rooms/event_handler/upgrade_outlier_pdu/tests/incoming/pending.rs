@@ -5,8 +5,6 @@
 //! Carol, on his server, may redact his events under the federation rule;
 //! Erin, on another server, may not.
 
-use std::sync::Arc;
-
 use ruma::{
 	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, event_id, events::StateEventType,
 	room_id, server_name, signatures::Verified, user_id,
@@ -268,7 +266,7 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 
 	// Saved in a room of its own, which leaves this room's pointer alone.
 	let elsewhere = room_id!("!held:remote.example");
-	let snapshot = save_room_state(services, elsewhere, Arc::new([entry].into())).await?;
+	let snapshot = save_room_state(services, elsewhere, &[entry].into()).await?;
 
 	receive(services, remote(), room, later).await?;
 
@@ -306,10 +304,6 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 	assert!(!row(), "taking the row");
 
 	Ok(())
-}
-
-fn held((event_id, event): &SignedEvent) -> JsonValue {
-	with_field(event.clone(), "event_id", json!(event_id))
 }
 
 async fn original_name(services: &Services, event_id: &EventId) -> Result<JsonValue> {
@@ -389,6 +383,10 @@ async fn a_redaction_reaches_a_held_message() -> Result {
 	assert_eq!(copy["content"], json!({}), "nor with a join's state");
 
 	Ok(())
+}
+
+fn held((event_id, event): &SignedEvent) -> JsonValue {
+	with_field(event.clone(), "event_id", json!(event_id))
 }
 
 /// A held copy that no redaction may touch is left alone, whatever was decided

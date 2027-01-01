@@ -22,7 +22,6 @@ use crate::{
 			rows::store,
 		},
 		short::{ShortEventId, ShortStateHash},
-		state_compressor::parse_compressed_state_event,
 	},
 };
 
@@ -202,11 +201,13 @@ async fn stored(
 	(event_type, state_key): (&str, &str),
 	content: &JsonValue,
 ) -> Result<Stored> {
-	let kind = StateEventType::from(event_type);
-	let cell = (&kind, state_key);
-	let entry = store_state_event(services, room_id, event_id, alice(), cell, content).await?;
+	let cell = (&event_type.into(), state_key);
+	let (cell, _) =
+		store_state_event(services, room_id, event_id, alice(), cell, content).await?;
 
-	Ok((kind.with_state_key(state_key), parse_compressed_state_event(entry).1))
+	let shorteventid = services.short.get_shorteventid(event_id).await?;
+
+	Ok((cell, shorteventid))
 }
 
 /// Stores a message whose event row names a state.

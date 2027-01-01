@@ -3,7 +3,7 @@
 //! A test gives a user this data in the predecessor, joins the successor, and
 //! reads the copies back to see which travelled and in what shape.
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use futures::TryFutureExt;
 use ruma::{
@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde_json::{Map, Value as JsonValue, json, to_value};
 use tuwunel_core::Result;
-use tuwunel_matrix::{EventTypeExt, TypeStateKey};
+use tuwunel_matrix::TypeStateKey;
 
 use super::{bob, save_room_state, store_state_event};
 use crate::{
@@ -45,13 +45,12 @@ pub(crate) async fn successor(
 		"predecessor": { "room_id": predecessor, "event_id": "$tombstone" },
 	});
 
-	let create = StateEventType::RoomCreate;
-	let created = (&create, "");
+	let created = (&StateEventType::RoomCreate, "");
 	let entry = store_state_event(services, room_id, event_id, bob(), created, &content).await?;
 
-	save_room_state(services, room_id, Arc::new([entry].into())).await?;
+	save_room_state(services, room_id, &[entry.clone()].into()).await?;
 
-	Ok((create.with_state_key(""), event_id.to_owned()))
+	Ok(entry)
 }
 
 /// Gives `user_id` the account data a join copies from `predecessor`.

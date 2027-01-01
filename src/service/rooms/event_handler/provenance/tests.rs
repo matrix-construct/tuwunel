@@ -1,4 +1,4 @@
-use std::{fmt::Debug, iter::once, sync::Arc, time::Duration};
+use std::{fmt::Debug, iter::once, time::Duration};
 
 use futures::FutureExt;
 use ruma::{
@@ -129,7 +129,7 @@ async fn the_known_create_is_read_from_current_state() -> Result {
 	let (topic_id, topic) = signed_state(services, room_id, "m.room.topic", "", &topic)?;
 	let topic = store_outlier(services, &StateEventType::RoomTopic, "", &topic_id, topic).await?;
 
-	save_room_state(services, room_id, Arc::new([topic].into())).await?;
+	save_room_state(services, room_id, &[topic].into()).await?;
 
 	assert_eq!(known_create().await?, None, "a state without a create");
 
@@ -289,7 +289,7 @@ async fn known_after_holding(
 	let create =
 		store_signed(services, &StateEventType::RoomCreate, "", event_id, event.clone()).await?;
 
-	save_room_state(services, room_id, Arc::new([create].into())).await?;
+	save_room_state(services, room_id, &[create].into()).await?;
 
 	known_create(services, room_id, version).await
 }
@@ -401,7 +401,7 @@ async fn a_create_naming_another_id_fails_admission() -> Result {
 		store_signed(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join)
 			.await?;
 
-	save_room_state(services, room_id, Arc::new([create, join].into())).await?;
+	save_room_state(services, room_id, &[create, join].into()).await?;
 
 	let name = state_event(services, room_id, StateEvent {
 		kind: "m.room.name",
@@ -557,7 +557,7 @@ async fn existing_room(services: &Services, room_id: &RoomId) -> Result<[OwnedEv
 		store_signed(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join)
 			.await?;
 
-	save_room_state(services, room_id, Arc::new([create, join].into())).await?;
+	save_room_state(services, room_id, &[create, join].into()).await?;
 
 	Ok([create_id, join_id])
 }

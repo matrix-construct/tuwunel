@@ -1,4 +1,4 @@
-use std::{iter::once, sync::Arc};
+use std::iter::once;
 
 use futures::TryStreamExt;
 use ruma::{EventId, RoomId, event_id, events::StateEventType, room_id, server_name, user_id};
@@ -16,7 +16,7 @@ use crate::{
 	Services,
 	integrity::short_ids::rooms::inspect,
 	rooms::obligations::key::{Key, encode, park, tag},
-	test_utils::{compress_state, fixture, save_event_state},
+	test_utils::{fixture, save_event_state, state_cell},
 };
 
 type Record = (&'static str, Vec<u8>, Vec<u8>);
@@ -700,9 +700,9 @@ async fn create_state(services: &Services, room: &RoomId) -> Result {
 
 	services.db["eventid_outlierpdu"].insert(create, to_vec(&pdu)?);
 
-	let entry = compress_state(services, &kind, "", create).await;
+	let entry = state_cell(&kind, "", create);
 
-	save_event_state(services, create, room, Arc::new([entry].into())).await?;
+	save_event_state(services, create, room, &[entry].into()).await?;
 
 	Ok(())
 }

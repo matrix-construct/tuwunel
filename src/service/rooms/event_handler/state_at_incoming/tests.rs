@@ -3,21 +3,19 @@
 //! Fixtures store events as outliers and write snapshots directly, so setup
 //! never calls the derivation under test.
 
-use std::sync::Arc;
-
-use futures::TryStreamExt;
-use ruma::{EventId, RoomId, RoomVersionId, event_id, events::StateEventType, room_id, user_id};
+use ruma::{
+	EventId, OwnedEventId, RoomId, RoomVersionId, event_id, events::StateEventType, room_id,
+	user_id,
+};
 use serde_json::{from_value, json};
-use tuwunel_core::{Error, Result, config::Figment, err, utils::IterStream};
-use tuwunel_matrix::{EventTypeExt, PduEvent};
+use tuwunel_core::{Error, Result, config::Figment, err};
+use tuwunel_matrix::{EventTypeExt, PduEvent, room::state::resolution::StateMap};
 
 use super::ForkError;
 use crate::{
 	Services,
-	rooms::{short::ShortStateHash, state_compressor::CompressedState},
 	test_utils::{
-		compress_state, damage_state, fixture, pdu_json, save_event_state, with_field,
-		with_state_key,
+		damage_state, fixture, pdu_json, save_event_state, state_cell, with_field, with_state_key,
 	},
 };
 
@@ -39,13 +37,12 @@ async fn a_fork_chain_starts_from_the_holder_its_prev_replaces() -> Result {
 
 	// Only the name the prev replaces cites `ancestor`.
 	let base =
-		seed_room(services, room_id, &[(old, "m.room.name", "", &[create, join, ancestor])])
-			.await?;
+		seed_room(services, room_id, &[(old, "m.room.name", "", &[create, join, ancestor])])?;
 
 	outlier(services, room_id, (ancestor, "m.room.topic", "", &[create, join]))?;
 	outlier(services, room_id, (new, "m.room.name", "", &[create, join]))?;
 
-	let sstatehash = associate(services, room_id, new, base).await?;
+	let sstatehash = save_event_state(services, new, room_id, &base).await?;
 	let prev = services.timeline.get_pdu(new).await?;
 	let (state, chain) = services
 		.event_handler
@@ -79,11 +76,11 @@ async fn a_fork_state_failure_is_kept_apart_from_its_chain_failure() -> Result {
 	let services = &fixture.services;
 	let room_id = room_id!("!fork:localhost");
 	let (create, join, new) = (event_id!("$create"), event_id!("$join"), event_id!("$new"));
-	let base = seed_room(services, room_id, &[]).await?;
+	let base = seed_room(services, room_id, &[])?;
 
 	outlier(services, room_id, (new, "m.room.name", "", &[create, join]))?;
 
-	let sstatehash = associate(services, room_id, new, base).await?;
+	let sstatehash = save_event_state(services, new, room_id, &base).await?;
 	let fork = async |room_version: &RoomVersionId| -> Result<_> {
 		let prev = services.timeline.get_pdu(new).await?;
 		let outcome = services
@@ -130,13 +127,12 @@ async fn a_fork_chain_through_an_unreadable_short_id_is_an_error() -> Result {
 	let (create, join) = (event_id!("$create"), event_id!("$join"));
 	let (ancestor, old, new) = (event_id!("$ancestor"), event_id!("$old"), event_id!("$new"));
 	let base =
-		seed_room(services, room_id, &[(old, "m.room.name", "", &[create, join, ancestor])])
-			.await?;
+		seed_room(services, room_id, &[(old, "m.room.name", "", &[create, join, ancestor])])?;
 
 	outlier(services, room_id, (ancestor, "m.room.topic", "", &[create, join]))?;
 	outlier(services, room_id, (new, "m.room.topic", "", &[create, join]))?;
 
-	let sstatehash = associate(services, room_id, new, base).await?;
+	let sstatehash = save_event_state(services, new, room_id, &base).await?;
 
 	services.db["eventid_shorteventid"].insert(ancestor, b"bad");
 
@@ -161,11 +157,11 @@ async fn a_prev_sets_the_cell_of_a_new_key() -> Result {
 	let room_id = room_id!("!degree:localhost");
 	let (create, join, fresh) = (event_id!("$create"), event_id!("$join"), event_id!("$fresh"));
 	let kind = &StateEventType::from("org.example.fresh");
-	let base = seed_room(services, room_id, &[]).await?;
+	let base = seed_room(services, room_id, &[])?;
 
 	// A soft-failed event keeps its state row without entering the room's state.
 	outlier(services, room_id, (fresh, "org.example.fresh", "fresh", &[create, join]))?;
-	associate(services, room_id, fresh, base).await?;
+	save_event_state(services, fresh, room_id, &base).await?;
 
 	let (state, _) = services
 		.event_handler
@@ -189,9 +185,9 @@ async fn a_prev_with_a_state_row_and_no_event_is_an_error() -> Result {
 	let services = &fixture.services;
 	let room_id = room_id!("!degree:localhost");
 	let gone = event_id!("$gone");
-	let base = seed_room(services, room_id, &[]).await?;
+	let base = seed_room(services, room_id, &[])?;
 
-	associate(services, room_id, gone, base).await?;
+	save_event_state(services, gone, room_id, &base).await?;
 
 	let outcome = services
 		.event_handler
@@ -233,11 +229,11 @@ async fn a_foreign_prev_with_unreadable_state_is_an_error() -> Result {
 }
 
 // The room's create event and its sender's join come first, then `seeds`.
-async fn seed_room(
+fn seed_room(
 	services: &Services,
 	room_id: &RoomId,
 	seeds: &[Seed<'_>],
-) -> Result<CompressedState> {
+) -> Result<StateMap<OwnedEventId>> {
 	let create = event_id!("$create");
 	let room: [Seed<'_>; 2] = [
 		(create, "m.room.create", "", &[]),
@@ -246,14 +242,12 @@ async fn seed_room(
 
 	room.iter()
 		.chain(seeds)
-		.try_stream()
-		.and_then(async |&(event_id, kind, state_key, auth_events)| {
+		.map(|&(event_id, kind, state_key, auth_events)| {
 			outlier(services, room_id, (event_id, kind, state_key, auth_events))?;
 
-			Ok(compress_state(services, &kind.into(), state_key, event_id).await)
+			Ok(state_cell(&kind.into(), state_key, event_id))
 		})
-		.try_collect()
-		.await
+		.collect()
 }
 
 fn outlier(
@@ -269,16 +263,6 @@ fn outlier(
 		.add_pdu_outlier(event_id, &from_value(event)?);
 
 	Ok(())
-}
-
-// The state recorded is the state before `event_id`.
-async fn associate(
-	services: &Services,
-	room_id: &RoomId,
-	event_id: &EventId,
-	state: CompressedState,
-) -> Result<ShortStateHash> {
-	save_event_state(services, event_id, room_id, Arc::new(state)).await
 }
 
 fn incoming(room_id: &RoomId, prev: &EventId) -> Result<PduEvent> {

@@ -113,7 +113,7 @@ use crate::{
 	appservice::RegistrationInfo,
 	rooms::{
 		short::ShortStateHash, state::Events, state_cache::MembershipUpdate,
-		state_compressor::CompressedStateEvent, timeline::RoomMutexGuard,
+		timeline::RoomMutexGuard,
 	},
 	users,
 	users::NewDevice,
@@ -402,7 +402,7 @@ pub(crate) async fn save_member_state(
 	let cell = (&StateEventType::RoomMember, user_id.as_str());
 	let entry = store_state_event(services, room_id, event_id, user_id, cell, &content).await?;
 
-	save_room_state(services, room_id, Arc::new([entry].into())).await?;
+	save_room_state(services, room_id, &[entry].into()).await?;
 
 	Ok(())
 }
@@ -726,7 +726,7 @@ pub(crate) fn json_events(state: &[Raw<AnyStrippedStateEvent>]) -> Result<Vec<Js
 		.collect()
 }
 
-/// Stores a signed event as an outlier under its ID, and compresses its state entry.
+/// Stores a signed event as an outlier under its ID, returning its state entry.
 ///
 /// The ID goes into the stored JSON, where an auth-event read expects it and a
 /// signed event of a recent room version has none.
@@ -736,31 +736,48 @@ pub(crate) async fn store_signed(
 	state_key: &str,
 	event_id: &EventId,
 	event: JsonValue,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let event = with_field(event, "event_id", json!(event_id));
 
 	store_outlier(services, event_type, state_key, event_id, event).await
 }
 
-/// Stores a JSON event as an outlier and compresses its state entry.
+/// Stores a JSON event as an outlier, returning its state entry.
 ///
 /// The event need not parse as a PDU, as with the stripped state a knock
-/// stored in an earlier release.
+/// stored in an earlier release. `state_key` keys the entry, whatever state key
+/// the event itself carries. The event gets its short ID here, so a later save of
+/// a state that holds it draws no count for the event.
 pub(crate) async fn store_outlier(
 	services: &Services,
 	event_type: &StateEventType,
 	state_key: &str,
 	event_id: &EventId,
 	pdu: JsonValue,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let pdu: CanonicalJsonObject = from_value(pdu)?;
 
 	services.timeline.add_pdu_outlier(event_id, &pdu);
+	services
+		.short
+		.get_or_create_shorteventid(event_id)
+		.await?;
 
-	Ok(compress_state(services, event_type, state_key, event_id).await)
+	Ok(state_cell(event_type, state_key, event_id))
 }
 
-/// Stores a state event of a room as an outlier, and compresses its state entry.
+/// Pairs a state cell's type and state key with the event that holds it.
+///
+/// Nothing is stored, and the event gets no short ID.
+pub(crate) fn state_cell(
+	event_type: &StateEventType,
+	state_key: &str,
+	event_id: &EventId,
+) -> (TypeStateKey, OwnedEventId) {
+	(event_type.with_state_key(state_key), event_id.to_owned())
+}
+
+/// Stores a state event of a room as an outlier, returning its state entry.
 ///
 /// The event can be read by its ID even while no state of the room holds it.
 pub(crate) async fn store_state_event(
@@ -770,26 +787,10 @@ pub(crate) async fn store_state_event(
 	sender: &UserId,
 	(event_type, state_key): (&StateEventType, &str),
 	content: &JsonValue,
-) -> Result<CompressedStateEvent> {
+) -> Result<(TypeStateKey, OwnedEventId)> {
 	let pdu = pdu_json(event_id, room_id, sender, event_type, content);
 
 	store_outlier(services, event_type, state_key, event_id, with_state_key(pdu, state_key)).await
-}
-
-/// Stores a JSON event as [`store_outlier`] does, returning its state entry by
-/// type and state key.
-///
-/// `state_key` keys the entry, whatever state key the event itself carries.
-pub(crate) async fn store_cell(
-	services: &Services,
-	event_type: StateEventType,
-	state_key: &str,
-	event_id: &EventId,
-	pdu: JsonValue,
-) -> Result<(TypeStateKey, OwnedEventId)> {
-	store_outlier(services, &event_type, state_key, event_id, pdu).await?;
-
-	Ok((event_type.with_state_key(state_key), event_id.to_owned()))
 }
 
 /// Reads the member events a state adds to a room without state, as its replay
@@ -812,28 +813,6 @@ pub(crate) async fn added_events(
 		.state
 		.replay_events(added.try_stream())
 		.await
-}
-
-/// Compresses one state entry, creating its short IDs when missing.
-///
-/// The entry pairs the interned state key with the event's short ID.
-pub(crate) async fn compress_state(
-	services: &Services,
-	event_type: &StateEventType,
-	state_key: &str,
-	event_id: &EventId,
-) -> CompressedStateEvent {
-	let shortstatekey = services
-		.short
-		.get_or_create_shortstatekey(event_type, state_key)
-		.await
-		.expect("short state key");
-
-	services
-		.state_compressor
-		.compress_state_event(shortstatekey, event_id)
-		.await
-		.expect("short event ID")
 }
 
 /// Deletes a state key's reverse mapping.

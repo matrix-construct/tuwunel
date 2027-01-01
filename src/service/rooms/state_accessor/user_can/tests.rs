@@ -3,11 +3,9 @@
 //! The fixtures exercise redaction boundaries with real service storage and
 //! verify that authority does not cross room identities.
 
-use std::sync::Arc;
-
 use futures::StreamExt;
 use ruma::{
-	EventId, RoomId, UserId, event_id,
+	EventId, OwnedEventId, RoomId, UserId, event_id,
 	events::{
 		StateEventType,
 		room::{history_visibility::HistoryVisibility, member::MembershipState},
@@ -15,18 +13,19 @@ use ruma::{
 	room_id, user_id,
 };
 use serde_json::{Value, json};
-use tuwunel_core::{Result, config::Figment, utils::IterStream};
+use tuwunel_core::{Result, config::Figment};
 use tuwunel_database::Json;
-use tuwunel_matrix::{PduCount, PduId, RawPduId};
+use tuwunel_matrix::{PduCount, PduId, RawPduId, room::state::resolution::StateMap};
 
 use crate::{
 	Services,
 	rooms::{
-		short::ShortRoomId, state_cache::MembershipUpdate, state_compressor::CompressedState,
+		short::{ShortRoomId, ShortStateHash},
+		state_cache::MembershipUpdate,
 	},
 	test_utils::{
-		compress_state, fixture, manifold_fixture, membership_update, pdu_json, save_event_state,
-		save_room_state, with_state_key,
+		fixture, manifold_fixture, membership_update, pdu_json, save_event_state,
+		save_room_state, state_cell, with_state_key,
 	},
 };
 
@@ -208,9 +207,7 @@ async fn snapshotless_event_is_judged_by_current_state() -> Result {
 
 	services.db["shorteventid_shortstatehash"].insert(&shorteventid.to_be_bytes(), [0xFF_u8]);
 
-	let state = compress_states(services, &state_events).await;
-
-	save_room_state(services, room, Arc::new(state)).await?;
+	save_room_state(services, room, &state_of(&state_events)).await?;
 
 	let memberships = [
 		(room, member, MembershipState::Join, 2),
@@ -323,7 +320,7 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 
 	store_state(services, shortroomid, room, owner, &state_events);
 
-	let before = Arc::new(compress_states(services, &state_events).await);
+	let before = state_of(&state_events);
 	let world_readable = json!({ "history_visibility": "world_readable" });
 	let opening = |id| {
 		with_state_key(
@@ -338,7 +335,7 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 	services.db["eventid_pduid"].insert(damaged.as_bytes(), [0xFF_u8]);
 
 	for id in [opened, unaccepted, damaged] {
-		save_event_state(services, id, room, Arc::clone(&before)).await?;
+		save_event_state(services, id, room, &before).await?;
 	}
 
 	let accessor = &services.state_accessor;
@@ -496,11 +493,25 @@ async fn seed(services: &Services) -> Result<Ids> {
 
 	outlier(services, ids.own_event, &own);
 
-	let create = compress_state(services, &StateEventType::RoomCreate, "", ids.create).await;
-
-	save_event_state(services, ids.create, ids.room, Arc::new([create].into())).await?;
+	save_create_state(services, ids.create, ids.room, ids.create).await?;
 
 	Ok(ids)
+}
+
+/// Records a state holding a room's create event alone as the state before an
+/// event.
+///
+/// It becomes the room's current state too, so a test that needs another one saves
+/// it afterwards.
+async fn save_create_state(
+	services: &Services,
+	event_id: &EventId,
+	room_id: &RoomId,
+	create: &EventId,
+) -> Result<ShortStateHash> {
+	let created = state_cell(&StateEventType::RoomCreate, "", create);
+
+	save_event_state(services, event_id, room_id, &[created].into()).await
 }
 
 fn store_state(
@@ -530,15 +541,14 @@ fn store_messages(
 	}
 }
 
-async fn compress_states(services: &Services, events: &[StateEvent<'_>]) -> CompressedState {
+fn state_of<'a, Events>(events: Events) -> StateMap<OwnedEventId>
+where
+	Events: IntoIterator<Item = &'a StateEvent<'a>>,
+{
 	events
-		.iter()
-		.stream()
-		.then(async |&(_, id, kind, state_key, _)| {
-			compress_state(services, &StateEventType::from(kind), state_key, id).await
-		})
+		.into_iter()
+		.map(|&(_, id, kind, state_key, _)| state_cell(&kind.into(), state_key, id))
 		.collect()
-		.await
 }
 
 async fn set_memberships<'a, Memberships>(
