@@ -13,7 +13,7 @@ use ruma::{
 	event_id,
 	events::{
 		TimelineEventType,
-		room::{create::RoomCreateEventContent, join_rules::JoinRule, member::MembershipState},
+		room::{create::RoomCreateEventContent, join_rules::JoinRule},
 	},
 	room_id, user_id,
 };
@@ -36,8 +36,7 @@ use crate::{
 		timeline::{Rewrite, RoomMutexGuard},
 	},
 	test_utils::{
-		Redaction, created_room, damage_root, fixture, membership, pdu_json, phased_fixture,
-		redact,
+		Redaction, created_room, damage_root, fixture, join, pdu_json, phased_fixture, redact,
 	},
 };
 
@@ -528,15 +527,7 @@ async fn joined_v10_room(services: &Services, room: &RoomId) -> Result<RoomMutex
 	};
 
 	created_room(services, room, creator, &create, JoinRule::Public, &state_lock).await?;
-	services
-		.timeline
-		.build_and_append_pdu(
-			membership(member, MembershipState::Join),
-			member,
-			room,
-			&state_lock,
-		)
-		.await?;
+	join(services, room, member, &state_lock).await?;
 
 	Ok(state_lock)
 }

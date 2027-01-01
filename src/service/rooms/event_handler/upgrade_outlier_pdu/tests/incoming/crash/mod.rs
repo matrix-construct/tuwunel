@@ -12,17 +12,11 @@
 
 use futures::TryStreamExt;
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
-	events::{
-		StateEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
-	room_id,
+	EventId, OwnedEventId, RoomId, RoomVersionId, UserId, events::StateEventType, room_id,
 };
 use serde_json::from_value;
 use tuwunel_core::{Result, config::Figment, utils::result::NotFound};
 use tuwunel_database::{SEP, keyval::KeyBuf, serialize_key};
-use tuwunel_matrix::pdu::PduBuilder;
 
 use super::{
 	super::candidate_key, SignedEvent, carol, created, dave, join_rules, member, remote,
@@ -31,7 +25,7 @@ use crate::{
 	Services,
 	test_utils::{
 		Crash, WatchedRow, alice, crash_at_write, phased_fixture, receive, remote_key,
-		remote_signed, timeline_room, view,
+		remote_signed, rename, timeline_room, view,
 	},
 };
 
@@ -262,7 +256,8 @@ async fn built_on(services: &Services) -> Result {
 		.expect("the template lays events down");
 
 	for room in [twin(), crashed()] {
-		set_displayname(services, room).await?;
+		// With no power levels in the room, a topic needs a level alice lacks.
+		rename(services, room, alice(), Some("Alice")).await?;
 	}
 
 	let since = services.timeline.get_pdu_count(last).await?;
@@ -454,26 +449,6 @@ fn branch(services: &Services, room: &RoomId) -> Result<Template> {
 		joiner: dave(),
 		promoted: true,
 	})
-}
-
-/// Sets the local member's display name in the room.
-///
-/// With no power levels in the room, a topic needs a level the member lacks,
-/// but any member may update its own membership.
-async fn set_displayname(services: &Services, room: &RoomId) -> Result {
-	let state_lock = services.state.mutex.lock(room).await;
-	let content = RoomMemberEventContent {
-		displayname: Some("Alice".into()),
-		..RoomMemberEventContent::new(MembershipState::Join)
-	};
-
-	let builder = PduBuilder::state(alice().as_str(), &content);
-
-	services
-		.timeline
-		.build_and_append_pdu(builder, alice(), room, &state_lock)
-		.await
-		.map(drop)
 }
 
 async fn create_alice(services: &Services) -> Result {

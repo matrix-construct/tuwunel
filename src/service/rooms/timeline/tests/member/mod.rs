@@ -42,7 +42,7 @@ use super::{
 use crate::{
 	Services,
 	test_utils::{
-		created_room, fixture, membership, pdu_json, put_predecessor_data, with_state_key,
+		created_room, fixture, join, membership, pdu_json, put_predecessor_data, with_state_key,
 	},
 };
 
@@ -167,12 +167,7 @@ async fn an_invite_a_kick_and_a_knock_each_commit_in_their_write() -> Result {
 
 	in_one_write(services, invite, &invited, &state_lock).await?;
 
-	let join = membership(alice, MembershipState::Join);
-
-	services
-		.timeline
-		.build_and_append_pdu(join, alice, room, &state_lock)
-		.await?;
+	join(services, room, alice, &state_lock).await?;
 
 	let kicked = [
 		row("userroomid_leftstate", (alice, room))?,

@@ -9,10 +9,7 @@ use std::{iter::once, pin::pin};
 
 use ruma::{
 	CanonicalJsonObject, EventId, RoomId, UserId, event_id,
-	events::{
-		StateEventType, TimelineEventType,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
+	events::{StateEventType, TimelineEventType},
 	room_id,
 	serde::Raw,
 };
@@ -40,7 +37,8 @@ use crate::{
 		pdu_metadata::typed_relations::{Tag, key},
 	},
 	test_utils::{
-		Redaction, alice, bob, damage_root, failed_read, fixture, invite, pdu_json, redact, send,
+		Redaction, accounts, alice, bob, damage_root, failed_read, fixture, invite, join,
+		pdu_json, redact, send,
 	},
 };
 
@@ -814,22 +812,16 @@ async fn a_redaction_refunds_by_the_stamp_its_lock_guards() -> Result {
 }
 
 /// Creates a v11 room `alice` created and `bob` joined, both local accounts.
+#[tracing::instrument(level = "debug", skip_all)]
 pub(super) async fn joined(services: &Services, room: &RoomId) -> Result {
-	for user in [alice(), bob()] {
-		services
-			.users
-			.create(user, Some("password"), None)
-			.await?;
-	}
+	let member = bob();
 
-	invite(services, room, alice(), bob()).await?;
+	accounts(services).await?;
+	invite(services, room, alice(), member).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let join = RoomMemberEventContent::new(MembershipState::Join);
 
-	services
-		.timeline
-		.build_and_append_pdu(PduBuilder::state(bob().as_str(), &join), bob(), room, &state_lock)
+	join(services, room, member, &state_lock)
 		.await
 		.map(drop)
 }

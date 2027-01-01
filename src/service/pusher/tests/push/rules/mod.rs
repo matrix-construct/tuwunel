@@ -4,24 +4,20 @@
 //! counts for nothing where the room has another.
 
 use ruma::{
-	RoomId, UserId,
-	events::{
-		GlobalAccountDataEventType::PushRules,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
+	RoomId,
+	events::GlobalAccountDataEventType::PushRules,
 	push::{RuleKind, Ruleset},
 	room_id,
 };
 use serde_json::{Value as JsonValue, json};
 use tuwunel_core::{Result, config::Figment};
-use tuwunel_matrix::pdu::PduBuilder;
 
 use super::{mention, room_with, text};
 use crate::{
 	Services,
 	test_utils::{
 		Fixture, RETIRED_RULE, alice, bob, fixture, put_display_name_rule,
-		put_retired_mention_rules, send,
+		put_retired_mention_rules, rename, send,
 	},
 };
 
@@ -132,26 +128,4 @@ async fn highlights_after(services: &Services, room: &RoomId, content: JsonValue
 	let highlights = services.pusher.highlight_count(bob(), room).await;
 
 	Ok(highlights)
-}
-
-async fn rename(
-	services: &Services,
-	room: &RoomId,
-	user: &UserId,
-	displayname: Option<&str>,
-) -> Result {
-	let content = RoomMemberEventContent {
-		displayname: displayname.map(ToOwned::to_owned),
-		..RoomMemberEventContent::new(MembershipState::Join)
-	};
-
-	let builder = PduBuilder::state(user.as_str(), &content);
-	let state_lock = services.state.mutex.lock(room).await;
-
-	services
-		.timeline
-		.build_and_append_pdu(builder, user, room, &state_lock)
-		.await?;
-
-	Ok(())
 }

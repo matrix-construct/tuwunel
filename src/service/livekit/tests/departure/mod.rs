@@ -2,7 +2,7 @@ use ruma::{events::room::member::MembershipState, room_id, user_id};
 use tuwunel_core::{Result, config::Figment};
 
 use super::{SECRET, URL};
-use crate::test_utils::{Append, fixture, invite, membership, sampled_at_write};
+use crate::test_utils::{Append, fixture, invite, join, membership, sampled_at_write};
 
 /// A departure queues its LiveKit kick once its write commits.
 ///
@@ -28,10 +28,7 @@ async fn a_leave_queues_its_kick_after_its_write() -> Result {
 
 	let state_lock = services.state.mutex.lock(room).await;
 
-	services
-		.timeline
-		.build_and_append_pdu(membership(alice, MembershipState::Join), alice, room, &state_lock)
-		.await?;
+	join(services, room, alice, &state_lock).await?;
 
 	// A token issued in the room, so the departure has a participant to kick.
 	services.db["roomuserid_lkparticipant"].put_raw((room, alice, "room", "alice", "1"), b"");

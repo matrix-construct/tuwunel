@@ -25,10 +25,7 @@ use ruma::{
 	device_id, event_id,
 	events::{
 		StateEventType,
-		room::{
-			member::{MembershipState, RoomMemberEventContent},
-			message::RoomMessageEventContent,
-		},
+		room::{member::MembershipState, message::RoomMessageEventContent},
 	},
 	room_id, user_id,
 };
@@ -49,8 +46,8 @@ use crate::{
 		key::{audience, encode, tag},
 	},
 	test_utils::{
-		Redaction, appservice_registration, fixture, invite, loaded_fixture, pdu_id, pdu_json,
-		poll_once, redact, send,
+		Redaction, appservice_registration, fixture, invite, join, loaded_fixture, pdu_id,
+		pdu_json, poll_once, redact, send,
 	},
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
@@ -195,14 +192,7 @@ async fn accepting_an_invite_installs_state_before_publishing_the_join() -> Resu
 	let watcher = pin!(services.db["roomid_shortstatehash"].watch_raw_prefix_once(room));
 	assert!(poll_once(watcher, &waker).is_pending());
 
-	let builder =
-		PduBuilder::state(member.as_str(), &RoomMemberEventContent::new(MembershipState::Join));
-
-	let join = services
-		.timeline
-		.build_and_append_pdu(builder, member, room, &state_lock)
-		.await?;
-
+	let join = join(services, room, member, &state_lock).await?;
 	let PduCount::Normal(count) = services.timeline.get_pdu_count(&join).await? else {
 		panic!("join must have an accepted timeline position");
 	};

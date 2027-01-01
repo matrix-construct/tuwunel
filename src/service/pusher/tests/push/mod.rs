@@ -25,7 +25,7 @@ use ruma::{
 		GlobalAccountDataEventType, StateEventType, TimelineEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
 		receipt::ReceiptThread,
-		room::member::{MembershipState, RoomMemberEventContent},
+		room::member::MembershipState,
 	},
 	push::{Action, Actions, HighlightTweakValue, RuleKind, Ruleset, Tweak},
 	room_id,
@@ -44,8 +44,8 @@ use crate::{
 	rooms::timeline::RoomMutexGuard,
 	sending::{Destination, SendingEvent},
 	test_utils::{
-		Redaction, alice, bob, damage_root, fixture, http_pusher, invite, poll_once, put_pusher,
-		queue_prefix, redact, released_after, send,
+		Redaction, alice, bob, damage_root, fixture, http_pusher, invite, join, membership,
+		poll_once, put_pusher, queue_prefix, redact, released_after, renamed, send,
 	},
 };
 
@@ -471,13 +471,7 @@ async fn a_redaction_of_a_thread_reply_counts_in_its_thread() -> Result {
 	let redaction = redact(services, plain_redaction(room, &reply), &state_lock).await?;
 	let main = counter_at(services, &serialize_to_vec((bob, room))?);
 	let thread = counter_at(services, &serialize_to_vec((bob, room, &root))?);
-	let records: Vec<_> = services
-		.pusher
-		.get_notifications(bob, None)
-		.map(|(count, _)| count)
-		.collect()
-		.await;
-
+	let records = recorded(services, bob).await;
 	let position = async |event_id| {
 		services
 			.timeline
@@ -564,12 +558,7 @@ async fn a_self_membership_push_stages_each_kind_apart() -> Result {
 	set_override_actions(services, carol, Actions::new()).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let renamed = RoomMemberEventContent {
-		displayname: Some("Renamed".to_owned()),
-		..RoomMemberEventContent::new(MembershipState::Join)
-	};
-
-	let builder = PduBuilder::state(alice.as_str(), &renamed);
+	let builder = renamed(alice, Some("Renamed"));
 	let (pdu, json) = build(services, builder, alice, room, &state_lock).await?;
 	let state = services.state.prepare_local_state(&pdu).await?;
 	let suppressing = Arc::new(AtCommit {
@@ -817,11 +806,21 @@ fn counter_at(services: &Services, key: &[u8]) -> u64 {
 		.unwrap_or(0)
 }
 
+async fn recorded(services: &Services, user: &UserId) -> Vec<u64> {
+	services
+		.pusher
+		.get_notifications(user, None)
+		.map(|(count, _)| count)
+		.collect()
+		.await
+}
+
 /// Creates a room `creator` joined, then invites and joins each member, every
 /// one of them a local account.
 ///
 /// `members` must not be empty: the first is invited as the room is created,
 /// the rest after it.
+#[tracing::instrument(level = "debug", skip_all)]
 async fn room_with(
 	services: &Services,
 	room: &RoomId,
@@ -832,41 +831,37 @@ async fn room_with(
 		.split_first()
 		.expect("at least one member");
 
-	services
-		.users
-		.create(creator, Some("password"), None)
-		.await?;
-
+	account(services, creator).await?;
 	invite(services, room, creator, first).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let invite = RoomMemberEventContent::new(MembershipState::Invite);
-	let join = RoomMemberEventContent::new(MembershipState::Join);
 
 	for member in members.iter().skip(1) {
-		let builder = PduBuilder::state(member.as_str(), &invite);
+		let invite = membership(member, MembershipState::Invite);
 
 		services
 			.timeline
-			.build_and_append_pdu(builder, creator, room, &state_lock)
+			.build_and_append_pdu(invite, creator, room, &state_lock)
 			.await?;
 	}
 
 	for member in members {
-		let builder = PduBuilder::state(member.as_str(), &join);
-
-		services
-			.users
-			.create(member, Some("password"), None)
-			.await?;
-
-		services
-			.timeline
-			.build_and_append_pdu(builder, member, room, &state_lock)
-			.await?;
+		account(services, member).await?;
+		join(services, room, member, &state_lock).await?;
 	}
 
 	Ok(())
+}
+
+/// Creates a user's account unless it exists.
+///
+/// A test with several rooms of one user then sets each up alike.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn account(services: &Services, user: &UserId) -> Result {
+	services
+		.users
+		.create_if_absent(user, Some("password"), None)
+		.await
 }
 
 fn email_pusher(services: &Services, user: &UserId, address: &str) {

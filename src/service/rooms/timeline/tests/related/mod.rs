@@ -9,16 +9,8 @@ use std::pin::pin;
 use futures::StreamExt;
 use http::StatusCode;
 use ruma::{
-	CanonicalJsonObject, EventId, RoomId, UserId,
-	api::error::ErrorKind,
-	event_id,
-	events::{
-		relation::RelationType::Reference,
-		room::member::{MembershipState, RoomMemberEventContent},
-	},
-	room_id,
-	serde::Raw,
-	user_id,
+	CanonicalJsonObject, EventId, RoomId, UserId, api::error::ErrorKind, event_id,
+	events::relation::RelationType::Reference, room_id, serde::Raw, user_id,
 };
 use serde_json::{Value, from_slice, from_value, json, to_vec};
 use tuwunel_core::{
@@ -40,7 +32,7 @@ use super::{
 use crate::{
 	Services,
 	rooms::pdu_metadata::typed_relations::{Derived, Tag, key},
-	test_utils::{Redaction, damage_root, fixture, invite, redact, send},
+	test_utils::{Redaction, damage_root, fixture, invite, join, redact, send},
 };
 
 /// A field no recording writes, which a thread's restart drops.
@@ -631,13 +623,8 @@ async fn a_redaction_leaving_only_its_own_reply_restarts_the_participants() -> R
 	invite(services, room, creator, member).await?;
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let join = RoomMemberEventContent::new(MembershipState::Join);
-	let join = PduBuilder::state(member.as_str(), &join);
 
-	services
-		.timeline
-		.build_and_append_pdu(join, member, room, &state_lock)
-		.await?;
+	join(services, room, member, &state_lock).await?;
 
 	let root = send(services, room, creator, text("root"), &state_lock).await?;
 	let root_id = services.timeline.get_pdu_id(&root).await?;

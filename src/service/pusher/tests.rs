@@ -23,10 +23,7 @@ use ruma::{
 		GlobalAccountDataEventType,
 		push_rules::{PushRulesEvent, PushRulesEventContent},
 		receipt::ReceiptThread,
-		room::{
-			member::{MembershipState, RoomMemberEventContent},
-			message::RoomMessageEventContent,
-		},
+		room::message::RoomMessageEventContent,
 	},
 	push::{Action, HighlightTweakValue, RuleKind, Ruleset, SoundTweakValue, Tweak},
 	room_id, user_id,
@@ -46,8 +43,8 @@ use crate::{
 	Services,
 	rooms::read_receipt::PrivateRead,
 	test_utils::{
-		Redaction, alice, fixture, invite, pdu_json, poll_once, redact, released_after, send,
-		with_state_key,
+		Redaction, alice, fixture, invite, pdu_json, poll_once, redact, released_after, renamed,
+		send, with_state_key,
 	},
 };
 
@@ -690,15 +687,9 @@ async fn a_self_membership_update_resets_its_sender_and_counts_nothing() -> Resu
 		.put((sender, room), 3_u64);
 
 	let state_lock = services.state.mutex.lock(room).await;
-	let renamed = RoomMemberEventContent {
-		displayname: Some("Renamed".to_owned()),
-		..RoomMemberEventContent::new(MembershipState::Join)
-	};
-
-	let builder = PduBuilder::state(sender.as_str(), &renamed);
 	let update = services
 		.timeline
-		.build_and_append_pdu(builder, sender, room, &state_lock)
+		.build_and_append_pdu(renamed(sender, Some("Renamed")), sender, room, &state_lock)
 		.await?;
 
 	let count = services

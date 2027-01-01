@@ -21,7 +21,7 @@ use tuwunel_matrix::PduCount;
 
 use super::{FORGOTTEN_STATE, MembershipUpdate, StrippedState, invite_sender};
 use crate::test_utils::{
-	bridge, fixture, invite, json_events, membership, membership_update, set_membership,
+	bridge, fixture, invite, join, json_events, membership, membership_update, set_membership,
 };
 
 /// How long a test lets an append run before it counts it as waiting for the
@@ -636,15 +636,7 @@ async fn a_lookup_parked_across_an_appended_leave_publishes_nothing() -> Result 
 
 	let state_lock = services.state.mutex.lock(room).await;
 
-	services
-		.timeline
-		.build_and_append_pdu(
-			membership(bridged, MembershipState::Join),
-			bridged,
-			room,
-			&state_lock,
-		)
-		.await?;
+	join(services, room, bridged, &state_lock).await?;
 
 	let insert_lock = services.timeline.mutex_insert.lock(room).await;
 	let leave = membership(bridged, MembershipState::Leave);
