@@ -520,8 +520,6 @@ async fn auth_events_resolve_the_pointer_once() -> Result {
 			.map_ok(event_ids)
 	};
 
-	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
-
 	let (resolved, events) = services.state_accessor.resolutions(read()).await;
 	let expected = mixed_state(1)
 		.filter(|((kind, _), _)| {

@@ -24,7 +24,7 @@ use tuwunel_matrix::{Event, Pdu, room::state::resolution::StateMap};
 
 use super::Service;
 use crate::test_utils::{
-	fixture, mixed_fixture, mixed_route, mixed_state, owned_id, set_membership, set_room_state,
+	fixture, mixed_fixture, mixed_route, mixed_state, owned_id, set_membership,
 };
 
 /// Pairs a read's name with its answer.
@@ -53,7 +53,7 @@ struct ServerReads {
 
 /// Drives each read of a room's current state.
 ///
-/// The room's pointer is set to the second of its states.
+/// The room's pointer names the second of its states.
 #[tokio::test]
 async fn current_state_reads_route_by_the_pointer() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
@@ -61,9 +61,6 @@ async fn current_state_reads_route_by_the_pointer() -> Result {
 	};
 
 	let services = &fixture.services;
-
-	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
-
 	let answers = current_reads(&services.state_accessor, &mixed.room_id).await;
 
 	assert_eq!(answers, expected_current_reads(), "the reads of the room's second state");
@@ -93,7 +90,6 @@ async fn event_reads_route_by_the_event_state() -> Result {
 	}
 
 	services.users.set_erased(alice);
-	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let message = services.timeline.get_pdu(&mixed.message).await?;
 	let sent = services
@@ -142,8 +138,6 @@ async fn power_levels_resolve_the_pointer_once() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
-
 	let (resolved, levels) = accessor
 		.resolutions(accessor.get_power_levels(&mixed.room_id))
 		.await;
@@ -166,8 +160,6 @@ async fn read_power_levels_resolves_the_pointer_once() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-
-	set_room_state(services, &mixed.room_id, mixed.manifold[1]).await;
 
 	let (resolved, levels) = accessor
 		.resolutions(accessor.read_power_levels(&mixed.room_id))

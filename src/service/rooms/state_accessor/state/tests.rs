@@ -382,7 +382,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let (legacy, manifold) = (mixed.legacy[1], mixed.manifold[1]);
+	let manifold = mixed.manifold[1];
 	let create = StateEventType::RoomCreate;
 	let route = &accessor.route(manifold).await?;
 	let created = services
@@ -392,7 +392,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 
 	services.manifold.meta_read.fail();
 
-	for handle in [legacy, manifold] {
+	for handle in [UNSAVED, manifold] {
 		let read = accessor
 			.state_get_shortid(handle, &create, "")
 			.await;

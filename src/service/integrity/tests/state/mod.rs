@@ -132,30 +132,26 @@ async fn checked_reads_route_by_meta_row() -> Result {
 		(user_id!("@dave:localhost"), None),
 	];
 
-	for base in [mixed.legacy[1], mixed.manifold[1]] {
-		set_room_state(services, room_id, base).await;
+	let create = accessor
+		.room_state_get_id_checked(room_id, &StateEventType::RoomCreate, "")
+		.await?;
 
-		let create = accessor
-			.room_state_get_id_checked(room_id, &StateEventType::RoomCreate, "")
-			.await?;
+	assert!(
+		matches!(&create, Mapped::Event(event_id) if event_id == event_id!("$create")),
+		"the create event of the room's state"
+	);
+
+	let Mapped::Event(state) = accessor.room_state_checked(room_id).await? else {
+		return Err!("The room's state reads as damaged.");
+	};
+
+	for (user_id, membership) in &members {
+		let member = accessor.get_member_checked(&state, user_id).await;
 
 		assert!(
-			matches!(&create, Mapped::Event(event_id) if event_id == event_id!("$create")),
-			"the create event at {base}"
+			reads_as(&member, membership.as_ref()),
+			"{user_id} does not read as {membership:?}"
 		);
-
-		let Mapped::Event(state) = accessor.room_state_checked(room_id).await? else {
-			return Err!("The state at {base} reads as damaged.");
-		};
-
-		for (user_id, membership) in &members {
-			let member = accessor.get_member_checked(&state, user_id).await;
-
-			assert!(
-				reads_as(&member, membership.as_ref()),
-				"{user_id} at {base} does not read as {membership:?}"
-			);
-		}
 	}
 
 	Ok(())

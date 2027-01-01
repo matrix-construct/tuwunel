@@ -1,16 +1,10 @@
-//! Builds a room whose equal states are stored both as legacy snapshots and as
-//! manifold versions.
+//! Builds a room with three states stored as versions, one of them a side version.
 //!
-//! A read of a version is compared with the cells listed here. A snapshot is
-//! read by a view's full reads and the checked reads alone; to any other read its
-//! handle has no version.
+//! A read of a state is compared with the cells listed here.
 
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
-use futures::TryFutureExt;
 use ruma::{
 	EventId, OwnedEventId, OwnedRoomId, RoomId, event_id, events::StateEventType, room_id,
 	user_id,
@@ -19,7 +13,7 @@ use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::{EventTypeExt, TypeStateKey};
 
-use super::{Fixture, alice, fixture, pdu_json, save_legacy_room_state, store_state_event};
+use super::{Fixture, alice, fixture, pdu_json, set_room_state, store_state_event};
 use crate::{
 	Services,
 	rooms::{
@@ -28,25 +22,20 @@ use crate::{
 			rows::store,
 		},
 		short::{ShortEventId, ShortStateHash},
-		state_compressor::{CompressedState, CompressedStateEvent, parse_compressed_state_event},
+		state_compressor::parse_compressed_state_event,
 	},
 };
 
-/// A room holding each of its states as a legacy snapshot and as a manifold
-/// version.
+/// A room and the handles of its states.
 ///
-/// The two at one index are equal in content.
+/// Its pointer names the second of them.
 pub(crate) struct Mixed {
 	pub(crate) room_id: OwnedRoomId,
 
-	/// The legacy snapshots; the room's pointer is the second.
-	pub(crate) legacy: [ShortStateHash; 3],
-
-	/// The manifold versions: two on the chain, then a side version over the
-	/// first.
+	/// The states: two on the chain, then a side version over the first.
 	pub(crate) manifold: [ShortStateHash; 3],
 
-	/// A stored message whose event row names the first legacy snapshot.
+	/// A stored message whose event row names the first state.
 	pub(crate) message: OwnedEventId,
 
 	/// Bob's stored leave, which the second state holds.
@@ -60,17 +49,16 @@ pub(crate) struct Mixed {
 /// lacks the cell.
 type Cell = (StateEventType, &'static str, [Option<&'static EventId>; 3]);
 
-type Stored = (TypeStateKey, CompressedStateEvent);
+type Stored = (TypeStateKey, ShortEventId);
 
-// Far above any count a test store reaches, so none is a snapshot's handle.
+// Far above any count a test store reaches, so none is another state's handle.
 const POSITIONS: [ShortStateHash; 3] = [1 << 41, (1 << 41) + 2, (1 << 41) + 4];
 
 const MEMBER: &str = "m.room.member";
 const TOPIC: &str = "m.room.topic";
 const VISIBILITY: &str = "m.room.history_visibility";
 
-// Its shorter key is interned first and sorts last in the manifold, so the two
-// routes order its cells differently.
+// Its shorter key comes last in a version, where `Ord` puts it first.
 const CUSTOM: &str = "org.example.cell";
 
 /// Builds a fixture that holds the mixed-route room.
@@ -126,21 +114,6 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 	let topic_c = put(event_id!("$topic_c"), (TOPIC, ""), topic("c")).await?;
 
 	let first = [&create, &alice, &bob, &visibility, &topic_a, &short, &long];
-	let second = [&create, &alice, &bob_leave, &visibility, &topic_b, &short, &name];
-	let third = [&create, &alice, &bob, &visibility_c, &topic_c, &long, &carol];
-	let save = |state| {
-		services
-			.state_compressor
-			.save_state(room_id, state)
-			.map_ok(|saved| saved.shortstatehash)
-	};
-
-	let legacy_first = save(snapshot(first)).await?;
-	let legacy_third = save(snapshot(third)).await?;
-	let legacy_second = save_legacy_room_state(services, room_id, snapshot(second)).await?;
-
-	store_message(services, room_id, message, legacy_first).await?;
-
 	let edits: [&[Edit]; 3] = [
 		&first.map(set),
 		&[unset(&long), set(&topic_b), set(&bob_leave), set(&name)],
@@ -148,10 +121,11 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 	];
 
 	store(&services.manifold, &versions(room_id, edits))?;
+	store_message(services, room_id, message, POSITIONS[0]).await?;
+	set_room_state(services, room_id, POSITIONS[1]).await;
 
 	Ok(Mixed {
 		room_id: room_id.to_owned(),
-		legacy: [legacy_first, legacy_second, legacy_third],
 		manifold: POSITIONS,
 		message: message.to_owned(),
 		departure: departure.to_owned(),
@@ -196,7 +170,7 @@ pub(crate) fn mixed_state(index: usize) -> impl Iterator<Item = (TypeStateKey, O
 /// Lists every cell the room's states set, and a last one none of them sets.
 ///
 /// The list is written out apart from the edits that store the states, so a read
-/// compared with it is compared with neither store.
+/// is not compared with what it read.
 pub(crate) fn mixed_cells() -> [Cell; 10] {
 	let [create, alice] = [event_id!("$create"), event_id!("$alice")].map(Some);
 	let [bob, bob_leave] = [event_id!("$bob"), event_id!("$bob_leave")].map(Some);
@@ -230,19 +204,10 @@ async fn stored(
 	let cell = (&kind, state_key);
 	let entry = store_state_event(services, room_id, event_id, alice(), cell, content).await?;
 
-	Ok((kind.with_state_key(state_key), entry))
+	Ok((kind.with_state_key(state_key), parse_compressed_state_event(entry).1))
 }
 
-fn snapshot<'a>(cells: impl IntoIterator<Item = &'a Stored>) -> Arc<CompressedState> {
-	let entries = cells
-		.into_iter()
-		.map(|(_, entry)| *entry)
-		.collect();
-
-	Arc::new(entries)
-}
-
-/// Stores a message whose event row names a snapshot.
+/// Stores a message whose event row names a state.
 ///
 /// The row is written alone, so the message is no part of the room's timeline.
 async fn store_message(
@@ -280,8 +245,6 @@ fn versions(room_id: &RoomId, [first, second, third]: [&[Edit]; 3]) -> Oracle {
 	oracle
 }
 
-fn set((cell, entry): &Stored) -> Edit {
-	(cell.clone(), Some(parse_compressed_state_event(*entry).1))
-}
+fn set((cell, shorteventid): &Stored) -> Edit { (cell.clone(), Some(*shorteventid)) }
 
 fn unset((cell, _): &Stored) -> Edit { (cell.clone(), None) }

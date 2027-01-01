@@ -1,29 +1,23 @@
 use futures::TryStreamExt;
-use ruma::user_id;
+use ruma::{OwnedEventId, user_id};
 use tuwunel_core::Result;
+use tuwunel_matrix::room::state::resolution::StateMap;
 
-use super::{Mixed, mixed_fixture};
-use crate::{
-	migrations::manifold::legacy::{Cells, Legacy},
-	rooms::manifold::{At, tests::version_of},
-};
+use super::{Mixed, Stored, mixed_fixture, mixed_state};
+use crate::rooms::manifold::{At, tests::version_of};
 
+/// The room's versions hold the cells listed for them.
+///
+/// They are read from the manifold itself, so the accessor's tests can go by the
+/// list.
 #[tokio::test]
-async fn pairs_hold_equal_states() -> Result {
+async fn versions_hold_the_listed_cells() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let Mixed {
-		room_id,
-		legacy,
-		manifold,
-		message,
-		departure,
-	} = mixed;
-
-	let store = Legacy::open(services).await?;
+	let Mixed { room_id, manifold, message, departure } = mixed;
 	let [first, second, third] = manifold;
 	let places = [At::Chain(first), At::Chain(second), At::Side {
 		group: third,
@@ -31,21 +25,30 @@ async fn pairs_hold_equal_states() -> Result {
 		anchor: first,
 	}];
 
-	for ((legacy, manifold), at) in legacy.into_iter().zip(manifold).zip(places) {
-		let version = version_of(&services.manifold, manifold).await?;
-		let unrouted = services.manifold.resolve(legacy).await?;
-		let snapshot = store.full_state(legacy).await?.state;
-		let cells: Cells = services
+	for (index, (handle, at)) in manifold.into_iter().zip(places).enumerate() {
+		let version = version_of(&services.manifold, handle).await?;
+		let cells: Vec<_> = services
 			.manifold
 			.version_full(&version)
 			.try_collect()
 			.await?;
 
-		assert_eq!(unrouted, None, "the snapshot {legacy} has a meta row");
-		assert_eq!(version.room_id, room_id, "{manifold} is another room's version");
-		assert_eq!(version.at, at, "{manifold} sits elsewhere");
-		assert_eq!(cells.len(), 7, "{manifold} lost a cell");
-		assert_eq!(snapshot, Some(cells), "{manifold} is not the state of {legacy}");
+		let cells = in_order(cells);
+		let listed: StateMap<OwnedEventId> = mixed_state(index).collect();
+		let expected = services
+			.short
+			.get_or_create_short_state(&listed)
+			.await?;
+
+		let holds = cells
+			.iter()
+			.map(|(key, shorteventid)| (key, *shorteventid))
+			.eq(expected);
+
+		assert_eq!(version.room_id, room_id, "{handle} is another room's version");
+		assert_eq!(version.at, at, "{handle} sits elsewhere");
+		assert_eq!(listed.len(), 7, "{handle}'s list lost a cell");
+		assert!(holds, "{handle} does not hold the listed cells: {cells:?}");
 	}
 
 	let current = services
@@ -60,12 +63,17 @@ async fn pairs_hold_equal_states() -> Result {
 
 	let left = services
 		.state_accessor
-		.state_get_id(manifold[1], &"m.room.member".into(), user_id!("@bob:localhost").as_str())
+		.state_get_id(second, &"m.room.member".into(), user_id!("@bob:localhost").as_str())
 		.await?;
 
-	assert_eq!(current, legacy[1], "the room's pointer is not the second snapshot");
-	assert_eq!(before_message, legacy[0], "the message is not in the first state");
+	assert_eq!(current, second, "the room's pointer does not name the second state");
+	assert_eq!(before_message, first, "the message is not in the first state");
 	assert_eq!(left, departure, "the second state does not hold Bob's leave");
 
 	Ok(())
+}
+
+fn in_order(mut cells: Vec<Stored>) -> Vec<Stored> {
+	cells.sort_unstable();
+	cells
 }

@@ -4,13 +4,13 @@
 //! beside the fixture.
 
 use futures::StreamExt;
-use ruma::{EventId, OwnedEventId, event_id, events::StateEventType};
+use ruma::{EventId, OwnedEventId, event_id, events::StateEventType, room_id};
 use tuwunel_core::{Result, utils::stream::Tools};
 use tuwunel_matrix::{EventTypeExt, TypeStateKey, room::state::resolution::StateMap};
 
 use crate::{
 	rooms::state_accessor::Base,
-	test_utils::{missed, mixed_fixture, mixed_state},
+	test_utils::{missed, mixed_fixture, mixed_state, store_unplaced_state},
 };
 
 type State = StateMap<OwnedEventId>;
@@ -23,7 +23,7 @@ async fn deltas_route_by_meta_row() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let (legacy, manifold) = (mixed.legacy, mixed.manifold);
+	let manifold = mixed.manifold;
 	let routes = [
 		accessor.route(manifold[0]).await?,
 		accessor.route(manifold[1]).await?,
@@ -66,8 +66,10 @@ async fn deltas_route_by_meta_row() -> Result {
 		assert_eq!(added, expected, "state {to} beside state {from}");
 	}
 
+	let unplaced = store_unplaced_state(services, room_id!("!unplaced:localhost")).await?;
+
 	// Asked directly, as a debug build panics on an error the best-effort read drops.
-	for (from, to) in [(legacy[0], manifold[1]), (manifold[0], legacy[1])] {
+	for (from, to) in [(unplaced, manifold[1]), (manifold[0], unplaced)] {
 		let added = accessor
 			.added_between(from.into(), to.into())
 			.await
@@ -98,14 +100,15 @@ async fn deltas_route_by_meta_row() -> Result {
 /// The maps that differ from the second state change one entry, add one or lack
 /// one. Without the last entry, or with one after it, a map agrees with the state
 /// as far as the shorter goes, and only their lengths differ. A handle without a
-/// version is an error, even beside the map its snapshot holds.
+/// version is an error, not a state that differs.
 #[tokio::test]
 async fn state_equals_routes_by_meta_row() -> Result {
 	let Some((fixture, mixed)) = mixed_fixture().await? else {
 		return Ok(());
 	};
 
-	let accessor = &fixture.services.state_accessor;
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
 
 	for of in 0..mixed.manifold.len() {
 		let state = mixed_state(of).collect();
@@ -139,11 +142,10 @@ async fn state_equals_routes_by_meta_row() -> Result {
 		assert!(!equal, "{difference} is no difference");
 	}
 
-	let by_snapshot = accessor
-		.state_equals(mixed.legacy[1], &second)
-		.await;
+	let unplaced = store_unplaced_state(services, room_id!("!unplaced:localhost")).await?;
+	let compared = accessor.state_equals(unplaced, &second).await;
 
-	assert!(missed(&by_snapshot), "a handle without a version is compared: {by_snapshot:?}");
+	assert!(missed(&compared), "a handle without a version is compared: {compared:?}");
 
 	Ok(())
 }
